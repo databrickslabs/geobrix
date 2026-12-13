@@ -114,12 +114,20 @@ in a single encode pass.
 `cog_gbx` writes each COG in one pass, with no intermediate GeoTIFF:
 
 - **One read.** The writer reads a plain TIFF source once, in sequence, into memory. GDAL's COG driver then reads it there and builds the overviews while it writes.
-- **Checked before it is published.** The writer checks the COG in memory: COG layout, tiled at `cogBlockSize`, overviews present. It does not read the published file back from the Volume.
-- **One copy to the Volume.** The COG goes to local scratch first, then is copied as a whole file. A short copy is removed and the write fails.
-- **A source over the memory budget** is copied to local disk in one read and converted there. The output is the same COG.
-- **A source that is not a single plain TIFF** (a NetCDF subdataset, or a TIFF with an overview or mask file beside it) is converted by name, then checked and published the same way.
+- **Checked before it is published.** The writer checks the COG in memory, on every byte of it. It applies the layout rules of GDAL's `validate_cloud_optimized_geotiff` with `full_check`.
+  - The IFDs come before the data, in order, and the data runs from the smallest overview to the main image.
+  - Every block lies inside the file and has its size and trailer bytes.
+  - So a file that is cut short fails.
+  - GDAL must read it as a tiled GeoTIFF with the COG layout, at `cogBlockSize`, with overviews when the raster is larger than one block.
+  - The writer does not read the published file back from the Volume.
+- **One copy to the Volume.** The COG goes to local scratch first, then is copied as a whole file. A copy that fails or ends short is removed and the write fails.
+- **A source over the memory budget** is copied to local disk in one read and converted there. The output is the same COG, checked the same way.
+- **A source with a file beside it** is converted by name, so GDAL reads that file. This covers an overview or mask file, `.aux.xml`, a world file (`.tfw`, `.tifw`, `.wld`), and RPC or IMD files.
+  - The same goes for a source that is not a TIFF, such as a NetCDF subdataset.
+  - The output is checked and published the same way.
+- **A source over the executor cap** is converted on the driver, in `driverMode` or by the automatic routing. The driver reads it by name, because a source that large may not fit on local disk twice. The output is checked and published the same way.
 
-Compression, predictor, block size and overview levels are the same as before; the pixels are equal.
+Compression, predictor, block size and overview levels are the same as before. Pixels, masks and georeferencing are equal.
 
 ## Prepare then read
 

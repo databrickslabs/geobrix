@@ -132,6 +132,13 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - A tile whose window must be decoded (a pending warp, a mask band, a window past the file) reads it from the file already open for the task.
   - A file rewritten on disk is opened again.
 
+### VRT mosaics read in a task {#raster-held-vrt}
+
+- **A VRT mosaic read in a Spark task opens once for the task.**
+  - Before, each tile of the mosaic opened the VRT again, and the members its window read.
+  - The members GDAL opened stay open for the next tile. The engine checks the VRT file once per file version.
+  - A rewritten VRT, and a new task, open it again. The pixels are the same.
+
 ### Memory of a full scene {#raster-scene-memory}
 
 - **A full scene takes much less memory through `gbx_rst_fromfile` with a clip geometry, `gbx_rst_clip` and the tessellate chips.**
@@ -283,10 +290,11 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 ## Writers {#writers}
 
 - **[`cog_gbx`](../../writers/cog.mdx#how-each-file-is-written) writes each COG in one pass and checks it before it is published.**
-  - The source is read once, in sequence. GDAL's COG driver builds the overviews in memory, and the writer checks the COG layout, block size and overviews in memory. It then copies the file to the Volume whole.
+  - The source is read once, in sequence. GDAL's COG driver builds the overviews in memory.
+  - The writer checks the whole COG in memory against the layout rules of GDAL's COG validator, so a file cut short fails. It then copies the file to the Volume whole.
   - Before, GDAL read the source by name several times over the Volume mount. On Serverless a 1046 x 1046 float32 tile took about 11 s; now it takes about 1 s.
-  - Compression, predictor, block size and overview levels are unchanged, and the pixels are equal.
-  - A source over the memory budget, or one that is not a single plain TIFF, is converted from a local temp file or by name, and checked the same way.
+  - Compression, predictor, block size and overview levels are unchanged. Pixels, masks and georeferencing are equal.
+  - A source with a file beside it (a world file, an overview or mask file) is converted by name so GDAL reads that file. A source over the memory budget goes through local disk.
 
 ## Visualization {#vizx}
 

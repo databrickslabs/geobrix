@@ -71,7 +71,7 @@ def _structure(path):
             "overviews": tuple(ds.overviews(1)),
             "dtype": ds.dtypes[0],
             "nodata": ds.nodata,
-            "crs": ds.crs.to_string(),
+            "crs": ds.crs.to_string() if ds.crs else None,
             "transform": tuple(ds.transform),
         }
 
@@ -294,7 +294,7 @@ def test_bad_arguments_name_the_problem(tmp_path, tile):
 def test_validate_cog_refuses_a_plain_geotiff(tile):
     with open(tile, "rb") as fh:
         raw = fh.read()
-    with pytest.raises(_cog.CogValidationError, match="LAYOUT"):
+    with pytest.raises(_cog.CogValidationError, match="not a COG"):
         _cog.validate_cog(raw, blocksize=512)
 
 
@@ -325,3 +325,540 @@ def test_the_writer_publishes_a_valid_cog_equal_to_the_old_path(tmp_path, tile):
     assert len(msg.paths) == 1 and cog_errors(msg.paths[0]) == []
     assert _structure(msg.paths[0]) == _structure(old)
     assert np.array_equal(_pixels(msg.paths[0])[0], _pixels(old)[0])
+
+
+# ---------------------------------------------------------------------------
+# a source with its own mask band: the COG holds a mask IFD beside each overview
+# ---------------------------------------------------------------------------
+
+
+def _write_masked(path, side=1100, crs="EPSG:32613", transform=None):
+    """A 3-band uint8 tiled GeoTIFF with a per-dataset mask band (the part of the raster that is valid)."""
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        width=side,
+        height=side,
+        count=3,
+        dtype="uint8",
+        crs=crs,
+        transform=transform or from_origin(500000, 3600000, 1, 1),
+        tiled=True,
+        blockxsize=256,
+        blockysize=256,
+        compress="deflate",
+    ) as dst:
+        dst.write((_slope_like(side) % 255).astype("uint8")[None].repeat(3, 0))
+        mask = np.full((side, side), 255, dtype="uint8")
+        mask[:, : side // 3] = 0
+        dst.write_mask(mask)
+    return str(path)
+
+
+@pytest.fixture(scope="module")
+def masked(tmp_path_factory):
+    return _write_masked(tmp_path_factory.mktemp("cogw_mask") / "masked.tif")
+
+
+def _mask_of(path):
+    with rasterio.open(path) as ds:
+        return ds.read_masks(1)
+
+
+@pytest.mark.parametrize("budget", [64 << 20, 1 << 10], ids=["memory", "disk"])
+def test_a_masked_file_is_a_valid_cog_in_both_modes(tmp_path, masked, budget):
+    new, old = str(tmp_path / "new.tif"), str(tmp_path / "old.tif")
+    info = cog_write(new, src_path=masked, memory_budget=budget, **_ARGS)
+    _old(masked, old, **_ARGS)
+    assert info["mode"] == ("memory" if budget > 1 << 20 else "disk")
+    assert cog_errors(old) == [] and cog_errors(new) == []
+    assert _structure(new) == _structure(old)
+    assert np.array_equal(_pixels(new)[0], _pixels(old)[0])
+    assert np.array_equal(_mask_of(new), _mask_of(old))
+    assert info["overviews"] == len(_structure(new)["overviews"])
+
+
+@pytest.mark.parametrize("budget", [64 << 20, 1 << 10], ids=["memory", "disk"])
+def test_masked_bytes_are_a_valid_cog_in_both_modes(tmp_path, masked, budget):
+    new = str(tmp_path / "new.tif")
+    with open(masked, "rb") as fh:
+        raw = fh.read()
+    cog_write(new, raster_bytes=raw, memory_budget=budget, **_ARGS)
+    assert cog_errors(new) == []
+    assert np.array_equal(_mask_of(new), _mask_of(masked))
+
+
+def test_the_overview_count_ignores_mask_ifds(tmp_path, masked):
+    new = str(tmp_path / "new.tif")
+    cog_write(new, src_path=masked, memory_budget=64 << 20, **_ARGS)
+    with open(new, "rb") as fh:
+        raw = fh.read()
+    assert _cog.sniff_header(raw).overview_levels == len(_structure(new)["overviews"])
+    assert _cog.validate_cog(raw, blocksize=512).overview_levels == len(
+        _structure(new)["overviews"]
+    )
+
+
+def test_the_writer_paths_write_a_masked_source(tmp_path, masked):
+    """Path mode, a mosaic cell's bytes (what the quadbin, h3 and native modes hand over) and a native mosaic write."""
+    from pyspark.sql.types import StringType, StructField, StructType
+
+    from databricks.labs.gbx.ds.cog_writer import (
+        CogGbxWriter,
+        _cell_gtiff_bytes,
+        parse_mosaic_options,
+    )
+
+    schema = StructType([StructField("path", StringType(), False)])
+    # path mode
+    w = CogGbxWriter(
+        str(tmp_path / "p"),
+        schema,
+        overwrite=True,
+        compress="deflate",
+        cog_bigtiff="IF_SAFER",
+    )
+    msg = w.write(iter([{"path": masked}]))
+    assert cog_errors(msg.paths[0]) == []
+    # the bytes of a cell, with a mask
+    with rasterio.open(masked) as ds:
+        profile = dict(ds.profile)
+        data = ds.read()
+        mask = ds.read_masks(1)
+        colorinterp = ds.colorinterp
+    profile.update(driver="GTiff", tiled=True, blockxsize=256, blockysize=256)
+    raw = _cell_gtiff_bytes(profile, data, colorinterp, mask, {}, False)
+    out = str(tmp_path / "cell.tif")
+    w._bytes_to_cog(raw, out)
+    assert cog_errors(out) == []
+    # a native mosaic write
+    opts = parse_mosaic_options(
+        {"vrtMosaic": "true", "gridSystem": "none", "tileSize": "600"}
+    )
+    wm = CogGbxWriter(
+        str(tmp_path / "m"), schema, overwrite=True, cog_blocksize=256, mosaic_opts=opts
+    )
+    msgm = wm.write(iter([{"path": masked}]))
+    assert len(msgm.paths) >= 2
+    for t in msgm.paths:
+        assert cog_errors(t) == []
+
+
+def test_a_quadbin_mosaic_write_of_a_masked_source(tmp_path):
+    from pyspark.sql.types import StringType, StructField, StructType
+
+    from databricks.labs.gbx.ds.cog_writer import CogGbxWriter, parse_mosaic_options
+
+    src = _write_masked(
+        tmp_path / "ll.tif",
+        side=1100,
+        crs="EPSG:4326",
+        transform=from_origin(-0.2, 51.6, 0.0004, 0.0004),
+    )
+    schema = StructType([StructField("path", StringType(), False)])
+    opts = parse_mosaic_options(
+        {"vrtMosaic": "true", "gridSystem": "quadbin", "gridResolution": "12"}
+    )
+    w = CogGbxWriter(
+        str(tmp_path / "q"), schema, overwrite=True, cog_blocksize=256, mosaic_opts=opts
+    )
+    msg = w.write(iter([{"path": src}]))
+    assert msg.paths
+    for t in msg.paths:
+        assert cog_errors(t) == []
+
+
+# ---------------------------------------------------------------------------
+# sidecar files: what GDAL reads from beside a TIFF is kept
+# ---------------------------------------------------------------------------
+
+
+def _bare_tiff(path, side=1100):
+    """A tiled GeoTIFF with no georeferencing of its own: a sidecar gives it."""
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        width=side,
+        height=side,
+        count=1,
+        dtype="float32",
+        tiled=True,
+        blockxsize=256,
+        blockysize=256,
+        compress="deflate",
+    ) as dst:
+        dst.write(_slope_like(side), 1)
+    return str(path)
+
+
+@pytest.mark.parametrize("ext", [".tfw", ".TFW", ".tifw", ".wld"])
+def test_a_world_file_keeps_the_georeferencing(tmp_path, ext):
+    src = _bare_tiff(tmp_path / "w.tif")
+    with open(str(tmp_path / "w") + ext, "w") as fh:
+        fh.write("2\n0\n0\n-2\n500000\n3600000\n")
+    with rasterio.open(src) as ds:
+        assert (
+            tuple(ds.transform)[:6] != tuple(rasterio.Affine.identity())[:6]
+        ), "GDAL reads the world file"
+    new, old = str(tmp_path / "new.tif"), str(tmp_path / "old.tif")
+    info = cog_write(new, src_path=src, memory_budget=64 << 20, **_ARGS)
+    _old(src, old, **_ARGS)
+    assert info["mode"] == "file"
+    assert _structure(new)["transform"] == _structure(old)["transform"]
+    assert cog_errors(new) == []
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "w.rpb",
+        "w.RPB",
+        "w_rpc.txt",
+        "w_RPC.TXT",
+        "w.imd",
+        "w.til",
+        "w.tfwx",
+        "w.tif.aux.xml",
+        "w.tif.msk",
+        "w.tif.ovr",
+        "w.tif.aux",
+    ],
+)
+def test_any_gdal_sidecar_takes_the_by_name_path(tmp_path, name):
+    src = _write_tile(tmp_path / "w.tif", side=600)
+    open(str(tmp_path / name), "wb").close()
+    info = cog_write(
+        str(tmp_path / "o.tif"), src_path=src, memory_budget=64 << 20, **_ARGS
+    )
+    assert info["mode"] == "file"
+
+
+def test_a_plain_tiff_with_an_unrelated_neighbour_stays_in_memory(tmp_path):
+    src = _write_tile(tmp_path / "w.tif", side=600)
+    open(str(tmp_path / "other.tfw"), "wb").close()
+    open(str(tmp_path / "w_extra.txt"), "wb").close()
+    info = cog_write(
+        str(tmp_path / "o.tif"), src_path=src, memory_budget=64 << 20, **_ARGS
+    )
+    assert info["mode"] == "memory"
+
+
+# ---------------------------------------------------------------------------
+# validate_cog: what it refuses
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def good_cog(tmp_path_factory, tile):
+    out = str(tmp_path_factory.mktemp("cogw_good") / "good.tif")
+    cog_write(out, src_path=tile, memory_budget=64 << 20, **_ARGS)
+    with open(out, "rb") as fh:
+        return out, fh.read()
+
+
+@pytest.mark.parametrize("keep", [0.5, 0.9, 0.999])
+def test_a_cut_cog_is_refused_as_bytes_and_as_a_file(tmp_path, good_cog, keep):
+    path, raw = good_cog
+    cut = raw[: int(len(raw) * keep)]
+    with pytest.raises(_cog.CogValidationError):
+        _cog.validate_cog(cut, blocksize=512)
+    f = tmp_path / "cut.tif"
+    f.write_bytes(cut)
+    with pytest.raises(_cog.CogValidationError):
+        _cog.validate_cog(str(f), blocksize=512)
+
+
+def test_a_cut_source_is_never_published(tmp_path, tile, monkeypatch):
+    """The COG driver's bytes are cut on their way out: nothing is published."""
+    real = _cog.validate_cog
+
+    def _cut_then_validate(src, blocksize=None):
+        return real(bytes(src)[: len(src) // 2], blocksize=blocksize)
+
+    monkeypatch.setattr(_cog, "validate_cog", _cut_then_validate)
+    dst = tmp_path / "out.tif"
+    with pytest.raises(_cog.CogValidationError):
+        cog_write(str(dst), src_path=tile, memory_budget=64 << 20, **_ARGS)
+    assert not dst.exists()
+
+
+def test_a_damaged_leader_trailer_or_order_is_refused(tmp_path, good_cog):
+    _, raw = good_cog
+    e, big, ifds = _cog._walk_ifds(raw)
+    first = min(i.first_block() for i in ifds)
+    # a block's size leader
+    bad = bytearray(raw)
+    bad[first - 4 : first] = (1).to_bytes(4, "little")
+    with pytest.raises(_cog.CogValidationError, match="leader"):
+        _cog.validate_cog(bytes(bad), blocksize=512)
+    # a block's repeated trailer
+    main = ifds[0]
+    off, cnt = main.offsets[0], main.counts[0]
+    bad = bytearray(raw)
+    bad[off + cnt] ^= 0xFF
+    with pytest.raises(_cog.CogValidationError, match="trailer"):
+        _cog.validate_cog(bytes(bad), blocksize=512)
+
+
+def test_the_ghost_header_and_the_data_order_are_checked(tmp_path, good_cog):
+    _, raw = good_cog
+    with pytest.raises(_cog.CogValidationError, match="ghost header"):
+        _cog.validate_cog(raw[:8] + b"X" + raw[9:], blocksize=512)
+    with pytest.raises(_cog.CogValidationError, match="IFDS_BEFORE_DATA"):
+        _cog.validate_cog(
+            raw.replace(b"LAYOUT=IFDS_BEFORE_DATA", b"LAYOUT=SOMETHING_ELSE__"),
+            blocksize=512,
+        )
+    with pytest.raises(_cog.CogValidationError, match="KNOWN_INCOMPATIBLE"):
+        _cog.validate_cog(
+            raw.replace(
+                b"KNOWN_INCOMPATIBLE_EDITION=NO\n ",
+                b"KNOWN_INCOMPATIBLE_EDITION=YES\n",
+            ),
+            blocksize=512,
+        )
+    # a plain GeoTIFF has none of it
+    with pytest.raises(_cog.CogValidationError, match="ghost header"):
+        _cog.validate_cog(
+            open(_write_tile(tmp_path / "plain.tif"), "rb").read(), blocksize=512
+        )
+    with pytest.raises(_cog.CogValidationError, match="not a TIFF"):
+        _cog.validate_cog(b"\x89PNG" + b"\x00" * 64, blocksize=512)
+    with pytest.raises(_cog.CogValidationError, match="too short"):
+        _cog.validate_cog(b"II*\x00", blocksize=512)
+
+
+def test_a_main_ifd_in_the_wrong_place_and_unordered_data_are_refused(
+    good_cog, monkeypatch
+):
+    _, raw = good_cog
+    e, big, ifds = _cog._walk_ifds(raw)
+    main = ifds[0]
+
+    def swapped(buf):
+        ee, bb, ii = _cog._walk_ifds(buf)
+        if len(ii) > 1:
+            ii[0].offsets, ii[1].offsets = ii[1].offsets, ii[0].offsets
+            ii[0].counts, ii[1].counts = ii[1].counts, ii[0].counts
+        return ee, bb, ii
+
+    monkeypatch.setattr(_cog, "_walk_ifds", swapped)
+    with pytest.raises(_cog.CogValidationError):
+        _cog.validate_cog(raw, blocksize=512)
+    monkeypatch.undo()
+    bad = bytearray(raw)
+    # point the first IFD offset (BigTIFF or classic) elsewhere
+    pos = 8 if bytes(raw[2:4]) == b"+\x00" else 4
+    width = 8 if pos == 8 else 4
+    bad[pos : pos + width] = (main.offset + 2).to_bytes(width, "little")
+    with pytest.raises(_cog.CogValidationError):
+        _cog.validate_cog(bytes(bad), blocksize=512)
+
+
+def test_a_cog_without_overviews_is_refused_when_it_should_have_them(tmp_path, tile):
+    out = str(tmp_path / "flat.tif")
+    with rasterio.open(tile) as ds:
+        import rasterio.shutil as rs
+
+        rs.copy(
+            ds, out, driver="COG", blocksize=512, overviews="NONE", compress="deflate"
+        )
+    with open(out, "rb") as fh:
+        raw = fh.read()
+    with pytest.raises(_cog.CogValidationError, match="no overviews"):
+        _cog.validate_cog(raw, blocksize=512)
+    with pytest.raises(_cog.CogValidationError, match="no overviews"):
+        _cog.validate_cog(raw)  # the default size is 512
+
+
+def test_a_raster_that_fits_one_block_needs_no_overviews_at_that_block_size(tmp_path):
+    src = _write_tile(tmp_path / "s.tif", side=800)
+    out = str(tmp_path / "o.tif")
+    cog_write(out, src_path=src, memory_budget=64 << 20, **{**_ARGS, "blocksize": 1024})
+    with open(out, "rb") as fh:
+        raw = fh.read()
+    assert _cog.validate_cog(raw, blocksize=1024).overview_levels == 0
+
+
+def test_a_small_cog_needs_no_overviews_by_default(tmp_path):
+    src = _write_tile(tmp_path / "s.tif", side=500)
+    out = str(tmp_path / "o.tif")
+    cog_write(out, src_path=src, memory_budget=64 << 20, **_ARGS)
+    with open(out, "rb") as fh:
+        raw = fh.read()
+    assert _cog.validate_cog(raw).overview_levels == 0
+
+
+def test_validate_cog_takes_bytes_bytearray_memoryview_and_a_path(good_cog):
+    path, raw = good_cog
+    for src in (raw, bytearray(raw), memoryview(raw), path):
+        assert _cog.validate_cog(src, blocksize=512).overview_levels >= 1
+
+
+def test_the_overview_count_of_gdal_and_the_ifds_must_agree(good_cog, monkeypatch):
+    _, raw = good_cog
+    monkeypatch.setattr(_cog, "_check_structure", lambda buf: 7)
+    with pytest.raises(_cog.CogValidationError, match="GDAL reads"):
+        _cog.validate_cog(raw, blocksize=512)
+
+
+# ---------------------------------------------------------------------------
+# the memory budget
+# ---------------------------------------------------------------------------
+
+
+def test_the_memory_switch_is_a_quarter_of_the_cap_and_inclusive(tmp_path, tile):
+    from databricks.labs.gbx.pyrx.core import budget
+
+    size = os.path.getsize(tile)
+    assert budget.COG_INMEMORY_SHARE == 4
+    assert budget.cog_inmemory_limit(4 * size) == size
+    new = str(tmp_path / "n.tif")
+    assert (
+        cog_write(new, src_path=tile, memory_budget=4 * size, **_ARGS)["mode"]
+        == "memory"
+    )  # equal: in memory
+    assert (
+        cog_write(new, src_path=tile, memory_budget=4 * size - 4, **_ARGS)["mode"]
+        == "disk"
+    )  # one byte over
+    with open(tile, "rb") as fh:
+        raw = fh.read()
+    assert (
+        cog_write(new, raster_bytes=raw, memory_budget=4 * size, **_ARGS)["mode"]
+        == "memory"
+    )
+    assert (
+        cog_write(new, raster_bytes=raw, memory_budget=4 * size - 4, **_ARGS)["mode"]
+        == "disk"
+    )
+
+
+def test_the_default_budget_is_the_writers_cap(monkeypatch):
+    from databricks.labs.gbx.ds import file_gbx
+    from databricks.labs.gbx.pyrx.core import budget
+
+    monkeypatch.delenv("GBX_STREAM_MAX_BYTES", raising=False)
+    monkeypatch.setattr(budget, "runtime_kind", lambda: "serverless")
+    assert budget.cog_inmemory_limit() == file_gbx._lru_sizing(True)[0] // 4 == 16 << 20
+    monkeypatch.setattr(budget, "runtime_kind", lambda: "classic")
+    assert (
+        budget.cog_inmemory_limit() == file_gbx._lru_sizing(False)[0] // 4 == 64 << 20
+    )
+    monkeypatch.setenv("GBX_STREAM_MAX_BYTES", str(40 << 20))
+    assert budget.cog_inmemory_limit() == 10 << 20
+
+
+def test_the_writer_passes_its_cap_as_the_memory_budget(tmp_path, tile, monkeypatch):
+    from pyspark.sql.types import StringType, StructField, StructType
+
+    from databricks.labs.gbx.ds.cog_writer import CogGbxWriter
+
+    seen = []
+    real = _analysis.cog_write
+
+    def _spy(dst, **kw):
+        seen.append(kw["memory_budget"])
+        return real(dst, **kw)
+
+    monkeypatch.setattr(_analysis, "cog_write", _spy)
+    schema = StructType([StructField("path", StringType(), False)])
+    w = CogGbxWriter(str(tmp_path / "o"), schema, overwrite=True, compress="deflate")
+    w._cap = 5 << 20  # a cap the driver captured
+    w.write(iter([{"path": tile}]))
+    with open(tile, "rb") as fh:
+        w._bytes_to_cog(fh.read(), str(tmp_path / "b.tif"))
+    assert seen == [5 << 20, 5 << 20]
+
+
+# ---------------------------------------------------------------------------
+# publish and the driver path
+# ---------------------------------------------------------------------------
+
+
+def test_a_copy_that_raises_mid_way_removes_the_partial_file(
+    tmp_path, tile, monkeypatch
+):
+    def _broken(src, dst, **kw):
+        with open(dst, "wb") as fh:
+            fh.write(b"x" * 1000)
+        raise OSError("disk went away")
+
+    monkeypatch.setattr(_analysis.shutil, "copyfile", _broken)
+    dst = tmp_path / "out.tif"
+    with pytest.raises(OSError, match="went away"):
+        cog_write(str(dst), src_path=tile, memory_budget=64 << 20, **_ARGS)
+    assert not dst.exists()
+
+
+def test_a_big_source_is_converted_by_name_when_it_may_not_be_staged(tmp_path, tile):
+    info = cog_write(
+        str(tmp_path / "o.tif"),
+        src_path=tile,
+        memory_budget=1 << 10,
+        stage_local=False,
+        **_ARGS,
+    )
+    assert info["mode"] == "file" and cog_errors(str(tmp_path / "o.tif")) == []
+    with open(tile, "rb") as fh:  # bytes are staged whatever the flag
+        raw = fh.read()
+    assert (
+        cog_write(
+            str(tmp_path / "b.tif"),
+            raster_bytes=raw,
+            memory_budget=1 << 10,
+            stage_local=False,
+            **_ARGS,
+        )["mode"]
+        == "disk"
+    )
+
+
+def test_prepare_cog_validates_and_publishes_through_cog_write(
+    tmp_path, tile, monkeypatch
+):
+    from databricks.labs.gbx.pyrx.core import preparer
+
+    seen = []
+    real = _analysis.cog_write
+
+    def _spy(dst, **kw):
+        seen.append(kw)
+        return real(dst, **kw)
+
+    monkeypatch.setattr(_analysis, "cog_write", _spy)
+    out, status = preparer.prepare_cog(
+        tile,
+        str(tmp_path / "out"),
+        blocksize=512,
+        compress="deflate",
+        bigtiff="IF_SAFER",
+    )
+    assert status == "ok" and cog_errors(out) == []
+    assert (
+        len(seen) == 1
+        and seen[0]["stage_local"] is False
+        and seen[0]["src_path"] == tile
+    )
+    # a failed validation is an error row, with nothing published
+    monkeypatch.setattr(
+        _cog,
+        "validate_cog",
+        lambda *a, **k: (_ for _ in ()).throw(
+            _cog.CogValidationError("not a COG: forced")
+        ),
+    )
+    out2, status2 = preparer.prepare_cog(
+        tile,
+        str(tmp_path / "out2"),
+        blocksize=512,
+        compress="deflate",
+        bigtiff="IF_SAFER",
+    )
+    assert (
+        out2 is None
+        and "CogValidationError" in status2
+        and not os.listdir(str(tmp_path / "out2"))
+    )

@@ -8,6 +8,8 @@ hundred bytes); it never decodes pixels.
 
 from __future__ import annotations
 
+import mmap
+import os
 import struct
 from dataclasses import dataclass
 from typing import Dict, Optional
@@ -137,7 +139,9 @@ def sniff_header(raster_bytes: bytes) -> CogInfo:
                     blocksize = int(tags[_TAG_TILE_WIDTH][2])
             else:
                 subfile = tags.get(_TAG_SUBFILE_TYPE)
-                if subfile and (int(subfile[2]) & 0x1):
+                # a reduced-resolution image (bit 0) that is no transparency mask (bit 2): the mask IFD
+                # beside each overview of a masked COG is no overview
+                if subfile and (int(subfile[2]) & 0x1) and not (int(subfile[2]) & 0x4):
                     overview_levels += 1
             ifd_index += 1
 
@@ -196,33 +200,232 @@ class CogValidationError(ValueError):
     """A raster that is to be a COG is not one."""
 
 
-def validate_cog(src, blocksize: Optional[int] = None) -> CogInfo:
-    """Check the structure of a COG from its header, no pixel decode: ``src`` is the bytes of the file or an open
-    rasterio dataset (a local file the caller opened). A COG here is a GeoTIFF that GDAL reports in the COG layout
-    (``LAYOUT=COG``: the IFDs of every level, then the data, as its COG driver writes them), tiled at ``blocksize`` in
-    every band (when given), with overviews when the raster is larger than one block. The IFDs of bytes are walked too
-    (``sniff_header``): it must find the same overviews as GDAL.
+_TAG_TILE_OFFSETS = 324
+_TAG_TILE_BYTE_COUNTS = 325
+_TAG_STRIP_OFFSETS = 273
+_TAG_STRIP_BYTE_COUNTS = 279
+_TYPE_CODES = {3: ("H", 2), 4: ("I", 4), 16: ("Q", 8)}
+_GHOST = "GDAL_STRUCTURAL_METADATA_SIZE=%06d bytes\n"
 
-    Returns the :class:`CogInfo`; raises :class:`CogValidationError`, naming what is wrong.
-    """
-    if isinstance(src, (bytes, bytearray, memoryview)):
-        from databricks.labs.gbx._gdal_policy import open_bytes
 
-        raw = bytes(src)
-        with open_bytes(raw) as ds:
-            info = _validate_open(ds, blocksize)
-        walked = sniff_header(raw)
-        if walked.overview_levels != info.overview_levels:
+class _Ifd:
+    """One IFD of a TIFF: where it is, what it holds, and where its data blocks are."""
+
+    def __init__(self, offset, end, subfile, offsets, counts, region_end):
+        self.offset = offset
+        self.end = end  # the byte after the IFD itself
+        self.region_end = (
+            region_end  # the byte after the IFD and the tag values stored beside it
+        )
+        self.subfile = subfile
+        self.offsets = offsets
+        self.counts = counts
+
+    @property
+    def is_mask(self):
+        return bool(self.subfile & 0x4)
+
+    @property
+    def is_overview(self):
+        return bool(self.subfile & 0x1) and not self.is_mask
+
+    def first_block(self):
+        nz = [o for o in self.offsets if o > 0]
+        return min(nz) if nz else 0
+
+
+def _walk_ifds(buf):
+    """The IFDs of a TIFF buffer in chain order: ``(endian, big, [_Ifd])``. Raises ``CogValidationError``."""
+    if len(buf) < 16:
+        raise CogValidationError("not a COG: too short for a TIFF header")
+    bo = bytes(buf[:2])
+    if bo not in (b"II", b"MM"):
+        raise CogValidationError("not a COG: not a TIFF")
+    e = "<" if bo == b"II" else ">"
+    (magic,) = struct.unpack_from(e + "H", buf, 2)
+    if magic == 42:
+        big, nfmt, nsize, esize, vsize = False, "H", 2, 12, 4
+        (off,) = struct.unpack_from(e + "I", buf, 4)
+    elif magic == 43:
+        big, nfmt, nsize, esize, vsize = True, "Q", 8, 20, 8
+        (off,) = struct.unpack_from(e + "Q", buf, 8)
+    else:
+        raise CogValidationError("not a COG: not a TIFF")
+    ptr = "Q" if big else "I"
+    psize = 8 if big else 4
+    ifds, seen = [], set()
+    while off:
+        if off in seen or off + nsize > len(buf):
+            raise CogValidationError("not a COG: the IFD chain is broken")
+        seen.add(off)
+        (n,) = struct.unpack_from(e + nfmt, buf, off)
+        p = off + nsize
+        end = p + n * esize + psize
+        if end > len(buf):
+            raise CogValidationError("not a COG: an IFD runs past the end of the file")
+        tags, region_end = {}, end
+        for k in range(n):
+            q = p + k * esize
+            tag, typ = struct.unpack_from(e + "HH", buf, q)
+            (count,) = struct.unpack_from(e + ("Q" if big else "I"), buf, q + 4)
+            field = q + (12 if big else 8)
+            size = _TYPE_CODES.get(typ, (None, 1))[1] * count
+            if size > vsize:
+                (where,) = struct.unpack_from(e + ptr, buf, field)
+                region_end = max(region_end, where + size)
+                field = where
+            tags[tag] = (typ, count, field)
+        (nxt,) = struct.unpack_from(e + ptr, buf, p + n * esize)
+
+        def values(tag):
+            if tag not in tags:
+                return ()
+            typ, count, field = tags[tag]
+            if typ not in _TYPE_CODES:
+                raise CogValidationError(
+                    f"not a COG: unreadable type {typ} of tag {tag}"
+                )
+            code, size = _TYPE_CODES[typ]
+            if field + count * size > len(buf):
+                raise CogValidationError(
+                    "not a COG: tag values run past the end of the file"
+                )
+            return struct.unpack_from(f"{e}{count}{code}", buf, field)
+
+        sub = values(_TAG_SUBFILE_TYPE)
+        offsets = values(_TAG_TILE_OFFSETS) or values(_TAG_STRIP_OFFSETS)
+        counts = values(_TAG_TILE_BYTE_COUNTS) or values(_TAG_STRIP_BYTE_COUNTS)
+        if len(offsets) != len(counts):
             raise CogValidationError(
-                f"not a COG: GDAL reads {info.overview_levels} overviews, the IFDs hold {walked.overview_levels}"
+                "not a COG: block offsets and sizes differ in number"
             )
-        return info
-    return _validate_open(src, blocksize)
+        ifds.append(_Ifd(off, end, sub[0] if sub else 0, offsets, counts, region_end))
+        if nxt and nxt <= off:
+            raise CogValidationError("not a COG: the IFDs are not in increasing order")
+        off = nxt
+    if not ifds:
+        raise CogValidationError("not a COG: no IFD")
+    return e, big, ifds
 
 
-def _validate_open(ds, blocksize: Optional[int]) -> CogInfo:
-    if ds.driver != "GTiff":
-        raise CogValidationError(f"not a COG: the driver is {ds.driver}, not GTiff")
+def _check_structure(buf) -> int:
+    """GDAL's COG layout rules (``validate_cloud_optimized_geotiff`` with ``full_check``) on the whole file buffer:
+    the ghost header names the IFDs-before-data layout; the main IFD sits right after it; the IFDs are in increasing
+    order and hold no data after their first block; the data runs from the smallest overview to the main image; the
+    blocks of each IFD are in increasing order; every block lies inside the file, with the size leader and the repeated
+    trailer bytes that the ghost header declares. A file cut short fails here. Returns the number of overviews
+    (reduced-resolution IFDs that are no mask)."""
+    e, big, ifds = _walk_ifds(buf)
+    pos = 16 if big else 8
+    pattern = _GHOST % 0
+    head = bytes(buf[pos : pos + len(pattern)]).decode("latin1")
+    if not head.startswith("GDAL_STRUCTURAL_METADATA_SIZE="):
+        raise CogValidationError(
+            "not a COG: no GDAL structural metadata (ghost header) after the TIFF header"
+        )
+    size = int(head[len("GDAL_STRUCTURAL_METADATA_SIZE=") :][:6])
+    meta = bytes(buf[pos + len(pattern) : pos + len(pattern) + size]).decode("latin1")
+    if "LAYOUT=IFDS_BEFORE_DATA" not in meta:
+        raise CogValidationError("not a COG: the layout is not IFDS_BEFORE_DATA")
+    if "KNOWN_INCOMPATIBLE_EDITION=YES" in meta:
+        raise CogValidationError(
+            "not a COG: KNOWN_INCOMPATIBLE_EDITION=YES is declared in the file"
+        )
+    expected = pos + len(pattern) + size
+    expected += expected % 2
+    if ifds[0].offset != expected:
+        raise CogValidationError(
+            f"not a COG: the main IFD is at {ifds[0].offset}, it should be at {expected}"
+        )
+    leader = "BLOCK_LEADER=SIZE_AS_UINT4" in meta
+    trailer = "BLOCK_TRAILER=LAST_4_BYTES_REPEATED" in meta
+    row_major = "BLOCK_ORDER=ROW_MAJOR" in meta
+    ifd_end = max(i.region_end for i in ifds)
+    firsts = []
+    for k, ifd in enumerate(ifds):
+        if ifd.is_mask:
+            continue
+        firsts.append((k, ifd.first_block()))
+    for ifd in ifds:
+        last = 0
+        for off, cnt in zip(ifd.offsets, ifd.counts):
+            if off == 0:
+                continue
+            if off < ifd_end:
+                raise CogValidationError(
+                    "not a COG: image data starts before the last IFD ends"
+                )
+            if row_major and off < last:
+                raise CogValidationError(
+                    "not a COG: the blocks of an IFD are not in increasing order"
+                )
+            last = off
+            end = off + cnt + (4 if trailer else 0)
+            if end > len(buf):
+                raise CogValidationError(
+                    f"not a COG: a block ends at {end}, past the end of the file ({len(buf)} bytes): the file is cut short"
+                )
+            if leader and struct.unpack_from(e + "I", buf, off - 4)[0] != cnt:
+                raise CogValidationError(
+                    "not a COG: the size in a block's leader bytes is wrong"
+                )
+            if (
+                trailer
+                and cnt >= 4
+                and bytes(buf[off + cnt - 4 : off + cnt])
+                != bytes(buf[off + cnt : off + cnt + 4])
+            ):
+                raise CogValidationError("not a COG: a block's trailer bytes are wrong")
+    # data order: the smallest overview first, the main image last
+    blocks = [f for _, f in firsts if f]
+    if any(a < b for a, b in zip(blocks, blocks[1:])):
+        raise CogValidationError(
+            "not a COG: the image data is not ordered from the smallest overview to the main image"
+        )
+    return sum(1 for i in ifds if i.is_overview)
+
+
+def validate_cog(src, blocksize: Optional[int] = None) -> CogInfo:
+    """Check that ``src`` is a COG as GDAL's COG driver writes it, with the rules of GDAL's
+    ``validate_cloud_optimized_geotiff`` (``full_check``): the layout and block rules of ``_check_structure`` on every
+    byte of the file (an IFD walk, no pixel decode), and, through GDAL, a GeoTIFF with ``LAYOUT=COG``, tiled at
+    ``blocksize`` in every band when it is given, with overviews when the raster is larger than one block. The overview
+    count GDAL reads must equal the IFDs' (a mask IFD beside an overview is no overview).
+
+    ``src`` is the bytes of the file, or the path of a local file (mapped, not read whole). Returns the
+    :class:`CogInfo`; raises :class:`CogValidationError`, naming what is wrong.
+    """
+    from databricks.labs.gbx._gdal_policy import open_bytes, open_data
+
+    if isinstance(src, (bytes, bytearray, memoryview)):
+        raw = bytes(src) if not isinstance(src, bytes) else src
+        try:
+            walked = _check_structure(raw)
+        except CogValidationError:
+            raise
+        except (
+            Exception
+        ) as exc:  # a cut or damaged file: struct.error, IndexError, UnicodeError
+            raise CogValidationError(
+                f"not a COG: {type(exc).__name__}: {exc}"
+            ) from None
+        with open_bytes(raw) as ds:
+            return _validate_open(ds, blocksize, walked)
+    path = os.fspath(src)
+    try:
+        with open(path, "rb") as fh, mmap.mmap(
+            fh.fileno(), 0, access=mmap.ACCESS_READ
+        ) as buf:
+            walked = _check_structure(buf)
+    except CogValidationError:
+        raise
+    except Exception as exc:
+        raise CogValidationError(f"not a COG: {type(exc).__name__}: {exc}") from None
+    with open_data(path) as ds:
+        return _validate_open(ds, blocksize, walked)
+
+
+def _validate_open(ds, blocksize: Optional[int], walked: int) -> CogInfo:
     layout = ds.tags(ns="IMAGE_STRUCTURE").get("LAYOUT")
     if layout != "COG":
         raise CogValidationError(
@@ -234,6 +437,10 @@ def _validate_open(ds, blocksize: Optional[int]) -> CogInfo:
             f"not a COG: blocks are {sorted(shapes)}, not {blocksize} x {blocksize}"
         )
     levels = len(ds.overviews(1))
+    if levels != walked:
+        raise CogValidationError(
+            f"not a COG: GDAL reads {levels} overviews, the IFDs hold {walked}"
+        )
     if levels == 0 and max(ds.width, ds.height) > (blocksize or 512):
         raise CogValidationError(
             f"not a COG: no overviews on a {ds.width} x {ds.height} raster"

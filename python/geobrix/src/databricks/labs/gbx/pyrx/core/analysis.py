@@ -419,12 +419,31 @@ def _cog_creation(
     return creation
 
 
-# A source that is one TIFF file by itself: GDAL reads nothing next to it (an overview, a mask or a metadata file).
+# A source that is one TIFF file by itself: GDAL reads nothing next to it.
 _TIFF_MAGICS = (b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+")
+# What GDAL's GTiff driver reads from beside a file, by name: the file's own (``<name>.tif`` + the suffix) and the
+# stem's (``<name>`` without its extension + the suffix): an overview, a mask, metadata, a world file (``.tfw``,
+# ``.tifw``, ``.wld``), RPC and IMD files, a tile index. Both cases are looked for.
 _SIDECARS = (".msk", ".ovr", ".aux.xml", ".aux")
-# The share of the memory budget one in-memory COG write may take: it holds the source bytes, GDAL's decode cache, the
-# COG driver's own work copy and the output bytes at once.
-COG_INMEMORY_SHARE = 4
+_STEM_SIDECARS = (
+    ".tfw",
+    ".tifw",
+    ".tfwx",
+    ".wld",
+    ".rpb",
+    "_rpc.txt",
+    ".imd",
+    ".til",
+)
+
+
+def _sidecars_of(path: str) -> list:
+    """The names a file beside the TIFF at ``path`` could have, for GDAL to read with it."""
+    stem = os.path.splitext(path)[0]
+    names = [path + ext for ext in _SIDECARS]
+    for ext in _STEM_SIDECARS:
+        names += [stem + ext, stem + ext.upper()]
+    return names
 
 
 def _plain_tiff(path: str) -> bool:
@@ -435,7 +454,7 @@ def _plain_tiff(path: str) -> bool:
                 return False
     except OSError:
         return False
-    return not any(os.path.exists(path + ext) for ext in _SIDECARS)
+    return not any(os.path.exists(n) for n in _sidecars_of(path))
 
 
 def cog_write(
@@ -451,6 +470,7 @@ def cog_write(
     predictor: int = None,
     memory_budget: int = None,
     ext: str = "tif",
+    stage_local: bool = True,
 ) -> dict:
     """Write one raster, given as a file (``src_path``) or as bytes (``raster_bytes``), as a COG at ``dst_path``.
 
@@ -458,15 +478,18 @@ def cog_write(
 
     * The source is read ONCE, in sequence (a Volume's FUSE mount is slow at the many small reads GDAL makes of a file
       by name), into GDAL's memory; the COG driver reads it there and writes the COG there, overviews in the same
-      pass. The in-memory form is used when the source is a plain TIFF of at most ``memory_budget // COG_INMEMORY_SHARE``
-      bytes (the whole ``memory_budget`` is by default the task's decoded budget, ``decoded_budget_bytes``). A larger
-      source is copied (``shutil.copyfile``, in sequence) to a local temp file and converted from and to temp files
-      there. A source that is no plain TIFF file (a NetCDF subdataset, a VRT, a TIFF with an overview or mask file
-      beside it) is converted by ``cog_convert_file`` into a temp file.
-    * The COG is validated (``cog.validate_cog``: COG layout, tiled at ``blocksize``, overviews) on its in-memory bytes
-      or its local temp file, before anything is published.
+      pass. The in-memory form is used when the source is a plain TIFF of at most ``budget.cog_inmemory_limit(
+      memory_budget)`` bytes (a share of the writer's memory cap; by default the cap ``materialize_decision`` uses). A
+      larger source is copied (``shutil.copyfile``, in sequence) to a local temp file and converted from and to temp
+      files there; with ``stage_local=False`` (the driver, for a source over the executor cap, which may not fit the
+      local disk twice) it is converted by name instead. A source that is no plain TIFF file (a NetCDF subdataset, a
+      VRT, a TIFF with a sidecar file beside it: overview, mask, metadata, world file, RPC or IMD) is converted by
+      ``cog_convert_file`` by name into a temp file, so GDAL reads the sidecar.
+    * The COG is validated (``cog.validate_cog``: GDAL's COG layout rules on every byte of the file, so a file cut short
+      fails, plus the GeoTIFF checks: ``LAYOUT=COG``, tiled at ``blocksize``, overviews) on its in-memory bytes or its
+      local temp file, before anything is published.
     * It is published as the writers do: a local scratch file, then a whole-file copy to ``dst_path`` whose size is
-      checked (a partial file is removed and the write fails).
+      checked (a partial file is removed and the write fails, so is a copy that raises).
 
     Returns ``{"mode": "memory" | "disk" | "file", "bytes": <size of the COG>, "overviews": <count>}``.
     """
@@ -478,11 +501,9 @@ def cog_write(
     blocksize, bigtiff_val = _check_cog_file_args(
         blocksize, compression, overview_resampling, bigtiff
     )
-    if memory_budget is None:
-        from databricks.labs.gbx.pyrx.core.budget import decoded_budget_bytes
+    from databricks.labs.gbx.pyrx.core.budget import cog_inmemory_limit
 
-        memory_budget = decoded_budget_bytes("auto")
-    limit = int(memory_budget) // COG_INMEMORY_SHARE
+    limit = cog_inmemory_limit(memory_budget)
 
     import rasterio.shutil as rio_shutil
 
@@ -517,7 +538,7 @@ def cog_write(
                 fh.write(data)
             mode = "memory"
         else:
-            if plain:
+            if plain and (stage_local or raster_bytes is not None):
                 # over the in-memory budget: copy it to the local disk in one sequential read, convert there
                 local_src = new_local_temp_file(suffix=f".{ext}")
                 scratch.append(local_src)
@@ -542,8 +563,7 @@ def cog_write(
                 compress_level=compress_level,
                 predictor=predictor,
             )
-            with open_data(scratch[0]) as chk:
-                info = _cog.validate_cog(chk, blocksize=blocksize)
+            info = _cog.validate_cog(scratch[0], blocksize=blocksize)
         _publish_cog(scratch[0], dst_path)
         return {
             "mode": mode,
@@ -558,17 +578,25 @@ def cog_write(
 
 def _publish_cog(tmp_path: str, target: str) -> None:
     """A whole-file copy of the local ``tmp_path`` to ``target`` (content only: a FUSE mount takes no chmod or rename),
-    then a check that the target has the size of the temp file; a partial target is removed and the call raises.
-    """
-    shutil.copyfile(tmp_path, target)
-    if not os.path.exists(target) or os.path.getsize(target) != os.path.getsize(
-        tmp_path
-    ):
+    then a check that the target has the size of the temp file. A copy that raises, or ends short, removes the partial
+    target (a half-written COG is never left behind) and the call raises."""
+
+    def _remove():
         if os.path.exists(target):
             try:
                 os.remove(target)
             except OSError:
                 pass
+
+    try:
+        shutil.copyfile(tmp_path, target)
+    except BaseException:
+        _remove()
+        raise
+    if not os.path.exists(target) or os.path.getsize(target) != os.path.getsize(
+        tmp_path
+    ):
+        _remove()
         raise ValueError(
             f"cog_write: {target} is not the size of its COG after the copy; "
             f"removed. Fix: run the write again."

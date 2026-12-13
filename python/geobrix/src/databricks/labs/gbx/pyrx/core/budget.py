@@ -683,3 +683,23 @@ def _driver_compute_is_classic() -> bool:
     from databricks.labs.gbx.manager import capabilities
 
     return not capabilities.is_serverless() and runtime_kind() == "classic"
+
+
+# One in-memory COG write (``analysis.cog_write``) holds the source bytes, GDAL's decode cache, the COG driver's own
+# work copy and the output bytes at once: it takes this share of the writer's memory cap, so a source of up to
+# ``cap // COG_INMEMORY_SHARE`` bytes is converted in memory and a larger one on the local disk.
+COG_INMEMORY_SHARE = 4
+
+
+def cog_inmemory_limit(cap_bytes: Optional[int] = None) -> int:
+    """The largest source, in bytes, that ``cog_write`` converts in memory: ``cap_bytes // COG_INMEMORY_SHARE``.
+
+    ``cap_bytes`` is the writer's memory cap, the one ``materialize_decision(..., "cog_write")`` takes: the writer
+    captures it on the driver and passes it down. Without it the cap is the one a session-less worker resolves from
+    its runtime (``_lru_sizing``: 64 MiB on Serverless, 256 MiB on classic; ``GBX_STREAM_MAX_BYTES`` overrides).
+    """
+    if cap_bytes is None:
+        from databricks.labs.gbx.ds.file_gbx import _lru_sizing
+
+        cap_bytes = _lru_sizing(runtime_kind() == "serverless")[0]
+    return int(cap_bytes) // COG_INMEMORY_SHARE

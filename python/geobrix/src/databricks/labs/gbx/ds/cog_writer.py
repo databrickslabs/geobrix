@@ -2,10 +2,11 @@
 
 DEFAULT (per-partition, ``driverMode=false``):
   Accepts PATH-bearing rows (from file_gbx) and converts each source to ONE
-  master COG via cog_convert_file (rasterio.shutil.copy driver="COG") on the
-  EXECUTOR. GDAL reads the source natively; the COG is written to a worker-local
-  temp then copied bytes-only to the output Volume. Pixels never ride a Spark
-  column (accumulation-proof).
+  master COG via cog_write (rasterio.shutil.copy driver="COG") on the EXECUTOR.
+  The source is read once, in sequence, and GDAL writes the COG, overviews built
+  in the same pass, in memory (a source over the memory budget: a local temp
+  file); the COG is validated, then copied bytes-only, as a whole file, to the
+  output Volume. Pixels never ride a Spark column (accumulation-proof).
   CEILING: a single very large source (~1+ GiB) cannot be converted inside the
   Serverless DS-V2 write task — the worker's tight per-task memory envelope
   (~1 GB per-PySpark-UDF cap) is exhausted by GDAL's overview-build transient
@@ -63,7 +64,6 @@ import logging
 import math
 import os
 import re
-import shutil
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
@@ -79,7 +79,6 @@ from databricks.labs.gbx.ds.file_gbx import (
     materialize_decision,
 )
 from databricks.labs.gbx.pyrx._env import open_raster
-from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_file
 from databricks.labs.gbx.pyrx.core.virtual_tile import BAND_METADATA_KEY
 from databricks.labs.gbx.zarr._tiles import is_zarr_tile  # stdlib + numpy only
 
@@ -1229,8 +1228,6 @@ class CogGbxWriter(DataSourceWriter):
             paths = [str(row["path"]) for row in iterator]
             return CogCommitMessage(paths=paths)
 
-        from databricks.labs.gbx.pyrx.core.analysis import cog_convert_file
-
         # Use the DRIVER-captured cap (see __init__); NEVER resolve it here — write()
         # runs on a session-less Serverless worker where the connect-aware detection
         # would wrongly return the 256 MiB classic cap.
@@ -1296,26 +1293,10 @@ class CogGbxWriter(DataSourceWriter):
             if self.cog_subdataset:
                 conv_src = f'NETCDF:"{src_volume}":{self.cog_subdataset}'
 
-            # Pass the source path directly to cog_convert_file. GDAL (via
-            # rasterio.shutil.copy driver="COG") reads the source natively
-            # block-by-block — no Python-heap copy of the whole file. Only the
-            # COG output (local temp → copyfile) touches the Python heap.
-            tmp = new_local_temp_file(suffix=f".{self.ext}")
-            try:
-                cog_convert_file(
-                    conv_src,
-                    tmp,
-                    compression=self._resolved_cog_compression(),
-                    blocksize=self.cog_blocksize,
-                    overview_resampling=self.cog_overview_resampling,
-                    bigtiff=self.cog_bigtiff,
-                    compress_level=self.compress_level,
-                    predictor=self.predictor,
-                )
-                shutil.copyfile(tmp, out_path)  # bytes-only → FUSE-safe on /Volumes
-            finally:
-                if os.path.exists(tmp):
-                    os.remove(tmp)
+            # One pass (cog_write): the source is read once, in sequence, then GDAL's COG driver writes
+            # the COG with its overviews from memory (a source over the in-memory budget goes through a
+            # local temp file); the COG is validated before it is published, as a whole file, to out_path.
+            self._cog_write(out_path, src_path=conv_src)
             written.append(out_path)
         return CogCommitMessage(paths=written, pending_paths=pending)
 
@@ -2239,30 +2220,27 @@ class CogGbxWriter(DataSourceWriter):
             return False
         return width == src_w and height == src_h
 
+    def _cog_write(self, out_path: str, *, src_path=None, raster_bytes=None) -> None:
+        """One raster, a file or bytes, as a COG at *out_path* (FUSE-safe): see ``analysis.cog_write``."""
+        from databricks.labs.gbx.pyrx.core.analysis import cog_write
+
+        cog_write(
+            out_path,
+            src_path=src_path,
+            raster_bytes=raster_bytes,
+            compression=self._resolved_cog_compression(),
+            blocksize=self.cog_blocksize,
+            overview_resampling=self.cog_overview_resampling,
+            bigtiff=self.cog_bigtiff,
+            compress_level=self.compress_level,
+            predictor=self.predictor,
+            memory_budget=self._cap,
+            ext=self.ext,
+        )
+
     def _bytes_to_cog(self, raster_bytes: bytes, out_path: str) -> None:
         """Convert in-memory raster bytes to a COG at *out_path* (FUSE-safe)."""
-        from databricks.labs.gbx.pyrx.core.analysis import cog_convert_file
-
-        tmp_src = new_local_temp_file(suffix=f".{self.ext}")
-        tmp_out = new_local_temp_file(suffix=f".{self.ext}")
-        try:
-            with open(tmp_src, "wb") as fh:
-                fh.write(raster_bytes)
-            cog_convert_file(
-                tmp_src,
-                tmp_out,
-                compression=self._resolved_cog_compression(),
-                blocksize=self.cog_blocksize,
-                overview_resampling=self.cog_overview_resampling,
-                bigtiff=self.cog_bigtiff,
-                compress_level=self.compress_level,
-                predictor=self.predictor,
-            )
-            shutil.copyfile(tmp_out, out_path)  # bytes-only → FUSE-safe on /Volumes
-        finally:
-            for t in (tmp_src, tmp_out):
-                if os.path.exists(t):
-                    os.remove(t)
+        self._cog_write(out_path, raster_bytes=raster_bytes)
 
     def _write_tiles(self, iterator: Iterator) -> WriterCommitMessage:
         """DEFAULT-mode conversion for a v2 (source, tile) envelope.
@@ -2273,7 +2251,6 @@ class CogGbxWriter(DataSourceWriter):
         Materialized tile (raster set) → materialize_to_bytes is a no-op; convert
         its bytes.
         """
-        from databricks.labs.gbx.pyrx.core.analysis import cog_convert_file
         from databricks.labs.gbx.pyrx.core.open_tile import (
             _to_virtual_tile,
             materialize_to_bytes,
@@ -2293,22 +2270,7 @@ class CogGbxWriter(DataSourceWriter):
                 # PATH-DIRECT: GDAL reads the source natively block-by-block; no
                 # pixels touch the Python heap (same as the file_gbx path).
                 src_local = _listing.to_local_path(str(vt.path))
-                tmp = new_local_temp_file(suffix=f".{self.ext}")
-                try:
-                    cog_convert_file(
-                        src_local,
-                        tmp,
-                        compression=self._resolved_cog_compression(),
-                        blocksize=self.cog_blocksize,
-                        overview_resampling=self.cog_overview_resampling,
-                        bigtiff=self.cog_bigtiff,
-                        compress_level=self.compress_level,
-                        predictor=self.predictor,
-                    )
-                    shutil.copyfile(tmp, out_path)
-                finally:
-                    if os.path.exists(tmp):
-                        os.remove(tmp)
+                self._cog_write(out_path, src_path=src_local)
             else:
                 # Windowed/clipped virtual → materialize the window/clip; a
                 # materialized tile → materialize_to_bytes is a no-op. Convert

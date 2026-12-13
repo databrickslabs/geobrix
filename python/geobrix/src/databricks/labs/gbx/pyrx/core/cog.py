@@ -190,3 +190,58 @@ def stamp_format_metadata(
     if info.blocksize is not None:
         md[GBX_BLOCKSIZE] = str(info.blocksize)
     return md
+
+
+class CogValidationError(ValueError):
+    """A raster that is to be a COG is not one."""
+
+
+def validate_cog(src, blocksize: Optional[int] = None) -> CogInfo:
+    """Check the structure of a COG from its header, no pixel decode: ``src`` is the bytes of the file or an open
+    rasterio dataset (a local file the caller opened). A COG here is a GeoTIFF that GDAL reports in the COG layout
+    (``LAYOUT=COG``: the IFDs of every level, then the data, as its COG driver writes them), tiled at ``blocksize`` in
+    every band (when given), with overviews when the raster is larger than one block. The IFDs of bytes are walked too
+    (``sniff_header``): it must find the same overviews as GDAL.
+
+    Returns the :class:`CogInfo`; raises :class:`CogValidationError`, naming what is wrong.
+    """
+    if isinstance(src, (bytes, bytearray, memoryview)):
+        from databricks.labs.gbx._gdal_policy import open_bytes
+
+        raw = bytes(src)
+        with open_bytes(raw) as ds:
+            info = _validate_open(ds, blocksize)
+        walked = sniff_header(raw)
+        if walked.overview_levels != info.overview_levels:
+            raise CogValidationError(
+                f"not a COG: GDAL reads {info.overview_levels} overviews, the IFDs hold {walked.overview_levels}"
+            )
+        return info
+    return _validate_open(src, blocksize)
+
+
+def _validate_open(ds, blocksize: Optional[int]) -> CogInfo:
+    if ds.driver != "GTiff":
+        raise CogValidationError(f"not a COG: the driver is {ds.driver}, not GTiff")
+    layout = ds.tags(ns="IMAGE_STRUCTURE").get("LAYOUT")
+    if layout != "COG":
+        raise CogValidationError(
+            f"not a COG: LAYOUT is {layout!r}, not 'COG' (the IFDs are not before the data)"
+        )
+    shapes = set(ds.block_shapes)
+    if blocksize is not None and shapes != {(int(blocksize), int(blocksize))}:
+        raise CogValidationError(
+            f"not a COG: blocks are {sorted(shapes)}, not {blocksize} x {blocksize}"
+        )
+    levels = len(ds.overviews(1))
+    if levels == 0 and max(ds.width, ds.height) > (blocksize or 512):
+        raise CogValidationError(
+            f"not a COG: no overviews on a {ds.width} x {ds.height} raster"
+        )
+    only = next(iter(shapes)) if len(shapes) == 1 else None
+    return CogInfo(
+        is_cog=True,
+        tiled=True,
+        blocksize=only[1] if only else None,
+        overview_levels=levels,
+    )

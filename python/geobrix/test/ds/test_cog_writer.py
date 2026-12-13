@@ -110,25 +110,22 @@ def test_cog_convert_file_peak_rss_bounded(tmp_path):
 
 
 def test_writer_reads_source_directly_no_heap_copy(tmp_path, monkeypatch):
-    """write() must pass the source path DIRECTLY to cog_convert_file — GDAL
-    reads it natively block-by-block, so the whole source never passes through
-    the Python heap (the only in-worker path that avoids OOM on large sources).
+    """write() hands the source PATH to cog_write — the writer itself never reads or stages the
+    source (cog_write reads it once, in sequence, within its memory budget; a larger one goes
+    through a local temp file, never the Python heap whole).
 
-    Regression guard for the reverted dbutils/copyfileobj staging: assert
-    cog_convert_file receives the exact source path, not a staged copy."""
-    import databricks.labs.gbx.ds.cog_writer as _cw_mod
-
-    seen_src = []
+    Regression guard for the reverted dbutils/copyfileobj staging: assert cog_write receives
+    the exact source path and no bytes."""
+    seen = []
     from databricks.labs.gbx.pyrx.core import analysis as _analysis
 
-    real_convert = _analysis.cog_convert_file
+    real_write = _analysis.cog_write
 
-    def _spy_convert(src, dst, **kwargs):
-        seen_src.append(src)
-        return real_convert(src, dst, **kwargs)
+    def _spy_write(dst, **kwargs):
+        seen.append(kwargs)
+        return real_write(dst, **kwargs)
 
-    monkeypatch.setattr(_cw_mod, "cog_convert_file", _spy_convert, raising=False)
-    monkeypatch.setattr(_analysis, "cog_convert_file", _spy_convert)
+    monkeypatch.setattr(_analysis, "cog_write", _spy_write)
 
     src = tmp_path / "in" / "direct.tif"
     src.parent.mkdir()
@@ -138,10 +135,9 @@ def test_writer_reads_source_directly_no_heap_copy(tmp_path, monkeypatch):
     w = CogGbxWriter(str(out), schema, overwrite=True, cog_blocksize=256)
     msg = w.write(iter([{"path": str(src)}]))
 
-    assert len(seen_src) == 1, "cog_convert_file should be called once"
-    # The exact source path is passed through — no staged/temp copy in between.
-    assert seen_src[0] == str(src), (
-        f"cog_convert_file got {seen_src[0]!r}, expected the source path {str(src)!r} "
+    assert len(seen) == 1, "cog_write should be called once"
+    assert seen[0]["src_path"] == str(src) and seen[0]["raster_bytes"] is None, (
+        f"cog_write got {seen[0]['src_path']!r}, expected the source path {str(src)!r} "
         "(a staged copy would indicate a Python-heap read of the whole source)"
     )
     assert len(msg.paths) == 1 and os.path.exists(msg.paths[0])

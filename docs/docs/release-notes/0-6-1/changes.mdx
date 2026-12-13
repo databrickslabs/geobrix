@@ -280,6 +280,14 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - A VRT read as one raster is checked first: every source, overview, mask and warp source it names (nested VRTs too) must be local, unless remote paths are allowed, and a VRT kind other than a plain or warped mosaic is refused with a `Fix:`. Its open and reads run with GDAL kept off the network.
   - Documented: a directory gives files × windows, duplicate windows are kept, a negative offset is clipped to 0, and `manifest` / `tilesTable` rows keep their own windows.
 
+## Writers {#writers}
+
+- **[`cog_gbx`](../../writers/cog.mdx#how-each-file-is-written) writes each COG in one pass and checks it before it is published.**
+  - The source is read once, in sequence. GDAL's COG driver builds the overviews in memory, and the writer checks the COG layout, block size and overviews in memory. It then copies the file to the Volume whole.
+  - Before, GDAL read the source by name several times over the Volume mount. On Serverless a 1046 x 1046 float32 tile took about 11 s; now it takes about 1 s.
+  - Compression, predictor, block size and overview levels are unchanged, and the pixels are equal.
+  - A source over the memory budget, or one that is not a single plain TIFF, is converted from a local temp file or by name, and checked the same way.
+
 ## Visualization {#vizx}
 
 - **[`plot_pmtiles`](../../api/vizx-pmtiles.mdx) and `pmtiles_layer` colour a vector archive by a tile property.**

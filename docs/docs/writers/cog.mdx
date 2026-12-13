@@ -109,6 +109,18 @@ Each output file passes GDAL's COG validator (`validate_cloud_optimized_geotiff`
 uses GDAL's `driver="COG"` creation path, which produces a genuine, spec-valid COG
 in a single encode pass.
 
+### How each file is written
+
+`cog_gbx` writes each COG in one pass, with no intermediate GeoTIFF:
+
+- **One read.** The writer reads a plain TIFF source once, in sequence, into memory. GDAL's COG driver then reads it there and builds the overviews while it writes.
+- **Checked before it is published.** The writer checks the COG in memory: COG layout, tiled at `cogBlockSize`, overviews present. It does not read the published file back from the Volume.
+- **One copy to the Volume.** The COG goes to local scratch first, then is copied as a whole file. A short copy is removed and the write fails.
+- **A source over the memory budget** is copied to local disk in one read and converted there. The output is the same COG.
+- **A source that is not a single plain TIFF** (a NetCDF subdataset, or a TIFF with an overview or mask file beside it) is converted by name, then checked and published the same way.
+
+Compression, predictor, block size and overview levels are the same as before; the pixels are equal.
+
 ## Prepare then read
 
 The `cog_gbx` writer and reader are designed to work together as a two-step

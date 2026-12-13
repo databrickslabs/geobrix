@@ -126,14 +126,13 @@ def test_whole_file_virtual_is_path_direct(tmp_path, monkeypatch):
     seen_src = []
     from databricks.labs.gbx.pyrx.core import analysis as _analysis
 
-    real_convert = _analysis.cog_convert_file
+    real_write = _analysis.cog_write
 
-    def _spy_convert(src, dst, **kwargs):
-        seen_src.append(src)
-        return real_convert(src, dst, **kwargs)
+    def _spy_write(dst, **kwargs):
+        seen_src.append(kwargs["src_path"])
+        return real_write(dst, **kwargs)
 
-    monkeypatch.setattr(_cw, "cog_convert_file", _spy_convert, raising=False)
-    monkeypatch.setattr(_analysis, "cog_convert_file", _spy_convert)
+    monkeypatch.setattr(_analysis, "cog_write", _spy_write)
 
     # Whole-file detection must read dims from metadata — NOT stage/open the
     # source. Spy _stage_local_if_needed (what open_header would call) and assert

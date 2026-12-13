@@ -224,7 +224,7 @@ def test_a_small_raster_with_no_overviews_to_build_is_valid(tmp_path):
 
 
 def _no_leftovers():
-    return glob.glob(os.path.join(local_temp_root(), "*.tif"))
+    return glob.glob(os.path.join(local_temp_root(), "*"))
 
 
 def test_a_missing_source_raises_and_publishes_nothing(tmp_path):
@@ -862,3 +862,65 @@ def test_prepare_cog_validates_and_publishes_through_cog_write(
         and "CogValidationError" in status2
         and not os.listdir(str(tmp_path / "out2"))
     )
+
+
+# ---------------------------------------------------------------------------
+# the sidecar look-up costs one folder listing, not one lookup per name
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _fresh_listings(tmp_path, monkeypatch):
+    """No kept listing from another test, and a local temp folder of the test's own: leftovers are then its own."""
+    scratch = tmp_path / "gbx-local-temp"
+    scratch.mkdir()
+    monkeypatch.setenv("GBX_LOCAL_TEMP_DIR", str(scratch))
+    _analysis._LISTINGS.clear()
+    yield
+    _analysis._LISTINGS.clear()
+
+
+def test_the_tiles_of_one_folder_share_one_listing(tmp_path, monkeypatch):
+    srcs = [_write_tile(tmp_path / f"t{i}.tif", side=300) for i in range(3)]
+    lists, exists = [], []
+    real_ls, real_ex = os.listdir, os.path.exists
+    monkeypatch.setattr(
+        _analysis.os, "listdir", lambda p: lists.append(p) or real_ls(p)
+    )
+    monkeypatch.setattr(
+        _analysis.os.path, "exists", lambda p: exists.append(p) or real_ex(p)
+    )
+    for i, s in enumerate(srcs):
+        out = str(tmp_path / f"o{i}.tif")
+        assert (
+            cog_write(out, src_path=s, memory_budget=64 << 20, **_ARGS)["mode"]
+            == "memory"
+        )
+    assert lists == [str(tmp_path)]
+    assert [
+        e for e in exists if e.startswith(str(tmp_path / "t"))
+    ] == []  # no lookup of a name by itself
+
+
+def test_a_listing_is_kept_a_few_seconds_only(tmp_path, monkeypatch):
+    src = _write_tile(tmp_path / "t.tif", side=300)
+    assert _analysis._plain_tiff(src)
+    open(str(tmp_path / "t.tfw"), "wb").close()
+    assert _analysis._plain_tiff(src)  # the kept listing does not show it yet
+    clock = {"t": _analysis.time.monotonic() + _analysis._LISTING_KEPT_S + 1}
+    monkeypatch.setattr(_analysis.time, "monotonic", lambda: clock["t"])
+    assert not _analysis._plain_tiff(src)
+
+
+def test_a_folder_that_cannot_be_listed_is_looked_up_name_by_name(
+    tmp_path, monkeypatch
+):
+    src = _write_tile(tmp_path / "t.tif", side=300)
+
+    def _refuse(p):
+        raise PermissionError(p)
+
+    monkeypatch.setattr(_analysis.os, "listdir", _refuse)
+    assert _analysis._plain_tiff(src)
+    open(str(tmp_path / "t.tfw"), "wb").close()
+    assert not _analysis._plain_tiff(src)

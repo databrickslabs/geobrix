@@ -18,6 +18,8 @@ module holds no copy of them.
 import math
 import os
 import shutil
+import threading
+import time
 
 import numpy as np
 from rasterio.io import MemoryFile
@@ -437,13 +439,49 @@ _STEM_SIDECARS = (
 )
 
 
-def _sidecars_of(path: str) -> list:
-    """The names a file beside the TIFF at ``path`` could have, for GDAL to read with it."""
-    stem = os.path.splitext(path)[0]
-    names = [path + ext for ext in _SIDECARS]
-    for ext in _STEM_SIDECARS:
-        names += [stem + ext, stem + ext.upper()]
+def _sidecar_names(path: str) -> set:
+    """The lower-case names a file beside the TIFF at ``path`` could have, for GDAL to read with it."""
+    base = os.path.basename(path)
+    stem = os.path.splitext(base)[0]
+    return {(base + ext).lower() for ext in _SIDECARS} | {
+        (stem + ext).lower() for ext in _STEM_SIDECARS
+    }
+
+
+# A file's sidecars are found from ONE listing of its folder, kept for a few seconds and shared by the tiles of that
+# folder a task writes: on a Volume's FUSE mount each name looked up by itself costs about 0.1 s (20 names are 2.5 s a tile),
+# and a folder listing costs about one lookup. The listing is stale by at most the time kept.
+_LISTING_KEPT_S = 10.0
+_LISTINGS: dict = {}
+_LISTINGS_LOCK = threading.Lock()
+
+
+def _folder_names(folder: str):
+    """The lower-case names in ``folder``, from a listing kept ``_LISTING_KEPT_S`` seconds; None when it cannot be listed."""
+    now = time.monotonic()
+    with _LISTINGS_LOCK:
+        hit = _LISTINGS.get(folder)
+        if hit is not None and now - hit[0] < _LISTING_KEPT_S:
+            return hit[1]
+    try:
+        names = frozenset(n.lower() for n in os.listdir(folder))
+    except OSError:
+        return None
+    with _LISTINGS_LOCK:
+        if len(_LISTINGS) > 64:
+            _LISTINGS.clear()
+        _LISTINGS[folder] = (time.monotonic(), names)
     return names
+
+
+def _has_sidecar(path: str) -> bool:
+    """True when a file beside the TIFF at ``path`` is one GDAL would read with it."""
+    wanted = _sidecar_names(path)
+    names = _folder_names(os.path.dirname(os.path.abspath(path)))
+    if names is None:  # the folder cannot be listed: look the names up one by one
+        folder = os.path.dirname(os.path.abspath(path))
+        return any(os.path.exists(os.path.join(folder, n)) for n in wanted)
+    return bool(wanted & names)
 
 
 def _plain_tiff(path: str) -> bool:
@@ -454,7 +492,7 @@ def _plain_tiff(path: str) -> bool:
                 return False
     except OSError:
         return False
-    return not any(os.path.exists(n) for n in _sidecars_of(path))
+    return not _has_sidecar(path)
 
 
 def cog_write(

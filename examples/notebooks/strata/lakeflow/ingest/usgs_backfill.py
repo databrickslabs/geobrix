@@ -78,10 +78,14 @@ def _add_bundle_dirs():
 # --- the API ----------------------------------------------------------------------------------------------------------------
 
 
+class RateLimited(RuntimeError):
+    """The API asks for a wait longer than the part waits: the fetch stops, what landed is loaded, and the part fails with a Fix."""
+
+
 class Api:
     """GET of the Water Data API with the waits it asks for. `get(url, params)` is a test seam (returns `(status, headers, json)`)."""
 
-    def __init__(self, get=None, sleep=time.sleep, max_wait_s=1800, tries=6):
+    def __init__(self, get=None, sleep=time.sleep, max_wait_s=900, tries=6):
         self._get = get or self._requests_get
         self.sleep, self.max_wait_s, self.tries = sleep, max_wait_s, tries
         self.requests = 0
@@ -114,7 +118,7 @@ class Api:
             if status == 429:
                 wait = float((headers or {}).get("retry-after") or (headers or {}).get("Retry-After") or 60)
                 if wait > self.max_wait_s:
-                    raise RuntimeError(f"the Water Data API asks to wait {wait:.0f} s (its hourly limit). Fix: run the part again later, or set USGS_API_KEY.")
+                    raise RateLimited(f"the Water Data API asks to wait {wait:.0f} s (its hourly limit). Fix: run the part again later, or set USGS_API_KEY.")
                 say(f"... the Water Data API's hourly limit: waiting {wait:.0f} s (attempt {attempt + 1})")
                 self.sleep(wait + 1)
                 continue
@@ -291,8 +295,12 @@ def fetch_window(api, w, dest, local_dir):
     return n
 
 
-def fetch(api, windows_, base, workers=4, force=False):
-    """Fetch every window whose file is not on the Volume. Returns `(fetched, kept, readings)`."""
+FETCH_BUDGET_S = 2400  # a part fetches for at most this long, so the load fits in its hour; the rest waits for the next run
+
+
+def fetch(api, windows_, base, workers=4, force=False, budget_s=FETCH_BUDGET_S, clock=time.time):
+    """Fetch every window whose file is not on the Volume, for at most `budget_s`. Returns `(fetched, kept, readings, stopped)`: `stopped`
+    says why windows were left for the next run (the API's hourly limit, or the time budget), else None."""
     from concurrent.futures import ThreadPoolExecutor
 
     from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_dir
@@ -301,17 +309,34 @@ def fetch(api, windows_, base, workers=4, force=False):
     kept = len(windows_) - len(todo)
     say(f"FETCH {len(todo)} windows to fetch, {kept} kept (on the Volume)")
     local = new_local_temp_dir("gbx_usgs_iv_")
-    done, readings, t0 = 0, 0, time.time()
+    done, readings, t0 = 0, 0, clock()
+    limited = []
+
+    def one(w):
+        if not limited and clock() - t0 > budget_s:
+            limited.append(RateLimited(f"the part fetched for its {budget_s} s. Fix: run the part again: it fetches the windows that are not landed."))
+        if limited:  # the API asked for a long wait, or the time is up: the windows not started yet wait for the next run
+            return None
+        try:
+            return fetch_window(api, w, window_file(base, w), local)
+        except RateLimited as exc:
+            limited.append(exc)
+            return None
+
     try:
         with ThreadPoolExecutor(workers) as pool:
-            for n in pool.map(lambda w: fetch_window(api, w, window_file(base, w), local), todo):
+            for n in pool.map(one, todo):
+                if n is None:
+                    continue
                 done += 1
                 readings += n
                 if done % 25 == 0 or done == len(todo):
-                    say(f"... fetched {done} of {len(todo)} windows, {readings:,} readings, {api.requests} requests in {time.time() - t0:.0f}s")
+                    say(f"... fetched {done} of {len(todo)} windows, {readings:,} readings, {api.requests} requests in {clock() - t0:.0f}s")
     finally:
         shutil.rmtree(local, ignore_errors=True)
-    return done, kept, readings
+    if limited:
+        say(f"FETCH stopped ({limited[0]}): {done} windows fetched in this run, {len(todo) - done} wait for the next run")
+    return done, kept, readings, (str(limited[0]) if limited else None)
 
 
 # --- 3. load ----------------------------------------------------------------------------------------------------------------
@@ -430,14 +455,19 @@ def main(argv=None):
         say("PLAN dry run: nothing fetched or written")
         return 0
     base = f"{root}/{ROOT}"
+    stopped = None
     if "fetch" in steps:
-        done, kept, n = fetch(api, ws, base, workers=ns.workers, force=_truthy(ns.force))
+        done, kept, n, stopped = fetch(api, ws, base, workers=ns.workers, force=_truthy(ns.force))
         say(f"FETCH done: {done} windows fetched ({n:,} readings), {kept} kept, {api.requests} requests, {time.time() - t0:.0f}s")
     if "load" in steps:
         from pyspark.sql import SparkSession
 
         spark = SparkSession.builder.getOrCreate()
         load(spark, f"{c['catalog']}.{c['schema']}.telemetry_raw", ws, base)
+    if stopped:
+        # what landed is in telemetry_raw; the part still fails, so the run shows that windows are missing
+        missing = sum(1 for w in ws if not os.path.exists(window_file(base, w)))
+        raise RuntimeError(f"{missing} of {len(ws)} windows are not landed yet: {stopped}")
     return 0
 
 

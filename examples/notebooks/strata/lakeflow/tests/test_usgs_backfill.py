@@ -83,7 +83,7 @@ def test_429_waits_the_retry_after_and_a_long_wait_is_a_fix():
     assert api.get(f"{B.API}/collections/monitoring-locations/items", {"county_code": "301"})["features"]
     assert waited == [8.0] and api.requests == 2
     api = B.Api(get=lambda u, p: (429, {"retry-after": "99999"}, None), sleep=lambda s: None)
-    with pytest.raises(RuntimeError, match="Fix"):
+    with pytest.raises(B.RateLimited, match="Fix"):
         api.get(f"{B.API}/collections/continuous/items", {})
     with pytest.raises(RuntimeError, match="not an https link"):
         api.get("https://example.com/x")
@@ -93,8 +93,8 @@ def test_fetch_lands_numbers_of_its_own_series_and_keeps_what_is_there(tmp_path)
     fake = FakeApi()
     api = B.Api(get=fake, sleep=lambda s: None)
     ws = [w for w in B.plan(api, datetime(2025, 6, 3, tzinfo=UTC), PARAMETERS) if w["site"] == "USGS-B"]
-    done, kept, n = B.fetch(api, ws, str(tmp_path))
-    assert (done, kept, n) == (1, 0, 3)  # "Ice" and the other sensor's reading are left out
+    done, kept, n, stopped = B.fetch(api, ws, str(tmp_path))
+    assert (done, kept, n, stopped) == (1, 0, 3, None)  # "Ice" and the other sensor's reading are left out
     lines = [json.loads(x) for x in gzip.open(B.window_file(str(tmp_path), ws[0]), "rt")]
     assert [x["value"] for x in lines] == [10.0, 11.0, 12.0]
     calls = len(fake.calls)
@@ -126,3 +126,27 @@ def test_raw_rows_are_what_the_producer_sends_and_parse_as_telemetry(spark, tmp_
     r = sorted(silver, key=lambda r: r.ts)[0]
     assert (r.gauge_id, r.value, r.unit, r.parameter, r.site_name) == ("USGS-B", 10.0, "ft^3/s", "depth to water", "WELL B")
     assert r.source_ts == r.ts
+
+
+def test_a_long_wait_stops_the_fetch_and_keeps_what_landed(tmp_path):
+    fake = FakeApi()
+    api = B.Api(get=fake, sleep=lambda s: None)
+    ws = [w for w in B.plan(api, datetime(2026, 12, 11, tzinfo=UTC), PARAMETERS) if w["site"] == "USGS-A"][:6]
+    calls = {"n": 0}
+
+    def get(url, params):
+        calls["n"] += 1
+        return fake(url, params) if calls["n"] <= 2 else (429, {"retry-after": "99999"}, None)
+
+    api = B.Api(get=get, sleep=lambda s: None)
+    done, kept, n, stopped = B.fetch(api, ws, str(tmp_path), workers=1)
+    assert done == 2 and "Fix" in stopped
+    assert sum(Path(B.window_file(str(tmp_path), w)).exists() for w in ws) == 2
+
+
+def test_the_time_budget_leaves_the_rest_for_the_next_run(tmp_path):
+    api = B.Api(get=FakeApi(), sleep=lambda s: None)
+    ws = [w for w in B.plan(api, datetime(2026, 12, 11, tzinfo=UTC), PARAMETERS) if w["site"] == "USGS-A"][:4]
+    ticks = iter([0, 0, 1, 99, 99, 99, 99, 99])
+    done, _, _, stopped = B.fetch(api, ws, str(tmp_path), workers=1, budget_s=10, clock=lambda: next(ticks))
+    assert done == 2 and "run the part again" in stopped

@@ -162,10 +162,12 @@ def test_the_scale_variable_defaults_to_hero_and_every_scale_task_passes_it_on()
     job = BUNDLE["resources"]["jobs"]["strata_lf_scale"]
     # every scale job carries the tag that the billing report reads
     assert job["tags"] == {"strata_scale": "a"} and job["max_concurrent_runs"] == 1
+    # cost-optimized Serverless unless a target says otherwise
+    assert job["performance_target"] == "${var.scale_performance_target}" and v["scale_performance_target"]["default"] == "STANDARD"
     for key, t in _job_tasks("strata_lf_scale").items():
         if key != "scale_stats":
             assert _param(t, "--scale") == "${var.scale}", key
-        assert t["max_retries"] == 0 and t["disable_auto_optimization"] is True and t["timeout_seconds"] <= 3000, key
+        assert t["max_retries"] == 0 and t["disable_auto_optimization"] is True and 600 <= t["timeout_seconds"] <= 3600, key
         assert t["environment_key"] == "scale_env"
     env = job["environments"][0]
     assert env["environment_key"] == "scale_env" and "${var.gbx_wheel}[databricks,stac]" in env["spec"]["dependencies"]
@@ -184,20 +186,26 @@ def test_the_scale_parts_match_the_tier_and_run_after_the_manifest():
     for group, step, count in ((naip, "naip", len(naip)), (dem, "dem1m", len(dem)), (vec, "vectors", len(vec))):
         assert [int(_param(tasks[k], "--part")) for k in group] == list(range(1, count + 1))
         assert {_param(tasks[k], "--parts") for k in group} == {str(count)} and {_param(tasks[k], "--step") for k in group} == {step}
-    for k in naip + dem:
-        assert [d["task_key"] for d in tasks[k]["depends_on"]] == ["scale_manifest"]
-    assert all("depends_on" not in tasks[k] for k in vec + ["scale_manifest"])
+    # fail fast: part 1 of each fan-out stage runs alone first, as the smoke, and the other parts wait for it
+    for group, first_deps in ((naip, ["scale_manifest"]), (dem, ["scale_manifest"]), (vec, None)):
+        p1 = group[0] if group[0].endswith("_p1") else sorted(group)[0]
+        assert ([d["task_key"] for d in tasks[p1].get("depends_on", [])] or None) == first_deps, p1
+        assert all([d["task_key"] for d in tasks[k]["depends_on"]] == [p1] for k in group if k != p1)
+    assert "depends_on" not in tasks["scale_manifest"]
     assert {d["task_key"] for d in tasks["scale_rasters"]["depends_on"]} == set(naip + dem)
     assert {d["task_key"] for d in tasks["scale_load"]["depends_on"]} == set(vec) and _param(tasks["scale_load"], "--step") == "load"
     assert [d["task_key"] for d in tasks["scale_screening"]["depends_on"]] == ["scale_load"]
     change = sorted((k for k in tasks if re.fullmatch(r"scale_change_p\d+", k)), key=lambda k: int(k.rsplit("p", 1)[1]))
     assert [int(_param(tasks[k], "--part")) for k in change] == list(range(1, len(change) + 1))
     assert {_param(tasks[k], "--parts") for k in change} == {str(len(change))} and {_param(tasks[k], "--step") for k in change} == {"derive"}
-    assert all([d["task_key"] for d in tasks[k]["depends_on"]] == ["scale_rasters"] for k in change)
+    assert [d["task_key"] for d in tasks["scale_change_p1"]["depends_on"]] == ["scale_rasters"]
+    assert all([d["task_key"] for d in tasks[k]["depends_on"]] == ["scale_change_p1"] for k in change[1:])
     assert {d["task_key"] for d in tasks["scale_change_polygons"]["depends_on"]} == set(change)
     slope = sorted((k for k in tasks if re.fullmatch(r"scale_terrain_slope_p\d+", k)), key=lambda k: int(k.rsplit("p", 1)[1]))
     assert [int(_param(tasks[k], "--part")) for k in slope] == list(range(1, len(slope) + 1)) and {_param(tasks[k], "--step") for k in slope} == {"slope"}
-    assert all([d["task_key"] for d in tasks[k]["depends_on"]] == ["scale_rasters"] for k in slope)
+    # the slope wave starts after the change wave (side by side they slowed each other past their timeouts), part 1 first
+    assert {d["task_key"] for d in tasks["scale_terrain_slope_p1"]["depends_on"]} == {"scale_rasters", "scale_change_polygons"}
+    assert all([d["task_key"] for d in tasks[k]["depends_on"]] == ["scale_terrain_slope_p1"] for k in slope[1:])
     for key, product in (("scale_terrain_mosaic", "slope_1m"), ("scale_terrain_mosaic_overlay", "slope_overlay_1m")):
         assert _param(tasks[key], "--step") == "mosaic" and _param(tasks[key], "--product") == product
     assert {d["task_key"] for d in tasks["scale_terrain_mosaic"]["depends_on"]} == set(slope)

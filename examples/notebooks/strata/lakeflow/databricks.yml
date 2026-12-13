@@ -81,6 +81,8 @@ variables:
   scale: {default: hero}
   # "true" makes a scale part fetch every file again, whatever is on the Volume; otherwise it fetches what is missing or fails its check.
   scale_force: {default: "false"}
+  # The Serverless performance target of strata_lf_scale: STANDARD (cost-optimized, the default) or PERFORMANCE_OPTIMIZED.
+  scale_performance_target: {default: STANDARD}
 
 resources:
   pipelines:
@@ -462,6 +464,16 @@ resources:
     strata_lf_scale:
       name: strata_lf_scale
       max_concurrent_runs: 1
+      # STANDARD (cost-optimized Serverless) unless the target sets the variable: the tier is batch work, not interactive
+      performance_target: ${var.scale_performance_target}
+      # Fail fast: part 1 of each fan-out stage runs alone and the other parts wait for it; the slope wave waits for the change wave
+      # (side by side they slowed each other past their timeouts). Timeouts, from the dev runs of 2026-12-12/13 (smoke, then the
+      # slowest part seen), with margin:
+      #   manifest 163 s -> 900; naip 458-537 s -> 1200; dem 164-212 s -> 900; vectors p1 913 s -> 1800, wells bands 549-1511 s
+      #   -> 2400, pipeline bands 116-386 s -> 1200, leases 1372 s -> 2400, p13 (NM wells, a slow server) 2949 s -> 3600;
+      #   load 473 s -> 1200; screening 144 s -> 900; rasters 221 s -> 900; change p1 661 s -> 1200, p2-p12 2389-2537 s at 18
+      #   parts at once -> 3000; polygons 1721 s -> 2700; slope p1 1405 s -> 2400, p2-p8 (alone, overlay only) 1684-2044 s -> 3600;
+      #   mosaic 1408 s (first scan) -> 2400, overlay 678-977 s -> 1800; terrain tiles not yet measured -> 3000; stats 230 s -> 1200.
       tags:
         strata_scale: a
       tasks:
@@ -492,7 +504,7 @@ resources:
             - task_key: scale_manifest
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 2400
+          timeout_seconds: 1200
           spark_python_task:
             python_file: ./land/scale_task.py
             parameters:
@@ -515,10 +527,10 @@ resources:
           environment_key: scale_env
         - task_key: scale_naip_p2
           depends_on:
-            - task_key: scale_manifest
+            - task_key: scale_naip_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 2400
+          timeout_seconds: 1200
           spark_python_task:
             python_file: ./land/scale_task.py
             parameters:
@@ -541,10 +553,10 @@ resources:
           environment_key: scale_env
         - task_key: scale_naip_p3
           depends_on:
-            - task_key: scale_manifest
+            - task_key: scale_naip_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 2400
+          timeout_seconds: 1200
           spark_python_task:
             python_file: ./land/scale_task.py
             parameters:
@@ -567,10 +579,10 @@ resources:
           environment_key: scale_env
         - task_key: scale_naip_p4
           depends_on:
-            - task_key: scale_manifest
+            - task_key: scale_naip_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 2400
+          timeout_seconds: 1200
           spark_python_task:
             python_file: ./land/scale_task.py
             parameters:
@@ -597,7 +609,7 @@ resources:
             - task_key: scale_manifest
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 2400
+          timeout_seconds: 900
           spark_python_task:
             python_file: ./land/scale_task.py
             parameters:
@@ -620,10 +632,10 @@ resources:
           environment_key: scale_env
         - task_key: scale_dem_p2
           depends_on:
-            - task_key: scale_manifest
+            - task_key: scale_dem_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 2400
+          timeout_seconds: 900
           spark_python_task:
             python_file: ./land/scale_task.py
             parameters:
@@ -648,7 +660,7 @@ resources:
         - task_key: scale_vectors_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 1800
           spark_python_task:
             python_file: ./land/scale_task.py
             parameters:
@@ -671,9 +683,11 @@ resources:
           environment_key: scale_env
         # Vectors, part 2 of 13: the Texas wells (RRC, 1.4 million), longitude band 1 of 5 (the server pages too slowly for one part).
         - task_key: scale_vectors_p2
+          depends_on:
+            - task_key: scale_vectors_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 2400
           spark_python_task:
             python_file: ./land/scale_task.py
             parameters:
@@ -696,9 +710,11 @@ resources:
           environment_key: scale_env
         # Vectors, part 3 of 13: the RRC pipelines (layer 13), longitude band 1 of 5.
         - task_key: scale_vectors_p3
+          depends_on:
+            - task_key: scale_vectors_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 1200
           spark_python_task:
             python_file: ./land/scale_task.py
             parameters:
@@ -721,9 +737,11 @@ resources:
           environment_key: scale_env
         # Vectors, part 4 of 13: the federal (BLM) and state (GLO) leases and the RRC survey abstracts.
         - task_key: scale_vectors_p4
+          depends_on:
+            - task_key: scale_vectors_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 2400
           spark_python_task:
             python_file: ./land/scale_task.py
             parameters:
@@ -746,9 +764,11 @@ resources:
           environment_key: scale_env
         # Vectors, part 5 of 13: the Texas wells, longitude band 2 of 5.
         - task_key: scale_vectors_p5
+          depends_on:
+            - task_key: scale_vectors_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 2400
           spark_python_task:
             python_file: ./land/scale_task.py
             parameters:
@@ -771,9 +791,11 @@ resources:
           environment_key: scale_env
         # Vectors, part 6 of 13: the Texas wells, longitude band 3 of 5.
         - task_key: scale_vectors_p6
+          depends_on:
+            - task_key: scale_vectors_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 2400
           spark_python_task:
             python_file: ./land/scale_task.py
             parameters:
@@ -796,9 +818,11 @@ resources:
           environment_key: scale_env
         # Vectors, part 7 of 13: the Texas wells, longitude band 4 of 5.
         - task_key: scale_vectors_p7
+          depends_on:
+            - task_key: scale_vectors_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 2400
           spark_python_task:
             python_file: ./land/scale_task.py
             parameters:
@@ -821,9 +845,11 @@ resources:
           environment_key: scale_env
         # Vectors, part 8 of 13: the Texas wells, longitude band 5 of 5.
         - task_key: scale_vectors_p8
+          depends_on:
+            - task_key: scale_vectors_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 2400
           spark_python_task:
             python_file: ./land/scale_task.py
             parameters:
@@ -846,9 +872,11 @@ resources:
           environment_key: scale_env
         # Vectors, part 9 of 13: the RRC pipelines (layer 13), longitude band 2 of 5.
         - task_key: scale_vectors_p9
+          depends_on:
+            - task_key: scale_vectors_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 1200
           spark_python_task:
             python_file: ./land/scale_task.py
             parameters:
@@ -871,9 +899,11 @@ resources:
           environment_key: scale_env
         # Vectors, part 10 of 13: the RRC pipelines (layer 13), longitude band 3 of 5.
         - task_key: scale_vectors_p10
+          depends_on:
+            - task_key: scale_vectors_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 1200
           spark_python_task:
             python_file: ./land/scale_task.py
             parameters:
@@ -896,9 +926,11 @@ resources:
           environment_key: scale_env
         # Vectors, part 11 of 13: the RRC pipelines (layer 13), longitude band 4 of 5.
         - task_key: scale_vectors_p11
+          depends_on:
+            - task_key: scale_vectors_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 1200
           spark_python_task:
             python_file: ./land/scale_task.py
             parameters:
@@ -921,9 +953,11 @@ resources:
           environment_key: scale_env
         # Vectors, part 12 of 13: the RRC pipelines (layer 13), longitude band 5 of 5.
         - task_key: scale_vectors_p12
+          depends_on:
+            - task_key: scale_vectors_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 1200
           spark_python_task:
             python_file: ./land/scale_task.py
             parameters:
@@ -946,9 +980,11 @@ resources:
           environment_key: scale_env
         # Vectors, part 13 of 13: the RRC pipelines of layer 14, the New Mexico wells (OCD) and the EIA pipelines.
         - task_key: scale_vectors_p13
+          depends_on:
+            - task_key: scale_vectors_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 3600
           spark_python_task:
             python_file: ./land/scale_task.py
             parameters:
@@ -980,7 +1016,7 @@ resources:
             - task_key: scale_dem_p2
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 1800
+          timeout_seconds: 900
           spark_python_task:
             python_file: ./land/scale_task.py
             parameters:
@@ -1016,7 +1052,7 @@ resources:
             - task_key: scale_vectors_p13
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 2400
+          timeout_seconds: 1200
           spark_python_task:
             python_file: ./land/scale_task.py
             parameters:
@@ -1038,7 +1074,7 @@ resources:
             - task_key: scale_load
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 2400
+          timeout_seconds: 900
           spark_python_task:
             python_file: ./serving/scale_screening.py
             parameters:
@@ -1070,7 +1106,7 @@ resources:
             - task_key: scale_rasters
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 1200
           spark_python_task:
             python_file: ./tiles/scale_change.py
             parameters:
@@ -1091,7 +1127,7 @@ resources:
           environment_key: scale_env
         - task_key: scale_change_p2
           depends_on:
-            - task_key: scale_rasters
+            - task_key: scale_change_p1
           max_retries: 0
           disable_auto_optimization: true
           timeout_seconds: 3000
@@ -1115,7 +1151,7 @@ resources:
           environment_key: scale_env
         - task_key: scale_change_p3
           depends_on:
-            - task_key: scale_rasters
+            - task_key: scale_change_p1
           max_retries: 0
           disable_auto_optimization: true
           timeout_seconds: 3000
@@ -1139,7 +1175,7 @@ resources:
           environment_key: scale_env
         - task_key: scale_change_p4
           depends_on:
-            - task_key: scale_rasters
+            - task_key: scale_change_p1
           max_retries: 0
           disable_auto_optimization: true
           timeout_seconds: 3000
@@ -1163,7 +1199,7 @@ resources:
           environment_key: scale_env
         - task_key: scale_change_p5
           depends_on:
-            - task_key: scale_rasters
+            - task_key: scale_change_p1
           max_retries: 0
           disable_auto_optimization: true
           timeout_seconds: 3000
@@ -1187,7 +1223,7 @@ resources:
           environment_key: scale_env
         - task_key: scale_change_p6
           depends_on:
-            - task_key: scale_rasters
+            - task_key: scale_change_p1
           max_retries: 0
           disable_auto_optimization: true
           timeout_seconds: 3000
@@ -1211,7 +1247,7 @@ resources:
           environment_key: scale_env
         - task_key: scale_change_p7
           depends_on:
-            - task_key: scale_rasters
+            - task_key: scale_change_p1
           max_retries: 0
           disable_auto_optimization: true
           timeout_seconds: 3000
@@ -1235,7 +1271,7 @@ resources:
           environment_key: scale_env
         - task_key: scale_change_p8
           depends_on:
-            - task_key: scale_rasters
+            - task_key: scale_change_p1
           max_retries: 0
           disable_auto_optimization: true
           timeout_seconds: 3000
@@ -1259,7 +1295,7 @@ resources:
           environment_key: scale_env
         - task_key: scale_change_p9
           depends_on:
-            - task_key: scale_rasters
+            - task_key: scale_change_p1
           max_retries: 0
           disable_auto_optimization: true
           timeout_seconds: 3000
@@ -1283,7 +1319,7 @@ resources:
           environment_key: scale_env
         - task_key: scale_change_p10
           depends_on:
-            - task_key: scale_rasters
+            - task_key: scale_change_p1
           max_retries: 0
           disable_auto_optimization: true
           timeout_seconds: 3000
@@ -1307,7 +1343,7 @@ resources:
           environment_key: scale_env
         - task_key: scale_change_p11
           depends_on:
-            - task_key: scale_rasters
+            - task_key: scale_change_p1
           max_retries: 0
           disable_auto_optimization: true
           timeout_seconds: 3000
@@ -1331,7 +1367,7 @@ resources:
           environment_key: scale_env
         - task_key: scale_change_p12
           depends_on:
-            - task_key: scale_rasters
+            - task_key: scale_change_p1
           max_retries: 0
           disable_auto_optimization: true
           timeout_seconds: 3000
@@ -1369,7 +1405,7 @@ resources:
             - task_key: scale_change_p12
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 2400
+          timeout_seconds: 2700
           spark_python_task:
             python_file: ./tiles/scale_change.py
             parameters:
@@ -1389,9 +1425,10 @@ resources:
         - task_key: scale_terrain_slope_p1
           depends_on:
             - task_key: scale_rasters
+            - task_key: scale_change_polygons
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 2400
           spark_python_task:
             python_file: ./tiles/scale_terrain.py
             parameters:
@@ -1412,10 +1449,10 @@ resources:
           environment_key: scale_env
         - task_key: scale_terrain_slope_p2
           depends_on:
-            - task_key: scale_rasters
+            - task_key: scale_terrain_slope_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 3600
           spark_python_task:
             python_file: ./tiles/scale_terrain.py
             parameters:
@@ -1436,10 +1473,10 @@ resources:
           environment_key: scale_env
         - task_key: scale_terrain_slope_p3
           depends_on:
-            - task_key: scale_rasters
+            - task_key: scale_terrain_slope_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 3600
           spark_python_task:
             python_file: ./tiles/scale_terrain.py
             parameters:
@@ -1460,10 +1497,10 @@ resources:
           environment_key: scale_env
         - task_key: scale_terrain_slope_p4
           depends_on:
-            - task_key: scale_rasters
+            - task_key: scale_terrain_slope_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 3600
           spark_python_task:
             python_file: ./tiles/scale_terrain.py
             parameters:
@@ -1484,10 +1521,10 @@ resources:
           environment_key: scale_env
         - task_key: scale_terrain_slope_p5
           depends_on:
-            - task_key: scale_rasters
+            - task_key: scale_terrain_slope_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 3600
           spark_python_task:
             python_file: ./tiles/scale_terrain.py
             parameters:
@@ -1508,10 +1545,10 @@ resources:
           environment_key: scale_env
         - task_key: scale_terrain_slope_p6
           depends_on:
-            - task_key: scale_rasters
+            - task_key: scale_terrain_slope_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 3600
           spark_python_task:
             python_file: ./tiles/scale_terrain.py
             parameters:
@@ -1532,10 +1569,10 @@ resources:
           environment_key: scale_env
         - task_key: scale_terrain_slope_p7
           depends_on:
-            - task_key: scale_rasters
+            - task_key: scale_terrain_slope_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 3600
           spark_python_task:
             python_file: ./tiles/scale_terrain.py
             parameters:
@@ -1556,10 +1593,10 @@ resources:
           environment_key: scale_env
         - task_key: scale_terrain_slope_p8
           depends_on:
-            - task_key: scale_rasters
+            - task_key: scale_terrain_slope_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 3600
           spark_python_task:
             python_file: ./tiles/scale_terrain.py
             parameters:
@@ -1590,7 +1627,7 @@ resources:
             - task_key: scale_terrain_slope_p8
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 1800
+          timeout_seconds: 2400
           spark_python_task:
             python_file: ./tiles/scale_terrain.py
             parameters:
@@ -1660,7 +1697,7 @@ resources:
             - task_key: scale_terrain_tiles
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 1800
+          timeout_seconds: 1200
           spark_python_task:
             python_file: ./serving/scale_stats.py
             parameters:

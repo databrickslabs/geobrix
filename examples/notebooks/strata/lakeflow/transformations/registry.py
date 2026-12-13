@@ -7,6 +7,7 @@ from _config import cfg
 from _operators import operator_by_api
 from _prep import (
     PUBLIC_LAND_SOURCES,
+    prep_emit_plumes,
     prep_federal_land,
     prep_pipelines,
     prep_roads,
@@ -17,6 +18,7 @@ from _prep import (
 from _stats import TABLE_COMMENT, registry_rows, schema_ddl
 from pyspark import pipelines as dp
 from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
 
 BLM_FIX = "BLM surface repaired and dissolved into feature blm_surface_nm (st_makevalid, st_union_agg)"
 
@@ -53,6 +55,9 @@ def assets():
         ),
         registry_rows(prep_pipelines(bronze("bronze_pipelines")), "strata.pipelines", "GeoJSON", versions=versions(spark, c, "bronze_pipelines")),
         registry_rows(prep_roads(spark.read.table("bronze_overture_roads")), "strata.roads", "GeoParquet", source_crs="OGC:CRS84"),
+        # no EMIT landed (no Earthdata secret): the table is empty and there is no row
+        registry_rows(prep_emit_plumes(spark.read.table("bronze_emit_plumes")), "strata.emit_plumes", "GeoJSON", source_crs="EPSG:4326",
+                      fixes=["plume outlines of the EMIT CH4PLMMETA files, one feature for each plume complex"]).where(F.col("rows") > 0),
     ]  # fmt: skip
     rows += [
         registry_rows(src.prep(bronze(src.bronze)), src.asset_id, src.fmt, fixes=list(src.fixes), versions=versions(spark, c, src.bronze))

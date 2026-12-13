@@ -143,6 +143,47 @@ SQ = [[-103.66, 31.89], [-103.64, 31.89], [-103.64, 31.91], [-103.66, 31.91], [-
 
 
 @pytest.mark.spatial_types
+@pytest.mark.parametrize("make", ["missing", "empty", "other_files"])
+def test_a_missing_or_empty_folder_gives_an_empty_table_and_lists_nothing_through_geobrix(spark, tmp_path, monkeypatch, make):
+    """Building the pipeline graph with no EMIT: no GeoBrix listing and no Spark read of the Volume, only one directory scan."""
+    import _emit
+    from databricks.labs.gbx.ds import _listing
+    from databricks.labs.gbx.sample import EmitDownloader
+
+    def boom(*a, **k):
+        raise AssertionError("the folder was listed or read")
+
+    monkeypatch.setattr(_listing, "list_files", boom)
+    monkeypatch.setattr(EmitDownloader, "read_plumes", boom)
+    folder = tmp_path / "emit"
+    if make != "missing":
+        folder.mkdir()
+    if make == "other_files":
+        (folder / "EMIT_L2B_CH4PLM_002_x.tif").write_text("x")  # a COG with no outline file is not a plume row
+    out = _emit.bronze_plumes(spark, str(folder), None)
+    assert out.count() == 0 and "plume_geom" in out.columns
+
+
+@pytest.mark.spatial_types
+def test_the_registry_has_a_row_for_the_plumes_and_none_when_nothing_landed(spark, tmp_path):
+    from _emit import bronze_plumes
+    from _prep import prep_emit_plumes
+    from _stats import registry_rows
+    from pyspark.sql import functions as F
+
+    empty = registry_rows(prep_emit_plumes(bronze_plumes(spark, str(tmp_path / "none"), None), geo=SHAPELY), "strata.emit_plumes", "GeoJSON", geo=SHAPELY, source_crs="EPSG:4326")
+    assert empty.where(F.col("rows") > 0).count() == 0
+    _write_plume(tmp_path, "a", SQ)
+    _write_plume(tmp_path, "b", SQ, **{"DCID": "77"})
+    inv = spark.createDataFrame([("emit", "abc", 99)], "source string, sha256 string, bytes long").selectExpr("source", "cast('2026-12-13 00:00:00' as timestamp) fetched_at", "sha256", "bytes")
+    row = registry_rows(prep_emit_plumes(bronze_plumes(spark, str(tmp_path), inv), geo=SHAPELY), "strata.emit_plumes", "GeoJSON", geo=SHAPELY, source_crs="EPSG:4326").where(F.col("rows") > 0).collect()
+    assert len(row) == 1
+    r = row[0]
+    assert (r.asset_id, r.layer, r.format, r.source_crs, r.source_srid, r.rows, r.invalid_rows) == ("strata.emit_plumes", "emit_plumes", "GeoJSON", "EPSG:4326", 4326, 2, 0)
+    assert r.vertices_max == 5 and r.source_path == str(tmp_path)
+
+
+@pytest.mark.spatial_types
 def test_no_plume_file_gives_empty_tables_with_the_same_columns(spark, tmp_path):
     from _emit import bronze_plumes, silver_plumes
 

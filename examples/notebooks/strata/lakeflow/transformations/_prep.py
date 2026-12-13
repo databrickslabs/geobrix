@@ -424,6 +424,19 @@ def prep_roads(df, geo=PRODUCT, asset_id="strata.roads"):
     ).withColumn(SRC_INVALID, invalid_flag(geo))
 
 
+def prep_emit_plumes(df, geo=PRODUCT, asset_id="strata.emit_plumes"):
+    """The EMIT plume outlines (`bronze_emit_plumes`): the GeoJSON gives WGS 84 lon/lat, WKB with no SRID of its own."""
+    return df.select(
+        F.lit(asset_id).alias("asset_id"),
+        F.concat_ws("_", F.coalesce(F.col("dcid"), F.lit("na")), F.col("plume_id")).alias("feature_id"),
+        F.col("max_conc_ppmm"),
+        F.col("emission_rate_kg_hr"),
+        *_lineage(df),
+        geo.from_wkb(F.col("plume_geom"), F.lit(4326)).alias(GEOM),
+        F.lit(4326).alias(SRID),
+    ).withColumn(SRC_INVALID, invalid_flag(geo))
+
+
 def _tx_status(d):
     return (
         F.when(d.isNull(), "Unknown")

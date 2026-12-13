@@ -6,11 +6,12 @@ with no wind match stores its numbers as the text "NA") and gives typed columns.
 tables are empty with the same columns, and everything downstream runs on no rows.
 """
 
+import os
+
 from _geo import GEOM, PRODUCT, has_geometry
 from pyspark.sql import functions as F
 
 SOURCE = "emit"
-META_PATTERN = r".*/[^/]*CH4PLMMETA[^/]*\.json$"
 LINEAGE = ["_source_path", "_source_mtime", "_source_hash", "_source_size"]
 PLUME_DDL = (
     "plume_id STRING, utc_observed STRING, orbit STRING, dcid STRING, max_conc_ppmm DOUBLE, lat_max DOUBLE, lon_max DOUBLE, "
@@ -20,19 +21,20 @@ PLUME_DDL = (
 LINEAGE_DDL = "_source_path STRING, _source_mtime TIMESTAMP, _source_hash STRING, _source_size BIGINT"
 
 
-def meta_files(folder):
-    from databricks.labs.gbx.ds._listing import list_files
-
+def has_meta_files(folder):
+    """True when `folder` holds a `CH4PLMMETA` file. A folder that is missing or empty is False, answered by one directory entry scan: no
+    GeoBrix listing, no Spark read, so building the pipeline graph with no EMIT does no more than this."""
     try:
-        return list_files(folder, META_PATTERN, recursive=False, raise_on_empty=False)
-    except (OSError, ValueError):  # no folder: EMIT was not landed
-        return []
+        with os.scandir(folder) as it:
+            return any("CH4PLMMETA" in e.name and e.name.endswith(".json") for e in it)
+    except OSError:  # no folder (or a Volume that cannot be listed): EMIT was not landed
+        return False
 
 
 def bronze_plumes(spark, folder, inventory):
     """One row for each plume complex of the `CH4PLMMETA` files in `folder`, with the lineage of the land inventory row `inventory`
     (a DataFrame of the `emit` row, or None). No file gives an empty frame of the same columns."""
-    if not meta_files(folder):
+    if not has_meta_files(folder):
         return spark.createDataFrame([], f"{PLUME_DDL}, {LINEAGE_DDL}")
     from databricks.labs.gbx.sample import EmitDownloader
 

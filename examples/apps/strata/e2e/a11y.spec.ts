@@ -8,7 +8,7 @@ const STEPS = [
   { kind: "map", hash: "#basin/0", id: "basin-map" },
   { kind: "panel", hash: "#registration/1", id: "reg-registry" },
   { kind: "panel over the map", hash: "#raster/3", id: "ras-stats" },
-  { kind: "wide panel", hash: "#engines/1", id: "eng-compare" },
+  { kind: "wide panel", hash: "#engines/2", id: "eng-compare" },
 ] as const;
 
 for (const theme of THEMES) {
@@ -49,7 +49,7 @@ for (const theme of THEMES) {
     for (const [x, y] of [[560, 200], [940, 200], [940, 440]]) await page.mouse.click(x, y);
     await page.mouse.dblclick(560, 440);
     await expect(page.locator('.aoi-opt[data-aoi="drawn"]')).toHaveAttribute("aria-pressed", "true");
-    for (const hash of ["#raster/3", "#engines/1"]) {
+    for (const hash of ["#raster/3", "#engines/2"]) {
       await page.evaluate((h) => (window.location.hash = h), hash);
       await expect(page.locator(".aoi-note")).toContainText("needs live mode");
       const results = await new AxeBuilder({ page }).analyze();

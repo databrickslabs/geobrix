@@ -61,7 +61,7 @@ describe("explainer claims", () => {
 
   test("Lakehouse//RT copy says it is in Public Preview", () => {
     const rt = Object.entries(explainers).filter(([, e]) => `${e.lead} ${(e.claims ?? []).map((c) => c.text).join(" ")}`.includes("Lakehouse//RT") || /real-time engine/i.test(e.lead));
-    expect(rt.map(([k]) => k).sort()).toEqual(["architecture-new", "eng-compare", "eng-one-copy", "eng-tiles"]);
+    expect(rt.map(([k]) => k).sort()).toEqual(["architecture-new", "eng-compare", "eng-one-copy", "eng-serving", "eng-tiles"]);
     // The engine panel's line for RT says it too.
     expect(explainers["eng-compare"].why?.rt).toMatch(/Lakehouse\/\/RT, in Public Preview/);
     for (const [key, e] of rt) {

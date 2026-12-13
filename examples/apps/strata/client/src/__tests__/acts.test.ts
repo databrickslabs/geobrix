@@ -26,12 +26,12 @@ describe("content/acts.yaml", () => {
     for (const a of acts.acts) expect(a.minutes, a.id).toBeUndefined();
     const derived = acts.acts.map((a: TimedAct) => [a.id, actSeconds(a).critical, actSeconds(a).full, derivedMinutes(a)]);
     expect(derived).toEqual([
-      ["architecture", 280, 325, 5],
+      ["architecture", 280, 365, 6],
       ["basin", 75, 75, 1],
       ["registration", 220, 415, 7],
       ["raster", 470, 555, 9],
       ["telemetry", 210, 210, 4],
-      ["engines", 330, 330, 6],
+      ["engines", 400, 400, 7],
       ["agent", 105, 135, 2],
     ]);
   });
@@ -48,7 +48,7 @@ describe("content/acts.yaml", () => {
     const first = (a: { steps: { id: string }[] }) => a.steps[0].id;
     expect(first(acts.acts[0])).toBe("architecture-overview");
     expect(first(acts.acts[1])).toBe("basin-map");
-    expect(acts.acts[0].steps.map((s: { id: string }) => s.id)).toEqual(["architecture-overview", "architecture-scale", "architecture-line", "architecture-new", "architecture-next"]);
+    expect(acts.acts[0].steps.map((s: { id: string }) => s.id)).toEqual(["architecture-overview", "architecture-serving", "architecture-scale", "architecture-line", "architecture-new", "architecture-next"]);
     expect(acts.acts[6].steps.map((s: { id: string }) => s.id)).toEqual(["agent-genie", "agent-return"]);
   });
 
@@ -142,7 +142,7 @@ describe("skim steps in the act script", () => {
   const list = acts.acts as { id: string; minutes: number; steps: { id: string; kind: string; skim?: boolean; seconds?: number }[] }[];
   const all = list.flatMap((a) => a.steps);
   test("the deep-dive architecture builds and the raster extras are marked, and no step the story needs is", () => {
-    expect(all.filter((s) => s.skim).map((s) => s.id)).toEqual(["architecture-new", "reg-types", "reg-lods", "ras-contours", "ras-download", "agent-return"]);
+    expect(all.filter((s) => s.skim).map((s) => s.id)).toEqual(["architecture-serving", "architecture-new", "reg-types", "reg-lods", "ras-contours", "ras-download", "agent-return"]);
     // The raster extras (contours, and the COG download) are map or panel steps that can be passed over; every other skim step is an architecture build.
     expect(all.filter((s) => s.skim && !s.id.startsWith("ras-")).every((s) => s.kind === "architecture")).toBe(true);
   });
@@ -154,8 +154,8 @@ describe("skim steps in the act script", () => {
     const skim = (list as unknown as TimedAct[]).flatMap((a) => a.steps).filter((s) => s.skim).reduce((n, s) => n + (s.seconds ?? 0), 0);
     expect(t.full - t.critical).toBe(skim);
     expect(skim).toBeGreaterThan(0);
-    expect(t.critical).toBe(1690);
-    expect(t.full).toBe(2045);
+    expect(t.critical).toBe(1760);
+    expect(t.full).toBe(2155);
   });
 });
 

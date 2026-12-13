@@ -22,6 +22,7 @@ import { ProductAndGeoBrix } from "./diagrams/ProductAndGeoBrix";
 import { RastersAsFiles } from "./diagrams/RastersAsFiles";
 import { RasterPipeline } from "./diagrams/RasterPipeline";
 import { Registry } from "./diagrams/Registry";
+import { ServingSchema, ServingSchemaShort } from "./diagrams/ServingSchema";
 import { ThreeEngines } from "./diagrams/ThreeEngines";
 import type { DiagramProps } from "./diagrams/util";
 import { WhatWouldItTake } from "./diagrams/WhatWouldItTake";
@@ -41,6 +42,8 @@ export const diagrams: Record<string, ComponentType<DiagramProps>> = {
   "raster-pipeline": RasterPipeline,
   "zerobus-to-delta": Zerobus,
   "one-copy-three-engines": ThreeEngines,
+  "serving-schema": ServingSchema,
+  "serving-schema-short": ServingSchemaShort,
   "architecture-overview": Architecture,
   // The overview again, whole, to close the talk.
   "architecture-overview-final": (p) => <Architecture {...p} reveal={3} />,

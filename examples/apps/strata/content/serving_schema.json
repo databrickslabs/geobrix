@@ -1,0 +1,1896 @@
+{
+  "read": "2026-12-13",
+  "schema": "geospatial_docs.strata",
+  "volume": "/Volumes/geospatial_docs/strata/data/tiles",
+  "tables": [
+    {
+      "name": "tiles",
+      "group": "tiles",
+      "kind": "view",
+      "comment": "Every web tile of Strata in one view: the vector tiles (tiles_mvt), and the PNG and WebP raster tiles. Look a tile up by tile_id and tileset.",
+      "columns": [
+        {
+          "name": "tileset",
+          "type": "string",
+          "nullable": false,
+          "comment": "vector_basin"
+        },
+        {
+          "name": "tile_id",
+          "type": "bigint",
+          "nullable": false,
+          "comment": "PMTiles tile id"
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "nullable": false,
+          "comment": "Zoom level"
+        },
+        {
+          "name": "x",
+          "type": "int",
+          "nullable": false,
+          "comment": "Tile column from the west"
+        },
+        {
+          "name": "y",
+          "type": "int",
+          "nullable": false,
+          "comment": "Tile row from the north"
+        },
+        {
+          "name": "tile",
+          "type": "binary",
+          "nullable": false,
+          "comment": "Gzip-compressed Mapbox vector tile"
+        },
+        {
+          "name": "tile_type",
+          "type": "string",
+          "nullable": false,
+          "comment": "mvt, png or webp"
+        },
+        {
+          "name": "encoding",
+          "type": "string",
+          "nullable": true,
+          "comment": "terrain-rgb for the terrain tiles (heights packed in the colour bytes, the mapbox encoding); NULL for every other tile"
+        }
+      ],
+      "keys": [
+        "tileset",
+        "tile_id"
+      ],
+      "engines": [
+        "rt"
+      ],
+      "definition": "CREATE VIEW strata.tiles (\n  tileset COMMENT 'vector_basin',\n  tile_id COMMENT 'PMTiles tile id',\n  z COMMENT 'Zoom level',\n  x COMMENT 'Tile column from the west',\n  y COMMENT 'Tile row from the north',\n  tile COMMENT 'Gzip-compressed Mapbox vector tile',\n  tile_type COMMENT 'mvt, png or webp',\n  encoding COMMENT 'terrain-rgb for the terrain tiles (heights packed in the colour bytes, the mapbox encoding); NULL for every other tile')\nCOMMENT 'Every web tile of Strata in one view: the vector tiles (tiles_mvt), and the PNG and WebP raster tiles. Look a tile up by tile_id and tileset.'\nWITH SCHEMA COMPENSATION\nAS SELECT tileset, tile_id, z, x, y, tile, 'mvt' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.tiles_mvt\nUNION ALL\nSELECT tileset, tile_id, z, x, y, tile, 'png' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.tiles_png\nUNION ALL\nSELECT tileset, tile_id, z, x, y, tile, 'webp' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.tiles_webp\nUNION ALL\nSELECT tileset, tile_id, z, x, y, tile, 'png' AS tile_type, 'terrain-rgb' AS encoding FROM `geospatial_docs`.`strata`.tiles_terrain\n"
+    },
+    {
+      "name": "tiles_mvt",
+      "group": "tiles",
+      "kind": "table",
+      "comment": "Vector tiles (MVT, gzip) keyed by the PMTiles tile id: one row for each tile of each tileset. The tileset vector_basin holds the basin's vector layers. A tile table holds one tile type; the raster tilesets are in tiles_png, tiles_jpeg and tiles_webp.",
+      "columns": [
+        {
+          "name": "tileset",
+          "type": "string",
+          "nullable": false,
+          "comment": "vector_basin"
+        },
+        {
+          "name": "tile_id",
+          "type": "bigint",
+          "nullable": false,
+          "comment": "PMTiles tile id"
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "nullable": false,
+          "comment": "Zoom level"
+        },
+        {
+          "name": "x",
+          "type": "int",
+          "nullable": false,
+          "comment": "Tile column from the west"
+        },
+        {
+          "name": "y",
+          "type": "int",
+          "nullable": false,
+          "comment": "Tile row from the north"
+        },
+        {
+          "name": "tile",
+          "type": "binary",
+          "nullable": false,
+          "comment": "Gzip-compressed Mapbox vector tile"
+        }
+      ],
+      "keys": [
+        "tileset",
+        "tile_id"
+      ],
+      "engines": [
+        "rt"
+      ]
+    },
+    {
+      "name": "tiles_png",
+      "group": "tiles",
+      "kind": "table",
+      "comment": "Raster web tiles (PNG) keyed by the PMTiles tile id, one row per tile of each tileset; tilesets here: see column tileset. A tile table holds one tile type: vector tiles are in tiles_mvt.",
+      "columns": [
+        {
+          "name": "tileset",
+          "type": "string",
+          "nullable": false,
+          "comment": "hillshade or slope"
+        },
+        {
+          "name": "tile_id",
+          "type": "bigint",
+          "nullable": false,
+          "comment": "PMTiles tile id"
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "nullable": false,
+          "comment": "Zoom level"
+        },
+        {
+          "name": "x",
+          "type": "int",
+          "nullable": false,
+          "comment": "Tile column from the west"
+        },
+        {
+          "name": "y",
+          "type": "int",
+          "nullable": false,
+          "comment": "Tile row from the north"
+        },
+        {
+          "name": "tile",
+          "type": "binary",
+          "nullable": false,
+          "comment": "PNG image"
+        }
+      ],
+      "keys": [
+        "tileset",
+        "tile_id"
+      ],
+      "engines": [
+        "rt"
+      ]
+    },
+    {
+      "name": "tiles_webp",
+      "group": "tiles",
+      "kind": "table",
+      "comment": "Raster web tiles (WEBP) keyed by the PMTiles tile id, one row per tile of each tileset; tilesets here: see column tileset. A tile table holds one tile type: vector tiles are in tiles_mvt.",
+      "columns": [
+        {
+          "name": "tileset",
+          "type": "string",
+          "nullable": false,
+          "comment": "naip"
+        },
+        {
+          "name": "tile_id",
+          "type": "bigint",
+          "nullable": false,
+          "comment": "PMTiles tile id"
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "nullable": false,
+          "comment": "Zoom level"
+        },
+        {
+          "name": "x",
+          "type": "int",
+          "nullable": false,
+          "comment": "Tile column from the west"
+        },
+        {
+          "name": "y",
+          "type": "int",
+          "nullable": false,
+          "comment": "Tile row from the north"
+        },
+        {
+          "name": "tile",
+          "type": "binary",
+          "nullable": false,
+          "comment": "WebP image"
+        }
+      ],
+      "keys": [
+        "tileset",
+        "tile_id"
+      ],
+      "engines": [
+        "rt"
+      ]
+    },
+    {
+      "name": "tiles_terrain",
+      "group": "tiles",
+      "kind": "table",
+      "comment": "Terrain-RGB web tiles (PNG, encoding terrain-rgb, 0.1 m steps; the MapLibre raster-dem encoding mapbox) of the 3DEP 10 m DEM, keyed by the PMTiles tile id: z8-11 over the basin, z12-14 over each preset lease and 10 km around it. Made by gbx_rst_terrainpyramid(gbx_rst_fromfile('/Volumes/geospatial_docs/strata/data/cogs/dem_10m.cog', NULL, <window of the z11 tile>, 'EPSG:4326', <pixel size of the zoom, m>), <first zoom>, <last zoom>, 'terrain-rgb', 'PNG', 256, 'bilinear') -> gbx_tiles_write(..., tile_type='png', encoding='terrain-rgb') -> gbx_tiles_to_pmtiles(...)",
+      "columns": [
+        {
+          "name": "tileset",
+          "type": "string",
+          "nullable": false,
+          "comment": ""
+        },
+        {
+          "name": "tile_id",
+          "type": "bigint",
+          "nullable": false,
+          "comment": ""
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "nullable": false,
+          "comment": ""
+        },
+        {
+          "name": "x",
+          "type": "int",
+          "nullable": false,
+          "comment": ""
+        },
+        {
+          "name": "y",
+          "type": "int",
+          "nullable": false,
+          "comment": ""
+        },
+        {
+          "name": "tile",
+          "type": "binary",
+          "nullable": false,
+          "comment": ""
+        }
+      ],
+      "keys": [
+        "tileset",
+        "tile_id"
+      ],
+      "engines": [
+        "dbsql"
+      ]
+    },
+    {
+      "name": "assets",
+      "group": "lookup",
+      "kind": "table",
+      "comment": "The asset registry: one row per vector source, with its format, source CRS, row count, vertex statistics, invalid geometries, the fixes applied and where it came from. Vertex counts are of the geometry in the source CRS.",
+      "columns": [
+        {
+          "name": "asset_id",
+          "type": "string",
+          "nullable": true,
+          "comment": "The asset's key, strata.<layer>. One row per vector source."
+        },
+        {
+          "name": "layer",
+          "type": "string",
+          "nullable": true,
+          "comment": "The map layer the asset feeds: watersheds, federal_land, wells_tx, wells_nm, pipelines or roads."
+        },
+        {
+          "name": "format",
+          "type": "string",
+          "nullable": true,
+          "comment": "The format the source was published in (FileGDB, Shapefile, GeoJSON or GeoParquet)."
+        },
+        {
+          "name": "source_crs",
+          "type": "string",
+          "nullable": true,
+          "comment": "The CRS of the source file as authority:code, before any transform to 4326."
+        },
+        {
+          "name": "source_srid",
+          "type": "int",
+          "nullable": true,
+          "comment": "The numeric SRID of the source CRS."
+        },
+        {
+          "name": "rows",
+          "type": "bigint",
+          "nullable": true,
+          "comment": "The features in the asset as it enters silver: after the filter and any dissolve in `fixes`, without features that have no geometry."
+        },
+        {
+          "name": "vertices_p50",
+          "type": "bigint",
+          "nullable": true,
+          "comment": "The median vertex count of a feature (st_npoints)."
+        },
+        {
+          "name": "vertices_p95",
+          "type": "bigint",
+          "nullable": true,
+          "comment": "The 95th percentile of the vertex count of a feature."
+        },
+        {
+          "name": "vertices_max",
+          "type": "bigint",
+          "nullable": true,
+          "comment": "The vertex count of the largest feature. Above 50,000 the feature is a monster polygon."
+        },
+        {
+          "name": "parts_max",
+          "type": "int",
+          "nullable": true,
+          "comment": "The most parts (st_numgeometries) in one feature."
+        },
+        {
+          "name": "invalid_rows",
+          "type": "bigint",
+          "nullable": true,
+          "comment": "The source features that are not valid geometries (st_isvalid), counted before any dissolve or repair."
+        },
+        {
+          "name": "fixes",
+          "type": "string",
+          "nullable": true,
+          "comment": "What was done to the asset on the way to silver, separated by semicolons."
+        },
+        {
+          "name": "bbox_wkt",
+          "type": "string",
+          "nullable": true,
+          "comment": "The bounding box of the asset in WGS 84 lon/lat, as WKT."
+        },
+        {
+          "name": "version",
+          "type": "bigint",
+          "nullable": true,
+          "comment": "How many content versions of the source file have been ingested."
+        },
+        {
+          "name": "source_path",
+          "type": "string",
+          "nullable": true,
+          "comment": "The source file on the Volume."
+        },
+        {
+          "name": "refreshed_at",
+          "type": "timestamp",
+          "nullable": true,
+          "comment": "When the pipeline last computed this row."
+        }
+      ],
+      "keys": [
+        "asset_id"
+      ],
+      "engines": [
+        "dbsql",
+        "rt"
+      ]
+    },
+    {
+      "name": "wells",
+      "group": "lookup",
+      "kind": "table",
+      "comment": "Oil and gas wells of Texas (RRC) and New Mexico (OCD) in one schema, as GEOMETRY(4326). status is a common vocabulary; status_raw and well_type keep the regulator's own words. The Texas operator is the RRC wellbore operator by API number, named as filed in the P-5 organization file; it is NULL for a Texas location with no API. Texas has no spud date in this layer.",
+      "columns": [
+        {
+          "name": "well_id",
+          "type": "string",
+          "nullable": true,
+          "comment": "Stable id: TX-<RRC unique id> or NM-<OCD global id>"
+        },
+        {
+          "name": "api",
+          "type": "string",
+          "nullable": true,
+          "comment": "API well number as 42-CCC-NNNNN for Texas (null when the source has a short one), the OCD API for New Mexico"
+        },
+        {
+          "name": "state",
+          "type": "string",
+          "nullable": true,
+          "comment": "TX or NM"
+        },
+        {
+          "name": "operator",
+          "type": "string",
+          "nullable": true,
+          "comment": "Operator name; null for Texas, whose source layer has none"
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "nullable": true,
+          "comment": "Common status vocabulary"
+        },
+        {
+          "name": "status_raw",
+          "type": "string",
+          "nullable": true,
+          "comment": "The regulator's own status words"
+        },
+        {
+          "name": "well_type",
+          "type": "string",
+          "nullable": true,
+          "comment": "The regulator's own well type words"
+        },
+        {
+          "name": "spud_date",
+          "type": "date",
+          "nullable": true,
+          "comment": "Date drilling began; null for Texas and for placeholder dates"
+        },
+        {
+          "name": "source",
+          "type": "string",
+          "nullable": true,
+          "comment": "Which regulator layer the row came from"
+        },
+        {
+          "name": "geom",
+          "type": "geometry(4326)",
+          "nullable": true,
+          "comment": "Well position, GEOMETRY(4326)"
+        }
+      ],
+      "keys": [
+        "well_id"
+      ],
+      "engines": [
+        "rt"
+      ]
+    },
+    {
+      "name": "wells_h3",
+      "group": "lookup",
+      "kind": "table",
+      "comment": "Wells with their H3 cell at resolution 9, clustered by cell: assets_near reads the cells around a point, then measures the distance. Same rows as wells.",
+      "columns": [
+        {
+          "name": "well_id",
+          "type": "string",
+          "nullable": true,
+          "comment": "Stable id: TX-<RRC unique id> or NM-<OCD global id>"
+        },
+        {
+          "name": "state",
+          "type": "string",
+          "nullable": true,
+          "comment": "TX or NM"
+        },
+        {
+          "name": "operator",
+          "type": "string",
+          "nullable": true,
+          "comment": "Operator name; null for Texas, whose source layer has none"
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "nullable": true,
+          "comment": "Common status vocabulary"
+        },
+        {
+          "name": "well_type",
+          "type": "string",
+          "nullable": true,
+          "comment": "The regulator's own well type words"
+        },
+        {
+          "name": "h3",
+          "type": "bigint",
+          "nullable": true,
+          "comment": "H3 cell id at resolution 9 (edge about 174 m) of the well"
+        },
+        {
+          "name": "geom",
+          "type": "geometry(4326)",
+          "nullable": true,
+          "comment": "Well position, GEOMETRY(4326)"
+        }
+      ],
+      "keys": [
+        "h3"
+      ],
+      "engines": [
+        "rt"
+      ]
+    },
+    {
+      "name": "gauges_latest",
+      "group": "lookup",
+      "kind": "table",
+      "comment": "The newest reading of each gauge: ts, value and position, and trend (rising, falling or flat). For a gauge of the replay file (replay/usgs_<date>.jsonl, the readings the app sends) the trend is that of the file's 24 hours, so it is the same whatever part of the file has been replayed; for any other gauge it is over the 24 hours before its newest reading. flat means the slope is under 1 percent of the mean in a day.",
+      "columns": [
+        {
+          "name": "gauge_id",
+          "type": "string",
+          "nullable": true,
+          "comment": "The gauge: a USGS monitoring location id"
+        },
+        {
+          "name": "ts",
+          "type": "timestamp",
+          "nullable": true,
+          "comment": "When the producer sent the reading"
+        },
+        {
+          "name": "value",
+          "type": "double",
+          "nullable": true,
+          "comment": "The newest value, in the unit of the gauge's parameter"
+        },
+        {
+          "name": "trend",
+          "type": "string",
+          "nullable": true,
+          "comment": "rising, falling or flat over the 24 hours before the newest reading; null with fewer than two readings"
+        },
+        {
+          "name": "geom",
+          "type": "geometry(4326)",
+          "nullable": true,
+          "comment": "Gauge position, GEOMETRY(4326)"
+        }
+      ],
+      "keys": [
+        "gauge_id"
+      ],
+      "engines": [
+        "rt"
+      ]
+    },
+    {
+      "name": "aoi_raster_stats_preset",
+      "group": "lookup",
+      "kind": "table",
+      "comment": "The aoi_raster_stats metrics of the two preset areas of interest, worked out once: hero (a lease on the Texas-New Mexico line, flat) and escarpment (the foot of the Delaware Mountains, with relief). One row for each area and metric: aoi_name, metric, value and unit. A plain table with no FILE column, so a lookup (Lakehouse//RT, an app) reads it directly.",
+      "columns": [
+        {
+          "name": "aoi_name",
+          "type": "string",
+          "nullable": true,
+          "comment": "hero or escarpment"
+        },
+        {
+          "name": "metric",
+          "type": "string",
+          "nullable": true,
+          "comment": "slope_gt_10pct_acres, disturbed_acres, mean_slope_pct, min_elevation_m, max_elevation_m or mean_elevation_m"
+        },
+        {
+          "name": "value",
+          "type": "double",
+          "nullable": true,
+          "comment": "The value of the metric"
+        },
+        {
+          "name": "unit",
+          "type": "string",
+          "nullable": true,
+          "comment": "acre, pct or m"
+        }
+      ],
+      "keys": [
+        "aoi_name",
+        "metric"
+      ],
+      "engines": [
+        "dbsql",
+        "rt"
+      ]
+    },
+    {
+      "name": "wells_slope",
+      "group": "report",
+      "kind": "table",
+      "comment": "The ground slope at each well, as a percent grade (rise over run times 100), read from the 10 m slope raster, one window for each 0.1 degree cell of wells. A well outside the raster, or on no-data, has a null slope. The slope of the terrain does not change, so this is made once; wells_on_slope reads the raster itself.",
+      "columns": [
+        {
+          "name": "well_id",
+          "type": "string",
+          "nullable": true,
+          "comment": "Stable id, as in wells"
+        },
+        {
+          "name": "slope_pct",
+          "type": "double",
+          "nullable": true,
+          "comment": "Percent grade of the ground at the well; null outside the slope raster"
+        }
+      ],
+      "keys": [],
+      "engines": [
+        "dbsql"
+      ]
+    },
+    {
+      "name": "wells_wkb",
+      "group": "lakebase_source",
+      "kind": "table",
+      "comment": "The wells of Texas and New Mexico with the position as WKB (EPSG:4326): the source of the Lakebase synced table wells_sync, which cannot carry GEOMETRY",
+      "columns": [
+        {
+          "name": "well_id",
+          "type": "string",
+          "nullable": true,
+          "comment": "Stable id: TX-<RRC unique id> or NM-<OCD global id>"
+        },
+        {
+          "name": "api",
+          "type": "string",
+          "nullable": true,
+          "comment": "API well number as 42-CCC-NNNNN for Texas (null when the source has a short one), the OCD API for New Mexico"
+        },
+        {
+          "name": "state",
+          "type": "string",
+          "nullable": true,
+          "comment": "TX or NM"
+        },
+        {
+          "name": "operator",
+          "type": "string",
+          "nullable": true,
+          "comment": "Operator name; null for Texas, whose source layer has none"
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "nullable": true,
+          "comment": "Common status vocabulary"
+        },
+        {
+          "name": "well_type",
+          "type": "string",
+          "nullable": true,
+          "comment": "The regulator's own well type words"
+        },
+        {
+          "name": "spud_date",
+          "type": "date",
+          "nullable": true,
+          "comment": "Date drilling began; null for Texas and for placeholder dates"
+        },
+        {
+          "name": "wkb",
+          "type": "binary",
+          "nullable": true,
+          "comment": "Geometry as WKB in EPSG:4326: ST_SetSRID(ST_GeomFromWKB(wkb), 4326) in PostGIS, st_geomfromwkb(wkb, 4326) in SQL"
+        }
+      ],
+      "keys": [],
+      "engines": [
+        "lakebase"
+      ]
+    },
+    {
+      "name": "federal_land_wkb",
+      "group": "lakebase_source",
+      "kind": "table",
+      "comment": "Federal land features with the outline as WKB (EPSG:4326): the source of the Lakebase synced table federal_land_sync",
+      "columns": [
+        {
+          "name": "feature_id",
+          "type": "string",
+          "nullable": true,
+          "comment": "Id of the feature in the source; the BLM surface of New Mexico is one dissolved feature, blm_surface_nm"
+        },
+        {
+          "name": "own_type",
+          "type": "string",
+          "nullable": true,
+          "comment": "Owner type"
+        },
+        {
+          "name": "own_name",
+          "type": "string",
+          "nullable": true,
+          "comment": "Owner name"
+        },
+        {
+          "name": "mang_type",
+          "type": "string",
+          "nullable": true,
+          "comment": "Manager type"
+        },
+        {
+          "name": "mang_name",
+          "type": "string",
+          "nullable": true,
+          "comment": "Managing agency, for example BLM"
+        },
+        {
+          "name": "unit_name",
+          "type": "string",
+          "nullable": true,
+          "comment": "Name of the unit"
+        },
+        {
+          "name": "des_type",
+          "type": "string",
+          "nullable": true,
+          "comment": "Designation type"
+        },
+        {
+          "name": "gap_status",
+          "type": "string",
+          "nullable": true,
+          "comment": "GAP status code of protection"
+        },
+        {
+          "name": "gis_acres",
+          "type": "double",
+          "nullable": true,
+          "comment": "Area in acres from the source"
+        },
+        {
+          "name": "state",
+          "type": "string",
+          "nullable": true,
+          "comment": "State"
+        },
+        {
+          "name": "wkb",
+          "type": "binary",
+          "nullable": true,
+          "comment": "Geometry as WKB in EPSG:4326: ST_SetSRID(ST_GeomFromWKB(wkb), 4326) in PostGIS, st_geomfromwkb(wkb, 4326) in SQL"
+        }
+      ],
+      "keys": [],
+      "engines": [
+        "lakebase"
+      ]
+    },
+    {
+      "name": "aoi_watersheds_wkb",
+      "group": "lakebase_source",
+      "kind": "table",
+      "comment": "The HUC-12 watersheds with the outline as WKB (EPSG:4326): the source of the Lakebase synced table aoi_watersheds_sync",
+      "columns": [
+        {
+          "name": "feature_id",
+          "type": "string",
+          "nullable": true,
+          "comment": "Id of the feature in the source"
+        },
+        {
+          "name": "huc_level",
+          "type": "int",
+          "nullable": true,
+          "comment": "Hydrologic unit level: 4, 8 or 12 digits of the code"
+        },
+        {
+          "name": "huc",
+          "type": "string",
+          "nullable": true,
+          "comment": "Hydrologic unit code"
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": true,
+          "comment": "Name of the watershed"
+        },
+        {
+          "name": "states",
+          "type": "string",
+          "nullable": true,
+          "comment": "States the watershed touches"
+        },
+        {
+          "name": "area_sqkm",
+          "type": "double",
+          "nullable": true,
+          "comment": "Area in square kilometres from the source"
+        },
+        {
+          "name": "wkb",
+          "type": "binary",
+          "nullable": true,
+          "comment": "Geometry as WKB in EPSG:4326: ST_SetSRID(ST_GeomFromWKB(wkb), 4326) in PostGIS, st_geomfromwkb(wkb, 4326) in SQL"
+        }
+      ],
+      "keys": [],
+      "engines": [
+        "lakebase"
+      ]
+    },
+    {
+      "name": "scale_aoi",
+      "group": "scale",
+      "kind": "table",
+      "comment": "The seven counties of the basin footprint (Census TIGERweb, EPSG:4326) with their bounds; in_aoi_s marks AOI-S, Loving and Ward. Scale tier.",
+      "columns": [
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "state",
+          "type": "string",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "kind",
+          "type": "string",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "in_aoi_s",
+          "type": "boolean",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "xmin",
+          "type": "double",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "ymin",
+          "type": "double",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "xmax",
+          "type": "double",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "ymax",
+          "type": "double",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "wkt",
+          "type": "string",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "geom",
+          "type": "geometry(4326)",
+          "nullable": true,
+          "comment": ""
+        }
+      ],
+      "keys": [],
+      "engines": [
+        "dbsql"
+      ]
+    },
+    {
+      "name": "scale_screening",
+      "group": "scale",
+      "kind": "table",
+      "comment": "Every lease-sized cell (0.04 degrees a side) of the seven-county basin footprint, screened in one statement against the scale tier: wells by status and state, Overture buildings, storage tanks and places, pipeline, road and power line km, federal (BLM) and state (GLO) leases and their dissolved acres, RRC survey abstracts, the classes hit (of 8) and the rank over the footprint and over AOI-S (Loving and Ward).",
+      "columns": [
+        {
+          "name": "cell_id",
+          "type": "string",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "i",
+          "type": "int",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "j",
+          "type": "int",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "west",
+          "type": "double",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "south",
+          "type": "double",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "east",
+          "type": "double",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "north",
+          "type": "double",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "county",
+          "type": "string",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "state",
+          "type": "string",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "in_aoi_s",
+          "type": "boolean",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "area_km2",
+          "type": "double",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "wells",
+          "type": "bigint",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "wells_active",
+          "type": "bigint",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "wells_permitted",
+          "type": "bigint",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "wells_plugged",
+          "type": "bigint",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "wells_tx",
+          "type": "bigint",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "wells_nm",
+          "type": "bigint",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "buildings",
+          "type": "bigint",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "storage_tanks",
+          "type": "bigint",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "places",
+          "type": "bigint",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "pipelines",
+          "type": "bigint",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "pipeline_km",
+          "type": "double",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "roads_km",
+          "type": "double",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "powerline_km",
+          "type": "double",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "blm_leases",
+          "type": "bigint",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "glo_leases",
+          "type": "bigint",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "survey_abstracts",
+          "type": "bigint",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "blm_lease_acres",
+          "type": "double",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "glo_lease_acres",
+          "type": "double",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "classes_hit",
+          "type": "int",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "rank_footprint",
+          "type": "int",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "rank_aoi_s",
+          "type": "int",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "cell_wkt",
+          "type": "string",
+          "nullable": true,
+          "comment": ""
+        }
+      ],
+      "keys": [],
+      "engines": [
+        "dbsql"
+      ]
+    },
+    {
+      "name": "scale_screening_run",
+      "group": "scale",
+      "kind": "table",
+      "comment": "The last scale screening run: K areas over G bytes of input tables in S seconds.",
+      "columns": [
+        {
+          "name": "areas",
+          "type": "bigint",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "areas_aoi_s",
+          "type": "bigint",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "cell_deg",
+          "type": "double",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "input_tables",
+          "type": "string",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "input_bytes",
+          "type": "bigint",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "input_rows",
+          "type": "bigint",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "seconds",
+          "type": "double",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "warehouse_id",
+          "type": "string",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "statement_id",
+          "type": "string",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "read_bytes",
+          "type": "bigint",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "screened_at",
+          "type": "timestamp",
+          "nullable": true,
+          "comment": ""
+        }
+      ],
+      "keys": [],
+      "engines": [
+        "dbsql"
+      ]
+    },
+    {
+      "name": "scale_change_polygons",
+      "group": "scale",
+      "kind": "table",
+      "comment": "",
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "geometry",
+          "type": "geometry(4326)",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "acres",
+          "type": "double",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "first_year",
+          "type": "int",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "last_year",
+          "type": "int",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "nearest_well_m",
+          "type": "double",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "has_well_100m",
+          "type": "boolean",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "is_pad",
+          "type": "boolean",
+          "nullable": true,
+          "comment": ""
+        },
+        {
+          "name": "wkt_utm",
+          "type": "string",
+          "nullable": true,
+          "comment": ""
+        }
+      ],
+      "keys": [],
+      "engines": [
+        "dbsql"
+      ]
+    },
+    {
+      "name": "scale_stats",
+      "group": "scale",
+      "kind": "table",
+      "comment": "The size of every governed object the Strata demo uses: Delta tables, Volume folders and files, and tile archives. One row per object; an object that more than one act shows has its acts in `act` as a comma list. Rewritten whole by the scale_stats task.",
+      "columns": [
+        {
+          "name": "act",
+          "type": "string",
+          "nullable": true,
+          "comment": "The acts that show the object, comma list: basin, registration, raster, telemetry, engines, agent"
+        },
+        {
+          "name": "asset_class",
+          "type": "string",
+          "nullable": true,
+          "comment": "vector, raster, telemetry, tiles or serving"
+        },
+        {
+          "name": "object",
+          "type": "string",
+          "nullable": true,
+          "comment": "A table name, or a path under the Volume (raw/<source>, cogs/<file>, tiles/<archive>)"
+        },
+        {
+          "name": "kind",
+          "type": "string",
+          "nullable": true,
+          "comment": "table, volume or archive"
+        },
+        {
+          "name": "bytes",
+          "type": "bigint",
+          "nullable": true,
+          "comment": "Size in bytes; NULL where the source does not expose it (a materialized view)"
+        },
+        {
+          "name": "rows",
+          "type": "bigint",
+          "nullable": true,
+          "comment": "Rows of a table"
+        },
+        {
+          "name": "files",
+          "type": "bigint",
+          "nullable": true,
+          "comment": "Files of a Volume folder, 1 for a file or an archive, the data files of a Delta table"
+        },
+        {
+          "name": "pixels",
+          "type": "bigint",
+          "nullable": true,
+          "comment": "Width x height x bands of the raster files of the object (a header read for each file). A FILE table shows the pixels of the files its rows name"
+        },
+        {
+          "name": "tiles",
+          "type": "bigint",
+          "nullable": true,
+          "comment": "Tiles of a tile table (one row each) or addressed tiles of a PMTiles archive"
+        },
+        {
+          "name": "source",
+          "type": "string",
+          "nullable": true,
+          "comment": "How it was measured: describe_detail, inventory, volume_walk, pmtiles_header, or count with file_headers"
+        },
+        {
+          "name": "note",
+          "type": "string",
+          "nullable": true,
+          "comment": "What a NULL means, or a difference between two ways of measuring"
+        },
+        {
+          "name": "measured_at",
+          "type": "timestamp",
+          "nullable": true,
+          "comment": "When the task measured it (UTC)"
+        }
+      ],
+      "keys": [],
+      "engines": [
+        "dbsql"
+      ]
+    }
+  ],
+  "functions": [
+    {
+      "name": "tile",
+      "comment": "The bytes of one web tile: a gzip-compressed Mapbox vector tile for vector_basin and contours, a PNG for slope, viewshed and terrain (terrain tiles hold heights in their colour bytes), a WebP for naip and hillshade. NULL when the tile does not exist or the address is outside the zoom. Looks the tile up by its PMTiles tile id, the key of the tiles view. Runs on Lakehouse//RT. Example: SELECT tile('vector_basin', 13, 1717, 3263)",
+      "params": [
+        {
+          "name": "tileset",
+          "type": "string",
+          "comment": "The tileset: vector_basin, contours, naip, hillshade, slope, terrain or viewshed"
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "comment": "Zoom level, 0 to 31"
+        },
+        {
+          "name": "x",
+          "type": "int",
+          "comment": "Tile column from the west, 0 to 2^z - 1"
+        },
+        {
+          "name": "y",
+          "type": "int",
+          "comment": "Tile row from the north, 0 to 2^z - 1"
+        }
+      ],
+      "returns": "BINARY",
+      "returns_columns": [],
+      "engines": [
+        "rt"
+      ]
+    },
+    {
+      "name": "assets_near",
+      "comment": "The assets within radius_m metres of a point, nearest first, at most 500. Today the assets are wells (asset_class well) from Texas and New Mexico, with state, operator, status and well_type. distance_m is the distance on the sphere in metres. A NULL point or radius gives no rows. Runs on Lakehouse//RT: H3 cells narrow the search, then st_distancesphere decides. Example: SELECT * FROM assets_near(-103.65, 31.98, 500)",
+      "params": [
+        {
+          "name": "lon",
+          "type": "double",
+          "comment": "Longitude of the point, EPSG:4326"
+        },
+        {
+          "name": "lat",
+          "type": "double",
+          "comment": "Latitude of the point, EPSG:4326"
+        },
+        {
+          "name": "radius_m",
+          "type": "double",
+          "comment": "Search radius in metres. Values above 15000 are read as 15000."
+        }
+      ],
+      "returns": "TABLE",
+      "returns_columns": [
+        {
+          "name": "asset_class",
+          "type": "string"
+        },
+        {
+          "name": "asset_id",
+          "type": "string"
+        },
+        {
+          "name": "state",
+          "type": "string"
+        },
+        {
+          "name": "operator",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "well_type",
+          "type": "string"
+        },
+        {
+          "name": "lon",
+          "type": "double"
+        },
+        {
+          "name": "lat",
+          "type": "double"
+        },
+        {
+          "name": "distance_m",
+          "type": "double"
+        }
+      ],
+      "engines": [
+        "rt"
+      ]
+    },
+    {
+      "name": "latest_readings",
+      "comment": "The newest reading of each stream gauge inside an area of interest: gauge_id, ts (when the reading was sent), value, trend (rising, falling or flat over the last 24 hours of gauge time; NULL with fewer than two readings) and the gauge position. aoi_wkt is a WKT polygon in EPSG:4326; NULL or empty returns every gauge. A WKT that does not parse returns no rows. Runs on Lakehouse//RT. Example: SELECT * FROM latest_readings('POLYGON((-104.4 32.0, -104.0 32.0, -104.0 32.5, -104.4 32.5, -104.4 32.0))')",
+      "params": [
+        {
+          "name": "aoi_wkt",
+          "type": "string",
+          "comment": "The area as WKT in EPSG:4326, longitude first. NULL or empty for every gauge."
+        }
+      ],
+      "returns": "TABLE",
+      "returns_columns": [
+        {
+          "name": "gauge_id",
+          "type": "string"
+        },
+        {
+          "name": "ts",
+          "type": "timestamp"
+        },
+        {
+          "name": "value",
+          "type": "double"
+        },
+        {
+          "name": "trend",
+          "type": "string"
+        },
+        {
+          "name": "lon",
+          "type": "double"
+        },
+        {
+          "name": "lat",
+          "type": "double"
+        }
+      ],
+      "engines": [
+        "rt"
+      ]
+    },
+    {
+      "name": "screen_aoi",
+      "comment": "Screens an area of interest across the Strata asset classes, one row for each metric: wells_total, wells_tx, wells_nm and wells by status (Active, Permitted, Shut-in, Plugged, Dry Hole, Cancelled, Unknown, with the Texas and New Mexico split in detail), pipeline_km, federal_land_pct (percent of the area on federal land), roads_km, watersheds_hu12 (HUC-12 watersheds the area touches, named in detail), gauges_in_watersheds and gauges_falling (stream gauges inside those watersheds whose trend is falling, named in detail), and the raster metrics slope_gt_10pct_acres, disturbed_acres, mean_slope_pct, min_elevation_m, max_elevation_m and mean_elevation_m. The area is repaired with st_makevalid. An area outside the data, an empty one or invalid WKT gives 0 for every metric. aoi_wkt is a WKT polygon in EPSG:4326. The two preset areas (hero and escarpment) skip the live raster read (about 15 s warm, 30 to 55 s cold): pass aoi_name, or the exact preset polygon. Example: SELECT * FROM screen_aoi('POLYGON((-103.86 31.98, -103.82 31.98, -103.82 32.02, -103.86 32.02, -103.86 31.98))', 'hero')",
+      "params": [
+        {
+          "name": "aoi_wkt",
+          "type": "string",
+          "comment": "The area of interest as WKT in EPSG:4326, longitude first. A polygon or multipolygon. A ring that crosses itself is repaired."
+        },
+        {
+          "name": "aoi_name",
+          "type": "string",
+          "comment": "hero or escarpment when aoi_wkt is that preset area: its raster metrics are then read from a table and the call returns at once. NULL for any other area; a NULL name with the exact polygon of a preset is read as that preset."
+        }
+      ],
+      "returns": "TABLE",
+      "returns_columns": [
+        {
+          "name": "metric",
+          "type": "string"
+        },
+        {
+          "name": "value",
+          "type": "double"
+        },
+        {
+          "name": "unit",
+          "type": "string"
+        },
+        {
+          "name": "detail",
+          "type": "string"
+        }
+      ],
+      "engines": [
+        "dbsql"
+      ]
+    },
+    {
+      "name": "wells_on_slope",
+      "comment": "The wells inside an area of interest whose ground slope is at least min_slope_pct percent (default 10), with their slope_pct, the HUC-12 watershed they sit in (huc12 and watershed) and gauges_falling, the number of stream gauges in that watershed whose trend is falling. Filter gauges_falling > 0 for wells in watersheds whose gauges are falling. A well on the line between two watersheds appears once for each. An area outside the slope raster or without wells gives no rows. Runs on a SQL warehouse; the slope read takes about 10 to 30 s. aoi_wkt is a WKT polygon in EPSG:4326. Example: SELECT * FROM wells_on_slope('POLYGON((-104.62 31.58, -104.58 31.58, -104.58 31.615, -104.62 31.615, -104.62 31.58))', 10)",
+      "params": [
+        {
+          "name": "aoi_wkt",
+          "type": "string",
+          "comment": "The area of interest as WKT in EPSG:4326, longitude first"
+        },
+        {
+          "name": "min_slope_pct",
+          "type": "double",
+          "comment": "The least slope, as a percent grade (rise over run times 100). Default 10."
+        }
+      ],
+      "returns": "TABLE",
+      "returns_columns": [
+        {
+          "name": "well_id",
+          "type": "string"
+        },
+        {
+          "name": "state",
+          "type": "string"
+        },
+        {
+          "name": "operator",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "lon",
+          "type": "double"
+        },
+        {
+          "name": "lat",
+          "type": "double"
+        },
+        {
+          "name": "slope_pct",
+          "type": "double"
+        },
+        {
+          "name": "huc12",
+          "type": "string"
+        },
+        {
+          "name": "watershed",
+          "type": "string"
+        },
+        {
+          "name": "gauges_falling",
+          "type": "int"
+        }
+      ],
+      "engines": [
+        "dbsql"
+      ]
+    },
+    {
+      "name": "steep_wells_by_watershed",
+      "comment": "The HUC-12 watersheds that have at least one falling stream gauge, with gauges_falling, the wells in each (wells_total), how many of them are on a slope of min_slope_pct percent or more (wells_steep, default 10) and the steepest slope among those wells. Filter wells_steep > 0 for the watersheds that have wells on steep slopes and gauges that are falling. The basin-wide answer: it takes no area. The slope of each well is read from the table wells_slope, so it answers in a few seconds. Example: SELECT * FROM steep_wells_by_watershed(10) WHERE wells_steep > 0",
+      "params": [
+        {
+          "name": "min_slope_pct",
+          "type": "double",
+          "comment": "The least slope, as a percent grade (rise over run times 100). Default 10."
+        }
+      ],
+      "returns": "TABLE",
+      "returns_columns": [
+        {
+          "name": "huc12",
+          "type": "string"
+        },
+        {
+          "name": "watershed",
+          "type": "string"
+        },
+        {
+          "name": "gauges_falling",
+          "type": "int"
+        },
+        {
+          "name": "wells_total",
+          "type": "int"
+        },
+        {
+          "name": "wells_steep",
+          "type": "int"
+        },
+        {
+          "name": "max_slope_pct",
+          "type": "double"
+        }
+      ],
+      "engines": [
+        "dbsql"
+      ]
+    },
+    {
+      "name": "aoi_raster_stats",
+      "comment": "Slope, ground disturbance and elevation over an area of interest. slope_gt_10pct_acres is the area whose slope is a 10 percent grade or more (grid area in the UTM zone of the slope raster), disturbed_acres the area of NLCD developed classes 21 to 24 plus barren class 31 (a proxy for a cleared pad), mean_slope_pct the mean grade, and min, max and mean elevation in metres. Every metric is 0 for an area the rasters do not cover. aoi_wkt is a WKT polygon in EPSG:4326. Example: SELECT * FROM aoi_raster_stats('POLYGON((-103.86 31.98, -103.82 31.98, -103.82 32.02, -103.86 32.02, -103.86 31.98))')",
+      "params": [
+        {
+          "name": "aoi_wkt",
+          "type": "string",
+          "comment": "The area of interest as WKT in EPSG:4326, longitude first"
+        }
+      ],
+      "returns": "TABLE",
+      "returns_columns": [
+        {
+          "name": "metric",
+          "type": "string"
+        },
+        {
+          "name": "value",
+          "type": "double"
+        },
+        {
+          "name": "unit",
+          "type": "string"
+        }
+      ],
+      "engines": [
+        "dbsql"
+      ]
+    },
+    {
+      "name": "scale_screened",
+      "comment": "The top n lease-sized cells of an area from the precomputed scale screening (scale_screening), best first: most asset classes hit, then most active wells, then most pipeline km. Example: SELECT * FROM scale_screened('aoi_s', 10)",
+      "params": [
+        {
+          "name": "aoi",
+          "type": "string",
+          "comment": "aoi_s (Loving and Ward), footprint (the seven counties) or a county name"
+        },
+        {
+          "name": "n",
+          "type": "int",
+          "comment": "How many cells, best first"
+        }
+      ],
+      "returns": "TABLE",
+      "returns_columns": [
+        {
+          "name": "cell_id",
+          "type": "string"
+        },
+        {
+          "name": "county",
+          "type": "string"
+        },
+        {
+          "name": "state",
+          "type": "string"
+        },
+        {
+          "name": "west",
+          "type": "double"
+        },
+        {
+          "name": "south",
+          "type": "double"
+        },
+        {
+          "name": "east",
+          "type": "double"
+        },
+        {
+          "name": "north",
+          "type": "double"
+        },
+        {
+          "name": "classes_hit",
+          "type": "int"
+        },
+        {
+          "name": "wells",
+          "type": "bigint"
+        },
+        {
+          "name": "wells_active",
+          "type": "bigint"
+        },
+        {
+          "name": "wells_permitted",
+          "type": "bigint"
+        },
+        {
+          "name": "buildings",
+          "type": "bigint"
+        },
+        {
+          "name": "storage_tanks",
+          "type": "bigint"
+        },
+        {
+          "name": "pipeline_km",
+          "type": "double"
+        },
+        {
+          "name": "roads_km",
+          "type": "double"
+        },
+        {
+          "name": "powerline_km",
+          "type": "double"
+        },
+        {
+          "name": "blm_leases",
+          "type": "bigint"
+        },
+        {
+          "name": "glo_leases",
+          "type": "bigint"
+        },
+        {
+          "name": "blm_lease_acres",
+          "type": "double"
+        },
+        {
+          "name": "rank",
+          "type": "int"
+        },
+        {
+          "name": "cell_wkt",
+          "type": "string"
+        }
+      ],
+      "engines": [
+        "dbsql"
+      ]
+    }
+  ],
+  "archives": [
+    {
+      "name": "change.pmtiles",
+      "bytes": 850038
+    },
+    {
+      "name": "change_aoi_s.pmtiles",
+      "bytes": 20569482
+    },
+    {
+      "name": "contours.pmtiles",
+      "bytes": 11593459
+    },
+    {
+      "name": "hillshade.pmtiles",
+      "bytes": 21326652
+    },
+    {
+      "name": "naip.pmtiles",
+      "bytes": 26120446
+    },
+    {
+      "name": "naip_2012.pmtiles",
+      "bytes": 28053970
+    },
+    {
+      "name": "slope.pmtiles",
+      "bytes": 146113567
+    },
+    {
+      "name": "terrain.pmtiles",
+      "bytes": 30768236
+    },
+    {
+      "name": "vector_basin.pmtiles",
+      "bytes": 118795096
+    },
+    {
+      "name": "viewshed.pmtiles",
+      "bytes": 166492
+    }
+  ],
+  "tileset_formats": {
+    "vector_basin": "mvt",
+    "change": "mvt",
+    "contours": "mvt",
+    "slope": "png",
+    "viewshed": "png",
+    "naip": "webp",
+    "naip_2012": "webp",
+    "hillshade": "webp",
+    "terrain": "png"
+  },
+  "lakebase": {
+    "schema": "public",
+    "synced": [
+      {
+        "synced": "wells_sync",
+        "source": "wells_wkb",
+        "key": "well_id",
+        "view": "wells_geo",
+        "index": "wells_sync_geom_gix",
+        "index_statement": "CREATE INDEX IF NOT EXISTS wells_sync_geom_gix ON public.wells_sync USING gist ((ST_SetSRID(ST_GeomFromWKB(wkb), 4326)))",
+        "view_statement": "CREATE OR REPLACE VIEW public.wells_geo AS SELECT well_id, api, state, operator, status, well_type, wkb, ST_SetSRID(ST_GeomFromWKB(wkb), 4326) AS geom FROM public.wells_sync"
+      },
+      {
+        "synced": "federal_land_sync",
+        "source": "federal_land_wkb",
+        "key": "feature_id",
+        "view": "federal_land_geo",
+        "index": "federal_land_sync_geom_gix",
+        "index_statement": "CREATE INDEX IF NOT EXISTS federal_land_sync_geom_gix ON public.federal_land_sync USING gist ((ST_SetSRID(ST_GeomFromWKB(wkb), 4326)))",
+        "view_statement": "CREATE OR REPLACE VIEW public.federal_land_geo AS SELECT feature_id, own_type, own_name, mang_type, mang_name, unit_name, des_type, gap_status, gis_acres, state, wkb, ST_SetSRID(ST_GeomFromWKB(wkb), 4326) AS geom FROM public.federal_land_sync"
+      },
+      {
+        "synced": "aoi_watersheds_sync",
+        "source": "aoi_watersheds_wkb",
+        "key": "feature_id",
+        "view": "aoi_watersheds_geo",
+        "index": "aoi_watersheds_sync_geom_gix",
+        "index_statement": "CREATE INDEX IF NOT EXISTS aoi_watersheds_sync_geom_gix ON public.aoi_watersheds_sync USING gist ((ST_SetSRID(ST_GeomFromWKB(wkb), 4326)))",
+        "view_statement": "CREATE OR REPLACE VIEW public.aoi_watersheds_geo AS SELECT feature_id, huc_level, huc, name, states, area_sqkm, wkb, ST_SetSRID(ST_GeomFromWKB(wkb), 4326) AS geom FROM public.aoi_watersheds_sync"
+      }
+    ],
+    "native": [
+      {
+        "name": "saved_aoi",
+        "schema": "public",
+        "columns": [
+          {
+            "name": "id",
+            "type": "serial",
+            "nullable": false
+          },
+          {
+            "name": "name",
+            "type": "text",
+            "nullable": false
+          },
+          {
+            "name": "note",
+            "type": "text",
+            "nullable": true
+          },
+          {
+            "name": "geom",
+            "type": "geometry(Geometry, 4326)",
+            "nullable": false
+          },
+          {
+            "name": "created_at",
+            "type": "timestamptz NOT NULL",
+            "nullable": false
+          }
+        ],
+        "keys": [
+          "id"
+        ],
+        "statement": "CREATE TABLE IF NOT EXISTS public.saved_aoi (id serial PRIMARY KEY, name text NOT NULL, note text, geom geometry(Geometry, 4326) NOT NULL, created_at timestamptz NOT NULL DEFAULT now())"
+      },
+      {
+        "name": "annotation",
+        "schema": "public",
+        "columns": [
+          {
+            "name": "id",
+            "type": "serial",
+            "nullable": false
+          },
+          {
+            "name": "aoi_id",
+            "type": "int",
+            "nullable": true
+          },
+          {
+            "name": "text",
+            "type": "text",
+            "nullable": false
+          },
+          {
+            "name": "geom",
+            "type": "geometry(Geometry, 4326)",
+            "nullable": true
+          },
+          {
+            "name": "created_at",
+            "type": "timestamptz NOT NULL",
+            "nullable": false
+          }
+        ],
+        "keys": [
+          "id"
+        ],
+        "statement": "CREATE TABLE IF NOT EXISTS public.annotation (id serial PRIMARY KEY, aoi_id int REFERENCES public.saved_aoi (id) ON DELETE CASCADE, text text NOT NULL, geom geometry(Geometry, 4326), created_at timestamptz NOT NULL DEFAULT now())"
+      }
+    ]
+  }
+}

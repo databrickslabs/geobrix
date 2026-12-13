@@ -16,9 +16,9 @@ test.describe("the flag is on and the file is there", () => {
     const w = watch(page);
     await openApp(page, { hash: "#architecture/0" });
     await expect(page.locator(".app")).toHaveAttribute("data-step", "architecture-overview");
-    // The footer says the act has one more step than the committed script (five steps, six with the private one).
-    await expect(page.locator("footer.foot")).toContainText("Step 1 of 6");
-    await page.evaluate(() => (window.location.hash = "#architecture/4"));
+    // The footer says the act has one more step than the committed script (six steps, seven with the private one).
+    await expect(page.locator("footer.foot")).toContainText("Step 1 of 7");
+    await page.evaluate(() => (window.location.hash = "#architecture/5"));
     await expect(page.locator(".app")).toHaveAttribute("data-step", STEP);
     const svg = page.locator(".stage-arch .dg-body svg");
     await expect(svg).toContainText("Example item one");
@@ -34,8 +34,8 @@ test.describe("the file is there and the flag is off", () => {
     const res = await request.get("/api/strata/private/roadmap");
     expect(res.status()).toBe(204);
     await openApp(page, { hash: "#architecture/0" });
-    await expect(page.locator("footer.foot")).toContainText("Step 1 of 5");
-    await page.evaluate(() => (window.location.hash = "#architecture/4"));
+    await expect(page.locator("footer.foot")).toContainText("Step 1 of 6");
+    await page.evaluate(() => (window.location.hash = "#architecture/5"));
     await expect(page.locator(".app")).not.toHaveAttribute("data-step", STEP);
   });
 });
@@ -43,5 +43,5 @@ test.describe("the file is there and the flag is off", () => {
 test("the main server has no file: the step is not there either", async ({ page, request }) => {
   expect((await request.get("/api/strata/private/roadmap")).status()).toBe(204);
   await openApp(page, { hash: "#architecture/0" });
-  await expect(page.locator("footer.foot")).toContainText("Step 1 of 5");
+  await expect(page.locator("footer.foot")).toContainText("Step 1 of 6");
 });

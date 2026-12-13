@@ -404,6 +404,32 @@ agent-genie:
       source: https://docs.databricks.com/aws/en/genie/
       reviewed: 2026-12-12
 
+eng-serving:
+  headline: "The schema each *engine reads*"
+  lead: Tiles and lookups by key on Lakehouse//RT (Public Preview), reports and the scale tier on a warehouse, synced copies and saved areas on Postgres. Every column is read from the catalog.
+  hood:
+    headline: "What each engine reads"
+    sentence: "Each engine reads the tables and functions that suit it, from one governed schema."
+    side: databricks
+    icon: engines
+    facts: [{ v: "19", l: "tables and views" }, { v: "8", l: "functions" }, { v: "10", l: "tile archives" }]
+    docs: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
+  claims:
+    - text: Lakehouse//RT is in Public Preview. It is a serverless SQL warehouse type built for low-latency, high-concurrency workloads.
+      source: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
+      reviewed: 2026-12-13
+
+architecture-serving:
+  headline: "What each *engine serves*"
+  lead: Lookups by key, reports and the scale tier, and synced Postgres copies. The tables are the same ones the pipeline prepared.
+  hood:
+    headline: "Tables and functions by engine"
+    sentence: "Lakehouse//RT serves keyed lookups, a warehouse serves reports and scale, and Lakebase serves saved areas."
+    side: databricks
+    icon: engines
+    facts: [{ v: "3", l: "engines" }, { v: "8", l: "functions" }, { v: "5", l: "Postgres tables" }]
+    docs: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
+
 architecture-overview:
   headline: "One governed place, *served fast*"
   lead: Land the files, prepare once, serve three ways, and ask in plain language. The same governed tables carry all of it.

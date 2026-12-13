@@ -101,7 +101,7 @@ const MAP_STEPS = [
   { hash: "#raster/1", id: "ras-tiles" },
   { hash: "#raster/3", id: "ras-stats" },
   { hash: "#telemetry/1", id: "tel-replay" },
-  { hash: "#engines/2", id: "eng-tiles" },
+  { hash: "#engines/3", id: "eng-tiles" },
 ];
 
 for (const viewport of VIEWPORTS) {

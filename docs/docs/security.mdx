@@ -360,8 +360,13 @@ engine's reads of a tile's file, and the rows of a manifest or a tile index.
     characters, whose key has no file name, or whose key holds another file system's name, is refused. GDAL lists no
     folder, and reaches a store's own endpoint over HTTPS only. Meanwhile `/vsicurl/` and the other file systems that
     are not a cloud store refuse every name in the whole process, listings included, whatever `NO_PROXY` says.
-  - A read of local files is refused while a read of cloud-store objects is open on the same thread, and so is one
-    call that names both (a multi-input engine call). Reads of cloud-store objects open together share their lists.
+  - GeoBrix refuses these reads, because each would run under another read's list on the same thread:
+    - a read of local files while a read of cloud-store objects is open;
+    - one call that names local files and cloud-store objects (a multi-input engine call);
+    - a read with remote paths off while one with remote paths allowed is open, and the reverse.
+  - Reads of cloud-store objects open together on one thread share their lists. While they are open, each may fetch
+    an object that another of them names, with its sidecars, and nothing else. The shared list reaches only objects
+    that an open read already named. A multi-tile operation over different cloud-store objects needs this.
   - A read that names over 4096 cloud-store objects is refused. Split the mosaic.
 - **GDAL's HTTP client.** Some files make GDAL fetch with its own HTTP client, not through a file system. An example
   is the netCDF CRS URL below. While the dataset is open, GeoBrix refuses each such request on that thread, whatever

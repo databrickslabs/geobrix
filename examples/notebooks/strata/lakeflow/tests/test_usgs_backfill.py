@@ -150,3 +150,40 @@ def test_the_time_budget_leaves_the_rest_for_the_next_run(tmp_path):
     ticks = iter([0, 0, 1, 99, 99, 99, 99, 99])
     done, _, _, stopped = B.fetch(api, ws, str(tmp_path), workers=1, budget_s=10, clock=lambda: next(ticks))
     assert done == 2 and "run the part again" in stopped
+
+
+def _main(monkeypatch, tmp_path, fetched, landed_files):
+    """`main` with the plan and the fetch faked: `fetched` windows this run, `landed_files` on the Volume (`tmp_path`) at the end."""
+    ws = [{"site": "S", "parameter_code": "00060", "start": datetime(2020, 1, d, tzinfo=UTC), "end": datetime(2020, 1, d + 1, tzinfo=UTC), "expected": 96,
+           "parameter": "discharge", "unit": "", "interval_s": 900, "name": "S", "lon": 0.0, "lat": 0.0, "county": "Loving"} for d in (1, 2, 3)]  # fmt: skip
+    monkeypatch.setattr(B, "plan", lambda api, cut, params: ws)
+    monkeypatch.setattr(B, "replay_start", lambda folder: datetime(2026, 12, 11, tzinfo=UTC))
+
+    def fetch(api, ws_, base, workers=4, force=False):
+        for w in ws_[:landed_files]:
+            Path(B.window_file(base, w)).parent.mkdir(parents=True, exist_ok=True)
+            Path(B.window_file(base, w)).write_bytes(b"")
+        return fetched, 0, fetched * 96, (None if landed_files == len(ws_) else "the API asks to wait 1908 s. Fix: run the part again later")
+
+    monkeypatch.setattr(B, "fetch", fetch)
+    return ["--catalog", "c", "--schema", "s", "--volume", "v", "--scale", "core", "--steps", "plan,fetch"]
+
+
+def test_a_run_that_lands_windows_ends_green_and_records_what_remains(monkeypatch, tmp_path, capsys):
+    argv = _main(monkeypatch, tmp_path, fetched=2, landed_files=2)
+    assert B.main(argv, root=str(tmp_path)) == 0
+    out = capsys.readouterr().out
+    assert "BACKFILL 2 of 3 windows landed; 1 remain; rerun scale_telemetry_backfill" in out
+    state = json.loads((tmp_path / B.ROOT / B.STATE_FILE).read_text())
+    assert (state["landed"], state["remain"]) == (2, 1) and "1908" in state["stopped"]
+
+
+def test_a_run_that_lands_nothing_fails_with_the_cause(monkeypatch, tmp_path):
+    argv = _main(monkeypatch, tmp_path, fetched=0, landed_files=0)
+    with pytest.raises(RuntimeError, match="no window landed in this run.*Fix"):
+        B.main(argv, root=str(tmp_path))
+
+
+def test_a_complete_backfill_is_green_with_nothing_to_fetch(monkeypatch, tmp_path, capsys):
+    argv = _main(monkeypatch, tmp_path, fetched=0, landed_files=3)
+    assert B.main(argv, root=str(tmp_path)) == 0 and "BACKFILL 3 of 3 windows landed; 0 remain; complete" in capsys.readouterr().out

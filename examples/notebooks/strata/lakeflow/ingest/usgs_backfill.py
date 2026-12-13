@@ -11,6 +11,9 @@ The `scale_telemetry_backfill` task of the `strata_lf_scale` job (`--scale core`
 2. `fetch`  each window as one gzipped JSON-lines file in `raw/scale/usgs_iv/<site>/` (`continuous` items, `properties=time,value`), written
             whole to the Volume. A window already on the Volume is kept, so a part that stops is run again and fetches only what is missing.
             The API answers 429 with a `Retry-After` past its hourly limit: the fetch waits that long. `USGS_API_KEY` raises the limit.
+A run that lands windows ends green and prints `BACKFILL k of N windows landed; n remain; rerun scale_telemetry_backfill` (also in
+`raw/scale/usgs_iv/_backfill_state.json`); it fails only when it lands nothing (the API refuses every request) or on an error.
+
 3. `load`   the landed files that are not in `telemetry_raw` yet, appended to it as the producer writes a reading: `gauge_id`, `ts` (the gauge
             time: a backfilled reading is sent when it was recorded), the VARIANT `payload` (value, unit, parameter, lon, lat, site_name, source_ts,
             and `origin` and `file`, which say it came from this backfill) and `ingested_at`. The telemetry pipeline (`strata_lf_telemetry`) then
@@ -423,7 +426,8 @@ def _truthy(v):
     return str(v).strip().lower() in ("1", "true", "yes", "y")
 
 
-def main(argv=None):
+def main(argv=None, root=None):
+    """The task. `root` is the Volume root (`/Volumes/<catalog>/<schema>/<volume>`, a test seam)."""
     ns = parse_args(argv)
     if ns.scale not in SCALES:
         raise SystemExit(f"unknown scale {ns.scale!r}. Fix: use one of {', '.join(SCALES)}.")
@@ -438,7 +442,7 @@ def main(argv=None):
     if bad:
         raise SystemExit(f"unknown steps {bad}. Fix: use {', '.join(STEPS)}.")
     c = _config.cfg_from_args(ns)
-    root = f"/Volumes/{c['catalog']}/{c['schema']}/{c['volume']}"
+    root = root or f"/Volumes/{c['catalog']}/{c['schema']}/{c['volume']}"
     cut = replay_start(f"{root}/replay") or (datetime.now(timezone.utc) - timedelta(days=1))
     api = Api()
     t0 = time.time()
@@ -455,20 +459,42 @@ def main(argv=None):
         say("PLAN dry run: nothing fetched or written")
         return 0
     base = f"{root}/{ROOT}"
-    stopped = None
+    stopped, done = None, 0
     if "fetch" in steps:
         done, kept, n, stopped = fetch(api, ws, base, workers=ns.workers, force=_truthy(ns.force))
         say(f"FETCH done: {done} windows fetched ({n:,} readings), {kept} kept, {api.requests} requests, {time.time() - t0:.0f}s")
+    readings = None
     if "load" in steps:
         from pyspark.sql import SparkSession
 
         spark = SparkSession.builder.getOrCreate()
-        load(spark, f"{c['catalog']}.{c['schema']}.telemetry_raw", ws, base)
-    if stopped:
-        # what landed is in telemetry_raw; the part still fails, so the run shows that windows are missing
-        missing = sum(1 for w in ws if not os.path.exists(window_file(base, w)))
-        raise RuntimeError(f"{missing} of {len(ws)} windows are not landed yet: {stopped}")
+        readings = load(spark, f"{c['catalog']}.{c['schema']}.telemetry_raw", ws, base)
+    landed = sum(1 for w in ws if os.path.exists(window_file(base, w)))
+    state = write_state(base, landed, len(ws), readings, stopped)
+    say(state["line"])
+    if state["remain"] and not done:
+        raise RuntimeError(f"no window landed in this run ({state['remain']} remain): {stopped}")
     return 0
+
+
+STATE_FILE = "_backfill_state.json"
+
+
+def write_state(base, landed, total, readings, stopped, now=None):
+    """The backfill's state, `<base>/_backfill_state.json` (landed and remaining windows, readings in telemetry_raw, why it stopped), and the
+    line a run prints. A run that made progress ends green with that line; the next run resumes from what is on the Volume."""
+    remain = total - landed
+    line = f"BACKFILL {landed} of {total} windows landed; {remain} remain" + ("; rerun scale_telemetry_backfill" if remain else "; complete")
+    state = {
+        "landed": landed, "total": total, "remain": remain, "readings_in_telemetry_raw": readings, "stopped": stopped,
+        "at": (now or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ"), "line": line,
+    }  # fmt: skip
+    os.makedirs(base, exist_ok=True)
+    tmp = os.path.join(base, f".{STATE_FILE}.tmp")
+    with open(tmp, "w") as fh:
+        json.dump(state, fh)
+    os.replace(tmp, os.path.join(base, STATE_FILE))
+    return state
 
 
 if __name__ == "__main__":

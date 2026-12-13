@@ -137,6 +137,23 @@ def test_terrain_tiles_decode_to_the_dem_and_the_comparison_can_fail(tt, spark, 
     assert not wrong_ok and wrong["max"] > 100  # a wrong encoding is caught
 
 
+def test_a_terrain_window_renders_the_tiles_under_its_parent_and_none_of_its_margin(tt, spark, tmp_path):
+    X, K = tt
+    from tiles import _raster as T
+
+    dem = write_dem(tmp_path / "dem.tif", plane(h=2000, w=2000), x0=X0 - 10000, y0=Y0 + 10000)  # 20 km: several z11 parents
+    bounds = T.raster_bounds(dem)
+    zone = [lonlat_box(X0 - 10000, Y0 - 10000, X0 + 10000, Y0 + 10000)]
+    keys = X.tile_keys(zone, 13, 13)
+    jobs = X.zoom_jobs(dem, 13, bounds, zone)
+    assert len(jobs) >= 2
+    for job in jobs[:3]:
+        rows = X.terrain_frame(spark, [job], keys).collect()
+        pz, px, py = job.owner
+        assert rows and all((r.x >> (r.z - pz), r.y >> (r.z - pz)) == (px, py) for r in rows), job.owner  # nothing of the margin
+        assert len({(r.z, r.x, r.y) for r in rows}) == len(rows)
+
+
 def test_a_tile_of_a_coarse_zoom_has_the_dems_mean(tt, spark, tmp_path):
     X, K = tt
     from tiles import _raster as T

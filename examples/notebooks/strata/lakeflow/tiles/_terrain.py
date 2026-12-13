@@ -128,8 +128,9 @@ def terrain_frame(spark, jobs, zone_keys, encoding=ENCODING, fmt="PNG", size=TIL
         rows = [(f"{i}", j.path, j.geom, int(j.zmin), int(j.zmax), *(j.owner if j.owner else (None, None, None))) for i, j in enumerate(jobs) if j.res == res]
         df = spark.createDataFrame(rows, schema).repartition(len(rows), "job")
         df = df.withColumn("tile", rx.rst_fromfile(F.col("path"), None, F.col("geom"), "EPSG:4326", res))
-        out = rx.rst_terrainpyramid(df, "tile", "zmin", "zmax", encoding, fmt, size, resampling)
-        parts.append(out.where(F.expr("pz IS NULL OR (z >= pz AND shiftright(x, z - pz) = px AND shiftright(y, z - pz) = py)")).select("z", "x", "y", "bytes"))
+        # a window with an owner renders only the tiles under it (its margin's tiles are the neighbours' own); one with none, every tile
+        out = rx.rst_terrainpyramid(df, "tile", "zmin", "zmax", encoding, fmt, size, resampling, None, None, "pz", "px", "py")
+        parts.append(out.select("z", "x", "y", "bytes"))
     frame = parts[0]
     for p in parts[1:]:
         frame = frame.unionByName(p)

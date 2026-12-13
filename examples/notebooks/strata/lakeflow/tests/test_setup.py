@@ -62,11 +62,10 @@ def test_the_preshow_and_reset_jobs_install_no_wheel_so_they_start_fast():
 
 def test_the_run_target_makes_its_warehouse_and_ships_the_app_with_the_bundle():
     run = BUNDLE["targets"]["run"]
-    # the demo's own serverless warehouse, in every target, so the DBSQL timings are its own
-    wh = BUNDLE["resources"]["sql_warehouses"]["strata_sql"]
+    # the demo's own serverless warehouse, made by the run target, so the DBSQL timings of the talk are its own
+    wh = run["resources"]["sql_warehouses"]["strata_sql"]
     assert wh["enable_serverless_compute"] is True and wh["warehouse_type"] == "PRO" and wh["cluster_size"] == "2X-Small" and wh["auto_stop_mins"] == 10
-    for target in ("dev", "run"):
-        assert BUNDLE["targets"][target]["variables"]["warehouse_id"] == "${resources.sql_warehouses.strata_sql.id}", target
+    assert run["variables"]["warehouse_id"] == "${resources.sql_warehouses.strata_sql.id}"
     assert run["variables"]["app_source_path"] == "${workspace.file_path}/apps/strata"
     assert run["sync"]["paths"] == [".", "../../../apps/strata"]
     assert "../../../apps/strata/client/src/generated/sources.json" in run["sync"]["include"]
@@ -74,6 +73,14 @@ def test_the_run_target_makes_its_warehouse_and_ships_the_app_with_the_bundle():
     for name in ("rt_recording", "show_recordings", "app_source_path"):
         assert BUNDLE["variables"][name]["default"] == ""
     assert BUNDLE["variables"]["private_content"]["default"] == "0"
+
+
+def test_the_dev_target_declares_no_warehouse_so_parallel_dev_deploys_make_and_bind_nothing():
+    """Several lanes deploy dev side by side: the dev warehouse is the override's warehouse_id, never a resource of the bundle."""
+    assert "sql_warehouses" not in BUNDLE["resources"]
+    dev = BUNDLE["targets"]["dev"] or {}
+    assert "sql_warehouses" not in (dev.get("resources") or {})
+    assert "warehouse_id" not in (dev.get("variables") or {})
 
 
 # --- the app task ---------------------------------------------------------------------------------------------------------

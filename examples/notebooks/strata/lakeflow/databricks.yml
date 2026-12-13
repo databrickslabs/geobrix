@@ -107,19 +107,6 @@ variables:
   scale_performance_target: {default: STANDARD}
 
 resources:
-  # The demo's own SQL warehouse, in every target: every DBSQL read of the demo (the screening, the tiles, the app, Genie, the tasks)
-  # runs on it, so the timings the app shows are this warehouse's and not a shared one's. The deploy makes it; on a workspace that
-  # already has one for Strata, bind it once instead (`databricks bundle deployment bind strata_sql <id> -t <target>`). An override
-  # that sets warehouse_id uses that warehouse instead.
-  sql_warehouses:
-    strata_sql:
-      name: strata-sql
-      warehouse_type: PRO
-      enable_serverless_compute: true
-      cluster_size: 2X-Small
-      min_num_clusters: 1
-      max_num_clusters: 2
-      auto_stop_mins: 10
   pipelines:
     # Bronze runs as its own update. `declare_ingest` writes each rows table from a batch sink, which is not a dataset the
     # pipeline's graph knows, so a dataset that reads the rows table cannot wait for it in the same update. The silver
@@ -2525,15 +2512,27 @@ targets:
   # No `mode: development` on purpose: dev mode force-prefixes every resource with
   # "[dev <user>]", which we don't want for a showcase. Omitting mode deploys with clean,
   # unprefixed resource names.
+  # The dev target makes no warehouse: the workspace's own Strata warehouse is named by warehouse_id in the override, so several
+  # deploys of dev side by side create and bind nothing.
   dev:
     default: true
-    variables:
-      warehouse_id: ${resources.sql_warehouses.strata_sql.id}
   # The workspace the demo runs from. Set its CLI profile and wheel path in the override file (see PRESENTER.md).
   # It brings everything up from nothing: the SQL warehouse is a resource here, the app's source travels with the bundle, and
   # strata_lf_setup makes the rest. A Lakehouse//RT warehouse is added in the override where the workspace offers the type.
-  # (The SQL warehouse is the bundle's own, in both targets: see resources.sql_warehouses.)
   run:
+    # The demo's own SQL warehouse: every DBSQL read of the talk (the screening, the tiles, the app, Genie, the tasks) runs on it, so
+    # the timings the app shows are this warehouse's and not a shared one's. The deploy makes it; on a workspace that already has one
+    # for Strata, bind it once instead (`databricks bundle deployment bind strata_sql <id> -t run`).
+    resources:
+      sql_warehouses:
+        strata_sql:
+          name: strata-sql
+          warehouse_type: PRO
+          enable_serverless_compute: true
+          cluster_size: 2X-Small
+          min_num_clusters: 1
+          max_num_clusters: 2
+          auto_stop_mins: 10
     variables:
       catalog: geospatial_catalog
       gbx_wheel: /Volumes/geospatial_catalog/geobrix/sample-data/geobrix/0.6.1/env6/geobrix-0.6.1+env6-py3-none-any.whl

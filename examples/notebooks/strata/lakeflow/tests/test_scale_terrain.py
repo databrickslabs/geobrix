@@ -1,0 +1,37 @@
+"""The 1 m terrain of the scale tier: the jobs of the web tiles to z14 and the products of the slope step.
+
+The GeoBrix calls are the raster and terrain tasks' (tested in test_raster.py and test_terrain.py); the dev run checks them at scale.
+"""
+
+from shapely.geometry import box
+
+from tiles import _terrain as X
+from tiles import scale_terrain as S
+
+AOI = box(-103.8, 31.4, -103.0, 31.9)  # about Loving and Ward
+
+
+def test_the_low_zooms_read_the_whole_mosaic_at_100_m_and_each_zoom_from_z11_reads_windows_at_its_pixel_size():
+    jobs = S.jobs_for("dem.vrt", AOI)
+    assert {j.zmin for j in jobs} == set(range(8, 15)) and all(j.zmin == j.zmax for j in jobs)
+    low = [j for j in jobs if j.zmin < X.PARENT_ZOOM]
+    assert len(low) == 3 and all(j.geom is None and j.res == X.LOW_RES_M for j in low)
+    for z in range(X.PARENT_ZOOM, 15):
+        mine = [j for j in jobs if j.zmin == z]
+        assert mine and all(j.geom and j.owner[0] == X.PARENT_ZOOM for j in mine)
+        assert {j.res for j in mine} == {round(X.pixel_m(z), 3)}
+    # the finest zoom reads its windows at about 9 m, not at the DEM's 1 m (a z11 window at 1 m is over the read cap)
+    assert round(X.pixel_m(14), 1) > 8.0
+
+
+def test_the_slope_step_makes_the_grade_and_its_overlay_on_overlapping_tiles():
+    names = [n for n, _, _ in S.products()]
+    assert names == ["slope_1m", "slope_overlay_1m"]
+    assert all(overlap >= 1 for _, overlap, _ in S.products())
+    p = S.paths({"catalog": "c", "schema": "s", "volume": "v"})
+    assert p["dem"] == "/Volumes/c/s/v/cogs/scale/dem1m.vrt" and p["slope"].endswith("slope_1m.vrt")
+
+
+def test_hero_does_nothing(capsys):
+    assert S.main(["--step", "slope", "--scale", "hero"]) == 0
+    assert "adds nothing" in capsys.readouterr().out

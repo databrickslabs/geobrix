@@ -642,7 +642,7 @@ resources:
               - "--force"
               - ${var.scale_force}
           environment_key: scale_env
-        # Vectors, part 1 of 4: Overture buildings, roads, connectors, places, infrastructure and water for Texas and New Mexico.
+        # Vectors, part 1 of 13: Overture buildings, roads, connectors, places, infrastructure and water for Texas and New Mexico.
         - task_key: scale_vectors_p1
           max_retries: 0
           disable_auto_optimization: true
@@ -663,11 +663,11 @@ resources:
               - "--part"
               - "1"
               - "--parts"
-              - "4"
+              - "13"
               - "--force"
               - ${var.scale_force}
           environment_key: scale_env
-        # Vectors, part 2 of 4: the Texas wells (RRC, 1.4 million).
+        # Vectors, part 2 of 13: the Texas wells (RRC, 1.4 million), longitude band 1 of 5 (the server pages too slowly for one part).
         - task_key: scale_vectors_p2
           max_retries: 0
           disable_auto_optimization: true
@@ -688,11 +688,11 @@ resources:
               - "--part"
               - "2"
               - "--parts"
-              - "4"
+              - "13"
               - "--force"
               - ${var.scale_force}
           environment_key: scale_env
-        # Vectors, part 3 of 4: the Texas pipelines (RRC layers 13 and 14), the New Mexico wells (OCD) and the EIA pipelines.
+        # Vectors, part 3 of 13: the RRC pipelines (layer 13), longitude band 1 of 5.
         - task_key: scale_vectors_p3
           max_retries: 0
           disable_auto_optimization: true
@@ -713,11 +713,11 @@ resources:
               - "--part"
               - "3"
               - "--parts"
-              - "4"
+              - "13"
               - "--force"
               - ${var.scale_force}
           environment_key: scale_env
-        # Vectors, part 4 of 4: the federal (BLM) and state (GLO) leases and the RRC survey abstracts.
+        # Vectors, part 4 of 13: the federal (BLM) and state (GLO) leases and the RRC survey abstracts.
         - task_key: scale_vectors_p4
           max_retries: 0
           disable_auto_optimization: true
@@ -738,7 +738,232 @@ resources:
               - "--part"
               - "4"
               - "--parts"
-              - "4"
+              - "13"
+              - "--force"
+              - ${var.scale_force}
+          environment_key: scale_env
+        # Vectors, part 5 of 13: the Texas wells, longitude band 2 of 5.
+        - task_key: scale_vectors_p5
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./land/scale_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - vectors
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "5"
+              - "--parts"
+              - "13"
+              - "--force"
+              - ${var.scale_force}
+          environment_key: scale_env
+        # Vectors, part 6 of 13: the Texas wells, longitude band 3 of 5.
+        - task_key: scale_vectors_p6
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./land/scale_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - vectors
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "6"
+              - "--parts"
+              - "13"
+              - "--force"
+              - ${var.scale_force}
+          environment_key: scale_env
+        # Vectors, part 7 of 13: the Texas wells, longitude band 4 of 5.
+        - task_key: scale_vectors_p7
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./land/scale_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - vectors
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "7"
+              - "--parts"
+              - "13"
+              - "--force"
+              - ${var.scale_force}
+          environment_key: scale_env
+        # Vectors, part 8 of 13: the Texas wells, longitude band 5 of 5.
+        - task_key: scale_vectors_p8
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./land/scale_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - vectors
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "8"
+              - "--parts"
+              - "13"
+              - "--force"
+              - ${var.scale_force}
+          environment_key: scale_env
+        # Vectors, part 9 of 13: the RRC pipelines (layer 13), longitude band 2 of 5.
+        - task_key: scale_vectors_p9
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./land/scale_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - vectors
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "9"
+              - "--parts"
+              - "13"
+              - "--force"
+              - ${var.scale_force}
+          environment_key: scale_env
+        # Vectors, part 10 of 13: the RRC pipelines (layer 13), longitude band 3 of 5.
+        - task_key: scale_vectors_p10
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./land/scale_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - vectors
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "10"
+              - "--parts"
+              - "13"
+              - "--force"
+              - ${var.scale_force}
+          environment_key: scale_env
+        # Vectors, part 11 of 13: the RRC pipelines (layer 13), longitude band 4 of 5.
+        - task_key: scale_vectors_p11
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./land/scale_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - vectors
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "11"
+              - "--parts"
+              - "13"
+              - "--force"
+              - ${var.scale_force}
+          environment_key: scale_env
+        # Vectors, part 12 of 13: the RRC pipelines (layer 13), longitude band 5 of 5.
+        - task_key: scale_vectors_p12
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./land/scale_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - vectors
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "12"
+              - "--parts"
+              - "13"
+              - "--force"
+              - ${var.scale_force}
+          environment_key: scale_env
+        # Vectors, part 13 of 13: the RRC pipelines of layer 14, the New Mexico wells (OCD) and the EIA pipelines.
+        - task_key: scale_vectors_p13
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./land/scale_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - vectors
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "13"
+              - "--parts"
+              - "13"
               - "--force"
               - ${var.scale_force}
           environment_key: scale_env
@@ -770,14 +995,442 @@ resources:
               - "--force"
               - ${var.scale_force}
           environment_key: scale_env
-        # What the tier made, measured: scale_stats, scale_summary and bigger_runs.
-        - task_key: scale_stats
+        # The landed vector files as Delta tables (scale_wells, scale_pipelines, scale_leases, scale_buildings, ...), their registry rows
+        # (scale_assets) and the seven footprint counties (scale_aoi).
+        - task_key: scale_load
           depends_on:
-            - task_key: scale_rasters
             - task_key: scale_vectors_p1
             - task_key: scale_vectors_p2
             - task_key: scale_vectors_p3
             - task_key: scale_vectors_p4
+            - task_key: scale_vectors_p5
+            - task_key: scale_vectors_p6
+            - task_key: scale_vectors_p7
+            - task_key: scale_vectors_p8
+            - task_key: scale_vectors_p9
+            - task_key: scale_vectors_p10
+            - task_key: scale_vectors_p11
+            - task_key: scale_vectors_p12
+            - task_key: scale_vectors_p13
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 2400
+          spark_python_task:
+            python_file: ./land/scale_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - load
+              - "--scale"
+              - ${var.scale}
+          environment_key: scale_env
+        # Every lease-sized cell of the footprint screened in one statement on the SQL warehouse: scale_screening, scale_screening_aoi,
+        # scale_screening_run and the function scale_screened; read back on RT and synced to Lakebase.
+        - task_key: scale_screening
+          depends_on:
+            - task_key: scale_load
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 2400
+          spark_python_task:
+            python_file: ./serving/scale_screening.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--scale"
+              - ${var.scale}
+              - "--warehouse-id"
+              - ${var.warehouse_id}
+              - "--rt-warehouse-id"
+              - ${var.rt_warehouse_id}
+              - "--lakebase-project"
+              - ${var.lakebase_project}
+              - "--lakebase-branch"
+              - ${var.lakebase_branch}
+              - "--lakebase-database"
+              - ${var.lakebase_database}
+              - "--lakebase-catalog"
+              - ${var.lakebase_catalog}
+          environment_key: scale_env
+        # New ground disturbance over AOI-S, 2012 to 2024: the change task's GeoBrix chain in 12 parts of about 5 shards (9.8 km squares
+        # of the 2024 mosaic) each, every shard with its own thresholds, then the product over all of them (seams dissolved across shards).
+        - task_key: scale_change_p1
+          depends_on:
+            - task_key: scale_rasters
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_change.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - derive
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "1"
+              - "--parts"
+              - "12"
+          environment_key: scale_env
+        - task_key: scale_change_p2
+          depends_on:
+            - task_key: scale_rasters
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_change.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - derive
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "2"
+              - "--parts"
+              - "12"
+          environment_key: scale_env
+        - task_key: scale_change_p3
+          depends_on:
+            - task_key: scale_rasters
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_change.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - derive
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "3"
+              - "--parts"
+              - "12"
+          environment_key: scale_env
+        - task_key: scale_change_p4
+          depends_on:
+            - task_key: scale_rasters
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_change.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - derive
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "4"
+              - "--parts"
+              - "12"
+          environment_key: scale_env
+        - task_key: scale_change_p5
+          depends_on:
+            - task_key: scale_rasters
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_change.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - derive
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "5"
+              - "--parts"
+              - "12"
+          environment_key: scale_env
+        - task_key: scale_change_p6
+          depends_on:
+            - task_key: scale_rasters
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_change.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - derive
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "6"
+              - "--parts"
+              - "12"
+          environment_key: scale_env
+        - task_key: scale_change_p7
+          depends_on:
+            - task_key: scale_rasters
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_change.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - derive
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "7"
+              - "--parts"
+              - "12"
+          environment_key: scale_env
+        - task_key: scale_change_p8
+          depends_on:
+            - task_key: scale_rasters
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_change.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - derive
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "8"
+              - "--parts"
+              - "12"
+          environment_key: scale_env
+        - task_key: scale_change_p9
+          depends_on:
+            - task_key: scale_rasters
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_change.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - derive
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "9"
+              - "--parts"
+              - "12"
+          environment_key: scale_env
+        - task_key: scale_change_p10
+          depends_on:
+            - task_key: scale_rasters
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_change.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - derive
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "10"
+              - "--parts"
+              - "12"
+          environment_key: scale_env
+        - task_key: scale_change_p11
+          depends_on:
+            - task_key: scale_rasters
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_change.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - derive
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "11"
+              - "--parts"
+              - "12"
+          environment_key: scale_env
+        - task_key: scale_change_p12
+          depends_on:
+            - task_key: scale_rasters
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_change.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - derive
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "12"
+              - "--parts"
+              - "12"
+          environment_key: scale_env
+        - task_key: scale_change_polygons
+          depends_on:
+            - task_key: scale_change_p1
+            - task_key: scale_change_p2
+            - task_key: scale_change_p3
+            - task_key: scale_change_p4
+            - task_key: scale_change_p5
+            - task_key: scale_change_p6
+            - task_key: scale_change_p7
+            - task_key: scale_change_p8
+            - task_key: scale_change_p9
+            - task_key: scale_change_p10
+            - task_key: scale_change_p11
+            - task_key: scale_change_p12
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 2400
+          spark_python_task:
+            python_file: ./tiles/scale_change.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - polygons
+              - "--scale"
+              - ${var.scale}
+          environment_key: scale_env
+        # The 1 m terrain of AOI-S: the percent grade and its coral overlay on overlapping tiles of the DEM mosaic, each tile a COG, one VRT
+        # of each (scale_terrain_slope); then terrain-RGB and the slope overlay as web tiles to z14 over AOI-S, and their archives.
+        - task_key: scale_terrain_slope
+          depends_on:
+            - task_key: scale_rasters
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_terrain.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - slope
+              - "--scale"
+              - ${var.scale}
+          environment_key: scale_env
+        - task_key: scale_terrain_tiles
+          depends_on:
+            - task_key: scale_terrain_slope
+            - task_key: scale_load
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_terrain.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - tiles
+              - "--scale"
+              - ${var.scale}
+          environment_key: scale_env
+        # What the tier made, measured: scale_stats, scale_summary and bigger_runs.
+        - task_key: scale_stats
+          depends_on:
+            - task_key: scale_change_polygons
+            - task_key: scale_screening
+            - task_key: scale_terrain_tiles
           max_retries: 0
           disable_auto_optimization: true
           timeout_seconds: 1800

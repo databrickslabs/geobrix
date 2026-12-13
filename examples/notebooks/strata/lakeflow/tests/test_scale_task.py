@@ -161,23 +161,31 @@ def test_a_dem_part_hands_the_tiles_back_as_discover_rows(spark, monkeypatch, tm
     ]
 
 
-def test_vectors_have_four_parts_and_each_part_runs_its_own_sources(monkeypatch, tmp_path):
+def test_vectors_have_thirteen_parts_and_each_part_runs_its_own_sources(monkeypatch, tmp_path):
     monkeypatch.setattr(T, "scale_dir", lambda c, *rel: str(tmp_path.joinpath(*rel)))
     seen = []
-    for part in range(1, 5):
+    for part in range(1, T.VECTOR_PARTS + 1):
         T.step_vectors(C, CORE, part, overture=lambda out, force: seen.append(("overture", part)), arcgis=lambda out, spec, force: seen.append((spec[0], part)))
     names = {(n, p) for n, p in seen}
-    assert ("overture", 1) in names and ("wells_tx_all", 2) in names and ("rrc_pipelines", 3) in names and ("wells_nm_ocd", 3) in names
+    assert ("overture", 1) in names and ("wells_tx_b1", 2) in names and ("rrc_pipelines_b1", 3) in names and ("wells_nm_ocd", 13) in names
     assert ("glo_leases", 4) in names and ("rrc_surveys", 4) in names and ("blm_leases_tx", 4) in names
-    with pytest.raises(SystemExit, match="4 parts"):
-        T.step_vectors(C, CORE, 5)
+    assert {p for n, p in names if n.startswith("wells_tx_b")} == {2, 5, 6, 7, 8} and {p for n, p in names if n.startswith("rrc_pipelines_b")} == {3, 9, 10, 11, 12}
+    with pytest.raises(SystemExit, match="13 parts"):
+        T.step_vectors(C, CORE, 14)
+
+
+def test_the_texas_bands_tile_the_texas_box_with_no_gap():
+    boxes = [T.band(i) for i in range(1, len(T.TX_BANDS))]
+    assert boxes[0][0] == T.TX_BBOX[0] and boxes[-1][2] == T.TX_BBOX[2]
+    assert all(a[2] == b[0] for a, b in zip(boxes, boxes[1:])) and all(b[1] == T.TX_BBOX[1] and b[3] == T.TX_BBOX[3] for b in boxes)
 
 
 def test_arcgis_parts_cover_every_source_of_the_plan_and_name_each_file_once():
     names = [s[0] for specs in T.ARCGIS_PARTS.values() for s in specs]
     assert len(names) == len(set(names))
-    for want in ("wells_tx_all", "rrc_pipelines", "rrc_pipelines_14", "wells_nm_ocd", "eia_pipelines", "blm_leases_tx", "glo_leases", "rrc_surveys"):
+    for want in ("wells_tx_b1", "wells_tx_b5", "rrc_pipelines_b1", "rrc_pipelines_b5", "rrc_pipelines_14", "wells_nm_ocd", "eia_pipelines", "blm_leases_tx", "glo_leases", "rrc_surveys"):
         assert want in names
+    assert sorted(T.ARCGIS_PARTS) == list(range(2, T.VECTOR_PARTS + 1))
     assert {t for _, t in T.OVERTURE_TYPES} == {"building", "segment", "connector", "place", "infrastructure", "water"}
 
 
@@ -255,3 +263,10 @@ def test_the_mosaic_groups_come_from_the_manifest_and_a_missing_file_is_found(tm
     assert g == {"dem1m": ["/v/raw/scale/dem1m/t.tif"], "naip_2012": ["/v/raw/scale/naip/2012/b.tif"], "naip_2024": ["/v/raw/scale/naip/2024/a.tif", "/v/raw/scale/naip/2024/c.tif"]}
     (tmp_path / "here").write_text("x")
     assert T.wait_for([str(tmp_path / "here"), str(tmp_path / "gone")], tries=2, wait=0) == [str(tmp_path / "gone")]
+
+
+def test_a_mosaic_takes_the_pixel_size_most_of_its_files_have_not_the_finest():
+    rows = [{"res_m": 0.6}] * 135 + [{"res_m": 0.3}] * 11
+    assert T.mosaic_res(rows) == 0.6
+    assert T.mosaic_res([{"res_m": 1.0}, {"res_m": 0.6}]) == 0.6  # a tie takes the finer
+    assert T.mosaic_res([{"res_m": 1.0000001}] * 3) == 1.0

@@ -11,10 +11,13 @@ Steps:
                3DEP 1 m tiles over it: the table `scale_manifest`. `--dry-run` builds and prints it and writes nothing.
 2. `naip`      part k of n of the NAIP files, whole, to `raw/scale/naip/<year>/`  (`NaipDownloader.download(whole=True, items=, part=)`).
 3. `dem1m`     part k of n of the 3DEP 1 m tiles to `raw/scale/dem1m/`  (`DemDownloader.download_1m(items=, part=)`).
-4. `vectors`   part k of 4 of the vector sources to `raw/scale/vectors/`: 1 Overture (six types, Texas and New Mexico), 2 the Texas wells, 3 the
-               Texas pipelines, the New Mexico wells and the EIA pipelines, 4 the federal and state leases and the RRC survey abstracts.
+4. `vectors`   part k of 13 of the vector sources to `raw/scale/vectors/`: 1 Overture (six types, Texas and New Mexico), 2 and 5-8 the Texas
+               wells in five longitude bands, 3 and 9-12 the RRC pipelines (layer 13) in the same bands, 4 the federal and state leases and the
+               RRC survey abstracts, 13 the RRC pipelines of layer 14, the New Mexico wells and the EIA pipelines.
 5. `rasters`   the FILE table `scale_rasters` (one row for each landed file) and one `mint_vrt` mosaic for each NAIP vintage and for the DEM, in
                `cogs/scale/`.
+6. `load`      the landed vector files as Delta tables (`scale_wells`, `scale_pipelines`, `scale_leases`, `scale_buildings`, ...), their
+               registry rows (`scale_assets`) and the footprint counties (`scale_aoi`): `land/scale_vectors.py`. `--layers` loads some.
 
     python land/scale_task.py --step naip --part 2 --parts 4 --scale core --catalog <c> --schema <s>
 """
@@ -50,7 +53,7 @@ _add_bundle_dirs()
 from land import sources  # noqa: E402
 from transformations import _config  # noqa: E402
 
-STEPS = ("manifest", "naip", "dem1m", "vectors", "rasters")
+STEPS = ("manifest", "naip", "dem1m", "vectors", "rasters", "load")
 SCALES = ("hero", "core", "core_all")
 MANIFEST_TABLE = "scale_manifest"
 MANIFEST_DDL = (
@@ -79,11 +82,31 @@ NAIP_HOST = "naipeuwest.blob.core.windows.net"
 TX_BBOX = (-106.65, 25.84, -93.51, 36.50)
 NM_BBOX = (-109.05, 31.33, -103.00, 37.00)
 RRC = "https://gis.rrc.texas.gov/server/rest/services/rrc_public/RRC_Public_Viewer_Srvs/MapServer"
+# The RRC server pages about 1,000 features in 2 s, one page after the other: its 1.4 million wells and 0.5 million pipeline segments
+# do not fit one 50-minute part (both timed out at 49 min on dev, 2026-12-12). Each is cut into longitude bands of about 250,000 wells
+# (the bands from the server's own counts by longitude); a feature on a band's edge comes in twice and the load step keeps it once.
+TX_BANDS = (TX_BBOX[0], -102.0, -100.0, -98.5, -97.0, TX_BBOX[2])
+
+
+def band(i, bands=TX_BANDS):
+    """The Texas box cut to longitude band `i` (from 1)."""
+    return (bands[i - 1], TX_BBOX[1], bands[i], TX_BBOX[3])
+
+
 # (name, service, layer, bbox): one GeoJSON each. The count a server states can be a little low (the RRC's is), so a count that differs is a note.
+# Part 1 is Overture; parts 2 and 5-8 the Texas wells by band, 3 and 9-12 the RRC pipelines (layer 13) by band, 4 the leases, 13 the rest.
 ARCGIS_PARTS = {
-    2: [("wells_tx_all", RRC, 1, TX_BBOX)],
-    3: [
-        ("rrc_pipelines", RRC, 13, TX_BBOX),
+    2: [("wells_tx_b1", RRC, 1, band(1))],
+    3: [("rrc_pipelines_b1", RRC, 13, band(1))],
+    4: [
+        ("blm_leases_tx", "https://nlsdbpubgis.blm.gov/arcgishub/rest/services/HUB/BLM_Natl_MLRS_Oil_and_Gas_Leases/FeatureServer", 0, TX_BBOX),
+        ("blm_leases_nm", "https://nlsdbpubgis.blm.gov/arcgishub/rest/services/HUB/BLM_Natl_MLRS_Oil_and_Gas_Leases/FeatureServer", 0, NM_BBOX),
+        ("glo_leases", "https://services1.arcgis.com/YWG34dhJxrbxQWdF/arcgis/rest/services/Oil_and_Gas_Leases_Active/FeatureServer", 0, TX_BBOX),
+        ("rrc_surveys", RRC, 24, TX_BBOX),
+    ],
+    **{3 + i: [(f"wells_tx_b{i}", RRC, 1, band(i))] for i in range(2, 6)},
+    **{7 + i: [(f"rrc_pipelines_b{i}", RRC, 13, band(i))] for i in range(2, 6)},
+    13: [
         ("rrc_pipelines_14", RRC, 14, TX_BBOX),
         ("wells_nm_ocd", "https://gis.emnrd.nm.gov/arcgis/rest/services/OCDView/Wells_Public/FeatureServer", 0, NM_BBOX),
         (
@@ -93,14 +116,8 @@ ARCGIS_PARTS = {
             (NM_BBOX[0], TX_BBOX[1], TX_BBOX[2], NM_BBOX[3]),
         ),
     ],
-    4: [
-        ("blm_leases_tx", "https://nlsdbpubgis.blm.gov/arcgishub/rest/services/HUB/BLM_Natl_MLRS_Oil_and_Gas_Leases/FeatureServer", 0, TX_BBOX),
-        ("blm_leases_nm", "https://nlsdbpubgis.blm.gov/arcgishub/rest/services/HUB/BLM_Natl_MLRS_Oil_and_Gas_Leases/FeatureServer", 0, NM_BBOX),
-        ("glo_leases", "https://services1.arcgis.com/YWG34dhJxrbxQWdF/arcgis/rest/services/Oil_and_Gas_Leases_Active/FeatureServer", 0, TX_BBOX),
-        ("rrc_surveys", RRC, 24, TX_BBOX),
-    ],
 }
-VECTOR_PARTS = 4
+VECTOR_PARTS = 13
 OVERTURE_TYPES = (
     ("buildings", "building"),
     ("transportation", "segment"),
@@ -128,6 +145,7 @@ def parse_args(argv=None):
     ap.add_argument("--parts", type=int, default=0, help="how many parts there are; 0 takes the tier's own count")
     ap.add_argument("--force", nargs="?", const="true", default="false", help="fetch even a file that is on the Volume and valid")
     ap.add_argument("--dry-run", nargs="?", const="true", default="false", help="manifest step: build and print, write nothing")
+    ap.add_argument("--layers", default="", help="load step: a comma list of tables (scale_wells, scale_leases, ...) or aoi; empty loads all")
     return ap.parse_args(argv)
 
 
@@ -494,6 +512,16 @@ def wait_for(paths, tries=10, wait=3.0):
     return missing
 
 
+def mosaic_res(rows):
+    """The pixel size of a group's mosaic: the size most of its files have (ties: the finer). `mint_vrt` would take the finest, and a
+    few 0.3 m New Mexico quarter quads on the state line would put all of Loving and Ward on a 0.3 m grid, four times the pixels."""
+    counts = {}
+    for r in rows:
+        key = round(r["res_m"], 3)
+        counts[key] = counts.get(key, 0) + 1
+    return min(counts, key=lambda k: (-counts[k], k))
+
+
 def step_rasters(spark, c, tier, force=False):
     from databricks.labs.gbx.ds._mosaic import mint_vrt
     from databricks.labs.gbx.ds.file_gbx import gbx_file_write
@@ -512,14 +540,18 @@ def step_rasters(spark, c, tier, force=False):
     for group, files in groups.items():
         t0 = time.time()
         vrt = os.path.join(cogs, f"{group}.vrt")
-        if force or not os.path.exists(vrt):
-            mint_vrt(files, out=vrt)
-        say(f"VRT {group}: {len(files)} files -> {vrt} ({time.time() - t0:.0f}s)")
         kind = "dem1m" if group == "dem1m" else "naip"
         vintage = None if group == "dem1m" else group.split("_")[1]
-        for f in files:
-            rows.append(R.raster_row(f, kind, vintage=vintage, note="whole source file; scale tier"))
-        rows.append(R.raster_row(vrt, f"{kind}_vrt", vintage=vintage, note=f"mint_vrt mosaic of {len(files)} files"))
+        mine = [R.raster_row(f, kind, vintage=vintage, note="whole source file; scale tier") for f in files]
+        res = mosaic_res(mine)
+        if force or not os.path.exists(vrt):
+            # NAIP declares no NoData; black (0) is NoData as the change task reads it, and a file on another grid is warped into the
+            # mosaic with 0 outside its footprint (mint_vrt refuses a warp with no NoData to fill with)
+            mint_vrt(files, out=vrt, resolution=res, nodata=0 if kind == "naip" else None)
+        sizes = sorted({round(r["res_m"], 3) for r in mine})
+        say(f"VRT {group}: {len(files)} files at {sizes} m -> {vrt} at {res:g} m ({time.time() - t0:.0f}s)")
+        rows += mine
+        rows.append(R.raster_row(vrt, f"{kind}_vrt", vintage=vintage, note=f"mint_vrt mosaic of {len(files)} files at {res:g} m"))
     df = spark.createDataFrame(
         rows, "name string, kind string, vintage string, path string, footprint_wkb binary, crs string, res_m double, source_crs string, note string"
     )
@@ -556,6 +588,11 @@ def main(argv=None):
         step_dem(spark, c, tier, ns.part, ns.parts, force)
     elif ns.step == "vectors":
         step_vectors(c, tier, ns.part, force)
+    elif ns.step == "load":
+        from land import scale_vectors
+
+        layers = [x.strip() for x in ns.layers.split(",") if x.strip()] or None
+        scale_vectors.step_load(spark, c, layers)
     else:
         step_rasters(spark, c, tier, force)
     return 0

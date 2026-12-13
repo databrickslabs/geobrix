@@ -179,7 +179,7 @@ def test_the_scale_parts_match_the_tier_and_run_after_the_manifest():
     tier = scale_task.TIERS["core"]
     naip = sorted(k for k in tasks if k.startswith("scale_naip_p"))
     dem = sorted(k for k in tasks if k.startswith("scale_dem_p"))
-    vec = sorted(k for k in tasks if k.startswith("scale_vectors_p"))
+    vec = sorted((k for k in tasks if k.startswith("scale_vectors_p")), key=lambda k: int(k.rsplit("p", 1)[1]))
     assert len(naip) == tier["naip_parts"] and len(dem) == tier["dem_parts"] and len(vec) == scale_task.VECTOR_PARTS
     for group, step, count in ((naip, "naip", len(naip)), (dem, "dem1m", len(dem)), (vec, "vectors", len(vec))):
         assert [int(_param(tasks[k], "--part")) for k in group] == list(range(1, count + 1))
@@ -188,8 +188,25 @@ def test_the_scale_parts_match_the_tier_and_run_after_the_manifest():
         assert [d["task_key"] for d in tasks[k]["depends_on"]] == ["scale_manifest"]
     assert all("depends_on" not in tasks[k] for k in vec + ["scale_manifest"])
     assert {d["task_key"] for d in tasks["scale_rasters"]["depends_on"]} == set(naip + dem)
-    assert set(d["task_key"] for d in tasks["scale_stats"]["depends_on"]) == {"scale_rasters", *vec}
+    assert {d["task_key"] for d in tasks["scale_load"]["depends_on"]} == set(vec) and _param(tasks["scale_load"], "--step") == "load"
+    assert [d["task_key"] for d in tasks["scale_screening"]["depends_on"]] == ["scale_load"]
+    change = sorted((k for k in tasks if re.fullmatch(r"scale_change_p\d+", k)), key=lambda k: int(k.rsplit("p", 1)[1]))
+    assert [int(_param(tasks[k], "--part")) for k in change] == list(range(1, len(change) + 1))
+    assert {_param(tasks[k], "--parts") for k in change} == {str(len(change))} and {_param(tasks[k], "--step") for k in change} == {"derive"}
+    assert all([d["task_key"] for d in tasks[k]["depends_on"]] == ["scale_rasters"] for k in change)
+    assert {d["task_key"] for d in tasks["scale_change_polygons"]["depends_on"]} == set(change)
+    assert [d["task_key"] for d in tasks["scale_terrain_slope"]["depends_on"]] == ["scale_rasters"] and _param(tasks["scale_terrain_slope"], "--step") == "slope"
+    assert {d["task_key"] for d in tasks["scale_terrain_tiles"]["depends_on"]} == {"scale_terrain_slope", "scale_load"}
+    assert set(d["task_key"] for d in tasks["scale_stats"]["depends_on"]) == {"scale_change_polygons", "scale_screening", "scale_terrain_tiles"}
     assert _param(tasks["scale_manifest"], "--step") == "manifest" and _param(tasks["scale_rasters"], "--step") == "rasters"
+
+
+def test_the_screening_runs_on_the_sql_warehouse_reads_back_on_rt_and_syncs_to_lakebase():
+    t = _job_tasks("strata_lf_scale")["scale_screening"]
+    assert t["spark_python_task"]["python_file"] == "./serving/scale_screening.py"
+    assert _param(t, "--warehouse-id") == "${var.warehouse_id}" and _param(t, "--rt-warehouse-id") == "${var.rt_warehouse_id}"
+    for name in ("project", "branch", "database", "catalog"):
+        assert _param(t, f"--lakebase-{name}") == f"${{var.lakebase_{name}}}"
 
 
 def test_the_scale_stats_task_is_in_the_main_job_after_genie_and_in_the_scale_job_for_both_steps():

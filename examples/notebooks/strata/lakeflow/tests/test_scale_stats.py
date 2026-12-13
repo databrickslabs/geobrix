@@ -32,6 +32,19 @@ def test_a_table_gets_its_acts_and_class_from_its_name():
     assert X.classify_table("scale_cost")[1] == "serving"
 
 
+def test_the_scale_tier_tables_count_in_the_act_that_shows_them():
+    for name in ("scale_wells", "scale_buildings", "scale_leases", "scale_assets", "scale_aoi"):
+        assert X.classify_table(name) == (("basin", "registration"), "vector"), name
+    assert X.classify_table("scale_rasters") == (("raster",), "raster")
+    assert X.classify_table("scale_screening_aoi") == (("basin", "engines"), "serving")
+    assert X.classify_table("scale_tiles_terrain") == (("raster", "engines"), "tiles")
+    assert X.classify_table("scale_change_polygons") == (("raster",), "raster")
+    # the scale_stats task's own tables are still skipped, and no other table matches a scale rule by accident
+    assert X.SKIP_TABLE.search("scale_stats") and X.SKIP_TABLE.search("scale_summary")
+    assert X.classify_table("scale_wellsx") == (("engines", "agent"), "serving")
+    assert X.step_inputs("scale_screening", [{"object": "scale_wells", "bytes": 5, "rows": 2}, {"object": "scale_rasters", "bytes": 9, "rows": 1}]) == (5, 2, 1)
+
+
 def test_every_class_and_act_is_one_the_app_knows():
     classes = {cls for _, _, cls in X.TABLE_RULES} | {"serving"}
     assert classes <= {"vector", "raster", "telemetry", "tiles", "serving"}

@@ -1,0 +1,234 @@
+"""The 1 m terrain of AOI-S (Loving and Ward): the `scale_terrain_slope` and `scale_terrain_tiles` tasks of the strata_lf_scale job.
+
+The same GeoBrix calls as the raster and terrain tasks, run over the 3DEP 1 m mosaic of the scale tier (`cogs/scale/dem1m.vrt`):
+
+1. `slope`  the 1 m mosaic cut into overlapping 1024-pixel tiles (`raster.terrain_tiles`: `gbx_rst_tooverlappingtiles`, 1%), the percent
+            grade of each (`gbx_rst_slope`) and its coral overlay from a 10% grade (`gbx_rst_color_relief` of that grade), each tile made a
+            COG with overviews by the `cog_gbx` writer (so a zoomed-out read takes an overview, not the 1 m pixels), and one `mint_vrt` of
+            each: `cogs/scale/slope_1m.vrt` and `cogs/scale/slope_overlay_1m.vrt`. The FILE table `scale_rasters` gets their rows.
+2. `tiles`  web tiles to z14 over AOI-S: terrain-RGB of the 1 m DEM (`gbx_rst_terrainpyramid`, tileset `terrain_aoi_s` in
+            `scale_tiles_terrain`) and the slope overlay (`gbx_rst_xyzpyramid`, PNG, tileset `slope_aoi_s` in `scale_tiles_png`): z8-10 from
+            the whole mosaic read at 100 m, z11-14 one job per z11 tile, each read at its zoom's pixel size. Each tileset is published as
+            `<volume>/tiles/<tileset>.pmtiles`.
+
+    python tiles/scale_terrain.py --step slope --scale core --catalog <c> --schema <s> --volume <v>
+"""
+
+import argparse
+import os
+import shutil
+import sys
+import time
+from pathlib import Path
+
+
+def _add_bundle_dirs():
+    here = globals().get("__file__")
+    spots = [Path(here).resolve().parent.parent] if here else []
+    for p in [*sys.path, os.getcwd()]:
+        if p:
+            spots += [Path(p), Path(p).parent]
+    for spot in spots:
+        if (spot / "tiles" / "_terrain.py").is_file():
+            for d in (spot, spot / "transformations"):
+                if str(d) not in sys.path:
+                    sys.path.insert(0, str(d))
+            return
+    raise ImportError("tiles/_terrain.py not found. Fix: deploy the bundle with its sync paths.")
+
+
+_add_bundle_dirs()
+import _config  # noqa: E402
+import raster as R  # noqa: E402
+
+STEPS = ("slope", "tiles")
+SCALES = ("hero", "core", "core_all")
+ZOOMS = (8, 14)
+TERRAIN_TILESET, SLOPE_TILESET = "terrain_aoi_s", "slope_aoi_s"
+TERRAIN_TABLE, PNG_TABLE = "scale_tiles_terrain", "scale_tiles_png"
+REGISTER = [
+    "gbx_rst_fromfile", "gbx_rst_tooverlappingtiles", "gbx_rst_slope", "gbx_rst_color_relief", "gbx_rst_terrainpyramid", "gbx_rst_xyzpyramid",
+]  # fmt: skip
+
+
+def say(msg):
+    print(msg, flush=True)
+
+
+def paths(c):
+    root = f"/Volumes/{c['catalog']}/{c['schema']}/{c['volume']}"
+    cogs = f"{root}/cogs/scale"
+    return {
+        "dem": f"{cogs}/dem1m.vrt",
+        "slope_dir": f"{cogs}/slope_1m",
+        "overlay_dir": f"{cogs}/slope_overlay_1m",
+        "slope": f"{cogs}/slope_1m.vrt",
+        "overlay": f"{cogs}/slope_overlay_1m.vrt",
+        "tiles": f"{root}/tiles",
+    }
+
+
+def products():
+    """`[(name, overlap, op)]` of the slope step: the grade on overlapping tiles, and its overlay (the same tiles, the grade coloured)."""
+    from databricks.labs.gbx.rasterx import functions as rx
+
+    table = R.slope_color_table()
+    return [
+        ("slope_1m", R.TERRAIN_OVERLAP_PCT, lambda col: rx.rst_slope(col, "percent", 1.0, 1.0)),
+        ("slope_overlay_1m", R.TERRAIN_OVERLAP_PCT, lambda col: rx.rst_color_relief(rx.rst_slope(col, "percent", 1.0, 1.0), table)),
+    ]
+
+
+def to_cogs(spark, tile_paths, out_dir):
+    """Each GeoTIFF tile made a COG with overviews in `out_dir` by the `cog_gbx` writer (one task per tile); returns the sorted COG paths."""
+    from databricks.labs.gbx.ds._listing import list_files
+
+    os.makedirs(out_dir, exist_ok=True)
+    rows = [(p, Path(p).stem) for p in tile_paths]
+    df = spark.createDataFrame(rows, "path string, name string").repartition(max(1, len(rows) // 8), "name")
+    df.write.format("cog_gbx").option("compress", "deflate").option("cogBigTiff", "IF_SAFER").mode("overwrite").save(out_dir)
+    return list_files(out_dir, r".*\.tiff?$")
+
+
+def slope(spark, c, partitions=256):
+    from databricks.labs.gbx.ds._mosaic import mint_vrt
+
+    p = paths(c)
+    if not os.path.exists(p["dem"]):
+        raise SystemExit(f"{p['dem']} is not there. Fix: run the scale_rasters task first.")
+    made = []
+    for name, overlap, op in products():
+        t0 = time.time()
+        work = f"{os.path.dirname(p['dem'])}/.tiles_{name}"
+        shutil.rmtree(work, ignore_errors=True)
+        tiles = R.terrain_tiles(spark, p["dem"], work, name, op, overlap=overlap, partitions=partitions)
+        say(f"{name}: {len(tiles)} tiles of the 1 m mosaic ({time.time() - t0:.0f}s)")
+        out_dir = p["slope_dir"] if name == "slope_1m" else p["overlay_dir"]
+        cogs = to_cogs(spark, tiles, out_dir)
+        shutil.rmtree(work, ignore_errors=True)
+        vrt = mint_vrt(cogs, out=p["slope"] if name == "slope_1m" else p["overlay"])
+        size = sum(os.path.getsize(f) for f in cogs)
+        say(f"{name}: {len(cogs)} COGs, {size / 1e9:.2f} GB -> {vrt} ({(time.time() - t0) / 60:.1f} min)")
+        made.append((name, vrt, len(cogs), size))
+    register_rasters(spark, c, made)
+    return made
+
+
+def register_rasters(spark, c, made):
+    """The mosaics' rows in the FILE table `scale_rasters` (the rows of the same names are replaced)."""
+    from databricks.labs.gbx.ds.file_gbx import gbx_file_write
+    from pyspark.sql import functions as F
+
+    from _geo import PRODUCT
+
+    table = f"{c['catalog']}.{c['schema']}.scale_rasters"
+    rows = [R.raster_row(vrt, name, note=f"mint_vrt of {n} COG tiles ({size / 1e9:.2f} GB) of gbx_rst_slope on the 1 m DEM mosaic") for name, vrt, n, size in made]
+    df = spark.createDataFrame(rows, "name string, kind string, vintage string, path string, footprint_wkb binary, crs string, res_m double, source_crs string, note string")
+    df = df.select("name", "kind", "vintage", "path", PRODUCT.from_wkb(F.col("footprint_wkb"), F.lit(4326)).alias("footprint"), "crs", "res_m", "source_crs", "note")
+    if spark.catalog.tableExists(table):
+        spark.sql(f"DELETE FROM {table} WHERE name IN ({', '.join(repr(r['name']) for r in rows)})")
+        gbx_file_write(df, table, file_mode="external", file_col="file", overwrite=False)
+    else:
+        gbx_file_write(df, table, file_mode="external", file_col="file", overwrite=True)
+    say(f"SCALE_RASTERS {table}: {len(rows)} rows for {[r['name'] for r in rows]}")
+
+
+# --- 2. the tiles -----------------------------------------------------------------------------------------------------------------
+
+
+def aoi_s_4326(spark, c):
+    import shapely
+    from shapely.ops import unary_union
+
+    rows = spark.table(f"{c['catalog']}.{c['schema']}.scale_aoi").where("in_aoi_s").select("wkt").collect()
+    if not rows:
+        raise SystemExit("scale_aoi has no AOI-S county. Fix: run the scale_load task first.")
+    return unary_union([shapely.from_wkt(r["wkt"]) for r in rows])
+
+
+def jobs_for(path, aoi):
+    """The jobs of zooms 8 to 14 over `aoi`: the low zooms read the whole mosaic at 100 m, from z11 one job per z11 tile meeting `aoi`."""
+    from tiles import _terrain as X
+
+    return [j for z in range(ZOOMS[0], ZOOMS[1] + 1) for j in X.zoom_jobs(path, z, aoi.bounds, [aoi])]
+
+
+def keep_aoi(spark, frame, aoi):
+    """The tiles of `frame` that meet `aoi`, at every zoom."""
+    from tiles import _terrain as X
+
+    keys = spark.createDataFrame(sorted(X.tile_keys([aoi], ZOOMS[0], ZOOMS[1])), "z int, x int, y int")
+    return frame.join(keys, ["z", "x", "y"], "left_semi")
+
+
+def tiles(spark, c):
+    from databricks.labs.gbx.tiles.functions import gbx_tiles_to_pmtiles
+    from tiles import _raster as T
+    from tiles import _terrain as X
+
+    p = paths(c)
+    for need in (p["dem"], p["overlay"]):
+        if not os.path.exists(need):
+            raise SystemExit(f"{need} is not there. Fix: run scale_rasters and scale_terrain_slope first.")
+    aoi = aoi_s_4326(spark, c)
+    fq = f"{c['catalog']}.{c['schema']}"
+    os.makedirs(p["tiles"], exist_ok=True)
+    t0 = time.time()
+    frame = terrain_frame_all(spark, jobs_for(p["dem"], aoi), aoi)
+    meta = {"name": TERRAIN_TILESET, "description": "Terrain-RGB of the 3DEP 1 m DEM over Loving and Ward counties", "attribution": X.ATTRIBUTION}
+    X.write_terrain(spark, frame, f"{fq}.{TERRAIN_TABLE}", True, tileset=TERRAIN_TILESET, metadata=meta)
+    n = spark.table(f"{fq}.{TERRAIN_TABLE}").where(f"tileset = '{TERRAIN_TILESET}'").count()
+    say(f"TILES {TERRAIN_TILESET}: {n:,} terrain-RGB tiles z{ZOOMS[0]}-{ZOOMS[1]} ({time.time() - t0:.0f}s)")
+    gbx_tiles_to_pmtiles(spark, f"{fq}.{TERRAIN_TABLE}", f"{p['tiles']}/{TERRAIN_TILESET}.pmtiles", tileset=TERRAIN_TILESET, metadata=meta)
+    t1 = time.time()
+    overlay = keep_aoi(spark, T.pyramid_frame(spark, jobs_for(p["overlay"], aoi), fmt="PNG"), aoi)
+    meta = {"name": SLOPE_TILESET, "description": "Slope of 10 percent or more, in coral, from the 3DEP 1 m DEM over Loving and Ward counties", "attribution": X.ATTRIBUTION}
+    T.write_raster_tileset(spark, overlay, f"{fq}.{PNG_TABLE}", SLOPE_TILESET, "png", metadata=meta)
+    n2 = spark.table(f"{fq}.{PNG_TABLE}").where(f"tileset = '{SLOPE_TILESET}'").count()
+    say(f"TILES {SLOPE_TILESET}: {n2:,} PNG tiles z{ZOOMS[0]}-{ZOOMS[1]} ({time.time() - t1:.0f}s)")
+    gbx_tiles_to_pmtiles(spark, f"{fq}.{PNG_TABLE}", f"{p['tiles']}/{SLOPE_TILESET}.pmtiles", tileset=SLOPE_TILESET, metadata=meta)
+    for name in (TERRAIN_TILESET, SLOPE_TILESET):
+        path = f"{p['tiles']}/{name}.pmtiles"
+        say(f"PMTILES {path}: {os.path.getsize(path) / 1e6:.1f} MB")
+    return n, n2
+
+
+def terrain_frame_all(spark, jobs, aoi):
+    """The terrain-RGB tiles of the jobs that meet `aoi` (every zoom cut to it: `zone_filter` keeps the low zooms whole)."""
+    from tiles import _terrain as X
+
+    return keep_aoi(spark, X.terrain_frame(spark, jobs, X.tile_keys([aoi], ZOOMS[0], ZOOMS[1])), aoi)
+
+
+def parse_args(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    _config.add_cfg_args(ap)
+    ap.add_argument("--step", required=True, choices=STEPS)
+    ap.add_argument("--scale", default="hero", help=f"the tier: {', '.join(SCALES)}; hero does nothing")
+    return ap.parse_args(argv)
+
+
+def main(argv=None):
+    ns = parse_args(argv)
+    if ns.scale not in SCALES:
+        raise SystemExit(f"unknown scale {ns.scale!r}. Fix: use one of {', '.join(SCALES)}.")
+    if ns.scale == "hero":
+        say(f"scale=hero: the scale terrain adds nothing ({ns.step} skipped). Fix: set the bundle variable scale to core to run it.")
+        return 0
+    from databricks.labs.gbx import register
+    from pyspark.sql import SparkSession
+
+    spark = SparkSession.builder.getOrCreate()
+    register(spark)
+    c = _config.cfg_from_args(ns)
+    if ns.step == "slope":
+        slope(spark, c)
+    else:
+        tiles(spark, c)
+    return 0
+
+
+if __name__ == "__main__":
+    _rc = main()
+    if _rc:
+        sys.exit(_rc)

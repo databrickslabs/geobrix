@@ -150,6 +150,12 @@ def say(msg):
 
 # (table name pattern, acts, asset class); the first that matches wins. A table no rule names is a serving table of the engines act.
 TABLE_RULES = (
+    # the scale tier: its vector layers and registry, its rasters, and the screening of the footprint (a basin result the app serves)
+    (r"^scale_(wells|pipelines|leases|surveys|buildings|roads|connectors|places|infrastructure|water|assets|aoi)$", ("basin", "registration"), "vector"),
+    (r"^scale_(rasters|manifest)$", ("raster",), "raster"),
+    (r"^scale_screening", ("basin", "engines"), "serving"),
+    (r"^scale_tiles_", ("raster", "engines"), "tiles"),
+    (r"^scale_change_", ("raster",), "raster"),
     (r"^(telemetry|gauges_latest)", ("telemetry",), "telemetry"),
     (r"^(tiles|tile_stats)", ("raster", "engines"), "tiles"),
     (r"^(rasters|aoi_raster|aoi_products|viewshed|isobands|contours|change_)", ("raster",), "raster"),
@@ -486,6 +492,10 @@ STEP_INPUTS = {
     "scale_naip": ("raw/scale/naip",),
     "scale_dem": ("raw/scale/dem1m",),
     "scale_vectors": ("raw/scale/vectors",),
+    "scale_load": ("raw/scale/vectors",),
+    "scale_screening": tuple(
+        f"scale_{t}" for t in ("aoi", "wells", "buildings", "infrastructure", "places", "pipelines", "roads", "leases", "surveys")
+    ),
     "scale_rasters": ("raw/scale/naip", "raw/scale/dem1m"),
     "scale_stats": ("tiles/", "cogs/", "raw/"),
 }

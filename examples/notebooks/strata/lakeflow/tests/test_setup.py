@@ -138,6 +138,8 @@ def test_the_seed_takes_the_newest_replay_file_and_marks_its_rows_as_not_sent():
     assert telemetry_seed.newest_replay([]) is None
     sql = telemetry_seed.seed_sql("c.s.telemetry_raw", "/Volumes/c/s/data/replay/usgs_2026-12-12.jsonl")
     assert "CAST(NULL AS TIMESTAMP) AS ingested_at" in sql and "'source_ts', ts" in sql and "to_timestamp(ts) AS ts" in sql
+    # idempotent on (gauge, time): a second seed, or one after a history backfill, adds nothing
+    assert "LEFT ANTI JOIN c.s.telemetry_raw t ON t.gauge_id = f.gauge_id AND t.ts = f.ts" in sql
     assert telemetry_seed.seeded_sql("t").endswith("WHERE ingested_at IS NULL")
 
 
@@ -224,3 +226,23 @@ def test_the_grants_check_reads_the_privileges_of_show_grants():
     rows = [["app-sp", "EXECUTE", "FUNCTION", "c.s.screen_aoi"], ["app-sp", "select", "TABLE", "c.s.assets"]]
     assert probes.held(rows) == {"EXECUTE", "SELECT"}
     assert {k for k, _, _ in probes.APP_GRANTS} == {"FUNCTION", "TABLE"}
+
+
+def test_a_second_seed_adds_no_row(tmp_path):
+    """The seed statement run twice on a local Spark session: the second adds nothing."""
+    import json
+
+    from pyspark.sql import SparkSession
+
+    spark = SparkSession.builder.master("local[1]").getOrCreate()
+    f = tmp_path / "usgs_2026-12-13.jsonl"
+    rows = [{"gauge_id": "g1", "ts": "2026-12-13T00:00:00Z", "lon": -103.0, "lat": 32.0, "parameter": "discharge", "unit": "ft3/s", "value": 1.5, "site_name": "a"},
+            {"gauge_id": "g1", "ts": "2026-12-13T00:30:00Z", "lon": -103.0, "lat": 32.0, "parameter": "discharge", "unit": "ft3/s", "value": 1.6, "site_name": "a"}]
+    f.write_text("\n".join(json.dumps(r) for r in rows))
+    spark.sql("DROP TABLE IF EXISTS seed_raw")
+    spark.sql("CREATE TABLE seed_raw (gauge_id STRING, ts TIMESTAMP, payload STRING, ingested_at TIMESTAMP) USING parquet")
+    sql = telemetry_seed.seed_sql("seed_raw", str(f)).replace("parse_json(", "(")  # no VARIANT on the local session
+    for _ in range(2):
+        spark.sql(sql)
+    assert spark.sql(telemetry_seed.seeded_sql("seed_raw")).collect()[0]["n"] == 2
+    spark.sql("DROP TABLE IF EXISTS seed_raw")

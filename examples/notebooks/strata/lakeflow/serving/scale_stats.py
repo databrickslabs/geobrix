@@ -416,7 +416,70 @@ def _children(path):
     return sorted(e for e in os.listdir(path) if not e.startswith((".", "_")))
 
 
-def volume_rows(root, inv, now, cache=None):
+# Volume objects too big to stat file by file: the scale tier's cogs/scale holds about 23,000 slope and overlay COGs, and a size and a
+# header read per file over FUSE did not fit the task's time even on 32 threads. They are sized from one listing of the folder through
+# the Files API (each entry carries its size) and their pixels from the mosaic VRTs in them (the source rectangles the XML lists).
+SUMMARIZED = ("cogs/scale",)
+
+
+def listing_stats(lister, path):
+    """`(bytes, files)` of a folder from `lister(dir) -> [(path, is_dir, size)]`, walked through its subfolders; a hidden or manifest
+    folder or file is not data, as in `walk_stats`."""
+    total = files = 0
+    todo = [path]
+    while todo:
+        d = todo.pop()
+        for p, is_dir, size in lister(d):
+            name = p.rstrip("/").rsplit("/", 1)[-1]
+            if name.startswith((".", "_gbx_manifest")):
+                continue
+            if is_dir:
+                todo.append(p)
+            else:
+                total += int(size or 0)
+                files += 1
+    return total, files
+
+
+def vrt_pixels(vrt_path, inside):
+    """Pixels of the sources of a VRT that lie under `inside` (bands x the width x height of each source rectangle), from its XML alone:
+    the mosaic's own files, counted once even where they overlap, and nothing for a source elsewhere (counted by its own object)."""
+    import xml.etree.ElementTree as ET
+
+    root = ET.parse(vrt_path).getroot()
+    base = os.path.dirname(os.path.abspath(vrt_path))
+    inside = os.path.abspath(inside)
+    total = 0
+    for band in root.iter("VRTRasterBand"):
+        for src in band:
+            name, rect = src.find("SourceFilename"), src.find("SrcRect")
+            if name is None or rect is None or not (name.text or "").strip():
+                continue
+            text = name.text.strip()
+            path = os.path.normpath(os.path.join(base, text)) if name.get("relativeToVRT") == "1" or not os.path.isabs(text) else text
+            if path.startswith(inside + os.sep):
+                total += int(float(rect.get("xSize", 0))) * int(float(rect.get("ySize", 0)))
+    return total
+
+
+def summarized_stats(path, lister):
+    """`(bytes, files, pixels, note)` of a SUMMARIZED folder: one listing for the bytes and files, the VRTs in it for the pixels."""
+    size, files = listing_stats(lister, path)
+    vrts = sorted(os.path.join(path, n) for n in os.listdir(path) if n.endswith(".vrt"))
+    pixels = sum(vrt_pixels(v, path) for v in vrts)
+    return size, files, pixels, f"sized from one Files API listing; pixels from the source rectangles of {len(vrts)} mosaic VRT(s) in it"
+
+
+def files_api_lister(w):
+    """A `lister` over the Files API: one paginated listing per folder, each entry with its size (no stat per file)."""
+
+    def lister(d):
+        return [(e.path, bool(e.is_directory), e.file_size) for e in w.files.list_directory_contents(d.rstrip("/") + "/")]
+
+    return lister
+
+
+def volume_rows(root, inv, now, cache=None, lister=None):
     """The `scale_stats` rows of the Volume: `raw/<source>` (a source of the land inventory takes its bytes), `raw/scale/<folder>`, `cogs/*`, `tiles/*.pmtiles`, `replay`."""
     out = []
     cache = {} if cache is None else cache
@@ -424,13 +487,18 @@ def volume_rows(root, inv, now, cache=None):
     def add(rel, size_override=None, source="volume_walk"):
         path = os.path.join(root, rel)
         t0 = time.time()
+        acts, cls, kind = classify_path(rel)
+        if rel in SUMMARIZED and lister is not None and os.path.isdir(path):
+            size, files, pixels, note = summarized_stats(path, lister)
+            out.append(row(acts, cls, rel, kind, size, None, files, None, "files_api_listing", note, now, pixels=pixels))
+            print(f"VOLUME {rel}: {files} files, {size} bytes, {pixels} pixels, from a listing ({time.time() - t0:.1f}s)", flush=True)
+            return
         size, files = _retry(lambda: walk_stats(path))
         note = None
         if size_override is not None:
             if size_override != size:
                 note = f"the inventory says {size_override} bytes, the folder holds {size}"
             size, source = size_override, "inventory"
-        acts, cls, kind = classify_path(rel)
         tiles = None
         if kind == "archive" and rel.endswith(".pmtiles"):
             tiles, source = _retry(lambda: pmtiles_tiles(path)), "pmtiles_header"
@@ -895,7 +963,9 @@ def main(argv=None):
     stats = None
     if "stats" in steps:
         cache = {}
-        vol = volume_rows(root, inventory_bytes(spark, fq), now, cache)
+        from databricks.sdk import WorkspaceClient
+
+        vol = volume_rows(root, inventory_bytes(spark, fq), now, cache, lister=files_api_lister(WorkspaceClient()))
         stats = table_rows(spark, fq, now, cache=cache) + vol + sync_rows(spark, ns.lakebase_catalog or f"{c['schema']}_lb", now)
         say(f"MEASURED {len(stats)} objects in {time.time() - t0:.0f}s")
         write_table(spark, fq, STATS_TABLE, stats, STATS_DDL)

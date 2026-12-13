@@ -2,6 +2,7 @@
 
 import os
 import struct
+from pathlib import Path
 from datetime import datetime, timezone
 from types import SimpleNamespace as N
 
@@ -484,3 +485,56 @@ def test_the_two_tables_are_written_whole_and_twice_is_the_same(spark):
     got = spark.table(f"ss_test.{X.SUMMARY_TABLE}").collect()
     assert len(got) == 4 and {r["act"] for r in got} == {"basin", "all"}
     spark.sql("DROP DATABASE ss_test CASCADE")
+
+
+def _scale_cogs(tmp_path):
+    """cogs/scale with two tile COGs in a part folder, a mosaic VRT of them (and of a raw file outside), and a hidden scratch folder."""
+    folder = tmp_path / "cogs" / "scale"
+    (folder / "slope_1m" / "p1").mkdir(parents=True)
+    (folder / ".tiles_x").mkdir()
+    for n, size in (("a", 300), ("b", 500)):
+        (folder / "slope_1m" / "p1" / f"slope_1m_{n}.tif").write_bytes(b"1" * size)
+    (folder / ".tiles_x" / "junk.tif").write_bytes(b"1" * 9)
+    raw = tmp_path / "raw" / "scale" / "dem1m" / "d.tif"
+    raw.parent.mkdir(parents=True)
+    raw.write_bytes(b"1")
+
+    def src(path, rel, w, h):
+        return (f'<ComplexSource><SourceFilename relativeToVRT="{int(rel)}">{path}</SourceFilename><SourceBand>1</SourceBand>'
+                f'<SrcRect xOff="0" yOff="0" xSize="{w}" ySize="{h}" /><DstRect xOff="0" yOff="0" xSize="{w}" ySize="{h}" /></ComplexSource>')  # fmt: skip
+
+    band = src("slope_1m/p1/slope_1m_a.tif", True, 1024, 1024) + src(str(folder / "slope_1m/p1/slope_1m_b.tif"), False, 1024, 500) + src(str(raw), False, 10, 10)
+    (folder / "slope_1m.vrt").write_text(f'<VRTDataset rasterXSize="2048" rasterYSize="1024"><VRTRasterBand band="1">{band}</VRTRasterBand></VRTDataset>')
+    return folder
+
+
+def _lister(calls):
+    """A Files API stand-in from the local tree: each entry with its size, one call per folder."""
+
+    def lister(d):
+        calls.append(d)
+        return [(str(p), p.is_dir(), None if p.is_dir() else p.stat().st_size) for p in sorted(Path(d).iterdir())]
+
+    return lister
+
+
+def test_a_summarized_folder_is_sized_from_one_listing_and_its_pixels_from_the_vrt(tmp_path, monkeypatch):
+    folder = _scale_cogs(tmp_path)
+    monkeypatch.setattr(X, "walk_stats", lambda path, workers=32: (_ for _ in ()).throw(AssertionError(f"walked {path}")))
+    monkeypatch.setattr(X, "raster_files", lambda path: (_ for _ in ()).throw(AssertionError(f"header reads under {path}")))
+    calls = []
+    size, files, pixels, note = X.summarized_stats(str(folder), _lister(calls))
+    # the VRT, a and b count; the hidden scratch folder does not; one listing call per data folder
+    assert (files, size) == (3, 300 + 500 + len((folder / "slope_1m.vrt").read_text()))
+    assert pixels == 1024 * 1024 + 1024 * 500  # the raw source outside cogs/scale is counted by its own object
+    assert len(calls) == 3 and "listing" in note
+
+
+def test_the_volume_rows_take_cogs_scale_from_the_listing_when_there_is_one(tmp_path):
+    _scale_cogs(tmp_path)
+    rows = {r["object"]: r for r in X.volume_rows(str(tmp_path), {}, NOW, lister=_lister([]))}
+    r = rows["cogs/scale"]
+    assert r["source"] == "files_api_listing" and r["files"] == 3 and r["pixels"] == 1024 * 1024 + 1024 * 500 and r["kind"] == "volume"
+    # without a lister (a host run) the folder is walked as before
+    rows = {r["object"]: r for r in X.volume_rows(str(tmp_path), {}, NOW)}
+    assert rows["cogs/scale"]["source"] == "volume_walk"

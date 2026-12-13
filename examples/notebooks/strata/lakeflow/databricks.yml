@@ -74,6 +74,8 @@ variables:
   relief_steps: {default: ""}
   # "true" makes the relief and remote-sensing COGs again, whatever is on the Volume.
   relief_force: {default: "false"}
+  # The relief_tiles task's tilesets (relief, relief_basin, relief_naip), as a comma list.
+  relief_layers: {default: "relief,relief_basin,relief_naip"}
   # "true" makes the change task a calibration run: it also runs the rule at the other values of its thresholds and stores their
   # numbers in change_calibration (about 25 minutes more on the hero). Off by default, and off for a scale run.
   change_sensitivity: {default: "false"}
@@ -343,7 +345,7 @@ resources:
               - "--volume"
               - ${var.volume}
               - "--layers"
-              - "relief,relief_basin,relief_naip"
+              - ${var.relief_layers}
               - "--steps"
               - ${var.relief_steps}
               - "--force"

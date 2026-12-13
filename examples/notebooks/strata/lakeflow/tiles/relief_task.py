@@ -47,15 +47,20 @@ _add_bundle_dirs()
 import _config  # noqa: E402
 import raster as R  # noqa: E402
 from _bronze import fq  # noqa: E402
-from land.sources import ESCARPMENT_AOI_WKT, ESCARPMENT_NAIP_BBOX, HERO_AOI_WKT, NAIP_BBOX  # noqa: E402
+from land.sources import ESCARPMENT_AOI_WKT, ESCARPMENT_NAIP_BBOX, HERO_AOI_WKT  # noqa: E402
 from pyspark.sql import functions as F  # noqa: E402
 from tiles import _raster as T  # noqa: E402
 from tiles import _relief as RL  # noqa: E402
 
 STEPS = ("dem1m", "derive", "tiles", "publish", "check")
 DEM1M_LAYERS = ("relief", "relief_naip")
-# the two windows of the NAIP views: name -> (box in EPSG:4326, the lease inside it)
-WINDOWS = {"lease_a": (NAIP_BBOX, HERO_AOI_WKT), "lease_b": (ESCARPMENT_NAIP_BBOX, ESCARPMENT_AOI_WKT)}
+# the two windows of the NAIP views: name -> (box in EPSG:4326, the lease inside it). Each lease and RS_MARGIN_M around it: the
+# z10-16 views frame a lease, and a window of the lease, not of the flight, follows a lease that moves.
+RS_MARGIN_M = 1000.0
+WINDOWS = {
+    "lease_a": (RL.bbox_4326(RL.utm_box(HERO_AOI_WKT, RS_MARGIN_M)), HERO_AOI_WKT),
+    "lease_b": (RL.bbox_4326(RL.utm_box(ESCARPMENT_AOI_WKT, RS_MARGIN_M)), ESCARPMENT_AOI_WKT),
+}
 LEASE_OF_LAYER = {"relief": ("lease_b",), "relief_naip": ("lease_b",), "relief_basin": ("lease_a", "lease_b"), "lrm": ("lease_a",), "lrm_naip": ("lease_a",)}
 LRM_LAYERS = ("lrm", "lrm_naip")
 

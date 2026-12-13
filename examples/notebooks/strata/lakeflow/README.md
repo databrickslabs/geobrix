@@ -103,11 +103,11 @@ The tileset `vector_basin` has five layers: `watersheds`, `federal_land`, `pipel
 | `relief` | `relief_tiles` | 8-16 | The 3DEP 1 m DEM over the escarpment window (`dem1m` step: `raw/dem1m_escarpment/`): `gbx_rst_hillshade(dem, 315, 35, 1, NULL, NULL, 'multidirectional')` (the scale from the UTM CRS: metres over metres) times `gbx_rst_color_relief(dem, <hypsometric table>)`, band by band with `gbx_rst_mapalgebra` |
 | `relief_basin` | `relief_tiles` | 8-12 | The same on the 10 m basin DEM |
 | `relief_naip` | `relief_tiles` | 10-16 | The escarpment NAIP picture on the 1 m DEM grid (`gbx_rst_align_to`) times the same hillshade |
-| `cir_2012`, `cir_2024` | `rs_tiles` | 10-16 | NAIP bands 4, 1, 2 as red, green and blue (`gbx_rst_mapalgebra` with a linear stretch from the 2nd to the 98th percentile of `gbx_rst_histogram`, `gbx_rst_frombands`), over Lease A's pad window and the escarpment window, at 1 m |
+| `cir_2012`, `cir_2024` | `rs_tiles` | 10-16 | NAIP bands 4, 1, 2 as red, green and blue (`gbx_rst_mapalgebra` with a linear stretch from the 2nd to the 98th percentile of `gbx_rst_histogram`, `gbx_rst_frombands`), over Lease A and Lease B and 1 km around each, at 1 m |
 | `ndvi_2012`, `ndvi_2024` | `rs_tiles` | 10-16 | `gbx_rst_ndvi(tile, 1, 4)` through a colour ramp (`gbx_rst_color_relief`), over the same windows |
 | `lrm`, `lrm_naip` | `lrm_tiles` | 14-17 | Lease A's local relief: the 3DEP 1 m DEM (`raw/dem1m_lease_a/`, both states' tiles on the TX/NM line) less its 30 m average (`grid_warp`, average), taken back to 1 m with `gbx_rst_resample_to_res` (bilinear) and subtracted with `gbx_rst_mapalgebra`, through a ramp in metres (`gbx_rst_color_relief`; the stops are the archive metadata's `legend`) times the multidirectional hillshade; `lrm_naip` lays that colour over NAIP 2024 at 55%. Each tile is clipped to its own part of the grid (`gbx_rst_clip`) so tiles join with no seam |
 
-`relief_steps` picks the steps (`dem1m`, `derive`, `tiles`, `publish`, `check`), `relief_force=true` makes the COGs under `<volume>/cogs/relief/` again. `check` fails the task unless GeoBrix's hillshade of a 600 m square of Lease B is within one grey level of the oracle's multidirectional hillshade on 99% of its pixels (and the single-sun hillshade is not), the relief COG is the oracle's colour times its shade within 3 levels, each CIR band follows its NAIP band (4, 1, 2) best and with r over 0.9 (an RGB picture fails the same test), the NDVI over each lease lies in [-1, 1] with its mean within 0.01 of the oracle's and the ramp's colours, and every tile of every zoom that meets a lease is there and opaque inside it.
+`relief_steps` picks the steps (`dem1m`, `derive`, `tiles`, `publish`, `check`), `relief_layers` the tilesets of `relief_tiles`, `relief_force=true` makes the COGs under `<volume>/cogs/relief/` again. `check` fails the task unless GeoBrix's hillshade of a 600 m square of Lease B is within one grey level of the oracle's multidirectional hillshade on 99% of its pixels (and the single-sun hillshade is not), the relief COG is the oracle's colour times its shade within 3 levels, each CIR band follows its NAIP band (4, 1, 2) best and with r over 0.9 (an RGB picture fails the same test), the NDVI over each lease lies in [-1, 1] with its mean within 0.01 of the oracle's and the ramp's colours, and every tile of every zoom that meets a lease is there and opaque inside it.
 
 Choices that shape the rasters:
 
@@ -233,6 +233,7 @@ The target `dev` is the default. The target `run` is the workspace the demo runs
 | `change_steps` | empty | Steps of `change` (`derive`, `polygons`, `tiles`, `publish`, `check`); empty runs all |
 | `relief_steps` | empty | Steps of `relief_tiles` and `rs_tiles` (`dem1m`, `derive`, `tiles`, `publish`, `check`); empty runs all |
 | `relief_force` | `false` | `true` makes the relief and remote-sensing COGs again, whatever is on the Volume |
+| `relief_layers` | `relief,relief_basin,relief_naip` | Tilesets of `relief_tiles` |
 | `scale_steps` | empty | Steps of `scale_stats` (`stats`, `runs`); empty runs both |
 | `scale` | `hero` | The data tier: `hero`, `core` or `core_all` (held). See Scale tiers |
 | `scale_force` | `false` | `true` makes a scale part fetch every file again, whatever is on the Volume |

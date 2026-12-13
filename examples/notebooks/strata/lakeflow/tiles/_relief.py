@@ -8,7 +8,7 @@ is GeoBrix's (`gbx_rst_*`); the numpy in `_relief_oracle.py` only checks them.
 | `relief` | multidirectional hillshade times a hypsometric colour, over the escarpment window (Lease B and the 10 km ring around its pad) | 3DEP 1 m | 8-16 | `tiles_webp` |
 | `relief_basin` | the same over the whole basin | 3DEP 10 m (`dem_10m.cog`) | 8-12 | `tiles_webp` |
 | `relief_naip` | the hillshade times the NAIP picture (the drape) | NAIP 2024 over Lease B, on the 1 m DEM grid | 10-16 | `tiles_webp` |
-| `cir_2012`, `cir_2024` | false-colour infrared: NAIP bands 4, 1, 2 as red, green, blue | NAIP over Lease A and Lease B | 10-16 | `tiles_webp` |
+| `cir_2012`, `cir_2024` | false-colour infrared: NAIP bands 4, 1, 2 as red, green, blue | NAIP over Lease A and Lease B, 1 km around each | 10-16 | `tiles_webp` |
 | `ndvi_2012`, `ndvi_2024` | NDVI of NAIP (bands 1 red, 4 near-infrared) through a colour ramp | NAIP over Lease A and Lease B | 10-16 | `tiles_webp` |
 | `lrm` | Lease A's local relief (the 1 m DEM less its 30 m average) through a colour ramp, times the hillshade | 3DEP 1 m | 14-17 | `tiles_webp` |
 | `lrm_naip` | the local relief colour over NAIP 2024, times the hillshade | 3DEP 1 m, NAIP 2024 | 14-17 | `tiles_webp` |

@@ -250,6 +250,22 @@ mosaic is the tool for the *whole tile set*.
 `_jvm`, no `osgeo`. It can be called from a notebook driver cell or from
 any Python process. It opens each source header once, and a warped source twice. It reads no pixel.
 
+### Many members: parallel header scan {#parallel-scan}
+
+The header opens run on a bounded pool of threads, because on a UC Volume each open is a round trip of about 100 ms
+and a serial scan of thousands of members is minutes of waiting. The VRT is the same, byte for byte, as a serial
+scan writes, with the members in the order of `tile_paths`. A member that cannot be opened raises the error of the
+first such member in that order, whatever the timing of the threads.
+
+Set the pool with `workers=` on the call, or `GBX_MINT_VRT_WORKERS` in the driver's environment. The default is four
+threads per CPU, up to 32. `workers=1` reads the headers one by one. The most it takes is 128. On a 4-CPU Serverless
+driver, 11,481 one-metre COGs on a Volume took 23 minutes to scan serially and under 2 minutes on the default pool;
+`workers=32` was about 15 percent faster there than the default 16.
+
+```python
+vrt = mint_vrt(tile_paths, out="/Volumes/catalog/schema/vol/mosaic/all.vrt", workers=64)
+```
+
 **Parameters:**
 
 | Parameter | Required | Description |
@@ -261,6 +277,7 @@ any Python process. It opens each source header once, and a warped source twice.
 | `resampling` | No | `nearest`, `bilinear`, `cubic`, `cubic_spline`, `lanczos`, `average`, `mode`, `max`, `min`, `med`, `q1`, `q3`, `sum` or `rms`. Default: set by `kind`. |
 | `kind` | No | `"continuous"` (default, bilinear) or `"categorical"` (nearest). A source with a colour table counts as categorical when `kind` is not given. |
 | `nodata` | No | NoData of the mosaic, and the fill outside each warped source. Default: the first NoData a source declares. |
+| `workers` | No | Threads that open the source headers, 1 to 128: `1` reads them one by one. Default: `GBX_MINT_VRT_WORKERS`, else four per CPU up to 32. See [parallel header scan](#parallel-scan). |
 
 **Returns:** absolute path (`str`) to the written VRT file.
 

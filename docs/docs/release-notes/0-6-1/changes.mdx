@@ -202,6 +202,9 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - A source with no CRS among sources that have one, and two CRSs that cover the same area.
   - A warp with no NoData on any source, and a NoData that the dtype cannot hold.
   - A mask band with no NoData on a source that needs a warp.
+- **`mint_vrt` reads the member headers on a bounded pool of threads.**
+  - A serial scan of 11,481 COGs on a UC Volume took 23 min; the VRT it writes is the same, byte for byte, and a member that cannot be opened raises the error of the first such member in the list.
+  - `workers=` on the call or `GBX_MINT_VRT_WORKERS` sets the pool (`1` reads one by one); the default is four threads per CPU, up to 32.
 
 ## Grid functions {#grid}
 

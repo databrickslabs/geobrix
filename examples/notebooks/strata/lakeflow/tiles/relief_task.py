@@ -462,6 +462,24 @@ def _sample(path, pts):
         return np.array([v for v in s.sample(pts)], dtype="float64")
 
 
+NDVI_SQUARE_M = 1000.0  # the NDVI check reads this square of a lease at the flight's own pixel (1 km at 0.6 m is 11 MB, under a task's read cap)
+
+
+def ndvi_square(vrt, lease):
+    """A `NDVI_SQUARE_M` square (UTM) at the centre of the part of the lease the flight's files cover (Lease A straddles the
+    state line, and the Texas files stop at it)."""
+    import rasterio
+
+    x0, y0, x1, y1 = RL.utm_box(lease)
+    with rasterio.open(vrt) as s:
+        b = s.bounds
+    x0, y0, x1, y1 = max(x0, b.left), max(y0, b.bottom), min(x1, b.right), min(y1, b.top)
+    if x0 >= x1 or y0 >= y1:
+        raise RuntimeError(f"the NAIP files {vrt} do not meet the lease. Fix: run the land task for naip and naip_change.")
+    cx, cy, h = (x0 + x1) / 2, (y0 + y1) / 2, NDVI_SQUARE_M / 2
+    return (cx - h, cy - h, cx + h, cy + h)
+
+
 def check_cir_ndvi(spark, c, names):
     """Each CIR band follows its NAIP band (4, 1, 2: the best correlation of the three, and over 0.9); an RGB picture fails the
     same test (the control). The NDVI by GeoBrix over each lease lies in [-1, 1], its mean agrees with the oracle within 0.01,
@@ -493,18 +511,19 @@ def check_cir_ndvi(spark, c, names):
                     fail("the control (the natural-colour bands) passes the band-order test, so the test cannot tell the order")
                 continue
             # NDVI: the GeoBrix value over the lease against the oracle, then the colours
-            wkt = box_wkt(RL.utm_box(lease))
+            sq = ndvi_square(src_vrt, lease)
+            wkt = box_wkt(sq)
             st = spark.createDataFrame([(src_vrt, wkt)], "p string, w string").select(
                 rx.rst_stats_partial(rx.rst_ndvi(rx.rst_initnodata(rx.rst_fromfile(F.col("p"), None, F.col("w"), F.lit(RL.UTM))), F.lit(RL.RED_BAND), F.lit(RL.NIR_BAND)))[0].alias("s")).collect()[0].s
             import rasterio
             from rasterio.windows import from_bounds
 
             with rasterio.open(src_vrt) as s:
-                a = s.read(window=from_bounds(*RL.utm_box(lease), s.transform).round_offsets().round_lengths()).astype("float64")
+                a = s.read(window=from_bounds(*sq, s.transform).round_offsets().round_lengths()).astype("float64")
             valid = (a[:4].min(axis=0) > 0)
             nd = O.ndvi_of(a[RL.RED_BAND - 1], a[RL.NIR_BAND - 1])[valid]
             mean = st["sum"] / st["count"]
-            say(f"CHECK {name} {w}: GeoBrix NDVI over the lease min {st['min']:.4f} max {st['max']:.4f} mean {mean:.4f} ({int(st['count'])} pixels); oracle mean {np.nanmean(nd):.4f} ({nd.size} pixels)")
+            say(f"CHECK {name} {w}: GeoBrix NDVI over a {NDVI_SQUARE_M:g} m square of the lease min {st['min']:.4f} max {st['max']:.4f} mean {mean:.4f} ({int(st['count'])} pixels); oracle mean {np.nanmean(nd):.4f} ({nd.size} pixels)")
             if not (-1.0 <= st["min"] and st["max"] <= 1.0):
                 fail(f"{name} over {w}: NDVI from {st['min']} to {st['max']}, outside [-1, 1]")
             if abs(mean - float(np.nanmean(nd))) > 0.01:

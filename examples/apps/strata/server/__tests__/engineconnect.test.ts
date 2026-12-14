@@ -58,7 +58,7 @@ describe("the engine connection details", () => {
   test("no secret, token or password is ever in the answer, and the service principal is shown by its start", async () => {
     const text = JSON.stringify(await makeEngineConnect(deps(fakeFetch)).all());
     for (const secret of ["dose-very-secret-value", "dapi-token-value", "pg-password-value", "11111111-2222-3333-4444-555555555555"]) expect(text).not.toContain(secret);
-    expect(text).toContain("c111f93b...");
+    expect(text).toContain("11111111...");
     expect(redactId(undefined)).toBe("(set by Databricks Apps)");
   });
 

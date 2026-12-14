@@ -185,7 +185,7 @@ const ENGINES: EngineConnect[] = (["volume", "dbsql", "rt", "lakebase"] as const
   title: id,
   summary: `${id} summary`,
   endpoint: [{ label: "Warehouse id", value: `${id}-endpoint` }],
-  identity: ["the app's service principal (c111f93b...)"],
+  identity: ["the app's service principal (11111111...)"],
   grants: ["SELECT on tiles"],
   protocol: ["Statement Execution API"],
   query: "SELECT tile FROM tiles",

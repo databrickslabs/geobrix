@@ -52,3 +52,48 @@ def test_the_parts_share_every_zoom_and_take_each_job_once():
 def test_hero_does_nothing(capsys):
     assert S.main(["--step", "pyramid", "--scale", "hero"]) == 0
     assert "adds nothing" in capsys.readouterr().out
+
+
+class _Grid:
+    """A raster header as `pick_overview` reads it: the pixel size and the overview factors."""
+
+    def __init__(self, res, factors):
+        self.res, self._f = (res, res), list(factors)
+
+    def overviews(self, band):
+        return self._f
+
+
+def _read_bytes(grid, geom_wkt, res, bands, crs="EPSG:26913"):
+    """The bytes a `gbx_rst_fromfile` window of `geom_wkt` decodes at `res`: the level `pick_overview` picks (the library's own call), its pixel."""
+    import shapely
+    from databricks.labs.gbx.pyrx.core.cog_ranges import pick_overview
+    from rasterio.warp import transform_bounds
+
+    level = pick_overview(grid, res)
+    px = grid.res[0] * (1 if level is None else grid.overviews(1)[level])
+    w, s, e, n = transform_bounds("EPSG:4326", crs, *shapely.from_wkt(geom_wkt).bounds, densify_pts=21)
+    return math.ceil((e - w) / px) * math.ceil((n - s) / px) * bands
+
+
+AOI_S = box(-103.99, 31.08, -102.79, 32.0)  # Loving and Ward counties, about
+
+
+def test_every_job_of_aoi_s_reads_a_window_under_the_cap_on_the_mosaic_grid():
+    mosaic = _Grid(0.6, [2, 4, 8, 16, 32])  # cogs/scale/naip_2024.vrt: 0.6 m, 4 bands of Byte, its <OverviewList>
+    worst = {}
+    for j in S.high_jobs(AOI_S):
+        b = _read_bytes(mosaic, j.geom, j.res, bands=4)
+        worst[j.z] = max(worst.get(j.z, 0), b)
+    assert all(b <= CAP for b in worst.values()), {z: round(b / 1e6, 1) for z, b in worst.items()}
+
+
+def test_the_low_zooms_read_the_coarse_picture_at_its_own_pixel():
+    # the coarse picture is made at COARSE_RES_M (naip_picture resamples the overview read to it), so the low job's read at
+    # COARSE_RES_M is its native pixel: the whole picture, 3 bands. At the overview's 19.2 m it was 79 MB and refused.
+    import shapely
+
+    coarse = _Grid(S.COARSE_RES_M, [2, 4, 8, 16])
+    whole = shapely.geometry.box(*AOI_S.bounds).wkt
+    assert _read_bytes(coarse, whole, S.COARSE_RES_M, bands=3) <= CAP
+    assert _read_bytes(_Grid(19.2, [2, 4, 8, 16]), whole, S.COARSE_RES_M, bands=3) > CAP  # the picture the overview read made

@@ -516,6 +516,7 @@ def test_a_chunk_of_a_coarse_picture_is_sized_to_the_overview_it_reads():
     assert R.overview_chunk(1024, 0.6, 38.0, []) == 16  # no overview: native pixels, the smallest chunk
 
 
+@needs_osgeo
 def test_a_coarse_picture_reads_its_chunks_from_the_overviews(spark, tmp_path):
     import raster as R
     from rasterio.enums import Resampling
@@ -529,9 +530,11 @@ def test_a_coarse_picture_reads_its_chunks_from_the_overviews(spark, tmp_path):
     with rasterio.open(f, "r+") as d:
         d.build_overviews([2, 4, 8, 16], Resampling.nearest)
     bbox = transform_bounds(UTM, "EPSG:4326", X0 + 20, Y0 - 590, X0 + 590, Y0 - 20)
-    out = R.naip_picture(spark, [f], bbox, str(tmp_path / "cogs"), "coarse", str(tmp_path / "s"), str(tmp_path / "w"), res=9.6, chunk=64, overviews=True)
+    out = R.naip_picture(spark, [f], bbox, str(tmp_path / "cogs"), "coarse", str(tmp_path / "s"), str(tmp_path / "w"), res=12.0, chunk=64, overviews=True)
     with rasterio.open(out) as d:
-        assert d.res == pytest.approx((9.6, 9.6)) and d.count == 3
+        # read at the 1/16 overview (9.6 m), the coarsest no coarser than 12 m, then made the 12 m asked for: a picture at the
+        # overview's own pixel is finer than its name says, and a reader of it at 12 m then decodes it whole
+        assert d.res == pytest.approx((12.0, 12.0)) and d.count == 3
         pic = d.read(1, masked=True)
     vals = set(np.unique(pic.compressed()).tolist())
     assert vals and vals <= {200, 50}, vals  # from the overview, not 125 from the native pixels

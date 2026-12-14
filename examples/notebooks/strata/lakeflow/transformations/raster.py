@@ -290,8 +290,9 @@ def naip_picture(spark, files, bounds_4326, cog_dir, name, scratch, work_dir, re
     through them in the mosaic. A flight of two pixel sizes (Texas 0.6 m, New Mexico 0.3 m) has a VRT for each; a chunk of the
     other size is resampled to `res`. Each chunk reaches one pixel past its edge, so the chunks overlap and leave no seam.
     `overviews=True`, for a picture far coarser than the files (2x their pixel or more): each chunk is read at `res` from the VRT's
-    overviews (`gbx_rst_fromfile` with a resolution) and sized to the overview read (`overview_chunk`), as a chunk read at the
-    native pixel is over the read cap (a 38 m chunk of 0.6 m files is GBs decoded). Returns the COG path.
+    overviews (`gbx_rst_fromfile` with a resolution: the coarsest overview no coarser than `res`, 19.2 m for 38 m) and sized to the
+    overview read (`overview_chunk`), then resampled to `res`, as a chunk read at the native pixel is over the read cap (a 38 m
+    chunk of 0.6 m files is GBs decoded). Returns the COG path.
     """
     import rasterio
     from databricks.labs.gbx import manager
@@ -337,7 +338,7 @@ def naip_picture(spark, files, bounds_4326, cog_dir, name, scratch, work_dir, re
         df = spark.createDataFrame(part, "source string, vrt string, geom string, gres double").repartition(max(1, min(len(part), 128)), "source")
         at = read_at[float(gres)]
         w = rx.rst_initnodata(rx.rst_fromfile(F.col("vrt"), None, F.col("geom"), crs) if at is None else rx.rst_fromfile(F.col("vrt"), None, F.col("geom"), crs, at))
-        if at is None and gres != res:
+        if at is not None or gres != res:  # an overview read gives the overview's own pixel, which is finer than `res`
             w = rx.rst_resample_to_res(w, res, res, "average" if gres < res else "bilinear")
         rgb = make(F.col("w")) if make is not None else rx.rst_initnodata(rx.rst_frombands(F.array(*[rx.rst_band(F.col("w"), b) for b in bands])))
         df.select("source", w.alias("w")).select("source", rgb.alias("tile")).where(F.col("tile").isNotNull()).write.format("gtiff_gbx").option("nameCol", "source").mode("append").save(out_dir)

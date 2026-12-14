@@ -363,6 +363,21 @@ def jobs_for(path, aoi):
     return [j for z in range(ZOOMS[0], ZOOMS[1] + 1) for j in X.zoom_jobs(path, z, aoi.bounds, [aoi])]
 
 
+def overlay_jobs(path, aoi):
+    """The jobs of the slope overlay's zooms over `aoi`: one per tile of the lowest zoom (z12) meeting it, its window read at the
+    pixel size of the deepest zoom (z14, about 8 m: the overlay's 2 m overview) and rooted at its tile, so it renders that tile's
+    z12-14 only. The DEM's jobs (`jobs_for`, one z11 window, full size from z13) suit a 10 m raster: on this 1 m overlay a z11
+    window at full size is 455 MB decoded, over the read cap."""
+    from shapely.geometry import box
+    from tiles import _raster as T
+
+    import morecantile
+
+    tms = morecantile.tms.get("WebMercatorQuad")
+    jobs = T.shard_jobs(path, aoi.bounds, ZOOMS[0], ZOOMS[1], ZOOMS[0], None, read_zoom=ZOOMS[1])
+    return [j for j in jobs if j.owner is None or box(*tms.bounds(morecantile.Tile(j.owner[1], j.owner[2], j.owner[0]))).intersects(aoi)]
+
+
 def keep_aoi(spark, frame, aoi):
     """The tiles of `frame` that meet `aoi`, at every zoom."""
     from tiles import _terrain as X
@@ -398,7 +413,7 @@ def tiles(spark, c):
                                                                             tileset=TERRAIN_TILESET, metadata=meta), PHASE_LIMIT_S["pmtiles"])  # fmt: skip
     t1 = time.time()
     timed(f"overlay VRT open ({vrt_sources(p['overlay']):,} sources)", lambda: _open_close(p["overlay"]), PHASE_LIMIT_S["vrt_open"])
-    jobs = jobs_for(p["overlay"], aoi)
+    jobs = overlay_jobs(p["overlay"], aoi)
     scratch = f"{fq}.{PNG_TABLE}_{SLOPE_TILESET}_render"
     rows = T.render_batches(spark, jobs, lambda batch: T.pyramid_frame(spark, batch, fmt="PNG"), scratch, say=say, label="overlay pyramid",
                              batch_limit_s=PHASE_LIMIT_S["batch"])  # fmt: skip

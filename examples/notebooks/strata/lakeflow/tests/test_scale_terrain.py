@@ -188,3 +188,32 @@ def test_a_phase_past_its_limit_prints_where_it_sits_and_stops():
     assert T.run_within(lambda: 3, 5, "quick") == 3 and T.run_within(lambda: 4, None, "no limit") == 4
     with pytest.raises(ValueError, match="boom"):
         T.run_within(lambda: (_ for _ in ()).throw(ValueError("boom")), 5, "fails")
+
+
+def test_every_overlay_job_of_aoi_s_reads_a_window_under_the_cap_on_the_overlay_grid(monkeypatch):
+    """cogs/scale/slope_overlay_1m.vrt: 1 m, one band of Byte, an <OverviewList> of 2 (its 1024-pixel COGs share only that)."""
+    import math
+
+    import shapely
+    from databricks.labs.gbx.pyrx.core.cog_ranges import pick_overview
+    from rasterio.warp import transform_bounds
+    from tiles import _raster as T
+
+    class Grid:
+        res = (1.0, 1.0)
+
+        def overviews(self, band):
+            return [2]
+
+    aoi = box(-103.99, 31.08, -102.79, 32.0)
+    monkeypatch.setattr(T, "raster_bounds", lambda path: aoi.bounds)
+    monkeypatch.setattr(T, "pixel_res", lambda path, z, size=256: 40075016.686 * math.cos(math.radians(31.55)) / (size * 2**z))
+    jobs = S.overlay_jobs("/v/slope_overlay_1m.vrt", aoi)
+    assert jobs and {j.zmin for j in jobs} == {12} and {j.zmax for j in jobs} == {14} and all(j.owner[0] == 12 for j in jobs)
+    worst = 0
+    for j in jobs:
+        level = pick_overview(Grid(), j.res)
+        px = 1.0 * (1 if level is None else Grid().overviews(1)[level])
+        w, s_, e, n = transform_bounds("EPSG:4326", "EPSG:26913", *shapely.from_wkt(j.geom).bounds, densify_pts=21)
+        worst = max(worst, math.ceil((e - w) / px) * math.ceil((n - s_) / px) * 1)
+    assert worst <= 64 * 2**20, worst / 1e6  # the z11 window at full size was 455 MB

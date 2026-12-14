@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { countsText } from "../map/EngineBadge";
-import { makeEngineProtocol, retryingPmtiles, RetryingSource, timedVolumeProtocol } from "../map/pmtilesSource";
+import { makeEngineProtocol, retryingPmtiles, RetryingSource, timedVolumeProtocol, warmArchives } from "../map/pmtilesSource";
 import { TileTelemetry } from "../map/telemetry";
 import { classifyTile, mapTileView, PRIORITY_HEADER, priorityInit, priorityOf, priorityOfUrl, releaseTileView, setTileView, type CoveringMap, type TileView } from "../map/tilePriority";
 
@@ -189,5 +189,64 @@ describe("what the badge says of the tiles", () => {
     // the archive's own description is not a tile
     await volume({ url: "pmtiles:///api/pmtiles/vector_basin.pmtiles" }, new AbortController());
     expect(t.view("volume")).toMatchObject({ asked: 2, inView: 1, around: 1 });
+  });
+});
+
+describe("the first tile of an archive", () => {
+  /** An archive of 40000 bytes whose byte at i is i % 251; every range read is counted. */
+  function archiveFetch() {
+    const calls: string[] = [];
+    const f = vi.fn(async (_url: string, init?: RequestInit) => {
+      const range = new Headers(init?.headers).get("range") ?? "";
+      calls.push(range);
+      const [a, b] = range.replace("bytes=", "").split("-").map(Number);
+      const body = Uint8Array.from({ length: Math.min(b, 39999) - a + 1 }, (_, i) => (a + i) % 251);
+      // the first bytes of a PMTiles archive: the magic number and the spec version 3 (the rest of the header is zeros: an archive with no tiles)
+      if (a === 0) body.fill(0, 0, 128).set([0x50, 0x4d, 0, 0, 0, 0, 0, 3, 127, 0, 0, 0, 0, 0, 0, 0, 1]);
+      return new Response(body, { status: 206, headers: { "Content-Range": `bytes ${a}-${a + body.length - 1}/40000`, "Content-Length": String(body.length), ETag: '"v1"' } });
+    });
+    return { f, calls };
+  }
+
+  test("a read inside the header read is answered from it, not by the Volume again", async () => {
+    const { f, calls } = archiveFetch();
+    vi.stubGlobal("fetch", f);
+    const src = new RetryingSource("/api/pmtiles/vector_basin.pmtiles");
+    const head = await src.getBytes(0, 16384);
+    // the leaf directory the reader asks for next lies inside the first 16 KB
+    const leaf = await src.getBytes(840, 8210);
+    expect(calls).toEqual(["bytes=0-16383"]);
+    expect([...new Uint8Array(leaf.data).slice(0, 3)]).toEqual([840 % 251, 841 % 251, 842 % 251]);
+    expect(leaf.etag).toBe(head.etag);
+    // one that reaches past it, and the tile data, are reads of the Volume
+    await src.getBytes(10000, 9000);
+    await src.getBytes(30000, 100);
+    expect(calls).toEqual(["bytes=0-16383", "bytes=10000-18999", "bytes=30000-30099"]);
+  });
+
+  test("an archive that was republished (another ETag) is read again", async () => {
+    const { f, calls } = archiveFetch();
+    vi.stubGlobal("fetch", f);
+    const src = new RetryingSource("/api/pmtiles/vector_basin.pmtiles");
+    await src.getBytes(0, 16384);
+    // the reader's own check of the validator is what refuses the old bytes: it is the Volume that was asked
+    await expect(src.getBytes(840, 100, undefined, '"v2"')).rejects.toThrow(/non-matching ETag/);
+    expect(calls).toHaveLength(2);
+  });
+
+  test("warming opens every archive of the catalog and reads its header, and a failure of one is not the others'", async () => {
+    const { f, calls } = archiveFetch();
+    vi.stubGlobal("fetch", f);
+    const opened = new Map<string, unknown>();
+    const pm = { tiles: opened, add: (p: { source: { getKey(): string } }) => opened.set(p.source.getKey(), p) };
+    const n = await warmArchives(["vector_basin", "naip"], pm as never, "");
+    expect(n).toBe(2);
+    expect(calls).toEqual(["bytes=0-16383", "bytes=0-16383"]);
+    expect([...opened.keys()]).toEqual(["/api/pmtiles/vector_basin.pmtiles", "/api/pmtiles/naip.pmtiles"]);
+    // asked again, nothing is read
+    await warmArchives(["vector_basin"], pm as never, "");
+    expect(calls).toHaveLength(2);
+    f.mockRejectedValue(new TypeError("network"));
+    expect(await warmArchives(["slope"], pm as never, "")).toBe(0);
   });
 });

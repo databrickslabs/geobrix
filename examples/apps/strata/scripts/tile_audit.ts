@@ -4,9 +4,9 @@
 //   pnpm exec tsx scripts/tile_audit.ts --base http://localhost:3211 --case eng-tiles@12 --source dbsql --passes 5
 //   pnpm exec tsx scripts/tile_audit.ts --base https://<app host> --profile oauth-fe --case ras-tiles@1920 --source volume
 //
-// Cases:  eng-tiles@fly and eng-tiles@wheel (a flight to z10.1, three notches of the wheel), eng-tiles@12 (a cold open of the step), eng-tiles@10.1 (the view zoomed out from 12 to 10.1), ras-tiles@1920 (the step at 1920 x 1080),
+// Cases:  cold-<step> (e.g. cold-basin-map: a fresh page, timed from the navigation, with firstRequestMs, firstTileMs), eng-tiles@fly and eng-tiles@wheel (a flight to z10.1, three notches of the wheel), eng-tiles@12 (a cold open of the step), eng-tiles@10.1 (the view zoomed out from 12 to 10.1), ras-tiles@1920 (the step at 1920 x 1080),
 //         ras-change (the step after ras-tiles, by the arrow key), ras-timelapse (the step with the hidden frames)
-// Options: --source volume|dbsql|rt|lakebase  --passes N  --json  --clear (fixture server only: empty the server caches before each pass)  --live (a real server on this machine)
+// Options: --source volume|dbsql|rt|lakebase  --passes N  --json  --clear (fixture server only: empty the server caches before each pass)  --live (a real server on this machine)  --warmup N (passes not counted)
 //
 // Each pass is a fresh browser context, so nothing is kept from the one before. Times are ms from the first tile of the pass (a cold open) or from the action (a jump, a key).
 import { execFileSync } from "node:child_process";
@@ -69,16 +69,18 @@ async function runPass(browser, k) {
   await ctx.addInitScript(TILE_LOG);
   await ctx.addInitScript(() => localStorage.setItem("strata-theme", "dark"));
   const page = await ctx.newPage();
-  if (LOCAL && args.clear) await page.request.post(`${BASE}/api/admin/cache/clear`);
+  if (args.clear && /localhost|127\.0\.0\.1/.test(BASE)) await page.request.post(`${BASE}/api/admin/cache/clear`);
   if (LOCAL) await page.request.get(`${BASE}/dev/statements?clear=1`);
 
   const [name, arg] = CASE.split("@");
-  const stepId = name === "ras-change" ? "ras-tiles" : name;
-  await openStep(page, stepId === "ras-tiles" || name === "ras-tiles" ? "ras-tiles" : stepId);
+  // `cold-<step>`: the step opened in a fresh page, timed from the navigation (the page's own clock), not from its first tile
+  const cold = name.startsWith("cold-");
+  const stepId = cold ? name.slice(5) : name === "ras-change" ? "ras-tiles" : name;
+  await openStep(page, stepId);
   // a different place for each pass on the deployed app, so a tile it has kept is not read again
   const shift = LOCAL ? 0 : k * 0.07;
   if (shift) await page.evaluate((s) => window.__strataMap.jumpTo({ center: [window.__strataMap.getCenter().lng + s, window.__strataMap.getCenter().lat] }), shift);
-  let t0Mode = "first";
+  let t0Mode = cold ? "nav" : "first";
   if (SOURCE !== "volume") {
     await idle(page);
     await page.evaluate(() => { window.__tl.tiles = {}; window.__tl.t0 = performance.now(); });
@@ -153,7 +155,7 @@ interface Statement {
 function analyse(rec: Rec, statements: Statement[], t0Mode: string) {
   // Two views of each tile: against the map as it was when the tile was asked for, and against the map as the pass ended (what the viewer is left looking at).
   const tiles = (rec.tiles as Tile[]).map((t) => ({ ...t, fin: (rec.final[`${t.id}|${t.z}/${t.x}/${t.y}`] as string) ?? "?" }));
-  const t0 = t0Mode === "action" && rec.t0 !== null ? rec.t0 : Math.min(...tiles.map((t) => t.s));
+  const t0 = t0Mode === "nav" ? 0 : t0Mode === "action" && rec.t0 !== null ? rec.t0 : Math.min(...tiles.map((t) => t.s));
   const rel = (v: number) => Math.round(v - t0);
   const count = (key: "cls" | "fin") => tiles.reduce((a: Record<string, number>, t) => ((a[t[key]] = (a[t[key]] ?? 0) + 1), a), {});
   const done = tiles.filter((t) => t.e !== null);
@@ -185,6 +187,9 @@ function analyse(rec: Rec, statements: Statement[], t0Mode: string) {
   }
   return {
     t0Mode, tiles: tiles.length, atRequest: count("cls"), againstFinalView: count("fin"),
+    firstRequestMs: Math.round(Math.min(Infinity, ...rec.res.filter((r) => TILE_REQ.test(r.name) || /\/api\/pmtiles\//.test(r.name)).map((r) => r.s)) - t0) || null,
+    firstTileMs: done.length ? rel(Math.min(...done.map((t) => t.e as number))) : null,
+    firstAskedMs: tiles.length ? rel(Math.min(...tiles.map((t) => t.s))) : null,
     viewDoneMs: tvFin === null ? null : rel(tvFin), allDoneMs: rel(tAll),
     viewDoneMsAtRequest: tView("cls") === null ? null : rel(tView("cls") as number),
     startedBeforeViewDone: before("fin", tvFin),
@@ -197,6 +202,8 @@ function analyse(rec: Rec, statements: Statement[], t0Mode: string) {
 
 const browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
 const out = [];
+// --warmup N: passes that are run and not counted (the first load of a dev client compiles its modules)
+for (let k = 0; k < Number(args.warmup ?? 0); k++) await runPass(browser, k);
 for (let k = 0; k < PASSES; k++) {
   const r = await runPass(browser, k);
   out.push(r);
@@ -207,5 +214,5 @@ const med = (v) => {
   const s = v.filter((x) => x !== null).sort((a, b) => a - b);
   return s.length ? (s.length % 2 ? s[(s.length - 1) / 2] : Math.round((s[s.length / 2 - 1] + s[s.length / 2]) / 2)) : null;
 };
-const summary = { case: CASE, source: SOURCE, base: LOCAL ? "local" : "deployed", passes: PASSES, p50ViewDoneMs: med(out.map((r) => r.viewDoneMs)), p50AllDoneMs: med(out.map((r) => r.allDoneMs)), p50Tiles: med(out.map((r) => r.tiles)) };
+const summary = { case: CASE, source: SOURCE, base: LOCAL ? "local" : "deployed", passes: PASSES, p50ViewDoneMs: med(out.map((r) => r.viewDoneMs)), p50AllDoneMs: med(out.map((r) => r.allDoneMs)), p50FirstAskedMs: med(out.map((r) => r.firstAskedMs)), p50FirstRequestMs: med(out.map((r) => r.firstRequestMs)), p50FirstTileMs: med(out.map((r) => r.firstTileMs)), p50Tiles: med(out.map((r) => r.tiles)) };
 console.log(JSON.stringify(args.json ? { summary, passes: out } : summary));

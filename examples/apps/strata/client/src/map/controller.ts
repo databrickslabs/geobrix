@@ -6,7 +6,6 @@ import type { GeoJSONSource, Map as MlMap, RasterTileSource, VectorTileSource } 
 import "maplibre-gl/dist/maplibre-gl.css";
 // The worker as an asset of the build: left to find it next to its own module, the built app asks for a file the build never wrote.
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
-import { Protocol } from "pmtiles";
 import escarpment from "../../../config/escarpment_aoi.json";
 import hero from "../../../config/hero_aoi.json";
 import { clientCaches } from "../cache/registry";
@@ -26,7 +25,7 @@ import { liveCamera, zoomText } from "./liveCamera";
 import { anyPulsing, gaugeLayers, PULSE_MS, type GaugeFrame } from "./liveGauges";
 import { windowOutlines } from "./fixtureWindow";
 import { countyStyle, PALETTE, resolveLayers, sourceSpec, styleLayers, TERRAIN_EXAGGERATION, type MapTheme } from "./layers";
-import { makeEngineProtocol, retryingPmtiles, timedVolumeProtocol, tileUrls } from "./pmtilesSource";
+import { makeEngineProtocol, retryingPmtiles, sharedProtocol, timedVolumeProtocol, tileUrls } from "./pmtilesSource";
 import { mapTileView, releaseTileView, setTileView } from "./tilePriority";
 import { telemetry } from "./telemetry";
 
@@ -98,7 +97,7 @@ function ensureProtocols(): void {
   if (protocolsReady) return;
   protocolsReady = true;
   maplibregl.setWorkerUrl(workerUrl);
-  const pm = new Protocol();
+  const pm = sharedProtocol();
   // The archives the reader holds open, each with the header and directories it has read.
   clientCaches.register("pmtiles.archives", "the PMTiles archives the map reader holds open, with their headers and directories", () => {
     const n = pm.tiles.size;

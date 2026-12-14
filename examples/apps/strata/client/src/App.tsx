@@ -7,6 +7,7 @@ import type { BasemapChoice } from "./map/basemap";
 import { stepLayers as layersOfStep } from "./map/layers";
 import { fixtureMode } from "./map/fixtureWindow";
 import { fetchTilesetInfo, makeLayerLoader } from "./map/loader";
+import { warmArchives } from "./map/pmtilesSource";
 import { gaugePolling, useGauges } from "./map/useGauges";
 import { MapStage } from "./map/MapStage";
 import { telemetry } from "./map/telemetry";
@@ -69,7 +70,14 @@ export function App() {
   const [fixtures, setFixtures] = useState(false);
   useEffect(() => {
     let live = true;
-    fetchTilesetInfo().then((i) => live && setFixtures(fixtureMode(i)), () => undefined);
+    fetchTilesetInfo().then(
+      (i) => {
+        if (live) setFixtures(fixtureMode(i));
+        // The archives' headers are read now, while the page starts, so the first tile of a step does not wait for them.
+        void warmArchives(Object.keys(i));
+      },
+      () => undefined,
+    );
     return () => {
       live = false;
     };

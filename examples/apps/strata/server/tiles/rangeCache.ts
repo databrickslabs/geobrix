@@ -105,6 +105,18 @@ export class CachedSource implements Source {
     return { data: await p, etag: v?.etag };
   }
 
+  /** Reads a range from the archive whatever is kept, and keeps it afresh: what a warm-up does before the kept copy expires. */
+  async refresh(offset: number, length: number): Promise<void> {
+    this.known = null;
+    const v = await this.version().catch((e: unknown) => {
+      if (e instanceof ArchiveMissing) throw e;
+      return null;
+    });
+    const r = await this.inner.getBytes(offset, length);
+    this.reads++;
+    this.keep(`${v?.etag ?? ""}|${offset}|${length}`, r.data);
+  }
+
   /** Drops the kept ranges and the version, so the next read asks the archive again. Returns how many ranges were kept. A read already on its way still lands. */
   clear(): number {
     const n = this.entries.size;

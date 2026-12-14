@@ -1,4 +1,4 @@
-import { FetchSource, PMTiles, type Protocol } from "pmtiles";
+import { FetchSource, PMTiles, Protocol } from "pmtiles";
 import { cacheEpoch, EPOCH_PARAM, withEpoch } from "../cache/epoch";
 import type { TileSource } from "../shell/Footer";
 import { FALLBACK_PARAM, fallbackSetting } from "./engineState";
@@ -75,6 +75,13 @@ const rangePriority = new WeakMap<AbortSignal, TilePriority>();
 
 /** A PMTiles archive read from the app, with a busy answer (502, 503, 504) of the range route tried again; any other bad answer is still the error the reader raises. */
 export class RetryingSource extends FetchSource {
+  /**
+   * The first bytes of the archive, as the reader's first read returned them: the header and the root directory, and often the first leaf directory too, lie
+   * inside it. A later read that falls wholly inside is answered from here, without a round trip (the reader would ask the Volume for the leaf directory again
+   * before the first tile, a serial hop of its own).
+   */
+  private head: { data: ArrayBuffer; etag?: string; cacheControl?: string; expires?: string } | null = null;
+
   /** One read, with the priority of the tile it is for (see `rangePriority`). The reader builds the request's headers before its first wait, so they are the source's only for the call. */
   private read(offset: number, length: number, signal?: AbortSignal, etag?: string) {
     const p = signal ? rangePriority.get(signal) : undefined;
@@ -88,9 +95,15 @@ export class RetryingSource extends FetchSource {
   }
 
   async getBytes(offset: number, length: number, signal?: AbortSignal, etag?: string) {
+    const h = this.head;
+    if (h && offset > 0 && offset + length <= h.data.byteLength && (!etag || !h.etag || etag === h.etag)) {
+      return { ...h, data: h.data.slice(offset, offset + length) };
+    }
     for (let n = 0; ; n++) {
       try {
-        return await this.read(offset, length, signal, etag);
+        const got = await this.read(offset, length, signal, etag);
+        if (offset === 0 && !this.head) this.head = got;
+        return got;
       } catch (e) {
         const busy = e instanceof Error && /^Bad response code: (502|503|504)$/.test(e.message);
         if (!busy || n >= RETRY_TRIES - 1 || signal?.aborted) throw e;
@@ -98,6 +111,34 @@ export class RetryingSource extends FetchSource {
       }
     }
   }
+}
+
+let protocol: Protocol | null = null;
+
+/** The one pmtiles protocol of the page: the archives it holds open (each with its header and directories) are what the map's reads and the warm-up share. */
+export function sharedProtocol(): Protocol {
+  return (protocol ??= new Protocol());
+}
+
+/**
+ * Opens every archive of the catalog and reads its header, once, as the page starts: the header and the root directory (and the leaf directory inside the first
+ * read) are then held, and the first tile of a step is one round trip, not three. They do not change for an archive (the URL carries the cache epoch), so a step
+ * that comes later finds them. A failure is of no concern here: the map asks again when it needs the tile.
+ */
+export async function warmArchives(tilesets: readonly string[], pm: Protocol = sharedProtocol(), epoch: string = cacheEpoch.get()): Promise<number> {
+  const done = await Promise.all(
+    tilesets.map(async (t) => {
+      const url = archiveUrl(t, epoch);
+      if (!pm.tiles.has(url)) pm.add(new PMTiles(new RetryingSource(url)));
+      try {
+        await pm.tiles.get(url)?.getHeader();
+        return 1;
+      } catch {
+        return 0;
+      }
+    }),
+  );
+  return done.reduce<number>((a, b) => a + b, 0);
 }
 
 /** The archive a `pmtiles://<archive url>[/z/x/y]` URL names. */

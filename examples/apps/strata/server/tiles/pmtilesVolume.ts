@@ -8,6 +8,8 @@ import { appCaches } from "../cache/registry.js";
 
 const TILESET = /^[a-z0-9_]+$/;
 export const TTL_MS = 10 * 60 * 1000;
+/** The first read of an archive, as the PMTiles reader makes it: the header and the root directory. */
+const HEADER_READ = 16384;
 
 /** A PMTiles archive on the local disk, read with positioned reads (fixtures and local runs). */
 export class FileSource implements VersionedSource {
@@ -194,6 +196,30 @@ export class PmtilesVolume implements TileVolume {
     const archive = new PMTiles(src);
     this.archives.set(tileset, { at: this.now(), archive });
     return archive;
+  }
+
+  /**
+   * Keeps the header of every archive of the catalog read: once now, and again before the kept copy expires, so the first browser to ask for a tileset after a quiet
+   * time finds its header (and the metadata that says what it is) here instead of waiting for the Volume. An archive that is not there is skipped. Returns a stop.
+   */
+  warm(tilesets: readonly string[], everyMs: number = Math.floor(this.ttlMs * 0.8)): () => void {
+    const once = async (refresh: boolean): Promise<void> => {
+      await Promise.allSettled(
+        tilesets.map(async (t) => {
+          const src = this.source(t);
+          if (!src) return;
+          if (refresh) {
+            await src.refresh(0, HEADER_READ);
+            this.infos.delete(t);
+          }
+          await this.info(t);
+        }),
+      );
+    };
+    void once(false);
+    const timer = setInterval(() => void once(true), everyMs);
+    timer.unref();
+    return () => clearInterval(timer);
   }
 
   info(tileset: string): Promise<TilesetInfo | null> {

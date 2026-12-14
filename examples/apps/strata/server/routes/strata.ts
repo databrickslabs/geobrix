@@ -29,6 +29,8 @@ export function registerStrataRoutes(app: express.Application, deps: StrataDeps)
   const route = makeTilesRoute({ volume: deps.volume, engines: deps.engines, timeoutMs: deps.timeoutMs, typeHints: TILESET_TYPES });
   registerTilesRoutes(app, route, TILESETS);
   registerPmtilesRange(app, deps.volume);
+  // The headers of the catalog are read as the app starts and kept read, so the first tile of a step is not the one that reads them.
+  deps.volume.warm?.(TILESETS);
   registerPrivateRoutes(app);
   app.get("/api/strata/config", (_req, res) => {
     res.json(deps.defaults);

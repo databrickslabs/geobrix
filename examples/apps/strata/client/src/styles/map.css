@@ -104,6 +104,7 @@
 .lg-note { padding: 0 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-muted); font-size: var(--fs-1); }
 .lg-building { border-style: dashed; color: var(--text); }
 .lg-swatches { list-style: none; margin: 0; padding: 0 0 0 22px; flex: 1 0 100%; display: flex; flex-direction: column; gap: 3px; }
+.lg-foot { margin-top: -4px; padding: 0 4px; color: var(--text-muted); font-size: var(--fs-1); line-height: 1.25; }
 .lg-text { flex: 1 0 100%; margin: 2px 0 0; padding-left: 22px; color: var(--text-muted); font-size: var(--fs-1); }
 .lg-swatch-row { display: flex; align-items: center; gap: var(--space-2); color: var(--text-muted); font-size: var(--fs-1); }
 .lg-fill { width: 22px; height: 12px; border-radius: 3px; border-style: solid; box-sizing: border-box; flex: none; }

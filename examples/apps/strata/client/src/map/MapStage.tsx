@@ -5,7 +5,7 @@ import { drawSession } from "../draw/session";
 import type { TileSource } from "../shell/Footer";
 import type { LayerSwitch, View } from "../shell/types";
 import type { LayerState } from "../shared";
-import { resolveBasemap, type BasemapChoice } from "./basemap";
+import { PHOTO_BASEMAP_LABEL, resolveBasemap, underPhoto, type BasemapChoice } from "./basemap";
 import { recording } from "../recording";
 import { flyRequests } from "./flyRequests";
 import { frameOf, pastWindow, WINDOW_NOTE } from "./windowNote";
@@ -137,8 +137,9 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
     if (controller && applied) controller.apply(applied, tileSource, theme);
   }, [controller, applied, tileSource, theme]);
 
-  // The basemap under every layer: gray is the canvas of the theme, imagery and topo are the presenter's choice.
-  const basemapId = resolveBasemap(basemap, theme);
+  // The basemap under every layer: gray is the canvas of the theme, imagery and topo are the presenter's choice; a step with the NAIP photo has the Esri photo under it.
+  const photoUnder = basemap === "gray" && underPhoto(basemap, layers) === "imagery";
+  const basemapId = resolveBasemap(underPhoto(basemap, layers), theme);
   useEffect(() => {
     controller?.setBasemap?.(basemapId);
   }, [controller, basemapId]);
@@ -324,7 +325,7 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
           {timelapse && <Timelapse years={tlYears} year={shown} playing={playing} onYear={setFrameYear} onPlaying={setPlaying} changeOn={changeOn} onChange={setChangeOn} changeYears={pair} />}
         </div>
       )}
-      <MapLegend entries={entries} collapsed={collapsed} onCollapse={collapse} onToggle={(id) => setHidden((h) => (h.includes(id) ? h.filter((x) => x !== id) : [...h, id]))} />
+      <MapLegend entries={entries} foot={photoUnder ? PHOTO_BASEMAP_LABEL : undefined} collapsed={collapsed} onCollapse={collapse} onToggle={(id) => setHidden((h) => (h.includes(id) ? h.filter((x) => x !== id) : [...h, id]))} />
       {past && (
         <p className="map-window-note" role="note" data-window-note>
           {WINDOW_NOTE}

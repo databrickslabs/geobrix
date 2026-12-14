@@ -30,7 +30,7 @@ function words(s: Swatch): string | null {
   return s.label ?? null;
 }
 
-export function MapLegend({ entries, collapsed, onCollapse, onToggle }: { entries: LegendEntry[]; collapsed: boolean; onCollapse: (c: boolean) => void; onToggle: (id: string) => void }) {
+export function MapLegend({ entries, foot, collapsed, onCollapse, onToggle }: { entries: LegendEntry[]; /** A line under the list that is not a layer (the photo basemap under the NAIP). */ foot?: string; collapsed: boolean; onCollapse: (c: boolean) => void; onToggle: (id: string) => void }) {
   if (entries.length === 0) return null;
   return (
     <div className="map-legend" data-collapsed={collapsed ? "1" : undefined} role="group" aria-label="Legend">
@@ -64,6 +64,11 @@ export function MapLegend({ entries, collapsed, onCollapse, onToggle }: { entrie
               {!e.building && e.note && <p className="lg-text">{e.note}</p>}
             </li>
           ))}
+          {foot && (
+            <li className="lg-foot" data-basemap-note>
+              {foot}
+            </li>
+          )}
         </ul>
       )}
     </div>

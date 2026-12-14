@@ -27,7 +27,7 @@ for (const [id, want] of STEPS) {
 
 test("the legend does not cover the caption card, the map's controls or a card over the map, at 1280x720", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
-  for (const id of ["basin-map", "reg-zoom", "ras-change", "eng-tiles"]) {
+  for (const id of ["basin-map", "reg-zoom", "ras-change", "eng-tiles", "ras-terrain", "ras-micro", "ras-timelapse", "ras-bands"]) {
     await openApp(page, { hash: hashOf(id), query: "e2e=1" });
     await expect.poll(() => labels(page), { timeout: 30000 }).not.toEqual([]);
     const boxes = await page.evaluate(() => {
@@ -38,6 +38,20 @@ test("the legend does not cover the caption card, the map's controls or a card o
       const apart = a.r <= b.l + 0.5 || b.r <= a.l + 0.5 || a.b <= b.t + 0.5 || b.b <= a.t + 0.5;
       expect(apart, `${id}: the legend (${JSON.stringify(a)}) overlaps a card (${JSON.stringify(b)})`).toBe(true);
     }
+  }
+});
+
+test("a step with the NAIP photo has the Esri photo under it, and the legend says so; a step without keeps the gray canvas", async ({ page }) => {
+  for (const id of ["ras-terrain", "ras-micro", "ras-timelapse", "ras-bands", "ras-change"]) {
+    await openApp(page, { hash: hashOf(id), query: "e2e=1" });
+    await expect(page.locator(".map-layer")).toHaveAttribute("data-basemap", "imagery");
+    await expect.poll(() => labels(page), { timeout: 30000 }).not.toEqual([]);
+    await expect(page.locator(".map-legend [data-basemap-note]")).toHaveText("Esri World Imagery, outside the NAIP flights");
+  }
+  for (const id of ["basin-map", "ras-methane", "eng-tiles"]) {
+    await openApp(page, { hash: hashOf(id), query: "e2e=1" });
+    await expect(page.locator(".map-layer")).toHaveAttribute("data-basemap", "dark");
+    await expect(page.locator(".map-legend [data-basemap-note]")).toHaveCount(0);
   }
 });
 

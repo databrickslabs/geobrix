@@ -104,6 +104,9 @@ const MAP_STEPS = [
   { hash: "#engines/3", id: "eng-tiles" },
 ];
 
+// A step with the NAIP photo has the Esri photo under it where the gray canvas would be, so its credit is the photo's (see underPhoto in map/basemap.ts).
+const PHOTO_STEPS = new Set(["ras-tiles", "ras-stats"]);
+
 for (const viewport of VIEWPORTS) {
   for (const theme of THEMES) {
     test(`the credit meets nothing, ${theme} theme at ${viewport.width}x${viewport.height}`, async ({ page }) => {
@@ -118,7 +121,7 @@ for (const viewport of VIEWPORTS) {
           await expect(page.locator(".app")).toHaveAttribute("data-step", s.id);
           // The choice is state of the page, so a fresh page is gray again: pick it once more.
           await page.getByLabel("Basemap").selectOption(choice);
-          await expect(page.locator(".map-layer .maplibregl-ctrl-attrib").first()).toContainText(CREDIT[choice]);
+          await expect(page.locator(".map-layer .maplibregl-ctrl-attrib").first()).toContainText(choice === "gray" && PHOTO_STEPS.has(s.id) ? CREDIT.imagery : CREDIT[choice]);
           const found = await page.evaluate(() => {
             const box = (el: Element) => {
               const r = el.getBoundingClientRect();

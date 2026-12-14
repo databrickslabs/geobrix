@@ -39,6 +39,14 @@ export const BASEMAPS: Record<BasemapId, BasemapSpec> = {
   },
 };
 
+/** The legend's words for the photo under the NAIP flights. */
+export const PHOTO_BASEMAP_LABEL = "Esri World Imagery, outside the NAIP flights";
+
+/** A step that draws the NAIP photo has the Esri photo basemap under it where the flights do not reach, so no edge of the data shows as a void; the presenter's own pick (topo) stays. */
+export function underPhoto(choice: BasemapChoice, layers: readonly string[]): BasemapChoice {
+  return choice === "gray" && layers.includes("imagery") ? "imagery" : choice;
+}
+
 /** The basemap on show: an explicit choice stays through a theme change; gray follows the theme. */
 export function resolveBasemap(choice: BasemapChoice, theme: Theme): BasemapId {
   return choice === "gray" ? (theme === "light" ? "light" : "dark") : choice;

@@ -53,13 +53,13 @@ export function PipelineGraph({ reveal }: DiagramProps) {
     ));
   return (
     <>
-      <svg viewBox="0 0 1240 560" role="img" aria-labelledby="dg-pipe-t dg-pipe-d">
+      <svg viewBox="0 0 1240 496" role="img" aria-labelledby="dg-pipe-t dg-pipe-d">
         <title id="dg-pipe-t">{TITLE}</title>
         <desc id="dg-pipe-d">{DESC}</desc>
 
         <g className="reveal r1">
-          <Stage x={16} y={20} w={180} h={250} color={COL.land} title="Land" sub="files on a volume" target="stage-land">
-            {row(28, 76, ["GeoJSON", "Shapefile", "FileGDB", "GeoParquet", "NAIP · DEM COGs"], COL.land)}
+          <Stage x={16} y={20} w={180} h={206} color={COL.land} title="Land" sub="files on a volume" target="stage-land">
+            {row(28, 84, ["GeoJSON", "Shapefile", "FileGDB", "GeoParquet", "NAIP · DEM COGs"], COL.land)}
             <text x="28" y="188" fontSize="13.5" fill="#a7b6ba">
               read by the GeoBrix
             </text>
@@ -67,8 +67,8 @@ export function PipelineGraph({ reveal }: DiagramProps) {
               *_gbx readers
             </text>
           </Stage>
-          <Stage x={216} y={20} w={250} h={250} color={COL.bronze} title="Bronze" sub={`${bronze} streaming tables`} target="stage-bronze">
-            {row(228, 76, names("bronze", 5), COL.bronze)}
+          <Stage x={216} y={20} w={250} h={206} color={COL.bronze} title="Bronze" sub={`${bronze} streaming tables`} target="stage-bronze">
+            {row(228, 84, [...names("bronze", 4), `+ ${bronze - 4} more`], COL.bronze)}
             <text x="228" y="188" fontSize="13.5" fill="#a7b6ba">
               Auto Loader, a FILE
             </text>
@@ -76,8 +76,8 @@ export function PipelineGraph({ reveal }: DiagramProps) {
               row for each file
             </text>
           </Stage>
-          <Stage x={486} y={20} w={250} h={250} color={COL.silver} title="Silver" sub={`${silver} tables · ${rules} expectations`} target="stage-silver">
-            {row(498, 76, names("silver", 5), COL.silver)}
+          <Stage x={486} y={20} w={250} h={206} color={COL.silver} title="Silver" sub={`${silver} tables · ${rules} expectations`} target="stage-silver">
+            {row(498, 84, [...names("silver", 4), `+ ${silver - 4} more`], COL.silver)}
             <text x="498" y="188" fontSize="13.5" fill="#a7b6ba">
               valid geometry, one CRS,
             </text>
@@ -88,8 +88,8 @@ export function PipelineGraph({ reveal }: DiagramProps) {
         </g>
 
         <g className={at(reveal, 1, "reveal r2")}>
-          <Stage x={756} y={20} w={220} h={250} color={COL.gold} title="Registry, gold" sub={`${gold} registries · parts`} target="stage-gold">
-            {row(768, 76, [...names("gold", 2), "monster_parts", "lod_*", "rasters (FILE)"], COL.gold)}
+          <Stage x={756} y={20} w={220} h={206} color={COL.gold} title="Registry, gold" sub={`${gold} registries · parts`} target="stage-gold">
+            {row(768, 84, [...names("gold", 2), "monster_parts", "lod_*", "rasters (FILE)"], COL.gold)}
             <text x="768" y="188" fontSize="13.5" fill="#a7b6ba">
               gbx_st_subdivide,
             </text>
@@ -97,8 +97,8 @@ export function PipelineGraph({ reveal }: DiagramProps) {
               gbx_file_write
             </text>
           </Stage>
-          <Stage x={996} y={20} w={228} h={250} color={COL.tiles} title="Tiles" sub="PMTiles and tile tables" target="stage-tiles">
-            {row(1008, 76, ["tiles_mvt", "tiles_png", "tiles_webp", "tiles (view)"], COL.tiles)}
+          <Stage x={996} y={20} w={228} h={206} color={COL.tiles} title="Tiles" sub="PMTiles and tile tables" target="stage-tiles">
+            {row(1008, 84, ["tiles_mvt", "tiles_png", "tiles_webp", "tiles (view)"], COL.tiles)}
             <text x="1008" y="170" fontSize="13.5" fill="#f9f7f4" fontFamily={MONO}>
               gbx_rst_xyzpyramid
             </text>
@@ -113,16 +113,20 @@ export function PipelineGraph({ reveal }: DiagramProps) {
 
         <g className={at(reveal, 1, "reveal r3")}>
           <path d="M196,145 H216 M466,145 H486 M736,145 H756 M976,145 H996" stroke="#a7b6ba" strokeWidth="2" fill="none" markerEnd="url(#pa)" />
-          <path d="M1110,270 V300" stroke={COL.tiles} strokeWidth="2.5" fill="none" strokeDasharray="4 4" />
+          <path d="M1110,226 V256" stroke={COL.tiles} strokeWidth="2.5" fill="none" strokeDasharray="4 4" />
+          <g transform="translate(0,-44)">
           <Stage x={756} y={300} w={468} h={96} color={COL.serve} title="Serving" sub="three engines, one governed copy" target="stage-serve">
             <text x="768" y="372" fontSize="13.5" fill="#dbe3e6">
               tile(), assets_near(), screen_aoi(), Lakebase synced tables
             </text>
           </Stage>
+          </g>
         </g>
 
         <g className={at(reveal, 2, "reveal r4")}>
-          <Stage x={16} y={300} w={620} h={236} color={COL.tel} title="Telemetry" sub="streaming, from a producer to a checked table" target="stage-telemetry">
+          <g transform="translate(0,-44)">
+          <Stage x={16} y={300} w={620} h={222} color={COL.tel} title="Telemetry" sub="streaming, from a producer to a checked table" target="stage-telemetry">
+            <g transform="translate(0,18)">
             <g fontFamily={MONO} fontSize="14" fill="#f9f7f4">
               <rect x="28" y="334" width="112" height="34" rx="8" fill="#16282f" stroke={COL.tel} strokeOpacity=".6" />
               <text x="40" y="356">Zerobus</text>
@@ -145,14 +149,18 @@ export function PipelineGraph({ reveal }: DiagramProps) {
             <text x="28" y="490" fontSize="13.5" fill="#a7b6ba">
               latest reading of each gauge.
             </text>
+            </g>
           </Stage>
+          </g>
         </g>
         <g className={at(reveal, 2, "reveal r4")}>
-          <Stage x={756} y={410} w={468} h={126} color={COL.land} title="The graph in Lakeflow" sub="the same datasets, as the product draws them" target="pipeline-ui">
-            <text x="768" y="498" fontSize="13.5" fill="#a7b6ba">
+          <g transform="translate(0,-44)">
+          <Stage x={756} y={410} w={468} h={94} color={COL.land} title="The graph in Lakeflow" sub="the same datasets, as the product draws them" target="pipeline-ui">
+            <text x="768" y="480" fontSize="13.5" fill="#a7b6ba">
               Open the drawer for the screenshot
             </text>
           </Stage>
+          </g>
         </g>
         <defs>
           <marker id="pa" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">

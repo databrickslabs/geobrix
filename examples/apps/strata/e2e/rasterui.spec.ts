@@ -13,6 +13,8 @@ test("the timelapse: a slider over every flight, play and pause, the year, and e
   await expect(bar).toBeVisible();
   const slider = bar.getByRole("slider", { name: "Flight year" });
   await expect(slider).toHaveAttribute("max", "6");
+  // The legend lists the frame in view, not the photo under it.
+  await expect(page.locator(".map-legend .legend-chip .legend-label")).toHaveText(["Aerial photo, 2024"]);
   // The newest flight is the frame it opens on, and only that frame is drawn.
   await expect(bar.locator("output")).toHaveText("2024");
   await expect.poll(() => opacity(page, 2024)).toBe(1);

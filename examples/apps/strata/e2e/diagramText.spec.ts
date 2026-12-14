@@ -90,6 +90,8 @@ for (const vp of VIEWPORTS) {
           expect(r.hanging, `${where}: words hanging out of their card`).toEqual([]);
           expect(r.keptCut, `${where}: a word that names a product, function or concept was cut`).toEqual([]);
           expect(r.shown, `${where}: words shown`).toBeGreaterThan(3);
+          // The pipeline graph is laid out so that nothing is cut at either size: a card never shows half of what it says.
+          if (here.id === "architecture-pipeline") expect(r.cut, `${where}: words cut`).toBe(0);
           // The last part of a redesigned drawing shows every word that names something, whole (the exact words, not a count).
           if (here.reveal === here.reveals - 1 && MUST_SHOW[here.id]) {
             const shown = new Set(r.keptShown.map((x) => x.replace(/\s+/g, " ")));

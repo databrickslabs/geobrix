@@ -5003,8 +5003,12 @@ World X / Y coordinate of a pixel.
 See [interpolation & fill](./grid-raster-tessellation#interpolation-and-fill) to choose among sampling, resampling, and gap-filling.
 
 :::note Implementation
-Runs GDAL's own `raster reproject` algorithm in the worker, on every compute.
+Runs GDAL's own `raster reproject` algorithm in the worker, on every compute. A band the tile declares alpha is warped as data; see [a band declared alpha](#warp-alpha).
 :::
+
+#### A band declared alpha {#warp-alpha}
+
+Every warp function (`rst_resample`, `rst_resample_to_res`, `rst_resample_to_size`, `rst_transform`, `rst_transformcrs`, `rst_to_webmercator`, and a `reproject` step of `rst_gdal`) warps a band the tile declares alpha as a band of values, as [`rst_align_to`](#rst_align_to) does. The band is declared alpha again on the result. This is a choice: GDAL's warp would read the band as the mask of the others and write 255 wherever a pixel is valid. A NAIP file declares its near-infrared band alpha, so that would lose the near-infrared. A true RGBA tile keeps its transparent pixels transparent. At the edge of a transparent area its alpha is interpolated like the other bands, so an edge pixel can be partly transparent.
 
 Resample a raster tile by a multiplicative factor, scaling pixel dimensions up or down relative to the source. A factor of 0 or less, or an unknown algorithm, raises an error that names the value. A virtual tile is read at the target size, so a file with overviews serves a shrink from them. An overview carries the resampling algorithm it was built with. A shrink served from it therefore differs in its pixels from the same call on a materialized tile. To apply your `algorithm` to every pixel, materialize the tile first. A result too large for the compute's memory gives an error tile with a `Fix:`.
 
@@ -5053,7 +5057,7 @@ See [Raster Sampling](./raster-sampling) for the full workflow guide.
 {/* END GENERATED gbx_rst_resample_to_res */}
 
 :::note Implementation
-Runs GDAL's own `raster reproject` algorithm in the worker, on every compute.
+Runs GDAL's own `raster reproject` algorithm in the worker, on every compute. A band the tile declares alpha is warped as data; see [a band declared alpha](#warp-alpha).
 :::
 
 Resample a raster tile to an explicit ground resolution in CRS units. The pixels have exactly that size. When the resolution does not divide the extent, the extent grows or shrinks by less than one pixel. A resolution of 0 or less raises an error that names it.
@@ -5093,7 +5097,7 @@ Part of the `rst_resample*` family — see the [Esri Resample note](#rst_resampl
 {/* END GENERATED gbx_rst_resample_to_size */}
 
 :::note Implementation
-Runs GDAL's own `raster reproject` algorithm in the worker, on every compute.
+Runs GDAL's own `raster reproject` algorithm in the worker, on every compute. A band the tile declares alpha is warped as data; see [a band declared alpha](#warp-alpha).
 :::
 
 Resample a raster tile to an explicit pixel grid size. A size of 0 or less raises an error that names it. A size that is not a whole number raises too.
@@ -5131,7 +5135,7 @@ Part of the `rst_resample*` family — see the [Esri Resample note](#rst_resampl
 {/* END GENERATED gbx_rst_transform */}
 
 :::note Implementation
-Runs GDAL's own `raster reproject` algorithm in the worker, on every compute.
+Runs GDAL's own `raster reproject` algorithm in the worker, on every compute. A band the tile declares alpha is warped as data; see [a band declared alpha](#warp-alpha).
 :::
 
 :::note Python-only keywords
@@ -5165,7 +5169,7 @@ Reproject to a target SRID: a positive EPSG or ESRI code. Pixels take the neares
 {/* END GENERATED gbx_rst_transformcrs */}
 
 :::note Implementation
-Runs GDAL's own `raster reproject` algorithm in the worker, on every compute.
+Runs GDAL's own `raster reproject` algorithm in the worker, on every compute. A band the tile declares alpha is warped as data; see [a band declared alpha](#warp-alpha).
 :::
 
 Reproject to a target CRS given as a *string* (`EPSG:x` / `ESRI:x` / WKT / PROJ4; an int-castable string is treated as a SRID). Pixels take the nearest source value. See [Coordinate Reference Systems](./coordinate-reference-systems). A tile with no NoData value gets a mask band over the pixels outside the footprint; they are never a valid 0.
@@ -5407,7 +5411,7 @@ The output is a display web-map tile, not the source's raw bands. **PNG and WebP
 {/* END GENERATED gbx_rst_to_webmercator */}
 
 :::note Implementation
-Runs GDAL's own `raster reproject` algorithm in the worker, on every compute.
+Runs GDAL's own `raster reproject` algorithm in the worker, on every compute. A band the tile declares alpha is warped as data; see [a band declared alpha](#warp-alpha).
 :::
 
 :::note Python-only keywords

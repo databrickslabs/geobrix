@@ -758,7 +758,7 @@ def _carry_mask(
 
     ds = (
         _open_geotiff(gdal, src)
-        if src.startswith(PREFIX)
+        if src.startswith(PREFIX) and not src.endswith(".vrt")
         else _open_source(gdal, "gbx_rst_gdal", src, virtual_drivers())
     )
     try:
@@ -801,11 +801,18 @@ def _carry_mask(
     finally:
         src_mask = None
         ds = None
+    # the mask is a GeoTIFF the engine wrote, whatever the driver of the source (a file read by its path, a VRT)
     args = [
         t
         for t in tokens
         if not t.startswith(
-            ("--input=", "--output=", "--creation-option=", "--resampling=")
+            (
+                "--input=",
+                "--input-format=",
+                "--output=",
+                "--creation-option=",
+                "--resampling=",
+            )
         )
     ]
     mask_out = f"{prefix}/mask_out.tif"
@@ -814,6 +821,7 @@ def _carry_mask(
     else:
         mask_argv = [
             f"--input={prefix}/mask_in.tif",
+            "--input-format=GTiff",
             f"--output={mask_out}",
             "--resampling=nearest",
         ] + args
@@ -2052,6 +2060,84 @@ def _carry_output_mask(
         )
 
 
+def _warps(alg: str, tokens) -> bool:
+    """Whether the call warps its input: a reprojection, or a command with a reproject step."""
+    if alg == "raster reproject":
+        return True
+    return alg == command_mod.PIPELINE_ALG and any(
+        st[0] == "reproject" for st in command_mod.steps_of(tokens)[1:-1]
+    )
+
+
+def _alpha_as_data(gdal, fn, tokens, names, prefix: str, shown):
+    """``(tokens, names, bands)``: a warp reads each band the input declares alpha as a band of values, as
+    gbx_rst_align_to does, and `bands` are those bands (1-based), declared alpha again on the output (``_alpha_again``).
+
+    GDAL's warp takes a band declared alpha as the mask of the others and writes 255 wherever a pixel is valid. A NAIP file
+    declares its near-infrared band alpha, so a resampled NAIP tile lost its near-infrared. Warped as data, a true alpha
+    band is interpolated like the others: a transparent pixel stays 0, and at the edge of a transparent area the alpha is
+    a blend of its neighbours. The input is read through a VRT that relabels the band (no pixel is copied); the tile's
+    bytes are never opened writable.
+    """
+    if not _warps(fn.gdal.alg, tokens):
+        return tokens, names, []
+    src = names[0]
+    ds = (
+        _open_geotiff(gdal, src)
+        if src.startswith(prefix)
+        else _open_source(gdal, fn.sql_name, src, virtual_drivers())
+    )
+    try:
+        bands = [
+            i + 1
+            for i in range(ds.RasterCount)
+            if ds.GetRasterBand(i + 1).GetColorInterpretation() == gdal.GCI_AlphaBand
+        ]
+        if not bands:
+            return tokens, names, []
+        vrt = f"{prefix}/alpha_as_data.vrt"
+        relabelled = gdal.Translate(vrt, ds, format="VRT")
+        if relabelled is None:
+            raise DataError(
+                gdal.GetLastErrorMsg() or f"{fn.sql_name}: the input could not be read"
+            )
+        for b in bands:
+            relabelled.GetRasterBand(b).SetColorInterpretation(gdal.GCI_Undefined)
+        relabelled = None
+    finally:
+        ds = None
+    shown[vrt] = shown.get(src, "<input>")
+    swapped, at_input = [], False
+    for t in tokens:
+        if t == f"--input={src}":
+            swapped.append(f"--input={vrt}")
+            at_input = True
+        elif at_input and t.startswith("--input-format="):
+            swapped.append("--input-format=VRT")
+            at_input = False
+        else:
+            swapped.append(t)
+    return swapped, [vrt] + list(names[1:]), bands
+
+
+def _alpha_again(gdal, out: str, bands, count: int) -> None:
+    """Declare `bands` of the warp's output alpha again, as its input declared them (``_alpha_as_data``), when the output
+    has the input's `count` of bands (a command that selects bands has another layout, and keeps what it wrote).
+    """
+    if not bands:
+        return
+    ds = gdal.OpenEx(out, gdal.OF_RASTER | gdal.OF_UPDATE, allowed_drivers=["GTiff"])
+    if ds is None:
+        return
+    try:
+        if ds.RasterCount != count:
+            return
+        for b in bands:
+            ds.GetRasterBand(b).SetColorInterpretation(gdal.GCI_AlphaBand)
+    finally:
+        ds = None
+
+
 def run(
     fn,
     rasters: Sequence[bytes],
@@ -2155,6 +2241,9 @@ def run(
             if 0 in sources and _keeps_input(gdal, fn, tokens, names[0]):
                 return Result(_read(gdal, names[0]), None, command)
             _prepare_input(gdal, fn, tokens, props, names, prefix, shown)
+            tokens, names, alpha_bands = _alpha_as_data(
+                gdal, fn, tokens, names, prefix, shown
+            )
             tokens, command = _place_observer(
                 gdal,
                 fn,
@@ -2232,6 +2321,7 @@ def run(
                     gdal, block, tokens, names[0], out, work, shown, budget
                 )
                 _mask_unnamed(gdal, fn, tokens, names, props, out, budget)
+            _alpha_again(gdal, out, alpha_bands, props[0].bands)
             if block.per_band and props[0].bands > 1:
                 _fill_bands(
                     gdal,

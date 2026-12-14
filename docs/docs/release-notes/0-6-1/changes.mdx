@@ -111,6 +111,13 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - The pixels a function reads from a piece are the same as before. A piece's `window` is now in the file's pixels, not the input tile's.
 - **A tile cut with its pixels (a materialized, clipped or reprojected tile) over 2 GiB decoded is refused with a `Fix:`.** Before, it crashed the worker with no reason given. `GBX_SPLIT_HOLD_MAX_BYTES` sets the limit.
 
+### Warps and an alpha band {#raster-warp-alpha}
+
+- **[`gbx_rst_resample`, `gbx_rst_resample_to_res`, `gbx_rst_resample_to_size`, `gbx_rst_transform`, `gbx_rst_transformcrs` and `gbx_rst_to_webmercator`](../../api/raster-functions.mdx#warp-alpha) warp a band the tile declares alpha as a band of values.** So does a `reproject` step of `gbx_rst_gdal`.
+  - Before, GDAL's warp read that band as the mask of the others and wrote 255 wherever a pixel was valid. A NAIP file declares its near-infrared band alpha, so a resampled NAIP tile lost its near-infrared, and an NDVI of it was wrong.
+  - The band is declared alpha again on the result, and `gbx_rst_align_to` already warped it as data.
+  - A true RGBA tile keeps its transparent pixels transparent. At the edge of a transparent area its alpha is now interpolated, so an edge pixel can be partly transparent.
+
 ### Band math over the memory budget {#raster-band-math}
 
 - **`gbx_rst_mapalgebra` streams a call over the compute's decoded budget.**

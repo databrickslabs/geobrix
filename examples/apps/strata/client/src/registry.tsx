@@ -18,6 +18,7 @@ import { ScaleCard, ScalePanel } from "./scale/ScaleViews";
 import { Registry as RegistryTable } from "./panels/Registry";
 import { Lod } from "./diagrams/Lod";
 import { OpenTypes } from "./diagrams/OpenTypes";
+import { PipelineGraph } from "./diagrams/PipelineGraph";
 import { ProductAndGeoBrix } from "./diagrams/ProductAndGeoBrix";
 import { RastersAsFiles } from "./diagrams/RastersAsFiles";
 import { RasterPipeline } from "./diagrams/RasterPipeline";
@@ -42,6 +43,7 @@ export const diagrams: Record<string, ComponentType<DiagramProps>> = {
   "raster-pipeline": RasterPipeline,
   "zerobus-to-delta": Zerobus,
   "one-copy-three-engines": ThreeEngines,
+  "pipeline-graph": PipelineGraph,
   "serving-schema": ServingSchema,
   "serving-schema-short": ServingSchemaShort,
   "architecture-overview": Architecture,

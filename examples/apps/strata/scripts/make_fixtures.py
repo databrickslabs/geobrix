@@ -311,6 +311,31 @@ def real_federal_land():
     return out
 
 
+def real_wells():
+    """`{(z, x, y): features}` of the real `wells` layer round the strongest methane plume (fixtures/wells_plume.pmtiles, cut from the basin tiles by
+    scripts/extract_layer_window.py), in tile units; empty when the file is absent. Where it has a tile, the real wells replace the synthetic ones."""
+    path = OUT / "wells_plume.pmtiles"
+    if not path.exists():
+        return {}
+    from pmtiles.reader import MmapSource, all_tiles
+
+    out = {}
+    with path.open("rb") as f:
+        for (z, x, y), data in all_tiles(MmapSource(f)):
+            out[(z, x, y)] = mapbox_vector_tile.decode(gzip.decompress(data))["wells"]["features"]
+    return out
+
+
+def with_real_wells(z, x, y, data, wells):
+    """The tile's bytes with its wells the pipeline's own, the other layers kept."""
+    if (z, x, y) not in wells:
+        return data
+    layers = mapbox_vector_tile.decode(data) if data else {}
+    layers.pop("wells", None)
+    out = [{"name": n, "features": v["features"]} for n, v in layers.items()] + [{"name": "wells", "features": wells[(z, x, y)]}]
+    return mapbox_vector_tile.encode(out, default_options={"extents": EXTENT})
+
+
 def with_real_land(z, x, y, data, real):
     """The tile's bytes with its federal land the pipeline's own: the synthetic parcels are taken out and the real features put in, the other layers kept."""
     layers = mapbox_vector_tile.decode(data) if data else {}
@@ -327,6 +352,7 @@ def build_vector():
     tiles = {}
     per_zoom = {}
     real = real_federal_land()
+    wells = real_wells()
     land_layer = next(iter(real.values()))[0] if real else LAND
     for z in VECTOR_ZOOMS:
         layers = layers_for_zoom(z)
@@ -334,10 +360,13 @@ def build_vector():
         count = 0
         coords = {(t.z, t.x, t.y) for t in mercantile.tiles(BASIN[0], BASIN[1], BASIN[2], BASIN[3], [z])}
         coords |= {k for k in real if k[0] == z}
+        coords |= {k for k in wells if k[0] == z}
         for (tz, tx, ty) in sorted(coords):
             data = mvt_tile(tz, tx, ty, merc)
             if real:
                 data = with_real_land(tz, tx, ty, data, real)
+            if wells:
+                data = with_real_wells(tz, tx, ty, data, wells)
             if data is None:
                 continue
             tiles[zxy_to_tileid(tz, tx, ty)] = gzip.compress(data, 9)

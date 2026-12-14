@@ -284,7 +284,7 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
             zoom: zoomNow,
             tilesets: applied.tilesets,
             hidden,
-            hasData: (d) => (d.kind === "cells" ? !!applied.cells : d.kind === "points" ? !!applied.scaleChange : true),
+            hasData: (d) => (d.kind === "cells" ? !!applied.cells : d.kind === "points" ? !!applied.scaleChange : d.kind === "assets" ? !!applied.plumeAssets : true),
           })
         : [],
     // eslint-disable-next-line react-hooks/exhaustive-deps

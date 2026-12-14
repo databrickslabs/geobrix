@@ -235,10 +235,10 @@ ras-methane:
   lead: NASA's EMIT instrument saw these plumes from the space station. A plume near a well is a lead to check on the ground, not an attribution.
   hood:
     headline: "Plumes tiled, with what is near"
-    sentence: "GeoBrix colours the methane enhancement, tiles it, and the wells and pads within 1 km of each plume are counted."
+    sentence: "For the strongest plume: the wells and pads within 1 km are counted, and the nearest well is measured."
     side: geobrix
     icon: layers
-    facts: [{ v: "155", l: "plumes" }, { v: "ppm·m", l: "unit" }, { v: "z9-13", l: "zoom range" }, { v: "1 km", l: "reach" }]
+    facts: [{ v: "38", l: "wells, 1 km" }, { v: "0 m", l: "nearest well" }, { v: "0", l: "pads, 1 km" }, { v: "14,384", l: "peak ppm·m" }]
     docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
 
 ras-scale-change:
@@ -473,6 +473,17 @@ architecture-serving:
     icon: engines
     facts: [{ v: "3", l: "engines" }, { v: "8", l: "functions" }, { v: "5", l: "Postgres tables" }]
     docs: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
+
+architecture-pipeline:
+  headline: "The pipeline, *dataset by dataset*"
+  lead: From files on a volume to the tables the three engines read, with the checks on the way. The names are read from the pipeline's own source.
+  hood:
+    headline: "Files to served tables"
+    sentence: "Land, bronze, silver, registry, tiles and serving: each stage is a dataset or a few, read from the pipeline source."
+    side: databricks
+    icon: layers
+    facts: [{ v: "36", l: "datasets" }, { v: "6", l: "stages" }, { v: "13", l: "expectations" }]
+    docs: https://docs.databricks.com/aws/en/dlt/
 
 architecture-overview:
   headline: "One governed place, *served fast*"

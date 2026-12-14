@@ -13,7 +13,8 @@ test("the methane step: the strongest plume in view, the ramp in ppm·m, and the
   await expect(ramp).toBeVisible();
   await expect(ramp.locator(".lg-words")).toContainText("100 to 300 to 900 to 2,400 to 5,000+ · ppm·m");
   await expect(page.locator('.legend-chip[data-layer="emit_plumes"]')).toBeVisible();
-  await expect(page.locator('.legend-chip[data-layer="wells"]')).toBeVisible();
+  await expect(page.locator('.legend-chip[data-layer="wells_dim"]')).toBeVisible();
+  await expect(page.locator('.legend-chip[data-layer="emit_assets"] .lg-words')).toHaveText(["1 km from the plume", "Wells within 1 km", "Pads within 1 km"]);
   // The camera is on the strongest plume at z12 to 13.
   const view = await page.evaluate(() => {
     const m = (window as unknown as { __strataMap: { getZoom(): number; getCenter(): { lng: number; lat: number } } }).__strataMap;
@@ -26,6 +27,17 @@ test("the methane step: the strongest plume in view, the ramp in ppm·m, and the
   // Its tiles are drawn: the methane picture and the outline of the plume are in the style, and the page never names an operator.
   await expect(page.locator(".map-surface")).toHaveAttribute("data-style-layers", /strata-emit_ch4.*strata-emit_plumes-fill/);
   expect((await page.locator("body").innerText()).toLowerCase()).not.toContain("operator");
+  // The match is on the map: a halo on each of the 38 wells within 1 km of the strongest plume (the table's own count), and the dashed line round it.
+  const drawn = await page.evaluate(() => {
+    const m = (window as unknown as { __strataMap: any }).__strataMap; // eslint-disable-line @typescript-eslint/no-explicit-any
+    const f = m.querySourceFeatures("emit_assets") as { properties: { part: string } }[];
+    return { wells: new Set(f.filter((x) => x.properties.part === "well").map((x) => JSON.stringify((x as any).geometry.coordinates))).size, ring: f.some((x) => x.properties.part === "ring"), dash: m.getPaintProperty("strata-emit_assets-ring", "line-dasharray") }; // eslint-disable-line @typescript-eslint/no-explicit-any
+  });
+  expect(drawn.wells).toBe(38);
+  expect(drawn.ring).toBe(true);
+  expect(drawn.dash).toEqual([3, 3]);
+  // The wells of the basin around it are the real ones, dimmed: the dots are drawn from the vector tiles.
+  expect(await page.evaluate(() => (window as unknown as { __strataMap: any }).__strataMap.queryRenderedFeatures({ layers: ["strata-wells_dim"] }).length)).toBeGreaterThan(5); // eslint-disable-line @typescript-eslint/no-explicit-any
   expect(w.errors).toEqual([]);
 });
 

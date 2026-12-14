@@ -151,11 +151,11 @@ describe("the methane layers (NASA EMIT)", () => {
   test("a plume's tooltip says its peak, its rate (or that no wind matched), what is near, and never an operator", async () => {
     const { tileCard } = await import("../map/featureCards");
     const props = { emit_id: "1438381489_CH4_PlumeComplex-4715", observed: "2025-08-12", max_conc_ppmm: 14384, wells_near: 38, pads_near: 0 };
-    const c = tileCard("emit_plumes", props, undefined, () => ({ emit_id: "x", nearest_well_m: 0, active_wells_near: 18 }))!;
+    const c = tileCard("emit_plumes", props, undefined, () => ({ emit_id: "x", nearest_well_m: 0, active_wells_near: 18, max_conc_ppmm: 1, wells_near: 38, pads_near: 0 }))!;
     expect(c.layer).toBe("emit_plumes");
     expect(c.title).toBe("Methane plume, 2025-08-12");
     expect(c.rows).toEqual([{ l: "Peak", v: "14,384 ppm·m" }, { l: "Rate", v: "no wind-matched rate" }, { l: "Near", v: "38 wells, 0 pads; nearest well inside the plume" }]);
-    const rated = tileCard("emit_plumes", { ...props, emission_rate_kg_hr: 1250.4 }, undefined, () => ({ emit_id: "x", nearest_well_m: 212.6, active_wells_near: 3 }))!;
+    const rated = tileCard("emit_plumes", { ...props, emission_rate_kg_hr: 1250.4 }, undefined, () => ({ emit_id: "x", nearest_well_m: 212.6, active_wells_near: 3, max_conc_ppmm: 1, wells_near: 3, pads_near: 0 }))!;
     expect(rated.rows[1]).toEqual({ l: "Rate", v: "1,250 kg/h" });
     expect(rated.rows[2].v).toContain("nearest well 213 m");
     expect(JSON.stringify([c, rated])).not.toMatch(/operator/i);
@@ -169,5 +169,41 @@ describe("the methane layers (NASA EMIT)", () => {
     const step = readFileSync(resolve(app, "content/explainers.yaml"), "utf8").split("\nras-methane:")[1].split("\n\n")[0];
     expect(step).not.toMatch(/operator/i);
     expect(step).toMatch(/lead to check on the ground, not an attribution/);
+  });
+});
+
+describe("what is within 1 km of the plume", () => {
+  test("the rows become a halo on each well, an outline on each pad and one dashed line; a plume with none draws nothing", async () => {
+    const { assetsGeoJson, toPlumeAssets, padSquare } = await import("../map/plumeAssets");
+    const a = toPlumeAssets(
+      [
+        { asset_kind: "well", asset_id: "w1", asset_status: "Active", distance_m: 0, lon: -103.84, lat: 31.8 },
+        { asset_kind: "well", asset_id: "w2", asset_status: "Plugged", distance_m: 410, lon: -103.83, lat: 31.81 },
+        { asset_kind: "pad", asset_id: "p1", asset_status: null, distance_m: 120, lon: -103.82, lat: 31.8 },
+        { asset_kind: "well", asset_id: "bad", lon: null, lat: 31.8 },
+      ],
+      [{ emit_id: "x", ring: JSON.stringify({ type: "Polygon", coordinates: [[[-103.9, 31.8], [-103.8, 31.8], [-103.8, 31.9], [-103.9, 31.8]]] }) }],
+    );
+    expect(a.wells).toHaveLength(2);
+    expect(a.pads).toHaveLength(1);
+    expect(a.ring?.coordinates).toHaveLength(4);
+    const fc = assetsGeoJson(a);
+    const parts = (fc.features as { properties: { part: string } }[]).map((f) => f.properties.part).sort();
+    expect(parts).toEqual(["pad", "ring", "well", "well"]);
+    expect(assetsGeoJson(null).features).toEqual([]);
+    const sq = padSquare(-103.82, 31.8);
+    expect(sq).toHaveLength(5);
+    expect(sq[0]).toEqual(sq[4]);
+    expect(toPlumeAssets([], [{ ring: "not json" }]).ring).toBeNull();
+  });
+
+  test("the legend lists the dimmed wells, the halo, the pad outline and the 1 km line, and each is building until its data is there", () => {
+    const es = legendEntries(["emit_ch4", "emit_plumes", "wells_dim", "emit_assets"], { theme: "dark", zoom: 12.5, tilesets: { vector_basin: {}, emit_ch4: {}, emit_plumes: {} }, hasData: (d) => d.kind !== "assets" });
+    expect(es.find((e) => e.id === "emit_assets")).toMatchObject({ building: true });
+    const on = legendEntries(["emit_assets", "wells_dim"], { theme: "dark", zoom: 12.5, tilesets: { vector_basin: {} } });
+    const labels = on.find((e) => e.id === "emit_assets")!.swatches.map((s) => (s as { label?: string }).label);
+    expect(on.map((e) => e.id)).toEqual(["emit_assets", "wells_dim"]);
+    expect(labels).toEqual(["1 km from the plume", "Wells within 1 km", "Pads within 1 km"]);
+    expect(on.find((e) => e.id === "wells_dim")!.swatches[0]).toMatchObject({ kind: "point" });
   });
 });

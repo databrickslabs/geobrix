@@ -117,7 +117,7 @@ function swatchesOf(def: LayerDef, all: StyleLayer[], theme: MapTheme, zoom: num
       const colors = colorsOf(l.paint?.["line-color"]);
       colors.forEach((c, i) => out.push({ kind: "line", color: c, width: numberAt(l.paint?.["line-width"], zoom), dash: l.paint?.["line-dasharray"] as number[] | undefined, label: nameOf(part, colors.length > 1 ? labels[i] : undefined) }));
     } else if (l.type === "circle") {
-      out.push({ kind: "point", color: colorsOf(l.paint?.["circle-color"])[0], stroke: colorsOf(l.paint?.["circle-stroke-color"])[0] ?? colorsOf(l.paint?.["circle-color"])[0], radius: numberAt(l.paint?.["circle-radius"], zoom) });
+      out.push({ kind: "point", color: colorsOf(l.paint?.["circle-color"])[0], stroke: colorsOf(l.paint?.["circle-stroke-color"])[0] ?? colorsOf(l.paint?.["circle-color"])[0], radius: numberAt(l.paint?.["circle-radius"], zoom), label: part });
     } else if (l.type === "hillshade") {
       out.push({ kind: "ramp", stops: [{ at: "shadow", color: colorsOf(l.paint?.["hillshade-shadow-color"])[0] }, { at: "light", color: colorsOf(l.paint?.["hillshade-highlight-color"])[0] }], unit: "relief of the 10 m elevation", label: part });
     } else if (l.type === "raster" && raster && !rasterDone) {

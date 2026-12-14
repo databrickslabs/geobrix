@@ -142,15 +142,30 @@ def registry_fixtures(profile: str, warehouse: str, schema: str) -> None:
         print(f"{name}: {len(rows)} rows")
 
 
+def emit_fixtures(profile: str, warehouse: str, schema: str) -> None:
+    """The methane step's queries, read from the workspace where the plumes are made (EMIT is on the fevm workspace, not on dev): the plumes' numbers, the
+    wells and pads within 1 km of the strongest plume, and the 1 km line round its outline. No operator or asset name is selected."""
+    q = ROOT / "fixtures" / "queries"
+    for name in ("emit_plumes_meta", "emit_plume_assets", "emit_plume_ring"):
+        sql = (ROOT / "config" / "queries" / f"{name}.sql").read_text().replace("{{strata_schema}}", schema)
+        rows = run(profile, warehouse, sql, typed=True)
+        assert "operator" not in json.dumps(rows).lower() and "asset_name" not in json.dumps(rows).lower(), f"{name} carries a name"
+        (q / f"{name}.json").write_text(json.dumps(rows, indent=1) + "\n")
+        print(f"{name}: {len(rows)} rows")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--only", choices=["all", "scale", "raster", "screening", "scale-change", "registry", "leases"], default="all", help="leases: only the wells and the screening report of each preset lease; scale: only the scale tables (fixtures/queries/scale_*.json, bigger_runs.json); raster: only the raster act's tables (change_summary, change_polygons, viewshed_summary, aoi_products)")
+    ap.add_argument("--only", choices=["all", "scale", "raster", "screening", "scale-change", "registry", "leases", "emit"], default="all", help="emit: only the methane step's queries (run it on the workspace where the plumes are made, with --schema geospatial_catalog.strata); leases: only the wells and the screening report of each preset lease; scale: only the scale tables (fixtures/queries/scale_*.json, bigger_runs.json); raster: only the raster act's tables (change_summary, change_polygons, viewshed_summary, aoi_products)")
     ap.add_argument("--profile", required=True)
     ap.add_argument("--warehouse", required=True)
     ap.add_argument("--schema", default="geospatial_docs.strata")
     a = ap.parse_args()
     if a.only == "raster":
         raster_fixtures(a.profile, a.warehouse, a.schema)
+        return
+    if a.only == "emit":
+        emit_fixtures(a.profile, a.warehouse, a.schema)
         return
     if a.only == "registry":
         registry_fixtures(a.profile, a.warehouse, a.schema)

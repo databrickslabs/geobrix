@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { ProductImage } from "./ProductImage";
 import { Size } from "../scale/ScaleViews";
 import { HoodIcon } from "./HoodIcon";
 import { componentsOf, entriesFor } from "./hood";
@@ -215,6 +216,7 @@ export function Drawer({ open, onClose, step, explainer, sources, target = null 
               ))}
             </ul>
           )}
+          {step.drawer?.find((d) => d.target === view && d.image)?.image && <ProductImage image={step.drawer!.find((d) => d.target === view && d.image)!.image!} />}
           {blocks.length > 0 && (
             <div className="sheet-code">
               {blocks.length > 1 && (

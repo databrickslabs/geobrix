@@ -64,6 +64,9 @@ export function validateActs(data: unknown, { explainers, fileExists }: Opts): s
         if (!Array.isArray(v.center) || v.center.length !== 2 || !v.center.every(isNum) || Math.abs(v.center[0]) > 180 || Math.abs(v.center[1]) > 90) problems.push(`${where}: zoom_in.center must be [lon, lat]`);
         if (!isNum(v.zoom) || v.zoom < 0 || v.zoom > 22) problems.push(`${where}: zoom_in.zoom must be between 0 and 22`);
       }
+      for (const d of s.drawer ?? []) {
+        if (d.image && (typeof d.image.src !== "string" || !/^[\w-]+\.png$/.test(d.image.src) || !d.image.alt?.trim() || !d.image.label?.trim())) problems.push(`${where}: a drawer image needs a png name, an alt and a label`);
+      }
       if (s.switch) {
         const w = s.switch;
         if (typeof w.label !== "string" || !w.label.trim()) problems.push(`${where}: switch.label must say something`);

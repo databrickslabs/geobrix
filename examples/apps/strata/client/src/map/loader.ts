@@ -1,6 +1,7 @@
 import hero from "../../../config/hero_aoi.json";
 import type { QueryClient, Row } from "../queries/client";
-import type { ChangeRow, LayerState, PlumeRow, ScreeningCell, TilesetInfo, ViewshedRow, WellPoint } from "../shared";
+import { toPlumeAssets } from "./plumeAssets";
+import type { ChangeRow, LayerState, PlumeAssets, PlumeRow, ScreeningCell, TilesetInfo, ViewshedRow, WellPoint } from "../shared";
 import { toCell } from "./cells";
 import { resolveLayers, tilesetsOf } from "./layers";
 import { LruMap } from "./lru";
@@ -107,6 +108,7 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
   let aoiSRows: Held<{ rings: [number, number][][]; dots: { lon: number; lat: number; acres: number }[] }> | null = null;
   let aoiSMeta: Held<ChangeRow[]> | null = null;
   let plumeRows: Held<PlumeRow[]> | null = null;
+  let plumeAssetRows: Held<PlumeAssets> | null = null;
   let yearRows: Held<{ older: string; newer: string } | null> | null = null;
   let cellRows: Held<ScreeningCell[]> | null = null;
   const layerSets = new LruMap<string, Held<LayerState>>(LOADER_AREAS);
@@ -177,6 +179,18 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
       },
     );
 
+  const n = (v: unknown): number | null => (v == null || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
+  const plumeAssets = () =>
+    hold(
+      plumeAssetRows,
+      async () => {
+        const [rows, ring] = await Promise.all([queries.run("emit_plume_assets"), queries.run("emit_plume_ring")]);
+        return toPlumeAssets(rows.rows, ring.rows);
+      },
+      (h) => {
+        plumeAssetRows = h;
+      },
+    );
   const plumes = () =>
     hold(
       plumeRows,
@@ -184,7 +198,7 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
         queries.run("emit_plumes_meta").then((r) =>
           r.rows
             .filter((x) => x.emit_id != null)
-            .map((x) => ({ emit_id: String(x.emit_id), nearest_well_m: x.nearest_well_m == null || x.nearest_well_m === "" ? null : Number(x.nearest_well_m), active_wells_near: x.active_wells_near == null || x.active_wells_near === "" ? null : Number(x.active_wells_near) })),
+            .map((x) => ({ emit_id: String(x.emit_id), nearest_well_m: n(x.nearest_well_m), active_wells_near: n(x.active_wells_near), max_conc_ppmm: n(x.max_conc_ppmm), wells_near: n(x.wells_near), pads_near: n(x.pads_near) })),
         ),
       (h) => {
         plumeRows = h;
@@ -241,6 +255,14 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
         forget();
         return [];
       });
+    }
+    // The wells and pads within 1 km of the strongest plume, and the line 1 km from it: a failed query leaves the tiles to draw.
+    if (defs.some((d) => d.id === "emit_assets")) {
+      const a = await plumeAssets().catch(() => {
+        forget();
+        return null;
+      });
+      if (a) state.plumeAssets = a;
     }
     if (defs.some((d) => d.id === "scale_change")) {
       const over = await scaleChange().catch(() => {

@@ -41,6 +41,19 @@ describe("the numbers a card states are the tables'", () => {
     expect(said("ras-viewshed", "visible pixels")).toEqual(new Set([n(fx("viewshed_summary")[0].visible_pixels)]));
   });
 
+  test("methane: the strongest plume's wells and pads within 1 km, its nearest well and its peak, from the plumes table of the workspace that makes them", () => {
+    const top = [...fx("emit_plumes_meta")].sort((a, b) => Number(b.max_conc_ppmm) - Number(a.max_conc_ppmm))[0];
+    expect(said("ras-methane", "wells, 1 km")).toEqual(new Set([n(top.wells_near)]));
+    expect(said("ras-methane", "pads, 1 km")).toEqual(new Set([n(top.pads_near)]));
+    expect(said("ras-methane", "nearest well")).toEqual(new Set([`${n(top.nearest_well_m)} m`]));
+    expect(said("ras-methane", "peak ppm·m")).toEqual(new Set([n(top.max_conc_ppmm)]));
+    // The wells the map haloes are those very wells: one row each in the assets of that plume.
+    const assets = fx("emit_plume_assets");
+    expect(assets.filter((r) => r.asset_kind === "well")).toHaveLength(Number(top.wells_near));
+    expect(assets.filter((r) => r.asset_kind === "pad")).toHaveLength(Number(top.pads_near));
+    expect(new Set(assets.map((r) => r.emit_id))).toEqual(new Set([top.emit_id]));
+  });
+
   test("contours: line rows and band rows", () => {
     expect(said("ras-contours", "line rows")).toEqual(new Set([n(stat("contours").rows)]));
     expect(said("ras-contours", "band rows")).toEqual(new Set([n(stat("isobands").rows)]));

@@ -16,6 +16,7 @@ import type { ChangeRow, LayerState, PlumeRow, ScreeningCell, TilesetInfo, Views
 import { BASEMAP_LAYER, BASEMAP_SOURCE, basemapSource, downWarning, Health, makeBasemapProtocol, type BasemapId } from "./basemap";
 import { planCamera, prefersReducedMotion } from "./camera";
 import { cellsGeoJson, CELLS_SOURCE, PICK_SOURCE } from "./cells";
+import { assetsGeoJson, ASSETS_SOURCE } from "./plumeAssets";
 import { archiveAlpha, insideRing, visibleAt, type AlphaTile } from "./viewshedSample";
 import { archiveUrl } from "./pmtilesSource";
 import { cellCard, DEF_OF_SOURCE_LAYER, defOfStyleLayer, gaugeCard, isCellSource, notVisibleCard, padCard, rasterCard, tileCard, viewshedCard, wellCard, type FeatureCard } from "./featureCards";
@@ -482,7 +483,7 @@ export const createMapController: ControllerFactory = async (container, initial)
   function draw(state: LayerState, source: TileSource, theme: MapTheme): void {
     const colors = PALETTE[theme];
     // A layer is drawn when what it draws from is there: its tiles' description, or for the screened cells the rows.
-    const known = resolveLayers(state.ids).filter((d) => (d.tileset ? !!state.tilesets[d.tileset] : d.kind === "cells" ? !!state.cells : d.kind === "points" && !!state.scaleChange));
+    const known = resolveLayers(state.ids).filter((d) => (d.tileset ? !!state.tilesets[d.tileset] : d.kind === "cells" ? !!state.cells : d.kind === "assets" ? !!state.plumeAssets : d.kind === "points" && !!state.scaleChange));
     const defs = known.filter((d) => d.kind !== "compare");
     const compareDef = known.find((d) => d.kind === "compare");
     syncCompare(compareDef ? state.tilesets[compareDef.tileset as string] : null, source);
@@ -495,6 +496,7 @@ export const createMapController: ControllerFactory = async (container, initial)
     const wantIds = wantLayers.map((l) => l.id as string);
     const wantSources = new Set(defs.flatMap((d) => (d.tileset ? [d.tileset] : [])));
     const wantCells = defs.some((d) => d.kind === "cells");
+    const wantAssets = defs.some((d) => d.kind === "assets");
 
     if (wantIds.join("|") !== styleIds.join("|") || styleTheme !== theme) {
       for (const id of styleIds) if (map.getLayer(id)) map.removeLayer(id);
@@ -515,6 +517,9 @@ export const createMapController: ControllerFactory = async (container, initial)
         for (const id of [CELLS_SOURCE, PICK_SOURCE]) if (map.getSource(id)) map.removeSource(id);
         cellsShown = null;
       }
+      // The wells, pads and line of the methane step are a GeoJSON source of their own.
+      if (!wantAssets && map.getSource(ASSETS_SOURCE)) map.removeSource(ASSETS_SOURCE);
+      if (wantAssets && !map.getSource(ASSETS_SOURCE)) map.addSource(ASSETS_SOURCE, { type: "geojson", data: assetsGeoJson(state.plumeAssets ?? null) } as never);
       if (wantCells && !map.getSource(CELLS_SOURCE)) {
         map.addSource(CELLS_SOURCE, { type: "geojson", data: cellsGeoJson(state.cells ?? []) } as never);
         map.addSource(PICK_SOURCE, { type: "geojson", data: cellsGeoJson([]) } as never);

@@ -12,7 +12,17 @@ export interface View {
   fit?: { bounds: [number, number, number, number]; maxZoom?: number };
 }
 
+/** A screenshot of a Databricks product for a drawer: its file in client/public/img, what it shows, and the label under it. */
+export interface ProductImageRef {
+  /** The file name in client/public/img, such as `lakeflow-graph.png` (1600 x 900). */
+  src: string;
+  alt: string;
+  label: string;
+}
+
 export interface DrawerSource {
+  /** A screenshot of the product that draws this component (the card's first entry carries it). */
+  image?: ProductImageRef;
   /**
    * The component of the step this entry is about: an architecture diagram node (`data-target` on it), a map layer (the layer's id),
    * or a panel figure (a `HoodMark` with this id). Without it the entry is the step-level view that U opens. Entries with the same

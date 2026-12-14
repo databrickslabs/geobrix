@@ -42,7 +42,7 @@ test("Lease B is the 0.04 degree box on the Pecos River breaks in Loving County,
 
 describe("the analytics queries", () => {
   test("there are queries for the registry, the largest polygon, the preset AOI stats, the AOI wells, the live readings, the dots and the payloads", () => {
-    expect(sqlFiles.sort()).toEqual(["aoi_products.sql", "aoi_stats_preset.sql", "aoi_wells.sql", "bigger_runs.sql", "change_polygons.sql", "change_summary.sql", "emit_plumes_meta.sql", "gauges_latest_dots.sql", "latest_readings.sql", "monster.sql", "payload_sample.sql", "registry.sql", "scale_aoi_s_outline.sql", "scale_change_centroids.sql", "scale_change_counts.sql", "scale_change_polygons_meta.sql", "scale_change_summary.sql", "scale_cost.sql", "scale_screening_cells.sql", "scale_screening_run.sql", "scale_screening_top.sql", "scale_stats.sql", "scale_summary.sql", "viewshed_summary.sql"]);
+    expect(sqlFiles.sort()).toEqual(["aoi_products.sql", "aoi_stats_preset.sql", "aoi_wells.sql", "bigger_runs.sql", "change_polygons.sql", "change_summary.sql", "emit_plume_assets.sql", "emit_plume_ring.sql", "emit_plumes_meta.sql", "gauges_latest_dots.sql", "latest_readings.sql", "monster.sql", "payload_sample.sql", "registry.sql", "scale_aoi_s_outline.sql", "scale_change_centroids.sql", "scale_change_counts.sql", "scale_change_polygons_meta.sql", "scale_change_summary.sql", "scale_cost.sql", "scale_screening_cells.sql", "scale_screening_run.sql", "scale_screening_top.sql", "scale_stats.sql", "scale_summary.sql", "viewshed_summary.sql"]);
   });
 
   test("the only query that takes an AOI polygon is the wells query, which the server guards", () => {

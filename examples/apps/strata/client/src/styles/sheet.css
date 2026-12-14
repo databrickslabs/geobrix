@@ -112,3 +112,9 @@
   .sheet-card.no-code .fact span { font-size: 22px; line-height: 1.25; }
   .sheet-card.no-code .sheet-links { margin-top: 12px; }
 }
+
+/* A screenshot of a Databricks product, or the labelled place it will go. */
+.product-image { margin: 0 0 var(--space-3); display: flex; flex-direction: column; gap: 6px; }
+.product-image img { width: 100%; height: auto; max-height: 22vh; object-fit: contain; border-radius: 10px; border: 1px solid var(--border); background: var(--panel-2); }
+.product-placeholder { height: 18vh; min-height: 84px; display: flex; align-items: center; justify-content: center; text-align: center; padding: var(--space-4); border-radius: 10px; border: 2px dashed var(--border-strong); color: var(--text-muted); font-size: var(--fs-2); }
+.product-image figcaption { color: var(--text-faint); font-size: var(--fs-1); }

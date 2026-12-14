@@ -84,7 +84,7 @@ export interface LayerDef {
   tileset?: string;
   /** `compare`: the picture the second map shows on the left of the swipe, not a layer of the main map. */
   /** `relief`: the shading of terrain-RGB tiles alone, with the ground left flat. */
-  kind: "vector" | "raster" | "dem" | "relief" | "compare" | "cells" | "points" | "none";
+  kind: "vector" | "raster" | "dem" | "relief" | "compare" | "cells" | "points" | "assets" | "none";
   sourceLayer?: string;
   /** Stacking order, bottom first. */
   order: number;
@@ -135,6 +135,9 @@ export const LAYER_DEFS: Record<string, LayerDef> = {
   // Methane seen from space (NASA EMIT plume complexes, coloured by GeoBrix): the enhancement as a picture, and the outline of each plume with what is near it.
   emit_ch4: { id: "emit_ch4", tileset: "emit_ch4", kind: "raster", order: 5.9, optional: true },
   emit_plumes: { id: "emit_plumes", tileset: "emit_plumes", kind: "vector", sourceLayer: "emit_plumes", order: 5.95, optional: true },
+  // The wells of the basin, dimmed (the same tiles as `wells`), and what is within 1 km of the strongest plume: a halo on each well, an outline on each pad, and the 1 km line.
+  wells_dim: { id: "wells_dim", tileset: "vector_basin", kind: "vector", sourceLayer: "wells", order: 6.9 },
+  emit_assets: { id: "emit_assets", kind: "assets", order: 7.5 },
   // The raster lane's layers: tiles that may not be made yet. Until a tileset is there the layer is not drawn and the legend says it is building.
   cir_2012: { id: "cir_2012", tileset: "cir_2012", kind: "raster", order: 0.2, optional: true },
   cir_2024: { id: "cir_2024", tileset: "cir_2024", kind: "raster", order: 0.2, optional: true },
@@ -188,6 +191,8 @@ export function roadWidth(scale: number, zoomFactor: number): unknown[] {
 export const LAYER_LABELS: Record<string, string> = {
   emit_ch4: "Methane (EMIT)",
   emit_plumes: "Methane plumes",
+  wells_dim: "Wells of the basin",
+  emit_assets: "Within 1 km of the plume",
   cir_2012: "False-colour infrared, 2012",
   cir_2024: "False-colour infrared, 2024",
   ndvi_2012: "NDVI, 2012",
@@ -229,6 +234,9 @@ export const LEGEND_CLASSES: Record<string, string[]> = {
 /** What a piece of a layer is called where a layer has more than one (by style layer id): the 50 m and 10 m lines of the contours, and so on. */
 export const LEGEND_PARTS: Record<string, string> = {
   "strata-surface-minerals": "TX PSF minerals (surface sold)",
+  "strata-emit_assets-ring": "1 km from the plume",
+  "strata-emit_assets-wells": "Wells within 1 km",
+  "strata-emit_assets-pads": "Pads within 1 km",
   "strata-contours-50m": "50 m lines",
   "strata-contours-10m": "10 m lines",
   "strata-isobands-200m": "200 m bands",
@@ -272,6 +280,8 @@ export const LEGEND_NOTES: Record<string, string> = { surface: TEXAS_NOTE };
 
 /** What a layer is, for its chip's tooltip: a label and a line. */
 export const LAYER_TIPS: Record<string, string> = {
+  wells_dim: "Wells of the basin\nOne dot for each well, dimmed: the ones near the plume have a halo",
+  emit_assets: "Within 1 km of the plume\nA halo on each well, an outline on each pad, and a dashed line 1 km from the plume",
   emit_ch4: "Methane (EMIT)\nNASA EMIT methane enhancement from the space station, in ppm·m: a lead to check on the ground",
   emit_plumes: "Methane plumes\nThe outline of each plume, with the wells and pads within 1 km",
   cir_2012: "False-colour infrared, 2012\nNAIP near-infrared as red: healthy vegetation is red",
@@ -344,6 +354,19 @@ export function styleLayers(def: LayerDef, theme: MapTheme = "dark"): Record<str
       return [{ id: "strata-terrain-shade", type: "hillshade", source, paint: { "hillshade-exaggeration": 0.35, "hillshade-shadow-color": theme === "light" ? "#3a3a44" : "#05080a", "hillshade-highlight-color": "#ffffff", "hillshade-accent-color": "#222831" } }];
     case "relief":
       return [{ id: "strata-relief", type: "hillshade", source, paint: { "hillshade-exaggeration": 0.55, "hillshade-shadow-color": theme === "light" ? "#3a3a44" : "#05080a", "hillshade-highlight-color": "#ffffff", "hillshade-accent-color": "#222831" } }];
+    case "wells_dim":
+      return [{ id: "strata-wells_dim", type: "circle", ...base, paint: { "circle-color": c.road, "circle-radius": ["interpolate", ["linear"], ["zoom"], 5, 1.2, 10, 2, 15, 4], "circle-opacity": 0.55, "circle-stroke-width": 0 } }];
+    case "emit_assets": {
+      const src = "emit_assets";
+      return [
+        // The line 1 km from the plume, thin and dashed.
+        { id: "strata-emit_assets-ring", type: "line", source: src, filter: ["==", ["get", "part"], "ring"], paint: { "line-color": c.gold, "line-width": 1.2, "line-dasharray": [3, 3], "line-opacity": 0.9 } },
+        // A well within 1 km: a halo round the dot.
+        { id: "strata-emit_assets-wells", type: "circle", source: src, filter: ["==", ["get", "part"], "well"], paint: { "circle-color": c.gold, "circle-opacity": 0.18, "circle-radius": ["interpolate", ["linear"], ["zoom"], 9, 5, 13, 9], "circle-stroke-color": c.gold, "circle-stroke-width": 1.6 } },
+        // A pad within 1 km: its outline.
+        { id: "strata-emit_assets-pads", type: "line", source: src, filter: ["==", ["get", "part"], "pad"], paint: { "line-color": c.lava, "line-width": 2, "line-opacity": 0.95 } },
+      ];
+    }
     case "emit_ch4":
       return [{ id: "strata-emit_ch4", type: "raster", source, paint: { "raster-opacity": 1, "raster-fade-duration": 150 } }];
     case "emit_plumes":

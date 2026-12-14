@@ -211,7 +211,7 @@ test("the basemap choice and Skim are still there after a reload", async ({ page
 test("the presenter menu shows the critical path and the full run, and paces the talk against the critical path", async ({ page }) => {
   await openApp(page, { hash: "#architecture/0", query: "presenter=1&timer=1" });
   const time = page.getByRole("region", { name: "Time", exact: true });
-  await expect(time).toContainText("Critical path 32:05 · full run 39:20");
+  await expect(time).toContainText("Critical path 32:05 · full run 40:00");
   await expect(time).toContainText("critical path left 32:05");
   // Moving on spends the step: the first step is 1:50.
   await page.keyboard.press("Escape");

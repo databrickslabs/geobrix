@@ -78,6 +78,16 @@ export interface PlumeRow {
   /** Metres to the nearest well; 0 when a well is inside the outline. */
   nearest_well_m: number | null;
   active_wells_near: number | null;
+  max_conc_ppmm: number | null;
+  wells_near: number | null;
+  pads_near: number | null;
+}
+
+/** The wells and pads within 1 km of the strongest methane plume, and the line 1 km from its outline (lon/lat). */
+export interface PlumeAssets {
+  wells: { lon: number; lat: number; status: string; distance_m: number }[];
+  pads: { lon: number; lat: number; status: string; distance_m: number }[];
+  ring: { type: "LineString"; coordinates: [number, number][] } | null;
 }
 
 export interface LayerState {
@@ -89,6 +99,8 @@ export interface LayerState {
   changes?: ChangeRow[];
   /** The EMIT plumes' table rows, while the plume layer is on: the tooltip reads the distance to the nearest well. */
   plumes?: PlumeRow[];
+  /** What is within 1 km of the strongest plume, while the methane step's assets layer is on. */
+  plumeAssets?: PlumeAssets;
   /** The two flights the change is between (`change_summary`: the older year and the newer), for the swipe handle. */
   changeYears?: { older: string; newer: string };
   /** The screened cells of the basin, while the screening layer is on. */

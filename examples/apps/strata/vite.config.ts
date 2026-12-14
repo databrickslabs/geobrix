@@ -1,6 +1,7 @@
 import { loadEnv } from 'vite';
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
+import fs from 'node:fs';
 import path from 'path';
 import { actsProblems } from './scripts/checkActs';
 
@@ -21,6 +22,8 @@ export default defineConfig(({ mode }) => {
       },
     ],
     root: 'client',
+    // The product screenshots the user has put in client/public/img (the Lakeflow graph): a drawer shows one only when it is there, and a labelled placeholder until then.
+    define: { __PRODUCT_IMAGES__: JSON.stringify(fs.existsSync(path.resolve(__dirname, 'client/public/img')) ? fs.readdirSync(path.resolve(__dirname, 'client/public/img')).filter((f) => f.endsWith('.png')) : []) },
     envDir: __dirname,
     resolve: {
       alias: {

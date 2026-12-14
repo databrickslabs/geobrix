@@ -453,6 +453,29 @@ def test_ensure_current_view_tolerates_the_delta_log_of_a_fresh_versions_table()
     assert len(sp.sql_calls) == 1
 
 
+def test_ensure_current_view_tolerates_the_delta_log_read_of_the_existence_check():
+    """The race can also hit the view's own analysis (`spark.table(view)`), which reads the versions table: it is guarded like the CREATE."""
+
+    class Racing(_FakeSpark):
+        def table(self, name):
+            raise RuntimeError(
+                "java.lang.IllegalStateException: Could not find any delta files for version 2"
+            )
+
+    sp = Racing()
+    C._ensure_current_view(sp, "my-cat.s.t", "my-cat.s.t_file_versions")  # no raise
+    assert [c for c in sp.sql_calls if c.startswith("CREATE")] == []
+
+
+def test_ensure_current_view_still_raises_other_errors_of_the_existence_check():
+    class Denied(_FakeSpark):
+        def table(self, name):
+            raise RuntimeError("PERMISSION_DENIED")
+
+    with pytest.raises(RuntimeError, match="PERMISSION_DENIED"):
+        C._ensure_current_view(Denied(), "c.s.t", "c.s.t_file_versions")
+
+
 def test_ensure_current_view_propagates_other_errors():
     sp = _FakeSpark(sql_error=RuntimeError("PERMISSION_DENIED"))
     with pytest.raises(RuntimeError, match="PERMISSION_DENIED"):
@@ -691,6 +714,45 @@ def test_write_batch_retry_of_a_written_batch_makes_the_current_view_that_was_mi
     assert len(ensured) == made and all(
         e == ("c.s.t", "c.s.t_file_versions") for e in ensured
     )
+
+
+def test_write_batch_retry_of_a_written_batch_returns_0_when_the_view_repair_fails(
+    spark, tmp_path, monkeypatch, caplog
+):
+    """The repair is best effort: a redelivered batch that has nothing to write returned 0 before it, and an error making the view
+    (a permission, a failed DESCRIBE) must not fail it. `_write_rows` still raises its own view errors.
+    """
+    monkeypatch.setattr(C._listing, "_retry_transient", lambda fn, **k: fn())
+    store = {}
+    monkeypatch.setattr(
+        C,
+        "_stored_hashes",
+        lambda s_, t, paths, m: {p: set(store[p]) for p in paths if p in store},
+    )
+    monkeypatch.setattr(
+        C,
+        "_write_rows",
+        lambda rows_df, target, m, paths, versions: store.update(
+            {
+                p: {h}
+                for p, h in rows_df.select("_source_path", "_source_hash")
+                .distinct()
+                .collect()
+            }
+        ),
+    )
+
+    def denied(spark_, target, versions):
+        raise RuntimeError("PERMISSION_DENIED on CREATE VIEW")
+
+    monkeypatch.setattr(C, "_ensure_current_view", denied)
+    a = _gj(str(tmp_path / "a.geojson"), 2)
+    events = _frozen_events(spark, [a])
+    kw = dict(schema_path=a, versions="c.s.t_file_versions")
+    assert C.write_batch(events, "c.s.t", "geojson_gbx", None, "scd2", **kw) == 1
+    with caplog.at_level("WARNING"):
+        assert C.write_batch(events, "c.s.t", "geojson_gbx", None, "scd2", **kw) == 0
+    assert "PERMISSION_DENIED" in caplog.text
 
 
 # --- files DataFrame mtimes --------------------------------------------------

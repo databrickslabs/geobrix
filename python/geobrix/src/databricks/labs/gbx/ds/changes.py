@@ -286,16 +286,17 @@ def _ensure_current_view(spark, target: str, versions: str) -> None:
     versions table may not exist yet (the flows run in parallel); the next batch
     retries."""
     view = _suffixed(target, "_current")
-    replace = False
-    if _table_exists(spark, view):
-        stored = _view_text(spark, view)
-        want = _current_view_query(target, versions)
-        if stored is None or " ".join(stored.split()) == " ".join(want.split()):
-            return
-        replace = True
     try:
+        replace = False
+        if _table_exists(spark, view):
+            stored = _view_text(spark, view)
+            want = _current_view_query(target, versions)
+            if stored is None or " ".join(stored.split()) == " ".join(want.split()):
+                return
+            replace = True
         spark.sql(_current_view_sql(target, versions, replace=replace))
     except Exception as e:  # noqa: BLE001 - narrowed by the message check
+        # the existence check analyses the view, which reads the versions table, so the same read race can hit it
         if not any(m in str(e) for m in _VIEW_NOT_READY):
             raise
         _LOG.warning(
@@ -317,7 +318,16 @@ def _repair_current_view(
     """Make `<target>_current` when a batch has nothing new to write: a batch that failed after its rows were written, and is delivered
     again, finds them stored and must not leave the view missing."""
     if mode == "scd2" and versions:
-        _ensure_current_view(spark, target, versions)
+        try:
+            _ensure_current_view(spark, target, versions)
+        except (
+            Exception
+        ) as e:  # noqa: BLE001 - best effort: the rows are stored, and this batch returned 0 before
+            _LOG.warning(
+                "%s_current could not be made for a batch with nothing to write (%s); the next batch retries",
+                target,
+                str(e)[:300],
+            )
 
 
 def _write_rows(

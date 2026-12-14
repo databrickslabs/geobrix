@@ -97,7 +97,7 @@ import zipfile
 from collections import namedtuple
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Callable
+from typing import Callable, Optional
 
 # The Delaware Basin window, (minx, miny, maxx, maxy) in WGS84.
 BASIN_BBOX = (-104.9, 30.6, -102.8, 32.9)
@@ -145,6 +145,9 @@ class SourceSpec:
     fetch: Callable[[str], list]
     expected_crs: str
     note: str = ""
+    # `current(folder)`: whether the copy in `folder` is the one the code asks for now (a source cut to a window that has moved is not).
+    # The land task keeps a valid copy younger than `max_age_days` only when this is absent or true.
+    current: Optional[Callable[[str], bool]] = None
 
 
 # --- validators ----------------------------------------------------------------------------------------------------
@@ -703,6 +706,11 @@ def _previous_naip_change(out_dir):
         return None
     prev = os.path.join(os.path.dirname(tmp_root), "naip_change")
     return prev if os.path.isdir(prev) else None
+
+
+def naip_change_current(folder):
+    """True when every window of `NAIP_CHANGE_WINDOWS` has its flights cut to it in `folder` (a window that moved makes the copy old)."""
+    return all(_kept_window(folder, win) for win in NAIP_CHANGE_WINDOWS)
 
 
 def fetch_naip_change(out_dir, dl=None, header=None):
@@ -1362,6 +1370,7 @@ SOURCES = {
         fetch_naip_change,
         "EPSG:26913",
         "Planetary Computer NAIP: the oldest 4-band flight over the pad window and the escarpment, and the newest over the escarpment.",
+        current=naip_change_current,
     ),
     "dem": SourceSpec("dem", "raster", "GeoTIFF", fetch_dem, "EPSG:4269", "3DEP seamless, finest resolution."),
     "nlcd": SourceSpec(

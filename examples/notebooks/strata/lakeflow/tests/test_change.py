@@ -138,6 +138,37 @@ def test_naip_change_keeps_the_window_that_did_not_move_and_fetches_the_one_that
     assert sources._previous_naip_change(str(stage)) == prev and sources._previous_naip_change(str(tmp_path)) is None
 
 
+def test_the_land_task_does_not_keep_a_naip_change_copy_cut_to_a_window_that_moved(tmp_path, monkeypatch):
+    """`keep_decision` keeps a valid copy younger than max_age_days. A copy of the escarpment's old window is valid and young, and the
+    raster task then finds no file under Lease B's new one: the copy is kept only when each window's files are cut to it now."""
+    from datetime import datetime, timezone
+
+    from land import land_task
+
+    monkeypatch.setattr(sources, "validator_for", lambda spec: (lambda path: True))  # the 4 x 4 pixel test files are not real flights
+    raw = tmp_path / "raw"
+    wins = {w.name: w for w in sources.NAIP_CHANGE_WINDOWS}
+    old_b = (-104.73, 31.505, -104.49, 31.71)
+
+    def make(esc_bbox):
+        for p in raw.glob("naip_change/**/*.tif"):
+            p.unlink()
+        _window_tif(str(raw / "naip_change" / "pad_window" / "2012" / "a.tif"), wins["pad_window"].bbox)
+        for y in ("2012", "2024"):
+            _window_tif(str(raw / "naip_change" / "escarpment" / y / "b.tif"), esc_bbox)
+
+    def row():
+        size = sum(f.stat().st_size for f in raw.glob("naip_change/**/*.tif"))
+        return {"status": "fresh", "path": str(raw / "naip_change"), "bytes": size, "sha256": "x", "fetched_at": datetime(2026, 12, 11, tzinfo=timezone.utc), "note": ""}
+
+    spec = sources.SOURCES["naip_change"]
+    now = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+    make(old_b)
+    assert land_task.keep_decision(spec, row(), str(raw), 7.0, now) is None
+    make(wins["escarpment"].bbox)
+    assert land_task.keep_decision(spec, row(), str(raw), 7.0, now) is not None
+
+
 # --- the rule ---------------------------------------------------------------------------------------------------------------
 
 CAL = C.Calibration("pad_window", -0.0446, 185.0, 200.0, 0.7, 100, 1000, "20120811", "20240908")

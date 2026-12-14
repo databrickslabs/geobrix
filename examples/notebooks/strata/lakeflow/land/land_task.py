@@ -307,6 +307,8 @@ def keep_decision(spec, prev_row, raw_dir, max_age_days, now):
     files, _ = found
     if sum(f["bytes"] for f in files) != prev_row.get("bytes"):
         return None  # not the copy the inventory describes
+    if spec.current is not None and not spec.current(os.path.join(raw_dir, spec.name)):
+        return None  # a copy cut to what the code no longer asks for (a window that moved)
     return inventory.Kept(
         prev_row["path"],
         prev_row.get("sha256"),

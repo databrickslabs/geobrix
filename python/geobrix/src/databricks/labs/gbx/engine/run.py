@@ -364,6 +364,12 @@ def _props(
             fill_mask=own or _alpha_index(gdal, ds) is not None,
             srid=_srid_of(ds),
             crs_without_code=_crs_without_code(ds),
+            alpha_bands=tuple(
+                i + 1
+                for i in range(ds.RasterCount)
+                if ds.GetRasterBand(i + 1).GetColorInterpretation()
+                == gdal.GCI_AlphaBand
+            ),
         )
     finally:
         ds = None
@@ -2069,17 +2075,45 @@ def _warps(alg: str, tokens) -> bool:
     )
 
 
-def _alpha_as_data(gdal, fn, tokens, names, prefix: str, shown):
-    """``(tokens, names, bands)``: a warp reads each band the input declares alpha as a band of values, as
-    gbx_rst_align_to does, and `bands` are those bands (1-based), declared alpha again on the output (``_alpha_again``).
+# The sampled read that tells a mask from a band of values (``_is_mask``): a decimated read, from the overviews where the
+# file has them, of at most this many pixels a side.
+_ALPHA_SAMPLE_PX = 512
+# The opaque value of an alpha mask, by band type: a mask holds only 0 and this.
+_ALPHA_FULL = {"Byte": 255, "UInt16": 65535}
 
-    GDAL's warp takes a band declared alpha as the mask of the others and writes 255 wherever a pixel is valid. A NAIP file
-    declares its near-infrared band alpha, so a resampled NAIP tile lost its near-infrared. Warped as data, a true alpha
-    band is interpolated like the others: a transparent pixel stays 0, and at the edge of a transparent area the alpha is
-    a blend of its neighbours. The input is read through a VRT that relabels the band (no pixel is copied); the tile's
-    bytes are never opened writable.
+
+def _is_mask(gdal, band) -> bool:
+    """Whether a band declared alpha is a mask: it holds only 0 (transparent) and the type's full value (opaque), as an
+    alpha band GDAL derives a mask from does. A band of other values (NAIP's near-infrared, declared alpha by its files, or
+    a soft edge's partial alpha) is data. Read once, decimated (``_ALPHA_SAMPLE_PX``).
     """
-    if not _warps(fn.gdal.alg, tokens):
+    import numpy as np
+
+    full = _ALPHA_FULL.get(gdal.GetDataTypeName(band.DataType))
+    if full is None:
+        return False
+    w, h = band.XSize, band.YSize
+    vals = band.ReadAsArray(
+        buf_xsize=min(w, _ALPHA_SAMPLE_PX), buf_ysize=min(h, _ALPHA_SAMPLE_PX)
+    )
+    if vals is None:
+        raise DataError(gdal.GetLastErrorMsg() or "the alpha band could not be read")
+    return bool(np.isin(vals, (0, full)).all())
+
+
+def _alpha_as_data(gdal, fn, tokens, names, props, prefix: str, shown):
+    """``(tokens, names, bands)``: a warp reads each band the input declares alpha and that holds values, not a mask, as a
+    band of values, as gbx_rst_align_to does; `bands` are those bands (1-based), declared alpha again on the output
+    (``_alpha_again``).
+
+    GDAL's warp takes a band declared alpha as the mask of the others and writes the full value wherever a pixel is valid.
+    A NAIP file declares its near-infrared band alpha, so a resampled NAIP tile lost its near-infrared. An alpha band that
+    holds only 0 and the full value (``_is_mask``) is a mask, and GDAL's warp keeps using it as one: the colour of a
+    transparent pixel stays out of its neighbours'. Any other band declared alpha is read through a VRT that relabels it
+    (no pixel is copied, and the source's overviews stay in reach); the tile's bytes are never opened writable. The input
+    is opened only when its header declares an alpha band.
+    """
+    if not _warps(fn.gdal.alg, tokens) or not props[0].alpha_bands:
         return tokens, names, []
     src = names[0]
     ds = (
@@ -2089,9 +2123,7 @@ def _alpha_as_data(gdal, fn, tokens, names, prefix: str, shown):
     )
     try:
         bands = [
-            i + 1
-            for i in range(ds.RasterCount)
-            if ds.GetRasterBand(i + 1).GetColorInterpretation() == gdal.GCI_AlphaBand
+            b for b in props[0].alpha_bands if not _is_mask(gdal, ds.GetRasterBand(b))
         ]
         if not bands:
             return tokens, names, []
@@ -2242,7 +2274,7 @@ def run(
                 return Result(_read(gdal, names[0]), None, command)
             _prepare_input(gdal, fn, tokens, props, names, prefix, shown)
             tokens, names, alpha_bands = _alpha_as_data(
-                gdal, fn, tokens, names, prefix, shown
+                gdal, fn, tokens, names, props, prefix, shown
             )
             tokens, command = _place_observer(
                 gdal,

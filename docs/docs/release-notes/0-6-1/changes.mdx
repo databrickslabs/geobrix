@@ -113,10 +113,10 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 
 ### Warps and an alpha band {#raster-warp-alpha}
 
-- **[`gbx_rst_resample`, `gbx_rst_resample_to_res`, `gbx_rst_resample_to_size`, `gbx_rst_transform`, `gbx_rst_transformcrs` and `gbx_rst_to_webmercator`](../../api/raster-functions.mdx#warp-alpha) warp a band the tile declares alpha as a band of values.** So does a `reproject` step of `gbx_rst_gdal`.
-  - Before, GDAL's warp read that band as the mask of the others and wrote 255 wherever a pixel was valid. A NAIP file declares its near-infrared band alpha, so a resampled NAIP tile lost its near-infrared, and an NDVI of it was wrong.
-  - The band is declared alpha again on the result, and `gbx_rst_align_to` already warped it as data.
-  - A true RGBA tile keeps its transparent pixels transparent. At the edge of a transparent area its alpha is now interpolated, so an edge pixel can be partly transparent.
+- **[`gbx_rst_resample`, `gbx_rst_resample_to_res`, `gbx_rst_resample_to_size`, `gbx_rst_transform`, `gbx_rst_transformcrs` and `gbx_rst_to_webmercator`](../../api/raster-functions.mdx#warp-alpha) warp a band declared alpha as a band of values when it holds values, not a mask.** So does a `reproject` step of `gbx_rst_gdal`.
+  - Before, GDAL's warp read every band declared alpha as the mask of the others and wrote 255 wherever a pixel was valid. A NAIP file declares its near-infrared band alpha, so a resampled NAIP tile lost its near-infrared, and an NDVI of it was wrong.
+  - Such a band is declared alpha again on the result, as `gbx_rst_align_to` already treated it.
+  - An alpha band that holds only 0 and the full value (255 for Byte) is still a mask, as before. An alpha band with soft edges is now warped as values: its alpha and the colour under its transparent pixels are interpolated.
 
 ### Band math over the memory budget {#raster-band-math}
 

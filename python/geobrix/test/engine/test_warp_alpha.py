@@ -2,8 +2,9 @@
 
 A NAIP file (and so every file the NAIP downloader lands) declares its fourth band, the near-infrared, as alpha. GDAL's warp
 takes a band declared alpha as the mask of the others and writes 255 wherever a pixel is valid, so a resampled NAIP tile
-lost its near-infrared. The warp functions now warp that band as data and declare it alpha again on the output. A true
-RGBA tile keeps its transparent pixels transparent; at the edge of a transparent area its alpha is interpolated.
+lost its near-infrared. A band declared alpha that holds values (more than 0 and 255) is now warped as data and declared
+alpha again on the output. One that holds only 0 and 255 is a mask, and GDAL's warp keeps using it as one: a true RGBA
+tile keeps its transparent pixels transparent, and the colour under them stays out of its neighbours'.
 """
 
 import numpy as np
@@ -78,11 +79,46 @@ def test_a_near_infrared_band_declared_alpha_keeps_its_values(engine, fn, values
     assert abs(float(got[valid].mean()) - float(nir.mean())) < 20
 
 
-def test_a_true_rgba_tile_keeps_its_transparent_pixels_transparent(engine):
+def _rgba(alpha):
+    """A 64 x 48 RGBA tile at 0.5 m whose colour is 200 where `alpha` is opaque and black (0) under its transparent pixels."""
+    from rasterio.io import MemoryFile
+    from rasterio.transform import from_origin
+
+    rgb = np.where(alpha > 0, 200, 0).astype("uint8")
+    with MemoryFile() as mf:
+        with mf.open(driver="GTiff", width=64, height=48, count=4, dtype="uint8", crs="EPSG:26913",
+                     transform=from_origin(600000.0, 3540000.0, 0.5, 0.5), photometric="RGB", ALPHA="YES") as d:  # fmt: skip
+            d.write(np.stack([rgb, rgb, rgb, alpha]))
+        return mf.read()
+
+
+@pytest.mark.parametrize("fn,values", CALLS[:3], ids=[c[0] for c in CALLS[:3]])
+def test_a_true_rgba_mask_still_masks_and_its_colour_edges_do_not_darken(
+    engine, fn, values
+):
     from rasterio.enums import ColorInterp
 
     alpha = np.full((48, 64), 255, dtype="uint8")
-    alpha[:, :32] = 0  # the left half is transparent
+    alpha[:, :33] = 0  # transparent to column 33: an output pixel straddles the edge
+    res = engine.run(M[fn], [_rgba(alpha)], values)
+    assert res.error is None, res.error
+    with _open(res.raster) as mf, mf.open() as ds:
+        assert ds.colorinterp[3] == ColorInterp.alpha
+        rgb, a, mask = ds.read([1, 2, 3]), ds.read(4), ds.dataset_mask()
+    assert (a[:, :16] == 0).all() and (
+        mask[:, :16] == 0
+    ).all()  # the transparent half stays transparent
+    seen = a > 0
+    assert (
+        seen.any() and (rgb[:, seen] >= 190).all()
+    )  # no black from under the transparent pixels blends in
+
+
+def test_an_alpha_band_of_soft_values_is_warped_as_data(engine):
+    """An alpha band that holds more than 0 and 255 (a soft edge) is not a mask: it is warped as a band of values."""
+    alpha = np.full((48, 64), 255, dtype="uint8")
+    alpha[:, :32] = 0
+    alpha[:, 32:36] = 128
     raw, _ = _four_band(alpha)
     res = engine.run(
         M["gbx_rst_resample_to_res"],
@@ -91,15 +127,60 @@ def test_a_true_rgba_tile_keeps_its_transparent_pixels_transparent(engine):
     )
     assert res.error is None, res.error
     with _open(res.raster) as mf, mf.open() as ds:
-        assert ds.colorinterp[3] == ColorInterp.alpha
         a = ds.read(4)
-        mask = ds.dataset_mask()
-    assert (a[:, :15] == 0).all() and (
-        a[:, 17:] == 255
-    ).all()  # interpolated only across the edge column
-    assert (mask[:, :15] == 0).all() and (
-        mask[:, 17:] == 255
-    ).all()  # and the alpha still masks
+    assert (
+        (a[:, 16:18] == 128).all()
+        and (a[:, :16] == 0).all()
+        and (a[:, 18:] == 255).all()
+    )
+
+
+def test_the_relabelling_vrt_keeps_the_sources_overviews(engine, tmp_path):
+    from osgeo import gdal
+
+    y, x = np.mgrid[0:48, 0:64]
+    raw, _ = _four_band(30 + (x * 7 + y * 3) % 170)
+    path = str(tmp_path / "naip.tif")
+    with open(path, "wb") as f:
+        f.write(raw)
+    ds = gdal.Open(path, gdal.GA_Update)
+    ds.BuildOverviews("AVERAGE", [2, 4])
+    ds = None
+    props = [run._props(gdal, "t", path, False, run.virtual_drivers())]
+    assert props[0].alpha_bands == (4,)
+    tokens = ["--input=" + path, "--input-format=GTiff", "--output=/vsimem/o.tif"]
+    shown = {}
+    tokens, names, bands = run._alpha_as_data(
+        gdal, M["gbx_rst_resample"], tokens, [path], props, str(tmp_path), shown
+    )
+    assert bands == [4] and names[0].endswith(".vrt") and "--input-format=VRT" in tokens
+    v = gdal.Open(names[0])
+    assert v.GetRasterBand(4).GetColorInterpretation() == gdal.GCI_Undefined
+    assert (
+        v.GetRasterBand(1).GetOverviewCount() == 2
+    )  # a shrink is still served from the file's overviews
+    v = None
+
+
+def test_a_tile_whose_header_declares_no_alpha_is_not_opened_again(engine):
+    from osgeo import gdal
+
+    from databricks.labs.gbx.engine import argv
+
+    props = [
+        argv.RasterProps(64, 48, 3, "Byte")
+    ]  # the header the engine read: no alpha band
+    tokens = ["--input=/no/such/file.tif", "--output=/vsimem/o.tif"]
+    # the file is never opened: a missing one raises nothing
+    assert run._alpha_as_data(
+        gdal,
+        M["gbx_rst_resample"],
+        tokens,
+        ["/no/such/file.tif"],
+        props,
+        "/vsimem/x",
+        {},
+    ) == (tokens, ["/no/such/file.tif"], [])
 
 
 def test_a_tile_with_no_alpha_band_is_warped_as_before(engine):

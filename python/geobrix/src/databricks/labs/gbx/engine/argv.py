@@ -104,6 +104,9 @@ class RasterProps:
     srid: int = field(default=0, compare=False)
     # True when the CRS exists and has no integer SRID (``srid`` is 0 then, as for no CRS): a native session refuses a features result
     crs_without_code: bool = field(default=False, compare=False)
+    # The 1-based bands the header declares alpha, so a warp opens the input again only when it has one (``run._alpha_as_data``).
+    # Not part of the template cache key.
+    alpha_bands: Tuple[int, ...] = field(default=(), compare=False)
 
 
 @dataclass(frozen=True)

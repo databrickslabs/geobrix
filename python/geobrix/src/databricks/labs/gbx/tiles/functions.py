@@ -123,6 +123,34 @@ def gbx_tiles_write(
     return _write.write(df, table, opts)
 
 
+def gbx_tiles_set_metadata(
+    spark: SparkSession,
+    table: str,
+    metadata: Optional[Mapping[str, Any]],
+    *,
+    tileset: Any = None,
+) -> str:
+    """Replace the metadata of a tile table, or of one tileset of it, with no tile written; returns ``table``.
+
+    Use it to correct a name, a description, an attribution or a legend without rendering the tiles again. The zoom
+    range, bounds and centre stay as they are.
+
+    Args:
+        spark: The session.
+        table: A table written by :func:`gbx_tiles_write`.
+        metadata: The new metadata, as for :func:`gbx_tiles_write`. It replaces the old: a key it leaves out is removed.
+            ``None`` or ``{}`` removes all of it.
+        tileset: The value of the tileset column, for that tileset's metadata (``gbx.tiles.ts.<tileset>.<key>``); the
+            table must hold tiles of it. Without it, the table-wide ``gbx.tiles.<key>`` metadata.
+
+    Once every tileset of the table has metadata of its own, the table-wide metadata keys are removed: no tileset reads
+    them. A change that meets another writer's commit on the table is run again.
+    """
+    from databricks.labs.gbx.tiles import _write
+
+    return _write.set_metadata(spark, table, metadata, tileset)
+
+
 def gbx_tiles_tilejson(
     spark: SparkSession,
     table: str,

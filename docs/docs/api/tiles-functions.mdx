@@ -86,11 +86,11 @@ Convert a PMTiles tile id to its zoom, column and row. It is the inverse of `gbx
 
 ## Python API {#python-api}
 
-The four tile-table functions are in `databricks.labs.gbx.tiles.functions`. They have no SQL binding. They run at the Python level, so there is no JAR to install. The [Tile Tables](../writers/tile-tables) page explains the table and shows each function at work.
+The five tile-table functions are in `databricks.labs.gbx.tiles.functions`. They have no SQL binding. They run at the Python level, so there is no JAR to install. The [Tile Tables](../writers/tile-tables) page explains the table and shows the functions at work.
 
 ```python
 from databricks.labs.gbx.tiles.functions import (
-    gbx_tiles_write, gbx_tiles_tilejson, gbx_tiles_to_pmtiles, gbx_tiles_from_pmtiles,
+    gbx_tiles_write, gbx_tiles_tilejson, gbx_tiles_set_metadata, gbx_tiles_to_pmtiles, gbx_tiles_from_pmtiles,
 )
 ```
 
@@ -122,6 +122,20 @@ Returns the table name. The writer reads the frame once, through a scratch table
 <CodeFromTest code={tileExamples} language="python" functionName="write_pyramid"
   source="docs/tests-dbr/python/formats/tile_tables_examples.py"
   testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
+
+### gbx_tiles_set_metadata {#gbx_tiles_set_metadata}
+
+```python
+gbx_tiles_set_metadata(spark, table, metadata, *, tileset=None) -> str
+```
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `table` | | A table written by `gbx_tiles_write` |
+| `metadata` | | The new metadata, as for `gbx_tiles_write`. It replaces the old one: a key it leaves out is removed. `None` or `{}` removes it all |
+| `tileset` | none | The value of the tileset column, for the metadata of that tileset. The table must hold tiles of it. Without it, the metadata of the table |
+
+Replaces the metadata of a tile table, or of one of its tilesets, and returns `table`. Use it to correct a name, a description, an attribution or a legend without rendering the tiles again. No tile is written, and the zoom range, `bounds` and `center` stay as they are. Once every tileset of the table has metadata of its own, the table-wide metadata keys are removed, because no tileset reads them. A change that meets another writer's commit is run again. A reserved key is refused, as in `gbx_tiles_write`.
 
 ### gbx_tiles_tilejson {#gbx_tiles_tilejson}
 

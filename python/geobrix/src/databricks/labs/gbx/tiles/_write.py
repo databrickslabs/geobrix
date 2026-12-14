@@ -831,4 +831,67 @@ def _refresh(spark, table, opts, cols, tile_type, compression, tilesets=None) ->
     spark.sql(f"ALTER TABLE {table} SET TBLPROPERTIES ({kv})")
 
 
-__all__ = ["TileTableError", "table_properties", "write"]
+def _is_metadata_key(key: str, prefix: str) -> bool:
+    """A metadata property under ``prefix`` (a tileset's prefix, or the table-wide ``gbx.tiles.``, whose own keys and
+    per-tileset keys are not metadata)."""
+    if not key.startswith(prefix):
+        return False
+    name = key[len(prefix) :]
+    return prefix != C.PROP or (name not in C._OWN_KEYS and not name.startswith(C.TS))
+
+
+def set_metadata(spark, table: str, metadata, tileset: Any = None) -> str:
+    """Replace the metadata of a tile table, or of one tileset of it, writing no tile; see ``gbx_tiles_set_metadata``."""
+    props = table_properties(spark, table)
+    C.read_properties(props)  # refuses a table that is not a tile table
+    metadata = dict(metadata or {})
+    C._check_metadata_keys(metadata)
+    ts_col = props.get(C.PROP + "tileset_col")
+    if tileset is not None:
+        if ts_col is None:
+            raise C._refuse(
+                f"{table} has no tileset column, so it has no tileset {tileset!r}",
+                "leave tileset out to set the table's metadata",
+            )
+        from pyspark.sql import functions as F
+
+        if (
+            not spark.table(table)
+            .where(F.col(ts_col) == F.lit(tileset))
+            .limit(1)
+            .collect()
+        ):
+            raise C._refuse(
+                f"{table} holds no tile of tileset {tileset!r}",
+                "pass the tileset column value of tiles in the table",
+            )
+    prefix = C.tileset_prefix(tileset) if tileset is not None else C.PROP
+    new = {prefix + str(k): C._dump_metadata(k, v) for k, v in metadata.items()}
+    gone = [k for k in props if _is_metadata_key(k, prefix) and k not in new]
+    if tileset is not None:
+        # once every tileset has metadata of its own, the table-wide keys of an older write are no tileset's
+        have = {
+            k[: k.index(".", len(C.PROP + C.TS)) + 1]
+            for k in list(props) + list(new)
+            if k.startswith(C.PROP + C.TS) and "." in k[len(C.PROP + C.TS) :]
+        }
+        have -= {C.tileset_prefix(tileset)} if not new else set()
+        names = [r[0] for r in spark.table(table).select(ts_col).distinct().collect()]
+        if all(C.tileset_prefix(n) in have for n in names):
+            gone += [k for k in props if _is_metadata_key(k, C.PROP)]
+    if new:
+        retry_conflict(
+            lambda: spark.sql(f"ALTER TABLE {table} SET TBLPROPERTIES ({_kv(new)})"),
+            "the metadata",
+        )
+    if gone:
+        retry_conflict(
+            lambda: spark.sql(
+                f"ALTER TABLE {table} UNSET TBLPROPERTIES IF EXISTS ({', '.join(_lit(k) for k in gone)})"
+            ),
+            "the metadata",
+        )
+    return table
+
+
+__all__ = ["TileTableError", "set_metadata", "table_properties", "write"]

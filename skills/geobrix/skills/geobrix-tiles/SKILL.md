@@ -33,7 +33,7 @@ Build the rows, then write them to PMTiles or a tile table. Install and `registe
   payload by default and cannot pass the 2 GiB Spark cell limit. Use the writer for larger pyramids.
 - Terrain tiles carry heights in the colour bytes: a pixel is a number, not a colour. Choose `terrain-rgb` (the default) or
   `terrarium` to match the map client. Terrain functions need the 0.6.1 release or later.
-- The `gbx_tiles_*` functions (`gbx_tiles_write`, `gbx_tiles_tilejson`, `gbx_tiles_to_pmtiles`, `gbx_tiles_from_pmtiles`) are
+- The `gbx_tiles_*` functions (`gbx_tiles_write`, `gbx_tiles_tilejson`, `gbx_tiles_set_metadata`, `gbx_tiles_to_pmtiles`, `gbx_tiles_from_pmtiles`) are
   Python only, with no SQL binding. `gbx_tile_id` and `gbx_tile_zxy` work in SQL and Python.
 - The writers run at the Python level on every compute, Serverless included. No JAR is needed.
 - Generators (`gbx_st_asmvt_pyramid`, `gbx_rst_xyzpyramid`, `gbx_rst_terrainpyramid`) are table functions: call them as

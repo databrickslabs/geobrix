@@ -17,6 +17,7 @@ from databricks.labs.gbx.tiles import _write as W
 from databricks.labs.gbx.tiles._write import table_properties
 from databricks.labs.gbx.tiles.errors import TileTableError
 from databricks.labs.gbx.tiles.functions import (
+    gbx_tiles_set_metadata,
     gbx_tiles_tilejson,
     gbx_tiles_to_pmtiles,
     gbx_tiles_write,
@@ -201,4 +202,68 @@ def test_two_writers_of_one_table_at_once_both_land_with_their_own_metadata(
     }
     assert counts == {"seed": 1, "lrm": 1, "ndvi": 1}
     assert props["gbx.tiles.minzoom"] == "2" and props["gbx.tiles.maxzoom"] == "2"
+    spark_delta.sql(f"DROP TABLE {t}")
+
+
+def test_set_metadata_corrects_a_tileset_with_no_tile_written_and_drops_the_old_table_wide_keys(
+    spark_delta,
+):
+    t = "default.tt_meta_set"
+    _write(spark_delta, t, "a", [0], {}, mode="overwrite")
+    _write(spark_delta, t, "b", [1], {"name": "b", "legend": "old"})
+    spark_delta.sql(
+        f"ALTER TABLE {t} SET TBLPROPERTIES ('gbx.tiles.name' = 'stale', 'gbx.tiles.made_by' = 'another task')"
+    )
+    version = (
+        spark_delta.sql(f"DESCRIBE HISTORY {t}").agg({"version": "max"}).collect()[0][0]
+    )
+    gbx_tiles_set_metadata(
+        spark_delta, t, {"name": "b", "legend": json.dumps({"unit": "m"})}, tileset="b"
+    )
+    props = table_properties(spark_delta, t)
+    assert json.loads(props["gbx.tiles.ts.b.legend"]) == {"unit": "m"}
+    assert (
+        props["gbx.tiles.made_by"] == "another task"
+    )  # tileset a has no metadata of its own yet: the fallback stays
+    gbx_tiles_set_metadata(spark_delta, t, {"name": "a"}, tileset="a")
+    props = table_properties(spark_delta, t)
+    assert (
+        "gbx.tiles.name" not in props and "gbx.tiles.made_by" not in props
+    )  # every tileset has its own now
+    assert (
+        gbx_tiles_tilejson(spark_delta, t, tileset="a")["name"] == "a"
+        and "made_by" not in C.read_properties(props, "b")["metadata"]
+    )
+    # a key left out is removed, and no tile was written
+    gbx_tiles_set_metadata(spark_delta, t, {"name": "b"}, tileset="b")
+    assert "gbx.tiles.ts.b.legend" not in table_properties(spark_delta, t)
+    ops = {
+        r.operation
+        for r in spark_delta.sql(f"DESCRIBE HISTORY {t}")
+        .where(f"version > {version}")
+        .collect()
+    }
+    assert ops <= {"SET TBLPROPERTIES", "UNSET TBLPROPERTIES"}, ops
+    assert spark_delta.table(t).count() == 2
+    with pytest.raises(TileTableError, match="no tile of tileset"):
+        gbx_tiles_set_metadata(spark_delta, t, {"name": "c"}, tileset="c")
+    with pytest.raises(TileTableError, match="reserved"):
+        gbx_tiles_set_metadata(spark_delta, t, {"minzoom": 3}, tileset="a")
+    spark_delta.sql(f"DROP TABLE {t}")
+
+
+def test_set_metadata_of_a_table_with_no_tileset_column(spark_delta):
+    t = "default.tt_meta_plain"
+    gbx_tiles_write(
+        spark_delta.createDataFrame(
+            [(2, 0, 1, PNG)], "z INT, x INT, y INT, bytes BINARY"
+        ),
+        t,
+        metadata={"name": "x", "attribution": "USGS"},
+    )
+    gbx_tiles_set_metadata(spark_delta, t, {"name": "y"})
+    doc = gbx_tiles_tilejson(spark_delta, t)
+    assert doc["name"] == "y" and "attribution" not in doc and doc["minzoom"] == 2
+    with pytest.raises(TileTableError, match="no tileset column"):
+        gbx_tiles_set_metadata(spark_delta, t, {"name": "y"}, tileset="a")
     spark_delta.sql(f"DROP TABLE {t}")

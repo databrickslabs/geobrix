@@ -96,3 +96,17 @@ def test_the_scale_stats_task_reads_the_same_mark_and_skips_a_copied_table():
 
     spark = Spark({"scale_stats": "scat.strata", "scale_summary": None, "bigger_runs": "scat.strata"})  # cost is not there at all
     assert scale_stats.copied_tables(spark, "tcat.strata") == {"scale_stats": "scat.strata", "bigger_runs": "scat.strata"}
+
+
+def test_the_scale_archives_are_the_tile_catalog_tilesets_whose_table_is_a_scale_one():
+    import json
+
+    cat = json.loads(open(sc.TILE_CATALOG).read())
+    names = sc.scale_archives(cat)
+    assert {"naip_aoi_s", "change_aoi_s", "slope_aoi_s", "terrain_aoi_s", "naip_lease_a_2012", "naip_lease_a_2024"} <= set(names)
+    assert not {"naip", "vector_basin", "cir_2012", "emit_ch4"} & set(names)  # hero tilesets are built where the talk runs
+    assert sc.volume_file("c.s.v", "naip_aoi_s") == "/Volumes/c/s/v/tiles/naip_aoi_s.pmtiles"
+    base = ["--from-profile", "a", "--from-schema", "c.s", "--from-warehouse", "w", "--to-profile", "b", "--to-schema", "c2.s", "--to-warehouse", "w2", "--to-volume", "c2.s.v"]
+    with pytest.raises(SystemExit):
+        sc.parse_args(base + ["--steps", "archives"])  # no --from-volume
+    assert sc.parse_args(base + ["--steps", "archives", "--from-volume", "c.s.v", "--archive-names", "naip_aoi_s"]).archive_names == ["naip_aoi_s"]

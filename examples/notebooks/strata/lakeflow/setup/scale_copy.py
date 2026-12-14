@@ -19,7 +19,10 @@ Steps (`--steps`, default `export,load,function,check`; `sync` is for a workspac
               and a tier run give one function.
 4. `sync`     the screening tables to Lakebase, through the screening task's `lakebase_sync` (the target's project, branch, database and
               Lakebase schema: the bundle's variables).
-5. `check`    the same row count and checksum on both sides of every table, and the top rows of `scale_screened('aoi_s', 5)`.
+5. `archives` (not a default step) the PMTiles archives of the scale tier's tilesets (every tileset of the app's `tile_catalog.json` whose
+              tile table is a `scale_tiles_*` one) from `<from-volume>/tiles/` to `<to-volume>/tiles/`, each with its size and sha256
+              checked on the source and on the target; `--archive-names a,b` limits it to some.
+6. `check`    the same row count and checksum on both sides of every table, and the top rows of `scale_screened('aoi_s', 5)`.
               A difference fails the run and names the table.
 """
 
@@ -44,9 +47,10 @@ TABLES = (
 STATS_TABLES = ("scale_stats", "scale_summary", "bigger_runs", "scale_cost")
 GROUPS = {"functional": TABLES, "stats": STATS_TABLES, "all": TABLES + STATS_TABLES}
 FUNCTION = "scale_screened"
+TILE_CATALOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "..", "apps", "strata", "config", "tile_catalog.json")
 MARK = "strata.scale_copy_from"  # the table property that says this script made the table, and from where (the scale_stats task reads it too)
 FOLDER = "scale_copy"  # <volume>/scale_copy/<table>.parquet on the target
-STEPS = ("export", "load", "function", "sync", "check")
+STEPS = ("export", "load", "function", "sync", "check", "archives")
 DEFAULT_STEPS = ("export", "load", "function", "check")
 GEOMETRY = "geometry"
 
@@ -81,6 +85,17 @@ def export_select(fq, table, columns):
     """The read of the source: every column in order, a geometry as WKB (`columns` is `[(name, data_type)]`)."""
     cols = ", ".join(f"st_asbinary(`{n}`) AS `{n}`" if is_geometry(t) else f"`{n}`" for n, t in columns)
     return f"SELECT {cols} FROM {fq}.{table}"
+
+
+def scale_archives(catalog):
+    """The tilesets of the app's tile catalog that the scale tier makes: those whose tile table is a `scale_tiles_*` table."""
+    return sorted(n for n, t in catalog["tilesets"].items() if str(t.get("table", "")).startswith("scale_tiles_"))
+
+
+def volume_file(volume, name):
+    """`/Volumes/...` path of an archive in `<volume>/tiles/`; `volume` is `catalog.schema.volume`."""
+    cat, sch, vol = volume.split(".")
+    return f"/Volumes/{cat}/{sch}/{vol}/tiles/{name}.pmtiles"
 
 
 def parquet_path(volume, table):
@@ -265,6 +280,50 @@ def sync(dst, ns):
     say("SYNC scale_screening_sync and scale_screening_aoi_sync online")
 
 
+def _sha_of_download(side, path, local):
+    """Download a Volume file to `local` and return `(size, sha256)`."""
+    import hashlib
+
+    h, size = hashlib.sha256(), 0
+    resp = side.w.files.download(path)
+    with open(local, "wb") as out:
+        while True:
+            block = resp.contents.read(8 << 20)
+            if not block:
+                break
+            out.write(block)
+            h.update(block)
+            size += len(block)
+    return size, h.hexdigest()
+
+
+def archives(src, dst, ns, tmp):
+    import json
+
+    with open(TILE_CATALOG) as fh:
+        names = scale_archives(json.load(fh))
+    if ns.archive_names:
+        unknown = sorted(set(ns.archive_names) - set(names))
+        if unknown:
+            raise SystemExit(f"{unknown} are not scale tilesets of the tile catalog ({', '.join(names)}). Fix: name some of those.")
+        names = ns.archive_names
+    bad = []
+    for name in names:
+        t0 = time.time()
+        local = os.path.join(tmp, f"{name}.pmtiles")
+        size, sha = _sha_of_download(src, volume_file(ns.from_volume, name), local)
+        with open(local, "rb") as fh:
+            dst.w.files.upload(volume_file(ns.to_volume, name), fh, overwrite=True)
+        size2, sha2 = _sha_of_download(dst, volume_file(ns.to_volume, name), local)
+        ok = (size, sha) == (size2, sha2)
+        say(f"ARCHIVE {name}: {size} bytes sha256 {sha[:16]} on the source, {size2} / {sha2[:16]} on the target {'ok' if ok else 'DIFFERS'} ({time.time() - t0:.0f}s)")
+        os.remove(local)
+        if not ok:
+            bad.append(name)
+    if bad:
+        raise SystemExit(f"the archives {bad} differ after the copy. Fix: run the step again for those (--archive-names).")
+
+
 def check(src, dst, ns):
     bad = []
     for table in ns.tables:
@@ -295,6 +354,8 @@ def parse_args(argv=None):
     ap.add_argument("--to-warehouse", required=True)
     ap.add_argument("--to-volume", required=True, help="catalog.schema.volume on the target that holds the Parquet files")
     ap.add_argument("--steps", default=",".join(DEFAULT_STEPS), help=f"of {', '.join(STEPS)}")
+    ap.add_argument("--from-volume", default="", help="catalog.schema.volume on the source that holds tiles/ (the archives step)")
+    ap.add_argument("--archive-names", default="", help="comma list of scale tilesets for the archives step; empty is all of them")
     ap.add_argument("--tables", default="functional", help=f"of {', '.join(GROUPS)}: the six tables the app's scale steps read, the four of Data in play, or both")
     ap.add_argument("--replace", default="", help="comma list of target tables that exist and were not made by this script, which the copy may replace")
     for name in ("lakebase-project", "lakebase-branch", "lakebase-database", "lakebase-catalog", "lakebase-schema"):
@@ -302,6 +363,9 @@ def parse_args(argv=None):
     ns = ap.parse_args(argv)
     ns.steps = [s for s in ns.steps.split(",") if s]
     ns.tables = tables_for(ns.tables)
+    ns.archive_names = [t for t in ns.archive_names.split(",") if t]
+    if "archives" in ns.steps and len(ns.from_volume.split(".")) != 3:
+        raise SystemExit("the archives step needs --from-volume catalog.schema.volume. Fix: name the source's Volume.")
     ns.replace = {t for t in ns.replace.split(",") if t}
     if ns.replace - set(ns.tables):
         raise SystemExit(f"--replace names {sorted(ns.replace - set(ns.tables))}, which --tables does not copy. Fix: name only copied tables.")
@@ -329,6 +393,8 @@ def main(argv=None):
             function(dst, ns)
         if "sync" in ns.steps:
             sync(dst, ns)
+        if "archives" in ns.steps:
+            archives(src, dst, ns, tmp)
         if "check" in ns.steps:
             check(src, dst, ns)
     finally:

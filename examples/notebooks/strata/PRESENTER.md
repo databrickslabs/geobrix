@@ -75,6 +75,26 @@ databricks fs cp -r ./<name> dbfs:/Volumes/<run catalog>/strata/data/recordings/
 
 The pre-show check looks for every recording in `show_recordings` and `rt_recording`.
 
+## The scale tier on a workspace that did not build it
+
+The scale tier (Loving and Ward counties, 100 GB of imagery) takes hours and a few hundred dollars, so it is built once, on one workspace, and its finished pieces are copied to the workspace the talk runs on. The steps that read it (the basin screening, the change over the two counties, the timelapse, the AOI-S imagery and terrain) need the six small tables, the screening function and the tile archives. One script, run from your machine, copies them and checks each against the source:
+
+```bash
+cd examples/notebooks/strata/lakeflow
+uv run --no-project --with databricks-sdk --with pyarrow --with requests --with "psycopg[binary]" --with pyyaml \
+  python setup/scale_copy.py --from-profile <source profile> --from-schema <source catalog>.strata --from-warehouse <source warehouse id> \
+  --to-profile <run profile> --to-schema <run catalog>.strata --to-warehouse <run warehouse id> --to-volume <run catalog>.strata.data \
+  --from-volume <source catalog>.strata.data --steps export,load,function,check,archives,sync \
+  --lakebase-project strata --lakebase-catalog <run catalog> --lakebase-schema strata_lb
+```
+
+- The tables (`scale_aoi`, `scale_change_summary`, `scale_change_polygons`, `scale_screening`, `scale_screening_aoi`, `scale_screening_run`) are read from the source warehouse (geometry as WKB), staged as Parquet in `<volume>/scale_copy/` and made again on the target, and `scale_screened(aoi, n)` is created from the screening task's own text. Row counts and a checksum of every row are compared on both sides; a difference fails the run and names the table.
+- `--tables stats` copies the four tables of Data in play (`scale_stats`, `scale_summary`, `bigger_runs`, `scale_cost`), so the figures are the scale tier's own. A table the copy made carries the property `strata.scale_copy_from`, and the `scale_stats` task of the job skips such a table with a printed reason, so a measurement of the run workspace never replaces them. Name a table the run workspace made itself in `--replace` to let the copy take its place. The hover reads `measured_at` of `scale_summary`, the time of the scale run.
+- `archives` copies the PMTiles of every scale tileset (`naip_aoi_s`, `change_aoi_s`, `slope_aoi_s`, `terrain_aoi_s`, the seven `naip_lease_a_<year>`), with size and sha256 compared on both sides.
+- The script never replaces a table it did not make. Run it again after the source changes.
+
+On the run workspace the tile tables and the `tiles` view have no scale tileset, so the SQL warehouse and Lakehouse//RT cannot serve those layers: the map's badge reads Volume for them, and the tiles come from the archive.
+
 ## Private content
 
 An optional private content file (`examples/apps/strata/content/private/roadmap.yaml`, which git ignores) is shown only where the override of the run target turns it on and uploads it:

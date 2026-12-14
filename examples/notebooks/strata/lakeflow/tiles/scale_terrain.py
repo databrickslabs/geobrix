@@ -352,7 +352,7 @@ def aoi_s_4326(spark, c):
 
     rows = spark.table(f"{c['catalog']}.{c['schema']}.scale_aoi").where("in_aoi_s").select("wkt").collect()
     if not rows:
-        raise SystemExit("scale_aoi has no AOI-S county. Fix: run the scale_load task first.")
+        raise SystemExit("scale_aoi has no AOI-S county. Fix: run the scale_aoi task first.")
     return unary_union([shapely.from_wkt(r["wkt"]) for r in rows])
 
 

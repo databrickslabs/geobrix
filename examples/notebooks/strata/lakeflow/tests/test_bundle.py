@@ -202,14 +202,13 @@ def test_the_scale_parts_match_the_tier_and_run_after_the_manifest():
         assert all([d["task_key"] for d in tasks[k]["depends_on"]] == [p1] for k in group if k != p1)
     assert "depends_on" not in tasks["scale_manifest"]
     assert {d["task_key"] for d in tasks["scale_rasters"]["depends_on"]} == set(naip + dem)
-    assert {d["task_key"] for d in tasks["scale_load"]["depends_on"]} == set(vec) and _param(tasks["scale_load"], "--step") == "load"
-    # the load step makes the counties only: the vectors go through the pipeline, bronze after every landing part, silver after bronze
-    assert _param(tasks["scale_load"], "--layers") == "aoi"
+    # the counties need no input of the tier; the vectors go through the pipeline, bronze after every landing part, silver after bronze
+    assert "depends_on" not in tasks["scale_aoi"] and _param(tasks["scale_aoi"], "--step") == "aoi" and "scale_load" not in tasks
     assert {d["task_key"] for d in tasks["scale_sdp_bronze"]["depends_on"]} == set(vec + naip + dem)
     assert tasks["scale_sdp_bronze"]["pipeline_task"]["pipeline_id"] == "${resources.pipelines.strata_lf_bronze.id}"
     assert [d["task_key"] for d in tasks["scale_sdp_silver"]["depends_on"]] == ["scale_sdp_bronze"]
     assert tasks["scale_sdp_silver"]["pipeline_task"]["pipeline_id"] == "${resources.pipelines.strata_lf_pipeline.id}"
-    assert {d["task_key"] for d in tasks["scale_screening"]["depends_on"]} == {"scale_load", "scale_sdp_silver"}
+    assert {d["task_key"] for d in tasks["scale_screening"]["depends_on"]} == {"scale_aoi", "scale_sdp_silver"}
     assert "depends_on" not in tasks["scale_telemetry_backfill"] and tasks["scale_telemetry_backfill"]["spark_python_task"]["python_file"] == "./ingest/usgs_backfill.py"
     assert _param(tasks["scale_telemetry_backfill"], "--usgs-api-key-secret") == "${var.usgs_api_key_secret}"
     assert BUNDLE["variables"]["usgs_api_key_secret"]["default"] == "strata/usgs-api-key"
@@ -229,7 +228,7 @@ def test_the_scale_parts_match_the_tier_and_run_after_the_manifest():
     assert {d["task_key"] for d in tasks["scale_terrain_mosaic"]["depends_on"]} == set(slope)
     # each rewrites scale_rasters whole: the second waits for the first
     assert [d["task_key"] for d in tasks["scale_terrain_mosaic_overlay"]["depends_on"]] == ["scale_terrain_mosaic"]
-    assert {d["task_key"] for d in tasks["scale_terrain_tiles"]["depends_on"]} == {"scale_terrain_mosaic", "scale_terrain_mosaic_overlay", "scale_load"}
+    assert {d["task_key"] for d in tasks["scale_terrain_tiles"]["depends_on"]} == {"scale_terrain_mosaic", "scale_terrain_mosaic_overlay", "scale_aoi"}
     assert "depends_on" not in tasks["scale_timelapse_land"]
     assert [d["task_key"] for d in tasks["scale_timelapse_pictures_p1"]["depends_on"]] == ["scale_timelapse_land"]
     pics = [f"scale_timelapse_pictures_p{k}" for k in range(1, 5)]

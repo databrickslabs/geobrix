@@ -16,8 +16,8 @@ Steps:
                RRC survey abstracts, 13 the RRC pipelines of layer 14, the New Mexico wells and the EIA pipelines.
 5. `rasters`   the FILE table `scale_rasters` (one row for each landed file) and one `mint_vrt` mosaic for each NAIP vintage and for the DEM, in
                `cogs/scale/`.
-6. `load`      the landed vector files as Delta tables (`scale_wells`, `scale_pipelines`, `scale_leases`, `scale_buildings`, ...), their
-               registry rows (`scale_assets`) and the footprint counties (`scale_aoi`): `land/scale_vectors.py`. `--layers` loads some.
+6. `aoi`       the seven footprint counties as `scale_aoi` (Census TIGERweb), the AOI-S flag on Loving and Ward: `land/scale_aoi.py`.
+               The landed vector files are read by the pipeline (`scale_sdp_bronze`, `scale_sdp_silver`).
 
     python land/scale_task.py --step naip --part 2 --parts 4 --scale core --catalog <c> --schema <s>
 """
@@ -53,7 +53,7 @@ _add_bundle_dirs()
 from land import sources  # noqa: E402
 from transformations import _config  # noqa: E402
 
-STEPS = ("manifest", "naip", "dem1m", "vectors", "rasters", "load")
+STEPS = ("manifest", "naip", "dem1m", "vectors", "rasters", "aoi")
 SCALES = ("hero", "core", "core_all")
 MANIFEST_TABLE = "scale_manifest"
 MANIFEST_DDL = (
@@ -84,7 +84,7 @@ NM_BBOX = (-109.05, 31.33, -103.00, 37.00)
 RRC = "https://gis.rrc.texas.gov/server/rest/services/rrc_public/RRC_Public_Viewer_Srvs/MapServer"
 # The RRC server pages about 1,000 features in 2 s, one page after the other: its 1.4 million wells and 0.5 million pipeline segments
 # do not fit one 50-minute part (both timed out at 49 min on dev, 2026-12-12). Each is cut into longitude bands of about 250,000 wells
-# (the bands from the server's own counts by longitude); a feature on a band's edge comes in twice and the load step keeps it once.
+# (the bands from the server's own counts by longitude); a feature on a band's edge comes in twice and the pipeline's silver keeps it once.
 TX_BANDS = (TX_BBOX[0], -102.0, -100.0, -98.5, -97.0, TX_BBOX[2])
 
 
@@ -145,7 +145,6 @@ def parse_args(argv=None):
     ap.add_argument("--parts", type=int, default=0, help="how many parts there are; 0 takes the tier's own count")
     ap.add_argument("--force", nargs="?", const="true", default="false", help="fetch even a file that is on the Volume and valid")
     ap.add_argument("--dry-run", nargs="?", const="true", default="false", help="manifest step: build and print, write nothing")
-    ap.add_argument("--layers", default="", help="load step: a comma list of tables (scale_wells, scale_leases, ...) or aoi; empty loads all")
     return ap.parse_args(argv)
 
 
@@ -595,11 +594,10 @@ def main(argv=None):
         step_dem(spark, c, tier, ns.part, ns.parts, force)
     elif ns.step == "vectors":
         step_vectors(c, tier, ns.part, force)
-    elif ns.step == "load":
-        from land import scale_vectors
+    elif ns.step == "aoi":
+        from land import scale_aoi
 
-        layers = [x.strip() for x in ns.layers.split(",") if x.strip()] or None
-        scale_vectors.step_load(spark, c, layers)
+        scale_aoi.step_aoi(spark, c)
     else:
         step_rasters(spark, c, tier, force)
     return 0

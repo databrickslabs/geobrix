@@ -695,7 +695,7 @@ resources:
       # slowest part seen), with margin:
       #   manifest 163 s -> 900; naip 458-537 s -> 1200; dem 164-212 s -> 900; vectors p1 913 s -> 1800, wells bands 549-1511 s
       #   -> 2400, pipeline bands 116-386 s -> 1200, leases 1372 s -> 2400, p13 (NM wells, a slow server) 2949 s -> 3600;
-      #   load (the counties only now) 473 s -> 1200; telemetry backfill not yet measured -> 3600; screening 144 s -> 900; rasters 221 s -> 900; change p1 661 s -> 1200, p2-p12 2389-2537 s at 18
+      #   aoi (the counties) 473 s -> 1200; telemetry backfill not yet measured -> 3600; screening 144 s -> 900; rasters 221 s -> 900; change p1 661 s -> 1200, p2-p12 2389-2537 s at 18
       #   parts at once -> 3000; polygons 1721 s -> 2700; slope p1 1405 s -> 2400, p2-p8 (alone, overlay only) 1684-2044 s -> 3600;
       #   mosaic 1408 s (first scan) -> 2400, overlay 678-977 s -> 1800; terrain tiles (terrain 284 s, coarse overlay 1169 s, overlay
       #   pyramid about 90 min beside 7 NAIP parts) -> 7200; NAIP pyramid p1 alone 2439 s, p2-p8 side by side over 3000 s, resumable
@@ -1259,23 +1259,9 @@ resources:
               - "--force"
               - ${var.scale_force}
           environment_key: scale_env
-        # The seven footprint counties (scale_aoi, from Census TIGERweb). The landed vector files are read by the pipeline (scale_sdp_bronze,
-        # scale_sdp_silver), not here.
-        - task_key: scale_load
-          depends_on:
-            - task_key: scale_vectors_p1
-            - task_key: scale_vectors_p2
-            - task_key: scale_vectors_p3
-            - task_key: scale_vectors_p4
-            - task_key: scale_vectors_p5
-            - task_key: scale_vectors_p6
-            - task_key: scale_vectors_p7
-            - task_key: scale_vectors_p8
-            - task_key: scale_vectors_p9
-            - task_key: scale_vectors_p10
-            - task_key: scale_vectors_p11
-            - task_key: scale_vectors_p12
-            - task_key: scale_vectors_p13
+        # The seven footprint counties (scale_aoi, from Census TIGERweb): no input of the tier, so it runs at once. The landed vector
+        # files are read by the pipeline (scale_sdp_bronze, scale_sdp_silver).
+        - task_key: scale_aoi
           max_retries: 0
           disable_auto_optimization: true
           timeout_seconds: 1200
@@ -1289,8 +1275,6 @@ resources:
               - "--volume"
               - ${var.volume}
               - "--step"
-              - load
-              - "--layers"
               - aoi
               - "--scale"
               - ${var.scale}
@@ -1353,7 +1337,7 @@ resources:
         # scale_screening_run and the function scale_screened; read back on RT and synced to Lakebase.
         - task_key: scale_screening
           depends_on:
-            - task_key: scale_load
+            - task_key: scale_aoi
             - task_key: scale_sdp_silver
           max_retries: 0
           disable_auto_optimization: true
@@ -1966,7 +1950,7 @@ resources:
           depends_on:
             - task_key: scale_terrain_mosaic
             - task_key: scale_terrain_mosaic_overlay
-            - task_key: scale_load
+            - task_key: scale_aoi
           max_retries: 0
           disable_auto_optimization: true
           timeout_seconds: 7200

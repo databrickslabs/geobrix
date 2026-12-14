@@ -242,7 +242,7 @@ def screen(w, sql, fq, warehouse_id, rt=None, step=STEP_DEG):
     n, _ = sql.run(f"SELECT count(*) AS n, count_if(in_aoi_s) AS s FROM {fq}.{CELLS}")
     k, k_s = int(n[0]["n"]), int(n[0]["s"])
     if k == 0:
-        raise RuntimeError(f"{fq}.{CELLS} has no cell. Fix: check scale_aoi (the scale_load task) and the silver_scale_* tables (the pipeline at scale=core).")
+        raise RuntimeError(f"{fq}.{CELLS} has no cell. Fix: check scale_aoi (the scale_aoi task) and the silver_scale_* tables (the pipeline at scale=core).")
     say(f"SCREENED {k:,} areas ({k_s:,} in AOI-S) over {size / 1e9:.1f} GB in {seconds:.1f} s (statement {sid})")
     sql.run(aoi_sql(fq))
     sql.run(function_sql(fq))

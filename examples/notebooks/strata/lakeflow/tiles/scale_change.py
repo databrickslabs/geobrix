@@ -153,7 +153,7 @@ def aoi_s_utm(spark, c):
 
     rows = spark.table(f"{c['catalog']}.{c['schema']}.scale_aoi").where("in_aoi_s").select("wkt").collect()
     if not rows:
-        raise SystemExit("scale_aoi has no AOI-S county. Fix: run the scale_load task first.")
+        raise SystemExit("scale_aoi has no AOI-S county. Fix: run the scale_aoi task first.")
     to_utm = pyproj.Transformer.from_crs("EPSG:4326", C.UTM, always_xy=True).transform
     return transform(to_utm, unary_union([shapely.from_wkt(r["wkt"]) for r in rows]))
 

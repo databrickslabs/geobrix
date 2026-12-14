@@ -649,7 +649,7 @@ STEP_INPUTS = {
     "scale_naip": ("raw/scale/naip",),
     "scale_dem": ("raw/scale/dem1m",),
     "scale_vectors": ("raw/scale/vectors",),
-    "scale_load": (),  # the counties, from Census TIGERweb: no input of the demo
+    "scale_aoi": (),  # the counties, from Census TIGERweb: no input of the demo
     "scale_sdp_bronze": ("raw/scale/vectors", "raw/scale/naip", "raw/scale/dem1m"),
     "scale_sdp_silver": ("bronze_scale_",),
     "scale_telemetry_backfill": ("raw/scale/usgs_iv",),

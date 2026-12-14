@@ -214,6 +214,19 @@ def test_the_task_waits_for_a_sync_update_the_new_tables_started_until_they_are_
         SC.wait_online(lb, ["a", "b"], log=lambda m: None, clock=lambda: 0, sleep=lambda s: None)
 
 
+def test_an_offline_table_whose_pipeline_ran_without_it_gets_one_more_update():
+    from types import SimpleNamespace as N
+
+    started, states = [], iter(["SYNCED_TABLE_OFFLINE", "SYNCED_TABLE_OFFLINE", "SYNCED_TABLE_ONLINE_NO_PENDING_UPDATE"])
+    lb = N(
+        synced_table=lambda name: N(status=N(detailed_state=next(states) if name == "b" else "SYNCED_TABLE_ONLINE_NO_PENDING_UPDATE", pipeline_id="pipe-1")),
+        w=N(pipelines=N(start_update=lambda pid: started.append(pid))),
+    )
+    t = iter(range(0, 1000, 10))
+    got = SC.wait_online(lb, ["a", "b"], log=lambda m: None, clock=lambda: next(t), sleep=lambda s: None)
+    assert started == ["pipe-1"] and all("ONLINE" in v for v in got.values())  # one update for the pipeline, not one per poll
+
+
 def test_the_app_drawer_renders_the_screening_with_the_tables_the_task_reads():
     """The app shows the screening SQL rendered with `SQL_TOKENS` (scripts/extract_sources.mjs): each table token names the table of `TABLES`."""
     import re

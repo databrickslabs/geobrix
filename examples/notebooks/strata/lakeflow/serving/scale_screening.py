@@ -314,8 +314,17 @@ def lakebase_sync(w, ns, c, log=say):
 def wait_online(lb, names, timeout_s=1200, poll_s=15, log=say, clock=time.monotonic, sleep=time.sleep):
     """Wait until every synced table of `names` is ONLINE; a FAILED one, or the time limit, raises with a Fix."""
     t0 = clock()
+    restarted = set()
     while True:
-        states = {n: str(lb.synced_table(n).status.detailed_state) for n in names}
+        statuses = {n: lb.synced_table(n).status for n in names}
+        states = {n: str(st.detailed_state) for n, st in statuses.items()}
+        # a table added while the pipeline's first update ran is not in that update: it stays OFFLINE until one more update starts
+        for n, st in statuses.items():
+            pid = getattr(st, "pipeline_id", None)
+            if "OFFLINE" in states[n] and "FAILED" not in states[n] and pid and pid not in restarted and hasattr(lb, "w"):
+                lb.w.pipelines.start_update(pid)
+                restarted.add(pid)
+                log(f"LAKEBASE {n} is OFFLINE with its pipeline idle: started an update of pipeline {pid}")
         if all("ONLINE" in v for v in states.values()):
             log(f"LAKEBASE online in {clock() - t0:.0f}s: {', '.join(names)}")
             return states

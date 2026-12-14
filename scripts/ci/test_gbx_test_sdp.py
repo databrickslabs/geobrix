@@ -583,3 +583,27 @@ def test_no_deploy_does_not_combine_with_a_mode_that_deploys_or_runs_nothing(sdp
         with pytest.raises(SystemExit) as exc:
             _main(sdp, monkeypatch, ["--bundle", "wireless_coverage_lf", "--profile", "p", "--no-deploy", other], {})
         assert exc.value.code == 2
+
+
+def test_a_run_of_named_tasks_watches_only_the_pipelines_those_tasks_update(sdp):
+    tasks = [NS(task_key="pipeline", pipeline_task=NS(pipeline_id="pid")), NS(task_key="tiles", pipeline_task=None),
+             NS(task_key="other_pipe", pipeline_task=NS(pipeline_id="qid"))]
+    pipes = {"p": "pid", "q": "qid"}
+    assert sdp.pipelines_run_by(NS(tasks=tasks), ["tiles"], pipes) == {}  # another lane's update is not this run's
+    assert sdp.pipelines_run_by(NS(tasks=tasks), ["tiles", "pipeline"], pipes) == {"p": "pid"}
+    assert sdp.pipelines_run_by(NS(tasks=tasks), None, pipes) == pipes
+    assert sdp.pipelines_run_by({"no": "tasks"}, ["tiles"], pipes) == pipes  # settings without a task list: watch them all
+
+
+def test_a_failed_update_of_another_lane_does_not_cancel_a_run_of_other_tasks(sdp, monkeypatch, capsys):
+    summary = subprocess.CompletedProcess([], 0, json.dumps(
+        {"resources": {"jobs": {"j": {"id": "42"}}, "pipelines": {"p": {"id": "pid"}}}}), "")
+    w = FakeW([_run("RUNNING", None), _run("TERMINATED", "SUCCESS")], ["FAILED"], errors=[NS(origin=NS(update_id="u1", flow_name="silver_x"), event_type="flow_progress", message="Flow 'silver_x' has FAILED",
+                                                                                     error=NS(exceptions=[NS(message="boom")]))])
+    w.jobs.run_now = lambda **kw: NS(run_id=5)
+    w.jobs.get = lambda job_id: NS(settings=NS(tasks=[NS(task_key="tiles", pipeline_task=None),
+                                                      NS(task_key="pipeline", pipeline_task=NS(pipeline_id="pid"))]))
+    code, _ = _main(sdp, monkeypatch, ["--bundle", "wireless_coverage_lf", "--profile", "p", "--only", "tiles", "--no-deploy",
+                                       "--no-table-check", "--poll-secs", "0"], {"summary": summary}, w=w)
+    out = capsys.readouterr().out
+    assert code == 0 and w.cancelled == [] and "watching pipelines none" in out

@@ -407,6 +407,17 @@ def poll(
         sleep(poll_s)
 
 
+def pipelines_run_by(settings, only, pipelines: dict) -> dict:
+    """The pipelines of ``pipelines`` (key -> id) that a job run of the tasks ``only`` updates: those a selected task's
+    ``pipeline_task`` names. The poll stops a run on a failed flow of the pipelines it watches, and a pipeline another lane
+    updates while a run of other tasks goes on is not this run's. No ``only``, or settings that list no tasks, watch them all."""
+    tasks = getattr(settings, "tasks", None)
+    if not only or tasks is None:
+        return dict(pipelines)
+    ids = {getattr(getattr(t, "pipeline_task", None), "pipeline_id", None) for t in tasks if t.task_key in only}
+    return {k: v for k, v in pipelines.items() if v in ids}
+
+
 def _stop_retries(w, pipeline_ids, say):
     """Stop each pipeline whose update failed. Outside development mode Lakeflow retries a failed update by itself
     (cause RETRY_ON_FAILURE), and this command never retries a run."""
@@ -641,6 +652,7 @@ def main(argv=None) -> int:
 
     since_ms = int(time.time() * 1000) - 5_000
     run_id, update = None, None
+    watched = pipelines
     if args.pipeline_only:
         if args.pipeline:
             if args.pipeline not in pipelines:
@@ -675,8 +687,12 @@ def main(argv=None) -> int:
             kw["pipeline_params"] = jobs_api.PipelineParams(full_refresh=True)
         run_id = w.jobs.run_now(**kw).run_id
         print(f"    started job run {run_id}: {run_path(w.jobs.get_run(run_id=run_id).run_page_url, jobs_[key], run_id)}")
+        if args.only:
+            watched = pipelines_run_by(w.jobs.get(job_id=int(jobs_[key])).settings, kw["only"], pipelines)
+            if watched != pipelines:
+                print(f"    watching pipelines {sorted(watched) or 'none'}: the tasks run update no other")
 
-    ok, problems = poll(w, pipeline_ids=pipelines, run_id=run_id, update=update, since_ms=since_ms,
+    ok, problems = poll(w, pipeline_ids=watched, run_id=run_id, update=update, since_ms=since_ms,
                         timeout_s=args.timeout_min * 60, poll_s=args.poll_secs)
     if not ok:
         print("!!! the run failed:")

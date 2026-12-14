@@ -296,7 +296,7 @@ place under an unchanged VRT stays trusted in that task, until the next task or 
 
 | Parameter | Required | Description |
 |---|---|---|
-| `tile_paths` | Yes | Non-empty list of absolute paths to tiles. All tiles must share the same band count and dtype. CRS and pixel size may differ; see [Sources on different grids](#mixed-grids). |
+| `tile_paths` | Yes | Non-empty list of absolute paths to tiles. All tiles must share the same band count and dtype (or, with `bands`, have the bands named). CRS and pixel size may differ; see [Sources on different grids](#mixed-grids). |
 | `out` | No | Optional destination path for the VRT. When omitted, the VRT goes to a private temp directory (driver-local, transient). Put it on a Volume (`/Volumes/...`) if it must be reopened later or read from workers or other clients — see the reachability note above. |
 | `crs` | No | Target CRS of the mosaic: `"EPSG:32613"`, an SRID or WKT. Default: the CRS that covers the most area. |
 | `resolution` | No | Target pixel size in the units of the target CRS: one number, or `(x_size, y_size)`. Default: the finest pixel size among the sources. |
@@ -305,7 +305,17 @@ place under an unchanged VRT stays trusted in that task, until the next task or 
 | `nodata` | No | NoData of the mosaic, and the fill outside each warped source. Default: the first NoData a source declares. |
 | `workers` | No | Threads that open the source headers, 1 to 128: `1` reads them one by one. Default: `GBX_MINT_VRT_WORKERS`, else four per CPU up to 32. See [parallel header scan](#parallel-scan). |
 
+| `bands` | No | The 1-based source bands the mosaic takes, in the order it gives them: `[1, 2, 3]` for the red, green and blue of four-band scenes. See [Bands](#bands). Default: every band. |
+
 **Returns:** absolute path (`str`) to the written VRT file.
+
+### Bands of a mosaic {#bands}
+
+`bands=[1, 2, 3]` mosaics the first three bands of four-band scenes as a three-band raster. Each band of the mosaic keeps the data type, NoData and colour interpretation of its source band, the overview list stays, and a read of a window decodes three bands, a quarter fewer. No band select follows it: `gbx_rst_band` three times, `gbx_rst_frombands` and `gbx_rst_initnodata` re-encode the window five times, which a NAIP pyramid of windows of 19 to 27 MB paid for each of its jobs. Every source must have the bands named; a band a source does not have raises with a `Fix:`. A mask band of the mosaic is judged over the bands taken. Give `nodata` too where the sources declare none, for aerial imagery `nodata=0`.
+
+```python
+mint_vrt(naip_files, out="/Volumes/main/imagery/vol/naip_rgb.vrt", resolution=0.6, nodata=0, bands=[1, 2, 3])
+```
 
 ### Sources on different grids {#mixed-grids}
 

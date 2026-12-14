@@ -84,6 +84,9 @@ GeoBrix 0.6.1 adds an opt-in native spatial types mode, GeoParquet read, evaluat
   - Each source off that grid is wrapped in a warped VRT. No pixel is read until a window is requested.
   - `resampling` or `kind` sets the resampling (bilinear for continuous data, nearest for categorical), and `nodata` keeps NoData across sources.
   - An ambiguous or unsafe case raises with a `Fix:` line. Sources on one CRS and pixel size give the VRT they always did.
+- **[`mint_vrt(bands=[1, 2, 3])`](../../api/vrt-mosaic.mdx#bands) mosaics the source bands you name.**
+  - Four-band scenes become a three-band mosaic, so a read decodes a quarter fewer pixels and no band select follows it.
+  - Each band keeps the data type, NoData and colour interpretation of its source band. The default, every band, gives the VRT it always did.
 
 ## Web tiles {#web-tiles}
 

@@ -266,6 +266,39 @@ def _same_pixel(a: Tuple[float, float], b: Tuple[float, float]) -> bool:
     )
 
 
+def _check_bands(bands):
+    """The *bands* of ``mint_vrt`` as a list of ints from 1, or None; ValueError with a Fix for anything else."""
+    if bands is None:
+        return None
+    ok = (
+        isinstance(bands, (list, tuple))
+        and len(bands) > 0
+        and all(
+            isinstance(b, numbers.Integral) and not isinstance(b, bool) and b >= 1
+            for b in bands
+        )
+    )
+    if not ok:
+        raise _fix(
+            f"bands {bands!r} is not a list of band numbers from 1",
+            "pass the 1-based source bands to take, in the order wanted, for example bands=[1, 2, 3]",
+        )
+    return [int(b) for b in bands]
+
+
+def _check_bands_held(bands, metas) -> None:
+    """Refuse *bands* that name a band some source does not have (its header count is in *metas*)."""
+    if bands is None:
+        return
+    few = [m for m in metas if m["count"] < max(bands)]
+    if few:
+        raise _fix(
+            f"bands {bands} name band {max(bands)}, and {os.path.basename(few[0]['path'])} has {few[0]['count']} "
+            f"({len(few)} of {len(metas)} sources have fewer)",
+            "take only the bands every source has",
+        )
+
+
 def _check_args(resolution, resampling, kind, nodata):
     """Validate the grid and resampling arguments: ``(xres, yres) | None``, the resampling name or ``None``."""
     res = None
@@ -762,6 +795,7 @@ def mint_vrt(
     kind: Optional[str] = None,
     nodata: Optional[float] = None,
     workers: Optional[int] = None,
+    bands: Optional[Sequence[int]] = None,
 ) -> str:
     """Build a transient GDAL VRT over *tile_paths*.
 
@@ -834,6 +868,11 @@ def mint_vrt(
         Threads that open the source headers: ``1`` reads them one by one, up to 128. ``None``: the
         ``GBX_MINT_VRT_WORKERS`` environment variable, else four per CPU up to 32 where a source is on a Volume,
         DBFS or a remote name or there are 256 sources or more, else one (a few local files).
+    bands:
+        The 1-based source bands the mosaic takes, in the order it gives them: ``[1, 2, 3]`` mosaics the red, green and
+        blue of four-band scenes as a three-band raster, so a read decodes and carries three bands and no band select
+        follows. Each band keeps the data type, NoData and colour interpretation of its source band, and every source must
+        have the bands named. ``None`` (default): every band, as before.
 
     Returns
     -------
@@ -845,11 +884,13 @@ def mint_vrt(
     ValueError
         With a ``Fix:`` line, for a source with no CRS among sources that have one, a tie for the majority
         CRS, a resampling that does not fit the data kind, no NoData for a warped mosaic, a NoData the dtype
-        cannot hold, a mosaic too large to address, or a *workers* that is not a whole number from 1 to 128.
+        cannot hold, a mosaic too large to address, a *workers* that is not a whole number from 1 to 128, or *bands*
+        that are not band numbers from 1 or name a band a source does not have.
     """
     if not tile_paths:
         raise ValueError("mint_vrt: tile_paths must not be empty")
     res, resampling_name = _check_args(resolution, resampling, kind, nodata)
+    bands = _check_bands(bands)
 
     # Normalise to absolute paths so that VRT member references survive a cwd change.
     abs_paths = [os.path.abspath(p) for p in tile_paths]
@@ -857,10 +898,11 @@ def mint_vrt(
         workers, tile_paths
     )  # a bad value is refused before any file is opened
     metas = _parallel_map(_read_header, abs_paths, workers)
+    _check_bands_held(bands, metas)
     plan = _resolve_target(metas, crs, res)
 
     if plan is None:
-        return _mint_one_grid(abs_paths, metas, out, nodata)
+        return _mint_one_grid(abs_paths, metas, out, nodata, bands)
 
     work = new_local_temp_dir("gbx_mint_")
     if out is None:
@@ -886,6 +928,7 @@ def mint_vrt(
                 nodata=fill,
                 refs=refs,
                 overview_factors=_common_overviews(member_metas),
+                bands=bands,
             )
         except Exception:
             shutil.rmtree(work, ignore_errors=True)  # created by this call
@@ -919,6 +962,7 @@ def mint_vrt(
             nodata=fill,
             refs=refs,
             overview_factors=_common_overviews(member_metas),
+            bands=bands,
         )
         _publish(built, work, out_abs, dest_dir, folder, refs, paths)
     finally:
@@ -927,7 +971,7 @@ def mint_vrt(
     return out
 
 
-def _mint_one_grid(abs_paths, metas, out, nodata) -> str:
+def _mint_one_grid(abs_paths, metas, out, nodata, bands=None) -> str:
     """The VRT over sources already on one CRS and pixel size: the mosaic builder over them as they are."""
     tmp_dir = new_local_temp_dir("gbx_mint_")
     factors = _common_overviews(metas)
@@ -941,6 +985,7 @@ def _mint_one_grid(abs_paths, metas, out, nodata) -> str:
                 metas=metas,
                 nodata=nodata,
                 overview_factors=factors,
+                bands=bands,
             )
             dest_dir = os.path.dirname(os.path.abspath(out))
             if dest_dir:
@@ -965,6 +1010,7 @@ def _mint_one_grid(abs_paths, metas, out, nodata) -> str:
             metas=metas,
             nodata=nodata,
             overview_factors=factors,
+            bands=bands,
         )
     except Exception:
         shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -1003,7 +1049,7 @@ def minted_vrt(tile_paths: List[str], **grid) -> Iterator[str]:
         :func:`mint_vrt`).
     grid:
         The target-grid arguments of :func:`mint_vrt` (``crs``, ``resolution``, ``resampling``, ``kind``,
-        ``nodata``) and its ``workers``.
+        ``nodata``), its ``workers`` and its ``bands``.
 
     Yields
     ------

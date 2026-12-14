@@ -454,6 +454,27 @@ def _common_overviews(metas: List[dict]) -> Tuple[int, ...]:
     return tuple(sorted(common))
 
 
+def _bands_taken(bands, metas, ref) -> List[int]:
+    """The 1-based source bands a mosaic takes: *bands* as ints, or every band of the first tile. A ValueError with a Fix for
+    bands that are not numbers from 1, or that name a band a tile does not have."""
+    if bands is None:
+        return list(range(1, ref["count"] + 1))
+    taken = [int(b) for b in bands]
+    if not taken or min(taken) < 1:
+        raise ValueError(
+            f"_build_mosaic_vrt: bands {list(bands)!r} is not a list of source band numbers from 1. "
+            "Fix: pass bands such as [1, 2, 3]"
+        )
+    few = [m for m in metas if m["count"] < max(taken)]
+    if few:
+        counts = "; ".join(f"{os.path.basename(m['path'])}: {m['count']}" for m in few)
+        raise ValueError(
+            f"_build_mosaic_vrt: bands {taken} name band {max(taken)}, and these tiles have fewer bands: "
+            f"{counts}. Fix: take only bands every tile has"
+        )
+    return taken
+
+
 def _build_mosaic_vrt(
     tile_paths: List[str],
     out_dir: str,
@@ -464,6 +485,7 @@ def _build_mosaic_vrt(
     nodata: Optional[float] = None,
     refs: Optional[List[Optional[str]]] = None,
     overview_factors: Sequence[int] = (),
+    bands: Optional[Sequence[int]] = None,
 ) -> str:
     """Build a GDAL VRT mosaic index at ``<out_dir>/mosaic.vrt``.
 
@@ -533,6 +555,11 @@ def _build_mosaic_vrt(
         Overview factors every tile has (``2 4 8``). Non-empty: the VRT lists them in ``<OverviewList>``, so GDAL
         reports them as the mosaic's overviews and reads a level from each tile's own overview at that factor. GDAL
         exposes no overview of a VRT of two or more sources otherwise. ``()`` (default): no list, the VRT as before.
+    bands:
+        The 1-based source bands the mosaic takes, in the order it gives them (``[1, 2, 3]`` for the red, green and blue of
+        a four-band scene). Each is a band of the mosaic, with the data type, NoData and colour interpretation of that
+        source band, and every tile must have them. A mosaic mask band is judged over the bands taken. ``None`` (default):
+        every band of the first tile, as before.
 
     Returns
     -------
@@ -583,7 +610,8 @@ def _build_mosaic_vrt(
     # tile with fewer has no band to give: name the counts rather than fail on a band index
     # below. A tile with more is allowed: its extra bands still feed the mask band of the mosaic
     # (a tile without a mask band of its own is valid where any of its bands is).
-    short = [m for m in metas if m["count"] < ref["count"]]
+    taken = _bands_taken(bands, metas, ref)
+    short = [m for m in metas if bands is None and m["count"] < ref["count"]]
     if short:
         counts = "; ".join(
             f"{os.path.basename(m['path'])}: {m['count']}" for m in short
@@ -597,7 +625,6 @@ def _build_mosaic_vrt(
     pixel_x = ref["transform"].a  # positive (east)
     pixel_y = ref["transform"].e  # negative (north-up)
     crs = ref["crs"]
-    count = ref["count"]
     dtypes = ref["dtypes"]
     nodatavals = ref["nodatavals"]
     alpha_band = _nodata.alpha_index(ref["colorinterp"])  # keeps its own NoData
@@ -645,10 +672,12 @@ def _build_mosaic_vrt(
     ET.SubElement(root, "GeoTransform").text = gt_text
 
     # ── Step 4: per-band VRTRasterBand with one SimpleSource per tile ──────
-    for band_idx in range(1, count + 1):
+    for out_idx, band_idx in enumerate(
+        taken, 1
+    ):  # the mosaic's band out_idx is source band band_idx
         dtype_name = _RASTERIO_TO_GDAL_DTYPE.get(str(dtypes[band_idx - 1]), "Float32")
         band_el = ET.SubElement(
-            root, "VRTRasterBand", {"dataType": dtype_name, "band": str(band_idx)}
+            root, "VRTRasterBand", {"dataType": dtype_name, "band": str(out_idx)}
         )
         # Per-band NoData: rasterio's ``nodatavals`` is a tuple with one entry
         # per band (None where unset), so differing per-band nodata is honored.
@@ -734,7 +763,7 @@ def _build_mosaic_vrt(
             ET.SubElement(
                 src_el, "SourceFilename", {"relativeToVRT": rel_attr}
             ).text = fn_text
-            ET.SubElement(src_el, "SourceBand").text = "mask,1"
+            ET.SubElement(src_el, "SourceBand").text = f"mask,{taken[0]}"
             rect = {
                 "xOff": str(meta["src_off"][0]),
                 "yOff": str(meta["src_off"][1]),
@@ -755,7 +784,12 @@ def _build_mosaic_vrt(
             ET.SubElement(src_el, "NODATA").text = "0"
             # a tile with a mask band per band: each of its other bands can make a pixel valid
             if not (meta["own_mask"] or meta["alpha"]):
-                for band in range(2, meta["count"] + 1):
+                others = (
+                    range(2, meta["count"] + 1)
+                    if bands is None
+                    else dict.fromkeys(b for b in taken if b != taken[0])
+                )
+                for band in others:
                     more = copy.deepcopy(src_el)
                     more.find("SourceBand").text = f"mask,{band}"
                     mask_band.append(more)

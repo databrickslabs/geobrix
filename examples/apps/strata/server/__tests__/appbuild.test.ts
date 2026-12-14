@@ -2,7 +2,7 @@
 // travels as client/src/generated/sources.json, copied out of the repo before the upload. These tests copy the app to a folder
 // with no repo above it and run the real build there.
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -108,4 +108,18 @@ describe("the check itself", () => {
     cpSync(path.join(APP, "content"), path.join(dir, "content"), { recursive: true });
     expect(actsProblems(dir)).toEqual([MISSING_SOURCES]);
   });
+});
+
+test("every file the client imports from generated/ is in the bundle's sync include, so the build on compute has it", () => {
+  const bundle = readFileSync(path.join(APP, "databricks.yml"), "utf8");
+  const imports = new Set<string>();
+  const walk = (dir: string) => {
+    for (const f of readdirSync(dir, { withFileTypes: true })) {
+      if (f.isDirectory()) walk(path.join(dir, f.name));
+      else if (/\.(ts|tsx)$/.test(f.name)) for (const m of readFileSync(path.join(dir, f.name), "utf8").matchAll(/from\s+"(?:\.\.?\/)+generated\/([\w-]+\.json)"/g)) imports.add(m[1]);
+    }
+  };
+  walk(path.join(APP, "client/src"));
+  expect([...imports].length).toBeGreaterThan(0);
+  for (const f of imports) expect(bundle, `generated/${f} is not in databricks.yml sync.include`).toContain(`- client/src/generated/${f}`);
 });

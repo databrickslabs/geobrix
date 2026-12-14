@@ -7,10 +7,11 @@ bundle:
   name: strata
 
 # The platform builds on compute, so only source is uploaded. The generated source
-# snippets are git-ignored but must travel: the build on compute cannot see the repo.
+# snippets and the functions they name are git-ignored but must travel: the build on compute cannot see the repo.
 sync:
   include:
     - client/src/generated/sources.json
+    - client/src/generated/functions.json
   exclude:
     - node_modules
     - dist

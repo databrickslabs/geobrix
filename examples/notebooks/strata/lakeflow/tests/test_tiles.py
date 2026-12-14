@@ -48,7 +48,7 @@ def federal(spark, rows):
 
 
 def test_the_layers_are_the_ones_the_map_reads():
-    assert [layer.name for layer in V.LAYERS] == ["watersheds", "public_land", "pipelines", "roads", "wells"]
+    assert [layer.name for layer in V.LAYERS] == ["watersheds", "public_land", "pipelines", "roads", "wells_density", "wells"]
     assert V.TILESET == "vector_basin"
 
 
@@ -56,12 +56,13 @@ def test_every_layer_covers_its_zooms_once():
     for layer in V.LAYERS:
         jobs = V.plan(layer)
         zooms = sorted(z for j in jobs for z in range(j.zmin, j.zmax + 1))
-        assert zooms == list(range(layer.first_zoom, 16)), (layer.name, zooms)
+        assert zooms == list(range(layer.first_zoom, V.LAST_ZOOM.get(layer.name, 15) + 1)), (layer.name, zooms)
 
 
-def test_roads_start_at_z9_and_the_others_at_z5():
-    assert min(j.zmin for j in V.plan(V.BY_NAME["roads"])) == 9
-    assert [min(j.zmin for j in V.plan(V.BY_NAME[n])) for n in ("watersheds", "public_land", "pipelines", "wells")] == [5] * 4
+def test_roads_start_at_z9_the_dots_at_z10_and_the_others_at_z5():
+    assert min(j.zmin for j in V.plan(V.BY_NAME["roads"])) == 9 == V.FIRST_ZOOM["roads"]
+    assert min(j.zmin for j in V.plan(V.BY_NAME["wells"])) == 10 == V.WELL_DOT_ZOOM
+    assert [min(j.zmin for j in V.plan(V.BY_NAME[n])) for n in ("watersheds", "public_land", "pipelines", "wells_density")] == [5] * 4
     assert not V.zoom_of_layer(V.BY_NAME["roads"], 8) and V.zoom_of_layer(V.BY_NAME["roads"], 9)
 
 
@@ -69,7 +70,8 @@ def test_each_zoom_reads_its_band_and_the_roads_have_no_band_0():
     fed = V.plan(V.BY_NAME["public_land"])
     assert [(j.band, j.zmin, j.zmax) for j in fed] == [(0, 5, 7), (1, 8, 10), (2, 11, 13), (3, 14, 15)]
     assert [(j.band, j.zmin, j.zmax) for j in V.plan(V.BY_NAME["roads"])] == [(1, 9, 10), (2, 11, 13), (3, 14, 15)]
-    assert [(j.band, j.zmin, j.zmax, j.keep_every) for j in V.plan(V.BY_NAME["wells"])] == [(None, 5, 7, 16), (None, 8, 8, 8), (None, 9, 9, 2), (None, 10, 11, 1), (None, 12, 15, 1)]
+    assert [(j.band, j.zmin, j.zmax) for j in V.plan(V.BY_NAME["wells"])] == [(None, 10, 11), (None, 12, 15)]
+    assert [(j.band, j.zmin, j.zmax, j.res) for j in V.plan(V.BY_NAME["wells_density"])] == [(None, 5, 6, 5), (None, 7, 7, 6), (None, 8, 8, 7), (None, 9, 10, 8)]
 
 
 def test_each_watershed_level_draws_in_its_own_zooms():
@@ -84,8 +86,10 @@ def test_lod_layers_are_the_layers_with_bands():
 
 def test_vector_layers_metadata_names_each_layer_and_its_zooms():
     meta = {m["id"]: m for m in V.vector_layers_metadata()}
-    assert set(meta) == {"watersheds", "public_land", "pipelines", "roads", "wells"}
+    assert set(meta) == {"watersheds", "public_land", "pipelines", "roads", "wells_density", "wells"}
     assert (meta["roads"]["minzoom"], meta["roads"]["maxzoom"]) == (9, 15)
+    assert (meta["wells_density"]["minzoom"], meta["wells_density"]["maxzoom"]) == (5, 10) and meta["wells_density"]["fields"] == {"n": "Number", "d": "Number"}
+    assert (meta["wells"]["minzoom"], meta["wells"]["maxzoom"]) == (10, 15)
     assert meta["public_land"]["fields"]["hero"] == "Number"
 
 
@@ -165,20 +169,95 @@ def test_a_cut_polygon_has_no_edge_on_the_cell_line(spark):
     assert reach and all(r > 4096 for r in reach), reach
 
 
-def test_wells_are_thinned_at_the_low_zooms_and_each_zoom_holds_the_one_before(spark):
-    rows = [(f"w{i}", f"w{i}", shapely.to_wkb(shapely.Point(-103.5 + (i % 100) * 0.001, 32.0 + (i // 100) * 0.001))) for i in range(4000)]
-    wells = spark.createDataFrame(rows, "feature_id string, status string, geom binary").withColumn("asset_id", F.lit("strata.wells"))
+def _wells(spark, n):
+    """`n` wells on a 0.001-degree grid near the hero (about 100 m apart), as the silver table holds them."""
+    rows = [(f"w{i}", f"w{i}", shapely.to_wkb(shapely.Point(-103.5 + (i % 100) * 0.001, 32.0 + (i // 100) * 0.001))) for i in range(n)]
+    return spark.createDataFrame(rows, "feature_id string, status string, geom binary").withColumn("asset_id", F.lit("strata.wells"))
+
+
+def test_no_job_samples_its_features():
+    """A job has no way to keep some of a layer's features: what it draws at a zoom is all of them, or the hexagons that count all of them."""
+    assert "keep_every" not in V.Job._fields
+    assert not hasattr(V, "WELL_THINNING")
+
+
+def test_below_z10_every_well_is_counted_in_a_hexagon_at_every_zoom(spark):
+    wells = _wells(spark, 4000)
+    layer = V.BY_NAME["wells_density"]
+    for job in V.plan(layer):
+        for z in range(job.zmin, job.zmax + 1):
+            frame = V.density_frame(wells, job, geo=GEO)
+            feats = [f for t in V.tile_rows(frame, layer, job._replace(zmin=z, zmax=z), geo=GEO).collect() for f in decode(t.mvt_bytes)["wells_density"]["features"]]
+            # every well is in exactly one hexagon: the counts add up to all of them
+            assert sum(r.n for r in frame.collect()) == 4000, (job.res, z)
+            assert feats and all(f["geometry"]["type"] == "Polygon" for f in feats)
+            assert all(f["properties"]["n"] >= 1 and f["properties"]["d"] > 0 for f in feats)
+
+
+def test_a_hexagon_carries_its_count_and_its_density_in_wells_per_square_km(spark):
+    wells = _wells(spark, 4000)
+    for job in V.plan(V.BY_NAME["wells_density"]):
+        rows = V.density_frame(wells, job, geo=GEO).collect()
+        area = {res: a for _, _, res, a in V.WELL_DENSITY}[job.res]
+        for r in rows:
+            assert r.d == pytest.approx(r.n / area, abs=0.006), (job.res, r.feature_id)
+
+
+def test_the_cell_areas_are_the_h3_areas_at_the_basin_latitude():
+    import h3
+
+    for _, _, res, area in V.WELL_DENSITY:
+        assert area == pytest.approx(h3.cell_area(h3.latlng_to_cell(32.0, -103.6, res), unit="km^2"), rel=0.02), res
+
+
+def test_a_hexagon_stays_about_ten_to_twenty_pixels_wide_at_every_zoom():
+    """A hexagon much smaller is dust and much larger hides where the wells are. A pixel is 66 km / 2^z at 32 N (512-pixel tiles)."""
+    import h3
+
+    for lo, hi, res, _ in V.WELL_DENSITY:
+        for z in range(lo, hi + 1):
+            width_px = 2 * h3.average_hexagon_edge_length(res, unit="km") / (66.0 / 2**z)
+            assert 7 <= width_px <= 40, (res, z, round(width_px, 1))
+
+
+def test_from_z10_every_well_is_a_dot_and_the_dots_do_not_start_before_the_hexagons_end(spark):
+    wells = _wells(spark, 4000)
     layer = V.BY_NAME["wells"]
-    drawn = {}
     for job in V.plan(layer):
         tiles = V.tile_rows(wells, layer, job._replace(zmax=job.zmin), geo=GEO).collect()
-        drawn[job.zmin] = {f["properties"]["status"] for t in tiles for f in decode(t.mvt_bytes)["wells"]["features"]}
-    zooms = sorted(drawn)
-    assert zooms == [5, 8, 9, 10, 12]
-    assert 4000 / 16 * 0.7 < len(drawn[5]) < 4000 / 16 * 1.3 and len(drawn[10]) == 4000 == len(drawn[12]), {z: len(v) for z, v in drawn.items()}
-    for lower, higher in zip(zooms, zooms[1:]):
-        assert drawn[lower] <= drawn[higher], (lower, higher)  # a well drawn at a low zoom is drawn at every higher one
-    assert [j.keep_every for j in V.plan(layer)] == [16, 8, 2, 1, 1]
+        assert len({f["properties"]["status"] for t in tiles for f in decode(t.mvt_bytes)["wells"]["features"]}) == 4000, job.zmin
+    assert V.plan(V.BY_NAME["wells_density"])[-1].zmax == V.WELL_DOT_ZOOM == V.plan(layer)[0].zmin  # both are in the z10 tiles: the map fades one into the other
+
+
+def _drawn_set(layer, z):
+    """What a layer draws at zoom `z`, as a key: the layers of its group, and for each the HUC level it draws. Two zooms with the same key
+    draw the same features (a band only simplifies the geometry; the hexagon resolution is checked above to count all the wells)."""
+    group = {"wells_density": "wells"}.get(layer.name, layer.name)
+    return group, frozenset((j.layer, j.huc_level) for j in V.plan(layer) if j.zmin <= z <= j.zmax)
+
+
+def test_a_layer_changes_what_it_draws_only_at_a_declared_zoom():
+    """The class of surprise behind a well count that doubled at z8: between two zooms a layer's features change, and nothing says so.
+    Every change of what a layer draws is a zoom in `SWITCHES` (and the legend names it: test_the_legend_names_each_switch)."""
+    groups = {}
+    for layer in V.LAYERS:
+        groups.setdefault(_drawn_set(layer, 5)[0], []).append(layer)
+    for group, layers in groups.items():
+        seen = []
+        for z in range(5, 16):
+            key = frozenset().union(*(_drawn_set(l, z)[1] for l in layers))
+            seen.append(key)
+        changes = [z for z in range(6, 16) if seen[z - 5] != seen[z - 6]]
+        if group == "wells":
+            # the hexagons' last zoom is the dots' first: both are in the z10 tiles (the dots come in), and the dots alone from z11 (the hexagons are gone)
+            assert changes == [V.WELL_DOT_ZOOM, V.WELL_DOT_ZOOM + 1], (group, changes)
+        else:
+            # a layer that starts late appears once (FIRST_ZOOM, from nothing: the legend says "from z9"); the others change at their declared zooms
+            assert changes == sorted({*V.SWITCHES.get(group, ()), *([V.FIRST_ZOOM[group]] if group in V.FIRST_ZOOM else [])}), (group, changes)
+
+
+def test_the_declared_switches_are_the_zooms_the_plan_changes_at():
+    assert V.SWITCHES == {"watersheds": (8, 11), "wells": (10,)}
 
 
 def test_a_well_carries_its_status_operator_spud_year_state_and_id_from_z12(spark):
@@ -206,7 +285,7 @@ def test_a_well_carries_its_status_operator_spud_year_state_and_id_from_z12(spar
     }
     low = props(jobs[10])
     assert low == {s: {k: v for k, v in p.items() if k != "well_id"} for s, p in high.items()}
-    assert jobs[10].omit == ("well_id",) and jobs[12].omit == () and jobs[5].omit == ("well_id",)
+    assert jobs[10].omit == ("well_id",) and jobs[12].omit == ()
     fields = [m for m in V.vector_layers_metadata() if m["id"] == "wells"][0]["fields"]
     assert fields == {"status": "String", "operator": "String", "spud_year": "Number", "state": "String", "well_id": "String"}
 
@@ -333,7 +412,7 @@ def test_pyramid_tiles_round_trip_through_pmtiles(tmp_path, delta_spark):
     stored = [bytes(r.tile) for r in spark.table(table).select("tile").collect()]
     assert all(b[:2] == b"\x1f\x8b" for b in stored)  # every merged tile is gzip
     assert {f["properties"]["hero"] for b in stored for f in decode(b)["public_land"]["features"]} == {0, 1}
-    assert {m["id"] for m in info["metadata"]["vector_layers"]} == {"watersheds", "public_land", "pipelines", "roads", "wells"}
+    assert {m["id"] for m in info["metadata"]["vector_layers"]} == {"watersheds", "public_land", "pipelines", "roads", "wells_density", "wells"}
 
     assert V.check_archive_matches_table(spark, table, archive, "vector_basin", n=64) == len(before)  # every tile of this small set is sampled
 

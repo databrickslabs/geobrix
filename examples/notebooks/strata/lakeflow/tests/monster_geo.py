@@ -52,6 +52,18 @@ def _polygonal(b):
     return shapely.to_wkb(shapely.union_all(polys)) if polys else None
 
 
+@F.udf(LongType())
+def _h3_cell(lon, lat, res):
+    return None if lon is None or lat is None else h3.str_to_int(h3.latlng_to_cell(lat, lon, res))
+
+
+@F.udf(BinaryType())
+def _h3_boundary(cell):
+    if cell is None:
+        return None
+    return shapely.to_wkb(shapely.Polygon([(lng, lat) for lat, lng in h3.cell_to_boundary(h3.int_to_str(cell))]))
+
+
 _CHIPS = ArrayType(StructType([StructField("cellid", LongType()), StructField("core", BooleanType()), StructField("chip", BinaryType())]))
 
 
@@ -113,6 +125,12 @@ class MonsterShapely(ShapelyGeo):
 
     def polygonal(self, name):
         return _polygonal(F.col(name))
+
+    def h3_cell(self, lon, lat, resolution):
+        return _h3_cell(lon, lat, F.lit(resolution))
+
+    def h3_boundary(self, cell):
+        return _h3_boundary(cell)
 
     def tessellate(self, wkb, resolution):
         return _tessellate(wkb, F.lit(resolution))

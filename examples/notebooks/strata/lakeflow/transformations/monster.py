@@ -137,6 +137,14 @@ class MonsterGeo(ProductGeo):
         union = f"aggregate({parts}, CAST(NULL AS GEOMETRY(ANY)), (acc, p) -> CASE WHEN acc IS NULL THEN p ELSE st_union(acc, p) END)"
         return F.expr(f"CASE WHEN st_geometrytype({g}) = 'ST_GeometryCollection' THEN {union} ELSE {g} END")
 
+    def h3_cell(self, lon: Column, lat: Column, resolution: int) -> Column:
+        """The H3 cell (BIGINT) of a point at `resolution`: the product `h3_longlatash3`."""
+        return F.call_function("h3_longlatash3", lon, lat, F.lit(resolution))
+
+    def h3_boundary(self, cell: Column) -> Column:
+        """The hexagon of an H3 cell as GEOMETRY(4326): the product `h3_boundaryaswkb`."""
+        return self.from_wkb(F.call_function("h3_boundaryaswkb", cell), F.lit(WGS84))
+
     def tessellate(self, wkb: Column, resolution: int) -> Column:
         """`ARRAY<STRUCT<cellid BIGINT, core BOOLEAN, chip BINARY>>`: the cells that cover the geometry, with their chips."""
         return F.call_function("h3_tessellateaswkb", wkb, F.lit(resolution))

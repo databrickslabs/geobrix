@@ -2,9 +2,12 @@
 
 Pure frame builders, so a host test runs them; `tiles_task.py` runs them on Databricks.
 
-A tileset `vector_basin` has five layers (the land layer is `public_land`: federal, state trust and university land, each feature with its `owner_class`). Each draws from a level-of-detail band by zoom level (`monster.band_for_zoom`):
+A tileset `vector_basin` has six layers (the land layer is `public_land`: federal, state trust and university land, each feature with its `owner_class`). Each draws from a level-of-detail band by zoom level (`monster.band_for_zoom`):
 `lod_<layer>` holds the simplified geometries and the original (band 3). Wells are points, so they have no bands and are
 tiled from the `wells` table. The layers start at z5, and the roads at z9, so the basin zooms are not full of roads.
+
+The rule for every layer: **it draws the same features at every zoom where it is drawn, or it switches what it draws once, at a zoom the
+legend states** (`SWITCHES`; a test holds the plan to it and the legend to the same zooms). No layer is sampled.
 
 Choices that shape the tiles (each is also in the bundle README):
 
@@ -12,8 +15,11 @@ Choices that shape the tiles (each is also in the bundle README):
   together they would lie on top of each other.
 - **A well carries its status, operator, spud year, state and id; the id only from z12** (`WELL_ID_ZOOM`): it is unique for each well, so it
   does not compress, and in the densest z9 tile it is most of the tile.
-- **The wells are thinned at the low zooms** (`WELL_THINNING`): one in 16 at z5-7, one in 8 at z8, one in 2 at z9, all from z10.
-  With all 213,057 wells the largest tile was 2.4 MB at z5. A well drawn at a low zoom is drawn at every higher one.
+- **Wells are counted below z10 and drawn from z10.** Below `WELL_DOT_ZOOM` the layer `wells_density` holds one hexagon (an H3 cell) for each
+  cell with a well, with all of its wells counted (`n`) and their density (`d`, wells per square km); the cell size steps with the zoom
+  (`WELL_DENSITY`) so a hexagon stays about 10 to 20 pixels across. From z10 the layer `wells` has a dot for each well. Both are in the z10
+  tiles, so the map can fade one into the other. Drawing all 213,057 wells at z5 was a 2.4 MB tile, and keeping one in 16 of them at the
+  low zooms (the sample this replaces) made the dots of the map jump from zoom to zoom with nothing to say why.
 - **A monster polygon is cut along the z7 grid** before its pyramid. A pyramid clips the whole geometry once for each tile in
   its box: 3.9 ms for each of about 390,000 tiles of the hero at z14-15, about 26 minutes in one task. Each cut piece reaches a
   tile buffer past its cell and keeps only the tiles of its own cell (`monster.owned`), so a tile has the pieces of one cell
@@ -48,29 +54,48 @@ LAYERS = (
     Layer("public_land", "silver_public_land", "lod_public_land", 5, (("name", "name"), ("owner_class", "owner_class"), ("owner_name", "owner_name"), ("acres", "acres"))),
     Layer("pipelines", "silver_pipelines", "lod_pipelines", 5, (("pipeline_type", "pipeline_type"), ("operator", "operator"))),
     Layer("roads", "silver_roads", "lod_roads", 9, (("road_class", "road_class"),)),
-    Layer("wells", "wells", None, 5, (("status", "status"), ("operator", "operator"), ("spud_year", "spud_date"), ("state", "state"), ("well_id", "well_id"))),
+    Layer("wells_density", "wells", None, 5, (("n", "n"), ("d", "d"))),
+    Layer("wells", "wells", None, 10, (("status", "status"), ("operator", "operator"), ("spud_year", "spud_date"), ("state", "state"), ("well_id", "well_id"))),
 )
 BY_NAME = {layer.name: layer for layer in LAYERS}
 
 # Tile properties that are a function of the silver column: the spud year is the year of `spud_date` (a Number; NULL for the Texas wells, which
 # carry no spud date, and a NULL property is left out of the tile).
 DERIVED_ATTRS = {"spud_year": F.year}
-NUMBER_ATTRS = ("huc_level", "hero", "acres", "spud_year")
+NUMBER_ATTRS = ("huc_level", "hero", "acres", "spud_year", "n", "d")
 
 # The watershed levels are nested, so each level draws in its own run of zooms: the basin (HU4), the sub-basins (HU8), the
 # small watersheds (HU12). They line up with the bands.
 WATERSHED_LEVEL_ZOOMS = {4: (5, 7), 8: (8, 10), 12: (11, 15)}
 
-# keep_every: a job draws one feature in `keep_every`, chosen by a hash of its id (the wells at the low zooms; see WELL_THINNING)
 # omit: tile properties the job leaves out (the well id below `WELL_ID_ZOOM`)
-Job = namedtuple("Job", "layer band zmin zmax huc_level monsters keep_every omit", defaults=(1, ()))
+# res: the H3 resolution of a `wells_density` job (None for the other layers)
+Job = namedtuple("Job", "layer band zmin zmax huc_level monsters omit res", defaults=((), None))
 
-# 213,000 wells in one tile are a 2.4 MB tile at z5 and a blob on the map. A well drawn at a low zoom is drawn at every higher
-# one (each divisor divides the one before), so the dots only fill in as the map zooms. (first zoom, last zoom, keep one in n.)
-WELL_THINNING = ((5, 7, 16), (8, 8, 8), (9, 9, 2), (10, 11, 1), (12, 15, 1))
+# The first zoom a well is a dot: below it the wells are counted in hexagons (`wells_density`). Both layers are in the tiles of this zoom, so the
+# map fades the hexagons out over the half zoom after it while the dots come in.
+WELL_DOT_ZOOM = 10
+
+# The hexagons of the wells below `WELL_DOT_ZOOM`: (first zoom, last zoom, H3 resolution, area of a cell in square km at 32 N, the basin's latitude).
+# A cell is about 10 to 20 pixels across at its zooms (a pixel is 66 km / 2^z at 32 N): the hexagons get finer as the map zooms in, and the density
+# (`d`, wells per square km) is the same measure at every step, so one colour ramp reads at every zoom. The last step runs to the dots' zoom.
+WELL_DENSITY = ((5, 6, 5, 294.94), (7, 7, 6, 42.16), (8, 8, 7, 6.02), (9, WELL_DOT_ZOOM, 8, 0.86))
+
+# The last zoom of a layer that stops before the pyramid's top.
+LAST_ZOOM = {"wells_density": WELL_DOT_ZOOM}
+
+# Where a layer changes what it draws, by zoom (the zoom of the first tile level that differs); the legend names each. A layer that is not
+# here draws the same features at every zoom it has. The watershed levels are nested, so each draws in its own zooms (WATERSHED_LEVEL_ZOOMS); the
+# wells are hexagons (`wells_density`) up to the dots' zoom; the roads have none before z9.
+SWITCHES = {
+    "watersheds": (8, 11),
+    "wells": (WELL_DOT_ZOOM,),
+}
+# The first zoom of a layer that starts after the others (the legend says "from z9").
+FIRST_ZOOM = {"roads": 9}
 
 # A well carries its status, operator, spud year, state and id. The id is a different string for every well, so it does not compress:
-# in the densest tile (z9, 14,000 wells) it is 340 KB of a 545 KB tile, and the other four properties together are 33 KB. So the tiles
+# in the densest tile (z9, 14,000 wells, when the wells were thinned there) it was 340 KB of a 545 KB tile, and the other four properties together are 33 KB. So the tiles
 # carry the id only from this zoom, where a tile holds a few thousand wells at most; below it a well is told apart by its position.
 WELL_ID_ZOOM = 12
 
@@ -91,8 +116,11 @@ def plan(layer: Layer, zmax: int = MAX_ZOOM):
     `monsters` is True on a job that draws a band of a layer that may hold a monster polygon: the public land and the
     watersheds, in whose band the feature with the most vertices is tiled by `cells`. A watershed job also names its HUC level.
     """
+    if layer.name == "wells_density":
+        return [Job(layer.name, None, a, min(b, zmax), None, False, (), res) for a, b, res, _ in WELL_DENSITY if a <= zmax]
     if layer.lod is None:
-        return [Job(layer.name, None, max(a, layer.first_zoom), min(b, zmax), None, False, n, ("well_id",) if b < WELL_ID_ZOOM else ()) for a, b, n in WELL_THINNING if a <= zmax]
+        # the wells: a dot for each, the id only from WELL_ID_ZOOM
+        return [Job(layer.name, None, a, min(b, zmax), None, False, ("well_id",) if b < WELL_ID_ZOOM else ()) for a, b in ((layer.first_zoom, WELL_ID_ZOOM - 1), (WELL_ID_ZOOM, MAX_ZOOM)) if a <= zmax]
     jobs = []
     for band in bands_of(layer):
         zooms = zooms_of_band(band, lo=layer.first_zoom, hi=zmax)
@@ -106,6 +134,24 @@ def plan(layer: Layer, zmax: int = MAX_ZOOM):
         else:
             jobs.append(Job(layer.name, band, zooms[0], zooms[-1], None, layer.name == "public_land"))
     return jobs
+
+
+def density_frame(wells, job: Job, geo=MONSTER):
+    """`(asset_id, feature_id, n, d, geom)`: the hexagons of a `wells_density` job, one for each H3 cell of its resolution that holds a well.
+
+    `wells` has a point `geom` for each well. `n` counts every well of the cell (none is left out, and none counted twice: a well is in one cell),
+    `d` is `n` over the area of the cell in square km (`WELL_DENSITY`), `geom` the cell's hexagon and `feature_id` its H3 id.
+    """
+    area = next(a for lo, hi, res, a in WELL_DENSITY if res == job.res and lo <= job.zmin <= hi)
+    cell = geo.h3_cell(geo.x(F.col("geom")), geo.y(F.col("geom")), job.res)
+    counted = wells.groupBy(cell.alias("cell")).agg(F.count(F.lit(1)).alias("n"))
+    return counted.select(
+        F.lit("strata.wells_density").alias("asset_id"),
+        F.col("cell").cast("string").alias("feature_id"),
+        F.col("n"),
+        F.round(F.col("n") / F.lit(area), 2).alias("d"),
+        geo.h3_boundary(F.col("cell")).alias("geom"),
+    )
 
 
 def levels_of_band(layer: Layer, band: int):
@@ -156,8 +202,6 @@ def tile_rows(df, layer: Layer, job: Job, geo=MONSTER, cell_zoom=None, monsters=
     d = attrs_column(layer, df, omit=job.omit)
     if job.huc_level is not None:
         d = d.where(F.col("huc_level") == job.huc_level)
-    if job.keep_every > 1:
-        d = d.where(F.pmod(F.xxhash64("feature_id"), F.lit(job.keep_every)) == 0)
     d = d.select("asset_id", "feature_id", "attrs", "geom")
     cut = (job.monsters if monsters is None else monsters) and job.zmin >= cz
     if cut:

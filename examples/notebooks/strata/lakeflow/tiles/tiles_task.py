@@ -13,7 +13,7 @@ Steps (`--steps`, default all):
               header, and a check that a sample of its tiles has the same bytes as the tile table (the task fails if one differs).
 
 Choices (the bundle README lists them): the `lod_*`, `monster_*`, `tile_stats` and tile tables are Delta tables this task writes,
-not pipeline datasets; the watershed levels draw in their own zooms; the wells are thinned at z5-9; a geometry of more than
+not pipeline datasets; the watershed levels draw in their own zooms; the wells are hexagons that count all of them below z10 (`wells_density`) and a dot for each from z10; a geometry of more than
 50,000 vertices is cut along the z7 grid before its pyramid (with a buffer margin, keeping only its own cell's tiles); the tiles are
 gzipped; and the MVT tilesets have a tile table of their own (`tiles_mvt`), because a tile table holds one tile type.
 
@@ -54,7 +54,7 @@ from tiles import _vector as V  # noqa: E402
 STEPS = ("lod", "monster", "tiles", "publish")
 SCRATCH = "tile_rows_scratch"
 # tasks for the pyramid of each layer: Serverless runs one task for each partition
-PARTITIONS = {"wells": 64, "roads": 64, "pipelines": 16, "watersheds": 16, "public_land": 16}
+PARTITIONS = {"wells": 64, "wells_density": 16, "roads": 64, "pipelines": 16, "watersheds": 16, "public_land": 16}
 HERO_PARTITIONS = 32
 ATTRIBUTION = (
     "USGS WBD and PAD-US, New Mexico State Land Office, Texas General Land Office, University Lands (The University of Texas System), "
@@ -178,9 +178,14 @@ def build_monster(spark, c):
 # --- 3. the pyramids and the tile table -----------------------------------------------------------------------------
 
 
-def feature_frame(spark, c, layer, band):
-    """The features of a layer in a band, with their attributes: `asset_id`, `feature_id`, the silver columns and `geom`."""
+def feature_frame(spark, c, layer, band, job=None):
+    """The features of a layer in a band, with their attributes: `asset_id`, `feature_id`, the silver columns and `geom`.
+
+    A `wells_density` job gets its hexagons: every well counted in the H3 cell of the job's resolution (`V.density_frame`).
+    """
     silver = spark.table(fq(c, layer.table))
+    if layer.name == "wells_density":
+        return V.density_frame(silver, job)
     if layer.lod is None:
         return silver.withColumn("asset_id", F.lit("strata.wells")).withColumn("feature_id", F.col("well_id"))
     lod = spark.table(fq(c, layer.lod)).where(F.col("band") == band)
@@ -194,7 +199,7 @@ def run_jobs(spark, c, layers, max_zoom):
     timings = []
     for layer in layers:
         for job in V.plan(layer, max_zoom):
-            df = feature_frame(spark, c, layer, job.band)
+            df = feature_frame(spark, c, layer, job.band, job)
             if layer.name == "public_land":
                 is_hero = F.col("feature_id") == HERO_FEATURE_ID
                 units = [("rest", df.where(~is_hero), job, PARTITIONS[layer.name])]

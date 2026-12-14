@@ -89,11 +89,12 @@ test("the local relief: over the photo or bare, each choice has its tiles and it
   expect(hidden).toBe("none");
 });
 
-test("the bands switch: true colour and NDVI are there for each flight; false-colour infrared says building until its tiles are", async ({ page }) => {
+test("the bands switch: true colour, false-colour infrared and NDVI are all there for each flight, each listed alone", async ({ page }) => {
   await openApp(page, { hash: hashOf("ras-bands"), query: "e2e=1" });
   const sw = page.getByRole("group", { name: "Bands" });
   await expect(sw.locator('[data-option="rgb"]')).not.toHaveAttribute("data-building", "1");
-  await expect(sw.locator('[data-option="cir"]')).toHaveAttribute("data-building", "1");
+  await expect(sw.locator('[data-option="cir"]')).not.toHaveAttribute("data-building", "1");
+  await expect(sw.locator('[data-option="ndvi"]')).not.toHaveAttribute("data-building", "1");
   await expect(sw.locator('[data-option="ndvi"]')).toHaveAttribute("aria-pressed", "true");
   await expect(sw.locator('button[data-year="2024"]')).toHaveAttribute("aria-pressed", "true");
   await sw.locator('button[data-year="2012"]').click();
@@ -103,7 +104,10 @@ test("the bands switch: true colour and NDVI are there for each flight; false-co
   await expect(page.locator(".map-legend .legend-chip .legend-label")).toHaveText(["NDVI, 2012"]);
   await expect(page.locator('.legend-chip[data-layer="ndvi_2012"] .lg-words')).toHaveText("-0.075 to 0 to 0.12 to 0.36 · NDVI");
   await sw.locator('[data-option="cir"]').click();
-  await expect(page.locator('.legend-chip[data-layer="cir_2012"]')).toHaveAttribute("data-building", "1");
+  await expect(page.locator('.legend-chip[data-layer="cir_2012"]')).not.toHaveAttribute("data-building", "1");
+  await expect(page.locator(".map-legend .legend-chip .legend-label")).toHaveText(["False-colour infrared, 2012"]);
+  await sw.locator('button[data-year="2024"]').click();
+  await expect(page.locator(".map-legend .legend-chip .legend-label")).toHaveText(["False-colour infrared, 2024"]);
   await sw.locator('[data-option="rgb"]').click();
   await expect(page.locator('.legend-chip[data-layer="imagery"]')).toBeVisible();
 });

@@ -80,6 +80,7 @@ const inRange = (l: StyleLayer, zoom: number): boolean => (l.minzoom === undefin
 
 /** The zoom range of a set of style layers in words ("from z9", "to z12", "z12 and closer"); undefined when they draw at every zoom. */
 function zoomWords(ls: StyleLayer[]): string | undefined {
+  if (ls.length === 0) return undefined; // a data layer drawn by a step has no zoom gate of its own
   const lo = Math.min(...ls.map((l) => l.minzoom ?? 0));
   const hi = Math.max(...ls.map((l) => l.maxzoom ?? Infinity));
   if (lo > 0 && hi === Infinity) return `from z${lo}`;
@@ -96,7 +97,7 @@ function dataSwatches(def: LayerDef, theme: MapTheme): Swatch[] {
   if (def.id !== "scale_change") return [];
   const c = PALETTE[theme];
   return [
-    ...COUNTY_STYLE.map((k): Swatch => ({ kind: "line", color: c[k.color], width: 1.6, label: k.label })),
+    ...COUNTY_STYLE.map((k): Swatch => ({ kind: "fill", color: c[k.color], opacity: 0.18, outline: c[k.color], outlineWidth: 2, label: k.label })),
     { kind: "point", color: c.lava, stroke: c.lava, radius: 3, label: "A change polygon, until its tiles take over at z10" },
   ];
 }
@@ -170,6 +171,8 @@ export function legendEntries(ids: string[], o: LegendOptions): LegendEntry[] {
   for (const id of ids) {
     const def = LAYER_DEFS[id];
     if (!def || seen.has(id) || def.kind === "compare" || def.kind === "none") continue;
+    // The photo of the two counties lies under the per-window photo: one entry stands for both (a click on it turns both off), unless the photo of a window is not listed.
+    if (id === "imagery_aoi_s" && ids.includes("imagery")) continue;
     seen.add(id);
     // A layer whose tiles are not there (its archive is not made yet, or not on this deployment) is listed as building: not drawn, and never given placeholder
     // pixels. A layer that is not from tiles (the cells, the scale points) is there when its data is.
@@ -186,7 +189,7 @@ export function legendEntries(ids: string[], o: LegendOptions): LegendEntry[] {
     entries.push({
       id,
       label: LAYER_LABELS[id] ?? id,
-      styleIds: all.map((l) => l.id),
+      styleIds: [...all.map((l) => l.id), ...(id === "imagery" && ids.includes("imagery_aoi_s") ? ["strata-imagery_aoi_s"] : [])],
       swatches: sw,
       zooms: id === "roads" && !zoomed ? `from z${ROADS_MINZOOM}` : zoomed,
       lod: present && LOD_LAYERS.includes(id) && !outOfRange ? BAND_LABELS[bandOf(o.zoom)] : undefined,

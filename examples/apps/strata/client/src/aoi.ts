@@ -169,8 +169,8 @@ export function stepView(step: Pick<Step, "id" | "view" | "aoi_switch">, aoi: Ao
   return v;
 }
 
-/** The polygon the wells layer asks for: the drawn area or chosen lease on a step with the switch, the hero area everywhere else. */
-export function wellsAoiWkt(step: Pick<Step, "aoi_switch">, aoi: AoiName, drawn: DrawnAoi | null = null): string {
-  if (!step.aoi_switch) return AOIS[DEFAULT_AOI].wkt;
+/** The polygon the wells layer asks for: the drawn area or chosen lease on a step with the switch, the lease a step is about when it names one, the hero area everywhere else. */
+export function wellsAoiWkt(step: Pick<Step, "aoi_switch"> & { lease?: AoiName }, aoi: AoiName, drawn: DrawnAoi | null = null): string {
+  if (!step.aoi_switch) return AOIS[step.lease ?? DEFAULT_AOI].wkt;
   return drawn ? drawn.wkt : AOIS[aoi].wkt;
 }

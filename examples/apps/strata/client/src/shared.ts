@@ -99,6 +99,8 @@ export interface LayerState {
   ids: string[];
   tilesets: Record<string, TilesetInfo>;
   wells: WellPoint[];
+  /** The outer rings of the area the step is about (the lease, or the drawn area), while the lease's wells layer is on: the layer is cut to it. */
+  aoi?: [number, number][][];
   /** The change polygons' table rows, while the change layer is on: the tooltip reads what the tiles do not carry. */
   changes?: ChangeRow[];
   /** The EMIT plumes' table rows, while the plume layer is on: the tooltip reads the distance to the nearest well. */

@@ -115,8 +115,7 @@
   },
   "naip_aoi_s": {
    "type": "webp",
-   "table": "scale_tiles_naip",
-   "archive": false
+   "table": "scale_tiles_naip"
   }
  }
 }

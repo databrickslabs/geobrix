@@ -110,6 +110,8 @@ test("hovering a change polygon says its acres, the flights it lies between and 
     return null;
   }, hit!.id);
   expect(where).not.toBeNull();
+  // The lease's wells are drawn over the polygons on this step too (they sit on the pads): they would answer the hover first, so they are put aside for this check.
+  await page.evaluate(() => (window as unknown as { __strataMap: Mlmap & { setLayoutProperty(l: string, p: string, v: string): void } }).__strataMap.setLayoutProperty("strata-lease_wells", "visibility", "none"));
   await page.mouse.move(where!.x - 3, where!.y - 3);
   await page.mouse.move(where!.x, where!.y);
   const tip = page.locator(".map-tip[data-layer='change']");

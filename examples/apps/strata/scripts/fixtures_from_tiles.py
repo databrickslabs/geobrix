@@ -39,6 +39,8 @@ VIEWPORT = (1920, 1080)
 TILESETS = {
     "terrain": ("terrain", "relief"),
     "naip": ("imagery",),
+    # The NAIP of the two counties of the scale tier (z8-18, 2.6 GB): the photo under the per-window one, so it is cut around every view that draws the photo.
+    "naip_aoi_s": ("imagery",),
     "naip_2012": ("naip2012",),
     "change": ("change",),
     "viewshed": ("viewshed",),
@@ -82,8 +84,8 @@ def view_bounds(view: dict) -> tuple[float, float, float, float]:
     return w, s, e, n
 
 
-def step_layers(step: dict) -> list[str]:
-    """The layers a step can draw: its own, those its switch can show (a `{year}` over each of its years), and the frames of a timelapse."""
+def step_layers_own(step: dict) -> list[str]:
+    """The layers a step names, those its switch can show and the frames of its timelapse: what it makes much of."""
     out = list(step.get("layers") or [])
     sw = step.get("switch")
     if sw:
@@ -94,15 +96,34 @@ def step_layers(step: dict) -> list[str]:
     return out
 
 
+def step_layers(step: dict) -> list[str]:
+    """The layers a step can draw: its own (see `step_layers_own`), and what the app adds to them."""
+    out = step_layers_own(step)
+    # What a lease holds is drawn on every step about a lease, and the photo of the two counties lies under the photo (client/src/map/layers.ts: stepLayers).
+    if step.get("lease") or step.get("aoi_switch"):
+        v = step.get("view") or {}
+        far = bool(v) and (float(v.get("zoom", 99)) < 12 or bool(v.get("pitch")))  # the new pads are drawn from zoom 12, square on (client/src/map/layers.ts: PADS_FROM_ZOOM)
+        out += ["lease_wells", "pipelines"] + ([] if far else ["change"])
+    if "imagery" in out:
+        out.append("imagery_aoi_s")
+    return out
+
+
 def windows(acts: list, layer_ids: tuple) -> list[tuple[tuple[float, float, float, float], float]]:
-    """`(bounds, zoom)` of every step view that draws one of `layer_ids`."""
+    """`(bounds, zoom)` of every step view that draws one of `layer_ids`.
+
+    A step that names the layer itself is cut two zooms past its view (the deepest the map asks for); a step that draws it only as what a lease holds (its wells,
+    its pipelines, its new pads) is cut to the zoom of its view, which keeps the sample small: a deeper zoom is drawn from the level above, and the touching tiles
+    of the frame are all there.
+    """
     out = []
     for a in acts:
         for s in a["steps"]:
             if s.get("view") and set(step_layers(s)) & set(layer_ids):
+                own = bool(set(step_layers_own(s)) & set(layer_ids))
                 for v in (s["view"], s.get("zoom_in")):
                     if v:
-                        out.append((view_bounds(v), float(v.get("fit", {}).get("maxZoom", v["zoom"]))))
+                        out.append((view_bounds(v), float(v.get("fit", {}).get("maxZoom", v["zoom"])) - (0 if own else 2)))
     return out
 
 
@@ -122,9 +143,13 @@ def cut(src: Path, wins: list, name: str) -> tuple[dict, dict, dict, int]:
                             x, y = t.x + dx, t.y + dy
                             if 0 <= x < 2**z and 0 <= y < 2**z:
                                 want.add((z, x, y))
-        everything = dict(all_tiles(MmapSource(f)))
-        tiles = {k: v for k, v in everything.items() if k in want}
-        whole = len(tiles) == len(everything)
+        # Streamed: an archive of the counties is gigabytes, and only the tiles of the windows are kept.
+        tiles, total = {}, 0
+        for k, v in all_tiles(MmapSource(f)):
+            total += 1
+            if k in want:
+                tiles[k] = v
+        whole = len(tiles) == total
     top = max((k[0] for k in tiles), default=zmin)
     while sum(len(v) for v in tiles.values()) > BUDGET * 0.97 and top > zmin:
         tiles = {k: v for k, v in tiles.items() if k[0] < top}
@@ -138,6 +163,10 @@ def write(path: Path, tiles: dict, header: dict, meta: dict, top: int, wins: lis
     boxes = [mercantile.bounds(x, y, z) for z, x, y in tiles]
     west, south = min(b.west for b in boxes), min(b.south for b in boxes)
     east, north = max(b.east for b in boxes), max(b.north for b in boxes)
+    # A window holds every tile of the archive that touches a frame it was cut for, so its box is the frames' as well as the tiles': where the real archive has no
+    # tile inside a frame, the sample is not short there, the data is not there.
+    for (w0, s0, e0, n0), _z in wins:
+        west, south, east, north = min(west, w0), min(south, s0), max(east, e0), max(north, n0)
     zmin = min(k[0] for k in tiles)
     with path.open("wb") as f:
         w = Writer(f)

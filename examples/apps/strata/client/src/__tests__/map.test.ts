@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { LAYER_DEFS, PALETTE, ROADS_MINZOOM, resolveLayers, sourceSpec, styleLayers, tilesetsOf } from "../map/layers";
+import { LAYER_DEFS, LEASE_CONTENTS, leaseLayers, PALETTE, ROADS_MINZOOM, resolveLayers, sourceSpec, styleLayers, tilesetsOf } from "../map/layers";
 import { HERO_AOI_WKT, makeLayerLoader, toWells } from "../map/loader";
 import { makeEngineProtocol, tileUrls, timedVolumeProtocol } from "../map/pmtilesSource";
 import { parseSourceHeader, TileTelemetry } from "../map/telemetry";
@@ -13,6 +13,23 @@ const INFO: Record<string, TilesetInfo> = {
   naip: { tileset: "naip", type: "jpeg", minzoom: 12, maxzoom: 14, bounds: [-103.7, 31.8, -103.5, 32], center: [-103.6, 31.9, 12] },
   hillshade: { tileset: "hillshade", type: "png", minzoom: 8, maxzoom: 14, bounds: [-103.7, 31.8, -103.5, 32], center: [-103.6, 31.9, 10] },
 };
+
+describe("what a lease holds", () => {
+  test("a step about a lease draws its wells, pipelines and new pads as well as its own layers, once, ", () => {
+    const own = ["imagery", "slope"];
+    const out = leaseLayers(own, "escarpment");
+    expect(out).toEqual(["imagery", "slope", ...LEASE_CONTENTS]);
+    expect(leaseLayers(["imagery", "change"], "hero")).toEqual(["imagery", "change", "lease_wells", "pipelines"]);
+    // from far out, or in 3D, the new pads are left off (too small to read, heavy tiles); the wells and pipelines stay
+    expect(leaseLayers(["relief"], "escarpment", { zoom: 10.6 })).toEqual(["relief", "lease_wells", "pipelines"]);
+    expect(leaseLayers(["imagery"], "escarpment", { zoom: 13.4, pitch: 72 })).toEqual(["imagery", "lease_wells", "pipelines"]);
+    expect(leaseLayers(["imagery"], "escarpment", { zoom: 12.94 })).toEqual(["imagery", ...LEASE_CONTENTS]);
+    // a step that is not about a lease is left as it is
+    const plain = ["surface", "wells"];
+    expect(leaseLayers(plain, undefined)).toBe(plain);
+    for (const id of LEASE_CONTENTS) expect(LAYER_DEFS[id], id).toBeDefined();
+  });
+});
 
 describe("layers", () => {
   test("every layer the act script names is known", () => {

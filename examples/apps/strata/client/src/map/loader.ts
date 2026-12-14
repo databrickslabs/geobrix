@@ -7,6 +7,7 @@ import { resolveLayers, tilesetsOf } from "./layers";
 import { clientCaches } from "../cache/registry";
 import { cacheEpoch, withEpoch } from "../cache/epoch";
 import { LruMap } from "./lru";
+import { wktRings } from "../../../server/aoiGeometry";
 
 /** Resolves a set of layer ids to what the map needs to draw them. */
 export interface LayerLoader {
@@ -245,6 +246,7 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
       });
     }
     const state: LayerState = { ids: defs.map((d) => d.id), tilesets, wells: points };
+    if (defs.some((d) => d.id === "lease_wells")) state.aoi = wktRings(aoiWkt);
     // The tooltip of a change polygon reads the table: a failed query leaves the tiles to draw, and is asked again next time.
     if (defs.some((d) => d.id === "change")) {
       state.changes = await changes().catch(() => {
@@ -310,7 +312,7 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
     load(ids, aoiWkt = HERO_AOI_WKT) {
       const defs = resolveLayers(ids);
       // The wells depend on the area, so a layer set with them is kept per area.
-      const key = defs.map((d) => d.id).join(",") + (defs.some((d) => d.id === "wells") ? `@${aoiWkt}` : "");
+      const key = defs.map((d) => d.id).join(",") + (defs.some((d) => d.id === "wells" || d.id === "lease_wells") ? `@${aoiWkt}` : "");
       return hold(
         layerSets.get(key),
         () => resolve(ids, aoiWkt, () => void Promise.resolve().then(() => layerSets.delete(key))),

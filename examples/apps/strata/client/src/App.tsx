@@ -4,6 +4,7 @@ import { attachDrawKeys, drawSession, pageOverlayOpen } from "./draw/session";
 import { StrataCtx } from "./context";
 import { acts, explainers, sources } from "./data";
 import type { BasemapChoice } from "./map/basemap";
+import { stepLayers as layersOfStep } from "./map/layers";
 import { fetchTilesetInfo, makeLayerLoader } from "./map/loader";
 import { gaugePolling, useGauges } from "./map/useGauges";
 import { MapStage } from "./map/MapStage";
@@ -74,7 +75,9 @@ export function App() {
   // A step with the two-lease switch frames the lease chosen (or the drawn area; the wells layer asks for it); the view object is the same each render, so the camera does not restart.
   const view = stepView(step, aoi, drawn);
   if (view && view !== held.current.view) held.current = { ...held.current, view };
-  if (step.layers && step.layers !== held.current.layers) held.current = { ...held.current, layers: step.layers };
+  // A step about a lease draws what the lease holds as well (its wells, its pipelines, its new pads), whatever else it makes much of.
+  const stepLayers = useMemo(() => (step.layers ? layersOfStep(step.layers, step.lease || step.aoi_switch ? "lease" : undefined, step.view) : undefined), [step.layers, step.lease, step.aoi_switch, step.view]);
+  if (stepLayers && stepLayers !== held.current.layers) held.current = { ...held.current, layers: stepLayers };
   const camera = held.current.view;
   const layers = held.current.layers;
 

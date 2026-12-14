@@ -126,6 +126,30 @@ export const countyStyle = (name: string, index = 0) => COUNTY_STYLE.find((c) =>
 /** Layers that a step draws with no style layer of their own (a data layer on the deck): they still have a legend entry, from `dataSwatches` in legend.ts. */
 export const DATA_LEGEND: readonly string[] = ["scale_change"];
 
+/**
+ * What a lease holds, drawn whenever that lease is the one a step is about: its wells (the dots of the lease's own query and the tiles' wells), its pipelines and its
+ * new pads (the change tiles). A step names the layers it makes much of; these are added to every step that is about a lease, so a lease never shows its wells on one
+ * step and not on the next. The step decides the emphasis, never whether the contents are there.
+ */
+export const LEASE_CONTENTS: readonly string[] = ["lease_wells", "pipelines", "change"];
+/**
+ * The layers a step draws: its own, the NAIP of the two counties under its photo (so the photo does not end at the edge of a window), and, for a step about a lease, what
+ * the lease holds. The per-window photo draws over the county one where both have a tile.
+ */
+export function stepLayers(layers: string[], lease: string | undefined, view?: { zoom: number; pitch?: number }): string[] {
+  const own = layers.includes("imagery") && !layers.includes("imagery_aoi_s") ? [...layers, "imagery_aoi_s"] : layers;
+  return leaseLayers(own, lease, view);
+}
+
+/** The new pads are drawn where a step looks at the lease from close by (from zoom 12, square on): a 10 km ring or a 3D view has pads too small to be read, and heavy tiles. */
+export const PADS_FROM_ZOOM = 12;
+
+/** The layers of a step about a lease: its own, then the lease's contents it does not name. A new array each call: the caller keeps one for a step (a memo of its own). */
+export function leaseLayers(layers: string[], lease: string | undefined, view?: { zoom: number; pitch?: number }): string[] {
+  const far = !!view && (view.zoom < PADS_FROM_ZOOM || !!view.pitch);
+  return lease ? [...layers, ...LEASE_CONTENTS.filter((id) => !layers.includes(id) && !(id === "change" && far))] : layers;
+}
+
 /** The pairs of flights the change polygons exist for (older, newer): the change overlay shows on these frames only. */
 export const CHANGE_PAIRS: [number, number][] = [[2012, 2024]];
 
@@ -148,6 +172,8 @@ export const LAYER_DEFS: Record<string, LayerDef> = {
   // The relief shaded from the elevation tiles (which cover the whole basin), where the hillshade tiles stop at the edge of their own window.
   relief: { id: "relief", tileset: "terrain", kind: "relief", order: 1.2 },
   imagery: { id: "imagery", tileset: "naip", kind: "raster", order: 0 },
+  // The NAIP of the two counties of the scale tier (z8-18): drawn under the per-window `naip`, so the photo does not stop at the edge of a window and has no dark band between the two.
+  imagery_aoi_s: { id: "imagery_aoi_s", tileset: "naip_aoi_s", kind: "raster", order: -0.1, optional: true },
   // The older flight, drawn by a second map over this one and cut at the swipe handle.
   // Methane seen from space (NASA EMIT plume complexes, coloured by GeoBrix): the enhancement as a picture, and the outline of each plume with what is near it.
   emit_ch4: { id: "emit_ch4", tileset: "emit_ch4", kind: "raster", order: 5.9, optional: true },
@@ -190,6 +216,8 @@ export const LAYER_DEFS: Record<string, LayerDef> = {
   // The ground newly disturbed between the two flights: polygons from the change task, id, acres, is_pad and has_well_100m on each.
   change: { id: "change", tileset: "change", kind: "vector", sourceLayer: "change", order: 6.5 },
   wells: { id: "wells", tileset: "vector_basin", kind: "vector", sourceLayer: "wells", order: 7 },
+  // The wells inside the lease a step is about (the same tiles, cut to the lease by a `within` filter that the controller sets from the step's area): not the basin's.
+  lease_wells: { id: "lease_wells", tileset: "vector_basin", kind: "vector", sourceLayer: "wells", order: 7.1 },
   // The screened cells of the basin: a square for each, coloured by how many of the eight classes of asset it holds. Drawn from a query, not tiles.
   screening: { id: "screening", kind: "cells", order: 5.5 },
   // Gauges are live dots from the telemetry replay, drawn by their own step.
@@ -222,6 +250,7 @@ export const LAYER_LABELS: Record<string, string> = {
   terrain: "3D terrain",
   relief: "Shaded relief",
   imagery: "Imagery",
+  imagery_aoi_s: "Imagery of the two counties",
   naip2012: "Older flight",
   viewshed: "Viewshed",
   isobands: "Elevation bands",
@@ -238,6 +267,7 @@ export const LAYER_LABELS: Record<string, string> = {
   roads: ROADS_LEGEND,
   pipelines: "Pipelines",
   wells: "Wells",
+  lease_wells: "Wells of the lease",
   gauges: "Gauges",
 };
 
@@ -288,13 +318,18 @@ export const RASTER_LEGEND: Record<string, RasterLegend> = {
   viewshed: { kind: "class", classes: [{ color: VIEWSHED_COLOR, label: "Visible from the pad" }, { color: CLEAR, label: "Not visible" }] },
   hillshade: { kind: "ramp", stops: [{ at: "shadow", color: "#000000" }, { at: "light", color: "#ffffff" }], unit: "shaded 10 m elevation" },
   imagery: { kind: "image", label: "Aerial photo, NAIP" },
+  imagery_aoi_s: { kind: "image", label: "Aerial photo, NAIP" },
 };
 
 /** The style layers the legend leaves out of its symbols (the outlines that only separate or mark squares). They are still listed in their entry. */
 export const LEGEND_SKIP = ["strata-screening-line", "strata-screening-pick", "strata-surface-fill-legacy", "strata-surface-line-legacy"];
 
 /** A line under a layer's symbols, where the layer needs one. */
-export const LEGEND_NOTES: Record<string, string> = { surface: TEXAS_NOTE, screening: `One point for each class a square holds: ${CLASSES_IN_WORDS}.` };
+export const LEGEND_NOTES: Record<string, string> = {
+  surface: TEXAS_NOTE,
+  screening: `One point for each class a square holds: ${CLASSES_IN_WORDS}.`,
+  relief_basin: "The 10 m elevation, drawn at every zoom; where the 1 m data of a lease or county has no tiles (the far south of Ward) this is what shows, enlarged.",
+};
 
 /** What a layer is, for its chip's tooltip: a label and a line. */
 export const LAYER_TIPS: Record<string, string> = {
@@ -329,6 +364,7 @@ export const LAYER_TIPS: Record<string, string> = {
   roads: "Roads\nShown from zoom 9",
   pipelines: "Pipelines\nLines in the pipeline layer",
   wells: "Wells\nOne dot for each well",
+  lease_wells: "Wells of the lease\nThe wells inside the lease the step is about, one dot for each",
   gauges: "Gauges\nLatest stream and reservoir readings",
 };
 
@@ -406,6 +442,8 @@ export function styleLayers(def: LayerDef, theme: MapTheme = "dark"): Record<str
       return [{ id: `strata-${def.id}`, type: "raster", source, minzoom: LRM_FIRST_ZOOM, paint: { "raster-opacity": 1, "raster-fade-duration": 150 } }];
     case "imagery":
       return [{ id: "strata-imagery", type: "raster", source, paint: { "raster-opacity": 1, "raster-fade-duration": 150 } }];
+    case "imagery_aoi_s":
+      return [{ id: "strata-imagery_aoi_s", type: "raster", source, paint: { "raster-opacity": 1, "raster-fade-duration": 150 } }];
     case "change":
     case "change_aoi_s": {
       // A new pad with no well record within 100 m is gold; any other new pad is the lava of the story; larger disturbance is coral.
@@ -508,6 +546,22 @@ export function styleLayers(def: LayerDef, theme: MapTheme = "dark"): Record<str
             "circle-stroke-color": c.coral,
             "circle-stroke-width": theme === "light" ? 0.8 : 0.6,
             "circle-opacity": 0.95,
+          },
+        },
+      ];
+    case "lease_wells":
+      return [
+        {
+          id: "strata-lease_wells",
+          type: "circle",
+          ...base,
+          filter: ["==", ["geometry-type"], "Point"],
+          paint: {
+            "circle-color": c.lava,
+            "circle-radius": ["interpolate", ["linear"], ["zoom"], 8, 2.2, 12, 3.4, 16, 6],
+            "circle-stroke-color": theme === "light" ? "#ffffff" : c.gold,
+            "circle-stroke-width": 1,
+            "circle-opacity": 1,
           },
         },
       ];

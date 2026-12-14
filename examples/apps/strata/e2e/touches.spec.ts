@@ -12,7 +12,7 @@ interface Report {
 }
 
 /** In the page: for each tile source the style draws, the tiles of the zoom it is drawn at that touch the viewport (edges included) against the tiles the map holds. */
-async function probe(page: Page, info: Record<string, { bounds: number[]; minzoom: number; maxzoom: number }>): Promise<Report> {
+async function probe(page: Page, info: Record<string, { bounds: number[]; minzoom: number; maxzoom: number; window?: boolean }>): Promise<Report> {
   return page.evaluate((info) => {
     const m = (window as unknown as { __strataMap: any }).__strataMap; // eslint-disable-line @typescript-eslint/no-explicit-any
     const w = m.getCanvas().clientWidth;
@@ -52,6 +52,8 @@ async function probe(page: Page, info: Record<string, { bounds: number[]; minzoo
       // MapLibre draws a vector source past its last level from tiles it cuts out of that level (zoomLevelsToOverscale, 4 levels under the map's own top zoom)
       const zz = src.type === "vector" ? Math.min(Math.max(inf.maxzoom, m.getMaxZoom() - 4), z) : Math.min(inf.maxzoom, z);
       if (pitched) {
+        // a sample window holds the tiles of the frames it was cut for, not the ground of its box: the whole archive is held to every ground point, a window to the tiles it has
+        if (inf.window || src.type === "vector") continue; // a vector archive has a tile only where it has features: the ground is held to the rasters
         const [bw, bs, be, bn] = inf.bounds;
         let inBox = 0;
         let uncovered = 0;

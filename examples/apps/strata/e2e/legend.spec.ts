@@ -8,9 +8,9 @@ const labels = (page: Page) => page.locator(".map-legend .legend-chip .legend-la
 const STEPS: [string, string[]][] = [
   ["basin-map", ["Wells", "Pipelines", "roads", "Public and trust land", "Watersheds"]],
   ["reg-zoom", ["Wells", "roads", "Public and trust land"]],
-  ["ras-change", ["New ground", "Imagery"]],
-  ["ras-viewshed", ["Viewshed", "Shaded relief"]],
-  ["eng-tiles", ["Wells", "Public and trust land"]],
+  ["ras-change", ["Wells of the lease", "New ground", "Pipelines", "Imagery"]],
+  ["ras-viewshed", ["Wells of the lease", "Pipelines", "Viewshed", "Shaded relief"]],
+  ["eng-tiles", ["Wells of the lease", "Wells", "New ground", "Pipelines", "Public and trust land"]],
 ];
 
 for (const [id, want] of STEPS) {
@@ -63,7 +63,7 @@ test("the two counties of the scale step are each named in the legend, in their 
   await expect.poll(() => labels(page), { timeout: 30000 }).toContain("The two counties");
   const entry = page.locator('.legend-chip[data-layer="scale_change"]');
   await expect(entry.locator(".lg-words")).toHaveText(["Loving County, TX", "Ward County, TX", "A change polygon, until its tiles take over at z10"]);
-  const colours = await entry.locator('.lg-swatch-row[data-kind="line"] .lg-line').evaluateAll((els) => els.map((e) => getComputedStyle(e).borderTopColor));
+  const colours = await entry.locator('.lg-swatch-row[data-kind="fill"] .lg-fill').evaluateAll((els) => els.map((e) => getComputedStyle(e).borderTopColor));
   expect(colours).toHaveLength(2);
   expect(colours[0]).not.toBe(colours[1]);
 });

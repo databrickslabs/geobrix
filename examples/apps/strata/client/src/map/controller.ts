@@ -242,9 +242,13 @@ export const createMapController: ControllerFactory = async (container, initial)
         getText: (d: { style: { label: string } }) => d.style.label,
         getColor: (d: { style: { color: "blue" | "lilac" | "mint" | "gold" } }) => [...rgb(c[d.style.color]), 255],
         getSize: 14,
+        sizeUnits: "pixels",
+        getTextAnchor: "middle",
+        getAlignmentBaseline: "center",
+        fontFamily: "-apple-system, system-ui, sans-serif",
         fontWeight: 700,
         outlineWidth: 3,
-        outlineColor: drawTheme === "light" ? [255, 255, 255, 230] : [10, 22, 26, 230],
+        outlineColor: drawTheme === "light" ? [244, 241, 236, 235] : [15, 30, 36, 235],
         fontSettings: { sdf: true },
         pickable: false,
       }),
@@ -361,7 +365,7 @@ export const createMapController: ControllerFactory = async (container, initial)
       }
       map.setTerrain({ source: "terrain", exaggeration: TERRAIN_EXAGGERATION });
       terrainCtl = terrainControl();
-      map.addControl(terrainCtl as never, "top-left");
+      map.addControl(terrainCtl as never, "top-right");
     } else {
       map.setTerrain(null);
       if (terrainCtl) map.removeControl(terrainCtl as never);
@@ -633,10 +637,18 @@ export const createMapController: ControllerFactory = async (container, initial)
         }),
     ];
     mark();
+    applyLeaseFilter(state.aoi);
     gaugesOn = state.ids.includes("gauges");
     drawTheme = theme;
     render();
     schedule();
+  }
+
+  /** The lease's wells are the basin's wells cut to the area of the step: a `within` filter on the one set of tiles, so it holds under the 3D terrain too. */
+  function applyLeaseFilter(aoi: LayerState["aoi"]): void {
+    if (!map.getLayer("strata-lease_wells") || !aoi?.length) return;
+    const poly = { type: "MultiPolygon", coordinates: aoi.map((ring) => [[...ring, ring[0]]]) };
+    map.setFilter("strata-lease_wells", ["all", ["==", ["geometry-type"], "Point"], ["within", poly as never]] as never);
   }
 
   // The draw tool: the map's mouse events go to it while it is on.

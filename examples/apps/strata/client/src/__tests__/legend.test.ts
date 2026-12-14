@@ -3,7 +3,7 @@
 import { describe, expect, test } from "vitest";
 import { colorsOf, isCover, legendEntries, numberAt, photoCovered, type LegendEntry, type Swatch } from "../map/legend";
 import acts from "../../../content/acts.yaml?raw";
-import { COUNTY_STYLE, DATA_LEGEND, LAYER_DEFS, LAYER_LABELS, LEGEND_SKIP, PALETTE, RASTER_LEGEND, screeningRamp, styleLayers, type MapTheme } from "../map/layers";
+import { COUNTY_STYLE, DATA_LEGEND, LAYER_DEFS, LEASE_CONTENTS, LAYER_LABELS, LEGEND_SKIP, PALETTE, RASTER_LEGEND, screeningRamp, styleLayers, type MapTheme } from "../map/layers";
 
 const ALL = Object.keys(LAYER_DEFS);
 const tilesets = Object.fromEntries(Object.values(LAYER_DEFS).flatMap((d) => (d.tileset ? [[d.tileset, {}]] : [])));
@@ -21,10 +21,12 @@ describe("the legend", () => {
     for (const id of ALL) {
       const styled = styleOf(id, theme).map((l) => l.id);
       if (!styled.length) continue;
-      const e = es.find((x) => x.id === id);
+      // The photo of the two counties lies under the photo of a window and is listed with it: one entry, which turns both off.
+      const e = es.find((x) => x.id === id) ?? (id === "imagery_aoi_s" ? es.find((x) => x.id === "imagery") : undefined);
       expect(e, `${id} has an entry`).toBeTruthy();
-      expect(e!.styleIds, id).toEqual(styled);
-      expect(e!.label, id).toBe(LAYER_LABELS[id] ?? id);
+      if (id === "imagery_aoi_s") expect(e!.styleIds).toContain(styled[0]);
+      else expect(e!.styleIds, id).toEqual(id === "imagery" ? [...styled, "strata-imagery_aoi_s"] : styled);
+      expect(e!.label, id).toBe(id === "imagery_aoi_s" ? LAYER_LABELS.imagery : (LAYER_LABELS[id] ?? id));
     }
   });
 
@@ -152,7 +154,7 @@ describe("the legend never lists what the mode hides", () => {
 });
 
 describe("every layer a step draws has a legend entry", () => {
-  const drawn = [...new Set([...acts.matchAll(/layers:\s*\[([^\]]*)\]/g)].flatMap((m) => m[1].split(",").map((x) => x.trim())).filter(Boolean))];
+  const drawn = [...new Set([...acts.matchAll(/layers:\s*\[([^\]]*)\]/g)].flatMap((m) => m[1].split(",").map((x) => x.trim())).filter(Boolean).concat(LEASE_CONTENTS))];
   const nameless = (id: string) => LAYER_DEFS[id]?.kind === "none" || LAYER_DEFS[id]?.kind === "compare";
 
   test.each(drawn.filter((id) => LAYER_DEFS[id] && !nameless(id)))("%s, named by a step, is listed with the data present", (id) => {
@@ -169,9 +171,10 @@ describe("every layer a step draws has a legend entry", () => {
   test("the two counties each have their own symbol and name, and the colours differ in both themes", () => {
     for (const theme of ["dark", "light"] as const) {
       const [e] = legendEntries(["scale_change"], { theme, zoom: 8, tilesets, hasData: () => true });
-      const lines = e.swatches.filter((s) => s.kind === "line") as Extract<Swatch, { kind: "line" }>[];
+      const lines = e.swatches.filter((s) => s.kind === "fill") as Extract<Swatch, { kind: "fill" }>[];
       expect(lines.map((l) => l.label)).toEqual(COUNTY_STYLE.map((k) => k.label));
       expect(new Set(lines.map((l) => l.color)).size).toBe(COUNTY_STYLE.length);
+      expect(e.zooms, "a data layer has no zoom range of its own").toBeUndefined();
       expect(e.swatches.some((s) => s.kind === "point")).toBe(true);
     }
   });

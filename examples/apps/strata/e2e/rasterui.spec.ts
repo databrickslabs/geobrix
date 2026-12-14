@@ -4,6 +4,9 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { hashOf, openApp, watch } from "./helpers";
 
+/** The legend rows of the picture the step is about: what a lease holds (its wells, pipelines and new pads) is on every step about a lease and is checked on its own. */
+const picture = (page: Page) => page.locator(".map-legend .legend-chip:not([data-layer=\"lease_wells\"]):not([data-layer=\"pipelines\"]):not([data-layer=\"change\"]) .legend-label");
+
 const opacity = (page: Page, year: number) => page.evaluate((y) => (window as unknown as { __strataMap: { getPaintProperty(l: string, p: string): number } }).__strataMap.getPaintProperty(`strata-tl_${y}`, "raster-opacity"), year);
 
 test("the timelapse: a slider over every flight, play and pause, the year, and each frame's tiles loaded before it shows", async ({ page }) => {
@@ -14,7 +17,7 @@ test("the timelapse: a slider over every flight, play and pause, the year, and e
   const slider = bar.getByRole("slider", { name: "Flight year" });
   await expect(slider).toHaveAttribute("max", "6");
   // The legend lists the frame in view, not the photo under it.
-  await expect(page.locator(".map-legend .legend-chip .legend-label")).toHaveText(["Aerial photo, 2024"]);
+  await expect(picture(page)).toHaveText(["Aerial photo, 2024"]);
   // The newest flight is the frame it opens on, and only that frame is drawn.
   await expect(bar.locator("output")).toHaveText("2024");
   await expect.poll(() => opacity(page, 2024)).toBe(1);
@@ -78,11 +81,11 @@ test("the local relief: over the photo or bare, each choice has its tiles and it
   // The other choice is not listed while it is not the one shown; choosing it swaps them. The legend lists only what is seen: the relief covers the photo
   // (the blend has it in), so neither the photo nor the photo basemap under it is listed in either mode.
   await expect(page.locator('.legend-chip[data-layer="lrm"]')).toHaveCount(0);
-  await expect(page.locator(".map-legend .legend-chip .legend-label")).toHaveText(["Local relief over imagery"]);
+  await expect(picture(page)).toHaveText(["Local relief over imagery"]);
   await expect(page.locator(".map-legend [data-basemap-note]")).toHaveCount(0);
   await sw.locator('[data-option="bare"]').click();
   await expect(page.locator('.legend-chip[data-layer="lrm"]')).toBeVisible();
-  await expect(page.locator(".map-legend .legend-chip .legend-label")).toHaveText(["Local relief"]);
+  await expect(picture(page)).toHaveText(["Local relief"]);
   await expect(page.locator(".map-legend [data-basemap-note]")).toHaveCount(0);
   await expect(page.locator('.legend-chip[data-layer="lrm_naip"]')).toHaveCount(0);
   const hidden = await page.evaluate(() => (window as unknown as { __strataMap: { getLayoutProperty(l: string, p: string): string | undefined } }).__strataMap.getLayoutProperty("strata-lrm_naip", "visibility"));
@@ -101,13 +104,13 @@ test("the bands switch: true colour, false-colour infrared and NDVI are all ther
   await expect(sw.locator('button[data-year="2012"]')).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator('.legend-chip[data-layer="ndvi_2012"]')).not.toHaveAttribute("data-building", "1");
   // The NDVI picture covers the photo, so the legend lists it alone, with the ticks where the colour changes.
-  await expect(page.locator(".map-legend .legend-chip .legend-label")).toHaveText(["NDVI, 2012"]);
+  await expect(picture(page)).toHaveText(["NDVI, 2012"]);
   await expect(page.locator('.legend-chip[data-layer="ndvi_2012"] .lg-words')).toHaveText("-0.075 to 0 to 0.12 to 0.36 · NDVI");
   await sw.locator('[data-option="cir"]').click();
   await expect(page.locator('.legend-chip[data-layer="cir_2012"]')).not.toHaveAttribute("data-building", "1");
-  await expect(page.locator(".map-legend .legend-chip .legend-label")).toHaveText(["False-colour infrared, 2012"]);
+  await expect(picture(page)).toHaveText(["False-colour infrared, 2012"]);
   await sw.locator('button[data-year="2024"]').click();
-  await expect(page.locator(".map-legend .legend-chip .legend-label")).toHaveText(["False-colour infrared, 2024"]);
+  await expect(picture(page)).toHaveText(["False-colour infrared, 2024"]);
   await sw.locator('[data-option="rgb"]').click();
   await expect(page.locator('.legend-chip[data-layer="imagery"]')).toBeVisible();
 });

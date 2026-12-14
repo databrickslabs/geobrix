@@ -220,9 +220,15 @@ test("a raster layer says which layer it is, and what it shows", async ({ page }
   await openApp(page, { hash: hashOf("ras-tiles"), query: "e2e=1" });
   await mapReady(page);
   const o = await origin(page);
-  // A spot with no vector feature on it: the raster on top answers.
-  await page.mouse.move(o.x + 400, o.y + 200);
-  await page.mouse.move(o.x + 410, o.y + 205, { steps: 2 });
+  // A spot with no vector feature on it (the wells, the pipelines and the new pads of the lease are drawn too): the raster on top answers.
+  const spot = await page.evaluate(() => {
+    const m = (window as unknown as { __strataMap: any }).__strataMap; // eslint-disable-line @typescript-eslint/no-explicit-any
+    const vec = m.getStyle().layers.filter((l: { type: string; id: string }) => ["circle", "line", "fill"].includes(l.type) && l.id.startsWith("strata-")).map((l: { id: string }) => l.id);
+    for (let y = 200; y < 460; y += 12) for (let x = 400; x < 760; x += 12) if (m.queryRenderedFeatures([x - 6, y - 6, x + 16, y + 16].length ? [[x - 6, y - 6], [x + 16, y + 16]] : [x, y], { layers: vec }).length === 0) return { x, y };
+    return { x: 400, y: 200 };
+  });
+  await page.mouse.move(o.x + spot.x, o.y + spot.y);
+  await page.mouse.move(o.x + spot.x + 6, o.y + spot.y + 3, { steps: 2 });
   await expect(tip(page).first()).toBeVisible();
   await expect(tip(page).first().locator(".tip-title")).toHaveText(/^(Imagery|Hillshade|Slope over 10%)$/);
   await expect(tip(page).first().locator("dt")).toHaveText("Shows");
@@ -241,7 +247,7 @@ const CHROME: { name: string; hash?: string; query?: string; locator: Loc; label
   { name: "the basemap select", locator: (p) => p.locator(".foot select").nth(1), label: /Gray follows the theme/ },
   { name: "the theme toggle", locator: (p) => p.locator(".theme-toggle"), label: /^Light or dark/ },
   { name: "an act tab", locator: (p) => p.locator(".acts a, nav a").nth(1), label: /./ },
-  { name: "a layer in the layer list", hash: hashOf("ras-tiles"), locator: (p) => p.locator(".map-legend .legend-chip:has(.hood-mark)").first(), label: /./, focus: (p) => p.locator(".map-legend .legend-chip .lg-toggle").first(), same: false },
+  { name: "a layer in the layer list", hash: hashOf("ras-tiles"), locator: (p) => p.locator('.map-legend .legend-chip[data-layer="lease_wells"]'), label: /./, focus: (p) => p.locator('.map-legend .legend-chip[data-layer="lease_wells"] .lg-toggle'), same: false },
   { name: "the zoom readout", hash: hashOf("reg-zoom"), locator: (p) => p.locator(".zoom-readout"), label: /^Zoom level of the map now/, focus: false },
   { name: "the Live or recorded switch in the presenter menu", query: "presenter=1", locator: (p) => p.locator(".presenter-menu button[role=switch], [role=dialog] button[role=switch]").first(), label: /Live or recorded/ },
 ];

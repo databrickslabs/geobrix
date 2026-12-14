@@ -288,7 +288,7 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
   const frames = timelapse ? TIMELAPSE_YEARS.map(frameLayer) : [];
   // What the legend lists: the layers of the step, less the switch's other choices, less the frames not in view, the photo under a frame that is in view, and the change overlay only while it is shown.
   const covered = !!applied && photoCovered(allLayers.filter((id) => !switchOff.includes(id)), applied.tilesets);
-  const listed = allLayers.filter((id) => !switchOff.includes(id) && !(covered && id === "imagery") && !(frames.includes(id) && id !== (shown === null ? "" : frameLayer(shown))) && !(timelapse && shown !== null && id === "imagery") && !(timelapse && id === "change" && !changeShown));
+  const listed = allLayers.filter((id) => !switchOff.includes(id) && !(covered && (id === "imagery" || id === "imagery_aoi_s")) && !(frames.includes(id) && id !== (shown === null ? "" : frameLayer(shown))) && !(timelapse && shown !== null && (id === "imagery" || id === "imagery_aoi_s")) && !(timelapse && id === "change" && !changeShown));
   const entries = useMemo(
     () =>
       applied

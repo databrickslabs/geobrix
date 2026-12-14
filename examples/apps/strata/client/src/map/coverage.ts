@@ -22,13 +22,24 @@ export function tileFraction(lng: number, lat: number, z: number): { x: number; 
   return { x: ((lng + 180) / 360) * n, y: ((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2) * n };
 }
 
-/** The tiles of a zoom that the bounds intersect, plus `buffer` whole tiles on every side, held to the world. */
+/**
+ * The tiles of a zoom that the bounds touch or intersect, plus `buffer` whole tiles on every side, held to the world. The edges are inclusive: a tile that only shares
+ * an edge with the bounds (the bounds' west edge lies exactly on the line between tile x - 1 and x) is in the range, so no tile is dropped for being only on the edge.
+ */
 export function tileRange(bounds: Bounds, z: number, buffer = 0): TileRange {
   const n = 2 ** z;
   const nw = tileFraction(bounds[0], bounds[3], z);
   const se = tileFraction(bounds[2], bounds[1], z);
   const clamp = (v: number) => Math.max(0, Math.min(n - 1, v));
-  return { z, x0: clamp(Math.floor(nw.x) - buffer), x1: clamp(Math.floor(se.x) + buffer), y0: clamp(Math.floor(nw.y) - buffer), y1: clamp(Math.floor(se.y) + buffer) };
+  return { z, x0: clamp(Math.ceil(nw.x) - 1 - buffer), x1: clamp(Math.floor(se.x) + buffer), y0: clamp(Math.ceil(nw.y) - 1 - buffer), y1: clamp(Math.floor(se.y) + buffer) };
+}
+
+/** Whether tile `z/x/y` touches or intersects the bounds, edges included. */
+export function touches(tile: string, bounds: Bounds): boolean {
+  const [z, x, y] = tile.split("/").map(Number);
+  const nw = tileFraction(bounds[0], bounds[3], z);
+  const se = tileFraction(bounds[2], bounds[1], z);
+  return x <= se.x && x + 1 >= nw.x && y <= se.y && y + 1 >= nw.y;
 }
 
 /** Every `z/x/y` of a range. */

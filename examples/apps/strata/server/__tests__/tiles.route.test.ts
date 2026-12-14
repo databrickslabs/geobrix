@@ -61,6 +61,21 @@ describe("the tile route", () => {
     expect(viaEngine.status).toBe(204);
   });
 
+  test("the first and last zoom of the archive are served, and a tile far outside its header box is served when the archive has it: the route has no box or centre rule", async () => {
+    const volume = okVolume();
+    const route = makeTilesRoute({ volume });
+    for (const z of [INFO.minzoom, INFO.maxzoom]) {
+      const res = await route.get("volume", "vector_basin", z, 0, 0);
+      expect(res.status, `z${z}`).toBe(200);
+    }
+    expect((await route.get("volume", "vector_basin", INFO.minzoom - 1, 0, 0)).status).toBe(204);
+    expect((await route.get("volume", "vector_basin", INFO.maxzoom + 1, 0, 0)).status).toBe(204);
+    // 12/0/0 lies nowhere near the header box (-105..-102, 30..33): the archive has it, so it is served.
+    const far = await route.get("rt", "vector_basin", 12, 0, 0);
+    expect(far.status).toBe(200);
+    expect(far.body.length).toBeGreaterThan(0);
+  });
+
   test("engine tile slower than the timeout falls back to the volume", async () => {
     const route = makeTilesRoute({ engine: slowEngine(3000), volume: okVolume(), timeoutMs: 1500 });
     const t0 = performance.now();

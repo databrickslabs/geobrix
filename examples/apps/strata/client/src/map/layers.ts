@@ -109,6 +109,22 @@ export const TIMELAPSE_YEARS: readonly number[] = [2012, 2014, 2016, 2018, 2020,
 export const timelapseTileset = (year: number): string => `naip_lease_a_${year}`;
 /** The layer id of a frame of the timelapse. */
 export const frameLayer = (year: number): string => `tl_${year}`;
+/** The map zoom the local relief starts at: its archive starts at level 14 (`lrm`, `lrm_naip`), and a 256 px raster source draws a level from half a zoom before it (MapLibre rounds the zoom of a raster source). */
+export const LRM_FIRST_ZOOM = 13.5;
+
+/**
+ * The two counties of the scale tier, each its own colour, with the name the map and the legend say. The names are the `name` of `scale_aoi` (county rows, in AOI-S);
+ * a county the table adds later gets the next colour and its own name.
+ */
+export const COUNTY_STYLE: { name: string; label: string; color: "blue" | "lilac" | "mint" | "gold" }[] = [
+  { name: "Loving", label: "Loving County, TX", color: "blue" },
+  { name: "Ward", label: "Ward County, TX", color: "lilac" },
+];
+export const countyStyle = (name: string, index = 0) => COUNTY_STYLE.find((c) => c.name === name) ?? { name, label: `${name} County`, color: (["mint", "gold", "blue", "lilac"] as const)[index % 4] };
+
+/** Layers that a step draws with no style layer of their own (a data layer on the deck): they still have a legend entry, from `dataSwatches` in legend.ts. */
+export const DATA_LEGEND: readonly string[] = ["scale_change"];
+
 /** The pairs of flights the change polygons exist for (older, newer): the change overlay shows on these frames only. */
 export const CHANGE_PAIRS: [number, number][] = [[2012, 2024]];
 
@@ -189,6 +205,7 @@ export function roadWidth(scale: number, zoomFactor: number): unknown[] {
 
 /** What a layer is called in the layer list, where it has a marker. */
 export const LAYER_LABELS: Record<string, string> = {
+  scale_change: "The two counties",
   emit_ch4: "Methane (EMIT)",
   emit_plumes: "Methane plumes",
   wells_dim: "Wells of the basin",
@@ -280,6 +297,7 @@ export const LEGEND_NOTES: Record<string, string> = { surface: TEXAS_NOTE };
 
 /** What a layer is, for its chip's tooltip: a label and a line. */
 export const LAYER_TIPS: Record<string, string> = {
+  scale_change: "The two counties\nLoving and Ward, each in its own colour, and a dot for each change polygon until its tiles take over",
   wells_dim: "Wells of the basin\nOne dot for each well, dimmed: the ones near the plume have a halo",
   emit_assets: "Within 1 km of the plume\nA halo on each well, an outline on each pad, and a dashed line 1 km from the plume",
   emit_ch4: "Methane (EMIT)\nNASA EMIT methane enhancement from the space station, in ppm·m: a lead to check on the ground",
@@ -383,7 +401,8 @@ export function styleLayers(def: LayerDef, theme: MapTheme = "dark"): Record<str
       return [{ id: `strata-${def.id}`, type: "raster", source, paint: { "raster-opacity": 1, "raster-fade-duration": 150 } }];
     case "lrm":
     case "lrm_naip":
-      return [{ id: `strata-${def.id}`, type: "raster", source, minzoom: 14, paint: { "raster-opacity": 1, "raster-fade-duration": 150 } }];
+      // From the zoom its first tile level is asked for: a 256 px raster source draws level z from the map zoom z - 0.5, so a gate at z would hide a tile that is loaded.
+      return [{ id: `strata-${def.id}`, type: "raster", source, minzoom: LRM_FIRST_ZOOM, paint: { "raster-opacity": 1, "raster-fade-duration": 150 } }];
     case "imagery":
       return [{ id: "strata-imagery", type: "raster", source, paint: { "raster-opacity": 1, "raster-fade-duration": 150 } }];
     case "change":

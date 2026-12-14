@@ -23,7 +23,7 @@ import { archiveUrl } from "./pmtilesSource";
 import { cellCard, DEF_OF_SOURCE_LAYER, defOfStyleLayer, gaugeCard, isCellSource, notVisibleCard, padCard, rasterCard, tileCard, viewshedCard, wellCard, type FeatureCard } from "./featureCards";
 import { liveCamera, zoomText } from "./liveCamera";
 import { anyPulsing, gaugeLayers, PULSE_MS, type GaugeFrame } from "./liveGauges";
-import { PALETTE, resolveLayers, sourceSpec, styleLayers, TERRAIN_EXAGGERATION, type MapTheme } from "./layers";
+import { countyStyle, PALETTE, resolveLayers, sourceSpec, styleLayers, TERRAIN_EXAGGERATION, type MapTheme } from "./layers";
 import { makeEngineProtocol, retryingPmtiles, timedVolumeProtocol, tileUrls } from "./pmtilesSource";
 import { telemetry } from "./telemetry";
 
@@ -224,8 +224,26 @@ export const createMapController: ControllerFactory = async (container, initial)
     const c = PALETTE[drawTheme];
     const z = map.getZoom();
     const [r, g, b] = rgb(c.lava);
+    const counties = scaleChange.counties.map((k, i) => ({ ...k, style: countyStyle(k.name, i) }));
+    const centre = (ring: [number, number][]): [number, number] => [ring.reduce((a, p) => a + p[0], 0) / ring.length, ring.reduce((a, p) => a + p[1], 0) / ring.length];
     return [
-      new PathLayer({ id: `aois-outline-${drawTheme}`, data: scaleChange.rings.map((path) => ({ path })), getPath: (d: { path: [number, number][] }) => d.path, getColor: [...rgb(c.blue), 220], getWidth: 1.6, widthUnits: "pixels", jointRounded: true, pickable: false }),
+      // each county in its own colour (the legend names them), a light wash inside, and the name where the county is while the map is out far enough to see both
+      new PolygonLayer({ id: `aois-wash-${drawTheme}`, data: counties, getPolygon: (d: { ring: [number, number][] }) => d.ring, getFillColor: (d: { style: { color: "blue" | "lilac" | "mint" | "gold" } }) => [...rgb(c[d.style.color]), 26], stroked: false, pickable: false }),
+      new PathLayer({ id: `aois-outline-${drawTheme}`, data: counties, getPath: (d: { ring: [number, number][] }) => d.ring, getColor: (d: { style: { color: "blue" | "lilac" | "mint" | "gold" } }) => [...rgb(c[d.style.color]), 235], getWidth: 1.8, widthUnits: "pixels", jointRounded: true, pickable: false }),
+      new TextLayer({
+        id: `aois-names-${drawTheme}`,
+        data: counties,
+        visible: z < TILES_FROM_ZOOM + 0.4,
+        getPosition: (d: { ring: [number, number][] }) => centre(d.ring),
+        getText: (d: { style: { label: string } }) => d.style.label,
+        getColor: (d: { style: { color: "blue" | "lilac" | "mint" | "gold" } }) => [...rgb(c[d.style.color]), 255],
+        getSize: 14,
+        fontWeight: 700,
+        outlineWidth: 3,
+        outlineColor: drawTheme === "light" ? [255, 255, 255, 230] : [10, 22, 26, 230],
+        fontSettings: { sdf: true },
+        pickable: false,
+      }),
       new ScatterplotLayer({
         id: `aois-dots-${drawTheme}`,
         data: scaleChange.dots,

@@ -65,6 +65,11 @@ export function toRings(rows: Row[]): [number, number][][] {
   return rings;
 }
 
+/** The outer ring of each county of the rows, with the county's name: the two counties are drawn each in its own colour and named. A row that does not parse is left out. */
+export function toCounties(rows: Row[]): { name: string; ring: [number, number][] }[] {
+  return rows.flatMap((r) => toRings([r]).map((ring) => ({ name: String(r.name ?? ""), ring })));
+}
+
 /** A dot for each change polygon: its place and its acres. */
 export function toDots(rows: Row[]): { lon: number; lat: number; acres: number }[] {
   return rows.flatMap((r) => {
@@ -107,7 +112,7 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
   let info: Held<Record<string, TilesetInfo>> | null = null;
   const wellsByAoi = new LruMap<string, Held<WellPoint[]>>(LOADER_AREAS);
   let changeRows: Held<ChangeRow[]> | null = null;
-  let aoiSRows: Held<{ rings: [number, number][][]; dots: { lon: number; lat: number; acres: number }[] }> | null = null;
+  let aoiSRows: Held<{ rings: [number, number][][]; counties: { name: string; ring: [number, number][] }[]; dots: { lon: number; lat: number; acres: number }[] }> | null = null;
   let aoiSMeta: Held<ChangeRow[]> | null = null;
   let plumeRows: Held<PlumeRow[]> | null = null;
   let plumeAssetRows: Held<PlumeAssets | null> | null = null;
@@ -172,7 +177,7 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
       aoiSRows,
       async () => {
         const [outline, dots] = await Promise.all([queries.run("scale_aoi_s_outline"), queries.run("scale_change_centroids")]);
-        return { rings: toRings(outline.rows), dots: toDots(dots.rows) };
+        return { rings: toRings(outline.rows), counties: toCounties(outline.rows), dots: toDots(dots.rows) };
       },
       (h) => {
         aoiSRows = h;

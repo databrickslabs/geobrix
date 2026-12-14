@@ -72,7 +72,7 @@ test("the local relief: over the photo or bare, each choice has its tiles and it
   const entry = page.locator('.legend-chip[data-layer="lrm_naip"]');
   await expect(entry).not.toHaveAttribute("data-building", "1");
   await expect(entry.locator(".lg-words")).toContainText("-1.5 to -0.3 to 0 to 0.3 to 1.5 · m above or below the 30 m average");
-  await expect(entry.locator(".lg-zoom")).toHaveText("from z14");
+  await expect(entry.locator(".lg-zoom")).toHaveText("from z13.5");
   const styled = () => page.locator(".map-surface").getAttribute("data-style-layers");
   await expect.poll(styled).toMatch(/strata-lrm_naip/);
   // The other choice is not listed while it is not the one shown; choosing it swaps them. The legend lists only what is seen: the relief covers the photo

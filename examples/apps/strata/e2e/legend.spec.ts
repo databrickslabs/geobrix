@@ -58,6 +58,16 @@ test("a step with the NAIP photo has the Esri photo under it, and the legend say
   }
 });
 
+test("the two counties of the scale step are each named in the legend, in their own colour, and a dot stands for a change polygon", async ({ page }) => {
+  await openApp(page, { hash: hashOf("ras-scale-change"), query: "e2e=1" });
+  await expect.poll(() => labels(page), { timeout: 30000 }).toContain("The two counties");
+  const entry = page.locator('.legend-chip[data-layer="scale_change"]');
+  await expect(entry.locator(".lg-words")).toHaveText(["Loving County, TX", "Ward County, TX", "A change polygon, until its tiles take over at z10"]);
+  const colours = await entry.locator('.lg-swatch-row[data-kind="line"] .lg-line').evaluateAll((els) => els.map((e) => getComputedStyle(e).borderTopColor));
+  expect(colours).toHaveLength(2);
+  expect(colours[0]).not.toBe(colours[1]);
+});
+
 test("a click on an entry turns its layer off and on, on the map and in the legend", async ({ page }) => {
   await openApp(page, { hash: hashOf("basin-map"), query: "e2e=1" });
   await expect.poll(() => labels(page), { timeout: 30000 }).toContain("Wells");

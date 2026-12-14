@@ -2,7 +2,7 @@
 // say a thing the map does not draw. What a style cannot say, the layer table names: what each colour of a layer means, and the ramps of the tiles whose pixels
 // are coloured by the pipeline (slope, the viewshed, the hillshade).
 import { BAND_LABELS, bandOf } from "../panels/format";
-import { LAYER_DEFS, LAYER_LABELS, LEGEND_CLASSES, LEGEND_NOTES, LEGEND_PARTS, LEGEND_SKIP, LOD_LAYERS, RASTER_LEGEND, ROADS_MINZOOM, screeningRamp, styleLayers, type LayerDef, type MapTheme } from "./layers";
+import { COUNTY_STYLE, DATA_LEGEND, LAYER_DEFS, LAYER_LABELS, PALETTE, LEGEND_CLASSES, LEGEND_NOTES, LEGEND_PARTS, LEGEND_SKIP, LOD_LAYERS, RASTER_LEGEND, ROADS_MINZOOM, screeningRamp, styleLayers, type LayerDef, type MapTheme } from "./layers";
 
 export type Swatch =
   | { kind: "fill"; color: string; opacity: number; outline?: string; outlineWidth?: number; dash?: number[]; label?: string }
@@ -91,7 +91,18 @@ function zoomWords(ls: StyleLayer[]): string | undefined {
 /** A swatch's words: the piece of the layer, then the class of the colour. */
 const nameOf = (part?: string, cls?: string): string | undefined => [part, cls].filter(Boolean).join(": ") || undefined;
 
+/** The symbols of a layer a step draws on the deck, with no style layer of its own: the two counties, each in its colour, and the dots of the change polygons. */
+function dataSwatches(def: LayerDef, theme: MapTheme): Swatch[] {
+  if (def.id !== "scale_change") return [];
+  const c = PALETTE[theme];
+  return [
+    ...COUNTY_STYLE.map((k): Swatch => ({ kind: "line", color: c[k.color], width: 1.6, label: k.label })),
+    { kind: "point", color: c.lava, stroke: c.lava, radius: 3, label: "A change polygon, until its tiles take over at z10" },
+  ];
+}
+
 function swatchesOf(def: LayerDef, all: StyleLayer[], theme: MapTheme, zoom: number): Swatch[] {
+  if (all.length === 0 && DATA_LEGEND.includes(def.id)) return dataSwatches(def, theme);
   const labels = LEGEND_CLASSES[def.id] ?? [];
   const out: Swatch[] = [];
   let rasterDone = false;
@@ -170,7 +181,7 @@ export function legendEntries(ids: string[], o: LegendOptions): LegendEntry[] {
     const zoomed = zoomWords(all);
     const outOfRange = all.length > 0 && here.length === 0;
     // A layer that has no style of its own (a data layer drawn by its own step) has no symbol to show: it is not listed, unless it is building.
-    if (present && all.length === 0) continue;
+    if (present && all.length === 0 && !DATA_LEGEND.includes(id)) continue;
     const sw = present ? swatchesOf(def, shown, o.theme, o.zoom) : [];
     entries.push({
       id,
@@ -182,7 +193,7 @@ export function legendEntries(ids: string[], o: LegendOptions): LegendEntry[] {
       note: LEGEND_NOTES[id],
       building: !present,
       outOfRange,
-      toggle: present && all.length > 0,
+      toggle: present && all.length > 0, // a data layer drawn by a step is listed, and cannot be switched from here
       hidden: (o.hidden ?? []).includes(id),
     });
   }

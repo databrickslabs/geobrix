@@ -2,7 +2,8 @@
 // of a paint is in a swatch), and the symbols follow the zoom the way the style does.
 import { describe, expect, test } from "vitest";
 import { colorsOf, isCover, legendEntries, numberAt, photoCovered, type LegendEntry, type Swatch } from "../map/legend";
-import { LAYER_DEFS, LAYER_LABELS, LEGEND_SKIP, PALETTE, RASTER_LEGEND, screeningRamp, styleLayers, type MapTheme } from "../map/layers";
+import acts from "../../../content/acts.yaml?raw";
+import { COUNTY_STYLE, DATA_LEGEND, LAYER_DEFS, LAYER_LABELS, LEGEND_SKIP, PALETTE, RASTER_LEGEND, screeningRamp, styleLayers, type MapTheme } from "../map/layers";
 
 const ALL = Object.keys(LAYER_DEFS);
 const tilesets = Object.fromEntries(Object.values(LAYER_DEFS).flatMap((d) => (d.tileset ? [[d.tileset, {}]] : [])));
@@ -31,6 +32,7 @@ describe("the legend", () => {
     // Both zooms of the pieces that change at z12.
     for (const zoom of [10, 13]) {
       for (const e of entries(theme, zoom)) {
+        if (DATA_LEGEND.includes(e.id)) continue; // drawn on the deck with no style layer: its colours are the county colours, held by the last test
         const here = styleOf(e.id, theme).filter((l) => !LEGEND_SKIP.includes(l.id));
         const paint = here.flatMap((l) => ["fill-color", "line-color", "circle-color", "circle-stroke-color", "hillshade-shadow-color", "hillshade-highlight-color"].flatMap((k) => colorsOf(l.paint[k])));
         const swatch = swatchColors(e);
@@ -146,5 +148,31 @@ describe("the legend never lists what the mode hides", () => {
     expect(photoCovered(["imagery", "ndvi_2024"], { naip: {}, ndvi_2024: {} })).toBe(true);
     expect(photoCovered(["imagery", "lrm"], { naip: {} })).toBe(false);
     expect(photoCovered(["imagery", "hillshade"], { naip: {}, hillshade: {} })).toBe(false);
+  });
+});
+
+describe("every layer a step draws has a legend entry", () => {
+  const drawn = [...new Set([...acts.matchAll(/layers:\s*\[([^\]]*)\]/g)].flatMap((m) => m[1].split(",").map((x) => x.trim())).filter(Boolean))];
+  const nameless = (id: string) => LAYER_DEFS[id]?.kind === "none" || LAYER_DEFS[id]?.kind === "compare";
+
+  test.each(drawn.filter((id) => LAYER_DEFS[id] && !nameless(id)))("%s, named by a step, is listed with the data present", (id) => {
+    const es = legendEntries([id], { theme: "dark", zoom: 10, tilesets, hasData: () => true });
+    expect(es.map((e) => e.id), `${id} has no entry: a layer that draws nothing a style names must be in DATA_LEGEND`).toEqual([id]);
+    expect(es[0].building).toBe(false);
+  });
+
+  test("a layer that has no style layer of its own is in DATA_LEGEND, with symbols for what it draws; none is left out by having no style", () => {
+    const styleless = Object.values(LAYER_DEFS).filter((d) => !nameless(d.id) && styleLayers(d, "dark").length === 0).map((d) => d.id);
+    expect(styleless.sort()).toEqual([...DATA_LEGEND].sort());
+  });
+
+  test("the two counties each have their own symbol and name, and the colours differ in both themes", () => {
+    for (const theme of ["dark", "light"] as const) {
+      const [e] = legendEntries(["scale_change"], { theme, zoom: 8, tilesets, hasData: () => true });
+      const lines = e.swatches.filter((s) => s.kind === "line") as Extract<Swatch, { kind: "line" }>[];
+      expect(lines.map((l) => l.label)).toEqual(COUNTY_STYLE.map((k) => k.label));
+      expect(new Set(lines.map((l) => l.color)).size).toBe(COUNTY_STYLE.length);
+      expect(e.swatches.some((s) => s.kind === "point")).toBe(true);
+    }
   });
 });

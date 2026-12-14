@@ -55,8 +55,8 @@ describe("the raster lane's layers", () => {
     expect(TIMELAPSE_YEARS).toEqual([2012, 2014, 2016, 2018, 2020, 2022, 2024]);
   });
 
-  test("the local relief draws from z14, as its tiles start there; a frame of the timelapse is clear until it is shown", () => {
-    expect((styleLayers(LAYER_DEFS.lrm, "dark")[0] as { minzoom?: number }).minzoom).toBe(14);
+  test("the local relief draws from z13.5, the zoom its first tile level (14) is asked for; a frame of the timelapse is clear until it is shown", () => {
+    expect((styleLayers(LAYER_DEFS.lrm, "dark")[0] as { minzoom?: number }).minzoom).toBe(13.5);
     expect(((styleLayers(LAYER_DEFS.tl_2024, "dark")[0] as { paint: Record<string, number> }).paint)["raster-opacity"]).toBe(0);
   });
 
@@ -69,7 +69,7 @@ describe("the raster lane's layers", () => {
     expect(ndvi.swatches[0]).toMatchObject({ kind: "ramp", unit: "NDVI" });
     expect((ndvi.swatches[0] as { stops: { at: string }[] }).stops.map((s) => s.at)).toEqual(["-0.075", "0", "0.12", "0.36"]);
     const lrm = es.find((e) => e.id === "lrm")!;
-    expect(lrm.zooms).toBe("from z14");
+    expect(lrm.zooms).toBe("from z13.5");
     expect(lrm.swatches[0]).toMatchObject({ kind: "ramp", unit: "m above or below the 30 m average" });
     expect(legendEntries(["lrm"], { theme: "dark", zoom: 12, tilesets: { lrm: {} } })[0].outOfRange).toBe(true);
     expect(es.find((e) => e.id === "relief_basin")!.swatches[0]).toMatchObject({ kind: "ramp", unit: "m above sea level" });

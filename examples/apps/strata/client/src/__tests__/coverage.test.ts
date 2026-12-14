@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { coveringTiles, straddles, tileFraction, tileRange, tilesOf, type Bounds } from "../map/coverage";
+import { coveringTiles, straddles, tileFraction, tileRange, tilesOf, touches, type Bounds } from "../map/coverage";
 
 // z2 is a 4 by 4 world of 90-degree columns. The columns' edges are at -180, -90, 0, 90, 180.
 describe("the tiles a view needs are the ones it intersects, not only the ones inside it", () => {
@@ -31,6 +31,33 @@ describe("the tiles a view needs are the ones it intersects, not only the ones i
           }
         }
       }
+    }
+  });
+
+  test("a tile that only shares an edge with the view is in the range: the edges are inclusive, on every side", () => {
+    // z2 columns are 90 degrees wide: -90 and 0 are column edges. A view from -90 to 0 reaches column 1 and touches columns 0 and 2 along its edges.
+    const exact: Bounds = [-90, -10, 0, 10];
+    const r = tileRange(exact, 2);
+    expect([r.x0, r.x1]).toEqual([0, 2]);
+    expect(touches("2/0/2", exact)).toBe(true);
+    expect(touches("2/2/2", exact)).toBe(true);
+    expect(touches("2/3/2", exact)).toBe(false);
+    // the same on the rows: the equator is the edge between rows 1 and 2
+    const rows = tileRange([-80, -66.51326044311186, -10, 0], 2);
+    expect([rows.y0, rows.y1]).toEqual([1, 3]);
+    // an edge a hair inside a tile is that tile and no more
+    const inside = tileRange([-89.999, -10, -0.001, 10], 2);
+    expect([inside.x0, inside.x1]).toEqual([1, 1]);
+  });
+
+  test("the range is exactly the tiles that touch the view: a scan of views whose edges fall on tile lines, against a brute-force closed test", () => {
+    const z = 5;
+    const n = 2 ** z;
+    const line = (i: number) => (i / n) * 360 - 180; // the west edge of column i
+    for (const [i0, i1, w0, w1] of [[3, 7, 0, 0], [3, 7, 0.4, 0.6], [10, 10, 0, 0.5], [0, 31, 0, 0]] as const) {
+      const view: Bounds = [line(i0) + w0 * (360 / n), -20, line(i1) + w1 * (360 / n) + 360 / n * (i0 === i1 ? 0.5 : 0), 20];
+      const range = new Set(tilesOf(tileRange(view, z)));
+      for (let x = 0; x < n; x++) for (let y = 0; y < n; y++) expect(range.has(`${z}/${x}/${y}`), `${z}/${x}/${y} for ${view}`).toBe(touches(`${z}/${x}/${y}`, view));
     }
   });
 

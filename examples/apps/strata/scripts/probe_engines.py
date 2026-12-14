@@ -3,10 +3,9 @@
     python examples/apps/strata/scripts/probe_engines.py --profile <cli profile> [--app strata] [--per-zoom 2] [--only naip,slope]
 
 For each tileset of the app it reads a few tiles at three zooms through /api/tiles/<source>/..., with the Volume first (so its time is a
-cold read), then DBSQL, Lakehouse RT and Lakebase. It prints, for each tileset and engine, the p50 and p95 of the server-side time of the
+cold read), then DBSQL, Lakehouse RT and Lakebase. Lakebase serves the synced tile tables, so its bytes must equal the Volume's too. It prints, for each tileset and engine, the p50 and p95 of the server-side time of the
 tiles the engine served, how many fell back to the Volume (and why), and whether the bytes equal the Volume's. It exits 1 when a tileset the catalog
-(config/tile_catalog.json) says an engine holds fell back, or an engine's bytes differ. The Lakebase source makes some layers of the basin
-tile, so only the fall-back check applies to it. The token comes from `databricks auth token`; nothing is written to the workspace.
+(config/tile_catalog.json) says an engine holds fell back, or an engine's bytes differ. The token comes from `databricks auth token`; nothing is written to the workspace.
 """
 
 from __future__ import annotations
@@ -104,13 +103,13 @@ def main() -> int:
             reasons = sorted({c["source"].split("fallback=")[1] for c in fell})
             ms = [c["ms"] for c in served if not math.isnan(c["ms"])]
             same = ""
-            if src in ("dbsql", "rt"):
+            if src in ("dbsql", "rt", "lakebase"):
                 pairs = [(r[src], r["volume"]) for r in rows if r[src]["source"] == src and r[src]["status"] == 200]
                 diff = [1 for a, v in pairs if a["sha"] != v["sha"]]
                 same = f"{len(pairs) - len(diff)}/{len(pairs)}"
                 if diff:
                     failures.append(f"{name} {src}: {len(diff)} tile(s) differ from the Volume's")
-            if fell and src in ("dbsql", "rt") and name in catalog:
+            if fell and src in ("dbsql", "rt", "lakebase") and name in catalog:
                 failures.append(f"{name} {src}: {len(fell)} of {len(mine)} tiles fell back ({', '.join(reasons)})")
             p50 = f"{statistics.median(ms):.0f}" if ms else "-"
             p95 = f"{pct(ms, 0.95):.0f}" if ms else "-"

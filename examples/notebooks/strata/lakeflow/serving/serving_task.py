@@ -383,7 +383,21 @@ class Lakebase:
             raise RuntimeError(f"the branch {self.branch} has no read-write endpoint (found {[e.name for e in eps]}). Fix: add a read-write compute to the branch.")
         self.endpoint = writers[0].name
         self.host = writers[0].status.hosts.host
+        self.autoscaling = (getattr(writers[0].status, "autoscaling_limit_min_cu", None), getattr(writers[0].status, "autoscaling_limit_max_cu", None))
         self.log(f"LAKEBASE branch {self.branch}, database {self.pg_database}, endpoint {self.endpoint}")
+
+    def ensure_capacity(self, min_cu=0.5, max_cu=2.0):
+        """The read-write compute autoscales between `min_cu` and `max_cu`: the tile tables are bigger than a 1 CU compute holds in memory. Only ever raised, never lowered."""
+        lo, hi = getattr(self, "autoscaling", (None, None))
+        if hi is not None and hi >= max_cu and (lo is not None and lo <= min_cu):
+            self.log(f"LAKEBASE compute {self.endpoint}: {lo} to {hi} CU, as wanted or more")
+            return
+        from databricks.sdk.service.postgres import Endpoint, EndpointSpec
+        from databricks.sdk.service.postgres import FieldMask
+
+        spec = EndpointSpec(autoscaling_limit_min_cu=min(lo, min_cu) if lo is not None else min_cu, autoscaling_limit_max_cu=max(hi or 0, max_cu))
+        self.w.postgres.update_endpoint(name=self.endpoint, endpoint=Endpoint(spec=spec), update_mask=FieldMask(field_mask=["spec.autoscaling_limit_min_cu", "spec.autoscaling_limit_max_cu"])).wait()
+        self.log(f"LAKEBASE compute {self.endpoint}: autoscaling {lo} to {hi} CU raised to {spec.autoscaling_limit_min_cu} to {spec.autoscaling_limit_max_cu}")
 
     def ensure_catalog(self):
         """The Unity Catalog home of the synced tables. With a schema: that schema of the standard catalog, made when missing (the
@@ -446,22 +460,43 @@ class Lakebase:
                 raise
             return None
 
-    def ensure_synced(self, S, c, resync=True, timeout_s=900):
-        """Create each synced table that is missing (all share one pipeline), then run one update of that pipeline and wait for ONLINE."""
+    def table_exists(self, full_name):
+        try:
+            return bool(self.w.tables.exists(full_name).table_exists)
+        except Exception as exc:  # noqa: BLE001 - only a 404 means it is not there
+            if not_found(exc):
+                return False
+            raise
+
+    def ensure_synced(self, S, c, resync=True, timeout_s=900, sources=None, optional=False):
+        """Create each synced table that is missing (all share one pipeline), then run one update of that pipeline and wait for ONLINE.
+
+        `sources` (default `S.LAKEBASE_SOURCES`, the WKB copies) is `{synced name: {"source": delta table, "key" or "keys": primary key}}`. With `optional`,
+        a source table the workspace does not have is skipped, with the reason printed, and `resync` False runs the update only when a table was made
+        (the tile tables are big: a table that is there is not copied again).
+        """
         from databricks.sdk.service.postgres import NewPipelineSpec, SyncedTable, SyncedTableSyncedTableSpec
         from databricks.sdk.service.postgres import SyncedTableSyncedTableSpecSyncedTableSchedulingPolicy as Policy
 
+        sources = S.LAKEBASE_SOURCES if sources is None else sources
         pipeline = ""
         created = []
-        for name, meta in S.LAKEBASE_SOURCES.items():
+        wanted = []
+        for name, meta in sources.items():
+            source = f"{S.schema_fq(c)}.{meta['source']}"
+            if optional and not self.table_exists(source):
+                self.log(f"LAKEBASE synced table {name}: skipped, the workspace has no table {source}")
+                continue
+            wanted.append(name)
             have = self.synced_table(name)
             if have is not None:
                 pipeline = pipeline or have.status.pipeline_id
                 self.log(f"LAKEBASE synced table {name}: reused")
                 continue
+            keys = meta["keys"] if "keys" in meta else [meta["key"]]
             spec = SyncedTableSyncedTableSpec(
-                branch=self.branch, postgres_database=self.pg_database, primary_key_columns=[meta["key"]],
-                scheduling_policy=Policy.SNAPSHOT, source_table_full_name=f"{S.schema_fq(c)}.{meta['source']}",
+                branch=self.branch, postgres_database=self.pg_database, primary_key_columns=keys,
+                scheduling_policy=Policy.SNAPSHOT, source_table_full_name=source,
             )
             if pipeline:
                 spec.existing_pipeline_id = pipeline
@@ -470,7 +505,9 @@ class Lakebase:
             self.w.postgres.create_synced_table(SyncedTable(spec=spec), synced_table_id=f"{self.catalog}.{self.pg_schema}.{name}")
             pipeline = pipeline or self.synced_table(name).status.pipeline_id
             created.append(name)
-            self.log(f"LAKEBASE synced table {name}: created from {S.schema_fq(c)}.{meta['source']}")
+            self.log(f"LAKEBASE synced table {name}: created from {source}, key {keys}")
+        if not wanted:
+            return []
         if resync or created:
             # a table added to a pipeline that has run stays offline until the pipeline runs again: a snapshot update loads them all
             t0 = time.time()
@@ -480,7 +517,7 @@ class Lakebase:
                 if "already exists" not in str(exc) and type(exc).__name__ != "ResourceConflict":
                     raise
                 self.log(f"LAKEBASE the sync pipeline {pipeline} is already running its update ({type(exc).__name__}): waiting for the tables")
-                self.wait_online(S, timeout_s)
+                self.wait_online(S, timeout_s, names=wanted)
                 u = None
             while u is not None:
                 state = self.w.pipelines.get_update(pipeline_id=pipeline, update_id=u.update_id).update.state.value
@@ -493,16 +530,17 @@ class Lakebase:
                 raise RuntimeError(f"the sync update of pipeline {pipeline} ended {state}. Fix: open the pipeline's update and read its error.")
             if u is not None:
                 self.log(f"LAKEBASE sync update {state} in {time.time() - t0:.0f}s")
-        for name in S.LAKEBASE_SOURCES:
+        for name in wanted:
             st = self.synced_table(name).status.detailed_state
             if "ONLINE" not in str(st):
                 raise RuntimeError(f"synced table {name} is {st}, not online. Fix: read the message of the table in Catalog Explorer.")
+        return wanted
 
-    def wait_online(self, S, timeout_s=900, poll_s=10):
-        """Wait until every synced table of `S.LAKEBASE_SOURCES` is ONLINE; a FAILED one, or the time limit, raises with a Fix."""
+    def wait_online(self, S, timeout_s=900, poll_s=10, names=None):
+        """Wait until every synced table of `names` (default `S.LAKEBASE_SOURCES`) is ONLINE; a FAILED one, or the time limit, raises with a Fix."""
         t0 = time.time()
         while True:
-            states = {n: str(self.synced_table(n).status.detailed_state) for n in S.LAKEBASE_SOURCES}
+            states = {n: str(self.synced_table(n).status.detailed_state) for n in (S.LAKEBASE_SOURCES if names is None else names)}
             if all("ONLINE" in v for v in states.values()):
                 self.log(f"LAKEBASE synced tables online in {time.time() - t0:.0f}s")
                 return states
@@ -590,7 +628,10 @@ def lakebase(w, ns, S, c, log=say):
     lb.ensure_project()
     lb.resolve()
     lb.ensure_catalog()
+    lb.ensure_capacity(max_cu=float(getattr(ns, "lakebase_max_cu", 2.0) or 2.0))
     lb.ensure_synced(S, c)
+    # the tile tables: every one the workspace has, in a pipeline of their own, copied once (an update only for a table made now)
+    lb.ensure_synced(S, c, resync=False, timeout_s=3600, sources=S.LAKEBASE_TILE_SOURCES, optional=True)
     # a sync swaps the Postgres table and can drop what was made on it: the views and indexes are made again on every run
     lb.setup_postgres(S)
     return lb
@@ -951,6 +992,7 @@ def parse_args(argv=None):
     ap.add_argument("--lakebase-branch", default="")
     ap.add_argument("--lakebase-database", default="")
     ap.add_argument("--lakebase-catalog", default="")
+    ap.add_argument("--lakebase-max-cu", type=float, default=2.0, help="the compute autoscales up to this many capacity units (raised when lower, never lowered): the synced tile tables are 3 GB or more")
     ap.add_argument("--lakebase-schema", default="", help="a schema of the standard catalog lakebase_catalog for the synced tables; empty uses a Lakebase catalog and public")
     ap.add_argument("--grant-app", default="")
     ap.add_argument("--grant-to", default="")

@@ -188,21 +188,28 @@ export function makeEngineConnect(deps: ConnectDeps) {
       },
       {
         id: "lakebase",
-        title: "Lakebase (Postgres + PostGIS)",
-        summary: "Postgres makes the tile: ST_AsMVT over the synced WKB tables, with the Volume's tile for the layers it does not make.",
+        title: "Lakebase (Postgres)",
+        summary:
+          cfg.lakebaseTiles === "postgis"
+            ? "Postgres makes the tile: ST_AsMVT over the synced WKB tables, with the Volume's tile for the layers it does not make."
+            : "The tile tables synced to Postgres, byte for byte: a tile is a read by key, as on DBSQL and Lakehouse//RT, and the bytes are the same.",
         endpoint: [
           { label: "Endpoint", value: cfg.lakebaseEndpoint ?? "(the app has no postgres resource)" },
           { label: "Host", value: pgHost },
           { label: "Database", value: db },
-          { label: "Tables", value: `${wells}, ${sheds}` },
+          { label: "Tables", value: cfg.lakebaseTiles === "postgis" ? `${wells}, ${sheds}` : `${cfg.lakebaseSchema}.<tile table>_sync, one for each table of the tile catalog (tiles_mvt_sync, scale_tiles_naip_sync ...)` },
+          { label: "Mode", value: cfg.lakebaseTiles === "postgis" ? "PostGIS makes the tiles (STRATA_LAKEBASE_TILES=postgis)" : "synced bytes (STRATA_LAKEBASE_TILES=postgis makes the wells and watersheds with PostGIS instead)" },
         ],
         identity: [`The app's service principal (${sp}) is the Postgres role`, "the password is a short-lived OAuth database credential, made from the app's token and refreshed by AppKit's Lakebase plugin"],
-        grants: ["CAN CONNECT AND CREATE on the postgres resource (the bundle's postgres resource)", `USAGE on schema ${cfg.lakebaseSchema}`, `SELECT on ${wells} and ${sheds}`],
-        protocol: ["Postgres wire protocol over TLS (pg)", "one statement for each tile; the address is bound as $1 $2 $3, and the layers' bytes come back as bytea"],
-        query: `SELECT ST_AsMVT(q, 'wells', 4096, 'geom') FROM (\n  SELECT ST_AsMVTGeom(ST_Transform(geom, 3857), ST_TileEnvelope($1, $2, $3), 4096, 64, true) AS geom, status, operator, state, ...\n  FROM ${wells} WHERE ST_SetSRID(ST_GeomFromWKB(wkb), 4326) && ST_Transform(ST_TileEnvelope($1, $2, $3), 4326)) q`,
+        grants: ["CAN CONNECT AND CREATE on the postgres resource (the bundle's postgres resource)", `USAGE on schema ${cfg.lakebaseSchema}`, cfg.lakebaseTiles === "postgis" ? `SELECT on ${wells} and ${sheds}` : `SELECT on each <tile table>_sync (the serving grant job)`],
+        protocol: ["Postgres wire protocol over TLS (pg)", cfg.lakebaseTiles === "postgis" ? "one statement for each tile; the address is bound as $1 $2 $3, and the layers' bytes come back as bytea" : "one statement for the tiles of a view that arrive together: the ids are one bigint[] parameter, and the tiles come back as bytea"],
+        query:
+          cfg.lakebaseTiles === "postgis"
+            ? `SELECT ST_AsMVT(q, 'wells', 4096, 'geom') FROM (\n  SELECT ST_AsMVTGeom(ST_Transform(geom, 3857), ST_TileEnvelope($1, $2, $3), 4096, 64, true) AS geom, status, operator, state, ...\n  FROM ${wells} WHERE ST_SetSRID(ST_GeomFromWKB(wkb), 4326) && ST_Transform(ST_TileEnvelope($1, $2, $3), 4326)) q`
+            : `SELECT tile_id, tile FROM ${cfg.lakebaseSchema}.tiles_mvt_sync WHERE tileset = $1 AND tile_id = ANY($2::bigint[])`,
         snippet: { lang: "bash", code: `psql "host=${pgHost} dbname=${db} user=<service principal application id> sslmode=require" \\\n  -W   # the password: databricks postgres generate-database-credential ${cfg.lakebaseEndpoint ?? "<endpoint>"}` },
         live: lake,
-        limits: "Makes the wells from zoom 10 and the HUC-12 watersheds from zoom 11 of the basin tiles; the other layers and tilesets are the Volume's.",
+        limits: cfg.lakebaseTiles === "postgis" ? "Makes the wells from zoom 10 and the HUC-12 watersheds from zoom 11 of the basin tiles; the other layers and tilesets are the Volume's." : "Serves every tileset of the catalog whose table is synced; one that is not synced is a gap, said by the message on the map.",
       },
     ];
   }

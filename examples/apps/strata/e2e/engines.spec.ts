@@ -33,7 +33,7 @@ test.afterEach(async ({ page }) => {
   await lack(page, "none");
 });
 
-for (const engine of ["dbsql", "rt"] as const) {
+for (const engine of ["dbsql", "rt", "lakebase"] as const) {
   test(`${engine}: every raster layer of the lease is served by the engine itself, and the map says so`, async ({ page }) => {
     await openApp(page, { hash: hashOf("ras-tiles"), recorded: false, query: "e2e=1" });
     const seen = watchSources(page, engine);
@@ -45,28 +45,20 @@ for (const engine of ["dbsql", "rt"] as const) {
     await expect(badge).toHaveAttribute("data-state", "ok");
     await expect(page.locator(".eb-strip")).toHaveCount(0);
     // each tile layer of the legend says what serves it
-    const label = engine === "rt" ? "Lakehouse RT" : "DBSQL";
+    const label = { rt: "Lakehouse RT", dbsql: "DBSQL", lakebase: "Lakebase" }[engine];
     await expect(page.locator('[data-layer="imagery"] .lg-source')).toHaveText(label);
     await expect(page.locator('[data-layer="slope"] .lg-source')).toHaveText(label);
     await expect(page.locator(".eb-counts")).toContainText(label);
   });
 }
 
-test("the badge opens the card of what it takes to connect, with the live values of the app", async ({ page }) => {
-  await openApp(page, { hash: hashOf("eng-tiles"), recorded: false });
-  await choose(page, "dbsql");
-  await page.locator(".eb-main").click();
-  const card = page.getByRole("dialog");
-  await expect(card).toContainText("How the map connects: DBSQL");
-  await expect(card).toContainText("0123456789abcdef");
-  await expect(card).toContainText("SELECT tile, tile_type FROM");
-  await expect(card).toContainText("RUNNING");
-  await card.getByRole("button", { name: "Lakebase" }).click();
-  await expect(card).toContainText("ep-fixture.database.us-west-2.cloud.databricks.com");
-  await expect(card).toContainText("ST_AsMVT");
-  await expect(card).not.toContainText("00000000-1111-4222-8333-444444444444");
-  await page.keyboard.press("Escape");
-  await expect(card).toHaveCount(0);
+test("lakebase: the basin's tiles are served whole from the synced tables, with nothing to fill", async ({ page }) => {
+  await openApp(page, { hash: hashOf("eng-tiles"), recorded: false, query: "e2e=1" });
+  await choose(page, "lakebase");
+  await expect.poll(async () => Number(await page.locator("[data-engine-badge]").getAttribute("data-asked")), { timeout: 30_000 }).toBeGreaterThan(0);
+  await expect(page.locator('[data-layer="wells"] .lg-source')).toHaveText("Lakebase");
+  await expect(page.locator('[data-layer="surface"] .lg-source')).toHaveText("Lakebase");
+  await expect(page.locator("[data-fallback-prompt]")).toHaveCount(0);
 });
 
 test("an engine that lacks a tileset: the map says what is wrong and asks; filling the gaps turns the fallback on and the strip says so", async ({ page }) => {
@@ -127,6 +119,23 @@ for (const [reason, set, words] of [
     }
   });
 }
+
+test("the badge opens the card of what it takes to connect, with the live values of the app", async ({ page }) => {
+  await openApp(page, { hash: hashOf("eng-tiles"), recorded: false });
+  await choose(page, "dbsql");
+  await page.locator(".eb-main").click();
+  const card = page.getByRole("dialog");
+  await expect(card).toContainText("How the map connects: DBSQL");
+  await expect(card).toContainText("0123456789abcdef");
+  await expect(card).toContainText("SELECT tile, tile_type FROM");
+  await expect(card).toContainText("RUNNING");
+  await card.getByRole("button", { name: "Lakebase" }).click();
+  await expect(card).toContainText("ep-fixture.database.us-west-2.cloud.databricks.com");
+  await expect(card).toContainText("tiles_mvt_sync");
+  await expect(card).not.toContainText("00000000-1111-4222-8333-444444444444");
+  await page.keyboard.press("Escape");
+  await expect(card).toHaveCount(0);
+});
 
 for (const theme of THEMES) {
   test(`the message and the chip are axe clean, ${theme} theme`, async ({ page }) => {

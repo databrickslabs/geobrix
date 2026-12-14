@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
+import { batching } from "../tiles/batcher";
 import { readTileTargets, tileTargets } from "../tiles/catalog";
+import { LakebaseTileReader } from "../tiles/lakebaseTiles";
 import { StatementEngine } from "../tiles/engines";
 import type { EngineTile } from "../tiles/types";
 import { Binary, Table, tableToIPC, vectorFromArray, makeVector } from "apache-arrow";
@@ -118,5 +120,55 @@ describe("a table the app may not read yet", () => {
     // an error that is not a refusal is still an error
     const bad = new StatementEngine({ host: "https://x/", warehouseId: "w", table: "cat.strata.tiles", target: (t) => targets.get(t), authHeaders: async () => new Headers(), fetch: (async () => new Response(JSON.stringify({ statement_id: "s", status: { state: "FAILED", error: { error_code: "INTERNAL_ERROR" } } }))) as unknown as typeof fetch, pollMs: [1] });
     await expect(bad.getTile("change_aoi_s", 1n, new AbortController().signal)).rejects.toThrow("INTERNAL_ERROR");
+  });
+});
+
+describe("tiles read from Lakebase", () => {
+  const targets = readTileTargets(CATALOG)!;
+  const reader = (rows: Record<string, unknown>[] = [], calls: { text: string; values: unknown[] }[] = [], fail?: { code: string }) =>
+    new LakebaseTileReader({
+      schema: "public",
+      target: (t) => targets.get(t),
+      pg: {
+        query: async (text: string, values?: unknown[]) => {
+          calls.push({ text, values: values ?? [] });
+          if (fail) throw Object.assign(new Error("relation does not exist"), fail);
+          return { rows };
+        },
+      },
+    });
+
+  test("one parameterised read for the ids of a tileset, from the synced copy of its table", () => {
+    const st = reader().statement("slope", [3n, 2n ** 60n]);
+    expect(st.text).toBe("SELECT tile_id, tile FROM public.tiles_png_sync WHERE tileset = $1 AND tile_id = ANY($2::bigint[])");
+    expect(st.values).toEqual(["slope", ["3", (2n ** 60n).toString()]]);
+    const year = reader().statement("naip_lease_a_2018", [5n]);
+    expect(year.text).toBe("SELECT tile_id, tile FROM public.scale_tiles_timelapse_sync WHERE tileset = $1 AND year = $2 AND tile_id = ANY($3::bigint[])");
+    expect(year.values).toEqual(["naip_lease_a", 2018, ["5"]]);
+    expect(() => reader().statement("not_in_the_catalog", [1n])).toThrow("no table is known");
+  });
+
+  test("answers each id with its bytes and the catalog's type, and an id with no row is absent", async () => {
+    const calls: { text: string; values: unknown[] }[] = [];
+    const r = reader([{ tile_id: "5", tile: Buffer.from([1, 2]) }, { tile_id: 9n, tile: Buffer.from([3]) }], calls);
+    const got = await r.getTiles("naip", [5n, 9n, 11n], new AbortController().signal);
+    expect([...got.keys()]).toEqual([5n, 9n]);
+    expect(got.get(5n)).toEqual({ tile: new Uint8Array([1, 2]), type: "webp" });
+    expect(calls).toHaveLength(1);
+    expect((await r.getTile("naip", 11n, new AbortController().signal)) ).toBeNull();
+  });
+
+  test("batched, the tiles of a view are one read, and a tileset that is not synced is not there", async () => {
+    const calls: { text: string; values: unknown[] }[] = [];
+    const e = batching(reader([{ tile_id: "1", tile: Buffer.from([1]) }, { tile_id: "2", tile: Buffer.from([2]) }], calls), { windowMs: 5 });
+    const s = new AbortController().signal;
+    const [a, b, c] = await Promise.all([e.getTile("slope", 1n, s), e.getTile("slope", 2n, s), e.getTile("slope", 3n, s)]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].values).toEqual(["slope", ["1", "2", "3"]]);
+    expect([(a as EngineTile).tile[0], (b as EngineTile).tile[0], c]).toEqual([1, 2, null]);
+    expect(await reader([], [], { code: "42P01" }).hasTileset("slope")).toBe(false);
+    expect(await reader([{ present: 1 }]).hasTileset("slope")).toBe(true);
+    expect(await reader().hasTileset("not_in_the_catalog")).toBe(false);
+    await expect(reader([], [], { code: "XX000" }).hasTileset("slope")).rejects.toThrow();
   });
 });

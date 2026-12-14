@@ -72,7 +72,8 @@ function fakeEngine(source: EngineSource): TileEngine {
       return !lacks.has(`${source}:${tileset}`) && (await volume.info(tileset)) !== null;
     },
   };
-  if (source === "lakebase") engine.makes = (tileset, z) => (layersAt(tileset, z).length ? layersAt(tileset, z) : null);
+  // Lakebase serves the synced tile tables, whole tiles like the other engines; STRATA_FAKE_LAKEBASE_TILES=postgis makes it the engine that makes the basin's wells and watersheds
+  if (source === "lakebase" && process.env.STRATA_FAKE_LAKEBASE_TILES === "postgis") engine.makes = (tileset, z) => (layersAt(tileset, z).length ? layersAt(tileset, z) : null);
   return engine;
 }
 

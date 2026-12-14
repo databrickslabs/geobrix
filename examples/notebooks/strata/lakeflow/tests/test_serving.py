@@ -370,12 +370,12 @@ def test_the_postgres_grant_fails_naming_a_missing_table_before_any_grant():
 
 
 def test_the_postgres_grant_runs_and_is_checked():
-    conn = FakeConn(absent=["scale_screening_sync"])
+    conn = FakeConn(absent=["scale_screening_sync", *S.LAKEBASE_TILE_SOURCES])
     lb_with(conn).grant(S, APP_ID)
     assert len([s for s, _ in conn.log if s.startswith("GRANT")]) == len(S.pg_grants(APP_ID))
     conn = FakeConn()  # the scale tier's synced table is there: SELECT on it too
     lb_with(conn).grant(S, APP_ID)
-    assert [s for s, _ in conn.log if s.startswith("GRANT")][-1] == f'GRANT SELECT ON public.scale_screening_sync TO "{APP_ID}"'
+    assert [s for s, _ in conn.log if s.startswith("GRANT")][-len(S.PG_READ_IF_PRESENT) :] == [f'GRANT SELECT ON public.{t} TO "{APP_ID}"' for t in S.PG_READ_IF_PRESENT]
     with pytest.raises(RuntimeError, match="still cannot"):
         lb_with(FakeConn(has_privilege=False)).grant(S, APP_ID)
 
@@ -403,6 +403,7 @@ class FakePostgres:
     def __init__(self, projects=(), synced=(), update_state="COMPLETED"):
         self.projects, self.synced, self.log, self.update_state = set(projects), dict.fromkeys(synced, "SYNCED_TABLE_ONLINE_NO_PENDING_UPDATE"), [], update_state
         self.lakebase_catalogs = {}
+        self.cu = (0.5, 1.0)
 
     def get_project(self, name):
         if name.split("/")[-1] not in self.projects:
@@ -421,8 +422,12 @@ class FakePostgres:
         # a read replica listed first: the task must pick the read-write endpoint
         return [
             Obj(name=f"{parent}/endpoints/replica", status=Obj(endpoint_type="EndpointType.ENDPOINT_TYPE_READ_ONLY", hosts=Obj(host="replica.example"))),
-            Obj(name=f"{parent}/endpoints/primary", status=Obj(endpoint_type="EndpointType.ENDPOINT_TYPE_READ_WRITE", hosts=Obj(host="host.example"))),
+            Obj(name=f"{parent}/endpoints/primary", status=Obj(endpoint_type="EndpointType.ENDPOINT_TYPE_READ_WRITE", hosts=Obj(host="host.example"), autoscaling_limit_min_cu=self.cu[0], autoscaling_limit_max_cu=self.cu[1])),
         ]
+
+    def update_endpoint(self, name, endpoint, update_mask):
+        self.log.append(f"update_endpoint {name} {endpoint.spec.autoscaling_limit_min_cu}-{endpoint.spec.autoscaling_limit_max_cu} {update_mask.field_mask}")
+        return Op(self.log, "endpoint")
 
     def get_catalog(self, name):
         key = name.split("/")[-1]
@@ -448,7 +453,7 @@ class FakePostgres:
 
 
 class FakeWorkspace:
-    def __init__(self, projects=(), catalogs=(), synced=(), update_state="COMPLETED", other_catalogs=()):
+    def __init__(self, projects=(), catalogs=(), synced=(), update_state="COMPLETED", other_catalogs=(), tables=None):
         """`catalogs` are Lakebase catalogs over the default branch; `other_catalogs` are Unity Catalog catalogs that are not Lakebase ones."""
         self.postgres = FakePostgres(projects, synced)
         for name in catalogs:
@@ -472,7 +477,11 @@ class FakeWorkspace:
             def get_update(self, pipeline_id, update_id):
                 return Obj(update=Obj(state=Obj(value=outer.update_state)))
 
-        self.catalogs, self.pipelines = Catalogs(), Pipelines()
+        class Tables:
+            def exists(self, full_name):
+                return Obj(table_exists=tables is None or full_name.rsplit(".", 1)[1] in tables)
+
+        self.catalogs, self.pipelines, self.tables = Catalogs(), Pipelines(), Tables()
 
 
 @pytest.fixture()
@@ -485,7 +494,7 @@ def sdk_models(monkeypatch):
     def make(*names):
         return {n: type(n, (Model,), {}) for n in names}
 
-    models = make("Project", "ProjectSpec", "Catalog", "CatalogCatalogSpec", "NewPipelineSpec", "SyncedTable", "SyncedTableSyncedTableSpec")
+    models = make("Project", "ProjectSpec", "Catalog", "CatalogCatalogSpec", "NewPipelineSpec", "SyncedTable", "SyncedTableSyncedTableSpec", "Endpoint", "EndpointSpec", "FieldMask")
     policy = types.SimpleNamespace(SNAPSHOT="SNAPSHOT")
     module = types.ModuleType("databricks.sdk.service.postgres")
     for n, cls in models.items():
@@ -769,12 +778,12 @@ def test_attach_to_a_project_that_does_not_exist_fails_naming_the_variable_and_m
 def test_the_setup_step_makes_the_project_the_catalog_and_the_tables_and_a_second_run_reuses_them(sdk_models, monkeypatch):
     ran = []
     monkeypatch.setattr(T.Lakebase, "setup_postgres", lambda self, S_: ran.append("postgres"))
-    w = FakeWorkspace()
+    w = FakeWorkspace(tables=[])  # a workspace with no tile table: only the three WKB copies are synced
     lb = T.lakebase(w, lakebase_ns(), S, C, log=lambda m: None)
     assert w.postgres.projects == {"strata"} and "create_project strata strata" in w.postgres.log
     assert any(x.startswith("create_catalog sch_lb") for x in w.postgres.log) and sum(x.startswith("create_synced") for x in w.postgres.log) == 3
     assert lb.catalog == "sch_lb" and ran == ["postgres"]
-    again = FakeWorkspace(projects=["strata"], catalogs=["sch_lb"], synced=list(S.LAKEBASE_SOURCES))
+    again = FakeWorkspace(projects=["strata"], catalogs=["sch_lb"], synced=list(S.LAKEBASE_SOURCES), tables=[])
     T.lakebase(again, lakebase_ns(), S, C, log=lambda m: None)
     assert not [x for x in again.postgres.log if x.startswith(("create_project", "create_catalog", "create_synced"))]
     assert ran == ["postgres", "postgres"], "the views and indexes are made again on every run: a sync can drop them"
@@ -1298,3 +1307,72 @@ def test_the_serving_task_of_the_job_is_given_the_app_to_grant():
     serving = text[text.index("python_file: ./serving/serving_task.py") :]
     serving = serving[: serving.index("environment_key")]
     assert '"--grant-app"' in serving and "${var.app_name}" in serving
+
+
+# --- the tile tables, synced to Lakebase -------------------------------------------------------------------------------------
+
+
+def test_the_tile_tables_the_workspace_has_are_synced_in_a_pipeline_of_their_own_and_loaded_once(sdk_models):
+    logs = []
+    present = ["tiles_mvt", "tiles_png", "tiles_webp", "scale_tiles_timelapse"]
+    w = FakeWorkspace(projects=["strata"], tables=present)
+    lb = T.Lakebase(w, "strata", catalog="sch_lb", log=logs.append)
+    lb.ensure_project()
+    lb.resolve()
+    made = lb.ensure_synced(S, C, resync=False, timeout_s=5, sources=S.LAKEBASE_TILE_SOURCES, optional=True)
+    assert made == ["tiles_mvt_sync", "tiles_png_sync", "tiles_webp_sync", "scale_tiles_timelapse_sync"]
+    created = [x for x in w.postgres.log if x.startswith("create_synced")]
+    assert len(created) == 4 and "new=True" in created[0] and all("existing=pipe-1" in x for x in created[1:])
+    assert "src=cat.sch.tiles_mvt pk=['tileset', 'tile_id']" in created[0]
+    assert "src=cat.sch.scale_tiles_timelapse pk=['tileset', 'year', 'tile_id']" in created[3]
+    assert w.updates == ["pipe-1"]
+    # the tables the workspace lacks are skipped, and the log says which and why
+    skipped = [m for m in logs if "skipped" in m]
+    assert len(skipped) == len(S.LAKEBASE_TILE_SOURCES) - 4 and all("the workspace has no table cat.sch." in m for m in skipped)
+
+
+def test_tile_tables_that_are_there_are_not_copied_again(sdk_models):
+    w = FakeWorkspace(projects=["strata"], synced=["tiles_mvt_sync"], tables=["tiles_mvt"])
+    lb = T.Lakebase(w, "strata", catalog="sch_lb", log=lambda m: None)
+    lb.ensure_project()
+    lb.resolve()
+    lb.ensure_synced(S, C, resync=False, timeout_s=5, sources=S.LAKEBASE_TILE_SOURCES, optional=True)
+    assert not [x for x in w.postgres.log if x.startswith("create_synced")]
+    assert w.updates == [], "no table was made: no update of the pipeline, so nothing is copied again"
+
+
+def test_a_workspace_with_no_tile_table_syncs_nothing(sdk_models):
+    w = FakeWorkspace(projects=["strata"], tables=[])
+    lb = T.Lakebase(w, "strata", catalog="sch_lb", log=lambda m: None)
+    lb.ensure_project()
+    lb.resolve()
+    assert lb.ensure_synced(S, C, resync=False, timeout_s=5, sources=S.LAKEBASE_TILE_SOURCES, optional=True) == []
+    assert w.updates == []
+
+
+def test_every_tile_table_of_the_catalog_is_synced_and_nothing_else():
+    import json
+    import pathlib
+
+    catalog = json.loads((pathlib.Path(__file__).resolve().parents[4] / "apps" / "strata" / "config" / "tile_catalog.json").read_text())["tilesets"]
+    assert {m["source"] for m in S.LAKEBASE_TILE_SOURCES.values()} == {c["table"] for c in catalog.values()}
+    for name, m in S.LAKEBASE_TILE_SOURCES.items():
+        assert name == f"{m['source']}_sync" and m["keys"][0] == "tileset" and m["keys"][-1] == "tile_id"
+    assert [m["keys"] for n, m in S.LAKEBASE_TILE_SOURCES.items() if "year" in m["keys"]] == [["tileset", "year", "tile_id"]]
+    assert set(S.LAKEBASE_TILE_SOURCES) <= set(S.PG_READ_IF_PRESENT)
+
+
+def test_the_compute_is_raised_to_two_capacity_units_and_never_lowered(sdk_models):
+    w = FakeWorkspace(projects=["strata"])
+    lb = T.Lakebase(w, "strata", catalog="sch_lb", log=lambda m: None)
+    lb.ensure_project()
+    lb.resolve()
+    lb.ensure_capacity()
+    assert [x for x in w.postgres.log if x.startswith("update_endpoint")] == ["update_endpoint projects/strata/branches/production/endpoints/primary 0.5-2.0 ['spec.autoscaling_limit_min_cu', 'spec.autoscaling_limit_max_cu']"]
+    big = FakeWorkspace(projects=["strata"])
+    big.postgres.cu = (0.5, 4.0)
+    lb = T.Lakebase(big, "strata", catalog="sch_lb", log=lambda m: None)
+    lb.ensure_project()
+    lb.resolve()
+    lb.ensure_capacity()
+    assert not [x for x in big.postgres.log if x.startswith("update_endpoint")]

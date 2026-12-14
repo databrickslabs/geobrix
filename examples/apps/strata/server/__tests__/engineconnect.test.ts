@@ -33,7 +33,10 @@ describe("the engine connection details", () => {
     expect(by.rt.endpoint.find((r) => r.label === "Warehouse id")?.value).toBe("0000000005509f42");
     expect(by.dbsql.query).toBe("SELECT tile, tile_type FROM geospatial_docs.strata.tiles WHERE tile_id = :tile_id AND tileset = :tileset");
     expect(by.lakebase.endpoint.map((r) => r.value)).toContain("projects/strata/branches/production/endpoints/primary");
-    expect(by.lakebase.query).toContain("ST_AsMVT");
+    expect(by.lakebase.query).toBe("SELECT tile_id, tile FROM public.tiles_mvt_sync WHERE tileset = $1 AND tile_id = ANY($2::bigint[])");
+    expect(by.lakebase.endpoint.find((r) => r.label === "Tables")?.value).toContain("scale_tiles_naip_sync");
+    const postgis = (await makeEngineConnect({ ...deps(fakeFetch), cfg: { ...readConfig({ ...ENV, STRATA_LAKEBASE_TILES: "postgis" }) } }).all()).find((e) => e.id === "lakebase");
+    expect(postgis?.query).toContain("ST_AsMVT");
     for (const e of all) {
       expect(e.grants.length, e.id).toBeGreaterThan(0);
       expect(e.protocol.length, e.id).toBeGreaterThan(0);

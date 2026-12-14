@@ -154,6 +154,7 @@ describe("every cache in the code is registered", () => {
     "tiles/batcher.ts": "the requests waiting for the next read, for a few milliseconds: dropped when it goes (not kept)",
     "tiles/catalog.ts": "the catalog of tilesets and their tables, read once at start: configuration, not a cache",
     "tiles/engines.ts": "the rows of one answer, built inside one call and dropped",
+    "tiles/lakebaseTiles.ts": "the rows of one answer, built inside one call and dropped",
     "tiles/lru.ts": "the Lru class: each use registers itself (routes/tiles.ts)",
     "tiles/pmtilesVolume.ts": ["pmtiles.range-cache", "pmtiles.archive-handles", "pmtiles.tileset-info", "pmtiles.source-handles"],
     "tiles/rangeCache.ts": "the CachedSource class: each use registers itself (tiles/pmtilesVolume.ts)",

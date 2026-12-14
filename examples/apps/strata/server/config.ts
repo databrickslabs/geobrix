@@ -36,6 +36,8 @@ export interface StrataConfig {
   lakebaseWkbColumn?: string;
   /** The synced copy of `scale_screening` in Lakebase (default `scale_screening_sync`). */
   lakebaseScreeningTable?: string;
+  /** STRATA_LAKEBASE_TILES: `bytes` (the default) reads the tile tables synced to Postgres; `postgis` makes the wells and the watersheds of the basin tile with ST_AsMVT. */
+  lakebaseTiles: "bytes" | "postgis";
   /** STRATA_TILE_BATCH=0 (or off): each tile is its own statement on DBSQL and RT, as before the tile reads were batched. */
   tileBatch: boolean;
   /** The most one burst may ask for. */
@@ -120,6 +122,7 @@ export function readConfig(env: Record<string, string | undefined>): StrataConfi
     lakebaseEndpoint: env.LAKEBASE_ENDPOINT || undefined,
     lakebaseWellsTable: env.STRATA_LAKEBASE_WELLS_TABLE || undefined,
     lakebaseSchema: /^[a-z_][a-z0-9_]*$/.test(env.STRATA_LAKEBASE_SCHEMA ?? "") ? (env.STRATA_LAKEBASE_SCHEMA as string) : "public",
+    lakebaseTiles: /^postgis$/i.test(env.STRATA_LAKEBASE_TILES ?? "") ? "postgis" : "bytes",
     tileBatch: !/^(0|off|false|no)$/i.test(env.STRATA_TILE_BATCH ?? ""),
     lakebaseWkbColumn: env.STRATA_LAKEBASE_WKB_COLUMN || undefined,
     lakebaseWatershedsTable: env.STRATA_LAKEBASE_WATERSHEDS_TABLE || undefined,

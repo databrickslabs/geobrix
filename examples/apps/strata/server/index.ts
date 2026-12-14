@@ -6,6 +6,7 @@ import { batching } from './tiles/batcher.js';
 import { readTileTargets } from './tiles/catalog.js';
 import { StatementEngine } from './tiles/engines.js';
 import { LakebaseTileEngine } from './tiles/lakebaseEngine.js';
+import { LakebaseTileReader } from './tiles/lakebaseTiles.js';
 import { PmtilesVolume } from './tiles/pmtilesVolume.js';
 import { stopBeforeExit } from './shutdown.js';
 import { buildRehearsal, registerLiveRoutesFor, runnerFor } from './wiring.js';
@@ -121,15 +122,19 @@ createApp({
       const rt = engineFor(CONFIG.rtWarehouseId, ENGINE_MODES.rt);
       if (dbsql) engines.dbsql = dbsql;
       if (rt) engines.rt = rt;
-      // Lakebase makes the wells and the watersheds of the basin tile with PostGIS from the synced tables; the app needs the postgres resource.
+      // Lakebase serves the tile tables synced to Postgres, read by key like the SQL engines (the same bytes); STRATA_LAKEBASE_TILES=postgis makes the wells
+      // and the watersheds of the basin tile with PostGIS instead. The app needs the postgres resource.
       if (pg) {
-        engines.lakebase = new LakebaseTileEngine({
-          pg,
-          schema: CONFIG.lakebaseSchema,
-          wellsTable: CONFIG.lakebaseWellsTable ?? 'wells_sync',
-          watershedsTable: CONFIG.lakebaseWatershedsTable ?? 'aoi_watersheds_sync',
-          wkbColumn: CONFIG.lakebaseWkbColumn,
-        });
+        const postgis = CONFIG.lakebaseTiles === 'postgis' || !TILE_TARGETS;
+        engines.lakebase = postgis
+          ? new LakebaseTileEngine({
+              pg,
+              schema: CONFIG.lakebaseSchema,
+              wellsTable: CONFIG.lakebaseWellsTable ?? 'wells_sync',
+              watershedsTable: CONFIG.lakebaseWatershedsTable ?? 'aoi_watersheds_sync',
+              wkbColumn: CONFIG.lakebaseWkbColumn,
+            })
+          : batching(new LakebaseTileReader({ pg, schema: CONFIG.lakebaseSchema, target: (tileset) => TILE_TARGETS?.get(tileset) }));
       }
       const volume = PmtilesVolume.fromVolume(workspaceAuth(), TILES_DIR);
       registerStrataRoutes(app, { volume, engines, defaults: { strata_schema: CONFIG.schemaFqn } });

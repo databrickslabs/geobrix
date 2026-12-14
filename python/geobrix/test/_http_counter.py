@@ -47,6 +47,9 @@ def _serve(root: str, log: str) -> None:
         def _answer(self, body: bool) -> None:
             with open(log, "a") as fh:
                 fh.write(f"{self.command} {self.path}\n")
+            if "?" in self.path and os.path.exists(os.path.join(root, ".s3-listing")):
+                self._list(body)
+                return
             fp = os.path.join(root, self.path.split("?")[0].lstrip("/"))
             if not os.path.isfile(fp) or os.path.basename(fp) == ".requests.log":
                 self.send_response(404)
@@ -71,6 +74,52 @@ def _serve(root: str, log: str) -> None:
             self.end_headers()
             if body:
                 self.wfile.write(chunk)
+
+        def _list(self, body: bool) -> None:
+            """An S3 ListObjects answer for ``/<bucket>/?prefix=...&delimiter=...`` (served only where the root holds
+            a ``.s3-listing`` file: a listing is a 404 otherwise)."""
+            from urllib.parse import parse_qs, urlsplit
+            from xml.sax.saxutils import escape
+
+            parts = urlsplit(self.path)
+            bucket = parts.path.strip("/").split("/", 1)[0]
+            q = {k: v[0] for k, v in parse_qs(parts.query).items()}
+            prefix, delim = q.get("prefix", ""), q.get("delimiter", "")
+            base = os.path.join(root, bucket)
+            keys = sorted(
+                os.path.relpath(os.path.join(d, f), base).replace(os.sep, "/")
+                for d, _, files in os.walk(base)
+                for f in files
+            )
+            files, folders = [], set()
+            for key in keys:
+                if not key.startswith(prefix):
+                    continue
+                rest = key[len(prefix) :]
+                if delim and delim in rest:
+                    folders.add(prefix + rest.split(delim, 1)[0] + delim)
+                else:
+                    files.append(key)
+            xml = (
+                '<?xml version="1.0" encoding="UTF-8"?><ListBucketResult>'
+                f"<Name>{escape(bucket)}</Name><Prefix>{escape(prefix)}</Prefix><IsTruncated>false</IsTruncated>"
+                + "".join(
+                    f"<Contents><Key>{escape(k)}</Key><Size>{os.path.getsize(os.path.join(base, k))}</Size>"
+                    "<LastModified>2026-01-01T00:00:00.000Z</LastModified></Contents>"
+                    for k in files
+                )
+                + "".join(
+                    f"<CommonPrefixes><Prefix>{escape(f)}</Prefix></CommonPrefixes>"
+                    for f in sorted(folders)
+                )
+                + "</ListBucketResult>"
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/xml")
+            self.send_header("Content-Length", str(len(xml)))
+            self.end_headers()
+            if body:
+                self.wfile.write(xml)
 
         def do_GET(self):
             self._answer(True)

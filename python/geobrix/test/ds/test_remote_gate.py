@@ -1718,3 +1718,218 @@ def test_the_refusing_plugin_is_process_wide_while_a_cloud_read_is_open(
     t.join()
     allowed_read("after")
     assert out["after"] == (100, 100)
+
+
+# --- vector reads' credentials and scope, cross-thread releases, a second endpoint for one bucket ---------------------
+
+_VECTOR_CREDS_SCRIPT = """
+import sys
+from databricks.labs.gbx import _gdal_policy as g
+try:
+    print("read", g.pyogrio().read_info(sys.argv[1])["features"])
+except Exception as exc:
+    print("failed", type(exc).__name__)
+"""
+
+
+def _points():
+    import geopandas as gpd
+    import shapely
+
+    gdf = gpd.GeoDataFrame(
+        {"a": [1, 2]},
+        geometry=[shapely.Point(1, 2), shapely.Point(3, 4)],
+        crs="EPSG:4326",
+    )
+    return gdf
+
+
+def test_a_cloud_vector_read_with_container_credentials_reads_in_a_fresh_process(
+    tmp_path, server, monkeypatch
+):
+    """A vector read of a signed cloud object, with credentials from a (fake) container-credentials endpoint and none
+    held yet: GeoBrix signs a request of its own first, so GDAL fetches the credentials then, and the read works.
+    """
+    import subprocess
+
+    bucket = f"b{uuid.uuid4().hex[:12]}"
+    cred_url = _aws_container_credentials(monkeypatch, server, bucket)
+    _points().to_file(os.path.join(server.root, bucket, "p.geojson"), driver="GeoJSON")
+    script = tmp_path / "vec.py"
+    script.write_text(_VECTOR_CREDS_SCRIPT)
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    proc = subprocess.run(
+        [sys.executable, str(script), f"/vsis3/{bucket}/p.geojson"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=180,
+    )
+    assert proc.stdout.strip().splitlines()[-1:] == ["read 2"], proc.stderr[-500:]
+    assert any(cred_url.split("/", 3)[3] in h for h in server.hits())
+
+
+def test_a_cloud_vector_read_names_its_objects_and_the_floor_holds_them_only(
+    tmp_path, server, monkeypatch
+):
+    """A cloud vector read lists the objects it reads: a shapefile's files beside it, a FileGDB folder's objects (by a
+    listing GeoBrix makes). While one is open, the process-wide list names those objects only: another thread's read of
+    another object in the same bucket gets no request."""
+    import threading
+
+    bucket = f"b{uuid.uuid4().hex[:12]}"
+    _s3(monkeypatch, server, bucket)
+    open(os.path.join(server.root, ".s3-listing"), "w").close()
+    d = os.path.join(server.root, bucket)
+    gdf = _points()
+    gdf.to_file(os.path.join(d, "p.shp"))
+    gdf.to_file(os.path.join(d, "p.gdb"), driver="OpenFileGDB", layer="pts")
+    _tif(os.path.join(d, "secret.tif"))
+    ogr = _gdal_policy.pyogrio()
+    assert ogr.read_info(f"/vsis3/{bucket}/p.shp")["features"] == 2
+    assert ogr.read_info(f"/vsis3/{bucket}/p.gdb")["features"] == 2
+    server.hits()
+    out = {}
+
+    def bystander():
+        try:
+            with rasterio.open(f"/vsis3/{bucket}/secret.tif") as ds:
+                out["read"] = ds.read(1).shape
+        except Exception as exc:  # noqa: BLE001 - the outcome is the result
+            out["read"] = type(exc).__name__
+
+    with ogr.open_arrow(f"/vsis3/{bucket}/p.shp", use_pyarrow=True) as (_, reader):
+        assert b"secret" not in (_gdal_policy._FLOOR["value"] or b"")
+        t = threading.Thread(target=bystander)
+        t.start()
+        t.join()
+        assert sum(len(b) for b in reader) == 2
+    assert out["read"] != (100, 100)
+    assert not any("secret" in h for h in server.hits())
+    assert _gdal_policy._FLOOR["value"] is None
+
+
+def test_a_dataset_closed_on_another_thread_gives_back_its_own_barrier(tmp_path):
+    """A dataset opened on one thread and closed on another releases its own read: the opener's process-wide part goes
+    at once, and the closing thread's own open read keeps its barrier."""
+    import threading
+
+    mine = _gdal_policy.open_data(_tif(tmp_path / "a.tif"))
+    held = {}
+    t = threading.Thread(
+        target=lambda: held.update(ds=_gdal_policy.open_data(_tif(tmp_path / "b.tif")))
+    )
+    t.start()
+    t.join()
+    before = dict(_gdal_policy._BARRIER.scopes)
+    held["ds"].close()  # on this thread
+    assert (
+        _gdal_policy._BARRIER.scopes == before
+    )  # this thread's own read is still in force
+    assert len(_gdal_policy._PROC_GRANTS) == 1
+    mine.close()
+    assert not _gdal_policy._PROC_GRANTS and _gdal_policy._FLOOR["value"] is None
+
+
+def test_an_open_arrow_never_entered_or_never_left_holds_nothing_after(tmp_path):
+    """open_arrow's barrier is taken when its block starts: one never entered holds none, and one entered and dropped
+    without its end is released when it is collected."""
+    import gc
+
+    path = str(tmp_path / "p.geojson")
+    _points().to_file(path, driver="GeoJSON")
+    ogr = _gdal_policy.pyogrio()
+    ogr.raw.open_arrow(path)
+    assert not _gdal_policy._PROC_GRANTS
+    held = ogr.raw.open_arrow(path)
+    held.__enter__()
+    assert _gdal_policy._PROC_GRANTS
+    del held
+    gc.collect()
+    assert not _gdal_policy._PROC_GRANTS and _gdal_policy._FLOOR["value"] is None
+
+
+def test_a_geojson_link_crs_gets_no_request_whatever_no_proxy_says(
+    tmp_path, server, monkeypatch
+):
+    """A GeoJSON whose crs is a link makes OGR fetch it through GDAL's HTTP client: refused in a vector read, also where
+    pyogrio brings a GDAL of its own and NO_PROXY exempts every host."""
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("no_proxy", "*")
+    with open(os.path.join(server.root, "crs"), "w") as fh:
+        fh.write('GEOGCS["WGS 84"]')
+    doc = {
+        "type": "FeatureCollection",
+        "crs": {"type": "link", "properties": {"href": f"{server.url}/crs"}},
+        "features": [
+            {
+                "type": "Feature",
+                "properties": {},
+                "geometry": {"type": "Point", "coordinates": [1, 2]},
+            }
+        ],
+    }
+    path = _write(tmp_path / "l.geojson", json.dumps(doc))
+    ogr = _gdal_policy.pyogrio()
+    for read in (ogr.read_info, ogr.read_dataframe):
+        try:
+            read(path)
+        except Exception:  # noqa: BLE001 - the requests are what is judged
+            pass
+    assert server.hits() == []
+
+
+def test_a_bucket_read_with_another_endpoint_while_it_is_open_is_refused(
+    tmp_path, monkeypatch
+):
+    """GDAL takes a named bucket's endpoint from one process-wide setting while a read names it. A read of the same
+    bucket from a thread whose own endpoint differs is refused, so its requests never go to the other endpoint.
+    """
+    import threading
+
+    for k in [k for k in os.environ if k.startswith(("AWS_", "CPL_AWS"))]:
+        monkeypatch.delenv(k)
+    monkeypatch.setenv("AWS_HTTPS", "NO")
+    monkeypatch.setenv("AWS_VIRTUAL_HOSTING", "FALSE")
+    monkeypatch.setenv("AWS_NO_SIGN_REQUEST", "YES")
+    bucket = f"b{uuid.uuid4().hex[:12]}"
+    servers = [CountingServer(tmp_path / f"s{i}") for i in range(2)]
+    lib = _gdal_policy._gdal_lib()
+    try:
+        for s in servers:
+            os.makedirs(os.path.join(s.root, bucket))
+            _tif(os.path.join(s.root, bucket, "a.tif"))
+        first, done, out = threading.Event(), threading.Event(), {}
+
+        def read(i, hold):
+            lib.CPLSetThreadLocalConfigOption(
+                b"AWS_S3_ENDPOINT", servers[i].host.encode()
+            )
+            try:
+                with _gdal_policy.open_data(f"/vsis3/{bucket}/a.tif") as ds:
+                    out[i] = ds.read(1).shape
+                    if hold:
+                        first.set()
+                        done.wait()
+            except Exception as exc:  # noqa: BLE001 - the outcome is the result
+                out[i] = type(exc).__name__
+            finally:
+                lib.CPLSetThreadLocalConfigOption(b"AWS_S3_ENDPOINT", None)
+
+        a = threading.Thread(target=read, args=(0, True))
+        a.start()
+        first.wait()
+        servers[0].hits()
+        b = threading.Thread(target=read, args=(1, False))
+        b.start()
+        b.join()
+        done.set()
+        a.join()
+        assert out[0] == (100, 100)
+        assert out[1] == "RemotePathError"
+        assert (
+            servers[0].hits() == []
+        )  # nothing of the second read went to the first endpoint
+    finally:
+        for s in servers:
+            s.close()

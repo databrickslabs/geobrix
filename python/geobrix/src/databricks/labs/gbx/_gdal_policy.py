@@ -51,6 +51,7 @@ import time
 import types
 import uuid
 import warnings
+import weakref
 from typing import Dict, Optional
 from urllib.parse import urlsplit
 
@@ -808,27 +809,10 @@ def _allow_scope(keys) -> frozenset:
     return keys
 
 
-# A CPL_VSIL_CURL_ALLOWED_EXTENSIONS value every name GDAL judges ends with (GDAL matches a token against the end of the
-# name; a name ends in a byte other than a space or a comma, the value's separators): for a read that may fetch any
-# object of the buckets it names (a vector read, ``vector_scope``), where the bucket pins and the refusing plugin bound
-# what GDAL reaches.
-_MATCH_ALL = (
-    b" ".join(bytes([c]) for c in range(33, 256) if c != ord(",")) + b" {noext}"
-)
-
-
-def _bucket_wide(keys) -> bool:
-    """Whether a scope holds a whole bucket (``vsis3/<bucket>/*``), not objects only."""
-    return any(k.endswith("/*") for k in keys)
-
-
 @functools.lru_cache(maxsize=64)
 def _allow_tokens(keys) -> bytes:
     """CPL_VSIL_CURL_ALLOWED_EXTENSIONS for ``keys`` (a frozenset): each and its sidecars (GDAL splits the value at
-    spaces and commas, which no key holds: ``cloud_keys`` stops at them); every name for a bucket-wide scope.
-    """
-    if _bucket_wide(keys):
-        return _MATCH_ALL
+    spaces and commas, which no key holds: ``cloud_keys`` stops at them)."""
     out = []
     for key in sorted(keys):
         ext = os.path.splitext(key)[1]
@@ -887,6 +871,21 @@ def _bind_config_api(lib) -> None:
     lib.VSISetPathSpecificOption.argtypes = [ctypes.c_char_p] * 3
     lib.VSIGetPathSpecificOption.restype = ctypes.c_char_p
     lib.VSIGetPathSpecificOption.argtypes = [ctypes.c_char_p] * 3
+    lib.VSIStatExL.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_int]
+    # GDAL's HTTP client, for the fetch callback (``_http_fetch``) set in each GDAL of the process
+    lib.CPLHTTPFetch.restype = ctypes.c_void_p
+    lib.CPLHTTPFetch.argtypes = [ctypes.c_char_p, ctypes.c_void_p]
+    lib.CPLHTTPDestroyResult.argtypes = [ctypes.c_void_p]
+    lib.CPLPushErrorHandler.argtypes = [ctypes.c_void_p]
+    lib.CPLCalloc.restype = ctypes.c_void_p
+    lib.CPLCalloc.argtypes = [ctypes.c_size_t, ctypes.c_size_t]
+    lib.CPLStrdup.restype = ctypes.c_void_p
+    lib.CPLStrdup.argtypes = [ctypes.c_char_p]
+    lib.CPLHTTPPushFetchCallback.argtypes = [_HTTP_CALLBACK_TYPE, ctypes.c_void_p]
+    lib.CPLHTTPPushFetchCallback.restype = ctypes.c_int
+    lib.CPLHTTPPopFetchCallback.restype = ctypes.c_int
+    lib.CPLHTTPFetchEx.restype = ctypes.c_void_p
+    lib.CPLHTTPFetchEx.argtypes = [ctypes.c_char_p] + [ctypes.c_void_p] * 5
 
 
 # The libgdal of each GDAL binding that is not rasterio's (a PyPI pyogrio bundles its own GDAL; the env wheel's
@@ -939,20 +938,6 @@ def _gdal_lib():
         ]
         lib.VSIFCloseL.argtypes = [ctypes.c_void_p]
         _bind_config_api(lib)
-        lib.CPLHTTPFetch.restype = ctypes.c_void_p
-        lib.CPLHTTPFetch.argtypes = [ctypes.c_char_p, ctypes.c_void_p]
-        lib.CPLHTTPDestroyResult.argtypes = [ctypes.c_void_p]
-        lib.CPLPushErrorHandler.argtypes = [ctypes.c_void_p]
-        lib.VSIStatExL.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_int]
-        lib.CPLCalloc.restype = ctypes.c_void_p
-        lib.CPLCalloc.argtypes = [ctypes.c_size_t, ctypes.c_size_t]
-        lib.CPLStrdup.restype = ctypes.c_void_p
-        lib.CPLStrdup.argtypes = [ctypes.c_char_p]
-        lib.CPLHTTPPushFetchCallback.argtypes = [_HTTP_CALLBACK_TYPE, ctypes.c_void_p]
-        lib.CPLHTTPPushFetchCallback.restype = ctypes.c_int
-        lib.CPLHTTPPopFetchCallback.restype = ctypes.c_int
-        lib.CPLHTTPFetchEx.restype = ctypes.c_void_p
-        lib.CPLHTTPFetchEx.argtypes = [ctypes.c_char_p] + [ctypes.c_void_p] * 5
         return lib
     except (
         Exception
@@ -1001,12 +986,15 @@ REFUSED_FETCHES: list = []
 _PROBE_URL = b"gbx-barrier-probe://on-top"
 
 
-def _http_fetch(url, options, progress, progress_arg, write, write_arg, _user):
+def _http_fetch(
+    url, options, progress, progress_arg, write, write_arg, _user, lib=None
+):
     """GDAL's HTTP client while the barrier is in force on this thread. A cloud credential request (``_credential_url``)
     made while GeoBrix itself signs a cloud request (``_signing``) is fetched, this callback stepping aside for it; any
     other request is refused with a failed result, which GDAL frees. The callback never returns NULL: GDAL would then
-    make the request itself."""
-    lib = _gdal_lib()
+    make the request itself. ``lib`` is the GDAL the callback is pushed in (rasterio's when None).
+    """
+    lib = lib or _gdal_lib()
     text = ""
     try:
         if url == _PROBE_URL:
@@ -1019,7 +1007,7 @@ def _http_fetch(url, options, progress, progress_arg, write, write_arg, _user):
                     url, options, progress, progress_arg, write, write_arg
                 )
             finally:
-                lib.CPLHTTPPushFetchCallback(_HTTP_CALLBACK, None)
+                lib.CPLHTTPPushFetchCallback(_callback_for(lib), None)
             if result:
                 return result
     except (
@@ -1038,6 +1026,18 @@ def _http_fetch(url, options, progress, progress_arg, write, write_arg, _user):
 
 
 _HTTP_CALLBACK = _HTTP_CALLBACK_TYPE(_http_fetch)
+# The callback of each other GDAL of the process (``_other_gdal_libs``): its result is allocated by that GDAL.
+_OTHER_CALLBACKS: Dict[int, object] = {}
+
+
+def _callback_for(lib):
+    if lib is _gdal_lib():
+        return _HTTP_CALLBACK
+    if id(lib) not in _OTHER_CALLBACKS:
+        _OTHER_CALLBACKS[id(lib)] = _HTTP_CALLBACK_TYPE(
+            lambda *a, _lib=lib: _http_fetch(*a, lib=_lib)
+        )
+    return _OTHER_CALLBACKS[id(lib)]
 
 
 class _Barrier(threading.local):
@@ -1048,7 +1048,7 @@ class _Barrier(threading.local):
         self.scopes: Dict[int, Optional[frozenset]] = {}
         self.saved: Optional[Dict[str, Optional[str]]] = None
         self.next = 0
-        self.pushed = 0
+        self.pushed: Dict[int, int] = {}
         self.probed = False
         self.signing = False
         self.allow_list = False
@@ -1197,6 +1197,16 @@ _PINS: Dict = {"roots": None, "buckets": {}}
 
 def _proc_add(scope: frozenset) -> int:
     with _PROC_LOCK:
+        clash = _pin_clash(scope)
+        if clash is not None:
+            raise RemotePathError(
+                f"GeoBrix does not open a read of the cloud-store bucket {clash} with other GDAL settings than a read "
+                "of that bucket open on another thread: GDAL takes a bucket's endpoint from one process-wide setting "
+                "while a read names it, so this read's requests would go to the other read's endpoint. Fix: read them "
+                "one after the other, or give the threads the same AWS_S3_ENDPOINT, AWS_VIRTUAL_HOSTING and "
+                f"CPL_GS_ENDPOINT, or, for data you trust, set {REMOTE_ENV}=true in the driver's environment before "
+                "register()"
+            )
         _PROC_NEXT[0] += 1
         gid = _PROC_NEXT[0]
         _PROC_GRANTS[gid] = scope
@@ -1213,15 +1223,19 @@ def _proc_remove(gid: Optional[int]) -> None:
 
 
 def _store_buckets(keys) -> set:
-    """``(store, bucket)`` of each S3 or GCS object (or bucket) ``keys`` names."""
-    out = set()
+    """``(store, bucket, listed)`` of each S3 or GCS bucket ``keys`` names; ``listed`` when a key is a folder
+    (``.../``), which GDAL lists through the bucket's own name, with no ``/`` after it.
+    """
+    out, listed = set(), set()
     for k in keys:
         parts = k.split("/", 2)
         if len(parts) >= 2 and parts[1]:
             store = parts[0].lower().replace("_streaming", "")
             if store in _STORE_ROOTS:
                 out.add((store, parts[1]))
-    return out
+                if k.endswith("/"):
+                    listed.add((store, parts[1]))
+    return {(st, b, (st, b) in listed) for st, b in out}
 
 
 def _process_update() -> None:
@@ -1263,8 +1277,8 @@ def _pin_new_libs(libs) -> None:
     for one in [o for o in libs[1:] if id(o) not in pins.get("libs", ())]:
         for root, k in pins["roots"]:
             _set_option([one], root, k, _DEAD_ENDPOINT[k].encode())
-        for (root, bucket), keys in pins["buckets"].items():
-            prefix = f"{root}{bucket}/"
+        for (root, bucket, listed), keys in pins["buckets"].items():
+            prefix = _pin_prefix(root, bucket, listed)
             for k in keys:
                 value = libs[0].VSIGetPathSpecificOption(
                     prefix.encode(), k.encode(), None
@@ -1285,20 +1299,55 @@ def _close_roots(libs) -> dict:
     return roots
 
 
-def _pin_one(libs, root: str, bucket: str) -> list:
-    """Give ``bucket`` under ``root`` the endpoint it had (its keys GeoBrix set); a caller's own value stands."""
-    prefix = f"{root}{bucket}/"
+def _pin_value(lib, root: str, key: str) -> bytes:
+    """The value ``key`` has for a bucket under ``root`` on this thread, GeoBrix's closed root aside: the caller's own
+    root value, else this thread's config, else GDAL's default."""
+    return (
+        _PINS["roots"][(root, key)]
+        or lib.CPLGetConfigOption(key.encode(), None)
+        or _STORE_DEFAULT[key].encode()
+    )
+
+
+def _pin_prefix(root: str, bucket: str, listed: bool) -> str:
+    """The path-specific prefix of a bucket's pin: ``<root><bucket>/`` for its objects; ``<root><bucket>`` for the
+    listing of a folder in it (that prefix also starts other buckets' names, so it is pinned by path, below).
+    """
+    return f"{root}{bucket}" if listed else f"{root}{bucket}/"
+
+
+def _pin_clash(scope) -> Optional[str]:
+    """The bucket of ``scope`` that is pinned already with a value other than this thread's own, else None (GDAL
+    reads a path-specific value before any thread's config, so a second endpoint for one bucket cannot coexist).
+    """
+    lib = _gdal_lib()
+    if lib is None or _PINS["roots"] is None:
+        return None
+    for store, bucket, _ in sorted(_store_buckets(scope)):
+        for root in _STORE_ROOTS[store][0]:
+            for k in _PINS["buckets"].get((root, bucket, False), ()):
+                pinned = lib.VSIGetPathSpecificOption(
+                    f"{root}{bucket}/".encode(), k.encode(), None
+                )
+                if pinned != _pin_value(lib, root, k):
+                    return f"{bucket!r} ({k})"
+    return None
+
+
+def _pin_one(libs, root: str, bucket: str, listed: bool) -> list:
+    """Give ``bucket`` under ``root`` the endpoint it had (its keys GeoBrix set); a caller's own value stands. The
+    listing pin goes by path, so no bucket whose name starts the same way can put a host in the URL.
+    """
+    prefix = _pin_prefix(root, bucket, listed)
     mine = []
     store = "vsis3" if root.startswith("/vsis3") else "vsigs"
     for k in _STORE_ROOTS[store][1]:
         got = libs[0].VSIGetPathSpecificOption(prefix.encode(), k.encode(), None)
         if got is not None and got.decode() != _DEAD_ENDPOINT[k]:
             continue  # the caller's own value for this bucket stands
-        value = (
-            _PINS["roots"][(root, k)]
-            or libs[0].CPLGetConfigOption(k.encode(), None)
-            or _STORE_DEFAULT[k].encode()
-        )
+        value = _pin_value(libs[0], root, k)
+        if listed and k == "AWS_VIRTUAL_HOSTING":
+            value = b"FALSE"
         _set_option(libs, prefix, k, value)
         mine.append(k)
     return mine
@@ -1315,14 +1364,17 @@ def _pin_buckets(libs, buckets: set) -> None:
         pins["roots"] = _close_roots(libs)
     if pins["roots"] is None:
         return
-    want = {
-        (root, bucket) for store, bucket in buckets for root in _STORE_ROOTS[store][0]
-    }
-    for root, bucket in [p for p in pins["buckets"] if p not in want]:
-        for k in pins["buckets"].pop((root, bucket)):
-            _set_option(libs, f"{root}{bucket}/", k, None)
-    for root, bucket in [p for p in want if p not in pins["buckets"]]:
-        pins["buckets"][(root, bucket)] = _pin_one(libs, root, bucket)
+    want = set()
+    for store, bucket, listed in buckets:
+        for root in _STORE_ROOTS[store][0]:
+            want.add((root, bucket, False))
+            if listed:
+                want.add((root, bucket, True))
+    for root, bucket, listed in [p for p in pins["buckets"] if p not in want]:
+        for k in pins["buckets"].pop((root, bucket, listed)):
+            _set_option(libs, _pin_prefix(root, bucket, listed), k, None)
+    for root, bucket, listed in [p for p in want if p not in pins["buckets"]]:
+        pins["buckets"][(root, bucket, listed)] = _pin_one(libs, root, bucket, listed)
     if not buckets:
         for (root, k), had in pins["roots"].items():
             _set_option(libs, root, k, had)
@@ -1343,6 +1395,27 @@ def _callback_on_top(lib) -> bool:
     finally:
         lib.CPLPopErrorHandler()
     return b.probed
+
+
+def _place_callback(lib, active: bool) -> None:
+    """GeoBrix's HTTP-client callback in ``lib`` (each GDAL of the process): reached first while ``active`` (pushed again
+    if a caller's push or pop has hidden it), off once not."""
+    b = _BARRIER
+    n = b.pushed.get(id(lib), 0)
+    if active:
+        if not n or not _callback_on_top(lib):
+            # two copies: a caller's block that ends with its own pop (LIFO) while a GeoBrix dataset is open takes one
+            # of them, and the dataset's later reads still reach the other
+            for _ in range(2):
+                lib.CPLHTTPPushFetchCallback(_callback_for(lib), None)
+                n += 1
+    else:
+        # GeoBrix's own pushes come off while they are on top; one under a caller's callback stays (it refuses, which
+        # fails closed) until a later release finds it on top
+        while n and _callback_on_top(lib):
+            lib.CPLHTTPPopFetchCallback()
+            n -= 1
+    b.pushed[id(lib)] = n
 
 
 def _apply_barrier() -> None:
@@ -1369,19 +1442,8 @@ def _apply_barrier() -> None:
     if allow_list != b.allow_list:
         _non_cloud_proxy(allow_list)
         b.allow_list = allow_list
-    if active:
-        if not b.pushed or not _callback_on_top(lib):
-            # two copies: a caller's block that ends with its own pop (LIFO) while a GeoBrix dataset is open takes one
-            # of them, and the dataset's later reads still reach the other
-            for _ in range(2):
-                lib.CPLHTTPPushFetchCallback(_HTTP_CALLBACK, None)
-                b.pushed += 1
-    else:
-        # GeoBrix's own pushes come off while they are on top; one under a caller's callback stays (it refuses, which
-        # fails closed) until a later release finds it on top
-        while b.pushed and _callback_on_top(lib):
-            lib.CPLHTTPPopFetchCallback()
-            b.pushed -= 1
+    for one in (lib, *_other_gdal_libs()):
+        _place_callback(one, active)
     if not active:
         if b.saved is not None:
             for key, value in b.saved.items():
@@ -1429,7 +1491,7 @@ def _signing():
 
 # When each cloud store (``<handler>/<bucket>``) last had GeoBrix sign a request: credentials expire, and GDAL fetches
 # new ones at its next request, which must be one of GeoBrix's own (``_signing``), not a driver's.
-_WARMED: Dict[str, float] = {}
+_WARMED: Dict[tuple, float] = {}
 _WARM_EVERY_S = 30.0
 
 
@@ -1437,23 +1499,25 @@ def _warm_credentials(keys) -> None:
     """Before a read of cloud objects, GeoBrix signs one request to each store the read names, at most every
     ``_WARM_EVERY_S`` seconds: a stat of a name no object has, so it reaches the store (a stat GDAL holds in its cache
     makes no request). GDAL fetches or renews the store's credentials then, and the read's own requests find them.
+    Each GDAL of the process (a pyogrio on a GDAL of its own) holds credentials of its own, so each signs.
     """
     lib = _gdal_lib()
     if lib is None or not keys:
         return
     now = time.monotonic()
-    for store in sorted({"/".join(k.split("/", 2)[:2]) for k in keys}):
-        if now - _WARMED.get(store, float("-inf")) < _WARM_EVERY_S:
-            continue
-        _WARMED[store] = now
-        probe = f"{store}/gbx-credential-check-{uuid.uuid4().hex}.probe"
-        release = _grant(frozenset(keys) | {probe}, inherit=True)
-        try:
-            with _signing():
-                buf = ctypes.create_string_buffer(1024)  # over any VSIStatBufL
-                lib.VSIStatExL(("/" + probe).encode(), buf, 0)
-        finally:
-            release()
+    for one in (lib, *_other_gdal_libs()):
+        for store in sorted({"/".join(k.split("/", 2)[:2]) for k in keys}):
+            if now - _WARMED.get((id(one), store), float("-inf")) < _WARM_EVERY_S:
+                continue
+            _WARMED[(id(one), store)] = now
+            probe = f"{store}/gbx-credential-check-{uuid.uuid4().hex}.probe"
+            release = _grant(frozenset(keys) | {probe}, inherit=True)
+            try:
+                with _signing():
+                    buf = ctypes.create_string_buffer(1024)  # over any VSIStatBufL
+                    one.VSIStatExL(("/" + probe).encode(), buf, 0)
+            finally:
+                release()
 
 
 def _inherits(scope: Optional[frozenset]) -> Optional[str]:
@@ -1497,27 +1561,30 @@ def _grant(scope: Optional[frozenset], inherit: bool = False):
             )
     b.next += 1
     token = b.next
-    b.scopes[token] = scope
+    # the owner's own table: a release on another thread (a dataset closed there) must change this thread's, not its
+    scopes = b.scopes
+    scopes[token] = scope
     gid = None
     try:
         if scope is not None and _gdal_lib() is not None:
             gid = _proc_add(scope)
         _apply_barrier()
     except BaseException:
-        b.scopes.pop(token, None)
+        scopes.pop(token, None)
         _proc_remove(gid)
         raise
     owner = threading.get_ident()
 
     def release() -> None:
-        if b.scopes.pop(token, "gone") == "gone":
+        if scopes.pop(token, "gone") == "gone":
             return
-        if threading.get_ident() == owner:
-            _apply_barrier()
-        # else: a dataset closed on another thread: only the owner can change its thread's options, so they stay until
-        # the owner's next grant or release (a close on another thread is not a GeoBrix pattern); the process-wide
-        # part follows the release at once
-        _proc_remove(gid)
+        try:
+            if threading.get_ident() == owner:
+                _apply_barrier()
+            # else: a dataset closed on another thread: only the owner can change its thread's options, so they stay
+            # until the owner's next grant or release; the process-wide part follows the release at once
+        finally:
+            _proc_remove(gid)
 
     return release
 
@@ -2286,56 +2353,132 @@ class _GatedPyogrio:
                 scope = vector_scope(path_or_buffer)
             elif remote_paths_allowed():
                 scope = None
-            release = _grant(scope)
-            try:
+            with _vector_barrier(scope):
                 result = attr(path_or_buffer, *args, **kwargs)
-            except BaseException:
-                release()
-                raise
             if hasattr(result, "__enter__") and hasattr(result, "__exit__"):
-                return _HeldVectorRead(
-                    result, release
-                )  # open_arrow: held until the block ends
-            release()
+                # open_arrow: the dataset opens when its block starts, and is read in the block
+                return _HeldVectorRead(result, scope)
             return result
 
         return gated
 
 
-class _HeldVectorRead:
-    """A pyogrio context manager (``open_arrow``) whose barrier lasts until its block ends: the batches are read in
-    the block."""
+@contextlib.contextmanager
+def _vector_barrier(scope):
+    """The block runs under the barrier for a vector read of ``scope``, with the stores' credentials fetched first
+    (GeoBrix's own signed request: a driver's own credential fetch is refused)."""
+    release = _grant(scope)
+    try:
+        _warm_credentials(scope)
+        yield
+    finally:
+        release()
 
-    def __init__(self, inner, release):
-        self._inner, self._release = inner, release
+
+class _HeldVectorRead:
+    """A pyogrio context manager (``open_arrow``) whose barrier is taken when its block starts and lasts until it
+    ends. One that is never entered holds nothing; one left open is released when it is collected.
+    """
+
+    def __init__(self, inner, scope):
+        self._inner, self._scope, self._done = inner, scope, None
 
     def __enter__(self):
+        held = _vector_barrier(self._scope)
+        held.__enter__()
+        self._done = weakref.finalize(self, held.__exit__, None, None, None)
         try:
             return self._inner.__enter__()
         except BaseException:
-            self._release()
+            self._done()
             raise
 
     def __exit__(self, *exc):
         try:
             return self._inner.__exit__(*exc)
         finally:
-            self._release()
+            if self._done is not None:
+                self._done()
+
+
+# The files a vector format reads beside the one named (a shapefile's index, table, projection and code page, a
+# MapInfo table's parts), in both cases: a cloud vector read lists them by name.
+_VECTOR_SIBLINGS = tuple(
+    e
+    for x in (
+        ".shp",
+        ".shx",
+        ".dbf",
+        ".prj",
+        ".cpg",
+        ".qix",
+        ".sbn",
+        ".sbx",
+        ".shp.xml",
+        ".qpj",
+        ".tab",
+        ".dat",
+        ".id",
+        ".map",
+        ".ind",
+    )
+    for e in (x, x.upper())
+)
+_VECTOR_STEMS = (".shp", ".shx", ".dbf", ".tab", ".mif")
+# A vector source that is a folder of files (a FileGDB): its objects are listed and each is named.
+_VECTOR_FOLDERS = (".gdb",)
+
+
+def _cloud_folder(key: str) -> list:
+    """The objects under the cloud folder ``key`` (``<handler>/<bucket>/<path>``), listed by GeoBrix's own signed
+    request; [] where it lists nothing."""
+    lib = _gdal_lib()
+    if lib is None:
+        return []
+    lib.VSIReadDirRecursive.restype = ctypes.POINTER(ctypes.c_char_p)
+    lib.VSIReadDirRecursive.argtypes = [ctypes.c_char_p]
+    lib.CSLDestroy.argtypes = [ctypes.POINTER(ctypes.c_char_p)]
+    folder = key.rstrip("/")
+    release = _grant(frozenset({folder, folder + "/"}), inherit=True)
+    try:
+        with _signing():
+            names = lib.VSIReadDirRecursive(("/" + folder).encode())
+        out, i = [], 0
+        try:
+            while names and names[i] is not None and len(out) <= ALLOW_LIST_MAX:
+                entry = names[i].decode("utf-8", "replace")
+                if not entry.endswith("/"):
+                    out.append(f"{folder}/{entry}")
+                i += 1
+        finally:
+            if names:
+                lib.CSLDestroy(names)
+        return out
+    finally:
+        release()
 
 
 def vector_scope(path) -> Optional[frozenset]:
     """What a vector read of ``path`` may fetch while remote paths are off: None (any location: the switch allows
-    remote paths here), else each bucket of an allowed cloud store it names, whole (``vsis3/<bucket>/*``: a vector
-    format reads files beside the one named, a shapefile's .shx and .dbf, a FileGDB's folder). Empty for local files
-    only, so GDAL fetches nothing a vector file names in its content (an OGR VRT's URL).
-    """
+    remote paths here), else each cloud-store object it names with the files its format reads beside it (a
+    shapefile's .shx and .dbf), and every object of a folder it names (a FileGDB), each by name as for a raster read
+    (``_allow_scope``). Empty for local files only, so GDAL fetches nothing a vector file names in its content (an OGR
+    VRT's URL)."""
     if remote_paths_allowed():
         return None
     name = _gdal_spelling(os.fspath(path))
-    stores = {"/".join(k.split("/", 2)[:2]) for k in cloud_keys(name)}
-    return frozenset(
-        f"{s}/*" for s in stores if s.count("/") == 1 and not s.endswith("/")
-    )
+    keys = set()
+    for k in cloud_keys(name):
+        keys.add(k)
+        base = k.rstrip("/").rsplit("/", 1)[-1]
+        ext = os.path.splitext(base)[1].lower()
+        if ext in _VECTOR_STEMS:
+            stem = k[: -len(ext)]
+            keys |= {stem + s for s in _VECTOR_SIBLINGS}
+        elif k.endswith("/") or not ext or ext in _VECTOR_FOLDERS:
+            # the folder itself, by both spellings (GDAL lists it as "<folder>/"), and each object in it
+            keys |= {k.rstrip("/"), k.rstrip("/") + "/", *_cloud_folder(k)}
+    return _allow_scope(keys)
 
 
 def pyogrio(remote_ok: bool = False):

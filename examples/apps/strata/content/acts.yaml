@@ -397,8 +397,10 @@ acts:
         explainer: ras-scale-change
         layers: [relief_basin, relief_aoi_s, slope_aoi_s, scale_change, change_aoi_s]
         view: { center: [-103.4, 31.65], zoom: 9, fit: { bounds: [-104.05, 31.25, -102.75, 32.05], maxZoom: 9.6 } }
-        # The close view the talk goes to: the densest of the change. A recorded run's tile window covers it, at any stage size, with a margin.
-        zoom_in: { center: [-103.5, 31.8], zoom: 11.4 }
+        # The close views the talk goes to: the densest of the change in Loving, then in Ward. A recorded run's tile window covers each, at any stage size, with a margin.
+        zoom_in:
+          - { center: [-103.5, 31.8], zoom: 11.4 }
+          - { center: [-103.2, 31.5], zoom: 11.4 }
         drawer:
           - { file: examples/notebooks/strata/lakeflow/tiles/scale_change.py, start: "def derive(spark, c, part, parts):", lang: python }
           - { file: examples/notebooks/strata/lakeflow/tiles/scale_change.py, start: "def polygons_sql(pieces, wells, out):", lang: python }

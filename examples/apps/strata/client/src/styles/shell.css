@@ -117,4 +117,7 @@ kbd { font: var(--fs-1) var(--mono); background: var(--panel-2); color: var(--te
 .presenter-field { display: flex; align-items: center; gap: var(--space-2); }
 .presenter select { font: inherit; background: var(--panel-2); color: var(--text); border: 1px solid var(--border-strong); border-radius: 8px; padding: 2px 6px; max-width: 220px; }
 .presenter .hl-close { position: static; }
+.badge-fixtures { font-size: var(--fs-1); color: var(--text); border: 1px dashed var(--border-strong); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+/* A local run adds a chip to a footer that is already full at 1280: the key hints (decoration) give way to it, below a wide footer. */
+@container foot (max-width: 1499px) { .foot:has(.badge-fixtures) .keys, .badge-fixtures .bf-rest { display: none; } }
 .badge-recorded { font-size: var(--fs-1); color: var(--text); border: 1px solid var(--border-strong); border-radius: 999px; padding: 1px 8px; }

@@ -1,6 +1,6 @@
 import { checkTiming } from "../../../server/timing";
 import { cardProblems } from "./hoodCard";
-import type { ActsFile, DrawerSource, Explainers } from "./types";
+import { zoomIns, type ActsFile, type DrawerSource, type Explainers } from "./types";
 
 const KINDS = ["architecture", "map", "panel"];
 const PUBLIC_SOURCE = /^https:\/\/(docs\.databricks\.com|www\.databricks\.com|databrickslabs\.github\.io)\//;
@@ -59,10 +59,10 @@ export function validateActs(data: unknown, { explainers, fileExists }: Opts): s
         else if (Math.abs(v.center[0]) > 180 || Math.abs(v.center[1]) > 90) problems.push(`${where}: view.center is out of range`);
         if (!isNum(v.zoom) || v.zoom < 0 || v.zoom > 22) problems.push(`${where}: view.zoom must be between 0 and 22`);
       }
-      if (s.zoom_in) {
-        const v = s.zoom_in;
-        if (!Array.isArray(v.center) || v.center.length !== 2 || !v.center.every(isNum) || Math.abs(v.center[0]) > 180 || Math.abs(v.center[1]) > 90) problems.push(`${where}: zoom_in.center must be [lon, lat]`);
-        if (!isNum(v.zoom) || v.zoom < 0 || v.zoom > 22) problems.push(`${where}: zoom_in.zoom must be between 0 and 22`);
+      for (const [i, v] of zoomIns(s).entries()) {
+        const name = Array.isArray(s.zoom_in) ? `zoom_in[${i}]` : "zoom_in";
+        if (!Array.isArray(v.center) || v.center.length !== 2 || !v.center.every(isNum) || Math.abs(v.center[0]) > 180 || Math.abs(v.center[1]) > 90) problems.push(`${where}: ${name}.center must be [lon, lat]`);
+        if (!isNum(v.zoom) || v.zoom < 0 || v.zoom > 22) problems.push(`${where}: ${name}.zoom must be between 0 and 22`);
       }
       for (const d of s.drawer ?? []) {
         if (d.image && (typeof d.image.src !== "string" || !/^[\w-]+\.png$/.test(d.image.src) || !d.image.alt?.trim() || !d.image.label?.trim())) problems.push(`${where}: a drawer image needs a png name, an alt and a label`);

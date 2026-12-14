@@ -5,6 +5,7 @@ import { StrataCtx } from "./context";
 import { acts, explainers, sources } from "./data";
 import type { BasemapChoice } from "./map/basemap";
 import { stepLayers as layersOfStep } from "./map/layers";
+import { fixtureMode } from "./map/fixtureWindow";
 import { fetchTilesetInfo, makeLayerLoader } from "./map/loader";
 import { gaugePolling, useGauges } from "./map/useGauges";
 import { MapStage } from "./map/MapStage";
@@ -64,6 +65,15 @@ export function App() {
   const [basemap, setBasemap] = useState<BasemapChoice>(() => readBasemap());
   const [skim, setSkim] = useState(() => readSkim());
   const [tileSource, setTileSource] = useState<TileSource>("volume");
+  // A local fixture run: its tilesets are sample windows. A deployed app reads whole archives from the Volume, so this stays false there.
+  const [fixtures, setFixtures] = useState(false);
+  useEffect(() => {
+    let live = true;
+    fetchTilesetInfo().then((i) => live && setFixtures(fixtureMode(i)), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
 
   // The camera and the layers keep their last value across steps that have none. Derived while rendering, so a
   // map step never draws one render behind with the previous step's layers.
@@ -223,6 +233,7 @@ export function App() {
         tileP50={telemetry.p50(tileSource)}
         tileFallback={telemetry.fallback(tileSource)}
         showTimer={showTimer}
+        fixtures={fixtures}
         onGoto={(i, r) => runner.goto(act.id, i, r)}
       />
       <PresenterMenu

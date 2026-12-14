@@ -1,15 +1,18 @@
-"""Cut the raster fixture archives out of the real tile archives of a workspace, read-only: a sample window around every view that shows them.
+"""Cut the fixture archives out of the real tile archives of a workspace, read-only, by the touch rule.
 
-    .venv-spatial/bin/python examples/apps/strata/scripts/fixtures_from_tiles.py --profile <cli profile> [--volume /Volumes/<catalog>/<schema>/data]
+    .venv-spatial/bin/python examples/apps/strata/scripts/fixtures_from_tiles.py --profile <cli profile> [--volume /Volumes/<catalog>/<schema>/data] [--cache DIR]
 
-For each tileset below it reads the real archive (`<volume>/tiles/<name>.pmtiles`, copied with the Databricks CLI) and writes
-`fixtures/<name>.pmtiles` with the tiles that meet the window of every step of `content/acts.yaml` that draws the tileset: the step's
-planned view and its `zoom_in` at 1920 x 1080 (the `fit` bounds when it has them), three times as wide for a pitched view, and a margin
-of one tile.
-The window keeps the archive's own zooms from its lowest up to two past the view's; while the cut is over the 2 MB budget its
-highest zoom is dropped. The tiles are the archive's own bytes. The metadata says it is a sample window (`strata_window`, which the app
-reads, and `strata_fixture`, which tells `make_fixtures.py` it is a real cut), so a fixture run that pans past it shows the app's
-sample-window note, not a fault.
+For each tileset below it reads the real archive (`<volume>/tiles/<name>.pmtiles`, copied with the Databricks CLI) and writes `fixtures/<name>.pmtiles`.
+Which tiles it keeps is the touch rule of `client/src/map/fixturePlan.ts` (run here through `scripts/fixture_plan.ts`): for every map step that draws the
+tileset, at both stage sizes, for each view of the step (its own, its zoom_in, each lease of the switch) and each tile level the map asks for from the archive's
+first up to the view's, every tile that touches the frame plus a buffer of whole tiles. Each tile is the archive's own bytes, copied whole; a tile the real archive
+has not is recorded as absent, never made up.
+
+`fixtures/cut_record.json` is the record of the cut (the source, the zooms, every tile kept with its size, every tile the rule needs that the archive lacks), and
+`server/__tests__/fixtures.coverage.test.ts` holds the fixtures and the record to the rule.
+
+The metadata says it is a sample window (`strata_window`, which the app reads, and `strata_fixture`, which tells `make_fixtures.py` it is a real cut), so a run
+that pans past it shows the app's sample-window note, not a fault.
 
 It also copies the product downloads, `fixtures/products/<aoi>_<kind>.tif`, from `<products>/<aoi>/<kind>.tif` for each row of
 `fixtures/queries/aoi_products.json` whose real file is under `--products-max-mb` (default 2), records each in `products/PROVENANCE.json`,
@@ -20,154 +23,113 @@ does not overwrite a cut archive (see its `--synthetic`).
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
-import math
 import subprocess
 import tempfile
 from pathlib import Path
 
 import mercantile
-import yaml
-from pmtiles.reader import MmapSource, Reader, all_tiles
-from pmtiles.tile import zxy_to_tileid
+from pmtiles.reader import MmapSource, Reader
+from pmtiles.tile import Compression, TileType, zxy_to_tileid
 from pmtiles.writer import Writer
 
 ROOT = Path(__file__).resolve().parents[1]
-BUDGET = 2_000_000
-VIEWPORT = (1920, 1080)
-# The tilesets cut from the real archives, and the layer ids of content/acts.yaml that draw each (client/src/map/layers.ts).
-TILESETS = {
-    "terrain": ("terrain", "relief"),
-    "naip": ("imagery",),
-    # The NAIP of the two counties of the scale tier (z8-18, 2.6 GB): the photo under the per-window one, so it is cut around every view that draws the photo.
-    "naip_aoi_s": ("imagery",),
-    "naip_2012": ("naip2012",),
-    "change": ("change",),
-    "viewshed": ("viewshed",),
-    "contours": ("contours", "isobands"),
-    "hillshade": ("hillshade",),
-    "slope": ("slope",),
-    # The raster lane's tilesets, cut once they are on the Volume (a missing archive is skipped, never made up): the app lists them as building until then.
-    # NASA EMIT methane (the emit task of the tiles job: on the workspace where the plumes are made, `--volume` of that workspace)
-    "emit_ch4": ("emit_ch4",),
-    "emit_plumes": ("emit_plumes",),
-    "cir_2012": ("cir_2012",),
-    "cir_2024": ("cir_2024",),
-    "ndvi_2012": ("ndvi_2012",),
-    "ndvi_2024": ("ndvi_2024",),
-    "lrm": ("lrm",),
-    "lrm_naip": ("lrm_naip",),
-    "relief_basin": ("relief_basin",),
-    **{f"naip_lease_a_{y}": (f"tl_{y}",) for y in (2012, 2014, 2016, 2018, 2020, 2022, 2024)},
-}
+FIXTURES = ROOT / "fixtures"
+RECORD = FIXTURES / "cut_record.json"
+# A cut over this is not committed without asking: the fixtures are in the repo and the clone.
+MAX_BYTES = 6_000_000
+# The tilesets cut from the real archives. Which tiles each keeps is decided by the steps that draw it (fixture_plan.ts), not listed here.
+TILESETS = (
+    "vector_basin",
+    "terrain",
+    "naip",
+    # The NAIP of the two counties of the scale tier (z8-18, 2.6 GB): the photo under the per-window one.
+    "naip_aoi_s",
+    "naip_2012",
+    "change",
+    "change_aoi_s",
+    "viewshed",
+    "contours",
+    "hillshade",
+    "slope",
+    "emit_ch4",
+    "emit_plumes",
+    "cir_2012",
+    "cir_2024",
+    "ndvi_2012",
+    "ndvi_2024",
+    "lrm",
+    "lrm_naip",
+    # The bands step draws the first and the last NAIP flight over Lease A.
+    "naip_lease_a_2012",
+    "naip_lease_a_2024",
+)
 # The products copied whole, with where each came from: the record a test reads to tell a real raster fixture from a stand-in.
 PROVENANCE = ROOT / "fixtures" / "products" / "PROVENANCE.json"
 MARK = "strata_fixture"
 
 
-def view_bounds(view: dict) -> tuple[float, float, float, float]:
-    """The ground a step's view shows at 1920 x 1080 (MapLibre zoom: 512-pixel tiles), its `fit` bounds when it has them."""
-    if "fit" in view:
-        w, s, e, n = view["fit"]["bounds"]
-    else:
-        lon, lat = view["center"]
-        z = float(view["zoom"])
-        world = 512 * 2**z
-        half_w = VIEWPORT[0] / 2 / world * 360
-        y = math.log(math.tan(math.pi / 4 + math.radians(lat) / 2))
-        dy = VIEWPORT[1] / 2 / world * 2 * math.pi
-        w, e = lon - half_w, lon + half_w
-        s, n = math.degrees(2 * math.atan(math.exp(y - dy)) - math.pi / 2), math.degrees(2 * math.atan(math.exp(y + dy)) - math.pi / 2)
-    if view.get("pitch"):
-        cx, cy, hw, hh = (w + e) / 2, (s + n) / 2, (e - w) / 2, (n - s) / 2
-        w, e, s, n = cx - 3 * hw, cx + 3 * hw, cy - 3 * hh, cy + 3 * hh
-    return w, s, e, n
+def archive_info(src: Path) -> dict:
+    """The levels and tile size of a real archive, as `fixturePlan.ts` takes them (512 px for vector tiles, 256 px for the rest)."""
+    with src.open("rb") as f:
+        h = Reader(MmapSource(f)).header()
+    return {"minzoom": h["min_zoom"], "maxzoom": h["max_zoom"], "tileSize": 512 if h["tile_type"] == TileType.MVT else 256}
 
 
-def step_layers_own(step: dict) -> list[str]:
-    """The layers a step names, those its switch can show and the frames of its timelapse: what it makes much of."""
-    out = list(step.get("layers") or [])
-    sw = step.get("switch")
-    if sw:
-        for o in sw["options"]:
-            out += [o["layer"].replace("{year}", str(y)) for y in (sw.get("years") or [""])]
-    if step.get("timelapse"):
-        out += [f"tl_{y}" for y in (2012, 2014, 2016, 2018, 2020, 2022, 2024)]
-    return out
+def plan_for(archives: dict) -> dict:
+    """The tiles each archive must hold, by the one rule of `client/src/map/fixturePlan.ts`."""
+    out = subprocess.run(["pnpm", "exec", "tsx", "scripts/fixture_plan.ts"], cwd=ROOT, input=json.dumps(archives), capture_output=True, text=True, check=True).stdout
+    return json.loads(out)
 
 
-def step_layers(step: dict) -> list[str]:
-    """The layers a step can draw: its own (see `step_layers_own`), and what the app adds to them."""
-    out = step_layers_own(step)
-    # What a lease holds is drawn on every step about a lease, and the photo of the two counties lies under the photo (client/src/map/layers.ts: stepLayers).
-    if step.get("lease") or step.get("aoi_switch"):
-        v = step.get("view") or {}
-        far = bool(v) and (float(v.get("zoom", 99)) < 12 or bool(v.get("pitch")))  # the new pads are drawn from zoom 12, square on (client/src/map/layers.ts: PADS_FROM_ZOOM)
-        out += ["lease_wells", "pipelines"] + ([] if far else ["change"])
-    if "imagery" in out:
-        out.append("imagery_aoi_s")
-    return out
-
-
-def windows(acts: list, layer_ids: tuple) -> list[tuple[tuple[float, float, float, float], float]]:
-    """`(bounds, zoom)` of every step view that draws one of `layer_ids`.
-
-    A step that names the layer itself is cut two zooms past its view (the deepest the map asks for); a step that draws it only as what a lease holds (its wells,
-    its pipelines, its new pads) is cut to the zoom of its view, which keeps the sample small: a deeper zoom is drawn from the level above, and the touching tiles
-    of the frame are all there.
-    """
-    out = []
-    for a in acts:
-        for s in a["steps"]:
-            if s.get("view") and set(step_layers(s)) & set(layer_ids):
-                own = bool(set(step_layers_own(s)) & set(layer_ids))
-                for v in (s["view"], s.get("zoom_in")):
-                    if v:
-                        out.append((view_bounds(v), float(v.get("fit", {}).get("maxZoom", v["zoom"])) - (0 if own else 2)))
-    return out
-
-
-def cut(src: Path, wins: list, name: str) -> tuple[dict, dict, dict, int]:
-    """The tiles of `src` inside the windows, the header and metadata, and the highest zoom kept."""
+def cut(src: Path, name: str, need: dict) -> tuple[dict, dict, dict, dict, dict]:
+    """The tiles of `src` the plan names, copied whole: `(tiles, absent, header, meta, whole)`; tiles by `(z, x, y)`, absent by level."""
+    tiles, absent = {}, {}
     with src.open("rb") as f:
         r = Reader(MmapSource(f))
         header, meta = r.header(), r.metadata()
-        zmin, zmax = header["min_zoom"], header["max_zoom"]
-        want = set()
-        for (w, s, e, n), vz in wins:
-            top = min(zmax, int(math.ceil(vz)) + 2)
-            for z in range(zmin, top + 1):
-                for t in mercantile.tiles(w, s, e, n, [z]):
-                    for dx in (-1, 0, 1):  # a margin of one tile
-                        for dy in (-1, 0, 1):
-                            x, y = t.x + dx, t.y + dy
-                            if 0 <= x < 2**z and 0 <= y < 2**z:
-                                want.add((z, x, y))
-        # Streamed: an archive of the counties is gigabytes, and only the tiles of the windows are kept.
-        tiles, total = {}, 0
-        for k, v in all_tiles(MmapSource(f)):
-            total += 1
-            if k in want:
-                tiles[k] = v
-        whole = len(tiles) == total
-    top = max((k[0] for k in tiles), default=zmin)
-    while sum(len(v) for v in tiles.values()) > BUDGET * 0.97 and top > zmin:
-        tiles = {k: v for k, v in tiles.items() if k[0] < top}
-        top -= 1
-    # A cut that kept every tile of the archive is the archive, not a sample window: the app does not say it ends mid-frame, because it does not.
-    meta = {**meta, "_whole": whole and top == zmax}
-    return tiles, header, meta, top
+        for z, xys in sorted((int(k), v) for k, v in need.items()):
+            for xy in xys:
+                x, y = (int(v) for v in xy.split("/"))
+                data = r.get(z, x, y)
+                if data:
+                    tiles[(z, x, y)] = data
+                else:
+                    absent.setdefault(z, []).append(xy)
+    return tiles, absent, header, meta, {"real_tiles": header["addressed_tiles_count"]}
 
 
-def write(path: Path, tiles: dict, header: dict, meta: dict, top: int, wins: list) -> int:
+def window_tiles(tiles: dict) -> dict:
+    """The tiles kept, by level then row, as runs of columns: what the app outlines in a fixture run."""
+    rows: dict[int, dict[int, list[int]]] = {}
+    for z, x, y in tiles:
+        rows.setdefault(z, {}).setdefault(y, []).append(x)
+    out: dict[str, dict[str, list[list[int]]]] = {}
+    for z, ys in sorted(rows.items()):
+        out[str(z)] = {}
+        for y, xs in sorted(ys.items()):
+            runs: list[list[int]] = []
+            for x in sorted(xs):
+                if runs and x == runs[-1][1] + 1:
+                    runs[-1][1] = x
+                else:
+                    runs.append([x, x])
+            out[str(z)][str(y)] = runs
+    return out
+
+
+def write(path: Path, tiles: dict, header: dict, meta: dict, frames: list, name: str, real_tiles: int) -> tuple[int, bool]:
     boxes = [mercantile.bounds(x, y, z) for z, x, y in tiles]
     west, south = min(b.west for b in boxes), min(b.south for b in boxes)
     east, north = max(b.east for b in boxes), max(b.north for b in boxes)
     # A window holds every tile of the archive that touches a frame it was cut for, so its box is the frames' as well as the tiles': where the real archive has no
     # tile inside a frame, the sample is not short there, the data is not there.
-    for (w0, s0, e0, n0), _z in wins:
+    for w0, s0, e0, n0 in frames:
         west, south, east, north = min(west, w0), min(south, s0), max(east, e0), max(north, n0)
-    zmin = min(k[0] for k in tiles)
+    zmin, top = min(k[0] for k in tiles), max(k[0] for k in tiles)
+    whole = len(tiles) == real_tiles and top == header["max_zoom"]
+    meta = {k: v for k, v in meta.items() if k not in ("minzoom", "maxzoom", "bounds")}
     with path.open("wb") as f:
         w = Writer(f)
         for (z, x, y), data in sorted(tiles.items(), key=lambda kv: zxy_to_tileid(*kv[0])):
@@ -186,16 +148,14 @@ def write(path: Path, tiles: dict, header: dict, meta: dict, top: int, wins: lis
                 "center_lat_e7": int((south + north) / 2 * 1e7),
             },
             {
-                **{k: v for k, v in meta.items() if k not in ("minzoom", "maxzoom", "bounds", "_whole")},
+                **meta,
                 "minzoom": str(zmin),
                 "maxzoom": str(top),
-                **({} if meta.get("_whole") else {"strata_window": "1"}),
-                MARK: (f"the whole real archive, z{zmin}-{top}" if meta.get("_whole") else f"a sample window of the real archive around the {len(wins)} planned view(s) that draw it, z{zmin}-{top}; the live app serves the whole archive"),
+                **({} if whole else {"strata_window": "1", "strata_window_tiles": window_tiles(tiles)}),
+                MARK: (f"the whole real archive, z{zmin}-{top}" if whole else f"a sample window of the real archive: every tile the planned views touch (and a buffer), z{zmin}-{top}; the live app serves the whole archive"),
             },
         )
-    size = path.stat().st_size
-    assert size < BUDGET, f"{path.name} is {size} bytes, over the 2 MB budget"
-    return size
+    return path.stat().st_size, whole
 
 
 def cp(profile: str, remote: str, local: Path) -> None:
@@ -262,32 +222,83 @@ def main() -> None:
     ap.add_argument("--profile", required=True)
     ap.add_argument("--volume", default="/Volumes/geospatial_docs/strata/data")
     ap.add_argument("--only", default="", help="comma list of tilesets and `products` (default all)")
+    ap.add_argument("--cache", default="", help="a folder that keeps the copied archives between runs (a large one is copied once)")
+    ap.add_argument("--max-mb", type=float, default=MAX_BYTES / 1e6, help="the size an archive is kept to: the first reach that fits is taken")
+    ap.add_argument("--hard-mb", type=float, default=12.0, help="the narrowest reach over --max-mb is still written, and named to ask about, up to this size")
+    ap.add_argument("--allow", default="", help="name=MB,...: a size for one archive in place of --max-mb (an archive the user has said may be larger)")
     ap.add_argument("--products", default="/Volumes/geospatial_docs/strata/products", help="the Volume folder of the product files")
     ap.add_argument("--products-max-mb", type=float, default=2.0)
     a = ap.parse_args()
-    acts = yaml.safe_load((ROOT / "content" / "acts.yaml").read_text())["acts"]
     names = [n for n in a.only.split(",") if n] or [*TILESETS, "products"]
     want_products = "products" in names
     names = [n for n in names if n != "products"]
+    record = json.loads(RECORD.read_text()) if RECORD.exists() else {"tilesets": {}}
+    # A tileset no step draws any more is not in the record (nor a fixture).
+    record["tilesets"] = {k: v for k, v in record["tilesets"].items() if k in TILESETS}
     with tempfile.TemporaryDirectory() as tmp:
+        cache = Path(a.cache) if a.cache else Path(tmp)
+        cache.mkdir(parents=True, exist_ok=True)
+        srcs: dict[str, Path] = {}
         for name in names:
-            wins = windows(acts, TILESETS[name])
-            src = Path(tmp) / f"{name}.pmtiles"
-            try:
-                cp(a.profile, f"{a.volume}/tiles/{name}.pmtiles", src)
-            except subprocess.CalledProcessError:
-                # Not on the Volume yet (the raster lane has not made it): no stand-in; the app lists the layer as building.
-                (ROOT / "fixtures" / f"{name}.pmtiles").unlink(missing_ok=True)
-                print(f"{name}.pmtiles: not on the Volume; left out (the app says it is building)")
-                continue
-            tiles, header, meta, top = cut(src, wins, name)
-            if not tiles:
-                raise SystemExit(f"{name}: no tile of the real archive meets its {len(wins)} view(s). Fix: check the archive's bounds against content/acts.yaml.")
-            size = write(ROOT / "fixtures" / f"{name}.pmtiles", tiles, header, meta, top, wins)
-            per = {}
-            for z, _, _ in tiles:
-                per[z] = per.get(z, 0) + 1
-            print(f"{name}.pmtiles {size} bytes, {len(tiles)} tiles {dict(sorted(per.items()))} of a {src.stat().st_size} byte archive; {len(wins)} view(s)")
+            src = cache / f"{name}.pmtiles"
+            if not src.exists():
+                try:
+                    cp(a.profile, f"{a.volume}/tiles/{name}.pmtiles", src)
+                except subprocess.CalledProcessError:
+                    # Not on this Volume (the raster lane has not made it, or it lives on another workspace: the methane tiles): no stand-in, and a fixture cut
+                    # from another workspace is left as it is. With none, the app lists the layer as building.
+                    print(f"{name}.pmtiles: not on the Volume; {'the committed cut is kept' if (FIXTURES / f'{name}.pmtiles').exists() else 'left out (the app says it is building)'}")
+                    continue
+            srcs[name] = src
+        allow = {k: float(v) for k, v in (kv.split("=") for kv in a.allow.split(",") if kv)}
+        for name, src in srcs.items():
+            info = archive_info(src)
+            limit = allow.get(name, a.max_mb)
+            # The rule is one for all archives; how far each reaches is the widest of `REACHES` whose cut fits the size the fixtures are kept to.
+            for reach in plan_for({name: info})["reaches"]:
+                plan = plan_for({name: {**info, "reach": reach}})
+                need = plan["tiles"].get(name)
+                if not need:
+                    raise SystemExit(f"{name}: no step of content/acts.yaml draws it. Fix: remove it from TILESETS or give a step its layer.")
+                tiles, absent, header, meta, extra = cut(src, name, need)
+                if not tiles:
+                    raise SystemExit(f"{name}: no tile of the real archive meets the rule. Fix: check the archive's bounds against content/acts.yaml.")
+                size, whole = write(FIXTURES / f"{name}.pmtiles", tiles, header, meta, plan["frames"].get(name, []), name, extra["real_tiles"])
+                if size <= limit * 1e6:
+                    break
+                print(f"{name}: {size / 1e6:.1f} MB at reach {reach}; trying a narrower one")
+            else:
+                if size > a.hard_mb * 1e6:
+                    raise SystemExit(f"{name}.pmtiles is {size / 1e6:.1f} MB at the narrowest reach, over {a.hard_mb} MB: not written.")
+                print(f"ASK: {name}.pmtiles is {size / 1e6:.1f} MB at the narrowest reach, over its {limit} MB: ask before committing it")
+            by_z: dict[int, dict[str, int]] = {}
+            for (z, x, y), d in sorted(tiles.items()):
+                # The size a reader sees: the tile as it is once its compression is taken off.
+                by_z.setdefault(z, {})[f"{x}/{y}"] = len(gzip.decompress(d)) if header["tile_compression"] == Compression.GZIP else len(d)
+            record["tilesets"][name] = {
+                "source": f"{a.volume}/tiles/{name}.pmtiles",
+                "source_bytes": src.stat().st_size,
+                "minzoom": info["minzoom"],
+                "maxzoom": info["maxzoom"],
+                "tileSize": info["tileSize"],
+                "reach": reach,
+                "bytes": size,
+                "whole": whole,
+                "tiles": {str(z): v for z, v in by_z.items()},
+                "absent": {str(z): sorted(v) for z, v in sorted(absent.items())},
+            }
+            if name == "change_aoi_s":
+                # The box of the change tiles kept at the closest level: `fixtures_from_dev.py --only scale-change` reads the table rows of the polygons inside it.
+                top = max(z for z, _, _ in tiles)
+                boxes = [mercantile.bounds(x, y, z) for z, x, y in tiles if z == top]
+                bbox = [min(b.west for b in boxes), min(b.south for b in boxes), max(b.east for b in boxes), max(b.north for b in boxes)]
+                (FIXTURES / "change_aoi_s_window.json").write_text(json.dumps({"bbox": bbox, "level": top}, indent=1) + "\n")
+            print(f"{name}.pmtiles {size} bytes, reach {reach}, {len(tiles)} tiles {dict((z, len(v)) for z, v in by_z.items())}, {sum(len(v) for v in absent.values())} tiles the archive lacks; of a {src.stat().st_size} byte archive")
+    record["rule"] = "client/src/map/fixturePlan.ts: every tile a step's frame touches, from the archive's first level to the view's and past it by the reach; both stage sizes; each view, zoom_in and lease"
+    record["stages"] = [[1280, 620], [1920, 960]]
+    record["tilesets"] = dict(sorted(record["tilesets"].items()))
+    RECORD.write_text(json.dumps(record, separators=(",", ":"), sort_keys=True) + "\n")
+    print(f"cut_record.json {RECORD.stat().st_size} bytes")
     if want_products:
         for line in products(a.profile, a.products, a.products_max_mb):
             print(line)

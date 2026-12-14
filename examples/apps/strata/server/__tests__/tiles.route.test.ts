@@ -551,7 +551,7 @@ describe("the fixture archives", () => {
 
   test("the vector archive reports its type and zoom range", async () => {
     const info = await volume.info("vector_basin");
-    expect(info).toMatchObject({ type: "mvt", minzoom: 5, maxzoom: 12 });
+    expect(info).toMatchObject({ type: "mvt", minzoom: 5, maxzoom: 15 });
   });
 
   test("the raster archives report their types", async () => {

@@ -6,7 +6,7 @@ Run it on the host from the repo root, with the spatial venv:
 
 It writes examples/apps/strata/fixtures/ (each file under 2 MB):
 
-  vector_basin.pmtiles   MVT, z5-12, layers watersheds, federal_land, pipelines, roads, wells_density (z5-10), wells (z10-12), over the basin
+  vector_basin.pmtiles   the real basin tiles, cut by fixtures_from_tiles.py (left out with no real cut: no stand-in)
   naip.pmtiles           WebP, z12-14 around the pad and the escarpment lease
   naip_2012.pmtiles      WebP, z12-14 around the pad: the older flight, without the new pads (synthetic: refresh at integration)
   products/<lease>_<kind>.tif   a 64 x 64 GeoTIFF for each row of queries/aoi_products.json: the stand-in the dev server streams for a product download
@@ -23,8 +23,8 @@ It writes examples/apps/strata/fixtures/ (each file under 2 MB):
   queries/*.json         recorded results of config/queries/*.sql
   engines/*.json         the screening report of each preset AOI (queries/aoi_wells.json holds the wells of both leases)
 
-The raster archives (naip, naip_2012, terrain, viewshed, hillshade, slope), change and contours, and the product files, are cut
-from the real tiles of a workspace by scripts/fixtures_from_tiles.py; this script keeps them (their metadata says strata_fixture). A
+The vector basin tiles, the raster archives (naip, naip_2012, terrain, viewshed, hillshade, slope), change and contours, and the product files, are cut
+from the real tiles of a workspace by scripts/fixtures_from_tiles.py (every tile the steps touch, copied whole: fixtures/cut_record.json); this script keeps them (their metadata says strata_fixture). A
 raster archive with no real cut is left out, never made up: the app hides that layer. `--synthetic` makes every archive and product
 again from the stand-ins, for an offline dev machine only; such files are not committed (a test fails on a raster fixture with no
 record of its real source).
@@ -110,81 +110,6 @@ def to_merc(geom):
     return transform(mercator, geom)
 
 
-def wobbly_ring(cx, cy, rx, ry, n, seed, roughness=0.18):
-    """A closed outline with detail at several scales, so simplification at each band removes real vertices."""
-    rng = np.random.default_rng(seed)
-    t = np.linspace(0, 2 * math.pi, n, endpoint=False)
-    r = np.ones(n)
-    for octave, amp in ((3, 0.18), (7, 0.08), (19, 0.035), (53, 0.012), (151, 0.004)):
-        r += amp * roughness / 0.18 * np.sin(octave * t + rng.uniform(0, 6.28))
-    r += rng.normal(0, 0.0008, n)
-    xs = cx + rx * r * np.cos(t)
-    ys = cy + ry * r * np.sin(t)
-    return Polygon(np.column_stack([xs, ys])).buffer(0)
-
-
-# Level-of-detail bands: z<=7, 8-10, 11-13, 14+ (the original), as the pipeline cuts them.
-BAND_TOLERANCE = (0.01, 0.001, 0.0001, None)
-
-
-def band_for_zoom(z: int) -> int:
-    return 0 if z <= 7 else 1 if z <= 10 else 2 if z <= 13 else 3
-
-
-def banded(geom, band):
-    tol = BAND_TOLERANCE[band]
-    return geom if tol is None else geom.simplify(tol, preserve_topology=True)
-
-
-def npoints(geom) -> int:
-    if geom.geom_type == "Polygon":
-        return len(geom.exterior.coords) + sum(len(r.coords) for r in geom.interiors)
-    return sum(npoints(g) for g in geom.geoms)
-
-
-MONSTER = wobbly_ring(-103.62, 31.86, 0.55, 0.42, 60000, seed=7)
-MONSTER_BANDS = [banded(MONSTER, b) for b in range(4)]
-
-
-def build_features():
-    other_land = [
-        wobbly_ring(-104.45, 32.35, 0.22, 0.17, 400, seed=11),
-        wobbly_ring(-103.15, 32.55, 0.18, 0.14, 300, seed=12),
-    ]
-    watersheds = [
-        wobbly_ring(-103.9, 31.55, 0.5, 0.35, 900, seed=21),
-        wobbly_ring(-103.2, 32.2, 0.4, 0.4, 700, seed=22),
-        wobbly_ring(-104.4, 31.2, 0.35, 0.3, 500, seed=23),
-    ]
-    pipelines = []
-    for i in range(6):
-        x0, y0 = -104.8 + i * 0.3, 30.7 + i * 0.12
-        pts = [(x0 + k * 0.18, y0 + math.sin(k * 0.7 + i) * 0.08 + k * 0.05) for k in range(11)]
-        pipelines.append(LineString(pts))
-    # One line crosses the hero AOI, as the real gas pipeline does.
-    hx, hy = HERO_C
-    pipelines.append(LineString([(hx - 0.2, hy - 0.06), (hx - 0.05, hy - 0.01), (hx + 0.06, hy + 0.01), (hx + 0.3, hy - 0.05)]))
-    # Wells: clustered pads near the hero AOI and the landing pad, plus a scatter over the basin.
-    wells = []
-    for cx, cy, n, s in ((hx, hy, 70, 0.012), (hx + 0.1, hy - 0.13, 60, 0.015), (hx - 0.1, hy - 0.3, 40, 0.05)):
-        for p in RNG.normal([cx, cy], s, size=(n, 2)):
-            wells.append(Point(*p))
-    for p in RNG.uniform([BASIN[0], BASIN[1]], [BASIN[2], BASIN[3]], size=(260, 2)):
-        wells.append(Point(*p))
-    # Roads: a few through the hero AOI and across the basin, with the Overture classes the real tiles carry.
-    roads = [
-        (LineString([(hx - 0.35, hy - 0.04), (hx - 0.1, hy + 0.02), (hx + 0.12, hy - 0.01), (hx + 0.4, hy + 0.05)]), "secondary"),
-        (LineString([(hx - 0.02, hy - 0.3), (hx + 0.01, hy - 0.1), (hx - 0.01, hy + 0.12), (hx + 0.03, hy + 0.3)]), "tertiary"),
-        (LineString([(-104.7, 31.3), (-104.2, 31.6), (-103.7, 31.8), (-103.2, 32.1), (-102.9, 32.3)]), "primary"),
-        (LineString([(hx + 0.02, hy + 0.01), (hx + 0.05, hy - 0.05), (hx + 0.09, hy - 0.06)]), "track"),
-    ]
-    return other_land, watersheds, pipelines, wells, roads
-
-
-OTHER_LAND, WATERSHEDS, PIPELINES, WELLS, ROADS = build_features()
-OPERATORS = ["Permian Ridge", "Delaware Basin Energy", "Red Bluff Oil", "Pecos Valley Resources", "Mesa Verde Petroleum"]
-
-
 def _real_tile_fields():
     """The tile properties of each vector layer, read from the tile builder (`lakeflow/tiles/_vector.py`), so the fixture carries the real
     tiles' fields and no others. Federal land also carries `hero` (1 for the hero polygon)."""
@@ -202,50 +127,6 @@ def _real_tile_fields():
 
 
 TILE_FIELDS = _real_tile_fields()
-# The first zoom the tile builder draws a well as a dot (`WELL_DOT_ZOOM` of lakeflow/tiles/_vector.py).
-WELL_DOT_ZOOM = int(re.search(r"^WELL_DOT_ZOOM = (\d+)", (Path(__file__).resolve().parents[4] / "examples/notebooks/strata/lakeflow/tiles/_vector.py").read_text(), re.M).group(1))
-# The surface layer as the tile builder names it: `public_land` once the trust land is built in, `federal_land` before.
-LAND = "public_land" if "public_land" in TILE_FIELDS else "federal_land"
-
-
-def _props(layer: str, **values):
-    """The values of a feature, keeping only the fields the real tile of this layer has (a field with no value is left out, as in a tile)."""
-    return {k: v for k, v in values.items() if k in TILE_FIELDS[layer] and v is not None}
-
-
-def layers_for_zoom(z: int):
-    band = band_for_zoom(z)
-    land = [{"geom": MONSTER_BANDS[band], "props": _props(LAND, name="BLM surface (hero)", hero=1, mang_name="Bureau of Land Management", owner_class="BLM", owner_name="Bureau of Land Management", acres=31250.5)}]
-    land += [
-        {"geom": banded(g, band), "props": _props(LAND, name=f"Federal parcel {i + 1}", hero=0, mang_name=("Bureau of Land Management", "Forest Service")[i % 2], owner_class=("BLM", "Other federal")[i % 2], owner_name=("Bureau of Land Management", "Forest Service")[i % 2], acres=1800.0 + 410.5 * i)}
-        for i, g in enumerate(OTHER_LAND)
-    ]
-    return {
-        LAND: land,
-        "watersheds": [{"geom": banded(g, band), "props": _props("watersheds", name=f"HUC {i + 1}", huc=f"13070001{i + 1:04d}", huc_level=12)} for i, g in enumerate(WATERSHEDS)],
-        "pipelines": [{"geom": g, "props": _props("pipelines", operator=OPERATORS[i % len(OPERATORS)], pipeline_type=("gas_transmission", "gas_gathering")[i % 2])} for i, g in enumerate(PIPELINES)],
-        "roads": [{"geom": g, "props": _props("roads", road_class=c)} for g, c in ROADS],
-        # The tile builder's `wells` layer starts at WELL_DOT_ZOOM; below it the wells are `wells_density` hexagons (the real ones, `real_wells_density`).
-        "wells": [] if z < WELL_DOT_ZOOM else [
-            {
-                "geom": g,
-                "props": _props(
-                    "wells",
-                    well_id=f"W{i:04d}" if z >= 12 else None,  # the real tile carries the id from z12 up
-                    operator=OPERATORS[i % len(OPERATORS)] if i % 7 else None,
-                    status=("Active", "Permitted", "Plugged")[i % 3],
-                    spud_year=2012 + i % 12 if i % 3 == 0 else None,
-                    state=("NM", "TX")[i % 2],
-                ),
-            }
-            for i, g in enumerate(WELLS)
-        ],
-    }
-
-
-# ---------- vector pyramid ----------
-
-
 def mvt_tile(z, x, y, layers_merc):
     bounds = mercantile.xy_bounds(x, y, z)
     pad = (bounds.right - bounds.left) * 64 / EXTENT
@@ -298,118 +179,6 @@ def write_archive(path: Path, tiles: dict, tile_type, compression, minzoom, maxz
     budget = 3_000_000 if path.name == "vector_basin.pmtiles" else 2_000_000
     assert size < budget, f"{path.name} is {size} bytes, over the {budget // 1_000_000} MB budget"
     return size
-
-
-def real_federal_land():
-    """`{(z, x, y): features}` of the real `federal_land` layer (fixtures/federal_land.pmtiles, cut from the basin tiles the pipeline built by
-    scripts/extract_federal_land.py), in tile units; empty when the file is absent, and the synthetic parcels stay."""
-    path = OUT / "federal_land.pmtiles"
-    if not path.exists():
-        return {}
-    from pmtiles.reader import MmapSource, all_tiles
-
-    out = {}
-    with path.open("rb") as f:
-        for (z, x, y), data in all_tiles(MmapSource(f)):
-            decoded = mapbox_vector_tile.decode(gzip.decompress(data))
-            name = next(n for n in ("public_land", "federal_land") if n in decoded)
-            out[(z, x, y)] = (name, decoded[name]["features"])
-    return out
-
-
-def real_wells():
-    """`{(z, x, y): features}` of the real `wells` layer round the strongest methane plume (fixtures/wells_plume.pmtiles, cut from the basin tiles by
-    scripts/extract_layer_window.py), in tile units; empty when the file is absent. Where it has a tile, the real wells replace the synthetic ones."""
-    path = OUT / "wells_plume.pmtiles"
-    if not path.exists():
-        return {}
-    from pmtiles.reader import MmapSource, all_tiles
-
-    out = {}
-    with path.open("rb") as f:
-        for (z, x, y), data in all_tiles(MmapSource(f)):
-            out[(z, x, y)] = mapbox_vector_tile.decode(gzip.decompress(data))["wells"]["features"]
-    return out
-
-
-def real_wells_density():
-    """`{(z, x, y): features}` of the `wells_density` layer: the hexagons of the real wells (fixtures/wells_density.pmtiles, cut by
-    scripts/extract_wells_density.py from the real `wells` layer with the tile builder's own resolutions); empty when the file is absent."""
-    path = OUT / "wells_density.pmtiles"
-    if not path.exists():
-        return {}
-    from pmtiles.reader import MmapSource, all_tiles
-
-    out = {}
-    with path.open("rb") as f:
-        for (z, x, y), data in all_tiles(MmapSource(f)):
-            out[(z, x, y)] = mapbox_vector_tile.decode(gzip.decompress(data))["wells_density"]["features"]
-    return out
-
-
-def with_real_wells(z, x, y, data, wells, density=None):
-    """The tile's bytes with its wells the pipeline's own (the dots and the hexagons), the other layers kept."""
-    density = density or {}
-    if (z, x, y) not in wells and (z, x, y) not in density:
-        return data
-    layers = mapbox_vector_tile.decode(data) if data else {}
-    for name, real in (("wells", wells), ("wells_density", density)):
-        if (z, x, y) in real:
-            layers.pop(name, None)
-    out = [{"name": n, "features": v["features"]} for n, v in layers.items()]
-    out += [{"name": n, "features": real[(z, x, y)]} for n, real in (("wells", wells), ("wells_density", density)) if (z, x, y) in real]
-    return mapbox_vector_tile.encode(out, default_options={"extents": EXTENT})
-
-
-def with_real_land(z, x, y, data, real):
-    """The tile's bytes with its federal land the pipeline's own: the synthetic parcels are taken out and the real features put in, the other layers kept."""
-    layers = mapbox_vector_tile.decode(data) if data else {}
-    layers.pop("federal_land", None)
-    layers.pop("public_land", None)
-    out = [{"name": n, "features": v["features"]} for n, v in layers.items()]
-    if (z, x, y) in real:
-        name, features = real[(z, x, y)]
-        out.append({"name": name, "features": features})
-    return mapbox_vector_tile.encode(out, default_options={"extents": EXTENT}) if out else None
-
-
-def build_vector():
-    tiles = {}
-    per_zoom = {}
-    real = real_federal_land()
-    wells = real_wells()
-    density = real_wells_density()
-    land_layer = next(iter(real.values()))[0] if real else LAND
-    for z in VECTOR_ZOOMS:
-        layers = layers_for_zoom(z)
-        merc = {n: [{"geom": to_merc(f["geom"]), "props": f["props"]} for f in fs] for n, fs in layers.items()}
-        count = 0
-        coords = {(t.z, t.x, t.y) for t in mercantile.tiles(BASIN[0], BASIN[1], BASIN[2], BASIN[3], [z])}
-        coords |= {k for k in real if k[0] == z}
-        coords |= {k for k in wells if k[0] == z}
-        coords |= {k for k in density if k[0] == z}
-        for (tz, tx, ty) in sorted(coords):
-            data = mvt_tile(tz, tx, ty, merc)
-            if real:
-                data = with_real_land(tz, tx, ty, data, real)
-            if wells or density:
-                data = with_real_wells(tz, tx, ty, data, wells, density)
-            if data is None:
-                continue
-            tiles[zxy_to_tileid(tz, tx, ty)] = gzip.compress(data, 9)
-            count += 1
-        per_zoom[z] = count
-        print(f"  vector z{z}: {count} tiles")
-    meta = {
-        "name": "vector_basin",
-        "format": "pbf",
-        # The surface layer is named as the real cut names it (`public_land` once the pipeline has built the trust land in, `federal_land` before).
-        "vector_layers": [{"id": n, "fields": {}} for n in ("watersheds", land_layer, "pipelines", "roads", "wells_density", "wells")],
-    }
-    (OUT / "vector_fields.json").write_text(json.dumps(TILE_FIELDS, indent=1) + "\n")
-    size = write_archive(OUT / "vector_basin.pmtiles", tiles, TileType.MVT, Compression.GZIP, min(VECTOR_ZOOMS), max(VECTOR_ZOOMS), BASIN, meta)
-    print(f"vector_basin.pmtiles {size} bytes, {len(tiles)} tiles")
-    return per_zoom
 
 
 # ---------- raster pyramids ----------
@@ -863,7 +632,12 @@ def main():
         print(f"{name}.pmtiles: no real cut (scripts/fixtures_from_tiles.py); left out")
 
     OUT.mkdir(exist_ok=True)
-    per_zoom = build_vector()
+    # The vector tiles are a real cut too (fixtures_from_tiles.py); the stand-in is for an offline run only.
+    if not keep("vector_basin"):
+        (OUT / "vector_basin.pmtiles").unlink(missing_ok=True)
+        print("vector_basin.pmtiles: no real cut (scripts/fixtures_from_tiles.py); left out")
+    per_zoom = {}
+    (OUT / "vector_fields.json").write_text(json.dumps(TILE_FIELDS, indent=1) + "\n")
     raster("hillshade", lambda: build_raster("hillshade", range(8, 15), TileType.WEBP, hillshade_webp))
     raster("slope", lambda: build_raster("slope", range(8, 15), TileType.PNG, slope_png))
     raster("naip", lambda: build_raster("naip", range(12, 15), TileType.WEBP, naip_webp))
@@ -878,7 +652,6 @@ def main():
     raster("terrain", build_terrain)
     write_tile_ids()
     write_queries(per_zoom)
-    print("vertices per band of the hero polygon:", [npoints(g) for g in MONSTER_BANDS])
 
 
 if __name__ == "__main__":

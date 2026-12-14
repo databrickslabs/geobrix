@@ -19,7 +19,7 @@ interface Step {
   id: string;
   kind: string;
   view?: View;
-  zoom_in?: View;
+  zoom_in?: View | View[];
   layers?: string[];
 }
 const mapSteps = (parse(readFileSync(path.resolve(here, "../content/acts.yaml"), "utf8")) as { acts: { steps: Step[] }[] }).acts.flatMap((a) => a.steps).filter((s) => s.kind === "map" && s.view && s.layers?.length);
@@ -36,15 +36,15 @@ interface Frame {
 
 for (const stage of STAGES) {
   for (const step of mapSteps) {
-    for (const which of ["view", "zoom_in"] as const) {
-      if (which === "zoom_in" && !step.zoom_in) continue;
-      test(`${step.id} at its ${which === "view" ? "opening view" : "zoom-in"}: every tileset has tiles under the whole frame, ${stage.width} wide`, async ({ page }) => {
+    const closes = step.zoom_in === undefined ? [] : Array.isArray(step.zoom_in) ? step.zoom_in : [step.zoom_in];
+    for (const which of ["view", ...closes.map((_, i) => i)] as const) {
+      test(`${step.id} at its ${which === "view" ? "opening view" : closes.length > 1 ? `zoom-in ${Number(which) + 1}` : "zoom-in"}: every tileset has tiles under the whole frame, ${stage.width} wide`, async ({ page }) => {
         await page.setViewportSize(stage);
         await openApp(page, { hash: hashOf(step.id), query: "e2e=1" });
         await page.waitForFunction(() => !!(window as unknown as { __strataMap?: { isMoving(): boolean } }).__strataMap && !(window as unknown as { __strataMap: { isMoving(): boolean } }).__strataMap.isMoving());
         await page.waitForTimeout(800);
-        if (which === "zoom_in") {
-          const v = step.zoom_in!;
+        if (which !== "view") {
+          const v = closes[which];
           await page.evaluate((view) => (window as unknown as { __strataMap: { jumpTo(o: unknown): void } }).__strataMap.jumpTo({ center: view.center, zoom: view.zoom, pitch: 0, bearing: 0 }), v);
         }
         const frame = await page.evaluate((): Frame => {

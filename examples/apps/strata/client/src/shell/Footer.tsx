@@ -7,6 +7,7 @@ import { dotLabel, dotModel, minorLabel } from "./dots";
 import { formatClock } from "./format";
 import { reasonWords } from "../map/engineState";
 import { FallbackToggle } from "./FallbackToggle";
+import { FIXTURE_CHIP } from "../map/fixtureWindow";
 import type { Act } from "./types";
 
 export type TileSource = "volume" | "dbsql" | "rt" | "lakebase";
@@ -38,11 +39,13 @@ interface Props {
   /** Why the latest tile of the selected source came from the Volume instead, when it did. */
   tileFallback?: string | null;
   showTimer: boolean;
+  /** The map's tiles are local fixtures, real tiles inside windows (not a whole archive on the Volume): the footer says so, and the map outlines the windows. */
+  fixtures?: boolean;
   /** Go to a step; a minor dot asks for the stage of it too. */
   onGoto: (stepIdx: number, reveal?: number) => void;
 }
 
-export function Footer({ acts, act, step, reveal = 0, live, recordingName = null, onLive, tileSource, onTileSource, basemap = "gray", onBasemap = () => undefined, tileP50 = null, tileFallback = null, showTimer, onGoto }: Props) {
+export function Footer({ acts, act, step, reveal = 0, live, recordingName = null, onLive, tileSource, onTileSource, basemap = "gray", onBasemap = () => undefined, tileP50 = null, tileFallback = null, showTimer, fixtures = false, onGoto }: Props) {
   const seconds = useSyncExternalStore(clock.subscribe, clock.get);
   const tileSize = useSize("tile");
   // The timer paces against the critical path: every step that is not skim.
@@ -137,6 +140,12 @@ export function Footer({ acts, act, step, reveal = 0, live, recordingName = null
         )}
       </div>
       <div className="foot-group foot-right">
+        {fixtures && (
+          <span className="badge-fixtures" role="status" data-fixtures="1" title="The tiles of this run are real tiles cut from the full archive. Past the dashed outlines on the map there are none">
+            {FIXTURE_CHIP.slice(0, FIXTURE_CHIP.indexOf(":"))}
+            <span className="bf-rest">{FIXTURE_CHIP.slice(FIXTURE_CHIP.indexOf(":"))}</span>
+          </span>
+        )}
         <span className="keys" aria-hidden="true" title="Left and right arrows: step. E: explain or live. U: under the hood.">
           <kbd>&larr;</kbd> <kbd>&rarr;</kbd>
           <span className="keys-text"> step ·</span> <kbd>E</kbd>

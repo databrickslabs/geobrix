@@ -45,6 +45,9 @@ export interface DrawerSource {
   lang: string;
 }
 
+/** The close views of a step: its `zoom_in`, one or several. */
+export const zoomIns = (step: Pick<Step, "zoom_in">): View[] => (step.zoom_in === undefined ? [] : Array.isArray(step.zoom_in) ? step.zoom_in : [step.zoom_in]);
+
 export interface Callout {
   text: string;
   /** [west, south, east, north] of what the note is about. */
@@ -79,9 +82,9 @@ export interface Step {
   layers?: string[];
   /**
    * A closer view the talk goes to from `view` (a zoom-in to the part worth reading). The camera starts at `view`; this is where the presenter then looks, so the
-   * tiles of a recorded run must cover it. Tests keep a tile window that covers it, with a margin, at every stage size.
+   * tiles of a recorded run must cover it. Tests keep a tile window that covers it, with a margin, at every stage size. A list is one close view for each place the talk goes to.
    */
-  zoom_in?: View;
+  zoom_in?: View | View[];
   /** A note on the map: the text beside a box that is outlined once as the step opens (the notches of the survey grid, say). */
   callout?: Callout;
   /** A switch between layers of one kind, over the map (true colour, false-colour infrared and NDVI; Lease A's local relief alone or over the photo). */

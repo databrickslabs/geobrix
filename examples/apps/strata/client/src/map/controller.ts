@@ -24,6 +24,7 @@ import { fallbackSetting } from "./engineState";
 import { cellCard, DEF_OF_SOURCE_LAYER, defOfStyleLayer, gaugeCard, isCellSource, notVisibleCard, padCard, rasterCard, tileCard, viewshedCard, wellCard, type FeatureCard } from "./featureCards";
 import { liveCamera, zoomText } from "./liveCamera";
 import { anyPulsing, gaugeLayers, PULSE_MS, type GaugeFrame } from "./liveGauges";
+import { windowOutlines } from "./fixtureWindow";
 import { countyStyle, PALETTE, resolveLayers, sourceSpec, styleLayers, TERRAIN_EXAGGERATION, type MapTheme } from "./layers";
 import { makeEngineProtocol, retryingPmtiles, timedVolumeProtocol, tileUrls } from "./pmtilesSource";
 import { telemetry } from "./telemetry";
@@ -508,6 +509,26 @@ export const createMapController: ControllerFactory = async (container, initial)
     (map.getSource(PICK_SOURCE) as GeoJSONSource | undefined)?.setData(cellsGeoJson(one) as never);
   }
 
+  // A fixture run (a tileset that is a sample window): the tiles it holds, outlined faintly. A whole archive has no window, so nothing is drawn for it.
+  const WINDOW_SOURCE = "strata-fixture-window";
+  let windowInfos: TilesetInfo[] = [];
+  function syncWindows(): void {
+    if (!map.isStyleLoaded() && !map.getStyle()) return;
+    const data = windowOutlines(windowInfos, map.getZoom());
+    if (data.features.length === 0) {
+      if (map.getLayer(`${WINDOW_SOURCE}-line`)) map.removeLayer(`${WINDOW_SOURCE}-line`);
+      if (map.getSource(WINDOW_SOURCE)) map.removeSource(WINDOW_SOURCE);
+      delete container.dataset.fixtureWindow;
+      return;
+    }
+    if (!map.getSource(WINDOW_SOURCE)) map.addSource(WINDOW_SOURCE, { type: "geojson", data } as never);
+    else (map.getSource(WINDOW_SOURCE) as GeoJSONSource).setData(data as never);
+    if (!map.getLayer(`${WINDOW_SOURCE}-line`)) map.addLayer({ id: `${WINDOW_SOURCE}-line`, type: "line", source: WINDOW_SOURCE, paint: { "line-color": drawTheme === "light" ? "#1b3139" : "#eef2f6", "line-width": 1.2, "line-opacity": 0.38, "line-dasharray": [3, 3] } } as never);
+    else map.moveLayer(`${WINDOW_SOURCE}-line`);
+    container.dataset.fixtureWindow = String(data.features.length);
+  }
+  map.on("zoomend", () => syncWindows());
+
   function draw(state: LayerState, source: TileSource, theme: MapTheme): void {
     const colors = PALETTE[theme];
     // A layer is drawn when what it draws from is there: its tiles' description, or for the screened cells the rows.
@@ -594,6 +615,8 @@ export const createMapController: ControllerFactory = async (container, initial)
       }
     }
     sourceFallback = fbNow;
+    windowInfos = [...wantSources].flatMap((t) => (state.tilesets[t] ? [state.tilesets[t]] : []));
+    syncWindows();
 
     // The proposed pad the viewshed is of: a dot over the picture, with a card of its own.
     const pad: Layer[] = state.viewshed && defs.some((d) => d.id === "viewshed")
@@ -673,6 +696,11 @@ export const createMapController: ControllerFactory = async (container, initial)
       if (hit.layer.id === "gauge-dots") return gaugeCard(hit.object as never, Date.now());
     }
     const ids = vectorLayers().filter((id) => !(id.startsWith("strata-change") && hiddenByCompare(point)));
+    // The screened cells are what the screening step is about: a hover on one answers with the cell, not with the hexagon of wells drawn over it.
+    const cells = ids.filter((id) => id.startsWith("strata-screening"));
+    if (cells.length > 0) {
+      for (const f of map.queryRenderedFeatures([point.x, point.y], { layers: cells })) if (isCellSource(f.source)) return cellCard(f.properties);
+    }
     // The topmost feature of the layers that draw something to point at: the filled and stroked ones.
     if (ids.length > 0) {
       for (const f of map.queryRenderedFeatures([point.x, point.y], { layers: ids })) {

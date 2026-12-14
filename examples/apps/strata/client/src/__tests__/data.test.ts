@@ -254,9 +254,12 @@ describe("the act script", () => {
 });
 
 describe("the fixtures", () => {
-  // The basin's own archive holds the real public land of every owner class (about 6,000 parcels in each tile of the Permian), so it has 3 MB.
-  test.each([["vector_basin", 3_000_000], ["naip", 2_000_000], ["hillshade", 2_000_000], ["slope", 2_000_000]])("%s.pmtiles is under its budget", (name, budget) => {
-    const size = readFileSync(path.join(APP, "fixtures", `${name}.pmtiles`)).length;
-    expect(size).toBeLessThan(budget as number);
+  // Fixtures are real tiles cut by the touch rule (fixtures_from_tiles.py) and kept to 6 MB each. The exceptions were put to the user: the basin's own archive holds the
+  // real public land and every well (the zoom out and the zoom in of the rule), and the elevation tiles are heavy PNGs.
+  const BIG: Record<string, number> = { vector_basin: 9_000_000, terrain: 7_000_000 };
+  const archives = readdirSync(path.join(APP, "fixtures")).filter((f) => f.endsWith(".pmtiles"));
+  test.each(archives)("%s is under its budget", (file) => {
+    const size = readFileSync(path.join(APP, "fixtures", file)).length;
+    expect(size).toBeLessThan(BIG[file.replace(".pmtiles", "")] ?? 6_000_000);
   });
 });

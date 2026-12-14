@@ -74,15 +74,22 @@ test("past the first zoom the tiles take over from the dots, and a polygon says 
 test("the note says the tiles are a sample window where the map runs past it, and not at the planned views", async ({ page }) => {
   await openApp(page, { hash: hashOf("ras-scale-change"), query: "e2e=1" });
   await page.waitForFunction(() => !(window as unknown as { __strataMap: Mlmap }).__strataMap.isMoving());
-  const [west, south, east, north] = window_;
+  // The window is where the archive has tiles for the frames the talk shows: its own box, from the archive.
+  const info = (await (await page.request.get("/api/tiles/info")).json()) as Record<string, { window?: boolean; bounds: number[] }>;
+  expect(info.change_aoi_s.window).toBe(true);
+  const [west, south, east, north] = info.change_aoi_s.bounds;
   const jump = (center: [number, number], zoom: number) => page.evaluate(([c, z]) => (window as unknown as { __strataMap: Mlmap }).__strataMap.jumpTo({ center: c, zoom: z }), [center, zoom] as const);
   // The overview asks for no tiles of the window; the planned close view is inside it.
   await expect(page.locator("[data-window-note]")).toHaveCount(0);
   await jump([-103.5, 31.8], 11.4);
   await page.waitForTimeout(500);
   await expect(page.locator("[data-window-note]")).toHaveCount(0);
-  // Pushed to the west edge of the window, the frame runs past it.
-  await jump([west, (south + north) / 2], 11.4);
+  // Ward's close view is a planned view too, and inside the window.
+  await jump([-103.2, 31.5], 11.4);
+  await page.waitForTimeout(500);
+  await expect(page.locator("[data-window-note]")).toHaveCount(0);
+  // Pushed past the west edge of the window, the frame runs past it.
+  await jump([west - 0.05, (south + north) / 2], 11.4);
   await expect(page.locator("[data-window-note]")).toContainText("Sample window");
   expect(east).toBeGreaterThan(west);
 });

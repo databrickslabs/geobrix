@@ -18,6 +18,8 @@ export interface TilesetInfo {
   encoding?: "mapbox" | "terrarium";
   /** The archive is a sample window of a bigger one (a fixture): its box is where it has tiles, not where the data ends. Said by the archive's own metadata (`strata_window`). */
   window?: boolean;
+  /** For a sample window: the tiles it holds, by level then row, as runs of columns (`{"10": {"415": [[216, 217]]}}`). The app outlines them in a fixture run (`strata_window_tiles`). */
+  windowTiles?: Record<string, Record<string, [number, number][]>>;
 }
 
 /** The reference copy of every tileset: PMTiles archives on a Volume, read with range requests. */

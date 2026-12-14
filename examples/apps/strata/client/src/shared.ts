@@ -12,6 +12,8 @@ export interface TilesetInfo {
   encoding?: "mapbox" | "terrarium";
   /** A sample window of a bigger archive (a fixture run): the map can look past its box. */
   window?: boolean;
+  /** The tiles a sample window holds, by level then row, as runs of columns: the app outlines them in a fixture run. */
+  windowTiles?: Record<string, Record<string, [number, number][]>>;
 }
 
 export interface WellPoint {

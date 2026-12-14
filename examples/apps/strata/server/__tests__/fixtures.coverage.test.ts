@@ -36,8 +36,6 @@ const record = JSON.parse(fs.readFileSync(path.join(FIXTURES, "cut_record.json")
 const acts = (parse(fs.readFileSync(path.join(APP, "content/acts.yaml"), "utf8")) as { acts: Act[] }).acts;
 /** Archives that are inputs of a cut, not tilesets the app serves: the layer the real vector tiles do not hold yet, which `fixtures_from_tiles.py` appends to them. */
 const INPUTS = new Set(["wells_density"]);
-/** The methane archives are cut from another workspace's Volume (the dev one has none): they keep the cut they were given until that Volume is read again, and are held to the rule then. */
-const PENDING = new Set(["emit_ch4", "emit_plumes"]);
 
 /** An object as text with its keys in order, so two of the same make the same text. */
 const canon = (o: object): string => JSON.stringify(Object.fromEntries(Object.entries(o).sort(([a], [b]) => a.localeCompare(b))));
@@ -53,19 +51,11 @@ const magic = (type: TileType, b: Uint8Array): boolean => {
 
 describe("the touch rule holds over every committed fixture archive", () => {
   const files = fs.readdirSync(FIXTURES).filter((f) => f.endsWith(".pmtiles"));
-  const names = files.map((f) => f.replace(/\.pmtiles$/, "")).filter((n) => !INPUTS.has(n) && !PENDING.has(n));
+  const names = files.map((f) => f.replace(/\.pmtiles$/, "")).filter((n) => !INPUTS.has(n));
 
   test("the record is of this rule: the stage sizes the plan uses, and for each archive one of the reaches the plan knows", () => {
     expect(record.stages).toEqual(STAGES.map((s) => [...s]));
     for (const [name, r] of Object.entries(record.tilesets)) expect(REACHES.map(canon), `${name}'s reach`).toContain(canon(r.reach));
-  });
-
-  test("the pending archives are still the real cut they were given", async () => {
-    for (const name of PENDING) {
-      const meta = (await new PMTiles(new FileSource(path.join(FIXTURES, `${name}.pmtiles`))).getMetadata()) as Record<string, unknown>;
-      expect(meta.strata_fixture, `${name} is not a real cut`).toBeTruthy();
-      expect(record.tilesets[name], `${name} has a record: take it off the pending list`).toBeUndefined();
-    }
   });
 
   test("every archive is in the cut record, and every tileset in the record is an archive", () => {

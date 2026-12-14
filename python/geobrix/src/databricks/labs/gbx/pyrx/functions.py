@@ -1218,11 +1218,13 @@ def _fromfile_clip(path, local, drv, cap_bytes, geom, clip_crs, resolution, span
             ):  # a coarser read needs the external overviews too
                 # by name, never from the listing: an overview file written since the folder was listed would be left out,
                 # and the read would be at full resolution with no error
-                sides = sides + [
-                    f
-                    for f in (local + ".ovr", local + ".OVR")
-                    if f not in sides and os.path.isfile(f)
-                ]
+                seen = {
+                    os.path.realpath(side) for side in sides
+                }  # one file under both spellings on a case-blind folder
+                for ovr in (local + ".ovr", local + ".OVR"):
+                    if os.path.isfile(ovr) and os.path.realpath(ovr) not in seen:
+                        seen.add(os.path.realpath(ovr))
+                        sides.append(ovr)
             with _sidecar_folder(local, sides) as copied:
                 return _fromfile_clip_target(
                     copied, drv, cutline, clip_crs, resolution, cap_bytes

@@ -649,19 +649,20 @@ class _Flight:
 class _FolderListings:
     """The names in each folder, listed once per process (os.scandir), most recent last.
 
-    A folder is listed once this worker has opened ``list_after_opens`` distinct files of
+    An open lists a folder once this worker has opened ``list_after_opens`` distinct files of
     it (however many names it holds, up to ``max_listed_names``); before that its files are opened with the process TRUE (by-name checks), and a
-    folder the worker opens one file of (however often) is never listed. The listing is
-    not moved to a background thread: on a Volume an open in the folder waits for a listing
-    in progress there anyway (a fresh-file open took the 14.4-15.4 s of a 40,000-file
-    listing running in another thread), and the FUSE mount fetches the whole folder before
-    it returns the first name, so a scan stopped at the cap costs as much as a full one.
+    folder the worker opens one file of (however often) is never listed by an open. An open lists the folder itself, in its own
+    thread, and the open of a second distinct file waits in ``_store`` for a listing already in progress there, as a fresh-file
+    open took the 14.4-15.4 s of a 40,000-file listing running in another thread. The FUSE mount fetches the whole folder
+    before it returns the first name, so a scan stopped at the cap costs as much as a full one.
 
-    The one listing that runs in a thread is ``names_soon``, for the sidecar look-up of a window read
-    (``sidecar_files(listed=True)``): a stat of a name is not held up by a listing in another thread (measured on a Volume: 47
-    stats in 1.8 s beside a 3 s listing), so the look-up states its names while the folder is listed. It lists a folder at
-    its ``list_after_asks``-th look-up, never at the first, at most ``max_listing_threads`` at a time, and a listing that raises is
-    held as one that cannot be listed.
+    The one listing that runs in a daemon thread is ``names_soon``, for the sidecar look-up of a window or whole-file read
+    (``sidecar_files(listed=True)``), which never waits for it: a stat of a name is not held up by a listing in another thread
+    (47 stats in 1.8 s beside a 3 s listing on a Volume), and neither was ``rasterio.open`` of a fresh file in a folder of
+    10,000 names (0.42-0.59 s against 0.45-0.54 s idle; not measured at 40,000). It lists a folder at its
+    ``list_after_asks``-th look-up (look-ups, not distinct files: a staged-copy reader asks twice for one file), never at the
+    first, at most ``max_listing_threads`` at a time; a listing that raises, or a thread that cannot be started, is logged and the call
+    stays by name.
 
     Keyed by the folder's resolved path (resolved once per folder string: a FUSE stat costs
     milliseconds; at most ``4 * max_folders`` folder strings and open records are kept). At
@@ -740,12 +741,16 @@ class _FolderListings:
                 for entry in it:
                     names.append(entry.name)
                     if len(names) > bound:
-                        self.listings += 1
+                        self._count_listing()
                         return _TOO_LARGE
         except OSError:
             return None
-        self.listings += 1
+        self._count_listing()
         return _IndexedNames(names)
+
+    def _count_listing(self) -> None:
+        with self._lock:
+            self.listings += 1
 
     def _key(self, folder: str) -> str:
         with self._lock:
@@ -798,6 +803,22 @@ class _FolderListings:
                 self._inflight.pop(key, None)
             flight.done.set()
 
+    def _hold_locked(self, key: str, names, listed_at: float, took: float) -> None:
+        """Hold *names* (or ``_UNLISTABLE``) for *key* and trim to ``max_folders`` and ``max_total_names``; ``_lock`` is held."""
+        self._names[key] = (names, listed_at, took)
+        self._names.move_to_end(key)
+        self._dropped.pop(key, None)
+        total = sum(len(v[0]) for v in self._names.values() if v[0] is not _UNLISTABLE)
+        while len(self._names) > self.max_folders or (
+            total > self.max_total_names and len(self._names) > 1
+        ):
+            k, (dropped, at, dropped_took) = self._names.popitem(last=False)
+            self._dropped[k] = (at, dropped_took, dropped is _UNLISTABLE)
+            if dropped is not _UNLISTABLE:
+                total -= len(dropped)
+        while len(self._dropped) > 4 * self.max_folders:
+            self._dropped.popitem(last=False)
+
     def _list_and_hold(self, key: str, folder: str):
         started = _now()
         names = self._list(folder)
@@ -806,25 +827,12 @@ class _FolderListings:
             if names is _TOO_LARGE:
                 self._hold_too_large(key)
                 return _TOO_LARGE
-            self._names[key] = (
+            self._hold_locked(
+                key,
                 _UNLISTABLE if names is None else names,
                 listed_at,
                 listed_at - started,
             )
-            self._names.move_to_end(key)
-            self._dropped.pop(key, None)
-            total = sum(
-                len(v[0]) for v in self._names.values() if v[0] is not _UNLISTABLE
-            )
-            while len(self._names) > self.max_folders or (
-                total > self.max_total_names and len(self._names) > 1
-            ):
-                k, (dropped, at, took) = self._names.popitem(last=False)
-                self._dropped[k] = (at, took, dropped is _UNLISTABLE)
-                if dropped is not _UNLISTABLE:
-                    total -= len(dropped)
-            while len(self._dropped) > 4 * self.max_folders:
-                self._dropped.popitem(last=False)
         return names
 
     def mark_too_large(self, folder: str) -> None:
@@ -874,22 +882,31 @@ class _FolderListings:
                     _UNLISTABLE_LISTING_RETRY_S,
                 )
                 with self._lock:
-                    self._names[key] = (_UNLISTABLE, _now(), 0.0)
-                    self._names.move_to_end(key)
+                    if key not in self._names:  # never over a listing that was stored
+                        self._hold_locked(key, _UNLISTABLE, _now(), 0.0)
             finally:
+                # the slot first, then the flight: a caller that sees no flight finds the slot free
+                self._threads.release()
                 with self._lock:
                     self._inflight.pop(key, None)
-                self._threads.release()
                 flight.done.set()
 
         try:
             threading.Thread(target=run, daemon=True, name="gbx-folder-listing").start()
-        except BaseException:
+        except (
+            Exception
+        ) as exc:  # noqa: BLE001 - no thread to be had: the call stays by name
+            _log.warning(
+                "geobrix: could not start a listing of %s (%s: %s); its sidecars are looked up by name",
+                folder,
+                type(exc).__name__,
+                exc,
+            )
+            self._threads.release()
             with self._lock:
                 self._inflight.pop(key, None)
-            self._threads.release()
             flight.done.set()
-            raise
+            return None
         return flight
 
     def names_soon(self, folder: str, must_hold: str):

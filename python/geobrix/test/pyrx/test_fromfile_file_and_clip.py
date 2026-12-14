@@ -470,6 +470,8 @@ def test_a_listing_that_began_before_the_call_does_not_cut_its_look_up_short(
         _env.copied_sidecar_files(p, listed=True) == []
     )  # the second ask starts the listing, which is held up after its snapshot
     assert snapshot.wait(10)
+    old_flight = _flight_of(tmp_path)  # held up, so still in progress: taken once
+    assert old_flight is not None
     aux = tmp_path / "scene.tif.aux.xml"
     aux.write_text("<PAMDataset/>")
     real_stat = os.stat
@@ -479,7 +481,7 @@ def test_a_listing_that_began_before_the_call_does_not_cut_its_look_up_short(
         if not first:
             first.append(1)
             release.set()  # the old listing finishes during this call's look-up
-            assert _flight_of(tmp_path).done.wait(10)
+            assert old_flight.done.wait(10)
         return real_stat(path, *a, **k)
 
     monkeypatch.setattr(os, "stat", stat_with_the_listing_done)
@@ -508,24 +510,26 @@ def test_at_most_the_bound_of_listings_run_at_once_and_the_rest_stay_by_name(
         (d / "scene.tif.aux.xml").write_text("<PAMDataset/>")
         assert _env.copied_sidecar_files(p, listed=True) == [p + ".aux.xml"]
         found[name] = p
-    assert _env.copied_sidecar_files(found["a"], listed=True) == [
-        found["a"] + ".aux.xml"
-    ]  # starts the one listing
-    assert _flight_of(tmp_path / "a") is not None
+    aux = {n: p + ".aux.xml" for n, p in found.items()}
+    assert _env.copied_sidecar_files(found["a"], listed=True) == [aux["a"]]
+    flight_a = _flight_of(tmp_path / "a")  # starts the one listing, which is held up
+    assert flight_a is not None
     assert _env.copied_sidecar_files(found["b"], listed=True) == [
-        found["b"] + ".aux.xml"
+        aux["b"]
     ]  # the bound is reached: by name
     assert _flight_of(tmp_path / "b") is None
     release.set()
-    assert _flight_of(tmp_path / "a") is None or _flight_of(tmp_path / "a").done.wait(
-        10
-    )
+    assert flight_a.done.wait(10)  # the slot is released before the flight is done
     assert _env.copied_sidecar_files(found["b"], listed=True) == [
-        found["b"] + ".aux.xml"
+        aux["b"]
     ]  # a slot is free again
-    flight = _flight_of(tmp_path / "b")
-    if flight is not None:
-        assert flight.done.wait(10)
+    import time
+
+    deadline = (
+        time.time() + 10
+    )  # the listing of b runs in a thread: wait for its count, not for a flight that may be gone
+    while listings.listings < 2 and time.time() < deadline:
+        time.sleep(0.01)
     assert listings.listings == 2  # a and b, each once
 
 
@@ -533,38 +537,138 @@ def test_a_listing_that_raises_is_logged_and_held_as_unlistable(
     tmp_path, monkeypatch, caplog
 ):
     import logging
+    import threading
 
     from databricks.labs.gbx.pyrx import _env
 
+    listings = _env._FolderListings()
+    monkeypatch.setattr(_env, "_LISTINGS", listings)
     p = _write(tmp_path, _cog_bytes(width=64, height=64, nodata=None))
+    aux = str(tmp_path / "scene.tif.aux.xml")
     (tmp_path / "scene.tif.aux.xml").write_text("<PAMDataset/>")
-    calls = []
+    calls, go = [], threading.Event()
 
     def boom(folder):
         calls.append(folder)
+        go.wait(10)
         raise MemoryError("index")
 
-    monkeypatch.setattr(_env._LISTINGS, "_list", boom)
+    monkeypatch.setattr(listings, "_list", boom)
     with caplog.at_level(logging.WARNING, logger=_env.__name__):
-        for _ in range(2):
-            assert _env.copied_sidecar_files(p, listed=True) == [
-                str(tmp_path / "scene.tif.aux.xml")
-            ]
-        assert _flight_of(tmp_path) is None or _flight_of(tmp_path).done.wait(10)
+        assert _env.copied_sidecar_files(p, listed=True) == [
+            aux
+        ]  # the first ask: by name
+        assert _env.copied_sidecar_files(p, listed=True) == [
+            aux
+        ]  # the second starts the listing
+        flight = _flight_of(tmp_path)
+        assert flight is not None
+        go.set()
+        assert flight.done.wait(10)
         for _ in range(
             3
-        ):  # the folder is held as unlistable: no thread, no second traceback, still read by name
-            assert _env.copied_sidecar_files(p, listed=True) == [
-                str(tmp_path / "scene.tif.aux.xml")
-            ]
+        ):  # held as unlistable: no thread, no second traceback, still read by name
+            assert _env.copied_sidecar_files(p, listed=True) == [aux]
     assert len(calls) == 1
     assert [
         r
         for r in caplog.records
         if "failed" in r.getMessage() and "MemoryError" in r.getMessage()
     ]
-    held = _env._LISTINGS._names[_env._LISTINGS._key(str(tmp_path))]
-    assert held[0] is _env._UNLISTABLE
+    assert listings._names[listings._key(str(tmp_path))][0] is _env._UNLISTABLE
+
+
+def test_failures_are_held_within_the_bounds_and_never_replace_a_stored_listing(
+    tmp_path, monkeypatch
+):
+    from databricks.labs.gbx.pyrx import _env
+
+    listings = _env._FolderListings(max_folders=2)
+    monkeypatch.setattr(_env, "_LISTINGS", listings)
+    monkeypatch.setattr(
+        listings, "_list", lambda folder: (_ for _ in ()).throw(RuntimeError("no"))
+    )
+    for i in range(5):  # five folders whose listing raises
+        d = tmp_path / f"f{i}"
+        d.mkdir()
+        p = _write(d, _cog_bytes(width=64, height=64, nodata=None))
+        for _ in range(2):
+            _env.copied_sidecar_files(p, listed=True)
+        flight = _flight_of(d)
+        if flight is not None:
+            assert flight.done.wait(10)
+    assert len(listings._names) <= 2  # held with the bounds, as a stored listing is
+
+    # a listing that was stored and then raised is kept
+    listings2 = _env._FolderListings()
+    monkeypatch.setattr(_env, "_LISTINGS", listings2)
+    d = tmp_path / "g"
+    d.mkdir()
+    p = _write(d, _cog_bytes(width=64, height=64, nodata=None))
+    real = listings2._list_and_hold
+
+    def stored_then_raised(key, folder):
+        real(key, folder)
+        raise RuntimeError("after the store")
+
+    monkeypatch.setattr(listings2, "_list_and_hold", stored_then_raised)
+    for _ in range(2):
+        _env.copied_sidecar_files(p, listed=True)
+    flight = _flight_of(d)
+    if flight is not None:
+        assert flight.done.wait(10)
+    held = listings2._names[listings2._key(str(d))][0]
+    assert isinstance(held, _env._IndexedNames) and "scene.tif" in held
+
+
+def test_a_thread_that_cannot_be_started_leaves_the_call_by_name(
+    tmp_path, monkeypatch, caplog
+):
+    import logging
+    import threading
+
+    from databricks.labs.gbx.pyrx import _env
+
+    listings = _env._FolderListings()
+    monkeypatch.setattr(_env, "_LISTINGS", listings)
+    p = _write(tmp_path, _cog_bytes(width=64, height=64, nodata=None))
+    aux = str(tmp_path / "scene.tif.aux.xml")
+    (tmp_path / "scene.tif.aux.xml").write_text("<PAMDataset/>")
+
+    def no_thread(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", no_thread)
+    with caplog.at_level(logging.WARNING, logger=_env.__name__):
+        for _ in range(3):
+            assert _env.copied_sidecar_files(p, listed=True) == [
+                aux
+            ]  # never raises into the read
+    assert [r for r in caplog.records if "could not start" in r.getMessage()]
+    assert listings._inflight == {}
+    assert listings._threads.acquire(blocking=False)  # the slot was given back
+
+
+def test_a_forked_child_has_no_listing_in_progress_when_the_hook_is_registered(
+    tmp_path,
+):
+    import os
+
+    import pytest
+
+    from databricks.labs.gbx.pyrx import _env
+
+    if not hasattr(os, "fork"):
+        pytest.skip("no fork on this platform")
+    _env._LISTINGS._inflight["parent-only"] = _env._Flight()
+    try:
+        pid = os.fork()
+        if pid == 0:  # the child: the hook ran, so the parent's listing is not here
+            os._exit(0 if "parent-only" not in _env._LISTINGS._inflight else 1)
+        _, status = os.waitpid(pid, 0)
+    finally:
+        _env._LISTINGS._inflight.pop("parent-only", None)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
 
 
 def test_a_forked_child_starts_with_no_listing_in_progress(tmp_path):
@@ -1347,3 +1451,79 @@ def test_a_window_read_that_fails_for_a_reason_other_than_the_file_raises(
         monkeypatch.setattr(prx, "_fromfile_clip_target", boom(exc))
         with pytest.raises(type(exc)):
             _fromfile_impl(str(p), "GTiff", True, geom=geom)
+
+
+def test_an_overview_file_built_after_the_listing_is_read_in_place_at_a_resolution_that_needs_it(
+    tmp_path, monkeypatch
+):
+    """No other sidecar, so the file is read in place, and a worker's open takes its GDAL_DISABLE_READDIR_ON_OPEN from the folder's
+    held listing: with no candidate in it, EMPTY_DIR, and GDAL does not look for an .ovr built since.
+    """
+    from rasterio._env import del_gdal_config
+
+    from databricks.labs.gbx.pyrx import _env
+
+    key = "GDAL_DISABLE_READDIR_ON_OPEN"
+    monkeypatch.setenv(
+        key, "placeholder"
+    )  # recorded, so teardown restores the original
+    monkeypatch.delenv(key)
+    _env.configure_gdal_env()  # the process value a worker has
+    try:
+        p = _plain_tif(tmp_path)
+        monkeypatch.setattr(_env._LISTINGS, "list_after_opens", 1)
+        _listing_held(tmp_path, "plain.tif")
+        _external_overviews(p)  # built after the listing
+        names = _env._LISTINGS._names[_env._LISTINGS._key(str(tmp_path))][0]
+        assert not [f for f in names if f.endswith(".ovr")]
+        got = _fromfile_impl(p, "GTiff", True, resolution=40.0)
+        assert _arr(got)[1:] == (100, 75)
+    finally:
+        del_gdal_config(key)
+
+
+def test_a_listing_gives_its_slot_back_before_it_leaves_the_flight_table(
+    tmp_path, monkeypatch
+):
+    """A caller that finds no listing in progress must find the slot free: the slot is released first, then the flight goes."""
+    import threading
+
+    from databricks.labs.gbx.pyrx import _env
+
+    listings = _env._FolderListings(max_listing_threads=1)
+    monkeypatch.setattr(_env, "_LISTINGS", listings)
+    free_at_pop = []
+
+    class Table(dict):
+        def pop(self, key, *default):
+            free_at_pop.append(listings._threads._value)  # 1: the slot is free
+            return super().pop(key, *default)
+
+    listings._inflight = Table()
+    p = _write(tmp_path, _cog_bytes(width=64, height=64, nodata=None))
+    for _ in range(2):
+        _env.copied_sidecar_files(p, listed=True)
+    for t in threading.enumerate():
+        if t.name == "gbx-folder-listing":
+            t.join(10)
+    assert free_at_pop and all(v == 1 for v in free_at_pop)
+
+
+def test_an_overview_file_under_both_spellings_is_taken_once(tmp_path, monkeypatch):
+    """On a case-blind folder `.ovr` and `.OVR` are one file: it is copied once (a symlink stands for that here)."""
+    from databricks.labs.gbx.pyrx import functions as prx
+
+    p = _plain_tif(tmp_path)
+    (tmp_path / "plain.tif.aux.xml").write_text("<PAMDataset/>")
+    _external_overviews(p)
+    os.symlink(p + ".ovr", p + ".OVR")
+    taken = []
+    real = prx._sidecar_folder
+
+    def spy(local, sides):
+        taken.append(list(sides))
+        return real(local, sides)
+
+    monkeypatch.setattr(prx, "_sidecar_folder", spy)
+    assert _arr(_fromfile_impl(p, "GTiff", True, resolution=40.0))[1:] == (100, 75)
+    assert taken and [f for f in taken[0] if f.lower().endswith(".ovr")] == [p + ".ovr"]

@@ -36,7 +36,8 @@ From `examples/apps/strata/content/acts.yaml` (each step's `seconds`; the critic
 
 1. `databricks bundle run strata_lf_reset -t run`: back to the opening state (no saved areas, no sent readings, the replay stopped) in under 2 minutes: the job ran in 31 seconds, start-up included, on 2026-12-13. It also wakes Lakebase and the warehouse. A NOTE line on the replay means the app did not take the job's sign-in: press Stop on the replay panel if a replay is still running.
 2. Optional, for a live trend in the telemetry act: `databricks bundle deploy -t run --var telemetry_continuous=true` starts the telemetry pipeline continuously. Stop it after the talk (`databricks pipelines stop <id>`): a continuous pipeline bills until it is stopped. The dots light without it.
-3. Open the app at the first step, presenter menu (Shift+P) closed, timer (T) as you like.
+3. Lakehouse//RT stops after 10 idle minutes (`strata-rt`, Small, serverless) and a stopped one costs the first RT tile a visible start: measured on 2026-12-14, the first two tiles were served from the Volume (the badge says so) and RT served from the seventh second on. The pre-show check starts it, so run `databricks bundle run strata_lf_preshow -t run` again if more than 10 minutes pass between the check and the engines act.
+4. Open the app at the first step, presenter menu (Shift+P) closed, timer (T) as you like.
 
 ## During
 
@@ -51,7 +52,7 @@ From `examples/apps/strata/content/acts.yaml` (each step's `seconds`; the critic
 
 - **Skim.** With Skim on (Shift+P), the arrows pass the steps marked as quick ones; the critical path is what remains.
 - **Live or recorded.** R plays the chosen recording (the newest by default); `?recorded=<name>` opens on one. Recorded answers come after their recorded time; nothing is ever written in recorded mode.
-- **Lakehouse//RT.** On a workspace without the `REALTIME` warehouse type, the run target's override sets `rt_recording`: the burst and the RT tiles play from that recording while the rest of the talk stays live. To show RT live instead, open the app on the workspace that has RT for the engines act.
+- **Lakehouse//RT.** Where the workspace offers the `REALTIME` type, the run target's override adds the warehouse (`lakeflow/README.md`) and the beat runs live. On a workspace without it, the run target's override sets `rt_recording`: the burst and the RT tiles play from that recording while the rest of the talk stays live. To show RT live instead, open the app on the workspace that has RT for the engines act.
 
 ## Recovery
 

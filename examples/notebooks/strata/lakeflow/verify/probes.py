@@ -597,7 +597,8 @@ def warm_tile_read(w, wid, fq, wait_s=180, label="warehouse"):
         if state != "SUCCEEDED":
             return False, f"{wh.get('name')}: the tile read ended {state}: {r.status.error.message if r.status and r.status.error else ''}"
         times.append(time.time() - t1)
-        rows = len(r.result.data_array) if r.result and r.result.data_array else 0
+        # RT answers as an Arrow attachment: no data_array, but the row count
+        rows = (len(r.result.data_array) if r.result and r.result.data_array else (getattr(r.result, "row_count", None) or 0)) if r.result else 0
     return True, f"{wh.get('name')} RUNNING: a view of {rows} tiles in {times[0]:.1f}s, again in {times[1]:.1f}s (the app waits {ENGINE_TIMEOUT_S} s)"
 
 

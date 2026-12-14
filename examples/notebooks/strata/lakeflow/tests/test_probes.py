@@ -123,3 +123,19 @@ def test_none_in_rt_recording_means_rt_runs_live_not_a_recording_called_none():
     live = probes.rt_preshow({"id": "w", "warehouse_type": "REALTIME", "name": "strata-rt", "state": "RUNNING"}, "none", None)
     assert live.status == "ok" and "live on strata-rt" in live.detail
     assert probes.rt_preshow(None, "none", True).status == "missing"  # no warehouse and no recording
+
+
+def test_the_tile_warm_up_counts_the_rows_of_an_arrow_answer_from_rt():
+    from types import SimpleNamespace as N
+
+    def ws(result):
+        resp = N(status=N(state=N(value="SUCCEEDED"), error=None), result=result)
+        return N(
+            api_client=N(do=lambda method, path, *a, **k: {"state": "RUNNING", "name": "strata-rt"}),
+            statement_execution=N(execute_statement=lambda **kw: resp),
+        )
+
+    ok, detail = probes.warm_tile_read(ws(N(data_array=None, row_count=30)), "wid", "c.s")
+    assert ok and "a view of 30 tiles" in detail  # RT: an Arrow attachment, no data_array
+    ok, detail = probes.warm_tile_read(ws(N(data_array=[[1, 2]] * 7, row_count=7)), "wid", "c.s")
+    assert ok and "a view of 7 tiles" in detail

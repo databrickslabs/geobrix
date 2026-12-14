@@ -39,12 +39,22 @@ TABLES = (
     "scale_screening_aoi",
     "scale_screening_run",
 )
+# the figures of the scale tier (Data in play): copied only when asked for (`--tables stats` or `all`), and they replace the target's own
+# scale_stats task's tables only by name (`--replace`)
+STATS_TABLES = ("scale_stats", "scale_summary", "bigger_runs", "scale_cost")
+GROUPS = {"functional": TABLES, "stats": STATS_TABLES, "all": TABLES + STATS_TABLES}
 FUNCTION = "scale_screened"
-MARK = "strata.scale_copy_from"  # the table property that says this script made the table, and from where
+MARK = "strata.scale_copy_from"  # the table property that says this script made the table, and from where (the scale_stats task reads it too)
 FOLDER = "scale_copy"  # <volume>/scale_copy/<table>.parquet on the target
 STEPS = ("export", "load", "function", "sync", "check")
 DEFAULT_STEPS = ("export", "load", "function", "check")
 GEOMETRY = "geometry"
+
+
+def tables_for(group):
+    if group not in GROUPS:
+        raise SystemExit(f"--tables is {', '.join(GROUPS)}, not {group!r}. Fix: use one of them.")
+    return GROUPS[group]
 
 
 def say(msg):
@@ -99,15 +109,20 @@ def checksum_select(fq, table, columns):
     return f"SELECT count(*) AS n, CAST(sum(CAST(xxhash64({cols}) AS DECIMAL(38, 0))) AS STRING) AS h FROM {fq}.{table}"
 
 
-def mark_select(fq, table):
-    """The copy mark of a target table, if it has one: one row `mark` (NULL when the table is not there or was not made by this script)."""
+def exists_select(fq, table):
+    """One row when the target table is there."""
     cat, sch = fq.split(".")
-    return (
-        "SELECT t.table_name AS name, p.property_value AS mark FROM "
-        f"{cat}.information_schema.tables t LEFT JOIN {cat}.information_schema.table_properties p "
-        f"ON p.table_catalog = t.table_catalog AND p.table_schema = t.table_schema AND p.table_name = t.table_name AND p.property_key = {q(MARK)} "
-        f"WHERE t.table_schema = {q(sch)} AND t.table_name = {q(table)}"
-    )
+    return f"SELECT table_name FROM {cat}.information_schema.tables WHERE table_schema = {q(sch)} AND table_name = {q(table)}"
+
+
+def mark_show(fq, table):
+    """The copy mark of a target table: `SHOW TBLPROPERTIES` answers one row, `[key, value]`, or a sentence when the table has no such property."""
+    return f"SHOW TBLPROPERTIES {fq}.{table} ({q(MARK)})"
+
+
+def has_mark(rows):
+    """True when the `mark_show` rows name the property (its value is the source it was copied from)."""
+    return bool(rows) and len(rows[0]) > 1 and rows[0][0] == MARK
 
 
 def columns_select(fq, table):
@@ -176,14 +191,13 @@ class Side:
         if r.status.state != StatementState.SUCCEEDED:
             raise RuntimeError(f"export failed ({r.status.state}): {r.status.error.message if r.status.error else ''}")
         tables = []
-        chunk = r.result
-        while chunk is not None:
+        n_chunks = (r.manifest.total_chunk_count if r.manifest and r.manifest.total_chunk_count else 1)
+        for i in range(n_chunks):
+            chunk = r.result if i == 0 else self.w.statement_execution.get_statement_result_chunk_n(r.statement_id, i)
             for link in chunk.external_links or []:
                 body = requests.get(link.external_link, timeout=300)
                 body.raise_for_status()
                 tables.append(pa.ipc.open_stream(body.content).read_all())
-            nxt = getattr(chunk, "next_chunk_index", None)
-            chunk = self.w.statement_execution.get_statement_result_chunk_n(r.statement_id, nxt) if nxt is not None else None
         if not tables:
             raise RuntimeError("the export returned no Arrow chunk")
         pq.write_table(pa.concat_tables(tables), path)
@@ -204,7 +218,7 @@ def describe(side, fq, table):
 
 
 def export(src, dst, ns, tmp):
-    for table in TABLES:
+    for table in ns.tables:
         t0 = time.time()
         cols, _, _ = describe(src, ns.from_schema, table)
         local = os.path.join(tmp, f"{table}.parquet")
@@ -216,12 +230,11 @@ def export(src, dst, ns, tmp):
 
 
 def load(src, dst, ns):
-    for table in TABLES:
-        have = dst.run(mark_select(ns.to_schema, table))
-        if have and have[0][1] is None:
+    for table in ns.tables:
+        if table not in ns.replace and dst.run(exists_select(ns.to_schema, table)) and not has_mark(dst.run(mark_show(ns.to_schema, table))):
             raise SystemExit(
                 f"{ns.to_schema}.{table} exists and this script did not make it (no {MARK} property). "
-                "Fix: a tier run made it; leave it, or drop it yourself if the copy should replace it."
+                "Fix: a tier run made it; leave it, or name it in --replace if the copy should take its place."
             )
         cols, comments, tc = describe(src, ns.from_schema, table)
         dst.run(load_sql(ns.to_schema, table, cols, parquet_path(ns.to_volume, table), ns.from_schema, tc))
@@ -231,6 +244,8 @@ def load(src, dst, ns):
 
 
 def function(dst, ns):
+    if "scale_screening" not in ns.tables:
+        return
     sys.path[:0] = [p for p in (os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."), os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "serving")) if p not in sys.path]
     import scale_screening
 
@@ -239,6 +254,8 @@ def function(dst, ns):
 
 
 def sync(dst, ns):
+    if "scale_screening" not in ns.tables:
+        return
     sys.path[:0] = [p for p in (os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."), os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "serving"), os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "transformations")) if p not in sys.path]
     import scale_screening
 
@@ -250,7 +267,7 @@ def sync(dst, ns):
 
 def check(src, dst, ns):
     bad = []
-    for table in TABLES:
+    for table in ns.tables:
         cols, _, _ = describe(src, ns.from_schema, table)
         a = src.run(checksum_select(ns.from_schema, table, cols))[0]
         b = dst.run(checksum_select(ns.to_schema, table, cols))[0]
@@ -258,11 +275,12 @@ def check(src, dst, ns):
         say(f"CHECK {table}: source n={a[0]} h={a[1]}; target n={b[0]} h={b[1]} {'ok' if ok else 'DIFFERS'}")
         if not ok:
             bad.append(table)
-    top = f"SELECT cell_id, rank FROM {{}}.{FUNCTION}('aoi_s', 5) ORDER BY rank"
-    a, b = src.run(top.format(ns.from_schema)), dst.run(top.format(ns.to_schema))
-    say(f"CHECK {FUNCTION}('aoi_s', 5): {'same rows' if a == b else 'DIFFERENT rows'} ({len(b)} on the target)")
-    if a != b:
-        bad.append(FUNCTION)
+    if "scale_screening" in ns.tables:
+        top = f"SELECT cell_id, rank FROM {{}}.{FUNCTION}('aoi_s', 5) ORDER BY rank"
+        a, b = src.run(top.format(ns.from_schema)), dst.run(top.format(ns.to_schema))
+        say(f"CHECK {FUNCTION}('aoi_s', 5): {'same rows' if a == b else 'DIFFERENT rows'} ({len(b)} on the target)")
+        if a != b:
+            bad.append(FUNCTION)
     if bad:
         raise SystemExit(f"the copy differs from the source in {bad}. Fix: run the step `load` again after `export`.")
 
@@ -277,10 +295,16 @@ def parse_args(argv=None):
     ap.add_argument("--to-warehouse", required=True)
     ap.add_argument("--to-volume", required=True, help="catalog.schema.volume on the target that holds the Parquet files")
     ap.add_argument("--steps", default=",".join(DEFAULT_STEPS), help=f"of {', '.join(STEPS)}")
+    ap.add_argument("--tables", default="functional", help=f"of {', '.join(GROUPS)}: the six tables the app's scale steps read, the four of Data in play, or both")
+    ap.add_argument("--replace", default="", help="comma list of target tables that exist and were not made by this script, which the copy may replace")
     for name in ("lakebase-project", "lakebase-branch", "lakebase-database", "lakebase-catalog", "lakebase-schema"):
         ap.add_argument(f"--{name}", default="")
     ns = ap.parse_args(argv)
     ns.steps = [s for s in ns.steps.split(",") if s]
+    ns.tables = tables_for(ns.tables)
+    ns.replace = {t for t in ns.replace.split(",") if t}
+    if ns.replace - set(ns.tables):
+        raise SystemExit(f"--replace names {sorted(ns.replace - set(ns.tables))}, which --tables does not copy. Fix: name only copied tables.")
     bad = [s for s in ns.steps if s not in STEPS]
     if bad:
         raise SystemExit(f"unknown step {bad}. Fix: use {', '.join(STEPS)}.")

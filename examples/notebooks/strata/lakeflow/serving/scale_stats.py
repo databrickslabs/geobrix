@@ -49,6 +49,8 @@ SCALE_TAG = ("strata_scale", "a")
 ACTS = ("basin", "registration", "raster", "telemetry", "engines", "agent")
 
 STATS_TABLE, SUMMARY_TABLE, RUNS_TABLE, COST_TABLE = "scale_stats", "scale_summary", "bigger_runs", "scale_cost"
+# the table property setup/scale_copy.py puts on a table it copied from the workspace that ran the scale tier
+COPY_MARK = "strata.scale_copy_from"
 STATS_DDL = (
     "act STRING, asset_class STRING, object STRING, kind STRING, bytes BIGINT, rows BIGINT, files BIGINT, pixels BIGINT, tiles BIGINT, "
     "source STRING, note STRING, measured_at TIMESTAMP"
@@ -1007,6 +1009,31 @@ def rt_read_check(rt_warehouse_id, fq):
         say(f"RT {table}: {len(rows)} rows in {ms:.0f} ms")
 
 
+def copied_tables(spark, fq, names=None):
+    """`{table: source}` of the tables of the task that `setup/scale_copy.py` copied from another workspace (they carry `COPY_MARK`)."""
+    out = {}
+    for t in names or (STATS_TABLE, SUMMARY_TABLE, RUNS_TABLE, COST_TABLE):
+        try:
+            rows = spark.sql(f"SHOW TBLPROPERTIES {fq}.{t}").collect()
+        except Exception:  # noqa: BLE001 - a table that is not there has no mark
+            continue
+        for r in rows:
+            if r[0] == COPY_MARK:
+                out[t] = r[1]
+    return out
+
+
+def skip_message(copied):
+    """The line that says why the task wrote nothing, or None when no table is a copy."""
+    if not copied:
+        return None
+    src = ", ".join(sorted(set(copied.values())))
+    return (
+        f"SKIP scale_stats: {', '.join(sorted(copied))} were copied from {src} by setup/scale_copy.py, so Data in play shows the scale tier's "
+        "figures, and a measurement of this workspace would replace them. Fix: to measure here instead, drop those tables and run again."
+    )
+
+
 def main(argv=None):
     ns = parse_args(argv)
     import _config
@@ -1020,6 +1047,10 @@ def main(argv=None):
     fq = f"{c['catalog']}.{c['schema']}"
     root = f"/Volumes/{c['catalog']}/{c['schema']}/{c['volume']}"
     spark = SparkSession.builder.getOrCreate()
+    skip = skip_message(copied_tables(spark, fq))
+    if skip:
+        say(skip)
+        return
     now = datetime.now(timezone.utc)
     t0 = time.time()
     stats = None

@@ -32,8 +32,10 @@ def test_the_checksum_is_the_same_text_on_both_sides_and_hashes_a_geometry_as_wk
 
 
 def test_the_copy_never_replaces_a_table_it_did_not_make():
-    assert "property_key = 'strata.scale_copy_from'" in sc.mark_select("tcat.strata", "scale_screening")
-    assert "t.table_name = 'scale_screening'" in sc.mark_select("tcat.strata", "scale_screening")
+    assert sc.mark_show("tcat.strata", "scale_screening") == "SHOW TBLPROPERTIES tcat.strata.scale_screening ('strata.scale_copy_from')"
+    assert "table_name = 'scale_screening'" in sc.exists_select("tcat.strata", "scale_screening")
+    assert sc.has_mark([["strata.scale_copy_from", "scat.strata"]])
+    assert not sc.has_mark([["Table tcat.strata.scale_screening does not have property: strata.scale_copy_from"]]) and not sc.has_mark([])
 
 
 def test_the_tables_are_the_ones_the_apps_scale_queries_and_grants_read():
@@ -56,3 +58,41 @@ def test_the_steps_are_checked_and_a_schema_needs_both_parts():
         sc.parse_args(base + ["--steps", "load,nope"])
     with pytest.raises(SystemExit):
         sc.parse_args([*base[:3], "justone", *base[4:]])
+
+
+def test_the_stats_tables_are_a_group_of_their_own_and_replace_a_target_table_only_by_name():
+    base = ["--from-profile", "a", "--from-schema", "c.s", "--from-warehouse", "w", "--to-profile", "b", "--to-schema", "c2.s", "--to-warehouse", "w2", "--to-volume", "c2.s.v"]
+    assert sc.parse_args(base).tables == sc.TABLES  # the default never touches the stats tables
+    ns = sc.parse_args(base + ["--tables", "stats", "--replace", "scale_stats,bigger_runs"])
+    assert ns.tables == ("scale_stats", "scale_summary", "bigger_runs", "scale_cost") and ns.replace == {"scale_stats", "bigger_runs"}
+    with pytest.raises(SystemExit):
+        sc.parse_args(base + ["--tables", "stats", "--replace", "scale_screening"])  # a table the group does not copy
+    with pytest.raises(SystemExit):
+        sc.parse_args(base + ["--tables", "nope"])
+
+
+def test_the_scale_stats_task_reads_the_same_mark_and_skips_a_copied_table():
+    from serving import scale_stats
+
+    assert scale_stats.COPY_MARK == sc.MARK
+    assert set(sc.STATS_TABLES) == {scale_stats.STATS_TABLE, scale_stats.SUMMARY_TABLE, scale_stats.RUNS_TABLE, scale_stats.COST_TABLE}
+    assert scale_stats.skip_message({}) is None
+    msg = scale_stats.skip_message({"scale_stats": "scat.strata", "scale_summary": "scat.strata"})
+    assert msg.startswith("SKIP scale_stats: scale_stats, scale_summary were copied from scat.strata by setup/scale_copy.py") and "Fix:" in msg
+
+    class Row(tuple):
+        pass
+
+    class Spark:
+        def __init__(self, props):
+            self.props = props
+
+        def sql(self, statement):
+            table = statement.split()[-1].split(".")[-1]
+            if table not in self.props:
+                raise RuntimeError("TABLE_OR_VIEW_NOT_FOUND")
+            rows = [Row(("delta.minReaderVersion", "1"))] + ([Row((sc.MARK, self.props[table]))] if self.props[table] else [])
+            return type("R", (), {"collect": lambda self_: rows})()
+
+    spark = Spark({"scale_stats": "scat.strata", "scale_summary": None, "bigger_runs": "scat.strata"})  # cost is not there at all
+    assert scale_stats.copied_tables(spark, "tcat.strata") == {"scale_stats": "scat.strata", "bigger_runs": "scat.strata"}

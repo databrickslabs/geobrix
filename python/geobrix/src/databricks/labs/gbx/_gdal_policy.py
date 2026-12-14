@@ -2413,6 +2413,16 @@ def check_vrt_tree(path) -> frozenset:
 _LEAF_RECHECK_S = 60.0
 
 
+def _identities(paths: list) -> list:
+    """``_identity`` of each path, on a bounded pool from 8 paths (a stat is tens of ms on a Volume's FUSE)."""
+    if len(paths) < 8:
+        return list(map(_identity, paths))
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=min(_HEAD_WORKERS, len(paths))) as pool:
+        return list(pool.map(_identity, paths))
+
+
 def _walk_entry(result, w: "_Walk") -> tuple:
     return (
         result,
@@ -2428,7 +2438,8 @@ def _walk_still_holds(entry, key=None) -> bool:
     ``_LEAF_RECHECK_S`` has passed, so no use of the walk waits for them; one found changed drops the cached walk, and
     the next use walks again."""
     _, deps, leaves, state = entry
-    if not all(_identity(p) == ident for p, ident in deps):
+    now_ids = _identities([p for p, _ in deps])
+    if any(a != ident for a, (_, ident) in zip(now_ids, deps)):
         return False
     if (
         leaves
@@ -2448,14 +2459,7 @@ def _walk_still_holds(entry, key=None) -> bool:
 def _recheck_leaves(key, entry) -> None:
     _, _, leaves, state = entry
     try:
-        paths = [p for p, _ in leaves]
-        if len(paths) < 16:
-            now_ids = list(map(_identity, paths))
-        else:
-            from concurrent.futures import ThreadPoolExecutor
-
-            with ThreadPoolExecutor(max_workers=min(_HEAD_WORKERS, len(paths))) as pool:
-                now_ids = list(pool.map(_identity, paths))
+        now_ids = _identities([p for p, _ in leaves])
         if any(a != ident for a, (_, ident) in zip(now_ids, leaves)):
             with _CACHE_LOCK:
                 if key is not None and _TREE_CACHE.get(key) is entry:

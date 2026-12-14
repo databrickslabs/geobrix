@@ -4,8 +4,8 @@ import { readConfig } from "../config";
 
 const ENV = {
   STRATA_DATA_VOLUME: "/Volumes/geospatial_docs/strata/data",
-  STRATA_WAREHOUSE_ID: "57901896bbb4db76",
-  STRATA_RT_WAREHOUSE_ID: "0000000005509f42",
+  STRATA_WAREHOUSE_ID: "1111111111111111",
+  STRATA_RT_WAREHOUSE_ID: "2222222222222222",
   LAKEBASE_ENDPOINT: "projects/strata/branches/production/endpoints/primary",
   STRATA_LAKEBASE_SCHEMA: "public",
 };
@@ -17,7 +17,7 @@ function deps(fetchImpl?: typeof fetch) {
 }
 
 const fakeFetch = (async (url: string) => {
-  if (String(url).includes("/sql/warehouses/57901896bbb4db76")) return Response.json({ name: "strata-sql", state: "RUNNING", warehouse_type: "PRO", cluster_size: "2X-Small", enable_serverless_compute: true });
+  if (String(url).includes("/sql/warehouses/1111111111111111")) return Response.json({ name: "strata-sql", state: "RUNNING", warehouse_type: "PRO", cluster_size: "2X-Small", enable_serverless_compute: true });
   if (String(url).includes("/sql/warehouses/")) return Response.json({ name: "strata-rt", state: "STOPPED", warehouse_type: "REALTIME", cluster_size: "Small" });
   if (String(url).includes("/api/2.0/postgres/")) return Response.json({ status: { current_state: "IDLE", suspend_timeout_duration: "300s", autoscaling_limit_min_cu: 0.5, autoscaling_limit_max_cu: 1 } });
   return new Response("no", { status: 404 });
@@ -29,8 +29,8 @@ describe("the engine connection details", () => {
     expect(all.map((e) => e.id)).toEqual(["volume", "dbsql", "rt", "lakebase"]);
     const by = Object.fromEntries(all.map((e) => [e.id, e]));
     expect(by.volume.endpoint[0].value).toBe("/Volumes/geospatial_docs/strata/data/tiles");
-    expect(by.dbsql.endpoint.find((r) => r.label === "Warehouse id")?.value).toBe("57901896bbb4db76");
-    expect(by.rt.endpoint.find((r) => r.label === "Warehouse id")?.value).toBe("0000000005509f42");
+    expect(by.dbsql.endpoint.find((r) => r.label === "Warehouse id")?.value).toBe("1111111111111111");
+    expect(by.rt.endpoint.find((r) => r.label === "Warehouse id")?.value).toBe("2222222222222222");
     expect(by.dbsql.query).toBe("SELECT tile, tile_type FROM geospatial_docs.strata.tiles WHERE tile_id = :tile_id AND tileset = :tileset");
     expect(by.lakebase.endpoint.map((r) => r.value)).toContain("projects/strata/branches/production/endpoints/primary");
     expect(by.lakebase.query).toBe("SELECT tile_id, tile FROM public.tiles_mvt_sync WHERE tileset = $1 AND tile_id = ANY($2::bigint[])");

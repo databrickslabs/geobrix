@@ -1,4 +1,5 @@
 // The calls the Act 3 to 5 panels make to the app server. Each throws an Error with the server's own sentence.
+import { announceBlocked } from "./readOnly";
 
 export interface ReplayStatus {
   running: boolean;
@@ -99,7 +100,9 @@ async function call<T>(fetchFn: Fetch, method: "GET" | "POST", path: string, bod
     json = undefined;
   }
   if (!res.ok) {
-    const j = json as { error?: string; recorded?: boolean; sent?: boolean } | undefined;
+    const j = json as { error?: string; recorded?: boolean; sent?: boolean; readOnly?: boolean } | undefined;
+    // A read-only local live run refused a write: the sentence is also a toast, wherever the panel shows it.
+    if (res.status === 403 && j?.readOnly && j.error) announceBlocked(j.error);
     // Recorded mode does not send what changes something: say so, and how to send it.
     if (j?.recorded && j.sent === false) throw new Error("Recorded mode: this was not sent. Press R to go live.");
     throw new Error(j?.error ?? `the app server answered ${res.status}`);

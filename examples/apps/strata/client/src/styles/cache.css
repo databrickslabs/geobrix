@@ -17,3 +17,8 @@
 .cache-toast-text { flex: 1; }
 @media (prefers-reduced-motion: no-preference) { .cache-toast { animation: cache-toast-in .18s ease-out; } }
 @keyframes cache-toast-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+/* Which level this is (shell/ModeChip.tsx), beside "Data in play": local fixtures or local live; nothing on a deployed app. */
+.mode-chip { flex: none; white-space: nowrap; font-size: 13px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--panel-2); color: var(--text-muted); }
+.mode-chip[data-mode="local-live"] { color: var(--text); border-color: var(--accent-text); }
+.mode-chip[data-mode="local-live"][data-readonly="0"] { border-color: var(--lava); }

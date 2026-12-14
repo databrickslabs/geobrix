@@ -5,7 +5,7 @@ import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import { cardProblems, isTime } from "../shell/hoodCard";
 import type { ActsFile, Explainers } from "../shell/types";
-import { biggestRuns, billedTotal, buildScale, countOf, fmtBytes, fmtCost, fmtCount, fmtDuration, familyOf, fmtTotals, isSizeKey, pipelineCompute, runCost, sizeText, SIZE_KEYS, totalsFor } from "../scale/model";
+import { biggestRuns, longestRuns, billedTotal, buildScale, countOf, fmtBytes, fmtCost, fmtCount, fmtDuration, familyOf, fmtTotals, isSizeKey, pipelineCompute, runCost, sizeText, SIZE_KEYS, totalsFor } from "../scale/model";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const app = resolve(here, "../../..");
@@ -143,6 +143,15 @@ describe("no latency stands without a size", () => {
     expect(rows.find((r) => r.family === "land")!.parts).toBe(1);
     expect(familyOf("scale_naip_p12")).toBe("scale_naip");
     expect(familyOf("serving")).toBe("serving");
+  });
+
+  test("the run table shows the longest twelve, longest first, and counts the rest", () => {
+    const { shown, more } = longestRuns(model);
+    const all = biggestRuns(model);
+    expect(shown.length).toBe(Math.min(12, all.length));
+    expect(more).toBe(Math.max(0, all.length - 12));
+    expect(shown.map((r) => r.seconds)).toEqual([...shown.map((r) => r.seconds)].sort((a, b) => b - a));
+    expect(Math.min(...shown.map((r) => r.seconds))).toBeGreaterThanOrEqual(Math.max(0, ...all.filter((r) => !shown.some((x) => x.family === r.family)).map((r) => r.seconds)));
   });
 
   test("a screen that draws a latency draws its size too", () => {

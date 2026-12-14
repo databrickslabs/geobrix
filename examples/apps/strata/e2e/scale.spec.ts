@@ -86,9 +86,12 @@ test("the pipeline's compute shows its time and what was billed so far; a run wi
     const f = r.step.replace(/_p\d+$/, "");
     if (!longest.has(f) || r.seconds > longest.get(f)!.seconds) longest.set(f, r);
   }
+  // The table shows the longest few (it has to fit the stage), and says how many steps are left out.
   const rows = page.locator(".scale-runs tbody tr");
-  await expect(rows).toHaveCount(longest.size);
-  for (const [family, r] of longest) {
+  const shown = [...longest].sort(([a, x], [b, y]) => y.seconds - x.seconds || a.localeCompare(b)).slice(0, 12);
+  await expect(rows).toHaveCount(shown.length);
+  if (longest.size > 12) await expect(page.locator(".scale-runs tfoot")).toHaveText(`and ${longest.size - 12} more steps, each shorter`);
+  for (const [family, r] of shown) {
     const cell = page.locator(`.scale-runs tbody tr[data-step="${family}"]`).locator("td").last();
     if (r.cost_usd !== null) await expect(cell).toContainText(`$${r.cost_usd.toFixed(2)}`);
     else if (r.cost_scope === "run" && r.run_cost_usd !== null) await expect(cell).toContainText(`$${r.run_cost_usd.toFixed(2)} run`);

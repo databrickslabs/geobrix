@@ -552,7 +552,7 @@ agent-return:
 
 architecture-scale:
   headline: "How much data *is in play*"
-  lead: Size, rows and files for each asset class, what the pipeline took to build it, and the biggest single run of each step. The numbers are read from the scale tables, not typed.
+  lead: Size, rows and files for each asset class, what the pipeline took to build it, and the longest single run of each step. The numbers are read from the scale tables, not typed.
   hood:
     headline: "Scale, measured not typed"
     sentence: "A job writes the size of every table, volume and archive into three plain tables that the app reads."

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { biggestRuns, billedTotal, scaleScope, fmtBytes, fmtCost, fmtDuration, fmtTotals, countOf, pipelineCompute, runCost, totalsFor } from "./model";
+import { billedTotal, longestRuns, scaleScope, fmtBytes, fmtCost, fmtDuration, fmtTotals, countOf, pipelineCompute, runCost, totalsFor } from "./model";
 import { useScale, useSize } from "./context";
 
 /** The words that say how big the thing under a number was ("1 of 314,514 tiles"), from the scale tables. */
@@ -137,7 +137,7 @@ export function ScaleBody({ act = "all", compact = false, wide = false }: { act?
       </p>
       {!compact && (
         <table className="data-table scale-runs">
-          <caption className="kicker-sm">The biggest single run of each step</caption>
+          <caption className="kicker-sm">The longest single runs, one for each step</caption>
           <thead>
             <tr>
               <th scope="col">Step</th>
@@ -148,7 +148,7 @@ export function ScaleBody({ act = "all", compact = false, wide = false }: { act?
             </tr>
           </thead>
           <tbody>
-            {biggestRuns(m).map((r) => (
+            {longestRuns(m).shown.map((r) => (
               <tr key={r.family} data-step={r.family}>
                 <th scope="row">
                   {r.family.replace(/_/g, " ")}
@@ -170,6 +170,13 @@ export function ScaleBody({ act = "all", compact = false, wide = false }: { act?
               </tr>
             ))}
           </tbody>
+          {longestRuns(m).more > 0 && (
+            <tfoot>
+              <tr data-more>
+                <th scope="row" colSpan={5}>{`and ${longestRuns(m).more} more steps, each shorter`}</th>
+              </tr>
+            </tfoot>
+          )}
         </table>
       )}
       {!m.ready && <p className="panel-note">Reading the scale tables…</p>}

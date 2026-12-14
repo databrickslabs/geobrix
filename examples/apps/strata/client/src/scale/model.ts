@@ -188,6 +188,15 @@ export function biggestRuns(m: ScaleModel): (RunRow & { family: string; parts: n
   return [...by.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([family, { best, parts }]) => ({ ...best, family, parts }));
 }
 
+/** How many steps the run table shows: the longest of them. Every step is in the totals, and the table has to fit the stage at 1280 x 720 whatever the pipeline grows to. */
+export const RUNS_SHOWN = 12;
+
+/** The longest runs, longest first, and how many steps are not shown (each shorter than the last one shown). */
+export function longestRuns(m: ScaleModel, n = RUNS_SHOWN): { shown: (RunRow & { family: string; parts: number })[]; more: number } {
+  const all = biggestRuns(m).sort((a, b) => b.seconds - a.seconds || a.family.localeCompare(b.family));
+  return { shown: all.slice(0, n), more: Math.max(0, all.length - n) };
+}
+
 /** The pipeline's compute: the time of its biggest runs added up. A step with no bill adds time and nothing else. */
 export function pipelineCompute(m: ScaleModel): { seconds: number } {
   return { seconds: m.runs.reduce((a, r) => a + r.seconds, 0) };

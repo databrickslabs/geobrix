@@ -191,6 +191,17 @@ vrt_path = mint_vrt(
     nodata=0,  # the fill outside a warped source, when no source declares a NoData
 )"""
 
+VRT_MINT_BANDS = r"""from databricks.labs.gbx.rasterx.helpers import mint_vrt
+
+# Four-band aerial scenes (red, green, blue, near-infrared) as a three-band RGB mosaic
+rgb_vrt = mint_vrt(
+    naip_files,
+    out="/Volumes/catalog/schema/vol/naip_rgb.vrt",
+    resolution=0.6,
+    nodata=0,        # black is NoData, where the sources declare none
+    bands=[1, 2, 3], # the source bands taken, in the order the mosaic gives them
+)"""
+
 # ---------------------------------------------------------------------------
 # Test functions (real assertions against real sample data)
 # ---------------------------------------------------------------------------
@@ -630,6 +641,42 @@ def vrt_mint_mixed_grids(tmp_dir=None):
                 assert ds.crs.to_epsg() == 32614 and ds.res == (25.0, 25.0)
         finally:
             shutil.rmtree(os.path.dirname(vrt_path), ignore_errors=True)
+    finally:
+        if tmp_dir is None:
+            shutil.rmtree(work, ignore_errors=True)
+    return True
+
+
+def vrt_mint_bands(tmp_dir=None):
+    """mint_vrt(bands=[1, 2, 3]) mosaics four-band scenes as a three-band raster with the first three bands' pixels."""
+    import shutil
+
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_origin
+
+    from databricks.labs.gbx.rasterx.helpers import mint_vrt
+
+    work = tmp_dir or tempfile.mkdtemp()
+    try:
+        naip_files, data = [], []
+        for i in range(2):
+            path = os.path.join(work, f"scene{i}.tif")
+            arr = np.stack([np.full((64, 64), 20 * (b + 1) + i, dtype="uint8") for b in range(4)])
+            profile = dict(
+                driver="GTiff", width=64, height=64, count=4, dtype="uint8", crs="EPSG:32613",
+                transform=from_origin(500000.0 + 64 * i, 4000000.0, 1.0, 1.0),
+            )
+            with rasterio.open(path, "w", **profile) as ds:
+                ds.write(arr)
+            naip_files.append(path)
+            data.append(arr)
+        rgb_vrt = os.path.join(work, "naip_rgb.vrt")
+        mint_vrt(naip_files, out=rgb_vrt, resolution=1.0, nodata=0, bands=[1, 2, 3])
+        with rasterio.open(rgb_vrt) as ds:
+            assert ds.count == 3 and ds.nodatavals == (0.0, 0.0, 0.0)
+            got = ds.read()
+        assert (got[:, :, :64] == data[0][:3]).all() and (got[:, :, 64:] == data[1][:3]).all()
     finally:
         if tmp_dir is None:
             shutil.rmtree(work, ignore_errors=True)

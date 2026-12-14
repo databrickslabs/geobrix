@@ -304,7 +304,6 @@ place under an unchanged VRT stays trusted in that task, until the next task or 
 | `kind` | No | `"continuous"` (default, bilinear) or `"categorical"` (nearest). A source with a colour table counts as categorical when `kind` is not given. |
 | `nodata` | No | NoData of the mosaic, and the fill outside each warped source. Default: the first NoData a source declares. |
 | `workers` | No | Threads that open the source headers, 1 to 128: `1` reads them one by one. Default: `GBX_MINT_VRT_WORKERS`, else four per CPU up to 32. See [parallel header scan](#parallel-scan). |
-
 | `bands` | No | The 1-based source bands the mosaic takes, in the order it gives them: `[1, 2, 3]` for the red, green and blue of four-band scenes. See [Bands](#bands). Default: every band. |
 
 **Returns:** absolute path (`str`) to the written VRT file.
@@ -313,9 +312,9 @@ place under an unchanged VRT stays trusted in that task, until the next task or 
 
 `bands=[1, 2, 3]` mosaics the first three bands of four-band scenes as a three-band raster. Each band of the mosaic keeps the data type, NoData and colour interpretation of its source band, the overview list stays, and a read of a window decodes three bands, a quarter fewer. No band select follows it: `gbx_rst_band` three times, `gbx_rst_frombands` and `gbx_rst_initnodata` re-encode the window five times, which a NAIP pyramid of windows of 19 to 27 MB paid for each of its jobs. Every source must have the bands named; a band a source does not have raises with a `Fix:`. A mask band of the mosaic is judged over the bands taken. Give `nodata` too where the sources declare none, for aerial imagery `nodata=0`.
 
-```python
-mint_vrt(naip_files, out="/Volumes/main/imagery/vol/naip_rgb.vrt", resolution=0.6, nodata=0, bands=[1, 2, 3])
-```
+<CodeFromTest code={vrtExamples} language="python" functionName="VRT_MINT_BANDS"
+  source="docs/tests/python/readers/vrt_mosaic_examples.py"
+  testFile="docs/tests/python/readers/test_vrt_mosaic_examples.py" />
 
 ### Sources on different grids {#mixed-grids}
 

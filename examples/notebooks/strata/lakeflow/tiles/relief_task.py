@@ -491,8 +491,11 @@ def publish(spark, c, made, names):
               "pmtiles string, tiles bigint, pmtiles_bytes bigint, gbx_call string, cir_stretch string, created_at timestamp")
     df = spark.createDataFrame(rows, schema)
     if spark.catalog.tableExists(table):
-        spark.sql(f"DELETE FROM {table} WHERE tileset IN ({', '.join(repr(n) for n in names)})")
-        df.write.mode("append").saveAsTable(table)
+        def replace():  # run again whole on another task's commit: the delete of rows already gone is a no-op
+            spark.sql(f"DELETE FROM {table} WHERE tileset IN ({', '.join(repr(n) for n in names)})")
+            df.write.mode("append").saveAsTable(table)
+
+        T.retried(replace, "the raster_layers rows")
     else:
         df.write.saveAsTable(table)
     calls = "; ".join(f"{r[0]}: {r[10]}" for r in rows)

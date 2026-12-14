@@ -21,7 +21,7 @@ import math
 from collections import namedtuple
 
 from pyspark.sql import functions as F
-from tiles._raster import TERRAIN_ENCODING, TERRAIN_TABLE, Job  # noqa: F401 (TERRAIN_TABLE is re-exported)
+from tiles._raster import TERRAIN_ENCODING, TERRAIN_TABLE, Job, retried  # noqa: F401 (TERRAIN_TABLE is re-exported)
 
 ENCODING = TERRAIN_ENCODING
 TERRAIN_TILESET = "terrain"
@@ -159,7 +159,7 @@ def write_terrain(spark, frame, table, first, tileset=TERRAIN_TILESET, metadata=
     df = frame.withColumn("tileset", F.lit(tileset))
     exists = spark.catalog.tableExists(table)
     if first and exists:
-        spark.sql(f"DELETE FROM {table} WHERE tileset = '{tileset}'")
+        retried(lambda: spark.sql(f"DELETE FROM {table} WHERE tileset = '{tileset}'"), f"the delete of {tileset}")
     mode = "append" if exists else "overwrite"
     return gbx_tiles_write(df, table, mode=mode, tileset_col="tileset", payload_col="bytes", tile_type="png", metadata=metadata, encoding=ENCODING)
 

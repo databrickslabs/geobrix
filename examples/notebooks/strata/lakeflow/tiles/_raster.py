@@ -278,6 +278,14 @@ def render_batches(spark, jobs, frame_of, scratch_table, batches=8, say=print, l
     return spark.table(scratch_table).count() if groups else 0
 
 
+def retried(fn, what):
+    """`fn()`, run again while Delta refuses it for another writer's commit: two tile tasks can write one tile table at once
+    (relief_tiles, rs_tiles and lrm_tiles all write tiles_webp). GeoBrix retries its own tile writes the same way."""
+    from databricks.labs.gbx.tiles._write import retry_conflict
+
+    return retry_conflict(fn, what)
+
+
 def write_raster_tileset(spark, frame, table, tileset, tile_type, metadata=None):
     """Write `frame` (`z`, `x`, `y`, `bytes`) to the tile table as one tileset; the other tilesets stay as they are.
 
@@ -293,7 +301,7 @@ def write_raster_tileset(spark, frame, table, tileset, tile_type, metadata=None)
     df = frame.withColumn("tileset", F.lit(tileset))
     mode = "overwrite"
     if spark.catalog.tableExists(table):
-        spark.sql(f"DELETE FROM {table} WHERE tileset = '{tileset}'")
+        retried(lambda: spark.sql(f"DELETE FROM {table} WHERE tileset = '{tileset}'"), f"the delete of {tileset}")
         mode = "append"
     return gbx_tiles_write(df, table, mode=mode, tileset_col="tileset", payload_col="bytes", tile_type=tile_type, metadata=metadata)
 

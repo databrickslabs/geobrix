@@ -300,7 +300,7 @@ def write_tileset(spark, frame, table: str, tileset: str, metadata=None, tile_co
     kw = {"tileset_col": "tileset", "payload_col": "mvt_bytes", "metadata": metadata, "tile_compression": tile_compression}
     if not spark.catalog.tableExists(table):
         return gbx_tiles_write(df, table, mode="overwrite", **kw)
-    stage = f"{table}_next"
+    stage = f"{table}_next_{tileset}"  # one per tileset: two tasks can replace tilesets of one table at once
     spark.sql(f"DROP TABLE IF EXISTS {stage}")
     try:
         gbx_tiles_write(df, stage, mode="overwrite", **kw)
@@ -311,13 +311,15 @@ def write_tileset(spark, frame, table: str, tileset: str, metadata=None, tile_co
                     f"{PROP}{key} is {want.get(PROP + key)!r} in the new tiles and {have.get(PROP + key)!r} in {table}. "
                     "Fix: write the same kind of tiles, or write to another tile table."
                 )
-        spark.sql(
+        from tiles._raster import retried
+
+        retried(lambda: spark.sql(
             f"MERGE INTO {table} t USING {stage} s ON t.tileset = s.tileset AND t.tile_id = s.tile_id "
             "WHEN MATCHED AND t.tile <> s.tile THEN UPDATE SET * "
             "WHEN NOT MATCHED THEN INSERT * "
             f"WHEN NOT MATCHED BY SOURCE AND t.tileset = '{tileset}' THEN DELETE"
-        )
-        _refresh_props(spark, table, stage, tileset)
+        ), f"the merge of {tileset}")
+        retried(lambda: _refresh_props(spark, table, stage, tileset), f"the properties of {tileset}")  # reads the table again on each try
     finally:
         spark.sql(f"DROP TABLE IF EXISTS {stage}")
     return table

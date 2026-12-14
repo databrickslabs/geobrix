@@ -305,7 +305,7 @@ def drop_stale(spark, c, name, keep_table):
     for t in T.TABLE_OF_TYPE.values():
         full = fq(c, t)
         if t not in (keep_table, "tiles_mvt") and spark.catalog.tableExists(full):
-            spark.sql(f"DELETE FROM {full} WHERE tileset = '{name}'")
+            T.retried(lambda: spark.sql(f"DELETE FROM {full} WHERE tileset = '{name}'"), f"the delete of {name}")
 
 
 def build_tiles(spark, c, made, names):

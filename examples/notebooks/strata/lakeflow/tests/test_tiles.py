@@ -412,7 +412,7 @@ def test_writing_a_tileset_again_replaces_it_whole_and_keeps_the_others(delta_sp
     props = {r.key: r.value for r in spark.sql(f"SHOW TBLPROPERTIES {table}").collect()}
     assert props["gbx.tiles.tile_compression"] == "gzip" and props["gbx.tiles.tile_type"] == "mvt"
     assert (props["gbx.tiles.minzoom"], props["gbx.tiles.maxzoom"]) == ("5", "8")  # widened to the other tileset's z5
-    assert not spark.catalog.tableExists(f"{table}_next")
+    assert not spark.catalog.tableExists(f"{table}_next_vector_basin")
     V.write_tileset(spark, _tiles(spark, second), table, "vector_basin", tile_compression="gzip")  # again: the same
     assert _stored(spark, table, "vector_basin") == sorted((z, x, y, _mvt(n)) for z, x, y, n in second) and spark.table(table).count() == 4
 
@@ -441,6 +441,33 @@ class _FailsOn:
         return getattr(self._spark, name)
 
 
+class _ConflictOnce(_FailsOn):
+    """A session whose first statement that starts with `prefix` meets another writer's commit, as Delta reports it."""
+
+    def sql(self, query, *a, **kw):
+        if self._prefix and query.lstrip().startswith(self._prefix):
+            self._prefix = None
+            raise RuntimeError("[DELTA_CONCURRENT_APPEND] ConcurrentAppendException: Files were added by a concurrent update")
+        return self._spark.sql(query, *a, **kw)
+
+
+def test_a_write_that_meets_another_tasks_commit_is_run_again(delta_spark):
+    from tiles import _raster as T
+
+    spark = delta_spark
+    table = "strata_rt.tiles_conflict"
+    V.write_tileset(spark, _tiles(spark, [(5, 1, 1, 1)]), table, "vector_basin", tile_compression="gzip")
+    session = _ConflictOnce(spark, "MERGE")
+    V.write_tileset(session, _tiles(spark, [(6, 2, 2, 2)]), table, "vector_basin", tile_compression="gzip")
+    assert session._prefix is None and _stored(spark, table, "vector_basin") == [(6, 2, 2, _mvt(2))]
+    raster = "strata_rt.tiles_conflict_png"
+    png = spark.createDataFrame([(5, 1, 1, b"\x89PNG\r\n\x1a\n" + bytes(16))], "z int, x int, y int, bytes binary")
+    T.write_raster_tileset(spark, png, raster, "slope", "png")
+    session = _ConflictOnce(spark, "DELETE")
+    T.write_raster_tileset(session, png, raster, "slope", "png")
+    assert session._prefix is None and spark.table(raster).count() == 1
+
+
 def test_a_failed_replace_leaves_the_old_tileset_whole(delta_spark):
     spark = delta_spark
     table = "strata_rt.tiles_fail"
@@ -450,13 +477,13 @@ def test_a_failed_replace_leaves_the_old_tileset_whole(delta_spark):
     # the merge fails: the replacement was written, the table has not been touched, and the replacement is dropped
     with pytest.raises(RuntimeError, match="simulated"):
         V.write_tileset(_FailsOn(spark, "MERGE"), _tiles(spark, [(8, 4, 4, 4)]), table, "vector_basin", tile_compression="gzip")
-    assert _stored(spark, table, "vector_basin") == want and not spark.catalog.tableExists(f"{table}_next")
+    assert _stored(spark, table, "vector_basin") == want and not spark.catalog.tableExists(f"{table}_next_vector_basin")
     # a payload that is not MVT: the replacement is refused before the table is touched
     # (a payload is decoded when the rows of a tile are merged, so the tile has two rows)
     bad = V.gzip_tiles(spark.createDataFrame([(8, 4, 4, b"not a tile"), (8, 4, 4, _mvt(4))], "z int, x int, y int, mvt_bytes binary"))
     with pytest.raises(Exception):
         V.write_tileset(spark, bad, table, "vector_basin", tile_compression="gzip")
-    assert _stored(spark, table, "vector_basin") == want and not spark.catalog.tableExists(f"{table}_next")
+    assert _stored(spark, table, "vector_basin") == want and not spark.catalog.tableExists(f"{table}_next_vector_basin")
     # a replacement of another tile kind is refused
     plain = spark.createDataFrame([(8, 4, 4, _mvt(4))], "z int, x int, y int, mvt_bytes binary")
     with pytest.raises(Exception, match="tile_compression"):

@@ -115,3 +115,11 @@ def test_realtime_is_offered_when_the_settings_list_it_or_a_realtime_warehouse_e
     assert probes.realtime_offered(_ws(unlisted, rt)) is True
     assert probes.realtime_offered(_ws(unlisted, [{"id": "w2", "warehouse_type": "PRO"}])) is False
     assert probes.realtime_offered(_ws(None, [])) is None and probes.realtime_offered(_ws(None, rt)) is True
+
+
+def test_none_in_rt_recording_means_rt_runs_live_not_a_recording_called_none():
+    assert probes.recording_name("") is None and probes.recording_name(None) is None and probes.recording_name("none") is None
+    assert probes.recording_name("rehearsal-dev-20261213") == "rehearsal-dev-20261213"
+    live = probes.rt_preshow({"id": "w", "warehouse_type": "REALTIME", "name": "strata-rt", "state": "RUNNING"}, "none", None)
+    assert live.status == "ok" and "live on strata-rt" in live.detail
+    assert probes.rt_preshow(None, "none", True).status == "missing"  # no warehouse and no recording

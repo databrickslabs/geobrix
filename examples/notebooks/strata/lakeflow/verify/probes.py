@@ -276,12 +276,20 @@ def missing_tiles(names, wanted=HERO_TILESETS):
     return [t for t in wanted if t not in have]
 
 
+def recording_name(value):
+    """The recording named in `rt_recording`, or None: an empty value and `none` (what the app bundle writes, since an app takes no env var
+    without a value) both mean RT runs live."""
+    value = (value or "").strip()
+    return None if value.lower() in ("", "none") else value
+
+
 def rt_preshow(warehouse, rt_recording, offered):
     """The RT row from the configured warehouse (`None` when none), the RT recording and whether the workspace offers the type."""
     if warehouse is not None:
         if str(warehouse.get("warehouse_type", "")).upper() != "REALTIME":
             return Check("rt", "missing", f"{warehouse.get('id')} is a {warehouse.get('warehouse_type')} warehouse, not REALTIME")
         return Check("rt", "ok", f"live on {warehouse.get('name')} ({warehouse.get('state')})")
+    rt_recording = recording_name(rt_recording)
     if rt_recording:
         note = "the workspace offers no REALTIME type" if offered is False else "no RT warehouse is set"
         return Check("rt", "ok", f"plays from the recording {rt_recording} ({note})")
@@ -447,8 +455,9 @@ def check_tiles(w, spark, cfg):
 
 def check_recordings(w, spark, cfg):
     names = [n.strip() for n in (cfg.get("recordings") or "").split(",") if n.strip()]
-    if cfg.get("rt_recording") and cfg["rt_recording"] not in names:
-        names.append(cfg["rt_recording"])
+    rt = recording_name(cfg.get("rt_recording"))
+    if rt and rt not in names:
+        names.append(rt)
     if not names:
         return Check("recordings", "missing", "no recording named (show_recordings, rt_recording): the talk has no recorded fallback")
     folder = _volume(cfg, "recordings")

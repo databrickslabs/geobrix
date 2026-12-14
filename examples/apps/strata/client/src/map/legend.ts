@@ -158,8 +158,8 @@ function swatchesOf(def: LayerDef, all: StyleLayer[], theme: MapTheme, zoom: num
   return out;
 }
 
-/** A layer that fills the picture and hides what is under it: the local relief (the photo is in its blend), the infrared and NDVI pictures. */
-export const isCover = (id: string): boolean => id === "lrm" || id === "lrm_naip" || /^(cir|ndvi)_\d+$/.test(id);
+/** A layer that fills the picture and hides what is under it: the local relief (the photo is in its blend), the true-colour, infrared and NDVI pictures of the bands switch. */
+export const isCover = (id: string): boolean => id === "lrm" || id === "lrm_naip" || /^(rgb|cir|ndvi)_\d+$/.test(id);
 
 /** Whether one of the layers drawn covers the photo and the photo basemap: the legend then lists neither (it never lists what the mode hides). */
 export function photoCovered(drawn: string[], tilesets: Record<string, unknown>): boolean {

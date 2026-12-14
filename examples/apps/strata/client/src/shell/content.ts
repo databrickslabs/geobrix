@@ -79,6 +79,7 @@ export function validateActs(data: unknown, { explainers, fileExists }: Opts): s
               if (ids.has(o.id)) problems.push(`${where}: switch option ${o.id} is there twice`);
               ids.add(o.id);
               if (o.layer.includes("{year}") && !(Array.isArray(w.years) && w.years.length)) problems.push(`${where}: switch option ${o.id} names a {year} and the switch has no years`);
+              if (Array.isArray(w.years) && w.years.length && !o.layer.includes("{year}")) problems.push(`${where}: switch option ${o.id} does not name {year}, so the year row is hidden while it is selected`);
             }
           }
           if (!w.start || !ids.has(w.start.option)) problems.push(`${where}: switch.start.option must be one of the options`);

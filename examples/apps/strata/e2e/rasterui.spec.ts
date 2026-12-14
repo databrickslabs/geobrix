@@ -112,7 +112,29 @@ test("the bands switch: true colour, false-colour infrared and NDVI are all ther
   await sw.locator('button[data-year="2024"]').click();
   await expect(picture(page)).toHaveText(["False-colour infrared, 2024"]);
   await sw.locator('[data-option="rgb"]').click();
-  await expect(page.locator('.legend-chip[data-layer="imagery"]')).toBeVisible();
+  await expect(picture(page)).toHaveText(["True colour, 2024"]);
+});
+
+test("true colour follows the year: the flight's own archive is asked for and drawn, and the other year's layer is hidden", async ({ page }) => {
+  const urls: string[] = [];
+  page.on("request", (r) => {
+    if (/\/api\/(pmtiles|tiles)\//.test(r.url())) urls.push(r.url());
+  });
+  await openApp(page, { hash: hashOf("ras-bands"), query: "e2e=1" });
+  const sw = page.getByRole("group", { name: "Bands" });
+  const visibility = (layer: string) => page.evaluate((l) => (window as unknown as { __strataMap: { getLayoutProperty(l: string, p: string): string | undefined } }).__strataMap.getLayoutProperty(l, "visibility"), layer);
+  const asked = (year: number) => urls.filter((u) => u.includes(`naip_lease_a_${year}`)).length;
+  await sw.locator('[data-option="rgb"]').click();
+  await expect(sw.locator('button[data-year="2024"]')).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => visibility("strata-rgb_2024")).not.toBe("none");
+  expect(await visibility("strata-rgb_2012")).toBe("none");
+  await expect.poll(() => asked(2024)).toBeGreaterThan(0);
+  const before2012 = asked(2012);
+  await sw.locator('button[data-year="2012"]').click();
+  await expect(picture(page)).toHaveText(["True colour, 2012"]);
+  await expect.poll(() => visibility("strata-rgb_2012")).not.toBe("none");
+  expect(await visibility("strata-rgb_2024")).toBe("none");
+  await expect.poll(() => asked(2012)).toBeGreaterThan(before2012);
 });
 
 test("the new steps are axe clean", async ({ page }) => {

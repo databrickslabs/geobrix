@@ -6,8 +6,9 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
+import { parse } from "yaml";
 import { BandSwitch, changePairFor, layerOf, switchLayers, Timelapse } from "../map/MapControls";
-import { legendEntries } from "../map/legend";
+import { isCover, legendEntries } from "../map/legend";
 import { CHANGE_PAIRS, frameLayer, HYPSO_STOPS, LAYER_DEFS, LRM_STOPS, NDVI_STOPS, styleLayers, TIMELAPSE_YEARS, timelapseTileset } from "../map/layers";
 import { validateActs } from "../shell/content";
 import type { LayerSwitch } from "../shell/types";
@@ -26,7 +27,7 @@ function table(name: string): [number, number[]][] {
 const SW: LayerSwitch = {
   label: "Bands",
   options: [
-    { id: "rgb", label: "True colour", layer: "imagery" },
+    { id: "rgb", label: "True colour", layer: "rgb_{year}" },
     { id: "cir", label: "False-colour infrared", layer: "cir_{year}" },
     { id: "ndvi", label: "NDVI", layer: "ndvi_{year}" },
   ],
@@ -78,13 +79,30 @@ describe("the raster lane's layers", () => {
 
 describe("the switch", () => {
   test("it expands over the flights: every layer it can show, and the one a choice shows", () => {
-    expect(switchLayers(SW).sort()).toEqual(["cir_2012", "cir_2024", "imagery", "ndvi_2012", "ndvi_2024"]);
+    expect(switchLayers(SW).sort()).toEqual(["cir_2012", "cir_2024", "ndvi_2012", "ndvi_2024", "rgb_2012", "rgb_2024"]);
     expect(layerOf(SW, "ndvi", 2012)).toBe("ndvi_2012");
-    expect(layerOf(SW, "rgb", 2012)).toBe("imagery");
+    expect(layerOf(SW, "rgb", 2012)).toBe("rgb_2012");
+  });
+
+  test("true colour follows the year: 2012 and 2024 are two layers over two archives, each drawn in full", () => {
+    const [a, b] = [layerOf(SW, "rgb", 2012), layerOf(SW, "rgb", 2024)];
+    expect(a).not.toBe(b);
+    expect(LAYER_DEFS[a].tileset).toBe(timelapseTileset(2012));
+    expect(LAYER_DEFS[b].tileset).toBe(timelapseTileset(2024));
+    expect(LAYER_DEFS[a].tileset).not.toBe(LAYER_DEFS[b].tileset);
+    expect(((styleLayers(LAYER_DEFS[b], "dark")[0] as { paint: Record<string, number> }).paint)["raster-opacity"]).toBe(1);
+    expect(isCover(a)).toBe(true);
+  });
+
+  test("the acts' own bands switch names {year} on every option", () => {
+    const acts = parse(readFileSync(resolve(HERE, "../../../content/acts.yaml"), "utf8")) as { acts: { steps: { id: string; switch?: LayerSwitch }[] }[] };
+    const bands = acts.acts.flatMap((a) => a.steps).find((s) => s.id === "ras-bands")!.switch!;
+    for (const o of bands.options) expect(o.layer, o.id).toContain("{year}");
+    expect(layerOf(bands, "rgb", 2012)).not.toBe(layerOf(bands, "rgb", 2024));
   });
 
   test("a choice whose tiles are not there is marked building, and the one pressed is the choice", () => {
-    const html = renderToStaticMarkup(<BandSwitch sw={SW} choice={{ option: "ndvi", year: 2024 }} present={(l) => l === "imagery"} onChoice={() => undefined} />);
+    const html = renderToStaticMarkup(<BandSwitch sw={SW} choice={{ option: "ndvi", year: 2024 }} present={(l) => l === "rgb_2024"} onChoice={() => undefined} />);
     const dom = document.createElement("div");
     dom.innerHTML = html;
     expect(dom.querySelector('[data-option="rgb"]')?.hasAttribute("data-building")).toBe(false);
@@ -100,6 +118,8 @@ describe("the switch", () => {
     expect(check({ switch: SW, timelapse: true })).toBe("");
     expect(check({ switch: { ...SW, options: [SW.options[0]] } })).toMatch(/at least two/);
     expect(check({ switch: { ...SW, years: undefined } })).toMatch(/no years/);
+    // An option with no {year} would hide the year row while it is selected.
+    expect(check({ switch: { ...SW, options: [{ id: "rgb", label: "True colour", layer: "imagery" }, SW.options[1]] } })).toMatch(/switch option rgb does not name \{year\}/);
     expect(check({ switch: { ...SW, start: { option: "nope" } } })).toMatch(/start.option/);
     expect(check({ switch: { ...SW, start: { option: "rgb", year: 1999 } } })).toMatch(/start.year/);
     expect(check({ timelapse: "yes" })).toMatch(/timelapse/);

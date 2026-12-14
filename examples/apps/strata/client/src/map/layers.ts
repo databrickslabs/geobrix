@@ -174,6 +174,8 @@ export const TIMELAPSE_YEARS: readonly number[] = [2012, 2014, 2016, 2018, 2020,
 export const timelapseTileset = (year: number): string => `naip_lease_a_${year}`;
 /** The layer id of a frame of the timelapse. */
 export const frameLayer = (year: number): string => `tl_${year}`;
+/** The layer id of the true-colour picture of a flight in the bands switch: the same archive as a frame of the timelapse, drawn in full (a frame is clear until the slider shows it). */
+export const rgbLayer = (year: number): string => `rgb_${year}`;
 /** The map zoom the local relief starts at: its archive starts at level 14 (`lrm`, `lrm_naip`), and a 256 px raster source draws a level from half a zoom before it (MapLibre rounds the zoom of a raster source). */
 export const LRM_FIRST_ZOOM = 13.5;
 
@@ -256,6 +258,8 @@ export const LAYER_DEFS: Record<string, LayerDef> = {
   relief_basin: { id: "relief_basin", tileset: "relief_basin", kind: "raster", order: 1.15, optional: true },
   // The timelapse: a frame for each NAIP vintage over Lease A, all on the map at once (opacity 0 but the one in view), so the next frame's tiles are there before it shows.
   ...Object.fromEntries(TIMELAPSE_YEARS.map((y) => [frameLayer(y), { id: frameLayer(y), tileset: timelapseTileset(y), kind: "raster" as const, order: 0.1, optional: true }])),
+  // The bands switch's true colour: the photo of each flight, so the choice follows the year buttons.
+  ...Object.fromEntries(TIMELAPSE_YEARS.map((y) => [rgbLayer(y), { id: rgbLayer(y), tileset: timelapseTileset(y), kind: "raster" as const, order: 0.2, optional: true }])),
   naip2012: { id: "naip2012", tileset: "naip_2012", kind: "compare", order: 0.5 },
   slope: { id: "slope", tileset: "slope", kind: "raster", order: 1 },
   // The change over the two counties of AOI-S (Loving and Ward): the same polygons as the lease's, z10 to z16. Below z10 there are no tiles, so a data layer
@@ -311,6 +315,7 @@ export const LAYER_LABELS: Record<string, string> = {
   lrm_naip: "Local relief over imagery",
   relief_basin: "Shaded relief of the basin",
   ...Object.fromEntries(TIMELAPSE_YEARS.map((y) => [frameLayer(y), `Aerial photo, ${y}`])),
+  ...Object.fromEntries(TIMELAPSE_YEARS.map((y) => [rgbLayer(y), `True colour, ${y}`])),
   terrain: "3D terrain",
   relief: "Shaded relief",
   imagery: "Imagery",
@@ -382,6 +387,7 @@ export const RASTER_LEGEND: Record<string, RasterLegend> = {
   lrm_naip: rampOf(LRM_STOPS, [-1.5, -0.3, 0, 0.3, 1.5], "m above or below the 30 m average"),
   relief_basin: rampOf(HYPSO_STOPS, [600, 900, 1500, 2000, 2700], "m above sea level"),
   ...Object.fromEntries(TIMELAPSE_YEARS.map((y) => [frameLayer(y), { kind: "image" as const, label: `NAIP ${y}` }])),
+  ...Object.fromEntries(TIMELAPSE_YEARS.map((y) => [rgbLayer(y), { kind: "image" as const, label: `Red, green and blue bands of the ${y} NAIP flight` }])),
   slope: { kind: "class", classes: [{ color: SLOPE_COLOR, label: "Grade of 10% or more" }, { color: CLEAR, label: "Under 10%" }] },
   slope_aoi_s: { kind: "class", classes: [{ color: SLOPE_COLOR, label: "Grade of 10% or more" }, { color: CLEAR, label: "Under 10%" }] },
   viewshed: { kind: "class", classes: [{ color: VIEWSHED_COLOR, label: "Visible from the pad" }, { color: CLEAR, label: "Not visible" }] },
@@ -424,6 +430,7 @@ export const LAYER_TIPS: Record<string, string> = {
   cir_2024: "False-colour infrared, 2024\nNAIP near-infrared as red: healthy vegetation is red",
   ndvi_2012: "NDVI, 2012\nThe greenness of the ground from the red and near-infrared bands of NAIP",
   ndvi_2024: "NDVI, 2024\nThe greenness of the ground from the red and near-infrared bands of NAIP",
+  ...Object.fromEntries(TIMELAPSE_YEARS.map((y) => [rgbLayer(y), `True colour, ${y}\nThe red, green and blue bands of the ${y} NAIP flight over Lease A`])),
   lrm: "Local relief\nThe 1 m elevation less its 30 m average: pads, roads and berms, shaded",
   lrm_naip: "Local relief over imagery\nThe local relief colour over the 2024 NAIP picture, shaded",
   relief_basin: "Shaded relief of the basin\nThe 10 m elevation, shaded and coloured by height",
@@ -635,6 +642,8 @@ export function styleLayers(def: LayerDef, theme: MapTheme = "dark"): Record<str
         },
       ];
     default:
+      // The true colour of the bands switch: the photo of one flight, in full.
+      if (def.id.startsWith("rgb_")) return [{ id: `strata-${def.id}`, type: "raster", source, paint: { "raster-opacity": 1, "raster-fade-duration": 150 } }];
       // A frame of the timelapse: on the map, clear until the slider shows it; no fade, so a frame is there at once.
       if (def.id.startsWith("tl_")) return [{ id: `strata-${def.id}`, type: "raster", source, paint: { "raster-opacity": 0, "raster-fade-duration": 0 } }];
       return [];

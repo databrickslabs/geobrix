@@ -27,6 +27,30 @@ ZOOMS = range(5, 13)
 LAYERS = ("public_land", "federal_land")
 
 
+def _span(geometry: dict) -> float:
+    """The larger side of a geometry's box, in tile units."""
+    xs: list[float] = []
+    ys: list[float] = []
+
+    def walk(c) -> None:
+        if not c:
+            return
+        if isinstance(c[0], (int, float)):
+            xs.append(c[0])
+            ys.append(c[1])
+        else:
+            for k in c:
+                walk(k)
+
+    walk(geometry["coordinates"])
+    return max(max(xs) - min(xs), max(ys) - min(ys)) if xs else 0.0
+
+
+def _visible(features: list[dict], extent: int = 4096) -> list[dict]:
+    """The features that cover a pixel: the pipeline's low zooms carry every survey parcel, and a parcel under a pixel across draws nothing."""
+    return [f for f in features if _span(f["geometry"]) >= extent / 256]
+
+
 def main(src: str) -> None:
     kept = {}
     found: set[str] = set()
@@ -38,12 +62,13 @@ def main(src: str) -> None:
             b = mercantile.bounds(x, y, z)
             if b.east < BASIN[0] or b.west > BASIN[2] or b.north < BASIN[1] or b.south > BASIN[3]:
                 continue
-            decoded = mapbox_vector_tile.decode(gzip.decompress(data))
+            decoded = mapbox_vector_tile.decode(gzip.decompress(data), default_options={"y_coord_down": True})
             name = next((n for n in LAYERS if n in decoded), None)
             layer = decoded.get(name) if name else None
-            if layer and layer["features"]:
+            feats = _visible(layer["features"]) if layer else []
+            if feats:
                 found.add(name)
-                kept[(z, x, y)] = gzip.compress(mapbox_vector_tile.encode([{"name": name, "features": layer["features"]}], default_options={"extents": 4096}), 9)
+                kept[(z, x, y)] = gzip.compress(mapbox_vector_tile.encode([{"name": name, "features": feats}], default_options={"extents": 4096, "y_coord_down": True}), 9)
     out = ROOT / "fixtures" / "federal_land.pmtiles"
     with out.open("wb") as f:
         w = Writer(f)

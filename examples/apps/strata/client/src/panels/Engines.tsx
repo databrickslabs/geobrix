@@ -22,13 +22,35 @@ type EngineId = keyof typeof ENGINE_LABELS;
 /** A whole number as it is, anything else to one decimal. */
 const fmtMetric = (v: number): string => (Number.isInteger(v) ? fmtInt(v) : fmtNum(v, 1));
 
-/** What the report card shows: the count of wells, the roads and the watersheds, which every area has. The state split is left to the report: a zero there reads as a measurement of Texas against New Mexico. */
-const SHOWN_METRICS = ["wells_total", "roads_km", "watersheds_hu12"];
+/** What the report card shows: the count of wells, the share of public and trust land, the roads and the watersheds, which every area has. The state split is left to the report: a zero there reads as a measurement of Texas against New Mexico. */
+const SHOWN_METRICS = ["wells_total", "public_land_pct", "roads_km", "watersheds_hu12"];
 export function shownMetrics<T extends { metric: string }>(rows: T[]): T[] {
   const picked = SHOWN_METRICS.flatMap((k) => rows.filter((r) => r.metric === k));
   const rest = rows.filter((r) => !SHOWN_METRICS.includes(r.metric) && !/^wells_(tx|nm)$/.test(r.metric));
-  return [...picked, ...rest].slice(0, 3);
+  return [...picked, ...rest].slice(0, 4);
 }
+
+/** The label of a metric on the card: the words of the metric, or the plain name of the share of land. */
+export const metricLabel = (metric: string): string => (metric === "public_land_pct" ? "public and trust land" : metric.replace(/_/g, " "));
+
+/**
+ * The class split of the share of public land, from the report's detail text ("Federal 43.30%, NM State Trust 6.33%, TX PSF (GLO) 0.00%; minerals only
+ * (surface sold, not in this share) TX PSF 0.00%"): the classes that hold any of the area, and the minerals under sold surface when there are some.
+ */
+export function landSplit(detail: string): string {
+  const [surface = "", minerals = ""] = detail.split(";");
+  const part = (t: string) => {
+    const m = /^(.+?)\s+(\d+(?:\.\d+)?)%$/.exec(t.trim());
+    return m && Number(m[2]) >= 0.05 ? `${m[1]} ${fmtNum(Number(m[2]), 1)}%` : null;
+  };
+  const classes = surface.split(", ").flatMap((t) => part(t) ?? []);
+  const under = /\)\s*(.+)$/.exec(minerals.trim());
+  const m = under ? part(under[1]) : null;
+  return [...classes, ...(m ? [`minerals under sold surface: ${m}`] : [])].join(" · ");
+}
+
+/** A value on the card: a share with its percent sign, a count as a number, nothing as "none". */
+export const fmtLine = (m: { metric: string; value: number; unit?: string }): string => (m.unit === "pct" ? `${fmtNum(m.value, 1)}%` : fmtShown(m.value));
 
 /** A value of nothing is said as nothing: an area with no pipeline has "none", not a 0 that reads as a measurement. */
 export const fmtShown = (v: number): string => (v === 0 ? "none" : fmtMetric(v));
@@ -145,8 +167,9 @@ function ScreenCard({ api, drawnWkt }: { api: Api; drawnWkt?: string }) {
             <ul className="metric-list">
               {shownMetrics(r.rows).map((m) => (
                 <li key={m.metric}>
-                  <span>{m.metric.replace(/_/g, " ")}</span>
-                  <b>{fmtShown(m.value)}</b>
+                  <span>{metricLabel(m.metric)}</span>
+                  <b>{fmtLine(m)}</b>
+                  {m.metric === "public_land_pct" && landSplit(m.detail) && <small className="metric-detail">{landSplit(m.detail)}</small>}
                 </li>
               ))}
             </ul>

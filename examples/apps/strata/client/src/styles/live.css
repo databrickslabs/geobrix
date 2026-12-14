@@ -61,6 +61,8 @@
 .engine-note { font-size: var(--fs-1); }
 .metric-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: var(--fs-1); }
 .metric-list li { display: flex; justify-content: space-between; gap: var(--space-3); border-bottom: 1px solid var(--border); padding: 1px 0; text-transform: capitalize; color: var(--text-muted); }
+.metric-list li { flex-wrap: wrap; }
+.metric-list .metric-detail { flex: 1 0 100%; font-size: var(--fs-1); color: var(--text-faint); text-transform: none; line-height: 1.3; }
 .metric-list b { color: var(--text); font-variant-numeric: tabular-nums; }
 .burst-progress { width: 100%; height: 6px; accent-color: var(--lava); }
 .save-aoi { display: flex; flex-direction: column; gap: var(--space-2); }

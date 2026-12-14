@@ -1,0 +1,138 @@
+// The range reads of a PMTiles archive, kept and shared. The map asks the same header, directories and popular tiles again and again, from every browser that has the
+// app open, and each ask was a Files API call of its own. A read is kept by archive version (the file's own `last-modified` and size), so a republished archive is
+// never served from the old bytes: the version is looked at again every `versionTtlMs`, and a new one starts a new set of entries.
+import { createHash } from "node:crypto";
+import type { RangeResponse, Source } from "pmtiles";
+
+/** The archive does not exist: the tileset is unknown, which is not an error of the source. */
+export class ArchiveMissing extends Error {}
+
+export interface ArchiveVersion {
+  /** A strong validator that names these bytes (quotes included): the same for every range of the archive. */
+  etag: string;
+  /** The archive's size in bytes. */
+  total: number;
+}
+
+/** A source that can say which version of the archive it reads. */
+export interface VersionedSource extends Source {
+  version?(signal?: AbortSignal): Promise<ArchiveVersion>;
+}
+
+/** The validator of a file from what identifies its bytes: when it was last written and how long it is. */
+export function etagOf(lastModified: string, size: number): string {
+  return `"${createHash("sha1").update(`${lastModified}|${size}`).digest("hex").slice(0, 20)}"`;
+}
+
+export interface RangeCacheOptions {
+  /** How long an entry is kept at most: the same bound as the archive's header (a rebuilt tileset shows up within it). */
+  ttlMs: number;
+  /** How long a version is trusted before the archive is looked at again. */
+  versionTtlMs?: number;
+  maxBytes?: number;
+  now?: () => number;
+}
+
+const MAX_ENTRY_BYTES = 8 * 1024 * 1024;
+
+export class CachedSource implements Source {
+  private entries = new Map<string, { data: ArrayBuffer; at: number }>();
+  private bytes = 0;
+  private inflight = new Map<string, Promise<ArrayBuffer>>();
+  private known: { v: ArchiveVersion | null; at: number } | null = null;
+  private asking: Promise<ArchiveVersion | null> | null = null;
+  /** How many reads went to the archive, for the log and the tests. */
+  reads = 0;
+
+  constructor(
+    private inner: VersionedSource,
+    private opt: RangeCacheOptions,
+  ) {}
+
+  getKey(): string {
+    return this.inner.getKey();
+  }
+
+  private get now(): number {
+    return (this.opt.now ?? Date.now)();
+  }
+
+  /** The version of the archive now, looked at once for every `versionTtlMs`; null when the source cannot say. */
+  async version(signal?: AbortSignal): Promise<ArchiveVersion | null> {
+    if (!this.inner.version) return null;
+    if (this.known && this.now - this.known.at < (this.opt.versionTtlMs ?? 30_000)) return this.known.v;
+    if (!this.asking) {
+      this.asking = this.inner.version(signal).then(
+        (v) => {
+          this.known = { v, at: this.now };
+          this.asking = null;
+          return v;
+        },
+        (e) => {
+          this.asking = null;
+          throw e;
+        },
+      );
+    }
+    return this.asking;
+  }
+
+  async getBytes(offset: number, length: number, signal?: AbortSignal): Promise<RangeResponse> {
+    // A version that cannot be had (the archive could not be looked at) is not a reason to refuse a read: it is read, and kept for the time-to-live alone.
+    const v = await this.version(signal).catch((e: unknown) => {
+      if (e instanceof ArchiveMissing) throw e;
+      return null;
+    });
+    const key = `${v?.etag ?? ""}|${offset}|${length}`;
+    const held = this.entries.get(key);
+    if (held && this.now - held.at < this.opt.ttlMs) {
+      this.entries.delete(key);
+      this.entries.set(key, held);
+      return { data: held.data, etag: v?.etag };
+    }
+    let p = this.inflight.get(key);
+    if (!p) {
+      p = this.inner.getBytes(offset, length).then((r) => {
+        this.reads++;
+        return r.data;
+      });
+      this.inflight.set(key, p);
+      const done = () => this.inflight.delete(key);
+      p.then(done, done);
+      void p.then((data) => this.keep(key, data), () => undefined);
+    }
+    return { data: await p, etag: v?.etag };
+  }
+
+  private keep(key: string, data: ArrayBuffer): void {
+    if (data.byteLength > MAX_ENTRY_BYTES) return;
+    const old = this.entries.get(key);
+    if (old) this.bytes -= old.data.byteLength;
+    this.entries.delete(key);
+    this.entries.set(key, { data, at: this.now });
+    this.bytes += data.byteLength;
+    const cap = this.opt.maxBytes ?? 64 * 1024 * 1024;
+    for (const [k, e] of this.entries) {
+      if (this.bytes <= cap) break;
+      this.entries.delete(k);
+      this.bytes -= e.data.byteLength;
+    }
+  }
+}
+
+/** Runs at most `limit` calls at a time; the rest wait their turn. */
+export class Limiter {
+  private active = 0;
+  private waiting: (() => void)[] = [];
+  constructor(private limit: number) {}
+  async run<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.active >= this.limit) await new Promise<void>((r) => this.waiting.push(r));
+    this.active++;
+    try {
+      return await fn();
+    } finally {
+      this.active--;
+      this.waiting.shift()?.();
+    }
+  }
+}

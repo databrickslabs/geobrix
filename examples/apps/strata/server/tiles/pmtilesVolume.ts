@@ -1,19 +1,24 @@
-import { open } from "node:fs/promises";
+import { open, stat } from "node:fs/promises";
 import path from "node:path";
 import { PMTiles, TileType as PmTileType, type RangeResponse, type Source } from "pmtiles";
+import { ArchiveMissing, CachedSource, etagOf, Limiter, type ArchiveVersion, type VersionedSource } from "./rangeCache.js";
+export { ArchiveMissing };
 import type { TilesetInfo, TileType, TileVolume } from "./types.js";
 
 const TILESET = /^[a-z0-9_]+$/;
 export const TTL_MS = 10 * 60 * 1000;
 
-/** The archive does not exist: the tileset is unknown, which is not an error of the source. */
-export class ArchiveMissing extends Error {}
-
 /** A PMTiles archive on the local disk, read with positioned reads (fixtures and local runs). */
-export class FileSource implements Source {
+export class FileSource implements VersionedSource {
   constructor(private file: string) {}
   getKey(): string {
     return this.file;
+  }
+  async version(): Promise<ArchiveVersion> {
+    const st = await stat(this.file).catch((e: NodeJS.ErrnoException) => {
+      throw e.code === "ENOENT" ? new ArchiveMissing(this.file) : e;
+    });
+    return { etag: etagOf(String(st.mtimeMs), st.size), total: st.size };
   }
   async getBytes(offset: number, length: number): Promise<RangeResponse> {
     const fh = await open(this.file, "r").catch((e: NodeJS.ErrnoException) => {
@@ -35,23 +40,57 @@ export interface FilesApiConfig {
   /** Headers that authenticate the app's identity (the service principal on Databricks Apps). */
   authHeaders: () => Promise<Headers>;
   fetch?: typeof fetch;
+  /** Waits between tries of a read that was refused or dropped; for a test. */
+  sleep?: (ms: number) => Promise<void>;
 }
+
+/** The Files API answers these when it is busy or a hop dropped the call: a moment later the same read works. */
+const BUSY = new Set([429, 500, 502, 503, 504]);
+/** At most this many reads of the Files API run at once in this process: a room of browsers asks in bursts, and a flood is answered with 429 and 502. */
+const FILES_API = new Limiter(12);
 
 /**
  * A PMTiles archive on a Unity Catalog Volume, read with HTTP range requests on the Files API.
  * The archive is never downloaded whole: PMTiles asks for the header, a directory, then one tile.
+ * A busy answer is tried again (three tries, jittered), a 404 or any other answer is not.
  */
-export class FilesApiSource implements Source {
+export class FilesApiSource implements VersionedSource {
   constructor(private cfg: FilesApiConfig, private volumePath: string) {}
   getKey(): string {
     return this.volumePath;
   }
-  async getBytes(offset: number, length: number, signal?: AbortSignal): Promise<RangeResponse> {
+  private get url(): string {
+    return `${this.cfg.host.replace(/\/$/, "")}/api/2.0/fs/files${encodeURI(this.volumePath)}`;
+  }
+  private async call(method: "GET" | "HEAD", range: string | null, signal?: AbortSignal): Promise<Response> {
     const doFetch = this.cfg.fetch ?? fetch;
-    const headers = await this.cfg.authHeaders();
-    headers.set("Range", `bytes=${offset}-${offset + length - 1}`);
-    const url = `${this.cfg.host.replace(/\/$/, "")}/api/2.0/fs/files${encodeURI(this.volumePath)}`;
-    const res = await doFetch(url, { headers, signal });
+    const sleep = this.cfg.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    let res!: Response;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) await sleep(150 * 2 ** (attempt - 1) * (0.7 + Math.random() * 0.6));
+      const headers = await this.cfg.authHeaders();
+      if (range) headers.set("Range", range);
+      try {
+        res = await FILES_API.run(() => doFetch(this.url, { method, headers, signal }));
+      } catch (e) {
+        if (signal?.aborted || attempt === 2) throw e;
+        continue;
+      }
+      if (!BUSY.has(res.status)) return res;
+      await res.arrayBuffer().catch(() => undefined);
+    }
+    return res;
+  }
+  /** Which bytes the archive holds now: its last-modified time and size are the version. */
+  async version(signal?: AbortSignal): Promise<ArchiveVersion> {
+    const res = await this.call("HEAD", null, signal);
+    if (res.status === 404) throw new ArchiveMissing(this.volumePath);
+    if (!res.ok) throw new Error(`Files API ${res.status} for ${this.volumePath}`);
+    const total = Number(res.headers.get("content-length"));
+    return { etag: etagOf(res.headers.get("last-modified") ?? "", total), total };
+  }
+  async getBytes(offset: number, length: number, signal?: AbortSignal): Promise<RangeResponse> {
+    const res = await this.call("GET", `bytes=${offset}-${offset + length - 1}`, signal);
     if (res.status === 404) throw new ArchiveMissing(this.volumePath);
     if (res.status !== 206 && res.status !== 200) throw new Error(`Files API ${res.status} for ${this.volumePath}`);
     const full = await res.arrayBuffer();
@@ -95,16 +134,28 @@ export class PmtilesVolume implements TileVolume {
     return new PmtilesVolume((t) => new FilesApiSource(cfg, `${dir}/${t}.pmtiles`));
   }
 
-  /** The raw source of an archive, for the range route. */
-  source(tileset: string): Source | null {
-    return TILESET.test(tileset) ? this.sourceFor(tileset) : null;
+  private sources = new Map<string, CachedSource>();
+
+  /**
+   * The source of an archive, for the range route and for the archive handle alike: one for each tileset, kept, with its ranges and its version, so the Volume is read
+   * once for a header, a directory or a tile that every browser asks for.
+   */
+  source(tileset: string): CachedSource | null {
+    if (!TILESET.test(tileset)) return null;
+    const held = this.sources.get(tileset);
+    if (held) return held;
+    const raw = this.sourceFor(tileset);
+    if (!raw) return null;
+    const cached = new CachedSource(raw as VersionedSource, { ttlMs: this.ttlMs, now: this.now });
+    this.sources.set(tileset, cached);
+    return cached;
   }
 
   private archive(tileset: string): PMTiles | null {
     if (!TILESET.test(tileset)) return null;
     const held = this.archives.get(tileset);
     if (held && this.now() - held.at < this.ttlMs) return held.archive;
-    const src = this.sourceFor(tileset);
+    const src = this.source(tileset);
     if (!src) return null;
     const archive = new PMTiles(src);
     this.archives.set(tileset, { at: this.now(), archive });

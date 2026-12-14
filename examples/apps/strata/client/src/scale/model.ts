@@ -27,6 +27,8 @@ export interface SummaryRow {
   tiles: number | null;
   objects: number;
   bytesUnknown: number;
+  /** When the scale run measured it (a UTC timestamp, one value for the whole run); null when the table has none. */
+  measuredAt: string | null;
 }
 
 export interface RunRow {
@@ -89,6 +91,7 @@ export function buildScale(stats: Row[], summary: Row[], runs: Row[], costs: Row
       tiles: num(r.tiles),
       objects: num(r.objects) ?? 0,
       bytesUnknown: num(r.bytes_unknown) ?? 0,
+      measuredAt: typeof r.measured_at === "string" && r.measured_at ? r.measured_at : null,
     })),
     runs: runs.map((r) => ({
       step: String(r.step),
@@ -153,6 +156,14 @@ export function totalsFor(m: ScaleModel, act: string): Totals {
     bytesUnknown: all?.bytesUnknown ?? 0,
     classes: rows.filter((s) => s.assetClass !== "all").sort((a, b) => b.bytes - a.bytes),
   };
+}
+
+/** The day the scale run measured the numbers, as "14 Dec 2026" (UTC, the timestamp's own day); null when the summary carries none. One value for the run: the latest of the rows. */
+export function measuredOn(m: Pick<ScaleModel, "summary">): string | null {
+  const stamps = m.summary.map((s) => s.measuredAt).filter((v): v is string => !!v && Number.isFinite(Date.parse(v)));
+  if (stamps.length === 0) return null;
+  const latest = new Date(Math.max(...stamps.map((v) => Date.parse(v))));
+  return latest.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 }
 
 /** The three numbers of a total, written one way wherever they are shown. */

@@ -3,7 +3,7 @@ import type { QueryClient } from "../queries/client";
 import { useQuery } from "../queries/useQuery";
 import { buildScale, EMPTY_SCALE, sizeText, type ScaleModel } from "./model";
 
-const ScaleCtx = createContext<ScaleModel>(EMPTY_SCALE);
+export const ScaleCtx = createContext<ScaleModel>(EMPTY_SCALE);
 // Read once for the whole talk: the numbers are precomputed, so a step change does not ask again.
 const ONCE = { requestId: 0 };
 

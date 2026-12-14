@@ -5,7 +5,7 @@ import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import { cardProblems, isTime } from "../shell/hoodCard";
 import type { ActsFile, Explainers } from "../shell/types";
-import { biggestRuns, longestRuns, billedTotal, buildScale, countOf, fmtBytes, fmtCost, fmtCount, fmtDuration, familyOf, fmtTotals, isSizeKey, pipelineCompute, runCost, sizeText, SIZE_KEYS, totalsFor } from "../scale/model";
+import { biggestRuns, longestRuns, billedTotal, buildScale, countOf, fmtBytes, fmtCost, fmtCount, fmtDuration, familyOf, fmtTotals, measuredOn, isSizeKey, pipelineCompute, runCost, sizeText, SIZE_KEYS, totalsFor } from "../scale/model";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const app = resolve(here, "../../..");
@@ -15,6 +15,27 @@ const summary = json<Record<string, unknown>[]>("scale_summary.json");
 const runs = json<Record<string, unknown>[]>("bigger_runs.json");
 const costs = json<Record<string, unknown>[]>("scale_cost.json");
 const model = buildScale(stats, summary, runs, costs);
+
+describe("when the scale run measured the numbers", () => {
+  test("the hover's date is the run's own day, in the form 14 Dec 2026, from the summary's measured_at", () => {
+    const stamp = String((summary[0] as { measured_at: string }).measured_at);
+    expect(measuredOn(model)).toBe(new Date(stamp).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }));
+    expect(measuredOn(buildScale([], [{ act: "all", asset_class: "all", bytes: 1, rows: 1, files: 1, measured_at: "2026-12-14T23:59:59Z" }], []))).toBe("14 Dec 2026");
+  });
+  test("a summary with no timestamp has no date to say", () => {
+    expect(measuredOn(buildScale([], [{ act: "all", asset_class: "all", bytes: 1, rows: 1, files: 1 }], []))).toBeNull();
+    expect(measuredOn(buildScale([], [], []))).toBeNull();
+  });
+  test("the chip's hover carries the line, and says nothing where there is no date", async () => {
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { createElement } = await import("react");
+    const { DataChip } = await import("../scale/ScaleViews");
+    const { ScaleCtx } = await import("../scale/context");
+    const html = (m: typeof model) => renderToStaticMarkup(createElement(ScaleCtx.Provider, { value: m }, createElement(DataChip, { act: "basin" })));
+    expect(html(model)).toMatch(/Processed in the scale run, \d{1,2} [A-Z][a-z]{2} \d{4}/);
+    expect(html(buildScale(stats, summary.map((r) => ({ ...r, measured_at: undefined })), runs, costs))).not.toMatch(/Processed in the scale run/);
+  });
+});
 
 // The columns the app reads, as the tables have them. A column the job adds is selected without a change (the queries are SELECT *).
 const REQUIRED = {

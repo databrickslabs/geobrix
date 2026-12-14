@@ -214,18 +214,19 @@ def ndvi_op(w):
 LRM_SMOOTH_M = 30.0
 LRM_ZOOMS = (14, 17)
 LRM_MARGIN_M = 1000.0  # around Lease A
-LRM_LIFT = 0.45  # the hillshade under the local relief colour keeps the ground's form
-LRM_ALPHA = 0.55  # the share of the local relief colour over the NAIP picture
-# metres above (+) and below (-) the smoothed ground: cool for a cut or a draw, warm for a rim, a berm or a pile; pale near 0, so
-# a flat pad reads as one pale rectangle with a sharp rim
+LRM_LIFT = 0.35  # the hillshade under the local relief colour keeps the ground's form
+LRM_NEUTRAL = 242.0  # the ramp's pale middle: over the photo the colour multiplies it, so this leaves the photo as it is
+# metres above (+) and below (-) the smoothed ground: cool for a cut or a draw, warm for a rim, a berm or a pile. Pale within
+# 0.1 m, so the smallest mounds of the scrub stay quiet and a flat pad reads as one pale rectangle with a sharp rim; the colour is
+# full from 0.3 m, where pad cuts, berms and road ditches are
 LRM_STOPS = (
     (-1.5, (24, 58, 120)),
     (-0.8, (44, 104, 168)),
-    (-0.35, (110, 160, 200)),
-    (-0.1, (206, 222, 228)),
-    (0.0, (240, 238, 228)),
-    (0.1, (238, 220, 188)),
-    (0.35, (226, 168, 110)),
+    (-0.3, (120, 165, 205)),
+    (-0.1, (222, 230, 234)),
+    (0.0, (242, 242, 242)),
+    (0.1, (240, 230, 214)),
+    (0.3, (226, 166, 108)),
     (0.8, (196, 104, 56)),
     (1.5, (128, 44, 30)),
 )
@@ -254,8 +255,9 @@ def lrm_col(dem, smooth_path, read_wkt, crs=UTM):
 
 
 def lrm_ops(dem, smooth_path, read_wkt, picture_path=None, res=PRODUCT_RES_M, crs=UTM):
-    """`(bare, over_naip)` of a DEM tile column: the local relief colour times the hillshade, and the same colour laid over the
-    NAIP picture (its window on the DEM grid) at `LRM_ALPHA`, times the hillshade. `over_naip` is None without a picture."""
+    """`(bare, over_naip)` of a DEM tile column: the local relief colour times the hillshade, and the photo (the NAIP picture's
+    window on the DEM grid) multiplied by that colour over `LRM_NEUTRAL`, times the hillshade: the pale middle leaves the photo,
+    a rim or a cut tints it. `over_naip` is None without a picture."""
     from databricks.labs.gbx.rasterx import functions as rx
 
     colour = rx.rst_color_relief(lrm_col(dem, smooth_path, read_wkt, crs), F.lit(lrm_table()))
@@ -266,7 +268,7 @@ def lrm_ops(dem, smooth_path, read_wkt, picture_path=None, res=PRODUCT_RES_M, cr
     pic = rx.rst_align_to(rx.rst_fromfile(F.lit(picture_path), None, rx.rst_boundingbox(dem), F.lit(crs), F.lit(float(res))), dem)
     a, k = blend_coefficients(LRM_LIFT)
     chans = [rx.rst_mapalgebra(F.array(pic, colour, shade), F.lit(json.dumps({
-        "calc": f"max(1, min(255, ({1 - LRM_ALPHA:g} * A + {LRM_ALPHA:g} * B) * ({a:.6f} + {k:.8f} * C)))",
+        "calc": f"max(1, min(255, A * B / {LRM_NEUTRAL:g} * ({a:.6f} + {k:.8f} * C)))",
         "A_index": 0, "A_band": b, "B_index": 1, "B_band": b, "C_index": 2, "C_band": 1}))) for b in (1, 2, 3)]
     over = rx.rst_initnodata(rx.rst_gdal(rx.rst_frombands(F.array(*chans)), F.lit("set-type --output-data-type=Byte")))
     return bare, over
@@ -310,7 +312,7 @@ def lrm_call(dem_source, smooth_path, picture=None, res=1.0):
         pic = call("gbx_rst_align_to", call("gbx_rst_fromfile", picture, None, call("gbx_rst_boundingbox", dem), UTM, float(res)), dem)
         a, k = blend_coefficients(LRM_LIFT)
         chans = [call("gbx_rst_mapalgebra", Raw(f"array({pic}, {colour}, {shade})"), json.dumps({
-            "calc": f"max(1, min(255, ({1 - LRM_ALPHA:g} * A + {LRM_ALPHA:g} * B) * ({a:.6f} + {k:.8f} * C)))", "A_band": b, "B_band": b})) for b in (1, 2, 3)]
+            "calc": f"max(1, min(255, A * B / {LRM_NEUTRAL:g} * ({a:.6f} + {k:.8f} * C)))", "A_band": b, "B_band": b})) for b in (1, 2, 3)]
         out = call("gbx_rst_initnodata", call("gbx_rst_gdal", call("gbx_rst_frombands", list(chans)), "set-type --output-data-type=Byte"))
     smooth = f"smooth: grid_warp of {dem_source} onto a {LRM_SMOOTH_M:g} m grid (gbx_rst_gdal 'reproject --resampling=average --resolution={LRM_SMOOTH_M:g},{LRM_SMOOTH_M:g}')"
     return f"{smooth}; tiles: {call('gbx_rst_clip', out, window_placeholder('the tile part'), False, UTM)}"

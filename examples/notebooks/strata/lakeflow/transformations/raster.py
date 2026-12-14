@@ -265,9 +265,11 @@ def check_chunks(rows, written, what="picture"):
         raise RuntimeError(f"{len(missing)} of {len(want)} {what} chunks were not written ({missing[:5]}), {len(have)} files. Fix: read the job log for the chunk's error tile.")
 
 
-def picture_is_current(path, bounds_4326, res=NAIP_RES_M, crs=UTM):
+def picture_is_current(path, bounds_4326, res=NAIP_RES_M, crs=UTM, tol_px=1):
     """Whether the picture COG at `path` is the one `naip_picture` makes now: there, and on the grid of `bounds_4326` at `res` (a
-    picture of an earlier window, after `NAIP_BBOX` moved, is not)."""
+    picture of an earlier window, after `NAIP_BBOX` moved, is not), its size within `tol_px` pixels. A picture made in chunks
+    comes out 2 pixels wider and 1 taller than the grid (each chunk reaches one pixel past its edge), so a caller that keeps such
+    a picture passes 3."""
     import rasterio
 
     if not os.path.exists(path):
@@ -275,7 +277,7 @@ def picture_is_current(path, bounds_4326, res=NAIP_RES_M, crs=UTM):
     transform, width, height = _grid(bounds_4326, crs, res)
     with rasterio.open(path) as s:
         t = s.transform
-        return abs(t.c - transform.c) < res and abs(t.f - transform.f) < res and abs(s.width - width) <= 1 and abs(s.height - height) <= 1 and abs(t.a - res) < 1e-6
+        return abs(t.c - transform.c) < res and abs(t.f - transform.f) < res and abs(s.width - width) <= tol_px and abs(s.height - height) <= tol_px and abs(t.a - res) < 1e-6
 
 
 def nir_band_as_data(vrt):

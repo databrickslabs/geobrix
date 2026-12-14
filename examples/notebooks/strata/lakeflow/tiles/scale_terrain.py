@@ -398,7 +398,7 @@ def overlay_coarse(spark, c, aoi):
 
     p = paths(c)
     out = f"{os.path.dirname(p['overlay'])}/slope_overlay_8m.cog"
-    if R.picture_is_current(out, aoi.bounds, res=OVERLAY_COARSE_RES_M):
+    if R.picture_is_current(out, aoi.bounds, res=OVERLAY_COARSE_RES_M, tol_px=3):  # a chunked picture is 2 px wider, 1 taller
         say(f"OVERLAY COARSE {out} is current: kept")
         return out
     scratch = new_local_temp_dir("strata_overlay_coarse_")
@@ -406,10 +406,22 @@ def overlay_coarse(spark, c, aoi):
     try:
         out = R.naip_picture(spark, [], aoi.bounds, os.path.dirname(out), "slope_overlay_8m", scratch, work, res=OVERLAY_COARSE_RES_M,
                              chunk=2048, make=lambda w: w, overviews=True, mosaic=p["overlay"])  # fmt: skip
-        shutil.rmtree(work, ignore_errors=True)
+        remove_soon(work)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     return out
+
+
+def remove_soon(folder):
+    """Remove `folder` on a thread of its own, off the timed path. The coarse overlay's chunks are written by the executors, so
+    they are on the Volume (a driver's local disk is not theirs), and removing about 700 files there one by one took minutes:
+    the step goes on to the overlay pyramid meanwhile. A folder left part-removed is removed by the next build first
+    (`naip_picture` clears its chunks folder)."""
+    import threading
+
+    t = threading.Thread(target=shutil.rmtree, args=(folder,), kwargs={"ignore_errors": True}, name=f"remove {folder}", daemon=True)
+    t.start()
+    return t
 
 
 def keep_aoi(spark, frame, aoi):
@@ -447,7 +459,7 @@ def tiles(spark, c):
                                                                             tileset=TERRAIN_TILESET, metadata=meta), PHASE_LIMIT_S["pmtiles"])  # fmt: skip
     t1 = time.time()
     timed(f"overlay VRT open ({vrt_sources(p['overlay']):,} sources)", lambda: _open_close(p["overlay"]), PHASE_LIMIT_S["vrt_open"])
-    coarse = timed("OVERLAY COARSE 8 m", lambda: overlay_coarse(spark, c, aoi), PHASE_LIMIT_S["write"])
+    coarse = timed("OVERLAY COARSE 8 m", lambda: overlay_coarse(spark, c, aoi), PHASE_LIMIT_S["coarse"])
     jobs = overlay_jobs(p["overlay"], aoi, coarse)
     scratch = f"{fq}.{PNG_TABLE}_{SLOPE_TILESET}_render"
     rows = T.render_batches(spark, jobs, lambda batch: T.pyramid_frame(spark, batch, fmt="PNG"), scratch, say=say, label="overlay pyramid",
@@ -469,7 +481,7 @@ def tiles(spark, c):
 
 # the limit of each timed phase of the tiles step (seconds): a phase past it prints the stack of the call it sits in and
 # stops the task (`_raster.run_within`). Each is several times the phase's measured time on dev.
-PHASE_LIMIT_S = {"vrt_open": 300, "pmtiles": 900, "write": 1200, "batch": 1200}
+PHASE_LIMIT_S = {"vrt_open": 300, "pmtiles": 900, "write": 1200, "batch": 1200, "coarse": 3600}  # coarse overlay: 1169 s, then its chunks' removal
 
 
 def timed(what, fn, limit_s=None):

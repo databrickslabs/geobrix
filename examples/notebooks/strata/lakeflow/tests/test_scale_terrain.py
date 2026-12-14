@@ -256,3 +256,42 @@ def test_a_render_run_again_keeps_the_batches_it_finished_and_renders_only_the_r
     assert rendered == [[4, 5], [6, 7]] and "2 already rendered: kept" in lines[0]
     assert n == 8 and sorted(r.z for r in spark.table("default.rb_resume").collect()) == list(range(8))  # the first batch is not redone
     spark.sql("DROP TABLE IF EXISTS default.rb_resume")
+
+
+def test_a_coarse_overlay_two_pixels_wider_than_its_grid_is_kept(tmp_path):
+    import numpy as np
+    import rasterio
+    import raster as R
+
+    bounds = (-103.5, 31.5, -103.45, 31.55)
+    transform, width, height = R._grid(bounds, R.UTM, S.OVERLAY_COARSE_RES_M)
+    cog = tmp_path / "slope_overlay_8m.cog"
+    with rasterio.open(cog, "w", driver="GTiff", width=width + 2, height=height + 1, count=4, dtype="uint8", crs=R.UTM, transform=transform) as d:
+        d.write(np.zeros((4, 1, 1), "uint8"), window=rasterio.windows.Window(0, 0, 1, 1))
+    assert R.picture_is_current(str(cog), bounds, res=S.OVERLAY_COARSE_RES_M, tol_px=3)
+    assert not R.picture_is_current(str(cog), bounds, res=S.OVERLAY_COARSE_RES_M)  # the default 1 px would make it again
+    assert S.PHASE_LIMIT_S["coarse"] > 1169 * 2  # its measured build, with room for the chunks' removal
+
+
+def test_the_coarse_overlays_chunks_are_removed_off_the_timed_path(tmp_path, monkeypatch):
+    import shutil
+    import threading
+    import time as _t
+
+    folder = tmp_path / ".work_overlay_coarse"
+    (folder / "chunks").mkdir(parents=True)
+    (folder / "chunks" / "c.tif").write_bytes(b"x")
+    gate = threading.Event()
+    real = shutil.rmtree
+
+    def slow(path, **kw):
+        gate.wait(5)  # a Volume removing files one by one
+        real(path, **kw)
+
+    monkeypatch.setattr(shutil, "rmtree", slow)
+    t0 = _t.time()
+    t = S.remove_soon(str(folder))
+    assert _t.time() - t0 < 1 and folder.exists()  # the caller does not wait for it
+    gate.set()
+    t.join(5)
+    assert not folder.exists()

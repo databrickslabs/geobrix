@@ -68,6 +68,14 @@ test("the two counties of the scale step are each named in the legend, in their 
   expect(colours[0]).not.toBe(colours[1]);
 });
 
+test("the new ground of the small-shapes step is drawn as outlines, and its legend symbols are lines", async ({ page }) => {
+  await openApp(page, { hash: hashOf("ras-micro"), query: "e2e=1" });
+  const entry = page.locator('.legend-chip[data-layer="change"]');
+  await expect(entry).toBeVisible({ timeout: 30000 });
+  await expect(entry.locator('.lg-swatch-row[data-kind="line"]')).toHaveCount(3);
+  await expect(entry.locator('.lg-swatch-row[data-kind="fill"]')).toHaveCount(0);
+});
+
 test("a click on an entry turns its layer off and on, on the map and in the legend", async ({ page }) => {
   await openApp(page, { hash: hashOf("basin-map"), query: "e2e=1" });
   await expect.poll(() => labels(page), { timeout: 30000 }).toContain("Wells");

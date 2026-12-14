@@ -176,6 +176,8 @@ export interface LegendOptions {
   hidden?: string[];
   /** Whether a data layer that is not a tileset (the cells, the scale points) has its data. */
   hasData?: (def: LayerDef) => boolean;
+  /** The layers the step draws as outlines only (the step's `outline_only`): their fill is not drawn, so the symbol shows no fill either. */
+  outlineOnly?: string[];
 }
 
 /** The legend of the layers a step names: one entry for each, top of the stack first, with the symbology the style draws at this zoom. */
@@ -194,7 +196,9 @@ export function legendEntries(ids: string[], o: LegendOptions): LegendEntry[] {
     const all = styleLayers(def, o.theme) as unknown as StyleLayer[];
     const here = all.filter((l) => inRange(l, o.zoom));
     const piece = ["contours", "isobands", "wells", "wells_dim"].includes(def.id) && here.length > 0;
-    const shown = piece ? here : all;
+    // A layer the step draws as an outline only has its fill hidden on the map (MapStage), so its symbol is the line alone.
+    const outlined = (o.outlineOnly ?? []).includes(id);
+    const shown = (piece ? here : all).filter((l) => !(outlined && /-fill$/.test(l.id)));
     const zoomed = zoomWords(all);
     // A layer from tiles that start above the floor of the map says where: from the header of its tileset (half a zoom earlier for 256 px tiles, which MapLibre draws from half a zoom before their level).
     const first = present ? firstZoomOf(def, o.tilesets) : undefined;

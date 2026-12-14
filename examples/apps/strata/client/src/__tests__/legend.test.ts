@@ -89,6 +89,19 @@ describe("the legend", () => {
     expect(entries("dark", 13, ["slope"])[0].swatches[0]).toMatchObject({ kind: "class", label: "Grade of 10% or more" });
   });
 
+  test("a layer the step draws as an outline only has outline symbols, no fill", () => {
+    const fills = (o: Partial<Parameters<typeof legendEntries>[1]>) => entries("dark", 15, ["change"], o)[0];
+    expect(fills({}).swatches.every((s) => s.kind === "fill")).toBe(true);
+    const e = fills({ outlineOnly: ["change"] });
+    // The same three classes, in the same colours, each as a line; the style layers the legend turns off with the entry are still all of them.
+    expect(e.swatches.every((s) => s.kind === "line")).toBe(true);
+    expect(e.swatches.map((s) => (s as { color: string }).color)).toEqual([PALETTE.dark.gold, PALETTE.dark.lava, PALETTE.dark.coral]);
+    expect(e.swatches.map((s) => (s as { label?: string }).label)).toEqual(fills({}).swatches.map((s) => (s as { label?: string }).label));
+    expect(e.styleIds).toEqual(fills({}).styleIds);
+    // Another layer of the step keeps its fill.
+    expect(entries("dark", 15, ["change_aoi_s"], { outlineOnly: ["change"] })[0].swatches.every((s) => s.kind === "fill")).toBe(true);
+  });
+
   test("a layer that has a zoom range says it, and is dimmed where the map is outside it", () => {
     const roads = (z: number) => entries("dark", z, ["roads"])[0];
     expect(roads(7).zooms).toBe("from z9");

@@ -285,11 +285,12 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
             zoom: zoomNow,
             tilesets: applied.tilesets,
             hidden,
+            outlineOnly,
             hasData: (d) => (d.kind === "cells" ? !!applied.cells : d.kind === "points" ? !!applied.scaleChange : d.kind === "assets" ? !!applied.plumeAssets : true),
           })
         : [],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [applied, listed.join(","), theme, zoomNow, hidden],
+    [applied, listed.join(","), theme, zoomNow, hidden, (outlineOnly ?? []).join(",")],
   );
   const styleIdsOf = (ids: string[]) => ids.flatMap((id) => (LAYER_DEFS[id] ? (styleLayers(LAYER_DEFS[id], theme) as unknown as { id: string }[]).map((l) => l.id) : []));
   const offKey = [...entries.filter((e) => e.hidden).flatMap((e) => e.styleIds), ...styleIdsOf(switchOff), ...styleIdsOf(outlineOnly ?? []).filter((id) => /-fill$/.test(id))].join(",");

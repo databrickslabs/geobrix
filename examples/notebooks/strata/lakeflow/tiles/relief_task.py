@@ -692,8 +692,15 @@ def check_cir_ndvi(spark, c, names):
                 if best is None or mm.sum() > best[2].sum():
                     best = (vrt, got, mm)
             src_vrt, src, m = best
+            m = m & np.isfinite(out[:, :3]).all(axis=1) & np.isfinite(src[:, :4]).all(axis=1)  # the statistics take valid points only
             if m.sum() < 200:
-                fail(f"{name} over {w}: only {int(m.sum())} of {len(pts)} sample points of the lease hold data in both the layer and its NAIP files")
+                fail(f"{name} over {w}: only {int(m.sum())} of {len(pts)} sample points of the lease hold data in both the layer and its NAIP files "
+                     f"(the files {os.path.basename(src_vrt)} or the COG miss the lease, or are NoData there)")
+            for what, a, k in (("the layer", out[m][:, :3], 3), ("its NAIP files", src[m][:, :4], 4)):
+                flat = O.flat_bands(a[:, :k])
+                if flat:
+                    fail(f"{name} over {w}: band(s) {flat} of {what} hold one value ({[float(a[0, b - 1]) for b in flat]}) at all {int(m.sum())} "
+                         "points; a near-infrared band read as alpha by a warp comes out 255 everywhere")
             if kind == "cir":
                 order = O.best_band(out[m][:, :3], src[m][:, :4])
                 say(f"CHECK {name} {w}: CIR bands follow NAIP bands {[b for b, _ in order]} (r = {[round(r, 3) for _, r in order]}) over {int(m.sum())} points")

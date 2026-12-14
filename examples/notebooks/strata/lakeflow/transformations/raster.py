@@ -278,6 +278,21 @@ def picture_is_current(path, bounds_4326, res=NAIP_RES_M, crs=UTM):
         return abs(t.c - transform.c) < res and abs(t.f - transform.f) < res and abs(s.width - width) <= 1 and abs(s.height - height) <= 1 and abs(t.a - res) < 1e-6
 
 
+def nir_band_as_data(vrt):
+    """Mark the fourth band of a NAIP VRT as a data band, not alpha; returns `vrt`.
+
+    NAIP files declare their near-infrared band as alpha (ExtraSamples), and the VRT keeps that. GDAL's warp, the engine of
+    `gbx_rst_resample_to_res`, takes a band declared alpha as the mask and writes 255 wherever a pixel is valid: a 0.6 m or 0.3 m
+    flight resampled to 1 m lost its near-infrared (the 2024 false-colour infrared was red everywhere, its NDVI wrong).
+    """
+    text = Path(vrt).read_text()
+    band4 = r'(<VRTRasterBand\b[^>]*\bband="4"[^>]*>(?:(?!</VRTRasterBand>).)*?<ColorInterp>)Alpha(</ColorInterp>)'
+    fixed = re.sub(band4, r"\1Undefined\2", text, flags=re.S)
+    if fixed != text:
+        Path(vrt).write_text(fixed)
+    return vrt
+
+
 def naip_picture(spark, files, bounds_4326, cog_dir, name, scratch, work_dir, res=NAIP_RES_M, crs=UTM, chunk=PICTURE_CHUNK, bands=(1, 2, 3), make=None,
                  overviews=False):  # fmt: skip
     """The RGB picture COG of one NAIP flight over `bounds_4326`, `<cog_dir>/<name>.cog`, made by GeoBrix (`picture_call`).
@@ -312,7 +327,7 @@ def naip_picture(spark, files, bounds_4326, cog_dir, name, scratch, work_dir, re
     rows = []
     read_at = {}  # pixel size of the files -> the resolution its chunks are read at (None: the native pixel)
     for i, (gres, group) in enumerate(sorted(by_res.items())):
-        vrt = mint_vrt(sorted(group), out=os.path.join(work_dir, f"{name}_{gres:g}m.vrt"))
+        vrt = nir_band_as_data(mint_vrt(sorted(group), out=os.path.join(work_dir, f"{name}_{gres:g}m.vrt")))
         with rasterio.open(vrt) as s:
             vb = transform_bounds(s.crs, crs, *s.bounds)
             factors = s.overviews(1)

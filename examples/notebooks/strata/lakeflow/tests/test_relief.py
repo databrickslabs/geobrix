@@ -139,6 +139,39 @@ def test_the_oracle_band_order_tells_cir_from_rgb():
     assert [b for b, _ in O.best_band(src[:, :3], src)] == [1, 2, 3]
 
 
+def test_the_oracle_band_order_names_a_flat_band_and_takes_no_nan():
+    rng = np.random.default_rng(3)
+    src = rng.uniform(50, 200, (500, 4))
+    cir = src[:, [3, 0, 1]] * 1.3 - 20
+    cir[:, 0] = 255.0  # the near-infrared read as alpha by a warp: 255 at every point
+    assert O.flat_bands(cir) == [1] and O.flat_bands(src) == []
+    order = O.best_band(cir, src)
+    assert order[0][0] is None and np.isnan(order[0][1]) and [b for b, _ in order[1:]] == [1, 2]
+
+
+def _alpha_naip(path, res, h=96, w=128):
+    """A 4-band file whose fourth band is declared alpha, as a NAIP file declares its near-infrared."""
+    y, x = np.mgrid[0:h, 0:w]
+    bands = np.stack([40 * b + (x * (b + 1) + y * (5 - b)) % 37 for b in (1, 2, 3, 4)]).astype("uint8")
+    with rasterio.open(path, "w", driver="GTiff", height=h, width=w, count=4, dtype="uint8", crs=UTM13, transform=from_origin(X0, Y0, res, res),
+                       nodata=0, photometric="RGB", ALPHA="YES") as d:
+        d.write(bands)
+    return str(path), bands
+
+
+def test_a_naip_vrt_declares_its_near_infrared_a_data_band(tmp_path):
+    from databricks.labs.gbx.ds._mosaic import mint_vrt
+    from rasterio.enums import ColorInterp
+
+    path, _ = _alpha_naip(tmp_path / "image_nm_m_0000000_ne_13_030_20240101.tif", 0.5)
+    vrt = mint_vrt([path], out=str(tmp_path / "f.vrt"))
+    with rasterio.open(vrt) as s:
+        assert s.colorinterp[3] == ColorInterp.alpha  # what the file declares
+    assert R.nir_band_as_data(vrt) == vrt
+    with rasterio.open(vrt) as s:
+        assert s.colorinterp[3] == ColorInterp.undefined and s.colorinterp[:3] == (ColorInterp.red, ColorInterp.green, ColorInterp.blue)
+
+
 def test_the_oracle_multidirectional_hillshade_differs_from_one_sun():
     z = hills(80, 80).astype("float64")
     multi, one = O.hillshade_multi(z, 1.0, 1.0, 35.0), O.hillshade_one(z, 1.0, 1.0, 315.0, 35.0)
@@ -285,6 +318,24 @@ def test_gbx_cir_puts_bands_4_1_2_in_red_green_blue_with_the_stretch(spark, tmp_
         g2 = d.read().astype("float64")
     want_r = np.clip((src[3].astype("float64") - 160.0) * 255.0 / 36.0, 1, 255)
     assert np.abs(g2[0][m] - want_r[m]).max() <= 1.0
+
+
+@needs_osgeo
+def test_gbx_cir_of_a_finer_flight_keeps_the_near_infrared_its_files_declare_alpha(spark, tmp_path):
+    """A 0.5 m flight resampled to the 1 m picture: GDAL's warp would take a band declared alpha as the mask and write 255."""
+    from databricks.labs.gbx import register
+
+    register(spark)
+    folder = tmp_path / "naip" / "2024"
+    folder.mkdir(parents=True)
+    path, bands = _alpha_naip(folder / "image_nm_m_0000000_ne_13_030_20240101.tif", 0.5, h=192, w=256)
+    stretch = {4: (0.0, 255.0), 1: (0.0, 255.0), 2: (0.0, 255.0)}
+    out = R.naip_picture(spark, [path], _bbox(96, 128), str(tmp_path / "cogs"), "cir", str(tmp_path), str(tmp_path / "w"), res=1.0, make=RL.cir_op(stretch))
+    with rasterio.open(out) as d:
+        got = d.read().astype("float64")
+    m = got.min(axis=0) > 0
+    nir = bands[3].astype("float64").reshape(96, 2, 128, 2).mean(axis=(1, 3))  # the 2 x 2 average of the near-infrared
+    assert np.ptp(got[0][m]) > 0 and np.abs(got[0][m] - nir[m]).max() <= 1.0
 
 
 @needs_osgeo

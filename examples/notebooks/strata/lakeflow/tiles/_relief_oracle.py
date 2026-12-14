@@ -69,11 +69,24 @@ def ndvi_of(red, nir):
     return np.where(s == 0, np.nan, (nir - red) / np.where(s == 0, 1.0, s))
 
 
+def flat_bands(a):
+    """The 1-based bands of `a` (n, k) that hold one value at every point (no correlation can be taken of them)."""
+    return [i + 1 for i in range(a.shape[1]) if np.ptp(a[:, i]) == 0]
+
+
 def best_band(out, src):
-    """For each band of `out` (n, k_out) the 1-based band of `src` (n, k_src) it correlates with most, and that correlation."""
+    """For each band of `out` (n, k_out) the 1-based band of `src` (n, k_src) it correlates with most, and that correlation.
+    A band of either that is flat (`flat_bands`) has no correlation: a band of `out` with none gives (None, nan)."""
     res = []
+    flat = set(flat_bands(src))
     for i in range(out.shape[1]):
-        r = [float(np.corrcoef(out[:, i], src[:, j])[0, 1]) for j in range(src.shape[1])]
+        if np.ptp(out[:, i]) == 0:
+            res.append((None, float("nan")))
+            continue
+        r = [float("nan") if j + 1 in flat else float(np.corrcoef(out[:, i], src[:, j])[0, 1]) for j in range(src.shape[1])]
+        if all(np.isnan(r)):
+            res.append((None, float("nan")))
+            continue
         j = int(np.nanargmax(r))
         res.append((j + 1, r[j]))
     return res

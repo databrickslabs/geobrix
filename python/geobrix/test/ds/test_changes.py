@@ -441,6 +441,18 @@ def test_ensure_current_view_tolerates_missing_versions_table():
     assert len(sp.sql_calls) == 1
 
 
+def test_ensure_current_view_tolerates_the_delta_log_of_a_fresh_versions_table():
+    """The sink runs beside the flow that makes `<t>_file_versions`: a read between the table's creation and its first commit raises
+    IllegalStateException. The rows are written; the view is made by the next call."""
+    sp = _FakeSpark(
+        sql_error=RuntimeError(
+            "java.lang.IllegalStateException: Could not find any delta files for version 2"
+        )
+    )
+    C._ensure_current_view(sp, "my-cat.s.t", "my-cat.s.t_file_versions")  # no raise
+    assert len(sp.sql_calls) == 1
+
+
 def test_ensure_current_view_propagates_other_errors():
     sp = _FakeSpark(sql_error=RuntimeError("PERMISSION_DENIED"))
     with pytest.raises(RuntimeError, match="PERMISSION_DENIED"):
@@ -636,6 +648,49 @@ def test_write_batch_retry_of_a_written_batch_writes_nothing(
     events = _frozen_events(spark, [a, b])
     assert C.write_batch(events, "c.s.t", "geojson_gbx", None, mode, schema_path=a) == 2
     assert C.write_batch(events, "c.s.t", "geojson_gbx", None, mode, schema_path=a) == 0
+
+
+@pytest.mark.parametrize("mode,made", [("scd2", 1), ("replace", 0)])
+def test_write_batch_retry_of_a_written_batch_makes_the_current_view_that_was_missing(
+    spark, tmp_path, monkeypatch, mode, made
+):
+    """A batch that failed on the view (after its rows were written) is delivered again: it finds its rows stored, writes nothing, and
+    still makes the view (scd2 only: replace has none)."""
+    monkeypatch.setattr(C._listing, "_retry_transient", lambda fn, **k: fn())
+    store = {}
+
+    monkeypatch.setattr(
+        C,
+        "_stored_hashes",
+        lambda s_, t, paths, m: {p: set(store[p]) for p in paths if p in store},
+    )
+    monkeypatch.setattr(
+        C,
+        "_write_rows",
+        lambda rows_df, target, m, paths, versions: store.update(
+            {
+                p: {h}
+                for p, h in rows_df.select("_source_path", "_source_hash")
+                .distinct()
+                .collect()
+            }
+        ),
+    )
+    ensured = []
+    monkeypatch.setattr(
+        C,
+        "_ensure_current_view",
+        lambda spark_, target, versions: ensured.append((target, versions)),
+    )
+    a = _gj(str(tmp_path / "a.geojson"), 2)
+    events = _frozen_events(spark, [a])
+    kw = dict(schema_path=a, versions="c.s.t_file_versions" if mode == "scd2" else None)
+    assert C.write_batch(events, "c.s.t", "geojson_gbx", None, mode, **kw) == 1
+    ensured.clear()  # the first delivery wrote the rows, and its view step failed
+    assert C.write_batch(events, "c.s.t", "geojson_gbx", None, mode, **kw) == 0
+    assert len(ensured) == made and all(
+        e == ("c.s.t", "c.s.t_file_versions") for e in ensured
+    )
 
 
 # --- files DataFrame mtimes --------------------------------------------------

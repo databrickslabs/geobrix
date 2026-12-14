@@ -136,10 +136,18 @@ def fq(c, name):
 
 
 def current(spark, c, table):
-    """The rows of a bronze table's latest file version. A source that is not landed gives no rows, with its columns (`empty_ddl`)."""
+    """The rows of a bronze table's latest file version (its `_current` view, or the query of that view when the view was not made). A source that is not
+    landed gives no rows, with its columns (`empty_ddl`)."""
     if table in EMPTY_COLUMNS and not is_landed(c, table):
         return spark.createDataFrame([], empty_ddl(table))
-    return spark.read.table(fq(c, f"{table}_current"))
+    view = fq(c, f"{table}_current")
+    if spark.catalog.tableExists(view):
+        return spark.read.table(view)
+    # `declare_ingest` makes the view after a batch, best effort: a batch that hit a read race on the fresh versions table (or a retry that
+    # found nothing new to write) leaves the rows and the versions without it. The same query on the two tables is the view.
+    from databricks.labs.gbx.ds.changes import _current_view_query
+
+    return spark.sql(_current_view_query(fq(c, table), fq(c, f"{table}_file_versions")))
 
 
 def versions(spark, c, table):

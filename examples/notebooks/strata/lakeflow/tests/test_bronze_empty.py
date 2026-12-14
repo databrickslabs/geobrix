@@ -88,10 +88,24 @@ class Reader:
         return name
 
 
+class Catalog:
+    def __init__(self, exists):
+        self.exists = exists
+
+    def tableExists(self, name):
+        return self.exists
+
+
 class FakeSpark:
-    def __init__(self):
+    def __init__(self, exists=True):
         self.seen = []
         self.read = Reader(self.seen)
+        self.catalog = Catalog(exists)
+        self.sql_seen = []
+
+    def sql(self, text):
+        self.sql_seen.append(text)
+        return text
 
 
 @pytest.mark.parametrize("table", TABLES)
@@ -151,3 +165,15 @@ def test_the_public_land_table_and_the_registry_rows_run_on_nothing_landed(spark
     for s in P.PUBLIC_LAND_SOURCES:
         row = registry_rows(s.prep(_empty(spark, s.bronze), SHAPELY), s.asset_id, s.fmt, geo=SHAPELY, versions=B.versions(spark, {"catalog": "c", "schema": "s", "volume": "v"}, s.bronze)).collect()[0]
         assert row.rows in (0, None) and row.version == 0
+
+
+def test_a_landed_source_with_no_current_view_reads_the_query_of_the_view(monkeypatch):
+    """The sink makes `<t>_current` after a batch, best effort: a batch that failed on that step leaves rows and versions without the view."""
+    from databricks.labs.gbx.ds.changes import _current_view_query
+
+    c = {"catalog": "cat", "schema": "sch", "volume": "vol"}
+    monkeypatch.setattr(B, "landed", lambda *a, **k: True)
+    fake = FakeSpark(exists=False)
+    out = B.current(fake, c, "bronze_glo_psf")
+    assert fake.seen == [] and out == _current_view_query("cat.sch.bronze_glo_psf", "cat.sch.bronze_glo_psf_file_versions")
+    assert "cat" in out and "bronze_glo_psf_file_versions" in out

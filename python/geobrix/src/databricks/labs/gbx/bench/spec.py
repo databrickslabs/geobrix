@@ -985,6 +985,7 @@ REGISTRY: Dict[str, FnSpec] = {
                 "z_factor": a["z_factor"],
                 "xscale": None,
                 "yscale": None,
+                "variant": "regular",
             },
         )(ds),
         col_fn=lambda t, a: rx.rst_hillshade(

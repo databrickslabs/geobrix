@@ -1216,7 +1216,13 @@ def _fromfile_clip(path, local, drv, cap_bytes, geom, clip_crs, resolution, span
             if (
                 resolution is not None
             ):  # a coarser read needs the external overviews too
-                sides = _env.sidecar_files(local, listed=True)
+                # by name, never from the listing: an overview file written since the folder was listed would be left out,
+                # and the read would be at full resolution with no error
+                sides = sides + [
+                    f
+                    for f in (local + ".ovr", local + ".OVR")
+                    if f not in sides and os.path.isfile(f)
+                ]
             with _sidecar_folder(local, sides) as copied:
                 return _fromfile_clip_target(
                     copied, drv, cutline, clip_crs, resolution, cap_bytes

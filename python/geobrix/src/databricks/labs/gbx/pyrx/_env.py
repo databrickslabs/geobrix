@@ -565,6 +565,9 @@ def readdir_mode_for(name: str, folder_names) -> str:
 _TOO_LARGE = object()
 _UNLISTABLE = object()
 _UNLISTABLE_LISTING_RETRY_S = 60.0
+# the listings a process runs in threads at once for sidecar look-ups (names_soon), and the look-ups of a folder after which it is listed
+_MAX_LISTING_THREADS = 4
+_LIST_AFTER_ASKS = 2
 # The most names a folder may hold to be listed (a larger one is held as _TOO_LARGE and its
 # files keep TRUE), and the most names held across all listings (the least recently used go
 # first). Measured with tracemalloc on 100,000 names held (set, sorted index and names):
@@ -638,6 +641,9 @@ class _Flight:
     def __init__(self):
         self.done = threading.Event()
         self.result = None
+        self.started = (
+            _now()
+        )  # a call narrows its look-up only with a listing that began at or after the call
 
 
 class _FolderListings:
@@ -650,6 +656,12 @@ class _FolderListings:
     in progress there anyway (a fresh-file open took the 14.4-15.4 s of a 40,000-file
     listing running in another thread), and the FUSE mount fetches the whole folder before
     it returns the first name, so a scan stopped at the cap costs as much as a full one.
+
+    The one listing that runs in a thread is ``names_soon``, for the sidecar look-up of a window read
+    (``sidecar_files(listed=True)``): a stat of a name is not held up by a listing in another thread (measured on a Volume: 47
+    stats in 1.8 s beside a 3 s listing), so the look-up states its names while the folder is listed. It lists a folder at
+    its ``list_after_asks``-th look-up, never at the first, at most ``max_listing_threads`` at a time, and a listing that raises is
+    held as one that cannot be listed.
 
     Keyed by the folder's resolved path (resolved once per folder string: a FUSE stat costs
     milliseconds; at most ``4 * max_folders`` folder strings and open records are kept). At
@@ -676,6 +688,8 @@ class _FolderListings:
         max_too_large: int = 1024,
         max_listed_names: int = _MAX_LISTED_NAMES,
         max_total_names: int = _MAX_TOTAL_NAMES,
+        max_listing_threads: int = _MAX_LISTING_THREADS,
+        list_after_asks: int = _LIST_AFTER_ASKS,
     ):
         from collections import OrderedDict
 
@@ -685,6 +699,11 @@ class _FolderListings:
         self.max_too_large = max_too_large
         self.max_listed_names = max_listed_names
         self.max_total_names = max_total_names
+        self.max_listing_threads = max_listing_threads
+        self.list_after_asks = list_after_asks
+        self._threads = threading.BoundedSemaphore(max_listing_threads)
+        # key -> the sidecar look-ups of a folder so far (names_soon), at most 4 * max_folders folders
+        self._asked: "OrderedDict[str, int]" = OrderedDict()
         # key -> (_IndexedNames | _UNLISTABLE, time listed, seconds the listing took)
         self._names: "OrderedDict[str, tuple]" = OrderedDict()
         self._too_large: "OrderedDict[str, None]" = OrderedDict()
@@ -705,6 +724,13 @@ class _FolderListings:
             self._too_large.clear()
             self._resolved.clear()
             self._opened.clear()
+            self._asked.clear()
+
+    def _after_fork(self) -> None:
+        """In a forked child: the lock and the listings in progress belong to threads that are not there."""
+        self._lock = threading.Lock()
+        self._inflight.clear()
+        self._threads = threading.BoundedSemaphore(self.max_listing_threads)
 
     def _list(self, folder: str):
         bound = self.max_listed_names
@@ -819,9 +845,10 @@ class _FolderListings:
         return max(self.relist_interval_s, _RELIST_COST_FACTOR * took)
 
     def _list_soon(self, key: str, folder: str, seen):
-        """Start listing *folder* in a daemon thread and return the ``_Flight`` (``done``, ``result``) to poll, or None when
-        nothing is to be listed (a newer listing is held, or the folder is held as too large). A listing already in progress
-        is returned as it is."""
+        """Start listing *folder* in a daemon thread and return the ``_Flight`` (``done``, ``result``, ``started``) to poll, or
+        None when nothing is to be listed: a newer listing is held, the folder is held as too large, or ``_MAX_LISTING_THREADS``
+        listings are already running (the call then stays by name). A listing already in progress is returned as it is.
+        """
         with self._lock:
             flight = self._inflight.get(key)
             if flight is not None:
@@ -829,17 +856,40 @@ class _FolderListings:
             held = self._names.get(key)
             if (held is not None and held is not seen) or key in self._too_large:
                 return None
+            if not self._threads.acquire(blocking=False):
+                return None
             flight = self._inflight[key] = _Flight()
 
         def run():
             try:
                 flight.result = self._list_and_hold(key, folder)
+            except (
+                BaseException
+            ) as exc:  # noqa: BLE001 - a listing that failed is held as one that cannot be listed
+                _log.warning(
+                    "geobrix: listing %s failed (%s: %s); its sidecars are looked up by name for %.0f s",
+                    folder,
+                    type(exc).__name__,
+                    exc,
+                    _UNLISTABLE_LISTING_RETRY_S,
+                )
+                with self._lock:
+                    self._names[key] = (_UNLISTABLE, _now(), 0.0)
+                    self._names.move_to_end(key)
             finally:
                 with self._lock:
                     self._inflight.pop(key, None)
+                self._threads.release()
                 flight.done.set()
 
-        threading.Thread(target=run, daemon=True, name="gbx-folder-listing").start()
+        try:
+            threading.Thread(target=run, daemon=True, name="gbx-folder-listing").start()
+        except BaseException:
+            with self._lock:
+                self._inflight.pop(key, None)
+            self._threads.release()
+            flight.done.set()
+            raise
         return flight
 
     def names_soon(self, folder: str, must_hold: str):
@@ -864,6 +914,16 @@ class _FolderListings:
                 at, took, unlistable = dropped
                 if _now() - at < self._wait(took, unlistable):
                     return None, None
+            with self._lock:
+                asked = self._asked[key] = self._asked.get(key, 0) + 1
+                self._asked.move_to_end(key)
+                while len(self._asked) > 4 * self.max_folders:
+                    self._asked.popitem(last=False)
+            if asked < self.list_after_asks:
+                return (
+                    None,
+                    None,
+                )  # the first look-up of a folder is by name: a folder asked about once is never listed
             return None, self._list_soon(key, folder, None)
         names, listed_at, took = held
         if names is _UNLISTABLE:
@@ -930,6 +990,8 @@ class _FolderListings:
 
 
 _LISTINGS = _FolderListings()
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=lambda: _LISTINGS._after_fork())
 
 # The tile metadata key the raster_gbx reader stamps on each virtual tile it emits: the
 # number of files it found in the folder of the tile's path when it listed the folder at
@@ -1059,11 +1121,15 @@ def sidecar_files(path, listed: bool = False) -> list:
     that a Volume's FUSE answers in 30 to 40 ms, for a caller that asks again at every use of the same file
     (``raster_source_signature``, a window read of ``rst_fromfile``).
 
-    The call never waits for a listing, so it is never slower than the by-name checks: a folder not yet held is listed in a
-    thread while this call states its names, and the names a finished listing does not hold are left out of the rest (a
-    folder of a few thousand names is listed in under a second, a Volume stat is not held up by it, so the first call ends
-    in a few stats; a huge folder is listed in the background and this call ends as it always did). A folder held as too
-    large, one that cannot be listed, and a file missing from the names held are checked by name.
+    The call never waits for a listing, so it is never slower than the by-name checks. The first look-up of a folder is by
+    name and starts no listing (a folder read once, one scene a folder, is never listed). The second starts one in a thread
+    (at most ``_MAX_LISTING_THREADS`` run at once; a call that finds them busy stays by name) while the call states its names,
+    and the names a finished listing does not hold are left out of the rest, when that listing began at or after the call (an
+    older one does not hold a sidecar written since). A folder of a few thousand names ends the call in a few stats; a huge
+    folder is listed in the background and the call ends as it always did. A Volume stat is not held up by a listing in
+    another thread (47 stats took 1.8 s beside a 3 s listing). A listing that raises is logged and the folder is held as one
+    that cannot be listed. A folder held as too large, one that cannot be listed, and a file missing from the names held are
+    checked by name.
 
     Staleness: a sidecar written beside a listed file is not seen from the held listing until the folder is listed again,
     which is the next call after ``max(relist_interval_s, ten times the last listing's time)`` (10 s at least; 3 s of
@@ -1088,6 +1154,7 @@ def sidecar_files(path, listed: bool = False) -> list:
         names.update((f"{stem}.{ext}", f"{stem}.{ext.upper()}"))
     names.discard(name)
     flight = None
+    began = _now()
     if listed:
         held, flight = _LISTINGS.names_soon(folder, name)
         if isinstance(held, _IndexedNames) and name in held:
@@ -1106,8 +1173,10 @@ def sidecar_files(path, listed: bool = False) -> list:
         if flight is not None and flight.done.is_set():
             # the listing this call started has finished while the names were being looked up: the names it does not hold are
             # known absent, so the rest are not stated
-            got, flight = flight.result, None
-            if isinstance(got, _IndexedNames) and name in got:
+            got, fresh, flight = flight.result, flight.started >= began, None
+            # only a listing that began at or after this call may cut the look-up short: one that began earlier does not hold
+            # a sidecar written since, which the by-name look-up would find
+            if fresh and isinstance(got, _IndexedNames) and name in got:
                 keep = {m for m in got.candidates(stem.lower(), name)}
                 queue = queue[:pos] + [m for m in queue[pos:] if m in keep]
                 if pos >= len(queue):

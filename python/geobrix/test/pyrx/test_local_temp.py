@@ -598,7 +598,13 @@ def test_the_signature_of_a_staged_raster_lists_its_folder_instead_of_a_stat_a_n
     monkeypatch.setattr(_env, "_LISTINGS", _env._FolderListings())
     a = _src(tmp_path, "a.tif", 10)
     Path(a + ".aux.xml").write_bytes(b"<PAMDataset/>")
-    before = lt.raster_source_signature(a)
+    before = lt.raster_source_signature(a)  # the first look-up of a folder is by name
+    assert (
+        lt.raster_source_signature(a) == before
+    )  # the second starts its listing in a thread
+    flight = _env._LISTINGS._inflight.get(_env._LISTINGS._key(os.path.dirname(a)))
+    if flight is not None:
+        assert flight.done.wait(10)
     real, seen = os.stat, []
 
     def _stat(path, *args, **kwargs):

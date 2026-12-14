@@ -24,7 +24,7 @@ test("the terrain step lifts the ground from terrain-RGB tiles, tilted and turne
   expect(a.source).toEqual({ type: "raster-dem", encoding: "mapbox" });
   expect(a.terrain?.source).toBe("terrain");
   expect(a.pitch).toBeGreaterThan(50);
-  // The step opens at the pitch and bearing the script says (the camera of the Pecos breaks looks north, tilted); the control then turns it.
+  // The step opens at the pitch and bearing the script says (the camera of the Pecos breaks looks east along the river bend, tilted low); the control then turns it.
   expect(a.bearing).toBeGreaterThanOrEqual(0);
   // The photo is draped: the imagery layer is on, over the lifted ground.
   await expect(page.locator(".map-layer")).toHaveAttribute("data-applied", /imagery,terrain|terrain,imagery/);

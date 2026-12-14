@@ -269,17 +269,18 @@ acts:
         explainer: ras-terrain
         lease: escarpment
         layers: [imagery, terrain]
-        # Opens tilted to about 60 degrees, turned north-north-east, so the breaks that rise from the river are in front of the camera.
-        view: { center: [-103.84, 31.9], zoom: 12.4, pitch: 60, bearing: 25 }
+        # Opens low (a pitch of 72 degrees) and looking east along the river bend, with the sun's shading across the breaks, so the relief reads;
+        # the camera looks away from the gap between the two imagery windows.
+        view: { center: [-103.84, 31.9], zoom: 13.4, pitch: 72, bearing: 100 }
         drawer:
           - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def terrain_call(dem_path)", lang: python }
           - target: terrain
             tab: Terrain
             headline: "Terrain-RGB tiles of the DEM"
-            sentence: "gbx_rst_terrainpyramid packs the DEM's heights into tiles, and the map lifts the ground 1.6 times taller."
+            sentence: "gbx_rst_terrainpyramid packs the DEM's heights into tiles, and the map lifts the ground 5 times taller."
             side: geobrix
             icon: mountain
-            facts: [{ v: "741", l: "terrain tiles" }, { v: "z8-14", l: "zoom range" }, { v: "10 m", l: "DEM pixel" }, { v: "1.6x", l: "height exaggeration" }]
+            facts: [{ v: "741", l: "terrain tiles" }, { v: "z8-14", l: "zoom range" }, { v: "10 m", l: "DEM pixel" }, { v: "5x", l: "height exaggeration" }]
             docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
             file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
             start: "def terrain_call(dem_path)"

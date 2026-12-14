@@ -2,8 +2,8 @@ import type { TileSource } from "../shell/Footer";
 import { tileUrls } from "./pmtilesSource";
 import type { TilesetInfo } from "../shared";
 
-/** How much taller the lifted ground is drawn than it is: the 10 m DEM is a gentle grade, so the form needs it. The terrain step says the number (a test keeps them equal). */
-export const TERRAIN_EXAGGERATION = 1.6;
+/** How much taller the lifted ground is drawn than it is: Lease B's breaks climb 57 m over a 20 km view, so the form needs 5 times to read. The terrain step says the number (a test keeps them equal). */
+export const TERRAIN_EXAGGERATION = 5;
 
 /** The colour of the slope tiles (coral) and its legend chip. */
 export const SLOPE_COLOR = "#ff8a73";

@@ -456,8 +456,8 @@ describe("the terrain step says what it does to the ground", () => {
     for (const facts of [e.hood!.facts, (terrain.drawer ?? []).find((d) => d.target === "terrain")!.facts!]) expect(facts.map((f) => f.v)).toContain(`${TERRAIN_EXAGGERATION}x`);
   });
 
-  test("it opens tilted to about 60 degrees", () => {
-    expect(terrain.view!.pitch).toBeGreaterThanOrEqual(55);
-    expect(terrain.view!.pitch).toBeLessThanOrEqual(65);
+  test("it opens low, at 70 degrees or more (the ceiling is 75), so the breaks read as relief", () => {
+    expect(terrain.view!.pitch).toBeGreaterThanOrEqual(70);
+    expect(terrain.view!.pitch).toBeLessThanOrEqual(75);
   });
 });

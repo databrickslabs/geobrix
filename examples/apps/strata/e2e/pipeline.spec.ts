@@ -30,7 +30,7 @@ test("the drawer shows the product's graph as a labelled placeholder until the f
   await press(page, "ArrowRight");
   await press(page, "ArrowRight");
   await page.keyboard.press("u");
-  await page.getByRole("button", { name: "As Lakeflow" }).click();
+  await page.getByRole("button", { name: "As Lakeflow", exact: true }).click();
   const fig = page.locator("figure.product-image");
   await expect(fig).toBeVisible();
   const state = await fig.getAttribute("data-state");

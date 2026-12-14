@@ -4,6 +4,7 @@
 // tagged: a diagram node carries `data-target="<id>"`, a map layer is its layer id, a panel figure renders `<HoodMark id="<id>" />`.
 import { createContext, useContext, type ReactNode } from "react";
 import type { HoodCard } from "./hoodCard";
+import { sourceKey, type FnChip, type SourceEntry } from "./sources";
 import type { DrawerSource, Step } from "./types";
 
 export interface HoodComponent {
@@ -36,6 +37,19 @@ export function componentsOf(step: Pick<Step, "drawer"> | undefined): HoodCompon
 export function entriesFor(step: Pick<Step, "drawer"> | undefined, target: string | null): DrawerSource[] {
   return (step?.drawer ?? []).filter((d) => (target === null ? d.target === undefined : d.target === target));
 }
+
+/**
+ * The functions a step or one of its components calls: read from the code its entries show, then the names an entry or the step adds by hand. The overview
+ * ("This step", `target` null) is the whole step: every entry's, the tabs' too.
+ */
+export function functionNamesFor(step: Pick<Step, "drawer" | "functions"> | undefined, target: string | null, sources: Record<string, SourceEntry>): string[] {
+  const entries = (step?.drawer ?? []).filter((d) => target === null || d.target === target);
+  const names = [...entries.flatMap((d) => [...(sources[sourceKey(d)]?.functions ?? []), ...(d.functions ?? [])]), ...(target === null ? (step?.functions ?? []) : [])];
+  return [...new Set(names)];
+}
+
+/** The chips of those names, in order; a name with no chip is left out (the content tests fail a name the index does not know). */
+export const chipsFor = (names: string[], index: Record<string, FnChip>): FnChip[] => names.flatMap((n) => (index[n] ? [index[n]] : []));
 
 export const markerLabel = (label: string): string => `Under the hood: ${label}`;
 

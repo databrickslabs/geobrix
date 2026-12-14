@@ -47,6 +47,9 @@ html, body, #root { height: 100%; }
   background: linear-gradient(90deg, color-mix(in srgb, var(--bg) 92%, transparent) 0, color-mix(in srgb, var(--bg) 92%, transparent) 30%, color-mix(in srgb, var(--bg) 25%, transparent) 36%, transparent 42%);
 }
 .stage-panel.over-map .panel-head, .stage-panel.over-map .panel-body { max-width: min(470px, 29%); }
+/* The map beside the column is the map's: it pans and zooms (the tiles sharpen as the presenter zooms), and its legend can be reached. The column itself keeps the mouse. */
+.stage-panel.over-map { pointer-events: none; }
+.stage-panel.over-map .panel-head, .stage-panel.over-map .panel-body { pointer-events: auto; }
 /* While an area is being drawn the map shows through: the mouse goes to the map anywhere on it, under the panel's text too, and only the controls keep it. Otherwise the text can be selected and the wheel and drag over the panel leave the map alone. */
 .app[data-drawing] .stage-panel.over-map, .app[data-drawing] .stage-panel.over-map * { pointer-events: none; }
 .app[data-drawing] .stage-panel.over-map :is(button, input, select, textarea, a, label) { pointer-events: auto; }

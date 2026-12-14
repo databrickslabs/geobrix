@@ -1,5 +1,5 @@
 import { checkTiming } from "../../../server/timing";
-import { cardProblems } from "./hoodCard";
+import { cardProblems, overviewProblems } from "./hoodCard";
 import { zoomIns, type ActsFile, type DrawerSource, type Explainers } from "./types";
 
 const KINDS = ["architecture", "map", "panel"];
@@ -95,10 +95,21 @@ export function validateActs(data: unknown, { explainers, fileExists }: Opts): s
       if (s.lease !== undefined && s.lease !== "hero" && s.lease !== "escarpment") problems.push(`${where}: lease must be hero or escarpment`);
       if (s.skim !== undefined && typeof s.skim !== "boolean") problems.push(`${where}: skim must be true or false`);
       if (s.layers !== undefined && !(Array.isArray(s.layers) && s.layers.every((l) => typeof l === "string"))) problems.push(`${where}: layers must be a list of ids`);
-      // A card on the GeoBrix side shows the GeoBrix call it stands for: the step's own view needs code behind it.
+      // A card on the GeoBrix side shows the GeoBrix call it stands for: the step has code behind it, in an entry of its own or in a component's tab.
       const stepHood = s.explainer ? (explainers[s.explainer] as { hood?: { side?: string } } | undefined)?.hood : undefined;
-      if (stepHood?.side === "geobrix" && !(s.drawer ?? []).some((d) => d.target === undefined)) {
-        problems.push(`${where}: its card is on the GeoBrix side, so it shows the GeoBrix call: add a drawer entry with no target (file, start, lang) for the code the card stands for`);
+      if (stepHood?.side === "geobrix" && !(s.drawer ?? []).length) {
+        problems.push(`${where}: its card is on the GeoBrix side, so it shows the GeoBrix call: add a drawer entry (file, start, lang) for the code the card stands for`);
+      }
+      // "This step" is the overview of the whole step: its code is never the code of a component's tab (the tabs have it), and a map or panel step's overview says why and
+      // the step end to end.
+      const code = (d: DrawerSource) => `${d.file}::${d.start}::${d.end ?? ""}`;
+      const tabCode = new Set((s.drawer ?? []).filter((d) => d.target !== undefined).map(code));
+      for (const d of (s.drawer ?? []).filter((x) => x.target === undefined)) {
+        if (tabCode.has(code(d))) problems.push(`${where}: the code of "This step" (${d.file}, ${d.start}) is the code of a tab: show it in the tab, and give the step the call that ties the pieces together, or no code`);
+      }
+      if (s.kind !== "architecture" && s.explainer) {
+        const h = (explainers[s.explainer] as { hood?: unknown } | undefined)?.hood;
+        if (h) problems.push(...overviewProblems(h as never, `${where} overview`));
       }
       const carded = new Set<string>();
       for (const d of s.drawer ?? []) {

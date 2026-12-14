@@ -27,11 +27,29 @@ export const isTime = (v: string): boolean => /^[~≈]?\s*\d[\d.,]*(\s*[-–]\s*
 export const ICONS = ["file", "table", "fanout", "function", "image", "mountain", "slope", "sigma", "bolt", "database", "report", "layers", "stream", "chat", "polygon", "engines"] as const;
 export type IconName = (typeof ICONS)[number];
 
+/** The step end to end, in plain words with its real figures: what goes in, what runs and where, what is stored, and how this map reaches it. */
+export interface Flow {
+  in: string;
+  runs: string;
+  stored: string;
+  reaches: string;
+}
+export const FLOW_ROWS: { key: keyof Flow; label: string }[] = [
+  { key: "in", label: "Goes in" },
+  { key: "runs", label: "Runs" },
+  { key: "stored", label: "Stored" },
+  { key: "reaches", label: "Reaches the map" },
+];
+
 export interface HoodCard {
   headline: string;
   sentence: string;
   side: Side;
   facts: Fact[];
+  /** The step's overview (the "This step" tab only): why the analytic is useful to an energy company's geospatial team, in one plain sentence. */
+  why?: string;
+  /** The step's overview (the "This step" tab only): the step end to end. */
+  flow?: Flow;
   /** A public docs page: Databricks docs or the GeoBrix docs. */
   docs?: string;
   icon?: IconName;
@@ -80,5 +98,30 @@ export function cardProblems(card: Partial<Record<keyof HoodCard | "tab", unknow
   }
   if (card.docs !== undefined && !(typeof card.docs === "string" && PUBLIC_DOCS.test(card.docs))) out.push(`${where}: docs must be a public docs.databricks.com, www.databricks.com or databrickslabs.github.io page`);
   if (card.icon !== undefined && !(ICONS as readonly string[]).includes(card.icon as string)) out.push(`${where}: icon must be one of ${ICONS.join(", ")}`);
+  return out;
+}
+
+export const OVERVIEW_LIMITS = { why: 32, flow: 36 } as const;
+
+/**
+ * What is wrong with the overview of a step (its "This step" tab): a Why line of one plain sentence, and the end-to-end fields filled, each in few words, with
+ * real figures where the data goes in and where it is stored (a digit in each).
+ */
+export function overviewProblems(card: Partial<Record<"why" | "flow", unknown>>, where: string): string[] {
+  const out: string[] = [];
+  const why = card.why;
+  if (typeof why !== "string" || !why.trim()) out.push(`${where}: the overview needs a why, one plain sentence on why the analytic is useful`);
+  else {
+    if (wordCount(why) > OVERVIEW_LIMITS.why) out.push(`${where}: the why is ${wordCount(why)} words, over the ${OVERVIEW_LIMITS.why} allowed`);
+    if (/[.!?]["')\]]?\s+\S/.test(why.trim())) out.push(`${where}: the why is more than one sentence`);
+  }
+  const flow = card.flow as Partial<Flow> | undefined;
+  if (!flow || typeof flow !== "object") return [...out, `${where}: the overview needs a flow (in, runs, stored, reaches)`];
+  for (const { key } of FLOW_ROWS) {
+    const v = flow[key];
+    if (typeof v !== "string" || !v.trim()) out.push(`${where}: flow.${key} is empty`);
+    else if (wordCount(v) > OVERVIEW_LIMITS.flow) out.push(`${where}: flow.${key} is ${wordCount(v)} words, over the ${OVERVIEW_LIMITS.flow} allowed`);
+  }
+  for (const key of ["in", "stored"] as const) if (typeof flow[key] === "string" && !/\d/.test(flow[key] as string)) out.push(`${where}: flow.${key} has no figure: give the real size, count or rows`);
   return out;
 }

@@ -71,8 +71,7 @@ async function problems(page: Page, where: string): Promise<string[]> {
         const gap = kids[i].top - kids[i - 1].bottom;
         if (gap > box.height * 0.2) out.push(`${where}: a gap of ${Math.round(gap)} px on the sheet (${Math.round((100 * gap) / box.height)}%)`);
       }
-      const last = kids[kids.length - 1];
-      if (last && sb.bottom - last.bottom > box.height * 0.2) out.push(`${where}: the card ends ${Math.round(sb.bottom - last.bottom)} px above the bottom of the sheet`);
+      // (A card with no code ends where its content does: its facts are compact cards, not boxes stretched to fill the sheet.)
     }
     // A bullet list is not part of a card: the only lists are the tabs and the facts.
     for (const li of dlg.querySelectorAll("li")) if (!li.closest(".hood-list") && !li.classList.contains("fact")) out.push(`${where}: a list item "${li.textContent}"`);

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { aoiChoice, chooseLease, currentDrawn, drawnAoi, stepView, wellsAoiWkt } from "./aoi";
 import { attachDrawKeys, drawSession, pageOverlayOpen } from "./draw/session";
 import { StrataCtx } from "./context";
-import { acts, explainers, sources } from "./data";
+import { acts, explainers, functionChips, sources } from "./data";
 import type { BasemapChoice } from "./map/basemap";
 import { stepLayers as layersOfStep } from "./map/layers";
 import { fixtureMode } from "./map/fixtureWindow";
@@ -250,7 +250,7 @@ export function App() {
         pace={{ ...totalSeconds(acts), left: criticalLeft(acts, act.id, state.step) }}
       />
       <TipLayer />
-      <Drawer open={drawerOpen} onClose={() => setDrawerOpen(false)} step={step} explainer={explainer} sources={sources} target={drawerTarget} />
+      <Drawer open={drawerOpen} onClose={() => setDrawerOpen(false)} step={step} explainer={explainer} sources={sources} chips={functionChips} target={drawerTarget} />
     </div>
     </ScaleProvider>
   );

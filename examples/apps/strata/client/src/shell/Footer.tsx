@@ -12,6 +12,9 @@ import type { Act } from "./types";
 
 export type TileSource = "volume" | "dbsql" | "rt" | "lakebase";
 
+/** What each tile source is called in a sentence. A source added to `TileSource` needs its words here, or this does not compile. */
+const SOURCE_WORDS: Record<TileSource, string> = { volume: "the Volume", dbsql: "the warehouse", rt: "RT", lakebase: "Lakebase" };
+
 export const TILE_SOURCES: { id: TileSource; label: string }[] = [
   { id: "volume", label: "Volume PMTiles" },
   { id: "dbsql", label: "DBSQL" },
@@ -44,6 +47,9 @@ interface Props {
   /** Go to a step; a minor dot asks for the stage of it too. */
   onGoto: (stepIdx: number, reveal?: number) => void;
 }
+
+/** The tile sources as a phrase, "the Volume, the warehouse, RT or Lakebase": what `{tile sources}` stands for in the copy of a step's overview. */
+export const TILE_SOURCES_IN_WORDS = ((w: string[]) => `${w.slice(0, -1).join(", ")} or ${w[w.length - 1]}`)(TILE_SOURCES.map((t) => SOURCE_WORDS[t.id]));
 
 export function Footer({ acts, act, step, reveal = 0, live, recordingName = null, onLive, tileSource, onTileSource, basemap = "gray", onBasemap = () => undefined, tileP50 = null, tileFallback = null, showTimer, fixtures = false, onGoto }: Props) {
   const seconds = useSyncExternalStore(clock.subscribe, clock.get);

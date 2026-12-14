@@ -369,7 +369,8 @@ describe("a card on the GeoBrix side shows its GeoBrix call", () => {
   const cards: { where: string; entries: { file: string; start: string; end?: string; inclusive?: boolean }[] }[] = [];
   for (const s of acts.flatMap((a) => a.steps)) {
     const hood = s.explainer ? explainers[s.explainer]?.hood : undefined;
-    if (hood?.side === "geobrix") cards.push({ where: `${s.id}: the step's card`, entries: (s.drawer ?? []).filter((d) => d.target === undefined) });
+    // The step's card stands for the whole step: the code of its own entries, and of its tabs, which hold the pieces.
+    if (hood?.side === "geobrix") cards.push({ where: `${s.id}: the step's card`, entries: s.drawer ?? [] });
     for (const target of new Set((s.drawer ?? []).flatMap((d) => (d.target ? [d.target] : [])))) {
       const own = (s.drawer ?? []).filter((d) => d.target === target);
       if (own[0].side === "geobrix") cards.push({ where: `${s.id}: ${target}`, entries: own });

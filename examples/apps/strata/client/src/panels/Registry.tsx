@@ -39,7 +39,7 @@ export function Registry() {
                   <td className="num">{fmtInt(r.vertices_p50)}</td>
                   <td className="num">{fmtInt(r.vertices_p95)}</td>
                   <td className="num">
-                    {fmtInt(r.vertices_max)} {monster && <span className="badge badge-monster">monster</span>}
+                    {fmtInt(r.vertices_max)} {monster && <span className="badge badge-monster" title="50,000 or more vertices in one polygon">complex</span>}
                   </td>
                   <td className="num">{fmtInt(r.parts_max)}</td>
                   <td className="num">{fmtInt(r.invalid_rows)}</td>

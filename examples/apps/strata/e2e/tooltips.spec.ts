@@ -225,7 +225,7 @@ test("a gauge says its reading and when it was read", async ({ page }) => {
 
 test("a raster layer says which layer it is, and what it shows", async ({ page }) => {
   const w = watch(page);
-  await openApp(page, { hash: hashOf("ras-tiles"), query: "e2e=1" });
+  await openApp(page, { hash: hashOf("ras-change"), query: "e2e=1" });
   await mapReady(page);
   const o = await origin(page);
   // A spot with no vector feature on it (the wells, the pipelines and the new pads of the lease are drawn too): the raster on top answers.
@@ -255,7 +255,7 @@ const CHROME: { name: string; hash?: string; query?: string; locator: Loc; label
   { name: "the basemap select", locator: (p) => p.locator(".foot select").nth(1), label: /Gray follows the theme/ },
   { name: "the theme toggle", locator: (p) => p.locator(".theme-toggle"), label: /^Light or dark/ },
   { name: "an act tab", locator: (p) => p.locator(".acts a, nav a").nth(1), label: /./ },
-  { name: "a layer in the layer list", hash: hashOf("ras-tiles"), locator: (p) => p.locator('.map-legend .legend-chip[data-layer="lease_wells"]'), label: /./, focus: (p) => p.locator('.map-legend .legend-chip[data-layer="lease_wells"] .lg-toggle'), same: false },
+  { name: "a layer in the layer list", hash: hashOf("ras-change"), locator: (p) => p.locator('.map-legend .legend-chip[data-layer="lease_wells"]'), label: /./, focus: (p) => p.locator('.map-legend .legend-chip[data-layer="lease_wells"] .lg-toggle'), same: false },
   { name: "the zoom readout", hash: hashOf("reg-zoom"), locator: (p) => p.locator(".zoom-readout"), label: /^Zoom level of the map now/, focus: false },
   { name: "the Live or recorded switch in the presenter menu", query: "presenter=1", locator: (p) => p.locator(".presenter-menu button[role=switch], [role=dialog] button[role=switch]").first(), label: /Live or recorded/ },
 ];

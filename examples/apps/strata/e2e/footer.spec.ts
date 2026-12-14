@@ -124,7 +124,7 @@ test("Skim in the presenter menu: the arrows pass the skim steps, a dot click st
   await expect(app).toHaveAttribute("data-step", "reg-lods");
   // The timer paces against the critical path (30:35 to the nearest minute), skim steps left out, whether Skim is on or not.
   await page.keyboard.press("t");
-  await expect(page.locator(".timer")).toContainText("of 32 min");
+  await expect(page.locator(".timer")).toContainText("of 31 min");
 });
 
 for (const theme of THEMES) {
@@ -218,7 +218,7 @@ test("the presenter menu shows the critical path and the full run, and paces the
   // (The overview builds in four parts; the fifth press is the next step.)
   for (let i = 0; i < 4; i++) await press(page, "ArrowRight");
   await page.keyboard.press("Shift+P");
-  await expect(time).toContainText("critical path left 30:15");
+  await expect(time).toContainText("critical path left 28:45");
   // A skim step in view adds nothing of its own: from reg-types the path left is the same as from the step after it.
   const left = async (hash: string) => {
     await page.evaluate((h) => (window.location.hash = h), hash);

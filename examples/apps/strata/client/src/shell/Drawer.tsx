@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { ProductImage } from "./ProductImage";
 import { Size } from "../scale/ScaleViews";
 import { HoodIcon } from "./HoodIcon";
-import { componentsOf, entriesFor } from "./hood";
-import { SIDES, type HoodCard } from "./hoodCard";
+import { chipsFor, componentsOf, entriesFor, functionNamesFor } from "./hood";
+import { FLOW_ROWS, SIDES, type HoodCard } from "./hoodCard";
+import { TILE_SOURCES_IN_WORDS } from "./Footer";
 import { useLiveNotes } from "./liveNotes";
-import { sourceKey, type SourceEntry } from "./sources";
+import { sourceKey, type FnChip, type SourceEntry } from "./sources";
 import type { Explainer, Step } from "./types";
 
 interface Props {
@@ -14,6 +15,8 @@ interface Props {
   step: Step;
   explainer?: Explainer;
   sources: Record<string, SourceEntry>;
+  /** The functions the drawer can name, with their side and docs page (generated with the sources). */
+  chips?: Record<string, FnChip>;
   /** The component to open at (a drawer entry's `target`); null opens at the step as a whole. */
   target?: string | null;
 }
@@ -55,7 +58,7 @@ function ExternalIcon() {
  * "Under the hood": a side sheet over the stage. One card at a time, the same shape for every component: which side of the line
  * it is on, a headline, one sentence, a few measured facts, then the code the app runs, with its source file and a docs page.
  */
-export function Drawer({ open, onClose, step, explainer, sources, target = null }: Props) {
+export function Drawer({ open, onClose, step, explainer, sources, chips = {}, target = null }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const [shown, setShown] = useState<string | null>(target);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -82,6 +85,18 @@ export function Drawer({ open, onClose, step, explainer, sources, target = null 
   const current = components.find((c) => c.id === view);
   const card: HoodCard | null = current ? current.card : explainer?.hood ? (explainer.hood as HoodCard) : null;
   const entries = entriesFor(step, view).map((d) => ({ d, src: sources[sourceKey(d)] }));
+  const allFns = chipsFor(functionNamesFor(step, view, sources), chips);
+  // The overview names every function of the step; past a row or two it folds the rest behind a count, which opens them (the tabs name their own).
+  const [allShown, setAllShown] = useState(false);
+  useEffect(() => setAllShown(false), [view, open]);
+  // A tab names the functions of its own code, and folds past a row (fewer where the sheet is short: the code needs its room).
+  const short = typeof window !== "undefined" && !!window.matchMedia?.("(max-height: 800px)").matches;
+  const FOLD = view === null ? 8 : short ? 3 : 4;
+  // On a short sheet (1280 x 720) the overview of a step that has code cannot hold the story and the code at once: a button swaps one for the other.
+  const [codeFirst, setCodeFirst] = useState(false);
+  useEffect(() => setCodeFirst(false), [view, open]);
+  const folded = allFns.length > FOLD + 1 && !allShown;
+  const fns = folded ? allFns.slice(0, FOLD) : allFns;
   const notes = useLiveNotes(step.id);
   const live = view === null ? notes : [];
   const rendered = entries.some((e) => e.src?.rendered);
@@ -93,6 +108,9 @@ export function Drawer({ open, onClose, step, explainer, sources, target = null 
   const [codeAt, setCodeAt] = useState(0);
   useEffect(() => setCodeAt(0), [view, open]);
   const shownBlock = blocks[Math.min(codeAt, Math.max(0, blocks.length - 1))];
+  const swap = short && view === null && !!card?.flow && blocks.length > 0;
+  const story = !swap || !codeFirst;
+  const showCode = !swap || codeFirst;
 
   useEffect(() => {
     if (open && focusEntry.current && current) {
@@ -175,7 +193,10 @@ export function Drawer({ open, onClose, step, explainer, sources, target = null 
           <nav className="hood-list" aria-label="Components of this step">
             <ul>
               <li>
-                <button type="button" className="hood-item" aria-current={view === null ? "true" : undefined} onClick={() => setShown(null)}>
+                <button type="button" className="hood-item hood-overview" aria-current={view === null ? "true" : undefined} title="The whole step, end to end" onClick={() => setShown(null)}>
+                  <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false">
+                    <path d="M2 3.5h12 M2 8h12 M2 12.5h8" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+                  </svg>
                   This step
                 </button>
               </li>
@@ -189,7 +210,7 @@ export function Drawer({ open, onClose, step, explainer, sources, target = null 
             </ul>
           </nav>
         )}
-        <div className={`sheet-card${blocks.length === 0 ? " no-code" : ""}`}>
+        <div className={`sheet-card${blocks.length === 0 ? " no-code" : ""}`} data-overview={view === null && card?.flow ? "1" : undefined}>
           <div className="sheet-head">
             {card?.icon && (
               <span className="sheet-icon">
@@ -201,7 +222,32 @@ export function Drawer({ open, onClose, step, explainer, sources, target = null 
             </h2>
           </div>
           {card?.sentence && <p className="sheet-sentence">{card.sentence}</p>}
-          {card && card.facts.length > 0 && (
+          {story && view === null && card?.why && (
+            <p className="sheet-why">
+              <b>Why it matters</b> {card.why}
+            </p>
+          )}
+          {story && view === null && card?.flow && (
+            <dl className="sheet-flow" aria-label="The step end to end">
+              {FLOW_ROWS.map(({ key, label }) => (
+                <div key={key}>
+                  <dt>{label}</dt>
+                  <dd>{card.flow![key].replaceAll("{tile sources}", TILE_SOURCES_IN_WORDS)}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+          {story && fns.length > 0 && (
+            <div className="sheet-fns" role="group" aria-label="Functions">
+              <span className="fns-label">Functions</span>
+              {fns.map((f) => (
+                <a key={f.name} className="fn-chip" data-side={f.side} data-fn={f.name} href={f.href} target="_blank" rel="noreferrer" title={`${f.side === "geobrix" ? "GeoBrix" : "Databricks"} · docs`}>
+                  {f.name}
+                </a>
+              ))}
+            </div>
+          )}
+          {story && card && card.facts.length > 0 && (
             <ul className="sheet-facts" aria-label="Facts">
               {card.facts.map((f) => (
                 <li key={`${f.v} ${f.l}`} className="fact">
@@ -217,7 +263,12 @@ export function Drawer({ open, onClose, step, explainer, sources, target = null 
             </ul>
           )}
           {step.drawer?.find((d) => d.target === view && d.image)?.image && <ProductImage image={step.drawer!.find((d) => d.target === view && d.image)!.image!} />}
-          {blocks.length > 0 && (
+          {swap && (
+            <button type="button" className="sheet-swap" onClick={() => setCodeFirst((c) => !c)}>
+              {codeFirst ? "Show the story of the step" : "Show the code"}
+            </button>
+          )}
+          {blocks.length > 0 && showCode && (
             <div className="sheet-code">
               {blocks.length > 1 && (
                 <div className="code-switch" role="group" aria-label="Code of this component">
@@ -249,7 +300,16 @@ export function Drawer({ open, onClose, step, explainer, sources, target = null 
               </figure>
             </div>
           )}
-          {view === null && entries.length === 0 && live.length === 0 && components.length > 0 && <p className="sheet-hint">The code is by component: pick one above, or click the marker on it.</p>}
+          {view === null && entries.length === 0 && live.length === 0 && components.length > 0 && (
+            <p className="sheet-hint">
+              The code is in the tabs:{" "}
+              {components.map((c) => (
+                <button key={c.id} type="button" className="hint-link" aria-label={`Open the ${c.tab} tab`} onClick={() => setShown(c.id)}>
+                  {c.tab}
+                </button>
+              ))}
+            </p>
+          )}
           {rendered && (
             <p className="hood-note">Shown as deployed. The names are the bundle's defaults: the schema <code>strata</code> and the GeoBrix functions in <code>strata_gbx</code>; a deployment sets them with the bundle variables <code>catalog</code> and <code>schema</code>.</p>
           )}

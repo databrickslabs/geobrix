@@ -49,10 +49,11 @@ test("Lease B imagery and slope: every tile the view intersects loads, as the vi
   await openApp(page, { hash: hashOf("ras-tiles"), query: "e2e=1" });
   await settled(page);
   let over = await check(page, ["naip", "slope"]);
-  for (const [dx, dy] of [[-300, 0], [0, -170], [260, 120], [-90, 90]]) {
-    await page.mouse.move(640, 360);
+  // The step has its panel on the left and its legend on the right: the drags start and end on the map between them (a button released over a card is the card's).
+  for (const [dx, dy] of [[-210, 0], [0, -170], [200, 120], [-90, 90]]) {
+    await page.mouse.move(730, 360);
     await page.mouse.down();
-    await page.mouse.move(640 + dx, 360 + dy, { steps: 8 });
+    await page.mouse.move(730 + dx, 360 + dy, { steps: 8 });
     await page.mouse.up();
     over += await check(page, ["naip", "slope"]);
   }

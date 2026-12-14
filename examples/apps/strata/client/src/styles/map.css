@@ -208,3 +208,6 @@
 .ms-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--accent, #ff8a73) 28%, transparent); border-color: var(--accent, #ff8a73); }
 .ms-btn[data-building] { border-style: dashed; color: var(--text-muted); }
 .ms-btn small { font-weight: 400; }
+
+/* A panel over the map covers the left of it: the legend moves to the right, above the credit, where it can be read and its markers reached. */
+.app:has(.stage-panel.over-map) .map-legend { left: auto; right: var(--space-5); bottom: calc(var(--space-5) + 26px); }

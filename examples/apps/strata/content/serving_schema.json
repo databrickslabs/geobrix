@@ -329,7 +329,7 @@
           "name": "vertices_max",
           "type": "bigint",
           "nullable": true,
-          "comment": "The vertex count of the largest feature. Above 50,000 the feature is a monster polygon."
+          "comment": "The vertex count of the largest feature. From 50,000 vertices the feature is a complex polygon."
         },
         {
           "name": "parts_max",

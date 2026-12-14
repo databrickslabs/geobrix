@@ -18,5 +18,5 @@ test("formatClock pads minutes and seconds", () => {
 });
 
 test("the announcement names the act, the step and its title", () => {
-  expect(announcement(1, 2, "Click the monster polygon")).toBe("Act 1, step 3: Click the monster polygon");
+  expect(announcement(1, 2, "Click the complex polygon")).toBe("Act 1, step 3: Click the complex polygon");
 });

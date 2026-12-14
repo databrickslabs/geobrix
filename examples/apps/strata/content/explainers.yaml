@@ -11,6 +11,8 @@ basin-finished:
   headline: "One AOI, *every asset class*"
   lead: A lease-sized area of interest in the Permian Basin, read against wells, roads, watersheds and imagery in one governed place.
   hood:
+    why: "Puts every asset a lease is screened against on one map, so a site is judged in context instead of layer by layer."
+    flow: { in: "5 vector layers (14.6 GB, 52.1 M rows), 4 raster kinds and 35 stream and reservoir gauges.", runs: "The tiles task of the strata job (serverless) cuts the vector layers with gbx_st_asmvt_pyramid; the raster tasks cut the imagery.", stored: "One vector PMTiles archive on the Volume, about 130 MB, with a copy in Delta tile tables for the warehouse and RT.", reaches: "The map reads each tile from {tile sources}, by the footer's tile source; the gauge dots come from a live query." }
     headline: "Every asset class, one place"
     sentence: "Wells, roads, watersheds and imagery share one governed catalog, so one spatial join reads them all."
     side: databricks
@@ -53,6 +55,8 @@ reg-registry:
   headline: "The registry says *what each asset is*"
   lead: One row per asset, with its format, source CRS, row count, vertex counts and what was fixed on the way in. It is a governed table.
   hood:
+    why: "Shows what was loaded, in which format and CRS, and what had to be repaired, so a lease decision rests on data whose lineage is known."
+    flow: { in: "6 vector assets from shapefile, GeoJSON and file geodatabase: 14.6 GB and 52.1 M rows in all.", runs: "The bronze and silver stages of the strata pipeline (Lakeflow, serverless) read them and repair bad geometry with st_makevalid.", stored: "One governed table, registry: a row per asset with format, source CRS, rows, vertices and repairs (6 rows).", reaches: "The panel runs one SELECT of that table on the SQL warehouse and shows each row; nothing is computed in the browser." }
     headline: "One row per asset"
     sentence: "A governed table records each asset's format, CRS, row count, vertices and repairs."
     side: databricks
@@ -95,6 +99,8 @@ reg-monster:
   headline: "One polygon, *about 230,000 vertices*"
   lead: Click the largest surface polygon. It has about 230,000 vertices in more than 4,300 parts. Its edges follow the survey grid. Its stats come from the registry, not from drawing it.
   hood:
+    why: "Shows that the largest land parcel, 230,000 vertices of surveyed boundary, still draws and screens quickly, so no parcel is generalised away."
+    flow: { in: "One public-land polygon: 229,791 vertices in 4,338 parts, the largest BLM surface.", runs: "The strata pipeline (serverless) splits it with gbx_st_subdivide into 1,027 parts and tessellates them into 113,030 H3 chips.", stored: "Its 1,027 parts in a silver table, its 4 detail bands in the vector tiles, and its vertex counts in the registry row.", reaches: "The map draws the tile bands from {tile sources}; the figures beside it come from the registry table, not from drawing." }
     headline: "One polygon, 230,000 vertices"
     sentence: "GeoBrix cuts the largest federal polygon into 256-vertex parts along H3 cells for tiling."
     side: geobrix
@@ -106,6 +112,8 @@ reg-zoom:
   headline: "Basin to pad, *instant at every zoom*"
   lead: Each zoom level reads a simplified copy of the geometry. The preview stays fast from the basin down to a single pad.
   hood:
+    why: "Keeps the basin view fast from the whole play down to a single pad, so a screening session never waits on geometry."
+    flow: { in: "The layers of the basin map: the largest polygon alone has 229,791 vertices.", runs: "st_simplify cuts 4 detail bands (16,970 vertices at z5-7, 229,791 at z14-15), then gbx_st_asmvt_pyramid tiles each; the tiles task, serverless.", stored: "The vector PMTiles archive (about 130 MB) and its Delta copy: each zoom reads its own band.", reaches: "MapLibre asks {tile sources} for the tiles of the zoom it is at, so a pad opens as fast as the basin." }
     headline: "Simplified per zoom, instant"
     sentence: "ST_SIMPLIFY cuts four detail bands, so a pad opens as fast as the whole basin."
     side: databricks
@@ -155,10 +163,12 @@ ras-file:
 
 ras-tiles:
   headline: "Pad-level imagery, *and its stats*"
-  lead: On Lease B, the Pecos breaks, the tiles sharpen as you zoom, and coral is a grade over 10%. The panel counts those same pixels for the lease.
+  lead: Zoom and the tiles sharpen; coral is a grade over 10%, and the panel counts those same pixels.
   hood:
+    why: "Shows a lease's slope and cover before a pad is staked, so steep, costly ground is seen without a site visit."
+    flow: { in: "NAIP imagery (2 flights, 0.3-0.6 m pixels) and the 10 m DEM, whose slope COG is 2,087 MB.", runs: "The raster tiles task (serverless) renders imagery with gbx_rst_xyzpyramid and slope with gbx_rst_slope; the stats are one SQL function on the warehouse.", stored: "naip and slope PMTiles on the Volume (97 MB and 146 MB) with Delta copies, and 6 rows of lease stats in aoi_raster_stats_preset.", reaches: "The map reads its tiles from {tile sources}; the panel is one SELECT of the preset table, 2.0 s on the warehouse." }
     headline: "Imagery, slope and lease stats"
-    sentence: "GeoBrix renders imagery and slope into tiles, and one SQL function counts the same pixels for any lease."
+    sentence: "GeoBrix renders imagery and slope into tiles, and one SQL function counts the same pixels on Lease B."
     side: geobrix
     icon: image
     facts: [{ v: "z12-17", l: "NAIP zooms" }, { v: "z8-14", l: "slope zooms" }, { v: "10 m", l: "DEM pixel" }, { v: "2.0 s", l: "preset-lease report", size: "screening" }]
@@ -168,6 +178,8 @@ ras-terrain:
   headline: "The Pecos breaks, *in 3D*"
   lead: Lease B, where the ground climbs, lifted from the elevation tiles with the aerial photo laid over it, heights drawn 5 times taller. Tilt and turn the map.
   hood:
+    why: "Lets the team see how steep and rough the ground is, in 3D, before a crew goes, which sets the cost of roads and pads."
+    flow: { in: "The 10 m DEM of Lease B (a 2,087 MB slope COG) and the NAIP photo laid over it.", runs: "The terrain tiles task (serverless): gbx_rst_terrainpyramid packs the heights into terrain-RGB tiles, z8-14; the map lifts them 5 times.", stored: "Terrain PMTiles on the Volume (21.9 MB, 741 tiles) with a Delta copy in the terrain tile table.", reaches: "MapLibre reads the terrain tiles from {tile sources}, like any raster source, and draws the 3D ground." }
     headline: "Terrain tiles, lifted in 3D"
     sentence: "GeoBrix packs the 10 m elevation into terrain tiles, and the map lifts the ground 5 times taller."
     side: geobrix
@@ -179,6 +191,8 @@ ras-change:
   headline: "New ground, *before and after*"
   lead: The same ground in two NAIP flights. Drag the handle to uncover the older one; the lit polygons are ground the newer flight shows and the older one does not. Hover one for its size and nearest well.
   hood:
+    why: "Finds pads and roads built since 2012 that no permit explains, so compliance and land teams see unrecorded disturbance."
+    flow: { in: "Two NAIP flights over Lease A, 2012 and 2024, and the wells table for the nearest-well test.", runs: "The change task (serverless) compares the flights in 2.4 m blocks with GeoBrix map algebra; the product turns what changed into 275 polygons.", stored: "Change PMTiles (4.6 MB, z10-16) on the Volume, and the polygons with acres and nearest well in a Delta table.", reaches: "The map reads the change tiles from {tile sources} and draws the 2012 flight on a second map; a hover reads the polygon's row by id." }
     headline: "Change found by comparing flights"
     sentence: "GeoBrix compares two NAIP flights in 2.4 m blocks, and the product turns what changed into polygons."
     side: geobrix
@@ -190,6 +204,8 @@ ras-micro:
   headline: "The ground's *small shapes*"
   lead: Pads, roads and berms stand a metre or two high. The 1 m elevation less its 30 m average shows them, shaded, over the photo or on bare ground.
   hood:
+    why: "Shows pads, roads and berms a metre high that the photo hides, so a survey finds existing disturbance before a new one is planned."
+    flow: { in: "The 1 m elevation of Lease A, and the 30 m average taken from it.", runs: "The relief tiles task (serverless) subtracts the 30 m average, colours the difference with gbx_rst_color_relief and shades it into tiles, z14-17.", stored: "lrm and lrm_naip PMTiles on the Volume (8.4 MB and 9.3 MB).", reaches: "The relief switch shows the tiles alone or over the photo; the map reads them from {tile sources}." }
     headline: "Local relief from lidar"
     sentence: "GeoBrix takes a 30 m average from the 1 m elevation, colours the difference, and shades it into tiles."
     side: geobrix
@@ -201,6 +217,8 @@ ras-bands:
   headline: "Same ground, *other bands*"
   lead: NAIP also records near-infrared. Switch the photo to false-colour infrared, where plants are red, or to NDVI, for 2012 and 2024. On one shared ramp, 2024 is much drier.
   hood:
+    why: "Shows which ground is greening or drying between flights, so reclamation and drought stress are seen from space without a visit."
+    flow: { in: "4-band NAIP (red, green, blue, near-infrared) for 2012 and 2024.", runs: "The relief tiles tasks (serverless) compute NDVI with gbx_rst_ndvi and the false-colour picture, then tile each with gbx_rst_xyzpyramid.", stored: "True-colour, false-colour and NDVI PMTiles for both flights on the Volume: 6 archives of 5.8 to 8.8 MB, with the NAIP flights.", reaches: "The bands switch picks one layer and one flight; the map reads those tiles from {tile sources}." }
     headline: "Bands the eye cannot see"
     sentence: "GeoBrix reads the near-infrared band of NAIP and writes false-colour and NDVI tiles for two flights."
     side: geobrix
@@ -212,6 +230,8 @@ ras-methane:
   headline: "Methane from space, *matched to the wells and pads nearby*"
   lead: NASA's EMIT instrument saw these plumes from the space station. A plume near a well is a lead to check on the ground, not an attribution.
   hood:
+    why: "Points a crew at the wells and pads nearest a plume the satellite saw: a lead to check on the ground, not an attribution."
+    flow: { in: "NASA EMIT methane plume complexes (the strongest peaks at 14,384 ppm·m), and the wells and pads near them.", runs: "The emit tiles task colours the enhancement raster with gbx_rst_color_relief and tiles it, cuts the plume outlines, and counts what lies within 1 km in one SQL join.", stored: "emit_ch4 and emit_plumes PMTiles on the Volume, and a table of the assets near each plume (38 wells within 1 km of the strongest).", reaches: "The map reads the two tilesets from {tile sources}, and one live query for the wells and pads within 1 km of the strongest plume, 38 wells." }
     headline: "Plumes tiled, with what is near"
     sentence: "For the strongest plume: the wells and pads within 1 km are counted, and the nearest well is measured."
     side: geobrix
@@ -223,6 +243,8 @@ ras-scale-change:
   headline: "The whole of Loving and Ward, *changed*"
   lead: The same comparison of two flights, over two whole counties. Zoom in past the first tiles to see each polygon and hover one for its size and nearest well.
   hood:
+    why: "Scales the change screen from one lease to two counties, so a land team can look for unrecorded disturbance across a whole position."
+    flow: { in: "282 NAIP files of Loving and Ward counties (101.6 GB read per flight pair), and the wells for the nearest-well test.", runs: "12 serverless scale_change tasks run the same chain, map algebra then polygonize; scale_change_polygons joins the parts and tiles them.", stored: "6,836 polygons in a Delta table, and change_aoi_s PMTiles (20.6 MB, z10-16) on the Volume.", reaches: "The map reads the polygon tiles from {tile sources}; the headline is one row of scale_change_summary, and dots stand in below z10." }
     headline: "The change chain, at county scale"
     sentence: "GeoBrix runs the same chain over every flight file of two counties, in parts, and tiles the polygons."
     side: geobrix
@@ -234,6 +256,8 @@ ras-viewshed:
   headline: "What can see *the proposed pad*"
   lead: Lease B, and the ground a structure on the proposed pad can be seen from, out to ten kilometres. Hover the shaded ground for the numbers, or the pad for what stands on it.
   hood:
+    why: "Shows what a proposed pad can be seen from, so visual impact and setbacks are checked before a permit goes in."
+    flow: { in: "The 10 m DEM of Lease B and a proposed pad: a 10 m structure, a 10 km radius.", runs: "The terrain tiles task (serverless): gbx_rst_viewshed marks the ground that can see the pad, 334 visible regions, and tiles it.", stored: "Viewshed PMTiles (178 KB) on the Volume, and the visible acres in a Delta table.", reaches: "The map reads the tiles from {tile sources}; a hover reads the pixel under the cursor, and the card is one row of viewshed_summary." }
     headline: "Viewshed from a point"
     sentence: "GeoBrix marks the ground a structure on the pad can be seen from, and the map shows it as tiles."
     side: geobrix
@@ -245,6 +269,8 @@ ras-contours:
   headline: "Contours and *elevation bands*"
   lead: Lease B as lines every ten metres and bands every fifty, cut from the same elevation grid. Hover a line or a band for its height.
   hood:
+    why: "Gives engineers the contours and bands they design roads and pads against, cut from the same elevation grid as the map."
+    flow: { in: "The 10 m DEM: 10 m lines on the lease, 50 m lines over the basin.", runs: "The terrain tiles task (serverless): gbx_rst_contour traces the lines, gbx_rst_isoband fills the bands, and gbx_st_asmvt_pyramid tiles both.", stored: "Contours PMTiles (10.3 MB, z8-14) on the Volume, with a Delta copy: 15,019 line rows.", reaches: "The map reads the vector tiles from {tile sources}; a hover reads the height from the feature's own fields." }
     headline: "Contours and bands from the DEM"
     sentence: "GeoBrix traces a line at each height step and fills the bands between them, then tiles both."
     side: geobrix
@@ -282,6 +308,8 @@ tel-replay:
   headline: "Live gauges, *pulsing on the map*"
   lead: Start the replay and each reading lights its gauge. The freshness counter shows how current the table is.
   hood:
+    why: "Shows stream and reservoir readings land and light the map as they arrive, so field and water teams see conditions as they are."
+    flow: { in: "Readings of 35 gauges: 1,647 replayed, one every 300 ms.", runs: "The app's Zerobus client sends each reading as JSON straight to the table, with no message bus; the dots query reads the newest per gauge with st_x and st_y.", stored: "A Delta table, telemetry_raw: the payload as VARIANT with an ingest time, 4,815 rows.", reaches: "The map polls the newest reading per gauge on RT, draws each as a dot coloured by trend, and pulses the ones that just arrived." }
     headline: "Live dots from a table"
     sentence: "Each reading lights its gauge on the map, and the freshness counter shows how current the table is."
     side: databricks
@@ -293,6 +321,8 @@ tel-variant:
   headline: "Semi-structured, *queried in place*"
   lead: The payload lands as a VARIANT column. Paths with the colon operator reach into it, with no schema to define first.
   hood:
+    why: "Lets analysts read a new sensor field the day it appears, with no schema change, so telemetry stays useful as devices change."
+    flow: { in: "JSON payloads of about 200 characters from 35 gauges: 4,815 rows.", runs: "Zerobus lands each payload as VARIANT; a SELECT with colon paths, the shorthand of variant_get, reads fields in place on the warehouse or RT.", stored: "The telemetry_raw table (4,815 rows): the payload as VARIANT, the gauge id and the ingest time.", reaches: "The panel runs the same SELECT on DBSQL (440 ms p50) and on RT (189 ms p50) and shows both." }
     headline: "Schema-free JSON, queried in place"
     sentence: "The payload lands as VARIANT, and colon paths read fields with no schema defined first."
     side: databricks
@@ -338,6 +368,8 @@ eng-compare:
   headline: "The same AOI, *three latencies*"
   lead: The full report runs on the warehouse. Point lookups run under load on Lakehouse//RT, which is in Public Preview. A saved AOI and a spatial query run on Postgres.
   hood:
+    why: "Shows which engine answers which question, so a team puts the full report on the warehouse and the lookups on RT or Postgres."
+    flow: { in: "The screening report reads 22 metrics of a lease from wells, roads, watersheds, gauges and the rasters.", runs: "screen_aoi runs on the SQL warehouse (2.0 s preset, 15 s drawn); keyed lookups run on Lakehouse RT; a saved area and its PostGIS count run on Lakebase.", stored: "Delta tables for the report, 3 synced tables in Lakebase, and one saved_aoi row for each area saved.", reaches: "The panel calls the app's engine routes: the Statement Execution API for the warehouse and RT, a Postgres connection for Lakebase." }
     headline: "Same AOI, three latencies"
     sentence: "The report runs on the warehouse, lookups under load on Lakehouse//RT, and saved AOIs on Postgres."
     side: databricks
@@ -370,6 +402,8 @@ eng-tiles:
   headline: "The same map, *served by an engine*"
   lead: Switch the tile source from the volume archive to the warehouse to Lakehouse//RT, which is in Public Preview. Watch the footer.
   hood:
+    why: "Shows the same map served by three engines, so a team picks the store that fits its latency and governance needs."
+    flow: { in: "The basin's tilesets: 680 MB of tiles in all.", runs: "gbx_tiles_write writes each tile once into a Delta table, and gbx_tiles_to_pmtiles makes the Volume archive from it.", stored: "Tile tables in Unity Catalog (680 MB), PMTiles archives on the Volume, and a copy on RT.", reaches: "The footer picks the source, {tile sources}; the tile route returns the same bytes and names its source in a header." }
     headline: "One tile, three sources"
     sentence: "The footer switches tile source; the bytes are identical from the Volume, the warehouse and RT."
     side: databricks
@@ -385,6 +419,8 @@ eng-screening:
   headline: "The whole basin, *screened*"
   lead: "Every lease-sized square of seven counties, scored on eight classes of asset: active wells, permitted wells, pipelines, storage tanks, power lines, buildings, roads and leases. A square with all eight scores 8. Hover one to see which it has, pick one of the best ten to fly to it, and read the best one three ways."
   hood:
+    why: "Ranks lease-sized squares of seven counties on the assets that drive cost and risk, so a lease is picked from the basin, not guessed."
+    flow: { in: "9 input tables of wells, buildings, tanks, pipelines, power lines, roads and leases: 36.3 M rows.", runs: "scale_screening is one SQL statement on the warehouse: it bins each asset into 0.04-degree cells and scores 8 classes.", stored: "A table of 3,485 screened cells, and the scale_screened function that returns the best ones.", reaches: "The map draws the cell table; a hover reads the cell; the best-cells list is one call of the function." }
     headline: "Lease-sized areas, screened in one statement"
     sentence: "One statement scores each grid square on eight classes of asset, so a lease can be picked from the basin."
     side: databricks
@@ -396,6 +432,8 @@ agent-genie:
   headline: "Ask across *every asset class*"
   lead: One question in plain language. It works because the columns are typed and the catalog carries the meaning.
   hood:
+    why: "Lets a land or compliance analyst ask a lease question in plain language and check the SQL behind the answer."
+    flow: { in: "121 column comments and 5 served functions over typed tables of wells, pads, pipelines and change polygons.", runs: "Genie writes SQL over those tables and runs it on the SQL warehouse; the demo asks two questions, 13.6 s and 26 s.", stored: "Nothing new: Genie reads the governed tables (121 commented columns), and keeps the question with its SQL in the conversation.", reaches: "The panel calls the Genie conversation API and shows the answer beside the SQL that produced it." }
     headline: "Ask in plain language"
     sentence: "Genie writes the SQL over typed, commented tables and shows its query beside the answer."
     side: databricks
@@ -510,6 +548,8 @@ architecture-scale:
   headline: "How much data *is in play*"
   lead: Size, rows and files for each asset class, what the pipeline took to build it, and the longest single run of each step. The numbers are read from the scale tables, not typed.
   hood:
+    why: "Shows how much data, work and money the demo took, measured rather than claimed, so a team can size its own run."
+    flow: { in: "The scale tables: size, rows and files of every table, volume and archive (146 GB, 52.8 M rows in all).", runs: "scale_stats (serverless) lists each object's size and rows; the billing system tables give what each job cost.", stored: "3 plain tables the app reads: scale_stats, scale_summary and bigger_runs.", reaches: "The Data in play chip and this panel read them with one SELECT each, on RT." }
     headline: "Scale, measured not typed"
     sentence: "A job writes the size of every table, volume and archive into three plain tables that the app reads."
     side: databricks

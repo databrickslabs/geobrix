@@ -88,7 +88,7 @@ acts:
         drawer:
           - { target: stage-bronze, tab: "Bronze", headline: "Bronze reads files, keeps lineage", sentence: "Each source is a streaming table read with a GeoBrix reader, and every file keeps a FILE row.", side: geobrix, icon: file, facts: [{ v: "19", l: "streaming tables" }, { v: "FILE", l: "row per file" }], docs: https://docs.databricks.com/aws/en/dlt/, file: examples/notebooks/strata/lakeflow/transformations/_bronze.py, start: "SPECS = [", lang: python }
           - { target: stage-silver, tab: "Silver", headline: "Silver checks what bronze read", sentence: "Tables are cleaned to valid geometry and one CRS, with expectations that count a failing row, never lose it.", side: databricks, icon: table, facts: [{ v: "12", l: "tables" }, { v: "13", l: "expectations" }], docs: https://docs.databricks.com/aws/en/dlt/, file: examples/notebooks/strata/lakeflow/transformations/silver_scale.py, start: "def _expect(rules):", lang: python }
-          - { target: stage-gold, tab: "Registry", headline: "The registry and the parts", sentence: "The registry describes each source, and a monster polygon is cut into parts with GeoBrix.", side: geobrix, icon: polygon, facts: [{ v: "2", l: "registries" }, { v: "4", l: "detail bands" }], docs: https://docs.databricks.com/aws/en/dlt/, file: examples/notebooks/strata/lakeflow/transformations/monster.py, start: "def monster_parts", lang: python }
+          - { target: stage-gold, tab: "Registry", headline: "The registry and the parts", sentence: "The registry describes each source, and a complex polygon is cut into parts with GeoBrix.", side: geobrix, icon: polygon, facts: [{ v: "2", l: "registries" }, { v: "4", l: "detail bands" }], docs: https://docs.databricks.com/aws/en/dlt/, file: examples/notebooks/strata/lakeflow/transformations/monster.py, start: "def monster_parts", lang: python }
           - { target: stage-tiles, tab: "Tiles", headline: "Tiles from the tables", sentence: "The silver geometry and the rasters are cut into web tiles, written to tables and to PMTiles files.", side: geobrix, icon: layers, facts: [{ v: "3", l: "tile tables" }, { v: "z5-15", l: "vector zooms" }], docs: https://docs.databricks.com/aws/en/dlt/, file: examples/notebooks/strata/lakeflow/tiles/_vector.py, start: "def tile_rows", lang: python }
           - { target: stage-telemetry, tab: "Telemetry", headline: "Readings, checked as they arrive", sentence: "A streaming table reads the Zerobus table, sets bad payloads aside, and keeps the latest of each gauge.", side: databricks, icon: stream, facts: [{ v: "3", l: "datasets" }, { v: "Zerobus", l: "source" }], docs: https://docs.databricks.com/aws/en/dlt/, file: examples/notebooks/strata/lakeflow/transformations/telemetry.py, start: "def telemetry_rejects", lang: python }
           - { target: pipeline-ui, tab: "As Lakeflow", headline: "The graph, in Lakeflow", sentence: "Lakeflow draws the same datasets as one graph, with each dataset's rows and expectations.", side: databricks, icon: engines, facts: [{ v: "36", l: "datasets" }, { v: "13", l: "expectations" }], docs: https://docs.databricks.com/aws/en/dlt/, image: { src: lakeflow-graph.png, alt: "The Strata pipeline graph in the Lakeflow Declarative Pipelines editor", label: "Lakeflow pipeline graph — product UI screenshot" }, file: examples/notebooks/strata/lakeflow/transformations/registry.py, start: "@dp.materialized_view(name=\"assets\"", lang: python }
@@ -100,6 +100,7 @@ acts:
         kind: map
         title: The finished picture
         seconds: 75
+        functions: [gbx_st_asmvt_pyramid]
         explainer: basin-finished
         view: { center: [-103.6, 31.9], zoom: 7 }
         layers: [surface, roads, wells, pipelines, watersheds, gauges]
@@ -120,6 +121,7 @@ acts:
         kind: panel
         title: The registry table
         seconds: 40
+        functions: [st_makevalid]
         explainer: reg-registry
         panel: registry-table
       - id: reg-types
@@ -132,7 +134,7 @@ acts:
         skim: true
       - id: reg-monster
         kind: map
-        title: Click the monster polygon
+        title: Click the most complex polygon
         seconds: 50
         explainer: reg-monster
         drawer:
@@ -145,6 +147,7 @@ acts:
         kind: map
         title: Basin to pad
         seconds: 45
+        functions: [st_simplify, gbx_st_asmvt_pyramid]
         explainer: reg-zoom
         view: { center: [-103.84, 32], zoom: 12.93 }
         layers: [surface, roads, wells]
@@ -223,7 +226,6 @@ acts:
         seconds: 75
         explainer: ras-tiles
         drawer:
-          - { file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql, start: "slope_tile AS (", end: "cover_tile AS (", lang: sql }
           - target: imagery
             tab: Imagery
             headline: "Aerial tiles from NAIP"
@@ -303,7 +305,6 @@ acts:
         # the camera looks away from the gap between the two imagery windows.
         view: { center: [-103.84, 31.9], zoom: 13.4, pitch: 72, bearing: 100 }
         drawer:
-          - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def terrain_call(dem_path)", lang: python }
           - target: terrain
             tab: Terrain
             headline: "Terrain-RGB tiles of the DEM"
@@ -324,7 +325,6 @@ acts:
         layers: [imagery, naip2012, change]
         view: { center: [-103.84, 32], zoom: 13.1 }
         drawer:
-          - { file: examples/notebooks/strata/lakeflow/transformations/change.py, start: "def made_by(cal,", end: "# The outputs of a lease and the steps", inclusive: true, lang: python }
           - { file: examples/notebooks/strata/lakeflow/tiles/_change.py, start: "CHANGE_TILES_CALL = (", lang: python }
           - target: change
             tab: New ground
@@ -404,7 +404,6 @@ acts:
         drawer:
           - { file: examples/notebooks/strata/lakeflow/tiles/scale_change.py, start: "def derive(spark, c, part, parts):", lang: python }
           - { file: examples/notebooks/strata/lakeflow/tiles/scale_change.py, start: "def polygons_sql(pieces, wells, out):", lang: python }
-          - { file: examples/notebooks/strata/lakeflow/transformations/change.py, start: "def made_by(cal,", end: "# The outputs of a lease and the steps", inclusive: true, lang: python }
           - target: scale_change
             tab: Two counties
             headline: "The same chain, over two counties"
@@ -438,7 +437,6 @@ acts:
         layers: [relief, viewshed]
         view: { center: [-103.84, 31.9], zoom: 10.6, fit: { bounds: [-103.95, 31.81, -103.74, 31.99], maxZoom: 11.5 } }
         drawer:
-          - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def viewshed_call(dem_path, pad=None)", lang: python }
           - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def viewshed_tiles_call(viewshed_path)", lang: python }
           - target: viewshed
             tab: Viewshed
@@ -472,7 +470,6 @@ acts:
         layers: [isobands, contours]
         view: { center: [-103.84, 31.9], zoom: 12.6 }
         drawer:
-          - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def contours_call(dem_path)", lang: python }
           - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def contours_tiles_call()", lang: python }
           - target: contours
             tab: Contours
@@ -504,7 +501,6 @@ acts:
         diagram: raster-pipeline
         reveals: 3
         drawer:
-          - { file: examples/notebooks/strata/lakeflow/transformations/change.py, start: "def made_by(cal,", end: "# The outputs of a lease and the steps", inclusive: true, lang: python }
           - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def terrain_call(dem_path)", lang: python }
           - target: land
             tab: Land
@@ -580,6 +576,7 @@ acts:
         kind: map
         title: Start the replay
         seconds: 65
+        functions: [st_x, st_y]
         explainer: tel-replay
         view: { center: [-103.6, 31.9], zoom: 8 }
         layers: [gauges]
@@ -589,6 +586,7 @@ acts:
         kind: panel
         title: The VARIANT payload
         seconds: 60
+        functions: [variant_get]
         explainer: tel-variant
         panel: variant-inspector
         drawer:
@@ -625,6 +623,7 @@ acts:
         kind: panel
         title: The same AOI on three engines
         seconds: 105
+        functions: [st_intersects]
         explainer: eng-compare
         panel: engine-compare
         layout: wide
@@ -671,6 +670,7 @@ acts:
         kind: map
         title: The map served by an engine
         seconds: 65
+        functions: [gbx_tiles_write, gbx_tiles_to_pmtiles]
         explainer: eng-tiles
         aoi_switch: true
         view: { center: [-103.84, 32], zoom: 12 }
@@ -683,8 +683,6 @@ acts:
         view: { center: [-103.7, 31.75], zoom: 6.7 }
         layers: [screening, pipelines, wells]
         drawer:
-          - { file: examples/notebooks/strata/lakeflow/serving/scale_screening.sql, start: "-- points: binned by arithmetic", end: "scored AS (", inclusive: true, lang: sql }
-          - { file: examples/notebooks/strata/lakeflow/serving/scale_screening.py, start: "def function_sql(fq):", lang: python }
           - target: screening
             tab: Screening
             headline: "Every cell, one statement"
@@ -730,6 +728,7 @@ acts:
         kind: panel
         title: Ask across every asset class
         seconds: 105
+        functions: [st_intersects]
         explainer: agent-genie
         panel: agent-panel
         layout: wide

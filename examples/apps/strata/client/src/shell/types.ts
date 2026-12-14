@@ -37,6 +37,8 @@ export interface DrawerSource {
   facts?: { v: string; l: string; size?: string }[];
   docs?: string;
   icon?: string;
+  /** Functions this code calls that are not in its shown range (a name the manifest or config/product_functions.json knows); the rest are read from the code. */
+  functions?: string[];
   file: string;
   start: string;
   end?: string;
@@ -100,6 +102,8 @@ export interface Step {
   lease?: "hero" | "escarpment";
   /** A step the presenter can pass over quickly: lighter in the footer, and skipped by the arrows while Skim is on. */
   skim?: boolean;
+  /** Functions the step calls that are in none of its drawer's ranges (the rest are read from the code the drawer shows). */
+  functions?: string[];
   /** The honest time to land the step, in seconds. The act script must give one; the critical path and the act's minutes come from it. */
   seconds?: number;
 }

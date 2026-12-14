@@ -52,7 +52,7 @@ test("the marker opens the drawer at the node's entry, with the focus on it; the
   await dialog(page).getByRole("button", { name: "Load", exact: true }).click();
   await expect(dialog(page).locator("pre code")).toContainText("rst_tooverlappingtiles");
   await dialog(page).getByRole("button", { name: "This step" }).click();
-  await expect(dialog(page)).toContainText("pick one above");
+  await expect(dialog(page)).toContainText("The code is in the tabs");
   await page.keyboard.press("Escape");
   await expect(dialog(page)).toBeHidden();
 });

@@ -8,7 +8,7 @@
 //     (for example `def check_file`). A signature that spans lines is included up to its closing bracket.
 // start must match exactly one line of the file.
 // A missing file or marker fails the build; with --dev it becomes a placeholder entry.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -114,7 +114,70 @@ export async function loadHighlighter() {
   };
 }
 
-export function extractAll(acts, { root, readFile = (p) => readFileSync(p, "utf8"), strict = true, highlight }) {
+/**
+ * The functions a piece of code calls, for the "Functions" row of the drawer: derived from the code that is shown, so the row cannot drift from it.
+ * GeoBrix: a `gbx_*` name that the manifest or the docs know, and a Python API call (`rx.rst_slope(...)` is `gbx_rst_slope`). Product: a name
+ * from config/product_functions.json (Databricks `st_*`, `h3_*`, `ai_*`, and the PostGIS calls Lakebase runs). Comments and docstrings are not calls.
+ */
+export function stripComments(code, lang) {
+  if (lang === "python") return code.replace(/"""[\s\S]*?"""/g, "").replace(/'''[\s\S]*?'''/g, "").replace(/#[^\n]*/g, "");
+  if (lang === "sql") return code.replace(/--[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, "");
+  return code.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+}
+
+const PY_APIS = "rx|rasterx|vx|vectorx|gx|gridx|bng|px|pmtiles";
+
+export function functionsIn(code, lang, index) {
+  const text = stripComments(code, lang);
+  const found = [];
+  const add = (name, at) => {
+    if (!found.some((f) => f.name === name)) found.push({ name, at });
+  };
+  for (const m of text.matchAll(/\bgbx_[a-z0-9_]+\b/g)) if (index.geobrix.has(m[0])) add(m[0], m.index);
+  for (const m of text.matchAll(new RegExp(`\\b(?:${PY_APIS})\\.([a-z][a-z0-9_]*)\\s*\\(`, "g"))) if (index.geobrix.has(`gbx_${m[1]}`)) add(`gbx_${m[1]}`, m.index);
+  for (const m of text.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)) {
+    const n = m[1].toLowerCase();
+    if (!n.startsWith("gbx_") && index.product.has(n)) add(n, m.index);
+  }
+  return found.sort((a, b) => a.at - b.at).map((f) => f.name);
+}
+
+const slug = (h) => h.toLowerCase().replace(/[^\w\s-]/g, "").trim().replace(/\s+/g, "-");
+
+/** Every function name the app may name: the GeoBrix ones with the docs anchor of each, and the product ones with their page. */
+export function loadFunctionIndex({ repoRoot, appDir }) {
+  const geobrix = new Map();
+  const dir = join(repoRoot, "docs/docs/api");
+  if (existsSync(dir)) {
+    for (const file of readdirSync(dir).filter((f) => f.endsWith(".mdx"))) {
+      const page = `https://databrickslabs.github.io/geobrix/docs/api/${file.replace(/\.mdx$/, "")}`;
+      let heading = null;
+      for (const line of readFileSync(join(dir, file), "utf8").split("\n")) {
+        const h = /^#{2,4}\s+(.+?)\s*$/.exec(line);
+        if (h) {
+          const explicit = /\{#([\w-]+)\}\s*$/.exec(h[1]);
+          heading = { id: explicit ? explicit[1] : slug(h[1].replace(/`/g, "")) };
+          const own = /(gbx_[a-z0-9_]+)/.exec(h[1]);
+          if (explicit && own && !geobrix.has(own[1])) geobrix.set(own[1], { href: `${page}#${explicit[1]}`, anchor: explicit[1], file });
+        }
+        const g = /BEGIN GENERATED (gbx_[a-z0-9_]+):/.exec(line);
+        if (g && heading && !geobrix.has(g[1])) geobrix.set(g[1], { href: `${page}#${heading.id}`, anchor: heading.id, file });
+      }
+    }
+  }
+  const product = new Map(Object.entries(JSON.parse(readFileSync(join(appDir, "config/product_functions.json"), "utf8")).functions).map(([k, href]) => [k, { href }]));
+  return { geobrix, product };
+}
+
+/** A function name as a chip: its side and the page it links to; null for a name the index does not know. */
+export function chipOf(name, index) {
+  const g = index.geobrix.get(name);
+  if (g) return { name, side: "geobrix", href: g.href };
+  const p = index.product.get(name.toLowerCase());
+  return p ? { name: name.toLowerCase(), side: "databricks", href: p.href } : null;
+}
+
+export function extractAll(acts, { root, readFile = (p) => readFileSync(p, "utf8"), strict = true, highlight, fnIndex }) {
   const out = {};
   for (const act of acts) {
     for (const step of act.steps) {
@@ -126,7 +189,8 @@ export function extractAll(acts, { root, readFile = (p) => readFileSync(p, "utf8
           // A SQL template is shown as the deployed function reads; `rendered` lets the drawer say where the names come from.
           const shown = d.lang === "sql" && /\{\{\w+\}\}/.test(code) ? renderSql(code, d.file) : code;
           const html = highlight?.(shown, d.lang);
-          out[key] = { file: d.file, lang: d.lang, code: shown, ...(shown !== code ? { rendered: true } : {}), ...(html !== undefined ? { html } : {}) };
+          const functions = fnIndex ? functionsIn(shown, d.lang, fnIndex) : [];
+          out[key] = { file: d.file, lang: d.lang, code: shown, ...(shown !== code ? { rendered: true } : {}), ...(html !== undefined ? { html } : {}), ...(functions.length ? { functions } : {}) };
         } catch (err) {
           if (strict) throw new Error(`step ${step.id}: ${err.code === "ENOENT" ? `file ${d.file} does not exist` : err.message}`);
           out[key] = { file: d.file, lang: d.lang, code: "", missing: true };
@@ -152,9 +216,14 @@ async function main(argv) {
   }
   const { parse } = await import("yaml");
   const acts = parse(readFileSync(join(appDir, "content/acts.yaml"), "utf8")).acts;
-  const out = extractAll(acts, { root: repoRoot, strict: !dev, highlight: await loadHighlighter() });
+  const fnIndex = loadFunctionIndex({ repoRoot, appDir });
+  const out = extractAll(acts, { root: repoRoot, strict: !dev, highlight: await loadHighlighter(), fnIndex });
   mkdirSync(dirname(target), { recursive: true });
   writeFileSync(target, JSON.stringify(out, null, 2) + "\n");
+  // Every function the drawer names, with its side and its docs page: the derived ones and those a step or an entry lists by hand.
+  const named = new Set([...Object.values(out).flatMap((v) => v.functions ?? []), ...acts.flatMap((a) => a.steps.flatMap((st) => [...(st.functions ?? []), ...(st.drawer ?? []).flatMap((d) => d.functions ?? [])]))]);
+  const chips = Object.fromEntries([...named].sort().flatMap((n) => { const c = chipOf(n, fnIndex); return c ? [[n, c]] : []; }));
+  writeFileSync(join(dirname(target), "functions.json"), JSON.stringify(chips, null, 2) + "\n");
   const missing = Object.values(out).filter((v) => v.missing).length;
   console.log(`extract_sources: ${Object.keys(out).length} snippets${missing ? `, ${missing} missing (dev)` : ""}`);
   return 0;

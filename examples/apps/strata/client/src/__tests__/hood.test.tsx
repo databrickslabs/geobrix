@@ -71,7 +71,9 @@ describe("the schema of a target", () => {
   const base = { file: "f.py", start: "x", lang: "python" };
   const card = (extra: object = {}) => ({ ...base, target: "load", tab: "Load", headline: "Load the tiles", sentence: "Tiles are loaded in one pass.", side: "geobrix", facts: [{ v: "1", l: "tile" }, { v: "2", l: "tiles" }], ...extra });
   test("a target with a card is valid, later entries of it carry no card, and an entry with no target is the step's", () => {
-    expect(check([card(), { ...base, target: "load" }, base])).toBe("");
+    expect(check([card(), { ...base, target: "load" }, { ...base, start: "def whole" }])).toBe("");
+    // The code of "This step" is never the code of a tab.
+    expect(check([card(), { ...base, target: "load" }, base])).toMatch(/the code of "This step" .* is the code of a tab/);
   });
   test("a target needs a whole card", () => {
     expect(check([{ ...base, target: "load" }])).toMatch(/target load: needs a headline[\s\S]*needs a sentence[\s\S]*needs a tab[\s\S]*side must be[\s\S]*needs 2 to 4 facts/);
@@ -295,10 +297,26 @@ describe("the drawer", () => {
     expect(code()).toEqual(["code of a.py"]);
   });
 
+  test("the overview tab carries its own class, apart from the tabs of the components; it shows why, the step end to end and the functions", () => {
+    const withMore = { ...explainer, hood: { ...hood, why: "Why it is useful, in one sentence.", flow: { in: "1 thing goes in.", runs: "A function runs.", stored: "2 rows are kept.", reaches: "The map reads them." } } };
+    const chips = { gbx_rst_slope: { name: "gbx_rst_slope", side: "geobrix", href: "https://databrickslabs.github.io/geobrix/docs/api/raster-functions#rst_slope" }, st_area: { name: "st_area", side: "databricks", href: "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions" } };
+    const st: Step = { ...step, functions: ["gbx_rst_slope", "st_area"] };
+    render(<Drawer open onClose={() => undefined} step={st} explainer={withMore} sources={sources as never} chips={chips as never} target={null} />);
+    const [overview, ...tabs] = items();
+    expect(overview.textContent).toBe("This step");
+    expect(overview.classList.contains("hood-overview")).toBe(true);
+    for (const t of tabs) expect(t.classList.contains("hood-overview")).toBe(false);
+    expect(text(".sheet-why")).toContain("Why it is useful");
+    expect([...container.querySelectorAll(".sheet-flow dt")].map((e) => e.textContent)).toEqual(["Goes in", "Runs", "Stored", "Reaches the map"]);
+    const fns = [...container.querySelectorAll<HTMLAnchorElement>(".fn-chip")];
+    expect(fns.map((a) => [a.textContent, a.dataset.side, a.getAttribute("href")?.startsWith("https://")])).toEqual([["gbx_rst_slope", "geobrix", true], ["st_area", "databricks", true]]);
+  });
+
   test("a step with components and no step-level code says to pick one", () => {
     const only: Step = { ...step, drawer: step.drawer!.slice(1) };
     render(drawer(null, only));
-    expect(container.textContent).toContain("pick one above");
+    expect(container.textContent).toContain("The code is in the tabs");
+    expect([...container.querySelectorAll(".hint-link")].map((b) => b.textContent)).toEqual(["Load:", "Operate:"]);
   });
 
   test("code is shown highlighted when the build highlighted it, and plain when it did not", () => {

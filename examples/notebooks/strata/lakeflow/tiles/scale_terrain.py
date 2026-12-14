@@ -482,8 +482,9 @@ def tiles(spark, c):
     fq = f"{c['catalog']}.{c['schema']}"
     os.makedirs(p["tiles"], exist_ok=True)
     t0 = time.time()
+    underlay = timed("UNDERLAY 10 m over AOI-S", lambda: aoi_underlay(spark, c, aoi), PHASE_LIMIT_S["coarse"])
     say("DEM COGs: start")
-    dem = dem_cogs(spark, c)
+    dem = dem_cogs(spark, c, underlay, aoi)
     say(f"DEM {dem}: the 1 m tiles as COGs with overviews ({time.time() - t0:.0f}s)")
     terrain_jobs = dem_jobs(dem, aoi)
     say(f"TERRAIN pyramid: start, {len(terrain_jobs)} jobs")
@@ -553,7 +554,7 @@ def wait_for(paths_, tries=12, wait=5.0, exists=os.path.exists, sleep=time.sleep
     return missing
 
 
-def dem_cogs(spark, c):
+def dem_cogs(spark, c, underlay, aoi):
     """`cogs/scale/dem1m_cog.vrt`: the 3DEP 1 m tiles made COGs with overviews (the `cog_gbx` writer, one task each) and one
     `mint_vrt` of them over the 10 m DEM (`terrain_source`). The tiles as published have no overviews, so a web tile of z14 or coarser would read its window at 1 m: over
     the read cap (a z11 window at 1 m is 1.8 GB decoded; refused). COGs already made are kept."""
@@ -579,23 +580,84 @@ def dem_cogs(spark, c):
     bad = unreadable(cogs)
     if bad or late:
         raise RuntimeError(f"{len(cogs)} DEM COGs for {len(files)} tiles, {len(late)} not on the Volume after a minute, {len(bad)} that do not open. Fix: remove those and run the tiles step again.")
-    return terrain_source(cogs, f"{os.path.dirname(os.path.dirname(p['dem']))}/dem_10m.cog", vrt)
+    return terrain_source(cogs, underlay, vrt, windows=job_windows_utm(aoi))
 
 
-def terrain_source(cogs, dem_10m, vrt):
-    """`vrt`, the terrain tiles' source: the 10 m DEM first and the 1 m COGs `cogs` on top (newest last), at 1 m, minted again when
-    its members or their order change. A later source paints over an earlier one where it has heights, so every pixel the 10 m
-    DEM covers has a height: where no 1 m tile reaches (Reeves County, beside AOI-S), `gbx_rst_terrainpyramid` would write its
-    `nodata_height`, 0 m, an 800 m pit in 3D. The same rule the relief follows: the coarser height where the finer has none."""
+def terrain_source(cogs, underlay, vrt, windows=()):
+    """`vrt`, the terrain tiles' source: the 10 m `underlay` first and the 1 m COGs `cogs` on top (newest last), at 1 m, minted again
+    when its members or their order change. A later source paints over an earlier one where it has heights, so every pixel the
+    underlay covers has a height: where no 1 m tile reaches (Reeves and Pecos counties, beside AOI-S), `gbx_rst_terrainpyramid` would
+    write its `nodata_height`, 0 m, an 800 m pit in 3D. The same rule the relief follows: the coarser height where the finer has none.
+    The underlay must cover every job window (`windows`, boxes in EPSG:26913), or the task stops with a Fix."""
     from databricks.labs.gbx.ds._mosaic import mint_vrt
     from land.scale_task import vrt_members
 
-    if not os.path.exists(dem_10m):
-        raise SystemExit(f"{dem_10m} is not there. Fix: run the raster_tiles task of strata_lf_job (it makes the 10 m DEM COG).")
-    members = [dem_10m, *cogs]
+    if not os.path.exists(underlay):
+        raise SystemExit(f"{underlay} is not there. Fix: run the tiles step again (it lands the 10 m DEM over AOI-S first).")
+    gaps = uncovered(underlay, windows)
+    if gaps:
+        raise SystemExit(f"{underlay} does not cover {len(gaps)} terrain job windows, for example {gaps[0]}: those pixels would be 0 m. "
+                         "Fix: remove it, and run the tiles step again to land it over the windows' box.")  # fmt: skip
+    members = [underlay, *cogs]
     if vrt_members(vrt) != [os.path.basename(f) for f in members] or not lists_overviews(vrt):
         mint_vrt(members, out=vrt, resolution=1.0)
     return vrt
+
+
+def uncovered(raster, windows):
+    """The boxes of `windows` (EPSG:26913) that the valid footprint box of `raster` does not hold."""
+    import rasterio
+
+    with rasterio.open(raster) as d:
+        b = d.bounds
+    return [w for w in windows if not (b.left <= w[0] and b.bottom <= w[1] and b.right >= w[2] and b.top >= w[3])]
+
+
+def underlay_bbox(aoi, pad_deg=0.01):
+    """The lon/lat box of every terrain job window over `aoi` (`dem_jobs`), with a margin: the box the 10 m underlay is landed over."""
+    import shapely
+
+    boxes = [shapely.from_wkt(j.geom).bounds for j in dem_jobs("", aoi)]
+    return (min(b[0] for b in boxes) - pad_deg, min(b[1] for b in boxes) - pad_deg, max(b[2] for b in boxes) + pad_deg, max(b[3] for b in boxes) + pad_deg)
+
+
+def job_windows_utm(aoi):
+    """The terrain job windows over `aoi` as boxes in EPSG:26913."""
+    import shapely
+    from rasterio.warp import transform_bounds
+
+    return [transform_bounds("EPSG:4326", R.UTM, *shapely.from_wkt(j.geom).bounds, densify_pts=21) for j in dem_jobs("", aoi)]
+
+
+def aoi_underlay(spark, c, aoi):
+    """`cogs/scale/dem_10m_aoi_s.cog`: the 3DEP 10 m DEM over the box of every terrain job window (`underlay_bbox`), landed with
+    `DemDownloader` and warped onto UTM 13N at 10 m (`raster.grid_warp`, as the basin's dem_10m.cog is made). The basin DEM stops
+    at 102.8 W, short of Ward's SE tiles. Kept when it is there and covers the windows."""
+    from databricks.labs.gbx.ds._mosaic import mint_vrt
+    from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_dir
+    from databricks.labs.gbx.sample import DemDownloader
+
+    p = paths(c)
+    out = f"{os.path.dirname(p['dem'])}/dem_10m_aoi_s.cog"
+    if os.path.exists(out) and not uncovered(out, job_windows_utm(aoi)):
+        say(f"UNDERLAY {out} covers every job window: kept")
+        return out
+    bbox = underlay_bbox(aoi)
+    raw = f"{os.path.dirname(os.path.dirname(os.path.dirname(p['dem'])))}/raw/scale/dem10_aoi_s"
+    rows = DemDownloader().download(bbox, raw, resolution="finest", spark=spark).collect()
+    bad = [r for r in rows if not r.is_out_file_valid]
+    if bad or not rows:
+        raise RuntimeError(f"{len(bad)} of {len(rows)} 10 m DEM tiles did not land as valid files. Fix: run the tiles step again.")
+    scratch = new_local_temp_dir("strata_underlay_")
+    work = f"{os.path.dirname(p['dem'])}/.work_underlay"
+    try:
+        vrt = mint_vrt(sorted(r.out_file_path for r in rows), out=f"{work}/dem10_4269.vrt")
+        out = R.grid_warp(spark, vrt, bbox, os.path.dirname(out), "dem_10m_aoi_s", scratch, work, R.DEM_RES_M, resampling="bilinear", as_float=True)
+        remove_soon(work)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    say(f"UNDERLAY {out}: {len(rows)} 3DEP 10 m tiles over {tuple(round(v, 3) for v in bbox)}, {os.path.getsize(out) / 1e6:.0f} MB")
+    return out
 
 
 def newest_last(files, dem_vrt):

@@ -381,7 +381,7 @@ def test_the_terrain_mosaic_reads_the_10m_dem_where_no_1m_tile_has_a_height(tmp_
     for f in (ten, one):
         with rasterio.open(f, "r+") as d:
             d.build_overviews([2, 4], Resampling.average)
-    vrt = S.terrain_source([str(one)], str(ten), str(tmp_path / "dem1m_cog.vrt"))
+    vrt = S.terrain_source([str(one)], str(ten), str(tmp_path / "dem1m_cog.vrt"), windows=[(640050, 3479650, 640350, 3479950)])
     assert S.lists_overviews(vrt)  # the low zooms still read an overview, not the 1 m pixels
     with rasterio.open(vrt) as d:
         assert d.res == (1.0, 1.0)
@@ -393,6 +393,33 @@ def test_the_terrain_mosaic_reads_the_10m_dem_where_no_1m_tile_has_a_height(tmp_
     from land.scale_task import vrt_members
 
     assert vrt_members(vrt) == ["dem_10m.cog", one.name]  # the 10 m DEM first
+
+
+def test_the_underlay_must_cover_every_job_window(tmp_path):
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_origin
+
+    ten = tmp_path / "dem_10m_aoi_s.cog"
+    with rasterio.open(ten, "w", driver="GTiff", width=10, height=10, count=1, dtype="float32", crs="EPSG:26913",
+                       transform=from_origin(640000, 3480000, 10, 10), nodata=-9999) as d:  # fmt: skip
+        d.write(np.full((1, 10, 10), 790.0, "float32"))
+    assert S.uncovered(str(ten), [(640010, 3479910, 640090, 3479990)]) == []
+    far = (712000, 3457000, 713000, 3458000)  # the corner of Ward's SE tiles in Pecos County, east of the basin DEM
+    assert S.uncovered(str(ten), [far]) == [far]
+    with pytest.raises(SystemExit, match="does not cover"):
+        S.terrain_source([], str(ten), str(tmp_path / "t.vrt"), windows=[far])
+
+
+def test_the_underlay_box_is_the_union_of_the_terrain_job_windows():
+    aoi = box(-103.99, 31.08, -102.79, 32.0)
+    jobs = S.dem_jobs("/v/dem1m_cog.vrt", aoi)
+    import shapely
+
+    w, s_, e, n = S.underlay_bbox(aoi)
+    for j in jobs:
+        b = shapely.from_wkt(j.geom).bounds
+        assert w <= b[0] and s_ <= b[1] and e >= b[2] and n >= b[3]
 
 
 def test_every_terrain_job_reads_its_window_under_the_cap_with_the_underlay():

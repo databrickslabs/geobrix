@@ -4,9 +4,10 @@
   "huc",
   "name"
  ],
- "federal_land": [
+ "public_land": [
   "name",
-  "mang_name",
+  "owner_class",
+  "owner_name",
   "acres",
   "hero"
  ],

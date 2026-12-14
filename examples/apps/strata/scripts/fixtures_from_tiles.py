@@ -46,6 +46,9 @@ TILESETS = {
     "hillshade": ("hillshade",),
     "slope": ("slope",),
     # The raster lane's tilesets, cut once they are on the Volume (a missing archive is skipped, never made up): the app lists them as building until then.
+    # NASA EMIT methane (the emit task of the tiles job: on the workspace where the plumes are made, `--volume` of that workspace)
+    "emit_ch4": ("emit_ch4",),
+    "emit_plumes": ("emit_plumes",),
     "cir_2012": ("cir_2012",),
     "cir_2024": ("cir_2024",),
     "ndvi_2012": ("ndvi_2012",),

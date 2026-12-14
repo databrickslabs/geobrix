@@ -1,6 +1,6 @@
 // What a tooltip says about a thing on the map: a title and up to three label/value rows, from the fields the tiles and the
 // queries really carry. A field the data does not hold reads "—", never "null" and never a bare empty.
-import type { ChangeRow, ViewshedRow, WellPoint } from "../shared";
+import type { ChangeRow, PlumeRow, ViewshedRow, WellPoint } from "../shared";
 import { CELLS_SOURCE } from "./cells";
 import { LAYER_TIPS, TEXAS_NOTE } from "./layers";
 import type { GaugePoint } from "./liveGauges";
@@ -37,7 +37,7 @@ const operatorOf = (v: unknown): string => {
 const words = (s: string): string => s.replace(/_/g, " ");
 
 /** The style layer ids of a layer def are `strata-<id>[-part]`; the tiles' own layer names map to the defs. */
-export const DEF_OF_SOURCE_LAYER: Record<string, string> = { public_land: "surface", federal_land: "surface", watersheds: "watersheds", pipelines: "pipelines", roads: "roads", wells: "wells", change: "change", contour_50m: "contours", contour_10m: "contours", isoband_200m: "isobands", isoband_50m: "isobands" };
+export const DEF_OF_SOURCE_LAYER: Record<string, string> = { emit_plumes: "emit_plumes", public_land: "surface", federal_land: "surface", watersheds: "watersheds", pipelines: "pipelines", roads: "roads", wells: "wells", change: "change", contour_50m: "contours", contour_10m: "contours", isoband_200m: "isobands", isoband_50m: "isobands" };
 
 type Props = Record<string, unknown> | null | undefined;
 
@@ -53,7 +53,7 @@ export function flights(r: Pick<ChangeRow, "first_year" | "last_year"> | undefin
 }
 
 /** The card of a vector-tile feature, by the tile layer it came from. Null for a layer the card does not know. `change` finds the table row of a change polygon by its id. */
-export function tileCard(sourceLayer: string, props: Props, change?: (id: string) => ChangeRow | undefined): FeatureCard | null {
+export function tileCard(sourceLayer: string, props: Props, change?: (id: string) => ChangeRow | undefined, plume?: (id: string) => PlumeRow | undefined): FeatureCard | null {
   const p = props ?? {};
   switch (sourceLayer) {
     case "contour_50m":
@@ -81,6 +81,21 @@ export function tileCard(sourceLayer: string, props: Props, change?: (id: string
           { l: "Acres", v: num(p.acres ?? row?.acres, 1) },
           { l: "Between", v: flights(row) },
           { l: "Nearest well", v: row ? wellDistance(row.nearest_well_m) : DASH },
+        ],
+      };
+    }
+    case "emit_plumes": {
+      // A methane plume seen from space, and what is near it. A plume near a well is a lead, not an attribution: no operator is ever named.
+      const row = plume && p.emit_id != null ? plume(String(p.emit_id)) : undefined;
+      const rate = show(p.emission_rate_kg_hr);
+      const near = row?.nearest_well_m;
+      return {
+        layer: "emit_plumes",
+        title: p.observed ? `Methane plume, ${show(p.observed)}` : "Methane plume",
+        rows: [
+          { l: "Peak", v: p.max_conc_ppmm == null ? DASH : `${num(p.max_conc_ppmm)} ppm·m` },
+          { l: "Rate", v: rate === DASH ? "no wind-matched rate" : `${num(p.emission_rate_kg_hr)} kg/h` },
+          { l: "Near", v: `${num(p.wells_near) === DASH ? "0" : num(p.wells_near)} wells, ${num(p.pads_near) === DASH ? "0" : num(p.pads_near)} pads${near == null ? "" : `; nearest well ${near < 1 ? "inside the plume" : `${num(near)} m`}`}` },
         ],
       };
     }

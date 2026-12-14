@@ -100,6 +100,10 @@ export const OWNER_CLASSES = ["BLM", "Other federal", "NM State Trust", "TX PSF 
 export const MINERALS_CLASS = "TX PSF minerals (surface sold)";
 export const TEXAS_NOTE = "Texas has little federal land; state and university trust land is shown instead";
 
+/** The methane ramp of the EMIT tiles (`lakeflow/tiles/_emit.py` RAMP): ppm·m, with the alpha of each stop; a test keeps it equal. */
+export const EMIT_RAMP: [number, [number, number, number], number][] = [[0, [254, 224, 139], 0], [100, [254, 224, 139], 150], [300, [253, 141, 60], 200], [900, [215, 48, 39], 225], [2400, [165, 0, 38], 240], [5000, [103, 0, 13], 255]];
+export const EMIT_UNIT = "ppm·m";
+
 /** The NAIP vintages of the timelapse over Lease A: one tile archive for each (`naip_lease_a_<year>`), every two years. */
 export const TIMELAPSE_YEARS: readonly number[] = [2012, 2014, 2016, 2018, 2020, 2022, 2024];
 export const timelapseTileset = (year: number): string => `naip_lease_a_${year}`;
@@ -128,6 +132,9 @@ export const LAYER_DEFS: Record<string, LayerDef> = {
   relief: { id: "relief", tileset: "terrain", kind: "relief", order: 1.2 },
   imagery: { id: "imagery", tileset: "naip", kind: "raster", order: 0 },
   // The older flight, drawn by a second map over this one and cut at the swipe handle.
+  // Methane seen from space (NASA EMIT plume complexes, coloured by GeoBrix): the enhancement as a picture, and the outline of each plume with what is near it.
+  emit_ch4: { id: "emit_ch4", tileset: "emit_ch4", kind: "raster", order: 5.9, optional: true },
+  emit_plumes: { id: "emit_plumes", tileset: "emit_plumes", kind: "vector", sourceLayer: "emit_plumes", order: 5.95, optional: true },
   // The raster lane's layers: tiles that may not be made yet. Until a tileset is there the layer is not drawn and the legend says it is building.
   cir_2012: { id: "cir_2012", tileset: "cir_2012", kind: "raster", order: 0.2, optional: true },
   cir_2024: { id: "cir_2024", tileset: "cir_2024", kind: "raster", order: 0.2, optional: true },
@@ -179,6 +186,8 @@ export function roadWidth(scale: number, zoomFactor: number): unknown[] {
 
 /** What a layer is called in the layer list, where it has a marker. */
 export const LAYER_LABELS: Record<string, string> = {
+  emit_ch4: "Methane (EMIT)",
+  emit_plumes: "Methane plumes",
   cir_2012: "False-colour infrared, 2012",
   cir_2024: "False-colour infrared, 2024",
   ndvi_2012: "NDVI, 2012",
@@ -239,6 +248,7 @@ export type RasterLegend =
   | { kind: "ramp"; stops: { at: string; color: string }[]; unit?: string; label?: string }
   | { kind: "image"; label: string };
 export const RASTER_LEGEND: Record<string, RasterLegend> = {
+  emit_ch4: { kind: "ramp", stops: EMIT_RAMP.filter((r) => r[0] > 0).map((r) => ({ at: r[0] === 5000 ? "5,000+" : r[0].toLocaleString("en-US"), color: `rgba(${r[1][0]},${r[1][1]},${r[1][2]},${(r[2] / 255).toFixed(2)})` })), unit: EMIT_UNIT, label: "NASA EMIT, JPL" },
   cir_2012: { kind: "image", label: "Near-infrared as red: vegetation is red" },
   cir_2024: { kind: "image", label: "Near-infrared as red: vegetation is red" },
   ndvi_2012: rampOf(NDVI_STOPS, [-1, 0, 0.1, 0.25, 1], "NDVI"),
@@ -262,6 +272,8 @@ export const LEGEND_NOTES: Record<string, string> = { surface: TEXAS_NOTE };
 
 /** What a layer is, for its chip's tooltip: a label and a line. */
 export const LAYER_TIPS: Record<string, string> = {
+  emit_ch4: "Methane (EMIT)\nNASA EMIT methane enhancement from the space station, in ppm·m: a lead to check on the ground",
+  emit_plumes: "Methane plumes\nThe outline of each plume, with the wells and pads within 1 km",
   cir_2012: "False-colour infrared, 2012\nNAIP near-infrared as red: healthy vegetation is red",
   cir_2024: "False-colour infrared, 2024\nNAIP near-infrared as red: healthy vegetation is red",
   ndvi_2012: "NDVI, 2012\nThe greenness of the ground from the red and near-infrared bands of NAIP",
@@ -332,6 +344,14 @@ export function styleLayers(def: LayerDef, theme: MapTheme = "dark"): Record<str
       return [{ id: "strata-terrain-shade", type: "hillshade", source, paint: { "hillshade-exaggeration": 0.35, "hillshade-shadow-color": theme === "light" ? "#3a3a44" : "#05080a", "hillshade-highlight-color": "#ffffff", "hillshade-accent-color": "#222831" } }];
     case "relief":
       return [{ id: "strata-relief", type: "hillshade", source, paint: { "hillshade-exaggeration": 0.55, "hillshade-shadow-color": theme === "light" ? "#3a3a44" : "#05080a", "hillshade-highlight-color": "#ffffff", "hillshade-accent-color": "#222831" } }];
+    case "emit_ch4":
+      return [{ id: "strata-emit_ch4", type: "raster", source, paint: { "raster-opacity": 1, "raster-fade-duration": 150 } }];
+    case "emit_plumes":
+      // The outline of each plume: a line in the orange of the ramp, a faint fill so a plume is easy to point at.
+      return [
+        { id: "strata-emit_plumes-fill", type: "fill", ...base, paint: { "fill-color": c.coral, "fill-opacity": 0.06 } },
+        { id: "strata-emit_plumes-line", type: "line", ...base, paint: { "line-color": c.coral, "line-opacity": 0.95, "line-width": ["interpolate", ["linear"], ["zoom"], 6, 0.6 * b, 12, 1.6 * b] } },
+      ];
     case "cir_2012":
     case "cir_2024":
     case "ndvi_2012":

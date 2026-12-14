@@ -133,3 +133,41 @@ describe("the timelapse", () => {
     expect(dom({ years: [2014, 2024], year: 2024, changeYears: changePairFor([2014, 2024]) }).querySelector(".tl-change")).toBeNull();
   });
 });
+
+describe("the methane layers (NASA EMIT)", () => {
+  const emit = readFileSync(resolve(HERE, "../../../../../notebooks/strata/lakeflow/tiles/_emit.py"), "utf8");
+
+  test("the ramp is the emit task's own, in ppm m, and the legend names its stops", async () => {
+    const { EMIT_RAMP } = await import("../map/layers");
+    const m = /^RAMP = \(([\s\S]*?)\n\)/m.exec(emit)!;
+    const py = [...m[1].matchAll(/\((\d+), \((\d+), (\d+), (\d+)\), (\d+)\)/g)].map((x) => [Number(x[1]), [Number(x[2]), Number(x[3]), Number(x[4])], Number(x[5])]);
+    expect(EMIT_RAMP).toEqual(py);
+    const e = legendEntries(["emit_ch4"], { theme: "dark", zoom: 12, tilesets: { emit_ch4: {} } })[0];
+    expect(e.swatches[0]).toMatchObject({ kind: "ramp", unit: "ppm·m" });
+    expect((e.swatches[0] as { stops: { at: string }[] }).stops.map((s) => s.at)).toEqual(["100", "300", "900", "2,400", "5,000+"]);
+    expect(legendEntries(["emit_ch4", "emit_plumes"], { theme: "dark", zoom: 12, tilesets: {} }).every((x) => x.building)).toBe(true);
+  });
+
+  test("a plume's tooltip says its peak, its rate (or that no wind matched), what is near, and never an operator", async () => {
+    const { tileCard } = await import("../map/featureCards");
+    const props = { emit_id: "1438381489_CH4_PlumeComplex-4715", observed: "2025-08-12", max_conc_ppmm: 14384, wells_near: 38, pads_near: 0 };
+    const c = tileCard("emit_plumes", props, undefined, () => ({ emit_id: "x", nearest_well_m: 0, active_wells_near: 18 }))!;
+    expect(c.layer).toBe("emit_plumes");
+    expect(c.title).toBe("Methane plume, 2025-08-12");
+    expect(c.rows).toEqual([{ l: "Peak", v: "14,384 ppm·m" }, { l: "Rate", v: "no wind-matched rate" }, { l: "Near", v: "38 wells, 0 pads; nearest well inside the plume" }]);
+    const rated = tileCard("emit_plumes", { ...props, emission_rate_kg_hr: 1250.4 }, undefined, () => ({ emit_id: "x", nearest_well_m: 212.6, active_wells_near: 3 }))!;
+    expect(rated.rows[1]).toEqual({ l: "Rate", v: "1,250 kg/h" });
+    expect(rated.rows[2].v).toContain("nearest well 213 m");
+    expect(JSON.stringify([c, rated])).not.toMatch(/operator/i);
+    expect(c.rows.length).toBeLessThanOrEqual(3);
+  });
+
+  test("no operator anywhere in what the app ships for the plumes: the tile fields, the meta query, its fixture, the step text", () => {
+    const app = resolve(HERE, "../../..");
+    expect(readFileSync(resolve(app, "config/queries/emit_plumes_meta.sql"), "utf8").replace(/^--.*$/gm, "")).not.toMatch(/operator|asset_name/i);
+    expect(readFileSync(resolve(app, "fixtures/queries/emit_plumes_meta.json"), "utf8")).not.toMatch(/operator|asset_name/i);
+    const step = readFileSync(resolve(app, "content/explainers.yaml"), "utf8").split("\nras-methane:")[1].split("\n\n")[0];
+    expect(step).not.toMatch(/operator/i);
+    expect(step).toMatch(/lead to check on the ground, not an attribution/);
+  });
+});

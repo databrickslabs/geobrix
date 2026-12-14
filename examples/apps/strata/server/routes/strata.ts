@@ -12,7 +12,7 @@ import { registerPrivateRoutes } from "./private.js";
  */
 export const TILESET_TYPES: Record<string, TileType> = { vector_basin: "mvt", naip: "webp", hillshade: "webp", slope: "png", terrain: "png", naip_2012: "webp", change: "mvt", viewshed: "png", contours: "mvt", change_aoi_s: "mvt", slope_aoi_s: "png", terrain_aoi_s: "png",
   // The raster lane's tilesets: NAIP in false colour and NDVI for two vintages, Lease A's local relief, the basin's shaded relief, and one archive for each NAIP vintage of the timelapse.
-  cir_2012: "webp", cir_2024: "webp", ndvi_2012: "webp", ndvi_2024: "webp", lrm: "webp", lrm_naip: "webp", relief_basin: "webp",
+  emit_ch4: "png", emit_plumes: "mvt", cir_2012: "webp", cir_2024: "webp", ndvi_2012: "webp", ndvi_2024: "webp", lrm: "webp", lrm_naip: "webp", relief_basin: "webp",
   ...Object.fromEntries([2012, 2014, 2016, 2018, 2020, 2022, 2024].map((y) => [`naip_lease_a_${y}`, "webp" as TileType])) };
 export const TILESETS = Object.keys(TILESET_TYPES);
 

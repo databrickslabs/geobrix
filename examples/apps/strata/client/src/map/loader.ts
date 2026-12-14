@@ -1,6 +1,6 @@
 import hero from "../../../config/hero_aoi.json";
 import type { QueryClient, Row } from "../queries/client";
-import type { ChangeRow, LayerState, ScreeningCell, TilesetInfo, ViewshedRow, WellPoint } from "../shared";
+import type { ChangeRow, LayerState, PlumeRow, ScreeningCell, TilesetInfo, ViewshedRow, WellPoint } from "../shared";
 import { toCell } from "./cells";
 import { resolveLayers, tilesetsOf } from "./layers";
 import { LruMap } from "./lru";
@@ -106,6 +106,7 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
   let changeRows: Held<ChangeRow[]> | null = null;
   let aoiSRows: Held<{ rings: [number, number][][]; dots: { lon: number; lat: number; acres: number }[] }> | null = null;
   let aoiSMeta: Held<ChangeRow[]> | null = null;
+  let plumeRows: Held<PlumeRow[]> | null = null;
   let yearRows: Held<{ older: string; newer: string } | null> | null = null;
   let cellRows: Held<ScreeningCell[]> | null = null;
   const layerSets = new LruMap<string, Held<LayerState>>(LOADER_AREAS);
@@ -176,6 +177,20 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
       },
     );
 
+  const plumes = () =>
+    hold(
+      plumeRows,
+      () =>
+        queries.run("emit_plumes_meta").then((r) =>
+          r.rows
+            .filter((x) => x.emit_id != null)
+            .map((x) => ({ emit_id: String(x.emit_id), nearest_well_m: x.nearest_well_m == null || x.nearest_well_m === "" ? null : Number(x.nearest_well_m), active_wells_near: x.active_wells_near == null || x.active_wells_near === "" ? null : Number(x.active_wells_near) })),
+        ),
+      (h) => {
+        plumeRows = h;
+      },
+    );
+
   const cells = () =>
     hold(
       cellRows,
@@ -219,6 +234,13 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
         return [];
       });
       state.changes = [...(state.changes ?? []), ...meta];
+    }
+    // The tooltip of a methane plume reads the table for its distance to the nearest well: a failed query (the table is only where the plumes are made) leaves the tiles to draw.
+    if (defs.some((d) => d.id === "emit_plumes")) {
+      state.plumes = await plumes().catch(() => {
+        forget();
+        return [];
+      });
     }
     if (defs.some((d) => d.id === "scale_change")) {
       const over = await scaleChange().catch(() => {

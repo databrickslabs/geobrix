@@ -382,6 +382,15 @@ acts:
         timelapse: true
         drawer:
           - { file: examples/notebooks/strata/lakeflow/tiles/scale_timelapse.py, start: "def tiles(spark, c):", lang: python }
+      - id: ras-methane
+        kind: map
+        title: Methane from space, matched to the wells
+        seconds: 60
+        explainer: ras-methane
+        layers: [emit_ch4, emit_plumes, wells]
+        view: { center: [-103.8343, 31.8079], zoom: 12.5 }
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/tiles/_emit.py, start: "RASTER_CALL = (", lang: python }
       - id: ras-bands
         kind: map
         title: Same ground, other bands

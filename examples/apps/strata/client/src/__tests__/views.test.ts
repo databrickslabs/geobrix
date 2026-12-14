@@ -59,7 +59,7 @@ describe("the views that show the AOI", () => {
   test("no raster step is about Lease A's slope: the slope, terrain and viewshed beats are on the steep lease", () => {
     for (const s of steps.values()) {
       // The change since the older flight, the local relief of the lidar, the timelapse and the bands are Lease A's: the flat lease, with the wells.
-      if (!s.id.startsWith("ras-") || s.kind === "architecture" || ["ras-change", "ras-scale-change", "ras-micro", "ras-timelapse", "ras-bands"].includes(s.id)) continue;
+      if (!s.id.startsWith("ras-") || s.kind === "architecture" || ["ras-change", "ras-scale-change", "ras-micro", "ras-timelapse", "ras-bands", "ras-methane"].includes(s.id)) continue;
       expect(s.lease, s.id).toBe("escarpment");
       expect(JSON.stringify(s.view?.center), s.id).toBe(JSON.stringify([BOXES.escarpment.centre[0], BOXES.escarpment.centre[1]].map((n) => Math.round(n * 1e4) / 1e4)));
     }

@@ -291,7 +291,12 @@ describe("the cards read the fields the real tiles have", () => {
     const bandFields = named(/layer\.kind == "line" else (\{[^}]*\})/);
     expect(lineFields).toEqual(["elev", "interval", "major"]);
     expect(bandFields).toEqual(["lower", "upper", "band"]);
-    const fields: Record<string, string[]> = { ...(real.public_land ? {} : { public_land: PUBLIC_LAND }), ...real, change: changeFields, contour_50m: lineFields, contour_10m: lineFields, isoband_200m: bandFields, isoband_50m: bandFields };
+    // The methane plumes' tile properties are the emit task's own (`tiles/_emit.py` ATTRS, the property of each first): no operator among them.
+    const emitSrc = readFileSync(resolve(app, "../../notebooks/strata/lakeflow/tiles/_emit.py"), "utf8");
+    const emitFields = [...emitSrc.slice(emitSrc.indexOf("ATTRS = ("), emitSrc.indexOf("\n)\n", emitSrc.indexOf("ATTRS = ("))).matchAll(/\("(\w+)", "\w+", "\w+"\)/g)].map((x) => x[1]);
+    expect(emitFields).toEqual(["emit_id", "observed", "max_conc_ppmm", "emission_rate_kg_hr", "wells_near", "pads_near"]);
+    // The surface under its old name: a tileset not yet rebuilt carries it, and its card reads these.
+    const fields: Record<string, string[]> = { federal_land: ["name", "mang_name", "acres", "hero"], emit_plumes: emitFields, ...(real.public_land ? {} : { public_land: PUBLIC_LAND }), ...real, change: changeFields, contour_50m: lineFields, contour_10m: lineFields, isoband_200m: bandFields, isoband_50m: bandFields };
     const cardSrc = readFileSync(resolve(here, "../map/featureCards.ts"), "utf8");
     const tile = cardSrc.slice(cardSrc.indexOf("export function tileCard"), cardSrc.indexOf("/** A raster layer under the mouse"));
     // Several tile layers may share a card (`case "a": case "b": return ...`): the block of the last label holds what they read.

@@ -150,8 +150,8 @@ describe("pnpm timing", () => {
     const steps = (parse(readFileSync(path.join(APP, "content", "acts.yaml"), "utf8")) as { acts: TimedAct[] }).acts.flatMap((a) => a.steps).map((s) => s.id);
     for (const id of steps) expect(out, id).toContain(id);
     expect(out).toMatch(/Timing of the recording rehearsal-timing/);
-    expect(out).toMatch(/Critical path: planned 31:05, rehearsed \d+:\d\d \([+-]\d+:\d\d\)/);
-    expect(out).toMatch(/Full run:\s+planned 38:20/);
+    expect(out).toMatch(/Critical path: planned 32:05, rehearsed \d+:\d\d \([+-]\d+:\d\d\)/);
+    expect(out).toMatch(/Full run:\s+planned 39:20/);
     // The two skim steps are marked and are not on the critical path.
     expect(out).toMatch(/reg-types \*/);
     expect(out).toMatch(/reg-lods \*/);

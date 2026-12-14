@@ -72,6 +72,14 @@ export interface ScreeningCell {
 }
 
 /** What the loader resolves for a set of layers: the tilesets they need and the live points to draw. */
+/** What an EMIT plume's tile does not carry, from the `emit_plumes` table (no operator: a plume is a lead, not an attribution). */
+export interface PlumeRow {
+  emit_id: string;
+  /** Metres to the nearest well; 0 when a well is inside the outline. */
+  nearest_well_m: number | null;
+  active_wells_near: number | null;
+}
+
 export interface LayerState {
   /** The layer ids in force, in stacking order. */
   ids: string[];
@@ -79,6 +87,8 @@ export interface LayerState {
   wells: WellPoint[];
   /** The change polygons' table rows, while the change layer is on: the tooltip reads what the tiles do not carry. */
   changes?: ChangeRow[];
+  /** The EMIT plumes' table rows, while the plume layer is on: the tooltip reads the distance to the nearest well. */
+  plumes?: PlumeRow[];
   /** The two flights the change is between (`change_summary`: the older year and the newer), for the swipe handle. */
   changeYears?: { older: string; newer: string };
   /** The screened cells of the basin, while the screening layer is on. */

@@ -12,7 +12,7 @@ import hero from "../../../config/hero_aoi.json";
 import { isNearFirst, type Corner, type DrawEvent } from "../draw/machine";
 import type { TileSource } from "../shell/Footer";
 import type { View } from "../shell/types";
-import type { ChangeRow, LayerState, ScreeningCell, TilesetInfo, ViewshedRow } from "../shared";
+import type { ChangeRow, LayerState, PlumeRow, ScreeningCell, TilesetInfo, ViewshedRow } from "../shared";
 import { BASEMAP_LAYER, BASEMAP_SOURCE, basemapSource, downWarning, Health, makeBasemapProtocol, type BasemapId } from "./basemap";
 import { planCamera, prefersReducedMotion } from "./camera";
 import { cellsGeoJson, CELLS_SOURCE, PICK_SOURCE } from "./cells";
@@ -453,6 +453,7 @@ export const createMapController: ControllerFactory = async (container, initial)
     for (const id of styleIds) if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", hiddenStyle.includes(id) ? "none" : "visible");
   }
   let changeById = new Map<string, ChangeRow>();
+  let plumeById = new Map<string, PlumeRow>();
   let viewshedRow: ViewshedRow | null = null;
   let viewshedInfo: TilesetInfo | null = null;
   let viewshedTiles: AlphaTile | null = null;
@@ -486,6 +487,7 @@ export const createMapController: ControllerFactory = async (container, initial)
     const compareDef = known.find((d) => d.kind === "compare");
     syncCompare(compareDef ? state.tilesets[compareDef.tileset as string] : null, source);
     changeById = new Map((state.changes ?? []).map((r) => [r.id, r]));
+    plumeById = new Map((state.plumes ?? []).map((r) => [r.emit_id, r]));
     viewshedRow = state.viewshed ?? null;
     scaleChange = defs.some((d) => d.kind === "points") ? (state.scaleChange ?? null) : null;
     viewshedInfo = state.tilesets.viewshed ?? null;
@@ -617,7 +619,7 @@ export const createMapController: ControllerFactory = async (container, initial)
     if (ids.length > 0) {
       for (const f of map.queryRenderedFeatures([point.x, point.y], { layers: ids })) {
         if (isCellSource(f.source)) return cellCard(f.properties);
-        const card = tileCard(f.sourceLayer ?? "", f.properties, (id) => changeById.get(id));
+        const card = tileCard(f.sourceLayer ?? "", f.properties, (id) => changeById.get(id), (id) => plumeById.get(id));
         if (card && DEF_OF_SOURCE_LAYER[f.sourceLayer ?? ""]) return card;
       }
     }

@@ -230,6 +230,17 @@ ras-bands:
     facts: [{ v: "4", l: "NAIP bands" }, { v: "2", l: "flights" }, { v: "NDVI", l: "ramp" }]
     docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
 
+ras-methane:
+  headline: "Methane from space, *matched to the wells and pads nearby*"
+  lead: NASA's EMIT instrument saw these plumes from the space station. A plume near a well is a lead to check on the ground, not an attribution.
+  hood:
+    headline: "Plumes tiled, with what is near"
+    sentence: "GeoBrix colours the methane enhancement, tiles it, and the wells and pads within 1 km of each plume are counted."
+    side: geobrix
+    icon: layers
+    facts: [{ v: "155", l: "plumes" }, { v: "ppm·m", l: "unit" }, { v: "z9-13", l: "zoom range" }, { v: "1 km", l: "reach" }]
+    docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+
 ras-scale-change:
   headline: "The whole of Loving and Ward, *changed*"
   lead: The same comparison of two flights, over two whole counties. Zoom in past the first tiles to see each polygon and hover one for its size and nearest well.

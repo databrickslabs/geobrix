@@ -201,6 +201,8 @@ def _real_tile_fields():
 
 
 TILE_FIELDS = _real_tile_fields()
+# The surface layer as the tile builder names it: `public_land` once the trust land is built in, `federal_land` before.
+LAND = "public_land" if "public_land" in TILE_FIELDS else "federal_land"
 
 
 def _props(layer: str, **values):
@@ -210,13 +212,13 @@ def _props(layer: str, **values):
 
 def layers_for_zoom(z: int):
     band = band_for_zoom(z)
-    land = [{"geom": MONSTER_BANDS[band], "props": _props("federal_land", name="BLM surface (hero)", hero=1, mang_name="Bureau of Land Management", acres=31250.5)}]
+    land = [{"geom": MONSTER_BANDS[band], "props": _props(LAND, name="BLM surface (hero)", hero=1, mang_name="Bureau of Land Management", owner_class="BLM", owner_name="Bureau of Land Management", acres=31250.5)}]
     land += [
-        {"geom": banded(g, band), "props": _props("federal_land", name=f"Federal parcel {i + 1}", hero=0, mang_name=("Bureau of Land Management", "Forest Service")[i % 2], acres=1800.0 + 410.5 * i)}
+        {"geom": banded(g, band), "props": _props(LAND, name=f"Federal parcel {i + 1}", hero=0, mang_name=("Bureau of Land Management", "Forest Service")[i % 2], owner_class=("BLM", "Other federal")[i % 2], owner_name=("Bureau of Land Management", "Forest Service")[i % 2], acres=1800.0 + 410.5 * i)}
         for i, g in enumerate(OTHER_LAND)
     ]
     return {
-        "federal_land": land,
+        LAND: land,
         "watersheds": [{"geom": banded(g, band), "props": _props("watersheds", name=f"HUC {i + 1}", huc=f"13070001{i + 1:04d}", huc_level=12)} for i, g in enumerate(WATERSHEDS)],
         "pipelines": [{"geom": g, "props": _props("pipelines", operator=OPERATORS[i % len(OPERATORS)], pipeline_type=("gas_transmission", "gas_gathering")[i % 2])} for i, g in enumerate(PIPELINES)],
         "roads": [{"geom": g, "props": _props("roads", road_class=c)} for g, c in ROADS],
@@ -313,6 +315,7 @@ def with_real_land(z, x, y, data, real):
     """The tile's bytes with its federal land the pipeline's own: the synthetic parcels are taken out and the real features put in, the other layers kept."""
     layers = mapbox_vector_tile.decode(data) if data else {}
     layers.pop("federal_land", None)
+    layers.pop("public_land", None)
     out = [{"name": n, "features": v["features"]} for n, v in layers.items()]
     if (z, x, y) in real:
         name, features = real[(z, x, y)]
@@ -324,7 +327,7 @@ def build_vector():
     tiles = {}
     per_zoom = {}
     real = real_federal_land()
-    land_layer = next(iter(real.values()))[0] if real else "federal_land"
+    land_layer = next(iter(real.values()))[0] if real else LAND
     for z in VECTOR_ZOOMS:
         layers = layers_for_zoom(z)
         merc = {n: [{"geom": to_merc(f["geom"]), "props": f["props"]} for f in fs] for n, fs in layers.items()}

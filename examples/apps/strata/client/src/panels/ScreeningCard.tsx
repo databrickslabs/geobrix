@@ -101,7 +101,7 @@ export function ScreeningCard({ api = defaultApi }: { api?: Api }) {
         <ol className="screening-top" aria-label="The ten best cells of Loving and Ward, by classes hit, then active wells, then pipeline km">
           {top.rows.map((r) => (
             <li key={String(r.cell_id)}>
-              <button type="button" className={`screening-row${selected === String(r.cell_id) ? " is-selected" : ""}`} data-cell={String(r.cell_id)} onClick={() => fly(r)} aria-label={`Fly to cell ${r.rank}, ${r.county}, ${r.state}`}>
+              <button type="button" className={`screening-row${selected === String(r.cell_id) ? " is-selected" : ""}`} data-cell={String(r.cell_id)} onClick={() => fly(r)} title="Fly to this cell">
                 <span className="rank">{String(r.rank)}</span>
                 <span className="where">{`${r.county}, ${r.state}`}</span>
                 <span className="hits">{`${r.classes_hit} of 8`}</span>

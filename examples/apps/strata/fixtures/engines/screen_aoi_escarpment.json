@@ -15,10 +15,11 @@
   { "metric": "watersheds_hu12", "value": 2, "unit": "watersheds", "detail": "130700010402-Pecos River (130700010402), Arroyo Bonito-Pecos River (130700010401)" },
   { "metric": "gauges_in_watersheds", "value": 2, "unit": "gauges", "detail": "" },
   { "metric": "gauges_falling", "value": 0, "unit": "gauges", "detail": "" },
-  { "metric": "slope_gt_10pct_acres", "value": 904.677512089439, "unit": "acre", "detail": "precomputed for escarpment" },
-  { "metric": "disturbed_acres", "value": 37.584728521155846, "unit": "acre", "detail": "precomputed for escarpment" },
-  { "metric": "mean_slope_pct", "value": 7.905972722209791, "unit": "pct", "detail": "precomputed for escarpment" },
-  { "metric": "min_elevation_m", "value": 1429.7073974609375, "unit": "m", "detail": "precomputed for escarpment" },
-  { "metric": "max_elevation_m", "value": 1550.50048828125, "unit": "m", "detail": "precomputed for escarpment" },
-  { "metric": "mean_elevation_m", "value": 1489.599122950711, "unit": "m", "detail": "precomputed for escarpment" }
+  { "metric": "public_land_pct", "value": 0, "unit": "pct", "detail": "Federal 0.00%, NM State Trust 0.00%, TX PSF (GLO) 0.00%, TX federal 0.00%, University Lands 0.00%; minerals only (surface sold, not in this share) TX PSF 19.21%" },
+  { "metric": "slope_gt_10pct_acres", "value": 458.47932477417856, "unit": "acre", "detail": "precomputed for escarpment" },
+  { "metric": "disturbed_acres", "value": 339.3745309070049, "unit": "acre", "detail": "precomputed for escarpment" },
+  { "metric": "mean_slope_pct", "value": 4.2353977047162985, "unit": "pct", "detail": "precomputed for escarpment" },
+  { "metric": "min_elevation_m", "value": 832.9279174804688, "unit": "m", "detail": "precomputed for escarpment" },
+  { "metric": "max_elevation_m", "value": 891.8687744140625, "unit": "m", "detail": "precomputed for escarpment" },
+  { "metric": "mean_elevation_m", "value": 856.3427197487301, "unit": "m", "detail": "precomputed for escarpment" }
 ]

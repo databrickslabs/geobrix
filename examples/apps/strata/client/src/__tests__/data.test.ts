@@ -139,11 +139,12 @@ describe("the analytics queries", () => {
     expect(got).toEqual(REAL[name]);
   });
 
-  test("the screening reports carry the same raster numbers as the preset table, in the 22 rows of screen_aoi", () => {
+  test("the screening reports carry the same raster numbers as the preset table, in the 23 rows of screen_aoi", () => {
     const report = (file: string) => JSON.parse(readFileSync(path.join(fixtureDir, "../engines", file), "utf8")) as { metric: string; value: number; unit: string; detail: string }[];
     for (const [name, file] of [["hero", "screen_aoi.json"], ["escarpment", "screen_aoi_escarpment.json"]] as const) {
       const rows = report(file);
-      expect(rows, name).toHaveLength(22);
+      expect(rows, name).toHaveLength(23); // the 22 of the screening report and the public-land share
+      expect(rows.map((r) => r.metric), name).toContain("public_land_pct");
       const by = Object.fromEntries(rows.map((r) => [r.metric, r.value]));
       expect(by.slope_gt_10pct_acres, name).toBe(REAL[name].slope_gt_10pct_acres);
       expect(by.disturbed_acres, name).toBe(REAL[name].disturbed_acres);

@@ -20,19 +20,19 @@
  {
   "aoi_name": "escarpment",
   "metric": "slope_gt_10pct_acres",
-  "value": 904.677512089439,
+  "value": 458.47932477417856,
   "unit": "acre"
  },
  {
   "aoi_name": "escarpment",
   "metric": "disturbed_acres",
-  "value": 37.584728521155846,
+  "value": 339.3745309070049,
   "unit": "acre"
  },
  {
   "aoi_name": "escarpment",
   "metric": "mean_slope_pct",
-  "value": 7.905972722209791,
+  "value": 4.2353977047162985,
   "unit": "pct"
  }
 ]

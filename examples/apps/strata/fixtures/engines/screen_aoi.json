@@ -15,6 +15,7 @@
   { "metric": "watersheds_hu12", "value": 2, "unit": "watersheds", "detail": "Arroyo Bonito-Pecos River (130700010401), Park Tank (130700010105)" },
   { "metric": "gauges_in_watersheds", "value": 1, "unit": "gauges", "detail": "" },
   { "metric": "gauges_falling", "value": 0, "unit": "gauges", "detail": "" },
+  { "metric": "public_land_pct", "value": 49.68834937381825, "unit": "pct", "detail": "Federal 43.30%, NM State Trust 6.33%, TX PSF (GLO) 0.00%, TX federal 0.06%, University Lands 0.00%; minerals only (surface sold, not in this share) TX PSF 0.00%" },
   { "metric": "slope_gt_10pct_acres", "value": 3.953686103474645, "unit": "acre", "detail": "precomputed for hero" },
   { "metric": "disturbed_acres", "value": 283.77582007689267, "unit": "acre", "detail": "precomputed for hero" },
   { "metric": "mean_slope_pct", "value": 1.41818676990796, "unit": "pct", "detail": "precomputed for hero" },

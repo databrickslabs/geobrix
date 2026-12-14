@@ -296,6 +296,9 @@ def publish(spark, c, table):
     except ValueError as exc:
         raise SystemExit(f"ARCHIVE-CHECK failed: {exc}") from exc
     say(f"ARCHIVE-CHECK {compared} sampled tiles (64 by tile id hash and the largest of each zoom) have identical bytes in {table} and {path}")
+    from tiles import _raster as T
+
+    T.publish_tiles_view(spark, c["catalog"], c["schema"])  # the view `tiles` reads this table too
     return path, info
 
 

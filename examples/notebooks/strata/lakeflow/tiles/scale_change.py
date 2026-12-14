@@ -369,6 +369,9 @@ def tiles(spark, c, partitions=32):
     path = f"{folder}/{TILESET}.pmtiles"
     gbx_tiles_to_pmtiles(spark, f"{fq}.{TILE_TABLE}", path, tileset=TILESET, metadata=meta)
     say(f"TILES {TILESET}: {n:,} MVT tiles z{TC.CHANGE_ZOOMS[0]}-{TC.CHANGE_ZOOMS[1]}, {path} {os.path.getsize(path) / 1e6:.1f} MB ({time.time() - t0:.0f}s)")
+    from tiles import _raster as TR
+
+    TR.publish_tiles_view(spark, c["catalog"], c["schema"])  # the view `tiles` reads this table too
     return n
 
 

@@ -279,6 +279,9 @@ def publish(spark, c, parts):
     t1 = time.time()
     gbx_tiles_to_pmtiles(spark, f"{fq}.{TABLE}", path, tileset=TILESET, metadata=meta)
     say(f"PMTILES {path}: {os.path.getsize(path) / 1e9:.2f} GB ({time.time() - t1:.0f}s)")
+    from tiles import _raster as T
+
+    T.publish_tiles_view(spark, c["catalog"], c["schema"])  # the view `tiles` reads this table too
     for s in stages:
         spark.sql(f"DROP TABLE IF EXISTS {s}")
     return n

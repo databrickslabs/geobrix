@@ -486,6 +486,7 @@ def publish(spark, c, made, names):
         say(f"PMTILES {path}: {os.path.getsize(path)} bytes, {info['tile_count']} tiles, z{info['min_zoom']}-{info['max_zoom']}, {info['tile_type']} ({time.time() - t0:.1f}s)")
         rows.append((name, lay.table, "webp", lay.zmin, lay.zmax, lay.description, list(made[name]["paths"]), path, int(info["tile_count"]), int(os.path.getsize(path)),
                      meta["gbx_call"], json.dumps({str(k): v for k, v in (made[name].get("stretch") or {}).items()}) or None, datetime.now(timezone.utc)))
+    T.publish_tiles_view(spark, c["catalog"], c["schema"])  # the view `tiles` reads these tables too
     table = fq(c, RL.LAYER_TABLE)
     schema = ("tileset string, tile_table string, tile_type string, min_zoom int, max_zoom int, description string, sources array<string>, "
               "pmtiles string, tiles bigint, pmtiles_bytes bigint, gbx_call string, cir_stretch string, created_at timestamp")

@@ -498,6 +498,7 @@ def publish(spark, c, vint):
         info = pmtiles_info(path)
         header = {k: info[k] for k in ("tile_type", "tile_compression", "min_zoom", "max_zoom", "bounds", "tile_count")}
         say(f"PMTILES {path}: {os.path.getsize(path)} bytes in {time.time() - t0:.1f}s; header {header}")
+    T.publish_tiles_view(spark, c["catalog"], c["schema"])  # the view `tiles` reads these tables too
 
 
 # --- 5. the checks ---------------------------------------------------------------------------------------------------------------

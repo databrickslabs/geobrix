@@ -212,6 +212,7 @@ def tiles(spark, c):
             path = f"{p['tiles']}/{TILESET}_{year}.pmtiles"
             gbx_tiles_to_pmtiles(spark, table, path, time=int(year), tileset=TILESET, metadata={**meta, "name": f"{TILESET}_{year}"})
             say(f"PMTILES {path}: {os.path.getsize(path) / 1e6:.1f} MB")
+        T.publish_tiles_view(spark, c["catalog"], c["schema"])  # the view `tiles` reads this table too, a tileset for each year
         return counts
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

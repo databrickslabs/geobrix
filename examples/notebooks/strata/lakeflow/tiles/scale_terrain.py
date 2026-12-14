@@ -503,6 +503,7 @@ def tiles(spark, c):
     for name in (TERRAIN_TILESET, SLOPE_TILESET):
         path = f"{p['tiles']}/{name}.pmtiles"
         say(f"PMTILES {path}: {os.path.getsize(path) / 1e6:.1f} MB")
+    T.publish_tiles_view(spark, c["catalog"], c["schema"])  # the view `tiles` reads these tables too
     return n, n2
 
 

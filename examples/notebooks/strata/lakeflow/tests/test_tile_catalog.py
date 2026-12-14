@@ -38,3 +38,12 @@ def test_the_scale_writers_write_the_tables_the_catalog_names():
     assert CATALOG[scale_naip_tiles.TILESET]["table"] == scale_naip_tiles.TABLE and CATALOG[scale_naip_tiles.TILESET]["archive"] is False
     assert CATALOG[scale_terrain.TERRAIN_TILESET]["table"] == scale_terrain.TERRAIN_TABLE
     assert CATALOG[scale_terrain.SLOPE_TILESET]["table"] == scale_terrain.PNG_TABLE
+
+
+def test_every_task_that_writes_a_tile_archive_rebuilds_the_tiles_view():
+    """A task that writes tiles and an archive ends by rebuilding the view `tiles`, so no table the view reads is missing from it after a run."""
+    folder = pathlib.Path(__file__).resolve().parents[1] / "tiles"
+    writers = [p for p in sorted(folder.glob("*.py")) if "gbx_tiles_to_pmtiles(" in p.read_text() and p.name != "_terrain.py"]
+    assert {p.name for p in writers} >= {"raster_task.py", "emit_task.py", "terrain_task.py", "change_task.py", "tiles_task.py", "relief_task.py", "scale_change.py", "scale_naip_tiles.py", "scale_terrain.py", "scale_timelapse.py"}
+    for p in writers:
+        assert "publish_tiles_view(" in p.read_text(), f"{p.name} writes tiles and does not call publish_tiles_view. Fix: end its publish step with T.publish_tiles_view(spark, c['catalog'], c['schema'])."

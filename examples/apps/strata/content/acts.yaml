@@ -515,29 +515,6 @@ acts:
             file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
             start: "def isobands_call(dem_path)"
             lang: python
-      - id: ras-download
-        kind: map
-        title: The products of a lease
-        seconds: 40
-        skim: true
-        explainer: ras-download
-        lease: escarpment
-        layers: [imagery, hillshade]
-        view: { center: [-103.84, 31.9], zoom: 12.94 }
-        drawer:
-          - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def dem_product_call(dem_path, lease_wkt)", lang: python }
-          - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def naip_product_call(files, lease_wkt", lang: python }
-          - target: products
-            tab: Products
-            headline: "A COG for each lease"
-            sentence: "Each lease's elevation and aerial photo are cut and written as COGs, and the table lists each file."
-            side: geobrix
-            icon: file
-            facts: [{ v: "2", l: "leases" }, { v: "2", l: "products each" }, { v: "10 m", l: "DEM pixel" }, { v: "0.6 m", l: "NAIP pixel" }]
-            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
-            file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
-            start: "def dem_product_call(dem_path, lease_wkt)"
-            lang: python
       - id: ras-pipeline
         kind: architecture
         title: From pixels to the map

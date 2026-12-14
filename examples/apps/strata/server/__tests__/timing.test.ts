@@ -151,7 +151,7 @@ describe("pnpm timing", () => {
     for (const id of steps) expect(out, id).toContain(id);
     expect(out).toMatch(/Timing of the recording rehearsal-timing/);
     expect(out).toMatch(/Critical path: planned 32:05, rehearsed \d+:\d\d \([+-]\d+:\d\d\)/);
-    expect(out).toMatch(/Full run:\s+planned 40:00/);
+    expect(out).toMatch(/Full run:\s+planned 39:20/);
     // The two skim steps are marked and are not on the critical path.
     expect(out).toMatch(/reg-types \*/);
     expect(out).toMatch(/reg-lods \*/);

@@ -10,9 +10,8 @@
 //   STRATA_REHEARSAL=1                             switch the rehearsal on (capture, /api/rehearse); STRATA_RECORD=1 starts one
 //                                                  at boot (STRATA_RECORD_NAME, default rehearsal-dev, plus the date and time
 //                                                  unless STRATA_RECORD_OVERWRITE=1)
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
-import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { tableFromJSON, tableToIPC } from "apache-arrow";
 import express from "express";
@@ -20,8 +19,6 @@ import { containsPoint, validateAoiWkt } from "../aoi.js";
 import { parseReplayJsonl } from "../replay/source.js";
 import { makeEngines, registerEngineRoutes } from "../routes/engines.js";
 import { makeLakebase, registerLakebaseRoutes } from "../routes/lakebase.js";
-import { HttpError } from "../http.js";
-import { makeProducts, registerProductRoutes, type ProductSource } from "../routes/products.js";
 import { makeScreening, registerScreeningRoutes } from "../routes/screening.js";
 import { makeLive, registerLiveRoutes } from "../routes/live.js";
 import { makeReplay, registerReplayRoutes } from "../routes/replay.js";
@@ -92,24 +89,6 @@ registerReplayRoutes(app, {
 });
 registerEngineRoutes(app, makeEngines({ dbsql: engines.screen, rt: engines.rt, caps: { users: 100, seconds: 30 } }));
 registerLakebaseRoutes(app, makeLakebase({ pg: fakePg(fakeDelays, FIXTURES) }));
-// The products of a lease: the table is the recorded query result, the files are tiny stand-ins (fixtures/products). The route is the app's.
-const productRows = JSON.parse(readFileSync(path.join(FIXTURES, "queries/aoi_products.json"), "utf8")) as { aoi_name: string; kind: string; bytes: number }[];
-const standIn: ProductSource = {
-  async open(volumePath) {
-    const m = /\/products\/([a-z0-9_]+)\/([a-z0-9_]+)\.tif$/.exec(volumePath);
-    const file = m ? path.join(FIXTURES, "products", `${m[1]}_${m[2]}.tif`) : "";
-    if (!file || !existsSync(file)) throw new HttpError("the file is not made yet", 404);
-    const data = readFileSync(file);
-    return { body: Readable.from([data]), length: data.length };
-  },
-  async head(volumePath) {
-    const m = /\/products\/([a-z0-9_]+)\/([a-z0-9_]+)\.tif$/.exec(volumePath);
-    const file = m ? path.join(FIXTURES, "products", `${m[1]}_${m[2]}.tif`) : "";
-    if (!file || !existsSync(file)) throw new HttpError("the file is not made yet", 404);
-    return { length: readFileSync(file).length };
-  },
-};
-registerProductRoutes(app, makeProducts({ table: async () => productRows.map((r) => ({ aoi: r.aoi_name, kind: r.kind, path: `/Volumes/strata/strata/products/${r.aoi_name}/${r.kind}.tif`, bytes: r.bytes })), source: standIn }));
 // The times of the three reads are the ones measured live on the dev workspace (scripts/measure_screening.py), not times of these fakes.
 const readRows = JSON.parse(readFileSync(path.join(FIXTURES, "queries/screening_reads.json"), "utf8")) as { engine: string; ms: number | null; note: string }[];
 const reads = { ms: Object.fromEntries(readRows.map((r) => [r.engine, r.ms])), short: readRows[0]?.note ?? "" };

@@ -1,6 +1,5 @@
 // The numbers typed in the drawer and explainer facts of the raster and screening steps are the tables' own today: when a table moves they fail here,
 // so a fact cannot drift from the data it states.
-import { EXPECTED } from "../panels/ProductsCard";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -58,13 +57,6 @@ describe("the numbers a card states are the tables'", () => {
   test("contours: line rows and band rows", () => {
     expect(said("ras-contours", "line rows")).toEqual(new Set([n(stat("contours").rows)]));
     expect(said("ras-contours", "band rows")).toEqual(new Set([n(stat("isobands").rows)]));
-  });
-
-  test("downloads: the leases and the COG files", () => {
-    // Every lease has an elevation and a photo; a product still being made (no row in the table yet) is listed as building, so the card states the whole set.
-    expect(said("ras-download", "COG files")).toEqual(new Set([String(EXPECTED.length)]));
-    expect(EXPECTED.length).toBeGreaterThanOrEqual(fx("aoi_products").length);
-    expect(said("ras-download", "leases")).toEqual(new Set([String(new Set(fx("aoi_products").map((r) => r.aoi_name)).size)]));
   });
 
   test("screening: the cells, the cells of the first area and the nine input tables", () => {

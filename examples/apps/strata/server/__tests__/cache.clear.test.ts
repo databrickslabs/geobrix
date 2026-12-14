@@ -12,7 +12,6 @@ import type { RecRoot } from "../recordingFs";
 import { CACHE_CLEAR_PATH, registerAdminRoutes } from "../routes/admin";
 import { makeLive } from "../routes/live";
 import { optionalTableGuard } from "../routes/optionalTableGuard";
-import { makeProducts, sqlProductTable } from "../routes/products";
 import { ADMIN_POSTS, installRehearsal, makeRehearsal, mountFirst, mustNotSend, normalisePath } from "../routes/rehearse";
 import { makeTilesRoute } from "../routes/tiles";
 import type { SqlRunner } from "../sql/runner";
@@ -51,19 +50,17 @@ function memRoot(): RecRoot {
 
 const INFO: TilesetInfo = { tileset: "vector_basin", type: "mvt", minzoom: 5, maxzoom: 12, bounds: [-105, 30, -102, 33], center: [-103.6, 31.9, 7] };
 const volume: TileVolume = { info: async (t) => (t === "vector_basin" ? INFO : null), getTile: async () => new Uint8Array([9, 9, 9]) };
-const runner: SqlRunner = { run: async () => ({ rows: [{ aoi_name: "hero", kind: "dem", path: "/Volumes/c/s/products/hero/dem.tif", bytes: 5 }], columns: [] }) };
+const runner: SqlRunner = { run: async () => ({ rows: [], columns: [] }) };
 
 /** Every cache the server makes, built the way index.ts builds them. Returns what a test needs to fill them. */
 async function wireEverything() {
   const route = makeTilesRoute({ volume });
   const pm = PmtilesVolume.fromDir(FIXTURES);
-  const table = sqlProductTable(runner, "c.s");
-  makeProducts({ table, source: { open: async () => { throw new Error("x"); }, head: async () => ({ length: 1 }) } });
   makeLive({ dir: QUERIES, schema: "c.s", dbsql: runner });
   optionalTableGuard({ dir: QUERIES, schemaFqn: "c.s", runner });
   const rehearsal = makeRehearsal({ rehearsal: true, root: memRoot(), log: () => undefined });
   registerAppkitCache(() => ({ clear: async () => undefined }));
-  return { route, pm, table, rehearsal };
+  return { route, pm, rehearsal };
 }
 
 /** The caches the server keeps, by name. A cache added to the code is added here, or the scan below fails. */
@@ -76,7 +73,6 @@ const EXPECTED = [
   "pmtiles.range-cache",
   "pmtiles.source-handles",
   "pmtiles.tileset-info",
-  "products.table",
   "rehearse.recorders",
   "tiles.dbsql",
   "tiles.engine-state",
@@ -146,7 +142,6 @@ describe("every cache in the code is registered", () => {
     "routes/engines.ts": "reads in flight, dropped when they finish (not kept)",
     "routes/live.ts": ["live.sql-files"],
     "routes/optionalTableGuard.ts": ["optional-table.known"],
-    "routes/products.ts": ["products.table"],
     "routes/rehearse.ts": ["rehearse.recorders"],
     "routes/tiles.ts": ["tiles.volume", "tiles.dbsql", "tiles.rt", "tiles.engine-state"],
     "tiles/lru.ts": "the Lru class: each use registers itself (routes/tiles.ts)",
@@ -210,13 +205,12 @@ describe("POST /api/admin/cache/clear", () => {
   const post = (url: string, headers: Record<string, string> = {}) => fetch(url + CACHE_CLEAR_PATH, { method: "POST", headers });
 
   test("it empties what the server kept, says what it dropped, and the next read is a miss", async () => {
-    const { url, route, pm, table, rehearsal } = await app();
-    // fill: a volume tile, an archive (header, directory, ranges), the products table, a recording opened for playback, a preset
+    const { url, route, pm, rehearsal } = await app();
+    // fill: a volume tile, an archive (header, directory, ranges), a recording opened for playback, a preset
     await route.get("volume", "vector_basin", 8, 1, 1);
     expect((await route.get("volume", "vector_basin", 8, 1, 1)).headers["x-strata-cache"]).toBe("hit");
     await pm.info("vector_basin");
     await pm.getTile("vector_basin", 8, 0, 0);
-    await table();
     await rehearsal.start("r");
     await rehearsal.keep({ route: "/api/x", params: {}, status: 200, headers: {}, body: Buffer.from("x"), ms: 1 });
     await rehearsal.stop();
@@ -236,7 +230,6 @@ describe("POST /api/admin/cache/clear", () => {
     expect(by["pmtiles.archive-handles"]).toBe(1);
     expect(by["pmtiles.source-handles"]).toBe(1);
     expect(by["pmtiles.range-cache"]).toBeGreaterThan(0);
-    expect(by["products.table"]).toBe(1);
     expect(by["rehearse.recorders"]).toBe(1);
     expect(by["aoi.presets"]).toBeGreaterThanOrEqual(1);
     expect(by["appkit.query-cache"]).toBeNull();

@@ -161,3 +161,28 @@ for (const engine of ["dbsql", "rt"] as const) {
     });
   }
 }
+
+// "Clear cache" gives every tile URL a new epoch (`?ce=`) and reloads the sources: no tile that was in the viewport is dropped by the change, and the edges are intact after it.
+for (const id of ["basin-map", "ras-tiles", "ras-micro", "ras-change"].filter((x) => steps().some((s) => s.id === x))) {
+  test(`${id}: after a cache clear every tile that touches the viewport is held again, at each edge`, async ({ page }) => {
+    test.setTimeout(240_000);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openApp(page, { hash: hashOf(id), query: "e2e=1" });
+    await page.waitForFunction(() => !!(window as unknown as { __strataMap?: unknown }).__strataMap);
+    await idle(page);
+    const before = (await walk(page, id, MOVES.slice(0, 1))).bad;
+    expect(before).toEqual([]);
+    const urls: string[] = [];
+    page.on("request", (r) => {
+      if (/\/api\/(pmtiles|tiles)\//.test(r.url())) urls.push(r.url());
+    });
+    await page.getByRole("button", { name: "More actions" }).click();
+    await page.getByRole("button", { name: /^Clear cache/ }).click();
+    await expect(page.getByRole("alertdialog", { name: "Clear the app cache?" })).toBeVisible();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Clear cache" }).click();
+    await expect.poll(() => urls.some((u) => u.includes("ce=")), { timeout: 20000 }).toBe(true);
+    await idle(page);
+    const after = await walk(page, id, MOVES.slice(0, 5));
+    expect(after.bad).toEqual([]);
+  });
+}

@@ -274,17 +274,6 @@ ras-contours:
     facts: [{ v: "10 m", l: "lease step" }, { v: "50 m", l: "basin step" }, { v: "z8-14", l: "zoom range" }]
     docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
 
-ras-download:
-  headline: "The products *of a lease*"
-  lead: Lease B and the other lease each have an elevation grid and an aerial photo as COGs on a Volume. Each is a direct download, streamed by the app as itself.
-  hood:
-    headline: "COGs a lease can take away"
-    sentence: "GeoBrix cuts each lease's rasters and writes COGs, and the table lists every file the app may stream."
-    side: geobrix
-    icon: file
-    facts: [{ v: "2", l: "leases" }, { v: "4", l: "COG files" }, { v: "10 m", l: "DEM pixel" }]
-    docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
-
 ras-pipeline:
   headline: "From pixels *to the map*"
   lead: Two NAIP flights and a 10 m grid, read by GeoBrix, become change, a viewshed and contours. They are cut into tiles and served from one copy.

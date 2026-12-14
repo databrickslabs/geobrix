@@ -388,4 +388,6 @@ def test_the_enhancement_is_coloured_by_geobrix_with_the_stronger_plume_on_top_w
 def test_no_operator_name_is_in_the_tile_properties_or_the_call_that_makes_them_and_the_default_reach_is_one_km():
     assert "nearest_operator" not in [p for p, _, _ in E.ATTRS] and "operator" not in E.VECTOR_CALL
     assert E.NEAR_KM_DEFAULT == 1.0 and BUNDLE["variables"]["emit_near_km"]["default"] == "1"
-    assert "nearest_operator" in E.near_sql("p", "w", None, "a", "b")[1]  # kept in the gold table, for Genie only
+    # nor is one in either gold table: the wells are matched by distance and status
+    for sql in E.near_sql("p", "w", "chg", "a", "b"):
+        assert "operator" not in sql and "asset_name" not in sql and "window_name" not in sql

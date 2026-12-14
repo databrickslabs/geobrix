@@ -46,7 +46,7 @@ RAMP = (
 UNIT = "ppm m"
 ATTRIBUTION = "NASA EMIT L2B CH4 plume complexes (LP DAAC), JPL"
 # the tile properties of a plume: (property, column, TileJSON type). No operator name: a plume beside a named company reads as a charge,
-# and a plume is a lead, not an attribution. The gold table keeps `nearest_operator` for the Genie space only.
+# and a plume is a lead, not an attribution. No gold table has one either: the wells are matched by distance and status only.
 ATTRS = (
     ("emit_id", "emit_id", "String"),
     ("observed", "observed", "String"),
@@ -109,7 +109,7 @@ def near_sql(plumes, wells, pads, pairs, summary, near_km=NEAR_KM_DEFAULT):
     pad_part = (
         f"""
   UNION ALL
-  SELECT p.emit_id, 'pad' AS asset_kind, c.id AS asset_id, c.window_name AS asset_name,
+  SELECT p.emit_id, 'pad' AS asset_kind, c.id AS asset_id,
          CASE WHEN c.has_well_100m THEN 'with a well' ELSE 'no well within 100 m' END AS asset_status,
          round(st_distance(p.g, st_transform(c.geometry, {UTM_SRID})), 1) AS distance_m,
          st_x(st_centroid(c.geometry)) AS lon, st_y(st_centroid(c.geometry)) AS lat
@@ -123,10 +123,10 @@ WITH p AS (
 ), box AS (
   SELECT st_buffer(st_envelope_agg(geom), 0.1) AS b FROM {plumes}
 ), w AS (
-  SELECT well_id, operator, status, geom FROM {wells} WHERE st_intersects(geom, (SELECT b FROM box))
+  SELECT well_id, status, geom FROM {wells} WHERE st_intersects(geom, (SELECT b FROM box))
 )
 SELECT * FROM (
-  SELECT p.emit_id, 'well' AS asset_kind, w.well_id AS asset_id, w.operator AS asset_name, w.status AS asset_status,
+  SELECT p.emit_id, 'well' AS asset_kind, w.well_id AS asset_id, w.status AS asset_status,
          round(st_distance(p.g, st_transform(w.geom, {UTM_SRID})), 1) AS distance_m, st_x(w.geom) AS lon, st_y(w.geom) AS lat
   FROM p JOIN w ON st_dwithin(p.g, st_transform(w.geom, {UTM_SRID}), {m:g}){pad_part}
 )"""
@@ -137,22 +137,21 @@ WITH a AS (
          count_if(asset_kind = 'well' AND asset_status = 'Active') AS active_wells_near,
          count_if(asset_kind = 'pad') AS pads_near,
          count_if(asset_kind = 'pad' AND asset_status = 'no well within 100 m') AS pads_without_well_near,
-         min(distance_m) FILTER (WHERE asset_kind = 'well') AS nearest_well_m,
-         min_by(asset_name, distance_m) FILTER (WHERE asset_kind = 'well') AS nearest_operator
+         min(distance_m) FILTER (WHERE asset_kind = 'well') AS nearest_well_m
   FROM {pairs} GROUP BY emit_id
 )
 SELECT s.emit_id, s.plume_id, s.observed_at, date_format(s.observed_at, 'yyyy-MM-dd') AS observed, s.max_conc_ppmm,
        s.emission_rate_kg_hr, s.emission_rate_uncert_kg_hr, s.wind_speed_ms, s.fetch_length_m, s.lat_max, s.lon_max,
        {near_km:g} AS near_km, coalesce(a.wells_near, 0) AS wells_near, coalesce(a.active_wells_near, 0) AS active_wells_near,
        coalesce(a.pads_near, 0) AS pads_near, coalesce(a.pads_without_well_near, 0) AS pads_without_well_near,
-       a.nearest_well_m, a.nearest_operator, s.geom AS geometry
+       a.nearest_well_m, s.geom AS geometry
 FROM {plumes} s LEFT JOIN a ON a.emit_id = s.emit_id"""
     return [pairs_sql, summary_sql]
 
 
 NEAR_CALL = (
     "st_dwithin(st_transform(plume, 26913), st_transform(well or pad, 26913), near_km * 1000) -> st_distance (m) per pair; "
-    "per plume: count_if wells, count_if active wells, count_if pads, min distance, min_by operator"
+    "per plume: count_if wells, count_if active wells, count_if pads, min distance"
 )
 RASTER_CALL = (
     "for each plume COG: gbx_rst_color_relief(<COG tile>, ramp in ppm m) -> gtiff_gbx -> mint_vrt (the stronger plume last) -> prepare_cog; "

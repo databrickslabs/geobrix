@@ -415,18 +415,29 @@ def strip_rows(width: int, bands: int, itemsize: int, block_rows: int = 1) -> in
 _SOURCE_BLOCK_ROWS = 512
 
 
+# The share of what a task may hold (streamed_hold_ceiling) a strip read's block cache may take, as a divisor.
+_STRIP_CACHE_SHARE = 4
+
+
 def strip_cache_bytes(
     width: int, bands: int, itemsize: int, block_rows: int = 1
 ) -> int:
     """Size in bytes for GDAL's block cache while a window is read in strips (``strip_rows``) and written: four rows of source
-    blocks across the window, every band of them (the strip's blocks, the next strip's, and the blocks a seam or an unaligned edge adds), under the ceiling the other readers take. A cache smaller than one row of
-    blocks decodes each block again for each strip that touches it (a 2,647-pixel window of a four-band mosaic of 512-pixel
-    blocks needs 5.4 MiB a row, 22 MiB held; the 4 MiB share read 8 times the bytes the window holds and took three times the cpu).
+    blocks across the window, every band of them (the strip's blocks, the next strip's, and the blocks a seam or an unaligned
+    edge adds). A cache smaller than one row of blocks decodes each block again for each strip that touches it (a 2,647-pixel
+    window of a four-band mosaic of 512-pixel blocks needs 5.4 MiB a row, 22 MiB held; the 4 MiB share read 8 times the bytes
+    the window holds and took three times the cpu). Sources with blocks up to 1,024 rows high fit (the floor is 512 rows, four
+    of them are two block rows of 1,024).
+
+    At most ``_BLOCK_CACHE_MAX`` and at most ``1 / _STRIP_CACHE_SHARE`` of what the task may hold (``streamed_hold_ceiling``: a
+    quarter of half its memory), so a small task never holds a large window's worth of blocks beside the strip and the output;
+    never less than :func:`block_cache_bytes`.
     :func:`~databricks.labs.gbx.pyrx.core.compression.write_gtiff` caps the cache at the larger of this and
     :func:`block_cache_bytes`."""
     rows = max(int(block_rows), _SOURCE_BLOCK_ROWS)
     need = 4 * int(width) * int(bands) * int(itemsize) * rows
-    return max(block_cache_bytes(), min(_BLOCK_CACHE_MAX, need))
+    ceiling = min(_BLOCK_CACHE_MAX, streamed_hold_ceiling() // _STRIP_CACHE_SHARE)
+    return max(block_cache_bytes(), min(ceiling, need))
 
 
 def row_cache_bytes(ds) -> int:

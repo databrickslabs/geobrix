@@ -17,7 +17,7 @@ from rasterio.transform import from_origin
 from rasterio.windows import Window
 
 from databricks.labs.gbx.ds._mosaic import mint_vrt
-from databricks.labs.gbx.pyrx.core import budget, compression
+from databricks.labs.gbx.pyrx.core import budget, compression, edit
 from databricks.labs.gbx.pyrx.core.clip_read import read_clip
 
 SIZE = 3072
@@ -65,6 +65,37 @@ def test_a_window_bigger_than_the_cache_share_is_read_once_from_its_source(mosai
     assert (
         read < 2.5 * decoded
     ), f"read {read / 1e6:.0f} MB for a window of {decoded / 1e6:.0f} MB"  # was 8x
+
+
+def test_a_clip_bigger_than_the_cache_share_is_read_once_from_its_source(mosaic):
+    """`edit.clip_to_geom` (gbx_rst_clip, the tessellation chips, a virtual tile cut to a polygon) writes through the same strips."""
+    if not os.path.exists("/proc/self/io"):
+        pytest.skip("no /proc/self/io on this platform")
+    win = Window(SIZE - 1000, 600, 2000, 1800)
+    decoded = 2000 * 1800 * 4
+    with rasterio.open(mosaic) as ds:
+        cut = sg.box(*ds.window_bounds(win))
+        before = _io()["rchar"]
+        out = edit.clip_to_geom(ds, cut)
+        read = _io()["rchar"] - before
+    assert out is not None
+    assert (
+        read < 2.5 * decoded
+    ), f"read {read / 1e6:.0f} MB for a clip of {decoded / 1e6:.0f} MB"  # was 8x
+
+
+def test_the_strip_cache_is_bounded_by_what_the_task_may_hold(monkeypatch):
+    monkeypatch.setattr(
+        budget, "streamed_hold_ceiling", lambda: 128 * 2**20
+    )  # a small task holding 128 MiB: 32 MiB for a strip's cache
+    assert budget.strip_cache_bytes(10**6, 4, 1, 512) == 32 * 2**20
+    assert (
+        budget.strip_cache_bytes(2647, 4, 1, 128) == 4 * 2647 * 4 * 512
+    )  # the NAIP window still gets what it needs
+    monkeypatch.setattr(
+        budget, "streamed_hold_ceiling", lambda: 8 * 2**20
+    )  # a tiny one keeps the share
+    assert budget.strip_cache_bytes(10**6, 4, 1, 512) == budget.block_cache_bytes()
 
 
 def test_the_strip_cache_holds_rows_of_source_blocks_and_never_less_than_the_share():

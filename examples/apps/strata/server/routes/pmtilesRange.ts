@@ -1,6 +1,7 @@
 import type express from "express";
 import type { PmtilesVolume } from "../tiles/pmtilesVolume.js";
 import { ArchiveMissing } from "../tiles/rangeCache.js";
+import { parsePriority, priorityContext, PRIORITY_HEADER } from "../tiles/priority.js";
 
 const TILESET = /^[a-z0-9_]+$/;
 
@@ -43,7 +44,8 @@ export function registerPmtilesRange(app: express.Application, volume: PmtilesVo
           return;
         }
       }
-      const { data } = await source.getBytes(start, length);
+      // The page says how soon it wants the tile this range is of; the Volume's queue of reads serves the tiles in view first.
+      const { data } = await priorityContext.run(parsePriority(req.get(PRIORITY_HEADER)), () => source.getBytes(start, length));
       res.status(206);
       res.setHeader("Content-Type", "application/octet-stream");
       res.setHeader("Accept-Ranges", "bytes");

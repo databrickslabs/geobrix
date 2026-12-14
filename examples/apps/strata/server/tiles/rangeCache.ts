@@ -3,6 +3,7 @@
 // never served from the old bytes: the version is looked at again every `versionTtlMs`, and a new one starts a new set of entries.
 import { createHash } from "node:crypto";
 import type { RangeResponse, Source } from "pmtiles";
+import { currentPriority, rankOf } from "./priority.js";
 
 /** The archive does not exist: the tileset is unknown, which is not an error of the source. */
 export class ArchiveMissing extends Error {}
@@ -130,19 +131,30 @@ export class CachedSource implements Source {
   }
 }
 
-/** Runs at most `limit` calls at a time; the rest wait their turn. */
+/**
+ * Runs at most `limit` calls at a time; the rest wait their turn. The turn goes to the call of the most wanted priority (see priority.ts, taken from the
+ * request being served), the earliest first among equals; a call that has waited `agingMs` counts as the most wanted, so none is starved.
+ */
 export class Limiter {
   private active = 0;
-  private waiting: (() => void)[] = [];
-  constructor(private limit: number) {}
+  private waiting: { go: () => void; rank: number; since: number }[] = [];
+  constructor(private limit: number, private agingMs = 300, private now: () => number = () => Date.now()) {}
   async run<T>(fn: () => Promise<T>): Promise<T> {
-    if (this.active >= this.limit) await new Promise<void>((r) => this.waiting.push(r));
+    if (this.active >= this.limit) await new Promise<void>((go) => this.waiting.push({ go, rank: rankOf(currentPriority()), since: this.now() }));
     this.active++;
     try {
       return await fn();
     } finally {
       this.active--;
-      this.waiting.shift()?.();
+      this.next();
     }
+  }
+  private next(): void {
+    if (this.waiting.length === 0) return;
+    const t = this.now();
+    const eff = (w: { rank: number; since: number }) => (t - w.since >= this.agingMs ? 0 : w.rank);
+    let best = 0;
+    for (let i = 1; i < this.waiting.length; i++) if (eff(this.waiting[i]) < eff(this.waiting[best])) best = i;
+    this.waiting.splice(best, 1)[0].go();
   }
 }

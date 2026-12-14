@@ -1,3 +1,5 @@
+import type { TilePriority } from "./priority.js";
+
 export type EngineSource = "dbsql" | "rt" | "lakebase";
 export type TileSourceName = "volume" | EngineSource;
 export const TILE_SOURCES: readonly TileSourceName[] = ["volume", "dbsql", "rt", "lakebase"];
@@ -47,7 +49,7 @@ export interface TileAddress {
 
 /** An engine that looks a tile up by its id in strata.tiles. Bare bytes are a tile whose type the engine cannot say. */
 export interface TileEngine {
-  getTile(tileset: string, id: bigint, signal: AbortSignal, at?: TileAddress): Promise<Uint8Array | EngineTile | null>;
+  getTile(tileset: string, id: bigint, signal: AbortSignal, at?: TileAddress, priority?: TilePriority): Promise<Uint8Array | EngineTile | null>;
   /**
    * The engine puts the requests that arrive together into one read, so a cold engine is not asked tile by tile: the route sends them all at once instead of one
    * probe first (which would be a second round trip for the rest of the view).

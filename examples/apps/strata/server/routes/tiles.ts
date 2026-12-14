@@ -5,6 +5,7 @@ import { appCaches } from "../cache/registry.js";
 import { Lru } from "../tiles/lru.js";
 import { TileStats } from "../tiles/stats.js";
 import { tileId } from "../tiles/tileId.js";
+import { parsePriority, priorityContext, PRIORITY_HEADER, type TilePriority } from "../tiles/priority.js";
 import {
   CONTENT_TYPES,
   ENGINE_SOURCES,
@@ -67,6 +68,8 @@ type Asked = { kind: "tile"; tile: NonNullable<CacheEntry>; ms: number } | { kin
 /** Per request: the toggle of the footer. With the fallback off a tile the engine cannot give is not replaced by the Volume's. */
 export interface TileRequestOptions {
   fallback?: boolean;
+  /** How soon the page wants the tile (`x-strata-priority`): the batched engines read the tiles in view first. Absent: `view`. */
+  priority?: TilePriority;
 }
 
 /** The request header that turns the fallback off: `x-strata-fallback: off`. */
@@ -135,7 +138,7 @@ export function makeTilesRoute(cfg: TilesRouteConfig) {
   }
 
   /** One engine call, raced against the timeout. A call that loses is aborted. */
-  async function attempt(engine: TileEngine, tileset: string, z: number, x: number, y: number): Promise<EngineResult> {
+  async function attempt(engine: TileEngine, tileset: string, z: number, x: number, y: number, priority?: TilePriority): Promise<EngineResult> {
     const ac = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const t0 = now();
@@ -143,7 +146,7 @@ export function makeTilesRoute(cfg: TilesRouteConfig) {
       const timeout = new Promise<"timeout">((resolve) => {
         timer = setTimeout(() => resolve("timeout"), timeoutMs);
       });
-      const call = engine.getTile(tileset, tileId(z, x, y), ac.signal, { z, x, y });
+      const call = engine.getTile(tileset, tileId(z, x, y), ac.signal, { z, x, y }, priority);
       // A call that loses the race must not leave an unhandled rejection behind.
       call.catch(() => undefined);
       const won = await Promise.race([call, timeout]);
@@ -164,7 +167,7 @@ export function makeTilesRoute(cfg: TilesRouteConfig) {
    * A cold engine gets one probe at a time: the tiles that arrive meanwhile wait for it, then go to the engine if it
    * answered or to the Volume if not. So a cold warehouse is asked once, not once for every tile of a view.
    */
-  async function fromEngine(source: EngineSource, tileset: string, z: number, x: number, y: number): Promise<EngineResult> {
+  async function fromEngine(source: EngineSource, tileset: string, z: number, x: number, y: number, priority?: TilePriority): Promise<EngineResult> {
     const engine = engineFor(source);
     if (!engine) return { ok: false, reason: "unconfigured" };
     const st = state[source];
@@ -179,13 +182,13 @@ export function makeTilesRoute(cfg: TilesRouteConfig) {
 
     if (engine.batches) {
       // Its tiles are one read for the whole view: no probe first. A failure still skips the engine for the cool-down.
-      const r = await attempt(engine, tileset, z, x, y);
+      const r = await attempt(engine, tileset, z, x, y, priority);
       if (r.ok) st.warmUntil = now() + warmMs;
       return r.ok ? r : fail(r);
     }
 
     if (t < st.warmUntil) {
-      const r = await attempt(engine, tileset, z, x, y);
+      const r = await attempt(engine, tileset, z, x, y, priority);
       if (r.ok) st.warmUntil = now() + warmMs;
       return r.ok ? r : fail(r);
     }
@@ -194,11 +197,11 @@ export function makeTilesRoute(cfg: TilesRouteConfig) {
       const probed = await st.probe;
       if (!probed.ok) return { ok: false, reason: probed.reason };
       // The engine answered the probe: this tile asks for itself.
-      const r = await attempt(engine, tileset, z, x, y);
+      const r = await attempt(engine, tileset, z, x, y, priority);
       return r.ok ? r : fail(r);
     }
 
-    const probe = attempt(engine, tileset, z, x, y);
+    const probe = attempt(engine, tileset, z, x, y, priority);
     st.probe = probe;
     try {
       const r = await probe;
@@ -237,13 +240,13 @@ export function makeTilesRoute(cfg: TilesRouteConfig) {
   }
 
   /** One engine's answer for a tile: what it has, or why it does not serve. A tileset or tile it was found not to have is not asked again until the cache expires. */
-  async function ask(source: EngineSource, tileset: string, z: number, x: number, y: number): Promise<Asked> {
+  async function ask(source: EngineSource, tileset: string, z: number, x: number, y: number, priority?: TilePriority): Promise<Asked> {
     const engine = engineFor(source);
     if (!engine) return { kind: "miss", reason: "unconfigured" };
     if (engine.makes && engine.makes(tileset, z) === null) return { kind: "miss", reason: "unsupported" };
     const key = `${tileset}/${z}/${x}/${y}`;
     if (absent[source].has(tileset) || absent[source].has(key)) return { kind: "miss", reason: "missing" };
-    const r = await fromEngine(source, tileset, z, x, y);
+    const r = await fromEngine(source, tileset, z, x, y, priority);
     if (!r.ok) return { kind: "miss", reason: r.reason };
     if (r.tile !== null) return { kind: "tile", tile: r.tile, ms: r.ms };
     if (!(await engineHas(source, engine, tileset))) {
@@ -289,7 +292,7 @@ export function makeTilesRoute(cfg: TilesRouteConfig) {
       tile = caches[src].get(ckey) ?? null;
       cached = true;
     } else {
-      const a = await ask(src, tileset, z, x, y);
+      const a = await ask(src, tileset, z, x, y, opts.priority);
       if (a.kind === "tile") {
         tile = a.tile;
         ms = a.ms;
@@ -360,7 +363,9 @@ export function registerTilesRoutes(app: express.Application, route: TilesRoute,
     const { source, tileset } = req.params;
     const [z, x, y] = [req.params.z, req.params.x, req.params.y].map((v) => (/^\d+$/.test(v) ? Number(v) : NaN));
     try {
-      const r = await route.get(source, tileset, z, x, y, { fallback: req.get(FALLBACK_HEADER)?.toLowerCase() !== "off" });
+      const priority = parsePriority(req.get(PRIORITY_HEADER));
+      // The context carries it to the reads the route does not hand it to (the Volume's queue of Files API calls).
+      const r = await priorityContext.run(priority, () => route.get(source, tileset, z, x, y, { fallback: req.get(FALLBACK_HEADER)?.toLowerCase() !== "off", priority }));
       res.status(r.status);
       for (const [k, v] of Object.entries(r.headers)) res.setHeader(k, v);
       res.end(r.status === 200 ? Buffer.from(r.body) : undefined);

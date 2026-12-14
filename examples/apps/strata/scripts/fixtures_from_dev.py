@@ -80,7 +80,7 @@ def raster_fixtures(profile: str, warehouse: str, schema: str, names: tuple[str,
     the raster act's tables as they are today."""
     queries = {
         "change_summary": f"SELECT * FROM {schema}.change_summary ORDER BY aoi_name",
-        "change_polygons": f"SELECT id, acres, ndvi_drop, first_year, last_year, nearest_well_m, has_well_100m, is_pad, window_name FROM {schema}.change_polygons ORDER BY id",
+        "change_polygons": f"SELECT id, acres, first_year, last_year, nearest_well_m, has_well_100m, is_pad FROM {schema}.change_polygons ORDER BY id",
         "viewshed_summary": f"SELECT pad_id, aoi_name, st_x(pad_geom) AS pad_lon, st_y(pad_geom) AS pad_lat, elevation_m, observer_height_m, target_height_m, radius_km, visible_acres, visible_km2, visible_pixels, pixel_m2 FROM {schema}.viewshed_summary",
         "aoi_products": f"SELECT aoi_name, kind, bytes, crs, pixel_size_m, width, height, vintage, note FROM {schema}.aoi_products ORDER BY aoi_name, kind",
     }

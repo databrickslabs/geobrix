@@ -24,7 +24,8 @@ const said = (stepId: string, label: string): Set<string> => new Set(facts(stepI
 describe("the numbers a card states are the tables'", () => {
   test("change: the pieces, the polygons", () => {
     expect(said("ras-change", "change pieces")).toEqual(new Set([n(stat("change_pieces").rows)]));
-    expect(said("ras-change", "polygons")).toEqual(new Set([n(stat("change_polygons").rows), n(fx("change_polygons").length)]));
+    // The step is Lease A's: its polygons are the table's rows of that lease's window (the table holds Lease B's too).
+    expect(said("ras-change", "polygons")).toEqual(new Set([n(fx("change_polygons").filter((r) => String(r.id).startsWith("chg_pad_window_")).length)]));
   });
 
   test("the pipeline: polygons, regions, contour rows and the tiles of the demo", () => {

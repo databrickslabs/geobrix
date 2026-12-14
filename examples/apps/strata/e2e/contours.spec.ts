@@ -14,13 +14,13 @@ async function open(page: Page) {
   await page.waitForFunction(() => (window as unknown as { __strataMap: Mlmap }).__strataMap.queryRenderedFeatures(undefined, { layers: ["strata-contours-10m"] }).length > 0);
 }
 
-test("at the step's zoom the lease's 10 m lines and 50 m bands are drawn, and the basin's are not", async ({ page }) => {
+test("at the step's zoom the lease's 10 m lines and 50 m bands are drawn, the basin's 50 m lines stay under them, and the 200 m bands are gone", async ({ page }) => {
   const w = watch(page);
   await open(page);
   const n = (layer: string) => page.evaluate((l) => (window as unknown as { __strataMap: Mlmap }).__strataMap.queryRenderedFeatures(undefined, { layers: [l] }).length, layer);
   expect(await n("strata-contours-10m")).toBeGreaterThan(0);
   expect(await n("strata-isobands-50m")).toBeGreaterThan(0);
-  expect(await n("strata-contours-50m")).toBe(0);
+  expect(await n("strata-contours-50m")).toBeGreaterThan(0);
   expect(await n("strata-isobands-200m")).toBe(0);
   await expect(page.locator('.legend-chip[data-layer="contours"]')).toContainText("Contours");
   await expect(page.locator('.legend-chip[data-layer="isobands"]')).toContainText("Elevation bands");

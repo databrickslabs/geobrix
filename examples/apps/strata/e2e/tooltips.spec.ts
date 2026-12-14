@@ -50,7 +50,7 @@ async function candidates(page: Page, sourceLayer: string): Promise<Pt[]> {
       const el = document.elementFromPoint(host.left + p.x, host.top + p.y);
       return !!el && !!el.closest(".map-canvas");
     };
-    const top = (p: Pt) => map.queryRenderedFeatures([p.x, p.y], { layers: ids }).find((f) => ["public_land", "watersheds", "pipelines", "roads", "wells"].includes(f.sourceLayer ?? ""))?.sourceLayer;
+    const top = (p: Pt) => map.queryRenderedFeatures([p.x, p.y], { layers: ids }).find((f) => ["public_land", "watersheds", "pipelines", "roads", "wells", "wells_density"].includes(f.sourceLayer ?? ""))?.sourceLayer;
     const out: Pt[] = [];
     type Pt = { x: number; y: number };
     const tryPoint = (p: Pt) => {
@@ -106,6 +106,8 @@ const VECTOR: { layer: string; def: string }[] = [
   { layer: "watersheds", def: "watersheds" },
   { layer: "pipelines", def: "pipelines" },
   { layer: "roads", def: "roads" },
+  // The wells are hexagons (a count of every well in them) below z10 and a dot each from it: the step's own zoom shows the hexagons, and the dots are looked for at z11.
+  { layer: "wells_density", def: "wells" },
   { layer: "wells", def: "wells" },
 ];
 
@@ -117,6 +119,10 @@ for (const v of VECTOR) {
     const step = mapSteps().find((s) => s.id === (v.layer === "roads" ? "reg-zoom" : "basin-map"))!;
     await openApp(page, { hash: step.hash, query: "e2e=1" });
     await mapReady(page);
+    if (v.layer === "wells") {
+      await page.evaluate(() => (window as unknown as { __strataMap: { jumpTo(o: object): void } }).__strataMap.jumpTo({ zoom: 11 }));
+      await page.waitForFunction(() => (window as unknown as { __strataMap: { queryRenderedFeatures(g: undefined, o: object): unknown[] } }).__strataMap.queryRenderedFeatures(undefined, { layers: ["strata-wells"] }).length > 0);
+    }
     const pts = await candidates(page, v.layer);
     expect(pts.length, `${v.layer} features in view`).toBeGreaterThan(0);
     const at = await hoverUntilTip(page, pts, v.def);
@@ -130,6 +136,8 @@ for (const v of VECTOR) {
     if (v.layer === "public_land") await expect(card.locator("dt").first()).toHaveText("Class");
     // A tile well with no operator property has none on file; one with it says it.
     if (v.layer === "wells") await expect(card.locator("dt").first()).toHaveText("Operator");
+    // A hexagon says how many wells it counts.
+    if (v.layer === "wells_density") await expect(card.locator("dt").first()).toHaveText("In this hexagon");
     // A click pins the same card.
     const o = await origin(page);
     await page.mouse.click(o.x + at.x, o.y + at.y);

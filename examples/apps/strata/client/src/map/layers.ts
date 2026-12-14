@@ -23,6 +23,70 @@ export const NO_WELL_LEGEND = "pad, no well on record";
 export const ROADS_MINZOOM = 9;
 export const ROADS_LEGEND = "roads";
 
+/**
+ * The wells are counted in hexagons below this zoom (`wells_density`: every well of an H3 cell, `n`, and wells per square km, `d`) and drawn as a dot each from it
+ * (`wells`). The tile builder's `WELL_DOT_ZOOM`: a test keeps the two equal. The dots are all in at this zoom; the hexagons, which are still in its tiles, fade out
+ * from `WELL_HEX_FADE` to `WELL_HEX_END`, so the two are not on the map together for long.
+ */
+export const WELL_DOT_ZOOM = 10;
+export const WELL_HEX_FADE = 9.75;
+export const WELL_HEX_END = 10.25;
+/**
+ * The hexagons by H3 step: the zooms of the tile builder's `WELL_DENSITY` (the map zoom the step starts at, and where it ends), and where each of the five classes
+ * starts in wells per square km. The breaks are the 20th, 40th, 60th and 80th percentile of the real cells of the basin at that step, rounded to plain numbers, so
+ * every class is used at every zoom (the share of the cells in each is 12 to 29 %): a cell's density depends on the cell size, so one set of breaks would turn the
+ * map into a blanket at one step and an empty one at another.
+ */
+export const WELL_HEX_STEPS: { from: number; to: number; breaks: [number, number, number, number] }[] = [
+  { from: 5, to: 7, breaks: [0.1, 0.5, 2.5, 5] },
+  { from: 7, to: 8, breaks: [0.2, 1, 3, 6] },
+  { from: 8, to: 9, breaks: [0.5, 1.5, 3.5, 7] },
+  { from: 9, to: WELL_HEX_END, breaks: [1.2, 2.5, 5, 10] },
+];
+/** The opacity of each class of the hexagons, in the one colour: the first class is nearly clear, so the cells with the fewest wells do not cover the map. */
+const WELL_HEX_ALPHA = [0.04, 0.3, 0.55, 0.8, 1];
+/** How much of the map the hexagons cover at most; the basemap and the land show through. */
+export const WELL_HEX_OPACITY = 0.45;
+
+const rgba = (hex: string, alpha: number): string => {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
+};
+
+/** The words for each class of a step of the hexagons (the legend). */
+export const wellHexLabels = (breaks: readonly number[]): string[] => [`under ${breaks[0]} per km²`, ...breaks.slice(0, -1).map((b, i) => `${b} to ${breaks[i + 1]}`), `${breaks[breaks.length - 1]} or more`];
+
+/** The `fill-color` of the hexagons of a step: a step over `d` through its breaks, in one colour at five opacities. */
+export function wellDensityColor(color: string, breaks: readonly number[]): unknown[] {
+  return ["step", ["get", "d"], rgba(color, WELL_HEX_ALPHA[0]), ...breaks.flatMap((at, i) => [at, rgba(color, WELL_HEX_ALPHA[i + 1])])];
+}
+
+/** The style layers of the wells of a tileset: the hexagons (a layer for each H3 step, below the roads and pipelines) and the dots (from the dots' zoom). `dot` is the opacity of the dots. */
+function wellPieces(id: string, source: string, color: string, edge: string, dot: number, radius: unknown[], strokeWidth: number): Record<string, unknown>[] {
+  const hexes = WELL_HEX_STEPS.map((st, i) => {
+    const last = i === WELL_HEX_STEPS.length - 1;
+    return {
+      id: `${id}-density-${st.from}`,
+      type: "fill",
+      source,
+      "source-layer": "wells_density",
+      ...(i > 0 ? { minzoom: st.from } : {}),
+      maxzoom: st.to,
+      // Drawn under the roads and the pipelines wherever the step has them (the controller adds it before the first of these that is there).
+      before: ["strata-roads", "strata-pipelines"],
+      paint: {
+        "fill-color": wellDensityColor(color, st.breaks),
+        "fill-outline-color": rgba(color, 0.45),
+        "fill-opacity": last ? ["interpolate", ["linear"], ["zoom"], WELL_HEX_FADE, WELL_HEX_OPACITY, WELL_HEX_END, 0] : WELL_HEX_OPACITY,
+      },
+    };
+  });
+  return [
+    ...hexes,
+    { id, type: "circle", source, "source-layer": "wells", minzoom: WELL_DOT_ZOOM, paint: { "circle-color": color, "circle-radius": radius, "circle-stroke-color": edge, "circle-stroke-width": strokeWidth, "circle-opacity": dot, "circle-stroke-opacity": 1 } },
+  ];
+}
+
 export type MapTheme = "dark" | "light";
 
 /**
@@ -277,6 +341,8 @@ export const LEGEND_CLASSES: Record<string, string[]> = {
   change: [NO_WELL_LEGEND, "New pad", "Other new ground"],
   change_aoi_s: [NO_WELL_LEGEND, "New pad", "Other new ground"],
   isobands: ["Even bands", "Odd bands"],
+  // The hexagons of each step have their own breaks (`WELL_HEX_STEPS`): the classes are named by style layer.
+  ...Object.fromEntries(["strata-wells-density-", "strata-wells_dim-density-"].flatMap((p) => WELL_HEX_STEPS.map((st) => [`${p}${st.from}`, wellHexLabels(st.breaks)]))),
 };
 
 /** What a piece of a layer is called where a layer has more than one (by style layer id): the 50 m and 10 m lines of the contours, and so on. */
@@ -286,13 +352,16 @@ export const LEGEND_PARTS: Record<string, string> = {
   "strata-emit_assets-wells": "Wells within 1 km",
   "strata-emit_assets-pads": "Pads within 1 km",
   "strata-contours-50m": "50 m lines",
-  "strata-contours-10m": "10 m lines",
+  "strata-contours-10m": "10 m lines, around the leases",
   "strata-isobands-200m": "200 m bands",
   "strata-isobands-50m": "50 m bands",
 };
 
-/** The layers that are cut in level-of-detail bands: the legend says the band being drawn. */
-export const LOD_LAYERS = ["surface", "roads", "pipelines", "watersheds"];
+/**
+ * The layers whose legend chip says the level-of-detail band being drawn: none. A band only simplifies the geometry (the same features at every zoom), so it is not a
+ * switch and gets no chip; the chips are for what really changes (the first zoom of a layer, the wells, the watersheds).
+ */
+export const LOD_LAYERS: string[] = [];
 
 /** The colour of the viewshed tiles (the pipeline's VIEWSHED_RGB): one colour where the pad can be seen, clear elsewhere. */
 export const VIEWSHED_COLOR = "#5e81ff";
@@ -324,17 +393,30 @@ export const RASTER_LEGEND: Record<string, RasterLegend> = {
 /** The style layers the legend leaves out of its symbols (the outlines that only separate or mark squares). They are still listed in their entry. */
 export const LEGEND_SKIP = ["strata-screening-line", "strata-screening-pick", "strata-surface-fill-legacy", "strata-surface-line-legacy"];
 
+/**
+ * What the legend says where a layer changes what it draws as the map zooms, by layer: the tile builder's `SWITCHES` (and `FIRST_ZOOM`), each zoom named in words.
+ * A test keeps the zooms here equal to the builder's, so a layer cannot change at a zoom the legend does not say.
+ */
+export const LAYER_SWITCHES: Record<string, string> = {
+  wells: "Below zoom 10, a hexagon counts every well in it (wells per km²). From zoom 10, a dot for each well.",
+  wells_dim: "Below zoom 10, a hexagon counts every well in it (wells per km²). From zoom 10, a dot for each well.",
+  watersheds: "HUC-4 basins to zoom 7, HUC-8 sub-basins at zoom 8 to 10, HUC-12 from zoom 11.",
+  isobands: "200 m bands to zoom 12; 50 m bands around the leases from zoom 12.",
+  contours: "50 m lines everywhere; 10 m lines around the leases from zoom 12.",
+};
+
 /** A line under a layer's symbols, where the layer needs one. */
 export const LEGEND_NOTES: Record<string, string> = {
   surface: TEXAS_NOTE,
   screening: `One point for each class a square holds: ${CLASSES_IN_WORDS}.`,
   relief_basin: "The 10 m elevation, drawn at every zoom; where the 1 m data of a lease or county has no tiles (the far south of Ward) this is what shows, enlarged.",
+  ...LAYER_SWITCHES,
 };
 
 /** What a layer is, for its chip's tooltip: a label and a line. */
 export const LAYER_TIPS: Record<string, string> = {
   scale_change: "The two counties\nLoving and Ward, each in its own colour, and a dot for each change polygon until its tiles take over",
-  wells_dim: "Wells of the basin\nOne dot for each well, dimmed: the ones near the plume have a halo",
+  wells_dim: "Wells of the basin\nDimmed: below zoom 10 a hexagon counts every well in it, from zoom 10 a dot for each well. The ones near the plume have a halo",
   emit_assets: "Within 1 km of the plume\nA halo on each well, an outline on each pad, and a dashed line 1 km from the plume",
   emit_ch4: "Methane (EMIT)\nNASA EMIT methane enhancement from the space station, in ppm·m: a lead to check on the ground",
   emit_plumes: "Methane plumes\nThe outline of each plume, with the wells and pads within 1 km",
@@ -349,8 +431,8 @@ export const LAYER_TIPS: Record<string, string> = {
   relief: "Shaded relief\nThe 10 m elevation, shaded",
   imagery: "Imagery\nNAIP aerial photos, the latest flight",
   viewshed: "Viewshed\nThe ground a structure on the pad can be seen from",
-  isobands: "Elevation bands\nThe ground between two heights: 50 m bands on a lease, 200 m over the basin",
-  contours: "Contours\nA line at each height step: 10 m on a lease, 50 m over the basin",
+  isobands: "Elevation bands\nThe ground between two heights: 200 m bands over the basin to zoom 12, 50 m bands around the leases from zoom 12",
+  contours: "Contours\nA line at each height step: 50 m lines over the basin, and 10 m lines around the leases from zoom 12",
   naip2012: "Older flight\nThe NAIP flight before, on the left of the handle",
   screening: `Screened cells\nEach square scores one point for each of eight classes of asset it holds: ${CLASSES_IN_WORDS}`,
   change: "New ground\nWhere the newer flight shows ground the older one did not",
@@ -359,11 +441,11 @@ export const LAYER_TIPS: Record<string, string> = {
   relief_aoi_s: "Shaded relief\nThe 10 m elevation, shaded",
   hillshade: "Hillshade\nShaded relief of the 10 m elevation",
   slope: "Slope over 10%\nCoral where the grade is 10% or more",
-  watersheds: "Watersheds\nHUC-12 boundaries",
+  watersheds: "Watersheds\nHUC-4 basins to zoom 7, HUC-8 sub-basins at zoom 8 to 10, HUC-12 from zoom 11",
   surface: "Public and trust land\nFederal land and state and university trust land, by owner. Edges follow the survey grid",
   roads: "Roads\nShown from zoom 9",
   pipelines: "Pipelines\nLines in the pipeline layer",
-  wells: "Wells\nOne dot for each well",
+  wells: "Wells\nBelow zoom 10 a hexagon counts every well in it, shaded by wells per square km; from zoom 10 a dot for each well",
   lease_wells: "Wells of the lease\nThe wells inside the lease the step is about, one dot for each",
   gauges: "Gauges\nLatest stream and reservoir readings",
 };
@@ -410,7 +492,7 @@ export function styleLayers(def: LayerDef, theme: MapTheme = "dark"): Record<str
     case "relief":
       return [{ id: "strata-relief", type: "hillshade", source, paint: { "hillshade-exaggeration": 0.55, "hillshade-shadow-color": theme === "light" ? "#3a3a44" : "#05080a", "hillshade-highlight-color": "#ffffff", "hillshade-accent-color": "#222831" } }];
     case "wells_dim":
-      return [{ id: "strata-wells_dim", type: "circle", ...base, paint: { "circle-color": c.road, "circle-radius": ["interpolate", ["linear"], ["zoom"], 5, 1.2, 10, 2, 15, 4], "circle-opacity": 0.55, "circle-stroke-width": 0 } }];
+      return wellPieces("strata-wells_dim", source, c.road, c.road, 0.55, ["interpolate", ["linear"], ["zoom"], 5, 1.2, 10, 2, 15, 4], 0);
     case "emit_assets": {
       const src = "emit_assets";
       return [
@@ -477,7 +559,7 @@ export function styleLayers(def: LayerDef, theme: MapTheme = "dark"): Record<str
       return [fill("strata-isobands-200m", "isoband_200m", { maxzoom: 12 }), fill("strata-isobands-50m", "isoband_50m", { minzoom: 12 })];
     }
     case "contours": {
-      // A line at each step; the major lines (every fifth) are heavier. The 10 m lines take over from the basin's 50 m lines at zoom 12.
+      // A line at each step; the major lines (every fifth) are heavier. The 50 m lines run over the basin to the last zoom; the 10 m lines are drawn over them from zoom 12, around the leases only.
       const ink = theme === "light" ? "#3a3a44" : "#e8eef0";
       const line = (id: string, layer: string, extra: Record<string, unknown>) => ({
         id,
@@ -487,7 +569,7 @@ export function styleLayers(def: LayerDef, theme: MapTheme = "dark"): Record<str
         ...extra,
         paint: { "line-color": ink, "line-opacity": theme === "light" ? 0.75 : 0.6, "line-width": ["interpolate", ["linear"], ["zoom"], 8, ["case", ["==", ["get", "major"], 1], 0.9, 0.4], 14, ["case", ["==", ["get", "major"], 1], 1.8, 0.8]] },
       });
-      return [line("strata-contours-50m", "contour_50m", { maxzoom: 12 }), line("strata-contours-10m", "contour_10m", { minzoom: 12 })];
+      return [line("strata-contours-50m", "contour_50m", {}), line("strata-contours-10m", "contour_10m", { minzoom: 12 })];
     }
     case "viewshed":
       // The tiles carry the one colour and are clear where the pad cannot be seen.
@@ -535,20 +617,7 @@ export function styleLayers(def: LayerDef, theme: MapTheme = "dark"): Record<str
     case "pipelines":
       return [{ id: "strata-pipelines", type: "line", ...base, paint: { "line-color": c.blue, "line-opacity": 0.95, "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.8 * b, 12, 2.2 * b] } }];
     case "wells":
-      return [
-        {
-          id: "strata-wells",
-          type: "circle",
-          ...base,
-          paint: {
-            "circle-color": c.lava,
-            "circle-radius": ["interpolate", ["linear"], ["zoom"], 5, 1.4 * (theme === "light" ? 1.3 : 1), 10, 2.6 * (theme === "light" ? 1.3 : 1), 15, 5],
-            "circle-stroke-color": c.coral,
-            "circle-stroke-width": theme === "light" ? 0.8 : 0.6,
-            "circle-opacity": 0.95,
-          },
-        },
-      ];
+      return wellPieces("strata-wells", source, c.lava, c.coral, 0.95, ["interpolate", ["linear"], ["zoom"], 5, 1.4 * (theme === "light" ? 1.3 : 1), 10, 2.6 * (theme === "light" ? 1.3 : 1), 15, 5], theme === "light" ? 0.8 : 0.6);
     case "lease_wells":
       return [
         {

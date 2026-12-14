@@ -40,7 +40,7 @@ const operatorOf = (v: unknown): string => {
 const words = (s: string): string => s.replace(/_/g, " ");
 
 /** The style layer ids of a layer def are `strata-<id>[-part]`; the tiles' own layer names map to the defs. */
-export const DEF_OF_SOURCE_LAYER: Record<string, string> = { emit_plumes: "emit_plumes", public_land: "surface", federal_land: "surface", watersheds: "watersheds", pipelines: "pipelines", roads: "roads", wells: "wells", change: "change", contour_50m: "contours", contour_10m: "contours", isoband_200m: "isobands", isoband_50m: "isobands" };
+export const DEF_OF_SOURCE_LAYER: Record<string, string> = { emit_plumes: "emit_plumes", public_land: "surface", federal_land: "surface", watersheds: "watersheds", pipelines: "pipelines", roads: "roads", wells: "wells", wells_density: "wells", change: "change", contour_50m: "contours", contour_10m: "contours", isoband_200m: "isobands", isoband_50m: "isobands" };
 
 type Props = Record<string, unknown> | null | undefined;
 
@@ -132,6 +132,9 @@ export function tileCard(sourceLayer: string, props: Props, change?: (id: string
       return { layer: "pipelines", title: p.pipeline_type ? words(show(p.pipeline_type)) : "Pipeline", rows: [{ l: "Operator", v: show(p.operator) }] };
     case "roads":
       return { layer: "roads", title: p.road_class ? `${words(show(p.road_class))} road` : "Road", rows: [{ l: "Class", v: show(p.road_class) }] };
+    case "wells_density":
+      // A hexagon of the counts below z10: every well of an H3 cell, and the same as wells per square km.
+      return { layer: "wells", title: p.n == null ? "Wells" : `${num(p.n)} ${Number(p.n) === 1 ? "well" : "wells"}`, rows: [{ l: "In this hexagon", v: p.n == null ? DASH : num(p.n) }, { l: "Per square km", v: p.d == null ? DASH : num(p.d, 2) }] };
     case "wells": {
       // The wells tile carries `status`, `state`, and `operator` and `spud_year` when the well has them (a property with no value is left out
       // of a tile), and `well_id` from z12 up. So a well with no operator property has none on file, and a missing spud year is not shown.

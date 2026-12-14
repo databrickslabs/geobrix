@@ -275,8 +275,8 @@ describe("the cards read the fields the real tiles have", () => {
   const changeSrc = readFileSync(resolve(app, "../../notebooks/strata/lakeflow/tiles/_change.py"), "utf8");
   const changeFields = [...changeSrc.slice(changeSrc.indexOf("CHANGE_ATTRS = ("), changeSrc.indexOf("\n\n", changeSrc.indexOf("CHANGE_ATTRS = ("))).matchAll(/\("(\w+)",\s*"\w+",\s*"\w+"\)/g)].map((x) => x[1]);
 
-  test("the tile builder has the five layers the app draws (the surface under either name)", () => {
-    expect(Object.keys(real).map((k) => (k === "federal_land" ? "public_land" : k)).sort()).toEqual(["pipelines", "public_land", "roads", "watersheds", "wells"]);
+  test("the tile builder has the six layers the app draws (the surface under either name)", () => {
+    expect(Object.keys(real).map((k) => (k === "federal_land" ? "public_land" : k)).sort()).toEqual(["pipelines", "public_land", "roads", "watersheds", "wells", "wells_density"]);
   });
 
   test("the fixture tiles have exactly the fields of the real tiles, and the card of a layer reads no other", () => {

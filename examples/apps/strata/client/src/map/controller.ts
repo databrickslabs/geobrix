@@ -575,7 +575,11 @@ export const createMapController: ControllerFactory = async (container, initial)
         cellsShown = state.cells ?? null;
         showPicked();
       }
-      for (const l of wantLayers) map.addLayer(l as never);
+      for (const l of wantLayers) {
+        // A style layer may name the layers it goes under (`before`, a hint of ours, not part of the style spec): it is added before the first of them that is on the map.
+        const { before, ...spec } = l as { before?: string[] } & Record<string, unknown>;
+        map.addLayer(spec as never, before?.find((id) => map.getLayer(id)));
+      }
       styleIds = wantIds;
       styleTheme = theme;
       applyHidden();

@@ -44,7 +44,8 @@ describe("the legend", () => {
         for (const c of swatch) expect(allowed.has(c), `${e.id} at z${zoom}: the swatch colour ${c} is in the paint`).toBe(true);
         if (e.id === "screening") continue;
         // Contours and bands draw one piece at a time: the colours of the pieces in range.
-        for (const l of here.filter((x) => (x as { minzoom?: number }).minzoom === undefined || zoom >= (x as { minzoom?: number }).minzoom!)) {
+        const zooms = (x: unknown) => x as { minzoom?: number; maxzoom?: number };
+        for (const l of here.filter((x) => (zooms(x).minzoom === undefined || zoom >= zooms(x).minzoom!) && (zooms(x).maxzoom === undefined || zoom < zooms(x).maxzoom!))) {
           for (const k of ["fill-color", "line-color", "circle-color"]) for (const c of colorsOf(l.paint[k])) expect(swatch, `${e.id}/${l.id}: ${c} is in a swatch`).toContain(c);
         }
       }
@@ -52,11 +53,12 @@ describe("the legend", () => {
   });
 
   test("a point is drawn at its radius, a line at its width, as the style gives them at the zoom", () => {
-    const wells = (z: number) => entries("dark", z, ["wells"])[0].swatches[0] as Extract<Swatch, { kind: "point" }>;
-    const paint = styleOf("wells", "dark")[0].paint;
-    expect(wells(5).radius).toBeCloseTo(numberAt(paint["circle-radius"], 5));
+    // From z10 the wells are dots (below it, hexagons: the test of the wells legend); the legend shows the pieces the map draws at the zoom.
+    const wells = (z: number) => entries("dark", z, ["wells"])[0].swatches.find((s) => s.kind === "point") as Extract<Swatch, { kind: "point" }>;
+    const paint = styleOf("wells", "dark").find((l) => l.type === "circle")!.paint;
+    expect(wells(10).radius).toBeCloseTo(numberAt(paint["circle-radius"], 10));
     expect(wells(15).radius).toBeCloseTo(numberAt(paint["circle-radius"], 15));
-    expect(wells(15).radius).toBeGreaterThan(wells(5).radius);
+    expect(wells(15).radius).toBeGreaterThan(wells(10).radius);
     expect(wells(10).color).toBe(PALETTE.dark.lava);
     const pipes = (z: number) => (entries("dark", z, ["pipelines"])[0].swatches[0] as Extract<Swatch, { kind: "line" }>).width;
     expect(pipes(12)).toBeGreaterThan(pipes(5));
@@ -92,21 +94,29 @@ describe("the legend", () => {
     expect(roads(7).zooms).toBe("from z9");
     expect(roads(7).outOfRange).toBe(true);
     expect(roads(10).outOfRange).toBe(false);
-    // The contours: the 50 m lines to z12, the 10 m lines from it; the legend shows the piece the map draws.
+    // The contours: the 50 m lines over the basin to the last zoom, the 10 m lines over them around the leases from z12; the legend shows the pieces the map draws.
     const c = (z: number) => entries("dark", z, ["contours"])[0].swatches.map((s) => (s as { label?: string }).label);
     expect(c(10)).toEqual(["50 m lines"]);
-    expect(c(13)).toEqual(["10 m lines"]);
+    expect(c(13)).toEqual(["50 m lines", "10 m lines, around the leases"]);
     expect(entries("dark", 10, ["isobands"])[0].swatches.every((s) => (s as { label?: string }).label?.startsWith("200 m") ?? false)).toBe(true);
   });
 
-  test("the level-of-detail band being drawn is named for the layers cut in bands, and for no other", () => {
-    const lod = (z: number, id: string) => entries("dark", z, [id])[0].lod;
-    expect(lod(6.5, "surface")).toBe("z 5–7");
-    expect(lod(9, "surface")).toBe("z 8–10");
-    expect(lod(12.4, "watersheds")).toBe("z 11–13");
-    expect(lod(14, "pipelines")).toBe("z 14+");
-    expect(lod(12, "wells")).toBeUndefined();
-    expect(lod(12, "slope")).toBeUndefined();
+  test("no layer says its level-of-detail band: a band only simplifies the geometry, so it is not a switch", () => {
+    for (const [z, id] of [[6.5, "surface"], [9, "surface"], [12.4, "watersheds"], [14, "pipelines"], [10, "roads"], [12, "wells"]] as const) expect(entries("dark", z, [id])[0].lod, `${id} at z${z}`).toBeUndefined();
+  });
+
+  test("a layer from tiles that start above the floor says its first zoom, from the header of its tileset", () => {
+    const at = (id: string, zoom: number, info: Record<string, unknown>) => legendEntries([id], { theme: "dark", zoom, tilesets: { [LAYER_DEFS[id].tileset as string]: info } })[0];
+    // 256 px picture tiles draw a level from half a zoom before it; the vector tiles from their own zoom.
+    expect(at("imagery", 13, { type: "webp", minzoom: 12 })).toMatchObject({ zooms: "from z11.5", outOfRange: false });
+    expect(at("imagery", 10, { type: "webp", minzoom: 12 })).toMatchObject({ zooms: "from z11.5", outOfRange: true });
+    expect(at("slope", 9, { type: "png", minzoom: 8 }).zooms).toBe("from z7.5");
+    expect(at("change", 11, { type: "mvt", minzoom: 10 }).zooms).toBe("from z10");
+    // Tiles that start at the floor of the map, or a header that does not say, give no hint; a style's own range is kept.
+    expect(at("surface", 7, { type: "mvt", minzoom: 5 }).zooms).toBeUndefined();
+    expect(at("imagery", 13, {}).zooms).toBeUndefined();
+    expect(at("lrm", 15, { type: "webp", minzoom: 14 }).zooms).toBe("from z13.5");
+    expect(at("roads", 7, { type: "mvt", minzoom: 5 }).zooms).toBe("from z9");
   });
 
   test("a layer whose tiles are not there yet is listed as building, with no symbols, and nothing is drawn for it", () => {

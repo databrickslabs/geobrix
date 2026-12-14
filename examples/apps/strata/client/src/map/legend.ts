@@ -2,6 +2,7 @@
 // say a thing the map does not draw. What a style cannot say, the layer table names: what each colour of a layer means, and the ramps of the tiles whose pixels
 // are coloured by the pipeline (slope, the viewshed, the hillshade).
 import { BAND_LABELS, bandOf } from "../panels/format";
+import type { TilesetInfo } from "../shared";
 import { COUNTY_STYLE, DATA_LEGEND, LAYER_DEFS, LAYER_LABELS, PALETTE, LEGEND_CLASSES, LEGEND_NOTES, LEGEND_PARTS, LEGEND_SKIP, LOD_LAYERS, RASTER_LEGEND, ROADS_MINZOOM, screeningRamp, styleLayers, type LayerDef, type MapTheme } from "./layers";
 
 export type Swatch =
@@ -76,6 +77,16 @@ interface StyleLayer {
   maxzoom?: number;
 }
 
+/** The lowest zoom of the basin tiles (the header of `vector_basin`): a layer that starts here is drawn wherever the map goes, so it has no first zoom to say. */
+const MAP_FLOOR_ZOOM = 5;
+
+/** The map zoom a tile-backed layer starts to draw at, from its tileset header; undefined when it starts at the floor, or the header is not known. */
+function firstZoomOf(def: LayerDef, tilesets: Record<string, unknown>): number | undefined {
+  const info = def.tileset ? (tilesets[def.tileset] as Partial<TilesetInfo> | undefined) : undefined;
+  if (!info || typeof info.minzoom !== "number" || info.minzoom <= MAP_FLOOR_ZOOM) return undefined;
+  return info.type === "mvt" ? info.minzoom : info.minzoom - 0.5;
+}
+
 const inRange = (l: StyleLayer, zoom: number): boolean => (l.minzoom === undefined || zoom >= l.minzoom) && (l.maxzoom === undefined || zoom < l.maxzoom);
 
 /** The zoom range of a set of style layers in words ("from z9", "to z12", "z12 and closer"); undefined when they draw at every zoom. */
@@ -105,6 +116,7 @@ function dataSwatches(def: LayerDef, theme: MapTheme): Swatch[] {
 function swatchesOf(def: LayerDef, all: StyleLayer[], theme: MapTheme, zoom: number): Swatch[] {
   if (all.length === 0 && DATA_LEGEND.includes(def.id)) return dataSwatches(def, theme);
   const labels = LEGEND_CLASSES[def.id] ?? [];
+  const labelsOf = (l: StyleLayer): string[] => LEGEND_CLASSES[l.id] ?? labels;
   const out: Swatch[] = [];
   let rasterDone = false;
   const raster = RASTER_LEGEND[def.id];
@@ -123,7 +135,7 @@ function swatchesOf(def: LayerDef, all: StyleLayer[], theme: MapTheme, zoom: num
       const colors = colorsOf(l.paint?.["fill-color"]);
       const edge = edgeOf(l);
       const dash = edge?.paint?.["line-dasharray"] as number[] | undefined;
-      colors.forEach((c, i) => out.push({ kind: "fill", color: c, opacity: Math.max(0.35, numberAt(l.paint?.["fill-opacity"], zoom)), outline: c, outlineWidth: edge ? numberAt(edge.paint?.["line-width"], zoom) : undefined, dash, label: nameOf(part, colors.length > 1 ? labels[i] : undefined) }));
+      colors.forEach((c, i) => out.push({ kind: "fill", color: c, opacity: Math.max(0.35, numberAt(l.paint?.["fill-opacity"], zoom)), outline: c, outlineWidth: edge ? numberAt(edge.paint?.["line-width"], zoom) : undefined, dash, label: nameOf(part, colors.length > 1 ? labelsOf(l)[i] : undefined) }));
     } else if (l.type === "line") {
       if (outlines.has(l)) continue;
       const colors = colorsOf(l.paint?.["line-color"]);
@@ -179,10 +191,12 @@ export function legendEntries(ids: string[], o: LegendOptions): LegendEntry[] {
     const present = def.tileset ? !!o.tilesets[def.tileset] : (o.hasData?.(def) ?? true);
     const all = styleLayers(def, o.theme) as unknown as StyleLayer[];
     const here = all.filter((l) => inRange(l, o.zoom));
-    const piece = (def.id === "contours" || def.id === "isobands") && here.length > 0;
+    const piece = ["contours", "isobands", "wells", "wells_dim"].includes(def.id) && here.length > 0;
     const shown = piece ? here : all;
     const zoomed = zoomWords(all);
-    const outOfRange = all.length > 0 && here.length === 0;
+    // A layer from tiles that start above the floor of the map says where: from the header of its tileset (half a zoom earlier for 256 px tiles, which MapLibre draws from half a zoom before their level).
+    const first = present ? firstZoomOf(def, o.tilesets) : undefined;
+    const outOfRange = (all.length > 0 && here.length === 0) || (all.length > 0 && !zoomed && first !== undefined && o.zoom < first);
     // A layer that has no style of its own (a data layer drawn by its own step) has no symbol to show: it is not listed, unless it is building.
     if (present && all.length === 0 && !DATA_LEGEND.includes(id)) continue;
     const sw = present ? swatchesOf(def, shown, o.theme, o.zoom) : [];
@@ -191,7 +205,7 @@ export function legendEntries(ids: string[], o: LegendOptions): LegendEntry[] {
       label: LAYER_LABELS[id] ?? id,
       styleIds: [...all.map((l) => l.id), ...(id === "imagery" && ids.includes("imagery_aoi_s") ? ["strata-imagery_aoi_s"] : [])],
       swatches: sw,
-      zooms: id === "roads" && !zoomed ? `from z${ROADS_MINZOOM}` : zoomed,
+      zooms: id === "roads" && !zoomed ? `from z${ROADS_MINZOOM}` : (zoomed ?? (first !== undefined ? `from z${first}` : undefined)),
       lod: present && LOD_LAYERS.includes(id) && !outOfRange ? BAND_LABELS[bandOf(o.zoom)] : undefined,
       note: LEGEND_NOTES[id],
       building: !present,

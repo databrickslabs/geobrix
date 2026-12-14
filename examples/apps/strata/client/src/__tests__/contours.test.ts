@@ -4,13 +4,13 @@ import { DASH, DEF_OF_SOURCE_LAYER, tileCard } from "../map/featureCards";
 import { LAYER_DEFS, LAYER_LABELS, resolveLayers, styleLayers } from "../map/layers";
 
 describe("the layers", () => {
-  test("the bands are under the lines, both read the one contours tileset, and the basin's step gives way to the lease's at zoom 12", () => {
+  test("the bands are under the lines, both read the one contours tileset, and the fine pieces start at zoom 12 (the lines go over the basin's, the bands replace them)", () => {
     expect(LAYER_DEFS.isobands.tileset).toBe("contours");
     expect(LAYER_DEFS.contours.tileset).toBe("contours");
     expect(LAYER_DEFS.isobands.order).toBeLessThan(LAYER_DEFS.contours.order);
     expect(resolveLayers(["contours", "isobands"]).map((d) => d.id)).toEqual(["isobands", "contours"]);
     const lines = styleLayers(LAYER_DEFS.contours) as { id: string; "source-layer": string; minzoom?: number; maxzoom?: number }[];
-    expect(lines.map((l) => [l["source-layer"], l.minzoom, l.maxzoom])).toEqual([["contour_50m", undefined, 12], ["contour_10m", 12, undefined]]);
+    expect(lines.map((l) => [l["source-layer"], l.minzoom, l.maxzoom])).toEqual([["contour_50m", undefined, undefined], ["contour_10m", 12, undefined]]);
     const bands = styleLayers(LAYER_DEFS.isobands) as { "source-layer": string; minzoom?: number; maxzoom?: number }[];
     expect(bands.map((l) => [l["source-layer"], l.minzoom, l.maxzoom])).toEqual([["isoband_200m", undefined, 12], ["isoband_50m", 12, undefined]]);
     expect(LAYER_LABELS.contours).toBe("Contours");

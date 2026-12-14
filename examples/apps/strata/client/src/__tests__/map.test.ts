@@ -382,7 +382,7 @@ describe("the BLM outline", () => {
 describe("the style by theme", () => {
   test("the light theme draws with its darker colours and wider lines", async () => {
     const { PALETTE } = await import("../map/layers");
-    const wells = (t: "dark" | "light") => styleLayers(LAYER_DEFS.wells, t)[0] as { paint: Record<string, unknown> };
+    const wells = (t: "dark" | "light") => styleLayers(LAYER_DEFS.wells, t).find((l) => l.type === "circle") as { paint: Record<string, unknown> };
     expect(wells("light").paint["circle-color"]).toBe(PALETTE.light.lava);
     expect(wells("dark").paint["circle-color"]).toBe(PALETTE.dark.lava);
     const line = (t: "dark" | "light") => (styleLayers(LAYER_DEFS.pipelines, t)[0] as { paint: { "line-width": unknown[] } }).paint["line-width"];

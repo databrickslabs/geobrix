@@ -104,5 +104,5 @@ test("the contours legend names the piece the map draws at the zoom it is at", a
   await expect.poll(rows).toEqual(["50 m lines"]);
   await page.evaluate(() => (window as unknown as { __strataMap: { jumpTo(o: object): void } }).__strataMap.jumpTo({ zoom: 13.5 }));
   await expect(page.locator(".zoom-readout [data-live-zoom]")).toHaveText("13.5");
-  await expect.poll(rows).toEqual(["10 m lines"]);
+  await expect.poll(rows).toEqual(["50 m lines", "10 m lines, around the leases"]);
 });

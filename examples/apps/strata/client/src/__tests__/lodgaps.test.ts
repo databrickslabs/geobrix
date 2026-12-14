@@ -3,7 +3,7 @@
 import path from "node:path";
 import { describe, expect, test } from "vitest";
 import { PmtilesVolume } from "../../../server/tiles/pmtilesVolume";
-import { LAYER_DEFS, styleLayers, type MapTheme } from "../map/layers";
+import { LAYER_DEFS, WELL_DOT_ZOOM, WELL_HEX_END, styleLayers, type MapTheme } from "../map/layers";
 
 const volume = PmtilesVolume.fromDir(path.resolve(__dirname, "../../../fixtures"));
 type Style = { id: string; type: string; source?: string; "source-layer"?: string; minzoom?: number; maxzoom?: number };
@@ -35,7 +35,10 @@ describe("the zoom gates of the style never hide a loaded tile", () => {
       cut++;
       const sorted = [...ls].sort((a, b) => (a.minzoom ?? 0) - (b.minzoom ?? 0));
       expect(sorted[0].minzoom ?? 0, `${k}: the first piece starts above zoom 0`).toBe(0);
-      expect(sorted[sorted.length - 1].maxzoom, `${k}: the last piece has a top`).toBeUndefined();
+      // The hexagons of the wells are the one piece that ends: where the dots (a layer of their own, drawn from WELL_DOT_ZOOM) have long been in, after a short fade.
+      const wellHexes = /^wells(_dim)?\|fill$/.test(k);
+      expect(sorted[sorted.length - 1].maxzoom, `${k}: the last piece has a top`).toBe(wellHexes ? WELL_HEX_END : undefined);
+      if (wellHexes) expect(WELL_HEX_END - WELL_DOT_ZOOM).toBeLessThanOrEqual(0.25);
       for (let i = 1; i < sorted.length; i++) expect(sorted[i].minzoom ?? 0, `${k}: ${sorted[i - 1].id} ends at z${sorted[i - 1].maxzoom}, ${sorted[i].id} starts at z${sorted[i].minzoom}`).toBeLessThanOrEqual(sorted[i - 1].maxzoom ?? Infinity);
     }
     expect(cut, "the contour and isoband pieces are found").toBeGreaterThanOrEqual(2);

@@ -31,10 +31,10 @@ describe("the legend as drawn", () => {
     expect(dom.querySelector(".lg-head")?.getAttribute("aria-expanded")).toBe("false");
   });
 
-  test("an entry says its range, its detail band and its note", () => {
+  test("an entry says its range and its note, and no detail band", () => {
     const dom = html(["roads", "surface"], { vector_basin: {} }, 7);
     expect(dom.querySelector('[data-layer="roads"] .lg-zoom')?.textContent).toBe("from z9");
-    expect(dom.querySelector('[data-layer="surface"] .lg-lod')?.textContent).toBe("z 5–7");
+    expect(dom.querySelector('[data-layer="surface"] .lg-lod')).toBeNull();
     expect(dom.querySelector('[data-layer="surface"] .lg-text')?.textContent).toContain("Texas has little federal land");
   });
 

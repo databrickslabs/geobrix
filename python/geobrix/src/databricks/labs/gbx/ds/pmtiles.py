@@ -239,9 +239,10 @@ class PMTilesGbxWriter(DataSourceWriter):
         # single-archive mode needs it to be a file. Clear the Spark-created dir
         # first, then assemble DIRECTLY to self.path. We avoid a tmp-file +
         # os.rename because FUSE-mounted shared filesystems (DBFS, UC Volumes) do
-        # not reliably support rename; the PMTiles Writer writes its output file
-        # purely sequentially (its internal tile buffer is a local tempfile), so
-        # a direct sequential write to a FUSE path is safe.
+        # not reliably support rename; the backend writes its output file purely
+        # sequentially and stages nothing on the driver's local disk (it reads the
+        # scratch bins twice: once for the directory, once for the tile data), so a
+        # direct sequential write to a FUSE path is safe at any archive size.
         parent = os.path.dirname(self.path) or "."
         os.makedirs(parent, exist_ok=True)
         if os.path.isdir(self.path):
@@ -258,7 +259,9 @@ class PMTilesGbxWriter(DataSourceWriter):
             self.metadata,
             self.bounds,
         )
-        PMTilesBackend().assemble(_shard.stream_sorted(entries), info, self.path)
+        PMTilesBackend().assemble(
+            lambda: _shard.stream_sorted(entries), info, self.path
+        )
 
     def _assemble_sharded(self, entries: List[_shard.Entry]) -> None:
         tileset = os.path.join(self.path, "tileset")
@@ -284,7 +287,9 @@ class PMTilesGbxWriter(DataSourceWriter):
                 rel = os.path.join(str(sz), str(sx), f"{sy}.pmtiles")
             out_path = os.path.join(tileset, rel)
             os.makedirs(os.path.dirname(out_path), exist_ok=True)
-            PMTilesBackend().assemble(_shard.stream_sorted(group), info, out_path)
+            PMTilesBackend().assemble(
+                lambda g=group: _shard.stream_sorted(g), info, out_path
+            )
             shard_infos.append(ShardInfo(rel, info.min_zoom, info.max_zoom, info.bbox))
         if self.catalog_kind != "none":
             _CATALOGS[self.catalog_kind]().write(shard_infos, tileset)

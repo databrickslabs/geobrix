@@ -277,6 +277,11 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 
 ## PMTiles {#pmtiles}
 
+- **The [`pmtiles_gbx` writer](../../writers/pmtiles.mdx) and [`gbx_tiles_to_pmtiles`](../../api/tiles-functions.mdx#gbx_tiles_to_pmtiles) write an archive of any size.**
+  - Before, the driver buffered every tile in a temporary file on its local disk, then copied it to the output. A 2.6 GB archive on Serverless stopped with `No space left on device`.
+  - Now the writer reads the tiles twice, once for the directory and once to stream each tile straight to the output. The local disk holds nothing, and memory holds the directory and one tile.
+  - The archive is byte for byte the same as before.
+  - When the output folder reports less free space than the archive needs, the write stops before it starts, with a `Fix:` that names the size.
 - **The [`pmtiles_gbx` writer](../../writers/pmtiles.mdx#duplicate-tiles) merges the vector rows of one tile.**
   - `gbx_st_asmvt_pyramid` emits one row per feature and tile.
   - Before, the writer kept one row per tile and dropped the rest without a message.

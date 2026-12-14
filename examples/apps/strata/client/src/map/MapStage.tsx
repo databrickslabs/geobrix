@@ -30,6 +30,8 @@ export interface MapStageProps {
   view: View;
   layers: string[];
   tileSource: TileSource;
+  /** The message about gaps offers another engine: it asks the page to read from it. */
+  onTileSource?: (s: TileSource) => void;
   /** The colour set: the strokes are darker on the light stage. */
   theme?: MapTheme;
   /** The presenter's basemap: gray follows the theme, imagery and topo stay through a theme change. */
@@ -75,7 +77,7 @@ const realController: ControllerFactory = (container, initial) => import("./cont
  * The map under every step. It loads the layers a step names, and applies them only if that step is still the
  * current one when the load finishes: the presenter can step past a slow load, and its layers never land.
  */
-export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "gray", requestId, loader, wellsAoi, gauges = null, visible, dimmed, callout, layerSwitch, timelapse = false, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
+export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark", basemap = "gray", requestId, loader, wellsAoi, gauges = null, visible, dimmed, callout, layerSwitch, timelapse = false, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
   const host = useRef<HTMLDivElement>(null);
   const [controller, setController] = useState<MapController | null>(null);
   const [applied, setApplied] = useState<LayerState | null>(null);
@@ -338,7 +340,7 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
         </div>
       )}
       <MapLegend entries={entries} tileSource={tileSource} foot={photoUnder && !covered ? PHOTO_BASEMAP_LABEL : undefined} collapsed={collapsed} onCollapse={collapse} onToggle={(id) => setHidden((h) => (h.includes(id) ? h.filter((x) => x !== id) : [...h, id]))} />
-      {visible && <EngineBadge source={tileSource} />}
+      {visible && <EngineBadge source={tileSource} onSwitch={onTileSource} onRetry={(ids) => controller?.retryTiles?.(ids)} />}
       {past && (
         <p className="map-window-note" role="note" data-window-note>
           {WINDOW_NOTE}

@@ -50,3 +50,14 @@
 .class-pips i { width: 5px; height: 9px; border-radius: 1px; border: 1px solid var(--text-muted); box-sizing: border-box; }
 .class-pips i[data-on="1"] { background: var(--tint-geobrix, var(--text)); border-color: var(--tint-geobrix, var(--text)); }
 .class-pips i[data-on="unknown"] { border-style: dotted; }
+
+/* The message on the map when the engine it reads from does not serve tiles and the fallback is off, and the chip it becomes while the presenter waits. */
+.eb-prompt { pointer-events: auto; order: 2; margin: 0; padding: var(--space-3) var(--space-4); border-radius: 12px; border: 1px solid var(--lava); background: color-mix(in srgb, var(--panel) 97%, transparent); color: var(--text); font-size: var(--fs-2); line-height: 1.35; display: grid; gap: var(--space-2); max-width: 560px; box-shadow: 0 8px 24px rgba(0, 0, 0, .3); }
+.eb-prompt p { margin: 0; }
+.eb-prompt-line { font-weight: 650; }
+.eb-prompt-ask { color: var(--text-muted); }
+.eb-prompt-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.eb-prompt-actions .btn { font-size: var(--fs-2); padding: 3px var(--space-3); }
+.eb-prompt-actions .btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.eb-chip { pointer-events: auto; order: 2; margin: 0; padding: 2px var(--space-3); border-radius: 999px; border: 1px solid var(--lava); background: color-mix(in srgb, var(--panel) 96%, transparent); color: var(--text); font-size: var(--fs-2); }
+.eb-chip[data-state="served"] { border-color: var(--access-public, #3ecf8e); }

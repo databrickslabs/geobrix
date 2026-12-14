@@ -7,6 +7,10 @@ import type { TilesetInfo } from "../shared";
 import { arrowRows, analyticsClient, switchingClient, typed, withDefaults, type QueryClient } from "../queries/client";
 import { Binary, Float64, Int64, Table, makeVector, tableToIPC, vectorFromArray } from "apache-arrow";
 import acts from "../../../content/acts.yaml?raw";
+import { fallbackSetting } from "../map/engineState";
+
+// The URL shapes below are those of a read with the fallback on; the shape with it off is in engines.client.test.tsx.
+fallbackSetting.set(true);
 
 const INFO: Record<string, TilesetInfo> = {
   vector_basin: { tileset: "vector_basin", type: "mvt", minzoom: 5, maxzoom: 12, bounds: [-105, 30, -102, 33], center: [-103.6, 31.9, 7] },

@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import type { EngineConnect } from "../../../server/routes/engineConnect";
 import { countsText, EngineBadge } from "../map/EngineBadge";
 import { FALLBACK_DEFAULT_ON, FALLBACK_KEY, fallbackSetting, makeFallbackSetting, reasonWords } from "../map/engineState";
 import { makeEngineProtocol, tileUrls } from "../map/pmtilesSource";
+import { promptLines } from "../map/promptWords";
 import { servedBy } from "../map/servedBy";
 import { STRIP_HOLD_MS, TileTelemetry, telemetry } from "../map/telemetry";
 import { EngineCard } from "../shell/EngineCard";
@@ -112,7 +113,8 @@ describe("what serves a layer", () => {
     expect(servedBy("slope", "rt", t)).toMatchObject({ state: "failed" });
     t.record(sample({ requested: "lakebase", servedBy: "lakebase", tileset: "vector_basin", layers: ["wells", "watersheds"] }));
     expect(servedBy("wells", "lakebase", t)).toMatchObject({ text: "Lakebase", state: "engine" });
-    expect(servedBy("roads", "lakebase", t)).toMatchObject({ text: "Volume", state: "volume" });
+    expect(servedBy("roads", "lakebase", t, true)).toMatchObject({ text: "Volume", state: "volume" });
+    expect(servedBy("roads", "lakebase", t, false)).toMatchObject({ text: "not made by Lakebase", state: "failed" });
     expect(servedBy("gauges", "rt", t)).toMatchObject({ state: "query" });
     expect(servedBy("screening", "volume", t)?.text).toBe("query: DBSQL");
     expect(servedBy("wells", "volume", t)?.tip).toContain("aoi_wells");
@@ -135,6 +137,7 @@ function mount(node: React.ReactElement) {
 
 describe("the engine badge", () => {
   test("names the engine, its p50 and the counts; the strip says a fallback in words, and it stays", () => {
+    fallbackSetting.set(true);
     const { el } = mount(<EngineBadge source="rt" />);
     expect(el.querySelector(".eb-label")?.textContent).toBe("Serving the map: Lakehouse RT");
     expect(el.querySelector(".engine-badge")?.getAttribute("data-state")).toBe("idle");
@@ -152,13 +155,14 @@ describe("the engine badge", () => {
     expect(el.querySelector(".eb-strip")).not.toBeNull();
   });
 
-  test("with the fallback off and no tile, the strip says no tile came, and the badge says the fallback is off", () => {
+  test("with the fallback off the badge says so, and a gap is a message, not a strip", () => {
     fallbackSetting.set(false);
     const { el } = mount(<EngineBadge source="dbsql" />);
-    act(() => telemetry.record(sample({ requested: "dbsql", servedBy: "dbsql", failed: "missing", tileset: "change_aoi_s" })));
+    act(() => telemetry.record(sample({ requested: "dbsql", servedBy: "dbsql", failed: "missing", tileset: "change_aoi_s", key: "12/1/1" })));
     expect(el.querySelector(".engine-badge")?.getAttribute("data-state")).toBe("failed");
-    expect(el.querySelector(".eb-strip b")?.textContent).toBe("No tile from DBSQL");
     expect(el.querySelector(".eb-off")?.textContent).toBe("fallback off");
+    expect(el.querySelector(".eb-strip")).toBeNull();
+    expect(el.querySelector("[data-fallback-prompt]")).not.toBeNull();
   });
 
   test("the Volume has no strip and no fallback words", () => {
@@ -228,5 +232,164 @@ describe("the footer switch", () => {
     act(() => sw?.click());
     expect(fallbackSetting.get()).toBe(!FALLBACK_DEFAULT_ON);
     expect(el.querySelector(".fallback-toggle")?.getAttribute("aria-checked")).toBe(String(!FALLBACK_DEFAULT_ON));
+  });
+});
+
+
+describe("the message when the engine does not serve the tiles", () => {
+  const gap = (requested: "rt" | "dbsql" | "lakebase", failed: string, tileset: string, key: string) => sample({ requested, servedBy: requested, failed, tileset, key });
+
+  test("says what is wrong with the engine named, for each reason", () => {
+    const say = (source: "rt" | "dbsql" | "lakebase", reason: string, tilesets: string[], n = 3, asked = 24) =>
+      promptLines(source, Array.from({ length: n }, (_, i) => ({ key: `${i}`, tileset: tilesets[i % tilesets.length], reason })), asked)[0].text;
+    expect(say("rt", "timeout", ["naip"])).toBe("Lakehouse RT is slow here: 3 of 24 tiles took over 1.5 s");
+    expect(say("dbsql", "missing", ["naip_aoi_s"])).toBe("DBSQL has no naip_aoi_s tileset");
+    expect(say("dbsql", "missing", ["a", "b", "c"])).toBe("DBSQL has no a, b and 1 more tilesets");
+    expect(say("lakebase", "error", ["vector_basin"])).toBe("Lakebase is unavailable (it answered with an error) (3 of 24 tiles)");
+    expect(say("lakebase", "unsupported", ["naip"])).toBe("Lakebase does not make naip at this zoom");
+    expect(say("rt", "unconfigured", ["naip"])).toBe("The app has no connection to Lakehouse RT");
+    // one line for each reason, the one with most tiles first
+    const two = promptLines("rt", [...Array.from({ length: 4 }, (_, i) => ({ key: `${i}`, tileset: "a", reason: "timeout" })), { key: "x", tileset: "b", reason: "missing" }], 10);
+    expect(two.map((l) => l.reason)).toEqual(["timeout", "missing"]);
+  });
+
+  test("appears for each reason and offers to wait, to fill from the Volume, and to read from another engine", () => {
+    fallbackSetting.set(false);
+    for (const [reason, text] of [["timeout", "slow here"], ["error", "unavailable"], ["missing", "has no naip tileset"]] as const) {
+      telemetry.reset();
+      const { el } = mount(<EngineBadge source="rt" />);
+      act(() => {
+        telemetry.record(gap("rt", reason, "naip", "12/1/1"));
+        telemetry.record(gap("rt", reason, "naip", "12/2/1"));
+      });
+      const p = el.querySelector("[data-fallback-prompt]");
+      expect(p?.textContent, reason).toContain(text);
+      expect(p?.getAttribute("data-reasons")).toBe(reason);
+      expect([...p!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Wait for Lakehouse RT", "Fill the gaps from the Volume (PMTiles)", "Use Volume PMTiles", "Use DBSQL", "Use Lakebase"]);
+      expect(el.querySelector(".engine-badge")?.getAttribute("data-fallback")).toBe("off");
+    }
+  });
+
+  test("filling the gaps turns the fallback on, and the strip says so from then on", () => {
+    fallbackSetting.set(false);
+    const { el } = mount(<EngineBadge source="rt" />);
+    act(() => {
+      telemetry.record(gap("rt", "timeout", "naip", "12/1/1"));
+      telemetry.record(gap("rt", "timeout", "naip", "12/2/1"));
+    });
+    act(() => el.querySelector<HTMLButtonElement>('[data-action="fill"]')?.click());
+    expect(fallbackSetting.get()).toBe(true);
+    expect(el.querySelector("[data-fallback-prompt]")).toBeNull();
+    act(() => telemetry.record(sample({ servedBy: "volume", fallback: "timeout", tileset: "naip", key: "12/2/2" })));
+    expect(el.querySelector(".eb-strip")?.textContent).toContain("Fell back to Volume");
+  });
+
+  test("the message's accept and the footer's switch are one state: filling turns the switch on, and the switch turns the message off and back", () => {
+    fallbackSetting.set(false);
+    const a: Act = { id: "a", title: "A", minutes: 1, steps: [{ id: "s", kind: "map", title: "s" }] };
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    const root = createRoot(el);
+    act(() =>
+      root.render(
+        <>
+          <EngineBadge source="rt" />
+          <Footer acts={[a]} act={a} step={0} live onLive={() => undefined} tileSource="rt" onTileSource={() => undefined} showTimer={false} onGoto={() => undefined} />
+        </>,
+      ),
+    );
+    act(() => telemetry.record(gap("rt", "error", "naip", "12/1/1")));
+    const sw = () => el.querySelector(".fallback-toggle");
+    expect(sw()?.getAttribute("aria-checked")).toBe("false");
+    act(() => el.querySelector<HTMLButtonElement>('[data-action="fill"]')?.click());
+    expect(sw()?.getAttribute("aria-checked")).toBe("true");
+    expect(el.querySelector("[data-fallback-prompt]")).toBeNull();
+    // the footer's own switch, turned off again, is the same setting: the message is back for the tiles that are still gaps
+    act(() => telemetry.record(gap("rt", "error", "naip", "12/2/2")));
+    act(() => sw()?.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    expect(fallbackSetting.get()).toBe(false);
+    act(() => telemetry.record(gap("rt", "error", "naip", "12/3/3")));
+    expect(el.querySelector("[data-fallback-prompt]")).not.toBeNull();
+  });
+
+  test("another engine is a click: the page is asked to read from it, and the message of the engine left is not shown for the new one", () => {
+    fallbackSetting.set(false);
+    const picked: string[] = [];
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const r = createRoot(root);
+    act(() => r.render(<EngineBadge source="rt" onSwitch={(s) => picked.push(s)} />));
+    act(() => telemetry.record(gap("rt", "error", "naip", "12/1/1")));
+    act(() => root.querySelector<HTMLButtonElement>('[data-to="dbsql"]')?.click());
+    expect(picked).toEqual(["dbsql"]);
+    act(() => r.render(<EngineBadge source="dbsql" onSwitch={(s) => picked.push(s)} />));
+    expect(root.querySelector("[data-fallback-prompt]")).toBeNull();
+    expect(root.querySelector("[data-fallback-chip]")).toBeNull();
+  });
+
+  test("one slow tile is not worth a message: it is asked for again by itself, and two are", () => {
+    vi.useFakeTimers();
+    try {
+      fallbackSetting.set(false);
+      const retries: string[][] = [];
+      const { el } = mount(<EngineBadge source="rt" onRetry={(t) => retries.push(t)} />);
+      act(() => telemetry.record(gap("rt", "timeout", "naip", "12/1/1")));
+      expect(el.querySelector("[data-fallback-prompt]")).toBeNull();
+      act(() => void vi.advanceTimersByTime(6100));
+      expect(retries).toEqual([["naip"]]);
+      // a second tile over the timeout in the view: now it is said
+      act(() => telemetry.record(gap("rt", "timeout", "naip", "12/2/1")));
+      expect(el.querySelector("[data-fallback-prompt]")?.textContent).toContain("Lakehouse RT is slow here");
+      // a missing tileset or an error is said at once, for one tile
+      telemetry.reset();
+      act(() => telemetry.record(gap("rt", "missing", "naip", "12/3/1")));
+      expect(el.querySelector("[data-fallback-prompt]")?.getAttribute("data-reasons")).toBe("missing");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("waiting keeps the engine, keeps asking for the slow tiles, shows a chip that follows, and clears when they are served", () => {
+    vi.useFakeTimers();
+    try {
+      fallbackSetting.set(false);
+      const retries: string[][] = [];
+      const { el } = mount(<EngineBadge source="rt" onRetry={(t) => retries.push(t)} />);
+      act(() => {
+        telemetry.record(gap("rt", "timeout", "naip", "12/1/1"));
+        telemetry.record(gap("rt", "timeout", "naip", "12/2/1"));
+        telemetry.record(gap("rt", "missing", "slope_x", "12/3/1"));
+      });
+      act(() => el.querySelector<HTMLButtonElement>('[data-action="wait"]')?.click());
+      expect(el.querySelector("[data-fallback-prompt]")).toBeNull();
+      expect(el.querySelector("[data-fallback-chip]")?.textContent).toBe("Lakehouse RT: 2 tiles still slow, 1 tile the engine does not have");
+      expect(fallbackSetting.get()).toBe(false);
+      // it asks again for the slow tilesets only (a tileset the engine lacks is not asked for again), after the cool-down, and less often each time
+      act(() => void vi.advanceTimersByTime(6100));
+      expect(retries).toEqual([["naip"]]);
+      act(() => void vi.advanceTimersByTime(9000));
+      expect(retries).toHaveLength(1);
+      act(() => void vi.advanceTimersByTime(1000));
+      expect(retries).toHaveLength(2);
+      // the tiles are served on a later read: the chip follows, then goes
+      act(() => {
+        telemetry.record(sample({ tileset: "naip", key: "12/1/1" }));
+        telemetry.record(sample({ tileset: "naip", key: "12/2/1" }));
+      });
+      expect(el.querySelector("[data-fallback-chip]")?.textContent).toBe("Lakehouse RT: 1 tile the engine does not have");
+      act(() => telemetry.record(sample({ tileset: "slope_x", key: "12/3/1" })));
+      expect(el.querySelector("[data-fallback-chip]")?.textContent).toBe("Lakehouse RT: all tiles served");
+      expect(el.querySelector(".eb-strip")).toBeNull();
+      act(() => void vi.advanceTimersByTime(6100));
+      expect(el.querySelector("[data-fallback-chip]")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("nothing is replaced until the presenter chooses: with the fallback off a gap is a gap and the map's tile URLs say so", () => {
+    fallbackSetting.set(false);
+    expect(tileUrls("rt", "naip", "")).toEqual(["strata://rt/naip/{z}/{x}/{y}?fb=0"]);
+    expect(FALLBACK_DEFAULT_ON).toBe(false);
   });
 });

@@ -3,10 +3,11 @@ import { useSyncExternalStore } from "react";
 import type { TileSource } from "../shell/Footer";
 
 /**
- * Whether a tile an engine cannot give is replaced by the Volume's (on), or shown as the gap it is (off). One constant decides the first load; the
- * presenter's choice is kept in the browser after that.
+ * Whether a tile an engine cannot give is replaced by the Volume's (on), or shown as the gap it is (off). Off: what the map shows is what the selected
+ * engine served, and a message says what is wrong and lets the presenter choose (wait, fill from the Volume, or another engine). One constant decides the
+ * first load; the presenter's choice is kept in the browser after that.
  */
-export const FALLBACK_DEFAULT_ON = true;
+export const FALLBACK_DEFAULT_ON = false;
 export const FALLBACK_KEY = "strata-fallback";
 /** The engine the route gives up on after this long (server `FALLBACK_TIMEOUT_MS`), for the words of the badge. */
 export const ENGINE_TIMEOUT_S = 1.5;

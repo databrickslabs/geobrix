@@ -186,6 +186,7 @@ export function App() {
           view={camera}
           layers={layers}
           tileSource={tileSource}
+          onTileSource={setTileSource}
           theme={theme}
           basemap={basemap}
           requestId={state.requestId}

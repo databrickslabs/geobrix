@@ -232,6 +232,9 @@ def run_all(w, spark, cfg):
 HERO_TILESETS = ("vector_basin", "naip", "naip_2012", "hillshade", "slope", "terrain", "change", "viewshed", "contours")
 
 FIXES = {
+    "tile_engines": "read the error above: the SQL warehouse and the RT warehouse must start and read tiles_mvt; run the tiles task and the serving grant job",
+    "tiles_dbsql": "read the error above: the tiles table the app reads (tiles_mvt) or the grant on it is missing; run the tiles task and the serving grant job",
+    "tiles_rt": "read the error above: the RT warehouse must start and read tiles_mvt; start it from the SQL warehouses page, or run the tiles task and the serving grant job",
     "warehouse": "deploy the run target (it makes the warehouse strata-sql), or set warehouse_id in the override to one that exists",
     "rt": "add a REALTIME warehouse in the override (PRESENTER.md, Lakehouse//RT) where the workspace offers the type; else set rt_recording "
     "to a recording made where RT runs, and copy it to <volume>/recordings",
@@ -562,8 +565,53 @@ def check_mcp_info(w, spark, cfg):
     return Check("mcp", "info", f"{c.status}: {c.detail} (the talk does not use it)")
 
 
+# One read of the tiles of a view (a block of twelve basin tiles around the hero lease at z12), the statement the app sends for a map view of the engine.
+WARM_TILES = "SELECT tile_id, length(tile) AS bytes FROM {fq}.tiles_mvt WHERE tileset = 'vector_basin' AND z = 12 AND x BETWEEN 865 AND 870 AND y BETWEEN 1660 AND 1664"
+
+
+def warm_tile_read(w, wid, fq, wait_s=180, label="warehouse"):
+    """Starts the warehouse when it is stopped and waits until it runs, then reads a block of tiles twice, timed. Returns (ok, detail)."""
+    wh = _warehouse(w, wid)
+    if wh.get("state") not in ("RUNNING", "STARTING"):
+        w.api_client.do("POST", f"/api/2.0/sql/warehouses/{wid}/start")
+    t0 = time.time()
+    while wh.get("state") != "RUNNING" and time.time() - t0 < wait_s:
+        time.sleep(5)
+        wh = _warehouse(w, wid)
+    if wh.get("state") != "RUNNING":
+        return False, f"{wh.get('name')} is {wh.get('state')} after {wait_s}s"
+    times, rows = [], 0
+    for _ in range(2):
+        t1 = time.time()
+        r = w.statement_execution.execute_statement(statement=WARM_TILES.format(fq=fq), warehouse_id=wid, wait_timeout="50s")
+        state = r.status.state.value if r.status and r.status.state else "?"
+        if state != "SUCCEEDED":
+            return False, f"{wh.get('name')}: the tile read ended {state}: {r.status.error.message if r.status and r.status.error else ''}"
+        times.append(time.time() - t1)
+        rows = len(r.result.data_array) if r.result and r.result.data_array else 0
+    return True, f"{wh.get('name')} RUNNING: a view of {rows} tiles in {times[0]:.1f}s, again in {times[1]:.1f}s (the app waits {ENGINE_TIMEOUT_S} s)"
+
+
+ENGINE_TIMEOUT_S = 1.5
+
+
+def check_tile_engines_warm(w, spark, cfg):
+    """The SQL warehouse and the RT warehouse each read the tiles of a view once, so the first view of the talk is not the first read on a cold engine."""
+    fq = f"{cfg['catalog']}.{cfg['schema']}"
+    out = []
+    for name, key in (("tiles_dbsql", "warehouse_id"), ("tiles_rt", "rt_warehouse_id")):
+        wid = cfg.get(key)
+        if not wid:
+            if name == "tiles_rt":
+                out.append(Check(name, "info", "no RT warehouse: the RT tiles play from the recording"))
+            continue
+        ok, detail = warm_tile_read(w, wid, fq)
+        out.append(Check(name, "ok" if ok else "missing", detail))
+    return out
+
+
 PRESHOW_CHECKS = (
-    check_warehouse_warm, check_rt_preshow, check_lakebase_preshow, check_zerobus, check_app, check_grants, check_genie_preshow,
+    check_warehouse_warm, check_tile_engines_warm, check_rt_preshow, check_lakebase_preshow, check_zerobus, check_app, check_grants, check_genie_preshow,
     check_tiles, check_recordings, check_gauges, check_freshness_preshow, check_sources, check_emit, check_mcp_info,
 )
 

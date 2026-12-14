@@ -2,7 +2,7 @@
 // drawn from data. Kept here, keyed by the layer's id, so the layer table (layers.ts) is not touched when an engine changes.
 import { LAYER_DEFS } from "./layers";
 import type { TileSource } from "../shell/Footer";
-import { ENGINE_NAMES, reasonWords } from "./engineState";
+import { ENGINE_NAMES, fallbackSetting, reasonWords } from "./engineState";
 import type { TileTelemetry } from "./telemetry";
 
 export type ServedState = "engine" | "volume" | "fallback" | "failed" | "waiting" | "query" | "volume-only";
@@ -29,7 +29,7 @@ export const EXTRA_NOTE: Record<string, string> = {
 };
 
 /** How the source of a layer reads: the tile source asked, and how the tiles of its tileset were last served. */
-export function servedBy(id: string, source: TileSource, t: TileTelemetry): ServedBy | null {
+export function servedBy(id: string, source: TileSource, t: TileTelemetry, fallbackOn: boolean = fallbackSetting.get()): ServedBy | null {
   const q = QUERY_LAYERS[id];
   if (q) return { text: q.text, state: "query", tip: q.tip };
   const def = LAYER_DEFS[id];
@@ -41,6 +41,10 @@ export function servedBy(id: string, source: TileSource, t: TileTelemetry): Serv
   if (!s) return { text: name, state: "waiting", tip: `${name}: no tile of this layer has been read yet.${extra}` };
   if (s.failed) return { text: `no tiles: ${s.failed}`, state: "failed", tip: `${name} gave no tile and the fallback is off: ${reasonWords(s.failed, source)}.${extra}` };
   if (s.fallback) return { text: "Volume (fallback)", state: "fallback", tip: `The Volume served this layer instead of ${name}: ${reasonWords(s.fallback, source)}.${extra}` };
-  if (s.layers && def.sourceLayer && !s.layers.includes(def.sourceLayer)) return { text: "Volume", state: "volume", tip: `${name} makes only ${s.layers.join(" and ")} of this tileset; the Volume's tile has this layer.${extra}` };
+  if (s.layers && def.sourceLayer && !s.layers.includes(def.sourceLayer)) {
+    // with the fallback off the rest of the tile is not drawn: the engine does not make this layer, and the map shows nothing for it
+    if (!fallbackOn) return { text: `not made by ${name}`, state: "failed", tip: `${name} makes only ${s.layers.join(" and ")} of this tileset, and the fallback is off: this layer is not drawn.${extra}` };
+    return { text: "Volume", state: "volume", tip: `${name} makes only ${s.layers.join(" and ")} of this tileset; the Volume's tile has this layer.${extra}` };
+  }
   return { text: name, state: "engine", tip: `${ENGINE_NAMES[source].how}.${extra}` };
 }

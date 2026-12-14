@@ -1,8 +1,10 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { recording } from "../recording";
 import type { TileSource } from "../shell/Footer";
 import { EngineCard } from "../shell/EngineCard";
-import { ENGINE_NAMES, reasonWords, useFallback } from "./engineState";
+import { ENGINE_NAMES, fallbackSetting, reasonWords, useFallback } from "./engineState";
+import { FallbackPrompt } from "./FallbackPrompt";
+import { retryDelayMs, WAITABLE, worthAsking } from "./promptWords";
 import { telemetry, type ViewCounts } from "./telemetry";
 
 const msText = (v: number | null): string => (v === null ? "no tiles yet" : `p50 ${v < 10 ? v.toFixed(1) : Math.round(v)} ms`);
@@ -23,12 +25,17 @@ export function countsText(source: TileSource, c: ViewCounts): string {
  * select (or the fallback switch, or the step) last changed. When the Volume stood in for the engine, a strip under the badge says so, in words, and stays a
  * while after the last tile that needed it. A click opens the engine's card: what it takes to connect.
  */
-export function EngineBadge({ source }: { source: TileSource }) {
+export function EngineBadge({ source, onSwitch = () => undefined, onRetry = () => undefined }: { source: TileSource; /** Read from another engine. */ onSwitch?: (s: TileSource) => void; /** Ask again for the tilesets that were slow or failed. */ onRetry?: (tilesets: string[]) => void }) {
   useSyncExternalStore(telemetry.subscribe, telemetry.getVersion, telemetry.getVersion);
   const rec = useSyncExternalStore(recording.subscribe, recording.get, recording.get);
   const fallbackOn = useFallback();
   const [open, setOpen] = useState(false);
   const [, tick] = useState(0);
+  // With the fallback off, what the engine did not serve is said in a message, and the presenter chooses: wait, fill from the Volume, or another engine.
+  const [choice, setChoice] = useState<"ask" | "wait">("ask");
+  const [hadIssue, setHadIssue] = useState(false);
+  const attempt = useRef(0);
+  const [asks, setAsks] = useState(0);
   const name = ENGINE_NAMES[source];
   const view = telemetry.view(source);
   const strip = telemetry.strip(source);
@@ -41,12 +48,46 @@ export function EngineBadge({ source }: { source: TileSource }) {
     return () => window.clearInterval(id);
   }, [strip !== null]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const gaps = source === "volume" || fallbackOn ? [] : telemetry.unserved(source);
+  const asking = worthAsking(gaps);
+  // a slow tile or two that are not worth a message are asked for again by themselves
+  const quiet = choice === "ask" && gaps.length > 0 && asking.length === 0;
+  useEffect(() => {
+    setChoice("ask");
+    setHadIssue(false);
+    attempt.current = 0;
+  }, [source, fallbackOn]);
+  useEffect(() => {
+    if (gaps.length > 0) setHadIssue(true);
+  }, [gaps.length]);
+  // Waiting is asking again: for the tiles that were slow or failed, after the cool-down and less and less often; a tileset the engine lacks is not asked for again.
+  const waitable = [...new Set(gaps.filter((g) => WAITABLE.has(g.reason)).map((g) => g.tileset))].sort().join(",");
+  useEffect(() => {
+    if ((choice !== "wait" && !quiet) || !waitable) {
+      if (!waitable) attempt.current = 0;
+      return;
+    }
+    const t = window.setTimeout(() => {
+      attempt.current += 1;
+      onRetry(waitable.split(","));
+      setAsks((n) => n + 1);
+    }, retryDelayMs(attempt.current));
+    return () => window.clearTimeout(t);
+  }, [choice, quiet, waitable, gaps.length, asks]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The "all tiles served" chip goes after a few seconds.
+  const recovered = choice === "wait" && hadIssue && gaps.length === 0;
+  useEffect(() => {
+    if (!recovered) return;
+    const t = window.setTimeout(() => setHadIssue(false), 6000);
+    return () => window.clearTimeout(t);
+  }, [recovered]);
+
   const state = strip ? (strip.failed > 0 && strip.fallbacks === 0 ? "failed" : "fallback") : view.asked === 0 ? "idle" : "ok";
   const counts = countsText(source, view);
   const stripWords = strip ? reasonWords(strip.worst, source) : "";
   return (
     <div className="engine-badge" data-engine-badge data-source={source} data-state={state} data-fallback={fallbackOn ? "on" : "off"} data-asked={view.asked}>
-      {strip && (
+      {strip && (fallbackOn || source === "volume") && (
         <p className="eb-strip" role="status" data-reason={strip.worst}>
           <b>{strip.failed > 0 && strip.fallbacks === 0 ? "No tile from " + name.label : "Fell back to Volume"}</b>: {stripWords}
           <span className="eb-strip-n">
@@ -55,6 +96,21 @@ export function EngineBadge({ source }: { source: TileSource }) {
             {strip.tilesets.length ? ` · ${strip.tilesets.slice(0, 3).join(", ")}${strip.tilesets.length > 3 ? ` and ${strip.tilesets.length - 3} more` : ""}` : ""}
           </span>
         </p>
+      )}
+      {source !== "volume" && !fallbackOn && (
+        <FallbackPrompt
+          source={source}
+          gaps={choice === "wait" ? gaps : asking}
+          asked={view.asked}
+          waiting={choice === "wait"}
+          recovered={recovered}
+          onWait={() => setChoice("wait")}
+          onFill={() => {
+            fallbackSetting.set(true);
+            telemetry.resetCounts();
+          }}
+          onSwitch={onSwitch}
+        />
       )}
       <button type="button" className="eb-main" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)} data-tip={`${name.label}\n${name.how}\nOpen: how to connect`}>
         <span className="eb-dot" aria-hidden="true" />

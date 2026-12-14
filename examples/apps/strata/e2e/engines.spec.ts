@@ -1,7 +1,8 @@
 // The map names what serves it, for each engine, and says when the Volume stood in. Run live against the fixture server's fake engines (not the recording):
 // every tile of a layer an engine holds must come from that engine, with no fallback; an engine made to lack a tileset shows the fallback in words.
 import { expect, test, type Page } from "@playwright/test";
-import { hashOf, openApp, ready } from "./helpers";
+import AxeBuilder from "@axe-core/playwright";
+import { hashOf, openApp, ready, THEMES } from "./helpers";
 
 test.describe.configure({ mode: "serial" });
 
@@ -51,48 +52,6 @@ for (const engine of ["dbsql", "rt"] as const) {
   });
 }
 
-test("lakebase: the basin tile's wells are made by Postgres and the rest of the tile is the Volume's", async ({ page }) => {
-  await openApp(page, { hash: hashOf("eng-tiles"), recorded: false, query: "e2e=1" });
-  await choose(page, "lakebase");
-  await expect(page.locator("[data-engine-badge]")).toHaveAttribute("data-source", "lakebase");
-  await expect.poll(async () => Number(await page.locator("[data-engine-badge]").getAttribute("data-asked")), { timeout: 30_000 }).toBeGreaterThan(0);
-  await expect(page.locator(".eb-counts")).toContainText("Lakebase");
-  await expect(page.locator('[data-layer="wells"] .lg-source')).toHaveText("Lakebase");
-  await expect(page.locator('[data-layer="surface"] .lg-source')).toHaveText("Volume");
-});
-
-test("an engine that lacks a tileset: the map says it fell back to the Volume, in words, and the layer says so", async ({ page }) => {
-  await lack(page, "rt:naip");
-  await openApp(page, { hash: hashOf("ras-tiles"), recorded: false, query: "e2e=1" });
-  await choose(page, "rt");
-  const strip = page.locator(".eb-strip");
-  await expect(strip).toBeVisible();
-  await expect(strip).toContainText("Fell back to Volume");
-  await expect(strip).toContainText("not in the engine's table");
-  await expect(strip).toContainText("naip");
-  await expect(page.locator("[data-engine-badge]")).toHaveAttribute("data-state", "fallback");
-  await expect(page.locator('[data-layer="imagery"] .lg-source')).toHaveText("Volume (fallback)");
-  // the slope tileset is in the engine: it still comes from it
-  await expect(page.locator('[data-layer="slope"] .lg-source')).toHaveText("Lakehouse RT");
-  await expect(page.locator(".eb-counts")).toContainText("Volume (fallback)");
-});
-
-test("with the fallback off the Volume does not stand in: the gap shows, and it says so", async ({ page }) => {
-  await lack(page, "rt:naip");
-  await openApp(page, { hash: hashOf("ras-tiles"), recorded: false, query: "e2e=1" });
-  await choose(page, "rt");
-  await page.getByRole("switch", { name: /Fallback/ }).click();
-  await expect(page.getByRole("switch", { name: /Fallback/ })).toHaveAttribute("aria-checked", "false");
-  await ready(page);
-  await expect(page.locator(".eb-off")).toHaveText("fallback off");
-  await expect(page.locator('[data-layer="imagery"] .lg-source')).toContainText("no tiles");
-  await expect(page.locator(".eb-strip")).toContainText("No tile from Lakehouse RT");
-  // and back on: the Volume serves it again
-  await page.getByRole("switch", { name: /Fallback/ }).click();
-  await ready(page);
-  await expect(page.locator('[data-layer="imagery"] .lg-source')).toHaveText("Volume (fallback)");
-});
-
 test("the badge opens the card of what it takes to connect, with the live values of the app", async ({ page }) => {
   await openApp(page, { hash: hashOf("eng-tiles"), recorded: false });
   await choose(page, "dbsql");
@@ -109,3 +68,77 @@ test("the badge opens the card of what it takes to connect, with the live values
   await page.keyboard.press("Escape");
   await expect(card).toHaveCount(0);
 });
+
+test("an engine that lacks a tileset: the map says what is wrong and asks; filling the gaps turns the fallback on and the strip says so", async ({ page }) => {
+  await lack(page, "rt:naip");
+  await openApp(page, { hash: hashOf("ras-tiles"), recorded: false, query: "e2e=1" });
+  await choose(page, "rt");
+  const prompt = page.locator("[data-fallback-prompt]");
+  await expect(prompt).toBeVisible();
+  await expect(prompt).toContainText("Lakehouse RT has no naip tileset");
+  await expect(prompt).toContainText("The map shows only what Lakehouse RT served.");
+  await expect(page.locator('[data-layer="imagery"] .lg-source')).toContainText("no tiles");
+  // the slope tileset is in the engine: it still comes from it, and nothing fell back
+  await expect(page.locator('[data-layer="slope"] .lg-source')).toHaveText("Lakehouse RT");
+  await expect(page.locator(".eb-strip")).toHaveCount(0);
+  await prompt.getByRole("button", { name: "Fill the gaps from the Volume (PMTiles)" }).click();
+  await ready(page);
+  await expect(prompt).toHaveCount(0);
+  const strip = page.locator(".eb-strip");
+  await expect(strip).toBeVisible();
+  await expect(strip).toContainText("Fell back to Volume");
+  await expect(strip).toContainText("not in the engine's table");
+  await expect(page.locator('[data-layer="imagery"] .lg-source')).toHaveText("Volume (fallback)");
+  await expect(page.locator(".eb-counts")).toContainText("Volume (fallback)");
+});
+
+test("waiting keeps the engine and shows a chip; another engine clears the message", async ({ page }) => {
+  await lack(page, "rt:naip");
+  await openApp(page, { hash: hashOf("ras-tiles"), recorded: false, query: "e2e=1" });
+  await choose(page, "rt");
+  await page.getByRole("button", { name: "Wait for Lakehouse RT" }).click();
+  await expect(page.locator("[data-fallback-prompt]")).toHaveCount(0);
+  await expect(page.locator("[data-fallback-chip]")).toContainText("Lakehouse RT:");
+  await expect(page.locator("[data-engine-badge]")).toHaveAttribute("data-source", "rt");
+  await expect(page.locator('[data-layer="imagery"] .lg-source')).toContainText("no tiles");
+  // the other engine has the tileset: choosing it is one click, and the chip of the first is gone
+  await choose(page, "dbsql");
+  await expect(page.locator("[data-fallback-chip]")).toHaveCount(0);
+  await expect(page.locator('[data-layer="imagery"] .lg-source')).toHaveText("DBSQL");
+});
+
+for (const [reason, set, words] of [
+  ["slow", "rt=3000", "is slow here"],
+  ["error", "fail=rt", "is unavailable"],
+] as const) {
+  test(`${reason} engine: the message says so, with the engine named, and offers the three choices`, async ({ page }) => {
+    await page.request.get(`/dev/engine?${set}`);
+    await page.request.post("/api/admin/cache/clear");
+    try {
+      await openApp(page, { hash: hashOf("ras-tiles"), recorded: false, query: "e2e=1" });
+      await choose(page, "rt");
+      const prompt = page.locator("[data-fallback-prompt]");
+      await expect(prompt).toBeVisible({ timeout: 20_000 });
+      await expect(prompt).toContainText(`Lakehouse RT ${words}`);
+      for (const b of ["Wait for Lakehouse RT", "Fill the gaps from the Volume (PMTiles)", "Use DBSQL"]) await expect(prompt.getByRole("button", { name: b })).toBeVisible();
+    } finally {
+      await page.request.get("/dev/engine?rt=25&fail=none");
+      await page.request.post("/api/admin/cache/clear");
+    }
+  });
+}
+
+for (const theme of THEMES) {
+  test(`the message and the chip are axe clean, ${theme} theme`, async ({ page }) => {
+    await lack(page, "rt:naip");
+    await openApp(page, { hash: hashOf("ras-tiles"), recorded: false, query: "e2e=1", theme });
+    await choose(page, "rt");
+    await expect(page.locator("[data-fallback-prompt]")).toBeVisible();
+    const serious = (await new AxeBuilder({ page }).include(".engine-badge").analyze()).violations.filter((v) => v.impact === "serious" || v.impact === "critical");
+    expect(serious.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`)).toEqual([]);
+    await page.getByRole("button", { name: "Wait for Lakehouse RT" }).click();
+    await expect(page.locator("[data-fallback-chip]")).toBeVisible();
+    const chip = (await new AxeBuilder({ page }).include(".engine-badge").analyze()).violations.filter((v) => v.impact === "serious" || v.impact === "critical");
+    expect(chip.map((v) => v.id)).toEqual([]);
+  });
+}

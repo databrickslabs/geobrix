@@ -119,7 +119,7 @@ export function makeEngineProtocol(telemetry: TileTelemetry, origin: () => strin
     const res = await fetchRetrying(fetchFn, withEpoch(`${origin()}/api/tiles/${source}/${tileset}/${z}/${x}/${y}`, epoch ?? ""), { signal: abort?.signal, ...(off ? { headers: { [FALLBACK_HEADER]: "off" } } : {}) });
     const ms = performance.now() - t0;
     const { servedBy, fallback, failed, layers } = parseSourceHeader(res.headers.get("x-strata-source"));
-    telemetry.record({ requested: source as TileSource, servedBy, fallback, failed, layers, tileset, ms, recorded: res.headers.get("x-strata-recorded") === "hit" });
+    telemetry.record({ requested: source as TileSource, servedBy, fallback, failed, layers, tileset, key: `${z}/${x}/${y}`, ms, recorded: res.headers.get("x-strata-recorded") === "hit" });
     if (res.status === 204) return { data: isRaster(tileset) ? CLEAR_PNG : new Uint8Array(0) };
     if (!res.ok) throw new Error(`tile ${res.status}`);
     return { data: await res.arrayBuffer() };

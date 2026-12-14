@@ -51,11 +51,14 @@ const delays: Record<EngineSource, number> = {
 
 /** Tilesets an engine is made to lack (for the fallback beat): /dev/engine?lack=dbsql:change,rt:naip clears with lack=none. */
 const lacks = new Set<string>();
+/** Engines made to fail every read (an engine that is down), for the message beat: /dev/engine?fail=rt,dbsql, cleared by fail=none. */
+const fails = new Set<string>();
 
 /** An engine that finds the tile in the fixture archive after the source's current delay, with the `tile_type` the strata.tiles view names. */
 function fakeEngine(source: EngineSource): TileEngine {
   const engine: TileEngine = {
     async getTile(tileset, id, signal) {
+      if (fails.has(source)) throw new Error(`${source} is down`);
       const [z, x, y] = tileZxy(id);
       if (lacks.has(`${source}:${tileset}`)) return delayedEngine(delays[source], () => null).getTile(tileset, id, signal);
       const [bytes, info] = await Promise.all([volume.getTile(tileset, z, x, y), volume.info(tileset)]);
@@ -149,6 +152,10 @@ app.get("/dev/engine", (req, res) => {
   for (const s of ["dbsql", "rt", "lakebase"] as const) {
     const v = Number(req.query[s]);
     if (Number.isFinite(v) && v >= 0) delays[s] = v;
+  }
+  if (typeof req.query.fail === "string") {
+    fails.clear();
+    for (const f of req.query.fail.split(",")) if (f.trim() && f.trim() !== "none") fails.add(f.trim());
   }
   if (typeof req.query.lack === "string") {
     lacks.clear();

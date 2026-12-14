@@ -374,3 +374,45 @@ def test_the_preshow_lakebase_row_looks_for_the_schema_in_schema_mode():
     c = probes.check_lakebase_preshow(W(), None, {"schema": "strata", "lakebase_catalog": "geospatial_catalog", "lakebase_schema": "strata_lb"})
     assert c.status == "ok" and "geospatial_catalog.strata_lb" in c.detail
     assert "/api/2.1/unity-catalog/schemas/geospatial_catalog.strata_lb" in calls and not any("/postgres/catalogs/" in x for x in calls)
+
+
+class _Statements:
+    def __init__(self, state="SUCCEEDED", rows=12):
+        self.state, self.rows, self.sent = state, rows, []
+
+    def execute_statement(self, statement, warehouse_id, wait_timeout):
+        self.sent.append((warehouse_id, statement))
+        err = types.SimpleNamespace(message="boom") if self.state != "SUCCEEDED" else None
+        data = [["1", "10"]] * self.rows
+        return types.SimpleNamespace(status=types.SimpleNamespace(state=types.SimpleNamespace(value=self.state), error=err), result=types.SimpleNamespace(data_array=data))
+
+
+def _warm_w(state="RUNNING", **kw):
+    calls = []
+    return types.SimpleNamespace(
+        api_client=types.SimpleNamespace(do=lambda method, path, **k: calls.append((method, path)) or {"id": "w", "name": "strata-x", "state": state, "warehouse_type": "PRO", "cluster_size": "2X-Small"}),
+        statement_execution=_Statements(**kw),
+        calls=calls,
+    )
+
+
+def test_each_warehouse_reads_the_tiles_of_a_view_twice_before_the_show():
+    w = _warm_w()
+    cfg = {"catalog": "c", "schema": "s", "warehouse_id": "sql1", "rt_warehouse_id": "rt1"}
+    out = probes.check_tile_engines_warm(w, None, cfg)
+    assert [(c.name, c.status) for c in out] == [("tiles_dbsql", "ok"), ("tiles_rt", "ok")]
+    assert "a view of 12 tiles in" in out[0].detail and "again in" in out[0].detail
+    sent = w.statement_execution.sent
+    assert [x[0] for x in sent] == ["sql1", "sql1", "rt1", "rt1"] and all("FROM c.s.tiles_mvt WHERE tileset = 'vector_basin'" in x[1] for x in sent)
+
+
+def test_a_stopped_warehouse_is_started_and_a_failed_read_is_red_and_no_rt_warehouse_is_info():
+    w = _warm_w(state="STOPPED")
+    ok, detail = probes.warm_tile_read(w, "sql1", "c.s", wait_s=0)
+    assert not ok and "STOPPED" in detail and ("POST", "/api/2.0/sql/warehouses/sql1/start") in w.calls
+    bad = _warm_w(state="RUNNING", rows=0)
+    bad.statement_execution.state = "FAILED"
+    ok, detail = probes.warm_tile_read(bad, "sql1", "c.s")
+    assert not ok and "ended FAILED" in detail
+    out = probes.check_tile_engines_warm(_warm_w(), None, {"catalog": "c", "schema": "s", "warehouse_id": "sql1"})
+    assert [(c.name, c.status) for c in out] == [("tiles_dbsql", "ok"), ("tiles_rt", "info")]

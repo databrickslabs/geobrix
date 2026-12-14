@@ -8,6 +8,8 @@ export interface TileSample {
   ms: number;
   /** The tileset of the tile, when the caller knows it. */
   tileset?: string;
+  /** The tile's address `z/x/y`: a tile asked again and served stops being missing. */
+  key?: string;
   /** With the fallback off: why the engine gave nothing (`timeout`, `error`, `missing`, `unsupported`), and the Volume did not stand in. */
   failed?: string | null;
   /** The layers the engine made of the tile, when it makes some (the Volume's tile has the rest). */
@@ -47,6 +49,13 @@ export interface ViewCounts {
 
 const emptyCounts = (): ViewCounts => ({ asked: 0, servedBy: {}, fallbacks: 0, failed: 0, reasons: {}, tilesets: {}, recorded: 0 });
 
+/** A tile of the selected source that was not served by it: the tileset and why (`timeout`, `error`, `missing`, `unsupported`, `unconfigured`). */
+export interface Unserved {
+  key: string;
+  tileset: string;
+  reason: string;
+}
+
 /** How long the fallback strip stays after the last tile that needed it. */
 export const STRIP_HOLD_MS = 10_000;
 
@@ -65,6 +74,8 @@ export class TileTelemetry {
   private last: Partial<Record<TileSource, TileSample>> = {};
   private counts: Record<TileSource, ViewCounts> = { volume: emptyCounts(), dbsql: emptyCounts(), rt: emptyCounts(), lakebase: emptyCounts() };
   private byTileset = new Map<string, TilesetSource>();
+  /** The tiles each source was asked for and did not serve (the fallback off), until a later read of the same tile is served. */
+  private unservedBy: Record<TileSource, Map<string, Unserved>> = { volume: new Map(), dbsql: new Map(), rt: new Map(), lakebase: new Map() };
   private stripAt: Partial<Record<TileSource, number>> = {};
   private listeners = new Set<() => void>();
   private version = 0;
@@ -88,6 +99,11 @@ export class TileTelemetry {
       c.reasons[why] = (c.reasons[why] ?? 0) + 1;
       if (sample.tileset) c.tilesets[sample.tileset] = why;
       this.stripAt[sample.requested] = this.now();
+    }
+    if (sample.key && sample.tileset) {
+      const gaps = this.unservedBy[sample.requested];
+      if (sample.failed) gaps.set(`${sample.tileset}/${sample.key}`, { key: sample.key, tileset: sample.tileset, reason: sample.failed });
+      else gaps.delete(`${sample.tileset}/${sample.key}`);
     }
     if (sample.tileset) {
       this.byTileset.set(`${sample.requested}/${sample.tileset}`, { requested: sample.requested, servedBy: sample.servedBy, fallback: sample.fallback, failed: sample.failed ?? null, layers: sample.layers ?? null, recorded: !!sample.recorded });
@@ -129,6 +145,11 @@ export class TileTelemetry {
     return { fallbacks: c.fallbacks, failed: c.failed, reasons: c.reasons, tilesets: Object.keys(c.tilesets).sort(), worst };
   }
 
+  /** The tiles of the source that no engine served and nothing stood in for, now: what the prompt says and the retries are for. */
+  unserved(source: TileSource): Unserved[] {
+    return [...this.unservedBy[source].values()];
+  }
+
   /** How `tileset` was last served when the map asked `source` for it; null before a tile of it was read. */
   forTileset(source: TileSource, tileset: string): TilesetSource | null {
     return this.byTileset.get(`${source}/${tileset}`) ?? null;
@@ -138,6 +159,7 @@ export class TileTelemetry {
     for (const k of Object.keys(this.counts) as TileSource[]) {
       if (source && k !== source) continue;
       this.counts[k] = emptyCounts();
+      this.unservedBy[k].clear();
       delete this.stripAt[k];
     }
     if (!source) this.byTileset.clear();

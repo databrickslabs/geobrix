@@ -15,6 +15,10 @@ import type { TilesetInfo } from "../shared";
 import { THEME_KEY } from "../shell/Theme";
 import { BASEMAP_KEY, SKIM_KEY } from "../shell/prefs";
 import { RECORDING_KEY } from "../recording";
+import { fallbackSetting } from "../map/engineState";
+
+// The URL shapes below are those of a read with the fallback on; the shape with it off is in engines.client.test.tsx.
+fallbackSetting.set(true);
 
 function memory(init: Record<string, string> = {}) {
   const m = new Map(Object.entries(init));
@@ -222,6 +226,7 @@ describe("every cache of the page is registered", () => {
     "map/liveGauges.ts": "lookups built inside one call and dropped",
     "map/loader.ts": ["map.layer-data"],
     "map/lru.ts": "the LruMap class: each use registers itself (map/loader.ts)",
+    "map/promptWords.ts": "a grouping of the gaps by reason, built inside one call and dropped",
     "map/telemetry.ts": "the tiles the page has counted since the badge was last reset (a change of source, the fallback switch or a step): a tally of what was seen, not fetched data",
     "map/MapStage.tsx": "the legend's collapsed flag: a preference under strata-legend, removed with the app's keys",
     "map/viewshedSample.ts": "the decoded viewshed tiles: held by the controller's viewshedTiles, dropped by map.tile-sources",

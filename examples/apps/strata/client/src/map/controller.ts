@@ -78,6 +78,8 @@ export interface MapController {
   setCompareSplit?(split: number): void;
   /** Reloads every tile source with the URLs of the cache epoch now; returns how many. A fake may leave it out. */
   refreshSources?(): number;
+  /** Asks again for the tiles of these tile sources (the tiles that came back as a gap, a slow answer or an error are tried again). */
+  retryTiles?(tilesets: string[]): void;
   resize(): void;
   destroy(): void;
 }
@@ -904,6 +906,9 @@ export const createMapController: ControllerFactory = async (container, initial)
       map.resize();
     },
     refreshSources,
+    retryTiles(tilesets) {
+      for (const id of tilesets) if (map.getSource(id)) map.refreshTiles(id);
+    },
     destroy() {
       forgetCaches();
       cancelAnimationFrame(publishRaf);

@@ -5,7 +5,7 @@ the statewide wells, pipelines, leases and survey abstracts through `declare_ing
 row for each file: its path, size and time; no pixel is read here).
 """
 
-from _bronze import SPECS, fq
+from _bronze import fq, landed, landed_specs
 from _config import cfg, paths, scale_of
 from _scale import FAMILIES, RASTER_GLOB, RASTERS, is_scale
 from databricks.labs.gbx.ds.changes import declare_ingest
@@ -20,7 +20,9 @@ _scale = scale_of(_spark)
 # the folder a micro-batch is staged in while bad records are set aside: the raw folders stay read-only to the pipeline
 _scratch = f"/Volumes/{_c['catalog']}/{_c['schema']}/{_c['volume']}/scratch/bronze"
 
-for _s in SPECS:
+# A source whose folder holds no file yet is left out: `declare_ingest` reads the schema from the first file and would fail the graph. Silver
+# and the registry read an empty frame for it (`_bronze.current`), and the next update after the land declares it.
+for _s in landed_specs(_p["raw_dir"]):
     declare_ingest(
         fq(_c, _s.table),
         f"{_p['raw_dir']}/{_s.source}",
@@ -34,6 +36,8 @@ for _s in SPECS:
 
 if is_scale(_scale):
     for _f in FAMILIES:
+        if not landed(f"{_p['raw_dir']}/{_f.source}", _f.fmt, None, _f.glob):
+            continue
         declare_ingest(
             fq(_c, _f.table),
             f"{_p['raw_dir']}/{_f.source}",

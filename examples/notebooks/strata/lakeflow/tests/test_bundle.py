@@ -268,3 +268,11 @@ def test_both_pipelines_build_the_tier_of_the_bundle_variable_and_the_silver_one
     assert "transformations/bronze_scale.py" in libs and "transformations/silver_scale.py" in libs
     assert [lib["glob"]["include"] for lib in pipes["strata_lf_bronze"]["libraries"]] == ["transformations/bronze.py"]
     assert "strata.scale" not in pipes["strata_lf_telemetry"]["configuration"]
+
+
+def test_tile_meta_runs_after_every_tile_task_and_writes_no_tile():
+    tasks = _job_tasks("strata_lf_job")
+    t = tasks["tile_meta"]
+    assert [d["task_key"] for d in t["depends_on"]] == ["emit_tiles"]  # emit_tiles comes after every other tile task
+    assert t["spark_python_task"]["python_file"] == "./tiles/meta_task.py" and (LAKEFLOW / "tiles/meta_task.py").is_file()
+    assert t["max_retries"] == 0 and t["environment_key"] == "strata_env"

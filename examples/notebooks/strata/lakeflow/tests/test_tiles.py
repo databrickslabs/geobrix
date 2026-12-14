@@ -468,6 +468,37 @@ def test_a_write_that_meets_another_tasks_commit_is_run_again(delta_spark):
     assert session._prefix is None and spark.table(raster).count() == 1
 
 
+def test_tile_meta_sets_each_tilesets_metadata_from_its_archive_and_writes_no_tile(delta_spark, tmp_path):
+    import json
+
+    from databricks.labs.gbx.tiles.functions import gbx_tiles_to_pmtiles
+    from tiles import _raster as T
+    from tiles import meta_task as M
+
+    spark = delta_spark
+    c = {"catalog": "spark_catalog", "schema": "strata_rt"}
+    table = "spark_catalog.strata_rt.tiles_meta_png"
+    png = spark.createDataFrame([(5, 1, 1, b"\x89PNG\r\n\x1a\n" + bytes(16))], "z int, x int, y int, bytes binary")
+    for name in ("slope", "relief_basin"):
+        T.write_raster_tileset(spark, png, table, name, "png", metadata={"name": name, "attribution": "USGS"})
+        gbx_tiles_to_pmtiles(spark, table, str(tmp_path / f"{name}.pmtiles"), tileset=name, metadata={"name": name, "attribution": "USGS", "gbx_call": f"call of {name}"})
+    # the state of a table written before GeoBrix kept metadata per tileset: one set of keys, the last tileset's
+    spark.sql(f"ALTER TABLE {table} UNSET TBLPROPERTIES IF EXISTS ('gbx.tiles.ts.slope.name', 'gbx.tiles.ts.slope.attribution', 'gbx.tiles.ts.relief_basin.name', 'gbx.tiles.ts.relief_basin.attribution')")
+    spark.sql(f"ALTER TABLE {table} SET TBLPROPERTIES ('gbx.tiles.name' = 'relief_basin', 'gbx.tiles.made_by' = 'another task')")
+    tiles = spark.table(table).count()
+    rows = M.plan(spark, c, ["tiles_meta_png", "tiles_absent"], str(tmp_path))
+    assert [(r[1], r[2]["gbx_call"]) for r in rows] == [("relief_basin", "call of relief_basin"), ("slope", "call of slope")]
+    assert json.loads(dict((r[1], r[2]) for r in rows)["relief_basin"]["legend"])["unit"] == "m"  # relief_task's legend
+    M.apply(spark, rows)
+    M.check(spark, rows)
+    props = {r.key: r.value for r in spark.sql(f"SHOW TBLPROPERTIES {table}").collect()}
+    assert props["gbx.tiles.ts.slope.name"] == "slope" and "gbx.tiles.made_by" not in props and "gbx.tiles.name" not in props
+    assert spark.table(table).count() == tiles
+    (tmp_path / "slope.pmtiles").unlink()
+    with pytest.raises(RuntimeError, match="no archive for tiles_meta_png.slope"):
+        M.plan(spark, c, ["tiles_meta_png"], str(tmp_path))
+
+
 def test_a_failed_replace_leaves_the_old_tileset_whole(delta_spark):
     spark = delta_spark
     table = "strata_rt.tiles_fail"

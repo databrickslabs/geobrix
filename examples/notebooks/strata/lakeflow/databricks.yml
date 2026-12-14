@@ -497,6 +497,24 @@ resources:
               - "--force"
               - ${var.emit_force}
           environment_key: strata_env
+        # The metadata of every tileset in tiles_webp, tiles_png and tiles_mvt, set again from its published archive with
+        # gbx_tiles_set_metadata: no tile is rendered or written. It fails unless each tileset reads its own name and keys.
+        - task_key: tile_meta
+          depends_on:
+            - task_key: emit_tiles
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 1800
+          spark_python_task:
+            python_file: ./tiles/meta_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+          environment_key: strata_env
         # The Zerobus target table telemetry_raw. Run it before the first update of the telemetry pipeline.
         - task_key: telemetry_setup
           depends_on:

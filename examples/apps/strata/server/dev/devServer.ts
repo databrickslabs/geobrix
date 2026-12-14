@@ -29,6 +29,7 @@ import { registerEngineConnect } from "../routes/engineConnect.js";
 import { registerAdminRoutes } from "../routes/admin.js";
 import { localRoot } from "../recordingFs.js";
 import { bootRecordingName, readConfig } from "../config.js";
+import { registerModeRoute } from "../mode.js";
 import { delayedEngine } from "../tiles/engines.js";
 import { PmtilesVolume } from "../tiles/pmtilesVolume.js";
 import { layersAt } from "../tiles/lakebaseEngine.js";
@@ -89,6 +90,8 @@ if (process.env.STRATA_RECORD === "1" && process.env.STRATA_REHEARSAL === "1") {
 }
 
 registerAdminRoutes(app);
+// The header chip reads this: the fixture server is the first of the three levels.
+registerModeRoute(app, { mode: "local-fixtures", readOnly: false });
 registerStrataRoutes(app, {
   volume,
   engines: { dbsql: fakeEngine("dbsql"), rt: fakeEngine("rt"), lakebase: fakeEngine("lakebase") },

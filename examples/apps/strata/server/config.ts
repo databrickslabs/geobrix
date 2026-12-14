@@ -4,7 +4,11 @@
 // (valueFrom), so no id is committed. The catalog, the schema and the tiles folder follow from the volume
 // path /Volumes/<catalog>/<schema>/<volume>, unless they are set on their own.
 
+import { modeOf } from "./mode.js";
+
 export interface StrataConfig {
+  /** STRATA_LOCAL_READONLY=1 on a local live run (see mode.ts): nothing is written to the workspace, so the rehearsal is off and the replay is unavailable. */
+  readOnly: boolean;
   catalog?: string;
   schema: string;
   /** `catalog.schema` for the analytics queries; just the schema when the catalog is not known. */
@@ -106,7 +110,9 @@ export function readConfig(env: Record<string, string | undefined>): StrataConfi
   const schema = env.STRATA_SCHEMA || vol?.schema || "strata";
   const tilesDir = env.STRATA_TILES_DIR || (vol ? `${vol.path}/tiles` : catalog ? `/Volumes/${catalog}/${schema}/data/tiles` : undefined);
   const recordingsDir = recordingsDirOf(env.STRATA_RECORDINGS_DIR, vol?.path);
+  const readOnly = modeOf(env).readOnly;
   return {
+    readOnly,
     catalog,
     schema,
     schemaFqn: catalog ? `${catalog}.${schema}` : schema,
@@ -131,8 +137,8 @@ export function readConfig(env: Record<string, string | undefined>): StrataConfi
     queriesDir: env.STRATA_QUERIES_DIR || "config/queries",
     recordingsDir: recordingsDir.dir,
     recordingsDirProblem: recordingsDir.problem,
-    rehearsal: env.STRATA_REHEARSAL === "1",
-    record: env.STRATA_RECORD === "1",
+    rehearsal: !readOnly && env.STRATA_REHEARSAL === "1",
+    record: !readOnly && env.STRATA_RECORD === "1",
     recordName: env.STRATA_RECORD_NAME || "rehearsal-dev",
     recordOverwrite: env.STRATA_RECORD_OVERWRITE === "1",
   };

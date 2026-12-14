@@ -13,6 +13,7 @@ import { buildRehearsal, registerLiveRoutesFor, runnerFor } from './wiring.js';
 import { aoiQueryGuard } from './routes/aoiQueryGuard.js';
 import { optionalTableGuard } from './routes/optionalTableGuard.js';
 import { registerAdminRoutes } from './routes/admin.js';
+import { modeOf, readOnlyGuard, registerModeRoute } from './mode.js';
 import { registerAppkitCache } from './cache/appkit.js';
 import { installRehearsal, mountFirst } from './routes/rehearse.js';
 import type { PgLike } from './routes/lakebase.js';
@@ -93,6 +94,11 @@ createApp({
       // A query whose table may not be made here yet is answered with no rows and a reason, not a 500. It is mounted first so it ends up behind the
       // rehearsal's recording (which wraps it) and in front of AppKit's route.
       console.log(`[optional-table] mounted ${mountFirst(app, optionalTableGuard({ dir: CONFIG.queriesDir, schemaFqn: CONFIG.schemaFqn, runner: runnerFor(CONFIG.warehouseId, ENGINE_MODES.dbsql, workspaceAuth) }))}`);
+      // Which level this is (the header chip reads it), and in a read-only local live run the 403 for every route that writes to the workspace.
+      const mode = modeOf(process.env);
+      registerModeRoute(app, mode);
+      if (mode.readOnly) console.log(`[mode] local live is read-only: writes to the workspace answer 403 (${mountFirst(app, readOnlyGuard(mode))}); start with --allow-writes to allow them`);
+      else console.log(`[mode] ${mode.mode}`);
       // Rehearsal recording and recorded playback sit in front of every /api route, AppKit's own included.
       const rehearsal = buildRehearsal(CONFIG, workspaceAuth);
       console.log(`[rehearse] mounted ${installRehearsal(app, rehearsal, { rtRecording: CONFIG.rtRecording, schema: CONFIG.schemaFqn })}; recordings in ${rehearsal.status().root ?? '(not set)'}`);

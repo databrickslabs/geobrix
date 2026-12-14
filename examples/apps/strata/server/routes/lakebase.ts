@@ -5,6 +5,7 @@
 import type express from "express";
 import { validateSavedAoi } from "../aoi.js";
 import { HttpError, sendError } from "../http.js";
+import { readOnlyError } from "../mode.js";
 
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$/;
 const MAX_NAME = 120;
@@ -25,6 +26,8 @@ export interface LakebaseDeps {
   /** The Postgres schema of saved_aoi and the synced tables: public under a Lakebase catalog, else the bundle's lakebase_schema. */
   schema?: string;
   now?: () => number;
+  /** A read-only local live run: saving an AOI is refused here, behind the route guard. */
+  readOnly?: boolean;
 }
 
 export interface SaveAoiRequest {
@@ -69,6 +72,7 @@ export function makeLakebase(deps: LakebaseDeps): Lakebase {
 
   return {
     async saveAoi(req) {
+      if (deps.readOnly) throw readOnlyError("Saving an AOI to Lakebase");
       const name = typeof req?.name === "string" ? req.name.trim() : "";
       const note = typeof req?.note === "string" ? req.note : "";
       if (!name) throw new HttpError("give the AOI a name", 400);

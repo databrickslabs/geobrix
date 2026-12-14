@@ -37,6 +37,7 @@ export function runnerFor(warehouseId: string | undefined, mode: "sync" | "poll"
 /** The replay, or why there is none. */
 export function buildReplay(d: LiveWiringDeps): { replay: Replay | null; unavailable?: string } {
   const { cfg, auth } = d;
+  if (cfg.readOnly) return { replay: null, unavailable: "local live is read-only: the replay writes readings into the workspace (restart with --allow-writes)" };
   if (!auth) return { replay: null, unavailable: "no workspace credentials" };
   if (!cfg.catalog) return { replay: null, unavailable: "no catalog: set STRATA_DATA_VOLUME or STRATA_CATALOG" };
   if (!d.zerobus && (!cfg.zerobusClientId || !cfg.zerobusClientSecret)) {
@@ -87,7 +88,7 @@ export function registerLiveRoutesFor(app: express.Application, d: LiveWiringDep
       caps: cfg.burstCaps,
     }),
   );
-  registerLakebaseRoutes(app, makeLakebase({ pg: d.pg ?? null, wellsTable: cfg.lakebaseWellsTable, wkbColumn: cfg.lakebaseWkbColumn, schema: cfg.lakebaseSchema }));
+  registerLakebaseRoutes(app, makeLakebase({ pg: d.pg ?? null, wellsTable: cfg.lakebaseWellsTable, wkbColumn: cfg.lakebaseWkbColumn, schema: cfg.lakebaseSchema, readOnly: cfg.readOnly }));
   registerScreeningRoutes(
     app,
     makeScreening({
@@ -108,7 +109,7 @@ export function registerLiveRoutesFor(app: express.Application, d: LiveWiringDep
  */
 export function buildRehearsal(cfg: StrataConfig, auth?: () => WorkspaceAuth): Rehearsal {
   // Recordings are kept on a Volume (readConfig drops any other folder), written with the Files API as the app's identity.
-  const dir = cfg.recordingsDir;
+  const dir = cfg.readOnly ? undefined : cfg.recordingsDir;
   const root = dir && auth ? filesApiRoot(auth(), dir) : undefined;
   return makeRehearsal({ root, rehearsal: cfg.rehearsal });
 }

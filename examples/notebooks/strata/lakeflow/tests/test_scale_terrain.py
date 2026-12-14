@@ -352,3 +352,12 @@ def test_the_coarse_overlays_chunks_are_removed_off_the_timed_path(tmp_path, mon
     gate.set()
     t.join(5)
     assert not folder.exists()
+
+
+def test_the_dem_cog_mosaic_takes_the_1m_mosaics_order_newest_last(tmp_path):
+    names = ["USGS_1M_13_x64y348_TX_WestTexas_2018_D19.tif", "USGS_1M_13_x64y348_TX_Pecos_Dallas_2018_D19.tif"]
+    body = "".join(f'<SimpleSource><SourceFilename relativeToVRT="0">/v/dem1m/{n}</SourceFilename></SimpleSource>' for n in names)
+    vrt = tmp_path / "dem1m.vrt"
+    vrt.write_text(f'<VRTDataset rasterXSize="1" rasterYSize="1"><VRTRasterBand band="1">{body}</VRTRasterBand></VRTDataset>')
+    got = S.newest_last(["/v/dem1m/" + names[1], "/v/dem1m/" + names[0], "/v/dem1m/other.tif"], str(vrt))
+    assert [p.rsplit("/", 1)[1] for p in got] == ["other.tif", names[0], names[1]]  # the scale_rasters table's own order does not count

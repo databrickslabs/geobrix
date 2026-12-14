@@ -552,7 +552,8 @@ def dem_cogs(spark, c):
     p = paths(c)
     out_dir = f"{os.path.dirname(p['dem'])}/dem1m_cog"
     vrt = f"{os.path.dirname(p['dem'])}/dem1m_cog.vrt"
-    files = [r["path"] for r in spark.table(f"{c['catalog']}.{c['schema']}.scale_rasters").where("kind = 'dem1m'").select("path").collect()]
+    files = newest_last([r["path"] for r in spark.table(f"{c['catalog']}.{c['schema']}.scale_rasters").where("kind = 'dem1m'").select("path").collect()],
+                        p["dem"])  # fmt: skip
     if not files:
         raise SystemExit("scale_rasters has no dem1m row. Fix: run the scale_rasters task first.")
     have = {cog_stem(f) for f in _cogs(out_dir)}
@@ -568,9 +569,20 @@ def dem_cogs(spark, c):
     bad = unreadable(cogs)
     if bad or late:
         raise RuntimeError(f"{len(cogs)} DEM COGs for {len(files)} tiles, {len(late)} not on the Volume after a minute, {len(bad)} that do not open. Fix: remove those and run the tiles step again.")
-    if vrt_sources(vrt) != len(cogs) or not lists_overviews(vrt):
+    from land.scale_task import vrt_members
+
+    if vrt_members(vrt) != [os.path.basename(f) for f in cogs] or not lists_overviews(vrt):
         mint_vrt(cogs, out=vrt)
     return vrt
+
+
+def newest_last(files, dem_vrt):
+    """`files` (the 1 m tiles) in the order of the 1 m mosaic `dem_vrt` (`scale_rasters` mints it newest publication last), so the
+    COG mosaic gives an overlap to the same, newer project. A file the mosaic does not name goes first, by name."""
+    from land.scale_task import vrt_members
+
+    order = {n: i for i, n in enumerate(vrt_members(dem_vrt) or [])}
+    return sorted(files, key=lambda f: (order.get(os.path.basename(f), -1), os.path.basename(f)))
 
 
 def terrain_frame_all(spark, jobs, aoi):

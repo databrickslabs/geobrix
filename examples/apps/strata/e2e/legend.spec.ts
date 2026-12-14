@@ -46,8 +46,8 @@ test("a step with the NAIP photo has the Esri photo under it, and the legend say
     await openApp(page, { hash: hashOf(id), query: "e2e=1" });
     await expect(page.locator(".map-layer")).toHaveAttribute("data-basemap", "imagery");
     await expect.poll(() => labels(page), { timeout: 30000 }).not.toEqual([]);
-    // Where a relief or band picture fills the map (its tiles are there; the sample has the relief only), it hides the photo and the basemap, so the legend lists neither.
-    const covered = id === "ras-micro";
+    // Where a relief or band picture fills the map (its tiles are there), it hides the photo and the basemap, so the legend lists neither.
+    const covered = id === "ras-micro" || id === "ras-bands";
     await expect(page.locator(".map-legend [data-basemap-note]")).toHaveCount(covered ? 0 : 1);
     if (!covered) await expect(page.locator(".map-legend [data-basemap-note]")).toHaveText("Esri World Imagery, outside the NAIP flights");
   }

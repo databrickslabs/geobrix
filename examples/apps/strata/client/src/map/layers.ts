@@ -115,7 +115,7 @@ export const CHANGE_PAIRS: [number, number][] = [[2012, 2024]];
 /** The colour tables of the raster lane's tiles (`lakeflow/tiles/_relief.py`: HYPSO_STOPS, NDVI_STOPS, LRM_STOPS), as [value, rgb]; a test keeps them equal. */
 export const HYPSO_STOPS: [number, [number, number, number]][] = [[600, [98, 132, 92]], [780, [122, 148, 100]], [820, [142, 160, 112]], [840, [164, 172, 118]], [860, [190, 184, 126]], [880, [212, 196, 140]], [900, [226, 204, 150]], [925, [230, 200, 138]], [950, [224, 188, 124]], [990, [212, 172, 112]], [1100, [200, 154, 102]], [1300, [182, 134, 92]], [1500, [164, 118, 84]], [1800, [146, 102, 76]], [2000, [138, 110, 96]], [2300, [178, 166, 158]], [2700, [240, 236, 232]]];
 export const NDVI_STOPS: [number, [number, number, number]][] = [[-1.0, [40, 44, 64]], [-0.15, [96, 84, 80]], [-0.04, [150, 120, 96]], [0.0, [196, 166, 124]], [0.03, [226, 204, 148]], [0.06, [232, 226, 150]], [0.1, [190, 212, 112]], [0.16, [128, 186, 80]], [0.25, [58, 150, 64]], [0.4, [16, 104, 48]], [1.0, [0, 60, 30]]];
-export const LRM_STOPS: [number, [number, number, number]][] = [[-1.5, [24, 58, 120]], [-0.8, [44, 104, 168]], [-0.35, [110, 160, 200]], [-0.1, [206, 222, 228]], [0.0, [240, 238, 228]], [0.1, [238, 220, 188]], [0.35, [226, 168, 110]], [0.8, [196, 104, 56]], [1.5, [128, 44, 30]]];
+export const LRM_STOPS: [number, [number, number, number]][] = [[-1.5, [24, 58, 120]], [-0.8, [44, 104, 168]], [-0.3, [120, 165, 205]], [-0.1, [222, 230, 234]], [0.0, [242, 242, 242]], [0.1, [240, 230, 214]], [0.3, [226, 166, 108]], [0.8, [196, 104, 56]], [1.5, [128, 44, 30]]];
 const rgb = (c: [number, number, number]): string => `rgb(${c[0]},${c[1]},${c[2]})`;
 /** A legend ramp from a colour table: the stops named, in order, each with its colour. */
 const rampOf = (table: [number, [number, number, number]][], at: number[], unit: string, label?: string): RasterLegend => ({
@@ -261,8 +261,8 @@ export const RASTER_LEGEND: Record<string, RasterLegend> = {
   cir_2024: { kind: "image", label: "Near-infrared as red: vegetation is red" },
   ndvi_2012: rampOf(NDVI_STOPS, [-1, 0, 0.1, 0.25, 1], "NDVI"),
   ndvi_2024: rampOf(NDVI_STOPS, [-1, 0, 0.1, 0.25, 1], "NDVI"),
-  lrm: rampOf(LRM_STOPS, [-1.5, -0.35, 0, 0.35, 1.5], "m above or below the 30 m average"),
-  lrm_naip: rampOf(LRM_STOPS, [-1.5, -0.35, 0, 0.35, 1.5], "m above or below the 30 m average"),
+  lrm: rampOf(LRM_STOPS, [-1.5, -0.3, 0, 0.3, 1.5], "m above or below the 30 m average"),
+  lrm_naip: rampOf(LRM_STOPS, [-1.5, -0.3, 0, 0.3, 1.5], "m above or below the 30 m average"),
   relief_basin: rampOf(HYPSO_STOPS, [600, 900, 1500, 2000, 2700], "m above sea level"),
   ...Object.fromEntries(TIMELAPSE_YEARS.map((y) => [frameLayer(y), { kind: "image" as const, label: `NAIP ${y}` }])),
   slope: { kind: "class", classes: [{ color: SLOPE_COLOR, label: "Grade of 10% or more" }, { color: CLEAR, label: "Under 10%" }] },

@@ -67,7 +67,7 @@ describe("the raster lane's layers", () => {
     const es = legendEntries(ids, { theme: "dark", zoom: 15, tilesets });
     const ndvi = es.find((e) => e.id === "ndvi_2024")!;
     expect(ndvi.swatches[0]).toMatchObject({ kind: "ramp", unit: "NDVI" });
-    expect((ndvi.swatches[0] as { stops: { at: string }[] }).stops.map((s) => s.at)).toEqual(["-1", "0", "0.1", "0.25", "1"]);
+    expect((ndvi.swatches[0] as { stops: { at: string }[] }).stops.map((s) => s.at)).toEqual(["-0.075", "0", "0.12", "0.36"]);
     const lrm = es.find((e) => e.id === "lrm")!;
     expect(lrm.zooms).toBe("from z14");
     expect(lrm.swatches[0]).toMatchObject({ kind: "ramp", unit: "m above or below the 30 m average" });

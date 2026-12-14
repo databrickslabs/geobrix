@@ -221,7 +221,7 @@ ras-timelapse:
 
 ras-bands:
   headline: "Same ground, *other bands*"
-  lead: NAIP also records near-infrared. Switch the photo to false-colour infrared, where plants are red, or to NDVI, for 2012 and 2024.
+  lead: NAIP also records near-infrared. Switch the photo to false-colour infrared, where plants are red, or to NDVI, for 2012 and 2024. On one shared ramp, 2024 is much drier.
   hood:
     headline: "Bands the eye cannot see"
     sentence: "GeoBrix reads the near-infrared band of NAIP and writes false-colour and NDVI tiles for two flights."

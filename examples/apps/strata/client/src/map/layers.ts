@@ -114,7 +114,7 @@ export const CHANGE_PAIRS: [number, number][] = [[2012, 2024]];
 
 /** The colour tables of the raster lane's tiles (`lakeflow/tiles/_relief.py`: HYPSO_STOPS, NDVI_STOPS, LRM_STOPS), as [value, rgb]; a test keeps them equal. */
 export const HYPSO_STOPS: [number, [number, number, number]][] = [[600, [98, 132, 92]], [780, [122, 148, 100]], [820, [142, 160, 112]], [840, [164, 172, 118]], [860, [190, 184, 126]], [880, [212, 196, 140]], [900, [226, 204, 150]], [925, [230, 200, 138]], [950, [224, 188, 124]], [990, [212, 172, 112]], [1100, [200, 154, 102]], [1300, [182, 134, 92]], [1500, [164, 118, 84]], [1800, [146, 102, 76]], [2000, [138, 110, 96]], [2300, [178, 166, 158]], [2700, [240, 236, 232]]];
-export const NDVI_STOPS: [number, [number, number, number]][] = [[-1.0, [40, 44, 64]], [-0.15, [96, 84, 80]], [-0.04, [150, 120, 96]], [0.0, [196, 166, 124]], [0.03, [226, 204, 148]], [0.06, [232, 226, 150]], [0.1, [190, 212, 112]], [0.16, [128, 186, 80]], [0.25, [58, 150, 64]], [0.4, [16, 104, 48]], [1.0, [0, 60, 30]]];
+export const NDVI_STOPS: [number, [number, number, number]][] = [[-1.0, [40, 44, 64]], [-0.075, [96, 84, 80]], [-0.055, [138, 112, 92]], [-0.035, [172, 142, 108]], [0.0, [204, 176, 130]], [0.015, [226, 204, 148]], [0.12, [214, 222, 138]], [0.235, [160, 198, 96]], [0.36, [88, 164, 72]], [0.6, [30, 120, 52]], [1.0, [0, 60, 30]]];
 export const LRM_STOPS: [number, [number, number, number]][] = [[-1.5, [24, 58, 120]], [-0.8, [44, 104, 168]], [-0.3, [120, 165, 205]], [-0.1, [222, 230, 234]], [0.0, [242, 242, 242]], [0.1, [240, 230, 214]], [0.3, [226, 166, 108]], [0.8, [196, 104, 56]], [1.5, [128, 44, 30]]];
 const rgb = (c: [number, number, number]): string => `rgb(${c[0]},${c[1]},${c[2]})`;
 /** A legend ramp from a colour table: the stops named, in order, each with its colour. */
@@ -259,8 +259,8 @@ export const RASTER_LEGEND: Record<string, RasterLegend> = {
   emit_ch4: { kind: "ramp", stops: EMIT_RAMP.filter((r) => r[0] > 0).map((r) => ({ at: r[0] === 5000 ? "5,000+" : r[0].toLocaleString("en-US"), color: `rgba(${r[1][0]},${r[1][1]},${r[1][2]},${(r[2] / 255).toFixed(2)})` })), unit: EMIT_UNIT, label: "NASA EMIT, JPL" },
   cir_2012: { kind: "image", label: "Near-infrared as red: vegetation is red" },
   cir_2024: { kind: "image", label: "Near-infrared as red: vegetation is red" },
-  ndvi_2012: rampOf(NDVI_STOPS, [-1, 0, 0.1, 0.25, 1], "NDVI"),
-  ndvi_2024: rampOf(NDVI_STOPS, [-1, 0, 0.1, 0.25, 1], "NDVI"),
+  ndvi_2012: rampOf(NDVI_STOPS, [-0.075, 0, 0.12, 0.36], "NDVI"),
+  ndvi_2024: rampOf(NDVI_STOPS, [-0.075, 0, 0.12, 0.36], "NDVI"),
   lrm: rampOf(LRM_STOPS, [-1.5, -0.3, 0, 0.3, 1.5], "m above or below the 30 m average"),
   lrm_naip: rampOf(LRM_STOPS, [-1.5, -0.3, 0, 0.3, 1.5], "m above or below the 30 m average"),
   relief_basin: rampOf(HYPSO_STOPS, [600, 900, 1500, 2000, 2700], "m above sea level"),

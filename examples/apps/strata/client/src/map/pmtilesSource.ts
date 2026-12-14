@@ -1,3 +1,4 @@
+import { FetchSource, PMTiles, type Protocol } from "pmtiles";
 import type { TileSource } from "../shell/Footer";
 import { parseSourceHeader, type TileTelemetry } from "./telemetry";
 
@@ -27,6 +28,64 @@ export function isRaster(tileset: string): boolean {
   return !VECTOR_TILESETS.includes(tileset);
 }
 
+/** What a hop in front of the app answers when it is busy or drops a call: a moment later the same read works. A 4xx is the app's real answer and is never tried again. */
+export const RETRY_STATUS: ReadonlySet<number> = new Set([502, 503, 504]);
+export const RETRY_TRIES = 3;
+export const RETRY_BASE_MS = 200;
+
+/** The wait before try `n` (1 for the second): 200 ms, then 400 ms, each stretched or shortened by up to 30% so a room of browsers does not come back together. */
+export const backoffMs = (n: number, random: () => number = Math.random): number => RETRY_BASE_MS * 2 ** (n - 1) * (0.7 + random() * 0.6);
+
+const wait = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) return reject(new DOMException("aborted", "AbortError"));
+    const t = setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => (clearTimeout(t), reject(new DOMException("aborted", "AbortError"))), { once: true });
+  });
+
+/** A GET that is tried again (three tries in all, jittered) when the answer is a 502, 503 or 504, or the call fails outright; an answer of any other status is returned as it is. */
+export async function fetchRetrying(fetchFn: typeof fetch, url: string, init: RequestInit = {}, sleep: (ms: number, s?: AbortSignal) => Promise<void> = wait): Promise<Response> {
+  let last: Response | undefined;
+  for (let n = 0; n < RETRY_TRIES; n++) {
+    if (n > 0) await sleep(backoffMs(n), init.signal ?? undefined);
+    try {
+      last = await fetchFn(url, init);
+    } catch (e) {
+      if (init.signal?.aborted || n === RETRY_TRIES - 1) throw e;
+      continue;
+    }
+    if (!RETRY_STATUS.has(last.status)) return last;
+  }
+  return last as Response;
+}
+
+/** A PMTiles archive read from the app, with a busy answer (502, 503, 504) of the range route tried again; any other bad answer is still the error the reader raises. */
+export class RetryingSource extends FetchSource {
+  async getBytes(offset: number, length: number, signal?: AbortSignal, etag?: string) {
+    for (let n = 0; ; n++) {
+      try {
+        return await super.getBytes(offset, length, signal, etag);
+      } catch (e) {
+        const busy = e instanceof Error && /^Bad response code: (502|503|504)$/.test(e.message);
+        if (!busy || n >= RETRY_TRIES - 1 || signal?.aborted) throw e;
+        await wait(backoffMs(n + 1), signal);
+      }
+    }
+  }
+}
+
+/** The archive a `pmtiles://<archive url>[/z/x/y]` URL names. */
+export const archiveOfUrl = (url: string): string => url.replace(/^pmtiles:\/\//, "").replace(/\/\d+\/\d+\/\d+$/, "");
+
+/** The pmtiles protocol handler with every archive opened over a retrying source, so a busy range read does not leave a hole in the map. */
+export function retryingPmtiles<P extends { url: string }, R>(pm: Protocol, handler: (p: P, a: AbortController) => Promise<R>) {
+  return (params: P, abort: AbortController): Promise<R> => {
+    const url = archiveOfUrl(params.url);
+    if (!pm.tiles.has(url)) pm.add(new PMTiles(new RetryingSource(url)));
+    return handler(params, abort);
+  };
+}
+
 interface ProtocolParams {
   url: string;
 }
@@ -42,7 +101,7 @@ export function makeEngineProtocol(telemetry: TileTelemetry, origin: () => strin
     if (!m) throw new Error(`bad tile url ${params.url}`);
     const [, source, tileset, z, x, y] = m;
     const t0 = performance.now();
-    const res = await fetchFn(`${origin()}/api/tiles/${source}/${tileset}/${z}/${x}/${y}`, { signal: abort?.signal });
+    const res = await fetchRetrying(fetchFn, `${origin()}/api/tiles/${source}/${tileset}/${z}/${x}/${y}`, { signal: abort?.signal });
     const ms = performance.now() - t0;
     const { servedBy, fallback } = parseSourceHeader(res.headers.get("x-strata-source"));
     telemetry.record({ requested: source as TileSource, servedBy, fallback, ms });

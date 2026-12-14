@@ -23,7 +23,7 @@ import { cellCard, DEF_OF_SOURCE_LAYER, defOfStyleLayer, gaugeCard, isCellSource
 import { liveCamera, zoomText } from "./liveCamera";
 import { anyPulsing, gaugeLayers, PULSE_MS, type GaugeFrame } from "./liveGauges";
 import { PALETTE, resolveLayers, sourceSpec, styleLayers, TERRAIN_EXAGGERATION, type MapTheme } from "./layers";
-import { makeEngineProtocol, timedVolumeProtocol, tileUrls } from "./pmtilesSource";
+import { makeEngineProtocol, retryingPmtiles, timedVolumeProtocol, tileUrls } from "./pmtilesSource";
 import { telemetry } from "./telemetry";
 
 /** What the map stage needs from the map: a seam, so a test can stand in a fake. */
@@ -93,7 +93,7 @@ function ensureProtocols(): void {
   protocolsReady = true;
   maplibregl.setWorkerUrl(workerUrl);
   const pm = new Protocol();
-  maplibregl.addProtocol("pmtiles", timedVolumeProtocol(pm.tile as never, telemetry) as never);
+  maplibregl.addProtocol("pmtiles", timedVolumeProtocol(retryingPmtiles(pm, pm.tile as never), telemetry) as never);
   // The provider is asked once whether it answers (see Health); a blocked network is one warning, not an error per tile.
   maplibregl.addProtocol("basemap", makeBasemapProtocol(new Health({ onDown: (why) => console.warn(downWarning(why)) })) as never);
   maplibregl.addProtocol("strata", makeEngineProtocol(telemetry, () => window.location.origin) as never);

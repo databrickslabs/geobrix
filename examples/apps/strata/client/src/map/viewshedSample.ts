@@ -1,6 +1,7 @@
 // Whether the ground under the cursor is one the pad can be seen from. The viewshed tiles are pictures, so the map cannot say; the tile under
 // the cursor is read from the same archive and its pixel looked at: a pixel with colour is visible, a clear one is not.
 import { PMTiles } from "pmtiles";
+import { RetryingSource } from "./pmtilesSource";
 import type { TilesetInfo, ViewshedRow } from "../shared";
 
 /** The least alpha of a visible pixel: the tiles draw it at 150 of 255 and leave the rest clear; a low zoom blends the edge, so the half of it counts. */
@@ -39,7 +40,7 @@ export async function visibleAt(lng: number, lat: number, mapZoom: number, info:
 
 /** Tiles of an archive as alpha channels, kept for a while: the picture is decoded in the browser. */
 export function archiveAlpha(url: string, keep = 48): AlphaTile {
-  const archive = new PMTiles(url);
+  const archive = new PMTiles(new RetryingSource(url));
   const held = new Map<string, Promise<Uint8Array | null>>();
   return (z, x, y) => {
     const key = `${z}/${x}/${y}`;

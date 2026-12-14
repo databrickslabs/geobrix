@@ -138,11 +138,19 @@ def _waits_on_open(path) -> bool:
     return p.startswith(_WAITING_PREFIXES) or "://" in p
 
 
+# GDAL's netCDF and HDF5 drivers are not thread safe (two threads of one process in them crash it: SIGSEGV in
+# H5CX_pop), so a member named for either is read by one thread.
+_HDF_SUFFIXES = (".nc", ".nc4", ".cdf", ".h5", ".hdf5", ".he5", ".hdf")
+
+
 def _scan_workers(workers: Optional[int], paths: Sequence[str]) -> int:
     """The threads a call uses. A *workers* of the call or ``GBX_MINT_VRT_WORKERS`` is used as given. Otherwise the
     default pool where a member is on a Volume, DBFS or a remote name, or there are ``_POOL_MIN_MEMBERS`` members or
-    more; a few local files are read serially (1)."""
+    more; a few local files are read serially (1). A call with a netCDF or HDF member (by its name) is always serial.
+    """
     n = _worker_count(workers)
+    if any(os.fspath(p).lower().endswith(_HDF_SUFFIXES) for p in paths):
+        return 1
     if workers is not None or os.environ.get(WORKERS_ENV, "").strip():
         return n
     if len(paths) >= _POOL_MIN_MEMBERS or any(_waits_on_open(p) for p in paths):

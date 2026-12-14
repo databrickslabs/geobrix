@@ -263,6 +263,9 @@ files are read one by one. `workers=1` reads the headers one by one. The most it
 driver, 11,481 one-metre COGs on a Volume took 23 minutes to scan serially and under 2 minutes on the default pool;
 `workers=32` was about 15 percent faster there than the default 16.
 
+A call with a netCDF or HDF member (a name ending `.nc`, `.nc4`, `.cdf`, `.h5`, `.hdf5`, `.he5` or `.hdf`) always
+reads the headers one by one, whatever `workers=` says: GDAL's netCDF and HDF5 drivers are not thread safe.
+
 ```python
 vrt = mint_vrt(tile_paths, out="/Volumes/catalog/schema/vol/mosaic/all.vrt", workers=64)
 ```

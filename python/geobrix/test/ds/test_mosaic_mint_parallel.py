@@ -494,6 +494,18 @@ def test_a_waiting_path_uses_the_pool_whatever_the_count(clean_env, path):
     assert mosaic_mod._scan_workers(None, ["/tmp/a.tif", path]) == 16
 
 
+@pytest.mark.parametrize(
+    "name", ["a.nc", "a.NC4", "a.cdf", "a.h5", "a.hdf5", "a.he5", "a.hdf", "a.H5"]
+)
+def test_a_netcdf_or_hdf_member_is_read_one_by_one(clean_env, monkeypatch, name):
+    # GDAL's netCDF and HDF5 drivers crash when two threads of a process are in them at once
+    many = [f"/Volumes/c/s/v/t{i}.tif" for i in range(mosaic_mod._POOL_MIN_MEMBERS)]
+    assert mosaic_mod._scan_workers(None, many + [f"/Volumes/c/s/v/{name}"]) == 1
+    assert mosaic_mod._scan_workers(8, [f"/tmp/{name}"]) == 1
+    monkeypatch.setenv(mosaic_mod.WORKERS_ENV, "5")
+    assert mosaic_mod._scan_workers(None, [f"/tmp/{name}"]) == 1
+
+
 def test_a_setting_is_used_as_given(clean_env, monkeypatch):
     assert mosaic_mod._scan_workers(8, ["/tmp/a.tif"]) == 8
     assert mosaic_mod._scan_workers(1, ["/Volumes/c/s/v/a.tif"]) == 1

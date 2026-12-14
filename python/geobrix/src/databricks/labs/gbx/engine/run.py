@@ -1986,7 +1986,11 @@ def _mask_unnamed(gdal, fn, tokens, names, props, out: str, budget: int) -> None
 
     sources = []
     for i, bands in todo.items():
-        ds = gdal.OpenEx(names[i], gdal.OF_RASTER | gdal.OF_READONLY)
+        # the engine's own GeoTIFF under the call's prefix, else the virtual tile's file with the drivers it allows
+        drivers = ("GTiff",) if names[i].startswith(PREFIX) else virtual_drivers()
+        ds = gdal.OpenEx(
+            names[i], gdal.OF_RASTER | gdal.OF_READONLY, allowed_drivers=list(drivers)
+        )
         if ds is None:
             raise DataError(
                 gdal.GetLastErrorMsg() or f"cannot read input {i} for its NoData"

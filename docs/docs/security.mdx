@@ -388,9 +388,9 @@ function. They also cover the engine's reads of a tile's file and the rows of a 
     than 3 characters, whose key has no file name, or whose key holds another file system's name, is refused. So is an
     object whose name holds a space, a comma, or another character outside letters, digits and `._-/=+@~!*()$&:%`.
     GDAL splits its list at spaces and commas. These refusals apply to the names GeoBrix reads (a path, a VRT source,
-    a listed object). A name inside a file GeoBrix does not read (an overview sidecar, a local raster-named file over
-    the leaf limit) reaches only what the first limit below describes. GDAL lists no folder, and reaches a store's own
-    endpoint over HTTPS only.
+    a listed object). A name inside a file GeoBrix does not read reaches only what the first limit below describes.
+    Such files are an overview sidecar and a local raster-named file over the leaf limit. GDAL lists no folder, and
+    reaches a store's own endpoint over HTTPS only.
   - Meanwhile, in the whole process: `/vsicurl/` and the other file systems that are not a cloud store refuse every
     name, listings included, whatever `NO_PROXY` says. An S3 or GCS bucket that no open read names gets a port no
     server can listen on as its endpoint, by path. So no name reaches a host or a bucket through it. Each bucket an

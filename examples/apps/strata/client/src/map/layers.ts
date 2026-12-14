@@ -190,7 +190,16 @@ export const COUNTY_STYLE: { name: string; label: string; color: "blue" | "lilac
 export const countyStyle = (name: string, index = 0) => COUNTY_STYLE.find((c) => c.name === name) ?? { name, label: `${name} County`, color: (["mint", "gold", "blue", "lilac"] as const)[index % 4] };
 
 /** Layers that a step draws with no style layer of their own (a data layer on the deck): they still have a legend entry, from `dataSwatches` in legend.ts. */
-export const DATA_LEGEND: readonly string[] = ["scale_change"];
+export const DATA_LEGEND: readonly string[] = ["scale_change", "gauges"];
+
+/** What a gauge dot's colour says: the trend of its readings, and the palette colour of each. The dots (liveGauges.ts) and the legend both read this table. */
+export const GAUGE_CLASSES = [
+  { trend: "falling", key: "coral", label: "Falling" },
+  { trend: "rising", key: "blue", label: "Rising" },
+  { trend: null, key: "mint", label: "Steady, or no trend yet" },
+] as const;
+/** The palette colour of a gauge with this trend. */
+export const gaugeKey = (trend: string | null): (typeof GAUGE_CLASSES)[number]["key"] => GAUGE_CLASSES.find((c) => c.trend === trend)?.key ?? "mint";
 
 /**
  * What a lease holds, drawn whenever that lease is the one a step is about: its wells (the dots of the lease's own query and the tiles' wells), its pipelines and its
@@ -407,6 +416,7 @@ export const LAYER_SWITCHES: Record<string, string> = {
   wells: "Below zoom 10, a hexagon counts every well in it (wells per km²). From zoom 10, a dot for each well.",
   wells_dim: "Below zoom 10, a hexagon counts every well in it (wells per km²). From zoom 10, a dot for each well.",
   watersheds: "HUC-4 basins to zoom 7, HUC-8 sub-basins at zoom 8 to 10, HUC-12 from zoom 11.",
+  gauges: "A ring marks a new reading.",
   isobands: "200 m bands to zoom 12; 50 m bands around the leases from zoom 12.",
   contours: "50 m lines everywhere; 10 m lines around the leases from zoom 12.",
 };
@@ -445,7 +455,7 @@ export const LAYER_TIPS: Record<string, string> = {
   change: "New ground\nWhere the newer flight shows ground the older one did not",
   change_aoi_s: "New ground\nWhere the newer flight shows ground the older one did not, over the two counties",
   slope_aoi_s: "Slope over 10%\nCoral where the grade is 10% or more",
-  relief_aoi_s: "Shaded relief\nThe 10 m elevation, shaded",
+  relief_aoi_s: "Shaded relief\nThe 1 m elevation, shaded (10 m where no 1 m survey exists)",
   hillshade: "Hillshade\nShaded relief of the 10 m elevation",
   slope: "Slope over 10%\nCoral where the grade is 10% or more",
   watersheds: "Watersheds\nHUC-4 basins to zoom 7, HUC-8 sub-basins at zoom 8 to 10, HUC-12 from zoom 11",

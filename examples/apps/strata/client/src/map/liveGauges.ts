@@ -4,7 +4,7 @@
 // The first poll draws the dots and pulses none, so opening the map does not light every gauge at once.
 import { ScatterplotLayer } from "@deck.gl/layers";
 import type { Row } from "../queries/client";
-import { PALETTE, type MapTheme } from "./layers";
+import { gaugeKey, PALETTE, type MapTheme } from "./layers";
 
 /** How long a pulse ring takes to grow and fade. */
 export const PULSE_MS = 1400;
@@ -119,10 +119,7 @@ const hex = (h: string): Rgb => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3
 
 /** The colour of a dot by what its gauge is doing: falling is the warm one, rising the cool one. */
 export function trendColor(trend: string | null, theme: MapTheme): Rgb {
-  const p = PALETTE[theme];
-  if (trend === "falling") return hex(p.coral);
-  if (trend === "rising") return hex(p.blue);
-  return hex(p.mint);
+  return hex(PALETTE[theme][gaugeKey(trend)]);
 }
 
 export interface GaugeDrawOptions {

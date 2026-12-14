@@ -3,7 +3,7 @@
 // are coloured by the pipeline (slope, the viewshed, the hillshade).
 import { BAND_LABELS, bandOf } from "../panels/format";
 import type { TilesetInfo } from "../shared";
-import { COUNTY_STYLE, DATA_LEGEND, LAYER_DEFS, LAYER_LABELS, PALETTE, LEGEND_CLASSES, LEGEND_NOTES, LEGEND_PARTS, LEGEND_SKIP, LOD_LAYERS, RASTER_LEGEND, ROADS_MINZOOM, screeningRamp, styleLayers, type LayerDef, type MapTheme } from "./layers";
+import { COUNTY_STYLE, DATA_LEGEND, GAUGE_CLASSES, LAYER_DEFS, LAYER_LABELS, PALETTE, LEGEND_CLASSES, LEGEND_NOTES, LEGEND_PARTS, LEGEND_SKIP, LOD_LAYERS, RASTER_LEGEND, ROADS_MINZOOM, screeningRamp, styleLayers, type LayerDef, type MapTheme } from "./layers";
 
 export type Swatch =
   | { kind: "fill"; color: string; opacity: number; outline?: string; outlineWidth?: number; dash?: number[]; label?: string }
@@ -105,8 +105,10 @@ const nameOf = (part?: string, cls?: string): string | undefined => [part, cls].
 
 /** The symbols of a layer a step draws on the deck, with no style layer of its own: the two counties, each in its colour, and the dots of the change polygons. */
 function dataSwatches(def: LayerDef, theme: MapTheme): Swatch[] {
-  if (def.id !== "scale_change") return [];
   const c = PALETTE[theme];
+  // The gauges are dots on the deck, coloured by the trend of their readings: the classes are the table the dots read.
+  if (def.id === "gauges") return GAUGE_CLASSES.map((k): Swatch => ({ kind: "point", color: c[k.key], stroke: theme === "light" ? "#1d3a3d" : "#f9f7f4", radius: 6, label: k.label }));
+  if (def.id !== "scale_change") return [];
   return [
     ...COUNTY_STYLE.map((k): Swatch => ({ kind: "fill", color: c[k.color], opacity: 0.18, outline: c[k.color], outlineWidth: 2, label: k.label })),
     { kind: "point", color: c.lava, stroke: c.lava, radius: 3, label: "A change polygon, until its tiles take over at z10" },
@@ -182,7 +184,7 @@ export function legendEntries(ids: string[], o: LegendOptions): LegendEntry[] {
   const entries: LegendEntry[] = [];
   for (const id of ids) {
     const def = LAYER_DEFS[id];
-    if (!def || seen.has(id) || def.kind === "compare" || def.kind === "none") continue;
+    if (!def || seen.has(id) || def.kind === "compare" || (def.kind === "none" && !DATA_LEGEND.includes(id))) continue;
     // The photo of the two counties lies under the per-window photo: one entry stands for both (a click on it turns both off), unless the photo of a window is not listed.
     if (id === "imagery_aoi_s" && ids.includes("imagery")) continue;
     seen.add(id);

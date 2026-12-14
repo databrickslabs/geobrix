@@ -165,7 +165,8 @@ describe("the legend never lists what the mode hides", () => {
 
 describe("every layer a step draws has a legend entry", () => {
   const drawn = [...new Set([...acts.matchAll(/layers:\s*\[([^\]]*)\]/g)].flatMap((m) => m[1].split(",").map((x) => x.trim())).filter(Boolean).concat(LEASE_CONTENTS))];
-  const nameless = (id: string) => LAYER_DEFS[id]?.kind === "none" || LAYER_DEFS[id]?.kind === "compare";
+  // Only the second map of the swipe is not a layer of the legend: a layer drawn on the deck (the gauges, the cells, the scale points) has its own symbols.
+  const nameless = (id: string) => LAYER_DEFS[id]?.kind === "compare";
 
   test.each(drawn.filter((id) => LAYER_DEFS[id] && !nameless(id)))("%s, named by a step, is listed with the data present", (id) => {
     const es = legendEntries([id], { theme: "dark", zoom: 10, tilesets, hasData: () => true });
@@ -176,6 +177,19 @@ describe("every layer a step draws has a legend entry", () => {
   test("a layer that has no style layer of its own is in DATA_LEGEND, with symbols for what it draws; none is left out by having no style", () => {
     const styleless = Object.values(LAYER_DEFS).filter((d) => !nameless(d.id) && styleLayers(d, "dark").length === 0).map((d) => d.id);
     expect(styleless.sort()).toEqual([...DATA_LEGEND].sort());
+  });
+
+  test.each(["dark", "light"] as const)("the gauges are listed with the colour of each trend, from the table the dots read (%s)", async (theme) => {
+    const { trendColor } = await import("../map/liveGauges");
+    const [e] = legendEntries(["gauges"], { theme, zoom: 8, tilesets, hasData: () => true });
+    expect(e.building).toBe(false);
+    expect(e.note).toMatch(/ring marks a new reading/);
+    const rgbOf = (c: string) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+    const dots = e.swatches.filter((s) => s.kind === "point") as Extract<Swatch, { kind: "point" }>[];
+    expect(dots.map((d) => d.label)).toEqual(["Falling", "Rising", "Steady, or no trend yet"]);
+    expect(dots.map((d) => rgbOf(d.color))).toEqual([trendColor("falling", theme), trendColor("rising", theme), trendColor(null, theme)].map((c) => [...c]));
+    // it is on the entry of a step that draws it, and counted in the legend's badge with the rest
+    expect(legendEntries(["roads", "gauges"], { theme, zoom: 8, tilesets, hasData: () => true }).map((x) => x.id)).toContain("gauges");
   });
 
   test("the two counties each have their own symbol and name, and the colours differ in both themes", () => {

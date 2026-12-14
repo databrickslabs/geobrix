@@ -18,6 +18,10 @@
  "roads": [
   "road_class"
  ],
+ "wells_density": [
+  "n",
+  "d"
+ ],
  "wells": [
   "status",
   "operator",

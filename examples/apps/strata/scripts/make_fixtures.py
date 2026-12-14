@@ -6,7 +6,7 @@ Run it on the host from the repo root, with the spatial venv:
 
 It writes examples/apps/strata/fixtures/ (each file under 2 MB):
 
-  vector_basin.pmtiles   MVT, z5-12, layers watersheds, federal_land, pipelines, roads, wells, over the basin
+  vector_basin.pmtiles   MVT, z5-12, layers watersheds, federal_land, pipelines, roads, wells_density (z5-10), wells (z10-12), over the basin
   naip.pmtiles           WebP, z12-14 around the pad and the escarpment lease
   naip_2012.pmtiles      WebP, z12-14 around the pad: the older flight, without the new pads (synthetic: refresh at integration)
   products/<lease>_<kind>.tif   a 64 x 64 GeoTIFF for each row of queries/aoi_products.json: the stand-in the dev server streams for a product download
@@ -40,6 +40,7 @@ import gzip
 import warnings
 import io
 import json
+import re
 import math
 import sys
 from pathlib import Path
@@ -196,11 +197,13 @@ def _real_tile_fields():
         out[m.group(1)] = re.findall(r'\("(\w+)",\s*"\w+"\)', m.group(2))
     surface = "public_land" if "public_land" in out else "federal_land"
     out[surface].append("hero")
-    assert set(out) == {"watersheds", surface, "pipelines", "roads", "wells"}, out
+    assert set(out) == {"watersheds", surface, "pipelines", "roads", "wells_density", "wells"}, out
     return out
 
 
 TILE_FIELDS = _real_tile_fields()
+# The first zoom the tile builder draws a well as a dot (`WELL_DOT_ZOOM` of lakeflow/tiles/_vector.py).
+WELL_DOT_ZOOM = int(re.search(r"^WELL_DOT_ZOOM = (\d+)", (Path(__file__).resolve().parents[4] / "examples/notebooks/strata/lakeflow/tiles/_vector.py").read_text(), re.M).group(1))
 # The surface layer as the tile builder names it: `public_land` once the trust land is built in, `federal_land` before.
 LAND = "public_land" if "public_land" in TILE_FIELDS else "federal_land"
 
@@ -222,7 +225,8 @@ def layers_for_zoom(z: int):
         "watersheds": [{"geom": banded(g, band), "props": _props("watersheds", name=f"HUC {i + 1}", huc=f"13070001{i + 1:04d}", huc_level=12)} for i, g in enumerate(WATERSHEDS)],
         "pipelines": [{"geom": g, "props": _props("pipelines", operator=OPERATORS[i % len(OPERATORS)], pipeline_type=("gas_transmission", "gas_gathering")[i % 2])} for i, g in enumerate(PIPELINES)],
         "roads": [{"geom": g, "props": _props("roads", road_class=c)} for g, c in ROADS],
-        "wells": [
+        # The tile builder's `wells` layer starts at WELL_DOT_ZOOM; below it the wells are `wells_density` hexagons (the real ones, `real_wells_density`).
+        "wells": [] if z < WELL_DOT_ZOOM else [
             {
                 "geom": g,
                 "props": _props(
@@ -328,13 +332,32 @@ def real_wells():
     return out
 
 
-def with_real_wells(z, x, y, data, wells):
-    """The tile's bytes with its wells the pipeline's own, the other layers kept."""
-    if (z, x, y) not in wells:
+def real_wells_density():
+    """`{(z, x, y): features}` of the `wells_density` layer: the hexagons of the real wells (fixtures/wells_density.pmtiles, cut by
+    scripts/extract_wells_density.py from the real `wells` layer with the tile builder's own resolutions); empty when the file is absent."""
+    path = OUT / "wells_density.pmtiles"
+    if not path.exists():
+        return {}
+    from pmtiles.reader import MmapSource, all_tiles
+
+    out = {}
+    with path.open("rb") as f:
+        for (z, x, y), data in all_tiles(MmapSource(f)):
+            out[(z, x, y)] = mapbox_vector_tile.decode(gzip.decompress(data))["wells_density"]["features"]
+    return out
+
+
+def with_real_wells(z, x, y, data, wells, density=None):
+    """The tile's bytes with its wells the pipeline's own (the dots and the hexagons), the other layers kept."""
+    density = density or {}
+    if (z, x, y) not in wells and (z, x, y) not in density:
         return data
     layers = mapbox_vector_tile.decode(data) if data else {}
-    layers.pop("wells", None)
-    out = [{"name": n, "features": v["features"]} for n, v in layers.items()] + [{"name": "wells", "features": wells[(z, x, y)]}]
+    for name, real in (("wells", wells), ("wells_density", density)):
+        if (z, x, y) in real:
+            layers.pop(name, None)
+    out = [{"name": n, "features": v["features"]} for n, v in layers.items()]
+    out += [{"name": n, "features": real[(z, x, y)]} for n, real in (("wells", wells), ("wells_density", density)) if (z, x, y) in real]
     return mapbox_vector_tile.encode(out, default_options={"extents": EXTENT})
 
 
@@ -355,6 +378,7 @@ def build_vector():
     per_zoom = {}
     real = real_federal_land()
     wells = real_wells()
+    density = real_wells_density()
     land_layer = next(iter(real.values()))[0] if real else LAND
     for z in VECTOR_ZOOMS:
         layers = layers_for_zoom(z)
@@ -363,12 +387,13 @@ def build_vector():
         coords = {(t.z, t.x, t.y) for t in mercantile.tiles(BASIN[0], BASIN[1], BASIN[2], BASIN[3], [z])}
         coords |= {k for k in real if k[0] == z}
         coords |= {k for k in wells if k[0] == z}
+        coords |= {k for k in density if k[0] == z}
         for (tz, tx, ty) in sorted(coords):
             data = mvt_tile(tz, tx, ty, merc)
             if real:
                 data = with_real_land(tz, tx, ty, data, real)
-            if wells:
-                data = with_real_wells(tz, tx, ty, data, wells)
+            if wells or density:
+                data = with_real_wells(tz, tx, ty, data, wells, density)
             if data is None:
                 continue
             tiles[zxy_to_tileid(tz, tx, ty)] = gzip.compress(data, 9)
@@ -379,7 +404,7 @@ def build_vector():
         "name": "vector_basin",
         "format": "pbf",
         # The surface layer is named as the real cut names it (`public_land` once the pipeline has built the trust land in, `federal_land` before).
-        "vector_layers": [{"id": n, "fields": {}} for n in ("watersheds", land_layer, "pipelines", "roads", "wells")],
+        "vector_layers": [{"id": n, "fields": {}} for n in ("watersheds", land_layer, "pipelines", "roads", "wells_density", "wells")],
     }
     (OUT / "vector_fields.json").write_text(json.dumps(TILE_FIELDS, indent=1) + "\n")
     size = write_archive(OUT / "vector_basin.pmtiles", tiles, TileType.MVT, Compression.GZIP, min(VECTOR_ZOOMS), max(VECTOR_ZOOMS), BASIN, meta)

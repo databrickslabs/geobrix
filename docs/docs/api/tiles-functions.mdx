@@ -111,7 +111,7 @@ gbx_tiles_write(df, table, *, mode="overwrite", time_col=None, tile_type=None, t
 | `time_col` | none | A column that is part of the tile key, such as a date |
 | `tile_type` | from the payloads | `mvt`, `png`, `jpeg`, `webp` or `avif` |
 | `tile_compression` | from the payloads | `none`, `gzip`, `brotli` or `zstd` |
-| `metadata` | none | Extra TileJSON metadata: `name`, `description`, `attribution`, `vector_layers` and other string keys |
+| `metadata` | none | Extra TileJSON metadata: `name`, `description`, `attribution`, `vector_layers` and other string keys. With `tileset_col`, it is the metadata of each tileset in the frame, and the other tilesets keep theirs |
 | `tileset_col` | none | A column that is part of the tile key, one tileset per value |
 | `payload_col` | `tile`, `bytes`, `data` or `payload` | The `BINARY` column that holds the tile bytes, when it has another name |
 | `encoding` | none | `terrain-rgb` or `terrarium`, for PNG or WebP tiles of heights made by [`gbx_rst_terrainxyz`](./raster-functions#rst_terrainxyz) or [`gbx_rst_terrainpyramid`](./raster-functions#rst_terrainpyramid). It sets the table property `gbx.tiles.encoding` and the TileJSON key `encoding`. See [Terrain tiles](../writers/terrain-tiles) |

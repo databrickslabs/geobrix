@@ -55,7 +55,8 @@ Each write sets table properties that describe the tiles. A server reads them to
 | `gbx.tiles.center` | `[longitude, latitude, zoom]` |
 | `gbx.tiles.time_col`, `gbx.tiles.tileset_col` | The names of the key columns, when the table has them |
 | `gbx.tiles.encoding` | `terrain-rgb` or `terrarium`, for a table of [terrain tiles](./terrain-tiles). Absent for imagery and vector tiles |
-| `gbx.tiles.<key>` | Each key of `metadata`, for example `name`, `description`, `attribution` or `vector_layers`. The keys above are reserved |
+| `gbx.tiles.<key>` | Each key of `metadata`, for example `name`, `description`, `attribution` or `vector_layers`, for a table with no tileset column. The keys above are reserved |
+| `gbx.tiles.ts.<tileset>.<key>` | Each key of `metadata`, for each tileset the write holds, in a table with a tileset column. A character of the tileset name other than a letter, a digit, `-` or `_` is written as `~`, its code point in hex, and `~` |
 
 The box of `gbx.tiles.bounds` is the box of the finest coverage. For a pyramid whose zooms cover the same data, that is the box of the top zoom: a coarse tile is wider than its data, and it would balloon the box. Where a coarse zoom reaches ground the finer zooms do not, that ground is in the box too. A basin at z8 to z11 with two leases at z12 to z14 gets the basin. A table with several tilesets has one box for all of them: it is a superset of each. `gbx_tiles_tilejson` with `tileset=` or `time=` gives the box of one slice, and so does the archive of that slice. Pass `bounds=(west, south, east, north)` to `gbx_tiles_write` or `gbx_tiles_to_pmtiles` to set it yourself.
 
@@ -123,6 +124,10 @@ Pass `tileset_col` to keep many tilesets in one table. The key becomes `(tileset
 
 The time or tileset column can be a `DATE`, `TIMESTAMP`, `STRING` or integral type. A later `append` or `merge` must use the same key columns and types as the table.
 
+In a table with a tileset column, each tileset keeps its own `metadata`: its name, description, attribution or legend. A write puts its `metadata` under the prefix of each tileset in its frame, `gbx.tiles.ts.<tileset>.`, and leaves the other tilesets' metadata as it is. `gbx_tiles_tilejson` with `tileset=`, and the archive of that tileset, read that tileset's keys. A tileset with no key of its own reads the table-wide `gbx.tiles.<key>`.
+
+Two writers can write tilesets of one table at the same time, for example two tasks of a job. When a write meets the other writer's commit (a Delta concurrent-update conflict), it is run again, up to 8 times with a growing wait. Any other error is raised at once.
+
 ## Look up a tile
 
 A lookup reads one row by `tile_id`. A missing row means an empty tile. A server answers with `204 No Content` or a transparent image.
@@ -189,7 +194,7 @@ The TileJSON document that a client needs comes from the table properties:
   source="docs/tests-dbr/python/formats/tile_tables_examples.py"
   testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
 
-`gbx_tiles_tilejson` returns TileJSON 3.0.0 as a dict. It holds `tilejson`, `tiles` (your URL template), `scheme` (`xyz`), the zoom range, `bounds` and `center`. It adds `name`, `description` and `attribution` when you passed them in `metadata`. It adds `vector_layers` for an MVT table when you passed it there too. The writer does not read layers from the tiles. For a table of terrain tiles it adds `encoding`, as `mapbox` for `terrain-rgb` or `terrarium`.
+`gbx_tiles_tilejson` returns TileJSON 3.0.0 as a dict. It holds `tilejson`, `tiles` (your URL template), `scheme` (`xyz`), the zoom range, `bounds` and `center`. It adds `name`, `description` and `attribution` when you passed them in `metadata`, those of the tileset when you pass `tileset=`. It adds `vector_layers` for an MVT table when you passed it there too. The writer does not read layers from the tiles. For a table of terrain tiles it adds `encoding`, as `mapbox` for `terrain-rgb` or `terrarium`.
 
 ## Convert to and from PMTiles {#to-pmtiles}
 
@@ -242,7 +247,7 @@ Every refusal raises `TileTableError` with a `Fix:` sentence.
 | `append` or `merge` with a `tile_type` or `tile_compression` that differs from the table's | Write the same kind of tiles, or write a new table |
 | `encoding` other than `terrain-rgb` or `terrarium`, or on MVT, JPEG or AVIF tiles, or in `metadata` | Write PNG or WebP tiles, pass one of the two words, and leave `encoding` out of `metadata` |
 | `append` or `merge` with another `encoding` than the table's, or with none onto a terrain table (or the reverse) | Write the same kind of tiles, or write a new table |
-| A `metadata` key that the table format reserves: `version`, `tile_type`, `tile_compression`, `minzoom`, `maxzoom`, `bounds`, `bounds_override`, `center`, `time_col` or `tileset_col` | Rename the key |
+| A `metadata` key that the table format reserves: `version`, `tile_type`, `tile_compression`, `minzoom`, `maxzoom`, `bounds`, `bounds_override`, `center`, `time_col`, `tileset_col`, `ts` or a key that starts with `ts.` | Rename the key |
 | `overwrite`, `append` or `merge` onto a table that is not a tile table | Choose a new table name |
 | `append` of a key that is already in the table | Use `mode="merge"`, or drop those tiles from the frame |
 | A table name that is not one to three identifiers | Quote a part with backticks |

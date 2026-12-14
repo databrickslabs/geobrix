@@ -13,7 +13,9 @@ import datetime
 import gzip
 import json
 import logging
+import random
 import re
+import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -570,6 +572,52 @@ def _append(spark, table: str, view: str, final, keys: List[str]) -> None:
         ) from exc
 
 
+# Delta's optimistic-concurrency refusals: another writer committed to the table first (two tilesets written to one table at once).
+# The statement committed nothing, so it is run again on the new version.
+_CONFLICTS = (
+    "DELTA_METADATA_CHANGED",
+    "MetadataChangedException",
+    "DELTA_CONCURRENT_APPEND",
+    "ConcurrentAppendException",
+    "DELTA_CONCURRENT_DELETE_READ",
+    "ConcurrentDeleteReadException",
+    "DELTA_CONCURRENT_DELETE_DELETE",
+    "ConcurrentDeleteDeleteException",
+    "DELTA_CONCURRENT_TRANSACTION",
+    "ConcurrentTransactionException",
+    "DELTA_CONCURRENT_WRITE",
+)
+CONFLICT_ATTEMPTS = 8
+
+
+def _is_conflict(exc: BaseException) -> bool:
+    text = f"{type(exc).__name__}: {exc}"
+    return any(m in text for m in _CONFLICTS)
+
+
+def retry_conflict(fn, what: str, attempts: int = CONFLICT_ATTEMPTS, sleep=time.sleep):
+    """``fn()``, run again (at most ``attempts`` times, with a backoff of 0.5 s doubling to 8 s, and jitter) while Delta refuses
+    it for a concurrent commit of another writer; any other error, or the last refusal, is raised.
+    """
+    for k in range(attempts):
+        try:
+            return fn()
+        except (
+            Exception
+        ) as exc:  # noqa: BLE001 - only Delta's concurrency refusals are retried
+            if not _is_conflict(exc) or k == attempts - 1:
+                raise
+            wait = min(8.0, 0.5 * 2**k) * (1.0 + 0.5 * random.random())
+            _LOG.warning(
+                "gbx_tiles_write: %s met a concurrent commit (%s); trying again in %.1f s",
+                what,
+                type(exc).__name__,
+                wait,
+            )
+            sleep(wait)
+    raise AssertionError("unreachable")
+
+
 def _merge(spark, table: str, view: str, keys: List[str]) -> None:
     on = " AND ".join(f"t.{_q(k)} = s.{_q(k)}" for k in keys)
     spark.sql(
@@ -674,6 +722,11 @@ def write(df, table: str, opts: WriteOptions) -> str:
             bytes(r["tile"]) for r in staged.select("tile").limit(_SAMPLE).collect()
         ]
         tile_type, compression = _detect(sample, opts)
+        tilesets = (
+            sorted(r[0] for r in staged.select(_q(cols.tileset)).distinct().collect())
+            if cols.tileset
+            else None
+        )
         C.check_encoding_type(opts.encoding, tile_type)
         _check_uniform(rows, _sample_class(sample))
         if existing is not None:
@@ -688,7 +741,7 @@ def write(df, table: str, opts: WriteOptions) -> str:
                 view
             )
             if existing is None:
-                props = _props(opts, cols, tile_type, compression, ext)
+                props = _props(opts, cols, tile_type, compression, ext, tilesets)
                 if existing_props is not None and _same_shape(
                     spark, table, existing_props, cols, staged.schema
                 ):
@@ -697,10 +750,20 @@ def write(df, table: str, opts: WriteOptions) -> str:
                     _create(spark, table, view, cols, props, staged.schema)
             else:
                 if opts.mode == "append":
-                    _append(spark, table, view, final, keys)
+                    retry_conflict(
+                        lambda: _append(spark, table, view, final, keys), "the append"
+                    )
                 else:
-                    _merge(spark, table, view, keys)
-                _refresh(spark, table, opts, cols, tile_type, compression)
+                    retry_conflict(
+                        lambda: _merge(spark, table, view, keys), "the merge"
+                    )
+                # the extent is worked out again on each try, so a concurrent writer's tiles are in it
+                retry_conflict(
+                    lambda: _refresh(
+                        spark, table, opts, cols, tile_type, compression, tilesets
+                    ),
+                    "the table properties",
+                )
         except (
             Exception
         ) as exc:  # noqa: BLE001 - only the writer's own marker is translated
@@ -718,7 +781,7 @@ def write(df, table: str, opts: WriteOptions) -> str:
     return table
 
 
-def _props(opts, cols, tile_type, compression, ext) -> Dict[str, str]:
+def _props(opts, cols, tile_type, compression, ext, tilesets=None) -> Dict[str, str]:
     override = None
     if (
         opts.bounds is not None
@@ -745,10 +808,11 @@ def _props(opts, cols, tile_type, compression, ext) -> Dict[str, str]:
         tileset_col=cols.tileset,
         encoding=opts.encoding,
         bounds_override=override,
+        metadata_tilesets=tilesets,
     )
 
 
-def _refresh(spark, table, opts, cols, tile_type, compression) -> None:
+def _refresh(spark, table, opts, cols, tile_type, compression, tilesets=None) -> None:
     """Recompute minzoom, maxzoom, bounds and centre over the whole table after an append or merge.
 
     This is a second commit: a failure between the write and this ALTER leaves the zoom range and bounds stale until
@@ -762,7 +826,7 @@ def _refresh(spark, table, opts, cols, tile_type, compression) -> None:
         kept = table_properties(spark, table).get(C.PROP + "bounds_override")
         if kept:
             opts = dataclasses.replace(opts, bounds=tuple(json.loads(kept)))
-    props = _props(opts, cols, tile_type, compression, ext)
+    props = _props(opts, cols, tile_type, compression, ext, tilesets)
     kv = _kv({k: v for k, v in props.items() if not k.startswith("delta.")})
     spark.sql(f"ALTER TABLE {table} SET TBLPROPERTIES ({kv})")
 

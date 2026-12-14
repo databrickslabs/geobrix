@@ -120,7 +120,7 @@ def to_pmtiles(
     from pyspark.sql import functions as F
 
     _check_table_name(table)
-    info = C.read_properties(table_properties(spark, table))
+    info = C.read_properties(table_properties(spark, table), tileset)
     conds = _slice_filter(info, time, tileset)
 
     opts: Dict[str, Any] = {}
@@ -317,7 +317,7 @@ def slice_tilejson(
     properties (the box of every tileset together, or the ``bounds=`` the table was given).
     """
     props = table_properties(spark, table)
-    doc = C.tilejson(props, tiles_url)
+    doc = C.tilejson(props, tiles_url, tileset)
     if tileset is None and time is None:
         return doc
     info = C.read_properties(props)

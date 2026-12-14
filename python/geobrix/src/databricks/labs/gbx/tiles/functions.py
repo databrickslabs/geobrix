@@ -79,7 +79,9 @@ def gbx_tiles_write(
         time_col: Optional column that is part of the tile key (one slice per value, for example a date).
         tile_type: ``mvt``, ``png``, ``jpeg``, ``webp`` or ``avif``; sniffed from the payloads when unset.
         tile_compression: ``none``, ``gzip``, ``brotli`` or ``zstd``; detected from the payloads when unset.
-        metadata: Extra TileJSON-style metadata (``name``, ``description``, ``attribution``, ``vector_layers``).
+        metadata: Extra TileJSON-style metadata (``name``, ``description``, ``attribution``, ``vector_layers``). With
+            ``tileset_col`` it is kept per tileset (``gbx.tiles.ts.<tileset>.<key>``) for each tileset in the frame; the other
+            tilesets keep theirs. A write that meets another writer's commit on the table is run again.
         tileset_col: Optional column that is part of the tile key (one tile set per value).
         payload_col: The BINARY column that holds the tile bytes, when it is not named as above.
         encoding: ``terrain-rgb`` or ``terrarium`` for a table of elevation tiles (as ``gbx_rst_terrainpyramid`` returns),

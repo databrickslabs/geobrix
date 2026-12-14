@@ -56,6 +56,20 @@ _OWN_KEYS = (
     "tileset_col",
     "encoding",
 )
+#: Metadata of one tileset of a table with a tileset column: ``gbx.tiles.ts.<tileset>.<key>``. A table holds many tilesets, so a
+#: name, description, attribution or legend written table-wide by one tileset's write would be every other tileset's too.
+TS = "ts."
+
+
+def tileset_prefix(tileset: Any) -> str:
+    """The property prefix of one tileset's metadata: ``gbx.tiles.ts.<tileset>.`` with the tileset name made key-safe (any
+    character other than a letter, a digit, ``-`` or ``_`` is written as ``~`` and its code point in hex, then ``~``).
+    """
+    safe = "".join(
+        c if (c.isascii() and (c.isalnum() or c in "-_")) else f"~{ord(c):x}~"
+        for c in str(tileset)
+    )
+    return PROP + TS + safe + "."
 
 
 def _refuse(what: str, fix: str) -> TileTableError:
@@ -71,6 +85,11 @@ def _one_of(name: str, value: str, allowed: Tuple[str, ...]) -> None:
 
 def _check_metadata_keys(metadata: Mapping[str, Any]) -> None:
     for key in metadata:
+        if key == "ts" or str(key).startswith(TS):
+            raise _refuse(
+                f"metadata key '{key}' is reserved for the tile-table contract (per-tileset metadata lives under ts.)",
+                "rename it",
+            )
         if key == "encoding":
             raise _refuse(
                 "metadata key 'encoding' is reserved for the tile-table contract",
@@ -274,11 +293,13 @@ def properties(
     tileset_col: Optional[str],
     encoding: Optional[str] = None,
     bounds_override: Optional[Tuple[float, float, float, float]] = None,
+    metadata_tilesets: Optional[List[Any]] = None,
 ) -> Dict[str, str]:
     """The table properties of a tile table; every value is a string.
 
     ``bounds_override`` is the box the caller gave (``bounds=``): it is the table's bounds and is kept under its own property,
-    so an ``append`` or ``merge`` that gives no ``bounds`` keeps it.
+    so an ``append`` or ``merge`` that gives no ``bounds`` keeps it. ``metadata_tilesets``, the tilesets a write holds (a table
+    with a tileset column), puts ``metadata`` under each one's prefix (:func:`tileset_prefix`) instead of table-wide.
     """
     _check_metadata_keys(metadata)
     out: Dict[str, str] = {
@@ -303,8 +324,12 @@ def properties(
     if encoding is not None:
         _one_of("encoding", encoding, ENCODINGS)
         out[PROP + "encoding"] = encoding
+    prefixes = (
+        [tileset_prefix(t) for t in metadata_tilesets] if metadata_tilesets else [PROP]
+    )
     for key, value in metadata.items():
-        out[PROP + key] = _dump_metadata(key, value)
+        for prefix in prefixes:
+            out[prefix + key] = _dump_metadata(key, value)
     return out
 
 
@@ -318,8 +343,44 @@ def _vector_layers(value: str) -> Any:
         ) from exc
 
 
-def read_properties(props: Mapping[str, str]) -> Dict[str, Any]:
-    """The inverse of :func:`properties`; refuses a table that is not a GeoBrix tile table."""
+def _metadata_of(props: Mapping[str, str], tileset: Any) -> Dict[str, Any]:
+    """The table-wide metadata keys, and over them the keys of ``tileset``; with no ``tileset``, the keys of the one tileset
+    of a table that holds metadata of one tileset only."""
+
+    def keys_under(prefix: str, skip_own: bool) -> Dict[str, Any]:
+        out: Dict[str, Any] = {}
+        for key, value in props.items():
+            name = key[len(prefix) :]
+            if not key.startswith(prefix) or (
+                skip_own and (name in _OWN_KEYS or name.startswith(TS))
+            ):
+                continue
+            out[name] = _vector_layers(value) if name == "vector_layers" else value
+        return out
+
+    own = tileset_prefix(tileset) if tileset is not None else None
+    if own is None:
+        start = len(PROP + TS)
+        prefixes = {
+            k[: k.index(".", start) + 1]
+            for k in props
+            if k.startswith(PROP + TS) and "." in k[start:]
+        }
+        own = next(iter(prefixes)) if len(prefixes) == 1 else None
+    metadata = keys_under(PROP, skip_own=True)
+    if own is not None:
+        metadata.update(keys_under(own, skip_own=False))
+    return metadata
+
+
+def read_properties(props: Mapping[str, str], tileset: Any = None) -> Dict[str, Any]:
+    """The inverse of :func:`properties`; refuses a table that is not a GeoBrix tile table.
+
+    ``metadata`` is the table-wide metadata, and with ``tileset`` that tileset's own metadata over it (with no ``tileset``, the
+    one tileset's of a table that holds metadata of one tileset only). The table-wide keys are
+    what a table written before per-tileset metadata holds (the last tileset written); they are read as the fallback for one
+    release.
+    """
     if PROP + "version" not in props:
         raise _refuse(
             "the table is not a GeoBrix tile table (no gbx.tiles.version property)",
@@ -370,11 +431,7 @@ def read_properties(props: Mapping[str, str]) -> Dict[str, Any]:
             f"(it knows {', '.join(ENCODINGS)})",
             "rewrite the tile table with gbx_tiles_write, or upgrade GeoBrix",
         )
-    metadata: Dict[str, Any] = {}
-    for key, value in props.items():
-        if key.startswith(PROP) and key[len(PROP) :] not in _OWN_KEYS:
-            name = key[len(PROP) :]
-            metadata[name] = _vector_layers(value) if name == "vector_layers" else value
+    metadata = _metadata_of(props, tileset)
     return {
         "version": get("version"),
         "tile_type": get("tile_type"),
@@ -391,9 +448,11 @@ def read_properties(props: Mapping[str, str]) -> Dict[str, Any]:
     }
 
 
-def tilejson(props: Mapping[str, str], tiles_url: Optional[str]) -> Dict[str, Any]:
-    """The TileJSON 3.0.0 document of a tile table; ``vector_layers`` only for MVT."""
-    info = read_properties(props)
+def tilejson(
+    props: Mapping[str, str], tiles_url: Optional[str], tileset: Any = None
+) -> Dict[str, Any]:
+    """The TileJSON 3.0.0 document of a tile table, or with ``tileset`` of one tileset's metadata; ``vector_layers`` only for MVT."""
+    info = read_properties(props, tileset)
     meta = info["metadata"]
     doc: Dict[str, Any] = {
         "tilejson": "3.0.0",

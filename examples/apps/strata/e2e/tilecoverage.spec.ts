@@ -45,16 +45,16 @@ async function check(page: Page, ids: string[]): Promise<number> {
   return over;
 }
 
-test("Lease B imagery, hillshade and slope: every tile the view intersects loads, as the view is dragged over the edges of the tiles", async ({ page }) => {
+test("Lease B imagery and slope: every tile the view intersects loads, as the view is dragged over the edges of the tiles", async ({ page }) => {
   await openApp(page, { hash: hashOf("ras-tiles"), query: "e2e=1" });
   await settled(page);
-  let over = await check(page, ["naip", "hillshade", "slope"]);
+  let over = await check(page, ["naip", "slope"]);
   for (const [dx, dy] of [[-300, 0], [0, -170], [260, 120], [-90, 90]]) {
     await page.mouse.move(640, 360);
     await page.mouse.down();
     await page.mouse.move(640 + dx, 360 + dy, { steps: 8 });
     await page.mouse.up();
-    over += await check(page, ["naip", "hillshade", "slope"]);
+    over += await check(page, ["naip", "slope"]);
   }
   expect(over, "tiles that run over an edge were among those checked").toBeGreaterThan(5);
 });

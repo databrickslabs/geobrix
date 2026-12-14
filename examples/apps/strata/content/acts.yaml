@@ -235,18 +235,6 @@ acts:
             file: examples/notebooks/strata/lakeflow/tiles/_raster.py
             start: "def pyramid_frame"
             lang: python
-          - target: hillshade
-            tab: Hillshade
-            headline: "Hillshade from the 10 m DEM"
-            sentence: "gbx_rst_hillshade shades the elevation grid, and the result is tiled to WebP from zoom 8 to 14."
-            side: geobrix
-            icon: mountain
-            facts: [{ v: "10 m", l: "DEM pixel" }, { v: "211 MB", l: "hillshade COG" }, { v: "z8-14", l: "zoom range" }, { v: "315 deg", l: "sun azimuth" }]
-            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
-            file: examples/notebooks/strata/lakeflow/tiles/raster_task.py
-            start: "for name, source, overlap, op in ("
-            lang: python
-          - { target: hillshade, file: examples/notebooks/strata/lakeflow/transformations/raster.py, start: "def terrain_tiles", lang: python }
           - target: slope
             tab: Slope
             headline: "Slope, coral from 10%"
@@ -261,7 +249,7 @@ acts:
           - { target: slope, file: examples/notebooks/strata/lakeflow/transformations/raster.py, start: "def slope_color_table", lang: python }
         lease: escarpment
         view: { center: [-103.84, 31.9], zoom: 12.94 }
-        layers: [imagery, hillshade, slope]
+        layers: [imagery, slope]
       - id: ras-terrain
         kind: map
         title: The Pecos breaks in 3D
@@ -500,7 +488,7 @@ acts:
         skim: true
         explainer: ras-contours
         lease: escarpment
-        layers: [hillshade, isobands, contours]
+        layers: [isobands, contours]
         view: { center: [-103.84, 31.9], zoom: 12.6 }
         drawer:
           - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def contours_call(dem_path)", lang: python }

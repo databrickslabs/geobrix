@@ -67,15 +67,15 @@ test("a click on the node itself opens its entry too", async ({ page }) => {
 
 test("a map layer in the layer list has a marker on hover or focus, which opens its entry", async ({ page }) => {
   await openApp(page, { hash: "#raster/1" });
-  const chip = page.locator('.legend-chip[data-layer="hillshade"]');
+  const chip = page.locator('.legend-chip[data-layer="slope"]');
   await expect(chip).toBeVisible();
   // Faint at rest, there to be found; full on hover.
-  await expect(mark(page, "hillshade")).toHaveCSS("opacity", "0.55");
+  await expect(mark(page, "slope")).toHaveCSS("opacity", "0.55");
   await chip.hover();
-  await expect(mark(page, "hillshade")).toHaveCSS("opacity", "1");
+  await expect(mark(page, "slope")).toHaveCSS("opacity", "1");
   // The chip keeps its name while its marker is up: the marker's drawn chip is its own 20 px, not the legend chip's size, and the two
   // do not overlap.
-  const drawn = await mark(page, "hillshade").evaluate((el) => {
+  const drawn = await mark(page, "slope").evaluate((el) => {
     const cs = getComputedStyle(el, "::before");
     return { w: parseFloat(cs.width), h: parseFloat(cs.height) };
   });
@@ -89,10 +89,10 @@ test("a map layer in the layer list has a marker on hover or focus, which opens 
   });
   expect(overlap.text).toBeGreaterThan(30);
   expect(overlap.hit).toBe(false);
-  await mark(page, "hillshade").click();
+  await mark(page, "slope").click();
   await expect(dialog(page)).toBeVisible();
-  await expect(current(page)).toHaveText("Hillshade");
-  await expect(dialog(page).locator("pre code").first()).toContainText("rst_hillshade");
+  await expect(current(page)).toHaveText("Slope");
+  await expect(dialog(page).locator("pre code").first()).toContainText("rst_slope");
   await page.keyboard.press("Escape");
   // By keyboard: focus shows it.
   await mark(page, "imagery").focus();

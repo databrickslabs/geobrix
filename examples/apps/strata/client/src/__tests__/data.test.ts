@@ -246,7 +246,9 @@ describe("the act script", () => {
     const { parse } = await import("yaml");
     const acts = (parse(readFileSync(path.join(APP, "content/acts.yaml"), "utf8")) as { acts: { id: string; steps: { id: string; layers?: string[] }[] }[] }).acts;
     const steps = Object.fromEntries(acts.flatMap((a) => a.steps).map((s) => [s.id, s]));
-    for (const id of ["ras-tiles", "ras-stats"]) expect(steps[id].layers, id).toEqual(expect.arrayContaining(["imagery", "hillshade", "slope"]));
+    // The hillshade beat of Lease B's tiles is the local relief now (Lease A); the stats step still has its shading under it.
+    expect(steps["ras-tiles"].layers).toEqual(expect.arrayContaining(["imagery", "slope"]));
+    expect(steps["ras-stats"].layers).toEqual(expect.arrayContaining(["imagery", "hillshade", "slope"]));
   });
 });
 

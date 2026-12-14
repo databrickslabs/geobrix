@@ -61,22 +61,25 @@ test("the change polygons are offered on the pair that has them: 2024, against 2
   await expect.poll(() => strataLayer("strata-change-fill")).toBe("none");
 });
 
-test("the local relief: its tiles are not made yet, so the legend and the switch say building and nothing is drawn for it", async ({ page }) => {
+test("the local relief: over the photo or bare, each choice has its tiles and its ramp, and only the one shown is drawn", async ({ page }) => {
   await openApp(page, { hash: hashOf("ras-micro"), query: "e2e=1" });
   const sw = page.getByRole("group", { name: "Relief" });
-  await expect(sw.locator('[data-option="blend"]')).toHaveAttribute("data-building", "1");
-  await expect(sw.locator('[data-option="bare"]')).toHaveAttribute("data-building", "1");
+  await expect(sw.locator('[data-option="blend"]')).not.toHaveAttribute("data-building", "1");
+  await expect(sw.locator('[data-option="bare"]')).not.toHaveAttribute("data-building", "1");
   await expect(sw.locator('[data-option="blend"]')).toHaveAttribute("aria-pressed", "true");
   const entry = page.locator('.legend-chip[data-layer="lrm_naip"]');
-  await expect(entry).toHaveAttribute("data-building", "1");
-  await expect(entry.locator(".lg-swatch-row")).toHaveCount(0);
+  await expect(entry).not.toHaveAttribute("data-building", "1");
+  await expect(entry.locator(".lg-words")).toContainText("-1.5 to -0.3 to 0 to 0.3 to 1.5 · m above or below the 30 m average");
+  await expect(entry.locator(".lg-zoom")).toHaveText("from z14");
+  const styled = () => page.locator(".map-surface").getAttribute("data-style-layers");
+  await expect.poll(styled).toMatch(/strata-lrm_naip/);
   // The other choice is not listed while it is not the one shown; choosing it swaps them.
   await expect(page.locator('.legend-chip[data-layer="lrm"]')).toHaveCount(0);
   await sw.locator('[data-option="bare"]').click();
-  await expect(page.locator('.legend-chip[data-layer="lrm"]')).toHaveAttribute("data-building", "1");
+  await expect(page.locator('.legend-chip[data-layer="lrm"]')).toBeVisible();
   await expect(page.locator('.legend-chip[data-layer="lrm_naip"]')).toHaveCount(0);
-  const styled = await page.locator(".map-surface").getAttribute("data-style-layers");
-  expect(styled).not.toMatch(/strata-lrm/);
+  const hidden = await page.evaluate(() => (window as unknown as { __strataMap: { getLayoutProperty(l: string, p: string): string | undefined } }).__strataMap.getLayoutProperty("strata-lrm_naip", "visibility"));
+  expect(hidden).toBe("none");
 });
 
 test("the bands switch: true colour is there; false-colour infrared and NDVI say building until their tiles are, for each flight", async ({ page }) => {

@@ -334,7 +334,7 @@ describe("the under-the-hood targets of the act script", () => {
   test("the raster steps are wired: the pipeline nodes, the three layers and the AOI statistics", () => {
     const targetsOf = (id: string) => [...new Set((steps.find((s) => s.id === id)?.drawer ?? []).flatMap((d) => (d.target ? [d.target] : [])))];
     expect(targetsOf("ras-file")).toEqual(["load", "operate", "table", "file"]);
-    expect(targetsOf("ras-tiles")).toEqual(["imagery", "hillshade", "slope"]);
+    expect(targetsOf("ras-tiles")).toEqual(["imagery", "slope"]);
     expect(targetsOf("ras-stats")).toEqual(["slope_gt_10pct_acres", "disturbed_acres", "mean_slope_pct"]);
     expect(targetsOf("eng-compare")).toEqual(["dbsql", "rt", "lakebase"]);
   });

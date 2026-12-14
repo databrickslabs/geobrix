@@ -754,7 +754,7 @@ def check_cir_ndvi(spark, c, names):
                 fail(f"{name} over {w}: the mean NDVI {mean:.4f} is not within 0.01 of the oracle's {np.nanmean(nd):.4f}")
             want = O.colour_of(O.ndvi_of(src[m][:, RL.RED_BAND - 1], src[m][:, RL.NIR_BAND - 1]), RL.NDVI_STOPS)
             ok, share = O.within(np.abs(out[m][:, :3] - want).max(axis=1), 24.0, 0.9)
-            say(f"CHECK {name} {w}: {share:.1%} of {int(m.sum())} points have the ramp's colour of the oracle's NDVI within 24 levels (the COG is on the 1 m grid, the oracle reads the source pixel)")
+            say(f"CHECK {name} {w}: {share:.1%} of {int(m.sum())} points have the ramp's colour of the oracle's NDVI within 24 levels (both on the 1 m grid of the layer)")
             if not ok:
                 fail(f"{name} over {w}: only {share:.1%} of the points have the ramp's colour of their NDVI (90% wanted)")
 

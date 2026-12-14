@@ -114,6 +114,20 @@ trust_class AS (
   FROM (SELECT * FROM VALUES ('NM State Trust'), ('TX federal'), ('TX PSF (GLO)'), ('University Lands'), ('TX PSF minerals (surface sold)') AS e(owner_class)) e
   LEFT JOIN trust_area t ON t.owner_class = e.owner_class
 ),
+-- the share of the area on each class, flat (a join with aoi, not a scalar subquery: a function parameter cannot sit inside one that aggregates)
+trust_share AS (
+  SELECT c.owner_class, c.m2, least(100.0, 100.0 * coalesce(try_divide(c.m2, a.area_m2), 0.0)) AS pct
+  FROM trust_class c CROSS JOIN aoi a
+),
+trust_totals AS (
+  SELECT
+    coalesce(sum(CASE WHEN owner_class <> 'TX PSF minerals (surface sold)' THEN m2 END), 0.0) AS trust_m2,
+    -- the share of each surface class, as text, in the order of the class names
+    coalesce(array_join(sort_array(collect_list(CASE WHEN owner_class <> 'TX PSF minerals (surface sold)' THEN concat(owner_class, ' ', format_string('%.2f', pct), '%') END)), ', '), '') AS trust_detail,
+    -- the mineral estate of the State under private surface (Texas): its share of the area, not part of the public land share
+    coalesce(max(CASE WHEN owner_class = 'TX PSF minerals (surface sold)' THEN pct END), 0.0) AS minerals_pct
+  FROM trust_share
+),
 -- watersheds and the gauges in them
 ws AS (
   SELECT s.huc, s.name, s.geom
@@ -153,12 +167,6 @@ m AS (
   SELECT
     (SELECT area_m2 FROM aoi) AS area_m2,
     coalesce((SELECT {{st_area}}({{st_transform}}(g, 5070)) FROM fed_whole_one), 0.0) + coalesce((SELECT m2 FROM fed_cut), 0.0) AS fed_m2,
-    coalesce((SELECT sum(m2) FROM trust_class WHERE owner_class <> 'TX PSF minerals (surface sold)'), 0.0) AS trust_m2,
-    -- the share of the area on each surface class, as text, in the order of the class names
-    coalesce((SELECT array_join(sort_array(collect_list(concat(t.owner_class, ' ', format_string('%.2f', least(100.0, 100.0 * coalesce(try_divide(t.m2, aoi.area_m2), 0.0))), '%'))), ', ')
-              FROM trust_class t CROSS JOIN aoi WHERE t.owner_class <> 'TX PSF minerals (surface sold)'), '') AS trust_detail,
-    -- the mineral estate of the State under private surface (Texas): the share of the area, not part of the public land share
-    coalesce((SELECT least(100.0, 100.0 * coalesce(try_divide(t.m2, aoi.area_m2), 0.0)) FROM trust_class t CROSS JOIN aoi WHERE t.owner_class = 'TX PSF minerals (surface sold)'), 0.0) AS minerals_pct,
     coalesce((SELECT sum(len_m) FROM pl), 0.0) AS pipe_m,
     coalesce((SELECT sum(len_m) FROM rd), 0.0) AS road_m
 )
@@ -179,9 +187,9 @@ SELECT metric, value, unit, detail FROM (
   UNION ALL SELECT 24, 'gauges_in_watersheds', CAST(count(*) AS DOUBLE), 'gauges', '' FROM gauges
   UNION ALL SELECT 25, 'gauges_falling', CAST(count_if(trend = 'falling') AS DOUBLE), 'gauges',
                    coalesce(array_join(slice(sort_array(collect_list(CASE WHEN trend = 'falling' THEN gauge_id END)), 1, 10), ', '), '') FROM gauges
-  UNION ALL SELECT 26, 'public_land_pct', CAST(least(100.0, 100.0 * coalesce(try_divide(fed_m2 + trust_m2, area_m2), 0.0)) AS DOUBLE), 'pct',
-                   concat('Federal ', format_string('%.2f', least(100.0, 100.0 * coalesce(try_divide(fed_m2, area_m2), 0.0))), '%, ', trust_detail,
-                          '; minerals only (surface sold, not in this share) TX PSF ', format_string('%.2f', minerals_pct), '%') FROM m
+  UNION ALL SELECT 26, 'public_land_pct', CAST(least(100.0, 100.0 * coalesce(try_divide(m.fed_m2 + t.trust_m2, m.area_m2), 0.0)) AS DOUBLE), 'pct',
+                   concat('Federal ', format_string('%.2f', least(100.0, 100.0 * coalesce(try_divide(m.fed_m2, m.area_m2), 0.0))), '%, ', t.trust_detail,
+                          '; minerals only (surface sold, not in this share) TX PSF ', format_string('%.2f', t.minerals_pct), '%') FROM m CROSS JOIN trust_totals t
   UNION ALL SELECT 30 + coalesce(array_position(array('slope_gt_10pct_acres', 'disturbed_acres', 'mean_slope_pct', 'min_elevation_m', 'max_elevation_m', 'mean_elevation_m'), metric), 99),
                    metric, CAST(value AS DOUBLE), unit, detail FROM raster
 )

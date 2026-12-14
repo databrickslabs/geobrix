@@ -582,6 +582,9 @@ resources:
               - ${var.gbx_wheel}
               - "--gbx-uc-deps"
               - ${var.gbx_uc_deps}
+              # the functions step replaces functions, which drops their grants: it grants them again to this app's service principal
+              - "--grant-app"
+              - ${var.app_name}
               - "--gbx-uc-schema"
               - ${var.gbx_uc_schema}
               - "--lakebase-project"

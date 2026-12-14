@@ -1261,3 +1261,40 @@ def test_the_serving_task_is_given_the_uc_deps_mode_of_the_bundle():
     serving = text[text.index("python_file: ./serving/serving_task.py") :]
     serving = serving[: serving.index("environment_key")]
     assert '"--gbx-uc-deps"' in serving and "${var.gbx_uc_deps}" in serving
+
+
+# --- the functions step grants EXECUTE again --------------------------------------------------------------------------------
+
+
+def test_the_functions_step_grants_execute_again_from_the_grant_jobs_own_list(monkeypatch):
+    import _gold as G
+
+    monkeypatch.setattr(T, "install_gbx", lambda *a, **k: None)
+    sql = _FakeSql(["aoi_raster_stats"], {})
+    T.functions(sql, G, S, C, "cat.sch_gbx", "/Volumes/c/g/s/f/geobrix-0.6.1+env6-py3-none-any.whl", "shared", APP_ID)
+    ran = [st for st in sql.statements if st.startswith("GRANT")]
+    # one EXECUTE for each function of the schema and one on the GeoBrix schema: the same statements the grant job runs, and no table grants
+    want = [st for what, st in S.grant_statements(C, APP_ID, "cat.sch_gbx") if what.startswith(("function ", "schema-execute "))]
+    assert ran == want and len(ran) == len(S.FUNCTIONS) + 1
+    assert all(st.startswith("GRANT EXECUTE") for st in ran) and any("cat.sch_gbx" in st for st in ran)
+    # the grants come after every function was replaced: a replace later would drop them
+    last_create = max(i for i, st in enumerate(sql.statements) if "CREATE OR REPLACE FUNCTION" in st)
+    first_grant = min(i for i, st in enumerate(sql.statements) if st.startswith("GRANT"))
+    assert first_grant > last_create
+
+
+def test_the_functions_step_without_an_app_says_that_nothing_was_granted(monkeypatch, capsys):
+    import _gold as G
+
+    monkeypatch.setattr(T, "install_gbx", lambda *a, **k: None)
+    sql = _FakeSql(["aoi_raster_stats"], {})
+    T.functions(sql, G, S, C, "cat.sch_gbx", "/Volumes/c/g/s/f/w.whl", "shared", None)
+    assert not any(st.startswith("GRANT") for st in sql.statements)
+    assert "run the serving_grant job" in capsys.readouterr().out
+
+
+def test_the_serving_task_of_the_job_is_given_the_app_to_grant():
+    text = (LAKEFLOW / "databricks.yml").read_text()
+    serving = text[text.index("python_file: ./serving/serving_task.py") :]
+    serving = serving[: serving.index("environment_key")]
+    assert '"--grant-app"' in serving and "${var.app_name}" in serving

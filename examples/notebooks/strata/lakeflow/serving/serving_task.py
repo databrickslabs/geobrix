@@ -225,7 +225,21 @@ def install_gbx(sql, c, wheel, gbx_schema, S, uc_deps="shared"):
     say(f"GBX functions installed in {gbx_schema}: {need} (deps {deps})")
 
 
-def functions(sql, G, S, c, gbx_schema, wheel, uc_deps="shared"):
+def regrant_functions(sql, S, c, gbx_schema, principal, log=say):
+    """Grant EXECUTE on the functions again, to the app's service principal (`principal`: its application id).
+
+    `CREATE OR REPLACE FUNCTION` drops the grants on the function it replaces, so a task that installs or replaces functions would leave
+    the app with `INSUFFICIENT_PERMISSIONS` until the grant job ran. The statements are the grant job's own (`S.grant_statements`): the
+    functions and the GeoBrix schema, not the tables.
+    """
+    statements = [(what, st) for what, st in S.grant_statements(c, principal, gbx_schema) if what.startswith(("function ", "schema-execute "))]
+    for _, st in statements:
+        sql.run(st)
+    log(f"GRANTS EXECUTE again on {len(statements)} function securables for {principal}")
+
+
+def functions(sql, G, S, c, gbx_schema, wheel, uc_deps="shared", principal=None):
+    """Install the GeoBrix functions, create the gold functions, and (with `principal`) grant EXECUTE on them again."""
     schema = S.schema_fq(c)
     if "aoi_raster_stats" not in existing_functions(sql, schema):
         raise SystemExit(f"{schema}.aoi_raster_stats does not exist. Fix: run the raster_tiles task first (it creates the function).")
@@ -234,6 +248,10 @@ def functions(sql, G, S, c, gbx_schema, wheel, uc_deps="shared"):
         t0 = time.time()
         sql.run(G.function_ddl(name, c["catalog"], c["schema"], gbx_schema=gbx_schema))
         say(f"FUNCTION {schema}.{name} ({G.FUNCTIONS[name][2]}): created in {time.time() - t0:.1f}s")
+    if principal:
+        regrant_functions(sql, S, c, gbx_schema, principal)
+    else:
+        say("GRANTS: no --grant-app or --grant-to, so the functions just replaced are not granted again; run the serving_grant job")
 
 
 # --- 3. comments and tags ------------------------------------------------------------------------------------------------
@@ -964,7 +982,7 @@ def main(argv=None):
 
         wells_slope(sql, SparkSession.builder.getOrCreate(), S, c)
     if "functions" in steps:
-        functions(sql, G, S, c, gbx_schema, ns.gbx_wheel, ns.gbx_uc_deps)
+        functions(sql, G, S, c, gbx_schema, ns.gbx_wheel, ns.gbx_uc_deps, _app_principal(ns))
     if "comments" in steps:
         comments(sql, S, c)
     if "rt" in steps:
@@ -989,6 +1007,22 @@ def main(argv=None):
             raise SystemExit("the grants step needs --grant-app <app name> or --grant-to <application id>.")
         grants(sql, lb, S, c, target, gbx_schema, gbx_wheel=ns.gbx_wheel)
     say(f"serving task done in {time.time() - t0:.0f}s: {', '.join(steps)}")
+
+
+def _app_principal(ns):
+    """The application id of the app's service principal (`--grant-to`, or the app named by `--grant-app`), or None when there is none or
+    the app is not there yet (the grant job grants it once the app exists)."""
+    if ns.grant_to:
+        return ns.grant_to
+    if not ns.grant_app:
+        return None
+    from ingest.raw_table import app_application_id
+
+    try:
+        return app_application_id(ns.grant_app)
+    except Exception as exc:  # noqa: BLE001 - an app that is not deployed yet is not an error of the functions step
+        say(f"GRANTS: the app {ns.grant_app!r} has no service principal yet ({type(exc).__name__}): the grant job grants it")
+        return None
 
 
 def _attach(w, ns, S, c):

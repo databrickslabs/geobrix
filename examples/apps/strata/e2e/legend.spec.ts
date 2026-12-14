@@ -6,7 +6,7 @@ import { hashOf, openApp, watch } from "./helpers";
 const labels = (page: Page) => page.locator(".map-legend .legend-chip .legend-label").allTextContents();
 
 const STEPS: [string, string[]][] = [
-  ["basin-map", ["Wells", "Pipelines", "roads", "Public and trust land", "Watersheds"]],
+  ["basin-map", ["Gauges", "Wells", "Pipelines", "roads", "Public and trust land", "Watersheds"]],
   ["reg-zoom", ["Wells", "roads", "Public and trust land"]],
   ["ras-change", ["Wells of the lease", "New ground", "Pipelines", "Imagery"]],
   ["ras-viewshed", ["Wells of the lease", "Pipelines", "Viewshed", "Shaded relief"]],
@@ -27,7 +27,7 @@ for (const [id, want] of STEPS) {
 
 test("the legend does not cover the caption card, the map's controls or a card over the map, at 1280x720", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
-  for (const id of ["basin-map", "reg-zoom", "ras-change", "eng-tiles", "ras-terrain", "ras-micro", "ras-timelapse", "ras-bands"]) {
+  for (const id of ["basin-map", "reg-zoom", "ras-change", "eng-tiles", "ras-terrain", "ras-micro", "ras-bands"]) {
     await openApp(page, { hash: hashOf(id), query: "e2e=1" });
     await expect.poll(() => labels(page), { timeout: 30000 }).not.toEqual([]);
     const boxes = await page.evaluate(() => {
@@ -42,7 +42,7 @@ test("the legend does not cover the caption card, the map's controls or a card o
 });
 
 test("a step with the NAIP photo has the Esri photo under it, and the legend says so; a step without keeps the gray canvas", async ({ page }) => {
-  for (const id of ["ras-terrain", "ras-micro", "ras-timelapse", "ras-bands", "ras-change"]) {
+  for (const id of ["ras-terrain", "ras-micro", "ras-bands", "ras-change"]) {
     await openApp(page, { hash: hashOf(id), query: "e2e=1" });
     await expect(page.locator(".map-layer")).toHaveAttribute("data-basemap", "imagery");
     await expect.poll(() => labels(page), { timeout: 30000 }).not.toEqual([]);

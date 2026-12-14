@@ -197,7 +197,6 @@ export function App() {
           dimmed={step.kind === "panel"}
           callout={step.callout}
           layerSwitch={step.switch}
-          timelapse={step.timelapse}
         />
         <StrataCtx.Provider value={strata}>
           {step.kind === "architecture" && <ArchitectureStep {...common} />}

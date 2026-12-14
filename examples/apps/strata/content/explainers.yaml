@@ -208,17 +208,6 @@ ras-micro:
     facts: [{ v: "1 m", l: "elevation" }, { v: "30 m", l: "smoothing" }, { v: "z14-17", l: "zoom range" }]
     docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
 
-ras-timelapse:
-  headline: "Every flight, *one slider*"
-  lead: Seven NAIP flights, 2012 to 2024, over the flat ground of the hero lease. Play them, or drag to a year; the new ground shows on the newest frame.
-  hood:
-    headline: "Seven flights, tiled alike"
-    sentence: "Each flight is cut to web tiles the same way, so the slider only changes which tiles show."
-    side: geobrix
-    icon: image
-    facts: [{ v: "7", l: "flights" }, { v: "2 years", l: "apart" }, { v: "z12-16", l: "zoom range" }]
-    docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
-
 ras-bands:
   headline: "Same ground, *other bands*"
   lead: NAIP also records near-infrared. Switch the photo to false-colour infrared, where plants are red, or to NDVI, for 2012 and 2024. On one shared ramp, 2024 is much drier.

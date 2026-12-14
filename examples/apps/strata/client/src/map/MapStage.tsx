@@ -21,8 +21,8 @@ import { MapLegend } from "./MapLegend";
 import { EngineBadge } from "./EngineBadge";
 import { useFallback } from "./engineState";
 import { telemetry } from "./telemetry";
-import { BandSwitch, changePairFor, layerOf, switchLayers, Timelapse, type SwitchChoice } from "./MapControls";
-import { frameLayer, LAYER_DEFS, styleLayers, TIMELAPSE_YEARS, timelapseTileset, type MapTheme } from "./layers";
+import { BandSwitch, layerOf, switchLayers, type SwitchChoice } from "./MapControls";
+import { LAYER_DEFS, styleLayers, type MapTheme } from "./layers";
 import type { GaugeFrame } from "./liveGauges";
 import type { LayerLoader } from "./loader";
 
@@ -49,8 +49,6 @@ export interface MapStageProps {
   callout?: { text: string; box: [number, number, number, number] };
   /** A switch between layers of one kind, over the map. */
   layerSwitch?: LayerSwitch;
-  /** The step is the timelapse of Lease A. */
-  timelapse?: boolean;
   /** A seam for tests; the real map is loaded on demand. */
   createController?: ControllerFactory;
   reducedMotion?: () => boolean;
@@ -77,13 +75,13 @@ const realController: ControllerFactory = (container, initial) => import("./cont
  * The map under every step. It loads the layers a step names, and applies them only if that step is still the
  * current one when the load finishes: the presenter can step past a slow load, and its layers never land.
  */
-export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark", basemap = "gray", requestId, loader, wellsAoi, gauges = null, visible, dimmed, callout, layerSwitch, timelapse = false, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
+export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark", basemap = "gray", requestId, loader, wellsAoi, gauges = null, visible, dimmed, callout, layerSwitch, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
   const host = useRef<HTMLDivElement>(null);
   const [controller, setController] = useState<MapController | null>(null);
   const [applied, setApplied] = useState<LayerState | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  // The layers the step shows, and those its switch and timelapse can show: all are on the map, and the controls choose which are seen.
-  const allLayers = useMemo(() => [...new Set([...layers, ...(layerSwitch ? switchLayers(layerSwitch) : []), ...(timelapse ? TIMELAPSE_YEARS.map(frameLayer) : [])])], [layers.join(","), layerSwitch, timelapse]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The layers the step shows, and those its switch can show: all are on the map, and the controls choose which are seen.
+  const allLayers = useMemo(() => [...new Set([...layers, ...(layerSwitch ? switchLayers(layerSwitch) : [])])], [layers.join(","), layerSwitch]); // eslint-disable-line react-hooks/exhaustive-deps
   const layersKey = allLayers.join(",");
   // "Clear cache" changes the epoch: the layers are loaded again (the loader has dropped what it held), and the tile sources reload their tiles.
   const epoch = useSyncExternalStore(cacheEpoch.subscribe, cacheEpoch.get);
@@ -274,23 +272,9 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
   useEffect(() => setChoice(startChoice()), [requestId, switchKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const selected = layerSwitch ? layerOf(layerSwitch, choice.option, choice.year) : null;
   const switchOff = layerSwitch ? switchLayers(layerSwitch).filter((l) => l !== selected) : [];
-  // The timelapse: the vintages that have tiles; the newest is the frame it starts on.
-  const tlYears = useMemo(() => (timelapse && applied ? TIMELAPSE_YEARS.filter((y) => applied.tilesets[timelapseTileset(y)]) : []), [timelapse, applied]);
-  const [frameYear, setFrameYear] = useState<number | null>(null);
-  const [playing, setPlaying] = useState(false);
-  const [changeOn, setChangeOn] = useState(false);
-  useEffect(() => {
-    setFrameYear(null);
-    setPlaying(false);
-    setChangeOn(false);
-  }, [requestId, timelapse]);
-  const shown = timelapse ? (frameYear !== null && tlYears.includes(frameYear) ? frameYear : (tlYears[tlYears.length - 1] ?? null)) : null;
-  const pair = timelapse ? changePairFor(tlYears) : null;
-  const changeShown = !!timelapse && changeOn && !!pair && shown === pair.pair[1];
-  const frames = timelapse ? TIMELAPSE_YEARS.map(frameLayer) : [];
-  // What the legend lists: the layers of the step, less the switch's other choices, less the frames not in view, the photo under a frame that is in view, and the change overlay only while it is shown.
+  // What the legend lists: the layers of the step, less the switch's other choices, and the photo where a picture of the bands covers it.
   const covered = !!applied && photoCovered(allLayers.filter((id) => !switchOff.includes(id)), applied.tilesets);
-  const listed = allLayers.filter((id) => !switchOff.includes(id) && !(covered && (id === "imagery" || id === "imagery_aoi_s")) && !(frames.includes(id) && id !== (shown === null ? "" : frameLayer(shown))) && !(timelapse && shown !== null && (id === "imagery" || id === "imagery_aoi_s")) && !(timelapse && id === "change" && !changeShown));
+  const listed = allLayers.filter((id) => !switchOff.includes(id) && !(covered && (id === "imagery" || id === "imagery_aoi_s")));
   const entries = useMemo(
     () =>
       applied
@@ -306,13 +290,10 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
     [applied, listed.join(","), theme, zoomNow, hidden],
   );
   const styleIdsOf = (ids: string[]) => ids.flatMap((id) => (LAYER_DEFS[id] ? (styleLayers(LAYER_DEFS[id], theme) as unknown as { id: string }[]).map((l) => l.id) : []));
-  const offKey = [...entries.filter((e) => e.hidden).flatMap((e) => e.styleIds), ...styleIdsOf(switchOff), ...(timelapse && !changeShown ? styleIdsOf(["change"]) : [])].join(",");
+  const offKey = [...entries.filter((e) => e.hidden).flatMap((e) => e.styleIds), ...styleIdsOf(switchOff)].join(",");
   useEffect(() => {
     controller?.setHiddenLayers?.(offKey ? offKey.split(",") : []);
   }, [controller, offKey, applied]);
-  useEffect(() => {
-    controller?.setFrame?.(shown);
-  }, [controller, shown, applied]);
 
   return (
     <div
@@ -333,10 +314,9 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
         {hover && !pinned && <MapTip card={hover.card} at={hover.at} host={host.current} />}
         {pinned && <MapPopup card={pinned.card} at={pinned.at} host={host.current} onClose={() => setPinned(null)} />}
       </AboveCards>
-      {(layerSwitch || timelapse) && applied && (
+      {layerSwitch && applied && (
         <div className="map-controls">
-          {layerSwitch && <BandSwitch sw={layerSwitch} choice={choice} present={(l) => !!(LAYER_DEFS[l]?.tileset && applied.tilesets[LAYER_DEFS[l].tileset as string])} onChoice={setChoice} />}
-          {timelapse && <Timelapse years={tlYears} year={shown} playing={playing} onYear={setFrameYear} onPlaying={setPlaying} changeOn={changeOn} onChange={setChangeOn} changeYears={pair} />}
+          <BandSwitch sw={layerSwitch} choice={choice} present={(l) => !!(LAYER_DEFS[l]?.tileset && applied.tilesets[LAYER_DEFS[l].tileset as string])} onChoice={setChoice} />
         </div>
       )}
       <MapLegend entries={entries} tileSource={tileSource} foot={photoUnder && !covered ? PHOTO_BASEMAP_LABEL : undefined} collapsed={collapsed} onCollapse={collapse} onToggle={(id) => setHidden((h) => (h.includes(id) ? h.filter((x) => x !== id) : [...h, id]))} />

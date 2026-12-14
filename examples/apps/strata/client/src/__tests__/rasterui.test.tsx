@@ -1,15 +1,15 @@
 // @vitest-environment jsdom
 // The raster lane's layers in the app: their colour tables are the lane's own, they are hidden (building) until their tiles are there, and the switch and
-// the timelapse over the map say what they show.
+// the bands switch over the map say what they show.
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
-import { BandSwitch, changePairFor, layerOf, switchLayers, Timelapse } from "../map/MapControls";
+import { BandSwitch, layerOf, switchLayers } from "../map/MapControls";
 import { isCover, legendEntries } from "../map/legend";
-import { CHANGE_PAIRS, frameLayer, HYPSO_STOPS, LAYER_DEFS, LRM_STOPS, NDVI_STOPS, styleLayers, TIMELAPSE_YEARS, timelapseTileset } from "../map/layers";
+import { HYPSO_STOPS, LAYER_DEFS, LRM_STOPS, NDVI_STOPS, styleLayers, FLIGHT_YEARS, flightTileset, rgbLayer } from "../map/layers";
 import { validateActs } from "../shell/content";
 import type { LayerSwitch } from "../shell/types";
 import { TILESET_TYPES } from "../../../server/routes/strata";
@@ -49,16 +49,15 @@ describe("the raster lane's layers", () => {
       expect(LAYER_DEFS[id]).toMatchObject({ tileset: id, kind: "raster", optional: true });
       expect(TILESET_TYPES[id], id).toBe("webp");
     }
-    for (const y of TIMELAPSE_YEARS) {
-      expect(LAYER_DEFS[frameLayer(y)]).toMatchObject({ tileset: timelapseTileset(y), optional: true });
-      expect(TILESET_TYPES[timelapseTileset(y)]).toBe("webp");
+    for (const y of FLIGHT_YEARS) {
+      expect(LAYER_DEFS[rgbLayer(y)]).toMatchObject({ tileset: flightTileset(y), optional: true });
+      expect(TILESET_TYPES[flightTileset(y)]).toBe("webp");
     }
-    expect(TIMELAPSE_YEARS).toEqual([2012, 2014, 2016, 2018, 2020, 2022, 2024]);
+    expect(FLIGHT_YEARS).toEqual([2012, 2014, 2016, 2018, 2020, 2022, 2024]);
   });
 
-  test("the local relief draws from z13.5, the zoom its first tile level (14) is asked for; a frame of the timelapse is clear until it is shown", () => {
+  test("the local relief draws from z13.5, the zoom its first tile level (14) is asked for", () => {
     expect((styleLayers(LAYER_DEFS.lrm, "dark")[0] as { minzoom?: number }).minzoom).toBe(13.5);
-    expect(((styleLayers(LAYER_DEFS.tl_2024, "dark")[0] as { paint: Record<string, number> }).paint)["raster-opacity"]).toBe(0);
   });
 
   test("with no tiles each is listed as building with no symbols; with tiles it has its ramp, its units and its zoom", () => {
@@ -87,8 +86,8 @@ describe("the switch", () => {
   test("true colour follows the year: 2012 and 2024 are two layers over two archives, each drawn in full", () => {
     const [a, b] = [layerOf(SW, "rgb", 2012), layerOf(SW, "rgb", 2024)];
     expect(a).not.toBe(b);
-    expect(LAYER_DEFS[a].tileset).toBe(timelapseTileset(2012));
-    expect(LAYER_DEFS[b].tileset).toBe(timelapseTileset(2024));
+    expect(LAYER_DEFS[a].tileset).toBe(flightTileset(2012));
+    expect(LAYER_DEFS[b].tileset).toBe(flightTileset(2024));
     expect(LAYER_DEFS[a].tileset).not.toBe(LAYER_DEFS[b].tileset);
     expect(((styleLayers(LAYER_DEFS[b], "dark")[0] as { paint: Record<string, number> }).paint)["raster-opacity"]).toBe(1);
     expect(isCover(a)).toBe(true);
@@ -112,45 +111,16 @@ describe("the switch", () => {
     expect(dom.querySelector('button[data-year="2012"]')?.getAttribute("aria-pressed")).toBe("false");
   });
 
-  test("the act script validates a switch and a timelapse", () => {
+  test("the act script validates a switch", () => {
     const step = (patch: object) => ({ acts: [{ id: "a", title: "A", steps: [{ id: "s", kind: "map", title: "S", seconds: 60, view: { center: [-103.6, 31.9], zoom: 7 }, ...patch }] }] });
     const check = (patch: object) => validateActs(step(patch), { explainers: {}, fileExists: () => true }).join("\n");
-    expect(check({ switch: SW, timelapse: true })).toBe("");
+    expect(check({ switch: SW })).toBe("");
     expect(check({ switch: { ...SW, options: [SW.options[0]] } })).toMatch(/at least two/);
     expect(check({ switch: { ...SW, years: undefined } })).toMatch(/no years/);
     // An option with no {year} would hide the year row while it is selected.
     expect(check({ switch: { ...SW, options: [{ id: "rgb", label: "True colour", layer: "imagery" }, SW.options[1]] } })).toMatch(/switch option rgb does not name \{year\}/);
     expect(check({ switch: { ...SW, start: { option: "nope" } } })).toMatch(/start.option/);
     expect(check({ switch: { ...SW, start: { option: "rgb", year: 1999 } } })).toMatch(/start.year/);
-    expect(check({ timelapse: "yes" })).toMatch(/timelapse/);
-  });
-});
-
-describe("the timelapse", () => {
-  const dom = (p: Partial<Parameters<typeof Timelapse>[0]> = {}) => {
-    const el = document.createElement("div");
-    el.innerHTML = renderToStaticMarkup(<Timelapse years={[2012, 2018, 2024]} year={2024} playing={false} onYear={() => undefined} onPlaying={() => undefined} changeOn={false} onChange={() => undefined} changeYears={changePairFor([2012, 2018, 2024])} {...p} />);
-    return el;
-  };
-
-  test("with no vintage it says building; with some it has a slider over them, the year and a play button", () => {
-    expect(dom({ years: [], year: null }).querySelector("[data-building]")?.textContent).toContain("building");
-    const el = dom();
-    const slider = el.querySelector<HTMLInputElement>("input[type=range]")!;
-    expect(slider.max).toBe("2");
-    expect(slider.value).toBe("2");
-    expect(el.querySelector("output")?.textContent).toBe("2024");
-    expect(el.querySelector(".tl-play")?.getAttribute("aria-label")).toBe("Play the timelapse");
-    expect(dom({ playing: true }).querySelector(".tl-play")?.getAttribute("aria-label")).toBe("Pause the timelapse");
-  });
-
-  test("the change polygons are offered only for a pair that has them, and only on that pair's newer frame", () => {
-    expect(CHANGE_PAIRS).toEqual([[2012, 2024]]);
-    expect(changePairFor([2014, 2016])).toBeNull();
-    const on = dom().querySelector<HTMLInputElement>(".tl-change input")!;
-    expect(on.disabled).toBe(false);
-    expect(dom({ year: 2018 }).querySelector<HTMLInputElement>(".tl-change input")!.disabled).toBe(true);
-    expect(dom({ years: [2014, 2024], year: 2024, changeYears: changePairFor([2014, 2024]) }).querySelector(".tl-change")).toBeNull();
   });
 });
 

@@ -29,7 +29,7 @@ describe("content/acts.yaml", () => {
       ["architecture", 280, 405, 7],
       ["basin", 75, 75, 1],
       ["registration", 220, 415, 7],
-      ["raster", 635, 720, 12],
+      ["raster", 580, 665, 11],
       ["telemetry", 210, 210, 4],
       ["engines", 400, 400, 7],
       ["agent", 105, 105, 2],
@@ -154,8 +154,8 @@ describe("skim steps in the act script", () => {
     const skim = (list as unknown as TimedAct[]).flatMap((a) => a.steps).filter((s) => s.skim).reduce((n, s) => n + (s.seconds ?? 0), 0);
     expect(t.full - t.critical).toBe(skim);
     expect(skim).toBeGreaterThan(0);
-    expect(t.critical).toBe(1925);
-    expect(t.full).toBe(2330);
+    expect(t.critical).toBe(1870);
+    expect(t.full).toBe(2275);
   });
 });
 

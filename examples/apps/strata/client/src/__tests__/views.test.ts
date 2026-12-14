@@ -37,7 +37,7 @@ const fitOf = (box: (typeof BOXES)["hero"], width: number, height: number, pad: 
 
 // Each raster beat is about the lease where its subject is: the ground is flat on Lease A (the hero), which holds every asset class
 // and the operators, and the change detection; the steep ground (the slope, the terrain, the viewshed) is Lease B (the Pecos breaks).
-const STEP_LEASE: Record<string, "hero" | "escarpment"> = { "reg-zoom": "hero", "ras-tiles": "escarpment", "ras-terrain": "escarpment", "ras-stats": "escarpment", "ras-change": "hero", "ras-micro": "hero", "ras-timelapse": "hero", "ras-bands": "hero", "ras-viewshed": "escarpment", "ras-contours": "escarpment", "eng-tiles": "hero" };
+const STEP_LEASE: Record<string, "hero" | "escarpment"> = { "reg-zoom": "hero", "ras-tiles": "escarpment", "ras-terrain": "escarpment", "ras-stats": "escarpment", "ras-change": "hero", "ras-micro": "hero", "ras-bands": "hero", "ras-viewshed": "escarpment", "ras-contours": "escarpment", "eng-tiles": "hero" };
 
 describe("the views that show the AOI", () => {
   const AOI_STEPS = Object.keys(STEP_LEASE);
@@ -58,8 +58,8 @@ describe("the views that show the AOI", () => {
 
   test("no raster step is about Lease A's slope: the slope, terrain and viewshed beats are on the steep lease", () => {
     for (const s of steps.values()) {
-      // The change since the older flight, the local relief of the lidar, the timelapse and the bands are Lease A's: the flat lease, with the wells.
-      if (!s.id.startsWith("ras-") || s.kind === "architecture" || ["ras-change", "ras-scale-change", "ras-micro", "ras-timelapse", "ras-bands", "ras-methane"].includes(s.id)) continue;
+      // The change since the older flight, the local relief of the lidar and the bands are Lease A's: the flat lease, with the wells.
+      if (!s.id.startsWith("ras-") || s.kind === "architecture" || ["ras-change", "ras-scale-change", "ras-micro", "ras-bands", "ras-methane"].includes(s.id)) continue;
       expect(s.lease, s.id).toBe("escarpment");
       expect(JSON.stringify(s.view?.center), s.id).toBe(JSON.stringify([BOXES.escarpment.centre[0], BOXES.escarpment.centre[1]].map((n) => Math.round(n * 1e4) / 1e4)));
     }

@@ -375,17 +375,6 @@ acts:
           start: { option: blend }
         drawer:
           - { file: examples/notebooks/strata/lakeflow/tiles/_relief.py, start: "def lrm_call", lang: python }
-      - id: ras-timelapse
-        kind: map
-        title: Every flight over Lease A
-        seconds: 55
-        explainer: ras-timelapse
-        lease: hero
-        layers: [imagery, change]
-        view: { center: [-103.84, 32], zoom: 14 }
-        timelapse: true
-        drawer:
-          - { file: examples/notebooks/strata/lakeflow/tiles/scale_timelapse.py, start: "def tiles(spark, c):", lang: python }
       - id: ras-methane
         kind: map
         title: Methane from space, matched to the wells

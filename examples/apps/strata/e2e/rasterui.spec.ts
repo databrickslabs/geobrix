@@ -1,70 +1,10 @@
-// The raster lane's views: the timelapse over every flight of Lease A, the local relief and the bands switch. A layer whose tiles are not made yet is
-// listed as building and nothing is drawn for it; the timelapse draws the flights that have tiles.
+// The raster lane's views: the local relief and the bands switch. A layer whose tiles are not made yet is listed as building and nothing is drawn for it.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
-import { hashOf, openApp, watch } from "./helpers";
+import { hashOf, openApp } from "./helpers";
 
 /** The legend rows of the picture the step is about: what a lease holds (its wells, pipelines and new pads) is on every step about a lease and is checked on its own. */
 const picture = (page: Page) => page.locator(".map-legend .legend-chip:not([data-layer=\"lease_wells\"]):not([data-layer=\"pipelines\"]):not([data-layer=\"change\"]) .legend-label");
-
-const opacity = (page: Page, year: number) => page.evaluate((y) => (window as unknown as { __strataMap: { getPaintProperty(l: string, p: string): number } }).__strataMap.getPaintProperty(`strata-tl_${y}`, "raster-opacity"), year);
-
-test("the timelapse: a slider over every flight, play and pause, the year, and each frame's tiles loaded before it shows", async ({ page }) => {
-  const w = watch(page);
-  await openApp(page, { hash: hashOf("ras-timelapse"), query: "e2e=1" });
-  const bar = page.getByRole("group", { name: "Timelapse" });
-  await expect(bar).toBeVisible();
-  const slider = bar.getByRole("slider", { name: "Flight year" });
-  await expect(slider).toHaveAttribute("max", "6");
-  // The legend lists the frame in view, not the photo under it.
-  await expect(picture(page)).toHaveText(["Aerial photo, 2024"]);
-  // The newest flight is the frame it opens on, and only that frame is drawn.
-  await expect(bar.locator("output")).toHaveText("2024");
-  await expect.poll(() => opacity(page, 2024)).toBe(1);
-  expect(await opacity(page, 2012)).toBe(0);
-  // Every frame is on the map at once, and the tiles of the view are loaded for each: a frame is there when the slider reaches it.
-  await expect
-    .poll(
-      () =>
-        page.evaluate(() => {
-          const m = (window as unknown as { __strataMap: any }).__strataMap; // eslint-disable-line @typescript-eslint/no-explicit-any
-          const caches = m.style.sourceCaches ?? m.style.tileManagers;
-          return [2012, 2014, 2016, 2018, 2020, 2022, 2024].every((y) => {
-            const tiles = Object.values(caches[`naip_lease_a_${y}`]._inViewTiles._tiles) as { state: string }[];
-            return tiles.length > 0 && tiles.every((t) => t.state === "loaded");
-          });
-        }),
-      { timeout: 60000 },
-    )
-    .toBe(true);
-  // The slider moves the frame.
-  await slider.fill("0");
-  await expect(bar.locator("output")).toHaveText("2012");
-  await expect.poll(() => opacity(page, 2012)).toBe(1);
-  expect(await opacity(page, 2024)).toBe(0);
-  // Play steps on by itself, and pause holds the frame.
-  await bar.getByRole("button", { name: "Play the timelapse" }).click();
-  await expect(bar.locator("output")).not.toHaveText("2012", { timeout: 8000 });
-  await bar.getByRole("button", { name: "Pause the timelapse" }).click();
-  const held = await bar.locator("output").textContent();
-  await page.waitForTimeout(2600);
-  await expect(bar.locator("output")).toHaveText(held!);
-  expect(w.errors).toEqual([]);
-});
-
-test("the change polygons are offered on the pair that has them: 2024, against 2012", async ({ page }) => {
-  await openApp(page, { hash: hashOf("ras-timelapse"), query: "e2e=1" });
-  const bar = page.getByRole("group", { name: "Timelapse" });
-  const box = bar.getByRole("checkbox", { name: /New ground, 2012 to 2024/ });
-  await expect(box).toBeEnabled();
-  const strataLayer = (id: string) => page.evaluate((i) => (window as unknown as { __strataMap: { getLayoutProperty(l: string, p: string): string | undefined } }).__strataMap.getLayoutProperty(i, "visibility"), id);
-  await expect.poll(() => strataLayer("strata-change-fill")).toBe("none");
-  await box.check();
-  await expect.poll(() => strataLayer("strata-change-fill")).toBe("visible");
-  await bar.getByRole("slider").fill("3");
-  await expect(box).toBeDisabled();
-  await expect.poll(() => strataLayer("strata-change-fill")).toBe("none");
-});
 
 test("the local relief: over the photo or bare, each choice has its tiles and its ramp, and only the one shown is drawn", async ({ page }) => {
   await openApp(page, { hash: hashOf("ras-micro"), query: "e2e=1" });
@@ -138,7 +78,7 @@ test("true colour follows the year: the flight's own archive is asked for and dr
 });
 
 test("the new steps are axe clean", async ({ page }) => {
-  for (const id of ["ras-timelapse", "ras-micro", "ras-bands"]) {
+  for (const id of ["ras-micro", "ras-bands"]) {
     await openApp(page, { hash: hashOf(id), query: "e2e=1" });
     await expect(page.locator(".app")).toHaveAttribute("data-step", id);
     await page.locator(".map-controls").waitFor();

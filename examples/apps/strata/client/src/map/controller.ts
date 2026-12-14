@@ -70,8 +70,6 @@ export interface MapController {
   setCallout?(callout: { text: string; box: [number, number, number, number] } | null): void;
   /** The style layers the legend has turned off: hidden, not removed, so a turn back on is at once. A fake may leave it out. */
   setHiddenLayers?(styleIds: string[]): void;
-  /** The frame of the timelapse in view (a year; null for none): its layer is drawn and the others clear, every frame staying on the map so its tiles are loaded. */
-  setFrame?(year: number | null): void;
   /** The screened cell to outline brightly (null for none); a fake may leave it out. */
   setPickedCell?(cellId: string | null): void;
   /** Where the swipe handle is, as a share of the map's width from the left: the older flight shows to its left. A fake may leave it out. */
@@ -478,14 +476,6 @@ export const createMapController: ControllerFactory = async (container, initial)
     else void ready.then(apply);
   }
   /** The style layers the legend has turned off; applied again whenever the layers are made again. */
-  let frameYear: number | null = null;
-  function applyFrame(): void {
-    if (!loaded) return;
-    for (const id of styleIds) {
-      const m = /^strata-tl_(\d+)$/.exec(id);
-      if (m && map.getLayer(id)) map.setPaintProperty(id, "raster-opacity", Number(m[1]) === frameYear ? 1 : 0);
-    }
-  }
   let hiddenStyle: string[] = [];
   function applyHidden(): void {
     if (!loaded) return;
@@ -585,7 +575,6 @@ export const createMapController: ControllerFactory = async (container, initial)
       styleIds = wantIds;
       styleTheme = theme;
       applyHidden();
-      applyFrame();
     }
     if (wantCells && state.cells && state.cells !== cellsShown) {
       (map.getSource(CELLS_SOURCE) as GeoJSONSource | undefined)?.setData(cellsGeoJson(state.cells) as never);
@@ -882,10 +871,6 @@ export const createMapController: ControllerFactory = async (container, initial)
     setDrawing,
     setCallout(next) {
       showCallout(next);
-    },
-    setFrame(year) {
-      frameYear = year;
-      applyFrame();
     },
     setHiddenLayers(styleIds) {
       hiddenStyle = styleIds;

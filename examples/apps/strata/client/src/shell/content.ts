@@ -86,7 +86,6 @@ export function validateActs(data: unknown, { explainers, fileExists }: Opts): s
           if (w.years && w.start && w.start.year !== undefined && !w.years.includes(w.start.year)) problems.push(`${where}: switch.start.year must be one of the years`);
         }
       }
-      if (s.timelapse !== undefined && typeof s.timelapse !== "boolean") problems.push(`${where}: timelapse must be true or false`);
       if (s.callout) {
         const c = s.callout;
         if (typeof c.text !== "string" || !c.text.trim()) problems.push(`${where}: callout.text must say something`);

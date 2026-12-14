@@ -199,17 +199,12 @@
 /* A note on the map (a survey-grid notch, say): a small card above the box it is about */
 .map-callout { max-width: 260px; padding: var(--space-2) var(--space-3); border-radius: 10px; border: 1px solid var(--tint-examples, #e8c46a); background: color-mix(in srgb, var(--panel) 96%, transparent); color: var(--text); font-size: var(--fs-2); font-weight: 600; line-height: 1.3; text-align: left; pointer-events: none; box-shadow: 0 4px 14px rgba(0,0,0,.28); }
 
-/* The switch and the timelapse over the map: bottom, beside the caption (which is 440 px at the left), clear of the credit along the bottom right. */
+/* The switch over the map: bottom, beside the caption (which is 440 px at the left), clear of the credit along the bottom right. */
 .map-controls { position: absolute; z-index: 2; left: 480px; right: var(--space-5); bottom: calc(var(--space-5) + 22px); display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); pointer-events: none; }
-.map-switch, .map-timelapse { pointer-events: auto; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-3); padding: 6px var(--space-3); border-radius: 12px; border: 1px solid var(--border-strong); background: color-mix(in srgb, var(--panel) 94%, transparent); color: var(--text); font-size: var(--fs-2); }
+.map-switch { pointer-events: auto; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-3); padding: 6px var(--space-3); border-radius: 12px; border: 1px solid var(--border-strong); background: color-mix(in srgb, var(--panel) 94%, transparent); color: var(--text); font-size: var(--fs-2); }
 .ms-label { color: var(--text-muted); font-weight: 600; }
 .ms-row { display: inline-flex; gap: 4px; }
 .ms-btn { padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border-strong); background: transparent; color: var(--text); font: 600 var(--fs-2) var(--font); cursor: pointer; }
 .ms-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--accent, #ff8a73) 28%, transparent); border-color: var(--accent, #ff8a73); }
 .ms-btn[data-building] { border-style: dashed; color: var(--text-muted); }
 .ms-btn small { font-weight: 400; }
-.tl-play { width: 32px; height: 28px; border-radius: 8px; border: 1px solid var(--border-strong); background: transparent; color: var(--text); font-size: 12px; cursor: pointer; }
-.tl-slider { width: min(360px, 40vw); accent-color: var(--accent, #ff8a73); }
-.tl-year { min-width: 3.4em; font: 700 var(--fs-3, 16px) var(--mono); font-variant-numeric: tabular-nums; }
-.tl-change { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); }
-.tl-change[data-available] { color: var(--text); }

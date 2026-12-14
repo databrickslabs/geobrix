@@ -50,7 +50,7 @@ async function candidates(page: Page, sourceLayer: string): Promise<Pt[]> {
       const el = document.elementFromPoint(host.left + p.x, host.top + p.y);
       return !!el && !!el.closest(".map-canvas");
     };
-    const top = (p: Pt) => map.queryRenderedFeatures([p.x, p.y], { layers: ids }).find((f) => ["federal_land", "watersheds", "pipelines", "roads", "wells"].includes(f.sourceLayer ?? ""))?.sourceLayer;
+    const top = (p: Pt) => map.queryRenderedFeatures([p.x, p.y], { layers: ids }).find((f) => ["public_land", "watersheds", "pipelines", "roads", "wells"].includes(f.sourceLayer ?? ""))?.sourceLayer;
     const out: Pt[] = [];
     type Pt = { x: number; y: number };
     const tryPoint = (p: Pt) => {
@@ -102,7 +102,7 @@ const noNull = async (page: Page, el = tip(page).first()) => {
 };
 
 const VECTOR: { layer: string; def: string }[] = [
-  { layer: "federal_land", def: "surface" },
+  { layer: "public_land", def: "surface" },
   { layer: "watersheds", def: "watersheds" },
   { layer: "pipelines", def: "pipelines" },
   { layer: "roads", def: "roads" },
@@ -127,7 +127,7 @@ for (const v of VECTOR) {
     await noNull(page, card);
     // The tooltip takes no mouse: the map under it stays the map's.
     expect(await card.evaluate((el) => getComputedStyle(el).pointerEvents)).toBe("none");
-    if (v.layer === "federal_land") await expect(card).toContainText("follow the survey grid");
+    if (v.layer === "public_land") await expect(card.locator("dt").first()).toHaveText("Class");
     // A tile well with no operator property has none on file; one with it says it.
     if (v.layer === "wells") await expect(card.locator("dt").first()).toHaveText("Operator");
     // A click pins the same card.
@@ -287,7 +287,7 @@ for (const theme of THEMES) {
     const w = watch(page);
     await openApp(page, { theme, hash: hashOf("reg-zoom"), query: "e2e=1" });
     await mapReady(page);
-    const pts = await candidates(page, "federal_land");
+    const pts = await candidates(page, "public_land");
     const at = await hoverUntilTip(page, pts, "surface");
     const o = await origin(page);
     await page.mouse.click(o.x + at.x, o.y + at.y);

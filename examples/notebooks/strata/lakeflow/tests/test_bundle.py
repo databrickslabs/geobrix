@@ -177,7 +177,8 @@ def test_the_scale_variable_defaults_to_hero_and_every_scale_task_passes_it_on()
         # get two, as they run side by side
         limit = 7200 if key.startswith("scale_naip_pyramid_p") or key == "scale_terrain_tiles" else 3600
         assert t["max_retries"] == 0 and t["disable_auto_optimization"] is True and 600 <= t["timeout_seconds"] <= limit, key
-        assert t["environment_key"] == "scale_env"
+        # the stats task sizes the Lakebase tables over Postgres: its environment adds psycopg
+        assert t["environment_key"] == ("stats_env" if key == "scale_stats" else "scale_env")
     env = job["environments"][0]
     assert env["environment_key"] == "scale_env" and "${var.gbx_wheel}[databricks,stac]" in env["spec"]["dependencies"]
     assert "scale" not in BUNDLE["resources"]["jobs"]["strata_lf_job"].get("tags", {}), "the main job is not a scale job"
@@ -278,3 +279,13 @@ def test_tile_meta_runs_after_every_tile_task_and_writes_no_tile():
     assert [d["task_key"] for d in t["depends_on"]] == ["emit_tiles"]  # emit_tiles comes after every other tile task
     assert t["spark_python_task"]["python_file"] == "./tiles/meta_task.py" and (LAKEFLOW / "tiles/meta_task.py").is_file()
     assert t["max_retries"] == 0 and t["environment_key"] == "strata_env"
+
+
+def test_the_scale_stats_tasks_reach_lakebase_read_only_with_psycopg_in_their_environment():
+    for job in ("strata_lf_job", "strata_lf_scale"):
+        t = _job_tasks(job)["scale_stats"]
+        assert t["environment_key"] == "stats_env"
+        for flag, var in (("--lakebase-project", "lakebase_project"), ("--lakebase-branch", "lakebase_branch"), ("--lakebase-database", "lakebase_database")):
+            assert _param(t, flag) == "${var." + var + "}", (job, flag)
+        env = next(e for e in BUNDLE["resources"]["jobs"][job]["environments"] if e["environment_key"] == "stats_env")
+        assert any(d.startswith("psycopg") for d in env["spec"]["dependencies"]), job

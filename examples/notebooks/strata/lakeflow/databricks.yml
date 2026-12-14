@@ -646,7 +646,13 @@ resources:
               - ${var.lakebase_catalog}
               - "--lakebase-schema"
               - ${var.lakebase_schema}
-          environment_key: strata_env
+              - "--lakebase-project"
+              - ${var.lakebase_project}
+              - "--lakebase-branch"
+              - ${var.lakebase_branch}
+              - "--lakebase-database"
+              - ${var.lakebase_database}
+          environment_key: stats_env
       environments:
         - environment_key: strata_env
           spec:
@@ -656,6 +662,13 @@ resources:
             dependencies:
               # Single-pass wheel+extras install. `databricks` is the SDK the verify task calls the workspace APIs with.
               - ${var.gbx_wheel}[databricks]
+        # The scale_stats task sizes the Lakebase tables over Postgres (read-only): `psycopg`.
+        - environment_key: stats_env
+          spec:
+            environment_version: "6"
+            dependencies:
+              - ${var.gbx_wheel}[databricks]
+              - "psycopg[binary]>=3.2,<4"
         # The serving task also connects to Lakebase over Postgres: `psycopg`.
         - environment_key: serving_env
           spec:
@@ -2381,7 +2394,13 @@ resources:
               - ${var.lakebase_catalog}
               - "--lakebase-schema"
               - ${var.lakebase_schema}
-          environment_key: scale_env
+              - "--lakebase-project"
+              - ${var.lakebase_project}
+              - "--lakebase-branch"
+              - ${var.lakebase_branch}
+              - "--lakebase-database"
+              - ${var.lakebase_database}
+          environment_key: stats_env
       environments:
         - environment_key: scale_env
           spec:
@@ -2389,6 +2408,13 @@ resources:
             dependencies:
               # the STAC and ArcGIS downloaders and the Overture reader: the `stac` extra
               - ${var.gbx_wheel}[databricks,stac]
+        # The scale_stats task sizes the Lakebase tables over Postgres (read-only): `psycopg`.
+        - environment_key: stats_env
+          spec:
+            environment_version: "6"
+            dependencies:
+              - ${var.gbx_wheel}[databricks]
+              - "psycopg[binary]>=3.2,<4"
 
     # Run once after the app is deployed, and after one update of the telemetry pipeline: `databricks bundle run strata_lf_telemetry_grant`.
     # It fails, naming the table, when gauges_latest does not exist yet.

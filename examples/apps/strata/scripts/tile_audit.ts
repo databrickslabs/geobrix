@@ -6,7 +6,7 @@
 //
 // Cases:  eng-tiles@fly and eng-tiles@wheel (a flight to z10.1, three notches of the wheel), eng-tiles@12 (a cold open of the step), eng-tiles@10.1 (the view zoomed out from 12 to 10.1), ras-tiles@1920 (the step at 1920 x 1080),
 //         ras-change (the step after ras-tiles, by the arrow key), ras-timelapse (the step with the hidden frames)
-// Options: --source volume|dbsql|rt|lakebase  --passes N  --json  --clear (local only: empty the server caches before each pass)
+// Options: --source volume|dbsql|rt|lakebase  --passes N  --json  --clear (fixture server only: empty the server caches before each pass)  --live (a real server on this machine)
 //
 // Each pass is a fresh browser context, so nothing is kept from the one before. Times are ms from the first tile of the pass (a cold open) or from the action (a jump, a key).
 import { execFileSync } from "node:child_process";
@@ -15,6 +15,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
 import { parse } from "yaml";
+import { TILE_LOG } from "../e2e/tileLog";
 import { tileZxy } from "../server/tiles/tileId";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -25,7 +26,8 @@ const BASE = (args.base ?? "http://localhost:3211").replace(/\/$/, "");
 const CASE = args.case ?? "eng-tiles@12";
 const SOURCE = args.source ?? "volume";
 const PASSES = Number(args.passes ?? 1);
-const LOCAL = /localhost|127\.0\.0\.1/.test(BASE);
+// A server on this machine with the fixture routes (/dev/*); `--live` says it is the real server (against a workspace), which is treated like the deployed app.
+const LOCAL = /localhost|127\.0\.0\.1/.test(BASE) && !args.live;
 
 const acts = parse(readFileSync(path.resolve(here, "../content/acts.yaml"), "utf8")).acts;
 const flat = acts.flatMap((a) => a.steps.map((s) => ({ act: a.id, id: s.id })));
@@ -33,84 +35,6 @@ const hashOf = (id) => {
   const s = flat.find((x) => x.id === id);
   if (!s) throw new Error(`no step ${id}`);
   return `#${s.act}/${flat.filter((x) => x.act === s.act).findIndex((x) => x.id === id)}`;
-};
-
-const RECORDER = () => {
-  performance.setResourceTimingBufferSize(20000);
-  const tl = { tiles: {}, lastChange: performance.now(), t0: null };
-  window.__tl = tl;
-  const shown = (m, id) => {
-    const layers = m.getStyle().layers.filter((l) => l.source === id);
-    return layers.some((l) => (l.layout?.visibility ?? "visible") !== "none" && (l.type !== "raster" || m.getPaintProperty(l.id, "raster-opacity") !== 0));
-  };
-  // What the map itself wants of a source in the view it has now: its covering tiles (right for a tilted view too, where the far tiles are of a lower zoom).
-  const sigOf = (m) => `${m.getCenter().lng},${m.getCenter().lat},${m.getZoom()},${m.getPitch()},${m.getBearing()},${m.getCanvas().width}`;
-  const cache = new Map();
-  const wanted = (m, id) => {
-    const sig = `${sigOf(m)}|${id}`;
-    let w = cache.get(sig);
-    if (!w) {
-      if (cache.size > 200) cache.clear();
-      const src = m.getSource(id);
-      const set = new Set();
-      for (const t of m.coveringTiles({ tileSize: src.tileSize ?? 512, minzoom: src.minzoom, maxzoom: src.maxzoom, roundZoom: src.roundZoom })) set.add(`${t.canonical.z}/${t.canonical.x}/${t.canonical.y}`);
-      w = set;
-      cache.set(sig, w);
-    }
-    return w;
-  };
-  const classIn = (m, id, z, x, y) => {
-    if (!shown(m, id)) return "hidden";
-    const w = wanted(m, id);
-    if (w.has(`${z}/${x}/${y}`)) return "view";
-    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) if (w.has(`${z}/${x + dx}/${y + dy}`)) return "ring";
-    return "other-zoom";
-  };
-  tl.finalClasses = () => {
-    const m = window.__strataMap;
-    const out = {};
-    for (const [k, t] of Object.entries(tl.tiles)) out[k] = m.getSource(t.id) ? classIn(m, t.id, t.z, t.x, t.y) : "(source gone)";
-    return out;
-  };
-  const keyOf = (e) => `${e.sourceId}|${e.tile.tileID.canonical.z}/${e.tile.tileID.canonical.x}/${e.tile.tileID.canonical.y}`;
-  let hooked = null;
-  // The map's own events: a tile is "started" the moment the map asks its source for it, in the order it asks, and "done" when it has loaded.
-  const hook = (m) => {
-    m.on("dataloading", (e) => {
-      if (!e.tile || e.dataType !== "source" || e.sourceId === "basemap") return;
-      const c = e.tile.tileID.canonical;
-      tl.tiles[keyOf(e)] = { id: e.sourceId, z: c.z, x: c.x, y: c.y, s: performance.now(), e: null, cls: classIn(m, e.sourceId, c.z, c.x, c.y), zoom: m.getZoom(), pitch: m.getPitch() };
-      tl.lastChange = performance.now();
-    });
-    const done = (e) => {
-      if (!e.tile || e.sourceId === "basemap") return;
-      const r = tl.tiles[keyOf(e)];
-      if (r && r.e === null) {
-        r.e = performance.now();
-        tl.lastChange = r.e;
-      }
-    };
-    m.on("data", done);
-    m.on("error", done);
-  };
-  setInterval(() => {
-    const m = window.__strataMap;
-    if (m && m !== hooked) {
-      hooked = m;
-      hook(m);
-    }
-  }, 5);
-  // the tiles the map still waits for, now
-  tl.pending = () => {
-    const m = window.__strataMap;
-    const caches = m?.style?.tileManagers ?? m?.style?.sourceCaches ?? {};
-    let n = 0;
-    for (const [id, sc] of Object.entries(caches)) {
-      if (id === "basemap" || !sc._inViewTiles) continue;
-      for (const t of Object.values(sc._inViewTiles._tiles)) if (!["loaded", "errored"].includes(t.state)) n++;
-    }
-    return n;
-  };
 };
 
 function bearer() {
@@ -142,9 +66,7 @@ async function runPass(browser, k) {
   const view = CASE.includes("1920") ? { width: 1920, height: 1080 } : { width: 1280, height: 720 };
   const ctx = await browser.newContext({ viewport: view, extraHTTPHeaders: TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {} });
   await ctx.route(/^https:\/\/[\w.-]*arcgisonline\.com\//, (r) => r.fulfill({ status: 200, contentType: "image/png", headers: { "access-control-allow-origin": "*" }, body: PNG }));
-  // tsx adds `__name` calls to a function it compiles; the page has none
-  await ctx.addInitScript("window.__name = (f) => f;");
-  await ctx.addInitScript(RECORDER);
+  await ctx.addInitScript(TILE_LOG);
   await ctx.addInitScript(() => localStorage.setItem("strata-theme", "dark"));
   const page = await ctx.newPage();
   if (LOCAL && args.clear) await page.request.post(`${BASE}/api/admin/cache/clear`);

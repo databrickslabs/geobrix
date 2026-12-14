@@ -359,6 +359,8 @@ acts:
         explainer: ras-micro
         lease: hero
         layers: [imagery]
+        # The new pads are drawn as outlines here: their fill would hide the relief of the pad, which is what the step shows.
+        outline_only: [change]
         view: { center: [-103.84, 32], zoom: 15.6 }
         # The local relief of the 1 m lidar, over the photo or alone: the choice is the switch. Until its tiles are made the legend says it is building and nothing is drawn.
         switch:

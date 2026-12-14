@@ -94,6 +94,7 @@ export function validateActs(data: unknown, { explainers, fileExists }: Opts): s
       }
       if (s.aoi_switch !== undefined && typeof s.aoi_switch !== "boolean") problems.push(`${where}: aoi_switch must be true or false`);
       if (s.lease !== undefined && s.lease !== "hero" && s.lease !== "escarpment") problems.push(`${where}: lease must be hero or escarpment`);
+      if (s.outline_only !== undefined && !(Array.isArray(s.outline_only) && s.outline_only.length > 0 && s.outline_only.every((l) => typeof l === "string"))) problems.push(`${where}: outline_only must be a list of layer ids`);
       if (s.skim !== undefined && typeof s.skim !== "boolean") problems.push(`${where}: skim must be true or false`);
       if (s.layers !== undefined && !(Array.isArray(s.layers) && s.layers.every((l) => typeof l === "string"))) problems.push(`${where}: layers must be a list of ids`);
       // A card on the GeoBrix side shows the GeoBrix call it stands for: the step has code behind it, in an entry of its own or in a component's tab.

@@ -14,10 +14,7 @@ has not is recorded as absent, never made up.
 The metadata says it is a sample window (`strata_window`, which the app reads, and `strata_fixture`, which tells `make_fixtures.py` it is a real cut), so a run
 that pans past it shows the app's sample-window note, not a fault.
 
-It also copies the product downloads, `fixtures/products/<aoi>_<kind>.tif`, from `<products>/<aoi>/<kind>.tif` for each row of
-`fixtures/queries/aoi_products.json` whose real file is under `--products-max-mb` (default 2), records each in `products/PROVENANCE.json`,
-and leaves a product over it out (no stand-in). `scripts/make_fixtures.py`
-does not overwrite a cut archive (see its `--synthetic`).
+`scripts/make_fixtures.py` does not overwrite a cut archive (see its `--synthetic`).
 """
 
 from __future__ import annotations
@@ -65,8 +62,6 @@ TILESETS = (
     "naip_lease_a_2012",
     "naip_lease_a_2024",
 )
-# The products copied whole, with where each came from: the record a test reads to tell a real raster fixture from a stand-in.
-PROVENANCE = ROOT / "fixtures" / "products" / "PROVENANCE.json"
 MARK = "strata_fixture"
 
 
@@ -162,76 +157,17 @@ def cp(profile: str, remote: str, local: Path) -> None:
     subprocess.run(["databricks", "fs", "cp", f"dbfs:{remote}", str(local), "--overwrite", "--profile", profile], check=True, capture_output=True)
 
 
-def cut_window(profile: str, remote: str, dest: Path, aoi: str, pixels: int = 600) -> dict:
-    """A `pixels` square window of a real COG on the Volume, centred on the lease, written as a tiled, compressed GeoTIFF. The COG is read in place with
-    ranged reads of the Files API (the workspace host and token come from the CLI profile); nothing is downloaded whole and nothing is changed."""
-    import rasterio
-    from rasterio.windows import Window
-    from rasterio.warp import transform as warp_transform
-
-    env = json.loads(subprocess.run(["databricks", "auth", "env", "--profile", profile], check=True, capture_output=True, text=True).stdout)["env"]
-    token = json.loads(subprocess.run(["databricks", "auth", "token", "--profile", profile], check=True, capture_output=True, text=True).stdout)["access_token"]
-    url = f"/vsicurl/{env['DATABRICKS_HOST'].rstrip('/')}/api/2.0/fs/files{remote}"
-    cfg = json.loads((ROOT / "config" / f"{aoi}_aoi.json").read_text())
-    ring = cfg["coordinates"][0]
-    lon = sum(p[0] for p in ring) / len(ring)
-    lat = sum(p[1] for p in ring) / len(ring)
-    with rasterio.Env(GDAL_HTTP_HEADERS=f"Authorization: Bearer {token}", GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR", CPL_VSIL_CURL_ALLOWED_EXTENSIONS=".tif"):
-        with rasterio.open(url) as src:
-            xs, ys = warp_transform("EPSG:4326", src.crs, [lon], [lat])
-            row, col = src.index(xs[0], ys[0])
-            w = Window(max(0, col - pixels // 2), max(0, row - pixels // 2), pixels, pixels).intersection(Window(0, 0, src.width, src.height))
-            data = src.read(window=w)
-            profile_out = src.profile | {"driver": "GTiff", "width": int(w.width), "height": int(w.height), "transform": src.window_transform(w), "tiled": True, "blockxsize": 256, "blockysize": 256, "compress": "deflate", "predictor": 2}
-            profile_out.pop("blockysize", None) if False else None
-            with rasterio.open(dest, "w", **profile_out) as out:
-                out.write(data)
-            return {"pixels": f"{int(w.width)}x{int(w.height)}", "col": int(w.col_off), "row": int(w.row_off), "crs": str(src.crs), "bounds": [round(v, 2) for v in rasterio.windows.bounds(w, src.transform)]}
-
-
-def products(profile: str, root: str, max_mb: float) -> list[str]:
-    """Copy each product under `max_mb` whole and record it in `PROVENANCE`; a product over it is left out (no stand-in: a
-    fixture raster is real or absent), and the app says it is too big to ship."""
-    import hashlib
-
-    said, record = [], {}
-    rows = json.loads((ROOT / "fixtures" / "queries" / "aoi_products.json").read_text())
-    for r in rows:
-        dest = ROOT / "fixtures" / "products" / f"{r['aoi_name']}_{r['kind']}.tif"
-        path = f"{root}/{r['aoi_name']}/{r['kind']}.tif"
-        if r["bytes"] > max_mb * 1e6:
-            # A product over the budget is a real window of the real COG, read in place (ranged reads, read-only), never a stand-in; it is recorded as a window.
-            try:
-                window = cut_window(profile, path, dest, r["aoi_name"])
-            except Exception as e:  # noqa: BLE001 - the file may not be on the Volume (a lease being rebuilt): no stand-in, the app says it is building
-                dest.unlink(missing_ok=True)
-                said.append(f"{dest.name}: not cut ({type(e).__name__}: {str(e)[:120]}); left out")
-                continue
-            record[dest.name] = {"source": path, "bytes": dest.stat().st_size, "sha256": hashlib.sha256(dest.read_bytes()).hexdigest(), "window": window, "full_bytes": r["bytes"]}
-            said.append(f"{dest.name}: a real {window['pixels']} px window of the {r['bytes'] / 1e6:.0f} MB file, {dest.stat().st_size} bytes")
-        else:
-            cp(profile, path, dest)
-            record[dest.name] = {"source": path, "bytes": dest.stat().st_size, "sha256": hashlib.sha256(dest.read_bytes()).hexdigest()}
-            said.append(f"{dest.name}: real, {dest.stat().st_size} bytes")
-    PROVENANCE.write_text(json.dumps(record, indent=1, sort_keys=True) + "\n")
-    return said
-
-
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--profile", required=True)
     ap.add_argument("--volume", default="/Volumes/geospatial_docs/strata/data")
-    ap.add_argument("--only", default="", help="comma list of tilesets and `products` (default all)")
+    ap.add_argument("--only", default="", help="comma list of tilesets (default all)")
     ap.add_argument("--cache", default="", help="a folder that keeps the copied archives between runs (a large one is copied once)")
     ap.add_argument("--max-mb", type=float, default=MAX_BYTES / 1e6, help="the size an archive is kept to: the first reach that fits is taken")
     ap.add_argument("--hard-mb", type=float, default=12.0, help="the narrowest reach over --max-mb is still written, and named to ask about, up to this size")
     ap.add_argument("--allow", default="", help="name=MB,...: a size for one archive in place of --max-mb (an archive the user has said may be larger)")
-    ap.add_argument("--products", default="/Volumes/geospatial_docs/strata/products", help="the Volume folder of the product files")
-    ap.add_argument("--products-max-mb", type=float, default=2.0)
     a = ap.parse_args()
-    names = [n for n in a.only.split(",") if n] or [*TILESETS, "products"]
-    want_products = "products" in names
-    names = [n for n in names if n != "products"]
+    names = [n for n in a.only.split(",") if n] or [*TILESETS]
     record = json.loads(RECORD.read_text()) if RECORD.exists() else {"tilesets": {}}
     # A tileset no step draws any more is not in the record (nor a fixture).
     record["tilesets"] = {k: v for k, v in record["tilesets"].items() if k in TILESETS}
@@ -299,9 +235,6 @@ def main() -> None:
     record["tilesets"] = dict(sorted(record["tilesets"].items()))
     RECORD.write_text(json.dumps(record, separators=(",", ":"), sort_keys=True) + "\n")
     print(f"cut_record.json {RECORD.stat().st_size} bytes")
-    if want_products:
-        for line in products(a.profile, a.products, a.products_max_mb):
-            print(line)
 
 
 if __name__ == "__main__":

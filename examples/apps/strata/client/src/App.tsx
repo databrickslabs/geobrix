@@ -207,6 +207,7 @@ export function App() {
           dimmed={step.kind === "panel"}
           callout={step.callout}
           layerSwitch={step.switch}
+          outlineOnly={step.outline_only}
         />
         <StrataCtx.Provider value={strata}>
           {step.kind === "architecture" && <ArchitectureStep {...common} />}

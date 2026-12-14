@@ -49,6 +49,8 @@ export interface MapStageProps {
   callout?: { text: string; box: [number, number, number, number] };
   /** A switch between layers of one kind, over the map. */
   layerSwitch?: LayerSwitch;
+  /** Layers drawn as an outline only (their fills are not drawn). */
+  outlineOnly?: string[];
   /** A seam for tests; the real map is loaded on demand. */
   createController?: ControllerFactory;
   reducedMotion?: () => boolean;
@@ -75,7 +77,7 @@ const realController: ControllerFactory = (container, initial) => import("./cont
  * The map under every step. It loads the layers a step names, and applies them only if that step is still the
  * current one when the load finishes: the presenter can step past a slow load, and its layers never land.
  */
-export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark", basemap = "gray", requestId, loader, wellsAoi, gauges = null, visible, dimmed, callout, layerSwitch, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
+export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark", basemap = "gray", requestId, loader, wellsAoi, gauges = null, visible, dimmed, callout, layerSwitch, outlineOnly, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
   const host = useRef<HTMLDivElement>(null);
   const [controller, setController] = useState<MapController | null>(null);
   const [applied, setApplied] = useState<LayerState | null>(null);
@@ -290,7 +292,7 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
     [applied, listed.join(","), theme, zoomNow, hidden],
   );
   const styleIdsOf = (ids: string[]) => ids.flatMap((id) => (LAYER_DEFS[id] ? (styleLayers(LAYER_DEFS[id], theme) as unknown as { id: string }[]).map((l) => l.id) : []));
-  const offKey = [...entries.filter((e) => e.hidden).flatMap((e) => e.styleIds), ...styleIdsOf(switchOff)].join(",");
+  const offKey = [...entries.filter((e) => e.hidden).flatMap((e) => e.styleIds), ...styleIdsOf(switchOff), ...styleIdsOf(outlineOnly ?? []).filter((id) => /-fill$/.test(id))].join(",");
   useEffect(() => {
     controller?.setHiddenLayers?.(offKey ? offKey.split(",") : []);
   }, [controller, offKey, applied]);

@@ -86,3 +86,12 @@ test("the new steps are axe clean", async ({ page }) => {
     expect(bad.map((v) => `${id} ${v.id}: ${v.nodes.slice(0, 2).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
   }
 });
+
+test("on the local-relief step the new pads are outlines, so the relief of a pad shows through; elsewhere they are filled", async ({ page }) => {
+  const layout = (id: string) => page.evaluate((i) => (window as unknown as { __strataMap: { getLayoutProperty(l: string, p: string): string | undefined } }).__strataMap.getLayoutProperty(i, "visibility"), id);
+  await openApp(page, { hash: hashOf("ras-micro"), query: "e2e=1" });
+  await expect.poll(() => layout("strata-change-line")).toBe("visible");
+  expect(await layout("strata-change-fill")).toBe("none");
+  await openApp(page, { hash: hashOf("ras-change"), query: "e2e=1" });
+  await expect.poll(() => layout("strata-change-fill")).toBe("visible");
+});

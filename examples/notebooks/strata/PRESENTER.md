@@ -90,10 +90,11 @@ uv run --no-project --with databricks-sdk --with pyarrow --with requests --with 
 
 - The tables (`scale_aoi`, `scale_change_summary`, `scale_change_polygons`, `scale_screening`, `scale_screening_aoi`, `scale_screening_run`) are read from the source warehouse (geometry as WKB), staged as Parquet in `<volume>/scale_copy/` and made again on the target, and `scale_screened(aoi, n)` is created from the screening task's own text. Row counts and a checksum of every row are compared on both sides; a difference fails the run and names the table.
 - `--tables stats` copies the four tables of Data in play (`scale_stats`, `scale_summary`, `bigger_runs`, `scale_cost`), so the figures are the scale tier's own. A table the copy made carries the property `strata.scale_copy_from`, and the `scale_stats` task of the job skips such a table with a printed reason, so a measurement of the run workspace never replaces them. Name a table the run workspace made itself in `--replace` to let the copy take its place. The hover reads `measured_at` of `scale_summary`, the time of the scale run.
+- `--tables tiles` copies the scale tier's five tile tables (`scale_tiles_naip`, `_mvt`, `_png`, `_terrain`, `_timelapse`, 2.6 GB for the first) with their clustering and tile properties, a checksum that includes the tile bytes, and the step `view` rebuilds the view `tiles` over every tile table the workspace has. The SQL warehouse, Lakehouse//RT and Lakebase then serve the scale tilesets as well as the Volume. Name tables (`--tables scale_tiles_naip,scale_tiles_mvt`) to copy some.
 - `archives` copies the PMTiles of every scale tileset (`naip_aoi_s`, `change_aoi_s`, `slope_aoi_s`, `terrain_aoi_s`, the seven `naip_lease_a_<year>`), with size and sha256 compared on both sides.
 - The script never replaces a table it did not make. Run it again after the source changes.
 
-On the run workspace the tile tables and the `tiles` view have no scale tileset, so the SQL warehouse and Lakehouse//RT cannot serve those layers: the map's badge reads Volume for them, and the tiles come from the archive.
+Without `--tables tiles` the tile tables have no scale tileset, so the SQL warehouse and Lakehouse//RT cannot serve those layers: the map's badge reads Volume for them, and the tiles come from the archive.
 
 ## Private content
 

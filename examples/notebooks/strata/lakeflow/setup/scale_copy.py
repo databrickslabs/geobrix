@@ -19,10 +19,11 @@ Steps (`--steps`, default `export,load,function,check`; `sync` is for a workspac
               and a tier run give one function.
 4. `sync`     the screening tables to Lakebase, through the screening task's `lakebase_sync` (the target's project, branch, database and
               Lakebase schema: the bundle's variables).
-5. `archives` (not a default step) the PMTiles archives of the scale tier's tilesets (every tileset of the app's `tile_catalog.json` whose
+5. `view`     the view `tiles` rebuilt over every tile table the target has (the app's own builder), when tile tables were copied.
+6. `archives` (not a default step) the PMTiles archives of the scale tier's tilesets (every tileset of the app's `tile_catalog.json` whose
               tile table is a `scale_tiles_*` one) from `<from-volume>/tiles/` to `<to-volume>/tiles/`, each with its size and sha256
               checked on the source and on the target; `--archive-names a,b` limits it to some.
-6. `check`    the same row count and checksum on both sides of every table, and the top rows of `scale_screened('aoi_s', 5)`.
+7. `check`    the same row count and checksum on both sides of every table, and the top rows of `scale_screened('aoi_s', 5)`.
               A difference fails the run and names the table.
 """
 
@@ -45,20 +46,28 @@ TABLES = (
 # the figures of the scale tier (Data in play): copied only when asked for (`--tables stats` or `all`), and they replace the target's own
 # scale_stats task's tables only by name (`--replace`)
 STATS_TABLES = ("scale_stats", "scale_summary", "bigger_runs", "scale_cost")
-GROUPS = {"functional": TABLES, "stats": STATS_TABLES, "all": TABLES + STATS_TABLES}
+# the scale tier's tile tables (one row for each tile): copied so the SQL warehouse, Lakehouse//RT and Lakebase serve the scale tilesets too
+TILE_TABLES = ("scale_tiles_naip", "scale_tiles_mvt", "scale_tiles_png", "scale_tiles_terrain", "scale_tiles_timelapse")
+GROUPS = {"functional": TABLES, "stats": STATS_TABLES, "tiles": TILE_TABLES, "all": TABLES + STATS_TABLES + TILE_TABLES}
+KEEP_PROPERTIES = ("delta.enableChangeDataFeed",)  # besides every `gbx.tiles.` one: what a tile table is, per tileset
 FUNCTION = "scale_screened"
 TILE_CATALOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "..", "apps", "strata", "config", "tile_catalog.json")
 MARK = "strata.scale_copy_from"  # the table property that says this script made the table, and from where (the scale_stats task reads it too)
 FOLDER = "scale_copy"  # <volume>/scale_copy/<table>.parquet on the target
-STEPS = ("export", "load", "function", "sync", "check", "archives")
+STEPS = ("export", "load", "function", "view", "sync", "check", "archives")
 DEFAULT_STEPS = ("export", "load", "function", "check")
 GEOMETRY = "geometry"
 
 
-def tables_for(group):
-    if group not in GROUPS:
-        raise SystemExit(f"--tables is {', '.join(GROUPS)}, not {group!r}. Fix: use one of them.")
-    return GROUPS[group]
+def tables_for(spec):
+    """A group (`functional`, `stats`, `tiles`, `all`) or a comma list of table names of the groups."""
+    if spec in GROUPS:
+        return GROUPS[spec]
+    names = tuple(t for t in spec.split(",") if t)
+    bad = [t for t in names if t not in GROUPS["all"]]
+    if not names or bad:
+        raise SystemExit(f"--tables is {', '.join(GROUPS)} or a comma list of their tables, not {spec!r}. Fix: use one of them.")
+    return names
 
 
 def say(msg):
@@ -104,14 +113,29 @@ def parquet_path(volume, table):
     return f"/Volumes/{cat}/{sch}/{vol}/{FOLDER}/{table}.parquet"
 
 
-def load_sql(fq, table, columns, path, source, comment=None, column_comments=None):
-    """The `CREATE OR REPLACE TABLE` that makes the copy from its Parquet file; `fq` is the target `catalog.schema`."""
+def load_sql(fq, table, columns, path, source, comment=None, cluster_by=(), properties=None):
+    """The `CREATE OR REPLACE TABLE` that makes the copy from its Parquet file; `fq` is the target `catalog.schema`.
+
+    A tile table keeps its clustering columns and its `gbx.tiles.` properties (`tile_properties`): they say what the table is."""
     cols = ", ".join(f"st_geomfromwkb(`{n}`, {srid_of(t)}) AS `{n}`" if is_geometry(t) else f"`{n}`" for n, t in columns)
     note = f" COMMENT {q(comment)}" if comment else ""
+    cluster = f" CLUSTER BY ({', '.join(f'`{c}`' for c in cluster_by)})" if cluster_by else ""
+    props = {**(properties or {}), MARK: source}
+    plist = ", ".join(f"{q(k)} = {q(v)}" for k, v in sorted(props.items(), key=lambda kv: (kv[0] != MARK, kv[0])))
     return (
-        f"CREATE OR REPLACE TABLE {fq}.{table}{note} TBLPROPERTIES ({q(MARK)} = {q(source)}) AS\n"
+        f"CREATE OR REPLACE TABLE {fq}.{table}{cluster}{note} TBLPROPERTIES ({plist}) AS\n"
         f"SELECT {cols} FROM read_files({q(path)}, format => 'parquet')"
     )
+
+
+def tile_properties(rows):
+    """`(properties to keep, clustering columns)` from the `[key, value]` rows of `SHOW TBLPROPERTIES` of a table on the source."""
+    import json
+
+    props = {r[0]: r[1] for r in rows}
+    keep = {k: v for k, v in props.items() if k.startswith("gbx.tiles.") or k in KEEP_PROPERTIES}
+    cluster = [c[0] for c in json.loads(props["clusteringColumns"])] if props.get("clusteringColumns") else []
+    return keep, cluster
 
 
 def column_comment_sql(fq, table, comments):
@@ -205,17 +229,22 @@ class Side:
             r = self.w.statement_execution.get_statement(r.statement_id)
         if r.status.state != StatementState.SUCCEEDED:
             raise RuntimeError(f"export failed ({r.status.state}): {r.status.error.message if r.status.error else ''}")
-        tables = []
         n_chunks = (r.manifest.total_chunk_count if r.manifest and r.manifest.total_chunk_count else 1)
-        for i in range(n_chunks):
-            chunk = r.result if i == 0 else self.w.statement_execution.get_statement_result_chunk_n(r.statement_id, i)
-            for link in chunk.external_links or []:
-                body = requests.get(link.external_link, timeout=300)
-                body.raise_for_status()
-                tables.append(pa.ipc.open_stream(body.content).read_all())
-        if not tables:
+        writer = None
+        try:
+            for i in range(n_chunks):
+                chunk = r.result if i == 0 else self.w.statement_execution.get_statement_result_chunk_n(r.statement_id, i)
+                for link in chunk.external_links or []:
+                    body = requests.get(link.external_link, timeout=600)
+                    body.raise_for_status()
+                    table = pa.ipc.open_stream(body.content).read_all()
+                    writer = writer or pq.ParquetWriter(path, table.schema)  # one chunk in memory at a time: a tile table is GBs
+                    writer.write_table(table)
+        finally:
+            if writer is not None:
+                writer.close()
+        if writer is None:
             raise RuntimeError("the export returned no Arrow chunk")
-        pq.write_table(pa.concat_tables(tables), path)
 
 
 # --- the steps -----------------------------------------------------------------------------------------------------------------
@@ -252,7 +281,8 @@ def load(src, dst, ns):
                 "Fix: a tier run made it; leave it, or name it in --replace if the copy should take its place."
             )
         cols, comments, tc = describe(src, ns.from_schema, table)
-        dst.run(load_sql(ns.to_schema, table, cols, parquet_path(ns.to_volume, table), ns.from_schema, tc))
+        keep, cluster = tile_properties(src.run(f"SHOW TBLPROPERTIES {ns.from_schema}.{table}")) if table in TILE_TABLES else ({}, [])
+        dst.run(load_sql(ns.to_schema, table, cols, parquet_path(ns.to_volume, table), ns.from_schema, tc, cluster, keep))
         for st in column_comment_sql(ns.to_schema, table, comments):
             dst.run(st)
         say(f"LOAD {ns.to_schema}.{table}: {len(cols)} columns")
@@ -266,6 +296,21 @@ def function(dst, ns):
 
     dst.run(scale_screening.function_sql(ns.to_schema))
     say(f"FUNCTION {ns.to_schema}.{FUNCTION}")
+
+
+def view(dst, ns):
+    """Rebuild the view `tiles` over every tile table the target has now, with the app's own builder (`tiles/_raster.py::tiles_view_sql`)."""
+    if not set(ns.tables) & set(TILE_TABLES):
+        return
+    here = os.path.dirname(os.path.abspath(__file__))
+    sys.path[:0] = [p for p in (os.path.join(here, ".."), os.path.join(here, "..", "transformations")) if p not in sys.path]
+    from tiles import _raster as T
+
+    cat, sch = ns.to_schema.split(".")
+    have = {r[0] for r in dst.run(f"SELECT table_name FROM {cat}.information_schema.tables WHERE table_schema = {q(sch)}")}
+    tables = [t for t in T.VIEW_TABLES if t in have]
+    dst.run(T.tiles_view_sql(cat, sch, tables))
+    say(f"VIEW {ns.to_schema}.tiles over {', '.join(tables)}")
 
 
 def sync(dst, ns):
@@ -391,6 +436,8 @@ def main(argv=None):
             load(src, dst, ns)
         if "function" in ns.steps:
             function(dst, ns)
+        if "view" in ns.steps:
+            view(dst, ns)
         if "sync" in ns.steps:
             sync(dst, ns)
         if "archives" in ns.steps:

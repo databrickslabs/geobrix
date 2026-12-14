@@ -110,3 +110,34 @@ def test_the_scale_archives_are_the_tile_catalog_tilesets_whose_table_is_a_scale
     with pytest.raises(SystemExit):
         sc.parse_args(base + ["--steps", "archives"])  # no --from-volume
     assert sc.parse_args(base + ["--steps", "archives", "--from-volume", "c.s.v", "--archive-names", "naip_aoi_s"]).archive_names == ["naip_aoi_s"]
+
+
+def test_a_tile_table_keeps_its_clustering_and_its_tile_properties_and_the_mark_comes_first():
+    rows = [
+        ["clusteringColumns", '[["tileset"],["tile_id"]]'],
+        ["delta.enableChangeDataFeed", "true"],
+        ["delta.minReaderVersion", "3"],
+        ["gbx.tiles.minzoom", "8"],
+        ["gbx.tiles.ts.naip_aoi_s.name", "naip_aoi_s"],
+        ["io.unitycatalog.tableId", "x"],
+    ]
+    keep, cluster = sc.tile_properties(rows)
+    assert cluster == ["tileset", "tile_id"]
+    assert keep == {"delta.enableChangeDataFeed": "true", "gbx.tiles.minzoom": "8", "gbx.tiles.ts.naip_aoi_s.name": "naip_aoi_s"}
+    cols = [("tileset", "string"), ("tile_id", "bigint"), ("tile", "binary")]
+    sql = sc.load_sql("tcat.strata", "scale_tiles_naip", cols, "/Volumes/c/s/v/scale_copy/scale_tiles_naip.parquet", "scat.strata", cluster_by=cluster, properties=keep)
+    assert sql.startswith("CREATE OR REPLACE TABLE tcat.strata.scale_tiles_naip CLUSTER BY (`tileset`, `tile_id`) TBLPROPERTIES ('strata.scale_copy_from' = 'scat.strata', ")
+    assert "'gbx.tiles.minzoom' = '8'" in sql and "st_geomfromwkb" not in sql
+    # the tile bytes are in the checksum
+    assert "xxhash64(`tileset`, `tile_id`, `tile`)" in sc.checksum_select("tcat.strata", "scale_tiles_naip", cols)
+
+
+def test_the_tile_tables_are_the_scale_tables_the_view_reads_and_a_list_of_names_selects_some():
+    from tiles import _raster as T
+
+    assert set(sc.TILE_TABLES) == set(T.SCALE_TABLES)
+    base = ["--from-profile", "a", "--from-schema", "c.s", "--from-warehouse", "w", "--to-profile", "b", "--to-schema", "c2.s", "--to-warehouse", "w2", "--to-volume", "c2.s.v"]
+    assert sc.parse_args(base + ["--tables", "tiles"]).tables == sc.TILE_TABLES
+    assert sc.parse_args(base + ["--tables", "scale_tiles_naip,scale_tiles_mvt"]).tables == ("scale_tiles_naip", "scale_tiles_mvt")
+    with pytest.raises(SystemExit):
+        sc.parse_args(base + ["--tables", "scale_tiles_naip,tiles_webp"])  # a hero table is built where the talk runs

@@ -231,6 +231,39 @@ def test_the_tiles_view_lists_the_terrain_table_as_png_with_its_encoding():
     assert "'mvt' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `c`.`s`.tiles_mvt" in sql
 
 
+def test_the_tiles_view_lists_the_scale_tables_and_names_each_timelapse_year():
+    from tiles import _raster as T
+
+    sql = T.tiles_view_sql("c", "s", list(T.VIEW_TABLES))
+    assert "SELECT tileset, tile_id, z, x, y, tile, 'mvt' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `c`.`s`.scale_tiles_mvt" in sql
+    assert "'png' AS tile_type, 'terrain-rgb' AS encoding FROM `c`.`s`.scale_tiles_terrain" in sql
+    assert "'webp' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `c`.`s`.scale_tiles_naip" in sql
+    # the timelapse table holds one tileset for every year: the view names each slice as its archive is named
+    assert "SELECT concat(tileset, '_', CAST(year AS STRING)) AS tileset, tile_id, z, x, y, tile, 'webp' AS tile_type" in sql
+    assert sql.count("UNION ALL") == len(T.VIEW_TABLES) - 1
+    # a staging table of a scale writer is never a tile table
+    assert not any("_p1" in t or "_render" in t for t in T.VIEW_TABLES)
+
+
+def test_publish_tiles_view_reads_only_the_tables_that_exist():
+    from tiles import _raster as T
+
+    class Catalog:
+        def tableExists(self, name):
+            return name.rsplit(".", 1)[1] in ("tiles_mvt", "scale_tiles_mvt", "scale_tiles_timelapse")
+
+    class Spark:
+        catalog = Catalog()
+        ran = []
+
+        def sql(self, text):
+            self.ran.append(text)
+
+    spark = Spark()
+    assert T.publish_tiles_view(spark, "c", "s") == ["tiles_mvt", "scale_tiles_mvt", "scale_tiles_timelapse"]
+    assert spark.ran[0].count("UNION ALL") == 2 and "tiles_png" not in spark.ran[0]
+
+
 # --- the viewshed ----------------------------------------------------------------------------------------------------------------
 
 

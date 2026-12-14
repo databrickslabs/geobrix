@@ -3,7 +3,7 @@
 -- Lakehouse//RT runs it. A zoom outside 0 to 31 or a column or row outside the zoom gives NULL.
 -- The tile id is the zoom's first id, (4^z - 1) / 3, plus the position on the Hilbert curve of its 2^z by 2^z square.
 CREATE OR REPLACE FUNCTION {{function}}(
-  tileset STRING COMMENT 'The tileset: vector_basin, contours, naip, hillshade, slope, terrain or viewshed',
+  tileset STRING COMMENT 'The tileset, by the name of its archive: any tileset of the tiles view (vector_basin, naip, hillshade, slope, terrain, viewshed, contours, the change, relief and band tilesets, change_aoi_s, naip_lease_a_<year>)',
   z INT COMMENT 'Zoom level, 0 to 31',
   x INT COMMENT 'Tile column from the west, 0 to 2^z - 1',
   y INT COMMENT 'Tile row from the north, 0 to 2^z - 1'

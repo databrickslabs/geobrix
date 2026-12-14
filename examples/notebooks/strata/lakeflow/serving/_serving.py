@@ -185,8 +185,8 @@ COMMENTS = {
         "gauge_id": "The gauge", "ts": "When the producer sent the reading", "payload": "The reading as sent, VARIANT",
         "ingested_at": "When the reading landed", "reason": "The payload fields that were wrong, comma-joined",
     }),
-    "tiles": ("Every web tile of Strata in one view: the vector tiles (tiles_mvt), the PNG and WebP raster tiles (tiles_png, tiles_webp) and the terrain tiles (tiles_terrain). Look a tile up by tile_id and tileset.", {
-        "tileset": "vector_basin, contours, naip, hillshade, slope, terrain or viewshed, and the tilesets of the change act", "tile_id": "PMTiles tile id: zooms in order, a Hilbert curve inside each zoom (gbx_tile_id of z, x, y)",
+    "tiles": ("Every web tile of Strata in one view: the vector tiles (tiles_mvt), the PNG and WebP raster tiles (tiles_png, tiles_webp), the terrain tiles (tiles_terrain) and the scale tier's tables (scale_tiles_*; the timelapse is one tileset for each year). Look a tile up by tile_id and tileset.", {
+        "tileset": "the tileset name, the same as its archive's: vector_basin, contours, naip, hillshade, slope, terrain, viewshed, the change, relief and band tilesets, and the scale tier's change_aoi_s, terrain_aoi_s, naip_aoi_s and naip_lease_a_<year>", "tile_id": "PMTiles tile id: zooms in order, a Hilbert curve inside each zoom (gbx_tile_id of z, x, y)",
         "z": "Zoom level", "x": "Tile column from the west", "y": "Tile row from the north", "tile": "The tile bytes: gzip MVT, PNG or WebP", "tile_type": "mvt, png or webp",
         "encoding": "terrain-rgb for the terrain tiles (heights packed in the colour bytes, the mapbox encoding); NULL for every other tile",
     }),

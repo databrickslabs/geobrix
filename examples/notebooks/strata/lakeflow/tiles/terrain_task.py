@@ -936,8 +936,7 @@ def check_products(spark, c, table, expected):
 def publish_view(spark, c, expect=()):
     """`CREATE OR REPLACE VIEW tiles` over every tile table that exists (the raster task's view, with the terrain table added), so the
     view lists the terrain, viewshed and contour tilesets as soon as they are written. It fails when a tileset in `expect` is missing."""
-    tables = [t for t in (*T.TABLE_OF_TYPE.values(), T.TERRAIN_TABLE) if spark.catalog.tableExists(fq(c, t))]
-    spark.sql(T.tiles_view_sql(c["catalog"], c["schema"], tables))
+    tables = T.publish_tiles_view(spark, c["catalog"], c["schema"])
     rows = spark.table(f"{c['catalog']}.{c['schema']}.tiles").groupBy("tileset", "tile_type", "encoding").count().orderBy("tileset").collect()
     for r in rows:
         say(f"VIEW tiles: {r.tileset} {r.tile_type} {r.encoding or '-'} {r['count']} tiles")

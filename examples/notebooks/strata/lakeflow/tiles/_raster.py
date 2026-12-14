@@ -361,14 +361,44 @@ def write_raster_tileset(spark, frame, table, tileset, tile_type, metadata=None)
     return gbx_tiles_write(df, table, mode=mode, tileset_col="tileset", payload_col="bytes", tile_type=tile_type, metadata=metadata)
 
 
+# The scale tier's tile tables, one view row set each: table -> (tile type, encoding, time column). The timelapse table holds one
+# tileset (`naip_lease_a`) for every NAIP year, keyed by `year`; the view names each year's slice `<tileset>_<year>`, the name of its archive.
+# The staging tables of those writers (`scale_tiles_naip_p<k>`, `scale_tiles_png_*_render`) are not tile tables and are never listed.
+SCALE_TABLES = {
+    "scale_tiles_mvt": ("mvt", None, None),
+    "scale_tiles_png": ("png", None, None),
+    "scale_tiles_terrain": ("png", TERRAIN_ENCODING, None),
+    "scale_tiles_naip": ("webp", None, None),
+    "scale_tiles_timelapse": ("webp", None, "year"),
+}
+# Every tile table the view `tiles` reads, in order: a table that does not exist yet is left out.
+VIEW_TABLES = (*TABLE_OF_TYPE.values(), TERRAIN_TABLE, *SCALE_TABLES)
+
+
+def view_part(catalog, schema, table):
+    """One `SELECT` of the view `tiles`: the table's rows with their `tile_type`, `encoding`, and (a time-keyed table) the year in the tileset name."""
+    if table == TERRAIN_TABLE:
+        kind, enc, time_col = "png", TERRAIN_ENCODING, None
+    elif table in SCALE_TABLES:
+        kind, enc, time_col = SCALE_TABLES[table]
+    else:
+        kind, enc, time_col = next(k for k, v in TABLE_OF_TYPE.items() if v == table), None, None
+    enc_sql = f"'{enc}'" if enc else "CAST(NULL AS STRING)"
+    tileset = f"concat(tileset, '_', CAST({time_col} AS STRING)) AS tileset" if time_col else "tileset"
+    return f"SELECT {tileset}, tile_id, z, x, y, tile, '{kind}' AS tile_type, {enc_sql} AS encoding FROM `{catalog}`.`{schema}`.{table}"
+
+
 def tiles_view_sql(catalog, schema, tables):
     """`CREATE OR REPLACE VIEW tiles`: the tile tables that exist, one row for each tile, with the tile type of its table.
 
-    `encoding` is `terrain-rgb` for the terrain table and NULL for every other tile."""
-    parts = []
-    for t in tables:
-        terrain = t == TERRAIN_TABLE
-        kind = "png" if terrain else next(k for k, v in TABLE_OF_TYPE.items() if v == t)
-        enc = f"'{TERRAIN_ENCODING}'" if terrain else "CAST(NULL AS STRING)"
-        parts.append(f"SELECT tileset, tile_id, z, x, y, tile, '{kind}' AS tile_type, {enc} AS encoding FROM `{catalog}`.`{schema}`.{t}")
+    `encoding` is `terrain-rgb` for the terrain tables and NULL for every other tile. The one builder of the view: the raster, the
+    terrain and the plume tasks and the scale lane all call `publish_tiles_view`, so none of them drops what another added."""
+    parts = [view_part(catalog, schema, t) for t in tables]
     return f"CREATE OR REPLACE VIEW `{catalog}`.`{schema}`.tiles AS\n" + "\nUNION ALL\n".join(parts)
+
+
+def publish_tiles_view(spark, catalog, schema):
+    """Makes the view `tiles` over every tile table that exists now (`VIEW_TABLES`); returns the tables it reads."""
+    tables = [t for t in VIEW_TABLES if spark.catalog.tableExists(f"{catalog}.{schema}.{t}")]
+    spark.sql(tiles_view_sql(catalog, schema, tables))
+    return tables

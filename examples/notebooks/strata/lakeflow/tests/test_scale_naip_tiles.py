@@ -97,3 +97,80 @@ def test_the_low_zooms_read_the_coarse_picture_at_its_own_pixel():
     whole = shapely.geometry.box(*AOI_S.bounds).wkt
     assert _read_bytes(coarse, whole, S.COARSE_RES_M, bands=3) <= CAP
     assert _read_bytes(_Grid(19.2, [2, 4, 8, 16]), whole, S.COARSE_RES_M, bands=3) > CAP  # the picture the overview read made
+
+
+# --- the RGB mosaic: the same tiles as the band select chain, without its five re-encodings -----------------------------------------
+
+
+def _four_band_sources(tmp_path):
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_origin
+
+    rng = np.random.default_rng(5)
+    paths = []
+    for i in range(2):
+        data = rng.integers(20, 250, (4, 400, 400)).astype("uint8")
+        data[:, 30:60, 30:60] = 0  # black: NoData
+        data[0, 100:120, 100:120] = 0  # one channel black: still a pixel
+        p = str(tmp_path / f"naip{i}.tif")
+        with rasterio.open(p, "w", driver="GTiff", width=400, height=400, count=4, dtype="uint8", crs="EPSG:26913", tiled=True, blockxsize=256, blockysize=256,
+                           transform=from_origin(500000.0 + i * 400 * 8, 3600000.0, 8.0, 8.0)) as dst:  # fmt: skip
+            dst.write(data)
+            dst.build_overviews([2, 4])
+        paths.append(p)
+    return paths
+
+
+def _chain(col):
+    from databricks.labs.gbx.rasterx import functions as rx
+    from pyspark.sql import functions as F
+
+    return rx.rst_initnodata(rx.rst_frombands(F.array(rx.rst_band(col, 1), rx.rst_band(col, 2), rx.rst_band(col, 3))))
+
+
+def test_the_rgb_mosaic_gives_the_tiles_of_the_band_select_chain(spark, tmp_path):
+    import morecantile
+    from databricks.labs.gbx.ds._mosaic import mint_vrt
+    from databricks.labs.gbx.rasterx import functions as rx
+    from pyspark.sql import functions as F
+    from shapely.geometry import box as sbox
+
+    paths = _four_band_sources(tmp_path)
+    four = mint_vrt(paths, out=str(tmp_path / "four.vrt"), resolution=8.0, nodata=0)
+    rgb3 = mint_vrt(paths, out=str(tmp_path / "rgb.vrt"), resolution=8.0, nodata=0, bands=[1, 2, 3])
+    tms = morecantile.tms.get("WebMercatorQuad")
+    z, pz = 14, 12
+    mid = tms.tile(-104.9, 32.5, pz)
+    b = tms.bounds(mid)
+    t = tms.bounds(morecantile.Tile(0, 0, z))
+    m = max(t.right - t.left, t.top - t.bottom)
+    job = S.Job(z, pz, mid.x, mid.y, sbox(b.left - m, b.bottom - m, b.right + m, b.top + m).wkt, round(S.pixel_m(z), 3))
+
+    def old(path):  # the chain this replaced, on the four-band mosaic
+        df = spark.createDataFrame([("j", path, job.geom, z, z, job.pz, job.px, job.py)], "job string, path string, geom string, zmin int, zmax int, pz int, px int, py int")
+        df = df.repartition(1, "job").withColumn("tile", _chain(rx.rst_fromfile(F.col("path"), None, F.col("geom"), "EPSG:4326", job.res)))
+        return rx.rst_xyzpyramid(df, "tile", "zmin", "zmax", "WEBP", S.TILE_SIZE, "bilinear", "auto", "pz", "px", "py").select("z", "x", "y", "bytes")
+
+    want = {(r.z, r.x, r.y): bytes(r.bytes) for r in old(four).collect()}
+    got = {(r.z, r.x, r.y): bytes(r.bytes) for r in S.high_frame(spark, rgb3, [job]).collect()}
+    assert got and set(got) == set(want)
+    assert all(got[k] == want[k] for k in want)
+
+
+def test_the_rgb_mosaic_is_minted_once_on_the_grid_of_the_four_band_one(tmp_path):
+    from databricks.labs.gbx.ds._mosaic import mint_vrt
+
+    paths = _four_band_sources(tmp_path)
+    four = str(tmp_path / "naip_2024.vrt")
+    mint_vrt(paths, out=four, resolution=8.0, nodata=0)
+    p = {"mosaic": four, "rgb_mosaic": str(tmp_path / "naip_2024_rgb.vrt")}
+    assert S.mosaic_pixel(four) == 8.0 and not S.rgb_mosaic_current(p["rgb_mosaic"])
+    vrt, made = S.mint_rgb_mosaic(paths, p)
+    assert made and S.rgb_mosaic_current(vrt)
+    assert S.mint_rgb_mosaic(paths, p) == (vrt, False)  # kept
+    import rasterio
+
+    with rasterio.open(four) as a, rasterio.open(vrt) as b:
+        assert (a.width, a.height, a.transform) == (b.width, b.height, b.transform) and a.count == 4 and b.count == 3
+        assert b.nodatavals == (0.0, 0.0, 0.0) and b.overviews(1) == a.overviews(1)

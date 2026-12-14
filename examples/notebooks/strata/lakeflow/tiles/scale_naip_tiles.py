@@ -1,14 +1,17 @@
 """NAIP 2024 over AOI-S (Loving and Ward) as web imagery to its native 0.6 m: the `scale_naip_*` tasks of strata_lf_scale.
 
 The source is the scale tier's 2024 mosaic, `cogs/scale/naip_2024.vrt` (146 COGs, 101.6 GB, four bands, minted with the overview
-factors its members share: the Planetary Computer COGs carry 2 to 32). The picture is red, green and blue by GeoBrix band select
-(`gbx_rst_band` x3, `gbx_rst_frombands`; black is NoData, `gbx_rst_initnodata`), then `gbx_rst_xyzpyramid` as lossy WebP.
+factors its members share: the Planetary Computer COGs carry 2 to 32). The pyramid reads its red, green and blue as a mosaic of its own,
+`cogs/scale/naip_2024_rgb.vrt` (`mint_vrt(bands=[1, 2, 3])`, the same grid, black as NoData, made by the `coarse` step), so a window decodes
+three bands and no band select follows (it was `gbx_rst_band` x3, `gbx_rst_frombands` and `gbx_rst_initnodata`, five re-encodings of
+the window); then `gbx_rst_xyzpyramid` as lossy WebP.
 
 Steps (`--step`):
 
 1. `coarse`   z8-11: the whole AOI-S is a few thousand pixels at z11's 76 m, but the deepest overview of the 0.6 m files (1/32, 19 m)
               would still read a z8 window over the read cap. So GeoBrix makes one coarse RGB picture of AOI-S at 38 m once
               (`raster.naip_picture`, the hero picture's calls) and the low zooms read it: `cogs/scale/naip_2024_rgb_38m.cog`.
+              It also mints the RGB mosaic `cogs/scale/naip_2024_rgb.vrt` the z12-18 windows read.
 2. `pyramid`  part k of n of z12-18: one job per tile of the parent zoom (z-2, and z-3 at z18: a window of 4 or 8 tiles a side plus
               one tile of margin, read through `gbx_rst_fromfile` at the zoom's pixel size from the mosaic's overviews, under the
               read cap); only the tiles that meet AOI-S are kept. Part 1 also renders z8-11 from the coarse picture. Each part writes
@@ -63,7 +66,7 @@ def say(msg):
 
 def paths(c):
     root = f"/Volumes/{c['catalog']}/{c['schema']}/{c['volume']}"
-    return {"mosaic": f"{root}/cogs/scale/naip_2024.vrt", "coarse": f"{root}/cogs/scale/naip_2024_rgb_38m.cog", "cogs": f"{root}/cogs/scale",
+    return {"mosaic": f"{root}/cogs/scale/naip_2024.vrt", "rgb_mosaic": f"{root}/cogs/scale/naip_2024_rgb.vrt", "coarse": f"{root}/cogs/scale/naip_2024_rgb_38m.cog", "cogs": f"{root}/cogs/scale",
             "tiles": f"{root}/tiles"}  # fmt: skip
 
 
@@ -119,16 +122,39 @@ def aoi_s(spark, c):
     return unary_union([shapely.from_wkt(r["wkt"]) for r in rows])
 
 
-def rgb(col):
-    """Red, green and blue of a NAIP tile by GeoBrix band select, black as NoData: the hero picture's calls on one window."""
-    from databricks.labs.gbx.rasterx import functions as rx
-    from pyspark.sql import functions as F
+def mosaic_pixel(vrt):
+    """The pixel size in metres of a VRT's grid, from its GeoTransform (the RGB mosaic is minted on the grid of the four-band one)."""
+    import re
 
-    return rx.rst_initnodata(rx.rst_frombands(F.array(rx.rst_band(col, 1), rx.rst_band(col, 2), rx.rst_band(col, 3))))
+    with open(vrt, encoding="utf-8") as fh:
+        m = re.search(r"<GeoTransform>\s*[^,]+,\s*([^,]+),", fh.read())
+    return abs(float(m.group(1)))
+
+
+def rgb_mosaic_current(vrt):
+    """Whether the RGB mosaic is there with three bands and the overview list its members share."""
+    import re
+
+    if not os.path.exists(vrt):
+        return False
+    with open(vrt, encoding="utf-8") as fh:
+        xml = fh.read()
+    return len(re.findall(r"<VRTRasterBand ", xml)) == 3 and "<OverviewList" in xml
+
+
+def mint_rgb_mosaic(files, p):
+    """`cogs/scale/naip_2024_rgb.vrt`: the red, green and blue of the 2024 files on the grid of `naip_2024.vrt`, black (0) as NoData,
+    unless it is there already."""
+    from databricks.labs.gbx.ds._mosaic import mint_vrt
+
+    if rgb_mosaic_current(p["rgb_mosaic"]):
+        return p["rgb_mosaic"], False
+    mint_vrt(files, out=p["rgb_mosaic"], resolution=mosaic_pixel(p["mosaic"]), nodata=0, bands=[1, 2, 3])
+    return p["rgb_mosaic"], True
 
 
 def high_frame(spark, path, jobs):
-    """`(z, x, y, bytes)` of the jobs: each window read at its zoom's pixel size, RGB, `gbx_rst_xyzpyramid` for its zoom, rooted at its parent (the tiles of its margin are not rendered)."""
+    """`(z, x, y, bytes)` of the jobs: each window read at its zoom's pixel size from the RGB mosaic `path`, `gbx_rst_xyzpyramid` for its zoom, rooted at its parent (the tiles of its margin are not rendered)."""
     from databricks.labs.gbx.rasterx import functions as rx
     from pyspark.sql import functions as F
     from tiles import _raster as T
@@ -138,7 +164,7 @@ def high_frame(spark, path, jobs):
     for res in sorted({j.res for j in jobs}):
         rows = [(f"{j.z}_{j.pz}_{j.px}_{j.py}", path, j.geom, j.z, j.z, j.pz, j.px, j.py) for j in jobs if j.res == res]
         df = spark.createDataFrame(rows, "job string, path string, geom string, zmin int, zmax int, pz int, px int, py int")
-        df = df.repartition(max(1, len(rows)), "job").withColumn("tile", rgb(rx.rst_fromfile(F.col("path"), None, F.col("geom"), "EPSG:4326", res)))
+        df = df.repartition(max(1, len(rows)), "job").withColumn("tile", rx.rst_fromfile(F.col("path"), None, F.col("geom"), "EPSG:4326", res))
         out = rx.rst_xyzpyramid(df, "tile", "zmin", "zmax", "WEBP", TILE_SIZE, "bilinear", "auto", "pz", "px", "py")
         parts.append(out.select("z", "x", "y", "bytes"))
     frame = parts[0]
@@ -169,6 +195,9 @@ def coarse(spark, c):
     files = [r["path"] for r in spark.table(f"{c['catalog']}.{c['schema']}.scale_rasters").where("kind = 'naip' AND vintage = '2024'").select("path").collect()]
     if not files:
         raise SystemExit("scale_rasters has no 2024 NAIP. Fix: run the scale_rasters task first.")
+    t0 = time.time()
+    vrt, made = mint_rgb_mosaic(files, p)
+    say(f"RGB MOSAIC {vrt}: {'minted' if made else 'is current: kept'} ({time.time() - t0:.0f}s)")
     if R.picture_is_current(p["coarse"], aoi.bounds, res=COARSE_RES_M):
         say(f"COARSE {p['coarse']} is current: kept")
         return p["coarse"]
@@ -190,7 +219,7 @@ def pyramid(spark, c, part, parts):
     from tiles import _raster as T
 
     p = paths(c)
-    for need in (p["mosaic"], p["coarse"]):
+    for need in (p["rgb_mosaic"], p["coarse"]):
         if not os.path.exists(need):
             raise SystemExit(f"{need} is not there. Fix: run scale_rasters and scale_naip_coarse first.")
     aoi = aoi_s(spark, c)
@@ -200,7 +229,7 @@ def pyramid(spark, c, part, parts):
         by_z[j.z] = by_z.get(j.z, 0) + 1
     say(f"PYRAMID part {part} of {parts}: {len(mine)} jobs {dict(sorted(by_z.items()))}{' and z8-11 from the coarse picture' if part == 1 else ''}")
     t0 = time.time()
-    frame = keep_aoi(spark, high_frame(spark, p["mosaic"], mine), aoi, *HIGH)
+    frame = keep_aoi(spark, high_frame(spark, p["rgb_mosaic"], mine), aoi, *HIGH)
     if part == 1:
         frame = frame.unionByName(keep_aoi(spark, low_frame(spark, p["coarse"]), aoi, *LOW))
     stage = f"{c['catalog']}.{c['schema']}.{TABLE}_p{part}"

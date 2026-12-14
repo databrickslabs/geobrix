@@ -2226,3 +2226,12 @@ def test_over_the_leaf_limit_a_cloud_leaf_is_still_read(tmp_path, server, monkey
     monkeypatch.setenv(_gdal_policy.LEAF_CHECK_ENV, "8")
     with pytest.raises((RemotePathError, VrtRefused)):
         _gdal_policy.read_scope(vrt)
+    # a name the read could not list in full is refused before the walk reads it (here another bucket's object)
+    other = _write(
+        tmp_path / "o.vrt",
+        _vrt(_source(f"/vsis3/o{bucket}/vsis3/{bucket}/evil.tif")),
+    )
+    server.hits()
+    with pytest.raises(RemotePathError):
+        _gdal_policy.read_scope(other)
+    assert not any(f"/o{bucket}/" in h for h in server.hits())

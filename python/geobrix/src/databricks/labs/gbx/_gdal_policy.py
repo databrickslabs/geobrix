@@ -2358,7 +2358,8 @@ class _Walk:
             for i, target in enumerate(dict.fromkeys(targets)):
                 data_path(target, what)
                 _listable(target, what)
-                self.keys |= cloud_keys(target)
+                # a cloud object the read could not list in full is refused before the walk reads its first bytes
+                self.keys |= _allow_scope(cloud_keys(target))
                 if target not in self.seen:
                     follow.append((target, i))
         return follow

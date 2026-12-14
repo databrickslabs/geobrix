@@ -556,11 +556,11 @@ def test_a_summarized_folder_is_sized_from_one_listing_and_its_pixels_from_the_v
     monkeypatch.setattr(X, "walk_stats", lambda path, workers=32: (_ for _ in ()).throw(AssertionError(f"walked {path}")))
     monkeypatch.setattr(X, "raster_files", lambda path: (_ for _ in ()).throw(AssertionError(f"header reads under {path}")))
     calls = []
-    size, files, pixels, note = X.summarized_stats(str(folder), _lister(calls))
+    size, files, pixels, copies, note = X.summarized_stats(str(folder), _lister(calls))
     # the VRT, a and b count; the hidden scratch folder does not; one listing call per data folder
     assert (files, size) == (3, 300 + 500 + len((folder / "slope_1m.vrt").read_text()))
     assert pixels == 1024 * 1024 + 1024 * 500  # the raw source outside cogs/scale is counted by its own object
-    assert len(calls) == 3 and "listing" in note
+    assert copies == 0 and len(calls) == 3 and "listing" in note
 
 
 def test_the_volume_rows_take_cogs_scale_from_the_listing_when_there_is_one(tmp_path):
@@ -576,3 +576,221 @@ def test_the_volume_rows_take_cogs_scale_from_the_listing_when_there_is_one(tmp_
 def test_the_timelapse_imagery_counts_as_raster_and_its_tasks_are_known():
     assert X.classify_path("raw/scale/timelapse")[1] == "raster" and X.classify_table("scale_tiles_timelapse")[1] == "tiles"
     assert all(X.known_step(k) for k in ("scale_timelapse_land", "scale_timelapse_pictures_p3", "scale_timelapse_tiles"))
+
+
+# --- each dataset counted once ---------------------------------------------------------------------------------------------
+
+FIXTURE = Path(__file__).parent / "fixtures" / "scale_stats_objects.json"
+
+
+def _last_run(now=False):
+    """The 191 objects the last dev run measured before the counting rules, as `scale_stats` rows (the counting columns at their defaults), and its tilesets.
+
+    That run took the tiles of `tiles_*` tables only; `now=True` gives the tiles the task takes now: the rows of every `tiles_*` and `scale_tiles_*` table, and of
+    a Lakebase copy of one."""
+    import json
+
+    data = json.loads(FIXTURE.read_text())
+    stats = [
+        X.row(tuple(o["act"].split(",")), o["asset_class"], o["object"], o["kind"], o["bytes"], o["rows"], o["files"],
+              o["rows"] if now and o["kind"] == "table" and X.TILE_TABLE.match(o["object"].removeprefix("lakebase/")) else o["tiles"], "x", None, NOW, pixels=o["pixels"])
+        for o in data["objects"]
+    ]
+    return stats, {k: tuple(v) for k, v in data["tilesets"].items()}
+
+
+def _by(stats):
+    return {r["object"]: r for r in stats}
+
+
+def test_the_last_runs_telemetry_vector_and_tile_copies_are_each_counted_once():
+    stats, tilesets = _last_run(now=True)
+    X.decide_counts(stats, tilesets)
+    by = _by(stats)
+    # bronze lands the same records as silver: the silver table counts, the bronze one is storage only
+    assert by["bronze_scale_overture_building"]["counts_rows"] == 0 and by["bronze_scale_overture_building"]["copy_of"] == "silver_scale_buildings"
+    assert by["silver_scale_buildings"]["counts_rows"] == 1 and by["silver_scale_buildings"]["rule"] == "dataset"
+    assert by["bronze_scale_leases_blm"]["copy_of"] == by["bronze_scale_leases_glo"]["copy_of"] == "silver_scale_leases"
+    # the readings land in telemetry_raw and are unpacked into telemetry: 29,067,316 rows twice
+    assert by["telemetry_raw"]["counts_rows"] == 0 and by["telemetry_raw"]["copy_of"] == "telemetry" and by["telemetry"]["counts_rows"] == 1
+    # a tile archive is the copy of the tileset its Delta table holds: every one of the 29 has one
+    archives = [r for r in stats if r["kind"] == "archive"]
+    assert len(archives) == 29 and all(r["rule"] == "tile_archive" and r["counts_tiles"] == 0 for r in archives)
+    assert by["tiles/naip_aoi_s.pmtiles"]["copy_of"] == "scale_tiles_naip" and by["tiles/naip_lease_a_2018.pmtiles"]["copy_of"] == "scale_tiles_timelapse"
+    assert "313,339 rows" in by["tiles/naip_aoi_s.pmtiles"]["note"]
+    assert by["tiles_mvt"]["counts_tiles"] == 1 and by["scale_tiles_naip"]["counts_tiles"] == 1
+    # the Lakebase copies are never counted, and each names the Delta table it copies
+    sync = [r for r in stats if r["storage"] == "lakebase"]
+    assert len(sync) == 13 and all(r["counts_rows"] == 0 and r["counts_tiles"] == 0 and r["rule"] == "lakebase_sync" for r in sync)
+    assert by["lakebase/wells_sync"]["copy_of"] == "wells" and by["lakebase/federal_land_sync"]["copy_of"] == "silver_federal_land"
+    assert by["lakebase/aoi_watersheds_sync"]["copy_of"] == "silver_watersheds" and by["lakebase/tiles_mvt_sync"]["copy_of"] == "tiles_mvt"
+    assert by["lakebase/scale_screening_sync"]["copy_of"] == "scale_screening"
+    # the serving copies of a silver table, and its geometry again in bands
+    for name, of in (("wells_h3", "wells"), ("wells_slope", "wells"), ("wells_wkb", "wells"), ("federal_land_wkb", "silver_federal_land"),
+                     ("aoi_watersheds_wkb", "silver_watersheds"), ("lod_roads", "silver_roads"), ("lod_public_land", "silver_public_land")):
+        assert (by[name]["counts_rows"], by[name]["copy_of"]) == (0, of), name
+    assert all(r["rule"] == "pipeline_log" and r["counts_rows"] == 0 for r in stats if r["object"].startswith("event_log_"))
+
+
+def test_the_totals_of_the_last_run_count_each_dataset_once_and_storage_stays_whole():
+    was_stats, _ = _last_run()
+    stats, tilesets = _last_run(now=True)
+    before = {r["object"]: dict(r) for r in stats}
+    by_before = {(r["act"], r["asset_class"]): r for r in X.summarize(was_stats, NOW)}
+    X.decide_counts(stats, tilesets)
+    by = {(r["act"], r["asset_class"]): r for r in X.summarize(stats, NOW)}
+    total, was = by["all", "all"], by_before["all", "all"]
+    # the old rule counted every object: 167,011,916 rows, 1,109,066 tiles
+    assert (was["rows"], was["tiles"]) == (167_011_916, 1_109_066)
+    # bytes, files and objects are physical storage: the rules change none of them
+    assert (total["bytes"], total["files"], total["objects"], total["bytes_unknown"]) == (was["bytes"], was["files"], was["objects"], was["bytes_unknown"])
+    assert total["bytes_delta"] + total["bytes_volume"] == total["bytes"] and total["lakebase_objects"] == 13 and total["lakebase_rows"] == 935_324
+    # rows: the object list, minus what the rules name (bronze, serving copies, bands, the raw landing table, Lakebase, pipeline logs)
+    not_counted = [n for n, r in before.items() if r["kind"] == "table" and (n.startswith(("bronze_", "event_log_", "lod_", "lakebase/")) or n in
+                   ("telemetry_raw", "wells_h3", "wells_slope", "wells_wkb", "federal_land_wkb", "aoi_watersheds_wkb"))]
+    assert total["rows"] == sum(r["rows"] or 0 for n, r in before.items() if r["kind"] == "table" and n not in not_counted)
+    assert total["uncounted_rows"] == sum(before[n]["rows"] or 0 for n in not_counted)
+    assert total["rows"] == 84_975_827 and total["rows"] + total["uncounted_rows"] == was["rows"]
+    # tiles: the nine Delta tile tables, each tileset once; the 29 archives and the Lakebase tile copies are held again
+    delta_tiles = sum(r["rows"] for n, r in before.items() if r["kind"] == "table" and X.TILE_TABLE.match(n) and not n.startswith("lakebase/"))
+    assert total["tiles"] == delta_tiles == 719_013  # the archives and the Lakebase copies hold the same tiles again
+    assert total["uncounted_tiles"] == 719_013 + sum(r["rows"] for n, r in before.items() if n.startswith("lakebase/") and X.TILE_TABLE.match(n.removeprefix("lakebase/")))
+    # a class and an act show the same rule: the vector class of the engines act no longer holds the bronze copies
+    assert by["engines", "vector"]["rows"] < by_before["engines", "vector"]["rows"] and by["engines", "vector"]["bytes"] == by_before["engines", "vector"]["bytes"]
+
+
+def test_a_copy_no_rule_knows_is_reported_and_the_last_run_has_none():
+    stats, tilesets = _last_run()
+    # undecided, every copy counts and the same row counts show it (the guard names them); decided, none is left
+    assert any("telemetry" in g and "telemetry_raw" in g for g in X.suspect_copies(stats))
+    X.decide_counts(stats, tilesets)
+    assert X.suspect_copies(stats) == []
+    # a new serving copy that no rule names holds the rows of its source and is caught by that
+    stats.append(X.row(("basin",), "vector", "wells_new_copy", "table", 1, 213_057, 1, None, "x", None, NOW))
+    X.decide_counts(stats, tilesets)
+    assert X.suspect_copies(stats) == [["wells", "wells_new_copy"]]
+
+
+def test_every_bronze_table_has_a_rule_and_a_silver_table_unless_it_only_feeds_one():
+    stats, tilesets = _last_run()
+    X.decide_counts(stats, tilesets)
+    bronze = [r for r in stats if r["object"].startswith("bronze_")]
+    assert len(bronze) == 31 and all(r["rule"] == "bronze" and r["counts_rows"] == 0 for r in bronze)
+    # the Railroad Commission's operator, permit and wellbore tables join into `wells`: they feed it, they are not a copy of it
+    assert {r["object"] for r in bronze if r["copy_of"] is None} == {"bronze_rrc_operators", "bronze_rrc_permits", "bronze_rrc_wellbore"}
+    names = {r["object"] for r in stats}
+    assert set(X.BRONZE_TO_SILVER.values()) <= names  # every silver table an entry names exists in the last run
+
+
+def test_an_archive_of_a_tileset_no_tile_table_holds_counts_and_an_unread_table_leaves_its_archives_counted():
+    arch = X.row(("raster",), "tiles", "tiles/new.pmtiles", "archive", 5, None, 1, 40, "x", None, NOW)
+    table = X.row(("raster",), "tiles", "tiles_png", "table", 5, 40, 1, 40, "x", None, NOW)
+    X.decide_counts([arch, table], {"other": ("tiles_png", 40)})
+    assert arch["counts_tiles"] == 1 and arch["rule"] == "dataset" and arch["copy_of"] is None
+    X.decide_counts([arch, table], {"new": ("tiles_png", 40)})
+    assert arch["counts_tiles"] == 0 and arch["copy_of"] == "tiles_png"
+
+
+def test_a_bronze_table_whose_silver_table_is_not_there_has_no_copy_of():
+    bronze = X.row(("basin",), "vector", "bronze_pipelines", "table", 1, 5, 1, None, "x", None, NOW)
+    X.decide_counts([bronze], {})
+    assert bronze["counts_rows"] == 0 and bronze["copy_of"] is None
+    silver = X.row(("basin",), "vector", "silver_pipelines", "table", 1, 5, 1, None, "x", None, NOW)
+    X.decide_counts([bronze, silver], {})
+    assert bronze["copy_of"] == "silver_pipelines" and silver["counts_rows"] == 1
+
+
+def test_the_copy_names_agree_with_what_the_serving_task_makes():
+    from serving import _serving
+
+    for sync, spec in _serving.LAKEBASE_SOURCES.items():
+        assert X.LAKEBASE_OF[sync] == X.SERVING_COPIES[spec["source"]], sync
+    assert X.SERVING_COPIES[_serving.WELLS_H3] == X.SERVING_COPIES[_serving.WELLS_SLOPE] == "wells"
+    assert [n for n, _ in X.COUNT_RULES] == ["lakebase_sync", "tile_archive", "bronze", "raw_landing", "serving_copy", "lod_band", "pipeline_log"]
+    assert all(callable(f) and f.__doc__ for _, f in X.COUNT_RULES)  # each rule says what it counts and why
+
+
+def test_the_tilesets_come_from_the_tile_tables_and_a_time_keyed_table_names_each_year():
+    class Df:
+        def __init__(self, cols):
+            self.columns = cols
+
+    cols = {"tiles_png": ["tile_id", "tileset"], "scale_tiles_timelapse": ["tile_id", "tileset", "year"], "tiles_other": ["a"]}
+    groups = {"tiles_png": [{"tileset": "slope", "n": 7}], "scale_tiles_timelapse": [{"tileset": "naip_lease_a", "year": 2012, "n": 5}, {"tileset": "naip_lease_a", "year": 2014, "n": 5}]}
+
+    class Sp:
+        def table(self, name):
+            return Df(cols[name.split(".")[-1].strip("`")])
+
+        def sql(self, q):
+            table = q.split(" FROM ")[1].split(" GROUP")[0].split(".")[-1].strip("`")
+            return N(collect=lambda: groups[table])
+
+    stats = [X.row(("raster",), "tiles", n, "table", 1, 1, 1, 1, "x", None, NOW) for n in (*cols, "silver_x")]
+    stats.append(X.row(("raster",), "tiles", "lakebase/tiles_png_sync", "table", None, 7, None, 7, "count", None, NOW))
+    assert X.tile_sets(Sp(), "c.s", stats) == {"slope": ("tiles_png", 7), "naip_lease_a_2012": ("scale_tiles_timelapse", 5), "naip_lease_a_2014": ("scale_tiles_timelapse", 5)}
+
+    class Bad(Sp):
+        def table(self, name):
+            raise RuntimeError("gone")
+
+    assert X.tile_sets(Bad(), "c.s", stats) == {}
+
+
+def test_the_summary_splits_bytes_by_where_they_live_and_shows_what_it_does_not_count():
+    stats = [
+        X.row(("basin",), "vector", "silver_x", "table", 100, 10, 2, None, "x", None, NOW),
+        X.row(("basin",), "vector", "bronze_x", "table", 40, 12, 1, None, "x", None, NOW),
+        X.row(("basin",), "vector", "raw/x", "volume", 60, None, 3, None, "x", None, NOW),
+        X.row(("basin",), "vector", "lakebase/silver_x_sync", "table", None, 10, None, None, "count", None, NOW),
+        X.row(("raster",), "tiles", "tiles/a.pmtiles", "archive", 7, None, 1, 9, "x", None, NOW),
+        X.row(("raster",), "tiles", "tiles_a", "table", 20, 9, 1, 9, "x", None, NOW),
+        X.row(("raster",), "raster", "cogs/c", "volume", 5, None, 1, None, "x", None, NOW, pixels=50, copy_pixels=30),
+    ]
+    X.decide_counts(stats, {"a": ("tiles_a", 9)})
+    t = {(r["act"], r["asset_class"]): r for r in X.summarize(stats, NOW)}["all", "all"]
+    assert (t["bytes"], t["bytes_delta"], t["bytes_volume"], t["bytes_unknown"]) == (232, 160, 72, 1)
+    assert (t["rows"], t["uncounted_rows"], t["lakebase_objects"], t["lakebase_rows"]) == (19, 22, 1, 10)
+    assert (t["tiles"], t["uncounted_tiles"], t["pixels"], t["uncounted_pixels"], t["files"]) == (9, 9, 50, 30, 9)
+
+
+def test_a_file_that_a_cog_folder_holds_again_is_a_copy_and_two_files_of_one_object_are_not(tmp_path):
+    raw = tmp_path / "raw"
+    cogs = tmp_path / "cogs"
+    (raw / "a").mkdir(parents=True)
+    (cogs / "p1").mkdir(parents=True)
+    (cogs / "p2").mkdir(parents=True)
+    (raw / "a" / "d.tif").write_bytes(b"1" * 100)  # pixels are the file's bytes in these tests
+    (cogs / "p1" / "d.tif").write_bytes(b"1" * 100)  # the COG copy of d: the same name, the same pixels
+    (cogs / "p1" / "e.tif").write_bytes(b"1" * 60)
+    (cogs / "p2" / "e.tif").write_bytes(b"1" * 60)  # another file of the same object with the same name: its own raster
+    (raw / "a" / "f.tif").write_bytes(b"1" * 30)
+    (cogs / "p1" / "f.tif.cog").write_bytes(b"1" * 30)  # a COG copy named <name>.tif.cog is the same name
+    cache, seen = {}, set()
+    assert X.count_pixels(X.raster_files(str(raw)), cache, seen) == (130, 0, 0)
+    assert X.count_pixels(X.raster_files(str(cogs)), cache, seen) == (120, 130, 0)
+
+
+def test_a_warped_sidecar_and_a_cog_copy_in_a_mosaic_folder_are_not_counted(tmp_path):
+    folder = tmp_path / "cogs" / "scale"
+    for d in ("dem_cog", "dem_cog_warped_ab", "slope"):
+        (folder / d).mkdir(parents=True)
+
+    def src(path, w, h):
+        return (f'<ComplexSource><SourceFilename relativeToVRT="1">{path}</SourceFilename><SourceBand>1</SourceBand>'
+                f'<SrcRect xOff="0" yOff="0" xSize="{w}" ySize="{h}" /><DstRect xOff="0" yOff="0" xSize="{w}" ySize="{h}" /></ComplexSource>')  # fmt: skip
+
+    def vrt(name, *sources, bands=1):
+        body = "".join(f'<VRTRasterBand band="{b}">{"".join(sources)}</VRTRasterBand>' for b in range(1, bands + 1))
+        (folder / name).write_text(f'<VRTDataset rasterXSize="9" rasterYSize="9">{body}</VRTDataset>')
+
+    for f in ("dem_cog/t1.tif", "dem_cog_warped_ab/w.tif", "slope/s1.tif"):
+        (folder / f).write_bytes(b"1")
+    vrt("dem_cog.vrt", src("dem_cog/t1.tif", 10, 10), src("dem_cog_warped_ab/w.tif", 12, 12))  # a mosaic and its warped sidecar
+    vrt("slope.vrt", src("slope/s1.tif", 10, 10), src("slope/s1.tif", 10, 10), bands=1)  # the same rectangle listed twice is one
+    vrt("slope_again.vrt", src("slope/s1.tif", 10, 10))  # a second mosaic of the same file adds nothing
+    seen = {("t1.tif", 100)}  # the raw folder counted t1.tif: dem_cog/t1.tif is its COG copy
+    size, files, pixels, copies, note = X.summarized_stats(str(folder), _lister([]), seen)
+    assert pixels == 100  # slope/s1.tif once
+    assert copies == 100 + 144 and "not counted" in note
+    assert ("s1.tif", 100) in seen

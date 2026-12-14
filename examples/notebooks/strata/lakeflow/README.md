@@ -366,8 +366,8 @@ Run order: `scale_manifest`, then the NAIP and DEM parts together with the vecto
 
 `scale_stats` (also a task of the main job, after `genie`) measures every table, Volume folder and tile archive the demo uses and writes three tables with plain columns, so Lakehouse//RT reads them:
 
-- `scale_stats`: one row for each object, with `act`, `asset_class`, `object`, `kind` (table, volume, archive), `bytes`, `rows`, `files`, `tiles`, how it was measured and when. Bytes of a Delta table are from `DESCRIBE DETAIL`, rows from `count(*)` (Delta answers it from its file statistics). `DESCRIBE DETAIL` refuses a materialized view, so its bytes are those of the Delta table that holds its rows (its pipeline's backing table at the same location; `source` says `backing_table`).
-- `scale_summary`: the totals for each act and asset class, each act, and the demo.
+- `scale_stats`: one row for each object, with `act`, `asset_class`, `object`, `kind` (table, volume, archive), `bytes`, `rows`, `files`, `pixels`, `tiles`, how it was measured, how it was counted and when. Bytes of a Delta table are from `DESCRIBE DETAIL`, rows from `count(*)` (Delta answers it from its file statistics). `DESCRIBE DETAIL` refuses a materialized view, so its bytes are those of the Delta table that holds its rows (its pipeline's backing table at the same location; `source` says `backing_table`).
+- `scale_summary`: the totals for each act and asset class, each act, and the demo. Bytes and files are every object's (physical storage, split into `bytes_delta` and `bytes_volume`); rows, tiles and pixels count each dataset once, not bronze, a serving copy, a Lakebase sync or a PMTiles archive of a tile table. Each object's row says how it was counted (`counts_rows`, `counts_tiles`, `counts_pixels`, `copy_of`, `rule`); `serving/DATA_IN_PLAY.md` has the rules.
 - `bigger_runs`: the longest successful run of each task, with the data it read, its seconds, and its DBUs and cost where `system.billing.usage` can be read. A run's bill is attached only when it ran that one task.
 
 ## Tests

@@ -22,7 +22,10 @@ Where each number comes from:
   also gives its addressed tile count, read from the 127-byte header.
 - Pixels (width x height x bands) of a raster object: the header of each raster file under it (rasterio; a `.vrt` mosaic is not
   counted, it holds the same pixels as its files). A FILE table (`rasters`, `scale_rasters`, `silver_scale_rasters`) shows the pixels of the files its rows
-  name; the summary does not add those again. Tiles: the rows of a `tiles_*` table, the header count of an archive.
+  name; the summary does not add those again. A raster that a COG folder holds again (the same file name and pixels as one counted before it) or a warped
+  sidecar of a mosaic is a copy: its pixels are in `copy_pixels`, not in `pixels`. Tiles: the rows of a `tiles_*` or `scale_tiles_*` table, the header count of an archive.
+- What counts: bytes and files are physical storage, every object counts. Rows, tiles and pixels count each dataset once (`COUNT_RULES`): not bronze, a
+  serving copy, a Lakebase sync or a PMTiles archive of a tile table. See `DATA_IN_PLAY.md` next to this file.
 - Cost: a task that ran alone in its run is that run's bill (`usage_metadata.job_run_id`); a pipeline task is its update's bill
   (`dlt_update_id`); a run of several tasks is billed as a whole, so its row carries the run's bill and no task share.
 
@@ -53,11 +56,13 @@ STATS_TABLE, SUMMARY_TABLE, RUNS_TABLE, COST_TABLE = "scale_stats", "scale_summa
 COPY_MARK = "strata.scale_copy_from"
 STATS_DDL = (
     "act STRING, asset_class STRING, object STRING, kind STRING, bytes BIGINT, rows BIGINT, files BIGINT, pixels BIGINT, tiles BIGINT, "
-    "source STRING, note STRING, measured_at TIMESTAMP"
+    "source STRING, note STRING, storage STRING, counts_rows BIGINT, counts_tiles BIGINT, counts_pixels BIGINT, copy_pixels BIGINT, copy_of STRING, "
+    "rule STRING, measured_at TIMESTAMP"
 )
 SUMMARY_DDL = (
     "act STRING, asset_class STRING, objects BIGINT, bytes BIGINT, rows BIGINT, files BIGINT, pixels BIGINT, tiles BIGINT, "
-    "bytes_unknown BIGINT, measured_at TIMESTAMP"
+    "bytes_unknown BIGINT, bytes_delta BIGINT, bytes_volume BIGINT, lakebase_objects BIGINT, lakebase_rows BIGINT, uncounted_rows BIGINT, "
+    "uncounted_tiles BIGINT, uncounted_pixels BIGINT, measured_at TIMESTAMP"
 )
 RUNS_DDL = (
     "step STRING, job STRING, run_id BIGINT, scale STRING, started_at TIMESTAMP, seconds DOUBLE, input_bytes BIGINT, input_rows BIGINT, "
@@ -84,22 +89,37 @@ COMMENTS = {
             "tiles": "Tiles of a tile table (one row each) or addressed tiles of a PMTiles archive",
             "source": "How it was measured: describe_detail, inventory, volume_walk, pmtiles_header, or count with file_headers",
             "note": "What a NULL means, or a difference between two ways of measuring",
+            "storage": "Where the bytes live: delta (a Delta table), volume (Volume files and tile archives) or lakebase (a synced Postgres copy, no size measured)",
+            "counts_rows": "1 when the object's rows are counted in the totals, 0 when its rows are held in another object (bronze, a copy, a pipeline log). Bytes and files always count",
+            "counts_tiles": "1 when the object's tiles are counted in the totals, 0 for a copy of a tile table (an archive of it, a Lakebase sync)",
+            "counts_pixels": "1 when the pixels of the object's raster files are counted, 0 for a table (a FILE table names files a Volume object counts)",
+            "copy_pixels": "Pixels of the object's raster files that are held again and not counted: a warped sidecar of a mosaic, a COG copy of a file counted elsewhere",
+            "copy_of": "The dataset this object copies or refines (its silver table, its Delta tile table, the table a Lakebase table syncs); NULL when it is a dataset itself",
+            "rule": "The named rule that set counts_rows, counts_tiles and copy_of (dataset when none applies)",
             "measured_at": "When the task measured it (UTC)",
         },
     ),
     SUMMARY_TABLE: (
         "The totals of scale_stats for each act and asset class, and for all of an act (asset_class all) and of the demo (act all). "
-        "An object shown by two acts counts in both; the act all rows count each object once.",
+        "An object shown by two acts counts in both; the act all rows count each object once. Bytes and files are those of every object. "
+        "Rows, tiles and pixels count each dataset once (see counts_rows, counts_tiles and counts_pixels in scale_stats).",
         {
             "act": "An act id, or all",
             "asset_class": "vector, raster, telemetry, tiles, serving, or all",
             "objects": "Objects counted",
             "bytes": "Bytes of the objects whose size is known",
-            "rows": "Rows of the tables",
-            "files": "Files of the Volume folders and archives",
-            "pixels": "Pixels of the raster files (Volume objects; a FILE table names the same files and is not added again)",
-            "tiles": "Tiles stored: the tile tables and the PMTiles archives, each copy counted",
+            "rows": "Rows of the tables, each dataset once: not bronze, a copy, a Lakebase sync or a pipeline log",
+            "files": "Files of the Delta tables, the Volume folders and the archives",
+            "pixels": "Pixels of the raster files, each raster once (Volume objects; a FILE table, a warped sidecar and a COG copy are not added again)",
+            "tiles": "Tiles stored, each tileset once: the Delta tile tables, not their PMTiles archives or Lakebase copies",
             "bytes_unknown": "Objects whose size is not known (not in bytes)",
+            "bytes_delta": "Of bytes: the Delta tables",
+            "bytes_volume": "Of bytes: the Volume files (rasters, raw sources and tile archives)",
+            "lakebase_objects": "Lakebase tables synced from Delta: copies, their size is not measured",
+            "lakebase_rows": "Rows held in those Lakebase copies (not in rows)",
+            "uncounted_rows": "Rows held in objects that are not counted in rows (bronze, copies, Lakebase syncs, pipeline logs)",
+            "uncounted_tiles": "Tiles held in tile archives and Lakebase copies (not in tiles)",
+            "uncounted_pixels": "Pixels held again in sidecars and COG copies (not in pixels)",
             "measured_at": "When the task measured it (UTC)",
         },
     ),
@@ -223,6 +243,173 @@ def classify_path(rel):
     return ("engines",), "serving", "volume"
 
 
+# --- what counts: each dataset once ---------------------------------------------------------------------------------------------
+
+# Bytes and files are physical storage, so every object counts in them. Rows, tiles and pixels are about the data, so a dataset is counted once, at
+# the layer the demo serves it from, and each object carries the decision: `counts_rows`, `counts_tiles` and `counts_pixels` (1 or 0), `copy_of` (the
+# dataset it copies or refines) and `rule` (the name of the rule below that decided). A new kind of copy is a new rule with a test;
+# `suspect_copies` also names, on every run, the counted tables that hold the same number of rows, which is how a copy no rule knows shows up.
+COUNTED = {"counts_rows": 1, "counts_tiles": 1}
+NOT_COUNTED = {"counts_rows": 0, "counts_tiles": 0}
+
+# the Lakebase table that serves a Delta table: `<name>_sync` copies the Delta table `<name>` unless named here (its source is a WKB copy)
+LAKEBASE_OF = {"wells_sync": "wells", "federal_land_sync": "silver_federal_land", "aoi_watersheds_sync": "silver_watersheds"}
+# the serving copies of a silver or gold table: the same rows, one column added or changed (an H3 cell, a slope, the geometry as WKB)
+SERVING_COPIES = {
+    "wells_h3": "wells",
+    "wells_slope": "wells",
+    "wells_wkb": "wells",
+    "federal_land_wkb": "silver_federal_land",
+    "aoi_watersheds_wkb": "silver_watersheds",
+}
+# a bronze table and the silver table that refines it; a bronze table with no entry feeds a silver table by a join (the Railroad Commission's
+# operator and permit tables), and has a rule but no copy_of
+BRONZE_TO_SILVER = {
+    "bronze_wells_tx": "wells",
+    "bronze_wells_nm": "wells",
+    "bronze_wbd_hu4": "silver_watersheds",
+    "bronze_wbd_hu8": "silver_watersheds",
+    "bronze_wbd_hu12": "silver_watersheds",
+    "bronze_padus_nm": "silver_federal_land",
+    "bronze_padus_tx": "silver_public_land",
+    "bronze_glo_psf": "silver_public_land",
+    "bronze_nmslo_trust": "silver_public_land",
+    "bronze_ul_sections": "silver_public_land",
+    "bronze_pipelines": "silver_pipelines",
+    "bronze_overture_roads": "silver_roads",
+    "bronze_emit_plumes": "silver_emit_plumes",
+    "bronze_scale_wells_tx": "silver_scale_wells",
+    "bronze_scale_wells_nm": "silver_scale_wells",
+    "bronze_scale_pipelines_rrc": "silver_scale_pipelines",
+    "bronze_scale_pipelines_eia": "silver_scale_pipelines",
+    "bronze_scale_leases_blm": "silver_scale_leases",
+    "bronze_scale_leases_glo": "silver_scale_leases",
+    "bronze_scale_surveys": "silver_scale_surveys",
+    "bronze_scale_overture_building": "silver_scale_buildings",
+    "bronze_scale_overture_connector": "silver_scale_connectors",
+    "bronze_scale_overture_infrastructure": "silver_scale_infrastructure",
+    "bronze_scale_overture_place": "silver_scale_places",
+    "bronze_scale_overture_segment": "silver_scale_roads",
+    "bronze_scale_overture_water": "silver_scale_water",
+    "bronze_scale_naip": "silver_scale_rasters",
+    "bronze_scale_dem1m": "silver_scale_rasters",
+}
+TILE_TABLE = re.compile(r"^(scale_)?tiles_")
+
+
+def _rule_lakebase_sync(r, ctx):
+    """A Lakebase table synced from Delta holds the rows of its Delta table again: nothing of it counts (its bytes are not measured at all)."""
+    if r["storage"] != "lakebase":
+        return None
+    sync = r["object"].removeprefix("lakebase/")
+    return {**NOT_COUNTED, "copy_of": LAKEBASE_OF.get(sync, sync.removesuffix(SYNC_SUFFIX))}
+
+
+def _rule_tile_archive(r, ctx):
+    """A PMTiles archive holds the tiles of a tileset that a Delta tile table holds as rows: the table counts, the archive is its copy.
+    An archive of a tileset no tile table holds is the only copy, and counts."""
+    if r["kind"] != "archive":
+        return None
+    held = ctx["tilesets"].get(r["object"].rsplit("/", 1)[-1].removesuffix(".pmtiles"))
+    if not held:
+        return None
+    return {**NOT_COUNTED, "copy_of": held[0]}
+
+
+def _rule_bronze(r, ctx):
+    """A bronze table is the landed form of a silver table: its rows are counted once, in the silver or gold table the demo serves."""
+    if r["kind"] != "table" or not r["object"].startswith("bronze_"):
+        return None
+    target = BRONZE_TO_SILVER.get(r["object"])
+    return {**NOT_COUNTED, "copy_of": target if target in ctx["tables"] else None}
+
+
+def _rule_raw_landing(r, ctx):
+    """`telemetry_raw` is the table the readings land in; `telemetry` is the same rows with the payload unpacked."""
+    if r["kind"] == "table" and r["object"] == "telemetry_raw" and "telemetry" in ctx["tables"]:
+        return {**NOT_COUNTED, "copy_of": "telemetry"}
+    return None
+
+
+def _rule_serving_copy(r, ctx):
+    """A serving copy of a silver or gold table has its rows: counted once, in the table it copies."""
+    target = SERVING_COPIES.get(r["object"]) if r["kind"] == "table" else None
+    return {**NOT_COUNTED, "copy_of": target} if target in ctx["tables"] else None
+
+
+def _rule_lod_band(r, ctx):
+    """`lod_<x>` is a silver table's geometry again in four simplified bands, for the tile builders: the features are counted once, in `silver_<x>`."""
+    if r["kind"] == "table" and r["object"].startswith("lod_") and f"silver_{r['object'][4:]}" in ctx["tables"]:
+        return {**NOT_COUNTED, "copy_of": f"silver_{r['object'][4:]}"}
+    return None
+
+
+def _rule_pipeline_log(r, ctx):
+    """A pipeline's event log is bookkeeping of the pipeline, not data of the demo (its bytes are still storage)."""
+    return {**NOT_COUNTED, "copy_of": None} if r["kind"] == "table" and r["object"].startswith("event_log_") else None
+
+
+# in this order: the first that answers decides
+COUNT_RULES = (
+    ("lakebase_sync", _rule_lakebase_sync),
+    ("tile_archive", _rule_tile_archive),
+    ("bronze", _rule_bronze),
+    ("raw_landing", _rule_raw_landing),
+    ("serving_copy", _rule_serving_copy),
+    ("lod_band", _rule_lod_band),
+    ("pipeline_log", _rule_pipeline_log),
+)
+
+
+def decide_counts(stats, tilesets=None):
+    """Set `counts_rows`, `counts_tiles`, `copy_of` and `rule` of each `scale_stats` row by `COUNT_RULES`, and return the rows.
+
+    `tilesets` is `{tileset: (tile table, tiles)}` of the Delta tile tables (`tile_sets`). A row no rule answers is a dataset of its own."""
+    ctx = {"tilesets": tilesets or {}, "tables": {r["object"] for r in stats if r["kind"] == "table" and r["storage"] == "delta"}}
+    for r in stats:
+        for name, rule in COUNT_RULES:
+            got = rule(r, ctx)
+            if got is not None:
+                r.update(got, rule=name)
+                break
+        else:
+            r.update(COUNTED, copy_of=None, rule="dataset")
+        if r["rule"] == "tile_archive":
+            held = ctx["tilesets"][r["object"].rsplit("/", 1)[-1].removesuffix(".pmtiles")]
+            r["note"] = "; ".join(x for x in (r.get("note"), f"the tiles are those of `{held[0]}` ({held[1]:,} rows)") if x)
+    return stats
+
+
+def suspect_copies(stats, min_rows=10_000):
+    """`[[object, ...]]`: the counted tables that hold the same number of rows (at least `min_rows`). Two datasets with the same count are rare; a copy no rule knows
+    is the usual reason, so each group is printed and a test keeps the last run's list empty."""
+    by = {}
+    for r in stats:
+        if r["kind"] == "table" and r["counts_rows"] and (r["rows"] or 0) >= min_rows:
+            by.setdefault(r["rows"], []).append(r["object"])
+    return [sorted(v) for v in by.values() if len(v) > 1]
+
+
+def tile_sets(spark, fq, stats):
+    """`{tileset: (tile table, tiles)}` read from the tile tables of the stats rows (`tiles_*`, `scale_tiles_*`). A time-keyed table (a `year` column) names
+    each slice `<tileset>_<year>`, as its archive is named. A table that cannot be read gives none, and its archives count."""
+    out = {}
+    for r in stats:
+        name = r["object"]
+        if r["kind"] != "table" or r["storage"] != "delta" or not TILE_TABLE.match(name):
+            continue
+        try:
+            cols = spark.table(f"{fq}.`{name}`").columns
+            if "tileset" not in cols:
+                continue
+            keys = ["tileset", "year"] if "year" in cols else ["tileset"]
+            for g in spark.sql(f"SELECT {', '.join(keys)}, count(*) AS n FROM {fq}.`{name}` GROUP BY {', '.join(keys)}").collect():
+                out[f"{g['tileset']}_{g['year']}" if len(keys) == 2 else g["tileset"]] = (name, int(g["n"]))
+        except Exception as exc:  # noqa: BLE001 - the archives of an unread table count instead
+            say(f"TILESETS {name}: not read ({type(exc).__name__}: {str(exc)[:120]}); its archives count")
+    return out
+
+
 # --- measuring ----------------------------------------------------------------------------------------------------------
 
 
@@ -307,6 +494,33 @@ def pixels_of(paths, cache, workers=16):
             cache.update(dict(pool.map(one, todo)))
     got = [cache[p] for p in paths]
     return sum(g for g in got if g), sum(1 for g in got if g is None)
+
+
+def raster_key(path, pixels):
+    """What makes two raster files one raster: the same file name and the same pixels (a COG copy of a file keeps its name and its grid; some are named
+    `<name>.tif.cog`, and that is the same name)."""
+    name = os.path.basename(path)
+    return (name[: -len(".cog")] if name.lower().endswith((".tif.cog", ".tiff.cog")) else name), pixels
+
+
+def count_pixels(paths, cache, seen, workers=16):
+    """`(counted, copies, unreadable)` over raster files: a file whose name and pixels are already in `seen` (a raster another object counted) is a copy, and its
+    pixels are in `copies`, not `counted`. `seen` is added to, so the objects of one run are counted in the order they are given."""
+    pixels_of(paths, cache, workers)
+    known = set(seen)  # what other objects counted: two files of one object with the same name (one in each part folder) are two rasters
+    counted = copies = bad = 0
+    for p in paths:
+        px = cache.get(p)
+        if not px:
+            bad += px is None
+            continue
+        key = raster_key(p, px)
+        if key in known:
+            copies += px
+        else:
+            seen.add(key)
+            counted += px
+    return counted, copies, bad
 
 
 def table_names(spark, fq):
@@ -405,7 +619,7 @@ def table_rows(spark, fq, now, workers=8, cache=None):
     out = []
     for name, (size, n, nfiles, source, note) in got:
         acts, cls = classify_table(name)
-        tiles = n if name.startswith("tiles_") else None
+        tiles = n if TILE_TABLE.match(name) else None
         pixels = None
         if name in FILE_TABLES:
             try:
@@ -438,11 +652,14 @@ def sync_rows(spark, catalog, now, schema="public"):
             note = "a Lakebase (Postgres) table synced from Delta: no Delta size"
         except Exception as exc:  # noqa: BLE001 - a row with a note, not a stop
             n, note = None, f"not counted: {type(exc).__name__}: {str(exc)[:120]}"
-        out.append(row(acts, cls, f"lakebase/{name}", "table", None, n, None, None, "count", note, now))
+        tiles = n if TILE_TABLE.match(name) else None
+        out.append(row(acts, cls, f"lakebase/{name}", "table", None, n, None, tiles, "count", note, now))
     return out
 
 
-def row(acts, cls, obj, kind, size, rows_, files, tiles, source, note, now, pixels=None):
+def row(acts, cls, obj, kind, size, rows_, files, tiles, source, note, now, pixels=None, copy_pixels=None):
+    """One `scale_stats` row. The counting columns start as 'a dataset of its own' (`decide_counts` sets them from the rules); a table's pixels are
+    never counted (a FILE table names files a Volume object counts)."""
     return {
         "act": ",".join(acts),
         "asset_class": cls,
@@ -455,6 +672,12 @@ def row(acts, cls, obj, kind, size, rows_, files, tiles, source, note, now, pixe
         "tiles": None if tiles is None else int(tiles),
         "source": source,
         "note": note,
+        "storage": "lakebase" if obj.startswith("lakebase/") else ("delta" if kind == "table" else "volume"),
+        **COUNTED,
+        "counts_pixels": 0 if kind == "table" else 1,
+        "copy_pixels": None if copy_pixels is None else int(copy_pixels),
+        "copy_of": None,
+        "rule": "dataset",
         "measured_at": now,
     }
 
@@ -497,33 +720,62 @@ def listing_stats(lister, path):
     return total, files
 
 
-def vrt_pixels(vrt_path, inside):
-    """Pixels of the sources of a VRT that lie under `inside` (bands x the width x height of each source rectangle), from its XML alone:
-    the mosaic's own files, counted once even where they overlap, and nothing for a source elsewhere (counted by its own object)."""
+def vrt_members(vrt_path, inside):
+    """`{path: pixels}` of the sources of a VRT that lie under `inside` (bands x the width x height of each source rectangle), from its XML alone: the
+    mosaic's own files, each source rectangle once (a repeat of the same rectangle of the same band is one), and nothing for a source elsewhere
+    (counted by its own object)."""
     import xml.etree.ElementTree as ET
 
     root = ET.parse(vrt_path).getroot()
     base = os.path.dirname(os.path.abspath(vrt_path))
     inside = os.path.abspath(inside)
-    total = 0
-    for band in root.iter("VRTRasterBand"):
+    members, once = {}, set()
+    for band_no, band in enumerate(root.iter("VRTRasterBand")):
         for src in band:
             name, rect = src.find("SourceFilename"), src.find("SrcRect")
             if name is None or rect is None or not (name.text or "").strip():
                 continue
             text = name.text.strip()
             path = os.path.normpath(os.path.join(base, text)) if name.get("relativeToVRT") == "1" or not os.path.isabs(text) else text
-            if path.startswith(inside + os.sep):
-                total += int(float(rect.get("xSize", 0))) * int(float(rect.get("ySize", 0)))
-    return total
+            if not path.startswith(inside + os.sep):
+                continue
+            x, y = int(float(rect.get("xSize", 0))), int(float(rect.get("ySize", 0)))
+            if (band_no, path, rect.get("xOff"), rect.get("yOff"), x, y) in once:
+                continue
+            once.add((band_no, path, rect.get("xOff"), rect.get("yOff"), x, y))
+            members[path] = members.get(path, 0) + x * y
+    return members
 
 
-def summarized_stats(path, lister):
-    """`(bytes, files, pixels, note)` of a SUMMARIZED folder: one listing for the bytes and files, the VRTs in it for the pixels."""
+def vrt_pixels(vrt_path, inside):
+    """Pixels of the sources of a VRT that lie under `inside` (see `vrt_members`)."""
+    return sum(vrt_members(vrt_path, inside).values())
+
+
+def summarized_stats(path, lister, seen=None):
+    """`(bytes, files, pixels, copy_pixels, note)` of a SUMMARIZED folder: one listing for the bytes and files, the VRTs in it for the pixels.
+
+    A mosaic's pixels are those of its member files, each counted once across all the VRTs of the folder. A member in a `_warped` folder is a reprojected
+    sidecar of a mosaic and a member whose name and pixels are in `seen` is a COG copy of a raster another object counted: both are `copy_pixels`."""
+    seen = set() if seen is None else seen
     size, files = listing_stats(lister, path)
     vrts = sorted(os.path.join(path, n) for n in os.listdir(path) if n.endswith(".vrt"))
-    pixels = sum(vrt_pixels(v, path) for v in vrts)
-    return size, files, pixels, f"sized from one Files API listing; pixels from the source rectangles of {len(vrts)} mosaic VRT(s) in it"
+    members = {}
+    for v in vrts:
+        for m, px in vrt_members(v, path).items():
+            members[m] = max(members.get(m, 0), px)
+    known = set(seen)
+    pixels = copies = 0
+    for m, px in sorted(members.items()):
+        key = raster_key(m, px)
+        if any("_warped" in part for part in os.path.relpath(m, path).split(os.sep)[:-1]) or key in known:
+            copies += px
+        else:
+            seen.add(key)
+            pixels += px
+    note = (f"sized from one Files API listing; pixels from the source rectangles of {len(vrts)} mosaic VRT(s) in it, each file once"
+            + (f"; {copies} pixels of warped sidecars and COG copies of other rasters are not counted" if copies else ""))
+    return size, files, pixels, copies, note
 
 
 def files_api_lister(w):
@@ -536,18 +788,21 @@ def files_api_lister(w):
 
 
 def volume_rows(root, inv, now, cache=None, lister=None):
-    """The `scale_stats` rows of the Volume: `raw/<source>` (a source of the land inventory takes its bytes), `raw/scale/<folder>`, `cogs/*`, `tiles/*.pmtiles`, `replay`."""
+    """The `scale_stats` rows of the Volume: `raw/<source>` (a source of the land inventory takes its bytes), `raw/scale/<folder>`, `cogs/*`, `tiles/*.pmtiles`, `replay`.
+
+    The raw folders come first, so a raster the COG folders hold again (the same name and pixels) is the COG's copy: its pixels are in `copy_pixels`."""
     out = []
     cache = {} if cache is None else cache
+    seen = set()
 
     def add(rel, size_override=None, source="volume_walk"):
         path = os.path.join(root, rel)
         t0 = time.time()
         acts, cls, kind = classify_path(rel)
         if rel in SUMMARIZED and lister is not None and os.path.isdir(path):
-            size, files, pixels, note = summarized_stats(path, lister)
-            out.append(row(acts, cls, rel, kind, size, None, files, None, "files_api_listing", note, now, pixels=pixels))
-            print(f"VOLUME {rel}: {files} files, {size} bytes, {pixels} pixels, from a listing ({time.time() - t0:.1f}s)", flush=True)
+            size, files, pixels, copies, note = summarized_stats(path, lister, seen)
+            out.append(row(acts, cls, rel, kind, size, None, files, None, "files_api_listing", note, now, pixels=pixels, copy_pixels=copies))
+            print(f"VOLUME {rel}: {files} files, {size} bytes, {pixels} pixels ({copies} in copies), from a listing ({time.time() - t0:.1f}s)", flush=True)
             return
         size, files = _retry(lambda: walk_stats(path))
         note = None
@@ -558,13 +813,15 @@ def volume_rows(root, inv, now, cache=None, lister=None):
         tiles = None
         if kind == "archive" and rel.endswith(".pmtiles"):
             tiles, source = _retry(lambda: pmtiles_tiles(path)), "pmtiles_header"
-        pixels = None
+        pixels = copies = None
         if cls == "raster" and kind == "volume":
-            pixels, bad = pixels_of(raster_files(path), cache)
+            pixels, copies, bad = count_pixels(raster_files(path), cache, seen)
             if bad:
                 note = "; ".join(x for x in (note, f"pixels: {bad} file(s) did not open") if x)
-        out.append(row(acts, cls, rel, kind, size, None, files, tiles, source, note, now, pixels=pixels))
-        print(f"VOLUME {rel}: {files} files, {size} bytes{'' if pixels is None else f', {pixels} pixels'} ({time.time() - t0:.1f}s)", flush=True)
+            if copies:
+                note = "; ".join(x for x in (note, f"{copies} pixels are COG copies of rasters another object counts: not counted here") if x)
+        out.append(row(acts, cls, rel, kind, size, None, files, tiles, source, note, now, pixels=pixels, copy_pixels=copies))
+        print(f"VOLUME {rel}: {files} files, {size} bytes{'' if pixels is None else f', {pixels} pixels ({copies} in copies)'} ({time.time() - t0:.1f}s)", flush=True)
 
     raw = os.path.join(root, "raw")
     if os.path.isdir(raw):
@@ -586,21 +843,38 @@ def volume_rows(root, inv, now, cache=None, lister=None):
 
 
 def summarize(stats, now):
-    """The `scale_summary` rows: each act and asset class, each act in all, and the whole demo."""
+    """The `scale_summary` rows: each act and asset class, each act in all, and the whole demo.
+
+    Bytes, files and objects are those of every object (physical storage), split by where they live. Rows, tiles and pixels are those of the objects that
+    count them (`counts_rows`, `counts_tiles`, `counts_pixels`); what the others hold is in the `uncounted_*` columns, so a copy is shown, not hidden."""
     buckets = {}
+    zero = {"objects": 0, "bytes": 0, "rows": 0, "files": 0, "pixels": 0, "tiles": 0, "bytes_unknown": 0, "bytes_delta": 0, "bytes_volume": 0,
+            "lakebase_objects": 0, "lakebase_rows": 0, "uncounted_rows": 0, "uncounted_tiles": 0, "uncounted_pixels": 0}
 
     def put(act, cls, r):
-        b = buckets.setdefault((act, cls), {"objects": 0, "bytes": 0, "rows": 0, "files": 0, "pixels": 0, "tiles": 0, "bytes_unknown": 0})
+        b = buckets.setdefault((act, cls), dict(zero))
         b["objects"] += 1
         if r["bytes"] is None:
             b["bytes_unknown"] += 1
         else:
             b["bytes"] += r["bytes"]
-        b["rows"] += r["rows"] or 0
+            b["bytes_delta" if r.get("storage", "delta" if r["kind"] == "table" else "volume") == "delta" else "bytes_volume"] += r["bytes"]
         b["files"] += r["files"] or 0
+        if r.get("counts_rows", 1):
+            b["rows"] += r["rows"] or 0
+        else:
+            b["uncounted_rows"] += r["rows"] or 0
+        if r.get("counts_tiles", 1):
+            b["tiles"] += r.get("tiles") or 0
+        else:
+            b["uncounted_tiles"] += r.get("tiles") or 0
         # a FILE table names the files a Volume object already counts: its pixels are not added again
-        b["pixels"] += 0 if r["kind"] == "table" else (r.get("pixels") or 0)
-        b["tiles"] += r.get("tiles") or 0
+        if r.get("counts_pixels", 0 if r["kind"] == "table" else 1):
+            b["pixels"] += r.get("pixels") or 0
+        b["uncounted_pixels"] += r.get("copy_pixels") or 0
+        if r.get("storage") == "lakebase":
+            b["lakebase_objects"] += 1
+            b["lakebase_rows"] += r["rows"] or 0
 
     for r in stats:
         for act in r["act"].split(","):
@@ -1061,12 +1335,19 @@ def main(argv=None):
         vol = volume_rows(root, inventory_bytes(spark, fq), now, cache, lister=files_api_lister(WorkspaceClient()))
         stats = table_rows(spark, fq, now, cache=cache) + vol + sync_rows(spark, ns.lakebase_catalog or f"{c['schema']}_lb", now, ns.lakebase_schema or "public")
         say(f"MEASURED {len(stats)} objects in {time.time() - t0:.0f}s")
+        decide_counts(stats, tile_sets(spark, fq, stats))
+        for rule in sorted({r["rule"] for r in stats}):
+            hit = [r for r in stats if r["rule"] == rule]
+            say(f"RULE {rule:<14} {len(hit):>4} objects {sum(r['rows'] or 0 for r in hit):>14,} rows {sum(r['tiles'] or 0 for r in hit):>10,} tiles")
+        for group in suspect_copies(stats):
+            say(f"SUSPECT COPIES: {', '.join(group)} hold the same number of rows and all count. Fix: if one copies another, add a rule to COUNT_RULES.")
         write_table(spark, fq, STATS_TABLE, stats, STATS_DDL)
         write_table(spark, fq, SUMMARY_TABLE, summarize(stats, now), SUMMARY_DDL)
         for r in spark.table(f"{fq}.{SUMMARY_TABLE}").where("asset_class = 'all'").orderBy("act").collect():
             say(
                 f"TOTAL {r['act']:<13} {r['objects']:>4} objects {r['bytes'] or 0:>16,} bytes {r['rows'] or 0:>14,} rows "
-                f"{r['files'] or 0:>7,} files {r['pixels'] or 0:>17,} pixels {r['tiles'] or 0:>10,} tiles"
+                f"{r['files'] or 0:>7,} files {r['pixels'] or 0:>17,} pixels {r['tiles'] or 0:>10,} tiles "
+                f"(held again, not counted: {r['uncounted_rows'] or 0:,} rows, {r['uncounted_tiles'] or 0:,} tiles, {r['uncounted_pixels'] or 0:,} pixels)"
             )
         if ns.rt_warehouse_id:
             rt_read_check(ns.rt_warehouse_id, fq)

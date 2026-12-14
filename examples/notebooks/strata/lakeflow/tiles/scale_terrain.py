@@ -356,11 +356,21 @@ def aoi_s_4326(spark, c):
     return unary_union([shapely.from_wkt(r["wkt"]) for r in rows])
 
 
-def jobs_for(path, aoi):
-    """The jobs of zooms 8 to 14 over `aoi`: the low zooms read the whole mosaic at 100 m, from z11 one job per z11 tile meeting `aoi`."""
+DEM_ROOT_ZOOM = 12  # the terrain jobs' root: a z12 tile and a z14 margin, read at the zoom's pixel size
+
+
+def dem_jobs(path, aoi):
+    """The terrain jobs of the 1 m mosaic over `aoi`: one for each z12 tile meeting it and each zoom of `ZOOMS`, rooted at that tile
+    (`_terrain.window_job`: its window, a margin of one z14 tile, read at the zoom's pixel size). The mosaic lays the 10 m DEM under
+    the 1 m tiles, so a window decodes from both: a z11 window read at 1/8 for z14 was 68.8 MB, over the read cap; a z12 one is about
+    20 MB."""
+    import morecantile
+    from shapely.geometry import box
     from tiles import _terrain as X
 
-    return [j for z in range(ZOOMS[0], ZOOMS[1] + 1) for j in X.zoom_jobs(path, z, aoi.bounds, [aoi])]
+    tms = morecantile.tms.get("WebMercatorQuad")
+    roots = [t for t in tms.tiles(*aoi.bounds, [DEM_ROOT_ZOOM]) if box(*tms.bounds(t)).intersects(aoi)]
+    return [X.window_job(path, t, z) for z in range(ZOOMS[0], ZOOMS[1] + 1) for t in roots]
 
 
 OVERLAY_COARSE_RES_M = 8.0  # the coarse overlay z12 reads: its tiles have a 32 m pixel, and the 1 m overlay's only overview is 2 m
@@ -372,8 +382,8 @@ def overlay_jobs(path, aoi, coarse=None):
     zoom. z13-14 from the 1 m overlay `path`: one job per z13 tile meeting `aoi`, a margin of one z16 tile, read at the z14 pixel
     (the overlay's 2 m overview, its only one: its 1024-pixel COGs share no coarser). z12 from `coarse`, the overlay at 8 m
     (`overlay_coarse`): one job per z12 tile. A z12 tile is 8.35 km, 4,176 pixels of 4 bands at 2 m, 70 MB with no margin:
-    over the read cap, so it cannot come from the 1 m overlay. The DEM's jobs (`jobs_for`, a z11 window at full size from z13)
-    suit a 10 m raster, not this one."""
+    over the read cap, so it cannot come from the 1 m overlay. The basin DEM's jobs (`_terrain.zoom_jobs`, a z11 window at full size
+    from z13) suit a 10 m raster, not this one."""
     from shapely.geometry import box
     from tiles import _raster as T
 
@@ -475,7 +485,7 @@ def tiles(spark, c):
     say("DEM COGs: start")
     dem = dem_cogs(spark, c)
     say(f"DEM {dem}: the 1 m tiles as COGs with overviews ({time.time() - t0:.0f}s)")
-    terrain_jobs = jobs_for(dem, aoi)
+    terrain_jobs = dem_jobs(dem, aoi)
     say(f"TERRAIN pyramid: start, {len(terrain_jobs)} jobs")
     frame = terrain_frame_all(spark, terrain_jobs, aoi)
     meta = {"name": TERRAIN_TILESET, "description": "Terrain-RGB of the 3DEP 1 m DEM over Loving and Ward counties", "attribution": X.ATTRIBUTION}

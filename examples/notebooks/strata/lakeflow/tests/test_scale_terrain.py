@@ -12,15 +12,13 @@ from tiles import scale_terrain as S
 AOI = box(-103.8, 31.4, -103.0, 31.9)  # about Loving and Ward
 
 
-def test_each_zoom_reads_windows_of_z11_tiles_at_its_pixel_size_from_z12():
-    jobs = S.jobs_for("dem.vrt", AOI)
+def test_each_zoom_reads_windows_of_z12_tiles_at_its_pixel_size():
+    jobs = S.dem_jobs("dem.vrt", AOI)
     assert {j.zmin for j in jobs} == set(range(12, 15)) and all(j.zmin == j.zmax for j in jobs)
     for z in range(12, 15):
         mine = [j for j in jobs if j.zmin == z]
-        assert mine and all(j.geom and j.owner[0] == X.PARENT_ZOOM for j in mine)
+        assert mine and all(j.geom and j.owner[0] == S.DEM_ROOT_ZOOM for j in mine)
         assert {j.res for j in mine} == {round(X.pixel_m(z), 3)}
-    # the coarsest window: a z11 tile and a z14 tile of margin each side, read at z12's pixel size (32 m) from the 1/8 (8 m) overview
-    assert round(X.pixel_m(12)) == 32
 
 
 def test_a_vrt_minted_before_the_overview_list_is_minted_again(tmp_path):
@@ -395,3 +393,31 @@ def test_the_terrain_mosaic_reads_the_10m_dem_where_no_1m_tile_has_a_height(tmp_
     from land.scale_task import vrt_members
 
     assert vrt_members(vrt) == ["dem_10m.cog", one.name]  # the 10 m DEM first
+
+
+def test_every_terrain_job_reads_its_window_under_the_cap_with_the_underlay():
+    """dem1m_cog.vrt: 1 m, Float32, an <OverviewList> of 2 to 32, and the 10 m DEM under the 1 m tiles across every window (a warped
+    member the read counts at the same level): a window decodes twice its pixels at the level its resolution picks. A z11 window read
+    at 1/8 for z14 was 68.8 MB; the jobs are rooted at z12."""
+    import math
+
+    import shapely
+    from databricks.labs.gbx.pyrx.core.cog_ranges import pick_overview
+    from rasterio.warp import transform_bounds
+
+    class Grid:
+        res = (1.0, 1.0)
+
+        def overviews(self, band):
+            return [2, 4, 8, 16, 32]
+
+    aoi = box(-103.99, 31.08, -102.79, 32.0)
+    jobs = S.dem_jobs("/v/dem1m_cog.vrt", aoi)
+    assert {j.zmin for j in jobs} == {12, 13, 14} and all(j.owner[0] == 12 and j.zmin == j.zmax for j in jobs)
+    worst = 0
+    for j in jobs:
+        level = pick_overview(Grid(), j.res)
+        px = 1.0 * (1 if level is None else Grid().overviews(1)[level])
+        w, s_, e, n = transform_bounds("EPSG:4326", "EPSG:26913", *shapely.from_wkt(j.geom).bounds, densify_pts=21)
+        worst = max(worst, math.ceil((e - w) / px) * math.ceil((n - s_) / px) * 4 * 2)  # Float32, the 1 m tiles and the underlay
+    assert worst <= 64 * 2**20, worst / 1e6

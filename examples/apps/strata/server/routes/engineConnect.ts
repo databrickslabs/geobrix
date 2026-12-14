@@ -1,0 +1,229 @@
+// What it takes to connect to each tile engine, from the app's own configuration: the endpoint or object, the identity, the grants, the protocol, the
+// query, a snippet, and the live state of what can be asked cheaply. Nothing here is a secret: a token, a client secret and a password are never read,
+// and the service principal is shown by the start of its application id.
+import type express from "express";
+import { sendError } from "../http.js";
+import { appCaches } from "../cache/registry.js";
+import type { StrataConfig } from "../config.js";
+import type { TileSourceName } from "../tiles/types.js";
+
+export interface LiveFact {
+  label: string;
+  value: string;
+  /** true: fine, false: a problem, absent: just a fact. */
+  ok?: boolean;
+}
+
+export interface EngineConnect {
+  id: TileSourceName;
+  title: string;
+  summary: string;
+  /** What it connects to, from the app's configuration. */
+  endpoint: { label: string; value: string }[];
+  /** Who connects, and how the credential is made. */
+  identity: string[];
+  /** What the identity needs. */
+  grants: string[];
+  /** The client and protocol. */
+  protocol: string[];
+  /** What the engine runs for a tile. */
+  query: string;
+  snippet: { lang: string; code: string };
+  live: LiveFact[];
+  /** A line about what this engine does not do. */
+  limits?: string;
+}
+
+export interface ConnectDeps {
+  cfg: StrataConfig;
+  /** The workspace host and the app's identity; absent without a workspace (a local run). */
+  auth?: () => { host: string; authHeaders: () => Promise<Headers> };
+  env: Record<string, string | undefined>;
+  /** A short fact about the Volume archive, read with the app's own route (the header of one archive). */
+  volumeFact?: () => Promise<string>;
+  fetch?: typeof fetch;
+  now?: () => number;
+}
+
+/** The start of an id, never the whole of it. */
+export function redactId(id: string | undefined): string {
+  return id ? `${id.slice(0, 8)}...` : "(set by Databricks Apps)";
+}
+
+const LIVE_TTL_MS = 15_000;
+
+async function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  let t: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([p, new Promise<never>((_, rej) => (t = setTimeout(() => rej(new Error("timed out")), ms)))]);
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+export function makeEngineConnect(deps: ConnectDeps) {
+  const { cfg, env } = deps;
+  const doFetch = deps.fetch ?? fetch;
+  const now = deps.now ?? (() => Date.now());
+  let held: { at: number; value: EngineConnect[] } | null = null;
+  appCaches.register("engines.connect-live", "the live state shown on the engine cards (warehouse state, kept 15 seconds)", () => {
+    const n = held ? 1 : 0;
+    held = null;
+    return n;
+  });
+
+  const host = (): string => {
+    try {
+      return deps.auth?.().host ?? "https://<workspace>";
+    } catch {
+      return "https://<workspace>";
+    }
+  };
+
+  async function warehouseFact(id: string | undefined, what: string): Promise<LiveFact[]> {
+    if (!id) return [{ label: what, value: "not set in this app", ok: false }];
+    if (!deps.auth) return [{ label: what, value: `${id} (no workspace to ask)` }];
+    try {
+      const a = deps.auth();
+      const res = await withTimeout(doFetch(`${a.host.replace(/\/$/, "")}/api/2.0/sql/warehouses/${encodeURIComponent(id)}`, { headers: await a.authHeaders() }), 4000);
+      if (!res.ok) return [{ label: what, value: `${id}, state unknown (${res.status})` }];
+      const w = (await res.json()) as { state?: string; name?: string; cluster_size?: string; warehouse_type?: string; enable_serverless_compute?: boolean };
+      const kind = [w.warehouse_type, w.cluster_size, w.enable_serverless_compute ? "serverless" : ""].filter(Boolean).join(", ");
+      return [{ label: what, value: `${w.name ?? id} (${kind}) is ${w.state ?? "unknown"}`, ok: w.state === "RUNNING" }];
+    } catch (e) {
+      return [{ label: what, value: `${id}, state unknown (${e instanceof Error ? e.message : String(e)})` }];
+    }
+  }
+
+  async function lakebaseFact(): Promise<LiveFact[]> {
+    const ep = cfg.lakebaseEndpoint;
+    if (!ep) return [{ label: "Lakebase", value: "the app has no postgres resource", ok: false }];
+    if (!deps.auth) return [{ label: "Lakebase endpoint", value: ep }];
+    try {
+      const a = deps.auth();
+      const res = await withTimeout(doFetch(`${a.host.replace(/\/$/, "")}/api/2.0/postgres/${ep.replace(/^\//, "")}`, { headers: await a.authHeaders() }), 4000);
+      if (!res.ok) return [{ label: "Lakebase compute", value: `state unknown (${res.status})` }];
+      const e = (await res.json()) as { status?: { current_state?: string; suspend_timeout_duration?: string; autoscaling_limit_min_cu?: number; autoscaling_limit_max_cu?: number } };
+      const s = e.status ?? {};
+      const cu = s.autoscaling_limit_min_cu !== undefined ? `${s.autoscaling_limit_min_cu}-${s.autoscaling_limit_max_cu} CU` : "";
+      return [{ label: "Lakebase compute", value: [s.current_state ?? "unknown", cu, s.suspend_timeout_duration ? `suspends after ${s.suspend_timeout_duration} idle` : ""].filter(Boolean).join(", "), ok: s.current_state === "ACTIVE" || s.current_state === "IDLE" }];
+    } catch (e) {
+      return [{ label: "Lakebase compute", value: `state unknown (${e instanceof Error ? e.message : String(e)})` }];
+    }
+  }
+
+  async function build(): Promise<EngineConnect[]> {
+    const h = host();
+    const tiles = `${cfg.schemaFqn}.tiles`;
+    const sp = redactId(env.DATABRICKS_CLIENT_ID);
+    const catalog = cfg.catalog ?? "<catalog>";
+    const tileSql = `SELECT tile, tile_type FROM ${tiles} WHERE tile_id = :tile_id AND tileset = :tileset`;
+    const [dbsql, rt, lake, vol] = await Promise.all([
+      warehouseFact(cfg.warehouseId, "SQL warehouse"),
+      warehouseFact(cfg.rtWarehouseId, "Lakehouse//RT warehouse"),
+      lakebaseFact(),
+      deps.volumeFact ? deps.volumeFact().then((v): LiveFact[] => [{ label: "Archive read", value: v, ok: true }]).catch((e): LiveFact[] => [{ label: "Archive read", value: `failed (${e instanceof Error ? e.message : String(e)})`, ok: false }]) : Promise.resolve<LiveFact[]>([]),
+    ]);
+    const rtLive: LiveFact[] = cfg.rtRecording ? [...rt, { label: "RT answers", value: `from the recording ${cfg.rtRecording}, not a live warehouse`, ok: false }] : rt;
+    const pgHost = env.PGHOST ?? "<endpoint host>";
+    const db = env.PGDATABASE ?? "databricks_postgres";
+    const wells = `${cfg.lakebaseSchema}.${cfg.lakebaseWellsTable ?? "wells_sync"}`;
+    const sheds = `${cfg.lakebaseSchema}.${cfg.lakebaseWatershedsTable ?? "aoi_watersheds_sync"}`;
+    return [
+      {
+        id: "volume",
+        title: "Volume PMTiles",
+        summary: "The reference copy: a PMTiles archive for each tileset on a Unity Catalog Volume, read by range requests. No warehouse.",
+        endpoint: [
+          { label: "Folder", value: cfg.tilesDir ?? "(no tiles folder set)" },
+          { label: "Object", value: `${cfg.tilesDir ?? "<tiles folder>"}/<tileset>.pmtiles` },
+          { label: "API", value: `${h}/api/2.0/fs/files/...` },
+        ],
+        identity: [`The app's service principal (${sp}), signed in by Databricks Apps; the server reads the Files API for the browser (the browser never holds a token).`],
+        grants: [`READ VOLUME on the data volume${cfg.volumeDir ? ` (${cfg.volumeDir})` : ""}: the bundle's data-volume resource gives it`],
+        protocol: ["Files API GET with a Range header: the header, one directory, then the tiles in view", "the pmtiles reader in the browser asks the app's /api/pmtiles route, which the app serves from a range cache"],
+        query: "(none: a byte range of the archive)",
+        snippet: { lang: "bash", code: `curl -H "Authorization: Bearer $TOKEN" -H "Range: bytes=0-16383" \\\n  "${h}/api/2.0/fs/files${cfg.tilesDir ?? "/Volumes/<catalog>/<schema>/<volume>/tiles"}/vector_basin.pmtiles"` },
+        live: vol,
+        limits: "Serves every tileset; the archive's header is also where the tile type and zoom range of every engine come from.",
+      },
+      {
+        id: "dbsql",
+        title: "DBSQL warehouse",
+        summary: "A statement for each tile on a SQL warehouse, over the view of every tile table.",
+        endpoint: [
+          { label: "Warehouse id", value: cfg.warehouseId ?? "(not set)" },
+          { label: "View", value: tiles },
+          { label: "API", value: `${h}/api/2.0/sql/statements` },
+        ],
+        identity: [`The app's service principal (${sp}); the Statement Execution API call carries its OAuth token (the app never stores one)`],
+        grants: ["CAN USE on the warehouse (the bundle's sql-warehouse-id resource)", `USE CATALOG on ${catalog} and USE SCHEMA on ${cfg.schemaFqn}`, `SELECT on ${tiles}`],
+        protocol: ["Statement Execution API, JSON_ARRAY inline", "the statement starts with no wait and is polled; one the route gives up on is cancelled by its id", "the tile comes back as a base64 cell"],
+        query: tileSql,
+        snippet: {
+          lang: "bash",
+          code: `curl -X POST "${h}/api/2.0/sql/statements/" -H "Authorization: Bearer $TOKEN" -d '{\n  "warehouse_id": "${cfg.warehouseId ?? "<id>"}",\n  "statement": "${tileSql}",\n  "parameters": [{"name":"tile_id","value":"123","type":"BIGINT"},{"name":"tileset","value":"naip","type":"STRING"}],\n  "wait_timeout": "0s", "format": "JSON_ARRAY", "disposition": "INLINE"\n}'`,
+        },
+        live: dbsql,
+        limits: "A cold warehouse takes longer than the 1.5 s the route waits, so the Volume serves until it is up.",
+      },
+      {
+        id: "rt",
+        title: "Lakehouse RT",
+        summary: "The same lookup on a Lakehouse//RT warehouse: one synchronous call that waits for the row.",
+        endpoint: [
+          { label: "Warehouse id", value: cfg.rtWarehouseId ?? "(not set)" },
+          { label: "View", value: tiles },
+          { label: "API", value: `${h}/api/2.0/sql/statements` },
+        ],
+        identity: [`The app's service principal (${sp}), as for the SQL warehouse`],
+        grants: ["CAN USE on the RT warehouse (the rt-warehouse-id resource)", `USE CATALOG on ${catalog} and USE SCHEMA on ${cfg.schemaFqn}`, `SELECT on ${tiles}; every table under the view must be one RT can read (no FILE column)`],
+        protocol: ["Statement Execution API, ARROW_STREAM inline", "wait_timeout 5s with on_wait_timeout CANCEL: one round trip, and the server cancels what it waited on"],
+        query: tileSql,
+        snippet: {
+          lang: "bash",
+          code: `curl -X POST "${h}/api/2.0/sql/statements/" -H "Authorization: Bearer $TOKEN" -d '{\n  "warehouse_id": "${cfg.rtWarehouseId ?? "<id>"}",\n  "statement": "${tileSql}",\n  "parameters": [{"name":"tile_id","value":"123","type":"BIGINT"},{"name":"tileset","value":"naip","type":"STRING"}],\n  "wait_timeout": "5s", "on_wait_timeout": "CANCEL", "format": "ARROW_STREAM", "disposition": "INLINE"\n}'`,
+        },
+        live: rtLive,
+      },
+      {
+        id: "lakebase",
+        title: "Lakebase (Postgres + PostGIS)",
+        summary: "Postgres makes the tile: ST_AsMVT over the synced WKB tables, with the Volume's tile for the layers it does not make.",
+        endpoint: [
+          { label: "Endpoint", value: cfg.lakebaseEndpoint ?? "(the app has no postgres resource)" },
+          { label: "Host", value: pgHost },
+          { label: "Database", value: db },
+          { label: "Tables", value: `${wells}, ${sheds}` },
+        ],
+        identity: [`The app's service principal (${sp}) is the Postgres role`, "the password is a short-lived OAuth database credential, made from the app's token and refreshed by AppKit's Lakebase plugin"],
+        grants: ["CAN CONNECT AND CREATE on the postgres resource (the bundle's postgres resource)", `USAGE on schema ${cfg.lakebaseSchema}`, `SELECT on ${wells} and ${sheds}`],
+        protocol: ["Postgres wire protocol over TLS (pg)", "one statement for each tile; the address is bound as $1 $2 $3, and the layers' bytes come back as bytea"],
+        query: `SELECT ST_AsMVT(q, 'wells', 4096, 'geom') FROM (\n  SELECT ST_AsMVTGeom(ST_Transform(geom, 3857), ST_TileEnvelope($1, $2, $3), 4096, 64, true) AS geom, status, operator, state, ...\n  FROM ${wells} WHERE ST_SetSRID(ST_GeomFromWKB(wkb), 4326) && ST_Transform(ST_TileEnvelope($1, $2, $3), 4326)) q`,
+        snippet: { lang: "bash", code: `psql "host=${pgHost} dbname=${db} user=<service principal application id> sslmode=require" \\\n  -W   # the password: databricks postgres generate-database-credential ${cfg.lakebaseEndpoint ?? "<endpoint>"}` },
+        live: lake,
+        limits: "Makes the wells from zoom 10 and the HUC-12 watersheds from zoom 11 of the basin tiles; the other layers and tilesets are the Volume's.",
+      },
+    ];
+  }
+
+  return {
+    async all(): Promise<EngineConnect[]> {
+      if (held && now() - held.at < LIVE_TTL_MS) return held.value;
+      const value = await build();
+      held = { at: now(), value };
+      return value;
+    },
+  };
+}
+
+export function registerEngineConnect(app: express.Application, deps: ConnectDeps): void {
+  const connect = makeEngineConnect(deps);
+  app.get("/api/engines/connect", async (_req, res) => {
+    try {
+      res.json({ engines: await connect.all() });
+    } catch (e) {
+      sendError(res, e);
+    }
+  });
+}

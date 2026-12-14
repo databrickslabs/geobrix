@@ -25,9 +25,10 @@ import { makeReplay, registerReplayRoutes } from "../routes/replay.js";
 import { aoiQueryGuard } from "../routes/aoiQueryGuard.js";
 import { installRehearsal, makeRehearsal, mountFirst } from "../routes/rehearse.js";
 import { registerStrataRoutes } from "../routes/strata.js";
+import { registerEngineConnect } from "../routes/engineConnect.js";
 import { registerAdminRoutes } from "../routes/admin.js";
 import { localRoot } from "../recordingFs.js";
-import { bootRecordingName } from "../config.js";
+import { bootRecordingName, readConfig } from "../config.js";
 import { delayedEngine } from "../tiles/engines.js";
 import { PmtilesVolume } from "../tiles/pmtilesVolume.js";
 import { layersAt } from "../tiles/lakebaseEngine.js";
@@ -88,6 +89,22 @@ registerStrataRoutes(app, {
   volume,
   engines: { dbsql: fakeEngine("dbsql"), rt: fakeEngine("rt"), lakebase: fakeEngine("lakebase") },
   defaults: { strata_schema: "strata" },
+});
+
+// The engine cards: the configuration of a workspace that looks like the dev one, and warehouses and a Lakebase compute that answer from here.
+registerEngineConnect(app, {
+  cfg: readConfig({ STRATA_DATA_VOLUME: "/Volumes/main/strata/data", STRATA_WAREHOUSE_ID: "0123456789abcdef", STRATA_RT_WAREHOUSE_ID: "fedcba9876543210", LAKEBASE_ENDPOINT: "projects/strata/branches/production/endpoints/primary" }),
+  env: { DATABRICKS_CLIENT_ID: "00000000-1111-4222-8333-444444444444", PGHOST: "ep-fixture.database.us-west-2.cloud.databricks.com", PGDATABASE: "databricks_postgres" },
+  auth: () => ({ host: "https://fixture.cloud.databricks.com", authHeaders: async () => new Headers() }),
+  fetch: (async (url: string) => {
+    if (String(url).includes("/sql/warehouses/0123456789abcdef")) return Response.json({ name: "strata-sql", state: "RUNNING", warehouse_type: "PRO", cluster_size: "2X-Small", enable_serverless_compute: true });
+    if (String(url).includes("/sql/warehouses/")) return Response.json({ name: "strata-rt", state: "RUNNING", warehouse_type: "REALTIME", cluster_size: "Small" });
+    return Response.json({ status: { current_state: "ACTIVE", suspend_timeout_duration: "300s", autoscaling_limit_min_cu: 0.5, autoscaling_limit_max_cu: 1 } });
+  }) as unknown as typeof fetch,
+  volumeFact: async () => {
+    const i = await volume.info("vector_basin");
+    return i ? `vector_basin.pmtiles header read: ${i.type}, z${i.minzoom}-${i.maxzoom}` : "vector_basin.pmtiles not found";
+  },
 });
 
 // Acts 3 to 5 against fakes: the replay lands in memory and shows up in the live queries; the engines answer after a

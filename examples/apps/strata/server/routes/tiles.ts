@@ -87,8 +87,11 @@ function decoded(won: Uint8Array | EngineTile): CacheEntry {
   return { bytes: maybeGunzip(tile), type, ...(layers ? { layers } : {}) };
 }
 
-/** The status a tile that no source served answers with: a gap is an empty tile, a failure is an error the map can show. */
-const FAILED_STATUS: Record<string, number> = { timeout: 504, error: 502, unconfigured: 502 };
+/**
+ * The status a tile that no source served answers with when the fallback is off: a gap is an empty tile, a failure is an error the map can show.
+ * Not 502 to 504: the page tries those again (a busy hop), and an engine that already waited its time is not asked three more times.
+ */
+const FAILED_STATUS: Record<string, number> = { timeout: 408, error: 424, unconfigured: 424 };
 
 export function makeTilesRoute(cfg: TilesRouteConfig) {
   const timeoutMs = cfg.timeoutMs ?? FALLBACK_TIMEOUT_MS;

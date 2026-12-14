@@ -5,11 +5,13 @@ import path from "node:path";
 import express from "express";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { presetAoiWkt } from "../aoi";
+import { readConfig } from "../config";
 import { registerAppkitCache } from "../cache/appkit";
 import { appCaches, CacheRegistry } from "../cache/registry";
 import { memFs, type RecFs } from "../recorder";
 import type { RecRoot } from "../recordingFs";
 import { CACHE_CLEAR_PATH, registerAdminRoutes } from "../routes/admin";
+import { makeEngineConnect } from "../routes/engineConnect";
 import { makeLive } from "../routes/live";
 import { optionalTableGuard } from "../routes/optionalTableGuard";
 import { ADMIN_POSTS, installRehearsal, makeRehearsal, mountFirst, mustNotSend, normalisePath } from "../routes/rehearse";
@@ -57,6 +59,7 @@ async function wireEverything() {
   const route = makeTilesRoute({ volume });
   const pm = PmtilesVolume.fromDir(FIXTURES);
   makeLive({ dir: QUERIES, schema: "c.s", dbsql: runner });
+  makeEngineConnect({ cfg: readConfig({}), env: {} });
   optionalTableGuard({ dir: QUERIES, schemaFqn: "c.s", runner });
   const rehearsal = makeRehearsal({ rehearsal: true, root: memRoot(), log: () => undefined });
   registerAppkitCache(() => ({ clear: async () => undefined }));
@@ -67,6 +70,7 @@ async function wireEverything() {
 const EXPECTED = [
   "aoi.presets",
   "appkit.query-cache",
+  "engines.connect-live",
   "live.sql-files",
   "optional-table.known",
   "pmtiles.archive-handles",
@@ -141,6 +145,7 @@ describe("every cache in the code is registered", () => {
     "cache/appkit.ts": ["appkit.query-cache"],
     "cache/registry.ts": "the registry itself",
     "recorder.ts": "a recording's index and playback positions: held by the recorder, emptied with rehearse.recorders",
+    "routes/engineConnect.ts": ["engines.connect-live"],
     "routes/engines.ts": "reads in flight, dropped when they finish (not kept)",
     "routes/live.ts": ["live.sql-files"],
     "routes/optionalTableGuard.ts": ["optional-table.known"],

@@ -1,6 +1,7 @@
 import { createApp, getExecutionContext, server, analytics, genie, lakebase } from '@databricks/appkit';
 import { bootRecordingName, ENGINE_MODES, normalizeHost, readConfig } from './config.js';
 import { registerStrataRoutes } from './routes/strata.js';
+import { registerEngineConnect } from './routes/engineConnect.js';
 import { StatementEngine } from './tiles/engines.js';
 import { LakebaseTileEngine } from './tiles/lakebaseEngine.js';
 import { PmtilesVolume } from './tiles/pmtilesVolume.js';
@@ -121,10 +122,16 @@ createApp({
           wkbColumn: CONFIG.lakebaseWkbColumn,
         });
       }
-      registerStrataRoutes(app, {
-        volume: PmtilesVolume.fromVolume(workspaceAuth(), TILES_DIR),
-        engines,
-        defaults: { strata_schema: CONFIG.schemaFqn },
+      const volume = PmtilesVolume.fromVolume(workspaceAuth(), TILES_DIR);
+      registerStrataRoutes(app, { volume, engines, defaults: { strata_schema: CONFIG.schemaFqn } });
+      registerEngineConnect(app, {
+        cfg: CONFIG,
+        auth: workspaceAuth,
+        env: process.env,
+        volumeFact: async () => {
+          const i = await volume.info('vector_basin');
+          return i ? `vector_basin.pmtiles header read: ${i.type}, z${i.minzoom}-${i.maxzoom}` : 'vector_basin.pmtiles not found';
+        },
       });
     });
   },

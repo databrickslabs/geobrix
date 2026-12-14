@@ -81,7 +81,7 @@ describe("the fallback off", () => {
     const slow = engineOf(null, { getTile: () => new Promise(() => undefined) });
     const route = makeTilesRoute({ engine: slow, volume, timeoutMs: 20 });
     const r = await route.get("rt", "vector_basin", 10, 1, 1, { fallback: false });
-    expect(r.status).toBe(504);
+    expect(r.status).toBe(408);
     expect(r.headers["x-strata-source"]).toBe("rt;failed=timeout");
     expect(volume.calls).toBe(0);
     expect(route.stats().rt.fallbacks).toBe(0);

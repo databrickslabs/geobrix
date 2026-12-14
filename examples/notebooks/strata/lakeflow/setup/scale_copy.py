@@ -1,0 +1,315 @@
+"""Copy the scale tier's finished tables from the workspace that built them to a workspace that did not: run from the presenter's machine.
+
+The scale tier (`strata_lf_scale`, `scale: core`) takes hours and a few hundred dollars, so a second workspace does not build it. The
+app's steps that read it (the basin screening, the change over Loving and Ward, the AOI-S outline) need only six small tables and one
+function. This script copies them, with the PMTiles archives (`gbx:data:stage-sample`, `databricks fs cp`) as the other half of the
+tier. The source is only read.
+
+    python setup/scale_copy.py --from-profile <p> --from-schema <catalog.schema> --from-warehouse <id> \\
+        --to-profile <p> --to-schema <catalog.schema> --to-warehouse <id> --to-volume <catalog.schema.volume>
+
+Steps (`--steps`, default `export,load,function,check`; `sync` is for a workspace that serves Lakebase):
+
+1. `export`   each table is read with one SELECT on the source warehouse, a geometry column as WKB (`st_asbinary`), and written as
+              Parquet to a temporary folder here, then uploaded to `<volume>/scale_copy/<table>.parquet` on the target.
+2. `load`     `CREATE OR REPLACE TABLE <to>.<table> AS SELECT ... FROM read_files(<parquet>)` on the target warehouse, a geometry column
+              made again by `st_geomfromwkb(col, <srid>)`, with the source's table and column comments. A table of that name that this
+              script did not make (no `strata.scale_copy_from` property) is never replaced: the step stops, naming it.
+3. `function` `scale_screened(aoi, n)`, from the screening task's own text (`serving/scale_screening.py::function_sql`), so the copy
+              and a tier run give one function.
+4. `sync`     the screening tables to Lakebase, through the screening task's `lakebase_sync` (the target's project, branch, database and
+              Lakebase schema: the bundle's variables).
+5. `check`    the same row count and checksum on both sides of every table, and the top rows of `scale_screened('aoi_s', 5)`.
+              A difference fails the run and names the table.
+"""
+
+import argparse
+import os
+import shutil
+import sys
+import tempfile
+import time
+
+# the tables the app's steps read, in load order: the screening, the change, the counties
+TABLES = (
+    "scale_aoi",
+    "scale_change_summary",
+    "scale_change_polygons",
+    "scale_screening",
+    "scale_screening_aoi",
+    "scale_screening_run",
+)
+FUNCTION = "scale_screened"
+MARK = "strata.scale_copy_from"  # the table property that says this script made the table, and from where
+FOLDER = "scale_copy"  # <volume>/scale_copy/<table>.parquet on the target
+STEPS = ("export", "load", "function", "sync", "check")
+DEFAULT_STEPS = ("export", "load", "function", "check")
+GEOMETRY = "geometry"
+
+
+def say(msg):
+    print(msg, flush=True)
+
+
+def q(text):
+    """A SQL string literal."""
+    return "'" + str(text).replace("\\", "\\\\").replace("'", "''") + "'"
+
+
+def is_geometry(data_type):
+    return str(data_type).lower().startswith(GEOMETRY)
+
+
+def srid_of(data_type):
+    """The SRID of a `geometry(4326)` column type; 4326 when the type names none (`geometry(any)`)."""
+    t = str(data_type).lower()
+    inner = t[t.find("(") + 1 : t.rfind(")")] if "(" in t else ""
+    return int(inner) if inner.isdigit() else 4326
+
+
+def export_select(fq, table, columns):
+    """The read of the source: every column in order, a geometry as WKB (`columns` is `[(name, data_type)]`)."""
+    cols = ", ".join(f"st_asbinary(`{n}`) AS `{n}`" if is_geometry(t) else f"`{n}`" for n, t in columns)
+    return f"SELECT {cols} FROM {fq}.{table}"
+
+
+def parquet_path(volume, table):
+    """`/Volumes/...` path of a table's Parquet file on the target; `volume` is `catalog.schema.volume`."""
+    cat, sch, vol = volume.split(".")
+    return f"/Volumes/{cat}/{sch}/{vol}/{FOLDER}/{table}.parquet"
+
+
+def load_sql(fq, table, columns, path, source, comment=None, column_comments=None):
+    """The `CREATE OR REPLACE TABLE` that makes the copy from its Parquet file; `fq` is the target `catalog.schema`."""
+    cols = ", ".join(f"st_geomfromwkb(`{n}`, {srid_of(t)}) AS `{n}`" if is_geometry(t) else f"`{n}`" for n, t in columns)
+    note = f" COMMENT {q(comment)}" if comment else ""
+    return (
+        f"CREATE OR REPLACE TABLE {fq}.{table}{note} TBLPROPERTIES ({q(MARK)} = {q(source)}) AS\n"
+        f"SELECT {cols} FROM read_files({q(path)}, format => 'parquet')"
+    )
+
+
+def column_comment_sql(fq, table, comments):
+    return [f"ALTER TABLE {fq}.{table} ALTER COLUMN `{c}` COMMENT {q(t)}" for c, t in comments.items() if t]
+
+
+def checksum_select(fq, table, columns):
+    """One row, `n` and `h`: the row count and the sum of a 64-bit hash of every row (a geometry as WKB), the same text on both sides."""
+    cols = ", ".join(f"st_asbinary(`{n}`)" if is_geometry(t) else f"`{n}`" for n, t in columns)
+    return f"SELECT count(*) AS n, CAST(sum(CAST(xxhash64({cols}) AS DECIMAL(38, 0))) AS STRING) AS h FROM {fq}.{table}"
+
+
+def mark_select(fq, table):
+    """The copy mark of a target table, if it has one: one row `mark` (NULL when the table is not there or was not made by this script)."""
+    cat, sch = fq.split(".")
+    return (
+        "SELECT t.table_name AS name, p.property_value AS mark FROM "
+        f"{cat}.information_schema.tables t LEFT JOIN {cat}.information_schema.table_properties p "
+        f"ON p.table_catalog = t.table_catalog AND p.table_schema = t.table_schema AND p.table_name = t.table_name AND p.property_key = {q(MARK)} "
+        f"WHERE t.table_schema = {q(sch)} AND t.table_name = {q(table)}"
+    )
+
+
+def columns_select(fq, table):
+    cat, sch = fq.split(".")
+    return (
+        f"SELECT column_name, full_data_type, comment FROM {cat}.information_schema.columns "
+        f"WHERE table_schema = {q(sch)} AND table_name = {q(table)} ORDER BY ordinal_position"
+    )
+
+
+def table_comment_select(fq, table):
+    cat, sch = fq.split(".")
+    return f"SELECT comment FROM {cat}.information_schema.tables WHERE table_schema = {q(sch)} AND table_name = {q(table)}"
+
+
+# --- the two workspaces ------------------------------------------------------------------------------------------------------
+
+
+class Side:
+    """One workspace: its client and the SQL warehouse its statements run on."""
+
+    def __init__(self, profile, warehouse_id):
+        from databricks.sdk import WorkspaceClient
+
+        self.w = WorkspaceClient(profile=profile)
+        self.warehouse_id = warehouse_id
+
+    def run(self, statement):
+        """Rows as lists of text (NULL as None); a statement that does not finish ok raises with the warehouse's message."""
+        from databricks.sdk.service.sql import Disposition, ExecuteStatementRequestOnWaitTimeout, Format, StatementState
+
+        r = self.w.statement_execution.execute_statement(
+            statement=statement,
+            warehouse_id=self.warehouse_id,
+            wait_timeout="50s",
+            on_wait_timeout=ExecuteStatementRequestOnWaitTimeout.CONTINUE,
+            disposition=Disposition.INLINE,
+            format=Format.JSON_ARRAY,
+        )
+        while r.status.state in (StatementState.PENDING, StatementState.RUNNING):
+            time.sleep(3)
+            r = self.w.statement_execution.get_statement(r.statement_id)
+        if r.status.state != StatementState.SUCCEEDED:
+            err = r.status.error
+            raise RuntimeError(f"statement failed ({r.status.state}): {err.message if err else ''}. Statement: {statement[:300]}")
+        return (r.result.data_array if r.result and r.result.data_array else [])
+
+    def table_to_parquet(self, statement, path):
+        """Run `statement` and write its result to the Parquet file `path`, from the Arrow chunks the warehouse serves."""
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        import requests
+        from databricks.sdk.service.sql import Disposition, ExecuteStatementRequestOnWaitTimeout, Format, StatementState
+
+        r = self.w.statement_execution.execute_statement(
+            statement=statement,
+            warehouse_id=self.warehouse_id,
+            wait_timeout="50s",
+            on_wait_timeout=ExecuteStatementRequestOnWaitTimeout.CONTINUE,
+            disposition=Disposition.EXTERNAL_LINKS,
+            format=Format.ARROW_STREAM,
+        )
+        while r.status.state in (StatementState.PENDING, StatementState.RUNNING):
+            time.sleep(3)
+            r = self.w.statement_execution.get_statement(r.statement_id)
+        if r.status.state != StatementState.SUCCEEDED:
+            raise RuntimeError(f"export failed ({r.status.state}): {r.status.error.message if r.status.error else ''}")
+        tables = []
+        chunk = r.result
+        while chunk is not None:
+            for link in chunk.external_links or []:
+                body = requests.get(link.external_link, timeout=300)
+                body.raise_for_status()
+                tables.append(pa.ipc.open_stream(body.content).read_all())
+            nxt = getattr(chunk, "next_chunk_index", None)
+            chunk = self.w.statement_execution.get_statement_result_chunk_n(r.statement_id, nxt) if nxt is not None else None
+        if not tables:
+            raise RuntimeError("the export returned no Arrow chunk")
+        pq.write_table(pa.concat_tables(tables), path)
+
+
+# --- the steps -----------------------------------------------------------------------------------------------------------------
+
+
+def describe(side, fq, table):
+    """`([(name, data_type)], {name: comment}, table comment)` of a table on `side`."""
+    rows = side.run(columns_select(fq, table))
+    if not rows:
+        raise SystemExit(f"{fq}.{table} is not on the source. Fix: build the scale tier there first (strata_lf_scale), or name the right --from-schema.")
+    cols = [(r[0], r[1]) for r in rows]
+    comments = {r[0]: r[2] for r in rows}
+    tc = side.run(table_comment_select(fq, table))
+    return cols, comments, (tc[0][0] if tc else None)
+
+
+def export(src, dst, ns, tmp):
+    for table in TABLES:
+        t0 = time.time()
+        cols, _, _ = describe(src, ns.from_schema, table)
+        local = os.path.join(tmp, f"{table}.parquet")
+        src.table_to_parquet(export_select(ns.from_schema, table, cols), local)
+        target = parquet_path(ns.to_volume, table)
+        with open(local, "rb") as fh:
+            dst.w.files.upload(target, fh, overwrite=True)
+        say(f"EXPORT {table}: {os.path.getsize(local)} bytes -> {target} ({time.time() - t0:.0f}s)")
+
+
+def load(src, dst, ns):
+    for table in TABLES:
+        have = dst.run(mark_select(ns.to_schema, table))
+        if have and have[0][1] is None:
+            raise SystemExit(
+                f"{ns.to_schema}.{table} exists and this script did not make it (no {MARK} property). "
+                "Fix: a tier run made it; leave it, or drop it yourself if the copy should replace it."
+            )
+        cols, comments, tc = describe(src, ns.from_schema, table)
+        dst.run(load_sql(ns.to_schema, table, cols, parquet_path(ns.to_volume, table), ns.from_schema, tc))
+        for st in column_comment_sql(ns.to_schema, table, comments):
+            dst.run(st)
+        say(f"LOAD {ns.to_schema}.{table}: {len(cols)} columns")
+
+
+def function(dst, ns):
+    sys.path[:0] = [p for p in (os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."), os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "serving")) if p not in sys.path]
+    import scale_screening
+
+    dst.run(scale_screening.function_sql(ns.to_schema))
+    say(f"FUNCTION {ns.to_schema}.{FUNCTION}")
+
+
+def sync(dst, ns):
+    sys.path[:0] = [p for p in (os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."), os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "serving"), os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "transformations")) if p not in sys.path]
+    import scale_screening
+
+    cat, sch = ns.to_schema.split(".")
+    c = {"catalog": cat, "schema": sch}
+    scale_screening.lakebase_sync(dst.w, ns, c, log=say)
+    say("SYNC scale_screening_sync and scale_screening_aoi_sync online")
+
+
+def check(src, dst, ns):
+    bad = []
+    for table in TABLES:
+        cols, _, _ = describe(src, ns.from_schema, table)
+        a = src.run(checksum_select(ns.from_schema, table, cols))[0]
+        b = dst.run(checksum_select(ns.to_schema, table, cols))[0]
+        ok = a == b
+        say(f"CHECK {table}: source n={a[0]} h={a[1]}; target n={b[0]} h={b[1]} {'ok' if ok else 'DIFFERS'}")
+        if not ok:
+            bad.append(table)
+    top = f"SELECT cell_id, rank FROM {{}}.{FUNCTION}('aoi_s', 5) ORDER BY rank"
+    a, b = src.run(top.format(ns.from_schema)), dst.run(top.format(ns.to_schema))
+    say(f"CHECK {FUNCTION}('aoi_s', 5): {'same rows' if a == b else 'DIFFERENT rows'} ({len(b)} on the target)")
+    if a != b:
+        bad.append(FUNCTION)
+    if bad:
+        raise SystemExit(f"the copy differs from the source in {bad}. Fix: run the step `load` again after `export`.")
+
+
+def parse_args(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--from-profile", required=True)
+    ap.add_argument("--from-schema", required=True, help="catalog.schema on the source workspace")
+    ap.add_argument("--from-warehouse", required=True)
+    ap.add_argument("--to-profile", required=True)
+    ap.add_argument("--to-schema", required=True, help="catalog.schema on the target workspace")
+    ap.add_argument("--to-warehouse", required=True)
+    ap.add_argument("--to-volume", required=True, help="catalog.schema.volume on the target that holds the Parquet files")
+    ap.add_argument("--steps", default=",".join(DEFAULT_STEPS), help=f"of {', '.join(STEPS)}")
+    for name in ("lakebase-project", "lakebase-branch", "lakebase-database", "lakebase-catalog", "lakebase-schema"):
+        ap.add_argument(f"--{name}", default="")
+    ns = ap.parse_args(argv)
+    ns.steps = [s for s in ns.steps.split(",") if s]
+    bad = [s for s in ns.steps if s not in STEPS]
+    if bad:
+        raise SystemExit(f"unknown step {bad}. Fix: use {', '.join(STEPS)}.")
+    for flag in ("from_schema", "to_schema"):
+        if len(getattr(ns, flag).split(".")) != 2:
+            raise SystemExit(f"--{flag.replace('_', '-')} is catalog.schema. Fix: name both parts.")
+    if len(ns.to_volume.split(".")) != 3:
+        raise SystemExit("--to-volume is catalog.schema.volume. Fix: name all three parts.")
+    return ns
+
+
+def main(argv=None):
+    ns = parse_args(argv)
+    src, dst = Side(ns.from_profile, ns.from_warehouse), Side(ns.to_profile, ns.to_warehouse)
+    tmp = tempfile.mkdtemp(prefix="strata-scale-copy-")
+    try:
+        if "export" in ns.steps:
+            export(src, dst, ns, tmp)
+        if "load" in ns.steps:
+            load(src, dst, ns)
+        if "function" in ns.steps:
+            function(dst, ns)
+        if "sync" in ns.steps:
+            sync(dst, ns)
+        if "check" in ns.steps:
+            check(src, dst, ns)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

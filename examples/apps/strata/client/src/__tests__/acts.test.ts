@@ -215,3 +215,22 @@ describe("the critical path from a step", () => {
     return acts.acts as TimedAct[];
   }
 });
+
+describe("reveal_start", () => {
+  test("an architecture step may open at a later stage, within its stages; no other step has one", () => {
+    const step = (patch: object) => ({ acts: [{ id: "a", title: "A", steps: [{ id: "s", kind: "architecture", title: "S", seconds: 60, diagram: "d", reveals: 3, ...patch }] }] });
+    const check = (patch: object) => validateActs(step(patch), { explainers: {}, fileExists: () => true }).join("\n");
+    expect(check({ reveal_start: 1 })).toBe("");
+    expect(check({ reveal_start: 3 })).toMatch(/reveal_start must be a whole number from 0 to reveals - 1/);
+    expect(check({ reveal_start: -1 })).toMatch(/reveal_start/);
+    expect(check({ reveal_start: 0.5 })).toMatch(/reveal_start/);
+    const map = { acts: [{ id: "a", title: "A", steps: [{ id: "s", kind: "map", title: "S", seconds: 60, view: { center: [-103.6, 31.9], zoom: 7 }, reveal_start: 1 }] }] };
+    expect(validateActs(map, { explainers: {}, fileExists: () => true }).join("\n")).toMatch(/only an architecture step has reveal_start/);
+  });
+
+  test("the overview of the whole architecture opens at the stage that shows the engines", () => {
+    const first = (acts.acts as { steps: { id: string; reveals?: number; reveal_start?: number }[] }[])[0].steps[0];
+    expect(first.id).toBe("architecture-overview");
+    expect(first.reveal_start).toBe(1);
+  });
+});

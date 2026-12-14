@@ -32,6 +32,8 @@ acts:
         explainer: architecture-overview
         diagram: architecture-overview
         reveals: 4
+        # Opens at the second stage: the engines (Lakeflow ingest and ETL, the Lakehouse analytics and Lakebase transactions, with their flows) are on the stage from the first frame.
+        reveal_start: 1
       - id: architecture-serving
         kind: architecture
         title: What the engines serve

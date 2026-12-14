@@ -217,3 +217,36 @@ describe("skim", () => {
     expect(r.isCurrent(id)).toBe(false);
   });
 });
+
+describe("a step that opens at a later stage", () => {
+  const acts = [{ id: "a1", title: "A", steps: [{ id: "lead", kind: "map" }, { id: "arch", kind: "architecture", reveals: 4, reveal_start: 1 }, { id: "after", kind: "map" }] }];
+  const make = () => new StepRunner(acts as never);
+
+  test("the arrow into it, a dot and a link open it at that stage; the base stage is not visited", () => {
+    const r = make();
+    r.next();
+    expect([r.state.step, r.state.reveal]).toEqual([1, 1]);
+    r.goto("a1", 1);
+    expect(r.state.reveal).toBe(1);
+    expect(new StepRunner(acts as never, { act: "a1", step: 1 }).state.reveal).toBe(1);
+  });
+
+  test("it builds on to its last stage, and Back from the stage it opened at goes to the step before, not to the base", () => {
+    const r = make();
+    r.next();
+    r.next();
+    r.next();
+    expect([r.state.step, r.state.reveal]).toEqual([1, 3]);
+    r.prev();
+    r.prev();
+    expect([r.state.step, r.state.reveal]).toEqual([1, 1]);
+    r.prev();
+    expect([r.state.step, r.state.reveal]).toEqual([0, 0]);
+  });
+
+  test("a stage can still be asked for by number", () => {
+    const r = make();
+    r.goto("a1", 1, 0);
+    expect(r.state.reveal).toBe(0);
+  });
+});

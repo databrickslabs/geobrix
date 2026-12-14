@@ -1,9 +1,12 @@
 // The footer's step dots: a step that builds in stages has smaller dots after its own, and its dot pulses until it is built.
 import { expect, test, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
-import { openApp, overflows, press, ready, steps, THEMES, VIEWPORTS } from "./helpers";
+import { openApp, overflows, positions, press, ready, steps, THEMES, VIEWPORTS } from "./helpers";
 
 /** The act whose footer has the most dots: its steps, and a smaller dot for each stage after the first. */
+/** The stops the arrow keys make in an act: a step that opens at a later stage does not stop at the stages before it. */
+const stopsIn = (act: string): number => positions().filter((p) => p.act === act).length;
+
 function widestAct(): { act: string; dots: number; first: number } {
   const all = steps();
   let best = { act: "", dots: 0, first: 0 };
@@ -133,11 +136,11 @@ for (const theme of THEMES) {
     await openApp(page, { theme, hash: `#${wide.act}/0` });
     const bad = (r: Awaited<ReturnType<AxeBuilder["analyze"]>>) =>
       r.violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(" | ")}`);
-    for (let i = 0; i < wide.dots; i++) {
+    for (let i = 0; i < stopsIn(wide.act); i++) {
       expect(bad(await new AxeBuilder({ page }).include("footer.foot").analyze()), `footer at position ${i}`).toEqual([]);
       // The whole page for the first step, every stage of it (the diagrams of the later steps are checked on their own).
       if (i < 3) expect(bad(await new AxeBuilder({ page }).analyze()), `page at position ${i}`).toEqual([]);
-      if (i < wide.dots - 1) await press(page, "ArrowRight");
+      if (i < stopsIn(wide.act) - 1) await press(page, "ArrowRight");
     }
   });
 
@@ -158,14 +161,14 @@ for (const theme of THEMES) {
     // The timer is on, the presenter's usual state, and the tile latency is shown once a map step has read tiles.
     await openApp(page, { theme, hash: `#${wide.act}/0`, query: "timer=1" });
     // Every step of the act, every stage: the footer keeps its height, its groups stay on one line, and nothing scrolls.
-    for (let i = 0; i < wide.dots; i++) {
+    for (let i = 0; i < stopsIn(wide.act); i++) {
       const r = await rows();
       expect(r.count).toBe(wide.dots);
       expect(Math.max(...r.tops) - Math.min(...r.tops) <= 1, `footer groups centred on one row at position ${i}: ${JSON.stringify(r)}`).toBe(true);
       expect(new Set(r.dots).size).toBe(1);
       expect(r.height).toBe(baseline);
       expect(await overflows(page)).toEqual([]);
-      if (i < wide.dots - 1) await press(page, "ArrowRight");
+      if (i < stopsIn(wide.act) - 1) await press(page, "ArrowRight");
     }
     // The last stage with the tile latency showing too (what a map step adds): still one row.
     await page.evaluate(() => {

@@ -69,7 +69,7 @@ for (const theme of THEMES) {
 
 /** The index of a position's step within its act, for the hash. */
 function steps(p: Position): number {
-  return all.filter((q) => q.act === p.act && q.reveal === 0).findIndex((q) => q.id === p.id);
+  return all.filter((q) => q.act === p.act && q.reveal === q.start).findIndex((q) => q.id === p.id);
 }
 
 test("the right arrow stops at the end and the left arrow at the start", async ({ page }) => {

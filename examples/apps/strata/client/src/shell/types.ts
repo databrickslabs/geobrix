@@ -80,6 +80,8 @@ export interface Step {
   explainer?: string;
   diagram?: string;
   reveals?: number;
+  /** The stage an architecture step opens at (0, the base, by default): the first stage arrows and the step's dot show, and the one Back from the next step's first stage... returns to. Stages before it are not visited. */
+  reveal_start?: number;
   view?: View;
   layers?: string[];
   /**

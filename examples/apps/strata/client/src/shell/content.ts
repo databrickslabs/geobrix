@@ -48,7 +48,8 @@ export function validateActs(data: unknown, { explainers, fileExists }: Opts): s
       if (s.kind === "architecture") {
         if (!s.diagram) problems.push(`${where}: an architecture step needs a diagram`);
         if (s.reveals !== undefined && !(Number.isInteger(s.reveals) && s.reveals >= 1)) problems.push(`${where}: reveals must be an integer of 1 or more`);
-      }
+        if (s.reveal_start !== undefined && !(Number.isInteger(s.reveal_start) && s.reveal_start >= 0 && s.reveal_start < (s.reveals ?? 1))) problems.push(`${where}: reveal_start must be a whole number from 0 to reveals - 1 (the stage the step opens at)`);
+      } else if (s.reveal_start !== undefined) problems.push(`${where}: only an architecture step has reveal_start`);
       if (s.kind === "panel" && !s.panel) problems.push(`${where}: a panel step needs a panel`);
       if (s.layout !== undefined && s.layout !== "wide") problems.push(`${where}: layout must be "wide"`);
       if (s.layout === "wide" && s.over_map) problems.push(`${where}: a wide panel is not over the map`);

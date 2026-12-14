@@ -13,6 +13,8 @@ export interface StepDef {
   kind: Kind;
   overMap: boolean;
   reveals: number;
+  /** The stage the step opens at. */
+  start: number;
 }
 /** One position of the talk: a step, and for an architecture step, which reveal. */
 export interface Position extends StepDef {
@@ -21,20 +23,20 @@ export interface Position extends StepDef {
 }
 
 interface ActsYaml {
-  acts: { id: string; steps: { id: string; kind: Kind; over_map?: boolean; reveals?: number }[] }[];
+  acts: { id: string; steps: { id: string; kind: Kind; over_map?: boolean; reveals?: number; reveal_start?: number }[] }[];
 }
 
 /** The steps of the act script, in the order the arrow keys walk them. */
 export function steps(): StepDef[] {
   const file = parse(readFileSync(path.resolve(here, "../content/acts.yaml"), "utf8")) as ActsYaml;
   return file.acts.flatMap((a) =>
-    a.steps.map((s) => ({ act: a.id, id: s.id, kind: s.kind, overMap: !!s.over_map, reveals: s.kind === "architecture" ? Math.max(1, s.reveals ?? 1) : 1 })),
+    a.steps.map((s) => ({ act: a.id, id: s.id, kind: s.kind, overMap: !!s.over_map, reveals: s.kind === "architecture" ? Math.max(1, s.reveals ?? 1) : 1, start: s.kind === "architecture" ? s.reveal_start ?? 0 : 0 })),
   );
 }
 
 export function positions(): Position[] {
   const out: Position[] = [];
-  for (const s of steps()) for (let r = 0; r < s.reveals; r++) out.push({ ...s, index: out.length, reveal: r });
+  for (const s of steps()) for (let r = s.start; r < s.reveals; r++) out.push({ ...s, index: out.length, reveal: r });
   return out;
 }
 

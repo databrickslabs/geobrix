@@ -19,7 +19,7 @@ const LIMIT = 1280 * 1024;
 const base = `http://localhost:${PORT}`;
 
 const acts = parse(readFileSync(path.join(app, "content/acts.yaml"), "utf8")).acts;
-const positions = acts.flatMap((a) => a.steps.flatMap((s) => Array.from({ length: s.kind === "architecture" ? Math.max(1, s.reveals ?? 1) : 1 }, (_, r) => ({ act: a.id, id: s.id, reveal: r }))));
+const positions = acts.flatMap((a) => a.steps.flatMap((s) => Array.from({ length: (s.kind === "architecture" ? Math.max(1, s.reveals ?? 1) : 1) - (s.kind === "architecture" ? s.reveal_start ?? 0 : 0) }, (_, k) => k + (s.kind === "architecture" ? s.reveal_start ?? 0 : 0)).map((r) => ({ act: a.id, id: s.id, reveal: r }))));
 
 const server = spawn("pnpm", ["exec", "tsx", "server/dev/devServer.ts"], {
   cwd: app,

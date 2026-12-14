@@ -2006,9 +2006,9 @@ def _is_absolute(ref: str) -> bool:
 
 # Over this many files named by one VRT (a mosaic of thousands of tiles), the walk does not read the first bytes of the
 # ones named like a raster: a stat and a read each is tens of ms on a Volume's FUSE, which serves about 70 a second per
-# node (measured), so 11 000 tiles took minutes. Those files are enforced by the network barrier alone: one that is a
-# VRT or a kerchunk reference after all is opened by GDAL unchecked, with no request but what the read's list allows.
-# Any other name (a .vrt, a .json, no extension) is read whatever the count.
+# node (measured), so 11 000 tiles took minutes. Those local files are enforced by the network barrier alone: one that
+# is a VRT or a kerchunk reference after all is opened by GDAL unchecked, with no request but what the read's list
+# allows. Any other name (a .vrt, a .json, no extension), and every cloud object, is read whatever the count.
 LEAF_CHECK_ENV = "GBX_VRT_LEAF_CHECK_MAX"
 _LEAF_CHECK_DEFAULT = 512
 _RASTER_NAME = re.compile(r"\.(?:tif|tiff|cog|jp2|img)$", re.IGNORECASE)
@@ -2282,7 +2282,9 @@ class _Walk:
         limit = leaf_check_max()
         if len(targets) <= limit:
             return set()
-        skip = {t for t in targets if _RASTER_NAME.search(t)}
+        # local files only: a cloud object's first bytes are read whatever its name, so a cloud VRT named like a raster
+        # never adds what the read's list allows by its references (the limit is for a Volume's FUSE, where tiles live)
+        skip = {t for t in targets if _RASTER_NAME.search(t) and _local_name(t)}
         if skip:
             _LOG.warning(
                 "%d leaves over the %d check limit: leaf contents are enforced by the network barrier, not pre-read "

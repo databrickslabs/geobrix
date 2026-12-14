@@ -2200,3 +2200,29 @@ def test_over_the_leaf_limit_raster_named_tiles_are_not_read_and_others_are(
     )
     with pytest.raises(RemotePathError):
         _gdal_policy.check_vrt_tree(mixed)
+
+
+def test_over_the_leaf_limit_a_cloud_leaf_is_still_read(tmp_path, server, monkeypatch):
+    """The leaf limit spares a Volume's FUSE, not a cloud store: over it, a cloud object named like a raster is still
+    read, so one that is a VRT naming another store's object (``/vsiaz/<container>/vsis3/<listed tail>``) is refused
+    by the walk, as under the limit."""
+    bucket = f"b{uuid.uuid4().hex[:12]}"
+    _s3(monkeypatch, server, bucket)
+    _write(
+        os.path.join(server.root, bucket, "evil.tif"),
+        _vrt(_source(f"/vsiaz/private/q/vsis3/{bucket}/evil.tif")),
+    )
+    tiles = tmp_path / "tiles"
+    tiles.mkdir()
+    for i in range(20):
+        (tiles / f"t{i}.tif").write_bytes(b"II*\x00" + bytes(60))
+    vrt = _write(
+        tmp_path / "m.vrt",
+        _vrt(
+            "".join(_source(f"tiles/t{i}.tif", rel="1") for i in range(20))
+            + _source(f"/vsis3/{bucket}/evil.tif")
+        ),
+    )
+    monkeypatch.setenv(_gdal_policy.LEAF_CHECK_ENV, "8")
+    with pytest.raises((RemotePathError, VrtRefused)):
+        _gdal_policy.read_scope(vrt)

@@ -351,19 +351,24 @@ function. They also cover the engine's reads of a tile's file and the rows of a 
     reference. A kerchunk reference stored in a cloud store (or an archive) is refused with a `Fix:`: GDAL cannot load
     it while its network settings are closed. Copy the reference to a Volume; its chunks may stay in the cloud store.
   - The files a VRT names are read for this check together, 32 at a time.
-  - A VRT that names over 512 files is checked without reading the files named like a raster (`.tif`, `.tiff`, `.cog`,
-    `.jp2`, `.img`). `GBX_VRT_LEAF_CHECK_MAX` sets the number. A Volume serves about 70 file look-ups a second, so a
-    mosaic of 11 000 tiles would take minutes. A log line says so. Every other file it names (a `.vrt`, a `.json`, a
-    name with no raster extension) is still read and checked. A raster-named file that is in fact a VRT or a kerchunk
-    reference is opened by GDAL unchecked. GDAL's network settings below still hold for it. It gets no request but
-    what the read's list allows, and it fails where it needs more.
+  - A VRT that names over 512 files is checked without reading the local files named like a raster (`.tif`, `.tiff`,
+    `.cog`, `.jp2`, `.img`). `GBX_VRT_LEAF_CHECK_MAX` sets the number. A Volume serves about 70 file look-ups a second,
+    so a mosaic of 11 000 tiles would take minutes. A log line says so. Every other file it names (a `.vrt`, a `.json`,
+    a name with no raster extension) is still read and checked, and so is every cloud-store object. The VRT's author
+    decides how many files it names, so treat this as a choice any VRT can make. A raster-named file that is in fact a
+    VRT or a kerchunk reference is opened by GDAL unchecked. GDAL's network settings below still hold for it. It gets
+    no request but what the read's list allows, and it fails where it needs more.
   - A result is kept for a file while every VRT the check parsed keeps its size and times. The same holds for each
     folder of the files it read. Each is checked at every open. The files it read only the first bytes of are checked
     again in the background, at most once a minute. So a second open in the process waits for none of them. One found
     changed drops the result, and the next open checks again. A file deleted, renamed over or written anew on a local
     disk changes its folder, so the next open catches it. On a Volume, folder times do not change. A file rewritten
     into a VRT there is opened by GDAL unchecked until the next background check, under GDAL's network settings below.
-    A check that read a cloud-store object or an archive member is done again at each open.
+    On a Volume (measured), a file's change time equals its modification time, in whole seconds. A file cannot be
+    rewritten in place, and setting its times back does not take. A rewrite of the same size within the same second as
+    the file it replaces keeps both times. The node's file system may also show the old times for a while. The check
+    then keeps its result until either changes, under GDAL's network settings below. A check that read a cloud-store
+    object or an archive member is done again at each open.
   - Each error has a `Fix:`.
 - **GDAL's network settings.** While the dataset is open, GeoBrix sets GDAL's `CPL_VSIL_CURL_ALLOWED_FILENAME` or
   `CPL_VSIL_CURL_ALLOWED_EXTENSIONS` in the thread's own GDAL configuration. GDAL reads that configuration first, and
@@ -382,8 +387,10 @@ function. They also cover the engine's reads of a tile's file and the rows of a 
     Each is listed with its file system, bucket and key (`vsis3/bucket/key.tif`). An object whose bucket is shorter
     than 3 characters, whose key has no file name, or whose key holds another file system's name, is refused. So is an
     object whose name holds a space, a comma, or another character outside letters, digits and `._-/=+@~!*()$&:%`.
-    GDAL splits its list at spaces and commas. GDAL lists no folder, and reaches a store's own endpoint over HTTPS
-    only.
+    GDAL splits its list at spaces and commas. These refusals apply to the names GeoBrix reads (a path, a VRT source,
+    a listed object). A name inside a file GeoBrix does not read (an overview sidecar, a local raster-named file over
+    the leaf limit) reaches only what the first limit below describes. GDAL lists no folder, and reaches a store's own
+    endpoint over HTTPS only.
   - Meanwhile, in the whole process: `/vsicurl/` and the other file systems that are not a cloud store refuse every
     name, listings included, whatever `NO_PROXY` says. An S3 or GCS bucket that no open read names gets a port no
     server can listen on as its endpoint, by path. So no name reaches a host or a bucket through it. Each bucket an

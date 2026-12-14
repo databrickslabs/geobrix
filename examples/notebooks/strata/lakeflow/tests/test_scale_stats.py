@@ -919,6 +919,7 @@ def test_the_lakebase_sizes_are_one_read_only_query_per_schema_and_a_failure_kee
     assert X.pg_sizes(lambda: Conn(), "public") == {"wells_sync": 1000, "tiles_mvt_sync": 2500}
     q, params = queries[0]
     assert "pg_total_relation_size" in q and q.lstrip().upper().startswith("SELECT") and params == ("public",)
+    assert "pg_partition_tree" in q  # a synced table is partitioned: the parent holds 0 bytes, its leaves hold the data
     assert not any(w in q.upper() for w in ("INSERT", "UPDATE", "DELETE", "DROP", "CREATE", "ALTER"))
     X._add_bundle_dirs()  # serving_task is the bundle's own module
     sizes, why = X.lakebase_sizes(N(), "", "", "", "public")

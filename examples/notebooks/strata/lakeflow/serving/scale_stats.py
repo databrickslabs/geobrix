@@ -16,7 +16,7 @@ Where each number comes from:
   statistics without reading a data file (the cheaper of the two, and the only one that also works on a materialized view).
   `DESCRIBE DETAIL` refuses a materialized view: its bytes are those of the Delta table that holds its rows (the backing table of
   its pipeline, at the view's location; `source` is `backing_table`). When that is not found the bytes are NULL and `note` says so.
-- Lakebase tables synced from Delta (`<name>_sync` in the Lakebase catalog): `count(*)` for the rows, and `pg_total_relation_size` (table, indexes and TOAST) for the bytes, read
+- Lakebase tables synced from Delta (`<name>_sync` in the Lakebase catalog): `count(*)` for the rows, and `pg_total_relation_size` (table, partitions, indexes and TOAST) for the bytes, read
   from Postgres with one read-only query over the serving task's own connection. When Postgres cannot be reached the bytes are NULL and `note` says why.
 - Raw Volume folders: the land inventory's bytes for each source (the sum the land task checked), and a walk for the files.
 - Everything else on the Volume (cogs, tile archives, the replay file, the scale landing folders): a walk. A PMTiles archive
@@ -722,12 +722,14 @@ def table_rows(spark, fq, now, workers=8, cache=None):
 
 def pg_sizes(connect, pg_schema="public"):
     """`{table: bytes}` of the tables of a Postgres schema, each with its indexes and TOAST (`pg_total_relation_size`): one read-only query.
-    `connect()` returns a Postgres connection."""
+
+    A synced table is a partitioned table whose rows are in partitions of another schema, and the parent itself holds 0 bytes: its size is the sum over the leaves
+    of its partition tree. `connect()` returns a Postgres connection."""
     with connect() as conn:
         cur = conn.cursor()
         cur.execute(
-            "SELECT c.relname, pg_total_relation_size(c.oid) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-            "WHERE n.nspname = %s AND c.relkind IN ('r', 'p')",
+            "SELECT c.relname, CASE WHEN c.relkind = 'p' THEN (SELECT COALESCE(sum(pg_total_relation_size(t.relid)), 0) FROM pg_partition_tree(c.oid) t WHERE t.isleaf) "
+            "ELSE pg_total_relation_size(c.oid) END FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = %s AND c.relkind IN ('r', 'p')",
             (pg_schema,),
         )
         return {name: int(size) for name, size in cur.fetchall()}
@@ -766,7 +768,7 @@ def sync_rows(spark, catalog, now, schema="public", sizes=None, why=None):
         acts, cls = classify_table(name)
         try:
             n = spark.sql(f"SELECT count(*) AS n FROM {catalog}.{schema}.`{name}`").collect()[0]["n"]
-            note = "a Lakebase (Postgres) table synced from Delta; its size is pg_total_relation_size (table, indexes and TOAST)"
+            note = "a Lakebase (Postgres) table synced from Delta; its size is pg_total_relation_size (table, partitions, indexes and TOAST)"
             if name not in sizes:
                 note = f"a Lakebase (Postgres) table synced from Delta; its size was not read: {why or 'the table is not in the Postgres schema'}"
         except Exception as exc:  # noqa: BLE001 - a row with a note, not a stop

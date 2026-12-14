@@ -458,8 +458,8 @@ The limits of these checks:
   cannot take the refusal (before GDAL 3.9), a cloud vector read is refused with a `Fix:` to install the env wheel.
 - With `GDAL_NUM_THREADS` above 1, GDAL 3.13.3's Zarr driver can loop at full CPU when a chunk read fails, with or
   without GeoBrix. A missing local chunk does it too. GeoBrix refuses a reference that names a remote chunk before
-  GDAL opens it. A kerchunk reference given a raster name inside a mosaic of over `GBX_VRT_LEAF_CHECK_MAX` files is
-  not read first (above). GDAL's network settings refuse its remote chunks, and that failure can start the loop. That
+  GDAL opens it. A *local* kerchunk reference given a raster name inside a mosaic of over `GBX_VRT_LEAF_CHECK_MAX` files is
+  not read first (above). Cloud leaves are always read. GDAL's network settings refuse its remote chunks, and that failure can start the loop. That
   is a busy worker, not a request.
 - Your own code that opens rasters through rasterio or GDAL directly is not covered.
 

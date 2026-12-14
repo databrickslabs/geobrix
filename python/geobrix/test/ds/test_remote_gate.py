@@ -12,6 +12,7 @@ import os
 import re
 import sys
 import uuid
+import warnings
 import zipfile
 from test._http_counter import CountingServer
 
@@ -1961,6 +1962,91 @@ def test_no_allow_list_token_is_shorter_than_a_full_object_path(keys):
         if " " in k or "," in k:
             with pytest.raises(RemotePathError):
                 _gdal_policy._allow_scope({k})
+
+
+@pytest.mark.parametrize(
+    "folder", ["vsi_cache", "vsi-data", "vsi.x", "VSI_Tmp", "vsi", "avsi", "vs"]
+)
+def test_a_folder_where_vsi_is_not_followed_by_a_letter_or_digit_is_in_scope(folder):
+    """A key with a folder that is no handler form is read: "vsi" before "_", "-" or "." is no GDAL prefix."""
+    for key in (f"vsis3/bkt/{folder}/x.tif", f"vsis3/bkt/a/{folder}/b/x.tif"):
+        assert _gdal_policy._allow_scope({key}) == frozenset({key})
+
+
+def _refused_as_folder(folder):
+    for key in (f"vsis3/bkt/{folder}/x.tif", f"vsis3/bkt/a/{folder}/b/x.tif"):
+        with pytest.raises(RemotePathError, match="cannot list"):
+            _gdal_policy._allow_scope({key})
+
+
+@pytest.mark.parametrize(
+    "folder",
+    [
+        "vsidata",
+        "vsifoo",
+        "vsis3x",
+        "VSIDATA",
+        "vsi9",
+        "vsifoo_streaming",
+        "vsikerchunk_json_ref",
+        "vsikerchunk_parquet_ref",
+        "VsiKerchunk_Json_Ref",
+        "vsifuture_new_handler_ref",
+    ],
+)
+def test_a_folder_that_looks_like_a_handler_is_refused_though_unknown(folder):
+    """Fail closed: "vsi" right before a letter or a digit is refused even when GDAL has no such handler (yet)."""
+    _refused_as_folder(folder)
+
+
+# GDAL's documented handlers, spelled out here (not read from the list under test), so an emptied list fails
+_GDAL_DOC_HANDLERS = (
+    "vsimem vsizip vsigzip vsitar vsi7z vsirar vsicurl vsis3 vsigs vsiaz vsiadls vsioss vsiswift vsihdfs vsiwebhdfs "
+    "vsistdin vsistdout vsisubfile vsisparse vsicrypt vsicached vsikerchunk vsikerchunk_json_ref "
+    "vsikerchunk_parquet_ref"
+).split()
+_HANDLER_NAMES = sorted(
+    set(_GDAL_DOC_HANDLERS) | {f"vsi{n}" for n in _gdal_policy._VSI_HANDLERS}
+)
+
+
+def test_the_handler_list_holds_every_documented_handler():
+    assert set(_GDAL_DOC_HANDLERS) <= {f"vsi{n}" for n in _gdal_policy._VSI_HANDLERS}
+
+
+@pytest.mark.parametrize("name", _HANDLER_NAMES)
+@pytest.mark.parametrize("variant", ["{}", "{}_streaming", "{}_redirect"])
+@pytest.mark.parametrize("case", [str, str.upper, str.title])
+def test_a_handler_name_as_a_folder_is_refused(name, variant, case):
+    """Each GDAL handler (and its _streaming form, in any case) as a folder is refused, first or deeper in the key."""
+    _refused_as_folder(case(variant.format(name)))
+
+
+def test_every_prefix_the_runtime_gdal_registers_is_refused():
+    """The prefixes of the GDAL in this process: each is refused as a folder (asserted: that is the security property).
+    One missing from the handler list (without a _streaming or _redirect suffix) is only warned about: the list is a
+    fixture, and the refusal does not read it."""
+    lib = _gdal_policy._gdal_lib()
+    if lib is None or not hasattr(lib, "VSIGetFileSystemsPrefixes"):
+        pytest.skip("this GDAL binding does not expose VSIGetFileSystemsPrefixes")
+    lib.VSIGetFileSystemsPrefixes.restype = ctypes.POINTER(ctypes.c_char_p)
+    arr = lib.VSIGetFileSystemsPrefixes()
+    prefixes, i = [], 0
+    while arr[i]:
+        prefixes.append(arr[i].decode())
+        i += 1
+    assert prefixes
+    for prefix in prefixes:
+        m = re.fullmatch(r"/vsi([a-z0-9_]+)[/?]", prefix)
+        assert m, prefix
+        name = re.sub(r"_(streaming|redirect)$", "", m.group(1))
+        _refused_as_folder("vsi" + m.group(1))
+        if name not in _gdal_policy._VSI_HANDLERS:
+            warnings.warn(
+                f"GDAL registers {prefix!r}, which is missing from _gdal_policy._VSI_HANDLERS "
+                f"(add {name!r}); it is refused all the same",
+                stacklevel=1,
+            )
 
 
 def test_a_name_with_a_space_or_comma_is_refused_and_a_listed_one_left_out(

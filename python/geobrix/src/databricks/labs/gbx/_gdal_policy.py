@@ -804,6 +804,48 @@ def _listable(text: str, what: str) -> None:
                 )
 
 
+# The GDAL virtual file system handlers (``/vsi<name>/``) that GDAL 3.12 and 3.13 register (VSIGetFileSystemsPrefixes),
+# plus those an optional library adds (7z, rar, hdfs, pmtiles), and rasterio's own (pythonfilelike), without the ``_streaming`` and ``_redirect`` forms of
+# each. This is documentation and a test fixture: ``_HANDLER_FOLDER`` does not read it.
+_VSI_HANDLERS = frozenset(
+    {
+        "7z",
+        "adls",
+        "az",
+        "cached",
+        "crypt",
+        "curl",
+        "gs",
+        "gzip",
+        "hdfs",
+        "kerchunk",
+        "kerchunk_json_ref",
+        "kerchunk_json_ref_cached",
+        "kerchunk_parquet_ref",
+        "kerchunk_parquet_ref_cached",
+        "mem",
+        "oss",
+        "pmtiles",
+        "pythonfilelike",
+        "rar",
+        "s3",
+        "sparse",
+        "stdin",
+        "stdout",
+        "subfile",
+        "swift",
+        "tar",
+        "webhdfs",
+        "zip",
+    }
+)
+# A key with a folder that is a handler could chain to another file system. Any folder where "vsi" is followed by a
+# letter or a digit is refused: that covers every handler and form, known or added by a later GDAL (``vsifoo/``,
+# ``vsikerchunk_json_ref/``). It fails closed. The cost is a rare false refusal (an object under ``vsidata/``). A
+# folder where "vsi" is followed by anything else (``vsi_cache/``, ``vsi-data/``) is no handler.
+_HANDLER_FOLDER = re.compile(r"(?:^|/)vsi[a-z0-9][a-z0-9_]*/", re.IGNORECASE)
+
+
 def _allow_scope(keys) -> frozenset:
     """``keys`` as a read's scope: each must name one object in full (``_anchored``), and there may be at most
     ``ALLOW_LIST_MAX``. Otherwise the read is refused: the barrier never widens."""
@@ -813,7 +855,7 @@ def _allow_scope(keys) -> frozenset:
         for k in keys
         if not _anchored(k)
         or not _SAFE_KEY.match(k)
-        or re.search(r"(?:^|/)vsi[a-z0-9_]+/", k.split("/", 1)[1], re.I)
+        or _HANDLER_FOLDER.search(k.split("/", 1)[1])
     )
     if loose:
         raise RemotePathError(

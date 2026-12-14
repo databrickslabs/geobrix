@@ -1,5 +1,6 @@
 import type express from "express";
 import { maybeGunzip } from "../tiles/gzip.js";
+import { appCaches } from "../cache/registry.js";
 import { Lru } from "../tiles/lru.js";
 import { TileStats } from "../tiles/stats.js";
 import { tileId } from "../tiles/tileId.js";
@@ -83,6 +84,18 @@ export function makeTilesRoute(cfg: TilesRouteConfig) {
   const caches: Record<TileSourceName, Lru<CacheEntry>> = { volume: lru(), dbsql: lru(), rt: lru() };
   const engineFor = (s: EngineSource): TileEngine | undefined => cfg.engines?.[s] ?? cfg.engine;
   const state: Record<EngineSource, EngineState> = { dbsql: { warmUntil: 0 }, rt: { warmUntil: 0 } };
+  appCaches.register("tiles.volume", "tiles read from the Volume archives (what x-strata-cache: hit serves)", () => caches.volume.clear());
+  appCaches.register("tiles.dbsql", "tiles read from the SQL warehouse (what x-strata-cache: hit serves)", () => caches.dbsql.clear());
+  appCaches.register("tiles.rt", "tiles read from Lakehouse RT (what x-strata-cache: hit serves)", () => caches.rt.clear());
+  appCaches.register("tiles.engine-state", "which engine is warm and which is skipped after a slow answer", () => {
+    let n = 0;
+    for (const s of Object.values(state)) {
+      if (s.warmUntil > 0 || s.penalty) n++;
+      s.warmUntil = 0;
+      s.penalty = undefined;
+    }
+    return n;
+  });
 
   async function fromVolume(tileset: string, z: number, x: number, y: number): Promise<{ tile: CacheEntry; ms: number; cached: boolean }> {
     const key = `${tileset}/${z}/${x}/${y}`;

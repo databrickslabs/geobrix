@@ -5,12 +5,13 @@
 // (value 1, with the recording's name in `x-strata-recording`; a name as the value works too) is answered from the
 // recording, after the time it took. A request the recording lacks goes to the live route and the answer says
 // `x-strata-recorded: miss`, but only if it is a read: a request that is not a GET or HEAD is never sent live from
-// recorded mode unless its path is on `READ_POSTS`. It gets its recorded answer, else a 409 saying it was not sent. So a
+// recorded mode unless its path is on `READ_POSTS` or `ADMIN_POSTS`. It gets its recorded answer, else a 409 saying it was not sent. So a
 // new POST route is refused until someone adds it to the list. The rehearsal itself (capture, and the /api/rehearse
 // routes) exists only where STRATA_REHEARSAL=1. The tiles of the Volume are never recorded, and in recorded mode a tile
 // of an engine that was not recorded comes from the Volume, marked.
 import type express from "express";
 import { HttpError, sendError } from "../http.js";
+import { appCaches } from "../cache/registry.js";
 import type { RecRoot } from "../recordingFs.js";
 import { DWELL_ROUTE } from "../timing.js";
 import { COUNT_ROUTE, makeRecorder, playChunks, RecordingFull, MAX_RECORDING_BYTES, type RecEntry, type RecordedResponse, type Recorder } from "../recorder.js";
@@ -23,10 +24,10 @@ const NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const KEEP_HEADER = /^(content-type|cache-control|x-strata-.+|x-appkit-.+|access-control-expose-headers)$/;
 /**
  * Not recorded: the Volume's bytes (the tiles, and a lease's product files) stay live, the tile counters are the current process's,
- * and the menu is the app's own. The private content is never recorded either: whether it is shown is the switch of the deployment
+ * the menu is the app's own, and so are the admin routes (emptying the caches). The private content is never recorded either: whether it is shown is the switch of the deployment
  * that plays (STRATA_PRIVATE_CONTENT), so a recording carried to another workspace can neither show it there nor hide it.
  */
-const SKIP = /^\/api\/(rehearse(\/|$)|recordings$|pmtiles\/|products\/|tiles\/(volume\/|stats)|strata\/private\/)/;
+const SKIP = /^\/api\/(rehearse(\/|$)|recordings$|admin\/|pmtiles\/|products\/|tiles\/(volume\/|stats)|strata\/private\/)/;
 const ENGINE_TILE = /^\/api\/tiles\/(dbsql|rt)\//i;
 /** Recorders kept in memory, and how long an index is trusted before the folder is read again. */
 const MAX_RECORDERS = 8;
@@ -47,6 +48,12 @@ export const READ_POSTS: readonly RegExp[] = [
   /^\/api\/live\/query\/[^/]+$/,
   /^\/api\/lakebase\/postgis$/,
 ];
+
+/**
+ * The POSTs that recorded mode lets through although they are not reads: they change nothing that is shown or kept, only the server's own memory. Today that is
+ * emptying the caches (`/api/admin/cache/clear`). Each one is named here on purpose; every other POST stays refused until someone adds it.
+ */
+export const ADMIN_POSTS: readonly RegExp[] = [/^\/api\/admin\/cache\/clear$/];
 
 /** A path as the routes see it: decoded, lower-cased, `//` collapsed, no trailing slash. Express matches case-insensitively and ignores a trailing slash. */
 export function normalisePath(path: string): string {
@@ -69,7 +76,7 @@ export function normalisePath(path: string): string {
 export function mustNotSend(method: string, path: string): boolean {
   const m = method.toUpperCase();
   if (m === "GET" || m === "HEAD") return false;
-  return !(m === "POST" && READ_POSTS.some((r) => r.test(normalisePath(path))));
+  return !(m === "POST" && [...READ_POSTS, ...ADMIN_POSTS].some((r) => r.test(normalisePath(path))));
 }
 
 export interface RehearsalStatus {
@@ -147,6 +154,18 @@ export function makeRehearsal(deps: RehearsalDeps) {
     if (typeof name !== "string" || !NAME.test(name)) throw new HttpError("a recording name is letters, digits, - and _ (up to 64)", 400);
     return name;
   };
+
+  // The recorders kept for playback: each holds its recording's index and the place every session has reached in it. The one being recorded stays.
+  appCaches.register("rehearse.recorders", "the recordings opened for playback, with each one's index and playback position", () => {
+    let n = 0;
+    for (const [k] of recorders) {
+      if (k === active?.name) continue;
+      recorders.delete(k);
+      n++;
+    }
+    lastNames = "";
+    return n;
+  });
 
   function remember(name: string, rec: Recorder): void {
     recorders.delete(name);

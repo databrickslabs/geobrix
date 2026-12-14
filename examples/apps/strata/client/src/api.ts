@@ -67,6 +67,15 @@ export interface RehearsalStatus {
   error: string | null;
 }
 
+/** What `POST /api/admin/cache/clear` answers: each server cache and how many entries it dropped. */
+export interface ServerCacheReport {
+  ok: boolean;
+  clearedAt: string;
+  total: number;
+  ms: number;
+  caches: { name: string; what: string; cleared: number | null; error?: string }[];
+}
+
 type Fetch = typeof fetch;
 
 async function call<T>(fetchFn: Fetch, method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
@@ -141,3 +150,14 @@ export function makeRehearseApi(fetchFn: Fetch = (...a) => fetch(...a)) {
 
 export type RehearseApi = ReturnType<typeof makeRehearseApi>;
 export const rehearseApi: RehearseApi = makeRehearseApi();
+
+/** The cache control's call, apart from the panels' `Api`: only the footer's menu makes it. */
+export function makeCacheApi(fetchFn: Fetch = (...a) => fetch(...a)) {
+  return {
+    /** Empties every cache the app server keeps. */
+    clear: (signal?: AbortSignal) => call<ServerCacheReport>(fetchFn, "POST", "/api/admin/cache/clear", {}, signal),
+  };
+}
+
+export type CacheApi = ReturnType<typeof makeCacheApi>;
+export const cacheApi: CacheApi = makeCacheApi();

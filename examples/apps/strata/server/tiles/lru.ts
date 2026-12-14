@@ -24,6 +24,13 @@ export class Lru<V> {
     return e;
   }
 
+  /** Drops every entry; returns how many there were. */
+  clear(): number {
+    const n = this.map.size;
+    this.map.clear();
+    return n;
+  }
+
   has(key: string): boolean {
     return this.fresh(key) !== undefined;
   }

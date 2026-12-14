@@ -8,6 +8,7 @@ import path from "node:path";
 import { tableFromJSON, tableToIPC } from "apache-arrow";
 import type express from "express";
 import { HttpError, sendError } from "../http.js";
+import { appCaches } from "../cache/registry.js";
 import type { Row, SqlParam, SqlRunner } from "../sql/runner.js";
 
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*){0,2}$/;
@@ -68,6 +69,11 @@ export function makeLive(deps: LiveDeps) {
   // Checked once, here: a schema that is not a plain name is a configuration error, not a request error.
   inlineSchema("", deps.schema);
   const files = new Map<string, string>();
+  appCaches.register("live.sql-files", "the SQL text of the live queries, read once from config/queries", () => {
+    const n = files.size;
+    files.clear();
+    return n;
+  });
   const sqlOf = (key: string): string => {
     let sql = files.get(key);
     if (sql === undefined) {

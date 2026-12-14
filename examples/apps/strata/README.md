@@ -90,6 +90,8 @@ gbx:app:deploy --app strata --profile <profile> --target dev   # rehearses, and 
 gbx:app:deploy --app strata --profile <profile> --target run   # the talk: no rehearsal, the volume read only
 ```
 
+Clear the app's caches (the server's tiles, archive ranges, tables and recordings it holds) without a restart: `gbx:app:clear-cache --app strata --profile <profile> [--target run]`. It sends `POST /api/admin/cache/clear` with the profile's OAuth token and prints what each cache dropped. In the app, the ⋯ menu beside the theme toggle in the header has **Clear cache**: it does the same on the server, then gives every tile and archive URL a new cache epoch (`?ce=`, kept across a reload) so the browser's HTTP cache is skipped, reloads the map's sources, and removes the app's own localStorage keys except the theme and the presenter's settings. A toast says what was cleared.
+
 On the workspace the talk runs from, the Lakeflow bundle's `run` target deploys the app instead: its setup job reads this bundle file, fills the ids it made (the warehouse, Lakebase, the Genie space) and deploys the copy of this folder the bundle uploads. See `examples/notebooks/strata/PRESENTER.md`. Deploy one or the other to a workspace, not both: they manage the same app.
 
 ## Configuration
@@ -119,7 +121,7 @@ The Tiles select in the footer switches the map between the Volume archive, DBSQ
 
 - An engine that takes over 1.5 s is skipped for 5 s. The Volume serves instead, and the footer shows a badge.
 - An engine tile missing from `strata.tiles` is served from the Volume (`x-strata-source: volume;fallback=missing`). Rebuild the two copies together.
-- Tiles, archive headers and resolved layers are cached for 10 minutes, so a rebuilt tileset shows up without a restart.
+- Tiles, archive headers and resolved layers are cached for 10 minutes, so a rebuilt tileset shows up without a restart. **Clear cache** (see Run) empties them at once. Every server cache registers itself in `server/cache/registry.ts`, and `server/__tests__/cache.clear.test.ts` fails for a file that keeps state and is not listed there (the client has the same in `client/src/cache/`).
 - The routes are `/api/tiles/:source/:tileset/:z/:x/:y` and `/api/pmtiles/<tileset>.pmtiles`, which supports range requests.
 
 ### Zoom, legend and tooltips
@@ -207,7 +209,7 @@ A rehearsal records every `/api` response with the time it took, so the talk can
 - Recordings go to `STRATA_RECORDINGS_DIR`, a Volume path (default `<data volume>/recordings`). Each recording is capped at 50 MB. The app writes with the Files API, so it needs `WRITE_VOLUME`. A write that fails shows in the menu as an error.
 - Play one back with `?recorded=<name>` or the R key. This needs no switch. Answers come after their recorded time, and a Genie stream plays with its recorded timing.
 - The footer shows `recorded`. Volume tiles stay live. An engine tile that was not recorded comes from the Volume and is marked.
-- Recorded mode never sends a change. The server answers a 409 to every request that is not a GET or HEAD, unless the recording holds it or it is a read-only POST. The read-only POSTs are the screening, the queries and the PostGIS count. A Genie question the recording lacks is refused too, because it would start a conversation.
+- Recorded mode never sends a change. The server answers a 409 to every request that is not a GET or HEAD, unless the recording holds it or it is a read-only POST. The read-only POSTs are the screening, the queries and the PostGIS count. The one other POST it lets through is `/api/admin/cache/clear`, which changes only the server's memory. A Genie question the recording lacks is refused too, because it would start a conversation.
 - The replay, burst and save buttons are off when there is no recording to play.
 - That guarantee covers the client this app ships, which sends the recorded header on every call. A request without the header is not recorded mode.
 

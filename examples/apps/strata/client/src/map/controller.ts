@@ -9,6 +9,7 @@ import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { Protocol } from "pmtiles";
 import escarpment from "../../../config/escarpment_aoi.json";
 import hero from "../../../config/hero_aoi.json";
+import { clientCaches } from "../cache/registry";
 import { isNearFirst, type Corner, type DrawEvent } from "../draw/machine";
 import type { TileSource } from "../shell/Footer";
 import type { View } from "../shell/types";
@@ -74,6 +75,8 @@ export interface MapController {
   setPickedCell?(cellId: string | null): void;
   /** Where the swipe handle is, as a share of the map's width from the left: the older flight shows to its left. A fake may leave it out. */
   setCompareSplit?(split: number): void;
+  /** Reloads every tile source with the URLs of the cache epoch now; returns how many. A fake may leave it out. */
+  refreshSources?(): number;
   resize(): void;
   destroy(): void;
 }
@@ -93,6 +96,12 @@ function ensureProtocols(): void {
   protocolsReady = true;
   maplibregl.setWorkerUrl(workerUrl);
   const pm = new Protocol();
+  // The archives the reader holds open, each with the header and directories it has read.
+  clientCaches.register("pmtiles.archives", "the PMTiles archives the map reader holds open, with their headers and directories", () => {
+    const n = pm.tiles.size;
+    pm.tiles.clear();
+    return n;
+  }, { fixed: true });
   maplibregl.addProtocol("pmtiles", timedVolumeProtocol(retryingPmtiles(pm, pm.tile as never), telemetry) as never);
   // The provider is asked once whether it answers (see Health); a blocked network is one warning, not an error per tile.
   maplibregl.addProtocol("basemap", makeBasemapProtocol(new Health({ onDown: (why) => console.warn(downWarning(why)) })) as never);
@@ -745,6 +754,36 @@ export const createMapController: ControllerFactory = async (container, initial)
     mark();
   }
 
+  /**
+   * Gives every tile source the URLs of the cache epoch now and reloads its tiles, so nothing MapLibre holds (nor the browser, which has never seen these URLs)
+   * is used again. Returns how many sources were reloaded.
+   */
+  function refreshSources(): number {
+    let n = 0;
+    for (const [t, mode] of sourceMode) {
+      const src = map.getSource(t) as VectorTileSource | RasterTileSource | undefined;
+      if (!src) continue;
+      // setTiles loads the source again and reloads every tile of it, from the new URLs (a refreshTiles before the new URLs are in would ask the old ones).
+      src.setTiles(tileUrls(mode, t));
+      n++;
+    }
+    if (cmp && cmpTileset && cmpMode) {
+      (cmp.getSource(cmpTileset) as RasterTileSource | undefined)?.setTiles(tileUrls(cmpMode, cmpTileset));
+      n++;
+    }
+    if (map.getSource(BASEMAP_SOURCE)) {
+      map.refreshTiles(BASEMAP_SOURCE);
+      n++;
+    }
+    // The viewshed pixels the tooltip read are another copy of the archive.
+    if (viewshedTiles) {
+      viewshedTiles = null;
+      n++;
+    }
+    return n;
+  }
+  const forgetCaches = clientCaches.register("map.tile-sources", "the map's tile sources: the tiles MapLibre holds are dropped and read again", refreshSources);
+
   void ready.then(() => {
     loaded = true;
     placeBasemap();
@@ -811,7 +850,9 @@ export const createMapController: ControllerFactory = async (container, initial)
     resize() {
       map.resize();
     },
+    refreshSources,
     destroy() {
+      forgetCaches();
       cancelAnimationFrame(publishRaf);
       cancelAnimationFrame(hoverRaf);
       liveCamera.release(cameraOwner);

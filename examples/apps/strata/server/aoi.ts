@@ -5,6 +5,7 @@
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { appCaches } from "./cache/registry.js";
 import { checkCorners, checkParts, type Corner } from "./aoiGeometry.js";
 
 export const MAX_WKT_BYTES = 100 * 1024;
@@ -14,6 +15,11 @@ export const PRESET_AOI_FILES = { hero: "hero_aoi.json", escarpment: "escarpment
 export type PresetAoiName = keyof typeof PRESET_AOI_FILES;
 
 const presets = new Map<string, string>();
+appCaches.register("aoi.presets", "the outline of each preset lease, read once from config/*_aoi.json", () => {
+  const n = presets.size;
+  presets.clear();
+  return n;
+}, { fixed: true });
 
 /** `name` as a preset AOI name, or undefined when it is not one (own keys only: "constructor" is not a preset). */
 export function presetAoiName(name: unknown): PresetAoiName | undefined {

@@ -4,6 +4,8 @@ import { toPlumeAssets } from "./plumeAssets";
 import type { ChangeRow, LayerState, PlumeAssets, PlumeRow, ScreeningCell, TilesetInfo, ViewshedRow, WellPoint } from "../shared";
 import { toCell } from "./cells";
 import { resolveLayers, tilesetsOf } from "./layers";
+import { clientCaches } from "../cache/registry";
+import { cacheEpoch, withEpoch } from "../cache/epoch";
 import { LruMap } from "./lru";
 
 /** Resolves a set of layer ids to what the map needs to draw them. */
@@ -112,6 +114,12 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
   let yearRows: Held<{ older: string; newer: string } | null> | null = null;
   let cellRows: Held<ScreeningCell[]> | null = null;
   const layerSets = new LruMap<string, Held<LayerState>>(LOADER_AREAS);
+
+  clientCaches.register("map.layer-data", "the tileset descriptions and the well, change, plume and screening rows the layers loaded (kept 10 minutes)", () => {
+    const single = [info, changeRows, aoiSRows, aoiSMeta, plumeRows, plumeAssetRows, yearRows, cellRows].filter((h) => h !== null).length;
+    info = changeRows = aoiSRows = aoiSMeta = plumeRows = plumeAssetRows = yearRows = cellRows = null;
+    return single + wellsByAoi.clear() + layerSets.clear();
+  });
 
   /** A held promise while it is pending or fresh; a failure is dropped so the next call asks again. */
   function hold<T>(held: Held<T> | null | undefined, make: () => Promise<T>, set: (h: Held<T> | null) => void): Promise<T> {
@@ -308,7 +316,7 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
 }
 
 export async function fetchTilesetInfo(fetchFn: typeof fetch = fetch): Promise<Record<string, TilesetInfo>> {
-  const res = await fetchFn("/api/tiles/info");
+  const res = await fetchFn(withEpoch("/api/tiles/info", cacheEpoch.get()));
   if (!res.ok) throw new Error(`tile info ${res.status}`);
   return (await res.json()) as Record<string, TilesetInfo>;
 }

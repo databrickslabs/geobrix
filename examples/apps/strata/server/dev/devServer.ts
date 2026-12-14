@@ -28,6 +28,7 @@ import { makeReplay, registerReplayRoutes } from "../routes/replay.js";
 import { aoiQueryGuard } from "../routes/aoiQueryGuard.js";
 import { installRehearsal, makeRehearsal, mountFirst } from "../routes/rehearse.js";
 import { registerStrataRoutes } from "../routes/strata.js";
+import { registerAdminRoutes } from "../routes/admin.js";
 import { localRoot } from "../recordingFs.js";
 import { bootRecordingName } from "../config.js";
 import { delayedEngine } from "../tiles/engines.js";
@@ -70,6 +71,7 @@ if (process.env.STRATA_RECORD === "1" && process.env.STRATA_REHEARSAL === "1") {
   rehearsal.start(bootRecordingName({ recordName: process.env.STRATA_RECORD_NAME || "rehearsal-dev", recordOverwrite: process.env.STRATA_RECORD_OVERWRITE === "1" }), { replace: process.env.STRATA_RECORD_OVERWRITE === "1" }).catch((e: unknown) => console.error("[rehearse]", e instanceof Error ? e.message : e));
 }
 
+registerAdminRoutes(app);
 registerStrataRoutes(app, {
   volume,
   engines: { dbsql: fakeEngine("dbsql"), rt: fakeEngine("rt") },

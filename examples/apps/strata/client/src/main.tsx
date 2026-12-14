@@ -9,6 +9,7 @@ import "./styles/live.css";
 import "./styles/sheet.css";
 import "./styles/tip.css";
 import "./styles/scale.css";
+import "./styles/cache.css";
 import { App } from "./App";
 import { acts, explainers } from "./data";
 import { applyRoadmap, loadRoadmap } from "./private/roadmap";

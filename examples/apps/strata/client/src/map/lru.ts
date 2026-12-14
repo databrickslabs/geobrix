@@ -26,6 +26,13 @@ export class LruMap<K, V> {
     return this.map.delete(key);
   }
 
+  /** Drops every entry; returns how many there were. */
+  clear(): number {
+    const n = this.map.size;
+    this.map.clear();
+    return n;
+  }
+
   has(key: K): boolean {
     return this.map.has(key);
   }

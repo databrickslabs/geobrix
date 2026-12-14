@@ -4,6 +4,7 @@ import { PMTiles, TileType as PmTileType, type RangeResponse, type Source } from
 import { ArchiveMissing, CachedSource, etagOf, Limiter, type ArchiveVersion, type VersionedSource } from "./rangeCache.js";
 export { ArchiveMissing };
 import type { TilesetInfo, TileType, TileVolume } from "./types.js";
+import { appCaches } from "../cache/registry.js";
 
 const TILESET = /^[a-z0-9_]+$/;
 export const TTL_MS = 10 * 60 * 1000;
@@ -121,7 +122,40 @@ export class PmtilesVolume implements TileVolume {
     private sourceFor: (tileset: string) => Source | null,
     private ttlMs = TTL_MS,
     private now: () => number = () => Date.now(),
-  ) {}
+  ) {
+    appCaches.register("pmtiles.range-cache", "byte ranges of the PMTiles archives (headers, directories, tiles) and the version of each archive", () => this.clearRanges());
+    appCaches.register("pmtiles.source-handles", "the read handle of each archive on the Volume", () => this.clearSources());
+    appCaches.register("pmtiles.archive-handles", "the opened archives, with the directories the reader keeps", () => this.clearArchives());
+    appCaches.register("pmtiles.tileset-info", "the header summary of each tileset (zoom range, bounds, type)", () => this.clearInfos());
+  }
+
+  /** Drops the kept ranges of every archive. Returns how many ranges were kept. */
+  clearRanges(): number {
+    let n = 0;
+    for (const s of this.sources.values()) n += s.clear();
+    return n;
+  }
+
+  /** Drops the read handle of each archive; the next read makes a new one. */
+  clearSources(): number {
+    const n = this.sources.size;
+    this.sources.clear();
+    return n;
+  }
+
+  /** Drops the opened archives (and the directories each holds); the next read opens them again. */
+  clearArchives(): number {
+    const n = this.archives.size;
+    this.archives.clear();
+    return n;
+  }
+
+  /** Drops the tileset summaries; the next ask reads the header again. */
+  clearInfos(): number {
+    const n = this.infos.size;
+    this.infos.clear();
+    return n;
+  }
 
   /** Archives in a local folder. */
   static fromDir(dir: string): PmtilesVolume {

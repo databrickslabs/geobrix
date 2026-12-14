@@ -9,6 +9,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type express from "express";
 import type { SqlRunner } from "../sql/runner.js";
+import { appCaches } from "../cache/registry.js";
 import { normalisePath } from "./rehearse.js";
 
 const QUERY_PATH = /^\/api\/analytics\/query\/([^/]+)$/;
@@ -43,6 +44,11 @@ export function optionalTableGuard(o: OptionalTableOptions): express.RequestHand
   const needs = optionalTables(o.dir);
   const now = o.now ?? Date.now;
   const known = new Map<string, { there: boolean | null; until: number; asking?: Promise<boolean | null> }>();
+  appCaches.register("optional-table.known", "which optional tables exist (a table that is there is kept 10 minutes, one that is not 15 seconds)", () => {
+    const n = [...known.values()].filter((k) => k.there !== null).length;
+    known.clear();
+    return n;
+  });
 
   /** true: there; false: not there; null: could not tell (the route decides). */
   const isThere = (table: string): Promise<boolean | null> => {

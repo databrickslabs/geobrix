@@ -7,6 +7,8 @@ import { stopBeforeExit } from './shutdown.js';
 import { buildRehearsal, registerLiveRoutesFor, runnerFor } from './wiring.js';
 import { aoiQueryGuard } from './routes/aoiQueryGuard.js';
 import { optionalTableGuard } from './routes/optionalTableGuard.js';
+import { registerAdminRoutes } from './routes/admin.js';
+import { registerAppkitCache } from './cache/appkit.js';
 import { installRehearsal, mountFirst } from './routes/rehearse.js';
 import type { PgLike } from './routes/lakebase.js';
 import type { EngineSource, TileEngine } from './tiles/types.js';
@@ -60,6 +62,7 @@ function engineFor(warehouseId: string | undefined, mode: 'sync' | 'poll'): Tile
 // - /api/rehearse/{status,start,stop}  capture every /api response of a rehearsal; only with STRATA_REHEARSAL=1 (else 404); STRATA_RECORD=1 starts one at boot
 // - any /api route with the x-strata-recorded header   answered from that recording, after the recorded time; a request that changes something is never sent live
 // - /api/live/query/:key               the queries asked again every 2 seconds (never cached)
+// - /api/admin/cache/clear             POST: empties every cache the server keeps (cache/registry.ts) and says what it dropped
 // - /api/tiles/:source/:tileset/:z/:x/:y   a tile from the Volume, DBSQL or RT (a slow engine falls back to the Volume)
 // - /api/pmtiles/<tileset>.pmtiles     the Volume archive, with range requests
 createApp({
@@ -92,6 +95,9 @@ createApp({
         rehearsal.start(bootRecordingName(CONFIG), { replace: CONFIG.recordOverwrite }).catch((e: unknown) => console.error('[rehearse] cannot start:', e instanceof Error ? e.message : e));
       }
       const replay = registerLiveRoutesFor(app, { cfg: CONFIG, auth: workspaceAuth, pg });
+      // Emptying the caches, AppKit's query cache included. Mounted here so it is there whether or not the tiles are.
+      registerAppkitCache();
+      registerAdminRoutes(app);
       // A stream left open would be an orphan: on SIGTERM the stop runs first, and the exit AppKit's handler asks for waits
       // for it (at most 5 s), so the last records are acknowledged.
       if (replay) stopBeforeExit(process, () => replay.stop(), 5000);

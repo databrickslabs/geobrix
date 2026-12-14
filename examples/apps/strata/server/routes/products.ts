@@ -5,6 +5,7 @@
 import { Readable } from "node:stream";
 import type express from "express";
 import { HttpError, sendError } from "../http.js";
+import { appCaches } from "../cache/registry.js";
 import type { SqlRunner } from "../sql/runner.js";
 
 /** A lease name and a product kind in a URL: lower-case words, nothing else. They are looked up, never joined into a path. */
@@ -42,6 +43,11 @@ export interface ProductsDeps {
 export function sqlProductTable(runner: SqlRunner, schema: string, ttlMs = 60_000, now: () => number = () => Date.now()): ProductTable {
   if (!IDENT.test(schema)) throw new Error(`schema "${schema}" is not a plain name`);
   let held: { at: number; rows: Promise<ProductRow[]> } | null = null;
+  appCaches.register("products.table", "the aoi_products table that names each lease's downloads (kept a minute)", () => {
+    const n = held ? 1 : 0;
+    held = null;
+    return n;
+  });
   return (signal) => {
     if (held && now() - held.at < ttlMs) return held.rows;
     // strata:snippet products-sql

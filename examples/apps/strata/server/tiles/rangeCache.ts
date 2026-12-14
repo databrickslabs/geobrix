@@ -104,6 +104,16 @@ export class CachedSource implements Source {
     return { data: await p, etag: v?.etag };
   }
 
+  /** Drops the kept ranges and the version, so the next read asks the archive again. Returns how many ranges were kept. A read already on its way still lands. */
+  clear(): number {
+    const n = this.entries.size;
+    this.entries.clear();
+    this.bytes = 0;
+    this.known = null;
+    this.asking = null;
+    return n;
+  }
+
   private keep(key: string, data: ArrayBuffer): void {
     if (data.byteLength > MAX_ENTRY_BYTES) return;
     const old = this.entries.get(key);

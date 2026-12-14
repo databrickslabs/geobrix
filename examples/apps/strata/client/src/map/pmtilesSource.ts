@@ -1,21 +1,31 @@
 import { FetchSource, PMTiles, type Protocol } from "pmtiles";
+import { cacheEpoch, EPOCH_PARAM, withEpoch } from "../cache/epoch";
 import type { TileSource } from "../shell/Footer";
 import { parseSourceHeader, type TileTelemetry } from "./telemetry";
 
-/** The archive a tileset is read from with the pmtiles protocol (a range route on the server). */
-export function archiveUrl(tileset: string): string {
-  return `/api/pmtiles/${tileset}.pmtiles`;
+/**
+ * The archive a tileset is read from with the pmtiles protocol (a range route on the server). After "Clear cache" the URL carries the cache epoch, so the
+ * browser's kept ranges of the old URL are never asked for again (and the reader opens the archive afresh).
+ */
+export function archiveUrl(tileset: string, epoch: string = cacheEpoch.get()): string {
+  return withEpoch(`/api/pmtiles/${tileset}.pmtiles`, epoch);
 }
 
 /**
  * The tile URL template MapLibre gets for a source.
  * Volume: the pmtiles protocol on the archive. Engines: the `strata` protocol, which asks the tile route.
+ * Both carry the cache epoch once there is one (see cache/epoch.ts).
  */
-export function tileUrls(source: TileSource, tileset: string): string[] {
-  return source === "volume" ? [`pmtiles://${archiveUrl(tileset)}/{z}/{x}/{y}`] : [`strata://${source}/${tileset}/{z}/{x}/{y}`];
+export function tileUrls(source: TileSource, tileset: string, epoch: string = cacheEpoch.get()): string[] {
+  return source === "volume"
+    ? [`pmtiles://${archiveUrl(tileset, epoch)}/{z}/{x}/{y}`]
+    : [`strata://${source}/${tileset}/{z}/{x}/{y}${epoch ? `?${EPOCH_PARAM}=${epoch}` : ""}`];
 }
 
 export const TILE_URL = /(\d+)\/(\d+)\/(\d+)$/;
+
+/** A `strata://<source>/<tileset>/z/x/y` URL, with the cache epoch after it once there is one. */
+const ENGINE_URL = new RegExp(`^strata:\\/\\/(\\w+)\\/(\\w+)\\/(\\d+)\\/(\\d+)\\/(\\d+)(?:\\?${EPOCH_PARAM}=([a-z0-9]+))?$`);
 
 const CLEAR_PNG = Uint8Array.from(
   atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="),
@@ -97,11 +107,11 @@ type ProtocolResult = { data: ArrayBuffer | Uint8Array };
  */
 export function makeEngineProtocol(telemetry: TileTelemetry, origin: () => string, fetchFn: typeof fetch = fetch) {
   return async (params: ProtocolParams, abort?: AbortController): Promise<ProtocolResult> => {
-    const m = /^strata:\/\/(\w+)\/(\w+)\/(\d+)\/(\d+)\/(\d+)$/.exec(params.url);
+    const m = ENGINE_URL.exec(params.url);
     if (!m) throw new Error(`bad tile url ${params.url}`);
-    const [, source, tileset, z, x, y] = m;
+    const [, source, tileset, z, x, y, epoch] = m;
     const t0 = performance.now();
-    const res = await fetchRetrying(fetchFn, `${origin()}/api/tiles/${source}/${tileset}/${z}/${x}/${y}`, { signal: abort?.signal });
+    const res = await fetchRetrying(fetchFn, withEpoch(`${origin()}/api/tiles/${source}/${tileset}/${z}/${x}/${y}`, epoch ?? ""), { signal: abort?.signal });
     const ms = performance.now() - t0;
     const { servedBy, fallback } = parseSourceHeader(res.headers.get("x-strata-source"));
     telemetry.record({ requested: source as TileSource, servedBy, fallback, ms });

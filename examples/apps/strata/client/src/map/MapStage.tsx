@@ -6,6 +6,7 @@ import type { TileSource } from "../shell/Footer";
 import type { LayerSwitch, View } from "../shell/types";
 import type { LayerState } from "../shared";
 import { PHOTO_BASEMAP_LABEL, resolveBasemap, underPhoto, type BasemapChoice } from "./basemap";
+import { cacheEpoch } from "../cache/epoch";
 import { recording } from "../recording";
 import { flyRequests } from "./flyRequests";
 import { frameOf, pastWindow, WINDOW_NOTE } from "./windowNote";
@@ -79,6 +80,8 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
   // The layers the step shows, and those its switch and timelapse can show: all are on the map, and the controls choose which are seen.
   const allLayers = useMemo(() => [...new Set([...layers, ...(layerSwitch ? switchLayers(layerSwitch) : []), ...(timelapse ? TIMELAPSE_YEARS.map(frameLayer) : [])])], [layers.join(","), layerSwitch, timelapse]); // eslint-disable-line react-hooks/exhaustive-deps
   const layersKey = allLayers.join(",");
+  // "Clear cache" changes the epoch: the layers are loaded again (the loader has dropped what it held), and the tile sources reload their tiles.
+  const epoch = useSyncExternalStore(cacheEpoch.subscribe, cacheEpoch.get);
   const viewRef = useRef(view);
   viewRef.current = view;
   const visibleRef = useRef(visible);
@@ -131,7 +134,7 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
     return () => {
       live = false;
     };
-  }, [loader, layersKey, requestId, wellsAoi]);
+  }, [loader, layersKey, requestId, wellsAoi, epoch]);
 
   useEffect(() => {
     if (controller && applied) controller.apply(applied, tileSource, theme);

@@ -471,13 +471,14 @@ def test_a_write_that_meets_another_tasks_commit_is_run_again(delta_spark):
 def test_tile_meta_sets_each_tilesets_metadata_from_its_archive_and_writes_no_tile(delta_spark, tmp_path):
     import json
 
-    from databricks.labs.gbx.tiles.functions import gbx_tiles_to_pmtiles
+    from databricks.labs.gbx.tiles.functions import gbx_tiles_to_pmtiles, gbx_tiles_write
     from tiles import _raster as T
     from tiles import meta_task as M
 
     spark = delta_spark
-    c = {"catalog": "spark_catalog", "schema": "strata_rt"}
-    table = "spark_catalog.strata_rt.tiles_meta_png"
+    spark.sql("CREATE SCHEMA IF NOT EXISTS strata_meta")
+    c = {"catalog": "spark_catalog", "schema": "strata_meta"}
+    table = "spark_catalog.strata_meta.tiles_meta_png"
     png = spark.createDataFrame([(5, 1, 1, b"\x89PNG\r\n\x1a\n" + bytes(16))], "z int, x int, y int, bytes binary")
     for name in ("slope", "relief_basin"):
         T.write_raster_tileset(spark, png, table, name, "png", metadata={"name": name, "attribution": "USGS"})
@@ -485,18 +486,35 @@ def test_tile_meta_sets_each_tilesets_metadata_from_its_archive_and_writes_no_ti
     # the state of a table written before GeoBrix kept metadata per tileset: one set of keys, the last tileset's
     spark.sql(f"ALTER TABLE {table} UNSET TBLPROPERTIES IF EXISTS ('gbx.tiles.ts.slope.name', 'gbx.tiles.ts.slope.attribution', 'gbx.tiles.ts.relief_basin.name', 'gbx.tiles.ts.relief_basin.attribution')")
     spark.sql(f"ALTER TABLE {table} SET TBLPROPERTIES ('gbx.tiles.name' = 'relief_basin', 'gbx.tiles.made_by' = 'another task')")
+    # a scale table keyed by year, whose archives are one per slice, and a one-tileset table with no archive
+    years = spark.createDataFrame([("naip_lease_a", y, 5, 1, 1, b"\x89PNG\r\n\x1a\n" + bytes(16)) for y in (2012, 2024)], "tileset string, year int, z int, x int, y int, bytes binary")
+    gbx_tiles_write(years, "spark_catalog.strata_meta.scale_tiles_timelapse", tileset_col="tileset", time_col="year", payload_col="bytes")
+    gbx_tiles_to_pmtiles(spark, "spark_catalog.strata_meta.scale_tiles_timelapse", str(tmp_path / "naip_lease_a_2024.pmtiles"), time=2024, tileset="naip_lease_a",
+                         metadata={"name": "naip_lease_a_2024", "description": "every flight"})  # fmt: skip
+    T.write_raster_tileset(spark, png, "spark_catalog.strata_meta.scale_tiles_png", "slope_aoi_s", "png", metadata={"name": "slope_aoi_s"})
+    spark.sql("ALTER TABLE spark_catalog.strata_meta.scale_tiles_png UNSET TBLPROPERTIES IF EXISTS ('gbx.tiles.ts.slope_aoi_s.name')")
+    spark.sql("ALTER TABLE spark_catalog.strata_meta.scale_tiles_png SET TBLPROPERTIES ('gbx.tiles.name' = 'slope_aoi_s', 'gbx.tiles.description' = 'the coral slope')")
+    spark.createDataFrame([(1, b"x")], "tile_id int, tile binary").write.saveAsTable("spark_catalog.strata_meta.not_a_tile_table")
+    tables = M.tile_tables(spark, c)
+    assert sorted(tables) == ["scale_tiles_png", "scale_tiles_timelapse", "tiles_meta_png"]  # by their properties, not a name list
     tiles = spark.table(table).count()
-    rows = M.plan(spark, c, ["tiles_meta_png", "tiles_absent"], str(tmp_path))
-    assert [(r[1], r[2]["gbx_call"]) for r in rows] == [("relief_basin", "call of relief_basin"), ("slope", "call of slope")]
-    assert json.loads(dict((r[1], r[2]) for r in rows)["relief_basin"]["legend"])["unit"] == "m"  # relief_task's legend
+    rows = M.plan(spark, c, tables, str(tmp_path))
+    got = {r[1]: r[2] for r in rows}
+    assert got["relief_basin"]["gbx_call"] == "call of relief_basin" and got["slope"]["gbx_call"] == "call of slope"
+    assert json.loads(got["relief_basin"]["legend"])["unit"] == "m"  # relief_task's legend
+    assert got["naip_lease_a"] == {"name": "naip_lease_a", "description": "every flight"}  # the newest slice's archive, named for the tileset
+    assert got["slope_aoi_s"] == {"name": "slope_aoi_s", "description": "the coral slope"}  # its only writer's table-wide keys
     M.apply(spark, rows)
     M.check(spark, rows)
     props = {r.key: r.value for r in spark.sql(f"SHOW TBLPROPERTIES {table}").collect()}
     assert props["gbx.tiles.ts.slope.name"] == "slope" and "gbx.tiles.made_by" not in props and "gbx.tiles.name" not in props
     assert spark.table(table).count() == tiles
+    again = {r[1]: r[2] for r in M.plan(spark, c, M.tile_tables(spark, c), str(tmp_path))}
+    assert again["slope_aoi_s"] == {"name": "slope_aoi_s", "description": "the coral slope"}  # a second run keeps its own keys
+    spark.sql(f"ALTER TABLE {table} UNSET TBLPROPERTIES IF EXISTS ('gbx.tiles.ts.slope.name', 'gbx.tiles.ts.slope.attribution', 'gbx.tiles.ts.slope.gbx_call')")
     (tmp_path / "slope.pmtiles").unlink()
-    with pytest.raises(RuntimeError, match="no archive for tiles_meta_png.slope"):
-        M.plan(spark, c, ["tiles_meta_png"], str(tmp_path))
+    with pytest.raises(RuntimeError, match="no metadata for tiles_meta_png.slope"):
+        M.plan(spark, c, M.tile_tables(spark, c), str(tmp_path))
 
 
 def test_a_failed_replace_leaves_the_old_tileset_whole(delta_spark):

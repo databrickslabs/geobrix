@@ -497,8 +497,9 @@ resources:
               - "--force"
               - ${var.emit_force}
           environment_key: strata_env
-        # The metadata of every tileset in tiles_webp, tiles_png and tiles_mvt, set again from its published archive with
-        # gbx_tiles_set_metadata: no tile is rendered or written. It fails unless each tileset reads its own name and keys.
+        # The metadata of every tileset of every tile table in the schema with a tileset column (found by its gbx.tiles.*
+        # properties, the scale tier's too), set again from its published archive with gbx_tiles_set_metadata: no tile is
+        # rendered or written. It fails unless each tileset reads its own name and keys.
         - task_key: tile_meta
           depends_on:
             - task_key: emit_tiles

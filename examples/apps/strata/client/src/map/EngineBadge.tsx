@@ -17,7 +17,9 @@ export function countsText(source: TileSource, c: ViewCounts): string {
   const vol = source === "volume" ? 0 : (c.servedBy.volume ?? 0);
   if (vol) parts.push(`${vol} Volume (fallback)`);
   if (c.failed) parts.push(`${c.failed} with no tile`);
-  return parts.join(", ");
+  // The tiles the map asks for around the view (past its edge, other zooms) are read after the ones in it: once there are some, the count says which is which.
+  const around = c.around > 0 && parts.length ? ` · ${c.inView} in view, ${c.around} around` : "";
+  return parts.join(", ") + around;
 }
 
 /**

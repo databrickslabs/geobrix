@@ -3,6 +3,7 @@ import { cacheEpoch, EPOCH_PARAM, withEpoch } from "../cache/epoch";
 import type { TileSource } from "../shell/Footer";
 import { FALLBACK_PARAM, fallbackSetting } from "./engineState";
 import { parseSourceHeader, type TileTelemetry } from "./telemetry";
+import { priorityInit, priorityOf, priorityOfUrl, type TilePriority } from "./tilePriority";
 
 /**
  * The archive a tileset is read from with the pmtiles protocol (a range route on the server). After "Clear cache" the URL carries the cache epoch, so the
@@ -69,12 +70,27 @@ export async function fetchRetrying(fetchFn: typeof fetch, url: string, init: Re
   return last as Response;
 }
 
+/** The priority of the tile a read of an archive is for, by the abort signal the map gave that tile (the reader hands it to the read). The header and directory reads have none: they are always wanted at once. */
+const rangePriority = new WeakMap<AbortSignal, TilePriority>();
+
 /** A PMTiles archive read from the app, with a busy answer (502, 503, 504) of the range route tried again; any other bad answer is still the error the reader raises. */
 export class RetryingSource extends FetchSource {
+  /** One read, with the priority of the tile it is for (see `rangePriority`). The reader builds the request's headers before its first wait, so they are the source's only for the call. */
+  private read(offset: number, length: number, signal?: AbortSignal, etag?: string) {
+    const p = signal ? rangePriority.get(signal) : undefined;
+    if (!p || p === "view") return super.getBytes(offset, length, signal, etag);
+    this.setHeaders(new Headers(priorityInit(p).headers));
+    try {
+      return super.getBytes(offset, length, signal, etag);
+    } finally {
+      this.setHeaders(new Headers());
+    }
+  }
+
   async getBytes(offset: number, length: number, signal?: AbortSignal, etag?: string) {
     for (let n = 0; ; n++) {
       try {
-        return await super.getBytes(offset, length, signal, etag);
+        return await this.read(offset, length, signal, etag);
       } catch (e) {
         const busy = e instanceof Error && /^Bad response code: (502|503|504)$/.test(e.message);
         if (!busy || n >= RETRY_TRIES - 1 || signal?.aborted) throw e;
@@ -92,6 +108,7 @@ export function retryingPmtiles<P extends { url: string }, R>(pm: Protocol, hand
   return (params: P, abort: AbortController): Promise<R> => {
     const url = archiveOfUrl(params.url);
     if (!pm.tiles.has(url)) pm.add(new PMTiles(new RetryingSource(url)));
+    if (TILE_URL.test(params.url)) rangePriority.set(abort.signal, priorityOfUrl(params.url));
     return handler(params, abort);
   };
 }
@@ -111,10 +128,18 @@ export function makeEngineProtocol(telemetry: TileTelemetry, origin: () => strin
     if (!m) throw new Error(`bad tile url ${params.url}`);
     const [, source, tileset, z, x, y, epoch, off] = m;
     const t0 = performance.now();
-    const res = await fetchRetrying(fetchFn, withEpoch(`${origin()}/api/tiles/${source}/${tileset}/${z}/${x}/${y}`, epoch ?? ""), { signal: abort?.signal, ...(off ? { headers: { [FALLBACK_HEADER]: "off" } } : {}) });
+    // The tiles of the view go first: a tile that is not says so, and the server reads it after them.
+    const priority = priorityOf(tileset, Number(z), Number(x), Number(y));
+    const wanted = priorityInit(priority);
+    const headers = { ...(off ? { [FALLBACK_HEADER]: "off" } : {}), ...wanted.headers };
+    const res = await fetchRetrying(fetchFn, withEpoch(`${origin()}/api/tiles/${source}/${tileset}/${z}/${x}/${y}`, epoch ?? ""), {
+      signal: abort?.signal,
+      ...(Object.keys(headers).length ? { headers } : {}),
+      ...(wanted.priority ? { priority: wanted.priority } : {}),
+    });
     const ms = performance.now() - t0;
     const { servedBy, fallback, failed, layers } = parseSourceHeader(res.headers.get("x-strata-source"));
-    telemetry.record({ requested: source as TileSource, servedBy, fallback, failed, layers, tileset, key: `${z}/${x}/${y}`, ms, recorded: res.headers.get("x-strata-recorded") === "hit" });
+    telemetry.record({ requested: source as TileSource, servedBy, fallback, failed, layers, tileset, key: `${z}/${x}/${y}`, ms, priority, recorded: res.headers.get("x-strata-recorded") === "hit" });
     // An empty tile is answered as the pmtiles protocol answers a tile its archive does not hold: an empty vector tile, and for an image or an elevation tile no tile (never an
     // image of our own: the one that stood here was a half-opaque blue pixel, and drew a blue band past the edge of the data on every engine but the Volume).
     if (res.status === 204) return { data: isRaster(tileset) ? null : new Uint8Array(0) };
@@ -130,9 +155,10 @@ export function timedVolumeProtocol(
 ) {
   return async (params: ProtocolParams, abort: AbortController): Promise<ProtocolResult> => {
     const isTile = TILE_URL.test(params.url);
+    const priority = isTile ? priorityOfUrl(params.url) : "view";
     const t0 = performance.now();
     const out = await inner(params, abort);
-    if (isTile) telemetry.record({ requested: "volume", servedBy: "volume", fallback: null, tileset: /\/([a-z0-9_]+)\.pmtiles/.exec(params.url)?.[1], ms: performance.now() - t0 });
+    if (isTile) telemetry.record({ requested: "volume", servedBy: "volume", fallback: null, tileset: /\/([a-z0-9_]+)\.pmtiles/.exec(params.url)?.[1], ms: performance.now() - t0, priority });
     return out;
   };
 }

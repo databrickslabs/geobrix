@@ -1,4 +1,5 @@
 import type { TileSource } from "../shell/Footer";
+import type { TilePriority } from "./tilePriority";
 
 export interface TileSample {
   requested: TileSource;
@@ -16,6 +17,8 @@ export interface TileSample {
   layers?: string[] | null;
   /** The answer came from a recording, not from the engine. */
   recorded?: boolean;
+  /** How soon the map wanted the tile when it asked: in the view it shows, or around it (the neighbours, other zooms). Absent: in view. */
+  priority?: TilePriority;
 }
 
 export interface ParsedSource {
@@ -45,9 +48,12 @@ export interface ViewCounts {
   /** Tilesets that fell back or failed, with the reason of the latest. */
   tilesets: Record<string, string>;
   recorded: number;
+  /** Of the tiles asked for: those of the view the map shows, and those around it (the neighbours past the edge, other zooms) that are read after them. */
+  inView: number;
+  around: number;
 }
 
-const emptyCounts = (): ViewCounts => ({ asked: 0, servedBy: {}, fallbacks: 0, failed: 0, reasons: {}, tilesets: {}, recorded: 0 });
+const emptyCounts = (): ViewCounts => ({ asked: 0, servedBy: {}, fallbacks: 0, failed: 0, reasons: {}, tilesets: {}, recorded: 0, inView: 0, around: 0 });
 
 /** A tile of the selected source that was not served by it: the tileset and why (`timeout`, `error`, `missing`, `unsupported`, `unconfigured`). */
 export interface Unserved {
@@ -92,6 +98,8 @@ export class TileTelemetry {
     const by = sample.failed ? "none" : sample.servedBy;
     c.servedBy[by] = (c.servedBy[by] ?? 0) + 1;
     if (sample.recorded) c.recorded += 1;
+    if (sample.priority && sample.priority !== "view") c.around += 1;
+    else c.inView += 1;
     const why = sample.failed ?? sample.fallback;
     if (why) {
       if (sample.failed) c.failed += 1;

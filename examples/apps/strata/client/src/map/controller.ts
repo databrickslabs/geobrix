@@ -27,6 +27,7 @@ import { anyPulsing, gaugeLayers, PULSE_MS, type GaugeFrame } from "./liveGauges
 import { windowOutlines } from "./fixtureWindow";
 import { countyStyle, PALETTE, resolveLayers, sourceSpec, styleLayers, TERRAIN_EXAGGERATION, type MapTheme } from "./layers";
 import { makeEngineProtocol, retryingPmtiles, timedVolumeProtocol, tileUrls } from "./pmtilesSource";
+import { mapTileView, releaseTileView, setTileView } from "./tilePriority";
 import { telemetry } from "./telemetry";
 
 /** What the map stage needs from the map: a seam, so a test can stand in a fake. */
@@ -195,6 +196,9 @@ export const createMapController: ControllerFactory = async (container, initial)
     if (import.meta.env.DEV || /[?&]e2e=1\b/.test(window.location.search)) (window as unknown as { __strataMap?: MlMap }).__strataMap = map;
   };
   expose();
+  // The tiles of the view are read before the rest: every tile request is told what the camera covers now.
+  const tileView = mapTileView(map as never);
+  setTileView(tileView);
   const makeOverlay = () => new MapboxOverlay({ interleaved: false, layers: [], pickingRadius: 6 });
   let overlay = makeOverlay();
   let overlayOn = true;
@@ -930,6 +934,7 @@ export const createMapController: ControllerFactory = async (container, initial)
       dropCompare();
       cancelAnimationFrame(raf);
       window.clearTimeout(timer);
+      releaseTileView(tileView);
       map.remove();
     },
   };

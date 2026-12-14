@@ -529,6 +529,33 @@ def lists_overviews(vrt):
         return "<OverviewList" in fh.read()
 
 
+def vrt_members(vrt):
+    """The file names of the sources of a VRT's first band, in its order (a warped member's sidecar names its own source), or None."""
+    import xml.etree.ElementTree as ET
+
+    try:
+        root = ET.parse(vrt).getroot()
+    except (OSError, ET.ParseError):
+        return None
+    band = root.find("VRTRasterBand")
+    if band is None:
+        return None
+    out = []
+    for src in band:
+        name = src.find("SourceFilename")
+        if name is None:
+            continue
+        path = name.text or ""
+        if path.endswith(".vrt"):  # a warped member: the file it warps
+            try:
+                inner = ET.parse(path if os.path.isabs(path) else os.path.join(os.path.dirname(vrt), path)).getroot().find(".//SourceDataset")
+                path = inner.text if inner is not None else path
+            except (OSError, ET.ParseError):
+                pass
+        out.append(os.path.basename(path))
+    return out
+
+
 def mosaic_res(rows):
     """The pixel size of a group's mosaic: the size most of its files have (ties: the finer). `mint_vrt` would take the finest, and a
     few 0.3 m New Mexico quarter quads on the state line would put all of Loving and Ward on a 0.3 m grid, four times the pixels."""
@@ -561,8 +588,9 @@ def step_rasters(spark, c, tier, force=False):
         vintage = None if group == "dem1m" else group.split("_")[1]
         mine = [R.raster_row(f, kind, vintage=vintage, note="whole source file; scale tier") for f in files]
         res = mosaic_res(mine)
-        # a VRT minted before mint_vrt listed its members' overviews (<OverviewList>) reads the low zooms at full resolution: mint again
-        if force or not os.path.exists(vrt) or not lists_overviews(vrt):
+        # a VRT minted before mint_vrt listed its members' overviews (<OverviewList>) reads the low zooms at full resolution, and one of
+        # other files, or of the same in another order (a later source wins an overlap), is another mosaic: mint again
+        if force or not os.path.exists(vrt) or not lists_overviews(vrt) or vrt_members(vrt) != [os.path.basename(f) for f in files]:
             # NAIP declares no NoData; black (0) is NoData as the change task reads it, and a file on another grid is warped into the
             # mosaic with 0 outside its footprint (mint_vrt refuses a warp with no NoData to fill with)
             mint_vrt(files, out=vrt, resolution=res, nodata=0 if kind == "naip" else None)

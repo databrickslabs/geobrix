@@ -296,3 +296,24 @@ def test_the_dem_mosaic_takes_its_files_newest_last_so_the_newer_project_wins_an
         paths.append(str(f))
     with rasterio.open(mint_vrt(paths, out=str(tmp_path / "m.vrt"))) as d:
         assert float(d.read(1)[4, 4]) == 20.0
+
+
+def test_a_dem_mosaic_of_other_files_or_order_is_minted_again(tmp_path):
+    import numpy as np
+    import rasterio
+    from databricks.labs.gbx.ds._mosaic import mint_vrt
+    from rasterio.transform import from_origin
+
+    paths = []
+    for k, name in enumerate(("a.tif", "b.tif", "c.tif")):
+        f = tmp_path / name
+        with rasterio.open(f, "w", driver="GTiff", width=4, height=4, count=1, dtype="float32", crs="EPSG:26913",
+                           transform=from_origin(640000 + 4 * k, 3480000, 1, 1), nodata=-9999) as d:  # fmt: skip
+            d.write(np.ones((1, 4, 4), "float32"))
+        paths.append(str(f))
+    vrt = mint_vrt(paths[:2], out=str(tmp_path / "dem1m.vrt"))
+    assert T.vrt_members(vrt) == ["a.tif", "b.tif"]
+    # the rasters step keeps a VRT only when its members are the manifest's files in the manifest's order
+    assert T.vrt_members(vrt) != [os.path.basename(p) for p in paths]  # a tile landed since: minted again
+    assert T.vrt_members(vrt) != ["b.tif", "a.tif"]  # the same tiles, newest last in another order: minted again
+    assert T.vrt_members(str(tmp_path / "none.vrt")) is None

@@ -175,6 +175,10 @@ PY_ALLOW_BY_LINE = {
     ): INT_EPSG,
     ("sample/_bundle.py", "srs.ImportFromEPSG(4326)"): CONST_CRS,
     (
+        "sample/tnm.py",
+        "tr = Transformer.from_crs(26900 + t.utm_zone, 4326, always_xy=True)",
+    ): INT_EPSG,
+    (
         "_native/_selfcheck.py",
         't = pyproj.Transformer.from_crs("EPSG:27700", "EPSG:4258", always_xy=True)',
     ): CONST_CRS,

@@ -77,11 +77,25 @@ Panels that are not built yet show a small "coming" note in dev builds only.
 
 ```bash
 bash scripts/commands/gbx-app-dev.sh --app strata --client-only   # the shell alone, no workspace
-bash scripts/commands/gbx-app-dev.sh --app strata                 # with the server, needs databricks.env
+bash scripts/commands/gbx-app-dev.sh --app strata --live --profile <profile>  # the real server against the workspace, read-only (:3102, client :5174)
 pnpm dev:fixtures                                                 # a fixture server on 3101: tiles, engines, replay, Lakebase, Genie
 ```
 
 `pnpm dev:fixtures` serves fakes with set delays. `curl 'localhost:3101/dev/engine?rt=3000&screen=3000&lookup=300'` changes them. `lack=rt:naip,dbsql:change` makes an engine lack a tileset (`lack=none` clears it; empty the server's caches with `POST /api/admin/cache/clear` first), to see the fallback strip. Run the client against it with `PORT=3101 gbx-app-dev.sh --app strata --client-only`. `scripts/make_fixtures.py` rebuilds the fixtures (from `config/*_aoi.json` and `scripts/fixture_wells.json`); `scripts/fixtures_from_dev.py` re-pulls the wells and the screening reports with read-only SELECTs. `fixtures/README.md` says which numbers wait for the integration rerun.
+
+### Three ways to run
+
+The header says which one you are on, in a chip beside "Data in play": the server reports it (`GET /api/mode`). A deployed app shows no chip.
+
+| | Local fixtures | Local live | Deployed |
+|---|---|---|---|
+| Chip | Local · fixtures | Local · live (dev workspace) | none |
+| Start | `pnpm dev:fixtures` (:3101), and the client with `PORT=3101 gbx-app-dev.sh --app strata --client-only` (:5173) | `gbx-app-dev.sh --app strata --live --profile <name>` (server :3102, client :5174) | `gbx:app:deploy` |
+| What runs | Fakes with set delays and the committed fixture tiles | The real server on your laptop, with your code and no deploy, against the dev workspace: its warehouses, RT, Lakebase and Volume | The app on Databricks Apps |
+| Use it for | Layout, copy and flow work; the fallback and failure beats; no workspace needed | Checking a server or query change against real data and real engines before a deploy | The talk and the in-region timings |
+| It cannot show | Real data, real engines or real timings | Grant gaps: it runs as you, not as the app's service principal. In-region timings: every call crosses the laptop's network, about 100 ms each | Your unsaved code |
+
+Local live is read-only unless you add `--allow-writes`. Saving an AOI to Lakebase, the replay into Delta and recordings to the Volume then answer 403 with the reason, and the page shows it as a toast. Reads and the local cache clear are not affected. `--port` and `--client-port` change the ports; they refuse 3000, 3101 and 5173. Fill `databricks.env` (git-ignored) from the dev app's resources; it holds names and ids only, and the CLI profile signs in.
 
 Copy `databricks.env.example` to `databricks.env` for the full run. Fill in `databricks.override.yml` from its example, then deploy:
 

@@ -31,7 +31,9 @@ export default defineConfig(({ mode }) => {
       },
     },
     server: {
-      port: 5173,
+      // STRATA_CLIENT_PORT puts a second client beside the fixture one (gbx-app-dev.sh --live: 5174); that port is exact, never the next free one.
+      port: Number(env.STRATA_CLIENT_PORT) || 5173,
+      strictPort: Boolean(env.STRATA_CLIENT_PORT),
       fs: { allow: [__dirname] },
       proxy: {
         '/api': {

@@ -29,6 +29,8 @@ export interface StrataConfig {
   lakebaseEndpoint?: string;
   /** The synced wells table of Lakebase, and its WKB column. */
   lakebaseWellsTable?: string;
+  /** The synced HUC-12 watersheds of Lakebase (default `aoi_watersheds_sync`): the watersheds layer of the Lakebase tiles. */
+  lakebaseWatershedsTable?: string;
   /** STRATA_LAKEBASE_SCHEMA: the Postgres schema of saved_aoi, annotation and the synced tables; public when unset. */
   lakebaseSchema: string;
   lakebaseWkbColumn?: string;
@@ -117,6 +119,7 @@ export function readConfig(env: Record<string, string | undefined>): StrataConfi
     lakebaseWellsTable: env.STRATA_LAKEBASE_WELLS_TABLE || undefined,
     lakebaseSchema: /^[a-z_][a-z0-9_]*$/.test(env.STRATA_LAKEBASE_SCHEMA ?? "") ? (env.STRATA_LAKEBASE_SCHEMA as string) : "public",
     lakebaseWkbColumn: env.STRATA_LAKEBASE_WKB_COLUMN || undefined,
+    lakebaseWatershedsTable: env.STRATA_LAKEBASE_WATERSHEDS_TABLE || undefined,
     lakebaseScreeningTable: env.STRATA_LAKEBASE_SCREENING_TABLE || undefined,
     burstCaps: { users: positiveInt(env.STRATA_BURST_MAX_USERS, 100), seconds: positiveInt(env.STRATA_BURST_MAX_SECONDS, 30) },
     queriesDir: env.STRATA_QUERIES_DIR || "config/queries",

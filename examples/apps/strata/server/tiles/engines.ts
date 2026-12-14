@@ -102,13 +102,22 @@ export class StatementEngine implements TileEngine {
 
   /** The statement and parameters for one tile. The id and tileset are bound, never spliced into the text. */
   request(tileset: string, id: bigint): Record<string, unknown> {
+    return this.body(`SELECT tile, tile_type FROM ${this.cfg.table} WHERE tile_id = :tile_id AND tileset = :tileset`, [
+      { name: "tile_id", value: id.toString(), type: "BIGINT" },
+      { name: "tileset", value: tileset, type: "STRING" },
+    ]);
+  }
+
+  /** The statement that says whether the table holds a tileset at all. */
+  presenceRequest(tileset: string): Record<string, unknown> {
+    return this.body(`SELECT 1 AS present FROM ${this.cfg.table} WHERE tileset = :tileset LIMIT 1`, [{ name: "tileset", value: tileset, type: "STRING" }]);
+  }
+
+  private body(statement: string, parameters: Record<string, string>[]): Record<string, unknown> {
     return {
       warehouse_id: this.cfg.warehouseId,
-      statement: `SELECT tile, tile_type FROM ${this.cfg.table} WHERE tile_id = :tile_id AND tileset = :tileset`,
-      parameters: [
-        { name: "tile_id", value: id.toString(), type: "BIGINT" },
-        { name: "tileset", value: tileset, type: "STRING" },
-      ],
+      statement,
+      parameters,
       // `sync`: the server waits, then cancels what is still running. `poll`: no wait, the statement id comes back at once.
       wait_timeout: this.sync ? (this.cfg.waitTimeout ?? "5s") : "0s",
       on_wait_timeout: this.sync ? "CANCEL" : "CONTINUE",
@@ -127,11 +136,12 @@ export class StatementEngine implements TileEngine {
       .catch(() => undefined);
   }
 
-  async getTile(tileset: string, id: bigint, signal: AbortSignal): Promise<EngineTile | null> {
+  /** One statement to its end: started, polled (a SQL warehouse) and checked, so what comes back has succeeded. */
+  private async execute(request: Record<string, unknown>, signal: AbortSignal): Promise<StatementResponse> {
     const doFetch = this.cfg.fetch ?? fetch;
     const headers = await this.cfg.authHeaders();
     headers.set("Content-Type", "application/json");
-    const first = await doFetch(`${this.base}/`, { method: "POST", headers, body: JSON.stringify(this.request(tileset, id)), signal });
+    const first = await doFetch(`${this.base}/`, { method: "POST", headers, body: JSON.stringify(request), signal });
     if (!first.ok) throw new Error(`statement API ${first.status}`);
     let body = (await first.json()) as StatementResponse;
     const statementId = body.statement_id;
@@ -156,7 +166,12 @@ export class StatementEngine implements TileEngine {
     if (state && state !== "SUCCEEDED") {
       throw new Error(`statement ${state}${body.status?.error?.error_code ? `: ${body.status.error.error_code}` : ""}`);
     }
-    const r = body.result;
+    return body;
+  }
+
+  async getTile(tileset: string, id: bigint, signal: AbortSignal): Promise<EngineTile | null> {
+    const doFetch = this.cfg.fetch ?? fetch;
+    const r = (await this.execute(this.request(tileset, id), signal)).result;
     if (r?.attachment) return firstTileRow(fromBase64(r.attachment));
     if (r?.data_array) {
       const row = r.data_array[0];
@@ -169,6 +184,12 @@ export class StatementEngine implements TileEngine {
       return firstTileRow(new Uint8Array(await ext.arrayBuffer()));
     }
     return null;
+  }
+
+  async hasTileset(tileset: string, signal: AbortSignal): Promise<boolean> {
+    const r = (await this.execute(this.presenceRequest(tileset), signal)).result;
+    if (r?.attachment) return tableFromIPC(fromBase64(r.attachment)).numRows > 0;
+    return (r?.data_array?.length ?? 0) > 0;
   }
 }
 

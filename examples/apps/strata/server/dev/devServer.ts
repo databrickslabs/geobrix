@@ -30,6 +30,8 @@ import { localRoot } from "../recordingFs.js";
 import { bootRecordingName } from "../config.js";
 import { delayedEngine } from "../tiles/engines.js";
 import { PmtilesVolume } from "../tiles/pmtilesVolume.js";
+import { layersAt } from "../tiles/lakebaseEngine.js";
+import { keepLayers } from "../tiles/mvt.js";
 import { tileZxy } from "../tiles/tileId.js";
 import type { EngineSource, TileEngine } from "../tiles/types.js";
 import { defaultDelays, fakeCellReaders, fakeEngines, fakePg, fakeTelemetry, registerFakeGenie } from "./fakes.js";
@@ -43,18 +45,31 @@ const volume = PmtilesVolume.fromDir(process.env.STRATA_PMTILES_DIR ? path.resol
 const delays: Record<EngineSource, number> = {
   dbsql: Number(process.env.STRATA_FAKE_DBSQL_MS ?? 120),
   rt: Number(process.env.STRATA_FAKE_RT_MS ?? 25),
+  lakebase: Number(process.env.STRATA_FAKE_LAKEBASE_MS ?? 40),
 };
+
+/** Tilesets an engine is made to lack (for the fallback beat): /dev/engine?lack=dbsql:change,rt:naip clears with lack=none. */
+const lacks = new Set<string>();
 
 /** An engine that finds the tile in the fixture archive after the source's current delay, with the `tile_type` the strata.tiles view names. */
 function fakeEngine(source: EngineSource): TileEngine {
-  return {
+  const engine: TileEngine = {
     async getTile(tileset, id, signal) {
       const [z, x, y] = tileZxy(id);
+      if (lacks.has(`${source}:${tileset}`)) return delayedEngine(delays[source], () => null).getTile(tileset, id, signal);
       const [bytes, info] = await Promise.all([volume.getTile(tileset, z, x, y), volume.info(tileset)]);
-      const tile = bytes && info ? { tile: bytes, type: info.type } : null;
+      let tile = bytes && info ? { tile: bytes, type: info.type } : null;
+      // Lakebase makes some layers of the basin tile: here, those layers cut from the fixture tile.
+      const made = engine.makes?.(tileset, z);
+      if (tile && made) tile = { ...tile, tile: keepLayers(tile.tile, made), layers: made } as typeof tile;
       return delayedEngine(delays[source], () => tile).getTile(tileset, id, signal);
     },
+    async hasTileset(tileset) {
+      return !lacks.has(`${source}:${tileset}`) && (await volume.info(tileset)) !== null;
+    },
   };
+  if (source === "lakebase") engine.makes = (tileset, z) => (layersAt(tileset, z).length ? layersAt(tileset, z) : null);
+  return engine;
 }
 
 const app = express();
@@ -71,7 +86,7 @@ if (process.env.STRATA_RECORD === "1" && process.env.STRATA_REHEARSAL === "1") {
 registerAdminRoutes(app);
 registerStrataRoutes(app, {
   volume,
-  engines: { dbsql: fakeEngine("dbsql"), rt: fakeEngine("rt") },
+  engines: { dbsql: fakeEngine("dbsql"), rt: fakeEngine("rt"), lakebase: fakeEngine("lakebase") },
   defaults: { strata_schema: "strata" },
 });
 
@@ -114,9 +129,13 @@ app.post("/api/analytics/query/:key", (req, res) => {
 
 // Set an engine's delay in ms: /dev/engine?rt=3000&dbsql=50
 app.get("/dev/engine", (req, res) => {
-  for (const s of ["dbsql", "rt"] as const) {
+  for (const s of ["dbsql", "rt", "lakebase"] as const) {
     const v = Number(req.query[s]);
     if (Number.isFinite(v) && v >= 0) delays[s] = v;
+  }
+  if (typeof req.query.lack === "string") {
+    lacks.clear();
+    for (const l of req.query.lack.split(",")) if (l.includes(":")) lacks.add(l.trim());
   }
   // The delays of the Act 3 to 5 fakes: /dev/engine?screen=3000&lookup=300&live=500&postgis=40
   const map = { screen: "screen", lookup: "rt", live: "live", postgis: "postgis" } as const;

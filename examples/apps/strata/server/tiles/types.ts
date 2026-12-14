@@ -1,6 +1,7 @@
-export type EngineSource = "dbsql" | "rt";
+export type EngineSource = "dbsql" | "rt" | "lakebase";
 export type TileSourceName = "volume" | EngineSource;
-export const TILE_SOURCES: readonly TileSourceName[] = ["volume", "dbsql", "rt"];
+export const TILE_SOURCES: readonly TileSourceName[] = ["volume", "dbsql", "rt", "lakebase"];
+export const ENGINE_SOURCES: readonly EngineSource[] = ["dbsql", "rt", "lakebase"];
 
 export type TileType = "mvt" | "png" | "jpeg" | "webp" | "avif";
 
@@ -31,11 +32,27 @@ export interface EngineTile {
   tile: Uint8Array;
   /** The row's own type, when the table says it; it decides the Content-Type, not the Volume's archive. */
   type?: TileType;
+  /** The tile holds only these layers (an engine that makes some layers of a tileset): the route fills the others from the Volume's tile. */
+  layers?: string[];
+}
+
+/** Where a tile is: an engine that does not look it up by id (a database that makes it) needs the address. */
+export interface TileAddress {
+  z: number;
+  x: number;
+  y: number;
 }
 
 /** An engine that looks a tile up by its id in strata.tiles. Bare bytes are a tile whose type the engine cannot say. */
 export interface TileEngine {
-  getTile(tileset: string, id: bigint, signal: AbortSignal): Promise<Uint8Array | EngineTile | null>;
+  getTile(tileset: string, id: bigint, signal: AbortSignal, at?: TileAddress): Promise<Uint8Array | EngineTile | null>;
+  /** Whether the engine holds the tileset at all. With it, a tileset the engine lacks is learned once, not tile by tile. */
+  hasTileset?(tileset: string, signal: AbortSignal): Promise<boolean>;
+  /**
+   * An engine that makes only some layers of a tileset, and only at some zooms: the layers it makes at `z`, or null when it makes none
+   * (the tile is the Volume's, and says so). Absent: the engine makes the whole tile.
+   */
+  makes?(tileset: string, z: number): string[] | null;
 }
 
 export const isTileType = (v: unknown): v is TileType => typeof v === "string" && Object.prototype.hasOwnProperty.call(CONTENT_TYPES, v);

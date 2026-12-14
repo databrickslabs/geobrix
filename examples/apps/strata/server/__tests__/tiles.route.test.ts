@@ -337,11 +337,11 @@ describe("the Express adapter", () => {
       setHeader(k: string, v: string) { headers[k] = v; return res; },
       end(b: unknown) { body = b; },
     };
-    await handlers["/api/tiles/:source/:tileset/:z/:x/:y"]({ params: { source: "volume", tileset: "vector_basin", z: "10", x: "210", y: "410" } }, res);
+    await handlers["/api/tiles/:source/:tileset/:z/:x/:y"]({ get: () => undefined, params: { source: "volume", tileset: "vector_basin", z: "10", x: "210", y: "410" } }, res);
     expect(status).toBe(200);
     expect(headers["x-strata-source"]).toBe("volume");
     expect(Buffer.isBuffer(body)).toBe(true);
-    await handlers["/api/tiles/:source/:tileset/:z/:x/:y"]({ params: { source: "volume", tileset: "vector_basin", z: "10", x: "-1", y: "410" } }, res);
+    await handlers["/api/tiles/:source/:tileset/:z/:x/:y"]({ get: () => undefined, params: { source: "volume", tileset: "vector_basin", z: "10", x: "-1", y: "410" } }, res);
     expect(status).toBe(400);
   });
 });

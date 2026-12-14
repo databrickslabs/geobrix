@@ -2,6 +2,7 @@ import { createApp, getExecutionContext, server, analytics, genie, lakebase } fr
 import { bootRecordingName, ENGINE_MODES, normalizeHost, readConfig } from './config.js';
 import { registerStrataRoutes } from './routes/strata.js';
 import { StatementEngine } from './tiles/engines.js';
+import { LakebaseTileEngine } from './tiles/lakebaseEngine.js';
 import { PmtilesVolume } from './tiles/pmtilesVolume.js';
 import { stopBeforeExit } from './shutdown.js';
 import { buildRehearsal, registerLiveRoutesFor, runnerFor } from './wiring.js';
@@ -63,7 +64,7 @@ function engineFor(warehouseId: string | undefined, mode: 'sync' | 'poll'): Tile
 // - any /api route with the x-strata-recorded header   answered from that recording, after the recorded time; a request that changes something is never sent live
 // - /api/live/query/:key               the queries asked again every 2 seconds (never cached)
 // - /api/admin/cache/clear             POST: empties every cache the server keeps (cache/registry.ts) and says what it dropped
-// - /api/tiles/:source/:tileset/:z/:x/:y   a tile from the Volume, DBSQL or RT (a slow engine falls back to the Volume)
+// - /api/tiles/:source/:tileset/:z/:x/:y   a tile from the Volume, DBSQL, RT or Lakebase (a slow engine falls back to the Volume)
 // - /api/pmtiles/<tileset>.pmtiles     the Volume archive, with range requests
 createApp({
   plugins: [
@@ -110,6 +111,16 @@ createApp({
       const rt = engineFor(CONFIG.rtWarehouseId, ENGINE_MODES.rt);
       if (dbsql) engines.dbsql = dbsql;
       if (rt) engines.rt = rt;
+      // Lakebase makes the wells and the watersheds of the basin tile with PostGIS from the synced tables; the app needs the postgres resource.
+      if (pg) {
+        engines.lakebase = new LakebaseTileEngine({
+          pg,
+          schema: CONFIG.lakebaseSchema,
+          wellsTable: CONFIG.lakebaseWellsTable ?? 'wells_sync',
+          watershedsTable: CONFIG.lakebaseWatershedsTable ?? 'aoi_watersheds_sync',
+          wkbColumn: CONFIG.lakebaseWkbColumn,
+        });
+      }
       registerStrataRoutes(app, {
         volume: PmtilesVolume.fromVolume(workspaceAuth(), TILES_DIR),
         engines,

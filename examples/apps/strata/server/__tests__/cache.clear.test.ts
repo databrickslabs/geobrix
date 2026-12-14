@@ -75,7 +75,9 @@ const EXPECTED = [
   "pmtiles.tileset-info",
   "rehearse.recorders",
   "tiles.dbsql",
+  "tiles.engine-gaps",
   "tiles.engine-state",
+  "tiles.lakebase",
   "tiles.rt",
   "tiles.volume",
 ];
@@ -143,7 +145,7 @@ describe("every cache in the code is registered", () => {
     "routes/live.ts": ["live.sql-files"],
     "routes/optionalTableGuard.ts": ["optional-table.known"],
     "routes/rehearse.ts": ["rehearse.recorders"],
-    "routes/tiles.ts": ["tiles.volume", "tiles.dbsql", "tiles.rt", "tiles.engine-state"],
+    "routes/tiles.ts": ["tiles.volume", "tiles.dbsql", "tiles.rt", "tiles.lakebase", "tiles.engine-gaps", "tiles.engine-state"],
     "tiles/lru.ts": "the Lru class: each use registers itself (routes/tiles.ts)",
     "tiles/pmtilesVolume.ts": ["pmtiles.range-cache", "pmtiles.archive-handles", "pmtiles.tileset-info", "pmtiles.source-handles"],
     "tiles/rangeCache.ts": "the CachedSource class: each use registers itself (tiles/pmtilesVolume.ts)",

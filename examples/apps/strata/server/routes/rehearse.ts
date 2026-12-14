@@ -28,7 +28,7 @@ const KEEP_HEADER = /^(content-type|cache-control|x-strata-.+|x-appkit-.+|access
  * that plays (STRATA_PRIVATE_CONTENT), so a recording carried to another workspace can neither show it there nor hide it.
  */
 const SKIP = /^\/api\/(rehearse(\/|$)|recordings$|admin\/|pmtiles\/|products\/|tiles\/(volume\/|stats)|strata\/private\/)/;
-const ENGINE_TILE = /^\/api\/tiles\/(dbsql|rt)\//i;
+const ENGINE_TILE = /^\/api\/tiles\/(dbsql|rt|lakebase)\//i;
 /** Recorders kept in memory, and how long an index is trusted before the folder is read again. */
 const MAX_RECORDERS = 8;
 const REFRESH_MS = 30_000;

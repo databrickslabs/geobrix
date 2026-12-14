@@ -677,12 +677,20 @@ def check_cir_ndvi(spark, c, names):
         kind, year = name.split("_")[0], int(name.split("_")[1])
         for w, (bbox, lease) in WINDOWS.items():
             files = vint[w][year]
-            coarse = max(res_of(f) for f in files)  # the files of the flight's coarsest pixel: those cover the lease (New Mexico's 0.3 m does not reach Texas)
-            src_vrt = mint_vrt([f for f in files if res_of(f) == coarse], out=f"{d['out']}/.check_{year}_{w}.vrt")
             pts = sample_points(lease, RL.UTM)
-            src = _sample(src_vrt, pts)
             out = _sample(f"{d['out']}/{cog_name(name, w)}.cog", pts)
-            m = (src.min(axis=1) > 0) & (out[:, :3].min(axis=1) > 0)
+            # the files of one pixel size at a time (a flight across the state line has two: Texas 0.6 m, New Mexico 0.3 m); the
+            # group that holds the most sample points is the one compared
+            best = None
+            for res in sorted({res_of(f) for f in files}):
+                vrt = mint_vrt([f for f in files if res_of(f) == res], out=f"{d['out']}/.check_{year}_{w}_{res:g}m.vrt")
+                got = _sample(vrt, pts)
+                mm = (got.min(axis=1) > 0) & (out[:, :3].min(axis=1) > 0)
+                if best is None or mm.sum() > best[2].sum():
+                    best = (vrt, got, mm)
+            src_vrt, src, m = best
+            if m.sum() < 200:
+                fail(f"{name} over {w}: only {int(m.sum())} of {len(pts)} sample points of the lease hold data in both the layer and its NAIP files")
             if kind == "cir":
                 order = O.best_band(out[m][:, :3], src[m][:, :4])
                 say(f"CHECK {name} {w}: CIR bands follow NAIP bands {[b for b, _ in order]} (r = {[round(r, 3) for _, r in order]}) over {int(m.sum())} points")

@@ -348,6 +348,8 @@ engine's reads of a tile's file, and the rows of a manifest or a tile index.
   - A kerchunk JSON reference, which GDAL's Zarr driver opens, is checked too, found by its content: each chunk it
     names is judged as a VRT source is, and a cloud-store object among them joins the read's list. A reference that
     names its chunks through templates or generated references is refused, and so is a kerchunk Parquet reference.
+    A kerchunk reference stored in a cloud store (or an archive) is refused with a `Fix:`: GDAL cannot load it while its
+    network settings are closed. Copy the reference to a Volume; its chunks may stay in the cloud store.
   - A result is kept for a file only while every local file it read keeps its inode, size and times. A check that
     read a cloud-store object or an archive member is done again at each open.
   - Each error has a `Fix:`.
@@ -366,8 +368,9 @@ engine's reads of a tile's file, and the rows of a manifest or a tile index.
   - A read that names cloud-store objects (a VRT of `/vsis3/` members): GDAL may fetch the cloud-store objects that
     the reads open on the thread name, and their sidecars (`.aux.xml`, `.ovr`, `.msk` and the like). Each is listed
     with its file system, bucket and key (`vsis3/bucket/key.tif`). An object whose bucket is shorter than 3
-    characters, whose key has no file name, or whose key holds another file system's name, is refused. GDAL lists no
-    folder, and reaches a store's own endpoint over HTTPS only.
+    characters, whose key has no file name, or whose key holds another file system's name, is refused. So is an object
+    whose name holds a space, a comma, or another character outside letters, digits and `._-/=+@~!*()$&:%`: GDAL splits
+    its list at spaces and commas. GDAL lists no folder, and reaches a store's own endpoint over HTTPS only.
   - Meanwhile, in the whole process: `/vsicurl/` and the other file systems that are not a cloud store refuse every
     name, listings included, whatever `NO_PROXY` says. An S3 or GCS bucket that no open read names gets a port no
     server can listen on as its endpoint, by path, so no name reaches a host or a bucket through it. Each bucket an
@@ -391,8 +394,10 @@ engine's reads of a tile's file, and the rows of a manifest or a tile index.
   the path it names while it runs. A local vector file gets no network, so a URL inside it (an OGR VRT's source, a
   GeoJSON `link` CRS) is not fetched. A vector file in a cloud store is listed by name, as for a raster read: the object,
   the files its format reads beside it (a shapefile's `.shx`, `.dbf` and `.prj`), and each object of a folder it names
-  (a FileGDB, which GeoBrix lists first). GeoBrix signs a request to the store before the read, so GDAL fetches the
-  store's credentials then (instance or container credentials included).
+  (a FileGDB, which GeoBrix lists first). A listed object whose name GDAL's list cannot hold is left out, and a folder
+  of over 4096 objects is refused with a `Fix:` as soon as the listing passes that count. A bucket root is refused
+  before any listing. GeoBrix signs a request to the store before the read, so GDAL fetches the store's credentials
+  then (instance or container credentials included).
 - Where GDAL's C API cannot be reached through rasterio, a read with remote paths off is refused.
 
 The limits of these checks:
@@ -406,7 +411,8 @@ The limits of these checks:
 - While a read names a bucket, GDAL takes that bucket's endpoint from one process-wide setting. A read of the same
   bucket from a thread whose own endpoint or virtual-hosting setting differs is refused until the first read closes.
 - GDAL lists a folder through the bucket's name with no `/` after it. While a vector read of a cloud folder (a FileGDB)
-  is open, a bucket whose name starts with that bucket's name is reached by path on that store's endpoint.
+  is open, that name gets its endpoint by path, and every longer name that starts with it (another bucket) gets the
+  closed endpoint.
 - Credentials that expire during one read are not renewed inside it, so that read fails. The next read signs a
   request first and gets new ones. GeoBrix signs a request to each store at most every 30 seconds.
 - Credential flows that GDAL runs against other endpoints are refused while remote paths are off. These are web
@@ -427,8 +433,8 @@ The limits of these checks:
 - The HTTP-client refusal is set on the threads GeoBrix opens a dataset on. A GDAL thread of its own that does not get
   the thread's configuration is not covered.
 - With a pyogrio that brings its own GDAL (the PyPI wheel, not the env wheel), a vector read gets GDAL's network
-  settings and the HTTP-client refusal in that GDAL too. The refusal of the non-cloud file systems is set in
-  rasterio's GDAL only.
+  settings, the HTTP-client refusal and the refusal of the non-cloud file systems in that GDAL too. Where that GDAL
+  cannot take the refusal (before GDAL 3.9), a cloud vector read is refused with a `Fix:` to install the env wheel.
 - With `GDAL_NUM_THREADS` above 1, GDAL 3.13.3's Zarr driver can loop at full CPU when a chunk read fails, with or
   without GeoBrix: a missing local chunk does it too. GeoBrix refuses a reference that names a remote chunk before
   GDAL opens it.

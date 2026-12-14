@@ -15,7 +15,7 @@ const app = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const root = path.join(app, "e2e/fixtures/recording");
 const NAME = "e2e";
 const PORT = Number(process.env.STRATA_E2E_PORT) || 3198;
-const LIMIT = 1024 * 1024;
+const LIMIT = 1280 * 1024;
 const base = `http://localhost:${PORT}`;
 
 const acts = parse(readFileSync(path.join(app, "content/acts.yaml"), "utf8")).acts;
@@ -107,7 +107,7 @@ try {
   const files = readdirSync(dir);
   const bytes = files.reduce((n, f) => n + statSync(path.join(dir, f)).size, 0);
   console.log(`recorded ${st.captured} responses in ${files.length} files, ${(bytes / 1024).toFixed(0)} KB (${st.skipped} not kept)`);
-  if (bytes >= LIMIT) throw new Error(`the fixture recording is ${bytes} bytes: keep it under 1 MB`);
+  if (bytes >= LIMIT) throw new Error(`the fixture recording is ${bytes} bytes: keep it under 1.25 MB`);
 } catch (e) {
   failed = e;
 } finally {

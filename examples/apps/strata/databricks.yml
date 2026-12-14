@@ -127,8 +127,8 @@ variables:
     description: "The Postgres schema of the Lakebase tables: public (a Lakebase catalog) or the bundle's lakebase_schema"
     default: public
   rt_recording:
-    description: "A recording that answers the Lakehouse//RT calls where the workspace has no RT warehouse; empty runs RT live"
-    default: ""
+    description: "A recording that answers the Lakehouse//RT calls where the workspace has no RT warehouse; none (never empty: an app takes no env var without a value) runs RT live"
+    default: none
   rehearsal:
     description: "1 turns the rehearsal on (the dev target); 0 leaves it off (the run target)"
     default: "0"

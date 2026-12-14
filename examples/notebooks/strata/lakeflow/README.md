@@ -264,7 +264,7 @@ targets:
         strata_rt: {name: strata-rt, warehouse_type: REALTIME, enable_serverless_compute: true, cluster_size: Small, auto_stop_mins: 10}
     variables:
       rt_warehouse_id: ${resources.sql_warehouses.strata_rt.id}
-      rt_recording: ""
+      rt_recording: none
 ```
 
 Where it does not, set `rt_recording` to a recording made where RT runs. The app then answers the RT calls (the lookup burst, the RT tiles, an RT screening read) from that recording, and every other step stays live. An RT tile the recording lacks is read from the Volume and marked as a fallback.
@@ -321,7 +321,7 @@ Two more jobs, both without the wheel so they start in seconds:
 | `scale` | `hero` | The data tier: `hero`, `core` or `core_all` (held). See Scale tiers |
 | `scale_force` | `false` | `true` makes a scale part fetch every file again, whatever is on the Volume |
 | `app_source_path` | empty | The workspace folder the setup job deploys the app from; the run target sets it to the bundle's copy of the app |
-| `rt_recording` | empty | A recording that answers the app's Lakehouse//RT calls on a workspace without RT; empty runs RT live |
+| `rt_recording` | `none` | A recording that answers the app's Lakehouse//RT calls on a workspace without RT; `none` (the default; never empty, an app takes no env var without a value) runs RT live |
 | `show_recordings` | empty | Comma list of the recordings the pre-show check looks for in `<volume>/recordings` |
 | `private_content` | `0` | `1` serves the app's optional private content file; only a git-ignored override sets it |
 | `usgs_api_key_secret` | `strata/usgs-api-key` | The secret (scope/key) with the USGS Water Data API key of the land task's `usgs_water` source and the telemetry backfill (1,000 requests an hour). Empty or missing: anonymous, at the shared limit |

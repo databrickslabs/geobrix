@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import { builtModules, startPath } from "../../scripts/check_start_path.mjs";
-import { bootRecordingName, ENGINE_MODES, normalizeHost, parseVolume, readConfig, recordingsDirOf } from "../config";
+import { bootRecordingName, ENGINE_MODES, normalizeHost, parseVolume, readConfig, recordingsDirOf, rtRecordingOf } from "../config";
 
 const APP = path.resolve(__dirname, "../..");
 const read = (f: string) => readFileSync(path.join(APP, f), "utf8");
@@ -23,6 +23,18 @@ describe("the built client", () => {
 });
 
 describe("the server configuration", () => {
+  test("no RT recording is none, empty, unset or a name that is not a safe file name; a recording is its name", () => {
+    for (const none of [undefined, "", "none", "-", "../x", "a b"]) expect(rtRecordingOf(none), String(none)).toBeUndefined();
+    expect(rtRecordingOf("rehearsal-dev-20261213")).toBe("rehearsal-dev-20261213");
+    expect(readConfig({ STRATA_RT_RECORDING: "none" }).rtRecording).toBeUndefined();
+    expect(readConfig({ STRATA_RT_RECORDING: "rt-rec" }).rtRecording).toBe("rt-rec");
+  });
+
+  test("the bundle never gives the app an empty STRATA_RT_RECORDING: a Databricks App refuses an env var with no value", () => {
+    const bundle = parse(readFileSync(path.resolve(__dirname, "../../databricks.yml"), "utf8"));
+    expect(bundle.variables.rt_recording.default).toBe("none");
+  });
+
   test("a volume path gives the catalog, the schema and the tiles folder", () => {
     const c = readConfig({ STRATA_DATA_VOLUME: "/Volumes/geospatial_catalog/strata/data" });
     expect(c).toMatchObject({ catalog: "geospatial_catalog", schema: "strata", schemaFqn: "geospatial_catalog.strata", tilesDir: "/Volumes/geospatial_catalog/strata/data/tiles" });

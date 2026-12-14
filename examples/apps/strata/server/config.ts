@@ -86,6 +86,14 @@ export function bootRecordingName(cfg: { recordName: string; recordOverwrite: bo
   return `${cfg.recordName}-${at.getFullYear()}${p(at.getMonth() + 1)}${p(at.getDate())}-${p(at.getHours())}${p(at.getMinutes())}${p(at.getSeconds())}`;
 }
 
+/**
+ * The recording that stands in for the Lakehouse//RT calls, or undefined to run RT live. A Databricks App takes no env var with an empty
+ * value, so the bundle writes `none` for "no recording": it, an empty value and a name that is not a safe file name all mean RT live.
+ */
+export function rtRecordingOf(value: string | undefined): string | undefined {
+  return value && value !== "none" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(value) ? value : undefined;
+}
+
 export function readConfig(env: Record<string, string | undefined>): StrataConfig {
   const vol = parseVolume(env.STRATA_DATA_VOLUME);
   const catalog = env.STRATA_CATALOG || vol?.catalog;
@@ -99,7 +107,7 @@ export function readConfig(env: Record<string, string | undefined>): StrataConfi
     tilesDir,
     warehouseId: env.STRATA_WAREHOUSE_ID || env.DATABRICKS_WAREHOUSE_ID,
     rtWarehouseId: env.STRATA_RT_WAREHOUSE_ID,
-    rtRecording: /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(env.STRATA_RT_RECORDING ?? "") ? env.STRATA_RT_RECORDING : undefined,
+    rtRecording: rtRecordingOf(env.STRATA_RT_RECORDING),
     volumeDir: vol?.path,
     replayFile: env.STRATA_REPLAY_FILE || undefined,
     zerobusEndpoint: env.STRATA_ZEROBUS_ENDPOINT || undefined,

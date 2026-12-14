@@ -13,7 +13,7 @@ Steps (`--step`):
               (`raster.naip_picture`, the hero picture's calls) and the low zooms read it: `cogs/scale/naip_2024_rgb_38m.cog`.
               It also mints the RGB mosaic `cogs/scale/naip_2024_rgb.vrt` the z12-18 windows read.
 2. `pyramid`  part k of n of z12-18: one job per tile of the parent zoom (z-2, and z-3 at z18: a window of 4 or 8 tiles a side plus
-              one tile of margin, read through `gbx_rst_fromfile` at the zoom's pixel size from the mosaic's overviews, under the
+              a quarter tile of margin, read through `gbx_rst_fromfile` at the zoom's pixel size from the mosaic's overviews, under the
               read cap); only the tiles that meet AOI-S are kept. Part 1 also renders z8-11 from the coarse picture. Each part writes
               its own staging table `scale_tiles_naip_p<k>` (one writer per table).
 3. `publish`  the staging tables into `scale_tiles_naip` (tileset `naip_aoi_s`) in one write, the archive `tiles/naip_aoi_s.pmtiles`,
@@ -78,15 +78,20 @@ def pixel_m(z, lat=31.6, size=TILE_SIZE):
 
 
 def parent_zoom(z):
-    """The zoom of a job's window for zoom `z`, so the window stays under the read cap: a window of 2^(z-pz) tiles and one of margin each
-    side is read at the overview no coarser than the zoom's pixel, up to 2x finer than it (factors 2..32 of 0.6 m). 4 tiles a side
-    (6 x 256 x 2 = 3,072 px of 4 bands, 38 MB at worst) below z18; at z18 the read is native 0.6 m, finer than z18's 0.51 m pixel never
-    happens, so 8 tiles a side (2,200 px, 19 MB)."""
+    """The zoom of a job's window for zoom `z`, so the window stays under the read cap: a window of 2^(z-pz) tiles and `MARGIN_TILES` of one
+    of margin each side is read at the overview no coarser than the zoom's pixel, up to 2x finer than it (factors 2..32 of 0.6 m).
+    4 tiles a side below z18 (under 40 MB of 4 bands at worst); at z18 the read is native 0.6 m, finer than z18's 0.51 m pixel never
+    happens, so 8 tiles a side (under 25 MB)."""
     return z - 3 if z >= 18 else z - 2
 
 
-def high_jobs(aoi):
-    """The jobs of z12-18 over `aoi` (EPSG:4326): one per parent tile meeting it, the window that tile plus one tile of the zoom around it."""
+# The margin of a window, in tiles of the zoom it renders: the warp's kernel reaches a few source pixels past a tile, so a quarter of a
+# tile (64 output pixels) is far past it. A whole tile of margin read 2.25 times the tiles a z17 job renders and 1.56 times a z18 job's.
+MARGIN_TILES = 0.25
+
+
+def high_jobs(aoi, margin_tiles=MARGIN_TILES):
+    """The jobs of z12-18 over `aoi` (EPSG:4326): one per parent tile meeting it, the window that tile plus `margin_tiles` of a tile of the zoom around it."""
     import morecantile
     from shapely.geometry import box
 
@@ -95,7 +100,7 @@ def high_jobs(aoi):
     for z in range(HIGH[0], HIGH[1] + 1):
         pz = parent_zoom(z)
         t = tms.bounds(morecantile.Tile(0, 0, z))
-        margin = max(t.right - t.left, t.top - t.bottom)
+        margin = margin_tiles * max(t.right - t.left, t.top - t.bottom)
         for p in tms.tiles(*aoi.bounds, [pz]):
             b = tms.bounds(p)
             if not box(*b).intersects(aoi):

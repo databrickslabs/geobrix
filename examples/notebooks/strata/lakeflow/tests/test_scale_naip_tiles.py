@@ -16,11 +16,11 @@ CAP = 64 * 1024 * 1024
 
 
 def decoded_bytes(z, bands=4, native=0.6):
-    """The worst decoded size of a job's window: 2^(z-pz) tiles and one of margin a side, read at the coarsest overview no coarser than z's pixel."""
+    """The worst decoded size of a job's window: 2^(z-pz) tiles and MARGIN_TILES of one of margin a side, read at the coarsest overview no coarser than z's pixel."""
     d = z - S.parent_zoom(z)
     px = S.pixel_m(z)
     f = max(f for f in FACTORS if f * native <= max(px, native))
-    side = (2**d + 2) * S.TILE_SIZE * px / (f * native)
+    side = (2**d + 2 * S.MARGIN_TILES) * S.TILE_SIZE * px / (f * native)
     return side * side * bands
 
 
@@ -174,3 +174,27 @@ def test_the_rgb_mosaic_is_minted_once_on_the_grid_of_the_four_band_one(tmp_path
     with rasterio.open(four) as a, rasterio.open(vrt) as b:
         assert (a.width, a.height, a.transform) == (b.width, b.height, b.transform) and a.count == 4 and b.count == 3
         assert b.nodatavals == (0.0, 0.0, 0.0) and b.overviews(1) == a.overviews(1)
+
+
+def test_a_quarter_tile_of_margin_renders_the_tiles_of_a_whole_tile_of_margin(spark, tmp_path):
+    """The margin only gives the warp its neighbours: the owner's tiles are the same bytes with a quarter of a tile as with a whole one."""
+    from databricks.labs.gbx.ds._mosaic import mint_vrt
+    from shapely.geometry import box as sbox
+
+    paths = _four_band_sources(tmp_path)
+    rgb3 = mint_vrt(paths, out=str(tmp_path / "rgb.vrt"), resolution=8.0, nodata=0, bands=[1, 2, 3])
+    aoi = sbox(-104.99, 32.48, -104.97, 32.495)
+    for z in (15, 16):
+        wide = [j for j in S.high_jobs(aoi, margin_tiles=1.0) if j.z == z]
+        narrow = [j for j in S.high_jobs(aoi) if j.z == z]
+        assert wide and [(j.pz, j.px, j.py) for j in wide] == [(j.pz, j.px, j.py) for j in narrow]
+        assert all(box_area(n.geom) < box_area(w.geom) for n, w in zip(narrow, wide))
+        a = {(r.z, r.x, r.y): bytes(r.bytes) for r in S.high_frame(spark, rgb3, wide).collect()}
+        b = {(r.z, r.x, r.y): bytes(r.bytes) for r in S.high_frame(spark, rgb3, narrow).collect()}
+        assert a and set(a) == set(b) and all(a[k] == b[k] for k in a)
+
+
+def box_area(wkt):
+    import shapely
+
+    return shapely.from_wkt(wkt).area

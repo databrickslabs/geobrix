@@ -778,6 +778,8 @@ def test_the_gate_guards_flag_a_planted_opt_out_and_a_raw_vector_read():
 # opens a raster in it; a new one is reviewed (and serialized with the heavy tier's GDALManager.withHdfLock rule)
 # before it joins.
 THREADED_MODULES = {
+    "_gdal_policy.py": "the pool stats and reads the first bytes of the files a VRT names (the VRT check); no raster "
+    "is opened in it",
     "bench/cluster.py": "the thread is the JVM benchmark call; it opens no raster",
     "bench/compression_sweep.py": "multiprocessing with spawn: one process per case, not threads",
     "bench/datagen.py": "the pool writes the tile bytes it generates; no raster is opened in it",

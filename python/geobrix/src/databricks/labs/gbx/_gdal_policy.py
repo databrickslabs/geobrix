@@ -43,6 +43,7 @@ import copy
 import ctypes
 import functools
 import json
+import logging
 import os
 import re
 import sys
@@ -1769,21 +1770,31 @@ _VRT_REFERENCES = frozenset({"sourcefilename", "sourcedataset"})
 _TREE_CACHE: "collections.OrderedDict" = collections.OrderedDict()
 _HEAD_CACHE: "collections.OrderedDict" = collections.OrderedDict()
 _CACHE_MAX = 512
+# heads are a few bytes each (to the first NUL): a mosaic of 11 000 tiles is held whole
+_HEAD_CACHE_MAX = 32768
+
+
+_CACHE_LOCK = threading.Lock()
 
 
 def _cache_put(cache, key, value) -> None:
-    cache[key] = value
-    cache.move_to_end(key)
-    while len(cache) > _CACHE_MAX:
-        cache.popitem(last=False)
+    limit = _HEAD_CACHE_MAX if cache is _HEAD_CACHE else _CACHE_MAX
+    with _CACHE_LOCK:
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > limit:
+            cache.popitem(last=False)
 
 
 def _identity(path: str):
+    """A file's size, modification and change times (no inode: a Volume's FUSE numbers them anew once its cache lets a
+    name go, so an unchanged file would look replaced; a file written anew still gets a new change time).
+    """
     try:
         st = os.stat(path)
     except (OSError, ValueError):
         return None
-    return st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+    return st.st_size, st.st_mtime_ns, st.st_ctime_ns
 
 
 def head_is_vrt(head: bytes) -> bool:
@@ -1887,13 +1898,50 @@ def _head_of(name: str, keys: frozenset, deps: Optional[list] = None) -> bytes:
     key = (local, ident)
     if key in _HEAD_CACHE:
         return _HEAD_CACHE[key]
+    head = _read_head(local)
+    _cache_put(_HEAD_CACHE, key, head)
+    return head
+
+
+def _read_head(local: str) -> bytes:
+    """A local file's bytes up to and with its first NUL byte (all GDAL's VRT and Zarr tests read), b"" for a folder or
+    a file gone since its stat."""
     try:
         with open(local, "rb") as fh:
             head = _head_to_nul(fh)
-    except OSError:  # a folder, a file gone since the stat
-        head = b""
-    _cache_put(_HEAD_CACHE, key, head)
-    return head
+    except OSError:
+        return b""
+    nul = head.find(b"\0")
+    return head if nul < 0 else head[: nul + 1]
+
+
+# How many local files the walk reads at once (each is a stat and a read of its first bytes: tens of ms on a Volume's
+# FUSE, where a mosaic of 11 000 tiles read one by one took minutes).
+_HEAD_WORKERS = 32
+
+
+def _heads(locals_: list) -> dict:
+    """``{local: (identity, head)}`` for each local file, read on a bounded pool (one by one below 16 files); a head
+    held for the same identity is not read again."""
+
+    def one(local):
+        ident = _identity(local)
+        if ident is None:
+            return local, (None, b"")
+        held = _HEAD_CACHE.get((local, ident))
+        return local, (ident, held if held is not None else _read_head(local))
+
+    if len(locals_) < 16:
+        out = dict(map(one, locals_))
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=min(_HEAD_WORKERS, len(locals_))) as pool:
+            out = dict(pool.map(one, locals_))
+    for local, (ident, head) in out.items():
+        if ident is not None:
+            _cache_put(_HEAD_CACHE, (local, ident), head)
+    return out
 
 
 # How far a file is read for GDAL's VRT test when it has no NUL byte: GDAL's header is 1024 bytes, more where a driver
@@ -1956,6 +2004,27 @@ def _is_absolute(ref: str) -> bool:
     return ref.startswith(("/", "\\")) or bool(re.match(r"^[A-Za-z]:[\\/]", ref))
 
 
+# Over this many files named by one VRT (a mosaic of thousands of tiles), the walk does not read the first bytes of the
+# ones named like a raster: a stat and a read each is tens of ms on a Volume's FUSE, which serves about 70 a second per
+# node (measured), so 11 000 tiles took minutes. Those files are enforced by the network barrier alone: one that is a
+# VRT or a kerchunk reference after all is opened by GDAL unchecked, with no request but what the read's list allows.
+# Any other name (a .vrt, a .json, no extension) is read whatever the count.
+LEAF_CHECK_ENV = "GBX_VRT_LEAF_CHECK_MAX"
+_LEAF_CHECK_DEFAULT = 512
+_RASTER_NAME = re.compile(r"\.(?:tif|tiff|cog|jp2|img)$", re.IGNORECASE)
+_LOG = logging.getLogger(__name__)
+
+
+def leaf_check_max() -> int:
+    """How many files one VRT may name before those named like a raster are not read (``GBX_VRT_LEAF_CHECK_MAX``,
+    default 512)."""
+    raw = os.environ.get(LEAF_CHECK_ENV, "").strip()
+    try:
+        return max(0, int(raw)) if raw else _LEAF_CHECK_DEFAULT
+    except ValueError:
+        return _LEAF_CHECK_DEFAULT
+
+
 class _Walk:
     """One walk of a VRT tree: the cloud keys it names, the files seen, the elements counted, and the identity of each
     local file it read (``deps``: a cached walk is reused only while every one is unchanged); ``remote`` is set when it
@@ -1967,8 +2036,28 @@ class _Walk:
         self.keys: set = set()
         self.seen: set = set()
         self.elements = 0
-        self.deps: list = []
+        self.deps: list = []  # the files parsed (each VRT, a folder)
+        self.leaf_deps: list = []  # the files whose first bytes were read only
         self.remote = False
+        self._heads: dict = (
+            {}
+        )  # local -> (identity, head), read ahead for a file's references (``_follow_all``)
+        self._real: dict = {}  # folder -> its real path, for this walk
+        self._noted: set = set()
+        self._folders: set = set()
+
+    def join(self, base: str, ref: str) -> str:
+        """``_relative``, with each folder's real path resolved once per walk (a mosaic names thousands of files in a
+        few folders: realpath stats every part of the path)."""
+        if base.lower().startswith("/vsi"):
+            return _relative(base, ref)
+        joined = os.path.join(base, ref)
+        folder, leaf = os.path.split(joined)
+        if leaf in ("", ".", ".."):
+            return os.path.realpath(joined)
+        if folder not in self._real:
+            self._real[folder] = os.path.realpath(folder)
+        return os.path.join(self._real[folder], leaf)
 
     def _bytes(self, name: str) -> Optional[bytes]:
         local = _local_name(name)
@@ -1992,9 +2081,16 @@ class _Walk:
         return data
 
     def head(self, name: str) -> bytes:
-        if _local_name(name) is None:
+        local = _local_name(name)
+        if local is None:
             self.remote = True
-        return _head_of(name, frozenset(self.keys), self.deps)
+        elif local in self._heads:
+            ident, head = self._heads[local]
+            if local not in self._noted:  # a file named many times is one dependency
+                self._noted.add(local)
+                self.leaf_deps.append((local, ident))
+            return head
+        return _head_of(name, frozenset(self.keys), self.leaf_deps)
 
     def file(self, name: str, depth: int) -> None:
         if name in self.seen:
@@ -2110,6 +2206,7 @@ class _Walk:
 
         what = f"raster_gbx: a reference in the VRT {name}"
         stack: list = []
+        pending: list = []
         try:
             for event, el in _DET.iterparse(io.BytesIO(data), events=("start", "end")):
                 if event == "start":
@@ -2126,7 +2223,7 @@ class _Walk:
                         )
                     continue
                 stack.pop()
-                self.element(el, name, base, depth, what)
+                pending += self.element(el, name, base, depth, what)
                 el.clear()
                 if stack:
                     # the element just ended is its parent's last child: memory stays bounded
@@ -2141,8 +2238,64 @@ class _Walk:
                 f"is not XML GeoBrix can check ({type(exc).__name__}: {exc}), so its references are unknown. Fix: "
                 "write it again with mint_vrt or gdalbuildvrt.",
             ) from None
+        self._follow_all(pending, depth)
 
-    def element(self, el, name: str, base: str, depth: int, what: str) -> None:
+    def _follow_all(self, pending: list, depth: int) -> None:
+        """Read the first bytes of every local file the references name at once (a bounded pool), then follow each in
+        order: a VRT or a reference is walked, a cloud object GeoBrix could not read is refused. Over
+        ``leaf_check_max()`` files, a file named like a raster (``_RASTER_NAME``) is not read: the network barrier is
+        what holds for it (``_skip_raster_named``).
+        """
+        skip = self._skip_raster_named(pending)
+        pending = [(t, i) for t, i in pending if t not in skip]
+        todo = dict.fromkeys(
+            local
+            for target, _ in pending
+            if target not in self.seen
+            for local in [_local_name(target)]
+            if local and local not in self._heads
+        )
+        # each folder of those files is checked at every use of the walk (a file deleted, renamed or written anew
+        # there changes it), taken before the files are read; the files themselves are rechecked once a minute
+        for folder in dict.fromkeys(os.path.dirname(local) for local in todo):
+            if folder not in self._folders:
+                self._folders.add(folder)
+                self.deps.append((folder, _identity(folder)))
+        self._heads.update(_heads(list(todo)))
+        for target, i in pending:
+            if target in self.seen:
+                continue
+            head = self.head(target)
+            local = None if head else _local_name(target)
+            if (
+                head_is_vrt(head)
+                or head_is_reference(head)
+                or (local and os.path.isdir(local))
+            ):
+                self.file(target, depth + 1)
+            elif not head and i == 0 and cloud_keys(target):
+                # the cloud object GDAL opens, which GeoBrix could not read: never passed as an unchecked leaf
+                raise self._unreadable(target)
+
+    def _skip_raster_named(self, pending: list) -> set:
+        targets = {t for t, _ in pending if t not in self.seen}
+        limit = leaf_check_max()
+        if len(targets) <= limit:
+            return set()
+        skip = {t for t in targets if _RASTER_NAME.search(t)}
+        if skip:
+            _LOG.warning(
+                "%d leaves over the %d check limit: leaf contents are enforced by the network barrier, not pre-read "
+                "(%s; %s sets the limit)",
+                len(skip),
+                limit,
+                self.top,
+                LEAF_CHECK_ENV,
+            )
+        return skip
+
+    def element(self, el, name: str, base: str, depth: int, what: str) -> list:
+        """Judge one element; return the references to follow, as ``(target, index)``."""
         tag = str(el.tag).rsplit("}", 1)[-1].lower()
         attrs = {str(k).lower(): v for k, v in el.attrib.items()}
         if len(attrs) != len(el.attrib):
@@ -2172,7 +2325,7 @@ class _Walk:
                 "Fix: make a plain mosaic with mint_vrt."
             )
         if tag not in _VRT_REFERENCES:
-            return
+            return []
         raw = el.text or ""
         # the allow list takes the cloud objects the references name, not any text that mentions one
         _listable(raw, what)
@@ -2182,6 +2335,7 @@ class _Walk:
             rel_text and int(rel_text.group(0)) != 0
         )  # GDAL reads it with atoi
         zarr = _ZARR_NAME.match(raw)
+        follow = []
         for ref in dict.fromkeys(
             (raw, raw.strip(), *([zarr.group(1)] if zarr else []))
         ):
@@ -2194,28 +2348,18 @@ class _Walk:
             if _is_absolute(ref):
                 targets = [ref]
             elif relative:
-                targets = [_relative(base, ref)]
+                targets = [self.join(base, ref)]
             else:
                 # GDAL opens a relativeToVRT="0" relative name from the working directory (verified); the VRT's folder
                 # is walked too
-                targets = [_relative(os.getcwd(), ref), _relative(base, ref)]
+                targets = [self.join(os.getcwd(), ref), self.join(base, ref)]
             for i, target in enumerate(dict.fromkeys(targets)):
                 data_path(target, what)
                 _listable(target, what)
                 self.keys |= cloud_keys(target)
-                if target in self.seen:
-                    continue
-                head = self.head(target)
-                local = None if head else _local_name(target)
-                if (
-                    head_is_vrt(head)
-                    or head_is_reference(head)
-                    or (local and os.path.isdir(local))
-                ):
-                    self.file(target, depth + 1)
-                elif not head and i == 0 and cloud_keys(target):
-                    # the cloud object GDAL opens, which GeoBrix could not read: never passed as an unchecked leaf
-                    raise self._unreadable(target)
+                if target not in self.seen:
+                    follow.append((target, i))
+        return follow
 
 
 def check_vrt_tree(path) -> frozenset:
@@ -2240,7 +2384,7 @@ def check_vrt_tree(path) -> frozenset:
     # the switch decides what the walk refuses: a pass under it is no pass without it
     key = (name, remote_paths_allowed())
     cached = _TREE_CACHE.get(key)
-    if cached is not None and all(_identity(p) == ident for p, ident in cached[1]):
+    if cached is not None and _walk_still_holds(cached, key):
         if isinstance(cached[0], BaseException):
             raise type(cached[0])(*cached[0].args)
         return cached[0]
@@ -2251,11 +2395,75 @@ def check_vrt_tree(path) -> frozenset:
         result = frozenset(w.keys)
     except (VrtRefused, DriverPolicyError) as exc:
         if not w.remote:
-            _cache_put(_TREE_CACHE, key, (exc, tuple(w.deps)))
+            _cache_put(_TREE_CACHE, key, _walk_entry(exc, w))
         raise
     if not w.remote and not w.keys:
-        _cache_put(_TREE_CACHE, key, (result, tuple(w.deps)))
+        _cache_put(_TREE_CACHE, key, _walk_entry(result, w))
     return result
+
+
+# How long a cached walk trusts the files it only read the first bytes of (a mosaic's tiles): each VRT the walk parsed,
+# and each folder of those files, is checked at every use; the tiles themselves in a thread of their own, at most once
+# a minute (a stat each, tens of ms on a Volume's FUSE, 11 000 for one mosaic), so no use waits for them. A tile
+# deleted, renamed over or written anew changes its folder (on a local disk; a Volume's folder times do not move) and
+# is caught at the next use; one rewritten in place into a VRT is opened by GDAL unchecked until the next recheck has
+# run (the minute, plus the time the recheck takes). The network barrier still holds for it (no request on a local
+# read; a cloud read reaches only what its list names), as for any file the walk does not read. The same bound as a
+# sidecar-free stamp (``pyrx._env``).
+_LEAF_RECHECK_S = 60.0
+
+
+def _walk_entry(result, w: "_Walk") -> tuple:
+    return (
+        result,
+        tuple(w.deps),
+        tuple(w.leaf_deps),
+        {"checked": time.monotonic(), "busy": False},
+    )
+
+
+def _walk_still_holds(entry, key=None) -> bool:
+    """Whether a cached walk still holds: every file it parsed, and each folder of the files it read the first bytes
+    of, keeps its identity (checked here). Those files themselves are checked again in a thread of their own once
+    ``_LEAF_RECHECK_S`` has passed, so no use of the walk waits for them; one found changed drops the cached walk, and
+    the next use walks again."""
+    _, deps, leaves, state = entry
+    if not all(_identity(p) == ident for p, ident in deps):
+        return False
+    if (
+        leaves
+        and not state["busy"]
+        and time.monotonic() - state["checked"] >= _LEAF_RECHECK_S
+    ):
+        state["busy"] = True
+        threading.Thread(
+            target=_recheck_leaves,
+            args=(key, entry),
+            daemon=True,
+            name="gbx-walk-recheck",
+        ).start()
+    return True
+
+
+def _recheck_leaves(key, entry) -> None:
+    _, _, leaves, state = entry
+    try:
+        paths = [p for p, _ in leaves]
+        if len(paths) < 16:
+            now_ids = list(map(_identity, paths))
+        else:
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=min(_HEAD_WORKERS, len(paths))) as pool:
+                now_ids = list(pool.map(_identity, paths))
+        if any(a != ident for a, (_, ident) in zip(now_ids, leaves)):
+            with _CACHE_LOCK:
+                if key is not None and _TREE_CACHE.get(key) is entry:
+                    del _TREE_CACHE[key]
+        else:
+            state["checked"] = time.monotonic()
+    finally:
+        state["busy"] = False
 
 
 def read_scope(path, vrt: Optional[bool] = None) -> Optional[frozenset]:

@@ -2108,3 +2108,95 @@ def test_another_gdal_of_the_process_refuses_non_cloud_names_too(
     )
     with pytest.raises(RemotePathError, match="env wheel"):
         ogr.read_info(f"/vsis3/{bucket}/evil.vrt")
+
+
+def _slow_files(monkeypatch, delay=0.01):
+    """Each stat and each first-bytes read takes ``delay`` (a Volume's FUSE); the stats are counted per thread."""
+    import threading
+    import time
+
+    real_identity, real_head = _gdal_policy._identity, _gdal_policy._read_head
+    stats: dict = {}
+
+    def slow_identity(path):
+        t = threading.get_ident()
+        stats[t] = stats.get(t, 0) + 1
+        time.sleep(delay)
+        return real_identity(path)
+
+    def slow_head(local):
+        time.sleep(delay)
+        return real_head(local)
+
+    monkeypatch.setattr(_gdal_policy, "_identity", slow_identity)
+    monkeypatch.setattr(_gdal_policy, "_read_head", slow_head)
+    return stats
+
+
+def _mosaic(tmp_path, n, ext="tif"):
+    tiles = tmp_path / "tiles"
+    tiles.mkdir()
+    for i in range(n):
+        (tiles / f"t{i}.{ext}").write_bytes(b"II*\x00" + bytes(60))
+    return _write(
+        tmp_path / "big.vrt",
+        _vrt("".join(_source(f"tiles/t{i}.{ext}", rel="1") for i in range(n))),
+    )
+
+
+def test_a_mosaic_of_a_thousand_tiles_is_checked_fast_on_slow_file_stats(
+    tmp_path, monkeypatch
+):
+    """At or under the leaf limit the walk reads every tile's first bytes, on a bounded pool: with a stat and a read
+    of 10 ms each (a Volume's FUSE), 500 tiles are checked in about a second cold. A second use in the same process
+    stats only the mosaic and the tiles' folder on its own thread, also once the tiles are due a recheck (that runs in
+    a thread of its own)."""
+    import threading
+    import time
+
+    vrt = _mosaic(tmp_path, 500)
+    stats = _slow_files(monkeypatch)
+    t0 = time.monotonic()
+    assert _gdal_policy.check_vrt_tree(vrt) == frozenset()
+    cold = time.monotonic() - t0
+    assert cold < 5.0, cold
+    me = threading.get_ident()
+    for due in (False, True):
+        if due:
+            monkeypatch.setattr(_gdal_policy, "_LEAF_RECHECK_S", 0.0)
+        stats.clear()
+        t0 = time.monotonic()
+        assert _gdal_policy.check_vrt_tree(vrt) == frozenset()
+        warm = time.monotonic() - t0
+        assert warm < 0.2 and stats.get(me, 0) <= 2, (due, warm, stats)
+
+
+def test_over_the_leaf_limit_raster_named_tiles_are_not_read_and_others_are(
+    tmp_path, monkeypatch, caplog
+):
+    """Over the leaf limit (``GBX_VRT_LEAF_CHECK_MAX``) the tiles named like a raster are not read, which a log line
+    says; any other name is read and walked whatever the count: a VRT named .dat among them is still refused.
+    """
+    import logging
+
+    vrt = _mosaic(tmp_path, 40)
+    monkeypatch.setenv(_gdal_policy.LEAF_CHECK_ENV, "16")
+    read = []
+    real_head = _gdal_policy._read_head
+    monkeypatch.setattr(
+        _gdal_policy, "_read_head", lambda local: read.append(local) or real_head(local)
+    )
+    with caplog.at_level(logging.WARNING, logger=_gdal_policy.__name__):
+        assert _gdal_policy.check_vrt_tree(vrt) == frozenset()
+    assert not any(p.endswith(".tif") for p in read), read
+    assert "40 leaves over the 16 check limit" in caplog.text
+    _write(tmp_path / "tiles" / "x.dat", _vrt(_source("/vsicurl/http://h/x.tif")))
+    mixed = _write(
+        tmp_path / "mixed.vrt",
+        _vrt(
+            "".join(_source(f"tiles/t{i}.tif", rel="1") for i in range(40))
+            + _source("tiles/x.dat", rel="1")
+        ),
+    )
+    with pytest.raises(RemotePathError):
+        _gdal_policy.check_vrt_tree(mixed)

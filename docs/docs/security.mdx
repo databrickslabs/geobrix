@@ -350,8 +350,20 @@ engine's reads of a tile's file, and the rows of a manifest or a tile index.
     names its chunks through templates or generated references is refused, and so is a kerchunk Parquet reference.
     A kerchunk reference stored in a cloud store (or an archive) is refused with a `Fix:`: GDAL cannot load it while its
     network settings are closed. Copy the reference to a Volume; its chunks may stay in the cloud store.
-  - A result is kept for a file only while every local file it read keeps its inode, size and times. A check that
-    read a cloud-store object or an archive member is done again at each open.
+  - The files a VRT names are read for this check together, 32 at a time.
+  - A VRT that names over 512 files (`GBX_VRT_LEAF_CHECK_MAX` sets the number) is checked without reading the files
+    named like a raster (`.tif`, `.tiff`, `.cog`, `.jp2`, `.img`): a Volume serves about 70 file look-ups a second, so
+    a mosaic of 11 000 tiles would take minutes. A log line says so. Every other file it names (a `.vrt`, a `.json`,
+    a name with no raster extension) is still read and checked. A raster-named file that is in fact a VRT or a kerchunk
+    reference is opened by GDAL unchecked, under GDAL's network settings below, which still hold for it: it gets no
+    request but what the read's list allows, and fails where it needs more.
+  - A result is kept for a file while every VRT the check parsed, and each folder of the files it read, keeps its
+    size and times; each is checked at every open. The files it read only the first bytes of are checked again in the
+    background, at most once a minute, so a second open in the process waits for none of them; one found changed
+    drops the result, and the next open checks again. A file deleted, renamed over or written anew on a local disk
+    changes its folder and is caught at the next open; on a Volume, folder times do not change, so a file rewritten
+    into a VRT is opened by GDAL unchecked until the next background check, under GDAL's network settings below. A
+    check that read a cloud-store object or an archive member is done again at each open.
   - Each error has a `Fix:`.
 - **GDAL's network settings.** While the dataset is open, GeoBrix sets GDAL's `CPL_VSIL_CURL_ALLOWED_FILENAME` or
   `CPL_VSIL_CURL_ALLOWED_EXTENSIONS` in the thread's own GDAL configuration, which GDAL reads first, and which it
@@ -437,7 +449,9 @@ The limits of these checks:
   cannot take the refusal (before GDAL 3.9), a cloud vector read is refused with a `Fix:` to install the env wheel.
 - With `GDAL_NUM_THREADS` above 1, GDAL 3.13.3's Zarr driver can loop at full CPU when a chunk read fails, with or
   without GeoBrix: a missing local chunk does it too. GeoBrix refuses a reference that names a remote chunk before
-  GDAL opens it.
+  GDAL opens it. A kerchunk reference given a raster name inside a mosaic of over `GBX_VRT_LEAF_CHECK_MAX` files is
+  not read first (above): its remote chunks are refused by GDAL's network settings, and that failure can start the
+  loop. That is a busy worker, not a request.
 - Your own code that opens rasters through rasterio or GDAL directly is not covered.
 
 **Hrefs that come from data.** `StacClient.download` and `repair`, and the Overture downloader's HTTP

@@ -324,6 +324,7 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - A cloud-store path whose bucket name breaks the store's naming rules (such as a host and port) is refused at every entry: GDAL would connect to it. The bucket is everything up to the first `/`.
   - A kerchunk JSON reference, which GDAL's Zarr driver opens, is checked like a VRT: a chunk that names a remote location is refused. A reference stored in a cloud store is refused with a `Fix:` (copy it to a Volume).
   - A cloud object whose name holds a space or a comma is refused with a `Fix:`: GDAL's list option cannot hold it.
+  - The check reads the files a VRT names 32 at a time, and a second open in the process reuses it at once. A VRT of over 512 files (`GBX_VRT_LEAF_CHECK_MAX`) is checked without reading the files named like a raster; GDAL's network settings hold for those. See [Security § 7](../../security.mdx#7-raster-data-other-principals-can-write).
   - Vector reads hold the same barrier for the path they name: a URL inside a local vector file is not fetched, and a cloud vector read fetches its objects and the files beside them, by name.
   - GeoBrix tells a VRT as GDAL's VRT driver does, whatever bytes come first, and refuses one with bytes before its `<VRTDataset>` element.
   - GDAL's own HTTP client is refused too, such as for a netCDF CRS given as a URL. GDAL fetches a cloud store's credentials only during a request GeoBrix makes itself to that store, and only from GDAL's own credential endpoints.

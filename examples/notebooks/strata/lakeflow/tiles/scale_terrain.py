@@ -451,10 +451,10 @@ def tiles(spark, c):
     jobs = overlay_jobs(p["overlay"], aoi, coarse)
     scratch = f"{fq}.{PNG_TABLE}_{SLOPE_TILESET}_render"
     rows = T.render_batches(spark, jobs, lambda batch: T.pyramid_frame(spark, batch, fmt="PNG"), scratch, say=say, label="overlay pyramid",
-                             batch_limit_s=PHASE_LIMIT_S["batch"])  # fmt: skip
+                             batch_limit_s=PHASE_LIMIT_S["batch"], resume=True)  # fmt: skip
     say(f"overlay pyramid: {rows:,} tiles rendered ({time.time() - t1:.0f}s)")
     meta = {"name": SLOPE_TILESET, "description": "Slope of 10 percent or more, in coral, from the 3DEP 1 m DEM over Loving and Ward counties", "attribution": X.ATTRIBUTION}
-    overlay = keep_aoi(spark, spark.table(scratch), aoi)
+    overlay = keep_aoi(spark, spark.table(scratch).drop("_batch"), aoi)
     timed(f"TILES {SLOPE_TILESET} write", lambda: T.write_raster_tileset(spark, overlay, f"{fq}.{PNG_TABLE}", SLOPE_TILESET, "png", metadata=meta), PHASE_LIMIT_S["write"])
     spark.sql(f"DROP TABLE IF EXISTS {scratch}")
     n2 = spark.table(f"{fq}.{PNG_TABLE}").where(f"tileset = '{SLOPE_TILESET}'").count()

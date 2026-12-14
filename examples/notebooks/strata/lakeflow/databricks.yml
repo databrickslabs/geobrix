@@ -697,7 +697,9 @@ resources:
       #   -> 2400, pipeline bands 116-386 s -> 1200, leases 1372 s -> 2400, p13 (NM wells, a slow server) 2949 s -> 3600;
       #   load (the counties only now) 473 s -> 1200; telemetry backfill not yet measured -> 3600; screening 144 s -> 900; rasters 221 s -> 900; change p1 661 s -> 1200, p2-p12 2389-2537 s at 18
       #   parts at once -> 3000; polygons 1721 s -> 2700; slope p1 1405 s -> 2400, p2-p8 (alone, overlay only) 1684-2044 s -> 3600;
-      #   mosaic 1408 s (first scan) -> 2400, overlay 678-977 s -> 1800; terrain tiles not yet measured -> 3000; stats 230 s -> 1200.
+      #   mosaic 1408 s (first scan) -> 2400, overlay 678-977 s -> 1800; terrain tiles (terrain 284 s, coarse overlay 1169 s, overlay
+      #   pyramid about 90 min beside 7 NAIP parts) -> 7200; NAIP pyramid p1 alone 2439 s, p2-p8 side by side over 3000 s, resumable
+      #   by batch -> 7200; stats 230 s -> 1200.
       tags:
         strata_scale: a
       tasks:
@@ -1967,7 +1969,7 @@ resources:
             - task_key: scale_load
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 7200
           spark_python_task:
             python_file: ./tiles/scale_terrain.py
             parameters:
@@ -2150,7 +2152,7 @@ resources:
             - task_key: scale_naip_coarse
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 7200
           spark_python_task:
             python_file: ./tiles/scale_naip_tiles.py
             parameters:
@@ -2174,7 +2176,7 @@ resources:
             - task_key: scale_naip_pyramid_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 7200
           spark_python_task:
             python_file: ./tiles/scale_naip_tiles.py
             parameters:
@@ -2198,7 +2200,7 @@ resources:
             - task_key: scale_naip_pyramid_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 7200
           spark_python_task:
             python_file: ./tiles/scale_naip_tiles.py
             parameters:
@@ -2222,7 +2224,7 @@ resources:
             - task_key: scale_naip_pyramid_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 7200
           spark_python_task:
             python_file: ./tiles/scale_naip_tiles.py
             parameters:
@@ -2246,7 +2248,7 @@ resources:
             - task_key: scale_naip_pyramid_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 7200
           spark_python_task:
             python_file: ./tiles/scale_naip_tiles.py
             parameters:
@@ -2270,7 +2272,7 @@ resources:
             - task_key: scale_naip_pyramid_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 7200
           spark_python_task:
             python_file: ./tiles/scale_naip_tiles.py
             parameters:
@@ -2294,7 +2296,7 @@ resources:
             - task_key: scale_naip_pyramid_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 7200
           spark_python_task:
             python_file: ./tiles/scale_naip_tiles.py
             parameters:
@@ -2318,7 +2320,7 @@ resources:
             - task_key: scale_naip_pyramid_p1
           max_retries: 0
           disable_auto_optimization: true
-          timeout_seconds: 3000
+          timeout_seconds: 7200
           spark_python_task:
             python_file: ./tiles/scale_naip_tiles.py
             parameters:

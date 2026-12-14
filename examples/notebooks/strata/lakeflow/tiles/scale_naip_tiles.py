@@ -53,6 +53,7 @@ import raster as R  # noqa: E402
 STEPS = ("coarse", "pyramid", "publish")
 SCALES = ("hero", "core", "core_all")
 PARTS = 8
+BATCHES = 8  # render batches of a part: a part that runs out of time and is run again keeps the batches it finished
 TILESET, TABLE = "naip_aoi_s", "scale_tiles_naip"
 LOW, HIGH = (8, 11), (12, 18)
 COARSE_RES_M = 38.0
@@ -234,16 +235,17 @@ def pyramid(spark, c, part, parts):
         by_z[j.z] = by_z.get(j.z, 0) + 1
     say(f"PYRAMID part {part} of {parts}: {len(mine)} jobs {dict(sorted(by_z.items()))}{' and z8-11 from the coarse picture' if part == 1 else ''}")
     t0 = time.time()
-    frame = keep_aoi(spark, high_frame(spark, p["rgb_mosaic"], mine), aoi, *HIGH)
-    if part == 1:
-        frame = frame.unionByName(keep_aoi(spark, low_frame(spark, p["coarse"]), aoi, *LOW))
     stage = f"{c['catalog']}.{c['schema']}.{TABLE}_p{part}"
-
-    def write(df):
-        return gbx_tiles_write(df, stage, mode="overwrite", tileset_col="tileset", payload_col="bytes", tile_type="webp")
-
-    done = T.render_then_write(spark, frame.withColumn("tileset", F.lit(TILESET)), f"{stage}_render", write)
-    say(f"RENDER {done.tiles:,} tiles in {done.render_s:.0f}s ({done.render_s_per_tile:.3f} s/tile); WRITE {done.write_s:.0f}s")
+    scratch = f"{stage}_render"
+    low = keep_aoi(spark, low_frame(spark, p["coarse"]), aoi, *LOW) if part == 1 else None
+    tiles = T.render_batches(spark, mine, lambda batch: keep_aoi(spark, high_frame(spark, p["rgb_mosaic"], batch), aoi, *HIGH), scratch,
+                             batches=BATCHES, say=say, label=f"PYRAMID part {part}", resume=True, extra_first=low)  # fmt: skip
+    render_s = time.time() - t0
+    t1 = time.time()
+    rendered = spark.table(scratch).drop("_batch").withColumn("tileset", F.lit(TILESET))
+    gbx_tiles_write(rendered, stage, mode="overwrite", tileset_col="tileset", payload_col="bytes", tile_type="webp")
+    spark.sql(f"DROP TABLE IF EXISTS {scratch}")
+    say(f"RENDER {tiles:,} tiles in {render_s:.0f}s ({render_s / max(tiles, 1):.3f} s/tile); WRITE {time.time() - t1:.0f}s")
     counts = {r["z"]: r["n"] for r in spark.table(stage).groupBy("z").agg(F.count("*").alias("n")).collect()}
     say(f"PYRAMID part {part}: {sum(counts.values()):,} tiles {dict(sorted(counts.items()))} in {stage} ({(time.time() - t0) / 60:.1f} min)")
     return counts

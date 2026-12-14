@@ -173,7 +173,10 @@ def test_the_scale_variable_defaults_to_hero_and_every_scale_task_passes_it_on()
             continue
         if key != "scale_stats":
             assert _param(t, "--scale") == "${var.scale}", key
-        assert t["max_retries"] == 0 and t["disable_auto_optimization"] is True and 600 <= t["timeout_seconds"] <= 3600, key
+        # an hour at most, but the resumable renders (the NAIP pyramid parts, the terrain tiles: a rerun keeps the batches done)
+        # get two, as they run side by side
+        limit = 7200 if key.startswith("scale_naip_pyramid_p") or key == "scale_terrain_tiles" else 3600
+        assert t["max_retries"] == 0 and t["disable_auto_optimization"] is True and 600 <= t["timeout_seconds"] <= limit, key
         assert t["environment_key"] == "scale_env"
     env = job["environments"][0]
     assert env["environment_key"] == "scale_env" and "${var.gbx_wheel}[databricks,stac]" in env["spec"]["dependencies"]

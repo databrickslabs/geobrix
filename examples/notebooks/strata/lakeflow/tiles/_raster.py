@@ -292,22 +292,35 @@ def run_within(fn, limit_s, what, say=print):
     return box.get("out")
 
 
-def render_batches(spark, jobs, frame_of, scratch_table, batches=8, say=print, label="pyramid", batch_limit_s=None):
+def render_batches(spark, jobs, frame_of, scratch_table, batches=8, say=print, label="pyramid", batch_limit_s=None, resume=False,
+                   extra_first=None):  # fmt: skip
     """Render `jobs` in `batches` batches, `frame_of(batch)` each, into the plain table `scratch_table`, with a line per batch:
     `<label>: batch k of n, j of m jobs done (s)`. A render that stalls shows where, rather than as one silent write.
-    Returns the number of rows in the table."""
+    `extra_first`, a frame, joins the first batch (a part's low zooms). Each batch's rows carry its number (`_batch`). With
+    `resume`, the batches already in the table are skipped, so a task that ran out of time and is run again renders only the
+    rest (a batch is one write: all of it is in the table, or none). Returns the number of rows in the table."""
     import time
 
     n = max(1, min(batches, len(jobs)))
     size = -(-len(jobs) // n)
     groups = [jobs[i : i + size] for i in range(0, len(jobs), size)]
-    say(f"{label}: {len(jobs)} jobs in {len(groups)} batches")
-    t0, done = time.time(), 0
+    have = set()
+    if resume and spark.catalog.tableExists(scratch_table) and "_batch" in spark.table(scratch_table).columns:
+        have = {int(r[0]) for r in spark.table(scratch_table).select("_batch").distinct().collect()}
+    say(f"{label}: {len(jobs)} jobs in {len(groups)} batches" + (f", {len(have)} already rendered: kept" if have else ""))
+    t0, done, written = time.time(), 0, bool(have)
     for k, group in enumerate(groups, 1):
-        t1 = time.time()
-        run_within(lambda: frame_of(group).write.mode("overwrite" if k == 1 else "append").saveAsTable(scratch_table), batch_limit_s,
-                   f"{label}: batch {k} of {len(groups)}", say=say)  # fmt: skip
         done += len(group)
+        if k in have:
+            continue
+        t1 = time.time()
+        frame = frame_of(group)
+        if k == 1 and extra_first is not None:
+            frame = frame.unionByName(extra_first)
+        mode = "append" if written else "overwrite"
+        run_within(lambda: frame.withColumn("_batch", F.lit(k)).write.mode(mode).saveAsTable(scratch_table), batch_limit_s,
+                   f"{label}: batch {k} of {len(groups)}", say=say)  # fmt: skip
+        written = True
         say(f"{label}: batch {k} of {len(groups)}, {done} of {len(jobs)} jobs done ({time.time() - t1:.0f}s, {time.time() - t0:.0f}s in all)")
     return spark.table(scratch_table).count() if groups else 0
 

@@ -224,3 +224,35 @@ def test_every_overlay_job_of_aoi_s_reads_a_window_under_the_cap_on_its_grid(mon
     assert all(b <= 64 * 2**20 for b in worst.values()), {k: round(v / 1e6, 1) for k, v in worst.items()}
     # a z12 tile from the 1 m overlay alone is over the cap at its 2 m floor, which is why z12 reads the coarse overlay
     assert (40075016.686 * math.cos(math.radians(31.55)) / 2**12 / 2.0) ** 2 * 4 > 64 * 2**20
+
+
+def test_a_render_run_again_keeps_the_batches_it_finished_and_renders_only_the_rest(spark):
+    from pyspark.sql import functions as F
+    from tiles import _raster as T
+
+    spark.sql("DROP TABLE IF EXISTS default.rb_resume")
+    rendered = []
+
+    def frame_of(batch):
+        rendered.append(list(batch))
+        return spark.createDataFrame([(j,) for j in batch], "z int")
+
+    jobs = list(range(8))
+    calls = {"n": 0}
+
+    def flaky(batch):
+        calls["n"] += 1
+        if calls["n"] == 3:
+            raise RuntimeError("the task ran out of time")
+        return frame_of(batch)
+
+    with pytest.raises(RuntimeError):
+        T.render_batches(spark, jobs, flaky, "default.rb_resume", batches=4, say=lambda m: None, resume=True)
+    assert spark.table("default.rb_resume").select("_batch").distinct().count() == 2  # batches 1 and 2 landed
+    rendered.clear()
+    lines = []
+    n = T.render_batches(spark, jobs, frame_of, "default.rb_resume", batches=4, say=lines.append, resume=True,
+                         extra_first=spark.createDataFrame([(99,)], "z int"))  # fmt: skip
+    assert rendered == [[4, 5], [6, 7]] and "2 already rendered: kept" in lines[0]
+    assert n == 8 and sorted(r.z for r in spark.table("default.rb_resume").collect()) == list(range(8))  # the first batch is not redone
+    spark.sql("DROP TABLE IF EXISTS default.rb_resume")

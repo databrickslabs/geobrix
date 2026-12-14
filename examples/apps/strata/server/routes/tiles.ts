@@ -177,6 +177,13 @@ export function makeTilesRoute(cfg: TilesRouteConfig) {
       return r;
     };
 
+    if (engine.batches) {
+      // Its tiles are one read for the whole view: no probe first. A failure still skips the engine for the cool-down.
+      const r = await attempt(engine, tileset, z, x, y);
+      if (r.ok) st.warmUntil = now() + warmMs;
+      return r.ok ? r : fail(r);
+    }
+
     if (t < st.warmUntil) {
       const r = await attempt(engine, tileset, z, x, y);
       if (r.ok) st.warmUntil = now() + warmMs;

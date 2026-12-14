@@ -2,6 +2,7 @@ import { createApp, getExecutionContext, server, analytics, genie, lakebase } fr
 import { bootRecordingName, ENGINE_MODES, normalizeHost, readConfig } from './config.js';
 import { registerStrataRoutes } from './routes/strata.js';
 import { registerEngineConnect } from './routes/engineConnect.js';
+import { batching } from './tiles/batcher.js';
 import { StatementEngine } from './tiles/engines.js';
 import { LakebaseTileEngine } from './tiles/lakebaseEngine.js';
 import { PmtilesVolume } from './tiles/pmtilesVolume.js';
@@ -47,12 +48,14 @@ function workspaceAuth() {
 /** RT answers a tile in one call (its latency is the point); a SQL warehouse is polled so an abandoned statement is cancelled by id. */
 function engineFor(warehouseId: string | undefined, mode: 'sync' | 'poll'): TileEngine | undefined {
   if (!warehouseId || !CONFIG.catalog) return undefined;
-  return new StatementEngine({
+  const engine = new StatementEngine({
     ...workspaceAuth(),
     warehouseId,
     mode,
     table: `${CONFIG.schemaFqn}.tiles`,
   });
+  // The tiles of a map view arrive together: one statement for the tiles of a tileset that come within a few milliseconds, not a statement each.
+  return CONFIG.tileBatch ? batching(engine) : engine;
 }
 
 // - /api/analytics/query/:query_key   SQL queries from config/queries/

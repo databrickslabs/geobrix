@@ -46,6 +46,11 @@ export interface TileAddress {
 /** An engine that looks a tile up by its id in strata.tiles. Bare bytes are a tile whose type the engine cannot say. */
 export interface TileEngine {
   getTile(tileset: string, id: bigint, signal: AbortSignal, at?: TileAddress): Promise<Uint8Array | EngineTile | null>;
+  /**
+   * The engine puts the requests that arrive together into one read, so a cold engine is not asked tile by tile: the route sends them all at once instead of one
+   * probe first (which would be a second round trip for the rest of the view).
+   */
+  batches?: boolean;
   /** Whether the engine holds the tileset at all. With it, a tileset the engine lacks is learned once, not tile by tile. */
   hasTileset?(tileset: string, signal: AbortSignal): Promise<boolean>;
   /**

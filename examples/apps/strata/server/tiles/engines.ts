@@ -52,6 +52,19 @@ export function firstTileRow(ipc: Uint8Array): EngineTile | null {
   return { tile: typeof v === "string" ? fromBase64(v) : new Uint8Array(v), type };
 }
 
+/** Every row of an Arrow IPC stream of `tile_id`, `tile`, `tile_type` as tiles by id. A null tile is no tile. */
+export function tileRows(ipc: Uint8Array): Map<bigint, EngineTile> {
+  const out = new Map<bigint, EngineTile>();
+  const table = tableFromIPC(ipc);
+  for (let i = 0; i < table.numRows; i++) {
+    const id = table.getChildAt(0)?.get(i) as bigint | number | string | null | undefined;
+    const v = table.getChildAt(1)?.get(i) as Uint8Array | string | null | undefined;
+    if (id === null || id === undefined || v === null || v === undefined) continue;
+    out.set(BigInt(id), { tile: typeof v === "string" ? fromBase64(v) : new Uint8Array(v), type: typeOf(table.getChildAt(2)?.get(i)) });
+  }
+  return out;
+}
+
 /** Waits `ms`, or rejects at once when the signal fires. */
 export function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -111,6 +124,15 @@ export class StatementEngine implements TileEngine {
   /** The statement that says whether the table holds a tileset at all. */
   presenceRequest(tileset: string): Record<string, unknown> {
     return this.body(`SELECT 1 AS present FROM ${this.cfg.table} WHERE tileset = :tileset LIMIT 1`, [{ name: "tileset", value: tileset, type: "STRING" }]);
+  }
+
+  /** The statement for several tiles of one tileset: every id is its own bound parameter, never part of the text. */
+  batchRequest(tileset: string, ids: readonly bigint[]): Record<string, unknown> {
+    const names = ids.map((_, i) => `:t${i}`).join(", ");
+    return this.body(`SELECT tile_id, tile, tile_type FROM ${this.cfg.table} WHERE tileset = :tileset AND tile_id IN (${names})`, [
+      { name: "tileset", value: tileset, type: "STRING" },
+      ...ids.map((id, i) => ({ name: `t${i}`, value: id.toString(), type: "BIGINT" })),
+    ]);
   }
 
   private body(statement: string, parameters: Record<string, string>[]): Record<string, unknown> {
@@ -184,6 +206,24 @@ export class StatementEngine implements TileEngine {
       return firstTileRow(new Uint8Array(await ext.arrayBuffer()));
     }
     return null;
+  }
+
+  /** Several tiles of one tileset in one statement; an id with no row is absent from the map. */
+  async getTiles(tileset: string, ids: readonly bigint[], signal: AbortSignal): Promise<Map<bigint, EngineTile>> {
+    const doFetch = this.cfg.fetch ?? fetch;
+    const r = (await this.execute(this.batchRequest(tileset, ids), signal)).result;
+    if (r?.attachment) return tileRows(fromBase64(r.attachment));
+    if (r?.data_array) {
+      const out = new Map<bigint, EngineTile>();
+      for (const row of r.data_array) if (row?.[0] && row[1]) out.set(BigInt(row[0]), { tile: fromBase64(row[1]), type: typeOf(row[2]) });
+      return out;
+    }
+    if (r?.external_links?.length) {
+      const ext = await doFetch(r.external_links[0].external_link, { signal });
+      if (!ext.ok) throw new Error(`result link ${ext.status}`);
+      return tileRows(new Uint8Array(await ext.arrayBuffer()));
+    }
+    return new Map();
   }
 
   async hasTileset(tileset: string, signal: AbortSignal): Promise<boolean> {

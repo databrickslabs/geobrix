@@ -36,6 +36,8 @@ export interface StrataConfig {
   lakebaseWkbColumn?: string;
   /** The synced copy of `scale_screening` in Lakebase (default `scale_screening_sync`). */
   lakebaseScreeningTable?: string;
+  /** STRATA_TILE_BATCH=0 (or off): each tile is its own statement on DBSQL and RT, as before the tile reads were batched. */
+  tileBatch: boolean;
   /** The most one burst may ask for. */
   burstCaps: { users: number; seconds: number };
   /** The folder of the SQL files the live route runs. */
@@ -118,6 +120,7 @@ export function readConfig(env: Record<string, string | undefined>): StrataConfi
     lakebaseEndpoint: env.LAKEBASE_ENDPOINT || undefined,
     lakebaseWellsTable: env.STRATA_LAKEBASE_WELLS_TABLE || undefined,
     lakebaseSchema: /^[a-z_][a-z0-9_]*$/.test(env.STRATA_LAKEBASE_SCHEMA ?? "") ? (env.STRATA_LAKEBASE_SCHEMA as string) : "public",
+    tileBatch: !/^(0|off|false|no)$/i.test(env.STRATA_TILE_BATCH ?? ""),
     lakebaseWkbColumn: env.STRATA_LAKEBASE_WKB_COLUMN || undefined,
     lakebaseWatershedsTable: env.STRATA_LAKEBASE_WATERSHEDS_TABLE || undefined,
     lakebaseScreeningTable: env.STRATA_LAKEBASE_SCREENING_TABLE || undefined,

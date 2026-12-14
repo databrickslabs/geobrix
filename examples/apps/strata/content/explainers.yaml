@@ -12,7 +12,7 @@ basin-finished:
   lead: A lease-sized area of interest in the Permian Basin, read against wells, roads, watersheds and imagery in one governed place.
   hood:
     why: "Puts every asset a lease is screened against on one map, so a site is judged in context instead of layer by layer."
-    flow: { in: "5 vector layers (14.6 GB, 52.1 M rows), 4 raster kinds and 35 stream and reservoir gauges.", runs: "The tiles task of the strata job (serverless) cuts the vector layers with gbx_st_asmvt_pyramid; the raster tasks cut the imagery.", stored: "One vector PMTiles archive on the Volume, about 130 MB, with a copy in Delta tile tables for the warehouse and RT.", reaches: "The map reads each tile from {tile sources}, by the footer's tile source; the gauge dots come from a live query." }
+    flow: { in: "5 vector layers (20.4 GB, 47.0 M rows), 4 raster kinds and 35 stream and reservoir gauges.", runs: "The tiles task of the strata job (serverless) cuts the vector layers with gbx_st_asmvt_pyramid; the raster tasks cut the imagery.", stored: "One vector PMTiles archive on the Volume, about 130 MB, with a copy in Delta tile tables for the warehouse and RT.", reaches: "The map reads each tile from {tile sources}, by the footer's tile source; the gauge dots come from a live query." }
     headline: "Every asset class, one place"
     sentence: "Wells, roads, watersheds and imagery share one governed catalog, so one spatial join reads them all."
     side: databricks
@@ -56,7 +56,7 @@ reg-registry:
   lead: One row per asset, with its format, source CRS, row count, vertex counts and what was fixed on the way in. It is a governed table.
   hood:
     why: "Shows what was loaded, in which format and CRS, and what had to be repaired, so a lease decision rests on data whose lineage is known."
-    flow: { in: "6 vector assets from shapefile, GeoJSON and file geodatabase: 14.6 GB and 52.1 M rows in all.", runs: "The bronze and silver stages of the strata pipeline (Lakeflow, serverless) read them and repair bad geometry with st_makevalid.", stored: "One governed table, registry: a row per asset with format, source CRS, rows, vertices and repairs (6 rows).", reaches: "The panel runs one SELECT of that table on the SQL warehouse and shows each row; nothing is computed in the browser." }
+    flow: { in: "6 vector assets from shapefile, GeoJSON and file geodatabase: 20.4 GB and 47.0 M rows in all.", runs: "The bronze and silver stages of the strata pipeline (Lakeflow, serverless) read them and repair bad geometry with st_makevalid.", stored: "One governed table, registry: a row per asset with format, source CRS, rows, vertices and repairs (6 rows).", reaches: "The panel runs one SELECT of that table on the SQL warehouse and shows each row; nothing is computed in the browser." }
     headline: "One row per asset"
     sentence: "A governed table records each asset's format, CRS, row count, vertices and repairs."
     side: databricks
@@ -286,7 +286,7 @@ ras-pipeline:
     sentence: "GeoBrix reads the rasters, computes change, viewshed and contours, and cuts the tiles the map reads."
     side: geobrix
     icon: layers
-    facts: [{ v: "2", l: "NAIP flights" }, { v: "10 m", l: "DEM pixel" }, { v: "739,732", l: "tiles" }]
+    facts: [{ v: "2", l: "NAIP flights" }, { v: "10 m", l: "DEM pixel" }, { v: "719,013", l: "tiles" }]
     docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
 
 tel-zerobus:
@@ -403,7 +403,7 @@ eng-tiles:
   lead: Switch the tile source from the volume archive to the warehouse to Lakehouse//RT, which is in Public Preview. Watch the footer.
   hood:
     why: "Shows the same map served by three engines, so a team picks the store that fits its latency and governance needs."
-    flow: { in: "The basin's tilesets: 680 MB of tiles in all.", runs: "gbx_tiles_write writes each tile once into a Delta table, and gbx_tiles_to_pmtiles makes the Volume archive from it.", stored: "Tile tables in Unity Catalog (680 MB), PMTiles archives on the Volume, and a copy on RT.", reaches: "The footer picks the source, {tile sources}; the tile route returns the same bytes and names its source in a header." }
+    flow: { in: "The basin's tilesets: 10.2 GB and 719,013 tiles in all.", runs: "gbx_tiles_write writes each tile once into a Delta table, and gbx_tiles_to_pmtiles makes the Volume archive from it.", stored: "Tile tables in Unity Catalog (10.2 GB), PMTiles archives on the Volume, and a copy on RT.", reaches: "The footer picks the source, {tile sources}; the tile route returns the same bytes and names its source in a header." }
     headline: "One tile, three sources"
     sentence: "The footer switches tile source; the bytes are identical from the Volume, the warehouse and RT."
     side: databricks
@@ -549,7 +549,7 @@ architecture-scale:
   lead: Size, rows and files for each asset class, what the pipeline took to build it, and the longest single run of each step. The numbers are read from the scale tables, not typed.
   hood:
     why: "Shows how much data, work and money the demo took, measured rather than claimed, so a team can size its own run."
-    flow: { in: "The scale tables: size, rows and files of every table, volume and archive (146 GB, 52.8 M rows in all).", runs: "scale_stats (serverless) lists each object's size and rows; the billing system tables give what each job cost.", stored: "3 plain tables the app reads: scale_stats, scale_summary and bigger_runs.", reaches: "The Data in play chip and this panel read them with one SELECT each, on RT." }
+    flow: { in: "The scale tables: size, rows and files of every table, volume and archive (236 GB, 76.1 M rows in all).", runs: "scale_stats (serverless) lists each object's size and rows; the billing system tables give what each job cost.", stored: "3 plain tables the app reads: scale_stats, scale_summary and bigger_runs.", reaches: "The Data in play chip and this panel read them with one SELECT each, on RT." }
     headline: "Scale, measured not typed"
     sentence: "A job writes the size of every table, volume and archive into three plain tables that the app reads."
     side: databricks

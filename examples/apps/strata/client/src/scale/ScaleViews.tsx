@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { billedTotal, longestRuns, measuredOn, scaleScope, fmtBytes, fmtCost, fmtDuration, fmtTotals, countOf, pipelineCompute, runCost, totalsFor } from "./model";
+import { billedTotal, holdingsFor, longestRuns, measuredOn, scaleScope, fmtBytes, fmtCost, fmtDuration, fmtTotals, countOf, pipelineCompute, runCost, totalsFor } from "./model";
 import { useScale, useSize } from "./context";
 
 /** The words that say how big the thing under a number was ("1 of 314,514 tiles"), from the scale tables. */
@@ -40,9 +40,10 @@ export function DataChip({ act }: { act: string }) {
   }, [open]);
   const measured = t.classes.length > 0;
   const on = measuredOn(m);
+  const held = holdingsFor(m, scaleScope(act));
   return (
     <div className="data-chip-wrap" ref={box}>
-      <button type="button" className="data-chip" aria-expanded={open} aria-controls="data-in-play" data-measured={measured ? "1" : "0"} data-tip={`Data in play\nWhat this act reads, from the scale tables${on ? `\nProcessed in the scale run, ${on}` : ""}`} onClick={() => setOpen((o) => !o)}>
+      <button type="button" className="data-chip" aria-expanded={open} aria-controls="data-in-play" data-measured={measured ? "1" : "0"} data-tip={`Data in play\nWhat this act reads, from the scale tables${held ? `\n${held.line}${held.copies ? `\n${held.copies}` : ""}` : ""}${on ? `\nProcessed in the scale run, ${on}` : ""}`} onClick={() => setOpen((o) => !o)}>
         <span className="data-chip-label">{whole ? "Data in play · whole demo" : "Data in play"}</span>
         {measured ? (
           <>

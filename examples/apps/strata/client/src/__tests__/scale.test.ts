@@ -5,7 +5,7 @@ import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import { cardProblems, isTime } from "../shell/hoodCard";
 import type { ActsFile, Explainers } from "../shell/types";
-import { biggestRuns, longestRuns, billedTotal, buildScale, countOf, fmtBytes, fmtCost, fmtCount, fmtDuration, familyOf, fmtTotals, measuredOn, isSizeKey, pipelineCompute, runCost, sizeText, SIZE_KEYS, totalsFor } from "../scale/model";
+import { biggestRuns, longestRuns, billedTotal, buildScale, countOf, fmtBytes, fmtCost, fmtCount, fmtDuration, familyOf, fmtTotals, holdingsFor, measuredOn, isSizeKey, pipelineCompute, runCost, sizeText, SIZE_KEYS, totalsFor } from "../scale/model";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const app = resolve(here, "../../..");
@@ -15,6 +15,28 @@ const summary = json<Record<string, unknown>[]>("scale_summary.json");
 const runs = json<Record<string, unknown>[]>("bigger_runs.json");
 const costs = json<Record<string, unknown>[]>("scale_cost.json");
 const model = buildScale(stats, summary, runs, costs);
+
+describe("where the bytes are held", () => {
+  test("Delta, Volume and Lakebase add up to the bytes of every act's row, and the hover says so", () => {
+    for (const r of summary.filter((x) => x.asset_class === "all")) {
+      const parts = [r.bytes_delta, r.bytes_volume, r.bytes_lakebase].map(Number);
+      expect(parts.reduce((a, b) => a + b, 0), `act ${String(r.act)}`).toBe(Number(r.bytes));
+    }
+    const all = holdingsFor(model, "all")!;
+    expect(all.line).toMatch(/^Delta [\d.]+ GB · Volume [\d.]+ GB · Lakebase [\d.]+ GB \(\d+ tables?\)$/);
+    expect(all.copies).toMatch(/^Also held as copies: [\d.,]+ ?[KMB]? rows, [\d.,]+ ?[KMB]? tiles$/);
+    expect(holdingsFor(buildScale([], [{ act: "all", asset_class: "all", bytes: 5, rows: 1, files: 1 }], []), "all")).toBeNull();
+  });
+  test("the chip's hover carries the breakdown beside the date", async () => {
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { createElement } = await import("react");
+    const { DataChip } = await import("../scale/ScaleViews");
+    const { ScaleCtx } = await import("../scale/context");
+    const html = renderToStaticMarkup(createElement(ScaleCtx.Provider, { value: model }, createElement(DataChip, { act: "basin" })));
+    expect(html).toMatch(/Delta [\d.]+ GB · Volume [\d.]+ GB · Lakebase [\d.]+ GB/);
+    expect(html).toContain("Also held as copies");
+  });
+});
 
 describe("when the scale run measured the numbers", () => {
   test("the hover's date is the run's own day, in the form 14 Dec 2026, from the summary's measured_at", () => {

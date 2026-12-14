@@ -545,7 +545,7 @@ acts:
             sentence: "gbx_rst_xyzpyramid, gbx_rst_terrainpyramid and gbx_st_asmvt_pyramid cut the tiles the map reads."
             side: geobrix
             icon: layers
-            facts: [{ v: "739,732", l: "tiles" }, { v: "z8-17", l: "zoom range" }, { v: "PMTiles", l: "archive" }]
+            facts: [{ v: "719,013", l: "tiles" }, { v: "z8-17", l: "zoom range" }, { v: "PMTiles", l: "archive" }]
             docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
             file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
             start: "def contours_tiles_call()"

@@ -29,6 +29,14 @@ export interface SummaryRow {
   bytesUnknown: number;
   /** When the scale run measured it (a UTC timestamp, one value for the whole run); null when the table has none. */
   measuredAt: string | null;
+  /** Where the bytes are held: Delta tables, Volume files, Lakebase tables (they add up to `bytes`); null where the table has no such column. */
+  bytesDelta: number | null;
+  bytesVolume: number | null;
+  bytesLakebase: number | null;
+  lakebaseObjects: number | null;
+  /** What is held as a copy of something counted already: rows and tiles that are not in the totals. */
+  uncountedRows: number | null;
+  uncountedTiles: number | null;
 }
 
 export interface RunRow {
@@ -92,6 +100,12 @@ export function buildScale(stats: Row[], summary: Row[], runs: Row[], costs: Row
       objects: num(r.objects) ?? 0,
       bytesUnknown: num(r.bytes_unknown) ?? 0,
       measuredAt: typeof r.measured_at === "string" && r.measured_at ? r.measured_at : null,
+      bytesDelta: num(r.bytes_delta),
+      bytesVolume: num(r.bytes_volume),
+      bytesLakebase: num(r.bytes_lakebase),
+      lakebaseObjects: num(r.lakebase_objects),
+      uncountedRows: num(r.uncounted_rows),
+      uncountedTiles: num(r.uncounted_tiles),
     })),
     runs: runs.map((r) => ({
       step: String(r.step),
@@ -164,6 +178,16 @@ export function measuredOn(m: Pick<ScaleModel, "summary">): string | null {
   if (stamps.length === 0) return null;
   const latest = new Date(Math.max(...stamps.map((v) => Date.parse(v))));
   return latest.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+}
+
+/** Where the bytes of an act are held, from its row of scale_summary: "Delta 15.5 GB · Volume 216.4 GB · Lakebase 3.8 GB (14 tables)", and the copies the totals leave out. */
+export function holdingsFor(m: Pick<ScaleModel, "summary">, act: string): { line: string; copies: string | null } | null {
+  const rows = m.summary.filter((s) => s.act === act);
+  const r = (rows.length ? rows : m.summary.filter((s) => s.act === "all")).find((s) => s.assetClass === "all");
+  if (!r || r.bytesDelta === null || r.bytesVolume === null || r.bytesLakebase === null) return null;
+  const tables = r.lakebaseObjects !== null ? ` (${r.lakebaseObjects} table${r.lakebaseObjects === 1 ? "" : "s"})` : "";
+  const copies = [r.uncountedRows ? `${fmtCount(r.uncountedRows)} rows` : "", r.uncountedTiles ? `${fmtCount(r.uncountedTiles)} tiles` : ""].filter(Boolean).join(", ");
+  return { line: `Delta ${fmtBytes(r.bytesDelta)} · Volume ${fmtBytes(r.bytesVolume)} · Lakebase ${fmtBytes(r.bytesLakebase)}${tables}`, copies: copies ? `Also held as copies: ${copies}` : null };
 }
 
 /** The three numbers of a total, written one way wherever they are shown. */

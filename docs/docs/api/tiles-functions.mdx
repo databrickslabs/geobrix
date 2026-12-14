@@ -135,7 +135,11 @@ gbx_tiles_set_metadata(spark, table, metadata, *, tileset=None) -> str
 | `metadata` | | The new metadata, as for `gbx_tiles_write`. It replaces the old one: a key it leaves out is removed. `None` or `{}` removes it all |
 | `tileset` | none | The value of the tileset column, for the metadata of that tileset. The table must hold tiles of it. Without it, the metadata of the table |
 
-Replaces the metadata of a tile table, or of one of its tilesets, and returns `table`. Use it to correct a name, a description, an attribution or a legend without rendering the tiles again. No tile is written, and the zoom range, `bounds` and `center` stay as they are. Once every tileset of the table has metadata of its own, the table-wide metadata keys are removed, because no tileset reads them. A change that meets another writer's commit is run again. A reserved key is refused, as in `gbx_tiles_write`.
+Replaces the metadata of a tile table, or of one of its tilesets, and returns `table`. Use it to correct a name, a description, an attribution or a legend without rendering the tiles again. No tile is written, and the zoom range, `bounds` and `center` stay as they are. Once every tileset of the table has metadata of its own, the table-wide metadata keys are removed, because no tileset reads them. A change that meets another writer's commit is run again. A reserved key is refused, as in `gbx_tiles_write`. Until every tileset of a table with table-wide metadata has metadata of its own, a tileset with no keys reads the table-wide ones, so clearing a tileset there leaves it showing them.
+
+<CodeFromTest code={tileExamples} language="python" functionName="set_metadata"
+  source="docs/tests-dbr/python/formats/tile_tables_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
 
 ### gbx_tiles_tilejson {#gbx_tiles_tilejson}
 
@@ -150,7 +154,7 @@ gbx_tiles_tilejson(spark, table, *, tiles_url=None, tileset=None, time=None) -> 
 | `tileset` | none | The value of the tileset column. The document is then that tileset's alone: its zoom range, `bounds` and `center` are worked out over its own tiles, as `gbx_tiles_to_pmtiles` works out its archive's |
 | `time` | none | The value of the time column, for one slice of a time-keyed table, as `tileset` |
 
-Returns the TileJSON 3.0.0 document of the table, read from its `gbx.tiles.*` properties. Its `bounds` frame every tileset of the table together. Pass `tileset` or `time` for the box of one slice. For a table of terrain tiles it holds `encoding`, as `mapbox` or `terrarium`.
+Returns the TileJSON 3.0.0 document of the table, read from its `gbx.tiles.*` properties. Its `bounds` frame every tileset of the table together, and its metadata is the table-wide keys alone, never one tileset's. Pass `tileset` for a tileset's own name, legend and other keys. Pass `tileset` or `time` for the box of one slice. For a table of terrain tiles it holds `encoding`, as `mapbox` or `terrarium`.
 
 <CodeFromTest code={tileExamples} language="python" functionName="tilejson"
   source="docs/tests-dbr/python/formats/tile_tables_examples.py"

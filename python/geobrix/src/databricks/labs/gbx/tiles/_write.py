@@ -467,8 +467,14 @@ def _kv(props: Dict[str, str]) -> str:
 
 
 def _create(
-    spark, table: str, view: str, cols: Columns, props: Dict[str, str], schema
-) -> None:
+    spark,
+    table: str,
+    view: str,
+    cols: Columns,
+    props: Dict[str, str],
+    schema,
+    replace: bool = True,
+) -> bool:
     """Create ``table`` (or replace it with a new key shape) with the rows of ``view``, every contract column NOT NULL.
 
     Two statements: ``CREATE OR REPLACE TABLE <t> (<cols> NOT NULL) ... CLUSTER BY ... TBLPROPERTIES`` and then
@@ -477,19 +483,30 @@ def _create(
     failed INSERT leaves it empty (recover with ``RESTORE TABLE <t> TO VERSION AS OF <n>``). The rows are validated and
     staged first, so only the INSERT job itself can fail. An existing table of the same shape is replaced by
     :func:`_overwrite` instead, in one commit.
+
+    With ``replace=False`` (an append or a merge onto a table that does not exist) the table is created only if no other
+    writer created it first: then nothing is written and False is returned, for the caller to append or merge into it.
     """
     names = out_columns(cols)
     keys = key_columns(cols)
     ddl = ", ".join(
         f"{_q(n)} {schema[n].dataType.simpleString()} NOT NULL" for n in names
     )
-    spark.sql(
-        f"CREATE OR REPLACE TABLE {table} ({ddl}) USING delta "
-        f"CLUSTER BY ({', '.join(_q(k) for k in keys)}) TBLPROPERTIES ({_kv(props)})"
-    )
+    try:
+        spark.sql(
+            f"CREATE {'OR REPLACE ' if replace else ''}TABLE {table} ({ddl}) USING delta "
+            f"CLUSTER BY ({', '.join(_q(k) for k in keys)}) TBLPROPERTIES ({_kv(props)})"
+        )
+    except (
+        Exception
+    ) as exc:  # noqa: BLE001 - only another writer's table is a reason to join it
+        if replace or not any(m in str(exc) for m in _EXISTS_ALREADY):
+            raise
+        return False
     spark.sql(
         f"INSERT INTO {table} SELECT {', '.join(_q(n) for n in names)} FROM {_q(view)}"
     )
+    return True
 
 
 def _same_shape(
@@ -586,8 +603,20 @@ _CONFLICTS = (
     "DELTA_CONCURRENT_TRANSACTION",
     "ConcurrentTransactionException",
     "DELTA_CONCURRENT_WRITE",
+    "DELTA_PROTOCOL_CHANGED",
+    "ProtocolChangedException",
 )
 CONFLICT_ATTEMPTS = 8
+# a CREATE TABLE that another writer's table beat (Delta reports two creations of one path as a protocol change)
+_EXISTS_ALREADY = (
+    "DELTA_PROTOCOL_CHANGED",
+    "ProtocolChangedException",
+    "DELTA_CREATE_TABLE_WITH_NON_EMPTY_LOCATION",
+    "TABLE_OR_VIEW_ALREADY_EXISTS",
+    "TableAlreadyExistsException",
+    "DELTA_TABLE_ALREADY_EXISTS",
+    "already exists",
+)
 
 
 def _is_conflict(exc: BaseException) -> bool:
@@ -740,7 +769,18 @@ def write(df, table: str, opts: WriteOptions) -> str:
             final.select(*[_q(n) for n in out_columns(cols)]).createOrReplaceTempView(
                 view
             )
-            if existing is None:
+            if existing is None and existing_props is None and opts.mode != "overwrite":
+                # an append or a merge that creates the table: another writer may create it first, and then this write
+                # joins that table as the append or merge it asked for
+                props = _props(opts, cols, tile_type, compression, ext, tilesets)
+                if not _create(
+                    spark, table, view, cols, props, staged.schema, replace=False
+                ):
+                    existing = C.read_properties(_created_by_another(spark, table))
+                    _check_key_shape(spark, table, df.schema, existing, cols)
+                    _check_same_encoding(existing, opts.encoding)
+                    _check_same_kind(existing, tile_type, compression)
+            elif existing is None:
                 props = _props(opts, cols, tile_type, compression, ext, tilesets)
                 if existing_props is not None and _same_shape(
                     spark, table, existing_props, cols, staged.schema
@@ -748,7 +788,7 @@ def write(df, table: str, opts: WriteOptions) -> str:
                     _overwrite(spark, table, view, cols, props, existing_props)
                 else:
                     _create(spark, table, view, cols, props, staged.schema)
-            else:
+            if existing is not None:
                 if opts.mode == "append":
                     retry_conflict(
                         lambda: _append(spark, table, view, final, keys), "the append"
@@ -757,12 +797,9 @@ def write(df, table: str, opts: WriteOptions) -> str:
                     retry_conflict(
                         lambda: _merge(spark, table, view, keys), "the merge"
                     )
-                # the extent is worked out again on each try, so a concurrent writer's tiles are in it
-                retry_conflict(
-                    lambda: _refresh(
-                        spark, table, opts, cols, tile_type, compression, tilesets
-                    ),
-                    "the table properties",
+                # the extent is worked out again until no other commit came between, so a concurrent writer's tiles are in it
+                _refresh_settled(
+                    spark, table, opts, cols, tile_type, compression, tilesets
                 )
         except (
             Exception
@@ -831,6 +868,58 @@ def _refresh(spark, table, opts, cols, tile_type, compression, tilesets=None) ->
     spark.sql(f"ALTER TABLE {table} SET TBLPROPERTIES ({kv})")
 
 
+def _created_by_another(
+    spark, table: str, attempts: int = CONFLICT_ATTEMPTS, sleep=time.sleep
+) -> Dict[str, str]:
+    """The properties of the tile table another writer is creating, once its creation has committed (a CREATE that lost
+    the race can fail before the winner's commit is readable)."""
+    for k in range(attempts):
+        if spark.catalog.tableExists(table):
+            props = table_properties(spark, table)
+            if PROP + "version" in props:
+                return props
+        sleep(min(8.0, 0.5 * 2**k) * (1.0 + 0.5 * random.random()))
+    raise _refuse(
+        f"another writer started creating {table} and it is still not a tile table",
+        "run the write again once the other writer has finished",
+    )
+
+
+def _version(spark, table: str) -> int:
+    """The table's current Delta version."""
+    return int(spark.sql(f"DESCRIBE HISTORY {table} LIMIT 1").collect()[0]["version"])
+
+
+def _refresh_settled(
+    spark,
+    table,
+    opts,
+    cols,
+    tile_type,
+    compression,
+    tilesets,
+    attempts=CONFLICT_ATTEMPTS,
+) -> None:
+    """``_refresh`` until no other writer committed between its read of the table and its ALTER: a writer that appended
+    in between would not be in the extent the ALTER wrote, and Delta does not refuse that ALTER (it starts after the
+    other commit). The ALTER is the only commit between two reads of the version when the version moved by one.
+    """
+    for _ in range(attempts):
+        before = _version(spark, table)
+        retry_conflict(
+            lambda: _refresh(
+                spark, table, opts, cols, tile_type, compression, tilesets
+            ),
+            "the table properties",
+        )
+        if _version(spark, table) == before + 1:
+            return
+    _LOG.warning(
+        "gbx_tiles_write: the table properties of %s were set while other writers kept committing; the next write sets them again",
+        table,
+    )
+
+
 def _is_metadata_key(key: str, prefix: str) -> bool:
     """A metadata property under ``prefix`` (a tileset's prefix, or the table-wide ``gbx.tiles.``, whose own keys and
     per-tileset keys are not metadata)."""
@@ -876,9 +965,13 @@ def set_metadata(spark, table: str, metadata, tileset: Any = None) -> str:
             if k.startswith(C.PROP + C.TS) and "." in k[len(C.PROP + C.TS) :]
         }
         have -= {C.tileset_prefix(tileset)} if not new else set()
-        names = [r[0] for r in spark.table(table).select(ts_col).distinct().collect()]
-        if all(C.tileset_prefix(n) in have for n in names):
-            gone += [k for k in props if _is_metadata_key(k, C.PROP)]
+        shared = [k for k in props if _is_metadata_key(k, C.PROP)]
+        if shared:  # nothing table-wide left: no need to scan the tileset column
+            names = [
+                r[0] for r in spark.table(table).select(ts_col).distinct().collect()
+            ]
+            if all(C.tileset_prefix(n) in have for n in names):
+                gone += shared
     if new:
         retry_conflict(
             lambda: spark.sql(f"ALTER TABLE {table} SET TBLPROPERTIES ({_kv(new)})"),

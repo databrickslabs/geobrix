@@ -185,7 +185,7 @@ def test_tileset_and_time_column_order_and_clustering(spark_delta):
     ]
     detail = spark_delta.sql(f"DESCRIBE DETAIL {t}").first()
     assert list(detail.clusteringColumns) == ["ts", "day", "tile_id"]
-    assert gbx_tiles_tilejson(spark_delta, t)["name"] == "n"
+    assert gbx_tiles_tilejson(spark_delta, t, tileset="roads")["name"] == "n"
     spark_delta.sql(f"DROP TABLE {t}")
 
 

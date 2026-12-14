@@ -267,3 +267,82 @@ def test_set_metadata_of_a_table_with_no_tileset_column(spark_delta):
     with pytest.raises(TileTableError, match="no tileset column"):
         gbx_tiles_set_metadata(spark_delta, t, {"name": "y"}, tileset="a")
     spark_delta.sql(f"DROP TABLE {t}")
+
+
+def test_the_tables_own_document_takes_no_tilesets_metadata(spark_delta):
+    t = "default.tt_meta_table_doc"
+    _write(
+        spark_delta, t, "a", [0], {"name": "a", "attribution": "USGS"}, mode="overwrite"
+    )
+    _write(spark_delta, t, "b", [1], {})
+    doc = gbx_tiles_tilejson(spark_delta, t)  # the table's, not a tileset's
+    assert "name" not in doc and "attribution" not in doc
+    assert gbx_tiles_tilejson(spark_delta, t, tileset="a")["name"] == "a"
+    spark_delta.sql(f"DROP TABLE {t}")
+
+
+def test_two_first_appends_to_a_new_table_both_land(spark_delta):
+    t = "default.tt_meta_first_writers"
+    spark_delta.sql(f"DROP TABLE IF EXISTS {t}")
+    errors, barrier = [], threading.Barrier(2)
+
+    def writer(name, xs):
+        try:
+            barrier.wait()
+            _write(
+                spark_delta, t, name, xs, {"name": name}
+            )  # an append onto a table that does not exist yet
+        except Exception as exc:  # noqa: BLE001
+            errors.append(str(exc)[:1500])
+
+    threads = [
+        threading.Thread(target=writer, args=(n, xs))
+        for n, xs in (("lrm", [0]), ("ndvi", [1]))
+    ]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert not errors, errors
+    counts = {
+        r.ts: r.n
+        for r in spark_delta.sql(
+            f"SELECT ts, count(*) AS n FROM {t} GROUP BY ts"
+        ).collect()
+    }
+    assert counts == {"lrm": 1, "ndvi": 1}
+    props = table_properties(spark_delta, t)
+    assert (
+        props["gbx.tiles.ts.lrm.name"] == "lrm"
+        and props["gbx.tiles.ts.ndvi.name"] == "ndvi"
+    )
+    spark_delta.sql(f"DROP TABLE {t}")
+
+
+def test_the_extent_holds_a_commit_that_came_between_the_read_and_the_alter(
+    spark_delta, monkeypatch
+):
+    t = "default.tt_meta_settled"
+    _write(spark_delta, t, "a", [0], {"name": "a"}, mode="overwrite")
+    real, calls = W._refresh, []
+
+    def refresh_then_another_commit(spark, table, *a, **kw):
+        real(spark, table, *a, **kw)
+        if (
+            not calls
+        ):  # another writer's tile at z5 lands after this refresh read the table
+            calls.append(1)
+            spark.createDataFrame(
+                [("c", 0, 5, 3, 3, PNG)],
+                "ts STRING, tile_id BIGINT, z INT, x INT, y INT, tile BINARY",
+            ).createOrReplaceTempView("tt_other")
+            spark.sql(
+                f"INSERT INTO {t} SELECT ts, tile_id, z, x, y, tile FROM tt_other"
+            )
+
+    monkeypatch.setattr(W, "_refresh", refresh_then_another_commit)
+    _write(spark_delta, t, "b", [1], {"name": "b"})
+    assert (
+        table_properties(spark_delta, t)["gbx.tiles.maxzoom"] == "5"
+    )  # refreshed again: the other commit is in the extent
+    spark_delta.sql(f"DROP TABLE {t}")

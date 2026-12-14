@@ -92,6 +92,17 @@ def test_tileset_key(gpq):
     assert _props(gpq, table)["gbx.tiles.tileset_col"] == "tileset"
 
 
+def test_set_metadata(gpq):
+    roads, table = _roads(gpq, "roads_meta"), _name(gpq, "roads_tiles_meta")
+    ex.write_tilesets(gpq.spark, roads, table)
+    before = gpq.spark.table(table).count()
+    doc = ex.set_metadata(gpq.spark, table)
+    assert doc["name"] == "Roads (draft)" and doc["attribution"] == "OpenStreetMap contributors"
+    assert "name" not in gbx_tiles_tilejson(gpq.spark, table, tileset="roads")  # the other tileset is untouched
+    assert gpq.spark.table(table).count() == before  # no tile written
+    assert _props(gpq, table)["gbx.tiles.ts.roads_draft.name"] == "Roads (draft)"
+
+
 def test_lookup_tile(gpq):
     roads, table = _roads(gpq, "roads_lookup"), _name(gpq, "roads_tiles_lookup")
     ex.write_pyramid(gpq.spark, roads, table)

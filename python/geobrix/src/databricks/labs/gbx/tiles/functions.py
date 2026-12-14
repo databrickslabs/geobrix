@@ -144,7 +144,8 @@ def gbx_tiles_set_metadata(
             table must hold tiles of it. Without it, the table-wide ``gbx.tiles.<key>`` metadata.
 
     Once every tileset of the table has metadata of its own, the table-wide metadata keys are removed: no tileset reads
-    them. A change that meets another writer's commit on the table is run again.
+    them. Until then a tileset with no keys of its own reads the table-wide ones, so clearing a tileset (``None`` or ``{}``)
+    on such a table leaves it showing those. A change that meets another writer's commit on the table is run again.
     """
     from databricks.labs.gbx.tiles import _write
 
@@ -166,8 +167,9 @@ def gbx_tiles_tilejson(
         table: A table written by :func:`gbx_tiles_write`.
         tiles_url: The tile URL template (``https://host/{z}/{x}/{y}.png``) to put in ``tiles``.
         tileset: The value of the tileset column, for the TileJSON of that tileset alone: its zoom range, bounds and centre are
-            worked out over its own tiles, as :func:`gbx_tiles_to_pmtiles` works out its archive's. Without it the document is
-            the table's, whose ``bounds`` frame every tileset together.
+            worked out over its own tiles, and its metadata is the tileset's own, as :func:`gbx_tiles_to_pmtiles` works out its
+            archive's. Without it the document is the table's, whose ``bounds`` frame every tileset together and whose
+            metadata is the table-wide keys alone, never one tileset's.
         time: The value of the time column, for one slice of a time-keyed table, as ``tileset``.
 
     A table of elevation tiles adds ``"encoding": "mapbox"`` (Terrain-RGB) or ``"terrarium"``, the values of the

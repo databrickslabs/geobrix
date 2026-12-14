@@ -72,6 +72,16 @@ def write_tilesets(spark, roads, table):
     return table
 
 
+def set_metadata(spark, table):
+    from databricks.labs.gbx.tiles.functions import gbx_tiles_set_metadata, gbx_tiles_tilejson
+
+    # Correct one tileset's name and attribution without rendering a tile; the other tileset keeps its own
+    gbx_tiles_set_metadata(spark, table, {"name": "Roads (draft)", "attribution": "OpenStreetMap contributors"}, tileset="roads_draft")
+    doc = gbx_tiles_tilejson(spark, table, tileset="roads_draft")
+    print(doc["name"], "|", doc["attribution"])
+    return doc
+
+
 def merge_refresh(spark, roads, table):
     from databricks.labs.gbx import register
     from databricks.labs.gbx.tiles.functions import gbx_tiles_write

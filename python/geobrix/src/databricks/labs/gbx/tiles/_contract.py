@@ -344,8 +344,9 @@ def _vector_layers(value: str) -> Any:
 
 
 def _metadata_of(props: Mapping[str, str], tileset: Any) -> Dict[str, Any]:
-    """The table-wide metadata keys, and over them the keys of ``tileset``; with no ``tileset``, the keys of the one tileset
-    of a table that holds metadata of one tileset only."""
+    """The table-wide metadata keys, and over them the keys of ``tileset``. With no ``tileset`` the document is the
+    table's: its table-wide keys only, never one tileset's (in a table of many tilesets, one tileset's name is not the
+    table's)."""
 
     def keys_under(prefix: str, skip_own: bool) -> Dict[str, Any]:
         out: Dict[str, Any] = {}
@@ -359,14 +360,6 @@ def _metadata_of(props: Mapping[str, str], tileset: Any) -> Dict[str, Any]:
         return out
 
     own = tileset_prefix(tileset) if tileset is not None else None
-    if own is None:
-        start = len(PROP + TS)
-        prefixes = {
-            k[: k.index(".", start) + 1]
-            for k in props
-            if k.startswith(PROP + TS) and "." in k[start:]
-        }
-        own = next(iter(prefixes)) if len(prefixes) == 1 else None
     metadata = keys_under(PROP, skip_own=True)
     if own is not None:
         metadata.update(keys_under(own, skip_own=False))
@@ -376,8 +369,8 @@ def _metadata_of(props: Mapping[str, str], tileset: Any) -> Dict[str, Any]:
 def read_properties(props: Mapping[str, str], tileset: Any = None) -> Dict[str, Any]:
     """The inverse of :func:`properties`; refuses a table that is not a GeoBrix tile table.
 
-    ``metadata`` is the table-wide metadata, and with ``tileset`` that tileset's own metadata over it (with no ``tileset``, the
-    one tileset's of a table that holds metadata of one tileset only). The table-wide keys are
+    ``metadata`` is the table-wide metadata, and with ``tileset`` that tileset's own metadata over it (with no ``tileset``,
+    the table-wide keys alone). The table-wide keys are
     what a table written before per-tileset metadata holds (the last tileset written); they are read as the fallback for one
     release.
     """

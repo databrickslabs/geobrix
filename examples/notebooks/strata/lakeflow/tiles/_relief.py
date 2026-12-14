@@ -85,22 +85,25 @@ HYPSO_STOPS = (
     (2700, (240, 236, 232)),
 )
 
-# NDVI: water and shadow grey, bare ground brown to sand (NAIP over the leases: a median near 0, 95% under 0.06), sparse scrub pale
-# yellow to light green, and the green of draws, riparian trees and irrigated fields from 0.1 up. One ramp for both vintages: NDVI
-# is a ratio of the flight's own bands, so the two are on one scale.
+# NDVI: one ramp for both vintages, so the years compare honestly (NDVI is a ratio of the flight's own bands, so the two are on one
+# scale), with its stops at the percentiles of NAIP's NDVI over both leases and both flights (each lease and flight weighted the
+# same; read at 2 m inside the lease polygons): p2 -0.075, p25 -0.055, p50 -0.035, p75 0.015, p90 0.12, p95 0.235, p98 0.36.
+# 0 is the bare-soil anchor. Desert ground sits from -0.08 to 0, so it spreads over three browns to sand instead of one; sparse
+# scrub is cream to pale yellow-green, and the 2012 flight's green draws and fields reach the greens. Water and shadow are grey.
 NDVI_STOPS = (
     (-1.0, (40, 44, 64)),
-    (-0.15, (96, 84, 80)),
-    (-0.04, (150, 120, 96)),
-    (0.0, (196, 166, 124)),
-    (0.03, (226, 204, 148)),
-    (0.06, (232, 226, 150)),
-    (0.1, (190, 212, 112)),
-    (0.16, (128, 186, 80)),
-    (0.25, (58, 150, 64)),
-    (0.4, (16, 104, 48)),
+    (-0.075, (96, 84, 80)),
+    (-0.055, (138, 112, 92)),
+    (-0.035, (172, 142, 108)),
+    (0.0, (204, 176, 130)),
+    (0.015, (226, 204, 148)),
+    (0.12, (214, 222, 138)),
+    (0.235, (160, 198, 96)),
+    (0.36, (88, 164, 72)),
+    (0.6, (30, 120, 52)),
     (1.0, (0, 60, 30)),
 )
+
 
 
 def color_table(stops):

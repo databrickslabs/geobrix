@@ -88,7 +88,7 @@ SIGNED = "https://naipeuwest.blob.core.windows.net/naip/v002/tx/2024/a.tif?st=20
 ITEMS = [("tx_2024_a", 2024, SIGNED), ("tx_2012_b", 2012, SIGNED.replace("2024", "2012").replace("a.tif", "b.tif"))]
 TILES = [
     {"item_id": "USGS_1M_13_x60y350_TX_West", "href": "https://prd-tnm.s3.amazonaws.com/x/USGS_1M_13_x60y350_TX_West.tif", "size_bytes": 300,
-     "project": "TX_West", "utm_zone": 13, "x": 60, "y": 350}
+     "project": "TX_West", "utm_zone": 13, "x": 60, "y": 350, "publication_date": "2021-06-17"}
 ]
 
 
@@ -105,7 +105,7 @@ def test_the_manifest_has_every_file_with_its_size_and_no_token():
     by = {(r[0], r[1]): r for r in rows}
     assert by["naip", "tx_2024_a"][2:6] == (2024, "a.tif", "https://naipeuwest.blob.core.windows.net/naip/v002/tx/2024/a.tif", 400)
     assert by["dem1m", "USGS_1M_13_x60y350_TX_West"][5:7] == (300, "tnm-api-stated")
-    assert by["dem1m", "USGS_1M_13_x60y350_TX_West"][9:] == ("TX_West", 13, 60, 350)  # the square is zone, x and y
+    assert by["dem1m", "USGS_1M_13_x60y350_TX_West"][9:] == ("TX_West", 13, 60, 350, "2021-06-17")  # the square, and the tile's date
     assert "SECRET" not in json.dumps(rows, default=str) and "sig=" not in json.dumps(rows, default=str)
     assert len(T.MANIFEST_DDL.split(", ")) == len(rows[0])
 
@@ -270,3 +270,29 @@ def test_a_mosaic_takes_the_pixel_size_most_of_its_files_have_not_the_finest():
     assert T.mosaic_res(rows) == 0.6
     assert T.mosaic_res([{"res_m": 1.0}, {"res_m": 0.6}]) == 0.6  # a tie takes the finer
     assert T.mosaic_res([{"res_m": 1.0000001}] * 3) == 1.0
+
+
+def test_the_dem_mosaic_takes_its_files_newest_last_so_the_newer_project_wins_an_overlap(tmp_path):
+    rows = [
+        {"source": "dem1m", "name": "USGS_1M_13_x64y348_TX_WestTexas_2018_D19.tif", "published": "2021-06-17"},
+        {"source": "dem1m", "name": "USGS_1M_13_x64y348_TX_Pecos_Dallas_2018_D19.tif", "published": "2021-11-18"},
+        {"source": "dem1m", "name": "USGS_1m_x70y351_TX_West_Central_B4_2018.tif", "published": None},
+    ]
+    got = [os.path.basename(p) for p in T.group_files(rows, "/v")["dem1m"]]
+    assert got == ["USGS_1m_x70y351_TX_West_Central_B4_2018.tif", "USGS_1M_13_x64y348_TX_WestTexas_2018_D19.tif",
+                   "USGS_1M_13_x64y348_TX_Pecos_Dallas_2018_D19.tif"]  # fmt: skip
+    # and in a minted VRT the later of two overlapping sources is the one read
+    import numpy as np
+    import rasterio
+    from databricks.labs.gbx.ds._mosaic import mint_vrt
+    from rasterio.transform import from_origin
+
+    paths = []
+    for name, v in (("older.tif", 10.0), ("newer.tif", 20.0)):
+        f = tmp_path / name
+        with rasterio.open(f, "w", driver="GTiff", width=8, height=8, count=1, dtype="float32", crs="EPSG:26913",
+                           transform=from_origin(640000, 3480000, 1, 1), nodata=-9999) as d:  # fmt: skip
+            d.write(np.full((1, 8, 8), v, "float32"))
+        paths.append(str(f))
+    with rasterio.open(mint_vrt(paths, out=str(tmp_path / "m.vrt"))) as d:
+        assert float(d.read(1)[4, 4]) == 20.0

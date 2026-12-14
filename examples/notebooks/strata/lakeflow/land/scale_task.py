@@ -58,7 +58,7 @@ SCALES = ("hero", "core", "core_all")
 MANIFEST_TABLE = "scale_manifest"
 MANIFEST_DDL = (
     "source STRING, item_id STRING, year INT, name STRING, href STRING, bytes BIGINT, size_basis STRING, scale STRING, built_at TIMESTAMP, "
-    "project STRING, utm_zone INT, x INT, y INT"
+    "project STRING, utm_zone INT, x INT, y INT, published STRING"
 )
 ROOT = "raw/scale"
 
@@ -244,13 +244,14 @@ def build_manifest(tier, scale, now, naip=None, dem=None, aoi=None, sizes=None):
     rows = []
     for item_id, year, href in items:
         name = href.split("?", 1)[0].rsplit("/", 1)[-1]
-        rows.append(("naip", item_id, int(year), name, _unsigned(href), int(sizes[item_id]), "content-length", scale, now, None, None, None, None))
+        rows.append(("naip", item_id, int(year), name, _unsigned(href), int(sizes[item_id]), "content-length", scale, now, None, None, None, None, None))
     tiles = (dem or DemDownloader()).discover_1m(json.loads(geojson), s3_fallback_states=("TX", "NM")).collect()
     for t in tiles:
         name = t["href"].rsplit("/", 1)[-1]
         # a 1 m square is its UTM zone, x and y: the part's manifest marks a tile a newer project replaced only by those
         rows.append(
-            ("dem1m", t["item_id"], None, name, t["href"], int(t["size_bytes"] or 0), "tnm-api-stated", scale, now, t["project"], t["utm_zone"], t["x"], t["y"])
+            ("dem1m", t["item_id"], None, name, t["href"], int(t["size_bytes"] or 0), "tnm-api-stated", scale, now, t["project"], t["utm_zone"], t["x"], t["y"],
+             t["publication_date"])  # fmt: skip
         )
     if not tiles:
         raise RuntimeError("the National Map lists no 3DEP 1 m tile over the AOI. Fix: check the county polygons.")
@@ -343,7 +344,7 @@ def step_dem(spark, c, tier, part, parts, force=False, dl=None):
 def _dem_items(spark, rows):
     """The manifest rows as `discover_1m` rows (`download_1m` takes those, and lists nothing again)."""
     return spark.createDataFrame(
-        [(r["item_id"], r["project"], r["utm_zone"], r["x"], r["y"], None, r["bytes"], None, r["href"]) for r in rows],
+        [(r["item_id"], r["project"], r["utm_zone"], r["x"], r["y"], _get(r, "published"), r["bytes"], None, r["href"]) for r in rows],
         "item_id string, project string, utm_zone int, x int, y int, publication_date string, size_bytes long, item_bbox array<double>, href string",
     )
 
@@ -489,15 +490,26 @@ def step_vectors(c, tier, part, force=False, overture=None, arcgis=None):
 # --- 5. the FILE table and the VRT mosaics ------------------------------------------------------------------------------
 
 
+def _get(r, key):
+    """`r[key]`, or None for a row of an older manifest that has no such column."""
+    d = r if isinstance(r, dict) else r.asDict()
+    return d.get(key)
+
+
 def group_files(rows, base):
-    """`{group: [path]}` of the files the manifest names: NAIP by year, the DEM as one group. Paths are built from the manifest, never listed."""
-    out = {}
+    """`{group: [path]}` of the files the manifest names: NAIP by year, the DEM as one group. Paths are built from the manifest, never listed.
+    The DEM is in the order of publication, the newest last: in the mosaic a later source paints over an earlier one where both have
+    heights, so where two projects overlap in a square the newer wins (the name breaks a tie, and goes first with no date)."""
+    out, dem = {}, []
     for r in rows:
         if r["source"] == "naip":
             out.setdefault(f"naip_{r['year']}", []).append(os.path.join(base, "naip", str(r["year"]), r["name"]))
         else:
-            out.setdefault("dem1m", []).append(os.path.join(base, "dem1m", r["name"]))
-    return {k: sorted(v) for k, v in sorted(out.items())}
+            dem.append(((_get(r, "published") or ""), r["name"]))
+    groups = {k: sorted(v) for k, v in out.items()}
+    if dem:
+        groups["dem1m"] = [os.path.join(base, "dem1m", name) for _, name in sorted(dem)]
+    return dict(sorted(groups.items()))
 
 
 def wait_for(paths, tries=10, wait=3.0):

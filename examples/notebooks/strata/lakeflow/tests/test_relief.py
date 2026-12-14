@@ -149,6 +149,37 @@ def test_the_oracle_band_order_names_a_flat_band_and_takes_no_nan():
     assert order[0][0] is None and np.isnan(order[0][1]) and [b for b, _ in order[1:]] == [1, 2]
 
 
+def test_the_cir_order_is_told_by_value_where_the_near_infrared_follows_the_red():
+    """Desert ground: the near-infrared is the red less a little, r 0.97, so one noisy pixel can make the red correlate
+    best with the near-infrared channel. The stretched values tell them apart."""
+    rng = np.random.default_rng(5)
+    red = rng.uniform(120, 220, 2000)
+    nir = 0.8 * red + 10 + rng.normal(0, 4, 2000)
+    green = 0.85 * red - 5 + rng.normal(0, 4, 2000)
+    src = np.stack([red, green, 0.7 * red, nir], axis=1)
+    stretch = {4: (116.0, 203.0), 1: (98.0, 222.0), 2: (88.0, 202.0)}
+    cir = np.stack([O.stretch_of(nir, *stretch[4]), O.stretch_of(red, *stretch[1]), O.stretch_of(green, *stretch[2])], axis=1)
+    noisy = cir + rng.normal(0, 3, cir.shape)
+    order = O.band_by_value(noisy, src, stretch, (4, 1, 2))
+    assert [b for b, _ in order] == [4, 1, 2] and max(e for _, e in order) < 4
+    assert O.channel_error(noisy[:, 0], red, stretch[4]) > 3 * order[0][1]  # the control: red in the red channel is far off
+    swapped = np.stack([O.stretch_of(red, *stretch[4]), noisy[:, 1], noisy[:, 2]], axis=1)
+    assert O.band_by_value(swapped, src, stretch, (4, 1, 2))[0][0] == 1  # a layer with red in its red channel is found out
+
+
+def test_a_finer_flight_is_sampled_on_the_layers_grid_as_the_average_of_its_pixels(tmp_path):
+    from tiles import relief_task as RT
+
+    fine = (np.arange(4 * 4 * 8).reshape(1, 8, 16) % 50 + 10).astype("float32")  # 0.5 m, 16 x 8
+    path = write_tif(tmp_path / "fine.tif", fine, from_origin(X0, Y0, 0.5, 0.5))
+    like = write_tif(tmp_path / "like.tif", np.ones((1, 4, 8), "float32"), from_origin(X0, Y0, 1.0, 1.0))
+    pts = [(X0 + 0.5 + i, Y0 - 0.5 - j) for j in range(4) for i in range(8)]  # the 1 m pixel centres
+    got = RT._sample_on_grid(path, pts, like)[:, 0]
+    want = fine[0].reshape(4, 2, 8, 2).mean(axis=(1, 3)).ravel()
+    assert np.allclose(got, want, atol=0.01)
+    assert np.allclose(RT._sample_on_grid(like, pts, like)[:, 0], 1.0)  # a source on the grid is sampled as it is
+
+
 def _alpha_naip(path, res, h=96, w=128):
     """A 4-band file whose fourth band is declared alpha, as a NAIP file declares its near-infrared."""
     y, x = np.mgrid[0:h, 0:w]

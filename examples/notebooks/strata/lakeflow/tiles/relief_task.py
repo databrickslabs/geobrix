@@ -647,6 +647,24 @@ def _sample(path, pts):
         return np.array([v for v in s.sample(pts)], dtype="float64")
 
 
+def _sample_on_grid(path, pts, like):
+    """`_sample` of `path` read on the grid of the raster `like`, each of its pixels the average of the source pixels in it:
+    a 0.6 m or 0.3 m flight is compared with the 1 m layer made from it pixel for pixel, not one source pixel against the
+    average of several (on desert ground the near-infrared and red agree so closely that the noise of one 0.6 m pixel can
+    swap them). A source already on that grid is sampled as it is."""
+    import numpy as np
+    import rasterio
+    from rasterio.enums import Resampling
+    from rasterio.vrt import WarpedVRT
+
+    with rasterio.open(like) as g, rasterio.open(path) as s:
+        if s.crs == g.crs and abs(abs(s.res[0]) - abs(g.res[0])) < 1e-9:
+            return np.array([v for v in s.sample(pts)], dtype="float64")
+        with WarpedVRT(s, crs=g.crs, transform=g.transform, width=g.width, height=g.height, resampling=Resampling.average) as v:
+            return np.array([v for v in v.sample(pts)], dtype="float64")
+
+
+CIR_MAX_MEDIAN_ERROR = 8.0  # levels: the layer and the oracle average the flight's pixels onto the 1 m grid a little differently
 NDVI_SQUARE_M = 1000.0  # the NDVI check reads this square of a lease at the flight's own pixel (1 km at 0.6 m is 11 MB, under a task's read cap)
 
 
@@ -681,13 +699,15 @@ def check_cir_ndvi(spark, c, names):
         for w, (bbox, lease) in WINDOWS.items():
             files = vint[w][year]
             pts = sample_points(lease, RL.UTM)
-            out = _sample(f"{d['out']}/{cog_name(name, w)}.cog", pts)
+            layer = f"{d['out']}/{cog_name(name, w)}.cog"
+            out = _sample(layer, pts)
             # the files of one pixel size at a time (a flight across the state line has two: Texas 0.6 m, New Mexico 0.3 m); the
             # group that holds the most sample points is the one compared
             best = None
             for res in sorted({res_of(f) for f in files}):
-                vrt = mint_vrt([f for f in files if res_of(f) == res], out=f"{d['out']}/.check_{year}_{w}_{res:g}m.vrt")
-                got = _sample(vrt, pts)
+                # the fourth band is data, as in the layer (`raster.nir_band_as_data`)
+                vrt = R.nir_band_as_data(mint_vrt([f for f in files if res_of(f) == res], out=f"{d['out']}/.check_{year}_{w}_{res:g}m.vrt"))
+                got = _sample_on_grid(vrt, pts, layer)
                 mm = (got.min(axis=1) > 0) & (out[:, :3].min(axis=1) > 0)
                 if best is None or mm.sum() > best[2].sum():
                     best = (vrt, got, mm)
@@ -702,13 +722,17 @@ def check_cir_ndvi(spark, c, names):
                     fail(f"{name} over {w}: band(s) {flat} of {what} hold one value ({[float(a[0, b - 1]) for b in flat]}) at all {int(m.sum())} "
                          "points; a near-infrared band read as alpha by a warp comes out 255 everywhere")
             if kind == "cir":
-                order = O.best_band(out[m][:, :3], src[m][:, :4])
-                say(f"CHECK {name} {w}: CIR bands follow NAIP bands {[b for b, _ in order]} (r = {[round(r, 3) for _, r in order]}) over {int(m.sum())} points")
-                if [b for b, _ in order] != list(RL.CIR_BANDS) or min(r for _, r in order) < 0.9:
-                    fail(f"{name} over {w}: the bands follow NAIP bands {order}, not {list(RL.CIR_BANDS)} with r over 0.9")
-                rgb = [b for b, _ in O.best_band(src[m][:, :3], src[m][:, :4])]
-                if rgb == list(RL.CIR_BANDS):
-                    fail("the control (the natural-colour bands) passes the band-order test, so the test cannot tell the order")
+                # each channel is the stretch of the band it holds: the band whose stretched value is closest wins. A correlation
+                # cannot tell the order on desert ground, where the near-infrared and the red agree to r 0.95
+                with open(f"{d['out']}/cir_{year}_stretch.json") as fh:
+                    stretch = {int(k): tuple(v) for k, v in json.load(fh).items()}
+                order = O.band_by_value(out[m][:, :3], src[m][:, :4], stretch, RL.CIR_BANDS)
+                say(f"CHECK {name} {w}: CIR bands are the stretch of NAIP bands {[b for b, _ in order]} (median error {[round(e, 1) for _, e in order]} levels) over {int(m.sum())} points")
+                if [b for b, _ in order] != list(RL.CIR_BANDS) or max(e for _, e in order) > CIR_MAX_MEDIAN_ERROR:
+                    fail(f"{name} over {w}: the channels are the stretch of NAIP bands {order}, not {list(RL.CIR_BANDS)} within {CIR_MAX_MEDIAN_ERROR:g} levels")
+                natural = O.channel_error(out[m][:, 0], src[m][:, 0], stretch[RL.CIR_BANDS[0]])  # the red band in the red channel
+                if natural <= 3 * max(order[0][1], 1.0):
+                    fail(f"the control (red in the red channel, median error {natural:.1f}) is as close as the near-infrared, so the test cannot tell the order")
                 continue
             # NDVI: the GeoBrix value over the lease against the oracle, then the colours
             sq = ndvi_square(src_vrt, lease)

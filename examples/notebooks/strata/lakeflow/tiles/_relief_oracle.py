@@ -69,6 +69,27 @@ def ndvi_of(red, nir):
     return np.where(s == 0, np.nan, (nir - red) / np.where(s == 0, 1.0, s))
 
 
+def stretch_of(v, lo, hi):
+    """A band stretched linearly from `lo` to `hi` onto 1-255, as `_relief.stretch_expression` does."""
+    return np.clip((np.asarray(v, "float64") - lo) * 255.0 / (hi - lo), 1, 255)
+
+
+def channel_error(channel, band, lo_hi):
+    """The median distance, in levels, between a channel and the stretch of a band."""
+    return float(np.median(np.abs(np.asarray(channel, "float64") - stretch_of(band, *lo_hi))))
+
+
+def band_by_value(out, src, stretch, bands):
+    """For each channel k of `out` (n, k_out), the 1-based band of `src` (n, k_src) whose stretch for that channel
+    (`stretch[bands[k]]`) is closest to it, and that median error in levels."""
+    res = []
+    for k in range(out.shape[1]):
+        errs = [channel_error(out[:, k], src[:, j], stretch[bands[k]]) for j in range(src.shape[1])]
+        j = int(np.argmin(errs))
+        res.append((j + 1, errs[j]))
+    return res
+
+
 def flat_bands(a):
     """The 1-based bands of `a` (n, k) that hold one value at every point (no correlation can be taken of them)."""
     return [i + 1 for i in range(a.shape[1]) if np.ptp(a[:, i]) == 0]

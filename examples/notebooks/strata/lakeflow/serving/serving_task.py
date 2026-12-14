@@ -513,12 +513,18 @@ class Lakebase:
             t0 = time.time()
             try:
                 u = self.w.pipelines.start_update(pipeline_id=pipeline)
-            except Exception as exc:  # noqa: BLE001 - a new pipeline starts its own first update: wait for the tables instead
+            except Exception as exc:  # noqa: BLE001 - a new pipeline starts its own first update, which loads only the tables made before it began
                 if "already exists" not in str(exc) and type(exc).__name__ != "ResourceConflict":
                     raise
-                self.log(f"LAKEBASE the sync pipeline {pipeline} is already running its update ({type(exc).__name__}): waiting for the tables")
-                self.wait_online(S, timeout_s, names=wanted)
-                u = None
+                self.log(f"LAKEBASE the sync pipeline {pipeline} is already running its update ({type(exc).__name__}): waiting for it to end")
+                self.wait_update_end(pipeline, timeout_s)
+                states = {n: str(self.synced_table(n).status.detailed_state) for n in wanted}
+                if all("ONLINE" in v for v in states.values()):
+                    u = None
+                else:
+                    # a table made after that update began stays offline until the pipeline runs again: one more update loads them
+                    self.log(f"LAKEBASE tables still offline after it ({[n for n, v in states.items() if 'ONLINE' not in v]}): running the pipeline again")
+                    u = self.w.pipelines.start_update(pipeline_id=pipeline)
             while u is not None:
                 state = self.w.pipelines.get_update(pipeline_id=pipeline, update_id=u.update_id).update.state.value
                 if state in ("COMPLETED", "FAILED", "CANCELED"):
@@ -535,6 +541,18 @@ class Lakebase:
             if "ONLINE" not in str(st):
                 raise RuntimeError(f"synced table {name} is {st}, not online. Fix: read the message of the table in Catalog Explorer.")
         return wanted
+
+    def wait_update_end(self, pipeline, timeout_s, poll_s=10):
+        """Waits until the pipeline has no update running (the pipeline's latest update is over)."""
+        t0 = time.time()
+        while True:
+            latest = (self.w.pipelines.get(pipeline_id=pipeline).latest_updates or [None])[0]
+            state = str(getattr(getattr(latest, "state", None), "value", getattr(latest, "state", "")) or "")
+            if latest is None or state in ("COMPLETED", "FAILED", "CANCELED"):
+                return
+            if time.time() - t0 > timeout_s:
+                raise RuntimeError(f"the sync pipeline {pipeline} is still {state} after {timeout_s}s")
+            time.sleep(poll_s)
 
     def wait_online(self, S, timeout_s=900, poll_s=10, names=None):
         """Wait until every synced table of `names` (default `S.LAKEBASE_SOURCES`) is ONLINE; a FAILED one, or the time limit, raises with a Fix."""

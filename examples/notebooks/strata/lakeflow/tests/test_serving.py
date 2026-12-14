@@ -1183,11 +1183,46 @@ def test_a_sync_pipeline_that_is_already_running_its_first_update_is_waited_for(
         raise ResourceConflict(f"An active update 'u0' already exists for pipeline '{pipeline_id}'.")
 
     w.pipelines.start_update = busy
+    w.pipelines.get = lambda pipeline_id: Obj(latest_updates=[Obj(state=Obj(value="COMPLETED"))])
     lb = T.Lakebase(w, "strata", catalog="sch_lb", log=logs.append)
     lb.ensure_project()
     lb.resolve()
     lb.ensure_synced(S, C, timeout_s=5)
-    assert any("already running" in x for x in logs) and any("online" in x for x in logs)
+    assert any("already running" in x for x in logs) and not any("running the pipeline again" in x for x in logs)
+
+
+def test_a_table_made_after_the_first_update_began_gets_one_more_update(sdk_models):
+    """The first update loads only the tables that existed when it began: the others stay offline until the pipeline runs again."""
+    logs = []
+    w = FakeWorkspace(projects=["strata"])
+
+    class ResourceConflict(Exception):
+        pass
+
+    calls = []
+
+    def start(pipeline_id):
+        calls.append(pipeline_id)
+        if len(calls) == 1:
+            raise ResourceConflict("An active update 'u0' already exists")
+        for k in list(w.postgres.synced):
+            w.postgres.synced[k] = "SYNCED_TABLE_ONLINE_NO_PENDING_UPDATE"
+        return Obj(update_id="u2")
+
+    w.pipelines.start_update = start
+    w.pipelines.get = lambda pipeline_id: Obj(latest_updates=[Obj(state=Obj(value="COMPLETED"))])
+    real_create = w.postgres.create_synced_table
+
+    def create_offline(table, synced_table_id):
+        real_create(table, synced_table_id)
+        w.postgres.synced[synced_table_id.split(".")[-1]] = "SYNCED_TABLE_OFFLINE"
+
+    w.postgres.create_synced_table = create_offline
+    lb = T.Lakebase(w, "strata", catalog="sch_lb", log=logs.append)
+    lb.ensure_project()
+    lb.resolve()
+    lb.ensure_synced(S, C, timeout_s=5)
+    assert len(calls) == 2 and any("running the pipeline again" in x for x in logs)
 
 
 # --- the GeoBrix UC functions follow the deployed wheel ---------------------------------------------------------------------

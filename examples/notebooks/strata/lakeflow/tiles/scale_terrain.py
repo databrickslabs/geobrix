@@ -390,6 +390,33 @@ def overlay_jobs(path, aoi, coarse=None):
     return [j for j in jobs if meets(j)]
 
 
+def coarse_is_current(path, overlay, bounds_4326, res=OVERLAY_COARSE_RES_M, tol_px=3):
+    """Whether the coarse overlay at `path` can be kept: at `res`, inside the grid of `bounds_4326` (to `tol_px` pixels), and newer
+    than the 1 m overlay it was made from. It covers only where the overlay has data (the 1 m DEM stops short of AOI-S's box: 45 rows
+    on dev), so it is no copy of the whole grid, and the grid test of `raster.picture_is_current` would refuse it every time. A
+    refusal says why."""
+    import rasterio
+
+    def no(why):
+        say(f"OVERLAY COARSE {path}: made again ({why})")
+        return False
+
+    if not os.path.exists(path):
+        return no("not there")
+    if not os.path.exists(overlay) or os.path.getmtime(path) < os.path.getmtime(overlay):
+        return no(f"older than {overlay}")
+    transform, width, height = R._grid(bounds_4326, R.UTM, res)
+    x0, y1 = transform.c - tol_px * res, transform.f + tol_px * res
+    x1, y0 = transform.c + (width + tol_px) * res, transform.f - (height + tol_px) * res
+    with rasterio.open(path) as s:
+        b, a = s.bounds, s.transform.a
+    if abs(a - res) >= 1e-6:
+        return no(f"its pixel is {a} m, not {res} m")
+    if not (b.left >= x0 and b.right <= x1 and b.bottom >= y0 and b.top <= y1):
+        return no(f"its bounds {tuple(round(v) for v in b)} are not inside the grid {tuple(round(v) for v in (x0, y0, x1, y1))}")
+    return True
+
+
 def overlay_coarse(spark, c, aoi):
     """`cogs/scale/slope_overlay_8m.cog`: the 1 m slope overlay at 8 m over `aoi`, for its z12 tiles. Made like the coarse NAIP
     picture (`raster.naip_picture`, `overviews=True`): chunks read at the overlay's 2 m overview, resampled to 8 m, its 4 bands
@@ -398,7 +425,7 @@ def overlay_coarse(spark, c, aoi):
 
     p = paths(c)
     out = f"{os.path.dirname(p['overlay'])}/slope_overlay_8m.cog"
-    if R.picture_is_current(out, aoi.bounds, res=OVERLAY_COARSE_RES_M, tol_px=3):  # a chunked picture is 2 px wider, 1 taller
+    if coarse_is_current(out, p["overlay"], aoi.bounds):
         say(f"OVERLAY COARSE {out} is current: kept")
         return out
     scratch = new_local_temp_dir("strata_overlay_coarse_")

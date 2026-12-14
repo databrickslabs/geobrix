@@ -305,8 +305,14 @@ def render_batches(spark, jobs, frame_of, scratch_table, batches=8, say=print, l
     size = -(-len(jobs) // n)
     groups = [jobs[i : i + size] for i in range(0, len(jobs), size)]
     have = set()
-    if resume and spark.catalog.tableExists(scratch_table) and "_batch" in spark.table(scratch_table).columns:
-        have = {int(r[0]) for r in spark.table(scratch_table).select("_batch").distinct().collect()}
+    if resume and groups and spark.catalog.tableExists(scratch_table):
+        old = spark.table(scratch_table).schema
+        want = frame_of(groups[0]).withColumn("_batch", F.lit(1)).schema
+        if [(f.name, f.dataType) for f in old] == [(f.name, f.dataType) for f in want]:
+            have = {int(r[0]) for r in spark.table(scratch_table).select("_batch").distinct().collect()}
+        else:
+            # an older run's render (another schema, or no `_batch`): its rows are not this render's, so it starts again
+            say(f"{label}: {scratch_table} holds another schema ({', '.join(f.name for f in old)}): rendered again from batch 1")
     say(f"{label}: {len(jobs)} jobs in {len(groups)} batches" + (f", {len(have)} already rendered: kept" if have else ""))
     t0, done, written = time.time(), 0, bool(have)
     for k, group in enumerate(groups, 1):
@@ -318,7 +324,9 @@ def render_batches(spark, jobs, frame_of, scratch_table, batches=8, say=print, l
         if k == 1 and extra_first is not None:
             frame = frame.unionByName(extra_first)
         mode = "append" if written else "overwrite"
-        run_within(lambda: frame.withColumn("_batch", F.lit(k)).write.mode(mode).saveAsTable(scratch_table), batch_limit_s,
+        # an overwrite takes the batch's schema: a scratch table an older run left (no `_batch`) is replaced, not refused
+        run_within(lambda: frame.withColumn("_batch", F.lit(k)).write.mode(mode).option("overwriteSchema", str(mode == "overwrite").lower())
+                   .saveAsTable(scratch_table), batch_limit_s,
                    f"{label}: batch {k} of {len(groups)}", say=say)  # fmt: skip
         written = True
         say(f"{label}: batch {k} of {len(groups)}, {done} of {len(jobs)} jobs done ({time.time() - t1:.0f}s, {time.time() - t0:.0f}s in all)")

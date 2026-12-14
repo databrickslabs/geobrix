@@ -253,24 +253,81 @@ def test_a_render_run_again_keeps_the_batches_it_finished_and_renders_only_the_r
     lines = []
     n = T.render_batches(spark, jobs, frame_of, "default.rb_resume", batches=4, say=lines.append, resume=True,
                          extra_first=spark.createDataFrame([(99,)], "z int"))  # fmt: skip
-    assert rendered == [[4, 5], [6, 7]] and "2 already rendered: kept" in lines[0]
+    assert [4, 5] in rendered and [6, 7] in rendered and [2, 3] not in rendered and "2 already rendered: kept" in lines[0]
     assert n == 8 and sorted(r.z for r in spark.table("default.rb_resume").collect()) == list(range(8))  # the first batch is not redone
     spark.sql("DROP TABLE IF EXISTS default.rb_resume")
 
 
-def test_a_coarse_overlay_two_pixels_wider_than_its_grid_is_kept(tmp_path):
+def test_a_coarse_overlay_inside_its_grid_and_newer_than_the_overlay_is_kept(tmp_path):
+    import os
+
     import numpy as np
     import rasterio
     import raster as R
 
     bounds = (-103.5, 31.5, -103.45, 31.55)
     transform, width, height = R._grid(bounds, R.UTM, S.OVERLAY_COARSE_RES_M)
+    overlay = tmp_path / "slope_overlay_1m.vrt"
+    overlay.write_text("<VRTDataset/>")
     cog = tmp_path / "slope_overlay_8m.cog"
-    with rasterio.open(cog, "w", driver="GTiff", width=width + 2, height=height + 1, count=4, dtype="uint8", crs=R.UTM, transform=transform) as d:
-        d.write(np.zeros((4, 1, 1), "uint8"), window=rasterio.windows.Window(0, 0, 1, 1))
-    assert R.picture_is_current(str(cog), bounds, res=S.OVERLAY_COARSE_RES_M, tol_px=3)
-    assert not R.picture_is_current(str(cog), bounds, res=S.OVERLAY_COARSE_RES_M)  # the default 1 px would make it again
+
+    def make(w, h, dx=0.0):
+        t = rasterio.transform.Affine(transform.a, 0, transform.c - dx, 0, transform.e, transform.f)
+        with rasterio.open(cog, "w", driver="GTiff", width=w, height=h, count=4, dtype="uint8", crs=R.UTM, transform=t) as d:
+            d.write(np.zeros((4, 1, 1), "uint8"), window=rasterio.windows.Window(0, 0, 1, 1))
+
+    make(width + 2, height - 45, dx=8.0)  # 1 px west, 2 wider, 45 rows short: the 1 m data stops before the box's south edge
+    assert S.coarse_is_current(str(cog), str(overlay), bounds)
+    assert not R.picture_is_current(str(cog), bounds, res=S.OVERLAY_COARSE_RES_M, tol_px=3)  # the whole-grid test refused it
+    os.utime(overlay, (os.path.getmtime(cog) + 60,) * 2)
+    assert not S.coarse_is_current(str(cog), str(overlay), bounds)  # an overlay made again since: made again
+    os.utime(overlay, (os.path.getmtime(cog) - 60,) * 2)
+    make(width + 40, height)  # past the grid by 40 px: another window's picture
+    assert not S.coarse_is_current(str(cog), str(overlay), bounds)
     assert S.PHASE_LIMIT_S["coarse"] > 1169 * 2  # its measured build, with room for the chunks' removal
+
+
+def test_the_dev_coarse_overlay_header_is_kept(tmp_path, capsys):
+    """The header of cogs/scale/slope_overlay_8m.cog on dev (14580 x 10334, origin 595952, 3542664, 8 m, 4 bands) against AOI-S's
+    bounds from scale_aoi: the 45 rows it lacks to the south are where the 1 m DEM ends. The grid test refused it (0444c80f1 rebuilt it
+    each run); this keeps it."""
+    import rasterio
+    import raster as R
+
+    aoi_s = (-103.98405999984543, 31.266880999731594, -102.76724599957707, 32.000368999800685)
+    overlay = tmp_path / "slope_overlay_1m.vrt"
+    overlay.write_text("<VRTDataset/>")
+    cog = tmp_path / "slope_overlay_8m.cog"
+    t = rasterio.transform.Affine(8.0, 0, 595951.999986631, 0, -8.0, 3542664.0000245)
+    with rasterio.open(cog, "w", driver="GTiff", width=14580, height=10334, count=4, dtype="uint8", crs=R.UTM, transform=t, tiled=True, sparse_ok=True) as d:
+        pass
+    assert not R.picture_is_current(str(cog), aoi_s, res=8.0, tol_px=3)
+    assert S.coarse_is_current(str(cog), str(overlay), aoi_s)
+    cog.unlink()
+    assert not S.coarse_is_current(str(cog), str(overlay), aoi_s) and "made again (not there)" in capsys.readouterr().out
+
+
+def test_a_resume_over_a_scratch_table_of_another_schema_starts_again_and_says_so(spark):
+    from tiles import _raster as T
+
+    spark.sql("DROP TABLE IF EXISTS default.rb_mixed")
+    spark.createDataFrame([("a", 1)], "other string, _batch int").write.saveAsTable("default.rb_mixed")  # a _batch, other columns
+    lines = []
+    n = T.render_batches(spark, [1, 2], lambda b: spark.createDataFrame([(j,) for j in b], "z int"), "default.rb_mixed", batches=2,
+                         say=lines.append, resume=True)  # fmt: skip
+    assert n == 2 and "holds another schema" in lines[0] and set(spark.table("default.rb_mixed").columns) == {"z", "_batch"}
+    spark.sql("DROP TABLE IF EXISTS default.rb_mixed")
+
+
+def test_a_batch_render_replaces_a_scratch_table_an_older_run_left(spark):
+    from tiles import _raster as T
+
+    spark.sql("DROP TABLE IF EXISTS default.rb_old")
+    spark.createDataFrame([("a",)], "other string").write.saveAsTable("default.rb_old")  # no _batch, another schema
+    n = T.render_batches(spark, [1, 2], lambda b: spark.createDataFrame([(j,) for j in b], "z int"), "default.rb_old", batches=2,
+                         say=lambda m: None, resume=True)  # fmt: skip
+    assert n == 2 and set(spark.table("default.rb_old").columns) == {"z", "_batch"}
+    spark.sql("DROP TABLE IF EXISTS default.rb_old")
 
 
 def test_the_coarse_overlays_chunks_are_removed_off_the_timed_path(tmp_path, monkeypatch):

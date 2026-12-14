@@ -6,30 +6,92 @@ export interface TileSample {
   servedBy: string;
   fallback: string | null;
   ms: number;
+  /** The tileset of the tile, when the caller knows it. */
+  tileset?: string;
+  /** With the fallback off: why the engine gave nothing (`timeout`, `error`, `missing`, `unsupported`), and the Volume did not stand in. */
+  failed?: string | null;
+  /** The layers the engine made of the tile, when it makes some (the Volume's tile has the rest). */
+  layers?: string[] | null;
+  /** The answer came from a recording, not from the engine. */
+  recorded?: boolean;
 }
 
-/** `volume;fallback=timeout` -> { servedBy: "volume", fallback: "timeout" } */
-export function parseSourceHeader(value: string | null): { servedBy: string; fallback: string | null } {
-  if (!value) return { servedBy: "unknown", fallback: null };
-  const [servedBy, ...rest] = value.split(";");
-  const fb = rest.map((p) => p.trim()).find((p) => p.startsWith("fallback="));
-  return { servedBy: servedBy.trim(), fallback: fb ? fb.slice("fallback=".length) : null };
+export interface ParsedSource {
+  servedBy: string;
+  fallback: string | null;
+  failed: string | null;
+  layers: string[] | null;
 }
 
-/** What the viewer saw: the latency of the tiles the map asked for, per source, and the latest fallback. */
+/** `volume;fallback=timeout` -> { servedBy: "volume", fallback: "timeout" }; `lakebase;layers=wells+watersheds`; `rt;failed=timeout` */
+export function parseSourceHeader(value: string | null): ParsedSource {
+  if (!value) return { servedBy: "unknown", fallback: null, failed: null, layers: null };
+  const [servedBy, ...rest] = value.split(";").map((p) => p.trim());
+  const get = (k: string) => rest.find((p) => p.startsWith(`${k}=`))?.slice(k.length + 1) ?? null;
+  const layers = get("layers");
+  return { servedBy: servedBy.trim(), fallback: get("fallback"), failed: get("failed"), layers: layers ? layers.split("+") : null };
+}
+
+/** What the page has seen since the counts were last reset: how many tiles each engine served, and how many the Volume stood in for. */
+export interface ViewCounts {
+  /** Tiles asked of the selected source, and by whom they were served (`volume` includes the fallbacks). */
+  asked: number;
+  servedBy: Record<string, number>;
+  fallbacks: number;
+  failed: number;
+  reasons: Record<string, number>;
+  /** Tilesets that fell back or failed, with the reason of the latest. */
+  tilesets: Record<string, string>;
+  recorded: number;
+}
+
+const emptyCounts = (): ViewCounts => ({ asked: 0, servedBy: {}, fallbacks: 0, failed: 0, reasons: {}, tilesets: {}, recorded: 0 });
+
+/** How long the fallback strip stays after the last tile that needed it. */
+export const STRIP_HOLD_MS = 10_000;
+
+export interface TilesetSource {
+  requested: TileSource;
+  servedBy: string;
+  fallback: string | null;
+  failed: string | null;
+  layers: string[] | null;
+  recorded: boolean;
+}
+
+/** What the viewer saw: the latency of the tiles the map asked for, per source, the counts since the last reset, and the latest fallback. */
 export class TileTelemetry {
-  private samples: Record<TileSource, number[]> = { volume: [], dbsql: [], rt: [] };
+  private samples: Record<TileSource, number[]> = { volume: [], dbsql: [], rt: [], lakebase: [] };
   private last: Partial<Record<TileSource, TileSample>> = {};
+  private counts: Record<TileSource, ViewCounts> = { volume: emptyCounts(), dbsql: emptyCounts(), rt: emptyCounts(), lakebase: emptyCounts() };
+  private byTileset = new Map<string, TilesetSource>();
+  private stripAt: Partial<Record<TileSource, number>> = {};
   private listeners = new Set<() => void>();
   private version = 0;
 
-  constructor(private window = 200) {}
+  constructor(private window = 200, private now: () => number = () => Date.now()) {}
 
   record(sample: TileSample): void {
     const s = this.samples[sample.requested];
-    s.push(sample.ms);
+    if (!sample.failed) s.push(sample.ms);
     if (s.length > this.window) s.shift();
     this.last[sample.requested] = sample;
+    const c = this.counts[sample.requested];
+    c.asked += 1;
+    const by = sample.failed ? "none" : sample.servedBy;
+    c.servedBy[by] = (c.servedBy[by] ?? 0) + 1;
+    if (sample.recorded) c.recorded += 1;
+    const why = sample.failed ?? sample.fallback;
+    if (why) {
+      if (sample.failed) c.failed += 1;
+      else c.fallbacks += 1;
+      c.reasons[why] = (c.reasons[why] ?? 0) + 1;
+      if (sample.tileset) c.tilesets[sample.tileset] = why;
+      this.stripAt[sample.requested] = this.now();
+    }
+    if (sample.tileset) {
+      this.byTileset.set(`${sample.requested}/${sample.tileset}`, { requested: sample.requested, servedBy: sample.servedBy, fallback: sample.fallback, failed: sample.failed ?? null, layers: sample.layers ?? null, recorded: !!sample.recorded });
+    }
     this.version += 1;
     for (const l of this.listeners) l();
   }
@@ -49,11 +111,45 @@ export class TileTelemetry {
     return this.last[source]?.fallback ?? null;
   }
 
-  reset(): void {
-    this.samples = { volume: [], dbsql: [], rt: [] };
-    this.last = {};
+  /** The counts of the source since the last `resetCounts` (the switch of source, the fallback setting, a new step). */
+  view(source: TileSource): ViewCounts {
+    return this.counts[source];
+  }
+
+  /**
+   * The fallback strip: the reasons and tilesets since the reset, while a tile needed it in the last `STRIP_HOLD_MS`. A later tile that
+   * the engine served does not clear it; only quiet does.
+   */
+  strip(source: TileSource): { fallbacks: number; failed: number; reasons: Record<string, number>; tilesets: string[]; worst: string } | null {
+    const at = this.stripAt[source];
+    if (at === undefined || this.now() - at > STRIP_HOLD_MS) return null;
+    const c = this.counts[source];
+    if (c.fallbacks + c.failed === 0) return null;
+    const worst = Object.entries(c.reasons).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
+    return { fallbacks: c.fallbacks, failed: c.failed, reasons: c.reasons, tilesets: Object.keys(c.tilesets).sort(), worst };
+  }
+
+  /** How `tileset` was last served when the map asked `source` for it; null before a tile of it was read. */
+  forTileset(source: TileSource, tileset: string): TilesetSource | null {
+    return this.byTileset.get(`${source}/${tileset}`) ?? null;
+  }
+
+  resetCounts(source?: TileSource): void {
+    for (const k of Object.keys(this.counts) as TileSource[]) {
+      if (source && k !== source) continue;
+      this.counts[k] = emptyCounts();
+      delete this.stripAt[k];
+    }
+    if (!source) this.byTileset.clear();
+    else for (const k of [...this.byTileset.keys()]) if (k.startsWith(`${source}/`)) this.byTileset.delete(k);
     this.version += 1;
     for (const l of this.listeners) l();
+  }
+
+  reset(): void {
+    this.samples = { volume: [], dbsql: [], rt: [], lakebase: [] };
+    this.last = {};
+    this.resetCounts();
   }
 
   subscribe = (cb: () => void): (() => void) => {

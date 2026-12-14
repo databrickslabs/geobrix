@@ -18,6 +18,9 @@ import type { ControllerFactory, MapController, Padding } from "./controller";
 import { HoodMark } from "../shell/hood";
 import { legendEntries, photoCovered } from "./legend";
 import { MapLegend } from "./MapLegend";
+import { EngineBadge } from "./EngineBadge";
+import { useFallback } from "./engineState";
+import { telemetry } from "./telemetry";
 import { BandSwitch, changePairFor, layerOf, switchLayers, Timelapse, type SwitchChoice } from "./MapControls";
 import { frameLayer, LAYER_DEFS, styleLayers, TIMELAPSE_YEARS, timelapseTileset, type MapTheme } from "./layers";
 import type { GaugeFrame } from "./liveGauges";
@@ -136,9 +139,14 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
     };
   }, [loader, layersKey, requestId, wellsAoi, epoch]);
 
+  // The tiles counted on the badge are of one source, one fallback setting and one step: a new one starts the count again.
+  const fallbackOn = useFallback();
+  useEffect(() => {
+    telemetry.resetCounts();
+  }, [tileSource, fallbackOn, requestId]);
   useEffect(() => {
     if (controller && applied) controller.apply(applied, tileSource, theme);
-  }, [controller, applied, tileSource, theme]);
+  }, [controller, applied, tileSource, theme, fallbackOn]);
 
   // The basemap under every layer: gray is the canvas of the theme, imagery and topo are the presenter's choice; a step with the NAIP photo has the Esri photo under it.
   const photoUnder = basemap === "gray" && underPhoto(basemap, layers) === "imagery";
@@ -329,7 +337,8 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
           {timelapse && <Timelapse years={tlYears} year={shown} playing={playing} onYear={setFrameYear} onPlaying={setPlaying} changeOn={changeOn} onChange={setChangeOn} changeYears={pair} />}
         </div>
       )}
-      <MapLegend entries={entries} foot={photoUnder && !covered ? PHOTO_BASEMAP_LABEL : undefined} collapsed={collapsed} onCollapse={collapse} onToggle={(id) => setHidden((h) => (h.includes(id) ? h.filter((x) => x !== id) : [...h, id]))} />
+      <MapLegend entries={entries} tileSource={tileSource} foot={photoUnder && !covered ? PHOTO_BASEMAP_LABEL : undefined} collapsed={collapsed} onCollapse={collapse} onToggle={(id) => setHidden((h) => (h.includes(id) ? h.filter((x) => x !== id) : [...h, id]))} />
+      {visible && <EngineBadge source={tileSource} />}
       {past && (
         <p className="map-window-note" role="note" data-window-note>
           {WINDOW_NOTE}

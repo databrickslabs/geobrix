@@ -1,5 +1,7 @@
 import { HoodMark } from "../shell/hood";
+import type { TileSource } from "../shell/Footer";
 import { LAYER_TIPS } from "./layers";
+import { SourceTag } from "./SourceTag";
 import type { LegendEntry, Swatch } from "./legend";
 
 /** One symbol of the legend, drawn in the colours and widths the map's own style gives it. */
@@ -30,7 +32,7 @@ function words(s: Swatch): string | null {
   return s.label ?? null;
 }
 
-export function MapLegend({ entries, foot, collapsed, onCollapse, onToggle }: { entries: LegendEntry[]; /** A line under the list that is not a layer (the photo basemap under the NAIP). */ foot?: string; collapsed: boolean; onCollapse: (c: boolean) => void; onToggle: (id: string) => void }) {
+export function MapLegend({ entries, tileSource = "volume", foot, collapsed, onCollapse, onToggle }: { entries: LegendEntry[]; /** What the Tiles select names: each tile layer says what serves it. */ tileSource?: TileSource; /** A line under the list that is not a layer (the photo basemap under the NAIP). */ foot?: string; collapsed: boolean; onCollapse: (c: boolean) => void; onToggle: (id: string) => void }) {
   if (entries.length === 0) return null;
   return (
     <div className="map-legend" data-collapsed={collapsed ? "1" : undefined} role="group" aria-label="Legend">
@@ -50,6 +52,7 @@ export function MapLegend({ entries, foot, collapsed, onCollapse, onToggle }: { 
               {e.building && <span className="lg-note lg-building">building</span>}
               {!e.building && e.zooms && <span className="lg-note lg-zoom">{e.zooms}</span>}
               {e.lod && <span className="lg-note lg-lod">{e.lod}</span>}
+              {!e.building && <SourceTag id={e.id} source={tileSource} />}
               <HoodMark id={e.id} className="is-chip" />
               {!e.building && e.swatches.length > 0 && (
                 <ul className="lg-swatches">

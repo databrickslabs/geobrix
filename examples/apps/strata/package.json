@@ -28,7 +28,8 @@
     "e2e:fixture": "node scripts/make_e2e_recording.mjs",
     "slides": "node scripts/export_slides.mjs",
     "timing": "tsx scripts/timing.ts",
-    "check:acts": "tsx scripts/check_acts.ts"
+    "check:acts": "tsx scripts/check_acts.ts",
+    "probe:engines": "python3 scripts/probe_engines.py"
   },
   "dependencies": {
     "@databricks/appkit": "^0.45.0",

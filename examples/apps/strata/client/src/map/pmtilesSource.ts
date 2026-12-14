@@ -1,6 +1,7 @@
 import { FetchSource, PMTiles, type Protocol } from "pmtiles";
 import { cacheEpoch, EPOCH_PARAM, withEpoch } from "../cache/epoch";
 import type { TileSource } from "../shell/Footer";
+import { FALLBACK_PARAM, fallbackSetting } from "./engineState";
 import { parseSourceHeader, type TileTelemetry } from "./telemetry";
 
 /**
@@ -16,16 +17,20 @@ export function archiveUrl(tileset: string, epoch: string = cacheEpoch.get()): s
  * Volume: the pmtiles protocol on the archive. Engines: the `strata` protocol, which asks the tile route.
  * Both carry the cache epoch once there is one (see cache/epoch.ts).
  */
-export function tileUrls(source: TileSource, tileset: string, epoch: string = cacheEpoch.get()): string[] {
-  return source === "volume"
-    ? [`pmtiles://${archiveUrl(tileset, epoch)}/{z}/{x}/{y}`]
-    : [`strata://${source}/${tileset}/{z}/{x}/{y}${epoch ? `?${EPOCH_PARAM}=${epoch}` : ""}`];
+export function tileUrls(source: TileSource, tileset: string, epoch: string = cacheEpoch.get(), fallback: boolean = fallbackSetting.get()): string[] {
+  if (source === "volume") return [`pmtiles://${archiveUrl(tileset, epoch)}/{z}/{x}/{y}`];
+  // With the fallback off the URL says so, so the map asks again when the setting changes and the route does not give the Volume's tile.
+  const q = [epoch ? `${EPOCH_PARAM}=${epoch}` : "", fallback ? "" : `${FALLBACK_PARAM}=0`].filter(Boolean).join("&");
+  return [`strata://${source}/${tileset}/{z}/{x}/{y}${q ? `?${q}` : ""}`];
 }
 
 export const TILE_URL = /(\d+)\/(\d+)\/(\d+)$/;
 
+/** The request header that turns the route's fallback off (server `FALLBACK_HEADER`). */
+export const FALLBACK_HEADER = "x-strata-fallback";
+
 /** A `strata://<source>/<tileset>/z/x/y` URL, with the cache epoch after it once there is one. */
-const ENGINE_URL = new RegExp(`^strata:\\/\\/(\\w+)\\/(\\w+)\\/(\\d+)\\/(\\d+)\\/(\\d+)(?:\\?${EPOCH_PARAM}=([a-z0-9]+))?$`);
+const ENGINE_URL = new RegExp(`^strata:\\/\\/(\\w+)\\/(\\w+)\\/(\\d+)\\/(\\d+)\\/(\\d+)(?:\\?(?:${EPOCH_PARAM}=([a-z0-9]+))?&?(?:${FALLBACK_PARAM}=(0))?)?$`);
 
 const CLEAR_PNG = Uint8Array.from(
   atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="),
@@ -109,12 +114,12 @@ export function makeEngineProtocol(telemetry: TileTelemetry, origin: () => strin
   return async (params: ProtocolParams, abort?: AbortController): Promise<ProtocolResult> => {
     const m = ENGINE_URL.exec(params.url);
     if (!m) throw new Error(`bad tile url ${params.url}`);
-    const [, source, tileset, z, x, y, epoch] = m;
+    const [, source, tileset, z, x, y, epoch, off] = m;
     const t0 = performance.now();
-    const res = await fetchRetrying(fetchFn, withEpoch(`${origin()}/api/tiles/${source}/${tileset}/${z}/${x}/${y}`, epoch ?? ""), { signal: abort?.signal });
+    const res = await fetchRetrying(fetchFn, withEpoch(`${origin()}/api/tiles/${source}/${tileset}/${z}/${x}/${y}`, epoch ?? ""), { signal: abort?.signal, ...(off ? { headers: { [FALLBACK_HEADER]: "off" } } : {}) });
     const ms = performance.now() - t0;
-    const { servedBy, fallback } = parseSourceHeader(res.headers.get("x-strata-source"));
-    telemetry.record({ requested: source as TileSource, servedBy, fallback, ms });
+    const { servedBy, fallback, failed, layers } = parseSourceHeader(res.headers.get("x-strata-source"));
+    telemetry.record({ requested: source as TileSource, servedBy, fallback, failed, layers, tileset, ms, recorded: res.headers.get("x-strata-recorded") === "hit" });
     if (res.status === 204) return { data: isRaster(tileset) ? CLEAR_PNG : new Uint8Array(0) };
     if (!res.ok) throw new Error(`tile ${res.status}`);
     return { data: await res.arrayBuffer() };
@@ -130,7 +135,7 @@ export function timedVolumeProtocol(
     const isTile = TILE_URL.test(params.url);
     const t0 = performance.now();
     const out = await inner(params, abort);
-    if (isTile) telemetry.record({ requested: "volume", servedBy: "volume", fallback: null, ms: performance.now() - t0 });
+    if (isTile) telemetry.record({ requested: "volume", servedBy: "volume", fallback: null, tileset: /\/([a-z0-9_]+)\.pmtiles/.exec(params.url)?.[1], ms: performance.now() - t0 });
     return out;
   };
 }

@@ -55,8 +55,10 @@ describe("layers", () => {
 
 describe("telemetry", () => {
   test("the header names the source and any fallback", () => {
-    expect(parseSourceHeader("rt")).toEqual({ servedBy: "rt", fallback: null });
-    expect(parseSourceHeader("volume;fallback=timeout")).toEqual({ servedBy: "volume", fallback: "timeout" });
+    expect(parseSourceHeader("rt")).toEqual({ servedBy: "rt", fallback: null, failed: null, layers: null });
+    expect(parseSourceHeader("volume;fallback=timeout")).toEqual({ servedBy: "volume", fallback: "timeout", failed: null, layers: null });
+    expect(parseSourceHeader("lakebase;layers=wells+watersheds")).toEqual({ servedBy: "lakebase", fallback: null, failed: null, layers: ["wells", "watersheds"] });
+    expect(parseSourceHeader("rt;failed=timeout")).toMatchObject({ servedBy: "rt", failed: "timeout" });
     expect(parseSourceHeader(null).servedBy).toBe("unknown");
   });
 

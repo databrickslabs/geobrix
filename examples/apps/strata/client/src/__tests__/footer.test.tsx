@@ -36,10 +36,10 @@ test("with no fallback and no tiles read yet it shows neither", () => {
   expect(el.querySelector(".tile-lat")).toBeNull();
 });
 
-test("the select offers the three sources", () => {
+test("the select offers the four sources", () => {
   const { el } = render({});
   const tiles = [...el.querySelectorAll("label")].find((l) => /Tiles/.test(l.textContent ?? ""))!;
-  expect([...tiles.querySelectorAll("option")].map((o) => o.value)).toEqual(["volume", "dbsql", "rt"]);
+  expect([...tiles.querySelectorAll("option")].map((o) => o.value)).toEqual(["volume", "dbsql", "rt", "lakebase"]);
 });
 
 const built: Act = {

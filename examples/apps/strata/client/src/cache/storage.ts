@@ -5,9 +5,10 @@ import { THEME_KEY } from "../shell/Theme";
 import { RECORDING_KEY } from "../recording";
 import { clientCaches } from "./registry";
 import { EPOCH_KEY } from "./epoch";
+import { FALLBACK_KEY } from "../map/engineState";
 
-/** The keys that stay: the theme, the presenter's settings (basemap, Skim, the chosen recording), and the cache epoch itself (it is how a reload keeps the new URLs). */
-export const KEPT_KEYS: readonly string[] = [THEME_KEY, BASEMAP_KEY, SKIM_KEY, RECORDING_KEY, EPOCH_KEY];
+/** The keys that stay: the theme, the presenter's settings (basemap, Skim, the fallback switch, the chosen recording), and the cache epoch itself (it is how a reload keeps the new URLs). */
+export const KEPT_KEYS: readonly string[] = [THEME_KEY, BASEMAP_KEY, SKIM_KEY, FALLBACK_KEY, RECORDING_KEY, EPOCH_KEY];
 
 /** The prefix of every key the app writes. */
 export const APP_PREFIX = "strata-";

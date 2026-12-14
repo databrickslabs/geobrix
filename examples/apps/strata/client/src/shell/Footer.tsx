@@ -5,14 +5,17 @@ import { clock } from "./clock";
 import { BASEMAP_CHOICES, type BasemapChoice } from "../map/basemap";
 import { dotLabel, dotModel, minorLabel } from "./dots";
 import { formatClock } from "./format";
+import { reasonWords } from "../map/engineState";
+import { FallbackToggle } from "./FallbackToggle";
 import type { Act } from "./types";
 
-export type TileSource = "volume" | "dbsql" | "rt";
+export type TileSource = "volume" | "dbsql" | "rt" | "lakebase";
 
 export const TILE_SOURCES: { id: TileSource; label: string }[] = [
   { id: "volume", label: "Volume PMTiles" },
   { id: "dbsql", label: "DBSQL" },
   { id: "rt", label: "Lakehouse RT" },
+  { id: "lakebase", label: "Lakebase" },
 ];
 
 interface Props {
@@ -86,7 +89,7 @@ export function Footer({ acts, act, step, reveal = 0, live, recordingName = null
             recorded{recordingName ? ` · ${recordingName}` : ""}
           </span>
         )}
-        <label className="foot-label" data-tip={"Tiles\nWhere the map reads its tiles: the Volume archive, the SQL warehouse or Lakehouse//RT"}>
+        <label className="foot-label" data-tip={"Tiles\nWhere the map reads its tiles: the Volume archive, the SQL warehouse, Lakehouse//RT or Lakebase"}>
           Tiles{" "}
           <select
             value={tileSource}
@@ -103,6 +106,7 @@ export function Footer({ acts, act, step, reveal = 0, live, recordingName = null
             ))}
           </select>
         </label>
+        {tileSource !== "volume" && <FallbackToggle />}
         <label className="foot-label">
           Basemap{" "}
           <select
@@ -127,7 +131,7 @@ export function Footer({ acts, act, step, reveal = 0, live, recordingName = null
           </span>
         )}
         {tileFallback && (
-          <span className="badge-fallback" role="status" title={tileFallback === "not-recorded" ? "That tile is not in the recording, so it came from the Volume" : "The engine did not answer in time, so the tile came from the Volume"}>
+          <span className="badge-fallback" role="status" title={`The Volume served the latest tile instead: ${reasonWords(tileFallback, tileSource)}`}>
             served from Volume · {tileFallback}
           </span>
         )}

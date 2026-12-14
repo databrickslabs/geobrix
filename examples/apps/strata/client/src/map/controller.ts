@@ -20,6 +20,7 @@ import { cellsGeoJson, CELLS_SOURCE, PICK_SOURCE } from "./cells";
 import { assetsGeoJson, ASSETS_SOURCE } from "./plumeAssets";
 import { archiveAlpha, insideRing, visibleAt, type AlphaTile } from "./viewshedSample";
 import { archiveUrl } from "./pmtilesSource";
+import { fallbackSetting } from "./engineState";
 import { cellCard, DEF_OF_SOURCE_LAYER, defOfStyleLayer, gaugeCard, isCellSource, notVisibleCard, padCard, rasterCard, tileCard, viewshedCard, wellCard, type FeatureCard } from "./featureCards";
 import { liveCamera, zoomText } from "./liveCamera";
 import { anyPulsing, gaugeLayers, PULSE_MS, type GaugeFrame } from "./liveGauges";
@@ -201,6 +202,9 @@ export const createMapController: ControllerFactory = async (container, initial)
   const ready = new Promise<void>((resolve) => map.once("load", () => resolve()));
   let styleIds: string[] = [];
   const sourceMode = new Map<string, TileSource>();
+  // The fallback setting the sources' tile URLs were made with: a change repoints them (the URL carries it), like a change of tile source does.
+  let sourceFallback = fallbackSetting.get();
+  let cmpFallback = sourceFallback;
   let pending: { state: LayerState; source: TileSource; theme: MapTheme } | null = null;
   let styleTheme: MapTheme | null = null;
   let loaded = false;
@@ -402,9 +406,10 @@ export const createMapController: ControllerFactory = async (container, initial)
   function syncCompare(info: TilesetInfo | null, source: TileSource): void {
     if (!info) return dropCompare();
     if (cmp && cmpTileset === info.tileset) {
-      if (cmpMode !== source) {
+      if (cmpMode !== source || cmpFallback !== fallbackSetting.get()) {
         (cmp.getSource(info.tileset) as RasterTileSource | undefined)?.setTiles(tileUrls(source, info.tileset));
         cmpMode = source;
+        cmpFallback = fallbackSetting.get();
       }
       return;
     }
@@ -525,8 +530,21 @@ export const createMapController: ControllerFactory = async (container, initial)
     const wantCells = defs.some((d) => d.kind === "cells");
     const wantAssets = defs.some((d) => d.kind === "assets");
 
-    if (wantIds.join("|") !== styleIds.join("|") || styleTheme !== theme) {
+    // A source read from another engine (or with the fallback changed) is made again, not repointed: a tile still loading from the old one would finish with the
+    // old engine's bytes, and the map would say one engine and draw another.
+    const fbNow = fallbackSetting.get();
+    const stale = [...wantSources].filter((t) => sourceMode.has(t) && (sourceMode.get(t) !== source || (source !== "volume" && sourceFallback !== fbNow)));
+    if (wantIds.join("|") !== styleIds.join("|") || styleTheme !== theme || stale.length > 0) {
       for (const id of styleIds) if (map.getLayer(id)) map.removeLayer(id);
+      if (stale.length > 0 && terrainOn) {
+        // The ground is lifted by a source that goes: it is put down, and lifted again below when the step wants it.
+        terrainOn = false;
+        applyTerrain(false);
+      }
+      for (const id of stale) {
+        if (map.getSource(id)) map.removeSource(id);
+        sourceMode.delete(id);
+      }
       for (const id of [...sourceMode.keys()]) {
         if (!wantSources.has(id)) {
           if (map.getSource(id)) map.removeSource(id);
@@ -576,6 +594,7 @@ export const createMapController: ControllerFactory = async (container, initial)
         sourceMode.set(t, source);
       }
     }
+    sourceFallback = fbNow;
 
     // The proposed pad the viewshed is of: a dot over the picture, with a card of its own.
     const pad: Layer[] = state.viewshed && defs.some((d) => d.id === "viewshed")

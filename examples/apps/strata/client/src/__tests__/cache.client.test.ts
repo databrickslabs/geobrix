@@ -114,7 +114,7 @@ describe("what happens to localStorage", () => {
   });
 
   test("the kept keys are the ones the app writes for the theme and the presenter", () => {
-    expect([...KEPT_KEYS].sort()).toEqual(["strata-basemap", "strata-cache-epoch", "strata-recording", "strata-skim", "strata-theme"]);
+    expect([...KEPT_KEYS].sort()).toEqual(["strata-basemap", "strata-cache-epoch", "strata-fallback", "strata-recording", "strata-skim", "strata-theme"]);
   });
 
   test("blocked storage clears nothing and does not throw", () => {
@@ -218,9 +218,11 @@ describe("every cache of the page is registered", () => {
     "cache/registry.ts": "the registry itself",
     "cache/storage.ts": ["storage.local"],
     "map/controller.ts": ["map.tile-sources", "pmtiles.archives"],
+    "map/engineState.ts": "the fallback switch: the presenter's choice (strata-fallback), kept on purpose",
     "map/liveGauges.ts": "lookups built inside one call and dropped",
     "map/loader.ts": ["map.layer-data"],
     "map/lru.ts": "the LruMap class: each use registers itself (map/loader.ts)",
+    "map/telemetry.ts": "the tiles the page has counted since the badge was last reset (a change of source, the fallback switch or a step): a tally of what was seen, not fetched data",
     "map/MapStage.tsx": "the legend's collapsed flag: a preference under strata-legend, removed with the app's keys",
     "map/viewshedSample.ts": "the decoded viewshed tiles: held by the controller's viewshedTiles, dropped by map.tile-sources",
     "recording.ts": "the recording store: the presenter's choice (strata-recording), kept on purpose",

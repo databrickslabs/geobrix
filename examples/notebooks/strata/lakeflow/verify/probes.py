@@ -290,12 +290,24 @@ def _warehouse(w, wid):
 
 
 def realtime_offered(w):
-    """True or False from the workspace's warehouse settings (an admin call), None when they cannot be read."""
+    """True when the workspace has the REALTIME type, False when it has not, None when that cannot be read.
+
+    The workspace settings list the enabled types (an admin call), but a workspace in the Lakehouse//RT preview can create a REALTIME
+    warehouse before the list names the type (seen on 2026-12-14), so a REALTIME warehouse that exists answers True as well.
+    """
     try:
         types = w.api_client.do("GET", "/api/2.0/sql/config/warehouses").get("enabled_warehouse_types") or []
     except Exception:  # noqa: BLE001 - not an admin
-        return None
-    return any(t.get("warehouse_type") == "REALTIME" and t.get("enabled") for t in types)
+        types = None
+    if types and any(t.get("warehouse_type") == "REALTIME" and t.get("enabled") for t in types):
+        return True
+    try:
+        whs = w.api_client.do("GET", "/api/2.0/sql/warehouses").get("warehouses") or []
+    except Exception:  # noqa: BLE001 - the list is a second look
+        whs = []
+    if rt_from_warehouses(whs).status == "ok":
+        return True
+    return None if types is None else False
 
 
 def check_warehouse_warm(w, spark, cfg, wait_s=180):

@@ -92,3 +92,26 @@ def test_a_failed_schema_or_volume_create_is_a_missing_row():
     out = probes.ensure_objects(types.SimpleNamespace(sql=sql), {"catalog": "c", "schema": "s", "volume": "v"})
     assert [(c.name, c.status) for c in out] == [("volume", "missing")]
     assert "no CREATE VOLUME" in out[0].detail
+
+
+def _ws(config, warehouses):
+    class Client:
+        def do(self, method, path):
+            if path == "/api/2.0/sql/config/warehouses":
+                if config is None:
+                    raise PermissionError("admin only")
+                return {"enabled_warehouse_types": config}
+            return {"warehouses": warehouses}
+
+    return type("W", (), {"api_client": Client()})()
+
+
+def test_realtime_is_offered_when_the_settings_list_it_or_a_realtime_warehouse_exists():
+    listed = [{"warehouse_type": "PRO", "enabled": True}, {"warehouse_type": "REALTIME", "enabled": True}]
+    unlisted = [{"warehouse_type": "PRO", "enabled": True}]
+    rt = [{"id": "w1", "warehouse_type": "REALTIME"}, {"id": "w2", "warehouse_type": "PRO"}]
+    assert probes.realtime_offered(_ws(listed, [])) is True
+    # the preview created a REALTIME warehouse before the settings named the type
+    assert probes.realtime_offered(_ws(unlisted, rt)) is True
+    assert probes.realtime_offered(_ws(unlisted, [{"id": "w2", "warehouse_type": "PRO"}])) is False
+    assert probes.realtime_offered(_ws(None, [])) is None and probes.realtime_offered(_ws(None, rt)) is True

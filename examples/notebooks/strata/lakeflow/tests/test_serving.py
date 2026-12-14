@@ -1178,3 +1178,86 @@ def test_a_sync_pipeline_that_is_already_running_its_first_update_is_waited_for(
     lb.resolve()
     lb.ensure_synced(S, C, timeout_s=5)
     assert any("already running" in x for x in logs) and any("online" in x for x in logs)
+
+
+# --- the GeoBrix UC functions follow the deployed wheel ---------------------------------------------------------------------
+
+FN_WHEEL = "/Volumes/c/g/s/strata-new/geobrix-0.6.1+env6-py3-none-any.whl"
+DESCRIBE = "Function:      c.s.gbx__x\nType:          SCALAR\nEnvironment Settings: dependencies={deps}\n                      environment_version=6"
+
+
+def test_a_functions_dependencies_are_read_from_its_description():
+    text = DESCRIBE.format(deps='["geobrix @ file:///w.whl", "h3==4.5.0"]')
+    assert S.function_dependencies(text) == ["geobrix @ file:///w.whl", "h3==4.5.0"]
+    assert S.function_dependencies("Function: c.s.gbx_x\nType: SCALAR") is None  # a SQL wrapper has no environment
+
+
+def test_a_function_is_stale_when_its_wheel_or_its_mode_is_not_the_deployed_one():
+    shared_new = ["geobrix @ file://" + FN_WHEEL, "h3==4.5.0"]
+    volume_new = ["--no-index", "--find-links=/Volumes/c/g/s/strata-new/x86_64", "geobrix @ file://" + FN_WHEEL, "h3==4.5.0"]
+    old = ["geobrix @ file:///Volumes/c/g/s/strata-old/geobrix-0.6.1+env6-py3-none-any.whl", "h3==4.5.0"]
+    envs = {"gbx__a": shared_new, "gbx__b": volume_new, "gbx__c": old, "gbx__d": None}
+    assert S.stale_environments(envs, FN_WHEEL, "shared") == ["gbx__b", "gbx__c"]  # volume-mode is not what shared installs; the old wheel is old
+    assert S.stale_environments(envs, FN_WHEEL, "volume") == ["gbx__a", "gbx__c"]
+    assert S.stale_environments({"gbx__a": volume_new}, FN_WHEEL, "volume") == []
+
+
+class _FakeSql:
+    """The statements the warehouse would get, and the answers for the two queries `install_gbx` makes."""
+
+    def __init__(self, functions, deps_of):
+        self.functions, self.deps_of, self.statements = functions, deps_of, []
+
+    def run(self, statement, params=None, limit_s=900):
+        self.statements.append(statement)
+        if "information_schema.routines" in statement:
+            return [{"n": f} for f in self.functions], 1.0
+        if statement.startswith("DESCRIBE FUNCTION EXTENDED"):
+            name = statement.split(".")[-1]
+            deps = self.deps_of.get(name)
+            return [{"function_desc": DESCRIBE.format(deps=__import__("json").dumps(deps)) if deps else "Function: x"}], 1.0
+        return [], 1.0
+
+
+def test_serving_installs_the_gbx_functions_again_when_they_are_from_another_wheel_or_mode(monkeypatch, tmp_path, capsys):
+    from databricks.labs.gbx import uc
+
+    folder = tmp_path / "strata-new"
+    folder.mkdir()
+    wheel = str(folder / "geobrix-0.6.1+env6-py3-none-any.whl")
+    installed = []
+    monkeypatch.setattr(uc, "install", lambda cat, sch, vol, only=None, dry_run=False, deps="shared", **kw: installed.append((vol, tuple(only), deps)) or ["CREATE OR REPLACE FUNCTION x"])
+    names = S.GBX_FUNCTIONS + ["gbx__fromfile_plan"]
+    shared_now = _FakeSql(names, {"gbx__fromfile_plan": ["geobrix @ file://" + wheel, "h3==4.5.0"]})
+    T.install_gbx(shared_now, C, wheel, "cat.sch_gbx", S, "shared")
+    assert installed == [] and "all 7 are in" in capsys.readouterr().out  # same wheel, same mode: reused
+    other_wheel = _FakeSql(names, {"gbx__fromfile_plan": ["geobrix @ file:///Volumes/old/geobrix-0.6.1+env6-py3-none-any.whl", "h3==4.5.0"]})
+    T.install_gbx(other_wheel, C, wheel, "cat.sch_gbx", S, "shared")
+    assert installed == [(str(folder), tuple(S.GBX_FUNCTIONS), "shared")] and "CREATE OR REPLACE FUNCTION x" in other_wheel.statements
+    # the mode comes from the variable, not from what the folder holds: a staged folder with gbx_uc_deps shared still installs shared
+    (folder / "wheels.txt").write_text("h3==4.5.0\n")
+    installed.clear()
+    T.install_gbx(_FakeSql(names, {"gbx__fromfile_plan": ["geobrix @ file://" + wheel, "h3==4.5.0"]}), C, wheel, "cat.sch_gbx", S, "shared")
+    assert installed == []
+    # volume: functions installed from PyPI are stale and are installed again from the folder
+    T.install_gbx(_FakeSql(names, {"gbx__fromfile_plan": ["geobrix @ file://" + wheel, "h3==4.5.0"]}), C, wheel, "cat.sch_gbx", S, "volume")
+    assert installed == [(str(folder), tuple(S.GBX_FUNCTIONS), "volume")]
+
+
+def test_serving_stops_when_the_mode_is_volume_and_the_folder_has_no_staged_wheels(tmp_path):
+    folder = tmp_path / "strata-bare"
+    folder.mkdir()
+    wheel = str(folder / "geobrix-0.6.1+env6-py3-none-any.whl")
+    sql = _FakeSql(S.GBX_FUNCTIONS, {})
+    with pytest.raises(SystemExit, match="holds no wheels.txt.*Fix: run strata_lf_setup --only uc_deps"):
+        T.install_gbx(sql, C, wheel, "cat.sch_gbx", S, "volume")
+    assert not any(st.startswith("CREATE") for st in sql.statements)
+    with pytest.raises(SystemExit, match="Fix: use shared or volume"):
+        T.install_gbx(sql, C, wheel, "cat.sch_gbx", S, "both")
+
+
+def test_the_serving_task_is_given_the_uc_deps_mode_of_the_bundle():
+    text = (LAKEFLOW / "databricks.yml").read_text()
+    serving = text[text.index("python_file: ./serving/serving_task.py") :]
+    serving = serving[: serving.index("environment_key")]
+    assert '"--gbx-uc-deps"' in serving and "${var.gbx_uc_deps}" in serving

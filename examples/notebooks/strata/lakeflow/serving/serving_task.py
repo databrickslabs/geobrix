@@ -189,31 +189,47 @@ def existing_functions(sql, schema):
     return {r["n"] for r in rows}
 
 
-def install_gbx(sql, c, wheel, gbx_schema, S):
-    """Make sure the GeoBrix functions the gold functions call are in `gbx_schema` (the raster task installs most of them)."""
+def install_gbx(sql, c, wheel, gbx_schema, S, uc_deps="shared"):
+    """Make sure the GeoBrix functions the gold functions call are in `gbx_schema` (the raster task installs most of them), and were
+    installed from the wheel that is deployed now, in the mode the bundle says (`uc_deps`: variable `gbx_uc_deps`, `shared` or `volume`).
+
+    A function from an older wheel, or in the other mode, is installed again: its sandbox may not reach PyPI, and every wheel change
+    would otherwise leave functions that no longer start. In `volume` mode the wheel's folder must hold the staged wheels
+    (`setup/uc_deps.py`, `wheels.txt`); without them the task stops, and never falls back to PyPI on its own.
+    """
     from databricks.labs.gbx import uc
 
     have = existing_functions(sql, gbx_schema)
     need = [f for f in S.GBX_FUNCTIONS if f not in have]
+    deps = uc_deps
+    if deps not in ("shared", "volume"):
+        raise SystemExit(f"--gbx-uc-deps is {deps!r}. Fix: use shared or volume (variable gbx_uc_deps).")
+    if wheel and deps == "volume" and not os.path.isfile(os.path.join(os.path.dirname(wheel), "wheels.txt")):
+        raise SystemExit(f"gbx_uc_deps is volume, but {os.path.dirname(wheel)} holds no wheels.txt (the staged packages). Fix: run strata_lf_setup --only uc_deps for this wheel, or set gbx_uc_deps to shared.")
+    if wheel:
+        python_fns = sorted(f for f in have if f.startswith("gbx__"))
+        envs = {f: S.function_dependencies("\n".join(r["function_desc"] for r in sql.run(f"DESCRIBE FUNCTION EXTENDED {gbx_schema}.{f}")[0])) for f in python_fns}
+        stale = S.stale_environments(envs, wheel, deps)
+        if stale:
+            say(f"GBX functions installed from another wheel or in another mode than {wheel} ({deps}): {stale}")
+            need = list(S.GBX_FUNCTIONS)
     if not need:
-        say(f"GBX functions: all {len(S.GBX_FUNCTIONS)} are in {gbx_schema}")
+        say(f"GBX functions: all {len(S.GBX_FUNCTIONS)} are in {gbx_schema}, from {wheel or 'the wheel they were installed from'}")
         return
     if not wheel:
         raise SystemExit(f"the GeoBrix functions {need} are not in {gbx_schema}. Fix: pass --gbx-wheel (the Volume path of the env wheel), or run the raster_tiles task first.")
     cat, sch = gbx_schema.split(".")
     sql.run(f"CREATE SCHEMA IF NOT EXISTS `{cat}`.`{sch}`")
-    # a wheel folder with staged wheels (setup/uc_deps.py) installs without PyPI: the sandbox may not reach it
-    deps = "volume" if os.path.isfile(os.path.join(os.path.dirname(wheel), "wheels.txt")) else "shared"
     for statement in uc.install(cat, sch, os.path.dirname(wheel), only=need, dry_run=True, deps=deps):
         sql.run(statement)
     say(f"GBX functions installed in {gbx_schema}: {need} (deps {deps})")
 
 
-def functions(sql, G, S, c, gbx_schema, wheel):
+def functions(sql, G, S, c, gbx_schema, wheel, uc_deps="shared"):
     schema = S.schema_fq(c)
     if "aoi_raster_stats" not in existing_functions(sql, schema):
         raise SystemExit(f"{schema}.aoi_raster_stats does not exist. Fix: run the raster_tiles task first (it creates the function).")
-    install_gbx(sql, c, wheel, gbx_schema, S)
+    install_gbx(sql, c, wheel, gbx_schema, S, uc_deps)
     for name in G.FUNCTIONS:
         t0 = time.time()
         sql.run(G.function_ddl(name, c["catalog"], c["schema"], gbx_schema=gbx_schema))
@@ -908,6 +924,7 @@ def parse_args(argv=None):
     ap.add_argument("--warehouse-id", default="")
     ap.add_argument("--rt-warehouse-id", default="")
     ap.add_argument("--gbx-wheel", default="")
+    ap.add_argument("--gbx-uc-deps", default="shared", choices=["shared", "volume"], help="how the GeoBrix UC functions get their packages: from PyPI (shared) or from the wheel folder (volume)")
     ap.add_argument("--gbx-uc-schema", default="", help="catalog.schema that already holds the GeoBrix functions; empty means <schema>_gbx")
     ap.add_argument("--lakebase-project", default="strata")
     ap.add_argument("--lakebase-branch", default="")
@@ -947,7 +964,7 @@ def main(argv=None):
 
         wells_slope(sql, SparkSession.builder.getOrCreate(), S, c)
     if "functions" in steps:
-        functions(sql, G, S, c, gbx_schema, ns.gbx_wheel)
+        functions(sql, G, S, c, gbx_schema, ns.gbx_wheel, ns.gbx_uc_deps)
     if "comments" in steps:
         comments(sql, S, c)
     if "rt" in steps:

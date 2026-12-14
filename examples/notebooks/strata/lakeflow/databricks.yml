@@ -562,6 +562,8 @@ resources:
               - ${var.rt_warehouse_id}
               - "--gbx-wheel"
               - ${var.gbx_wheel}
+              - "--gbx-uc-deps"
+              - ${var.gbx_uc_deps}
               - "--gbx-uc-schema"
               - ${var.gbx_uc_schema}
               - "--lakebase-project"

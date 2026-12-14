@@ -60,6 +60,40 @@ FUNCTIONS = ["screen_aoi", "wells_on_slope", "steep_wells_by_watershed", "assets
 # `screen_aoi` calls `aoi_raster_stats`, which calls these: the caller needs `EXECUTE` on them too
 GBX_FUNCTIONS = ["gbx_rst_fromfile", "gbx_rst_stats_partial", "gbx_rst_histogram", "gbx_rst_pixelwidth", "gbx_rst_pixelheight", "gbx_rst_sample", "gbx_rst_samplepoints"]
 # what Lakehouse//RT reads: no FILE column, no Python function with a Volume dependency
+
+def function_dependencies(description):
+    """The `dependencies=[...]` list of a Python function's `Environment Settings:` in the text of `DESCRIBE FUNCTION EXTENDED`, or None."""
+    import json
+
+    for line in str(description).splitlines():
+        line = line.strip()
+        if line.startswith("Environment Settings:") and "dependencies=" in line:
+            text = line.split("dependencies=", 1)[1]
+            end = text.rfind("]")
+            try:
+                return json.loads(text[: end + 1])
+            except ValueError:
+                return None
+    return None
+
+
+def stale_environments(dependencies, wheel, deps):
+    """The names of the functions whose recorded environment is not the one `wheel` and `deps` ("volume" or "shared") would install.
+
+    `dependencies` is `{function: its dependencies list or None}`. A function installed from another wheel path, or in the other mode
+    (`--no-index` with the folder's wheels, or the packages from PyPI), is stale: the SQL warehouse sandbox may not reach PyPI, and an
+    old wheel is not the one deployed. A function with no Python environment (a SQL wrapper) is never stale on its own.
+    """
+    want = f"geobrix @ file://{wheel}"
+    out = []
+    for name, got in dependencies.items():
+        if not got:
+            continue
+        if want not in got or ("--no-index" in got) != (deps == "volume"):
+            out.append(name)
+    return sorted(out)
+
+
 RT_TABLES = ["tiles", "tiles_mvt", "tiles_png", "tiles_webp", "assets", "wells", "wells_h3", "gauges_latest", "aoi_raster_stats_preset"]
 RT_FUNCTIONS = ["assets_near", "latest_readings", "tile"]
 

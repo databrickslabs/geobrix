@@ -847,6 +847,9 @@ SCALE_TABLES = (
     "scale_aoi", "scale_screening", "scale_screening_run", "scale_change_summary", "scale_change_polygons",
 )
 SCALE_FUNCTIONS = ("scale_screened",)
+# The tile tables the app reads a tile from, each by its own name (config/tile_catalog.json): the three the serving grants already hold, the others when they exist.
+# The view `tiles` is read with the view owner's rights, a table of it is not: the app needs `SELECT` on the table itself.
+TILE_BASE_TABLES = ("tiles_terrain", "scale_tiles_mvt", "scale_tiles_png", "scale_tiles_terrain", "scale_tiles_naip", "scale_tiles_timelapse")
 # the Volume of the lease products (terrain_tiles makes it); the app streams a product from it through the Files API
 PRODUCTS_VOLUME = "products"
 
@@ -863,7 +866,7 @@ def scale_table_grants(sql, S, c, application_id):
     vols, _ = sql.run(f"SELECT volume_name AS n FROM {cat}.information_schema.volumes WHERE volume_schema = '{sch}'")
     have_vol = {r["n"] for r in vols}
     to = S.principal(application_id)
-    out = [(f"table {s}.{t}", f"GRANT SELECT ON TABLE {s}.{t} TO {to}") for t in SCALE_TABLES if t in have]
+    out = [(f"table {s}.{t}", f"GRANT SELECT ON TABLE {s}.{t} TO {to}") for t in (*SCALE_TABLES, *TILE_BASE_TABLES) if t in have]
     out += [(f"function {s}.{f}", f"GRANT EXECUTE ON FUNCTION {s}.{f} TO {to}") for f in SCALE_FUNCTIONS if f in have_fn]
     if PRODUCTS_VOLUME in have_vol:
         out.append((f"volume {s}.`{PRODUCTS_VOLUME}`", f"GRANT READ VOLUME ON VOLUME {s}.`{PRODUCTS_VOLUME}` TO {to}"))

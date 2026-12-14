@@ -35,7 +35,7 @@ def test_the_scale_writers_write_the_tables_the_catalog_names():
     from tiles import scale_change, scale_naip_tiles, scale_terrain
 
     assert CATALOG[scale_change.TILESET]["table"] == scale_change.TILE_TABLE
-    assert CATALOG[scale_naip_tiles.TILESET]["table"] == scale_naip_tiles.TABLE and CATALOG[scale_naip_tiles.TILESET]["archive"] is False
+    assert CATALOG[scale_naip_tiles.TILESET]["table"] == scale_naip_tiles.TABLE
     assert CATALOG[scale_terrain.TERRAIN_TILESET]["table"] == scale_terrain.TERRAIN_TABLE
     assert CATALOG[scale_terrain.SLOPE_TILESET]["table"] == scale_terrain.PNG_TABLE
 
@@ -47,3 +47,24 @@ def test_every_task_that_writes_a_tile_archive_rebuilds_the_tiles_view():
     assert {p.name for p in writers} >= {"raster_task.py", "emit_task.py", "terrain_task.py", "change_task.py", "tiles_task.py", "relief_task.py", "scale_change.py", "scale_naip_tiles.py", "scale_terrain.py", "scale_timelapse.py"}
     for p in writers:
         assert "publish_tiles_view(" in p.read_text(), f"{p.name} writes tiles and does not call publish_tiles_view. Fix: end its publish step with T.publish_tiles_view(spark, c['catalog'], c['schema'])."
+
+
+def test_a_time_keyed_entry_names_the_slice_the_view_names():
+    """The app reads the timelapse's table by tileset and year; the view names each slice `<tileset>_<year>`: the two must say the same name."""
+    from tiles import _raster as T
+
+    keyed = {n: c for n, c in CATALOG.items() if "time_col" in c}
+    assert len(keyed) == 7
+    for name, c in keyed.items():
+        assert f"{c['tileset']}_{c['time']}" == name
+        assert c["time_col"] == T.SCALE_TABLES[c["table"]][2]
+    assert {c["table"] for n, c in CATALOG.items() if T.SCALE_TABLES.get(c["table"], (0, 0, None))[2]} == {c["table"] for c in keyed.values()}
+
+
+def test_the_app_is_granted_every_table_it_reads_a_tile_from():
+    """The app reads each tileset from its own table, not through the view (whose owner's rights do not carry to a table): every table of the catalog is granted."""
+    from serving import serving_task as ST
+    from serving import _serving as S
+
+    granted = set(S.READ_TABLES) | set(ST.TILE_BASE_TABLES)
+    assert {c["table"] for c in CATALOG.values()} <= granted

@@ -118,7 +118,8 @@ def declare():
         name="silver_scale_rasters",
         comment=(
             "The NAIP (2012 and 2024) and 3DEP 1 m files of the scale tier, one row for each file as landed: vintage, footprint "
-            "(GEOMETRY(4326)), CRS, pixel size and dimensions, read from the header; file is a FILE reference to it. Scale tier."
+            "(GEOMETRY(4326)), CRS, pixel size and dimensions, read from the header, and its Volume path. Scale tier. The FILE "
+            "references of these files are in scale_rasters (a pipeline cannot write a FILE column)."
         ),
     )
     @_expect({"header read": "error IS NULL", "has a footprint": "footprint IS NOT NULL", "pixel size": "res_m > 0"})
@@ -135,7 +136,6 @@ def declare():
             "name",
             "kind",
             "vintage",
-            F.expr("try_to_file(path)").alias("file"),
             F.call_function("st_geomfromwkb", F.col("footprint_wkb"), F.lit(4326)).alias("footprint"),
             "crs",
             "res_m",

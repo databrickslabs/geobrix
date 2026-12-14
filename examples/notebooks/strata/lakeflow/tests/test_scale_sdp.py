@@ -259,3 +259,11 @@ def test_hero_declares_nothing_of_the_scale_tier(spark, monkeypatch):
     importlib.reload(silver_scale)
     importlib.reload(bronze_scale)
     assert called == []
+
+
+def test_the_raster_silver_writes_no_file_column():
+    """A pipeline refuses a FILE column (FILE_TYPE_MISSING_QUALIFIER on dev, 2026-12-14): the FILE references stay in scale_rasters."""
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parent.parent / "transformations" / "silver_scale.py").read_text()
+    assert "try_to_file" not in text and "create_file" not in text

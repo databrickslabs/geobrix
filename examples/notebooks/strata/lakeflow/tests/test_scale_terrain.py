@@ -170,3 +170,21 @@ def test_a_timed_call_prints_its_start_and_its_end_with_seconds(capsys):
     assert S.timed("PMTILES x export", lambda: 7) == 7
     out = capsys.readouterr().out.splitlines()
     assert out[0] == "PMTILES x export: start" and out[1].startswith("PMTILES x export: done (")
+
+
+def test_a_phase_past_its_limit_prints_where_it_sits_and_stops():
+    import time as _t
+
+    from tiles import _raster as T
+
+    lines = []
+
+    def stuck_in_the_vrt_walk():
+        _t.sleep(5)
+
+    with pytest.raises(RuntimeError, match="past its 1s limit"):
+        T.run_within(stuck_in_the_vrt_walk, 1, "overlay VRT open", say=lines.append)
+    assert "still running after 1s" in lines[0] and "stuck_in_the_vrt_walk" in lines[0]
+    assert T.run_within(lambda: 3, 5, "quick") == 3 and T.run_within(lambda: 4, None, "no limit") == 4
+    with pytest.raises(ValueError, match="boom"):
+        T.run_within(lambda: (_ for _ in ()).throw(ValueError("boom")), 5, "fails")

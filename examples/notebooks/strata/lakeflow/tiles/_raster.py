@@ -259,7 +259,40 @@ def render_then_write(spark, frame, scratch_table, write):
     return Rendered(out, tiles, render_s, write_s, render_s / tiles if tiles else 0.0)
 
 
-def render_batches(spark, jobs, frame_of, scratch_table, batches=8, say=print, label="pyramid"):
+def run_within(fn, limit_s, what, say=print):
+    """`fn()`, failed with a Fix when it runs past `limit_s` seconds (None: no limit), after the stack of the call it sits in.
+
+    A Serverless task's log cannot be read while the task runs, so a stalled call is placed from inside: the call runs on a
+    thread, and at the limit the thread's stack is printed and the task stops, instead of sitting silent to the job's timeout.
+    """
+    import sys
+    import threading
+    import traceback
+
+    if limit_s is None:
+        return fn()
+    box = {}
+
+    def go():
+        try:
+            box["out"] = fn()
+        except BaseException as exc:  # noqa: BLE001 - raised again on the caller's thread
+            box["exc"] = exc
+
+    t = threading.Thread(target=go, name=f"gbx-phase {what}", daemon=True)
+    t.start()
+    t.join(limit_s)
+    if t.is_alive():
+        frame = sys._current_frames().get(t.ident)
+        stack = "".join(traceback.format_stack(frame)) if frame is not None else "(no stack)"
+        say(f"{what}: still running after {limit_s:.0f}s, in:\n{stack}")
+        raise RuntimeError(f"{what} ran past its {limit_s:.0f}s limit; the stack above is where it sits. Fix: read that call, it is the slow one.")
+    if "exc" in box:
+        raise box["exc"]
+    return box.get("out")
+
+
+def render_batches(spark, jobs, frame_of, scratch_table, batches=8, say=print, label="pyramid", batch_limit_s=None):
     """Render `jobs` in `batches` batches, `frame_of(batch)` each, into the plain table `scratch_table`, with a line per batch:
     `<label>: batch k of n, j of m jobs done (s)`. A render that stalls shows where, rather than as one silent write.
     Returns the number of rows in the table."""
@@ -272,7 +305,8 @@ def render_batches(spark, jobs, frame_of, scratch_table, batches=8, say=print, l
     t0, done = time.time(), 0
     for k, group in enumerate(groups, 1):
         t1 = time.time()
-        frame_of(group).write.mode("overwrite" if k == 1 else "append").saveAsTable(scratch_table)
+        run_within(lambda: frame_of(group).write.mode("overwrite" if k == 1 else "append").saveAsTable(scratch_table), batch_limit_s,
+                   f"{label}: batch {k} of {len(groups)}", say=say)  # fmt: skip
         done += len(group)
         say(f"{label}: batch {k} of {len(groups)}, {done} of {len(jobs)} jobs done ({time.time() - t1:.0f}s, {time.time() - t0:.0f}s in all)")
     return spark.table(scratch_table).count() if groups else 0

@@ -395,32 +395,41 @@ def tiles(spark, c):
     n = spark.table(f"{fq}.{TERRAIN_TABLE}").where(f"tileset = '{TERRAIN_TILESET}'").count()
     say(f"TILES {TERRAIN_TILESET}: {n:,} terrain-RGB tiles z{ZOOMS[0]}-{ZOOMS[1]} ({time.time() - t0:.0f}s)")
     timed(f"PMTILES {TERRAIN_TILESET} export", lambda: gbx_tiles_to_pmtiles(spark, f"{fq}.{TERRAIN_TABLE}", f"{p['tiles']}/{TERRAIN_TILESET}.pmtiles",
-                                                                            tileset=TERRAIN_TILESET, metadata=meta))  # fmt: skip
+                                                                            tileset=TERRAIN_TILESET, metadata=meta), PHASE_LIMIT_S["pmtiles"])  # fmt: skip
     t1 = time.time()
-    timed(f"overlay VRT open ({vrt_sources(p['overlay']):,} sources)", lambda: _open_close(p["overlay"]))
+    timed(f"overlay VRT open ({vrt_sources(p['overlay']):,} sources)", lambda: _open_close(p["overlay"]), PHASE_LIMIT_S["vrt_open"])
     jobs = jobs_for(p["overlay"], aoi)
     scratch = f"{fq}.{PNG_TABLE}_{SLOPE_TILESET}_render"
-    rows = T.render_batches(spark, jobs, lambda batch: T.pyramid_frame(spark, batch, fmt="PNG"), scratch, say=say, label="overlay pyramid")
+    rows = T.render_batches(spark, jobs, lambda batch: T.pyramid_frame(spark, batch, fmt="PNG"), scratch, say=say, label="overlay pyramid",
+                             batch_limit_s=PHASE_LIMIT_S["batch"])  # fmt: skip
     say(f"overlay pyramid: {rows:,} tiles rendered ({time.time() - t1:.0f}s)")
     meta = {"name": SLOPE_TILESET, "description": "Slope of 10 percent or more, in coral, from the 3DEP 1 m DEM over Loving and Ward counties", "attribution": X.ATTRIBUTION}
     overlay = keep_aoi(spark, spark.table(scratch), aoi)
-    timed(f"TILES {SLOPE_TILESET} write", lambda: T.write_raster_tileset(spark, overlay, f"{fq}.{PNG_TABLE}", SLOPE_TILESET, "png", metadata=meta))
+    timed(f"TILES {SLOPE_TILESET} write", lambda: T.write_raster_tileset(spark, overlay, f"{fq}.{PNG_TABLE}", SLOPE_TILESET, "png", metadata=meta), PHASE_LIMIT_S["write"])
     spark.sql(f"DROP TABLE IF EXISTS {scratch}")
     n2 = spark.table(f"{fq}.{PNG_TABLE}").where(f"tileset = '{SLOPE_TILESET}'").count()
     say(f"TILES {SLOPE_TILESET}: {n2:,} PNG tiles z{ZOOMS[0]}-{ZOOMS[1]} ({time.time() - t1:.0f}s)")
     timed(f"PMTILES {SLOPE_TILESET} export", lambda: gbx_tiles_to_pmtiles(spark, f"{fq}.{PNG_TABLE}", f"{p['tiles']}/{SLOPE_TILESET}.pmtiles",
-                                                                          tileset=SLOPE_TILESET, metadata=meta))  # fmt: skip
+                                                                          tileset=SLOPE_TILESET, metadata=meta), PHASE_LIMIT_S["pmtiles"])  # fmt: skip
     for name in (TERRAIN_TILESET, SLOPE_TILESET):
         path = f"{p['tiles']}/{name}.pmtiles"
         say(f"PMTILES {path}: {os.path.getsize(path) / 1e6:.1f} MB")
     return n, n2
 
 
-def timed(what, fn):
-    """`fn()`, between a start line and an end line with its seconds, so a stall shows which call it sits in."""
+# the limit of each timed phase of the tiles step (seconds): a phase past it prints the stack of the call it sits in and
+# stops the task (`_raster.run_within`). Each is several times the phase's measured time on dev.
+PHASE_LIMIT_S = {"vrt_open": 300, "pmtiles": 900, "write": 1200, "batch": 1200}
+
+
+def timed(what, fn, limit_s=None):
+    """`fn()`, between a start line and an end line with its seconds, so a stall shows which call it sits in; past `limit_s`
+    the stack of that call is printed and the task stops."""
+    from tiles import _raster as T
+
     say(f"{what}: start")
     t0 = time.time()
-    out = fn()
+    out = T.run_within(fn, limit_s, what, say=say)
     say(f"{what}: done ({time.time() - t0:.0f}s)")
     return out
 

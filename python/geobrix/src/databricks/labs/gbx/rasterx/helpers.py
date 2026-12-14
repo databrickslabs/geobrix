@@ -1590,6 +1590,7 @@ def rst_hillshade_grouped(
     z_factor: float = 1.0,
     xscale=None,
     yscale=None,
+    variant: str = "regular",
     *,
     tile_col: str = "tile",
     out_col: str = "tile",
@@ -1600,8 +1601,9 @@ def rst_hillshade_grouped(
     are routed through ``grouped_tile_map`` with ``view="pixels"``; source opens
     are amortized per partition.
 
-    *azimuth*, *altitude*, *z_factor*, *xscale*, and *yscale* are driver-side
-    constants.
+    *azimuth*, *altitude*, *z_factor*, *xscale*, *yscale*, and *variant*
+    (``'regular'`` or ``'multidirectional'``, as in ``gbx_rst_hillshade``) are
+    driver-side constants.
 
     Returns a new DataFrame with the same columns as *df* plus *out_col* (a
     V2_TILE_SCHEMA struct).
@@ -1618,6 +1620,7 @@ def rst_hillshade_grouped(
             "z_factor": float(z_factor),
             "xscale": None if xscale is None else float(xscale),
             "yscale": None if yscale is None else float(yscale),
+            "variant": variant,
         },
     )
 

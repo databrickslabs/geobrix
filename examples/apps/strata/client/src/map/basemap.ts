@@ -75,8 +75,9 @@ export function basemapSource(id: BasemapId) {
 export const BASEMAP_SOURCE = "basemap";
 export const BASEMAP_LAYER = "strata-basemap";
 
-// A 1 x 1 transparent PNG: the stage shows through where a tile could not be had.
-const CLEAR = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0));
+// A 1 x 1 transparent PNG, every channel 0: the stage shows through where a tile could not be had. (The one that stood here, `...mNkYPhfDwAChwGA60e6kg...`, was the
+// pixel rgba(0, 0, 255, 127): a half-opaque blue, drawn wherever a basemap tile failed.)
+export const CLEAR = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII="), (c) => c.charCodeAt(0));
 
 /** How long the provider is left alone after it failed to answer. */
 export const RETRY_MS = 30_000;

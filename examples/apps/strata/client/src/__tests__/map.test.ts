@@ -127,12 +127,12 @@ describe("the engine protocol", () => {
     expect(t.count("rt")).toBe(1);
   });
 
-  test("an empty tile is empty bytes for vectors and a clear image for rasters", async () => {
+  test("an empty tile is empty bytes for vectors and no tile for rasters (as the Volume answers a tile its archive lacks)", async () => {
     const t = new TileTelemetry();
     const fake = (async () => new Response(null, { status: 204, headers: { "x-strata-source": "rt" } })) as unknown as typeof fetch;
     const p = makeEngineProtocol(t, () => "", fake);
     expect(new Uint8Array((await p({ url: "strata://rt/vector_basin/1/0/0" })).data as Uint8Array).length).toBe(0);
-    expect(new Uint8Array((await p({ url: "strata://rt/naip/1/0/0" })).data as Uint8Array).length).toBeGreaterThan(20);
+    expect((await p({ url: "strata://rt/naip/1/0/0" })).data).toBeNull();
   });
 
   test("a failing route is an error the map can show", async () => {

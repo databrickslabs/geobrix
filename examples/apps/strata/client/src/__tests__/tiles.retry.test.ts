@@ -84,3 +84,30 @@ describe("a pmtiles range read of the app", () => {
     vi.useRealTimers();
   });
 });
+
+describe("an empty tile draws nothing", () => {
+  test("the clear PNG of the basemap is a pixel with every channel 0, not a tint", async () => {
+    const { inflateSync } = await import("node:zlib");
+    const { CLEAR } = await import("../map/basemap");
+    const bytes = Buffer.from(CLEAR);
+    let i = 8;
+    const idat: Buffer[] = [];
+    while (i < bytes.length) {
+      const n = bytes.readUInt32BE(i);
+      if (bytes.toString("ascii", i + 4, i + 8) === "IDAT") idat.push(bytes.subarray(i + 8, i + 8 + n));
+      i += 12 + n;
+    }
+    // a 1 x 1 RGBA image: the filter byte, then red, green, blue, alpha
+    expect([...inflateSync(Buffer.concat(idat))]).toEqual([0, 0, 0, 0, 0]);
+  });
+
+  test("an engine answering 204 for an image or height tile is answered as the Volume's archive does: no tile; for a vector tile, an empty one", async () => {
+    const { makeEngineProtocol } = await import("../map/pmtilesSource");
+    const { TileTelemetry } = await import("../map/telemetry");
+    const fake = (async () => new Response(null, { status: 204, headers: { "x-strata-source": "rt" } })) as unknown as typeof fetch;
+    const p = makeEngineProtocol(new TileTelemetry(), () => "http://h", fake);
+    expect((await p({ url: "strata://rt/relief_basin/10/220/415" })).data).toBeNull();
+    expect((await p({ url: "strata://rt/terrain_aoi_s/10/220/415" })).data).toBeNull();
+    expect((await p({ url: "strata://rt/vector_basin/10/220/415" })).data).toEqual(new Uint8Array(0));
+  });
+});

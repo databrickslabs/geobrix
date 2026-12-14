@@ -32,12 +32,7 @@ export const FALLBACK_HEADER = "x-strata-fallback";
 /** A `strata://<source>/<tileset>/z/x/y` URL, with the cache epoch after it once there is one. */
 const ENGINE_URL = new RegExp(`^strata:\\/\\/(\\w+)\\/(\\w+)\\/(\\d+)\\/(\\d+)\\/(\\d+)(?:\\?(?:${EPOCH_PARAM}=([a-z0-9]+))?&?(?:${FALLBACK_PARAM}=(0))?)?$`);
 
-const CLEAR_PNG = Uint8Array.from(
-  atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="),
-  (c) => c.charCodeAt(0),
-);
-
-/** Whether a tileset is drawn from images, so an empty tile needs a transparent image rather than no bytes. */
+/** Whether a tileset is drawn from images (or heights), not vector features: an empty tile of it is no tile, not zero bytes. */
 export const VECTOR_TILESETS: readonly string[] = ["vector_basin", "change", "change_aoi_s", "contours"];
 export function isRaster(tileset: string): boolean {
   return !VECTOR_TILESETS.includes(tileset);
@@ -104,7 +99,7 @@ export function retryingPmtiles<P extends { url: string }, R>(pm: Protocol, hand
 interface ProtocolParams {
   url: string;
 }
-type ProtocolResult = { data: ArrayBuffer | Uint8Array };
+type ProtocolResult = { data: ArrayBuffer | Uint8Array | null };
 
 /**
  * The `strata://<source>/<tileset>/z/x/y` handler: one GET on the tile route. It records the latency and the
@@ -120,7 +115,9 @@ export function makeEngineProtocol(telemetry: TileTelemetry, origin: () => strin
     const ms = performance.now() - t0;
     const { servedBy, fallback, failed, layers } = parseSourceHeader(res.headers.get("x-strata-source"));
     telemetry.record({ requested: source as TileSource, servedBy, fallback, failed, layers, tileset, key: `${z}/${x}/${y}`, ms, recorded: res.headers.get("x-strata-recorded") === "hit" });
-    if (res.status === 204) return { data: isRaster(tileset) ? CLEAR_PNG : new Uint8Array(0) };
+    // An empty tile is answered as the pmtiles protocol answers a tile its archive does not hold: an empty vector tile, and for an image or an elevation tile no tile (never an
+    // image of our own: the one that stood here was a half-opaque blue pixel, and drew a blue band past the edge of the data on every engine but the Volume).
+    if (res.status === 204) return { data: isRaster(tileset) ? null : new Uint8Array(0) };
     if (!res.ok) throw new Error(`tile ${res.status}`);
     return { data: await res.arrayBuffer() };
   };

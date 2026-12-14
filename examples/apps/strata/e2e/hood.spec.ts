@@ -105,7 +105,7 @@ test("a map layer in the layer list has a marker on hover or focus, which opens 
 });
 
 test("a panel figure has a marker on hover, which opens the SQL behind that number", async ({ page }) => {
-  await openApp(page, { hash: "#raster/3" });
+  await openApp(page, { hash: "#raster/1" });
   const stat = page.locator(".stat").first();
   await expect(stat).toBeVisible();
   const m = stat.locator(".hood-mark");
@@ -150,7 +150,7 @@ for (const viewport of VIEWPORTS) {
     test(`nothing moves and nothing overlaps: ${theme} theme at ${viewport.width}x${viewport.height}`, async ({ page }) => {
       await page.setViewportSize(viewport);
       await openApp(page, { theme, hash: "#raster/0" });
-      for (const hash of ["#raster/0", "#raster/1", "#raster/3"]) {
+      for (const hash of ["#raster/0", "#raster/1", "#raster/2"]) {
         await page.evaluate((h) => (window.location.hash = h), hash);
         await ready(page);
         await page.waitForTimeout(1900);
@@ -191,7 +191,7 @@ for (const theme of THEMES) {
     await settledSheet(page);
     await axeClean(page, "drawer at a component");
     await page.keyboard.press("Escape");
-    for (const hash of ["#raster/1", "#raster/3"]) {
+    for (const hash of ["#raster/1", "#raster/2"]) {
       await page.evaluate((h) => (window.location.hash = h), hash);
       await ready(page);
       await page.addStyleTag({ content: ".hood-mark { opacity: 1 !important; }" });

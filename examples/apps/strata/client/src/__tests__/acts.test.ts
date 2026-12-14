@@ -29,7 +29,7 @@ describe("content/acts.yaml", () => {
       ["architecture", 280, 405, 7],
       ["basin", 75, 75, 1],
       ["registration", 220, 415, 7],
-      ["raster", 580, 665, 11],
+      ["raster", 545, 630, 11],
       ["telemetry", 210, 210, 4],
       ["engines", 400, 400, 7],
       ["agent", 105, 105, 2],
@@ -52,9 +52,9 @@ describe("content/acts.yaml", () => {
     expect(acts.acts[6].steps.map((s: { id: string }) => s.id)).toEqual(["agent-genie"]);
   });
 
-  test("the two-lease switch is on the raster stats step, the engine step and the engine map, and nowhere else", () => {
+  test("the two-lease switch is on the raster tiles and stats step, the engine step and the engine map, and nowhere else", () => {
     const withSwitch = acts.acts.flatMap((a: { steps: { id: string; aoi_switch?: boolean }[] }) => a.steps.filter((s) => s.aoi_switch).map((s) => s.id));
-    expect(withSwitch).toEqual(["ras-stats", "eng-compare", "eng-tiles"]);
+    expect(withSwitch).toEqual(["ras-tiles", "eng-compare", "eng-tiles"]);
   });
 
   test("the hero acts open on an architecture step, then run live", () => {
@@ -154,8 +154,8 @@ describe("skim steps in the act script", () => {
     const skim = (list as unknown as TimedAct[]).flatMap((a) => a.steps).filter((s) => s.skim).reduce((n, s) => n + (s.seconds ?? 0), 0);
     expect(t.full - t.critical).toBe(skim);
     expect(skim).toBeGreaterThan(0);
-    expect(t.critical).toBe(1870);
-    expect(t.full).toBe(2275);
+    expect(t.critical).toBe(1835);
+    expect(t.full).toBe(2240);
   });
 });
 

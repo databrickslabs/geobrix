@@ -32,7 +32,7 @@ test("the choice tells its listeners once per change, and not for the same choic
 
 describe("what a step with the switch shows", () => {
   const plain = { id: "p", view: { center: [-103.6, 31.9] as [number, number], zoom: 7 } };
-  const flight = { id: "ras-stats", aoi_switch: true, view: { center: AOIS.hero.view.center, zoom: AOIS.hero.view.zoom } };
+  const flight = { id: "ras-tiles", aoi_switch: true, view: { center: AOIS.hero.view.center, zoom: AOIS.hero.view.zoom } };
   const wide = { id: "eng-tiles", aoi_switch: true, view: { center: AOIS.hero.view.center, zoom: 12 } };
 
   test("a step without the switch keeps its own view and the wells of the hero area, whatever lease is chosen", () => {

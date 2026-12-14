@@ -132,7 +132,7 @@ test("Escape closes the sheet and the focus goes back to the marker that opened 
   await expect(sheet(page)).toBeHidden();
   await expect(marker).toBeFocused();
   // A panel figure's marker too.
-  await page.evaluate(() => (window.location.hash = "#raster/3"));
+  await page.evaluate(() => (window.location.hash = "#raster/1"));
   await ready(page);
   const m = page.locator(".stat").first().locator(".hood-mark");
   await m.focus();

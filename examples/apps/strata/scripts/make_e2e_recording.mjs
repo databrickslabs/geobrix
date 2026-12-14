@@ -66,7 +66,7 @@ try {
     await page.waitForFunction(([a, s]) => document.querySelector(".app")?.getAttribute("data-act") === a && document.querySelector(".app")?.getAttribute("data-step") === s, [p.act, p.id]);
     await page.waitForTimeout(1500);
     // Both preset leases: the stats read for the escarpment, and the screening report for each, are recorded as well as the hero's.
-    if (p.id === "ras-stats") {
+    if (p.id === "ras-tiles") {
       await page.locator('.aoi-opt[data-aoi="escarpment"]').click();
       await page.waitForTimeout(1500);
       await page.locator('.aoi-opt[data-aoi="hero"]').click();

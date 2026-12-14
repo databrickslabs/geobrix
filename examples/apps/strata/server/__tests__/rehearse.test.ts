@@ -687,13 +687,13 @@ test("the same step said again is one dwell, and a step visited twice is two ent
   t += 10_000;
   await rh.enter("raster", "ras-tiles");
   t += 10_000;
-  await rh.enter("raster", "ras-stats");
+  await rh.enter("raster", "ras-terrain");
   t += 5_000;
   await rh.enter("raster", "ras-tiles");
   t += 5_000;
   await rh.stop();
   const { dwell } = await dwellOf(root, "talk");
-  expect(dwell.map((d) => [d.step, d.left - d.entered])).toEqual([["ras-tiles", 20_000], ["ras-stats", 5_000], ["ras-tiles", 5_000]]);
+  expect(dwell.map((d) => [d.step, d.left - d.entered])).toEqual([["ras-tiles", 20_000], ["ras-terrain", 5_000], ["ras-tiles", 5_000]]);
 });
 
 test("a step that is not named by an act and an id is refused", async () => {

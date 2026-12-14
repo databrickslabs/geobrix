@@ -134,7 +134,7 @@ describe("the drawn area is the current AOI", () => {
 
   test("a step with the switch is centred on the drawing; one without keeps its own view and the hero wells", () => {
     const d = (drawnAoi.set(outline), drawnAoi.get().drawn!);
-    const flight = { id: "ras-stats", aoi_switch: true, view: { center: AOIS.hero.view.center, zoom: AOIS.hero.view.zoom } };
+    const flight = { id: "ras-tiles", aoi_switch: true, view: { center: AOIS.hero.view.center, zoom: AOIS.hero.view.zoom } };
     const wide = { id: "eng-tiles", aoi_switch: true, view: { center: AOIS.hero.view.center, zoom: 12 } };
     const plain = { id: "p", view: { center: [-103.6, 31.9] as [number, number], zoom: 7 } };
     expect(stepView(flight, "hero", d)).toBe(d.view);

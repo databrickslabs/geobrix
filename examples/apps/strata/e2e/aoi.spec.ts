@@ -14,7 +14,7 @@ test("the raster stats open on the steep lease, follow the lease chosen, and the
   page.on("response", (r) => {
     if (r.url().includes("/api/analytics/query/aoi_stats_preset") && r.headers()["x-strata-recorded"] === "hit") hits.push(r.url());
   });
-  await openApp(page, { hash: "#raster/3" });
+  await openApp(page, { hash: "#raster/1" });
   const values = page.locator(".aoi-stats .stat-value");
   // The step is about the escarpment, where the ground is steep: it comes up on Lease B.
   await expect(page.locator('.aoi-opt[data-aoi="escarpment"]')).toHaveAttribute("aria-pressed", "true");
@@ -71,7 +71,7 @@ test("the simulated users and the wells layer follow the lease", async ({ page }
 });
 
 test("the choice carries from the stats step to the engine step", async ({ page }) => {
-  await openApp(page, { hash: "#raster/3" });
+  await openApp(page, { hash: "#raster/1" });
   await page.locator('.aoi-opt[data-aoi="escarpment"]').click();
   await expect(page.locator(".aoi-stats .stat-value").first()).toHaveText(LEASE_B.steepAcres);
   for (const hash of ["#telemetry/0", "#engines/2"]) await page.evaluate((h) => (window.location.hash = h), hash);
@@ -100,14 +100,14 @@ test.describe("drawing an area", () => {
       if (r.method() === "POST" && /\/api\/engines\/(screen|burst)$/.test(r.url())) bodies.push({ url: r.url(), body: r.postData() ?? "" });
     });
     await page.request.get("/dev/engine?screen=2500");
-    await openApp(page, { hash: "#raster/3" });
+    await openApp(page, { hash: "#raster/1" });
     await page.locator('.map-layer[data-map-ready="1"]').waitFor({ state: "attached" });
 
     // While drawing the arrows belong to the map: the step stays; Esc ends the drawing and keeps nothing.
     await page.locator("[data-draw]").click();
     await page.keyboard.press("ArrowRight");
     await page.keyboard.press("PageDown");
-    await expect(page.locator(".app")).toHaveAttribute("data-step", "ras-stats");
+    await expect(page.locator(".app")).toHaveAttribute("data-step", "ras-tiles");
     await page.keyboard.press("Escape");
     await expect(page.locator("[data-draw]")).toHaveAttribute("aria-pressed", "false");
     await expect(page.locator('.aoi-opt[data-aoi="drawn"]')).toHaveCount(0);
@@ -129,8 +129,8 @@ test.describe("drawing an area", () => {
     await ready(page);
     await expect(page.locator(".aoi-note")).toContainText("needs live mode");
     expect(await overflows(page)).toEqual([]);
-    await page.evaluate(() => (window.location.hash = "#raster/3"));
-    await expect(page.locator(".app")).toHaveAttribute("data-step", "ras-stats");
+    await page.evaluate(() => (window.location.hash = "#raster/1"));
+    await expect(page.locator(".app")).toHaveAttribute("data-step", "ras-tiles");
 
     // Live mode: the report reads the rasters live and says so while it runs.
     await page.keyboard.press("r");
@@ -167,7 +167,7 @@ test.describe("drawing an area", () => {
   });
 
   test("the keys: Enter on the focused button is the button's, the drawer keeps its Esc, and the states fit the stage", async ({ page }) => {
-    await openApp(page, { hash: "#raster/3" });
+    await openApp(page, { hash: "#raster/1" });
     await page.locator('.map-layer[data-map-ready="1"]').waitFor({ state: "attached" });
     // From the keyboard: Enter on the button starts the tool, and Enter again is the button's (it stops), not "finish".
     await page.locator("[data-draw]").focus();

@@ -334,8 +334,7 @@ describe("the under-the-hood targets of the act script", () => {
   test("the raster steps are wired: the pipeline nodes, the three layers and the AOI statistics", () => {
     const targetsOf = (id: string) => [...new Set((steps.find((s) => s.id === id)?.drawer ?? []).flatMap((d) => (d.target ? [d.target] : [])))];
     expect(targetsOf("ras-file")).toEqual(["load", "operate", "table", "file"]);
-    expect(targetsOf("ras-tiles")).toEqual(["imagery", "slope"]);
-    expect(targetsOf("ras-stats")).toEqual(["slope_gt_10pct_acres", "disturbed_acres", "mean_slope_pct"]);
+    expect(targetsOf("ras-tiles")).toEqual(["imagery", "slope", "slope_gt_10pct_acres", "disturbed_acres", "mean_slope_pct"]);
     expect(targetsOf("eng-compare")).toEqual(["dbsql", "rt", "lakebase"]);
   });
 
@@ -409,7 +408,7 @@ describe("each raster step points at the lease its subject is on", () => {
 
   test("every raster step names its lease, and the terrain, slope and viewshed beats are on Lease B", () => {
     // Each raster step and the lease its subject is on: the terrain, slope and viewshed are Lease B, the change since 2012 is Lease A.
-    const LEASE: Record<string, string | undefined> = { "ras-tiles": "escarpment", "ras-terrain": "escarpment", "ras-stats": "escarpment", "ras-change": "hero", "ras-micro": "hero", "ras-methane": undefined, "ras-bands": "hero", "ras-scale-change": undefined, "ras-viewshed": "escarpment", "ras-contours": "escarpment" };
+    const LEASE: Record<string, string | undefined> = { "ras-tiles": "escarpment", "ras-terrain": "escarpment", "ras-change": "hero", "ras-micro": "hero", "ras-methane": undefined, "ras-bands": "hero", "ras-scale-change": undefined, "ras-viewshed": "escarpment", "ras-contours": "escarpment" };
     expect(rasterSteps.map((s) => s.id)).toEqual(Object.keys(LEASE));
     for (const s of rasterSteps) expect(s.lease, s.id).toBe(LEASE[s.id]);
   });

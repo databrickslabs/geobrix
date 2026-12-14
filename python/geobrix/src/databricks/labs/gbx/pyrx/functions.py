@@ -4208,6 +4208,7 @@ class _RstXyzPyramidUDTF:
 _TERRAIN_UNREADABLE_WARNED = set()
 # The functions that have warned of a clamp, in this Python worker process.
 _TERRAIN_CLAMP_WARNED = set()
+_TERRAIN_FILL_WARNED = set()
 
 
 def _warn_terrain_unreadable(fn, exc) -> None:
@@ -4218,6 +4219,19 @@ def _warn_terrain_unreadable(fn, exc) -> None:
     warnings.warn(
         f"{fn}: a tile could not be read and gives NULL, not an image: {str(exc).rstrip('.')}. "
         "Fix: check the tile with gbx_rst_isvalid or read its source again.",
+        UserWarning,
+        stacklevel=2,
+    )
+
+
+def _warn_terrain_filled(fn, filled, pixels, nodata_height) -> None:
+    """One warning per Python worker process (not per row) that pixels had no source height and took nodata_height;
+    nothing when none did."""
+    if not filled or fn in _TERRAIN_FILL_WARNED:
+        return
+    _TERRAIN_FILL_WARNED.add(fn)
+    warnings.warn(
+        terrain.nodata_message(fn, filled, pixels, nodata_height),
         UserWarning,
         stacklevel=2,
     )
@@ -4264,8 +4278,18 @@ def _terrainxyz_udf(
     try:
         with _open_op(tile) as ds:
             try:
-                data, clamped = terrain.render_terrain_tile(
-                    ds, int(z), int(x), int(y), enc, fmt, sz, resamp, nodata, scale
+                data, clamped, filled = terrain.render_terrain_tile(
+                    ds,
+                    int(z),
+                    int(x),
+                    int(y),
+                    enc,
+                    fmt,
+                    sz,
+                    resamp,
+                    nodata,
+                    scale,
+                    counts=True,
                 )
             except Exception as exc:  # noqa: BLE001
                 # only GDAL's failure to read the source is the tile's reason: a source that opened but fails as
@@ -4280,6 +4304,7 @@ def _terrainxyz_udf(
         _warn_terrain_unreadable("gbx_rst_terrainxyz", exc)
         return None
     _warn_terrain_clamped("gbx_rst_terrainxyz", enc, clamped)
+    _warn_terrain_filled("gbx_rst_terrainxyz", filled, sz * sz, nodata)
     return data
 
 

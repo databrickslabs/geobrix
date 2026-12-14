@@ -9,7 +9,8 @@ Both encodings pack a 24-bit integer ``v = R*65536 + G*256 + B``:
   step 1/256 m, range -32768 .. 32767.99609375.
 
 Encoding rounds to the nearest step, so a round trip is within half a step. Heights outside the
-range are clamped and counted. Callers fill NoData before encoding: heights must be finite.
+range are clamped and counted. Callers fill NoData before encoding: heights must be finite. The renderers fill a pixel with no
+source height with ``nodata_height`` and count it.
 
 # RUST-REVISIT: per-pixel encode arithmetic; see the rust-revisit register, section 7 ("terrain encode").
 """
@@ -381,24 +382,46 @@ def render_heights(
 is_unreadable_source = xyz.is_unreadable_source
 
 
+NODATA_FIX = "Fix: lay a coarser DEM under the source (mint_vrt with it first) so every pixel has a height, or pass nodata_height"
+
+
+def nodata_message(fn, filled, pixels, nodata_height) -> str:
+    """The line said when ``filled`` of ``pixels`` rendered pixels had no source height and took ``nodata_height``."""
+    return f"{fn}: {filled} pixels of {pixels} had no height and took nodata_height={float(nodata_height)} m. {NODATA_FIX}"
+
+
 def render_terrain_tile(
-    ds, z, x, y, encoding, fmt, size, resampling, nodata_height, vertical_scale
-) -> Tuple[Optional[bytes], int]:
-    """Render tile ``(z, x, y)`` of the DEM ``ds`` as a terrain image: ``(bytes, clamped)``.
+    ds,
+    z,
+    x,
+    y,
+    encoding,
+    fmt,
+    size,
+    resampling,
+    nodata_height,
+    vertical_scale,
+    counts=False,
+):
+    """Render tile ``(z, x, y)`` of the DEM ``ds`` as a terrain image: ``(bytes, clamped)``, or with ``counts``
+    ``(bytes, clamped, filled)``.
 
     Height (m) = (raw x band scale + band offset) x ``vertical_scale``; pixels without a source height get
-    ``nodata_height`` (never scaled). ``clamped`` counts pixels outside the encoding's range. ``(None, 0)`` when
-    :func:`render_heights` is None: nothing to draw, not an empty image.
+    ``nodata_height`` (never scaled). ``clamped`` counts pixels outside the encoding's range, ``filled`` the pixels that
+    took ``nodata_height``. ``(None, 0)`` (``(None, 0, 0)``) when :func:`render_heights` is None: nothing to draw, not
+    an empty image.
     """
     out = render_heights(ds, z, x, y, size, resampling)
     if out is None:
-        return None, 0
+        return (None, 0, 0) if counts else (None, 0)
     heights, valid = out
     # in place: the warp's array is ours, and one copy fewer is held
     heights *= float(vertical_scale)
     valid &= np.isfinite(heights)
     np.putmask(heights, ~valid, float(nodata_height))
     rgb, clamped = encode(heights, encoding)
+    if counts:
+        return write_image(rgb, fmt), clamped, int(valid.size - np.count_nonzero(valid))
     return write_image(rgb, fmt), clamped
 
 
@@ -421,7 +444,8 @@ def iter_terrain_pyramid(
     gives after it opened) is skipped and the next one is rendered, when ``on_unreadable`` is given: it is called
     with the error. Without it the error raises. The zoom range and the tile count are checked before the first tile is
     rendered. One ``UserWarning`` at the end (or when the consumer closes the generator early) gives the number of
-    clamped pixels rendered, when it is above zero.
+    clamped pixels rendered, when it is above zero, and one more the number of pixels that had no source height and took
+    ``nodata_height`` (of all the pixels rendered), when any did.
     A source with no CRS yields nothing. Arguments are as ``terrain_args`` returns them.
     ``root`` (``'z/x/y'`` or a triple) restricts the pyramid to the tiles at or below that tile, as for
     ``xyz.iter_pyramid``.
@@ -441,12 +465,12 @@ def iter_terrain_pyramid(
         total += xyz._zoom_tile_count(west, south, east, north, z, root)
         if total > xyz.MAX_TILE_COUNT:
             xyz._raise_count(lo, hi, fn=_PYRAMID, fix=True)
-    clamped_total = 0
+    clamped_total = filled_total = pixels_total = 0
     try:
         for z in range(lo, hi + 1):
             for t in xyz._zoom_tiles(west, south, east, north, z, root):
                 try:
-                    data, clamped = render_terrain_tile(
+                    data, clamped, filled = render_terrain_tile(
                         ds,
                         t.z,
                         t.x,
@@ -457,6 +481,7 @@ def iter_terrain_pyramid(
                         resampling,
                         nodata_height,
                         vertical_scale,
+                        counts=True,
                     )
                 except Exception as exc:  # noqa: BLE001
                     # only GDAL's failure to read the source is skipped
@@ -467,6 +492,8 @@ def iter_terrain_pyramid(
                 if data is None:
                     continue
                 clamped_total += clamped
+                filled_total += filled
+                pixels_total += int(size) * int(size)
                 yield (t.z, t.x, t.y, data)
     finally:
         # also when the consumer stops early: the warning counts what was rendered
@@ -475,6 +502,12 @@ def iter_terrain_pyramid(
                 f"{_PYRAMID}: {clamped_total} pixels were outside the {encoding} height range "
                 f"{RANGE[encoding][0]} to {RANGE[encoding][1]} m and were clamped. "
                 "Fix: use the other encoding or a smaller vertical_scale",
+                UserWarning,
+                stacklevel=2,
+            )
+        if filled_total > 0:
+            warnings.warn(
+                nodata_message(_PYRAMID, filled_total, pixels_total, nodata_height),
                 UserWarning,
                 stacklevel=2,
             )

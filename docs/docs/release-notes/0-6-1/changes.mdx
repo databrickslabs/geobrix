@@ -183,6 +183,13 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - The JVM level of `gbx_rst_tilexyz` still gives a transparent image for such a materialized tile. The session and Unity Catalog levels raise.
   - A materialized tile over the cap now raises `WindowOverReadCap`, a `ValueError` as before.
 
+### Terrain pixels with no height {#raster-terrain-nodata}
+
+- **`gbx_rst_terrainxyz` and `gbx_rst_terrainpyramid` warn when a pixel had no height and took `nodata_height`.**
+  - The warning gives how many pixels of how many, and a Fix: lay a coarser DEM under the source (`mint_vrt` with it first), or pass `nodata_height`.
+  - Before, the fill was silent. A DEM with holes or a ragged edge gave 0 m pits that a 3D viewer draws as cliffs.
+  - The tiles are the same as before. The pyramid warns once per call, and the single-tile function once per worker.
+
 ### A file that cannot be read {#raster-fromfile-window}
 
 - **`gbx_rst_fromfile` gives NULL only for a file it cannot read.**

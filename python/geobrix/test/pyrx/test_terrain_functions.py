@@ -95,3 +95,17 @@ def test_a_failure_of_the_render_that_is_not_gdals_still_raises(monkeypatch):
     udtf = getattr(fx._RstTerrainPyramidUDTF, "_f", fx._RstTerrainPyramidUDTF)
     with pytest.raises(RuntimeError, match="render failed"):
         list(udtf._cls().eval(_truncated(), 11, 11, None, None, 64))
+
+
+def test_a_fill_warns_once_per_function_in_a_process_and_names_n_and_m(monkeypatch):
+    monkeypatch.setattr(fx, "_TERRAIN_FILL_WARNED", set())
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        for n in (37, 12):
+            fx._warn_terrain_filled("gbx_rst_terrainxyz", n, 65536, 0.0)
+        fx._warn_terrain_filled(
+            "gbx_rst_terrainpyramid", 0, 65536, 0.0
+        )  # nothing filled: no warning
+    texts = [str(w.message) for w in caught]
+    assert texts == ["gbx_rst_terrainxyz: 37 pixels of 65536 had no height and took nodata_height=0.0 m. "
+                     "Fix: lay a coarser DEM under the source (mint_vrt with it first) so every pixel has a height, or pass nodata_height"]  # fmt: skip

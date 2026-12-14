@@ -5509,6 +5509,7 @@ Terrain output differs from `gbx_rst_tilexyz` in four ways:
 
 - **The values are heights, not display colours.** The warp resamples the heights as floating-point numbers, then packs them. There is no contrast rescale. The height is `(raw × band scale + band offset) × vertical_scale`, from band 1.
 - **There is no alpha band.** A pixel with no height takes `nodata_height`, 0 m by default. That covers a source NoData value, a NaN, a masked pixel and a pixel outside the raster.
+- **Lay a coarser DEM under a DEM with holes.** A pixel with no height takes `nodata_height` (0 m by default), which a 3D viewer draws as a pit or a cliff beside the ground. A transparent pixel is no way out: terrain-RGB 0, 0, 0 reads as -10,000 m. Mosaic a coarser DEM first and the fine DEM on top (`mint_vrt([coarse, fine])`), so every pixel has a height. When any pixel took `nodata_height`, one warning gives how many pixels of how many, with that `Fix:`.
 - **JPEG raises.** Lossy compression corrupts heights. Use `PNG` or `WEBP`.
 - **An empty tile gives NULL, never a transparent image.** A tile outside the DEM, with no valid height, or that cannot be read gives NULL. A filled image would reach a client as a real 0 m surface. A DEM decoded over the read cap is not one of these. Both functions raise with a `Fix:`: read a window with `gbx_rst_fromfile` and a `geom`, or cut it with `gbx_rst_retile`.
 
@@ -5553,6 +5554,8 @@ Rows: `z` `INT`, `x` `INT`, `y` `INT`, `bytes` `BINARY`.
 Render every web-mercator XYZ tile that a DEM touches, across a range of zoom levels, as terrain images. Call it as a table function: `FROM t, LATERAL gbx_rst_terrainpyramid(...)`. The columns are `z`, `x`, `y` and `bytes`, the shape that [`gbx_tiles_write`](./tiles-functions#gbx_tiles_write) takes. Each tile is rendered as `gbx_rst_terrainxyz` renders it.
 
 A tile with no height gives no row. In a [tile table](../writers/tile-tables), a missing row means an empty tile. A zoom range above 20 or more than 1,000,000 candidate tiles raises with a `Fix:`.
+
+**Lay a coarser DEM under a DEM with holes.** A pixel with no height takes `nodata_height` (0 m by default), which a 3D viewer draws as a pit or a cliff beside the ground. A transparent pixel is no way out: terrain-RGB 0, 0, 0 reads as -10,000 m. Mosaic a coarser DEM first and the fine DEM on top (`mint_vrt([coarse, fine])`), so every pixel has a height. When any pixel took `nodata_height`, one warning gives how many pixels of how many, with that `Fix:`.
 
 Pass `root_z`, `root_x` and `root_y` to render only the tiles at or below one tile, as for [`gbx_rst_xyzpyramid`](#rst_xyzpyramid). A DEM window read with a margin then renders the tiles it owns and not the margin's. The tiles are the same bytes as in the whole pyramid, and the tile-count guard counts only the tiles under the root.
 

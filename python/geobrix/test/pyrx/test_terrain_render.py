@@ -675,3 +675,84 @@ def test_utm_source_matches_float_reproject(backend, tmp_path, enc):
     ok = np.isfinite(ref)
     assert np.abs(got[ok] - ref[ok]).max() <= T.STEP[enc] + WARP_ATOL
     assert (got[~ok] == -1.0).all()
+
+
+# --- pixels with no height take nodata_height: counted, and said ------------------------------------------------------
+def _half_nodata(tmp_path):
+    z, x, y = 10, 512, 341
+    west, south, east, north = xyz._TMS.bounds(morecantile.Tile(x, y, z))
+    pad, res = 0.05, 0.001
+    cols, rows = int(round((east - west + 2 * pad) / res)), int(
+        round((north - south + 2 * pad) / res)
+    )
+    lon0, lat0 = west - pad, north + pad
+    lon = lon0 + (np.arange(cols) + 0.5) * res
+    arr = np.tile(200.0 + 1000.0 * (lon - west), (rows, 1)).astype("float32")
+    arr[:, lon < (west + east) / 2] = -32768.0
+    return _write(
+        tmp_path / "dem.tif",
+        arr,
+        "EPSG:4326",
+        from_origin(lon0, lat0, res, res),
+        nodata=-32768.0,
+    ), (z, x, y)
+
+
+def test_the_pixels_that_took_nodata_height_are_counted(backend, tmp_path):
+    path, (z, x, y) = _half_nodata(tmp_path)
+    with rasterio.open(path) as ds:
+        data, clamped, filled = T.render_terrain_tile(
+            ds, z, x, y, "terrain-rgb", "PNG", 128, "bilinear", 0.0, 1.0, counts=True
+        )
+        got = _decode(data, "terrain-rgb")
+        assert clamped == 0 and filled == int(
+            np.count_nonzero(np.abs(got) <= T.STEP["terrain-rgb"])
+        )
+        assert 0.3 * 128 * 128 < filled < 0.7 * 128 * 128  # about the west half
+        assert (
+            T.render_terrain_tile(
+                ds, z, x, y, "terrain-rgb", "PNG", 128, "bilinear", 0.0, 1.0
+            )[1]
+            == 0
+        )  # the 2-tuple stays
+
+
+def test_a_pyramid_that_filled_pixels_says_how_many_of_how_many_and_how_to_avoid_it(
+    backend, tmp_path
+):
+    path, (z, x, y) = _half_nodata(tmp_path)
+    with rasterio.open(path) as ds, warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        rows = list(
+            T.iter_terrain_pyramid(
+                ds, z, z, "terrain-rgb", "PNG", 128, "bilinear", 0.0, 1.0
+            )
+        )
+    texts = [str(w.message) for w in caught if "had no height" in str(w.message)]
+    assert rows and len(texts) == 1
+    n, m = re.search(
+        r"(\d+) pixels of (\d+) had no height and took nodata_height=0\.0 m", texts[0]
+    ).groups()
+    assert 0 < int(n) < int(m) and int(m) == len(rows) * 128 * 128
+    assert "Fix: lay a coarser DEM under the source" in texts[0]
+
+
+def test_a_pyramid_with_a_height_for_every_pixel_says_nothing(backend, tmp_path):
+    path = _planar(tmp_path)
+    with rasterio.open(path) as ds, warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        rows = list(
+            T.iter_terrain_pyramid(
+                ds,
+                TILE[0],
+                TILE[0],
+                "terrain-rgb",
+                "PNG",
+                256,
+                "bilinear",
+                0.0,
+                1.0,
+                root=TILE,
+            )
+        )
+    assert rows and not [w for w in caught if "had no height" in str(w.message)]

@@ -438,11 +438,11 @@ agent-genie:
   # The question the agent panel starts with; the presenter can edit it. It covers the whole basin, where the answer has rows.
   prompt: Which watersheds have wells on slopes over 10% and gauges that are falling?
   # A second question the presenter can click to put in the box. {lease} is the lease on the switch, named as the switch names it
-  # ("Lease A: basin floor" or "Lease B: Pecos breaks"). The answer follows which gauges are falling, so it can be empty; the note says an empty table is a valid answer.
+  # ("Lease A: basin floor" or "Lease B: Pecos breaks"). It reads the change tables, so each lease answers with nine pads and their distance to a pipeline.
   followup:
     label: Ask it for this lease
-    prompt: Wells in {lease} on slopes over 10% inside watersheds whose gauges are falling.
-    note: The falling gauges are pinned to the replay file, so the answer is the same on every run. An empty table is still a valid answer, and the agent says so.
+    prompt: New pads on {lease} since 2012 with no well within 100 m, and how far is each from the nearest pipeline?
+    note: The pads are the new ground of the change act that has a pad's shape and no well within 100 m, nine on each lease. The pipeline distances are measured on an equal-area projection.
   claims:
     - text: Genie lets users ask data questions in natural language, with answers grounded in the organization's data and governed through Unity Catalog.
       source: https://docs.databricks.com/aws/en/genie/

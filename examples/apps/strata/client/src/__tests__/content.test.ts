@@ -106,15 +106,15 @@ describe("the engine lines and the agent question", () => {
     expect(explainers["agent-genie"].prompt).toBe("Which watersheds have wells on slopes over 10% and gauges that are falling?");
   });
 
-  test("the lease question is the follow-up, and its note says an empty answer is a valid one", () => {
+  test("the lease question is the follow-up: the new pads of the change act, which have an answer on both leases", () => {
     const f = explainers["agent-genie"].followup!;
-    expect(f.prompt).toBe("Wells in {lease} on slopes over 10% inside watersheds whose gauges are falling.");
+    expect(f.prompt).toBe("New pads on {lease} since 2012 with no well within 100 m, and how far is each from the nearest pipeline?");
     // {lease} becomes the name of the lease on the switch, so the question reads as the story says it.
-    expect(leaseQuestion(f.prompt, AOIS.hero.label)).toBe("Wells in Lease A: basin floor on slopes over 10% inside watersheds whose gauges are falling.");
-    expect(leaseQuestion(f.prompt, AOIS.escarpment.label)).toBe("Wells in Lease B: Pecos breaks on slopes over 10% inside watersheds whose gauges are falling.");
-    // The trend is pinned to the replay file, so the note says the answer holds from run to run; it does not say which leases have a falling gauge near them.
-    expect(f.note).toBe("The falling gauges are pinned to the replay file, so the answer is the same on every run. An empty table is still a valid answer, and the agent says so.");
-    expect(f.note).not.toMatch(/either lease/);
+    expect(leaseQuestion(f.prompt, AOIS.hero.label)).toBe("New pads on Lease A: basin floor since 2012 with no well within 100 m, and how far is each from the nearest pipeline?");
+    expect(leaseQuestion(f.prompt, AOIS.escarpment.label)).toBe("New pads on Lease B: Pecos breaks since 2012 with no well within 100 m, and how far is each from the nearest pipeline?");
+    // It reads the change tables, not the trend of the gauges, so the note says what the nine pads are and does not promise an empty table.
+    expect(f.note).toBe("The pads are the new ground of the change act that has a pad's shape and no well within 100 m, nine on each lease. The pipeline distances are measured on an equal-area projection.");
+    expect(f.note).not.toMatch(/empty|falling/);
     expect(f.prompt).not.toBe(explainers["agent-genie"].prompt);
   });
 

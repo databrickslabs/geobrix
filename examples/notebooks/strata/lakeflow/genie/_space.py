@@ -12,15 +12,15 @@ ESCARPMENT_AOI_WKT = "POLYGON((-103.86 31.88, -103.82 31.88, -103.82 31.92, -103
 
 # the question of the agent act, as the app asks it: for each of the two leases, and for the whole basin
 QUESTIONS = {
-    "hero": "Wells in Lease A: basin floor on slopes over 10% inside watersheds whose gauges are falling.",
-    "escarpment": "Wells in Lease B: Pecos breaks on slopes over 10% inside watersheds whose gauges are falling.",
+    "hero": "New pads on Lease A: basin floor since 2012 with no well within 100 m, and how far is each from the nearest pipeline?",
+    "escarpment": "New pads on Lease B: Pecos breaks since 2012 with no well within 100 m, and how far is each from the nearest pipeline?",
     "basin": "Which watersheds have wells on slopes over 10% and gauges that are falling?",
 }
 # Genie takes at most this many instructions: each attached function, each example and the text block count
 INSTRUCTION_LIMIT = 100
 
 # the tables of the space (all in the Strata schema) and its functions (the gold ones, in the Strata schema)
-TABLES = ["assets", "wells", "silver_federal_land", "silver_public_land", "silver_pipelines", "silver_roads", "silver_watersheds", "gauges_latest", "rasters", "aoi_raster_stats_preset"]
+TABLES = ["assets", "wells", "silver_federal_land", "silver_public_land", "silver_pipelines", "silver_roads", "silver_watersheds", "gauges_latest", "rasters", "aoi_raster_stats_preset", "change_polygons", "change_summary"]
 FUNCTIONS = ["screen_aoi", "wells_on_slope", "steep_wells_by_watershed", "assets_near", "latest_readings", "aoi_raster_stats"]
 # At a scale tier (the pipeline built the silver_scale_* tables, the scale job screened them), the space also reads the statewide layers and the
 # screening of the seven-county footprint. `genie_task.py` adds them when the tables are there, so a hero workspace keeps the space above.
@@ -65,9 +65,9 @@ Use the functions before the tables. They do the spatial work and return plain c
 - {s}.latest_readings(aoi_wkt): the newest reading of each stream gauge in an area; NULL for all gauges.
 - {s}.aoi_raster_stats(aoi_wkt): slope, disturbance and elevation metrics of an area. It takes 10 to 50 seconds; for Lease A or Lease B read {s}.aoi_raster_stats_preset instead (columns aoi_name, metric, value, unit).
 
-Tables: wells (Texas and New Mexico, one row each, status in a common vocabulary: Active, Permitted, Shut-in, Plugged, Dry Hole, Cancelled, Unknown), assets (the registry: one row for each source layer, with its format, CRS and vertex counts), silver_federal_land (federal land only), silver_public_land (public and trust land: federal, New Mexico State Trust, Texas Permanent School Fund and University Lands, with owner_class, owner_name, state and acres; owner_class 'TX PSF minerals (surface sold)' is mineral estate under private surface, not surface ownership; Texas has little federal land, so for Texas use this table), silver_pipelines, silver_roads, silver_watersheds (huc_level 4, 8 or 12), gauges_latest (one row for each stream gauge, with trend rising, falling or flat) and rasters (one row for each raster file: kind naip, dem, slope or nlcd, with its footprint; never select the file column).
+Tables: wells (Texas and New Mexico, one row each, status in a common vocabulary: Active, Permitted, Shut-in, Plugged, Dry Hole, Cancelled, Unknown), assets (the registry: one row for each source layer, with its format, CRS and vertex counts), silver_federal_land (federal land only), silver_public_land (public and trust land: federal, New Mexico State Trust, Texas Permanent School Fund and University Lands, with owner_class, owner_name, state and acres; owner_class 'TX PSF minerals (surface sold)' is mineral estate under private surface, not surface ownership; Texas has little federal land, so for Texas use this table), silver_pipelines, silver_roads, silver_watersheds (huc_level 4, 8 or 12), gauges_latest (one row for each stream gauge, with trend rising, falling or flat), change_polygons (the ground that is new since the oldest 4-band NAIP flight, 2012, in the newest, 2024: one row for each patch, with geometry, acres, first_year, last_year, is_pad for a cleared pad, has_well_100m, nearest_well_m and window_name; a pad is on a lease when the centroid of its geometry is inside the lease polygon: st_contains(<lease polygon>, st_centroid(geometry))), change_summary (one row for each lease: disturbed_acres_new, new_pads, pads_without_well_100m) and rasters (one row for each raster file: kind naip, dem, slope or nlcd, with its footprint; never select the file column).
 
-Rules: geometry columns are GEOMETRY(4326). Use st_intersects, st_distancesphere or the functions, and never compare geometry with =. A trend is falling only when gauges_latest.trend = 'falling'. Round areas and lengths to two decimals. When a function returns no rows, say that nothing matched; do not invent numbers. Return the rows the query gives and nothing else: never add a row of your own (no UNION ALL of a message row such as 'nothing matched'), so an empty answer is an empty table."""
+Rules: geometry columns are GEOMETRY(4326). Use st_intersects, st_distancesphere (it takes points only) or the functions; for the distance of a patch or a well to a line, a pipeline or a road, use st_distance on geometry transformed to EPSG:5070 (metres), and never compare geometry with =. A trend is falling only when gauges_latest.trend = 'falling'. Round areas and lengths to two decimals. When a function returns no rows, say that nothing matched; do not invent numbers. Return the rows the query gives and nothing else: never add a row of your own (no UNION ALL of a message row such as 'nothing matched'), so an empty answer is an empty table."""
 
 
 def examples(s, scale=False):
@@ -76,18 +76,21 @@ def examples(s, scale=False):
     return _hero_examples(s) + (extra if scale else [])
 
 
+def _new_pads_sql(s, wkt):
+    """The new pads of a lease with no well within 100 m, and the distance of each to the nearest pipeline, nearest first."""
+    return (
+        f"WITH pads AS (SELECT id, acres, first_year, last_year, nearest_well_m, st_transform(st_centroid(geometry), 5070) AS c "
+        f"FROM {s}.change_polygons WHERE is_pad AND NOT has_well_100m AND st_contains(st_geomfromtext('{wkt}', 4326), st_centroid(geometry))) "
+        f"SELECT p.id, round(p.acres, 2) AS acres, p.first_year, p.last_year, round(p.nearest_well_m) AS nearest_well_m, "
+        f"round(min(st_distance(p.c, st_transform(l.geom, 5070)))) AS nearest_pipeline_m "
+        f"FROM pads p CROSS JOIN {s}.silver_pipelines l GROUP BY p.id, p.acres, p.first_year, p.last_year, p.nearest_well_m ORDER BY nearest_pipeline_m"
+    )
+
+
 def _hero_examples(s):
     return [
-        (
-            QUESTIONS["hero"],
-            f"SELECT well_id, state, operator, status, round(slope_pct, 1) AS slope_pct, huc12, watershed, gauges_falling "
-            f"FROM {s}.wells_on_slope('{HERO_AOI_WKT}', 10) WHERE gauges_falling > 0 ORDER BY slope_pct DESC",
-        ),
-        (
-            QUESTIONS["escarpment"],
-            f"SELECT well_id, state, operator, status, round(slope_pct, 1) AS slope_pct, huc12, watershed, gauges_falling "
-            f"FROM {s}.wells_on_slope('{ESCARPMENT_AOI_WKT}', 10) WHERE gauges_falling > 0 ORDER BY slope_pct DESC",
-        ),
+        (QUESTIONS["hero"], _new_pads_sql(s, HERO_AOI_WKT)),
+        (QUESTIONS["escarpment"], _new_pads_sql(s, ESCARPMENT_AOI_WKT)),
         (
             QUESTIONS["basin"],
             f"SELECT huc12, watershed, gauges_falling, wells_total, wells_steep, round(max_slope_pct, 1) AS max_slope_pct "

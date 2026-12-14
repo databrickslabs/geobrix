@@ -359,10 +359,10 @@ describe("the agent panel", () => {
     mount(<Agent overMap ask={(async () => answer) as never} />);
     const box = container.querySelector("textarea") as HTMLTextAreaElement;
     await click(byText("button", /Ask it for this lease/));
-    expect(box.value).toBe("Wells in Lease A: basin floor on slopes over 10% inside watersheds whose gauges are falling.");
+    expect(box.value).toBe("New pads on Lease A: basin floor since 2012 with no well within 100 m, and how far is each from the nearest pipeline?");
     act(() => chooseLease("escarpment"));
     await click(byText("button", /Ask it for this lease/));
-    expect(box.value).toBe("Wells in Lease B: Pecos breaks on slopes over 10% inside watersheds whose gauges are falling.");
+    expect(box.value).toBe("New pads on Lease B: Pecos breaks since 2012 with no well within 100 m, and how far is each from the nearest pipeline?");
     act(() => drawnAoi.set({ corners: SQUARE, wkt: DRAWN_WKT, areaKm2: 24 }));
     expect(byText("button", /Ask it for this lease/)).toBeUndefined();
     expect(container.querySelector(".agent-followup")).toBeNull();
@@ -371,20 +371,19 @@ describe("the agent panel", () => {
     expect(byText("button", /Ask it for this lease/)).toBeTruthy();
   });
 
-  test("the lease question is one click away, goes in the box, and its note says the empty answer is right", async () => {
-    const ask = vi.fn(async (_q: string) => ({ sql: "SELECT 1", text: "No wells matched.", columns: ["well_id", "slope_pct"], rows: [] as (string | null)[][] }));
+  test("the lease question is one click away, goes in the box, and its answer is the table of the new pads", async () => {
+    const pads = [["chg_pad_window_0173", "3.08", "36"], ["chg_pad_window_0160", "4.59", "83"], ["chg_pad_window_0177", "4.34", "267"]];
+    const ask = vi.fn(async (_q: string) => ({ sql: "SELECT 1", text: "Lease A has nine new pads.", columns: ["id", "acres", "nearest_pipeline_m"], rows: pads as (string | null)[][] }));
     mount(<Agent overMap ask={ask} />);
     const box = container.querySelector("textarea") as HTMLTextAreaElement;
-    expect(container.querySelector(".agent-followup")?.textContent).toContain("An empty table is still a valid answer, and the agent says so.");
+    expect(container.querySelector(".agent-followup")?.textContent).toContain("nine on each lease");
     await click(byText("button", /Ask it for this lease/));
-    expect(box.value).toBe("Wells in Lease A: basin floor on slopes over 10% inside watersheds whose gauges are falling.");
+    expect(box.value).toBe("New pads on Lease A: basin floor since 2012 with no well within 100 m, and how far is each from the nearest pipeline?");
     expect(ask).not.toHaveBeenCalled();
     await click(byText("button", /^Ask$/));
-    expect(ask.mock.calls[0][0]).toBe("Wells in Lease A: basin floor on slopes over 10% inside watersheds whose gauges are falling.");
-    // An empty answer is said as one: not "the answer appears here", and not a blank.
-    expect(container.querySelectorAll("tbody tr")).toHaveLength(0);
-    expect(container.querySelector(".panel-note")?.textContent).toBe("No rows: nothing matches.");
-    expect(container.querySelector(".agent-text")?.textContent).toBe("No wells matched.");
+    expect(ask.mock.calls[0][0]).toBe("New pads on Lease A: basin floor since 2012 with no well within 100 m, and how far is each from the nearest pipeline?");
+    expect(container.querySelectorAll("tbody tr")).toHaveLength(3);
+    expect(container.querySelector(".agent-text")?.textContent).toBe("Lease A has nine new pads.");
   });
 
   test("the follow-up button is off while a question is out", async () => {

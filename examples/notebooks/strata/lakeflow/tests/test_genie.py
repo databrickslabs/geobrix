@@ -25,8 +25,9 @@ def test_the_preset_areas_are_the_ones_of_the_land_task():
 
 def test_the_agent_question_is_asked_for_each_lease_and_for_the_basin():
     assert set(SP.QUESTIONS) == {"hero", "escarpment", "basin"}
-    assert SP.QUESTIONS["hero"] == "Wells in Lease A: basin floor on slopes over 10% inside watersheds whose gauges are falling."
-    assert SP.QUESTIONS["escarpment"] == "Wells in Lease B: Pecos breaks on slopes over 10% inside watersheds whose gauges are falling."
+    # the lease question has an answer on both leases (nine new pads with no well within 100 m on each): it does not depend on which gauges fall
+    assert SP.QUESTIONS["hero"] == "New pads on Lease A: basin floor since 2012 with no well within 100 m, and how far is each from the nearest pipeline?"
+    assert SP.QUESTIONS["escarpment"] == "New pads on Lease B: Pecos breaks since 2012 with no well within 100 m, and how far is each from the nearest pipeline?"
     assert SP.QUESTIONS["basin"] == "Which watersheds have wells on slopes over 10% and gauges that are falling?"
 
 
@@ -34,8 +35,11 @@ def test_the_examples_answer_each_question_with_the_function_made_for_it():
     ex = dict(SP.examples(S))
     assert len(ex) == 6
     hero, esc, basin = ex[SP.QUESTIONS["hero"]], ex[SP.QUESTIONS["escarpment"]], ex[SP.QUESTIONS["basin"]]
-    assert SP.HERO_AOI_WKT in hero and "wells_on_slope" in hero and "gauges_falling > 0" in hero and SP.ESCARPMENT_AOI_WKT not in hero
-    assert SP.ESCARPMENT_AOI_WKT in esc and "wells_on_slope" in esc and SP.HERO_AOI_WKT not in esc
+    for sql, own, other in ((hero, SP.HERO_AOI_WKT, SP.ESCARPMENT_AOI_WKT), (esc, SP.ESCARPMENT_AOI_WKT, SP.HERO_AOI_WKT)):
+        assert own in sql and other not in sql
+        assert f"{S}.change_polygons" in sql and f"{S}.silver_pipelines" in sql and "is_pad AND NOT has_well_100m" in sql
+        assert "st_contains(st_geomfromtext(" in sql and "st_centroid(geometry)" in sql  # the pad is on the lease by its centroid, as change_summary counts it
+        assert "st_distance(" in sql and "5070" in sql and "st_distancesphere" not in sql  # st_distancesphere takes points, a pipeline is a line
     # the basin question names no lease: no polygon, and the basin-wide function
     assert "steep_wells_by_watershed(10)" in basin and "wells_steep > 0" in basin and "POLYGON" not in basin
 

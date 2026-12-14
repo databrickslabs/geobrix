@@ -161,7 +161,7 @@ test.describe("drawing an area", () => {
     await page.evaluate(() => (window.location.hash = "#agent/0"));
     await expect(page.locator(".app")).toHaveAttribute("data-step", "agent-genie");
     await page.locator("button.btn", { hasText: /Ask it for this lease/ }).click();
-    await expect(page.locator(".agent textarea")).toHaveValue("Wells in Lease B: Pecos breaks on slopes over 10% inside watersheds whose gauges are falling.");
+    await expect(page.locator(".agent textarea")).toHaveValue("New pads on Lease B: Pecos breaks since 2012 with no well within 100 m, and how far is each from the nearest pipeline?");
     await page.request.get("/dev/engine?screen=900");
     expect(w.errors, "console errors").toEqual([]);
   });

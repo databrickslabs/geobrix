@@ -158,22 +158,49 @@ export interface FakeGenieAnswer {
 }
 
 /**
- * The follow-up question (a lease by name, or `this AOI`): no falling gauge is near either lease, so there are no rows.
- * The SQL is the call the space wrote for "Wells in Lease A: basin floor ...", with the lease polygon left out.
+ * The follow-up question (a lease by name, or `this AOI`): the new pads of the change act on the lease that have no well within 100 m,
+ * and the distance of each to the nearest pipeline. Each lease has nine. The SQL is the call the space wrote, with the lease polygon left
+ * out, and the rows are its answer on the dev workspace.
  */
-const AOI_ANSWER: FakeGenieAnswer = {
-  title: "Wells on slopes over 10% in watersheds with falling gauges",
-  description: "Wells in the lease on slopes steeper than 10%, in watersheds where stream gauges show a falling trend, steepest first.",
-  sql: [
-    "SELECT `well_id`, `state`, `operator`, `status`, ROUND(`slope_pct`, 1) AS `slope_pct`, `huc12`, `watershed`, `gauges_falling`",
-    "FROM strata.wells_on_slope('<the lease polygon>', 10)",
-    "WHERE `gauges_falling` > 0",
-    "ORDER BY `slope_pct` DESC",
-  ].join("\n"),
-  text: "There were no wells returned for this lease that are on slopes over 10% and located in watersheds with falling gauges. Nothing matched those conditions.",
-  columns: ["well_id", "state", "operator", "status", "slope_pct", "huc12", "watershed", "gauges_falling"],
-  rows: [],
-};
+const PADS_COLUMNS = ["id", "acres", "first_year", "last_year", "nearest_well_m", "nearest_pipeline_m"];
+const PADS_SQL = [
+  "WITH pads AS (SELECT id, acres, first_year, last_year, nearest_well_m, st_transform(st_centroid(geometry), 5070) AS c",
+  "  FROM strata.change_polygons WHERE is_pad AND NOT has_well_100m AND st_contains(<the lease polygon>, st_centroid(geometry)))",
+  "SELECT p.id, ROUND(p.acres, 2) AS acres, p.first_year, p.last_year, ROUND(p.nearest_well_m) AS nearest_well_m,",
+  "  ROUND(MIN(st_distance(p.c, st_transform(l.geom, 5070)))) AS nearest_pipeline_m",
+  "FROM pads p CROSS JOIN strata.silver_pipelines l GROUP BY p.id, p.acres, p.first_year, p.last_year, p.nearest_well_m",
+  "ORDER BY nearest_pipeline_m",
+].join("\n");
+const padsAnswer = (lease: string, rows: string[][]): FakeGenieAnswer => ({
+  title: "New pads with no well within 100 m, and their distance to a pipeline",
+  description: "Pads that appeared on the lease between the 2012 and 2024 flights with no well within 100 m, nearest pipeline first.",
+  sql: PADS_SQL,
+  text: `${lease} has nine new pads since 2012 with no well within 100 m. The nearest is ${rows[0][5]} m from a pipeline and the farthest ${rows[rows.length - 1][5]} m.`,
+  columns: PADS_COLUMNS,
+  rows,
+});
+const LEASE_A_PADS = padsAnswer("Lease A", [
+    ["chg_pad_window_0173", "3.08", "2012", "2024", "303", "36"],
+    ["chg_pad_window_0160", "4.59", "2012", "2024", "119", "83"],
+    ["chg_pad_window_0177", "4.34", "2012", "2024", "207", "267"],
+    ["chg_pad_window_0183", "4.86", "2012", "2024", "860", "336"],
+    ["chg_pad_window_0174", "2.27", "2012", "2024", "826", "557"],
+    ["chg_pad_window_0176", "1.86", "2012", "2024", "613", "772"],
+    ["chg_pad_window_0142", "1.06", "2012", "2024", "365", "993"],
+    ["chg_pad_window_0153", "2.11", "2012", "2024", "211", "1403"],
+    ["chg_pad_window_0165", "2.71", "2012", "2024", "151", "1412"],
+  ]);
+const LEASE_B_PADS = padsAnswer("Lease B", [
+    ["chg_escarpment_0179", "2.19", "2012", "2024", "149", "32"],
+    ["chg_escarpment_0178", "1.81", "2012", "2024", "198", "82"],
+    ["chg_escarpment_0207", "4.42", "2012", "2024", "168", "234"],
+    ["chg_escarpment_0376", "1.14", "2012", "2024", "172", "326"],
+    ["chg_escarpment_0196", "1.01", "2012", "2024", "118", "800"],
+    ["chg_escarpment_0256", "3.68", "2012", "2024", "193", "1258"],
+    ["chg_escarpment_0379", "2.35", "2012", "2024", "196", "1340"],
+    ["chg_escarpment_0552", "2.07", "2012", "2024", "124", "1629"],
+    ["chg_escarpment_0349", "1.86", "2012", "2024", "161", "1920"],
+  ]);
 
 /**
  * The basin-wide question: the watersheds that have a falling gauge, with their wells on slopes over 10%. The SQL is the
@@ -197,7 +224,8 @@ const BASIN_ANSWER: FakeGenieAnswer = {
 
 /** The question of the story is basin-wide; the one that names a lease ("Lease A: basin floor", "Lease B: Pecos breaks") is the follow-up. */
 export function fakeGenieAnswer(question: string): FakeGenieAnswer {
-  return /\b(this (AOI|lease)|Lease [AB])\b/i.test(question) ? AOI_ANSWER : BASIN_ANSWER;
+  if (/\bLease B\b/i.test(question)) return LEASE_B_PADS;
+  return /\b(this (AOI|lease)|Lease A)\b/i.test(question) ? LEASE_A_PADS : BASIN_ANSWER;
 }
 
 /** The Genie plugin's route, with a canned answer to each of the two questions, streamed as server-sent events. */

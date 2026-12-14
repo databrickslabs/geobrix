@@ -2592,9 +2592,12 @@ resources:
                          "--preshow", "--strict"]
           environment_key: preshow_env
       environments:
+        # no wheel, so the check starts fast: the Postgres driver only (the Lakebase tile read)
         - environment_key: preshow_env
           spec:
             environment_version: "6"
+            dependencies:
+              - "psycopg[binary]>=3.2,<4"
 
     # Back to the opening state in under 2 minutes: the saved areas and the annotations cleared in Lakebase, the readings the app sent
     # deleted from telemetry_raw (the gauge history stays), and the replay stopped so the next start sends the file from its first line.

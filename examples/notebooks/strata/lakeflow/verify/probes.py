@@ -578,7 +578,7 @@ def check_mcp_info(w, spark, cfg):
 WARM_TILES = "SELECT tile_id, length(tile) AS bytes FROM {fq}.tiles_mvt WHERE tileset = 'vector_basin' AND z = 12 AND x BETWEEN 865 AND 870 AND y BETWEEN 1660 AND 1664"
 
 
-def warm_tile_read(w, wid, fq, wait_s=180, label="warehouse"):
+def warm_tile_read(w, wid, fq, wait_s=180, label="warehouse", statement=None, noun="a view of", of="", strict=False):
     """Starts the warehouse when it is stopped and waits until it runs, then reads a block of tiles twice, timed. Returns (ok, detail)."""
     wh = _warehouse(w, wid)
     if wh.get("state") not in ("RUNNING", "STARTING"):
@@ -592,21 +592,88 @@ def warm_tile_read(w, wid, fq, wait_s=180, label="warehouse"):
     times, rows = [], 0
     for _ in range(2):
         t1 = time.time()
-        r = w.statement_execution.execute_statement(statement=WARM_TILES.format(fq=fq), warehouse_id=wid, wait_timeout="50s")
+        r = w.statement_execution.execute_statement(statement=(statement or WARM_TILES).format(fq=fq), warehouse_id=wid, wait_timeout="50s")
         state = r.status.state.value if r.status and r.status.state else "?"
         if state != "SUCCEEDED":
             return False, f"{wh.get('name')}: the tile read ended {state}: {r.status.error.message if r.status and r.status.error else ''}"
         times.append(time.time() - t1)
         # RT answers as an Arrow attachment: no data_array, but the row count
         rows = (len(r.result.data_array) if r.result and r.result.data_array else (getattr(r.result, "row_count", None) or 0)) if r.result else 0
-    return True, f"{wh.get('name')} RUNNING: a view of {rows} tiles in {times[0]:.1f}s, again in {times[1]:.1f}s (the app waits {ENGINE_TIMEOUT_S} s)"
+    ok = not strict or (rows > 0 and times[1] <= ENGINE_TIMEOUT_S)  # strict: the second read must have rows and be within the app's wait
+    return ok, f"{wh.get('name')} RUNNING: {noun} {rows} tiles{of} in {times[0]:.1f}s, again in {times[1]:.1f}s (the app waits {ENGINE_TIMEOUT_S} s)"
 
 
 ENGINE_TIMEOUT_S = 1.5
 
 
+# The scale tier's NAIP (2.6 GB, 313,339 tiles) is the table a cold engine is slowest on: its first batched read of a view timed out on the SQL
+# warehouse on 2026-12-14. One read of twelve tiles at z14, a block 4 x 3 near the south edge of the hero lease's county.
+AOI_S_TILESET, AOI_S_TABLE, AOI_S_ZOOM, AOI_S_POINT = "naip_aoi_s", "scale_tiles_naip", 14, (-103.84, 31.95)
+
+
+def tile_xy(lon, lat, z):
+    """The XYZ tile that holds a point."""
+    import math
+
+    n = 2**z
+    return int((lon + 180) / 360 * n), int((1 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2 * n)
+
+
+def aoi_s_read(fq):
+    """The twelve-tile read of `naip_aoi_s` (`fq` is the table's schema: `catalog.schema` for Delta, the Postgres schema for Lakebase)."""
+    x0, y0 = tile_xy(*AOI_S_POINT, AOI_S_ZOOM)
+    return (
+        f"SELECT tile_id, length(tile) AS bytes FROM {fq}.{{table}} WHERE tileset = '{AOI_S_TILESET}' AND z = {AOI_S_ZOOM} "
+        f"AND x BETWEEN {x0} AND {x0 + 3} AND y BETWEEN {y0} AND {y0 + 2}"
+    )
+
+
+def warm_timed_reads(run, label, repeats=2, limit_s=ENGINE_TIMEOUT_S):
+    """`run()` returns the rows of one read. Reads `repeats` times, timed; `(ok, detail)`: green when it returns rows and the last read is within
+    `limit_s` (the app's wait), so the first read of the talk is not the first read on a cold engine."""
+    times, rows = [], 0
+    for _ in range(repeats):
+        t0 = time.time()
+        rows = run()
+        times.append(time.time() - t0)
+    ok = rows > 0 and times[-1] <= limit_s
+    note = "" if rows else "; no tile of it in the table"
+    return ok, f"{label}: {rows} tiles of {AOI_S_TILESET} in {times[0]:.1f}s, again in {times[-1]:.1f}s (the app waits {limit_s} s){note}"
+
+
+def warm_lakebase(w, cfg, connect=None):
+    """The same read on the Lakebase copy (`<pg schema>.scale_tiles_naip_sync`). `connect` is a Postgres connection factory (a fake in the tests)."""
+    if connect is None:
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        import sys
+
+        for d in (here, os.path.join(here, "serving"), os.path.join(here, "transformations")):
+            if d not in sys.path:
+                sys.path.insert(0, d)
+        import _serving
+        import serving_task
+
+        c = {"catalog": cfg["catalog"], "schema": cfg["schema"], "volume": cfg.get("volume", "data")}
+        lb = serving_task.Lakebase(w, cfg.get("lakebase_project") or "strata", "", "", _serving.lakebase_catalog_name(c, cfg.get("lakebase_catalog") or ""), log=lambda m: None, schema=cfg.get("lakebase_schema") or "")
+        lb.require_project()
+        lb.resolve()
+        connect, pg_schema = lb.connect, lb.pg_schema
+    else:
+        pg_schema = cfg.get("lakebase_schema") or "public"
+    sql = aoi_s_read(pg_schema).format(table=f"{AOI_S_TABLE}_sync")
+    with connect() as conn:
+        cur = conn.cursor()
+
+        def run():
+            cur.execute(sql)
+            return len(cur.fetchall())
+
+        return warm_timed_reads(run, "Lakebase")
+
+
 def check_tile_engines_warm(w, spark, cfg):
-    """The SQL warehouse and the RT warehouse each read the tiles of a view once, so the first view of the talk is not the first read on a cold engine."""
+    """The SQL warehouse, the RT warehouse and Lakebase each read the tiles of a view once, and the scale tier's NAIP once more, so the first
+    view of the talk is not the first read on a cold engine. A workspace without the scale tier's NAIP table has the second read as `info`."""
     fq = f"{cfg['catalog']}.{cfg['schema']}"
     out = []
     for name, key in (("tiles_dbsql", "warehouse_id"), ("tiles_rt", "rt_warehouse_id")):
@@ -617,6 +684,22 @@ def check_tile_engines_warm(w, spark, cfg):
             continue
         ok, detail = warm_tile_read(w, wid, fq)
         out.append(Check(name, "ok" if ok else "missing", detail))
+    try:
+        w.api_client.do("GET", f"/api/2.1/unity-catalog/tables/{fq}.{AOI_S_TABLE}")
+    except Exception:  # noqa: BLE001 - no scale tier here: nothing to warm
+        return out + [Check("naip_aoi_s", "info", f"no {AOI_S_TABLE} in {fq}: the scale tier's imagery is not on this workspace")]
+    statement = aoi_s_read(fq).format(table=AOI_S_TABLE)
+    for name, key, label in (("naip_aoi_s_dbsql", "warehouse_id", "strata-sql"), ("naip_aoi_s_rt", "rt_warehouse_id", "strata-rt")):
+        wid = cfg.get(key)
+        if not wid:
+            continue
+        ok, detail = warm_tile_read(w, wid, fq, statement=statement, noun="a block of", of=f" of {AOI_S_TILESET}", strict=True)
+        out.append(Check(name, "ok" if ok else "missing", detail, f"read {AOI_S_TILESET} once more (the pre-show again); if it stays over {ENGINE_TIMEOUT_S} s, the first map of the scale tier falls back to the Volume"))
+    try:
+        ok, detail = warm_lakebase(w, cfg)
+        out.append(Check("naip_aoi_s_lakebase", "ok" if ok else "missing", detail, f"read {AOI_S_TILESET} once more (the pre-show again); a Lakebase compute that scaled to zero wakes on the first read"))
+    except Exception as exc:  # noqa: BLE001
+        out.append(Check("naip_aoi_s_lakebase", "missing", _err(exc)))
     return out
 
 

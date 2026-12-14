@@ -139,3 +139,77 @@ def test_the_tile_warm_up_counts_the_rows_of_an_arrow_answer_from_rt():
     assert ok and "a view of 30 tiles" in detail  # RT: an Arrow attachment, no data_array
     ok, detail = probes.warm_tile_read(ws(N(data_array=[[1, 2]] * 7, row_count=7)), "wid", "c.s")
     assert ok and "a view of 7 tiles" in detail
+
+
+def test_the_naip_aoi_s_read_is_twelve_tiles_at_one_zoom_on_each_engine_s_table():
+    x0, y0 = probes.tile_xy(-103.84, 31.95, 14)
+    sql = probes.aoi_s_read("cat.strata").format(table="scale_tiles_naip")
+    assert f"FROM cat.strata.scale_tiles_naip WHERE tileset = 'naip_aoi_s' AND z = 14 AND x BETWEEN {x0} AND {x0 + 3} AND y BETWEEN {y0} AND {y0 + 2}" in sql
+    assert "tile_id" in sql and "length(tile)" in sql
+    # the Lakebase copy is the table with _sync, in the Postgres schema
+    assert probes.aoi_s_read("strata_lb").format(table="scale_tiles_naip_sync").startswith("SELECT tile_id, length(tile) AS bytes FROM strata_lb.scale_tiles_naip_sync")
+
+
+def test_a_timed_read_is_green_only_with_rows_and_a_warm_read_within_the_apps_wait():
+    seq = iter([12, 12])
+    ticks = iter([0.0, 2.0, 2.0, 2.3])  # the first read 2.0 s (cold), the second 0.3 s
+    import time as _t
+
+    real = _t.time
+    _t.time = lambda: next(ticks)
+    try:
+        ok, detail = probes.warm_timed_reads(lambda: next(seq), "Lakebase")
+    finally:
+        _t.time = real
+    assert ok and "12 tiles of naip_aoi_s in 2.0s, again in 0.3s" in detail
+    ok, detail = probes.warm_timed_reads(lambda: 0, "Lakebase")
+    assert not ok and "no tile of it" in detail
+    slow = iter([0.0, 2.0, 2.0, 4.0])
+    _t.time = lambda: next(slow)
+    try:
+        ok, _ = probes.warm_timed_reads(lambda: 12, "Lakebase")
+    finally:
+        _t.time = real
+    assert not ok  # the second read is still 2 s: over the 1.5 s the app waits
+
+
+def test_the_lakebase_warm_up_reads_the_synced_copy_through_a_connection():
+    from types import SimpleNamespace as N
+
+    seen = []
+
+    class Cur:
+        def execute(self, sql):
+            seen.append(sql)
+
+        def fetchall(self):
+            return [(i, 100) for i in range(12)]
+
+    class Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def cursor(self):
+            return Cur()
+
+    ok, detail = probes.warm_lakebase(N(), {"lakebase_schema": "strata_lb"}, connect=lambda: Conn())
+    assert ok and "Lakebase: 12 tiles of naip_aoi_s" in detail
+    assert len(seen) == 2 and all("FROM strata_lb.scale_tiles_naip_sync WHERE" in q for q in seen)
+
+
+def test_a_workspace_without_the_scale_naip_table_gets_an_info_row_not_a_red():
+    from types import SimpleNamespace as N
+
+    def do(method, path, *a, **k):
+        if "/tables/" in path:
+            raise RuntimeError("TABLE_DOES_NOT_EXIST")
+        return {"state": "RUNNING", "name": "wh"}
+
+    ok_resp = N(status=N(state=N(value="SUCCEEDED"), error=None), result=N(data_array=[[1, 2]] * 30, row_count=30))
+    w = N(api_client=N(do=do), statement_execution=N(execute_statement=lambda **kw: ok_resp))
+    got = probes.check_tile_engines_warm(w, None, {"catalog": "c", "schema": "s", "warehouse_id": "w1", "rt_warehouse_id": ""})
+    names = {c.name: c.status for c in got}
+    assert names["tiles_dbsql"] == "ok" and names["naip_aoi_s"] == "info"

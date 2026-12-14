@@ -54,7 +54,8 @@ def test_the_preshow_and_reset_jobs_install_no_wheel_so_they_start_fast():
     jobs = BUNDLE["resources"]["jobs"]
     pre = _tasks("strata_lf_preshow")["verify"]
     assert "--preshow" in pre["spark_python_task"]["parameters"] and "--strict" in pre["spark_python_task"]["parameters"]
-    assert "dependencies" not in jobs["strata_lf_preshow"]["environments"][0]["spec"]
+    # the Postgres driver for the Lakebase tile read, and no wheel
+    assert jobs["strata_lf_preshow"]["environments"][0]["spec"]["dependencies"] == ["psycopg[binary]>=3.2,<4"]
     reset = jobs["strata_lf_reset"]["environments"][0]["spec"]["dependencies"]
     assert all("gbx_wheel" not in d for d in reset) and any(d.startswith("psycopg") for d in reset)
     assert _tasks("strata_lf_reset")["reset"]["timeout_seconds"] <= 600
@@ -387,10 +388,17 @@ class _Statements:
         return types.SimpleNamespace(status=types.SimpleNamespace(state=types.SimpleNamespace(value=self.state), error=err), result=types.SimpleNamespace(data_array=data))
 
 
-def _warm_w(state="RUNNING", **kw):
+def _warm_w(state="RUNNING", scale=False, **kw):
     calls = []
+
+    def do(method, path, **k):
+        calls.append((method, path))
+        if "/unity-catalog/tables/" in path and not scale:
+            raise RuntimeError("TABLE_DOES_NOT_EXIST")  # no scale tier here
+        return {"id": "w", "name": "strata-x", "state": state, "warehouse_type": "PRO", "cluster_size": "2X-Small"}
+
     return types.SimpleNamespace(
-        api_client=types.SimpleNamespace(do=lambda method, path, **k: calls.append((method, path)) or {"id": "w", "name": "strata-x", "state": state, "warehouse_type": "PRO", "cluster_size": "2X-Small"}),
+        api_client=types.SimpleNamespace(do=do),
         statement_execution=_Statements(**kw),
         calls=calls,
     )
@@ -400,7 +408,7 @@ def test_each_warehouse_reads_the_tiles_of_a_view_twice_before_the_show():
     w = _warm_w()
     cfg = {"catalog": "c", "schema": "s", "warehouse_id": "sql1", "rt_warehouse_id": "rt1"}
     out = probes.check_tile_engines_warm(w, None, cfg)
-    assert [(c.name, c.status) for c in out] == [("tiles_dbsql", "ok"), ("tiles_rt", "ok")]
+    assert [(c.name, c.status) for c in out] == [("tiles_dbsql", "ok"), ("tiles_rt", "ok"), ("naip_aoi_s", "info")]
     assert "a view of 12 tiles in" in out[0].detail and "again in" in out[0].detail
     sent = w.statement_execution.sent
     assert [x[0] for x in sent] == ["sql1", "sql1", "rt1", "rt1"] and all("FROM c.s.tiles_mvt WHERE tileset = 'vector_basin'" in x[1] for x in sent)
@@ -415,4 +423,15 @@ def test_a_stopped_warehouse_is_started_and_a_failed_read_is_red_and_no_rt_wareh
     ok, detail = probes.warm_tile_read(bad, "sql1", "c.s")
     assert not ok and "ended FAILED" in detail
     out = probes.check_tile_engines_warm(_warm_w(), None, {"catalog": "c", "schema": "s", "warehouse_id": "sql1"})
-    assert [(c.name, c.status) for c in out] == [("tiles_dbsql", "ok"), ("tiles_rt", "info")]
+    assert [(c.name, c.status) for c in out] == [("tiles_dbsql", "ok"), ("tiles_rt", "info"), ("naip_aoi_s", "info")]
+
+
+def test_with_the_scale_tier_the_naip_aoi_s_block_is_read_on_the_sql_warehouse_rt_and_lakebase(monkeypatch):
+    w = _warm_w(scale=True)
+    monkeypatch.setattr(probes, "warm_lakebase", lambda w_, cfg_, connect=None: (True, "Lakebase: 12 tiles of naip_aoi_s in 0.4s, again in 0.0s (the app waits 1.5 s)"))
+    cfg = {"catalog": "c", "schema": "s", "warehouse_id": "sql1", "rt_warehouse_id": "rt1"}
+    out = probes.check_tile_engines_warm(w, None, cfg)
+    assert [(c.name, c.status) for c in out] == [("tiles_dbsql", "ok"), ("tiles_rt", "ok"), ("naip_aoi_s_dbsql", "ok"), ("naip_aoi_s_rt", "ok"), ("naip_aoi_s_lakebase", "ok")]
+    assert "a block of 12 tiles of naip_aoi_s in" in out[2].detail
+    sent = [x for x in w.statement_execution.sent if "scale_tiles_naip" in x[1]]
+    assert [x[0] for x in sent] == ["sql1", "sql1", "rt1", "rt1"] and all("FROM c.s.scale_tiles_naip WHERE tileset = 'naip_aoi_s'" in x[1] for x in sent)

@@ -392,10 +392,10 @@ class Lakebase:
         if hi is not None and hi >= max_cu and (lo is not None and lo <= min_cu):
             self.log(f"LAKEBASE compute {self.endpoint}: {lo} to {hi} CU, as wanted or more")
             return
-        from databricks.sdk.service.postgres import Endpoint, EndpointSpec
-        from databricks.sdk.service.postgres import FieldMask
+        from databricks.sdk.service.postgres import Endpoint, EndpointSpec, EndpointType, FieldMask
 
-        spec = EndpointSpec(autoscaling_limit_min_cu=min(lo, min_cu) if lo is not None else min_cu, autoscaling_limit_max_cu=max(hi or 0, max_cu))
+        # the update names its fields in the mask, but the spec still has to carry its (unchangeable) type
+        spec = EndpointSpec(endpoint_type=EndpointType.ENDPOINT_TYPE_READ_WRITE, autoscaling_limit_min_cu=min(lo, min_cu) if lo is not None else min_cu, autoscaling_limit_max_cu=max(hi or 0, max_cu))
         self.w.postgres.update_endpoint(name=self.endpoint, endpoint=Endpoint(spec=spec), update_mask=FieldMask(field_mask=["spec.autoscaling_limit_min_cu", "spec.autoscaling_limit_max_cu"])).wait()
         self.log(f"LAKEBASE compute {self.endpoint}: autoscaling {lo} to {hi} CU raised to {spec.autoscaling_limit_min_cu} to {spec.autoscaling_limit_max_cu}")
 

@@ -500,6 +500,7 @@ def sdk_models(monkeypatch):
     for n, cls in models.items():
         setattr(module, n, cls)
     setattr(module, "SyncedTableSyncedTableSpecSyncedTableSchedulingPolicy", policy)
+    setattr(module, "EndpointType", types.SimpleNamespace(ENDPOINT_TYPE_READ_WRITE="READ_WRITE"))
     # a spec is built with keyword arguments and read back with attributes that may not have been given
     for cls in models.values():
         cls.__getattr__ = lambda self, name: None

@@ -80,28 +80,28 @@ def test_bronze_py_asks_before_it_declares():
 
 
 class Reader:
-    def __init__(self, seen):
-        self.seen = seen
+    def __init__(self, seen, exists=True):
+        self.seen, self.exists = seen, exists
 
     def table(self, name):
         self.seen.append(name)
+        if not self.exists:
+            raise RuntimeError(f"[TABLE_OR_VIEW_NOT_FOUND] The table or view {name} cannot be found.")
         return name
 
 
-class Catalog:
-    def __init__(self, exists):
-        self.exists = exists
-
-    def tableExists(self, name):
-        return self.exists
-
-
 class FakeSpark:
+    """A pipeline session: `spark.catalog` is not allowed there, so a test session refuses it too."""
+
     def __init__(self, exists=True):
         self.seen = []
-        self.read = Reader(self.seen)
-        self.catalog = Catalog(exists)
+        self.exists = exists
+        self.read = Reader(self.seen, exists)
         self.sql_seen = []
+
+    @property
+    def catalog(self):
+        raise AssertionError("spark.catalog is not whitelisted in a pipeline")
 
     def sql(self, text):
         self.sql_seen.append(text)
@@ -175,5 +175,14 @@ def test_a_landed_source_with_no_current_view_reads_the_query_of_the_view(monkey
     monkeypatch.setattr(B, "landed", lambda *a, **k: True)
     fake = FakeSpark(exists=False)
     out = B.current(fake, c, "bronze_glo_psf")
-    assert fake.seen == [] and out == _current_view_query("cat.sch.bronze_glo_psf", "cat.sch.bronze_glo_psf_file_versions")
+    assert fake.seen == ["cat.sch.bronze_glo_psf_current"] and out == _current_view_query("cat.sch.bronze_glo_psf", "cat.sch.bronze_glo_psf_file_versions")
     assert "cat" in out and "bronze_glo_psf_file_versions" in out
+
+
+def test_any_other_error_reading_the_current_view_is_raised(monkeypatch):
+    c = {"catalog": "cat", "schema": "sch", "volume": "vol"}
+    monkeypatch.setattr(B, "landed", lambda *a, **k: True)
+    fake = FakeSpark()
+    fake.read.table = lambda name: (_ for _ in ()).throw(RuntimeError("PERMISSION_DENIED"))
+    with pytest.raises(RuntimeError, match="PERMISSION_DENIED"):
+        B.current(fake, c, "bronze_glo_psf")

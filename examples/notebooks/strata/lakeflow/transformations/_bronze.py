@@ -141,8 +141,12 @@ def current(spark, c, table):
     if table in EMPTY_COLUMNS and not is_landed(c, table):
         return spark.createDataFrame([], empty_ddl(table))
     view = fq(c, f"{table}_current")
-    if spark.catalog.tableExists(view):
+    try:
         return spark.read.table(view)
+    except Exception as exc:  # noqa: BLE001 - narrowed by the message check
+        # A pipeline session does not allow `spark.catalog`, so the view is asked for and its absence read from the error.
+        if "TABLE_OR_VIEW_NOT_FOUND" not in str(exc):
+            raise
     # `declare_ingest` makes the view after a batch, best effort: a batch that hit a read race on the fresh versions table (or a retry that
     # found nothing new to write) leaves the rows and the versions without it. The same query on the two tables is the view.
     from databricks.labs.gbx.ds.changes import _current_view_query

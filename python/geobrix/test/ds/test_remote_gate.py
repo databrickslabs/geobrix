@@ -6,8 +6,10 @@ open, the partition read, or a later read of the virtual tile. The legitimate ca
 relative members, a cloud-store mosaic) are read and their pixels compared.
 """
 
+import ctypes
 import json
 import os
+import re
 import sys
 import uuid
 import zipfile
@@ -1933,3 +1935,176 @@ def test_a_bucket_read_with_another_endpoint_while_it_is_open_is_refused(
     finally:
         for s in servers:
             s.close()
+
+
+# --- names GDAL's list cannot hold, other GDALs' plugin, listing caps, cloud references, neighbour buckets ------------
+
+_FULL_TOKEN = re.compile(r"^vsi[a-z0-9_]+/[A-Za-z0-9._\-=+@~!*()$&:%]+/[^ ,]+$")
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [
+        {"vsis3/bkt/a.tif"},
+        {"vsis3/bkt/x.gdb/z .tif", "vsis3/bkt/x.gdb/a.gdbtable"},
+        {"vsis3/bkt/x.gdb/z,.tif", "vsis3/bkt/k"},
+        {"vsigs/bkt/d/", "vsiaz/con/a b", "vsis3/bkt/.tif", "vsis3/bkt/"},
+    ],
+)
+def test_no_allow_list_token_is_shorter_than_a_full_object_path(keys):
+    """Every token GeoBrix puts in GDAL's allow list starts with a store, a bucket and a key: a name GDAL's list cannot
+    hold in full (a space or a comma would split it into bare suffixes) is never in it.
+    """
+    tokens = _gdal_policy._allow_tokens(frozenset(keys)).decode().split(" ")
+    assert all(_FULL_TOKEN.match(t) for t in tokens if t), tokens
+    for k in keys:
+        if " " in k or "," in k:
+            with pytest.raises(RemotePathError):
+                _gdal_policy._allow_scope({k})
+
+
+def test_a_name_with_a_space_or_comma_is_refused_and_a_listed_one_left_out(
+    tmp_path, server, monkeypatch
+):
+    """A read that names a cloud object with a space or a comma in its name is refused with a Fix. A folder that holds
+    one is read without it: the listed object is left out of the list, and no bare suffix reaches the floor.
+    """
+    import threading
+
+    bucket = f"b{uuid.uuid4().hex[:12]}"
+    _s3(monkeypatch, server, bucket)
+    open(os.path.join(server.root, ".s3-listing"), "w").close()
+    d = os.path.join(server.root, bucket)
+    _points().to_file(os.path.join(d, "p.gdb"), driver="OpenFileGDB", layer="pts")
+    _tif(os.path.join(d, "p.gdb", "z .tif"))
+    _tif(os.path.join(d, "secret.tif"))
+    for name in (f"/vsis3/{bucket}/a b.tif", f"s3://{bucket}/a,b.tif"):
+        with pytest.raises(RemotePathError, match="space or a comma"):
+            _gdal_policy.open_data(name)
+    ogr = _gdal_policy.pyogrio()
+    out = {}
+
+    def bystander():
+        try:
+            with rasterio.open(f"/vsis3/{bucket}/secret.tif") as ds:
+                out["read"] = ds.read(1).shape
+        except Exception as exc:  # noqa: BLE001 - the outcome is the result
+            out["read"] = type(exc).__name__
+
+    with ogr.open_arrow(f"/vsis3/{bucket}/p.gdb", use_pyarrow=True) as (_, reader):
+        floor = (_gdal_policy._FLOOR["value"] or b"").decode()
+        assert floor and all("/" in t for t in floor.split(" ")), floor
+        t = threading.Thread(target=bystander)
+        t.start()
+        t.join()
+        assert sum(len(b) for b in reader) == 2
+    assert out["read"] != (100, 100)
+    assert not any("secret" in h for h in server.hits())
+
+
+def test_a_cloud_folder_listing_is_capped_and_a_bucket_root_is_not_listed(
+    tmp_path, server, monkeypatch
+):
+    """A vector read of a cloud folder stops listing it past the most objects one read may name, and is refused with a
+    Fix; a bucket root is refused before any listing."""
+    bucket = f"b{uuid.uuid4().hex[:12]}"
+    _s3(monkeypatch, server, bucket)
+    open(os.path.join(server.root, ".s3-listing"), "w").close()
+    os.makedirs(os.path.join(server.root, bucket, "f"))
+    for i in range(10):
+        _write(os.path.join(server.root, bucket, "f", f"{i}.txt"), "x")
+    monkeypatch.setattr(_gdal_policy, "ALLOW_LIST_MAX", 3)
+    ogr = _gdal_policy.pyogrio()
+    with pytest.raises(RemotePathError, match="over 3 objects"):
+        ogr.read_info(f"/vsis3/{bucket}/f/")
+    server.hits()
+    with pytest.raises(RemotePathError):
+        ogr.read_info(f"/vsis3/{bucket}/")
+    assert server.hits() == []
+
+
+def test_a_kerchunk_reference_in_a_cloud_store_is_refused_with_a_fix(
+    tmp_path, server, monkeypatch
+):
+    """GDAL cannot load a kerchunk reference stored in a cloud store while its network settings are closed: GeoBrix
+    refuses the read with a Fix (copy the reference to a Volume) instead of GDAL's load error.
+    """
+    bucket = f"b{uuid.uuid4().hex[:12]}"
+    _s3(monkeypatch, server, bucket)
+    np.zeros((100, 100), "<f4").tofile(os.path.join(server.root, bucket, "c.bin"))
+    _kerchunk(
+        os.path.join(server.root, bucket, "refs.json"),
+        lambda i, j: f"/vsis3/{bucket}/c.bin",
+    )
+    with pytest.raises(VrtRefused, match="copy the reference to a Volume"):
+        _gdal_policy.open_data(f"/vsis3/{bucket}/refs.json")
+
+
+def test_a_bucket_named_like_a_listed_one_is_closed_while_its_folder_is_read(
+    tmp_path, server, monkeypatch
+):
+    """GDAL lists a folder through the bucket's name with no "/" after it; while one is listed, a bucket whose name
+    starts the same way gets no request, even for a name that ends in a listed object's.
+    """
+    import threading
+
+    bucket = f"b{uuid.uuid4().hex[:12]}"
+    _s3(monkeypatch, server, bucket)
+    open(os.path.join(server.root, ".s3-listing"), "w").close()
+    gdb = os.path.join(server.root, bucket, "p.gdb")
+    _points().to_file(gdb, driver="OpenFileGDB", layer="pts")
+    table = sorted(os.listdir(gdb))[0]
+    twin = os.path.join(server.root, f"{bucket}x", "vsis3", bucket, "p.gdb")
+    os.makedirs(twin)
+    _write(os.path.join(twin, table), "x")
+    out = {}
+
+    def bystander():
+        buf = ctypes.create_string_buffer(1024)
+        lib = _gdal_policy._gdal_lib()
+        out["stat"] = lib.VSIStatExL(
+            f"/vsis3/{bucket}x/vsis3/{bucket}/p.gdb/{table}".encode(), buf, 0
+        )
+
+    ogr = _gdal_policy.pyogrio()
+    with ogr.open_arrow(f"/vsis3/{bucket}/p.gdb", use_pyarrow=True) as (_, reader):
+        server.hits()
+        t = threading.Thread(target=bystander)
+        t.start()
+        t.join()
+        assert sum(len(b) for b in reader) == 2
+    assert out["stat"] != 0
+    assert not any(f"/{bucket}x/" in h for h in server.hits())
+
+
+def test_another_gdal_of_the_process_refuses_non_cloud_names_too(
+    tmp_path, server, monkeypatch
+):
+    """Where pyogrio brings a GDAL of its own, the refusing plugin is in it too: a cloud OGR VRT whose source is a URL
+    ending in the read's own listed name gets no request, whatever NO_PROXY says. Where that GDAL cannot take the
+    plugin, a cloud vector read is refused with a Fix."""
+    ogr = _gdal_policy.pyogrio()
+    others = _gdal_policy._other_gdal_libs()
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("no_proxy", "*")
+    bucket = f"b{uuid.uuid4().hex[:12]}"
+    _s3(monkeypatch, server, bucket)
+    other = CountingServer(tmp_path / "other")
+    try:
+        _write(
+            os.path.join(server.root, bucket, "evil.vrt"),
+            f'<OGRVRTDataSource><OGRVRTLayer name="l"><SrcDataSource>/vsicurl/{other.url}/x/vsis3/{bucket}/'
+            "evil.vrt</SrcDataSource></OGRVRTLayer></OGRVRTDataSource>",
+        )
+        with pytest.raises(Exception):
+            ogr.read_info(f"/vsis3/{bucket}/evil.vrt")
+        assert other.hits() == []
+    finally:
+        other.close()
+    if not others:
+        return  # the env wheel's bindings share one GDAL: nothing more to judge
+    monkeypatch.setattr(
+        _gdal_policy, "_can_refuse", lambda lib: lib is _gdal_policy._gdal_lib()
+    )
+    with pytest.raises(RemotePathError, match="env wheel"):
+        ogr.read_info(f"/vsis3/{bucket}/evil.vrt")

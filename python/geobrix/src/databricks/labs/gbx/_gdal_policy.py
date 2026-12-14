@@ -783,6 +783,26 @@ def _anchored(token: str) -> bool:
     return len(bucket) >= 3 and bool(key.strip("/")) and bool(base.split(".", 1)[0])
 
 
+# The characters a key may hold to go into a GDAL list option (CPL_VSIL_CURL_ALLOWED_EXTENSIONS), which GDAL splits at
+# spaces and commas: a key outside this set could split into bare suffixes that match any name. Never escaped.
+_SAFE_KEY = re.compile(r"^[A-Za-z0-9._\-/=+@~!*()$&:%]+$")
+
+
+def _listable(text: str, what: str) -> None:
+    """Refuse ``text`` where a cloud-store object it names holds a character GeoBrix cannot list for GDAL in full
+    (``cloud_keys`` stops there: GDAL would fetch a name the list does not hold)."""
+    for rx in (_CLOUD_VSI, _CLOUD_SCHEME):
+        for m in rx.finditer(text):
+            tail = text[m.end() :]
+            if tail[:1] in (" ", ",", "\t") and tail.strip(" \t\r\n"):
+                # the name goes on after a space or a comma (white space at its end is GDAL's to strip)
+                raise RemotePathError(
+                    f"{what}: {text!r} names a cloud-store object whose name holds a space or a comma, which GeoBrix "
+                    "cannot list for GDAL in full. Fix: rename the object without spaces or commas, or, for data you "
+                    f"trust, set {REMOTE_ENV}=true in the driver's environment before register()"
+                )
+
+
 def _allow_scope(keys) -> frozenset:
     """``keys`` as a read's scope: each must name one object in full (``_anchored``), and there may be at most
     ``ALLOW_LIST_MAX``. Otherwise the read is refused: the barrier never widens."""
@@ -791,12 +811,14 @@ def _allow_scope(keys) -> frozenset:
         k
         for k in keys
         if not _anchored(k)
+        or not _SAFE_KEY.match(k)
         or re.search(r"(?:^|/)vsi[a-z0-9_]+/", k.split("/", 1)[1], re.I)
     )
     if loose:
         raise RemotePathError(
             f"a raster read names cloud-store objects that GeoBrix cannot list for GDAL in full ({', '.join(loose[:5])}): "
-            "each needs a bucket of at least 3 characters and a key with a file name. Fix: name each object by its "
+            "each needs a bucket of at least 3 characters, a key with a file name, and no character outside letters, "
+            "digits and ._-/=+@~!*()$&:%. Fix: name each object by its "
             f"full path, or, for data you trust, set {REMOTE_ENV}=true in the driver's environment before register()"
         )
     if len(keys) > ALLOW_LIST_MAX:
@@ -814,7 +836,7 @@ def _allow_tokens(keys) -> bytes:
     """CPL_VSIL_CURL_ALLOWED_EXTENSIONS for ``keys`` (a frozenset): each and its sidecars (GDAL splits the value at
     spaces and commas, which no key holds: ``cloud_keys`` stops at them)."""
     out = []
-    for key in sorted(keys):
+    for key in sorted(k for k in keys if _SAFE_KEY.match(k) and _anchored(k)):
         ext = os.path.splitext(key)[1]
         stem = key[: -len(ext)] if ext else key
         out += [
@@ -1072,12 +1094,20 @@ _REFUSING = {
     "installed": False,
     "timer": None,
     "name": ctypes.create_string_buffer(b"\x01GBX_REFUSED_NO_SUCH_NAME"),
+    "others": set(),
 }
 
 
-def _install_refusing() -> bool:
-    lib = _gdal_lib()
-    if lib is None or not hasattr(lib, "VSIRemovePluginHandler"):
+def _can_refuse(lib) -> bool:
+    """Whether ``lib`` can take the refusing plugin and take it off again (GDAL 3.9 and later)."""
+    return lib is not None and all(
+        hasattr(lib, f) for f in ("VSIInstallPluginHandler", "VSIRemovePluginHandler")
+    )
+
+
+def _install_refusing(lib=None) -> bool:
+    lib = lib or _gdal_lib()
+    if not _can_refuse(lib):
         return False
     libc = ctypes.CDLL(None)
     lib.VSIAllocFilesystemPluginCallbacksStruct.restype = ctypes.c_void_p
@@ -1108,10 +1138,30 @@ def _remove_refusing_if_idle() -> None:
         if _NON_CLOUD_HOLDERS > 0 or not _REFUSING["installed"]:
             return
         lib = _gdal_lib()
-        lib.VSIRemovePluginHandler.argtypes = [ctypes.c_char_p]
-        for prefix in _REFUSING_PREFIXES:
-            lib.VSIRemovePluginHandler(prefix.encode())
+        for one in [
+            lib,
+            *[o for o in _other_gdal_libs() if id(o) in _REFUSING["others"]],
+        ]:
+            one.VSIRemovePluginHandler.argtypes = [ctypes.c_char_p]
+            for prefix in _REFUSING_PREFIXES:
+                one.VSIRemovePluginHandler(prefix.encode())
         _REFUSING["installed"] = False
+        _REFUSING["others"] = set()
+
+
+def _refuse_in_others_locked() -> None:
+    """The refusing plugin, in force in rasterio's GDAL, put in each other GDAL of the process too (a pyogrio on a GDAL
+    of its own): ``_NON_CLOUD_LOCK`` held."""
+    if not _REFUSING["installed"]:
+        return
+    for one in _other_gdal_libs():
+        if id(one) not in _REFUSING["others"] and _install_refusing(one):
+            _REFUSING["others"].add(id(one))
+
+
+def _refuse_in_others() -> None:
+    with _NON_CLOUD_LOCK:
+        _refuse_in_others_locked()
 
 
 def _lift_refusing() -> None:
@@ -1144,6 +1194,7 @@ def _non_cloud_proxy(on: bool) -> None:
                 _REFUSING["timer"] = None
             if not _REFUSING["installed"]:
                 _REFUSING["installed"] = _install_refusing()
+            _refuse_in_others_locked()
         elif _REFUSING["installed"]:
             timer = threading.Timer(_REFUSE_IDLE_S, _remove_refusing_if_idle)
             timer.daemon = True
@@ -1284,6 +1335,8 @@ def _pin_new_libs(libs) -> None:
                     prefix.encode(), k.encode(), None
                 )
                 _set_option([one], prefix, k, value)
+            if listed:
+                _set_neighbours([one], root, bucket, True)
 
 
 def _close_roots(libs) -> dict:
@@ -1353,6 +1406,21 @@ def _pin_one(libs, root: str, bucket: str, listed: bool) -> list:
     return mine
 
 
+# Each byte that can follow a bucket's name in another bucket's (all but "/"): while a folder of the bucket is listed
+# through ``<root><bucket>``, each ``<root><bucket><byte>`` gets the closed endpoint, so no other bucket shares the pin.
+_NEXT_BYTES = tuple(bytes([c]) for c in range(1, 256) if c != ord("/"))
+
+
+def _set_neighbours(libs, root: str, bucket: str, on: bool) -> None:
+    store = "vsis3" if root.startswith("/vsis3") else "vsigs"
+    base = f"{root}{bucket}".encode()
+    for nxt in _NEXT_BYTES:
+        for k in _STORE_ROOTS[store][1]:
+            value = _DEAD_ENDPOINT[k].encode() if on else None
+            for one in libs:
+                one.VSISetPathSpecificOption(base + nxt, k.encode(), value)
+
+
 def _pin_buckets(libs, buckets: set) -> None:
     """While ``buckets`` (the S3 and GCS buckets the open reads name) is not empty, every other bucket of those stores
     has a closed endpoint, by path; each of ``buckets`` keeps its own."""
@@ -1373,8 +1441,12 @@ def _pin_buckets(libs, buckets: set) -> None:
     for root, bucket, listed in [p for p in pins["buckets"] if p not in want]:
         for k in pins["buckets"].pop((root, bucket, listed)):
             _set_option(libs, _pin_prefix(root, bucket, listed), k, None)
+        if listed:
+            _set_neighbours(libs, root, bucket, False)
     for root, bucket, listed in [p for p in want if p not in pins["buckets"]]:
         pins["buckets"][(root, bucket, listed)] = _pin_one(libs, root, bucket, listed)
+        if listed:
+            _set_neighbours(libs, root, bucket, True)
     if not buckets:
         for (root, k), had in pins["roots"].items():
             _set_option(libs, root, k, had)
@@ -1442,6 +1514,8 @@ def _apply_barrier() -> None:
     if allow_list != b.allow_list:
         _non_cloud_proxy(allow_list)
         b.allow_list = allow_list
+    if allow_list:
+        _refuse_in_others()  # a GDAL found since the plugin went in
     for one in (lib, *_other_gdal_libs()):
         _place_callback(one, active)
     if not active:
@@ -1949,6 +2023,15 @@ class _Walk:
                 raise self._unreadable(name)
             return  # a local file or archive member GDAL cannot read either
         if head_is_reference(data[:65536]) and not head_is_vrt(data[:65536]):
+            if _local_name(name) is None:
+                # GDAL loads a reference stored in a cloud store (or an archive) through a read its own network
+                # settings refuse while remote paths are off (verified): refused here, with the way to read it
+                raise _vrt_refusal(
+                    name,
+                    "is a kerchunk reference stored in a cloud store or an archive, which GDAL cannot load with "
+                    "remote paths off. Fix: copy the reference to a Volume (its chunks may stay in the cloud store), "
+                    f"or, for data you trust, set {REMOTE_ENV}=true in the driver's environment before register()",
+                )
             self.reference(data, name)
             return
         if not _xml_root_at_start(data[:65536]).lower().startswith(_VRT_MARK):
@@ -2003,6 +2086,7 @@ class _Walk:
             seen.add(target)
             data_path(target, what)
             spelled = _gdal_spelling(target)
+            _listable(spelled, what)
             self.keys |= cloud_keys(spelled)
             if not _is_absolute(spelled) and "://" not in target:
                 self.keys |= cloud_keys(_relative(base, target))
@@ -2091,6 +2175,7 @@ class _Walk:
             return
         raw = el.text or ""
         # the allow list takes the cloud objects the references name, not any text that mentions one
+        _listable(raw, what)
         self.keys |= cloud_keys(raw)
         rel_text = re.match(r"\s*[+-]?\d+", attrs.get("relativetovrt", "0") or "")
         relative = bool(
@@ -2116,6 +2201,7 @@ class _Walk:
                 targets = [_relative(os.getcwd(), ref), _relative(base, ref)]
             for i, target in enumerate(dict.fromkeys(targets)):
                 data_path(target, what)
+                _listable(target, what)
                 self.keys |= cloud_keys(target)
                 if target in self.seen:
                     continue
@@ -2185,6 +2271,7 @@ def read_scope(path, vrt: Optional[bool] = None) -> Optional[frozenset]:
     text = os.fspath(path)
     data_path(text, "a raster")
     name = _gdal_spelling(text)
+    _listable(name, "a raster")
     keys = set(cloud_keys(name))
     if vrt is None:
         vrt = _walked(text)
@@ -2429,33 +2516,69 @@ _VECTOR_STEMS = (".shp", ".shx", ".dbf", ".tab", ".mif")
 _VECTOR_FOLDERS = (".gdb",)
 
 
+class _DirEntry(ctypes.Structure):
+    """GDAL's VSIDIREntry (cpl_vsi.h)."""
+
+    _fields_ = [
+        ("pszName", ctypes.c_char_p),
+        ("nMode", ctypes.c_int),
+        ("nSize", ctypes.c_uint64),
+        ("nMTime", ctypes.c_int64),
+        ("bModeKnown", ctypes.c_char),
+        ("bSizeKnown", ctypes.c_char),
+        ("bMTimeKnown", ctypes.c_char),
+        ("papszExtra", ctypes.c_void_p),
+    ]
+
+
 def _cloud_folder(key: str) -> list:
     """The objects under the cloud folder ``key`` (``<handler>/<bucket>/<path>``), listed by GeoBrix's own signed
-    request; [] where it lists nothing."""
+    request, entry by entry: over ``ALLOW_LIST_MAX`` the listing stops and the read is refused. An object whose name
+    GeoBrix cannot put in GDAL's list in full (``_SAFE_KEY``) is left out: GDAL then reads it as missing.
+    """
     lib = _gdal_lib()
     if lib is None:
         return []
-    lib.VSIReadDirRecursive.restype = ctypes.POINTER(ctypes.c_char_p)
-    lib.VSIReadDirRecursive.argtypes = [ctypes.c_char_p]
-    lib.CSLDestroy.argtypes = [ctypes.POINTER(ctypes.c_char_p)]
+    lib.VSIOpenDir.restype = ctypes.c_void_p
+    lib.VSIOpenDir.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_void_p]
+    lib.VSIGetNextDirEntry.restype = ctypes.POINTER(_DirEntry)
+    lib.VSIGetNextDirEntry.argtypes = [ctypes.c_void_p]
+    lib.VSICloseDir.argtypes = [ctypes.c_void_p]
     folder = key.rstrip("/")
+    out = []
     release = _grant(frozenset({folder, folder + "/"}), inherit=True)
     try:
         with _signing():
-            names = lib.VSIReadDirRecursive(("/" + folder).encode())
-        out, i = [], 0
-        try:
-            while names and names[i] is not None and len(out) <= ALLOW_LIST_MAX:
-                entry = names[i].decode("utf-8", "replace")
-                if not entry.endswith("/"):
-                    out.append(f"{folder}/{entry}")
-                i += 1
-        finally:
-            if names:
-                lib.CSLDestroy(names)
-        return out
+            handle = lib.VSIOpenDir(("/" + folder).encode(), -1, None)
+            if not handle:
+                return []
+            try:
+                while True:
+                    entry = lib.VSIGetNextDirEntry(handle)
+                    if not entry:
+                        break
+                    name = (entry.contents.pszName or b"").decode("utf-8", "replace")
+                    if (
+                        not name
+                        or name.endswith("/")
+                        or (entry.contents.nMode & 0o170000) == 0o040000
+                    ):
+                        continue
+                    child = f"{folder}/{name}"
+                    if _SAFE_KEY.match(child):
+                        out.append(child)
+                    if len(out) > ALLOW_LIST_MAX:
+                        raise RemotePathError(
+                            f"a vector read names the cloud-store folder {folder!r}, which holds over "
+                            f"{ALLOW_LIST_MAX} objects, more than GeoBrix lets GDAL fetch in one read. Fix: name the "
+                            "vector file itself, or a folder with fewer objects, or, for data you trust, set "
+                            f"{REMOTE_ENV}=true in the driver's environment before register()"
+                        )
+            finally:
+                lib.VSICloseDir(handle)
     finally:
         release()
+    return out
 
 
 def vector_scope(path) -> Optional[frozenset]:
@@ -2463,10 +2586,12 @@ def vector_scope(path) -> Optional[frozenset]:
     remote paths here), else each cloud-store object it names with the files its format reads beside it (a
     shapefile's .shx and .dbf), and every object of a folder it names (a FileGDB), each by name as for a raster read
     (``_allow_scope``). Empty for local files only, so GDAL fetches nothing a vector file names in its content (an OGR
-    VRT's URL)."""
+    VRT's URL). A cloud read where another GDAL of the process cannot refuse the non-cloud file systems is refused.
+    """
     if remote_paths_allowed():
         return None
     name = _gdal_spelling(os.fspath(path))
+    _listable(name, "a vector file")
     keys = set()
     for k in cloud_keys(name):
         keys.add(k)
@@ -2476,8 +2601,20 @@ def vector_scope(path) -> Optional[frozenset]:
             stem = k[: -len(ext)]
             keys |= {stem + s for s in _VECTOR_SIBLINGS}
         elif k.endswith("/") or not ext or ext in _VECTOR_FOLDERS:
+            _allow_scope(
+                {k.rstrip("/")}
+            )  # a bucket root is refused before it is listed
             # the folder itself, by both spellings (GDAL lists it as "<folder>/"), and each object in it
             keys |= {k.rstrip("/"), k.rstrip("/") + "/", *_cloud_folder(k)}
+    if keys:
+        blind = [o for o in _other_gdal_libs() if not _can_refuse(o)]
+        if blind:
+            raise RemotePathError(
+                f"a vector read of {os.fspath(path)!r} names cloud-store objects, and this process's pyogrio runs a "
+                "GDAL of its own that cannot refuse other network names meanwhile. Fix: install the GeoBrix env wheel "
+                f"for the runtime (its bindings share one GDAL), or, for data you trust, set {REMOTE_ENV}=true in the "
+                "driver's environment before register()"
+            )
     return _allow_scope(keys)
 
 

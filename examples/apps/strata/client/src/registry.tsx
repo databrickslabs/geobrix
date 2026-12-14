@@ -46,8 +46,6 @@ export const diagrams: Record<string, ComponentType<DiagramProps>> = {
   "serving-schema": ServingSchema,
   "serving-schema-short": ServingSchemaShort,
   "architecture-overview": Architecture,
-  // The overview again, whole, to close the talk.
-  "architecture-overview-final": (p) => <Architecture {...p} reveal={3} />,
   "whats-new": WhatsNew,
   "whats-next": WhatsNext,
   "where-geobrix-helps": ProductAndGeoBrix,

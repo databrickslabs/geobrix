@@ -13,7 +13,6 @@ const MUST_SHOW: Record<string, string[]> = {
   "ras-file": ["Source", "Distributed load", "readers", "Operate", "raster functions", "Write", "Delta table", "strata.rasters", "FILE", "BETA", "uri", "offset", "size", "content_type", "checksum", "VIRTUAL", "MATERIALIZED", "materialize ↓", "↑ virtualize_dir", "FILE MANAGED", "FILE EXTERNAL", "COG", "GeoTIFF", "range / stream · selective bytes", "FUSE · path-based, lazy access"],
 };
 MUST_SHOW["ras-pipeline"] = ["Land", "readers", "NAIP 2012 · 2024", "3DEP DEM", "raster_gbx", "mint_vrt", "Operate", "functions", "gbx_rst_ndvi", "gbx_rst_mapalgebra", "gbx_rst_polygonize", "gbx_rst_viewshed", "gbx_rst_contour", "Products", "Delta · COG", "change_polygons", "viewshed_area", "contours", "dem_10m.cog", "Tiles", "PMTiles", "gbx_rst_xyzpyramid", "gbx_rst_terrainpyramid", "gbx_st_asmvt_pyramid", "tiles/*.pmtiles", "Serve", "one copy", "Unity Catalog", "Lakehouse//RT", "Lakebase", "this app"];
-MUST_SHOW["agent-return"] = MUST_SHOW["architecture-overview"];
 
 const FLOOR = { 1280: 13, 1920: 16 } as const;
 

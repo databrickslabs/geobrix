@@ -528,17 +528,6 @@ architecture-new:
       source: https://docs.databricks.com/aws/en/sql/language-manual/data-types/file-type
       reviewed: 2026-12-12
 
-agent-return:
-  headline: "One copy, *asked and served*"
-  lead: Back to the whole picture. The files, the pipelines, the three engines and the agent all sit on the same governed tables.
-  hood:
-    headline: "The whole picture again"
-    sentence: "Every act was one part of this drawing: land, prepare, serve three ways, and ask."
-    side: databricks
-    icon: layers
-    facts: [{ v: "4", l: "file formats" }, { v: "3", l: "engines" }]
-    docs: https://docs.databricks.com/aws/en/data-governance/unity-catalog/
-
 architecture-scale:
   headline: "How much data *is in play*"
   lead: Size, rows and files for each asset class, what the pipeline took to build it, and the longest single run of each step. The numbers are read from the scale tables, not typed.

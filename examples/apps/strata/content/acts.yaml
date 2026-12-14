@@ -752,10 +752,3 @@ acts:
         explainer: agent-genie
         panel: agent-panel
         layout: wide
-      - id: agent-return
-        kind: architecture
-        title: Back to the whole picture
-        seconds: 30
-        skim: true
-        explainer: agent-return
-        diagram: architecture-overview-final

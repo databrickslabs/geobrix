@@ -252,19 +252,19 @@ any Python process. It opens each source header once, and a warped source twice.
 
 ### Many members: parallel header scan {#parallel-scan}
 
-The header opens run on a bounded pool of threads, because on a UC Volume each open is a round trip of about 100 ms
-and a serial scan of thousands of members is minutes of waiting. The VRT is the same, byte for byte, as a serial
-scan writes, with the members in the order of `tile_paths`. A member that cannot be opened raises the error of the
-first such member in that order, whatever the timing of the threads, with a `Fix:` that names it.
+The header opens run on a bounded pool of threads, and on a UC Volume each open is a round trip of about 100 ms. A
+serial scan of thousands of members is minutes of waiting. The VRT is the same, byte for byte, as a serial scan
+writes, with the members in the order of `tile_paths`. A member that cannot be opened raises the error of the first
+such member in that order. The timing of the threads does not change that. The error has a `Fix:` that names it.
 
 Set the pool with `workers=` on the call, or `GBX_MINT_VRT_WORKERS` in the driver's environment. The default is four
-threads per CPU, up to 32, for sources on a Volume, DBFS or a remote name, or 256 sources or more; a few local
-files are read one by one. `workers=1` reads the headers one by one. The most it takes is 128. On a 4-CPU Serverless
-driver, 11,481 one-metre COGs on a Volume took 23 minutes to scan serially and under 2 minutes on the default pool;
-`workers=32` was about 15 percent faster there than the default 16.
+threads per CPU, up to 32. It applies to sources on a Volume, DBFS or a remote name, or to 256 sources or more. A few
+local files are read one by one. `workers=1` reads the headers one by one. The most it takes is 128. On a 4-CPU
+Serverless driver, 11,481 one-metre COGs on a Volume took 23 minutes to scan serially. The default pool took under 2
+minutes. `workers=32` was about 15 percent faster there than the default 16.
 
 A call with a netCDF or HDF member (a name ending `.nc`, `.nc4`, `.cdf`, `.h5`, `.hdf5`, `.he5` or `.hdf`) always
-reads the headers one by one, whatever `workers=` says: GDAL's netCDF and HDF5 drivers are not thread safe.
+reads the headers one by one, whatever `workers=` says. GDAL's netCDF and HDF5 drivers are not thread safe.
 
 ```python
 vrt = mint_vrt(tile_paths, out="/Volumes/catalog/schema/vol/mosaic/all.vrt", workers=64)
@@ -313,7 +313,7 @@ place under an unchanged VRT stays trusted in that task, until the next task or 
 
 ### Bands of a mosaic {#bands}
 
-`bands=[1, 2, 3]` mosaics the first three bands of four-band scenes as a three-band raster. Each band of the mosaic keeps the data type, NoData and colour interpretation of its source band, the overview list stays, and a read of a window decodes three bands, a quarter fewer. No band select follows it: `gbx_rst_band` three times, `gbx_rst_frombands` and `gbx_rst_initnodata` re-encode the window five times, which a NAIP pyramid of windows of 19 to 27 MB paid for each of its jobs. Every source must have the bands named; a band a source does not have raises with a `Fix:`. A mask band of the mosaic is judged over the bands taken. Give `nodata` too where the sources declare none, for aerial imagery `nodata=0`.
+`bands=[1, 2, 3]` mosaics the first three bands of four-band scenes as a three-band raster. Each band of the mosaic keeps the data type, NoData and colour interpretation of its source band. The overview list stays. A read of a window decodes three bands, a quarter fewer. No band select follows it. That select was `gbx_rst_band` three times, `gbx_rst_frombands` and `gbx_rst_initnodata`. Together they re-encode the window five times. A NAIP pyramid of windows of 19 to 27 MB paid for that in each of its jobs. Every source must have the bands named; a band a source does not have raises with a `Fix:`. A mask band of the mosaic is judged over the bands taken. Give `nodata` too where the sources declare none, for aerial imagery `nodata=0`.
 
 <CodeFromTest code={vrtExamples} language="python" functionName="VRT_MINT_BANDS"
   source="docs/tests/python/readers/vrt_mosaic_examples.py"
@@ -338,15 +338,15 @@ when a window is read. Nothing is read, copied or resampled at mint time.
   own size. A source in another CRS counts at the size it has in the target, rounded to four figures. So 0.6 m
   imagery in zone 14 counts as 0.6 m in zone 13, not 0.59997 m.
 - A source already on the target CRS and pixel size is referenced as it is, with no warp. The warped members follow
-  the grid lines of the first such source. Other sources of that kind keep their own origin, and the mosaic places
-  them on the nearest pixel, so a sub-pixel offset between them stays as it is in the sources.
+  the grid lines of the first such source. Other sources of that kind keep their own origin. The mosaic places them on
+  the nearest pixel, so a sub-pixel offset between them stays as it is in the sources.
 - `merge_by_key(method="vrt")` picks its grid by another rule: the first tile of the lowest EPSG code. `mint_vrt`
   uses the majority CRS.
 
-**Where the warped members live.** Each one is a small `.vrt` file. With no `out`, they sit in the same temp
-folder as the mosaic, and `minted_vrt` removes them with it. With `out`, they go to
-`<out name>_warped_<token>/` beside it. The token names the inputs: the same inputs give the same folder, and
-other inputs give another, so a new mint never changes a mosaic you wrote before.
+**Where the warped members live.** Each one is a small `.vrt` file. With no `out`, they sit in the same temp folder as
+the mosaic, and `minted_vrt` removes them with it. With `out`, they go to `<out name>_warped_<token>/` beside it. The
+token names the inputs. The same inputs give the same folder, and other inputs give another. So a new mint never
+changes a mosaic you wrote before.
 
 **Moving a mosaic.** The mosaic names its warped members, and any source under its own folder, by a path
 relative to itself. Copy the mosaic with its folders and it still opens. A source elsewhere keeps its absolute
@@ -362,9 +362,9 @@ NoData a source declares, taken from its first band that has one. A pixel equal 
 source. Aerial imagery often declares none, so `nodata=0` is the usual choice. It then also skips a real 0 in the
 data, so pick a value the data never takes.
 
-A call over sources that already share one CRS and pixel size writes the same VRT as before, plus the
-[overview list](#overviews) where every source has overviews. Sources in one CRS
-with different pixel sizes used to take the first tile's size. They now resample to the finest.
+A call over sources that already share one CRS and pixel size writes the same VRT as before. It adds the [overview
+list](#overviews) where every source has overviews. Sources in one CRS with different pixel sizes used to take the
+first tile's size. They now resample to the finest.
 
 **Refusals.** Each raises `ValueError` with a `Fix:` line:
 

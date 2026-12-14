@@ -80,7 +80,7 @@ GeoBrix 0.6.1 adds an opt-in native spatial types mode, GeoParquet read, evaluat
 ## VRT mosaics {#vrt-mosaics}
 
 - **[`mint_vrt`](../../api/vrt-mosaic.mdx#mixed-grids) mosaics sources in different CRSs and pixel sizes.**
-  - It builds one mosaic on a target CRS and pixel size that you pass, or on the CRS that covers the most area and the finest pixel size.
+  - It builds one mosaic on a target CRS and pixel size that you pass. Without them, it uses the CRS that covers the most area and the finest pixel size.
   - Each source off that grid is wrapped in a warped VRT. No pixel is read until a window is requested.
   - `resampling` or `kind` sets the resampling (bilinear for continuous data, nearest for categorical), and `nodata` keeps NoData across sources.
   - An ambiguous or unsafe case raises with a `Fix:` line. Sources on one CRS and pixel size give the VRT they always did.

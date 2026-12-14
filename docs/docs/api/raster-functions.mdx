@@ -2101,8 +2101,8 @@ The SQL function `gbx_rst_fromfile` always reads the file's pixels and returns a
 - **`resolution` is a pixel size in the raster's CRS units.** The function reads the coarsest overview that is still at least this fine. NULL reads full resolution.
 - **`geom` masks by pixel centre.** A pixel is in the window when its centre is inside the polygon. A later `gbx_rst_clip(..., true)` (all-touched) cannot bring back the pixels already dropped. To clip all-touched, read the full tile and call `gbx_rst_clip(..., true)` on it.
 - **A raster that cannot place a window gives an error tile with a `Fix:`.** The raster has no geotransform, or has no CRS and the `geom` has one. A session gives the error tile, and Unity Catalog, which has no error tile, raises the same reason. A raster with a geotransform and no CRS still takes a `geom` with no CRS, in its own coordinates.
-- **NULL is for a file that cannot be read** at all, at every level: a path with no file, a file that is no raster, a block GDAL cannot read. Any other failure raises with its own message.
-- **A read of a `/Volumes` file that fails for a while is read again.** A Volume can fail a read of a file that is there (an I/O error, a timeout, a miss that clears), most on large reads on Serverless workers. The window read and the whole-file read of a Volume path are then tried again, up to 8 times and about 14 seconds in all, before the NULL; a path with no file, a file that is no raster, and a block that is corrupt are NULL at once. The retries are counted, and a task logs them once, with their number.
+- **NULL is for a file that cannot be read** at all, at every level. Examples are a path with no file, a file that is no raster, and a block GDAL cannot read. Any other failure raises with its own message.
+- **A read of a `/Volumes` file that fails for a while is read again.** A Volume can fail a read of a file that is there: an I/O error, a timeout or a miss that clears. This happens most on large reads on Serverless workers. The window read and the whole-file read of a Volume path are then tried again before the NULL. The retries run up to 8 times and about 14 seconds in all. A path with no file, a file that is no raster, and a block that is corrupt are NULL at once. The retries are counted, and a task logs them once, with their number.
 - **Either argument reads only the COG blocks the window needs.** The result is a materialized tile, in Python and in SQL.
 - **With neither argument, the Python level returns a virtual tile and SQL returns a materialized tile.**
 - **A FILE value with its own offset reads only its slice of the object,** in a session as on Unity Catalog.
@@ -2126,7 +2126,7 @@ The Unity Catalog function takes a FILE value as `path`. A path string is not ac
 | A fetch over 256 MiB | Pass a coarser `resolution` or a smaller `geom`, or run the function in a notebook or job session. |
 | A raster with no geotransform, or with no CRS when the `geom` has one | The file is the defect, and the call fails for it. Screen the files in a session first, as below, and call the function over the files that place a window. |
 
-**One bad file fails the statement, so screen the files first.** A session gives an error tile for a raster that cannot place a window, one row with its reason in `metadata['last_error']`, and the rows around it are unharmed. Unity Catalog has no error tile, so it raises, as it does for the other refusals above. Read the window of each file in a session, keep the paths whose tile has pixels, and run the Unity Catalog call over those paths. The files left out come with their reasons.
+**One bad file fails the statement, so screen the files first.** A session gives an error tile for a raster that cannot place a window: one row with its reason in `metadata['last_error']`. The rows around it are unharmed. Unity Catalog has no error tile, so it raises, as it does for the other refusals above. Read the window of each file in a session, keep the paths whose tile has pixels, and run the Unity Catalog call over those paths. The files left out come with their reasons.
 
 <CodeFromTest code={ucFunctionExamples} language="python" functionName="screen_files" source="docs/tests/python/api/uc_functions_examples.py" testFile="docs/tests/python/api/test_uc_functions_examples.py" />
 
@@ -2754,7 +2754,7 @@ Rows: `cellid` `BIGINT`, `raster` `BINARY`, `path` `STRING`, `path_mode` `STRING
 :::note Implementation
 Powered by **rasterio**. Streams one tile row per retiled region via streaming UDTF. Every window is emitted, including windows whose pixels are all NoData, at every level. To drop them, filter with `WHERE NOT gbx_rst_isempty(tile)` or write with `pruneEmpty`.
 
-A tile that is a window of a file (`gbx_rst_fromfile` of its path, or a tile of the `raster_gbx` reader with nothing but a window, a band select or a NoData to apply) is cut into **virtual pieces**: each row is the same file with its own `window` (in the file's pixels) and `raster` NULL, read when a function uses it. One call hands back every piece of its input at once, so a 38,000 x 38,000 four-band mosaic gives 1,444 small rows, not 5.8 GB. A materialized, clipped or reprojected tile, or a file with its own mask band, is cut with its pixels; when those pieces together are over what one call can hold (2 GiB decoded, `GBX_SPLIT_HOLD_MAX_BYTES`), the call raises an error with a `Fix:` (read the raster as windows with the `raster_gbx` reader).
+A tile that is a window of a file is cut into **virtual pieces**. Such a tile is `gbx_rst_fromfile` of its path. It can also be a tile of the `raster_gbx` reader with nothing but a window, a band select or a NoData to apply. Each row is the same file with its own `window` (in the file's pixels) and `raster` NULL. It is read when a function uses it. One call hands back every piece of its input at once, so a 38,000 x 38,000 four-band mosaic gives 1,444 small rows, not 5.8 GB. A materialized, clipped or reprojected tile, or a file with its own mask band, is cut with its pixels. When those pieces together are over what one call can hold (2 GiB decoded, `GBX_SPLIT_HOLD_MAX_BYTES`), the call raises an error with a `Fix:`. The fix is to read the raster as windows with the `raster_gbx` reader.
 :::
 
 Retile to uniform dimensions.
@@ -2829,7 +2829,7 @@ Rows: `cellid` `BIGINT`, `raster` `BINARY`, `path` `STRING`, `path_mode` `STRING
 :::note Implementation
 Powered by **rasterio**. Streams one tile row per overlapping region via streaming UDTF. Every window is emitted, including windows whose pixels are all NoData, at every level. To drop them, filter with `WHERE NOT gbx_rst_isempty(tile)` or write with `pruneEmpty`.
 
-A tile that is a window of a file (`gbx_rst_fromfile` of its path, or a tile of the `raster_gbx` reader with nothing but a window, a band select or a NoData to apply) is cut into **virtual pieces**: each row is the same file with its own `window` (in the file's pixels) and `raster` NULL, read when a function uses it. One call hands back every piece of its input at once, so a 38,000 x 38,000 four-band mosaic gives 1,444 small rows, not 5.8 GB. A materialized, clipped or reprojected tile, or a file with its own mask band, is cut with its pixels; when those pieces together are over what one call can hold (2 GiB decoded, `GBX_SPLIT_HOLD_MAX_BYTES`), the call raises an error with a `Fix:` (read the raster as windows with the `raster_gbx` reader).
+A tile that is a window of a file is cut into **virtual pieces**. Such a tile is `gbx_rst_fromfile` of its path. It can also be a tile of the `raster_gbx` reader with nothing but a window, a band select or a NoData to apply. Each row is the same file with its own `window` (in the file's pixels) and `raster` NULL. It is read when a function uses it. One call hands back every piece of its input at once, so a 38,000 x 38,000 four-band mosaic gives 1,444 small rows, not 5.8 GB. A materialized, clipped or reprojected tile, or a file with its own mask band, is cut with its pixels. When those pieces together are over what one call can hold (2 GiB decoded, `GBX_SPLIT_HOLD_MAX_BYTES`), the call raises an error with a `Fix:`. The fix is to read the raster as windows with the `raster_gbx` reader.
 :::
 
 Create overlapping tiles.
@@ -4782,7 +4782,7 @@ _Examples use the multiband fixture (`rgb_nir_small.tif`, 3 bands with real pixe
 {/* END GENERATED gbx_rst_mapalgebra */}
 
 :::note Implementation
-Runs GDAL's own `raster calc` with its muparser grammar, in the worker. Bands map to `A`, `B`, `C`, …; the output is single-band Float32 with NoData -9999. A pixel is NoData where any band of any input is NoData, whether the expression names that input or band or not. A band's NoData is its own NoData value: where that value is NaN, a NaN is NoData; a band with no NoData value is never NoData, so an infinity or a NaN in a band the expression does not name is data and leaves the pixel as the expression gives it. The bands the expression leaves out are read once more after GDAL evaluates it, when they declare a NoData value.
+Runs GDAL's own `raster calc` with its muparser grammar, in the worker. Bands map to `A`, `B`, `C`, …; the output is single-band Float32 with NoData -9999. A pixel is NoData where any band of any input is NoData, whether the expression names that input or band or not. A band's NoData is its own NoData value. Where that value is NaN, a NaN is NoData. A band with no NoData value is never NoData. So an infinity or a NaN in a band the expression does not name is data. It leaves the pixel as the expression gives it. The bands the expression leaves out are read once more after GDAL evaluates it, when they declare a NoData value.
 :::
 
 :::note Python-only keywords
@@ -5038,7 +5038,7 @@ See [Raster Sampling](./raster-sampling) for the full workflow guide.
 Every warp function (`rst_resample`, `rst_resample_to_res`, `rst_resample_to_size`, `rst_transform`, `rst_transformcrs`, `rst_to_webmercator`, and a `reproject` step of `rst_gdal`) looks at each band the tile declares alpha once, in a decimated read.
 
 - **A mask: the band holds only 0 and the full value** (255 for a Byte band, 65535 for UInt16). GDAL's warp uses it as the mask of the other bands. A transparent pixel stays transparent, and the colour stored under it does not blend into its neighbours, so an edge does not darken.
-- **Values: the band holds anything else.** It is warped as a band of values, as [`rst_align_to`](#rst_align_to) does, and declared alpha again on the result. A NAIP file declares its near-infrared band alpha, and GDAL's warp would otherwise write that band 255 wherever a pixel is valid. An alpha band with soft edges (partial alpha) is warped as values too: its alpha is interpolated, and so is the colour of its transparent pixels.
+- **Values: the band holds anything else.** It is warped as a band of values, as [`rst_align_to`](#rst_align_to) does, and declared alpha again on the result. A NAIP file declares its near-infrared band alpha, and GDAL's warp would otherwise write that band 255 wherever a pixel is valid. An alpha band with soft edges (partial alpha) is warped as values too. Its alpha is interpolated, and so is the colour of its transparent pixels.
 
 ### rst_resample_to_res
 
@@ -5467,7 +5467,7 @@ Generator: explode a raster into one row per intersecting `(z, x, y)` tile acros
 
 A raster decoded over the read cap raises with a `Fix:`, as `gbx_rst_tilexyz` does, so it never looks like an empty one. Read a window of the file with `gbx_rst_fromfile` and a `geom`, or cut it with `gbx_rst_retile`, and render each window.
 
-**Render a window's own tiles with `root`.** A window read with a margin, so that the tiles at its edge have the pixels around them, also meets the tiles beside it, and a pyramid renders those too (one z15 tile and its z16 children, with a margin of one z16 tile, render 45 tiles and keep 5). Pass the tile the window is cut for as `root_z`, `root_x` and `root_y` (columns of the row in Python, by name), and only the tiles at or below it are rendered. The tiles are the same bytes as in the whole pyramid, and the 1,000,000 tile guard counts only the tiles under the root.
+**Render a window's own tiles with `root`.** A window read with a margin, so that the tiles at its edge have the pixels around them, also meets the tiles beside it. A pyramid renders those too. One z15 tile and its z16 children, with a margin of one z16 tile, render 45 tiles and keep 5. Pass the tile the window is cut for as `root_z`, `root_x` and `root_y` (columns of the row in Python, by name). Only the tiles at or below it are rendered. The tiles are the same bytes as in the whole pyramid, and the 1,000,000 tile guard counts only the tiles under the root.
 
 Read the window at the pixel size of the finest zoom, with the `resolution` of `gbx_rst_fromfile`. A COG with overviews then gives the coarsest overview that is still that fine, and the window carries no pixels the tiles throw away. A window of a COG has no overviews of its own, so a pyramid of one warps from the pixels it was given.
 
@@ -5554,7 +5554,7 @@ Render every web-mercator XYZ tile that a DEM touches, across a range of zoom le
 
 A tile with no height gives no row. In a [tile table](../writers/tile-tables), a missing row means an empty tile. A zoom range above 20 or more than 1,000,000 candidate tiles raises with a `Fix:`.
 
-Pass `root_z`, `root_x` and `root_y` to render only the tiles at or below one tile, as for [`gbx_rst_xyzpyramid`](#rst_xyzpyramid): a DEM window read with a margin then renders the tiles it owns and not the margin's. The tiles are the same bytes as in the whole pyramid, and the tile-count guard counts only the tiles under the root.
+Pass `root_z`, `root_x` and `root_y` to render only the tiles at or below one tile, as for [`gbx_rst_xyzpyramid`](#rst_xyzpyramid). A DEM window read with a margin then renders the tiles it owns and not the margin's. The tiles are the same bytes as in the whole pyramid, and the tile-count guard counts only the tiles under the root.
 
 <FunctionExamples
   name="rst_terrainpyramid"
@@ -5804,8 +5804,8 @@ The Python function accepts three optional keyword arguments that SQL does not: 
 
 Shaded relief as an 8-bit image with values from 1 to 255; 0 is NoData. Common values are a north-west sun at azimuth `315.0`, altitude `45.0` and `z_factor` 1.0. Pass both `xscale` and `yscale`, or neither.
 
-- **Scale.** The gradients need the heights and the ground distances in one unit. With `xscale` and `yscale` NULL, the scale comes from the raster's CRS, with the heights taken as metres: 1 for a projected CRS in metres, 0.3048 for one in feet, and the metres in a degree at the raster's latitude for a geographic CRS. Pass both for heights in another unit (heights in feet over a CRS in metres: 3.2808). `z_factor` then exaggerates the relief on purpose; 1.0 is the true relief.
-- **Variant.** `regular` lights the ground from one sun at `azimuth`. A slope that faces at right angles to the sun is lit as flat ground is, so a ridge that runs along the sun's line (north-west to south-east under a north-west sun) fades. `multidirectional` blends four suns, at 225, 270, 315 and 360 degrees, and weights each by how squarely it crosses the slope's fall line (Mark, USGS Open-File Report 92-422). Every ridge shows, and a flat pixel takes the same value as under one sun, 1 + 254 × sin(`altitude`). `azimuth` is not used. It suits shaded relief under a colour layer: `gbx_rst_hillshade(tile, 315.0, 45.0, 1.0, NULL, NULL, 'multidirectional')`.
+- **Scale.** The gradients need the heights and the ground distances in one unit. With `xscale` and `yscale` NULL, the scale comes from the raster's CRS, with the heights taken as metres. The scale is 1 for a projected CRS in metres and 0.3048 for one in feet. For a geographic CRS it is the metres in a degree at the raster's latitude. Pass both for heights in another unit (heights in feet over a CRS in metres: 3.2808). `z_factor` then exaggerates the relief on purpose; 1.0 is the true relief.
+- **Variant.** `regular` lights the ground from one sun at `azimuth`. A slope that faces at right angles to the sun is lit as flat ground is. So a ridge that runs along the sun's line (north-west to south-east under a north-west sun) fades. `multidirectional` blends four suns, at 225, 270, 315 and 360 degrees. It weights each by how squarely it crosses the slope's fall line (Mark, USGS Open-File Report 92-422). Every ridge shows, and a flat pixel takes the same value as under one sun, 1 + 254 × sin(`altitude`). `azimuth` is not used. It suits shaded relief under a colour layer: `gbx_rst_hillshade(tile, 315.0, 45.0, 1.0, NULL, NULL, 'multidirectional')`.
 
 <FunctionExamples
   name="rst_hillshade"

@@ -124,7 +124,7 @@ in a single encode pass.
   - The writer does not read the published file back from the Volume.
 - **One copy to the Volume.** The COG goes to local scratch first, then is copied as a whole file. A copy that fails or ends short is removed and the write fails.
 - **A source over the memory budget** is copied to local disk in one read and converted there. The output is the same COG, checked the same way.
-- **A source with a file beside it** is converted by name, so GDAL reads that file. This covers an overview or mask file, `.aux.xml`, a world file (`.tfw`, `.tifw`, `.wld`, or the first and last letter of the file's extension with `w`), and RPC or IMD files.
+- **A source with a file beside it** is converted by name, so GDAL reads that file. This covers an overview or mask file and `.aux.xml`. It also covers a world file (`.tfw`, `.tifw`, `.wld`, or the first and last letter of the file's extension with `w`), and RPC or IMD files.
   - The same goes for a source that is not a TIFF, such as a NetCDF subdataset.
   - The output is checked and published the same way.
 - **A source over the executor cap** is converted on the driver, in `driverMode` or by the automatic routing. The driver reads it by name, because a source that large may not fit on local disk twice. The output is checked and published the same way.

@@ -247,10 +247,10 @@ These times were measured before the Python aggregates streamed their groups, an
 
 `gbx_rst_samplepoints` samples one tile at an array of points in one call. `gbx_rst_sample` makes one call per point. Group the points per tile, or per coarse cell of a large raster, with `collect_list`.
 
-- **The call opens the tile once and reads each block that holds a point once.** Dense points (at least half the blocks of their box hold one) are read as one window, up to the tile read cap: 64 MiB decoded on Serverless. Other points are read block by block, so the memory does not grow with the raster.
+- **The call opens the tile once and reads each block that holds a point once.** Dense points (at least half the blocks of their box hold one) are read as one window, up to the tile read cap. The cap is 64 MiB decoded on Serverless. Other points are read block by block, so the memory does not grow with the raster.
 - **The points cross to Python in one row,** so the per-row boundary cost is paid once per group.
 
-Measured locally on `local[8]` with the dense-window read, a 8192 x 8192 Float32 COG with 512-pixel blocks and points in EPSG:4326, grouped by 0.1 degree cells (81 groups):
+Measured locally on `local[8]` with the dense-window read. The input is an 8192 x 8192 Float32 COG with 512-pixel blocks and points in EPSG:4326, grouped by 0.1 degree cells (81 groups):
 
 {/* refresh: the measured performance matrix */}
 
@@ -449,7 +449,7 @@ The JVM form (L1) of a function that takes or returns a geometry is a builder th
 | `gbx_custom_geomkloop` | Yes | 4.4x, 4.4x, not run | Yes |
 | `gbx_st_transformcrs` | Yes | 3.1x, 3.0x, 3.1x | Yes |
 
-"Not run" means the Python level was projected past the 20-minute cap of a rung, so the benchmark skipped it. At 16x the JVM took 146 s and 138 s for the BNG rings, 118 s for the tessellation, and 118 s and 116 s for the custom-grid rings.
+"Not run" means the Python level was projected past the 20-minute cap of a rung, so the benchmark skipped it. At 16x the JVM took 146 s and 138 s for the BNG rings and 118 s for the tessellation. It took 118 s and 116 s for the custom-grid rings.
 
 Every form is at least 1.2x faster than the Python level at every rung where both ran. `gbx_bng_geomkring` ran at 1x only, because its 4x projection of 1210 s passed the cap by 10 s. `gbx_rst_boundingbox` was not measured again in this pass. All 15 are native defaults.
 
@@ -741,7 +741,7 @@ Run a chain of several calls a row in **one Python call** with [`rasterx.helpers
 
 A VRT mosaic read in a Spark task opens once for the task. The next tile of the same mosaic reads from the open dataset, and the members GDAL opened stay open. A rewritten VRT, and a new task, open it again. A member file rewritten during a task is seen from the next task on. With no task (a call on the driver), each read opens the VRT.
 
-Measured on Serverless (environment 6): 16 NAIP tiles of 1024 x 1024 x 4 bands in 4 tasks, read from two VRT mosaics on a Volume (136 and 146 files). Per tile, the chain warps a window of the older flight onto the newer grid. It then makes brightness, NDVI and 4 x 4 block rasters of both flights. The Column chain makes 16 calls a tile, in 5 plan steps. The `tile_chain` form makes 14, because it reads the newer window once and makes each flight's NDVI once.
+Measured on Serverless (environment 6): 16 NAIP tiles of 1024 x 1024 x 4 bands in 4 tasks. They were read from two VRT mosaics on a Volume (136 and 146 files). Per tile, the chain warps a window of the older flight onto the newer grid. It then makes brightness, NDVI and 4 x 4 block rasters of both flights. The Column chain makes 16 calls a tile, in 5 plan steps. The `tile_chain` form makes 14, because it reads the newer window once and makes each flight's NDVI once.
 
 {/* refresh: the measured performance matrix */}
 

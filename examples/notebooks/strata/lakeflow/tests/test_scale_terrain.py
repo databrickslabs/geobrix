@@ -361,3 +361,37 @@ def test_the_dem_cog_mosaic_takes_the_1m_mosaics_order_newest_last(tmp_path):
     vrt.write_text(f'<VRTDataset rasterXSize="1" rasterYSize="1"><VRTRasterBand band="1">{body}</VRTRasterBand></VRTDataset>')
     got = S.newest_last(["/v/dem1m/" + names[1], "/v/dem1m/" + names[0], "/v/dem1m/other.tif"], str(vrt))
     assert [p.rsplit("/", 1)[1] for p in got] == ["other.tif", names[0], names[1]]  # the scale_rasters table's own order does not count
+
+
+def test_the_terrain_mosaic_reads_the_10m_dem_where_no_1m_tile_has_a_height(tmp_path):
+    """The terrain tiles' source: the 10 m DEM first, the 1 m tiles on top, so a pixel no 1 m tile covers takes the 10 m height
+    (gbx_rst_terrainpyramid writes 0 m for a pixel with none: an 800 m pit beside the ground in 3D)."""
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_origin
+
+    ten = tmp_path / "dem_10m.cog"
+    with rasterio.open(ten, "w", driver="GTiff", width=40, height=40, count=1, dtype="float32", crs="EPSG:26913",
+                       transform=from_origin(640000, 3480000, 10, 10), nodata=-9999) as d:  # fmt: skip
+        d.write(np.full((1, 40, 40), 790.0, "float32"))
+    one = tmp_path / "USGS_1M_13_x64y348_TX_Pecos_Dallas_2018_D19.tif"
+    with rasterio.open(one, "w", driver="GTiff", width=200, height=400, count=1, dtype="float32", crs="EPSG:26913",
+                       transform=from_origin(640000, 3480000, 1, 1), nodata=-9999) as d:  # fmt: skip
+        d.write(np.full((1, 400, 200), 801.5, "float32"))  # the west 200 m only
+    from rasterio.enums import Resampling
+
+    for f in (ten, one):
+        with rasterio.open(f, "r+") as d:
+            d.build_overviews([2, 4], Resampling.average)
+    vrt = S.terrain_source([str(one)], str(ten), str(tmp_path / "dem1m_cog.vrt"))
+    assert S.lists_overviews(vrt)  # the low zooms still read an overview, not the 1 m pixels
+    with rasterio.open(vrt) as d:
+        assert d.res == (1.0, 1.0)
+        a = d.read(1, masked=True)
+        r, c_one = d.index(640100, 3479800)
+        _, c_ten = d.index(640300, 3479800)
+        assert float(a[r, c_one]) == 801.5  # the 1 m tile, on top
+        assert float(a[r, c_ten]) == 790.0  # no 1 m tile here: the 10 m height, not NoData
+    from land.scale_task import vrt_members
+
+    assert vrt_members(vrt) == ["dem_10m.cog", one.name]  # the 10 m DEM first

@@ -544,8 +544,8 @@ def wait_for(paths_, tries=12, wait=5.0, exists=os.path.exists, sleep=time.sleep
 
 
 def dem_cogs(spark, c):
-    """`cogs/scale/dem1m_cog.vrt`: the 64 3DEP 1 m tiles made COGs with overviews (the `cog_gbx` writer, one task each) and one
-    `mint_vrt` of them. The tiles as published have no overviews, so a web tile of z14 or coarser would read its window at 1 m: over
+    """`cogs/scale/dem1m_cog.vrt`: the 3DEP 1 m tiles made COGs with overviews (the `cog_gbx` writer, one task each) and one
+    `mint_vrt` of them over the 10 m DEM (`terrain_source`). The tiles as published have no overviews, so a web tile of z14 or coarser would read its window at 1 m: over
     the read cap (a z11 window at 1 m is 1.8 GB decoded; refused). COGs already made are kept."""
     from databricks.labs.gbx.ds._mosaic import mint_vrt
 
@@ -569,10 +569,22 @@ def dem_cogs(spark, c):
     bad = unreadable(cogs)
     if bad or late:
         raise RuntimeError(f"{len(cogs)} DEM COGs for {len(files)} tiles, {len(late)} not on the Volume after a minute, {len(bad)} that do not open. Fix: remove those and run the tiles step again.")
+    return terrain_source(cogs, f"{os.path.dirname(os.path.dirname(p['dem']))}/dem_10m.cog", vrt)
+
+
+def terrain_source(cogs, dem_10m, vrt):
+    """`vrt`, the terrain tiles' source: the 10 m DEM first and the 1 m COGs `cogs` on top (newest last), at 1 m, minted again when
+    its members or their order change. A later source paints over an earlier one where it has heights, so every pixel the 10 m
+    DEM covers has a height: where no 1 m tile reaches (Reeves County, beside AOI-S), `gbx_rst_terrainpyramid` would write its
+    `nodata_height`, 0 m, an 800 m pit in 3D. The same rule the relief follows: the coarser height where the finer has none."""
+    from databricks.labs.gbx.ds._mosaic import mint_vrt
     from land.scale_task import vrt_members
 
-    if vrt_members(vrt) != [os.path.basename(f) for f in cogs] or not lists_overviews(vrt):
-        mint_vrt(cogs, out=vrt)
+    if not os.path.exists(dem_10m):
+        raise SystemExit(f"{dem_10m} is not there. Fix: run the raster_tiles task of strata_lf_job (it makes the 10 m DEM COG).")
+    members = [dem_10m, *cogs]
+    if vrt_members(vrt) != [os.path.basename(f) for f in members] or not lists_overviews(vrt):
+        mint_vrt(members, out=vrt, resolution=1.0)
     return vrt
 
 

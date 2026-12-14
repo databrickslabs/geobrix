@@ -7,6 +7,8 @@
 //   STRATA_STATIC=dist/client                      also serve the built client (the end-to-end tests run against it)
 //   STRATA_PMTILES_DIR=<folder>                    serve the Volume's PMTiles archives from this folder instead of fixtures/
 //   STRATA_RECORDINGS_DIR=<folder>                 where recordings are kept (played back whenever it is set)
+//   STRATA_FAKE_BATCH=1                            the fake engines read as the app's do: the requests of one tileset that arrive together are one statement
+//                                                  (a delay of the engine plus STRATA_FAKE_PER_TILE_MS, default 6, for each tile in it); GET /dev/statements lists them
 //   STRATA_REHEARSAL=1                             switch the rehearsal on (capture, /api/rehearse); STRATA_RECORD=1 starts one
 //                                                  at boot (STRATA_RECORD_NAME, default rehearsal-dev, plus the date and time
 //                                                  unless STRATA_RECORD_OVERWRITE=1)
@@ -30,12 +32,13 @@ import { registerAdminRoutes } from "../routes/admin.js";
 import { localRoot } from "../recordingFs.js";
 import { bootRecordingName, readConfig } from "../config.js";
 import { registerModeRoute } from "../mode.js";
+import { batching, type BatchReader } from "../tiles/batcher.js";
 import { delayedEngine } from "../tiles/engines.js";
 import { PmtilesVolume } from "../tiles/pmtilesVolume.js";
 import { layersAt } from "../tiles/lakebaseEngine.js";
 import { keepLayers } from "../tiles/mvt.js";
 import { tileZxy } from "../tiles/tileId.js";
-import type { EngineSource, TileEngine } from "../tiles/types.js";
+import type { EngineSource, EngineTile, TileEngine } from "../tiles/types.js";
 import { defaultDelays, fakeCellReaders, fakeEngines, fakePg, fakeTelemetry, registerFakeGenie } from "./fakes.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -55,6 +58,11 @@ const lacks = new Set<string>();
 /** Engines made to fail every read (an engine that is down), for the message beat: /dev/engine?fail=rt,dbsql, cleared by fail=none. */
 const fails = new Set<string>();
 
+const BATCH = process.env.STRATA_FAKE_BATCH === "1";
+const PER_TILE_MS = Number(process.env.STRATA_FAKE_PER_TILE_MS ?? 6);
+/** The statements the fake engines ran (with STRATA_FAKE_BATCH=1): which tiles went together, when it started and how long it took. */
+const statements: { source: string; tileset: string; ids: string[]; started: number; ms: number }[] = [];
+
 /** An engine that finds the tile in the fixture archive after the source's current delay, with the `tile_type` the strata.tiles view names. */
 function fakeEngine(source: EngineSource): TileEngine {
   const engine: TileEngine = {
@@ -73,10 +81,30 @@ function fakeEngine(source: EngineSource): TileEngine {
       return !lacks.has(`${source}:${tileset}`) && (await volume.info(tileset)) !== null;
     },
   };
+  if (BATCH) {
+    // One statement for the tiles that arrive together: the engine's delay once, and a little more for each tile it returns.
+    (engine as BatchReader).getTiles = async (tileset, ids, signal) => {
+      if (fails.has(source)) throw new Error(`${source} is down`);
+      const started = Date.now();
+      const found = new Map<bigint, EngineTile>();
+      const info = await volume.info(tileset);
+      for (const id of ids) {
+        const [z, x, y] = tileZxy(id);
+        const bytes = lacks.has(`${source}:${tileset}`) ? null : await volume.getTile(tileset, z, x, y);
+        if (bytes && info) found.set(id, { tile: bytes, type: info.type });
+      }
+      await delayedEngine(delays[source] + PER_TILE_MS * ids.length, () => null).getTile(tileset, 0n, signal);
+      statements.push({ source, tileset, ids: ids.map(String), started, ms: Date.now() - started });
+      return found;
+    };
+  }
   // Lakebase serves the synced tile tables, whole tiles like the other engines; STRATA_FAKE_LAKEBASE_TILES=postgis makes it the engine that makes the basin's wells and watersheds
   if (source === "lakebase" && process.env.STRATA_FAKE_LAKEBASE_TILES === "postgis") engine.makes = (tileset, z) => (layersAt(tileset, z).length ? layersAt(tileset, z) : null);
   return engine;
 }
+
+/** A fake engine as the route gets it: with the batching of the app's engines when STRATA_FAKE_BATCH=1. */
+const served = (source: EngineSource): TileEngine => (BATCH ? batching(fakeEngine(source) as BatchReader) : fakeEngine(source));
 
 const app = express();
 app.use(express.json());
@@ -94,7 +122,7 @@ registerAdminRoutes(app);
 registerModeRoute(app, { mode: "local-fixtures", readOnly: false });
 registerStrataRoutes(app, {
   volume,
-  engines: { dbsql: fakeEngine("dbsql"), rt: fakeEngine("rt"), lakebase: fakeEngine("lakebase") },
+  engines: { dbsql: served("dbsql"), rt: served("rt"), lakebase: served("lakebase") },
   defaults: { strata_schema: "strata" },
 });
 
@@ -149,6 +177,12 @@ app.post("/api/analytics/query/:key", (req, res) => {
   if (key === "aoi_wells" && aoi && validateAoiWkt(aoi).ok) rows = rows.filter((r) => containsPoint(aoi, Number(r.lon), Number(r.lat)));
   res.setHeader("Content-Type", "application/vnd.apache.arrow.stream");
   res.end(Buffer.from(tableToIPC(tableFromJSON(rows), "stream")));
+});
+
+// The statements of the fake engines since the last call (STRATA_FAKE_BATCH=1): /dev/statements?clear=1 empties the list.
+app.get("/dev/statements", (req, res) => {
+  res.json(statements);
+  if (req.query.clear) statements.length = 0;
 });
 
 // Set an engine's delay in ms: /dev/engine?rt=3000&dbsql=50

@@ -75,10 +75,15 @@ test("the local relief: over the photo or bare, each choice has its tiles and it
   await expect(entry.locator(".lg-zoom")).toHaveText("from z14");
   const styled = () => page.locator(".map-surface").getAttribute("data-style-layers");
   await expect.poll(styled).toMatch(/strata-lrm_naip/);
-  // The other choice is not listed while it is not the one shown; choosing it swaps them.
+  // The other choice is not listed while it is not the one shown; choosing it swaps them. The legend lists only what is seen: the relief covers the photo
+  // (the blend has it in), so neither the photo nor the photo basemap under it is listed in either mode.
   await expect(page.locator('.legend-chip[data-layer="lrm"]')).toHaveCount(0);
+  await expect(page.locator(".map-legend .legend-chip .legend-label")).toHaveText(["Local relief over imagery"]);
+  await expect(page.locator(".map-legend [data-basemap-note]")).toHaveCount(0);
   await sw.locator('[data-option="bare"]').click();
   await expect(page.locator('.legend-chip[data-layer="lrm"]')).toBeVisible();
+  await expect(page.locator(".map-legend .legend-chip .legend-label")).toHaveText(["Local relief"]);
+  await expect(page.locator(".map-legend [data-basemap-note]")).toHaveCount(0);
   await expect(page.locator('.legend-chip[data-layer="lrm_naip"]')).toHaveCount(0);
   const hidden = await page.evaluate(() => (window as unknown as { __strataMap: { getLayoutProperty(l: string, p: string): string | undefined } }).__strataMap.getLayoutProperty("strata-lrm_naip", "visibility"));
   expect(hidden).toBe("none");

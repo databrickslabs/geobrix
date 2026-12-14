@@ -15,7 +15,7 @@ import type { MapPoint } from "./controller";
 import { prefersReducedMotion } from "./camera";
 import type { ControllerFactory, MapController, Padding } from "./controller";
 import { HoodMark } from "../shell/hood";
-import { legendEntries } from "./legend";
+import { legendEntries, photoCovered } from "./legend";
 import { MapLegend } from "./MapLegend";
 import { BandSwitch, changePairFor, layerOf, switchLayers, Timelapse, type SwitchChoice } from "./MapControls";
 import { frameLayer, LAYER_DEFS, styleLayers, TIMELAPSE_YEARS, timelapseTileset, type MapTheme } from "./layers";
@@ -276,7 +276,8 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
   const changeShown = !!timelapse && changeOn && !!pair && shown === pair.pair[1];
   const frames = timelapse ? TIMELAPSE_YEARS.map(frameLayer) : [];
   // What the legend lists: the layers of the step, less the switch's other choices, less the frames not in view, the photo under a frame that is in view, and the change overlay only while it is shown.
-  const listed = allLayers.filter((id) => !switchOff.includes(id) && !(frames.includes(id) && id !== (shown === null ? "" : frameLayer(shown))) && !(timelapse && shown !== null && id === "imagery") && !(timelapse && id === "change" && !changeShown));
+  const covered = !!applied && photoCovered(allLayers.filter((id) => !switchOff.includes(id)), applied.tilesets);
+  const listed = allLayers.filter((id) => !switchOff.includes(id) && !(covered && id === "imagery") && !(frames.includes(id) && id !== (shown === null ? "" : frameLayer(shown))) && !(timelapse && shown !== null && id === "imagery") && !(timelapse && id === "change" && !changeShown));
   const entries = useMemo(
     () =>
       applied
@@ -325,7 +326,7 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
           {timelapse && <Timelapse years={tlYears} year={shown} playing={playing} onYear={setFrameYear} onPlaying={setPlaying} changeOn={changeOn} onChange={setChangeOn} changeYears={pair} />}
         </div>
       )}
-      <MapLegend entries={entries} foot={photoUnder ? PHOTO_BASEMAP_LABEL : undefined} collapsed={collapsed} onCollapse={collapse} onToggle={(id) => setHidden((h) => (h.includes(id) ? h.filter((x) => x !== id) : [...h, id]))} />
+      <MapLegend entries={entries} foot={photoUnder && !covered ? PHOTO_BASEMAP_LABEL : undefined} collapsed={collapsed} onCollapse={collapse} onToggle={(id) => setHidden((h) => (h.includes(id) ? h.filter((x) => x !== id) : [...h, id]))} />
       {past && (
         <p className="map-window-note" role="note" data-window-note>
           {WINDOW_NOTE}

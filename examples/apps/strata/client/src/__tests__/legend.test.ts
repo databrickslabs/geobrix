@@ -1,7 +1,7 @@
 // The legend is made from the layer definitions: every style layer is named by an entry, every colour of a swatch is a colour of its paint (and every colour
 // of a paint is in a swatch), and the symbols follow the zoom the way the style does.
 import { describe, expect, test } from "vitest";
-import { colorsOf, legendEntries, numberAt, type LegendEntry, type Swatch } from "../map/legend";
+import { colorsOf, isCover, legendEntries, numberAt, photoCovered, type LegendEntry, type Swatch } from "../map/legend";
 import { LAYER_DEFS, LAYER_LABELS, LEGEND_SKIP, PALETTE, RASTER_LEGEND, screeningRamp, styleLayers, type MapTheme } from "../map/layers";
 
 const ALL = Object.keys(LAYER_DEFS);
@@ -135,5 +135,16 @@ describe("the legend", () => {
   test("the top of the stack is listed first", () => {
     const orders = entries("dark", 10).map((e) => LAYER_DEFS[e.id].order);
     expect(orders).toEqual([...orders].sort((a, b) => b - a));
+  });
+});
+
+describe("the legend never lists what the mode hides", () => {
+  test("a relief, infrared or NDVI picture that has its tiles covers the photo; a layer without them, or any other layer, does not", () => {
+    for (const id of ["lrm", "lrm_naip", "cir_2012", "cir_2024", "ndvi_2012", "ndvi_2024"]) expect(isCover(id), id).toBe(true);
+    for (const id of ["imagery", "hillshade", "slope", "wells", "tl_2024", "change", "terrain"]) expect(isCover(id), id).toBe(false);
+    expect(photoCovered(["imagery", "lrm"], { naip: {}, lrm: {} })).toBe(true);
+    expect(photoCovered(["imagery", "ndvi_2024"], { naip: {}, ndvi_2024: {} })).toBe(true);
+    expect(photoCovered(["imagery", "lrm"], { naip: {} })).toBe(false);
+    expect(photoCovered(["imagery", "hillshade"], { naip: {}, hillshade: {} })).toBe(false);
   });
 });

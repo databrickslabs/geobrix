@@ -294,7 +294,7 @@ def nir_band_as_data(vrt):
 
 
 def naip_picture(spark, files, bounds_4326, cog_dir, name, scratch, work_dir, res=NAIP_RES_M, crs=UTM, chunk=PICTURE_CHUNK, bands=(1, 2, 3), make=None,
-                 overviews=False):  # fmt: skip
+                 overviews=False, mosaic=None):  # fmt: skip
     """The RGB picture COG of one NAIP flight over `bounds_4326`, `<cog_dir>/<name>.cog`, made by GeoBrix (`picture_call`).
     `bands=(1, 2, 3, 4)` keeps the near-infrared too: a mosaic of one pixel size of a flight of two, for the change act. `make`, a
     function of the chunk's 4-band tile column (NoData set, at `res`), makes another picture of it instead of the band stack: the
@@ -306,7 +306,8 @@ def naip_picture(spark, files, bounds_4326, cog_dir, name, scratch, work_dir, re
     other size is resampled to `res`. Each chunk reaches one pixel past its edge, so the chunks overlap and leave no seam.
     `overviews=True`, for a picture far coarser than the files (2x their pixel or more): each chunk is read at `res` from the VRT's
     overviews (`gbx_rst_fromfile` with a resolution: the coarsest overview no coarser than `res`, 19.2 m for 38 m) and sized to the
-    overview read (`overview_chunk`), then resampled to `res`, as a chunk read at the native pixel is over the read cap (a 38 m
+    overview read (`overview_chunk`), then resampled to `res`. `mosaic`, a VRT already minted over the files (the 1 m slope
+    overlay of 11,481 COGs), is read as it is, with its own bands, instead of a VRT minted here per pixel size, as a chunk read at the native pixel is over the read cap (a 38 m
     chunk of 0.6 m files is GBs decoded). Returns the COG path.
     """
     import rasterio
@@ -318,7 +319,7 @@ def naip_picture(spark, files, bounds_4326, cog_dir, name, scratch, work_dir, re
     from rasterio.warp import transform_bounds
 
     by_res = {}
-    for f in files:
+    for f in [mosaic] if mosaic else files:
         with rasterio.open(f) as s:
             by_res.setdefault(round(abs(s.res[0]), 3), []).append(f)
     transform, width, height = _grid(bounds_4326, crs, res)
@@ -327,7 +328,7 @@ def naip_picture(spark, files, bounds_4326, cog_dir, name, scratch, work_dir, re
     rows = []
     read_at = {}  # pixel size of the files -> the resolution its chunks are read at (None: the native pixel)
     for i, (gres, group) in enumerate(sorted(by_res.items())):
-        vrt = nir_band_as_data(mint_vrt(sorted(group), out=os.path.join(work_dir, f"{name}_{gres:g}m.vrt")))
+        vrt = mosaic or nir_band_as_data(mint_vrt(sorted(group), out=os.path.join(work_dir, f"{name}_{gres:g}m.vrt")))
         with rasterio.open(vrt) as s:
             vb = transform_bounds(s.crs, crs, *s.bounds)
             factors = s.overviews(1)

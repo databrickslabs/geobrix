@@ -363,19 +363,53 @@ def jobs_for(path, aoi):
     return [j for z in range(ZOOMS[0], ZOOMS[1] + 1) for j in X.zoom_jobs(path, z, aoi.bounds, [aoi])]
 
 
-def overlay_jobs(path, aoi):
-    """The jobs of the slope overlay's zooms over `aoi`: one per tile of the lowest zoom (z12) meeting it, its window read at the
-    pixel size of the deepest zoom (z14, about 8 m: the overlay's 2 m overview) and rooted at its tile, so it renders that tile's
-    z12-14 only. The DEM's jobs (`jobs_for`, one z11 window, full size from z13) suit a 10 m raster: on this 1 m overlay a z11
-    window at full size is 455 MB decoded, over the read cap."""
+OVERLAY_COARSE_RES_M = 8.0  # the coarse overlay z12 reads: its tiles have a 32 m pixel, and the 1 m overlay's only overview is 2 m
+OVERLAY_ROOT_ZOOM = 13  # the detailed overlay jobs' root: a z13 tile and a z16 margin at the 2 m overview, 4 bands, about 27 MB
+
+
+def overlay_jobs(path, aoi, coarse=None):
+    """The jobs of the slope overlay over `aoi`, each rooted at its tile and its window read at the pixel size of its deepest
+    zoom. z13-14 from the 1 m overlay `path`: one job per z13 tile meeting `aoi`, a margin of one z16 tile, read at the z14 pixel
+    (the overlay's 2 m overview, its only one: its 1024-pixel COGs share no coarser). z12 from `coarse`, the overlay at 8 m
+    (`overlay_coarse`): one job per z12 tile. A z12 tile is 8.35 km, 4,176 pixels of 4 bands at 2 m, 70 MB with no margin:
+    over the read cap, so it cannot come from the 1 m overlay. The DEM's jobs (`jobs_for`, a z11 window at full size from z13)
+    suit a 10 m raster, not this one."""
     from shapely.geometry import box
     from tiles import _raster as T
 
     import morecantile
 
     tms = morecantile.tms.get("WebMercatorQuad")
-    jobs = T.shard_jobs(path, aoi.bounds, ZOOMS[0], ZOOMS[1], ZOOMS[0], None, read_zoom=ZOOMS[1])
-    return [j for j in jobs if j.owner is None or box(*tms.bounds(morecantile.Tile(j.owner[1], j.owner[2], j.owner[0]))).intersects(aoi)]
+    jobs = T.shard_jobs(path, aoi.bounds, OVERLAY_ROOT_ZOOM, ZOOMS[1], OVERLAY_ROOT_ZOOM, None, buffer_zoom=16, read_zoom=ZOOMS[1])
+    if coarse is not None:
+        jobs += T.shard_jobs(coarse, aoi.bounds, ZOOMS[0], ZOOMS[0], ZOOMS[0], None, buffer_zoom=14, read_zoom=ZOOMS[0])
+
+    def meets(j):
+        return j.owner is None or box(*tms.bounds(morecantile.Tile(j.owner[1], j.owner[2], j.owner[0]))).intersects(aoi)
+
+    return [j for j in jobs if meets(j)]
+
+
+def overlay_coarse(spark, c, aoi):
+    """`cogs/scale/slope_overlay_8m.cog`: the 1 m slope overlay at 8 m over `aoi`, for its z12 tiles. Made like the coarse NAIP
+    picture (`raster.naip_picture`, `overviews=True`): chunks read at the overlay's 2 m overview, resampled to 8 m, its 4 bands
+    kept. Kept when it is current."""
+    from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_dir
+
+    p = paths(c)
+    out = f"{os.path.dirname(p['overlay'])}/slope_overlay_8m.cog"
+    if R.picture_is_current(out, aoi.bounds, res=OVERLAY_COARSE_RES_M):
+        say(f"OVERLAY COARSE {out} is current: kept")
+        return out
+    scratch = new_local_temp_dir("strata_overlay_coarse_")
+    work = f"{os.path.dirname(p['overlay'])}/.work_overlay_coarse"
+    try:
+        out = R.naip_picture(spark, [], aoi.bounds, os.path.dirname(out), "slope_overlay_8m", scratch, work, res=OVERLAY_COARSE_RES_M,
+                             chunk=2048, make=lambda w: w, overviews=True, mosaic=p["overlay"])  # fmt: skip
+        shutil.rmtree(work, ignore_errors=True)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    return out
 
 
 def keep_aoi(spark, frame, aoi):
@@ -413,7 +447,8 @@ def tiles(spark, c):
                                                                             tileset=TERRAIN_TILESET, metadata=meta), PHASE_LIMIT_S["pmtiles"])  # fmt: skip
     t1 = time.time()
     timed(f"overlay VRT open ({vrt_sources(p['overlay']):,} sources)", lambda: _open_close(p["overlay"]), PHASE_LIMIT_S["vrt_open"])
-    jobs = overlay_jobs(p["overlay"], aoi)
+    coarse = timed("OVERLAY COARSE 8 m", lambda: overlay_coarse(spark, c, aoi), PHASE_LIMIT_S["write"])
+    jobs = overlay_jobs(p["overlay"], aoi, coarse)
     scratch = f"{fq}.{PNG_TABLE}_{SLOPE_TILESET}_render"
     rows = T.render_batches(spark, jobs, lambda batch: T.pyramid_frame(spark, batch, fmt="PNG"), scratch, say=say, label="overlay pyramid",
                              batch_limit_s=PHASE_LIMIT_S["batch"])  # fmt: skip

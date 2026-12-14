@@ -517,6 +517,35 @@ def test_a_chunk_of_a_coarse_picture_is_sized_to_the_overview_it_reads():
 
 
 @needs_osgeo
+def test_a_coarse_overlay_reads_an_existing_mosaic_through_its_overview_and_keeps_its_four_bands(spark, tmp_path):
+    """The slope overlay's coarse picture: chunks of a minted 4-band VRT of small COGs with only a 1/2 overview, read at that
+    overview (`gbx_rst_fromfile` with a resolution) and resampled to 8 m, all 4 bands (the alpha) kept."""
+    import raster as R
+    from databricks.labs.gbx.ds._mosaic import mint_vrt
+    from rasterio.enums import Resampling
+    from rasterio.warp import transform_bounds
+
+    tiles = []
+    for k in range(2):
+        a = np.zeros((4, 256, 256), "uint8")
+        a[0], a[1], a[2], a[3] = 255, 138, 115, 255  # coral, opaque
+        f = _write(tmp_path / f"slope_overlay_1m_r00000_c{k:05d}.tif", a, from_origin(X0 + k * 256.0, Y0, 1.0, 1.0))
+        with rasterio.open(f, "r+") as d:
+            d.build_overviews([2], Resampling.nearest)
+        tiles.append(f)
+    vrt = mint_vrt(tiles, out=str(tmp_path / "slope_overlay_1m.vrt"))
+    with rasterio.open(vrt) as d:
+        assert d.overviews(1) == [2] and d.count == 4
+    bbox = transform_bounds(UTM, "EPSG:4326", X0 + 10, Y0 - 246, X0 + 502, Y0 - 10)
+    out = R.naip_picture(spark, [], bbox, str(tmp_path / "cogs"), "slope_overlay_8m", str(tmp_path / "s"), str(tmp_path / "w"), res=8.0,
+                         chunk=32, make=lambda w: w, overviews=True, mosaic=vrt)  # fmt: skip
+    with rasterio.open(out) as d:
+        assert d.res == pytest.approx((8.0, 8.0)) and d.count == 4
+        px = d.read()[:, d.height // 2, d.width // 2].tolist()
+    assert px == [255, 138, 115, 255]
+
+
+@needs_osgeo
 def test_a_coarse_picture_reads_its_chunks_from_the_overviews(spark, tmp_path):
     import raster as R
     from rasterio.enums import Resampling

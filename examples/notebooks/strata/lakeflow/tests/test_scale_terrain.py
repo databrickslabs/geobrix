@@ -190,8 +190,9 @@ def test_a_phase_past_its_limit_prints_where_it_sits_and_stops():
         T.run_within(lambda: (_ for _ in ()).throw(ValueError("boom")), 5, "fails")
 
 
-def test_every_overlay_job_of_aoi_s_reads_a_window_under_the_cap_on_the_overlay_grid(monkeypatch):
-    """cogs/scale/slope_overlay_1m.vrt: 1 m, one band of Byte, an <OverviewList> of 2 (its 1024-pixel COGs share only that)."""
+def test_every_overlay_job_of_aoi_s_reads_a_window_under_the_cap_on_its_grid(monkeypatch):
+    """The 1 m overlay (cogs/scale/slope_overlay_1m.vrt: 1 m, 4 bands of Byte, an <OverviewList> of only 2) for z13-14, the 8 m
+    coarse overlay (overviews 2 to 16) for z12: each job's window at the level `pick_overview` gives its resolution."""
     import math
 
     import shapely
@@ -200,20 +201,26 @@ def test_every_overlay_job_of_aoi_s_reads_a_window_under_the_cap_on_the_overlay_
     from tiles import _raster as T
 
     class Grid:
-        res = (1.0, 1.0)
+        def __init__(self, res, factors):
+            self.res, self._f = (res, res), factors
 
         def overviews(self, band):
-            return [2]
+            return self._f
 
+    grids = {"/v/slope_overlay_1m.vrt": Grid(1.0, [2]), "/v/slope_overlay_8m.cog": Grid(8.0, [2, 4, 8, 16])}
     aoi = box(-103.99, 31.08, -102.79, 32.0)
     monkeypatch.setattr(T, "raster_bounds", lambda path: aoi.bounds)
     monkeypatch.setattr(T, "pixel_res", lambda path, z, size=256: 40075016.686 * math.cos(math.radians(31.55)) / (size * 2**z))
-    jobs = S.overlay_jobs("/v/slope_overlay_1m.vrt", aoi)
-    assert jobs and {j.zmin for j in jobs} == {12} and {j.zmax for j in jobs} == {14} and all(j.owner[0] == 12 for j in jobs)
-    worst = 0
+    jobs = S.overlay_jobs("/v/slope_overlay_1m.vrt", aoi, "/v/slope_overlay_8m.cog")
+    by = {(j.path, j.zmin, j.zmax, j.owner[0]) for j in jobs}
+    assert by == {("/v/slope_overlay_1m.vrt", 13, 14, 13), ("/v/slope_overlay_8m.cog", 12, 12, 12)}
+    worst = {}
     for j in jobs:
-        level = pick_overview(Grid(), j.res)
-        px = 1.0 * (1 if level is None else Grid().overviews(1)[level])
+        g = grids[j.path]
+        level = pick_overview(g, j.res)
+        px = g.res[0] * (1 if level is None else g.overviews(1)[level])
         w, s_, e, n = transform_bounds("EPSG:4326", "EPSG:26913", *shapely.from_wkt(j.geom).bounds, densify_pts=21)
-        worst = max(worst, math.ceil((e - w) / px) * math.ceil((n - s_) / px) * 1)
-    assert worst <= 64 * 2**20, worst / 1e6  # the z11 window at full size was 455 MB
+        worst[j.path] = max(worst.get(j.path, 0), math.ceil((e - w) / px) * math.ceil((n - s_) / px) * 4)
+    assert all(b <= 64 * 2**20 for b in worst.values()), {k: round(v / 1e6, 1) for k, v in worst.items()}
+    # a z12 tile from the 1 m overlay alone is over the cap at its 2 m floor, which is why z12 reads the coarse overlay
+    assert (40075016.686 * math.cos(math.radians(31.55)) / 2**12 / 2.0) ** 2 * 4 > 64 * 2**20

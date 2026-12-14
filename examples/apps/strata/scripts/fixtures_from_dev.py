@@ -97,8 +97,8 @@ def screening_fixtures(profile: str, warehouse: str, schema: str) -> None:
     id is c<i>_<j> and its box is i and j times the cell size), and the best ten cells of the first area, as `scale_screened('aoi_s', 10)` returns them."""
     queries = {
         "scale_screening_run": f"SELECT * FROM {schema}.scale_screening_run",
-        "scale_screening_cells": f"SELECT i, j, county, state, classes_hit, wells, wells_active, buildings, storage_tanks, round(pipeline_km) AS pipeline_km, round(roads_km) AS roads_km FROM {schema}.scale_screening ORDER BY i, j",
-        "scale_screening_top": f"SELECT cell_id, county, state, west, south, east, north, classes_hit, wells, wells_active, buildings, storage_tanks, pipeline_km, rank FROM {schema}.scale_screened('aoi_s', 10)",
+        "scale_screening_cells": f"SELECT i, j, county, state, classes_hit, wells_active, wells_permitted, buildings, storage_tanks, CAST(ceil(pipeline_km) AS INT) AS pipeline_km, CAST(ceil(roads_km) AS INT) AS roads_km, CAST(ceil(powerline_km) AS INT) AS powerline_km, blm_leases + glo_leases AS leases FROM {schema}.scale_screening ORDER BY i, j",
+        "scale_screening_top": f"SELECT cell_id, county, state, west, south, east, north, classes_hit, wells, wells_active, wells_permitted, buildings, storage_tanks, pipeline_km, roads_km, powerline_km, blm_leases, glo_leases, rank FROM {schema}.scale_screened('aoi_s', 10)",
     }
     for name, sql in queries.items():
         rows = run(profile, warehouse, sql, typed=True)

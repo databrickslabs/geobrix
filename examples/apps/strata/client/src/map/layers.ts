@@ -1,6 +1,7 @@
 import type { TileSource } from "../shell/Footer";
 import { tileUrls } from "./pmtilesSource";
 import type { TilesetInfo } from "../shared";
+import { CLASSES_IN_WORDS } from "./screeningClasses";
 
 /** How much taller the lifted ground is drawn than it is: Lease B's breaks climb 57 m over a 20 km view, so the form needs 5 times to read. The terrain step says the number (a test keeps them equal). */
 export const TERRAIN_EXAGGERATION = 5;
@@ -225,7 +226,7 @@ export const LAYER_LABELS: Record<string, string> = {
   viewshed: "Viewshed",
   isobands: "Elevation bands",
   contours: "Contours",
-  screening: "Classes hit, of 8",
+  screening: "Classes of asset present",
   change: "New ground",
   change_aoi_s: "New ground",
   slope_aoi_s: SLOPE_LEGEND,
@@ -293,7 +294,7 @@ export const RASTER_LEGEND: Record<string, RasterLegend> = {
 export const LEGEND_SKIP = ["strata-screening-line", "strata-screening-pick", "strata-surface-fill-legacy", "strata-surface-line-legacy"];
 
 /** A line under a layer's symbols, where the layer needs one. */
-export const LEGEND_NOTES: Record<string, string> = { surface: TEXAS_NOTE };
+export const LEGEND_NOTES: Record<string, string> = { surface: TEXAS_NOTE, screening: `One point for each class a square holds: ${CLASSES_IN_WORDS}.` };
 
 /** What a layer is, for its chip's tooltip: a label and a line. */
 export const LAYER_TIPS: Record<string, string> = {
@@ -316,7 +317,7 @@ export const LAYER_TIPS: Record<string, string> = {
   isobands: "Elevation bands\nThe ground between two heights: 50 m bands on a lease, 200 m over the basin",
   contours: "Contours\nA line at each height step: 10 m on a lease, 50 m over the basin",
   naip2012: "Older flight\nThe NAIP flight before, on the left of the handle",
-  screening: "Screened cells\nEach square holds how many of eight classes of asset: active wells, permitted wells, pipelines, tanks, power lines, buildings, roads, leases",
+  screening: `Screened cells\nEach square scores one point for each of eight classes of asset it holds: ${CLASSES_IN_WORDS}`,
   change: "New ground\nWhere the newer flight shows ground the older one did not",
   change_aoi_s: "New ground\nWhere the newer flight shows ground the older one did not, over the two counties",
   slope_aoi_s: "Slope over 10%\nCoral where the grade is 10% or more",

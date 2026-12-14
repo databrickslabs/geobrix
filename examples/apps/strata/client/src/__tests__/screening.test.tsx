@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Api, ScreeningRead } from "../api";
 import { StrataCtx } from "../context";
 import { cellId, cellsGeoJson, toCell } from "../map/cells";
-import { cellCard, DASH } from "../map/featureCards";
+import { cellCard } from "../map/featureCards";
 import { flyRequests } from "../map/flyRequests";
 import { EMPTY_FRAME } from "../map/liveGauges";
 import { toCells } from "../map/loader";
@@ -53,7 +53,7 @@ describe("the cells", () => {
     for (const f of g.features) {
       const ring = f.geometry.coordinates[0];
       expect(ring[0]).toEqual(ring[4]);
-      expect(Object.keys(f.properties)).toEqual(expect.arrayContaining(["cell_id", "county", "classes_hit", "wells", "wells_active", "storage_tanks", "buildings"]));
+      expect(Object.keys(f.properties)).toEqual(expect.arrayContaining(["cell_id", "county", "classes_hit", "wells_active", "wells_permitted", "storage_tanks", "buildings", "powerline_km", "leases"]));
     }
   });
 
@@ -72,16 +72,30 @@ describe("the cells", () => {
 });
 
 describe("the tooltip of a cell", () => {
-  test("names the county, how many of the eight classes it holds, the wells and the tanks and buildings", () => {
-    const card = cellCard({ county: "Ward", state: "TX", classes_hit: 8, wells: 148, wells_active: 117, storage_tanks: 67, buildings: 344 });
+  test("names the county, how many of the eight classes it holds, and which: each with a mark and its count", () => {
+    const card = cellCard({ county: "Ward", state: "TX", classes_hit: 6, wells_active: 117, wells_permitted: 0, pipelines: 4, pipeline_km: 12.3, storage_tanks: 67, powerline_km: 0, buildings: 344, roads_km: 8, blm_leases: 0, glo_leases: 2 });
     expect(card.layer).toBe("screening");
     expect(card.title).toBe("Ward, TX");
-    expect(card.rows).toEqual([{ l: "Classes hit", v: "8 of 8" }, { l: "Wells", v: "148 (117 active)" }, { l: "Tanks, buildings", v: "67, 344" }]);
+    expect(card.rows).toEqual([{ l: "Classes present", v: "6 of 8" }]);
+    expect(card.checklist).toEqual([
+      { label: "Active wells", on: true, detail: "117" },
+      { label: "Permitted wells", on: false, detail: "none" },
+      { label: "Pipelines", on: true, detail: "12 km" },
+      { label: "Storage tanks", on: true, detail: "67" },
+      { label: "Power lines", on: false, detail: "none" },
+      { label: "Buildings", on: true, detail: "344" },
+      { label: "Roads", on: true, detail: "8.0 km" },
+      { label: "Leases (BLM or GLO)", on: true, detail: "2 GLO" },
+    ]);
+    expect(card.checklist?.filter((c) => c.on).length).toBe(6);
   });
 
-  test("a cell with no county is a screened cell, and a count the data does not hold is a dash", () => {
+  test("a cell with no county is a screened cell, and a class whose count the data does not hold is not read, never none", () => {
     expect(cellCard({}).title).toBe("Screened cell");
-    expect(cellCard({ classes_hit: 3 }).rows[1].v).toBe(`${DASH} (${DASH} active)`);
+    const card = cellCard({ classes_hit: 3, wells_active: 2 });
+    expect(card.rows).toEqual([{ l: "Classes present", v: "3 of 8" }]);
+    expect(card.checklist?.[0]).toEqual({ label: "Active wells", on: true, detail: "2" });
+    expect(card.checklist?.[1]).toEqual({ label: "Permitted wells", on: null, detail: "not read" });
   });
 });
 

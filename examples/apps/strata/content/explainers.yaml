@@ -405,10 +405,10 @@ eng-tiles:
 
 eng-screening:
   headline: "The whole basin, *screened*"
-  lead: Every lease-sized square of seven counties, scored on eight classes of asset counted from nine input tables. Hover a square, pick one of the best ten to fly to it, and read the best one three ways.
+  lead: "Every lease-sized square of seven counties, scored on eight classes of asset: active wells, permitted wells, pipelines, storage tanks, power lines, buildings, roads and leases. A square with all eight scores 8. Hover one to see which it has, pick one of the best ten to fly to it, and read the best one three ways."
   hood:
     headline: "Lease-sized areas, screened in one statement"
-    sentence: "One statement counts eight classes of asset in each grid square, so a lease can be picked from the basin."
+    sentence: "One statement scores each grid square on eight classes of asset, so a lease can be picked from the basin."
     side: databricks
     icon: layers
     facts: [{ v: "3,485", l: "cells screened" }, { v: "9", l: "input tables" }, { v: "8", l: "classes of asset" }, { v: "0.04 deg", l: "cell size" }]

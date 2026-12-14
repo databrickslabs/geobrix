@@ -720,7 +720,7 @@ acts:
           - target: scale_screened
             tab: Best cells
             headline: "A table function ranks the cells"
-            sentence: "scale_screened(aoi, n) ranks by classes hit, then active wells, then pipeline km; the list shows the first two keys."
+            sentence: "scale_screened(aoi, n) ranks by classes present, then active wells, then pipeline km; the list shows the first two."
             side: databricks
             icon: table
             facts: [{ v: "10", l: "cells listed" }, { v: "246", l: "cells in AOI-S" }, { v: "3", l: "ranking keys" }, { v: "8", l: "classes in each" }]

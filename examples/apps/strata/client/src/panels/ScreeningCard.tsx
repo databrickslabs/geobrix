@@ -9,6 +9,8 @@ import { recording } from "../recording";
 import { fmtBytes, fmtCount } from "../scale/model";
 import { Size } from "../scale/ScaleViews";
 import { HoodMark } from "../shell/hood";
+import type { ClassCounts } from "../map/screeningClasses";
+import { ClassPips } from "./ClassPips";
 import { formatMs } from "./results";
 
 const num = (v: unknown): number | null => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
@@ -98,13 +100,13 @@ export function ScreeningCard({ api = defaultApi }: { api?: Api }) {
           <span className="hits">Classes</span>
           <span className="wells">Active wells</span>
         </p>
-        <ol className="screening-top" aria-label="The ten best cells of Loving and Ward, by classes hit, then active wells, then pipeline km">
+        <ol className="screening-top" aria-label="The ten best cells of Loving and Ward, by classes of asset present, then active wells, then pipeline km">
           {top.rows.map((r) => (
             <li key={String(r.cell_id)}>
               <button type="button" className={`screening-row${selected === String(r.cell_id) ? " is-selected" : ""}`} data-cell={String(r.cell_id)} onClick={() => fly(r)} title="Fly to this cell">
                 <span className="rank">{String(r.rank)}</span>
                 <span className="where">{`${r.county}, ${r.state}`}</span>
-                <span className="hits">{`${r.classes_hit} of 8`}</span>
+                <span className="hits">{`${r.classes_hit} of 8`} <ClassPips row={r as ClassCounts} /></span>
                 <span className="wells">{num(r.wells_active)?.toLocaleString("en-US") ?? "–"}</span>
               </button>
             </li>

@@ -31,7 +31,11 @@ test("the cells are drawn from the table, the headline is the run's own, and the
   await expect(rows).toHaveCount(10);
   await expect(rows.first()).toHaveAttribute("data-cell", top[0].cell_id);
   // The legend names the ramp, and every cell colours from its classes.
-  await expect(page.locator('.legend-chip[data-layer="screening"]')).toContainText("Classes hit");
+  await expect(page.locator('.legend-chip[data-layer="screening"]')).toContainText("Classes of asset present");
+  // and names the eight, on the screen: not only in its hover text
+  for (const name of ["Active wells", "Permitted wells", "Pipelines", "Storage tanks", "Power lines", "Buildings", "Roads", "Leases (BLM or GLO)"]) {
+    await expect(page.locator('.legend-chip[data-layer="screening"]')).toContainText(name.toLowerCase().replace("(blm or glo)", "(BLM or GLO)"));
+  }
   expect(w.errors).toEqual([]);
 });
 
@@ -76,9 +80,14 @@ test("hovering a cell says its county, its classes and its counts", async ({ pag
   await page.mouse.move(where!.x, where!.y);
   const tip = page.locator(".map-tip[data-layer='screening']");
   await expect(tip).toBeVisible();
-  await expect(tip).toContainText("Classes hit");
+  await expect(tip).toContainText("Classes present");
   await expect(tip).toContainText("of 8");
-  await expect(tip).toContainText("Wells");
+  // the eight classes, each with a mark, and the marks add up to the count the card says
+  const items = tip.locator(".tip-checks li");
+  await expect(items).toHaveCount(8);
+  for (const name of ["Active wells", "Permitted wells", "Pipelines", "Storage tanks", "Power lines", "Buildings", "Roads", "Leases (BLM or GLO)"]) await expect(tip).toContainText(name);
+  const said = Number(/(\d) of 8/.exec((await tip.innerText()) ?? "")?.[1]);
+  expect(await tip.locator('.tip-checks li[data-on="1"]').count()).toBe(said);
 });
 
 test("in recorded mode the best cell's three times are there, measured, each with its size", async ({ page }) => {
@@ -97,7 +106,7 @@ test("in recorded mode the best cell's three times are there, measured, each wit
   await expect(page.getByRole("button", { name: "Read the top cell three ways" })).toHaveCount(0);
 });
 
-test("the list says what it is ranked by: classes, then active wells, in that order", async ({ page }) => {
+test("the list says what it is ranked by: classes present, then active wells, in that order", async ({ page }) => {
   await openApp(page, { hash: hashOf("eng-screening"), query: "e2e=1" });
   await expect(page.locator(".screening-head")).toContainText("Active wells");
   const wells = await page.locator(".screening-row .wells").allInnerTexts();

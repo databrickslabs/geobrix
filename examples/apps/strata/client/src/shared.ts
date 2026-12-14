@@ -59,12 +59,16 @@ export interface ScreeningCell {
   state: string;
   /** How many of the eight classes of asset the cell holds (0 to 8). */
   classes_hit: number;
-  wells: number;
   wells_active: number;
   buildings: number;
   storage_tanks: number;
   pipeline_km: number;
   roads_km: number;
+  /** The counts that say which of the eight classes the cell holds. Absent when the query that made the cell did not read them (an older recording). */
+  wells_permitted?: number;
+  powerline_km?: number;
+  /** BLM and GLO leases together. */
+  leases?: number;
   west: number;
   south: number;
   east: number;

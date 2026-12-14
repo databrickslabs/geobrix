@@ -416,12 +416,15 @@ function AboveCards({ children }: { children: ReactNode }) {
 }
 
 const TIP_W = 240;
+/** A card with a checklist (a screened cell's eight classes) is wider. */
+const TIP_W_LIST = 300;
+const tipWidth = (card: FeatureCard): number => (card.checklist ? TIP_W_LIST : TIP_W);
 
 /** Where a card sits beside the mouse: to its right and below, flipped when it would leave the map. */
-function place(at: MapPoint, host: HTMLElement | null, h = 120): { left: number; top: number } {
+function place(at: MapPoint, host: HTMLElement | null, h = 120, tw = TIP_W): { left: number; top: number } {
   const w = host?.clientWidth ?? 1280;
   const ht = host?.clientHeight ?? 720;
-  const left = at.x + 16 + TIP_W > w - 8 ? Math.max(8, at.x - 16 - TIP_W) : at.x + 16;
+  const left = at.x + 16 + tw > w - 8 ? Math.max(8, at.x - 16 - tw) : at.x + 16;
   const top = at.y + 16 + h > ht - 8 ? Math.max(8, at.y - 16 - h) : at.y + 16;
   return { left, top };
 }
@@ -438,15 +441,26 @@ function CardBody({ card }: { card: FeatureCard }) {
           </div>
         ))}
       </dl>
+      {card.checklist && (
+        <ul className="tip-checks" aria-label="Classes of asset in the cell">
+          {card.checklist.map((c) => (
+            <li key={c.label} data-on={c.on === null ? "unknown" : c.on ? "1" : "0"}>
+              <span className="tip-mark" aria-hidden="true">{c.on === null ? "?" : c.on ? "\u2713" : "\u2013"}</span>
+              <span className="tip-check-label">{c.label}<span className="visually-hidden">{c.on ? ": present" : c.on === null ? ": not read" : ": none"}</span></span>
+              <span className="tip-check-detail">{c.detail}</span>
+            </li>
+          ))}
+        </ul>
+      )}
     </>
   );
 }
 
 /** The hover tooltip of a thing on the map. It takes no mouse of its own: the map under it stays the map's. */
 export function MapTip({ card, at, host }: { card: FeatureCard; at: MapPoint; host: HTMLElement | null }) {
-  const pos = place(at, host);
+  const pos = place(at, host, card.checklist ? 260 : 120, tipWidth(card));
   return (
-    <div className="map-tip" role="presentation" data-layer={card.layer} style={pos}>
+    <div className="map-tip" role="presentation" data-layer={card.layer} style={{ ...pos, ...(card.checklist ? { width: TIP_W_LIST } : {}) }}>
       <CardBody card={card} />
     </div>
   );
@@ -454,9 +468,9 @@ export function MapTip({ card, at, host }: { card: FeatureCard; at: MapPoint; ho
 
 /** What a click pins: the same card, the under-the-hood marker of its layer where it has an entry, and a close button. */
 export function MapPopup({ card, at, host, onClose }: { card: FeatureCard; at: MapPoint; host: HTMLElement | null; onClose: () => void }) {
-  const pos = place(at, host, 150);
+  const pos = place(at, host, card.checklist ? 290 : 150, tipWidth(card));
   return (
-    <aside className="map-tip map-popup hood-host" aria-label={card.title} data-layer={card.layer} style={pos}>
+    <aside className="map-tip map-popup hood-host" aria-label={card.title} data-layer={card.layer} style={{ ...pos, ...(card.checklist ? { width: TIP_W_LIST } : {}) }}>
       <button type="button" className="map-popup-close" aria-label="Close" onClick={onClose}>
         &times;
       </button>

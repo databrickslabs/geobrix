@@ -16,17 +16,21 @@ export function toCell(r: Record<string, unknown>, deg: number): ScreeningCell |
   if (!Number.isInteger(i) || !Number.isInteger(j) || !(deg > 0)) return null;
   const n = (v: unknown): number => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? 0 : Number(v));
   const round = (v: number) => Math.round(v * 1e6) / 1e6;
+  // A count the query did not read stays absent: the class is then unknown, never "none".
+  const opt = (k: string): { [x: string]: number } => (r[k] === undefined ? {} : { [k]: n(r[k]) });
   return {
     cell_id: cellId(i, j),
     county: r.county == null ? "" : String(r.county),
     state: r.state == null ? "" : String(r.state),
     classes_hit: n(r.classes_hit),
-    wells: n(r.wells),
     wells_active: n(r.wells_active),
     buildings: n(r.buildings),
     storage_tanks: n(r.storage_tanks),
     pipeline_km: n(r.pipeline_km),
     roads_km: n(r.roads_km),
+    ...opt("wells_permitted"),
+    ...opt("powerline_km"),
+    ...opt("leases"),
     west: round(i * deg),
     south: round(j * deg),
     east: round((i + 1) * deg),
@@ -47,7 +51,14 @@ export function cellsGeoJson(cells: ScreeningCell[]): CellCollection {
       type: "Feature",
       id: k,
       geometry: { type: "Polygon", coordinates: [[[c.west, c.south], [c.east, c.south], [c.east, c.north], [c.west, c.north], [c.west, c.south]]] },
-      properties: { cell_id: c.cell_id, county: c.county, state: c.state, classes_hit: c.classes_hit, wells: c.wells, wells_active: c.wells_active, buildings: c.buildings, storage_tanks: c.storage_tanks, pipeline_km: c.pipeline_km, roads_km: c.roads_km },
+      properties: { cell_id: c.cell_id, county: c.county, state: c.state, classes_hit: c.classes_hit, wells_active: c.wells_active, buildings: c.buildings, storage_tanks: c.storage_tanks, pipeline_km: c.pipeline_km, roads_km: c.roads_km, ...optionalCounts(c) },
     })),
   };
+}
+
+/** The counts of the classes the cell may not carry, for the feature properties: only those that are there. */
+function optionalCounts(c: ScreeningCell): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const k of ["wells_permitted", "powerline_km", "leases"] as const) if (c[k] !== undefined) out[k] = c[k] as number;
+  return out;
 }

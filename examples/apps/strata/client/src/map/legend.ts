@@ -140,7 +140,7 @@ function swatchesOf(def: LayerDef, all: StyleLayer[], theme: MapTheme, zoom: num
   }
   if (def.id === "screening") {
     const r = screeningRamp(theme);
-    out.push({ kind: "ramp", stops: [{ at: "0", color: r.low }, { at: "4", color: r.mid }, { at: "8", color: r.high }], unit: "of 8 classes of asset" });
+    out.push({ kind: "ramp", stops: [{ at: "0", color: r.low }, { at: "4", color: r.mid }, { at: "8", color: r.high }], unit: "classes of asset present" });
   }
   return out;
 }

@@ -4,6 +4,7 @@ import type { ChangeRow, PlumeRow, ViewshedRow, WellPoint } from "../shared";
 import { CELLS_SOURCE } from "./cells";
 import { LAYER_TIPS, TEXAS_NOTE } from "./layers";
 import type { GaugePoint } from "./liveGauges";
+import { SCREENING_CLASSES, type ClassCounts } from "./screeningClasses";
 
 export const DASH = "—";
 
@@ -13,6 +14,8 @@ export interface FeatureCard {
   title: string;
   /** At most three. */
   rows: { l: string; v: string }[];
+  /** A list of things the feature has or lacks, each with a mark: a screened cell's eight classes. `on` null is "not known". */
+  checklist?: { label: string; on: boolean | null; detail: string }[];
 }
 
 /** A value as the card writes it. */
@@ -187,18 +190,19 @@ export function rasterCard(def: string): FeatureCard | null {
   return { layer: def, title, rows: about ? [{ l: "Shows", v: about }] : [] };
 }
 
-/** A screened cell of the basin: where it is, how many of the eight classes it holds, and the counts of the main ones. */
+/** A screened cell of the basin: where it is, how many of the eight classes of asset it holds, and which. */
 export function cellCard(props: Props): FeatureCard {
   const p = props ?? {};
   const where = p.county ? `${show(p.county)}${p.state ? `, ${show(p.state)}` : ""}` : "Screened cell";
+  const counts = p as ClassCounts;
   return {
     layer: "screening",
     title: where,
-    rows: [
-      { l: "Classes hit", v: `${num(p.classes_hit)} of 8` },
-      { l: "Wells", v: `${num(p.wells)} (${num(p.wells_active)} active)` },
-      { l: "Tanks, buildings", v: `${num(p.storage_tanks)}, ${num(p.buildings)}` },
-    ],
+    rows: [{ l: "Classes present", v: `${num(p.classes_hit)} of 8` }],
+    checklist: SCREENING_CLASSES.map((c) => {
+      const on = c.has(counts);
+      return { label: c.label, on, detail: on ? c.detail(counts) : on === null ? "not read" : "none" };
+    }),
   };
 }
 

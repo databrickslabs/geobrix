@@ -153,6 +153,13 @@ describe("the layer loader", () => {
     expect((await loader.load(["wells"])).wells).toEqual([]);
   });
 
+  test("the methane assets with no rows (the plumes are not made in this workspace yet) leave no halos, so the layer says it is building", async () => {
+    const loader = makeLayerLoader({ fetchInfo: async () => INFO, queries: { run: async () => ({ source: "live", rows: [], unavailable: "the table emit_plumes is not made in this workspace yet" }) } });
+    const s = await loader.load(["emit_plumes", "emit_assets"]);
+    expect(s.plumeAssets).toBeUndefined();
+    expect(s.plumes).toEqual([]);
+  });
+
   test("the tileset description is read once, and a failure is retried", async () => {
     let n = 0;
     const loader = makeLayerLoader({ fetchInfo: async () => (++n === 1 ? Promise.reject(new Error("down")) : INFO), queries });

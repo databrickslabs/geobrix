@@ -4,8 +4,9 @@ import { registerStrataRoutes } from './routes/strata.js';
 import { StatementEngine } from './tiles/engines.js';
 import { PmtilesVolume } from './tiles/pmtilesVolume.js';
 import { stopBeforeExit } from './shutdown.js';
-import { buildRehearsal, registerLiveRoutesFor } from './wiring.js';
+import { buildRehearsal, registerLiveRoutesFor, runnerFor } from './wiring.js';
 import { aoiQueryGuard } from './routes/aoiQueryGuard.js';
+import { optionalTableGuard } from './routes/optionalTableGuard.js';
 import { installRehearsal, mountFirst } from './routes/rehearse.js';
 import type { PgLike } from './routes/lakebase.js';
 import type { EngineSource, TileEngine } from './tiles/types.js';
@@ -74,6 +75,9 @@ createApp({
   onPluginsReady(appkit) {
     const pg = (appkit as unknown as { lakebase?: { query: PgLike['query'] } }).lakebase ?? null;
     appkit.server.extend((app) => {
+      // A query whose table may not be made here yet is answered with no rows and a reason, not a 500. It is mounted first so it ends up behind the
+      // rehearsal's recording (which wraps it) and in front of AppKit's route.
+      console.log(`[optional-table] mounted ${mountFirst(app, optionalTableGuard({ dir: CONFIG.queriesDir, schemaFqn: CONFIG.schemaFqn, runner: runnerFor(CONFIG.warehouseId, ENGINE_MODES.dbsql, workspaceAuth) }))}`);
       // Rehearsal recording and recorded playback sit in front of every /api route, AppKit's own included.
       const rehearsal = buildRehearsal(CONFIG, workspaceAuth);
       console.log(`[rehearse] mounted ${installRehearsal(app, rehearsal, { rtRecording: CONFIG.rtRecording, schema: CONFIG.schemaFqn })}; recordings in ${rehearsal.status().root ?? '(not set)'}`);

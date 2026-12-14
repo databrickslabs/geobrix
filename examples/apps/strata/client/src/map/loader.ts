@@ -108,7 +108,7 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
   let aoiSRows: Held<{ rings: [number, number][][]; dots: { lon: number; lat: number; acres: number }[] }> | null = null;
   let aoiSMeta: Held<ChangeRow[]> | null = null;
   let plumeRows: Held<PlumeRow[]> | null = null;
-  let plumeAssetRows: Held<PlumeAssets> | null = null;
+  let plumeAssetRows: Held<PlumeAssets | null> | null = null;
   let yearRows: Held<{ older: string; newer: string } | null> | null = null;
   let cellRows: Held<ScreeningCell[]> | null = null;
   const layerSets = new LruMap<string, Held<LayerState>>(LOADER_AREAS);
@@ -185,7 +185,8 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
       plumeAssetRows,
       async () => {
         const [rows, ring] = await Promise.all([queries.run("emit_plume_assets"), queries.run("emit_plume_ring")]);
-        return toPlumeAssets(rows.rows, ring.rows);
+        // No rows (the plumes are not made in this workspace yet): nothing to halo, and the layer says it is building.
+        return rows.rows.length === 0 && ring.rows.length === 0 ? null : toPlumeAssets(rows.rows, ring.rows);
       },
       (h) => {
         plumeAssetRows = h;

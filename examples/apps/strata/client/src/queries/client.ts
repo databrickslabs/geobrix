@@ -6,6 +6,8 @@ export type ResultSource = "live" | "recorded";
 export interface QueryResult {
   rows: Row[];
   source: ResultSource;
+  /** The server's reason when the query reads a table this workspace has not made yet: no rows, and it is "building", not a fault. */
+  unavailable?: string;
 }
 
 export const ANALYTICS_BASE = "/api/analytics/query";
@@ -58,6 +60,9 @@ export function analyticsClient(fetchFn: typeof fetch = fetch, base = ANALYTICS_
         signal,
       });
       if (!res.ok) throw new Error(`query ${key} failed: ${res.status}`);
+      // A table that is not made here yet is a 200 with no rows and the reason: nothing to draw, and nothing failed.
+      const unavailable = res.headers.get("x-strata-unavailable");
+      if (unavailable) return { rows: [], source: "live", unavailable };
       let names: string[] | undefined;
       const header = res.headers.get("X-Appkit-Arrow-Columns");
       if (header) {

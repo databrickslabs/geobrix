@@ -59,7 +59,8 @@ export function ModeChip({ read = fetchMode, toastMs = 8000 }: { read?: () => Pr
     <>
       {label && info && info.mode !== "deployed" && (
         <span className="mode-chip" data-mode={info.mode} data-readonly={info.readOnly ? "1" : "0"} data-tip={TIPS[info.mode]}>
-          {label}
+          {label.split(" · ")[0]}
+          <span className="mode-rest"> · {label.split(" · ").slice(1).join(" · ")}</span>
         </span>
       )}
       {toast &&

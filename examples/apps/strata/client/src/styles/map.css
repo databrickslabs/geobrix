@@ -158,25 +158,27 @@
 .swipe-year.is-new { transform: translateX(12px); }
 
 /* The basin screening over the map: the headline, the ten best cells, and the best cell read three ways */
-.screening-card { position: absolute; right: var(--space-5); top: var(--space-5); width: min(400px, calc(100% - 48px)); max-height: calc(100% - 2 * var(--space-5) - 64px); overflow: auto; pointer-events: auto; background: color-mix(in srgb, var(--panel) 94%, transparent); display: flex; flex-direction: column; gap: 3px; }
+.screening-card { position: absolute; right: var(--space-5); top: var(--space-5); width: min(400px, calc(100% - 48px)); max-height: calc(100% - 2 * var(--space-5) - 64px); overflow: hidden; pointer-events: auto; background: color-mix(in srgb, var(--panel) 94%, transparent); display: flex; flex-direction: column; gap: 3px; }
 .screening-headline { margin: 0; font-size: var(--fs-3); line-height: 1.3; font-weight: 700; }
 .screening-top { margin: 0; padding: 0; list-style: none; display: grid; gap: 1px; }
 .screening-top-wrap, .screening-reads { padding-right: 26px; }
+/* The card fits the stage at 1280 x 720: the best ten scroll in their own box when the rest of the card leaves them less room than they need. */
+.screening-top-wrap { min-height: 0; overflow-y: auto; flex: 0 1 auto; }
 .screening-head { margin: 0; display: grid; grid-template-columns: 1.6em 1fr auto auto; gap: var(--space-2); padding: 0 var(--space-2); font-size: var(--fs-1); color: var(--text-faint); text-transform: uppercase; letter-spacing: .6px; }
 .screening-head .rank { text-align: right; }
 .screening-head .wells { min-width: 8ch; text-align: right; }
 .screening-reads-title { margin: 0; font-size: var(--fs-2); font-weight: 600; }
-.screening-reads small { color: var(--text-faint); font-size: var(--fs-1); }
-.screening-row { width: 100%; display: grid; grid-template-columns: 1.6em 1fr auto auto; gap: var(--space-2); align-items: baseline; padding: 0 var(--space-2); line-height: 1.3; border: 0; border-radius: 4px; background: transparent; color: var(--text); font: inherit; font-size: var(--fs-2); text-align: left; cursor: pointer; }
+.screening-reads small { color: var(--text-faint); font-size: 11px; }
+.screening-row { width: 100%; display: grid; grid-template-columns: 1.6em 1fr auto auto; gap: var(--space-2); align-items: baseline; padding: 0 var(--space-2); line-height: 1.18; border: 0; border-radius: 4px; background: transparent; color: var(--text); font: inherit; font-size: var(--fs-2); text-align: left; cursor: pointer; }
 .screening-row:hover, .screening-row:focus-visible { background: color-mix(in srgb, var(--tint-geobrix) 14%, transparent); }
 .screening-row.is-selected { background: color-mix(in srgb, var(--tint-geobrix) 22%, transparent); box-shadow: inset 3px 0 0 var(--tint-geobrix); }
 .screening-row .rank { color: var(--text-faint); font-variant-numeric: tabular-nums; text-align: right; }
 .screening-row .hits { color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .screening-row .wells { color: var(--text-muted); font-variant-numeric: tabular-nums; min-width: 8ch; text-align: right; }
-.screening-reads { display: grid; gap: 2px; border-top: 1px solid var(--border); padding-top: var(--space-2); }
-.screening-reads ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px; }
+.screening-reads { display: grid; gap: 0; border-top: 1px solid var(--border); padding-top: var(--space-1, 4px); }
+.screening-reads ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 0; }
 .screening-reads li { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-2); font-size: var(--fs-2); }
-.screening-reads .engine-name small { display: block; line-height: 1.2; }
+.screening-reads .engine-name small { display: block; line-height: 1.1; }
 .screening-reads li b { white-space: nowrap; }
 .screening-reads li b { font-variant-numeric: tabular-nums; }
 .legend-swatch--ramp { width: 38px; }

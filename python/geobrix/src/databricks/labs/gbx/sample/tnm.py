@@ -7,8 +7,8 @@ a cell that never answers is retried once at the end, then reported in ``TnmResu
 a lower bound, and ``tiles`` raises unless the caller allows it. The listing prints a progress line for each cell.
 
 Tiles from overlapping projects share a grid square (``USGS_1M_<utm>_x<E>y<N>_<project>.tif``): one tile per square and
-state is kept, the newest project of that state. A square across a state line has a tile of each state's project, each with
-data on its own side only, so both stay. The files are public on ``prd-tnm.s3.amazonaws.com``, and so is the bucket's own listing:
+project is kept, the newest delivery of that project. Two projects in one square each cover their own part of it (the two
+sides of a state line, or two projects of one state meeting inside the square), so both stay. The files are public on ``prd-tnm.s3.amazonaws.com``, and so is the bucket's own listing:
 ``S3Index`` lists the tiles of chosen states from it, with no key, and ``TnmClient`` uses it for the cells the API
 never answers (``s3_fallback_states``).
 """
@@ -190,16 +190,29 @@ def project_of_name(name: str) -> Optional[str]:
     return m.group(4) if m else None
 
 
+_DELIVERY = re.compile(r"_D\d+$")
+
+
+def project_family(project: Optional[str]) -> str:
+    """The project a 3DEP project name is a delivery of: the name without its trailing delivery tag (``TX_WestTexas_2018_D24``
+    and ``TX_WestTexas_2018_D19`` are both ``TX_WestTexas_2018``). Two deliveries of one project are a reissue; two
+    families are two projects, which can each cover part of a square."""
+    return _DELIVERY.sub("", project or "")
+
+
 def same_side(a: Optional[str], b: Optional[str]) -> bool:
     """Whether two projects' states can replace each other in a square: the same state, or one of them unknown."""
     return a is None or b is None or a == b
 
 
 def newest_per_square(tiles: Sequence[Tile]) -> List[Tile]:
-    """One tile per grid square and state: the newest by publication date, then by project name. Projects of two states
-    in one square each cover their own side of the state line, so a tile of each is kept; a newer project of the same
-    state replaces an older one, and a project with no state prefix competes with every state's. A tile of the older
-    naming, with no UTM zone, joins the square of a current tile with the same x and y.
+    """One tile per grid square, state and project: the newest delivery of each project (by publication date, then by
+    project name). A different project is never a replacement: projects of two states in one square each cover their own
+    side of the state line, and two projects of one state can each cover part of a square (southern Ward, x64y348:
+    TX_Pecos_Dallas_2018 the north, TX_WestTexas_2018 the south), so a tile of each is kept. Only the same project
+    delivered again (``project_family``: ``_D19`` then ``_D24``) replaces its older tile. A project with no state prefix
+    competes with every state's deliveries of its own family. A tile of the older naming, with no UTM zone, joins the
+    square of a current tile with the same x and y.
     """
     zones_of: Dict[tuple, set] = {}
     for t in tiles:
@@ -221,9 +234,13 @@ def newest_per_square(tiles: Sequence[Tile]) -> List[Tile]:
         states = sorted({state_of(t.project) for t in group} - {None}) or [None]
         for st in states:
             side = [t for t in group if same_side(state_of(t.project), st)]
-            best = max(side, key=lambda t: (t.published, t.project))
-            if best not in kept:
-                kept.append(best)
+            for family in sorted({project_family(t.project) for t in side}):
+                best = max(
+                    (t for t in side if project_family(t.project) == family),
+                    key=lambda t: (t.published, t.project),
+                )
+                if best not in kept:
+                    kept.append(best)
     return sorted(kept, key=lambda t: t.name)
 
 
@@ -353,7 +370,7 @@ class S3Index:
         return [n for n in names if self.states is None or n.startswith(self.states)]
 
     def tiles(self, boxes: Sequence[BBox]) -> List[Tile]:
-        """The tiles whose box meets any of ``boxes`` (lon/lat), newest project per square."""
+        """The tiles whose box meets any of ``boxes`` (lon/lat), the newest delivery of each project per square."""
 
         def one(project: str) -> List[Tile]:
             keys, _ = self._list(f"{S3_PROJECTS_PREFIX}{project}/TIFF/")

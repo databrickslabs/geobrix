@@ -260,8 +260,9 @@ class DemDownloader:
         ``aoi`` is a bbox ``(minx, miny, maxx, maxy)`` in EPSG:4326, or a GeoJSON polygon (a string or a dict): the API
         is asked over its bbox and a tile whose box misses the polygon is dropped. The AOI is cut into cells (0.4
         degrees) that run four at a time, each with a deadline; a cell that times out is retried and then cut in four,
-        and a cell still missing is asked again at the end. The newest project is kept for each grid square, and a
-        tile of the older ``USGS_one_meter`` naming joins the square of the current one. Returns one row per tile:
+        and a cell still missing is asked again at the end. Each project's newest delivery is kept for each grid
+        square (two projects can each cover part of a square), and a tile of the older ``USGS_one_meter`` naming joins
+        the square of the current one. Returns one row per tile:
         ``item_id``, ``project``, ``utm_zone``, ``x``, ``y``, ``publication_date``, ``size_bytes`` (what the API
         states, which can be well over the file's size), ``item_bbox`` (array<double>) and ``href``. A cell the API
         never answers raises ``TnmIncomplete`` unless ``allow_incomplete`` is true, which keeps the tiles found, a lower
@@ -406,16 +407,25 @@ class DemDownloader:
 
     @staticmethod
     def _mark_superseded(ledger, tiles, out_dir, remove, square_of_name):
-        """A tile in this run's (or part's) own manifest file that a fetched tile of the same grid square and state replaces
-        is ``superseded``: a folder of both would give a mosaic two tiles for one square. A square is the UTM zone, x and
-        y, so a tile of another zone with the same x and y is never touched, and a tile of another state's project in the
-        same square (the other side of a state line) is never touched either. A name of the older naming has no zone:
+        """A tile in this run's (or part's) own manifest file that a fetched tile of the same grid square and project replaces
+        (the project delivered again: ``tnm.project_family``) is ``superseded``: a folder of both would give a mosaic two
+        deliveries of one square. A square is the UTM zone, x and y, so a tile of another zone with the same x and y is never
+        touched; a tile of another project in the same square (another state's, across a state line, or the same state's,
+        covering another part of the square) is never touched either. A name of the older naming has no zone:
         it matches only when exactly one zone has a fresh tile at its x and y. Only files this run or part wrote are
         looked at; those of other parts and of runs that wrote no entry of ours stay."""
-        from databricks.labs.gbx.sample.tnm import project_of_name, same_side, state_of
+        from databricks.labs.gbx.sample.tnm import (
+            project_family,
+            project_of_name,
+            same_side,
+            state_of,
+        )
 
         def state(name):
             return state_of(project_of_name(name))
+
+        def family(name):
+            return project_family(project_of_name(name))
 
         fresh = {}  # square -> the fresh tile names in it
         zones_at: dict = {}
@@ -436,7 +446,11 @@ class DemDownloader:
             cands = fresh.get(sq, []) + (
                 fresh.get((None, x, y), []) if zone is not None else []
             )
-            same = [n for n in cands if same_side(state(n), state(name))]
+            same = [
+                n
+                for n in cands
+                if same_side(state(n), state(name)) and family(n) == family(name)
+            ]
             if name in same:
                 return name
             return same[0] if same else None

@@ -73,8 +73,8 @@ def test_cells_cover_the_bbox():
     )
 
 
-def test_tiles_are_listed_over_cells_and_the_newest_project_wins():
-    old = item("NM_Lea_2012", 48, 366, "2013-05-01", 10)
+def test_tiles_are_listed_over_cells_and_the_newest_reissue_of_a_project_wins():
+    old = item("NM_Lea_2018_D17", 48, 366, "2013-05-01", 10)
     new = item("NM_Lea_2018_D18", 48, 366, "2019-03-01", 20)
     other = item("NM_Lea_2018_D18", 49, 366, "2019-03-01", 30)
     api = Api(
@@ -476,19 +476,19 @@ def test_a_cell_the_api_never_answers_is_read_from_the_bucket_when_asked():
 
 
 def test_a_legacy_named_tile_joins_the_square_of_a_current_one():
-    cur = tnm._tile_of(item("TX_A_2018", 63, 353, "2019-01-01"))
+    cur = tnm._tile_of(item("TX_A_2018_D19", 63, 353, "2019-01-01"))
     old = tnm._tile_of(
         {
-            "downloadURL": f"{BASE}/TX_B_2012/TIFF/USGS_one_meter_x63y353_TX_B_2012.tif",
+            "downloadURL": f"{BASE}/TX_A_2018/TIFF/USGS_one_meter_x63y353_TX_A_2018.tif",
             "sizeInBytes": 1,
             "publicationDate": "2013-01-01",
         }
     )
-    assert old.x == 63 and old.utm_zone is None and old.project == "TX_B_2012"
+    assert old.x == 63 and old.utm_zone is None and old.project == "TX_A_2018"
     assert [t.name for t in tnm.newest_per_square([old, cur])] == [cur.name]
     newer_old = tnm._tile_of(
         {
-            "downloadURL": f"{BASE}/TX_C/TIFF/USGS_one_meter_x63y353_TX_C.tif",
+            "downloadURL": f"{BASE}/TX_A_2018/TIFF/USGS_one_meter_x63y353_TX_A_2018.tif",
             "sizeInBytes": 1,
             "publicationDate": "2021-01-01",
         }
@@ -503,7 +503,9 @@ def test_a_square_across_a_state_line_keeps_the_tile_of_each_state():
     """
     tx = tnm._tile_of(item("TX_Pecos_Dallas_2018_D19", 60, 355, "2021-11-18"))
     nm = tnm._tile_of(item("NM_SouthEast_2018_D19", 60, 355, "2022-05-28"))
-    tx_new = tnm._tile_of(item("TX_Pecos_2024_D24", 60, 355, "2025-01-01"))
+    tx_new = tnm._tile_of(
+        item("TX_Pecos_Dallas_2018_D24", 60, 355, "2025-01-01")
+    )  # the same project, delivered again
     assert [t.name for t in tnm.newest_per_square([tx, nm])] == sorted(
         [tx.name, nm.name]
     )
@@ -616,14 +618,16 @@ def test_items_and_part_split_one_aoi_across_tasks_with_their_own_manifests(
     assert len(V.load_entries(out)) == 5
 
 
-def test_a_tile_a_newer_project_replaces_is_marked_superseded_and_can_be_removed(
+def test_a_tile_a_reissue_of_its_project_replaces_is_marked_superseded_and_can_be_removed(
     spark, tmp_path
 ):
     src = write_tif(str(tmp_path / "s.tif"))
     out = str(tmp_path / "dem")
     size = os.path.getsize(src)
-    old = tnm._tile_of(item("TX_Old_2012", 63, 353, "2013-01-01", size))
-    new = tnm._tile_of(item("TX_New_2020", 63, 353, "2021-01-01", size))
+    old = tnm._tile_of(item("TX_P_2020_D20", 63, 353, "2013-01-01", size))
+    new = tnm._tile_of(
+        item("TX_P_2020_D21", 63, 353, "2021-01-01", size)
+    )  # the same project, delivered again
     d = DemDownloader()
     d.download_1m(
         (0, 0, 1, 1),
@@ -789,8 +793,10 @@ def test_two_utm_zones_with_the_same_x_and_y_are_both_kept_and_not_fetched_again
     assert again.calls == []  # both still current, neither marked superseded
     ent = V.load_entries(out)
     assert {ent[z13.name]["status"], ent[z14.name]["status"]} == {"ok"}
-    # a fresh tile in zone 14 does not replace the zone 13 file that the manifest holds
-    only14 = _zoned("TX_C_2022", 14, 40, 360, "2023-01-01", size=size)
+    # a fresh delivery in zone 14 does not replace the zone 13 file that the manifest holds
+    only14 = _zoned(
+        "TX_B_2020_D23", 14, 40, 360, "2023-01-01", size=size
+    )  # TX_B_2020 delivered again
     d.download_1m(
         (0, 0, 1, 1),
         out,
@@ -810,7 +816,7 @@ def test_two_utm_zones_with_the_same_x_and_y_are_both_kept_and_not_fetched_again
 def test_a_legacy_name_joins_a_zone_only_when_one_zone_has_that_x_and_y():
     old = tnm._tile_of(
         {
-            "downloadURL": f"{BASE}/TX_B/TIFF/USGS_one_meter_x40y360_TX_B.tif",
+            "downloadURL": f"{BASE}/P/TIFF/USGS_one_meter_x40y360_P.tif",
             "sizeInBytes": 1,
             "publicationDate": "2013-01-01",
         }
@@ -948,3 +954,53 @@ def test_remove_tile_refuses_a_path_outside_the_folder_a_link_and_a_foreign_name
     inside = out / "USGS_1M_13_x5y6_P.tif"
     inside.write_bytes(b"x")
     assert dem._remove_tile(str(inside), str(out)) is True and not inside.exists()
+
+
+def test_two_projects_of_one_state_that_each_cover_part_of_a_square_both_land():
+    """Southern Ward, x64y348: TX_Pecos_Dallas_2018 covers the north of the square and TX_WestTexas_2018 the south (131 MB
+    and 153 MB of a full square's 300). Keeping one per state left a 3 km strip with no 1 m height. A different project is
+    never a replacement; only the same project delivered again (`_D19` then `_D24`) is.
+    """
+    north = tnm._tile_of(item("TX_Pecos_Dallas_2018_D19", 64, 348, "2021-11-18"))
+    south = tnm._tile_of(item("TX_WestTexas_2018_D19", 64, 348, "2020-06-01"))
+    assert [t.name for t in tnm.newest_per_square([north, south])] == sorted(
+        [north.name, south.name]
+    )
+    again = tnm._tile_of(item("TX_WestTexas_2018_D24", 64, 348, "2024-06-01"))
+    assert [t.name for t in tnm.newest_per_square([north, south, again])] == sorted(
+        [north.name, again.name]
+    )
+    assert (
+        tnm.project_family("TX_WestTexas_2018_D24")
+        == tnm.project_family("TX_WestTexas_2018_D19")
+        == "TX_WestTexas_2018"
+    )
+    assert tnm.project_family("TX_Pecos_Dallas_2018_D19") != tnm.project_family(
+        "TX_WestTexas_2018_D19"
+    )
+
+
+def test_a_tile_of_another_project_of_the_same_state_is_never_marked_superseded(
+    spark, tmp_path
+):
+    src = write_tif(str(tmp_path / "s.tif"))
+    out = str(tmp_path / "dem")
+    size = os.path.getsize(src)
+    north = tnm._tile_of(item("TX_Pecos_Dallas_2018_D19", 64, 348, "2021-11-18", size))
+    south = tnm._tile_of(item("TX_WestTexas_2018_D19", 64, 348, "2020-06-01", size))
+    d = DemDownloader()
+    for got in ([north], [north, south]):
+        d.download_1m(
+            (0, 0, 1, 1),
+            out,
+            spark=spark,
+            _tnm=FakeTnm(got),
+            _fetch=FakeFiles(src),
+            part=(0, 1),
+            remove_superseded=True,
+        )
+    ent = V.load_entries(out)
+    assert ent[north.name]["status"] == "ok" and ent[south.name]["status"] == "ok"
+    assert os.path.exists(os.path.join(out, north.name)) and os.path.exists(
+        os.path.join(out, south.name)
+    )

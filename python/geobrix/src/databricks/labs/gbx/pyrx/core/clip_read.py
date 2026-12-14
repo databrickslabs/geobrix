@@ -76,7 +76,7 @@ def read_clip(
     from databricks.labs.gbx._gdal_policy import open_bytes
     from databricks.labs.gbx.ds._window import window_for_geom
     from databricks.labs.gbx.pyrx.core import _nodata
-    from databricks.labs.gbx.pyrx.core.budget import strip_rows
+    from databricks.labs.gbx.pyrx.core.budget import strip_cache_bytes, strip_rows
     from databricks.labs.gbx.pyrx.core.compression import RowStrips, write_gtiff
     from databricks.labs.gbx.pyrx.core.edit import clip_to_geom
 
@@ -128,7 +128,13 @@ def read_clip(
             else:
                 yield top, ds.read(band, window=window)[None]
 
-    data = RowStrips((ds.count, height, width), dtype, parts)
+    itemsize = np.dtype(dtype).itemsize
+    data = RowStrips(
+        (ds.count, height, width),
+        dtype,
+        parts,
+        cache_bytes=strip_cache_bytes(width, ds.count, itemsize, ds.block_shapes[0][0]),
+    )
     window_bytes = write_gtiff(
         profile, data, alpha_like=ds.colorinterp, all_labels=True, mask=mask
     )

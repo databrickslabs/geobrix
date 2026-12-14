@@ -523,12 +523,15 @@ class RowStrips:
     that band, as ``(1, rows, cols)``. A band-interleaved file is written one band after another, as a whole write lays
     it out. ``nbytes`` is the decoded size, which picks the codec level."""
 
-    def __init__(self, shape, dtype, parts):
+    def __init__(self, shape, dtype, parts, cache_bytes=0):
         import numpy as np
 
         self.shape = tuple(int(v) for v in shape)
         self.dtype = np.dtype(dtype)
         self.parts = parts
+        # the block cache the reads of ``parts`` need while the file is written (``budget.strip_cache_bytes``): the write holds
+        # GDAL's cache to its share, and a source read through a smaller cache decodes its blocks again for each strip
+        self.cache_bytes = int(cache_bytes)
 
     @property
     def nbytes(self) -> int:
@@ -575,7 +578,7 @@ def write_gtiff(
     # caller clips many chips from, and flushing them made each chip decode its blocks again.
     share = block_cache_bytes("auto")
     cap = (
-        capped_block_cache(share)
+        capped_block_cache(max(share, strips.cache_bytes if strips is not None else 0))
         if decoded is not None and decoded > share
         else contextlib.nullcontext()
     )

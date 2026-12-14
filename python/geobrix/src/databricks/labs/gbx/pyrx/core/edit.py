@@ -11,6 +11,7 @@ from rasterio.windows import Window
 
 from databricks.labs.gbx.pyrx.core import _nodata as _nd
 from databricks.labs.gbx.pyrx.core import compression as _comp
+from databricks.labs.gbx.pyrx.core.budget import strip_cache_bytes
 from databricks.labs.gbx.pyrx.core.budget import strip_rows as _strip_rows
 
 # GDAL data-type name -> numpy dtype string.
@@ -236,7 +237,14 @@ def clip_masked(
     # interpretation of every band, not only the alpha band.
     return _comp.write_gtiff(
         profile,
-        _comp.RowStrips((ds.count, height, width), dtype, parts),
+        _comp.RowStrips(
+            (ds.count, height, width),
+            dtype,
+            parts,
+            cache_bytes=strip_cache_bytes(
+                width, ds.count, np.dtype(dtype).itemsize, block_rows
+            ),
+        ),
         alpha_like=ds.colorinterp,
         all_labels=True,
     )

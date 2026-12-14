@@ -410,6 +410,25 @@ def strip_rows(width: int, bands: int, itemsize: int, block_rows: int = 1) -> in
     return max(block_rows, rows // block_rows * block_rows)
 
 
+# A source's blocks are at least this many rows high when a strip pass sizes the cache it reads them through: a VRT declares blocks of
+# 128 rows over sources whose own blocks are 512 rows high, and the cache must hold the source's.
+_SOURCE_BLOCK_ROWS = 512
+
+
+def strip_cache_bytes(
+    width: int, bands: int, itemsize: int, block_rows: int = 1
+) -> int:
+    """Size in bytes for GDAL's block cache while a window is read in strips (``strip_rows``) and written: four rows of source
+    blocks across the window, every band of them (the strip's blocks, the next strip's, and the blocks a seam or an unaligned edge adds), under the ceiling the other readers take. A cache smaller than one row of
+    blocks decodes each block again for each strip that touches it (a 2,647-pixel window of a four-band mosaic of 512-pixel
+    blocks needs 5.4 MiB a row, 22 MiB held; the 4 MiB share read 8 times the bytes the window holds and took three times the cpu).
+    :func:`~databricks.labs.gbx.pyrx.core.compression.write_gtiff` caps the cache at the larger of this and
+    :func:`block_cache_bytes`."""
+    rows = max(int(block_rows), _SOURCE_BLOCK_ROWS)
+    need = 4 * int(width) * int(bands) * int(itemsize) * rows
+    return max(block_cache_bytes(), min(_BLOCK_CACHE_MAX, need))
+
+
 def row_cache_bytes(ds) -> int:
     """Size in bytes for GDAL's block cache while windows of *ds* are read left to right, row of windows by row of
     windows (a retile): one row of its blocks, so a block is decoded once for the windows it spans, never the whole

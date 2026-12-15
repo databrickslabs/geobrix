@@ -107,6 +107,8 @@ def test_the_grant_jobs_need_no_wheel_for_telemetry_and_a_driver_for_postgres():
     assert params[params.index("--steps") + 1] == "grants" and "--grant-app" in params
     # the app's service principal needs READ VOLUME on the Volume of the wheel: the grant step reads it from the wheel path
     assert params[params.index("--gbx-wheel") + 1] == "${var.gbx_wheel}"
+    # the people who ask the Genie space get EXECUTE on the GeoBrix functions it attaches: the list is a bundle variable, empty by default
+    assert params[params.index("--grant-space-users") + 1] == "${var.genie_users}" and BUNDLE["variables"]["genie_users"]["default"] == ""
 
 
 def test_the_lakebase_variables_are_in_the_bundle_with_no_workspace_values():

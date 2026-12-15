@@ -22,6 +22,10 @@ INSTRUCTION_LIMIT = 100
 # the tables of the space (all in the Strata schema) and its functions (the gold ones, in the Strata schema)
 TABLES = ["assets", "wells", "silver_federal_land", "silver_public_land", "silver_pipelines", "silver_roads", "silver_watersheds", "gauges_latest", "rasters", "aoi_raster_stats_preset", "change_polygons", "change_summary"]
 FUNCTIONS = ["screen_aoi", "wells_on_slope", "steep_wells_by_watershed", "assets_near", "latest_readings", "aoi_raster_stats"]
+# The GeoBrix Unity Catalog functions the space may call itself, in the GeoBrix schema of the deployment (`<catalog>.<schema>_gbx`, or the bundle's
+# gbx_uc_schema): a raster value at points is read from a file with `gbx_rst_fromfile` and sampled with `gbx_rst_samplepoints`. The agent can run only
+# the functions attached to its space, and the identities that ask it need EXECUTE on them (serving/_serving.py `GENIE_GBX_FUNCTIONS` grants it).
+GBX_FUNCTIONS = ["gbx_rst_fromfile", "gbx_rst_samplepoints"]
 # At a scale tier (the pipeline built the silver_scale_* tables, the scale job screened them), the space also reads the statewide layers and the
 # screening of the seven-county footprint. `genie_task.py` adds them when the tables are there, so a hero workspace keeps the space above.
 SCALE_TABLES = ["silver_scale_wells", "silver_scale_pipelines", "silver_scale_leases", "scale_screening", "scale_screening_aoi"]
@@ -44,12 +48,18 @@ Scale tier: the statewide layers of the pipeline and the screening of the seven-
 - {s}.silver_scale_wells (every well of Texas and New Mexico, about 1.5 million, the columns of wells plus x and y), {s}.silver_scale_pipelines (the Texas RRC and EIA pipelines) and {s}.silver_scale_leases (federal BLM and Texas GLO leases). Questions about the basin's two leases, slopes, watersheds or gauges use the tables and functions above, not these."""
 
 
-def instructions(s, scale=False):
-    """The instruction text of the space. `s` is `catalog.schema` of the Strata tables; `scale` adds the scale tier's text."""
-    return _hero_instructions(s) + (scale_instructions(s) if scale else "")
+def gbx_schema_of(catalog, schema, gbx_schema=None):
+    """The `catalog.schema` of the GeoBrix functions: the bundle's gbx_uc_schema, else `<catalog>.<schema>_gbx` (as the serving task finds it)."""
+    return gbx_schema or f"{catalog}.{schema}_gbx"
 
 
-def _hero_instructions(s):
+def instructions(s, scale=False, gbx_schema=None):
+    """The instruction text of the space. `s` is `catalog.schema` of the Strata tables; `scale` adds the scale tier's text; `gbx_schema` is the
+    `catalog.schema` of the GeoBrix functions (default `<s>_gbx`)."""
+    return _hero_instructions(s, gbx_schema or f"{s}_gbx") + (scale_instructions(s) if scale else "")
+
+
+def _hero_instructions(s, g):
     return f"""You answer questions about energy assets in the Permian and Pecos basin of Texas and New Mexico. Write every table and function with its full name, `{s}.<name>`.
 
 Leases: the two preset areas have names.
@@ -63,11 +73,22 @@ Use the functions before the tables. They do the spatial work and return plain c
 - {s}.screen_aoi(aoi_wkt, aoi_name): one row for each metric of an area (wells by state and status, pipeline_km, federal_land_pct (the share on federal land), public_land_pct (the share on federal land and on state and university trust surface, split by owner in its detail, with the share on State mineral estate under private surface noted apart), roads_km, watersheds_hu12, gauges_in_watersheds, gauges_falling, slope and elevation). Pass aoi_name 'hero' for Lease A and 'escarpment' for Lease B, NULL for any other area.
 - {s}.assets_near(lon, lat, radius_m): the wells within a distance of a point, nearest first.
 - {s}.latest_readings(aoi_wkt): the newest reading of each stream gauge in an area; NULL for all gauges.
-- {s}.aoi_raster_stats(aoi_wkt): slope, disturbance and elevation metrics of an area. It takes 10 to 50 seconds; for Lease A or Lease B read {s}.aoi_raster_stats_preset instead (columns aoi_name, metric, value, unit).
+- {s}.aoi_raster_stats(aoi_wkt): slope, disturbance and elevation metrics of an area. It takes 10 to 50 seconds; for Lease A or Lease B read {s}.aoi_raster_stats_preset instead (columns aoi_name, metric, value, unit). Call it once for each area the question asks about (a polygon, a circle or a box): never for each row of a table, each well, each cell or in a loop.
+- {g}.gbx_rst_fromfile(file, driver, geom, clip_crs, resolution) and {g}.gbx_rst_samplepoints(tile, points, crs): read a raster file of {s}.rasters into a tile, and sample it at an array of points. They are for a raster value at points, as the rules below say.
 
-Tables: wells (Texas and New Mexico, one row each, status in a common vocabulary: Active, Permitted, Shut-in, Plugged, Dry Hole, Cancelled, Unknown), assets (the registry: one row for each source layer, with its format, CRS and vertex counts), silver_federal_land (federal land only), silver_public_land (public and trust land: federal, New Mexico State Trust, Texas Permanent School Fund and University Lands, with owner_class, owner_name, state and acres; owner_class 'TX PSF minerals (surface sold)' is mineral estate under private surface, not surface ownership; Texas has little federal land, so for Texas use this table), silver_pipelines, silver_roads, silver_watersheds (huc_level 4, 8 or 12), gauges_latest (one row for each stream gauge, with trend rising, falling or flat), change_polygons (the ground that is new since the oldest 4-band NAIP flight, 2012, in the newest, 2024: one row for each patch, with geometry, acres, first_year, last_year, is_pad for a cleared pad, has_well_100m, nearest_well_m and window_name; a pad is on a lease when the centroid of its geometry is inside the lease polygon: st_contains(<lease polygon>, st_centroid(geometry))), change_summary (one row for each lease: disturbed_acres_new, new_pads, pads_without_well_100m) and rasters (one row for each raster file: kind naip, dem, slope or nlcd, with its footprint; never select the file column).
+Tables: wells (Texas and New Mexico, one row each, status in a common vocabulary: Active, Permitted, Shut-in, Plugged, Dry Hole, Cancelled, Unknown), assets (the registry: one row for each source layer, with its format, CRS and vertex counts), silver_federal_land (federal land only), silver_public_land (public and trust land: federal, New Mexico State Trust, Texas Permanent School Fund and University Lands, with owner_class, owner_name, state and acres; owner_class 'TX PSF minerals (surface sold)' is mineral estate under private surface, not surface ownership; Texas has little federal land, so for Texas use this table), silver_pipelines, silver_roads, silver_watersheds (huc_level 4, 8 or 12), gauges_latest (one row for each stream gauge, with trend rising, falling or flat), change_polygons (the ground that is new since the oldest 4-band NAIP flight, 2012, in the newest, 2024: one row for each patch, any new ground, with geometry, acres, first_year, last_year, is_pad (a patch of 1 to 5 acres, a cleared pad), has_well_100m, nearest_well_m and window_name; "new ground" or "cleared ground" is every patch, and only a question that says pads uses is_pad; a pad is on a lease when the centroid of its geometry is inside the lease polygon: st_contains(<lease polygon>, st_centroid(geometry))), change_summary (one row for each lease: disturbed_acres_new, new_pads, pads_without_well_100m) and rasters (one row for each raster file: kind naip, dem, slope or nlcd, with its footprint and res_m; never select the file column, only pass it to {g}.gbx_rst_fromfile).
 
-Rules: geometry columns are GEOMETRY(4326). Use st_intersects, st_distancesphere (it takes points only) or the functions; for the distance of a patch or a well to a line, a pipeline or a road, use st_distance on geometry transformed to EPSG:5070 (metres), and never compare geometry with =. A trend is falling only when gauges_latest.trend = 'falling'. Round areas and lengths to two decimals. When a function returns no rows, say that nothing matched; do not invent numbers. Return the rows the query gives and nothing else: never add a row of your own (no UNION ALL of a message row such as 'nothing matched'), so an empty answer is an empty table."""
+Rules: geometry columns are GEOMETRY(4326). Use st_intersects, st_distancesphere (it takes points only) or the functions; for the distance of a patch or a well to a line, a pipeline or a road, use st_distance on geometry transformed to EPSG:5070 (metres), and never compare geometry with =. The distance of a patch or a pad to a pipeline or a road is always measured from the centroid of the patch, in metres: st_distance(st_transform(st_centroid(geometry), 5070), st_transform(<line geom>, 5070)); never from its edge. A trend is falling only when gauges_latest.trend = 'falling'. Round areas and lengths to two decimals. When a function returns no rows, say that nothing matched; do not invent numbers. Return the rows the query gives and nothing else: never add a row of your own (no UNION ALL of a message row such as 'nothing matched'), so an empty answer is an empty table.
+
+Distance joins: to find the features of one table within a distance of another, or farther than a distance from any of it, first prefilter the pairs with st_intersects(b.geom, st_buffer(a.geom, <margin in degrees>)) (0.01 degree is about 1 km), then compute st_distance on EPSG:5070 geometry for the pairs that pass and apply the distance test; st_dwithin(a, b, metres) on EPSG:5070 geometry is also available. Never put st_distance alone in a join predicate, and never cross join two large tables (wells, pipelines, roads, land). A feature with no pair after the prefilter is farther than the margin: keep it with a LEFT JOIN when the question asks for "farther than" or "no ... within".
+
+Raster values at points (the elevation, slope or land cover at wells, gauges or other points; {s}.aoi_raster_stats gives area totals, not point values): read each raster file that covers the points once, over the extent of all the points, and sample all the points in one call.
+- Pick the file in {s}.rasters by kind ('dem' elevation in m, 'slope' percent grade, 'nlcd' land cover) with st_intersects(footprint, <extent polygon of the points>).
+- Read it: {g}.gbx_rst_fromfile(r.file, 'GTiff', <extent polygon, EPSG:4326>, 'EPSG:4326', <pixel size>), with <pixel size> = r.res_m * power(2.0, ceil(log2(greatest(1.0, sqrt(<area of the extent box in m2, st_area(st_transform(st_envelope(extent), 5070))> / 8000000.0) / r.res_m)))), because a read holds at most 8 million pixels. Say the pixel size you read at when it is coarser than r.res_m.
+- Sample: collect the points (collect_list of a struct with an id and the geometry) and call {g}.gbx_rst_samplepoints(tile, <array of the geometries>, 'EPSG:4326') once. It returns one array of band values for each point, in order: the first element is the value. Zip it back to the ids with arrays_zip and inline.
+- Never call a raster function once for each row of a table or once for each point, and never call {s}.aoi_raster_stats for a value at a point. Count the points that fall outside the footprint of the raster (no value) and say how many; rank or filter only the points that have one.
+
+When no attached table or function answers a question, say what is missing and stop: do not look for a workaround with repeated or per-row calls. A breakdown the tables do not carry (wells have a state, not a county) is answered by the column that exists, and say so; do not rebuild it from the cells of another table."""
 
 
 def examples(s, scale=False):
@@ -112,11 +133,12 @@ def _hero_examples(s):
     ]
 
 
-def names(catalog, schema, scale=False):
-    """`(tables, functions)` with their full names; `scale` adds the scale tier's."""
+def names(catalog, schema, scale=False, gbx_schema=None):
+    """`(tables, functions)` with their full names; `scale` adds the scale tier's, and the functions end with the GeoBrix ones of `gbx_schema`."""
     s = f"{catalog}.{schema}"
     tables, functions = TABLES + (SCALE_TABLES if scale else []), FUNCTIONS + (SCALE_FUNCTIONS if scale else [])
-    return [f"{s}.{t}" for t in tables], [f"{s}.{f}" for f in functions]
+    g = gbx_schema_of(catalog, schema, gbx_schema)
+    return [f"{s}.{t}" for t in tables], [f"{s}.{f}" for f in functions] + [f"{g}.{f}" for f in GBX_FUNCTIONS]
 
 
 def instruction_count(s="c.s", scale=False):

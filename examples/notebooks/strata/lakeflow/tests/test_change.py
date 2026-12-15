@@ -630,6 +630,18 @@ def test_the_change_task_imports_and_names_its_steps():
     assert "gbx_rst_histogram" in task.GBX_FUNCTIONS and "gbx_calls" in task.CALIBRATION_COLUMNS
 
 
+def test_the_change_polygons_comments_define_a_patch_and_a_pad():
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location("change_task_comments", Path(__file__).resolve().parent.parent / "tiles" / "change_task.py")
+    task = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(task)
+    assert "a patch: any new ground" in task.POLYGONS_COMMENT and "centroid of the patch, in metres on EPSG:5070" in task.POLYGONS_COMMENT
+    assert "A patch is any new ground (every row), a pad only a patch with is_pad" in task.POLYGONS_COLUMNS["is_pad"]
+    assert set(task.POLYGONS_COLUMNS) >= {"id", "acres", "is_pad", "has_well_100m", "nearest_well_m"}
+
+
 def test_the_bare_test_and_the_tolerance_are_parameters_of_the_rule():
     cal = CAL._replace(ndvi_bare=0.04)
     calc = json.loads(C.changed_expr(cal))["calc"]

@@ -31,6 +31,9 @@ variables:
   lakebase_schema: {default: ""}
   # The Genie space over the Strata tables. Empty until the genie task has seeded one.
   genie_space_id: {default: ""}
+  # The people who ask the Genie space (emails, or a group such as `account users`), comma separated: the grant job gives them EXECUTE on the
+  # GeoBrix functions the space attaches. The app's service principal always has it. Empty grants nobody else.
+  genie_users: {default: ""}
   # The cloud region of the Zerobus endpoint. Empty uses the metastore's region.
   region: {default: ""}
   # The full Zerobus endpoint host. Empty builds it from the workspace id and the region.
@@ -2466,6 +2469,8 @@ resources:
               - "grants"
               - "--grant-app"
               - ${var.app_name}
+              - "--grant-space-users"
+              - ${var.genie_users}
               # the Volume of the wheel: the app's service principal needs READ VOLUME on it for a drawn-area screen_aoi
               - "--gbx-wheel"
               - ${var.gbx_wheel}

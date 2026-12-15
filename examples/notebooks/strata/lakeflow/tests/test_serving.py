@@ -105,6 +105,25 @@ def test_the_grants_name_every_table_and_function_the_app_uses():
     assert list(gs)[0] == "catalog cat" and "schema cat.sch" in gs and "schema cat.sch_gbx" in gs
 
 
+def test_the_genie_gbx_functions_are_granted_by_name_and_to_the_space_users():
+    gs = dict(S.grant_statements(C, APP_ID, "cat.sch_gbx"))
+    for f in ("gbx_rst_fromfile", "gbx_rst_samplepoints"):
+        assert gs[f"function cat.sch_gbx.{f}"] == f"GRANT EXECUTE ON FUNCTION cat.sch_gbx.{f} TO `{APP_ID}`"
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "genie"))
+    import _space
+
+    assert S.GENIE_GBX_FUNCTIONS == _space.GBX_FUNCTIONS  # the space attaches exactly what the grants open
+    stmts = S.space_user_statements("cat.sch_gbx", ["me@example.com", "account users"])
+    sql = [st for _, st in stmts]
+    assert "GRANT USE SCHEMA ON SCHEMA cat.sch_gbx TO `me@example.com`" in sql
+    assert "GRANT EXECUTE ON SCHEMA cat.sch_gbx TO `account users`" in sql
+    assert "GRANT EXECUTE ON FUNCTION cat.sch_gbx.gbx_rst_samplepoints TO `me@example.com`" in sql and len(stmts) == 2 * 4
+    assert all(re.match(r"GRANT (USE SCHEMA|EXECUTE) ON ", st) for st in sql) and S.space_user_statements("cat.g", []) == []
+    for bad in ("", "x`; DROP TABLE t; --", "a'b", "me@example.com\n"):
+        with pytest.raises(ValueError):
+            S.space_user_statements("cat.g", [bad])
+
+
 def test_the_rt_tables_and_functions_are_among_the_grants():
     granted = {w.split(" ", 1)[1].split(".")[-1] for w, _ in S.grant_statements(C, APP_ID, "cat.g")}
     assert set(S.RT_TABLES) <= granted and set(S.RT_FUNCTIONS) <= granted
@@ -1366,7 +1385,7 @@ def test_the_functions_step_grants_execute_again_from_the_grant_jobs_own_list(mo
     ran = [st for st in sql.statements if st.startswith("GRANT")]
     # one EXECUTE for each function of the schema and one on the GeoBrix schema: the same statements the grant job runs, and no table grants
     want = [st for what, st in S.grant_statements(C, APP_ID, "cat.sch_gbx") if what.startswith(("function ", "schema-execute "))]
-    assert ran == want and len(ran) == len(S.FUNCTIONS) + 1
+    assert ran == want and len(ran) == len(S.FUNCTIONS) + 1 + len(S.GENIE_GBX_FUNCTIONS)
     assert all(st.startswith("GRANT EXECUTE") for st in ran) and any("cat.sch_gbx" in st for st in ran)
     # the grants come after every function was replaced: a replace later would drop them
     last_create = max(i for i, st in enumerate(sql.statements) if "CREATE OR REPLACE FUNCTION" in st)

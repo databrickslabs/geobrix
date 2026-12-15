@@ -1018,6 +1018,7 @@ def parse_args(argv=None):
     ap.add_argument("--lakebase-schema", default="", help="a schema of the standard catalog lakebase_catalog for the synced tables; empty uses a Lakebase catalog and public")
     ap.add_argument("--grant-app", default="")
     ap.add_argument("--grant-to", default="")
+    ap.add_argument("--grant-space-users", default="", help="comma list of users or groups that ask the Genie space: they get USE SCHEMA and EXECUTE on the GeoBrix schema's functions")
     ap.add_argument("--runs", type=int, default=5)
     return ap.parse_args(argv)
 
@@ -1073,6 +1074,11 @@ def main(argv=None):
         if not target:
             raise SystemExit("the grants step needs --grant-app <app name> or --grant-to <application id>.")
         grants(sql, lb, S, c, target, gbx_schema, gbx_wheel=ns.gbx_wheel)
+        users = [u.strip() for u in ns.grant_space_users.split(",") if u.strip()]
+        for what, statement in S.space_user_statements(gbx_schema, users):
+            sql.run(statement)
+        if users:
+            say(f"GRANTS for the Genie space users {users}: EXECUTE on {', '.join(S.GENIE_GBX_FUNCTIONS)} and the helpers of {gbx_schema}")
     say(f"serving task done in {time.time() - t0:.0f}s: {', '.join(steps)}")
 
 

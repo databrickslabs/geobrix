@@ -62,6 +62,8 @@ OPTIONAL_TABLES = ["emit_plumes", "emit_plume_assets"]
 FUNCTIONS = ["screen_aoi", "wells_on_slope", "steep_wells_by_watershed", "assets_near", "latest_readings", "tile", "aoi_raster_stats"]
 # `screen_aoi` calls `aoi_raster_stats`, which calls these: the caller needs `EXECUTE` on them too
 GBX_FUNCTIONS = ["gbx_rst_fromfile", "gbx_rst_stats_partial", "gbx_rst_histogram", "gbx_rst_pixelwidth", "gbx_rst_pixelheight", "gbx_rst_sample", "gbx_rst_samplepoints"]
+# the GeoBrix functions the Genie space attaches (genie/_space.py GBX_FUNCTIONS): whoever asks the space needs EXECUTE on them, and on the schema's helpers (gbx__*)
+GENIE_GBX_FUNCTIONS = ["gbx_rst_fromfile", "gbx_rst_samplepoints"]
 # what Lakehouse//RT reads: no FILE column, no Python function with a Volume dependency
 
 def function_dependencies(description):
@@ -299,6 +301,27 @@ def grant_statements(c, application_id, gbx_schema):
         out.append((f"function {s}.{f}", f"GRANT EXECUTE ON FUNCTION {s}.{f} TO {to}"))
     # the GeoBrix schema holds the functions and their private helpers (gbx__*): EXECUTE on the schema covers all of them
     out.append((f"schema-execute {gbx_schema}", f"GRANT EXECUTE ON SCHEMA {gbx_schema} TO {to}"))
+    # the two the Genie space attaches, named, so the grant survives a schema whose EXECUTE is revoked and a check can read it
+    for f in GENIE_GBX_FUNCTIONS:
+        out.append((f"function {gbx_schema}.{f}", f"GRANT EXECUTE ON FUNCTION {gbx_schema}.{f} TO {to}"))
+    return out
+
+
+SPACE_USER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.@+-]*( [A-Za-z0-9_.@+-]+)*")
+
+
+def space_user_statements(gbx_schema, users):
+    """`[(securable description, statement)]`: what the people who ask the Genie space (emails, or a group such as `account users`) need to run its
+    GeoBrix functions: `USE SCHEMA` on the GeoBrix schema, `EXECUTE` on the functions the space attaches and on the schema's helpers. Their reads of
+    the Strata tables are the catalog's own grants; only the GeoBrix schema is the Strata bundle's to open. A name with a backtick or a quote is refused."""
+    out = []
+    for u in users:
+        if not SPACE_USER.fullmatch(u or ""):
+            raise ValueError(f"not a user or group name: {u!r}")
+        to = f"`{u}`"
+        out.append((f"schema {gbx_schema} for {u}", f"GRANT USE SCHEMA ON SCHEMA {gbx_schema} TO {to}"))
+        out.append((f"schema-execute {gbx_schema} for {u}", f"GRANT EXECUTE ON SCHEMA {gbx_schema} TO {to}"))
+        out += [(f"function {gbx_schema}.{f} for {u}", f"GRANT EXECUTE ON FUNCTION {gbx_schema}.{f} TO {to}") for f in GENIE_GBX_FUNCTIONS]
     return out
 
 

@@ -67,7 +67,8 @@ ATTRIBUTION = "USDA Farm Production and Conservation Business Center, NAIP"
 POLYGONS_COMMENT = (
     "Ground newly disturbed between two NAIP flights (well pads, roads cut off): GeoBrix finds the changed 2.4 m blocks in the "
     "pixels (bright and bare now, not before), the product dissolves, opens and filters them, and finds the nearest well. "
-    "One row per polygon; geometry is GEOMETRY(4326)."
+    "One row per polygon, a patch: any new ground, of any size. A pad is a patch of 1 to 5 acres (is_pad), so the pads are some of the patches. "
+    "Distances to a pipeline or a road are measured from the centroid of the patch, in metres on EPSG:5070. geometry is GEOMETRY(4326)."
 )
 POLYGONS_COLUMNS = {
     "id": "chg_<window>_<n>, numbered north to south",
@@ -78,7 +79,7 @@ POLYGONS_COLUMNS = {
     "last_year": "The newer NAIP flight",
     "nearest_well_m": "Metres to the nearest well of the wells table (EPSG:26913), NULL when none is within 5 km",
     "has_well_100m": "A well record lies within 100 m of the polygon",
-    "is_pad": "The polygon is 1 to 5 acres, the size of a well pad; larger ones are joined pads or facilities",
+    "is_pad": "True when the patch is 1 to 5 acres, the size of a cleared well pad; larger ones are joined pads or facilities. A patch is any new ground (every row), a pad only a patch with is_pad. Use is_pad only when a question says pad",
     "window_name": "pad_window (around the hero lease) or escarpment",
 }
 SUMMARY_COMMENT = (

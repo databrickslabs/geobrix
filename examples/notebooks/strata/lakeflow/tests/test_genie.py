@@ -13,6 +13,7 @@ for d in ("genie", "serving"):
 import _gold as GOLD  # noqa: E402
 import _space as SP  # noqa: E402
 import genie_task as GT  # noqa: E402
+import _serving as SERVING  # noqa: E402
 
 S = "cat.sch"
 
@@ -101,7 +102,7 @@ def test_an_empty_answer_is_an_empty_table_never_a_message_row():
 
 def test_the_space_stays_under_the_genie_instruction_limit():
     tables, functions = SP.names("cat", "sch")
-    assert SP.instruction_count(S) == len(functions) + len(SP.examples(S)) + 1 == 13
+    assert SP.instruction_count(S) == len(functions) + len(SP.examples(S)) + 1 == 15  # six gold functions, the two GeoBrix ones, six examples, the text
     assert SP.instruction_count(S) <= SP.INSTRUCTION_LIMIT
 
 
@@ -115,6 +116,34 @@ def test_the_serialized_space_holds_everything():
     for t in tables + functions:
         assert t in text
     assert SP.QUESTIONS["hero"] in text
+
+
+def test_the_space_attaches_the_geobrix_raster_functions_of_the_gbx_schema():
+    tables, functions = SP.names("cat", "sch")
+    assert "cat.sch_gbx.gbx_rst_fromfile" in functions and "cat.sch_gbx.gbx_rst_samplepoints" in functions
+    assert SP.names("cat", "sch", gbx_schema="other.gbx")[1][-2:] == ["other.gbx.gbx_rst_fromfile", "other.gbx.gbx_rst_samplepoints"]
+    text = SP.instructions(S, gbx_schema="other.gbx")
+    assert "other.gbx.gbx_rst_fromfile(" in text and "other.gbx.gbx_rst_samplepoints(" in text
+    assert SP.instructions(S).count(f"{S}_gbx.gbx_rst_samplepoints") >= 2  # the default schema is <schema>_gbx
+    # the same functions the serving grants open
+    assert SERVING.GENIE_GBX_FUNCTIONS == SP.GBX_FUNCTIONS
+
+
+def test_the_instructions_hold_the_general_rules_for_raster_points_calls_and_distance_joins():
+    text = SP.instructions(S)
+    # a raster value at points: one read of each covering file over the extent, one sample call, never a call per row, say how many fall outside
+    assert "read each raster file that covers the points once, over the extent of all the points" in text
+    assert "gbx_rst_samplepoints(tile, <array of the geometries>" in text and "once" in text
+    assert "Never call a raster function once for each row" in text and "Count the points that fall outside the footprint" in text
+    # one aoi_raster_stats call per area, and stop when nothing answers
+    assert "Call it once for each area the question asks about" in text and "never for each row of a table, each well, each cell or in a loop" in text
+    assert "When no attached table or function answers a question, say what is missing and stop" in text
+    # a distance join prefilters, and the centroid is the distance convention of a patch
+    assert "first prefilter the pairs with st_intersects(b.geom, st_buffer(a.geom" in text and "Never put st_distance alone in a join predicate" in text
+    assert "measured from the centroid of the patch, in metres" in text and "5070" in text
+    assert "a patch, any new ground" in text.replace("one row for each patch, any new ground", "a patch, any new ground") and "only a question that says pads uses is_pad" in text
+    # the file column is only passed to the read, never selected
+    assert "never select the file column, only pass it to" in text
 
 
 def test_the_title_names_the_schema():

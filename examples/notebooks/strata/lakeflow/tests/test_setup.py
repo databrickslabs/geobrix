@@ -435,3 +435,97 @@ def test_with_the_scale_tier_the_naip_aoi_s_block_is_read_on_the_sql_warehouse_r
     assert "a block of 12 tiles of naip_aoi_s in" in out[2].detail
     sent = [x for x in w.statement_execution.sent if "scale_tiles_naip" in x[1]]
     assert [x[0] for x in sent] == ["sql1", "sql1", "rt1", "rt1"] and all("FROM c.s.scale_tiles_naip WHERE tileset = 'naip_aoi_s'" in x[1] for x in sent)
+
+
+# --- the app's own engines, warmed through its route ----------------------------------------------------------------------------
+
+
+class _AppRoute:
+    """The app's tile route as the check sees it: `script[(engine)]` is the list of pass results, one per pass (None: clean)."""
+
+    def __init__(self, script):
+        self.script = {e: list(v) for e, v in script.items()}
+        self.paths = []
+        self.pass_of = {}
+
+    def fetch(self, path):
+        self.paths.append(path)
+        _, _, engine, tileset, *_ = path.split("/")[1:]
+        bad = self.script[engine][0]
+        h = {"x-strata-source": engine, "x-strata-ms": "120.0"}
+        if bad == "timeout":
+            return 408, {"x-strata-source": f"{engine};failed=timeout", "x-strata-ms": "0.0"}
+        if bad == "fallback":
+            return 200, {"x-strata-source": "volume;fallback=timeout", "x-strata-ms": "9.0"}
+        return 200, h
+
+    def next_pass(self):
+        for v in self.script.values():
+            if len(v) > 1:
+                v.pop(0)
+
+
+def test_each_engine_is_read_through_the_app_until_a_pass_is_clean_and_a_cold_first_pass_is_retried_after_the_cooldown():
+    route = _AppRoute({"dbsql": ["timeout", None], "rt": [None], "lakebase": ["fallback", None]})
+    sleeps = []
+
+    def warm(engine):
+        def sleep(s):
+            sleeps.append(s)
+            route.script[engine].pop(0)  # the engine warmed while the check waited out the cool-down
+
+        return probes.warm_app_engines(route.fetch, [engine], sleep=sleep)
+
+    out = [c for e in ("dbsql", "rt", "lakebase") for c in warm(e)]
+    assert [(c.name, c.status) for c in out] == [("app_dbsql", "ok"), ("app_rt", "ok"), ("app_lakebase", "ok")]
+    assert "clean on pass 2" in out[0].detail and "clean on pass 1" in out[1].detail and "clean on pass 2" in out[2].detail
+    assert sleeps == [probes.APP_COOLDOWN_S, probes.APP_COOLDOWN_S]  # the app skips an engine for 5 s after a slow answer: the retry waits it out
+    assert all(p.startswith("/api/tiles/") and "/vector_basin/12/" in p for p in route.paths) and len({p for p in route.paths if "/dbsql/" in p}) == 12
+
+
+def test_an_engine_that_stays_slow_or_falls_back_is_red_with_the_reason():
+    route = _AppRoute({"dbsql": ["timeout"], "rt": ["fallback"]})
+    out = probes.warm_app_engines(route.fetch, ["dbsql", "rt"], attempts=2, sleep=lambda s: None)
+    assert [c.status for c in out] == ["missing", "missing"]
+    assert "408 dbsql;failed=timeout" in out[0].detail and "not clean after 2 passes" in out[0].detail
+    assert "200 volume;fallback=timeout" in out[1].detail  # a Volume tile standing in for the engine is not a warm engine
+
+
+def test_the_app_engines_row_is_in_the_preshow_after_the_app_row_and_has_a_fix():
+    names = [fn.__name__ for fn in probes.PRESHOW_CHECKS]
+    assert names.index("check_app_engines_warm") == names.index("check_app") + 1
+    assert "app_engines" in probes.FIXES
+
+
+def test_where_the_app_refuses_the_jobs_sign_in_the_row_is_info_and_names_the_script(monkeypatch):
+    import requests
+
+    w = types.SimpleNamespace(
+        api_client=types.SimpleNamespace(do=lambda *a, **k: {"url": "https://strata.example", "app_status": {"state": "RUNNING"}}),
+        config=types.SimpleNamespace(authenticate=lambda: {"Authorization": "Bearer t"}),
+    )
+    monkeypatch.setattr(requests, "get", lambda url, **k: types.SimpleNamespace(status_code=302, headers={"location": "/login"}))
+    c = probes.check_app_engines_warm(w, None, {"app_name": "strata", "warehouse_id": "w"})
+    assert c.status == "info" and "302" in c.detail and "probe_engines.py" in c.detail and "--clear-cache" in c.detail
+
+
+def test_with_the_app_reachable_the_engines_are_read_and_the_apps_caches_are_emptied_after(monkeypatch):
+    import requests
+
+    sent = []
+    w = types.SimpleNamespace(
+        api_client=types.SimpleNamespace(do=lambda *a, **k: {"url": "https://strata.example", "app_status": {"state": "RUNNING"}}),
+        config=types.SimpleNamespace(authenticate=lambda: {"Authorization": "Bearer t"}),
+    )
+
+    def get(url, headers=None, **k):
+        sent.append(("GET", url, headers.get("x-strata-fallback")))
+        eng = url.split("/api/tiles/")[1].split("/")[0] if "/api/tiles/" in url and "/info" not in url else ""
+        return types.SimpleNamespace(status_code=404 if "/volume/naip_aoi_s/" in url else 200, headers={"x-strata-source": eng, "x-strata-ms": "50.0"})
+
+    monkeypatch.setattr(requests, "get", get)
+    monkeypatch.setattr(requests, "post", lambda url, **k: sent.append(("POST", url, None)) or types.SimpleNamespace(status_code=200))
+    out = probes.check_app_engines_warm(w, None, {"app_name": "strata", "warehouse_id": "w"})
+    assert [(c.name, c.status) for c in out] == [("app_dbsql", "ok"), ("app_lakebase", "ok")]  # no RT warehouse here; no scale tier here
+    assert all(fb == "off" for m, _, fb in sent if m == "GET")  # the fallback is off: a slow engine is a failure, not a Volume tile
+    assert sent[-1] == ("POST", "https://strata.example/api/admin/cache/clear", None)

@@ -1,6 +1,6 @@
 """Ask a deployed Strata app for tiles from every engine and compare them with the Volume's, read-only.
 
-    python examples/apps/strata/scripts/probe_engines.py --profile <cli profile> [--app strata] [--per-zoom 2] [--only naip,slope]
+    python examples/apps/strata/scripts/probe_engines.py --profile <cli profile> [--app strata] [--per-zoom 2] [--only naip,slope] [--clear-cache]
 
 For each tileset of the app it reads a few tiles at three zooms through /api/tiles/<source>/..., with the Volume first (so its time is a
 cold read), then DBSQL, Lakehouse RT and Lakebase. Lakebase serves the synced tile tables, so its bytes must equal the Volume's too. It prints, for each tileset and engine, the p50 and p95 of the server-side time of the
@@ -76,6 +76,7 @@ def main() -> int:
     ap.add_argument("--app", default="strata")
     ap.add_argument("--per-zoom", type=int, default=2, help="tiles along each side at each of three zooms (2 gives 4 x 3 = 12)")
     ap.add_argument("--only", default="", help="comma-separated tilesets")
+    ap.add_argument("--clear-cache", action="store_true", help="at the end, empty the app's caches (POST /api/admin/cache/clear), so the tiles this read are not served from them on stage")
     ns = ap.parse_args()
     base, tok = app_url(ns.profile, ns.app), token(ns.profile)
     catalog = json.loads((ROOT / "config" / "tile_catalog.json").read_text())["tilesets"]
@@ -116,6 +117,13 @@ def main() -> int:
             fb = f"{len(fell)}/{len(mine)}" + (f" {','.join(reasons)}" if reasons else "")
             print(f"{name:22} {src:8} {len(served):>3} {p50:>8} {p95:>8} {fb:>9}  {same}")
     print()
+    if ns.clear_cache:
+        req = urllib.request.Request(base + "/api/admin/cache/clear", data=b"{}", method="POST", headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                print(f"the app's caches emptied: HTTP {r.status}")
+        except urllib.error.HTTPError as e:
+            failures.append(f"emptying the app's caches answered {e.code}")
     for f in failures:
         print("FAIL", f)
     print("ok" if not failures else f"{len(failures)} problem(s)")

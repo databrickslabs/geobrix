@@ -242,6 +242,8 @@ FIXES = {
     "made again by the same run",
     "zerobus": "set region (or zerobus_endpoint) in the override; Zerobus must be enabled on the workspace",
     "app": "run strata_lf_setup (its app task deploys the app); a stopped app starts with `databricks apps start <app>`",
+    "app_engines": "run the pre-show again (the engines were cold: the first read after a rest is slow); if it stays red, read the error above: an engine the app cannot reach, or "
+    "a tile table it cannot read",
     "genie": "run strata_lf_setup (strata_lf_job's genie task makes the space)",
     "grants": "run the grant jobs after the app deploy: databricks bundle run strata_lf_serving_grant, then strata_lf_telemetry_grant "
     "(strata_lf_setup runs both); the serving grant needs the Lakebase tables first",
@@ -703,8 +705,94 @@ def check_tile_engines_warm(w, spark, cfg):
     return out
 
 
+# The app's own engine state is cold too: after a rest its first tile read waits for the engine, and with the fallback off a read over 1.5 s is a 408 (the
+# "slow" prompt on stage). A read of the warehouse by the job does not warm that. So the pre-show reads one block of tiles per engine through the app's own
+# route, as the page does, and tries again after the app's cool-down until a pass is clean. The block is the hero view of the basin and, where the scale tier is
+# here, the NAIP block of the scale tier; both are read with the fallback off, so a slow engine shows as a failure, not as a Volume tile.
+APP_WARM_BLOCKS = (("vector_basin", 12, (865, 1660), (4, 3)),)
+APP_WARM_ENGINES = (("dbsql", "warehouse_id"), ("rt", "rt_warehouse_id"), ("lakebase", None))  # the second is the config key that says the engine is here
+APP_COOLDOWN_S = 6  # the app skips an engine for 5 s after a slow answer
+
+
+def app_tile_pass(fetch, engine, tileset, z, x0, y0, size):
+    """One concurrent read of a block of tiles through the app. `fetch(path)` returns `(status, headers)`. Returns `(clean, worst_ms, why)`: clean when every
+    tile came from the engine itself (no fallback, no failure) with a 200 or an empty 204."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    paths = [f"/api/tiles/{engine}/{tileset}/{z}/{x0 + i}/{y0 + j}" for i in range(size[0]) for j in range(size[1])]
+    with ThreadPoolExecutor(len(paths)) as pool:
+        got = list(pool.map(fetch, paths))
+    worst, bad = 0.0, []
+    for status, h in got:
+        src = (h.get("x-strata-source") or "").split(";")
+        try:
+            worst = max(worst, float(h.get("x-strata-ms") or 0))
+        except ValueError:
+            pass
+        if status not in (200, 204) or src[0] != engine or any(p.startswith(("fallback=", "failed=")) for p in src):
+            bad.append(f"{status} {';'.join(src) or 'no source'}")
+    return not bad, worst, (sorted(set(bad))[0] + (f" (and {len(bad) - 1} more)" if len(bad) > 1 else "")) if bad else ""
+
+
+def warm_app_engines(fetch, engines, blocks=APP_WARM_BLOCKS, attempts=3, pause_s=APP_COOLDOWN_S, sleep=time.sleep):
+    """Reads each block on each engine through the app until a pass is clean, at most `attempts` passes. Returns one Check per engine and block."""
+    out = []
+    for engine in engines:
+        for tileset, z, (x0, y0), size in blocks:
+            why, ok, worst, n = "", False, 0.0, 0
+            for n in range(1, attempts + 1):
+                t0 = time.time()
+                ok, worst, why = app_tile_pass(fetch, engine, tileset, z, x0, y0, size)
+                if ok:
+                    took = time.time() - t0
+                    break
+                if n < attempts:
+                    sleep(pause_s)
+            name = f"app_{engine}" if tileset == "vector_basin" else f"app_{engine}_{tileset}"
+            if ok:
+                out.append(Check(name, "ok", f"{engine}: a block of {size[0] * size[1]} tiles of {tileset} through the app in {took:.1f}s (slowest tile {worst:.0f} ms), clean on pass {n}"))
+            else:
+                out.append(Check(name, "missing", f"{engine}: {tileset} through the app was not clean after {attempts} passes: {why}", FIXES["app_engines"]))
+    return out
+
+
+def check_app_engines_warm(w, spark, cfg):
+    """One block of tiles per engine through the deployed app's route (with the fallback off), then the app's caches emptied, so the show's first view reads the
+    engine and not a tile this check left. The app does not take every sign-in: where it refuses the job's, this row is info and names the way to do it by hand."""
+    import requests
+
+    name = cfg.get("app_name") or "strata"
+    app = w.api_client.do("GET", f"/api/2.0/apps/{name}")
+    url = (app.get("url") or "").rstrip("/")
+    if not url or (app.get("app_status") or {}).get("state") != "RUNNING":
+        return Check("app_engines", "info", f"{name} is not running, so its engines were not read (the app row says why)")
+    headers = {**w.config.authenticate(), "x-strata-fallback": "off"}
+
+    def fetch(path):
+        r = requests.get(url + path, headers=headers, timeout=30, allow_redirects=False)
+        return r.status_code, {k.lower(): v for k, v in r.headers.items()}
+
+    status, _ = fetch("/api/tiles/info")
+    if status != 200:
+        return Check(
+            "app_engines", "info",
+            f"the app answered {status} to the job's sign-in, so its engines were not read here. Read them from your machine instead: "
+            f"python examples/apps/strata/scripts/probe_engines.py --profile <profile> --only vector_basin --clear-cache",
+        )
+    engines = [e for e, key in APP_WARM_ENGINES if key is None or cfg.get(key)]
+    blocks = list(APP_WARM_BLOCKS)
+    x, y = tile_xy(*AOI_S_POINT, AOI_S_ZOOM)
+    if fetch(f"/api/tiles/volume/{AOI_S_TILESET}/{AOI_S_ZOOM}/{x}/{y}")[0] != 404:
+        blocks.append((AOI_S_TILESET, AOI_S_ZOOM, (x, y), (4, 3)))
+    out = warm_app_engines(fetch, engines, tuple(blocks))
+    cleared = requests.post(url + "/api/admin/cache/clear", headers=headers, timeout=30)
+    if cleared.status_code != 200:
+        out.append(Check("app_cache", "info", f"the app answered {cleared.status_code} to emptying its caches: the tiles this check read stay in them until it restarts or you POST /api/admin/cache/clear"))
+    return out
+
+
 PRESHOW_CHECKS = (
-    check_warehouse_warm, check_tile_engines_warm, check_rt_preshow, check_lakebase_preshow, check_zerobus, check_app, check_grants, check_genie_preshow,
+    check_warehouse_warm, check_tile_engines_warm, check_rt_preshow, check_lakebase_preshow, check_zerobus, check_app, check_app_engines_warm, check_grants, check_genie_preshow,
     check_tiles, check_recordings, check_gauges, check_freshness_preshow, check_sources, check_emit, check_mcp_info,
 )
 

@@ -88,16 +88,17 @@ export function saveCut(cut: Cut, storage?: StorageLike): void {
   write(CUT_KEY, JSON.stringify([...cut.hidden]), storage);
 }
 
-/** The kept presets: each needs a name; an id the talk does not have is dropped from it. */
+/** The kept presets: each needs a name; an id the talk does not have is dropped from it. Names are unique, ignoring case and spaces (they key the list): the later one wins. */
 export function readPresets(known: ReadonlySet<string>, storage?: StorageLike): Preset[] {
   const v = readJson(CUT_PRESETS_KEY, storage);
   if (!Array.isArray(v)) return [];
-  return v.flatMap((p: unknown) => {
+  const kept = v.flatMap((p: unknown) => {
     const o = p as { name?: unknown; hidden?: unknown } | null;
     return o && typeof o.name === "string" && o.name.trim() && Array.isArray(o.hidden) ? [{ name: o.name.trim(), hidden: knownIds(o.hidden, known) }] : [];
   });
+  return kept.filter((p, i) => !kept.slice(i + 1).some((q) => q.name.toLowerCase() === p.name.toLowerCase()));
 }
 
 export function savePresets(presets: Preset[], storage?: StorageLike): void {
-  write(CUT_PRESETS_KEY, JSON.stringify(presets), storage);
+  write(CUT_PRESETS_KEY, JSON.stringify(presets.map((p) => ({ ...p, name: p.name.trim() }))), storage);
 }

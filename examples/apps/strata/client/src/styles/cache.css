@@ -29,3 +29,30 @@
 .mode-chip[data-mode="local-live"][data-readonly="0"] { border-color: var(--lava); }
 /* On a 1280-wide window the header holds one row of tabs only if the chip is short: "Local", and what level it is in the tooltip. */
 @media (max-width: 1499px) { .mode-chip .mode-rest { display: none; } }
+
+/* "Tailor the talk" (shell/TailorDialog.tsx): the topics in three columns, so every switch is on screen at 1280x720; the list scrolls inside the dialog if it must. */
+.tailor-dialog { width: min(1080px, calc(100vw - 48px)); max-height: calc(100vh - 48px); display: flex; flex-direction: column; gap: var(--space-3); box-shadow: 0 16px 48px rgba(0, 0, 0, .5); }
+.tailor-head { display: flex; align-items: baseline; gap: var(--space-4); }
+.tailor-head .hl-close { margin-left: auto; align-self: center; }
+.tailor-totals { margin: 0; font-size: var(--fs-1); color: var(--text-muted); }
+.tailor-body { overflow-y: auto; min-height: 0; columns: 3; column-gap: var(--space-5); }
+.tailor-topic { break-inside: avoid; margin: 0 0 var(--space-3); }
+.tailor-topic-row { display: flex; align-items: center; gap: var(--space-2); }
+.tailor-steps { list-style: none; margin: 0; padding: 0 0 0 var(--space-3); }
+.tailor-switch { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); width: 100%; font: inherit; font-size: var(--fs-2); line-height: 1.3; padding: 3px 8px; border: 0; border-radius: 6px; background: none; color: var(--text); cursor: pointer; text-align: left; }
+.tailor-switch.is-topic { font-weight: 700; flex: 1; }
+.tailor-switch:hover { background: var(--panel-2); }
+.tailor-switch[aria-checked="true"] .cache-switch-state { border-color: var(--access-public); color: var(--text); }
+.tailor-switch[aria-checked="mixed"] .cache-switch-state { border-style: dashed; color: var(--text); }
+.tailor-switch[aria-disabled="true"] { cursor: not-allowed; }
+.tailor-switch[aria-disabled="true"] .cache-switch-state { border-style: dotted; }
+.tailor-only { padding: 2px 10px; font-size: var(--fs-1); }
+.tailor-switch:focus-visible, .tailor-only:focus-visible, .tailor-foot .btn:focus-visible, .tailor-foot input:focus-visible, .tailor-preset .hl-close:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.tailor-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); border-top: 1px solid var(--border); padding-top: var(--space-3); }
+.tailor-copy { margin-left: auto; }
+.tailor-ask { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.tailor-name { display: inline-flex; align-items: center; gap: var(--space-2); }
+.tailor-presets { display: flex; flex-wrap: wrap; gap: var(--space-2); list-style: none; margin: 0; padding: 0; }
+.tailor-preset { display: inline-flex; align-items: center; }
+/* The ⋯ button while a cut is on: how many steps are hidden, in words. */
+.cut-badge { margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: var(--fs-1); color: var(--text); background: var(--panel-2); border: 1px solid var(--access-public); }

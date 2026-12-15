@@ -18,6 +18,10 @@ From `examples/apps/strata/content/acts.yaml` (each step's `seconds`; the critic
 
 `pnpm --dir examples/apps/strata timing <recording>` sets a rehearsal against these numbers.
 
+## Tailor the talk
+
+For a shorter slot or another audience, hide what you will not show: ⋯ in the header, **Tailor the talk…**, then switch topics and steps off (or **Only** one topic). The timer and the presenter menu pace against what is shown. Save the cut as a preset, or **Copy link** to open the same cut on the presenting machine. Hiding never changes the data or what a step does.
+
 ## Before
 
 **The day before** (or after any change to the code or the data):

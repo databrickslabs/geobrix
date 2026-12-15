@@ -84,3 +84,15 @@ test("a cut or presets that do not parse, or storage that is blocked, read as no
   expect(() => saveCut({ hidden: new Set(["a"]) }, blocked)).not.toThrow();
   expect(() => savePresets([], blocked)).not.toThrow();
 });
+
+test("presets with the same name, in any case, keep the later one; names are saved trimmed", () => {
+  const known = new Set(["a", "b"]);
+  const dup = '[{"name":"Short","hidden":["a"]},{"name":"x","hidden":[]},{"name":" short ","hidden":["b"]}]';
+  expect(readPresets(known, memory({ [CUT_PRESETS_KEY]: dup }))).toEqual([
+    { name: "x", hidden: [] },
+    { name: "short", hidden: ["b"] },
+  ]);
+  const s = memory();
+  savePresets([{ name: "  Padded ", hidden: ["a"] }], s);
+  expect(JSON.parse(s.m.get(CUT_PRESETS_KEY)!)).toEqual([{ name: "Padded", hidden: ["a"] }]);
+});

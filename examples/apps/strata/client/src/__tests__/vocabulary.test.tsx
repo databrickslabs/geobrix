@@ -12,6 +12,7 @@ import type { RehearseApi } from "../api";
 import { acts } from "../data";
 import { DataChip } from "../scale/ScaleViews";
 import { ActTabs } from "../shell/ActTabs";
+import { CacheMenu } from "../shell/CacheMenu";
 import { Footer } from "../shell/Footer";
 import { announcement } from "../shell/format";
 import { PresenterMenu } from "../shell/PresenterMenu";
@@ -110,4 +111,13 @@ test("the copy and the act script: titles, labels and the drawer's cards", () =>
   expect(offending(strings(explainers).filter((s) => !/^https?:\/\//.test(s)))).toEqual([]);
   const script = acts.flatMap((a) => [a.title, ...a.steps.flatMap((s) => [s.title, labelOf(s), ...(s.drawer ?? []).flatMap((d) => strings([d.headline, d.sentence, d.tab, d.facts]))])]);
   expect(offending(script)).toEqual([]);
+});
+
+test("the Tailor dialog over the real script", () => {
+  const done = show(<CacheMenu tailor={{ acts, cut: { hidden: new Set(["ras-bands"]) }, onCut: () => undefined, presets: [{ name: "Short", hidden: [] }], onPresets: () => undefined }} />);
+  act(() => (document.querySelector(".cache-more") as HTMLElement).click());
+  act(() => ([...document.querySelectorAll(".cache-item")].find((b) => b.textContent === "Tailor the talk…") as HTMLElement).click());
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  expect(offending(words(document.body))).toEqual([]);
+  done();
 });

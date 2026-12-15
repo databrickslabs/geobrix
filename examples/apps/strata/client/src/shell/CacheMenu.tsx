@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { clearAppCache, outcomeFailed, outcomeText, type ClearOutcome } from "../cache/clear";
+import { TailorDialog, type TailorProps } from "./TailorDialog";
 import { TOAST_MS, toasts, type Toast } from "./toast";
 
 interface Props {
@@ -11,17 +12,21 @@ interface Props {
   /** "Build diagrams step by step": on, a diagram builds a stage at a time as the presenter steps; off (the default), it opens fully built. */
   stepByStep?: boolean;
   onStepByStep?: (on: boolean) => void;
+  /** The cut of the talk, for "Tailor the talk…"; without it the menu has no such item. */
+  tailor?: TailorProps;
 }
 
 /**
  * The small "more" menu in the header, beside the theme toggle (the footer has no room for it at 1280 px, and its one-row test pins that). It has a presenter setting, the switch "Build diagrams step by step", and one action, "Clear cache": a confirm, then the server's caches, the browser's cached tiles and the page's own
- * caches are emptied (cache/clear.ts), and a toast says what was cleared. It is a disclosure (a button that shows a panel), so the keyboard needs nothing but
+ * caches are emptied (cache/clear.ts), and a toast says what was cleared. It also has "Tailor the talk…", the dialog that shows and hides topics and steps (TailorDialog.tsx). It is a disclosure (a button that shows a panel), so the keyboard needs nothing but
  * Tab, Enter and Escape. The dialog and the toast are drawn on the page body: the header is its own stacking layer (z-index 10), and a dialog inside it would sit under the stage.
  */
-export function CacheMenu({ clear = clearAppCache, toastMs = TOAST_MS, stepByStep = false, onStepByStep = () => undefined }: Props) {
+export function CacheMenu({ clear = clearAppCache, toastMs = TOAST_MS, stepByStep = false, onStepByStep = () => undefined, tailor }: Props) {
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [tailoring, setTailoring] = useState(false);
+  const hidden = tailor?.cut.hidden.size ?? 0;
   const toast = useSyncExternalStore(toasts.subscribe, toasts.get);
   const trigger = useRef<HTMLButtonElement>(null);
   const root = useRef<HTMLSpanElement>(null);
@@ -88,10 +93,10 @@ export function CacheMenu({ clear = clearAppCache, toastMs = TOAST_MS, stepBySte
         ref={trigger}
         type="button"
         className="cache-more"
-        aria-label="More actions"
+        aria-label={hidden ? `More actions, ${hidden} hidden` : "More actions"}
         aria-expanded={open}
         aria-controls={panelId}
-        data-tip={"More\nClear the app cache"}
+        data-tip={"More\nTailor the talk, how diagrams build, Clear cache"}
         onClick={() => setOpen((o) => !o)}
         onKeyDown={(e) => {
           if (e.key === "Escape" && open) {
@@ -101,6 +106,11 @@ export function CacheMenu({ clear = clearAppCache, toastMs = TOAST_MS, stepBySte
         }}
       >
         <span aria-hidden="true">&#8943;</span>
+        {hidden > 0 && (
+          <span className="cut-badge" aria-hidden="true">
+            {hidden} hidden
+          </span>
+        )}
       </button>
       {open && (
         <div id={panelId} className="cache-panel" role="group" aria-label="More actions" onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setOpen(false), trigger.current?.focus())}>
@@ -127,6 +137,18 @@ export function CacheMenu({ clear = clearAppCache, toastMs = TOAST_MS, stepBySte
           >
             Clear cache&hellip;
           </button>
+          {tailor && (
+            <button
+              type="button"
+              className="cache-item"
+              onClick={() => {
+                setOpen(false);
+                setTailoring(true);
+              }}
+            >
+              Tailor the talk&hellip;
+            </button>
+          )}
         </div>
       )}
       {confirming &&
@@ -161,6 +183,15 @@ export function CacheMenu({ clear = clearAppCache, toastMs = TOAST_MS, stepBySte
           </div>,
           document.body,
         )}
+      {tailoring && tailor && (
+        <TailorDialog
+          {...tailor}
+          onClose={() => {
+            setTailoring(false);
+            trigger.current?.focus();
+          }}
+        />
+      )}
       {createPortal(
         <div className="cache-toast-host" role="status" aria-live="polite">
           {toast && (

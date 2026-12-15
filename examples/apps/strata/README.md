@@ -50,6 +50,12 @@ The footer names the step in view by its label and its place in the topic (`3D t
 
 The URL hash follows the current step as `#<topic>/<step>`, both as the viewer reads them in link form (`#raster/3d-terrain`, `#engines/app-serving`), so a link opens that step. A link to a step the cut hides opens the next shown step, with a note and a **Show it** button; a step name the topic does not have opens the topic's first step and says so.
 
+### Tailor the talk
+
+The ⋯ menu's **Tailor the talk…** shows and hides whole topics and single steps for an audience or a time slot. Hiding is presentation only: the data, the pipelines and what a step does do not change, and every step works on its own. A topic's switch is on, off or mixed (some of its steps hidden); **Only** shows that topic alone; **Show all** brings everything back; the last step left on cannot be switched off. Changes apply at once: the tabs, the footer's dots and positions, the arrows, the timer and the presenter menu's totals follow the cut, and the ⋯ button says how many steps are hidden. A quiet line in the dialog gives the critical path and the full run of what is shown, against the whole talk's.
+
+**Save as preset…** keeps a cut by name (a name in use asks before it is replaced). The cut and the presets stay in the browser across a reload and through Clear cache (as step ids, so a renamed label keeps its cut). **Copy link** copies the page's address with the cut as `?cut=`, the hidden topics and steps by their link names (`?cut=telemetry,raster/micro-relief`). Opening it applies the cut, keeps it as the current one and takes the param out of the address; a name the talk does not have is left out and named in the note, and a link that would hide everything shows the whole talk.
+
 ## Content
 
 - `content/acts.yaml`: the running order. Each step has an id, a kind, a title, an explainer key and, by kind, a diagram, a panel or a view.

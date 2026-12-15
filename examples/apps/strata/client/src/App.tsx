@@ -23,13 +23,13 @@ import { Footer, type TileSource } from "./shell/Footer";
 import { announcement, timerFromSearch } from "./shell/format";
 import { ArchitectureStep, MapStep, PanelStep } from "./shell/Stage";
 import { StepRunner } from "./shell/StepRunner";
-import { applyCut, NO_CUT, positionOf, setStep, type Cut } from "./shell/cut";
+import { applyCut, NO_CUT, normalizeCut, positionOf, setStep, stepIds, type Cut, type Preset } from "./shell/cut";
 import { hashFor, resolveHash, type Notice } from "./shell/hash";
 import { bootTalk } from "./shell/talk";
 import { toasts } from "./shell/toast";
 import { applyTheme, otherTheme, readTheme, type Theme } from "./shell/Theme";
 import { labelOf, type Act, type View } from "./shell/types";
-import { readBasemap, readSkim, readStepByStep, saveBasemap, saveCut, saveSkim, saveStepByStep } from "./shell/prefs";
+import { readBasemap, readPresets, readSkim, readStepByStep, saveBasemap, saveCut, savePresets, saveSkim, saveStepByStep } from "./shell/prefs";
 import { criticalLeft, totalSeconds } from "../../server/timing";
 import { useStepReport } from "./shell/stepReport";
 import { HoodCtx, makeHood } from "./shell/hood";
@@ -61,8 +61,10 @@ export function App() {
   const explainer = step.explainer ? explainers[step.explainer] : undefined;
 
   // A new cut: what is shown, kept for the next visit, and the runner moved off a step it hides (StepRunner.setActs), in the same event.
+  // The cut is normalized first, so one that would hide every step is never kept, whoever asks.
   const changeCut = useCallback(
-    (cut: Cut): Act[] => {
+    (asked: Cut): Act[] => {
+      const cut = normalizeCut(acts, asked.hidden);
       const shown = applyCut(acts, cut);
       saveCut(cut);
       runner.setActs(shown);
@@ -71,6 +73,12 @@ export function App() {
     },
     [runner],
   );
+  // The cuts kept by name, for the Tailor dialog.
+  const [presets, setPresets] = useState<Preset[]>(() => readPresets(new Set(stepIds(acts))));
+  const keepPresets = useCallback((p: Preset[]) => {
+    savePresets(p);
+    setPresets(p);
+  }, []);
   // "Show it": the hidden step a link named comes back into the cut, and the talk goes there.
   const showStep = useCallback(
     (id: string) => {
@@ -88,8 +96,12 @@ export function App() {
     },
     [changeCut, showStep],
   );
-  // A `?cut=` link becomes the presenter's cut: it is kept, and the param leaves the address (a reload keeps the cut, not the link). The opening note is said once.
+  // A `?cut=` link becomes the presenter's cut: it is kept, and the param leaves the address (a reload keeps the cut, not the link). The opening note is said once
+  // per page load, even if `say` changes later: a link's cut must not overwrite one chosen since in the Tailor dialog.
+  const booted = useRef(false);
   useEffect(() => {
+    if (booted.current) return;
+    booted.current = true;
     if (boot.fromLink) {
       saveCut(boot.cut);
       window.history.replaceState(null, "", `${window.location.pathname}${boot.search}${window.location.hash}`);
@@ -258,7 +270,7 @@ export function App() {
     <ScaleProvider queries={queries}>
     <ShownCtx.Provider value={talk.shown}>
     <div className="app" data-drawing={drawing ? "1" : undefined} data-kind={step.kind} data-act={act.id} data-step={step.id} data-request={state.requestId}>
-      <ActTabs acts={talk.shown} active={act.id} theme={theme} onToggleTheme={() => setTheme(otherTheme(theme))} stepByStep={stepByStep} onStepByStep={setStepByStep} />
+      <ActTabs acts={talk.shown} active={act.id} theme={theme} onToggleTheme={() => setTheme(otherTheme(theme))} stepByStep={stepByStep} onStepByStep={setStepByStep} tailor={{ acts, cut: talk.cut, onCut: changeCut, presets, onPresets: keepPresets }} />
       <HoodCtx.Provider value={hood}>
       <main className="stage-host">
         <MapStage

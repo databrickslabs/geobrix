@@ -26,9 +26,9 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function mount(clear: () => Promise<ClearOutcome>, toastMs = 8000) {
+function mount(clear: () => Promise<ClearOutcome>, toastMs = 8000, extra: { stepByStep?: boolean; onStepByStep?: (on: boolean) => void } = {}) {
   root = createRoot(host);
-  act(() => root.render(<CacheMenu clear={clear} toastMs={toastMs} />));
+  act(() => root.render(<CacheMenu clear={clear} toastMs={toastMs} {...extra} />));
 }
 const q = (sel: string) => document.querySelector<HTMLElement>(sel);
 const click = (el: Element | null) => act(() => void (el as HTMLElement).click());
@@ -133,4 +133,28 @@ test("a server that did not answer is a failed toast that says so; a clear that 
   openConfirm();
   await act(async () => void q(".btn-primary")!.click());
   expect(q(".cache-toast")!.textContent).toBe("Cache not cleared: boom×");
+});
+
+test("the panel has the switch Build diagrams step by step, off by default, beside Clear cache", () => {
+  mount(async () => OK);
+  click(trigger());
+  const sw = q('[role="switch"]')!;
+  expect(sw.textContent).toContain("Build diagrams step by step");
+  expect(sw.getAttribute("aria-checked")).toBe("false");
+  expect(sw.tagName).toBe("BUTTON");
+  expect(q(".cache-panel")!.contains(q(".cache-item"))).toBe(true);
+});
+
+test("the switch reports the new choice, shows the state in words, and keeps the panel open", () => {
+  const seen: boolean[] = [];
+  mount(async () => OK, 8000, { stepByStep: false, onStepByStep: (on) => seen.push(on) });
+  click(trigger());
+  click(q('[role="switch"]'));
+  expect(seen).toEqual([true]);
+  expect(q(".cache-panel")).not.toBeNull();
+  act(() => root.render(<CacheMenu stepByStep onStepByStep={(on) => seen.push(on)} />));
+  expect(q('[role="switch"]')!.getAttribute("aria-checked")).toBe("true");
+  expect(q(".cache-switch-state")!.textContent).toBe("On");
+  click(q('[role="switch"]'));
+  expect(seen).toEqual([true, false]);
 });

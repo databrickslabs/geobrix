@@ -1,8 +1,9 @@
 import type { BasemapChoice } from "../map/basemap";
 
-/** The presenter's settings that survive a reload: the basemap choice and Skim. Theme has its own key (Theme.ts). */
+/** The presenter's settings that survive a reload: the basemap choice, Skim and how diagrams build. Theme has its own key (Theme.ts). */
 export const BASEMAP_KEY = "strata-basemap";
 export const SKIM_KEY = "strata-skim";
+export const STEP_BY_STEP_KEY = "strata-step-by-step";
 
 interface StorageLike {
   getItem(key: string): string | null;
@@ -51,4 +52,13 @@ export function readSkim(storage?: StorageLike): boolean {
 
 export function saveSkim(on: boolean, storage?: StorageLike): void {
   write(SKIM_KEY, on ? "1" : "0", storage);
+}
+
+/** Diagrams open fully built unless "Build diagrams step by step" was saved on. */
+export function readStepByStep(storage?: StorageLike): boolean {
+  return read(STEP_BY_STEP_KEY, storage) === "1";
+}
+
+export function saveStepByStep(on: boolean, storage?: StorageLike): void {
+  write(STEP_BY_STEP_KEY, on ? "1" : "0", storage);
 }

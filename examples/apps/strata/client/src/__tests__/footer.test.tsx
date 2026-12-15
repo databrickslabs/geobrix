@@ -63,13 +63,13 @@ const built: Act = {
   ],
 };
 
-function renderBuilt(step: number, reveal: number) {
+function renderBuilt(step: number, reveal: number, stepByStep = true) {
   const el = document.createElement("div");
   const root = createRoot(el);
   const went: [number, number | undefined][] = [];
   act(() =>
     root.render(
-      <Footer acts={[built]} act={built} step={step} reveal={reveal} live onLive={() => undefined} tileSource="volume" onTileSource={() => undefined} showTimer={false} onGoto={(i, r) => went.push([i, r])} />,
+      <Footer acts={[built]} act={built} step={step} reveal={reveal} stepByStep={stepByStep} live onLive={() => undefined} tileSource="volume" onTileSource={() => undefined} showTimer={false} onGoto={(i, r) => went.push([i, r])} />,
     ),
   );
   return { el, went };
@@ -156,4 +156,13 @@ test("the timer's budget is the critical path in minutes: skim steps are not in 
   const root = createRoot(el);
   act(() => root.render(<Footer acts={[timed]} act={timed} step={0} live onLive={() => undefined} tileSource="volume" onTileSource={() => undefined} showTimer onGoto={() => undefined} />));
   expect(el.querySelector(".timer")?.textContent).toMatch(/of 15 min/);
+});
+
+test("built (not step by step), a step is one dot: no smaller dots, no pulse, no parts in the labels", () => {
+  const { el, went } = renderBuilt(0, 2, false);
+  expect(el.querySelectorAll(".minor").length).toBe(0);
+  expect(el.querySelector(".is-building")).toBeNull();
+  expect([...el.querySelectorAll(".dots button")].map((b) => b.getAttribute("aria-label"))).toEqual(["First (architecture)", "Map (map)", "Second (architecture)"]);
+  act(() => void (el.querySelectorAll<HTMLElement>(".dot")[2].click()));
+  expect(went).toEqual([[2, undefined]]);
 });

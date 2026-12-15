@@ -13,7 +13,7 @@ import { TileTelemetry } from "../map/telemetry";
 import type { QueryClient } from "../queries/client";
 import type { TilesetInfo } from "../shared";
 import { THEME_KEY } from "../shell/Theme";
-import { BASEMAP_KEY, SKIM_KEY } from "../shell/prefs";
+import { BASEMAP_KEY, SKIM_KEY, STEP_BY_STEP_KEY } from "../shell/prefs";
 import { RECORDING_KEY } from "../recording";
 import { fallbackSetting } from "../map/engineState";
 
@@ -105,6 +105,7 @@ describe("what happens to localStorage", () => {
       [THEME_KEY]: "light",
       [BASEMAP_KEY]: "topo",
       [SKIM_KEY]: "1",
+      [STEP_BY_STEP_KEY]: "1",
       [RECORDING_KEY]: "rehearsal-1",
       [EPOCH_KEY]: "abc",
       "strata-legend": "collapsed",
@@ -113,12 +114,12 @@ describe("what happens to localStorage", () => {
     });
     expect(clearableKeys(s).sort()).toEqual(["strata-legend", "strata-something-old"]);
     expect(clearAppStorage(s).sort()).toEqual(["strata-legend", "strata-something-old"]);
-    expect([...s.m.keys()].sort()).toEqual(["other-app-key", BASEMAP_KEY, EPOCH_KEY, RECORDING_KEY, SKIM_KEY, THEME_KEY].sort());
+    expect([...s.m.keys()].sort()).toEqual(["other-app-key", BASEMAP_KEY, EPOCH_KEY, RECORDING_KEY, SKIM_KEY, STEP_BY_STEP_KEY, THEME_KEY].sort());
     expect(clearAppStorage(s)).toEqual([]);
   });
 
   test("the kept keys are the ones the app writes for the theme and the presenter", () => {
-    expect([...KEPT_KEYS].sort()).toEqual(["strata-basemap", "strata-cache-epoch", "strata-fallback", "strata-recording", "strata-skim", "strata-theme"]);
+    expect([...KEPT_KEYS].sort()).toEqual(["strata-basemap", "strata-cache-epoch", "strata-fallback", "strata-recording", "strata-skim", "strata-step-by-step", "strata-theme"]);
   });
 
   test("blocked storage clears nothing and does not throw", () => {

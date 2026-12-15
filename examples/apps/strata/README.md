@@ -2,7 +2,7 @@
 
 The presenter app for the Strata workshop: an explainer and a live demo in one. A path of acts, each a sequence of three kinds of step:
 
-- **Architecture**: the whole stage, no map. Reveals inside the step count as steps.
+- **Architecture**: the whole stage, no map. A diagram opens fully built (its last reveal) and the arrow goes straight on; with **Build diagrams step by step** on, the reveals inside the step count as steps.
 - **The scenario** (`architecture-scenario`, the first step of the talk): what the showcase is, one line for each act (each a link that jumps to its act, tagged Databricks and GeoBrix), and the data in play. The words are the `scenario` block of its explainer; the data line is the `all` row of `scale_summary`, the one the header chip reads, so it moves with the table. Its hood card names the wells, gauges, vector layers and raster kinds of the example, and a test ties each to its fixture.
 - **Live map**: the map is on, the explainer shrinks to a caption, and the camera flies to the step's view. The camera keeps its last view across other steps.
 - **Live panel**: a data view. It sits over a dimmed map when `over_map` is set.
@@ -46,7 +46,7 @@ No GeoBrix format is read or written in the code of this example.
 | T | Show or hide the timer (hidden at first; `?timer=1` starts it shown) |
 | R | Switch between live and recorded |
 
-The footer's dots are the steps of the act. A step that builds in parts has a smaller dot for each part after the first (click one to jump to that part), and its own dot pulses until it is fully built. The presenter menu (Shift+P) has a Skim switch (kept in the browser across a reload): while it is on, the arrows skip the steps that `content/acts.yaml` marks `skim: true`; a dot click, E and U still reach them.
+The footer's dots are the steps of the act. By default every diagram opens fully built, so each step is one dot and the arrows go from step to step. The ⋯ menu in the header has a **Build diagrams step by step** switch (off by default, kept in the browser across a reload and through Clear cache): on, a step that builds in parts has a smaller dot for each part after the first (click one to jump to that part), the arrows build it a part at a time, and its own dot pulses until it is fully built. The presenter menu (Shift+P) has a Skim switch (kept in the browser across a reload): while it is on, the arrows skip the steps that `content/acts.yaml` marks `skim: true`; a dot click, E and U still reach them.
 
 The URL hash (`#act/step`) follows the current step, so a link opens that step.
 
@@ -67,7 +67,7 @@ Panels that are not built yet show a small "coming" note in dev builds only.
 `client/src/diagrams/` holds one React SVG component per architecture diagram. A step names its diagram in `acts.yaml`, and `client/src/registry.tsx` maps the name to the component.
 
 - An architecture step scales to fit down to a 1280 px wide window. A narrower window scrolls.
-- Diagram text is at least 13 px rendered at 1280 wide and 16 px at 1920 (in between on a line). `diagrams/fitText.ts` lifts every label to that floor when the drawing is shown and, where the larger words no longer fit beside each other or in their card, cuts the least important (a bold name outlasts a plain detail; `data-keep` on a `<text>` keeps it). Mark the words that must never go with `data-keep`; `e2e/diagramText.spec.ts` measures every reveal of every diagram.
+- Diagram text is at least 13 px rendered at 1280 wide and 16 px at 1920 (in between on a line). `diagrams/fitText.ts` lifts every label to that floor when the drawing is shown and, where the larger words no longer fit beside each other or in their card, cuts the least important (a bold name outlasts a plain detail; `data-keep` on a `<text>` keeps it). Mark the words that must never go with `data-keep`; `e2e/diagramText.spec.ts` measures every reveal of every diagram (step by step) and the last reveal of each as it opens by default. The e2e `openApp` helper turns step by step on for a first visit, so the specs that walk the reveals keep doing so; `stepByStep: false` gives the default.
 - A diagram draws up to the reveal stage it is given. Anything past that stage is `display: none`, so it animates in when the stage shows. Each step's `reveals` count must match the stages the diagram uses; a test checks that every reveal shows something.
 - The SVGs keep their dark-stage colours as attributes. `client/src/styles/diagrams.css` remaps them in the light theme, so a new colour needs a rule there.
 - Motion uses the shared classes (`reveal`, `draw`, `pulse`). Reduced motion turns them off and hides the moving dots.

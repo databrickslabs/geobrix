@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { BASEMAP_KEY, readBasemap, readSkim, saveBasemap, saveSkim, SKIM_KEY } from "../shell/prefs";
+import { BASEMAP_KEY, readBasemap, readSkim, readStepByStep, saveBasemap, saveSkim, saveStepByStep, SKIM_KEY, STEP_BY_STEP_KEY } from "../shell/prefs";
 
 function memory(init: Record<string, string> = {}) {
   const m = new Map(Object.entries(init));
@@ -47,4 +47,18 @@ test("blocked storage keeps the defaults and does not throw", () => {
   expect(readSkim(blocked)).toBe(false);
   expect(() => saveBasemap("topo", blocked)).not.toThrow();
   expect(() => saveSkim(true, blocked)).not.toThrow();
+});
+
+test("diagrams open fully built unless step by step was saved on, and the choice comes back", () => {
+  const s = memory();
+  expect(readStepByStep(s)).toBe(false);
+  saveStepByStep(true, s);
+  expect(STEP_BY_STEP_KEY).toBe("strata-step-by-step");
+  expect(s.m.get(STEP_BY_STEP_KEY)).toBe("1");
+  expect(readStepByStep(s)).toBe(true);
+  saveStepByStep(false, s);
+  expect(readStepByStep(s)).toBe(false);
+  expect(readStepByStep(memory({ [STEP_BY_STEP_KEY]: "yes" }))).toBe(false);
+  expect(readStepByStep(blocked)).toBe(false);
+  expect(() => saveStepByStep(true, blocked)).not.toThrow();
 });

@@ -66,44 +66,52 @@ async function measure(page: Page, floor: number): Promise<Report> {
   }, floor);
 }
 
-for (const vp of VIEWPORTS) {
-  test(`diagram text is at least ${FLOOR[vp.width]} px at ${vp.width} wide, in every reveal of every diagram`, async ({ page }) => {
-    test.setTimeout(240_000);
-    const w = watch(page);
-    await page.setViewportSize(vp);
-    const arch = positions().filter((p) => p.kind === "architecture");
-    const acts = [...new Set(arch.map((p) => p.act))];
-    const cuts: string[] = [];
-    for (const act of acts) {
-      const inAct = positions().filter((p) => p.act === act);
-      await openApp(page, { hash: `#${act}/0`, query: "reduce=1" });
-      for (let i = 0; i < inAct.length; i++) {
-        const here = inAct[i];
-        await expect(page.locator(".app")).toHaveAttribute("data-step", here.id);
-        if (here.kind === "architecture") {
-          // The drawing has been fitted after its last reveal settled.
-          await page.waitForTimeout(1900);
-          const r = await measure(page, FLOOR[vp.width]);
-          const where = `${here.id} part ${here.reveal + 1} of ${here.reveals} at ${vp.width}`;
-          expect(r.small, `${where}: words under the floor`).toEqual([]);
-          expect(r.overlaps, `${where}: words on top of each other`).toEqual([]);
-          expect(r.hanging, `${where}: words hanging out of their card`).toEqual([]);
-          expect(r.keptCut, `${where}: a word that names a product, function or concept was cut`).toEqual([]);
-          expect(r.shown, `${where}: words shown`).toBeGreaterThan(3);
-          // The pipeline graph is laid out so that nothing is cut at either size: a card never shows half of what it says.
-          if (here.id === "architecture-pipeline") expect(r.cut, `${where}: words cut`).toBe(0);
-          // The last part of a redesigned drawing shows every word that names something, whole (the exact words, not a count).
-          if (here.reveal === here.reveals - 1 && MUST_SHOW[here.id]) {
-            const shown = new Set(r.keptShown.map((x) => x.replace(/\s+/g, " ")));
-            const missing = MUST_SHOW[here.id].filter((w) => !shown.has(w.replace(/\s+/g, " ")));
-            expect(missing, `${where}: words that name a product, function or concept are not drawn`).toEqual([]);
+/**
+ * Walks every diagram. Stepping (the setting on): every reveal of it, by the arrow keys. Built (the default): the diagram opens at its last stage and one arrow press
+ * goes on to the next step, so the last reveal of each is what is measured.
+ */
+for (const built of [false, true]) {
+  for (const vp of VIEWPORTS) {
+    test(`diagram text is at least ${FLOOR[vp.width]} px at ${vp.width} wide, ${built ? "built, as a diagram opens by default" : "in every reveal of every diagram"}`, async ({ page }) => {
+      test.setTimeout(240_000);
+      const w = watch(page);
+      await page.setViewportSize(vp);
+      const all = positions().filter((p) => !built || p.reveal === p.reveals - 1);
+      const arch = all.filter((p) => p.kind === "architecture");
+      const acts = [...new Set(arch.map((p) => p.act))];
+      const cuts: string[] = [];
+      for (const act of acts) {
+        const inAct = all.filter((p) => p.act === act);
+        await openApp(page, { hash: `#${act}/0`, query: "reduce=1", stepByStep: !built });
+        for (let i = 0; i < inAct.length; i++) {
+          const here = inAct[i];
+          await expect(page.locator(".app")).toHaveAttribute("data-step", here.id);
+          if (here.kind === "architecture") {
+            if (built) await expect(page.locator(".dg-body")).toHaveAttribute("data-reveal", String(here.reveals - 1));
+            // The drawing has been fitted after its last reveal settled.
+            await page.waitForTimeout(1900);
+            const r = await measure(page, FLOOR[vp.width]);
+            const where = `${here.id} part ${here.reveal + 1} of ${here.reveals} at ${vp.width}`;
+            expect(r.small, `${where}: words under the floor`).toEqual([]);
+            expect(r.overlaps, `${where}: words on top of each other`).toEqual([]);
+            expect(r.hanging, `${where}: words hanging out of their card`).toEqual([]);
+            expect(r.keptCut, `${where}: a word that names a product, function or concept was cut`).toEqual([]);
+            expect(r.shown, `${where}: words shown`).toBeGreaterThan(3);
+            // The pipeline graph is laid out so that nothing is cut at either size: a card never shows half of what it says.
+            if (here.id === "architecture-pipeline") expect(r.cut, `${where}: words cut`).toBe(0);
+            // The last part of a redesigned drawing shows every word that names something, whole (the exact words, not a count).
+            if (here.reveal === here.reveals - 1 && MUST_SHOW[here.id]) {
+              const shown = new Set(r.keptShown.map((x) => x.replace(/\s+/g, " ")));
+              const missing = MUST_SHOW[here.id].filter((w) => !shown.has(w.replace(/\s+/g, " ")));
+              expect(missing, `${where}: words that name a product, function or concept are not drawn`).toEqual([]);
+            }
+            cuts.push(`${here.id}#${here.reveal + 1}: ${r.shown} shown, ${r.cut} cut`);
           }
-          cuts.push(`${here.id}#${here.reveal + 1}: ${r.shown} shown, ${r.cut} cut`);
+          if (i < inAct.length - 1) await press(page, "ArrowRight");
         }
-        if (i < inAct.length - 1) await press(page, "ArrowRight");
       }
-    }
-    test.info().annotations.push({ type: "cuts", description: cuts.join("; ") });
-    expect(w.errors).toEqual([]);
-  });
+      test.info().annotations.push({ type: "cuts", description: cuts.join("; ") });
+      expect(w.errors).toEqual([]);
+    });
+  }
 }

@@ -12,6 +12,8 @@ interface StepProps {
   step: Step;
   explainer?: Explainer;
   reveal: number;
+  /** Diagrams build in stages and say which. Off, a diagram is drawn built and says nothing of stages. */
+  stepByStep?: boolean;
 }
 
 function kickerFor({ act, actNumber, stepIdx }: StepProps): string {
@@ -19,11 +21,11 @@ function kickerFor({ act, actNumber, stepIdx }: StepProps): string {
 }
 
 export function ArchitectureStep(p: StepProps) {
-  const { step, explainer, reveal } = p;
+  const { step, explainer, reveal, stepByStep = true } = p;
   const reveals = Math.max(1, step.reveals ?? 1);
   const Diagram = step.diagram ? diagrams[step.diagram] : undefined;
   return (
-    <section className="stage stage-arch" aria-label={step.title}>
+    <section className={`stage stage-arch${stepByStep ? "" : " is-built"}`} aria-label={step.title}>
       <div className="dg">
         <p className="dg-kicker">{kickerFor(p)}</p>
         <h1 className="dg-headline">
@@ -31,10 +33,10 @@ export function ArchitectureStep(p: StepProps) {
         </h1>
         {explainer && <p className="dg-lead">{explainer.lead}</p>}
         <HoodButton step={step} explainer={explainer} />
-        <DiagramMarks reveal={reveal}>
+        <DiagramMarks reveal={reveal} built={!stepByStep}>
           {Diagram ? <Diagram reveal={reveal} reveals={reveals} /> : step.diagram && <Coming what="diagram" name={step.diagram} />}
         </DiagramMarks>
-        {reveals > 1 && (
+        {stepByStep && reveals > 1 && (
           <p className="dg-progress">
             reveal {reveal + 1} of {reveals}
           </p>

@@ -15,7 +15,7 @@ const MARK = 24;
  * of the drawing with `data-target="<id>"`. Clicking the node opens its entry too; the marker is the way by keyboard. A node not
  * revealed yet has no marker, and the markers follow the drawing as it scales.
  */
-export function DiagramMarks({ reveal, children }: { reveal: number; children: ReactNode }) {
+export function DiagramMarks({ reveal, built = false, children }: { reveal: number; built?: boolean; children: ReactNode }) {
   const hood = useHood();
   const ref = useRef<HTMLDivElement>(null);
   const [placed, setPlaced] = useState<Placed[]>([]);
@@ -51,7 +51,7 @@ export function DiagramMarks({ reveal, children }: { reveal: number; children: R
 
   useLayoutEffect(() => {
     measure();
-  }, [measure, reveal]);
+  }, [measure, reveal, built]);
 
   useEffect(() => {
     const body = ref.current;
@@ -64,7 +64,7 @@ export function DiagramMarks({ reveal, children }: { reveal: number; children: R
       ro?.disconnect();
       window.clearTimeout(t);
     };
-  }, [measure, reveal]);
+  }, [measure, reveal, built]);
 
   return (
     <div

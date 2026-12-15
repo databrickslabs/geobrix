@@ -28,6 +28,8 @@ interface Props {
   step: number;
   /** How far the current step is built (0 is its first stage); only an architecture step has more than one. */
   reveal?: number;
+  /** Diagrams build in stages, each with a small dot. Off, a step is one dot. */
+  stepByStep?: boolean;
   live: boolean;
   /** The recording that answers in recorded mode; null when the built-in results do. */
   recordingName?: string | null;
@@ -53,12 +55,12 @@ interface Props {
 /** The tile sources as a phrase, "the Volume, the warehouse, RT or Lakebase": what `{tile sources}` stands for in the copy of a step's overview. */
 export const TILE_SOURCES_IN_WORDS = ((w: string[]) => `${w.slice(0, -1).join(", ")} or ${w[w.length - 1]}`)(TILE_SOURCES.map((t) => SOURCE_WORDS[t.id]));
 
-export function Footer({ acts, act, step, reveal = 0, live, recordingName = null, onLive, tileSource, onTileSource, basemap = "gray", onBasemap = () => undefined, tileP50 = null, tileCached = 0, tileFallback = null, showTimer, fixtures = false, onGoto }: Props) {
+export function Footer({ acts, act, step, reveal = 0, stepByStep = true, live, recordingName = null, onLive, tileSource, onTileSource, basemap = "gray", onBasemap = () => undefined, tileP50 = null, tileCached = 0, tileFallback = null, showTimer, fixtures = false, onGoto }: Props) {
   const seconds = useSyncExternalStore(clock.subscribe, clock.get);
   const tileSize = useSize("tile");
   // The timer paces against the critical path: every step that is not skim.
   const budget = Math.round(totalSeconds(acts).critical / 60);
-  const dots = dotModel(act.steps, step, reveal);
+  const dots = dotModel(act.steps, step, reveal, stepByStep);
   return (
     <footer className="foot">
       <div className="foot-group" role="group" aria-label="Steps in this act">

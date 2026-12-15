@@ -2,10 +2,14 @@
 .cache-menu { position: relative; display: inline-flex; }
 .cache-more { padding: var(--space-1) var(--space-3); line-height: 1.2; font-size: var(--fs-3); border-radius: 999px; border: 1px solid var(--border-strong); background: transparent; color: var(--text-muted); font-family: inherit; cursor: pointer; }
 .cache-more[aria-expanded="true"] { color: var(--text); border-color: var(--border-strong); }
-.cache-more:focus-visible, .cache-item:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.cache-panel { position: absolute; right: 0; top: calc(100% + var(--space-2)); min-width: 160px; padding: var(--space-1); background: var(--panel); border: 1px solid var(--border-strong); border-radius: 10px; box-shadow: 0 8px 24px rgba(0, 0, 0, .35); z-index: 30; }
-.cache-item { display: block; width: 100%; text-align: left; font: inherit; font-size: var(--fs-2); padding: 7px 10px; border: 0; border-radius: 8px; background: none; color: var(--text); cursor: pointer; }
-.cache-item:hover { background: var(--panel-2); }
+.cache-more:focus-visible, .cache-item:focus-visible, .cache-switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.cache-panel { position: absolute; right: 0; top: calc(100% + var(--space-2)); min-width: 260px; padding: var(--space-1); background: var(--panel); border: 1px solid var(--border-strong); border-radius: 10px; box-shadow: 0 8px 24px rgba(0, 0, 0, .35); z-index: 30; }
+.cache-item, .cache-switch { display: block; width: 100%; text-align: left; font: inherit; font-size: var(--fs-2); padding: 7px 10px; border: 0; border-radius: 8px; background: none; color: var(--text); cursor: pointer; }
+.cache-item:hover, .cache-switch:hover { background: var(--panel-2); }
+/* A switch in the panel: its words, and a tag that says On or Off in words, not by colour alone. */
+.cache-switch { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); white-space: nowrap; }
+.cache-switch-state { min-width: 2.2em; text-align: center; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border-strong); font-size: var(--fs-1); color: var(--text-muted); }
+.cache-switch[aria-checked="true"] .cache-switch-state { border-color: var(--access-public); color: var(--text); }
 .cache-backdrop { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; background: rgba(8, 16, 20, .55); }
 .cache-dialog { width: min(440px, calc(100vw - 32px)); gap: var(--space-3); box-shadow: 0 16px 48px rgba(0, 0, 0, .5); }
 .cache-title { margin: 0; font-size: var(--fs-4); }

@@ -7,6 +7,9 @@ interface Props {
   clear?: () => Promise<ClearOutcome>;
   /** How long the toast stays, in ms. */
   toastMs?: number;
+  /** "Build diagrams step by step": on, a diagram builds a stage at a time as the presenter steps; off (the default), it opens fully built. */
+  stepByStep?: boolean;
+  onStepByStep?: (on: boolean) => void;
 }
 
 interface Toast {
@@ -17,11 +20,11 @@ interface Toast {
 export const TOAST_MS = 8000;
 
 /**
- * The small "more" menu in the header, beside the theme toggle (the footer has no room for it at 1280 px, and its one-row test pins that). It has one action today, "Clear cache": a confirm, then the server's caches, the browser's cached tiles and the page's own
+ * The small "more" menu in the header, beside the theme toggle (the footer has no room for it at 1280 px, and its one-row test pins that). It has a presenter setting, the switch "Build diagrams step by step", and one action, "Clear cache": a confirm, then the server's caches, the browser's cached tiles and the page's own
  * caches are emptied (cache/clear.ts), and a toast says what was cleared. It is a disclosure (a button that shows a panel), so the keyboard needs nothing but
  * Tab, Enter and Escape. The dialog and the toast are drawn on the page body: the header is its own stacking layer (z-index 10), and a dialog inside it would sit under the stage.
  */
-export function CacheMenu({ clear = clearAppCache, toastMs = TOAST_MS }: Props) {
+export function CacheMenu({ clear = clearAppCache, toastMs = TOAST_MS, stepByStep = false, onStepByStep = () => undefined }: Props) {
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -114,6 +117,19 @@ export function CacheMenu({ clear = clearAppCache, toastMs = TOAST_MS }: Props) 
       </button>
       {open && (
         <div id={panelId} className="cache-panel" role="group" aria-label="More actions" onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setOpen(false), trigger.current?.focus())}>
+          <button
+            type="button"
+            className="cache-switch"
+            role="switch"
+            aria-checked={stepByStep}
+            data-tip={`Build diagrams step by step ${stepByStep ? "on" : "off"}\nOn: each arrow press builds a diagram one stage further, with a dot for each stage.\nOff: a diagram opens fully built and the arrow goes on to the next step.`}
+            onClick={() => onStepByStep(!stepByStep)}
+          >
+            <span>Build diagrams step by step</span>
+            <span className="cache-switch-state" aria-hidden="true">
+              {stepByStep ? "On" : "Off"}
+            </span>
+          </button>
           <button
             type="button"
             className="cache-item"

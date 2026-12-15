@@ -104,9 +104,22 @@ export async function routeProvider(page: Page, o: { blocked?: boolean } = {}): 
   return p;
 }
 
-/** Opens the app in recorded mode on the committed recording, in a theme, at a step. */
-export async function openApp(page: Page, o: { theme?: Theme; hash?: string; query?: string; blockProvider?: boolean; recorded?: boolean } = {}): Promise<void> {
+/**
+ * Opens the app in recorded mode on the committed recording, in a theme, at a step. A first visit has "Build diagrams step by step" ON, so the tests that walk the
+ * stages of a diagram do; `stepByStep: false` leaves the setting as a presenter finds it (off: every diagram opens built).
+ */
+export async function openApp(page: Page, o: { theme?: Theme; hash?: string; query?: string; blockProvider?: boolean; recorded?: boolean; stepByStep?: boolean } = {}): Promise<void> {
   await routeProvider(page, { blocked: o.blockProvider });
+  if (o.stepByStep !== false) {
+    await page.addInitScript(() => {
+      try {
+        // Only the first visit of a page, like the theme: a test that turns the setting off keeps it off through a reload.
+        if (!window.localStorage.getItem("strata-step-by-step")) window.localStorage.setItem("strata-step-by-step", "1");
+      } catch {
+        // storage blocked: the setting stays off
+      }
+    });
+  }
   await page.addInitScript((theme) => {
     try {
       // Only the first visit of a page: a reload keeps the theme the presenter chose.

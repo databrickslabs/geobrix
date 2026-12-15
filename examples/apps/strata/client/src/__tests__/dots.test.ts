@@ -44,7 +44,7 @@ test("the major dot pulses while the current step has stages left, and never oth
 
 test("the pulse and the fill follow the runner across next and prev, boundary to boundary", () => {
   const act: Act = { id: "x", title: "X", minutes: 1, steps };
-  const r = new StepRunner([act]);
+  const r = new StepRunner([act], undefined, { stepByStep: true });
   const seen: string[] = [];
   const snap = () => {
     const d = dotModel(steps, r.state.step, r.state.reveal);
@@ -75,4 +75,14 @@ test("the labels say how many parts a step has and how many are on show", () => 
   expect(dotLabel(steps[1], d[1])).toBe("M (map)");
   expect(minorLabel(steps[0], d[0], 0)).toBe("A, part 2 of 3");
   expect(minorLabel(steps[0], d[0], 1)).toBe("A, part 3 of 3");
+});
+
+test("a step that is not built step by step is one dot: no minor dots, no pulse, no parts in its label", () => {
+  const d = dotModel(steps, 0, 2, false);
+  expect(d.map((x) => x.minors)).toEqual([[], [], [], [], []]);
+  expect(d.map((x) => x.pulse)).toEqual([false, false, false, false, false]);
+  expect(d.map((x) => x.parts)).toEqual([1, 1, 1, 1, 1]);
+  expect(dotLabel(steps[0], d[0])).toBe("A (architecture)");
+  // built, the step in view is full and the ones to come are empty
+  expect(d.map((x) => x.shown)).toEqual([1, 0, 0, 0, 0]);
 });

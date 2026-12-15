@@ -69,6 +69,9 @@ a { color: var(--accent-text); }
 .dg .legend-end { margin-left: auto; }
 @media (min-width: 1800px) { .dg .legend { font-size: 16px; } }
 
+/* A diagram that opens fully built (the default) is there at once: the presenter talks through it, so the parts do not fade in one after another. */
+.stage-arch.is-built .dg .reveal, .stage-arch.is-built .dg .draw, .stage-arch.is-built .dg .draw-v { animation: none; opacity: 1; stroke-dashoffset: 0; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; }
   .dg .reveal, .dg .draw, .dg .draw-v, .dg .pulse { animation: none; opacity: 1; stroke-dashoffset: 0; }

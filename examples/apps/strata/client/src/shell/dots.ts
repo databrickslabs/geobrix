@@ -15,10 +15,13 @@ export interface StepDots {
   pulse: boolean;
 }
 
-/** The dots of an act's steps, given the step in view and how far it is built. */
-export function dotModel(steps: Pick<Step, "kind" | "reveals" | "skim">[], current: number, reveal: number): StepDots[] {
+/**
+ * The dots of an act's steps, given the step in view and how far it is built. A step that is not built step by step is one stage: it has no minor dots and
+ * never pulses.
+ */
+export function dotModel(steps: Pick<Step, "kind" | "reveals" | "skim">[], current: number, reveal: number, stepByStep = true): StepDots[] {
   return steps.map((s, i) => {
-    const parts = revealsOf(s as Step);
+    const parts = stepByStep ? revealsOf(s as Step) : 1;
     const shown = i < current ? parts : i === current ? Math.min(parts, Math.max(0, reveal) + 1) : 0;
     // The first stage is the major dot itself; minor dot k (from 1) is filled once stage k + 1 is on show.
     const minors = Array.from({ length: parts - 1 }, (_, k) => shown >= k + 2);

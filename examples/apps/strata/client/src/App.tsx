@@ -25,7 +25,7 @@ import { ArchitectureStep, MapStep, PanelStep } from "./shell/Stage";
 import { StepRunner } from "./shell/StepRunner";
 import { applyTheme, otherTheme, readTheme, type Theme } from "./shell/Theme";
 import type { View } from "./shell/types";
-import { readBasemap, readSkim, saveBasemap, saveSkim } from "./shell/prefs";
+import { readBasemap, readSkim, readStepByStep, saveBasemap, saveSkim, saveStepByStep } from "./shell/prefs";
 import { criticalLeft, totalSeconds } from "../../server/timing";
 import { useStepReport } from "./shell/stepReport";
 import { HoodCtx, makeHood } from "./shell/hood";
@@ -51,7 +51,7 @@ function parseHash(hash: string): { act: string; step: number } | undefined {
 }
 
 export function App() {
-  const runner = useMemo(() => new StepRunner(acts, parseHash(window.location.hash)), []);
+  const runner = useMemo(() => new StepRunner(acts, parseHash(window.location.hash), { stepByStep: readStepByStep() }), []);
   const state = useSyncExternalStore(runner.onChange, () => runner.state);
   const { act, step } = runner.current();
   const explainer = step.explainer ? explainers[step.explainer] : undefined;
@@ -66,6 +66,8 @@ export function App() {
   const [presenterOpen, setPresenterOpen] = useState(() => new URLSearchParams(window.location.search).get("presenter") === "1");
   const [basemap, setBasemap] = useState<BasemapChoice>(() => readBasemap());
   const [skim, setSkim] = useState(() => readSkim());
+  // Diagrams open fully built unless the presenter chose to build them stage by stage.
+  const [stepByStep, setStepByStep] = useState(() => readStepByStep());
   const [tileSource, setTileSource] = useState<TileSource>("volume");
   // A new Tiles source starts the reading again (the page's held tiles, the times, the server's tiles for it); a step change does not. See map/serving.ts.
   const chooseSource = useCallback((s: TileSource) => {
@@ -135,6 +137,10 @@ export function App() {
     saveSkim(skim);
   }, [runner, skim]);
   useEffect(() => {
+    runner.setStepByStep(stepByStep);
+    saveStepByStep(stepByStep);
+  }, [runner, stepByStep]);
+  useEffect(() => {
     saveBasemap(basemap);
   }, [basemap]);
 
@@ -200,13 +206,13 @@ export function App() {
   );
 
   const actNumber = actNumberOf(acts, act.id);
-  const common = { act, actNumber, stepIdx: state.step, step, explainer, reveal: state.reveal };
+  const common = { act, actNumber, stepIdx: state.step, step, explainer, reveal: state.reveal, stepByStep };
   const mapVisible = step.kind === "map" || (step.kind === "panel" && !!step.over_map);
 
   return (
     <ScaleProvider queries={queries}>
     <div className="app" data-drawing={drawing ? "1" : undefined} data-kind={step.kind} data-act={act.id} data-step={step.id} data-request={state.requestId}>
-      <ActTabs acts={acts} active={act.id} theme={theme} onToggleTheme={() => setTheme(otherTheme(theme))} />
+      <ActTabs acts={acts} active={act.id} theme={theme} onToggleTheme={() => setTheme(otherTheme(theme))} stepByStep={stepByStep} onStepByStep={setStepByStep} />
       <HoodCtx.Provider value={hood}>
       <main className="stage-host">
         <MapStage
@@ -244,6 +250,7 @@ export function App() {
         act={act}
         step={state.step}
         reveal={state.reveal}
+        stepByStep={stepByStep}
         live={live}
         recordingName={rec.name}
         onLive={() => void recording.toggle()}

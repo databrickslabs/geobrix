@@ -37,17 +37,33 @@ const fitOf = (box: (typeof BOXES)["hero"], width: number, height: number, pad: 
 
 // Each raster beat is about the lease where its subject is: the ground is flat on Lease A (the hero), which holds every asset class
 // and the operators, and the change detection; the steep ground (the slope, the terrain, the viewshed) is Lease B (the Pecos breaks).
+const FRAMED_FROM_THE_LAKE = ["ras-tiles"];
 const STEP_LEASE: Record<string, "hero" | "escarpment"> = { "reg-zoom": "hero", "ras-tiles": "escarpment", "ras-terrain": "escarpment", "ras-change": "hero", "ras-micro": "hero", "ras-bands": "hero", "ras-viewshed": "escarpment", "eng-tiles": "hero" };
 
 describe("the views that show the AOI", () => {
   const AOI_STEPS = Object.keys(STEP_LEASE);
-  const FLIGHT_STEPS = ["reg-zoom", "ras-tiles"];
+  const FLIGHT_STEPS = ["reg-zoom"];
 
-  test.each(AOI_STEPS)("%s is centred on the lease it is about", (id) => {
+  test.each(AOI_STEPS.filter((id) => !FRAMED_FROM_THE_LAKE.includes(id)))("%s is centred on the lease it is about", (id) => {
     const v = steps.get(id)!.view!;
     const box = BOXES[STEP_LEASE[id]];
     expect(v.center[0]).toBeCloseTo(box.centre[0], 3);
     expect(v.center[1]).toBeCloseTo(box.centre[1], 3);
+  });
+
+  // The stats step shows the slope country between the lake and Lease B, so it frames more than the lease: a box with the lake to its west and the lease whole.
+  test("the stats step frames a box that holds the whole lease and the lake to its west", () => {
+    const { fit, center } = steps.get("ras-tiles")!.view!;
+    const box = BOXES.escarpment;
+    const [w, s, e, n] = fit!.bounds;
+    expect(w).toBeLessThan(box.w - 0.05);
+    expect(e).toBeGreaterThan(box.e + 0.02);
+    expect(s).toBeLessThan(box.s);
+    expect(n).toBeGreaterThan(box.n);
+    expect(center[0]).toBeCloseTo((w + e) / 2, 3);
+    expect(center[1]).toBeCloseTo((s + n) / 2, 3);
+    // The estimate (the answer when the map cannot measure) keeps the step in the zoom where the new pads and the photo are asked for.
+    expect(steps.get("ras-tiles")!.view!.zoom).toBeGreaterThanOrEqual(12);
   });
 
   test("a step that names a lease in the script is a step the test maps to that lease, and the raster steps all name theirs", () => {
@@ -61,6 +77,7 @@ describe("the views that show the AOI", () => {
       // The change since the older flight, the local relief of the lidar and the bands are Lease A's: the flat lease, with the wells.
       if (!s.id.startsWith("ras-") || s.kind === "architecture" || ["ras-change", "ras-scale-change", "ras-micro", "ras-bands", "ras-methane"].includes(s.id)) continue;
       expect(s.lease, s.id).toBe("escarpment");
+      if (FRAMED_FROM_THE_LAKE.includes(s.id)) continue;
       expect(JSON.stringify(s.view?.center), s.id).toBe(JSON.stringify([BOXES.escarpment.centre[0], BOXES.escarpment.centre[1]].map((n) => Math.round(n * 1e4) / 1e4)));
     }
   });
@@ -133,8 +150,9 @@ describe("the escarpment lease", () => {
     }
   });
 
-  test("the stats step carries Lease B's own view, so entering it frames that lease, and the default lease there is B", () => {
-    expect(steps.get("ras-tiles")!.view!.zoom).toBe(AOIS.escarpment.view.zoom);
+  test("the stats step frames Lease B (with the lake to its west) on entering, and the default lease there is B", () => {
+    const [w, s, e, n] = steps.get("ras-tiles")!.view!.fit!.bounds;
+    expect([w < E.w, s < E.s, e > E.e, n > E.n]).toEqual([true, true, true, true]);
     expect(steps.get("ras-tiles")!.lease).toBe("escarpment");
     expect(steps.get("ras-tiles")!.aoi_switch).toBe(true);
   });

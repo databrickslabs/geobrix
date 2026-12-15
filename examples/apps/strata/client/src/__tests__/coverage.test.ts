@@ -81,7 +81,10 @@ describe("the tiles a view needs are the ones it intersects, not only the ones i
     // A raster source rounds to the nearest level: 12.94 draws the z14 tiles, 12.4 the z13 ones.
     expect(coveringTiles(view, 12.94, { ...raster, maxzoom: 16 })[0].startsWith("14/")).toBe(true);
     expect(coveringTiles(view, 12.4, { ...raster, maxzoom: 16 })[0].startsWith("13/")).toBe(true);
-    expect(coveringTiles(view, 11, raster)).toEqual([]);
+    // A raster source's first tiles are asked for a zoom earlier than its first zoom: z12 tiles are drawn from map zoom 10.5, and a vector source's from its own zoom.
+    expect(coveringTiles(view, 11, raster)[0].startsWith("12/")).toBe(true);
+    expect(coveringTiles(view, 10.4, raster)).toEqual([]);
+    expect(coveringTiles(view, 9.9, vector)).toEqual([]);
     expect(coveringTiles(view, 13.13, raster, 1).length).toBeGreaterThan(coveringTiles(view, 13.13, raster).length);
   });
 

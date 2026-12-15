@@ -237,3 +237,43 @@ test.describe("drawing an area", () => {
     await expect(page.locator('.aoi-opt[data-aoi="drawn"]')).toHaveCount(0);
   });
 });
+
+// The stats step frames the slope country between Red Bluff Reservoir and Lease B: the lease whole and clear of the card and the legend, the lake showing past the card,
+// the zoom where the photo is drawn. The box is in acts.yaml; this holds it to the stage sizes of the talk, for either lease.
+for (const stage of [{ width: 1280, height: 720 }, { width: 1920, height: 1080 }] as const) {
+  for (const lease of ["escarpment", "hero"] as const) {
+    test(`the stats step shows ${lease === "hero" ? "Lease A" : "Lease B"} whole, clear of the card and the legend, with the lake to its west, at ${stage.width} wide`, async ({ page }) => {
+      await page.setViewportSize(stage);
+      await openApp(page, { hash: "#raster/1", query: "e2e=1" });
+      await page.locator('.map-layer[data-map-ready="1"]').waitFor({ state: "attached" });
+      await page.locator(`.aoi-opt[data-aoi="${lease}"]`).click();
+      await page.waitForFunction(() => !!(window as unknown as { __strataMap?: { isMoving(): boolean } }).__strataMap && !(window as unknown as { __strataMap: { isMoving(): boolean } }).__strataMap.isMoving());
+      await page.waitForTimeout(1200);
+      await page.waitForFunction(() => !(window as unknown as { __strataMap: { isMoving(): boolean } }).__strataMap.isMoving());
+      const g = await page.evaluate((box) => {
+        const m = (window as unknown as { __strataMap: { project(p: number[]): { x: number; y: number }; getZoom(): number; getCanvas(): HTMLCanvasElement } }).__strataMap;
+        const cv = m.getCanvas().getBoundingClientRect();
+        const corners = [[box.w, box.s], [box.e, box.s], [box.e, box.n], [box.w, box.n]].map((p) => m.project(p));
+        const xs = corners.map((p) => p.x + cv.left);
+        const ys = corners.map((p) => p.y + cv.top);
+        const legend = document.querySelector(".map-legend")!.getBoundingClientRect();
+        let card = 0;
+        for (const el of document.querySelectorAll(".stage-panel.over-map .panel-head, .stage-panel.over-map .panel-body")) {
+          const r = el.getBoundingClientRect();
+          if (r.width > 0) card = Math.max(card, r.right);
+        }
+        return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys), card, legend: { left: legend.left, top: legend.top, bottom: legend.bottom }, stageW: window.innerWidth, stageH: window.innerHeight, zoom: m.getZoom(), lakeX: m.project([box.lakeLng, box.lakeLat]).x + cv.left };
+      }, { ...aoiFacts(lease).box, lakeLng: -103.925, lakeLat: 31.935 });
+      // Clear of the card on its left and the legend on its right (the legend only reaches the lease where it overlaps it in height).
+      expect(g.x0, "the lease is right of the card").toBeGreaterThan(g.card + 12);
+      expect(g.y0).toBeGreaterThan(60);
+      expect(g.y1).toBeLessThan(g.stageH - 40);
+      const overlapsLegendInHeight = g.y1 > g.legend.top && g.y0 < g.legend.bottom;
+      if (overlapsLegendInHeight) expect(g.x1, "the lease is left of the legend").toBeLessThan(g.legend.left - 12);
+      // Where the photo is drawn (the layer is "from z11.5").
+      expect(g.zoom).toBeGreaterThanOrEqual(11.55);
+      // Lease B: the lake's shore is past the card and its gradient.
+      if (lease === "escarpment") expect(g.lakeX, "the lake shows right of the card").toBeGreaterThan(g.card + 60);
+    });
+  }
+}

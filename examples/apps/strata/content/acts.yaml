@@ -5,7 +5,7 @@
 # The AOI views (the pad flight, the raster steps, the engine tiles) are centred on the hero AOI in config/hero_aoi.json;
 # a test keeps them framing it with 15% padding (MapLibre zoom: 512 px tiles). A step with aoi_switch has the two-lease switch
 # (the hero, and the Pecos breaks of config/escarpment_aoi.json): the camera centres on the lease chosen (the hero by default), at the
-# step's own zoom, and the wells layer shows that lease's wells.
+# step's own zoom (or, with a `fit` box, the box moved to that lease), and the wells layer shows that lease's wells.
 # Each step has seconds: the honest time to land it (what is said, plus any wait the app makes). An act's minutes are derived from its
 # steps, so they are not written here; the build fails if a step has no seconds or an act still writes minutes that disagree.
 # The critical path is every step that is not skim; the full run adds the skim steps. `pnpm timing <recording>` sets a rehearsal's
@@ -295,7 +295,9 @@ acts:
         over_map: true
         aoi_switch: true
         lease: escarpment
-        view: { center: [-103.84, 31.9], zoom: 12.94 }
+        # Red Bluff Reservoir shows west of the lease, past the dark of the card, with the slope country between them and the lease whole, clear of the legend at both stage sizes.
+        # The box moves with the lease: Lease A is framed the same way (see stepView in aoi.ts). The zoom is the estimate; the map fits the box in the room the card leaves.
+        view: { center: [-103.8425, 31.9], zoom: 12.2, fit: { bounds: [-103.935, 31.85, -103.75, 31.95], maxZoom: 12.6 } }
         layers: [imagery, hillshade, slope]
         # What the legend says each layer is to the step: `story` is the point, `context` the ground it stands on, the rest supports.
         story: [slope, imagery]

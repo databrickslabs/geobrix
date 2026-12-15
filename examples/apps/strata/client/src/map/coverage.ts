@@ -62,7 +62,9 @@ export function tileZoom(mapZoom: number, source: { maxzoom: number; tileSize: n
  * source's own first and last zoom. Past the last zoom the tiles are the last zoom's, each stretched, so the tiles of the parent that cover the view.
  */
 export function coveringTiles(bounds: Bounds, mapZoom: number, source: { minzoom: number; maxzoom: number; tileSize: number }, buffer = 0): string[] {
-  if (mapZoom < source.minzoom) return [];
+  // A source is asked for from the level its first zoom names, not from the map zoom of the same number: a 256 px raster source is drawn a zoom deeper, so its first tiles are asked for a whole zoom earlier.
+  const level = source.tileSize === 256 ? Math.round(mapZoom + 1) : Math.floor(mapZoom);
+  if (level < source.minzoom) return [];
   return tilesOf(tileRange(bounds, tileZoom(mapZoom, source), buffer));
 }
 

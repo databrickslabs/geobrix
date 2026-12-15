@@ -151,14 +151,32 @@ export const currentDrawn = (s: DrawnState): DrawnAoi | null => (s.active ? s.dr
 
 const viewCache = new Map<string, View>();
 
+/** The view of a step that frames its own lease with a box, for the lease chosen: the box moves with the lease, so each lease sits in the frame the same way. */
+function leaseFrame(step: Pick<Step, "id" | "view" | "lease">, aoi: AoiName): View {
+  const view = step.view!;
+  if (aoi === step.lease) return view;
+  const key = `${step.id}|frame|${aoi}`;
+  let v = viewCache.get(key);
+  if (!v) {
+    const [dx, dy] = [AOIS[aoi].view.center[0] - AOIS[step.lease!].view.center[0], AOIS[aoi].view.center[1] - AOIS[step.lease!].view.center[1]];
+    const [w, s, e, n] = view.fit!.bounds;
+    const r = (x: number) => Math.round(x * 1e6) / 1e6;
+    viewCache.set(key, (v = { ...view, center: [r(view.center[0] + dx), r(view.center[1] + dy)], fit: { ...view.fit!, bounds: [r(w + dx), r(s + dy), r(e + dx), r(n + dy)] } }));
+  }
+  return v;
+}
+
 /**
  * The camera of a step. A step with the two-lease switch frames the lease chosen, or the drawn area when that is current:
  * its centre, at the step's own zoom when it has one (the engine map is wider than the lease flight). The same object comes
  * back for the same step and area, so the camera does not restart on every render.
  */
-export function stepView(step: Pick<Step, "id" | "view" | "aoi_switch">, aoi: AoiName, drawn: DrawnAoi | null = null): View | undefined {
+export function stepView(step: Pick<Step, "id" | "view" | "aoi_switch" | "lease">, aoi: AoiName, drawn: DrawnAoi | null = null): View | undefined {
   if (!step.aoi_switch) return step.view;
+  // A step that frames its own lease with a box (`fit`) holds that frame for the lease it is about, and the same frame moved by the distance between the leases for the other one.
+  // A drawn area is framed whole instead, at the zoom that fits it, as on the lease flight steps.
   const base = drawn ? drawn.view : AOIS[aoi].view;
+  if (step.view?.fit && step.lease) return drawn ? base : leaseFrame(step, aoi);
   const zoom = step.view?.zoom ?? base.zoom;
   // The lease flight steps carry a lease's fitting zoom: they frame whatever is current at the zoom that frames it.
   if (zoom === AOIS.hero.view.zoom || zoom === AOIS.escarpment.view.zoom) return base;

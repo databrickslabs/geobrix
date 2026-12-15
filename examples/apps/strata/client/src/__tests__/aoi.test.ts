@@ -49,6 +49,22 @@ describe("what a step with the switch shows", () => {
     }
   });
 
+  test("a step that frames its own lease with a box keeps that frame for its lease and moves it to the other lease by the distance between them; a drawn area is framed whole", () => {
+    const view = { center: AOIS.escarpment.view.center, zoom: 12.2, fit: { bounds: [-103.93, 31.85, -103.75, 31.95] as [number, number, number, number], maxZoom: 12.6 } };
+    const framed = { id: "ras-tiles", aoi_switch: true, lease: "escarpment" as const, view };
+    expect(stepView(framed, "escarpment")).toBe(view);
+    const other = stepView(framed, "hero")!;
+    const dy = AOIS.hero.view.center[1] - AOIS.escarpment.view.center[1];
+    expect(other.fit!.bounds[0]).toBeCloseTo(-103.93, 6);
+    expect(other.fit!.bounds[1]).toBeCloseTo(31.85 + dy, 6);
+    expect(other.fit!.bounds[3]).toBeCloseTo(31.95 + dy, 6);
+    expect(other.center).toEqual([view.center[0], Math.round((view.center[1] + dy) * 1e6) / 1e6]);
+    expect(other.fit!.maxZoom).toBe(12.6);
+    expect(stepView(framed, "hero")).toBe(other);
+    const drawn = { corners: [], wkt: "", areaKm2: 1, view: { center: [-103.5, 31.5] as [number, number], zoom: 12 } };
+    expect(stepView(framed, "escarpment", drawn)).toBe(drawn.view);
+  });
+
   test("the wider engine map keeps its own zoom on either lease, and the same object comes back so the camera does not restart", () => {
     expect(stepView(wide, "escarpment")!.zoom).toBe(12);
     expect(stepView(wide, "hero")!.zoom).toBe(12);

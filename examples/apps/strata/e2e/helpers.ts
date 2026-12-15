@@ -224,6 +224,8 @@ export function aoiFacts(name: "hero" | "escarpment") {
   const acres = (v: number) => `${v.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} acres`;
   return {
     centre: [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2] as [number, number],
+    /** The lease's own box: west, south, east, north. */
+    box: { w: Math.min(...xs), s: Math.min(...ys), e: Math.max(...xs), n: Math.max(...ys) },
     wells: by("wells_total"),
     /** The first stat card: acres over a 10% slope, as the card writes it. */
     steepAcres: acres(by("slope_gt_10pct_acres")),

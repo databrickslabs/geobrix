@@ -29,7 +29,7 @@ describe("content/acts.yaml", () => {
       ["architecture", 280, 405, 7],
       ["basin", 75, 75, 1],
       ["registration", 220, 415, 7],
-      ["raster", 545, 630, 11],
+      ["raster", 555, 595, 10],
       ["telemetry", 210, 210, 4],
       ["engines", 400, 400, 7],
       ["agent", 105, 105, 2],
@@ -142,8 +142,8 @@ describe("skim steps in the act script", () => {
   const list = acts.acts as { id: string; minutes: number; steps: { id: string; kind: string; skim?: boolean; seconds?: number }[] }[];
   const all = list.flatMap((a) => a.steps);
   test("the deep-dive architecture builds and the raster extras are marked, and no step the story needs is", () => {
-    expect(all.filter((s) => s.skim).map((s) => s.id)).toEqual(["architecture-serving", "architecture-new", "architecture-pipeline", "reg-types", "reg-lods", "ras-bands", "ras-contours"]);
-    // The raster extras (contours, and the COG download) are map or panel steps that can be passed over; every other skim step is an architecture build.
+    expect(all.filter((s) => s.skim).map((s) => s.id)).toEqual(["architecture-serving", "architecture-new", "architecture-pipeline", "reg-types", "reg-lods", "ras-bands"]);
+    // The raster extra (the bands switch) are map or panel steps that can be passed over; every other skim step is an architecture build.
     expect(all.filter((s) => s.skim && !s.id.startsWith("ras-")).every((s) => s.kind === "architecture")).toBe(true);
   });
   test("every act keeps a step that is not skim, so the arrows always have somewhere to stop", () => {
@@ -154,8 +154,8 @@ describe("skim steps in the act script", () => {
     const skim = (list as unknown as TimedAct[]).flatMap((a) => a.steps).filter((s) => s.skim).reduce((n, s) => n + (s.seconds ?? 0), 0);
     expect(t.full - t.critical).toBe(skim);
     expect(skim).toBeGreaterThan(0);
-    expect(t.critical).toBe(1835);
-    expect(t.full).toBe(2240);
+    expect(t.critical).toBe(1845);
+    expect(t.full).toBe(2205);
   });
 });
 

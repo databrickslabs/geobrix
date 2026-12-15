@@ -37,7 +37,7 @@ const fitOf = (box: (typeof BOXES)["hero"], width: number, height: number, pad: 
 
 // Each raster beat is about the lease where its subject is: the ground is flat on Lease A (the hero), which holds every asset class
 // and the operators, and the change detection; the steep ground (the slope, the terrain, the viewshed) is Lease B (the Pecos breaks).
-const STEP_LEASE: Record<string, "hero" | "escarpment"> = { "reg-zoom": "hero", "ras-tiles": "escarpment", "ras-terrain": "escarpment", "ras-change": "hero", "ras-micro": "hero", "ras-bands": "hero", "ras-viewshed": "escarpment", "ras-contours": "escarpment", "eng-tiles": "hero" };
+const STEP_LEASE: Record<string, "hero" | "escarpment"> = { "reg-zoom": "hero", "ras-tiles": "escarpment", "ras-terrain": "escarpment", "ras-change": "hero", "ras-micro": "hero", "ras-bands": "hero", "ras-viewshed": "escarpment", "eng-tiles": "hero" };
 
 describe("the views that show the AOI", () => {
   const AOI_STEPS = Object.keys(STEP_LEASE);

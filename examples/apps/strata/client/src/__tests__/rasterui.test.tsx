@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
-import { BandSwitch, layerOf, switchLayers } from "../map/MapControls";
+import { BandSwitch, layerOf, layersOf, switchLayers } from "../map/MapControls";
 import { isCover, legendEntries } from "../map/legend";
 import { HYPSO_STOPS, LAYER_DEFS, LRM_STOPS, NDVI_STOPS, styleLayers, FLIGHT_YEARS, flightTileset, rgbLayer } from "../map/layers";
 import { validateActs } from "../shell/content";
@@ -81,6 +81,16 @@ describe("the switch", () => {
     expect(switchLayers(SW).sort()).toEqual(["cir_2012", "cir_2024", "ndvi_2012", "ndvi_2024", "rgb_2012", "rgb_2024"]);
     expect(layerOf(SW, "ndvi", 2012)).toBe("ndvi_2012");
     expect(layerOf(SW, "rgb", 2012)).toBe("rgb_2012");
+  });
+
+  test("a choice may show several layers, named with commas: the 3D step's photo, alone or with the lines and bands", () => {
+    const sw: LayerSwitch = { label: "Heights", options: [{ id: "photo", label: "Photo", layer: "imagery" }, { id: "lines", label: "Photo, lines and bands", layer: "imagery,isobands,contours" }], start: { option: "photo" } };
+    expect(switchLayers(sw).sort()).toEqual(["contours", "imagery", "isobands"]);
+    expect(layersOf(sw, "photo", undefined)).toEqual(["imagery"]);
+    expect(layersOf(sw, "lines", undefined)).toEqual(["imagery", "isobands", "contours"]);
+    const acts = parse(readFileSync(resolve(HERE, "../../../content/acts.yaml"), "utf8")) as { acts: { steps: { id: string; switch?: LayerSwitch }[] }[] };
+    const real = acts.acts.flatMap((a) => a.steps).find((x) => x.id === "ras-terrain")!.switch!;
+    for (const id of switchLayers(real)) expect(LAYER_DEFS[id], id).toBeTruthy();
   });
 
   test("true colour follows the year: 2012 and 2024 are two layers over two archives, each drawn in full", () => {

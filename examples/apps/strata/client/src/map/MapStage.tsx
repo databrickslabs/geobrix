@@ -21,7 +21,7 @@ import { MapLegend } from "./MapLegend";
 import { EngineBadge } from "./EngineBadge";
 import { useFallback } from "./engineState";
 import { telemetry } from "./telemetry";
-import { BandSwitch, layerOf, switchLayers, type SwitchChoice } from "./MapControls";
+import { BandSwitch, layersOf, switchLayers, type SwitchChoice } from "./MapControls";
 import { LAYER_DEFS, styleLayers, type MapTheme } from "./layers";
 import type { GaugeFrame } from "./liveGauges";
 import type { LayerLoader } from "./loader";
@@ -272,8 +272,8 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
   const [choice, setChoice] = useState<SwitchChoice>(startChoice);
   const switchKey = layerSwitch ? JSON.stringify(layerSwitch) : "";
   useEffect(() => setChoice(startChoice()), [requestId, switchKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  const selected = layerSwitch ? layerOf(layerSwitch, choice.option, choice.year) : null;
-  const switchOff = layerSwitch ? switchLayers(layerSwitch).filter((l) => l !== selected) : [];
+  const selected = layerSwitch ? layersOf(layerSwitch, choice.option, choice.year) : [];
+  const switchOff = layerSwitch ? switchLayers(layerSwitch).filter((l) => !selected.includes(l)) : [];
   // What the legend lists: the layers of the step, less the switch's other choices, and the photo where a picture of the bands covers it.
   const covered = !!applied && photoCovered(allLayers.filter((id) => !switchOff.includes(id)), applied.tilesets);
   const listed = allLayers.filter((id) => !switchOff.includes(id) && !(covered && (id === "imagery" || id === "imagery_aoi_s")));

@@ -176,10 +176,10 @@ ras-tiles:
 
 ras-terrain:
   headline: "The Pecos breaks, *in 3D*"
-  lead: Lease B, where the ground climbs, lifted from the elevation tiles with the aerial photo laid over it, heights drawn 5 times taller. Tilt and turn the map.
+  lead: Lease B, where the ground climbs, lifted from the elevation tiles with the aerial photo laid over it, heights drawn 5 times taller. Tilt and turn the map, then switch to lines every ten metres and bands every fifty, cut from the same grid. Hover one for its height.
   hood:
-    why: "Lets the team see how steep and rough the ground is, in 3D, before a crew goes, which sets the cost of roads and pads."
-    flow: { in: "The 10 m DEM of Lease B (a 2,087 MB slope COG) and the NAIP photo laid over it.", runs: "The terrain tiles task (serverless): gbx_rst_terrainpyramid packs the heights into terrain-RGB tiles, z8-14; the map lifts them 5 times.", stored: "Terrain PMTiles on the Volume (21.9 MB, 604 tiles) with a Delta copy in the terrain tile table.", reaches: "MapLibre reads the terrain tiles from {tile sources}, like any raster source, and draws the 3D ground." }
+    why: "Shows how steep and rough the ground is in 3D, and gives engineers the contours and bands to design roads and pads against, before a crew goes."
+    flow: { in: "The 10 m DEM of Lease B (a 2,087 MB slope COG) and the NAIP photo laid over it.", runs: "The terrain tiles task (serverless): gbx_rst_terrainpyramid packs the heights into 3D tiles, z8-14; gbx_rst_contour and gbx_rst_isoband cut the lines and bands, tiled with gbx_st_asmvt_pyramid.", stored: "Terrain PMTiles (21.9 MB, 604 tiles) and contours PMTiles (10.3 MB, 12,679 line rows), each with a Delta copy.", reaches: "MapLibre reads both from {tile sources} and draws the 3D ground; a hover on a line or band reads its height." }
     headline: "Terrain tiles, lifted in 3D"
     sentence: "GeoBrix packs the 10 m elevation into terrain tiles, and the map lifts the ground 5 times taller."
     side: geobrix
@@ -263,19 +263,6 @@ ras-viewshed:
     side: geobrix
     icon: mountain
     facts: [{ v: "10 m", l: "structure height" }, { v: "10 km", l: "search radius" }, { v: "128", l: "visible regions" }, { v: "z8-14", l: "zoom range" }]
-    docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
-
-ras-contours:
-  headline: "Contours and *elevation bands*"
-  lead: Lease B as lines every ten metres and bands every fifty, cut from the same elevation grid. Hover a line or a band for its height.
-  hood:
-    why: "Gives engineers the contours and bands they design roads and pads against, cut from the same elevation grid as the map."
-    flow: { in: "The 10 m DEM: 10 m lines on the lease, 50 m lines over the basin.", runs: "The terrain tiles task (serverless): gbx_rst_contour traces the lines, gbx_rst_isoband fills the bands, and gbx_st_asmvt_pyramid tiles both.", stored: "Contours PMTiles (10.3 MB, z8-14) on the Volume, with a Delta copy: 12,679 line rows.", reaches: "The map reads the vector tiles from {tile sources}; a hover reads the height from the feature's own fields." }
-    headline: "Contours and bands from the DEM"
-    sentence: "GeoBrix traces a line at each height step and fills the bands between them, then tiles both."
-    side: geobrix
-    icon: mountain
-    facts: [{ v: "10 m", l: "lease step" }, { v: "50 m", l: "basin step" }, { v: "z8-14", l: "zoom range" }]
     docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
 
 ras-pipeline:

@@ -58,8 +58,8 @@ describe("the numbers a card states are the tables'", () => {
   });
 
   test("contours: line rows and band rows", () => {
-    expect(said("ras-contours", "line rows")).toEqual(new Set([n(stat("contours").rows)]));
-    expect(said("ras-contours", "band rows")).toEqual(new Set([n(stat("isobands").rows)]));
+    expect(said("ras-terrain", "line rows")).toEqual(new Set([n(stat("contours").rows)]));
+    expect(said("ras-terrain", "band rows")).toEqual(new Set([n(stat("isobands").rows)]));
   });
 
   test("screening: the cells, the cells of the first area and the nine input tables", () => {
@@ -86,10 +86,10 @@ describe("the numbers a card states are the tables'", () => {
   });
 
   test("the numbers a hood's flow line states: the terrain tiles, the viewshed regions, the contour rows, the telemetry rows and the cut-up polygon", () => {
-    const flow = (id: string) => Object.values((explainers[id].hood?.flow ?? {}) as Record<string, string>).join(" ");
+    const flow = (id: string) => Object.values(((explainers[id].hood as { flow?: Record<string, string> } | undefined)?.flow ?? {}) as Record<string, string>).join(" ");
     expect(flow("ras-terrain")).toContain(`${n(stat("tiles/terrain.pmtiles").tiles)} tiles`);
     expect(flow("ras-viewshed")).toContain(`${n(stat("viewshed_area").rows)} visible regions`);
-    expect(flow("ras-contours")).toContain(`${n(stat("contours").rows)} line rows`);
+    expect(flow("ras-terrain")).toContain(`${n(stat("contours").rows)} line rows`);
     // The telemetry table holds the replayed readings and the backfill: its rows are the table's own.
     const parts = `${n(stat("complex_parts").rows)} parts`;
     expect(flow("reg-complex")).toContain(parts);

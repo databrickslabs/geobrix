@@ -350,7 +350,7 @@ describe("the under-the-hood targets of the act script", () => {
 
   test("a map step's target is a layer the step shows, or a figure of the card over the map", () => {
     for (const s of targeted.filter((x) => x.kind === "map")) {
-      for (const d of s.drawer ?? []) if (d.target && !(CARD_FIGURES[s.id] ?? []).includes(d.target)) expect(s.layers, `${s.id}: ${d.target}`).toContain(d.target);
+      for (const d of s.drawer ?? []) if (d.target && !(CARD_FIGURES[s.id] ?? []).includes(d.target)) expect([...(s.layers ?? []), ...(s.switch?.options ?? []).flatMap((o) => o.layer.split(","))], `${s.id}: ${d.target}`).toContain(d.target);
     }
   });
 
@@ -409,7 +409,7 @@ describe("each raster step points at the lease its subject is on", () => {
 
   test("every raster step names its lease, and the terrain, slope and viewshed beats are on Lease B", () => {
     // Each raster step and the lease its subject is on: the terrain, slope and viewshed are Lease B, the change since 2012 is Lease A.
-    const LEASE: Record<string, string | undefined> = { "ras-tiles": "escarpment", "ras-terrain": "escarpment", "ras-change": "hero", "ras-micro": "hero", "ras-methane": undefined, "ras-bands": "hero", "ras-scale-change": undefined, "ras-viewshed": "escarpment", "ras-contours": "escarpment" };
+    const LEASE: Record<string, string | undefined> = { "ras-tiles": "escarpment", "ras-terrain": "escarpment", "ras-change": "hero", "ras-bands": "hero", "ras-micro": "hero", "ras-methane": undefined, "ras-scale-change": undefined, "ras-viewshed": "escarpment" };
     expect(rasterSteps.map((s) => s.id)).toEqual(Object.keys(LEASE));
     for (const s of rasterSteps) expect(s.lease, s.id).toBe(LEASE[s.id]);
   });

@@ -699,15 +699,17 @@ export const createMapController: ControllerFactory = async (container, initial)
       if (hit.layer.id === "viewshed-pad") return padCard(hit.object as never);
       if (hit.layer.id === "gauge-dots") return gaugeCard(hit.object as never, Date.now());
     }
+    // On lifted ground (3D) a query at one pixel finds nothing on a vector layer, so the lookup takes a few pixels around the cursor there.
+    const at = (layers: string[]) => (map.getTerrain() ? map.queryRenderedFeatures([[point.x - 3, point.y - 3], [point.x + 3, point.y + 3]], { layers }) : map.queryRenderedFeatures([point.x, point.y], { layers }));
     const ids = vectorLayers().filter((id) => !(id.startsWith("strata-change") && hiddenByCompare(point)));
     // The screened cells are what the screening step is about: a hover on one answers with the cell, not with the hexagon of wells drawn over it.
     const cells = ids.filter((id) => id.startsWith("strata-screening"));
     if (cells.length > 0) {
-      for (const f of map.queryRenderedFeatures([point.x, point.y], { layers: cells })) if (isCellSource(f.source)) return cellCard(f.properties);
+      for (const f of at(cells)) if (isCellSource(f.source)) return cellCard(f.properties);
     }
     // The topmost feature of the layers that draw something to point at: the filled and stroked ones.
     if (ids.length > 0) {
-      for (const f of map.queryRenderedFeatures([point.x, point.y], { layers: ids })) {
+      for (const f of at(ids)) {
         if (isCellSource(f.source)) return cellCard(f.properties);
         const card = tileCard(f.sourceLayer ?? "", f.properties, (id) => changeById.get(id), (id) => plumeById.get(id));
         if (card && DEF_OF_SOURCE_LAYER[f.sourceLayer ?? ""]) return card;

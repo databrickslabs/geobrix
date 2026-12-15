@@ -299,13 +299,18 @@ acts:
       - id: ras-terrain
         kind: map
         title: The Pecos breaks in 3D
-        seconds: 50
+        seconds: 60
         explainer: ras-terrain
         lease: escarpment
         layers: [imagery, terrain]
         # Opens low (a pitch of 72 degrees) and looking east along the river bend, with the sun's shading across the breaks, so the relief reads;
         # the camera looks away from the gap between the two imagery windows.
         view: { center: [-103.84, 31.9], zoom: 13.4, pitch: 72, bearing: 100 }
+        # The photo over the lifted ground, alone or with the same heights as lines (every 10 m on the lease) and bands (every 50 m) over it: the choice is the switch.
+        switch:
+          label: Heights
+          options: [{ id: photo, label: "Photo", layer: imagery }, { id: lines, label: "Photo, lines and bands", layer: "imagery,isobands,contours" }]
+          start: { option: photo }
         drawer:
           - target: terrain
             tab: Terrain
@@ -317,6 +322,29 @@ acts:
             docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
             file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
             start: "def terrain_call(dem_path)"
+            lang: python
+          - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def contours_tiles_call()", lang: python }
+          - target: contours
+            tab: Contours
+            headline: "Contour lines from the DEM"
+            sentence: "gbx_rst_contour traces a line at each height step: every 10 m on a lease, every 50 m over the basin."
+            side: geobrix
+            icon: mountain
+            facts: [{ v: "10 m", l: "lease step" }, { v: "50 m", l: "basin step" }, { v: "12,679", l: "line rows" }, { v: "z8-14", l: "zoom range" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
+            start: "def contours_call(dem_path)"
+            lang: python
+          - target: isobands
+            tab: Bands
+            headline: "Elevation bands from the DEM"
+            sentence: "gbx_rst_isoband fills the ground between two heights, in 50 m bands for a lease, 200 m for the basin."
+            side: geobrix
+            icon: layers
+            facts: [{ v: "50 m", l: "lease band" }, { v: "200 m", l: "basin band" }, { v: "2,869", l: "band rows" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
+            start: "def isobands_call(dem_path)"
             lang: python
       - id: ras-change
         kind: map
@@ -352,6 +380,22 @@ acts:
             file: examples/notebooks/strata/lakeflow/tiles/_change.py
             start: "def raster_tiles_call(ts)"
             lang: python
+      - id: ras-bands
+        kind: map
+        title: Same ground, other bands
+        seconds: 40
+        skim: true
+        explainer: ras-bands
+        lease: hero
+        layers: [imagery]
+        view: { center: [-103.84, 32], zoom: 14.2 }
+        switch:
+          label: Bands
+          options: [{ id: rgb, label: "True colour", layer: "rgb_{year}" }, { id: cir, label: "False-colour infrared", layer: "cir_{year}" }, { id: ndvi, label: NDVI, layer: "ndvi_{year}" }]
+          years: [2012, 2024]
+          start: { option: ndvi, year: 2024 }
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/tiles/_relief.py, start: "def ndvi_call", lang: python }
       - id: ras-micro
         kind: map
         title: Lease A, the small shapes
@@ -378,22 +422,6 @@ acts:
         view: { center: [-103.8343, 31.8079], zoom: 12.5 }
         drawer:
           - { file: examples/notebooks/strata/lakeflow/tiles/_emit.py, start: "RASTER_CALL = (", lang: python }
-      - id: ras-bands
-        kind: map
-        title: Same ground, other bands
-        seconds: 40
-        skim: true
-        explainer: ras-bands
-        lease: hero
-        layers: [imagery]
-        view: { center: [-103.84, 32], zoom: 14.2 }
-        switch:
-          label: Bands
-          options: [{ id: rgb, label: "True colour", layer: "rgb_{year}" }, { id: cir, label: "False-colour infrared", layer: "cir_{year}" }, { id: ndvi, label: NDVI, layer: "ndvi_{year}" }]
-          years: [2012, 2024]
-          start: { option: ndvi, year: 2024 }
-        drawer:
-          - { file: examples/notebooks/strata/lakeflow/tiles/_relief.py, start: "def ndvi_call", lang: python }
       - id: ras-scale-change
         kind: map
         title: The whole of Loving and Ward, changed
@@ -463,39 +491,6 @@ acts:
             docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
             file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
             start: "def viewshed_area_call(viewshed_path)"
-            lang: python
-      - id: ras-contours
-        kind: map
-        title: Contours and elevation bands
-        seconds: 45
-        skim: true
-        explainer: ras-contours
-        lease: escarpment
-        layers: [isobands, contours]
-        view: { center: [-103.84, 31.9], zoom: 12.6 }
-        drawer:
-          - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def contours_tiles_call()", lang: python }
-          - target: contours
-            tab: Contours
-            headline: "Contour lines from the DEM"
-            sentence: "gbx_rst_contour traces a line at each height step: every 10 m on a lease, every 50 m over the basin."
-            side: geobrix
-            icon: mountain
-            facts: [{ v: "10 m", l: "lease step" }, { v: "50 m", l: "basin step" }, { v: "12,679", l: "line rows" }, { v: "z8-14", l: "zoom range" }]
-            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
-            file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
-            start: "def contours_call(dem_path)"
-            lang: python
-          - target: isobands
-            tab: Bands
-            headline: "Elevation bands from the DEM"
-            sentence: "gbx_rst_isoband fills the ground between two heights, in 50 m bands for a lease, 200 m for the basin."
-            side: geobrix
-            icon: layers
-            facts: [{ v: "50 m", l: "lease band" }, { v: "200 m", l: "basin band" }, { v: "2,869", l: "band rows" }]
-            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
-            file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
-            start: "def isobands_call(dem_path)"
             lang: python
       - id: ras-pipeline
         kind: architecture

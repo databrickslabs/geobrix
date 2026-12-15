@@ -104,7 +104,8 @@ test("the legend folds away to a pill and stays folded on the next step", async 
 });
 
 test("the contours legend names the piece the map draws at the zoom it is at", async ({ page }) => {
-  await openApp(page, { hash: hashOf("ras-contours"), query: "e2e=1" });
+  await openApp(page, { hash: hashOf("ras-terrain"), query: "e2e=1" });
+  await page.getByRole("group", { name: "Heights" }).locator('[data-option="lines"]').click();
   await expect.poll(() => labels(page), { timeout: 30000 }).toContain("Contours");
   const rows = () => page.locator('.legend-chip[data-layer="contours"] .lg-words').allTextContents();
   await page.evaluate(() => (window as unknown as { __strataMap: { jumpTo(o: object): void } }).__strataMap.jumpTo({ zoom: 10 }));

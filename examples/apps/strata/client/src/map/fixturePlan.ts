@@ -67,7 +67,7 @@ export function layersOf(step: Step): string[] {
   const own = stepLayers(step.layers, step.lease || step.aoi_switch ? "lease" : undefined, step.view);
   const out = new Set(own);
   const sw = step.switch;
-  if (sw) for (const o of sw.options) for (const y of sw.years?.length ? sw.years : [undefined]) out.add(o.layer.replace("{year}", String(y ?? "")));
+  if (sw) for (const o of sw.options) for (const y of sw.years?.length ? sw.years : [undefined]) for (const l of o.layer.replace("{year}", String(y ?? "")).split(",")) out.add(l.trim());
   return [...out];
 }
 

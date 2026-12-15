@@ -1,4 +1,4 @@
-// Contours and elevation bands on Lease B: the tile layers at the step's zoom, and the tooltips of a line and of a band.
+// Contours and elevation bands on Lease B: the "Photo, lines and bands" choice of the 3D step's Heights switch. The tile layers at the step's zoom, and the tooltips of a line and of a band.
 import { expect, test, type Page } from "@playwright/test";
 import { hashOf, openApp, watch } from "./helpers";
 
@@ -8,7 +8,10 @@ interface Mlmap {
 }
 
 async function open(page: Page) {
-  await openApp(page, { hash: hashOf("ras-contours"), query: "e2e=1" });
+  await openApp(page, { hash: hashOf("ras-terrain"), query: "e2e=1" });
+  // The step opens on the photo; the lines and bands are on the map and hidden until the switch asks for them.
+  await expect(page.locator('.legend-chip[data-layer="contours"]')).toHaveCount(0);
+  await page.getByRole("group", { name: "Heights" }).locator('[data-option="lines"]').click();
   await expect(page.locator(".map-layer")).toHaveAttribute("data-applied", /contours/);
   await page.waitForFunction(() => !(window as unknown as { __strataMap: Mlmap }).__strataMap.isMoving());
   await page.waitForFunction(() => (window as unknown as { __strataMap: Mlmap }).__strataMap.queryRenderedFeatures(undefined, { layers: ["strata-contours-10m"] }).length > 0);
@@ -34,10 +37,10 @@ test("hovering a band says its two heights, and hovering a line says its height"
       const m = (window as unknown as { __strataMap: Mlmap }).__strataMap;
       const el = document.querySelector(".map-surface") as HTMLElement;
       const r = el.getBoundingClientRect();
-      for (let y = 80; y < r.height - 120; y += 3) {
-        for (let x = 60; x < r.width * 0.55; x += 3) {
-          const lines = m.queryRenderedFeatures([x, y] as never, { layers: ["strata-contours-10m"] } as never).length;
-          const bands = m.queryRenderedFeatures([x, y] as never, { layers: ["strata-isobands-50m"] } as never).length;
+      for (let y = r.height - 60; y > 80; y -= 3) {
+        for (let x = r.width * 0.3; x < r.width - 60; x += 3) {
+          const lines = m.queryRenderedFeatures([[x - 3, y - 3], [x + 3, y + 3]] as never, { layers: ["strata-contours-10m"] } as never).length;
+          const bands = m.queryRenderedFeatures([[x - 3, y - 3], [x + 3, y + 3]] as never, { layers: ["strata-isobands-50m"] } as never).length;
           if ((kind === "line" && lines) || (kind === "band" && bands && !lines)) return { x: r.left + x, y: r.top + y };
         }
       }

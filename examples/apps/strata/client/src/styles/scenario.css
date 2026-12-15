@@ -1,37 +1,39 @@
-/* The scenario step: the example, what the talk shows act by act (each line jumps to its act), and the data in play. */
-.scenario { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.6fr); gap: var(--space-4); align-items: start; }
-.scenario .card { gap: var(--space-3); }
-.scn-lead { margin: 0; font-size: var(--fs-4); line-height: 1.45; color: var(--text); }
-.scn-areas, .scn-pattern { margin: 0; font-size: var(--fs-3); line-height: 1.5; color: var(--text-muted); }
+/* The scenario step: the example, what the talk shows act by act (each line jumps to its act), and the data in play. The sizes are in the last block, scaled to the room. */
+.scenario { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.6fr); align-items: start; }
+.scn-lead, .scn-areas, .scn-pattern { margin: 0; }
+.scn-lead { color: var(--text); }
+.scn-areas, .scn-pattern { color: var(--text-muted); }
 .scn-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-.scn-row { display: grid; grid-template-columns: 8.5em minmax(0, 1fr) auto; gap: var(--space-3); align-items: center; padding: 12px var(--space-2); border-top: 1px solid var(--border); color: var(--text); text-decoration: none; border-radius: 8px; }
+.scn-row { display: grid; align-items: center; border-top: 1px solid var(--border); color: var(--text); text-decoration: none; border-radius: 8px; }
 .scn-list li:first-child .scn-row { border-top: 0; }
 .scn-row:hover { background: color-mix(in srgb, var(--accent-text) 9%, transparent); }
 .scn-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-.scn-act { font-weight: 700; font-size: var(--fs-3); }
-.scn-text { font-size: var(--fs-3); line-height: 1.4; color: var(--text-muted); }
+.scn-act { font-weight: 700; }
+.scn-text { color: var(--text-muted); }
 .scn-tags { display: inline-flex; gap: 6px; justify-content: flex-end; }
-.scn-tag { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 10px 0 8px; border-radius: 999px; border: 1.5px solid var(--side); color: var(--side); font-size: var(--fs-1); font-weight: 600; white-space: nowrap; }
-.scn-tag i { width: 8px; height: 8px; border-radius: 50%; background: var(--side); }
+.scn-tag { display: inline-flex; align-items: center; border-radius: 999px; border: 1.5px solid var(--side); color: var(--side); font-weight: 600; white-space: nowrap; }
+.scn-tag i { border-radius: 50%; background: var(--side); }
 .scn-tag[data-side="databricks"] { --side: var(--side-databricks); }
 .scn-tag[data-side="geobrix"] { --side: var(--side-geobrix); }
-.scn-data { grid-column: 1 / -1; margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2) var(--space-5); padding: var(--space-3) var(--space-4); border: 1px solid var(--border); border-left: 3px solid var(--accent-text); border-radius: var(--radius); background: var(--panel); font-size: var(--fs-4); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.scn-data { grid-column: 1 / -1; margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2) var(--space-5); border: 1px solid var(--border); border-left: 3px solid var(--accent-text); border-radius: var(--radius); background: var(--panel); color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .scn-data b { color: var(--text); }
-.scn-data-label { margin-right: auto; text-transform: uppercase; letter-spacing: 0.08em; font-size: var(--fs-2); color: var(--text-faint); font-weight: 600; }
+.scn-data-label { margin-right: auto; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-faint); font-weight: 600; }
 @media (max-width: 1100px) { .scenario { grid-template-columns: 1fr; } }
-/* On a large stage the step is scaled to it: larger type, and the block centred between the heading and the footer. */
-@media (min-width: 1600px) {
-  .panel-body:has(.scenario) { display: flex; flex-direction: column; justify-content: center; flex: 1 1 auto; min-height: 0; }
-  .scenario { gap: var(--space-5); }
-  .scn-lead { font-size: var(--fs-6); line-height: 1.35; }
-  .scn-areas, .scn-pattern { font-size: var(--fs-5); line-height: 1.45; }
-  .scn-act { font-size: var(--fs-5); }
-  .scn-text { font-size: var(--fs-5); line-height: 1.35; }
-  .scn-row { padding: 22px var(--space-4); grid-template-columns: 13.5em minmax(0, 1fr) auto; gap: var(--space-4); }
-  .scn-tag { height: 32px; font-size: var(--fs-3); padding: 0 14px 0 12px; gap: 8px; }
-  .scn-tag i { width: 10px; height: 10px; }
-  .scenario .card { padding: var(--space-5); gap: var(--space-4); }
-  .scenario .kicker-sm { font-size: var(--fs-2); }
-  .scn-data { font-size: calc(var(--fs-6) * 1.15); padding: var(--space-5) var(--space-6); }
-  .scn-data-label { font-size: var(--fs-3); }
-}
+/* The step is scaled to the room it has. The body of the stage is a size container, and --e is how far the type has grown from the 1280 x 720 size
+   (0) to the 1920 x 1080 size (9 px; it starts at a driver of 16.5 px, so the 1280 x 720 step is exactly its old size), taken from the body's height (the block is about 30 times the type's height tall) and its width (the text wraps
+   more as it narrows), so a short or a narrow window gets a smaller step, never one that rides up over the heading. Each size below is the 1280
+   one plus --e times its own rate (the large size less the small one, over 9 px). The block is centred in what is left under the heading, by
+   auto margins, which stop at the top of that space: when there is no room left the block starts at the heading's foot and is not pushed up. */
+.panel-body:has(.scenario) { container-type: size; display: flex; flex-direction: column; }
+.scenario { --e: clamp(0px, min(3.1cqh, 1.45cqw) - 16.5px, 9px); margin-block: auto; width: 100%; gap: calc(16px + var(--e) * 0.889); }
+.scenario .card { padding: calc(16px + var(--e) * 0.889); gap: calc(12px + var(--e) * 0.444); }
+.scenario .kicker-sm { font-size: calc(10px + var(--e) * 0.333); }
+.scn-lead { font-size: calc(19px + var(--e) * 1.444); line-height: calc(27.55px + var(--e) * 1.739); }
+.scn-areas, .scn-pattern { font-size: calc(15px + var(--e)); line-height: calc(22.5px + var(--e) * 1.367); }
+.scn-act { font-size: calc(15px + var(--e)); }
+.scn-text { font-size: calc(15px + var(--e)); line-height: calc(21px + var(--e) * 1.267); }
+.scn-row { padding: calc(12px + var(--e) * 1.111) calc(8px + var(--e) * 0.889); grid-template-columns: calc(110.5px + var(--e) * 7.22) minmax(0, 1fr) auto; gap: calc(12px + var(--e) * 0.444); }
+.scn-tag { height: calc(22px + var(--e) * 1.111); font-size: calc(12px + var(--e) * 0.333); padding: 0 calc(10px + var(--e) * 0.444) 0 calc(8px + var(--e) * 0.444); gap: calc(6px + var(--e) * 0.222); }
+.scn-tag i { width: calc(8px + var(--e) * 0.222); height: calc(8px + var(--e) * 0.222); }
+.scn-data { font-size: calc(19px + var(--e) * 1.978); padding: calc(12px + var(--e) * 1.333) calc(16px + var(--e) * 1.778); }
+.scn-data-label { font-size: calc(13px + var(--e) * 0.222); }

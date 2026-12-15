@@ -17,7 +17,8 @@ import time
 from pathlib import Path
 
 APP_BUNDLE = Path("apps") / "strata" / "databricks.yml"
-SOURCES = Path("client") / "src" / "generated" / "sources.json"
+# the files `pnpm extract` makes and the client imports from generated/: git-ignored, so they travel with the upload or the build on compute fails
+GENERATED = tuple(Path("client") / "src" / "generated" / f for f in ("sources.json", "functions.json"))
 _VAR = re.compile(r"\$\{var\.([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
@@ -121,13 +122,14 @@ def app_values(ns, branch, database, space_id, pg_schema="public"):
 
 
 def missing_inputs(spec, source_files):
-    """What the deploy cannot do without, as Fix lines: the drawer sources (built locally before the upload) and the ids."""
+    """What the deploy cannot do without, as Fix lines: the drawer sources and the functions they name (built locally before the upload) and the ids."""
     out = []
-    if str(SOURCES) not in source_files:
-        out.append(
-            f"{SOURCES} is not in the app's source folder. Fix: run `pnpm --dir examples/apps/strata install && pnpm --dir examples/apps/strata extract` "
-            "in the repo, then deploy the bundle again (the file is built from the repo and is not committed)."
-        )
+    for gen in GENERATED:
+        if str(gen) not in source_files:
+            out.append(
+                f"{gen} is not in the app's source folder. Fix: run `pnpm --dir examples/apps/strata install && pnpm --dir examples/apps/strata extract` "
+                "in the repo, then deploy the bundle again (the file is built from the repo and is not committed)."
+            )
     names = {r["name"] for r in spec["resources"]}
     for need, fix in (
         ("sql-warehouse-id", "set warehouse_id (the run target makes the warehouse strata-sql)"),

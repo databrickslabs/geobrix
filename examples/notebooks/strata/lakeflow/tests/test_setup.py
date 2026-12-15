@@ -1,5 +1,6 @@
 """The one-run setup (strata_lf_setup), the pre-show check, the reset job and the run target that brings a workspace up from nothing."""
 
+import re
 import types
 from pathlib import Path
 
@@ -70,6 +71,12 @@ def test_the_run_target_makes_its_warehouse_and_ships_the_app_with_the_bundle():
     assert run["variables"]["app_source_path"] == "${workspace.file_path}/apps/strata"
     assert run["sync"]["paths"] == [".", "../../../apps/strata"]
     assert "../../../apps/strata/client/src/generated/sources.json" in run["sync"]["include"]
+    # every generated/ file the client imports travels with the upload: the build on compute cannot see the repo (a missing one is "Error building app")
+    client = LAKEFLOW.parent.parent.parent / "apps" / "strata" / "client" / "src"
+    imported = {m for f in client.rglob("*.ts*") for m in re.findall(r'from\s+"(?:\.\.?/)+generated/([\w-]+\.json)"', f.read_text())}
+    assert imported >= {"sources.json", "functions.json"}
+    for name in imported:
+        assert f"../../../apps/strata/client/src/generated/{name}" in run["sync"]["include"], f"generated/{name} is not in the run target's sync include"
     # the switches have empty defaults: nothing workspace-specific is committed
     for name in ("rt_recording", "show_recordings", "app_source_path"):
         assert BUNDLE["variables"][name]["default"] == ""
@@ -117,9 +124,12 @@ def test_the_app_task_names_what_the_deploy_lacks():
     spec = app_task.app_spec(APP_BUNDLE, app_task.app_values(_ns(), "b", "d", ""))
     problems = app_task.missing_inputs(spec, set())
     assert any("sources.json" in p and "pnpm" in p for p in problems)
+    assert any("functions.json" in p and "pnpm" in p for p in problems)
     assert any("genie-space-id" in p for p in problems)
     ok = app_task.app_spec(APP_BUNDLE, app_task.app_values(_ns(), "b", "d", "sp"))
-    assert app_task.missing_inputs(ok, {"client/src/generated/sources.json"}) == []
+    assert app_task.missing_inputs(ok, {"client/src/generated/sources.json", "client/src/generated/functions.json"}) == []
+    # one of the two missing is named alone
+    assert [p.split(" ")[0] for p in app_task.missing_inputs(ok, {"client/src/generated/sources.json"})] == ["client/src/generated/functions.json"]
 
 
 def test_fill_refuses_a_variable_the_setup_does_not_set():

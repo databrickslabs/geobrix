@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { clearAppCache, outcomeFailed, outcomeText, type ClearOutcome } from "../cache/clear";
+import { useModalKeys } from "./trapKeys";
 import { TailorDialog, type TailorProps } from "./TailorDialog";
 import { TOAST_MS, toasts, type Toast } from "./toast";
 
@@ -70,22 +71,8 @@ export function CacheMenu({ clear = clearAppCache, toastMs = TOAST_MS, stepBySte
     }
   };
 
-  // Tab stays inside the dialog; Escape cancels. No key goes on to the page: the arrows are the presenter's steps.
-  const onDialogKey = (e: React.KeyboardEvent) => {
-    e.stopPropagation();
-    if (e.key === "Escape") {
-      e.preventDefault();
-      if (!busy) close();
-      return;
-    }
-    if (e.key !== "Tab") return;
-    const items = [...(dialog.current?.querySelectorAll<HTMLElement>("button:not(:disabled)") ?? [])];
-    if (items.length === 0) return;
-    const at = items.indexOf(document.activeElement as HTMLElement);
-    const next = e.shiftKey ? (at <= 0 ? items.length - 1 : at - 1) : at === items.length - 1 ? 0 : at + 1;
-    e.preventDefault();
-    items[next].focus();
-  };
+  // Tab stays inside the dialog; Escape cancels. No key goes on to the page: the arrows are the presenter's steps (shell/trapKeys.ts).
+  const dialogKeys = useModalKeys(dialog, () => !busy && close());
 
   return (
     <span className="cache-menu" ref={root}>
@@ -162,7 +149,7 @@ export function CacheMenu({ clear = clearAppCache, toastMs = TOAST_MS, stepBySte
               aria-labelledby={titleId}
               aria-describedby={descId}
               onMouseDown={(e) => e.stopPropagation()}
-              onKeyDown={onDialogKey}
+              onKeyDown={dialogKeys.onKeyDown}
             >
               <h2 id={titleId} className="cache-title">
                 Clear the app cache?

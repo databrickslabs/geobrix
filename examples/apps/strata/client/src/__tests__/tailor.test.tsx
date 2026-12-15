@@ -151,12 +151,12 @@ test("a preset keeps the cut by name; a blank name cannot be saved; a name in us
   click(btn("Save"));
   expect(dialog()!.textContent).toContain("Replace the preset “Short”?");
   click(btn("Replace"));
-  expect(seen.presets[seen.presets.length - 1]).toEqual([{ name: "short", hidden: ["m1", "m2"] }]);
+  expect(seen.presets[seen.presets.length - 1]).toEqual([{ name: "Short", hidden: ["m1", "m2"] }]);
   click(btn("Show all"));
   expect(lastHidden()).toEqual([]);
-  click(btn("short"));
+  click(btn("Short"));
   expect(lastHidden()).toEqual(["m1", "m2"]);
-  click(q('[aria-label="Delete preset short"]'));
+  click(q('[aria-label="Delete preset Short"]'));
   expect(seen.presets[seen.presets.length - 1]).toEqual([]);
 });
 
@@ -211,4 +211,50 @@ test("a preset that would hide every step shows the whole talk and says so", () 
   click(btn("Nothing"));
   expect(seen.cuts).toEqual([NO_CUT]);
   expect(q(".cache-toast-text")!.textContent).toBe("This preset hid every step, so the whole talk is shown.");
+});
+
+test("the focus stays in the dialog through Save, Replace, Delete and Show all, so Escape and Tab still work", () => {
+  mount({ start: { hidden: new Set(["m2"]) }, presets: [{ name: "Short", hidden: ["m2"] }] });
+  openTailor();
+  const input = () => dialog()!.querySelector("input") as HTMLInputElement;
+  click(btn("Save as preset…"));
+  type(input(), "short");
+  click(btn("Save"));
+  expect(document.activeElement).toBe(btn("Replace"));
+  click(btn("Replace"));
+  expect(document.activeElement).toBe(btn("Save as preset…"));
+  click(q('[aria-label="Delete preset Short"]'));
+  expect(document.activeElement).toBe(btn("Save as preset…"));
+  key(document.activeElement, "Escape");
+  expect(dialog()).toBeNull();
+  expect(document.activeElement).toBe(trigger());
+});
+
+test("Show all hands the focus to the dialog, and Escape closes it", () => {
+  mount({ start: { hidden: new Set(["m2"]) } });
+  openTailor();
+  click(btn("Show all"));
+  expect(btn("Show all").disabled).toBe(true);
+  expect(document.activeElement).toBe(dialog());
+  key(document.activeElement, "Escape");
+  expect(dialog()).toBeNull();
+});
+
+test("with the focus on the page body, Escape and Tab still reach the dialog and an arrow key does not reach the page", () => {
+  mount();
+  openTailor();
+  const pressed: string[] = [];
+  const onWindow = (e: KeyboardEvent) => pressed.push(e.key);
+  window.addEventListener("keydown", onWindow);
+  act(() => (document.activeElement as HTMLElement).blur());
+  expect(document.activeElement).toBe(document.body);
+  key(document.body, "ArrowRight");
+  key(document.body, "e");
+  key(document.body, "Tab");
+  expect(dialog()!.contains(document.activeElement)).toBe(true);
+  act(() => (document.activeElement as HTMLElement).blur());
+  key(document.body, "Escape");
+  window.removeEventListener("keydown", onWindow);
+  expect(pressed).toEqual([]);
+  expect(dialog()).toBeNull();
 });

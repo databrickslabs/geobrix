@@ -32,6 +32,7 @@
 
 /* "Tailor the talk" (shell/TailorDialog.tsx): the topics in three columns, so every switch is on screen at 1280x720; the list scrolls inside the dialog if it must. */
 .tailor-dialog { width: min(1080px, calc(100vw - 48px)); max-height: calc(100vh - 48px); display: flex; flex-direction: column; gap: var(--space-3); box-shadow: 0 16px 48px rgba(0, 0, 0, .5); }
+.tailor-dialog:focus { outline: none; }
 .tailor-head { display: flex; align-items: baseline; gap: var(--space-4); }
 .tailor-head .hl-close { margin-left: auto; align-self: center; }
 .tailor-totals { margin: 0; font-size: var(--fs-1); color: var(--text-muted); }

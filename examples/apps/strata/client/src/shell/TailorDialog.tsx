@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { cutLink, hidesAll, NO_CUT, normalizeCut, onlyTopic, setStep, setTopic, stepIds, topicState, totalsLine, type Cut, type Preset } from "./cut";
 import { toasts } from "./toast";
+import { useModalKeys } from "./trapKeys";
 import { labelOf, type Act } from "./types";
 
 export interface TailorProps {
@@ -30,6 +31,11 @@ const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().t
 export function TailorDialog({ acts, cut, onCut, presets, onPresets, copy = (t) => navigator.clipboard.writeText(t), href = () => window.location.href, onClose }: TailorProps & { onClose: () => void }) {
   const box = useRef<HTMLDivElement>(null);
   const nameField = useRef<HTMLInputElement>(null);
+  const replaceBtn = useRef<HTMLButtonElement>(null);
+  const saveBtn = useRef<HTMLButtonElement>(null);
+  const wasNaming = useRef(false);
+  /** After a preset is deleted, where the focus goes: the preset now at its place, or "Save as preset…" when none is left. */
+  const afterDelete = useRef<number | null>(null);
   const titleId = useId();
   const [naming, setNaming] = useState(false);
   const [name, setName] = useState("");
@@ -42,12 +48,29 @@ export function TailorDialog({ acts, cut, onCut, presets, onPresets, copy = (t) 
     if (naming && !replacing) nameField.current?.focus();
   }, [naming, replacing]);
 
+  // The focus never drops to the page: a control that goes (Save, Replace, a deleted preset's X) hands it on to the next one.
+  useEffect(() => {
+    if (replacing) replaceBtn.current?.focus();
+  }, [replacing]);
+  useEffect(() => {
+    if (!naming && wasNaming.current) saveBtn.current?.focus();
+    wasNaming.current = naming;
+  }, [naming]);
+  useEffect(() => {
+    const at = afterDelete.current;
+    if (at === null) return;
+    afterDelete.current = null;
+    const rows = box.current?.querySelectorAll<HTMLElement>(".tailor-preset > .btn") ?? [];
+    (rows[Math.min(at, rows.length - 1)] ?? saveBtn.current ?? box.current)?.focus();
+  }, [presets]);
+
   const change = (next: Cut, blocked: boolean) => {
     if (!blocked) onCut(next);
   };
   const keep = (n: string) => {
     // The hidden ids in the running order, so a preset reads the same however its steps were switched.
-    const p: Preset = { name: n, hidden: stepIds(acts).filter((id) => cut.hidden.has(id)) };
+    // A name in use keeps its own spelling: the prompt named it, so that is the name kept.
+    const p: Preset = { name: presets.find((q) => sameName(q.name, n))?.name ?? n, hidden: stepIds(acts).filter((id) => cut.hidden.has(id)) };
     onPresets(presets.some((q) => sameName(q.name, n)) ? presets.map((q) => (sameName(q.name, n) ? p : q)) : [...presets, p]);
     setNaming(false);
     setName("");
@@ -76,25 +99,11 @@ export function TailorDialog({ acts, cut, onCut, presets, onPresets, copy = (t) 
     }
   };
 
-  const onKey = (e: React.KeyboardEvent) => {
-    e.stopPropagation();
-    if (e.key === "Escape") {
-      e.preventDefault();
-      onClose();
-      return;
-    }
-    if (e.key !== "Tab") return;
-    const items = [...(box.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)") ?? [])];
-    if (items.length === 0) return;
-    const at = items.indexOf(document.activeElement as HTMLElement);
-    const next = e.shiftKey ? (at <= 0 ? items.length - 1 : at - 1) : at === items.length - 1 ? 0 : at + 1;
-    e.preventDefault();
-    items[next].focus();
-  };
+  const keys = useModalKeys(box, onClose);
 
   return createPortal(
     <div className="cache-backdrop" onMouseDown={onClose}>
-      <div ref={box} className="tailor-dialog card" role="dialog" aria-modal="true" aria-labelledby={titleId} onMouseDown={(e) => e.stopPropagation()} onKeyDown={onKey}>
+      <div ref={box} className="tailor-dialog card" role="dialog" aria-modal="true" aria-labelledby={titleId} onMouseDown={(e) => e.stopPropagation()} tabIndex={-1} onKeyDown={keys.onKeyDown}>
         <div className="tailor-head">
           <h2 id={titleId} className="cache-title">
             Tailor the talk
@@ -163,11 +172,16 @@ export function TailorDialog({ acts, cut, onCut, presets, onPresets, copy = (t) 
           })}
         </div>
         <div className="tailor-foot">
-          <button type="button" className="btn" disabled={cut.hidden.size === 0} onClick={() => onCut(NO_CUT)}>
+          <button type="button" className="btn" disabled={cut.hidden.size === 0} onClick={() => {
+              // The button goes off once nothing is hidden: the focus goes to the dialog first.
+              box.current?.focus();
+              onCut(NO_CUT);
+            }}
+          >
             Show all
           </button>
           {!naming && (
-            <button type="button" className="btn" onClick={() => setNaming(true)}>
+            <button ref={saveBtn} type="button" className="btn" onClick={() => setNaming(true)}>
               Save as preset&hellip;
             </button>
           )}
@@ -195,7 +209,7 @@ export function TailorDialog({ acts, cut, onCut, presets, onPresets, copy = (t) 
           {naming && replacing && (
             <span className="tailor-ask" role="group" aria-label="Replace the preset">
               <span>Replace the preset “{replacing}”?</span>
-              <button type="button" className="btn btn-primary" onClick={() => keep(name.trim())}>
+              <button ref={replaceBtn} type="button" className="btn btn-primary" onClick={() => keep(name.trim())}>
                 Replace
               </button>
               <button type="button" className="btn" onClick={() => setReplacing(null)}>
@@ -210,7 +224,10 @@ export function TailorDialog({ acts, cut, onCut, presets, onPresets, copy = (t) 
                   <button type="button" className="btn" data-tip={`${p.name}\n${p.hidden.length} hidden`} onClick={() => apply(p)}>
                     {p.name}
                   </button>
-                  <button type="button" className="hl-close" aria-label={`Delete preset ${p.name}`} onClick={() => onPresets(presets.filter((q) => q !== p))}>
+                  <button type="button" className="hl-close" aria-label={`Delete preset ${p.name}`} onClick={() => {
+                      afterDelete.current = presets.indexOf(p);
+                      onPresets(presets.filter((q) => q !== p));
+                    }}>
                     &times;
                   </button>
                 </li>

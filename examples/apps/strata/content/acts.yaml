@@ -397,6 +397,8 @@ acts:
         lease: hero
         layers: [imagery]
         story: [rgb_2012, rgb_2024, cir_2012, cir_2024, ndvi_2012, ndvi_2024]
+        # The lease's new pads cover the band being compared, so they open switched off (a switch in the legend brings them back).
+        off: [change]
         view: { center: [-103.84, 32], zoom: 14.2 }
         switch:
           label: Bands

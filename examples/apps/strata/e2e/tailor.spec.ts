@@ -228,12 +228,17 @@ test("with a cut on, the top bar holds one row at 1280x720 with the longest mode
 });
 
 test("a linked cut, then a change in the dialog: the dialog's cut is what a reload keeps, and the link spoke once", async ({ page }) => {
-  // Every text the toast shows, in order, kept across the reload.
+  // Every toast the page shows, kept across the reload. The "same as the last one" check lives in the page load, not in storage, so the same text
+  // shown again after the reload is counted again.
   await page.addInitScript(() => {
+    let last = "";
     new MutationObserver(() => {
-      const t = document.querySelector(".cache-toast-text")?.textContent;
-      const seen: string[] = JSON.parse(window.sessionStorage.getItem("toasts") ?? "[]");
-      if (t && seen[seen.length - 1] !== t) window.sessionStorage.setItem("toasts", JSON.stringify([...seen, t]));
+      const t = document.querySelector(".cache-toast-text")?.textContent ?? "";
+      if (t && t !== last) {
+        const seen: string[] = JSON.parse(window.sessionStorage.getItem("toasts") ?? "[]");
+        window.sessionStorage.setItem("toasts", JSON.stringify([...seen, t]));
+      }
+      last = t;
     }).observe(document, { childList: true, subtree: true, characterData: true });
   });
   await openApp(page, { hash: hashOf("reg-formats"), query: "cut=telemetry", stepByStep: false });
@@ -252,6 +257,7 @@ test("a linked cut, then a change in the dialog: the dialog's cut is what a relo
   await expect(stepSwitch(page, "Bands")).toHaveAttribute("aria-checked", "false");
   await expect(topicBox(page, "Telemetry")).toHaveAttribute("aria-checked", "true");
   expect(JSON.parse((await page.evaluate(() => window.localStorage.getItem("strata-cut")))!)).toEqual(["ras-bands"]);
+  // The boot moment is over (the app is ready and the dialog has been opened and read) before the log is read.
   const seen = JSON.parse((await page.evaluate(() => window.sessionStorage.getItem("toasts")))!) as string[];
   expect(seen, "one boot toast: the link spoke once, the reload said nothing").toEqual(["Cut from link: 3 steps hidden."]);
 });

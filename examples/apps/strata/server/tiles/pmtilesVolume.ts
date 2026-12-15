@@ -138,6 +138,16 @@ export class PmtilesVolume implements TileVolume {
     return n;
   }
 
+  /**
+   * Drops the kept tile bytes of every archive and keeps the headers and directories: the next tile of any tileset is read from the Volume. Returns how many ranges
+   * went. A change of serving system asks for it, so the Volume's speed is the Volume's (see the evict route in routes/tiles.ts).
+   */
+  dropTiles(): number {
+    let n = 0;
+    for (const s of this.sources.values()) n += s.dropTiles();
+    return n;
+  }
+
   /** Drops the read handle of each archive; the next read makes a new one. */
   clearSources(): number {
     const n = this.sources.size;

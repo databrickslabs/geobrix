@@ -1,7 +1,7 @@
 import type express from "express";
 import type { PmtilesVolume } from "../tiles/pmtilesVolume.js";
 import type { EngineSource, TileEngine, TileType } from "../tiles/types.js";
-import { makeTilesRoute, registerTilesRoutes, type TilesRoute } from "./tiles.js";
+import { makeTilesRoute, registerServingRoute, registerTilesRoutes, type TilesRoute } from "./tiles.js";
 import { registerPmtilesRange } from "./pmtilesRange.js";
 import { registerPrivateRoutes } from "./private.js";
 
@@ -28,6 +28,7 @@ export interface StrataDeps {
 export function registerStrataRoutes(app: express.Application, deps: StrataDeps): TilesRoute {
   const route = makeTilesRoute({ volume: deps.volume, engines: deps.engines, timeoutMs: deps.timeoutMs, typeHints: TILESET_TYPES });
   registerTilesRoutes(app, route, TILESETS);
+  registerServingRoute(app, route);
   registerPmtilesRange(app, deps.volume);
   // The headers of the catalog are read as the app starts and kept read, so the first tile of a step is not the one that reads them.
   deps.volume.warm?.(TILESETS);

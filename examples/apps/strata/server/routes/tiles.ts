@@ -20,6 +20,8 @@ import {
 } from "../tiles/types.js";
 
 export const FALLBACK_TIMEOUT_MS = 1500;
+/** `POST /api/admin/serving/<source>/evict`: the page calls it when the serving system changes (see `evict` in makeTilesRoute). */
+export const SERVING_EVICT_PATH = "/api/admin/serving/:source/evict";
 export const CACHE_TILES = 2000;
 export const CACHE_TTL_MS = 10 * 60 * 1000;
 const TILESET = /^[a-z0-9_]+$/;
@@ -345,7 +347,21 @@ export function makeTilesRoute(cfg: TilesRouteConfig) {
     return reply(200, { ...headers, "content-type": CONTENT_TYPES[tile.type ?? type], "cache-control": "private, no-cache" }, tile.bytes);
   }
 
-  return { get, stats: () => stats.snapshot(), info: (tileset: string) => cfg.volume.info(tileset) };
+  /**
+   * A change of serving system (the footer's Tiles source, or the fallback switch): empties the tiles this server holds for the source now selected, so the first tiles
+   * after the change are read from it and the time the page shows is the source's own. For the Volume that is its tile LRU and the tile bytes of its range cache; the
+   * archives' headers and directories stay (they are how PMTiles reads, not tiles). What an engine was found not to have, and which engine is warm, stay too.
+   *
+   * It empties a cache the whole server shares, not a browser's: this is a single-presenter demo app, so one presenter's switch is the only reader to disturb. A
+   * server with several presenters would need the cache per session.
+   */
+  function evict(source: string): number | null {
+    if (!(TILE_SOURCES as readonly string[]).includes(source)) return null;
+    const src = source as TileSourceName;
+    return caches[src].clear() + (src === "volume" ? (cfg.volume.dropTiles?.() ?? 0) : 0);
+  }
+
+  return { get, evict, stats: () => stats.snapshot(), info: (tileset: string) => cfg.volume.info(tileset) };
 }
 
 export type TilesRoute = ReturnType<typeof makeTilesRoute>;
@@ -373,5 +389,18 @@ export function registerTilesRoutes(app: express.Application, route: TilesRoute,
       console.error("[tiles]", e instanceof Error ? e.message : e);
       res.status(502).setHeader("x-strata-source", "none").end();
     }
+  });
+}
+
+/**
+ * Mounts `POST /api/admin/serving/:source/evict`, which the page calls when the serving system changes. Part of the app's admin routes: a recording never plays it, and
+ * recorded mode lets it through (it changes only the server's memory). See `evict` in makeTilesRoute.
+ */
+export function registerServingRoute(app: express.Application, route: Pick<TilesRoute, "evict">): void {
+  app.post(SERVING_EVICT_PATH, (req, res) => {
+    const n = route.evict(req.params.source);
+    res.setHeader("Cache-Control", "no-store");
+    if (n === null) return void res.status(404).json({ ok: false, error: "no such tile source" });
+    res.json({ ok: true, source: req.params.source, evicted: n });
   });
 }

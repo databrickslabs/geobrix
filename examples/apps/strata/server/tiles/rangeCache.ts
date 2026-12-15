@@ -37,7 +37,9 @@ export interface RangeCacheOptions {
 const MAX_ENTRY_BYTES = 8 * 1024 * 1024;
 
 export class CachedSource implements Source {
-  private entries = new Map<string, { data: ArrayBuffer; at: number }>();
+  private entries = new Map<string, { data: ArrayBuffer; at: number; offset: number }>();
+  /** Where the archive's tile data begins, from the header the first read returned; the header and the directories lie before it. Null until a header is read. */
+  private tileDataOffset: number | null = null;
   private bytes = 0;
   private inflight = new Map<string, Promise<ArrayBuffer>>();
   private known: { v: ArchiveVersion | null; at: number } | null = null;
@@ -95,12 +97,13 @@ export class CachedSource implements Source {
     if (!p) {
       p = this.inner.getBytes(offset, length).then((r) => {
         this.reads++;
+        if (offset === 0) this.learnHeader(r.data);
         return r.data;
       });
       this.inflight.set(key, p);
       const done = () => this.inflight.delete(key);
       p.then(done, done);
-      void p.then((data) => this.keep(key, data), () => undefined);
+      void p.then((data) => this.keep(key, data, offset), () => undefined);
     }
     return { data: await p, etag: v?.etag };
   }
@@ -114,7 +117,29 @@ export class CachedSource implements Source {
     });
     const r = await this.inner.getBytes(offset, length);
     this.reads++;
-    this.keep(`${v?.etag ?? ""}|${offset}|${length}`, r.data);
+    if (offset === 0) this.learnHeader(r.data);
+    this.keep(`${v?.etag ?? ""}|${offset}|${length}`, r.data, offset);
+  }
+
+  /** The tile data offset of a PMTiles v3 header (bytes 56 to 63, little-endian), from the bytes of a read at offset 0. */
+  private learnHeader(data: ArrayBuffer): void {
+    if (data.byteLength < 64 || Buffer.from(data, 0, 7).toString("latin1") !== "PMTiles" || new DataView(data).getUint8(7) !== 3) return;
+    this.tileDataOffset = Number(new DataView(data).getBigUint64(56, true));
+  }
+
+  /**
+   * Drops the kept tile bytes and keeps the header and the directories. Returns how many ranges went. Before the header has been read nothing says where the tiles
+   * begin, so every range goes. This is what a change of serving system asks of the Volume: the next tile is read from it, and the reader's directories stay.
+   */
+  dropTiles(): number {
+    let n = 0;
+    for (const [k, e] of [...this.entries]) {
+      if (this.tileDataOffset !== null && e.offset < this.tileDataOffset) continue;
+      this.entries.delete(k);
+      this.bytes -= e.data.byteLength;
+      n++;
+    }
+    return n;
   }
 
   /** Drops the kept ranges and the version, so the next read asks the archive again. Returns how many ranges were kept. A read already on its way still lands. */
@@ -122,17 +147,18 @@ export class CachedSource implements Source {
     const n = this.entries.size;
     this.entries.clear();
     this.bytes = 0;
+    this.tileDataOffset = null;
     this.known = null;
     this.asking = null;
     return n;
   }
 
-  private keep(key: string, data: ArrayBuffer): void {
+  private keep(key: string, data: ArrayBuffer, offset: number): void {
     if (data.byteLength > MAX_ENTRY_BYTES) return;
     const old = this.entries.get(key);
     if (old) this.bytes -= old.data.byteLength;
     this.entries.delete(key);
-    this.entries.set(key, { data, at: this.now });
+    this.entries.set(key, { data, at: this.now, offset });
     this.bytes += data.byteLength;
     const cap = this.opt.maxBytes ?? 64 * 1024 * 1024;
     for (const [k, e] of this.entries) {

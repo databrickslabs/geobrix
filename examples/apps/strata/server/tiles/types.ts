@@ -29,6 +29,8 @@ export interface TileVolume {
   info(tileset: string): Promise<TilesetInfo | null>;
   /** The tile bytes, uncompressed; null when the tile is empty or the tileset is unknown. */
   getTile(tileset: string, z: number, x: number, y: number): Promise<Uint8Array | null>;
+  /** Drops the tile bytes the Volume's reader keeps (not the headers and directories); the number of ranges dropped. Absent: the reader keeps none. */
+  dropTiles?(): number;
 }
 
 /** A tile row of strata.tiles: the bytes and the `tile_type` column (mvt, png or webp) that says what they are. */

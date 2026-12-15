@@ -291,8 +291,12 @@ describe("POST /api/admin/cache/clear", () => {
 
 describe("recorded mode", () => {
   test("the clear route is let through, and every other POST that is not a read stays refused", () => {
-    expect(ADMIN_POSTS.length).toBe(1);
+    expect(ADMIN_POSTS.length).toBe(2);
     expect(mustNotSend("POST", CACHE_CLEAR_PATH)).toBe(false);
+    // the page's call when the serving system changes: every tile source, nothing else under /serving
+    for (const s of ["volume", "dbsql", "rt", "lakebase"]) expect(mustNotSend("POST", `/api/admin/serving/${s}/evict`), s).toBe(false);
+    for (const p of ["/api/admin/serving/other/evict", "/api/admin/serving/rt", "/api/admin/serving/rt/evict/x"]) expect(mustNotSend("POST", p), p).toBe(true);
+    expect(mustNotSend("GET", "/api/admin/serving/rt/evict")).toBe(false);
     expect(mustNotSend("POST", "/API/Admin/Cache/Clear/")).toBe(false);
     expect(normalisePath("/api/admin/cache/clear/")).toBe(CACHE_CLEAR_PATH);
     // only that route, only POST

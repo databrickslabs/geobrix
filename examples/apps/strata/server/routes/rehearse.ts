@@ -51,9 +51,10 @@ export const READ_POSTS: readonly RegExp[] = [
 
 /**
  * The POSTs that recorded mode lets through although they are not reads: they change nothing that is shown or kept, only the server's own memory. Today that is
- * emptying the caches (`/api/admin/cache/clear`). Each one is named here on purpose; every other POST stays refused until someone adds it.
+ * emptying the caches (`/api/admin/cache/clear`) and emptying the tiles held for the source just selected (`/api/admin/serving/<source>/evict`). Each one is named
+ * here on purpose; every other POST stays refused until someone adds it.
  */
-export const ADMIN_POSTS: readonly RegExp[] = [/^\/api\/admin\/cache\/clear$/];
+export const ADMIN_POSTS: readonly RegExp[] = [/^\/api\/admin\/cache\/clear$/, /^\/api\/admin\/serving\/(volume|dbsql|rt|lakebase)\/evict$/];
 
 /** A path as the routes see it: decoded, lower-cased, `//` collapsed, no trailing slash. Express matches case-insensitively and ignores a trailing slash. */
 export function normalisePath(path: string): string {

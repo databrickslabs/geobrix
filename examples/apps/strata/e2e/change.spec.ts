@@ -153,7 +153,7 @@ test("leaving the step takes the second map away: its element, its map, and the 
   const withSwipe = await listeners();
   expect(withSwipe).toMatchObject({ compare: 1, attr: "naip_2012" });
   const second = await page.evaluateHandle(() => (window as unknown as { __strataCompare: Mlmap }).__strataCompare.getContainer());
-  await page.evaluate(() => (window.location.hash = "#raster/1"));
+  await page.evaluate(() => (window.location.hash = "#raster/imagery-and-slope"));
   await expect(page.locator(".app")).toHaveAttribute("data-step", "ras-tiles");
   await page.waitForFunction(() => document.querySelectorAll(".map-compare").length === 0);
   const without = await listeners();
@@ -162,7 +162,7 @@ test("leaving the step takes the second map away: its element, its map, and the 
   expect(without.resize).toBe(withSwipe.resize - 1);
   expect(await second.evaluate((el) => (el as HTMLElement).isConnected)).toBe(false);
   // And back again: one second map, one pair of listeners.
-  await page.evaluate(() => (window.location.hash = "#raster/3"));
+  await page.evaluate(() => (window.location.hash = "#raster/change"));
   await expect(page.locator(".app")).toHaveAttribute("data-step", "ras-change");
   await page.waitForFunction(() => document.querySelectorAll(".map-compare").length === 1);
   expect(await listeners()).toMatchObject({ move: withSwipe.move, resize: withSwipe.resize, compare: 1 });

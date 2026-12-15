@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { clearAppCache, outcomeFailed, outcomeText, type ClearOutcome } from "../cache/clear";
+import { TOAST_MS, toasts, type Toast } from "./toast";
 
 interface Props {
   /** Runs the clear; a seam for tests. */
@@ -12,13 +13,6 @@ interface Props {
   onStepByStep?: (on: boolean) => void;
 }
 
-interface Toast {
-  text: string;
-  failed: boolean;
-}
-
-export const TOAST_MS = 8000;
-
 /**
  * The small "more" menu in the header, beside the theme toggle (the footer has no room for it at 1280 px, and its one-row test pins that). It has a presenter setting, the switch "Build diagrams step by step", and one action, "Clear cache": a confirm, then the server's caches, the browser's cached tiles and the page's own
  * caches are emptied (cache/clear.ts), and a toast says what was cleared. It is a disclosure (a button that shows a panel), so the keyboard needs nothing but
@@ -28,12 +22,11 @@ export function CacheMenu({ clear = clearAppCache, toastMs = TOAST_MS, stepBySte
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [toast, setToast] = useState<Toast | null>(null);
+  const toast = useSyncExternalStore(toasts.subscribe, toasts.get);
   const trigger = useRef<HTMLButtonElement>(null);
   const root = useRef<HTMLSpanElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLDivElement>(null);
-  const timer = useRef<number | undefined>(undefined);
   const panelId = useId();
   const titleId = useId();
   const descId = useId();
@@ -57,13 +50,7 @@ export function CacheMenu({ clear = clearAppCache, toastMs = TOAST_MS, stepBySte
     trigger.current?.focus();
   }, []);
 
-  useEffect(() => () => window.clearTimeout(timer.current), []);
-
-  const show = (t: Toast) => {
-    setToast(t);
-    window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setToast(null), toastMs);
-  };
+  const show = (t: Toast) => toasts.show(t, toastMs);
 
   const run = async () => {
     setBusy(true);
@@ -179,7 +166,20 @@ export function CacheMenu({ clear = clearAppCache, toastMs = TOAST_MS, stepBySte
           {toast && (
             <div className="cache-toast" data-kind={toast.failed ? "failed" : "ok"}>
               <span className="cache-toast-text">{toast.text}</span>
-              <button type="button" className="hl-close" aria-label="Dismiss" onClick={() => setToast(null)}>
+              {toast.action && (
+                <button
+                  type="button"
+                  className="btn cache-toast-action"
+                  onClick={() => {
+                    const run = toast.action!.run;
+                    toasts.clear();
+                    run();
+                  }}
+                >
+                  {toast.action.label}
+                </button>
+              )}
+              <button type="button" className="hl-close" aria-label="Dismiss" onClick={() => toasts.clear()}>
                 &times;
               </button>
             </div>

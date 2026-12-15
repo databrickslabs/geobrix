@@ -4,7 +4,7 @@
 // so a slide looks like the talk, sharper.
 //
 //   pnpm slides                          from the built client and the committed e2e recording (run `pnpm build:client` first)
-//   pnpm slides --url http://localhost:3101/#registration/3   from a running app instead (its origin; the step is set here)
+//   pnpm slides --url http://localhost:3101/#registration/complex-polygon   from a running app instead (its origin; the step is set here)
 //   pnpm slides --theme light            the light theme (default dark)
 //   pnpm slides --out some/folder        another folder (default slides)
 //   pnpm slides --chrome                 keep the act tabs and the footer
@@ -14,6 +14,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
 import { parse } from "yaml";
+import { slug } from "./slug.mjs";
 
 const app = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -33,10 +34,10 @@ const reveals = (s) => (s.kind === "architecture" ? Math.max(1, s.reveals ?? 1) 
 const registration = acts.find((a) => a.id === "registration");
 const mapStep = registration.steps.find((s) => s.id === "reg-complex");
 const architecture = acts.find((a) => a.id === "architecture");
-// [file name, act, step index, key presses to reach the last reveal]
+// [file name, topic, step label in link form, key presses to reach the last reveal]
 const slides = [
-  [`01-${mapStep.id}`, registration.id, registration.steps.indexOf(mapStep), 0],
-  ...architecture.steps.map((s, i) => [`${String(i + 2).padStart(2, "0")}-${s.id}`, architecture.id, i, reveals(s) - 1]),
+  [`01-${mapStep.id}`, registration.id, slug(mapStep.label ?? mapStep.title), 0],
+  ...architecture.steps.map((s, i) => [`${String(i + 2).padStart(2, "0")}-${s.id}`, architecture.id, slug(s.label ?? s.title), reveals(s) - 1]),
 ];
 
 let server;
@@ -71,8 +72,8 @@ try {
   const browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
   const page = await browser.newPage({ viewport: { width: WIDTH, height: HEIGHT }, deviceScaleFactor: SCALE, reducedMotion: "reduce" });
   await page.addInitScript((t) => window.localStorage.setItem("strata-theme", t), theme);
-  for (const [name, act, step, presses] of slides) {
-    await page.goto(`${origin}/${query}#${act}/${step}`);
+  for (const [name, act, label, presses] of slides) {
+    await page.goto(`${origin}/${query}#${act}/${label}`);
     await page.locator(".app").waitFor();
     for (let i = 0; i < presses; i++) {
       const before = await page.locator(".app").getAttribute("data-request");

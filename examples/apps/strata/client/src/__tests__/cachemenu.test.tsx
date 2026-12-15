@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { ClearOutcome } from "../cache/clear";
 import { CacheMenu } from "../shell/CacheMenu";
+import { toasts } from "../shell/toast";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -21,6 +22,7 @@ beforeEach(() => {
   document.body.appendChild(host);
 });
 afterEach(() => {
+  toasts.clear();
   act(() => root.unmount());
   host.remove();
   vi.useRealTimers();
@@ -157,4 +159,14 @@ test("the switch reports the new choice, shows the state in words, and keeps the
   expect(q(".cache-switch-state")!.textContent).toBe("On");
   click(q('[role="switch"]'));
   expect(seen).toEqual([true, false]);
+});
+
+test("a toast may offer one action; it runs once and the toast goes", () => {
+  mount(async () => OK);
+  const run = vi.fn();
+  act(() => toasts.show({ text: "3D terrain is hidden in this cut.", action: { label: "Show it", run } }));
+  expect(q(".cache-toast-text")!.textContent).toBe("3D terrain is hidden in this cut.");
+  click(q(".cache-toast-action"));
+  expect(run).toHaveBeenCalledTimes(1);
+  expect(q(".cache-toast")).toBeNull();
 });

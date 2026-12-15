@@ -19,6 +19,7 @@
 .cache-toast { pointer-events: auto; display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-3) var(--space-4); background: var(--panel); color: var(--text); border: 1px solid var(--border-strong); border-left: 4px solid var(--access-public); border-radius: 10px; box-shadow: 0 8px 24px rgba(0, 0, 0, .35); font-size: var(--fs-2); line-height: 1.4; }
 .cache-toast[data-kind="failed"] { border-left-color: var(--lava); }
 .cache-toast-text { flex: 1; }
+.cache-toast-action { flex: none; padding: 3px 12px; }
 @media (prefers-reduced-motion: no-preference) { .cache-toast { animation: cache-toast-in .18s ease-out; } }
 @keyframes cache-toast-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 

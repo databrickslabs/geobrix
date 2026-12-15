@@ -258,7 +258,7 @@ type Loc = (p: Page) => ReturnType<Page["locator"]>;
 // `focus`: what takes the keyboard focus (the element itself by default); false where the element is a label that cannot be focused.
 const CHROME: { name: string; hash?: string; query?: string; locator: Loc; label: RegExp; focus?: Loc | false; same?: boolean }[] = [
   { name: "a step dot", locator: (p) => p.locator(".dots button.dot").first(), label: /./ },
-  { name: "a minor dot", hash: "#registration/0", locator: (p) => p.locator(".dots button.minor").first(), label: /./ },
+  { name: "a minor dot", hash: "#registration/formats", locator: (p) => p.locator(".dots button.minor").first(), label: /./ },
   { name: "the live switch", locator: (p) => p.locator(".foot button.chip[role=switch]"), label: /R toggles/ },
   { name: "the tile source select", locator: (p) => p.locator(".foot select").first(), label: /^Tiles/ },
   { name: "the basemap select", locator: (p) => p.locator(".foot select").nth(1), label: /Gray follows the theme/ },
@@ -272,7 +272,7 @@ const CHROME: { name: string; hash?: string; query?: string; locator: Loc; label
 for (const c of CHROME) {
   test(`${c.name} has a tooltip on hover and on keyboard focus`, async ({ page }) => {
     const w = watch(page);
-    await openApp(page, { hash: c.hash ?? "#registration/1", query: ["e2e=1", c.query].filter(Boolean).join("&") });
+    await openApp(page, { hash: c.hash ?? "#registration/registry", query: ["e2e=1", c.query].filter(Boolean).join("&") });
     const el = c.locator(page);
     await expect(el).toBeVisible();
     const box = page.locator("#strata-tip");

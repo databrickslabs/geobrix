@@ -20,7 +20,7 @@ async function axeClean(page: Page, label: string) {
 }
 
 test("a diagram node has a marker on it, always, where it has an entry, and one on a node not shown yet appears with it", async ({ page }) => {
-  await openApp(page, { hash: "#raster/0" });
+  await openApp(page, { hash: "#raster/file-references" });
   await expect(mark(page, "operate")).toBeVisible();
   await expect(mark(page, "load")).toBeVisible();
   await expect(mark(page, "table")).toBeVisible();
@@ -39,7 +39,7 @@ test("a diagram node has a marker on it, always, where it has an entry, and one 
 });
 
 test("the marker opens the drawer at the node's entry, with the focus on it; the list moves between components; Escape closes", async ({ page }) => {
-  await openApp(page, { hash: "#raster/0" });
+  await openApp(page, { hash: "#raster/file-references" });
   await mark(page, "operate").focus();
   await expect(mark(page, "operate")).toBeFocused();
   await page.keyboard.press("Enter");
@@ -58,7 +58,7 @@ test("the marker opens the drawer at the node's entry, with the focus on it; the
 });
 
 test("a click on the node itself opens its entry too", async ({ page }) => {
-  await openApp(page, { hash: "#raster/0" });
+  await openApp(page, { hash: "#raster/file-references" });
   await page.locator('[data-target="table"] rect').first().click();
   await expect(dialog(page)).toBeVisible();
   await expect(current(page)).toHaveText("Table");
@@ -66,7 +66,7 @@ test("a click on the node itself opens its entry too", async ({ page }) => {
 });
 
 test("a map layer in the layer list has a marker on hover or focus, which opens its entry", async ({ page }) => {
-  await openApp(page, { hash: "#raster/1" });
+  await openApp(page, { hash: "#raster/imagery-and-slope" });
   const chip = page.locator('.legend-chip[data-layer="slope"]');
   await expect(chip).toBeVisible();
   // Faint at rest, there to be found; full on hover.
@@ -105,7 +105,7 @@ test("a map layer in the layer list has a marker on hover or focus, which opens 
 });
 
 test("a panel figure has a marker on hover, which opens the SQL behind that number", async ({ page }) => {
-  await openApp(page, { hash: "#raster/1" });
+  await openApp(page, { hash: "#raster/imagery-and-slope" });
   const stat = page.locator(".stat").first();
   await expect(stat).toBeVisible();
   const m = stat.locator(".hood-mark");
@@ -127,7 +127,7 @@ test("a panel figure has a marker on hover, which opens the SQL behind that numb
 });
 
 test("the header button opens the drawer at the step, as U does", async ({ page }) => {
-  await openApp(page, { hash: "#raster/1" });
+  await openApp(page, { hash: "#raster/imagery-and-slope" });
   await page.getByRole("button", { name: "Under the hood", exact: true }).click();
   await expect(dialog(page)).toBeVisible();
   await expect(current(page)).toHaveText("This step");
@@ -139,7 +139,7 @@ test("the header button opens the drawer at the step, as U does", async ({ page 
   await page.keyboard.press("u");
   await expect(dialog(page)).toBeHidden();
   // A step with no entry for any component has no markers (its header button still opens the sources of its claims).
-  await page.goto("/?recorded=e2e#registration/3");
+  await page.goto("/?recorded=e2e#registration/complex-polygon");
   await page.locator(".app").waitFor();
   await ready(page);
   await expect(page.locator(".hood-mark")).toHaveCount(0);
@@ -149,8 +149,8 @@ for (const viewport of VIEWPORTS) {
   for (const theme of THEMES) {
     test(`nothing moves and nothing overlaps: ${theme} theme at ${viewport.width}x${viewport.height}`, async ({ page }) => {
       await page.setViewportSize(viewport);
-      await openApp(page, { theme, hash: "#raster/0" });
-      for (const hash of ["#raster/0", "#raster/1", "#raster/2"]) {
+      await openApp(page, { theme, hash: "#raster/file-references" });
+      for (const hash of ["#raster/file-references", "#raster/imagery-and-slope", "#raster/3d-terrain"]) {
         await page.evaluate((h) => (window.location.hash = h), hash);
         await ready(page);
         await page.waitForTimeout(1900);
@@ -183,7 +183,7 @@ for (const viewport of VIEWPORTS) {
 
 for (const theme of THEMES) {
   test(`axe is clean with the markers shown and the drawer open at a component, ${theme} theme`, async ({ page }) => {
-    await openApp(page, { theme, hash: "#raster/0" });
+    await openApp(page, { theme, hash: "#raster/file-references" });
     await page.waitForTimeout(1900);
     await axeClean(page, "diagram with markers");
     await mark(page, "operate").click();
@@ -191,7 +191,7 @@ for (const theme of THEMES) {
     await settledSheet(page);
     await axeClean(page, "drawer at a component");
     await page.keyboard.press("Escape");
-    for (const hash of ["#raster/1", "#raster/2"]) {
+    for (const hash of ["#raster/imagery-and-slope", "#raster/3d-terrain"]) {
       await page.evaluate((h) => (window.location.hash = h), hash);
       await ready(page);
       await page.addStyleTag({ content: ".hood-mark { opacity: 1 !important; }" });
@@ -205,7 +205,7 @@ test("recorded mode sends no step report; going live sends them", async ({ page 
   page.on("request", (r) => {
     if (r.url().includes("/api/rehearse/step")) reports.push(r.postData() ?? "");
   });
-  await openApp(page, { hash: "#raster/0" });
+  await openApp(page, { hash: "#raster/file-references" });
   await press(page, "ArrowRight");
   await press(page, "ArrowRight");
   await press(page, "ArrowRight");

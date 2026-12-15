@@ -1,7 +1,7 @@
 // The whole presenter path, in recorded mode: every step of every act with the right arrow, then back with the left.
 // Each step draws its kind, and none of them needs a scrollbar, at both stage sizes and in both themes.
 import { expect, test, type Page } from "@playwright/test";
-import { openApp, overflows, positions, press, ready, requestOf, THEMES, VIEWPORTS, watch, type Position } from "./helpers";
+import { hashOf, openApp, overflows, positions, press, ready, requestOf, THEMES, VIEWPORTS, watch, type Position } from "./helpers";
 
 const all = positions();
 
@@ -53,7 +53,7 @@ for (const theme of THEMES) {
       }
       // the final step is reached: the last act, its last step, its last reveal
       const last = all[all.length - 1];
-      expect(new URL(page.url()).hash).toBe(`#${last.act}/${steps(last)}`);
+      expect(new URL(page.url()).hash).toBe(hashOf(last.id));
       await expect(page.locator(".app")).toHaveAttribute("data-step", last.id);
 
       for (const p of [...all].reverse().slice(1)) {
@@ -61,19 +61,14 @@ for (const theme of THEMES) {
         await expectKind(page, p);
         await expectNoScroll(page, p);
       }
-      expect(new URL(page.url()).hash).toBe(`#${all[0].act}/0`);
+      expect(new URL(page.url()).hash).toBe(hashOf(all[0].id));
       expect(w.errors, "console errors").toEqual([]);
     });
   }
 }
 
-/** The index of a position's step within its act, for the hash. */
-function steps(p: Position): number {
-  return all.filter((q) => q.act === p.act && q.reveal === q.start).findIndex((q) => q.id === p.id);
-}
-
 test("the right arrow stops at the end and the left arrow at the start", async ({ page }) => {
-  await openApp(page, { hash: `#${all[all.length - 1].act}/${steps(all[all.length - 1])}` });
+  await openApp(page, { hash: hashOf(all[all.length - 1].id) });
   // the last step has a few reveals; pressing past them changes nothing
   for (let i = 0; i < 6; i++) await page.keyboard.press("ArrowRight");
   await ready(page);
@@ -91,7 +86,7 @@ test("in recorded mode the answers come from the recording, and the footer says 
   page.on("response", (r) => {
     if (r.url().includes("/api/") && r.headers()["x-strata-recorded"] === "hit") hits.push(new URL(r.url()).pathname);
   });
-  await openApp(page, { hash: "#registration/1" });
+  await openApp(page, { hash: "#registration/registry" });
   await expect(page.locator(".badge-recorded")).toHaveText("recorded · e2e");
   await expect(page.locator("footer.foot")).toContainText("Recorded");
   await expect.poll(() => hits.some((h) => h.startsWith("/api/analytics/query/registry"))).toBe(true);
@@ -100,7 +95,7 @@ test("in recorded mode the answers come from the recording, and the footer says 
 });
 
 test("the R key switches between recorded and live", async ({ page }) => {
-  await openApp(page, { hash: "#registration/1" });
+  await openApp(page, { hash: "#registration/registry" });
   await expect(page.locator(".badge-recorded")).toBeVisible();
   await page.keyboard.press("r");
   await expect(page.locator(".badge-recorded")).toBeHidden();
@@ -114,7 +109,7 @@ test("a Volume tile stays live in recorded mode, and an engine tile that was not
   page.on("response", (r) => {
     if (/\/api\/tiles\/(volume|dbsql|rt)\//.test(r.url())) sources.push(`${new URL(r.url()).pathname.split("/")[3]}:${r.headers()["x-strata-recorded"] ?? "-"}`);
   });
-  await openApp(page, { hash: "#registration/3" });
+  await openApp(page, { hash: "#registration/complex-polygon" });
   const res = await page.request.get("/api/tiles/rt/vector_basin/7/26/54", { headers: { "x-strata-recorded": "1", "x-strata-recording": "e2e", "x-strata-session": "t" } });
   expect(res.headers()["x-strata-recorded"]).toBe("miss");
   expect(res.headers()["x-strata-source"]).toBe("volume;fallback=not-recorded");

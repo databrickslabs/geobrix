@@ -1,7 +1,9 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useContext, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { ShownCtx } from "../context";
 import { acts, explainers } from "../data";
 import { useScale } from "../scale/context";
 import { fmtCount, fmtTotals, totalsFor } from "../scale/model";
+import { hashFor } from "../shell/hash";
 import { HoodIcon } from "../shell/HoodIcon";
 import { SIDES, type IconName } from "../shell/hoodCard";
 
@@ -54,14 +56,14 @@ export function Figure({ text, tag: Tag, total, delay }: { text: string; tag: "b
   );
 }
 
-/** The first step of the talk: what the showcase is, what it shows act by act, and how much data is in play. The words are in explainers.yaml; the numbers are the scale tables'. */
+/** The first step of the talk: what the showcase is, what it shows topic by topic (the topics the cut shows), and how much data is in play. The words are in explainers.yaml; the numbers are the scale tables'. */
 export function Scenario() {
   const m = useScale();
+  const shown = useContext(ShownCtx) ?? acts;
   const sc = explainers["architecture-scenario"]?.scenario;
   if (!sc) return null;
   const all = m.summary.find((s) => s.act === "all" && s.assetClass === "all");
   const t = fmtTotals(totalsFor(m, "all"));
-  const titleOf = (id: string) => acts.find((a) => a.id === id)?.title ?? id;
   return (
     <div className="scenario" data-state={m.ready ? "ready" : "loading"}>
       <section className="card scn-example" aria-label="The example">
@@ -73,25 +75,28 @@ export function Scenario() {
       <section className="card scn-shows" aria-label="What we will show">
         <p className="kicker-sm">What we will show</p>
         <ol className="scn-list">
-          {sc.shows.map((s, i) => (
-            <li key={s.act} style={{ "--i": i } as CSSProperties}>
-              <a className="scn-row" href={`#${s.act}/0`} data-act={s.act}>
-                <span className="scn-act">
-                  <span className="scn-ico">{ACT_ICON[s.act] ? <HoodIcon name={ACT_ICON[s.act]} size={18} /> : null}</span>
-                  {titleOf(s.act)}
-                </span>
-                <span className="scn-text">{s.text}</span>
-                <span className="scn-tags">
-                  {s.sides.map((side) => (
-                    <span key={side} className="scn-tag" data-side={side}>
-                      <i aria-hidden="true" />
-                      {SIDES[side]}
-                    </span>
-                  ))}
-                </span>
-              </a>
-            </li>
-          ))}
+          {sc.shows
+            .map((s) => ({ s, topic: shown.find((a) => a.id === s.act) }))
+            .filter((x) => x.topic)
+            .map(({ s, topic }, i) => (
+              <li key={s.act} style={{ "--i": i } as CSSProperties}>
+                <a className="scn-row" href={hashFor(topic!, 0)} data-act={s.act}>
+                  <span className="scn-act">
+                    <span className="scn-ico">{ACT_ICON[s.act] ? <HoodIcon name={ACT_ICON[s.act]} size={18} /> : null}</span>
+                    {topic!.title}
+                  </span>
+                  <span className="scn-text">{s.text}</span>
+                  <span className="scn-tags">
+                    {s.sides.map((side) => (
+                      <span key={side} className="scn-tag" data-side={side}>
+                        <i aria-hidden="true" />
+                        {SIDES[side]}
+                      </span>
+                    ))}
+                  </span>
+                </a>
+              </li>
+            ))}
         </ol>
       </section>
       <p className="scn-data" data-scn-data aria-label="The data in play">

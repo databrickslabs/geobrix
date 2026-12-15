@@ -1,15 +1,15 @@
 // axe on one step of each kind, in both themes: no serious or critical violation.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
-import { openApp, positions, press, THEMES } from "./helpers";
+import { openApp, positions, press, THEMES, topicHash } from "./helpers";
 
 const STEPS = [
-  { kind: "scenario panel", hash: "#architecture/0", id: "architecture-scenario" },
-  { kind: "architecture", hash: "#registration/0", id: "reg-formats" },
-  { kind: "map", hash: "#registration/3", id: "reg-complex" },
-  { kind: "panel", hash: "#registration/1", id: "reg-registry" },
-  { kind: "panel over the map", hash: "#raster/1", id: "ras-tiles" },
-  { kind: "wide panel", hash: "#engines/3", id: "eng-compare" },
+  { kind: "scenario panel", hash: "#architecture/scenario", id: "architecture-scenario" },
+  { kind: "architecture", hash: "#registration/formats", id: "reg-formats" },
+  { kind: "map", hash: "#registration/complex-polygon", id: "reg-complex" },
+  { kind: "panel", hash: "#registration/registry", id: "reg-registry" },
+  { kind: "panel over the map", hash: "#raster/imagery-and-slope", id: "ras-tiles" },
+  { kind: "wide panel", hash: "#engines/engine-compare", id: "eng-compare" },
 ] as const;
 
 for (const theme of THEMES) {
@@ -28,7 +28,7 @@ for (const theme of THEMES) {
 
 for (const theme of THEMES) {
   test(`axe: the under the hood drawer and the presenter menu, ${theme} theme`, async ({ page }) => {
-    await openApp(page, { theme, hash: "#registration/1", query: "presenter=1" });
+    await openApp(page, { theme, hash: "#registration/registry", query: "presenter=1" });
     await expect(page.getByRole("dialog", { name: "Presenter menu" })).toBeVisible();
     let results = await new AxeBuilder({ page }).analyze();
     expect(results.violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => v.id)).toEqual([]);
@@ -44,13 +44,13 @@ for (const theme of THEMES) {
 
 for (const theme of THEMES) {
   test(`axe: with a drawn area, the raster step and the engine step, ${theme} theme`, async ({ page }) => {
-    await openApp(page, { theme, hash: "#raster/1" });
+    await openApp(page, { theme, hash: "#raster/imagery-and-slope" });
     await page.locator('.map-layer[data-map-ready="1"]').waitFor({ state: "attached" });
     await page.locator("[data-draw]").click();
     for (const [x, y] of [[560, 200], [940, 200], [940, 440]]) await page.mouse.click(x, y);
     await page.mouse.dblclick(560, 440);
     await expect(page.locator('.aoi-opt[data-aoi="drawn"]')).toHaveAttribute("aria-pressed", "true");
-    for (const hash of ["#raster/1", "#engines/3"]) {
+    for (const hash of ["#raster/imagery-and-slope", "#engines/engine-compare"]) {
       await page.evaluate((h) => (window.location.hash = h), hash);
       await expect(page.locator(".aoi-note")).toContainText("needs live mode");
       const results = await new AxeBuilder({ page }).analyze();
@@ -69,7 +69,7 @@ for (const theme of THEMES) {
     const arch = inAct.filter((p) => p.kind === "architecture");
     if (arch.length === 0) continue;
     test(`axe: every part of every architecture step in the ${act} act, ${theme} theme`, async ({ page }) => {
-      await openApp(page, { theme, hash: `#${act}/0` });
+      await openApp(page, { theme, hash: topicHash(act) });
       for (let i = 0; i < inAct.length; i++) {
         const here = inAct[i];
         await expect(page.locator(".app")).toHaveAttribute("data-step", here.id);

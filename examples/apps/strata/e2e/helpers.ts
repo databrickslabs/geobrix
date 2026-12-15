@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Page, Route } from "@playwright/test";
 import { parse } from "yaml";
+import { slug } from "../scripts/slug.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -10,6 +11,10 @@ export type Kind = "architecture" | "map" | "panel";
 export interface StepDef {
   act: string;
   id: string;
+  /** What the step is called in the footer and the drawer. */
+  title: string;
+  /** What the step is called (its label, else its title): the link and the footer name it. */
+  label: string;
   kind: Kind;
   overMap: boolean;
   reveals: number;
@@ -23,14 +28,14 @@ export interface Position extends StepDef {
 }
 
 interface ActsYaml {
-  acts: { id: string; steps: { id: string; kind: Kind; over_map?: boolean; reveals?: number; reveal_start?: number }[] }[];
+  acts: { id: string; steps: { id: string; title: string; label?: string; kind: Kind; over_map?: boolean; reveals?: number; reveal_start?: number }[] }[];
 }
 
 /** The steps of the act script, in the order the arrow keys walk them. */
 export function steps(): StepDef[] {
   const file = parse(readFileSync(path.resolve(here, "../content/acts.yaml"), "utf8")) as ActsYaml;
   return file.acts.flatMap((a) =>
-    a.steps.map((s) => ({ act: a.id, id: s.id, kind: s.kind, overMap: !!s.over_map, reveals: s.kind === "architecture" ? Math.max(1, s.reveals ?? 1) : 1, start: s.kind === "architecture" ? s.reveal_start ?? 0 : 0 })),
+    a.steps.map((s) => ({ act: a.id, id: s.id, title: s.title, label: s.label ?? s.title, kind: s.kind, overMap: !!s.over_map, reveals: s.kind === "architecture" ? Math.max(1, s.reveals ?? 1) : 1, start: s.kind === "architecture" ? s.reveal_start ?? 0 : 0 })),
   );
 }
 
@@ -129,7 +134,7 @@ export async function openApp(page: Page, o: { theme?: Theme; hash?: string; que
     }
   }, o.theme ?? "dark");
   const first = o.recorded === false ? "" : `recorded=${RECORDING}`;
-  await page.goto(`/?${first}${first && o.query ? "&" : ""}${o.query ?? ""}${o.hash ?? `#${steps()[0].act}/0`}`);
+  await page.goto(`/?${first}${first && o.query ? "&" : ""}${o.query ?? ""}${o.hash ?? hashOf(steps()[0].id)}`);
   await page.locator(".app").waitFor();
   await ready(page);
 }
@@ -245,12 +250,18 @@ export function aoiFacts(name: "hero" | "escarpment") {
   };
 }
 
-/** The hash of a step by its id: `#<act>/<index within the act>`. */
+/** The hash of a step by its id: `#<topic>/<label>`, both in link form, as the app writes it. */
 export function hashOf(id: string): string {
-  const all = steps();
-  const s = all.find((x) => x.id === id);
+  const s = steps().find((x) => x.id === id);
   if (!s) throw new Error(`no step ${id}`);
-  return `#${s.act}/${all.filter((x) => x.act === s.act).findIndex((x) => x.id === id)}`;
+  return `#${s.act}/${slug(s.label)}`;
+}
+
+/** The hash of a topic's first step. */
+export function topicHash(act: string): string {
+  const s = steps().find((x) => x.act === act);
+  if (!s) throw new Error(`no topic ${act}`);
+  return hashOf(s.id);
 }
 
 /** The map steps of the script, with their hash. */

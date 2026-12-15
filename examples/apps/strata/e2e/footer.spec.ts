@@ -1,7 +1,7 @@
 // The footer's step dots: a step that builds in stages has smaller dots after its own, and its dot pulses until it is built.
 import { expect, test, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
-import { openApp, overflows, positions, press, ready, steps, THEMES, VIEWPORTS } from "./helpers";
+import { openApp, overflows, positions, press, ready, steps, THEMES, topicHash, VIEWPORTS } from "./helpers";
 
 /** The act whose footer has the most dots: its steps, and a smaller dot for each stage after the first. */
 /** The stops the arrow keys make in an act: a step that opens at a later stage does not stop at the stages before it. */
@@ -21,7 +21,7 @@ function widestAct(): { act: string; dots: number; first: number } {
 const major = (page: Page, n: number) => page.locator(".dots .dot").nth(n);
 
 test("a step that builds in stages pulses its dot until its last stage, then stops", async ({ page }) => {
-  await openApp(page, { hash: "#registration/0" });
+  await openApp(page, { hash: "#registration/formats" });
   const dot = major(page, 0);
   await expect(dot).toHaveClass(/is-building/);
   await expect(dot).toHaveAttribute("aria-label", /builds in 3 parts, 1 shown/);
@@ -46,7 +46,7 @@ test("a step that builds in stages pulses its dot until its last stage, then sto
 });
 
 test("the pulse runs, and with reduced motion it is a static ring", async ({ page }) => {
-  await openApp(page, { hash: "#registration/0" });
+  await openApp(page, { hash: "#registration/formats" });
   const style = () =>
     major(page, 0).evaluate((el) => {
       const cs = getComputedStyle(el, "::before");
@@ -62,7 +62,7 @@ test("the pulse runs, and with reduced motion it is a static ring", async ({ pag
 });
 
 test("clicking a smaller dot shows that stage, and the pulse follows", async ({ page }) => {
-  await openApp(page, { hash: "#registration/0" });
+  await openApp(page, { hash: "#registration/formats" });
   const body = page.locator(".dg-body");
   const minors = page.locator(".dots .minor");
   await expect(minors.nth(0)).toHaveAttribute("aria-label", /part 2 of 3/);
@@ -92,7 +92,7 @@ test("clicking a smaller dot shows that stage, and the pulse follows", async ({ 
 });
 
 test("Skim in the presenter menu: the arrows pass the skim steps, a dot click still reaches them", async ({ page }) => {
-  await openApp(page, { hash: "#registration/4", query: "presenter=1" });
+  await openApp(page, { hash: "#registration/basin-to-pad", query: "presenter=1" });
   const app = page.locator(".app");
   await expect(app).toHaveAttribute("data-step", "reg-zoom");
   const skimBox = page.getByRole("checkbox", { name: "Skim" });
@@ -133,7 +133,7 @@ test("Skim in the presenter menu: the arrows pass the skim steps, a dot click st
 for (const theme of THEMES) {
   test(`axe is clean: the footer at every stage of the act with the most stages, and the page while the first diagram builds, ${theme} theme`, async ({ page }) => {
     const wide = widestAct();
-    await openApp(page, { theme, hash: `#${wide.act}/0` });
+    await openApp(page, { theme, hash: topicHash(wide.act) });
     const bad = (r: Awaited<ReturnType<AxeBuilder["analyze"]>>) =>
       r.violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(" | ")}`);
     for (let i = 0; i < stopsIn(wide.act); i++) {
@@ -149,7 +149,7 @@ for (const theme of THEMES) {
     await page.setViewportSize(VIEWPORTS[0]);
     const idx = steps().filter((s) => s.act === wide.act);
     expect(wide.dots).toBeGreaterThan(idx.length);
-    await openApp(page, { theme, hash: `#${wide.act}/0` });
+    await openApp(page, { theme, hash: topicHash(wide.act) });
     const rows = () =>
       page.evaluate(() => {
         const foot = document.querySelector("footer.foot") as HTMLElement;
@@ -157,9 +157,9 @@ for (const theme of THEMES) {
         const dots = [...foot.querySelectorAll(".dots > .dot-step")].map((d) => Math.round(d.getBoundingClientRect().top));
         return { height: Math.round(foot.getBoundingClientRect().height), tops, dots, count: foot.querySelectorAll(".dots button").length, right: Math.round(foot.querySelector(".dots")!.getBoundingClientRect().right), width: window.innerWidth };
       });
-    const baseline = (await page.goto(`/?recorded=e2e&timer=1#registration/3`).then(() => ready(page)).then(rows)).height;
+    const baseline = (await page.goto(`/?recorded=e2e&timer=1#registration/complex-polygon`).then(() => ready(page)).then(rows)).height;
     // The timer is on, the presenter's usual state, and the tile latency is shown once a map step has read tiles.
-    await openApp(page, { theme, hash: `#${wide.act}/0`, query: "timer=1" });
+    await openApp(page, { theme, hash: topicHash(wide.act), query: "timer=1" });
     // Every step of the act, every stage: the footer keeps its height, its groups stay on one line, and nothing scrolls.
     for (let i = 0; i < stopsIn(wide.act); i++) {
       const r = await rows();
@@ -187,7 +187,7 @@ for (const theme of THEMES) {
 }
 
 test("the basemap choice and Skim are still there after a reload", async ({ page }) => {
-  await openApp(page, { hash: "#registration/4", query: "presenter=1" });
+  await openApp(page, { hash: "#registration/basin-to-pad", query: "presenter=1" });
   await page.keyboard.press("Escape");
   await page.getByLabel("Basemap").selectOption("topo");
   await expect(page.locator(".map-layer")).toHaveAttribute("data-basemap", "topo");
@@ -212,7 +212,7 @@ test("the basemap choice and Skim are still there after a reload", async ({ page
 });
 
 test("the presenter menu shows the critical path and the full run, and paces the talk against the critical path", async ({ page }) => {
-  await openApp(page, { hash: "#architecture/0", query: "presenter=1&timer=1" });
+  await openApp(page, { hash: "#architecture/scenario", query: "presenter=1&timer=1" });
   const time = page.getByRole("region", { name: "Time", exact: true });
   await expect(time).toContainText("Critical path 31:35 · full run 37:35");
   await expect(time).toContainText("critical path left 31:35");
@@ -225,12 +225,12 @@ test("the presenter menu shows the critical path and the full run, and paces the
   // A skim step in view adds nothing of its own: from reg-types the path left is the same as from the step after it.
   const left = async (hash: string) => {
     await page.evaluate((h) => (window.location.hash = h), hash);
-    await expect(page.locator(".app")).toHaveAttribute("data-step", hash === "#registration/2" ? "reg-types" : "reg-complex");
+    await expect(page.locator(".app")).toHaveAttribute("data-step", hash === "#registration/spatial-type" ? "reg-types" : "reg-complex");
     if (!(await time.isVisible())) await page.keyboard.press("Shift+P");
     return (await time.textContent())!.match(/critical path left (\d+:\d\d)/)![1];
   };
   await page.keyboard.press("Escape");
-  const atSkim = await left("#registration/2");
+  const atSkim = await left("#registration/spatial-type");
   await page.keyboard.press("Escape");
-  expect(await left("#registration/3")).toBe(atSkim);
+  expect(await left("#registration/complex-polygon")).toBe(atSkim);
 });

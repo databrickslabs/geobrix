@@ -64,7 +64,7 @@ for (const [width, height] of SIZES) {
   test(`${width}x${height}: the cards and the strip flow below the heading, inside the stage, with no scroll`, async ({ page }) => {
     const w = watch(page);
     await page.setViewportSize({ width, height });
-    await openApp(page, { hash: "#architecture/0" });
+    await openApp(page, { hash: "#architecture/scenario" });
     await expect(page.locator(".scn-row")).toHaveCount(6);
     const m = await measure(page);
     if (shots) await page.screenshot({ path: path.join(shots, `${process.env.SCN_TAG ?? "now"}-${width}x${height}.png`) });

@@ -48,7 +48,7 @@ No GeoBrix format is read or written in the code of this example.
 
 The footer's dots are the steps of the act. By default every diagram opens fully built, so each step is one dot and the arrows go from step to step. The ⋯ menu in the header has a **Build diagrams step by step** switch (off by default, kept in the browser across a reload and through Clear cache): on, a step that builds in parts has a smaller dot for each part after the first (click one to jump to that part), the arrows build it a part at a time, and its own dot pulses until it is fully built. The presenter menu (Shift+P) has a Skim switch (kept in the browser across a reload): while it is on, the arrows skip the steps that `content/acts.yaml` marks `skim: true`; a dot click, E and U still reach them.
 
-The URL hash (`#act/step`) follows the current step, so a link opens that step.
+The URL hash follows the current step as `#<topic>/<step>`, both as the viewer reads them in link form (`#raster/3d-terrain`, `#engines/app-serving`), so a link opens that step. A link to a step the cut hides opens the next shown step, with a note and a **Show it** button; a step name the topic does not have opens the topic's first step and says so.
 
 ## Content
 

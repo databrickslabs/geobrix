@@ -14,7 +14,7 @@ test("the raster stats open on the steep lease, follow the lease chosen, and the
   page.on("response", (r) => {
     if (r.url().includes("/api/analytics/query/aoi_stats_preset") && r.headers()["x-strata-recorded"] === "hit") hits.push(r.url());
   });
-  await openApp(page, { hash: "#raster/1" });
+  await openApp(page, { hash: "#raster/imagery-and-slope" });
   const values = page.locator(".aoi-stats .stat-value");
   // The step is about the escarpment, where the ground is steep: it comes up on Lease B.
   await expect(page.locator('.aoi-opt[data-aoi="escarpment"]')).toHaveAttribute("aria-pressed", "true");
@@ -36,7 +36,7 @@ test("the raster stats open on the steep lease, follow the lease chosen, and the
 });
 
 test("the engine step has the switch too, and the report says which lease it ran for", async ({ page }) => {
-  await openApp(page, { hash: "#engines/3" });
+  await openApp(page, { hash: "#engines/engine-compare" });
   await expect(page.locator('.aoi-opt[data-aoi="hero"]')).toHaveAttribute("aria-pressed", "true");
   await page.locator('.aoi-opt[data-aoi="escarpment"]').click();
   await page.locator("button.btn", { hasText: /Run the report/ }).click();
@@ -50,7 +50,7 @@ test("the simulated users and the wells layer follow the lease", async ({ page }
   page.on("request", (r) => {
     if (r.url().endsWith("/api/engines/burst")) bursts.push(r.postData() ?? "");
   });
-  await openApp(page, { hash: "#engines/3" });
+  await openApp(page, { hash: "#engines/engine-compare" });
   await page.locator('.aoi-opt[data-aoi="escarpment"]').click();
   await expect(page.locator(".engine-rt")).toContainText("inside Lease B: Pecos breaks");
   await page.locator("button.btn", { hasText: /Start the burst/ }).click();
@@ -58,23 +58,23 @@ test("the simulated users and the wells layer follow the lease", async ({ page }
   expect(JSON.parse(bursts[0])).toMatchObject({ aoi_name: "escarpment" });
 
   // The engine map: the camera is on the lease, and the wells layer holds the lease's wells.
-  await page.evaluate(() => (window.location.hash = "#engines/4"));
+  await page.evaluate(() => (window.location.hash = "#engines/engine-tiles"));
   await expect(page.locator(".app")).toHaveAttribute("data-step", "eng-tiles");
   await expect.poll(async () => Number((await page.locator(".map-layer").getAttribute("data-center"))!.split(",")[0])).toBeCloseTo(LEASE_B.centre[0], 2);
   await expect(page.locator(".map-layer")).toHaveAttribute("data-zoom", "12");
   await expect(page.locator(".map-layer")).toHaveAttribute("data-wells", String(LEASE_B.wells));
 
-  await page.evaluate(() => (window.location.hash = "#engines/3"));
+  await page.evaluate(() => (window.location.hash = "#engines/engine-compare"));
   await page.locator('.aoi-opt[data-aoi="hero"]').click();
-  await page.evaluate(() => (window.location.hash = "#engines/4"));
+  await page.evaluate(() => (window.location.hash = "#engines/engine-tiles"));
   await expect(page.locator(".map-layer")).toHaveAttribute("data-wells", String(HERO.wells));
 });
 
 test("the choice carries from the stats step to the engine step", async ({ page }) => {
-  await openApp(page, { hash: "#raster/1" });
+  await openApp(page, { hash: "#raster/imagery-and-slope" });
   await page.locator('.aoi-opt[data-aoi="escarpment"]').click();
   await expect(page.locator(".aoi-stats .stat-value").first()).toHaveText(LEASE_B.steepAcres);
-  for (const hash of ["#telemetry/0", "#engines/3"]) await page.evaluate((h) => (window.location.hash = h), hash);
+  for (const hash of ["#telemetry/zerobus", "#engines/engine-compare"]) await page.evaluate((h) => (window.location.hash = h), hash);
   await expect(page.locator(".app")).toHaveAttribute("data-step", "eng-compare");
   await expect(page.locator('.aoi-opt[data-aoi="escarpment"]')).toHaveAttribute("aria-pressed", "true");
 });
@@ -100,7 +100,7 @@ test.describe("drawing an area", () => {
       if (r.method() === "POST" && /\/api\/engines\/(screen|burst)$/.test(r.url())) bodies.push({ url: r.url(), body: r.postData() ?? "" });
     });
     await page.request.get("/dev/engine?screen=2500");
-    await openApp(page, { hash: "#raster/1" });
+    await openApp(page, { hash: "#raster/imagery-and-slope" });
     await page.locator('.map-layer[data-map-ready="1"]').waitFor({ state: "attached" });
 
     // While drawing the arrows belong to the map: the step stays; Esc ends the drawing and keeps nothing.
@@ -124,19 +124,19 @@ test.describe("drawing an area", () => {
     await page.locator('.aoi-opt[data-aoi="drawn"]').click();
 
     // The engine step with the longest note (recorded mode, drawn area) still fits the stage.
-    await page.evaluate(() => (window.location.hash = "#engines/3"));
+    await page.evaluate(() => (window.location.hash = "#engines/engine-compare"));
     await expect(page.locator(".app")).toHaveAttribute("data-step", "eng-compare");
     await ready(page);
     await expect(page.locator(".aoi-note")).toContainText("needs live mode");
     expect(await overflows(page)).toEqual([]);
-    await page.evaluate(() => (window.location.hash = "#raster/1"));
+    await page.evaluate(() => (window.location.hash = "#raster/imagery-and-slope"));
     await expect(page.locator(".app")).toHaveAttribute("data-step", "ras-tiles");
 
     // Live mode: the report reads the rasters live and says so while it runs.
     await page.keyboard.press("r");
     await expect(page.getByRole("switch", { name: "Live" })).toBeVisible();
     await expect(page.locator(".aoi-note", { hasText: "needs live mode" })).toHaveCount(0);
-    await page.evaluate(() => (window.location.hash = "#engines/3"));
+    await page.evaluate(() => (window.location.hash = "#engines/engine-compare"));
     await expect(page.locator(".app")).toHaveAttribute("data-step", "eng-compare");
     await expect(page.locator('.aoi-opt[data-aoi="drawn"]')).toHaveAttribute("aria-pressed", "true");
     // The drawn area's rows fit the stage: no scrollbar.
@@ -158,7 +158,7 @@ test.describe("drawing an area", () => {
 
     // The agent's lease question has no button for a drawn area, and names the lease again once one is picked.
     await page.locator('.aoi-opt[data-aoi="escarpment"]').click();
-    await page.evaluate(() => (window.location.hash = "#agent/0"));
+    await page.evaluate(() => (window.location.hash = "#agent/genie"));
     await expect(page.locator(".app")).toHaveAttribute("data-step", "agent-genie");
     await page.locator("button.btn", { hasText: /Ask it for this lease/ }).click();
     await expect(page.locator(".agent textarea")).toHaveValue("New pads on Lease B: Pecos breaks since 2012 with no well within 100 m, and how far is each from the nearest pipeline?");
@@ -167,7 +167,7 @@ test.describe("drawing an area", () => {
   });
 
   test("the keys: Enter on the focused button is the button's, the drawer keeps its Esc, and the states fit the stage", async ({ page }) => {
-    await openApp(page, { hash: "#raster/1" });
+    await openApp(page, { hash: "#raster/imagery-and-slope" });
     await page.locator('.map-layer[data-map-ready="1"]').waitFor({ state: "attached" });
     // From the keyboard: Enter on the button starts the tool, and Enter again is the button's (it stops), not "finish".
     await page.locator("[data-draw]").focus();
@@ -206,7 +206,7 @@ test.describe("drawing an area", () => {
   });
 
   test("on the engine map the caption and the overlay card let corners through to the map", async ({ page }) => {
-    await openApp(page, { hash: "#engines/4" });
+    await openApp(page, { hash: "#engines/engine-tiles" });
     await page.locator('.map-layer[data-map-ready="1"]').waitFor({ state: "attached" });
     await page.locator("[data-draw]").click();
     // One corner under the overlay card (top right), one under the caption (bottom left), and two on the open map.
@@ -227,7 +227,7 @@ test.describe("drawing an area", () => {
   });
 
   test("the engine map shows the drawn area's wells and the draw tool", async ({ page }) => {
-    await openApp(page, { hash: "#engines/4" });
+    await openApp(page, { hash: "#engines/engine-tiles" });
     await page.locator('.map-layer[data-map-ready="1"]').waitFor({ state: "attached" });
     await expect(page.locator(".aoi-overlay [data-draw]")).toBeVisible();
     await drawLease(page);
@@ -245,7 +245,7 @@ for (const stage of [{ width: 1280, height: 720 }, { width: 1920, height: 1080 }
   for (const lease of ["escarpment", "hero"] as const) {
     test(`the stats step shows ${lease === "hero" ? "Lease A" : "Lease B"} whole, clear of the card and the legend, with the lake to its west, at ${stage.width} wide`, async ({ page }) => {
       await page.setViewportSize(stage);
-      await openApp(page, { hash: "#raster/1", query: "e2e=1" });
+      await openApp(page, { hash: "#raster/imagery-and-slope", query: "e2e=1" });
       await page.locator('.map-layer[data-map-ready="1"]').waitFor({ state: "attached" });
       await page.locator(`.aoi-opt[data-aoi="${lease}"]`).click();
       await page.waitForFunction(() => !!(window as unknown as { __strataMap?: { isMoving(): boolean } }).__strataMap && !(window as unknown as { __strataMap: { isMoving(): boolean } }).__strataMap.isMoving());

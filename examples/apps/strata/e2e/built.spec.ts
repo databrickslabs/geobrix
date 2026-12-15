@@ -17,7 +17,7 @@ const building = () => {
 
 test("every step that builds in stages opens fully built: the last stage, no small dots, no part counter", async ({ page }) => {
   expect(building().length).toBeGreaterThanOrEqual(10);
-  await openApp(page, { stepByStep: false, hash: "#architecture/0" });
+  await openApp(page, { stepByStep: false, hash: "#architecture/scenario" });
   for (const s of building()) {
     await page.evaluate((h) => (window.location.hash = h), hashOf(s.id));
     await expect(page.locator(".app")).toHaveAttribute("data-step", s.id);

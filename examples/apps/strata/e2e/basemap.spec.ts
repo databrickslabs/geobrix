@@ -18,7 +18,7 @@ async function expectUnderneath(page: Page, id: string) {
 for (const theme of THEMES) {
   test(`the ${theme} theme has its gray canvas under every data layer`, async ({ page }) => {
     const provider = await routeProvider(page);
-    await openApp(page, { theme, hash: "#registration/4" });
+    await openApp(page, { theme, hash: "#registration/basin-to-pad" });
     const id = theme === "light" ? "light" : "dark";
     await expectUnderneath(page, id);
     await expect(page.locator(".map-layer")).toHaveAttribute("data-basemap", id);
@@ -37,7 +37,7 @@ for (const theme of THEMES) {
 
 test("the theme switch swaps the gray canvas", async ({ page }) => {
   const provider = await routeProvider(page);
-  await openApp(page, { theme: "dark", hash: "#registration/4" });
+  await openApp(page, { theme: "dark", hash: "#registration/basin-to-pad" });
   await expectUnderneath(page, "dark");
   await page.getByRole("button", { name: "Switch to light theme" }).click();
   await expectUnderneath(page, "light");
@@ -48,7 +48,7 @@ test("the theme switch swaps the gray canvas", async ({ page }) => {
 
 test("the toggle switches to imagery and topo; the choice stays through a theme change; gray follows the theme again", async ({ page }) => {
   const provider = await routeProvider(page);
-  await openApp(page, { theme: "dark", hash: "#registration/4" });
+  await openApp(page, { theme: "dark", hash: "#registration/basin-to-pad" });
   const select = page.getByLabel("Basemap");
   await expect(select).toHaveValue("gray");
   // Keyboard: the select is in the tab order, and a choice hands the keys back to the steps.
@@ -79,7 +79,7 @@ test("the toggle switches to imagery and topo; the choice stays through a theme 
 });
 
 test("the credit is the provider's, and it changes with the basemap", async ({ page }) => {
-  await openApp(page, { theme: "dark", hash: "#registration/4" });
+  await openApp(page, { theme: "dark", hash: "#registration/basin-to-pad" });
   const credit = page.locator(".map-layer .maplibregl-ctrl-attrib").first();
   await expect(credit).toContainText("Powered by Esri");
   await expect(credit.getByRole("link", { name: "Esri" })).toHaveAttribute("href", "https://www.esri.com");
@@ -96,10 +96,10 @@ const CREDIT: Record<string, string> = { gray: "Esri, HERE, Garmin", topo: "Inte
 
 // The steps where the map is in view with something else on it.
 const MAP_STEPS = [
-  { hash: "#registration/3", id: "reg-complex" },
-  { hash: "#raster/1", id: "ras-tiles" },
-  { hash: "#telemetry/1", id: "tel-replay" },
-  { hash: "#engines/4", id: "eng-tiles" },
+  { hash: "#registration/complex-polygon", id: "reg-complex" },
+  { hash: "#raster/imagery-and-slope", id: "ras-tiles" },
+  { hash: "#telemetry/replay", id: "tel-replay" },
+  { hash: "#engines/engine-tiles", id: "eng-tiles" },
 ];
 
 // A step with the NAIP photo has the Esri photo under it where the gray canvas would be, so its credit is the photo's (see underPhoto in map/basemap.ts).
@@ -164,7 +164,7 @@ test("with the provider out of reach the map is the stage background and the dat
     if (m.type() === "warning") warnings.push(m.text());
   });
   const provider = await routeProvider(page, { blocked: true });
-  await openApp(page, { theme: "dark", hash: "#registration/4", blockProvider: true });
+  await openApp(page, { theme: "dark", hash: "#registration/basin-to-pad", blockProvider: true });
   // The data layers are drawn (openApp waits for them), the basemap layer is there, and nothing says the map failed.
   await expectUnderneath(page, "dark");
   await expect(page.locator(".map-layer")).not.toHaveAttribute("data-applied", "");
@@ -190,7 +190,7 @@ test("with the provider out of reach the map is the stage background and the dat
 
 test("a provider that did not answer is left alone for the pause, even when it is back", async ({ page }) => {
   const provider = await routeProvider(page, { blocked: true });
-  await openApp(page, { theme: "dark", hash: "#registration/4", blockProvider: true });
+  await openApp(page, { theme: "dark", hash: "#registration/basin-to-pad", blockProvider: true });
   await expectUnderneath(page, "dark");
   provider.serve();
   // Not asked again while it is paused (30 s): a basemap change is a new source, and its tiles come back clear with no request.

@@ -3,7 +3,7 @@
 // checks the result: no word under the floor, no two words on top of each other, none hanging out of the card it sits in.
 import { expect, test, type Page } from "@playwright/test";
 import { AVAILABLE, PREVIEW } from "../client/src/diagrams/whatsNewItems";
-import { openApp, positions, press, VIEWPORTS, watch } from "./helpers";
+import { openApp, positions, press, topicHash, VIEWPORTS, watch } from "./helpers";
 
 /** The words that name a product, a function, a concept or a badge in the last part of each redesigned drawing: every one is drawn, whole. */
 const MUST_SHOW: Record<string, string[]> = {
@@ -108,7 +108,7 @@ for (const built of [false, true]) {
       const crossing: string[] = [];
       for (const act of acts) {
         const inAct = all.filter((p) => p.act === act);
-        await openApp(page, { hash: `#${act}/0`, query: "reduce=1", stepByStep: !built });
+        await openApp(page, { hash: topicHash(act), query: "reduce=1", stepByStep: !built });
         for (let i = 0; i < inAct.length; i++) {
           const here = inAct[i];
           await expect(page.locator(".app")).toHaveAttribute("data-step", here.id);

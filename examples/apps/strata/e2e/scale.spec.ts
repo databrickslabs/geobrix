@@ -20,7 +20,7 @@ const allRow = (act: string) => summary.find((s) => s.act === (summary.some((x) 
 
 test("the chip of each act says its total size, rows and files, and a click opens the breakdown by asset class", async ({ page }) => {
   const w = watch(page);
-  for (const [act, hash] of [["registration", "#registration/0"], ["raster", "#raster/0"], ["telemetry", "#telemetry/0"]] as const) {
+  for (const [act, hash] of [["registration", "#registration/formats"], ["raster", "#raster/file-references"], ["telemetry", "#telemetry/zerobus"]] as const) {
     await openApp(page, { hash });
     const row = allRow(act);
     const want = fmtTotals({ bytes: Number(row.bytes), rows: Number(row.rows), files: Number(row.files) });
@@ -46,7 +46,7 @@ test("the top bar holds its tabs, its chips and the longest mode chip in one row
   await page.setViewportSize({ width: 1280, height: 720 });
   // A local live run that may write has the longest chip.
   await page.route("**/api/mode", (r) => r.fulfill({ json: { mode: "local-live", readOnly: false } }));
-  await openApp(page, { hash: "#registration/3" });
+  await openApp(page, { hash: "#registration/complex-polygon" });
   await expect(page.locator(".chrome-row")).toContainText("Local · live (dev workspace) · writes on");
   const m = await page.locator(".chrome-row").evaluate((row) => {
     const r = row.getBoundingClientRect();
@@ -65,7 +65,7 @@ test("the architecture chip shows the whole demo, raster included, and the other
   await expect(page.locator(".data-chip-label")).toHaveText("Data in play");
   await expect(page.locator('.data-chip [data-total="size"]')).toHaveText(want.size);
   await expect(page.locator('.scale-body tbody tr[data-class="raster"]')).toBeVisible();
-  await openApp(page, { hash: "#registration/0" });
+  await openApp(page, { hash: "#registration/formats" });
   await expect(page.locator('.data-chip [data-total="size"]')).not.toHaveText(want.size);
 });
 

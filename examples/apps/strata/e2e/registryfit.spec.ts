@@ -14,7 +14,7 @@ for (const [width, height] of SIZES) {
       const w = watch(page);
       await page.setViewportSize({ width, height });
       // Not recorded: the fixture server answers with the 11 rows of fixtures/queries/registry.json (the recording the other specs play has fewer).
-      await openApp(page, { theme, hash: "#registration/1", recorded: false });
+      await openApp(page, { theme, hash: "#registration/registry", recorded: false });
       await expect(page.locator(".app")).toHaveAttribute("data-step", "reg-registry");
       const table = page.locator(".registry table");
       await expect(table.locator("tbody.table-group")).toHaveCount(6);
@@ -59,7 +59,7 @@ for (const [width, height] of SIZES) {
 }
 
 test("the registry is a real table: every body row starts with a row header, and the scroll region can be tabbed to", async ({ page }) => {
-  await openApp(page, { hash: "#registration/1", recorded: false });
+  await openApp(page, { hash: "#registration/registry", recorded: false });
   const bad = await page.evaluate(() =>
     [...document.querySelectorAll(".registry tbody tr")].filter((tr) => {
       const first = tr.firstElementChild as HTMLElement;

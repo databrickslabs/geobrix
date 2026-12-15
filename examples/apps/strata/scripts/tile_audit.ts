@@ -17,6 +17,7 @@ import { chromium } from "@playwright/test";
 import { parse } from "yaml";
 import { TILE_LOG } from "../e2e/tileLog";
 import { tileZxy } from "../server/tiles/tileId";
+import { slug } from "./slug.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const args = Object.fromEntries(
@@ -30,11 +31,11 @@ const PASSES = Number(args.passes ?? 1);
 const LOCAL = /localhost|127\.0\.0\.1/.test(BASE) && !args.live;
 
 const acts = parse(readFileSync(path.resolve(here, "../content/acts.yaml"), "utf8")).acts;
-const flat = acts.flatMap((a) => a.steps.map((s) => ({ act: a.id, id: s.id })));
+const flat = acts.flatMap((a) => a.steps.map((s) => ({ act: a.id, id: s.id, label: s.label ?? s.title })));
 const hashOf = (id) => {
   const s = flat.find((x) => x.id === id);
   if (!s) throw new Error(`no step ${id}`);
-  return `#${s.act}/${flat.filter((x) => x.act === s.act).findIndex((x) => x.id === id)}`;
+  return `#${s.act}/${slug(s.label)}`;
 };
 
 function bearer() {

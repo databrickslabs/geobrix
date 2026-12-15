@@ -5,10 +5,13 @@ import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
+import { ShownCtx } from "../context";
 import { acts, explainers } from "../data";
 import { Scenario } from "../panels/Scenario";
 import { ScaleCtx } from "../scale/context";
 import { buildScale, EMPTY_SCALE, fmtCount, fmtTotals } from "../scale/model";
+import { applyCut } from "../shell/cut";
+import { hashFor } from "../shell/hash";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fx = (name: string): Record<string, unknown>[] => JSON.parse(readFileSync(resolve(here, "../../../fixtures/queries", `${name}.json`), "utf8"));
@@ -26,16 +29,25 @@ describe("the scenario step", () => {
     expect(step.seconds).toBeLessThanOrEqual(45);
   });
 
-  test("a line for each act, in the running order, each linking to its act and tagged with a side", () => {
+  test("a line for each act, in the running order, each linking to the first step of its topic and tagged with a side", () => {
     expect(sc.shows.map((s) => s.act)).toEqual(acts.map((a) => a.id));
     const out = html();
     for (const s of sc.shows) {
-      expect(out).toContain(`href="#${s.act}/0"`);
+      expect(out).toContain(`href="${hashFor(acts.find((a) => a.id === s.act)!, 0)}"`);
       expect(out).toContain(s.text);
       expect(s.sides.length).toBeGreaterThan(0);
     }
+    expect(out).toContain('href="#raster/file-references"');
     expect(out).toContain("Databricks");
     expect(out).toContain("GeoBrix");
+  });
+
+  test("a topic the cut hides has no line, and a line links to the first step the cut shows", () => {
+    const shown = applyCut(acts, { hidden: new Set(["tel-zerobus", "tel-replay", "tel-variant", "ras-file"]) });
+    const out = renderToStaticMarkup(createElement(ShownCtx.Provider, { value: shown }, createElement(ScaleCtx.Provider, { value: model }, createElement(Scenario))));
+    expect(out).not.toContain('data-act="telemetry"');
+    expect(out).toContain('href="#raster/imagery-and-slope"');
+    expect((out.match(/class="scn-row"/g) ?? []).length).toBe(5);
   });
 
   test("the words are a showcase: no customer, persona or single question, one line on other businesses", () => {

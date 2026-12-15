@@ -14,7 +14,7 @@ for (const theme of THEMES) {
     }) => {
       const w = watch(page);
       const hero = aoiFacts("hero");
-      await openApp(page, { theme, hash: "#registration/4", query: "e2e=1" });
+      await openApp(page, { theme, hash: "#registration/basin-to-pad", query: "e2e=1" });
       await page.waitForFunction(
         () => !!(window as unknown as { __strataMap?: unknown }).__strataMap,
       );

@@ -45,7 +45,7 @@ test("the terrain step lifts the ground from terrain-RGB tiles, tilted and turne
 test("the terrain is gone on the next step, and the map is flat again", async ({ page }) => {
   await openApp(page, { hash: hashOf("ras-terrain"), query: "e2e=1" });
   await page.waitForFunction(() => !!(window as unknown as { __strataMap?: Mlmap }).__strataMap?.getTerrain());
-  await page.evaluate(() => (window.location.hash = "#raster/1"));
+  await page.evaluate(() => (window.location.hash = "#raster/imagery-and-slope"));
   await expect(page.locator(".app")).toHaveAttribute("data-step", "ras-tiles");
   await page.waitForFunction(() => (window as unknown as { __strataMap: Mlmap }).__strataMap.getTerrain() === null);
   await expect(page.getByRole("group", { name: "Tilt and turn the map" })).toHaveCount(0);

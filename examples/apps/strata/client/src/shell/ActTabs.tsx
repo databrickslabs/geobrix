@@ -1,6 +1,7 @@
 import type { Act } from "./types";
 import { DataChip } from "../scale/ScaleViews";
 import { CacheMenu } from "./CacheMenu";
+import { hashFor } from "./hash";
 import { ModeChip } from "./ModeChip";
 import { type Theme } from "./Theme";
 
@@ -18,14 +19,14 @@ export function ActTabs({ acts, active, theme, onToggleTheme, stepByStep, onStep
   return (
     <header className="chrome">
       <div className="chrome-row wrap">
-        <a className="brand" href={`#${acts[0].id}/0`} data-tip={"Strata\nBack to the first step"}>
+        <a className="brand" href={hashFor(acts[0], 0)} data-tip={"Strata\nBack to the first step"}>
           <span className="brand-mark">&#9670;</span> Strata
         </a>
         <nav className="tabs" aria-label="Acts">
           <ul>
             {acts.map((a) => (
               <li key={a.id}>
-                <a href={`#${a.id}/0`} aria-current={a.id === active ? "page" : undefined} data-tip={`${a.title}\n${a.steps.length} ${a.steps.length === 1 ? "step" : "steps"}`}>
+                <a href={hashFor(a, 0)} aria-current={a.id === active ? "page" : undefined} data-tip={`${a.title}\n${a.steps.length} ${a.steps.length === 1 ? "step" : "steps"}`}>
                   {a.title}
                 </a>
               </li>

@@ -2,7 +2,7 @@
 // How the 3D terrain step performs: the frame time while the map is tilted and turned, and the tiles it asked for. Run it against a server that holds the
 // real tiles (the dev server with STRATA_PMTILES_DIR, or a deployed app), with a browser that has a GPU:
 //
-//   node scripts/measure_terrain.mjs [--base http://localhost:3199] [--hash "#raster/2"] [--query "recorded=e2e&e2e=1"] [--swiftshader]
+//   node scripts/measure_terrain.mjs [--base http://localhost:3199] [--hash "#raster/3d-terrain"] [--query "recorded=e2e&e2e=1"] [--swiftshader]
 //
 // It opens the step, waits for the tiles to settle, then pitches 60 -> 20 -> 70 and turns 0 -> 90 -> 0 over about 6 s, and prints the median and
 // 95th-percentile frame time, the frames over 33 ms, and the tile requests made. Software rendering (--swiftshader) is for a smoke test only: its times are not the GPU's.
@@ -13,7 +13,7 @@ const arg = (name, fallback) => {
   return i > 0 && process.argv[i + 1] && !process.argv[i + 1].startsWith("--") ? process.argv[i + 1] : fallback;
 };
 const base = arg("base", "http://localhost:3199");
-const hash = arg("hash", "#raster/2");
+const hash = arg("hash", "#raster/3d-terrain");
 const query = arg("query", "recorded=e2e&e2e=1");
 const soft = process.argv.includes("--swiftshader");
 

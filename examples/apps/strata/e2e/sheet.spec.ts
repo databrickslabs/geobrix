@@ -2,19 +2,12 @@
 // but the code, nothing runs off the sheet; it slides in over the stage; Escape closes it and the focus goes back to the marker.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
-import { openApp, ready, steps as scriptSteps, THEMES, VIEWPORTS } from "./helpers";
+import { hashOf, openApp, ready, steps as scriptSteps, THEMES, VIEWPORTS } from "./helpers";
 
 const sheet = (page: Page) => page.locator("dialog.hood-sheet");
 
-/** The step's position in its act, for the hash. */
-const all = (() => {
-  const byAct: Record<string, number> = {};
-  return scriptSteps().map((s) => {
-    const i = byAct[s.act] ?? 0;
-    byAct[s.act] = i + 1;
-    return { ...s, hash: `#${s.act}/${i}` };
-  });
-})();
+/** The step's hash. */
+const all = scriptSteps().map((s) => ({ ...s, hash: hashOf(s.id) }));
 
 async function settled(page: Page) {
   await page.evaluate(() => Promise.all((document.querySelector("dialog.hood-sheet")?.getAnimations() ?? []).map((a) => a.finished.catch(() => undefined))));
@@ -84,7 +77,7 @@ for (const viewport of VIEWPORTS) {
     test(`every card of every step fits the sheet: ${theme} theme at ${viewport.width}x${viewport.height}`, async ({ page }) => {
       test.setTimeout(480_000);
       await page.setViewportSize(viewport);
-      await openApp(page, { theme, hash: "#registration/3" });
+      await openApp(page, { theme, hash: "#registration/complex-polygon" });
       const seen: string[] = [];
       for (const s of all) {
         await page.evaluate((h) => (window.location.hash = h), s.hash);
@@ -121,7 +114,7 @@ for (const viewport of VIEWPORTS) {
 }
 
 test("Escape closes the sheet and the focus goes back to the marker that opened it", async ({ page }) => {
-  await openApp(page, { hash: "#raster/0" });
+  await openApp(page, { hash: "#raster/file-references" });
   const marker = page.locator('.hood-mark[data-target-of="operate"]');
   await marker.focus();
   await page.keyboard.press("Enter");
@@ -131,7 +124,7 @@ test("Escape closes the sheet and the focus goes back to the marker that opened 
   await expect(sheet(page)).toBeHidden();
   await expect(marker).toBeFocused();
   // A panel figure's marker too.
-  await page.evaluate(() => (window.location.hash = "#raster/1"));
+  await page.evaluate(() => (window.location.hash = "#raster/imagery-and-slope"));
   await ready(page);
   const m = page.locator(".stat").first().locator(".hood-mark");
   await m.focus();
@@ -142,7 +135,7 @@ test("Escape closes the sheet and the focus goes back to the marker that opened 
 });
 
 test("the sheet slides in over the stage in about 200 ms, and does not move under reduced motion", async ({ page }) => {
-  await openApp(page, { hash: "#raster/0" });
+  await openApp(page, { hash: "#raster/file-references" });
   await page.keyboard.press("u");
   await expect(sheet(page)).toBeVisible();
   const anim = await sheet(page).evaluate((d) => {
@@ -161,7 +154,7 @@ test("the sheet slides in over the stage in about 200 ms, and does not move unde
 
 test("the two sides of the line are told apart by colour, in both themes", async ({ page }) => {
   for (const theme of THEMES) {
-    await openApp(page, { theme, hash: "#raster/0" });
+    await openApp(page, { theme, hash: "#raster/file-references" });
     await page.keyboard.press("u");
     await expect(sheet(page)).toBeVisible();
     await settled(page);

@@ -1,7 +1,7 @@
 // The "Data in play" popover of the top bar holds everything it says: no cell, row or line sticks out of its box, it never scrolls
 // sideways, and it stays inside the window, at both screen sizes and in both themes, for every act.
 import { expect, test, type Page } from "@playwright/test";
-import { openApp, steps, THEMES, VIEWPORTS, watch } from "./helpers";
+import { openApp, steps, THEMES, topicHash, VIEWPORTS, watch } from "./helpers";
 
 const ACTS = [...new Set(steps().map((s) => s.act))];
 
@@ -26,7 +26,7 @@ for (const vp of VIEWPORTS) {
       const w = watch(page);
       await page.setViewportSize(vp);
       for (const act of ACTS) {
-        await openApp(page, { theme, hash: `#${act}/0` });
+        await openApp(page, { theme, hash: topicHash(act) });
         await page.locator(".data-chip").click();
         await expect(page.locator("#data-in-play")).toBeVisible();
         const m = await measure(page);
@@ -45,7 +45,7 @@ for (const vp of VIEWPORTS) {
 
 test("a long label and a long note wrap inside the popover, which stops growing at its largest width", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
-  await openApp(page, { hash: "#architecture/0" });
+  await openApp(page, { hash: "#architecture/scenario" });
   await page.locator(".data-chip").click();
   await expect(page.locator("#data-in-play")).toBeVisible();
   const before = await measure(page);

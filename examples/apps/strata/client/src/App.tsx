@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { aoiChoice, chooseLease, currentDrawn, drawnAoi, stepView, wellsAoiWkt } from "./aoi";
 import { attachDrawKeys, drawSession, pageOverlayOpen } from "./draw/session";
-import { StrataCtx } from "./context";
+import { ShownCtx, StrataCtx } from "./context";
 import { acts, explainers, functionChips, sources } from "./data";
 import type { BasemapChoice } from "./map/basemap";
 import { stepLayers as layersOfStep } from "./map/layers";
@@ -23,9 +23,13 @@ import { Footer, type TileSource } from "./shell/Footer";
 import { actNumberOf, announcement, timerFromSearch } from "./shell/format";
 import { ArchitectureStep, MapStep, PanelStep } from "./shell/Stage";
 import { StepRunner } from "./shell/StepRunner";
+import { applyCut, NO_CUT, positionOf, setStep, type Cut } from "./shell/cut";
+import { hashFor, resolveHash, type Notice } from "./shell/hash";
+import { bootTalk } from "./shell/talk";
+import { toasts } from "./shell/toast";
 import { applyTheme, otherTheme, readTheme, type Theme } from "./shell/Theme";
-import type { View } from "./shell/types";
-import { readBasemap, readSkim, readStepByStep, saveBasemap, saveSkim, saveStepByStep } from "./shell/prefs";
+import type { Act, View } from "./shell/types";
+import { readBasemap, readSkim, readStepByStep, saveBasemap, saveCut, saveSkim, saveStepByStep } from "./shell/prefs";
 import { criticalLeft, totalSeconds } from "../../server/timing";
 import { useStepReport } from "./shell/stepReport";
 import { HoodCtx, makeHood } from "./shell/hood";
@@ -45,16 +49,53 @@ async function fetchDefaults(): Promise<Record<string, string | number>> {
   return { strata_schema: "strata" };
 }
 
-function parseHash(hash: string): { act: string; step: number } | undefined {
-  const m = /^#([\w-]+)\/(\d+)$/.exec(hash);
-  return m ? { act: m[1], step: Number(m[2]) } : undefined;
-}
-
 export function App() {
-  const runner = useMemo(() => new StepRunner(acts, parseHash(window.location.hash), { stepByStep: readStepByStep() }), []);
+  // The talk as this audience sees it: the cut of a `?cut=` link, or the one kept from the last visit, and the step the hash names in it.
+  const boot = useMemo(() => bootTalk(acts, window.location), []);
+  const [talk, setTalk] = useState<{ cut: Cut; shown: Act[] }>(() => ({ cut: boot.cut, shown: boot.shown }));
+  const talkRef = useRef(talk);
+  talkRef.current = talk;
+  const runner = useMemo(() => new StepRunner(boot.shown, boot.start, { stepByStep: readStepByStep(), all: acts }), [boot]);
   const state = useSyncExternalStore(runner.onChange, () => runner.state);
   const { act, step } = runner.current();
   const explainer = step.explainer ? explainers[step.explainer] : undefined;
+
+  // A new cut: what is shown, kept for the next visit, and the runner moved off a step it hides (StepRunner.setActs), in the same event.
+  const changeCut = useCallback(
+    (cut: Cut): Act[] => {
+      const shown = applyCut(acts, cut);
+      saveCut(cut);
+      runner.setActs(shown);
+      setTalk({ cut, shown });
+      return shown;
+    },
+    [runner],
+  );
+  // "Show it": the hidden step a link named comes back into the cut, and the talk goes there.
+  const showStep = useCallback(
+    (id: string) => {
+      const at = positionOf(changeCut(setStep(talkRef.current.cut, id, true)), id);
+      if (at) runner.goto(at.act, at.step);
+    },
+    [changeCut, runner],
+  );
+  const say = useCallback(
+    (n: Notice | undefined) => {
+      if (!n) return;
+      const show = n.show;
+      const action = show ? { label: "Show it", run: () => showStep(show) } : n.showAll ? { label: "Show all", run: () => void changeCut(NO_CUT) } : undefined;
+      toasts.show({ text: n.text, action });
+    },
+    [changeCut, showStep],
+  );
+  // A `?cut=` link becomes the presenter's cut: it is kept, and the param leaves the address (a reload keeps the cut, not the link). The opening note is said once.
+  useEffect(() => {
+    if (boot.fromLink) {
+      saveCut(boot.cut);
+      window.history.replaceState(null, "", `${window.location.pathname}${boot.search}${window.location.hash}`);
+    }
+    say(boot.notice);
+  }, [boot, say]);
 
   const [theme, setTheme] = useState<Theme>(() => readTheme());
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -157,18 +198,23 @@ export function App() {
   }, [step.id, step.lease]);
 
   useEffect(() => {
-    const want = `#${state.act}/${state.step}`;
+    const want = hashFor(act, state.step);
     if (window.location.hash !== want) window.history.replaceState(null, "", want);
-  }, [state.act, state.step]);
+  }, [act, state.step]);
 
   useEffect(() => {
     const onHash = () => {
-      const h = parseHash(window.location.hash);
-      if (h && (h.act !== runner.state.act || h.step !== runner.state.step)) runner.goto(h.act, h.step);
+      const r = resolveHash(window.location.hash, acts, talkRef.current.shown);
+      if (!r) return;
+      if (r.act !== runner.state.act || r.step !== runner.state.step) runner.goto(r.act, r.step);
+      // A link to a hidden or unknown step is put right: the address says where the talk is.
+      const want = hashFor(runner.current().act, runner.state.step);
+      if (window.location.hash !== want) window.history.replaceState(null, "", want);
+      say(r.notice);
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
-  }, [runner]);
+  }, [runner, say]);
 
   const drawerRef = useRef(drawerOpen);
   drawerRef.current = drawerOpen;
@@ -211,8 +257,9 @@ export function App() {
 
   return (
     <ScaleProvider queries={queries}>
+    <ShownCtx.Provider value={talk.shown}>
     <div className="app" data-drawing={drawing ? "1" : undefined} data-kind={step.kind} data-act={act.id} data-step={step.id} data-request={state.requestId}>
-      <ActTabs acts={acts} active={act.id} theme={theme} onToggleTheme={() => setTheme(otherTheme(theme))} stepByStep={stepByStep} onStepByStep={setStepByStep} />
+      <ActTabs acts={talk.shown} active={act.id} theme={theme} onToggleTheme={() => setTheme(otherTheme(theme))} stepByStep={stepByStep} onStepByStep={setStepByStep} />
       <HoodCtx.Provider value={hood}>
       <main className="stage-host">
         <MapStage
@@ -246,7 +293,7 @@ export function App() {
         {announcement(actNumber, state.step, step.title)}
       </div>
       <Footer
-        acts={acts}
+        acts={talk.shown}
         act={act}
         step={state.step}
         reveal={state.reveal}
@@ -276,11 +323,12 @@ export function App() {
         onTimer={() => setShowTimer((t) => !t)}
         skim={skim}
         onSkim={() => setSkim((k) => !k)}
-        pace={{ ...totalSeconds(acts), left: criticalLeft(acts, act.id, state.step) }}
+        pace={{ ...totalSeconds(talk.shown), left: criticalLeft(talk.shown, act.id, state.step) }}
       />
       <TipLayer />
       <Drawer open={drawerOpen} onClose={() => setDrawerOpen(false)} step={step} explainer={explainer} sources={sources} chips={functionChips} target={drawerTarget} />
     </div>
+    </ShownCtx.Provider>
     </ScaleProvider>
   );
 }

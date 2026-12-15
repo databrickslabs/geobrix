@@ -23,7 +23,7 @@ test("with reduced motion on, no animation is running on any step", async ({ pag
 });
 
 test("the theme switch and the drawer do not animate either", async ({ page }) => {
-  await openApp(page, { hash: "#registration/1" });
+  await openApp(page, { hash: "#registration/registry" });
   await page.getByRole("button", { name: "Switch to light theme" }).click();
   await page.keyboard.press("u");
   await expect(page.locator("dialog.hood-sheet")).toBeVisible();
@@ -34,7 +34,7 @@ test("the theme switch and the drawer do not animate either", async ({ page }) =
 test("without the preference the entrance animation exists, so the check above has teeth", async ({ browser }) => {
   const ctx = await browser.newContext({ reducedMotion: "no-preference", baseURL: test.info().project.use.baseURL });
   const page = await ctx.newPage();
-  await openApp(page, { hash: "#registration/1" });
+  await openApp(page, { hash: "#registration/registry" });
   const seen = await page.evaluate(() => document.getAnimations().length);
   expect(seen).toBeGreaterThan(0);
   await ctx.close();

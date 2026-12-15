@@ -566,7 +566,7 @@ acts:
         functions: [st_x, st_y]
         explainer: tel-replay
         view: { center: [-103.6, 31.9], zoom: 8 }
-        layers: [gauges]
+        layers: [watersheds, gauges]
         drawer:
           - { file: examples/apps/strata/server/replay/zerobus.ts, start: "strata:snippet zerobus-send", end: "strata:end", lang: typescript }
       - id: tel-variant

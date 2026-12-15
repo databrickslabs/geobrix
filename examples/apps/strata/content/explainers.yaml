@@ -276,7 +276,7 @@ tel-zerobus:
 
 tel-replay:
   headline: "Live gauges, *pulsing on the map*"
-  lead: Start the replay and each reading lights its gauge. The freshness counter shows how current the table is.
+  lead: Start the replay and each reading lights its gauge, over the watersheds the gauges sit in. The freshness counter shows how current the table is.
   hood:
     why: "Shows stream and reservoir readings land and light the map as they arrive, so field and water teams see conditions as they are."
     flow: { in: "Readings of 35 gauges: 1,647 replayed, one every 300 ms.", runs: "The app's Zerobus client sends each reading as JSON straight to the table, with no message bus; the dots query reads the newest per gauge with st_x and st_y.", stored: "A Delta table, telemetry_raw: the payload as VARIANT with an ingest time, 29.1 M rows.", reaches: "The map polls the newest reading per gauge on RT, draws each as a dot coloured by trend, and pulses the ones that just arrived." }

@@ -103,6 +103,7 @@ const noNull = async (page: Page, el = tip(page).first()) => {
 
 const VECTOR: { layer: string; def: string }[] = [
   { layer: "public_land", def: "surface" },
+  { layer: "watersheds", def: "watersheds" },
   { layer: "pipelines", def: "pipelines" },
   { layer: "roads", def: "roads" },
   // The wells are hexagons (a count of every well in them) below z10 and a dot each from it: the step's own zoom shows the hexagons, and the dots are looked for at z11.
@@ -115,7 +116,7 @@ for (const v of VECTOR) {
     const w = watch(page);
     // The first map step that draws the layer.
     // (The roads start at zoom 9, so they are looked for in the pad-sized step.)
-    const stepId = { public_land: "reg-complex", roads: "reg-zoom", pipelines: "ras-micro", wells_density: "reg-zoom", wells: "reg-zoom" }[v.layer]!;
+    const stepId = { public_land: "reg-complex", watersheds: "tel-replay", roads: "reg-zoom", pipelines: "ras-micro", wells_density: "reg-zoom", wells: "reg-zoom" }[v.layer]!;
     const step = mapSteps().find((s) => s.id === stepId)!;
     await openApp(page, { hash: step.hash, query: "e2e=1" });
     await mapReady(page);

@@ -13,6 +13,7 @@ import { ScaleChangeCard } from "./panels/ScaleChangeCard";
 import { ViewshedCard } from "./panels/ViewshedCard";
 import { ScreeningCard } from "./panels/ScreeningCard";
 import { ComplexCard } from "./panels/ComplexCard";
+import { Scenario } from "./panels/Scenario";
 import { ScalePanel } from "./scale/ScaleViews";
 import { Registry as RegistryTable } from "./panels/Registry";
 import { Lod } from "./diagrams/Lod";
@@ -59,6 +60,7 @@ export const panels: Record<string, ComponentType<PanelProps>> = {
   "engine-compare": Engines,
   "agent-panel": Agent,
   "scale-panel": ScalePanel,
+  scenario: Scenario,
 };
 
 /** A card drawn over the map on a map step, by step id. */

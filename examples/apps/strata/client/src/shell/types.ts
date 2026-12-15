@@ -141,6 +141,8 @@ export interface Explainer {
   /** A second question the presenter can click to put in the box, and a note on what its answer should be. `{lease}` in the prompt is the name of the lease on the switch. */
   followup?: { label: string; prompt: string; note: string };
   claims?: Claim[];
+  /** The scenario step's text: the example, the two areas, the one line on other businesses, and a line for each act after this one (each jumps to it). */
+  scenario?: { example: string; areas: string; pattern: string; shows: { act: string; text: string; sides: ("databricks" | "geobrix")[] }[] };
   /** The step's own card in the under-the-hood drawer (see hoodCard.ts). */
   hood?: { headline: string; sentence: string; side: "databricks" | "geobrix"; facts: { v: string; l: string; size?: string }[]; docs?: string; icon?: string };
 }

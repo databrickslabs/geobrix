@@ -79,6 +79,20 @@ describe("the numbers a card states are the tables'", () => {
     expect(said("ras-terrain", "terrain tiles")).toEqual(new Set([n(stat("tiles/terrain.pmtiles").tiles)]));
   });
 
+  test("the scenario step: the wells, the gauges, the vector layers and the raster kinds it names, and the platform's size", () => {
+    const registryLayers = new Set(fx("registry").map((r) => String(r.layer).replace(/_(tx|nm)$/, "")));
+    expect(said("architecture-scenario", "wells")).toEqual(new Set([n(stat("wells").rows)]));
+    expect(said("architecture-scenario", "gauges")).toEqual(new Set([n(stat("gauges_latest").rows)]));
+    expect(said("architecture-scenario", "vector layers")).toEqual(new Set([String(registryLayers.size)]));
+    expect(said("architecture-scenario", "raster kinds")).toEqual(new Set([String(fx("raster_kinds").length)]));
+    // The telemetry steps say the same number of gauges.
+    expect(said("tel-replay", "gauges")).toEqual(new Set([n(stat("gauges_latest").rows)]));
+    const all = fx("scale_summary").find((r) => r.act === "all" && r.asset_class === "all")!;
+    const flow = Object.values(((explainers["architecture-scenario"].hood as { flow?: Record<string, string> }).flow ?? {}) as Record<string, string>).join(" ");
+    expect(flow).toContain(`${n(stat("wells").rows)} wells`);
+    expect(flow).toContain(`${(Number(all.bytes) / 1e9).toFixed(0)} GB and ${(Number(all.rows) / 1e6).toFixed(1)} M rows`);
+  });
+
   test("the vector tiles: the tiles and the size of the archive", () => {
     const a = stat("tiles/vector_basin.pmtiles");
     for (const id of ["reg-zoom", "reg-lods"]) expect(said(id, "tiles"), id).toEqual(new Set([n(a.tiles)]));

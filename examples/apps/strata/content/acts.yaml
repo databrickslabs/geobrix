@@ -25,6 +25,14 @@ acts:
   - id: architecture
     title: Architecture
     steps:
+      - id: architecture-scenario
+        kind: panel
+        title: A spatial showcase on Databricks
+        seconds: 45
+        functions: [st_intersects, gbx_rst_slope, gbx_st_asmvt_pyramid]
+        explainer: architecture-scenario
+        panel: scenario
+        layout: wide
       - id: architecture-overview
         kind: architecture
         title: The whole architecture

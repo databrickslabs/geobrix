@@ -3,6 +3,7 @@
 The presenter app for the Strata workshop: an explainer and a live demo in one. A path of acts, each a sequence of three kinds of step:
 
 - **Architecture**: the whole stage, no map. Reveals inside the step count as steps.
+- **The scenario** (`architecture-scenario`, the first step of the talk): what the showcase is, one line for each act (each a link that jumps to its act, tagged Databricks and GeoBrix), and the data in play. The words are the `scenario` block of its explainer; the data line is the `all` row of `scale_summary`, the one the header chip reads, so it moves with the table. Its hood card names the wells, gauges, vector layers and raster kinds of the example, and a test ties each to its fixture.
 - **Live map**: the map is on, the explainer shrinks to a caption, and the camera flies to the step's view. The camera keeps its last view across other steps.
 - **Live panel**: a data view. It sits over a dimmed map when `over_map` is set.
 

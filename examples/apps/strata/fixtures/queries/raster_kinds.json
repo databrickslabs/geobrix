@@ -1,0 +1,18 @@
+[
+ {
+  "kind": "dem",
+  "rasters": 1
+ },
+ {
+  "kind": "naip",
+  "rasters": 18
+ },
+ {
+  "kind": "nlcd",
+  "rasters": 1
+ },
+ {
+  "kind": "slope",
+  "rasters": 1
+ }
+]

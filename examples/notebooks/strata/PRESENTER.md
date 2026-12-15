@@ -8,13 +8,13 @@ From `examples/apps/strata/content/acts.yaml` (each step's `seconds`; the critic
 
 | Act | Critical path | Full run |
 |---|---|---|
-| Architecture | 4.7 min | 6.8 min |
+| Architecture | 5.4 min | 7.5 min |
 | Registration | 3.7 min | 6.9 min |
 | Raster | 9.2 min | 9.9 min |
 | Telemetry | 3.5 min | 3.5 min |
 | Three engines | 6.7 min | 6.7 min |
 | Agent | 1.8 min | 1.8 min |
-| **Total** | **29.5 min (1,770 s)** | **35.5 min (2,130 s)** |
+| **Total** | **30.3 min (1,815 s)** | **36.3 min (2,175 s)** |
 
 `pnpm --dir examples/apps/strata timing <recording>` sets a rehearsal against these numbers.
 

@@ -267,7 +267,7 @@ tel-zerobus:
     sentence: "Gauges push readings to Zerobus Ingest, which writes a Delta table with no message bus to run."
     side: databricks
     icon: stream
-    facts: [{ v: "1-10 s", l: "to visible", size: "readings" }, { v: "5 s", l: "average delay", size: "readings" }, { v: "35", l: "gauges" }]
+    facts: [{ v: "1-10 s", l: "to visible", size: "readings" }, { v: "5 s", l: "average delay", size: "readings" }, { v: "44", l: "gauges" }]
     docs: https://docs.databricks.com/aws/en/ingestion/zerobus-overview
   claims:
     - text: Zerobus Ingest is a push-based streaming API that writes data straight into Unity Catalog Delta tables, with no message bus to run.
@@ -279,12 +279,12 @@ tel-replay:
   lead: Start the replay and each reading lights its gauge, over the watersheds the gauges sit in. The freshness counter shows how current the table is.
   hood:
     why: "Shows stream and reservoir readings land and light the map as they arrive, so field and water teams see conditions as they are."
-    flow: { in: "Readings of 35 gauges: 1,647 replayed, one every 300 ms.", runs: "The app's Zerobus client sends each reading as JSON straight to the table, with no message bus; the dots query reads the newest per gauge with st_x and st_y.", stored: "A Delta table, telemetry_raw: the payload as VARIANT with an ingest time, 29.1 M rows.", reaches: "The map polls the newest reading per gauge on RT, draws each as a dot coloured by trend, and pulses the ones that just arrived." }
+    flow: { in: "Readings of 44 gauges: 1,647 replayed, one every 300 ms.", runs: "The app's Zerobus client sends each reading as JSON straight to the table, with no message bus; the dots query reads the newest per gauge with st_x and st_y.", stored: "A Delta table, telemetry_raw: the payload as VARIANT with an ingest time, 29.1 M rows.", reaches: "The map polls the newest reading per gauge on RT, draws each as a dot coloured by trend, and pulses the ones that just arrived." }
     headline: "Live dots from a table"
     sentence: "Each reading lights its gauge on the map, and the freshness counter shows how current the table is."
     side: databricks
     icon: stream
-    facts: [{ v: "35", l: "gauges" }, { v: "1,647", l: "readings replayed" }, { v: "300 ms", l: "between sends", size: "readings" }]
+    facts: [{ v: "44", l: "gauges" }, { v: "1,647", l: "readings replayed" }, { v: "300 ms", l: "between sends", size: "readings" }]
     docs: https://docs.databricks.com/aws/en/ingestion/zerobus-overview
 
 tel-variant:
@@ -292,7 +292,7 @@ tel-variant:
   lead: The payload lands as a VARIANT column. Paths with the colon operator reach into it, with no schema to define first.
   hood:
     why: "Lets analysts read a new sensor field the day it appears, with no schema change, so telemetry stays useful as devices change."
-    flow: { in: "JSON payloads of about 200 characters from 35 gauges: 29.1 M rows.", runs: "Zerobus lands each payload as VARIANT; a SELECT with colon paths, the shorthand of variant_get, reads fields in place on the warehouse or RT.", stored: "The telemetry_raw table (29.1 M rows): the payload as VARIANT, the gauge id and the ingest time.", reaches: "The panel runs the same SELECT on DBSQL (440 ms p50) and on RT (189 ms p50) and shows both." }
+    flow: { in: "JSON payloads of about 200 characters from 44 gauges: 29.1 M rows.", runs: "Zerobus lands each payload as VARIANT; a SELECT with colon paths, the shorthand of variant_get, reads fields in place on the warehouse or RT.", stored: "The telemetry_raw table (29.1 M rows): the payload as VARIANT, the gauge id and the ingest time.", reaches: "The panel runs the same SELECT on DBSQL (440 ms p50) and on RT (189 ms p50) and shows both." }
     headline: "Schema-free JSON, queried in place"
     sentence: "The payload lands as VARIANT, and colon paths read fields with no schema defined first."
     side: databricks
@@ -459,6 +459,34 @@ architecture-pipeline:
     icon: layers
     facts: [{ v: "36", l: "datasets" }, { v: "6", l: "stages" }, { v: "13", l: "expectations" }]
     docs: https://docs.databricks.com/aws/en/dlt/
+
+architecture-scenario:
+  headline: "A spatial showcase, *on Databricks*"
+  lead: One region, every kind of spatial data, end to end. The worked example is oil and gas in the Permian Basin.
+  hood:
+    why: "One governed platform for every spatial asset a field team uses: files, tables, rasters, live readings and an agent over all of it."
+    flow: { in: "Seven counties of the Permian Basin: 213,057 wells, 5 vector layers, 4 raster kinds and 44 live gauges.", runs: "Lakeflow lands and prepares the data; Databricks does the storage, SQL, streaming and serving, and GeoBrix adds the readers and raster functions the product lacks.", stored: "236 GB and 76.1 M rows in Unity Catalog tables, Volume files and tile archives: one governed copy.", reaches: "The map, the SQL warehouse, RT, Lakebase and Genie read that same copy." }
+    headline: "One platform, every spatial asset"
+    sentence: "Wells, land, terrain, imagery, methane and live gauges are governed in one catalog and served from one copy."
+    side: databricks
+    icon: layers
+    facts: [{ v: "213,057", l: "wells" }, { v: "44", l: "gauges" }, { v: "5", l: "vector layers" }, { v: "4", l: "raster kinds" }]
+    docs: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+  claims:
+    - text: GEOMETRY is generally available, and GEOGRAPHY is in Public Preview.
+      source: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+      reviewed: 2026-12-12
+  scenario:
+    example: "Oil and gas in the Permian Basin: wells, pipelines, land status, terrain, imagery, methane and live water gauges, over seven counties."
+    areas: "Two example areas we keep returning to: Lease A on the basin floor and Lease B on the Pecos breaks. Loving and Ward counties are processed at 1 m."
+    pattern: "The same pattern fits any business with assets on a map."
+    shows:
+      - { act: architecture, text: "How it fits together, and where GeoBrix fills in", sides: [databricks, geobrix] }
+      - { act: registration, text: "Every vector format landed, governed and tiled", sides: [databricks, geobrix] }
+      - { act: raster, text: "COG and NAIP at scale: slope, 3D terrain, change and methane", sides: [databricks, geobrix] }
+      - { act: telemetry, text: "Zerobus streaming into Delta, live on the map", sides: [databricks] }
+      - { act: engines, text: "The same tiles from the Volume, DBSQL, Lakehouse//RT and Lakebase", sides: [databricks] }
+      - { act: agent, text: "Genie across every asset class", sides: [databricks] }
 
 architecture-overview:
   headline: "One governed place, *served fast*"

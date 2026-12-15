@@ -13,6 +13,7 @@ What the app develops and tests against with no workspace. Every file here is ge
 | `queries/aoi_stats_preset.json` | `scripts/make_fixtures.py` | The three raster metrics of each lease, taken from the two reports above | **Refresh at integration** (same rows as the reports) |
 | `queries/registry.json`, `queries/complex.json` | `scripts/make_fixtures.py` | The registry and the largest polygon's bands | Registry numbers are the pipeline's; **refresh at integration** |
 | `queries/change_pieces_windows.json` | `scripts/fixtures_from_dev.py` | The change pieces of each lease's window (`pad_window` is Lease A) | Real; the card facts of the change step are tied to it |
+| `queries/raster_kinds.json` | `scripts/fixtures_from_dev.py` | The kinds of raster the `rasters` table holds | Real; the scenario step's raster kinds are tied to it |
 | `queries/gauges_latest_dots.json`, `latest_readings.json`, `payload_sample.json`, `replay/` | recorded walk of the live app | Telemetry as it landed | Real; follows the replay |
 | `../e2e/fixtures/recording/e2e/` | `pnpm e2e:fixture` | The recording the e2e runs play back | Regenerate after any fixture above changes |
 

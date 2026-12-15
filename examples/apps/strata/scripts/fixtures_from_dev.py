@@ -77,12 +77,13 @@ def scale_fixtures(profile: str, warehouse: str, schema: str) -> None:
 
 def raster_fixtures(profile: str, warehouse: str, schema: str, names: tuple[str, ...] | None = None) -> None:
     """fixtures/queries/change_summary.json, change_polygons.json (every column but the geometry), change_pieces_windows.json (the pieces of each
-    lease's window), viewshed_summary.json and aoi_products.json: the raster act's tables as they are today."""
+    lease's window), raster_kinds.json, viewshed_summary.json and aoi_products.json: the raster act's tables as they are today."""
     queries = {
         "change_summary": f"SELECT * FROM {schema}.change_summary ORDER BY aoi_name",
         "change_polygons": f"SELECT id, acres, first_year, last_year, nearest_well_m, has_well_100m, is_pad FROM {schema}.change_polygons ORDER BY id",
         "viewshed_summary": f"SELECT pad_id, aoi_name, st_x(pad_geom) AS pad_lon, st_y(pad_geom) AS pad_lat, elevation_m, observer_height_m, target_height_m, radius_km, visible_acres, visible_km2, visible_pixels, pixel_m2 FROM {schema}.viewshed_summary",
         "change_pieces_windows": f"SELECT window_name, count(*) AS pieces FROM {schema}.change_pieces GROUP BY window_name ORDER BY window_name",
+        "raster_kinds": f"SELECT kind, count(*) AS rasters FROM {schema}.rasters GROUP BY kind ORDER BY kind",
         "aoi_products": f"SELECT aoi_name, kind, bytes, crs, pixel_size_m, width, height, vintage, note FROM {schema}.aoi_products ORDER BY aoi_name, kind",
     }
     for name, sql in queries.items():

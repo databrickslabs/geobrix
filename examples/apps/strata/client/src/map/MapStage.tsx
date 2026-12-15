@@ -51,6 +51,9 @@ export interface MapStageProps {
   layerSwitch?: LayerSwitch;
   /** Layers drawn as an outline only (their fills are not drawn). */
   outlineOnly?: string[];
+  /** The layers that are the point of the step, and those that are the ground it stands on: the legend groups its entries by them. */
+  story?: string[];
+  context?: string[];
   /** A seam for tests; the real map is loaded on demand. */
   createController?: ControllerFactory;
   reducedMotion?: () => boolean;
@@ -77,10 +80,12 @@ const realController: ControllerFactory = (container, initial) => import("./cont
  * The map under every step. It loads the layers a step names, and applies them only if that step is still the
  * current one when the load finishes: the presenter can step past a slow load, and its layers never land.
  */
-export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark", basemap = "gray", requestId, loader, wellsAoi, gauges = null, visible, dimmed, callout, layerSwitch, outlineOnly, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
+export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark", basemap = "gray", requestId, loader, wellsAoi, gauges = null, visible, dimmed, callout, layerSwitch, outlineOnly, story, context, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
   const host = useRef<HTMLDivElement>(null);
   const [controller, setController] = useState<MapController | null>(null);
   const [applied, setApplied] = useState<LayerState | null>(null);
+  // The layers the presenter has switched off in the legend, for this step: a new step shows them all again, so Back never reopens a half-hidden map.
+  const [hidden, setHidden] = useState<string[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   // The layers the step shows, and those its switch can show: all are on the map, and the controls choose which are seen.
   const allLayers = useMemo(() => [...new Set([...layers, ...(layerSwitch ? switchLayers(layerSwitch) : [])])], [layers.join(","), layerSwitch]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -151,8 +156,10 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
   }, [controller, applied, tileSource, theme, fallbackOn]);
 
   // The basemap under every layer: gray is the canvas of the theme, imagery and topo are the presenter's choice; a step with the NAIP photo has the Esri photo under it.
-  const photoUnder = basemap === "gray" && underPhoto(basemap, layers) === "imagery";
-  const basemapId = resolveBasemap(underPhoto(basemap, layers), theme);
+  // With the imagery switched off the photo goes with it: the theme's gray canvas shows (the footer's Basemap select still chooses).
+  const imageryOff = hidden.includes("imagery");
+  const photoUnder = basemap === "gray" && underPhoto(basemap, layers) === "imagery" && !imageryOff;
+  const basemapId = resolveBasemap(imageryOff ? basemap : underPhoto(basemap, layers), theme);
   useEffect(() => {
     controller?.setBasemap?.(basemapId);
   }, [controller, basemapId]);
@@ -231,7 +238,7 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
   }, [pinned]);
   // The swipe: the older flight on the left of the handle, the newer on the right. The handle starts in the middle for each step that has one.
   // The handle is there only where the older flight's tiles are: with none, it would move nothing.
-  const swipe = (applied?.ids.includes("naip2012") ?? false) && !!applied?.tilesets.naip_2012;
+  const swipe = (applied?.ids.includes("naip2012") ?? false) && !!applied?.tilesets.naip_2012 && !hidden.includes("naip2012");
   const [split, setSplit] = useState(0.5);
   useEffect(() => {
     if (swipe) setSplit(0.5);
@@ -250,7 +257,6 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
   const zoomExact = visible && live ? live.zoom : view.zoom;
   // To the quarter zoom, rounded down: the symbols change slowly with the zoom, and the legend is not redrawn for every frame of a flight.
   const zoomNow = Math.floor(zoomExact * 4) / 4;
-  const [hidden, setHidden] = useState<string[]>([]);
   useEffect(() => setHidden([]), [layersKey, requestId]);
   const [collapsed, setCollapsed] = useState(() => {
     try {
@@ -276,24 +282,26 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
   const switchOff = layerSwitch ? switchLayers(layerSwitch).filter((l) => !selected.includes(l)) : [];
   // What the legend lists: the layers of the step, less the switch's other choices, and the photo where a picture of the bands covers it.
   const covered = !!applied && photoCovered(allLayers.filter((id) => !switchOff.includes(id)), applied.tilesets);
-  const listed = allLayers.filter((id) => !switchOff.includes(id) && !(covered && (id === "imagery" || id === "imagery_aoi_s")));
+  const listed = allLayers.filter((id) => !switchOff.includes(id) && !(covered && (id === "imagery" || id === "imagery_aoi_s"))).flatMap((id) => (id === "viewshed" && applied?.viewshed ? [id, "viewshed_pad"] : [id]));
   const entries = useMemo(
     () =>
       applied
-        ? legendEntries(listed.filter((id) => applied.ids.includes(id) || (LAYER_DEFS[id]?.tileset && LAYER_DEFS[id].optional)), {
+        ? legendEntries(listed.filter((id) => applied.ids.includes(id) || id === "viewshed_pad" || (LAYER_DEFS[id]?.tileset && LAYER_DEFS[id].optional)), {
             theme,
             zoom: zoomNow,
             tilesets: applied.tilesets,
             hidden,
             outlineOnly,
+            story,
+            context,
             hasData: (d) => (d.kind === "cells" ? !!applied.cells : d.kind === "points" ? !!applied.scaleChange : d.kind === "assets" ? !!applied.plumeAssets : true),
           })
         : [],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [applied, listed.join(","), theme, zoomNow, hidden, (outlineOnly ?? []).join(",")],
+    [applied, listed.join(","), theme, zoomNow, hidden, (outlineOnly ?? []).join(","), (story ?? []).join(","), (context ?? []).join(",")],
   );
   const styleIdsOf = (ids: string[]) => ids.flatMap((id) => (LAYER_DEFS[id] ? (styleLayers(LAYER_DEFS[id], theme) as unknown as { id: string }[]).map((l) => l.id) : []));
-  const offKey = [...entries.filter((e) => e.hidden).flatMap((e) => e.styleIds), ...styleIdsOf(switchOff), ...styleIdsOf(outlineOnly ?? []).filter((id) => /-fill$/.test(id))].join(",");
+  const offKey = [...entries.filter((e) => e.hidden).flatMap((e) => [...e.styleIds, ...e.drawn]), ...styleIdsOf(switchOff), ...styleIdsOf(outlineOnly ?? []).filter((id) => /-fill$/.test(id))].join(",");
   useEffect(() => {
     controller?.setHiddenLayers?.(offKey ? offKey.split(",") : []);
   }, [controller, offKey, applied]);
@@ -322,7 +330,7 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
           <BandSwitch sw={layerSwitch} choice={choice} present={(l) => !!(LAYER_DEFS[l]?.tileset && applied.tilesets[LAYER_DEFS[l].tileset as string])} onChoice={setChoice} />
         </div>
       )}
-      <MapLegend entries={entries} tileSource={tileSource} foot={photoUnder && !covered ? PHOTO_BASEMAP_LABEL : undefined} collapsed={collapsed} onCollapse={collapse} onToggle={(id) => setHidden((h) => (h.includes(id) ? h.filter((x) => x !== id) : [...h, id]))} />
+      <MapLegend entries={entries} tileSource={tileSource} foot={photoUnder && !covered ? PHOTO_BASEMAP_LABEL : undefined} collapsed={collapsed} onCollapse={collapse} onReset={() => setHidden([])} onToggle={(id) => setHidden((h) => (h.includes(id) ? h.filter((x) => x !== id) : [...h, id]))} />
       {visible && <EngineBadge source={tileSource} onSwitch={onTileSource} onRetry={(ids) => controller?.retryTiles?.(ids)} />}
       {past && (
         <p className="map-window-note" role="note" data-window-note>

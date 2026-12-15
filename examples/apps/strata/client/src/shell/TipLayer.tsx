@@ -83,6 +83,14 @@ export function TipLayer() {
       addDescribed(described.current, TIP_ID);
       // Below the element; above it when there is no room. The width is the tooltip's own (see tip.css), 260 at most.
       const below = r.bottom + 8 + 90 < window.innerHeight;
+      // Beside the map's legend, not over it: under an entry the tooltip would cover the entries below, which the presenter is reading and switching.
+      const legend = el.closest(".map-legend")?.getBoundingClientRect();
+      if (legend && legend.width > 0) {
+        const right = legend.right + 8;
+        const left = right + 260 <= window.innerWidth ? right : Math.max(8, legend.left - 8 - 260);
+        setShown({ text, left, top: Math.min(Math.max(8, r.top - 4), Math.max(8, window.innerHeight - 100)) });
+        return;
+      }
       setShown({ text, left: Math.min(Math.max(8, r.left + r.width / 2 - 130), window.innerWidth - 268), top: below ? r.bottom + 8 : Math.max(8, r.top - 8 - 70) });
     };
     const onOver = (e: PointerEvent) => {

@@ -3,7 +3,7 @@
 // are coloured by the pipeline (slope, the viewshed, the hillshade).
 import { BAND_LABELS, bandOf } from "../panels/format";
 import type { TilesetInfo } from "../shared";
-import { COUNTY_STYLE, DATA_LEGEND, GAUGE_CLASSES, LAYER_DEFS, LAYER_LABELS, PALETTE, LEGEND_CLASSES, LEGEND_NOTES, LEGEND_PARTS, LEGEND_SKIP, LOD_LAYERS, RASTER_LEGEND, ROADS_MINZOOM, screeningRamp, styleLayers, type LayerDef, type MapTheme } from "./layers";
+import { COUNTY_STYLE, DATA_LEGEND, DRAWN_PARTS, GAUGE_CLASSES, LAYER_DEFS, LAYER_LABELS, PALETTE, LEGEND_CLASSES, LEGEND_NOTES, LEGEND_PARTS, LEGEND_SKIP, LOD_LAYERS, RASTER_LEGEND, ROADS_MINZOOM, screeningRamp, styleLayers, type LayerDef, type MapTheme } from "./layers";
 
 export type Swatch =
   | { kind: "fill"; color: string; opacity: number; outline?: string; outlineWidth?: number; dash?: number[]; label?: string }
@@ -30,10 +30,16 @@ export interface LegendEntry {
   building: boolean;
   /** The map is at a zoom where none of the layer's pieces draws. */
   outOfRange: boolean;
-  /** A click turns the layer off and on (a layer that is drawn by tiles or by a style; not the live dots). */
+  /** The switch turns the layer off and on (a layer drawn by tiles, a style, or one of the map's own drawn parts). */
   toggle: boolean;
   hidden: boolean;
+  /** The parts the map draws for the layer apart from its style layers (the deck's dots, the older flight, the lifted ground), by the name the controller reads. */
+  drawn: string[];
+  /** What the layer is to the step: its point, what supports it, or the ground it stands on. None where the step names no point. */
+  role?: LayerRole;
 }
+
+export type LayerRole = "story" | "support" | "context";
 
 const COLOR = /^(#[0-9a-f]{3,8}|rgba?\([^)]*\))$/i;
 
@@ -106,6 +112,12 @@ const nameOf = (part?: string, cls?: string): string | undefined => [part, cls].
 /** The symbols of a layer a step draws on the deck, with no style layer of its own: the two counties, each in its colour, and the dots of the change polygons. */
 function dataSwatches(def: LayerDef, theme: MapTheme): Swatch[] {
   const c = PALETTE[theme];
+  if (def.id === "naip2012") return [{ kind: "image", label: "Aerial photo of the older flight, left of the handle" }];
+  if (def.id === "viewshed_pad")
+    return [
+      { kind: "point", color: "#ffffff", stroke: c.blue, radius: 5, label: "The proposed pad" },
+      { kind: "line", color: c.blue, width: 2, label: "Edge of the ground that was looked at; outside it is dimmed" },
+    ];
   // The gauges are dots on the deck, coloured by the trend of their readings: the classes are the table the dots read.
   if (def.id === "gauges") return GAUGE_CLASSES.map((k): Swatch => ({ kind: "point", color: c[k.key], stroke: theme === "light" ? "#1d3a3d" : "#f9f7f4", radius: 6, label: k.label }));
   if (def.id !== "scale_change") return [];
@@ -178,7 +190,13 @@ export interface LegendOptions {
   hasData?: (def: LayerDef) => boolean;
   /** The layers the step draws as outlines only (the step's `outline_only`): their fill is not drawn, so the symbol shows no fill either. */
   outlineOnly?: string[];
+  /** The layers that are the point of the step (acts.yaml `story`); with none named, the entries have no roles and no groups. */
+  story?: string[];
+  /** The layers that are the ground the step stands on (acts.yaml `context`); a layer in neither list supports the point. */
+  context?: string[];
 }
+
+const RANK: Record<LayerRole, number> = { story: 0, support: 1, context: 2 };
 
 /** The legend of the layers a step names: one entry for each, top of the stack first, with the symbology the style draws at this zoom. */
 export function legendEntries(ids: string[], o: LegendOptions): LegendEntry[] {
@@ -186,7 +204,7 @@ export function legendEntries(ids: string[], o: LegendOptions): LegendEntry[] {
   const entries: LegendEntry[] = [];
   for (const id of ids) {
     const def = LAYER_DEFS[id];
-    if (!def || seen.has(id) || def.kind === "compare" || (def.kind === "none" && !DATA_LEGEND.includes(id))) continue;
+    if (!def || seen.has(id) || (def.kind === "compare" && !DATA_LEGEND.includes(id)) || (def.kind === "none" && !DATA_LEGEND.includes(id))) continue;
     // The photo of the two counties lies under the per-window photo: one entry stands for both (a click on it turns both off), unless the photo of a window is not listed.
     if (id === "imagery_aoi_s" && ids.includes("imagery")) continue;
     seen.add(id);
@@ -206,6 +224,7 @@ export function legendEntries(ids: string[], o: LegendOptions): LegendEntry[] {
     // A layer that has no style of its own (a data layer drawn by its own step) has no symbol to show: it is not listed, unless it is building.
     if (present && all.length === 0 && !DATA_LEGEND.includes(id)) continue;
     const sw = present ? swatchesOf(def, shown, o.theme, o.zoom) : [];
+    const drawn = DRAWN_PARTS[id] ?? [];
     entries.push({
       id,
       label: LAYER_LABELS[id] ?? id,
@@ -216,9 +235,12 @@ export function legendEntries(ids: string[], o: LegendOptions): LegendEntry[] {
       note: LEGEND_NOTES[id],
       building: !present,
       outOfRange,
-      toggle: present && all.length > 0, // a data layer drawn by a step is listed, and cannot be switched from here
+      toggle: present && (all.length > 0 || drawn.length > 0),
       hidden: (o.hidden ?? []).includes(id),
+      drawn,
+      role: o.story?.length ? (o.story.includes(id) ? "story" : (o.context ?? []).includes(id) ? "context" : "support") : undefined,
     });
   }
-  return entries.sort((a, b) => LAYER_DEFS[b.id].order - LAYER_DEFS[a.id].order);
+  // Within a role (or with no roles) the top of the stack comes first.
+  return entries.sort((a, b) => (a.role && b.role && a.role !== b.role ? RANK[a.role] - RANK[b.role] : LAYER_DEFS[b.id].order - LAYER_DEFS[a.id].order));
 }

@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import { HoodMark } from "../shell/hood";
 import type { TileSource } from "../shell/Footer";
 import { LAYER_TIPS } from "./layers";
@@ -26,46 +27,71 @@ export function SwatchView({ s }: { s: Swatch }) {
   }
 }
 
+/** What a group of the legend is called: by what its layers are to the step. */
+export const ROLE_WORDS = { story: "The point of this step", support: "Supporting", context: "Context" } as const;
+
 /** The words with a symbol: a class or a part says its own; a ramp says its ends and its unit. */
 function words(s: Swatch): string | null {
   if (s.kind === "ramp") return `${s.stops.map((x) => x.at).join(" to ")}${s.unit ? ` · ${s.unit}` : ""}`;
   return s.label ?? null;
 }
 
-export function MapLegend({ entries, tileSource = "volume", foot, collapsed, onCollapse, onToggle }: { entries: LegendEntry[]; /** What the Tiles select names: each tile layer says what serves it. */ tileSource?: TileSource; /** A line under the list that is not a layer (the photo basemap under the NAIP). */ foot?: string; collapsed: boolean; onCollapse: (c: boolean) => void; onToggle: (id: string) => void }) {
+export function MapLegend({ entries, tileSource = "volume", foot, collapsed, onCollapse, onToggle, onReset }: { entries: LegendEntry[]; /** What the Tiles select names: each tile layer says what serves it. */ tileSource?: TileSource; /** A line under the list that is not a layer (the photo basemap under the NAIP). */ foot?: string; collapsed: boolean; onCollapse: (c: boolean) => void; onToggle: (id: string) => void; /** Shows every layer of the step again. */ onReset?: () => void }) {
   if (entries.length === 0) return null;
+  const hidden = entries.filter((e) => e.hidden).length;
   return (
-    <div className="map-legend" data-collapsed={collapsed ? "1" : undefined} role="group" aria-label="Legend">
+    <div className="map-legend" data-collapsed={collapsed ? "1" : undefined} data-hidden-count={hidden || undefined} role="group" aria-label="Legend">
       <button type="button" className="lg-head" aria-expanded={!collapsed} onClick={() => onCollapse(!collapsed)}>
         <span className="lg-title">Legend</span>
         <span className="lg-count">{entries.length}</span>
+        {hidden > 0 && <span className="lg-count lg-changed">{hidden} hidden</span>}
         <span className="lg-chevron" aria-hidden="true">{collapsed ? "▴" : "▾"}</span>
       </button>
+      {!collapsed && hidden > 0 && onReset && (
+        <div className="lg-reset">
+          <button type="button" onClick={onReset}>Show all layers</button>
+        </div>
+      )}
       {!collapsed && (
         <ul className="lg-list" tabIndex={0} aria-label="Layers on the map">
-          {entries.map((e) => (
-            <li key={e.id} className={`legend-chip hood-host${e.hidden ? " is-off" : ""}${e.building || e.outOfRange ? " is-dim" : ""}`} data-layer={e.id} data-building={e.building ? "1" : undefined} data-hidden={e.hidden ? "1" : undefined} data-tip={LAYER_TIPS[e.id]}>
-              <button type="button" className="lg-toggle" disabled={!e.toggle} aria-pressed={e.toggle ? !e.hidden : undefined} aria-label={e.toggle ? `${e.label}: ${e.hidden ? "off, turn on" : "on, turn off"}` : e.label} onClick={() => onToggle(e.id)}>
-                <span className="lg-eye" aria-hidden="true">{e.toggle ? (e.hidden ? "○" : "●") : "·"}</span>
-                <span className="legend-label">{e.label}</span>
-              </button>
-              {e.building && <span className="lg-note lg-building">building</span>}
-              {!e.building && e.zooms && <span className="lg-note lg-zoom">{e.zooms}</span>}
-              {e.lod && <span className="lg-note lg-lod">{e.lod}</span>}
-              {!e.building && <SourceTag id={e.id} source={tileSource} />}
-              <HoodMark id={e.id} className="is-chip" />
-              {!e.building && e.swatches.length > 0 && (
-                <ul className="lg-swatches">
-                  {e.swatches.map((s, i) => (
-                    <li key={i} className="lg-swatch-row" data-kind={s.kind}>
-                      <SwatchView s={s} />
-                      {words(s) && <span className="lg-words">{words(s)}</span>}
-                    </li>
-                  ))}
-                </ul>
+          {entries.map((e, i) => (
+            <Fragment key={e.id}>
+              {e.role && e.role !== entries[i - 1]?.role && (
+                <li className="lg-group" data-role={e.role}>
+                  {ROLE_WORDS[e.role]}
+                </li>
               )}
-              {!e.building && e.note && <p className="lg-text">{e.note}</p>}
-            </li>
+              <li className={`legend-chip hood-host${e.hidden ? " is-off" : ""}${e.building || e.outOfRange ? " is-dim" : ""}`} data-layer={e.id} data-role={e.role} data-building={e.building ? "1" : undefined} data-hidden={e.hidden ? "1" : undefined} data-tip={LAYER_TIPS[e.id]}>
+                <button type="button" className="lg-toggle" disabled={!e.toggle} role={e.toggle ? "switch" : undefined} aria-checked={e.toggle ? !e.hidden : undefined} aria-label={e.label} onClick={() => onToggle(e.id)}>
+                  {e.toggle ? (
+                    <span className="lg-switch" aria-hidden="true" data-on={e.hidden ? "0" : "1"}>
+                      <i />
+                    </span>
+                  ) : (
+                    <span className="lg-eye" aria-hidden="true">·</span>
+                  )}
+                  <span className="legend-label">{e.label}</span>
+                </button>
+                {e.hidden && <span className="lg-note lg-hidden">hidden</span>}
+                {e.building && <span className="lg-note lg-building">building</span>}
+                {!e.building && !e.hidden && e.zooms && <span className="lg-note lg-zoom">{e.zooms}</span>}
+                {!e.hidden && e.lod && <span className="lg-note lg-lod">{e.lod}</span>}
+                {/* A hidden layer is asked for no tiles, so there is nothing for the source to say. */}
+                {!e.building && !e.hidden && <SourceTag id={e.id} source={tileSource} />}
+                <HoodMark id={e.id} className="is-chip" />
+                {!e.building && e.swatches.length > 0 && (
+                  <ul className="lg-swatches">
+                    {e.swatches.map((s, j) => (
+                      <li key={j} className="lg-swatch-row" data-kind={s.kind}>
+                        <SwatchView s={s} />
+                        {words(s) && <span className="lg-words">{words(s)}</span>}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {!e.building && e.note && <p className="lg-text">{e.note}</p>}
+              </li>
+            </Fragment>
           ))}
           {foot && (
             <li className="lg-foot" data-basemap-note>

@@ -6,11 +6,11 @@ import { hashOf, openApp, watch } from "./helpers";
 const labels = (page: Page) => page.locator(".map-legend .legend-chip .legend-label").allTextContents();
 
 const STEPS: [string, string[]][] = [
-  ["reg-complex", ["roads", "Public and trust land"]],
+  ["reg-complex", ["Public and trust land", "roads"]],
   ["reg-zoom", ["Wells", "roads", "Public and trust land"]],
-  ["ras-change", ["Wells of the lease", "New ground", "Pipelines", "Imagery"]],
-  ["ras-viewshed", ["Wells of the lease", "Pipelines", "Viewshed", "Shaded relief"]],
-  ["eng-tiles", ["Wells of the lease", "Wells", "New ground", "Pipelines", "Public and trust land"]],
+  ["ras-change", ["New ground", "Older flight", "Wells of the lease", "Pipelines", "Imagery"]],
+  ["ras-viewshed", ["Proposed pad", "Viewshed", "Wells of the lease", "Pipelines", "Shaded relief"]],
+  ["eng-tiles", ["Wells", "Wells of the lease", "New ground", "Pipelines", "Public and trust land"]],
 ];
 
 for (const [id, want] of STEPS) {
@@ -82,10 +82,11 @@ test("a click on an entry turns its layer off and on, on the map and in the lege
   const vis = () => page.evaluate(() => (window as unknown as { __strataMap: { getLayoutProperty(id: string, p: string): string | undefined } }).__strataMap.getLayoutProperty("strata-wells", "visibility"));
   const entry = page.locator('.legend-chip[data-layer="wells"]');
   await expect.poll(vis).not.toBe("none");
-  await entry.getByRole("button", { name: /Wells: on, turn off/ }).click();
+  await entry.getByRole("switch", { name: "Wells" }).click();
   await expect.poll(vis).toBe("none");
   await expect(entry).toHaveAttribute("data-hidden", "1");
-  await entry.getByRole("button", { name: /Wells: off, turn on/ }).click();
+  await expect(entry.getByRole("switch", { name: "Wells" })).toHaveAttribute("aria-checked", "false");
+  await entry.getByRole("switch", { name: "Wells" }).click();
   await expect.poll(vis).toBe("visible");
   await expect(entry).not.toHaveAttribute("data-hidden", "1");
 });
@@ -115,3 +116,200 @@ test("the contours legend names the piece the map draws at the zoom it is at", a
   await expect(page.locator(".zoom-readout [data-live-zoom]")).toHaveText("13.5");
   await expect.poll(rows).toEqual(["50 m lines", "10 m lines, around the leases"]);
 });
+
+// ---- The legend as a list of switches ----
+
+const surface = (page: Page) => page.locator(".map-layer .map-surface");
+const hiddenParts = (page: Page) => surface(page).getAttribute("data-hidden-parts");
+const sw = (page: Page, layer: string) => page.locator(`.legend-chip[data-layer="${layer}"]`).getByRole("switch");
+const groupsOf = (page: Page) =>
+  page.evaluate(() => {
+    const out: Record<string, string[]> = {};
+    let g = "";
+    for (const li of document.querySelectorAll(".map-legend .lg-list > li")) {
+      if (li.classList.contains("lg-group")) out[(g = li.textContent ?? "")] = [];
+      else if ((li as HTMLElement).dataset.layer) out[g].push((li as HTMLElement).dataset.layer!);
+    }
+    return out;
+  });
+
+test("the legend groups its layers by what they are to the step: the point, what supports it, the ground", async ({ page }) => {
+  await openApp(page, { hash: hashOf("ras-change"), query: "e2e=1" });
+  await expect.poll(() => labels(page), { timeout: 30000 }).toContain("Older flight");
+  expect(await groupsOf(page)).toEqual({ "The point of this step": ["change", "naip2012"], Supporting: ["lease_wells", "pipelines"], Context: ["imagery"] });
+  await openApp(page, { hash: hashOf("tel-replay"), query: "e2e=1" });
+  await expect.poll(() => labels(page), { timeout: 30000 }).toContain("Gauges");
+  expect(await groupsOf(page)).toEqual({ "The point of this step": ["gauges"], Context: ["watersheds"] });
+});
+
+test("a switch hides a layer, the header counts what is hidden, Show all layers brings it back, and the next step starts with everything on", async ({ page }) => {
+  const w = watch(page);
+  await openApp(page, { hash: hashOf("reg-zoom"), query: "e2e=1" });
+  await expect.poll(() => labels(page), { timeout: 30000 }).toContain("Wells");
+  const vis = (id: string) => page.evaluate((id) => (window as unknown as { __strataMap: { getLayoutProperty(id: string, p: string): string | undefined } }).__strataMap.getLayoutProperty(id, "visibility"), id);
+  await expect(page.getByRole("button", { name: "Show all layers" })).toHaveCount(0);
+  await sw(page, "roads").click();
+  await sw(page, "wells").click();
+  await expect(page.locator(".map-legend .lg-head")).toContainText("2 hidden");
+  await expect.poll(() => vis("strata-roads")).toBe("none");
+  // the wells are tiles and the lease's dots on the deck: both go
+  await expect.poll(() => hiddenParts(page)).toContain("deck:wells");
+  const chip = page.locator('.legend-chip[data-layer="wells"]');
+  await expect(chip.locator(".lg-hidden")).toHaveText("hidden");
+  expect(await chip.locator(".legend-label").evaluate((e) => getComputedStyle(e).textDecorationLine)).toBe("line-through");
+  await page.getByRole("button", { name: "Show all layers" }).click();
+  await expect.poll(() => vis("strata-roads")).toBe("visible");
+  await expect.poll(() => hiddenParts(page)).toBe("");
+  await expect(page.locator(".map-legend .lg-head")).not.toContainText("hidden");
+  // a layer hidden on one step is shown again when the presenter comes back to it
+  await sw(page, "roads").click();
+  await expect(page.locator(".map-legend .lg-head")).toContainText("1 hidden");
+  await page.keyboard.press("ArrowRight");
+  await expect(page.locator(".app")).not.toHaveAttribute("data-step", "reg-zoom");
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.locator(".app")).toHaveAttribute("data-step", "reg-zoom");
+  await expect.poll(() => labels(page), { timeout: 30000 }).toContain("Wells");
+  await expect(page.locator(".map-legend .lg-head")).not.toContainText("hidden");
+  await expect.poll(() => vis("strata-roads")).toBe("visible");
+  expect(w.errors).toEqual([]);
+});
+
+test("the keyboard turns a layer off and on: the switch takes the space bar, and says whether it is on", async ({ page }) => {
+  await openApp(page, { hash: hashOf("reg-complex"), query: "e2e=1" });
+  await expect.poll(() => labels(page), { timeout: 30000 }).toContain("roads");
+  const roads = sw(page, "roads");
+  await roads.focus();
+  await expect(roads).toHaveAttribute("aria-checked", "true");
+  await page.keyboard.press("Space");
+  await expect(roads).toHaveAttribute("aria-checked", "false");
+  await page.keyboard.press("Space");
+  await expect(roads).toHaveAttribute("aria-checked", "true");
+});
+
+test("the older flight switches off with its handle, and its own map stops asking for tiles", async ({ page }) => {
+  await openApp(page, { hash: hashOf("ras-change"), query: "e2e=1" });
+  await expect.poll(() => labels(page), { timeout: 30000 }).toContain("Older flight");
+  await expect(page.locator(".swipe-handle")).toBeVisible();
+  const cmp = () => page.evaluate(() => (window as unknown as { __strataCompare?: { getLayoutProperty(id: string, p: string): string } }).__strataCompare?.getLayoutProperty("strata-compare", "visibility") ?? "visible");
+  await expect.poll(cmp).toBe("visible");
+  await sw(page, "naip2012").click();
+  await expect(page.locator(".swipe-handle")).toHaveCount(0);
+  await expect.poll(cmp).toBe("none");
+  expect(await page.locator(".map-compare").evaluate((e) => getComputedStyle(e).display)).toBe("none");
+  await sw(page, "naip2012").click();
+  await expect(page.locator(".swipe-handle")).toBeVisible();
+  await expect.poll(cmp).toBe("visible");
+});
+
+test("the 3D terrain switch flattens the ground to 0x under the same camera, and lifts it again", async ({ page }) => {
+  await openApp(page, { hash: hashOf("ras-terrain"), query: "e2e=1" });
+  await expect.poll(() => labels(page), { timeout: 30000 }).toContain("3D terrain");
+  const state = () => page.evaluate(() => { const m = (window as unknown as { __strataMap: { getTerrain(): { exaggeration: number } | null; getPitch(): number } }).__strataMap; return { x: m.getTerrain()?.exaggeration ?? null, pitch: m.getPitch() }; });
+  await expect.poll(async () => (await state()).x).toBe(5);
+  const pitch = (await state()).pitch;
+  await sw(page, "terrain").click();
+  await expect.poll(async () => (await state()).x, { timeout: 5000 }).toBe(0);
+  expect((await state()).pitch).toBe(pitch);
+  await sw(page, "terrain").click();
+  await expect.poll(async () => (await state()).x, { timeout: 5000 }).toBe(5);
+});
+
+test("with the imagery off the Esri photo goes too, and the theme's gray canvas shows; the footer's Basemap select still chooses", async ({ page }) => {
+  await openApp(page, { hash: hashOf("ras-change"), query: "e2e=1" });
+  await expect(page.locator(".map-layer")).toHaveAttribute("data-basemap", "imagery");
+  await expect(page.locator(".map-legend [data-basemap-note]")).toHaveCount(1);
+  await sw(page, "imagery").click();
+  await expect(page.locator(".map-layer")).toHaveAttribute("data-basemap", "dark");
+  await expect(page.locator(".map-legend [data-basemap-note]")).toHaveCount(0);
+  const vis = () => page.evaluate(() => (window as unknown as { __strataMap: { getLayoutProperty(id: string, p: string): string | undefined } }).__strataMap.getLayoutProperty("strata-imagery_aoi_s", "visibility"));
+  await expect.poll(vis).toBe("none");
+  await page.locator("label.foot-label", { hasText: "Basemap" }).locator("select").selectOption("topo");
+  await expect(page.locator(".map-layer")).toHaveAttribute("data-basemap", "topo");
+  await page.locator("label.foot-label", { hasText: "Basemap" }).locator("select").selectOption("gray");
+  await sw(page, "imagery").click();
+  await expect(page.locator(".map-layer")).toHaveAttribute("data-basemap", "imagery");
+  await expect.poll(vis).toBe("visible");
+});
+
+test("the layers a step draws on the deck have switches: the gauges, the two counties, the pad of the viewshed", async ({ page }) => {
+  for (const [id, layer, part] of [["tel-replay", "gauges", "deck:gauges"], ["ras-scale-change", "scale_change", "deck:scale_change"], ["ras-viewshed", "viewshed_pad", "deck:viewshed_pad"]] as const) {
+    await openApp(page, { hash: hashOf(id), query: "e2e=1" });
+    await expect.poll(() => labels(page), { timeout: 30000 }).not.toEqual([]);
+    await expect(sw(page, layer), `${id} lists ${layer} with a switch`).toBeVisible();
+    await sw(page, layer).click();
+    await expect.poll(() => hiddenParts(page)).toContain(part);
+    await sw(page, layer).click();
+    await expect.poll(() => hiddenParts(page)).toBe("");
+  }
+});
+
+test("a hidden layer asks for no tiles, however the map is moved, until it is shown", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await openApp(page, { hash: hashOf("ras-tiles"), query: "e2e=1" });
+  await expect.poll(() => labels(page), { timeout: 30000 }).toContain("slope > 10%");
+  await page.evaluate(() => new Promise<void>((res) => { const m = (window as unknown as { __strataMap: { loaded(): boolean; areTilesLoaded(): boolean; once(e: string, f: () => void): void } }).__strataMap; const chk = () => (m.loaded() && m.areTilesLoaded() ? res() : m.once("idle", chk)); chk(); }));
+  const asked: string[] = [];
+  page.on("request", (r) => { const m = /\/api\/pmtiles\/(\w+)\.pmtiles/.exec(r.url()); if (m && r.headers().range && !/bytes=0-/.test(r.headers().range ?? "")) asked.push(m[1]); });
+  await sw(page, "slope").click();
+  await expect.poll(() => hiddenParts(page)).not.toBeNull();
+  const move = (dx: number) => page.evaluate((dx) => { const m = (window as unknown as { __strataMap: { getCanvas(): HTMLCanvasElement; unproject(p: number[]): { lng: number; lat: number }; jumpTo(o: object): void; getZoom(): number } }).__strataMap; m.jumpTo({ center: m.unproject([m.getCanvas().clientWidth * (0.5 + dx), m.getCanvas().clientHeight * 0.5]) }); }, dx);
+  await move(0.9);
+  await page.waitForTimeout(1500);
+  await move(-1.8);
+  await page.waitForTimeout(1500);
+  expect(asked.filter((a) => a === "slope"), "no tile of the hidden slope is asked for").toEqual([]);
+  expect(asked.length, "the layers that are on are still read where the map goes").toBeGreaterThan(0);
+  // shown again, the layer reads the tiles of where the map is
+  await sw(page, "slope").click();
+  await expect.poll(() => asked.includes("slope"), { timeout: 20000 }).toBe(true);
+});
+
+test("the legend fits the stage at 1280 x 720, scrolling inside itself, with layers hidden or not", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  for (const id of ["ras-tiles", "eng-tiles", "ras-scale-change", "ras-change"]) {
+    await openApp(page, { hash: hashOf(id), query: "e2e=1" });
+    await expect.poll(() => labels(page), { timeout: 30000 }).not.toEqual([]);
+    for (const hide of [false, true]) {
+      if (hide) await page.locator(".legend-chip .lg-toggle[role=switch]").first().click();
+      const r = await page.evaluate(() => {
+        const box = (s: string) => { const b = document.querySelector(s)!.getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom }; };
+        const list = document.querySelector<HTMLElement>(".map-legend .lg-list")!;
+        return { stage: box(".stage-host"), legend: box(".map-legend"), head: box(".map-legend .lg-head"), list: box(".map-legend .lg-list"), scrolls: list.scrollHeight > list.clientHeight, overflow: getComputedStyle(list).overflowY };
+      });
+      const where = `${id}${hide ? " with a layer hidden" : ""}`;
+      expect(r.legend.t, `${where}: the legend's top is inside the stage`).toBeGreaterThanOrEqual(r.stage.t - 0.5);
+      expect(r.legend.b, `${where}: the legend's bottom is inside the stage`).toBeLessThanOrEqual(r.stage.b + 0.5);
+      expect(r.head.t, `${where}: the header is on screen`).toBeGreaterThanOrEqual(0);
+      expect(["auto", "scroll"], where).toContain(r.overflow);
+      if (r.scrolls) expect(r.list.b - r.list.t, `${where}: a scrolling list is a bounded box`).toBeLessThan(r.stage.b - r.stage.t);
+    }
+  }
+});
+
+test("a legend tooltip opens beside the legend, not over its entries", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await openApp(page, { hash: hashOf("eng-tiles"), query: "e2e=1" });
+  await expect.poll(() => labels(page), { timeout: 30000 }).not.toEqual([]);
+  const tag = page.locator(".map-legend .lg-source").first();
+  await expect(tag).toBeVisible({ timeout: 30000 });
+  await tag.hover();
+  const tip = page.locator("#strata-tip[data-open]");
+  await expect(tip).toBeVisible();
+  const [t, l] = await Promise.all([tip.boundingBox(), page.locator(".map-legend").boundingBox()]);
+  expect(t!.x, "the tooltip starts right of the legend").toBeGreaterThanOrEqual(l!.x + l!.width);
+});
+
+for (const theme of ["dark", "light"] as const) {
+  test(`the legend with layers hidden is axe clean, in the ${theme} theme`, async ({ page }) => {
+    const w = watch(page);
+    await openApp(page, { hash: hashOf("ras-change"), theme, query: "e2e=1" });
+    await expect.poll(() => labels(page), { timeout: 30000 }).toContain("Older flight");
+    await sw(page, "pipelines").click();
+    await sw(page, "naip2012").click();
+    await expect(page.locator(".map-legend .lg-head")).toContainText("2 hidden");
+    await expect(page.getByRole("button", { name: "Show all layers" })).toBeVisible();
+    const bad = (await new AxeBuilder({ page }).analyze()).violations.filter((v) => v.impact === "serious" || v.impact === "critical");
+    expect(bad.map((v) => `${v.id}: ${v.nodes.slice(0, 2).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
+    expect(w.errors).toEqual([]);
+  });
+}

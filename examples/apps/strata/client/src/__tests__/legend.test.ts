@@ -3,7 +3,7 @@
 import { describe, expect, test } from "vitest";
 import { colorsOf, isCover, legendEntries, numberAt, photoCovered, type LegendEntry, type Swatch } from "../map/legend";
 import acts from "../../../content/acts.yaml?raw";
-import { COUNTY_STYLE, DATA_LEGEND, LAYER_DEFS, LEASE_CONTENTS, LAYER_LABELS, LEGEND_SKIP, PALETTE, RASTER_LEGEND, screeningRamp, styleLayers, type MapTheme } from "../map/layers";
+import { COUNTY_STYLE, DATA_LEGEND, DRAWN_PARTS, LAYER_DEFS, LEASE_CONTENTS, LAYER_LABELS, LEGEND_SKIP, PALETTE, RASTER_LEGEND, screeningRamp, styleLayers, type MapTheme } from "../map/layers";
 
 const ALL = Object.keys(LAYER_DEFS);
 const tilesets = Object.fromEntries(Object.values(LAYER_DEFS).flatMap((d) => (d.tileset ? [[d.tileset, {}]] : [])));
@@ -184,8 +184,8 @@ describe("the legend never lists what the mode hides", () => {
 
 describe("every layer a step draws has a legend entry", () => {
   const drawn = [...new Set([...acts.matchAll(/layers:\s*\[([^\]]*)\]/g)].flatMap((m) => m[1].split(",").map((x) => x.trim())).filter(Boolean).concat(LEASE_CONTENTS))];
-  // Only the second map of the swipe is not a layer of the legend: a layer drawn on the deck (the gauges, the cells, the scale points) has its own symbols.
-  const nameless = (id: string) => LAYER_DEFS[id]?.kind === "compare";
+  // Every layer has an entry: a layer drawn on the deck (the gauges, the pad, the scale points) or by the second map of the swipe has its own symbols.
+  const nameless = (_id: string) => false;
 
   test.each(drawn.filter((id) => LAYER_DEFS[id] && !nameless(id)))("%s, named by a step, is listed with the data present", (id) => {
     const es = legendEntries([id], { theme: "dark", zoom: 10, tilesets, hasData: () => true });
@@ -220,5 +220,42 @@ describe("every layer a step draws has a legend entry", () => {
       expect(e.zooms, "a data layer has no zoom range of its own").toBeUndefined();
       expect(e.swatches.some((s) => s.kind === "point")).toBe(true);
     }
+  });
+});
+
+describe("the legend as a list of layers a presenter can switch", () => {
+  const ids = ["roads", "surface", "wells"];
+  const roles = (story?: string[], context?: string[]) => legendEntries(ids, { theme: "dark", zoom: 12, tilesets, story, context });
+
+  test("with a story named, each entry has a role and the entries are grouped: the point, then what supports it, then the ground", () => {
+    const es = roles(["wells"], ["roads", "surface"]);
+    expect(es.map((e) => [e.id, e.role])).toEqual([["wells", "story"], ["roads", "context"], ["surface", "context"]]);
+    expect(roles(["surface"], ["roads"]).map((e) => [e.id, e.role])).toEqual([["surface", "story"], ["wells", "support"], ["roads", "context"]]);
+  });
+
+  test("a layer named in neither list supports the point, and with no story there are no roles and the stack order stands", () => {
+    expect(roles(["wells"]).find((e) => e.id === "roads")!.role).toBe("support");
+    const plain = roles();
+    expect(plain.every((e) => e.role === undefined)).toBe(true);
+    const orders = plain.map((e) => LAYER_DEFS[e.id].order);
+    expect(orders).toEqual([...orders].sort((a, b) => b - a));
+  });
+
+  test("a layer the map draws apart from its style layers can be switched: the deck's wells, the gauges, the pad, the counties, the older flight, the lifted ground", () => {
+    for (const [id, part] of Object.entries(DRAWN_PARTS)) {
+      const e = legendEntries([id], { theme: "dark", zoom: 10, tilesets, hasData: () => true }).find((x) => x.id === id);
+      expect(e, id).toBeTruthy();
+      expect(e!.drawn, id).toEqual(part);
+      expect(e!.toggle, `${id} has a switch`).toBe(true);
+    }
+  });
+
+  test("a layer with no archive yet is building and has no switch, even where it has drawn parts", () => {
+    expect(legendEntries(["naip2012"], { theme: "dark", zoom: 10, tilesets: {} })[0]).toMatchObject({ building: true, toggle: false });
+  });
+
+  test("the pad of the viewshed has the symbols it is drawn with: the dot, and the edge of the ground that was looked at", () => {
+    const [e] = legendEntries(["viewshed_pad"], { theme: "dark", zoom: 10, tilesets, hasData: () => true });
+    expect(e.swatches.map((s) => s.kind)).toEqual(["point", "line"]);
   });
 });

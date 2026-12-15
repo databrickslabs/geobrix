@@ -84,6 +84,10 @@ describe("validateActs", () => {
     ["a skim that is not a flag", { skim: "yes" }, /skim must be true or false/],
     ["a skim that is a number", { skim: 1 }, /skim/],
     ["a callout with no words", { callout: { text: " ", box: [-104, 32, -103, 33] } }, /callout\.text/],
+    ["a story that is not a list", { story: "wells" }, /story must be a list/],
+    ["a story that names a layer the map does not know", { story: ["nothing"] }, /story must be a list of layer ids/],
+    ["a context that is empty", { context: [] }, /context must be a list/],
+    ["a layer in both the story and the context", { story: ["wells"], context: ["wells"] }, /wells is in both/],
     ["a callout box that is not west, south, east, north", { callout: { text: "x", box: [-103, 32, -104, 33] } }, /callout\.box/],
   ];
 
@@ -101,6 +105,20 @@ describe("validateActs", () => {
     // Half a mile is about 0.0072 degrees of latitude: the box is some sections wide, not a county.
     expect(c.box[3] - c.box[1]).toBeLessThan(0.02);
     expect(c.box[2] - c.box[0]).toBeLessThan(0.03);
+  });
+
+  test("every map step that draws layers names the point of the step, and its story and context are layers the step draws", async () => {
+    const { stepLayers } = await import("../map/layers");
+    const { switchLayers } = await import("../map/MapControls");
+    type S = { id: string; kind: string; layers?: string[]; lease?: string; aoi_switch?: boolean; story?: string[]; context?: string[]; switch?: Parameters<typeof switchLayers>[0] };
+    const steps = acts.acts.flatMap((x: { steps: S[] }) => x.steps).filter((x: S) => x.layers?.length);
+    expect(steps.length).toBeGreaterThan(10);
+    for (const st of steps as S[]) {
+      expect(st.story?.length, `${st.id} names the point of the step`).toBeGreaterThan(0);
+      // What the step draws: its layers, the lease's, the switch's, and the pad that goes with the viewshed.
+      const draws = new Set([...stepLayers(st.layers!, st.lease || st.aoi_switch ? "lease" : undefined), ...(st.switch ? switchLayers(st.switch) : []), ...(st.layers!.includes("viewshed") ? ["viewshed_pad"] : [])]);
+      for (const l of [...(st.story ?? []), ...(st.context ?? [])]) expect(draws.has(l), `${st.id}: ${l} is a layer of the step`).toBe(true);
+    }
   });
 
   test("accepts a skim flag, true or false", () => {

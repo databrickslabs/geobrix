@@ -141,6 +141,8 @@ acts:
           - { file: examples/notebooks/strata/lakeflow/transformations/complex.py, start: "def tessellate(self, wkb: Column, resolution: int)", lang: python }
         view: { center: [-103.6, 31.9], zoom: 7 }
         layers: [surface, roads]
+        story: [surface]
+        context: [roads]
       - id: reg-zoom
         kind: map
         title: Basin to pad
@@ -149,6 +151,8 @@ acts:
         explainer: reg-zoom
         view: { center: [-103.84, 32], zoom: 12.93 }
         layers: [surface, roads, wells]
+        story: [wells]
+        context: [surface, roads]
         # The notch of the BLM land at the state line is the survey grid of the source, not a rendering fault: outlined once as the step opens.
         callout: { text: "BLM land follows the survey grid: each notch is a real half-mile section", box: [-103.8433, 32.0, -103.826, 32.006] }
       - id: reg-lods
@@ -292,6 +296,8 @@ acts:
         lease: escarpment
         view: { center: [-103.84, 31.9], zoom: 12.94 }
         layers: [imagery, hillshade, slope]
+        # What the legend says each layer is to the step: `story` is the point, `context` the ground it stands on, the rest supports.
+        story: [slope, imagery]
       - id: ras-terrain
         kind: map
         title: The Pecos breaks in 3D
@@ -299,6 +305,8 @@ acts:
         explainer: ras-terrain
         lease: escarpment
         layers: [imagery, terrain]
+        story: [terrain, isobands, contours]
+        context: [imagery]
         # Opens low (a pitch of 72 degrees) and looking east along the river bend, with the sun's shading across the breaks, so the relief reads;
         # the camera looks away from the gap between the two imagery windows.
         view: { center: [-103.84, 31.9], zoom: 13.4, pitch: 72, bearing: 100 }
@@ -349,6 +357,8 @@ acts:
         explainer: ras-change
         lease: hero
         layers: [imagery, naip2012, change]
+        story: [change, naip2012]
+        context: [imagery]
         view: { center: [-103.84, 32], zoom: 13.1 }
         drawer:
           - { file: examples/notebooks/strata/lakeflow/tiles/_change.py, start: "CHANGE_TILES_CALL = (", lang: python }
@@ -384,6 +394,7 @@ acts:
         explainer: ras-bands
         lease: hero
         layers: [imagery]
+        story: [rgb_2012, rgb_2024, cir_2012, cir_2024, ndvi_2012, ndvi_2024]
         view: { center: [-103.84, 32], zoom: 14.2 }
         switch:
           label: Bands
@@ -399,6 +410,8 @@ acts:
         explainer: ras-micro
         lease: hero
         layers: [imagery]
+        story: [lrm_naip, lrm]
+        context: [imagery]
         # The new pads are drawn as outlines here: their fill would hide the relief of the pad, which is what the step shows.
         outline_only: [change]
         view: { center: [-103.84, 32], zoom: 15.6 }
@@ -415,6 +428,8 @@ acts:
         seconds: 60
         explainer: ras-methane
         layers: [emit_ch4, emit_plumes, wells_dim, emit_assets]
+        story: [emit_ch4, emit_plumes]
+        context: [wells_dim]
         view: { center: [-103.8343, 31.8079], zoom: 12.5 }
         drawer:
           - { file: examples/notebooks/strata/lakeflow/tiles/_emit.py, start: "RASTER_CALL = (", lang: python }
@@ -424,6 +439,8 @@ acts:
         seconds: 60
         explainer: ras-scale-change
         layers: [relief_basin, relief_aoi_s, slope_aoi_s, scale_change, change_aoi_s]
+        story: [change_aoi_s]
+        context: [relief_basin, relief_aoi_s, scale_change]
         view: { center: [-103.4, 31.65], zoom: 9, fit: { bounds: [-104.05, 31.25, -102.75, 32.05], maxZoom: 9.6 } }
         # The close views the talk goes to: the densest of the change in Loving, then in Ward. A recorded run's tile window covers each, at any stage size, with a margin.
         zoom_in:
@@ -463,6 +480,8 @@ acts:
         explainer: ras-viewshed
         lease: escarpment
         layers: [relief, viewshed]
+        story: [viewshed, viewshed_pad]
+        context: [relief]
         view: { center: [-103.84, 31.9], zoom: 10.6, fit: { bounds: [-103.95, 31.81, -103.74, 31.99], maxZoom: 11.5 } }
         drawer:
           - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def viewshed_tiles_call(viewshed_path)", lang: python }
@@ -575,6 +594,8 @@ acts:
         explainer: tel-replay
         view: { center: [-103.6, 31.9], zoom: 8 }
         layers: [watersheds, gauges]
+        story: [gauges]
+        context: [watersheds]
         drawer:
           - { file: examples/apps/strata/server/replay/zerobus.ts, start: "strata:snippet zerobus-send", end: "strata:end", lang: typescript }
       - id: tel-variant
@@ -670,6 +691,8 @@ acts:
         aoi_switch: true
         view: { center: [-103.84, 32], zoom: 12 }
         layers: [surface, wells]
+        story: [wells]
+        context: [surface]
       - id: eng-screening
         kind: map
         title: The whole basin, screened
@@ -677,6 +700,7 @@ acts:
         explainer: eng-screening
         view: { center: [-103.7, 31.75], zoom: 6.7 }
         layers: [screening, pipelines, wells]
+        story: [screening]
         drawer:
           - target: screening
             tab: Screening

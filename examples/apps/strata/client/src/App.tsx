@@ -216,6 +216,8 @@ export function App() {
           callout={step.callout}
           layerSwitch={step.switch}
           outlineOnly={step.outline_only}
+          story={step.story}
+          context={step.context}
         />
         <StrataCtx.Provider value={strata}>
           {step.kind === "architecture" && <ArchitectureStep {...common} />}

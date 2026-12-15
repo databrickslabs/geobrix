@@ -135,7 +135,8 @@ for (const viewport of VIEWPORTS) {
                 .filter((b) => b.w > 0 && b.h > 0 && b.l < a.r && b.r > a.l && b.t < a.b && b.b > a.t)
                 .map((b) => `${b.sel} ${Math.round(b.l)},${Math.round(b.t)}-${Math.round(b.r)},${Math.round(b.b)}`);
             const overlaps = [
-              ...hit(".map-layer .map-legend, .map-layer .legend-chip"),
+              // The legend's box: its entries scroll inside it and are clipped to it (an entry scrolled out of the list is not on the map), so only the box is held to the credit.
+              ...hit(".map-layer .map-legend"),
               ...hit(".stage .caption, .stage .complex-card, .stage .aoi-overlay, .stage .panel-head, .stage .panel-body, .stage .card, .stage .stat"),
               ...hit(".map-layer .maplibregl-ctrl-top-left .maplibregl-ctrl"),
               ...hit("footer.foot, footer.foot *"),

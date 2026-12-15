@@ -188,7 +188,21 @@ export const COUNTY_STYLE: { name: string; label: string; color: "blue" | "lilac
 export const countyStyle = (name: string, index = 0) => COUNTY_STYLE.find((c) => c.name === name) ?? { name, label: `${name} County`, color: (["mint", "gold", "blue", "lilac"] as const)[index % 4] };
 
 /** Layers that a step draws with no style layer of their own (a data layer on the deck): they still have a legend entry, from `dataSwatches` in legend.ts. */
-export const DATA_LEGEND: readonly string[] = ["scale_change", "gauges"];
+export const DATA_LEGEND: readonly string[] = ["scale_change", "gauges", "viewshed_pad", "naip2012"];
+
+/**
+ * What the map draws for a layer apart from its style layers, each part under a name the controller reads (`setHiddenLayers`): the wells on the deck, the gauge dots,
+ * the two counties, the pad of the viewshed and the ring round it, the older flight under the swipe, the lifted ground. A layer with a part here can be switched
+ * from the legend even where it has no style layer of its own.
+ */
+export const DRAWN_PARTS: Record<string, string[]> = {
+  wells: ["deck:wells"],
+  gauges: ["deck:gauges"],
+  scale_change: ["deck:scale_change"],
+  viewshed_pad: ["deck:viewshed_pad"],
+  naip2012: ["deck:naip2012"],
+  terrain: ["deck:terrain"],
+};
 
 /** What a gauge dot's colour says: the trend of its readings, and the palette colour of each. The dots (liveGauges.ts) and the legend both read this table. */
 export const GAUGE_CLASSES = [
@@ -292,6 +306,8 @@ export const LAYER_DEFS: Record<string, LayerDef> = {
   screening: { id: "screening", kind: "cells", order: 5.5 },
   // Gauges are live dots from the telemetry replay, drawn by their own step.
   gauges: { id: "gauges", kind: "none", order: 8 },
+  // The proposed pad of the viewshed, with the ring round the ground that was looked at: drawn on the deck with the viewshed, and listed on its own so it can be switched.
+  viewshed_pad: { id: "viewshed_pad", kind: "none", order: 2.6 },
 };
 
 /**
@@ -339,6 +355,7 @@ export const LAYER_LABELS: Record<string, string> = {
   wells: "Wells",
   lease_wells: "Wells of the lease",
   gauges: "Gauges",
+  viewshed_pad: "Proposed pad",
 };
 
 /** What each colour of a layer means, in the order its style names them (a `case` over a property gives a colour for each class). */
@@ -456,6 +473,7 @@ export const LAYER_TIPS: Record<string, string> = {
   wells: "Wells\nBelow zoom 10 a hexagon counts every well in it, shaded by wells per square km; from zoom 10 a dot for each well",
   lease_wells: "Wells of the lease\nThe wells inside the lease the step is about, one dot for each",
   gauges: "Gauges\nLatest stream and reservoir readings",
+  viewshed_pad: "Proposed pad\nThe pad the viewshed is of, and the ring round the ground that was looked at: outside it the map is dimmed",
 };
 
 /** The layers a step asks for, known ones only, in stacking order. */

@@ -284,7 +284,11 @@ export const createMapController: ControllerFactory = async (container, initial)
   let basemap: BasemapId | null = null;
 
   // What deck.gl draws: the AOI outline and the wells of the step, plus the live gauge dots while the layer is on.
-  let baseLayers: Layer[] = [];
+  /** What the legend has turned off: style layer ids, and the names of drawn parts (`deck:wells`, ...); applied again whenever the layers are made again. */
+  let hiddenStyle: string[] = [];
+  // The pad of the viewshed and the lease's wells are deck layers the legend can switch (see DRAWN_PARTS): kept apart so a hidden one is left out.
+  let padLayers: Layer[] = [];
+  let wellLayers: Layer[] = [];
   let drawLayers: Layer[] = [];
   let drawing: DrawingView | null = null;
   let gaugeFrame: GaugeFrame | null = null;
@@ -373,13 +377,15 @@ export const createMapController: ControllerFactory = async (container, initial)
   map.on("zoom", () => render());
 
   function render(): void {
-    const dots = gaugesOn && gaugeFrame ? gaugeLayers(gaugeFrame, performance.now(), { theme: drawTheme, reducedMotion: prefersReducedMotion() }) : [];
-    const overview = [...overviewLayers(), ...leaseLabels()];
+    const dots = gaugesOn && gaugeFrame && !drawnOff("deck:gauges") ? gaugeLayers(gaugeFrame, performance.now(), { theme: drawTheme, reducedMotion: prefersReducedMotion() }) : [];
+    const overview = [...(drawnOff("deck:scale_change") ? [] : overviewLayers()), ...leaseLabels()];
     container.dataset.leaseLabels = map.getZoom() < LABELS_BELOW_ZOOM ? Object.values(LEASE_NAMES).join(",") : "";
     // What the overview shows now, for a check in the browser: the outlines always, the dots until the tiles take over.
     if (scaleChange) container.dataset.overview = overview.some((l) => l.id.startsWith("aois-dots") && l.props.visible) ? "outline,dots" : "outline";
     else delete container.dataset.overview;
-    if (overlayOn) overlay.setProps({ layers: [...baseLayers, ...overview, ...drawLayers, ...dots] });
+    // A layer taken out of the overlay cannot be put back (deck.gl has finalized it): a hidden one stays, with `visible` off.
+    const base = [...padLayers.map((l) => (drawnOff("deck:viewshed_pad") ? l.clone({ visible: false }) : l)), ...wellLayers.map((l) => (drawnOff("deck:wells") ? l.clone({ visible: false }) : l))];
+    if (overlayOn) overlay.setProps({ layers: [...base, ...overview, ...drawLayers, ...dots] });
   }
 
   /** Keeps drawing while a ring is growing, and stops when none is. With reduced motion the ring is drawn once and cleared. */
@@ -405,6 +411,27 @@ export const createMapController: ControllerFactory = async (container, initial)
   // 3D terrain: the ground is lifted by the terrain-RGB tiles and a small control tilts and turns the map (a mouse drag does too: right
   // button, or Ctrl, drags to tilt and turn).
   let terrainOn = false;
+  /** How much taller than it is the ground is drawn now: the step's number, or 0 while the legend has the 3D terrain off (a flat map under the same view). */
+  let exaggeration = TERRAIN_EXAGGERATION;
+  let exaggerationFrame = 0;
+  /** Takes the ground to the exaggeration it should have, in a short ease (at once with reduced motion). */
+  function easeTerrain(): void {
+    cancelAnimationFrame(exaggerationFrame);
+    if (!terrainOn) return;
+    const target = drawnOff("deck:terrain") ? 0 : TERRAIN_EXAGGERATION;
+    if (target === exaggeration) return;
+    const from = exaggeration;
+    const started = performance.now();
+    const ms = prefersReducedMotion() ? 0 : 450;
+    const tick = (now: number) => {
+      const k = ms === 0 ? 1 : Math.min(1, (now - started) / ms);
+      exaggeration = from + (target - from) * (k * k * (3 - 2 * k));
+      if (terrainOn) map.setTerrain({ source: "terrain", exaggeration });
+      container.dataset.terrainExaggeration = exaggeration.toFixed(2);
+      if (k < 1 && terrainOn) exaggerationFrame = requestAnimationFrame(tick);
+    };
+    exaggerationFrame = requestAnimationFrame(tick);
+  }
   let terrainCtl: { onAdd(): HTMLElement; onRemove(): void } | null = null;
   function terrainControl() {
     const box = document.createElement("div");
@@ -436,7 +463,8 @@ export const createMapController: ControllerFactory = async (container, initial)
         map.removeControl(overlay);
         overlayOn = false;
       }
-      map.setTerrain({ source: "terrain", exaggeration: TERRAIN_EXAGGERATION });
+      exaggeration = drawnOff("deck:terrain") ? 0 : TERRAIN_EXAGGERATION;
+      map.setTerrain({ source: "terrain", exaggeration });
       terrainCtl = terrainControl();
       map.addControl(terrainCtl as never, "top-right");
     } else {
@@ -548,11 +576,20 @@ export const createMapController: ControllerFactory = async (container, initial)
     if (loaded) apply();
     else void ready.then(apply);
   }
-  /** The style layers the legend has turned off; applied again whenever the layers are made again. */
-  let hiddenStyle: string[] = [];
+  /** A part the map draws apart from its style layers (`deck:wells`, `deck:terrain`, ...) is off when the legend has turned its layer off. */
+  function drawnOff(part: string): boolean {
+    return hiddenStyle.includes(part);
+  }
   function applyHidden(): void {
     if (!loaded) return;
     for (const id of styleIds) if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", hiddenStyle.includes(id) ? "none" : "visible");
+    // The older flight's own map: out of sight, and its layer off, so its tiles are not asked for while it is hidden.
+    const olderOff = drawnOff("deck:naip2012");
+    if (cmpEl) cmpEl.style.display = olderOff ? "none" : "";
+    if (cmp?.getLayer(COMPARE_LAYER)) cmp.setLayoutProperty(COMPARE_LAYER, "visibility", olderOff ? "none" : "visible");
+    container.dataset.hiddenParts = hiddenStyle.filter((id) => id.startsWith("deck:")).join(",");
+    easeTerrain();
+    render();
   }
   let changeById = new Map<string, ChangeRow>();
   let plumeById = new Map<string, PlumeRow>();
@@ -712,8 +749,8 @@ export const createMapController: ControllerFactory = async (container, initial)
           }),
         ]
       : [];
-    baseLayers = [
-        ...pad,
+    padLayers = pad;
+    wellLayers = [
         new ScatterplotLayer({
           id: "aoi-wells",
           data: state.wells,
@@ -732,6 +769,7 @@ export const createMapController: ControllerFactory = async (container, initial)
     applyLeaseFilter(state.aoi);
     gaugesOn = state.ids.includes("gauges");
     drawTheme = theme;
+    applyHidden();
     render();
     schedule();
   }

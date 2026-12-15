@@ -139,7 +139,8 @@ acts:
           - { file: examples/notebooks/strata/lakeflow/transformations/complex.py, start: "def complex_parts", lang: python }
           - { file: examples/notebooks/strata/lakeflow/transformations/complex.py, start: "def complex_chips", lang: python }
           - { file: examples/notebooks/strata/lakeflow/transformations/complex.py, start: "def tessellate(self, wkb: Column, resolution: int)", lang: python }
-        view: { center: [-103.6, 31.9], zoom: 7 }
+        # The box of the polygon itself (its extent in the source: all of New Mexico, with the leases of the story low on the Texas line), framed in the room the panel leaves.
+        view: { center: [-106.03, 34.17], zoom: 6, fit: { bounds: [-109.06, 31.32, -103.0, 37.01], maxZoom: 6.6 } }
         layers: [surface, roads]
         story: [surface]
         context: [roads]

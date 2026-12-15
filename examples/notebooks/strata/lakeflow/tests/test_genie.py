@@ -143,9 +143,11 @@ def test_the_instructions_hold_the_general_rules_for_raster_points_calls_and_dis
     assert "measured from the centroid of the patch, in metres" in text and "5070" in text
     assert "a patch, any new ground" in text.replace("one row for each patch, any new ground", "a patch, any new ground") and "only a question that says pads uses is_pad" in text
     # a ranking shortlists on the coarse read, then reads native only around the shortlist; buffers and boxes are built in EPSG:5070 metres
-    assert "only shortlists" in text and "top 3N candidates" in text and "report the values of that native read" in text
+    assert "only shortlists" in text and "at most 3 times the number asked for (30 for a top 10)" in text and "never over cells that hold no shortlisted point" in text and "report the values of that native read" in text
     assert "never one for each point of the full set" in text
     assert "Build every buffer, circle or box around a feature or a point in EPSG:5070 metres" in text and "then st_transform it back to 4326" in text
+    # the answer prose quotes query results only
+    assert "must come from a query result in this conversation" in text and "never estimate, recount or add up numbers in prose" in text and "(never E)" in text
     # the file column is only passed to the read, never selected
     assert "never select the file column, only pass it to" in text
 

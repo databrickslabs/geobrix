@@ -160,6 +160,12 @@ describe("the numbers a card states are the tables'", () => {
     const t = JSON.parse(readFileSync(resolve(here, "../../../fixtures/queries/tile_timings.json"), "utf8")) as { timings: { source: string; tileset: string; p50_ms: number }[] };
     const vol = t.timings.find((x) => x.source === "volume" && x.tileset === "vector_basin")!;
     for (const id of ["eng-app", "eng-tiles"]) expect(said(id, "Volume p50"), id).toEqual(new Set([`${n(vol.p50_ms)} ms`]));
+    // The warehouse's and RT's are the same probe's, each engine read alone (fallback off) through the same route.
+    for (const [source, label] of [["dbsql", "warehouse p50"], ["rt", "RT p50"]] as const) {
+      const e = t.timings.find((x) => x.source === source && x.tileset === "vector_basin")!;
+      expect(e, source).toBeDefined();
+      expect(said("eng-tiles", label), label).toEqual(new Set([`${n(e.p50_ms)} ms`]));
+    }
     expect(said("eng-app", "first read")).toEqual(new Set([`${HEADER_READ / 1024} KiB`]));
     expect(said("eng-app", "range cache")).toEqual(new Set([`${RANGE_CACHE_BYTES / 2 ** 20} MiB`]));
     expect(said("eng-app", "reads at once")).toEqual(new Set([String(FILES_API_AT_ONCE)]));

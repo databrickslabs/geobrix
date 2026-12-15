@@ -413,7 +413,7 @@ eng-tiles:
     sentence: "The footer switches tile source; the bytes are identical from the Volume, the warehouse and RT."
     side: databricks
     icon: layers
-    facts: [{ v: "144 ms", l: "Volume p50", size: "tile" }, { v: "528 ms", l: "warehouse p50", size: "tile" }, { v: "40 ms", l: "RT p50", size: "tile" }, { v: "26,842 B", l: "same tile" }]
+    facts: [{ v: "144 ms", l: "Volume p50", size: "tile" }, { v: "567 ms", l: "warehouse p50", size: "tile" }, { v: "59 ms", l: "RT p50", size: "tile" }, { v: "26,842 B", l: "same tile" }]
     docs: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time-applications
   claims:
     - text: Lakehouse//RT is in Public Preview. Applications query the Unity Catalog tables in place, with no separate serving database.

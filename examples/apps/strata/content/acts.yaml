@@ -313,7 +313,7 @@ acts:
             sentence: "gbx_rst_terrainpyramid packs the DEM's heights into tiles, and the map lifts the ground 5 times taller."
             side: geobrix
             icon: mountain
-            facts: [{ v: "741", l: "terrain tiles" }, { v: "z8-14", l: "zoom range" }, { v: "10 m", l: "DEM pixel" }, { v: "5x", l: "height exaggeration" }]
+            facts: [{ v: "604", l: "terrain tiles" }, { v: "z8-14", l: "zoom range" }, { v: "10 m", l: "DEM pixel" }, { v: "5x", l: "height exaggeration" }]
             docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
             file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
             start: "def terrain_call(dem_path)"
@@ -334,7 +334,7 @@ acts:
             sentence: "GeoBrix compares the two flights in 2.4 m blocks, and the product dissolves what changed into polygons."
             side: geobrix
             icon: function
-            facts: [{ v: "2.4 m", l: "block size" }, { v: "267,850", l: "change pieces" }, { v: "275", l: "polygons" }, { v: "z10-16", l: "zoom range" }]
+            facts: [{ v: "2.4 m", l: "block size" }, { v: "191,203", l: "change pieces" }, { v: "275", l: "polygons" }, { v: "z10-16", l: "zoom range" }]
             docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
             file: examples/notebooks/strata/lakeflow/transformations/change.py
             start: "def made_by(cal,"
@@ -459,7 +459,7 @@ acts:
             sentence: "gbx_rst_polygonize traces the visible pixels into regions, and their area is measured on an equal-area projection."
             side: geobrix
             icon: sigma
-            facts: [{ v: "965,079", l: "visible pixels" }, { v: "334", l: "visible regions" }, { v: "EPSG:5070", l: "area projection" }]
+            facts: [{ v: "965,079", l: "visible pixels" }, { v: "128", l: "visible regions" }, { v: "EPSG:5070", l: "area projection" }]
             docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
             file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
             start: "def viewshed_area_call(viewshed_path)"
@@ -481,7 +481,7 @@ acts:
             sentence: "gbx_rst_contour traces a line at each height step: every 10 m on a lease, every 50 m over the basin."
             side: geobrix
             icon: mountain
-            facts: [{ v: "10 m", l: "lease step" }, { v: "50 m", l: "basin step" }, { v: "15,019", l: "line rows" }, { v: "z8-14", l: "zoom range" }]
+            facts: [{ v: "10 m", l: "lease step" }, { v: "50 m", l: "basin step" }, { v: "12,679", l: "line rows" }, { v: "z8-14", l: "zoom range" }]
             docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
             file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
             start: "def contours_call(dem_path)"
@@ -492,7 +492,7 @@ acts:
             sentence: "gbx_rst_isoband fills the ground between two heights, in 50 m bands for a lease, 200 m for the basin."
             side: geobrix
             icon: layers
-            facts: [{ v: "50 m", l: "lease band" }, { v: "200 m", l: "basin band" }, { v: "3,398", l: "band rows" }]
+            facts: [{ v: "50 m", l: "lease band" }, { v: "200 m", l: "basin band" }, { v: "2,869", l: "band rows" }]
             docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
             file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
             start: "def isobands_call(dem_path)"
@@ -536,7 +536,7 @@ acts:
             sentence: "The results are plain Delta tables and COG files, so every engine reads the same copy."
             side: databricks
             icon: table
-            facts: [{ v: "275", l: "change polygons" }, { v: "334", l: "viewshed regions" }, { v: "15,019", l: "contour rows" }]
+            facts: [{ v: "1,554", l: "change polygons" }, { v: "128", l: "viewshed regions" }, { v: "12,679", l: "contour rows" }]
             docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
             file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
             start: "def dem_product_call(dem_path, lease_wkt)"

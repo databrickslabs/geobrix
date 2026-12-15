@@ -3,73 +3,85 @@
   "line": "job: strata_change_scratch",
   "kind": "job",
   "name": "strata_change_scratch",
-  "dbus": 44.80754970772276,
-  "cost_usd": 20.163398,
-  "usage_records": 67,
+  "dbus": 52.2362618435389,
+  "cost_usd": 23.506318,
+  "usage_records": 78,
   "usage_from": "2026-12-12T15:00:00.000Z",
-  "usage_through": "2026-12-13T01:00:00.000Z",
+  "usage_through": "2026-12-13T03:00:00.000Z",
   "note": null,
-  "measured_at": "2026-12-13T03:31:32.928Z"
+  "measured_at": "2026-12-14T22:00:42.265Z"
  },
  {
   "line": "job: strata_lf_job",
   "kind": "job",
   "name": "strata_lf_job",
-  "dbus": 114.24239600869367,
-  "cost_usd": 51.409089,
-  "usage_records": 289,
+  "dbus": 236.47286956921786,
+  "cost_usd": 106.412803,
+  "usage_records": 452,
   "usage_from": "2026-12-11T23:00:00.000Z",
-  "usage_through": "2026-12-13T01:00:00.000Z",
+  "usage_through": "2026-12-14T18:20:00.000Z",
   "note": null,
-  "measured_at": "2026-12-13T03:31:32.928Z"
+  "measured_at": "2026-12-14T22:00:42.265Z"
  },
  {
   "line": "job: strata_lf_scale",
   "kind": "job",
   "name": "strata_lf_scale",
-  "dbus": 2.5323686371692533,
-  "cost_usd": 1.139564,
-  "usage_records": 10,
+  "dbus": 316.28087502364826,
+  "cost_usd": 142.326385,
+  "usage_records": 251,
   "usage_from": "2026-12-12T23:00:00.000Z",
-  "usage_through": "2026-12-13T01:00:00.000Z",
+  "usage_through": "2026-12-14T18:00:00.000Z",
   "note": null,
-  "measured_at": "2026-12-13T03:31:32.928Z"
+  "measured_at": "2026-12-14T22:00:42.265Z"
  },
  {
   "line": "job: strata_lf_serving_grant",
   "kind": "job",
   "name": "strata_lf_serving_grant",
-  "dbus": 0.15069530000000006,
-  "cost_usd": 0.067814,
-  "usage_records": 4,
+  "dbus": 0.17607120000000004,
+  "cost_usd": 0.079233,
+  "usage_records": 6,
   "usage_from": "2026-12-12T12:00:00.000Z",
-  "usage_through": "2026-12-12T17:00:00.000Z",
+  "usage_through": "2026-12-14T07:00:00.000Z",
   "note": null,
-  "measured_at": "2026-12-13T03:31:32.928Z"
+  "measured_at": "2026-12-14T22:00:42.265Z"
+ },
+ {
+  "line": "job: strata_lf_setup",
+  "kind": "job",
+  "name": "strata_lf_setup",
+  "dbus": 0.06994791666666667,
+  "cost_usd": 0.031477,
+  "usage_records": 5,
+  "usage_from": "2026-12-14T03:00:00.000Z",
+  "usage_through": "2026-12-14T16:00:00.000Z",
+  "note": null,
+  "measured_at": "2026-12-14T22:00:42.265Z"
  },
  {
   "line": "job: strata_lf_telemetry_grant",
   "kind": "job",
   "name": "strata_lf_telemetry_grant",
-  "dbus": 0.004254675,
-  "cost_usd": 0.001915,
-  "usage_records": 1,
+  "dbus": 0.008358333333333332,
+  "cost_usd": 0.003762,
+  "usage_records": 2,
   "usage_from": "2026-12-12T16:00:00.000Z",
-  "usage_through": "2026-12-12T17:00:00.000Z",
+  "usage_through": "2026-12-13T11:00:00.000Z",
   "note": null,
-  "measured_at": "2026-12-13T03:31:32.928Z"
+  "measured_at": "2026-12-14T22:00:42.265Z"
  },
  {
   "line": "job: strata_stats_scratch",
   "kind": "job",
   "name": "strata_stats_scratch",
-  "dbus": 0.13275243333333334,
-  "cost_usd": 0.059739,
-  "usage_records": 4,
+  "dbus": 4.306232654762963,
+  "cost_usd": 1.937804,
+  "usage_records": 15,
   "usage_from": "2026-12-13T00:00:00.000Z",
-  "usage_through": "2026-12-13T01:00:00.000Z",
+  "usage_through": "2026-12-13T04:00:00.000Z",
   "note": null,
-  "measured_at": "2026-12-13T03:31:32.928Z"
+  "measured_at": "2026-12-14T22:00:42.265Z"
  },
  {
   "line": "job: strata_t7_grant",
@@ -81,7 +93,7 @@
   "usage_from": "2026-12-12T09:00:00.000Z",
   "usage_through": "2026-12-12T10:00:00.000Z",
   "note": null,
-  "measured_at": "2026-12-13T03:31:32.928Z"
+  "measured_at": "2026-12-14T22:00:42.265Z"
  },
  {
   "line": "job: strata_t7_scratch_job",
@@ -93,66 +105,66 @@
   "usage_from": "2026-12-12T08:00:00.000Z",
   "usage_through": "2026-12-12T10:00:00.000Z",
   "note": null,
-  "measured_at": "2026-12-13T03:31:32.928Z"
+  "measured_at": "2026-12-14T22:00:42.265Z"
  },
  {
   "line": "pipeline: strata_lf_bronze",
   "kind": "pipeline",
   "name": "strata_lf_bronze",
-  "dbus": 0.7805456805555556,
-  "cost_usd": 0.351245,
-  "usage_records": 5,
+  "dbus": 5.203913923611111,
+  "cost_usd": 2.341759,
+  "usage_records": 28,
   "usage_from": "2026-12-12T04:00:00.000Z",
-  "usage_through": "2026-12-12T05:00:00.000Z",
+  "usage_through": "2026-12-14T06:00:00.000Z",
   "note": null,
-  "measured_at": "2026-12-13T03:31:32.928Z"
+  "measured_at": "2026-12-14T22:00:42.265Z"
  },
  {
   "line": "pipeline: strata_lf_pipeline",
   "kind": "pipeline",
   "name": "strata_lf_pipeline",
-  "dbus": 2.4283955069444447,
-  "cost_usd": 1.092779,
-  "usage_records": 15,
+  "dbus": 8.8058204375,
+  "cost_usd": 3.962617,
+  "usage_records": 38,
   "usage_from": "2026-12-12T04:00:00.000Z",
-  "usage_through": "2026-12-12T21:00:00.000Z",
+  "usage_through": "2026-12-14T06:00:00.000Z",
   "note": null,
-  "measured_at": "2026-12-13T03:31:32.928Z"
+  "measured_at": "2026-12-14T22:00:42.265Z"
  },
  {
   "line": "pipeline: strata_lf_telemetry",
   "kind": "pipeline",
   "name": "strata_lf_telemetry",
-  "dbus": 0.40924641666666667,
-  "cost_usd": 0.184161,
-  "usage_records": 4,
+  "dbus": 1.3017911319444444,
+  "cost_usd": 0.585807,
+  "usage_records": 10,
   "usage_from": "2026-12-12T10:00:00.000Z",
-  "usage_through": "2026-12-12T17:00:00.000Z",
+  "usage_through": "2026-12-14T05:00:00.000Z",
   "note": null,
-  "measured_at": "2026-12-13T03:31:32.928Z"
+  "measured_at": "2026-12-14T22:00:42.265Z"
  },
  {
   "line": "tag: strata_scale=a",
   "kind": "tag",
   "name": "strata_scale=a",
-  "dbus": 2.5323686371692533,
-  "cost_usd": 1.139564,
-  "usage_records": 10,
+  "dbus": 316.28087502364826,
+  "cost_usd": 142.326385,
+  "usage_records": 251,
   "usage_from": "2026-12-12T23:00:00.000Z",
-  "usage_through": "2026-12-13T01:00:00.000Z",
+  "usage_through": "2026-12-14T18:00:00.000Z",
   "note": null,
-  "measured_at": "2026-12-13T03:31:32.928Z"
+  "measured_at": "2026-12-14T22:00:42.265Z"
  },
  {
   "line": "total: jobs and pipelines",
   "kind": "total",
   "name": "jobs and pipelines",
-  "dbus": 165.65076710775236,
-  "cost_usd": 74.542856,
-  "usage_records": 408,
+  "dbus": 625.0247047758902,
+  "cost_usd": 281.261117,
+  "usage_records": 894,
   "usage_from": "2026-12-11T23:00:00.000Z",
-  "usage_through": "2026-12-13T01:00:00.000Z",
+  "usage_through": "2026-12-14T18:20:00.000Z",
   "note": "the jobs and pipelines above; SQL warehouses are shared and not counted. The tag line is part of the jobs",
-  "measured_at": "2026-12-13T03:31:32.928Z"
+  "measured_at": "2026-12-14T22:00:42.265Z"
  }
 ]

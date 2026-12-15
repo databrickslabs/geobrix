@@ -100,12 +100,12 @@ reg-complex:
   lead: Click the largest surface polygon. It has about 230,000 vertices in more than 4,300 parts. Its edges follow the survey grid. Its stats come from the registry, not from drawing it.
   hood:
     why: "Shows that the largest land parcel, 230,000 vertices of surveyed boundary, still draws and screens quickly, so no parcel is generalised away."
-    flow: { in: "One public-land polygon: 229,791 vertices in 4,338 parts, the largest BLM surface.", runs: "The strata pipeline (serverless) splits it with gbx_st_subdivide into 1,027 parts and tessellates them into 113,030 H3 chips.", stored: "Its 1,027 parts in a silver table, its 4 detail bands in the vector tiles, and its vertex counts in the registry row.", reaches: "The map draws the tile bands from {tile sources}; the figures beside it come from the registry table, not from drawing." }
+    flow: { in: "One public-land polygon: 229,791 vertices in 4,338 parts, the largest BLM surface.", runs: "The strata pipeline (serverless) splits it with gbx_st_subdivide into 1,028 parts and tessellates them into 113,024 H3 chips.", stored: "Its 1,028 parts in a silver table, its 4 detail bands in the vector tiles, and its vertex counts in the registry row.", reaches: "The map draws the tile bands from {tile sources}; the figures beside it come from the registry table, not from drawing." }
     headline: "One polygon, 230,000 vertices"
     sentence: "GeoBrix cuts the largest federal polygon into 256-vertex parts along H3 cells for tiling."
     side: geobrix
     icon: polygon
-    facts: [{ v: "229,791", l: "vertices" }, { v: "4,338", l: "parts in source" }, { v: "1,027", l: "subdivided parts" }, { v: "113,030", l: "H3 chips" }]
+    facts: [{ v: "229,791", l: "vertices" }, { v: "4,338", l: "parts in source" }, { v: "1,028", l: "subdivided parts" }, { v: "113,024", l: "H3 chips" }]
     docs: https://databrickslabs.github.io/geobrix/docs/api/pmtiles-functions
 
 reg-zoom:
@@ -118,7 +118,7 @@ reg-zoom:
     sentence: "ST_SIMPLIFY cuts four detail bands, so a pad opens as fast as the whole basin."
     side: databricks
     icon: layers
-    facts: [{ v: "4", l: "detail bands" }, { v: "16,970", l: "z5-7 vertices" }, { v: "229,791", l: "z14-15 vertices" }, { v: "314,514", l: "tiles" }]
+    facts: [{ v: "4", l: "detail bands" }, { v: "16,970", l: "z5-7 vertices" }, { v: "229,791", l: "z14-15 vertices" }, { v: "316,340", l: "tiles" }]
     docs: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
   claims:
     - text: ST functions such as ST_SIMPLIFY and ST_TRANSFORM are built in.
@@ -133,7 +133,7 @@ reg-lods:
     sentence: "Triage by vertex count, subdivide giants, simplify per band, then write tiles and one archive."
     side: geobrix
     icon: layers
-    facts: [{ v: "314,514", l: "tiles" }, { v: "110 MB", l: "PMTiles archive" }, { v: "z5-15", l: "zoom range" }, { v: "1,090 s", l: "build time", size: "build" }]
+    facts: [{ v: "316,340", l: "tiles" }, { v: "129 MB", l: "PMTiles archive" }, { v: "z5-15", l: "zoom range" }, { v: "1,090 s", l: "build time", size: "build" }]
     docs: https://databrickslabs.github.io/geobrix/docs/api/pmtiles-functions
   claims:
     - text: ST_SIMPLIFY is a built-in function.
@@ -179,12 +179,12 @@ ras-terrain:
   lead: Lease B, where the ground climbs, lifted from the elevation tiles with the aerial photo laid over it, heights drawn 5 times taller. Tilt and turn the map.
   hood:
     why: "Lets the team see how steep and rough the ground is, in 3D, before a crew goes, which sets the cost of roads and pads."
-    flow: { in: "The 10 m DEM of Lease B (a 2,087 MB slope COG) and the NAIP photo laid over it.", runs: "The terrain tiles task (serverless): gbx_rst_terrainpyramid packs the heights into terrain-RGB tiles, z8-14; the map lifts them 5 times.", stored: "Terrain PMTiles on the Volume (21.9 MB, 741 tiles) with a Delta copy in the terrain tile table.", reaches: "MapLibre reads the terrain tiles from {tile sources}, like any raster source, and draws the 3D ground." }
+    flow: { in: "The 10 m DEM of Lease B (a 2,087 MB slope COG) and the NAIP photo laid over it.", runs: "The terrain tiles task (serverless): gbx_rst_terrainpyramid packs the heights into terrain-RGB tiles, z8-14; the map lifts them 5 times.", stored: "Terrain PMTiles on the Volume (21.9 MB, 604 tiles) with a Delta copy in the terrain tile table.", reaches: "MapLibre reads the terrain tiles from {tile sources}, like any raster source, and draws the 3D ground." }
     headline: "Terrain tiles, lifted in 3D"
     sentence: "GeoBrix packs the 10 m elevation into terrain tiles, and the map lifts the ground 5 times taller."
     side: geobrix
     icon: mountain
-    facts: [{ v: "741", l: "terrain tiles" }, { v: "z8-14", l: "zoom range" }, { v: "10 m", l: "DEM pixel" }, { v: "5x", l: "height exaggeration" }]
+    facts: [{ v: "604", l: "terrain tiles" }, { v: "z8-14", l: "zoom range" }, { v: "10 m", l: "DEM pixel" }, { v: "5x", l: "height exaggeration" }]
     docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
 
 ras-change:
@@ -197,7 +197,7 @@ ras-change:
     sentence: "GeoBrix compares two NAIP flights in 2.4 m blocks, and the product turns what changed into polygons."
     side: geobrix
     icon: function
-    facts: [{ v: "2.4 m", l: "block size" }, { v: "267,850", l: "change pieces" }, { v: "275", l: "polygons" }, { v: "z10-16", l: "zoom range" }]
+    facts: [{ v: "2.4 m", l: "block size" }, { v: "191,203", l: "change pieces" }, { v: "275", l: "polygons" }, { v: "z10-16", l: "zoom range" }]
     docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
 
 ras-micro:
@@ -257,12 +257,12 @@ ras-viewshed:
   lead: Lease B, and the ground a structure on the proposed pad can be seen from, out to ten kilometres. Hover the shaded ground for the numbers, or the pad for what stands on it.
   hood:
     why: "Shows what a proposed pad can be seen from, so visual impact and setbacks are checked before a permit goes in."
-    flow: { in: "The 10 m DEM of Lease B and a proposed pad: a 10 m structure, a 10 km radius.", runs: "The terrain tiles task (serverless): gbx_rst_viewshed marks the ground that can see the pad, 334 visible regions, and tiles it.", stored: "Viewshed PMTiles (178 KB) on the Volume, and the visible acres in a Delta table.", reaches: "The map reads the tiles from {tile sources}; a hover reads the pixel under the cursor, and the card is one row of viewshed_summary." }
+    flow: { in: "The 10 m DEM of Lease B and a proposed pad: a 10 m structure, a 10 km radius.", runs: "The terrain tiles task (serverless): gbx_rst_viewshed marks the ground that can see the pad, 128 visible regions, and tiles it.", stored: "Viewshed PMTiles (178 KB) on the Volume, and the visible acres in a Delta table.", reaches: "The map reads the tiles from {tile sources}; a hover reads the pixel under the cursor, and the card is one row of viewshed_summary." }
     headline: "Viewshed from a point"
     sentence: "GeoBrix marks the ground a structure on the pad can be seen from, and the map shows it as tiles."
     side: geobrix
     icon: mountain
-    facts: [{ v: "10 m", l: "structure height" }, { v: "10 km", l: "search radius" }, { v: "334", l: "visible regions" }, { v: "z8-14", l: "zoom range" }]
+    facts: [{ v: "10 m", l: "structure height" }, { v: "10 km", l: "search radius" }, { v: "128", l: "visible regions" }, { v: "z8-14", l: "zoom range" }]
     docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
 
 ras-contours:
@@ -270,7 +270,7 @@ ras-contours:
   lead: Lease B as lines every ten metres and bands every fifty, cut from the same elevation grid. Hover a line or a band for its height.
   hood:
     why: "Gives engineers the contours and bands they design roads and pads against, cut from the same elevation grid as the map."
-    flow: { in: "The 10 m DEM: 10 m lines on the lease, 50 m lines over the basin.", runs: "The terrain tiles task (serverless): gbx_rst_contour traces the lines, gbx_rst_isoband fills the bands, and gbx_st_asmvt_pyramid tiles both.", stored: "Contours PMTiles (10.3 MB, z8-14) on the Volume, with a Delta copy: 15,019 line rows.", reaches: "The map reads the vector tiles from {tile sources}; a hover reads the height from the feature's own fields." }
+    flow: { in: "The 10 m DEM: 10 m lines on the lease, 50 m lines over the basin.", runs: "The terrain tiles task (serverless): gbx_rst_contour traces the lines, gbx_rst_isoband fills the bands, and gbx_st_asmvt_pyramid tiles both.", stored: "Contours PMTiles (10.3 MB, z8-14) on the Volume, with a Delta copy: 12,679 line rows.", reaches: "The map reads the vector tiles from {tile sources}; a hover reads the height from the feature's own fields." }
     headline: "Contours and bands from the DEM"
     sentence: "GeoBrix traces a line at each height step and fills the bands between them, then tiles both."
     side: geobrix
@@ -309,7 +309,7 @@ tel-replay:
   lead: Start the replay and each reading lights its gauge. The freshness counter shows how current the table is.
   hood:
     why: "Shows stream and reservoir readings land and light the map as they arrive, so field and water teams see conditions as they are."
-    flow: { in: "Readings of 35 gauges: 1,647 replayed, one every 300 ms.", runs: "The app's Zerobus client sends each reading as JSON straight to the table, with no message bus; the dots query reads the newest per gauge with st_x and st_y.", stored: "A Delta table, telemetry_raw: the payload as VARIANT with an ingest time, 4,815 rows.", reaches: "The map polls the newest reading per gauge on RT, draws each as a dot coloured by trend, and pulses the ones that just arrived." }
+    flow: { in: "Readings of 35 gauges: 1,647 replayed, one every 300 ms.", runs: "The app's Zerobus client sends each reading as JSON straight to the table, with no message bus; the dots query reads the newest per gauge with st_x and st_y.", stored: "A Delta table, telemetry_raw: the payload as VARIANT with an ingest time, 29.1 M rows.", reaches: "The map polls the newest reading per gauge on RT, draws each as a dot coloured by trend, and pulses the ones that just arrived." }
     headline: "Live dots from a table"
     sentence: "Each reading lights its gauge on the map, and the freshness counter shows how current the table is."
     side: databricks
@@ -322,7 +322,7 @@ tel-variant:
   lead: The payload lands as a VARIANT column. Paths with the colon operator reach into it, with no schema to define first.
   hood:
     why: "Lets analysts read a new sensor field the day it appears, with no schema change, so telemetry stays useful as devices change."
-    flow: { in: "JSON payloads of about 200 characters from 35 gauges: 4,815 rows.", runs: "Zerobus lands each payload as VARIANT; a SELECT with colon paths, the shorthand of variant_get, reads fields in place on the warehouse or RT.", stored: "The telemetry_raw table (4,815 rows): the payload as VARIANT, the gauge id and the ingest time.", reaches: "The panel runs the same SELECT on DBSQL (440 ms p50) and on RT (189 ms p50) and shows both." }
+    flow: { in: "JSON payloads of about 200 characters from 35 gauges: 29.1 M rows.", runs: "Zerobus lands each payload as VARIANT; a SELECT with colon paths, the shorthand of variant_get, reads fields in place on the warehouse or RT.", stored: "The telemetry_raw table (29.1 M rows): the payload as VARIANT, the gauge id and the ingest time.", reaches: "The panel runs the same SELECT on DBSQL (440 ms p50) and on RT (189 ms p50) and shows both." }
     headline: "Schema-free JSON, queried in place"
     sentence: "The payload lands as VARIANT, and colon paths read fields with no schema defined first."
     side: databricks

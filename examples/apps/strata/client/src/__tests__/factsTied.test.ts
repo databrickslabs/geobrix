@@ -22,7 +22,10 @@ const said = (stepId: string, label: string): Set<string> => new Set(facts(stepI
 
 describe("the numbers a card states are the tables'", () => {
   test("change: the pieces, the polygons", () => {
-    expect(said("ras-change", "change pieces")).toEqual(new Set([n(stat("change_pieces").rows)]));
+    // The step is Lease A's: its pieces are those of that lease's window (the table holds Lease B's too, so its own row count is both).
+    const window = fx("change_pieces_windows").find((r) => r.window_name === "pad_window")!;
+    expect(said("ras-change", "change pieces")).toEqual(new Set([n(window.pieces)]));
+    expect(fx("change_pieces_windows").reduce((a, r) => a + Number(r.pieces), 0)).toBe(Number(stat("change_pieces").rows));
     // The step is Lease A's: its polygons are the table's rows of that lease's window (the table holds Lease B's too).
     expect(said("ras-change", "polygons")).toEqual(new Set([n(fx("change_polygons").filter((r) => String(r.id).startsWith("chg_pad_window_")).length)]));
   });
@@ -74,6 +77,26 @@ describe("the numbers a card states are the tables'", () => {
 
   test("terrain: the tiles of the terrain archive", () => {
     expect(said("ras-terrain", "terrain tiles")).toEqual(new Set([n(stat("tiles/terrain.pmtiles").tiles)]));
+  });
+
+  test("the vector tiles: the tiles and the size of the archive", () => {
+    const a = stat("tiles/vector_basin.pmtiles");
+    for (const id of ["reg-zoom", "reg-lods"]) expect(said(id, "tiles"), id).toEqual(new Set([n(a.tiles)]));
+    expect(said("reg-lods", "PMTiles archive")).toEqual(new Set([`${Math.round(Number(a.bytes) / 1e6)} MB`]));
+  });
+
+  test("the numbers a hood's flow line states: the terrain tiles, the viewshed regions, the contour rows, the telemetry rows and the cut-up polygon", () => {
+    const flow = (id: string) => Object.values((explainers[id].hood?.flow ?? {}) as Record<string, string>).join(" ");
+    expect(flow("ras-terrain")).toContain(`${n(stat("tiles/terrain.pmtiles").tiles)} tiles`);
+    expect(flow("ras-viewshed")).toContain(`${n(stat("viewshed_area").rows)} visible regions`);
+    expect(flow("ras-contours")).toContain(`${n(stat("contours").rows)} line rows`);
+    // The telemetry table holds the replayed readings and the backfill: its rows are the table's own.
+    const parts = `${n(stat("complex_parts").rows)} parts`;
+    expect(flow("reg-complex")).toContain(parts);
+    expect(said("reg-complex", "subdivided parts")).toEqual(new Set([n(stat("complex_parts").rows)]));
+    expect(said("reg-complex", "H3 chips")).toEqual(new Set([n(stat("complex_chips").rows)]));
+    const rows = `${(Number(stat("telemetry_raw").rows) / 1e6).toFixed(1)} M rows`;
+    for (const id of ["tel-replay", "tel-variant"]) expect(flow(id), id).toContain(rows);
   });
 
   test("the list of best cells is of the two counties it says", () => {

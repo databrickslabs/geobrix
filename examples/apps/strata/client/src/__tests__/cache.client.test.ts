@@ -13,7 +13,7 @@ import { TileTelemetry } from "../map/telemetry";
 import type { QueryClient } from "../queries/client";
 import type { TilesetInfo } from "../shared";
 import { THEME_KEY } from "../shell/Theme";
-import { BASEMAP_KEY, SKIM_KEY, STEP_BY_STEP_KEY } from "../shell/prefs";
+import { BASEMAP_KEY, CUT_KEY, CUT_PRESETS_KEY, SKIM_KEY, STEP_BY_STEP_KEY } from "../shell/prefs";
 import { RECORDING_KEY } from "../recording";
 import { fallbackSetting } from "../map/engineState";
 
@@ -106,6 +106,8 @@ describe("what happens to localStorage", () => {
       [BASEMAP_KEY]: "topo",
       [SKIM_KEY]: "1",
       [STEP_BY_STEP_KEY]: "1",
+      [CUT_KEY]: '["ras-bands"]',
+      [CUT_PRESETS_KEY]: "[]",
       [RECORDING_KEY]: "rehearsal-1",
       [EPOCH_KEY]: "abc",
       "strata-legend": "collapsed",
@@ -114,12 +116,12 @@ describe("what happens to localStorage", () => {
     });
     expect(clearableKeys(s).sort()).toEqual(["strata-legend", "strata-something-old"]);
     expect(clearAppStorage(s).sort()).toEqual(["strata-legend", "strata-something-old"]);
-    expect([...s.m.keys()].sort()).toEqual(["other-app-key", BASEMAP_KEY, EPOCH_KEY, RECORDING_KEY, SKIM_KEY, STEP_BY_STEP_KEY, THEME_KEY].sort());
+    expect([...s.m.keys()].sort()).toEqual(["other-app-key", BASEMAP_KEY, CUT_KEY, CUT_PRESETS_KEY, EPOCH_KEY, RECORDING_KEY, SKIM_KEY, STEP_BY_STEP_KEY, THEME_KEY].sort());
     expect(clearAppStorage(s)).toEqual([]);
   });
 
   test("the kept keys are the ones the app writes for the theme and the presenter", () => {
-    expect([...KEPT_KEYS].sort()).toEqual(["strata-basemap", "strata-cache-epoch", "strata-fallback", "strata-recording", "strata-skim", "strata-step-by-step", "strata-theme"]);
+    expect([...KEPT_KEYS].sort()).toEqual(["strata-basemap", "strata-cache-epoch", "strata-cut", "strata-cut-presets", "strata-fallback", "strata-recording", "strata-skim", "strata-step-by-step", "strata-theme"]);
   });
 
   test("blocked storage clears nothing and does not throw", () => {
@@ -239,7 +241,7 @@ describe("every cache of the page is registered", () => {
     "scale/model.ts": "a grouping built inside one call and dropped",
     "shell/hood.tsx": "lookups built inside one call and dropped",
     "shell/liveNotes.ts": "the notes a step wrote while it ran (the SQL Genie wrote), not fetched data; they belong to the steps in view",
-    "shell/prefs.ts": "the presenter's settings (basemap, Skim), kept on purpose",
+    "shell/prefs.ts": "the presenter's settings (basemap, Skim, the cut of the talk and its presets), kept on purpose",
     "shell/Theme.ts": "the theme, kept on purpose",
   };
   const STATE = /\bnew (Map|WeakMap|LruMap|Lru)\b|localStorage|sessionStorage|indexedDB|caches\.open|serviceWorker/;

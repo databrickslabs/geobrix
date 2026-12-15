@@ -1,14 +1,14 @@
 // What "Clear cache" does to localStorage: it removes the app's own keys (`strata-*`) except the ones that are the presenter's choices. A key this app does not
 // own is never touched.
-import { BASEMAP_KEY, SKIM_KEY, STEP_BY_STEP_KEY } from "../shell/prefs";
+import { BASEMAP_KEY, CUT_KEY, CUT_PRESETS_KEY, SKIM_KEY, STEP_BY_STEP_KEY } from "../shell/prefs";
 import { THEME_KEY } from "../shell/Theme";
 import { RECORDING_KEY } from "../recording";
 import { clientCaches } from "./registry";
 import { EPOCH_KEY } from "./epoch";
 import { FALLBACK_KEY } from "../map/engineState";
 
-/** The keys that stay: the theme, the presenter's settings (basemap, Skim, how diagrams build, the fallback switch, the chosen recording), and the cache epoch itself (it is how a reload keeps the new URLs). */
-export const KEPT_KEYS: readonly string[] = [THEME_KEY, BASEMAP_KEY, SKIM_KEY, STEP_BY_STEP_KEY, FALLBACK_KEY, RECORDING_KEY, EPOCH_KEY];
+/** The keys that stay: the theme, the presenter's settings (basemap, Skim, how diagrams build, the cut of the talk and its presets, the fallback switch, the chosen recording), and the cache epoch itself (it is how a reload keeps the new URLs). */
+export const KEPT_KEYS: readonly string[] = [THEME_KEY, BASEMAP_KEY, SKIM_KEY, STEP_BY_STEP_KEY, CUT_KEY, CUT_PRESETS_KEY, FALLBACK_KEY, RECORDING_KEY, EPOCH_KEY];
 
 /** The prefix of every key the app writes. */
 export const APP_PREFIX = "strata-";

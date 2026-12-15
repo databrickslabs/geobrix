@@ -1,9 +1,13 @@
 import type { BasemapChoice } from "../map/basemap";
+import type { Cut, Preset } from "./cut";
 
-/** The presenter's settings that survive a reload: the basemap choice, Skim and how diagrams build. Theme has its own key (Theme.ts). */
+/** The presenter's settings that survive a reload: the basemap choice, Skim, how diagrams build, and the cut of the talk with its presets. Theme has its own key (Theme.ts). */
 export const BASEMAP_KEY = "strata-basemap";
 export const SKIM_KEY = "strata-skim";
 export const STEP_BY_STEP_KEY = "strata-step-by-step";
+/** The steps hidden in the current cut of the talk, by id (a JSON list), and the cuts kept by name. Ids, not link names: a renamed label keeps its cut. */
+export const CUT_KEY = "strata-cut";
+export const CUT_PRESETS_KEY = "strata-cut-presets";
 
 interface StorageLike {
   getItem(key: string): string | null;
@@ -61,4 +65,39 @@ export function readStepByStep(storage?: StorageLike): boolean {
 
 export function saveStepByStep(on: boolean, storage?: StorageLike): void {
   write(STEP_BY_STEP_KEY, on ? "1" : "0", storage);
+}
+
+function readJson(key: string, storage?: StorageLike): unknown {
+  const v = read(key, storage);
+  if (v === null) return null;
+  try {
+    return JSON.parse(v);
+  } catch (_e) {
+    return null;
+  }
+}
+
+const knownIds = (v: unknown, known: ReadonlySet<string>): string[] => (Array.isArray(v) ? v.filter((id): id is string => typeof id === "string" && known.has(id)) : []);
+
+/** The hidden steps of the kept cut; an id the talk does not have (a step removed since) is dropped. */
+export function readCut(known: ReadonlySet<string>, storage?: StorageLike): string[] {
+  return knownIds(readJson(CUT_KEY, storage), known);
+}
+
+export function saveCut(cut: Cut, storage?: StorageLike): void {
+  write(CUT_KEY, JSON.stringify([...cut.hidden]), storage);
+}
+
+/** The kept presets: each needs a name; an id the talk does not have is dropped from it. */
+export function readPresets(known: ReadonlySet<string>, storage?: StorageLike): Preset[] {
+  const v = readJson(CUT_PRESETS_KEY, storage);
+  if (!Array.isArray(v)) return [];
+  return v.flatMap((p: unknown) => {
+    const o = p as { name?: unknown; hidden?: unknown } | null;
+    return o && typeof o.name === "string" && o.name.trim() && Array.isArray(o.hidden) ? [{ name: o.name.trim(), hidden: knownIds(o.hidden, known) }] : [];
+  });
+}
+
+export function savePresets(presets: Preset[], storage?: StorageLike): void {
+  write(CUT_PRESETS_KEY, JSON.stringify(presets), storage);
 }

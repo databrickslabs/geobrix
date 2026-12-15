@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { BASEMAP_KEY, readBasemap, readSkim, readStepByStep, saveBasemap, saveSkim, saveStepByStep, SKIM_KEY, STEP_BY_STEP_KEY } from "../shell/prefs";
+import { BASEMAP_KEY, CUT_KEY, CUT_PRESETS_KEY, readBasemap, readCut, readPresets, readSkim, readStepByStep, saveBasemap, saveCut, savePresets, saveSkim, saveStepByStep, SKIM_KEY, STEP_BY_STEP_KEY } from "../shell/prefs";
 
 function memory(init: Record<string, string> = {}) {
   const m = new Map(Object.entries(init));
@@ -61,4 +61,26 @@ test("diagrams open fully built unless step by step was saved on, and the choice
   expect(readStepByStep(memory({ [STEP_BY_STEP_KEY]: "yes" }))).toBe(false);
   expect(readStepByStep(blocked)).toBe(false);
   expect(() => saveStepByStep(true, blocked)).not.toThrow();
+});
+
+test("the cut and its presets are kept as step ids, and an id the talk no longer has is dropped on read", () => {
+  const s = memory();
+  const known = new Set(["a", "b", "c"]);
+  expect(readCut(known, s)).toEqual([]);
+  expect(readPresets(known, s)).toEqual([]);
+  saveCut({ hidden: new Set(["a", "gone"]) }, s);
+  expect(JSON.parse(s.m.get(CUT_KEY)!)).toEqual(["a", "gone"]);
+  expect(readCut(known, s)).toEqual(["a"]);
+  savePresets([{ name: "Short", hidden: ["b", "gone"] }], s);
+  expect(readPresets(known, s)).toEqual([{ name: "Short", hidden: ["b"] }]);
+});
+
+test("a cut or presets that do not parse, or storage that is blocked, read as nothing", () => {
+  const known = new Set(["a"]);
+  expect(readCut(known, memory({ [CUT_KEY]: "{not json" }))).toEqual([]);
+  expect(readCut(known, memory({ [CUT_KEY]: '{"a":1}' }))).toEqual([]);
+  expect(readPresets(known, memory({ [CUT_PRESETS_KEY]: '[{"name":"","hidden":["a"]},{"name":"x"},7,{"name":" ok ","hidden":["a",3]}]' }))).toEqual([{ name: "ok", hidden: ["a"] }]);
+  expect(readCut(known, blocked)).toEqual([]);
+  expect(() => saveCut({ hidden: new Set(["a"]) }, blocked)).not.toThrow();
+  expect(() => savePresets([], blocked)).not.toThrow();
 });

@@ -1,30 +1,18 @@
 import { type DiagramProps, at, Legend } from "./util";
 import { logos } from "./logos";
+import { ASSETS, compact, logBar, shownAssets } from "./registryRows";
 
+const SHOWN_COUNT = shownAssets().length;
 const TITLE = "Every format into one registry";
-const DESC =
-  "FileGDB, Shapefile, GeoJSON and GeoParquet files sit in a volume as published, each in its own CRS. A declarative pipeline picks them up with Auto Loader, reads every one with a GeoBrix reader and cleans them with native SQL. Rows a reader rejects are quarantined in their own table. It records one row per asset in the registry table: layer, format, source CRS, row and vertex counts and what was fixed.";
+const DESC = `FileGDB, Shapefile, GeoJSON and GeoParquet files sit in a volume as published, each in its own CRS. A declarative pipeline picks them up with Auto Loader, reads every one with a GeoBrix reader and cleans them with native SQL. Rows a reader rejects are quarantined in their own table. It records one row per asset in the registry table: layer, format, source CRS, row and vertex counts and what was fixed. The drawing lists ${SHOWN_COUNT} of its ${ASSETS.length} assets, with each one's row count as a bar on a log scale.`;
 
 /**
- * Strata's own sources: layer, format and source CRS. Every one is read with a GeoBrix reader: Databricks Spark reads
- * the Overture GeoParquet (GeoParquet 1.x, WKB with `geo` metadata) as BINARY, so the roads need `gbx_geoparquet_read`.
+ * Strata's own sources, from the registry itself (registryRows.ts): layer, format and source CRS. Every one is read with a GeoBrix reader: Databricks
+ * Spark reads the Overture GeoParquet (GeoParquet 1.x, WKB with `geo` metadata) as BINARY, so the roads need `gbx_geoparquet_read`.
  */
-const FILES: { layer: string; format: string; crs: string }[] = [
-  { layer: "Watersheds", format: "FileGDB", crs: "EPSG:4269" },
-  { layer: "Federal land", format: "FileGDB", crs: "ESRI:102039" },
-  { layer: "Wells, NM", format: "Shapefile", crs: "EPSG:4269" },
-  { layer: "Wells, TX", format: "GeoJSON", crs: "EPSG:4326" },
-  { layer: "Pipelines", format: "GeoJSON", crs: "EPSG:3857" },
-  { layer: "Roads", format: "GeoParquet", crs: "EPSG:4326" },
-];
-
-const ROWS: [string, string, number][] = [
-  ["surface", "FileGDB", 110],
-  ["watersheds", "FileGDB", 74],
-  ["wells_nm", "Shapefile", 34],
-  ["wells_tx", "GeoJSON", 30],
-  ["pipelines", "GeoJSON", 52],
-];
+const SHOWN = shownAssets();
+const FILES = SHOWN.map((a) => ({ layer: a.label, format: a.format, crs: a.source_crs }));
+const TOP = Math.max(...SHOWN.map((a) => a.rows));
 
 const LEGEND = [
   { cls: "sw-gold", text: "published file, read with a GeoBrix reader" },
@@ -145,34 +133,41 @@ export function Registry({ reveal }: DiagramProps) {
           <path id="pRegB" className="draw" pathLength="1" d="M812,230 C 834,218 856,242 876,230" fill="none" stroke="url(#flowReg)" strokeWidth="5" strokeLinecap="round" />
         </g>
         <g className={at(reveal, 2, "reveal r1")}>
-          <rect x="880" y="52" width="330" height="420" rx="16" fill="url(#tileReg)" stroke="#9fc3d6" strokeOpacity=".6" strokeWidth="1.4" filter="url(#shdReg)" />
+          <rect x="880" y="52" width="330" height="440" rx="16" fill="url(#tileReg)" stroke="#9fc3d6" strokeOpacity=".6" strokeWidth="1.4" filter="url(#shdReg)" />
           <text data-keep="1" x="900" y="82" fontSize="16.5" fontWeight="700" fill="#f9f7f4">Registry</text>
           <text data-keep="1" x="972" y="82" fontSize="14" fill="#a7b6ba">· Unity Catalog table</text>
           <rect x="880" y="98" width="330" height="26" fill="#0f1e24" />
           <g className="mono" fontSize="13" fill="#a7b6ba">
             <text data-keep="1" x="900" y="115">layer</text>
-            <text data-keep="1" x="986" y="115">format</text>
-            <text data-keep="1" x="1080" y="115" fill="#ff8a73" fontWeight="700">vertices</text>
+            <text data-keep="1" x="1006" y="115">format</text>
+            <text data-keep="1" x="1090" y="115" fill="#ff8a73" fontWeight="700">rows · log</text>
           </g>
-          {ROWS.map(([layer, format, bar], i) => (
-            <g key={layer} transform={`translate(0,${136 + i * 44})`}>
-              {i === 0 && <rect x="888" y="-8" width="314" height="34" rx="8" fill="rgba(255,54,33,.14)" stroke="#ff3621" strokeWidth="1.2" />}
-              <g className="mono" fontSize="13.5" fill={i === 0 ? "#fff" : "#cfe0e6"}>
-                <text data-keep="1" x="900" y="14">{layer}</text>
+          {SHOWN.map((a, i) => {
+            const bar = logBar(a.rows, TOP, 66);
+            return (
+              <g key={a.layer} transform={`translate(0,${130 + i * 36})`}>
+                {i === 0 && <rect x="888" y="-4" width="314" height="30" rx="8" fill="rgba(255,54,33,.14)" stroke="#ff3621" strokeWidth="1.2" />}
+                <g className="mono" fontSize="13" fill={i === 0 ? "#fff" : "#cfe0e6"}>
+                  <text data-keep="1" x="900" y="16">{a.layer}</text>
+                </g>
+                <text data-keep="1" x="1006" y="16" fontSize="13" fill="#a7b6ba">{a.format}</text>
+                <rect x="1090" y="8" width={bar} height="8" rx="4" fill={i === 0 ? "#ff3621" : "#ff8a73"} fillOpacity={i === 0 ? 1 : 0.55} />
+                <g className="mono" fontSize="13" fill="#cfe0e6">
+                  <text x={1090 + bar + 6} y="16">{compact(a.rows)}</text>
+                </g>
               </g>
-              <text data-keep="1" x="986" y="14" fontSize="13.5" fill="#a7b6ba">{format}</text>
-              <rect x="1080" y="6" width={bar} height="8" rx="4" fill={i === 0 ? "#ff3621" : "#ff8a73"} fillOpacity={i === 0 ? 1 : 0.55} />
-            </g>
-          ))}
-          <path d="M890,168 H1200 M890,212 H1200 M890,256 H1200 M890,300 H1200" stroke="#2b4650" strokeWidth="1" />
+            );
+          })}
+          <path d="M890,164 H1200 M890,200 H1200 M890,236 H1200 M890,272 H1200 M890,308 H1200" stroke="#2b4650" strokeWidth="1" />
           <g fontSize="13" fill="#f9f7f4">
-            <rect x="900" y="352" width="152" height="24" rx="12" fill="#0f1e24" stroke="#ff8a73" strokeOpacity=".6" />
-            <text data-keep="1" x="976" y="368.5" textAnchor="middle">source CRS · fixes</text>
-            <rect x="900" y="382" width="210" height="24" rx="12" fill="#0f1e24" stroke="#ff8a73" strokeOpacity=".6" />
-            <text data-keep="1" x="1005" y="398.5" textAnchor="middle">lineage · comments · tags</text>
+            <rect x="900" y="358" width="152" height="24" rx="12" fill="#0f1e24" stroke="#ff8a73" strokeOpacity=".6" />
+            <text data-keep="1" x="976" y="374.5" textAnchor="middle">source CRS · fixes</text>
+            <rect x="900" y="388" width="210" height="24" rx="12" fill="#0f1e24" stroke="#ff8a73" strokeOpacity=".6" />
+            <text data-keep="1" x="1005" y="404.5" textAnchor="middle">lineage · comments · tags</text>
           </g>
-          <text data-keep="1" x="900" y="430" fontSize="14" fill="#a7b6ba">One row per asset. It says what each</text>
-          <text x="900" y="448" fontSize="14" fill="#a7b6ba">file is before anyone draws it.</text>
+          <text x="900" y="436" fontSize="13" fill="#86999f">{`${SHOWN_COUNT} of ${ASSETS.length} assets shown · bar = rows, log scale`}</text>
+          <text data-keep="1" x="900" y="458" fontSize="14" fill="#a7b6ba">One row per asset. It says what each</text>
+          <text x="900" y="476" fontSize="14" fill="#a7b6ba">file is before anyone draws it.</text>
         </g>
 
         <g className="particles">

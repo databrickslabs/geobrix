@@ -7,6 +7,7 @@ import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import { AOIS } from "../aoi";
 import { boldParts, leaseQuestion } from "../panels/Agent";
+import { ASSETS } from "../diagrams/registryRows";
 import { diagrams } from "../registry";
 import { validateActs, validateExplainers } from "../shell/content";
 import { extractSnippet } from "../../../scripts/extract_sources.mjs";
@@ -269,10 +270,11 @@ describe("the diagrams match Strata's own sources and claims", () => {
 
   test("the registry diagram shows the real formats and CRS codes, every one read with a GeoBrix reader", () => {
     const src = read("Registry.tsx");
-    for (const code of ["EPSG:4269", "ESRI:102039", "EPSG:4326", "EPSG:3857"]) expect(src).toContain(code);
+    // The codes come from the registry (registryRows.test.tsx ties them to it): none is typed in the drawing.
+    expect(src).not.toMatch(/EPSG:\d|ESRI:\d/);
     expect(src).not.toMatch(/GeoPackage|gpkg|>its own CRS</i);
     // Spark reads the Overture GeoParquet as BINARY, so the roads are a GeoBrix reader tile like the rest.
-    expect(src).toMatch(/format: "GeoParquet", crs: "EPSG:4326" \}/);
+    expect(ASSETS.find((r) => r.layer === "roads")!.format).toBe("GeoParquet");
     expect(src).not.toMatch(/native: true|needs no reader|reads it natively|read natively/);
     expect(src).toMatch(/file_gdb_gbx · shapefile_gbx · geojson_gbx/);
     expect(src).toContain("gbx_geoparquet_read");

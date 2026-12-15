@@ -142,6 +142,10 @@ def test_the_instructions_hold_the_general_rules_for_raster_points_calls_and_dis
     assert "first prefilter the pairs with st_intersects(b.geom, st_buffer(a.geom" in text and "Never put st_distance alone in a join predicate" in text
     assert "measured from the centroid of the patch, in metres" in text and "5070" in text
     assert "a patch, any new ground" in text.replace("one row for each patch, any new ground", "a patch, any new ground") and "only a question that says pads uses is_pad" in text
+    # a ranking shortlists on the coarse read, then reads native only around the shortlist; buffers and boxes are built in EPSG:5070 metres
+    assert "only shortlists" in text and "top 3N candidates" in text and "report the values of that native read" in text
+    assert "never one for each point of the full set" in text
+    assert "Build every buffer, circle or box around a feature or a point in EPSG:5070 metres" in text and "then st_transform it back to 4326" in text
     # the file column is only passed to the read, never selected
     assert "never select the file column, only pass it to" in text
 

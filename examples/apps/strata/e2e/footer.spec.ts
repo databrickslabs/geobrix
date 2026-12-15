@@ -225,7 +225,7 @@ test("the presenter menu shows the critical path and the full run, and paces the
   // A skim step in view adds nothing of its own: from reg-types the path left is the same as from the step after it.
   const left = async (hash: string) => {
     await page.evaluate((h) => (window.location.hash = h), hash);
-    await expect(page.locator(".app")).toHaveAttribute("data-step", hash === "#registration/2" ? "reg-types" : "reg-monster");
+    await expect(page.locator(".app")).toHaveAttribute("data-step", hash === "#registration/2" ? "reg-types" : "reg-complex");
     if (!(await time.isVisible())) await page.keyboard.press("Shift+P");
     return (await time.textContent())!.match(/critical path left (\d+:\d\d)/)![1];
   };

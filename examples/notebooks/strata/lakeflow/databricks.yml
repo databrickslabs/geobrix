@@ -56,7 +56,7 @@ variables:
   emit_steps: {default: ""}
   # "true" makes the emit_tiles COGs again, whatever is on the Volume (after the colour ramp changed).
   emit_force: {default: "false"}
-  # The tiles task's steps (lod, monster, tiles, publish) and layers, as comma lists. Empty runs every step and layer.
+  # The tiles task's steps (lod, complex, tiles, publish) and layers, as comma lists. Empty runs every step and layer.
   tiles_steps: {default: ""}
   tiles_layers: {default: ""}
   # The raster_tiles task's steps (derive, rasters, tiles, publish, serving, check) and tilesets (naip, hillshade, slope), as comma lists. Empty runs all.
@@ -270,7 +270,7 @@ resources:
             - task_key: bronze
           pipeline_task:
             pipeline_id: ${resources.pipelines.strata_lf_pipeline.id}
-        # The level-of-detail bands, the monster polygons (parts and H3 chips) and the vector tiles: the tile table and the PMTiles archive.
+        # The level-of-detail bands, the complex polygons (parts and H3 chips) and the vector tiles: the tile table and the PMTiles archive.
         - task_key: tiles
           depends_on:
             - task_key: pipeline

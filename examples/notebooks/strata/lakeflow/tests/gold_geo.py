@@ -5,8 +5,8 @@ Open-source Spark has none of the `st_*` and `h3_*` functions the gold SQL uses,
 geometry that went through `h_st_transform` are in the target CRS, as the product's are.
 
 The fixture world (`build_world`): wells on both sides of the line at longitude -103.064 north of 32 degrees, a pipeline and a road
-across it, one federal polygon that is whole (a rectangle) and one that was cut into H3 cells (the "monster": a big ring-and-hole
-polygon with its cells in `monster_chips`), two HUC-12 watersheds, five gauges, the two preset areas, and the `tiles` view of a
+across it, one federal polygon that is whole (a rectangle) and one that was cut into H3 cells (the "complex": a big ring-and-hole
+polygon with its cells in `complex_chips`), two HUC-12 watersheds, five gauges, the two preset areas, and the `tiles` view of a
 few tiles.
 """
 
@@ -302,15 +302,15 @@ def register(spark, slopes=None):
 # --- the world -----------------------------------------------------------------------------------------------------------
 
 # one feature the pipeline cut into cells: a ring (a square with a square hole), about 0.5 degrees across
-MONSTER_FEATURE = "fl-monster"
-MONSTER_RING = shapely.Polygon(
+COMPLEX_FEATURE = "fl-complex"
+COMPLEX_RING = shapely.Polygon(
     [(-103.30, 32.05), (-102.80, 32.05), (-102.80, 32.45), (-103.30, 32.45)],
     [[(-103.12, 32.18), (-102.95, 32.18), (-102.95, 32.32), (-103.12, 32.32)]],
 )
 # features that overlap the two above: a second cut one over the south strip of the ring, a whole one over its north strip, and
 # another whole one over that
-MONSTER2_FEATURE = "fl-monster2"
-MONSTER2_BOX = shapely.box(-103.25, 32.08, -103.0, 32.16)
+COMPLEX2_FEATURE = "fl-complex2"
+COMPLEX2_BOX = shapely.box(-103.25, 32.08, -103.0, 32.16)
 WHOLE2_FEATURE = "fl-whole2"
 WHOLE2_BOX = shapely.box(-103.2, 32.34, -102.95, 32.44)
 WHOLE3_FEATURE = "fl-whole3"
@@ -331,7 +331,7 @@ TX_MINERALS_BOX = shapely.box(-103.0, 32.47, -102.85, 32.54)
 TRUST_AOI = "POLYGON((-103.5 32.45, -102.75 32.45, -102.75 32.70, -103.5 32.70, -103.5 32.45))"
 
 CROSS_LINE_AOI = "POLYGON((-103.20 32.10, -102.95 32.10, -102.95 32.40, -103.20 32.40, -103.20 32.10))"
-INSIDE_MONSTER_AOI = "POLYGON((-103.28 32.07, -103.20 32.07, -103.20 32.15, -103.28 32.15, -103.28 32.07))"
+INSIDE_COMPLEX_AOI = "POLYGON((-103.28 32.07, -103.20 32.07, -103.20 32.15, -103.28 32.15, -103.28 32.07))"
 WHOLE_AOI = "POLYGON((-103.62 31.92, -103.55 31.92, -103.55 31.98, -103.62 31.98, -103.62 31.92))"
 OUTSIDE_AOI = "POLYGON((10 10, 10 11, 11 11, 11 10, 10 10))"
 BOWTIE_AOI = "POLYGON((-103.5 31.5, -103.0 32.0, -103.0 31.5, -103.5 32.0, -103.5 31.5))"
@@ -383,8 +383,8 @@ class World:
         ]
         self.federal = [
             (WHOLE_FEATURE, WHOLE_BOX),
-            (MONSTER_FEATURE, MONSTER_RING),
-            (MONSTER2_FEATURE, MONSTER2_BOX),
+            (COMPLEX_FEATURE, COMPLEX_RING),
+            (COMPLEX2_FEATURE, COMPLEX2_BOX),
             (WHOLE2_FEATURE, WHOLE2_BOX),
             (WHOLE3_FEATURE, WHOLE3_BOX),
         ]
@@ -396,8 +396,8 @@ class World:
             ("fl-tx-1", "BLM", TX_FEDERAL_BOX),
             ("min-1", "TX PSF minerals (surface sold)", TX_MINERALS_BOX),
         ]
-        self.chips = [(MONSTER_FEATURE, cell, core, chip) for cell, core, chip in tessellate(shapely.to_wkb(MONSTER_RING), 8)]
-        self.chips += [(MONSTER2_FEATURE, cell, core, chip) for cell, core, chip in tessellate(shapely.to_wkb(MONSTER2_BOX), 8)]
+        self.chips = [(COMPLEX_FEATURE, cell, core, chip) for cell, core, chip in tessellate(shapely.to_wkb(COMPLEX_RING), 8)]
+        self.chips += [(COMPLEX2_FEATURE, cell, core, chip) for cell, core, chip in tessellate(shapely.to_wkb(COMPLEX2_BOX), 8)]
         # a chip row with no feature id, far from everything: it must not hide the whole features from the screening
         self.chips.append((None, h3.str_to_int(h3.latlng_to_cell(35.0, -110.0, 8)), True, shapely.to_wkb(shapely.box(-110.01, 34.99, -109.99, 35.01))))
         self.watersheds = [
@@ -436,7 +436,7 @@ class World:
             [("strata.federal_land", f[0], "BLM", _wkb(f[1])) for f in self.federal] + [(asset(t), t[0], t[1], _wkb(t[2])) for t in self.trust],
             "asset_id string, feature_id string, owner_class string, geom binary",
         )
-        view("monster_chips", [(c[0], c[1], c[2], _wkb(c[3]) if not isinstance(c[3], bytes) else c[3]) for c in self.chips], "feature_id string, cell long, core boolean, chip binary")
+        view("complex_chips", [(c[0], c[1], c[2], _wkb(c[3]) if not isinstance(c[3], bytes) else c[3]) for c in self.chips], "feature_id string, cell long, core boolean, chip binary")
         view("silver_watersheds", [(w[0], w[1], w[2], w[3], _wkb(w[4])) for w in self.watersheds], "feature_id string, huc_level int, huc string, name string, geom binary")
         view("gauges_latest", [(g[0], None, 1.0, g[1], _wkb(shapely.Point(g[2], g[3]))) for g in self.gauges],
              "gauge_id string, ts timestamp, value double, trend string, geom binary")

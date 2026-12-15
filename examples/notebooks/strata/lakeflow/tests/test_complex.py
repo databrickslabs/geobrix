@@ -1,6 +1,6 @@
-"""The monster polygons: triage, parts, H3 chips, the level-of-detail bands and the grid cells, on the host.
+"""The complex polygons: triage, parts, H3 chips, the level-of-detail bands and the grid cells, on the host.
 
-The geometry functions are stand-ins (tests/monster_geo.py); `gbx_st_subdivide` is the real one. The product `st_simplify`,
+The geometry functions are stand-ins (tests/complex_geo.py); `gbx_st_subdivide` is the real one. The product `st_simplify`,
 `st_makevalid` and `h3_tessellateaswkb` are checked by the dev run.
 """
 
@@ -8,24 +8,24 @@ import math
 
 import numpy as np
 import shapely
-import monster
-from monster import (
+import complex
+from complex import (
     BAND_TOLERANCE,
     BANDS,
     MIN_ZOOM,
     band_for_zoom,
     band_report,
     cells,
+    complex_chips,
+    complex_parts,
     hausdorff_fn,
     lod_bands,
     lod_violations,
-    monster_chips,
-    monster_parts,
     px_degrees,
     triage,
     zooms_of_band,
 )
-from monster_geo import MONSTER_SHAPELY as GEO
+from complex_geo import COMPLEX_SHAPELY as GEO
 from pyspark.sql import functions as F
 from pyspark.sql.types import BinaryType, LongType, StringType, StructField, StructType
 
@@ -61,7 +61,7 @@ def frame(spark, rows):
 
 
 @pytest.fixture(scope="module")
-def monster_fixture(spark):
+def complex_fixture(spark):
     return frame(spark, [("hero", coast())])
 
 
@@ -74,7 +74,7 @@ def make_polys(spark, vertices):
     return frame(spark, rows).withColumn("vertices_expected", F.lit(0))
 
 
-def test_triage_only_takes_monsters(spark):
+def test_triage_only_takes_complexes(spark):
     df = make_polys(spark, vertices=[10, 60000])
     got = triage(df, 50000, geo=GEO).collect()
     assert [r.vertices for r in got] == [60001]  # a closed ring repeats its first point
@@ -97,22 +97,22 @@ def test_zooms_of_band_cover_the_pyramid_once():
     assert zooms_of_band(1, lo=9) == [9, 10]
 
 
-def test_bands_reduce_vertices_monotonically(monster_fixture):
-    rows = lod_bands(monster_fixture, geo=GEO).groupBy("band").agg(F.sum(GEO.npoints(F.col("geom"))).alias("v")).orderBy("band").collect()
+def test_bands_reduce_vertices_monotonically(complex_fixture):
+    rows = lod_bands(complex_fixture, geo=GEO).groupBy("band").agg(F.sum(GEO.npoints(F.col("geom"))).alias("v")).orderBy("band").collect()
     assert [r.band for r in rows] == [0, 1, 2, 3]
     vs = [r.v for r in rows]
     assert vs == sorted(vs) and len(set(vs)) == 4, vs
     assert vs[0] < vs[-1] / 20, vs
 
 
-def test_band_three_is_the_original(monster_fixture):
-    orig = monster_fixture.collect()[0].geom
-    band3 = lod_bands(monster_fixture, bands=(3,), geo=GEO).collect()[0].geom
+def test_band_three_is_the_original(complex_fixture):
+    orig = complex_fixture.collect()[0].geom
+    band3 = lod_bands(complex_fixture, bands=(3,), geo=GEO).collect()[0].geom
     assert bytes(band3) == bytes(orig)
 
 
-def test_every_band_geometry_is_valid(monster_fixture):
-    out = lod_bands(monster_fixture, geo=GEO)
+def test_every_band_geometry_is_valid(complex_fixture):
+    out = lod_bands(complex_fixture, geo=GEO)
     assert out.count() == 4
     assert out.where(~GEO.isvalid(F.col("geom"))).count() == 0
 
@@ -137,11 +137,11 @@ class NothingGeo(type(GEO)):
         return F.lit(None).cast("binary")
 
 
-def test_a_repair_happens_where_simplify_breaks_validity(monster_fixture):
+def test_a_repair_happens_where_simplify_breaks_validity(complex_fixture):
     geo = BowtieGeo()
-    broken = monster_fixture.select(F.lit("a").alias("asset_id"), F.lit("f").alias("feature_id"), geo.simplify(F.col("geom"), 0.01).alias("geom"))
+    broken = complex_fixture.select(F.lit("a").alias("asset_id"), F.lit("f").alias("feature_id"), geo.simplify(F.col("geom"), 0.01).alias("geom"))
     assert broken.where(~geo.isvalid(F.col("geom"))).count() == 1  # the premise: simplify gives an invalid bow-tie
-    out = lod_bands(monster_fixture, geo=geo)
+    out = lod_bands(complex_fixture, geo=geo)
     assert out.where(F.col("band") < 3).count() == 3
     assert out.where(~geo.isvalid(F.col("geom"))).count() == 0
     assert out.where(geo.npoints(F.col("geom")) == 0).count() == 0
@@ -161,7 +161,7 @@ def test_the_tolerance_is_half_a_pixel_at_the_top_zoom_of_the_band_at_32n():
     assert math.isclose(px_degrees(7), 0.004658, rel_tol=1e-3)
     assert [BAND_TOLERANCE[b] for b in (0, 1, 2)] == [0.5 * px_degrees(7), 0.5 * px_degrees(10), 0.5 * px_degrees(13)]
     assert BAND_TOLERANCE[3] is None
-    assert all(BAND_TOLERANCE[b] <= px_degrees(monster.band_top_zoom(b)) for b in (0, 1, 2))
+    assert all(BAND_TOLERANCE[b] <= px_degrees(complex.band_top_zoom(b)) for b in (0, 1, 2))
     assert 0.01 > 2 * px_degrees(7)  # the old fixed tolerance at z7 was 2.1 pixels
 
 
@@ -193,7 +193,7 @@ def test_every_band_is_within_a_pixel_of_the_original(spark):
 
 def test_the_check_fails_with_the_old_fixed_tolerances(spark, monkeypatch):
     """The old 0.01 degrees at z7 is 2.1 px north-south at 32N (the dev run measured 3.9 px against the real boundary)."""
-    monkeypatch.setattr(monster, "BAND_TOLERANCE", {0: 0.01, 1: 0.001, 2: 0.0001, 3: None})
+    monkeypatch.setattr(complex, "BAND_TOLERANCE", {0: 0.01, 1: 0.001, 2: 0.0001, 3: None})
     rep = band_report(frame(spark, [("plss", stairs())]), geo=GEO)
     bad = lod_violations(rep)
     assert [r.band for r in rep if r.hausdorff_px > 1.0] == [0], rep
@@ -215,15 +215,15 @@ def test_hausdorff_matches_shapely_on_outlines_and_counts_a_dropped_ring():
     assert h(None, shapely.to_wkb(big)) is None
 
 
-def test_parts_are_small_and_cover_the_polygon(spark, monster_fixture):
-    parts = monster_parts(monster_fixture, 256, geo=GEO)
+def test_parts_are_small_and_cover_the_polygon(spark, complex_fixture):
+    parts = complex_parts(complex_fixture, 256, geo=GEO)
     rows = parts.collect()
     assert len(rows) > 12_000 / 256
     assert sorted(r.part for r in rows) == list(range(1, len(rows) + 1))
     geoms = [shapely.from_wkb(r.geom) for r in rows]
     # a part may keep a few over the limit when a cut cannot settle: the bulk is under it
     assert sum(shapely.get_num_coordinates(g) <= 256 for g in geoms) >= 0.95 * len(geoms)
-    whole = shapely.from_wkb(monster_fixture.collect()[0].geom)
+    whole = shapely.from_wkb(complex_fixture.collect()[0].geom)
     assert math.isclose(sum(g.area for g in geoms), whole.area, rel_tol=1e-9)
     assert {r.feature_id for r in rows} == {"hero"}
 
@@ -231,7 +231,7 @@ def test_parts_are_small_and_cover_the_polygon(spark, monster_fixture):
 def test_chips_cover_the_part_and_core_cells_are_whole(spark):
     poly = shapely.Polygon(_ring(-103.5, 32.0, 0.12, 200, 5))
     parts = frame(spark, [("hero", poly)]).withColumn("part", F.lit(1))
-    rows = monster_chips(parts, 8, geo=GEO).collect()
+    rows = complex_chips(parts, 8, geo=GEO).collect()
     assert rows and len({r.cell for r in rows}) == len(rows)
     assert {r.core for r in rows} == {True, False}
     chips = [shapely.from_wkb(r.chip) for r in rows]
@@ -239,13 +239,13 @@ def test_chips_cover_the_part_and_core_cells_are_whole(spark):
     for r, c in zip(rows, chips):
         assert c.within(poly.buffer(1e-9)), r.cell
     assert set(parts.columns) >= {"asset_id", "feature_id"}
-    assert monster_chips(parts, 8, geo=GEO).columns == ["asset_id", "feature_id", "cell", "core", "chip"]
+    assert complex_chips(parts, 8, geo=GEO).columns == ["asset_id", "feature_id", "cell", "core", "chip"]
 
 
-def test_cells_cut_along_the_grid_and_lose_nothing(spark, monster_fixture):
-    out = cells(monster_fixture, zoom=9, geo=GEO).collect()
+def test_cells_cut_along_the_grid_and_lose_nothing(spark, complex_fixture):
+    out = cells(complex_fixture, zoom=9, geo=GEO).collect()
     assert len(out) > 4
-    whole = shapely.from_wkb(monster_fixture.collect()[0].geom)
+    whole = shapely.from_wkb(complex_fixture.collect()[0].geom)
     pieces = [shapely.from_wkb(r.geom) for r in out]
     assert math.isclose(sum(p.area for p in pieces), whole.area, rel_tol=1e-9)
     assert math.isclose(shapely.union_all(pieces).area, whole.area, rel_tol=1e-9)
@@ -271,9 +271,9 @@ def test_a_piece_that_is_a_geometry_collection_keeps_its_polygons(spark):
     assert mine and math.isclose(mine[0].area, west.area, rel_tol=1e-9)
 
 
-def test_band_report_counts_the_repairs_and_the_vanished(spark, monster_fixture):
+def test_band_report_counts_the_repairs_and_the_vanished(spark, complex_fixture):
     geo = BowtieGeo()
-    rows = {r.band: (r.rows, r.repaired, r.dropped) for r in band_report(monster_fixture, geo=geo)}
+    rows = {r.band: (r.rows, r.repaired, r.dropped) for r in band_report(complex_fixture, geo=geo)}
     assert rows[0] == (1, 1, 0) and rows[1] == (1, 1, 0) and rows[2] == (1, 1, 0)  # the bow-tie is invalid: one repair each
     assert rows[3] == (1, 0, 0)  # the original is valid
     tiny = frame(spark, [("tiny", shapely.Polygon([(-103, 32), (-103.0001, 32), (-103.0001, 32.0001), (-103, 32.0001)]))])

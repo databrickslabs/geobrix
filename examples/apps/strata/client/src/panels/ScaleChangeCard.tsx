@@ -62,12 +62,12 @@ export function ScaleChangeCard() {
         {headline ?? "Change not measured"}
       </h2>
       {took && (
-        <p className="monster-latency" data-took>
+        <p className="complex-latency" data-took>
           {took}
         </p>
       )}
       {polygons && (
-        <p className="monster-latency" data-polygons>
+        <p className="complex-latency" data-polygons>
           {polygons}
         </p>
       )}

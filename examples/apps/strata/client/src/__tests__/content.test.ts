@@ -286,7 +286,7 @@ describe("the diagrams match Strata's own sources and claims", () => {
   });
 
   test("the hero polygon's size is in the copy as rounded figures; the card shows the registry's own", () => {
-    const e = explainers["reg-monster"];
+    const e = explainers["reg-complex"];
     expect(e.headline).toMatch(/about 230,000 vertices/);
     expect(e.lead).toMatch(/about 230,000 vertices in more than 4,300 parts/);
     // The stage copy rounds; the exact figures are the registry's, and the drawer card (hood) quotes them.
@@ -387,7 +387,7 @@ describe("a card on the GeoBrix side shows its GeoBrix call", () => {
   });
 
   test("the registration card of the largest polygon shows the subdivide and the chip calls", () => {
-    const step = acts.flatMap((a) => a.steps).find((s) => s.id === "reg-monster")!;
+    const step = acts.flatMap((a) => a.steps).find((s) => s.id === "reg-complex")!;
     const text = code((step.drawer ?? []).filter((d) => d.target === undefined));
     expect(text).toContain("gbx_st_subdivide");
     expect(text).toContain("h3_tessellateaswkb");

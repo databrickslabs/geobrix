@@ -95,7 +95,7 @@ reg-types:
       source: https://docs.databricks.com/aws/en/iceberg/iceberg-v3
       reviewed: 2026-12-12
 
-reg-monster:
+reg-complex:
   headline: "One polygon, *about 230,000 vertices*"
   lead: Click the largest surface polygon. It has about 230,000 vertices in more than 4,300 parts. Its edges follow the survey grid. Its stats come from the registry, not from drawing it.
   hood:

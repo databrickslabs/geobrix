@@ -12,7 +12,7 @@ import { liveCamera } from "../map/liveCamera";
 import type { FeatureEvents, MapController } from "../map/controller";
 import type { LayerLoader } from "../map/loader";
 import { MapStage } from "../map/MapStage";
-import { MonsterCard } from "../panels/MonsterCard";
+import { ComplexCard } from "../panels/ComplexCard";
 import { bandOf } from "../panels/format";
 import { HoodCtx, makeHood } from "../shell/hood";
 import { tipOf, tipTarget } from "../shell/TipLayer";
@@ -241,7 +241,7 @@ describe("the legend follows the live zoom", () => {
     act(async () =>
       root.render(
         <StrataCtx.Provider value={{ queries: queries as never, guard: { requestId: 1 } as never, tileSource: "volume", gauges: { frame: { points: [], maxTs: null, changed: 0, polls: 0 } } as never }}>
-          <MonsterCard />
+          <ComplexCard />
         </StrataCtx.Provider>,
       ),
     );

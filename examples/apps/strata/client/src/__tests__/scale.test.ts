@@ -202,7 +202,7 @@ describe("no latency stands without a size", () => {
     const files = ["panels", "shell"].flatMap((d) => readdirSync(resolve(here, "..", d)).filter((f) => f.endsWith(".tsx")).map((f) => join(d, f)));
     const code = (f: string) => readFileSync(resolve(here, "..", f), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
     const timed = files.filter((f) => /\b(formatMs|fmtMs)\(|\}\s*ms\b/.test(code(f)));
-    expect(timed.map((f) => f.split("/").pop()).sort()).toEqual(["Engines.tsx", "Footer.tsx", "MonsterCard.tsx", "ScreeningCard.tsx"]);
+    expect(timed.map((f) => f.split("/").pop()).sort()).toEqual(["ComplexCard.tsx", "Engines.tsx", "Footer.tsx", "ScreeningCard.tsx"]);
     for (const f of timed) expect(readFileSync(resolve(here, "..", f), "utf8"), f).toMatch(/\bSize\b|useSize/);
   });
 });

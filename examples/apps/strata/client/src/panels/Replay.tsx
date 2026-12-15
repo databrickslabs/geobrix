@@ -89,7 +89,7 @@ export function ReplayCard({ api = defaultApi }: { api?: Api }) {
       <button type="button" className="btn btn-primary" disabled={busy || unavailable || !status || guard.disabled} title={guard.title} onClick={() => void (running ? stop() : start())}>
         {running ? "Stop the replay" : "Start the replay"}
       </button>
-      <p className="monster-big replay-fresh" aria-live="off">
+      <p className="complex-big replay-fresh" aria-live="off">
         {formatAge(age)}
         <span>since the newest reading</span>
       </p>

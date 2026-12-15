@@ -83,7 +83,7 @@ def test_registry_source_path_comes_from_the_lineage_column_or_the_argument(spar
     assert one(registry_rows(df, "strata.wells_tx", "GeoJSON", geo=SHAPELY, source_path="x")).source_path == "x"
 
 
-def test_the_blm_surface_is_dissolved_into_one_monster_feature(spark, fixtures):
+def test_the_blm_surface_is_dissolved_into_one_complex_feature(spark, fixtures):
     """Two BLM features that share an edge become one multipolygon, `blm_surface_nm`; the other federal land stays."""
     prepared = prep_federal_land(read_fixture(spark, fixtures["padus_nm"]), SHAPELY)
     rows = {r.feature_id: r for r in prepared.collect()}

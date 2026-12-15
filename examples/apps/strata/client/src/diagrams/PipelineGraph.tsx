@@ -89,7 +89,7 @@ export function PipelineGraph({ reveal }: DiagramProps) {
 
         <g className={at(reveal, 1, "reveal r2")}>
           <Stage x={756} y={20} w={220} h={206} color={COL.gold} title="Registry, gold" sub={`${gold} registries · parts`} target="stage-gold">
-            {row(768, 84, [...names("gold", 2), "monster_parts", "lod_*", "rasters (FILE)"], COL.gold)}
+            {row(768, 84, [...names("gold", 2), "complex_parts", "lod_*", "rasters (FILE)"], COL.gold)}
             <text x="768" y="188" fontSize="13.5" fill="#a7b6ba">
               gbx_st_subdivide,
             </text>

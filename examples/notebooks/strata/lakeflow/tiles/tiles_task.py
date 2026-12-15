@@ -4,20 +4,20 @@ Steps (`--steps`, default all):
 
 1. `lod`      `lod_<layer>`: each silver geometry in four bands, simplified to one css pixel at the band's top zoom with every ring
               kept (`gbx_st_simplifypreservetopology`), and a check of each band's Hausdorff distance to the original
-              (`transformations/monster.py`).
-2. `monster`  the geometries with more than 50,000 vertices: `monster_parts` (`gbx_st_subdivide`, 256 vertices a part) and
-              `monster_chips` (H3 cells at resolution 8, `h3_tessellateaswkb`).
+              (`transformations/complex.py`).
+2. `complex`  the geometries with more than 50,000 vertices: `complex_parts` (`gbx_st_subdivide`, 256 vertices a part) and
+              `complex_chips` (H3 cells at resolution 8, `h3_tessellateaswkb`).
 3. `tiles`    a pyramid for each layer and band (`gbx_st_asmvt_pyramid`), with the time of each, then the tile table
               `<catalog>.<schema>.tiles_mvt` (`gbx_tiles_write`, gzipped tiles) with the tileset `vector_basin`, and `tile_stats`.
 4. `publish`  the PMTiles archive `<volume>/tiles/vector_basin.pmtiles` (`gbx_tiles_to_pmtiles`, gzip in its header), a check of its
               header, and a check that a sample of its tiles has the same bytes as the tile table (the task fails if one differs).
 
-Choices (the bundle README lists them): the `lod_*`, `monster_*`, `tile_stats` and tile tables are Delta tables this task writes,
+Choices (the bundle README lists them): the `lod_*`, `complex_*`, `tile_stats` and tile tables are Delta tables this task writes,
 not pipeline datasets; the watershed levels draw in their own zooms; the wells are hexagons that count all of them below z10 (`wells_density`) and a dot for each from z10; a geometry of more than
 50,000 vertices is cut along the z7 grid before its pyramid (with a buffer margin, keeping only its own cell's tiles); the tiles are
 gzipped; and the MVT tilesets have a tile table of their own (`tiles_mvt`), because a tile table holds one tile type.
 
-    python tiles/tiles_task.py --catalog <catalog> --schema <schema> --volume <volume> [--steps lod,monster] [--layers roads]
+    python tiles/tiles_task.py --catalog <catalog> --schema <schema> --volume <volume> [--steps lod,complex] [--layers roads]
 """
 
 import argparse
@@ -45,13 +45,13 @@ def _add_bundle_dirs():
 
 _add_bundle_dirs()
 import _config  # noqa: E402
-import monster  # noqa: E402
+import complex  # noqa: E402
 from _bronze import fq  # noqa: E402
 from _prep import HERO_FEATURE_ID  # noqa: E402
 from pyspark.sql import functions as F  # noqa: E402
 from tiles import _vector as V  # noqa: E402
 
-STEPS = ("lod", "monster", "tiles", "publish")
+STEPS = ("lod", "complex", "tiles", "publish")
 SCRATCH = "tile_rows_scratch"
 # tasks for the pyramid of each layer: Serverless runs one task for each partition
 PARTITIONS = {"wells": 64, "wells_density": 16, "roads": 64, "pipelines": 16, "watersheds": 16, "public_land": 16}
@@ -60,7 +60,7 @@ ATTRIBUTION = (
     "USGS WBD and PAD-US, New Mexico State Land Office, Texas General Land Office, University Lands (The University of Texas System), "
     "EIA pipelines, Texas RRC and New Mexico OCD wells, Overture Maps"
 )
-MAX_ZOOM = monster.MAX_ZOOM
+MAX_ZOOM = complex.MAX_ZOOM
 
 
 def say(msg):
@@ -88,7 +88,7 @@ def lod_input(spark, c, layer, band):
 
 
 def build_lod(spark, c, layers):
-    G = monster.MONSTER
+    G = complex.COMPLEX
     for layer in layers:
         if not layer.lod:
             continue
@@ -97,17 +97,17 @@ def build_lod(spark, c, layers):
         report = []
         for band in bands_for(layer):
             src = lod_input(spark, c, layer, band)
-            part = monster.lod_bands(src, bands=(band,))
+            part = complex.lod_bands(src, bands=(band,))
             out = part if out is None else out.unionByName(part)
-            report += monster.band_report(src, bands=(band,))
+            report += complex.band_report(src, bands=(band,))
         target = fq(c, layer.lod)
         out.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(target)
         comment(
             spark,
             target,
             f"{layer.name} in four level-of-detail bands, each simplified to one css pixel at its top zoom with every ring kept: band 0 for z5-7 "
-            f"(gbx_st_simplifypreservetopology {monster.BAND_TOLERANCE[0]:.6f} degrees), 1 for z8-10 ({monster.BAND_TOLERANCE[1]:.6f}), "
-            f"2 for z11-13 ({monster.BAND_TOLERANCE[2]:.6f}), 3 for z14 and up (the original). "
+            f"(gbx_st_simplifypreservetopology {complex.BAND_TOLERANCE[0]:.6f} degrees), 1 for z8-10 ({complex.BAND_TOLERANCE[1]:.6f}), "
+            f"2 for z11-13 ({complex.BAND_TOLERANCE[2]:.6f}), 3 for z14 and up (the original). "
             + ("Each band holds only the HU level that draws from it (HU4, HU8, HU12, HU12)." if layer.name == "watersheds" else ""),
         )
         lod = spark.table(target)
@@ -123,26 +123,26 @@ def build_lod(spark, c, layers):
             b = fixed[r.band]
             say(f"LOD-VALIDITY {layer.name} band {r.band}: {b.rows} in, {b.repaired} repaired by st_makevalid, {b.dropped} reduced to nothing, {r.invalid} invalid after")
         for b in report:
-            top = monster.band_top_zoom(b.band)
-            say(f"LOD-HAUSDORFF {layer.name} band {b.band}: {b.hausdorff_px:.3f} px at z{top} (limit {monster.LOD_PX:g}; tolerance {monster.BAND_TOLERANCE[b.band]}), worst feature {b.worst}")
+            top = complex.band_top_zoom(b.band)
+            say(f"LOD-HAUSDORFF {layer.name} band {b.band}: {b.hausdorff_px:.3f} px at z{top} (limit {complex.LOD_PX:g}; tolerance {complex.BAND_TOLERANCE[b.band]}), worst feature {b.worst}")
         if any(r.invalid for r in rows):
             raise SystemExit(f"{target} holds invalid geometries after st_makevalid. Fix: see the LOD-VALIDITY lines above.")
-        late = monster.lod_violations(report)
+        late = complex.lod_violations(report)
         if late:
-            raise SystemExit(f"{target}: " + "; ".join(late) + ". Fix: see the LOD-HAUSDORFF lines above; a band's tolerance is set by monster.band_tolerance.")
+            raise SystemExit(f"{target}: " + "; ".join(late) + ". Fix: see the LOD-HAUSDORFF lines above; a band's tolerance is set by complex.band_tolerance.")
 
 
 def hero_bands(spark, c):
     """Vertices of the hero polygon in each band of `lod_public_land`."""
     lod = spark.table(fq(c, "lod_public_land")).where(F.col("feature_id") == HERO_FEATURE_ID)
-    rows = lod.groupBy("band").agg(F.sum(monster.MONSTER.npoints(F.col("geom"))).alias("vertices")).orderBy("band").collect()
+    rows = lod.groupBy("band").agg(F.sum(complex.COMPLEX.npoints(F.col("geom"))).alias("vertices")).orderBy("band").collect()
     return {r.band: r.vertices for r in rows}
 
 
-# --- 2. the monster polygons ----------------------------------------------------------------------------------------
+# --- 2. the complex polygons ----------------------------------------------------------------------------------------
 
 
-def build_monster(spark, c):
+def build_complex(spark, c):
     t0 = time.time()
     # triage over the silver rows of every layer that has lines or polygons (wells are points)
     original = None
@@ -150,29 +150,29 @@ def build_monster(spark, c):
         part = spark.table(fq(c, layer.table)).select("asset_id", "feature_id", "geom")
         original = part if original is None else original.unionByName(part)
     original = original.withColumn("layer", F.regexp_extract(F.col("asset_id"), r"strata\.(.*)", 1))
-    G = monster.MONSTER
+    G = complex.COMPLEX
     top = original.groupBy("layer").agg(F.max(G.npoints(F.col("geom"))).alias("max_vertices")).collect()
     say("MOST VERTICES in a feature, by layer: " + ", ".join(f"{r.layer} {r.max_vertices}" for r in sorted(top, key=lambda r: r.layer)))
-    monsters = monster.triage(original).cache()
-    qualify = monsters.select("layer", "asset_id", "feature_id", "vertices").orderBy(F.desc("vertices")).collect()
-    say(f"MONSTERS (more than {monster.MONSTER_VERTICES} vertices): " + "; ".join(f"{r.asset_id}/{r.feature_id} {r.vertices}" for r in qualify))
-    say("MONSTERS by layer: " + ", ".join(f"{r.layer} {sum(1 for q in qualify if q.layer == r.layer)}" for r in sorted(top, key=lambda r: r.layer)))
+    complexes = complex.triage(original).cache()
+    qualify = complexes.select("layer", "asset_id", "feature_id", "vertices").orderBy(F.desc("vertices")).collect()
+    say(f"COMPLEXES (more than {complex.COMPLEX_VERTICES} vertices): " + "; ".join(f"{r.asset_id}/{r.feature_id} {r.vertices}" for r in qualify))
+    say("COMPLEXES by layer: " + ", ".join(f"{r.layer} {sum(1 for q in qualify if q.layer == r.layer)}" for r in sorted(top, key=lambda r: r.layer)))
     if not qualify:
-        say("MONSTERS none: monster_parts and monster_chips are written empty")
-    parts = monster.monster_parts(monsters.select("asset_id", "feature_id", "geom"))
-    ptable = fq(c, "monster_parts")
+        say("COMPLEXES none: complex_parts and complex_chips are written empty")
+    parts = complex.complex_parts(complexes.select("asset_id", "feature_id", "geom"))
+    ptable = fq(c, "complex_parts")
     parts.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(ptable)
-    comment(spark, ptable, f"The monster polygons (more than {monster.MONSTER_VERTICES} vertices) cut by gbx_st_subdivide into parts of at most {monster.PART_VERTICES} vertices.")
-    stats = spark.table(ptable).agg(F.count("*").alias("n"), F.max(monster.MONSTER.npoints(F.col("geom"))).alias("maxv"), F.sum(monster.MONSTER.npoints(F.col("geom"))).alias("v")).collect()[0]
+    comment(spark, ptable, f"The complex polygons (more than {complex.COMPLEX_VERTICES} vertices) cut by gbx_st_subdivide into parts of at most {complex.PART_VERTICES} vertices.")
+    stats = spark.table(ptable).agg(F.count("*").alias("n"), F.max(complex.COMPLEX.npoints(F.col("geom"))).alias("maxv"), F.sum(complex.COMPLEX.npoints(F.col("geom"))).alias("v")).collect()[0]
     say(f"PARTS {ptable}: {stats.n} parts, at most {stats.maxv} vertices, {stats.v} in all ({time.time() - t0:.0f}s)")
     t1 = time.time()
-    chips = monster.monster_chips(spark.table(ptable))
-    ctable = fq(c, "monster_chips")
+    chips = complex.complex_chips(spark.table(ptable))
+    ctable = fq(c, "complex_chips")
     chips.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(ctable)
-    comment(spark, ctable, f"H3 chips (resolution {monster.CHIP_RESOLUTION}) of each monster part, from h3_tessellateaswkb: core cells whole, border cells clipped.")
+    comment(spark, ctable, f"H3 chips (resolution {complex.CHIP_RESOLUTION}) of each complex part, from h3_tessellateaswkb: core cells whole, border cells clipped.")
     cs = spark.table(ctable).agg(F.count("*").alias("n"), F.sum(F.col("core").cast("int")).alias("core")).collect()[0]
     say(f"CHIPS {ctable}: {cs.n} chips, {cs.core} core cells ({time.time() - t1:.0f}s)")
-    monsters.unpersist()
+    complexes.unpersist()
 
 
 # --- 3. the pyramids and the tile table -----------------------------------------------------------------------------
@@ -324,11 +324,11 @@ def profile_stages(spark, c, n=200, z=12):
 
     rnd = random.Random(7)
     hero = spark.table(fq(c, "lod_public_land")).where((F.col("feature_id") == HERO_FEATURE_ID) & (F.col("band") == 3)).select("asset_id", "feature_id", "geom")
-    piece = monster.cells(hero, zoom=monster.CELL_ZOOM).orderBy("cell_x", "cell_y").limit(1).select(V.MONSTER.to_wkb(F.col("geom")).alias("w")).collect()[0].w
+    piece = complex.cells(hero, zoom=complex.CELL_ZOOM).orderBy("cell_x", "cell_y").limit(1).select(V.COMPLEX.to_wkb(F.col("geom")).alias("w")).collect()[0].w
     geom = shapely.from_wkb(bytes(piece))
     minx, miny, maxx, maxy = geom.bounds
     cases = {"hero cell": [(geom, M._lonlat_to_tile(rnd.uniform(minx, maxx), rnd.uniform(miny, maxy), z)) for _ in range(n)]}
-    wells = spark.table(fq(c, "wells")).limit(20000).select(V.MONSTER.to_wkb(F.col("geom")).alias("w")).collect()
+    wells = spark.table(fq(c, "wells")).limit(20000).select(V.COMPLEX.to_wkb(F.col("geom")).alias("w")).collect()
     pts = [shapely.from_wkb(bytes(r.w)) for r in rnd.sample(wells, n)]
     cases["wells"] = [(p, M._lonlat_to_tile(p.x, p.y, z)) for p in pts]
     out = {}
@@ -386,7 +386,7 @@ def main(argv=None):
     if wanted and "tiles" in steps:
         raise SystemExit(
             "--layers (tiles_layers) cannot be used with the `tiles` step: it replaces the whole tileset vector_basin, and a tileset "
-            "built from some layers would drop the others. Fix: run `tiles` for all layers, or pass --steps lod (or monster, publish) with --layers."
+            "built from some layers would drop the others. Fix: run `tiles` for all layers, or pass --steps lod (or complex, publish) with --layers."
         )
     layers = [V.BY_NAME[n] for n in wanted] if wanted else list(V.LAYERS)
     spark = SparkSession.builder.getOrCreate()
@@ -399,8 +399,8 @@ def main(argv=None):
     if "lod" in steps:
         build_lod(spark, c, layers)
         say(f"HERO bands (vertices): {hero_bands(spark, c)}")
-    if "monster" in steps:
-        build_monster(spark, c)
+    if "complex" in steps:
+        build_complex(spark, c)
     table = fq(c, V.TILE_TABLE)
     if "tiles" in steps:
         timings = run_jobs(spark, c, layers, ns.max_zoom)

@@ -50,7 +50,7 @@ WELLS_H3_RES = 9
 
 # the tables and views the app's service principal reads, and the functions it calls
 READ_TABLES = [
-    "assets", "wells", "wells_h3", "wells_slope", "silver_federal_land", "silver_public_land", "silver_pipelines", "silver_roads", "silver_watersheds", "monster_chips",
+    "assets", "wells", "wells_h3", "wells_slope", "silver_federal_land", "silver_public_land", "silver_pipelines", "silver_roads", "silver_watersheds", "complex_chips",
     "lod_public_land", "lod_pipelines", "lod_roads", "lod_watersheds", "rasters", "aoi_raster_stats_preset", "tiles", "tiles_mvt", "tiles_png",
     "tiles_webp", "gauges_latest", "telemetry", "telemetry_raw",
     # the raster act's tables (terrain_tiles and change make them, before serving)
@@ -102,7 +102,7 @@ TAG_KEY = "strata_asset_class"
 TAGS = {
     **{t: "vector" for t in (
         "assets", "wells", "wells_h3", "wells_slope", "wells_wkb", "federal_land_wkb", "aoi_watersheds_wkb", "silver_federal_land", "silver_public_land", "silver_pipelines",
-        "silver_roads", "silver_watersheds", "monster_chips", "monster_parts", "lod_public_land", "lod_pipelines", "lod_roads",
+        "silver_roads", "silver_watersheds", "complex_chips", "complex_parts", "lod_public_land", "lod_pipelines", "lod_roads",
         "lod_watersheds", "tiles_mvt")},
     **{t: "raster" for t in ("rasters", "aoi_raster_stats_preset", "tiles_png", "tiles_webp")},
     **{t: "telemetry" for t in ("telemetry", "gauges_latest", "telemetry_rejects")},
@@ -161,11 +161,11 @@ COMMENTS = {
         "huc_level": "Hydrologic unit level: 4, 8 or 12 digits of the code", "huc": "Hydrologic unit code", "name": "Name of the watershed",
         "states": "States the watershed touches", "area_sqkm": "Area in square kilometres from the source", "geom": "Outline, GEOMETRY(4326)",
     }),
-    "monster_chips": (None, {
+    "complex_chips": (None, {
         "asset_id": "Registry id of the source", "feature_id": "The feature that was cut", "cell": "H3 cell id at resolution 8",
         "core": "True when the cell lies wholly inside the feature (chip is then the whole cell)", "chip": "The part of the feature inside the cell, GEOMETRY(4326)",
     }),
-    "monster_parts": (None, {
+    "complex_parts": (None, {
         "asset_id": "Registry id of the source", "feature_id": "The feature that was split", "part": "Number of the part", "geom": "The part, at most 256 vertices, GEOMETRY(4326)",
     }),
     **{f"lod_{layer}": (None, {

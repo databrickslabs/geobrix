@@ -129,11 +129,11 @@ FROM {schema}.scale_change_polygons p CROSS JOIN a""",
 
 
 def registry_fixtures(profile: str, warehouse: str, schema: str) -> None:
-    """fixtures/queries/registry.json and monster.json: the app's own two queries (config/queries/registry.sql and monster.sql), run on the workspace as they are, with the
+    """fixtures/queries/registry.json and complex.json: the app's own two queries (config/queries/registry.sql and complex.sql), run on the workspace as they are, with the
     schema named in place of the parameter. The registry and the hero polygon's vertices at each level of detail are the pipeline's, not numbers made up here."""
     import re
 
-    for name in ("registry", "monster"):
+    for name in ("registry", "complex"):
         text = (ROOT / "config" / "queries" / f"{name}.sql").read_text()
         text = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("--"))
         text = re.sub(r"IDENTIFIER\(:strata_schema \|\| '\.(\w+)'\)", lambda m: f"{schema}.{m.group(1)}", text)

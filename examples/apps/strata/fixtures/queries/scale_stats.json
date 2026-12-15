@@ -506,7 +506,7 @@
  {
   "act": "registration",
   "asset_class": "vector",
-  "object": "monster_chips",
+  "object": "complex_chips",
   "kind": "table",
   "bytes": 7822004,
   "rows": 113030,
@@ -520,7 +520,7 @@
  {
   "act": "registration",
   "asset_class": "vector",
-  "object": "monster_parts",
+  "object": "complex_parts",
   "kind": "table",
   "bytes": 3053967,
   "rows": 1027,

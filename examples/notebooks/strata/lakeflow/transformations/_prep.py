@@ -85,7 +85,7 @@ def prep_federal_land(df, geo=PRODUCT, asset_id="strata.federal_land"):
 
     The 15 BLM features overlap in no area but touch along their edges, and one is 1,000+ parts. Each is repaired with
     `st_makevalid` (a few are not valid as published), then `st_union_agg` merges them in the source CRS (an equal-area
-    projection) into one multipolygon, `blm_surface_nm`: the monster polygon. The count of invalid source features is kept in
+    projection) into one multipolygon, `blm_surface_nm`: the complex polygon. The count of invalid source features is kept in
     `_source_invalid`, so the registry shows the ones the dissolve repaired.
     """
     d = with_geometry(df.withColumn("_fid", feature_hash(df, "fl-")), geo)

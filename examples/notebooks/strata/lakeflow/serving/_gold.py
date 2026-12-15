@@ -62,7 +62,7 @@ TABLES = {
     "pipelines": "silver_pipelines",
     "federal": "silver_federal_land",
     "public_land": "silver_public_land",
-    "chips": "monster_chips",
+    "chips": "complex_chips",
     "roads": "silver_roads",
     "watersheds": "silver_watersheds",
     "gauges": "gauges_latest",

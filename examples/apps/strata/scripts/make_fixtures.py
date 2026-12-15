@@ -561,7 +561,7 @@ def write_queries(per_zoom):
             "bbox_wkt": "POLYGON((-104.9 30.6,-102.8 30.6,-102.8 32.9,-104.9 32.9,-104.9 30.6))",
             "version": 1, "source_path": f"/Volumes/<catalog>/strata/raw/{layer}", "refreshed_at": "2026-12-11T09:00:00Z",
         })
-    # registry.json and monster.json are the pipeline's own rows, read from the workspace (fixtures_from_dev.py --only registry): they are not written here.
+    # registry.json and complex.json are the pipeline's own rows, read from the workspace (fixtures_from_dev.py --only registry): they are not written here.
 
 
     dump("aoi_stats_preset", aoi_stats_preset())

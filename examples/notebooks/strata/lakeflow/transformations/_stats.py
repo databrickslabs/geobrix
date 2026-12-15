@@ -18,7 +18,7 @@ COLUMNS = [
     ("rows", "BIGINT", "The features in the asset as it enters silver: after the filter and any dissolve in `fixes`, without features that have no geometry."),
     ("vertices_p50", "BIGINT", "The median vertex count of a feature (st_npoints)."),
     ("vertices_p95", "BIGINT", "The 95th percentile of the vertex count of a feature."),
-    ("vertices_max", "BIGINT", "The vertex count of the largest feature. Above 50,000 the feature is a monster polygon."),
+    ("vertices_max", "BIGINT", "The vertex count of the largest feature. Above 50,000 the feature is a complex polygon."),
     ("parts_max", "INT", "The most parts (st_numgeometries) in one feature."),
     ("invalid_rows", "BIGINT", "The source features that are not valid geometries (st_isvalid), counted before any dissolve or repair."),
     ("fixes", "STRING", "What was done to the asset on the way to silver, separated by semicolons."),

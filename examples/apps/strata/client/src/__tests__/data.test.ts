@@ -42,7 +42,7 @@ test("Lease B is the 0.04 degree box on the Pecos River breaks in Loving County,
 
 describe("the analytics queries", () => {
   test("there are queries for the registry, the largest polygon, the preset AOI stats, the AOI wells, the live readings, the dots and the payloads", () => {
-    expect(sqlFiles.sort()).toEqual(["aoi_products.sql", "aoi_stats_preset.sql", "aoi_wells.sql", "bigger_runs.sql", "change_polygons.sql", "change_summary.sql", "emit_plume_assets.sql", "emit_plume_ring.sql", "emit_plumes_meta.sql", "gauges_latest_dots.sql", "latest_readings.sql", "monster.sql", "payload_sample.sql", "registry.sql", "scale_aoi_s_outline.sql", "scale_change_centroids.sql", "scale_change_counts.sql", "scale_change_polygons_meta.sql", "scale_change_summary.sql", "scale_cost.sql", "scale_screening_cells.sql", "scale_screening_run.sql", "scale_screening_top.sql", "scale_stats.sql", "scale_summary.sql", "viewshed_summary.sql"]);
+    expect(sqlFiles.sort()).toEqual(["aoi_products.sql", "aoi_stats_preset.sql", "aoi_wells.sql", "bigger_runs.sql", "change_polygons.sql", "change_summary.sql", "complex.sql", "emit_plume_assets.sql", "emit_plume_ring.sql", "emit_plumes_meta.sql", "gauges_latest_dots.sql", "latest_readings.sql", "payload_sample.sql", "registry.sql", "scale_aoi_s_outline.sql", "scale_change_centroids.sql", "scale_change_counts.sql", "scale_change_polygons_meta.sql", "scale_change_summary.sql", "scale_cost.sql", "scale_screening_cells.sql", "scale_screening_run.sql", "scale_screening_top.sql", "scale_stats.sql", "scale_summary.sql", "viewshed_summary.sql"]);
   });
 
   test("the only query that takes an AOI polygon is the wells query, which the server guards", () => {
@@ -63,7 +63,7 @@ describe("the analytics queries", () => {
     expect(Object.keys(rowsOf("registry")[0])).toEqual(
       expect.arrayContaining(["asset_id", "layer", "format", "source_crs", "rows", "vertices_p50", "vertices_p95", "vertices_max", "parts_max", "invalid_rows", "fixes"]),
     );
-    expect(Object.keys(rowsOf("monster")[0])).toEqual(expect.arrayContaining(["layer", "format", "source_crs", "vertices_max", "band", "vertices"]));
+    expect(Object.keys(rowsOf("complex")[0])).toEqual(expect.arrayContaining(["layer", "format", "source_crs", "vertices_max", "band", "vertices"]));
     expect(Object.keys(rowsOf("aoi_stats_preset")[0]).sort()).toEqual(["aoi_name", "metric", "unit", "value"]);
     expect(Object.keys(rowsOf("aoi_wells")[0])).toEqual(expect.arrayContaining(["well_id", "operator", "lon", "lat"]));
     expect(Object.keys(rowsOf("latest_readings")[0])).toEqual(expect.arrayContaining(["gauge_id", "ts", "value", "lon", "lat", "site_name"]));
@@ -222,9 +222,9 @@ describe("the analytics queries", () => {
     expect(sql).toMatch(/ORDER BY CASE metric/);
   });
 
-  test("the registry has one monster, and the bands only grow", () => {
+  test("the registry has one complex polygon, and the bands only grow", () => {
     expect(rowsOf("registry").filter((r) => Number(r.vertices_max) >= 50_000)).toHaveLength(1);
-    const v = rowsOf("monster").sort((a, b) => Number(a.band) - Number(b.band)).map((r) => Number(r.vertices));
+    const v = rowsOf("complex").sort((a, b) => Number(a.band) - Number(b.band)).map((r) => Number(r.vertices));
     expect(v).toEqual([...v].sort((a, b) => a - b));
     expect(v[v.length - 1]).toBe(Number(rowsOf("registry").find((r) => r.layer === "federal_land")!.vertices_max));
   });

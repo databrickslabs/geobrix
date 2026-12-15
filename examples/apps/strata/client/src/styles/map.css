@@ -29,27 +29,27 @@
 .data-table code { font-family: var(--mono); font-size: var(--fs-1); color: var(--text-muted); }
 .registry { padding: var(--space-3) var(--space-4); }
 .table-wrap { overflow: auto; }
-.registry .is-monster th, .registry .is-monster td { background: color-mix(in srgb, var(--tint-geobrix) 14%, transparent); }
+.registry .is-complex th, .registry .is-complex td { background: color-mix(in srgb, var(--tint-geobrix) 14%, transparent); }
 .panel-note { margin: var(--space-3) 0 0; color: var(--text-faint); font-size: var(--fs-1); display: flex; gap: var(--space-2); align-items: center; }
 .chip-recorded { border-style: dashed; }
 
 /* The largest polygon over the map */
-.monster-card { position: absolute; right: var(--space-5); top: var(--space-5); width: min(380px, calc(100% - 48px)); pointer-events: auto; background: color-mix(in srgb, var(--panel) 94%, transparent); display: flex; flex-direction: column; gap: var(--space-2); }
-.monster-title { margin: 0; font-size: var(--fs-4); text-transform: capitalize; }
-.monster-meta { margin: 0; display: flex; gap: var(--space-2); flex-wrap: wrap; }
-.monster-big { margin: 0; font-size: var(--fs-6); font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; color: var(--tint-geobrix); }
-.monster-big span { display: block; font-size: var(--fs-1); font-weight: 500; color: var(--text-faint); }
-.monster-card .bands th { width: 1%; }
+.complex-card { position: absolute; right: var(--space-5); top: var(--space-5); width: min(380px, calc(100% - 48px)); pointer-events: auto; background: color-mix(in srgb, var(--panel) 94%, transparent); display: flex; flex-direction: column; gap: var(--space-2); }
+.complex-title { margin: 0; font-size: var(--fs-4); text-transform: capitalize; }
+.complex-meta { margin: 0; display: flex; gap: var(--space-2); flex-wrap: wrap; }
+.complex-big { margin: 0; font-size: var(--fs-6); font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; color: var(--tint-geobrix); }
+.complex-big span { display: block; font-size: var(--fs-1); font-weight: 500; color: var(--text-faint); }
+.complex-card .bands th { width: 1%; }
 /* The band the map is drawing from at its zoom now: marked on the legend, live. */
-.monster-card .bands tr.is-live th, .monster-card .bands tr.is-live td { background: color-mix(in srgb, var(--tint-geobrix) 16%, transparent); color: var(--text); }
-.monster-card .bands tr.is-live th { box-shadow: inset 3px 0 0 var(--tint-geobrix); }
-.monster-card .bands tr.is-live th { font-weight: 800; }
-.monster-card .bar-cell { width: 100%; padding-left: 0; padding-right: 0; }
-.monster-card .bar { display: block; height: 8px; border-radius: 4px; background: linear-gradient(90deg, var(--tint-geobrix), var(--lava)); }
-.monster-latency { margin: var(--space-2) 0 0; display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); font-size: var(--fs-1); color: var(--text-faint); }
-.monster-latency .lat b { color: var(--text-muted); font-variant-numeric: tabular-nums; }
-.monster-latency .lat.is-active b { color: var(--text); }
-.monster-latency .lat.is-active { color: var(--text); }
+.complex-card .bands tr.is-live th, .complex-card .bands tr.is-live td { background: color-mix(in srgb, var(--tint-geobrix) 16%, transparent); color: var(--text); }
+.complex-card .bands tr.is-live th { box-shadow: inset 3px 0 0 var(--tint-geobrix); }
+.complex-card .bands tr.is-live th { font-weight: 800; }
+.complex-card .bar-cell { width: 100%; padding-left: 0; padding-right: 0; }
+.complex-card .bar { display: block; height: 8px; border-radius: 4px; background: linear-gradient(90deg, var(--tint-geobrix), var(--lava)); }
+.complex-latency { margin: var(--space-2) 0 0; display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); font-size: var(--fs-1); color: var(--text-faint); }
+.complex-latency .lat b { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.complex-latency .lat.is-active b { color: var(--text); }
+.complex-latency .lat.is-active { color: var(--text); }
 
 /* The two preset leases: a pair of buttons, the chosen one marked */
 .aoi-switch { display: inline-flex; gap: var(--space-1); padding: 3px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--panel); width: fit-content; }
@@ -87,8 +87,8 @@
 /* The footer's tile source: the latency and the fallback badge */
 .tile-lat { font-variant-numeric: tabular-nums; color: var(--text-muted); }
 .badge-fallback { border: 1px solid var(--lava); color: var(--accent-text); border-radius: 999px; padding: 1px var(--space-2); font-size: var(--fs-1); font-weight: 600; }
-.badge-monster { color: var(--tint-geobrix); border-color: var(--tint-geobrix); }
-.monster-meta .chip, .chip-recorded { cursor: default; }
+.badge-complex { color: var(--tint-geobrix); border-color: var(--tint-geobrix); }
+.complex-meta .chip, .chip-recorded { cursor: default; }
 
 /* The legend: every layer on the step with the symbols the map draws. Bottom left, above the caption card (--caption-h is its height, set by the step). */
 .map-legend { position: absolute; z-index: 2; left: var(--space-5); bottom: calc(var(--space-5) + var(--caption-h, 0px) + var(--space-3)); width: min(300px, calc(100% - 48px)); margin: 0; display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); pointer-events: none; }
@@ -138,7 +138,7 @@
 
 /* The change card over the map: three figures of what the newer flight shows that the older one does not */
 .change-card { position: absolute; right: var(--space-5); top: var(--space-5); width: min(340px, calc(100% - 48px)); pointer-events: auto; background: color-mix(in srgb, var(--panel) 94%, transparent); display: flex; flex-direction: column; gap: var(--space-2); }
-.change-card .monster-title { text-transform: none; }
+.change-card .complex-title { text-transform: none; }
 .change-card .chip-recorded { align-self: flex-start; }
 .change-figs { margin: 0; display: grid; gap: var(--space-2); }
 .change-fig { display: flex; align-items: baseline; gap: var(--space-3); }
@@ -185,7 +185,7 @@
 
 /* The viewshed card over the map: the area that can see the pad, and the numbers of the look */
 .viewshed-card { position: absolute; right: var(--space-5); top: var(--space-5); width: min(340px, calc(100% - 48px)); pointer-events: auto; background: color-mix(in srgb, var(--panel) 94%, transparent); display: flex; flex-direction: column; gap: var(--space-2); }
-.viewshed-card .monster-title { text-transform: none; }
+.viewshed-card .complex-title { text-transform: none; }
 .viewshed-facts { margin: 0; display: grid; gap: 2px; }
 .viewshed-facts div { display: flex; justify-content: space-between; font-size: var(--fs-2); }
 .viewshed-facts dt { color: var(--text-muted); }

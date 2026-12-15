@@ -361,7 +361,7 @@ describe("the roads layer", () => {
   });
 
   test("the act script shows them on the Act 1 and Act 2 map steps", () => {
-    for (const id of ["basin-map", "reg-monster", "reg-zoom"]) {
+    for (const id of ["basin-map", "reg-complex", "reg-zoom"]) {
       const m = new RegExp(`id: ${id}\\b[\\s\\S]*?layers: \\[([^\\]]*)\\]`).exec(acts);
       expect(m?.[1].split(",").map((s) => s.trim()), id).toContain("roads");
     }

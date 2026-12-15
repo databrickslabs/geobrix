@@ -90,7 +90,7 @@ acts:
         drawer:
           - { target: stage-bronze, tab: "Bronze", headline: "Bronze reads files, keeps lineage", sentence: "Each source is a streaming table read with a GeoBrix reader, and every file keeps a FILE row.", side: geobrix, icon: file, facts: [{ v: "19", l: "streaming tables" }, { v: "FILE", l: "row per file" }], docs: https://docs.databricks.com/aws/en/dlt/, file: examples/notebooks/strata/lakeflow/transformations/_bronze.py, start: "SPECS = [", lang: python }
           - { target: stage-silver, tab: "Silver", headline: "Silver checks what bronze read", sentence: "Tables are cleaned to valid geometry and one CRS, with expectations that count a failing row, never lose it.", side: databricks, icon: table, facts: [{ v: "12", l: "tables" }, { v: "13", l: "expectations" }], docs: https://docs.databricks.com/aws/en/dlt/, file: examples/notebooks/strata/lakeflow/transformations/silver_scale.py, start: "def _expect(rules):", lang: python }
-          - { target: stage-gold, tab: "Registry", headline: "The registry and the parts", sentence: "The registry describes each source, and a complex polygon is cut into parts with GeoBrix.", side: geobrix, icon: polygon, facts: [{ v: "2", l: "registries" }, { v: "4", l: "detail bands" }], docs: https://docs.databricks.com/aws/en/dlt/, file: examples/notebooks/strata/lakeflow/transformations/monster.py, start: "def monster_parts", lang: python }
+          - { target: stage-gold, tab: "Registry", headline: "The registry and the parts", sentence: "The registry describes each source, and a complex polygon is cut into parts with GeoBrix.", side: geobrix, icon: polygon, facts: [{ v: "2", l: "registries" }, { v: "4", l: "detail bands" }], docs: https://docs.databricks.com/aws/en/dlt/, file: examples/notebooks/strata/lakeflow/transformations/complex.py, start: "def complex_parts", lang: python }
           - { target: stage-tiles, tab: "Tiles", headline: "Tiles from the tables", sentence: "The silver geometry and the rasters are cut into web tiles, written to tables and to PMTiles files.", side: geobrix, icon: layers, facts: [{ v: "3", l: "tile tables" }, { v: "z5-15", l: "vector zooms" }], docs: https://docs.databricks.com/aws/en/dlt/, file: examples/notebooks/strata/lakeflow/tiles/_vector.py, start: "def tile_rows", lang: python }
           - { target: stage-telemetry, tab: "Telemetry", headline: "Readings, checked as they arrive", sentence: "A streaming table reads the Zerobus table, sets bad payloads aside, and keeps the latest of each gauge.", side: databricks, icon: stream, facts: [{ v: "3", l: "datasets" }, { v: "Zerobus", l: "source" }], docs: https://docs.databricks.com/aws/en/dlt/, file: examples/notebooks/strata/lakeflow/transformations/telemetry.py, start: "def telemetry_rejects", lang: python }
           - { target: pipeline-ui, tab: "As Lakeflow", headline: "The graph, in Lakeflow", sentence: "Lakeflow draws the same datasets as one graph, with each dataset's rows and expectations.", side: databricks, icon: engines, facts: [{ v: "36", l: "datasets" }, { v: "13", l: "expectations" }], docs: https://docs.databricks.com/aws/en/dlt/, image: { src: lakeflow-graph.png, alt: "The Strata pipeline graph in the Lakeflow Declarative Pipelines editor", label: "Lakeflow pipeline graph — product UI screenshot" }, file: examples/notebooks/strata/lakeflow/transformations/registry.py, start: "@dp.materialized_view(name=\"assets\"", lang: python }
@@ -134,15 +134,15 @@ acts:
         diagram: open-spatial-types
         reveals: 4
         skim: true
-      - id: reg-monster
+      - id: reg-complex
         kind: map
         title: Click the most complex polygon
         seconds: 50
-        explainer: reg-monster
+        explainer: reg-complex
         drawer:
-          - { file: examples/notebooks/strata/lakeflow/transformations/monster.py, start: "def monster_parts", lang: python }
-          - { file: examples/notebooks/strata/lakeflow/transformations/monster.py, start: "def monster_chips", lang: python }
-          - { file: examples/notebooks/strata/lakeflow/transformations/monster.py, start: "def tessellate(self, wkb: Column, resolution: int)", lang: python }
+          - { file: examples/notebooks/strata/lakeflow/transformations/complex.py, start: "def complex_parts", lang: python }
+          - { file: examples/notebooks/strata/lakeflow/transformations/complex.py, start: "def complex_chips", lang: python }
+          - { file: examples/notebooks/strata/lakeflow/transformations/complex.py, start: "def tessellate(self, wkb: Column, resolution: int)", lang: python }
         view: { center: [-103.6, 31.9], zoom: 7 }
         layers: [surface, roads]
       - id: reg-zoom
@@ -161,8 +161,8 @@ acts:
         seconds: 85
         explainer: reg-lods
         drawer:
-          - { file: examples/notebooks/strata/lakeflow/transformations/monster.py, start: "def simplify(self, g: Column, tolerance: float)", lang: python }
-          - { file: examples/notebooks/strata/lakeflow/transformations/monster.py, start: "def lod_bands", lang: python }
+          - { file: examples/notebooks/strata/lakeflow/transformations/complex.py, start: "def simplify(self, g: Column, tolerance: float)", lang: python }
+          - { file: examples/notebooks/strata/lakeflow/transformations/complex.py, start: "def lod_bands", lang: python }
         diagram: lod-pyramid
         reveals: 3
         skim: true

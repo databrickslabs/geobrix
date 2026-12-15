@@ -17,7 +17,7 @@ test("the Registration zoom step says the notches are the survey grid, and outli
 });
 
 test("no other step carries the callout", async ({ page }) => {
-  await openApp(page, { hash: hashOf("reg-monster"), query: "e2e=1" });
+  await openApp(page, { hash: hashOf("reg-complex"), query: "e2e=1" });
   await page.waitForFunction(() => !!(window as unknown as { __strataMap?: unknown }).__strataMap);
   await page.waitForTimeout(800);
   await expect(callout(page)).toHaveCount(0);

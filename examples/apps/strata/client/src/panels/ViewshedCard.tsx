@@ -14,8 +14,8 @@ export function ViewshedCard() {
     <aside className="card viewshed-card hood-host" aria-label="What can see the pad" data-state={q.status}>
       <HoodMark id="visible_acres" />
       <p className="kicker-sm">Lease B · proposed pad</p>
-      <h2 className="monster-title">Seen from the pad</h2>
-      <p className="monster-big" data-figure="visible_acres">
+      <h2 className="complex-title">Seen from the pad</h2>
+      <p className="complex-big" data-figure="visible_acres">
         {n(row?.visible_acres)} <span>acres can see a {n(row?.observer_height_m, 1)} m structure on the pad</span>
       </p>
       <dl className="viewshed-facts">
@@ -32,7 +32,7 @@ export function ViewshedCard() {
           <dd>{n(row?.radius_km)} km</dd>
         </div>
       </dl>
-      <p className="monster-latency">
+      <p className="complex-latency">
         <Size k="viewshed" />
       </p>
       {q.status === "error" && <p className="panel-note">The viewshed could not be read: {q.error}</p>}

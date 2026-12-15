@@ -71,7 +71,7 @@ def test_every_function_table_has_comments_for_each_column_it_uses():
         "wells": ["well_id", "state", "status", "operator", "geom"],
         "silver_watersheds": ["huc_level", "huc", "name", "geom"],
         "gauges_latest": ["trend", "geom"],
-        "monster_chips": ["cell", "core", "chip"],
+        "complex_chips": ["cell", "core", "chip"],
     }.items():
         assert set(cols) <= set(S.COMMENTS[table][1]), table
 

@@ -97,7 +97,7 @@ const CREDIT: Record<string, string> = { gray: "Esri, HERE, Garmin", topo: "Inte
 // The steps where the map is in view with something else on it.
 const MAP_STEPS = [
   { hash: "#basin/0", id: "basin-map" },
-  { hash: "#registration/3", id: "reg-monster" },
+  { hash: "#registration/3", id: "reg-complex" },
   { hash: "#raster/1", id: "ras-tiles" },
   { hash: "#telemetry/1", id: "tel-replay" },
   { hash: "#engines/3", id: "eng-tiles" },
@@ -137,7 +137,7 @@ for (const viewport of VIEWPORTS) {
                 .map((b) => `${b.sel} ${Math.round(b.l)},${Math.round(b.t)}-${Math.round(b.r)},${Math.round(b.b)}`);
             const overlaps = [
               ...hit(".map-layer .map-legend, .map-layer .legend-chip"),
-              ...hit(".stage .caption, .stage .monster-card, .stage .aoi-overlay, .stage .panel-head, .stage .panel-body, .stage .card, .stage .stat"),
+              ...hit(".stage .caption, .stage .complex-card, .stage .aoi-overlay, .stage .panel-head, .stage .panel-body, .stage .card, .stage .stat"),
               ...hit(".map-layer .maplibregl-ctrl-top-left .maplibregl-ctrl"),
               ...hit("footer.foot, footer.foot *"),
             ];

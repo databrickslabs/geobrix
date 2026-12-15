@@ -196,7 +196,7 @@ TABLE_RULES = (
     (r"^(tiles|tile_stats)", ("raster", "engines"), "tiles"),
     (r"^(rasters|aoi_raster|aoi_products|viewshed|isobands|contours|change_)", ("raster",), "raster"),
     (r"^(engine_latency|genie_answers|verify_report|inventory|scale_|bigger_runs)", ("engines", "agent"), "serving"),
-    (r"^(monster_|lod_)", ("registration",), "vector"),
+    (r"^(complex_|lod_)", ("registration",), "vector"),
     (r"^(bronze_|silver_|wells|assets|federal_land|aoi_watersheds)", ("basin", "registration"), "vector"),
 )
 # the raw sources a land task stages, by asset class
@@ -301,9 +301,9 @@ BRONZE_TO_SILVER = {
 }
 TILE_TABLE = re.compile(r"^(scale_)?tiles_")
 # a table that holds a step's pieces on the way to a dataset (a result cut into pieces, a staging or scratch table, a render): its bytes are storage, its rows are
-# not data. The pieces of a result are named `<result>_pieces`; the monster polygons' parts and H3 chips are the cut-up form of the silver features the screening reads.
+# not data. The pieces of a result are named `<result>_pieces`; the complex polygons' parts and H3 chips are the cut-up form of the silver features the screening reads.
 INTERMEDIATE_SUFFIX = re.compile(r"_(pieces|scratch|stage|staging|render|tmp)$")
-INTERMEDIATES = ("monster_parts", "monster_chips")
+INTERMEDIATES = ("complex_parts", "complex_chips")
 
 
 def _rule_lakebase_sync(r, ctx):
@@ -333,7 +333,7 @@ def _rule_tile_table(r, ctx):
 
 
 def _rule_intermediate(r, ctx):
-    """A step's pieces, staging or scratch table (`change_pieces`, `<x>_scratch`, `monster_parts`): storage, not data. `copy_of` is the result the pieces make, when the name says."""
+    """A step's pieces, staging or scratch table (`change_pieces`, `<x>_scratch`, `complex_parts`): storage, not data. `copy_of` is the result the pieces make, when the name says."""
     if r["kind"] != "table" or r["storage"] != "delta":
         return None
     name = r["object"]
@@ -1065,7 +1065,7 @@ STEP_INPUTS = {
     "land": ("sources",),
     "bronze": tuple(f"raw/{src}" for src in RAW_VECTOR),
     "pipeline": ("bronze_",),
-    "tiles": ("silver_", "lod_", "monster_"),
+    "tiles": ("silver_", "lod_", "complex_"),
     "raster_tiles": ("raw/dem", "raw/nlcd", "raw/naip"),
     "terrain_tiles": ("cogs/dem", "raw/naip", "raw/dem"),
     "change": ("raw/naip_change", "raw/naip", "wells"),

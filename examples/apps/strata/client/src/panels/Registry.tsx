@@ -2,7 +2,7 @@ import { useStrata } from "../context";
 import { useQuery } from "../queries/useQuery";
 import { fmtInt } from "./format";
 
-const MONSTER_VERTICES = 50_000;
+const COMPLEX_VERTICES = 50_000;
 
 /** The `assets` table: every vector source, its format, CRS and vertex statistics. */
 export function Registry() {
@@ -29,9 +29,9 @@ export function Registry() {
           </thead>
           <tbody>
             {q.rows.map((r) => {
-              const monster = Number(r.vertices_max) >= MONSTER_VERTICES;
+              const complex = Number(r.vertices_max) >= COMPLEX_VERTICES;
               return (
-                <tr key={String(r.asset_id)} className={monster ? "is-monster" : undefined}>
+                <tr key={String(r.asset_id)} className={complex ? "is-complex" : undefined}>
                   <th scope="row">{String(r.layer)}</th>
                   <td>{String(r.format)}</td>
                   <td><code>{String(r.source_crs)}</code></td>
@@ -39,7 +39,7 @@ export function Registry() {
                   <td className="num">{fmtInt(r.vertices_p50)}</td>
                   <td className="num">{fmtInt(r.vertices_p95)}</td>
                   <td className="num">
-                    {fmtInt(r.vertices_max)} {monster && <span className="badge badge-monster" title="50,000 or more vertices in one polygon">complex</span>}
+                    {fmtInt(r.vertices_max)} {complex && <span className="badge badge-complex" title="50,000 or more vertices in one polygon">complex</span>}
                   </td>
                   <td className="num">{fmtInt(r.parts_max)}</td>
                   <td className="num">{fmtInt(r.invalid_rows)}</td>

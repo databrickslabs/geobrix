@@ -1,4 +1,4 @@
-"""The vector tiles: the zoom plan, the tile properties, the monster cut into cells, and the PMTiles round trip."""
+"""The vector tiles: the zoom plan, the tile properties, a complex polygon cut into cells, and the PMTiles round trip."""
 
 import gzip
 import hashlib
@@ -8,8 +8,8 @@ from pathlib import Path
 
 import mapbox_vector_tile
 import shapely
-from monster import BANDS
-from monster_geo import MONSTER_SHAPELY as GEO
+from complex import BANDS
+from complex_geo import COMPLEX_SHAPELY as GEO
 from pyspark.sql import functions as F
 from pyspark.sql.types import BinaryType, DoubleType, StringType, StructField, StructType
 
@@ -139,14 +139,14 @@ def _per_tile(tiles):
     return out
 
 
-def test_a_monster_cut_into_cells_gives_the_same_tiles(spark):
+def test_a_complex_polygon_cut_into_cells_gives_the_same_tiles(spark):
     """The cell edge (lon -104.0625 at z7) runs through the polygon. Each tile still holds one feature, as much of it as
     without the cut: a tile at the cell edge has no outline there."""
     big = shapely.box(-104.6, 31.5, -102.8, 32.5)
     df = federal(spark, [("blm_surface_nm", "BLM surface", big)])
     job = V.Job("public_land", 3, 9, 11, None, True)
-    whole = _per_tile(V.tile_rows(df, V.BY_NAME["public_land"], job, geo=GEO, monsters=False).collect())
-    cut = _per_tile(V.tile_rows(df, V.BY_NAME["public_land"], job, geo=GEO, monsters=True, cell_zoom=7, threshold=2).collect())
+    whole = _per_tile(V.tile_rows(df, V.BY_NAME["public_land"], job, geo=GEO, complexes=False).collect())
+    cut = _per_tile(V.tile_rows(df, V.BY_NAME["public_land"], job, geo=GEO, complexes=True, cell_zoom=7, threshold=2).collect())
     assert set(whole) == set(cut) and len(whole) > 50
     assert all(n == 1 for n, _ in whole.values())
     assert all(n == 1 for n, _ in cut.values()), {k: v for k, v in cut.items() if v[0] != 1}
@@ -159,7 +159,7 @@ def test_a_cut_polygon_has_no_edge_on_the_cell_line(spark):
     big = shapely.box(-104.6, 31.5, -102.8, 32.5)
     df = federal(spark, [("blm_surface_nm", "BLM surface", big)])
     job = V.Job("public_land", 3, 10, 10, None, True)
-    tiles = V.tile_rows(df, V.BY_NAME["public_land"], job, geo=GEO, monsters=True, cell_zoom=7, threshold=2).collect()
+    tiles = V.tile_rows(df, V.BY_NAME["public_land"], job, geo=GEO, complexes=True, cell_zoom=7, threshold=2).collect()
     west = [t for t in tiles if t.x == 215]
     assert west
     reach = []

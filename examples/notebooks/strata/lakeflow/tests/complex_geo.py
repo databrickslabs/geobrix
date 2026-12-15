@@ -1,7 +1,7 @@
-"""A stand-in for `MonsterGeo` that runs on open-source Spark: shapely, and h3 for the tessellation.
+"""A stand-in for `ComplexGeo` that runs on open-source Spark: shapely, and h3 for the tessellation.
 
 Geometry is WKB (BINARY), as in `shapely_geo.py`. `simplify` is Douglas-Peucker that preserves topology (GEOS, as `gbx_st_simplifypreservetopology`: no ring is dropped).
-The validity test gets its invalid geometry from a stand-in of its own (test_monster.py). `tessellate` covers a polygon with the cells whose
+The validity test gets its invalid geometry from a stand-in of its own (test_complex.py). `tessellate` covers a polygon with the cells whose
 centre is inside it and the ring of cells around them, and clips each border cell: the result of `h3_tessellateaswkb`, for a small
 polygon.
 """
@@ -90,7 +90,7 @@ def _tessellate(b, res):
     return out
 
 
-class MonsterShapely(ShapelyGeo):
+class ComplexShapely(ShapelyGeo):
     name = "shapely"
 
     def simplify(self, g, tolerance):
@@ -136,4 +136,4 @@ class MonsterShapely(ShapelyGeo):
         return _tessellate(wkb, F.lit(resolution))
 
 
-MONSTER_SHAPELY = MonsterShapely()
+COMPLEX_SHAPELY = ComplexShapely()

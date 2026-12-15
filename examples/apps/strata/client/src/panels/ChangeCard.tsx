@@ -27,13 +27,13 @@ export function ChangeCard() {
   return (
     <aside className="card change-card" aria-label="New ground on Lease A" data-state={q.status}>
       <p className="kicker-sm">Lease A{row ? ` · ${String(row.since_year)} to ${String(row.to_year)}` : ""}</p>
-      <h2 className="monster-title">New ground</h2>
+      <h2 className="complex-title">New ground</h2>
       <dl className="change-figs">
         <Figure k="acres" value={acres(row?.disturbed_acres_new)} label="acres of new disturbance" />
         <Figure k="pads" value={count(row?.new_pads)} label="new pads (1 to 5 acres)" />
         <Figure k="nowell" value={count(row?.pads_without_well_100m)} label="with no well within 100 m" />
       </dl>
-      <p className="monster-latency">
+      <p className="complex-latency">
         <Size k="change" />
       </p>
       {row?.note != null && String(row.note) !== "" && <p className="panel-note">{String(row.note)}</p>}

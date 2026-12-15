@@ -14,9 +14,9 @@ export function barWidth(vertices: number, max: number): number {
 }
 
 /** The largest polygon over the map: its registry row, its vertices per band, and the tile latency the map saw. */
-export function MonsterCard() {
+export function ComplexCard() {
   const { queries, guard, tileSource } = useStrata();
-  const q = useQuery(queries, "monster", undefined, guard);
+  const q = useQuery(queries, "complex", undefined, guard);
   useSyncExternalStore(telemetry.subscribe, telemetry.getVersion);
   // The band the map is drawing from now: it follows the live zoom, not the step's starting view.
   const camera = useSyncExternalStore(liveCamera.subscribe, liveCamera.get);
@@ -27,15 +27,15 @@ export function MonsterCard() {
   const first = bands.length ? Number(bands[0].vertices) : 0;
   const p50 = telemetry.p50(tileSource);
   return (
-    <aside className="card monster-card" aria-label="The largest polygon" data-state={q.status}>
+    <aside className="card complex-card" aria-label="The largest polygon" data-state={q.status}>
       <p className="kicker-sm">Registry row</p>
-      <h2 className="monster-title">{head ? String(head.layer).replace("_", " ") : "Largest polygon"}</h2>
+      <h2 className="complex-title">{head ? String(head.layer).replace("_", " ") : "Largest polygon"}</h2>
       {head && (
-        <p className="monster-meta">
+        <p className="complex-meta">
           <span className="chip">{String(head.format)}</span> <span className="chip">{String(head.source_crs)}</span>
         </p>
       )}
-      <p className="monster-big">
+      <p className="complex-big">
         {head ? fmtInt(head.vertices_max) : "–"} <span>vertices in the source</span>
       </p>
       <table className="data-table bands">
@@ -56,7 +56,7 @@ export function MonsterCard() {
           })}
         </tbody>
       </table>
-      <p className="monster-latency" aria-live="polite">
+      <p className="complex-latency" aria-live="polite">
         Tile p50{" "}
         {TILE_SOURCES.map((s) => (
           <span key={s.id} className={`lat${s.id === tileSource ? " is-active" : ""}`} data-source={s.id}>

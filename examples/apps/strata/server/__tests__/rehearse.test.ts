@@ -797,9 +797,9 @@ test("a recording made on another workspace plays here: the query's schema is sw
   expect(await hit.json()).toMatchObject({ key: "registry", got: q("a.strata") });
   expect(live.calls).toEqual([]);
   // not recorded, from a client that took the recording's schema: live, asking this workspace's schema
-  const miss = await post(`${url}/api/analytics/query/monster`, q("a.strata"), { "x-strata-recorded": "other-ws" });
+  const miss = await post(`${url}/api/analytics/query/complex`, q("a.strata"), { "x-strata-recorded": "other-ws" });
   expect(miss.headers.get("x-strata-recorded")).toBe("miss");
-  expect(await miss.json()).toMatchObject({ key: "monster", got: q("b.strata") });
+  expect(await miss.json()).toMatchObject({ key: "complex", got: q("b.strata") });
 });
 
 test("the private content is never captured, and recorded mode asks the live route, whose switch decides", async () => {

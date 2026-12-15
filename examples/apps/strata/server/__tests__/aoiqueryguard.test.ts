@@ -105,7 +105,7 @@ describe("the AOI query guard", () => {
 
   test("a query that does not take an AOI, an unknown key and other methods are left to the route", async () => {
     const run = await start(true);
-    expect(await run("/api/analytics/query/monster", { parameters: typed("nonsense") })).toEqual({ status: 200, json: { reached: "monster" } });
+    expect(await run("/api/analytics/query/complex", { parameters: typed("nonsense") })).toEqual({ status: 200, json: { reached: "complex" } });
     expect(await run("/api/analytics/query/no_such_query", { parameters: typed("nonsense") })).toEqual({ status: 200, json: { reached: "no_such_query" } });
     expect((await run("/api/analytics/query/aoi_wells", undefined, "GET")).json.error).toBeUndefined();
   });

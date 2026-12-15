@@ -652,10 +652,10 @@ def test_the_totals_of_the_last_run_count_each_dataset_once_and_storage_stays_wh
     # rows: the object list, minus what the rules name (bronze, serving copies, bands, the raw landing table, Lakebase, pipeline logs, tile tables, intermediates)
     not_counted = [n for n, r in before.items() if r["kind"] == "table" and (n.startswith(("bronze_", "event_log_", "lod_", "lakebase/")) or X.TILE_TABLE.match(n) or n in
                    ("telemetry_raw", "wells_h3", "wells_slope", "wells_wkb", "federal_land_wkb", "aoi_watersheds_wkb",
-                    "change_pieces", "scale_change_pieces", "monster_parts", "monster_chips"))]
+                    "change_pieces", "scale_change_pieces", "complex_parts", "complex_chips"))]
     assert total["rows"] == sum(r["rows"] or 0 for n, r in before.items() if r["kind"] == "table" and n not in not_counted)
     assert total["uncounted_rows"] == sum(before[n]["rows"] or 0 for n in not_counted)
-    # 167.0 M: minus 51.0 M bronze, 29.1 M telemetry_raw, 8.0 M pieces, 0.9 M Lakebase, 0.7 M tile rows, 0.6 M serving copies, 0.4 M bands, 0.1 M monster parts
+    # 167.0 M: minus 51.0 M bronze, 29.1 M telemetry_raw, 8.0 M pieces, 0.9 M Lakebase, 0.7 M tile rows, 0.6 M serving copies, 0.4 M bands, 0.1 M complex parts
     assert total["rows"] == 76_128_381 and total["rows"] + total["uncounted_rows"] == was["rows"]
     # tiles: the nine Delta tile tables, each tileset once; the 29 archives and the Lakebase tile copies are held again
     delta_tiles = sum(r["rows"] for n, r in before.items() if r["kind"] == "table" and X.TILE_TABLE.match(n) and not n.startswith("lakebase/"))
@@ -821,9 +821,9 @@ def test_the_intermediates_are_named_and_nothing_else_that_looks_like_one_counts
     stats, tilesets = _last_run(now=True)
     X.decide_counts(stats, tilesets)
     by = _by(stats)
-    assert {r["object"] for r in stats if r["rule"] == "intermediate"} == {"change_pieces", "scale_change_pieces", "monster_parts", "monster_chips"}
+    assert {r["object"] for r in stats if r["rule"] == "intermediate"} == {"change_pieces", "scale_change_pieces", "complex_parts", "complex_chips"}
     assert by["scale_change_pieces"]["copy_of"] == "scale_change_polygons" and by["change_pieces"]["copy_of"] == "change_polygons"
-    assert by["monster_parts"]["copy_of"] is None and all(by[n]["counts_rows"] == 0 for n in ("change_pieces", "scale_change_pieces", "monster_parts", "monster_chips"))
+    assert by["complex_parts"]["copy_of"] is None and all(by[n]["counts_rows"] == 0 for n in ("change_pieces", "scale_change_pieces", "complex_parts", "complex_chips"))
     assert by["change_polygons"]["counts_rows"] == 1 and by["scale_change_polygons"]["counts_rows"] == 1  # what the pieces make is data
     # a table that is named like a step's leftovers is an intermediate: none counts as a dataset
     leftover = re.compile(r"(render|scratch|pieces|stage|staging|tmp|parts|chips)")

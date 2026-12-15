@@ -105,7 +105,7 @@ test("a performance number states the size of the data: the footer tile time, th
   const tiles = Number(stats.find((s) => s.object === "tiles/vector_basin.pmtiles")!.tiles).toLocaleString("en-US");
   await openApp(page, { hash: hashOf("reg-zoom"), query: "e2e=1" });
   await expect(page.locator(".tile-lat")).toContainText(`1 of ${tiles} tiles`);
-  await expect(page.locator(".monster-latency")).toContainText(`1 of ${tiles} tiles`);
+  await expect(page.locator(".complex-latency")).toContainText(`1 of ${tiles} tiles`);
   // A fact tile on the sheet that is a time has its size under it.
   await openApp(page, { hash: hashOf("eng-compare") });
   await page.keyboard.press("u");

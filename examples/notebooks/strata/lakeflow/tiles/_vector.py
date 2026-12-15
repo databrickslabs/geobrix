@@ -2,7 +2,7 @@
 
 Pure frame builders, so a host test runs them; `tiles_task.py` runs them on Databricks.
 
-A tileset `vector_basin` has six layers (the land layer is `public_land`: federal, state trust and university land, each feature with its `owner_class`). Each draws from a level-of-detail band by zoom level (`monster.band_for_zoom`):
+A tileset `vector_basin` has six layers (the land layer is `public_land`: federal, state trust and university land, each feature with its `owner_class`). Each draws from a level-of-detail band by zoom level (`complex.band_for_zoom`):
 `lod_<layer>` holds the simplified geometries and the original (band 3). Wells are points, so they have no bands and are
 tiled from the `wells` table. The layers start at z5, and the roads at z9, so the basin zooms are not full of roads.
 
@@ -20,10 +20,10 @@ Choices that shape the tiles (each is also in the bundle README):
   (`WELL_DENSITY`) so a hexagon stays about 10 to 20 pixels across. From z10 the layer `wells` has a dot for each well. Both are in the z10
   tiles, so the map can fade one into the other. Drawing all 213,057 wells at z5 was a 2.4 MB tile, and keeping one in 16 of them at the
   low zooms (the sample this replaces) made the dots of the map jump from zoom to zoom with nothing to say why.
-- **A monster polygon is cut along the z7 grid** before its pyramid. A pyramid clips the whole geometry once for each tile in
+- **A complex polygon is cut along the z7 grid** before its pyramid. A pyramid clips the whole geometry once for each tile in
   its box: 3.9 ms for each of about 390,000 tiles of the hero at z14-15, about 26 minutes in one task. Each cut piece reaches a
-  tile buffer past its cell and keeps only the tiles of its own cell (`monster.owned`), so a tile has the pieces of one cell
-  and no outline shows at the cut. Only geometries of more than `MONSTER_VERTICES` vertices are cut.
+  tile buffer past its cell and keeps only the tiles of its own cell (`complex.owned`), so a tile has the pieces of one cell
+  and no outline shows at the cut. Only geometries of more than `COMPLEX_VERTICES` vertices are cut.
 - **The tiles are gzipped** (`gzip_tiles`) and the table and the archive say so: the largest tile is 3 times smaller and the
   archive 22%.
 - **The tile table is one for the MVT type**: `tiles_mvt`. A GeoBrix tile table holds one tile type, so the raster tilesets
@@ -40,7 +40,7 @@ if _TRANSFORMATIONS not in sys.path:
     sys.path.insert(0, _TRANSFORMATIONS)
 
 from _prep import HERO_FEATURE_ID  # noqa: E402
-from monster import BANDS, CELL_ZOOM, MAX_ZOOM, MIN_ZOOM, MONSTER, MONSTER_VERTICES, band_for_zoom, cells, owned, tile_margin, zooms_of_band  # noqa: E402
+from complex import BANDS, CELL_ZOOM, COMPLEX, COMPLEX_VERTICES, MAX_ZOOM, MIN_ZOOM, band_for_zoom, cells, owned, tile_margin, zooms_of_band  # noqa: E402
 from pyspark.sql import functions as F  # noqa: E402
 
 TILESET = "vector_basin"
@@ -70,7 +70,7 @@ WATERSHED_LEVEL_ZOOMS = {4: (5, 7), 8: (8, 10), 12: (11, 15)}
 
 # omit: tile properties the job leaves out (the well id below `WELL_ID_ZOOM`)
 # res: the H3 resolution of a `wells_density` job (None for the other layers)
-Job = namedtuple("Job", "layer band zmin zmax huc_level monsters omit res", defaults=((), None))
+Job = namedtuple("Job", "layer band zmin zmax huc_level complexes omit res", defaults=((), None))
 
 # The first zoom a well is a dot: below it the wells are counted in hexagons (`wells_density`). Both layers are in the tiles of this zoom, so the
 # map fades the hexagons out over the half zoom after it while the dots come in.
@@ -113,7 +113,7 @@ def bands_of(layer: Layer):
 def plan(layer: Layer, zmax: int = MAX_ZOOM):
     """The pyramid jobs of a layer: one for each band (for wells, one in all), with the zooms it covers.
 
-    `monsters` is True on a job that draws a band of a layer that may hold a monster polygon: the public land and the
+    `complexes` is True on a job that draws a band of a layer that may hold a complex polygon: the public land and the
     watersheds, in whose band the feature with the most vertices is tiled by `cells`. A watershed job also names its HUC level.
     """
     if layer.name == "wells_density":
@@ -136,7 +136,7 @@ def plan(layer: Layer, zmax: int = MAX_ZOOM):
     return jobs
 
 
-def density_frame(wells, job: Job, geo=MONSTER):
+def density_frame(wells, job: Job, geo=COMPLEX):
     """`(asset_id, feature_id, n, d, geom)`: the hexagons of a `wells_density` job, one for each H3 cell of its resolution that holds a well.
 
     `wells` has a point `geom` for each well. `n` counts every well of the cell (none is left out, and none counted twice: a well is in one cell),
@@ -174,8 +174,8 @@ def attrs_column(layer: Layer, df, feature_col: str = "feature_id", omit=()):
     return df.withColumn("attrs", F.struct(*cols))
 
 
-def split_monsters(df, geo=MONSTER, threshold: int = MONSTER_VERTICES, zoom=None, margin: float = 0.0):
-    """`df` with each geometry of more than `threshold` vertices cut into cells (`monster.cells`); the others as they are.
+def split_complexes(df, geo=COMPLEX, threshold: int = COMPLEX_VERTICES, zoom=None, margin: float = 0.0):
+    """`df` with each geometry of more than `threshold` vertices cut into cells (`complex.cells`); the others as they are.
 
     Every row has `cell_x` and `cell_y`: the cell of a piece, NULL for a geometry that was not cut.
     """
@@ -186,10 +186,10 @@ def split_monsters(df, geo=MONSTER, threshold: int = MONSTER_VERTICES, zoom=None
     return small.unionByName(cells(big, geo=geo, margin=margin, **kw))
 
 
-def tile_rows(df, layer: Layer, job: Job, geo=MONSTER, cell_zoom=None, monsters=None, partitions=None, threshold=MONSTER_VERTICES):
+def tile_rows(df, layer: Layer, job: Job, geo=COMPLEX, cell_zoom=None, complexes=None, partitions=None, threshold=COMPLEX_VERTICES):
     """`(z, x, y, mvt_bytes)`: the tiles of `df` (`asset_id`, `feature_id`, attributes and `geom`) for the zooms of `job`.
 
-    `monsters` overrides the job's flag; a job that starts below the cell zoom is never cut. `partitions` spreads the features
+    `complexes` overrides the job's flag; a job that starts below the cell zoom is never cut. `partitions` spreads the features
     over that many tasks (Serverless runs a task for each partition, and a repartition by a column is the only way to get more
     than one). A cut geometry runs a pyramid for each piece, each piece reaching a buffer past its cell, and each piece keeps
     the tiles of its own cell: a tile at the edge of a cell then has no outline there.
@@ -203,9 +203,9 @@ def tile_rows(df, layer: Layer, job: Job, geo=MONSTER, cell_zoom=None, monsters=
     if job.huc_level is not None:
         d = d.where(F.col("huc_level") == job.huc_level)
     d = d.select("asset_id", "feature_id", "attrs", "geom")
-    cut = (job.monsters if monsters is None else monsters) and job.zmin >= cz
+    cut = (job.complexes if complexes is None else complexes) and job.zmin >= cz
     if cut:
-        d = split_monsters(d, geo=geo, threshold=threshold, zoom=cz, margin=tile_margin(job.zmin))
+        d = split_complexes(d, geo=geo, threshold=threshold, zoom=cz, margin=tile_margin(job.zmin))
     else:
         d = d.withColumn("cell_x", F.lit(None).cast("int")).withColumn("cell_y", F.lit(None).cast("int"))
     d = d.select("feature_id", "attrs", geo.to_wkb(F.col("geom")).alias("geom_wkb"), "cell_x", "cell_y")

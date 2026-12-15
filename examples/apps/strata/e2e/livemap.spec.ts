@@ -32,14 +32,14 @@ test("the legend highlights the band of the live zoom: 13 to 15 changes the read
   const w = watch(page);
   await openApp(page, { hash: hashOf("reg-zoom"), query: "e2e=1" });
   await page.waitForFunction(() => !!(window as unknown as { __strataMap?: unknown }).__strataMap);
-  const live = page.locator(".monster-card tr.is-live th");
+  const live = page.locator(".complex-card tr.is-live th");
   await jump(page, 13);
   await expect(readout(page)).toHaveText("13.0");
   await expect(live).toHaveText("z 11–13");
   await jump(page, 15);
   await expect(readout(page)).toHaveText("15.0");
   await expect(live).toHaveText("z 14+");
-  await expect(page.locator(".monster-card tr[aria-current=true]")).toHaveCount(1);
+  await expect(page.locator(".complex-card tr[aria-current=true]")).toHaveCount(1);
   // Every edge of a band, from either side: whole zoom levels are read, so 13.99 is still level 13.
   const edges: [number, string][] = [
     [7.99, "z 5–7"],

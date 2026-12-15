@@ -124,7 +124,7 @@ OVERLAP_CUT_AOI = "POLYGON((-103.25 32.0, -103.0 32.0, -103.0 32.16, -103.25 32.
 OVERLAP_WHOLE_AOI = "POLYGON((-103.2 32.30, -102.95 32.30, -102.95 32.5, -103.2 32.5, -103.2 32.30))"
 
 
-@pytest.mark.parametrize("wkt", [G.CROSS_LINE_AOI, G.WHOLE_AOI, G.INSIDE_MONSTER_AOI, OVERLAP_CUT_AOI, OVERLAP_WHOLE_AOI, G.TRUST_AOI])
+@pytest.mark.parametrize("wkt", [G.CROSS_LINE_AOI, G.WHOLE_AOI, G.INSIDE_COMPLEX_AOI, OVERLAP_CUT_AOI, OVERLAP_WHOLE_AOI, G.TRUST_AOI])
 def test_screen_aoi_numbers_equal_the_oracle(spark, world, wkt):
     got, want = metrics(spark, wkt), oracle(world, wkt)
     for k, v in want.items():
@@ -206,11 +206,11 @@ def test_a_status_outside_the_vocabulary_is_in_the_total_only(spark, world):
     assert m["wells_total"] > sum(m["wells_" + s] for s in ("active", "permitted", "shut_in", "plugged", "dry_hole", "cancelled", "unknown"))
 
 
-# --- the monster join: cells first ----------------------------------------------------------------------------------------
+# --- the complex-polygon join: cells first ----------------------------------------------------------------------------------------
 
 
 def test_an_area_inside_the_cut_polygon_is_all_federal(spark, world):
-    assert metrics(spark, G.INSIDE_MONSTER_AOI)["federal_land_pct"] == pytest.approx(100.0, abs=0.5)
+    assert metrics(spark, G.INSIDE_COMPLEX_AOI)["federal_land_pct"] == pytest.approx(100.0, abs=0.5)
 
 
 def test_an_area_in_the_hole_of_the_cut_polygon_is_not_federal(spark, world):
@@ -220,7 +220,7 @@ def test_an_area_in_the_hole_of_the_cut_polygon_is_not_federal(spark, world):
 
 def test_a_feature_that_was_cut_is_not_counted_twice(spark, world):
     """A cut feature is read from its chips only: its whole geometry must not also be intersected."""
-    m = metrics(spark, G.INSIDE_MONSTER_AOI)
+    m = metrics(spark, G.INSIDE_COMPLEX_AOI)
     assert m["federal_land_pct"] <= 100.0 + 1e-9
 
 

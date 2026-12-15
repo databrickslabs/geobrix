@@ -29,7 +29,7 @@ export function shortPath(file: string): string {
   return parts.length > 3 ? `…/${parts.slice(-3).join("/")}` : file;
 }
 
-/** What a code tab says: the file, or where two entries share a file, the function or block in it (`def monster_parts` is `monster_parts`). */
+/** What a code tab says: the file, or where two entries share a file, the function or block in it (`def complex_parts` is `complex_parts`). */
 export function tabOf(d: { file: string; start: string }, all: { file: string; start: string }[]): string {
   const name = d.file.split("/").pop() ?? d.file;
   if (all.filter((o) => o.file === d.file).length < 2) return name;

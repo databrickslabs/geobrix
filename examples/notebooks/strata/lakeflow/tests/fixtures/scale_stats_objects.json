@@ -915,7 +915,7 @@
 "tiles": null
 },
 {
-"object": "monster_chips",
+"object": "complex_chips",
 "kind": "table",
 "act": "registration",
 "asset_class": "vector",
@@ -926,7 +926,7 @@
 "tiles": null
 },
 {
-"object": "monster_parts",
+"object": "complex_parts",
 "kind": "table",
 "act": "registration",
 "asset_class": "vector",

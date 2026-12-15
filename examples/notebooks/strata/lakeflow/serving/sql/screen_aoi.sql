@@ -5,7 +5,7 @@
 --
 -- How it joins:
 --   wells, pipelines, roads, watersheds and gauges: `st_intersects` against the area, then exact lengths and counts.
---   the federal land the pipeline cut into H3 cells (the monster polygon): the area is tessellated to the same cells, the two
+--   the federal land the pipeline cut into H3 cells (the complex polygon): the area is tessellated to the same cells, the two
 --   are joined on the cell id, and only a cell that is an edge cell of both gets an `st_intersection`. A cell that is whole in
 --   the area counts as the chip's area, a cell that is whole in the land counts as the area's piece. Features that overlap
 --   (a designation laid over an owner) are dissolved before the area is measured, so no ground counts twice.

@@ -1,14 +1,14 @@
-"""The monster polygons: triage, subdivide, H3 chips and the level-of-detail bands.
+"""The complex polygons: triage, subdivide, H3 chips and the level-of-detail bands.
 
 Not a pipeline source: the `tiles` task of the job imports it (`tiles/tiles_task.py`), so the pipeline globs do not list it.
-Every function takes a `geo` object that builds the spatial column expressions, as in `_geo.py`: `MONSTER` is the Databricks
-`st_*` and `h3_*` functions plus `gbx_st_subdivide`, and a host test passes a stand-in (tests/monster_geo.py).
+Every function takes a `geo` object that builds the spatial column expressions, as in `_geo.py`: `COMPLEX` is the Databricks
+`st_*` and `h3_*` functions plus `gbx_st_subdivide`, and a host test passes a stand-in (tests/complex_geo.py).
 
 A frame here has `asset_id`, `feature_id` and `geom` (GEOMETRY(4326) on Databricks).
 
-- `triage` keeps the rows with more than `MONSTER_VERTICES` vertices (the hero polygon: the BLM surface of New Mexico).
-- `monster_parts` splits each with `gbx_st_subdivide` into parts of at most `PART_VERTICES` vertices.
-- `monster_chips` fills each part with H3 cells (`h3_tessellateaswkb`): a core cell and the chips of the border cells.
+- `triage` keeps the rows with more than `COMPLEX_VERTICES` vertices (the hero polygon: the BLM surface of New Mexico).
+- `complex_parts` splits each with `gbx_st_subdivide` into parts of at most `PART_VERTICES` vertices.
+- `complex_chips` fills each part with H3 cells (`h3_tessellateaswkb`): a core cell and the chips of the border cells.
 - `lod_bands` gives every geometry four bands, by simplify tolerance, one for each run of zoom levels. A band's tolerance is half a
   css pixel at the top zoom of its run (`BAND_TOLERANCE`), and the simplify keeps every ring (`gbx_st_simplifypreservetopology`).
 - `band_report` checks each band against the original: the Hausdorff distance, at most one pixel at the band's top zoom.
@@ -23,7 +23,7 @@ from pyspark.sql import Column
 from pyspark.sql import functions as F
 from pyspark.sql.types import DoubleType
 
-MONSTER_VERTICES = 50_000  # a geometry with more vertices than this is a monster
+COMPLEX_VERTICES = 50_000  # a geometry with more vertices than this is a complex polygon
 PART_VERTICES = 256  # the most vertices of a part
 CHIP_RESOLUTION = 8  # the H3 resolution of the chips (cells of about 0.74 square km)
 WGS84 = 4326
@@ -85,7 +85,7 @@ def zooms_of_band(band: int, lo: int = MIN_ZOOM, hi: int = MAX_ZOOM):
     return list(range(max(a, lo), min(b, hi) + 1))
 
 
-class MonsterGeo(ProductGeo):
+class ComplexGeo(ProductGeo):
     """The product functions this module adds to `ProductGeo`: simplify, EWKB, bounds, cut, tessellate."""
 
     name = "product"
@@ -150,15 +150,15 @@ class MonsterGeo(ProductGeo):
         return F.call_function("h3_tessellateaswkb", wkb, F.lit(resolution))
 
 
-MONSTER = MonsterGeo()
+COMPLEX = ComplexGeo()
 
 
-def triage(df, threshold: int = MONSTER_VERTICES, geo=MONSTER):
+def triage(df, threshold: int = COMPLEX_VERTICES, geo=COMPLEX):
     """The rows of `df` whose `geom` has more than `threshold` vertices, with their count as `vertices`."""
     return df.withColumn("vertices", geo.npoints(F.col("geom"))).where(F.col("vertices") > threshold)
 
 
-def monster_parts(df, max_vertices: int = PART_VERTICES, geo=MONSTER):
+def complex_parts(df, max_vertices: int = PART_VERTICES, geo=COMPLEX):
     """`(asset_id, feature_id, part, geom)`: each row of `df` cut by `gbx_st_subdivide` into parts of at most `max_vertices`.
 
     `part` counts from 1 for each feature. A part keeps the SRID of the geometry.
@@ -170,7 +170,7 @@ def monster_parts(df, max_vertices: int = PART_VERTICES, geo=MONSTER):
     return cut.select("asset_id", "feature_id", "part", geo.from_ewkb(F.col("geom")).alias("geom"))
 
 
-def monster_chips(parts, resolution: int = CHIP_RESOLUTION, geo=MONSTER, partitions=None):
+def complex_chips(parts, resolution: int = CHIP_RESOLUTION, geo=COMPLEX, partitions=None):
     """`(asset_id, feature_id, cell, core, chip)`: the H3 cells that cover each part, with the part's chip in each.
 
     A core cell lies wholly inside the part and its chip is the cell. A border cell holds the part clipped to the cell, so
@@ -195,7 +195,7 @@ def _band_geometry(s: Column, geo) -> Column:
     return F.when(geo.isvalid(s), s).otherwise(geo.makevalid(s))
 
 
-def lod_bands(df, bands=BANDS, geo=MONSTER):
+def lod_bands(df, bands=BANDS, geo=COMPLEX):
     """`(asset_id, feature_id, band, geom)`: every row of `df` once for each band.
 
     A band simplifies at its tolerance (`BAND_TOLERANCE`: half a pixel at the top zoom of the band) with the topology-preserving
@@ -301,7 +301,7 @@ def hausdorff_udf():
 BandReport = namedtuple("BandReport", "band rows repaired dropped hausdorff_px worst")
 
 
-def band_report(df, bands=BANDS, geo=MONSTER):
+def band_report(df, bands=BANDS, geo=COMPLEX):
     """`[BandReport(band, rows, repaired, dropped, hausdorff_px, worst)]`, one for each band.
 
     `rows` is the rows of `df`; `repaired` those whose simplified geometry was not valid and needed `st_makevalid`; `dropped` those
@@ -350,7 +350,7 @@ def tile_margin(zoom: int, buffer: int = 64, extent: int = 4096) -> float:
     return 360.0 / 2**zoom * buffer / extent * 1.05
 
 
-def cells(df, zoom: int = CELL_ZOOM, geo=MONSTER, margin: float = 0.0):
+def cells(df, zoom: int = CELL_ZOOM, geo=COMPLEX, margin: float = 0.0):
     """`df` with `geom` cut along the XYZ grid of `zoom`: one row for each tile cell the geometry touches, `geom` the piece.
 
     The other columns are kept, and `cell_x`, `cell_y` name the cell. A piece that is empty has no row. With `margin` 0 the

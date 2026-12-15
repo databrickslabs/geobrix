@@ -34,6 +34,47 @@ class TileArchiveBackend(Protocol):
     ) -> None: ...
 
 
+def _gzip_fixed(blob: bytes) -> bytes:
+    """``blob`` (one gzip member) with its MTIME field zeroed.
+
+    ``gzip.compress`` stamps the wall-clock second into every member, so two writes of the same
+    tiles a second apart differ in those four bytes. Zeroing them (and nothing else, so the rest of the
+    header stays what ``pmtiles`` writes) makes the archive a pure function of the tiles.
+    """
+    return blob[:4] + b"\x00\x00\x00\x00" + blob[8:]
+
+
+def _serialize_directory(entries) -> bytes:
+    from pmtiles.tile import serialize_directory
+
+    return _gzip_fixed(serialize_directory(entries))
+
+
+def _optimize_directories(entries, target_root_len: int):
+    """``pmtiles.writer.optimize_directories`` with clock-free (MTIME 0) directories.
+
+    Same split as the Writer (a root that fits ``target_root_len``, else leaf directories of 4096
+    entries, doubling until it does); the byte-identity tests hold the two together.
+    """
+    from pmtiles.tile import Entry
+
+    whole = _serialize_directory(entries)
+    if len(whole) < target_root_len:
+        return whole, b""
+    leaf_size = 4096
+    while True:
+        leaves = bytearray()
+        root_entries = []
+        for i in range(0, len(entries), leaf_size):
+            chunk = _serialize_directory(entries[i : i + leaf_size])
+            root_entries.append(Entry(entries[i].tile_id, len(leaves), len(chunk), 0))
+            leaves += chunk
+        root = _serialize_directory(root_entries)
+        if len(root) < target_root_len:
+            return root, bytes(leaves)
+        leaf_size *= 2
+
+
 def _human(n: int) -> str:
     return f"{n / 1024**3:.2f} GiB" if n >= 1024**3 else f"{n / 1024**2:.1f} MiB"
 
@@ -142,7 +183,6 @@ class PMTilesBackend:
     ) -> bytes:
         """Header + root directory + metadata + leaf directories, as ``Writer.finalize`` lays them out."""
         from pmtiles.tile import Compression, serialize_header, tileid_to_zxy
-        from pmtiles.writer import optimize_directories
 
         header = header_info.header_dict()
         header["addressed_tiles_count"] = addressed
@@ -151,8 +191,8 @@ class PMTilesBackend:
         entries = sorted(entries, key=lambda e: e.tile_id)
         header["min_zoom"] = tileid_to_zxy(entries[0].tile_id)[0]
         header["max_zoom"] = tileid_to_zxy(entries[-1].tile_id)[0]
-        root, leaves, _ = optimize_directories(entries, _ROOT_TARGET)
-        meta = gzip.compress(json.dumps(header_info.metadata).encode())
+        root, leaves = _optimize_directories(entries, _ROOT_TARGET)
+        meta = _gzip_fixed(gzip.compress(json.dumps(header_info.metadata).encode()))
         header["clustered"] = clustered
         header["internal_compression"] = Compression.GZIP
         header["root_offset"] = _HEADER_LEN

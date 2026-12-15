@@ -360,8 +360,8 @@ describe("the roads layer", () => {
     expect((width[6] as [string, number])[1] * 1.6).toBeLessThan(3);
   });
 
-  test("the act script shows them on the Act 1 and Act 2 map steps", () => {
-    for (const id of ["basin-map", "reg-complex", "reg-zoom"]) {
+  test("the act script shows them on the Act 2 map steps", () => {
+    for (const id of ["reg-complex", "reg-zoom"]) {
       const m = new RegExp(`id: ${id}\\b[\\s\\S]*?layers: \\[([^\\]]*)\\]`).exec(acts);
       expect(m?.[1].split(",").map((s) => s.trim()), id).toContain("roads");
     }

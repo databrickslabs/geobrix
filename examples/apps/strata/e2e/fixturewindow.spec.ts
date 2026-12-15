@@ -17,7 +17,7 @@ test("the fixture server's tiles are windows: the chip names them and the map ou
 });
 
 test("a step on an archive that is a window gets the outline at every zoom the window has tiles for", async ({ page }) => {
-  await openApp(page, { hash: hashOf("basin-map"), query: "e2e=1" });
+  await openApp(page, { hash: hashOf("reg-complex"), query: "e2e=1" });
   await expect(page.locator("[data-fixture-window]")).toHaveCount(1);
   await page.evaluate(() => (window as unknown as { __strataMap: { jumpTo(o: unknown): void } }).__strataMap.jumpTo({ center: [-103.84, 32], zoom: 11.2 }));
   await expect.poll(() => page.locator("[data-fixture-window]").getAttribute("data-fixture-window")).not.toBe("0");

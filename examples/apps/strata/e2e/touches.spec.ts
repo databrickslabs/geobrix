@@ -3,7 +3,7 @@
 // The planned views are the ones the talk shows; a pan of half a viewport puts what was at the middle across an edge. A pitched view (the 3D step) is held to the ground
 // it shows: every point under the horizon, inside the archive's box, has a tile of the source in the cache.
 import { expect, test, type Page } from "@playwright/test";
-import { hashOf, mapSteps, openApp, steps, watch } from "./helpers";
+import { hashOf, mapSteps, openApp, watch } from "./helpers";
 
 interface Report {
   zoom: number;
@@ -151,7 +151,7 @@ for (const id of TILE_STEPS) {
 
 // The two engines draw the same tiles through the tile route (a slow or missing engine tile comes from the Volume): the same policy, for a step of each kind.
 for (const engine of ["dbsql", "rt"] as const) {
-  for (const id of ["basin-map", "ras-tiles", "ras-micro", "ras-change"].filter((x) => steps().some((s) => s.id === x))) {
+  for (const id of ["reg-complex", "ras-tiles", "ras-micro", "ras-change"]) {
     test(`${id}: every tile that touches the viewport is held when the tiles come from ${engine}`, async ({ page }) => {
       test.setTimeout(240_000);
       await page.setViewportSize({ width: 1280, height: 720 });
@@ -165,7 +165,7 @@ for (const engine of ["dbsql", "rt"] as const) {
 }
 
 // "Clear cache" gives every tile URL a new epoch (`?ce=`) and reloads the sources: no tile that was in the viewport is dropped by the change, and the edges are intact after it.
-for (const id of ["basin-map", "ras-tiles", "ras-micro", "ras-change"].filter((x) => steps().some((s) => s.id === x))) {
+for (const id of ["reg-complex", "ras-tiles", "ras-micro", "ras-change"]) {
   test(`${id}: after a cache clear every tile that touches the viewport is held again, at each edge`, async ({ page }) => {
     test.setTimeout(240_000);
     await page.setViewportSize({ width: 1280, height: 720 });

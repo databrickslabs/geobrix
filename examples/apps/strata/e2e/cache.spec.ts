@@ -24,7 +24,7 @@ async function clearViaMenu(page: Page): Promise<void> {
 
 test("click, confirm, toast: the server is told, and the map asks for its tiles again under a new epoch", async ({ page }) => {
   const tiles = watchTiles(page);
-  await openApp(page, { hash: "#basin/0" });
+  await openApp(page, { hash: "#registration/3" });
   await page.locator('.map-layer[data-map-ready="1"]').waitFor({ state: "attached" });
   await expect.poll(() => tiles.length).toBeGreaterThan(0);
   expect(tiles.every((u) => !u.includes("ce="))).toBe(true);
@@ -65,12 +65,12 @@ test("click, confirm, toast: the server is told, and the map asks for its tiles 
   expect(await page.evaluate(() => window.localStorage.getItem("strata-theme"))).toBe(theme);
   expect(await page.evaluate(() => window.localStorage.getItem("not-strata"))).toBe("mine");
   // And the map still draws.
-  await expect(page.locator(".app")).toHaveAttribute("data-step", "basin-map");
+  await expect(page.locator(".app")).toHaveAttribute("data-step", "reg-complex");
 });
 
 test("a second clear changes the epoch again, and a reload keeps asking under it", async ({ page }) => {
   const tiles = watchTiles(page);
-  await openApp(page, { hash: "#basin/0" });
+  await openApp(page, { hash: "#registration/3" });
   await clearViaMenu(page);
   await expect(page.locator(".cache-toast")).toBeVisible();
   const first = await page.evaluate(() => window.localStorage.getItem("strata-cache-epoch"));
@@ -87,7 +87,7 @@ test("a second clear changes the epoch again, and a reload keeps asking under it
 });
 
 test("the keyboard does all of it: the arrows stay the presenter's, Escape backs out, the focus comes back", async ({ page }) => {
-  await openApp(page, { hash: "#basin/0" });
+  await openApp(page, { hash: "#registration/3" });
   await trigger(page).focus();
   await page.keyboard.press("Enter");
   await expect(trigger(page)).toHaveAttribute("aria-expanded", "true");
@@ -124,7 +124,7 @@ test("the keyboard does all of it: the arrows stay the presenter's, Escape backs
 
 for (const theme of THEMES) {
   test(`axe: the ⋯ menu open, the confirm and the toast, ${theme} theme`, async ({ page }) => {
-    await openApp(page, { theme, hash: "#basin/0" });
+    await openApp(page, { theme, hash: "#registration/3" });
     const serious = async () => (await new AxeBuilder({ page }).analyze()).violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => `${v.id}: ${v.nodes.slice(0, 2).map((n) => n.target.join(" ")).join(" | ")}`);
     expect(await serious()).toEqual([]);
     await trigger(page).click();

@@ -11,14 +11,13 @@ export interface GaugeSource {
 
 /**
  * Where a step gets its dots. The telemetry act reads the Zerobus table every 2 s, so a dot lights when its record
- * lands, over the serving table's history every 15 s, so the gauges that have no reading yet are on the map. The basin
- * step shows the history alone, which needs no replay. Nothing is polled where another act is measuring something
+ * lands, over the serving table's history every 15 s, so the gauges that have no reading yet are on the map. Nothing is
+ * polled where another act is measuring something
  * (the engine act's burst must not share a warehouse with a poll), or where the gauges layer is off.
  */
 export function gaugePolling(actId: string, layers: string[]): { live?: GaugeSource; history?: GaugeSource } | null {
   if (!layers.includes("gauges")) return null;
   if (actId === "telemetry") return { live: { key: "latest_readings", ms: 2000 }, history: { key: "gauges_latest_dots", ms: 15_000 } };
-  if (actId === "basin") return { history: { key: "gauges_latest_dots", ms: 15_000 } };
   return null;
 }
 

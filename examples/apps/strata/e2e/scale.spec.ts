@@ -1,4 +1,4 @@
-// The scale of the data: the "Data in play" chip of each act and its breakdown, the scale card on the basin and the scale step of the
+// The scale of the data: the "Data in play" chip of each act and its breakdown, the scale step of the
 // architecture act, and the size beside every performance number. The numbers come from the scale fixtures (today's three tables, read
 // from dev), so nothing here is a typed number.
 import { readFileSync } from "node:fs";
@@ -42,22 +42,20 @@ test("the chip of each act says its total size, rows and files, and a click open
   expect(w.errors).toEqual([]);
 });
 
-test("the basin chip says whole demo and shows everything, raster included", async ({ page }) => {
-  await openApp(page, { hash: "#basin/0" });
+test("the architecture chip shows the whole demo, raster included, and the other acts say only their own", async ({ page }) => {
+  await openApp(page, { hash: hashOf("architecture-scale") });
   const row = allRow("all");
   const want = fmtTotals({ bytes: Number(row.bytes), rows: Number(row.rows), files: Number(row.files) });
-  await expect(page.locator(".data-chip-label")).toHaveText("Data in play · whole demo");
-  await expect(page.locator('.data-chip [data-total="size"]')).toHaveText(want.size);
-  await expect(page.locator('.scale-card tbody tr[data-class="raster"]')).toBeVisible();
-  await expect(page.locator('.scale-card [data-total-row] [data-total="size"]')).toHaveText(want.size);
-  // The other acts say only their own.
-  await openApp(page, { hash: "#registration/0" });
   await expect(page.locator(".data-chip-label")).toHaveText("Data in play");
+  await expect(page.locator('.data-chip [data-total="size"]')).toHaveText(want.size);
+  await expect(page.locator('.scale-body tbody tr[data-class="raster"]')).toBeVisible();
+  await openApp(page, { hash: "#registration/0" });
+  await expect(page.locator('.data-chip [data-total="size"]')).not.toHaveText(want.size);
 });
 
 test("the chip and the panel read the same all row, and the panel counts each asset class by what it counts", async ({ page }) => {
   const w = watch(page);
-  for (const [hash, act] of [["#basin/0", "all"], [hashOf("architecture-scale"), "architecture"]] as const) {
+  for (const [hash, act] of [[hashOf("architecture-scale"), "architecture"]] as const) {
     await openApp(page, { hash });
     const chip = page.locator(".data-chip");
     const panel = page.locator(".scale-body").first();

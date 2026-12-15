@@ -7,23 +7,6 @@
 # the drawer adds the source file. A component of a step has its own card in acts.yaml (the first drawer entry of its target).
 # The build rejects a card over these limits.
 
-basin-finished:
-  headline: "One AOI, *every asset class*"
-  lead: A lease-sized area of interest in the Permian Basin, read against wells, roads, watersheds and imagery in one governed place.
-  hood:
-    why: "Puts every asset a lease is screened against on one map, so a site is judged in context instead of layer by layer."
-    flow: { in: "5 vector layers (20.4 GB, 47.0 M rows), 4 raster kinds and 35 stream and reservoir gauges.", runs: "The tiles task of the strata job (serverless) cuts the vector layers with gbx_st_asmvt_pyramid; the raster tasks cut the imagery.", stored: "One vector PMTiles archive on the Volume, about 130 MB, with a copy in Delta tile tables for the warehouse and RT.", reaches: "The map reads each tile from {tile sources}, by the footer's tile source; the gauge dots come from a live query." }
-    headline: "Every asset class, one place"
-    sentence: "Wells, roads, watersheds and imagery share one governed catalog, so one spatial join reads them all."
-    side: databricks
-    icon: layers
-    facts: [{ v: "213,057", l: "wells" }, { v: "4", l: "raster kinds" }, { v: "35", l: "gauges" }, { v: "5", l: "vector layers" }]
-    docs: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
-  claims:
-    - text: GEOMETRY is generally available, and GEOGRAPHY is in Public Preview.
-      source: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
-      reviewed: 2026-12-12
-
 reg-formats:
   headline: "Every format, *one registry*"
   lead: Files land as published, each in its own CRS. GeoBrix adds the readers for FileGDB, Shapefile, GeoJSON and GeoParquet 1.x.

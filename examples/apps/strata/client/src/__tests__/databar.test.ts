@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
-import { buildScale, fmtCount, fmtTotals, scaleScope, totalsFor } from "../scale/model";
+import { buildScale, fmtCount, fmtTotals, totalsFor } from "../scale/model";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "..");
@@ -28,7 +28,7 @@ describe("the data in play of the top bar", () => {
     for (const act of ["raster", "registration", "telemetry", "engines"]) {
       const row = summary.find((r) => r.act === act && r.asset_class === "all");
       if (!row) continue;
-      const t = totalsFor(build(summary), scaleScope(act));
+      const t = totalsFor(build(summary), act);
       expect(t.bytes, act).toBe(Number(row.bytes));
       expect(t.rows, act).toBe(Number(row.rows));
       expect(t.files, act).toBe(Number(row.files));

@@ -114,7 +114,7 @@ test("a Volume tile stays live in recorded mode, and an engine tile that was not
   page.on("response", (r) => {
     if (/\/api\/tiles\/(volume|dbsql|rt)\//.test(r.url())) sources.push(`${new URL(r.url()).pathname.split("/")[3]}:${r.headers()["x-strata-recorded"] ?? "-"}`);
   });
-  await openApp(page, { hash: "#basin/0" });
+  await openApp(page, { hash: "#registration/3" });
   const res = await page.request.get("/api/tiles/rt/vector_basin/7/26/54", { headers: { "x-strata-recorded": "1", "x-strata-recording": "e2e", "x-strata-session": "t" } });
   expect(res.headers()["x-strata-recorded"]).toBe("miss");
   expect(res.headers()["x-strata-source"]).toBe("volume;fallback=not-recorded");

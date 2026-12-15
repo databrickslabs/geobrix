@@ -202,7 +202,7 @@ An optional private content file adds a step (`content/private/`, which git igno
 
 ## Scale
 
-- The top bar has a "Data in play" chip for the act in view: its total size, rows and files, and a click opens a breakdown by asset class. The basin map has a scale card, and the architecture act has a step with the same plus the twelve longest single runs, one for each pipeline step (it says how many steps are left out). A cost the billing table could not give reads "not measured", never 0.
+- The top bar has a "Data in play" chip for the act in view: its total size, rows and files, and a click opens a breakdown by asset class. The architecture act has a step with the same table plus the twelve longest single runs, one for each pipeline step (it says how many steps are left out). A cost the billing table could not give reads "not measured", never 0.
 - The numbers come from three plain tables that the serving job's `scale_stats` step writes: `scale_stats` (one row per table, volume or tile archive: `act`, `asset_class`, `object`, `kind`, `bytes`, `rows`, `files`, `measured_at`), `scale_summary` (the totals per act and asset class) and `bigger_runs` (the biggest run of each step: `input_bytes`, `rows`, `seconds`, `dbu`, `cost_usd`, `cost_reason`). The queries are in `config/queries/`; `scripts/make_scale_fixtures.py` writes stand-ins with the same columns, marked **refresh at integration**. A test ties each fixture to the columns its query selects.
 - Every performance number states the size of the data it ran over, from those tables and never typed (`client/src/scale/model.ts`, `SIZE_KEYS`): the footer tile time and the tile card ("1 of 316,340 tiles"), the engine latencies, the burst and the lakebase count, and every fact tile that is a time (`size:` on the fact in the YAML; the build fails on a time with no size). Where a table has no row the size reads "size not measured".
 
@@ -250,7 +250,7 @@ pnpm e2e                                # builds the client, then runs Playwrigh
 
 ## Slides
 
-`pnpm build:client && pnpm slides` writes 2560x1440 PNGs of the Basin act's first step and each Architecture step to `slides/`, which git ignores. The options are `--theme light`, `--out <folder>`, `--chrome` and `--url <origin>`.
+`pnpm build:client && pnpm slides` writes 2560x1440 PNGs of the first map step of the Registration act and each Architecture step to `slides/`, which git ignores. The options are `--theme light`, `--out <folder>`, `--chrome` and `--url <origin>`.
 
 ## Notices
 

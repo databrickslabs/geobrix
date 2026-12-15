@@ -80,11 +80,6 @@ describe("the copy says what the real data says", () => {
     const bad = /pipeline operators?|new mexico|\bNM\b|\bTX\b|federal land in (the|this|each) (lease|AOI)|wells? (by|per) operator|operators? of|Lease A/i;
     for (const [key, text] of prose) expect(text, key).not.toMatch(bad);
   });
-
-  test("the basin copy is true of any lease: it names the classes every lease reads, not the ones one lease happens to hit", () => {
-    expect(explainers["basin-finished"].lead).toMatch(/wells, roads, watersheds and imagery/i);
-    expect(explainers["basin-finished"].hood!.sentence).toMatch(/wells, roads, watersheds and imagery/i);
-  });
 });
 
 describe("the code colours", () => {

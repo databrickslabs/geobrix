@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { billedTotal, holdingsFor, longestRuns, measuredOn, scaleScope, fmtBytes, fmtCost, fmtDuration, fmtTotals, countOf, pipelineCompute, runCost, totalsFor } from "./model";
+import { billedTotal, holdingsFor, longestRuns, measuredOn, fmtBytes, fmtCost, fmtDuration, fmtTotals, countOf, pipelineCompute, runCost, totalsFor } from "./model";
 import { useScale, useSize } from "./context";
 
 /** The words that say how big the thing under a number was ("1 of 314,514 tiles"), from the scale tables. */
@@ -18,9 +18,8 @@ export const classLabel = (c: string): string => CLASS_LABELS[c] ?? c;
 /** "Data in play" for the act in view: its total size, rows and files, and a small breakdown per asset class on a click. */
 export function DataChip({ act }: { act: string }) {
   const m = useScale();
-  const t = totalsFor(m, scaleScope(act));
+  const t = totalsFor(m, act);
   const f = fmtTotals(t);
-  const whole = act === "basin";
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -40,11 +39,11 @@ export function DataChip({ act }: { act: string }) {
   }, [open]);
   const measured = t.classes.length > 0;
   const on = measuredOn(m);
-  const held = holdingsFor(m, scaleScope(act));
+  const held = holdingsFor(m, act);
   return (
     <div className="data-chip-wrap" ref={box}>
       <button type="button" className="data-chip" aria-expanded={open} aria-controls="data-in-play" data-measured={measured ? "1" : "0"} data-tip={`Data in play\nWhat this act reads, from the scale tables${held ? `\n${held.line}${held.copies ? `\n${held.copies}` : ""}` : ""}${on ? `\nProcessed in the scale run, ${on}` : ""}`} onClick={() => setOpen((o) => !o)}>
-        <span className="data-chip-label">{whole ? "Data in play · whole demo" : "Data in play"}</span>
+        <span className="data-chip-label">Data in play</span>
         {measured ? (
           <>
             <b data-total="size">{f.size}</b>
@@ -92,14 +91,14 @@ function ClassTable({ classes }: { classes: ReturnType<typeof totalsFor>["classe
 }
 
 /** The scale of an act's data: size and counts per asset class (the act's total is the chip's), the pipeline's compute, and the biggest run of each step. */
-export function ScaleBody({ act = "all", compact = false, wide = false }: { act?: string; compact?: boolean; wide?: boolean }) {
+export function ScaleBody({ act = "all", wide = false }: { act?: string; wide?: boolean }) {
   const m = useScale();
   const t = totalsFor(m, act);
   const f = fmtTotals(t);
   const pc = pipelineCompute(m);
   const billed = billedTotal(m);
   return (
-    <div className={`scale-body${compact ? " is-compact" : ""}${wide ? " is-wide" : ""}`} data-state={m.ready ? "ready" : "loading"}>
+    <div className={`scale-body${wide ? " is-wide" : ""}`} data-state={m.ready ? "ready" : "loading"}>
       <table className="data-table scale-classes">
         <caption className="visually-hidden">Data per asset class</caption>
         <thead>
@@ -137,62 +136,50 @@ export function ScaleBody({ act = "all", compact = false, wide = false }: { act?
           </>
         )}
       </p>
-      {!compact && (
-        <table className="data-table scale-runs">
-          <caption className="kicker-sm">The longest single runs, one for each step</caption>
-          <thead>
-            <tr>
-              <th scope="col">Step</th>
-              <th scope="col" className="num">Input</th>
-              <th scope="col" className="num">Rows</th>
-              <th scope="col" className="num">Time</th>
-              <th scope="col" className="num">Cost</th>
+      <table className="data-table scale-runs">
+        <caption className="kicker-sm">The longest single runs, one for each step</caption>
+        <thead>
+          <tr>
+            <th scope="col">Step</th>
+            <th scope="col" className="num">Input</th>
+            <th scope="col" className="num">Rows</th>
+            <th scope="col" className="num">Time</th>
+            <th scope="col" className="num">Cost</th>
+          </tr>
+        </thead>
+        <tbody>
+          {longestRuns(m).shown.map((r) => (
+            <tr key={r.family} data-step={r.family}>
+              <th scope="row">
+                {r.family.replace(/_/g, " ")}
+                {r.parts > 1 && <span className="scale-whole">{` · ${r.parts} parts`}</span>}
+              </th>
+              <td className="num">{fmtBytes(r.inputBytes)}</td>
+              <td className="num">{r.rows ? fmtTotals({ bytes: 0, rows: r.rows, files: 0 }).rows : "–"}</td>
+              <td className="num">{fmtDuration(r.seconds)}</td>
+              <td className="num" data-cost={runCost(r) ? "measured" : "none"}>
+                {runCost(r) ? (
+                  <>
+                    {runCost(r)!.text}
+                    {runCost(r)!.whole && <span className="scale-whole"> run</span>}
+                  </>
+                ) : (
+                  "–"
+                )}
+              </td>
             </tr>
-          </thead>
-          <tbody>
-            {longestRuns(m).shown.map((r) => (
-              <tr key={r.family} data-step={r.family}>
-                <th scope="row">
-                  {r.family.replace(/_/g, " ")}
-                  {r.parts > 1 && <span className="scale-whole">{` · ${r.parts} parts`}</span>}
-                </th>
-                <td className="num">{fmtBytes(r.inputBytes)}</td>
-                <td className="num">{r.rows ? fmtTotals({ bytes: 0, rows: r.rows, files: 0 }).rows : "–"}</td>
-                <td className="num">{fmtDuration(r.seconds)}</td>
-                <td className="num" data-cost={runCost(r) ? "measured" : "none"}>
-                  {runCost(r) ? (
-                    <>
-                      {runCost(r)!.text}
-                      {runCost(r)!.whole && <span className="scale-whole"> run</span>}
-                    </>
-                  ) : (
-                    "–"
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-          {longestRuns(m).more > 0 && (
-            <tfoot>
-              <tr data-more>
-                <th scope="row" colSpan={5}>{`and ${longestRuns(m).more} more steps, each shorter`}</th>
-              </tr>
-            </tfoot>
-          )}
-        </table>
-      )}
+          ))}
+        </tbody>
+        {longestRuns(m).more > 0 && (
+          <tfoot>
+            <tr data-more>
+              <th scope="row" colSpan={5}>{`and ${longestRuns(m).more} more steps, each shorter`}</th>
+            </tr>
+          </tfoot>
+        )}
+      </table>
       {!m.ready && <p className="panel-note">Reading the scale tables…</p>}
     </div>
-  );
-}
-
-/** On the basin map: the scale of what the basin shows. */
-export function ScaleCard() {
-  return (
-    <aside className="card scale-card" aria-label="The scale of the data">
-      <p className="kicker-sm">Scale of the data</p>
-      <ScaleBody act={scaleScope("basin")} compact />
-    </aside>
   );
 }
 

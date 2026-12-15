@@ -79,11 +79,11 @@ describe("a build with no repo above the app", () => {
     const dir = copyApp("broken", { sources: true });
     const file = path.join(dir, "content/acts.yaml");
     let yaml = readFileSync(file, "utf8");
-    yaml = yaml.replace("        seconds: 75\n", "").replace("    title: Basin\n", "    title: Basin\n    minutes: 9\n").replace(/^ {12}headline: "Aerial tiles from NAIP"\n/m, "");
+    yaml = yaml.replace("        seconds: 75\n", "").replace("    title: Registration\n", "    title: Registration\n    minutes: 9\n").replace(/^ {12}headline: "Aerial tiles from NAIP"\n/m, "");
     writeFileSync(file, yaml);
     const built = vite(dir);
     expect(built.code).not.toBe(0);
-    expect(built.out).toMatch(/step basin-map: needs seconds/);
+    expect(built.out).toMatch(/step ras-tiles: needs seconds/);
     expect(built.out).toMatch(/target imagery: needs a headline/);
     expect(built.out).not.toMatch(/does not exist/);
   }, 120_000);

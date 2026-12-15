@@ -647,7 +647,7 @@ test("a rehearsal keeps one dwell entry per step, entered and left, and the step
   let t = 1_000_000;
   const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined, now: () => t });
   await rh.start("talk");
-  await rh.enter("basin", "basin-map");
+  await rh.enter("registration", "reg-complex");
   t += 80_000;
   await rh.enter("registration", "reg-formats");
   t += 95_000;
@@ -656,7 +656,7 @@ test("a rehearsal keeps one dwell entry per step, entered and left, and the step
   await rh.stop();
   const { files, dwell } = await dwellOf(root, "talk");
   expect(dwell).toEqual([
-    { act: "basin", step: "basin-map", entered: 1_000_000, left: 1_080_000 },
+    { act: "registration", step: "reg-complex", entered: 1_000_000, left: 1_080_000 },
     { act: "registration", step: "reg-formats", entered: 1_080_000, left: 1_175_000 },
     { act: "registration", step: "reg-registry", entered: 1_175_000, left: 1_215_000 },
   ]);
@@ -669,13 +669,13 @@ test("the step in view when a rehearsal starts is the first one timed", async ()
   const root = memRoot();
   let t = 5_000;
   const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined, now: () => t });
-  await rh.enter("basin", "basin-map"); // before any rehearsal: only remembered
+  await rh.enter("registration", "reg-complex"); // before any rehearsal: only remembered
   expect(root.fs.size).toBe(0);
   t += 10_000;
   await rh.start("talk");
   t += 30_000;
   await rh.stop();
-  expect((await dwellOf(root, "talk")).dwell).toEqual([{ act: "basin", step: "basin-map", entered: 15_000, left: 45_000 }]);
+  expect((await dwellOf(root, "talk")).dwell).toEqual([{ act: "registration", step: "reg-complex", entered: 15_000, left: 45_000 }]);
 });
 
 test("the same step said again is one dwell, and a step visited twice is two entries", async () => {
@@ -707,13 +707,13 @@ test("the dwell is never played back, and does not move the playback", async () 
   const { url } = await start(rh);
   await post(`${url}/api/rehearse/start`, { name: "talk" });
   await fetch(`${url}/api/data/a`);
-  expect((await post(`${url}/api/rehearse/step`, { act: "basin", step: "basin-map" })).status).toBe(204);
-  expect((await post(`${url}/api/rehearse/step`, { act: "basin", step: "../no" })).status).toBe(400);
+  expect((await post(`${url}/api/rehearse/step`, { act: "registration", step: "reg-complex" })).status).toBe(204);
+  expect((await post(`${url}/api/rehearse/step`, { act: "registration", step: "../no" })).status).toBe(400);
   await fetch(`${url}/api/data/b`);
   await post(`${url}/api/rehearse/step`, { act: "registration", step: "reg-formats" });
   await post(`${url}/api/rehearse/stop`, {});
   const { files, dwell } = await dwellOf(root, "talk");
-  expect(dwell.map((d) => d.step)).toEqual(["basin-map", "reg-formats"]);
+  expect(dwell.map((d) => d.step)).toEqual(["reg-complex", "reg-formats"]);
   // The two responses and the dwell; the recorder lists them all, and /api/rehearse/ is not itself captured as a response.
   expect(files.filter((f) => !f.endsWith(".d.json"))).toHaveLength(2);
   const res = await fetch(`${url}/api/data/a`, { headers: { "x-strata-recorded": "talk" } });
@@ -723,7 +723,7 @@ test("the dwell is never played back, and does not move the playback", async () 
 test("with the rehearsal off the client's step report is answered and kept nowhere", async () => {
   const root = memRoot();
   const { url } = await start(makeRehearsal({ rehearsal: false, root, log: () => undefined }));
-  const res = await post(`${url}/api/rehearse/step`, { act: "basin", step: "basin-map" });
+  const res = await post(`${url}/api/rehearse/step`, { act: "registration", step: "reg-complex" });
   expect(res.status).toBe(204);
   expect((await post(`${url}/api/rehearse/start`, { name: "x" })).status).toBe(404);
   expect(root.fs.size).toBe(0);

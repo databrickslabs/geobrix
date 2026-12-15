@@ -96,7 +96,6 @@ const CREDIT: Record<string, string> = { gray: "Esri, HERE, Garmin", topo: "Inte
 
 // The steps where the map is in view with something else on it.
 const MAP_STEPS = [
-  { hash: "#basin/0", id: "basin-map" },
   { hash: "#registration/3", id: "reg-complex" },
   { hash: "#raster/1", id: "ras-tiles" },
   { hash: "#telemetry/1", id: "tel-replay" },

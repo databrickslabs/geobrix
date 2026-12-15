@@ -139,7 +139,7 @@ test("the header button opens the drawer at the step, as U does", async ({ page 
   await page.keyboard.press("u");
   await expect(dialog(page)).toBeHidden();
   // A step with no entry for any component has no markers (its header button still opens the sources of its claims).
-  await page.goto("/?recorded=e2e#basin/0");
+  await page.goto("/?recorded=e2e#registration/3");
   await page.locator(".app").waitFor();
   await ready(page);
   await expect(page.locator(".hood-mark")).toHaveCount(0);

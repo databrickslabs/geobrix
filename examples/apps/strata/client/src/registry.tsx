@@ -13,7 +13,7 @@ import { ScaleChangeCard } from "./panels/ScaleChangeCard";
 import { ViewshedCard } from "./panels/ViewshedCard";
 import { ScreeningCard } from "./panels/ScreeningCard";
 import { ComplexCard } from "./panels/ComplexCard";
-import { ScaleCard, ScalePanel } from "./scale/ScaleViews";
+import { ScalePanel } from "./scale/ScaleViews";
 import { Registry as RegistryTable } from "./panels/Registry";
 import { Lod } from "./diagrams/Lod";
 import { OpenTypes } from "./diagrams/OpenTypes";
@@ -63,7 +63,6 @@ export const panels: Record<string, ComponentType<PanelProps>> = {
 
 /** A card drawn over the map on a map step, by step id. */
 export const overlays: Record<string, ComponentType> = {
-  "basin-map": ScaleCard,
   "reg-complex": ComplexCard,
   "reg-zoom": ComplexCard,
   "ras-change": ChangeCard,

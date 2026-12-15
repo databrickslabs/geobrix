@@ -17,9 +17,9 @@ describe("content/acts.yaml", () => {
     expect(validateActs(acts, { explainers, fileExists })).toEqual([]);
   });
 
-  test("has the running order: architecture opens the talk, then basin and five acts", () => {
+  test("has the running order: architecture opens the talk, then five acts", () => {
     expect(acts.acts.map((a: { id: string }) => a.id)).toEqual(
-      ["architecture", "basin", "registration", "raster", "telemetry", "engines", "agent"]);
+      ["architecture", "registration", "raster", "telemetry", "engines", "agent"]);
   });
 
   test("each act's minutes are derived from its steps' seconds: nothing is written by hand", () => {
@@ -27,7 +27,6 @@ describe("content/acts.yaml", () => {
     const derived = acts.acts.map((a: TimedAct) => [a.id, actSeconds(a).critical, actSeconds(a).full, derivedMinutes(a)]);
     expect(derived).toEqual([
       ["architecture", 280, 405, 7],
-      ["basin", 75, 75, 1],
       ["registration", 220, 415, 7],
       ["raster", 555, 595, 10],
       ["telemetry", 210, 210, 4],
@@ -37,7 +36,7 @@ describe("content/acts.yaml", () => {
   });
 
   test("the tabs are plain subject names, with no Hook and no Close", () => {
-    expect(acts.acts.map((a: { title: string }) => a.title)).toEqual(["Architecture", "Basin", "Registration", "Raster", "Telemetry", "Three engines", "Agent"]);
+    expect(acts.acts.map((a: { title: string }) => a.title)).toEqual(["Architecture", "Registration", "Raster", "Telemetry", "Three engines", "Agent"]);
     for (const a of acts.acts) {
       expect(a.id).not.toMatch(/hook|close/);
       for (const s of a.steps) expect(`${s.id} ${s.explainer ?? ""}`).not.toMatch(/hook|close/);
@@ -47,9 +46,9 @@ describe("content/acts.yaml", () => {
   test("each step id starts with its act's own prefix", () => {
     const first = (a: { steps: { id: string }[] }) => a.steps[0].id;
     expect(first(acts.acts[0])).toBe("architecture-overview");
-    expect(first(acts.acts[1])).toBe("basin-map");
+    expect(first(acts.acts[1])).toBe("reg-formats");
     expect(acts.acts[0].steps.map((s: { id: string }) => s.id)).toEqual(["architecture-overview", "architecture-serving", "architecture-scale", "architecture-line", "architecture-new", "architecture-next", "architecture-pipeline"]);
-    expect(acts.acts[6].steps.map((s: { id: string }) => s.id)).toEqual(["agent-genie"]);
+    expect(acts.acts[5].steps.map((s: { id: string }) => s.id)).toEqual(["agent-genie"]);
   });
 
   test("the two-lease switch is on the raster tiles and stats step, the engine step and the engine map, and nowhere else", () => {
@@ -154,8 +153,8 @@ describe("skim steps in the act script", () => {
     const skim = (list as unknown as TimedAct[]).flatMap((a) => a.steps).filter((s) => s.skim).reduce((n, s) => n + (s.seconds ?? 0), 0);
     expect(t.full - t.critical).toBe(skim);
     expect(skim).toBeGreaterThan(0);
-    expect(t.critical).toBe(1845);
-    expect(t.full).toBe(2205);
+    expect(t.critical).toBe(1770);
+    expect(t.full).toBe(2130);
   });
 });
 

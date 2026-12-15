@@ -84,7 +84,7 @@ for (const viewport of VIEWPORTS) {
     test(`every card of every step fits the sheet: ${theme} theme at ${viewport.width}x${viewport.height}`, async ({ page }) => {
       test.setTimeout(480_000);
       await page.setViewportSize(viewport);
-      await openApp(page, { theme, hash: "#basin/0" });
+      await openApp(page, { theme, hash: "#registration/3" });
       const seen: string[] = [];
       for (const s of all) {
         await page.evaluate((h) => (window.location.hash = h), s.hash);

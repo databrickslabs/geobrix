@@ -5,7 +5,7 @@ import { openApp, positions, press, THEMES } from "./helpers";
 
 const STEPS = [
   { kind: "architecture", hash: "#registration/0", id: "reg-formats" },
-  { kind: "map", hash: "#basin/0", id: "basin-map" },
+  { kind: "map", hash: "#registration/3", id: "reg-complex" },
   { kind: "panel", hash: "#registration/1", id: "reg-registry" },
   { kind: "panel over the map", hash: "#raster/1", id: "ras-tiles" },
   { kind: "wide panel", hash: "#engines/2", id: "eng-compare" },

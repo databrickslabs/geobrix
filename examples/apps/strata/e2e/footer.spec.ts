@@ -125,9 +125,9 @@ test("Skim in the presenter menu: the arrows pass the skim steps, a dot click st
   await lods.locator(".dot").click();
   await ready(page);
   await expect(app).toHaveAttribute("data-step", "reg-lods");
-  // The timer paces against the critical path (30:45 to the nearest minute), skim steps left out, whether Skim is on or not.
+  // The timer paces against the critical path (29:30 to the nearest minute), skim steps left out, whether Skim is on or not.
   await page.keyboard.press("t");
-  await expect(page.locator(".timer")).toContainText("of 31 min");
+  await expect(page.locator(".timer")).toContainText("of 30 min");
 });
 
 for (const theme of THEMES) {
@@ -157,7 +157,7 @@ for (const theme of THEMES) {
         const dots = [...foot.querySelectorAll(".dots > .dot-step")].map((d) => Math.round(d.getBoundingClientRect().top));
         return { height: Math.round(foot.getBoundingClientRect().height), tops, dots, count: foot.querySelectorAll(".dots button").length, right: Math.round(foot.querySelector(".dots")!.getBoundingClientRect().right), width: window.innerWidth };
       });
-    const baseline = (await page.goto(`/?recorded=e2e&timer=1#basin/0`).then(() => ready(page)).then(rows)).height;
+    const baseline = (await page.goto(`/?recorded=e2e&timer=1#registration/3`).then(() => ready(page)).then(rows)).height;
     // The timer is on, the presenter's usual state, and the tile latency is shown once a map step has read tiles.
     await openApp(page, { theme, hash: `#${wide.act}/0`, query: "timer=1" });
     // Every step of the act, every stage: the footer keeps its height, its groups stay on one line, and nothing scrolls.
@@ -214,14 +214,14 @@ test("the basemap choice and Skim are still there after a reload", async ({ page
 test("the presenter menu shows the critical path and the full run, and paces the talk against the critical path", async ({ page }) => {
   await openApp(page, { hash: "#architecture/0", query: "presenter=1&timer=1" });
   const time = page.getByRole("region", { name: "Time", exact: true });
-  await expect(time).toContainText("Critical path 30:45 · full run 36:45");
-  await expect(time).toContainText("critical path left 30:45");
+  await expect(time).toContainText("Critical path 29:30 · full run 35:30");
+  await expect(time).toContainText("critical path left 29:30");
   // Moving on spends the step: the first step is 1:50.
   await page.keyboard.press("Escape");
   // (The overview builds in four parts; the fifth press is the next step.)
   for (let i = 0; i < 4; i++) await press(page, "ArrowRight");
   await page.keyboard.press("Shift+P");
-  await expect(time).toContainText("critical path left 28:55");
+  await expect(time).toContainText("critical path left 27:40");
   // A skim step in view adds nothing of its own: from reg-types the path left is the same as from the step after it.
   const left = async (hash: string) => {
     await page.evaluate((h) => (window.location.hash = h), hash);

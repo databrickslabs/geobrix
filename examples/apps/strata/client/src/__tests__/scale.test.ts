@@ -32,7 +32,7 @@ describe("where the bytes are held", () => {
     const { createElement } = await import("react");
     const { DataChip } = await import("../scale/ScaleViews");
     const { ScaleCtx } = await import("../scale/context");
-    const html = renderToStaticMarkup(createElement(ScaleCtx.Provider, { value: model }, createElement(DataChip, { act: "basin" })));
+    const html = renderToStaticMarkup(createElement(ScaleCtx.Provider, { value: model }, createElement(DataChip, { act: "architecture" })));
     expect(html).toMatch(/Delta [\d.]+ GB · Volume [\d.]+ GB · Lakebase [\d.]+ GB/);
     expect(html).toContain("Also held as copies");
   });
@@ -53,7 +53,7 @@ describe("when the scale run measured the numbers", () => {
     const { createElement } = await import("react");
     const { DataChip } = await import("../scale/ScaleViews");
     const { ScaleCtx } = await import("../scale/context");
-    const html = (m: typeof model) => renderToStaticMarkup(createElement(ScaleCtx.Provider, { value: m }, createElement(DataChip, { act: "basin" })));
+    const html = (m: typeof model) => renderToStaticMarkup(createElement(ScaleCtx.Provider, { value: m }, createElement(DataChip, { act: "architecture" })));
     expect(html(model)).toMatch(/Processed in the scale run, \d{1,2} [A-Z][a-z]{2} \d{4}/);
     expect(html(buildScale(stats, summary.map((r) => ({ ...r, measured_at: undefined })), runs, costs))).not.toMatch(/Processed in the scale run/);
   });

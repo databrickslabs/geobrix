@@ -6,7 +6,7 @@ import { hashOf, openApp, watch } from "./helpers";
 const labels = (page: Page) => page.locator(".map-legend .legend-chip .legend-label").allTextContents();
 
 const STEPS: [string, string[]][] = [
-  ["basin-map", ["Gauges", "Wells", "Pipelines", "roads", "Public and trust land", "Watersheds"]],
+  ["reg-complex", ["roads", "Public and trust land"]],
   ["reg-zoom", ["Wells", "roads", "Public and trust land"]],
   ["ras-change", ["Wells of the lease", "New ground", "Pipelines", "Imagery"]],
   ["ras-viewshed", ["Wells of the lease", "Pipelines", "Viewshed", "Shaded relief"]],
@@ -27,7 +27,7 @@ for (const [id, want] of STEPS) {
 
 test("the legend does not cover the caption card, the map's controls or a card over the map, at 1280x720", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
-  for (const id of ["basin-map", "reg-zoom", "ras-change", "eng-tiles", "ras-terrain", "ras-micro", "ras-bands"]) {
+  for (const id of ["reg-complex", "reg-zoom", "ras-change", "eng-tiles", "ras-terrain", "ras-micro", "ras-bands"]) {
     await openApp(page, { hash: hashOf(id), query: "e2e=1" });
     await expect.poll(() => labels(page), { timeout: 30000 }).not.toEqual([]);
     const boxes = await page.evaluate(() => {
@@ -51,7 +51,7 @@ test("a step with the NAIP photo has the Esri photo under it, and the legend say
     await expect(page.locator(".map-legend [data-basemap-note]")).toHaveCount(covered ? 0 : 1);
     if (!covered) await expect(page.locator(".map-legend [data-basemap-note]")).toHaveText("Esri World Imagery, outside the NAIP flights");
   }
-  for (const id of ["basin-map", "ras-methane", "eng-tiles"]) {
+  for (const id of ["reg-complex", "ras-methane", "eng-tiles"]) {
     await openApp(page, { hash: hashOf(id), query: "e2e=1" });
     await expect(page.locator(".map-layer")).toHaveAttribute("data-basemap", "dark");
     await expect(page.locator(".map-legend [data-basemap-note]")).toHaveCount(0);
@@ -77,7 +77,7 @@ test("the new ground of the small-shapes step is drawn as outlines, and its lege
 });
 
 test("a click on an entry turns its layer off and on, on the map and in the legend", async ({ page }) => {
-  await openApp(page, { hash: hashOf("basin-map"), query: "e2e=1" });
+  await openApp(page, { hash: hashOf("reg-zoom"), query: "e2e=1" });
   await expect.poll(() => labels(page), { timeout: 30000 }).toContain("Wells");
   const vis = () => page.evaluate(() => (window as unknown as { __strataMap: { getLayoutProperty(id: string, p: string): string | undefined } }).__strataMap.getLayoutProperty("strata-wells", "visibility"));
   const entry = page.locator('.legend-chip[data-layer="wells"]');
@@ -91,7 +91,7 @@ test("a click on an entry turns its layer off and on, on the map and in the lege
 });
 
 test("the legend folds away to a pill and stays folded on the next step", async ({ page }) => {
-  await openApp(page, { hash: hashOf("basin-map"), query: "e2e=1" });
+  await openApp(page, { hash: hashOf("reg-zoom"), query: "e2e=1" });
   await expect.poll(() => labels(page), { timeout: 30000 }).not.toEqual([]);
   await page.getByRole("button", { name: /^Legend/ }).click();
   await expect(page.locator(".map-legend .lg-list")).toHaveCount(0);

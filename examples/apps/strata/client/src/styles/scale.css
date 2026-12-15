@@ -14,8 +14,6 @@
 .scale-compute { margin: 0; font-size: var(--fs-2); color: var(--text-muted); }
 .scale-compute b { color: var(--text); }
 .scale-why { color: var(--text-faint); }
-.scale-card { position: absolute; right: var(--space-5); top: var(--space-5); width: min(460px, calc(100% - 48px)); pointer-events: auto; background: color-mix(in srgb, var(--panel) 94%, transparent); display: flex; flex-direction: column; gap: var(--space-2); }
-.scale-card .scale-body { font-size: var(--fs-2); }
 .scale-panel { max-width: none; }
 .scale-body.is-wide { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: var(--space-4) var(--space-6); align-items: start; }
 .scale-body.is-wide .scale-compute { grid-column: 1; }

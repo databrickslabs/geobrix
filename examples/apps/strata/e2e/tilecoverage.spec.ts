@@ -101,7 +101,7 @@ test("the older flight of the swipe, and the change of Lease A, load every tile 
 
 test("Basin tab, live: the view is panned half a viewport to each side, and every tile it intersects loads, the empty ones as empty tiles", async ({ page }) => {
   // The page opens live (no recording named): a review is never of the recording.
-  await openApp(page, { hash: "#basin/0", query: "e2e=1", recorded: false });
+  await openApp(page, { hash: "#registration/3", query: "e2e=1", recorded: false });
   await expect(page.locator(".chip-recorded")).toHaveCount(0);
   await settled(page);
   const start = await probe(page, ["vector_basin"]);

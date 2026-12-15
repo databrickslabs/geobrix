@@ -8,14 +8,13 @@ From `examples/apps/strata/content/acts.yaml` (each step's `seconds`; the critic
 
 | Act | Critical path | Full run |
 |---|---|---|
-| Architecture | 4.7 min | 5.4 min |
-| Basin | 1.2 min | 1.2 min |
+| Architecture | 4.7 min | 6.8 min |
 | Registration | 3.7 min | 6.9 min |
-| Raster | 7.8 min | 9.2 min |
+| Raster | 9.2 min | 9.9 min |
 | Telemetry | 3.5 min | 3.5 min |
-| Three engines | 5.5 min | 5.5 min |
-| Agent | 1.8 min | 2.2 min |
-| **Total** | **28.2 min (1,690 s)** | **34.1 min (2,045 s)** |
+| Three engines | 6.7 min | 6.7 min |
+| Agent | 1.8 min | 1.8 min |
+| **Total** | **29.5 min (1,770 s)** | **35.5 min (2,130 s)** |
 
 `pnpm --dir examples/apps/strata timing <recording>` sets a rehearsal against these numbers.
 
@@ -30,7 +29,7 @@ From `examples/apps/strata/content/acts.yaml` (each step's `seconds`; the critic
 **An hour before:**
 
 1. `databricks bundle run strata_lf_preshow -t run`. Every line must read `GREEN`; a `RED` line has a `Fix:` line under it. It also starts the SQL warehouse and reports how long that took (7 seconds from stopped, measured).
-2. Open the app. Walk the basin and the raster acts once, so the tiles of each view are in the browser's cache.
+2. Open the app. Walk the registration and the raster acts once, so the tiles of each view are in the browser's cache.
 
 **Fifteen minutes before:**
 

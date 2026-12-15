@@ -95,18 +95,6 @@ acts:
           - { target: stage-telemetry, tab: "Telemetry", headline: "Readings, checked as they arrive", sentence: "A streaming table reads the Zerobus table, sets bad payloads aside, and keeps the latest of each gauge.", side: databricks, icon: stream, facts: [{ v: "3", l: "datasets" }, { v: "Zerobus", l: "source" }], docs: https://docs.databricks.com/aws/en/dlt/, file: examples/notebooks/strata/lakeflow/transformations/telemetry.py, start: "def telemetry_rejects", lang: python }
           - { target: pipeline-ui, tab: "As Lakeflow", headline: "The graph, in Lakeflow", sentence: "Lakeflow draws the same datasets as one graph, with each dataset's rows and expectations.", side: databricks, icon: engines, facts: [{ v: "36", l: "datasets" }, { v: "13", l: "expectations" }], docs: https://docs.databricks.com/aws/en/dlt/, image: { src: lakeflow-graph.png, alt: "The Strata pipeline graph in the Lakeflow Declarative Pipelines editor", label: "Lakeflow pipeline graph — product UI screenshot" }, file: examples/notebooks/strata/lakeflow/transformations/registry.py, start: "@dp.materialized_view(name=\"assets\"", lang: python }
 
-  - id: basin
-    title: Basin
-    steps:
-      - id: basin-map
-        kind: map
-        title: The finished picture
-        seconds: 75
-        functions: [gbx_st_asmvt_pyramid]
-        explainer: basin-finished
-        view: { center: [-103.6, 31.9], zoom: 7 }
-        layers: [surface, roads, wells, pipelines, watersheds, gauges]
-
   - id: registration
     title: Registration
     steps:

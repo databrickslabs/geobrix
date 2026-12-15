@@ -5,8 +5,13 @@
 .data-chip b { color: var(--text); font-variant-numeric: tabular-nums; }
 .data-chip .data-chip-label { color: var(--text-faint); }
 .data-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.data-pop { position: absolute; right: 0; top: calc(100% + 8px); z-index: 30; width: 340px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border-strong); background: var(--panel); color: var(--text); box-shadow: 0 14px 40px rgba(0, 0, 0, .35); }
+/* The popover is as wide as its table needs (never narrower than 340 px, never past 560 px or the window), and grows to the left of the chip's right edge: the numbers stay on one line, and the labels and notes wrap. */
+.data-pop { position: absolute; right: 0; top: calc(100% + 8px); z-index: 30; box-sizing: border-box; width: max-content; min-width: 340px; max-width: min(560px, calc(100vw - 32px)); padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border-strong); background: var(--panel); color: var(--text); box-shadow: 0 14px 40px rgba(0, 0, 0, .35); overflow-wrap: anywhere; }
 .data-pop .data-table { width: 100%; font-size: 13px; }
+.data-pop .data-table tbody th { white-space: normal; overflow-wrap: break-word; }
+.data-pop .data-table .num { white-space: nowrap; overflow-wrap: normal; }
+/* A note under the table wraps at the table's width and never widens the box. */
+.data-pop > p { width: 0; min-width: 100%; margin: var(--space-2) 0 0; white-space: normal; }
 
 .scale-body { display: flex; flex-direction: column; gap: var(--space-3); }
 .scale-body .data-table { width: 100%; }

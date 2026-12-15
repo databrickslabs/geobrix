@@ -75,13 +75,17 @@ html, body, #root { height: 100%; }
 .foot-step { display: inline-flex; max-width: 26ch; vertical-align: middle; white-space: pre; }
 .foot-step-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .foot-step-at { flex: none; }
-/* Step by step at 1280 adds a small dot for each stage: those dots close up (as in a long topic) so the label keeps room. */
+/* Step by step at 1280 adds a small dot for each stage: those dots close up (as in a long topic) and the gaps narrow, so every label shows whole on one row. */
 @container foot (max-width: 1500px) {
-  .foot:has(.minor) .foot-step { max-width: 16ch; }
+  .foot:has(.minor) .foot-group { gap: 8px; }
   .foot:has(.minor) .dots .dot { width: 19px; }
   .foot:has(.minor) .dots .dot::before { inset: 6px 3.5px; }
   .foot:has(.minor) .dots .minor { width: 14px; }
   .foot:has(.minor) .dots .minor::before { left: 4px; }
+}
+/* The footer's own gap and padding sit on the container itself, which a container query cannot reach: the viewport stands in for its width. */
+@media (max-width: 1500px) {
+  .foot:has(.minor) { gap: var(--space-3) 8px; padding-left: 8px; padding-right: 8px; }
 }
 .foot select { font: inherit; background: var(--panel-2); color: var(--text); border: 1px solid var(--border-strong); border-radius: 8px; padding: 2px 6px; }
 .dots { display: flex; align-items: center; }

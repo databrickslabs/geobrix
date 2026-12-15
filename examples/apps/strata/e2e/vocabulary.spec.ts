@@ -19,19 +19,37 @@ for (const act of [...new Set(steps().map((s) => s.act))]) {
   });
 }
 
-test("the longest label keeps the footer one row at 1280x720 with the timer on", async ({ page }) => {
-  await page.setViewportSize(VIEWPORTS[0]);
-  const longest = steps().reduce((a, b) => (b.label.length > a.label.length ? b : a));
-  await openApp(page, { hash: hashOf(longest.id), query: "timer=1", stepByStep: false });
-  await expect(page.locator(".foot-step")).toContainText(" of ");
-  const r = await page.evaluate(() => {
-    const foot = document.querySelector("footer.foot") as HTMLElement;
-    const mids = [...foot.querySelectorAll(":scope > .foot-group")].map((g) => {
-      const b = g.getBoundingClientRect();
-      return Math.round(b.top + b.height / 2);
+// Every step's label shows whole in the footer, and the footer stays one row, in the fullest footer the app has: the recorded chip,
+// the fixtures badge, the tile latency and the timer. Step by step adds a small dot per stage, the tightest case at 1280.
+for (const viewport of VIEWPORTS)
+  for (const stepByStep of [false, true])
+    test(`every label shows whole in one footer row at ${viewport.width}x${viewport.height}, step by step ${stepByStep ? "on" : "off"}`, async ({ page }) => {
+      test.setTimeout(120_000);
+      await page.setViewportSize(viewport);
+      await openApp(page, { hash: topicHash(steps()[0].act), query: "timer=1", stepByStep });
+      for (const s of steps()) {
+        await page.evaluate((h) => (window.location.hash = h), hashOf(s.id));
+        await expect(page.locator(".foot-step-name")).toHaveText(s.label);
+        const r = await page.evaluate(() => {
+          const foot = document.querySelector("footer.foot") as HTMLElement;
+          const mid = foot.querySelectorAll(":scope > .foot-group")[1];
+          if (!mid.querySelector(".tile-lat")) {
+            const lat = document.createElement("span");
+            lat.className = "tile-lat";
+            lat.textContent = "p50 1511 ms";
+            mid.appendChild(lat);
+          }
+          const name = document.querySelector(".foot-step-name") as HTMLElement;
+          const mids = [...foot.querySelectorAll(":scope > .foot-group")].map((g) => {
+            const b = g.getBoundingClientRect();
+            return Math.round(b.top + b.height / 2);
+          });
+          const out = { shown: name.clientWidth, needed: name.scrollWidth, spread: Math.max(...mids) - Math.min(...mids), scroll: foot.scrollWidth - foot.clientWidth };
+          document.querySelectorAll(".tile-lat").forEach((e) => e.remove());
+          return out;
+        });
+        expect(r.needed, `"${s.label}" is cut: ${r.shown}px of ${r.needed}px`).toBeLessThanOrEqual(r.shown);
+        expect(r.spread, `the footer's groups on one row at "${s.label}"`).toBeLessThanOrEqual(1);
+        expect(r.scroll, "nothing scrolls sideways").toBeLessThanOrEqual(0);
+      }
     });
-    return { spread: Math.max(...mids) - Math.min(...mids), scroll: foot.scrollWidth - foot.clientWidth };
-  });
-  expect(r.spread, "the footer's groups on one row").toBeLessThanOrEqual(1);
-  expect(r.scroll, "nothing scrolls sideways").toBeLessThanOrEqual(0);
-});

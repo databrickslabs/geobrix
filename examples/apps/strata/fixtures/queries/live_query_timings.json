@@ -1,0 +1,24 @@
+{
+  "measured_at": "2026-12-15T04:49:21.862Z",
+  "where": "a laptop, over the internet to the dev workspace: the round trip is in each time",
+  "timings": [
+    {
+      "query": "payload_sample",
+      "engine": "dbsql",
+      "runs": 30,
+      "rows": 5,
+      "p50_ms": 474,
+      "p95_ms": 520,
+      "min_ms": 438
+    },
+    {
+      "query": "payload_sample",
+      "engine": "rt",
+      "runs": 30,
+      "rows": 5,
+      "p50_ms": 391,
+      "p95_ms": 457,
+      "min_ms": 367
+    }
+  ]
+}

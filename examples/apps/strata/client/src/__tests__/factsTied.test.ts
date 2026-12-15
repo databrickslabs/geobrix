@@ -99,6 +99,20 @@ describe("the numbers a card states are the tables'", () => {
     expect(said("reg-lods", "PMTiles archive")).toEqual(new Set([`${Math.round(Number(a.bytes) / 1e6)} MB`]));
   });
 
+  test("the build time of the levels of detail is the seconds of the tiles step's run", () => {
+    const run = fx("bigger_runs").find((r) => r.step === "tiles" && r.job === "strata_lf_job")!;
+    expect(said("reg-lods", "build time")).toEqual(new Set([`${n(run.seconds)} s`]));
+  });
+
+  test("the telemetry card's engine times are the measured ones: p50 of the live query on each engine, from the probe's own file", () => {
+    const t = JSON.parse(readFileSync(resolve(here, "../../../fixtures/queries/live_query_timings.json"), "utf8")) as { timings: { query: string; engine: string; p50_ms: number }[] };
+    const p50 = (engine: string) => t.timings.find((x) => x.query === "payload_sample" && x.engine === engine)!.p50_ms;
+    expect(said("tel-variant", "DBSQL p50")).toEqual(new Set([`${n(p50("dbsql"))} ms`]));
+    expect(said("tel-variant", "RT p50")).toEqual(new Set([`${n(p50("rt"))} ms`]));
+    const flow = Object.values(((explainers["tel-variant"].hood as { flow?: Record<string, string> }).flow ?? {}) as Record<string, string>).join(" ");
+    expect(flow).toContain(`${n(p50("dbsql"))} ms p50 on DBSQL and ${n(p50("rt"))} ms on RT`);
+  });
+
   test("the numbers a hood's flow line states: the terrain tiles, the viewshed regions, the contour rows, the telemetry rows and the cut-up polygon", () => {
     const flow = (id: string) => Object.values(((explainers[id].hood as { flow?: Record<string, string> } | undefined)?.flow ?? {}) as Record<string, string>).join(" ");
     expect(flow("ras-terrain")).toContain(`${n(stat("tiles/terrain.pmtiles").tiles)} tiles`);

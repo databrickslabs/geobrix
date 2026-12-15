@@ -116,7 +116,7 @@ reg-lods:
     sentence: "Triage by vertex count, subdivide giants, simplify per band, then write tiles and one archive."
     side: geobrix
     icon: layers
-    facts: [{ v: "316,340", l: "tiles" }, { v: "129 MB", l: "PMTiles archive" }, { v: "z5-15", l: "zoom range" }, { v: "1,090 s", l: "build time", size: "build" }]
+    facts: [{ v: "316,340", l: "tiles" }, { v: "129 MB", l: "PMTiles archive" }, { v: "z5-15", l: "zoom range" }, { v: "1,333 s", l: "build time", size: "build" }]
     docs: https://databrickslabs.github.io/geobrix/docs/api/pmtiles-functions
   claims:
     - text: ST_SIMPLIFY is a built-in function.
@@ -292,12 +292,12 @@ tel-variant:
   lead: The payload lands as a VARIANT column. Paths with the colon operator reach into it, with no schema to define first.
   hood:
     why: "Lets analysts read a new sensor field the day it appears, with no schema change, so telemetry stays useful as devices change."
-    flow: { in: "JSON payloads of about 200 characters from 44 gauges: 29.1 M rows.", runs: "Zerobus lands each payload as VARIANT; a SELECT with colon paths, the shorthand of variant_get, reads fields in place on the warehouse or RT.", stored: "The telemetry_raw table (29.1 M rows): the payload as VARIANT, the gauge id and the ingest time.", reaches: "The panel runs the same SELECT on DBSQL (440 ms p50) and on RT (189 ms p50) and shows both." }
+    flow: { in: "JSON payloads of about 200 characters from 44 gauges: 29.1 M rows.", runs: "Zerobus lands each payload as VARIANT; a SELECT with colon paths, the shorthand of variant_get, reads fields in place on the warehouse or RT.", stored: "The telemetry_raw table (29.1 M rows): the payload as VARIANT, the gauge id and the ingest time.", reaches: "The panel shows the newest rows from one SELECT; it takes 474 ms p50 on DBSQL and 391 ms on RT, timed from a laptop with the round trip in." }
     headline: "Schema-free JSON, queried in place"
     sentence: "The payload lands as VARIANT, and colon paths read fields with no schema defined first."
     side: databricks
     icon: table
-    facts: [{ v: "VARIANT", l: "column type" }, { v: "~200", l: "chars per payload" }, { v: "440 ms", l: "DBSQL p50", size: "readings" }, { v: "189 ms", l: "RT p50", size: "readings" }]
+    facts: [{ v: "VARIANT", l: "column type" }, { v: "~200", l: "chars per payload" }, { v: "474 ms", l: "DBSQL p50", size: "readings" }, { v: "391 ms", l: "RT p50", size: "readings" }]
     docs: https://docs.databricks.com/aws/en/sql/language-manual/data-types/variant-type
   claims:
     - text: VARIANT stores semi-structured data and is read with variant_get or the colon operator.

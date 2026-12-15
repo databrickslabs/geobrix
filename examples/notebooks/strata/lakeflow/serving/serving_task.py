@@ -913,9 +913,10 @@ TILE_BASE_TABLES = ("tiles_terrain", "scale_tiles_mvt", "scale_tiles_png", "scal
 PRODUCTS_VOLUME = "products"
 
 
-def scale_table_grants(sql, S, c, application_id):
-    """`SELECT` on the scale tables that exist and `EXECUTE` on the scale functions that exist (the scale_stats task and the scale tier
-    make them, and they may not have run yet), and `READ VOLUME` on the products Volume when it is there."""
+def scale_table_grants(sql, S, c, application_id, log=say):
+    """`SELECT` on the scale tables and the optional tables (the EMIT plumes) that exist and `EXECUTE` on the scale functions that exist (the
+    scale_stats task, the scale tier and the EMIT step make them, and they may not have run yet), and `READ VOLUME` on the products Volume
+    when it is there. A table that is not there is skipped with a line saying why, never an error."""
     s = S.schema_fq(c)
     cat, sch = s.split(".")
     rows, _ = sql.run(f"SELECT table_name AS n FROM {cat}.information_schema.tables WHERE table_schema = '{sch}'")
@@ -925,7 +926,10 @@ def scale_table_grants(sql, S, c, application_id):
     vols, _ = sql.run(f"SELECT volume_name AS n FROM {cat}.information_schema.volumes WHERE volume_schema = '{sch}'")
     have_vol = {r["n"] for r in vols}
     to = S.principal(application_id)
-    out = [(f"table {s}.{t}", f"GRANT SELECT ON TABLE {s}.{t} TO {to}") for t in (*SCALE_TABLES, *TILE_BASE_TABLES) if t in have]
+    out = [(f"table {s}.{t}", f"GRANT SELECT ON TABLE {s}.{t} TO {to}") for t in (*SCALE_TABLES, *TILE_BASE_TABLES, *S.OPTIONAL_TABLES) if t in have]
+    for t in S.OPTIONAL_TABLES:
+        if t not in have:
+            log(f"skipped (not in {s}: the step that makes it has not run in this workspace; the app answers its queries as 'building'): table {s}.{t}")
     out += [(f"function {s}.{f}", f"GRANT EXECUTE ON FUNCTION {s}.{f} TO {to}") for f in SCALE_FUNCTIONS if f in have_fn]
     if PRODUCTS_VOLUME in have_vol:
         out.append((f"volume {s}.`{PRODUCTS_VOLUME}`", f"GRANT READ VOLUME ON VOLUME {s}.`{PRODUCTS_VOLUME}` TO {to}"))
@@ -956,7 +960,7 @@ def grants(sql, lb, S, c, application_id, gbx_schema, log=say, gbx_wheel=""):
     if lb is not None:
         # the Postgres role and tables are checked before any Unity Catalog grant, so a missing role leaves nothing half granted
         lb.verify_grant_targets(S, application_id)
-    extra = volume_grants(S, application_id, gbx_wheel) + scale_table_grants(sql, S, c, application_id)
+    extra = volume_grants(S, application_id, gbx_wheel) + scale_table_grants(sql, S, c, application_id, log)
     for what, statement in S.grant_statements(c, application_id, gbx_schema) + extra:
         try:
             sql.run(statement)

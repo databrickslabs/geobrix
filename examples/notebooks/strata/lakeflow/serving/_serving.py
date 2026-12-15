@@ -56,6 +56,9 @@ READ_TABLES = [
     # the raster act's tables (terrain_tiles and change make them, before serving)
     "aoi_products", "change_polygons", "change_summary", "viewshed_summary",
 ]
+# the tables the app reads that exist only where their step ran (the EMIT methane step, which needs an Earthdata token): granted when they are
+# there, skipped with a printed reason when not. Every `config/queries/*.sql` that reads one has a line `-- optional-table: <table>` for it.
+OPTIONAL_TABLES = ["emit_plumes", "emit_plume_assets"]
 FUNCTIONS = ["screen_aoi", "wells_on_slope", "steep_wells_by_watershed", "assets_near", "latest_readings", "tile", "aoi_raster_stats"]
 # `screen_aoi` calls `aoi_raster_stats`, which calls these: the caller needs `EXECUTE` on them too
 GBX_FUNCTIONS = ["gbx_rst_fromfile", "gbx_rst_stats_partial", "gbx_rst_histogram", "gbx_rst_pixelwidth", "gbx_rst_pixelheight", "gbx_rst_sample", "gbx_rst_samplepoints"]

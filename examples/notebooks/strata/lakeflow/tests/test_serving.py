@@ -213,6 +213,52 @@ def test_the_grants_cover_every_table_and_function_the_app_reads():
     assert names and names - granted == set(), sorted(names - granted)
 
 
+# the tables a query reads that the app's service principal is not granted, each with the reason (none today)
+NOT_GRANTED = {}
+
+
+def test_every_table_a_query_file_reads_is_in_the_grant_list():
+    """Each table named in `config/queries/*.sql` (`IDENTIFIER(:strata_schema || '.<t>')`, `{{strata_schema}}.<t>`, or a plain `<schema>.<t>`)
+    is granted, or is in NOT_GRANTED with a reason. A table left out is a 500 as the app's service principal while the deployer sees it work."""
+    queries = LAKEFLOW.parents[2] / "apps" / "strata" / "config" / "queries"
+    ref = re.compile(r"strata_schema\s*\|\|\s*'\.([a-z][a-z0-9_]*)|strata_schema\}\}\.([a-z][a-z0-9_]*)|\b(?:FROM|JOIN)\s+(?:[a-z_]+\.)?[a-z_]+\.([a-z][a-z0-9_]+)", re.I)
+    names, files = set(), sorted(queries.glob("*.sql"))
+    assert len(files) > 20
+    for f in files:
+        for m in ref.finditer("\n".join(l for l in f.read_text().splitlines() if not l.lstrip().startswith("--"))):
+            names.add(next(g for g in m.groups() if g))
+    assert {"emit_plumes", "emit_plume_assets", "wells", "scale_summary"} <= names, "the scan reads the forms"
+    granted = set(S.READ_TABLES) | set(S.OPTIONAL_TABLES) | set(T.SCALE_TABLES) | set(T.SCALE_FUNCTIONS) | set(S.FUNCTIONS)
+    assert not (set(NOT_GRANTED) & granted), "a table is granted or listed as not granted, not both"
+    assert names - granted - set(NOT_GRANTED) == set(), sorted(names - granted - set(NOT_GRANTED))
+    assert all(NOT_GRANTED.values())
+
+
+def test_the_optional_tables_of_the_queries_are_the_optional_grants():
+    """A query that says `-- optional-table: <t>` reads a table that may not be there: its grant is skipped when absent, so it is in OPTIONAL_TABLES."""
+    queries = LAKEFLOW.parents[2] / "apps" / "strata" / "config" / "queries"
+    marked = {m for f in queries.glob("*.sql") for m in re.findall(r"^--\s*optional-table:\s*(\w+)\s*$", f.read_text(), re.M)}
+    assert marked and marked <= set(S.OPTIONAL_TABLES), sorted(marked - set(S.OPTIONAL_TABLES))
+    assert not set(S.OPTIONAL_TABLES) & set(S.READ_TABLES), "an optional table in READ_TABLES would fail the grants where it does not exist"
+
+
+def test_the_emit_tables_are_granted_when_they_exist_and_skipped_with_a_reason_when_they_do_not():
+    n = S.securables(C, "cat.sch_gbx")
+    said = []
+    sql = FakeSql([*n["table"], "cat.sch.emit_plumes", "cat.sch.emit_plume_assets"], n["function"])
+    T.grants(sql, None, S, C, APP_ID, "cat.sch_gbx", log=said.append)
+    for t in ("emit_plumes", "emit_plume_assets"):
+        assert f"GRANT SELECT ON TABLE cat.sch.{t} TO `{APP_ID}`" in sql.log
+        assert any(x.startswith("SHOW GRANTS") and f"ON TABLE cat.sch.{t}" in x for x in sql.log), "and checked"
+    assert not any("skipped" in m and "emit_" in m for m in said)
+    sql = world()  # EMIT absent (dev): no error, no grant, a printed reason for each
+    said.clear()
+    T.grants(sql, None, S, C, APP_ID, "cat.sch_gbx", log=said.append)
+    assert not any("emit_" in x for x in sql.log if x.startswith(("GRANT", "SHOW GRANTS")))
+    for t in ("emit_plumes", "emit_plume_assets"):
+        assert any("skipped" in m and f"cat.sch.{t}" in m and "has not run" in m for m in said), said
+
+
 def test_the_scale_function_and_the_products_volume_are_granted_when_they_exist():
     class Present(FakeSql):
         def run(self, statement, params=None, limit_s=0):

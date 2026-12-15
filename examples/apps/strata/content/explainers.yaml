@@ -35,16 +35,16 @@ reg-formats:
       reviewed: 2026-12-12
 
 reg-registry:
-  headline: "The registry says *what each asset is*"
-  lead: One row per asset, with its format, source CRS, row count, vertex counts and what was fixed on the way in. It is a governed table.
+  headline: "Each source, *generated into a Lakehouse table*"
+  lead: Each source landed in its as-provided format and was generated into a governed Lakehouse table. One row per source shows its table, format, CRS, size and fixes.
   hood:
-    why: "Shows what was loaded, in which format and CRS, and what had to be repaired, so a lease decision rests on data whose lineage is known."
-    flow: { in: "6 vector assets from shapefile, GeoJSON and file geodatabase: 20.4 GB and 47.0 M rows in all.", runs: "The bronze and silver stages of the strata pipeline (Lakeflow, serverless) read them and repair bad geometry with st_makevalid.", stored: "One governed table, registry: a row per asset with format, source CRS, rows, vertices and repairs (6 rows).", reaches: "The panel runs one SELECT of that table on the SQL warehouse and shows each row; nothing is computed in the browser." }
-    headline: "One row per asset"
-    sentence: "A governed table records each asset's format, CRS, row count, vertices and repairs."
+    why: "Shows which table each source became, from which format and CRS, and what had to be repaired, so a lease decision rests on data whose lineage is known."
+    flow: { in: "6 vector sources in their as-provided formats (shapefile, GeoJSON, GeoParquet and file geodatabase): 20.4 GB and 47.0 M rows in all.", runs: "The bronze and silver stages of the strata pipeline (Lakeflow, serverless) read each source and generate a Lakehouse table from it, repairing bad geometry with st_makevalid.", stored: "One governed table, assets: a row per source with the table it became, its source format and CRS, rows, vertices and repairs (6 rows).", reaches: "The panel runs one SELECT of that table on the SQL warehouse and shows each row; nothing is computed in the browser." }
+    headline: "One row per source"
+    sentence: "A governed table records the Lakehouse table each source became, with its source format, CRS, row count, vertices and repairs."
     side: databricks
     icon: table
-    facts: [{ v: "6", l: "vector assets" }, { v: "229,791", l: "max vertices" }, { v: "2", l: "invalid, repaired" }]
+    facts: [{ v: "6", l: "vector sources" }, { v: "229,791", l: "max vertices" }, { v: "2", l: "invalid, repaired" }]
     docs: https://docs.databricks.com/aws/en/data-governance/unity-catalog/
   claims:
     - text: Unity Catalog is the unified governance layer for data and AI.

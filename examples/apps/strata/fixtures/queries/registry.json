@@ -2,6 +2,7 @@
  {
   "asset_id": "strata.federal_land",
   "layer": "federal_land",
+  "table_name": "silver_federal_land",
   "format": "FileGDB",
   "source_crs": "ESRI:102039",
   "source_srid": 102039,
@@ -18,6 +19,7 @@
  {
   "asset_id": "strata.watersheds",
   "layer": "watersheds",
+  "table_name": "silver_watersheds",
   "format": "FileGDB",
   "source_crs": "EPSG:4269",
   "source_srid": 4269,
@@ -34,6 +36,7 @@
  {
   "asset_id": "strata.roads",
   "layer": "roads",
+  "table_name": "silver_roads",
   "format": "GeoParquet",
   "source_crs": "OGC:CRS84",
   "source_srid": 4326,
@@ -50,6 +53,7 @@
  {
   "asset_id": "strata.pipelines",
   "layer": "pipelines",
+  "table_name": "silver_pipelines",
   "format": "GeoJSON",
   "source_crs": "EPSG:3857",
   "source_srid": 3857,
@@ -66,6 +70,7 @@
  {
   "asset_id": "strata.wells_tx",
   "layer": "wells_tx",
+  "table_name": "wells",
   "format": "GeoJSON",
   "source_crs": "EPSG:4326",
   "source_srid": 4326,
@@ -82,6 +87,7 @@
  {
   "asset_id": "strata.wells_nm",
   "layer": "wells_nm",
+  "table_name": "wells",
   "format": "Shapefile",
   "source_crs": "EPSG:4269",
   "source_srid": 4269,

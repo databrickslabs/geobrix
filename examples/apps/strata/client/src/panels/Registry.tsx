@@ -4,19 +4,19 @@ import { fmtInt } from "./format";
 
 const COMPLEX_VERTICES = 50_000;
 
-/** The `assets` table: every vector source, its format, CRS and vertex statistics. */
+/** The `assets` table: every vector source, the Lakehouse table it was generated into, its source format, CRS and vertex statistics. */
 export function Registry() {
   const { queries, guard } = useStrata();
   const q = useQuery(queries, "registry", undefined, guard);
   return (
     <div className="card registry" data-state={q.status}>
-      <div className="table-wrap" role="region" aria-label="The asset registry" tabIndex={0}>
+      <div className="table-wrap" role="region" aria-label="Tables generated from each source" tabIndex={0}>
         <table className="data-table">
-          <caption className="visually-hidden">The asset registry</caption>
+          <caption className="visually-hidden">Tables generated from each source</caption>
           <thead>
             <tr>
-              <th scope="col">Asset</th>
-              <th scope="col">Format</th>
+              <th scope="col">Table</th>
+              <th scope="col">Source Format</th>
               <th scope="col">Source CRS</th>
               <th scope="col" className="num">Rows</th>
               <th scope="col" className="num">Vertices p50</th>
@@ -32,7 +32,9 @@ export function Registry() {
               const complex = Number(r.vertices_max) >= COMPLEX_VERTICES;
               return (
                 <tr key={String(r.asset_id)} className={complex ? "is-complex" : undefined}>
-                  <th scope="row">{String(r.layer)}</th>
+                  <th scope="row">
+                    <code className="table-name" title={`generated from ${String(r.layer)}`}>{String(r.table_name ?? r.layer)}</code>
+                  </th>
                   <td>{String(r.format)}</td>
                   <td><code>{String(r.source_crs)}</code></td>
                   <td className="num">{fmtInt(r.rows)}</td>
@@ -55,7 +57,7 @@ export function Registry() {
         {q.status === "error" && `The registry could not be read: ${q.error}`}
         {q.status === "ready" && (
           <>
-            {q.rows.length} assets{q.source === "recorded" && <span className="chip chip-recorded">recorded</span>}
+            {q.rows.length} sources{q.source === "recorded" && <span className="chip chip-recorded">recorded</span>}
           </>
         )}
       </p>

@@ -61,7 +61,7 @@ describe("the analytics queries", () => {
 
   test("a recorded result has the columns the panels read", () => {
     expect(Object.keys(rowsOf("registry")[0])).toEqual(
-      expect.arrayContaining(["asset_id", "layer", "format", "source_crs", "rows", "vertices_p50", "vertices_p95", "vertices_max", "parts_max", "invalid_rows", "fixes"]),
+      expect.arrayContaining(["asset_id", "layer", "table_name", "format", "source_crs", "rows", "vertices_p50", "vertices_p95", "vertices_max", "parts_max", "invalid_rows", "fixes"]),
     );
     expect(Object.keys(rowsOf("complex")[0])).toEqual(expect.arrayContaining(["layer", "format", "source_crs", "vertices_max", "band", "vertices"]));
     expect(Object.keys(rowsOf("aoi_stats_preset")[0]).sort()).toEqual(["aoi_name", "metric", "unit", "value"]);
@@ -220,6 +220,12 @@ describe("the analytics queries", () => {
     expect(sql).not.toMatch(/aoi_wkt/);
     expect([...sql.matchAll(/'([a-z_0-9]+)'/g)].map((m) => m[1]).slice(0, 3)).toEqual(["slope_gt_10pct_acres", "disturbed_acres", "mean_slope_pct"]);
     expect(sql).toMatch(/ORDER BY CASE metric/);
+  });
+
+  test("every registry row names the silver table its source was generated into, in the query and the fixture alike", () => {
+    const sql = readFileSync(path.join(queryDir, "registry.sql"), "utf8");
+    const byLayer = new Map([...sql.matchAll(/WHEN '(\w+)' THEN '(\w+)'/g)].map((m) => [m[1], m[2]]));
+    for (const r of rowsOf("registry")) expect(r.table_name, String(r.layer)).toBe(byLayer.get(String(r.layer)));
   });
 
   test("the registry has one complex polygon, and the bands only grow", () => {

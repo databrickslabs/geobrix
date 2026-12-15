@@ -23,9 +23,10 @@
 .data-table thead th { color: var(--text-faint); font-size: var(--fs-1); font-weight: 600; text-transform: uppercase; letter-spacing: .6px; }
 .data-table .num { text-align: right; font-variant-numeric: tabular-nums; }
 .data-table tbody th { font-weight: 600; color: var(--text); }
-.data-table td.fixes { max-width: 250px; overflow: hidden; text-overflow: ellipsis; }
+.data-table td.fixes { max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
 .data-table td.fixes code { display: block; overflow: hidden; text-overflow: ellipsis; }
 .data-table .faint { color: var(--text-faint); }
+.data-table tbody th .table-name { color: var(--text); font-weight: 600; }
 .data-table code { font-family: var(--mono); font-size: var(--fs-1); color: var(--text-muted); }
 .registry { padding: var(--space-3) var(--space-4); }
 .table-wrap { overflow: auto; }

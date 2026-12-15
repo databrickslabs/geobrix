@@ -260,6 +260,13 @@ describe("the diagrams match Strata's own sources and claims", () => {
     expect(step).toMatchObject({ kind: "architecture", diagram: "open-spatial-types", reveals: 4 });
   });
 
+  test("the registry step says each source, in its as-provided format, was generated into a governed Lakehouse table", () => {
+    const e = explainers["reg-registry"];
+    expect(e.lead).toMatch(/as-provided format.*generated into a governed Lakehouse table/);
+    expect((e.hood as { flow?: Record<string, string> }).flow?.runs).toMatch(/generate a Lakehouse table/);
+    expect(JSON.stringify(e)).not.toMatch(/each asset|per asset|vector assets/);
+  });
+
   test("the registry diagram shows the real formats and CRS codes, every one read with a GeoBrix reader", () => {
     const src = read("Registry.tsx");
     for (const code of ["EPSG:4269", "ESRI:102039", "EPSG:4326", "EPSG:3857"]) expect(src).toContain(code);

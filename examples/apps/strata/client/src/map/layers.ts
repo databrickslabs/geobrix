@@ -25,26 +25,29 @@ export const ROADS_LEGEND = "roads";
 
 /**
  * The wells are counted in hexagons below this zoom (`wells_density`: every well of an H3 cell, `n`, and wells per square km, `d`) and drawn as a dot each from it
- * (`wells`). The tile builder's `WELL_DOT_ZOOM`: a test keeps the two equal. The dots are all in at this zoom; the hexagons, which are still in its tiles, fade out
- * from `WELL_HEX_FADE` to `WELL_HEX_END`, so the two are not on the map together for long.
+ * (`wells`). The tile builder's `WELL_DOT_ZOOM`: a test keeps the two equal. The dots are in the tiles of this zoom and not before, so this is the first zoom
+ * they can be drawn. The hexagons hold their full strength to it, so a well is never on the map as neither; from it the two cross-fade: the dots come in over
+ * the quarter zoom to `WELL_DOT_FULL`, the hexagons go out over the half zoom to `WELL_HEX_END`, and the dots are all in before the hexagons are gone.
  */
 export const WELL_DOT_ZOOM = 10;
-export const WELL_HEX_FADE = 9.75;
-export const WELL_HEX_END = 10.25;
+export const WELL_DOT_FULL = 10.25;
+export const WELL_HEX_FADE = WELL_DOT_ZOOM;
+export const WELL_HEX_END = 10.5;
 /**
- * The hexagons by H3 step: the zooms of the tile builder's `WELL_DENSITY` (the map zoom the step starts at, and where it ends), and where each of the five classes
- * starts in wells per square km. The breaks are the 20th, 40th, 60th and 80th percentile of the real cells of the basin at that step, rounded to plain numbers, so
- * every class is used at every zoom (the share of the cells in each is 12 to 29 %): a cell's density depends on the cell size, so one set of breaks would turn the
- * map into a blanket at one step and an empty one at another.
+ * The hexagons by H3 step: the zooms of the tile builder's `WELL_DENSITY` (the map zoom the step starts at, and where it ends), the area of one cell in square km
+ * (`km2`, the builder's too: a test keeps them equal), and where each of the five classes starts in wells per square km. The breaks are the 20th, 40th, 60th and
+ * 80th percentile of the real cells of the basin at that step, rounded to plain numbers, so every class is used at every zoom (the share of the cells in each is
+ * 12 to 29 %): a cell's density depends on the cell size, so one set of breaks would turn the map into a blanket at one step and an empty one at another.
+ * The first class holds every cell below the first break, down to the cell of one well (`1 / km2`), and it is drawn: a hexagon that holds a well is on the map.
  */
-export const WELL_HEX_STEPS: { from: number; to: number; breaks: [number, number, number, number] }[] = [
-  { from: 5, to: 7, breaks: [0.1, 0.5, 2.5, 5] },
-  { from: 7, to: 8, breaks: [0.2, 1, 3, 6] },
-  { from: 8, to: 9, breaks: [0.5, 1.5, 3.5, 7] },
-  { from: 9, to: WELL_HEX_END, breaks: [1.2, 2.5, 5, 10] },
+export const WELL_HEX_STEPS: { from: number; to: number; km2: number; breaks: [number, number, number, number] }[] = [
+  { from: 5, to: 7, km2: 294.94, breaks: [0.1, 0.5, 2.5, 5] },
+  { from: 7, to: 8, km2: 42.16, breaks: [0.2, 1, 3, 6] },
+  { from: 8, to: 9, km2: 6.02, breaks: [0.5, 1.5, 3.5, 7] },
+  { from: 9, to: WELL_HEX_END, km2: 0.86, breaks: [1.2, 2.5, 5, 10] },
 ];
-/** The opacity of each class of the hexagons, in the one colour: the first class is nearly clear, so the cells with the fewest wells do not cover the map. */
-const WELL_HEX_ALPHA = [0.04, 0.3, 0.55, 0.8, 1];
+/** The opacity of each class of the hexagons, in the one colour: the first class, the cells of the fewest wells, is drawn too, only the lightest. */
+export const WELL_HEX_ALPHA = [0.38, 0.5, 0.65, 0.82, 1];
 /** How much of the map the hexagons cover at most; the basemap and the land show through. */
 export const WELL_HEX_OPACITY = 0.45;
 
@@ -83,7 +86,22 @@ function wellPieces(id: string, source: string, color: string, edge: string, dot
   });
   return [
     ...hexes,
-    { id, type: "circle", source, "source-layer": "wells", minzoom: WELL_DOT_ZOOM, paint: { "circle-color": color, "circle-radius": radius, "circle-stroke-color": edge, "circle-stroke-width": strokeWidth, "circle-opacity": dot, "circle-stroke-opacity": 1 } },
+    {
+      id,
+      type: "circle",
+      source,
+      "source-layer": "wells",
+      minzoom: WELL_DOT_ZOOM,
+      paint: {
+        "circle-color": color,
+        "circle-radius": radius,
+        "circle-stroke-color": edge,
+        "circle-stroke-width": strokeWidth,
+        // In over the quarter zoom after the tiles that hold them are loaded, while the hexagons go out (they are all in before the hexagons are gone).
+        "circle-opacity": ["interpolate", ["linear"], ["zoom"], WELL_DOT_ZOOM, 0, WELL_DOT_FULL, dot],
+        "circle-stroke-opacity": ["interpolate", ["linear"], ["zoom"], WELL_DOT_ZOOM, 0, WELL_DOT_FULL, 1],
+      },
+    },
   ];
 }
 

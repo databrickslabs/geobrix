@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 import { tileCard } from "../map/featureCards";
 import { legendEntries } from "../map/legend";
-import { LAYER_DEFS, LAYER_SWITCHES, LAYER_TIPS, LEGEND_NOTES, ROADS_MINZOOM, WELL_DOT_ZOOM, WELL_HEX_END, WELL_HEX_FADE, WELL_HEX_OPACITY, WELL_HEX_STEPS, styleLayers, wellHexLabels } from "../map/layers";
+import { LAYER_DEFS, LAYER_SWITCHES, LAYER_TIPS, LEGEND_NOTES, ROADS_MINZOOM, WELL_DOT_FULL, WELL_DOT_ZOOM, WELL_HEX_ALPHA, WELL_HEX_END, WELL_HEX_FADE, WELL_HEX_OPACITY, WELL_HEX_STEPS, styleLayers, wellHexLabels } from "../map/layers";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const lakeflow = resolve(here, "../../../../../notebooks/strata/lakeflow/tiles");
@@ -27,8 +27,32 @@ function switches(): Record<string, number[]> {
 
 /** The H3 steps of the wells hexagons in the builder: `[first zoom, last zoom]` of each, the last of them to the dots' zoom. */
 function densityZooms(): [number, number][] {
+  return densitySteps().map((s) => [s.zmin, s.zmax]);
+}
+
+/** The H3 steps of the builder's `WELL_DENSITY` with the area of one cell of each in square km. */
+function densitySteps(): { zmin: number; zmax: number; res: number; km2: number }[] {
   const table = /^WELL_DENSITY = (\(.*\))$/m.exec(builder)![1].replaceAll("WELL_DOT_ZOOM", String(py("WELL_DOT_ZOOM")));
-  return [...table.matchAll(/\((\d+), (\d+), \d+, [\d.]+\)/g)].map((m) => [Number(m[1]), Number(m[2])]);
+  return [...table.matchAll(/\((\d+), (\d+), (\d+), ([\d.]+)\)/g)].map((m) => ({ zmin: Number(m[1]), zmax: Number(m[2]), res: Number(m[3]), km2: Number(m[4]) }));
+}
+
+/** A paint value at a zoom: a number, or a linear interpolation over the zoom. */
+function paintAt(v: unknown, zoom: number): number {
+  if (typeof v === "number") return v;
+  const [op, , input, ...stops] = v as [string, unknown, unknown, ...number[]];
+  expect([op, input]).toEqual(["interpolate", ["zoom"]]);
+  if (zoom <= stops[0]) return stops[1];
+  for (let i = 0; i + 3 < stops.length + 1; i += 2) {
+    if (zoom <= stops[i + 2]) return stops[i + 1] + ((stops[i + 3] - stops[i + 1]) * (zoom - stops[i])) / (stops[i + 2] - stops[i]);
+  }
+  return stops[stops.length - 1];
+}
+
+/** The `alpha` of the colour a `step` over `d` gives to a cell of density `d`. */
+function classAlpha(fill: unknown[], d: number): number {
+  let colour = fill[2] as string;
+  for (let i = 3; i < fill.length; i += 2) if (d >= (fill[i] as number)) colour = fill[i + 1] as string;
+  return Number(/,([\d.]+)\)$/.exec(colour)![1]);
 }
 
 describe("the zooms a layer changes at are the ones the legend says", () => {
@@ -86,40 +110,96 @@ describe("the wells below z10 are counted, not sampled", () => {
     expect(WELL_HEX_STEPS[WELL_HEX_STEPS.length - 1].to).toBe(WELL_HEX_END);
   });
 
-  test("the dots are all in at the dots' zoom; the hexagons are gone a quarter zoom later, under the roads and pipelines", () => {
+  test("the hexagon of a step is the builder's: the area of its cell is the builder's", () => {
+    const steps = densitySteps();
+    expect(steps).toHaveLength(WELL_HEX_STEPS.length);
+    steps.forEach((b, i) => expect(WELL_HEX_STEPS[i].km2, `step ${i}: the area of an H3 cell of resolution ${b.res}`).toBe(b.km2));
+  });
+
+  test("the hexagons hold to the dots' zoom, then cross-fade: the dots are all in before the hexagons are gone", () => {
     for (const id of ["wells", "wells_dim"]) {
       const layers = style(id);
       const dot = layers[layers.length - 1];
       const hexes = layers.slice(0, -1);
       expect(hexes).toHaveLength(WELL_HEX_STEPS.length);
       expect([dot.type, dot["source-layer"], dot.minzoom]).toEqual(["circle", "wells", WELL_DOT_ZOOM]);
-      expect(dot.paint["circle-opacity"], "no fade-in: the dots are in at once").toEqual(expect.any(Number));
       hexes.forEach((h, i) => {
         expect([h.type, h["source-layer"]]).toEqual(["fill", "wells_density"]);
         expect(h.minzoom).toBe(i === 0 ? undefined : WELL_HEX_STEPS[i].from);
         expect(h.maxzoom).toBe(WELL_HEX_STEPS[i].to);
         expect(h.before).toEqual(["strata-roads", "strata-pipelines"]);
         // The fill covers at most half of what is under it, with a thin outline of its own hue.
-        const opacity = h.paint["fill-opacity"];
-        expect(Array.isArray(opacity) ? (opacity as number[])[4] : opacity).toBeLessThanOrEqual(0.5);
+        expect(paintAt(h.paint["fill-opacity"], 6)).toBeLessThanOrEqual(0.5);
         expect(h.paint["fill-outline-color"]).toMatch(/^rgba\(/);
       });
-      // The last step fades out across the dots' zoom: half covered at the dots' zoom, none a quarter zoom after it.
-      expect(hexes[hexes.length - 1].paint["fill-opacity"]).toEqual(["interpolate", ["linear"], ["zoom"], WELL_HEX_FADE, WELL_HEX_OPACITY, WELL_HEX_END, 0]);
-      expect(WELL_HEX_FADE).toBeLessThan(WELL_DOT_ZOOM);
-      expect(WELL_HEX_END - WELL_DOT_ZOOM).toBeLessThanOrEqual(0.25);
-      // Every zoom of the map draws wells: the hexagons run into the dots' zoom.
-      expect(hexes[hexes.length - 1].maxzoom!).toBeGreaterThan(dot.minzoom!);
+      // The last step holds its full cover to the dots' zoom, then fades out to its end.
+      const last = hexes[hexes.length - 1];
+      expect(last.paint["fill-opacity"]).toEqual(["interpolate", ["linear"], ["zoom"], WELL_HEX_FADE, WELL_HEX_OPACITY, WELL_HEX_END, 0]);
+      expect(WELL_HEX_FADE).toBeGreaterThanOrEqual(WELL_DOT_ZOOM);
+      // The dots come in from the dots' zoom (the first zoom their tiles hold them) to full, which is before the hexagons are gone.
+      const dotFull = paintAt(dot.paint["circle-opacity"], 15);
+      expect(paintAt(dot.paint["circle-opacity"], WELL_DOT_ZOOM)).toBe(0);
+      expect(paintAt(dot.paint["circle-opacity"], WELL_DOT_FULL)).toBe(dotFull);
+      expect(paintAt(dot.paint["circle-stroke-opacity"], WELL_DOT_FULL)).toBe(1);
+      expect(WELL_DOT_FULL).toBeGreaterThan(WELL_DOT_ZOOM);
+      expect(WELL_DOT_FULL, "the dots are all in before the hexagons are gone").toBeLessThan(WELL_HEX_END);
+      expect(last.maxzoom!).toBeGreaterThan(WELL_DOT_FULL);
     }
   });
 
-  test("the first class of each step is nearly clear and the classes darken", () => {
+  test("a well is on the map at every zoom: at no zoom from 5 to 15 is it drawn as neither a visible hexagon nor a visible dot", () => {
+    // A hexagon of a single well (the faintest class) and a dot, as drawn at a zoom: the cover of each, and the most of the two.
+    const MIN_COVER = 0.15;
+    for (const id of ["wells", "wells_dim"]) {
+      const layers = style(id);
+      const dot = layers[layers.length - 1];
+      const hexes = layers.slice(0, -1);
+      const hexCover = (z: number): number =>
+        Math.max(0, ...hexes.filter((h) => z >= (h.minzoom ?? 0) && z < (h.maxzoom ?? Infinity)).map((h) => classAlpha(h.paint["fill-color"] as unknown[], 0) * paintAt(h.paint["fill-opacity"], z)));
+      const dotCover = (z: number): number => (z >= dot.minzoom! ? paintAt(dot.paint["circle-opacity"], z) : 0);
+      for (let z = 5; z <= 15.0001; z += 0.01) {
+        expect(Math.max(hexCover(z), dotCover(z)), `z${z.toFixed(2)}: a well is drawn as neither`).toBeGreaterThanOrEqual(MIN_COVER * 0.999);
+      }
+      // 9.7 to 10.1, the zooms the hand-off was reported on: the hexagons hold their full cover to the dots' zoom, and a well is drawn at every step between.
+      for (let z = 9.7; z <= 10.1001; z += 0.01) {
+        expect(Math.max(hexCover(z), dotCover(z)), `z${z.toFixed(2)}`).toBeGreaterThanOrEqual(MIN_COVER);
+        if (z <= WELL_HEX_FADE) expect(hexCover(z), `z${z.toFixed(2)}`).toBeCloseTo(WELL_HEX_ALPHA[0] * WELL_HEX_OPACITY, 6);
+      }
+      expect(hexCover(WELL_HEX_FADE)).toBeCloseTo(WELL_HEX_ALPHA[0] * WELL_HEX_OPACITY, 6);
+      // Both are on the map in the cross-fade, and the dots are the more of it once the hexagons are half gone.
+      expect(hexCover(WELL_DOT_FULL)).toBeGreaterThan(0);
+      expect(dotCover(WELL_DOT_FULL)).toBeGreaterThan(hexCover(WELL_DOT_FULL));
+    }
+  });
+
+  test("every hexagon that holds a well is drawn: the cell of one well is in the first class, and the first class is visible", () => {
+    // The first visible break of a step (where the cell is drawn at the least cover the map shows: 0.15 of what is under it, at the full cover of the hexagons)
+    // is at or below one well in a cell (1 / its area), so no hexagon with a well is left clear.
+    for (const id of ["wells", "wells_dim"]) {
+      for (const [i, h] of style(id).slice(0, -1).entries()) {
+        const step = WELL_HEX_STEPS[i];
+        const fill = h.paint["fill-color"] as unknown[];
+        expect(fill.slice(0, 2)).toEqual(["step", ["get", "d"]]);
+        const oneWell = 1 / step.km2;
+        expect(oneWell, `${h.id}: the cell of one well is in the first class`).toBeLessThan(step.breaks[0]);
+        for (const d of [oneWell, oneWell * 1.5, step.breaks[0] * 0.99]) {
+          expect(classAlpha(fill, d) * WELL_HEX_OPACITY, `${h.id}: a cell at ${d.toFixed(3)} wells per km2 is drawn`).toBeGreaterThanOrEqual(0.15);
+        }
+        // The first visible break is where the first drawn class starts: at no density (0) of a cell, so at or below one well.
+        const firstVisible = fill.findIndex((v) => typeof v === "string" && v.startsWith("rgba") && Number(/,([\d.]+)\)$/.exec(v)![1]) * WELL_HEX_OPACITY >= 0.15);
+        const breakOfFirstVisible = firstVisible <= 2 ? 0 : (fill[firstVisible - 1] as number);
+        expect(breakOfFirstVisible, `${h.id}: its first visible class starts at or below one well per cell`).toBeLessThanOrEqual(oneWell);
+      }
+    }
+  });
+
+  test("the classes darken, the first the lightest, and each step has four breaks that rise", () => {
     for (const h of style("wells").slice(0, -1)) {
       const fill = h.paint["fill-color"] as unknown[];
       expect(fill.slice(0, 2)).toEqual(["step", ["get", "d"]]);
       const alphas = fill.filter((v) => typeof v === "string" && v.startsWith("rgba")).map((v) => Number(/,([\d.]+)\)$/.exec(v as string)![1]));
       expect(alphas).toHaveLength(5);
-      expect(alphas[0]).toBeLessThanOrEqual(0.05);
+      expect(alphas).toEqual(WELL_HEX_ALPHA);
       expect(alphas).toEqual([...alphas].sort((a, b) => a - b));
       expect(fill.filter((v) => typeof v === "number")).toHaveLength(4);
     }
@@ -135,8 +215,8 @@ describe("the wells below z10 are counted, not sampled", () => {
   });
 
   test("the legend has the dot from z10, with the hexagons still named until they are gone", () => {
-    expect(entry("wells", 10.1).swatches.map((s) => s.kind)).toEqual(["fill", "fill", "fill", "fill", "fill", "point"]);
-    for (const zoom of [10.25, 12, 15]) expect(entry("wells", zoom).swatches.map((s) => s.kind)).toEqual(["point"]);
+    for (const zoom of [10.1, WELL_DOT_FULL, 10.4]) expect(entry("wells", zoom).swatches.map((s) => s.kind), `z${zoom}`).toEqual(["fill", "fill", "fill", "fill", "fill", "point"]);
+    for (const zoom of [WELL_HEX_END, 12, 15]) expect(entry("wells", zoom).swatches.map((s) => s.kind), `z${zoom}`).toEqual(["point"]);
   });
 
   test("the card of a hexagon says how many wells it counts", () => {

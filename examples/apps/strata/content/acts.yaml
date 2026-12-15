@@ -312,9 +312,10 @@ acts:
         layers: [imagery, terrain]
         story: [terrain, isobands, contours]
         context: [imagery]
-        # Opens low (a pitch of 72 degrees) and looking east along the river bend, with the sun's shading across the breaks, so the relief reads;
-        # the camera looks away from the gap between the two imagery windows.
-        view: { center: [-103.84, 31.9], zoom: 13.4, pitch: 72, bearing: 100 }
+        # The camera stands over Red Bluff Reservoir and looks east-south-east at the lease, low (a pitch of 70 degrees): the lake and its shore in the foreground,
+        # the breaks that climb from it, and the lease beyond, with the sun's shading across the breaks, so the relief reads. The centre is the point looked at, west
+        # of the lease; the camera sits behind it, over the lake, and further back the taller the stage.
+        view: { center: [-103.875, 31.91], zoom: 12.8, pitch: 70, bearing: 108 }
         # The photo over the lifted ground, alone or with the same heights as lines (every 10 m on the lease) and bands (every 50 m) over it: the choice is the switch.
         switch:
           label: Heights

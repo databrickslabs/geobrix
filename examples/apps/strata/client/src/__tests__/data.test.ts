@@ -261,8 +261,9 @@ describe("the act script", () => {
 
 describe("the fixtures", () => {
   // Fixtures are real tiles cut by the touch rule (fixtures_from_tiles.py) and kept to 6 MB each. The exceptions were put to the user: the basin's own archive holds the
-  // real public land and every well (the zoom out and the zoom in of the rule), and the elevation tiles are heavy PNGs.
-  const BIG: Record<string, number> = { vector_basin: 9_000_000, terrain: 7_000_000 };
+  // real public land and every well (the zoom out and the zoom in of the rule), and the elevation tiles are heavy PNGs: the 3D step looks from the reservoir at the lease, so its
+  // tilted frame holds the ground from the lake to the lease (7.8 MB, up from 6.8 for the camera that looked from the river bend).
+  const BIG: Record<string, number> = { vector_basin: 9_000_000, terrain: 8_000_000 };
   const archives = readdirSync(path.join(APP, "fixtures")).filter((f) => f.endsWith(".pmtiles"));
   test.each(archives)("%s is under its budget", (file) => {
     const size = readFileSync(path.join(APP, "fixtures", file)).length;

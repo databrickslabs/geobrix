@@ -37,7 +37,7 @@ const fitOf = (box: (typeof BOXES)["hero"], width: number, height: number, pad: 
 
 // Each raster beat is about the lease where its subject is: the ground is flat on Lease A (the hero), which holds every asset class
 // and the operators, and the change detection; the steep ground (the slope, the terrain, the viewshed) is Lease B (the Pecos breaks).
-const FRAMED_FROM_THE_LAKE = ["ras-tiles"];
+const FRAMED_FROM_THE_LAKE = ["ras-tiles", "ras-terrain"];
 const STEP_LEASE: Record<string, "hero" | "escarpment"> = { "reg-zoom": "hero", "ras-tiles": "escarpment", "ras-terrain": "escarpment", "ras-change": "hero", "ras-micro": "hero", "ras-bands": "hero", "ras-viewshed": "escarpment", "eng-tiles": "hero" };
 
 describe("the views that show the AOI", () => {
@@ -51,7 +51,8 @@ describe("the views that show the AOI", () => {
     expect(v.center[1]).toBeCloseTo(box.centre[1], 3);
   });
 
-  // The stats step shows the slope country between the lake and Lease B, so it frames more than the lease: a box with the lake to its west and the lease whole.
+  // The two steps that show the slope country between the lake and Lease B frame more than the lease: the stats step with a box (the lake to its west, the lease whole), and the
+  // 3D step with a camera that stands over the lake and looks east at it, so its centre (the point looked at) is on the lake side of the lease, not on it.
   test("the stats step frames a box that holds the whole lease and the lake to its west", () => {
     const { fit, center } = steps.get("ras-tiles")!.view!;
     const box = BOXES.escarpment;
@@ -64,6 +65,18 @@ describe("the views that show the AOI", () => {
     expect(center[1]).toBeCloseTo((s + n) / 2, 3);
     // The estimate (the answer when the map cannot measure) keeps the step in the zoom where the new pads and the photo are asked for.
     expect(steps.get("ras-tiles")!.view!.zoom).toBeGreaterThanOrEqual(12);
+  });
+
+  test("the 3D step looks from the lake toward the lease: east-south-east, from a low camera, at a point just west of the lease", () => {
+    const v = steps.get("ras-terrain")!.view!;
+    const box = BOXES.escarpment;
+    expect(v.bearing!).toBeGreaterThan(80);
+    expect(v.bearing!).toBeLessThan(130);
+    expect(v.pitch!).toBeGreaterThanOrEqual(60);
+    expect(v.pitch!).toBeLessThanOrEqual(75);
+    expect(v.center[0]).toBeGreaterThan(box.w - 0.04);
+    expect(v.center[0]).toBeLessThan(box.centre[0]);
+    expect(Math.abs(v.center[1] - box.centre[1])).toBeLessThan(0.03);
   });
 
   test("a step that names a lease in the script is a step the test maps to that lease, and the raster steps all name theirs", () => {

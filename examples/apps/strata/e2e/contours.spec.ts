@@ -24,7 +24,14 @@ test("at the step's zoom the lease's 10 m lines and 50 m bands are drawn, the ba
   expect(await n("strata-contours-10m")).toBeGreaterThan(0);
   expect(await n("strata-isobands-50m")).toBeGreaterThan(0);
   expect(await n("strata-contours-50m")).toBeGreaterThan(0);
-  expect(await n("strata-isobands-200m")).toBe(0);
+  // The camera looks from the lake at the lease, so the ground under the horizon is far: its tiles are the basin's, of zoom 11 and below, with the 200 m bands. The near ground (the lease and
+  // the lake's shore, the lower two thirds of the frame) is drawn from the 50 m bands alone.
+  const nearBands = await page.evaluate(() => {
+    const m = (window as unknown as { __strataMap: Mlmap & { getCanvas(): HTMLCanvasElement } }).__strataMap;
+    const c = m.getCanvas();
+    return m.queryRenderedFeatures([[0, c.clientHeight * 0.35], [c.clientWidth, c.clientHeight]] as never, { layers: ["strata-isobands-200m"] } as never).length;
+  });
+  expect(nearBands).toBe(0);
   await expect(page.locator('.legend-chip[data-layer="contours"]')).toContainText("Contours");
   await expect(page.locator('.legend-chip[data-layer="isobands"]')).toContainText("Elevation bands");
   expect(w.errors).toEqual([]);
@@ -39,6 +46,8 @@ test("hovering a band says its two heights, and hovering a line says its height"
       const r = el.getBoundingClientRect();
       for (let y = r.height - 60; y > 80; y -= 3) {
         for (let x = r.width * 0.3; x < r.width - 60; x += 3) {
+          // Only the map itself: a card, the switch or the legend over it takes the mouse.
+          if (!document.elementFromPoint(r.left + x, r.top + y)?.closest(".map-surface")) continue;
           const lines = m.queryRenderedFeatures([[x - 3, y - 3], [x + 3, y + 3]] as never, { layers: ["strata-contours-10m"] } as never).length;
           const bands = m.queryRenderedFeatures([[x - 3, y - 3], [x + 3, y + 3]] as never, { layers: ["strata-isobands-50m"] } as never).length;
           if ((kind === "line" && lines) || (kind === "band" && bands && !lines)) return { x: r.left + x, y: r.top + y };

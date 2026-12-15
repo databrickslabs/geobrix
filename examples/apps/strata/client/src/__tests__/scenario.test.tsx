@@ -50,7 +50,7 @@ describe("the scenario step", () => {
     const row = fx("scale_summary").find((r) => r.act === "all" && r.asset_class === "all")!;
     const t = fmtTotals({ bytes: Number(row.bytes), rows: Number(row.rows), files: Number(row.files) });
     const out = html();
-    expect(out).toContain(`<b data-total="size">${t.size}</b>`);
+    expect(out).toContain(`<b class="scn-fig" data-total="size">${t.size}</b>`);
     expect(out).toContain(t.rows);
     expect(out).toContain(`${fmtCount(Number(row.tiles))} tiles`);
     expect(out).toContain(`${fmtCount(Number(row.pixels))} px`);

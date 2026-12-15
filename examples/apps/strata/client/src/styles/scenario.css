@@ -37,3 +37,37 @@
 .scn-tag i { width: calc(8px + var(--e) * 0.222); height: calc(8px + var(--e) * 0.222); }
 .scn-data { font-size: calc(19px + var(--e) * 1.978); padding: calc(12px + var(--e) * 1.333) calc(16px + var(--e) * 1.778); }
 .scn-data-label { font-size: calc(13px + var(--e) * 0.222); }
+
+/* ---- The look of the opening step: the basin lit. The shaded relief runs across the top, the wells-density hexes glow in the open top right and spill behind the cards and the data strip. Both are alpha masks drawn from the app's own fixture tiles (scripts/make_scenario_backdrop.py); the theme's colours tint them, so the text over them keeps its contrast. ---- */
+:root[data-theme="dark"] { --scn-relief: 0.22; --scn-wells: 0.34; --scn-card: 80%; }
+:root[data-theme="light"] { --scn-relief: 0.17; --scn-wells: 0.26; --scn-card: 84%; }
+.stage-panel:has(.scenario)::before, .stage-panel:has(.scenario)::after { content: ""; position: absolute; inset: 0; z-index: 0; pointer-events: none; mask-repeat: no-repeat; mask-composite: intersect; -webkit-mask-composite: source-in; mask-size: 100% 100%, cover; }
+.stage-panel:has(.scenario) > * { position: relative; z-index: 1; }
+.stage-panel:has(.scenario)::before { background: var(--text); opacity: var(--scn-relief); mask-image: linear-gradient(180deg, #000 0%, rgb(0 0 0 / 0.8) 40%, transparent 92%), url("../assets/scenario-relief.webp"); mask-position: 0 0, 0 22%; }
+.stage-panel:has(.scenario)::after { background: var(--accent-text); opacity: var(--scn-wells); mask-image: radial-gradient(75% 95% at 96% 4%, #000 0%, rgb(0 0 0 / 0.55) 38%, transparent 76%), url("../assets/scenario-wells.webp"); mask-position: 0 0, 100% 20%; }
+.stage-panel:has(.scenario) .panel-title { font-size: clamp(32px, 3.7vw, 64px); max-width: none; letter-spacing: -0.012em; }
+.stage-panel:has(.scenario) .panel-lead { font-size: clamp(15px, 1.3vw, 25px); color: var(--text); max-width: 96ch; }
+.stage-panel:has(.scenario) .panel-head .kicker-sm { color: var(--text-muted); }
+.scenario .card { background: color-mix(in srgb, var(--panel) var(--scn-card), transparent); }
+
+/* Each act: its picture in a small tile, and a bar that grows at the row's edge on hover and focus. */
+.scn-row { position: relative; transition: background-color 0.15s; grid-template-columns: calc(144px + var(--e) * 9.4) minmax(0, 1fr) auto; }
+.scn-row::before { content: ""; position: absolute; left: 0; top: 18%; bottom: 18%; width: 3px; border-radius: 2px; background: var(--accent-text); transform: scaleY(0); transition: transform 0.15s; }
+.scn-row:is(:hover, :focus-visible)::before { transform: scaleY(1); }
+.scn-act { white-space: nowrap; display: inline-flex; align-items: center; gap: calc(8px + var(--e) * 0.444); }
+.scn-ico { display: inline-flex; flex: none; width: calc(22px + var(--e) * 1.556); height: calc(22px + var(--e) * 1.556); align-items: center; justify-content: center; border-radius: 7px; color: var(--accent-text); background: color-mix(in srgb, var(--accent-text) 13%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-text) 28%, transparent); transition: background-color 0.15s, color 0.15s; }
+.scn-ico svg { width: calc(14px + var(--e) * 0.667); height: calc(14px + var(--e) * 0.667); }
+.scn-row:is(:hover, :focus-visible) .scn-ico { background: var(--accent-text); color: var(--panel); }
+
+/* The figures of the data strip are larger and bolder than its label; the size is the accent. */
+.scn-data { position: relative; overflow: hidden; isolation: isolate; gap: var(--space-2) calc(var(--space-5) + var(--e) * 1.1); background: color-mix(in srgb, var(--panel) var(--scn-card), transparent); }
+.scn-data::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; background: var(--accent-text); opacity: calc(var(--scn-wells) * 0.8); mask-image: linear-gradient(90deg, transparent 22%, #000 72%), url("../assets/scenario-wells.webp"); mask-composite: intersect; -webkit-mask-composite: source-in; mask-repeat: no-repeat; mask-size: 100% 100%, 70% auto; mask-position: 0 0, 100% 62%; }
+.scn-fig { white-space: nowrap; font-size: calc(1em * 1.3); font-weight: 650; color: var(--text); letter-spacing: -0.01em; }
+.scn-data b.scn-fig { font-weight: 800; color: var(--accent-text); }
+
+/* The rows are drawn in from the left, one after the other: a reveal, so the colours of the text never change while axe or a camera looks. */
+@media (prefers-reduced-motion: no-preference) {
+  .scn-list li { animation: scn-wipe 0.55s cubic-bezier(0.2, 0.7, 0.2, 1) both; animation-delay: calc(80ms + var(--i) * 70ms); }
+}
+@media (prefers-reduced-motion: reduce) { .scn-row, .scn-row::before, .scn-ico { transition: none; } }
+@keyframes scn-wipe { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }

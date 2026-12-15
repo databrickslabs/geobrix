@@ -67,3 +67,25 @@ test("on a 1920x1080 stage the block is scaled up and centred: no empty band und
   expect(m.rowFont).toBeGreaterThanOrEqual(22);
   expect(m.stripHeight).toBeGreaterThanOrEqual(90);
 });
+
+test("the figures count up and finish on exactly the chip's numbers", async ({ page }) => {
+  await openApp(page, { hash: "#architecture/0" });
+  const fig = page.locator('.scn-data [data-total="size"]');
+  // While it counts its width is held; at the end the width is let go and the text is the header chip's, to the character.
+  await expect(fig).toHaveText(await page.locator('.data-chip [data-total="size"]').innerText());
+  await expect.poll(() => fig.evaluate((e) => (e as HTMLElement).style.minWidth)).toBe("");
+});
+
+test("under reduced motion the figures are their final text from the first frame", async ({ browser }) => {
+  const ctx = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 1280, height: 720 } });
+  const page = await ctx.newPage();
+  await openApp(page, { hash: "#architecture/0" });
+  const fig = page.locator('.scn-data [data-total="size"]');
+  const chip = await page.locator('.data-chip [data-total="size"]').innerText();
+  await expect(fig).toHaveText(chip, { timeout: 2000 });
+  // Nothing is held and nothing changes after: it never counted.
+  expect(await fig.evaluate((e) => (e as HTMLElement).style.minWidth)).toBe("");
+  await page.waitForTimeout(1500);
+  await expect(fig).toHaveText(chip);
+  await ctx.close();
+});

@@ -17,8 +17,10 @@ const loader: LayerLoader = { load: async (ids) => ({ ids, tilesets, wells: [] }
 
 function fakeController() {
   const hiddenCalls: string[][] = [];
-  const controller: MapController = { apply: () => undefined, moveTo: () => undefined, setGauges: () => undefined, resize: () => undefined, destroy: () => undefined, setHiddenLayers: (ids) => void hiddenCalls.push(ids) };
-  return { controller, hiddenCalls };
+  /** What the map had been told was off at the moment each apply (the drawing of the step's layers) was called. */
+  const hiddenAtApply: string[][] = [];
+  const controller: MapController = { apply: () => void hiddenAtApply.push(hiddenCalls.at(-1) ?? []), moveTo: () => undefined, setGauges: () => undefined, resize: () => undefined, destroy: () => undefined, setHiddenLayers: (ids) => void hiddenCalls.push(ids) };
+  return { controller, hiddenCalls, hiddenAtApply };
 }
 
 let root: Root;
@@ -92,5 +94,19 @@ describe("a step's off layers", () => {
     await act(async () => reset.click());
     expect(chip("change").dataset.hidden).toBeUndefined();
     expect([...container.querySelectorAll("button")].some((b) => b.textContent === "Show all layers")).toBe(false);
+  });
+  test("the map is told what is off before it is told to draw, so an off layer is never added visible, on arrival and on each return", async () => {
+    const { controller, hiddenAtApply } = fakeController();
+    await act(async () => root.render(stage(controller, 1, ["change"])));
+    await flush();
+    expect(hiddenAtApply.length).toBeGreaterThan(0);
+    for (const h of hiddenAtApply) expect(h.some((id) => id.includes("change")), "change is off at every apply").toBe(true);
+    const n = hiddenAtApply.length;
+    // the user switches it on; a new request (away and back) draws it again, and it is off at that apply too
+    await act(async () => chip("change").querySelector<HTMLButtonElement>("button.lg-toggle")!.click());
+    await act(async () => root.render(stage(controller, 2, ["change"])));
+    await flush();
+    expect(hiddenAtApply.length).toBeGreaterThan(n);
+    expect(hiddenAtApply.at(-1)!.some((id) => id.includes("change"))).toBe(true);
   });
 });

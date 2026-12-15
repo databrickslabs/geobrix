@@ -202,16 +202,18 @@ test("the older flight switches off with its handle, and its own map stops askin
 });
 
 test("the 3D terrain switch flattens the ground to 0x under the same camera, and lifts it again", async ({ page }) => {
+  // The ground is eased over frames, and a loaded machine draws them late: run on a CPU slowed six times, and wait for the ease, not for a fixed few seconds.
+  await (await page.context().newCDPSession(page)).send("Emulation.setCPUThrottlingRate", { rate: 6 });
   await openApp(page, { hash: hashOf("ras-terrain"), query: "e2e=1" });
   await expect.poll(() => labels(page), { timeout: 30000 }).toContain("3D terrain");
   const state = () => page.evaluate(() => { const m = (window as unknown as { __strataMap: { getTerrain(): { exaggeration: number } | null; getPitch(): number } }).__strataMap; return { x: m.getTerrain()?.exaggeration ?? null, pitch: m.getPitch() }; });
-  await expect.poll(async () => (await state()).x).toBe(5);
+  await expect.poll(async () => (await state()).x, { timeout: 30000 }).toBe(5);
   const pitch = (await state()).pitch;
   await sw(page, "terrain").click();
-  await expect.poll(async () => (await state()).x, { timeout: 5000 }).toBe(0);
+  await expect.poll(async () => (await state()).x, { timeout: 30000 }).toBe(0);
   expect((await state()).pitch).toBe(pitch);
   await sw(page, "terrain").click();
-  await expect.poll(async () => (await state()).x, { timeout: 5000 }).toBe(5);
+  await expect.poll(async () => (await state()).x, { timeout: 30000 }).toBe(5);
 });
 
 test("with the imagery off the Esri photo goes too, and the theme's gray canvas shows; the footer's Basemap select still chooses", async ({ page }) => {
@@ -314,15 +316,20 @@ for (const theme of ["dark", "light"] as const) {
   });
 }
 
-test("ras-tiles opens with the new ground switched off, so the slope shows: a switch draws it, the next step and back hide it again, Show all layers shows it", async ({ page }) => {
+// The steps that open with the new ground switched off, as it hides what they show: the slope; the bands. Run on a CPU slowed six times, as a loaded machine is: the layer is
+// never visible to the map, not for a frame, so it asks for no tile however late the frames come.
+for (const [step, story] of [["ras-tiles", "slope"], ["ras-bands", "ndvi_2024"]] as const) {
+test(`${step} opens with the new ground switched off, so ${story} shows: a switch draws it, the next step and back hide it again, Show all layers shows it`, async ({ page }) => {
   const w = watch(page);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 6 });
   // The touch rule: a layer that opens off asks for no tile (its archive's header is read for the legend; tiles are ranges past it).
   const asked: string[] = [];
   page.on("request", (r) => { const m = /\/api\/pmtiles\/(\w+)\.pmtiles/.exec(r.url()); if (m && r.headers().range && !/bytes=0-/.test(r.headers().range ?? "")) asked.push(m[1]); });
-  await openApp(page, { hash: hashOf("ras-tiles"), query: "e2e=1" });
+  await openApp(page, { hash: hashOf(step), query: "e2e=1" });
   await expect.poll(() => labels(page), { timeout: 30000 }).toContain("New ground");
-  await expect.poll(() => asked.includes("slope"), { timeout: 30000 }).toBe(true);
-  await page.waitForTimeout(1500);
+  await expect.poll(() => asked.includes(story), { timeout: 60000 }).toBe(true);
+  await page.waitForTimeout(3000);
   expect(asked.filter((a) => a === "change"), "no tile of the new ground is asked for while it is off").toEqual([]);
   const vis = () => page.evaluate(() => (window as unknown as { __strataMap: { getLayoutProperty(id: string, p: string): string | undefined } }).__strataMap.getLayoutProperty("strata-change-fill", "visibility"));
   const chip = page.locator('.legend-chip[data-layer="change"]');
@@ -335,7 +342,7 @@ test("ras-tiles opens with the new ground switched off, so the slope shows: a sw
   };
   // hidden on arrival, and the slope (the point of the step) is not
   await closed();
-  await expect(page.locator('.legend-chip[data-layer="slope"]')).not.toHaveAttribute("data-hidden", "1");
+  await expect(page.locator(`.legend-chip[data-layer="${story}"]`)).not.toHaveAttribute("data-hidden", "1");
   // switched on, it is drawn
   await sw(page, "change").click();
   await expect(chip).not.toHaveAttribute("data-hidden", "1");
@@ -344,9 +351,9 @@ test("ras-tiles opens with the new ground switched off, so the slope shows: a sw
   await expect(page.locator(".map-legend .lg-head")).not.toContainText("hidden");
   // away and back: it is hidden again
   await page.keyboard.press("ArrowRight");
-  await expect(page.locator(".app")).not.toHaveAttribute("data-step", "ras-tiles");
+  await expect(page.locator(".app")).not.toHaveAttribute("data-step", step);
   await page.keyboard.press("ArrowLeft");
-  await expect(page.locator(".app")).toHaveAttribute("data-step", "ras-tiles");
+  await expect(page.locator(".app")).toHaveAttribute("data-step", step);
   await expect.poll(() => labels(page), { timeout: 30000 }).toContain("New ground");
   await closed();
   // Show all layers turns it on
@@ -356,3 +363,4 @@ test("ras-tiles opens with the new ground switched off, so the slope shows: a sw
   await expect(page.getByRole("button", { name: "Show all layers" })).toHaveCount(0);
   expect(w.errors).toEqual([]);
 });
+}

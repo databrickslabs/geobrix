@@ -86,15 +86,17 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
   const host = useRef<HTMLDivElement>(null);
   const [controller, setController] = useState<MapController | null>(null);
   const [applied, setApplied] = useState<LayerState | null>(null);
-  // The layers switched off in the legend, for this step: a new step opens in its own default (all on, but for the layers it names in `off`), so Back never reopens a half-hidden map.
-  const stepOffKey = (off ?? []).join(",");
-  const offRef = useRef<string[]>(off ?? []);
-  offRef.current = off ?? [];
-  const [hidden, setHidden] = useState<string[]>(() => off ?? []);
   const [loadError, setLoadError] = useState<string | null>(null);
   // The layers the step shows, and those its switch can show: all are on the map, and the controls choose which are seen.
   const allLayers = useMemo(() => [...new Set([...layers, ...(layerSwitch ? switchLayers(layerSwitch) : [])])], [layers.join(","), layerSwitch]); // eslint-disable-line react-hooks/exhaustive-deps
   const layersKey = allLayers.join(",");
+  // The layers switched off in the legend, for this step: a new step opens in its own default (all on, but for the layers it names in `off`), so Back never reopens a half-hidden map.
+  // The default is read in the render that has the new step (no effect lags behind it), so the map is told what is off in the same commit as it is told what to draw.
+  const stepOff = off ?? [];
+  const stepKey = `${layersKey}|${requestId}|${stepOff.join(",")}`;
+  const [hiddenState, setHiddenState] = useState<{ key: string; ids: string[] }>(() => ({ key: stepKey, ids: stepOff }));
+  const hidden = hiddenState.key === stepKey ? hiddenState.ids : stepOff;
+  const setHidden = (next: (h: string[]) => string[]) => setHiddenState((prev) => ({ key: stepKey, ids: next(prev.key === stepKey ? prev.ids : stepOff) }));
   // "Clear cache" changes the epoch: the layers are loaded again (the loader has dropped what it held), and the tile sources reload their tiles.
   const epoch = useSyncExternalStore(cacheEpoch.subscribe, cacheEpoch.get);
   const viewRef = useRef(view);
@@ -156,9 +158,6 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
   useEffect(() => {
     telemetry.resetCounts();
   }, [tileSource, fallbackOn, requestId]);
-  useEffect(() => {
-    if (controller && applied) controller.apply(applied, tileSource, theme);
-  }, [controller, applied, tileSource, theme, fallbackOn]);
 
   // The basemap under every layer: gray is the canvas of the theme, imagery and topo are the presenter's choice; a step with the NAIP photo has the Esri photo under it.
   // With the imagery switched off the photo goes with it: the theme's gray canvas shows (the footer's Basemap select still chooses).
@@ -262,7 +261,6 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
   const zoomExact = visible && live ? live.zoom : view.zoom;
   // To the quarter zoom, rounded down: the symbols change slowly with the zoom, and the legend is not redrawn for every frame of a flight.
   const zoomNow = Math.floor(zoomExact * 4) / 4;
-  useEffect(() => setHidden(offRef.current), [layersKey, requestId, stepOffKey]);
   const [collapsed, setCollapsed] = useState(() => {
     try {
       return window.localStorage.getItem("strata-legend") === "collapsed";
@@ -310,6 +308,10 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
   useEffect(() => {
     controller?.setHiddenLayers?.(offKey ? offKey.split(",") : []);
   }, [controller, offKey, applied]);
+  // After the hidden set (above) is handed to the map, so a layer that is off is added hidden, in the same commit.
+  useEffect(() => {
+    if (controller && applied) controller.apply(applied, tileSource, theme);
+  }, [controller, applied, tileSource, theme, fallbackOn]);
 
   return (
     <div
@@ -335,7 +337,7 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
           <BandSwitch sw={layerSwitch} choice={choice} present={(l) => !!(LAYER_DEFS[l]?.tileset && applied.tilesets[LAYER_DEFS[l].tileset as string])} onChoice={setChoice} />
         </div>
       )}
-      <MapLegend entries={entries} tileSource={tileSource} foot={photoUnder && !covered ? PHOTO_BASEMAP_LABEL : undefined} collapsed={collapsed} onCollapse={collapse} onReset={() => setHidden([])} onToggle={(id) => setHidden((h) => (h.includes(id) ? h.filter((x) => x !== id) : [...h, id]))} />
+      <MapLegend entries={entries} tileSource={tileSource} foot={photoUnder && !covered ? PHOTO_BASEMAP_LABEL : undefined} collapsed={collapsed} onCollapse={collapse} onReset={() => setHidden(() => [])} onToggle={(id) => setHidden((h) => (h.includes(id) ? h.filter((x) => x !== id) : [...h, id]))} />
       {visible && <EngineBadge source={tileSource} onSwitch={onTileSource} onRetry={(ids) => controller?.retryTiles?.(ids)} />}
       {past && (
         <p className="map-window-note" role="note" data-window-note>

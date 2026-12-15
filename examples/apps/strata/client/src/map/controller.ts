@@ -243,6 +243,9 @@ export const createMapController: ControllerFactory = async (container, initial)
     for (const [tileset, mode] of sourceMode) {
       const src = map.getSource(tileset) as unknown as { tileSize?: number; minzoom?: number; maxzoom?: number } | undefined;
       if (!src) continue;
+      // A source whose layers are all off (the legend, or the step's own `off`) is not asked for: the map asks for its tiles when a layer is shown, not before.
+      const drawing = (map.getStyle()?.layers ?? []).filter((l) => (l as { source?: string }).source === tileset);
+      if (drawing.length > 0 && drawing.every((l) => map.getLayoutProperty(l.id, "visibility") === "none")) continue;
       const template = tileUrls(mode, tileset)[0];
       for (const t of destinationTiles(dest, { width: cv.clientWidth, height: cv.clientHeight }, { minzoom: src.minzoom ?? 0, maxzoom: src.maxzoom ?? 22, tileSize: src.tileSize ?? 512 })) {
         const [z, x, y] = t.split("/");
@@ -700,7 +703,9 @@ export const createMapController: ControllerFactory = async (container, initial)
       for (const l of wantLayers) {
         // A style layer may name the layers it goes under (`before`, a hint of ours, not part of the style spec): it is added before the first of them that is on the map.
         const { before, ...spec } = l as { before?: string[] } & Record<string, unknown>;
-        map.addLayer(spec as never, before?.find((id) => map.getLayer(id)));
+        // A layer the legend has off (or the step opens with off) is added hidden: it is never visible to the map, so its tiles are not asked for, not even for a frame.
+        const layout = hiddenStyle.includes(spec.id as string) ? { ...(spec.layout as Record<string, unknown> | undefined), visibility: "none" } : spec.layout;
+        map.addLayer({ ...spec, ...(layout ? { layout } : {}) } as never, before?.find((id) => map.getLayer(id)));
       }
       styleIds = wantIds;
       styleTheme = theme;

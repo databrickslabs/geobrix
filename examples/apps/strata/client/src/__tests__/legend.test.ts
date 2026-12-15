@@ -89,6 +89,12 @@ describe("the legend", () => {
     expect(entries("dark", 13, ["slope"])[0].swatches[0]).toMatchObject({ kind: "class", label: "Grade of 10% or more" });
   });
 
+  test("the relief of the two counties says 1 m, and the basin's note names no gap", () => {
+    const aoi = entries("dark", 13, ["relief_aoi_s"])[0];
+    expect(aoi.swatches[0]).toMatchObject({ kind: "ramp", unit: "1 m elevation" });
+    expect(entries("dark", 13, ["relief_basin"])[0].note).not.toMatch(/far south|enlarged/);
+  });
+
   test("a layer the step draws as an outline only has outline symbols, no fill", () => {
     const fills = (o: Partial<Parameters<typeof legendEntries>[1]>) => entries("dark", 15, ["change"], o)[0];
     expect(fills({}).swatches.every((s) => s.kind === "fill")).toBe(true);

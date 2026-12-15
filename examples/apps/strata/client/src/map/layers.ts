@@ -415,7 +415,7 @@ export const LAYER_SWITCHES: Record<string, string> = {
 export const LEGEND_NOTES: Record<string, string> = {
   surface: TEXAS_NOTE,
   screening: `One point for each class a square holds: ${CLASSES_IN_WORDS}.`,
-  relief_basin: "The 10 m elevation, drawn at every zoom; where the 1 m data of a lease or county has no tiles (the far south of Ward) this is what shows, enlarged.",
+  relief_basin: "The 10 m elevation, drawn at every zoom. Over the two counties the 1 m relief lies on top of it.",
   gauges: "A ring marks a new reading.",
   ...LAYER_SWITCHES,
 };

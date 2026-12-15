@@ -145,7 +145,7 @@ function swatchesOf(def: LayerDef, all: StyleLayer[], theme: MapTheme, zoom: num
     } else if (l.type === "circle") {
       out.push({ kind: "point", color: colorsOf(l.paint?.["circle-color"])[0], stroke: colorsOf(l.paint?.["circle-stroke-color"])[0] ?? colorsOf(l.paint?.["circle-color"])[0], radius: numberAt(l.paint?.["circle-radius"], zoom), label: part });
     } else if (l.type === "hillshade") {
-      out.push({ kind: "ramp", stops: [{ at: "shadow", color: colorsOf(l.paint?.["hillshade-shadow-color"])[0] }, { at: "light", color: colorsOf(l.paint?.["hillshade-highlight-color"])[0] }], unit: "10 m elevation", label: part });
+      out.push({ kind: "ramp", stops: [{ at: "shadow", color: colorsOf(l.paint?.["hillshade-shadow-color"])[0] }, { at: "light", color: colorsOf(l.paint?.["hillshade-highlight-color"])[0] }], unit: def.id === "relief_aoi_s" ? "1 m elevation" : "10 m elevation", label: part });
     } else if (l.type === "raster" && raster && !rasterDone) {
       rasterDone = true;
       if (raster.kind === "class") for (const c of raster.classes) out.push({ kind: "class", color: c.color, label: c.label });

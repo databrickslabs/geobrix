@@ -256,7 +256,8 @@ FIXES = {
     "freshness": "run strata_lf_job (land keeps a copy younger than max_age_days, so a second run is quick)",
 }
 
-STATUS_WORD = {"ok": "green", "missing": "red", "unknown": "red", "info": "info"}
+# `warn` is amber: the thing is not as it should be, and the talk still runs (a publisher that is down while the Volume holds a valid copy). It never fails the check.
+STATUS_WORD = {"ok": "green", "warn": "amber", "missing": "red", "unknown": "red", "info": "info"}
 
 
 def preshow_rows(checks):
@@ -269,7 +270,8 @@ def preshow_rows(checks):
         if word == "red":
             lines.append(f"{'':<5}  {''.ljust(width)}  Fix: {c.fix or FIXES.get(c.name, 'see PRESENTER.md')}")
     reds = sum(STATUS_WORD.get(c.status, "red") == "red" for c in checks)
-    lines.append(f"\n{'ALL GREEN' if not reds else f'{reds} RED'}: {len(checks)} checks")
+    ambers = sum(STATUS_WORD.get(c.status, "red") == "amber" for c in checks)
+    lines.append(f"\n{'ALL GREEN' if not reds else f'{reds} RED'}{f', {ambers} AMBER' if ambers else ''}: {len(checks)} checks")
     return "\n".join(lines)
 
 
@@ -513,18 +515,43 @@ def inventory_notes(rows):
     return out
 
 
+def inventory_copies(rows):
+    """`{source: description}` of the copy each inventory row `(source, status, note, fetched_at)` says the Volume holds, for a row that is `fresh` or
+    `stale` (a valid copy); a `missing` row holds none. The description names the copy's age, from `fetched_at` (a time or an ISO string)."""
+    now = datetime.now(timezone.utc)
+    out = {}
+    for source, status, _note, fetched_at in rows:
+        if status not in ("fresh", "stale"):
+            continue
+        when = fetched_at
+        if isinstance(when, str):
+            try:
+                when = datetime.fromisoformat(when.replace("Z", "+00:00"))
+            except ValueError:
+                when = None
+        if isinstance(when, datetime):
+            when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+            days = (now - when).total_seconds() / 86400.0
+            age = f"fetched {days:.1f} days ago" if days >= 1 else f"fetched {days * 24:.0f} hours ago"
+        else:
+            age = "fetched at an unknown time"
+        out[source] = f"a {status} copy ({age})"
+    return out
+
+
 def check_sources(w, spark, cfg):
     """One row per land source: reachable from this workspace (and by which endpoint), or why not and what the Volume holds."""
     from verify import reach
 
     fq = f"{cfg['catalog']}.{cfg['schema']}.inventory"
     try:
-        notes = inventory_notes(run_sql(w, spark, cfg, f"SELECT source, status, note FROM {fq}"))
+        rows = run_sql(w, spark, cfg, f"SELECT source, status, note, fetched_at FROM {fq}")
+        notes, copies = inventory_notes([r[:3] for r in rows]), inventory_copies(rows)
     except Exception:  # noqa: BLE001 - no inventory yet: every source is judged on reach alone
-        notes = {}
+        notes, copies = {}, {}
     out = []
     for source in reach.ENDPOINTS:
-        status, detail = reach.row(source, reach.probe_source(source), notes.get(source, ""))
+        status, detail = reach.row(source, reach.probe_source(source), notes.get(source, ""), copies.get(source, ""))
         fix = (
             f"the land task cannot fetch {source} from this workspace: fetch it where it can and copy raw/{source}/ to this Volume "
             "(lakeflow/README.md, A publisher the workspace cannot reach); the land task adopts a valid copy"

@@ -50,18 +50,20 @@ def classify_tls_error(exc):
     return text[:200]
 
 
-def row(source, results, fallback_note=""):
+def row(source, results, fallback_note="", copy_note=""):
     """`(status, detail)` of a source from the probe of each endpoint (`[(url, stage, evidence)]`, in order) and what the inventory says
-    the last fetch used. Reachable on the first endpoint is ok; on a later one ok, naming the fallback; on none missing."""
+    the last fetch used. Reachable on the first endpoint is ok; on a later one ok, naming the fallback; on none `warn` (amber) when the
+    Volume holds a valid copy (`copy_note` says which and how old; else `fallback_note`), and `missing` (red) only when it holds none."""
     for i, (url, stage, evidence) in enumerate(results):
         if stage == "ok":
             via = "" if i == 0 else f" (fallback {i}: {urlparse(url).hostname}; the publisher failed at {results[0][1]}: {results[0][2]})"
             return "ok", f"reachable: {urlparse(url).hostname} {evidence}{via}" + (f"; {fallback_note}" if fallback_note else "")
     first = results[0] if results else ("", "dns", "no endpoint listed")
     detail = f"unreachable at {first[1]}: {urlparse(first[0]).hostname}: {first[2]}"
-    if fallback_note:
-        detail += f"; the Volume holds {fallback_note}"
-    return ("ok" if fallback_note else "missing"), detail
+    held = copy_note or fallback_note
+    if held:
+        return "warn", detail + f"; the Volume holds {held}"
+    return "missing", detail
 
 
 def probe(url, timeout=20.0):

@@ -281,7 +281,7 @@ def test_a_source_row_names_the_stage_that_failed_or_the_fallback_that_answered(
     gone = reach.row("x", [("https://a.example/x", "tcp", "timed out")])
     assert gone == ("missing", "unreachable at tcp: a.example: timed out")
     kept = reach.row("x", [("https://a.example/x", "tcp", "timed out")], "a fresh copy adopted from the Volume (fetched elsewhere)")
-    assert kept[0] == "ok" and "the Volume holds a fresh copy" in kept[1]
+    assert kept[0] == "warn" and "the Volume holds a fresh copy" in kept[1]
 
 
 def test_a_closed_handshake_reads_as_the_peer_closing_it():
@@ -529,3 +529,48 @@ def test_with_the_app_reachable_the_engines_are_read_and_the_apps_caches_are_emp
     assert [(c.name, c.status) for c in out] == [("app_dbsql", "ok"), ("app_lakebase", "ok")]  # no RT warehouse here; no scale tier here
     assert all(fb == "off" for m, _, fb in sent if m == "GET")  # the fallback is off: a slow engine is a failure, not a Volume tile
     assert sent[-1] == ("POST", "https://strata.example/api/admin/cache/clear", None)
+
+
+# --- a publisher that is down while the Volume holds a valid copy is amber, not red ------------------------------------------------
+
+
+def test_an_unreachable_source_with_a_valid_copy_is_amber_and_names_its_age_and_one_without_is_red():
+    from verify import reach
+
+    down = [("https://a.example/x", "http", "TLSv1.3; HTTP/1.1 404 Not Found")]
+    amber = reach.row("padus_nm", down, "", "a fresh copy (fetched 1.0 days ago)")
+    assert amber[0] == "warn" and "unreachable at http: a.example" in amber[1] and "the Volume holds a fresh copy (fetched 1.0 days ago)" in amber[1]
+    assert reach.row("padus_nm", down)[0] == "missing"
+    assert reach.row("padus_nm", [("https://a.example/x", "ok", "HTTP/1.1 200")], "", "a fresh copy (fetched 1.0 days ago)")[0] == "ok"  # reachable: the copy is not mentioned
+
+
+def test_the_copy_a_row_describes_has_its_age_and_a_missing_row_has_none():
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    iso = (now - timedelta(hours=26)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    got = probes.inventory_copies([("padus_nm", "fresh", "n", iso), ("naip", "stale", "n", now - timedelta(hours=5)), ("emit", "missing", "n", None), ("x", "fresh", "n", None)])
+    assert got["padus_nm"] == "a fresh copy (fetched 1.1 days ago)"
+    assert got["naip"] == "a stale copy (fetched 5 hours ago)"
+    assert "emit" not in got and got["x"] == "a fresh copy (fetched at an unknown time)"
+
+
+def test_an_amber_row_does_not_turn_the_preshow_red_or_fail_it_and_is_counted():
+    checks = [probes.Check("a", "ok", "x"), probes.Check("land:padus_nm", "warn", "unreachable at http: h; the Volume holds a fresh copy (fetched 1.0 days ago)")]
+    out = probes.preshow_rows(checks)
+    assert out.splitlines()[1].startswith("AMBER") and "Fix:" not in out and out.rstrip().endswith("ALL GREEN, 1 AMBER: 2 checks")
+    assert probes.STATUS_WORD["warn"] == "amber"
+
+
+def test_check_sources_reads_the_inventory_for_the_age_of_the_copy(monkeypatch):
+    from verify import reach
+
+    monkeypatch.setattr(reach, "ENDPOINTS", {"padus_nm": ["https://a.example/x"]})
+    monkeypatch.setattr(reach, "probe_source", lambda source, endpoints=None, timeout=20.0: [("https://a.example/x", "http", "TLSv1.3; HTTP/1.1 404 Not Found")])
+    stamp = "2000-01-01T00:00:00.000Z"
+    monkeypatch.setattr(probes, "run_sql", lambda *a, **k: [["padus_nm", "fresh", "rebuilt from the USGS PAD-US 4.1 service", stamp]])
+    (c,) = probes.check_sources(None, None, {"catalog": "c", "schema": "s"})
+    assert c.status == "warn" and "the Volume holds a fresh copy (fetched " in c.detail and "days ago)" in c.detail
+    monkeypatch.setattr(probes, "run_sql", lambda *a, **k: [["padus_nm", "missing", "no copy", None]])
+    (c,) = probes.check_sources(None, None, {"catalog": "c", "schema": "s"})
+    assert c.status == "missing"

@@ -18,7 +18,10 @@ What each endpoint is, as checked on 2026-12-11:
   PAD-US 4.1 service (`edits.nationalmap.gov/arcgis/rest/services/PAD-US/PAD_US_4_1/MapServer/0`, the fee layer, 2,000 records a
   page), federal features only (`Mang_Type = 'FED'`, the only ones silver reads: 65 rows). The BLM surface from the service is the
   same polygon: dissolved it has 229,791 vertices in 4,338 parts and 13,493,896 acres, as from the download. `NOTES` says which route
-  was used.
+  was used. Checked again on 2026-12-15: the item's own listing (`catalog/item/6759abcfd34edfeb8710a004`) now names the file with a
+  `sciencebase.usgs.gov/manager/download/<id>` link, and that link answers 200 with the manager's 4,255-byte sign-in page, not the zip;
+  the `catalog/file/get/<item>?name=<file>` link still answers 404. No public URL serves the file, so the URL is unchanged and the
+  service route stays the one that works.
 - `padus_tx`: the Texas federal land of the same PAD-US 4.1 fee layer, from the service above with `State_Nm = 'TX' AND
   Mang_Type = 'FED'` over the basin window: GeoJSON, EPSG:4326 (the service gives GeoJSON in WGS 84 only), 5 features (BLM, and
   Guadalupe Mountains National Park and Fort Davis National Historic Site of the National Park Service). Public domain (USGS).

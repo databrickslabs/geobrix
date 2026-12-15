@@ -804,7 +804,7 @@ def check_app_engines_warm(w, spark, cfg):
         return Check(
             "app_engines", "info",
             f"the app answered {status} to the job's sign-in, so its engines were not read here. Read them from your machine instead: "
-            f"python examples/apps/strata/scripts/probe_engines.py --profile <profile> --only vector_basin --clear-cache",
+            f"python examples/apps/strata/scripts/probe_engines.py --profile <profile> --only vector_basin,naip,naip_aoi_s --clear-cache",
         )
     engines = [e for e, key in APP_WARM_ENGINES if key is None or cfg.get(key)]
     blocks = list(APP_WARM_BLOCKS)

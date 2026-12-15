@@ -313,3 +313,46 @@ for (const theme of ["dark", "light"] as const) {
     expect(w.errors).toEqual([]);
   });
 }
+
+test("ras-tiles opens with the new ground switched off, so the slope shows: a switch draws it, the next step and back hide it again, Show all layers shows it", async ({ page }) => {
+  const w = watch(page);
+  // The touch rule: a layer that opens off asks for no tile (its archive's header is read for the legend; tiles are ranges past it).
+  const asked: string[] = [];
+  page.on("request", (r) => { const m = /\/api\/pmtiles\/(\w+)\.pmtiles/.exec(r.url()); if (m && r.headers().range && !/bytes=0-/.test(r.headers().range ?? "")) asked.push(m[1]); });
+  await openApp(page, { hash: hashOf("ras-tiles"), query: "e2e=1" });
+  await expect.poll(() => labels(page), { timeout: 30000 }).toContain("New ground");
+  await expect.poll(() => asked.includes("slope"), { timeout: 30000 }).toBe(true);
+  await page.waitForTimeout(1500);
+  expect(asked.filter((a) => a === "change"), "no tile of the new ground is asked for while it is off").toEqual([]);
+  const vis = () => page.evaluate(() => (window as unknown as { __strataMap: { getLayoutProperty(id: string, p: string): string | undefined } }).__strataMap.getLayoutProperty("strata-change-fill", "visibility"));
+  const chip = page.locator('.legend-chip[data-layer="change"]');
+  const closed = async () => {
+    await expect(chip).toHaveAttribute("data-hidden", "1");
+    await expect(chip.locator(".lg-hidden")).toHaveText("hidden");
+    await expect(sw(page, "change")).toHaveAttribute("aria-checked", "false");
+    await expect(page.locator(".map-legend .lg-head")).toContainText("1 hidden");
+    await expect.poll(vis).toBe("none");
+  };
+  // hidden on arrival, and the slope (the point of the step) is not
+  await closed();
+  await expect(page.locator('.legend-chip[data-layer="slope"]')).not.toHaveAttribute("data-hidden", "1");
+  // switched on, it is drawn
+  await sw(page, "change").click();
+  await expect(chip).not.toHaveAttribute("data-hidden", "1");
+  await expect.poll(vis).toBe("visible");
+  await expect.poll(() => asked.includes("change"), { timeout: 20000 }).toBe(true);
+  await expect(page.locator(".map-legend .lg-head")).not.toContainText("hidden");
+  // away and back: it is hidden again
+  await page.keyboard.press("ArrowRight");
+  await expect(page.locator(".app")).not.toHaveAttribute("data-step", "ras-tiles");
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.locator(".app")).toHaveAttribute("data-step", "ras-tiles");
+  await expect.poll(() => labels(page), { timeout: 30000 }).toContain("New ground");
+  await closed();
+  // Show all layers turns it on
+  await page.getByRole("button", { name: "Show all layers" }).click();
+  await expect(chip).not.toHaveAttribute("data-hidden", "1");
+  await expect.poll(vis).toBe("visible");
+  await expect(page.getByRole("button", { name: "Show all layers" })).toHaveCount(0);
+  expect(w.errors).toEqual([]);
+});

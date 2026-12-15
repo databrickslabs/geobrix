@@ -1,5 +1,5 @@
 import { checkTiming } from "../../../server/timing";
-import { LAYER_DEFS } from "../map/layers";
+import { LAYER_DEFS, stepLayers } from "../map/layers";
 import { cardProblems, overviewProblems } from "./hoodCard";
 import { zoomIns, type ActsFile, type DrawerSource, type Explainers } from "./types";
 
@@ -101,6 +101,21 @@ export function validateActs(data: unknown, { explainers, fileExists }: Opts): s
         if (v !== undefined && !(Array.isArray(v) && v.length > 0 && v.every((l) => typeof l === "string" && !!LAYER_DEFS[l]))) problems.push(`${where}: ${key} must be a list of layer ids the map knows`);
       }
       if (s.story && s.context) for (const l of s.story) if (s.context.includes(l)) problems.push(`${where}: ${l} is in both story and context`);
+      if (s.off !== undefined) {
+        if (!(Array.isArray(s.off) && s.off.length > 0 && s.off.every((l) => typeof l === "string"))) problems.push(`${where}: off must be a list of layer ids`);
+        else {
+          // What the step draws: its layers, the lease's, those of its switch, and the pad that goes with the viewshed.
+          const draws = new Set([
+            ...stepLayers(s.layers ?? [], s.lease || s.aoi_switch ? "lease" : undefined, s.view),
+            ...(s.switch?.options ?? []).flatMap((o) => (typeof o?.layer === "string" ? o.layer.split(",") : [])),
+            ...((s.layers ?? []).includes("viewshed") ? ["viewshed_pad"] : []),
+          ]);
+          for (const l of s.off) {
+            if (!draws.has(l)) problems.push(`${where}: off names ${l}, which the step does not draw`);
+            if (s.story?.includes(l)) problems.push(`${where}: ${l} is the story of the step, so it is not switched off`);
+          }
+        }
+      }
       if (s.skim !== undefined && typeof s.skim !== "boolean") problems.push(`${where}: skim must be true or false`);
       if (s.layers !== undefined && !(Array.isArray(s.layers) && s.layers.every((l) => typeof l === "string"))) problems.push(`${where}: layers must be a list of ids`);
       // A card on the GeoBrix side shows the GeoBrix call it stands for: the step has code behind it, in an entry of its own or in a component's tab.

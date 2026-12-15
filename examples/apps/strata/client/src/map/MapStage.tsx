@@ -54,6 +54,8 @@ export interface MapStageProps {
   /** The layers that are the point of the step, and those that are the ground it stands on: the legend groups its entries by them. */
   story?: string[];
   context?: string[];
+  /** Layers the step draws but opens with switched off (acts.yaml `off`): a new step, or coming back to it, starts with these hidden. */
+  off?: string[];
   /** A seam for tests; the real map is loaded on demand. */
   createController?: ControllerFactory;
   reducedMotion?: () => boolean;
@@ -80,12 +82,15 @@ const realController: ControllerFactory = (container, initial) => import("./cont
  * The map under every step. It loads the layers a step names, and applies them only if that step is still the
  * current one when the load finishes: the presenter can step past a slow load, and its layers never land.
  */
-export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark", basemap = "gray", requestId, loader, wellsAoi, gauges = null, visible, dimmed, callout, layerSwitch, outlineOnly, story, context, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
+export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark", basemap = "gray", requestId, loader, wellsAoi, gauges = null, visible, dimmed, callout, layerSwitch, outlineOnly, story, context, off, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
   const host = useRef<HTMLDivElement>(null);
   const [controller, setController] = useState<MapController | null>(null);
   const [applied, setApplied] = useState<LayerState | null>(null);
-  // The layers the presenter has switched off in the legend, for this step: a new step shows them all again, so Back never reopens a half-hidden map.
-  const [hidden, setHidden] = useState<string[]>([]);
+  // The layers switched off in the legend, for this step: a new step opens in its own default (all on, but for the layers it names in `off`), so Back never reopens a half-hidden map.
+  const stepOffKey = (off ?? []).join(",");
+  const offRef = useRef<string[]>(off ?? []);
+  offRef.current = off ?? [];
+  const [hidden, setHidden] = useState<string[]>(() => off ?? []);
   const [loadError, setLoadError] = useState<string | null>(null);
   // The layers the step shows, and those its switch can show: all are on the map, and the controls choose which are seen.
   const allLayers = useMemo(() => [...new Set([...layers, ...(layerSwitch ? switchLayers(layerSwitch) : [])])], [layers.join(","), layerSwitch]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -257,7 +262,7 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
   const zoomExact = visible && live ? live.zoom : view.zoom;
   // To the quarter zoom, rounded down: the symbols change slowly with the zoom, and the legend is not redrawn for every frame of a flight.
   const zoomNow = Math.floor(zoomExact * 4) / 4;
-  useEffect(() => setHidden([]), [layersKey, requestId]);
+  useEffect(() => setHidden(offRef.current), [layersKey, requestId, stepOffKey]);
   const [collapsed, setCollapsed] = useState(() => {
     try {
       return window.localStorage.getItem("strata-legend") === "collapsed";

@@ -88,6 +88,10 @@ describe("validateActs", () => {
     ["a story that names a layer the map does not know", { story: ["nothing"] }, /story must be a list of layer ids/],
     ["a context that is empty", { context: [] }, /context must be a list/],
     ["a layer in both the story and the context", { story: ["wells"], context: ["wells"] }, /wells is in both/],
+    ["an off that is not a list", { off: "change" }, /off must be a list/],
+    ["an off that is empty", { off: [] }, /off must be a list/],
+    ["an off layer the step does not draw", { layers: ["surface"], off: ["wells"] }, /off names wells, which the step does not draw/],
+    ["an off layer that is the story", { layers: ["surface", "wells"], story: ["wells"], off: ["wells"] }, /wells is the story of the step/],
     ["a callout box that is not west, south, east, north", { callout: { text: "x", box: [-103, 32, -104, 33] } }, /callout\.box/],
   ];
 
@@ -118,6 +122,29 @@ describe("validateActs", () => {
       // What the step draws: its layers, the lease's, the switch's, and the pad that goes with the viewshed.
       const draws = new Set([...stepLayers(st.layers!, st.lease || st.aoi_switch ? "lease" : undefined), ...(st.switch ? switchLayers(st.switch) : []), ...(st.layers!.includes("viewshed") ? ["viewshed_pad"] : [])]);
       for (const l of [...(st.story ?? []), ...(st.context ?? [])]) expect(draws.has(l), `${st.id}: ${l} is a layer of the step`).toBe(true);
+    }
+  });
+
+  test("an off layer the step draws and that is not its story is accepted, the lease's contents included", () => {
+    const good = (step: Record<string, unknown>) => ({ acts: [{ ...ok.acts[0], steps: [{ ...ok.acts[0].steps[0], ...step }] }] });
+    const opts = { explainers: {}, fileExists: () => true };
+    expect(validateActs(good({ layers: ["surface", "wells"], story: ["surface"], off: ["wells"] }), opts)).toEqual([]);
+    expect(validateActs(good({ layers: ["surface"], lease: "escarpment", story: ["surface"], off: ["change"], view: { center: [-103.84, 31.9], zoom: 13 } }), opts)).toEqual([]);
+    // from far off (below z12, or tilted) the lease's new ground is not drawn, so there is nothing to switch off
+    expect(validateActs(good({ layers: ["surface"], lease: "escarpment", story: ["surface"], off: ["change"], view: { center: [-103.6, 31.9], zoom: 9 } }), opts).join("\n")).toMatch(/does not draw/);
+  });
+
+  test("ras-tiles opens with the new ground off, and every off layer in the act script is drawn by its step and is not its story", async () => {
+    const { stepLayers } = await import("../map/layers");
+    type S = { id: string; layers?: string[]; lease?: string; aoi_switch?: boolean; story?: string[]; off?: string[]; view?: { zoom: number; pitch?: number } };
+    const steps = acts.acts.flatMap((x: { steps: S[] }) => x.steps) as S[];
+    expect(steps.find((x) => x.id === "ras-tiles")!.off).toEqual(["change"]);
+    for (const st of steps.filter((x) => x.off)) {
+      const draws = stepLayers(st.layers ?? [], st.lease || st.aoi_switch ? "lease" : undefined, st.view);
+      for (const l of st.off!) {
+        expect(draws, `${st.id} draws ${l}`).toContain(l);
+        expect(st.story ?? [], `${st.id}: ${l} is not its story`).not.toContain(l);
+      }
     }
   });
 

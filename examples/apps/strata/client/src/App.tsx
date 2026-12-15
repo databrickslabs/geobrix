@@ -218,6 +218,7 @@ export function App() {
           outlineOnly={step.outline_only}
           story={step.story}
           context={step.context}
+          off={step.off}
         />
         <StrataCtx.Provider value={strata}>
           {step.kind === "architecture" && <ArchitectureStep {...common} />}

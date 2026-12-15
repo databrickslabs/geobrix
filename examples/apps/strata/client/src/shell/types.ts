@@ -112,6 +112,8 @@ export interface Step {
   story?: string[];
   /** The layers that are the ground the step stands on: the legend lists them last, under "Context". A layer the step names in neither list is supporting. */
   context?: string[];
+  /** Layers the step draws but opens with switched off in the legend (a supporting layer that hides the point): the presenter can switch them on, and the step opens with them off again. Never a `story` layer. */
+  off?: string[];
   /** The honest time to land the step, in seconds. The act script must give one; the critical path and the act's minutes come from it. */
   seconds?: number;
 }

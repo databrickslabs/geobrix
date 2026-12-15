@@ -13,8 +13,8 @@
   "parts_max": 4338,
   "invalid_rows": 9,
   "fixes": "federal land only; BLM surface repaired and dissolved into feature blm_surface_nm (st_makevalid, st_union_agg); st_makevalid (9 rows); st_transform 102039 to 4326",
-  "version": 1,
-  "refreshed_at": "2026-12-13T08:43:56.053Z"
+  "version": 2,
+  "refreshed_at": "2026-12-14T05:36:22.030Z"
  },
  {
   "asset_id": "strata.watersheds",
@@ -31,7 +31,92 @@
   "invalid_rows": 0,
   "fixes": "Pecos basin only (HUC 1306, 1307); st_transform 4269 to 4326",
   "version": 1,
-  "refreshed_at": "2026-12-13T08:43:56.053Z"
+  "refreshed_at": "2026-12-14T05:36:22.030Z"
+ },
+ {
+  "asset_id": "strata.padus_tx",
+  "layer": "padus_tx",
+  "table_name": "silver_public_land",
+  "format": "GeoJSON",
+  "source_crs": "EPSG:4326",
+  "source_srid": 4326,
+  "rows": 5,
+  "vertices_p50": 415,
+  "vertices_p95": 1848,
+  "vertices_max": 1848,
+  "parts_max": 69,
+  "invalid_rows": 1,
+  "fixes": "Texas federal land in the basin window; acres as published; st_makevalid (1 rows)",
+  "version": 1,
+  "refreshed_at": "2026-12-14T05:36:22.030Z"
+ },
+ {
+  "asset_id": "strata.nm_trust",
+  "layer": "nm_trust",
+  "table_name": "silver_public_land",
+  "format": "Shapefile",
+  "source_crs": "EPSG:26913",
+  "source_srid": 26913,
+  "rows": 320,
+  "vertices_p50": 56,
+  "vertices_p95": 180,
+  "vertices_max": 317,
+  "parts_max": 12,
+  "invalid_rows": 2,
+  "fixes": "trust surface (OwnCode 0 and 2) in the basin window, dissolved by township, range and beneficiary (st_makevalid, st_union_agg); st_makevalid (2 rows); st_transform 26913 to 4326",
+  "version": 1,
+  "refreshed_at": "2026-12-14T05:36:22.030Z"
+ },
+ {
+  "asset_id": "strata.tx_psf_minerals",
+  "layer": "tx_psf_minerals",
+  "table_name": "silver_public_land",
+  "format": "GeoJSON",
+  "source_crs": "EPSG:3857",
+  "source_srid": 3857,
+  "rows": 4861,
+  "vertices_p50": 6,
+  "vertices_p95": 12,
+  "vertices_max": 123,
+  "parts_max": 2,
+  "invalid_rows": 0,
+  "fixes": "only the tracts whose surface was sold and whose minerals the State kept (LandType 07, 15, 16, 28), acres measured from the geometry (EPSG:5070); st_transform 3857 to 4326",
+  "version": 1,
+  "refreshed_at": "2026-12-14T05:36:22.030Z"
+ },
+ {
+  "asset_id": "strata.tx_psf",
+  "layer": "tx_psf",
+  "table_name": "silver_public_land",
+  "format": "GeoJSON",
+  "source_crs": "EPSG:3857",
+  "source_srid": 3857,
+  "rows": 240,
+  "vertices_p50": 6,
+  "vertices_p95": 20,
+  "vertices_max": 46,
+  "parts_max": 1,
+  "invalid_rows": 0,
+  "fixes": "only the tracts whose surface the State owns (LandType 01-05, 12-14, 17-20), acres measured from the geometry (EPSG:5070); st_transform 3857 to 4326",
+  "version": 1,
+  "refreshed_at": "2026-12-14T05:36:22.030Z"
+ },
+ {
+  "asset_id": "strata.ul_sections",
+  "layer": "ul_sections",
+  "table_name": "silver_public_land",
+  "format": "GeoJSON",
+  "source_crs": "EPSG:3857",
+  "source_srid": 3857,
+  "rows": 410,
+  "vertices_p50": 5,
+  "vertices_p95": 6,
+  "vertices_max": 11,
+  "parts_max": 1,
+  "invalid_rows": 0,
+  "fixes": "acres measured from the geometry (EPSG:5070); st_transform 3857 to 4326",
+  "version": 1,
+  "refreshed_at": "2026-12-14T05:36:22.030Z"
  },
  {
   "asset_id": "strata.roads",
@@ -48,7 +133,7 @@
   "invalid_rows": 0,
   "fixes": "",
   "version": 1,
-  "refreshed_at": "2026-12-13T08:43:56.053Z"
+  "refreshed_at": "2026-12-14T05:36:22.030Z"
  },
  {
   "asset_id": "strata.pipelines",
@@ -65,7 +150,7 @@
   "invalid_rows": 0,
   "fixes": "st_transform 3857 to 4326",
   "version": 1,
-  "refreshed_at": "2026-12-13T08:43:56.053Z"
+  "refreshed_at": "2026-12-14T05:36:22.030Z"
  },
  {
   "asset_id": "strata.wells_tx",
@@ -82,7 +167,7 @@
   "invalid_rows": 0,
   "fixes": "operator named from the RRC wellbore, drilling permit and P-5 files, by API; operator is NULL in 9225 of 70336 rows",
   "version": 1,
-  "refreshed_at": "2026-12-13T08:43:56.053Z"
+  "refreshed_at": "2026-12-14T05:36:22.030Z"
  },
  {
   "asset_id": "strata.wells_nm",
@@ -99,6 +184,6 @@
   "invalid_rows": 0,
   "fixes": "st_transform 4269 to 4326",
   "version": 1,
-  "refreshed_at": "2026-12-13T08:43:56.053Z"
+  "refreshed_at": "2026-12-14T05:36:22.030Z"
  }
 ]

@@ -31,6 +31,21 @@
 .registry { padding: var(--space-3) var(--space-4); }
 .table-wrap { overflow: auto; }
 .registry .is-complex th, .registry .is-complex td { background: color-mix(in srgb, var(--tint-geobrix) 14%, transparent); }
+.registry .data-table th, .registry .data-table td { padding: 3px var(--space-2); }
+.registry .data-table td.fixes { max-width: 150px; }
+@media (min-height: 900px) { .registry .data-table th, .registry .data-table td { padding-top: 7px; padding-bottom: 7px; } .registry .data-table td.fixes { max-width: 260px; } }
+.registry .data-table .from { color: var(--text-muted); font-weight: 400; margin-left: var(--space-2); }
+.registry .data-table .from::before { content: ""; }
+.registry .group-head th, .registry .group-head td { background: var(--panel-2); border-top: 1px solid var(--border-strong); font-weight: 600; color: var(--text); }
+.registry .group-head td:not(.num) { font-weight: 400; color: var(--text-muted); }
+.registry .is-single th, .registry .is-single td { border-top: 1px solid var(--border-strong); }
+.registry .table-group:first-of-type th, .registry .table-group:first-of-type td { border-top: 0; }
+.registry .data-table tbody th.source { padding-left: calc(var(--space-2) + var(--space-5)); font-weight: 400; }
+.registry .data-table tbody th.source code { color: var(--text); font-size: var(--fs-2); }
+.registry .data-table tbody th code.table-name { font-size: var(--fs-2); }
+.stage-panel:has(.registry) .panel-title { max-width: none; font-size: clamp(24px, 2.6vw, 36px); }
+.stage-panel:has(.registry) .panel-lead { max-width: none; }
+.registry .panel-note { color: var(--text-muted); }
 .panel-note { margin: var(--space-3) 0 0; color: var(--text-faint); font-size: var(--fs-1); display: flex; gap: var(--space-2); align-items: center; }
 .chip-recorded { border-style: dashed; }
 

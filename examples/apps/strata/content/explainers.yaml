@@ -36,15 +36,15 @@ reg-formats:
 
 reg-registry:
   headline: "Each source, *generated into a Lakehouse table*"
-  lead: Each source landed in its as-provided format and was generated into a governed Lakehouse table. One row per source shows its table, format, CRS, size and fixes.
+  lead: Each source landed in its as-provided format and was generated into a governed Lakehouse table. Each table heads the sources it was generated from.
   hood:
     why: "Shows which table each source became, from which format and CRS, and what had to be repaired, so a lease decision rests on data whose lineage is known."
-    flow: { in: "6 vector sources in their as-provided formats (shapefile, GeoJSON, GeoParquet and file geodatabase): 20.4 GB and 47.0 M rows in all.", runs: "The bronze and silver stages of the strata pipeline (Lakeflow, serverless) read each source and generate a Lakehouse table from it, repairing bad geometry with st_makevalid.", stored: "One governed table, assets: a row per source with the table it became, its source format and CRS, rows, vertices and repairs (6 rows).", reaches: "The panel runs one SELECT of that table on the SQL warehouse and shows each row; nothing is computed in the browser." }
+    flow: { in: "11 vector sources in their as-provided formats (shapefile, GeoJSON, GeoParquet and file geodatabase): 20.4 GB and 47.0 M rows in all.", runs: "The bronze and silver stages of the strata pipeline (Lakeflow, serverless) read each source and generate a Lakehouse table from it, repairing bad geometry with st_makevalid.", stored: "One governed table, assets: a row per source with the table it became, its source format and CRS, rows, vertices and repairs (11 rows).", reaches: "The panel runs one SELECT of that table on the SQL warehouse and shows each row; nothing is computed in the browser." }
     headline: "One row per source"
     sentence: "A governed table records the Lakehouse table each source became, with its source format, CRS, row count, vertices and repairs."
     side: databricks
     icon: table
-    facts: [{ v: "6", l: "vector sources" }, { v: "229,791", l: "max vertices" }, { v: "2", l: "invalid, repaired" }]
+    facts: [{ v: "11", l: "vector sources" }, { v: "229,791", l: "max vertices" }, { v: "12", l: "invalid, repaired" }]
     docs: https://docs.databricks.com/aws/en/data-governance/unity-catalog/
   claims:
     - text: Unity Catalog is the unified governance layer for data and AI.
@@ -500,12 +500,12 @@ architecture-scenario:
   lead: One region, every kind of spatial data, end to end. The worked example is oil and gas in the Permian Basin.
   hood:
     why: "One governed platform for every spatial asset a field team uses: files, tables, rasters, live readings and an agent over all of it."
-    flow: { in: "Seven counties of the Permian Basin: 213,057 wells, 5 vector layers, 4 raster kinds and 44 live gauges.", runs: "Lakeflow lands and prepares the data; Databricks does the storage, SQL, streaming and serving, and GeoBrix adds the readers and raster functions the product lacks.", stored: "236 GB and 76.1 M rows in Unity Catalog tables, Volume files and tile archives: one governed copy.", reaches: "The map, the SQL warehouse, RT, Lakebase and Genie read that same copy." }
+    flow: { in: "Seven counties of the Permian Basin: 213,057 wells, 10 vector layers, 4 raster kinds and 44 live gauges.", runs: "Lakeflow lands and prepares the data; Databricks does the storage, SQL, streaming and serving, and GeoBrix adds the readers and raster functions the product lacks.", stored: "236 GB and 76.1 M rows in Unity Catalog tables, Volume files and tile archives: one governed copy.", reaches: "The map, the SQL warehouse, RT, Lakebase and Genie read that same copy." }
     headline: "One platform, every spatial asset"
     sentence: "Wells, land, terrain, imagery, methane and live gauges are governed in one catalog and served from one copy."
     side: databricks
     icon: layers
-    facts: [{ v: "213,057", l: "wells" }, { v: "44", l: "gauges" }, { v: "5", l: "vector layers" }, { v: "4", l: "raster kinds" }]
+    facts: [{ v: "213,057", l: "wells" }, { v: "44", l: "gauges" }, { v: "10", l: "vector layers" }, { v: "4", l: "raster kinds" }]
     docs: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
   claims:
     - text: GEOMETRY is generally available, and GEOGRAPHY is in Public Preview.

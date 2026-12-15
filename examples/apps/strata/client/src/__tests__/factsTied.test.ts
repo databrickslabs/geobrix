@@ -86,6 +86,18 @@ describe("the numbers a card states are the tables'", () => {
     expect(said("ras-terrain", "terrain tiles")).toEqual(new Set([n(stat("tiles/terrain.pmtiles").tiles)]));
   });
 
+  test("the registry step: the sources, the biggest polygon, the invalid rows and the size of the vector data it states", () => {
+    const reg = fx("registry");
+    expect(said("reg-registry", "vector sources")).toEqual(new Set([String(reg.length)]));
+    expect(said("reg-registry", "max vertices")).toEqual(new Set([n(Math.max(...reg.map((r) => Number(r.vertices_max))))]));
+    expect(said("reg-registry", "invalid, repaired")).toEqual(new Set([n(reg.reduce((a, r) => a + Number(r.invalid_rows), 0))]));
+    const vector = fx("scale_summary").find((r) => r.act === "all" && r.asset_class === "vector")!;
+    const flow = (explainers["reg-registry"].hood as { flow?: Record<string, string> }).flow!;
+    expect(flow.in).toContain(`${reg.length} vector sources`);
+    expect(flow.in).toContain(`${(Number(vector.bytes) / 1e9).toFixed(1)} GB and ${(Number(vector.rows) / 1e6).toFixed(1)} M rows`);
+    expect(flow.stored).toContain(`(${reg.length} rows)`);
+  });
+
   test("the scenario step: the wells, the gauges, the vector layers and the raster kinds it names, and the platform's size", () => {
     const registryLayers = new Set(fx("registry").map((r) => String(r.layer).replace(/_(tx|nm)$/, "")));
     expect(said("architecture-scenario", "wells")).toEqual(new Set([n(stat("wells").rows)]));

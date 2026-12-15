@@ -145,7 +145,7 @@ export function Registry({ reveal }: DiagramProps) {
           <path id="pRegB" className="draw" pathLength="1" d="M812,230 C 834,218 856,242 876,230" fill="none" stroke="url(#flowReg)" strokeWidth="5" strokeLinecap="round" />
         </g>
         <g className={at(reveal, 2, "reveal r1")}>
-          <rect x="880" y="52" width="330" height="408" rx="16" fill="url(#tileReg)" stroke="#9fc3d6" strokeOpacity=".6" strokeWidth="1.4" filter="url(#shdReg)" />
+          <rect x="880" y="52" width="330" height="420" rx="16" fill="url(#tileReg)" stroke="#9fc3d6" strokeOpacity=".6" strokeWidth="1.4" filter="url(#shdReg)" />
           <text data-keep="1" x="900" y="82" fontSize="16.5" fontWeight="700" fill="#f9f7f4">Registry</text>
           <text data-keep="1" x="972" y="82" fontSize="14" fill="#a7b6ba">· Unity Catalog table</text>
           <rect x="880" y="98" width="330" height="26" fill="#0f1e24" />
@@ -166,13 +166,13 @@ export function Registry({ reveal }: DiagramProps) {
           ))}
           <path d="M890,168 H1200 M890,212 H1200 M890,256 H1200 M890,300 H1200" stroke="#2b4650" strokeWidth="1" />
           <g fontSize="13" fill="#f9f7f4">
-            <rect x="900" y="362" width="152" height="24" rx="12" fill="#0f1e24" stroke="#ff8a73" strokeOpacity=".6" />
-            <text data-keep="1" x="976" y="378.5" textAnchor="middle">source CRS · fixes</text>
-            <rect x="900" y="392" width="210" height="24" rx="12" fill="#0f1e24" stroke="#ff8a73" strokeOpacity=".6" />
-            <text data-keep="1" x="1005" y="408.5" textAnchor="middle">lineage · comments · tags</text>
+            <rect x="900" y="352" width="152" height="24" rx="12" fill="#0f1e24" stroke="#ff8a73" strokeOpacity=".6" />
+            <text data-keep="1" x="976" y="368.5" textAnchor="middle">source CRS · fixes</text>
+            <rect x="900" y="382" width="210" height="24" rx="12" fill="#0f1e24" stroke="#ff8a73" strokeOpacity=".6" />
+            <text data-keep="1" x="1005" y="398.5" textAnchor="middle">lineage · comments · tags</text>
           </g>
-          <text data-keep="1" x="900" y="440" fontSize="14" fill="#a7b6ba">One row per asset. It says what each</text>
-          <text x="900" y="458" fontSize="14" fill="#a7b6ba">file is before anyone draws it.</text>
+          <text data-keep="1" x="900" y="430" fontSize="14" fill="#a7b6ba">One row per asset. It says what each</text>
+          <text x="900" y="448" fontSize="14" fill="#a7b6ba">file is before anyone draws it.</text>
         </g>
 
         <g className="particles">

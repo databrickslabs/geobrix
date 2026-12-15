@@ -1,6 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
 import escarpment from "../../../config/escarpment_aoi.json";
 import hero from "../../../config/hero_aoi.json";
+import { fitBoundsAt } from "../shell/types";
 import { AOI_NAMES, AoiChoice, AOIS, DEFAULT_AOI, stepView, wellsAoiWkt } from "../aoi";
 
 test("the hero is the default and the two presets are named as the data lane names them", () => {
@@ -50,7 +51,7 @@ describe("what a step with the switch shows", () => {
   });
 
   test("a step that frames its own lease with a box keeps that frame for its lease and moves it to the other lease by the distance between them; a drawn area is framed whole", () => {
-    const view = { center: AOIS.escarpment.view.center, zoom: 12.2, fit: { bounds: [-103.93, 31.85, -103.75, 31.95] as [number, number, number, number], maxZoom: 12.6 } };
+    const view = { center: AOIS.escarpment.view.center, zoom: 12.2, fit: { bounds: [-103.93, 31.85, -103.75, 31.95] as [number, number, number, number], maxZoom: 12.6, wide: { minWidth: 1600, bounds: [-103.96, 31.85, -103.75, 31.95] as [number, number, number, number] } } };
     const framed = { id: "ras-tiles", aoi_switch: true, lease: "escarpment" as const, view };
     expect(stepView(framed, "escarpment")).toBe(view);
     const other = stepView(framed, "hero")!;
@@ -60,6 +61,10 @@ describe("what a step with the switch shows", () => {
     expect(other.fit!.bounds[3]).toBeCloseTo(31.95 + dy, 6);
     expect(other.center).toEqual([view.center[0], Math.round((view.center[1] + dy) * 1e6) / 1e6]);
     expect(other.fit!.maxZoom).toBe(12.6);
+    expect(other.fit!.wide!.bounds[0]).toBeCloseTo(-103.96, 6);
+    expect(other.fit!.wide!.bounds[1]).toBeCloseTo(31.85 + dy, 6);
+    expect(fitBoundsAt(other, 1280)).toBe(other.fit!.bounds);
+    expect(fitBoundsAt(other, 1920)).toBe(other.fit!.wide!.bounds);
     expect(stepView(framed, "hero")).toBe(other);
     const drawn = { corners: [], wkt: "", areaKm2: 1, view: { center: [-103.5, 31.5] as [number, number], zoom: 12 } };
     expect(stepView(framed, "escarpment", drawn)).toBe(drawn.view);

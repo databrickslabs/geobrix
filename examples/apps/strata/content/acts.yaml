@@ -295,9 +295,10 @@ acts:
         over_map: true
         aoi_switch: true
         lease: escarpment
-        # Red Bluff Reservoir shows west of the lease, past the dark of the card, with the slope country between them and the lease whole, clear of the legend at both stage sizes.
-        # The box moves with the lease: Lease A is framed the same way (see stepView in aoi.ts). The zoom is the estimate; the map fits the box in the room the card leaves.
-        view: { center: [-103.8425, 31.9], zoom: 12.2, fit: { bounds: [-103.935, 31.85, -103.75, 31.95], maxZoom: 12.6 } }
+        # Red Bluff Reservoir shows west of the lease, past the dark of the card and its scrim, with the slope country between them and the lease whole, clear of the legend at both stage sizes.
+        # The map fits the box in the room the card and its scrim leave (framePadding); on a stage 1600 px wide or more there is room for the whole of the lake's southern bulb, so `wide` reaches further west.
+        # The box moves with the lease: Lease A is framed the same way (see stepView in aoi.ts). The zoom is the estimate.
+        view: { center: [-103.8375, 31.9], zoom: 12.2, fit: { bounds: [-103.93, 31.85, -103.745, 31.95], maxZoom: 12.6, wide: { minWidth: 1600, bounds: [-103.958, 31.85, -103.745, 31.95] } } }
         layers: [imagery, hillshade, slope]
         # What the legend says each layer is to the step: `story` is the point, `context` the ground it stands on, the rest supports.
         story: [slope, imagery]

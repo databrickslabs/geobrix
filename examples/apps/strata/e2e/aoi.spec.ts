@@ -238,8 +238,9 @@ test.describe("drawing an area", () => {
   });
 });
 
-// The stats step frames the slope country between Red Bluff Reservoir and Lease B: the lease whole and clear of the card and the legend, the lake showing past the card,
-// the zoom where the photo is drawn. The box is in acts.yaml; this holds it to the stage sizes of the talk, for either lease.
+// The stats step frames the slope country between Red Bluff Reservoir and Lease B: the lease whole and clear of the card and the legend, the lake showing past the card and its scrim
+// (the dark that fades out beside the card), the zoom where the photo is drawn. The box is in acts.yaml; this holds it to the stage sizes of the talk, for either lease. On the wide
+// stage the box reaches the west shore of the lake's southern bulb; on the narrow one the lake is its eastern part.
 for (const stage of [{ width: 1280, height: 720 }, { width: 1920, height: 1080 }] as const) {
   for (const lease of ["escarpment", "hero"] as const) {
     test(`the stats step shows ${lease === "hero" ? "Lease A" : "Lease B"} whole, clear of the card and the legend, with the lake to its west, at ${stage.width} wide`, async ({ page }) => {
@@ -263,7 +264,7 @@ for (const stage of [{ width: 1280, height: 720 }, { width: 1920, height: 1080 }
           if (r.width > 0) card = Math.max(card, r.right);
         }
         return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys), card, legend: { left: legend.left, top: legend.top, bottom: legend.bottom }, stageW: window.innerWidth, stageH: window.innerHeight, zoom: m.getZoom(), lakeX: m.project([box.lakeLng, box.lakeLat]).x + cv.left };
-      }, { ...aoiFacts(lease).box, lakeLng: -103.925, lakeLat: 31.935 });
+      }, { ...aoiFacts(lease).box, lakeLng: stage.width >= 1600 ? -103.953 : -103.925, lakeLat: 31.935 });
       // Clear of the card on its left and the legend on its right (the legend only reaches the lease where it overlaps it in height).
       expect(g.x0, "the lease is right of the card").toBeGreaterThan(g.card + 12);
       expect(g.y0).toBeGreaterThan(60);
@@ -272,8 +273,8 @@ for (const stage of [{ width: 1280, height: 720 }, { width: 1920, height: 1080 }
       if (overlapsLegendInHeight) expect(g.x1, "the lease is left of the legend").toBeLessThan(g.legend.left - 12);
       // Where the photo is drawn (the layer is "from z11.5").
       expect(g.zoom).toBeGreaterThanOrEqual(11.55);
-      // Lease B: the lake's shore is past the card and its gradient.
-      if (lease === "escarpment") expect(g.lakeX, "the lake shows right of the card").toBeGreaterThan(g.card + 60);
+      // Lease B: the lake is past the card and past its scrim (a quarter strength at 36% of the width, and gone at 42%).
+      if (lease === "escarpment") expect(g.lakeX, "the lake shows right of the scrim").toBeGreaterThan(g.stageW * 0.36);
     });
   }
 }

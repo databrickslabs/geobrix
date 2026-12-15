@@ -159,9 +159,10 @@ function leaseFrame(step: Pick<Step, "id" | "view" | "lease">, aoi: AoiName): Vi
   let v = viewCache.get(key);
   if (!v) {
     const [dx, dy] = [AOIS[aoi].view.center[0] - AOIS[step.lease!].view.center[0], AOIS[aoi].view.center[1] - AOIS[step.lease!].view.center[1]];
-    const [w, s, e, n] = view.fit!.bounds;
     const r = (x: number) => Math.round(x * 1e6) / 1e6;
-    viewCache.set(key, (v = { ...view, center: [r(view.center[0] + dx), r(view.center[1] + dy)], fit: { ...view.fit!, bounds: [r(w + dx), r(s + dy), r(e + dx), r(n + dy)] } }));
+    const move = ([w, s, e, n]: [number, number, number, number]): [number, number, number, number] => [r(w + dx), r(s + dy), r(e + dx), r(n + dy)];
+    const fit = view.fit!;
+    viewCache.set(key, (v = { ...view, center: [r(view.center[0] + dx), r(view.center[1] + dy)], fit: { ...fit, bounds: move(fit.bounds), ...(fit.wide ? { wide: { ...fit.wide, bounds: move(fit.wide.bounds) } } : {}) } }));
   }
   return v;
 }

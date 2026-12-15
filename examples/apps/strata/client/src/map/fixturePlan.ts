@@ -11,7 +11,7 @@
 // the real archive; a tile the real archive has not is recorded as absent.
 
 import { AOI_NAMES, stepView } from "../aoi";
-import { zoomIns, type Act, type Step, type View } from "../shell/types";
+import { fitBoundsAt, zoomIns, type Act, type Step, type View } from "../shell/types";
 import { tileRange, tilesOf, type Bounds } from "./coverage";
 import { LAYER_DEFS, stepLayers } from "./layers";
 import { frameOf } from "./windowNote";
@@ -98,8 +98,9 @@ export function fitZoom(bounds: Bounds, maxZoom: number, width: number, height: 
 /** The centre and zoom a view settles at in a stage. */
 export function settled(v: View, width: number, height: number): { center: [number, number]; zoom: number } {
   if (v.fit) {
-    const [w, s, e, n] = v.fit.bounds;
-    return { center: [(w + e) / 2, (s + n) / 2], zoom: fitZoom(v.fit.bounds, v.fit.maxZoom ?? 15, width, height) };
+    const bounds = fitBoundsAt(v, width);
+    const [w, s, e, n] = bounds;
+    return { center: [(w + e) / 2, (s + n) / 2], zoom: fitZoom(bounds, v.fit.maxZoom ?? 15, width, height) };
   }
   return { center: v.center, zoom: v.zoom };
 }

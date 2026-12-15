@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -6,7 +8,7 @@ import type { Api } from "../api";
 import { AOIS, aoiChoice, drawnAoi } from "../aoi";
 import type { DrawingView, MapController } from "../map/controller";
 import type { LayerLoader } from "../map/loader";
-import { MapStage, framePadding } from "../map/MapStage";
+import { MapStage, SCRIM_FADE, framePadding } from "../map/MapStage";
 import { AoiStats } from "../panels/AoiStats";
 import { AoiSwitch } from "../panels/AoiSwitch";
 import { Engines } from "../panels/Engines";
@@ -253,6 +255,11 @@ describe("the map stage and the draw tool", () => {
 });
 
 describe("the room the explainer panel leaves", () => {
+  test("the scrim stop it frames from is the one in the stylesheet", () => {
+    const css = readFileSync(path.resolve(__dirname, "../styles/shell.css"), "utf8");
+    expect(css).toMatch(new RegExp(`25%, transparent\\) ${SCRIM_FADE * 100}%`));
+  });
+
   const rect = (left: number, right: number) => ({ left, right, width: right - left, top: 0, bottom: 100, height: 100, x: left, y: 0, toJSON: () => ({}) }) as DOMRect;
 
   test("a margin all round, and on the left the right edge of the panel over the map plus the margin", () => {
@@ -262,6 +269,11 @@ describe("the room the explainer panel leaves", () => {
     (document.querySelector(".panel-head") as HTMLElement).getBoundingClientRect = () => rect(51, 422);
     (document.querySelector(".panel-body") as HTMLElement).getBoundingClientRect = () => rect(51, 380);
     expect(framePadding(document.querySelector(".map-canvas"))).toEqual({ top: 28, right: 28, bottom: 28, left: 450 });
+    // The scrim fades out beside the card: the frame starts where it is a quarter strong (36% of the panel's width), when that is further right than the card.
+    (document.querySelector(".stage-panel") as HTMLElement).getBoundingClientRect = () => rect(0, 1280);
+    expect(framePadding(document.querySelector(".map-canvas")).left).toBeCloseTo(0.36 * 1280, 5);
+    (document.querySelector(".stage-panel") as HTMLElement).getBoundingClientRect = () => rect(0, 1000);
+    expect(framePadding(document.querySelector(".map-canvas")).left).toBe(450);
     // A step with no panel over the map keeps the margin only; so does no element at all.
     document.body.innerHTML = `<main class="stage-host"><div class="map-canvas"></div></main>`;
     expect(framePadding(document.querySelector(".map-canvas"))).toEqual({ top: 28, right: 28, bottom: 28, left: 28 });

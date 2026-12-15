@@ -61,7 +61,13 @@ export interface MapStageProps {
   reducedMotion?: () => boolean;
 }
 
-/** The room the map's frame keeps clear: a margin all round, and on the left the explainer panel when one is over the map. */
+/**
+ * Where the scrim of a panel over the map has faded to a quarter of its strength, as a share of the panel's width (the 36% stop of `.stage-panel.over-map` in shell.css; a test keeps the two equal).
+ * Past it the map is as it is drawn, so a frame that is to show the ground has it start there, not at the card's own edge: the card is narrower than its scrim.
+ */
+export const SCRIM_FADE = 0.36;
+
+/** The room the map's frame keeps clear: a margin all round, and on the left the explainer panel when one is over the map: its card and the scrim that fades out beside it. */
 export function framePadding(el: Element | null): Padding {
   const margin = 28;
   const stage = el?.closest(".stage-host");
@@ -71,6 +77,10 @@ export function framePadding(el: Element | null): Padding {
     for (const part of stage.querySelectorAll(".stage-panel.over-map .panel-head, .stage-panel.over-map .panel-body")) {
       const r = part.getBoundingClientRect();
       if (r.width > 0) left = Math.max(left, r.right - edge + margin);
+    }
+    for (const panel of stage.querySelectorAll(".stage-panel.over-map")) {
+      const r = panel.getBoundingClientRect();
+      if (r.width > 0) left = Math.max(left, r.left - edge + SCRIM_FADE * r.width);
     }
   }
   return { top: margin, right: margin, bottom: margin, left };

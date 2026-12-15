@@ -7,9 +7,16 @@ export interface View {
   bearing?: number;
   /**
    * Frame this box [west, south, east, north] in the part of the map the panels leave free, instead of centring on `center` at
-   * `zoom`. `center` and `zoom` stay as the answer when the map cannot measure; `maxZoom` stops a small box zooming in too far.
+   * `zoom`. `center` and `zoom` stay as the answer when the map cannot measure; `maxZoom` stops a small box zooming in too far; `wide` is the box for a stage
+   * `minWidth` px wide or more, which has the room to show more ground than the narrower one.
    */
-  fit?: { bounds: [number, number, number, number]; maxZoom?: number };
+  fit?: { bounds: [number, number, number, number]; maxZoom?: number; wide?: { minWidth: number; bounds: [number, number, number, number] } };
+}
+
+/** The box a view with `fit` frames on a stage `width` px wide: its own, or on a stage as wide as `wide.minWidth` the wider one (a big stage has room for more ground). */
+export function fitBoundsAt(v: View, width: number): [number, number, number, number] {
+  const fit = v.fit!;
+  return fit.wide && width >= fit.wide.minWidth ? fit.wide.bounds : fit.bounds;
 }
 
 /** A screenshot of a Databricks product for a drawer: its file in client/public/img, what it shows, and the label under it. */

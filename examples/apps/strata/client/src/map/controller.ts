@@ -11,7 +11,7 @@ import hero from "../../../config/hero_aoi.json";
 import { clientCaches } from "../cache/registry";
 import { isNearFirst, type Corner, type DrawEvent } from "../draw/machine";
 import type { TileSource } from "../shell/Footer";
-import type { View } from "../shell/types";
+import { fitBoundsAt, type View } from "../shell/types";
 import type { ChangeRow, LayerState, PlumeRow, ScreeningCell, TilesetInfo, ViewshedRow } from "../shared";
 import { BASEMAP_LAYER, BASEMAP_SOURCE, basemapSource, downWarning, Health, makeBasemapProtocol, type BasemapId } from "./basemap";
 import { planCamera, prefersReducedMotion } from "./camera";
@@ -1003,7 +1003,7 @@ export const createMapController: ControllerFactory = async (container, initial)
       // A view with a box is framed in the room the panels leave: the box fits whole, inside the padding.
       let target = view;
       if (view.fit) {
-        const [w, s, e, n] = view.fit.bounds;
+        const [w, s, e, n] = fitBoundsAt(view, map.getCanvas().clientWidth);
         const cam = map.cameraForBounds([[w, s], [e, n]], { padding: padding ?? { top: 28, right: 28, bottom: 28, left: 28 }, maxZoom: view.fit.maxZoom ?? 15 });
         if (cam?.center && typeof cam.zoom === "number") {
           const c = maplibregl.LngLat.convert(cam.center as never);

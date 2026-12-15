@@ -62,6 +62,12 @@ describe("the views that show the AOI", () => {
     expect(s).toBeLessThan(box.s);
     expect(n).toBeGreaterThan(box.n);
     expect(center[0]).toBeCloseTo((w + e) / 2, 3);
+    // On a wide stage the box reaches the west shore of the lake's southern bulb (about 103.955 W) and is otherwise the same.
+    const wide = steps.get("ras-tiles")!.view!.fit!.wide!;
+    expect(wide.minWidth).toBeLessThanOrEqual(1920);
+    expect(wide.minWidth).toBeGreaterThan(1280);
+    expect(wide.bounds[0]).toBeLessThan(-103.955);
+    expect(wide.bounds.slice(1)).toEqual([s, e, n]);
     expect(center[1]).toBeCloseTo((s + n) / 2, 3);
     // The estimate (the answer when the map cannot measure) keeps the step in the zoom where the new pads and the photo are asked for.
     expect(steps.get("ras-tiles")!.view!.zoom).toBeGreaterThanOrEqual(12);

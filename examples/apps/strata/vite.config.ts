@@ -52,6 +52,8 @@ export default defineConfig(({ mode }) => {
       root: __dirname,
       include: ['client/src/**/*.test.{ts,tsx}', 'server/**/*.test.ts'],
       environment: 'node',
+      // The tile protocols keep the tiles they read in one cache for the page; a test starts without what the last one read.
+      setupFiles: ['./client/src/__tests__/setup.ts'],
     },
   };
 });

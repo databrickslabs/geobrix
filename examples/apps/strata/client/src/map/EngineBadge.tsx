@@ -7,7 +7,7 @@ import { FallbackPrompt } from "./FallbackPrompt";
 import { retryDelayMs, WAITABLE, worthAsking } from "./promptWords";
 import { telemetry, type ViewCounts } from "./telemetry";
 
-const msText = (v: number | null): string => (v === null ? "no tiles yet" : `p50 ${v < 10 ? v.toFixed(1) : Math.round(v)} ms`);
+const msText = (v: number | null, cached = 0): string => (v === null ? (cached > 0 ? "no tiles read yet" : "no tiles yet") : `p50 ${v < 10 ? v.toFixed(1) : Math.round(v)} ms`);
 
 /** How many tiles each source served since the counts were reset, in words: `41 Lakehouse RT, 6 Volume (fallback)`. */
 export function countsText(source: TileSource, c: ViewCounts): string {
@@ -19,7 +19,9 @@ export function countsText(source: TileSource, c: ViewCounts): string {
   if (c.failed) parts.push(`${c.failed} with no tile`);
   // The tiles the map asks for around the view (past its edge, other zooms) are read after the ones in it: once there are some, the count says which is which.
   const around = c.around > 0 && parts.length ? ` · ${c.inView} in view, ${c.around} around` : "";
-  return parts.join(", ") + around;
+  // A tile held by this page or answered from the server's cache is in the count above, and is not in the p50: said apart, so nothing is hidden.
+  const held = c.cached > 0 && parts.length ? ` · ${c.cached} from cache` : "";
+  return parts.join(", ") + held + around;
 }
 
 /**
@@ -119,7 +121,7 @@ export function EngineBadge({ source, onSwitch = () => undefined, onRetry = () =
         <span className="eb-label">
           Serving the map: <b>{name.label}</b>
         </span>
-        <span className="eb-stat">{msText(telemetry.p50(source))}</span>
+        <span className="eb-stat">{msText(telemetry.p50(source), telemetry.cached(source))}</span>
         {counts && <span className="eb-counts">{counts}</span>}
         {recorded && <span className="eb-recorded">recorded</span>}
         {source !== "volume" && !fallbackOn && <span className="eb-off">fallback off</span>}

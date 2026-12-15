@@ -4,6 +4,8 @@ import type { TileSource } from "../shell/Footer";
 import { FALLBACK_PARAM, fallbackSetting } from "./engineState";
 import { parseSourceHeader, type TileTelemetry } from "./telemetry";
 import { TilePrefetch } from "./flight";
+import { serving } from "./serving";
+import { copyData, tileCache, tileKey, type TileLru, type TileMeta } from "./tileCache";
 import { priorityInit, priorityOf, priorityOfUrl, type TilePriority } from "./tilePriority";
 
 /**
@@ -27,6 +29,9 @@ export function tileUrls(source: TileSource, tileset: string, epoch: string = ca
 }
 
 export const TILE_URL = /(\d+)\/(\d+)\/(\d+)$/;
+
+/** The cache epoch a tile URL carries, if it has one. */
+const EPOCH_IN_URL = new RegExp(`[?&]${EPOCH_PARAM}=([a-z0-9]+)`);
 
 /** The request header that turns the route's fallback off (server `FALLBACK_HEADER`). */
 export const FALLBACK_HEADER = "x-strata-fallback";
@@ -83,15 +88,27 @@ export class RetryingSource extends FetchSource {
    */
   private head: { data: ArrayBuffer; etag?: string; cacheControl?: string; expires?: string } | null = null;
 
-  /** One read, with the priority of the tile it is for (see `rangePriority`). The reader builds the request's headers before its first wait, so they are the source's only for the call. */
+  /**
+   * Where the tiles begin in the archive (the header's tile data offset); the header and the directories lie before it. A read from here on is a tile: the browser's
+   * HTTP cache must not answer it (the route lets the browser keep a range for ten minutes), or the Volume's speed after a switch would be the browser's.
+   */
+  private tileDataOffset = Number.POSITIVE_INFINITY;
+
+  /** One read, with the priority of the tile it is for (see `rangePriority`). The reader builds the request's headers and its cache mode before its first wait, so they are the source's only for the call. */
   private read(offset: number, length: number, signal?: AbortSignal, etag?: string) {
     const p = signal ? rangePriority.get(signal) : undefined;
-    if (!p || p === "view") return super.getBytes(offset, length, signal, etag);
-    this.setHeaders(new Headers(priorityInit(p).headers));
+    const keptReload = this.mustReload;
+    if (offset >= this.tileDataOffset) this.mustReload = true;
     try {
-      return super.getBytes(offset, length, signal, etag);
+      if (!p || p === "view") return super.getBytes(offset, length, signal, etag);
+      this.setHeaders(new Headers(priorityInit(p).headers));
+      try {
+        return super.getBytes(offset, length, signal, etag);
+      } finally {
+        this.setHeaders(new Headers());
+      }
     } finally {
-      this.setHeaders(new Headers());
+      this.mustReload = keptReload;
     }
   }
 
@@ -103,7 +120,10 @@ export class RetryingSource extends FetchSource {
     for (let n = 0; ; n++) {
       try {
         const got = await this.read(offset, length, signal, etag);
-        if (offset === 0 && !this.head) this.head = got;
+        if (offset === 0 && !this.head) {
+          this.head = got;
+          this.tileDataOffset = tileDataOffsetOf(got.data);
+        }
         return got;
       } catch (e) {
         const busy = e instanceof Error && /^Bad response code: (502|503|504)$/.test(e.message);
@@ -112,6 +132,14 @@ export class RetryingSource extends FetchSource {
       }
     }
   }
+}
+
+/** The tile data offset of a PMTiles v3 header (bytes 56 to 63, little-endian) when `data` starts with one; infinity when it does not, so no read is taken for a tile. */
+export function tileDataOffsetOf(data: ArrayBuffer): number {
+  if (data.byteLength < 64) return Number.POSITIVE_INFINITY;
+  const v = new DataView(data);
+  if (new TextDecoder().decode(new Uint8Array(data, 0, 7)) !== "PMTiles" || v.getUint8(7) !== 3) return Number.POSITIVE_INFINITY;
+  return Number(v.getBigUint64(56, true));
 }
 
 let protocol: Protocol | null = null;
@@ -160,18 +188,52 @@ interface ProtocolParams {
 }
 type ProtocolResult = { data: ArrayBuffer | Uint8Array | null };
 
+/** What the tile protocols need beyond the network: the cache they keep tiles in, and the wait for a change of serving system to be done. Tests give their own. */
+export interface TileCacheDeps {
+  cache?: TileLru;
+  /** Resolves once the server has emptied its tiles after a change of serving system (see serving.ts). */
+  ready?: () => Promise<void>;
+  /** The fallback setting now; the key of a tile has it. */
+  fallbackOn?: () => boolean;
+}
+
+/**
+ * Why a fallback tile may be held: the engine does not make it (or the tileset), which a second ask would not change. A tile the Volume stood in for because the engine
+ * was slow or failed is not held, so a retry (and a step that comes back) asks the engine again.
+ */
+export const STABLE_FALLBACKS: ReadonlySet<string> = new Set(["missing", "unsupported", "not-recorded"]);
+
+/** Whether a tile with this source header may be held: the engine's own, or a stand-in for something it does not make. A tile it failed to give is never held. */
+export function holdable(p: { fallback: string | null; failed: string | null }): boolean {
+  return !p.failed && (!p.fallback || STABLE_FALLBACKS.has(p.fallback));
+}
+
 /**
  * The `strata://<source>/<tileset>/z/x/y` handler: one GET on the tile route. It records the latency and the
  * x-strata-source header, so the footer can say when an engine tile came from the Volume instead.
+ *
+ * A tile this page already read (same source, same fallback setting) is answered from the tile cache, without a request, and recorded as held: it is counted, and it is
+ * not in the p50. A tile the server answered from its own cache (`x-strata-cache: hit`) is recorded the same way. Only a read that reached the engine has a time.
  */
-export function makeEngineProtocol(telemetry: TileTelemetry, origin: () => string, fetchFn: typeof fetch = fetch) {
+export function makeEngineProtocol(telemetry: TileTelemetry, origin: () => string, fetchFn: typeof fetch = fetch, deps: TileCacheDeps = {}) {
+  const cache = deps.cache ?? tileCache;
+  const ready = deps.ready ?? (() => serving.ready());
   return async (params: ProtocolParams, abort?: AbortController, hint?: TilePriority): Promise<ProtocolResult> => {
     const m = ENGINE_URL.exec(params.url);
     if (!m) throw new Error(`bad tile url ${params.url}`);
     const [, source, tileset, z, x, y, epoch, off] = m;
-    const t0 = performance.now();
     // The tiles of the view go first: a tile that is not says so, and the server reads it after them.
     const priority = hint ?? priorityOf(tileset, Number(z), Number(x), Number(y));
+    const key = tileKey(source as TileSource, !off, tileset, z, x, y, epoch ?? "");
+    const held = cache.get(key);
+    if (held) {
+      const { servedBy, fallback, layers, recorded } = held.meta;
+      telemetry.record({ requested: source as TileSource, servedBy, fallback, failed: null, layers, tileset, key: `${z}/${x}/${y}`, ms: 0, priority, recorded, cache: "client" });
+      return { data: held.data === null ? (isRaster(tileset) ? null : new Uint8Array(0)) : held.data.slice(0) };
+    }
+    // A change of serving system has the server empty its tiles first: this read waits for that, and the wait is not part of its time.
+    await ready();
+    const t0 = performance.now();
     const wanted = priorityInit(priority);
     const headers = { ...(off ? { [FALLBACK_HEADER]: "off" } : {}), ...wanted.headers };
     const res = await fetchRetrying(fetchFn, withEpoch(`${origin()}/api/tiles/${source}/${tileset}/${z}/${x}/${y}`, epoch ?? ""), {
@@ -180,28 +242,69 @@ export function makeEngineProtocol(telemetry: TileTelemetry, origin: () => strin
       ...(wanted.priority ? { priority: wanted.priority } : {}),
     });
     const ms = performance.now() - t0;
-    const { servedBy, fallback, failed, layers } = parseSourceHeader(res.headers.get("x-strata-source"));
-    telemetry.record({ requested: source as TileSource, servedBy, fallback, failed, layers, tileset, key: `${z}/${x}/${y}`, ms, priority, recorded: res.headers.get("x-strata-recorded") === "hit" });
+    const parsed = parseSourceHeader(res.headers.get("x-strata-source"));
+    const { servedBy, fallback, failed, layers } = parsed;
+    const recorded = res.headers.get("x-strata-recorded") === "hit";
+    telemetry.record({
+      requested: source as TileSource,
+      servedBy,
+      fallback,
+      failed,
+      layers,
+      tileset,
+      key: `${z}/${x}/${y}`,
+      ms,
+      priority,
+      recorded,
+      ...(res.headers.get("x-strata-cache") === "hit" ? { cache: "server" as const } : {}),
+    });
+    const meta: TileMeta = { servedBy, fallback, layers, recorded, tileset, key: `${z}/${x}/${y}` };
     // An empty tile is answered as the pmtiles protocol answers a tile its archive does not hold: an empty vector tile, and for an image or an elevation tile no tile (never an
     // image of our own: the one that stood here was a half-opaque blue pixel, and drew a blue band past the edge of the data on every engine but the Volume).
-    if (res.status === 204) return { data: isRaster(tileset) ? null : new Uint8Array(0) };
+    if (res.status === 204) {
+      if (holdable(parsed)) cache.set(key, { data: null, meta });
+      return { data: isRaster(tileset) ? null : new Uint8Array(0) };
+    }
     if (!res.ok) throw new Error(`tile ${res.status}`);
-    return { data: await res.arrayBuffer() };
+    const data = await res.arrayBuffer();
+    if (holdable(parsed)) cache.set(key, { data: copyData(data), meta });
+    return { data };
   };
 }
 
-/** Wraps a pmtiles protocol handler to time each tile read for the telemetry. */
+/**
+ * Wraps a pmtiles protocol handler to time each tile read for the telemetry, and to keep the tiles it read (see makeEngineProtocol). A tile read again is answered
+ * from the cache and recorded as held, with no time; the header and directory reads of an archive are not tiles and pass through.
+ */
 export function timedVolumeProtocol(
   inner: (params: ProtocolParams, abort: AbortController) => Promise<ProtocolResult>,
   telemetry: TileTelemetry,
+  deps: TileCacheDeps = {},
 ) {
+  const cache = deps.cache ?? tileCache;
+  const ready = deps.ready ?? (() => serving.ready());
+  const fallbackOn = deps.fallbackOn ?? (() => fallbackSetting.get());
   return async (params: ProtocolParams, abort: AbortController, hint?: TilePriority): Promise<ProtocolResult> => {
-    const isTile = TILE_URL.test(params.url);
+    const at = TILE_URL.exec(params.url);
+    const isTile = at !== null;
     const priority = hint ?? (isTile ? priorityOfUrl(params.url) : "view");
-    if (isTile) rangePriority.set(abort.signal, priority);
+    const tileset = /\/([a-z0-9_]+)\.pmtiles/.exec(params.url)?.[1];
+    const key = at && tileset ? tileKey("volume", fallbackOn(), tileset, at[1], at[2], at[3], EPOCH_IN_URL.exec(params.url)?.[1] ?? "") : null;
+    if (key) {
+      const held = cache.get(key);
+      if (held) {
+        telemetry.record({ requested: "volume", servedBy: "volume", fallback: null, tileset, ms: 0, priority, cache: "client" });
+        return { data: held.data === null ? new Uint8Array(0) : held.data.slice(0) };
+      }
+    }
+    if (isTile) {
+      rangePriority.set(abort.signal, priority);
+      await ready();
+    }
     const t0 = performance.now();
     const out = await inner(params, abort);
-    if (isTile) telemetry.record({ requested: "volume", servedBy: "volume", fallback: null, tileset: /\/([a-z0-9_]+)\.pmtiles/.exec(params.url)?.[1], ms: performance.now() - t0, priority });
+    if (isTile) telemetry.record({ requested: "volume", servedBy: "volume", fallback: null, tileset, ms: performance.now() - t0, priority });
+    if (key) cache.set(key, { data: copyData(out.data as ArrayBuffer | ArrayBufferView | null), meta: { servedBy: "volume", fallback: null, layers: null, recorded: false, tileset } });
     return out;
   };
 }

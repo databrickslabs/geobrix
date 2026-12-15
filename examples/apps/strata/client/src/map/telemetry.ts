@@ -1,3 +1,4 @@
+import { clientCaches } from "../cache/registry";
 import type { TileSource } from "../shell/Footer";
 import type { TilePriority } from "./tilePriority";
 
@@ -19,6 +20,11 @@ export interface TileSample {
   recorded?: boolean;
   /** How soon the map wanted the tile when it asked: in the view it shows, or around it (the neighbours, other zooms). Absent: in view. */
   priority?: TilePriority;
+  /**
+   * The tile was not read from the serving system: this page held it (`client`, see tileCache.ts) or the app server answered from its own cache (`server`, the
+   * `x-strata-cache: hit` header). It is counted as a tile and shown apart, and it is never in the p50: that is the speed of the system, not of a cache.
+   */
+  cache?: "client" | "server";
 }
 
 export interface ParsedSource {
@@ -48,12 +54,14 @@ export interface ViewCounts {
   /** Tilesets that fell back or failed, with the reason of the latest. */
   tilesets: Record<string, string>;
   recorded: number;
+  /** Of the tiles asked for: those held by this page or answered from the server's cache, not read from the serving system. */
+  cached: number;
   /** Of the tiles asked for: those of the view the map shows, and those around it (the neighbours past the edge, other zooms) that are read after them. */
   inView: number;
   around: number;
 }
 
-const emptyCounts = (): ViewCounts => ({ asked: 0, servedBy: {}, fallbacks: 0, failed: 0, reasons: {}, tilesets: {}, recorded: 0, inView: 0, around: 0 });
+const emptyCounts = (): ViewCounts => ({ asked: 0, servedBy: {}, fallbacks: 0, failed: 0, reasons: {}, tilesets: {}, recorded: 0, cached: 0, inView: 0, around: 0 });
 
 /** A tile of the selected source that was not served by it: the tileset and why (`timeout`, `error`, `missing`, `unsupported`, `unconfigured`). */
 export interface Unserved {
@@ -76,7 +84,10 @@ export interface TilesetSource {
 
 /** What the viewer saw: the latency of the tiles the map asked for, per source, the counts since the last reset, and the latest fallback. */
 export class TileTelemetry {
+  /** The time of each tile the serving system itself read (a network read that was no cache's answer): what the p50 is of. */
   private samples: Record<TileSource, number[]> = { volume: [], dbsql: [], rt: [], lakebase: [] };
+  /** The tiles answered from a cache since the samples were last reset: said beside the p50, never in it. */
+  private cachedSince: Record<TileSource, number> = { volume: 0, dbsql: 0, rt: 0, lakebase: 0 };
   private last: Partial<Record<TileSource, TileSample>> = {};
   private counts: Record<TileSource, ViewCounts> = { volume: emptyCounts(), dbsql: emptyCounts(), rt: emptyCounts(), lakebase: emptyCounts() };
   private byTileset = new Map<string, TilesetSource>();
@@ -90,10 +101,13 @@ export class TileTelemetry {
 
   record(sample: TileSample): void {
     const s = this.samples[sample.requested];
-    if (!sample.failed) s.push(sample.ms);
+    const c = this.counts[sample.requested];
+    if (sample.cache) {
+      this.cachedSince[sample.requested] += 1;
+      c.cached += 1;
+    } else if (!sample.failed) s.push(sample.ms);
     if (s.length > this.window) s.shift();
     this.last[sample.requested] = sample;
-    const c = this.counts[sample.requested];
     c.asked += 1;
     const by = sample.failed ? "none" : sample.servedBy;
     c.servedBy[by] = (c.servedBy[by] ?? 0) + 1;
@@ -120,8 +134,14 @@ export class TileTelemetry {
     for (const l of this.listeners) l();
   }
 
+  /** How many tiles the p50 of the source is of: the ones the serving system read. */
   count(source: TileSource): number {
     return this.samples[source].length;
+  }
+
+  /** How many tiles of the source were answered from a cache (this page's, or the server's) since its times were last reset. */
+  cached(source: TileSource): number {
+    return this.cachedSince[source];
   }
 
   p50(source: TileSource): number | null {
@@ -176,9 +196,23 @@ export class TileTelemetry {
     for (const l of this.listeners) l();
   }
 
+  /** Starts the times of a source (all, without one) again: a new selection of the serving system is timed from its first tile. */
+  resetSamples(source?: TileSource): number {
+    let n = 0;
+    for (const k of Object.keys(this.samples) as TileSource[]) {
+      if (source && k !== source) continue;
+      n += this.samples[k].length + this.cachedSince[k];
+      this.samples[k] = [];
+      this.cachedSince[k] = 0;
+      delete this.last[k];
+    }
+    this.version += 1;
+    for (const l of this.listeners) l();
+    return n;
+  }
+
   reset(): void {
-    this.samples = { volume: [], dbsql: [], rt: [], lakebase: [] };
-    this.last = {};
+    this.resetSamples();
     this.resetCounts();
   }
 
@@ -193,3 +227,6 @@ export class TileTelemetry {
 }
 
 export const telemetry = new TileTelemetry();
+
+// "Clear cache" starts the times again too: the p50 after it is of the tiles read after it.
+clientCaches.register("map.tile-timings", "the tile times the footer's p50 is of, and the count of tiles answered from a cache", () => telemetry.resetSamples(), { fixed: true });

@@ -12,7 +12,7 @@ import type { Act } from "../shell/types";
 
 const a: Act = { id: "a", title: "A", minutes: 1, steps: [{ id: "s", kind: "map", title: "s" }] };
 
-function render(props: { tileFallback?: string | null; tileP50?: number | null; tileSource?: "volume" | "rt" }) {
+function render(props: { tileFallback?: string | null; tileP50?: number | null; tileCached?: number; tileSource?: "volume" | "rt" }) {
   const el = document.createElement("div");
   const root = createRoot(el);
   const picked: string[] = [];
@@ -28,6 +28,16 @@ test("the footer shows the fallback badge when the route served the Volume inste
   const { el } = render({ tileSource: "rt", tileFallback: "timeout", tileP50: 1511 });
   expect(el.querySelector(".badge-fallback")?.textContent).toBe("served from Volume · timeout");
   expect(el.querySelector(".tile-lat")?.textContent).toMatch(/^p50 1511 ms/);
+});
+
+test("the p50 says how many tiles came from a cache and are not in it, so nothing is hidden", () => {
+  const { el } = render({ tileSource: "rt", tileP50: 9, tileCached: 40 });
+  expect(el.querySelector(".tile-p50")?.textContent).toBe("p50 9.0 ms · 40 from cache");
+  // with nothing but cached tiles there is no median to show, and the line says so
+  const none = render({ tileSource: "rt", tileP50: null, tileCached: 12 });
+  expect(none.el.querySelector(".tile-p50")?.textContent).toBe("no tiles read yet · 12 from cache");
+  // and with none cached the words are as they were
+  expect(render({ tileSource: "rt", tileP50: 9 }).el.querySelector(".tile-p50")?.textContent).toBe("p50 9.0 ms");
 });
 
 test("with no fallback and no tiles read yet it shows neither", () => {

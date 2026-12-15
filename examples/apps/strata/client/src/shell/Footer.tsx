@@ -39,6 +39,8 @@ interface Props {
   onBasemap?: (b: BasemapChoice) => void;
   /** The median latency of the tiles the map read from the selected source, in ms. */
   tileP50?: number | null;
+  /** How many tiles since the source was selected came from a cache (this page's, or the server's) and are not in the p50. */
+  tileCached?: number;
   /** Why the latest tile of the selected source came from the Volume instead, when it did. */
   tileFallback?: string | null;
   showTimer: boolean;
@@ -51,7 +53,7 @@ interface Props {
 /** The tile sources as a phrase, "the Volume, the warehouse, RT or Lakebase": what `{tile sources}` stands for in the copy of a step's overview. */
 export const TILE_SOURCES_IN_WORDS = ((w: string[]) => `${w.slice(0, -1).join(", ")} or ${w[w.length - 1]}`)(TILE_SOURCES.map((t) => SOURCE_WORDS[t.id]));
 
-export function Footer({ acts, act, step, reveal = 0, live, recordingName = null, onLive, tileSource, onTileSource, basemap = "gray", onBasemap = () => undefined, tileP50 = null, tileFallback = null, showTimer, fixtures = false, onGoto }: Props) {
+export function Footer({ acts, act, step, reveal = 0, live, recordingName = null, onLive, tileSource, onTileSource, basemap = "gray", onBasemap = () => undefined, tileP50 = null, tileCached = 0, tileFallback = null, showTimer, fixtures = false, onGoto }: Props) {
   const seconds = useSyncExternalStore(clock.subscribe, clock.get);
   const tileSize = useSize("tile");
   // The timer paces against the critical path: every step that is not skim.
@@ -133,9 +135,12 @@ export function Footer({ acts, act, step, reveal = 0, live, recordingName = null
             ))}
           </select>
         </label>
-        {tileP50 !== null && (
-          <span className="tile-lat" title="Median time of the tiles the map read from this source">
-            p50 {tileP50 < 10 ? tileP50.toFixed(1) : Math.round(tileP50)} ms
+        {(tileP50 !== null || tileCached > 0) && (
+          <span className="tile-lat" title={`Median time of the tiles the map read from this source since it was selected. A tile held by this page, or answered from the server's cache, is not read from the source: it is counted apart and is not in the median.`}>
+            <span className="tile-p50">
+              {tileP50 !== null ? `p50 ${tileP50 < 10 ? tileP50.toFixed(1) : Math.round(tileP50)} ms` : "no tiles read yet"}
+              {tileCached > 0 && <span className="tile-cached" data-cached={tileCached}> · {tileCached} from cache</span>}
+            </span>
             <span className="size" data-size="tile">{tileSize}</span>
           </span>
         )}

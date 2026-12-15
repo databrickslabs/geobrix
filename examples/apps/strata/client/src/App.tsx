@@ -10,6 +10,7 @@ import { fetchTilesetInfo, makeLayerLoader } from "./map/loader";
 import { warmArchives } from "./map/pmtilesSource";
 import { gaugePolling, useGauges } from "./map/useGauges";
 import { MapStage } from "./map/MapStage";
+import { serving } from "./map/serving";
 import { telemetry } from "./map/telemetry";
 import { analyticsClient, LIVE_BASE, LIVE_KEYS, recordedClient, routedClient, switchingClient, withDefaults } from "./queries/client";
 import { recorded } from "./queries/recorded";
@@ -66,6 +67,14 @@ export function App() {
   const [basemap, setBasemap] = useState<BasemapChoice>(() => readBasemap());
   const [skim, setSkim] = useState(() => readSkim());
   const [tileSource, setTileSource] = useState<TileSource>("volume");
+  // A new Tiles source starts the reading again (the page's held tiles, the times, the server's tiles for it); a step change does not. See map/serving.ts.
+  const chooseSource = useCallback((s: TileSource) => {
+    serving.select(s);
+    setTileSource(s);
+  }, []);
+  useEffect(() => {
+    serving.boot("volume");
+  }, []);
   // A local fixture run: its tilesets are sample windows. A deployed app reads whole archives from the Volume, so this stays false there.
   const [fixtures, setFixtures] = useState(false);
   useEffect(() => {
@@ -204,7 +213,7 @@ export function App() {
           view={camera}
           layers={layers}
           tileSource={tileSource}
-          onTileSource={setTileSource}
+          onTileSource={chooseSource}
           theme={theme}
           basemap={basemap}
           requestId={state.requestId}
@@ -239,10 +248,11 @@ export function App() {
         recordingName={rec.name}
         onLive={() => void recording.toggle()}
         tileSource={tileSource}
-        onTileSource={setTileSource}
+        onTileSource={chooseSource}
         basemap={basemap}
         onBasemap={setBasemap}
         tileP50={telemetry.p50(tileSource)}
+        tileCached={telemetry.cached(tileSource)}
         tileFallback={telemetry.fallback(tileSource)}
         showTimer={showTimer}
         fixtures={fixtures}

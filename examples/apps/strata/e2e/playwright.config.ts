@@ -12,6 +12,8 @@ export const PORT = Number(process.env.STRATA_E2E_PORT) || 3112;
 /** Two more servers for the optional private step: the same file (a made-up one, written to a temp folder, never to content/private), with the flag on and with it off. */
 export const PRIVATE_ON_PORT = PORT + 1;
 export const PRIVATE_OFF_PORT = PORT + 2;
+/** A server of its own for the serving-system checks (tilecache.spec.ts): they read what the server's tile caches hold, which another spec's tiles must not fill. */
+export const SERVING_PORT = PORT + 3;
 const privateDir = path.join(tmpdir(), "strata-e2e-private");
 mkdirSync(privateDir, { recursive: true });
 writeFileSync(
@@ -99,6 +101,20 @@ export default defineConfig({
         STRATA_RECORDINGS_DIR: path.join(here, "fixtures", "recording"),
         STRATA_PRIVATE_DIR: privateDir,
         STRATA_PRIVATE_CONTENT: "0",
+      },
+    },
+    {
+      command: "pnpm exec tsx server/dev/devServer.ts",
+      cwd: app,
+      url: `http://localhost:${SERVING_PORT}/api/strata/config`,
+      reuseExistingServer: false,
+      timeout: 60_000,
+      env: {
+        PORT: String(SERVING_PORT),
+        STRATA_STATIC: "dist/client",
+        STRATA_REHEARSAL: "1",
+        STRATA_FAKE_BATCH: "1",
+        STRATA_RECORDINGS_DIR: path.join(here, "fixtures", "recording"),
       },
     },
   ],

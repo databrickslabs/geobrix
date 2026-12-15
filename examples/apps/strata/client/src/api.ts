@@ -164,3 +164,14 @@ export function makeCacheApi(fetchFn: Fetch = (...a) => fetch(...a)) {
 
 export type CacheApi = ReturnType<typeof makeCacheApi>;
 export const cacheApi: CacheApi = makeCacheApi();
+
+/** The serving system's call, apart from the panels' `Api`: made when the footer's Tiles source or the fallback switch changes (see map/serving.ts). */
+export function makeServingApi(fetchFn: Fetch = (...a) => fetch(...a)) {
+  return {
+    /** Empties the tiles the app server holds for one source, so its next tiles are read from it. The archives' headers and directories are kept. */
+    evict: (source: string, signal?: AbortSignal) => call<{ ok: boolean; source: string; evicted: number }>(fetchFn, "POST", `/api/admin/serving/${source}/evict`, {}, signal),
+  };
+}
+
+export type ServingApi = ReturnType<typeof makeServingApi>;
+export const servingApi: ServingApi = makeServingApi();

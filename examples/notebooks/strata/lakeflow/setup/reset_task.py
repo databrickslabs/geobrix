@@ -2,9 +2,9 @@
 
 Three steps, run side by side, each printed with its time:
 
-1. `telemetry`  delete the readings the app sent from `telemetry_raw` (`ingested_at IS NOT NULL`; the producer always sends it), so
-                the live dots are dark until the replay starts. The gauge history the setup seeded (`ingested_at` NULL) stays, and
-                with it the trends in `gauges_latest`.
+1. `telemetry`  delete the readings the app sent from `telemetry_raw` (`ingested_at IS NOT NULL`, and no `origin` in the payload: the
+                backfill of the scale run is sent with `ingested_at` too, and carries `origin`), so the live dots are dark until the replay
+                starts. The gauge history the setup seeded (`ingested_at` NULL) and the backfill stay, and with them the trends in `gauges_latest`.
 2. `lakebase`   delete every saved area and annotation (`saved_aoi`, `annotation`, in `public` or in lakebase_schema).
 3. `replay`     stop the app's replay, if one is running, so the next start sends the file from its first line. The replay lives in
                 the app process; this asks the app (`/api/replay/stop`) with the job's token. Where the app does not accept that token
@@ -44,8 +44,8 @@ def _add_bundle_dirs():
 
 
 def telemetry_sql(catalog, schema):
-    """The readings the app sent; the seeded history (ingested_at NULL) is kept."""
-    return f"DELETE FROM {catalog}.{schema}.telemetry_raw WHERE ingested_at IS NOT NULL"
+    """The readings the app sent. Kept: the seeded history (ingested_at NULL) and the USGS backfill (it is sent with ingested_at, and its payload has `origin`)."""
+    return f"DELETE FROM {catalog}.{schema}.telemetry_raw WHERE ingested_at IS NOT NULL AND payload:origin::string IS NULL"
 
 
 # a step that did what it could and left the presenter one thing to check: printed NOTE, not RED, and the task does not fail

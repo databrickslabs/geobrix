@@ -145,7 +145,12 @@ def test_the_seed_takes_the_newest_replay_file_and_marks_its_rows_as_not_sent():
 
 
 def test_the_reset_deletes_only_what_the_app_sent_and_every_saved_area():
-    assert reset_task.telemetry_sql("c", "s") == "DELETE FROM c.s.telemetry_raw WHERE ingested_at IS NOT NULL"
+    sql = reset_task.telemetry_sql("c", "s")
+    assert sql == "DELETE FROM c.s.telemetry_raw WHERE ingested_at IS NOT NULL AND payload:origin::string IS NULL"
+    # the backfill (tens of millions of rows) is sent with ingested_at and an origin in its payload: a reset must never delete it
+    from ingest import usgs_backfill
+
+    assert usgs_backfill.ORIGIN and "origin" in sql
     # annotations first: they reference the saved areas
     assert reset_task.PG_RESET == ("DELETE FROM public.annotation", "DELETE FROM public.saved_aoi")
 

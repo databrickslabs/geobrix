@@ -21,3 +21,14 @@ for (const act of acts) {
     }
   });
 }
+
+// The recording holds scale_summary as the warehouse sends it (`measured_at` is Arrow Timestamp(MICROSECOND), not text): the hover says the day,
+// and the tooltip shows the line (it once kept the first three lines and dropped this fourth).
+test("the chip's hover says the day the scale run processed the data", async ({ page }) => {
+  await openApp(page, { hash: hashOf(steps()[0].id), query: "e2e=1" });
+  const chip = page.locator(".data-chip");
+  await expect(chip).toHaveAttribute("data-tip", /Processed in the scale run, \d{1,2} [A-Z][a-z]{2} \d{4}/);
+  await chip.hover();
+  await expect(page.locator("#strata-tip")).toHaveAttribute("data-open", "1");
+  await expect(page.locator("#strata-tip .tip-value").last()).toHaveText(/^Processed in the scale run, \d{1,2} [A-Z][a-z]{2} \d{4}$/);
+});

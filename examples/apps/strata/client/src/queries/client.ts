@@ -1,4 +1,4 @@
-import { tableFromIPC } from "apache-arrow";
+import { DataType, TimeUnit, tableFromIPC } from "apache-arrow";
 import { inRings, wktRings } from "../../../server/aoiGeometry";
 
 export type Row = Record<string, unknown>;
@@ -28,17 +28,34 @@ export function typed(value: string | number): { __sql_type: string; value: stri
   return { __sql_type: Number.isInteger(value) ? "INT" : "DOUBLE", value: String(value) };
 }
 
-/** Arrow cells to plain values: BIGINT to number, Date to ISO text, nulls kept. */
+/** Ticks in one millisecond for the sub-second Arrow time units (a SECOND tick is a thousand milliseconds, handled apart). */
+const TICKS_PER_MS: Record<number, bigint> = { [TimeUnit.MILLISECOND]: 1n, [TimeUnit.MICROSECOND]: 1000n, [TimeUnit.NANOSECOND]: 1000000n };
+
+/**
+ * A Timestamp or Date cell as ISO-8601 text in UTC; null when it is not a time. apache-arrow's `get` hands a Timestamp or Date back as epoch
+ * milliseconds whatever the field's unit (a Databricks TIMESTAMP is MICROSECOND, a DATE is DAY), so a number is milliseconds; a bigint (a raw
+ * tick count) is scaled by the field's unit.
+ */
+function timeText(v: unknown, unit: number): string | null {
+  const ms = typeof v === "bigint" ? (unit === TimeUnit.SECOND ? Number(v) * 1000 : Number(v / (TICKS_PER_MS[unit] ?? 1n))) : v instanceof Date ? v.getTime() : typeof v === "number" ? v : NaN;
+  const d = new Date(ms);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+/** Arrow cells to plain values: BIGINT to number, Timestamp and Date to ISO-8601 text (UTC), nulls kept. */
 export function arrowRows(ipc: Uint8Array, columnNames?: string[]): Row[] {
   const table = tableFromIPC(ipc);
   const names = columnNames && columnNames.length === table.schema.fields.length ? columnNames : table.schema.fields.map((f) => f.name);
   const cols = table.schema.fields.map((_f, i) => table.getChildAt(i));
+  // The fields that carry a time, with the unit of each (a DATE has none: its cells are milliseconds).
+  const units = table.schema.fields.map((f) => (DataType.isTimestamp(f.type) ? (f.type as { unit: number }).unit : DataType.isDate(f.type) ? TimeUnit.MILLISECOND : null));
   const rows: Row[] = [];
   for (let r = 0; r < table.numRows; r++) {
     const row: Row = {};
     names.forEach((n, i) => {
       const v = cols[i]?.get(r);
-      row[n] = typeof v === "bigint" ? Number(v) : v instanceof Date ? v.toISOString() : (v ?? null);
+      const unit = units[i];
+      row[n] = v == null ? null : unit !== null ? (timeText(v, unit) ?? null) : typeof v === "bigint" ? Number(v) : v instanceof Date ? v.toISOString() : v;
     });
     rows.push(row);
   }

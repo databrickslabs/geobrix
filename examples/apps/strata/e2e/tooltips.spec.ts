@@ -286,7 +286,7 @@ for (const c of CHROME) {
     const words = await box.innerText();
     expect(words).not.toContain("\\n");
     expect(words.toLowerCase()).not.toContain("null");
-    expect(await box.locator(".tip-value").count()).toBeLessThanOrEqual(3);
+    expect(await box.locator(".tip-value").count()).toBeLessThanOrEqual(4);
     // It never blocks the mouse.
     expect(await box.evaluate((e) => getComputedStyle(e).pointerEvents)).toBe("none");
     await page.mouse.move(2, 2);

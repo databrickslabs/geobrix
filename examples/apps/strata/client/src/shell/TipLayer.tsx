@@ -9,6 +9,8 @@ import { useEffect, useRef, useState } from "react";
 
 export const TIP_ID = "strata-tip";
 const SHOW_DELAY_MS = 350;
+/** The lines under the label a tooltip shows; the rest are dropped. Four: the Data in play chip says what it reads, where it is held, its copies and when it was processed. */
+const MAX_VALUES = 4;
 
 const SELECTOR = "[data-tip], [title]";
 
@@ -153,7 +155,7 @@ export function TipLayer() {
   return (
     <div ref={box} id={TIP_ID} role="tooltip" {...({ popover: "manual" } as object)} className="tip" style={shown ? { left: shown.left, top: shown.top } : undefined} data-open={shown ? "1" : undefined}>
       <span className="tip-label">{label}</span>
-      {values.slice(0, 3).map((v) => (
+      {values.slice(0, MAX_VALUES).map((v) => (
         <span key={v} className="tip-value">
           {v}
         </span>

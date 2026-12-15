@@ -15,7 +15,6 @@
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { tableFromJSON, tableToIPC } from "apache-arrow";
 import express from "express";
 import { containsPoint, validateAoiWkt } from "../aoi.js";
 import { parseReplayJsonl } from "../replay/source.js";
@@ -39,6 +38,7 @@ import { layersAt } from "../tiles/lakebaseEngine.js";
 import { keepLayers } from "../tiles/mvt.js";
 import { tileZxy } from "../tiles/tileId.js";
 import type { EngineSource, EngineTile, TileEngine } from "../tiles/types.js";
+import { wireArrow } from "./wireTypes.js";
 import { defaultDelays, fakeCellReaders, fakeEngines, fakePg, fakeTelemetry, registerFakeGenie } from "./fakes.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -175,7 +175,7 @@ app.post("/api/analytics/query/:key", (req, res) => {
   const aoi = (req.body as { parameters?: { aoi_wkt?: { value?: string } } } | undefined)?.parameters?.aoi_wkt?.value;
   if (key === "aoi_wells" && aoi && validateAoiWkt(aoi).ok) rows = rows.filter((r) => containsPoint(aoi, Number(r.lon), Number(r.lat)));
   res.setHeader("Content-Type", "application/vnd.apache.arrow.stream");
-  res.end(Buffer.from(tableToIPC(tableFromJSON(rows), "stream")));
+  res.end(Buffer.from(wireArrow(rows)));
 });
 
 // The statements of the fake engines since the last call (STRATA_FAKE_BATCH=1): /dev/statements?clear=1 empties the list.

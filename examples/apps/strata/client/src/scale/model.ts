@@ -72,6 +72,13 @@ export const EMPTY_SCALE: ScaleModel = { stats: [], summary: [], runs: [], costs
 
 const num = (v: unknown): number | null => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
 
+/** A time as ISO text: text as it is, a number as epoch milliseconds (the query client already turns an Arrow timestamp into text), a Date as its ISO form; else null. */
+function isoOf(v: unknown): string | null {
+  if (typeof v === "string") return v || null;
+  const d = v instanceof Date ? v : typeof v === "number" && Number.isFinite(v) ? new Date(v) : null;
+  return d && !Number.isNaN(d.getTime()) ? d.toISOString() : null;
+}
+
 export function buildScale(stats: Row[], summary: Row[], runs: Row[], costs: Row[] = []): ScaleModel {
   return {
     ready: stats.length > 0,
@@ -99,7 +106,7 @@ export function buildScale(stats: Row[], summary: Row[], runs: Row[], costs: Row
       tiles: num(r.tiles),
       objects: num(r.objects) ?? 0,
       bytesUnknown: num(r.bytes_unknown) ?? 0,
-      measuredAt: typeof r.measured_at === "string" && r.measured_at ? r.measured_at : null,
+      measuredAt: isoOf(r.measured_at),
       bytesDelta: num(r.bytes_delta),
       bytesVolume: num(r.bytes_volume),
       bytesLakebase: num(r.bytes_lakebase),

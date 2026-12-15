@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { applyCut } from "../shell/cut";
 import { StepRunner } from "../shell/StepRunner";
 
 /** The stepping of a presenter who turned "Build diagrams step by step" on; the tests below that are not about the setting walk it. */
@@ -362,5 +363,64 @@ describe("Build diagrams step by step", () => {
     }
     const stages = flat.reduce((n, f) => n + (revealsOf(f.step) - 1 - (f.step.kind === "architecture" ? Math.min(Math.max(0, f.step.reveal_start ?? 0), revealsOf(f.step) - 1) : 0)), 0);
     expect(presses).toBe(flat.length - 1 + stages);
+  });
+});
+
+describe("a new cut", () => {
+  const all = [
+    { id: "a", title: "A", steps: [{ id: "a1", kind: "map", title: "a1" }, { id: "a2", kind: "architecture", title: "a2", reveals: 3 }, { id: "a3", kind: "map", title: "a3" }] },
+    { id: "b", title: "B", steps: [{ id: "b1", kind: "panel", title: "b1" }] },
+  ] as any;
+  const cut = (...ids: string[]) => applyCut(all, { hidden: new Set(ids) });
+
+  test("the step in view, still shown, stays at its new place as the same request: nothing reloads", () => {
+    const r = new StepRunner(all, { act: "a", step: 2 }, { all });
+    const id = r.state.requestId;
+    r.setActs(cut("a1"));
+    expect(r.current().step.id).toBe("a3");
+    expect(r.state).toMatchObject({ act: "a", step: 1, requestId: id });
+  });
+
+  test("the step in view hidden: the talk goes on at the next shown step, opened as a new request", () => {
+    const r = new StepRunner(all, { act: "a", step: 0 }, { all, stepByStep: true });
+    const id = r.state.requestId;
+    r.setActs(cut("a1"));
+    expect(r.current().step.id).toBe("a2");
+    expect(r.state.reveal).toBe(0);
+    expect(r.state.requestId).toBe(id + 1);
+  });
+
+  test("the last step of the talk hidden: it goes back to the shown step before it", () => {
+    const r = new StepRunner(all, { act: "b", step: 0 }, { all });
+    r.setActs(cut("b1"));
+    expect(r.current().step.id).toBe("a3");
+  });
+
+  test("a whole topic hidden: the next topic's first shown step; next and prev walk only what is shown", () => {
+    const r = new StepRunner(all, { act: "a", step: 1 }, { all });
+    r.setActs(cut("a1", "a2", "a3"));
+    expect(r.current().step.id).toBe("b1");
+    r.setActs(cut("a2"));
+    expect(r.state).toMatchObject({ act: "b", step: 0 });
+    r.prev();
+    expect(r.current().step.id).toBe("a3");
+    r.prev();
+    expect(r.current().step.id).toBe("a1");
+  });
+
+  test("the place in the whole running order counts, not the place in the old cut", () => {
+    // In view a1 with a2 hidden; then a2 is shown and a1 hidden: the next step is a2, not a3.
+    const r = new StepRunner(cut("a2"), { act: "a", step: 0 }, { all });
+    r.setActs(cut("a1"));
+    expect(r.current().step.id).toBe("a2");
+  });
+
+  test("the same talk again changes nothing and tells no one", () => {
+    const r = new StepRunner(all, undefined, { all });
+    const seen: unknown[] = [];
+    r.onChange((s) => seen.push(s));
+    r.setActs(all);
+    r.setActs(cut());
+    expect(seen).toEqual([]);
   });
 });

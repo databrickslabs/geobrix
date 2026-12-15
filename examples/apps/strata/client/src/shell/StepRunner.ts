@@ -1,3 +1,4 @@
+import { nearestShown, positionOf } from "./cut";
 import type { Act, RunnerState, Step } from "./types";
 
 type Listener = (state: RunnerState) => void;
@@ -22,12 +23,16 @@ export class StepRunner {
    */
   stepByStep: boolean;
 
+  /** Every step of the talk, hidden ones too, in its running order: where a hidden step's place is when the cut changes. */
+  private all: Act[];
+
   constructor(
     private acts: Act[],
     start?: { act: string; step: number },
-    opts: { stepByStep?: boolean } = {},
+    opts: { stepByStep?: boolean; all?: Act[] } = {},
   ) {
     this.stepByStep = opts.stepByStep ?? false;
+    this.all = opts.all ?? acts;
     const first = acts[0]?.id ?? "";
     this.state = { act: first, step: 0, reveal: acts[0]?.steps[0] ? this.openAt(acts[0].steps[0]) : 0, requestId: 0 };
     if (start && this.valid(start.act, start.step)) {
@@ -59,9 +64,33 @@ export class StepRunner {
     return !!a && Number.isInteger(step) && step >= 0 && step < a.steps.length;
   }
 
+  private emit(): void {
+    for (const cb of this.listeners) cb(this.state);
+  }
+
   private set(act: string, step: number, reveal: number): void {
     this.state = { act, step, reveal, requestId: this.state.requestId + 1 };
-    for (const cb of this.listeners) cb(this.state);
+    this.emit();
+  }
+
+  /**
+   * The talk is cut again: `acts` is what is shown now. The step in view stays if it is still shown, at its new place and as the same request (nothing
+   * reloads); otherwise the talk goes on at the first shown step after it in the whole running order, or the last one before it at the end of the talk.
+   */
+  setActs(acts: Act[]): void {
+    if (acts.length === 0) return;
+    const cur = this.acts[this.actIndex(this.state.act)]?.steps[this.state.step];
+    this.acts = acts;
+    const here = cur ? positionOf(acts, cur.id) : null;
+    if (here) {
+      if (here.act !== this.state.act || here.step !== this.state.step) {
+        this.state = { ...this.state, act: here.act, step: here.step };
+        this.emit();
+      }
+      return;
+    }
+    const to = cur ? nearestShown(this.all, acts, cur.id) : { act: acts[0].id, step: 0 };
+    this.set(to.act, to.step, this.openAt(acts[this.actIndex(to.act)].steps[to.step]));
   }
 
   current(): { act: Act; step: Step } {

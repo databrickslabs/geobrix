@@ -99,3 +99,9 @@ describe("the time of a cut", () => {
     expect(totalsLine(acts, NO_CUT)).toBe("31:35 critical · 37:35 full of 31:35 · 37:35");
   });
 });
+
+describe("a link names every step of the talk apart", () => {
+  test("each step id survives its own link: no two labels share a slug in a topic", () => {
+    for (const id of stepIds(acts)) expect(decodeCut(acts, encodeCut(acts, { hidden: new Set([id]) })).cut.hidden, id).toEqual(new Set([id]));
+  });
+});

@@ -3,7 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { tableFromIPC } from "apache-arrow";
 import { describe, expect, test } from "vitest";
-import { inlineSchema, makeLive, namedParameters, toArrow } from "../routes/live";
+import express from "express";
+import { inlineSchema, makeLive, namedParameters, parseEngine, registerLiveRoutes, toArrow } from "../routes/live";
 import type { SqlParam, SqlRunner } from "../sql/runner";
 
 function runnerOf(rows: Record<string, unknown>[], fail?: string): SqlRunner & { calls: { sql: string; params: SqlParam[] }[] } {
@@ -144,6 +145,35 @@ describe("a live query", () => {
     }
   });
 
+  test("a request can name the engine: it runs there and only there, even where the other would run first", async () => {
+    const rt = runnerOf([{ payload: "{}" }]);
+    const dbsql = runnerOf([{ payload: "{}" }]);
+    const out = await live({ rt, dbsql }).query("payload_sample", {}, undefined, "rt");
+    expect(out.engine).toBe("rt");
+    expect(dbsql.calls).toHaveLength(0);
+    const out2 = await live({ rt, dbsql }).query("gauges_latest_dots", {}, undefined, "dbsql");
+    expect(out2.engine).toBe("dbsql");
+    expect(rt.calls).toHaveLength(1);
+  });
+
+  test("a named engine does not fall back: its failure is the answer", async () => {
+    const dbsql = runnerOf([{ a: 1 }]);
+    await expect(live({ rt: runnerOf([], "rt down"), dbsql }).query("payload_sample", {}, undefined, "rt")).rejects.toThrow(/rt down/);
+    expect(dbsql.calls).toHaveLength(0);
+  });
+
+  test("a named engine that is not configured is a 503, not the other engine's answer", async () => {
+    await expect(live({ dbsql: runnerOf([{ a: 1 }]) }).query("payload_sample", {}, undefined, "rt")).rejects.toMatchObject({ status: 503 });
+  });
+
+  test("the engine of a request is dbsql, rt or absent; anything else is a 400", () => {
+    expect(parseEngine(undefined)).toBeUndefined();
+    expect(parseEngine(null)).toBeUndefined();
+    expect(parseEngine("rt")).toBe("rt");
+    expect(parseEngine("dbsql")).toBe("dbsql");
+    for (const bad of ["lakebase", "", "RT", 1, {}, ["rt"]]) expect(() => parseEngine(bad), String(bad)).toThrow(expect.objectContaining({ status: 400 }));
+  });
+
   test("no engine at all is a 503", async () => {
     await expect(live().query("latest_readings", {})).rejects.toMatchObject({ status: 503 });
   });
@@ -172,5 +202,30 @@ describe("the answer is Arrow, as the analytics route sends it", () => {
   });
   test("no rows is an empty table", () => {
     expect(tableFromIPC(toArrow([])).numRows).toBe(0);
+  });
+});
+
+describe("the route takes the engine in the body and says which one answered", () => {
+  async function post(body: unknown, deps: Parameters<typeof makeLive>[0]) {
+    const app = express();
+    app.use(express.json());
+    registerLiveRoutes(app, makeLive(deps));
+    const server = app.listen(0);
+    try {
+      const { port } = server.address() as { port: number };
+      const res = await fetch(`http://127.0.0.1:${port}/api/live/query/payload_sample`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      await res.arrayBuffer();
+      return res;
+    } finally {
+      server.close();
+    }
+  }
+  test("no engine in the body keeps the default order; rt in the body runs rt alone; a bad engine is a 400", async () => {
+    const mk = () => ({ dir, schema: "geo.strata", rt: runnerOf([{ payload: "{}" }]), dbsql: runnerOf([{ payload: "{}" }]) });
+    expect((await post({ parameters: {} }, mk())).headers.get("x-strata-engine")).toBe("dbsql");
+    const rt = await post({ parameters: {}, engine: "rt" }, mk());
+    expect(rt.headers.get("x-strata-engine")).toBe("rt");
+    expect(rt.headers.get("x-strata-ms")).toMatch(/^\d+$/);
+    expect((await post({ engine: "lakebase" }, mk())).status).toBe(400);
   });
 });

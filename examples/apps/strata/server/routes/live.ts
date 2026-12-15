@@ -65,6 +65,14 @@ function valueOf(p: unknown): string | undefined {
   return typeof v === "string" || typeof v === "number" ? String(v) : undefined;
 }
 
+/** The engine a request may name: the one that runs the query, with no fallback. Absent is the query's own order. */
+export type LiveEngine = "dbsql" | "rt";
+export function parseEngine(v: unknown): LiveEngine | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (v === "dbsql" || v === "rt") return v;
+  throw new HttpError(`engine must be "dbsql" or "rt", not ${JSON.stringify(v)}`, 400);
+}
+
 export function makeLive(deps: LiveDeps) {
   // Checked once, here: a schema that is not a plain name is a configuration error, not a request error.
   inlineSchema("", deps.schema);
@@ -84,9 +92,13 @@ export function makeLive(deps: LiveDeps) {
   };
 
   return {
-    async query(key: string, parameters: Record<string, unknown> | undefined, signal?: AbortSignal): Promise<LiveResult> {
-      const order = Object.hasOwn(LIVE, key) ? LIVE[key] : undefined;
-      if (!order) throw new HttpError(`no live query ${key}`, 404);
+    async query(key: string, parameters: Record<string, unknown> | undefined, signal?: AbortSignal, engine?: LiveEngine): Promise<LiveResult> {
+      const known = Object.hasOwn(LIVE, key) ? LIVE[key] : undefined;
+      if (!known) throw new HttpError(`no live query ${key}`, 404);
+      // A named engine runs alone: a timing of one engine must not be the other's answer after a fallback.
+      const order = engine ? known.filter((e) => e === engine) : known;
+      if (engine && order.length === 0) throw new HttpError(`the query ${key} does not run on ${engine}`, 400);
+      if (engine && !deps[engine]) throw new HttpError(`no ${engine} warehouse is configured for the live queries`, 503);
       const engines = order.flatMap((e) => (deps[e] ? [{ name: e, runner: deps[e] as SqlRunner }] : []));
       if (engines.length === 0) throw new HttpError("no warehouse is configured for the live queries", 503);
 
@@ -120,7 +132,8 @@ export function registerLiveRoutes(app: express.Application, live: ReturnType<ty
       if (!res.writableEnded) ac.abort();
     });
     try {
-      const r = await live.query(req.params.key as string, (req.body as { parameters?: Record<string, unknown> } | undefined)?.parameters, ac.signal);
+      const body = req.body as { parameters?: Record<string, unknown>; engine?: unknown } | undefined;
+      const r = await live.query(req.params.key as string, body?.parameters, ac.signal, parseEngine(body?.engine));
       res.setHeader("Content-Type", "application/vnd.apache.arrow.stream");
       res.setHeader("Cache-Control", "no-store");
       res.setHeader("X-Appkit-Arrow-Columns", encodeURIComponent(JSON.stringify(r.columns)));

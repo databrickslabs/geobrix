@@ -3,6 +3,7 @@ import { cacheEpoch, EPOCH_PARAM, withEpoch } from "../cache/epoch";
 import type { TileSource } from "../shell/Footer";
 import { FALLBACK_PARAM, fallbackSetting } from "./engineState";
 import { parseSourceHeader, type TileTelemetry } from "./telemetry";
+import { TilePrefetch } from "./flight";
 import { priorityInit, priorityOf, priorityOfUrl, type TilePriority } from "./tilePriority";
 
 /**
@@ -149,7 +150,7 @@ export function retryingPmtiles<P extends { url: string }, R>(pm: Protocol, hand
   return (params: P, abort: AbortController): Promise<R> => {
     const url = archiveOfUrl(params.url);
     if (!pm.tiles.has(url)) pm.add(new PMTiles(new RetryingSource(url)));
-    if (TILE_URL.test(params.url)) rangePriority.set(abort.signal, priorityOfUrl(params.url));
+    if (TILE_URL.test(params.url) && !rangePriority.has(abort.signal)) rangePriority.set(abort.signal, priorityOfUrl(params.url));
     return handler(params, abort);
   };
 }
@@ -164,13 +165,13 @@ type ProtocolResult = { data: ArrayBuffer | Uint8Array | null };
  * x-strata-source header, so the footer can say when an engine tile came from the Volume instead.
  */
 export function makeEngineProtocol(telemetry: TileTelemetry, origin: () => string, fetchFn: typeof fetch = fetch) {
-  return async (params: ProtocolParams, abort?: AbortController): Promise<ProtocolResult> => {
+  return async (params: ProtocolParams, abort?: AbortController, hint?: TilePriority): Promise<ProtocolResult> => {
     const m = ENGINE_URL.exec(params.url);
     if (!m) throw new Error(`bad tile url ${params.url}`);
     const [, source, tileset, z, x, y, epoch, off] = m;
     const t0 = performance.now();
     // The tiles of the view go first: a tile that is not says so, and the server reads it after them.
-    const priority = priorityOf(tileset, Number(z), Number(x), Number(y));
+    const priority = hint ?? priorityOf(tileset, Number(z), Number(x), Number(y));
     const wanted = priorityInit(priority);
     const headers = { ...(off ? { [FALLBACK_HEADER]: "off" } : {}), ...wanted.headers };
     const res = await fetchRetrying(fetchFn, withEpoch(`${origin()}/api/tiles/${source}/${tileset}/${z}/${x}/${y}`, epoch ?? ""), {
@@ -194,12 +195,42 @@ export function timedVolumeProtocol(
   inner: (params: ProtocolParams, abort: AbortController) => Promise<ProtocolResult>,
   telemetry: TileTelemetry,
 ) {
-  return async (params: ProtocolParams, abort: AbortController): Promise<ProtocolResult> => {
+  return async (params: ProtocolParams, abort: AbortController, hint?: TilePriority): Promise<ProtocolResult> => {
     const isTile = TILE_URL.test(params.url);
-    const priority = isTile ? priorityOfUrl(params.url) : "view";
+    const priority = hint ?? (isTile ? priorityOfUrl(params.url) : "view");
+    if (isTile) rangePriority.set(abort.signal, priority);
     const t0 = performance.now();
     const out = await inner(params, abort);
     if (isTile) telemetry.record({ requested: "volume", servedBy: "volume", fallback: null, tileset: /\/([a-z0-9_]+)\.pmtiles/.exec(params.url)?.[1], ms: performance.now() - t0, priority });
     return out;
   };
+}
+
+type Handler = (params: ProtocolParams, abort: AbortController, hint?: TilePriority) => Promise<ProtocolResult>;
+
+/** The tiles the page asked for ahead of the map (the destination of a flight), each answered once to the map's own request for it. */
+export const tilePrefetch = new TilePrefetch<ProtocolResult>();
+
+/** A protocol handler that answers from what was asked for ahead when it has the tile, and asks otherwise. */
+export function aheadOf(handler: Handler): Handler {
+  return (params, abort, hint) => tilePrefetch.take(params.url) ?? handler(params, abort, hint);
+}
+
+const askers: Record<string, Handler> = {};
+
+/** The handlers a prefetch asks through, by the scheme of the tile URL (`pmtiles`, `strata`). */
+export function registerAskers(handlers: Record<string, Handler>): void {
+  Object.assign(askers, handlers);
+}
+
+/** Asks for tiles now, in view priority whatever the camera is doing, to be answered when the map asks for them. Returns how many were asked for. */
+export function prefetchTiles(urls: readonly string[]): number {
+  let n = 0;
+  for (const url of urls) {
+    const ask = askers[url.slice(0, url.indexOf(":"))];
+    if (!ask || tilePrefetch.has(url)) continue;
+    tilePrefetch.put(url, ask({ url }, new AbortController(), "view"));
+    n++;
+  }
+  return n;
 }

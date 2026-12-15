@@ -225,6 +225,7 @@ describe("every cache of the page is registered", () => {
     "map/engineState.ts": "the fallback switch: the presenter's choice (strata-fallback), kept on purpose",
     "map/liveGauges.ts": "lookups built inside one call and dropped",
     "map/loader.ts": ["map.layer-data"],
+    "map/flight.ts": "the tiles asked for ahead of the map: used once, dropped after 20 s, and cleared with the archives (pmtiles.archives)",
     "map/lru.ts": "the LruMap class: each use registers itself (map/loader.ts)",
     "map/pmtilesSource.ts": "the priority of the tile a range read is for, by the signal of the request: it goes with the request",
     "map/promptWords.ts": "a grouping of the gaps by reason, built inside one call and dropped",

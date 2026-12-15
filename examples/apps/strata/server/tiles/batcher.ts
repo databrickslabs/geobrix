@@ -14,6 +14,8 @@ export interface BatchOptions {
   /** How long a batch of tiles that are not in view is held back while a read of tiles in view is on its way, at most. */
   holdMs?: number;
   now?: () => number;
+  /** Told of each read as it goes: the tileset, the priority of its tiles and their ids (for a local run to list what each statement carried). */
+  onLaunch?: (read: { tileset: string; priority: TilePriority; ids: bigint[] }) => void;
 }
 
 export const BATCH_WINDOW_MS = 15;
@@ -67,6 +69,7 @@ export function batching(inner: BatchReader, opts: BatchOptions = {}): TileEngin
   }
 
   function launch(b: Batch): void {
+    opts.onLaunch?.({ tileset: b.tileset, priority: PRIORITIES[b.rank], ids: [...new Set(b.waiters.map((w) => w.id))] });
     held.delete(b);
     clearTimeout(b.timer);
     flying[b.rank]++;

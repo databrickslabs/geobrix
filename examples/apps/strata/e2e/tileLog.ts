@@ -50,6 +50,8 @@ export const TILE_LOG = `(() => {
   const hook = (m) => {
     m.on("dataloading", (e) => {
       if (!e.tile || e.dataType !== "source" || e.sourceId === "basemap") return;
+      // the sources that are read over the network: not a source of GeoJSON the map draws from memory
+      if (!["vector", "raster", "raster-dem"].includes(m.getSource(e.sourceId)?.type)) return;
       const c = e.tile.tileID.canonical;
       tl.tiles[keyOf(e)] = { id: e.sourceId, z: c.z, x: c.x, y: c.y, s: performance.now(), e: null, cls: classIn(m, e.sourceId, c.z, c.x, c.y), zoom: m.getZoom(), pitch: m.getPitch() };
       tl.lastChange = performance.now();

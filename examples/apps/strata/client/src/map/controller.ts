@@ -25,7 +25,8 @@ import { liveCamera, zoomText } from "./liveCamera";
 import { anyPulsing, gaugeLayers, PULSE_MS, type GaugeFrame } from "./liveGauges";
 import { windowOutlines } from "./fixtureWindow";
 import { countyStyle, PALETTE, resolveLayers, sourceSpec, styleLayers, TERRAIN_EXAGGERATION, type MapTheme } from "./layers";
-import { makeEngineProtocol, retryingPmtiles, sharedProtocol, timedVolumeProtocol, tileUrls } from "./pmtilesSource";
+import { aheadOf, makeEngineProtocol, prefetchTiles, registerAskers, retryingPmtiles, sharedProtocol, tilePrefetch, timedVolumeProtocol, tileUrls } from "./pmtilesSource";
+import { atDestination, destinationTiles, Flight, holdsFor, type Destination } from "./flight";
 import { mapTileView, releaseTileView, setTileView } from "./tilePriority";
 import { telemetry } from "./telemetry";
 
@@ -100,14 +101,18 @@ function ensureProtocols(): void {
   const pm = sharedProtocol();
   // The archives the reader holds open, each with the header and directories it has read.
   clientCaches.register("pmtiles.archives", "the PMTiles archives the map reader holds open, with their headers and directories", () => {
-    const n = pm.tiles.size;
+    const n = pm.tiles.size + tilePrefetch.clear();
     pm.tiles.clear();
     return n;
   }, { fixed: true });
-  maplibregl.addProtocol("pmtiles", timedVolumeProtocol(retryingPmtiles(pm, pm.tile as never), telemetry) as never);
+  const volume = timedVolumeProtocol(retryingPmtiles(pm, pm.tile as never), telemetry);
+  const engine = makeEngineProtocol(telemetry, () => window.location.origin);
+  // What the page asked for ahead of the map (the destination of a flight) is answered to the map's own request for it.
+  registerAskers({ pmtiles: volume as never, strata: engine as never });
+  maplibregl.addProtocol("pmtiles", aheadOf(volume as never) as never);
   // The provider is asked once whether it answers (see Health); a blocked network is one warning, not an error per tile.
   maplibregl.addProtocol("basemap", makeBasemapProtocol(new Health({ onDown: (why) => console.warn(downWarning(why)) })) as never);
-  maplibregl.addProtocol("strata", makeEngineProtocol(telemetry, () => window.location.origin) as never);
+  maplibregl.addProtocol("strata", aheadOf(engine as never) as never);
 }
 
 /** The outlines of the two preset leases, far apart, so the lease the switch picks is outlined where the map flies. The current one is bright, the other dim. */
@@ -206,6 +211,70 @@ export const createMapController: ControllerFactory = async (container, initial)
   const ready = new Promise<void>((resolve) => map.once("load", () => resolve()));
   let styleIds: string[] = [];
   const sourceMode = new Map<string, TileSource>();
+  // A flight of the camera: the tiles of where it is going are asked for at once, the tile sources are held while it flies (no tiles for the cameras on the way, which
+  // MapLibre would cancel), and let go shortly before it arrives. See flight.ts.
+  let flightTo: Destination | null = null;
+  // MapLibre pauses a source itself when its layers change and lets it go (`resume`, then a reload of every tile) at the next frame, which would end the hold: while
+  // held, a source's own `resume` does nothing, and the one reload it asked for happens when the flight lets it go.
+  type Manager = { pause?: () => void; resume?: () => void; __resume?: () => void };
+  const holdManager = (m: Manager): void => {
+    if (!m.pause || !m.resume) return;
+    if (!m.__resume) {
+      m.__resume = m.resume;
+      m.resume = () => undefined;
+    }
+    m.pause();
+  };
+  const releaseManager = (m: Manager): void => {
+    if (m.__resume) {
+      m.resume = m.__resume;
+      delete m.__resume;
+    }
+    m.resume?.();
+  };
+  const tileManagers = (): Manager[] => {
+    const st = (map as unknown as { style?: { tileManagers?: Record<string, unknown>; sourceCaches?: Record<string, unknown> } }).style;
+    const all = st?.tileManagers ?? st?.sourceCaches ?? {};
+    return Object.entries(all).filter(([id]) => sourceMode.has(id)).map(([, m]) => m as Manager);
+  };
+  const destinationUrls = (dest: Destination): string[] => {
+    const cv = map.getCanvas();
+    const urls: string[] = [];
+    for (const [tileset, mode] of sourceMode) {
+      const src = map.getSource(tileset) as unknown as { tileSize?: number; minzoom?: number; maxzoom?: number } | undefined;
+      if (!src) continue;
+      const template = tileUrls(mode, tileset)[0];
+      for (const t of destinationTiles(dest, { width: cv.clientWidth, height: cv.clientHeight }, { minzoom: src.minzoom ?? 0, maxzoom: src.maxzoom ?? 22, tileSize: src.tileSize ?? 512 })) {
+        const [z, x, y] = t.split("/");
+        urls.push(template.replace("{z}", z).replace("{x}", x).replace("{y}", y));
+      }
+    }
+    return urls;
+  };
+  const flight = new Flight({
+    hold: () => tileManagers().forEach(holdManager),
+    release: () => tileManagers().forEach(releaseManager),
+    prefetch: (dest) => void prefetchTiles(destinationUrls(dest)),
+    arrived: (dest) => {
+      const cv = map.getCanvas();
+      const c = map.getCenter();
+      const shapes = [...sourceMode.keys()].flatMap((id) => {
+        const src = map.getSource(id) as unknown as { tileSize?: number; minzoom?: number; maxzoom?: number } | undefined;
+        return src ? [{ minzoom: src.minzoom ?? 0, maxzoom: src.maxzoom ?? 22, tileSize: src.tileSize ?? 512 }] : [];
+      });
+      return atDestination({ center: [c.lng, c.lat], zoom: map.getZoom() }, dest, { width: cv.clientWidth, height: cv.clientHeight }, shapes);
+    },
+    setTimer: (fn, ms) => window.setTimeout(fn, ms),
+    clearTimer: (t) => window.clearTimeout(t as number),
+  });
+  map.on("move", () => flight.tick());
+  map.on("moveend", () => {
+    if (!map.isMoving()) flight.end();
+  });
+  // The viewer takes the camera (a drag, the wheel, a button): the flight is over.
+  map.on("movestart", (e) => {
+    if ((e as { originalEvent?: unknown }).originalEvent) flight.end();
+  });
   // The fallback setting the sources' tile URLs were made with: a change repoints them (the URL carries it), like a change of tile source does.
   let sourceFallback = fallbackSetting.get();
   let cmpFallback = sourceFallback;
@@ -618,6 +687,8 @@ export const createMapController: ControllerFactory = async (container, initial)
       }
     }
     sourceFallback = fbNow;
+    // A source made while the camera flies is held like the rest, and asks for its tiles of where the camera is going.
+    flight.settle(flightTo);
     windowInfos = [...wantSources].flatMap((t) => (state.tilesets[t] ? [state.tilesets[t]] : []));
     syncWindows();
 
@@ -899,7 +970,12 @@ export const createMapController: ControllerFactory = async (container, initial)
       const plan = planCamera(from, target, jump);
       if (plan.method === "none") return;
       if (plan.method === "jumpTo") map.jumpTo(plan.options);
-      else map.flyTo(plan.options);
+      else {
+        map.flyTo(plan.options);
+        // After the call: a flight it interrupts ends as this one is made.
+        flightTo = { center: plan.options.center, zoom: plan.options.zoom, pitch: plan.options.pitch, bearing: plan.options.bearing };
+        if (holdsFor(from, flightTo)) flight.start(flightTo, plan.options.duration ?? 1500);
+      }
     },
     setDrawing,
     setCallout(next) {

@@ -60,8 +60,8 @@ const fails = new Set<string>();
 
 const BATCH = process.env.STRATA_FAKE_BATCH === "1";
 const PER_TILE_MS = Number(process.env.STRATA_FAKE_PER_TILE_MS ?? 6);
-/** The statements the fake engines ran (with STRATA_FAKE_BATCH=1): which tiles went together, when it started and how long it took. */
-const statements: { source: string; tileset: string; ids: string[]; started: number; ms: number }[] = [];
+/** The statements the fake engines ran (with STRATA_FAKE_BATCH=1): which tiles went together, the priority they were asked with, and when it started. */
+const statements: { source: string; tileset: string; ids: string[]; priority: string; started: number }[] = [];
 
 /** An engine that finds the tile in the fixture archive after the source's current delay, with the `tile_type` the strata.tiles view names. */
 function fakeEngine(source: EngineSource): TileEngine {
@@ -85,7 +85,6 @@ function fakeEngine(source: EngineSource): TileEngine {
     // One statement for the tiles that arrive together: the engine's delay once, and a little more for each tile it returns.
     (engine as BatchReader).getTiles = async (tileset, ids, signal) => {
       if (fails.has(source)) throw new Error(`${source} is down`);
-      const started = Date.now();
       const found = new Map<bigint, EngineTile>();
       const info = await volume.info(tileset);
       for (const id of ids) {
@@ -94,7 +93,6 @@ function fakeEngine(source: EngineSource): TileEngine {
         if (bytes && info) found.set(id, { tile: bytes, type: info.type });
       }
       await delayedEngine(delays[source] + PER_TILE_MS * ids.length, () => null).getTile(tileset, 0n, signal);
-      statements.push({ source, tileset, ids: ids.map(String), started, ms: Date.now() - started });
       return found;
     };
   }
@@ -104,7 +102,8 @@ function fakeEngine(source: EngineSource): TileEngine {
 }
 
 /** A fake engine as the route gets it: with the batching of the app's engines when STRATA_FAKE_BATCH=1. */
-const served = (source: EngineSource): TileEngine => (BATCH ? batching(fakeEngine(source) as BatchReader) : fakeEngine(source));
+const served = (source: EngineSource): TileEngine =>
+  BATCH ? batching(fakeEngine(source) as BatchReader, { onLaunch: (r) => statements.push({ source, tileset: r.tileset, ids: r.ids.map(String), priority: r.priority, started: Date.now() }) }) : fakeEngine(source);
 
 const app = express();
 app.use(express.json());

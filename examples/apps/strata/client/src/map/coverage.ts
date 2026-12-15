@@ -50,14 +50,20 @@ export function tilesOf(r: TileRange): string[] {
 }
 
 /**
+ * The zoom of the tiles a source draws at a map zoom: a raster source rounds the zoom to the nearest level (MapLibre's `roundZoom`; a 256 px tile is drawn one zoom
+ * deeper than a 512 px one), a vector source takes the whole level below. Held to the source's last zoom.
+ */
+export function tileZoom(mapZoom: number, source: { maxzoom: number; tileSize: number }): number {
+  return Math.min(source.maxzoom, source.tileSize === 256 ? Math.round(mapZoom + 1) : Math.floor(mapZoom));
+}
+
+/**
  * The tiles a source asks for in a view: at the zoom the map draws it (a 256 px raster tile is drawn one zoom deeper than a 512 px one), held between the
  * source's own first and last zoom. Past the last zoom the tiles are the last zoom's, each stretched, so the tiles of the parent that cover the view.
  */
 export function coveringTiles(bounds: Bounds, mapZoom: number, source: { minzoom: number; maxzoom: number; tileSize: number }, buffer = 0): string[] {
   if (mapZoom < source.minzoom) return [];
-  // A raster source rounds the zoom to the nearest level (MapLibre's `roundZoom`); a vector source takes the whole level below.
-  const z = Math.min(source.maxzoom, source.tileSize === 256 ? Math.round(mapZoom + 1) : Math.floor(mapZoom));
-  return tilesOf(tileRange(bounds, z, buffer));
+  return tilesOf(tileRange(bounds, tileZoom(mapZoom, source), buffer));
 }
 
 /** Whether a tile only partly lies inside the bounds: it runs over an edge of the view. */

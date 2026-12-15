@@ -4,7 +4,7 @@
 //   pnpm exec tsx scripts/tile_audit.ts --base http://localhost:3211 --case eng-tiles@12 --source dbsql --passes 5
 //   pnpm exec tsx scripts/tile_audit.ts --base https://<app host> --profile oauth-fe --case ras-tiles@1920 --source volume
 //
-// Cases:  cold-<step> (e.g. cold-basin-map: a fresh page, timed from the navigation, with firstRequestMs, firstTileMs), eng-tiles@fly and eng-tiles@wheel (a flight to z10.1, three notches of the wheel), eng-tiles@12 (a cold open of the step), eng-tiles@10.1 (the view zoomed out from 12 to 10.1), ras-tiles@1920 (the step at 1920 x 1080),
+// Cases:  eng-tiles@next (the next step by the arrow key), eng-tiles@aoi (the lease switch of the engine step: a flight made by the app), cold-<step> (e.g. cold-basin-map: a fresh page, timed from the navigation, with firstRequestMs, firstTileMs), eng-tiles@fly and eng-tiles@wheel (a flight to z10.1, three notches of the wheel), eng-tiles@12 (a cold open of the step), eng-tiles@10.1 (the view zoomed out from 12 to 10.1), ras-tiles@1920 (the step at 1920 x 1080),
 //         ras-change (the step after ras-tiles, by the arrow key), ras-timelapse (the step with the hidden frames)
 // Options: --source volume|dbsql|rt|lakebase  --passes N  --json  --clear (fixture server only: empty the server caches before each pass)  --live (a real server on this machine)  --warmup N (passes not counted)
 //
@@ -86,8 +86,26 @@ async function runPass(browser, k) {
     await page.evaluate(() => { window.__tl.tiles = {}; window.__tl.t0 = performance.now(); });
     await page.locator("footer label", { hasText: "Tiles" }).locator("select").selectOption(SOURCE);
     t0Mode = "action";
-  } else if (name === "ras-change" || arg === "10.1" || arg === "fly" || arg === "wheel") {
+  } else if (name === "ras-change" || arg === "10.1" || arg === "fly" || arg === "wheel" || arg === "aoi" || arg === "next") {
     await idle(page);
+  }
+  if (arg === "next") {
+    // the next step of the engine act, by the arrow key (a flight of the camera made by the app)
+    await idle(page);
+    await page.evaluate(() => { window.__tl.tiles = {}; window.__tl.t0 = performance.now(); });
+    await page.keyboard.press("ArrowRight");
+    await page.waitForFunction(() => window.__strataMap.isMoving());
+    await page.waitForFunction(() => !window.__strataMap.isMoving());
+    t0Mode = "action";
+  }
+  if (arg === "aoi") {
+    // the viewer's own flight: the switch of the engine step sends the map from one lease to the other
+    await idle(page);
+    await page.evaluate(() => { window.__tl.tiles = {}; window.__tl.t0 = performance.now(); });
+    await page.locator('.aoi-opt[data-aoi="escarpment"]').click();
+    await page.waitForFunction(() => window.__strataMap.isMoving());
+    await page.waitForFunction(() => !window.__strataMap.isMoving());
+    t0Mode = "action";
   }
   if (arg === "fly" || arg === "wheel") {
     // the view moved by the viewer: a flight to z10.1 (a step's camera), or three notches of the wheel out from z12

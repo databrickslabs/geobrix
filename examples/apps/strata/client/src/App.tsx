@@ -19,7 +19,7 @@ import { ActTabs } from "./shell/ActTabs";
 import { PresenterMenu } from "./shell/PresenterMenu";
 import { Drawer } from "./shell/Drawer";
 import { Footer, type TileSource } from "./shell/Footer";
-import { announcement, timerFromSearch } from "./shell/format";
+import { actNumberOf, announcement, timerFromSearch } from "./shell/format";
 import { ArchitectureStep, MapStep, PanelStep } from "./shell/Stage";
 import { StepRunner } from "./shell/StepRunner";
 import { applyTheme, otherTheme, readTheme, type Theme } from "./shell/Theme";
@@ -190,7 +190,7 @@ export function App() {
     [step],
   );
 
-  const actNumber = acts.findIndex((a) => a.id === act.id);
+  const actNumber = actNumberOf(acts, act.id);
   const common = { act, actNumber, stepIdx: state.step, step, explainer, reveal: state.reveal };
   const mapVisible = step.kind === "map" || (step.kind === "panel" && !!step.over_map);
 

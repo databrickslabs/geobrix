@@ -19,12 +19,19 @@
 .scn-data b { color: var(--text); }
 .scn-data-label { margin-right: auto; text-transform: uppercase; letter-spacing: 0.08em; font-size: var(--fs-2); color: var(--text-faint); font-weight: 600; }
 @media (max-width: 1100px) { .scenario { grid-template-columns: 1fr; } }
+/* On a large stage the step is scaled to it: larger type, and the block centred between the heading and the footer. */
 @media (min-width: 1600px) {
+  .panel-body:has(.scenario) { display: flex; flex-direction: column; justify-content: center; flex: 1 1 auto; min-height: 0; }
   .scenario { gap: var(--space-5); }
-  .scn-lead { font-size: var(--fs-5); }
-  .scn-areas, .scn-pattern, .scn-text { font-size: var(--fs-4); }
-  .scn-act { font-size: var(--fs-4); }
-  .scn-row { padding: 18px var(--space-3); grid-template-columns: 10em minmax(0, 1fr) auto; }
-  .scn-tag { height: 28px; font-size: var(--fs-2); padding: 0 12px 0 10px; }
-  .scn-data { font-size: var(--fs-5); padding: var(--space-4) var(--space-5); }
+  .scn-lead { font-size: var(--fs-6); line-height: 1.35; }
+  .scn-areas, .scn-pattern { font-size: var(--fs-5); line-height: 1.45; }
+  .scn-act { font-size: var(--fs-5); }
+  .scn-text { font-size: var(--fs-5); line-height: 1.35; }
+  .scn-row { padding: 22px var(--space-4); grid-template-columns: 13.5em minmax(0, 1fr) auto; gap: var(--space-4); }
+  .scn-tag { height: 32px; font-size: var(--fs-3); padding: 0 14px 0 12px; gap: 8px; }
+  .scn-tag i { width: 10px; height: 10px; }
+  .scenario .card { padding: var(--space-5); gap: var(--space-4); }
+  .scenario .kicker-sm { font-size: var(--fs-2); }
+  .scn-data { font-size: calc(var(--fs-6) * 1.15); padding: var(--space-5) var(--space-6); }
+  .scn-data-label { font-size: var(--fs-3); }
 }

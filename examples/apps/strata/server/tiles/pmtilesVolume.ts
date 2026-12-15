@@ -9,7 +9,7 @@ import { appCaches } from "../cache/registry.js";
 const TILESET = /^[a-z0-9_]+$/;
 export const TTL_MS = 10 * 60 * 1000;
 /** The first read of an archive, as the PMTiles reader makes it: the header and the root directory. */
-const HEADER_READ = 16384;
+export const HEADER_READ = 16384;
 
 /** A PMTiles archive on the local disk, read with positioned reads (fixtures and local runs). */
 export class FileSource implements VersionedSource {
@@ -50,7 +50,8 @@ export interface FilesApiConfig {
 /** The Files API answers these when it is busy or a hop dropped the call: a moment later the same read works. */
 const BUSY = new Set([429, 500, 502, 503, 504]);
 /** At most this many reads of the Files API run at once in this process: a room of browsers asks in bursts, and a flood is answered with 429 and 502. */
-const FILES_API = new Limiter(12);
+export const FILES_API_AT_ONCE = 12;
+const FILES_API = new Limiter(FILES_API_AT_ONCE);
 
 /**
  * A PMTiles archive on a Unity Catalog Volume, read with HTTP range requests on the Files API.

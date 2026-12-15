@@ -334,6 +334,41 @@ eng-one-copy:
       source: https://docs.databricks.com/aws/en/oltp/projects/extensions
       reviewed: 2026-12-12
 
+eng-app:
+  headline: "How the app *serves the map*"
+  lead: The app is a Databricks App with its own identity and five granted resources. A Volume tile is a byte range of one file; Lakehouse//RT is in Public Preview.
+  hood:
+    why: "Shows what a map app on Databricks needs: one governed identity, tile files read by range, and engines asked only for the tiles in view."
+    flow: { in: "A z/x/y request from the browser, against PMTiles archives on the Volume; the basin's is 129 MB with 316,340 tiles.", runs: "The browser's PMTiles reader turns z/x/y into a byte range; the app server reads that range through the Files API as its service principal.", stored: "One PMTiles file per tileset on the Volume; the server keeps the ranges it read, up to 64 MiB an archive, and the page keeps each header.", reaches: "The footer picks {tile sources}: the Volume by range, the engines through the tile route, which batches a view and names its source." }
+    headline: "One app, five governed resources"
+    sentence: "A Databricks App reads Volume tiles by byte range and engine tiles by key, as its own service principal."
+    side: databricks
+    icon: engines
+    facts: [{ v: "5", l: "app resources" }, { v: "144 ms", l: "Volume p50", size: "tile" }, { v: "4", l: "tile sources" }, { v: "≤ 64", l: "tiles batched" }]
+    docs: https://docs.databricks.com/aws/en/dev-tools/databricks-apps/resources
+  claims:
+    - text: Each Databricks app receives a dedicated service principal as its identity, and the actions the app starts use its permissions.
+      source: https://docs.databricks.com/aws/en/dev-tools/databricks-apps/auth
+      reviewed: 2026-12-15
+    - text: With user authorization, an app acts with the identity of the app user, limited by scopes.
+      source: https://docs.databricks.com/aws/en/dev-tools/databricks-apps/auth
+      reviewed: 2026-12-15
+    - text: An app's resources include SQL warehouses, Unity Catalog volumes, Lakebase databases and Genie spaces, reached by the app's service principal.
+      source: https://docs.databricks.com/aws/en/dev-tools/databricks-apps/resources
+      reviewed: 2026-12-15
+    - text: Volumes are Unity Catalog objects that govern non-tabular datasets.
+      source: https://docs.databricks.com/aws/en/volumes/
+      reviewed: 2026-12-15
+    - text: The Files API download of a file supports the Range header and answers a partial read with 206.
+      source: https://docs.databricks.com/api/workspace/files/download
+      reviewed: 2026-12-15
+    - text: Lakehouse//RT is in Public Preview. Applications query the Unity Catalog tables in place through the Statement Execution API.
+      source: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time-applications
+      reviewed: 2026-12-15
+    - text: GeoBrix gbx_tiles_to_pmtiles writes a tile table as one PMTiles file, with the tiles in tile-id order.
+      source: https://databrickslabs.github.io/geobrix/docs/writers/tile-tables
+      reviewed: 2026-12-15
+
 eng-compare:
   headline: "The same AOI, *three latencies*"
   lead: The full report runs on the warehouse. Point lookups run under load on Lakehouse//RT, which is in Public Preview. A saved AOI and a spatial query run on Postgres.
@@ -378,7 +413,7 @@ eng-tiles:
     sentence: "The footer switches tile source; the bytes are identical from the Volume, the warehouse and RT."
     side: databricks
     icon: layers
-    facts: [{ v: "153 ms", l: "Volume p50", size: "tile" }, { v: "528 ms", l: "warehouse p50", size: "tile" }, { v: "40 ms", l: "RT p50", size: "tile" }, { v: "26,842 B", l: "same tile" }]
+    facts: [{ v: "144 ms", l: "Volume p50", size: "tile" }, { v: "528 ms", l: "warehouse p50", size: "tile" }, { v: "40 ms", l: "RT p50", size: "tile" }, { v: "26,842 B", l: "same tile" }]
     docs: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time-applications
   claims:
     - text: Lakehouse//RT is in Public Preview. Applications query the Unity Catalog tables in place, with no separate serving database.

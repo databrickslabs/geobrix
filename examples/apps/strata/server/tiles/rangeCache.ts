@@ -35,6 +35,8 @@ export interface RangeCacheOptions {
 }
 
 const MAX_ENTRY_BYTES = 8 * 1024 * 1024;
+/** The bytes of ranges kept for one archive unless `maxBytes` says otherwise; the oldest go first. */
+export const RANGE_CACHE_BYTES = 64 * 1024 * 1024;
 
 export class CachedSource implements Source {
   private entries = new Map<string, { data: ArrayBuffer; at: number; offset: number }>();
@@ -160,7 +162,7 @@ export class CachedSource implements Source {
     this.entries.delete(key);
     this.entries.set(key, { data, at: this.now, offset });
     this.bytes += data.byteLength;
-    const cap = this.opt.maxBytes ?? 64 * 1024 * 1024;
+    const cap = this.opt.maxBytes ?? RANGE_CACHE_BYTES;
     for (const [k, e] of this.entries) {
       if (this.bytes <= cap) break;
       this.entries.delete(k);

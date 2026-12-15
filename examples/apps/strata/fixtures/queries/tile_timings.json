@@ -1,0 +1,16 @@
+{
+  "measured_at": "2026-12-15T15:19:11.829Z",
+  "where": "the deployed app, in the workspace's region: the app's own time to read a tile from the Volume archive, read from X-Strata-Ms",
+  "timings": [
+    {
+      "source": "volume",
+      "tileset": "vector_basin",
+      "zoom": 12,
+      "asked": 200,
+      "tiles": 172,
+      "p50_ms": 144,
+      "p95_ms": 257,
+      "min_ms": 120
+    }
+  ]
+}

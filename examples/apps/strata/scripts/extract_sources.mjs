@@ -105,9 +105,11 @@ export async function loadHighlighter() {
   const { default: python } = await import("highlight.js/lib/languages/python");
   const { default: sql } = await import("highlight.js/lib/languages/sql");
   const { default: typescript } = await import("highlight.js/lib/languages/typescript");
+  const { default: yaml } = await import("highlight.js/lib/languages/yaml");
   hljs.registerLanguage("python", python);
   hljs.registerLanguage("sql", sql);
   hljs.registerLanguage("typescript", typescript);
+  hljs.registerLanguage("yaml", yaml);
   return (code, lang) => {
     if (!hljs.getLanguage(lang)) return undefined;
     return hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;

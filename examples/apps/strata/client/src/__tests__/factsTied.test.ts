@@ -4,7 +4,14 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
+import { parse } from "yaml";
 import { acts, explainers } from "../data";
+import { FALLBACK_DEFAULT_ON } from "../map/engineState";
+import { BATCH_MAX, BATCH_WINDOW_MS } from "../../../server/tiles/batcher";
+import { FILES_API_AT_ONCE, HEADER_READ } from "../../../server/tiles/pmtilesVolume";
+import { PRIORITIES } from "../../../server/tiles/priority";
+import { RANGE_CACHE_BYTES } from "../../../server/tiles/rangeCache";
+import { TILE_SOURCES } from "../../../server/tiles/types";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fx = (name: string): Record<string, unknown>[] => JSON.parse(readFileSync(resolve(here, "../../../fixtures/queries", `${name}.json`), "utf8"));
@@ -125,6 +132,38 @@ describe("the numbers a card states are the tables'", () => {
     expect(said("reg-complex", "H3 chips")).toEqual(new Set([n(stat("complex_chips").rows)]));
     const rows = `${(Number(stat("telemetry_raw").rows) / 1e6).toFixed(1)} M rows`;
     for (const id of ["tel-replay", "tel-variant"]) expect(flow(id), id).toContain(rows);
+  });
+
+  test("how the app serves the map: its resources as the bundle declares them, the Volume's measured tile time, the archive, the route and the batch", () => {
+    const bundle = parse(readFileSync(resolve(here, "../../../databricks.yml"), "utf8")) as {
+      resources: { apps: { strata: { user_api_scopes: string[]; resources: Record<string, unknown>[] } } };
+    };
+    const app = bundle.resources.apps.strata;
+    for (const id of ["eng-app"]) expect(said(id, "app resources")).toEqual(new Set([String(app.resources.length)]));
+    expect(said("eng-app", "SQL warehouses")).toEqual(new Set([String(app.resources.filter((r) => "sql_warehouse" in r).length)]));
+    // Genie is asked as the signed-in user: the app holds the genie scope (the AppKit Genie plugin runs each call as the user).
+    expect(said("eng-app", "as the user")).toEqual(new Set(["Genie"]));
+    expect(app.user_api_scopes).toContain("genie");
+    // The Volume's tile time is the probe's, through the deployed app, in the workspace's region; the engine map step says the same.
+    const t = JSON.parse(readFileSync(resolve(here, "../../../fixtures/queries/tile_timings.json"), "utf8")) as { timings: { source: string; tileset: string; p50_ms: number }[] };
+    const vol = t.timings.find((x) => x.source === "volume" && x.tileset === "vector_basin")!;
+    for (const id of ["eng-app", "eng-tiles"]) expect(said(id, "Volume p50"), id).toEqual(new Set([`${n(vol.p50_ms)} ms`]));
+    expect(said("eng-app", "first read")).toEqual(new Set([`${HEADER_READ / 1024} KiB`]));
+    expect(said("eng-app", "range cache")).toEqual(new Set([`${RANGE_CACHE_BYTES / 2 ** 20} MiB`]));
+    expect(said("eng-app", "reads at once")).toEqual(new Set([String(FILES_API_AT_ONCE)]));
+    const a = stat("tiles/vector_basin.pmtiles");
+    expect(said("eng-app", "basin archive")).toEqual(new Set([`${Math.round(Number(a.bytes) / 1e6)} MB`]));
+    expect(said("eng-app", "tiles")).toEqual(new Set([n(a.tiles)]));
+    expect(said("eng-app", "tile sources")).toEqual(new Set([String(TILE_SOURCES.length)]));
+    expect(said("eng-app", "fallback by default")).toEqual(new Set([FALLBACK_DEFAULT_ON ? "on" : "off"]));
+    expect(said("eng-app", "tiles at most")).toEqual(new Set([String(BATCH_MAX)]));
+    expect(said("eng-app", "tiles batched")).toEqual(new Set([`≤ ${BATCH_MAX}`]));
+    expect(said("eng-app", "priorities")).toEqual(new Set([String(PRIORITIES.length)]));
+    const step = acts.flatMap((x) => x.steps).find((s) => s.id === "eng-app")!;
+    expect(step.drawer!.find((d) => d.target === "batcher")!.sentence).toContain(`${BATCH_WINDOW_MS} ms`);
+    const flow = Object.values(((explainers["eng-app"].hood as { flow?: Record<string, string> }).flow ?? {}) as Record<string, string>).join(" ");
+    expect(flow).toContain(`${Math.round(Number(a.bytes) / 1e6)} MB with ${n(a.tiles)} tiles`);
+    expect(flow).toContain(`${RANGE_CACHE_BYTES / 2 ** 20} MiB`);
   });
 
   test("the list of best cells is of the two counties it says", () => {

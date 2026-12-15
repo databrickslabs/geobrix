@@ -99,7 +99,7 @@ const MAP_STEPS = [
   { hash: "#registration/3", id: "reg-complex" },
   { hash: "#raster/1", id: "ras-tiles" },
   { hash: "#telemetry/1", id: "tel-replay" },
-  { hash: "#engines/3", id: "eng-tiles" },
+  { hash: "#engines/4", id: "eng-tiles" },
 ];
 
 // A step with the NAIP photo has the Esri photo under it where the gray canvas would be, so its credit is the photo's (see underPhoto in map/basemap.ts).

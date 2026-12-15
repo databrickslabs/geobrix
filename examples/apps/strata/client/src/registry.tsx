@@ -1,4 +1,5 @@
 import type { ComponentType } from "react";
+import { AppServing } from "./diagrams/AppServing";
 import { Architecture } from "./diagrams/Architecture";
 import { Agent } from "./panels/Agent";
 import { AoiStats } from "./panels/AoiStats";
@@ -46,6 +47,7 @@ export const diagrams: Record<string, ComponentType<DiagramProps>> = {
   "pipeline-graph": PipelineGraph,
   "serving-schema": ServingSchema,
   "serving-schema-short": ServingSchemaShort,
+  "how-the-app-serves": AppServing,
   "architecture-overview": Architecture,
   "whats-new": WhatsNew,
   "whats-next": WhatsNext,

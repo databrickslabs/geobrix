@@ -15,7 +15,7 @@ export function Size({ k, className = "size" }: { k: string; className?: string 
 const CLASS_LABELS: Record<string, string> = { vector: "Vector", raster: "Raster", tiles: "Tiles", telemetry: "Telemetry", serving: "Serving" };
 export const classLabel = (c: string): string => CLASS_LABELS[c] ?? c;
 
-/** "Data in play" for the act in view: its total size, rows and files, and a small breakdown per asset class on a click. */
+/** "Data in play" for the topic in view: its total size, rows and files, and a small breakdown per asset class on a click. */
 export function DataChip({ act }: { act: string }) {
   const m = useScale();
   const t = totalsFor(m, act);
@@ -42,7 +42,7 @@ export function DataChip({ act }: { act: string }) {
   const held = holdingsFor(m, act);
   return (
     <div className="data-chip-wrap" ref={box}>
-      <button type="button" className="data-chip" aria-expanded={open} aria-controls="data-in-play" data-measured={measured ? "1" : "0"} data-tip={`Data in play\nWhat this act reads, from the scale tables${held ? `\n${held.line}${held.copies ? `\n${held.copies}` : ""}` : ""}${on ? `\nProcessed in the scale run, ${on}` : ""}`} onClick={() => setOpen((o) => !o)}>
+      <button type="button" className="data-chip" aria-expanded={open} aria-controls="data-in-play" data-measured={measured ? "1" : "0"} data-tip={`Data in play\nWhat this topic reads, from the scale tables${held ? `\n${held.line}${held.copies ? `\n${held.copies}` : ""}` : ""}${on ? `\nProcessed in the scale run, ${on}` : ""}`} onClick={() => setOpen((o) => !o)}>
         <span className="data-chip-label">Data in play</span>
         {measured ? (
           <>
@@ -58,7 +58,7 @@ export function DataChip({ act }: { act: string }) {
         <div className="data-pop" id="data-in-play" role="region" aria-label="Data in play, by asset class">
           <ClassTable classes={t.classes} />
           {t.bytesUnknown > 0 && <p className="panel-note">{t.bytesUnknown} objects are views whose size is not exposed: their rows are counted, their bytes are not.</p>}
-          {!measured && <p className="panel-note">The scale tables have no rows for this act yet.</p>}
+          {!measured && <p className="panel-note">The scale tables have no rows for this topic yet.</p>}
         </div>
       )}
     </div>

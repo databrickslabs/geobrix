@@ -114,7 +114,7 @@ describe("the engine lines and the agent question", () => {
     expect(leaseQuestion(f.prompt, AOIS.hero.label)).toBe("New pads on Lease A: basin floor since 2012 with no well within 100 m, and how far is each from the nearest pipeline?");
     expect(leaseQuestion(f.prompt, AOIS.escarpment.label)).toBe("New pads on Lease B: Pecos breaks since 2012 with no well within 100 m, and how far is each from the nearest pipeline?");
     // It reads the change tables, not the trend of the gauges, so the note says what the nine pads are and does not promise an empty table.
-    expect(f.note).toBe("The pads are the new ground of the change act that has a pad's shape and no well within 100 m, nine on each lease. The pipeline distances are measured on an equal-area projection.");
+    expect(f.note).toBe("The pads are the new ground of the change detection that has a pad's shape and no well within 100 m, nine on each lease. The pipeline distances are measured on an equal-area projection.");
     expect(f.note).not.toMatch(/empty|falling/);
     expect(f.prompt).not.toBe(explainers["agent-genie"].prompt);
   });

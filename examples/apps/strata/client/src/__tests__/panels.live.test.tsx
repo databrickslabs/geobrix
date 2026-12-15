@@ -446,7 +446,7 @@ describe("the agent panel", () => {
 describe("the wide layout", () => {
   const theAct = { id: "a", title: "A", minutes: 1, steps: [] };
   const render = (layout?: "wide") =>
-    mount(<PanelStep act={theAct} actNumber={1} stepIdx={0} step={{ id: "s", kind: "panel", title: "S", panel: "none", layout }} reveal={0} overMap={false} />);
+    mount(<PanelStep act={theAct} step={{ id: "s", kind: "panel", title: "S", panel: "none", layout }} reveal={0} overMap={false} />);
 
   test("a step that asks for it uses the whole stage; others keep the usual panel", () => {
     render("wide");

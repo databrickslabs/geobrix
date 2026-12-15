@@ -1,5 +1,5 @@
 import { revealsOf } from "./StepRunner";
-import type { Step } from "./types";
+import { labelOf, type Step } from "./types";
 
 /** One step of the footer: its major dot, and a smaller dot for each stage after the first that it builds in. */
 export interface StepDots {
@@ -30,12 +30,12 @@ export function dotModel(steps: Pick<Step, "kind" | "reveals" | "skim">[], curre
 }
 
 /** The major dot's label: the step, and for one that builds in stages how many parts it has and how many are on show. */
-export function dotLabel(step: Pick<Step, "title" | "kind">, d: StepDots): string {
-  const base = `${step.title} (${step.kind}${d.skim ? ", skim" : ""})`;
+export function dotLabel(step: Pick<Step, "title" | "kind" | "label">, d: StepDots): string {
+  const base = `${labelOf(step)} (${step.kind}${d.skim ? ", skim" : ""})`;
   return d.parts > 1 ? `${base}, builds in ${d.parts} parts, ${d.shown} shown` : base;
 }
 
 /** A minor dot's label: the step, and which of its parts the dot shows (the first part is the major dot). */
-export function minorLabel(step: Pick<Step, "title">, d: StepDots, k: number): string {
-  return `${step.title}, part ${k + 2} of ${d.parts}`;
+export function minorLabel(step: Pick<Step, "title" | "label">, d: StepDots, k: number): string {
+  return `${labelOf(step)}, part ${k + 2} of ${d.parts}`;
 }

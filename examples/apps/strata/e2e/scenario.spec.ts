@@ -8,8 +8,8 @@ test("the talk opens on the scenario, and it fits at 1280x720 with nothing scrol
   await openApp(page, { hash: "#architecture/scenario" });
   await expect(page.locator(".app")).toHaveAttribute("data-step", "architecture-scenario");
   await expect(page.locator(".scn-row")).toHaveCount(6);
-  // The acts are numbered as the tabs read: Architecture is Act 1.
-  await expect(page.locator(".stage-panel .panel-head .kicker-sm")).toHaveText("Act 1 · Architecture · step 1");
+  // The kicker names the topic and the step's label.
+  await expect(page.locator(".stage-panel .panel-head .kicker-sm")).toHaveText("Architecture · Scenario");
   const m = await page.evaluate(() => {
     const body = document.querySelector(".stage-panel .panel-body") as HTMLElement;
     const last = document.querySelector(".scn-data")!.getBoundingClientRect();

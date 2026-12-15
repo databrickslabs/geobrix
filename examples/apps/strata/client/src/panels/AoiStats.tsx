@@ -45,11 +45,11 @@ export function AoiStats() {
   const drawn = currentDrawn(useSyncExternalStore(drawnAoi.subscribe, drawnAoi.get));
   const q = useQuery(queries, "aoi_stats_preset", { aoi_name: name }, guard);
   if (drawn) {
-    // The precomputed table has the two leases only. A drawn area is read live, by the screening report in Act 4.
+    // The precomputed table has the two leases only. A drawn area is read live, by the screening report in Engines.
     return (
       <div className="aoi-stats" data-state="ready" data-aoi="drawn">
         <AoiSwitch />
-        <p className="panel-note">The saved raster numbers cover the two leases. A drawn area is read live: run the screening report in Act 4.</p>
+        <p className="panel-note">The saved raster numbers cover the two leases. A drawn area is read live: run the screening report in Engines.</p>
       </div>
     );
   }

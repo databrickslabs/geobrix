@@ -9,9 +9,7 @@ export function timerFromSearch(search: string): boolean {
   return new URLSearchParams(search).get("timer") === "1";
 }
 
-/** The number of an act as the tabs read: the first tab is Act 1. */
-export const actNumberOf = (acts: readonly { id: string }[], actId: string): number => acts.findIndex((a) => a.id === actId) + 1;
-
-export function announcement(actNumber: number, stepIdx: number, title: string): string {
-  return `Act ${actNumber}, step ${stepIdx + 1}: ${title}`;
+/** What a screen reader hears as a step comes into view: the topic, the step's label and its heading. */
+export function announcement(topic: string, label: string, title: string): string {
+  return `${topic} · ${label}: ${title}`;
 }

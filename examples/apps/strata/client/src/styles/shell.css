@@ -71,6 +71,18 @@ html, body, #root { height: 100%; }
 .foot-group { display: flex; align-items: center; gap: var(--space-3); }
 .foot-right { margin-left: auto; }
 .foot-label { color: var(--text-faint); }
+/* The step in view: its label and its place in the topic. A long label gives way (the tooltip has it whole) and the place stays, so the footer stays one row at 1280. */
+.foot-step { display: inline-flex; max-width: 26ch; vertical-align: middle; white-space: pre; }
+.foot-step-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.foot-step-at { flex: none; }
+/* Step by step at 1280 adds a small dot for each stage: those dots close up (as in a long topic) so the label keeps room. */
+@container foot (max-width: 1500px) {
+  .foot:has(.minor) .foot-step { max-width: 16ch; }
+  .foot:has(.minor) .dots .dot { width: 19px; }
+  .foot:has(.minor) .dots .dot::before { inset: 6px 3.5px; }
+  .foot:has(.minor) .dots .minor { width: 14px; }
+  .foot:has(.minor) .dots .minor::before { left: 4px; }
+}
 .foot select { font: inherit; background: var(--panel-2); color: var(--text); border: 1px solid var(--border-strong); border-radius: 8px; padding: 2px 6px; }
 .dots { display: flex; align-items: center; }
 .dot { position: relative; width: 24px; height: 24px; padding: 0; border: 0; background: transparent; cursor: pointer; }

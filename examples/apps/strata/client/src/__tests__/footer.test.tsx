@@ -166,3 +166,15 @@ test("built (not step by step), a step is one dot: no smaller dots, no pulse, no
   act(() => void (el.querySelectorAll<HTMLElement>(".dot")[2].click()));
   expect(went).toEqual([[2, undefined]]);
 });
+
+test("the footer names the step by its label and its place in the topic; the group and the dots name the topic and the label", () => {
+  const t: Act = { id: "raster", title: "Raster", steps: [{ id: "a", kind: "map", title: "Rasters as files", label: "File references" }, { id: "b", kind: "map", title: "Imagery and the lease", label: "Imagery & slope", skim: true }] };
+  const el = document.createElement("div");
+  act(() => createRoot(el).render(<Footer acts={[t]} act={t} step={1} live onLive={() => undefined} tileSource="volume" onTileSource={() => undefined} showTimer={false} onGoto={() => undefined} />));
+  expect(el.querySelector(".foot-step")?.textContent).toBe("Imagery & slope · 2 of 2");
+  expect(el.querySelector(".foot-step")?.getAttribute("data-tip")).toBe("Imagery and the lease\n2 of 2 in Raster");
+  expect(el.querySelector('[role="group"]')?.getAttribute("aria-label")).toBe("Steps in Raster");
+  const dots = [...el.querySelectorAll(".dots .dot")];
+  expect(dots.map((d) => d.getAttribute("data-tip"))).toEqual(["File references\nRasters as files", "Imagery & slope\nImagery and the lease, quick"]);
+  expect(dots.map((d) => d.getAttribute("aria-label"))).toEqual(["File references (map)", "Imagery & slope (map, skim)"]);
+});

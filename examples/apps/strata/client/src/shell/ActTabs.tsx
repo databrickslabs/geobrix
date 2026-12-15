@@ -1,4 +1,4 @@
-import type { Act } from "./types";
+import { labelOf, type Act } from "./types";
 import { DataChip } from "../scale/ScaleViews";
 import { CacheMenu } from "./CacheMenu";
 import { hashFor } from "./hash";
@@ -22,11 +22,11 @@ export function ActTabs({ acts, active, theme, onToggleTheme, stepByStep, onStep
         <a className="brand" href={hashFor(acts[0], 0)} data-tip={"Strata\nBack to the first step"}>
           <span className="brand-mark">&#9670;</span> Strata
         </a>
-        <nav className="tabs" aria-label="Acts">
+        <nav className="tabs" aria-label="Topics">
           <ul>
             {acts.map((a) => (
               <li key={a.id}>
-                <a href={hashFor(a, 0)} aria-current={a.id === active ? "page" : undefined} data-tip={`${a.title}\n${a.steps.length} ${a.steps.length === 1 ? "step" : "steps"}`}>
+                <a href={hashFor(a, 0)} aria-current={a.id === active ? "page" : undefined} data-tip={`${a.title}\n${labelOf(a.steps[0])}${a.steps.length > 1 ? ` to ${labelOf(a.steps[a.steps.length - 1])}` : ""}`}>
                   {a.title}
                 </a>
               </li>

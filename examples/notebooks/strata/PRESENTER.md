@@ -6,15 +6,15 @@ One page for the person giving the talk. The bring-up itself is in [`lakeflow/RE
 
 From `examples/apps/strata/content/acts.yaml` (each step's `seconds`; the critical path leaves out the `skim: true` steps):
 
-| Act | Critical path | Full run |
+| Topic | Critical path | Full run |
 |---|---|---|
-| Architecture | 5.4 min | 7.5 min |
-| Registration | 3.7 min | 6.9 min |
-| Raster | 9.2 min | 9.9 min |
-| Telemetry | 3.5 min | 3.5 min |
-| Engines | 6.7 min | 6.7 min |
-| Agent | 1.8 min | 1.8 min |
-| **Total** | **30.3 min (1,815 s)** | **36.3 min (2,175 s)** |
+| Architecture | 5:25 | 7:30 |
+| Registration | 3:40 | 6:55 |
+| Raster | 9:15 | 9:55 |
+| Telemetry | 3:30 | 3:30 |
+| Engines | 8:00 | 8:00 |
+| Agent | 1:45 | 1:45 |
+| **Total** | **31:35** | **37:35** |
 
 `pnpm --dir examples/apps/strata timing <recording>` sets a rehearsal against these numbers.
 
@@ -29,13 +29,13 @@ From `examples/apps/strata/content/acts.yaml` (each step's `seconds`; the critic
 **An hour before:**
 
 1. `databricks bundle run strata_lf_preshow -t run`. Every line must read `GREEN`; a `RED` line has a `Fix:` line under it. It also starts the SQL warehouse and reports how long that took (7 seconds from stopped, measured).
-2. Open the app. Walk the registration and the raster acts once, so the tiles of each view are in the browser's cache.
+2. Open the app. Walk the Registration and Raster topics once, so the tiles of each view are in the browser's cache.
 
 **Fifteen minutes before:**
 
 1. `databricks bundle run strata_lf_reset -t run`: back to the opening state (no saved areas, no sent readings, the replay stopped) in under 2 minutes: the job ran in 31 seconds, start-up included, on 2026-12-13. It also wakes Lakebase and the warehouse. A NOTE line on the replay means the app did not take the job's sign-in: press Stop on the replay panel if a replay is still running.
-2. Optional, for a live trend in the telemetry act: `databricks bundle deploy -t run --var telemetry_continuous=true` starts the telemetry pipeline continuously. Stop it after the talk (`databricks pipelines stop <id>`): a continuous pipeline bills until it is stopped. The dots light without it.
-3. Every engine goes cold after a rest: Lakehouse//RT stops after 10 idle minutes (`strata-rt`, Small, serverless), the SQL warehouse after its own idle time, and the app itself forgets which engine was warm after 2 minutes. A cold engine costs the first tile read a visible start: measured on 2026-12-14, the first two RT tiles were served from the Volume (the badge says so) and RT served from the seventh second on; with the fallback off, a first read over 1.5 s is a 408 and the "slow" prompt appears on stage. The pre-show check starts both warehouses, reads the tiles of a view on each through the warehouses, and then reads them once more through the app's own route (the `app_dbsql`, `app_rt` and `app_lakebase` lines), with the fallback off, trying again after the app's cool-down until a pass is clean; it then empties the app's caches so the show's first view reads the engine. **Run `databricks bundle run strata_lf_preshow -t run` again if more than 10 minutes pass between the check and the engines act.** If an `app_engines` line says the app did not take the job's sign-in, read the engines from your machine instead: `python examples/apps/strata/scripts/probe_engines.py --profile <profile> --only vector_basin,naip,naip_aoi_s --clear-cache`.
+2. Optional, for a live trend in the Telemetry topic: `databricks bundle deploy -t run --var telemetry_continuous=true` starts the telemetry pipeline continuously. Stop it after the talk (`databricks pipelines stop <id>`): a continuous pipeline bills until it is stopped. The dots light without it.
+3. Every engine goes cold after a rest: Lakehouse//RT stops after 10 idle minutes (`strata-rt`, Small, serverless), the SQL warehouse after its own idle time, and the app itself forgets which engine was warm after 2 minutes. A cold engine costs the first tile read a visible start: measured on 2026-12-14, the first two RT tiles were served from the Volume (the badge says so) and RT served from the seventh second on; with the fallback off, a first read over 1.5 s is a 408 and the "slow" prompt appears on stage. The pre-show check starts both warehouses, reads the tiles of a view on each through the warehouses, and then reads them once more through the app's own route (the `app_dbsql`, `app_rt` and `app_lakebase` lines), with the fallback off, trying again after the app's cool-down until a pass is clean; it then empties the app's caches so the show's first view reads the engine. **Run `databricks bundle run strata_lf_preshow -t run` again if more than 10 minutes pass between the check and the Engines topic.** If an `app_engines` line says the app did not take the job's sign-in, read the engines from your machine instead: `python examples/apps/strata/scripts/probe_engines.py --profile <profile> --only vector_basin,naip,naip_aoi_s --clear-cache`.
 4. Open the app at the first step, presenter menu (Shift+P) closed, timer (T) as you like.
 
 ## During
@@ -43,7 +43,7 @@ From `examples/apps/strata/content/acts.yaml` (each step's `seconds`; the critic
 | Key | Does |
 |---|---|
 | Left, Right (PageUp, PageDown) | Previous and next step |
-| E | The act's first architecture step, or its first live step |
+| E | The topic's first architecture step, or its first live step |
 | U | Under the hood: the real code of the step |
 | T | The timer, against the critical path |
 | R | Live or recorded |
@@ -51,16 +51,16 @@ From `examples/apps/strata/content/acts.yaml` (each step's `seconds`; the critic
 
 - **Skim.** With Skim on (Shift+P), the arrows pass the steps marked as quick ones; the critical path is what remains.
 - **Live or recorded.** R plays the chosen recording (the newest by default); `?recorded=<name>` opens on one. Recorded answers come after their recorded time; nothing is ever written in recorded mode.
-- **Lakehouse//RT.** Where the workspace offers the `REALTIME` type, the run target's override adds the warehouse (`lakeflow/README.md`) and the beat runs live. On a workspace without it, the run target's override sets `rt_recording`: the burst and the RT tiles play from that recording while the rest of the talk stays live. To show RT live instead, open the app on the workspace that has RT for the engines act.
+- **Lakehouse//RT.** Where the workspace offers the `REALTIME` type, the run target's override adds the warehouse (`lakeflow/README.md`) and the beat runs live. On a workspace without it, the run target's override sets `rt_recording`: the burst and the RT tiles play from that recording while the rest of the talk stays live. To show RT live instead, open the app on the workspace that has RT for the Engines topic.
 
 ## Recovery
 
 | What happens | Do |
 |---|---|
 | A panel waits past its time | R, and carry on from the recording; R again to go live |
-| The SQL warehouse is cold or gone | R for the rest of the act. Afterwards `strata_lf_preshow` names the fix |
+| The SQL warehouse is cold or gone | R for the rest of the topic. Afterwards `strata_lf_preshow` names the fix |
 | The app does not load | `databricks apps start strata`; meanwhile present the architecture steps, which need no data |
-| The replay does not start | `strata_lf_reset` stops a stuck replay; or R for the telemetry act |
+| The replay does not start | `strata_lf_reset` stops a stuck replay; or R for the Telemetry topic |
 | A saved area from a rehearsal is on the map | `strata_lf_reset` |
 | Genie is slow | R: the recording plays the answer at its recorded pace |
 

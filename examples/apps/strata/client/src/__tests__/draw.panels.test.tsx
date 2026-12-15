@@ -215,7 +215,7 @@ describe("the raster numbers step with a drawn area", () => {
     });
     await flush();
     expect(container.querySelector(".aoi-stats")?.getAttribute("data-aoi")).toBe("drawn");
-    expect(container.textContent).toContain("A drawn area is read live: run the screening report in Act 4.");
+    expect(container.textContent).toContain("A drawn area is read live: run the screening report in Engines.");
     expect(container.querySelector(".stat-grid")).toBeNull();
     // The draw tool is on this step.
     expect(container.querySelector("[data-draw]")).not.toBeNull();

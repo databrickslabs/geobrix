@@ -3,12 +3,10 @@ import { Coming, diagrams, overlays, panels } from "../registry";
 import { DiagramMarks } from "./DiagramMarks";
 import { Headline } from "./Headline";
 import { HoodButton } from "./HoodButton";
-import type { Act, Explainer, Step, View } from "./types";
+import { labelOf, type Act, type Explainer, type Step, type View } from "./types";
 
 interface StepProps {
   act: Act;
-  actNumber: number;
-  stepIdx: number;
   step: Step;
   explainer?: Explainer;
   reveal: number;
@@ -16,8 +14,9 @@ interface StepProps {
   stepByStep?: boolean;
 }
 
-function kickerFor({ act, actNumber, stepIdx }: StepProps): string {
-  return `Act ${actNumber} · ${act.title} · step ${stepIdx + 1}`;
+/** The line over a step's heading: its topic and its label. */
+function kickerFor({ act, step }: StepProps): string {
+  return `${act.title} · ${labelOf(step)}`;
 }
 
 export function ArchitectureStep(p: StepProps) {

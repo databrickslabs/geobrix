@@ -86,3 +86,10 @@ test("a step that is not built step by step is one dot: no minor dots, no pulse,
   // built, the step in view is full and the ones to come are empty
   expect(d.map((x) => x.shown)).toEqual([1, 0, 0, 0, 0]);
 });
+
+test("a label names the dot where the step has one; the title stands in where it has none", () => {
+  const two = [{ id: "s", kind: "map", title: "The heading", label: "Short" }, { id: "t", kind: "map", title: "T" }] as Step[];
+  const d = dotModel(two, 0, 0);
+  expect(dotLabel(two[0], d[0])).toBe("Short (map)");
+  expect(dotLabel(two[1], d[1])).toBe("T (map)");
+});

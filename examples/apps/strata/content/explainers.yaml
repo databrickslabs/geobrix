@@ -452,7 +452,7 @@ agent-genie:
   followup:
     label: Ask it for this lease
     prompt: New pads on {lease} since 2012 with no well within 100 m, and how far is each from the nearest pipeline?
-    note: The pads are the new ground of the change act that has a pad's shape and no well within 100 m, nine on each lease. The pipeline distances are measured on an equal-area projection.
+    note: The pads are the new ground of the change detection that has a pad's shape and no well within 100 m, nine on each lease. The pipeline distances are measured on an equal-area projection.
   claims:
     - text: Genie lets users ask data questions in natural language, with answers grounded in the organization's data and governed through Unity Catalog.
       source: https://docs.databricks.com/aws/en/genie/

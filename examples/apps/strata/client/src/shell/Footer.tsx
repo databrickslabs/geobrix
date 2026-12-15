@@ -8,7 +8,7 @@ import { formatClock } from "./format";
 import { reasonWords } from "../map/engineState";
 import { FallbackToggle } from "./FallbackToggle";
 import { FIXTURE_CHIP } from "../map/fixtureWindow";
-import type { Act } from "./types";
+import { labelOf, type Act } from "./types";
 
 export type TileSource = "volume" | "dbsql" | "rt" | "lakebase";
 
@@ -63,9 +63,10 @@ export function Footer({ acts, act, step, reveal = 0, stepByStep = true, live, r
   const dots = dotModel(act.steps, step, reveal, stepByStep);
   return (
     <footer className="foot">
-      <div className="foot-group" role="group" aria-label="Steps in this act">
-        <span className="foot-label" data-tip={`${act.steps[step].title}\nStep ${step + 1} of ${act.steps.length} in ${act.title}`}>
-          Step {step + 1} of {act.steps.length}
+      <div className="foot-group" role="group" aria-label={`Steps in ${act.title}`}>
+        <span className="foot-label foot-step" data-tip={`${act.steps[step].title}\n${step + 1} of ${act.steps.length} in ${act.title}`}>
+          <span className="foot-step-name">{labelOf(act.steps[step])}</span>
+          <span className="foot-step-at"> · {step + 1} of {act.steps.length}</span>
         </span>
         <span className={`dots${act.steps.length > 11 ? " is-dense" : ""}`}>
           {act.steps.map((s, i) => (
@@ -75,7 +76,7 @@ export function Footer({ acts, act, step, reveal = 0, stepByStep = true, live, r
                 className={`dot dot-${s.kind}${dots[i].pulse ? " is-building" : ""}`}
                 aria-label={dotLabel(s, dots[i])}
                 aria-current={i === step ? "step" : undefined}
-                data-tip={`${s.title}\nStep ${i + 1} of ${act.steps.length}${s.skim ? ", quick" : ""}`}
+                data-tip={`${labelOf(s)}\n${s.title}${s.skim ? ", quick" : ""}`}
                 onClick={() => onGoto(i)}
               />
               {dots[i].minors.map((on, k) => (
@@ -85,7 +86,7 @@ export function Footer({ acts, act, step, reveal = 0, stepByStep = true, live, r
                   className={`minor dot-${s.kind}${on ? " is-on" : ""}`}
                   aria-label={minorLabel(s, dots[i], k)}
                   aria-current={i === step && reveal === k + 1 ? "true" : undefined}
-                  data-tip={`${s.title}\nPart ${k + 2} of ${dots[i].parts}`}
+                  data-tip={`${labelOf(s)}\nPart ${k + 2} of ${dots[i].parts}`}
                   onClick={() => onGoto(i, k + 1)}
                 />
               ))}

@@ -20,7 +20,7 @@ import { ActTabs } from "./shell/ActTabs";
 import { PresenterMenu } from "./shell/PresenterMenu";
 import { Drawer } from "./shell/Drawer";
 import { Footer, type TileSource } from "./shell/Footer";
-import { actNumberOf, announcement, timerFromSearch } from "./shell/format";
+import { announcement, timerFromSearch } from "./shell/format";
 import { ArchitectureStep, MapStep, PanelStep } from "./shell/Stage";
 import { StepRunner } from "./shell/StepRunner";
 import { applyCut, NO_CUT, positionOf, setStep, type Cut } from "./shell/cut";
@@ -28,7 +28,7 @@ import { hashFor, resolveHash, type Notice } from "./shell/hash";
 import { bootTalk } from "./shell/talk";
 import { toasts } from "./shell/toast";
 import { applyTheme, otherTheme, readTheme, type Theme } from "./shell/Theme";
-import type { Act, View } from "./shell/types";
+import { labelOf, type Act, type View } from "./shell/types";
 import { readBasemap, readSkim, readStepByStep, saveBasemap, saveCut, saveSkim, saveStepByStep } from "./shell/prefs";
 import { criticalLeft, totalSeconds } from "../../server/timing";
 import { useStepReport } from "./shell/stepReport";
@@ -251,8 +251,7 @@ export function App() {
     [step],
   );
 
-  const actNumber = actNumberOf(acts, act.id);
-  const common = { act, actNumber, stepIdx: state.step, step, explainer, reveal: state.reveal, stepByStep };
+  const common = { act, step, explainer, reveal: state.reveal, stepByStep };
   const mapVisible = step.kind === "map" || (step.kind === "panel" && !!step.over_map);
 
   return (
@@ -290,7 +289,7 @@ export function App() {
       </main>
       </HoodCtx.Provider>
       <div className="visually-hidden" role="status" aria-live="polite">
-        {announcement(actNumber, state.step, step.title)}
+        {announcement(act.title, labelOf(step), step.title)}
       </div>
       <Footer
         acts={talk.shown}

@@ -902,7 +902,7 @@ def volume_grants(S, application_id, gbx_wheel):
 
 SCALE_TABLES = (
     "scale_stats", "scale_summary", "bigger_runs", "scale_cost",
-    # the scale tier's screening and change, read by the Three engines and Raster steps
+    # the scale tier's screening and change, read by the Engines and Raster steps
     "scale_aoi", "scale_screening", "scale_screening_run", "scale_change_summary", "scale_change_polygons",
 )
 SCALE_FUNCTIONS = ("scale_screened",)

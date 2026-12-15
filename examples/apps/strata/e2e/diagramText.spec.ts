@@ -15,8 +15,8 @@ const MUST_SHOW: Record<string, string[]> = {
 MUST_SHOW["eng-app"] = ["Browser", "React · MapLibre · deck.gl", "App server", "AppKit · Node.js · a Databricks App", "own service principal", "AppKit plugins", "UNITY CATALOG · the app's grants", "SQL warehouse", "Lakehouse//RT", "Public Preview", "Lakebase", "UC Volume", "Genie space", "GET /api/pmtiles/<tileset>.pmtiles", "PMTiles reader", "GET /api/tiles/:source/:tileset/:z/:x/:y", "x-strata-source: rt", "One statement per tileset", "Volume fallback", "Tiles in view first", "tile data"];
 MUST_SHOW["ras-pipeline"] = ["Land", "readers", "NAIP 2012 · 2024", "3DEP DEM", "raster_gbx", "mint_vrt", "Operate", "functions", "gbx_rst_ndvi", "gbx_rst_mapalgebra", "gbx_rst_polygonize", "gbx_rst_viewshed", "gbx_rst_contour", "Products", "Delta · COG", "change_polygons", "viewshed_area", "contours", "dem_10m.cog", "Tiles", "PMTiles", "gbx_rst_xyzpyramid", "gbx_rst_terrainpyramid", "gbx_st_asmvt_pyramid", "tiles/*.pmtiles", "Serve", "one copy", "Unity Catalog", "Lakehouse//RT", "Lakebase", "this app"];
 
-/** Words known to cross the card they sit in, still to be moved: the caption under the table on the asset-classes card of the architecture-next step. */
-const OPEN_CROSSINGS = ["GEOMETRY · GEOGRAPHY · H3"];
+/** Words known to cross the card they sit in, still to be moved (none now: any crossing the check finds fails it). */
+const OPEN_CROSSINGS: string[] = [];
 
 const FLOOR = { 1280: 13, 1920: 16 } as const;
 

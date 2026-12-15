@@ -12,7 +12,7 @@ From `examples/apps/strata/content/acts.yaml` (each step's `seconds`; the critic
 | Registration | 3.7 min | 6.9 min |
 | Raster | 9.2 min | 9.9 min |
 | Telemetry | 3.5 min | 3.5 min |
-| Three engines | 6.7 min | 6.7 min |
+| Engines | 6.7 min | 6.7 min |
 | Agent | 1.8 min | 1.8 min |
 | **Total** | **30.3 min (1,815 s)** | **36.3 min (2,175 s)** |
 

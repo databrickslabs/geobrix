@@ -66,7 +66,7 @@ describe("the components of a step", () => {
 });
 
 describe("the schema of a target", () => {
-  const act = (drawer: object[]) => ({ acts: [{ id: "a", title: "A", steps: [{ id: "s", kind: "map", title: "S", seconds: 60, view: { center: [0, 0], zoom: 5 }, drawer }] }] });
+  const act = (drawer: object[]) => ({ acts: [{ id: "a", title: "A", steps: [{ id: "s", kind: "map", title: "S", label: "S", seconds: 60, view: { center: [0, 0], zoom: 5 }, drawer }] }] });
   const check = (drawer: object[]) => validateActs(act(drawer), { explainers: {}, fileExists: () => true }).join("\n");
   const base = { file: "f.py", start: "x", lang: "python" };
   const card = (extra: object = {}) => ({ ...base, target: "load", tab: "Load", headline: "Load the tiles", sentence: "Tiles are loaded in one pass.", side: "geobrix", facts: [{ v: "1", l: "tile" }, { v: "2", l: "tiles" }], ...extra });

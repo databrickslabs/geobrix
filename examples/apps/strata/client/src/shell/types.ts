@@ -57,6 +57,9 @@ export interface DrawerSource {
 /** The close views of a step: its `zoom_in`, one or several. */
 export const zoomIns = (step: Pick<Step, "zoom_in">): View[] => (step.zoom_in === undefined ? [] : Array.isArray(step.zoom_in) ? step.zoom_in : [step.zoom_in]);
 
+/** The step's short name as the viewer reads it: its label, or its title where a step has none (a test fixture, the optional private step). */
+export const labelOf = (step: Pick<Step, "label" | "title">): string => step.label ?? step.title;
+
 export interface Callout {
   text: string;
   /** [west, south, east, north] of what the note is about. */
@@ -84,6 +87,11 @@ export interface Step {
   id: string;
   kind: StepKind;
   title: string;
+  /**
+   * What the step is called in 1 to 3 words (24 characters at most), unique in its topic: the footer, the caption, the Tailor dialog and the link
+   * (`#<topic>/<label>`, in link form) name the step by it; `title` stays the heading. acts.yaml must give one; optional here for test fixtures.
+   */
+  label?: string;
   explainer?: string;
   diagram?: string;
   reveals?: number;

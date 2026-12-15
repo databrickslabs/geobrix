@@ -15,6 +15,9 @@
 # viewshed, are Lease B (the Pecos breaks); the change detection and the operators are on Lease A.
 # A step with skim: true is one the presenter can pass over quickly: its footer dots are lighter, and while Skim is on in the
 # presenter menu the arrow keys (and PageUp, PageDown) skip it. A dot click, E and U still reach it.
+# Each step has a label: 1 to 3 words (24 characters at most), unique in its topic. The footer, the caption, the Tailor dialog and the
+# link (#<topic>/<label>, both in link form: lower case, & as "and", other runs of signs one "-") name the step by it; the title stays the
+# heading. A topic's id is the link form of its title. Renaming a label changes its link.
 # drawer entries point at repo files: start and end are text on a line (for example a strata:snippet marker).
 # A drawer entry may name a target (with a label): a component of the step that gets its own marker, and its own entry in the drawer.
 # The target is an architecture diagram node (the node carries data-target="<id>"), a map layer (the layer's id: imagery, hillshade,
@@ -28,6 +31,7 @@ acts:
       - id: architecture-scenario
         kind: panel
         title: A spatial showcase on Databricks
+        label: "Scenario"
         seconds: 45
         functions: [st_intersects, gbx_rst_slope, gbx_st_asmvt_pyramid]
         explainer: architecture-scenario
@@ -36,6 +40,7 @@ acts:
       - id: architecture-overview
         kind: architecture
         title: The whole architecture
+        label: "Overview"
         seconds: 110
         explainer: architecture-overview
         diagram: architecture-overview
@@ -45,6 +50,7 @@ acts:
       - id: architecture-serving
         kind: architecture
         title: What the engines serve
+        label: "What's served"
         seconds: 40
         skim: true
         explainer: architecture-serving
@@ -57,6 +63,7 @@ acts:
       - id: architecture-scale
         kind: panel
         title: How much data it is
+        label: "Scale"
         seconds: 40
         explainer: architecture-scale
         panel: scale-panel
@@ -64,6 +71,7 @@ acts:
       - id: architecture-line
         kind: architecture
         title: Where the product stops and GeoBrix helps
+        label: "Where GeoBrix helps"
         seconds: 85
         explainer: architecture-line
         drawer:
@@ -73,6 +81,7 @@ acts:
       - id: architecture-new
         kind: architecture
         title: What is new
+        label: "What is new"
         seconds: 45
         skim: true
         explainer: architecture-new
@@ -81,6 +90,7 @@ acts:
       - id: architecture-next
         kind: architecture
         title: What would it take for your data?
+        label: "Your data"
         seconds: 45
         explainer: architecture-next
         drawer:
@@ -90,6 +100,7 @@ acts:
       - id: architecture-pipeline
         kind: architecture
         title: The pipeline, dataset by dataset
+        label: "Pipeline"
         seconds: 40
         skim: true
         explainer: architecture-pipeline
@@ -109,6 +120,7 @@ acts:
       - id: reg-formats
         kind: architecture
         title: Formats, pipeline, registry
+        label: "Formats"
         seconds: 85
         explainer: reg-formats
         drawer:
@@ -118,6 +130,7 @@ acts:
       - id: reg-registry
         kind: panel
         title: The registry table
+        label: "Registry"
         seconds: 40
         functions: [st_makevalid]
         explainer: reg-registry
@@ -125,6 +138,7 @@ acts:
       - id: reg-types
         kind: architecture
         title: One spatial type, file to SQL
+        label: "Spatial type"
         seconds: 110
         explainer: reg-types
         diagram: open-spatial-types
@@ -133,6 +147,7 @@ acts:
       - id: reg-complex
         kind: map
         title: Click the most complex polygon
+        label: "Complex polygon"
         seconds: 50
         explainer: reg-complex
         drawer:
@@ -147,6 +162,7 @@ acts:
       - id: reg-zoom
         kind: map
         title: Basin to pad
+        label: "Basin to pad"
         seconds: 45
         functions: [st_simplify, gbx_st_asmvt_pyramid]
         explainer: reg-zoom
@@ -159,6 +175,7 @@ acts:
       - id: reg-lods
         kind: architecture
         title: How the levels of detail were made
+        label: "Levels of detail"
         seconds: 85
         explainer: reg-lods
         drawer:
@@ -174,6 +191,7 @@ acts:
       - id: ras-file
         kind: architecture
         title: Rasters as governed file references
+        label: "File references"
         seconds: 60
         explainer: ras-file
         drawer:
@@ -226,6 +244,7 @@ acts:
       - id: ras-tiles
         kind: panel
         title: Imagery, slope and the lease's stats
+        label: "Imagery & slope"
         seconds: 75
         explainer: ras-tiles
         drawer:
@@ -307,6 +326,7 @@ acts:
       - id: ras-terrain
         kind: map
         title: The Pecos breaks in 3D
+        label: "3D terrain"
         seconds: 60
         explainer: ras-terrain
         lease: escarpment
@@ -360,6 +380,7 @@ acts:
       - id: ras-change
         kind: map
         title: New ground on Lease A
+        label: "Change"
         seconds: 60
         explainer: ras-change
         lease: hero
@@ -396,6 +417,7 @@ acts:
       - id: ras-bands
         kind: map
         title: Same ground, other bands
+        label: "Bands"
         seconds: 40
         skim: true
         explainer: ras-bands
@@ -415,6 +437,7 @@ acts:
       - id: ras-micro
         kind: map
         title: Lease A, the small shapes
+        label: "Micro-relief"
         seconds: 50
         explainer: ras-micro
         lease: hero
@@ -434,6 +457,7 @@ acts:
       - id: ras-methane
         kind: map
         title: Methane from space, matched to the wells
+        label: "Methane"
         seconds: 60
         explainer: ras-methane
         layers: [emit_ch4, emit_plumes, wells_dim, emit_assets]
@@ -445,6 +469,7 @@ acts:
       - id: ras-scale-change
         kind: map
         title: The whole of Loving and Ward, changed
+        label: "Change at scale"
         seconds: 60
         explainer: ras-scale-change
         layers: [relief_basin, relief_aoi_s, slope_aoi_s, scale_change, change_aoi_s]
@@ -485,6 +510,7 @@ acts:
       - id: ras-viewshed
         kind: map
         title: What can see the proposed pad
+        label: "Viewshed"
         seconds: 60
         explainer: ras-viewshed
         lease: escarpment
@@ -519,6 +545,7 @@ acts:
       - id: ras-pipeline
         kind: architecture
         title: From pixels to the map
+        label: "Raster pipeline"
         seconds: 70
         explainer: ras-pipeline
         diagram: raster-pipeline
@@ -589,6 +616,7 @@ acts:
       - id: tel-zerobus
         kind: architecture
         title: Zerobus straight into Delta
+        label: "Zerobus"
         seconds: 85
         explainer: tel-zerobus
         drawer:
@@ -598,6 +626,7 @@ acts:
       - id: tel-replay
         kind: map
         title: Start the replay
+        label: "Replay"
         seconds: 65
         functions: [st_x, st_y]
         explainer: tel-replay
@@ -610,6 +639,7 @@ acts:
       - id: tel-variant
         kind: panel
         title: The VARIANT payload
+        label: "VARIANT payload"
         seconds: 60
         functions: [variant_get]
         explainer: tel-variant
@@ -618,11 +648,12 @@ acts:
           - { file: examples/apps/strata/config/queries/payload_sample.sql, start: "strata:snippet payload-paths", end: "strata:end", lang: sql }
 
   - id: engines
-    title: Three engines
+    title: Engines
     steps:
       - id: eng-one-copy
         kind: architecture
         title: One copy, three engines
+        label: "One copy"
         seconds: 85
         explainer: eng-one-copy
         diagram: one-copy-three-engines
@@ -630,6 +661,7 @@ acts:
       - id: eng-serving
         kind: architecture
         title: The serving schema
+        label: "Serving schema"
         seconds: 70
         explainer: eng-serving
         diagram: serving-schema
@@ -647,6 +679,7 @@ acts:
       - id: eng-app
         kind: architecture
         title: How the app serves the map
+        label: "App serving"
         seconds: 80
         explainer: eng-app
         diagram: how-the-app-serves
@@ -662,6 +695,7 @@ acts:
       - id: eng-compare
         kind: panel
         title: The same AOI on three engines
+        label: "Engine compare"
         seconds: 105
         functions: [st_intersects]
         explainer: eng-compare
@@ -709,6 +743,7 @@ acts:
       - id: eng-tiles
         kind: map
         title: The map served by an engine
+        label: "Engine tiles"
         seconds: 65
         functions: [gbx_tiles_write, gbx_tiles_to_pmtiles]
         explainer: eng-tiles
@@ -720,6 +755,7 @@ acts:
       - id: eng-screening
         kind: map
         title: The whole basin, screened
+        label: "Screening"
         seconds: 75
         explainer: eng-screening
         view: { center: [-103.7, 31.75], zoom: 6.7 }
@@ -770,6 +806,7 @@ acts:
       - id: agent-genie
         kind: panel
         title: Ask across every asset class
+        label: "Genie"
         seconds: 105
         functions: [st_intersects]
         explainer: agent-genie

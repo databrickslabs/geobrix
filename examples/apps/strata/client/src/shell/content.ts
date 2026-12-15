@@ -1,12 +1,14 @@
 import { checkTiming } from "../../../server/timing";
 import { LAYER_DEFS, stepLayers } from "../map/layers";
 import { cardProblems, overviewProblems } from "./hoodCard";
+import { slug } from "./slug";
 import { zoomIns, type ActsFile, type DrawerSource, type Explainers } from "./types";
 
 const KINDS = ["architecture", "map", "panel"];
 const PUBLIC_SOURCE = /^https:\/\/(docs\.databricks\.com|www\.databricks\.com|databrickslabs\.github\.io)\//;
 const TARGET = /^[a-z0-9][a-z0-9_-]*$/;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const LABEL_MAX = 24;
 
 interface Opts {
   explainers: Explainers;
@@ -31,16 +33,29 @@ export function validateActs(data: unknown, { explainers, fileExists }: Opts): s
     ids.add(k);
     return false;
   };
+  // A label never reads as a topic in a link: #raster/<label> and ?cut=<topic> must not be mistaken for each other.
+  const topicSlugs = new Set(acts.filter((a) => typeof a?.title === "string").map((a) => slug(a.title)));
   for (const act of acts) {
     if (!act.id || !act.title || !Array.isArray(act.steps) || act.steps.length === 0) {
       problems.push(`act ${act.id ?? "?"}: needs id, title and steps`);
       continue;
     }
     dup("act", act.id);
+    if (slug(act.title) !== act.id) problems.push(`act ${act.id}: its id must be "${slug(act.title)}", the link form of its title (links read #<topic>/<step>)`);
+    const labelSlugs = new Set<string>();
     for (const s of act.steps) {
       const where = `step ${s.id ?? "?"}`;
       if (!s.id || !s.title) problems.push(`${where}: needs id and title`);
       else dup("step", s.id);
+      if (typeof s.label !== "string" || !s.label.trim()) problems.push(`${where}: needs a label, 1 to 3 words: the footer, the caption and the link name the step by it`);
+      else {
+        const ls = slug(s.label);
+        if (s.label.length > LABEL_MAX) problems.push(`${where}: label "${s.label}" is over ${LABEL_MAX} characters: 1 to 3 words`);
+        if (!ls) problems.push(`${where}: label "${s.label}" has no letter or digit to make its link`);
+        else if (labelSlugs.has(ls)) problems.push(`${where}: label "${s.label}" reads as "${ls}" in a link, as another step's label in ${act.title} does`);
+        else if (topicSlugs.has(ls)) problems.push(`${where}: label "${s.label}" reads as "${ls}" in a link, the name of a topic`);
+        labelSlugs.add(ls);
+      }
       if (!KINDS.includes(s.kind)) {
         problems.push(`${where}: kind must be one of ${KINDS.join(", ")}`);
         continue;

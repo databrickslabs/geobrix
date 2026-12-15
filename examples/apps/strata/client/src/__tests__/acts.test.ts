@@ -35,8 +35,22 @@ describe("content/acts.yaml", () => {
     ]);
   });
 
+  test("every step has its short label: the footer, the caption and the link name the step by it", () => {
+    const labels = Object.fromEntries(acts.acts.flatMap((a: { steps: { id: string; label: string }[] }) => a.steps.map((s) => [s.id, s.label])));
+    expect(labels).toEqual({
+      "architecture-scenario": "Scenario", "architecture-overview": "Overview", "architecture-serving": "What's served", "architecture-scale": "Scale",
+      "architecture-line": "Where GeoBrix helps", "architecture-new": "What is new", "architecture-next": "Your data", "architecture-pipeline": "Pipeline",
+      "reg-formats": "Formats", "reg-registry": "Registry", "reg-types": "Spatial type", "reg-complex": "Complex polygon", "reg-zoom": "Basin to pad", "reg-lods": "Levels of detail",
+      "ras-file": "File references", "ras-tiles": "Imagery & slope", "ras-terrain": "3D terrain", "ras-change": "Change", "ras-bands": "Bands", "ras-micro": "Micro-relief",
+      "ras-methane": "Methane", "ras-scale-change": "Change at scale", "ras-viewshed": "Viewshed", "ras-pipeline": "Raster pipeline",
+      "tel-zerobus": "Zerobus", "tel-replay": "Replay", "tel-variant": "VARIANT payload",
+      "eng-one-copy": "One copy", "eng-serving": "Serving schema", "eng-app": "App serving", "eng-compare": "Engine compare", "eng-tiles": "Engine tiles", "eng-screening": "Screening",
+      "agent-genie": "Genie",
+    });
+  });
+
   test("the tabs are plain subject names, with no Hook and no Close", () => {
-    expect(acts.acts.map((a: { title: string }) => a.title)).toEqual(["Architecture", "Registration", "Raster", "Telemetry", "Three engines", "Agent"]);
+    expect(acts.acts.map((a: { title: string }) => a.title)).toEqual(["Architecture", "Registration", "Raster", "Telemetry", "Engines", "Agent"]);
     for (const a of acts.acts) {
       expect(a.id).not.toMatch(/hook|close/);
       for (const s of a.steps) expect(`${s.id} ${s.explainer ?? ""}`).not.toMatch(/hook|close/);
@@ -66,7 +80,7 @@ describe("content/acts.yaml", () => {
 });
 
 describe("validateActs", () => {
-  const ok = { acts: [{ id: "a", title: "A", steps: [{ id: "s", kind: "map", title: "S", seconds: 60, view: { center: [-103.6, 31.9], zoom: 7 } }] }] };
+  const ok = { acts: [{ id: "a", title: "A", steps: [{ id: "s", kind: "map", title: "S", label: "S", seconds: 60, view: { center: [-103.6, 31.9], zoom: 7 } }] }] };
 
   test("accepts a minimal valid file", () => {
     expect(validateActs(ok, { explainers: {}, fileExists: () => true })).toEqual([]);
@@ -93,6 +107,11 @@ describe("validateActs", () => {
     ["an off layer the step does not draw", { layers: ["surface"], off: ["wells"] }, /off names wells, which the step does not draw/],
     ["an off layer that is the story", { layers: ["surface", "wells"], story: ["wells"], off: ["wells"] }, /wells is the story of the step/],
     ["a callout box that is not west, south, east, north", { callout: { text: "x", box: [-103, 32, -104, 33] } }, /callout\.box/],
+    ["a step with no label", { label: undefined }, /needs a label/],
+    ["a label that is only spaces", { label: "   " }, /needs a label/],
+    ["a label over 24 characters", { label: "A label that runs far too long" }, /is over 24 characters/],
+    ["a label with no letter or digit", { label: "!!" }, /has no letter or digit/],
+    ["a label that reads as a topic", { label: "A" }, /the name of a topic/],
   ];
 
   test.each(patches)("rejects %s", (_name, patch, re) => {
@@ -180,6 +199,19 @@ describe("validateActs", () => {
     const bad = { acts: [{ ...ok.acts[0], steps: [step, { ...step }] }] };
     expect(validateActs(bad, { explainers: {}, fileExists: () => true }).join("\n")).toMatch(/duplicate/);
   });
+
+  test("a label is unique in its topic as a link reads it; the same label in another topic is fine", () => {
+    const s = (id: string, label: string) => ({ ...ok.acts[0].steps[0], id, label });
+    const twice = { acts: [{ ...ok.acts[0], steps: [s("s", "Imagery & slope"), s("t", "Imagery and slope")] }] };
+    expect(validateActs(twice, { explainers: {}, fileExists: () => true }).join("\n")).toMatch(/reads as "imagery-and-slope" in a link, as another step's label in A does/);
+    const apart = { acts: [{ ...ok.acts[0], steps: [s("s", "Bands")] }, { id: "b", title: "B", steps: [s("t", "Bands")] }] };
+    expect(validateActs(apart, { explainers: {}, fileExists: () => true })).toEqual([]);
+  });
+
+  test("a topic's id is the link form of its title", () => {
+    const bad = { acts: [{ ...ok.acts[0], id: "eng", title: "Engines" }] };
+    expect(validateActs(bad, { explainers: {}, fileExists: () => true }).join("\n")).toMatch(/act eng: its id must be "engines"/);
+  });
 });
 
 describe("skim steps in the act script", () => {
@@ -222,7 +254,7 @@ describe("content/explainers.yaml", () => {
 describe("the wide panels", () => {
   const steps = Object.fromEntries((acts as { acts: { steps: { id: string; layout?: string; over_map?: boolean }[] }[] }).acts.flatMap((a) => a.steps).map((s) => [s.id, s]));
   const fe = () => true;
-  const base = (step: object) => ({ acts: [{ id: "a", title: "A", steps: [{ id: "s", kind: "panel", title: "S", seconds: 60, panel: "p", ...step }] }] });
+  const base = (step: object) => ({ acts: [{ id: "a", title: "A", steps: [{ id: "s", kind: "panel", title: "S", label: "S", seconds: 60, panel: "p", ...step }] }] });
 
   test("the engines and the agent use the whole stage, not the left column over the map", () => {
     for (const id of ["eng-compare", "agent-genie"]) expect(steps[id], id).toMatchObject({ layout: "wide" });
@@ -262,13 +294,13 @@ describe("the critical path from a step", () => {
 
 describe("reveal_start", () => {
   test("an architecture step may open at a later stage, within its stages; no other step has one", () => {
-    const step = (patch: object) => ({ acts: [{ id: "a", title: "A", steps: [{ id: "s", kind: "architecture", title: "S", seconds: 60, diagram: "d", reveals: 3, ...patch }] }] });
+    const step = (patch: object) => ({ acts: [{ id: "a", title: "A", steps: [{ id: "s", kind: "architecture", title: "S", label: "S", seconds: 60, diagram: "d", reveals: 3, ...patch }] }] });
     const check = (patch: object) => validateActs(step(patch), { explainers: {}, fileExists: () => true }).join("\n");
     expect(check({ reveal_start: 1 })).toBe("");
     expect(check({ reveal_start: 3 })).toMatch(/reveal_start must be a whole number from 0 to reveals - 1/);
     expect(check({ reveal_start: -1 })).toMatch(/reveal_start/);
     expect(check({ reveal_start: 0.5 })).toMatch(/reveal_start/);
-    const map = { acts: [{ id: "a", title: "A", steps: [{ id: "s", kind: "map", title: "S", seconds: 60, view: { center: [-103.6, 31.9], zoom: 7 }, reveal_start: 1 }] }] };
+    const map = { acts: [{ id: "a", title: "A", steps: [{ id: "s", kind: "map", title: "S", label: "S", seconds: 60, view: { center: [-103.6, 31.9], zoom: 7 }, reveal_start: 1 }] }] };
     expect(validateActs(map, { explainers: {}, fileExists: () => true }).join("\n")).toMatch(/only an architecture step has reveal_start/);
   });
 

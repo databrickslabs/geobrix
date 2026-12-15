@@ -122,7 +122,7 @@ describe("the switch", () => {
   });
 
   test("the act script validates a switch", () => {
-    const step = (patch: object) => ({ acts: [{ id: "a", title: "A", steps: [{ id: "s", kind: "map", title: "S", seconds: 60, view: { center: [-103.6, 31.9], zoom: 7 }, ...patch }] }] });
+    const step = (patch: object) => ({ acts: [{ id: "a", title: "A", steps: [{ id: "s", kind: "map", title: "S", label: "S", seconds: 60, view: { center: [-103.6, 31.9], zoom: 7 }, ...patch }] }] });
     const check = (patch: object) => validateActs(step(patch), { explainers: {}, fileExists: () => true }).join("\n");
     expect(check({ switch: SW })).toBe("");
     expect(check({ switch: { ...SW, options: [SW.options[0]] } })).toMatch(/at least two/);

@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { describe, expect, test } from "vitest";
 import type { SqlParam, SqlRunner } from "../sql/runner";
 import type { PgLike } from "../routes/lakebase";
-import { CELL_ID, lakebaseCellReader, makeScreening, registerScreeningRoutes, sqlCellReader, type CellReader } from "../routes/screening";
+import { CELL_ID, lakebaseCellReader, makeScreening, numbersOf, registerScreeningRoutes, sqlCellReader, type CellReader } from "../routes/screening";
 
 const ROW = { cell_id: "c-2591_798", county: "Loving", state: "TX", classes_hit: 8, wells: 230, wells_active: 138, buildings: 1, storage_tanks: 163, pipeline_km: 101.4, roads_km: 67.6 };
 const clock = (...ticks: number[]) => {
@@ -110,5 +110,35 @@ describe("POST /api/screening/read", () => {
     } finally {
       close();
     }
+  });
+});
+
+describe("the three engines answer the same row with the same JSON types", () => {
+  // What each driver returns for one cell: the warehouse and RT give the counts as numbers; the Postgres driver gives bigint and numeric columns as text.
+  const asPg = { ...ROW, classes_hit: 8, wells: "230", wells_active: "138", buildings: "1", storage_tanks: "163" };
+  const sqlRunner: SqlRunner = { run: async () => ({ rows: [ROW], columns: Object.keys(ROW) }) };
+  const pg: PgLike = { query: async () => ({ rows: [asPg] }) };
+
+  test("each column has one type whichever engine read it, and the values are equal", async () => {
+    const rows = await Promise.all([
+      sqlCellReader(sqlRunner, "geo.strata")("c-2591_798"),
+      sqlCellReader(sqlRunner, "geo.strata")("c-2591_798"),
+      lakebaseCellReader(pg)("c-2591_798"),
+    ]);
+    const types = rows.map((r) => Object.fromEntries(Object.entries(r as Record<string, unknown>).map(([k, v]) => [k, typeof v])));
+    expect(types[2]).toEqual(types[0]);
+    expect(rows[2]).toEqual(rows[0]);
+    expect(JSON.stringify(rows[2])).not.toMatch(/"(wells|wells_active|buildings|storage_tanks)":"/);
+  });
+
+  test("a count too large for a number to hold exactly stays text, so no digit is lost; text columns are never turned into numbers", () => {
+    expect(numbersOf({ cell_id: "c1_2", county: "123", wells: "9007199254740993", buildings: "12", pipeline_km: "1.5", roads_km: null })).toEqual({
+      cell_id: "c1_2",
+      county: "123",
+      wells: "9007199254740993",
+      buildings: 12,
+      pipeline_km: 1.5,
+      roads_km: null,
+    });
   });
 });

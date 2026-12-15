@@ -15,6 +15,26 @@ const IDENT = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*){0,2}$/;
 /** What a read returns of a cell: the counts the card shows. */
 export const CELL_COLUMNS = "cell_id, county, state, classes_hit, wells, wells_active, buildings, storage_tanks, pipeline_km, roads_km";
 
+/** The columns of a cell that are text; every other column of CELL_COLUMNS is a count or a length. */
+const TEXT_COLUMNS = new Set(["cell_id", "county", "state"]);
+
+/**
+ * A row as Lakebase returns it, with the counts as numbers. The Postgres driver returns a bigint (int8) or a numeric as text, because a
+ * JavaScript number cannot hold every one; the warehouse and RT answer the same counts as numbers. A count that is a whole number a number
+ * holds exactly, or a decimal, becomes a number; one that is too large to hold exactly stays text, so no digit is lost.
+ */
+export function numbersOf(row: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(row)) {
+    if (typeof v === "string" && !TEXT_COLUMNS.has(k) && /^-?\d+(\.\d+)?$/.test(v)) {
+      const x = Number(v);
+      const exact = v.includes(".") ? Number.isFinite(x) : Number.isSafeInteger(x);
+      out[k] = exact ? x : v;
+    } else out[k] = v;
+  }
+  return out;
+}
+
 export interface ScreeningRead {
   engine: ScreeningEngine;
   cell_id: string;
@@ -62,7 +82,7 @@ export function lakebaseCellReader(pg: PgLike | null, table = "scale_screening_s
     // strata:snippet screening-lakebase
     const { rows } = await pg.query(`SELECT ${CELL_COLUMNS} FROM ${schema}.${table} WHERE cell_id = $1`, [cellId]);
     // strata:end
-    return rows[0] ?? null;
+    return rows[0] ? numbersOf(rows[0]) : null;
   };
 }
 

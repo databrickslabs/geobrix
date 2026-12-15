@@ -42,6 +42,22 @@ test("the chip of each act says its total size, rows and files, and a click open
   expect(w.errors).toEqual([]);
 });
 
+test("the top bar holds its tabs, its chips and the longest mode chip in one row at 1280x720", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  // A local live run that may write has the longest chip.
+  await page.route("**/api/mode", (r) => r.fulfill({ json: { mode: "local-live", readOnly: false } }));
+  await openApp(page, { hash: "#registration/3" });
+  await expect(page.locator(".chrome-row")).toContainText("Local · live (dev workspace) · writes on");
+  const m = await page.locator(".chrome-row").evaluate((row) => {
+    const r = row.getBoundingClientRect();
+    const kids = [...row.querySelectorAll("a, button, .data-chip, .mode-chip, nav *")].map((e) => e.getBoundingClientRect()).filter((b) => b.width > 0);
+    return { height: r.height, right: Math.max(...kids.map((b) => b.right)), scroll: row.scrollWidth - row.clientWidth, vw: window.innerWidth };
+  });
+  expect(m.height, "one row").toBeLessThan(64);
+  expect(m.scroll, "nothing scrolls sideways").toBeLessThanOrEqual(0);
+  expect(m.right, "nothing past the right edge").toBeLessThanOrEqual(m.vw);
+});
+
 test("the architecture chip shows the whole demo, raster included, and the other acts say only their own", async ({ page }) => {
   await openApp(page, { hash: hashOf("architecture-scale") });
   const row = allRow("all");

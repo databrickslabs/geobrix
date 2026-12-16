@@ -106,7 +106,7 @@ export function buildDocsFacts(i: Inputs) {
     enginesMeasured: stamps.length ? day(new Date(Math.max(...stamps)).toISOString()) : "",
     clips: CLIPS.map((c) => {
       const s = at(c.step);
-      return { id: c.id, topic: s.topic, label: s.label, src: `${MEDIA_URL}/${c.id}.webm`, poster: s.image, alt: c.alt, width: CLIP.width, height: CLIP.height };
+      return { id: c.id, topic: s.topic, label: s.label, src: `${MEDIA_URL}/${c.id}.webm`, poster: c.poster ? `${IMG_URL}/posters/${c.id}.webp` : s.image, alt: c.alt, width: CLIP.width, height: CLIP.height };
     }),
     diagrams: DIAGRAMS.map((d) => {
       at(d.step); // a diagram of a step the talk lacks fails here

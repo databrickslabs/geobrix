@@ -19,14 +19,18 @@ export const CLIP = { width: 1280, height: 720, fps: 25, minSeconds: 5, maxSecon
 /** Bytes, in decimal units: a clip, a picture (WebP or SVG), and everything together. */
 export const BUDGET = { clip: 1_500_000, image: 250_000, total: 20_000_000 };
 
-/** The clips: the step each shows (by its id in content/acts.yaml), and what it shows, for its aria-label. */
+/** The clips: the step each shows (by its id in content/acts.yaml), and what it shows, for its aria-label. A clip's poster is its step's screenshot, unless it has `poster`: a picture of its own, in img/strata/posters. */
 export const CLIPS = [
   { id: "basin-to-pad", step: "reg-zoom", alt: "The map zooms down to one pad, and the geometry stays sharp at every level" },
   { id: "3d-terrain", step: "ras-terrain", alt: "The steep ground of Lease B in 3D, turning slowly, with the aerial photo draped over the elevation" },
   { id: "change", step: "ras-change", alt: "A swipe handle moves across Lease A between two aerial flights and uncovers the new ground" },
   { id: "methane", step: "ras-methane", alt: "The map moves to methane plumes seen from space, with the wells and pads near each one" },
   { id: "replay", step: "tel-replay", alt: "Recorded gauge readings arrive and light each gauge on the map as its row lands" },
-  { id: "engine-compare", step: "eng-compare", alt: "One area answered by a SQL warehouse, Lakehouse//RT (Public Preview) and Lakebase, side by side" },
+  { id: "engine-compare", step: "eng-compare", alt: "One area answered by a SQL warehouse, Lakehouse//RT (Public Preview) and Lakebase, side by side: the warehouse's report is in, then the lookups finish and the PostGIS count lands" },
+  { id: "overview-build", step: "architecture-overview", alt: "The architecture builds up in stages: the engines first, then the synced tables between Lakehouse and Lakebase, then the maps, agents and tools that read the same governed tables" },
+  // Its poster is the map with the answer on it, taken as the moment ends: the step's own screenshot is another question's answer.
+  { id: "agent-answer", step: "agent-genie", poster: true, alt: "A question about the whole basin is clicked and Genie answers in plain language, then Show on map draws the lease-sized cells it names across Loving and Ward" },
+  { id: "screening", step: "eng-screening", alt: "The whole basin screened into lease-sized cells, then two of the best ten picked: the map flies to each cell" },
 ];
 /** The step whose screenshot, poster and clip play a measured engine recording that is never committed. */
 export const ENGINE_STEP = "eng-compare";

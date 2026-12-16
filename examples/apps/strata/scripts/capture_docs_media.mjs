@@ -4,6 +4,7 @@
 //   img/strata/<topic>/<label>.webp         one 1920 x 1080 screenshot per step (dark theme)
 //   img/strata/hero.webp                    the opening view, without the header and footer
 //   img/strata/diagrams/<name>-<theme>.svg  the overview, pipeline and agent-wiring diagrams, from the app's own SVG, light and dark
+//   img/strata/posters/<clip>.webp          the poster of a clip whose last picture is not its step's screenshot (CLIPS with `poster`)
 //   media/strata/<clip>.webm                5 to 10 s muted loops of the moments in docs_media.mjs CLIPS, 1280 x 720
 // then the facts file (scripts/docs_facts.ts). Every screen is checked for a host, an id, an email or a well operator before anything
 // is kept; a clip is checked every 500 ms while it records. The guard reads the DOM's text (not the text a canvas draws). The readouts that
@@ -16,6 +17,7 @@
 //
 //   pnpm build:client && pnpm docs:media --engine-recording <dir> --engine-recording-name <name>    everything
 //   pnpm docs:media --only shots|clips|diagrams     one kind (the engine comparison is in shots and clips)
+//   pnpm docs:media --steps ras-tiles,ras-bands     only those screenshots (step ids);  --clips change,screening  only those clips (clip ids)
 //   pnpm docs:media --swiftshader                   software WebGL (a smoke run; clips stutter)
 // Needs ffmpeg with libvpx-vp9 and cwebp on PATH (brew install ffmpeg webp).
 import { execFileSync, spawn } from "node:child_process";
@@ -34,6 +36,11 @@ const opt = (name, fallback) => {
 };
 const only = opt("only", "all");
 if (!["all", "shots", "clips", "diagrams"].includes(only)) throw new Error(`--only is shots, clips or diagrams, not ${only}`);
+// --steps <ids> and --clips <ids> narrow a run to some screenshots or clips (by step id and clip id, comma-separated), so a changed step is
+// taken again without taking every file again. What is not taken stays as it is.
+const list = (name) => opt(name, "").split(",").filter(Boolean);
+const onlySteps = list("steps");
+const onlyClips = list("clips");
 const E2E = "e2e";
 const engineDir = opt("engine-recording", "");
 const engineName = opt("engine-recording-name", "");
@@ -82,7 +89,16 @@ symlinkSync(path.join(APP_DIR, "e2e/fixtures/recording", E2E), path.join(recordi
 if (engineName) symlinkSync(path.join(path.resolve(engineDir), engineName), path.join(recordingsDir, engineName));
 const log = (...m) => console.log(...m);
 // With no engine recording the engine comparison is not taken, and its committed screenshot, poster and clip stay as they are.
-const plan = selectCapture({ steps: all, clips: CLIPS, withEngine: !!engineName });
+const chosen = selectCapture({ steps: all, clips: CLIPS, withEngine: !!engineName });
+for (const [what, ids, known] of [["step", onlySteps, all.map((x) => x.id)], ["clip", onlyClips, CLIPS.map((x) => x.id)]]) {
+  const unknown = ids.filter((x) => !known.includes(x));
+  if (unknown.length) throw new Error(`--${what}s names no ${what} ${unknown.join(", ")}; they are ${known.join(", ")}`);
+}
+const plan = {
+  ...chosen,
+  steps: onlySteps.length ? chosen.steps.filter((x) => onlySteps.includes(x.id)) : chosen.steps,
+  clips: onlyClips.length ? chosen.clips.filter((x) => onlyClips.includes(x.id)) : chosen.clips,
+};
 if (plan.kept.steps.length) log(`no --engine-recording: the engine comparison is not captured; its committed screenshot and clip stay (${[...plan.kept.steps, ...plan.kept.clips].join(", ")})`);
 /** Removes the files of the folder that no step or clip owns any more; the files of a step this run does not take are owned, so they stay. */
 const prune = (dir, owned) => {
@@ -270,9 +286,28 @@ const BEFORE = {
     await page.locator("button.btn", { hasText: /Start the replay/ }).click();
     await page.waitForTimeout(5000);
   },
+  // Closer in than the step opens, on the ground west of Lease B, where the grade is steepest and the lease's own edge still shows. The NAIP fixture tiles
+  // reach z13 from this step's views, so z13.4 is the closest the fixtures cover with the photo drawn (from z13.5 the map asks for z14 tiles they lack).
+  "ras-tiles": async (page) => {
+    await page.evaluate(() => window.__strataMap.jumpTo({ center: [-103.8943, 31.8927], zoom: 13.4 }));
+    await still(page);
+  },
+  // The switches open on the step's own start (NDVI of 2024; the relief over the photo); the shots take the other flight and the bare relief.
+  "ras-bands": async (page) => {
+    await page.locator('.map-switch button[data-year="2012"]').click();
+    await page.locator('.map-switch button[data-year="2012"][aria-pressed="true"]').waitFor();
+    await still(page);
+  },
+  "ras-micro": async (page) => {
+    await page.locator('.map-switch [data-option="bare"]').click();
+    await page.locator('.map-switch [data-option="bare"][aria-pressed="true"]').waitFor();
+    await still(page);
+  },
 };
-/** How long the burst has run when the engine clip starts. */
-const ENGINE_HEAD_START = 1500;
+/** The chip the Agent clip asks: the scale tier's, across Loving and Ward. */
+const AGENT_QUESTION = "q12";
+/** How long the burst has run when the engine clip starts its report. */
+const ENGINE_HEAD_START = 300;
 const AFTER = {
   "tel-replay": async (page) => {
     const stop = page.locator("button.btn", { hasText: /Stop the replay/ });
@@ -342,18 +377,63 @@ const MOMENTS = {
     },
     after: AFTER["tel-replay"],
   },
-  // The burst is started a moment before the recording, so that the 10 s the rehearsal took end inside the clip's 10 s.
+  // The report's 3.7 s and the first of the burst's 10 s run before the recording, so the clip opens on a result and not on an empty card; the
+  // area is saved and the PostGIS count lands, and the lookups finish, on camera.
   "engine-compare": {
     setup: async (page) => {
       await startBurst(page);
       await page.waitForTimeout(ENGINE_HEAD_START);
-    },
-    act: async (page) => {
       await runReport(page);
       await page.locator(".engine-dbsql .engine-big").waitFor({ timeout: 60_000 });
+    },
+    act: async (page) => {
+      await page.waitForTimeout(1500);
       await saveAndCount(page);
       await enginesDone(page);
-      await page.waitForTimeout(1000);
+      await page.waitForTimeout(1500);
+    },
+  },
+  // The overview builds up stage by stage: the engines, the synced tables, then the interfaces.
+  "overview-build": {
+    init: (page) => page.addInitScript(() => window.localStorage.setItem("strata-step-by-step", "1")),
+    act: async (page) => {
+      await page.waitForTimeout(1800);
+      await page.keyboard.press("ArrowRight");
+      await page.locator('.dg-body[data-reveal="2"]').waitFor();
+      await page.waitForTimeout(2800);
+      await page.keyboard.press("ArrowRight");
+      await page.locator('.dg-body[data-reveal="3"]').waitFor();
+      await page.waitForTimeout(3000);
+    },
+  },
+  // A chip is clicked, the answer arrives, and "Show on map" draws the places it names. The poster is the answer as a table, with the chips above it.
+  "agent-answer": {
+    poster: async (page) => {
+      await page.locator(`button[data-question="${AGENT_QUESTION}"]`).click();
+      await page.locator('.agent[data-state="done"]').waitFor({ timeout: 60_000 });
+      await page.waitForTimeout(800);
+    },
+    act: async (page) => {
+      await page.waitForTimeout(1200);
+      await page.locator(`button[data-question="${AGENT_QUESTION}"]`).click();
+      await page.locator('.agent[data-state="done"]').waitFor({ timeout: 60_000 });
+      await page.waitForTimeout(2200);
+      await page.locator("button.agent-view", { hasText: /Show on map/ }).click();
+      await still(page);
+      await page.waitForTimeout(2500);
+    },
+  },
+  // The cells are drawn; one of the best ten is hovered and picked, and the camera flies to it.
+  screening: {
+    act: async (page) => {
+      const row = page.locator(".screening-row").nth(2);
+      await page.waitForTimeout(1800);
+      await row.hover();
+      await page.waitForTimeout(900);
+      await row.click();
+      await page.waitForTimeout(300);
+      await page.waitForFunction(() => !window.__strataMap.isMoving());
+      await page.waitForTimeout(3000);
     },
   },
 };
@@ -377,21 +457,25 @@ async function shots(browser) {
     // What the presenter did stays in the page (an answer on the map, a finished run): the next step opens in a fresh document.
     if (BEFORE[s.id]) await page.goto("about:blank");
   }
-  const hero = byId(HERO.step);
-  await page.goto("about:blank");
-  await open(page, hero, { chrome: false });
-  await guard(page, "hero");
-  webp(await page.screenshot({ type: "png" }), path.join(IMG_DIR, "hero.webp"));
+  if (!onlySteps.length) {
+    const hero = byId(HERO.step);
+    await page.goto("about:blank");
+    await open(page, hero, { chrome: false });
+    await guard(page, "hero");
+    webp(await page.screenshot({ type: "png" }), path.join(IMG_DIR, "hero.webp"));
+  }
   await page.close();
 }
 
 async function clips(browser) {
   mkdirSync(MEDIA_DIR, { recursive: true });
   prune(MEDIA_DIR, new Set(CLIPS.map((c) => `${c.id}.webm`)));
+  prune(path.join(IMG_DIR, "posters"), new Set(CLIPS.filter((c) => c.poster).map((c) => `${c.id}.webp`)));
   for (const c of plan.clips) {
     const m = MOMENTS[c.id];
     if (!m) throw new Error(`no moment for clip ${c.id}`);
     const page = await newPage(browser, "dark");
+    await m.init?.(page);
     await open(page, m.from === "prev" ? prevOf(c.step) : byId(c.step));
     const state = m.setup ? await m.setup(page) : undefined;
     const raw = path.join(tmp, `${c.id}.raw.webm`);
@@ -405,6 +489,14 @@ async function clips(browser) {
     await stopSampling();
     if (spent > CLIP.maxSeconds + 0.5) throw new Error(`${c.id}: the moment took ${spent.toFixed(1)} s, over ${CLIP.maxSeconds} s`);
     await guard(page, c.id);
+    // A clip with `poster` has one of its own, taken on a fresh page: the screen the moment's `poster` leaves (the step's screenshot is another answer).
+    if (c.poster) {
+      await page.goto("about:blank");
+      await open(page, byId(c.step));
+      await m.poster(page);
+      await guard(page, `${c.id} poster`);
+      webp(await page.screenshot({ type: "png" }), path.join(IMG_DIR, "posters", `${c.id}.webp`));
+    }
     const out = path.join(MEDIA_DIR, `${c.id}.webm`);
     const kbps = encode(raw, out, Math.min(CLIP.maxSeconds, Math.max(CLIP.minSeconds, spent)));
     log(`${path.relative(APP_DIR, out)}  ${spent.toFixed(1)} s  ${kbps} kbit/s  ${(statSync(out).size / 1000).toFixed(0)} KB`);

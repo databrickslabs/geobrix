@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { buildDocsFacts, DOCS_NAME, readInputs } from "../../../scripts/docs_facts";
-import { DIAGRAMS, FACTS_FILE } from "../../../scripts/docs_media.mjs";
+import { CLIPS, DIAGRAMS, FACTS_FILE } from "../../../scripts/docs_media.mjs";
 import { slug } from "../../../scripts/slug.mjs";
 import { TILE_SOURCES } from "../../../server/tiles/types";
 import { fmtBytes, fmtCount } from "../scale/model";
@@ -85,10 +85,11 @@ describe("the facts of the Strata docs pages", () => {
     for (const c of facts.clips) {
       const t = facts.topics.find((x) => x.slug === c.topic)!;
       const s = t.steps.find((x) => x.label === c.label)!;
-      expect(c.poster).toBe(s.image);
+      // A clip's poster is its step's screenshot, or a picture of its own when CLIPS asks for one.
+      expect(c.poster).toBe(CLIPS.find((x) => x.id === c.id)!.poster ? `/img/strata/posters/${c.id}.webp` : s.image);
       expect(c.src).toBe(`/media/strata/${c.id}.webm`);
     }
-    expect(facts.clips.map((c) => c.id)).toEqual(["basin-to-pad", "3d-terrain", "change", "methane", "replay", "engine-compare"]);
+    expect(facts.clips.map((c) => c.id)).toEqual(["basin-to-pad", "3d-terrain", "change", "methane", "replay", "engine-compare", "overview-build", "agent-answer", "screening"]);
     expect(facts.diagrams.map((d) => d.name)).toEqual(["overview", "pipeline", "agent-wiring"]);
     expect(facts.hero.image).toBe("/img/strata/hero.webp");
     for (const d of facts.diagrams) {

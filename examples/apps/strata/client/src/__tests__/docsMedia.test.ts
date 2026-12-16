@@ -13,7 +13,7 @@ import { diagrams } from "../registry";
 const facts = JSON.parse(readFileSync(FACTS_FILE, "utf8")) as {
   hero: { image: string };
   topics: { steps: { image: string }[] }[];
-  clips: { src: string }[];
+  clips: { src: string; poster: string }[];
   diagrams: { light: string; dark: string }[];
 };
 const staticDir = path.join(REPO_ROOT, "docs/static");
@@ -21,7 +21,7 @@ const filesUnder = (dir: string): string[] =>
   existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? filesUnder(path.join(dir, e.name)) : [path.join(dir, e.name)])) : [];
 const media = [...filesUnder(IMG_DIR), ...filesUnder(MEDIA_DIR)];
 const named = new Set(
-  [facts.hero.image, ...facts.topics.flatMap((t) => t.steps.map((s) => s.image)), ...facts.clips.map((c) => c.src), ...facts.diagrams.flatMap((d) => [d.light, d.dark])].map((u) => path.join(staticDir, u)),
+  [facts.hero.image, ...facts.topics.flatMap((t) => t.steps.map((s) => s.image)), ...facts.clips.map((c) => c.src), ...facts.clips.map((c) => c.poster), ...facts.diagrams.flatMap((d) => [d.light, d.dark])].map((u) => path.join(staticDir, u)),
 );
 const rel = (f: string) => path.relative(staticDir, f);
 

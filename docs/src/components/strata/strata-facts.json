@@ -979,7 +979,37 @@
       "label": "Engine compare",
       "src": "/media/strata/engine-compare.webm",
       "poster": "/img/strata/engines/engine-compare.webp",
-      "alt": "One area answered by a SQL warehouse, Lakehouse//RT (Public Preview) and Lakebase, side by side",
+      "alt": "One area answered by a SQL warehouse, Lakehouse//RT (Public Preview) and Lakebase, side by side: the warehouse's report is in, then the lookups finish and the PostGIS count lands",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "id": "overview-build",
+      "topic": "architecture",
+      "label": "Overview",
+      "src": "/media/strata/overview-build.webm",
+      "poster": "/img/strata/architecture/overview.webp",
+      "alt": "The architecture builds up in stages: the engines first, then the synced tables between Lakehouse and Lakebase, then the maps, agents and tools that read the same governed tables",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "id": "agent-answer",
+      "topic": "agent",
+      "label": "Genie",
+      "src": "/media/strata/agent-answer.webm",
+      "poster": "/img/strata/posters/agent-answer.webp",
+      "alt": "A question about the whole basin is clicked and Genie answers in plain language, then Show on map draws the lease-sized cells it names across Loving and Ward",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "id": "screening",
+      "topic": "engines",
+      "label": "Screening",
+      "src": "/media/strata/screening.webm",
+      "poster": "/img/strata/engines/screening.webp",
+      "alt": "The whole basin screened into lease-sized cells, then two of the best ten picked: the map flies to each cell",
       "width": 1280,
       "height": 720
     }

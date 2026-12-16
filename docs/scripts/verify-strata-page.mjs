@@ -85,7 +85,7 @@ async function teaserChecks(browser) {
   {
     const { page } = await open(browser, `${TEASER}?topic=agent`);
     const panel = await page.locator(PANEL).innerText({ timeout: 3000 }).catch(() => '');
-    check((await page.locator(`${PANEL} [data-strata-shot="Genie"] img`).count()) === 1, 'the Agent tab opens on the answer shown on the map');
+    check((await page.locator(`${PANEL} > [data-strata-clip="agent-answer"]`).count()) === 1, 'the Agent tab opens on the clip of a chip answered and shown on the map');
     check((await page.locator(`${PANEL} [data-strata-diagram="agent-wiring"]`).count()) === 1, 'the Agent tab shows the agent-wiring diagram');
     const want = ['Genie', 'Unity Catalog', String(facts.breadth.ucFunctions), String(facts.breadth.ucRaster)];
     const missing = want.filter((w) => !panel.includes(w));
@@ -94,8 +94,9 @@ async function teaserChecks(browser) {
   }
   {
     const { page } = await open(browser, `${TEASER}?topic=engines`);
-    check((await page.locator(`${PANEL} [data-strata-shot="Engine tiles"] img`).count()) === 1, 'the Engines tab opens on the map the engines serve');
-    check((await page.locator(`${PANEL} [data-strata-card="Engine compare"] [data-strata-clip="engine-compare"]`).count()) === 1, 'the engine-compare clip is on its card');
+    check((await page.locator(`${PANEL} > [data-strata-clip="engine-compare"]`).count()) === 1, 'the Engines tab opens on the engine-compare clip');
+    check((await page.locator(`${PANEL} [data-strata-card="Engine compare"] img`).count()) === 1 && (await page.locator(`${PANEL} [data-strata-card="Engine compare"] [data-strata-clip]`).count()) === 0, 'the Engine compare card shows its still, as its clip leads the tab');
+    check((await page.locator(`${PANEL} [data-strata-card="Screening"] [data-strata-clip="screening"]`).count()) === 1, 'the Screening card holds its clip');
     await page.close();
   }
   {
@@ -109,7 +110,22 @@ async function teaserChecks(browser) {
   {
     const { page, webm } = await open(browser, `${TEASER}?topic=architecture`);
     await page.waitForTimeout(1500);
-    check(webm.length === 0, `no clip is fetched before its tab is shown (${webm.length} fetched)`);
+    check(webm.length <= 1 && webm.every((u) => u.endsWith('/overview-build.webm')), `no clip is fetched before its tab is shown: only the Architecture lead, which is in view (${webm.map((u) => u.split('/').pop()).join(', ') || 'none'} fetched)`);
+    await page.close();
+  }
+  {
+    // Every tab leads with a clip, the lead of the topic; each clip is on its tab once, as the lead or as a card.
+    const lead = { architecture: 'overview-build', registration: 'basin-to-pad', raster: 'change', telemetry: 'replay', engines: 'engine-compare', agent: 'agent-answer' };
+    for (const t of facts.topics) {
+      const { page } = await open(browser, `${TEASER}?topic=${t.slug}`);
+      const first = await page.locator(`${PANEL} > [data-strata-clip]`).first().getAttribute('data-strata-clip').catch(() => '');
+      check(first === lead[t.slug], `${t.title}: the tab leads with the ${lead[t.slug]} clip (got ${first || 'none'})`);
+      await page.close();
+    }
+    const { page } = await open(browser, `${TEASER}?topic=raster`);
+    const card = (label) => page.locator(`${PANEL} [data-strata-card="${label}"]`);
+    check((await card('3D terrain').locator('[data-strata-clip="3d-terrain"]').count()) === 1, 'the 3D terrain card holds the 3d-terrain clip');
+    check((await card('Change').locator('img').count()) === 1 && (await card('Change').locator('[data-strata-clip]').count()) === 0, 'the Change card shows its still, as its clip leads the tab');
     await page.close();
   }
   {
@@ -421,7 +437,7 @@ async function zoomChecks(browser) {
   // A clip enlarges as a clip: it plays, muted and looping, in the lightbox.
   {
     const { page } = await open(browser, SHEET);
-    const clip = facts.clips.find((c) => c.id === 'change');
+    const clip = facts.clips.find((c) => c.id === '3d-terrain');
     await trigger(page, clip.label).scrollIntoViewIfNeeded();
     await trigger(page, clip.label).click();
     await page.waitForSelector('[role="dialog"] video', { timeout: 3000 }).catch(() => {});

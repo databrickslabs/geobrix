@@ -6,7 +6,7 @@ description: One region of the Permian Basin, end to end on the Databricks platf
 ---
 
 import TabItem from '@theme/TabItem';
-import { DataInPlay, Diagram, EngineTimings, Fact, LoopVideo, Snippet, StatTiles, StepCard, StepGallery, StepShot, StrataHero, TopicCalls, TopicTabs } from '@site/src/components/strata';
+import { DataInPlay, Diagram, EngineTimings, Fact, LoopVideo, Snippet, StatTiles, StepCard, StepGallery, StrataHero, TopicCalls, TopicTabs } from '@site/src/components/strata';
 import vectorPy from '!!raw-loader!../../../examples/notebooks/strata/lakeflow/tiles/_vector.py';
 import bronzePy from '!!raw-loader!../../../examples/notebooks/strata/lakeflow/transformations/_bronze.py';
 import complexPy from '!!raw-loader!../../../examples/notebooks/strata/lakeflow/transformations/complex.py';
@@ -38,7 +38,7 @@ Each tab covers one topic of the app and stands on its own. Each card is one ste
 
 Strata runs one region of the Permian Basin through the Databricks platform, from landed files to a plain-language agent. This topic shows the whole build and where GeoBrix fills the gaps.
 
-<Diagram name="overview" />
+<LoopVideo clip="overview-build" />
 
 <StepGallery topic="architecture">
 <StepCard label="Scenario">
@@ -144,7 +144,7 @@ GeoBrix readers open the vector files, and the product's GEOMETRY type carries t
 
 Imagery and elevation rasters stay files on a Volume, referenced from Delta and read by GeoBrix functions. Two leases anchor the story: Lease A on the flat basin floor and Lease B in the steep Pecos breaks.
 
-<LoopVideo clip="3d-terrain" />
+<LoopVideo clip="change" />
 
 <StepGallery topic="raster">
 <StepCard label="File references">
@@ -157,12 +157,12 @@ Each raster is a FILE value in a Delta table: a governed pointer into a Volume t
 Aerial imagery and slope tiles over a lease, with a panel that counts the same steep pixels the map shades.
 
 </StepCard>
-<StepCard label="3D terrain">
+<StepCard label="3D terrain" clip="3d-terrain">
 
 The steep ground of Lease B lifted from elevation tiles, the aerial photo draped over it, with contour lines and height bands.
 
 </StepCard>
-<StepCard label="Change" clip="change">
+<StepCard label="Change">
 
 Two aerial flights of Lease A under a swipe handle, with polygons on the ground that is new in the later flight.
 
@@ -247,7 +247,7 @@ Zerobus writes each reading straight into a Delta table. A SELECT with colon pat
 
 Strata serves the same map from a Volume archive, a SQL warehouse, Lakehouse//RT (Public Preview) or Lakebase, and times each one. All of them read one copy of the governed tables.
 
-<StepShot topic="engines" label="Engine tiles" />
+<LoopVideo clip="engine-compare" />
 
 <StepGallery topic="engines">
 <StepCard label="One copy">
@@ -265,7 +265,7 @@ The schema each engine reads: tiles and lookups by key, reports, and synced copi
 The app runs as its own service principal and reads each map tile from a Volume archive or from an engine.
 
 </StepCard>
-<StepCard label="Engine compare" clip="engine-compare">
+<StepCard label="Engine compare">
 
 One area answered on each engine: a full report on the warehouse, lookups on Lakehouse//RT (Public Preview) and a PostGIS count on Lakebase.
 
@@ -275,7 +275,7 @@ One area answered on each engine: a full report on the warehouse, lookups on Lak
 The same map served by the Volume archive, the SQL warehouse, Lakehouse//RT (Public Preview) or Lakebase, switched from the footer.
 
 </StepCard>
-<StepCard label="Screening">
+<StepCard label="Screening" clip="screening">
 
 Every lease-sized square of the basin's counties, scored on each class of asset in one statement on the warehouse.
 
@@ -297,7 +297,7 @@ Tiles and lookups by key run on Lakehouse//RT (Public Preview), reports on a SQL
 
 In Strata, a Genie space answers plain-language questions about the whole basin, and the map shows the places each answer names. It works because the columns are typed and Unity Catalog describes them.
 
-<StepShot topic="agent" label="Genie" />
+<LoopVideo clip="agent-answer" />
 
 Genie reads pixels as well as rows. The space has <Fact of="breadth.genieFunctions" /> functions of the app attached, and the ones that read pixels call <Fact of="breadth.genieGeobrix" /> GeoBrix raster functions, `gbx_rst_fromfile` and `gbx_rst_samplepoints`. A question about terrain or imagery then runs in SQL on a warehouse. In all, <Fact of="breadth.ucFunctions" /> GeoBrix functions install as [Unity Catalog functions](../api/uc-functions), <Fact of="breadth.ucRaster" /> of them raster, and any agent or tool can call them.
 

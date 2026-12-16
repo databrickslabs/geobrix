@@ -183,6 +183,26 @@ test("open at 1280x720 the dock covers nothing it keeps clear of on any step wit
   expect(covered).toEqual([]);
 });
 
+// The swipe of ras-change draws its grip and its years at the middle of the map; the open dock reaches that high, so they move above it.
+for (const size of [{ width: 1280, height: 720 }, { width: 1920, height: 1080 }]) {
+  test(`on ras-change at ${size.width}x${size.height} the swipe's grip and years are not under the open dock, and are back at the middle when it is minimized`, async ({ page }) => {
+    await page.setViewportSize(size);
+    await openApp(page, { hash: hashOf("ras-change"), query: "e2e=1" });
+    const grip = page.locator(".swipe-grip");
+    const years = page.locator(".swipe-year");
+    const middle = await rect(grip);
+    await page.keyboard.press("/");
+    await expect(dock(page)).toHaveAttribute("data-state", "open");
+    await page.waitForTimeout(400);
+    const d = await rect(dock(page));
+    for (const part of [grip, years.first(), years.last()]) expect(overlap(await rect(part), d)).toBe(false);
+    await page.getByRole("button", { name: "Minimize the Genie Agent" }).click();
+    await expect(dock(page)).toHaveAttribute("data-state", "min");
+    const back = await rect(grip);
+    expect(Math.abs(back.y - middle.y)).toBeLessThan(2);
+  });
+}
+
 test("in recorded mode a question the recording lacks, asked from a map step, is refused in the dock: the answer on the map and the history stay, and the talk stays where it is", async ({ page }) => {
   await openApp(page, { hash: hashOf("reg-zoom"), stepByStep: false });
   await page.keyboard.press("/");

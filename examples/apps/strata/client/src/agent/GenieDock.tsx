@@ -96,6 +96,13 @@ export function GenieDock({ stepId, request, title, visible, onMap = null, outsi
       watcher.current = null;
     };
   }, [visible, open, stepId, request]);
+  // The open dock tells the stage how high it can reach, so the map's own controls drawn over it (the swipe's grip and years) sit above it, not under it.
+  useLayoutEffect(() => {
+    const host = root.current?.closest<HTMLElement>(".stage-host");
+    if (!host || !open || !slot) return;
+    host.style.setProperty("--dock-top", `${host.getBoundingClientRect().height - slot.bottom - slot.height}px`);
+    return () => host.style.removeProperty("--dock-top");
+  }, [open, slot, visible]);
   // A minimize puts the focus back on the pill, so the keyboard is not left on nothing.
   const [refocus, setRefocus] = useState(false);
   useEffect(() => {

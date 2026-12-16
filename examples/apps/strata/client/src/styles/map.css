@@ -164,13 +164,14 @@
 
 /* The swipe: a second map with the older flight sits over the map and is cut at the handle (see MapStage) */
 .map-canvas .map-surface .map-compare { position: absolute; inset: 0; pointer-events: none; }
-.swipe { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+/* The grip and the years sit at the middle of the map, or above the open dock when it reaches that high (GenieDock sets --dock-top on the stage). */
+.swipe { position: absolute; inset: 0; z-index: 2; pointer-events: none; --swipe-y: max(56px, min(50%, calc(var(--dock-top, 100%) - 96px))); }
 .swipe-handle { position: absolute; top: 0; bottom: 0; width: 28px; margin-left: -14px; cursor: ew-resize; pointer-events: auto; touch-action: none; display: flex; align-items: center; justify-content: center; }
 .swipe-handle::before { content: ""; position: absolute; top: 0; bottom: 0; left: 13px; width: 2px; background: var(--text); box-shadow: 0 0 0 1px color-mix(in srgb, var(--bg) 70%, transparent); }
 .swipe-handle:focus-visible { outline: none; }
 .swipe-handle:focus-visible .swipe-grip { outline: 2px solid var(--focus, var(--tint-geobrix)); outline-offset: 2px; }
-.swipe-grip { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 38px; margin: 0 -5px; border-radius: 50%; border: 2px solid var(--text); background: var(--panel); color: var(--text); font-size: 10px; letter-spacing: -1px; box-shadow: var(--shadow-1, 0 2px 8px rgba(0,0,0,.35)); }
-.swipe-year { position: absolute; top: 50%; margin-top: 34px; padding: 2px var(--space-2); border-radius: 999px; border: 1px solid var(--border-strong); background: color-mix(in srgb, var(--panel) 94%, transparent); color: var(--text); font-size: var(--fs-2); font-weight: 700; font-variant-numeric: tabular-nums; }
+.swipe-grip { position: absolute; top: var(--swipe-y); left: 50%; transform: translate(-50%, -50%); display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 38px; border-radius: 50%; border: 2px solid var(--text); background: var(--panel); color: var(--text); font-size: 10px; letter-spacing: -1px; box-shadow: var(--shadow-1, 0 2px 8px rgba(0,0,0,.35)); }
+.swipe-year { position: absolute; top: var(--swipe-y); margin-top: 34px; padding: 2px var(--space-2); border-radius: 999px; border: 1px solid var(--border-strong); background: color-mix(in srgb, var(--panel) 94%, transparent); color: var(--text); font-size: var(--fs-2); font-weight: 700; font-variant-numeric: tabular-nums; }
 .swipe-year.is-old { transform: translateX(calc(-100% - 12px)); }
 .swipe-year.is-new { transform: translateX(12px); }
 

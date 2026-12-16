@@ -121,6 +121,18 @@ describe("the dock's room as the map's boxes come and change", () => {
     expect(left()).toBe(716);
   });
 
+  test("the open dock tells the stage how high it reaches (so the swipe's grip sits above it), and takes it back when it is minimized", () => {
+    container.className = "stage-host";
+    container.getBoundingClientRect = () => rect(0, 0, 1280, 620);
+    act(() => root.render(<ScaleCtx.Provider value={EMPTY_SCALE}><StrataCtx.Provider value={ctx()}><GenieDock stepId="ras-change" request={1} title="T" visible /></StrataCtx.Provider></ScaleCtx.Provider>));
+    expect(container.style.getPropertyValue("--dock-top")).toBe("");
+    act(() => genieDock.setOpen(1, true));
+    const open = parseFloat(dock()!.style.bottom) + parseFloat(dock()!.style.maxHeight);
+    expect(container.style.getPropertyValue("--dock-top")).toBe(`${620 - open}px`);
+    act(() => genieDock.setOpen(1, false));
+    expect(container.style.getPropertyValue("--dock-top")).toBe("");
+  });
+
   test("a map switch that mounts after the dock, with no render of the dock and no resize of the stage, still moves it", async () => {
     container.className = "stage-host";
     container.getBoundingClientRect = () => rect(0, 0, 1920, 1080);

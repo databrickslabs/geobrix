@@ -277,6 +277,11 @@ export const SIZE_KEYS: Record<string, (m: ScaleModel) => string | null> = {
     const w = find(m, "wells");
     return w?.rows ? `over ${fmtCount(w.rows)} wells` : null;
   },
+  /** A question over the patches of new ground (the change table). */
+  patches: (m) => {
+    const p = find(m, "change_polygons");
+    return p?.rows ? `over ${fmtCount(p.rows)} patches` : null;
+  },
   /** The screening report: the wells and the rasters it reads. */
   screening: (m) => {
     const w = find(m, "wells");

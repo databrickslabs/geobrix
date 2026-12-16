@@ -74,9 +74,9 @@ The Agent step shows a row of question chips over the box: one click puts the qu
   Shows: A circle drawn around the lowest falling gauge, then one aoi_raster_stats call, which reads slope, height and disturbed ground with the GeoBrix raster UC functions.
 - **Q2, Lease A against Lease B**, 11-13 s: Compare Lease A and Lease B side by side: elevation range, mean slope and disturbed acres.
   Shows: The two leases' raster results, held in a table already, so no raster is read while you ask.
-- **Q3, New ground, no well yet**, 17-30 s: Where has new ground been cleared since 2012 with no well on it yet? Rank the patches by distance to the nearest pipeline.
+- **Q3, New ground, no well yet**, 18-21 s: Where has new ground been cleared since 2012 with no well on it yet? Rank the patches by distance to the nearest pipeline.
   Shows: The change detection as a table, with every patch of new ground that has no well, ranked by distance from its centre to the nearest pipeline.
-- **Q4, Follow-up: farthest pad** (follow-up of Q3), 30-45 s: Take the pad farthest from a pipeline, draw a 1 km box around it, and tell me how steep and how disturbed the ground is there.
+- **Q4, Follow-up: farthest pad** (follow-up of Q3), 45-80 s: Take the pad farthest from a pipeline, draw a 1 km box around it, and tell me how steep and how disturbed the ground is there.
   Shows: Continues the answer to the question before it (ask that one first, in the same conversation), then one aoi_raster_stats call over the 1 km box.
 - **Q5, Steep wells, falling gauges** (needs the telemetry replay), 9-12 s: Which watersheds have wells on slopes over 10% and a stream gauge that is falling?
   Shows: The steep_wells_by_watershed function, which joins well slopes to the watersheds that have a falling gauge.

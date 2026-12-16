@@ -166,7 +166,7 @@ export function extractAll(acts, { root, readFile = (p) => readFileSync(p, "utf8
 /**
  * The breadth the "Agents and tools" step states, counted from its sources and never typed: the GeoBrix functions that install as Unity Catalog
  * functions (the manifest's functions with an `L4` level that is not a stub; the raster ones are `gbx_rst_*`), and the functions the Strata Genie
- * space serves (the lists of lakeflow/genie/_space.py: its own functions, and the GeoBrix ones attached to it).
+ * space has attached (the lists of lakeflow/genie/_space.py: its own functions, and the GeoBrix ones they call; those are not attached themselves).
  */
 export function breadthOf({ repoRoot, readFile = (p) => readFileSync(p, "utf8") }) {
   const manifest = JSON.parse(readFile(join(repoRoot, "python/geobrix/src/databricks/labs/gbx/manifest/functions.json")));

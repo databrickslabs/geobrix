@@ -49,11 +49,11 @@ describe("the numbers are counted, not typed", () => {
   test("the drawing says them, in the sentence about the breadth and on the Unity Catalog node", () => {
     const words = said(draw(2));
     expect(words).toContain(`${BREADTH.uc_functions} GeoBrix functions install as UC functions, ${BREADTH.uc_raster} of them raster, and your own UC functions register beside them`);
-    expect(words).toContain(`${BREADTH.strata_functions} Strata functions + ${BREADTH.gbx_attached} GeoBrix, served`);
+    expect(words).toContain(`${BREADTH.strata_functions} Strata functions attached, calling ${BREADTH.gbx_attached} GeoBrix`);
     expect(words).toContain(`typed tables · ${COMMENTS} column comments`);
   });
 
-  test("the step's card states the same numbers, and the Genie step's card states the functions served", () => {
+  test("the step's card states the same numbers, and the Genie step's card states the functions attached", () => {
     const facts = Object.fromEntries(explainers["agent-wiring"].hood!.facts.map((f) => [f.l, f.v]));
     expect(facts).toEqual({
       "GeoBrix UC functions": String(BREADTH.uc_functions),
@@ -61,9 +61,9 @@ describe("the numbers are counted, not typed", () => {
       "Strata functions": String(BREADTH.strata_functions),
       "column comments": String(COMMENTS),
     });
-    expect(explainers["agent-genie"].hood!.facts.find((f) => f.l === "functions served")!.v).toBe(String(BREADTH.strata_functions));
+    expect(explainers["agent-genie"].hood!.facts.find((f) => f.l === "functions attached")!.v).toBe(String(BREADTH.strata_functions));
     expect(explainers["agent-genie"].hood!.facts.find((f) => f.l === "comments set")!.v).toBe(String(COMMENTS));
-    expect((explainers["agent-genie"].hood as unknown as { flow: { in: string } }).flow.in).toContain(`${BREADTH.strata_functions} served functions`);
+    expect((explainers["agent-genie"].hood as unknown as { flow: { in: string } }).flow.in).toContain(`${BREADTH.strata_functions} attached functions`);
   });
 });
 

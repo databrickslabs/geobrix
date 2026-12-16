@@ -299,7 +299,7 @@ In Strata, a Genie space answers plain-language questions about the whole basin,
 
 <StepShot topic="agent" label="Genie" />
 
-Genie reads pixels as well as rows. The space serves <Fact of="breadth.genieFunctions" /> functions of the app and <Fact of="breadth.genieGeobrix" /> GeoBrix raster functions, `gbx_rst_fromfile` and `gbx_rst_samplepoints`. A question about terrain or imagery then runs in SQL on a warehouse. In all, <Fact of="breadth.ucFunctions" /> GeoBrix functions install as [Unity Catalog functions](../api/uc-functions), <Fact of="breadth.ucRaster" /> of them raster, and any agent or tool can call them.
+Genie reads pixels as well as rows. The space has <Fact of="breadth.genieFunctions" /> functions of the app attached, and the ones that read pixels call <Fact of="breadth.genieGeobrix" /> GeoBrix raster functions, `gbx_rst_fromfile` and `gbx_rst_samplepoints`. A question about terrain or imagery then runs in SQL on a warehouse. In all, <Fact of="breadth.ucFunctions" /> GeoBrix functions install as [Unity Catalog functions](../api/uc-functions), <Fact of="breadth.ucRaster" /> of them raster, and any agent or tool can call them.
 
 <Diagram name="agent-wiring" />
 

@@ -68,9 +68,12 @@ test("the last step on cannot be switched off, and its tooltip says why", async 
   await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
   await openTailor(page);
   await dialog(page).getByRole("button", { name: "Only Agent" }).click();
+  // The Agent topic has two steps now: with the second off, Genie is the last one on.
+  await stepSwitch(page, "Agents and tools").click();
   const genie = stepSwitch(page, "Genie");
   await expect(genie).toHaveAttribute("aria-disabled", "true");
-  await expect(topicBox(page, "Agent")).toHaveAttribute("aria-disabled", "true");
+  // The topic is mixed (one step on, one off), so its box still offers to show all of it.
+  await expect(topicBox(page, "Agent")).toHaveAttribute("aria-checked", "mixed");
   // The tooltip first: a hover that starts where a click just was fires no pointer event.
   await genie.hover();
   await expect(page.locator("#strata-tip")).toContainText("At least one stays shown");
@@ -224,7 +227,7 @@ for (const vp of VIEWPORTS) {
       }).length;
       return { top: r.top, left: r.left, bottom: r.bottom, right: r.right, vw: innerWidth, vh: innerHeight, over: body.scrollHeight - body.clientHeight, out, count: switches.length, page: document.documentElement.scrollHeight - innerHeight };
     });
-    expect(m.count).toBe(6 + 34);
+    expect(m.count).toBe(6 + 35);
     expect(m.top).toBeGreaterThanOrEqual(0);
     expect(m.left).toBeGreaterThanOrEqual(0);
     expect(m.bottom).toBeLessThanOrEqual(m.vh);

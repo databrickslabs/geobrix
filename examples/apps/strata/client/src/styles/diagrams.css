@@ -25,6 +25,8 @@
 .dg .legend .sw-teal { background: #98c9b8; }
 .dg .legend .sw-lilac { background: #c8b6e2; }
 .dg .legend .sw-blue { background: #9fc3d6; }
+/* Dotted: available on Databricks, not wired in the demo. A dotted line, as the drawing draws it. */
+.dg .legend .sw-dotted { height: 0; background: none; border-top: 3px dotted #c8b6e2; border-radius: 0; }
 .dg .legend .sw-sync { background: linear-gradient(90deg, #ff8a73, #ff3621, #98c9b8); }
 .dg .legend .sw-hand { background: linear-gradient(90deg, #98c9b8, #ff8a73, #ff3621); }
 .dg .legend .sw-rail { background: linear-gradient(90deg, #9fc3d6, #ff8a73, #ff3621); }
@@ -34,6 +36,7 @@
 :root[data-theme="light"] .dg .legend .sw-teal { background: #2c7a63; }
 :root[data-theme="light"] .dg .legend .sw-lilac { background: #6b52a3; }
 :root[data-theme="light"] .dg .legend .sw-blue { background: #3b7593; }
+:root[data-theme="light"] .dg .legend .sw-dotted { background: none; border-top-color: #6b52a3; }
 :root[data-theme="light"] .dg .legend .sw-sync { background: linear-gradient(90deg, #c9472d, #dc2f19, #2c7a63); }
 :root[data-theme="light"] .dg .legend .sw-hand { background: linear-gradient(90deg, #2c7a63, #c9472d, #dc2f19); }
 :root[data-theme="light"] .dg .legend .sw-rail { background: linear-gradient(90deg, #3b7593, #c9472d, #dc2f19); }

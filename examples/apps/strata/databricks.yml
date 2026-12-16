@@ -12,6 +12,7 @@ sync:
   include:
     - client/src/generated/sources.json
     - client/src/generated/functions.json
+    - client/src/generated/breadth.json
   exclude:
     - node_modules
     - dist

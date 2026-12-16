@@ -31,7 +31,7 @@ describe("content/acts.yaml", () => {
       ["raster", 555, 595, 10],
       ["telemetry", 210, 210, 4],
       ["engines", 480, 480, 8],
-      ["agent", 105, 105, 2],
+      ["agent", 175, 175, 3],
     ]);
   });
 
@@ -45,7 +45,7 @@ describe("content/acts.yaml", () => {
       "ras-methane": "Methane", "ras-scale-change": "Change at scale", "ras-viewshed": "Viewshed", "ras-pipeline": "Raster pipeline",
       "tel-zerobus": "Zerobus", "tel-replay": "Replay", "tel-variant": "VARIANT payload",
       "eng-one-copy": "One copy", "eng-serving": "Serving schema", "eng-app": "App serving", "eng-compare": "Engine compare", "eng-tiles": "Engine tiles", "eng-screening": "Screening",
-      "agent-genie": "Genie",
+      "agent-genie": "Genie", "agent-wiring": "Agents and tools",
     });
   });
 
@@ -62,7 +62,7 @@ describe("content/acts.yaml", () => {
     expect(first(acts.acts[0])).toBe("architecture-scenario");
     expect(first(acts.acts[1])).toBe("reg-formats");
     expect(acts.acts[0].steps.map((s: { id: string }) => s.id)).toEqual(["architecture-scenario", "architecture-overview", "architecture-serving", "architecture-scale", "architecture-line", "architecture-new", "architecture-next", "architecture-pipeline"]);
-    expect(acts.acts[5].steps.map((s: { id: string }) => s.id)).toEqual(["agent-genie"]);
+    expect(acts.acts[5].steps.map((s: { id: string }) => s.id)).toEqual(["agent-genie", "agent-wiring"]);
   });
 
   test("the two-lease switch is on the raster tiles and stats step, the engine step and the engine map, and nowhere else", () => {
@@ -230,8 +230,8 @@ describe("skim steps in the act script", () => {
     const skim = (list as unknown as TimedAct[]).flatMap((a) => a.steps).filter((s) => s.skim).reduce((n, s) => n + (s.seconds ?? 0), 0);
     expect(t.full - t.critical).toBe(skim);
     expect(skim).toBeGreaterThan(0);
-    expect(t.critical).toBe(1895);
-    expect(t.full).toBe(2255);
+    expect(t.critical).toBe(1965);
+    expect(t.full).toBe(2325);
   });
 });
 

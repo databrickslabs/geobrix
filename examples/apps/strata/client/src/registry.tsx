@@ -1,4 +1,5 @@
 import type { ComponentType } from "react";
+import { AgentWiring } from "./diagrams/AgentWiring";
 import { AppServing } from "./diagrams/AppServing";
 import { Architecture } from "./diagrams/Architecture";
 import { Agent } from "./panels/Agent";
@@ -54,6 +55,7 @@ export const diagrams: Record<string, ComponentType<DiagramProps>> = {
   "where-geobrix-helps": ProductAndGeoBrix,
   "what-would-it-take": WhatWouldItTake,
   "open-spatial-types": OpenTypes,
+  "agent-wiring": AgentWiring,
 };
 export const panels: Record<string, ComponentType<PanelProps>> = {
   "registry-table": RegistryTable,

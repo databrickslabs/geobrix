@@ -812,3 +812,92 @@ acts:
         explainer: agent-genie
         panel: agent-panel
         layout: wide
+      - id: agent-wiring
+        kind: architecture
+        title: Wire in any agent
+        label: "Agents and tools"
+        seconds: 70
+        explainer: agent-wiring
+        diagram: agent-wiring
+        reveals: 3
+        drawer:
+          - target: genie-agent
+            tab: Genie Agent
+            headline: "The Agent is one plugin"
+            sentence: "The app server reaches the Genie Agent through one AppKit plugin, so the panel never holds a workspace token."
+            side: databricks
+            icon: chat
+            facts: [{ v: "1", l: "AppKit plugin" }, { v: "SSE", l: "answer stream" }, { v: "1", l: "Genie space" }]
+            docs: https://docs.databricks.com/genie-agents/conversation-api
+            file: examples/apps/strata/server/index.ts
+            start: "genie({ spaces: { default: GENIE_SPACE_ID } })"
+            lang: typescript
+          - target: gbx-raster
+            tab: Raster functions
+            headline: "Raster reads inside a function"
+            sentence: "aoi_raster_stats is a UC function over GeoBrix raster functions, so the Agent reads pixels in SQL."
+            side: geobrix
+            icon: function
+            facts: [{ v: "5", l: "gbx_rst functions" }, { v: "SQL", l: "warehouse runs it" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql
+            start: "slope_tile AS ("
+            end: "cover_tile AS ("
+            inclusive: true
+            lang: sql
+          - target: mcp-managed
+            tab: Managed MCP
+            headline: "Managed MCP servers"
+            sentence: "Databricks hosts Genie One and Databricks SQL as MCP servers, so any MCP client can reach these governed tables."
+            side: databricks
+            icon: engines
+            facts: [{ v: "Genie One", l: "questions" }, { v: "SQL", l: "queries" }, { v: "checked", l: "SQL server" }]
+            docs: https://docs.databricks.com/agents/mcp-tools/index
+            file: examples/notebooks/strata/lakeflow/verify/probes.py
+            start: "def check_mcp(w, spark, cfg):"
+            lang: python
+          - target: mcp-custom
+            tab: Custom MCP
+            headline: "Strata routes as map tools"
+            sentence: "A custom MCP server on Databricks Apps would offer a route, such as one cell's screening, as a tool."
+            side: databricks
+            icon: bolt
+            facts: [{ v: "Apps", l: "hosts the server" }, { v: "route", l: "becomes a tool" }]
+            docs: https://docs.databricks.com/agents/mcp-tools/index
+            file: examples/apps/strata/server/routes/screening.ts
+            start: "strata:snippet screening-sql"
+            end: "strata:end"
+            lang: typescript
+          - target: agent-orchestrator
+            tab: Your own agent
+            headline: "One agent over several"
+            sentence: "Your own agent would call the Genie Agent as one tool beside others, such as a document assistant over contracts."
+            side: databricks
+            icon: chat
+            facts: [{ v: "1", l: "call per question" }, { v: "SQL", l: "stays visible" }]
+            docs: https://docs.databricks.com/genie-agents/conversation-api
+            file: examples/apps/strata/client/src/queries/genie.ts
+            start: "export async function askGenie"
+            lang: typescript
+          - target: mcp-external
+            tab: External MCP
+            headline: "A hand-off to another tool"
+            sentence: "An external MCP server, added once and shared with your team, would carry a result to a chat tool."
+            side: databricks
+            icon: layers
+            facts: [{ v: "1", l: "server added" }, { v: "UC", l: "permissions apply" }]
+            docs: https://docs.databricks.com/agents/mcp-tools/index
+            file: examples/apps/strata/client/src/panels/Agent.tsx
+            start: "async function submit()"
+            lang: typescript
+          - target: gateway-models
+            tab: Gateway models
+            headline: "Guardrails on the model"
+            sentence: "Unity Gateway would route the model behind your agent and check its requests and responses with guardrails."
+            side: databricks
+            icon: sigma
+            facts: [{ v: "routing", l: "by cost" }, { v: "guardrails", l: "on requests" }]
+            docs: https://docs.databricks.com/unity-gateway/index
+            file: examples/notebooks/strata/lakeflow/genie/_space.py
+            start: "def instructions(s, scale=False, gbx_schema=None):"
+            lang: python

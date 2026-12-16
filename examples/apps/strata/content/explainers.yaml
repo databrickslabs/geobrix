@@ -438,12 +438,12 @@ agent-genie:
   lead: One question in plain language. It works because the columns are typed and the catalog carries the meaning.
   hood:
     why: "Lets a land or compliance analyst ask a lease question in plain language and check the SQL behind the answer."
-    flow: { in: "121 column comments and 5 served functions over typed tables of wells, pads, pipelines and change polygons.", runs: "Genie writes SQL over those tables and runs it on the SQL warehouse; the demo asks two questions, 13.6 s and 26 s.", stored: "Nothing new: Genie reads the governed tables (121 commented columns), and keeps the question with its SQL in the conversation.", reaches: "The panel calls the Genie conversation API and shows the answer beside the SQL that produced it." }
+    flow: { in: "121 column comments and 6 served functions over typed tables of wells, pads, pipelines and change polygons.", runs: "Genie writes SQL over those tables and runs it on the SQL warehouse; the demo asks two questions, 13.6 s and 26 s.", stored: "Nothing new: Genie reads the governed tables (121 commented columns), and keeps the question with its SQL in the conversation.", reaches: "The panel calls the Genie conversation API and shows the answer beside the SQL that produced it." }
     headline: "Ask in plain language"
     sentence: "Genie writes the SQL over typed, commented tables and shows its query beside the answer."
     side: databricks
     icon: chat
-    facts: [{ v: "121", l: "comments set" }, { v: "5", l: "functions served" }, { v: "13.6 s", l: "basin question", size: "wells" }, { v: "26 s", l: "lease question", size: "wells" }]
+    facts: [{ v: "121", l: "comments set" }, { v: "6", l: "functions served" }, { v: "13.6 s", l: "basin question", size: "wells" }, { v: "26 s", l: "lease question", size: "wells" }]
     docs: https://docs.databricks.com/aws/en/genie/
   # The question the agent panel starts with; the presenter can edit it. It covers the whole basin, where the answer has rows.
   prompt: Which watersheds have wells on slopes over 10% and gauges that are falling?
@@ -457,6 +457,27 @@ agent-genie:
     - text: Genie lets users ask data questions in natural language, with answers grounded in the organization's data and governed through Unity Catalog.
       source: https://docs.databricks.com/aws/en/genie/
       reviewed: 2026-12-12
+
+agent-wiring:
+  headline: "Wire in *any agent*"
+  lead: Strata's Agent is Genie over governed tables, with GeoBrix raster functions one call away. The same tables and functions can serve other agents and tools.
+  hood:
+    headline: "Agents and tools around Strata"
+    sentence: "The Genie Agent runs here; MCP servers, your own agents and Unity Gateway reach the same governed tables."
+    side: databricks
+    icon: chat
+    facts: [{ v: "235", l: "GeoBrix UC functions" }, { v: "155", l: "of them raster" }, { v: "6", l: "Strata functions" }, { v: "121", l: "column comments" }]
+    docs: https://docs.databricks.com/unity-gateway/index
+  claims:
+    - text: Unity Gateway is a central management layer for AI use across applications and coding agents, covering models, MCP servers and tools, skills, guardrails and routing.
+      source: https://docs.databricks.com/unity-gateway/index
+      reviewed: 2026-12-15
+    - text: Databricks provides managed MCP servers, including Genie One and Databricks SQL, and you can add external MCP servers or build custom ones on Databricks Apps.
+      source: https://docs.databricks.com/agents/mcp-tools/index
+      reviewed: 2026-12-15
+    - text: Genie Agents can be integrated into custom chatbots, agents and applications through the Genie Agents API.
+      source: https://docs.databricks.com/genie-agents/conversation-api
+      reviewed: 2026-12-15
 
 eng-serving:
   headline: "The schema each *engine reads*"

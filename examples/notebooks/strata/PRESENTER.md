@@ -13,8 +13,8 @@ From `examples/apps/strata/content/acts.yaml` (each step's `seconds`; the critic
 | Raster | 9:15 | 9:55 |
 | Telemetry | 3:30 | 3:30 |
 | Engines | 8:00 | 8:00 |
-| Agent | 1:45 | 1:45 |
-| **Total** | **31:35** | **37:35** |
+| Agent | 2:55 | 2:55 |
+| **Total** | **32:45** | **38:45** |
 
 `pnpm --dir examples/apps/strata timing <recording>` sets a rehearsal against these numbers.
 

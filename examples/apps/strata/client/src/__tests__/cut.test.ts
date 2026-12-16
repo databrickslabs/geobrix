@@ -55,7 +55,8 @@ describe("where the talk goes when a step is hidden", () => {
   test("the next shown step in the running order, across topics; at the end, the one before", () => {
     const shown = applyCut(acts, cut(...TEL));
     expect(nearestShown(acts, shown, "tel-replay")).toEqual({ act: "engines", step: 0 });
-    expect(nearestShown(acts, applyCut(acts, cut("agent-genie")), "agent-genie")).toEqual({ act: "engines", step: 5 });
+    expect(nearestShown(acts, applyCut(acts, cut("agent-genie", "agent-wiring")), "agent-wiring")).toEqual({ act: "engines", step: 5 });
+    expect(nearestShown(acts, applyCut(acts, cut("agent-genie")), "agent-genie")).toEqual({ act: "agent", step: 0 });
     expect(nearestShown(acts, shown, "ras-file", true)).toEqual({ act: "raster", step: 0 });
     expect(nearestShown(acts, shown, "no-such-step")).toEqual({ act: "architecture", step: 0 });
     expect(positionOf(shown, "eng-app")).toEqual({ act: "engines", step: 2 });
@@ -94,9 +95,9 @@ describe("the ?cut= of a link", () => {
 
 describe("the time of a cut", () => {
   test("the critical path and the full run of what is shown, against the whole talk's", () => {
-    expect(cutTotals(acts, cut(...TEL))).toEqual({ shown: { critical: 1685, full: 2045 }, all: { critical: 1895, full: 2255 } });
-    expect(totalsLine(acts, cut(...TEL))).toBe("28:05 critical · 34:05 full of 31:35 · 37:35");
-    expect(totalsLine(acts, NO_CUT)).toBe("31:35 critical · 37:35 full of 31:35 · 37:35");
+    expect(cutTotals(acts, cut(...TEL))).toEqual({ shown: { critical: 1755, full: 2115 }, all: { critical: 1965, full: 2325 } });
+    expect(totalsLine(acts, cut(...TEL))).toBe("29:15 critical · 35:15 full of 32:45 · 38:45");
+    expect(totalsLine(acts, NO_CUT)).toBe("32:45 critical · 38:45 full of 32:45 · 38:45");
   });
 });
 

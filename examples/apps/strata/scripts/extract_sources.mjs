@@ -203,6 +203,28 @@ export function extractAll(acts, { root, readFile = (p) => readFileSync(p, "utf8
   return out;
 }
 
+/**
+ * The breadth the "Agents and tools" step states, counted from its sources and never typed: the GeoBrix functions that install as Unity Catalog
+ * functions (the manifest's functions with an `L4` level that is not a stub; the raster ones are `gbx_rst_*`), and the functions the Strata Genie
+ * space serves (the lists of lakeflow/genie/_space.py: its own functions, and the GeoBrix ones attached to it).
+ */
+export function breadthOf({ repoRoot, readFile = (p) => readFileSync(p, "utf8") }) {
+  const manifest = JSON.parse(readFile(join(repoRoot, "python/geobrix/src/databricks/labs/gbx/manifest/functions.json")));
+  const installed = manifest.functions.filter((f) => f.levels?.L4 && !f.levels.L4.stub);
+  const space = readFile(join(repoRoot, "examples/notebooks/strata/lakeflow/genie/_space.py"));
+  const listOf = (name) => {
+    const m = new RegExp(`^${name} = \\[([^\\]]*)\\]`, "m").exec(space);
+    if (!m) throw new Error(`${name} is not a list in lakeflow/genie/_space.py`);
+    return [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]);
+  };
+  return {
+    uc_functions: installed.length,
+    uc_raster: installed.filter((f) => f.sql_name.startsWith("gbx_rst_")).length,
+    strata_functions: listOf("FUNCTIONS").length,
+    gbx_attached: listOf("GBX_FUNCTIONS").length,
+  };
+}
+
 async function main(argv) {
   const appDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const repoRoot = resolve(appDir, "../../..");
@@ -226,6 +248,7 @@ async function main(argv) {
   const named = new Set([...Object.values(out).flatMap((v) => v.functions ?? []), ...acts.flatMap((a) => a.steps.flatMap((st) => [...(st.functions ?? []), ...(st.drawer ?? []).flatMap((d) => d.functions ?? [])]))]);
   const chips = Object.fromEntries([...named].sort().flatMap((n) => { const c = chipOf(n, fnIndex); return c ? [[n, c]] : []; }));
   writeFileSync(join(dirname(target), "functions.json"), JSON.stringify(chips, null, 2) + "\n");
+  writeFileSync(join(dirname(target), "breadth.json"), JSON.stringify(breadthOf({ repoRoot }), null, 2) + "\n");
   const missing = Object.values(out).filter((v) => v.missing).length;
   console.log(`extract_sources: ${Object.keys(out).length} snippets${missing ? `, ${missing} missing (dev)` : ""}`);
   return 0;

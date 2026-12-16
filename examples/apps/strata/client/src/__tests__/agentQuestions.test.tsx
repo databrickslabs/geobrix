@@ -101,12 +101,41 @@ describe("the list of questions", () => {
 });
 
 describe("the starting question", () => {
-  test("is the chip the content names, Q3, so the box holds a question of the static tables", () => {
-    expect(explainers["agent-genie"].start).toBe("q3");
-    expect(startQuestion(QUESTIONS, "q3")).toBe(byId("q3").text);
+  test("is the scale tier's chip where the tier is built, and q3's, a question of the static tables, where it is not", () => {
+    const start = explainers["agent-genie"].start;
+    expect(start).toEqual(["q12", "q3"]);
+    // One source of truth: the box holds the text of the chip, whichever one the start picks.
+    expect(startQuestion(QUESTIONS, start, true)).toBe(byId("q12").text);
+    expect(startQuestion(QUESTIONS, start, false)).toBe(byId("q3").text);
+    expect(startQuestion(QUESTIONS, start)).toBe(byId("q3").text);
+    expect(byId("q12").text).toBe("Across Loving and Ward counties, which lease-sized cells hit the most asset classes?");
+    expect(startQuestion(QUESTIONS, "q3", true)).toBe(byId("q3").text);
+    expect(startQuestion(QUESTIONS, ["q12"], false)).toBe("");
     expect(startQuestion(QUESTIONS, undefined)).toBe("");
+  });
+
+  test("opens the panel with q12 in the box with the scale tier, and with q3 without it", () => {
+    mount(<Agent overMap ask={async () => answer()} />, true);
+    expect((container.querySelector("textarea") as HTMLTextAreaElement).value).toBe(byId("q12").text);
+    act(() => root.unmount());
+    root = createRoot(container);
+    resetAgent();
     mount(<Agent overMap ask={async () => answer()} />);
     expect((container.querySelector("textarea") as HTMLTextAreaElement).value).toBe(byId("q3").text);
+    expect(chip("q12")).toBeNull();
+  });
+
+  test("moves an untouched box to q12 when the scale tier is known a moment after the panel opens, and leaves a question the presenter chose", async () => {
+    mount(<Agent overMap ask={async () => answer()} />);
+    const box = () => container.querySelector("textarea") as HTMLTextAreaElement;
+    expect(box().value).toBe(byId("q3").text);
+    mount(<Agent overMap ask={async () => answer()} />, true);
+    expect(box().value).toBe(byId("q12").text);
+    // asked: the box is the presenter's from now on
+    await click(chip("q2"));
+    mount(<Agent overMap ask={async () => answer()} />, false);
+    mount(<Agent overMap ask={async () => answer()} />, true);
+    expect(box().value).toBe(byId("q2").text);
   });
 });
 

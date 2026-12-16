@@ -2,6 +2,9 @@
 // The Agent's answer on the map: the toggle in the panel, what it publishes, how the map stage draws and frames it, and its entry in the legend.
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { StrataCtx, type StrataContext } from "../context";
 import { LAYER_DEFS, DATA_LEGEND, DRAWN_PARTS } from "../map/layers";
@@ -46,6 +49,69 @@ const toggle = () => container.querySelector<HTMLButtonElement>("button.agent-vi
 
 const WELLS: GenieAnswer = { sql: "SELECT 1", text: "ok", columns: ["well_id", "lon", "lat"], rows: [["w1", "-103.5", "32.1"], ["w2", "-103.4", "32.2"]] };
 const COUNTS: GenieAnswer = { sql: "SELECT 1", text: "ok", columns: ["owner", "wells"], rows: [["BLM", "22828"]] };
+
+describe("the cue to click Show on map", () => {
+  const cued = () => toggle()!.classList.contains("is-cue");
+
+  test("pulses the button when an answer has places, and stops at the click", async () => {
+    mount(<Agent overMap={false} ask={async () => WELLS} />);
+    expect(toggle()).toBeNull();
+    await click(chip("q7"));
+    expect(cued()).toBe(true);
+    expect(toggle()!.getAttribute("data-cue")).toBe("1");
+    // the button keeps its name and its state; the hint is the line under the table that says how many places there are
+    expect(toggle()!.textContent).toBe("Show on map");
+    const hint = toggle()!.getAttribute("aria-describedby")!;
+    expect(container.querySelector(`#${hint}`)!.textContent).toBe("All 2 rows are on the map.");
+    await click(toggle());
+    expect(cued()).toBe(false);
+    expect(toggle()!.hasAttribute("aria-describedby")).toBe(false);
+    // back to the table: the cue does not come again for the same answer
+    await click(toggle());
+    expect(toggle()!.textContent).toBe("Show on map");
+    expect(cued()).toBe(false);
+  });
+
+  test("is not given to an answer with no places, and ends when a new question goes out", async () => {
+    let n = 0;
+    mount(<Agent overMap={false} ask={async () => (n++ === 0 ? COUNTS : WELLS)} />);
+    await click(chip("q6"));
+    expect(toggle()!.disabled).toBe(true);
+    expect(cued()).toBe(false);
+    expect(toggle()!.hasAttribute("aria-describedby")).toBe(false);
+    await click(chip("q7"));
+    expect(cued()).toBe(true);
+    n = 1;
+    await click(chip("q3"));
+    expect(cued()).toBe(true);
+    n = 0;
+    await click(chip("q6"));
+    expect(cued()).toBe(false);
+  });
+
+  test("is still there when the presenter steps away and back without a click", async () => {
+    mount(<Agent overMap={false} ask={async () => WELLS} />);
+    await click(chip("q7"));
+    mount(<div />);
+    mount(<Agent overMap={false} ask={async () => WELLS} />);
+    expect(cued()).toBe(true);
+  });
+
+  const CSS = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../styles/live.css"), "utf8");
+
+  test("moves only when motion is welcome, with a steady ring that takes no room, in both themes", () => {
+    const rule = (sel: string) => CSS.split("\n").find((l) => l.startsWith(sel))!;
+    const steady = rule(".agent-view.is-cue {");
+    expect(steady).toMatch(/box-shadow/);
+    expect(steady).toMatch(/var\(--accent-text\)/);
+    expect(steady).not.toMatch(/margin|padding|width|height|transform/);
+    // The pulse (a finite run of three) lives only inside the no-preference query, so reduced motion sees the steady ring alone.
+    expect(CSS).toMatch(/@media \(prefers-reduced-motion: no-preference\) \{\s*\.agent-view\.is-cue \{ animation: agent-cue-pulse 1\.5s ease-in-out 3; \}\s*\}/);
+    expect(CSS.replace(/@media \(prefers-reduced-motion: no-preference\) \{[^}]*\}\s*\}/, "")).not.toMatch(/animation: agent-cue-pulse/);
+    const tokens = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../styles/tokens.css"), "utf8");
+    expect(tokens.match(/--accent-text:/g)).toHaveLength(2);
+  });
+});
 
 describe("the toggle in the Agent panel", () => {
   test("is absent before an answer, and with places it reads Show on map, then Show table", async () => {

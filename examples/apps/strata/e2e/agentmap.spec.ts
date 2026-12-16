@@ -69,6 +69,45 @@ test("a recorded answer that carries ids only (the new pads) is drawn from the b
   expect(w.errors, "console errors").toEqual([]);
 });
 
+test("an answer with places cues Show on map with a pulse that stays as a steady ring until the click; a counts-only answer has no cue", async ({ page }) => {
+  await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
+  await ask(page, "q12");
+  await expect(toggle(page)).toHaveClass(/is-cue/);
+  await expect(toggle(page)).toHaveAccessibleName("Show on map");
+  const hint = await toggle(page).getAttribute("aria-describedby");
+  await expect(page.locator(`#${hint}`)).toContainText("on the map");
+  // It does not move the layout: the button's box is the same with the cue and without it.
+  const before = await toggle(page).boundingBox();
+  await toggle(page).click();
+  await expect(toggle(page)).not.toHaveClass(/is-cue/);
+  await toggle(page).click();
+  await expect(toggle(page)).not.toHaveClass(/is-cue/);
+  const after = await toggle(page).boundingBox();
+  expect(after!.width).toBe(before!.width);
+  expect(after!.height).toBe(before!.height);
+  // A new question ends a cue that was not clicked; an answer of counts gets none.
+  await page.locator('button[data-question="q7"]').click();
+  await expect(page.locator(".agent")).toHaveAttribute("data-state", "done");
+  await expect(toggle(page)).toHaveClass(/is-cue/);
+  await page.locator('button[data-question="q6"]').click();
+  await expect(toggle(page)).toBeDisabled();
+  await expect(toggle(page)).not.toHaveClass(/is-cue/);
+  await expect(toggle(page)).not.toHaveAttribute("aria-describedby", /.+/);
+});
+
+test("the cue pulses with motion and is a steady ring with reduced motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
+  await ask(page, "q12");
+  await expect(toggle(page)).toHaveClass(/is-cue/);
+  const anim = (p: Page) => toggle(p).evaluate((el) => ({ name: getComputedStyle(el).animationName, count: getComputedStyle(el).animationIterationCount, ring: getComputedStyle(el).boxShadow }));
+  expect(await anim(page)).toMatchObject({ name: "agent-cue-pulse", count: "3" });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const still = await anim(page);
+  expect(still.name).toBe("none");
+  expect(still.ring).not.toBe("none");
+});
+
 const SHAPES: { id: string; role: string; count: string; swatch: string }[] = [
   { id: "q1", role: "geometry", count: "1", swatch: "An area the answer names" },
   { id: "q2", role: "lease", count: "2", swatch: "An area the answer names" },
@@ -160,6 +199,18 @@ for (const theme of THEMES) {
     await page.waitForTimeout(1000);
     const results = await new AxeBuilder({ page }).analyze();
     expect(results.violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => `${v.id}: ${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
+  });
+}
+
+for (const theme of THEMES) {
+  test(`axe: the cued Show on map button, steady ring and mid-pulse, ${theme} theme`, async ({ page }) => {
+    await openApp(page, { theme, hash: hashOf("agent-genie"), stepByStep: false });
+    await ask(page, "q12");
+    await expect(toggle(page)).toHaveClass(/is-cue/);
+    const serious = async () => (await new AxeBuilder({ page }).analyze()).violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => `${v.id}: ${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`);
+    expect(await serious()).toEqual([]);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    expect(await serious()).toEqual([]);
   });
 }
 

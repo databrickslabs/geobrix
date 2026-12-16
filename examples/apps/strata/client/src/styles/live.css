@@ -118,6 +118,15 @@
 /* The answer on the map: the panel is the column over it, so the cards stack, and what is for asking (the questions, the box) and the rows themselves step aside: the map is the answer. "Show table" brings them back. */
 .agent-view[data-view="map"] { border-color: var(--text-muted); }
 .agent-places { margin: 0; }
+/* The cue to click "Show on map" once an answer has places: three soft pulses of an accent ring, then a steady faint ring until it is clicked or a new question goes out. The ring is a box-shadow, so nothing moves; with reduced motion only the steady ring shows. */
+.agent-view.is-cue { border-color: var(--accent-text); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-text) 38%, transparent); }
+@media (prefers-reduced-motion: no-preference) {
+  .agent-view.is-cue { animation: agent-cue-pulse 1.5s ease-in-out 3; }
+}
+@keyframes agent-cue-pulse {
+  0%, 100% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-text) 38%, transparent); }
+  50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--accent-text) 12%, transparent); }
+}
 .stage-panel.over-map .agent { grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
 .stage-panel.over-map .agent-result { min-height: 0; }
 .stage-panel.over-map:has(.agent.is-on-map) .panel-lead { display: none; }

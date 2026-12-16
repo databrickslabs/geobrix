@@ -102,13 +102,34 @@ describe("the engine lines and the agent question", () => {
     expect(sources).toMatch(/real-time/);
   });
 
-  test("the agent starts with a chip's question of the static tables, named by id: no gauge reading is needed to answer it", () => {
+  test("the agent starts with the scale tier's chip, falling back to a question of the static tables: no gauge reading is needed to answer either", () => {
     const ag = explainers["agent-genie"];
-    expect(ag.start).toBe("q3");
-    const first = ag.questions!.find((q) => q.id === ag.start)!;
-    expect(first.text).toBe("Where has new ground been cleared since 2012 with no well on it yet? Rank the patches by distance to the nearest pipeline.");
-    expect(first.needs).toBeUndefined();
+    expect(ag.start).toEqual(["q12", "q3"]);
+    const [scale, fallback] = (ag.start as string[]).map((id) => ag.questions!.find((q) => q.id === id)!);
+    expect(scale.text).toBe("Across Loving and Ward counties, which lease-sized cells hit the most asset classes?");
+    expect(scale.tier).toBe("scale");
+    expect(fallback.text).toBe("Where has new ground been cleared since 2012 with no well on it yet? Rank the patches by distance to the nearest pipeline.");
+    expect(fallback.needs).toBeUndefined();
+    expect(fallback.tier).toBeUndefined();
     expect(validateExplainers({ "agent-genie": ag })).toEqual([]);
+  });
+
+  test("a start list needs a static last question, and only the scale tier may come before it", () => {
+    const qs = [
+      { id: "s", label: "S", text: "ts", shows: "s", typical: "1 s" },
+      { id: "t", label: "T", text: "tt", shows: "s", typical: "1 s", tier: "scale" as const },
+      { id: "g", label: "G", text: "tg", shows: "s", typical: "1 s", needs: "gauges" as const },
+      { id: "f", label: "F", text: "tf", shows: "s", typical: "1 s", follows: "s" },
+    ];
+    const check = (start: string | string[]) => validateExplainers({ x: { headline: "h", lead: "l", hood: { headline: "h", sentence: "s", side: "geobrix", facts: [{ v: "1", l: "a" }, { v: "2", l: "b" }] }, questions: qs, start } as never }).join("\n");
+    expect(check(["t", "s"])).toBe("");
+    expect(check("s")).toBe("");
+    expect(check(["t"])).toMatch(/start is t, which needs scale/);
+    expect(check("t")).toMatch(/the panel starts with a question of the static tables/);
+    expect(check(["g", "s"])).toMatch(/start is g, which needs gauges/);
+    expect(check(["f", "s"])).toMatch(/start is f, which needs an earlier question/);
+    expect(check(["t", "nope"])).toMatch(/start names "nope"/);
+    expect(check([])).toMatch(/start names no question/);
   });
 
   test("the lease question is the follow-up: the new pads of the change act, which have an answer on both leases", () => {
@@ -120,7 +141,7 @@ describe("the engine lines and the agent question", () => {
     // It reads the change tables, not the trend of the gauges, so the note says what the nine pads are and does not promise an empty table.
     expect(f.note).toBe("The pads are the new ground of the change detection that has a pad's shape and no well within 100 m, nine on each lease. The pipeline distances are measured on an equal-area projection.");
     expect(f.note).not.toMatch(/empty|falling/);
-    expect(f.prompt).not.toBe(explainers["agent-genie"].start);
+    expect([explainers["agent-genie"].start].flat()).not.toContain(f.prompt);
   });
 
   test("Genie's markdown bold is drawn bold, and no raw asterisks are left on screen", () => {

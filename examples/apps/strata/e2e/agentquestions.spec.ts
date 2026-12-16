@@ -87,16 +87,33 @@ async function noGaugeReadings(page: Page): Promise<void> {
   await page.route("**/api/*/query/gauges_latest_dots", (route) => route.fulfill({ status: 200, headers: { "x-strata-unavailable": "gauges_latest is not built here yet" }, body: "" }));
 }
 
-test("the panel opens with Q3 in the box, a question of the static tables, with nothing asked", async ({ page }) => {
+/** A workspace with no scale tier: the scale statistics are not built, so the scale chip is not shown. */
+async function noScaleTier(page: Page): Promise<void> {
+  await page.route("**/api/*/query/scale_stats", (route) => route.fulfill({ status: 200, headers: { "x-strata-unavailable": "the scale tables are not built here yet" }, body: "" }));
+}
+
+test("the panel opens with Q12, the scale question, in the box, with nothing asked", async ({ page }) => {
   const posted = await genie(page);
   await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
+  await expect(page.locator('button[data-question="q12"]')).toBeVisible();
+  await expect(page.locator(".agent textarea")).toHaveValue(q("q12").text);
+  await expect(page.locator(".agent textarea")).toHaveValue("Across Loving and Ward counties, which lease-sized cells hit the most asset classes?");
+  expect(posted).toEqual([]);
+});
+
+test("with no scale tier the scale chip is not shown and the panel opens with Q3, a question of the static tables", async ({ page }) => {
+  const posted = await genie(page);
+  await noScaleTier(page);
+  await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
+  await expect(page.locator('button[data-question="q3"]')).toBeVisible();
+  await expect(page.locator('button[data-question="q12"]')).toHaveCount(0);
   await expect(page.locator(".agent textarea")).toHaveValue(q("q3").text);
   expect(posted).toEqual([]);
 });
 
 test("the starting question plays from the recording: Ask on the opening box answers with its rows, and nothing is refused", async ({ page }) => {
   await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
-  await expect(page.locator(".agent textarea")).toHaveValue(q("q3").text);
+  await expect(page.locator(".agent textarea")).toHaveValue(q("q12").text);
   await page.locator(".agent button.btn-primary").click();
   await expect(page.locator(".agent")).toHaveAttribute("data-state", "done");
   expect(await page.locator(".agent-table tbody tr").count()).toBeGreaterThan(1);

@@ -213,9 +213,15 @@ export function validateExplainers(data: unknown): string[] {
     else problems.push(...cardProblems(e.hood as never, `${key} hood`));
     for (const [engine, line] of Object.entries(e.why ?? {})) if (typeof line !== "string" || !line.trim()) problems.push(`${key} why ${engine}: needs a sentence`);
     if (e.start !== undefined) {
-      const first = (e.questions ?? []).find((q) => q.id === e.start);
-      if (!first) problems.push(`${key}: start names ${JSON.stringify(e.start)}, which is not one of its questions`);
-      else if (first.needs !== undefined || first.tier !== undefined || first.follows !== undefined) problems.push(`${key}: start is ${e.start}, which needs ${first.needs ?? first.tier ?? "an earlier question"}: the panel starts with a question of the static tables`);
+      const ids = Array.isArray(e.start) ? e.start : [e.start];
+      if (ids.length === 0) problems.push(`${key}: start names no question`);
+      ids.forEach((id, i) => {
+        const q = (e.questions ?? []).find((x) => x.id === id);
+        const last = i === ids.length - 1;
+        if (!q) problems.push(`${key}: start names ${JSON.stringify(id)}, which is not one of its questions`);
+        // Only the last one has to be there wherever the app runs: it is the fallback. An earlier one may be a question of the scale tier.
+        else if (q.needs !== undefined || q.follows !== undefined || (last && q.tier !== undefined)) problems.push(`${key}: start is ${id}, which needs ${q.needs ?? q.tier ?? "an earlier question"}: ${last ? "the panel starts with a question of the static tables" : "only the scale tier may come before the fallback"}`);
+      });
     }
     if (e.followup !== undefined) {
       for (const f of ["label", "prompt", "note"] as const) if (typeof e.followup[f] !== "string" || !e.followup[f].trim()) problems.push(`${key}: the follow-up ${f} is empty`);

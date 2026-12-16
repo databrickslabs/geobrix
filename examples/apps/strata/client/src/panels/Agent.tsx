@@ -13,6 +13,7 @@ import { setLiveNote } from "../shell/liveNotes";
 import type { AgentQuestion } from "../shell/types";
 
 const STEP = "agent-genie";
+const PLACES_NOTE_ID = "agent-places-note";
 export const STATUS_TEXT: Record<string, string> = {
   FETCHING_METADATA: "Reading the table descriptions",
   FILTERING_CONTEXT: "Picking the tables that matter",
@@ -38,12 +39,13 @@ export function useWaited(since: number | null): number {
 }
 
 /** The last question and its answer, kept while the app runs: stepping away and back shows the same answer, and the drawer's SQL still belongs to it. */
-const held: { question: string | null; answer: GenieAnswer | null; error: string | null; conversationId: string | null; opener: string | null; onMap: boolean } = { question: null, answer: null, error: null, conversationId: null, opener: null, onMap: false };
+const held: { question: string | null; answer: GenieAnswer | null; error: string | null; conversationId: string | null; opener: string | null; onMap: boolean; cued: boolean } = { question: null, answer: null, error: null, conversationId: null, opener: null, onMap: false, cued: false };
 
 /** For tests: forget the last answer. */
 export function resetAgent(): void {
   held.question = held.answer = held.error = held.conversationId = held.opener = null;
   held.onMap = false;
+  held.cued = false;
   answerStore.hide();
   setLiveNote(STEP, "genie-sql", null);
 }
@@ -76,9 +78,14 @@ export function lacksGauges(q: Pick<AgentQuestion, "needs">, have: boolean | nul
   return q.needs === "gauges" && have === false;
 }
 
-/** The text the box starts with: the question the content names as the start. */
-export function startQuestion(all: AgentQuestion[], start: string | undefined): string {
-  return all.find((q) => q.id === start)?.text ?? "";
+/** The text the box starts with: the first of the questions the content names as the start whose chip shows (a list is a fallback order, `[q12, q3]`). */
+export function startQuestion(all: AgentQuestion[], start: string | string[] | undefined, scale = false): string {
+  const shown = chipQuestions(all, scale);
+  for (const id of Array.isArray(start) ? start : start === undefined ? [] : [start]) {
+    const q = shown.find((x) => x.id === id);
+    if (q) return q.text;
+  }
+  return "";
 }
 
 /** The count line under the table: the rows shown, and of how many when Genie cut the answer. */
@@ -104,7 +111,8 @@ export function questionOf(all: AgentQuestion[], text: string): AgentQuestion | 
 export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }) {
   const followup = explainers["agent-genie"]?.followup;
   const all = explainers["agent-genie"]?.questions ?? [];
-  const chips = chipQuestions(all, hasScaleTier(useScale()));
+  const scaleTier = hasScaleTier(useScale());
+  const chips = chipQuestions(all, scaleTier);
   // The workspace has gauge readings when its serving table of the gauges has rows; the recording answers the same query in recorded mode.
   const strata = useStrata();
   const gauges = haveGauges(useQuery(strata.queries, "gauges_latest_dots", undefined, strata.guard));
@@ -112,7 +120,14 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
   const lease = useSyncExternalStore(aoiChoice.subscribe, aoiChoice.get);
   const drawn = currentDrawn(useSyncExternalStore(drawnAoi.subscribe, drawnAoi.get));
   const followupPrompt = followup ? leaseQuestion(followup.prompt, AOIS[lease].label) : "";
-  const [question, setQuestion] = useState(held.question ?? startQuestion(all, explainers["agent-genie"]?.start));
+  const start = explainers["agent-genie"]?.start;
+  const first = startQuestion(all, start, scaleTier);
+  const [question, setQuestion] = useState(held.question ?? first);
+  // The scale tier is known a moment after the panel opens at times: a box nobody has touched moves to the start it should have (q12 over q3), and a typed or asked question stays.
+  useEffect(() => {
+    const starts = (Array.isArray(start) ? start : start ? [start] : []).map((id) => all.find((q) => q.id === id)?.text);
+    setQuestion((q) => (held.question === null && starts.includes(q) ? first : q));
+  }, [first]); // eslint-disable-line react-hooks/exhaustive-deps
   const [phase, setPhase] = useState<"idle" | "asking" | "done" | "error">(held.answer ? "done" : held.error ? "error" : "idle");
   const [status, setStatus] = useState<string | null>(null);
   // When the question went out: the note under the box counts the seconds from here, for the presenter to narrate over a slow answer.
@@ -124,7 +139,12 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
   const [onMap, setOnMap] = useState(held.onMap);
   const places = useMemo(() => (answer && !answer.error ? placesOf(answer) : null), [answer]);
   const mapped = onMap && places !== null;
+  // The cue: an answer with places is waiting to be put on the map, and the button pulses until it is clicked or a new question goes out.
+  const [cued, setCued] = useState(held.cued);
+  const cue = cued && places !== null && !mapped;
   const noQuery = hasNoQuery(answer);
+  // The note under the table that says how many places the answer has: the cue's accessible hint is that note, so nothing is said twice.
+  const placesShown = !!answer && !answer.error && answer.columns.length > 0 && answer.rows.length > 0;
   const failed = answer?.error !== undefined && answer.error !== "";
   useEffect(() => {
     if (!mapped || !places) return;
@@ -133,7 +153,9 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
   }, [mapped, places]);
   const choose = (on: boolean) => {
     held.onMap = on;
+    held.cued = false;
     setOnMap(on);
+    setCued(false);
   };
 
   // The Ask button and the chips are off while a question is out, so there is only ever one. A follow-up continues the conversation of the
@@ -160,6 +182,8 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
         held.opener = questionOf(all, text)?.id ?? null;
       }
       setAnswer(a);
+      held.cued = !a.error && placesOf(a) !== null;
+      setCued(held.cued);
       if (failure) {
         setError(failure);
         setPhase("error");
@@ -225,9 +249,11 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
           {answer && ((!answer.error && answer.columns.length > 0) || noQuery || failed) && (
             <button
               type="button"
-              className="btn agent-view"
+              className={`btn agent-view${cue ? " is-cue" : ""}`}
               data-view={mapped ? "map" : "table"}
+              data-cue={cue ? "1" : undefined}
               aria-pressed={mapped}
+              aria-describedby={cue && placesShown ? PLACES_NOTE_ID : undefined}
               disabled={!places}
               data-tip={places ? (mapped ? "Show table\nThe answer as rows, in the wide layout" : `Show on map\n${placesNote(places)}`) : noQuery || failed ? "No places in this answer\nGenie sent no query result" : "No places in this answer\nIts rows carry no coordinates, shape, cell or id the map knows"}
               onClick={() => choose(!mapped)}
@@ -285,7 +311,7 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
             </div>
             <p className="panel-note">{answer.rows.length === 0 ? "No rows: nothing matches." : rowsNote(answer)}</p>
             {answer.rows.length > 0 && (
-              <p className="panel-note agent-places" data-places={places ? places.placed : 0}>
+              <p id={PLACES_NOTE_ID} className="panel-note agent-places" data-places={places ? places.placed : 0}>
                 {places ? placesNote(places) : "No places in this answer: its rows carry no coordinates, shape, cell or id the map knows."}
               </p>
             )}

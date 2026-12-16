@@ -6,7 +6,8 @@
 //   img/strata/diagrams/<name>-<theme>.svg  the overview and pipeline diagrams, from the app's own SVG, light and dark
 //   media/strata/<clip>.webm                5 to 10 s muted loops of the moments in docs_media.mjs CLIPS, 1280 x 720
 // then the facts file (scripts/docs_facts.ts). Every screen is checked for a host, an id, an email or a well operator before anything
-// is kept. The readouts that describe this machine (tile times, the fixture and mode chips, the fixture-window outline) are hidden.
+// is kept; a clip is checked every 500 ms while it records. The guard reads the DOM's text (not the text a canvas draws). The readouts that
+// describe this machine (tile times, the fixture and mode chips, the fixture-window outline) and the fixture-backed "Data in play" chip are hidden.
 // The basemap is always answered with flat local tiles, as in the e2e tests: no picture carries a map provider's imagery.
 //
 // The engine comparison (its screenshot, the poster of its clip and the clip) plays a measured recording instead, because the e2e recording
@@ -42,8 +43,12 @@ if (engineName && !existsSync(path.join(path.resolve(engineDir), engineName))) t
 const PORT = Number(process.env.STRATA_CAPTURE_PORT) || 3196;
 const origin = `http://localhost:${PORT}`;
 const queryOf = (name) => `?recorded=${name}&e2e=1`;
-// The readouts of this machine and of this recording: tile times and counts, the chips that say "recorded" and "fixtures", the sample-window note.
-const HIDE = ".mode-chip, .badge-recorded, .badge-fixtures, .eb-stat, .eb-counts, .eb-recorded, .chip-recorded, .complex-latency, .tile-p50, .map-window-note { display: none !important; }";
+// What the capture hides, one selector each. The readouts of this machine and of this recording: tile times and counts, the chips that say
+// "recorded" and "fixtures", the sample-window note. The "Data in play" chip when the scale tables measured nothing for the topic (it shows the
+// app's fixture fallback, a few KB and rows). The footer's tile count. The map's credit line: the basemap is answered with flat grey tiles in every
+// run, so no pixel of a provider is drawn (a run that drew one would keep it).
+const HIDDEN = [".mode-chip", ".badge-recorded", ".badge-fixtures", ".eb-stat", ".eb-counts", ".eb-recorded", ".chip-recorded", ".complex-latency", ".tile-p50", ".map-window-note", '.data-chip[data-measured="0"]', '.size[data-size="tile"]', ".maplibregl-ctrl-attrib"];
+const HIDE = `${HIDDEN.join(", ")} { display: none !important; }`;
 const NO_CHROME = "header.chrome, footer.foot, .maplibregl-ctrl-top-left { display: none !important; }";
 /** The step whose screenshot and clip play the engine recording. */
 const ENGINE_STEP = "eng-compare";
@@ -93,19 +98,31 @@ async function newPage(browser, theme) {
       // storage blocked: the dark default stands
     }
   }, theme);
-  return page;
-}
-
-/** The outline of the fixture window is the capture's own artifact: hide it now, and again whenever a step draws it anew (a clip crosses steps). */
-async function hideWindow(page) {
-  await page.evaluate(() => {
-    const hide = () => {
-      const m = window.__strataMap;
-      for (const l of m?.getStyle()?.layers ?? []) if (l.id.startsWith("strata-fixture-window") && m.getLayoutProperty(l.id, "visibility") !== "none") m.setLayoutProperty(l.id, "visibility", "none");
+  // The outline of the fixture window is the capture's own artifact. The map is taken the moment the app hands it over, and its addLayer is
+  // wrapped so that a layer whose id starts "strata-fixture-window" is born hidden: no frame can show it. Every rendered frame is checked as well.
+  await page.addInitScript(() => {
+    const PREFIX = "strata-fixture-window";
+    const seen = (m) => (m.getStyle()?.layers ?? []).filter((l) => l.id.startsWith(PREFIX) && m.getLayoutProperty(l.id, "visibility") !== "none").length;
+    const wrap = (m) => {
+      if (!m || m.__gbxWrapped) return m;
+      m.__gbxWrapped = true;
+      const add = m.addLayer.bind(m);
+      m.addLayer = (spec, before) => add(spec && typeof spec.id === "string" && spec.id.startsWith(PREFIX) ? { ...spec, layout: { ...spec.layout, visibility: "none" } } : spec, before);
+      for (const l of m.getStyle()?.layers ?? []) if (l.id.startsWith(PREFIX)) m.setLayoutProperty(l.id, "visibility", "none");
+      m.on("render", () => {
+        const id = `${PREFIX}-line`;
+        if (m.getLayer(id) && m.getLayoutProperty(id, "visibility") !== "none") window.__windowShown = (window.__windowShown ?? 0) + 1;
+      });
+      m.__gbxSeen = () => seen(m);
+      return m;
     };
-    hide();
-    if (!window.__hideWindowTimer) window.__hideWindowTimer = window.setInterval(hide, 30);
+    let held;
+    const set = (m) => {
+      held = wrap(m);
+    };
+    Object.defineProperty(window, "__strataMap", { configurable: true, get: () => held, set });
   });
+  return page;
 }
 
 /** The step is drawn and still: no panel loading, the stage's entrance over, and on a map step its layers on and its tiles in. */
@@ -126,7 +143,6 @@ async function still(page) {
     undefined,
     { timeout: 60_000 },
   );
-  await hideWindow(page);
   // The basemap's own tiles, which the map does not count as its layers.
   await page.waitForTimeout(1200);
 }
@@ -138,9 +154,52 @@ async function open(page, step, { chrome = true } = {}) {
   await still(page);
 }
 
+/**
+ * What a screen must be before it is kept, checked on the DOM: its text names no host, id, email or well operator; nothing the capture hides is
+ * drawn (the fixture-window outline, the unmeasured "Data in play" chip, the machine's readouts); and the map's style has no text layer. The
+ * text check reads the page's DOM text only. The map's canvas labels are the two deck text layers in map/controller.ts, "aois-names" (the
+ * counties' names, from the app's style table) and "lease-labels" (Lease A and Lease B); neither carries data from a query, and the map has no
+ * MapLibre symbol layer, which the last check holds.
+ */
+async function problems(page) {
+  const found = await page.evaluate((hidden) => {
+    const out = [];
+    for (const sel of hidden) for (const el of document.querySelectorAll(sel)) if (getComputedStyle(el).display !== "none") out.push(`${sel} is shown`);
+    const m = window.__strataMap;
+    if (m) {
+      if (window.__windowShown) out.push(`the fixture-window outline was drawn in ${window.__windowShown} frames`);
+      if (m.__gbxSeen?.()) out.push("a fixture-window layer is visible");
+      for (const l of m.getStyle()?.layers ?? []) if (l.type === "symbol") out.push(`style layer ${l.id} is a symbol layer`);
+    }
+    return { out, text: document.body.innerText };
+  }, HIDDEN);
+  const hits = forbiddenIn(found.text, operators);
+  return [...found.out, ...hits.map((h) => `the screen shows ${h}`)];
+}
 async function guard(page, what) {
-  const hits = forbiddenIn(await page.evaluate(() => document.body.innerText), operators);
-  if (hits.length) throw new Error(`${what}: the screen shows ${hits.join(", ")}; nothing kept`);
+  const bad = await problems(page);
+  if (bad.length) throw new Error(`${what}: ${[...new Set(bad)].join("; ")}; nothing kept`);
+}
+/** The same check every 500 ms while a clip records; `stop()` ends it and throws the first problem it saw. */
+function sampler(page, what) {
+  let on = true;
+  let first;
+  const loop = (async () => {
+    while (on) {
+      try {
+        const bad = await problems(page);
+        if (bad.length && !first) first = `${what}: ${[...new Set(bad)].join("; ")} during the recording`;
+      } catch {
+        // the page is between documents: the next sample
+      }
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  })();
+  return async () => {
+    on = false;
+    await loop;
+    if (first) throw new Error(first);
+  };
 }
 
 function webp(png, out) {
@@ -337,10 +396,12 @@ async function clips(browser) {
     const raw = path.join(tmp, `${c.id}.raw.webm`);
     const t0 = Date.now();
     await page.screencast.start({ path: raw, size: { width: CLIP.width, height: CLIP.height }, fps: CLIP.fps });
+    const stopSampling = sampler(page, c.id);
     await m.act(page, state);
     const spent = (Date.now() - t0) / 1000;
     if (spent < CLIP.minSeconds) await page.waitForTimeout((CLIP.minSeconds - spent) * 1000);
     await page.screencast.stop();
+    await stopSampling();
     if (spent > CLIP.maxSeconds + 0.5) throw new Error(`${c.id}: the moment took ${spent.toFixed(1)} s, over ${CLIP.maxSeconds} s`);
     await guard(page, c.id);
     const out = path.join(MEDIA_DIR, `${c.id}.webm`);

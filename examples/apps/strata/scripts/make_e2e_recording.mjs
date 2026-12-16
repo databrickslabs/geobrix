@@ -3,7 +3,7 @@
 // and stops the rehearsal. Needs the built client (`pnpm build:client`).
 //
 //   pnpm e2e:fixture
-/* global document -- the page functions below run in the browser */
+/* global document, window -- the page functions below run in the browser */
 import { execFileSync, spawn } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
@@ -58,6 +58,8 @@ try {
   await page.context().route(/^https:\/\/[\w.-]*arcgisonline\.com\//, (route) => route.abort("failed"));
   // The app tells the server which step is in view so a rehearsal can time the steps; a committed recording holds no times.
   await page.context().route("**/api/rehearse/step", (route) => route.fulfill({ status: 204 }));
+  // The walk goes through every stage of every diagram (`positions`), so the stage-by-stage build is on: by default a diagram opens fully built.
+  await page.addInitScript(() => window.localStorage.setItem("strata-step-by-step", "1"));
   await page.goto(`${base}/`);
   await page.locator(".app").waitFor();
   await page.waitForTimeout(1500);

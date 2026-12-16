@@ -32,14 +32,15 @@ test("the headline is the table's row, and the overview has the outlines and the
   await expect(page.locator(".map-surface")).toHaveAttribute("data-lease-labels", "Lease A,Lease B");
   await expect(page.locator(".map-layer")).toHaveAttribute("data-applied", /scale_change,change_aoi_s/);
   await page.waitForFunction(() => !(window as unknown as { __strataMap: Mlmap }).__strataMap.isMoving());
-  // The slope and the terrain of the counties have no tiles yet: they are not drawn, and nothing is wrong.
+  // The slope and the terrain of the counties are drawn under the change, from their own fixture tiles.
   await expect(page.locator(".map-surface")).toHaveAttribute("data-style-layers", /strata-changeaois-fill/);
-  await expect(page.locator(".map-surface")).not.toHaveAttribute("data-style-layers", /slopeaois|reliefaois/);
+  await expect(page.locator(".map-surface")).toHaveAttribute("data-style-layers", /slopeaois/);
+  await expect(page.locator(".map-surface")).toHaveAttribute("data-style-layers", /reliefaois/);
   expect(await page.evaluate(() => (window as unknown as { __strataMap: Mlmap }).__strataMap.getZoom())).toBeLessThan(10);
   await expect(page.locator(".map-surface")).toHaveAttribute("data-overview", "outline,dots");
-  // A layer that is not there yet is listed as building (no symbols, nothing drawn for it), and the data layer names the two counties, each in its own colour.
-  await expect(page.locator('.legend-chip[data-layer="slope_aoi_s"]')).toHaveAttribute("data-building", "1");
-  await expect(page.locator('.legend-chip[data-layer="slope_aoi_s"] .lg-swatch-row')).toHaveCount(0);
+  // The slope is listed with its swatches, not as building, and the data layer names the two counties, each in its own colour.
+  await expect(page.locator('.legend-chip[data-layer="slope_aoi_s"]')).not.toHaveAttribute("data-building", "1");
+  await expect(page.locator('.legend-chip[data-layer="slope_aoi_s"] .lg-swatch-row')).not.toHaveCount(0);
   await expect(page.locator('.legend-chip[data-layer="scale_change"]')).toContainText("Loving County, TX");
   await expect(page.locator('.legend-chip[data-layer="scale_change"]')).toContainText("Ward County, TX");
   await expect(page.locator('.legend-chip[data-layer="change_aoi_s"]')).toContainText("New ground");

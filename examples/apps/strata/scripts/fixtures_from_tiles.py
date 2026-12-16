@@ -43,6 +43,10 @@ TILESETS = (
     "naip",
     # The NAIP of the two counties of the scale tier (z8-18, 2.6 GB): the photo under the per-window one.
     "naip_aoi_s",
+    # The slope and the terrain of the two counties, and the shaded relief of the basin under them: the change-at-scale step draws all three.
+    "slope_aoi_s",
+    "terrain_aoi_s",
+    "relief_basin",
     "naip_2012",
     "change",
     "change_aoi_s",

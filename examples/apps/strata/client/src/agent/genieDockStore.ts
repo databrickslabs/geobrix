@@ -109,7 +109,7 @@ class GenieDockStore {
     const conversationId = o.follows && s.opener === o.follows ? (s.conversationId ?? undefined) : undefined;
     const n = ++this.seq;
     this.set({ draft: text, question: text, phase: "asking", status: null, askedAt: Date.now(), answer: null, error: null });
-    setLiveNote(GENIE_NOTES, "genie-sql", null);
+    // The SQL note stays with the answer on the map until a new answer replaces it: a refusal or a failure leaves both as they were.
     const onStatus = (status: string) => {
       if (n === this.seq) this.set({ status });
     };

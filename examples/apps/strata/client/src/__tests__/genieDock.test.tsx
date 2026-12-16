@@ -78,6 +78,7 @@ describe("the one conversation", () => {
     expect(genieDock.get()).toMatchObject({ phase: "error", error: REFUSED });
     expect(answerStore.get()).toBe(before);
     expect(genieDock.get().history).toHaveLength(1);
+    expect(notesFor(GENIE_NOTES).map((n) => n.code)).toEqual(["SELECT 1"]);
   });
 
   test("an answer with no places takes the last one off the map: there is one answer on the map, and it is the dock's", async () => {

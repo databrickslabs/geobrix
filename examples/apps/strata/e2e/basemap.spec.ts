@@ -222,18 +222,17 @@ test("a provider that did not answer is left alone for the pause, even when it i
 });
 
 for (const theme of THEMES) {
-  test(`the Agent's map has the ${theme} gray canvas under the answer once it is shown, and its tiles are asked for and drawn`, async ({ page }) => {
+  test(`the Agent's map has the ${theme} gray canvas under the answer once it is drawn, and its tiles are asked for and drawn`, async ({ page }) => {
     const provider = await routeProvider(page);
     await openApp(page, { theme, hash: "#agent/genie", stepByStep: false, query: "e2e=1" });
+    await expect(page.locator(".map-layer")).toHaveClass(/is-visible/);
+    provider.urls.length = 0;
     await page.locator('button[data-question="q2"]').click();
     await expect(page.locator(".agent-table tbody tr").first()).toBeVisible();
-    provider.urls.length = 0;
-    await page.locator("button.agent-view").click();
-    await expect(page.locator(".map-layer")).toHaveClass(/is-visible/);
     const id = theme === "light" ? "light" : "dark";
-    // The answer is a deck layer, so the canvas is the only style layer: the answer has nothing under it but this.
+    // The answer is a deck layer, over the style layers of the step's own ground (the relief, the fixture window): the canvas is the lowest, with nothing under it.
     await expect(surface(page)).toHaveAttribute("data-basemap", id);
-    await expect.poll(async () => await layerOrder(page)).toEqual(["strata-basemap"]);
+    await expect.poll(async () => (await layerOrder(page))[0]).toBe("strata-basemap");
     await expect.poll(() => surface(page).getAttribute("data-answer-places")).toBe("2");
     // The canvas is the one the map is asked to draw, visible, and the tiles of it have arrived (not the stage gradient showing through).
     await expect

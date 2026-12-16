@@ -273,7 +273,6 @@ test("a place of the Agent's answer is marked (a dot, and an area)", async ({ pa
   const ask = async (id: string) => {
     await page.locator(`button[data-question="${id}"]`).click();
     await expect(page.locator(".agent-table tbody tr").first()).toBeVisible();
-    await page.locator("button.agent-view").click();
     await expect.poll(() => page.locator(".map-surface").first().getAttribute("data-answer-places")).not.toBe("");
   };
   await ask("q7");

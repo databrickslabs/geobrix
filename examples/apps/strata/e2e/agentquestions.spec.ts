@@ -66,6 +66,7 @@ for (const vp of VIEWPORTS) {
     await page.setViewportSize(vp);
     await genie(page);
     await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
+    await expect(page.locator(".genie-dock")).toHaveAttribute("data-state", "open");
     await expect(page.locator("button[data-question]")).toHaveCount(questions.length);
     expect(await overflows(page)).toEqual([]);
     await page.locator('button[data-question="q5"]').click();
@@ -197,7 +198,9 @@ test("the Agents and tools step is a drawing: stepping into it and through its t
   await page.waitForTimeout(1500);
   const calls: string[] = [];
   page.on("request", (r) => {
-    if (new URL(r.url()).pathname.startsWith("/api/")) calls.push(`${r.method()} ${new URL(r.url()).pathname}`);
+    // The Genie step is a map step now: its ground's tiles are read from the archive while it is in view, and are no query.
+    const u = new URL(r.url());
+    if (u.pathname.startsWith("/api/") && !u.pathname.startsWith("/api/pmtiles/")) calls.push(`${r.method()} ${u.pathname}`);
   });
   await press(page, "ArrowRight");
   await expect(page.locator(".app")).toHaveAttribute("data-step", "agent-wiring");
@@ -211,7 +214,7 @@ test("the Agents and tools step is a drawing: stepping into it and through its t
   expect(w.errors, "console errors").toEqual([]);
 });
 
-test("a message with no query says so, offers Genie's suggestions as chips that ask, and keeps Show on map off", async ({ page }) => {
+test("a message with no query says so, offers Genie's suggestions as chips that ask, and puts nothing on the map", async ({ page }) => {
   const w = watch(page);
   const posted = await genieNoQuery(page, "suggested");
   await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
@@ -219,8 +222,8 @@ test("a message with no query says so, offers Genie's suggestions as chips that 
   await expect(page.locator(".agent-result")).toContainText("Genie did not write a query for this question.");
   await expect(page.locator(".agent-result")).not.toContainText("No rows");
   await expect(page.locator(".agent-table")).toHaveCount(0);
-  await expect(page.locator("button.agent-view")).toBeDisabled();
-  await expect(page.locator("button.agent-view")).toHaveAttribute("data-tip", /No places in this answer/);
+  await expect(page.locator(".agent-places")).toHaveCount(0);
+  expect((await page.locator(".map-surface").first().getAttribute("data-answer-places")) ?? "").toBe("");
   const chips = page.locator("button[data-suggested]");
   await expect(chips).toHaveText(SUGGESTED);
   expect(await overflows(page)).toEqual([]);
@@ -237,7 +240,8 @@ test("a message that FAILED names its code, with no table and no 'No rows'", asy
   await page.locator('button[data-question="q5"]').click();
   await expect(page.locator(".engine-error")).toHaveText("Genie could not answer (UNEXPECTED_REPLY_PROCESS_EXCEPTION). Ask again, or try another question.");
   await expect(page.locator(".agent-result")).not.toContainText("No rows");
-  await expect(page.locator("button.agent-view")).toBeDisabled();
+  await expect(page.locator(".agent-places")).toHaveCount(0);
+  expect((await page.locator(".map-surface").first().getAttribute("data-answer-places")) ?? "").toBe("");
 });
 
 /** Genie holds its answer until the test lets it go (`release`); the browser's clock is the test's, so a 140 s wait takes no time. */

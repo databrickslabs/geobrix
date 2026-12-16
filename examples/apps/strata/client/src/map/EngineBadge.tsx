@@ -4,23 +4,25 @@ import type { TileSource } from "../shell/Footer";
 import { EngineCard } from "../shell/EngineCard";
 import { ENGINE_NAMES, fallbackSetting, reasonWords, useFallback } from "./engineState";
 import { FallbackPrompt } from "./FallbackPrompt";
+import { fmtMs, fmtTiles } from "../panels/format";
 import { retryDelayMs, WAITABLE, worthAsking } from "./promptWords";
 import { telemetry, type ViewCounts } from "./telemetry";
 
-const msText = (v: number | null, cached = 0): string => (v === null ? (cached > 0 ? "no tiles read yet" : "no tiles yet") : `p50 ${v < 10 ? v.toFixed(1) : Math.round(v)} ms`);
+// The time is the point of the badge: written in a unit that fits (`694 ms`, `1.03 s`, `1.2 min`), so it is never cut.
+const msText = (v: number | null, cached = 0): string => (v === null ? (cached > 0 ? "no tiles read yet" : "no tiles yet") : `p50 ${fmtMs(v)}`);
 
-/** How many tiles each source served since the counts were reset, in words: `41 Lakehouse RT, 6 Volume (fallback)`. */
+/** How many tiles each source served since the counts were reset, in words: `41 Lakehouse RT, 6 Volume (fallback)`; a long count is said in K or M (`12.3K tiles`). */
 export function countsText(source: TileSource, c: ViewCounts): string {
   const parts: string[] = [];
   const own = c.servedBy[source] ?? 0;
-  if (own) parts.push(`${own} ${source === "volume" ? "tiles" : ENGINE_NAMES[source].label}`);
+  if (own) parts.push(`${fmtTiles(own)} ${source === "volume" ? "tiles" : ENGINE_NAMES[source].label}`);
   const vol = source === "volume" ? 0 : (c.servedBy.volume ?? 0);
-  if (vol) parts.push(`${vol} Volume (fallback)`);
-  if (c.failed) parts.push(`${c.failed} with no tile`);
+  if (vol) parts.push(`${fmtTiles(vol)} Volume (fallback)`);
+  if (c.failed) parts.push(`${fmtTiles(c.failed)} with no tile`);
   // The tiles the map asks for around the view (past its edge, other zooms) are read after the ones in it: once there are some, the count says which is which.
-  const around = c.around > 0 && parts.length ? ` · ${c.inView} in view, ${c.around} around` : "";
+  const around = c.around > 0 && parts.length ? ` · ${fmtTiles(c.inView)} in view, ${fmtTiles(c.around)} around` : "";
   // A tile held by this page or answered from the server's cache is in the count above, and is not in the p50: said apart, so nothing is hidden.
-  const held = c.cached > 0 && parts.length ? ` · ${c.cached} from cache` : "";
+  const held = c.cached > 0 && parts.length ? ` · ${fmtTiles(c.cached)} from cache` : "";
   return parts.join(", ") + held + around;
 }
 
@@ -96,7 +98,7 @@ export function EngineBadge({ source, onSwitch = () => undefined, onRetry = () =
           <b>{strip.failed > 0 && strip.fallbacks === 0 ? "No tile from " + name.label : "Fell back to Volume"}</b>: {stripWords}
           <span className="eb-strip-n">
             {" "}
-            · {strip.fallbacks + strip.failed} tile{strip.fallbacks + strip.failed === 1 ? "" : "s"}
+            · {fmtTiles(strip.fallbacks + strip.failed)} tile{strip.fallbacks + strip.failed === 1 ? "" : "s"}
             {strip.tilesets.length ? ` · ${strip.tilesets.slice(0, 3).join(", ")}${strip.tilesets.length > 3 ? ` and ${strip.tilesets.length - 3} more` : ""}` : ""}
           </span>
         </p>
@@ -118,7 +120,7 @@ export function EngineBadge({ source, onSwitch = () => undefined, onRetry = () =
       )}
       <button type="button" className="eb-main" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)} data-tip={`${name.label}\n${name.how}\nOpen: how to connect`}>
         <span className="eb-dot" aria-hidden="true" />
-        <span className="eb-label">
+        <span className="eb-label" title={`Serving the map: ${name.label}`}>
           Serving the map: <b>{name.label}</b>
         </span>
         <span className="eb-stat">{msText(telemetry.p50(source), telemetry.cached(source))}</span>

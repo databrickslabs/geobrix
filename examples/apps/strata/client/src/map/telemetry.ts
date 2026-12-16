@@ -228,5 +228,10 @@ export class TileTelemetry {
 
 export const telemetry = new TileTelemetry();
 
+// A handle for the end-to-end tests, which set the times and counts the badge reads (never present in a build the audience sees).
+if (typeof window !== "undefined" && (import.meta.env?.DEV || /[?&]e2e=1\b/.test(window.location.search))) {
+  Object.defineProperty(window, "__strataTelemetry", { get: () => telemetry, configurable: true });
+}
+
 // "Clear cache" starts the times again too: the p50 after it is of the tiles read after it.
 clientCaches.register("map.tile-timings", "the tile times the footer's p50 is of, and the count of tiles answered from a cache", () => telemetry.resetSamples(), { fixed: true });

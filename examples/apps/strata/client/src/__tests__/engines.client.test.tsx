@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { EngineConnect } from "../../../server/routes/engineConnect";
 import { countsText, EngineBadge } from "../map/EngineBadge";
-import { FALLBACK_DEFAULT_ON, FALLBACK_KEY, fallbackSetting, makeFallbackSetting, reasonWords } from "../map/engineState";
+import { ENGINE_NAMES, FALLBACK_DEFAULT_ON, FALLBACK_KEY, fallbackSetting, makeFallbackSetting, reasonWords } from "../map/engineState";
 import { makeEngineProtocol, tileUrls } from "../map/pmtilesSource";
 import { promptLines } from "../map/promptWords";
 import { servedBy } from "../map/servedBy";
@@ -153,6 +153,37 @@ describe("the engine badge", () => {
     expect(strip?.getAttribute("role")).toBe("status");
     act(() => telemetry.record(sample()));
     expect(el.querySelector(".eb-strip")).not.toBeNull();
+  });
+
+  test.each([
+    ["volume", 50, "p50 50 ms"],
+    ["dbsql", 1030, "p50 1.03 s"],
+    ["dbsql", 1034, "p50 1.03 s"],
+    ["rt", 70, "p50 70 ms"],
+    ["lakebase", 20, "p50 20 ms"],
+    ["dbsql", 72_000, "p50 1.2 min"],
+  ] as const)("%s at %s ms says its time whole, in a unit that fits: %s", (source, ms, text) => {
+    const { el } = mount(<EngineBadge source={source} />);
+    act(() => {
+      for (let i = 0; i < 5; i++) telemetry.record(sample({ requested: source, servedBy: source, ms }));
+    });
+    expect(el.querySelector(".eb-stat")?.textContent).toBe(text);
+    // the engine's name may give way when there is no room, so its whole text is on the label's title
+    expect(el.querySelector(".eb-label")?.getAttribute("title")).toBe(`Serving the map: ${ENGINE_NAMES[source].label}`);
+  });
+
+  test("the counts are said in K and M once they would be long, and the strip's count too", () => {
+    fallbackSetting.set(true);
+    const { el } = mount(<EngineBadge source="rt" />);
+    act(() => {
+      for (let i = 0; i < 12_345; i++) telemetry.record(sample());
+      for (let i = 0; i < 1234; i++) telemetry.record(sample({ servedBy: "volume", fallback: "timeout" }));
+      for (let i = 0; i < 20; i++) telemetry.record(sample({ cache: "client" }));
+      for (let i = 0; i < 3000; i++) telemetry.record(sample({ priority: "near" }));
+    });
+    // the tiles of the cache are tiles served too, so the count is of 12,345 + 20 + 3,000
+    expect(el.querySelector(".eb-counts")?.textContent).toBe("15.4K Lakehouse RT, 1,234 Volume (fallback) · 20 from cache · 13.6K in view, 3,000 around");
+    expect(el.querySelector(".eb-strip-n")?.textContent).toContain("1,234 tiles");
   });
 
   test("with the fallback off the badge says so, and a gap is a message, not a strip", () => {

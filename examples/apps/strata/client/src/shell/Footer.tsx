@@ -4,6 +4,7 @@ import { totalSeconds } from "../../../server/timing";
 import { clock } from "./clock";
 import { BASEMAP_CHOICES, type BasemapChoice } from "../map/basemap";
 import { dotLabel, dotModel, minorLabel } from "./dots";
+import { fmtMs, fmtTiles } from "../panels/format";
 import { formatClock } from "./format";
 import { reasonWords } from "../map/engineState";
 import { FallbackToggle } from "./FallbackToggle";
@@ -148,8 +149,8 @@ export function Footer({ acts, act, step, reveal = 0, stepByStep = true, live, r
         {(tileP50 !== null || tileCached > 0) && (
           <span className="tile-lat" title={`Median time of the tiles the map read from this source since it was selected. A tile held by this page, or answered from the server's cache, is not read from the source: it is counted apart and is not in the median.`}>
             <span className="tile-p50">
-              {tileP50 !== null ? `p50 ${tileP50 < 10 ? tileP50.toFixed(1) : Math.round(tileP50)} ms` : "no tiles read yet"}
-              {tileCached > 0 && <span className="tile-cached" data-cached={tileCached}> · {tileCached} from cache</span>}
+              {tileP50 !== null ? `p50 ${fmtMs(tileP50)}` : "no tiles read yet"}
+              {tileCached > 0 && <span className="tile-cached" data-cached={tileCached}> · {fmtTiles(tileCached)} from cache</span>}
             </span>
             <span className="size" data-size="tile">{tileSize}</span>
           </span>

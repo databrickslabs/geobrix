@@ -1,6 +1,43 @@
 export const fmtInt = (v: unknown): string => (v === null || v === undefined || v === "" ? "–" : Number(v).toLocaleString("en-US", { maximumFractionDigits: 0 }));
 export const fmtNum = (v: unknown, digits = 1): string => (v === null || v === undefined ? "–" : Number(v).toLocaleString("en-US", { maximumFractionDigits: digits, minimumFractionDigits: digits }));
-export const fmtMs = (v: number | null): string => (v === null ? "–" : v < 10 ? `${v.toFixed(1)} ms` : `${Math.round(v)} ms`);
+const to = (x: number, digits: number): number => Number(x.toFixed(digits));
+
+/**
+ * A time as the screen says it, in at most three digits and a unit so it always fits: "4.2 ms", "694 ms", "1.03 s", "12.4 s", "1.2 min", "1.5 h".
+ * A value that rounds up into the next unit is said in that unit ("999.6 ms" is "1.00 s"), never as "1000 ms".
+ */
+export const fmtMs = (v: number | null): string => {
+  if (v === null || !Number.isFinite(v)) return "–";
+  const ms = Math.max(0, v);
+  const whole = ms < 10 ? to(ms, 1) : Math.round(ms);
+  if (whole < 1000) return whole < 10 ? `${whole.toFixed(1)} ms` : `${whole} ms`;
+  const s = ms / 1000;
+  const sec = s < 10 ? to(s, 2) : to(s, 1);
+  if (sec < 60) return sec < 10 ? `${sec.toFixed(2)} s` : `${sec.toFixed(1)} s`;
+  const m = s / 60;
+  const min = m < 10 ? to(m, 1) : Math.round(m);
+  if (min < 60) return min < 10 ? `${min.toFixed(1)} min` : `${min} min`;
+  const h = m / 60;
+  return h < 10 ? `${to(h, 1).toFixed(1)} h` : `${Math.round(h)} h`;
+};
+
+/**
+ * A count of tiles as the screen says it: whole with a thousands separator up to 9,999, then three digits and a unit: "12.3K", "123K", "1.2M", "1.0B".
+ * A value that rounds up into the next unit is said in that unit ("999,999" is "1.0M"), never as "1000K".
+ */
+export const fmtTiles = (n: number): string => {
+  if (!Number.isFinite(n)) return "–";
+  if (n < 10_000) return Math.round(n).toLocaleString("en-US");
+  const units: [number, string][] = [[1e3, "K"], [1e6, "M"], [1e9, "B"]];
+  for (let i = 0; i < units.length; i++) {
+    const [size, mark] = units[i];
+    const x = n / size;
+    const r = x < 100 ? to(x, 1) : Math.round(x);
+    if (r >= 1000 && i < units.length - 1) continue;
+    return `${r < 100 ? r.toFixed(1) : r}${mark}`;
+  }
+  return String(n);
+};
 
 /** The level-of-detail bands the pipeline cuts: band number to the zooms that use it. */
 export const BAND_LABELS = ["z 5–7", "z 8–10", "z 11–13", "z 14+"] as const;

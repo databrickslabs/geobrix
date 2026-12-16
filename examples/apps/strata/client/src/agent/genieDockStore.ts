@@ -137,6 +137,16 @@ class GenieDockStore {
     }
   }
 
+  /** Shows an earlier answer again, from memory: the dock's answer, its SQL, and the map's one answer. No question is sent. */
+  recall(index: number): void {
+    const h = this.state.history[index];
+    if (!h || this.state.phase === "asking") return;
+    this.set({ draft: h.question, question: h.question, answer: h.answer, sorted: h.sorted, error: null, status: null, phase: "done" });
+    setLiveNote(GENIE_NOTES, "genie-sql", sqlNote(h.answer));
+    if (h.sorted) answerStore.show(h.sorted);
+    else answerStore.hide();
+  }
+
   /** For tests: forget the conversation, the map's answer and the SQL note. */
   reset(): void {
     this.seq++;

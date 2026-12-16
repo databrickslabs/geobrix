@@ -14,7 +14,7 @@ import { hasScaleTier } from "../scale/model";
 import type { AgentQuestion } from "../shell/types";
 import type { OnMap, SortedAnswer } from "./answerOnMap";
 import { genieDock } from "./genieDockStore";
-import { chipQuestions, hasNoQuery, haveGauges, lacksGauges, leaseQuestion, NEEDS_GAUGES_TIP, NO_QUERY, rowsNote, startQuestion, statusText } from "./questions";
+import { chipQuestions, hasNoQuery, haveGauges, lacksGauges, leaseQuestion, NEEDS_GAUGES_TIP, NO_QUERY, questionOf, rowsNote, startQuestion, statusText } from "./questions";
 
 /** The milliseconds since `since` while it is set, counted each second (the seconds a question has waited); 0 when it is not. */
 export function useWaited(since: number | null): number {
@@ -93,6 +93,8 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
   // One question at a time. A follow-up continues the conversation of the question before it; any other question opens a new one.
   const submit = (text = question, follows?: string) => void genieDock.ask(text, { follows, all, stepId, bounds: viewBounds?.() ?? undefined, ask });
   const ask1 = (q: AgentQuestion) => submit(q.text, q.follows);
+  // The answers before the one in view, newest first: a click shows one again from memory.
+  const earlier = s.history.map((h, i) => ({ h, i })).filter(({ h }) => h.answer !== s.answer);
 
   return (
     <div className="agent" data-state={phase}>
@@ -219,6 +221,16 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
           <p className="agent-empty">{phase === "asking" ? "Waiting for the answer…" : phase === "done" ? "No rows: nothing matches." : "The answer table appears here."}</p>
         )}
       </div>
+      {earlier.length > 0 && (
+        <div className="agent-history" role="group" aria-label="Earlier questions">
+          <span className="field-label">Earlier questions</span>
+          {earlier.map(({ h, i }) => (
+            <button key={i} type="button" className="chip agent-q agent-earlier" data-history={i} disabled={phase === "asking"} data-tip={`${h.question}\nShows this answer again; nothing is sent`} onClick={() => genieDock.recall(i)}>
+              {questionOf(all, h.question)?.label ?? (h.question.length > 48 ? `${h.question.slice(0, 47)}…` : h.question)}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

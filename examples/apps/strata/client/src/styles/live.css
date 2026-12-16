@@ -144,3 +144,5 @@
 .genie-icon { width: 22px; height: 22px; flex: none; background: url("../assets/icon-genie.svg") center / contain no-repeat; }
 .genie-pill:focus-visible, .genie-head .btn-icon:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .app[data-drawing] .genie-dock { pointer-events: none; }
+.agent-history { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.agent-history .field-label { margin-right: var(--space-2); }

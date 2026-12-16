@@ -9,6 +9,7 @@ import { chromium } from 'playwright';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spellScale } from '../src/components/strata/lookup.mjs';
+import { offTopEdge } from './strata-layout.mjs';
 
 const arg = (n, d) => {
   const i = process.argv.indexOf(`--${n}`);
@@ -58,9 +59,9 @@ async function teaserChecks(browser) {
     check(selected === t.title, `?topic=${t.slug} opens the ${t.title} tab (got ${selected})`);
     const labels = await page.locator(`${PANEL} [data-strata-card]`).evaluateAll((els) => els.map((e) => e.getAttribute('data-strata-card')));
     check(JSON.stringify(labels) === JSON.stringify(t.steps.map((s) => s.label)), `${t.title}: one card per label, in the app's order`);
-    const tops = await page.locator(`${PANEL} [data-strata-card]`).evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top + window.scrollY)));
-    const rows = tops.filter((top) => tops.some((o) => o !== top && Math.abs(o - top) < 12));
-    check(rows.length === 0, `${t.title}: the cards of a row share one top edge (${rows.length} off)`);
+    const boxes = await page.locator(`${PANEL} [data-strata-card]`).evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return { top: Math.round(r.top + window.scrollY), bottom: Math.round(r.bottom + window.scrollY) }; }));
+    const off = offTopEdge(boxes);
+    check(off.length === 0, `${t.title}: the cards of a grid row share one top edge (${off.length} off)`);
     await scrollThrough(page);
     const broken = await page.locator(`${PANEL} img`).evaluateAll((els) => els.filter((e) => !(e.complete && e.naturalWidth > 0)).map((e) => e.getAttribute('src')));
     check(broken.length === 0, `${t.title}: every picture loads ${broken.join(' ')}`);
@@ -84,6 +85,12 @@ async function teaserChecks(browser) {
     const want = ['Genie', 'Unity Catalog', String(facts.breadth.ucFunctions), String(facts.breadth.ucRaster)];
     const missing = want.filter((w) => !panel.includes(w));
     check(missing.length === 0, `the Agent tab names Genie, the raster functions in Unity Catalog and their breadth (missing: ${missing.join(', ')})`);
+    await page.close();
+  }
+  {
+    const { page } = await open(browser, `${TEASER}?topic=engines`);
+    check((await page.locator(`${PANEL} [data-strata-shot="Engine tiles"] img`).count()) === 1, 'the Engines tab opens on the map the engines serve');
+    check((await page.locator(`${PANEL} [data-strata-card="Engine compare"] [data-strata-clip="engine-compare"]`).count()) === 1, 'the engine-compare clip is on its card');
     await page.close();
   }
   {
@@ -125,6 +132,12 @@ async function teaserChecks(browser) {
     check(missing.length === 0, `the stat tiles show every fact (missing: ${missing.join(', ')})`);
     const ways = ['zero', 'one', 'two', 'three', 'four', 'five', 'six'][facts.engines.length];
     check(new RegExp(`${ways} ways to serve the map`, 'i').test(tiles), `the engine tile counts "${ways} ways to serve the map", one per engine measured`);
+    for (const width of [1280, 1920]) {
+      const wide = await open(browser, TEASER, { width });
+      const cols = await wide.page.locator('[data-strata-tiles]').evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length);
+      check(cols <= 3, `the stat tiles leave no empty slot at ${width} px (${cols} columns for 3 tiles and a full-width row)`);
+      await wide.page.close();
+    }
     const deploy = await page.locator('[data-strata-hero] a', { hasText: 'Deploy it' }).getAttribute('href', { timeout: 3000 }).catch(() => '');
     check(/\/docs\/examples\/strata-app#deploy-it$/.test(deploy || ''), `the hero's Deploy it links to the app page's deploy section (${deploy})`);
     const clipIds = await page.locator('[data-strata-clip]').evaluateAll((els) => els.map((e) => e.getAttribute('data-strata-clip')).sort());

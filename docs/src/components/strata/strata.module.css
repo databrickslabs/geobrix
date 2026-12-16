@@ -3,7 +3,7 @@
 .pitch { font-size: 1.2rem; margin: 1rem 0 0.75rem; }
 .pitch p { margin: 0; }
 .actions { display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 0; }
-.tiles { list-style: none; padding: 0; margin: 1.5rem 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 0.75rem; }
+.tiles { list-style: none; padding: 0; margin: 1.5rem 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(max(13rem, calc((100% - 1.5rem) / 3)), 1fr)); gap: 0.75rem; }
 .tiles > .tile { margin: 0; padding: 0.9rem 1rem; border: 1px solid var(--ifm-color-emphasis-300); border-radius: 10px; display: flex; flex-direction: column; gap: 0.25rem; }
 .tileWide { grid-column: 1 / -1; }
 .value { font-size: 1.5rem; font-weight: 700; line-height: 1.2; }

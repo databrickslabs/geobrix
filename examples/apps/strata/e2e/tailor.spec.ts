@@ -289,9 +289,18 @@ test("a linked cut, then a change in the dialog: the dialog's cut is what a relo
 
 test("a kept cut that hides every step opens the whole talk, and says so", async ({ page }) => {
   const every = steps().map((s) => s.id);
-  await page.addInitScript((ids) => window.localStorage.setItem("strata-cut", JSON.stringify(ids)), every);
+  // Only the first visit: the cut the page rewrote is what a reload finds.
+  await page.addInitScript((ids) => {
+    if (!window.localStorage.getItem("strata-cut")) window.localStorage.setItem("strata-cut", JSON.stringify(ids));
+  }, every);
   await openApp(page, { hash: hashOf("reg-formats"), stepByStep: false });
   await expect(page.locator(".cache-toast")).toContainText("The kept cut hid every step, so the whole talk is shown.");
   await expect(tabs(page)).toHaveText(ALL);
   await expect(page.locator(".cut-badge")).toHaveCount(0);
+  // The cut is rewritten as no cut: a reload opens the whole talk and says nothing.
+  expect(await page.evaluate(() => window.localStorage.getItem("strata-cut"))).toBe("[]");
+  await page.reload();
+  await page.locator(".app").waitFor();
+  await expect(tabs(page)).toHaveText(ALL);
+  await expect(page.locator(".cache-toast")).toHaveCount(0);
 });

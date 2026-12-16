@@ -96,14 +96,14 @@ export function App() {
     },
     [changeCut, showStep],
   );
-  // A `?cut=` link becomes the presenter's cut: it is kept, and the param leaves the address (a reload keeps the cut, not the link). The opening note is said once
+  // A `?cut=` link becomes the presenter's cut: it is kept (unless nothing in it matched), and the param leaves the address (a reload keeps the cut, not the link). The opening note is said once
   // per page load, even if `say` changes later: a link's cut must not overwrite one chosen since in the Tailor dialog.
   const booted = useRef(false);
   useEffect(() => {
     if (booted.current) return;
     booted.current = true;
+    if (boot.save) saveCut(boot.cut);
     if (boot.fromLink) {
-      saveCut(boot.cut);
       window.history.replaceState(null, "", `${window.location.pathname}${boot.search}${window.location.hash}`);
     }
     say(boot.notice);

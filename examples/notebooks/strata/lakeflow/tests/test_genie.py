@@ -162,6 +162,8 @@ def test_the_instructions_hold_the_general_rules_for_raster_points_calls_and_dis
     assert "When no attached table or function answers a question, say what is missing and stop" in text
     # a distance join prefilters, and the centroid is the distance convention of a patch
     assert "first prefilter the pairs with st_intersects(b.geom, st_buffer(a.geom" in text and "Never put st_distance alone in a join predicate" in text
+    # the margin covers the distance in longitude too (0.03 degree is 2.8 km at 32 N: roads just under 3 km were missed, 46 wells instead of 41)
+    assert "at least 0.0125 degrees for each kilometre" in text and "a margin of 0.04 for 3 km" in text
     # the geometry of a second distance join comes from the table, not from an aggregate (a spatial join lost to any_value took 5 minutes, 19 s when rejoined)
     assert "never carry a geometry through a GROUP BY or an aggregate" in text and "join the ids back to the table for its geometry" in text
     assert "never compute a distance in a correlated scalar subquery" in text and "For roads use subtype = 'road'" in text

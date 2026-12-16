@@ -166,7 +166,9 @@ def places_fixtures(profile: str, warehouse: str, schema: str) -> None:
     pads = run(profile, warehouse, f"SELECT id, st_x(st_centroid(geometry)) AS lon, st_y(st_centroid(geometry)) AS lat FROM {schema}.change_polygons ORDER BY id")
     hucs = run(profile, warehouse, f"SELECT huc, name, st_x(st_centroid(geom)) AS lon, st_y(st_centroid(geom)) AS lat FROM {schema}.silver_watersheds WHERE huc_level = 12 ORDER BY huc")
     gauges = run(profile, warehouse, f"SELECT gauge_id, st_x(geom) AS lon, st_y(geom) AS lat FROM {schema}.gauges_latest ORDER BY gauge_id")
-    xy = lambda r: [round(float(r["lon"]), 5), round(float(r["lat"]), 5)]
+    def xy(r):
+        return [round(float(r["lon"]), 5), round(float(r["lat"]), 5)]
+
     out = {
         "pads": {r["id"]: xy(r) for r in pads},
         "huc12": {r["huc"]: [*xy(r), r["name"]] for r in hucs},

@@ -145,7 +145,7 @@ ras-file:
       reviewed: 2026-12-12
 
 ras-tiles:
-  headline: "Pad-level imagery, *and its stats*"
+  headline: "Pad-level slope, *and its stats*"
   lead: Zoom and the tiles sharpen; coral is a grade over 10%, and the panel counts those same pixels.
   hood:
     why: "Shows a lease's slope and cover before a pad is staked, so steep, costly ground is seen without a site visit."

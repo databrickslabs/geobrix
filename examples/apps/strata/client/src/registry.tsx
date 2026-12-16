@@ -2,7 +2,6 @@ import type { ComponentType } from "react";
 import { AgentWiring } from "./diagrams/AgentWiring";
 import { AppServing } from "./diagrams/AppServing";
 import { Architecture } from "./diagrams/Architecture";
-import { Agent } from "./panels/Agent";
 import { AoiStats } from "./panels/AoiStats";
 import { AoiOverlay } from "./panels/AoiSwitch";
 import { Engines } from "./panels/Engines";
@@ -64,7 +63,6 @@ export const panels: Record<string, ComponentType<PanelProps>> = {
   "aoi-raster-stats": AoiStats,
   "variant-inspector": Payload,
   "engine-compare": Engines,
-  "agent-panel": Agent,
   "scale-panel": ScalePanel,
   scenario: Scenario,
 };

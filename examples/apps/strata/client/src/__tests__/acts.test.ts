@@ -263,13 +263,19 @@ describe("content/explainers.yaml", () => {
 });
 
 describe("the wide panels", () => {
-  const steps = Object.fromEntries((acts as { acts: { steps: { id: string; layout?: string; over_map?: boolean }[] }[] }).acts.flatMap((a) => a.steps).map((s) => [s.id, s]));
+  const steps = Object.fromEntries((acts as { acts: { steps: { id: string; kind?: string; layout?: string; over_map?: boolean }[] }[] }).acts.flatMap((a) => a.steps).map((s) => [s.id, s]));
   const fe = () => true;
   const base = (step: object) => ({ acts: [{ id: "a", title: "A", steps: [{ id: "s", kind: "panel", title: "S", label: "S", seconds: 60, panel: "p", ...step }] }] });
 
-  test("the engines and the agent use the whole stage, not the left column over the map", () => {
-    for (const id of ["eng-compare", "agent-genie"]) expect(steps[id], id).toMatchObject({ layout: "wide" });
-    for (const id of ["eng-compare", "agent-genie"]) expect(steps[id].over_map, id).toBeFalsy();
+  test("the engines use the whole stage, not the left column over the map", () => {
+    expect(steps["eng-compare"]).toMatchObject({ layout: "wide" });
+    expect(steps["eng-compare"].over_map).toBeFalsy();
+  });
+
+  test("the Agent's Genie step is a map step: the Genie Agent is the map's, open there", () => {
+    expect(steps["agent-genie"]).toMatchObject({ kind: "map" });
+    expect((steps["agent-genie"] as { panel?: string }).panel).toBeUndefined();
+    expect(steps["agent-genie"].layout).toBeUndefined();
   });
 
   test("a layout that is not wide, or a wide panel over the map, is a problem", () => {

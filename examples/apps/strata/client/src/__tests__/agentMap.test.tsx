@@ -36,19 +36,22 @@ const click = async (el: Element | null | undefined) => {
 
 const WELLS: GenieAnswer = { sql: "SELECT 1", text: "ok", columns: ["well_id", "lon", "lat"], rows: [["w1", "-103.5", "32.1"], ["w2", "-103.4", "32.2"]] };
 
-describe("the step's layout", () => {
-  const step = acts.flatMap((a) => a.steps).find((s) => s.id === "agent-genie")!;
+describe("the Genie step", () => {
+  const all = acts.flatMap((a) => a.steps);
+  const step = all.find((s) => s.id === "agent-genie")!;
 
-  test("the Agent step is wide, with no view, and no step of the talk is over the map for it", () => {
-    expect(step.layout).toBe("wide");
-    expect(step.over_map).toBeFalsy();
-    expect(step.view).toBeUndefined();
+  test("is a map step over the basin, framed as the change at scale is, with no panel and no wide layout", () => {
+    expect(step.kind).toBe("map");
+    expect(step.panel).toBeUndefined();
+    expect(step.layout).toBeUndefined();
+    expect(step.view).toEqual(all.find((s) => s.id === "ras-scale-change")!.view);
   });
 
-  test("the Agent step names the ground its answer stands on: the answer is the point, the relief, the counties and the leases are context", () => {
+  test("names the ground its answer stands on: the answer is the point, the relief, the counties and the leases are context, the relief drawn quietly", () => {
     expect(step.layers).toEqual(["relief_basin", "counties", "leases", "answer"]);
     expect(step.story).toEqual(["answer"]);
     expect(step.context).toEqual(["relief_basin", "counties", "leases"]);
+    expect(step.quiet).toEqual(["relief_basin"]);
   });
 });
 

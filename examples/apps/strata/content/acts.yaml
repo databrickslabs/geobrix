@@ -814,16 +814,15 @@ acts:
     title: Agent
     steps:
       - id: agent-genie
-        kind: panel
+        kind: map
         title: Ask across every asset class
         label: "Genie"
         seconds: 105
         functions: [st_intersects, gbx_rst_fromfile, gbx_rst_samplepoints]
         explainer: agent-genie
-        panel: agent-panel
-        layout: wide
-        # The map is out of sight until the presenter chooses "Show on map". Then it holds the answer (the point of the step) over quiet ground: the basin's
-        # relief, the two counties and the two leases. These layers load only while the answer is on the map.
+        # The Genie Agent opens here over the basin (on every other map step it waits minimized). Its answer is the point of the step, over quiet ground:
+        # the basin's relief, the two counties and the two leases. The view is the change-at-scale step's, so the recorded run's tiles of the relief cover it.
+        view: { center: [-103.4, 31.65], zoom: 9, fit: { bounds: [-104.05, 31.25, -102.75, 32.05], maxZoom: 9.6 } }
         layers: [relief_basin, counties, leases, answer]
         story: [answer]
         context: [relief_basin, counties, leases]

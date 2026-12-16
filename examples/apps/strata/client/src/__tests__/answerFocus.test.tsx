@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { sortAnswer } from "../agent/answerOnMap";
-import type { MapController } from "../map/controller";
+import type { MapController, Padding } from "../map/controller";
 import { MapStage, TERRAIN_ANSWER_NOTE } from "../map/MapStage";
 import type { AnswerOnMap } from "../map/answerStore";
 import type { GenieAnswer } from "../queries/genie";
@@ -31,15 +31,18 @@ const click = async (el: Element | null | undefined) => {
 const WELLS: GenieAnswer = { columns: ["well_id", "lon", "lat"], rows: [["w1", "-103.5", "32.1"], ["w2", "-103.4", "32.2"]] };
 const TILESETS = { vector_basin: { minzoom: 0, maxzoom: 14 }, terrain: { minzoom: 0, maxzoom: 12 } } as never;
 
-function fake(view: [number, number, number, number] | null = null) {
-  const calls = { focus: [] as unknown[], answer: [] as unknown[], fits: 0 };
+function fake(view: [number, number, number, number] | null = null, seen?: (p?: Padding) => [number, number, number, number] | null) {
+  const calls = { focus: [] as unknown[], answer: [] as unknown[], fits: 0, paddings: [] as (Padding | undefined)[] };
   const controller: MapController = {
     apply: () => undefined,
     setGauges: () => undefined,
     setAnswer: (p) => void calls.answer.push(p),
     setFocus: (f) => void calls.focus.push(f),
-    viewBounds: () => view,
-    moveTo: (v) => void (v.fit && calls.fits++),
+    viewBounds: (p) => (seen ? seen(p) : view),
+    moveTo: (v, _jump, p) => {
+      if (v.fit) calls.fits++;
+      calls.paddings.push(p);
+    },
     setHiddenLayers: () => undefined,
     resize: () => undefined,
     destroy: () => undefined,
@@ -130,5 +133,26 @@ describe("framing an answer as it comes", () => {
     await draw(outside, { sorted, n: 2 }, ["wells"]);
     await flush();
     expect(outside.calls.fits).toBe(1);
+  });
+
+  test("what the open dock covers is outside the view: places under it are framed, clear of the dock, with no extra room added", async () => {
+    // The stage is 620 tall; the open dock covers y 300-574, so the room it asks for is 620 - 300 + 28 = 348 below.
+    container.className = "stage-host";
+    container.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, right: 1280, bottom: 620, width: 1280, height: 620, toJSON: () => ({}) });
+    const dock = document.createElement("section");
+    dock.className = "genie-dock";
+    dock.setAttribute("data-state", "open");
+    dock.getBoundingClientRect = () => ({ x: 320, y: 300, left: 320, top: 300, right: 960, bottom: 574, width: 640, height: 274, toJSON: () => ({}) });
+    // The first render clears the root's children, so the dock goes in once the stage is up.
+    // The whole canvas holds the wells (lat 32.1 and 32.2); the part the dock leaves clear ends at lat 32.05.
+    const f = fake(null, (p) => [-104, 31, -103, p && p.bottom > 28 ? 32.05 : 33]);
+    await draw(f, null, ["surface"]);
+    await flush();
+    container.appendChild(dock);
+    await draw(f, { sorted: sortAnswer(WELLS)!, n: 1 }, ["surface"]);
+    await flush();
+    expect(f.calls.fits).toBe(1);
+    expect(f.calls.paddings.at(-1)!.bottom).toBe(348);
+    dock.remove();
   });
 });

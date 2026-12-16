@@ -347,21 +347,23 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
     // One place, or places on one spot, have no extent: a box of about a kilometre keeps the zoom where the ground reads.
     const pad = Math.max(0, 0.01 - (e - w) / 2, 0.01 - (n - s) / 2);
     const bounds: [number, number, number, number] = [w - pad, s - pad, e + pad, n + pad];
-    // More room above (the engine badge) and below (the legend, and the open dock) than the usual margin: a place at the edge of the frame is not under either.
+    // More room above (the engine badge) and below (the legend) than the usual margin: a place at the edge of the frame is not under either. With the dock open its
+    // room already holds the frame clear of it, so only the pill's room (the margin and the legend) is raised.
     const room = framePadding(host.current, { dock: true });
-    controller.moveTo({ center: [(w + e) / 2, (s + n) / 2], zoom: 10, fit: { bounds, maxZoom: ANSWER_MAX_ZOOM } }, reducedMotion() || !visibleRef.current, { ...room, top: room.top + 48, bottom: room.bottom + 72 });
+    controller.moveTo({ center: [(w + e) / 2, (s + n) / 2], zoom: 10, fit: { bounds, maxZoom: ANSWER_MAX_ZOOM } }, reducedMotion() || !visibleRef.current, { ...room, top: room.top + 48, bottom: Math.max(room.bottom, 28 + 72) });
   };
   const framed = useRef(0);
   useEffect(() => {
     if (!controller || !answer || answer.n === framed.current) return;
     framed.current = answer.n;
     // Framed as it comes, and only when some of its places lie outside the view: a focus whose features are all in view keeps the camera.
-    if (fitWanted(answerFeatures, controller.viewBounds?.() ?? null)) frameAnswer();
+    if (fitWanted(answerFeatures, controller.viewBounds?.(framePadding(host.current, { dock: true })) ?? null)) frameAnswer();
     // The frame follows a new answer (its number), not a layer change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [controller, answer]);
   // The places of the temporary layer outside the view now: the dock offers to fly to them. Read again as the camera moves (the live camera re-renders this).
-  const outside = onMap.temporary && controller?.viewBounds ? placesOutside(onMap.temporary.features, controller.viewBounds()) : 0;
+  // The view is what the presenter sees: what the open dock covers is outside it.
+  const outside = onMap.temporary && controller?.viewBounds ? placesOutside(onMap.temporary.features, controller.viewBounds(framePadding(host.current, { dock: true }))) : 0;
   // What the legend lists: the layers of the step, less the switch's other choices, and the photo where a picture of the bands covers it.
   const covered = !!applied && photoCovered(allLayers.filter((id) => !switchOff.includes(id)), applied.tilesets);
   // The answer is listed only while it is on the map (below), though the step names it as its story.

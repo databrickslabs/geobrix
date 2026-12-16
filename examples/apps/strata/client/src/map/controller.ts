@@ -88,8 +88,8 @@ export interface MapController {
   setSelection?(selection: Selection | null): void;
   /** The focus of the Genie Agent's answer on a layer the step draws (null takes it away): the rest of the layer dimmed, the features it names marked. A fake may leave it out. */
   setFocus?(focus: MapFocus | null): void;
-  /** The box the camera shows now, as [west, south, east, north]; a fake may leave it out. */
-  viewBounds?(): Bounds | null;
+  /** The box the camera shows now, as [west, south, east, north]; with a padding, the box left of it once the padding's edges are covered (what the presenter can see). A fake may leave it out. */
+  viewBounds?(padding?: Padding): Bounds | null;
   /** Where the swipe handle is, as a share of the map's width from the left: the older flight shows to its left. A fake may leave it out. */
   setCompareSplit?(split: number): void;
   /** Reloads every tile source with the URLs of the cache epoch now; returns how many. A fake may leave it out. */
@@ -1215,7 +1215,19 @@ export const createMapController: ControllerFactory = async (container, initial)
       focus = next;
       syncFocus();
     },
-    viewBounds() {
+    viewBounds(padding) {
+      if (padding) {
+        // The four inset corners, unprojected: the box the presenter sees (the dock, the caption and the legend cover the rest). A padding that leaves nothing shows the canvas.
+        const el = map.getContainer();
+        const w = el.clientWidth - padding.right;
+        const h = el.clientHeight - padding.bottom;
+        if (w > padding.left && h > padding.top) {
+          const corners = [map.unproject([padding.left, padding.top]), map.unproject([w, padding.top]), map.unproject([padding.left, h]), map.unproject([w, h])];
+          const lngs = corners.map((c) => c.lng);
+          const lats = corners.map((c) => c.lat);
+          return [Math.min(...lngs), Math.min(...lats), Math.max(...lngs), Math.max(...lats)];
+        }
+      }
       const b = map.getBounds();
       return [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
     },

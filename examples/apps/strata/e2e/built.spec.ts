@@ -79,8 +79,8 @@ test("turning it on brings the dots and the stepping back; turning it off builds
   await expect(body).toHaveAttribute("data-reveal", String(minors - 1));
   await press(page, "ArrowRight");
   await expect(body).toHaveAttribute("data-reveal", String(minors));
-  // The step's own dot goes to its first stage, and the arrow builds from there.
-  await page.locator(".dots .dot").nth(0).click();
+  // The step's own dot (the step in view) goes to its first stage, and the arrow builds from there.
+  await page.locator('.dots .dot[aria-current="step"]').click();
   await expect(body).toHaveAttribute("data-reveal", "0");
   await press(page, "ArrowRight");
   await expect(body).toHaveAttribute("data-reveal", "1");

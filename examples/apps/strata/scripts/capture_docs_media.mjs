@@ -1,4 +1,4 @@
-/* global document, window, getComputedStyle, XMLSerializer, FileReader -- the page functions below run in the browser */
+/* global document, window, getComputedStyle, XMLSerializer, FileReader, requestAnimationFrame -- the page functions below run in the browser */
 // Captures the media of the Strata docs pages from the app in recorded mode: the built client on the fixture server, playing the committed
 // e2e recording, so no workspace is called and no workspace URL is on screen. It writes, under docs/static:
 //   img/strata/<topic>/<label>.webp         one 1920 x 1080 screenshot per step (dark theme)

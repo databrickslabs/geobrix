@@ -30,6 +30,7 @@ import { aheadOf, makeEngineProtocol, prefetchTiles, registerAskers, retryingPmt
 import { atDestination, destinationTiles, Flight, holdsFor, type Destination } from "./flight";
 import { mapTileView, releaseTileView, setTileView } from "./tilePriority";
 import { telemetry } from "./telemetry";
+import { cellSelection, deckSelection, selectionData, selectionLayers, selectionOff, SELECT_LAYERS, SELECT_SOURCE, tileSelection, type Selection } from "./highlight";
 
 /** What the map stage needs from the map: a seam, so a test can stand in a fake. */
 /** What the draw tool shows on the map, and where its mouse events go while it is on. */
@@ -54,7 +55,8 @@ export interface MapPoint {
 /** What the map says about the thing under the mouse: the tooltip on hover, the pinned popup on a click. */
 export interface FeatureEvents {
   hover(card: FeatureCard | null, at: MapPoint): void;
-  pick(card: FeatureCard | null, at: MapPoint): void;
+  /** `selection` is what to highlight for the thing picked: none for a layer that is a picture, or where nothing is picked. */
+  pick(card: FeatureCard | null, at: MapPoint, selection?: Selection | null): void;
 }
 
 export interface MapController {
@@ -77,6 +79,8 @@ export interface MapController {
   setAnswer?(places: Places | null): void;
   /** The screened cell to outline brightly (null for none); a fake may leave it out. */
   setPickedCell?(cellId: string | null): void;
+  /** The thing a pinned popup is about, marked on the map (null takes the mark away); a fake may leave it out. */
+  setSelection?(selection: Selection | null): void;
   /** Where the swipe handle is, as a share of the map's width from the left: the older flight shows to its left. A fake may leave it out. */
   setCompareSplit?(split: number): void;
   /** Reloads every tile source with the URLs of the cache epoch now; returns how many. A fake may leave it out. */
@@ -620,6 +624,7 @@ export const createMapController: ControllerFactory = async (container, initial)
     if (cmp?.getLayer(COMPARE_LAYER)) cmp.setLayoutProperty(COMPARE_LAYER, "visibility", olderOff ? "none" : "visible");
     container.dataset.hiddenParts = hiddenStyle.filter((id) => id.startsWith("deck:")).join(",");
     easeTerrain();
+    syncSelection();
     render();
   }
   let changeById = new Map<string, ChangeRow>();
@@ -649,6 +654,37 @@ export const createMapController: ControllerFactory = async (container, initial)
     (map.getSource(PICK_SOURCE) as GeoJSONSource | undefined)?.setData(cellsGeoJson(one) as never);
   }
 
+  // The mark of the thing a pinned popup is about: style layers of its own, over the layers of the step. They are on the map only while there is a selection and its layer is
+  // on, so a map with none holds none of them. They read the tiles the map already holds (a filter on the source's own layer): they ask for none.
+  let selection: Selection | null = null;
+  let selectionKey = "";
+  function removeSelectionLayers(): void {
+    for (const id of SELECT_LAYERS) if (map.getLayer(id)) map.removeLayer(id);
+    if (map.getSource(SELECT_SOURCE)) map.removeSource(SELECT_SOURCE);
+    selectionKey = "";
+    delete container.dataset.selection;
+  }
+  function syncSelection(): void {
+    if (!loaded) return;
+    const want = selection && !selectionOff(selection, hiddenStyle) ? selection : null;
+    const key = want ? `${want.label}|${drawTheme}` : "";
+    if (key === selectionKey) return;
+    removeSelectionLayers();
+    if (!want) return mark();
+    const data = selectionData(want);
+    // A selection found by its id in a source the map no longer has is not drawn.
+    if (want.by ? !map.getSource(want.by.source) : !data) return mark();
+    if (data) map.addSource(SELECT_SOURCE, { type: "geojson", data } as never);
+    for (const l of selectionLayers(want, drawTheme)) {
+      // `before` is a hint of ours (a line's band goes under the line), as for the layers of the step.
+      const { before, ...spec } = l as { before?: string[] } & Record<string, unknown>;
+      map.addLayer(spec as never, before?.find((id) => map.getLayer(id)));
+    }
+    selectionKey = key;
+    container.dataset.selection = want.label;
+    mark();
+  }
+
   // A fixture run (a tileset that is a sample window): the tiles it holds, outlined faintly. A whole archive has no window, so nothing is drawn for it.
   const WINDOW_SOURCE = "strata-fixture-window";
   let windowInfos: TilesetInfo[] = [];
@@ -671,6 +707,7 @@ export const createMapController: ControllerFactory = async (container, initial)
 
   function draw(state: LayerState, source: TileSource, theme: MapTheme): void {
     const colors = PALETTE[theme];
+    drawTheme = theme;
     // A layer is drawn when what it draws from is there: its tiles' description, or for the screened cells the rows.
     const known = resolveLayers(state.ids).filter((d) => (d.tileset ? !!state.tilesets[d.tileset] : d.kind === "cells" ? !!state.cells : d.kind === "assets" ? !!state.plumeAssets : d.kind === "points" && !!state.scaleChange));
     const defs = known.filter((d) => d.kind !== "compare");
@@ -692,6 +729,8 @@ export const createMapController: ControllerFactory = async (container, initial)
     const fbNow = fallbackSetting.get();
     const stale = [...wantSources].filter((t) => sourceMode.has(t) && (sourceMode.get(t) !== source || (source !== "volume" && sourceFallback !== fbNow)));
     if (wantIds.join("|") !== styleIds.join("|") || styleTheme !== theme || stale.length > 0) {
+      // The mark is taken off first (it may read a source that goes) and put on again over the new layers, in the colours of the theme.
+      removeSelectionLayers();
       for (const id of styleIds) if (map.getLayer(id)) map.removeLayer(id);
       if (stale.length > 0 && terrainOn) {
         // The ground is lifted by a source that goes: it is put down, and lifted again below when the step wants it.
@@ -801,7 +840,6 @@ export const createMapController: ControllerFactory = async (container, initial)
     mark();
     applyLeaseFilter(state.aoi);
     gaugesOn = state.ids.includes("gauges");
-    drawTheme = theme;
     applyHidden();
     render();
     schedule();
@@ -833,35 +871,55 @@ export const createMapController: ControllerFactory = async (container, initial)
   // What is under the mouse: a deck.gl dot (a well, a gauge) first, else the top vector-tile feature. Once a frame at most.
   let events: FeatureEvents | null = null;
   const vectorLayers = (): string[] => styleIds.filter((id) => map.getLayer(id) && map.getLayer(id)!.type !== "raster");
-  function thingAt(point: MapPoint): FeatureCard | null | Promise<FeatureCard | null> {
+  /** What is under the mouse: its card, and what a click marks on the map for it (nothing for a layer that is a picture). */
+  interface Found {
+    card: FeatureCard;
+    selection: Selection | null;
+  }
+  const found = (card: FeatureCard | null, selection: Selection | null = null): Found | null => (card ? { card, selection } : null);
+  const pointAt = (lon: number, lat: number) => ({ type: "Point", coordinates: [lon, lat] });
+  function thingAt(point: MapPoint): Found | null | Promise<Found | null> {
     const hit = overlayOn ? overlay.pickObject({ x: point.x, y: point.y, radius: 6 }) : null;
     if (hit?.object && hit.layer) {
-      if (hit.layer.id === "aoi-wells") return wellCard(hit.object as never);
-      if (hit.layer.id === "viewshed-pad") return padCard(hit.object as never);
-      if (hit.layer.id === "gauge-dots") return gaugeCard(hit.object as never, Date.now());
-      if (hit.layer.id === "answer-features") return answerCard((hit.object as PlaceFeature).properties);
+      if (hit.layer.id === "aoi-wells") {
+        const w = hit.object as { well_id: string; lon: number; lat: number };
+        return found(wellCard(w as never), deckSelection("wells", w.well_id, pointAt(w.lon, w.lat)));
+      }
+      if (hit.layer.id === "viewshed-pad") {
+        const v = hit.object as ViewshedRow;
+        return found(padCard(v), deckSelection("viewshed_pad", String(v.pad_id), pointAt(v.pad_lon, v.pad_lat)));
+      }
+      if (hit.layer.id === "gauge-dots") {
+        const g = hit.object as { gauge_id: string; lon: number; lat: number };
+        return found(gaugeCard(g as never, Date.now()), deckSelection("gauges", g.gauge_id, pointAt(g.lon, g.lat)));
+      }
+      if (hit.layer.id === "answer-features") {
+        const a = hit.object as PlaceFeature;
+        return found(answerCard(a.properties), deckSelection("answer", `row=${a.properties.row}`, a.geometry));
+      }
     }
     // On lifted ground (3D) a query at one pixel finds nothing on a vector layer, so the lookup takes a few pixels around the cursor there.
     const at = (layers: string[]) => (map.getTerrain() ? map.queryRenderedFeatures([[point.x - 3, point.y - 3], [point.x + 3, point.y + 3]], { layers }) : map.queryRenderedFeatures([point.x, point.y], { layers }));
     const ids = vectorLayers().filter((id) => !(id.startsWith("strata-change") && hiddenByCompare(point)));
     // The screened cells are what the screening step is about: a hover on one answers with the cell, not with the hexagon of wells drawn over it.
     const cells = ids.filter((id) => id.startsWith("strata-screening"));
+    const cellOf = (f: { properties?: Record<string, unknown> | null; layer: { id: string } }) => found(cellCard(f.properties), cellSelection(String(f.properties?.cell_id ?? ""), f.layer.id));
     if (cells.length > 0) {
-      for (const f of at(cells)) if (isCellSource(f.source)) return cellCard(f.properties);
+      for (const f of at(cells)) if (isCellSource(f.source)) return cellOf(f);
     }
     // The topmost feature of the layers that draw something to point at: the filled and stroked ones.
     if (ids.length > 0) {
       for (const f of at(ids)) {
-        if (isCellSource(f.source)) return cellCard(f.properties);
+        if (isCellSource(f.source)) return cellOf(f);
         const card = tileCard(f.sourceLayer ?? "", f.properties, (id) => changeById.get(id), (id) => plumeById.get(id));
-        if (card && DEF_OF_SOURCE_LAYER[f.sourceLayer ?? ""]) return card;
+        if (card && DEF_OF_SOURCE_LAYER[f.sourceLayer ?? ""]) return found(card, tileSelection({ source: f.source, sourceLayer: f.sourceLayer, layerId: f.layer.id, geometry: f.geometry, properties: f.properties }));
       }
     }
     // Over nothing but a picture: the name of the raster on top. The tiles are images, not values, so it says what they show.
     const rasters = styleIds.filter((id) => map.getLayer(id)?.type === "raster" && !id.endsWith("basemap"));
     const top = rasters[rasters.length - 1];
-    if (top && defOfStyleLayer(top) === "viewshed" && viewshedRow) return viewshedHover(point);
-    return top ? rasterCard(defOfStyleLayer(top)) : null;
+    if (top && defOfStyleLayer(top) === "viewshed" && viewshedRow) return viewshedHover(point).then((card) => found(card));
+    return top ? found(rasterCard(defOfStyleLayer(top))) : null;
   }
   let hoverRaf = 0;
   let lastMove: MapPoint | null = null;
@@ -873,14 +931,14 @@ export const createMapController: ControllerFactory = async (container, initial)
       hoverRaf = 0;
       if (!events || !lastMove || drawing?.active) return;
       const at = lastMove;
-      const found = thingAt(at);
-      const show = (card: FeatureCard | null) => {
-        map.getCanvas().style.cursor = card ? "pointer" : "";
-        events?.hover(card, at);
+      const here = thingAt(at);
+      const show = (f: Found | null) => {
+        map.getCanvas().style.cursor = f ? "pointer" : "";
+        events?.hover(f?.card ?? null, at);
       };
       // A card that needs the pixel under the cursor arrives after it is read; it is shown only if the mouse is still where it was asked.
-      if (found instanceof Promise) void found.then((card) => lastMove === at && show(card));
-      else show(found);
+      if (here instanceof Promise) void here.then((f) => lastMove === at && show(f));
+      else show(here);
     });
   });
   map.on("mouseout", () => events?.hover(null, { x: 0, y: 0 }));
@@ -888,9 +946,9 @@ export const createMapController: ControllerFactory = async (container, initial)
   map.on("click", (e) => {
     if (!events || drawing?.active) return;
     const at = { x: e.point.x, y: e.point.y };
-    const found = thingAt(at);
-    if (found instanceof Promise) void found.then((card) => events?.pick(card, at));
-    else events.pick(found, at);
+    const here = thingAt(at);
+    if (here instanceof Promise) void here.then((f) => events?.pick(f?.card ?? null, at, f?.selection ?? null));
+    else events.pick(here?.card ?? null, at, here?.selection ?? null);
   });
 
   function setDrawing(view: DrawingView): void {
@@ -1065,6 +1123,10 @@ export const createMapController: ControllerFactory = async (container, initial)
     setPickedCell(cellId) {
       pickedCell = cellId;
       showPicked();
+    },
+    setSelection(next) {
+      selection = next;
+      syncSelection();
     },
     setCompareSplit(split) {
       cmpSplit = Math.min(1, Math.max(0, split));

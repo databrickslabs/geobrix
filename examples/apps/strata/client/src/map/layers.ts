@@ -160,6 +160,35 @@ export const PALETTE: Record<MapTheme, Palette> = {
   },
 };
 
+/**
+ * What names one feature of a tile layer across the tile boundaries, by the layer's own name: the properties the highlight filters on, so every piece of the feature
+ * is marked and not just the piece in the tile that was clicked. A layer with an id has that one property; a layer without one has every property its tiles carry
+ * (less `hero`, which the tile builder derives from the feature's id): a parcel's name, class, manager and acres, a pipeline's type and operator, a road's class.
+ * Where those are not unique the mark takes every piece with the same record, which for a pipeline is that operator's line system. The layers with no entry have nothing
+ * that names one feature: the aggregates, whose properties are counts shared by many (`wells_density` hexagons, `contour_*` lines, `isoband_*` bands), and the roads, whose one
+ * property is their class (a key on it would light every road of the class, not the one picked). The highlight is then the geometry of the piece that was picked, as it is for a well below the zoom that carries `well_id`. The keys are the tile builder's properties (`lakeflow/tiles`: `_vector.py`, `_change.py`, `_emit.py`).
+ */
+export const HIGHLIGHT_KEYS: Record<string, string[]> = {
+  watersheds: ["huc"],
+  public_land: ["name", "owner_class", "owner_name", "acres"],
+  federal_land: ["name", "mang_name", "acres"],
+  pipelines: ["pipeline_type", "operator"],
+  change: ["id"],
+  emit_plumes: ["emit_id"],
+  wells: ["well_id"],
+};
+
+/**
+ * The colours of the highlight of a picked feature, by theme. The theme's accent (the lava and coral of `--accent-text` in tokens.css) is the colour of the data the
+ * map draws (wells, new pads, plumes), so a line in it vanishes into them: the line is the stage's high-contrast ink instead, the same cream on the dark stage and
+ * ink on the light one as the outline of a ranked cell (`strata-screening-pick`), with a casing of the stage's own colour round it so it reads on a photo and on the gray alike.
+ * The glow and the lift of the fill are the accent.
+ */
+export const SELECT_COLORS: Record<MapTheme, { line: string; casing: string; glow: string }> = {
+  dark: { line: "#fff6c9", casing: "#0f1e24", glow: "#ff8a73" },
+  light: { line: "#111418", casing: "#ffffff", glow: "#b42a14" },
+};
+
 /** A layer the act script names: where its tiles are, and how they are drawn. */
 export interface LayerDef {
   id: string;

@@ -14,6 +14,7 @@ import { frameOf, pastWindow, WINDOW_NOTE } from "./windowNote";
 import { liveCamera } from "./liveCamera";
 import type { FeatureCard } from "./featureCards";
 import type { MapPoint } from "./controller";
+import { keepSelection, type Selection } from "./highlight";
 import { prefersReducedMotion } from "./camera";
 import type { ControllerFactory, MapController, Padding } from "./controller";
 import { HoodMark } from "../shell/hood";
@@ -250,17 +251,23 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
   const live = useSyncExternalStore(liveCamera.subscribe, liveCamera.get);
   // The tooltip on hover and the pinned popup on a click: what the map says about the thing under the mouse.
   const [hover, setHover] = useState<{ card: FeatureCard; at: MapPoint } | null>(null);
-  const [pinned, setPinned] = useState<{ card: FeatureCard; at: MapPoint } | null>(null);
+  // `selection` is what the map marks for the popup: it lives and dies with the popup (a close, Escape, a click on nothing, another step), and with its layer's switch.
+  const [pinned, setPinned] = useState<{ card: FeatureCard; at: MapPoint; selection: Selection | null } | null>(null);
   useEffect(() => {
     controller?.setFeatureEvents?.({
       hover: (card, at) => setHover(card ? { card, at } : null),
-      pick: (card, at) => {
+      pick: (card, at, selection) => {
         setHover(null);
-        setPinned(card ? { card, at } : null);
+        setPinned(card ? { card, at, selection: selection ?? null } : null);
       },
     });
     return () => controller?.setFeatureEvents?.(null);
   }, [controller]);
+  const selection = pinned?.selection ?? null;
+  useEffect(() => {
+    controller?.setSelection?.(selection);
+    return () => controller?.setSelection?.(null);
+  }, [controller, selection]);
   // A new step, or a step with the map out of sight, leaves no popup behind; Escape closes it.
   useEffect(() => {
     setPinned(null);
@@ -343,6 +350,11 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
   useEffect(() => {
     controller?.setHiddenLayers?.(offKey ? offKey.split(",") : []);
   }, [controller, offKey, applied]);
+  // The legend switches off the layer the popup is about: its mark goes (the popup stays, and a switch back on does not bring the mark back).
+  useEffect(() => {
+    const off = offKey ? offKey.split(",") : [];
+    setPinned((p) => (p && p.selection && keepSelection(p.selection, off) === null ? { ...p, selection: null } : p));
+  }, [offKey]);
   // After the hidden set (above) is handed to the map, so a layer that is off is added hidden, in the same commit.
   useEffect(() => {
     if (controller && applied) controller.apply(applied, tileSource, theme);

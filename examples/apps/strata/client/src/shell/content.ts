@@ -2,7 +2,7 @@ import { checkTiming } from "../../../server/timing";
 import { LAYER_DEFS, stepLayers } from "../map/layers";
 import { cardProblems, overviewProblems } from "./hoodCard";
 import { slug } from "./slug";
-import { zoomIns, type ActsFile, type DrawerSource, type Explainers } from "./types";
+import { zoomIns, type ActsFile, type AgentQuestion, type DrawerSource, type Explainers } from "./types";
 
 const KINDS = ["architecture", "map", "panel"];
 const PUBLIC_SOURCE = /^https:\/\/(docs\.databricks\.com|www\.databricks\.com|databrickslabs\.github\.io)\//;
@@ -179,6 +179,28 @@ export function validateActs(data: unknown, { explainers, fileExists }: Opts): s
   return problems;
 }
 
+/** What is wrong with the questions an agent step offers as chips. */
+export function questionProblems(questions: unknown, key: string): string[] {
+  const out: string[] = [];
+  if (!Array.isArray(questions) || questions.length === 0) return [`${key}: questions is a non-empty list`];
+  const seen = new Set<string>();
+  for (const q of questions as Partial<AgentQuestion>[]) {
+    const where = `${key} question ${q?.id ?? "?"}`;
+    for (const f of ["id", "label", "text", "shows", "typical"] as const) if (typeof q?.[f] !== "string" || !q[f]!.trim()) out.push(`${where}: needs a ${f}`);
+    if (typeof q?.label === "string" && q.label.length > 32) out.push(`${where}: the label is over 32 characters`);
+    if (typeof q?.id === "string") {
+      if (seen.has(q.id)) out.push(`${where}: duplicate id`);
+      if (q.follows !== undefined && !seen.has(q.follows)) out.push(`${where}: follows ${q.follows}, which is not an earlier question`);
+      seen.add(q.id);
+    }
+    if (q?.tier !== undefined && q.tier !== "scale") out.push(`${where}: tier is scale, or left out`);
+    if (q?.slow !== undefined && typeof q.slow !== "boolean") out.push(`${where}: slow is true or false`);
+  }
+  const texts = (questions as { text?: string }[]).map((q) => q.text);
+  if (new Set(texts).size !== texts.length) out.push(`${key}: two questions have the same text`);
+  return out;
+}
+
 export function validateExplainers(data: unknown): string[] {
   const problems: string[] = [];
   const ex = data as Explainers | undefined;
@@ -193,6 +215,7 @@ export function validateExplainers(data: unknown): string[] {
       for (const f of ["label", "prompt", "note"] as const) if (typeof e.followup[f] !== "string" || !e.followup[f].trim()) problems.push(`${key}: the follow-up ${f} is empty`);
       if (typeof e.followup.prompt === "string" && e.followup.prompt.trim() && !e.followup.prompt.includes("{lease}")) problems.push(`${key}: the follow-up prompt needs {lease}, where the lease's name goes`);
     }
+    if (e.questions !== undefined) problems.push(...questionProblems(e.questions, key));
     (e.claims ?? []).forEach((c, i) => {
       const where = `${key} claim ${i + 1}`;
       if (!c.text) problems.push(`${where}: needs text`);

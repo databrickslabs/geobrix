@@ -151,6 +151,25 @@ export interface Claim {
   reviewed: string | null;
 }
 
+/** A question the presenter can click to ask the agent (content/explainers.yaml, `agent-genie.questions`). */
+export interface AgentQuestion {
+  id: string;
+  /** The chip: a few words. */
+  label: string;
+  /** What Genie is asked. */
+  text: string;
+  /** What the answer shows, for the presenter's list. */
+  shows: string;
+  /** About how long the answer takes: `35-45 s`, `about 1.5 min`. */
+  typical: string;
+  /** A slow question carries its time on the chip. */
+  slow?: boolean;
+  /** The id of the question whose conversation this one continues: the chip is off until that question has been asked. */
+  follows?: string;
+  /** `scale`: the question reads the scale tables, so the chip shows only where the scale tier is built. */
+  tier?: "scale";
+}
+
 export interface Explainer {
   kicker?: string;
   headline: string;
@@ -161,6 +180,8 @@ export interface Explainer {
   prompt?: string;
   /** A second question the presenter can click to put in the box, and a note on what its answer should be. `{lease}` in the prompt is the name of the lease on the switch. */
   followup?: { label: string; prompt: string; note: string };
+  /** The questions the agent panel offers as chips. */
+  questions?: AgentQuestion[];
   claims?: Claim[];
   /** The scenario step's text: the example, the two areas, the one line on other businesses, and a line for each act after this one (each jumps to it). */
   scenario?: { example: string; areas: string; pattern: string; shows: { act: string; text: string; sides: ("databricks" | "geobrix")[] }[] };

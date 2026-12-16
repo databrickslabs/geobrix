@@ -1,0 +1,211 @@
+// @vitest-environment jsdom
+// The questions the presenter can click to ask the agent: one list in content/explainers.yaml feeds the chips, the presenter's list and the checks.
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { StrataCtx, type StrataContext } from "../context";
+import { explainers } from "../data";
+import { chipQuestions, questionOf, Agent, resetAgent } from "../panels/Agent";
+import type { GenieAnswer } from "../queries/genie";
+import { askGenie, type ConnectSse } from "../queries/genie";
+import type { QueryClient } from "../queries/client";
+import { EMPTY_FRAME } from "../map/liveGauges";
+import { ScaleCtx } from "../scale/context";
+import { buildScale, EMPTY_SCALE, hasScaleTier } from "../scale/model";
+import { questionProblems } from "../shell/content";
+import type { AgentQuestion } from "../shell/types";
+
+(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const QUESTIONS = explainers["agent-genie"].questions!;
+const byId = (id: string) => QUESTIONS.find((q) => q.id === id)!;
+
+let root: Root;
+let container: HTMLElement;
+beforeEach(() => {
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  resetAgent();
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+});
+const flush = async () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+const click = async (el: Element | null | undefined) => {
+  await act(async () => (el as HTMLElement).click());
+  await flush();
+};
+const chip = (id: string) => container.querySelector<HTMLButtonElement>(`button[data-question="${id}"]`);
+const ctx = (): StrataContext => ({ queries: { run: async () => ({ rows: [], source: "live" }) } as QueryClient, guard: { requestId: 1 }, tileSource: "volume", gauges: { frame: EMPTY_FRAME, error: null, source: null } });
+function mount(node: ReactNode, scale = false) {
+  const model = scale ? buildScale([{ act: "engines,agent", asset_class: "scale", object: "scale_screening", kind: "table" }], [], []) : EMPTY_SCALE;
+  act(() => root.render(<ScaleCtx.Provider value={model}><StrataCtx.Provider value={ctx()}>{node}</StrataCtx.Provider></ScaleCtx.Provider>));
+}
+const answer = (conversationId?: string): GenieAnswer => ({ conversationId, sql: "SELECT 1", text: "ok", columns: ["a"], rows: [["1"]] });
+
+describe("the list of questions", () => {
+  test("is the twelve of the validation, in order, with the sixth as reworded", () => {
+    expect(QUESTIONS.map((q) => q.id)).toEqual(["q1", "q2", "q3", "q4", "q5", "q6", "q7", "q8", "q9", "q10", "q11", "q12"]);
+    expect(byId("q6").text).toBe("How many active wells sit on Texas University Lands or New Mexico State Trust land, and how does that compare with federal land?");
+    expect(byId("q4").follows).toBe("q3");
+    expect(byId("q12").tier).toBe("scale");
+    expect(QUESTIONS.filter((q) => q.slow).map((q) => q.id)).toEqual(["q9", "q10"]);
+  });
+
+  test("passes the checks of the content loader, and a bad list is refused with the reason", () => {
+    expect(questionProblems(QUESTIONS, "agent-genie")).toEqual([]);
+    const q = (over: Partial<AgentQuestion>): AgentQuestion => ({ id: "a", label: "A", text: "t", shows: "s", typical: "1 s", ...over });
+    expect(questionProblems([q({}), q({})], "k").join("|")).toMatch(/duplicate id/);
+    expect(questionProblems([q({ follows: "zz" })], "k").join("|")).toMatch(/follows zz, which is not an earlier question/);
+    expect(questionProblems([q({ label: "x".repeat(33) })], "k").join("|")).toMatch(/over 32 characters/);
+    expect(questionProblems([q({ tier: "huge" as never })], "k").join("|")).toMatch(/tier is scale/);
+    expect(questionProblems([q({}), q({ id: "b" })], "k").join("|")).toMatch(/same text/);
+  });
+
+  test("is typed in one place: no source file of the app carries a question's words", () => {
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const n of readdirSync(dir)) {
+        const p = join(dir, n);
+        if (n === "__tests__" || n === "generated" || n === "node_modules") continue;
+        if (statSync(p).isDirectory()) walk(p);
+        else if (/\.(ts|tsx)$/.test(n)) files.push(p);
+      }
+    };
+    walk(resolve(HERE, ".."));
+    for (const f of files) {
+      const text = readFileSync(f, "utf8");
+      for (const q of QUESTIONS) expect(text.includes(q.text), `${f} has the words of ${q.id}`).toBe(false);
+    }
+  });
+
+  test("the presenter's runbook lists each question's words, what it shows and its time", () => {
+    const md = readFileSync(resolve(HERE, "../../../../../notebooks/strata/PRESENTER.md"), "utf8");
+    const at = md.indexOf("## Questions for the Agent topic");
+    expect(at, "the runbook has the list").toBeGreaterThan(0);
+    const section = md.slice(at, md.indexOf("\n## ", at + 5) < 0 ? undefined : md.indexOf("\n## ", at + 5));
+    for (const q of QUESTIONS) {
+      expect(section, `${q.id} text`).toContain(q.text);
+      expect(section, `${q.id} shows`).toContain(q.shows);
+      expect(section, `${q.id} time`).toContain(q.typical);
+    }
+  });
+});
+
+describe("the chips", () => {
+  test("one chip for each question the workspace can answer: the scale tier's waits for the scale tables", () => {
+    expect(hasScaleTier(EMPTY_SCALE)).toBe(false);
+    expect(chipQuestions(QUESTIONS, false).map((q) => q.id)).not.toContain("q12");
+    expect(chipQuestions(QUESTIONS, true)).toHaveLength(12);
+    mount(<Agent overMap ask={async () => answer()} />);
+    expect(container.querySelectorAll("button[data-question]")).toHaveLength(11);
+    expect(chip("q12")).toBeNull();
+    mount(<Agent overMap ask={async () => answer()} />, true);
+    expect(container.querySelectorAll("button[data-question]")).toHaveLength(12);
+    expect(chip("q12")!.disabled).toBe(false);
+  });
+
+  test("a chip is a button named by its label and its question, and the slow ones carry their time", () => {
+    mount(<Agent overMap ask={async () => answer()} />, true);
+    const q10 = chip("q10")!;
+    expect(q10.tagName).toBe("BUTTON");
+    // The name starts with the words on the chip, the time included, so a voice command that says what it reads works.
+    expect(q10.getAttribute("aria-label")).toBe(`${byId("q10").label} · ~1.5 min: ${byId("q10").text}`);
+    expect(chip("q1")!.getAttribute("aria-label")).toBe(`${byId("q1").label}: ${byId("q1").text}`);
+    expect(q10.textContent).toContain("~1.5 min");
+    expect(chip("q9")!.textContent).toContain("~55 s");
+    expect(chip("q1")!.textContent).toBe(byId("q1").label);
+    expect(container.querySelector('[role="group"]')?.getAttribute("aria-label")).toBe("Questions to ask the Agent");
+  });
+
+  test("a click puts the question in the box and asks it, as a new conversation", async () => {
+    const ask = vi.fn(async (_q: string, _o?: unknown) => answer("c-1"));
+    mount(<Agent overMap ask={ask as never} />);
+    await click(chip("q5"));
+    expect((container.querySelector("textarea") as HTMLTextAreaElement).value).toBe(byId("q5").text);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask.mock.calls[0][0]).toBe(byId("q5").text);
+    expect(JSON.stringify(ask.mock.calls[0][1])).not.toContain("conversationId");
+    expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
+  });
+
+  test("the box stays editable, and the chips are off while a question is out", async () => {
+    mount(<Agent overMap ask={(() => new Promise(() => undefined)) as never} />);
+    await click(chip("q1"));
+    expect([...container.querySelectorAll<HTMLButtonElement>("button[data-question]")].every((b) => b.disabled)).toBe(true);
+    expect((container.querySelector("textarea") as HTMLTextAreaElement).disabled).toBe(false);
+  });
+
+  test("the follow-up is off until its question has been asked, then continues that conversation", async () => {
+    const ask = vi.fn(async (_q: string, _o?: { conversationId?: string }) => answer("c-3"));
+    mount(<Agent overMap ask={ask as never} />);
+    expect(chip("q4")!.disabled).toBe(true);
+    expect(chip("q4")!.getAttribute("data-tip")).toContain(`Ask "${byId("q3").label}" first`);
+    await click(chip("q4"));
+    expect(ask).not.toHaveBeenCalled();
+    await click(chip("q3"));
+    expect(chip("q4")!.disabled).toBe(false);
+    await click(chip("q4"));
+    expect(ask.mock.calls[1][0]).toBe(byId("q4").text);
+    expect(ask.mock.calls[1][1]!.conversationId).toBe("c-3");
+    // Another question opens a conversation of its own: the follow-up has nothing to continue.
+    await click(chip("q8"));
+    expect(ask.mock.calls[2][1]?.conversationId).toBeUndefined();
+    expect(chip("q4")!.disabled).toBe(true);
+  });
+
+  test("the first question typed as the chip's words counts as that question", async () => {
+    const ask = vi.fn(async (_q: string, _o?: unknown) => answer("c-9"));
+    mount(<Agent overMap ask={ask as never} />);
+    const box = container.querySelector("textarea") as HTMLTextAreaElement;
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+      set.call(box, byId("q3").text);
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(questionOf(QUESTIONS, byId("q3").text)!.id).toBe("q3");
+    await click([...container.querySelectorAll("button")].find((b) => b.textContent === "Ask"));
+    expect(chip("q4")!.disabled).toBe(false);
+  });
+
+  test("a question that fails leaves the follow-up off, and says why as any other does", async () => {
+    mount(<Agent overMap ask={async () => Promise.reject(new Error("Recorded mode: this question was not sent. Press R to go live."))} />);
+    await click(chip("q3"));
+    expect(container.querySelector(".engine-error")?.textContent).toContain("Recorded mode: this question was not sent");
+    expect(chip("q4")!.disabled).toBe(true);
+  });
+});
+
+describe("the conversation of a follow-up", () => {
+  const events = (id: string) => [
+    { type: "message_start", conversationId: id, messageId: "m", spaceId: "s" },
+    { type: "message_result", message: { status: "COMPLETED", content: "ok", attachments: [{ query: { query: "SELECT 1" } }] } },
+  ];
+  const connectOf = (id: string) => {
+    const calls: Parameters<ConnectSse>[0][] = [];
+    const connect: ConnectSse = async (o) => {
+      calls.push(o);
+      for (const e of events(id)) await o.onMessage({ id: "", data: JSON.stringify(e) });
+    };
+    return { connect, calls };
+  };
+
+  test("the answer names its conversation", async () => {
+    expect((await askGenie("q", { connect: connectOf("c-7").connect })).conversationId).toBe("c-7");
+  });
+
+  test("a new question sends only its words, so its recording still matches; a follow-up adds the conversation", async () => {
+    const a = connectOf("c-7");
+    await askGenie("q", { connect: a.connect });
+    expect(a.calls[0].payload).toEqual({ content: "q" });
+    const b = connectOf("c-7");
+    await askGenie("q2", { connect: b.connect, conversationId: "c-7" });
+    expect(b.calls[0].payload).toEqual({ content: "q2", conversationId: "c-7" });
+  });
+});

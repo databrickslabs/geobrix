@@ -888,7 +888,7 @@ acts:
             facts: [{ v: "1", l: "server added" }, { v: "UC", l: "permissions apply" }]
             docs: https://docs.databricks.com/agents/mcp-tools/index
             file: examples/apps/strata/client/src/panels/Agent.tsx
-            start: "async function submit()"
+            start: "async function submit(text = question, follows?: string)"
             lang: typescript
           - target: gateway-models
             tab: Gateway models

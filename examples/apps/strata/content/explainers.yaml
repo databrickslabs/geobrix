@@ -453,6 +453,74 @@ agent-genie:
     label: Ask it for this lease
     prompt: New pads on {lease} since 2012 with no well within 100 m, and how far is each from the nearest pipeline?
     note: The pads are the new ground of the change detection that has a pad's shape and no well within 100 m, nine on each lease. The pipeline distances are measured on an equal-area projection.
+  # The questions the presenter can click to ask, in the order of the talk. Each was asked of the Strata Genie space and its answer checked against SQL of its own
+  # (examples/notebooks/strata/PRESENTER.md lists them with what each shows). `label` is the chip; `text` is what Genie is asked; `shows` and `typical` are
+  # for the presenter's list; `slow` puts the time on the chip; `follows` continues the conversation of that question; `tier: scale` needs the scale tables.
+  questions:
+    - id: q1
+      label: 2 km circle at a gauge
+      text: Draw a 2 km circle around the falling stream gauge with the lowest latest reading, and tell me how steep, how high and how disturbed the ground around it is.
+      shows: A circle drawn around the lowest falling gauge, then one aoi_raster_stats call, which reads slope, height and disturbed ground with the GeoBrix raster UC functions.
+      typical: 35-45 s
+    - id: q2
+      label: Lease A against Lease B
+      text: "Compare Lease A and Lease B side by side: elevation range, mean slope and disturbed acres."
+      shows: The two leases' raster results, held in a table already, so no raster is read while you ask.
+      typical: 11-13 s
+    - id: q3
+      label: New ground, no well yet
+      text: Where has new ground been cleared since 2012 with no well on it yet? Rank the patches by distance to the nearest pipeline.
+      shows: The change detection as a table, with every patch of new ground that has no well, ranked by distance from its centre to the nearest pipeline.
+      typical: 17-30 s
+    - id: q4
+      label: "Follow-up: farthest pad"
+      text: Take the pad farthest from a pipeline, draw a 1 km box around it, and tell me how steep and how disturbed the ground is there.
+      shows: Continues the answer to the question before it (ask that one first, in the same conversation), then one aoi_raster_stats call over the 1 km box.
+      typical: 30-45 s
+      follows: q3
+    - id: q5
+      label: Steep wells, falling gauges
+      text: Which watersheds have wells on slopes over 10% and a stream gauge that is falling?
+      shows: The steep_wells_by_watershed function, which joins well slopes to the watersheds that have a falling gauge.
+      typical: 9-12 s
+    - id: q6
+      label: Trust land against federal
+      text: How many active wells sit on Texas University Lands or New Mexico State Trust land, and how does that compare with federal land?
+      shows: Active wells on state trust and university land set against federal land, from the public land layer, answered by state and owner class.
+      typical: 30-50 s
+    - id: q7
+      label: Near a pipeline, far from roads
+      text: Which active wells are within 500 m of a pipeline but more than 3 km from any road?
+      shows: A distance filter on two layers, written so that the warehouse prunes by a degree buffer before it measures.
+      typical: 38-46 s
+    - id: q8
+      label: Falling gauges
+      text: Which stream gauges are falling right now? Give their latest reading and the HUC-12 watershed each one is in.
+      shows: The latest reading of each gauge and the watershed it sits in, the quickest answer of the set.
+      typical: 9-10 s
+    - id: q9
+      label: Public land by pipelines
+      text: Which public landowner holds the most acres within 1 km of a pipeline, and how many active wells are on that land?
+      shows: A union of pipeline buffers intersected with the public land layer, by owner, and the wells on the winner's land.
+      typical: about 55 s
+      slow: true
+    - id: q10
+      label: Ten highest wells
+      text: What are the ten highest active wells by ground elevation, and which watershed is each in?
+      shows: Two GeoBrix raster UC functions over every active well, gbx_rst_fromfile and gbx_rst_samplepoints, then a second read at the raster's own pixel size for the shortlist.
+      typical: about 1.5 min
+      slow: true
+    - id: q11
+      label: Raster files we hold
+      text: Which raster files do we have, what does each one cover, and at what pixel size and CRS?
+      shows: The registry of raster files, with each file's kind, footprint, pixel size and CRS.
+      typical: 18-20 s
+    - id: q12
+      label: Best cells in Loving and Ward
+      text: Across Loving and Ward counties, which lease-sized cells hit the most asset classes?
+      shows: The scale tier. The scale_screened function ranks lease-sized cells by how many asset classes each one holds.
+      typical: 12-15 s
+      tier: scale
   claims:
     - text: Genie lets users ask data questions in natural language, with answers grounded in the organization's data and governed through Unity Catalog.
       source: https://docs.databricks.com/aws/en/genie/

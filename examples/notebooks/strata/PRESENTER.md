@@ -57,6 +57,42 @@ For a shorter slot or another audience, hide what you will not show: ⋯ in the 
 - **Live or recorded.** R plays the chosen recording (the newest by default); `?recorded=<name>` opens on one. Recorded answers come after their recorded time; nothing is ever written in recorded mode.
 - **Lakehouse//RT.** Where the workspace offers the `REALTIME` type, the run target's override adds the warehouse (`lakeflow/README.md`) and the beat runs live. On a workspace without it, the run target's override sets `rt_recording`: the burst and the RT tiles play from that recording while the rest of the talk stays live. To show RT live instead, open the app on the workspace that has RT for the Engines topic.
 
+## Questions for the Agent topic
+
+The Agent step shows a row of question chips over the box: one click puts the question in the box and asks it, in a conversation of its own. The box stays editable for a question of your own. Each question was asked of the Strata Genie space on the dev workspace, three times in new conversations, and its answer checked against SQL of its own. The times are what those runs took with the warehouse warm.
+
+- Most answers take 10 to 55 seconds. Say what Genie is doing while you wait: it reads the table descriptions, writes the SQL, and runs it on the warehouse; the SQL is in the drawer (U) when the answer lands.
+- Q10 takes about 1.5 minutes: two GeoBrix raster reads (`gbx_rst_fromfile` and `gbx_rst_samplepoints`) over about 88,000 active wells, the second at the raster's own pixel size. Ask it early in the step, or narrate the SQL as it runs; do not leave it for the last minute of a slot.
+- Q9 takes about 55 seconds, close to a minute: ask it when you have something to say meanwhile.
+- Q4 is a follow-up to Q3. Its chip is off until Q3 has been asked, and it continues that conversation, so "the pad farthest from a pipeline" means the one in Q3's ranking.
+- Q12 reads the scale tables: its chip shows only on a workspace that built the scale tier.
+- In recorded mode a question that is not in the recording is refused with "this question was not sent" and press R to go live; nothing is asked.
+
+- **Q1, 2 km circle at a gauge**, 35-45 s: Draw a 2 km circle around the falling stream gauge with the lowest latest reading, and tell me how steep, how high and how disturbed the ground around it is.
+  Shows: A circle drawn around the lowest falling gauge, then one aoi_raster_stats call, which reads slope, height and disturbed ground with the GeoBrix raster UC functions.
+- **Q2, Lease A against Lease B**, 11-13 s: Compare Lease A and Lease B side by side: elevation range, mean slope and disturbed acres.
+  Shows: The two leases' raster results, held in a table already, so no raster is read while you ask.
+- **Q3, New ground, no well yet**, 17-30 s: Where has new ground been cleared since 2012 with no well on it yet? Rank the patches by distance to the nearest pipeline.
+  Shows: The change detection as a table, with every patch of new ground that has no well, ranked by distance from its centre to the nearest pipeline.
+- **Q4, Follow-up: farthest pad** (follow-up of Q3), 30-45 s: Take the pad farthest from a pipeline, draw a 1 km box around it, and tell me how steep and how disturbed the ground is there.
+  Shows: Continues the answer to the question before it (ask that one first, in the same conversation), then one aoi_raster_stats call over the 1 km box.
+- **Q5, Steep wells, falling gauges**, 9-12 s: Which watersheds have wells on slopes over 10% and a stream gauge that is falling?
+  Shows: The steep_wells_by_watershed function, which joins well slopes to the watersheds that have a falling gauge.
+- **Q6, Trust land against federal**, 30-50 s: How many active wells sit on Texas University Lands or New Mexico State Trust land, and how does that compare with federal land?
+  Shows: Active wells on state trust and university land set against federal land, from the public land layer, answered by state and owner class.
+- **Q7, Near a pipeline, far from roads**, 38-46 s: Which active wells are within 500 m of a pipeline but more than 3 km from any road?
+  Shows: A distance filter on two layers, written so that the warehouse prunes by a degree buffer before it measures.
+- **Q8, Falling gauges**, 9-10 s: Which stream gauges are falling right now? Give their latest reading and the HUC-12 watershed each one is in.
+  Shows: The latest reading of each gauge and the watershed it sits in, the quickest answer of the set.
+- **Q9, Public land by pipelines**, about 55 s: Which public landowner holds the most acres within 1 km of a pipeline, and how many active wells are on that land?
+  Shows: A union of pipeline buffers intersected with the public land layer, by owner, and the wells on the winner's land.
+- **Q10, Ten highest wells**, about 1.5 min: What are the ten highest active wells by ground elevation, and which watershed is each in?
+  Shows: Two GeoBrix raster UC functions over every active well, gbx_rst_fromfile and gbx_rst_samplepoints, then a second read at the raster's own pixel size for the shortlist.
+- **Q11, Raster files we hold**, 18-20 s: Which raster files do we have, what does each one cover, and at what pixel size and CRS?
+  Shows: The registry of raster files, with each file's kind, footprint, pixel size and CRS.
+- **Q12, Best cells in Loving and Ward** (scale tier only), 12-15 s: Across Loving and Ward counties, which lease-sized cells hit the most asset classes?
+  Shows: The scale tier. The scale_screened function ranks lease-sized cells by how many asset classes each one holds.
+
 ## Recovery
 
 | What happens | Do |

@@ -3,7 +3,10 @@ import { AOIS, aoiChoice, currentDrawn, drawnAoi } from "../aoi";
 import { explainers } from "../data";
 import type { PanelProps } from "../registry";
 import { askGenie, type GenieAnswer } from "../queries/genie";
+import { hasScaleTier } from "../scale/model";
+import { useScale } from "../scale/context";
 import { setLiveNote } from "../shell/liveNotes";
+import type { AgentQuestion } from "../shell/types";
 
 const STEP = "agent-genie";
 export const STATUS_TEXT: Record<string, string> = {
@@ -19,11 +22,11 @@ export function statusText(s: string): string {
 }
 
 /** The last question and its answer, kept while the app runs: stepping away and back shows the same answer, and the drawer's SQL still belongs to it. */
-const held: { question: string | null; answer: GenieAnswer | null; error: string | null } = { question: null, answer: null, error: null };
+const held: { question: string | null; answer: GenieAnswer | null; error: string | null; conversationId: string | null; opener: string | null } = { question: null, answer: null, error: null, conversationId: null, opener: null };
 
 /** For tests: forget the last answer. */
 export function resetAgent(): void {
-  held.question = held.answer = held.error = null;
+  held.question = held.answer = held.error = held.conversationId = held.opener = null;
   setLiveNote(STEP, "genie-sql", null);
 }
 
@@ -37,9 +40,21 @@ export function leaseQuestion(template: string, leaseName: string): string {
   return template.replace("{lease}", leaseName);
 }
 
+/** The questions the panel offers as chips, in the talk's order; those of the scale tier only where it is built. */
+export function chipQuestions(all: AgentQuestion[], scale: boolean): AgentQuestion[] {
+  return all.filter((q) => q.tier !== "scale" || scale);
+}
+
+/** The question a text is, when it is one of the chips' (typed or filled: the words decide). */
+export function questionOf(all: AgentQuestion[], text: string): AgentQuestion | undefined {
+  return all.find((q) => q.text === text.trim());
+}
+
 /** The agent: one question across every asset class, through the AppKit Genie plugin. Its SQL is in the drawer. */
 export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }) {
   const followup = explainers["agent-genie"]?.followup;
+  const all = explainers["agent-genie"]?.questions ?? [];
+  const chips = chipQuestions(all, hasScaleTier(useScale()));
   // The follow-up names the lease on the switch. A drawn area is not a lease the agent's tables know, so it has no button.
   const lease = useSyncExternalStore(aoiChoice.subscribe, aoiChoice.get);
   const drawn = currentDrawn(useSyncExternalStore(drawnAoi.subscribe, drawnAoi.get));
@@ -50,19 +65,25 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
   const [answer, setAnswer] = useState<GenieAnswer | null>(held.answer);
   const [error, setError] = useState<string | null>(held.error);
 
-  // The Ask button is off while a question is out, so there is only ever one.
-  async function submit() {
+  // The Ask button and the chips are off while a question is out, so there is only ever one. A follow-up continues the conversation of the
+  // question before it; any other question opens a new one.
+  async function submit(text = question, follows?: string) {
+    const conversationId = follows && held.opener === follows ? held.conversationId ?? undefined : undefined;
     setPhase("asking");
     setStatus(null);
     setError(null);
     setAnswer(null);
-    held.question = question;
+    held.question = text;
     held.answer = held.error = null;
     setLiveNote(STEP, "genie-sql", null);
     try {
-      const a = await ask(question, { onStatus: setStatus });
+      const a = await ask(text, conversationId ? { onStatus: setStatus, conversationId } : { onStatus: setStatus });
       held.answer = a.error ? null : a;
       held.error = a.error ?? null;
+      if (!a.error && !conversationId) {
+        held.conversationId = a.conversationId ?? null;
+        held.opener = questionOf(all, text)?.id ?? null;
+      }
       setAnswer(a);
       if (a.error) {
         setError(a.error);
@@ -78,8 +99,31 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
     }
   }
 
+  const ask1 = (q: AgentQuestion) => {
+    setQuestion(q.text);
+    void submit(q.text, q.follows);
+  };
+
   return (
     <div className="agent" data-state={phase}>
+      {chips.length > 0 && (
+        <div className="agent-questions" role="group" aria-label="Questions to ask the Agent">
+          <span className="field-label">Ask one of these</span>
+          {chips.map((q) => {
+            const off = phase === "asking" || (q.follows !== undefined && !(held.opener === q.follows && held.conversationId));
+            const parent = q.follows ? all.find((p) => p.id === q.follows) : undefined;
+            const needs = q.follows && off && phase !== "asking" ? `Ask "${parent?.label}" first: this continues its conversation. ` : "";
+            const time = q.slow ? ` · ${q.typical.replace(/^about /, "~")}` : "";
+            const tip = `${q.text}\n${needs}About ${q.typical.replace(/^about /, "")}.`;
+            return (
+              <button key={q.id} type="button" className={`chip agent-q${q.follows ? " is-followup" : ""}`} data-question={q.id} data-slow={q.slow ? "1" : undefined} data-tip={tip} aria-label={`${q.label}${time}: ${q.text}`} disabled={off} onClick={() => ask1(q)}>
+                {q.label}
+                {q.slow && <span className="agent-q-time">{time}</span>}
+              </button>
+            );
+          })}
+        </div>
+      )}
       <div className="card agent-ask">
         <label className="field">
           <span className="field-label">Ask Genie</span>

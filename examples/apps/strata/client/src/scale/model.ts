@@ -68,6 +68,9 @@ export interface ScaleModel {
   ready: boolean;
 }
 
+/** The scale tier is built where the scale screening has been measured: the questions that read its tables are offered only then. */
+export const hasScaleTier = (m: Pick<ScaleModel, "stats">): boolean => m.stats.some((s) => s.object === "scale_screening");
+
 export const EMPTY_SCALE: ScaleModel = { stats: [], summary: [], runs: [], costs: [], ready: false };
 
 const num = (v: unknown): number | null => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));

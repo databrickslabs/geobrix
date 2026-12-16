@@ -20,6 +20,8 @@ export type GenieEvent =
   | { type: string };
 
 export interface GenieAnswer {
+  /** The conversation the answer belongs to: a follow-up asked with it continues that conversation. */
+  conversationId?: string;
   /** The SQL Genie wrote. */
   sql?: string;
   /** What Genie says the query does. */
@@ -39,7 +41,9 @@ export function summarize(events: GenieEvent[]): GenieAnswer {
   const query = events.find((e): e is Extract<GenieEvent, { type: "query_result" }> => e.type === "query_result");
   const att = result?.message.attachments ?? [];
   const q = att.find((a) => a.query)?.query;
+  const start = events.find((e): e is Extract<GenieEvent, { type: "message_start" }> => e.type === "message_start");
   return {
+    conversationId: start?.conversationId,
     sql: q?.query,
     description: q?.description,
     title: q?.title,
@@ -54,7 +58,7 @@ export function summarize(events: GenieEvent[]): GenieAnswer {
 /** The stream reader of `@databricks/appkit-ui`, as far as the panel uses it: a seam, so a test can stand in a fake. */
 export type ConnectSse = (options: {
   url: string;
-  payload: { content: string };
+  payload: { content: string; conversationId?: string };
   onMessage: (message: { id: string; data: string }) => Promise<void>;
   onError: (error: unknown) => void;
   signal?: AbortSignal;
@@ -66,18 +70,21 @@ export interface AskOptions {
   signal?: AbortSignal;
   /** Called with each status the stream reports, such as EXECUTING_QUERY. */
   onStatus?: (status: string) => void;
+  /** Continue this conversation (a follow-up question); left out, the question opens a new one. */
+  conversationId?: string;
 }
 
 /**
  * Sends the question and reads the stream to its end, with AppKit's `connectSSE` as genie_map does (no retry: asking
  * twice would be a second question). It reports a connection that failed, such as a space that is not connected.
  */
-export async function askGenie(question: string, { connect = connectSSE as ConnectSse, signal, onStatus }: AskOptions = {}): Promise<GenieAnswer> {
+export async function askGenie(question: string, { connect = connectSSE as ConnectSse, signal, onStatus, conversationId }: AskOptions = {}): Promise<GenieAnswer> {
   const events: GenieEvent[] = [];
   let failure: unknown;
   await connect({
     url: "/api/genie/default/messages",
-    payload: { content: question },
+    // A new question sends only its words, so a recording of it still matches; a follow-up adds the conversation it continues.
+    payload: conversationId ? { content: question, conversationId } : { content: question },
     maxRetries: 0,
     signal,
     onMessage: async (m) => {

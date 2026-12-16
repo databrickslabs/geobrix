@@ -292,6 +292,12 @@ const BEFORE = {
     await page.evaluate(() => window.__strataMap.jumpTo({ center: [-103.8943, 31.8927], zoom: 13.4 }));
     await still(page);
   },
+  // The counties' slope and relief tiles start at z11.5 and z7.5, so the overview (z9.4) shows the relief and the change but not the grade. The shot takes
+  // the step's first close view (the densest of the change in Loving, `zoom_in` in content/acts.yaml), a little closer, where the slope draws under the polygons.
+  "ras-scale-change": async (page) => {
+    await page.evaluate(() => window.__strataMap.jumpTo({ center: [-103.5, 31.8], zoom: 11.8 }));
+    await still(page);
+  },
   // The switches open on the step's own start (NDVI of 2024; the relief over the photo); the shots take the other flight and the bare relief.
   "ras-bands": async (page) => {
     await page.locator('.map-switch button[data-year="2012"]').click();
@@ -406,21 +412,24 @@ const MOMENTS = {
       await page.waitForTimeout(3000);
     },
   },
-  // A chip is clicked, the answer arrives, and "Show on map" draws the places it names. The poster is the answer as a table, with the chips above it.
+  // A chip is clicked, the answer arrives, and "Show on map" draws the places it names; the map holds for more than half of the loop. The poster is the
+  // clip's strongest frame: the map with the answer's cells on it.
   "agent-answer": {
     poster: async (page) => {
       await page.locator(`button[data-question="${AGENT_QUESTION}"]`).click();
       await page.locator('.agent[data-state="done"]').waitFor({ timeout: 60_000 });
+      await page.locator("button.agent-view", { hasText: /Show on map/ }).click();
+      await still(page);
       await page.waitForTimeout(800);
     },
     act: async (page) => {
-      await page.waitForTimeout(1200);
+      await page.waitForTimeout(800);
       await page.locator(`button[data-question="${AGENT_QUESTION}"]`).click();
       await page.locator('.agent[data-state="done"]').waitFor({ timeout: 60_000 });
-      await page.waitForTimeout(2200);
+      await page.waitForTimeout(1300);
       await page.locator("button.agent-view", { hasText: /Show on map/ }).click();
       await still(page);
-      await page.waitForTimeout(2500);
+      await page.waitForTimeout(3200);
     },
   },
   // The cells are drawn; one of the best ten is hovered and picked, and the camera flies to it.

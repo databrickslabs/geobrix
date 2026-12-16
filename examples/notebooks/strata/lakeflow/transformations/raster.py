@@ -24,6 +24,8 @@ What is here:
 - `window_nlcd` cuts the basin out of the CONUS land-cover file through `/vsizip/` and warps it to EPSG:5070 (`grid_warp`).
 - `raster_row` is one row of the `rasters` table.
 - `aoi_raster_stats` is the host form of the UC function `aoi_raster_stats` (serving/sql/aoi_raster_stats.sql).
+- `values_function_ddl` is the UC function `raster_values_at_points` (serving/sql/raster_values_at_points.sql): the raster value at an array
+  of points, with plain parameter types (the points as one JSON string of id, lon, lat objects), the one the Genie space attaches in place of the GeoBrix raster functions.
 """
 
 import json
@@ -46,6 +48,7 @@ DEM_RES_M = 10.0
 NAIP_RES_M = 0.6
 WINDOW_PIXELS = 8_000_000  # the most pixels of one AOI read: a UC function refuses a window of more than 64 MiB decoded
 SQL_FILE = Path(__file__).resolve().parent.parent / "serving" / "sql" / "aoi_raster_stats.sql"
+VALUES_SQL_FILE = Path(__file__).resolve().parent.parent / "serving" / "sql" / "raster_values_at_points.sql"
 
 # the `rasters` table: (column, comment). The FILE column `file` is made by gbx_file_write from `path`.
 RASTERS_COLUMNS = [
@@ -526,6 +529,22 @@ def aoi_function_ddl(catalog, schema, gbx_schema):
             "aoi_area_m2": BOX_AREA_SQL.format(geom="st_makevalid(st_geomfromwkt(aoi_wkt, 4326))"),
             "footprint_hit": "st_intersects(r.footprint, aoi.g)",
             "read_res": read_res_sql(),
+        },
+    )
+
+
+def values_function_ddl(catalog, schema, gbx_schema):
+    """`CREATE OR REPLACE FUNCTION` of `raster_values_at_points` in `catalog.schema`: the value of a raster at an array of points. It calls
+    the GeoBrix UC functions in `gbx_schema` (`catalog.schema`), reads the table `rasters` of `catalog.schema`, and takes plain types only
+    (two strings and a boolean: the kind, the points as one JSON array of id, lon, lat objects, and exact), which the Genie space can plan with and the GeoBrix functions' FILE and GEOMETRY parameters it cannot."""
+    return _fill(
+        VALUES_SQL_FILE.read_text(),
+        {
+            "function": f"`{catalog}`.`{schema}`.raster_values_at_points",
+            "rasters": f"`{catalog}`.`{schema}`.rasters",
+            "gbx": _quote(gbx_schema) + ".",
+            "box_area_m2": BOX_AREA_SQL.format(geom="wx"),
+            "read_res": read_res_sql(res="res_m", area="area_m2"),
         },
     )
 

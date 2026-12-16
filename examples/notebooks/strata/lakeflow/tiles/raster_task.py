@@ -412,6 +412,8 @@ def install_uc(c, wheel, warehouse_id, gbx_schema=""):
         gbx_schema = f"{c['catalog']}.{own}"
     on_warehouse(warehouse_id, R.aoi_function_ddl(c["catalog"], c["schema"], gbx_schema))
     say(f"FUNCTION {schema}.aoi_raster_stats created")
+    on_warehouse(warehouse_id, R.values_function_ddl(c["catalog"], c["schema"], gbx_schema))
+    say(f"FUNCTION {schema}.raster_values_at_points created")
     fn = f"{schema}.aoi_raster_stats"
     for i in range(4):  # the first call after the create starts the Python sandbox; the next three are warm
         t0 = time.time()
@@ -419,6 +421,12 @@ def install_uc(c, wheel, warehouse_id, gbx_schema=""):
         say(f"AOI-STATS latency {'first' if i == 0 else 'warm'} call {i + 1}: {time.time() - t0:.1f}s")
     for metric, value, unit in rows:
         say(f"AOI-STATS hero {metric} = {float(value):.2f} {unit}")
+    # the function the Genie space reads a raster value at points with: two points of the hero AOI, read once at the raster's own pixel size
+    pts = "array(named_struct('id', 'a', 'lon', -103.84, 'lat', 32.0), named_struct('id', 'b', 'lon', -103.85, 'lat', 31.99))"
+    vals = on_warehouse(warehouse_id, f"SELECT id, value, read_pixel_m FROM {schema}.raster_values_at_points('dem', {pts}, true) ORDER BY id")
+    if len(vals) != 2 or any(v is None for _, v, _ in vals):
+        raise RuntimeError(f"raster_values_at_points gave {vals} for two points of the hero AOI, which the DEM covers. Fix: read the function's statement in serving/sql/raster_values_at_points.sql.")
+    say(f"VALUES-AT-POINTS hero dem: {[(i, round(float(v), 1), float(px)) for i, v, px in vals]}")
     presets(c, warehouse_id)
 
 

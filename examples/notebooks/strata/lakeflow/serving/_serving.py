@@ -59,10 +59,10 @@ READ_TABLES = [
 # the tables the app reads that exist only where their step ran (the EMIT methane step, which needs an Earthdata token): granted when they are
 # there, skipped with a printed reason when not. Every `config/queries/*.sql` that reads one has a line `-- optional-table: <table>` for it.
 OPTIONAL_TABLES = ["emit_plumes", "emit_plume_assets"]
-FUNCTIONS = ["screen_aoi", "wells_on_slope", "steep_wells_by_watershed", "assets_near", "latest_readings", "tile", "aoi_raster_stats"]
+FUNCTIONS = ["screen_aoi", "wells_on_slope", "steep_wells_by_watershed", "assets_near", "latest_readings", "tile", "aoi_raster_stats", "raster_values_at_points"]
 # `screen_aoi` calls `aoi_raster_stats`, which calls these: the caller needs `EXECUTE` on them too
 GBX_FUNCTIONS = ["gbx_rst_fromfile", "gbx_rst_stats_partial", "gbx_rst_histogram", "gbx_rst_pixelwidth", "gbx_rst_pixelheight", "gbx_rst_sample", "gbx_rst_samplepoints"]
-# the GeoBrix functions the Genie space attaches (genie/_space.py GBX_FUNCTIONS): whoever asks the space needs EXECUTE on them, and on the schema's helpers (gbx__*)
+# the GeoBrix functions `raster_values_at_points` (a function of the Genie space) calls (genie/_space.py GBX_FUNCTIONS): whoever asks the space needs EXECUTE on them, and on the schema's helpers (gbx__*)
 GENIE_GBX_FUNCTIONS = ["gbx_rst_fromfile", "gbx_rst_samplepoints"]
 # what Lakehouse//RT reads: no FILE column, no Python function with a Volume dependency
 

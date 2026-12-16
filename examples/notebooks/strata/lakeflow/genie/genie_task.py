@@ -93,14 +93,17 @@ def seed(client, ns, c, space, say=say):
     missing = [f for f in space.GBX_FUNCTIONS if not _function_exists(client, f"{gbx}.{f}")]
     if missing:
         raise RuntimeError(f"the GeoBrix functions {missing} are not in {gbx}. Fix: run the serving task first (it installs them), or set gbx_uc_schema.")
-    tables, functions = space.names(c["catalog"], c["schema"], scale, gbx)
-    serialized = build_serialized_space(tables, functions, space.instructions(s, scale, gbx), space.examples(s, scale))
+    wrapper = f"{s}.raster_values_at_points"
+    if not _function_exists(client, wrapper):
+        raise RuntimeError(f"{wrapper} is not there. Fix: run the raster_tiles task (steps serving) first: it creates the function.")
+    tables, functions = space.names(c["catalog"], c["schema"], scale)
+    serialized = build_serialized_space(tables, functions, space.instructions(s, scale), space.examples(s, scale))
     folder = parent_path(client)
     t = space.title(c["schema"])
     existing = find_space(client, t, folder)
     client.workspace.mkdirs(folder.removeprefix("/Workspace"))  # the API does not create the folder of a new space
     space_id = apply_space(t, ns.warehouse_id, folder, serialized, space_id=existing, client=client)
-    say(f"GENIE space '{t}' {'updated' if existing else 'created'}: {len(tables)} tables, {len(functions)} functions (with {', '.join(space.GBX_FUNCTIONS)} of {gbx}), {len(space.examples(s, scale))} examples"
+    say(f"GENIE space '{t}' {'updated' if existing else 'created'}: {len(tables)} tables, {len(functions)} functions (the raster ones through raster_values_at_points, which calls {', '.join(space.GBX_FUNCTIONS)} of {gbx}), {len(space.examples(s, scale))} examples"
         f"{' (with the scale tier: the silver_scale_* tables and the footprint screening)' if scale else ''}")
     say(f"GENIE space id {space_id}: set the bundle variable genie_space_id to it")
     return space_id
@@ -161,7 +164,7 @@ def main(argv=None):
     _config.add_cfg_args(ap)
     ap.add_argument("--steps", default="")
     ap.add_argument("--warehouse-id", default="")
-    ap.add_argument("--gbx-uc-schema", default="", help="the catalog.schema of the GeoBrix functions the space attaches (default <schema>_gbx)")
+    ap.add_argument("--gbx-uc-schema", default="", help="the catalog.schema of the GeoBrix functions raster_values_at_points calls (default <schema>_gbx)")
     ap.add_argument("--space-id", default="", help="ask this space instead of the one the seed step made")
     ns = ap.parse_args(argv)
     c = _config.cfg_from_args(ns)

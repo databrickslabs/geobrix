@@ -448,6 +448,26 @@ def test_the_sql_file_has_no_placeholder_left_after_the_uc_fill():
     assert "`cat`.`gbx`.gbx_rst_fromfile" in ddl and "st_geomfromwkt(aoi_wkt, 4326)" in ddl
 
 
+def test_the_values_at_points_function_has_plain_parameters_and_reads_each_group_once():
+    """`raster_values_at_points` is the function the Genie space attaches in place of the GeoBrix raster functions, whose FILE and GEOMETRY
+    parameters stop Genie's chat mode from writing any SQL: its parameters are a string, one JSON string of (id, lon, lat) objects and a boolean (an array of structs gives Genie an internal error)."""
+    ddl = R.values_function_ddl("cat", "strata", "cat.gbx")
+    assert "{{" not in ddl and "}}" not in ddl
+    assert "CREATE OR REPLACE FUNCTION `cat`.`strata`.raster_values_at_points(" in ddl
+    assert "points STRING COMMENT" in ddl and "from_json(points, 'ARRAY<STRUCT<id: STRING, lon: DOUBLE, lat: DOUBLE>>')" in ddl and "exact BOOLEAN DEFAULT FALSE" in ddl
+    assert "RETURNS TABLE (id STRING, value DOUBLE, read_pixel_m DOUBLE)" in ddl
+    # the GeoBrix functions of the GeoBrix schema, one read and one sample call for each group of points; the window is inside the raster
+    assert ddl.count("`cat`.`gbx`.gbx_rst_fromfile(") == 1 and ddl.count("`cat`.`gbx`.gbx_rst_samplepoints(") == 1
+    assert "st_intersection(b.bx, r.footprint)" in ddl and "FROM `cat`.`strata`.rasters r" in ddl.replace("JOIN", "FROM")
+    # the pixel size is the one rule of every function that reads a window (8 million pixels), over the box that is read
+    assert R.read_res_sql(res="res_m", area="area_m2") in ddl and "st_area(st_transform(st_envelope(wx), 5070))" in ddl
+    assert ddl.count(R.read_res_sql(res="res_m", area="area_m2")) == 1 and "'EPSG:4326', px)" in ddl  # sized once, the read uses that size
+    # exact reads cell by cell (0.2 degree), not exact reads one group
+    assert "CASE WHEN exact THEN floor(lon / 0.2) END" in ddl and "CASE WHEN exact THEN floor(lat / 0.2) END" in ddl
+    # the points never travel as separate arrays: the ids, longitudes and latitudes cannot drift apart
+    assert "collect_list(struct(id, lon, lat))" in ddl and "pts[pos].id" in ddl
+
+
 # --- the tiles -----------------------------------------------------------------------------------------------------------
 
 

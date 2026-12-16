@@ -52,12 +52,13 @@ def test_every_name_in_an_example_is_a_table_or_function_of_the_space():
         for name in SP.full_names_in(sql):
             assert name in known, name
     for fn in SP.FUNCTIONS:
-        assert fn in GOLD.FUNCTIONS or fn == "aoi_raster_stats"
+        assert fn in GOLD.FUNCTIONS or fn in ("aoi_raster_stats", "raster_values_at_points")
 
 
 def test_every_function_call_in_an_example_has_the_right_number_of_arguments():
     arity = {f: len(GOLD.FUNCTIONS[f][1]) for f in GOLD.FUNCTIONS}
     arity["aoi_raster_stats"] = 1
+    arity["raster_values_at_points"] = 3
     for _, sql in SP.examples(S):
         for fn, args in re.findall(rf"{S}\.(\w+)\(((?:[^()']|'[^']*')*)\)", sql):
             if fn in arity:
@@ -102,7 +103,7 @@ def test_an_empty_answer_is_an_empty_table_never_a_message_row():
 
 def test_the_space_stays_under_the_genie_instruction_limit():
     tables, functions = SP.names("cat", "sch")
-    assert SP.instruction_count(S) == len(functions) + len(SP.examples(S)) + 1 == 15  # six gold functions, the two GeoBrix ones, six examples, the text
+    assert SP.instruction_count(S) == len(functions) + len(SP.examples(S)) + 1 == 14  # the six gold functions, aoi_raster_stats, raster_values_at_points, six examples, the text
     assert SP.instruction_count(S) <= SP.INSTRUCTION_LIMIT
 
 
@@ -118,23 +119,44 @@ def test_the_serialized_space_holds_everything():
     assert SP.QUESTIONS["hero"] in text
 
 
-def test_the_space_attaches_the_geobrix_raster_functions_of_the_gbx_schema():
+def _parameter_types(ddl):
+    """The declared types of the parameters of a `CREATE FUNCTION` statement (the text between its first `(` and the `RETURNS`)."""
+    ddl = re.sub(r"^--[^\n]*\n", "", ddl, flags=re.M)
+    head = ddl.split("\nRETURNS", 1)[0]
+    body = head[head.index("(") + 1 : head.rindex(")")]
+    body = re.sub(r"--[^\n]*", "", re.sub(r"COMMENT '(?:[^']|'')*'", "", body))
+    return re.findall(r"^\s*\w+\s+([A-Za-z]+(?:<.*>)?)", body, re.M)
+
+
+def test_the_space_attaches_the_strata_raster_wrapper_and_no_function_with_a_file_or_geometry_parameter():
     tables, functions = SP.names("cat", "sch")
-    assert "cat.sch_gbx.gbx_rst_fromfile" in functions and "cat.sch_gbx.gbx_rst_samplepoints" in functions
-    assert SP.names("cat", "sch", gbx_schema="other.gbx")[1][-2:] == ["other.gbx.gbx_rst_fromfile", "other.gbx.gbx_rst_samplepoints"]
-    text = SP.instructions(S, gbx_schema="other.gbx")
-    assert "other.gbx.gbx_rst_fromfile(" in text and "other.gbx.gbx_rst_samplepoints(" in text
-    assert SP.instructions(S).count(f"{S}_gbx.gbx_rst_samplepoints") >= 2  # the default schema is <schema>_gbx
-    # the same functions the serving grants open
+    assert "cat.sch.raster_values_at_points" in functions
+    # Genie's chat mode writes no SQL at all (only suggested questions) when an attached function has a FILE or GEOMETRY parameter, the GeoBrix
+    # raster functions' kind of parameter, and fails with an internal error for an array of structs (all checked on dev, 2026-12): every function of the space is in the Strata schema and none is a GeoBrix one
+    assert all(f.startswith("cat.sch.") for f in functions) and not any("gbx" in f for f in functions)
+    import raster as R
+
+    ddls = {f: GOLD.function_ddl(f, "cat", "sch", gbx_schema="cat.sch_gbx") for f in GOLD.FUNCTIONS if f != "tile"}
+    ddls["aoi_raster_stats"] = R.aoi_function_ddl("cat", "sch", "cat.sch_gbx")
+    ddls["raster_values_at_points"] = R.values_function_ddl("cat", "sch", "cat.sch_gbx")
+    for name in SP.FUNCTIONS:
+        types_ = _parameter_types(ddls[name])
+        assert types_, name
+        assert not any(t.upper().startswith(("FILE", "BINARY", "GEOGRAPHY", "STRUCT")) or "GEOMETRY" in t.upper() or "STRUCT" in t.upper() for t in types_), (name, types_)
+    assert _parameter_types(ddls["raster_values_at_points"]) == ["STRING", "STRING", "BOOLEAN"]
+    # the wrapper calls the GeoBrix functions the grants open; the instructions never name them
+    for f in SP.GBX_FUNCTIONS:
+        assert f"`cat`.`sch_gbx`.{f}(" in ddls["raster_values_at_points"], f
     assert SERVING.GENIE_GBX_FUNCTIONS == SP.GBX_FUNCTIONS
+    assert "gbx_rst_fromfile" not in SP.instructions(S) and "gbx_rst_samplepoints" not in SP.instructions(S)
 
 
 def test_the_instructions_hold_the_general_rules_for_raster_points_calls_and_distance_joins():
     text = SP.instructions(S)
-    # a raster value at points: one read of each covering file over the extent, one sample call, never a call per row, say how many fall outside
-    assert "read each raster file that covers the points once, over the extent of all the points" in text
-    assert "gbx_rst_samplepoints(tile, <array of the geometries>" in text and "once" in text
-    assert "Never call a raster function once for each row" in text and "Count the points that fall outside the footprint" in text
+    # a raster value at points: one call of the wrapper with one array, never a call per row, say how many fall outside
+    assert f"call {S}.raster_values_at_points once with all the points in one JSON string" in text and "to_json(collect_list(struct(<key column> AS id" in text
+    assert "Never write the points out as a literal, and never build them as separate arrays" in text
+    assert "Never call it once for each row of the full set of points" in text and "A point with a NULL value, or with no row in the result, is outside the raster: count those points" in text
     # one aoi_raster_stats call per area, and stop when nothing answers
     assert "Call it once for each area the question asks about" in text and "never for each row of a table, each well, each cell or in a loop" in text
     assert "When no attached table or function answers a question, say what is missing and stop" in text
@@ -143,13 +165,13 @@ def test_the_instructions_hold_the_general_rules_for_raster_points_calls_and_dis
     assert "measured from the centroid of the patch, in metres" in text and "5070" in text
     assert "a patch, any new ground" in text.replace("one row for each patch, any new ground", "a patch, any new ground") and "only a question that says pads uses is_pad" in text
     # a ranking shortlists on the coarse read, then reads native only around the shortlist; buffers and boxes are built in EPSG:5070 metres
-    assert "only shortlists" in text and "at most 3 times the number asked for (30 for a top 10)" in text and "never over cells that hold no shortlisted point" in text and "report the values of that native read" in text
-    assert "never one for each point of the full set" in text
+    assert "only shortlists" in text and "at most 3 times the number asked for (30 for a top 10)" in text and "call it again with exact true" in text
+    assert "Rank and report the values of that second call" in text and "Use exact true for 30 points or fewer, never for the full set" in text
     assert "Build every buffer, circle or box around a feature or a point in EPSG:5070 metres" in text and "then st_transform it back to 4326" in text
     # the answer prose quotes query results only
     assert "must come from a query result in this conversation" in text and "never estimate, recount or add up numbers in prose" in text and "(never E)" in text
     # the file column is only passed to the read, never selected
-    assert "never select the file column, only pass it to" in text
+    assert "never select the file column" in text
 
 
 def test_the_title_names_the_schema():

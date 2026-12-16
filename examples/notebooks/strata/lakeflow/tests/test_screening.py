@@ -699,7 +699,7 @@ def test_the_app_calls_the_functions_as_they_are_declared():
 
 def test_the_functions_the_serving_task_creates_are_the_ones_in_the_sql_folder():
     assert {f for f, _ in GOLD.FUNCTIONS.items()} == {Path(GOLD.FUNCTIONS[f][0]).stem for f in GOLD.FUNCTIONS}
-    assert sorted(GOLD.FUNCTIONS[f][0] for f in GOLD.FUNCTIONS) == sorted(n for n in GOLD.ENGINES if n != "aoi_raster_stats.sql")
+    assert sorted(GOLD.FUNCTIONS[f][0] for f in GOLD.FUNCTIONS) == sorted(n for n in GOLD.ENGINES if n not in ("aoi_raster_stats.sql", "raster_values_at_points.sql"))  # these two are the raster task's
 
 
 def test_the_preset_names_are_the_ones_the_table_holds():

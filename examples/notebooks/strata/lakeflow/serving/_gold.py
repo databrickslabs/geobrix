@@ -34,12 +34,13 @@ FUNCTIONS = {
     "latest_readings": ("latest_readings.sql", ("aoi_wkt",), "rt"),
     "tile": ("tile.sql", ("tileset", "z", "x", "y"), "rt"),
 }
-# the files of `serving/sql` and the engine that runs each (aoi_raster_stats belongs to the raster task: it reads FILE columns)
+# the files of `serving/sql` and the engine that runs each (aoi_raster_stats and raster_values_at_points belong to the raster task: they read FILE columns)
 ENGINES = {
     "screen_aoi.sql": "dbsql",
     "wells_on_slope.sql": "dbsql",
     "steep_wells_by_watershed.sql": "dbsql",
     "aoi_raster_stats.sql": "dbsql",
+    "raster_values_at_points.sql": "dbsql",
     "assets_near.sql": "rt",
     "latest_readings.sql": "rt",
     "tile.sql": "rt",

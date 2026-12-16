@@ -112,7 +112,10 @@ def test_the_genie_gbx_functions_are_granted_by_name_and_to_the_space_users():
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "genie"))
     import _space
 
-    assert S.GENIE_GBX_FUNCTIONS == _space.GBX_FUNCTIONS  # the space attaches exactly what the grants open
+    assert S.GENIE_GBX_FUNCTIONS == _space.GBX_FUNCTIONS  # the functions the space's raster wrapper calls are the ones the grants open
+    # the space attaches the wrapper of the Strata schema: the app's principal runs it too
+    assert "raster_values_at_points" in S.FUNCTIONS and gs["function cat.sch.raster_values_at_points"] == f"GRANT EXECUTE ON FUNCTION cat.sch.raster_values_at_points TO `{APP_ID}`"
+    assert "raster_values_at_points" in _space.FUNCTIONS
     stmts = S.space_user_statements("cat.sch_gbx", ["me@example.com", "account users"])
     sql = [st for _, st in stmts]
     assert "GRANT USE SCHEMA ON SCHEMA cat.sch_gbx TO `me@example.com`" in sql

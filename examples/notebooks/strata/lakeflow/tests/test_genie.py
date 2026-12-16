@@ -166,7 +166,7 @@ def test_the_instructions_hold_the_general_rules_for_raster_points_calls_and_dis
     assert "at least 0.0125 degrees for each kilometre" in text and "a margin of 0.04 for 3 km" in text
     # the geometry of a second distance join comes from the table, not from an aggregate (a spatial join lost to any_value took 5 minutes, 19 s when rejoined)
     assert "never carry a geometry through a GROUP BY or an aggregate" in text and "join the ids back to the table for its geometry" in text
-    assert "never compute a distance in a correlated scalar subquery" in text and "For roads use subtype = 'road'" in text
+    assert "never use a geometry column of the outer query inside a subquery" in text and "LEFT JOIN that table on st_intersects" in text and "For roads use subtype = 'road'" in text
     assert "measured from the centroid of the patch, in metres" in text and "5070" in text
     assert "a patch, any new ground" in text.replace("one row for each patch, any new ground", "a patch, any new ground") and "only a question that says pads uses is_pad" in text
     # a ranking shortlists on the coarse read, then reads native only around the shortlist; buffers and boxes are built in EPSG:5070 metres

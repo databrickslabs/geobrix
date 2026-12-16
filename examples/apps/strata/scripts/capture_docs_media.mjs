@@ -388,6 +388,78 @@ async function pickPolygon(page, at, name, ms) {
 const CIBOLA = "Cibola National Forest";
 const BLM = "BLM surface, New Mexico (dissolved)";
 
+/** The map is not moving and holds every tile it asks for, drawn: the tiles loaded and a frame rendered after them. */
+async function mapStill(page) {
+  await page.waitForFunction(() => !window.__strataMap.isMoving() && window.__strataMap.areTilesLoaded(), undefined, { timeout: 60_000 });
+  await page.evaluate(
+    () =>
+      new Promise((done) => {
+        const m = window.__strataMap;
+        const t = setTimeout(done, 5000);
+        m.once("idle", () => {
+          clearTimeout(t);
+          done();
+        });
+        m.triggerRepaint();
+      }),
+  );
+}
+
+/** What the map holds in this view that is not a whole tile: of every picture and elevation source, the tiles in view that are not loaded, hold nothing or are not in the fixture archive. */
+function tileGaps(page, held) {
+  return page.evaluate((held) => {
+    const m = window.__strataMap;
+    const full = (t) => !!(t.texture || t.dem || t.latestFeatureIndex || (t.buckets && Object.keys(t.buckets).length));
+    const out = [];
+    for (const [id, tm] of Object.entries(m.style.tileManagers ?? {})) {
+      // A vector archive has a tile where it has features: an empty one is a place with none (pipelines, wells), not a hole.
+      if (m.getSource(id)?.type === "vector" || m.getSource(id)?.type === "geojson") continue;
+      for (const c of tm.getVisibleCoordinates()) {
+        const t = tm.getTile(c);
+        // An image tileset answers an absent tile with an empty picture, which loads: what the archive holds is read from the cut record.
+        const kept = held[id]?.tiles?.[String(c.canonical.z)];
+        const state = !t || t.state !== "loaded" || !full(t) ? (t?.state ?? "none") : kept && !(`${c.canonical.x}/${c.canonical.y}` in kept) ? "not in the archive" : null;
+        if (state) out.push({ id, z: c.canonical.z, x: c.canonical.x, y: c.canonical.y, state });
+      }
+    }
+    return out;
+  }, held);
+}
+
+/** In the page: eases the camera to `end` and says how many of the frames on the way had a tile still loading. The recording and its rehearsal fly the same way. */
+const flyIn = ({ end, ms }) =>
+  new Promise((done) => {
+    const m = window.__strataMap;
+    let frames = 0;
+    let waiting = 0;
+    let on = true;
+    const tick = () => {
+      if (!on) return;
+      frames++;
+      if (!m.areTilesLoaded()) waiting++;
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    m.easeTo({ center: end.center, zoom: end.zoom, pitch: end.pitch, bearing: end.bearing, duration: ms, easing: (t) => 0.5 - Math.cos(Math.PI * t) / 2 });
+    m.once("moveend", () => {
+      on = false;
+      done({ frames, waiting });
+    });
+  });
+
+/** The 3D terrain clip's camera: the tilt the button reaches, where the camera ends (the lease, along the line the camera looks) and how long the way in takes. */
+const TERRAIN_PITCH = 75;
+const TERRAIN_END = { center: [-103.833, 31.8985], zoom: 14.8 };
+const TERRAIN_EASE = 6200;
+/** The tile sources the 3D terrain step draws at the lease that a pitched, close view asks finer levels of than the fixtures hold: the aerial photo and the wells. */
+const STAND_IN_SOURCES = ["naip", "naip_aoi_s", "vector_basin"];
+/** The tile of a level (256 px, as the cut record keeps them) that holds a point. */
+const tileAt = ([lng, lat], z) => {
+  const n = 2 ** z;
+  const rad = (lat * Math.PI) / 180;
+  return { x: Math.floor(((lng + 180) / 360) * n), y: Math.floor(((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2) * n) };
+};
+
 /** Each clip: which step it opens on (its own, or the one before), what is set up off camera, and what happens on camera. */
 const MOMENTS = {
   "basin-to-pad": {
@@ -419,20 +491,91 @@ const MOMENTS = {
       await page.waitForTimeout(2800);
     },
   },
+  // The step opens low, at a pitch of 70. A press on the tilt-up button takes it to the steepest the map allows (75), and the camera holds a moment; then it
+  // moves in slowly over the lease along the way it looks (the bearing and the pitch stay), to the slopes of the breaks where the wells stand. Before the
+  // recording the same path is flown once, stop by stop, with every tile of every level in view held until the map is still: the recording starts on a
+  // map that has them all, and a tile the fixtures lack stops the run.
   "3d-terrain": {
-    act: (page) =>
-      page.evaluate(
-        () =>
-          new Promise((done) => {
-            const m = window.__strataMap;
-            const b = m.getBearing();
-            m.easeTo({ bearing: b + 40, duration: 4000 });
-            m.once("moveend", () => {
-              m.easeTo({ bearing: b, duration: 4000 });
-              m.once("moveend", done);
-            });
-          }),
-      ),
+    setup: async (page) => {
+      const start = await page.evaluate(() => {
+        const m = window.__strataMap;
+        return { center: m.getCenter().toArray(), zoom: m.getZoom(), pitch: m.getPitch(), bearing: m.getBearing() };
+      });
+      const end = { ...TERRAIN_END, pitch: TERRAIN_PITCH, bearing: start.bearing };
+      // The fixtures hold the aerial photo and the wells of this lease to the levels the cut record names, no finer (the near ground of a pitched view and a zoom past 14
+      // ask for finer levels, which a fixture lacks, and a tileset draws an absent tile as nothing). Until the cut reaches further these sources ask for no level past what
+      // is held, and the map stretches that level over the closer view: a softer photo, wells that stay, no hole. A cut with finer levels over the lease lifts the limit by itself.
+      const cut = JSON.parse(readFileSync(path.join(APP_DIR, "fixtures/cut_record.json"), "utf8")).tilesets;
+      const heldTop = Object.fromEntries(
+        STAND_IN_SOURCES.map((id) => {
+          const top = Math.max(...Object.keys(cut[id].tiles).filter((z) => `${tileAt(end.center, Number(z)).x}/${tileAt(end.center, Number(z)).y}` in cut[id].tiles[z]).map(Number));
+          return [id, Math.min(top, cut[id].maxzoom)];
+        }),
+      );
+      await page.evaluate((limit) => {
+        const m = window.__strataMap;
+        for (const [id, z] of Object.entries(limit)) {
+          const src = m.getSource(id);
+          if (src) src.maxzoom = z;
+          m.style.tileManagers[id]?.reload?.();
+        }
+      }, heldTop);
+      const stretched = STAND_IN_SOURCES.filter((id) => heldTop[id] < cut[id].maxzoom);
+      if (stretched.length) console.log(`3d-terrain: the fixtures hold ${stretched.map((id) => `${id} to z${heldTop[id]}`).join(", ")} here, finer in the archive: the closer view stretches that level until the cut reaches further`);
+      await mapStill(page);
+      // The pointer waits in the sky, off the map's features, until the press.
+      const tilt = await page.getByRole("button", { name: "Tilt up" }).boundingBox();
+      await page.mouse.move(tilt.x - 260, 130);
+      const at = (k) => ({ center: [start.center[0] + (end.center[0] - start.center[0]) * k, start.center[1] + (end.center[1] - start.center[1]) * k], zoom: start.zoom + (end.zoom - start.zoom) * k, pitch: TERRAIN_PITCH, bearing: start.bearing });
+      const stops = Math.ceil((end.zoom - start.zoom) / 0.2);
+      // A tile the real archive itself lacks (the cut record lists it as absent: the edge of the DEM, the end of a flight) is the data's edge, not a tile a fixture dropped.
+      const seen = [];
+      const edge = new Set();
+      for (let i = 0; i <= stops; i++) {
+        await page.evaluate((v) => window.__strataMap.jumpTo(v), at(i / stops));
+        await mapStill(page);
+        const gaps = await tileGaps(page, cut);
+        for (const g of gaps) {
+          const label = `${g.id} ${g.z}/${g.x}/${g.y} ${g.state}`;
+          if (cut[g.id]?.absent?.[String(g.z)]?.includes(`${g.x}/${g.y}`)) edge.add(label);
+          else seen.push(`zoom ${(start.zoom + ((end.zoom - start.zoom) * i) / stops).toFixed(2)}: ${label}`);
+        }
+      }
+      if (edge.size) console.log(`3d-terrain: ${edge.size} tiles in view the real archives lack (the edge of the data): ${[...edge].slice(0, 6).join(", ")}`);
+      if (seen.length) throw new Error(`3d-terrain: tiles the fixtures do not hold on the way in:\n${[...new Set(seen)].slice(0, 20).join("\n")}`);
+      // The recording's own flight, once or more before it, in this page: the press, the pause, the way in, over the tiles the stops above loaded. It is repeated
+      // from the opening view until no frame of the way in waits on a tile; the page keeps what it loaded, so the recording reads from memory.
+      for (let attempt = 1; ; attempt++) {
+        await page.evaluate((v) => window.__strataMap.jumpTo(v), start);
+        await mapStill(page);
+        await page.evaluate(() => window.__strataMap.easeTo({ pitch: 75, duration: 400 }));
+        await mapStill(page);
+        const rehearsal = await page.evaluate(flyIn, { end, ms: TERRAIN_EASE });
+        await mapStill(page);
+        if (!rehearsal.waiting) break;
+        if (attempt === 3) throw new Error(`3d-terrain: ${rehearsal.waiting} of ${rehearsal.frames} frames of the way in still wait on a tile after ${attempt} rehearsals`);
+      }
+      // Back to the opening view, as the step draws it; the tiles the way in needed stay held by the page.
+      await page.evaluate((v) => window.__strataMap.jumpTo(v), start);
+      await mapStill(page);
+      return { start, end };
+    },
+    act: async (page, { end }) => {
+      const up = page.getByRole("button", { name: "Tilt up" });
+      const box = await up.boundingBox();
+      await page.screencast.showActions({ cursor: "pointer", duration: 350, style: { point: "width: 22px; height: 22px; border-radius: 50%; background: rgba(255, 255, 255, 0.55); border: 2px solid #fff", title: "display: none" } });
+      await page.waitForTimeout(250);
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 6 });
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      await page.waitForFunction(() => window.__strataMap.getPitch() > 74.9);
+      // The pointer leaves the button (and its tip) for the sky, where nothing is under it.
+      await page.mouse.move(box.x - 260, 130, { steps: 3 });
+      await page.waitForTimeout(350);
+      const late = await page.evaluate(flyIn, { end, ms: TERRAIN_EASE });
+      const cam = await page.evaluate(() => ({ zoom: window.__strataMap.getZoom(), pitch: window.__strataMap.getPitch(), bearing: window.__strataMap.getBearing() }));
+      console.log(`3d-terrain: ended at zoom ${cam.zoom.toFixed(2)}, pitch ${cam.pitch.toFixed(1)}, bearing ${cam.bearing.toFixed(1)}; ${late.waiting} of ${late.frames} frames of the way in had a tile still loading`);
+      await page.waitForTimeout(300);
+    },
   },
   change: {
     setup: (page) => page.waitForFunction(() => !!window.__strataCompare),

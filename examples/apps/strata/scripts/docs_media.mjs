@@ -23,7 +23,7 @@ export const BUDGET = { clip: 1_500_000, image: 250_000, total: 20_000_000 };
 export const CLIPS = [
   { id: "basin-to-pad", step: "reg-zoom", alt: "The map zooms down to one pad, and the geometry stays sharp at every level" },
   { id: "complex-polygon", step: "reg-complex", alt: "Two parcels of public land are clicked on the map of New Mexico: Cibola National Forest is outlined with its card, then the dissolved BLM surface polygon, the largest, is outlined across the whole state" },
-  { id: "3d-terrain", step: "ras-terrain", alt: "The steep ground of Lease B in 3D, turning slowly, with the aerial photo draped over the elevation" },
+  { id: "3d-terrain", step: "ras-terrain", alt: "Lease B's steep ground in 3D: the map tilts to its steepest, then moves in slowly over the slopes near the wells, with the aerial photo draped over the elevation" },
   { id: "change", step: "ras-change", alt: "A swipe handle moves across Lease A between two aerial flights and uncovers the new ground" },
   { id: "methane", step: "ras-methane", alt: "The map moves to methane plumes seen from space, with the wells and pads near each one" },
   { id: "replay", step: "tel-replay", alt: "Recorded gauge readings arrive and light each gauge on the map as its row lands" },

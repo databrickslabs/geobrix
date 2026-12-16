@@ -75,6 +75,12 @@ describe("the facts of the Strata docs pages", () => {
     expect(facts.topics.find((t) => t.slug === "telemetry")!.calls.map((c) => c.name)).toContain("variant_get");
   });
 
+  test("the breadth of the Agent is counted from the manifest and the Genie space's lists, not typed", () => {
+    expect(facts.breadth).toEqual({ ucFunctions: inputs.breadth.uc_functions, ucRaster: inputs.breadth.uc_raster, genieFunctions: inputs.breadth.strata_functions, genieGeobrix: inputs.breadth.gbx_attached });
+    expect(facts.breadth.ucRaster).toBeGreaterThan(0);
+    expect(facts.breadth.ucFunctions).toBeGreaterThanOrEqual(facts.breadth.ucRaster);
+  });
+
   test("every clip, diagram and the hero name a step of the talk, and the clips carry their posters", () => {
     for (const c of facts.clips) {
       const t = facts.topics.find((x) => x.slug === c.topic)!;

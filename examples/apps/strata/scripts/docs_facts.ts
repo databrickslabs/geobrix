@@ -9,7 +9,7 @@ import { countOf, fmtBytes, fmtCount } from "../client/src/scale/model";
 import { classLabel } from "../client/src/scale/ScaleViews";
 import { sumSteps, totalSeconds } from "../server/timing";
 import { TILE_SOURCES } from "../server/tiles/types";
-import { chipOf, extractAll, loadFunctionIndex, sourceKey, type FnIndex, type SourceEntry } from "./extract_sources.mjs";
+import { breadthOf, chipOf, extractAll, loadFunctionIndex, sourceKey, type FnIndex, type SourceEntry } from "./extract_sources.mjs";
 import { APP_DIR, CLIP, CLIPS, DIAGRAMS, FACTS_FILE, HERO, IMG_URL, MEDIA_URL, REPO_ROOT, SHOT } from "./docs_media.mjs";
 import { slug } from "./slug.mjs";
 
@@ -25,6 +25,7 @@ export interface Inputs {
   summary: Row[];
   stats: Row[];
   fnIndex: FnIndex;
+  breadth: ReturnType<typeof breadthOf>;
   sources: Record<string, SourceEntry>;
 }
 
@@ -41,7 +42,7 @@ export function readInputs(appDir: string = APP_DIR, repoRoot: string = REPO_ROO
   const acts = (parse(readFileSync(path.join(appDir, "content/acts.yaml"), "utf8")) as { acts: ActY[] }).acts;
   const fx = (name: string) => JSON.parse(readFileSync(path.join(appDir, "fixtures/queries", `${name}.json`), "utf8"));
   const fnIndex = loadFunctionIndex({ repoRoot, appDir });
-  return { acts, timings: fx("tile_timings"), summary: fx("scale_summary"), stats: fx("scale_stats"), fnIndex, sources: extractAll(acts, { root: repoRoot, fnIndex }) };
+  return { acts, timings: fx("tile_timings"), summary: fx("scale_summary"), stats: fx("scale_stats"), fnIndex, breadth: breadthOf({ repoRoot }), sources: extractAll(acts, { root: repoRoot, fnIndex }) };
 }
 
 export function buildDocsFacts(i: Inputs) {
@@ -100,6 +101,7 @@ export function buildDocsFacts(i: Inputs) {
     dataInPlay,
     telemetry: { rows: fmtCount(Number(raw.rows)), table: "telemetry_raw" },
     talk: { topics: i.acts.length, steps: i.acts.reduce((k, a) => k + a.steps.length, 0), critical: minutes(total.critical), full: minutes(total.full) },
+    breadth: { ucFunctions: i.breadth.uc_functions, ucRaster: i.breadth.uc_raster, genieFunctions: i.breadth.strata_functions, genieGeobrix: i.breadth.gbx_attached },
     engines,
     enginesMeasured: stamps.length ? day(new Date(Math.max(...stamps)).toISOString()) : "",
     clips: CLIPS.map((c) => {

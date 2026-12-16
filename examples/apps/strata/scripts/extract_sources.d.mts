@@ -26,6 +26,7 @@ export function extractAll(
   opts: { root: string; readFile?: (path: string) => string; strict?: boolean; highlight?: (code: string, lang: string) => string | undefined; fnIndex?: FnIndex },
 ): Record<string, SourceEntry>;
 export function loadFunctionIndex(o: { repoRoot: string; appDir: string }): FnIndex;
+export function breadthOf(o: { repoRoot: string; readFile?: (path: string) => string }): { uc_functions: number; uc_raster: number; strata_functions: number; gbx_attached: number };
 export function chipOf(name: string, index: FnIndex): { name: string; side: "geobrix" | "databricks"; href: string } | null;
 export function functionsIn(code: string, lang: string, index: FnIndex): string[];
 export const SQL_TOKENS: Record<string, string>;

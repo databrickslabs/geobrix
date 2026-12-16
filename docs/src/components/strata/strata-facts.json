@@ -871,6 +871,12 @@
     "critical": "33 min",
     "full": "39 min"
   },
+  "breadth": {
+    "ucFunctions": 235,
+    "ucRaster": 155,
+    "genieFunctions": 6,
+    "genieGeobrix": 2
+  },
   "engines": [
     {
       "source": "volume",

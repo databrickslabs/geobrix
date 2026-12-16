@@ -7,7 +7,7 @@ import { ENGINE_NAMES, fallbackSetting, fetchEngineState, reasonWords, useFallba
 import { FallbackPrompt } from "./FallbackPrompt";
 import { fmtMs, fmtTiles } from "../panels/format";
 import { retryDelayMs, waitKind, WAITABLE, worthAsking, type EngineWait } from "./promptWords";
-import { telemetry, type ViewCounts } from "./telemetry";
+import { telemetry, type Unserved, type ViewCounts } from "./telemetry";
 
 // The time is the point of the badge: written in a unit that fits (`694 ms`, `1.03 s`, `1.2 min`), so it is never cut.
 const msText = (v: number | null, cached = 0): string => (v === null ? (cached > 0 ? "no tiles read yet" : "no tiles yet") : `p50 ${fmtMs(v)}`);
@@ -42,7 +42,7 @@ export function EngineBadge({
   /** Read from another engine. */
   onSwitch?: (s: TileSource) => void;
   /** Ask again for the tilesets that were slow or failed. */
-  onRetry?: (tilesets: string[]) => void;
+  onRetry?: (tilesets: string[], tiles: Unserved[]) => void;
   /** What an engine is doing now (the app's `/api/engines/state`); null when it cannot say. */
   getState?: (source: TileSource) => Promise<EngineStateName | null>;
 }) {
@@ -135,7 +135,7 @@ export function EngineBadge({
     }
     const t = window.setTimeout(() => {
       attempt.current += 1;
-      onRetry(waitable.split(","));
+      onRetry(waitable.split(","), gaps.filter((g) => WAITABLE.has(g.reason)));
       setAsks((n) => n + 1);
     }, retryDelayMs(attempt.current));
     return () => window.clearTimeout(t);

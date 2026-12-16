@@ -392,7 +392,7 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
         </div>
       )}
       <MapLegend entries={entries} tileSource={tileSource} foot={photoUnder && !covered ? PHOTO_BASEMAP_LABEL : undefined} collapsed={collapsed} onCollapse={collapse} onReset={() => setHidden(() => [])} onToggle={(id) => setHidden((h) => (h.includes(id) ? h.filter((x) => x !== id) : [...h, id]))} />
-      {visible && <EngineBadge source={tileSource} onSwitch={onTileSource} onRetry={(ids) => controller?.retryTiles?.(ids)} />}
+      {visible && <EngineBadge source={tileSource} onSwitch={onTileSource} onRetry={(ids, tiles) => controller?.retryTiles?.(ids, tiles)} />}
       {past && (
         <p className="map-window-note" role="note" data-window-note>
           {WINDOW_NOTE}

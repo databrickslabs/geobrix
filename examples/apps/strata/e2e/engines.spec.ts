@@ -200,14 +200,8 @@ test("a starting warehouse: the chip says what DBSQL is waiting on, counts the s
     await page.request.get("/dev/warehouse?reset=1");
     await page.request.get("/dev/engine?dbsql=120");
     await page.request.post("/api/admin/cache/clear");
-    // running, with some tiles served and others not yet: the plain words
-    await expect(chip).toHaveText(/^DBSQL: (\d+ tiles? still slow|ready, all tiles served)$/, { timeout: 60_000 });
-    // the rest land as the engine's own tiles (the map's retry does not reach the basin's vector tiles of the fixture)
-    await page.evaluate(() => {
-      const t = (window as unknown as { __strataTelemetry: { unserved(s: string): { tileset: string; key: string }[]; record(s: Record<string, unknown>): void } }).__strataTelemetry;
-      for (const g of t.unserved("dbsql")) t.record({ requested: "dbsql", servedBy: "dbsql", fallback: null, ms: 40, tileset: g.tileset, key: g.key });
-    });
-    await expect(chip).toHaveText("DBSQL: ready, all tiles served");
+    // the map asks again for every tile that timed out, the basin's vector tiles with the rest, and they all land: ready
+    await expect(chip).toHaveText("DBSQL: ready, all tiles served", { timeout: 90_000 });
     await expect(chip).toHaveAttribute("data-state", "served");
   } finally {
     await page.request.get("/dev/warehouse?reset=1");

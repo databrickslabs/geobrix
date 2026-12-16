@@ -232,7 +232,7 @@ describe("the chips", () => {
     expect(chip("q9")!.textContent).toContain("~55 s");
     expect(chip("q1")!.textContent).toBe(`${byId("q1").label} live gauges`);
     expect(chip("q2")!.textContent).toBe(byId("q2").label);
-    expect(container.querySelector('[role="group"]')?.getAttribute("aria-label")).toBe("Questions to ask the Agent");
+    expect(container.querySelector('[role="group"]')?.getAttribute("aria-label")).toBe("Questions to ask the Genie Agent");
   });
 
   test("a click puts the question in the box and asks it, as a new conversation", async () => {

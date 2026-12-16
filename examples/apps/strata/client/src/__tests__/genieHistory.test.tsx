@@ -55,6 +55,24 @@ test("a click on an earlier question shows its answer and its place again, with 
   expect([...container.querySelectorAll("button.agent-earlier")].map((b) => b.textContent)).toEqual(["question 2"]);
 });
 
+test("after a Clear the answer in view is offered too, and a click puts it back on the map with no Genie call", async () => {
+  const ask = vi.fn(async (q: string) => answerOf(Number(q.slice(-1))));
+  mount(<GenieConversation stepId="reg-zoom" ask={ask} />);
+  await act(async () => genieDock.ask("question 1", { all, stepId: "reg-zoom", ask }));
+  await flush();
+  expect(container.querySelectorAll("button.agent-earlier")).toHaveLength(0);
+  const sorted = genieDock.get().sorted;
+  await act(async () => answerStore.hide());
+  await flush();
+  const offered = [...container.querySelectorAll<HTMLButtonElement>("button.agent-earlier")];
+  expect(offered.map((b) => b.textContent)).toEqual(["question 1"]);
+  await act(async () => offered[0].click());
+  await flush();
+  expect(ask).toHaveBeenCalledTimes(1);
+  expect(answerStore.get()!.sorted).toBe(sorted);
+  expect(container.querySelectorAll("button.agent-earlier")).toHaveLength(0);
+});
+
 test("a chip's question is listed by its chip's label; nothing is offered while a question is out", async () => {
   let finish: (a: GenieAnswer) => void = () => undefined;
   const ask = vi.fn(() => new Promise<GenieAnswer>((r) => (finish = r)));

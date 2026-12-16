@@ -93,13 +93,13 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
   // One question at a time. A follow-up continues the conversation of the question before it; any other question opens a new one.
   const submit = (text = question, follows?: string) => void genieDock.ask(text, { follows, all, stepId, bounds: viewBounds?.() ?? undefined, ask });
   const ask1 = (q: AgentQuestion) => submit(q.text, q.follows);
-  // The answers before the one in view, newest first: a click shows one again from memory.
-  const earlier = s.history.map((h, i) => ({ h, i })).filter(({ h }) => h.answer !== s.answer);
+  // The answers before the one in view, newest first: a click shows one again from memory. The one in view is offered too once it has places the map no longer shows (a Clear, the layer's x).
+  const earlier = s.history.map((h, i) => ({ h, i })).filter(({ h }) => h.answer !== s.answer || (s.sorted !== null && !mine));
 
   return (
     <div className="agent" data-state={phase}>
       {chips.length > 0 && (
-        <div className="agent-questions" role="group" aria-label="Questions to ask the Agent">
+        <div className="agent-questions" role="group" aria-label="Questions to ask the Genie Agent">
           <span className="field-label">Ask one of these</span>
           {chips.map((q) => {
             const noGauges = lacksGauges(q, gauges);
@@ -126,7 +126,7 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
       )}
       <div className="card agent-ask">
         <label className="field">
-          <span className="field-label">Ask Genie</span>
+          <span className="field-label">Ask Genie Agent</span>
           <textarea ref={box} rows={3} value={question} onChange={(e) => genieDock.setDraft(e.target.value)} />
         </label>
         <div className="btn-row">

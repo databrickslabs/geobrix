@@ -458,8 +458,10 @@ const flyIn = ({ end, ms }) =>
 
 /** The 3D terrain clip's camera: the tilt the button reaches, where the camera ends (the lease, along the line the camera looks) and how long the way in takes. */
 const TERRAIN_PITCH = 75;
-const TERRAIN_END = { center: [-103.833, 31.8985], zoom: 14.8 };
-const TERRAIN_EASE = 6200;
+const TERRAIN_END = { center: [-103.8165, 31.8938], zoom: 15.0 };
+const TERRAIN_EASE = 6800;
+/** The most times the way in is flown before the recording: each flight leaves the page holding more of what the next one reads (a long close path needs a few). */
+const TERRAIN_REHEARSALS = 6;
 /** The step the 3D terrain clip is on, and the tile sources whose tiles its camera asks for. */
 const TERRAIN_STEP = "ras-terrain";
 const CLIP_SOURCES = ["naip", "naip_aoi_s", "terrain", "vector_basin"];
@@ -509,8 +511,8 @@ const MOMENTS = {
       // The map keeps the tiles it has left behind for about five levels of zoom; this path crosses nine, and a tile it let go is read again (from the page's own
       // cache, but decoded again, a few frames late). For the length of the clip every source keeps what the whole path asks for.
       await page.evaluate((ids) => {
-        for (const id of ids) window.__strataMap.style.tileManagers[id]._maxTileCacheZoomLevels = 16;
-      }, CLIP_SOURCES);
+        for (const id of ids) if (window.__strataMap.style.tileManagers[id]) window.__strataMap.style.tileManagers[id]._maxTileCacheZoomLevels = 16;
+      }, [...CLIP_SOURCES, "basemap"]);
       // The pointer waits in the sky, off the map's features, until the press.
       const tilt = await page.getByRole("button", { name: "Tilt up" }).boundingBox();
       await page.mouse.move(tilt.x - 260, 130);
@@ -568,7 +570,7 @@ const MOMENTS = {
         const rehearsal = await page.evaluate(flyIn, { end, ms: TERRAIN_EASE });
         await mapStill(page);
         if (!rehearsal.waiting) break;
-        if (attempt === 3) throw new Error(`3d-terrain: ${rehearsal.waiting} of ${rehearsal.frames} frames of the way in still wait on a tile after ${attempt} rehearsals (frames ${rehearsal.late.join(", ")})`);
+        if (attempt === TERRAIN_REHEARSALS) throw new Error(`3d-terrain: ${rehearsal.waiting} of ${rehearsal.frames} frames of the way in still wait on a tile after ${attempt} rehearsals (frames ${rehearsal.late.join(", ")})`);
       }
       // Back to the opening view, as the step draws it; the tiles the way in needed stay held by the page.
       await page.evaluate((v) => window.__strataMap.jumpTo(v), start);
@@ -587,8 +589,8 @@ const MOMENTS = {
       await page.mouse.move(box.x - 260, 130, { steps: 3 });
       await page.waitForTimeout(350);
       const late = await page.evaluate(flyIn, { end, ms: TERRAIN_EASE });
-      const cam = await page.evaluate(() => ({ zoom: window.__strataMap.getZoom(), pitch: window.__strataMap.getPitch(), bearing: window.__strataMap.getBearing() }));
-      console.log(`3d-terrain: ended at zoom ${cam.zoom.toFixed(2)}, pitch ${cam.pitch.toFixed(1)}, bearing ${cam.bearing.toFixed(1)}; ${late.waiting} of ${late.frames} frames of the way in had a tile still loading`);
+      const cam = await page.evaluate(() => ({ center: window.__strataMap.getCenter().toArray(), zoom: window.__strataMap.getZoom(), pitch: window.__strataMap.getPitch(), bearing: window.__strataMap.getBearing() }));
+      console.log(`3d-terrain: ended at ${cam.center.map((c) => c.toFixed(4))}, zoom ${cam.zoom.toFixed(2)}, pitch ${cam.pitch.toFixed(1)}, bearing ${cam.bearing.toFixed(1)}; ${late.waiting} of ${late.frames} frames of the way in had a tile still loading`);
       await page.waitForTimeout(300);
     },
   },

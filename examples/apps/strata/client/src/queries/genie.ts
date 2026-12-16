@@ -24,7 +24,6 @@ export type GenieEvent =
   | { type: "error"; error: string; code?: string }
   | { type: string };
 
-/** One statement's result as Genie sent it: the columns with their types, every value as text, and what the manifest says of the size. */
 /** What a later question may say of the map it is asked from: the layers in view, the view's bounds and the lease chosen. Sent only when set; nothing sets it yet. */
 export interface MapContext {
   layers: string[];
@@ -32,6 +31,7 @@ export interface MapContext {
   lease?: string;
 }
 
+/** One statement's result as Genie sent it: the columns with their types, every value as text, and what the manifest says of the size. */
 export interface GenieResult {
   statementId?: string;
   columns: { name: string; type_name?: string }[];

@@ -81,7 +81,7 @@ export function MapLegend({ entries, tileSource = "volume", foot, collapsed, onC
                   <span className="lg-note lg-focus" data-focus={`${e.focus.n}/${e.focus.of}`}>
                     focused by Genie Agent ({e.focus.n} of {e.focus.of}) ·{" "}
                     {onClear && (
-                      <button type="button" className="lg-clear" onClick={onClear}>
+                      <button type="button" className="lg-clear" aria-label="Clear the Genie Agent focus" onClick={onClear}>
                         Clear
                       </button>
                     )}

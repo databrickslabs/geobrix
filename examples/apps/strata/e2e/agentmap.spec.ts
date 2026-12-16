@@ -74,6 +74,8 @@ test("a wells answer focuses the wells of a step that draws them, falls back to 
   await expect(page.locator(".agent-places")).toHaveText("Focused on the map: Wells, 16 of 16 rows.");
   // A theme switch makes the layers again; the focus is drawn again over them.
   await page.getByRole("button", { name: "Switch to light theme" }).click();
+  // The light canvas is the map made again: wait for it, so the poll below cannot pass on the focus of the old draw.
+  await expect(surface(page)).toHaveAttribute("data-basemap", "light");
   await expect.poll(() => attr(page, "data-focus")).toBe("wells:16");
   // The legend switches the wells off: the same rows are drawn as the temporary layer, and come back as the focus.
   await wells.locator("button.lg-toggle").click();

@@ -734,6 +734,8 @@ export const createMapController: ControllerFactory = async (container, initial)
   function syncFocus(): void {
     if (!loaded) return;
     if (focusShown && focusShown.focus === focus && focusShown.theme === drawTheme) return;
+    // No focus, and none drawn: there is nothing to take off (every draw comes here, and most have no answer).
+    if (!focus && !focusShown && focusDimmed.length === 0) return mark();
     removeFocusLayers();
     const plan = focus ? focusPlan(focus, drawTheme, (id) => (map.getLayer(id) ? map.getFilter(id) : undefined)) : null;
     // A focus on a layer whose style layers are not on the map yet waits: the draw that adds them comes back here (applyHidden).

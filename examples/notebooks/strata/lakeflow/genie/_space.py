@@ -11,7 +11,7 @@ HERO_AOI_WKT = "POLYGON((-103.86 31.98, -103.82 31.98, -103.82 32.02, -103.86 32
 ESCARPMENT_AOI_WKT = "POLYGON((-103.86 31.88, -103.82 31.88, -103.82 31.92, -103.86 31.92, -103.86 31.88))"
 
 # the question of the agent act, as the app asks it: for each of the two leases, and for the whole basin. The basin question is the one the app's
-# Agent panel starts with (Q3): it reads only the change tables, so a workspace that has not run the telemetry replay still gets rows
+# Agent dock starts with (Q3): it reads only the change tables, so a workspace that has not run the telemetry replay still gets rows
 STEEP_QUESTION = "Which watersheds have wells on slopes over 10% and gauges that are falling?"
 QUESTIONS = {
     "hero": "New pads on Lease A: basin floor since 2012 with no well within 100 m, and how far is each from the nearest pipeline?",

@@ -180,11 +180,11 @@ export interface Explainer {
   lead: string;
   /** Why each engine does its job, by engine id (`dbsql`, `rt`, `lakebase`): the engine panel shows them. */
   why?: Record<string, string>;
-  /** The id of the question the agent panel starts with: its text is what the box holds. A list is read in order and the first question whose chip shows is the start, so `[q12, q3]` starts with the scale question where the scale tier is built and with q3 elsewhere. */
+  /** The id of the question the Agent dock starts with: its text is what the box holds. A list is read in order and the first question whose chip shows is the start, so `[q12, q3]` starts with the scale question where the scale tier is built and with q3 elsewhere. */
   start?: string | string[];
   /** A second question the presenter can click to put in the box, and a note on what its answer should be. `{lease}` in the prompt is the name of the lease on the switch. */
   followup?: { label: string; prompt: string; note: string };
-  /** The questions the agent panel offers as chips. */
+  /** The questions the Agent dock offers as chips. */
   questions?: AgentQuestion[];
   claims?: Claim[];
   /** The scenario step's text: the example, the two areas, the one line on other businesses, and a line for each act after this one (each jumps to it). */

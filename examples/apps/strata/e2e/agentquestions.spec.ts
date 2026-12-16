@@ -263,7 +263,7 @@ async function genieHeld(page: Page): Promise<{ release: () => void; posted: Pos
   return { release, posted };
 }
 
-test("while Genie is slow the panel counts the seconds, and an answer that comes at 140 s is still shown", async ({ page }) => {
+test("while Genie is slow the dock counts the seconds, and an answer that comes at 140 s is still shown", async ({ page }) => {
   const w = watch(page);
   await page.clock.install();
   const { release } = await genieHeld(page);

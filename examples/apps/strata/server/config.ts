@@ -154,7 +154,7 @@ export function normalizeHost(host: string | undefined): string | undefined {
 /**
  * How long the Genie plugin waits for one answer, in ms. Its default is 120 s and a live answer takes up to about 130 s, so the plugin would
  * end the stream with TIMEOUT first. A streamed response on Databricks Apps is cut at 300 s (the platform's guide for apps; the Apps documentation gives no figure), so this stays just under it: a Genie that hangs
- * still ends with the plugin's own TIMEOUT message, not a cut stream. The panel's hard stop (`GENIE_WAIT_MS`, 300 s) is the backstop.
+ * still ends with the plugin's own TIMEOUT message, not a cut stream. The dock's hard stop (`GENIE_WAIT_MS`, 300 s) is the backstop.
  */
 export const GENIE_TIMEOUT_MS = 290_000;
 

@@ -451,14 +451,14 @@ agent-genie:
   lead: One question in plain language. It works because the columns are typed and the catalog carries the meaning.
   hood:
     why: "Lets a land or compliance analyst ask a lease question in plain language and check the SQL behind the answer."
-    flow: { in: "121 column comments and 7 attached functions over typed tables of wells, pads, pipelines and change polygons.", runs: "Genie writes SQL over those tables and runs it on the SQL warehouse; the panel starts with a ranking of lease-sized cells (22 s), and the new-ground question has a raster follow-up (47 s).", stored: "Nothing new: Genie reads the governed tables (121 commented columns), and keeps the question with its SQL in the conversation.", reaches: "The panel calls the Genie conversation API and shows the answer beside the SQL that produced it, as a table or, when its rows have places, on the map over relief from {tile sources}." }
+    flow: { in: "121 column comments and 7 attached functions over typed tables of wells, pads, pipelines and change polygons.", runs: "Genie writes SQL over those tables and runs it on the SQL warehouse; the dock starts with a ranking of lease-sized cells (22 s), and the new-ground question has a raster follow-up (47 s).", stored: "Nothing new: Genie reads the governed tables (121 commented columns), and keeps the question with its SQL in the conversation.", reaches: "The dock calls the Genie conversation API and shows the answer beside the SQL that produced it, as a table or, when its rows have places, on the map over relief from {tile sources}." }
     headline: "Ask in plain language"
     sentence: "Genie writes the SQL over typed, commented tables and shows its query beside the answer."
     side: databricks
     icon: chat
     facts: [{ v: "121", l: "comments set" }, { v: "7", l: "functions attached" }, { v: "22 s", l: "scale-cells question", size: "patches" }, { v: "47 s", l: "farthest-pad follow-up", size: "patches" }]
     docs: https://docs.databricks.com/aws/en/genie/
-  # The chip the agent panel starts with, by id; its text is the one in the box, and the presenter can edit it. A list is read in order and the first chip
+  # The chip the Agent dock starts with, by id; its text is the one in the box, and the presenter can edit it. A list is read in order and the first chip
   # that shows wins: q12 (the scale tier's) where the scale tier is built, else q3, so the last must be a question of the static tables (no `needs`, no `tier`),
   # because a gauge question answers only where the telemetry replay has run.
   start: [q12, q3]

@@ -2,7 +2,7 @@
 // events, read with `connectSSE` of `@databricks/appkit-ui`, the same call genie_map makes.
 import { connectSSE } from "@databricks/appkit-ui/js";
 
-/** The events of the plugin's stream, as far as the agent panel reads them. */
+/** The events of the plugin's stream, as far as the Agent dock reads them. */
 export type GenieEvent =
   | { type: "message_start"; conversationId: string; messageId: string; spaceId: string }
   | { type: "status"; status: string }
@@ -71,7 +71,7 @@ const CODE = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/;
 /** Statuses of a message that ended without an answer. */
 const FAILED = new Set(["FAILED", "CANCELLED"]);
 
-/** How long the panel waits for Genie: a live answer takes 60 to 130 s, so this is well past the slowest and still ends. The server's wait (`GENIE_TIMEOUT_MS`) is a little shorter, so its own TIMEOUT arrives first. */
+/** How long the dock waits for Genie: a live answer takes 60 to 130 s, so this is well past the slowest and still ends. The server's wait (`GENIE_TIMEOUT_MS`) is a little shorter, so its own TIMEOUT arrives first. */
 export const GENIE_WAIT_MS = 300_000;
 
 /**

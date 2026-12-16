@@ -839,7 +839,7 @@ acts:
           - target: genie-agent
             tab: Genie Agent
             headline: "The Agent is one plugin"
-            sentence: "The app server reaches the Genie Agent through one AppKit plugin, so the panel never holds a workspace token."
+            sentence: "The app server reaches the Genie Agent through one AppKit plugin, so the dock never holds a workspace token."
             side: databricks
             icon: chat
             facts: [{ v: "1", l: "AppKit plugin" }, { v: "SSE", l: "answer stream" }, { v: "1", l: "Genie space" }]

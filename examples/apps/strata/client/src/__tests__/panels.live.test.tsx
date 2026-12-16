@@ -342,7 +342,7 @@ describe("the engine panel", () => {
 const SQUARE: [number, number][] = [[-103.7, 31.9], [-103.65, 31.9], [-103.65, 31.95], [-103.7, 31.95]];
 const DRAWN_WKT = "POLYGON((-103.7 31.9, -103.65 31.9, -103.65 31.95, -103.7 31.95, -103.7 31.9))";
 
-describe("the agent panel", () => {
+describe("the Agent dock", () => {
   const answer = { sql: "SELECT 1 AS a", text: "Five wells.", columns: ["well_id", "slope_pct"], rows: [["w1", "14.2"], ["w2", null]] as (string | null)[][] };
 
   test("starts with the question of the story, asks it, and shows the table", async () => {

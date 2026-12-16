@@ -154,4 +154,4 @@ variables:
   warehouse_id:
     description: "SQL warehouse id the app queries (injected as the sql-warehouse-id app resource)"
   genie_space_id:
-    description: "Genie space id the agent panel asks (injected as the genie-space-id app resource)"
+    description: "Genie space id the Agent dock asks (injected as the genie-space-id app resource)"

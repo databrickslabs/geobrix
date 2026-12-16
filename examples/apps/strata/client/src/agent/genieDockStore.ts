@@ -159,7 +159,7 @@ class GenieDockStore {
 
 export const genieDock = new GenieDockStore();
 
-/** For tests: forget the last answer (the name the Agent panel's tests knew). */
+/** For tests: forget the last answer (the name the old Agent panel's tests knew). */
 export function resetAgent(): void {
   genieDock.reset();
 }

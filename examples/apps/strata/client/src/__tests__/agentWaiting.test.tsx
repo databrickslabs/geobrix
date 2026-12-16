@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// While a question waits for Genie the Agent panel counts the seconds and says what Genie reports, so the presenter can narrate a slow answer;
+// While a question waits for Genie the Agent dock counts the seconds and says what Genie reports, so the presenter can narrate a slow answer;
 // the clock is faked, so a 140 s answer takes no time.
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";

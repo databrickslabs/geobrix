@@ -25,6 +25,13 @@ export type GenieEvent =
   | { type: string };
 
 /** One statement's result as Genie sent it: the columns with their types, every value as text, and what the manifest says of the size. */
+/** What a later question may say of the map it is asked from: the layers in view, the view's bounds and the lease chosen. Sent only when set; nothing sets it yet. */
+export interface MapContext {
+  layers: string[];
+  bounds: [number, number, number, number];
+  lease?: string;
+}
+
 export interface GenieResult {
   statementId?: string;
   columns: { name: string; type_name?: string }[];
@@ -131,7 +138,7 @@ export function summarize(events: GenieEvent[]): GenieAnswer {
 /** The stream reader of `@databricks/appkit-ui`, as far as the panel uses it: a seam, so a test can stand in a fake. */
 export type ConnectSse = (options: {
   url: string;
-  payload: { content: string; conversationId?: string };
+  payload: { content: string; conversationId?: string; context?: MapContext };
   onMessage: (message: { id: string; data: string }) => Promise<void>;
   onError: (error: unknown) => void;
   signal?: AbortSignal;
@@ -147,6 +154,8 @@ export interface AskOptions {
   onStatus?: (status: string) => void;
   /** Continue this conversation (a follow-up question); left out, the question opens a new one. */
   conversationId?: string;
+  /** The map the question is asked from (room for a later version): left out, the question is its words alone, as the recordings hold it. */
+  context?: MapContext;
   /** The longest the question waits for its answer, in ms (default `GENIE_WAIT_MS`); a test gives a short one. */
   waitMs?: number;
 }
@@ -161,7 +170,7 @@ export function waitingNote(statusWords: string | null, elapsedMs: number): stri
  * twice would be a second question). It reports a connection that failed, such as a space that is not connected. A question
  * that is still unanswered after `waitMs` is stopped and answers TIMEOUT; so does a stream that ended with no answer (a proxy cut it).
  */
-export async function askGenie(question: string, { connect = connectSSE as ConnectSse, signal, onStatus, conversationId, waitMs = GENIE_WAIT_MS }: AskOptions = {}): Promise<GenieAnswer> {
+export async function askGenie(question: string, { connect = connectSSE as ConnectSse, signal, onStatus, conversationId, context, waitMs = GENIE_WAIT_MS }: AskOptions = {}): Promise<GenieAnswer> {
   const events: GenieEvent[] = [];
   let failure: unknown;
   // The hard stop: it ends a Genie that hangs, whatever the server and the proxy do.
@@ -178,7 +187,7 @@ export async function askGenie(question: string, { connect = connectSSE as Conne
     await connect({
       url: "/api/genie/default/messages",
       // A new question sends only its words, so a recording of it still matches; a follow-up adds the conversation it continues.
-      payload: conversationId ? { content: question, conversationId } : { content: question },
+      payload: { content: question, ...(conversationId ? { conversationId } : {}), ...(context ? { context } : {}) },
       maxRetries: 0,
       timeout: waitMs,
       signal: stop.signal,

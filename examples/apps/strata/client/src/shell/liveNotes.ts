@@ -8,6 +8,9 @@ export interface LiveNote {
   lang: string;
 }
 
+/** The notes of the Genie Agent (the SQL of its last answer): they belong to every step where its dock is, not to one step. */
+export const GENIE_NOTES = "genie-agent";
+
 const notes = new Map<string, LiveNote>();
 const listeners = new Set<() => void>();
 let version = 0;

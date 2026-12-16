@@ -5,7 +5,7 @@ import { HoodIcon } from "./HoodIcon";
 import { chipsFor, componentsOf, entriesFor, functionNamesFor } from "./hood";
 import { FLOW_ROWS, SIDES, type HoodCard } from "./hoodCard";
 import { TILE_SOURCES_IN_WORDS } from "./Footer";
-import { useLiveNotes } from "./liveNotes";
+import { GENIE_NOTES, useLiveNotes } from "./liveNotes";
 import { sourceKey, type FnChip, type SourceEntry } from "./sources";
 import type { Explainer, Step } from "./types";
 
@@ -97,7 +97,10 @@ export function Drawer({ open, onClose, step, explainer, sources, chips = {}, ta
   useEffect(() => setCodeFirst(false), [view, open]);
   const folded = allFns.length > FOLD + 1 && !allShown;
   const fns = folded ? allFns.slice(0, FOLD) : allFns;
-  const notes = useLiveNotes(step.id);
+  const own = useLiveNotes(step.id);
+  // The Genie Agent's SQL is in the drawer of any step where its dock is (the map in view), whichever step the question was asked on.
+  const genie = useLiveNotes(GENIE_NOTES);
+  const notes = step.kind === "map" || (step.kind === "panel" && !!step.over_map) ? [...own, ...genie] : own;
   const live = view === null ? notes : [];
   const rendered = entries.some((e) => e.src?.rendered);
   // The code of the card: what the app made while it ran (Genie's SQL), then the entries' files. One shows at a time, so it has the room.

@@ -1,7 +1,9 @@
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { AOIS, aoiChoice, currentDrawn, drawnAoi } from "../aoi";
 import { explainers } from "../data";
 import type { PanelProps } from "../registry";
+import { answerStore } from "../map/answerStore";
+import { placesNote, placesOf } from "../map/answerPlaces";
 import { askGenie, type GenieAnswer } from "../queries/genie";
 import { hasScaleTier } from "../scale/model";
 import { useScale } from "../scale/context";
@@ -22,11 +24,13 @@ export function statusText(s: string): string {
 }
 
 /** The last question and its answer, kept while the app runs: stepping away and back shows the same answer, and the drawer's SQL still belongs to it. */
-const held: { question: string | null; answer: GenieAnswer | null; error: string | null; conversationId: string | null; opener: string | null } = { question: null, answer: null, error: null, conversationId: null, opener: null };
+const held: { question: string | null; answer: GenieAnswer | null; error: string | null; conversationId: string | null; opener: string | null; onMap: boolean } = { question: null, answer: null, error: null, conversationId: null, opener: null, onMap: false };
 
 /** For tests: forget the last answer. */
 export function resetAgent(): void {
   held.question = held.answer = held.error = held.conversationId = held.opener = null;
+  held.onMap = false;
+  answerStore.hide();
   setLiveNote(STEP, "genie-sql", null);
 }
 
@@ -43,6 +47,12 @@ export function leaseQuestion(template: string, leaseName: string): string {
 /** The questions the panel offers as chips, in the talk's order; those of the scale tier only where it is built. */
 export function chipQuestions(all: AgentQuestion[], scale: boolean): AgentQuestion[] {
   return all.filter((q) => q.tier !== "scale" || scale);
+}
+
+/** The count line under the table: the rows shown, and of how many when Genie cut the answer. */
+export function rowsNote(a: Pick<GenieAnswer, "rows" | "totalRows" | "truncated">): string {
+  const shown = a.rows.length === 1 ? "1 row" : `${a.rows.length} rows`;
+  return a.truncated && a.totalRows ? `First ${shown} of ${a.totalRows}` : shown;
 }
 
 /** The question a text is, when it is one of the chips' (typed or filled: the words decide). */
@@ -64,6 +74,19 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
   const [status, setStatus] = useState<string | null>(null);
   const [answer, setAnswer] = useState<GenieAnswer | null>(held.answer);
   const [error, setError] = useState<string | null>(held.error);
+  // Where the answer is seen: the table (the panel is wide), or the map (the panel is a column over it). The presenter chooses; an answer never flips the view by itself.
+  const [onMap, setOnMap] = useState(held.onMap);
+  const places = useMemo(() => (answer && !answer.error ? placesOf(answer) : null), [answer]);
+  const mapped = onMap && places !== null;
+  useEffect(() => {
+    if (!mapped || !places) return;
+    answerStore.show(places);
+    return () => answerStore.hide();
+  }, [mapped, places]);
+  const choose = (on: boolean) => {
+    held.onMap = on;
+    setOnMap(on);
+  };
 
   // The Ask button and the chips are off while a question is out, so there is only ever one. A follow-up continues the conversation of the
   // question before it; any other question opens a new one.
@@ -73,6 +96,7 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
     setStatus(null);
     setError(null);
     setAnswer(null);
+    choose(false);
     held.question = text;
     held.answer = held.error = null;
     setLiveNote(STEP, "genie-sql", null);
@@ -105,7 +129,7 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
   };
 
   return (
-    <div className="agent" data-state={phase}>
+    <div className={`agent${mapped ? " is-on-map" : ""}`} data-state={phase}>
       {chips.length > 0 && (
         <div className="agent-questions" role="group" aria-label="Questions to ask the Agent">
           <span className="field-label">Ask one of these</span>
@@ -133,6 +157,19 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
           <button type="button" className="btn btn-primary" disabled={phase === "asking" || !question.trim()} onClick={() => void submit()}>
             {phase === "asking" ? "Asking…" : "Ask"}
           </button>
+          {answer && !answer.error && answer.columns.length > 0 && (
+            <button
+              type="button"
+              className="btn agent-view"
+              data-view={mapped ? "map" : "table"}
+              aria-pressed={mapped}
+              disabled={!places}
+              data-tip={places ? (mapped ? "Show table\nThe answer as rows, in the wide layout" : `Show on map\n${placesNote(places)}`) : "No places in this answer\nIts rows carry no coordinates, shape, cell or id the map knows"}
+              onClick={() => choose(!mapped)}
+            >
+              {mapped ? "Show table" : "Show on map"}
+            </button>
+          )}
           {answer?.sql && <span className="chip" title="Press U for under the hood">SQL in the drawer (U)</span>}
         </div>
         {followup && !drawn && (
@@ -181,7 +218,12 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
                 </tbody>
               </table>
             </div>
-            <p className="panel-note">{answer.rows.length === 0 ? "No rows: nothing matches." : `${answer.rows.length} rows`}</p>
+            <p className="panel-note">{answer.rows.length === 0 ? "No rows: nothing matches." : rowsNote(answer)}</p>
+            {answer.rows.length > 0 && (
+              <p className="panel-note agent-places" data-places={places ? places.placed : 0}>
+                {places ? placesNote(places) : "No places in this answer: its rows carry no coordinates, shape, cell or id the map knows."}
+              </p>
+            )}
           </>
         ) : (
           <p className="agent-empty">{phase === "asking" ? "Waiting for the answer…" : phase === "done" ? "No rows: nothing matches." : "The answer table appears here."}</p>

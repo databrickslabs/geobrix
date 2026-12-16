@@ -1,0 +1,212 @@
+// @vitest-environment jsdom
+// The Agent's answer on the map: the toggle in the panel, what it publishes, how the map stage draws and frames it, and its entry in the legend.
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { StrataCtx, type StrataContext } from "../context";
+import { LAYER_DEFS, DATA_LEGEND, DRAWN_PARTS } from "../map/layers";
+import { legendEntries } from "../map/legend";
+import { ANSWER_STEP, answerStore } from "../map/answerStore";
+import { placesOf } from "../map/answerPlaces";
+import type { MapController } from "../map/controller";
+import { EMPTY_FRAME } from "../map/liveGauges";
+import { MapStage } from "../map/MapStage";
+import { PanelStep } from "../shell/Stage";
+import { Agent, resetAgent } from "../panels/Agent";
+import type { QueryClient } from "../queries/client";
+import type { GenieAnswer } from "../queries/genie";
+import { ScaleCtx } from "../scale/context";
+import { EMPTY_SCALE } from "../scale/model";
+import { acts } from "../data";
+
+(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root;
+let container: HTMLElement;
+beforeEach(() => {
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  resetAgent();
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  answerStore.hide();
+});
+const flush = async () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+const click = async (el: Element | null | undefined) => {
+  await act(async () => (el as HTMLElement).click());
+  await flush();
+};
+const ctx = (): StrataContext => ({ queries: { run: async () => ({ rows: [], source: "live" }) } as QueryClient, guard: { requestId: 1 }, tileSource: "volume", gauges: { frame: EMPTY_FRAME, error: null, source: null } });
+const mount = (node: ReactNode) => act(() => root.render(<ScaleCtx.Provider value={EMPTY_SCALE}><StrataCtx.Provider value={ctx()}>{node}</StrataCtx.Provider></ScaleCtx.Provider>));
+const chip = (id: string) => container.querySelector<HTMLButtonElement>(`button[data-question="${id}"]`);
+const toggle = () => container.querySelector<HTMLButtonElement>("button.agent-view");
+
+const WELLS: GenieAnswer = { sql: "SELECT 1", text: "ok", columns: ["well_id", "lon", "lat"], rows: [["w1", "-103.5", "32.1"], ["w2", "-103.4", "32.2"]] };
+const COUNTS: GenieAnswer = { sql: "SELECT 1", text: "ok", columns: ["owner", "wells"], rows: [["BLM", "22828"]] };
+
+describe("the toggle in the Agent panel", () => {
+  test("is absent before an answer, and with places it reads Show on map, then Show table", async () => {
+    mount(<Agent overMap={false} ask={async () => WELLS} />);
+    expect(toggle()).toBeNull();
+    await click(chip("q7"));
+    expect(toggle()!.textContent).toBe("Show on map");
+    expect(toggle()!.disabled).toBe(false);
+    expect(toggle()!.getAttribute("aria-pressed")).toBe("false");
+    expect(answerStore.get()).toBeNull();
+    // an answer never flips the view itself: the presenter chooses
+    expect(container.querySelector(".agent")!.classList.contains("is-on-map")).toBe(false);
+
+    await click(toggle());
+    expect(toggle()!.textContent).toBe("Show table");
+    expect(toggle()!.getAttribute("aria-pressed")).toBe("true");
+    expect(container.querySelector(".agent")!.classList.contains("is-on-map")).toBe(true);
+    expect(answerStore.get()!.places.placed).toBe(2);
+    expect(answerStore.get()!.places.role).toBe("lonlat");
+
+    await click(toggle());
+    expect(toggle()!.textContent).toBe("Show on map");
+    expect(answerStore.get()).toBeNull();
+    // the rows are the table's all the while
+    expect(container.querySelectorAll(".agent-table tbody tr")).toHaveLength(2);
+  });
+
+  test("with no places in the answer it is disabled and says why, and the line under the table says so", async () => {
+    mount(<Agent overMap={false} ask={async () => COUNTS} />);
+    await click(chip("q6"));
+    expect(toggle()!.disabled).toBe(true);
+    expect(toggle()!.getAttribute("data-tip")).toContain("No places in this answer");
+    expect(container.querySelector(".agent-places")!.textContent).toContain("No places in this answer");
+    expect(answerStore.get()).toBeNull();
+  });
+
+  test("says how much of the answer is on the map under the table", async () => {
+    mount(<Agent overMap={false} ask={async () => WELLS} />);
+    await click(chip("q7"));
+    expect(container.querySelector(".agent-places")!.textContent).toBe("All 2 rows are on the map.");
+    expect(container.querySelector(".agent-places")!.getAttribute("data-places")).toBe("2");
+  });
+
+  test("a new question puts the panel back to the table; leaving the step takes the answer off the map; coming back puts it on again", async () => {
+    let n = 0;
+    mount(<Agent overMap={false} ask={async () => (n++ === 0 ? WELLS : COUNTS)} />);
+    await click(chip("q7"));
+    await click(toggle());
+    expect(answerStore.get()).not.toBeNull();
+    // stepping away: the panel is unmounted, and no other step draws the answer
+    mount(<div />);
+    expect(answerStore.get()).toBeNull();
+    // stepping back: the same answer, still chosen for the map
+    mount(<Agent overMap ask={async () => COUNTS} />);
+    expect(container.querySelector(".agent")!.classList.contains("is-on-map")).toBe(true);
+    expect(answerStore.get()!.places.placed).toBe(2);
+    // a question of the presenter's: the table again
+    await click(chip("q6"));
+    expect(answerStore.get()).toBeNull();
+    expect(container.querySelector(".agent")!.classList.contains("is-on-map")).toBe(false);
+  });
+});
+
+describe("the step's layout", () => {
+  const step = acts.flatMap((a) => a.steps).find((s) => s.id === ANSWER_STEP)!;
+  const topic = acts.find((a) => a.steps.includes(step))!;
+
+  test("the Agent step is wide, with no layers and no view, and no step of the talk is over the map for it", () => {
+    expect(step.layout).toBe("wide");
+    expect(step.over_map).toBeFalsy();
+    expect(step.layers ?? []).toEqual([]);
+    expect(step.view).toBeUndefined();
+  });
+
+  test("the panel takes the over-map layout, not the wide one, while the answer is on the map", () => {
+    const html = (overMap: boolean) => {
+      act(() => root.render(<PanelStep act={topic} step={step} reveal={0} overMap={overMap} />));
+      return container.querySelector("section.stage-panel")!.className;
+    };
+    expect(html(false)).toContain("is-wide");
+    expect(html(false)).not.toContain("over-map");
+    expect(html(true)).toContain("over-map");
+    expect(html(true)).not.toContain("is-wide");
+  });
+});
+
+describe("the legend entry", () => {
+  test("is a layer of its own, drawn on the deck, that the legend can switch", () => {
+    expect(LAYER_DEFS.answer).toBeDefined();
+    expect(DATA_LEGEND).toContain("answer");
+    expect(DRAWN_PARTS.answer).toEqual(["deck:answer"]);
+    const [e] = legendEntries(["answer"], { theme: "dark", zoom: 8, tilesets: {}, answerShapes: ["point", "outline"] });
+    expect(e.label).toBe("Genie's answer");
+    expect(e.toggle).toBe(true);
+    expect(e.drawn).toEqual(["deck:answer"]);
+    expect(e.swatches.map((s) => s.kind)).toEqual(["point", "fill"]);
+    expect(legendEntries(["answer"], { theme: "light", zoom: 8, tilesets: {}, answerShapes: ["outline"] })[0].swatches.map((s) => s.kind)).toEqual(["fill"]);
+  });
+});
+
+describe("the map stage", () => {
+  const places = placesOf({ columns: WELLS.columns, rows: WELLS.rows })!;
+  function fake() {
+    const calls = { answer: [] as unknown[], moves: [] as { view: { fit?: { bounds: number[]; maxZoom?: number } }; padding: unknown }[], hidden: [] as string[][] };
+    const controller: MapController = {
+      apply: () => undefined,
+      setGauges: () => undefined,
+      setAnswer: (p) => void calls.answer.push(p),
+      moveTo: (view, _jump, padding) => void calls.moves.push({ view, padding }),
+      setHiddenLayers: (ids) => void calls.hidden.push(ids),
+      resize: () => undefined,
+      destroy: () => undefined,
+    };
+    return { calls, factory: async () => controller };
+  }
+  const loader = { load: async (ids: string[]) => ({ ids, tilesets: {}, wells: [] }) };
+  const draw = (f: ReturnType<typeof fake>, answer: { places: typeof places; n: number } | null) =>
+    act(async () => root.render(<MapStage view={{ center: [0, 0], zoom: 5 }} layers={[]} tileSource="volume" requestId={1} loader={loader} visible dimmed={false} answer={answer} createController={f.factory} reducedMotion={() => true} />));
+
+  test("draws the places while the answer is shown, frames them once for each show, and clears them when it is taken off", async () => {
+    const f = fake();
+    await draw(f, null);
+    expect(f.calls.answer).toEqual([null]);
+    await draw(f, { places, n: 1 });
+    expect(f.calls.answer.at(-1)).toBe(places);
+    const fits = f.calls.moves.filter((m) => m.view.fit);
+    expect(fits).toHaveLength(1);
+    const [w, s, e, n] = fits[0].view.fit!.bounds;
+    // the box holds the places, with some air round them
+    expect(w).toBeLessThanOrEqual(-103.5);
+    expect(e).toBeGreaterThanOrEqual(-103.4);
+    expect(s).toBeLessThanOrEqual(32.1);
+    expect(n).toBeGreaterThanOrEqual(32.2);
+    // a re-render of the same show does not fly again; a new show does
+    await draw(f, { places, n: 1 });
+    expect(f.calls.moves.filter((m) => m.view.fit)).toHaveLength(1);
+    await draw(f, { places, n: 2 });
+    expect(f.calls.moves.filter((m) => m.view.fit)).toHaveLength(2);
+    await draw(f, null);
+    expect(f.calls.answer.at(-1)).toBeNull();
+  });
+
+  test("a single place is framed with room round it, not as a point", async () => {
+    const f = fake();
+    const one = placesOf({ columns: ["lon", "lat"], rows: [["-103.5", "32"]] })!;
+    await draw(f, { places: one, n: 1 });
+    const [w, s, e, n] = f.calls.moves.find((m) => m.view.fit)!.view.fit!.bounds;
+    expect(e - w).toBeGreaterThan(0.0199);
+    expect(n - s).toBeGreaterThan(0.0199);
+  });
+
+  test("lists the answer in the legend, and a click on its entry turns the deck part off", async () => {
+    const f = fake();
+    await draw(f, { places, n: 1 });
+    const entry = container.querySelector<HTMLElement>('.map-legend li[data-layer="answer"]')!;
+    expect(entry.textContent).toContain("Genie's answer");
+    expect(entry.textContent).toContain("A place the answer names");
+    expect(container.querySelector(".map-legend")!.getAttribute("data-hidden-count")).toBeNull();
+    await click(entry.querySelector("button.lg-toggle"));
+    expect(container.querySelector('.map-legend li[data-layer="answer"]')!.getAttribute("data-hidden")).toBe("1");
+    // the part is named for the controller: the map hides it
+    expect(f.calls.hidden.at(-1)).toContain("deck:answer");
+  });
+});

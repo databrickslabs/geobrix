@@ -155,6 +155,12 @@ export interface FakeGenieAnswer {
   text: string;
   columns: string[];
   rows: string[][];
+  /** The type of a column where it is not a STRING (a geometry column is `GEOMETRY`), by column name. */
+  types?: Record<string, string>;
+  /** Further statements of the answer (the Agent API writes several): each with its own SQL, columns and rows. */
+  more?: { sql: string; columns: string[]; rows: string[][] }[];
+  /** Genie declined: text only, no query. */
+  declined?: boolean;
 }
 
 /**
@@ -222,46 +228,257 @@ const BASIN_ANSWER: FakeGenieAnswer = {
   ],
 };
 
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// The twelve questions of the chips. Each answer has the columns and values of what the Strata space returned when the question was validated (the shapes differ:
+// coordinates, a circle, a box, cell ids, ids with no place, counts), so the map of an answer is tried against every kind. A value is text, as the statement API sends it.
+
+const STRATA = "geospatial_docs.strata";
+const metricsMore = (wkt: string) => ({ sql: `SELECT metric, round(value, 2) AS value, unit FROM ${STRATA}.aoi_raster_stats('${wkt}')`, columns: ["metric", "value", "unit"], rows: [["slope_gt_10pct_acres", "56.22", "acre"], ["disturbed_acres", "111.42", "acre"], ["mean_slope_pct", "1.07", "pct"], ["min_elevation_m", "744.05", "m"], ["max_elevation_m", "761.75", "m"], ["mean_elevation_m", "751.23", "m"]] });
+const answer = (a: Partial<FakeGenieAnswer> & Pick<FakeGenieAnswer, "title" | "text" | "columns" | "rows" | "sql">): FakeGenieAnswer => ({ description: a.title, ...a });
+
+/** A circle of `km` round a point, as the space's own SQL writes one: `st_astext` of a buffer, 32 vertices. */
+function circleWkt(lon: number, lat: number, km: number): string {
+  const ring = Array.from({ length: 33 }, (_, i) => {
+    const t = ((i % 32) / 32) * 2 * Math.PI;
+    return `${(lon + (km / (111.32 * Math.cos((lat * Math.PI) / 180))) * Math.cos(t)).toFixed(6)} ${(lat + (km / 110.57) * Math.sin(t)).toFixed(6)}`;
+  });
+  return `POLYGON((${ring.join(",")}))`;
+}
+function boxWkt(lon: number, lat: number, km: number): string {
+  const dx = km / 2 / (111.32 * Math.cos((lat * Math.PI) / 180));
+  const dy = km / 2 / 110.57;
+  const [w, s, e, n] = [lon - dx, lat - dy, lon + dx, lat + dy].map((v) => v.toFixed(6));
+  return `POLYGON((${w} ${s},${e} ${s},${e} ${n},${w} ${n},${w} ${s}))`;
+}
+
+const GAUGE_CIRCLE = circleWkt(-103.00599, 31.36681, 2);
+const FARTHEST_BOX = boxWkt(-103.7564, 31.85516, 1);
+
+const WELLS_NEAR_PIPELINE: string[][] = [
+  ["NM-0CA21ECA-C229-49A6-8534-1E12C1637C11", "NM", "-103.49206", "33.24767", "220.74", ""],
+  ["NM-1B6F2C8B-745F-461A-93F1-AF15B3503F57", "NM", "-103.47875", "33.26935", "215.99", ""],
+  ["NM-24B7D0D2-C223-414E-9710-0DE64350866B", "NM", "-103.47571", "33.28115", "132.66", ""],
+  ["NM-3A040F3E-42BF-46C9-8DCF-9959C7B2BB68", "NM", "-103.62489", "33.15813", "216.32", ""],
+  ["NM-47E0C5F5-4B28-4231-8929-5EA3FFA607DF", "NM", "-103.49317", "33.2515", "65.39", ""],
+  ["NM-5C12E5C4-8332-4C15-BA2C-5CCF18FF19D2", "NM", "-103.57817", "33.30237", "60.38", ""],
+  ["NM-5F923064-8507-492D-BD85-C34AFE896591", "NM", "-103.60877", "33.05882", "349.52", ""],
+  ["NM-78DF5109-C2CC-4C9F-9082-637CF3128DAA", "NM", "-103.4835", "33.25878", "361.72", ""],
+  ["NM-7C09BF0D-489C-49CE-A923-19B1F185927D", "NM", "-103.48779", "33.25473", "214.09", ""],
+  ["NM-8489C2F3-6394-4AA0-B884-0774B34F654F", "NM", "-103.57384", "33.30964", "101.76", ""],
+  ["NM-927B45AB-BD3C-47FD-87B2-F986FBFA92D4", "NM", "-103.60018", "33.04838", "479.51", ""],
+  ["NM-A894A387-9A34-46C2-AD95-600A30E7CF94", "NM", "-104.1081", "32.96593", "332.81", "3809.57"],
+  ["NM-AD75DD41-7C80-4CCA-9C80-2D378323D956", "NM", "-103.59117", "33.2479", "456.5", ""],
+  ["NM-CB6E49EE-7056-44B3-9D54-7E7FA538C057", "NM", "-103.63465", "33.13181", "156.39", ""],
+  ["TX-1330689", "TX", "-102.75093", "30.91828", "30.77", ""],
+  ["TX-1409382", "TX", "-102.77016", "30.9322", "330.23", "3193.66"],
+];
+
+const RASTER_FILES: string[][] = [
+  ["dem_10m", "dem", "", "10.0", "EPSG:26913", "-104.9025", "30.5814", "-102.7448", "32.9193"],
+  ["slope_pct_10m", "slope", "", "10.0", "EPSG:26913", "-104.9025", "30.5814", "-102.7448", "32.9193"],
+  ["nlcd_basin_5070", "nlcd", "", "30.0", "EPSG:5070", "-105.1567", "30.4513", "-102.6088", "33.0442"],
+  ["image_nm_m_3210357_se_13_060_20220530", "naip", "2022", "0.6", "EPSG:26913", "-103.8956", "31.9967", "-103.8713", "32.046"],
+  ["image_nm_m_3210358_se_13_060_20220519", "naip", "2022", "0.6", "EPSG:26913", "-103.816", "31.997", "-103.7838", "32.0453"],
+  ["image_nm_m_3210358_sw_13_060_20220530", "naip", "2022", "0.6", "EPSG:26913", "-103.879", "31.9967", "-103.8082", "32.0459"],
+  ["image_tx_m_3110301_ne_13_060_20220530", "naip", "2022", "0.6", "EPSG:26913", "-103.8961", "31.9548", "-103.871", "32.0029"],
+  ["image_tx_m_3110302_ne_13_060_20220519", "naip", "2022", "0.6", "EPSG:26913", "-103.8158", "31.954", "-103.7844", "32.0033"],
+  ["image_tx_m_3110302_nw_13_060_20220530", "naip", "2022", "0.6", "EPSG:26913", "-103.8787", "31.9542", "-103.808", "32.0033"],
+  ["image_nm_m_3210357_se_13_030_20240502", "naip", "2024", "0.3", "EPSG:26913", "-103.8956", "31.9985", "-103.8733", "32.046"],
+];
+
+const TOP_CELLS: string[][] = [
+  ["c-2591_798", "Loving", "8", "138", "1", "163", "101.44"],
+  ["c-2585_786", "Ward", "8", "117", "344", "67", "119.02"],
+  ["c-2584_785", "Ward", "8", "113", "1", "75", "104.16"],
+  ["c-2592_799", "Loving", "8", "111", "15", "144", "252.66"],
+  ["c-2591_799", "Loving", "8", "110", "5", "173", "176.22"],
+  ["c-2590_793", "Loving", "8", "110", "34", "122", "107.01"],
+  ["c-2592_798", "Loving", "8", "109", "12", "138", "164.39"],
+  ["c-2585_789", "Ward", "8", "100", "2", "100", "80.01"],
+  ["c-2589_795", "Loving", "8", "99", "1", "77", "75.52"],
+  ["c-2586_786", "Ward", "8", "96", "75", "53", "82.69"],
+];
+
+/** The new pads with no well within 100 m: every `is_pad` patch of the change table that has none, as the question's answer lists them (392 of them), nearest well first. */
+function padRows(fixtures: string): string[][] {
+  const rows = readJson<{ id: string; acres: number; first_year: number; last_year: number; nearest_well_m: number; has_well_100m: boolean; is_pad: boolean }[]>(path.join(fixtures, "queries/change_polygons.json"));
+  return rows
+    .filter((r) => r.is_pad && !r.has_well_100m)
+    .map((r) => [r.id, r.id.includes("escarpment") ? "escarpment" : "pad_window", String(r.acres), String(r.first_year), String(r.last_year), String(r.nearest_well_m)])
+    .sort((a, b) => Number(a[5]) - Number(b[5]));
+}
+
+/** What the fake Genie answers to each of the twelve questions of the chips, by the words of the question. Null for a question that is none of them. */
+export function questionAnswer(question: string, fixtures: string): FakeGenieAnswer | null {
+  const q = question.toLowerCase();
+  if (q.includes("2 km circle")) {
+    return answer({
+      title: "A 2 km circle round the lowest falling gauge",
+      text: "The ground within 2 km of the gauge is flat, low and lightly disturbed. The gauge is the falling one with the lowest latest reading, 0.23.",
+      sql: `WITH g AS (SELECT gauge_id, value, ts, geom FROM ${STRATA}.gauges_latest WHERE trend = 'falling' ORDER BY value LIMIT 1) SELECT gauge_id, value, st_x(geom) AS lon, st_y(geom) AS lat, st_astext(st_buffer(geom, 2000)) AS circle_wkt FROM g`,
+      columns: ["gauge_id", "value", "lon", "lat", "circle_wkt"],
+      rows: [["USGS-08437710", "0.23", "-103.00599", "31.36681", GAUGE_CIRCLE]],
+      more: [metricsMore("POLYGON((...))")],
+    });
+  }
+  if (q.includes("compare lease a and lease b")) {
+    return answer({
+      title: "Lease A vs Lease B raster stats",
+      text: "Lease B (Pecos breaks) has more relief. Its mean slope is 4.24% against 1.42% for Lease A (basin floor).",
+      sql: `SELECT CASE aoi_name WHEN 'hero' THEN 'Lease A: basin floor' WHEN 'escarpment' THEN 'Lease B: Pecos breaks' END AS lease, round(max(CASE WHEN metric='mean_slope_pct' THEN value END), 2) AS mean_slope_pct FROM ${STRATA}.aoi_raster_stats_preset GROUP BY aoi_name`,
+      columns: ["lease", "min_elevation_m", "max_elevation_m", "elevation_range_m", "mean_slope_pct", "disturbed_acres"],
+      rows: [["Lease A: basin floor", "896.95", "967.26", "70.31", "1.42", "283.78"], ["Lease B: Pecos breaks", "832.93", "891.87", "58.94", "4.24", "339.37"]],
+    });
+  }
+  if (q.includes("new ground been cleared since 2012")) {
+    const rows = padRows(fixtures);
+    return answer({
+      title: "New pads with no well within 100 m, ranked by distance to the nearest pipeline",
+      text: `I found ${rows.length} new pads across the Lease A and Lease B change windows that have no well record within 100 m.`,
+      sql: `SELECT id, window_name, acres, first_year, last_year, nearest_well_m FROM ${STRATA}.change_polygons WHERE is_pad AND NOT has_well_100m`,
+      columns: ["id", "window_name", "acres", "first_year", "last_year", "nearest_well_m"],
+      rows,
+    });
+  }
+  if (q.includes("pad farthest from a pipeline")) {
+    return answer({
+      title: "Ground around the farthest pad",
+      text: "The pad farthest from a pipeline is chg_escarpment_0775, 6,360.68 m away. A 1 km box centred on it covers about 247 acres.",
+      sql: `SELECT id, st_astext(g) AS box_wkt, round(st_area(st_transform(g, 5070))) AS box_m2 FROM ${STRATA}.change_polygons`,
+      columns: ["id", "box_wkt", "box_m2"],
+      rows: [["chg_escarpment_0775", FARTHEST_BOX, "1000459"]],
+      more: [metricsMore("POLYGON((...))")],
+    });
+  }
+  if (q.includes("a stream gauge that is falling")) {
+    return answer({
+      title: "Watersheds with steep wells and falling gauges",
+      text: "Three HUC-12 watersheds in the basin have at least one well on a slope of 10% or more and at least one falling stream gauge. Chalk Bluff Draw-Pecos River has the most steep wells (4).",
+      sql: `SELECT huc12, watershed, gauges_falling, wells_total, wells_steep, round(max_slope_pct, 1) AS max_slope_pct FROM ${STRATA}.steep_wells_by_watershed(10) WHERE wells_steep > 0 ORDER BY wells_steep DESC`,
+      columns: ["huc12", "watershed", "gauges_falling", "wells_total", "wells_steep", "max_slope_pct"],
+      rows: [["130600111001", "Chalk Bluff Draw-Pecos River", "1", "1082", "4", "21.4"], ["130700070903", "Hackberry Lake-Pecos River", "1", "892", "2", "12.5"], ["130600111109", "Outlet Black River", "1", "490", "1", "10.9"]],
+    });
+  }
+  if (q.includes("active wells sit on texas university lands")) {
+    return answer({
+      title: "Active wells on trust land and on federal land",
+      text: "10,435 distinct active wells sit on University Lands or NM State Trust land, against 23,694 on federal land.",
+      sql: `SELECT owner_class, state, count(DISTINCT well_id) AS active_wells FROM ${STRATA}.wells JOIN ${STRATA}.silver_public_land ON st_intersects(geom, geom) GROUP BY ALL`,
+      columns: ["owner_class", "state", "active_wells"],
+      rows: [["NM State Trust", "NM", "8477"], ["NM State Trust", "TX", "2"], ["University Lands", "TX", "1956"], ["BLM", "NM", "22826"], ["BLM", "TX", "2"], ["Other federal", "NM", "867"]],
+    });
+  }
+  if (q.includes("within 500 m of a pipeline")) {
+    return answer({
+      title: "Active wells near a pipeline, far from roads",
+      text: "42 active wells are within 500 m of a pipeline and more than 3 km from any road. I used the whole basin, since you didn't name a lease.",
+      sql: `SELECT well_id, state, round(st_x(geom), 5) AS lon, round(st_y(geom), 5) AS lat, round(pipeline_m, 2) AS pipeline_m, round(road_m, 2) AS nearest_road_m FROM near_pipe`,
+      columns: ["well_id", "state", "lon", "lat", "pipeline_m", "nearest_road_m"],
+      rows: WELLS_NEAR_PIPELINE,
+    });
+  }
+  if (q.includes("which stream gauges are falling")) {
+    return answer({
+      title: "Falling gauges with HUC-12 watershed",
+      text: "Four stream gauges have a falling trend. The table gives each gauge's newest reading and the HUC-12 watershed it sits in.",
+      sql: `SELECT g.gauge_id, g.ts, round(g.value, 2) AS value, w.huc, w.name AS watershed FROM ${STRATA}.gauges_latest g LEFT JOIN ${STRATA}.silver_watersheds w ON st_intersects(w.geom, g.geom) AND w.huc_level = 12 WHERE g.trend = 'falling'`,
+      columns: ["gauge_id", "ts", "value", "huc", "watershed"],
+      rows: [["USGS-08399500", "2026-12-15T07:01:06.314Z", "123.0", "130600111001", "Chalk Bluff Draw-Pecos River"], ["USGS-08405450", "2026-12-15T07:01:08.116Z", "9.31", "130600111108", "Jurnigan Draw-Black River"], ["USGS-08406000", "2026-12-15T07:01:08.416Z", "7.66", "130600111109", "Outlet Black River"], ["USGS-08437710", "2026-12-15T07:01:10.519Z", "0.23", "130700070903", "Hackberry Lake-Pecos River"]],
+    });
+  }
+  if (q.includes("public landowner holds the most acres")) {
+    return answer({
+      title: "Acres within 1 km of pipeline by owner",
+      text: "The Bureau of Land Management holds about 473,304 acres within 1 km of a pipeline, nearly double the next landowner.",
+      sql: `SELECT owner_class, owner_name, round(st_area(st_union_agg(g)) / 4046.86, 2) AS acres_within_1km FROM parts GROUP BY owner_class, owner_name ORDER BY acres_within_1km DESC`,
+      columns: ["owner_class", "owner_name", "acres_within_1km"],
+      rows: [["BLM", "BLM", "473303.71"], ["NM State Trust", "Common Schools", "256156.88"], ["University Lands", "University of Texas System (Permanent University Fund)", "92783.61"], ["TX PSF (GLO)", "Permanent School Fund", "20714.91"], ["Other federal", "USBR", "5744.92"]],
+    });
+  }
+  if (q.includes("ten highest active wells")) {
+    return { title: "", description: "", sql: "", text: "I can't give you this list because the data has no way to read ground elevation for each well.", columns: [], rows: [], declined: true };
+  }
+  if (q.includes("which raster files do we have")) {
+    return answer({
+      title: "Rasters: coverage, pixel size, CRS",
+      text: "There are 21 registered rasters: 18 NAIP aerial images, a 10 m elevation model, a 10 m slope grid and a 30 m land-cover grid.",
+      sql: `SELECT name, kind, vintage, round(res_m, 2) AS pixel_size_m, crs, round(st_xmin(footprint), 4) AS west, round(st_ymin(footprint), 4) AS south, round(st_xmax(footprint), 4) AS east, round(st_ymax(footprint), 4) AS north FROM ${STRATA}.rasters`,
+      columns: ["name", "kind", "vintage", "pixel_size_m", "crs", "west", "south", "east", "north"],
+      rows: RASTER_FILES,
+    });
+  }
+  if (q.includes("lease-sized cells hit the most asset classes")) {
+    return answer({
+      title: "Top lease-sized cells in Loving and Ward",
+      text: "76 cells in Loving and Ward hit all 8 asset classes. The table below shows the top 10 of those 76.",
+      sql: `SELECT cell_id, county, classes_hit, wells_active, buildings, storage_tanks, round(pipeline_km, 2) AS pipeline_km FROM ${STRATA}.scale_screened('aoi_s', 10)`,
+      columns: ["cell_id", "county", "classes_hit", "wells_active", "buildings", "storage_tanks", "pipeline_km"],
+      rows: TOP_CELLS,
+    });
+  }
+  return null;
+}
+
 /** The question of the story is basin-wide; the one that names a lease ("Lease A: basin floor", "Lease B: Pecos breaks") is the follow-up. */
-export function fakeGenieAnswer(question: string): FakeGenieAnswer {
+export function fakeGenieAnswer(question: string, fixtures = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../fixtures")): FakeGenieAnswer {
+  const chip = questionAnswer(question, fixtures);
+  if (chip) return chip;
   if (/\bLease B\b/i.test(question)) return LEASE_B_PADS;
   return /\b(this (AOI|lease)|Lease A)\b/i.test(question) ? LEASE_A_PADS : BASIN_ANSWER;
 }
 
-/** The Genie plugin's route, with a canned answer to each of the two questions, streamed as server-sent events. */
+/**
+ * The events of the Genie plugin's stream for an answer, in the order it sends them: the start, two statuses, the message with its attachments, and a result for
+ * each statement. `total` is what the manifest says the first statement produced when the answer is cut (`rows` then holds only the part Genie sent).
+ */
+export function genieEvents(a: FakeGenieAnswer, o: { conversationId?: string; total?: number } = {}): object[] {
+  const statements = a.declined ? [] : [{ sql: a.sql, columns: a.columns, rows: a.rows }, ...(a.more ?? [])];
+  const conversationId = o.conversationId ?? "c1";
+  return [
+    { type: "message_start", conversationId, messageId: "m1", spaceId: "s1" },
+    { type: "status", status: "FILTERING_CONTEXT" },
+    { type: "status", status: "EXECUTING_QUERY" },
+    {
+      type: "message_result",
+      message: {
+        messageId: "m1",
+        conversationId,
+        spaceId: "s1",
+        status: "COMPLETED",
+        content: "",
+        attachments: [...statements.map((st, i) => ({ attachmentId: `a${i + 1}`, query: { title: a.title, description: a.description, query: st.sql, statementId: `st${i + 1}` } })), { text: { content: a.text } }],
+      },
+    },
+    ...statements.map((st, i) => ({
+      type: "query_result",
+      attachmentId: `a${i + 1}`,
+      statementId: `st${i + 1}`,
+      data: {
+        manifest: {
+          schema: { columns: st.columns.map((name) => ({ name, type_name: (i === 0 ? a.types?.[name] : undefined) ?? "STRING" })) },
+          total_row_count: i === 0 && o.total !== undefined ? o.total : st.rows.length,
+          truncated: i === 0 && o.total !== undefined && o.total > st.rows.length,
+        },
+        result: { data_array: st.rows },
+      },
+    })),
+  ];
+}
+
+/** The Genie plugin's route, with a canned answer to each question, streamed as server-sent events. */
 export function registerFakeGenie(app: express.Application, delayMs = 700): void {
   app.post("/api/genie/default/messages", async (req, res) => {
     const question = String((req.body as { content?: string } | undefined)?.content ?? "");
     const a = fakeGenieAnswer(question);
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache");
-    const send = (e: object) => res.write(`data: ${JSON.stringify(e)}\n\n`);
-    send({ type: "message_start", conversationId: "c1", messageId: "m1", spaceId: "s1" });
-    await wait(delayMs);
-    send({ type: "status", status: "FILTERING_CONTEXT" });
-    await wait(delayMs);
-    send({ type: "status", status: "EXECUTING_QUERY" });
-    await wait(delayMs);
-    send({
-      type: "message_result",
-      message: {
-        messageId: "m1",
-        conversationId: "c1",
-        spaceId: "s1",
-        status: "COMPLETED",
-        content: "",
-        attachments: [{ attachmentId: "a1", query: { title: a.title, description: a.description, query: a.sql, statementId: "st1" } }, { text: { content: a.text } }],
-      },
-    });
-    send({
-      type: "query_result",
-      attachmentId: "a1",
-      statementId: "st1",
-      data: {
-        manifest: { schema: { columns: a.columns.map((name) => ({ name, type_name: "STRING" })) } },
-        result: { data_array: a.rows },
-      },
-    });
+    const events = genieEvents(a);
+    // The start comes at once, the two statuses and the message each after a wait, and the results with the message.
+    for (const [i, e] of events.entries()) {
+      if (i === 1 || i === 2 || i === 3) await wait(delayMs);
+      res.write(`data: ${JSON.stringify(e)}\n\n`);
+    }
     res.end();
   });
 }

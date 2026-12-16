@@ -113,6 +113,15 @@
 .agent-table thead th { white-space: nowrap; }
 .agent-table td { font-variant-numeric: tabular-nums; }
 
+/* The answer on the map: the panel is the column over it, so the cards stack, and what is for asking (the questions, the box) and the rows themselves step aside: the map is the answer. "Show table" brings them back. */
+.agent-view[data-view="map"] { border-color: var(--text-muted); }
+.agent-places { margin: 0; }
+.stage-panel.over-map .agent { grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
+.stage-panel.over-map .agent-result { min-height: 0; }
+.stage-panel.over-map:has(.agent.is-on-map) .panel-lead { display: none; }
+.stage-panel.over-map:has(.agent.is-on-map) .panel-title { font-size: clamp(20px, 1.9vw, 28px); }
+.agent.is-on-map .agent-result .table-wrap, .agent.is-on-map .agent-questions, .agent.is-on-map .agent-ask .field, .agent.is-on-map .agent-followup, .agent.is-on-map .agent-ask .btn-primary { display: none; }
+
 @media (max-width: 1100px) {
   .engines, .agent { grid-template-columns: 1fr; }
   .engine-card { grid-template-columns: 1fr; }

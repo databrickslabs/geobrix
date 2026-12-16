@@ -156,15 +156,39 @@ def emit_fixtures(profile: str, warehouse: str, schema: str) -> None:
         print(f"{name}: {len(rows)} rows")
 
 
+def places_fixtures(profile: str, warehouse: str, schema: str) -> None:
+    """client/src/map/places.json: where each id an answer of the Agent step can name is, so an answer that carries ids and no coordinates still draws.
+
+    The new-pad ids of `change_polygons` and the gauge ids of `gauges_latest` map to [lon, lat]; the HUC-12 codes of `silver_watersheds` to [lon, lat, name].
+    All are the centroid of the geometry, rounded to 5 decimals (about a metre). Three SELECTs. Regenerate when the change task, the gauges or the watersheds are rebuilt;
+    `client/src/__tests__/places.test.ts` holds the file to a size budget and to every id the fixtures name.
+    """
+    pads = run(profile, warehouse, f"SELECT id, st_x(st_centroid(geometry)) AS lon, st_y(st_centroid(geometry)) AS lat FROM {schema}.change_polygons ORDER BY id")
+    hucs = run(profile, warehouse, f"SELECT huc, name, st_x(st_centroid(geom)) AS lon, st_y(st_centroid(geom)) AS lat FROM {schema}.silver_watersheds WHERE huc_level = 12 ORDER BY huc")
+    gauges = run(profile, warehouse, f"SELECT gauge_id, st_x(geom) AS lon, st_y(geom) AS lat FROM {schema}.gauges_latest ORDER BY gauge_id")
+    xy = lambda r: [round(float(r["lon"]), 5), round(float(r["lat"]), 5)]
+    out = {
+        "pads": {r["id"]: xy(r) for r in pads},
+        "huc12": {r["huc"]: [*xy(r), r["name"]] for r in hucs},
+        "gauges": {r["gauge_id"]: xy(r) for r in gauges},
+    }
+    path = ROOT / "client" / "src" / "map" / "places.json"
+    path.write_text(json.dumps(out, separators=(",", ":"), sort_keys=True) + "\n")
+    print(f"places: {len(out['pads'])} pads, {len(out['huc12'])} HUC-12, {len(out['gauges'])} gauges, {path.stat().st_size} bytes")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--only", choices=["all", "scale", "raster", "screening", "scale-change", "registry", "leases", "emit"], default="all", help="emit: only the methane step's queries (run it on the workspace where the plumes are made, with --schema geospatial_catalog.strata); leases: only the wells and the screening report of each preset lease; scale: only the scale tables (fixtures/queries/scale_*.json, bigger_runs.json); raster: only the raster act's tables (change_summary, change_polygons, viewshed_summary, aoi_products)")
+    ap.add_argument("--only", choices=["all", "scale", "raster", "screening", "scale-change", "registry", "leases", "emit", "places"], default="all", help="places: only client/src/map/places.json, the lookup that puts the ids of a Genie answer (new pads, HUC-12 watersheds, gauges) on the map; emit: only the methane step's queries (run it on the workspace where the plumes are made, with --schema geospatial_catalog.strata); leases: only the wells and the screening report of each preset lease; scale: only the scale tables (fixtures/queries/scale_*.json, bigger_runs.json); raster: only the raster act's tables (change_summary, change_polygons, viewshed_summary, aoi_products)")
     ap.add_argument("--profile", required=True)
     ap.add_argument("--warehouse", required=True)
     ap.add_argument("--schema", default="geospatial_docs.strata")
     a = ap.parse_args()
     if a.only == "raster":
         raster_fixtures(a.profile, a.warehouse, a.schema)
+        return
+    if a.only == "places":
+        places_fixtures(a.profile, a.warehouse, a.schema)
         return
     if a.only == "emit":
         emit_fixtures(a.profile, a.warehouse, a.schema)

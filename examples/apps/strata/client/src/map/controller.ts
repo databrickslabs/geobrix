@@ -1,5 +1,5 @@
 import type { Layer } from "@deck.gl/core";
-import { PathLayer, PolygonLayer, ScatterplotLayer, TextLayer } from "@deck.gl/layers";
+import { GeoJsonLayer, PathLayer, PolygonLayer, ScatterplotLayer, TextLayer } from "@deck.gl/layers";
 import { MapboxOverlay } from "@deck.gl/mapbox";
 import * as maplibregl from "maplibre-gl";
 import type { GeoJSONSource, Map as MlMap, RasterTileSource, VectorTileSource } from "maplibre-gl";
@@ -15,12 +15,13 @@ import { fitBoundsAt, type View } from "../shell/types";
 import type { ChangeRow, LayerState, PlumeRow, ScreeningCell, TilesetInfo, ViewshedRow } from "../shared";
 import { BASEMAP_LAYER, BASEMAP_SOURCE, basemapSource, downWarning, Health, makeBasemapProtocol, type BasemapId } from "./basemap";
 import { planCamera, prefersReducedMotion } from "./camera";
+import type { PlaceFeature, Places } from "./answerPlaces";
 import { cellsGeoJson, CELLS_SOURCE, PICK_SOURCE } from "./cells";
 import { assetsGeoJson, ASSETS_SOURCE } from "./plumeAssets";
 import { archiveAlpha, insideRing, visibleAt, type AlphaTile } from "./viewshedSample";
 import { archiveUrl } from "./pmtilesSource";
 import { fallbackSetting } from "./engineState";
-import { cellCard, DEF_OF_SOURCE_LAYER, defOfStyleLayer, gaugeCard, isCellSource, notVisibleCard, padCard, rasterCard, tileCard, viewshedCard, wellCard, type FeatureCard } from "./featureCards";
+import { answerCard, cellCard, DEF_OF_SOURCE_LAYER, defOfStyleLayer, gaugeCard, isCellSource, notVisibleCard, padCard, rasterCard, tileCard, viewshedCard, wellCard, type FeatureCard } from "./featureCards";
 import { liveCamera, zoomText } from "./liveCamera";
 import { anyPulsing, gaugeLayers, PULSE_MS, type GaugeFrame } from "./liveGauges";
 import { windowOutlines } from "./fixtureWindow";
@@ -72,6 +73,8 @@ export interface MapController {
   setCallout?(callout: { text: string; box: [number, number, number, number] } | null): void;
   /** The style layers the legend has turned off: hidden, not removed, so a turn back on is at once. A fake may leave it out. */
   setHiddenLayers?(styleIds: string[]): void;
+  /** The places of the Agent's answer, drawn over the map (null takes them away); a fake may leave it out. */
+  setAnswer?(places: Places | null): void;
   /** The screened cell to outline brightly (null for none); a fake may leave it out. */
   setPickedCell?(cellId: string | null): void;
   /** Where the swipe handle is, as a share of the map's width from the left: the older flight shows to its left. A fake may leave it out. */
@@ -346,6 +349,31 @@ export const createMapController: ControllerFactory = async (container, initial)
       }),
     ];
   }
+  // The places of the Agent's answer, one GeoJSON layer (`deck:answer` in the legend). The data object is kept as it is so deck.gl does not rebuild it on every frame of a zoom.
+  let answer: { type: "FeatureCollection"; features: PlaceFeature[] } | null = null;
+  function answerLayers(): Layer[] {
+    if (!answer || drawnOff("deck:answer")) return [];
+    const [r, g, b] = rgb(PALETTE[drawTheme].lava);
+    const edge: [number, number, number, number] = drawTheme === "light" ? [255, 255, 255, 255] : [249, 247, 244, 255];
+    return [
+      new GeoJsonLayer({
+        id: "answer-features",
+        data: answer as never,
+        pointType: "circle",
+        filled: true,
+        stroked: true,
+        pickable: true,
+        // An area is a light wash with an outline; a place is a dot with a light edge, so it reads on the dark and the light map alike.
+        getFillColor: (f: unknown) => ((f as PlaceFeature).geometry.type.endsWith("Point") ? [r, g, b, 235] : [r, g, b, 56]),
+        getLineColor: (f: unknown) => ((f as PlaceFeature).geometry.type.endsWith("Point") ? edge : [r, g, b, 240]),
+        getLineWidth: (f: unknown) => ((f as PlaceFeature).geometry.type.endsWith("Point") ? 1.2 : 2),
+        lineWidthUnits: "pixels",
+        getPointRadius: 5.5,
+        pointRadiusUnits: "pixels",
+        pointRadiusMinPixels: 4,
+      }),
+    ];
+  }
   /** The names of the two leases, beside their outlines while the map is far enough out that an outline is a mark with no name: "Lease A" and "Lease B". */
   const LEASE_NAMES: Record<string, string> = { hero: "Lease A", escarpment: "Lease B" };
   const LABELS_BELOW_ZOOM = 11.5;
@@ -388,7 +416,7 @@ export const createMapController: ControllerFactory = async (container, initial)
     else delete container.dataset.overview;
     // A layer taken out of the overlay cannot be put back (deck.gl has finalized it): a hidden one stays, with `visible` off.
     const base = [...padLayers.map((l) => (drawnOff("deck:viewshed_pad") ? l.clone({ visible: false }) : l)), ...wellLayers.map((l) => (drawnOff("deck:wells") ? l.clone({ visible: false }) : l))];
-    if (overlayOn) overlay.setProps({ layers: [...base, ...overview, ...drawLayers, ...dots] });
+    if (overlayOn) overlay.setProps({ layers: [...base, ...overview, ...drawLayers, ...dots, ...answerLayers()] });
   }
 
   /** Keeps drawing while a ring is growing, and stops when none is. With reduced motion the ring is drawn once and cleared. */
@@ -811,6 +839,7 @@ export const createMapController: ControllerFactory = async (container, initial)
       if (hit.layer.id === "aoi-wells") return wellCard(hit.object as never);
       if (hit.layer.id === "viewshed-pad") return padCard(hit.object as never);
       if (hit.layer.id === "gauge-dots") return gaugeCard(hit.object as never, Date.now());
+      if (hit.layer.id === "answer-features") return answerCard((hit.object as PlaceFeature).properties);
     }
     // On lifted ground (3D) a query at one pixel finds nothing on a vector layer, so the lookup takes a few pixels around the cursor there.
     const at = (layers: string[]) => (map.getTerrain() ? map.queryRenderedFeatures([[point.x - 3, point.y - 3], [point.x + 3, point.y + 3]], { layers }) : map.queryRenderedFeatures([point.x, point.y], { layers }));
@@ -1027,6 +1056,11 @@ export const createMapController: ControllerFactory = async (container, initial)
     setHiddenLayers(styleIds) {
       hiddenStyle = styleIds;
       applyHidden();
+    },
+    setAnswer(places) {
+      answer = places ? { type: "FeatureCollection", features: places.features } : null;
+      container.dataset.answerPlaces = places ? String(places.features.length) : "";
+      render();
     },
     setPickedCell(cellId) {
       pickedCell = cellId;

@@ -110,8 +110,14 @@ function zoomWords(ls: StyleLayer[]): string | undefined {
 const nameOf = (part?: string, cls?: string): string | undefined => [part, cls].filter(Boolean).join(": ") || undefined;
 
 /** The symbols of a layer a step draws on the deck, with no style layer of its own: the two counties, each in its colour, and the dots of the change polygons. */
-function dataSwatches(def: LayerDef, theme: MapTheme): Swatch[] {
+function dataSwatches(def: LayerDef, theme: MapTheme, answerShapes: readonly ("point" | "outline")[] = ["point"]): Swatch[] {
   const c = PALETTE[theme];
+  // The Agent's answer: a dot for a place with one point, an outlined area for a shape, a box or a cell; one symbol for each kind the answer holds.
+  if (def.id === "answer")
+    return [
+      ...(answerShapes.includes("point") ? [{ kind: "point", color: c.lava, stroke: theme === "light" ? "#ffffff" : "#f9f7f4", radius: 6, label: "A place the answer names" } as Swatch] : []),
+      ...(answerShapes.includes("outline") ? [{ kind: "fill", color: c.lava, opacity: 0.22, outline: c.lava, outlineWidth: 2, label: "An area the answer names" } as Swatch] : []),
+    ];
   if (def.id === "naip2012") return [{ kind: "image", label: "Aerial photo of the older flight, left of the handle" }];
   if (def.id === "viewshed_pad")
     return [
@@ -127,8 +133,8 @@ function dataSwatches(def: LayerDef, theme: MapTheme): Swatch[] {
   ];
 }
 
-function swatchesOf(def: LayerDef, all: StyleLayer[], theme: MapTheme, zoom: number): Swatch[] {
-  if (all.length === 0 && DATA_LEGEND.includes(def.id)) return dataSwatches(def, theme);
+function swatchesOf(def: LayerDef, all: StyleLayer[], theme: MapTheme, zoom: number, answerShapes?: readonly ("point" | "outline")[]): Swatch[] {
+  if (all.length === 0 && DATA_LEGEND.includes(def.id)) return dataSwatches(def, theme, answerShapes);
   const labels = LEGEND_CLASSES[def.id] ?? [];
   const labelsOf = (l: StyleLayer): string[] => LEGEND_CLASSES[l.id] ?? labels;
   const out: Swatch[] = [];
@@ -194,6 +200,8 @@ export interface LegendOptions {
   story?: string[];
   /** The layers that are the ground the step stands on (acts.yaml `context`); a layer in neither list supports the point. */
   context?: string[];
+  /** What the Agent's answer draws on the map (`answer` layer): its dots and its outlined areas each have a symbol. */
+  answerShapes?: readonly ("point" | "outline")[];
 }
 
 const RANK: Record<LayerRole, number> = { story: 0, support: 1, context: 2 };
@@ -223,7 +231,7 @@ export function legendEntries(ids: string[], o: LegendOptions): LegendEntry[] {
     const outOfRange = (all.length > 0 && here.length === 0) || (all.length > 0 && !zoomed && first !== undefined && o.zoom < first);
     // A layer that has no style of its own (a data layer drawn by its own step) has no symbol to show: it is not listed, unless it is building.
     if (present && all.length === 0 && !DATA_LEGEND.includes(id)) continue;
-    const sw = present ? swatchesOf(def, shown, o.theme, o.zoom) : [];
+    const sw = present ? swatchesOf(def, shown, o.theme, o.zoom, o.answerShapes) : [];
     const drawn = DRAWN_PARTS[id] ?? [];
     entries.push({
       id,

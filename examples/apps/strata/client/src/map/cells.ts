@@ -6,6 +6,9 @@ export const CELLS_SOURCE = "screening";
 /** The source of the one cell the presenter picked: drawn over the rest with a bright outline. */
 export const PICK_SOURCE = "screening-pick";
 
+/** The side of a screened cell in degrees (`STEP_DEG` of `serving/scale_screening.py`, the `cell_deg` of the run row): cell `c<i>_<j>` is `i` and `j` times this from the origin. */
+export const CELL_DEG = 0.04;
+
 /** The cell id of a grid column and row: `c<i>_<j>`, as the screening table writes it. */
 export const cellId = (i: number, j: number): string => `c${i}_${j}`;
 
@@ -61,4 +64,14 @@ function optionalCounts(c: ScreeningCell): Record<string, number> {
   const out: Record<string, number> = {};
   for (const k of ["wells_permitted", "powerline_km", "leases"] as const) if (c[k] !== undefined) out[k] = c[k] as number;
   return out;
+}
+
+/** The box of a cell from its id (`c-2591_798`): [west, south, east, north]. Null for text that is not a cell id. */
+export function cellBox(id: string, deg: number = CELL_DEG): [number, number, number, number] | null {
+  const m = /^c(-?\d+)_(-?\d+)$/.exec(id.trim());
+  if (!m) return null;
+  const i = Number(m[1]);
+  const j = Number(m[2]);
+  const round = (v: number) => Math.round(v * 1e6) / 1e6;
+  return [round(i * deg), round(j * deg), round((i + 1) * deg), round((j + 1) * deg)];
 }

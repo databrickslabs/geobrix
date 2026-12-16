@@ -239,6 +239,11 @@ export function gaugeCard(g: GaugePoint, nowMs: number): FeatureCard {
   };
 }
 
+/** The card of a place of the Agent's answer: what the row is called, and up to three of its values. */
+export function answerCard(p: { title: string; facts: [string, string][] }): FeatureCard {
+  return { layer: "answer", title: show(p.title), rows: p.facts.slice(0, 3).map(([l, v]) => ({ l, v: show(v) })) };
+}
+
 /** The def a style layer id belongs to: `strata-surface-fill` is `surface`. */
 export function defOfStyleLayer(id: string): string {
   const m = /^strata-([a-z]+)/.exec(id);

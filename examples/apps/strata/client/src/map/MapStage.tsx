@@ -9,6 +9,7 @@ import { PHOTO_BASEMAP_LABEL, resolveBasemap, underPhoto, type BasemapChoice } f
 import { cacheEpoch } from "../cache/epoch";
 import { recording } from "../recording";
 import { flyRequests } from "./flyRequests";
+import type { AnswerOnMap } from "./answerStore";
 import { frameOf, pastWindow, WINDOW_NOTE } from "./windowNote";
 import { liveCamera } from "./liveCamera";
 import type { FeatureCard } from "./featureCards";
@@ -56,6 +57,8 @@ export interface MapStageProps {
   context?: string[];
   /** Layers the step draws but opens with switched off (acts.yaml `off`): a new step, or coming back to it, starts with these hidden. */
   off?: string[];
+  /** The places of the Agent's answer while the presenter has it on the map: drawn over the layers, listed in the legend, and the camera frames them. */
+  answer?: AnswerOnMap | null;
   /** A seam for tests; the real map is loaded on demand. */
   createController?: ControllerFactory;
   reducedMotion?: () => boolean;
@@ -66,6 +69,8 @@ export interface MapStageProps {
  * Past it the map is as it is drawn, so a frame that is to show the ground has it start there, not at the card's own edge: the card is narrower than its scrim.
  */
 export const SCRIM_FADE = 0.36;
+/** The closest the camera comes to frame an answer: a single pad is seen with its surroundings, not as a speck on the photo. */
+export const ANSWER_MAX_ZOOM = 14;
 
 /** The room the map's frame keeps clear: a margin all round, and on the left the explainer panel when one is over the map: its card and the scrim that fades out beside it. */
 export function framePadding(el: Element | null): Padding {
@@ -92,7 +97,7 @@ const realController: ControllerFactory = (container, initial) => import("./cont
  * The map under every step. It loads the layers a step names, and applies them only if that step is still the
  * current one when the load finishes: the presenter can step past a slow load, and its layers never land.
  */
-export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark", basemap = "gray", requestId, loader, wellsAoi, gauges = null, visible, dimmed, callout, layerSwitch, outlineOnly, story, context, off, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
+export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark", basemap = "gray", requestId, loader, wellsAoi, gauges = null, visible, dimmed, callout, layerSwitch, outlineOnly, story, context, off, answer = null, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
   const host = useRef<HTMLDivElement>(null);
   const [controller, setController] = useState<MapController | null>(null);
   const [applied, setApplied] = useState<LayerState | null>(null);
@@ -202,6 +207,25 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
     if (visible) controller?.resize();
   }, [controller, visible]);
 
+  // The answer of the Agent: its places are drawn while it is on the map, and the camera frames them once for each show, in the room the panel leaves.
+  const answerPlaces = answer?.places ?? null;
+  useEffect(() => {
+    controller?.setAnswer?.(answerPlaces);
+    return () => controller?.setAnswer?.(null);
+  }, [controller, answerPlaces]);
+  const framed = useRef(0);
+  useEffect(() => {
+    if (!controller || !answer || answer.n === framed.current) return;
+    framed.current = answer.n;
+    const [w, s, e, n] = answer.places.bounds;
+    // One place, or places on one spot, have no extent: a box of about a kilometre keeps the zoom where the ground reads.
+    const pad = Math.max(0, 0.01 - (e - w) / 2, 0.01 - (n - s) / 2);
+    const bounds: [number, number, number, number] = [w - pad, s - pad, e + pad, n + pad];
+    // More room above (the engine badge) and below (the legend) than the usual margin: a place at the edge of the frame is not under either.
+    const room = framePadding(host.current);
+    controller.moveTo({ center: [(w + e) / 2, (s + n) / 2], zoom: 10, fit: { bounds, maxZoom: ANSWER_MAX_ZOOM } }, reducedMotion() || !visibleRef.current, { ...room, top: room.top + 48, bottom: room.bottom + 72 });
+  }, [controller, answer, reducedMotion]);
+
   // The draw tool: the outline being drawn and the area drawn before, on the map; the map's mouse events go to the tool.
   const draft = useSyncExternalStore(drawSession.subscribe, drawSession.get);
   const drawnState = useSyncExternalStore(drawnAoi.subscribe, drawnAoi.get);
@@ -295,11 +319,11 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
   const switchOff = layerSwitch ? switchLayers(layerSwitch).filter((l) => !selected.includes(l)) : [];
   // What the legend lists: the layers of the step, less the switch's other choices, and the photo where a picture of the bands covers it.
   const covered = !!applied && photoCovered(allLayers.filter((id) => !switchOff.includes(id)), applied.tilesets);
-  const listed = allLayers.filter((id) => !switchOff.includes(id) && !(covered && (id === "imagery" || id === "imagery_aoi_s"))).flatMap((id) => (id === "viewshed" && applied?.viewshed ? [id, "viewshed_pad"] : [id]));
+  const listed = [...allLayers.filter((id) => !switchOff.includes(id) && !(covered && (id === "imagery" || id === "imagery_aoi_s"))).flatMap((id) => (id === "viewshed" && applied?.viewshed ? [id, "viewshed_pad"] : [id])), ...(answerPlaces ? ["answer"] : [])];
   const entries = useMemo(
     () =>
       applied
-        ? legendEntries(listed.filter((id) => applied.ids.includes(id) || id === "viewshed_pad" || (LAYER_DEFS[id]?.tileset && LAYER_DEFS[id].optional)), {
+        ? legendEntries(listed.filter((id) => applied.ids.includes(id) || id === "viewshed_pad" || id === "answer" || (LAYER_DEFS[id]?.tileset && LAYER_DEFS[id].optional)), {
             theme,
             zoom: zoomNow,
             tilesets: applied.tilesets,
@@ -307,11 +331,12 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
             outlineOnly,
             story,
             context,
+            answerShapes: answerPlaces?.shapes,
             hasData: (d) => (d.kind === "cells" ? !!applied.cells : d.kind === "points" ? !!applied.scaleChange : d.kind === "assets" ? !!applied.plumeAssets : true),
           })
         : [],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [applied, listed.join(","), theme, zoomNow, hidden, (outlineOnly ?? []).join(","), (story ?? []).join(","), (context ?? []).join(",")],
+    [applied, listed.join(","), theme, zoomNow, hidden, (outlineOnly ?? []).join(","), (story ?? []).join(","), (context ?? []).join(","), answerPlaces?.shapes.join(",")],
   );
   const styleIdsOf = (ids: string[]) => ids.flatMap((id) => (LAYER_DEFS[id] ? (styleLayers(LAYER_DEFS[id], theme) as unknown as { id: string }[]).map((l) => l.id) : []));
   const offKey = [...entries.filter((e) => e.hidden).flatMap((e) => [...e.styleIds, ...e.drawn]), ...styleIdsOf(switchOff), ...styleIdsOf(outlineOnly ?? []).filter((id) => /-fill$/.test(id))].join(",");

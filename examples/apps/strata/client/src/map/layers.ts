@@ -206,7 +206,7 @@ export const COUNTY_STYLE: { name: string; label: string; color: "blue" | "lilac
 export const countyStyle = (name: string, index = 0) => COUNTY_STYLE.find((c) => c.name === name) ?? { name, label: `${name} County`, color: (["mint", "gold", "blue", "lilac"] as const)[index % 4] };
 
 /** Layers that a step draws with no style layer of their own (a data layer on the deck): they still have a legend entry, from `dataSwatches` in legend.ts. */
-export const DATA_LEGEND: readonly string[] = ["scale_change", "gauges", "viewshed_pad", "naip2012"];
+export const DATA_LEGEND: readonly string[] = ["scale_change", "gauges", "viewshed_pad", "naip2012", "answer"];
 
 /**
  * What the map draws for a layer apart from its style layers, each part under a name the controller reads (`setHiddenLayers`): the wells on the deck, the gauge dots,
@@ -220,6 +220,7 @@ export const DRAWN_PARTS: Record<string, string[]> = {
   viewshed_pad: ["deck:viewshed_pad"],
   naip2012: ["deck:naip2012"],
   terrain: ["deck:terrain"],
+  answer: ["deck:answer"],
 };
 
 /** What a gauge dot's colour says: the trend of its readings, and the palette colour of each. The dots (liveGauges.ts) and the legend both read this table. */
@@ -326,6 +327,8 @@ export const LAYER_DEFS: Record<string, LayerDef> = {
   gauges: { id: "gauges", kind: "none", order: 8 },
   // The proposed pad of the viewshed, with the ring round the ground that was looked at: drawn on the deck with the viewshed, and listed on its own so it can be switched.
   viewshed_pad: { id: "viewshed_pad", kind: "none", order: 2.6 },
+  // The places of the Agent's answer: drawn on the deck while the presenter has the answer on the map, over everything else.
+  answer: { id: "answer", kind: "none", order: 9 },
 };
 
 /**
@@ -338,6 +341,7 @@ export function roadWidth(scale: number, zoomFactor: number): unknown[] {
 
 /** What a layer is called in the layer list, where it has a marker. */
 export const LAYER_LABELS: Record<string, string> = {
+  answer: "Genie's answer",
   scale_change: "The two counties",
   emit_ch4: "Methane (EMIT)",
   emit_plumes: "Methane plumes",
@@ -457,6 +461,7 @@ export const LEGEND_NOTES: Record<string, string> = {
 
 /** What a layer is, for its chip's tooltip: a label and a line. */
 export const LAYER_TIPS: Record<string, string> = {
+  answer: "Genie's answer\nThe places in the rows of the answer, found from its own columns: coordinates, shapes, cell ids, or ids the app knows",
   scale_change: "The two counties\nLoving and Ward, each in its own colour, and a dot for each change polygon until its tiles take over",
   wells_dim: "Wells of the basin\nDimmed: below zoom 10 a hexagon counts every well in it, from zoom 10 a dot for each well. The ones near the plume have a halo",
   emit_assets: "Within 1 km of the plume\nA halo on each well, an outline on each pad, and a dashed line 1 km from the plume",

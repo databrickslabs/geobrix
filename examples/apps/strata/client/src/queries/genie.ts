@@ -15,9 +15,24 @@ export type GenieEvent =
         attachments?: { query?: { title?: string; description?: string; query?: string }; text?: { content?: string }; suggestedQuestions?: string[] }[];
       };
     }
-  | { type: "query_result"; data: { manifest: { schema: { columns: { name: string }[] } }; result: { data_array: (string | null)[][] } } }
+  | {
+      type: "query_result";
+      attachmentId?: string;
+      statementId?: string;
+      data: { manifest: { schema: { columns: { name: string; type_name?: string }[] }; total_row_count?: number; truncated?: boolean }; result?: { data_array?: (string | null)[][] } };
+    }
   | { type: "error"; error: string }
   | { type: string };
+
+/** One statement's result as Genie sent it: the columns with their types, every value as text, and what the manifest says of the size. */
+export interface GenieResult {
+  statementId?: string;
+  columns: { name: string; type_name?: string }[];
+  rows: (string | null)[][];
+  /** How many rows the statement produced; more than `rows.length` when the answer was cut. */
+  totalRows?: number;
+  truncated?: boolean;
+}
 
 export interface GenieAnswer {
   /** The conversation the answer belongs to: a follow-up asked with it continues that conversation. */
@@ -29,8 +44,14 @@ export interface GenieAnswer {
   title?: string;
   text?: string;
   suggestedQuestions?: string[];
+  /** The columns and rows of the first statement: the table the panel shows. */
   columns: string[];
   rows: (string | null)[][];
+  /** Every statement's result, in the order Genie sent them (the first is the table above); the map reads all of them. */
+  results?: GenieResult[];
+  /** The first statement's own count and cut, as its manifest says: the panel says so when the rows are not all of them. */
+  totalRows?: number;
+  truncated?: boolean;
   error?: string;
 }
 
@@ -38,7 +59,15 @@ export interface GenieAnswer {
 export function summarize(events: GenieEvent[]): GenieAnswer {
   const err = events.find((e): e is Extract<GenieEvent, { type: "error" }> => e.type === "error");
   const result = events.find((e): e is Extract<GenieEvent, { type: "message_result" }> => e.type === "message_result");
-  const query = events.find((e): e is Extract<GenieEvent, { type: "query_result" }> => e.type === "query_result");
+  const queries = events.filter((e): e is Extract<GenieEvent, { type: "query_result" }> => e.type === "query_result");
+  const query = queries[0];
+  const results: GenieResult[] = queries.map((e) => ({
+    statementId: e.statementId,
+    columns: e.data.manifest.schema.columns.map((c) => ({ name: c.name, type_name: c.type_name })),
+    rows: e.data.result?.data_array ?? [],
+    totalRows: e.data.manifest.total_row_count,
+    truncated: e.data.manifest.truncated,
+  }));
   const att = result?.message.attachments ?? [];
   const q = att.find((a) => a.query)?.query;
   const start = events.find((e): e is Extract<GenieEvent, { type: "message_start" }> => e.type === "message_start");
@@ -50,7 +79,10 @@ export function summarize(events: GenieEvent[]): GenieAnswer {
     text: att.find((a) => a.text?.content)?.text?.content ?? (result?.message.content || undefined),
     suggestedQuestions: att.find((a) => a.suggestedQuestions)?.suggestedQuestions,
     columns: query?.data.manifest.schema.columns.map((c) => c.name) ?? [],
-    rows: query?.data.result.data_array ?? [],
+    rows: query?.data.result?.data_array ?? [],
+    results,
+    totalRows: results[0]?.totalRows,
+    truncated: results[0]?.truncated,
     error: err?.error ?? result?.message.error,
   };
 }

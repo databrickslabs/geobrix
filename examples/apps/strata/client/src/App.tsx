@@ -9,6 +9,7 @@ import { fixtureMode } from "./map/fixtureWindow";
 import { fetchTilesetInfo, makeLayerLoader } from "./map/loader";
 import { warmArchives } from "./map/pmtilesSource";
 import { gaugePolling, useGauges } from "./map/useGauges";
+import { ANSWER_STEP, answerStore } from "./map/answerStore";
 import { MapStage } from "./map/MapStage";
 import { serving } from "./map/serving";
 import { telemetry } from "./map/telemetry";
@@ -36,6 +37,8 @@ import { HoodCtx, makeHood } from "./shell/hood";
 import { TipLayer } from "./shell/TipLayer";
 import { useKeys } from "./shell/useKeys";
 
+/** The layers of a step whose own are out of the way (the answer of the Agent is drawn alone on the basemap). */
+const NO_LAYERS: string[] = [];
 const DEFAULT_VIEW: View = { center: [-103.6, 31.9], zoom: 7 };
 
 /** The schema the queries read, from the server; a server that is not there leaves the recorded results to answer. */
@@ -263,7 +266,11 @@ export function App() {
   );
 
   const common = { act, step, explainer, reveal: state.reveal, stepByStep };
-  const mapVisible = step.kind === "map" || (step.kind === "panel" && !!step.over_map);
+  // The Agent's answer, while the presenter has it on the map: the map is in view under the panel, which takes its over-map layout, and the step's own layers give way to the answer.
+  const shown = useSyncExternalStore(answerStore.subscribe, answerStore.get);
+  const answer = step.id === ANSWER_STEP ? shown : null;
+  const overMap = (step.kind === "panel" && !!step.over_map) || !!answer;
+  const mapVisible = step.kind === "map" || overMap;
 
   return (
     <ScaleProvider queries={queries}>
@@ -274,7 +281,8 @@ export function App() {
       <main className="stage-host">
         <MapStage
           view={camera}
-          layers={layers}
+          layers={answer ? NO_LAYERS : layers}
+          answer={answer}
           tileSource={tileSource}
           onTileSource={chooseSource}
           theme={theme}
@@ -295,7 +303,7 @@ export function App() {
         <StrataCtx.Provider value={strata}>
           {step.kind === "architecture" && <ArchitectureStep {...common} />}
           {step.kind === "map" && <MapStep {...common} view={camera} />}
-          {step.kind === "panel" && <PanelStep {...common} overMap={!!step.over_map} />}
+          {step.kind === "panel" && <PanelStep {...common} overMap={overMap} />}
         </StrataCtx.Provider>
       </main>
       </HoodCtx.Provider>

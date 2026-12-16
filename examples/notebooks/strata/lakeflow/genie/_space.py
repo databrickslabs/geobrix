@@ -10,11 +10,13 @@ import re
 HERO_AOI_WKT = "POLYGON((-103.86 31.98, -103.82 31.98, -103.82 32.02, -103.86 32.02, -103.86 31.98))"
 ESCARPMENT_AOI_WKT = "POLYGON((-103.86 31.88, -103.82 31.88, -103.82 31.92, -103.86 31.92, -103.86 31.88))"
 
-# the question of the agent act, as the app asks it: for each of the two leases, and for the whole basin
+# the question of the agent act, as the app asks it: for each of the two leases, and for the whole basin. The basin question is the one the app's
+# Agent panel starts with (Q3): it reads only the change tables, so a workspace that has not run the telemetry replay still gets rows
+STEEP_QUESTION = "Which watersheds have wells on slopes over 10% and gauges that are falling?"
 QUESTIONS = {
     "hero": "New pads on Lease A: basin floor since 2012 with no well within 100 m, and how far is each from the nearest pipeline?",
     "escarpment": "New pads on Lease B: Pecos breaks since 2012 with no well within 100 m, and how far is each from the nearest pipeline?",
-    "basin": "Which watersheds have wells on slopes over 10% and gauges that are falling?",
+    "basin": "Where has new ground been cleared since 2012 with no well on it yet? Rank the patches by distance to the nearest pipeline.",
 }
 # Genie takes at most this many instructions: each attached function, each example and the text block count
 INSTRUCTION_LIMIT = 100
@@ -97,7 +99,7 @@ When no attached table or function answers a question, say what is missing and s
 
 
 def examples(s, scale=False):
-    """`[(question, sql)]`: the agent question for each lease and for the whole basin, three more, and one of the scale tier with `scale`."""
+    """`[(question, sql)]`: the agent question for each lease and for the whole basin, four more, and one of the scale tier with `scale`."""
     extra = [(SCALE_QUESTION, f"SELECT cell_id, county, classes_hit, wells_active, buildings, storage_tanks, round(pipeline_km, 1) AS pipeline_km FROM {s}.scale_screened('aoi_s', 10)")]
     return _hero_examples(s) + (extra if scale else [])
 
@@ -117,6 +119,11 @@ def _hero_examples(s):
         (QUESTIONS["escarpment"], _new_pads_sql(s, ESCARPMENT_AOI_WKT)),
         (
             QUESTIONS["basin"],
+            f"SELECT id, window_name, round(acres, 2) AS acres, first_year, last_year, round(nearest_well_m) AS nearest_well_m, "
+            f"round(nearest_pipeline_m) AS nearest_pipeline_m FROM {s}.change_polygons WHERE NOT has_well_100m ORDER BY nearest_pipeline_m",
+        ),
+        (
+            STEEP_QUESTION,
             f"SELECT huc12, watershed, gauges_falling, wells_total, wells_steep, round(max_slope_pct, 1) AS max_slope_pct "
             f"FROM {s}.steep_wells_by_watershed(10) ORDER BY wells_steep DESC",
         ),

@@ -29,20 +29,24 @@ def test_the_agent_question_is_asked_for_each_lease_and_for_the_basin():
     # the lease question has an answer on both leases (nine new pads with no well within 100 m on each): it does not depend on which gauges fall
     assert SP.QUESTIONS["hero"] == "New pads on Lease A: basin floor since 2012 with no well within 100 m, and how far is each from the nearest pipeline?"
     assert SP.QUESTIONS["escarpment"] == "New pads on Lease B: Pecos breaks since 2012 with no well within 100 m, and how far is each from the nearest pipeline?"
-    assert SP.QUESTIONS["basin"] == "Which watersheds have wells on slopes over 10% and gauges that are falling?"
+    # the basin question is the app's starting question (Q3): static tables only, so a workspace with no telemetry replay still answers it
+    assert SP.QUESTIONS["basin"] == "Where has new ground been cleared since 2012 with no well on it yet? Rank the patches by distance to the nearest pipeline."
+    assert SP.STEEP_QUESTION == "Which watersheds have wells on slopes over 10% and gauges that are falling?"
 
 
 def test_the_examples_answer_each_question_with_the_function_made_for_it():
     ex = dict(SP.examples(S))
-    assert len(ex) == 6
-    hero, esc, basin = ex[SP.QUESTIONS["hero"]], ex[SP.QUESTIONS["escarpment"]], ex[SP.QUESTIONS["basin"]]
+    assert len(ex) == 7
+    hero, esc, basin, steep = ex[SP.QUESTIONS["hero"]], ex[SP.QUESTIONS["escarpment"]], ex[SP.QUESTIONS["basin"]], ex[SP.STEEP_QUESTION]
     for sql, own, other in ((hero, SP.HERO_AOI_WKT, SP.ESCARPMENT_AOI_WKT), (esc, SP.ESCARPMENT_AOI_WKT, SP.HERO_AOI_WKT)):
         assert own in sql and other not in sql
         assert f"{S}.change_polygons" in sql and "is_pad AND NOT has_well_100m" in sql
         assert "st_contains(st_geomfromtext(" in sql and "st_centroid(geometry)" in sql  # the pad is on the lease by its centroid, as change_summary counts it
         assert "ORDER BY nearest_pipeline_m" in sql and "silver_pipelines" not in sql and "st_distance" not in sql  # the distance is a column of the table, measured once
-    # the basin question names no lease: no polygon, and the basin-wide function
-    assert "steep_wells_by_watershed(10)" in basin and "wells_steep > 0" not in basin and "POLYGON" not in basin
+    # the basin question names no lease: every patch with no well on it (not only the pads), ranked on the precomputed distance, no polygon
+    assert f"{S}.change_polygons WHERE NOT has_well_100m ORDER BY nearest_pipeline_m" in basin and "is_pad" not in basin and "POLYGON" not in basin
+    # the gauge question keeps its basin-wide function
+    assert "steep_wells_by_watershed(10)" in steep and "wells_steep > 0" not in steep and "POLYGON" not in steep
 
 
 def test_every_name_in_an_example_is_a_table_or_function_of_the_space():
@@ -103,7 +107,7 @@ def test_an_empty_answer_is_an_empty_table_never_a_message_row():
 
 def test_the_space_stays_under_the_genie_instruction_limit():
     tables, functions = SP.names("cat", "sch")
-    assert SP.instruction_count(S) == len(functions) + len(SP.examples(S)) + 1 == 14  # the six gold functions, aoi_raster_stats, raster_values_at_points, six examples, the text
+    assert SP.instruction_count(S) == len(functions) + len(SP.examples(S)) + 1 == 15  # the six gold functions, aoi_raster_stats, raster_values_at_points, seven examples, the text
     assert SP.instruction_count(S) <= SP.INSTRUCTION_LIMIT
 
 

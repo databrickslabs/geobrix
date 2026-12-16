@@ -317,6 +317,14 @@ const BEFORE = {
 };
 /** The chip the Agent clip asks: the scale tier's, across Loving and Ward. */
 const AGENT_QUESTION = "q12";
+/** The dock grows when the answer arrives, after the camera was framed for the room it had: a place it now covers is offered back as "Show them", and the click frames above the dock as the app does. */
+async function frameAboveDock(page) {
+  const fly = page.locator(".agent-fly");
+  if (!(await fly.count())) return;
+  await fly.click();
+  await page.waitForTimeout(300);
+  await page.waitForFunction(() => !window.__strataMap.isMoving());
+}
 /** How long the burst has run when the engine clip starts its report. */
 const ENGINE_HEAD_START = 300;
 const AFTER = {
@@ -663,6 +671,7 @@ const MOMENTS = {
       await page.locator(`button[data-question="${AGENT_QUESTION}"]`).click();
       await page.locator('.agent[data-state="done"]').waitFor({ timeout: 60_000 });
       await page.waitForFunction(() => (document.querySelector(".map-surface")?.getAttribute("data-answer-places") ?? "") !== "");
+      await frameAboveDock(page);
       await still(page);
       await page.waitForTimeout(800);
     },
@@ -671,6 +680,7 @@ const MOMENTS = {
       await page.locator(`button[data-question="${AGENT_QUESTION}"]`).click();
       await page.locator('.agent[data-state="done"]').waitFor({ timeout: 60_000 });
       await page.waitForFunction(() => (document.querySelector(".map-surface")?.getAttribute("data-answer-places") ?? "") !== "");
+      await frameAboveDock(page);
       await still(page);
       await page.waitForTimeout(3800);
     },

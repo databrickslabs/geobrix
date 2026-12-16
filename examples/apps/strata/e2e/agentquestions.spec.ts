@@ -84,10 +84,11 @@ test("the box is still the presenter's: a question typed there is asked by the A
   expect(posted[0]).toEqual({ content: "How many wells are there?" });
 });
 
-test("in recorded mode a question that is not in the recording is refused as any other is, and playback goes on", async ({ page }) => {
+test("in recorded mode a question that is not in the recording (one typed in the box) is refused as any other is, and playback goes on", async ({ page }) => {
   const w = watch(page);
   await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
-  await page.locator('button[data-question="q8"]').click();
+  await page.locator(".agent textarea").fill("How many wells are there?");
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
   await expect(page.locator(".engine-error")).toContainText("Recorded mode: this question was not sent. Press R to go live.");
   // The chips come back, and the app still plays: the next step opens.
   await expect(page.locator('button[data-question="q8"]')).toBeEnabled();

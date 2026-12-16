@@ -77,11 +77,24 @@ describe("the drawing", () => {
   test("draws what runs here first and what is only available later: the dotted parts come at the last part", () => {
     const first = said(draw(0)).join("|");
     expect(first).toContain("Agent panel");
+    // the answer as a map is built in Strata, so it is drawn with the solid parts of the first stage: the Agent panel line says it, and the first stage holds no dotted card
+    expect(first).toContain("the app: ask, read the answer, its SQL and its map");
     expect(first).toContain("SQL warehouse");
     expect(first).not.toContain("UNITY GATEWAY");
     expect(first).not.toContain("GeoBrix functions install");
     const last = said(draw(2)).join("|");
     for (const w of ["UNITY GATEWAY", "Managed MCP servers", "Custom MCP server", "Your own agent", "External MCP servers", "Unity Gateway models", "checked available"]) expect(last).toContain(w);
+  });
+
+  test("the answer as a map is a solid part, built in Strata; only the custom MCP server's map tools stay dotted", () => {
+    const first = draw(0);
+    const panel = [...first.querySelectorAll("g.reveal.r1 g.node")].find((g) => g.textContent?.includes("Agent panel"))!;
+    expect(panel.textContent).toContain("its map");
+    expect(panel.querySelector("rect.box")!.getAttribute("stroke-dasharray")).toBeNull();
+    const custom = [...draw(2).querySelectorAll("g.node")].find((g) => g.getAttribute("data-target") === "mcp-custom")!;
+    expect(custom.textContent).toContain("Strata routes as map tools");
+    expect(custom.querySelector("rect.box")!.getAttribute("stroke-dasharray")).toBeTruthy();
+    expect(draw(2).querySelector("desc")!.textContent).toContain("draws the places of the answer as a layer on the map");
   });
 
   test("every dotted item and the two solid nodes with code have a card in the drawer, and the drawing's targets are those cards", () => {

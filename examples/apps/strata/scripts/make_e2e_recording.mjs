@@ -4,7 +4,7 @@
 //
 //   pnpm e2e:fixture
 /* global document -- the page functions below run in the browser */
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -103,6 +103,8 @@ try {
   await browser.close();
   await fetch(`${base}/api/rehearse/stop`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
   const st = await (await fetch(`${base}/api/rehearse/status`)).json();
+  // The Agent's answers (the chips' questions) are added from the fake Genie's canned streams, as a rehearsal keeps them; the walk above asks none.
+  execFileSync("pnpm", ["exec", "tsx", "scripts/record_e2e_genie.ts"], { cwd: app, stdio: "inherit" });
   const dir = path.join(root, NAME);
   const files = readdirSync(dir);
   const bytes = files.reduce((n, f) => n + statSync(path.join(dir, f)).size, 0);

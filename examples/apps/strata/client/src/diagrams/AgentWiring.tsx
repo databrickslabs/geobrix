@@ -12,7 +12,7 @@ export const BREADTH = breadthJson as { uc_functions: number; uc_raster: number;
 export const COMMENTS = 121;
 
 const TITLE = "Wire in any agent";
-const DESC = `Wire in any agent. Built in Strata, running in this demo: the Agent panel of the app asks the Genie Agent through the Genie Agents conversation API. The Genie Agent reads Unity Catalog: typed tables, ${COMMENTS} column comments and ${BREADTH.strata_functions} Strata functions served to it, with ${BREADTH.gbx_attached} GeoBrix raster functions attached, all under the grants of the app's service principal. The Strata function aoi_raster_stats runs GeoBrix raster functions in Unity Catalog, on a SQL warehouse. ${BREADTH.uc_functions} GeoBrix functions install as Unity Catalog functions, ${BREADTH.uc_raster} of them raster, and your own Unity Catalog functions register beside them. Available on Databricks, not wired in this demo, framed by Unity Gateway with its Unity Catalog permissions, guardrails and routing: managed MCP servers (Genie One and Databricks SQL; the managed SQL server was checked and answers), your own agent orchestrating several agents, a custom MCP server on Databricks Apps that exposes Strata routes as map tools, external MCP servers, and Unity Gateway models with routing and guardrails.`;
+const DESC = `Wire in any agent. Built in Strata, running in this demo: the Agent panel of the app asks the Genie Agent through the Genie Agents conversation API, shows the answer with its SQL, and draws the places of the answer as a layer on the map. The Genie Agent reads Unity Catalog: typed tables, ${COMMENTS} column comments and ${BREADTH.strata_functions} Strata functions served to it, with ${BREADTH.gbx_attached} GeoBrix raster functions attached, all under the grants of the app's service principal. The Strata function aoi_raster_stats runs GeoBrix raster functions in Unity Catalog, on a SQL warehouse. ${BREADTH.uc_functions} GeoBrix functions install as Unity Catalog functions, ${BREADTH.uc_raster} of them raster, and your own Unity Catalog functions register beside them. Available on Databricks, not wired in this demo, framed by Unity Gateway with its Unity Catalog permissions, guardrails and routing: managed MCP servers (Genie One and Databricks SQL; the managed SQL server was checked and answers), your own agent orchestrating several agents, a custom MCP server on Databricks Apps that exposes Strata routes as map tools, external MCP servers, and Unity Gateway models with routing and guardrails.`;
 
 const LEGEND = [
   { cls: "sw-lilac", text: "running in this demo" },
@@ -91,7 +91,7 @@ export function AgentWiring({ reveal }: DiagramProps) {
             <rect className="box" x="20" y="44" width="420" height="58" rx="12" fill="url(#tileAw)" stroke={CORAL} strokeWidth="1.5" filter="url(#shdAw)" />
             <Tick x={42} y={65} color={CORAL} />
             <text data-keep="1" x="62" y="71" fontSize="17" fontWeight="700" fill="#f9f7f4">Agent panel</text>
-            <text x="36" y="91" fontSize="14" fill="#a7b6ba">the app: ask, read the answer and its SQL</text>
+            <text x="36" y="91" fontSize="14" fill="#a7b6ba">the app: ask, read the answer, its SQL and its map</text>
           </g>
           <path d="M230,104 V112" stroke="#a7b6ba" strokeOpacity=".8" strokeWidth="1.6" markerEnd="url(#ahAw)" fill="none" />
 

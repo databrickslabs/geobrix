@@ -757,7 +757,7 @@ def check(sql, rt, lb, S, c, gbx_schema=None):
 
 
 def check_proximity(sql, s, expect):
-    """`wells_proximity` and `pipeline_corridor_1km` against a plain query on the silver tables: the same wells, no missing distance, the distance of
+    """`wells_proximity`, `pipeline_corridor_1km` and `wells_public_land` against a plain query on the silver tables: the same wells, no missing distance, the distance of
     the wells of the hero area against every line, and the wells of the corridor against the wells within 1 km."""
     n, _ = sql.run(
         f"SELECT (SELECT count(*) FROM {s}.wells WHERE geom IS NOT NULL) AS wells, count(*) AS rows, count(DISTINCT well_id) AS ids, "
@@ -779,6 +779,12 @@ def check_proximity(sql, s, expect):
     b, _ = sql.run(f"SELECT count(DISTINCT w.well_id) AS n FROM {s}.wells w JOIN {s}.pipeline_corridor_1km c ON st_intersects(w.geom, c.geom)")
     na, nb = int(a[0]["n"]), int(b[0]["n"])
     expect(na > 0 and abs(na - nb) <= max(5, na // 500), f"the wells in pipeline_corridor_1km ({nb}) are the wells with nearest_pipeline_m <= 1000 ({na})")
+    # the wells on a landowner's land: the table against the plain spatial join it replaces, for the one owner a question names most (BLM)
+    mine, _ = sql.run(f"SELECT count(DISTINCT well_id) AS n FROM {s}.wells_public_land WHERE owner_name = 'BLM' AND status = 'Active'")
+    plain, _ = sql.run(
+        f"SELECT count(DISTINCT w.well_id) AS n FROM {s}.wells w JOIN {s}.silver_public_land p ON st_intersects(p.geom, w.geom) WHERE p.owner_name = 'BLM' AND w.status = 'Active'"
+    )
+    expect(int(mine[0]["n"]) > 0 and int(mine[0]["n"]) == int(plain[0]["n"]), f"wells_public_land holds the {plain[0]['n']} active wells on BLM land that a plain spatial join finds")
     ov, _ = sql.run(f"SELECT count(*) AS n FROM {s}.pipeline_corridor_1km a JOIN {s}.pipeline_corridor_1km b ON a.corridor_id < b.corridor_id AND st_area(st_transform(st_intersection(a.geom, b.geom), 5070)) > 1")
     expect(int(ov[0]["n"]) == 0, "no two polygons of pipeline_corridor_1km overlap")
 

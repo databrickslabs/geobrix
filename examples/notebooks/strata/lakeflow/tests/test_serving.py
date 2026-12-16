@@ -34,7 +34,7 @@ def test_the_h3_wells_table_is_clustered_by_cell():
 
 def test_the_proximity_tables_are_gold_tables_with_a_comment_that_says_when_to_use_them():
     ddl = dict(S.table_ddl(C))
-    assert {S.WELLS_PROXIMITY, S.PIPELINE_CORRIDOR} <= set(ddl) and list(ddl)[:3] == ["wells_h3", "wells_proximity", "pipeline_corridor_1km"]
+    assert {S.WELLS_PROXIMITY, S.PIPELINE_CORRIDOR} <= set(ddl) and list(ddl)[:4] == ["wells_h3", "wells_proximity", "pipeline_corridor_1km", "wells_public_land"]
     for name in (S.WELLS_PROXIMITY, S.PIPELINE_CORRIDOR):
         assert name in S.READ_TABLES and S.TAGS[name] == "vector"
         text, cols = S.COMMENTS[name]
@@ -42,6 +42,17 @@ def test_the_proximity_tables_are_gold_tables_with_a_comment_that_says_when_to_u
         assert all(cols.values()), name
     assert set(S.COMMENTS["wells_proximity"][1]) == {"well_id", "status", "state", "nearest_pipeline_m", "nearest_road_m"}
     assert set(S.COMMENTS["pipeline_corridor_1km"][1]) == {"corridor_id", "geom", "area_km2"}
+
+
+def test_wells_public_land_is_one_spatial_join_of_the_wells_and_the_public_land_with_the_owner():
+    ddl = dict(S.table_ddl(C))
+    sql = ddl[S.WELLS_PUBLIC_LAND]
+    assert "FROM cat.sch.wells w JOIN cat.sch.silver_public_land p ON st_intersects(p.geom, w.geom)" in sql and "GROUP BY" not in sql
+    assert "SELECT w.well_id, w.status, w.state, p.feature_id, p.owner_class, p.owner_name" in sql
+    assert S.WELLS_PUBLIC_LAND in S.READ_TABLES and S.TAGS[S.WELLS_PUBLIC_LAND] == "vector"
+    text, cols = S.COMMENTS[S.WELLS_PUBLIC_LAND]
+    assert "DISTINCT well_id" in text and "no spatial join to silver_public_land" in text and set(cols) == {"well_id", "status", "state", "feature_id", "owner_class", "owner_name"}
+    assert all(cols.values())
 
 
 def test_wells_proximity_measures_in_5070_with_a_spatial_prefilter_and_never_leaves_a_well_without_its_nearest_line():
@@ -774,10 +785,10 @@ class CheckEngine:
     """Answers the statements of `check` the way the workspace does: text from a classic warehouse, numbers from RT."""
 
     def __init__(self, realtime=False, tile_bytes=522, near=("A", "B"), fed=0.1546, steep=12.5, hero_wells=1990, basin_hucs=("H1",), stored=12.5, preset=3.95,
-                 prox=(100, 100, 100, 100, 100), prox_off=0, corridor_wells=100, overlaps=0, steep_hucs=("H1",)):
+                 prox=(100, 100, 100, 100, 100), prox_off=0, corridor_wells=100, overlaps=0, steep_hucs=("H1",), blm_plain=22828):
         self.realtime, self.tile_bytes, self.near, self.fed, self.preset = realtime, tile_bytes, near, fed, preset
         self.steep, self.hero_wells, self.basin_hucs, self.stored = steep, hero_wells, basin_hucs, stored
-        self.prox, self.prox_off, self.corridor_wells, self.overlaps, self.steep_hucs = prox, prox_off, corridor_wells, overlaps, steep_hucs
+        self.prox, self.prox_off, self.corridor_wells, self.overlaps, self.steep_hucs, self.blm_plain = prox, prox_off, corridor_wells, overlaps, steep_hucs, blm_plain
 
     def val(self, v):
         return v if self.realtime else str(v)
@@ -794,6 +805,10 @@ class CheckEngine:
             return [{"n": v(100)}], 1.0
         if "JOIN cat.sch.pipeline_corridor_1km c ON" in statement:
             return [{"n": v(self.corridor_wells)}], 1.0
+        if "FROM cat.sch.wells_public_land WHERE owner_name = 'BLM'" in statement:
+            return [{"n": v(22828)}], 1.0
+        if "JOIN cat.sch.silver_public_land p ON st_intersects(p.geom, w.geom) WHERE p.owner_name = 'BLM'" in statement:
+            return [{"n": v(self.blm_plain)}], 1.0
         if "FROM cat.sch.pipeline_corridor_1km a JOIN" in statement:
             return [{"n": v(self.overlaps)}], 1.0
         if "screen_aoi(" in statement:
@@ -836,7 +851,7 @@ class CheckEngine:
 def test_check_passes_when_the_engines_agree(capsys):
     T.check(CheckEngine(), CheckEngine(realtime=True), None, S, C)
     out = capsys.readouterr().out
-    assert out.count("CHECK ok") == 21 and "FAIL" not in out
+    assert out.count("CHECK ok") == 22 and "FAIL" not in out
 
 
 @pytest.mark.parametrize(
@@ -847,6 +862,7 @@ def test_check_passes_when_the_engines_agree(capsys):
         ({"prox_off": 3}, "of 40 wells of the hero area equals the distance to every line"),
         ({"corridor_wells": 60}, "the wells in pipeline_corridor_1km"),
         ({"overlaps": 1}, "no two polygons of pipeline_corridor_1km overlap"),
+        ({"blm_plain": 22827}, "wells_public_land holds the 22827 active wells on BLM land"),
     ],
 )
 def test_check_fails_naming_the_proximity_check_that_does_not_hold(bad, what):

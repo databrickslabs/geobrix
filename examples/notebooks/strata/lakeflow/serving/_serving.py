@@ -50,6 +50,7 @@ WELLS_H3_RES = 9
 # the precomputed proximity of the gold layer: the distance of each well to the nearest pipeline and road, and the ground within 1 km of a pipeline
 WELLS_PROXIMITY = "wells_proximity"
 PIPELINE_CORRIDOR = "pipeline_corridor_1km"
+WELLS_PUBLIC_LAND = "wells_public_land"
 CORRIDOR_M = 1000
 # The distance search widens in steps. Each step measures the pairs a buffer of `margin` degrees finds (a spatial join the warehouse prunes by) and
 # keeps a well's result only when it is within the metres the margin is sure to hold (a degree of longitude is 88 km or more up to 37 N, the north
@@ -60,7 +61,7 @@ LON_M_PER_DEG = 88000
 
 # the tables and views the app's service principal reads, and the functions it calls
 READ_TABLES = [
-    "assets", "wells", "wells_h3", "wells_slope", "wells_proximity", "pipeline_corridor_1km", "silver_federal_land", "silver_public_land", "silver_pipelines", "silver_roads", "silver_watersheds", "complex_chips",
+    "assets", "wells", "wells_h3", "wells_slope", "wells_proximity", "pipeline_corridor_1km", "wells_public_land", "silver_federal_land", "silver_public_land", "silver_pipelines", "silver_roads", "silver_watersheds", "complex_chips",
     "lod_public_land", "lod_pipelines", "lod_roads", "lod_watersheds", "rasters", "aoi_raster_stats_preset", "tiles", "tiles_mvt", "tiles_png",
     "tiles_webp", "gauges_latest", "telemetry", "telemetry_raw",
     # the raster act's tables (terrain_tiles and change make them, before serving)
@@ -116,7 +117,7 @@ RT_FUNCTIONS = ["assets_near", "latest_readings", "tile"]
 TAG_KEY = "strata_asset_class"
 TAGS = {
     **{t: "vector" for t in (
-        "assets", "wells", "wells_h3", "wells_slope", "wells_proximity", "pipeline_corridor_1km", "wells_wkb", "federal_land_wkb", "aoi_watersheds_wkb", "silver_federal_land", "silver_public_land", "silver_pipelines",
+        "assets", "wells", "wells_h3", "wells_slope", "wells_proximity", "pipeline_corridor_1km", "wells_public_land", "wells_wkb", "federal_land_wkb", "aoi_watersheds_wkb", "silver_federal_land", "silver_public_land", "silver_pipelines",
         "silver_roads", "silver_watersheds", "complex_chips", "complex_parts", "lod_public_land", "lod_pipelines", "lod_roads",
         "lod_watersheds", "tiles_mvt")},
     **{t: "raster" for t in ("rasters", "aoi_raster_stats_preset", "tiles_png", "tiles_webp")},
@@ -151,6 +152,12 @@ COMMENTS = {
         "corridor_id": "The whole-degree cell the polygon was cut at, x<longitude>_y<latitude> of its south-west corner (x-104_y32 is the cell from 104 W, 32 N)",
         "geom": "The ground within 1 km of any pipeline inside the cell, GEOMETRY(4326), a polygon or a multipolygon",
         "area_km2": "Area of the polygon in square kilometres, measured in EPSG:5070; the rows add up to the area of the whole corridor",
+    }),
+    "wells_public_land": ("PRECOMPUTED WELLS ON PUBLIC LAND: one row for each well that lies on a feature of silver_public_land, with that feature's owner (owner_class, owner_name, feature_id), found once when the table was built. Use it for any question about the wells on federal, state trust or university land, or on a named landowner's land (BLM, NM State Trust, University Lands, TX PSF): filter owner_class or owner_name and count DISTINCT well_id, with no spatial join to silver_public_land. A well on two overlapping land features has a row for each, so always count DISTINCT well_id; an owner_class of 'TX PSF minerals (surface sold)' is mineral estate under private surface, not surface ownership. A well on no public land has no row. The status and state of the well are here already; join to wells by well_id for the rest.", {
+        "well_id": "Stable id, as in wells (the join key)", "status": "Common status, as in wells: Active, Permitted, Shut-in, Plugged, Dry Hole, Cancelled or Unknown",
+        "state": "TX or NM", "feature_id": "Id of the public land feature the well is on, as in silver_public_land",
+        "owner_class": "Who holds the land, as in silver_public_land: BLM, Other federal, NM State Trust, TX PSF (GLO), TX PSF minerals (surface sold) or University Lands",
+        "owner_name": "The holder by name, as in silver_public_land",
     }),
     "wells_h3": ("Wells with their H3 cell at resolution 9, clustered by cell: assets_near reads the cells around a point, then measures the distance. Same rows as wells.", {
         "well_id": "Stable id, as in wells", "state": "TX or NM", "operator": "Operator name; null for a Texas well with no API number",
@@ -300,6 +307,20 @@ def corridor_sql(s, metres=CORRIDOR_M):
     )
 
 
+def public_land_sql(s):
+    """The statement of `wells_public_land`: each well with a position that lies on a feature of `silver_public_land`, with the feature's owner.
+
+    The wells and the land are joined once, here, as a spatial join of plain geometry columns: a question about the wells on a landowner's land
+    is then a filter and a count, and does not join every well to the large outlines of the public land at query time. A well on two overlapping
+    features (a federal tract inside a trust section) has a row for each.
+    """
+    return (
+        f"CREATE OR REPLACE TABLE {s}.{WELLS_PUBLIC_LAND} AS\n"
+        f"SELECT w.well_id, w.status, w.state, p.feature_id, p.owner_class, p.owner_name\n"
+        f"FROM {s}.wells w JOIN {s}.silver_public_land p ON st_intersects(p.geom, w.geom) WHERE w.geom IS NOT NULL"
+    )
+
+
 def table_ddl(c):
     """`[(table, statement)]`: the clustered wells table of `assets_near`, the precomputed proximity (`wells_proximity`, `pipeline_corridor_1km`)
     and the WKB sources of the Lakebase synced tables."""
@@ -312,6 +333,7 @@ def table_ddl(c):
         ),
         (WELLS_PROXIMITY, proximity_sql(s)),
         (PIPELINE_CORRIDOR, corridor_sql(s)),
+        (WELLS_PUBLIC_LAND, public_land_sql(s)),
     ]
     for meta in LAKEBASE_SOURCES.values():
         out.append((meta["source"], f"CREATE OR REPLACE TABLE {s}.{meta['source']} AS " + meta["ddl"].format(schema=s)))

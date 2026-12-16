@@ -181,17 +181,18 @@ def test_the_instructions_hold_the_general_rules_for_raster_points_calls_and_dis
 
 def test_the_space_reads_the_precomputed_proximity_tables_and_the_instructions_prefer_them_to_a_distance_at_query_time():
     tables, _ = SP.names("cat", "sch")
-    assert {"cat.sch.wells_proximity", "cat.sch.pipeline_corridor_1km"} <= set(tables)
-    assert {"wells_proximity", "pipeline_corridor_1km"} <= set(GOLD.TABLES.values()) | set(SERVING.READ_TABLES), "granted to the app like the other gold tables"
+    assert {"cat.sch.wells_proximity", "cat.sch.pipeline_corridor_1km", "cat.sch.wells_public_land"} <= set(tables)
+    assert {"wells_proximity", "pipeline_corridor_1km", "wells_public_land"} <= set(SERVING.READ_TABLES), "granted to the app like the other gold tables"
     text = SP.instructions(S)
-    assert "prefer them to computing st_distance or a buffer at query time" in text
+    assert "prefer them to computing st_distance, a buffer or a spatial join of the wells at query time" in text
     assert f"{S}.wells_proximity has one row for each well (well_id, status, state, nearest_pipeline_m, nearest_road_m)" in text
     assert "nearest_pipeline_m <= 500" in text and "nearest_road_m > 3000" in text
     assert f"{S}.pipeline_corridor_1km" in text and "st_intersects(<feature>.geom, c.geom)" in text and "never buffer or union the pipelines yourself for 1 km" in text
     # the precomputed tables come before the distance-join rules they spare
-    assert text.index("Precomputed distances and corridors") < text.index("Distance joins:")
+    assert f"{S}.wells_public_land has one row for each well on public land with the owner of that land" in text and "COUNT(DISTINCT well_id)" in text
+    assert text.index("Precomputed distances, corridors and land") < text.index("Distance joins:")
     # no question-specific SQL: the examples stay the agent questions and the function examples
-    assert not any("wells_proximity" in sql or "pipeline_corridor" in sql for _, sql in SP.examples(S))
+    assert not any("wells_proximity" in sql or "pipeline_corridor" in sql or "wells_public_land" in sql for _, sql in SP.examples(S))
 
 
 def test_the_instructions_forbid_grouping_a_geometry_and_say_what_the_steep_function_returns_and_what_the_rasters_table_holds():
@@ -203,6 +204,12 @@ def test_the_instructions_forbid_grouping_a_geometry_and_say_what_the_steep_func
     assert "one row for each raster file of every kind: naip" in text and "never only the naip rows" in text
     for kind in ("dem", "slope", "nlcd"):
         assert kind in text.split("rasters (one row for each raster file of every kind")[1][:600]
+
+
+def test_the_instructions_say_how_to_compare_areas_in_one_table():
+    # a comparison of two leases once wrote Lease A's columns with MAX(CASE ...) and no test of the lease: both leases then showed the largest value of the two
+    text = SP.instructions(S)
+    assert "return one row for each area (GROUP BY the area name" in text and "unless every one of those expressions also tests the area" in text
 
 
 def test_the_steep_function_and_the_rasters_table_say_in_their_comments_what_they_hold():

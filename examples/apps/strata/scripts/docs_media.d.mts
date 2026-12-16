@@ -9,7 +9,7 @@ export const SHOT: { width: number; height: number };
 export const CLIP: { width: number; height: number; fps: number; minSeconds: number; maxSeconds: number };
 export const BUDGET: { clip: number; image: number; total: number };
 export const CLIPS: { id: string; step: string; alt: string }[];
-export const DIAGRAMS: { name: string; step: string }[];
+export const DIAGRAMS: { name: string; step: string; alt: string }[];
 export const HERO: { step: string };
 export const OPERATOR_DIRS: string[];
 export const FORBIDDEN: RegExp[];

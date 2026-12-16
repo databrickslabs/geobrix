@@ -30,9 +30,21 @@ export const CLIPS = [
 ];
 /** The diagrams exported as SVG from the app's own components. */
 export const DIAGRAMS = [
-  { name: "overview", step: "architecture-overview" },
-  { name: "pipeline", step: "architecture-pipeline" },
-  { name: "agent-wiring", step: "agent-wiring" },
+  {
+    name: "overview",
+    step: "architecture-overview",
+    alt: "The architecture: sources of any kind land in one governed Unity Catalog copy, and Lakeflow, Lakehouse and Lakebase serve maps, Genie agents and partner tools",
+  },
+  {
+    name: "pipeline",
+    step: "architecture-pipeline",
+    alt: "The pipeline: files on a Volume become bronze, silver, registry and gold tables, then tiles, then serving tables, with telemetry streaming in through Zerobus",
+  },
+  {
+    name: "agent-wiring",
+    step: "agent-wiring",
+    alt: "The Agent: the app asks a Genie space over typed Unity Catalog tables and GeoBrix raster functions, while managed and custom MCP servers and other agents can reach the same tables",
+  },
 ];
 /** The hero: the opening view, without the header and footer. */
 export const HERO = { step: "architecture-scenario" };

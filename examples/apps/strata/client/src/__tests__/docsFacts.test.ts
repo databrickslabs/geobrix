@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { buildDocsFacts, DOCS_NAME, readInputs } from "../../../scripts/docs_facts";
-import { FACTS_FILE } from "../../../scripts/docs_media.mjs";
+import { DIAGRAMS, FACTS_FILE } from "../../../scripts/docs_media.mjs";
 import { slug } from "../../../scripts/slug.mjs";
 import { TILE_SOURCES } from "../../../server/tiles/types";
 import { fmtBytes, fmtCount } from "../scale/model";
@@ -91,6 +91,11 @@ describe("the facts of the Strata docs pages", () => {
     expect(facts.clips.map((c) => c.id)).toEqual(["basin-to-pad", "3d-terrain", "change", "methane", "replay", "engine-compare"]);
     expect(facts.diagrams.map((d) => d.name)).toEqual(["overview", "pipeline", "agent-wiring"]);
     expect(facts.hero.image).toBe("/img/strata/hero.webp");
+    for (const d of facts.diagrams) {
+      const step = facts.topics.flatMap((t) => t.steps).find((x) => x.id === DIAGRAMS.find((y) => y.name === d.name)!.step)!;
+      expect(d.alt, `${d.name}: the alt text says what the diagram shows, not the step title`).not.toBe(step.title);
+      expect(d.alt.split(/\s+/).length, d.name).toBeGreaterThanOrEqual(8);
+    }
     for (const text of [...facts.clips.map((c) => c.alt), ...facts.diagrams.map((d) => d.alt)]) if (text.includes("Lakehouse//RT")) expect(text).toContain("Public Preview");
   });
 });

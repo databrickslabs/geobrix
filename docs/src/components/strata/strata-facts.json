@@ -984,19 +984,19 @@
       "name": "overview",
       "light": "/img/strata/diagrams/overview-light.svg",
       "dark": "/img/strata/diagrams/overview-dark.svg",
-      "alt": "The whole architecture"
+      "alt": "The architecture: sources of any kind land in one governed Unity Catalog copy, and Lakeflow, Lakehouse and Lakebase serve maps, Genie agents and partner tools"
     },
     {
       "name": "pipeline",
       "light": "/img/strata/diagrams/pipeline-light.svg",
       "dark": "/img/strata/diagrams/pipeline-dark.svg",
-      "alt": "The pipeline, dataset by dataset"
+      "alt": "The pipeline: files on a Volume become bronze, silver, registry and gold tables, then tiles, then serving tables, with telemetry streaming in through Zerobus"
     },
     {
       "name": "agent-wiring",
       "light": "/img/strata/diagrams/agent-wiring-light.svg",
       "dark": "/img/strata/diagrams/agent-wiring-dark.svg",
-      "alt": "Wire in any agent"
+      "alt": "The Agent: the app asks a Genie space over typed Unity Catalog tables and GeoBrix raster functions, while managed and custom MCP servers and other agents can reach the same tables"
     }
   ],
   "hero": {

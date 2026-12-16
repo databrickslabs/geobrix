@@ -108,7 +108,10 @@ export function buildDocsFacts(i: Inputs) {
       const s = at(c.step);
       return { id: c.id, topic: s.topic, label: s.label, src: `${MEDIA_URL}/${c.id}.webm`, poster: s.image, alt: c.alt, width: CLIP.width, height: CLIP.height };
     }),
-    diagrams: DIAGRAMS.map((d) => ({ name: d.name, light: `${IMG_URL}/diagrams/${d.name}-light.svg`, dark: `${IMG_URL}/diagrams/${d.name}-dark.svg`, alt: at(d.step).title })),
+    diagrams: DIAGRAMS.map((d) => {
+      at(d.step); // a diagram of a step the talk lacks fails here
+      return { name: d.name, light: `${IMG_URL}/diagrams/${d.name}-light.svg`, dark: `${IMG_URL}/diagrams/${d.name}-dark.svg`, alt: d.alt };
+    }),
     hero: { image: `${IMG_URL}/hero.webp`, alt: `The Strata app at its opening view: ${hero.title}`, ...SHOT },
   };
 }

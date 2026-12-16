@@ -118,7 +118,7 @@ export function EngineBadge({
   const wait: EngineWait | null =
     source === "volume" || recorded
       ? null
-      : { state: engineWord?.source === source ? engineWord.state : null, sinceMs: Math.max(1, Math.floor(telemetry.since(source) / 1000)) * 1000, served: view.servedBy[source] ?? 0, fallbackOn, waited };
+      : { state: engineWord?.source === source ? engineWord.state : null, sinceMs: telemetry.since(source), served: view.servedBy[source] ?? 0, fallbackOn, waited };
   const kind = waitKind(source, chipGaps, wait);
   useEffect(() => {
     if (kind) setWaited(true);

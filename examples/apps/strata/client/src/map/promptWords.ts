@@ -1,7 +1,7 @@
 // What the map says when the engine it was told to read from does not serve some tiles of the view, and the fallback to the Volume is off: what is wrong, with
 // the engine named, per tileset. The words are built here so a test can read each of them.
 import type { EngineStateName } from "../../../server/routes/engineConnect";
-import { fmtMs, fmtTiles } from "../panels/format";
+import { fmtElapsed, fmtTiles } from "../panels/format";
 import type { TileSource } from "../shell/Footer";
 import { ENGINE_NAMES, ENGINE_TIMEOUT_S } from "./engineState";
 import type { Unserved } from "./telemetry";
@@ -57,7 +57,7 @@ export const WAITABLE = new Set(["timeout", "error"]);
 export interface EngineWait {
   /** What `GET /api/engines/state` last said; null before it has, or in a recording. */
   state: EngineStateName | null;
-  /** How long since the page began reading from this engine (the switch to it, or the step), in ms. */
+  /** How long since the page began reading from this engine (the switch to it, or the step), in ms; said as a clock. */
   sinceMs: number;
   /** The tiles this engine has served since then. */
   served: number;
@@ -94,7 +94,7 @@ export function chipText(source: TileSource, gaps: Unserved[], hadIssue: boolean
   const lack = gaps.length - slow - down;
   const kind = waitKind(source, gaps, wait);
   if (wait?.fallbackOn && !kind) return null;
-  const since = fmtMs(wait?.sinceMs ?? null);
+  const since = fmtElapsed(wait?.sinceMs ?? null);
   const slowWords =
     kind === "starting"
       ? `the warehouse is starting, waiting on its first answer · ${since} (${tiles(slow)} waiting)`

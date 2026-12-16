@@ -58,9 +58,9 @@ describe("the badge, while an engine is waited on", () => {
     expect(r.world.calls).toEqual([]);
     act(() => el.querySelector<HTMLButtonElement>('[data-action="wait"]')?.click());
     await settle();
-    expect(chip(el)).toBe("DBSQL: the warehouse is starting, waiting on its first answer · 5.00 s (36 tiles waiting)");
+    expect(chip(el)).toBe("DBSQL: the warehouse is starting, waiting on its first answer · 5 s (36 tiles waiting)");
     await advance(37_000);
-    expect(chip(el)).toBe("DBSQL: the warehouse is starting, waiting on its first answer · 42.0 s (36 tiles waiting)");
+    expect(chip(el)).toBe("DBSQL: the warehouse is starting, waiting on its first answer · 42 s (36 tiles waiting)");
     expect(r.world.calls.length).toBeGreaterThan(1);
     expect(new Set(r.world.calls)).toEqual(new Set(["dbsql"]));
   });
@@ -82,7 +82,7 @@ describe("the badge, while an engine is waited on", () => {
     // it comes up: the next read says so, and nothing has been served yet
     r.world.state = "running";
     await advance(9_700);
-    expect(chip(el)).toMatch(/^DBSQL: waiting on the first answer · 15\.\d s \(3 tiles\)$/);
+    expect(chip(el)).toMatch(/^DBSQL: waiting on the first answer · 15 s \(3 tiles\)$/);
     // the tiles land
     act(() => {
       for (let i = 0; i < 3; i++) telemetry.record(sample({ key: `12/${i}/1` }));
@@ -117,7 +117,7 @@ describe("the badge, while an engine is waited on", () => {
     await advance(12_000);
     act(() => el.querySelector<HTMLButtonElement>('[data-action="wait"]')?.click());
     await settle();
-    expect(chip(el)).toBe("Lakebase: the compute is waking up · 12.0 s (8 tiles waiting)");
+    expect(chip(el)).toBe("Lakebase: the compute is waking up · 12 s (8 tiles waiting)");
   });
 
   test("in a recording the state is not asked and the words are as they were", async () => {
@@ -154,7 +154,7 @@ describe("the badge, while an engine is waited on", () => {
     });
     await advance(3_000);
     expect(el.querySelector(".eb-strip")).not.toBeNull();
-    expect(chip(el)).toBe("DBSQL: the warehouse is starting, waiting on its first answer · 3.00 s (4 tiles waiting), showing Volume tiles meanwhile");
+    expect(chip(el)).toBe("DBSQL: the warehouse is starting, waiting on its first answer · 3 s (4 tiles waiting), showing Volume tiles meanwhile");
     // when it is only slow, the strip says it and the chip adds nothing
     r.world.state = "running";
     act(() => telemetry.record(sample({ key: "12/9/9" })));

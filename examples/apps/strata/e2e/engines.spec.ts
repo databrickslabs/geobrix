@@ -176,14 +176,14 @@ test("a starting warehouse: the chip says what DBSQL is waiting on, counts the s
     const chip = page.locator("[data-fallback-chip]");
     await expect(chip).toContainText("DBSQL: the warehouse is starting, waiting on its first answer · ", { timeout: 20_000 });
     await expect(chip).toHaveAttribute("data-wait", "starting");
-    const words = /^DBSQL: the warehouse is starting, waiting on its first answer · ([\d.]+) (ms|s|min) \((\d+) tiles? waiting\)$/;
+    const words = /^DBSQL: the warehouse is starting, waiting on its first answer · (?:(\d+) min )?(\d+) s \((\d+) tiles? waiting\)$/;
     const seconds = async (): Promise<number> => {
       const m = words.exec((await chip.textContent()) ?? "");
       if (!m) throw new Error(`the chip says "${await chip.textContent()}"`);
-      return Number(m[1]) * (m[2] === "ms" ? 0.001 : m[2] === "min" ? 60 : 1);
+      return Number(m[1] ?? 0) * 60 + Number(m[2]);
     };
     const first = await seconds();
-    await expect.poll(seconds, { timeout: 15_000, message: "the seconds count" }).toBeGreaterThan(first + 1.5);
+    await expect.poll(seconds, { timeout: 15_000, message: "the seconds count" }).toBeGreaterThan(first + 1);
     // the words are whole: nothing of the chip or the badge is cut or out of the window
     const cut = await page.evaluate(() => {
       const out: string[] = [];

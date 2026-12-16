@@ -189,7 +189,13 @@ export function TailorDialog({ acts, cut, onCut, presets, onPresets, copy = (t) 
             <span className="tailor-ask">
               <label className="field tailor-name">
                 <span className="field-label">Preset name</span>
-                <input ref={nameField} value={name} spellCheck={false} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && save()} />
+                <input ref={nameField} value={name} spellCheck={false} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => {
+                    // save() moves the focus to the next button: Enter must not also activate it.
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      save();
+                    }
+                  }} />
               </label>
               <button type="button" className="btn btn-primary" disabled={!name.trim()} onClick={save}>
                 Save

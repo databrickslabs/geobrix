@@ -11,7 +11,7 @@ export type Kind = "architecture" | "map" | "panel";
 export interface StepDef {
   act: string;
   id: string;
-  /** What the step is called in the footer and the drawer. */
+  /** What the step is called in the drawer (the footer and the link use its label). */
   title: string;
   /** What the step is called (its label, else its title): the link and the footer name it. */
   label: string;

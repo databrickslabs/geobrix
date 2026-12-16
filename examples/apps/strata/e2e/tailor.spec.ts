@@ -112,6 +112,31 @@ test("a preset keeps a cut by name; a name in use asks first; apply and delete",
   expect(await page.evaluate(() => window.localStorage.getItem("strata-cut-presets"))).toBe("[]");
 });
 
+test("Enter in the preset name field saves once: a name in use asks first, a new name is added and the field closes", async ({ page }) => {
+  await openApp(page, { hash: hashOf("reg-formats"), stepByStep: false });
+  await openTailor(page);
+  const d = dialog(page);
+  const list = d.getByRole("list", { name: "Presets" }).getByRole("listitem");
+  await topicBox(page, "Telemetry").click();
+  await d.getByRole("button", { name: "Save as preset…" }).click();
+  await d.getByLabel("Preset name").fill("Short slot");
+  await d.getByLabel("Preset name").press("Enter");
+  await expect(list).toHaveCount(1);
+  await expect(d.getByRole("button", { name: "Save as preset…" })).toBeFocused();
+  await expect(d.getByLabel("Preset name")).toHaveCount(0);
+  const kept = () => page.evaluate(() => window.localStorage.getItem("strata-cut-presets"));
+  const before = await kept();
+  // A name in use: Enter asks, and only the Replace button replaces.
+  await stepSwitch(page, "Bands").click();
+  await d.getByRole("button", { name: "Save as preset…" }).click();
+  await d.getByLabel("Preset name").fill("short slot");
+  await d.getByLabel("Preset name").press("Enter");
+  await expect(d).toContainText("Replace the preset “Short slot”?");
+  await expect(d.getByRole("button", { name: "Replace" })).toBeFocused();
+  await expect(list).toHaveCount(1);
+  expect(await kept()).toBe(before);
+});
+
 test("the cut stays across a reload and through Clear cache", async ({ page }) => {
   await openApp(page, { hash: hashOf("ras-file"), stepByStep: false });
   await openTailor(page);

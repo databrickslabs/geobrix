@@ -9,6 +9,11 @@
 //   - above it, up to `past` levels, the tiles the view's own frame touches (a zoom in to anywhere in the view).
 // How far an archive reaches is its `reach`: the first of `REACHES` whose cut fits the size the fixtures are kept to, written in the cut record. A tile is copied whole from
 // the real archive; a tile the real archive has not is recorded as absent.
+//
+// The tiles of a clip. A pitched, close camera (the 3D terrain clip's slow move in) asks for tiles that no frame of a step names: the near ground one level finer than the
+// view's, the wells a level past the view's. The tiles such a camera asks for are recorded by the capture itself as it flies the path (`fixtures/clip_needs.json`, written
+// by `pnpm docs:media --record-needs`), and are one more need of the rule: kept, or recorded as absent from the real archive. Only the capture reads them; the app and the
+// e2e runs never do.
 
 import { AOI_NAMES, stepView } from "../aoi";
 import { fitBoundsAt, zoomIns, type Act, type Step, type View } from "../shell/types";
@@ -128,9 +133,27 @@ export function grown(b: Bounds, share: number): Bounds {
   return [w - share * (e - w), s - share * (n - s), e + share * (e - w), n + share * (n - s)];
 }
 
-/** Every tile the steps need of each archive, by step, view, stage size and level. */
-export function fixtureNeeds(acts: Act[], archives: Record<string, ArchiveInfo>): Need[] {
+/** The tiles a clip's camera asks for: by step, then tileset, then level, the `x/y` of each tile (`fixtures/clip_needs.json`). */
+export type ClipNeeds = Record<string, Record<string, Record<string, string[]>>>;
+
+/** The stage a clip is recorded at (the capture's viewport). */
+export const CLIP_STAGE = "1920x1080";
+
+/** The tiles the clips need of each archive, as needs of the rule. */
+export function clipFixtureNeeds(clip: ClipNeeds, archives: Record<string, ArchiveInfo>): Need[] {
   const out: Need[] = [];
+  for (const [step, byTileset] of Object.entries(clip)) {
+    for (const [tileset, byZ] of Object.entries(byTileset)) {
+      if (!archives[tileset]) continue;
+      for (const [z, xys] of Object.entries(byZ)) out.push({ tileset, step, of: "clip", stage: CLIP_STAGE, z: Number(z), tiles: xys.map((xy) => `${z}/${xy}`) });
+    }
+  }
+  return out;
+}
+
+/** Every tile the steps need of each archive, by step, view, stage size and level, and the tiles the clips need. */
+export function fixtureNeeds(acts: Act[], archives: Record<string, ArchiveInfo>, clip: ClipNeeds = {}): Need[] {
+  const out: Need[] = clipFixtureNeeds(clip, archives);
   for (const act of acts) {
     for (const step of act.steps) {
       if (step.kind === "architecture") continue;
@@ -180,9 +203,9 @@ export function viewFrames(acts: Act[], tileSize: Record<string, number>): Recor
 }
 
 /** The plan of a cut: for each tileset, the tiles to copy by level (`x/y`), and the boxes of the views. */
-export function planOf(acts: Act[], archives: Record<string, ArchiveInfo>): { tiles: Record<string, Record<number, string[]>>; frames: Record<string, Bounds[]> } {
+export function planOf(acts: Act[], archives: Record<string, ArchiveInfo>, clip: ClipNeeds = {}): { tiles: Record<string, Record<number, string[]>>; frames: Record<string, Bounds[]> } {
   const sets: Record<string, Record<number, Set<string>>> = {};
-  for (const n of fixtureNeeds(acts, archives)) {
+  for (const n of fixtureNeeds(acts, archives, clip)) {
     const byZ = (sets[n.tileset] ??= {});
     const s = (byZ[n.z] ??= new Set());
     for (const t of n.tiles) s.add(t.split("/").slice(1).join("/"));

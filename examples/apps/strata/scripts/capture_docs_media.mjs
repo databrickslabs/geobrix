@@ -18,6 +18,7 @@
 //   pnpm build:client && pnpm docs:media --engine-recording <dir> --engine-recording-name <name>    everything
 //   pnpm docs:media --only shots|clips|diagrams     one kind (the engine comparison is in shots and clips)
 //   pnpm docs:media --steps ras-tiles,ras-bands     only those screenshots (step ids);  --clips change,screening  only those clips (clip ids)
+//   pnpm docs:media --only clips --clips 3d-terrain --record-needs   write the tiles the 3D terrain camera asks for (fixtures/clip_needs.json), for the fixture cut; no clip
 //   pnpm docs:media --swiftshader                   software WebGL (a smoke run; clips stutter)
 // Needs ffmpeg with libvpx-vp9 and cwebp on PATH (brew install ffmpeg webp).
 import { execFileSync, spawn } from "node:child_process";
@@ -41,6 +42,8 @@ if (!["all", "shots", "clips", "diagrams"].includes(only)) throw new Error(`--on
 const list = (name) => opt(name, "").split(",").filter(Boolean);
 const onlySteps = list("steps");
 const onlyClips = list("clips");
+// --record-needs: the 3D terrain clip records the tiles its camera asks for over the path in fixtures/clip_needs.json (the fixture cut reads it) instead of recording.
+const recordNeeds = args.includes("--record-needs");
 const E2E = "e2e";
 const engineDir = opt("engine-recording", "");
 const engineName = opt("engine-recording-name", "");
@@ -412,13 +415,15 @@ function tileGaps(page, held) {
     const full = (t) => !!(t.texture || t.dem || t.latestFeatureIndex || (t.buckets && Object.keys(t.buckets).length));
     const out = [];
     for (const [id, tm] of Object.entries(m.style.tileManagers ?? {})) {
-      // A vector archive has a tile where it has features: an empty one is a place with none (pipelines, wells), not a hole.
-      if (m.getSource(id)?.type === "vector" || m.getSource(id)?.type === "geojson") continue;
+      if (!held[id]) continue;
       for (const c of tm.getVisibleCoordinates()) {
         const t = tm.getTile(c);
         // An image tileset answers an absent tile with an empty picture, which loads: what the archive holds is read from the cut record.
-        const kept = held[id]?.tiles?.[String(c.canonical.z)];
-        const state = !t || t.state !== "loaded" || !full(t) ? (t?.state ?? "none") : kept && !(`${c.canonical.x}/${c.canonical.y}` in kept) ? "not in the archive" : null;
+        const kept = held[id].tiles?.[String(c.canonical.z)];
+        const isVector = m.getSource(id)?.type === "vector";
+        // A vector tile with no features is a place with none (the cut records it as absent from the real archive): it is no hole, and a loaded one has no buckets.
+        // A level past the archive's last is drawn from the last one's tile (a vector tile is cut from its parent), so it has nothing of its own to hold.
+        const state = isVector ? (t?.state === "loaded" ? (c.canonical.z > held[id].maxzoom || (kept && `${c.canonical.x}/${c.canonical.y}` in kept) ? null : "not in the archive") : (t?.state ?? "none")) : !t || t.state !== "loaded" || !full(t) ? (t?.state ?? "none") : kept && !(`${c.canonical.x}/${c.canonical.y}` in kept) ? "not in the archive" : null;
         if (state) out.push({ id, z: c.canonical.z, x: c.canonical.x, y: c.canonical.y, state });
       }
     }
@@ -432,18 +437,22 @@ const flyIn = ({ end, ms }) =>
     const m = window.__strataMap;
     let frames = 0;
     let waiting = 0;
+    const late = [];
     let on = true;
     const tick = () => {
       if (!on) return;
       frames++;
-      if (!m.areTilesLoaded()) waiting++;
+      if (!m.areTilesLoaded()) {
+        waiting++;
+        late.push(frames);
+      }
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
     m.easeTo({ center: end.center, zoom: end.zoom, pitch: end.pitch, bearing: end.bearing, duration: ms, easing: (t) => 0.5 - Math.cos(Math.PI * t) / 2 });
     m.once("moveend", () => {
       on = false;
-      done({ frames, waiting });
+      done({ frames, waiting, late });
     });
   });
 
@@ -451,14 +460,9 @@ const flyIn = ({ end, ms }) =>
 const TERRAIN_PITCH = 75;
 const TERRAIN_END = { center: [-103.833, 31.8985], zoom: 14.8 };
 const TERRAIN_EASE = 6200;
-/** The tile sources the 3D terrain step draws at the lease that a pitched, close view asks finer levels of than the fixtures hold: the aerial photo and the wells. */
-const STAND_IN_SOURCES = ["naip", "naip_aoi_s", "vector_basin"];
-/** The tile of a level (256 px, as the cut record keeps them) that holds a point. */
-const tileAt = ([lng, lat], z) => {
-  const n = 2 ** z;
-  const rad = (lat * Math.PI) / 180;
-  return { x: Math.floor(((lng + 180) / 360) * n), y: Math.floor(((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2) * n) };
-};
+/** The step the 3D terrain clip is on, and the tile sources whose tiles its camera asks for. */
+const TERRAIN_STEP = "ras-terrain";
+const CLIP_SOURCES = ["naip", "naip_aoi_s", "terrain", "vector_basin"];
 
 /** Each clip: which step it opens on (its own, or the one before), what is set up off camera, and what happens on camera. */
 const MOMENTS = {
@@ -502,44 +506,55 @@ const MOMENTS = {
         return { center: m.getCenter().toArray(), zoom: m.getZoom(), pitch: m.getPitch(), bearing: m.getBearing() };
       });
       const end = { ...TERRAIN_END, pitch: TERRAIN_PITCH, bearing: start.bearing };
-      // The fixtures hold the aerial photo and the wells of this lease to the levels the cut record names, no finer (the near ground of a pitched view and a zoom past 14
-      // ask for finer levels, which a fixture lacks, and a tileset draws an absent tile as nothing). Until the cut reaches further these sources ask for no level past what
-      // is held, and the map stretches that level over the closer view: a softer photo, wells that stay, no hole. A cut with finer levels over the lease lifts the limit by itself.
-      const cut = JSON.parse(readFileSync(path.join(APP_DIR, "fixtures/cut_record.json"), "utf8")).tilesets;
-      const heldTop = Object.fromEntries(
-        STAND_IN_SOURCES.map((id) => {
-          const top = Math.max(...Object.keys(cut[id].tiles).filter((z) => `${tileAt(end.center, Number(z)).x}/${tileAt(end.center, Number(z)).y}` in cut[id].tiles[z]).map(Number));
-          return [id, Math.min(top, cut[id].maxzoom)];
-        }),
-      );
-      await page.evaluate((limit) => {
-        const m = window.__strataMap;
-        for (const [id, z] of Object.entries(limit)) {
-          const src = m.getSource(id);
-          if (src) src.maxzoom = z;
-          m.style.tileManagers[id]?.reload?.();
-        }
-      }, heldTop);
-      const stretched = STAND_IN_SOURCES.filter((id) => heldTop[id] < cut[id].maxzoom);
-      if (stretched.length) console.log(`3d-terrain: the fixtures hold ${stretched.map((id) => `${id} to z${heldTop[id]}`).join(", ")} here, finer in the archive: the closer view stretches that level until the cut reaches further`);
-      await mapStill(page);
+      // The map keeps the tiles it has left behind for about five levels of zoom; this path crosses nine, and a tile it let go is read again (from the page's own
+      // cache, but decoded again, a few frames late). For the length of the clip every source keeps what the whole path asks for.
+      await page.evaluate((ids) => {
+        for (const id of ids) window.__strataMap.style.tileManagers[id]._maxTileCacheZoomLevels = 16;
+      }, CLIP_SOURCES);
       // The pointer waits in the sky, off the map's features, until the press.
       const tilt = await page.getByRole("button", { name: "Tilt up" }).boundingBox();
       await page.mouse.move(tilt.x - 260, 130);
       const at = (k) => ({ center: [start.center[0] + (end.center[0] - start.center[0]) * k, start.center[1] + (end.center[1] - start.center[1]) * k], zoom: start.zoom + (end.zoom - start.zoom) * k, pitch: TERRAIN_PITCH, bearing: start.bearing });
-      const stops = Math.ceil((end.zoom - start.zoom) / 0.2);
+      // The way in in steps of 0.2 of a zoom (0.1 when the tiles are being recorded, a finer net, of which the checking steps are a part).
+      const stops = Math.ceil((end.zoom - start.zoom) / (recordNeeds ? 0.1 : 0.2));
+      const cut = JSON.parse(readFileSync(path.join(APP_DIR, "fixtures/cut_record.json"), "utf8")).tilesets;
+      const asked = {};
+      const note = async () => {
+        const got = await page.evaluate((ids) => {
+          const m = window.__strataMap;
+          return Object.fromEntries(ids.map((id) => [id, m.style.tileManagers[id].getVisibleCoordinates().map((c) => [c.canonical.z, c.canonical.x, c.canonical.y])]));
+        }, CLIP_SOURCES);
+        for (const [id, l] of Object.entries(got)) for (const [z, x, y] of l) ((asked[id] ??= {})[z] ??= new Set()).add(`${x}/${y}`);
+      };
+      if (recordNeeds) {
+        // The opening view, as the step draws it and at the pitch the press reaches.
+        await note();
+        await page.evaluate(() => window.__strataMap.jumpTo({ pitch: 75 }));
+        await mapStill(page);
+        await note();
+      }
       // A tile the real archive itself lacks (the cut record lists it as absent: the edge of the DEM, the end of a flight) is the data's edge, not a tile a fixture dropped.
       const seen = [];
       const edge = new Set();
       for (let i = 0; i <= stops; i++) {
         await page.evaluate((v) => window.__strataMap.jumpTo(v), at(i / stops));
         await mapStill(page);
+        if (recordNeeds) await note();
         const gaps = await tileGaps(page, cut);
         for (const g of gaps) {
           const label = `${g.id} ${g.z}/${g.x}/${g.y} ${g.state}`;
           if (cut[g.id]?.absent?.[String(g.z)]?.includes(`${g.x}/${g.y}`)) edge.add(label);
           else seen.push(`zoom ${(start.zoom + ((end.zoom - start.zoom) * i) / stops).toFixed(2)}: ${label}`);
         }
+      }
+      if (recordNeeds) {
+        // What the camera asked for over the path is what the fixtures must hold (the real archive's own gaps are recorded as absent by the cut).
+        const file = path.join(APP_DIR, "fixtures/clip_needs.json");
+        const all = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+        all[TERRAIN_STEP] = Object.fromEntries(Object.entries(asked).map(([id, byZ]) => [id, Object.fromEntries(Object.entries(byZ).filter(([z]) => z >= cut[id].minzoom && z <= cut[id].maxzoom).sort(([a], [b]) => a - b).map(([z, set]) => [z, [...set].sort()]))]));
+        writeFileSync(file, `${JSON.stringify(all, null, 1)}\n`);
+        log(`3d-terrain: the tiles the camera asked for are in fixtures/clip_needs.json: ${Object.entries(asked).map(([id, byZ]) => `${id} ${Object.values(byZ).reduce((n, set) => n + set.size, 0)}`).join(", ")}; cut the fixtures (scripts/fixtures_from_tiles.py), then record the clip again`);
+        return { start, end };
       }
       if (edge.size) console.log(`3d-terrain: ${edge.size} tiles in view the real archives lack (the edge of the data): ${[...edge].slice(0, 6).join(", ")}`);
       if (seen.length) throw new Error(`3d-terrain: tiles the fixtures do not hold on the way in:\n${[...new Set(seen)].slice(0, 20).join("\n")}`);
@@ -553,7 +568,7 @@ const MOMENTS = {
         const rehearsal = await page.evaluate(flyIn, { end, ms: TERRAIN_EASE });
         await mapStill(page);
         if (!rehearsal.waiting) break;
-        if (attempt === 3) throw new Error(`3d-terrain: ${rehearsal.waiting} of ${rehearsal.frames} frames of the way in still wait on a tile after ${attempt} rehearsals`);
+        if (attempt === 3) throw new Error(`3d-terrain: ${rehearsal.waiting} of ${rehearsal.frames} frames of the way in still wait on a tile after ${attempt} rehearsals (frames ${rehearsal.late.join(", ")})`);
       }
       // Back to the opening view, as the step draws it; the tiles the way in needed stay held by the page.
       await page.evaluate((v) => window.__strataMap.jumpTo(v), start);
@@ -706,12 +721,17 @@ async function clips(browser) {
   prune(MEDIA_DIR, new Set(CLIPS.map((c) => `${c.id}.webm`)));
   prune(path.join(IMG_DIR, "posters"), new Set(CLIPS.filter((c) => c.poster).map((c) => `${c.id}.webp`)));
   for (const c of plan.clips) {
+    if (recordNeeds && c.id !== "3d-terrain") continue;
     const m = MOMENTS[c.id];
     if (!m) throw new Error(`no moment for clip ${c.id}`);
     const page = await newPage(browser, "dark");
     await m.init?.(page);
     await open(page, m.from === "prev" ? prevOf(c.step) : byId(c.step));
     const state = m.setup ? await m.setup(page) : undefined;
+    if (recordNeeds) {
+      await page.close();
+      continue;
+    }
     const raw = path.join(tmp, `${c.id}.raw.webm`);
     const t0 = Date.now();
     await page.screencast.start({ path: raw, size: { width: CLIP.width, height: CLIP.height }, fps: CLIP.fps });

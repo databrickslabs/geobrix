@@ -169,6 +169,7 @@ def main() -> None:
     ap.add_argument("--cache", default="", help="a folder that keeps the copied archives between runs (a large one is copied once)")
     ap.add_argument("--max-mb", type=float, default=MAX_BYTES / 1e6, help="the size an archive is kept to: the first reach that fits is taken")
     ap.add_argument("--hard-mb", type=float, default=12.0, help="the narrowest reach over --max-mb is still written, and named to ask about, up to this size")
+    ap.add_argument("--from-reach", default="", help="name=N,...: the index in REACHES (client/src/map/fixturePlan.ts) an archive's cut starts from, in place of the widest: keeps the reach an archive has when only its clip tiles change")
     ap.add_argument("--allow", default="", help="name=MB,...: a size for one archive in place of --max-mb (an archive the user has said may be larger)")
     a = ap.parse_args()
     names = [n for n in a.only.split(",") if n] or [*TILESETS]
@@ -191,11 +192,12 @@ def main() -> None:
                     continue
             srcs[name] = src
         allow = {k: float(v) for k, v in (kv.split("=") for kv in a.allow.split(",") if kv)}
+        from_reach = {k: int(v) for k, v in (kv.split("=") for kv in a.from_reach.split(",") if kv)}
         for name, src in srcs.items():
             info = archive_info(src)
             limit = allow.get(name, a.max_mb)
             # The rule is one for all archives; how far each reaches is the widest of `REACHES` whose cut fits the size the fixtures are kept to.
-            for reach in plan_for({name: info})["reaches"]:
+            for reach in plan_for({name: info})["reaches"][from_reach.get(name, 0) :]:
                 plan = plan_for({name: {**info, "reach": reach}})
                 need = plan["tiles"].get(name)
                 if not need:
@@ -234,7 +236,7 @@ def main() -> None:
                 bbox = [min(b.west for b in boxes), min(b.south for b in boxes), max(b.east for b in boxes), max(b.north for b in boxes)]
                 (FIXTURES / "change_aoi_s_window.json").write_text(json.dumps({"bbox": bbox, "level": top}, indent=1) + "\n")
             print(f"{name}.pmtiles {size} bytes, reach {reach}, {len(tiles)} tiles {dict((z, len(v)) for z, v in by_z.items())}, {sum(len(v) for v in absent.values())} tiles the archive lacks; of a {src.stat().st_size} byte archive")
-    record["rule"] = "client/src/map/fixturePlan.ts: every tile a step's frame touches, from the archive's first level to the view's and past it by the reach; both stage sizes; each view, zoom_in and lease"
+    record["rule"] = "client/src/map/fixturePlan.ts: every tile a step's frame touches, from the archive's first level to the view's and past it by the reach; both stage sizes; each view, zoom_in and lease; and the tiles the clips' cameras ask for (fixtures/clip_needs.json)"
     record["stages"] = [[1280, 620], [1920, 960]]
     record["tilesets"] = dict(sorted(record["tilesets"].items()))
     RECORD.write_text(json.dumps(record, separators=(",", ":"), sort_keys=True) + "\n")

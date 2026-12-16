@@ -30,6 +30,17 @@ test("a label the topic does not have opens its first step and says so; an unkno
   await expect(at(page)).toHaveAttribute("data-step", "architecture-scenario");
 });
 
+test("a hash that names no step is put right: the address says where the talk is", async ({ page }) => {
+  await openApp(page, { hash: "#a/b/c", stepByStep: false });
+  await expect(at(page)).toHaveAttribute("data-step", "architecture-scenario");
+  await expect.poll(() => new URL(page.url()).hash).toBe("#architecture/scenario");
+  await page.evaluate(() => (window.location.hash = "#raster/3d-terrain"));
+  await expect(at(page)).toHaveAttribute("data-step", "ras-terrain");
+  await page.evaluate(() => (window.location.hash = "#a/b/c"));
+  await expect.poll(() => new URL(page.url()).hash).toBe("#raster/3d-terrain");
+  await expect(at(page)).toHaveAttribute("data-step", "ras-terrain");
+});
+
 test("a ?cut= link applies its cut, keeps it across a reload, and leaves the address", async ({ page }) => {
   await openApp(page, { query: "cut=telemetry,raster/micro-relief,raster/bands", hash: "#raster/file-references", stepByStep: false });
   await expect(tabs(page)).toHaveText(["Architecture", "Registration", "Raster", "Engines", "Agent"]);

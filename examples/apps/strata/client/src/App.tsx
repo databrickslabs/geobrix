@@ -217,12 +217,11 @@ export function App() {
   useEffect(() => {
     const onHash = () => {
       const r = resolveHash(window.location.hash, acts, talkRef.current.shown);
-      if (!r) return;
-      if (r.act !== runner.state.act || r.step !== runner.state.step) runner.goto(r.act, r.step);
-      // A link to a hidden or unknown step is put right: the address says where the talk is.
+      // A hash that names no step leaves the talk where it is; a link to a hidden or unknown step moves it. Either way the address is put right: it says where the talk is.
+      if (r && (r.act !== runner.state.act || r.step !== runner.state.step)) runner.goto(r.act, r.step);
       const want = hashFor(runner.current().act, runner.state.step);
       if (window.location.hash !== want) window.history.replaceState(null, "", want);
-      say(r.notice);
+      say(r?.notice);
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);

@@ -73,8 +73,25 @@ export function GenieDock({ stepId, request, title, visible, onMap = null, outsi
     watcher.current = ro;
     ro.observe(host);
     watch();
+    // A box that the map mounts on its own (its switch, the legend once the layers load) does not render the dock and does not resize the stage: a change in the
+    // stage's tree measures again, once a frame, and the new box is watched from then on. The dock's own changes (an answer, a keystroke) are not the room's.
+    let frame = 0;
+    const mo =
+      typeof MutationObserver === "undefined"
+        ? null
+        : new MutationObserver((records) => {
+            if (frame || records.every((r) => root.current?.contains(r.target))) return;
+            frame = requestAnimationFrame(() => {
+              frame = 0;
+              watch();
+              measureRef.current();
+            });
+          });
+    mo?.observe(host, { childList: true, subtree: true });
     return () => {
       ro.disconnect();
+      mo?.disconnect();
+      if (frame) cancelAnimationFrame(frame);
       watcher.current = null;
     };
   }, [visible, open, stepId, request]);

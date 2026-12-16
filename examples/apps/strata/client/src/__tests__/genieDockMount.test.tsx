@@ -120,4 +120,25 @@ describe("the dock's room as the map's boxes come and change", () => {
     act(() => fire());
     expect(left()).toBe(716);
   });
+
+  test("a map switch that mounts after the dock, with no render of the dock and no resize of the stage, still moves it", async () => {
+    container.className = "stage-host";
+    container.getBoundingClientRect = () => rect(0, 0, 1920, 1080);
+    act(() => root.render(<GenieDock stepId="ras-terrain" request={1} title="T" visible />));
+    const left = () => parseFloat(dock()!.style.left);
+    expect(left()).toBe(770);
+    // The map mounts its switch (a separate component, so the dock is not rendered): only the stage's own tree changes.
+    const controls = document.createElement("div");
+    controls.className = "map-controls";
+    const sw = document.createElement("div");
+    sw.getBoundingClientRect = () => rect(480, 1000, 796, 1038);
+    controls.appendChild(sw);
+    await act(async () => {
+      container.appendChild(controls);
+      await new Promise((r) => requestAnimationFrame(() => r(null)));
+      await new Promise((r) => requestAnimationFrame(() => r(null)));
+    });
+    expect(watched.has(sw)).toBe(true);
+    expect(left()).toBe(812);
+  });
 });

@@ -115,7 +115,7 @@ export function PipelineGraph({ reveal }: DiagramProps) {
           <path d="M196,145 H216 M466,145 H486 M736,145 H756 M976,145 H996" stroke="#a7b6ba" strokeWidth="2" fill="none" markerEnd="url(#pa)" />
           <path d="M1110,226 V256" stroke={COL.tiles} strokeWidth="2.5" fill="none" strokeDasharray="4 4" />
           <g transform="translate(0,-44)">
-          <Stage x={756} y={300} w={468} h={96} color={COL.serve} title="Serving" sub="three engines, one governed copy" target="stage-serve">
+          <Stage x={756} y={300} w={468} h={96} color={COL.serve} title="Serving" sub="one governed copy, served by every engine" target="stage-serve">
             <text x="768" y="372" fontSize="13.5" fill="#dbe3e6">
               tile(), assets_near(), screen_aoi(), Lakebase synced tables
             </text>
@@ -153,7 +153,8 @@ export function PipelineGraph({ reveal }: DiagramProps) {
           </Stage>
           </g>
         </g>
-        <g className={at(reveal, 2, "reveal r4")}>
+        {/* The app's pointer to its drawer: shown in the app, left out of the exported diagram (data-docs-omit). */}
+        <g className={at(reveal, 2, "reveal r4")} data-docs-omit="">
           <g transform="translate(0,-44)">
           <Stage x={756} y={410} w={468} h={94} color={COL.land} title="The graph in Lakeflow" sub="the same datasets, as the product draws them" target="pipeline-ui">
             <text x="768" y="480" fontSize="13.5" fill="#a7b6ba">

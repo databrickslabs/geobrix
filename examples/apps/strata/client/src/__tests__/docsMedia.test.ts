@@ -4,8 +4,11 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { tableFromArrays, tableToIPC } from "apache-arrow";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
 import { BUDGET, FACTS_FILE, forbiddenIn, IMG_DIR, MEDIA_DIR, operatorNames, REPO_ROOT } from "../../../scripts/docs_media.mjs";
+import { diagrams } from "../registry";
 
 const facts = JSON.parse(readFileSync(FACTS_FILE, "utf8")) as {
   hero: { image: string };
@@ -154,5 +157,21 @@ describe("the media of the Strata docs pages", () => {
         expect(ops.filter((o) => text.includes(o)), rel(f)).toEqual([]);
       }
     }
+  });
+
+  test("the exported diagrams hold nothing that points at the app's drawer and count no engines in words", () => {
+    for (const f of media.filter((x) => x.endsWith(".svg"))) {
+      const text = readFileSync(f, "utf8");
+      expect(text, rel(f)).not.toMatch(/drawer/i);
+      expect(text, rel(f)).not.toMatch(/\b(?:one|two|three|four|five|six)\s+engines?\b/i);
+    }
+  });
+
+  test("the pipeline diagram marks its drawer pointer data-docs-omit and counts no engines", () => {
+    const html = renderToStaticMarkup(createElement(diagrams["pipeline-graph"], { reveal: 3, reveals: 4 }));
+    const omitted = html.match(/<g[^>]*data-docs-omit[^>]*>[\s\S]*?<\/g><\/g><\/g>/)?.[0] ?? "";
+    expect(omitted).toMatch(/drawer/i);
+    expect(html.replace(omitted, "")).not.toMatch(/drawer/i);
+    expect(html).not.toMatch(/\b(?:one|two|three|four|five|six)\s+engines?\b/i);
   });
 });

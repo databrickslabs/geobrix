@@ -1,5 +1,6 @@
 import React from 'react';
 import facts from './strata-facts.json';
+import { spellScale } from './lookup.mjs';
 import styles from './strata.module.css';
 
 const WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight'];
@@ -11,10 +12,10 @@ export default function StatTiles() {
     <ul className={styles.tiles} data-strata-tiles aria-label="Strata in numbers">
       <li className={styles.tile} data-strata-tile="data">
         <span className={styles.value}>{totals.size}</span>
-        <span className={styles.label}>Data in play: {totals.rows}, {totals.files}</span>
+        <span className={styles.label}>Data in play: {spellScale(totals.rows)}, {spellScale(totals.files)}</span>
       </li>
       <li className={styles.tile} data-strata-tile="telemetry">
-        <span className={styles.value}>{telemetry.rows}</span>
+        <span className={styles.value}>{spellScale(telemetry.rows)}</span>
         <span className={styles.label}>Gauge readings landed by Zerobus</span>
       </li>
       <li className={styles.tile} data-strata-tile="talk">

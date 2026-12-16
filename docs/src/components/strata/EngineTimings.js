@@ -24,7 +24,9 @@ export default function EngineTimings() {
       </table>
       <figcaption>
         The deployed app's own time to read one tile of the <code>{tileset}</code> tile set at zoom {zoom}, inside the workspace's region.
-        Each engine is read with the fallback off, so a slow engine shows its own time. Measured {facts.enginesMeasured}.
+        Each engine is read with the fallback off, so a slow engine shows its own time, and warm-up reads that wake a cold engine are not counted.
+        Tiles timed are the tiles the app read fresh, not from its tile cache; each engine run stopped at a fixed count, and the Volume run kept more.
+        Measured {facts.enginesMeasured}.
       </figcaption>
     </figure>
   );

@@ -412,7 +412,7 @@ async function clips(browser) {
   }
 }
 
-/** The diagram on the stage as a standalone SVG: computed styles inlined, hidden parts and motion dropped, images inlined. */
+/** The diagram on the stage as a standalone SVG: computed styles inlined, hidden parts, motion and data-docs-omit parts dropped, images inlined. */
 async function exportSvg() {
   const src = document.querySelector('.stage svg[role="img"]');
   if (!src) throw new Error("no diagram on the stage");
@@ -427,6 +427,8 @@ async function exportSvg() {
   a.forEach((el, k) => {
     const o = b[k];
     if (/^(animate|animateMotion|animateTransform|set|mpath)$/.test(el.tagName)) return drop.push(o);
+    // Parts that point at the app itself (its drawer) are marked data-docs-omit and stay out of the exported diagram.
+    if (el.hasAttribute("data-docs-omit")) return drop.push(o);
     if (el !== src && el.closest(KEEP_AS_IS)) {
       // A gradient stop, a shadow or a marker's shape keeps its place, with the colours the page's stylesheet gives it in this theme
       // (the light theme recolours the dark tiles' stops by attribute selector, which a standalone SVG does not carry).

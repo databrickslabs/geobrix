@@ -8,6 +8,7 @@
 import { chromium } from 'playwright';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { spellScale } from '../src/components/strata/lookup.mjs';
 
 const arg = (n, d) => {
   const i = process.argv.indexOf(`--${n}`);
@@ -114,7 +115,7 @@ async function teaserChecks(browser) {
   {
     const { page } = await open(browser, TEASER);
     const tiles = await page.locator('[data-strata-tiles]').innerText({ timeout: 3000 }).catch(() => '');
-    const want = [facts.totals.size, facts.totals.rows, facts.totals.files, facts.telemetry.rows, `${facts.talk.topics} topics`, `${facts.talk.steps} steps`, ...facts.engines.map((e) => e.p50)];
+    const want = [facts.totals.size, spellScale(facts.totals.rows), spellScale(facts.totals.files), spellScale(facts.telemetry.rows), `${facts.talk.topics} topics`, `${facts.talk.steps} steps`, ...facts.engines.map((e) => e.p50)];
     const missing = want.filter((w) => !tiles.includes(w));
     check(missing.length === 0, `the stat tiles show every fact (missing: ${missing.join(', ')})`);
     const ways = ['zero', 'one', 'two', 'three', 'four', 'five', 'six'][facts.engines.length];
@@ -188,8 +189,15 @@ async function builtChecks(browser) {
   check(facts.engines.length === 4 && missing.length === 0, `the engine table shows the ${facts.engines.length} measured engines with their p50 and p95 (missing: ${missing.join(', ')})`);
   check(engines.includes(facts.enginesMeasured), `the engine table says when it was measured (${facts.enginesMeasured})`);
   const data = await page.locator('[data-strata-data]').innerText({ timeout: 3000 }).catch(() => '');
-  const lacking = [...facts.dataInPlay.flatMap((r) => [r.label, r.size, r.count, r.files]), facts.totals.size, facts.totals.rows, facts.totals.files].filter((w) => !data.includes(w));
+  const lacking = [...facts.dataInPlay.flatMap((r) => [r.label, r.size, spellScale(r.count), spellScale(r.files)]), facts.totals.size, spellScale(facts.totals.rows), spellScale(facts.totals.files)].filter((w) => !data.includes(w));
+  check(!/\d [KMB]\b/.test(data), 'Data in play spells out scale letters (million, not M), so B and M cannot read as bytes');
   check(lacking.length === 0, `Data in play shows every asset class and the totals (missing: ${lacking.join(', ')})`);
+  for (const d of facts.diagrams) {
+    for (const url of [d.light, d.dark]) {
+      const svg = await (await fetch(`${base}${url}`)).text();
+      check(!/drawer/i.test(svg) && !/\b(?:one|two|three|four|five|six)\s+engines?\b/i.test(svg), `${url}: no pointer to the app's drawer and no spelled-out engine count`);
+    }
+  }
   const pipeline = await page.locator('[data-strata-diagram="pipeline"] img').count();
   check(pipeline === 1, 'How it\'s built shows the pipeline diagram');
   await page.close();

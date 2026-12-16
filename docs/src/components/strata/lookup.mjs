@@ -57,3 +57,9 @@ export function checkTabs(facts, tabs) {
   const ok = tabs.length === want.length && tabs.every((t, i) => t.value === want[i].value && t.label === want[i].label);
   if (!ok) throw new Error(`Strata: the tabs are ${JSON.stringify(tabs)}; the topics are ${JSON.stringify(want)}`);
 }
+
+/** A count the app shows with a scale letter ("76.1 M rows"), spelled out for the docs ("76.1 million rows"), where B or M could read as bytes. */
+export function spellScale(text) {
+  const words = { K: 'thousand', M: 'million', B: 'billion', T: 'trillion' };
+  return String(text).replace(/(\d) ([KMBT])(?![A-Za-z])/g, (_, d, u) => `${d} ${words[u]}`);
+}

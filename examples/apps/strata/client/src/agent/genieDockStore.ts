@@ -26,6 +26,9 @@ export interface HeldAnswer {
   answer: GenieAnswer;
   sorted: SortedAnswer | null;
   askedOn: AskedOn;
+  /** The conversation the answer sits in and the chip that opened it, so a recall puts a follow-up on this thread, not the latest one's. */
+  conversationId: string | null;
+  opener: string | null;
 }
 
 export interface DockState {
@@ -120,12 +123,15 @@ class GenieDockStore {
       const failure = a.error ? (a.errorCode ? failureNote(a) : a.error) : null;
       if (failure) return this.set({ answer: a, error: failure, phase: "error" });
       const sorted = sortAnswer(a);
-      const held: HeldAnswer = { question: text, answer: a, sorted, askedOn: { stepId: o.stepId, ...(o.bounds ? { bounds: o.bounds } : {}) } };
+      const thread = conversationId
+        ? { conversationId, opener: s.opener }
+        : { conversationId: a.conversationId ?? null, opener: o.all.find((q) => q.text === text.trim())?.id ?? null };
+      const held: HeldAnswer = { question: text, answer: a, sorted, askedOn: { stepId: o.stepId, ...(o.bounds ? { bounds: o.bounds } : {}) }, ...thread };
       this.set({
         answer: a,
         sorted,
         phase: "done",
-        ...(conversationId ? {} : { conversationId: a.conversationId ?? null, opener: o.all.find((q) => q.text === text.trim())?.id ?? null }),
+        ...thread,
         history: [held, ...this.state.history].slice(0, HISTORY_MAX),
       });
       setLiveNote(GENIE_NOTES, "genie-sql", sqlNote(a));
@@ -137,11 +143,11 @@ class GenieDockStore {
     }
   }
 
-  /** Shows an earlier answer again, from memory: the dock's answer, its SQL, and the map's one answer. No question is sent. */
+  /** Shows an earlier answer again, from memory: the dock's answer, its SQL, and the map's one answer, and the conversation it sits in. No question is sent. */
   recall(index: number): void {
     const h = this.state.history[index];
     if (!h || this.state.phase === "asking") return;
-    this.set({ draft: h.question, question: h.question, answer: h.answer, sorted: h.sorted, error: null, status: null, phase: "done" });
+    this.set({ draft: h.question, question: h.question, answer: h.answer, sorted: h.sorted, error: null, status: null, phase: "done", conversationId: h.conversationId, opener: h.opener });
     setLiveNote(GENIE_NOTES, "genie-sql", sqlNote(h.answer));
     if (h.sorted) answerStore.show(h.sorted);
     else answerStore.hide();

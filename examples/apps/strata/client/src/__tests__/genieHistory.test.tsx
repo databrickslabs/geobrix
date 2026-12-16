@@ -91,11 +91,11 @@ test("a chip's question is listed by its chip's label; nothing is offered while 
   });
 });
 
-test("recall restores the question, hides the map's answer when the recalled one has no places, and leaves history and conversation alone", async () => {
+test("recall restores the question, hides the map's answer when the recalled one has no places, and leaves the history alone", async () => {
   const noPlaces: GenieAnswer = { sql: "SELECT 0", text: "answer 0", columns: ["n"], rows: [["3"]], conversationId: "c0" };
   await act(async () => genieDock.ask("question 0", { all, stepId: "reg-zoom", ask: async () => noPlaces }));
   await act(async () => genieDock.ask("question 2", { all, stepId: "reg-zoom", ask: async () => answerOf(2) }));
-  const { history, conversationId, opener } = genieDock.get();
+  const { history } = genieDock.get();
   expect(answerStore.get()).not.toBeNull();
   genieDock.recall(1);
   const s = genieDock.get();
@@ -106,8 +106,25 @@ test("recall restores the question, hides the map's answer when the recalled one
   expect(answerStore.get()).toBeNull();
   expect(notesFor(GENIE_NOTES).map((n) => n.code)).toEqual(["SELECT 0"]);
   expect(s.history).toBe(history);
-  expect(s.conversationId).toBe(conversationId);
-  expect(s.opener).toBe(opener);
+  // the conversation is the recalled answer's own (question 0 has no chip, and its thread is c0)
+  expect(s.conversationId).toBe("c0");
+  expect(s.opener).toBeNull();
   genieDock.recall(9);
   expect(genieDock.get()).toBe(s);
+});
+
+test("a follow-up after recalling an older opener's answer continues that opener's conversation, not the latest one's", async () => {
+  const q3 = all.find((q) => q.id === "q3")!;
+  const q4 = all.find((q) => q.follows === "q3")!;
+  const other = all.find((q) => q.id !== "q3" && !q.follows)!;
+  const ask = vi.fn(async (_t: string, o?: { conversationId?: string }) => ({ ...answerOf(1), conversationId: o?.conversationId ?? (_t === q3.text ? "c-q3" : "c-other") }));
+  await genieDock.ask(q3.text, { all, stepId: "reg-zoom", ask });
+  await genieDock.ask(other.text, { all, stepId: "reg-zoom", ask });
+  expect(genieDock.get().conversationId).toBe("c-other");
+  genieDock.recall(1);
+  expect(genieDock.get()).toMatchObject({ conversationId: "c-q3", opener: "q3" });
+  await genieDock.ask(q4.text, { all, stepId: "reg-zoom", follows: "q3", ask });
+  expect(ask.mock.calls.at(-1)![1]).toMatchObject({ conversationId: "c-q3" });
+  // the follow-up is held in the same thread, so recalling it later keeps that thread
+  expect(genieDock.get().history[0]).toMatchObject({ conversationId: "c-q3", opener: "q3" });
 });

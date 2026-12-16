@@ -1,7 +1,7 @@
 // The stream of the Genie plugin folded into an answer: every statement's result is kept, with the column types and what the manifest says of its size.
 import { describe, expect, test } from "vitest";
 import { errorCodeOf, failureNote, summarize, type GenieEvent } from "../queries/genie";
-import { rowsNote } from "../panels/Agent";
+import { rowsNote } from "../agent/questions";
 
 const result = (statementId: string, columns: { name: string; type_name?: string }[], rows: string[][], manifest: { total_row_count?: number; truncated?: boolean } = {}): GenieEvent => ({
   type: "query_result",

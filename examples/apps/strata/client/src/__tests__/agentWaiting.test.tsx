@@ -5,7 +5,8 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { StrataCtx, type StrataContext } from "../context";
-import { Agent, resetAgent } from "../panels/Agent";
+import { GenieConversation } from "../agent/GenieConversation";
+import { resetAgent } from "../agent/genieDockStore";
 import type { GenieAnswer } from "../queries/genie";
 import type { QueryClient } from "../queries/client";
 import { EMPTY_FRAME } from "../map/liveGauges";
@@ -41,7 +42,7 @@ test("the note counts the seconds from the question, says Genie's status when th
       report = (s) => o?.onStatus?.(s);
       finish = resolve;
     });
-  mount(<Agent overMap ask={ask as never} />);
+  mount(<GenieConversation stepId="agent-genie" ask={ask as never} />);
   expect(note()).toBeNull();
   await act(async () => (container.querySelector('button[data-question="q1"]') as HTMLElement).click());
   expect(note()).toBe("Sending the question… 0 s");
@@ -62,7 +63,7 @@ test("the note counts the seconds from the question, says Genie's status when th
 
 test("a question that ends in TIMEOUT says so, and the count stops", async () => {
   const ask = () => new Promise<GenieAnswer>((resolve) => setTimeout(() => resolve({ columns: [], rows: [], error: "TIMEOUT", errorCode: "TIMEOUT" }), 300_000));
-  mount(<Agent overMap ask={ask as never} />);
+  mount(<GenieConversation stepId="agent-genie" ask={ask as never} />);
   await act(async () => (container.querySelector('button[data-question="q1"]') as HTMLElement).click());
   await tick(299_000);
   expect(note()).toBe("Sending the question… 299 s");

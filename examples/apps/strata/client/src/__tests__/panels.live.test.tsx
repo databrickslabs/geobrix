@@ -9,7 +9,8 @@ import { drawSession } from "../draw/session";
 import { recording } from "../recording";
 import { StrataCtx, type StrataContext } from "../context";
 import { EMPTY_FRAME, nextFrame } from "../map/liveGauges";
-import { Agent, resetAgent } from "../panels/Agent";
+import { GenieConversation } from "../agent/GenieConversation";
+import { resetAgent } from "../agent/genieDockStore";
 import { AoiStats } from "../panels/AoiStats";
 import { Engines } from "../panels/Engines";
 import { Payload } from "../panels/Payload";
@@ -18,7 +19,7 @@ import { engineResults } from "../panels/results";
 import type { QueryClient } from "../queries/client";
 import { Drawer } from "../shell/Drawer";
 import { PanelStep } from "../shell/Stage";
-import { notesFor, setLiveNote } from "../shell/liveNotes";
+import { GENIE_NOTES, notesFor, setLiveNote } from "../shell/liveNotes";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -346,7 +347,7 @@ describe("the agent panel", () => {
 
   test("starts with the question of the story, asks it, and shows the table", async () => {
     const ask = vi.fn(async (_q: string) => answer);
-    mount(<Agent overMap ask={ask} />);
+    mount(<GenieConversation stepId="agent-genie" ask={ask} />);
     const box = container.querySelector("textarea") as HTMLTextAreaElement;
     expect(box.value).toBe(explainers["agent-genie"].questions!.find((q) => q.id === "q3")!.text);
     await click(byText("button", /^Ask$/));
@@ -357,7 +358,7 @@ describe("the agent panel", () => {
   });
 
   test("the lease question names the lease on the switch, and a drawn area has no button", async () => {
-    mount(<Agent overMap ask={(async () => answer) as never} />);
+    mount(<GenieConversation stepId="agent-genie" ask={(async () => answer) as never} />);
     const box = container.querySelector("textarea") as HTMLTextAreaElement;
     await click(byText("button", /Ask it for this lease/));
     expect(box.value).toBe("New pads on Lease A: basin floor since 2012 with no well within 100 m, and how far is each from the nearest pipeline?");
@@ -375,7 +376,7 @@ describe("the agent panel", () => {
   test("the lease question is one click away, goes in the box, and its answer is the table of the new pads", async () => {
     const pads = [["chg_pad_window_0173", "3.08", "36"], ["chg_pad_window_0160", "4.59", "83"], ["chg_pad_window_0177", "4.34", "267"]];
     const ask = vi.fn(async (_q: string) => ({ sql: "SELECT 1", text: "Lease A has nine new pads.", columns: ["id", "acres", "nearest_pipeline_m"], rows: pads as (string | null)[][] }));
-    mount(<Agent overMap ask={ask} />);
+    mount(<GenieConversation stepId="agent-genie" ask={ask} />);
     const box = container.querySelector("textarea") as HTMLTextAreaElement;
     expect(container.querySelector(".agent-followup")?.textContent).toContain("nine on each lease");
     await click(byText("button", /Ask it for this lease/));
@@ -388,48 +389,48 @@ describe("the agent panel", () => {
   });
 
   test("the follow-up button is off while a question is out", async () => {
-    mount(<Agent overMap ask={(() => new Promise(() => undefined)) as never} />);
+    mount(<GenieConversation stepId="agent-genie" ask={(() => new Promise(() => undefined)) as never} />);
     await click(byText("button", /^Ask$/));
     expect((byText("button", /Ask it for this lease/) as HTMLButtonElement).disabled).toBe(true);
   });
 
   test("the SQL Genie wrote goes to the drawer of the step", async () => {
-    mount(<Agent overMap ask={async () => answer} />);
+    mount(<GenieConversation stepId="agent-genie" ask={async () => answer} />);
     await click(byText("button", /^Ask$/));
-    expect(notesFor("agent-genie").map((n) => n.code)).toEqual(["SELECT 1 AS a"]);
+    expect(notesFor(GENIE_NOTES).map((n) => n.code)).toEqual(["SELECT 1 AS a"]);
     act(() =>
       root.render(
-        <Drawer open={false} onClose={() => undefined} step={{ id: "agent-genie", kind: "panel", title: "Ask" }} sources={{}} />,
+        <Drawer open={false} onClose={() => undefined} step={{ id: "agent-genie", kind: "map", title: "Ask" }} sources={{}} />,
       ),
     );
     expect(container.textContent).toContain("The SQL Genie wrote");
     expect(container.querySelector("pre code")?.textContent).toBe("SELECT 1 AS a");
-    setLiveNote("agent-genie", "genie-sql", null);
+    setLiveNote(GENIE_NOTES, "genie-sql", null);
   });
 
   test("an error from Genie is shown, and no table with it", async () => {
-    mount(<Agent overMap ask={async () => ({ columns: [], rows: [], error: "no access to the space" })} />);
+    mount(<GenieConversation stepId="agent-genie" ask={async () => ({ columns: [], rows: [], error: "no access to the space" })} />);
     await click(byText("button", /^Ask$/));
     expect(container.querySelector("[role=alert]")?.textContent).toBe("no access to the space");
     expect(container.querySelector("table")).toBeNull();
   });
 
   test("a question that fails to send says so", async () => {
-    mount(<Agent overMap ask={async () => Promise.reject(new Error("the Genie space is not connected to this app"))} />);
+    mount(<GenieConversation stepId="agent-genie" ask={async () => Promise.reject(new Error("the Genie space is not connected to this app"))} />);
     await click(byText("button", /^Ask$/));
     expect(container.querySelector("[role=alert]")?.textContent).toContain("not connected");
   });
 
   test("the Ask button is off while a question is out", async () => {
     const ask = vi.fn(() => new Promise<typeof answer>(() => undefined));
-    mount(<Agent overMap ask={ask as never} />);
+    mount(<GenieConversation stepId="agent-genie" ask={ask as never} />);
     await click(byText("button", /^Ask$/));
     expect((byText("button", /^Asking/) as HTMLButtonElement).disabled).toBe(true);
     expect(ask).toHaveBeenCalledTimes(1);
   });
 
   test("stepping away and back shows the same question and answer, with the SQL still in the drawer", async () => {
-    mount(<Agent overMap ask={async () => answer} />);
+    mount(<GenieConversation stepId="agent-genie" ask={async () => answer} />);
     const box = container.querySelector("textarea") as HTMLTextAreaElement;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "How many wells?");
@@ -437,10 +438,10 @@ describe("the agent panel", () => {
     });
     await click(byText("button", /^Ask$/));
     act(() => root.render(<div />));
-    mount(<Agent overMap ask={async () => answer} />);
+    mount(<GenieConversation stepId="agent-genie" ask={async () => answer} />);
     expect((container.querySelector("textarea") as HTMLTextAreaElement).value).toBe("How many wells?");
     expect(container.querySelector(".agent-text")?.textContent).toBe("Five wells.");
-    expect(notesFor("agent-genie")).toHaveLength(1);
+    expect(notesFor(GENIE_NOTES)).toHaveLength(1);
   });
 });
 

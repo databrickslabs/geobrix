@@ -1,0 +1,224 @@
+// The conversation of the Genie Agent: the question chips, the box, Ask, the answer's words and its table, and what the answer is on the map now. Its state
+// is the dock's store (genieDockStore.ts), so it is the same on every step and survives a minimize. Answers go on the map as they come: there is no button for it.
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { AOIS, aoiChoice, currentDrawn, drawnAoi } from "../aoi";
+import { useStrata } from "../context";
+import { explainers } from "../data";
+import { placesNote, type Bounds } from "../map/answerPlaces";
+import { answerStore } from "../map/answerStore";
+import { LAYER_LABELS } from "../map/layers";
+import { askGenie, waitingNote } from "../queries/genie";
+import { useQuery } from "../queries/useQuery";
+import { useScale } from "../scale/context";
+import { hasScaleTier } from "../scale/model";
+import type { AgentQuestion } from "../shell/types";
+import type { OnMap, SortedAnswer } from "./answerOnMap";
+import { genieDock } from "./genieDockStore";
+import { chipQuestions, hasNoQuery, haveGauges, lacksGauges, leaseQuestion, NEEDS_GAUGES_TIP, NO_QUERY, rowsNote, startQuestion, statusText } from "./questions";
+
+/** The milliseconds since `since` while it is set, counted each second (the seconds a question has waited); 0 when it is not. */
+export function useWaited(since: number | null): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (since === null) return;
+    setNow(Date.now());
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [since]);
+  return since === null ? 0 : Math.max(0, now - since);
+}
+
+/** Genie writes markdown: `**word**` is drawn bold, and no raw asterisks reach the screen. */
+export function boldParts(text: string): ReactNode[] {
+  return text.split(/\*\*(.+?)\*\*/gs).map((part, i) => (i % 2 ? <strong key={i}>{part}</strong> : part.replace(/\*\*/g, "")));
+}
+
+/** The line for an answer whose rows carry no place the map knows. */
+export const NO_PLACES = "No places in this answer: its rows carry no coordinates, shape, cell or id the map knows.";
+
+const labelOf = (layer: string): string => LAYER_LABELS[layer] ?? layer;
+
+/** What the line under the table says of the answer on the map now: focused on a layer, a layer of its own, not on this map, or no places. */
+export function mapNote(sorted: SortedAnswer | null, on: OnMap | null): string {
+  if (!sorted) return NO_PLACES;
+  if (!on) return "Not on the map now.";
+  if (on.kind === "focus" && on.focus) return `Focused on the map: ${labelOf(on.focus.layer)}, ${on.focus.ids.length} of ${on.focus.of} rows.`;
+  if (on.kind === "temporary" && on.temporary) return placesNote(on.temporary);
+  return `Its rows name ${labelOf(sorted.focus[0]?.layer ?? "")}, which this map does not draw.`;
+}
+
+export interface GenieConversationProps {
+  stepId: string;
+  /** What the map's answer is now (the map stage resolves it); null where no map is in view. */
+  onMap?: OnMap | null;
+  /** The places of the temporary layer outside the view, and the flight to them. */
+  outside?: number;
+  onFly?: () => void;
+  /** The box the camera shows, kept with a question as where it was asked. */
+  viewBounds?: () => Bounds | null;
+  /** A seam for tests. */
+  ask?: typeof askGenie;
+}
+
+export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, viewBounds, ask = askGenie }: GenieConversationProps) {
+  const followup = explainers["agent-genie"]?.followup;
+  const all = explainers["agent-genie"]?.questions ?? [];
+  const scaleTier = hasScaleTier(useScale());
+  const chips = chipQuestions(all, scaleTier);
+  // The workspace has gauge readings when its serving table of the gauges has rows; the recording answers the same query in recorded mode.
+  const strata = useStrata();
+  const gauges = haveGauges(useQuery(strata.queries, "gauges_latest_dots", undefined, strata.guard));
+  // The follow-up names the lease on the switch. A drawn area is not a lease the agent's tables know, so it has no button.
+  const lease = useSyncExternalStore(aoiChoice.subscribe, aoiChoice.get);
+  const drawn = currentDrawn(useSyncExternalStore(drawnAoi.subscribe, drawnAoi.get));
+  const followupPrompt = followup ? leaseQuestion(followup.prompt, AOIS[lease].label) : "";
+  const first = startQuestion(all, explainers["agent-genie"]?.start, scaleTier);
+  const s = useSyncExternalStore(genieDock.subscribe, genieDock.get);
+  const shown = useSyncExternalStore(answerStore.subscribe, answerStore.get);
+  // A box nobody has touched shows the start question as it is known now (q12 once the scale tier is known, q3 without it).
+  const question = s.draft ?? first;
+  const { phase, answer, error } = s;
+  const waited = useWaited(phase === "asking" ? s.askedAt : null);
+  const noQuery = hasNoQuery(answer);
+  const table = !!answer && !answer.error && answer.columns.length > 0;
+  const [tableShown, setTableShown] = useState(true);
+  // The map shows this answer while the map's store holds it (a newer one, an earlier one shown again, or a Clear, and it does not).
+  const mine = s.sorted !== null && shown?.sorted === s.sorted;
+  const box = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (!s.wantFocus) return;
+    box.current?.focus();
+    genieDock.focusTaken();
+  }, [s.wantFocus]);
+  // One question at a time. A follow-up continues the conversation of the question before it; any other question opens a new one.
+  const submit = (text = question, follows?: string) => void genieDock.ask(text, { follows, all, stepId, bounds: viewBounds?.() ?? undefined, ask });
+  const ask1 = (q: AgentQuestion) => submit(q.text, q.follows);
+
+  return (
+    <div className="agent" data-state={phase}>
+      {chips.length > 0 && (
+        <div className="agent-questions" role="group" aria-label="Questions to ask the Agent">
+          <span className="field-label">Ask one of these</span>
+          {chips.map((q) => {
+            const noGauges = lacksGauges(q, gauges);
+            const off = phase === "asking" || noGauges || (q.follows !== undefined && !(s.opener === q.follows && s.conversationId));
+            const parent = q.follows ? all.find((p) => p.id === q.follows) : undefined;
+            const needs = q.follows && off && phase !== "asking" ? `Ask "${parent?.label}" first: this continues its conversation. ` : "";
+            const time = q.slow ? ` · ${q.typical.replace(/^about /, "~")}` : "";
+            const live = q.needs === "gauges" ? " live gauges" : "";
+            const tip = `${q.text}\n${needs}${noGauges ? `${NEEDS_GAUGES_TIP}. ` : ""}About ${q.typical.replace(/^about /, "")}.`;
+            return (
+              <button key={q.id} type="button" className={`chip agent-q${q.follows ? " is-followup" : ""}`} data-question={q.id} data-slow={q.slow ? "1" : undefined} data-tip={tip} aria-label={`${q.label}${time}${live}: ${q.text}`} disabled={off} onClick={() => ask1(q)}>
+                {q.label}
+                {q.slow && <span className="agent-q-time">{time}</span>}
+                {q.needs === "gauges" && (
+                  <>
+                    {" "}
+                    <span className="agent-q-live">live gauges</span>
+                  </>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <div className="card agent-ask">
+        <label className="field">
+          <span className="field-label">Ask Genie</span>
+          <textarea ref={box} rows={3} value={question} onChange={(e) => genieDock.setDraft(e.target.value)} />
+        </label>
+        <div className="btn-row">
+          <button type="button" className="btn btn-primary" disabled={phase === "asking" || !question.trim()} onClick={() => submit()}>
+            {phase === "asking" ? "Asking…" : "Ask"}
+          </button>
+          {table && (
+            <button type="button" className="btn agent-table-toggle" aria-pressed={tableShown} data-tip={tableShown ? "Hide table\nThe map gets the room" : "Show table\nThe rows of the answer"} onClick={() => setTableShown((t) => !t)}>
+              {tableShown ? "Hide table" : "Show table"}
+            </button>
+          )}
+          {answer?.sql && <span className="chip" title="Press U for under the hood">SQL in the drawer (U)</span>}
+        </div>
+        {followup && !drawn && (
+          <div className="agent-followup">
+            <button type="button" className="btn" disabled={phase === "asking"} onClick={() => genieDock.setDraft(followupPrompt)}>
+              {followup.label}
+            </button>
+            <p className="engine-note">{followup.note}</p>
+          </div>
+        )}
+        {phase === "asking" && (
+          <p className="engine-note" role="status" aria-live="off">
+            {waitingNote(s.status ? statusText(s.status) : null, waited)}
+          </p>
+        )}
+        {error && (
+          <p className="engine-error" role="alert">
+            {error}
+          </p>
+        )}
+        {answer && !answer.error && !noQuery && answer.text && <p className="agent-text">{boldParts(answer.text)}</p>}
+      </div>
+      <div className="card agent-result" aria-live="polite">
+        {table ? (
+          <>
+            {tableShown && (
+              <div className="table-wrap" role="region" aria-label="The Genie Agent's answer" tabIndex={0}>
+                <table className="data-table agent-table">
+                  <caption className="visually-hidden">The Genie Agent's answer</caption>
+                  <thead>
+                    <tr>
+                      {answer.columns.map((c) => (
+                        <th key={c} scope="col">
+                          {c.replace(/_/g, " ")}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {answer.rows.map((r, i) => (
+                      <tr key={i}>
+                        {r.map((v, j) => (
+                          <td key={j}>{v ?? "–"}</td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <p className="panel-note">{answer.rows.length === 0 ? "No rows: nothing matches." : rowsNote(answer)}</p>
+            {answer.rows.length > 0 && (
+              <p className="panel-note agent-places" data-places={s.sorted?.places?.placed ?? 0} data-on-map={mine && onMap ? onMap.kind : "none"}>
+                {mapNote(s.sorted, mine ? onMap : null)}
+              </p>
+            )}
+            {mine && onMap?.kind === "temporary" && outside > 0 && onFly && (
+              <p className="panel-note agent-outside">
+                {outside === 1 ? "1 place" : `${outside} places`} outside this view ·{" "}
+                <button type="button" className="btn agent-fly" onClick={onFly}>
+                  Fly to them
+                </button>
+              </p>
+            )}
+          </>
+        ) : noQuery ? (
+          <>
+            <p className="agent-text agent-noquery">{answer?.text ? boldParts(answer.text) : NO_QUERY}</p>
+            {answer?.suggestedQuestions && (
+              <div className="agent-suggested" role="group" aria-label="Questions Genie suggests">
+                <span className="field-label">Genie suggests</span>
+                {answer.suggestedQuestions.map((sq) => (
+                  <button key={sq} type="button" className="chip agent-q" data-suggested="1" disabled={phase === "asking"} onClick={() => submit(sq)}>
+                    {sq}
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
+        ) : (
+          <p className="agent-empty">{phase === "asking" ? "Waiting for the answer…" : phase === "done" ? "No rows: nothing matches." : "The answer table appears here."}</p>
+        )}
+      </div>
+    </div>
+  );
+}

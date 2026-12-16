@@ -1,10 +1,7 @@
 // @vitest-environment jsdom
-// The Agent's answer on the map: the toggle in the panel, what it publishes, how the map stage draws and frames it, and its entry in the legend.
-import { act, type ReactNode } from "react";
+// The Agent's answer on the map: what it publishes, how the map stage draws and frames it, and its entry in the legend.
+import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { StrataCtx, type StrataContext } from "../context";
 import { LAYER_DEFS, DATA_LEGEND, DRAWN_PARTS } from "../map/layers";
@@ -15,7 +12,7 @@ import type { MapController } from "../map/controller";
 import { EMPTY_FRAME } from "../map/liveGauges";
 import { MapStage } from "../map/MapStage";
 import { PanelStep } from "../shell/Stage";
-import { Agent, resetAgent } from "../panels/Agent";
+import { resetAgent } from "../agent/genieDockStore";
 import type { QueryClient } from "../queries/client";
 import type { GenieAnswer } from "../queries/genie";
 import { ScaleCtx } from "../scale/context";
@@ -43,137 +40,8 @@ const click = async (el: Element | null | undefined) => {
   await flush();
 };
 const ctx = (): StrataContext => ({ queries: { run: async () => ({ rows: [], source: "live" }) } as QueryClient, guard: { requestId: 1 }, tileSource: "volume", gauges: { frame: EMPTY_FRAME, error: null, source: null } });
-const mount = (node: ReactNode) => act(() => root.render(<ScaleCtx.Provider value={EMPTY_SCALE}><StrataCtx.Provider value={ctx()}>{node}</StrataCtx.Provider></ScaleCtx.Provider>));
-const chip = (id: string) => container.querySelector<HTMLButtonElement>(`button[data-question="${id}"]`);
-const toggle = () => container.querySelector<HTMLButtonElement>("button.agent-view");
 
 const WELLS: GenieAnswer = { sql: "SELECT 1", text: "ok", columns: ["well_id", "lon", "lat"], rows: [["w1", "-103.5", "32.1"], ["w2", "-103.4", "32.2"]] };
-const COUNTS: GenieAnswer = { sql: "SELECT 1", text: "ok", columns: ["owner", "wells"], rows: [["BLM", "22828"]] };
-
-describe("the cue to click Show on map", () => {
-  const cued = () => toggle()!.classList.contains("is-cue");
-
-  test("pulses the button when an answer has places, and stops at the click", async () => {
-    mount(<Agent overMap={false} ask={async () => WELLS} />);
-    expect(toggle()).toBeNull();
-    await click(chip("q7"));
-    expect(cued()).toBe(true);
-    expect(toggle()!.getAttribute("data-cue")).toBe("1");
-    // the button keeps its name and its state; the hint is the line under the table that says how many places there are
-    expect(toggle()!.textContent).toBe("Show on map");
-    const hint = toggle()!.getAttribute("aria-describedby")!;
-    expect(container.querySelector(`#${hint}`)!.textContent).toBe("All 2 rows are on the map.");
-    await click(toggle());
-    expect(cued()).toBe(false);
-    expect(toggle()!.hasAttribute("aria-describedby")).toBe(false);
-    // back to the table: the cue does not come again for the same answer
-    await click(toggle());
-    expect(toggle()!.textContent).toBe("Show on map");
-    expect(cued()).toBe(false);
-  });
-
-  test("is not given to an answer with no places, and ends when a new question goes out", async () => {
-    let n = 0;
-    mount(<Agent overMap={false} ask={async () => (n++ === 0 ? COUNTS : WELLS)} />);
-    await click(chip("q6"));
-    expect(toggle()!.disabled).toBe(true);
-    expect(cued()).toBe(false);
-    expect(toggle()!.hasAttribute("aria-describedby")).toBe(false);
-    await click(chip("q7"));
-    expect(cued()).toBe(true);
-    n = 1;
-    await click(chip("q3"));
-    expect(cued()).toBe(true);
-    n = 0;
-    await click(chip("q6"));
-    expect(cued()).toBe(false);
-  });
-
-  test("is still there when the presenter steps away and back without a click", async () => {
-    mount(<Agent overMap={false} ask={async () => WELLS} />);
-    await click(chip("q7"));
-    mount(<div />);
-    mount(<Agent overMap={false} ask={async () => WELLS} />);
-    expect(cued()).toBe(true);
-  });
-
-  const CSS = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../styles/live.css"), "utf8");
-
-  test("moves only when motion is welcome, with a steady ring that takes no room, in both themes", () => {
-    const rule = (sel: string) => CSS.split("\n").find((l) => l.startsWith(sel))!;
-    const steady = rule(".agent-view.is-cue {");
-    expect(steady).toMatch(/box-shadow/);
-    expect(steady).toMatch(/var\(--accent-text\)/);
-    expect(steady).not.toMatch(/margin|padding|width|height|transform/);
-    // The pulse (a finite run of three) lives only inside the no-preference query, so reduced motion sees the steady ring alone.
-    expect(CSS).toMatch(/@media \(prefers-reduced-motion: no-preference\) \{\s*\.agent-view\.is-cue \{ animation: agent-cue-pulse 1\.5s ease-in-out 3; \}\s*\}/);
-    expect(CSS.replace(/@media \(prefers-reduced-motion: no-preference\) \{[^}]*\}\s*\}/, "")).not.toMatch(/animation: agent-cue-pulse/);
-    const tokens = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../styles/tokens.css"), "utf8");
-    expect(tokens.match(/--accent-text:/g)).toHaveLength(2);
-  });
-});
-
-describe("the toggle in the Agent panel", () => {
-  test("is absent before an answer, and with places it reads Show on map, then Show table", async () => {
-    mount(<Agent overMap={false} ask={async () => WELLS} />);
-    expect(toggle()).toBeNull();
-    await click(chip("q7"));
-    expect(toggle()!.textContent).toBe("Show on map");
-    expect(toggle()!.disabled).toBe(false);
-    expect(toggle()!.getAttribute("aria-pressed")).toBe("false");
-    expect(answerStore.get()).toBeNull();
-    // an answer never flips the view itself: the presenter chooses
-    expect(container.querySelector(".agent")!.classList.contains("is-on-map")).toBe(false);
-
-    await click(toggle());
-    expect(toggle()!.textContent).toBe("Show table");
-    expect(toggle()!.getAttribute("aria-pressed")).toBe("true");
-    expect(container.querySelector(".agent")!.classList.contains("is-on-map")).toBe(true);
-    expect(answerStore.get()!.sorted.places!.placed).toBe(2);
-    expect(answerStore.get()!.sorted.places!.role).toBe("lonlat");
-
-    await click(toggle());
-    expect(toggle()!.textContent).toBe("Show on map");
-    expect(answerStore.get()).toBeNull();
-    // the rows are the table's all the while
-    expect(container.querySelectorAll(".agent-table tbody tr")).toHaveLength(2);
-  });
-
-  test("with no places in the answer it is disabled and says why, and the line under the table says so", async () => {
-    mount(<Agent overMap={false} ask={async () => COUNTS} />);
-    await click(chip("q6"));
-    expect(toggle()!.disabled).toBe(true);
-    expect(toggle()!.getAttribute("data-tip")).toContain("No places in this answer");
-    expect(container.querySelector(".agent-places")!.textContent).toContain("No places in this answer");
-    expect(answerStore.get()).toBeNull();
-  });
-
-  test("says how much of the answer is on the map under the table", async () => {
-    mount(<Agent overMap={false} ask={async () => WELLS} />);
-    await click(chip("q7"));
-    expect(container.querySelector(".agent-places")!.textContent).toBe("All 2 rows are on the map.");
-    expect(container.querySelector(".agent-places")!.getAttribute("data-places")).toBe("2");
-  });
-
-  test("a new question puts the panel back to the table; leaving the step takes the answer off the map; coming back puts it on again", async () => {
-    let n = 0;
-    mount(<Agent overMap={false} ask={async () => (n++ === 0 ? WELLS : COUNTS)} />);
-    await click(chip("q7"));
-    await click(toggle());
-    expect(answerStore.get()).not.toBeNull();
-    // stepping away: the panel is unmounted, and no other step draws the answer
-    mount(<div />);
-    expect(answerStore.get()).toBeNull();
-    // stepping back: the same answer, still chosen for the map
-    mount(<Agent overMap ask={async () => COUNTS} />);
-    expect(container.querySelector(".agent")!.classList.contains("is-on-map")).toBe(true);
-    expect(answerStore.get()!.sorted.places!.placed).toBe(2);
-    // a question of the presenter's: the table again
-    await click(chip("q6"));
-    expect(answerStore.get()).toBeNull();
-    expect(container.querySelector(".agent")!.classList.contains("is-on-map")).toBe(false);
-  });
-});
 
 describe("the step's layout", () => {
   const step = acts.flatMap((a) => a.steps).find((s) => s.id === ANSWER_STEP)!;

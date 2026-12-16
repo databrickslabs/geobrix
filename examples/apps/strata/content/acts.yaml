@@ -903,8 +903,8 @@ acts:
             icon: layers
             facts: [{ v: "1", l: "server added" }, { v: "UC", l: "permissions apply" }]
             docs: https://docs.databricks.com/agents/mcp-tools/index
-            file: examples/apps/strata/client/src/panels/Agent.tsx
-            start: "async function submit(text = question, follows?: string)"
+            file: examples/apps/strata/client/src/agent/genieDockStore.ts
+            start: "async ask(text: string, o: DockAskOptions): Promise<void>"
             lang: typescript
           - target: gateway-models
             tab: Gateway models

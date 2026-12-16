@@ -1,0 +1,115 @@
+// The Genie Agent, docked in the map as in most map apps: a pill at the bottom of every step with the map in view, open by itself on the Agent topic's Genie
+// step. `/` or a click opens it; – and × minimize it, and nothing is lost. It is placed in the room the caption, the legend and the map's switch leave
+// (dockSlot.ts), read from their boxes after every render and on a resize.
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { Bounds } from "../map/answerPlaces";
+import type { askGenie } from "../queries/genie";
+import type { OnMap } from "./answerOnMap";
+import { dockSlot, openWant, PILL, type Box, type Slot } from "./dockSlot";
+import { GenieConversation } from "./GenieConversation";
+import { genieDock, isOpen } from "./genieDockStore";
+
+/** What the dock keeps clear of: the caption and cards of a map step, the column of a panel over the map, the legend's parts, and the map's switch. */
+export const OBSTACLES = ".stage-map > :not(h1), .stage-panel.over-map .panel-head, .stage-panel.over-map .panel-body, .map-legend > *, .map-controls > *";
+
+export interface GenieDockProps {
+  stepId: string;
+  /** The runner's request for the step in view: a presenter's open or minimize lasts until the next one. */
+  request: number;
+  /** The step's title, under the dock's name. */
+  title: string;
+  /** The map is in view (a map step, or a panel over the map). */
+  visible: boolean;
+  onMap?: OnMap | null;
+  outside?: number;
+  onFly?: () => void;
+  viewBounds?: () => Bounds | null;
+  ask?: typeof askGenie;
+}
+
+function boxesIn(host: HTMLElement, own: HTMLElement): Box[] {
+  const h = host.getBoundingClientRect();
+  return [...host.querySelectorAll(OBSTACLES)]
+    .filter((o) => !own.contains(o))
+    .map((o) => {
+      const r = o.getBoundingClientRect();
+      return { left: r.left - h.left, top: r.top - h.top, right: r.right - h.left, bottom: r.bottom - h.top };
+    })
+    .filter((b) => b.right > b.left && b.bottom > b.top);
+}
+
+export function GenieDock({ stepId, request, title, visible, onMap = null, outside = 0, onFly, viewBounds, ask }: GenieDockProps) {
+  const s = useSyncExternalStore(genieDock.subscribe, genieDock.get);
+  const open = isOpen(s, stepId, request);
+  const root = useRef<HTMLElement>(null);
+  const pill = useRef<HTMLButtonElement>(null);
+  const [slot, setSlot] = useState<Slot | null>(null);
+  const measure = () => {
+    const el = root.current;
+    const host = el?.closest<HTMLElement>(".stage-host");
+    if (!el || !host) return;
+    const h = host.getBoundingClientRect();
+    const stage = { width: h.width, height: h.height };
+    const next = dockSlot(stage, open ? openWant(stage) : PILL, boxesIn(host, el));
+    setSlot((prev) => (prev && prev.left === next.left && prev.width === next.width ? prev : next));
+  };
+  const measureRef = useRef(measure);
+  measureRef.current = measure;
+  // After every render: the caption, the legend and the switch change with the step, the layers and the camera. Set only when the slot moves.
+  useLayoutEffect(() => measureRef.current());
+  useEffect(() => {
+    const host = root.current?.closest(".stage-host");
+    if (!host || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => measureRef.current());
+    ro.observe(host);
+    for (const o of host.querySelectorAll(OBSTACLES)) ro.observe(o);
+    return () => ro.disconnect();
+  }, [visible, open, stepId, request]);
+  // A minimize puts the focus back on the pill, so the keyboard is not left on nothing.
+  const [refocus, setRefocus] = useState(false);
+  useEffect(() => {
+    if (open || !refocus) return;
+    pill.current?.focus();
+    setRefocus(false);
+  }, [open, refocus]);
+  const minimize = () => {
+    setRefocus(true);
+    genieDock.setOpen(request, false);
+  };
+  if (!visible) return null;
+  const style = slot ? { left: slot.left, width: slot.width, transform: "none" } : undefined;
+  return (
+    <section ref={root} className="genie-dock" role="region" aria-label="Genie Agent" data-state={open ? "open" : "min"} style={style}>
+      {open ? (
+        <>
+          <header className="genie-head">
+            <span className="genie-icon" aria-hidden="true" />
+            <div className="genie-names">
+              <p className="genie-name">Genie Agent</p>
+              <p className="genie-sub">{title}</p>
+            </div>
+            <button type="button" className="btn-icon genie-min" aria-label="Minimize the Genie Agent" data-tip="Minimize\nThe question and the answer stay" onClick={minimize}>
+              &ndash;
+            </button>
+            <button type="button" className="btn-icon genie-close" aria-label="Close the Genie Agent" data-tip="Close\nThe question and the answer stay" onClick={minimize}>
+              &times;
+            </button>
+          </header>
+          <div className="genie-body">
+            <GenieConversation stepId={stepId} onMap={onMap} outside={outside} onFly={onFly} viewBounds={viewBounds} ask={ask} />
+          </div>
+        </>
+      ) : (
+        <button ref={pill} type="button" className="genie-pill" aria-keyshortcuts="/" data-tip="Ask the Genie Agent\nPress / to type a question" onClick={() => genieDock.focusAsk(request)}>
+          <span className="genie-icon" aria-hidden="true" />
+          <span className="genie-pill-text">
+            Ask <strong>Genie Agent</strong> about this map…
+          </span>
+          <kbd className="genie-key" aria-hidden="true">
+            /
+          </kbd>
+        </button>
+      )}
+    </section>
+  );
+}

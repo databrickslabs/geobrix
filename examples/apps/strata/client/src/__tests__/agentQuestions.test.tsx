@@ -8,7 +8,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { StrataCtx, type StrataContext } from "../context";
 import { explainers } from "../data";
-import { chipQuestions, haveGauges, lacksGauges, NEEDS_GAUGES_TIP, questionOf, startQuestion, Agent, resetAgent } from "../panels/Agent";
+import { chipQuestions, haveGauges, lacksGauges, NEEDS_GAUGES_TIP, questionOf, startQuestion } from "../agent/questions";
+import { GenieConversation } from "../agent/GenieConversation";
+import { resetAgent } from "../agent/genieDockStore";
 import type { GenieAnswer } from "../queries/genie";
 import { askGenie, type ConnectSse } from "../queries/genie";
 import type { QueryClient } from "../queries/client";
@@ -115,26 +117,26 @@ describe("the starting question", () => {
   });
 
   test("opens the panel with q12 in the box with the scale tier, and with q3 without it", () => {
-    mount(<Agent overMap ask={async () => answer()} />, true);
+    mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />, true);
     expect((container.querySelector("textarea") as HTMLTextAreaElement).value).toBe(byId("q12").text);
     act(() => root.unmount());
     root = createRoot(container);
     resetAgent();
-    mount(<Agent overMap ask={async () => answer()} />);
+    mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />);
     expect((container.querySelector("textarea") as HTMLTextAreaElement).value).toBe(byId("q3").text);
     expect(chip("q12")).toBeNull();
   });
 
   test("moves an untouched box to q12 when the scale tier is known a moment after the panel opens, and leaves a question the presenter chose", async () => {
-    mount(<Agent overMap ask={async () => answer()} />);
+    mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />);
     const box = () => container.querySelector("textarea") as HTMLTextAreaElement;
     expect(box().value).toBe(byId("q3").text);
-    mount(<Agent overMap ask={async () => answer()} />, true);
+    mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />, true);
     expect(box().value).toBe(byId("q12").text);
     // asked: the box is the presenter's from now on
     await click(chip("q2"));
-    mount(<Agent overMap ask={async () => answer()} />, false);
-    mount(<Agent overMap ask={async () => answer()} />, true);
+    mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />, false);
+    mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />, true);
     expect(box().value).toBe(byId("q2").text);
   });
 });
@@ -160,7 +162,7 @@ describe("the live gauges chips", () => {
   });
 
   test("with no gauge readings the three chips are tagged, off, and say what to run; the others are on", async () => {
-    mount(<Agent overMap ask={async () => answer()} />, false, withGauges([]));
+    mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />, false, withGauges([]));
     await flush();
     for (const id of GAUGE_IDS) {
       expect(chip(id)!.disabled, id).toBe(true);
@@ -176,7 +178,7 @@ describe("the live gauges chips", () => {
   });
 
   test("with gauge readings the tagged chips are on, with the tag and no warning in the tip", async () => {
-    mount(<Agent overMap ask={async () => answer()} />, false, withGauges([{ gauge_id: "g1" }]));
+    mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />, false, withGauges([{ gauge_id: "g1" }]));
     await flush();
     for (const id of GAUGE_IDS) {
       expect(chip(id)!.disabled, id).toBe(false);
@@ -187,11 +189,11 @@ describe("the live gauges chips", () => {
 
   test("a table the workspace has not built is no readings, and a failed read does not hold a chip off", async () => {
     const unavailable = { ...ctx(), queries: { run: async () => ({ rows: [], source: "live", unavailable: "gauges_latest is not built" }) } as QueryClient };
-    mount(<Agent overMap ask={async () => answer()} />, false, unavailable);
+    mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />, false, unavailable);
     await flush();
     expect(chip("q8")!.disabled).toBe(true);
     const failing = { ...ctx(), queries: { run: async () => Promise.reject(new Error("boom")) } as QueryClient };
-    mount(<Agent overMap ask={async () => answer()} />, false, failing);
+    mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />, false, failing);
     await flush();
     expect(chip("q8")!.disabled).toBe(false);
   });
@@ -202,10 +204,10 @@ describe("the chips", () => {
     expect(hasScaleTier(EMPTY_SCALE)).toBe(false);
     expect(chipQuestions(QUESTIONS, false).map((q) => q.id)).not.toContain("q12");
     expect(chipQuestions(QUESTIONS, true)).toHaveLength(12);
-    mount(<Agent overMap ask={async () => answer()} />);
+    mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />);
     expect(container.querySelectorAll("button[data-question]")).toHaveLength(11);
     expect(chip("q12")).toBeNull();
-    mount(<Agent overMap ask={async () => answer()} />, true);
+    mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />, true);
     expect(container.querySelectorAll("button[data-question]")).toHaveLength(12);
     expect(chip("q12")!.disabled).toBe(false);
   });
@@ -219,7 +221,7 @@ describe("the chips", () => {
   });
 
   test("a chip is a button named by its label and its question, and the slow ones carry their time", () => {
-    mount(<Agent overMap ask={async () => answer()} />, true);
+    mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />, true);
     const q10 = chip("q10")!;
     expect(q10.tagName).toBe("BUTTON");
     // The name starts with the words on the chip, the time included, so a voice command that says what it reads works.
@@ -235,7 +237,7 @@ describe("the chips", () => {
 
   test("a click puts the question in the box and asks it, as a new conversation", async () => {
     const ask = vi.fn(async (_q: string, _o?: unknown) => answer("c-1"));
-    mount(<Agent overMap ask={ask as never} />);
+    mount(<GenieConversation stepId="agent-genie" ask={ask as never} />);
     await click(chip("q5"));
     expect((container.querySelector("textarea") as HTMLTextAreaElement).value).toBe(byId("q5").text);
     expect(ask).toHaveBeenCalledTimes(1);
@@ -245,7 +247,7 @@ describe("the chips", () => {
   });
 
   test("the box stays editable, and the chips are off while a question is out", async () => {
-    mount(<Agent overMap ask={(() => new Promise(() => undefined)) as never} />);
+    mount(<GenieConversation stepId="agent-genie" ask={(() => new Promise(() => undefined)) as never} />);
     await click(chip("q1"));
     expect([...container.querySelectorAll<HTMLButtonElement>("button[data-question]")].every((b) => b.disabled)).toBe(true);
     expect((container.querySelector("textarea") as HTMLTextAreaElement).disabled).toBe(false);
@@ -253,7 +255,7 @@ describe("the chips", () => {
 
   test("the follow-up is off until its question has been asked, then continues that conversation", async () => {
     const ask = vi.fn(async (_q: string, _o?: { conversationId?: string }) => answer("c-3"));
-    mount(<Agent overMap ask={ask as never} />);
+    mount(<GenieConversation stepId="agent-genie" ask={ask as never} />);
     expect(chip("q4")!.disabled).toBe(true);
     expect(chip("q4")!.getAttribute("data-tip")).toContain(`Ask "${byId("q3").label}" first`);
     await click(chip("q4"));
@@ -271,7 +273,7 @@ describe("the chips", () => {
 
   test("the first question typed as the chip's words counts as that question", async () => {
     const ask = vi.fn(async (_q: string, _o?: unknown) => answer("c-9"));
-    mount(<Agent overMap ask={ask as never} />);
+    mount(<GenieConversation stepId="agent-genie" ask={ask as never} />);
     const box = container.querySelector("textarea") as HTMLTextAreaElement;
     await act(async () => {
       const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
@@ -284,7 +286,7 @@ describe("the chips", () => {
   });
 
   test("a question that fails leaves the follow-up off, and says why as any other does", async () => {
-    mount(<Agent overMap ask={async () => Promise.reject(new Error("Recorded mode: this question was not sent. Press R to go live."))} />);
+    mount(<GenieConversation stepId="agent-genie" ask={async () => Promise.reject(new Error("Recorded mode: this question was not sent. Press R to go live."))} />);
     await click(chip("q3"));
     expect(container.querySelector(".engine-error")?.textContent).toContain("Recorded mode: this question was not sent");
     expect(chip("q4")!.disabled).toBe(true);
@@ -336,17 +338,16 @@ describe("an answer that is not a table", () => {
   const ask = () => click([...container.querySelectorAll("button")].find((b) => b.textContent === "Ask"));
   const SUGGESTED = ["Which wells were drilled after 2020?", "How many pads have no well within 100 m?"];
 
-  test("only suggested questions: no table, the line says Genie wrote no query, the suggestions are chips that ask, and the map toggle is off", async () => {
+  test("only suggested questions: no table, the line says Genie wrote no query, the suggestions are chips that ask, and nothing goes on the map", async () => {
     const connect = streamOf({ status: "COMPLETED", attachments: [{ attachmentId: "a-1", suggestedQuestions: SUGGESTED }] });
     const asked: string[] = [];
     const ask_ = askWith(connect);
-    mount(<Agent overMap ask={(q, o) => (asked.push(q), ask_(q, o))} />);
+    mount(<GenieConversation stepId="agent-genie" ask={(q, o) => (asked.push(q), ask_(q, o))} />);
     await ask();
     expect(container.querySelector("table")).toBeNull();
     expect(result()).toContain("Genie did not write a query for this question.");
     expect(result()).not.toContain("No rows");
-    expect(toggleBtn()!.disabled).toBe(true);
-    expect(toggleBtn()!.getAttribute("data-tip")).toContain("No places in this answer");
+    expect(toggleBtn()).toBeNull();
     const chips = [...container.querySelectorAll<HTMLButtonElement>("button[data-suggested]")];
     expect(chips.map((c) => c.textContent)).toEqual(SUGGESTED);
     expect(chips.every((c) => c.classList.contains("chip") && c.classList.contains("agent-q"))).toBe(true);
@@ -358,48 +359,48 @@ describe("an answer that is not a table", () => {
 
   test("the API's own shape for suggested questions, { questions }, gives the same chips", async () => {
     const connect = streamOf({ status: "COMPLETED", attachments: [{ suggestedQuestions: { questions: SUGGESTED } }] });
-    mount(<Agent overMap ask={askWith(connect)} />);
+    mount(<GenieConversation stepId="agent-genie" ask={askWith(connect)} />);
     await ask();
     expect([...container.querySelectorAll("button[data-suggested]")].map((c) => c.textContent)).toEqual(SUGGESTED);
   });
 
   test("text and no query: Genie's words are shown, in place of the table's line", async () => {
     const connect = streamOf({ status: "COMPLETED", attachments: [{ text: { content: "I can only answer questions about **wells**." } }] });
-    mount(<Agent overMap ask={askWith(connect)} />);
+    mount(<GenieConversation stepId="agent-genie" ask={askWith(connect)} />);
     await ask();
     expect(result()).toContain("I can only answer questions about wells.");
     expect(result()).not.toContain("did not write a query");
     expect(container.querySelectorAll(".agent-text")).toHaveLength(1);
     expect(container.querySelector("button[data-suggested]")).toBeNull();
-    expect(toggleBtn()!.disabled).toBe(true);
+    expect(toggleBtn()).toBeNull();
   });
 
   test("no attachments at all says Genie wrote no query", async () => {
-    mount(<Agent overMap ask={askWith(streamOf({ status: "COMPLETED", attachments: [] }))} />);
+    mount(<GenieConversation stepId="agent-genie" ask={askWith(streamOf({ status: "COMPLETED", attachments: [] }))} />);
     await ask();
     expect(result()).toContain("Genie did not write a query for this question.");
-    expect(toggleBtn()!.disabled).toBe(true);
+    expect(toggleBtn()).toBeNull();
   });
 
   test("a message that FAILED names its code and tells the presenter what to do, with nothing of the error's text", async () => {
     const stack = "UNEXPECTED_REPLY_PROCESS_EXCEPTION: java.lang.NullPointerException at com.databricks.genie.Reply.process(Reply.scala:88) on https://adb-123.4.azuredatabricks.net";
-    mount(<Agent overMap ask={askWith(streamOf({ status: "FAILED", error: stack }))} />);
+    mount(<GenieConversation stepId="agent-genie" ask={askWith(streamOf({ status: "FAILED", error: stack }))} />);
     await ask();
     const alert = container.querySelector("[role=alert]")!.textContent!;
     expect(alert).toBe("Genie could not answer (UNEXPECTED_REPLY_PROCESS_EXCEPTION). Ask again, or try another question.");
     expect(container.textContent).not.toMatch(/azuredatabricks|NullPointer|Reply\.scala/);
     expect(result()).not.toContain("No rows");
-    expect(toggleBtn()!.disabled).toBe(true);
+    expect(toggleBtn()).toBeNull();
     expect(container.querySelector("table")).toBeNull();
   });
 
   test("a message that FAILED with the code alone shows that code; stepping away and back shows the same line", async () => {
-    mount(<Agent overMap ask={askWith(streamOf({ status: "FAILED", error: "INTERNAL_ERROR" }))} />);
+    mount(<GenieConversation stepId="agent-genie" ask={askWith(streamOf({ status: "FAILED", error: "INTERNAL_ERROR" }))} />);
     await ask();
     const line = "Genie could not answer (INTERNAL_ERROR). Ask again, or try another question.";
     expect(container.querySelector("[role=alert]")!.textContent).toBe(line);
     act(() => root.render(<div />));
-    mount(<Agent overMap ask={askWith(streamOf({ status: "FAILED", error: "INTERNAL_ERROR" }))} />);
+    mount(<GenieConversation stepId="agent-genie" ask={askWith(streamOf({ status: "FAILED", error: "INTERNAL_ERROR" }))} />);
     expect(container.querySelector("[role=alert]")!.textContent).toBe(line);
   });
 
@@ -408,7 +409,7 @@ describe("an answer that is not a table", () => {
       { status: "COMPLETED", attachments: [{ attachmentId: "a-1", query: { query: "SELECT id FROM wells WHERE false", statementId: "st-1" } }, { text: { content: "No wells match." } }] },
       [{ type: "query_result", attachmentId: "a-1", statementId: "st-1", data: { manifest: { schema: { columns: [{ name: "id", type_name: "STRING" }] }, total_row_count: 0 }, result: {} } }],
     );
-    mount(<Agent overMap ask={askWith(connect)} />);
+    mount(<GenieConversation stepId="agent-genie" ask={askWith(connect)} />);
     await ask();
     expect(container.querySelector("table")).not.toBeNull();
     expect(result()).toContain("No rows: nothing matches.");

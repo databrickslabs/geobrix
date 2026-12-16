@@ -6,7 +6,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import { AOIS } from "../aoi";
-import { boldParts, leaseQuestion } from "../panels/Agent";
+import { boldParts } from "../agent/GenieConversation";
+import { leaseQuestion } from "../agent/questions";
 import { ASSETS } from "../diagrams/registryRows";
 import { diagrams } from "../registry";
 import { validateActs, validateExplainers } from "../shell/content";
@@ -76,6 +77,7 @@ describe("explainer claims", () => {
       resolve(APP, "content/explainers.yaml"),
       ...walk(resolve(SRC, "diagrams"), (f) => f.endsWith(".tsx")),
       ...walk(resolve(SRC, "panels"), (f) => f.endsWith(".tsx")),
+      ...walk(resolve(SRC, "agent"), (f) => f.endsWith(".tsx") || f.endsWith(".ts")),
       ...walk(resolve(SRC, "shell"), (f) => f.endsWith(".tsx") || f.endsWith(".ts")),
     ];
     const hits: string[] = [];

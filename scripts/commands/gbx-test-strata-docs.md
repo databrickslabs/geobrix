@@ -1,6 +1,6 @@
 # Strata Docs Checks
 
-Checks the Strata docs pages: the docs node tests, the app's docs vitest files, a strict docs build, and the page checks in a browser against that build.
+Checks the Strata docs pages in four steps. They are the docs node tests, the app's docs vitest files, a strict docs build, and browser checks of that build.
 
 ## Usage
 

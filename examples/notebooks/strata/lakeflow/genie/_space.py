@@ -30,10 +30,16 @@ FUNCTIONS = ["screen_aoi", "wells_on_slope", "steep_wells_by_watershed", "assets
 # attaches the Strata-owned wrapper, whose parameters are plain types, and the identities that ask it still need EXECUTE on these two, which the
 # wrapper runs (serving/_serving.py `GENIE_GBX_FUNCTIONS` grants it).
 GBX_FUNCTIONS = ["gbx_rst_fromfile", "gbx_rst_samplepoints"]
-# At a scale tier (the pipeline built the silver_scale_* tables, the scale job screened them), the space also reads the statewide layers and the
-# screening of the seven-county footprint. `genie_task.py` adds them when the tables are there, so a hero workspace keeps the space above.
-SCALE_TABLES = ["silver_scale_wells", "silver_scale_pipelines", "silver_scale_leases", "scale_screening", "scale_screening_aoi"]
-SCALE_FUNCTIONS = ["scale_screened"]
+# At a scale tier the space also reads two parts, each added only where its objects are (`genie_task.py` checks them), so a workspace that has one keeps
+# it and a hero workspace keeps the space above:
+# - the screening of the seven-county footprint, made by the scale job's screening task (the two tables and the function come from it together). The
+#   scale question needs only this part.
+# - the statewide layers (the pipeline's silver_scale_* tables), which the screening is computed from but the question does not read.
+SCREENING_TABLES = ["scale_screening", "scale_screening_aoi"]
+SCREENING_FUNCTIONS = ["scale_screened"]
+STATEWIDE_TABLES = ["silver_scale_wells", "silver_scale_pipelines", "silver_scale_leases"]
+SCALE_TABLES = STATEWIDE_TABLES + SCREENING_TABLES
+SCALE_FUNCTIONS = SCREENING_FUNCTIONS
 SCALE_QUESTION = "Which lease-sized cells of Loving and Ward hit the most asset classes?"
 
 
@@ -42,14 +48,27 @@ def title(schema):
     return f"Strata screening - {schema}"
 
 
-def scale_instructions(s):
-    """The text the space adds at a scale tier: the statewide layers and the footprint screening."""
-    return f"""
-
-Scale tier: the statewide layers of the pipeline and the screening of the seven-county footprint (Loving, Ward, Reeves, Culberson and Pecos in Texas, Eddy and Lea in New Mexico).
-- {s}.scale_screened(aoi, n): the top n lease-sized cells (0.04 degrees, about 3.8 by 4.4 km) of an area, best first (most asset classes hit, then most active wells, then most pipeline km). aoi is 'aoi_s' (Loving and Ward, also written AOI-S), 'footprint' (the seven counties) or a county name.
-- {s}.scale_screening (one row per cell: county, wells by status, buildings, storage tanks, pipeline, road and power line km, leases and their acres, classes_hit) and {s}.scale_screening_aoi (the same summed for aoi_s, the footprint and each county).
-- {s}.silver_scale_wells (every well of Texas and New Mexico, about 1.5 million, the columns of wells plus x and y), {s}.silver_scale_pipelines (the Texas RRC and EIA pipelines) and {s}.silver_scale_leases (federal BLM and Texas GLO leases). Questions about the basin's two leases, slopes, watersheds or gauges use the tables and functions above, not these."""
+def scale_instructions(s, screening=True, statewide=True):
+    """The text the space adds at a scale tier: the footprint screening (`screening`) and the statewide layers (`statewide`); a line that names an object is there only with its part."""
+    footprint = "Loving, Ward, Reeves, Culberson and Pecos in Texas, Eddy and Lea in New Mexico"
+    if screening and statewide:
+        head = f"Scale tier: the statewide layers of the pipeline and the screening of the seven-county footprint ({footprint})."
+    elif screening:
+        head = f"Scale tier: the screening of the seven-county footprint ({footprint})."
+    else:
+        head = "Scale tier: the statewide layers of the pipeline."
+    lines = []
+    if screening:
+        lines += [
+            f"- {s}.scale_screened(aoi, n): the top n lease-sized cells (0.04 degrees, about 3.8 by 4.4 km) of an area, best first (most asset classes hit, then most active wells, then most pipeline km). aoi is 'aoi_s' (Loving and Ward, also written AOI-S), 'footprint' (the seven counties) or a county name.",
+            f"- {s}.scale_screening (one row per cell: county, wells by status, buildings, storage tanks, pipeline, road and power line km, leases and their acres, classes_hit) and {s}.scale_screening_aoi (the same summed for aoi_s, the footprint and each county).",
+        ]
+    if statewide:
+        lines.append(
+            f"- {s}.silver_scale_wells (every well of Texas and New Mexico, about 1.5 million, the columns of wells plus x and y), {s}.silver_scale_pipelines (the Texas RRC and EIA pipelines) and {s}.silver_scale_leases (federal BLM and Texas GLO leases)."
+        )
+    lines[-1] += " Questions about the basin's two leases, slopes, watersheds or gauges use the tables and functions above, not these."
+    return "\n\n" + head + "\n" + "\n".join(lines)
 
 
 def gbx_schema_of(catalog, schema, gbx_schema=None):
@@ -57,9 +76,9 @@ def gbx_schema_of(catalog, schema, gbx_schema=None):
     return gbx_schema or f"{catalog}.{schema}_gbx"
 
 
-def instructions(s, scale=False):
-    """The instruction text of the space. `s` is `catalog.schema` of the Strata tables; `scale` adds the scale tier's text."""
-    return _hero_instructions(s) + (scale_instructions(s) if scale else "")
+def instructions(s, screening=False, statewide=False):
+    """The instruction text of the space. `s` is `catalog.schema` of the Strata tables; `screening` and `statewide` add the text of that part of the scale tier."""
+    return _hero_instructions(s) + (scale_instructions(s, screening, statewide) if screening or statewide else "")
 
 
 def _hero_instructions(s):
@@ -98,10 +117,10 @@ Answer text: every count, total, number or place name you write in the answer mu
 When no attached table or function answers a question, say what is missing and stop: do not look for a workaround with repeated or per-row calls. A breakdown the tables do not carry (wells have a state, not a county) is answered by the column that exists, and say so; do not rebuild it from the cells of another table."""
 
 
-def examples(s, scale=False):
-    """`[(question, sql)]`: the agent question for each lease and for the whole basin, four more, and one of the scale tier with `scale`."""
+def examples(s, screening=False):
+    """`[(question, sql)]`: the agent question for each lease and for the whole basin, four more, and the scale question with `screening` (it reads the screening only)."""
     extra = [(SCALE_QUESTION, f"SELECT cell_id, county, classes_hit, wells_active, buildings, storage_tanks, round(pipeline_km, 1) AS pipeline_km FROM {s}.scale_screened('aoi_s', 10)")]
-    return _hero_examples(s) + (extra if scale else [])
+    return _hero_examples(s) + (extra if screening else [])
 
 
 def _new_pads_sql(s, wkt):
@@ -143,16 +162,17 @@ def _hero_examples(s):
     ]
 
 
-def names(catalog, schema, scale=False):
-    """`(tables, functions)` with their full names, all in the Strata schema; `scale` adds the scale tier's."""
+def names(catalog, schema, screening=False, statewide=False):
+    """`(tables, functions)` with their full names, all in the Strata schema; `statewide` and `screening` add that part of the scale tier."""
     s = f"{catalog}.{schema}"
-    tables, functions = TABLES + (SCALE_TABLES if scale else []), FUNCTIONS + (SCALE_FUNCTIONS if scale else [])
+    tables = TABLES + (STATEWIDE_TABLES if statewide else []) + (SCREENING_TABLES if screening else [])
+    functions = FUNCTIONS + (SCREENING_FUNCTIONS if screening else [])
     return [f"{s}.{t}" for t in tables], [f"{s}.{f}" for f in functions]
 
 
-def instruction_count(s="c.s", scale=False):
+def instruction_count(s="c.s", screening=False, statewide=False):
     """How many of Genie's instructions the space uses: each attached function, each example, and the text block."""
-    return len(names("c", "s", scale)[1]) + len(examples(s, scale)) + 1
+    return len(names("c", "s", screening, statewide)[1]) + len(examples(s, screening)) + 1
 
 
 def full_names_in(sql):

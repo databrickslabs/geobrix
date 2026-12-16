@@ -210,6 +210,14 @@ describe("the chips", () => {
     expect(chip("q12")!.disabled).toBe(false);
   });
 
+  test("the scale question is offered where the screening is built, with or without the statewide silver_scale_* tables, as the Genie space attaches it", () => {
+    // Genie reads the screening (scale_screening, scale_screening_aoi, scale_screened) for this question and the silver_scale_* tables only as an extra
+    const stat = (object: string) => ({ act: "engines,agent", asset_class: "scale", object, kind: "table" });
+    expect(hasScaleTier(buildScale([stat("scale_screening")], [], []))).toBe(true);
+    expect(hasScaleTier(buildScale([stat("scale_screening"), stat("scale_screening_aoi")], [], []))).toBe(true);
+    expect(hasScaleTier(buildScale([stat("silver_scale_wells"), stat("silver_scale_pipelines"), stat("silver_scale_leases")], [], []))).toBe(false);
+  });
+
   test("a chip is a button named by its label and its question, and the slow ones carry their time", () => {
     mount(<Agent overMap ask={async () => answer()} />, true);
     const q10 = chip("q10")!;

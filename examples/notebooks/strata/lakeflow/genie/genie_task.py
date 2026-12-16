@@ -65,15 +65,21 @@ def find_space(client, title, folder):
     return here[0] if here else None
 
 
-def has_scale_tier(client, s, space, say=say):
-    """Whether every table and function of the scale tier is in the schema `s` (the pipeline ran at a scale tier, then the screening)."""
-    try:
-        return all(client.tables.exists(f"{s}.{t}").table_exists for t in space.SCALE_TABLES) and all(
-            _function_exists(client, f"{s}.{f}") for f in space.SCALE_FUNCTIONS
-        )
-    except Exception as exc:  # noqa: BLE001 - the check is read-only: when it cannot run, the space keeps the hero tables
-        say(f"GENIE scale tier check failed ({type(exc).__name__}): the space keeps the hero tables")
-        return False
+def scale_parts(client, s, space, say=say):
+    """`(screening, statewide)`: which parts of the scale tier are in the schema `s`.
+
+    The screening is the two `scale_screening*` tables and the `scale_screened` function, which the screening task makes together and the scale question
+    reads. The statewide part is the `silver_scale_*` tables of the pipeline. Each is judged alone: a workspace with the screening and without the
+    statewide tables keeps the screening."""
+
+    def there(tables, functions):
+        try:
+            return all(client.tables.exists(f"{s}.{t}").table_exists for t in tables) and all(_function_exists(client, f"{s}.{f}") for f in functions)
+        except Exception as exc:  # noqa: BLE001 - the check is read-only: when it cannot run, the space keeps the hero tables
+            say(f"GENIE scale tier check failed ({type(exc).__name__}): the space keeps the hero tables")
+            return False
+
+    return there(space.SCREENING_TABLES, space.SCREENING_FUNCTIONS), there(space.STATEWIDE_TABLES, ())
 
 
 def _function_exists(client, name):
@@ -88,7 +94,7 @@ def seed(client, ns, c, space, say=say):
     from databricks.labs.gbx.genie.space import apply_space, build_serialized_space
 
     s = f"{c['catalog']}.{c['schema']}"
-    scale = has_scale_tier(client, s, space, say=say)
+    screening, statewide = scale_parts(client, s, space, say=say)
     gbx = space.gbx_schema_of(c["catalog"], c["schema"], getattr(ns, "gbx_uc_schema", ""))
     missing = [f for f in space.GBX_FUNCTIONS if not _function_exists(client, f"{gbx}.{f}")]
     if missing:
@@ -96,15 +102,17 @@ def seed(client, ns, c, space, say=say):
     wrapper = f"{s}.raster_values_at_points"
     if not _function_exists(client, wrapper):
         raise RuntimeError(f"{wrapper} is not there. Fix: run the raster_tiles task (steps serving) first: it creates the function.")
-    tables, functions = space.names(c["catalog"], c["schema"], scale)
-    serialized = build_serialized_space(tables, functions, space.instructions(s, scale), space.examples(s, scale))
+    tables, functions = space.names(c["catalog"], c["schema"], screening, statewide)
+    examples = space.examples(s, screening)
+    serialized = build_serialized_space(tables, functions, space.instructions(s, screening, statewide), examples)
     folder = parent_path(client)
     t = space.title(c["schema"])
     existing = find_space(client, t, folder)
     client.workspace.mkdirs(folder.removeprefix("/Workspace"))  # the API does not create the folder of a new space
     space_id = apply_space(t, ns.warehouse_id, folder, serialized, space_id=existing, client=client)
-    say(f"GENIE space '{t}' {'updated' if existing else 'created'}: {len(tables)} tables, {len(functions)} functions (the raster ones through raster_values_at_points, which calls {', '.join(space.GBX_FUNCTIONS)} of {gbx}), {len(space.examples(s, scale))} examples"
-        f"{' (with the scale tier: the silver_scale_* tables and the footprint screening)' if scale else ''}")
+    attached = [name for name, on in (("footprint screening", screening), ("silver_scale_* tables", statewide)) if on]
+    tier = f"scale tier: {' and '.join(attached)}" if attached else "hero tables only: no scale tier here"
+    say(f"GENIE space '{t}' {'updated' if existing else 'created'}: {len(tables)} tables, {len(functions)} functions (the raster ones through raster_values_at_points, which calls {', '.join(space.GBX_FUNCTIONS)} of {gbx}), {len(examples)} examples ({tier})")
     say(f"GENIE space id {space_id}: set the bundle variable genie_space_id to it")
     return space_id
 

@@ -312,7 +312,8 @@ def test_the_task_steps():
     assert GT.STEPS == ("seed", "ask")
 
 
-def test_scale_tier_adds_the_statewide_tables_and_the_screening_when_they_are_there(monkeypatch):
+def _seed_with(monkeypatch, tables_there, functions_there=("scale_screened",)):
+    """Seeds a space on a workspace where only `tables_there` (names without the schema) and `functions_there` of the scale tier exist; returns what was built and what was said."""
     calls = []
     mod = types.ModuleType("databricks.labs.gbx.genie.space")
     mod.build_serialized_space = lambda t, f, x, e: calls.append((t, f, x, e)) or {}
@@ -320,18 +321,85 @@ def test_scale_tier_adds_the_statewide_tables_and_the_screening_when_they_are_th
     monkeypatch.setitem(sys.modules, "databricks.labs.gbx.genie.space", mod)
     ns, c = types.SimpleNamespace(warehouse_id="wh", gbx_uc_schema=""), {"catalog": "cat", "schema": "sch"}
     client = FakeClient({})
-    client.tables = types.SimpleNamespace(exists=lambda name: types.SimpleNamespace(table_exists=True))
-    client.functions = types.SimpleNamespace(get=lambda name: object())
+    client.tables = types.SimpleNamespace(exists=lambda name: types.SimpleNamespace(table_exists=name.rsplit(".", 1)[1] in tables_there))
+    client.functions = types.SimpleNamespace(get=lambda name: object() if not name.startswith("cat.sch.scale") or name.rsplit(".", 1)[1] in functions_there else (_ for _ in ()).throw(KeyError(name)))
     out = []
     GT.seed(client, ns, c, SP, say=out.append)
     tables, functions, text, examples = calls[-1]
-    assert {f"cat.sch.{t}" for t in SP.SCALE_TABLES} <= set(tables) and "cat.sch.scale_screened" in functions
-    assert "scale_screened(aoi, n)" in text and SP.SCALE_QUESTION in dict(examples) and "scale tier" in out[-2]
+    return tables, functions, text, examples, out
+
+
+STATEWIDE = ["silver_scale_wells", "silver_scale_pipelines", "silver_scale_leases"]
+SCREENING = ["scale_screening", "scale_screening_aoi"]
+
+
+def _names_resolve(tables, functions, examples):
     for _, sql in examples:  # every name an example reads is a table or a function of the space
         for name in SP.full_names_in(sql):
             assert name in tables or name in functions, name
-    assert SP.instruction_count(S, scale=True) == len(functions) + len(examples) + 1 <= SP.INSTRUCTION_LIMIT
-    # a hero workspace: one scale table missing, and the space keeps the hero tables
-    client.tables = types.SimpleNamespace(exists=lambda name: types.SimpleNamespace(table_exists=not name.endswith("silver_scale_leases")))
-    GT.seed(client, ns, c, SP, say=out.append)
-    assert calls[-1][0] == SP.names("cat", "sch")[0] and SP.SCALE_QUESTION not in dict(calls[-1][3])
+
+
+def test_scale_tier_adds_the_statewide_tables_and_the_screening_when_they_are_there(monkeypatch):
+    tables, functions, text, examples, out = _seed_with(monkeypatch, set(STATEWIDE + SCREENING))
+    assert {f"cat.sch.{t}" for t in SP.SCALE_TABLES} <= set(tables) and "cat.sch.scale_screened" in functions
+    assert "scale_screened(aoi, n)" in text and SP.SCALE_QUESTION in dict(examples) and "scale tier" in out[-2]
+    assert "footprint screening" in out[-2] and "silver_scale_* tables" in out[-2]
+    _names_resolve(tables, functions, examples)
+    assert SP.instruction_count(S, screening=True, statewide=True) == len(functions) + len(examples) + 1 <= SP.INSTRUCTION_LIMIT
+
+
+def test_a_workspace_with_the_screening_and_none_of_the_statewide_tables_keeps_the_screening(monkeypatch):
+    """The screening is what the scale question needs; the silver_scale_* tables are an extra, and so are the lines that name them."""
+    tables, functions, text, examples, out = _seed_with(monkeypatch, set(SCREENING))
+    hero_tables, hero_functions = SP.names("cat", "sch")
+    assert tables == hero_tables + [f"cat.sch.{t}" for t in SCREENING] and functions == hero_functions + ["cat.sch.scale_screened"]
+    assert SP.SCALE_QUESTION in dict(examples) and len(examples) == len(SP.examples(S)) + 1
+    assert "scale_screened(aoi, n)" in text and "scale_screening_aoi" in text and "silver_scale" not in text
+    assert "statewide" not in text.lower()
+    assert "footprint screening" in out[-2] and "silver_scale_* tables" not in out[-2]
+    _names_resolve(tables, functions, examples)
+    assert SP.instruction_count(S, screening=True) == len(functions) + len(examples) + 1 <= SP.INSTRUCTION_LIMIT
+
+
+def test_a_missing_part_of_the_screening_is_no_screening(monkeypatch):
+    """The three objects are made together; with any one missing the question has nothing to read, so the space keeps what it had."""
+    for missing in ("scale_screening", "scale_screening_aoi"):
+        tables, functions, text, examples, out = _seed_with(monkeypatch, set(STATEWIDE + SCREENING) - {missing})
+        assert "cat.sch.scale_screened" not in functions and SP.SCALE_QUESTION not in dict(examples) and "scale_screened" not in text, missing
+        assert tables == SP.names("cat", "sch")[0] + [f"cat.sch.{t}" for t in STATEWIDE], missing
+        assert "silver_scale_wells" in text and "scale_screening" not in text, missing
+        _names_resolve(tables, functions, examples)
+    tables, functions, text, examples, out = _seed_with(monkeypatch, set(STATEWIDE + SCREENING), functions_there=())
+    assert "cat.sch.scale_screened" not in functions and SP.SCALE_QUESTION not in dict(examples)
+
+
+def test_a_hero_workspace_keeps_the_hero_space(monkeypatch):
+    tables, functions, text, examples, out = _seed_with(monkeypatch, set(), functions_there=())
+    assert (tables, functions) == SP.names("cat", "sch") and text == SP.instructions(S) and examples == SP.examples(S)
+    assert "scale_screen" not in text and "silver_scale" not in text and "hero tables only" in out[-2]
+
+
+def test_a_check_that_cannot_run_keeps_the_hero_space(monkeypatch):
+    calls = []
+    mod = types.ModuleType("databricks.labs.gbx.genie.space")
+    mod.build_serialized_space = lambda t, f, x, e: calls.append((t, f, x, e)) or {}
+    mod.apply_space = lambda title, wh, folder, ser, space_id=None, client=None: "sid"
+    monkeypatch.setitem(sys.modules, "databricks.labs.gbx.genie.space", mod)
+    client = FakeClient({})
+    client.tables = types.SimpleNamespace(exists=lambda name: (_ for _ in ()).throw(PermissionError("no grant")))
+    out = []
+    GT.seed(client, types.SimpleNamespace(warehouse_id="wh", gbx_uc_schema=""), {"catalog": "cat", "schema": "sch"}, SP, say=out.append)
+    assert calls[-1][0] == SP.names("cat", "sch")[0] and any("check failed" in m for m in out)
+
+
+def test_the_space_of_a_workspace_with_every_scale_table_is_what_it_was_before_the_tier_was_split(monkeypatch):
+    """Dev has every table: its space is the hero space plus the one block of scale text, the five tables in this order, the function and the one example."""
+    import hashlib
+
+    tables, functions, text, examples, _ = _seed_with(monkeypatch, set(STATEWIDE + SCREENING))
+    hero_tables, hero_functions = SP.names("cat", "sch")
+    assert tables == hero_tables + [f"cat.sch.{t}" for t in STATEWIDE + SCREENING]
+    assert functions == hero_functions + ["cat.sch.scale_screened"] and len(tables) == 20 and len(functions) == 8
+    scale_text = text[len(SP.instructions(S)) :]
+    assert text == SP.instructions(S) + scale_text and hashlib.sha256(scale_text.encode()).hexdigest() == "a40f2ccb140c3e049b699682e2c02baf512f896573c410557acb666c3202457b"
+    assert examples[:-1] == SP.examples(S) and examples[-1][0] == SP.SCALE_QUESTION and "scale_screened('aoi_s', 10)" in examples[-1][1]

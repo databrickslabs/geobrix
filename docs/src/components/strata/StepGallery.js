@@ -17,8 +17,11 @@ export function StepGallery({ topic, children }) {
   );
 }
 
-/** A step: its screenshot (or its clip, when one is named), its label, and one sentence (children). */
-export function StepCard({ topic, label, clip, children }) {
+/**
+ * A step: its screenshot (or its clip, when one is named), its label, and one sentence (children). `noImage` makes it a text card, for a
+ * step whose picture the tab already shows at full width; the card is still one per label.
+ */
+export function StepCard({ topic, label, clip, noImage = false, children }) {
   const s = stepOf(facts, topic, label);
   const src = useBaseUrl(s.image);
   if (clip) {
@@ -27,7 +30,7 @@ export function StepCard({ topic, label, clip, children }) {
   }
   return (
     <li className={styles.card} data-strata-card={s.label}>
-      {clip ? <LoopVideo clip={clip} /> : <img src={src} alt={s.alt} width={s.width} height={s.height} loading="lazy" />}
+      {noImage ? null : clip ? <LoopVideo clip={clip} /> : <img src={src} alt={s.alt} width={s.width} height={s.height} loading="lazy" />}
       <p className={styles.cardLabel}>{s.label}</p>
       <div className={styles.cardText}>{children}</div>
     </li>

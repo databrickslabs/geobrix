@@ -6,7 +6,14 @@ description: One region of the Permian Basin, end to end on the Databricks platf
 ---
 
 import TabItem from '@theme/TabItem';
-import { Diagram, Fact, LoopVideo, StatTiles, StepCard, StepGallery, StepShot, StrataHero, TopicTabs } from '@site/src/components/strata';
+import { DataInPlay, Diagram, EngineTimings, Fact, LoopVideo, Snippet, StatTiles, StepCard, StepGallery, StepShot, StrataHero, TopicCalls, TopicTabs } from '@site/src/components/strata';
+import vectorPy from '!!raw-loader!../../../examples/notebooks/strata/lakeflow/tiles/_vector.py';
+import bronzePy from '!!raw-loader!../../../examples/notebooks/strata/lakeflow/transformations/_bronze.py';
+import complexPy from '!!raw-loader!../../../examples/notebooks/strata/lakeflow/transformations/complex.py';
+import terrainPy from '!!raw-loader!../../../examples/notebooks/strata/lakeflow/tiles/_terrain.py';
+import payloadSql from '!!raw-loader!../../../examples/apps/strata/config/queries/payload_sample.sql';
+import servingSql from '!!raw-loader!../../../examples/apps/strata/content/serving_ddl.sql';
+import enginesTs from '!!raw-loader!../../../examples/apps/strata/server/routes/engines.ts';
 
 # Strata: a spatial showcase on Databricks
 
@@ -76,6 +83,14 @@ Every dataset of the pipeline, from files on a Volume to the tables the engines 
 </StepCard>
 </StepGallery>
 
+#### Under the hood {#architecture-under-the-hood}
+
+Databricks brings the spatial types, the ST functions, the pipelines, the engines and the agent. GeoBrix adds the vector readers, the raster functions over FILE columns, subdivide and the tile writers.
+
+<TopicCalls topic="architecture" />
+
+<Snippet code={vectorPy} file="examples/notebooks/strata/lakeflow/tiles/_vector.py" start="def tile_rows" lang="python" title="Vector tiles from the silver geometry" />
+
 </TabItem>
 <TabItem value="registration" label="Registration">
 
@@ -115,6 +130,14 @@ The largest polygons are subdivided, simplified per zoom band and written as a t
 
 </StepCard>
 </StepGallery>
+
+#### Under the hood {#registration-under-the-hood}
+
+GeoBrix readers open the vector files, and the product's GEOMETRY type carries them into Delta. GeoBrix subdivides the largest polygons before they are simplified and tiled.
+
+<TopicCalls topic="registration" />
+
+<Snippet code={complexPy} file="examples/notebooks/strata/lakeflow/transformations/complex.py" start="def complex_parts" lang="python" title="Subdividing the largest polygons" />
 
 </TabItem>
 <TabItem value="raster" label="Raster">
@@ -176,6 +199,16 @@ Aerial flights and an elevation grid become change, a viewshed and contours, cut
 </StepCard>
 </StepGallery>
 
+#### Under the hood {#raster-under-the-hood}
+
+Each raster is a FILE value in a Delta table, and FILE columns are in Beta. GeoBrix reads the pixels and writes slope, terrain, change polygons, a viewshed and contours as tiles.
+
+<TopicCalls topic="raster" />
+
+<Snippet code={terrainPy} file="examples/notebooks/strata/lakeflow/tiles/_terrain.py" start="def terrain_call(dem_path)" lang="python" title="Terrain tiles from the elevation grid" />
+
+<Snippet code={terrainPy} file="examples/notebooks/strata/lakeflow/tiles/_terrain.py" start="def viewshed_call(dem_path, pad=None)" lang="python" title="The viewshed of the proposed pad" />
+
 </TabItem>
 <TabItem value="telemetry" label="Telemetry">
 
@@ -200,6 +233,14 @@ Each payload lands as a VARIANT column, and colon paths read its fields in place
 
 </StepCard>
 </StepGallery>
+
+#### Under the hood {#telemetry-under-the-hood}
+
+Zerobus writes each reading straight into a Delta table. A SELECT with colon paths, the shorthand of `variant_get`, reads fields from the VARIANT payload in place.
+
+<TopicCalls topic="telemetry" />
+
+<Snippet code={payloadSql} file="examples/apps/strata/config/queries/payload_sample.sql" start="strata:snippet payload-paths" end="strata:end" lang="sql" title="Fields read from the VARIANT payload" />
 
 </TabItem>
 <TabItem value="engines" label="Engines">
@@ -241,6 +282,16 @@ Every lease-sized square of the basin's counties, scored on each class of asset 
 </StepCard>
 </StepGallery>
 
+#### Under the hood {#engines-under-the-hood}
+
+Tiles and lookups by key run on Lakehouse//RT (Public Preview), reports on a SQL warehouse, and saved areas on Lakebase. Each engine reads the serving table shaped for its questions, all from one copy.
+
+<TopicCalls topic="engines" />
+
+<Snippet code={servingSql} file="examples/apps/strata/content/serving_ddl.sql" start="snippet [table-tiles]" end="strata:end" lang="sql" title="The tiles view the engines read" />
+
+<Snippet code={enginesTs} file="examples/apps/strata/server/routes/engines.ts" start="strata:snippet lookup-sql" end="strata:end" lang="typescript" title="A lookup by key on Lakehouse//RT (Public Preview)" />
+
 </TabItem>
 <TabItem value="agent" label="Agent">
 
@@ -253,20 +304,52 @@ Genie reads pixels as well as rows. The space serves <Fact of="breadth.genieFunc
 <Diagram name="agent-wiring" />
 
 <StepGallery topic="agent">
-<StepCard label="Genie">
+<StepCard label="Genie" noImage>
 
 A question in plain language across every asset class, answered by a Genie space over the typed, described tables.
 
 </StepCard>
-<StepCard label="Agents and tools">
+<StepCard label="Agents and tools" noImage>
 
 The Agent is Genie over governed tables with GeoBrix raster functions one call away, and other agents and tools can reach the same tables.
 
 </StepCard>
 </StepGallery>
 
+#### Under the hood {#agent-under-the-hood}
+
+The bundle seeds the [Genie space](https://docs.databricks.com/aws/en/genie/) over the serving tables and their comments. GeoBrix Python helpers build and apply the space; see [Genie](../api/genie).
+
+GeoBrix raster functions installed as [Unity Catalog functions](../api/uc-functions) are attached to the space as tools, and any other agent can call them the same way.
+
+<TopicCalls topic="agent" />
+
 </TabItem>
 </TopicTabs>
+
+## How it's built
+
+### The pipeline
+
+A Lakeflow job lands each source on a Volume as published. Lakeflow Declarative Pipelines then build bronze, silver, the registry and gold, and tile tasks cut the geometry and the rasters into map tiles.
+
+<Diagram name="pipeline" />
+
+Each bronze table reads its source with a GeoBrix or product reader, and every file keeps its lineage row.
+
+<Snippet code={bronzePy} file="examples/notebooks/strata/lakeflow/transformations/_bronze.py" start="SPECS = [" lang="python" title="The bronze sources and their readers" />
+
+### Serving engines
+
+The same governed tables serve the map from a Volume archive, a SQL warehouse, Lakehouse//RT (Public Preview) and Lakebase.
+
+<EngineTimings />
+
+### Data in play
+
+<DataInPlay />
+
+Storage counts every object, because bronze tables, serving copies, archives and COGs all take space. Data counts each dataset once, at the layer that serves it. The [counting rules](https://github.com/databrickslabs/geobrix/blob/main/examples/notebooks/strata/lakeflow/serving/DATA_IN_PLAY.md) list what each number includes.
 
 {/* BEGIN GENERATED what-this-shows: edit the notebooks, then run gbx:sage:gen */}
 ## What this shows

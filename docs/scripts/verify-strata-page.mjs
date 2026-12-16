@@ -65,7 +65,7 @@ async function teaserChecks(browser) {
     const vids = await page.locator(`${PANEL} video`).evaluateAll((els) => els.map((v) => ({ muted: v.muted, loop: v.loop, inline: v.playsInline, poster: !!v.getAttribute('poster'), label: (v.getAttribute('aria-label') || '').length > 0 })));
     check(vids.every((v) => v.muted && v.loop && v.inline && v.poster && v.label), `${t.title}: every clip is muted, loops, plays inline, has a poster and a label`);
     const words = await page.locator(PANEL).innerText({ timeout: 3000 }).catch(() => '');
-    check(!/\b(Act|Step) ?\d*\b/.test(words), `${t.title}: no "Act" or "Step" words`);
+    check(!OLD_VOCABULARY.test(words), `${t.title}: no "Act" or "Step N" words (the plain word step is fine)`);
     const lead = await page.locator(`${PANEL} > p`).first().innerText({ timeout: 3000 }).catch(() => '');
     check(lead.trim().split(/\s+/).length >= 8, `${t.title}: the tab opens with its own hook, so it stands on its own`);
     check(errors.length === 0, `${t.title}: no page or console errors ${errors.join(' | ')}`);
@@ -135,6 +135,98 @@ async function teaserChecks(browser) {
   }
 }
 
+const SRC = (p) => readFileSync(new URL(`../docs/${p}`, import.meta.url), 'utf8');
+
+/** The app's old vocabulary: "Act", or "act N" and "step N" in any case. The plain words act and step stay allowed. */
+const OLD_VOCABULARY = /\bAct\b|\b(?:act|step)\s*\d+\b/i;
+
+/** The hand-written prose lines of an MDX page: not front matter, code, imports, JSX, headings, admonition markers, tables or the generated block. */
+function prose(mdx) {
+  const out = [];
+  let fence = false;
+  let front = 0;
+  let generated = false;
+  mdx.split('\n').forEach((line, i) => {
+    if (i === 0 && line === '---') { front = 1; return; }
+    if (front === 1) { if (line === '---') front = 2; return; }
+    if (line.includes('BEGIN GENERATED')) { generated = true; return; }
+    if (line.includes('END GENERATED')) { generated = false; return; }
+    if (/^\s*(```|~~~)/.test(line)) { fence = !fence; return; }
+    if (generated || fence || /^\s*(import |export |<|\{|#|:::|\||$)/.test(line)) return;
+    out.push({ n: i + 1, line });
+  });
+  return out;
+}
+
+/** A prose line without what is not typed prose: inline code, link targets, the JSX of <Fact/> and <StepShot/>, and the words that hold a digit. */
+const typedText = (line) =>
+  line
+    .replace(/<(?:Fact|StepShot)\b[^>]*\/>/g, '')
+    .replace(/`[^`]*`/g, '')
+    .replace(/\]\([^)]*\)/g, ']')
+    .replace(/\benvironment \d+\b|\benv\d\b|\b3D\b/g, '');
+
+function sourceChecks() {
+  const teaser = SRC('notebooks/strata.mdx');
+  const typed = prose(teaser).filter(({ line }) => /\d/.test(typedText(line)));
+  check(typed.length === 0, `strata.mdx types no number by hand (numbers come from strata-facts.json): ${typed.map((t) => `line ${t.n}`).join(', ')}`);
+  const words = prose(teaser).filter(({ line }) => OLD_VOCABULARY.test(line) || /workshop|work in progress/i.test(line));
+  check(words.length === 0, `strata.mdx uses topics and labels, never Act or Step N: ${words.map((w) => `line ${w.n}`).join(', ')}`);
+}
+
+async function builtChecks(browser) {
+  const { page } = await open(browser, TEASER);
+  const order = await headings(page);
+  check(JSON.stringify(order) === JSON.stringify(['Explore by topic', "How it's built", 'What this shows', 'Run it yourself']), `the teaser leads, and its generated block follows How it's built (${order.join(' / ')})`);
+  const text = await page.locator('main').innerText();
+  check(!OLD_VOCABULARY.test(text), 'the teaser says no "Act" or "Step N" anywhere');
+  const built = ['The pipeline', 'Serving engines', 'Data in play'];
+  const subs = await page.$$eval('main h3', (hs) => hs.map((h) => h.textContent.replace(/[​#]/g, '').trim()));
+  check(built.every((h) => subs.includes(h)), `How it's built has ${built.join(', ')} (${subs.join(' / ')})`);
+  const engines = await page.locator('[data-strata-engines]').innerText({ timeout: 3000 }).catch(() => '');
+  const missing = facts.engines.flatMap((e) => [e.name, e.p50, e.p95]).filter((w) => !engines.includes(w));
+  check(facts.engines.length === 4 && missing.length === 0, `the engine table shows the ${facts.engines.length} measured engines with their p50 and p95 (missing: ${missing.join(', ')})`);
+  check(engines.includes(facts.enginesMeasured), `the engine table says when it was measured (${facts.enginesMeasured})`);
+  const data = await page.locator('[data-strata-data]').innerText({ timeout: 3000 }).catch(() => '');
+  const lacking = [...facts.dataInPlay.flatMap((r) => [r.label, r.size, r.count, r.files]), facts.totals.size, facts.totals.rows, facts.totals.files].filter((w) => !data.includes(w));
+  check(lacking.length === 0, `Data in play shows every asset class and the totals (missing: ${lacking.join(', ')})`);
+  const pipeline = await page.locator('[data-strata-diagram="pipeline"] img').count();
+  check(pipeline === 1, 'How it\'s built shows the pipeline diagram');
+  await page.close();
+
+  const calls = { architecture: 1, registration: 1, raster: 2, telemetry: 1, engines: 2, agent: 0 };
+  for (const t of facts.topics) {
+    const { page: p } = await open(browser, `${TEASER}?topic=${t.slug}`);
+    const hood = await p.locator(`${PANEL} h4#${t.slug}-under-the-hood`).count();
+    check(hood === 1, `${t.title}: has an Under the hood section (#${t.slug}-under-the-hood)`);
+    const links = await p.locator(`${PANEL} [data-strata-calls="${t.slug}"] a`).count();
+    check(links > 0, `${t.title}: Under the hood lists its calls, each a link (${links})`);
+    const blocks = await p.locator(`${PANEL} figure pre`).count();
+    check(blocks === calls[t.slug], `${t.title}: Under the hood shows ${calls[t.slug]} excerpt(s) of real files (${blocks})`);
+    const cap = await p.locator(`${PANEL} figure figcaption a`).evaluateAll((els) => els.map((e) => e.getAttribute('href')));
+    check(cap.every((h) => h.startsWith('https://github.com/databrickslabs/geobrix/blob/main/examples/')), `${t.title}: each excerpt links its file (${cap.length})`);
+    await p.close();
+  }
+  {
+    const { page: p } = await open(browser, `${TEASER}?topic=agent`);
+    const imgs = await p.locator(`${PANEL} [data-strata-card] img`).count();
+    check(imgs === 0, `the Agent tab's cards are text only, so no picture repeats (${imgs})`);
+    await p.close();
+  }
+  const anchored = await open(browser, `${TEASER}#raster-under-the-hood`);
+  await anchored.page.waitForTimeout(1500);
+  const tab = (await anchored.page.locator('[data-strata-tabs] [role="tab"][aria-selected="true"]').innerText()).trim();
+  check(tab === 'Raster', `an anchor inside a hidden tab opens it (#raster-under-the-hood opened ${tab})`);
+  await anchored.page.close();
+  for (const url of [TEASER, APP]) {
+    const { page: p } = await open(browser, url);
+    const bad = await p.$$eval('main p, main li, main td, main th, main figcaption, main [data-strata-tile], main [class*="codeBlockTitle"]', (els) =>
+      els.filter((e) => e.textContent.includes('Lakehouse//RT') && !e.textContent.includes('Public Preview')).map((e) => e.textContent.trim().slice(0, 90)));
+    check(bad.length === 0, `${url}: Lakehouse//RT is labelled Public Preview wherever it is named ${bad.join(' | ')}`);
+    await p.close();
+  }
+}
+
 async function screenshots(browser) {
   if (!shots) return;
   mkdirSync(shots, { recursive: true });
@@ -153,7 +245,9 @@ async function screenshots(browser) {
 
 const browser = await chromium.launch({ headless: true });
 try {
+  sourceChecks();
   await teaserChecks(browser);
+  await builtChecks(browser);
   await screenshots(browser);
 } finally {
   await browser.close();

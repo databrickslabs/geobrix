@@ -5,3 +5,7 @@ export { StepGallery, StepCard, StepShot } from './StepGallery';
 export { default as LoopVideo } from './LoopVideo';
 export { default as Diagram } from './Diagram';
 export { default as Fact } from './Fact';
+export { default as Snippet } from './Snippet';
+export { default as TopicCalls } from './TopicCalls';
+export { default as EngineTimings } from './EngineTimings';
+export { default as DataInPlay } from './DataInPlay';

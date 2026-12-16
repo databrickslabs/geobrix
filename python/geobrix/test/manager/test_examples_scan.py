@@ -634,7 +634,9 @@ BODY = "## What this shows\n\nBody.\n"
 
 
 def test_a_page_block_goes_before_its_named_line(blocks):
-    page = "# T\n\nIntro.\n\n## How it's built\n\nText.\n\n## Run it yourself\n\nMore.\n"
+    page = (
+        "# T\n\nIntro.\n\n## How it's built\n\nText.\n\n## Run it yourself\n\nMore.\n"
+    )
     new, state = blocks._place(page, "mdx", BODY, anchor="## Run it yourself")
     assert state == "missing"
     assert (

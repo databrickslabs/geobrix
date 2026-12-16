@@ -241,7 +241,9 @@ def _insertion_point(text: str, anchor: str = "") -> int:
             return pos
         pos += len(line)
     if anchor:
-        raise ValueError(f"the page has no line {anchor!r}, which the block goes before")
+        raise ValueError(
+            f"the page has no line {anchor!r}, which the block goes before"
+        )
     return len(text)
 
 

@@ -71,7 +71,7 @@ function engineFor(warehouseId: string | undefined, mode: 'sync' | 'poll'): Tile
 // - /api/replay/{start,stop,status}    recorded gauge readings pushed into Delta through Zerobus, as the app's service principal
 // - /api/engines/{screen,burst}        the screening report on a SQL warehouse; click lookups on Lakehouse//RT under a burst
 // - /api/lakebase/{aoi,postgis}        a saved AOI in Postgres and a PostGIS query on it (needs the postgres resource)
-// - /api/recordings                    the recordings that can be played (always on)
+// - /api/recordings[/:name]            the recordings that can be played, and one recording's date, steps and calls (always on)
 // - /api/rehearse/{status,start,stop}  capture every /api response of a rehearsal; only with STRATA_REHEARSAL=1 (else 404); STRATA_RECORD=1 starts one at boot
 // - any /api route with the x-strata-recorded header   answered from that recording, after the recorded time; a request that changes something is never sent live
 // - /api/live/query/:key               the queries asked again every 2 seconds (never cached)

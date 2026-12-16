@@ -259,7 +259,8 @@ type Loc = (p: Page) => ReturnType<Page["locator"]>;
 const CHROME: { name: string; hash?: string; query?: string; locator: Loc; label: RegExp; focus?: Loc | false; same?: boolean }[] = [
   { name: "a step dot", locator: (p) => p.locator(".dots button.dot").first(), label: /./ },
   { name: "a minor dot", hash: "#registration/formats", locator: (p) => p.locator(".dots button.minor").first(), label: /./ },
-  { name: "the live switch", locator: (p) => p.locator(".foot button.chip[role=switch]"), label: /R toggles/ },
+  { name: "the live switch", locator: (p) => p.locator(".foot button.chip[role=switch]"), label: /^Recorded: answers are played back.*R switches to live$/ },
+  { name: "the recorded label", locator: (p) => p.locator(".foot .badge-recorded"), label: /^Recorded mode: click for details$/ },
   { name: "the tile source select", locator: (p) => p.locator(".foot select").first(), label: /^Tiles/ },
   { name: "the basemap select", locator: (p) => p.locator(".foot select").nth(1), label: /Gray follows the theme/ },
   { name: "the theme toggle", locator: (p) => p.locator(".theme-toggle"), label: /^Light or dark/ },

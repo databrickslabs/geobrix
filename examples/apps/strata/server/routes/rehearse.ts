@@ -27,7 +27,7 @@ const KEEP_HEADER = /^(content-type|cache-control|x-strata-.+|x-appkit-.+|access
  * the menu is the app's own, and so are the admin routes (emptying the caches). The private content is never recorded either: whether it is shown is the switch of the deployment
  * that plays (STRATA_PRIVATE_CONTENT), so a recording carried to another workspace can neither show it there nor hide it.
  */
-const SKIP = /^\/api\/(rehearse(\/|$)|recordings$|admin\/|pmtiles\/|products\/|tiles\/(volume\/|stats)|strata\/private\/)/;
+const SKIP = /^\/api\/(rehearse(\/|$)|recordings(\/|$)|admin\/|pmtiles\/|products\/|tiles\/(volume\/|stats)|strata\/private\/)/;
 const ENGINE_TILE = /^\/api\/tiles\/(dbsql|rt|lakebase)\//i;
 /** Recorders kept in memory, and how long an index is trusted before the folder is read again. */
 const MAX_RECORDERS = 8;
@@ -235,6 +235,8 @@ export function makeRehearsal(deps: RehearsalDeps) {
         await recorder.clear();
       }
       active = { name, recorder };
+      // When it was started: the recording's details say so. A manifest that cannot be written does not stop the rehearsal; its date reads as unknown.
+      await recorder.setManifest({ startedAt: new Date(now()).toISOString() }).catch((e: unknown) => log(`could not write the manifest of ${name}: ${e instanceof Error ? e.message : String(e)}`));
       // The step in view when the rehearsal starts is the first one timed.
       open = current ? { ...current, entered: now() } : null;
       captured = 0;
@@ -568,6 +570,16 @@ export function installRehearsal(app: express.Application, rehearsal: Rehearsal,
       // No place for recordings is not an error of the menu: it just has none to offer.
       if (e instanceof HttpError && e.status === 503) res.json({ names: [], rehearsal: rehearsalOn, reason: e.message });
       else sendError(res, e);
+    }
+  });
+  // One recording's details, for the footer: when it was made, and how many steps and calls it holds.
+  app.get("/api/recordings/:name", async (req, res) => {
+    try {
+      const rec = await rehearsal.playback(req.params.name);
+      if (!rec) throw new HttpError("no such recording", 404);
+      res.json({ name: req.params.name, ...(await rec.info()) });
+    } catch (e) {
+      sendError(res, e);
     }
   });
   if (rehearsal.allowed()) registerRehearseRoutes(app, rehearsal);

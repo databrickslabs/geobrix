@@ -1,5 +1,5 @@
 import { useSize } from "../scale/context";
-import { useSyncExternalStore } from "react";
+import { useRef, useSyncExternalStore } from "react";
 import { totalSeconds } from "../../../server/timing";
 import { clock } from "./clock";
 import { BASEMAP_CHOICES, type BasemapChoice } from "../map/basemap";
@@ -8,6 +8,7 @@ import { formatClock } from "./format";
 import { reasonWords } from "../map/engineState";
 import { FallbackToggle } from "./FallbackToggle";
 import { FIXTURE_CHIP } from "../map/fixtureWindow";
+import { RecordedInfo } from "./RecordedInfo";
 import { labelOf, type Act } from "./types";
 
 export type TileSource = "volume" | "dbsql" | "rt" | "lakebase";
@@ -61,6 +62,7 @@ export function Footer({ acts, act, step, reveal = 0, stepByStep = true, live, r
   // The timer paces against the critical path: every step that is not skim.
   const budget = Math.round(totalSeconds(acts).critical / 60);
   const dots = dotModel(act.steps, step, reveal, stepByStep);
+  const liveSwitch = useRef<HTMLButtonElement>(null);
   return (
     <footer className="foot">
       <div className="foot-group" role="group" aria-label={`Steps in ${act.title}`}>
@@ -95,13 +97,18 @@ export function Footer({ acts, act, step, reveal = 0, stepByStep = true, live, r
         </span>
       </div>
       <div className="foot-group">
-        <button type="button" className="chip" role="switch" aria-checked={live} onClick={onLive} title="R toggles live or recorded">
+        <button ref={liveSwitch} type="button" className="chip" role="switch" aria-checked={live} onClick={onLive} data-tip={live ? "Live: every answer comes from the workspace now. R switches to recorded" : "Recorded: answers are played back from a recording. R switches to live"}>
           {live ? "Live" : "Recorded"}
         </button>
         {!live && (
-          <span className="badge-recorded" role="status" title={recordingName ? `Answers come from the recording ${recordingName}` : "Answers come from the results built into the app"}>
-            recorded{recordingName ? ` · ${recordingName}` : ""}
-          </span>
+          <RecordedInfo
+            name={recordingName}
+            onLive={() => {
+              onLive();
+              // The label that opened the popover is gone with recorded mode: the focus goes to the switch.
+              liveSwitch.current?.focus();
+            }}
+          />
         )}
         <label className="foot-label" data-tip={"Tiles\nWhere the map reads its tiles: the Volume archive, the SQL warehouse, Lakehouse//RT or Lakebase"}>
           Tiles{" "}

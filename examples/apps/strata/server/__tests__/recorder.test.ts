@@ -180,3 +180,31 @@ test("a read slower than the recorded time waits for nothing more", async () => 
   expect((await rec.serve("/q", {}))?.status).toBe(200);
   expect(waits).toEqual([]);
 });
+
+test("the details of a recording: when it was started, the steps it timed and the calls it holds", async () => {
+  const fs = memFs();
+  const rec = makeRecorder(fs, noWait);
+  await rec.setManifest({ startedAt: "2026-12-12T09:05:00.000Z" });
+  await rec.capture(entry("/api/a", {}, { a: 1 }));
+  await rec.capture(entry("/api/replay/start", {}, {}));
+  await rec.capture(entry("/api/a", {}, { a: 2 }));
+  // a step that was in view twice is one step; the timings are not calls
+  for (const [act, step] of [["x", "one"], ["x", "two"], ["x", "one"]]) {
+    await rec.capture({ route: "/api/rehearse/dwell", params: { act, step, entered: 1, left: 2 }, status: 200, headers: {}, body: b64({}), ms: 1 });
+  }
+  expect(await rec.info()).toEqual({ startedAt: "2026-12-12T09:05:00.000Z", steps: 2, calls: 3 });
+  // the manifest is not a capture: the recording's size and count are the captures'
+  expect((await rec.stats()).count).toBe(6);
+  expect(fs.files.has("manifest.json")).toBe(true);
+});
+
+test("a recording with no manifest, or one that cannot be read, has no date", async () => {
+  const none = makeRecorder(memFs(), noWait);
+  await none.capture(entry("/api/a", {}, {}));
+  expect(await none.info()).toEqual({ startedAt: null, steps: 0, calls: 1 });
+  for (const bad of ["not json", '{"startedAt":"yesterday"}', '{"startedAt":5}']) {
+    const fs = memFs();
+    await fs.write("manifest.json", bad);
+    expect((await makeRecorder(fs, noWait).info()).startedAt).toBeNull();
+  }
+});

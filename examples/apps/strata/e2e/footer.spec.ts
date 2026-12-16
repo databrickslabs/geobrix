@@ -144,6 +144,32 @@ for (const theme of THEMES) {
     }
   });
 
+  test(`the footer is still one row with the recorded-mode popover open, and the popover is whole on the screen, ${theme} theme at 1280x720`, async ({ page }) => {
+    const wide = widestAct();
+    await page.setViewportSize(VIEWPORTS[0]);
+    await openApp(page, { theme, hash: topicHash(wide.act) });
+    const row = () =>
+      page.evaluate(() => {
+        const foot = document.querySelector("footer.foot") as HTMLElement;
+        const tops = [...foot.querySelectorAll(":scope > .foot-group")].map((g) => { const r = g.getBoundingClientRect(); return Math.round(r.top + r.height / 2); });
+        return { height: Math.round(foot.getBoundingClientRect().height), spread: Math.max(...tops) - Math.min(...tops), scroll: foot.scrollWidth - foot.clientWidth };
+      });
+    const closed = await row();
+    await page.locator(".foot .badge-recorded").click();
+    const pop = page.locator(".rec-pop");
+    await expect(pop.locator("[data-field=when]")).toBeVisible();
+    expect(await row()).toEqual(closed);
+    expect(closed.spread).toBeLessThanOrEqual(1);
+    const b = (await pop.boundingBox())!;
+    expect(b.x).toBeGreaterThanOrEqual(0);
+    expect(b.x + b.width).toBeLessThanOrEqual(1280);
+    expect(b.y).toBeGreaterThanOrEqual(0);
+    // it opens above the label and covers nothing of the footer's row
+    expect(b.y + b.height).toBeLessThanOrEqual((await page.locator(".foot .badge-recorded").boundingBox())!.y);
+    // nothing in it is cut off
+    expect(await pop.evaluate((e) => ({ x: e.scrollWidth - e.clientWidth, y: e.scrollHeight - e.clientHeight }))).toEqual({ x: 0, y: 0 });
+  });
+
   test(`the footer is one row, with no scrollbar, in the act with the most stages, ${theme} theme at 1280x720`, async ({ page }) => {
     const wide = widestAct();
     await page.setViewportSize(VIEWPORTS[0]);

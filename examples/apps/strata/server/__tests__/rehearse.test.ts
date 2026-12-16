@@ -21,6 +21,9 @@ function memRoot(): RecRoot & { fs: Map<string, ReturnType<typeof memFs>> } {
   };
 }
 
+/** The captures of a recording in memory: its files, bar the manifest that says when it was started. */
+const kept = (root: { fs: Map<string, ReturnType<typeof memFs>> }, name: string): Map<string, string> => new Map([...root.fs.get(name)!.files].filter(([n]) => n !== "manifest.json"));
+
 let server: Server | undefined;
 afterEach(async () => {
   await new Promise<void>((r) => (server ? server.close(() => r()) : r()));
@@ -112,7 +115,7 @@ test("a rehearsal keeps each /api response, its parameters and its useful header
   await fetch(`${url}/api/data/a?x=1`);
   await post(`${url}/api/analytics/query/aoi_stats`, { parameters: { s: "strata" }, format: "ARROW_STREAM" });
   await new Promise((r) => setTimeout(r, 30));
-  const files = root.fs.get("rehearsal-dev")!.files;
+  const files = kept(root, "rehearsal-dev");
   expect(files.size).toBe(2);
   const recs = [...files.values()].map((v) => JSON.parse(v));
   const get = recs.find((r) => r.route === "/api/data/a");
@@ -137,7 +140,7 @@ test("a rehearsal keeps the whole answer even when the browser asks if it change
   const again = await fetch(`${url}/api/data/a`, { headers: { "if-none-match": etag } });
   expect(again.status).toBe(200);
   await new Promise((r) => setTimeout(r, 30));
-  expect([...root.fs.get("r")!.files.values()].map((v) => JSON.parse(v).status)).toEqual([200, 200]);
+  expect([...kept(root, "r").values()].map((v) => JSON.parse(v).status)).toEqual([200, 200]);
 });
 
 test("nothing is captured before the rehearsal starts or after it stops, nor the menu, the Volume's tiles or the archive", async () => {
@@ -153,7 +156,7 @@ test("nothing is captured before the rehearsal starts or after it stops, nor the
   await rh.stop();
   await fetch(`${url}/api/data/after`);
   await new Promise((r) => setTimeout(r, 30));
-  expect([...root.fs.get("r")!.files.values()].map((v) => JSON.parse(v).route)).toEqual(["/api/data/during"]);
+  expect([...kept(root, "r").values()].map((v) => JSON.parse(v).route)).toEqual(["/api/data/during"]);
 });
 
 test("a lease's product file is never captured, and in recorded mode a GET of it goes to the live route and nothing else does", async () => {
@@ -165,7 +168,7 @@ test("a lease's product file is never captured, and in recorded mode a GET of it
   await fetch(`${url}/api/data/during`);
   await rh.stop();
   await new Promise((r) => setTimeout(r, 30));
-  expect([...root.fs.get("r")!.files.values()].map((v) => JSON.parse(v).route)).toEqual(["/api/data/during"]);
+  expect([...kept(root, "r").values()].map((v) => JSON.parse(v).route)).toEqual(["/api/data/during"]);
   live.calls.length = 0;
   // Recorded mode, with the recording named and with none: the bytes come from the live route, unmarked (a file is not a recorded answer).
   for (const headers of [{ "x-strata-recorded": "r" }, { "x-strata-recorded": "1" }]) {
@@ -265,7 +268,7 @@ test("starting a recording that exists is refused unless it is replaced; one at 
   await rh.stop();
   await expect(rh.start("r")).rejects.toMatchObject({ status: 409, message: expect.stringContaining("exists") });
   await rh.start("r", { replace: true });
-  expect(root.fs.get("r")!.files.size).toBe(0);
+  expect(kept(root, "r").size).toBe(0);
 });
 
 test("a full recording stops keeping and says so, and the responses still go out", async () => {
@@ -562,7 +565,7 @@ test("where the rehearsal is not switched on its routes are 404, nothing is capt
   expect(rh.status().enabled).toBe(false);
   expect(await (await fetch(`${url}/api/recordings`)).json()).toEqual({ names: ["r"], rehearsal: false });
   await fetch(`${url}/api/data/a`);
-  expect(root.fs.get("r")!.files.size).toBe(1);
+  expect(kept(root, "r").size).toBe(1);
   const played = await fetch(`${url}/api/data/a`, { headers: { "x-strata-recorded": "r" } });
   expect(await played.json()).toEqual({ from: "recording" });
   expect(live.calls.filter((c) => c === "/api/data/a").length).toBe(1);
@@ -600,7 +603,7 @@ test("a Genie stream is recorded with the time of each piece and played back as 
   await (await post(`${url}/api/genie/default/messages`, { content: "q" })).text();
   await rh.stop();
   await new Promise((r) => setTimeout(r, 30));
-  const saved = JSON.parse([...root.fs.get("r")!.files.values()][0]);
+  const saved = JSON.parse([...kept(root, "r").values()][0]);
   expect(saved.chunks).toHaveLength(3);
   expect(saved.chunks[1].at - saved.chunks[0].at).toBeGreaterThanOrEqual(60);
   expect(saved.chunks.reduce((n: number, c: { length: number }) => n + c.length, 0)).toBe(Buffer.from(saved.body, "base64").length);
@@ -630,7 +633,7 @@ test("a response written once is not stored in pieces", async () => {
   await rh.start("r");
   await fetch(`${url}/api/data/a`);
   await new Promise((r) => setTimeout(r, 30));
-  expect(JSON.parse([...root.fs.get("r")!.files.values()][0]).chunks).toBeUndefined();
+  expect(JSON.parse([...kept(root, "r").values()][0]).chunks).toBeUndefined();
 });
 
 // ---- the step dwell: how long each step was on screen, kept in the recording ----
@@ -639,7 +642,7 @@ async function dwellOf(root: ReturnType<typeof memRoot>, name: string) {
   const { dwellFromFiles } = await import("../timing");
   const fs = root.fs.get(name)!;
   const dwellFiles = [...fs.files].filter(([n]) => n.endsWith(".d.json")).map(([, data]) => data);
-  return { files: [...fs.files.keys()], dwell: dwellFromFiles(dwellFiles) };
+  return { files: [...fs.files.keys()].filter((n) => n !== "manifest.json"), dwell: dwellFromFiles(dwellFiles) };
 }
 
 test("a rehearsal keeps one dwell entry per step, entered and left, and the step in view when it stops", async () => {
@@ -811,10 +814,51 @@ test("the private content is never captured, and recorded mode asks the live rou
   await fetch(`${url}/api/data/a`);
   await rh.stop();
   await new Promise((r) => setTimeout(r, 30));
-  expect([...root.fs.get("r")!.files.values()].map((v) => JSON.parse(v).route)).toEqual(["/api/data/a"]);
+  expect([...kept(root, "r").values()].map((v) => JSON.parse(v).route)).toEqual(["/api/data/a"]);
   live.calls.length = 0;
   const got = await fetch(`${url}/api/strata/private/roadmap`, { headers: { "x-strata-recorded": "r" } });
   expect(got.status).toBe(204);
   expect(got.headers.get("x-strata-recorded")).toBeNull();
   expect(live.calls).toEqual(["private"]);
+});
+
+test("a rehearsal writes its start into the recording, and the details route says it with the steps and calls", async () => {
+  const root = memRoot();
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined, now: () => Date.parse("2026-12-12T09:05:00.000Z") });
+  const { url } = await start(rh);
+  await rh.start("r");
+  await rh.enter("a", "one");
+  await fetch(`${url}/api/data/a`);
+  await new Promise((r) => setTimeout(r, 30));
+  await rh.stop();
+  expect(JSON.parse(root.fs.get("r")!.files.get("manifest.json")!)).toEqual({ startedAt: "2026-12-12T09:05:00.000Z" });
+  const res = await fetch(`${url}/api/recordings/r`);
+  expect(await res.json()).toEqual({ name: "r", startedAt: "2026-12-12T09:05:00.000Z", steps: 1, calls: 1 });
+  expect((await fetch(`${url}/api/recordings/none`)).status).toBe(404);
+  expect((await fetch(`${url}/api/recordings/${encodeURIComponent("../x")}`)).status).toBe(404);
+});
+
+test("a recording started again over the same name has the new start, not the old one", async () => {
+  const root = memRoot();
+  let t = Date.parse("2026-12-12T09:05:00.000Z");
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined, now: () => t });
+  await start(rh);
+  await rh.start("r");
+  await rh.stop();
+  t = Date.parse("2026-12-13T10:00:00.000Z");
+  await rh.start("r", { replace: true });
+  expect(JSON.parse(root.fs.get("r")!.files.get("manifest.json")!).startedAt).toBe("2026-12-13T10:00:00.000Z");
+});
+
+test("asking for a recording's details in recorded mode is not a miss: it is the app's own route", async () => {
+  const root = memRoot();
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
+  const { url } = await start(rh);
+  await rh.start("r");
+  await fetch(`${url}/api/data/a`);
+  await new Promise((r) => setTimeout(r, 30));
+  await rh.stop();
+  const res = await fetch(`${url}/api/recordings/r`, { headers: { "x-strata-recorded": "1", "x-strata-recording": "r" } });
+  expect(res.status).toBe(200);
+  expect(res.headers.get("x-strata-recorded")).toBeNull();
 });

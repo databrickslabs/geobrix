@@ -16,6 +16,8 @@ export const MAX_RECORDING_BYTES = 50 * 1024 * 1024;
 export const MAX_WAIT_MS = 120_000;
 /** Routes that move the playback to its next phase when served. */
 export const BARRIER_ROUTES: readonly string[] = ["/api/replay/start", "/api/replay/stop"];
+/** The file beside a recording's captures that says when it was made. It is not a capture: the index skips it. Recordings made before it existed have none. */
+export const MANIFEST_FILE = "manifest.json";
 /** A saved AOI and the PostGIS count that follows it are a pair: see `serveFollowing`. */
 export const SAVE_ROUTE = "/api/lakebase/aoi";
 export const COUNT_ROUTE = "/api/lakebase/postgis";
@@ -43,6 +45,15 @@ export interface RecEntry {
    * length in bytes. The pieces are the body cut at those lengths. Absent for a response written once.
    */
   chunks?: { at: number; length: number }[];
+}
+
+/** What a recording holds, for the footer's details: when it was started (null for one made before the manifest), the steps it timed and the calls it kept. */
+export interface RecordingInfo {
+  startedAt: string | null;
+  /** The steps that were on screen while it ran (the distinct steps of its dwell entries); 0 when none was timed. */
+  steps: number;
+  /** The responses it holds, not counting the step timings. */
+  calls: number;
 }
 
 export interface RecordedResponse {
@@ -324,6 +335,36 @@ export function makeRecorder(fs: RecFs, opts: RecorderOptions = {}) {
     async has(route: string, params: unknown): Promise<boolean> {
       await load();
       return byHash.has(requestHash(route, params));
+    },
+
+    /** Writes the manifest, the file that says when the recording was started. */
+    async setManifest(m: { startedAt: string }): Promise<void> {
+      await fs.write(MANIFEST_FILE, JSON.stringify(m));
+    },
+
+    /** When it was started (from the manifest, null without one), the steps it timed and the calls it holds. */
+    async info(): Promise<RecordingInfo> {
+      await load();
+      const seen = new Set<string>();
+      for (const e of entries) {
+        if (e.kind !== "d") continue;
+        try {
+          const raw = await fs.read(e.file);
+          const p = raw === null ? null : ((JSON.parse(raw) as RecEntry).params as { act?: unknown; step?: unknown } | null);
+          if (p && typeof p.act === "string" && typeof p.step === "string") seen.add(`${p.act}/${p.step}`);
+        } catch {
+          // an unreadable timing is not a step
+        }
+      }
+      let startedAt: string | null = null;
+      try {
+        const raw = await fs.read(MANIFEST_FILE);
+        const at = raw === null ? undefined : (JSON.parse(raw) as { startedAt?: unknown }).startedAt;
+        if (typeof at === "string" && !Number.isNaN(Date.parse(at))) startedAt = at;
+      } catch {
+        // a manifest that cannot be read is no date
+      }
+      return { startedAt, steps: seen.size, calls: entries.filter((e) => e.kind !== "d").length };
     },
 
     async stats(): Promise<{ count: number; bytes: number; maxBytes: number }> {

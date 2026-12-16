@@ -27,6 +27,17 @@ for (const theme of THEMES) {
 }
 
 for (const theme of THEMES) {
+  test(`axe: the recorded-mode popover open over the footer, ${theme} theme`, async ({ page }) => {
+    await openApp(page, { theme, hash: "#registration/registry" });
+    await page.locator(".foot .badge-recorded").click();
+    await expect(page.locator(".rec-pop [data-field=when]")).toBeVisible();
+    const results = await new AxeBuilder({ page }).analyze();
+    const bad = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
+    expect(bad.map((v) => `${v.id} (${v.impact}): ${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
+  });
+}
+
+for (const theme of THEMES) {
   test(`axe: the under the hood drawer and the presenter menu, ${theme} theme`, async ({ page }) => {
     await openApp(page, { theme, hash: "#registration/registry", query: "presenter=1" });
     await expect(page.getByRole("dialog", { name: "Presenter menu" })).toBeVisible();

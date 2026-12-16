@@ -104,6 +104,72 @@ test("the R key switches between recorded and live", async ({ page }) => {
   await expect(page.locator(".badge-recorded")).toHaveText("recorded · e2e");
 });
 
+/** What one count of the recorded-mode popover says now. */
+const counted = async (page: Page, k: "played" | "live" | "refused") => Number(await page.locator(`.rec-pop [data-count="${k}"] dd`).innerText());
+
+test("nothing about the recording is on the screen until its label is clicked; then the popover says what it is and what this session has had", async ({ page }) => {
+  await openApp(page, { hash: "#registration/registry" });
+  const label = page.locator(".foot .badge-recorded");
+  await expect(page.locator(".rec-pop")).toHaveCount(0);
+  await expect(label).toHaveAttribute("data-tip", "Recorded mode: click for details");
+  await label.click();
+  const pop = page.getByRole("dialog", { name: "Recorded mode" });
+  await expect(pop).toBeVisible();
+  await expect(label).toHaveAttribute("aria-expanded", "true");
+  await expect(pop).toContainText("e2e");
+  // the date and time are the recording's own manifest (a fixed instant), shown in the viewer's zone
+  await expect(pop.locator('[data-field="when"]')).toHaveText(/^Recorded: Dec 1[45], 2026, \d{1,2}:\d{2}\s?[AP]M$/);
+  await expect(pop.locator('[data-field="holds"]')).toHaveText(/^Holds \d+ calls$/);
+  await expect(pop).toContainText("Map tiles from the Volume always load live; an engine tile the recording lacks comes from the Volume, marked.");
+  // the registry's queries played from the recording; nothing was refused or sent live yet
+  expect(await counted(page, "played")).toBeGreaterThan(0);
+  expect(await counted(page, "refused")).toBe(0);
+});
+
+test("the counts follow a read the recording lacks, which goes live, and a call it refuses as not sent", async ({ page }) => {
+  await openApp(page, { hash: "#registration/registry" });
+  await page.locator(".foot .badge-recorded").click();
+  const live = await counted(page, "live");
+  const refused = await counted(page, "refused");
+  const played = await counted(page, "played");
+  // through the page's own fetch, as the app's calls go: an engine tile the recording lacks, and a POST no route reads
+  const [tile, post] = await page.evaluate(async () => {
+    const t = await fetch("/api/tiles/rt/vector_basin/7/26/54");
+    const p = await fetch("/api/not/a/read", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    return [t.headers.get("x-strata-recorded"), p.status];
+  });
+  expect(tile).toBe("miss");
+  expect(post).toBe(409);
+  await expect.poll(() => counted(page, "live")).toBe(live + 1);
+  await expect.poll(() => counted(page, "refused")).toBe(refused + 1);
+  expect(await counted(page, "played")).toBeGreaterThanOrEqual(played);
+});
+
+test("Escape closes the popover and the focus goes back to the label; Go live is the R key", async ({ page }) => {
+  await openApp(page, { hash: "#registration/registry" });
+  const label = page.locator(".foot .badge-recorded");
+  await label.click();
+  await expect(page.locator(".rec-pop")).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(page.locator(".rec-pop .rec-pop-live")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".rec-pop")).toHaveCount(0);
+  await expect(label).toBeFocused();
+  await label.click();
+  await page.locator(".rec-pop .rec-pop-live").click();
+  await expect(page.locator(".badge-recorded")).toHaveCount(0);
+  const chip = page.getByRole("switch", { name: "Live" });
+  await expect(chip).toBeVisible();
+  await expect(chip).toBeFocused();
+});
+
+test("in live mode the Live chip has a tooltip and nothing else is added to the footer", async ({ page }) => {
+  await openApp(page, { hash: "#registration/registry", recorded: false });
+  const chip = page.getByRole("switch", { name: "Live" });
+  await expect(chip).toHaveAttribute("data-tip", "Live: every answer comes from the workspace now. R switches to recorded");
+  await expect(page.locator(".foot .badge-recorded, .rec-pop")).toHaveCount(0);
+});
+
 test("a Volume tile stays live in recorded mode, and an engine tile that was not recorded comes from the Volume", async ({ page }) => {
   const sources: string[] = [];
   page.on("response", (r) => {

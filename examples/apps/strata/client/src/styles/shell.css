@@ -139,4 +139,20 @@ kbd { font: var(--fs-1) var(--mono); background: var(--panel-2); color: var(--te
 .badge-fixtures { font-size: var(--fs-1); color: var(--text); border: 1px dashed var(--border-strong); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
 /* A local run adds a chip to a footer that is already full at 1280: the key hints (decoration) give way to it, below a wide footer. */
 @container foot (max-width: 1499px) { .foot:has(.badge-fixtures) .keys, .badge-fixtures .bf-rest { display: none; } }
-.badge-recorded { font-size: var(--fs-1); color: var(--text); border: 1px solid var(--border-strong); border-radius: 999px; padding: 1px 8px; }
+.badge-recorded { font: inherit; font-size: var(--fs-1); color: var(--text); background: none; border: 1px solid var(--border-strong); border-radius: 999px; padding: 1px 8px; cursor: pointer; }
+.badge-recorded:hover, .badge-recorded[aria-expanded="true"] { border-color: var(--accent-text); }
+.badge-recorded:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+/* The details of the recording, opened from its label: above the footer, in the look of the Data in play popover. */
+.rec-wrap { position: relative; display: inline-flex; }
+.rec-pop { position: absolute; left: 0; bottom: calc(100% + 10px); z-index: 30; box-sizing: border-box; width: max-content; min-width: 300px; max-width: min(380px, calc(100vw - 32px)); padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border-strong); background: var(--panel); color: var(--text); font-size: 13px; box-shadow: 0 14px 40px rgba(0, 0, 0, .35); overflow-wrap: anywhere; }
+.rec-pop p { margin: 0; }
+.rec-pop-name { font: 600 13px var(--mono); }
+.rec-pop-line { margin-top: 4px !important; color: var(--text-muted); white-space: normal; }
+.rec-pop-head { margin-top: 12px !important; color: var(--text-faint); font-size: var(--fs-1); text-transform: uppercase; letter-spacing: .04em; }
+.rec-pop-counts { margin: 4px 0 0; }
+.rec-pop-counts > div { display: flex; justify-content: space-between; gap: 16px; padding: 2px 0; }
+.rec-pop-counts dt { color: var(--text-muted); }
+.rec-pop-counts dd { margin: 0; font-variant-numeric: tabular-nums; color: var(--text); font-weight: 600; }
+.rec-pop-always { margin-top: 10px !important; }
+.rec-pop-live { margin-top: 12px; }
+.rec-pop .btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

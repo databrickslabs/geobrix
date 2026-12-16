@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { makeRecordingStore, newest, recordedFetch, RECORDED_HEADER, RECORDING_HEADER, SESSION_HEADER, stateFromSearch } from "../recording";
+import { fetchRecordingInfo, makeRecordingStore, newest, recordedFetch, RECORDED_HEADER, RECORDING_HEADER, SESSION_HEADER, stateFromSearch } from "../recording";
 
 test("?recorded=<name> opens in recorded mode; anything else is live", () => {
   expect(stateFromSearch("?recorded=rehearsal-dev")).toEqual({ mode: "recorded", name: "rehearsal-dev" });
@@ -100,4 +100,62 @@ test("in live mode the call is left alone", async () => {
 test("newest picks the last name", () => {
   expect(newest(["b", "a", "c"])).toBe("c");
   expect(newest([])).toBeNull();
+});
+
+function answers(...marks: { mark?: string; status?: number }[]) {
+  const queue = [...marks];
+  return (async () => {
+    const m = queue.shift() ?? {};
+    return new Response("{}", { status: m.status ?? 200, headers: m.mark ? { [RECORDED_HEADER]: m.mark } : {} });
+  }) as typeof fetch;
+}
+
+test("the counts read the header of each answer: played, a read that went live, a call refused as not sent", async () => {
+  const s = makeRecordingStore({ mode: "recorded", name: "r" });
+  const f = recordedFetch(answers({ mark: "hit" }, { mark: "hit" }, { mark: "miss" }, { mark: "miss", status: 409 }, {}), s);
+  for (let i = 0; i < 5; i++) await f("/api/analytics/query/x");
+  // the last answer carries no mark (a route the recording does not cover): it is none of the three
+  expect(s.counts()).toEqual({ played: 2, live: 1, refused: 1 });
+});
+
+test("a call that is not asked of the recording is not counted, nor is one made in live mode", async () => {
+  const recorded = makeRecordingStore({ mode: "recorded", name: "r" });
+  const tile = recordedFetch(answers({ mark: "hit" }), recorded);
+  await tile("/api/pmtiles/x.pmtiles");
+  await tile("/api/recordings/r");
+  expect(recorded.counts()).toEqual({ played: 0, live: 0, refused: 0 });
+  const live = makeRecordingStore({ mode: "live", name: "r" });
+  await recordedFetch(answers({ mark: "hit" }), live)("/api/x");
+  expect(live.counts()).toEqual({ played: 0, live: 0, refused: 0 });
+});
+
+test("a new choice starts the counts again, and an answer that comes after it is not counted; listeners hear of each change", async () => {
+  const s = makeRecordingStore({ mode: "recorded", name: "a" });
+  let heard = 0;
+  s.subscribeCounts(() => heard++);
+  const slow = recordedFetch(answers({ mark: "hit" }), s);
+  const pending = slow("/api/x");
+  s.choose("b");
+  await pending;
+  expect(s.counts()).toEqual({ played: 0, live: 0, refused: 0 });
+  await recordedFetch(answers({ mark: "hit" }), s)("/api/y");
+  expect(s.counts().played).toBe(1);
+  expect(heard).toBe(2);
+  const before = s.counts();
+  await recordedFetch(answers({ mark: "hit" }), s)("/api/z");
+  expect(s.counts()).not.toBe(before);
+});
+
+test("the details of a recording are asked of the server by its name", async () => {
+  const seen: string[] = [];
+  const f = (async (u: RequestInfo | URL) => {
+    seen.push(String(u));
+    return new Response(JSON.stringify({ name: "a b", startedAt: "2026-12-12T09:05:00.000Z", steps: 3, calls: 40 }));
+  }) as typeof fetch;
+  expect(await fetchRecordingInfo("a b", f)).toEqual({ name: "a b", startedAt: "2026-12-12T09:05:00.000Z", steps: 3, calls: 40 });
+  expect(seen).toEqual(["/api/recordings/a%20b"]);
+  expect(await fetchRecordingInfo("x", (async () => new Response("{}", { status: 404 })) as typeof fetch)).toBeNull();
+  expect(await fetchRecordingInfo("x", (async () => Promise.reject(new Error("down"))) as typeof fetch)).toBeNull();
+  // a server that predates the date says none
+  expect(await fetchRecordingInfo("x", (async () => new Response('{"steps":0,"calls":2}')) as typeof fetch)).toEqual({ name: "x", startedAt: null, steps: 0, calls: 2 });
 });

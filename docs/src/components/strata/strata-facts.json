@@ -231,11 +231,6 @@
           "name": "st_simplify",
           "side": "databricks",
           "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
-        },
-        {
-          "name": "st_transform",
-          "side": "databricks",
-          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
         }
       ]
     },

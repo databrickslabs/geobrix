@@ -385,7 +385,8 @@ describe("the message when the engine does not serve the tiles", () => {
     try {
       fallbackSetting.set(false);
       const retries: string[][] = [];
-      const { el } = mount(<EngineBadge source="rt" onRetry={(t) => retries.push(t)} />);
+      const named: string[][] = [];
+      const { el } = mount(<EngineBadge source="rt" onRetry={(t, tiles) => (retries.push(t), named.push(tiles.map((g) => `${g.tileset}/${g.key}`)))} />);
       act(() => {
         telemetry.record(gap("rt", "timeout", "naip", "12/1/1"));
         telemetry.record(gap("rt", "timeout", "naip", "12/2/1"));
@@ -398,6 +399,8 @@ describe("the message when the engine does not serve the tiles", () => {
       // it asks again for the slow tilesets only (a tileset the engine lacks is not asked for again), after the cool-down, and less often each time
       act(() => void vi.advanceTimersByTime(6100));
       expect(retries).toEqual([["naip"]]);
+      // and names the tiles: only the slow ones, never one the engine lacks
+      expect(named).toEqual([["naip/12/1/1", "naip/12/2/1"]]);
       act(() => void vi.advanceTimersByTime(9000));
       expect(retries).toHaveLength(1);
       act(() => void vi.advanceTimersByTime(1000));

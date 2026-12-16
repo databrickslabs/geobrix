@@ -1,5 +1,6 @@
 // The tile engines as the page names them, and the presenter's fallback setting.
 import { useSyncExternalStore } from "react";
+import type { EngineState, EngineStateName } from "../../../server/routes/engineConnect";
 import type { TileSource } from "../shell/Footer";
 
 /**
@@ -99,5 +100,17 @@ export function reasonWords(reason: string, source?: string): string {
       return "the tile is not in the recording";
     default:
       return reason;
+  }
+}
+
+/** What an engine is doing now (`GET /api/engines/state`), for the badge's words while its tiles are slow; null when the app cannot say. */
+export async function fetchEngineState(source: TileSource, fetchFn: typeof fetch = (...a) => fetch(...a), signal?: AbortSignal): Promise<EngineStateName | null> {
+  if (source === "volume") return null;
+  try {
+    const res = await fetchFn(`/api/engines/state?source=${source}`, { signal });
+    if (!res.ok) return null;
+    return ((await res.json()) as EngineState).state ?? null;
+  } catch {
+    return null;
   }
 }

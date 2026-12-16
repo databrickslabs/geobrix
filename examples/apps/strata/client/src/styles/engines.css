@@ -64,5 +64,6 @@
 .eb-prompt-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .eb-prompt-actions .btn { font-size: var(--fs-2); padding: 3px var(--space-3); }
 .eb-prompt-actions .btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.eb-chip { pointer-events: auto; order: 2; margin: 0; padding: 2px var(--space-3); border-radius: 999px; border: 1px solid var(--lava); background: color-mix(in srgb, var(--panel) 96%, transparent); color: var(--text); font-size: var(--fs-2); }
+/* What the chip waits on can run to a second line (the engine, what it is doing, the seconds and the tiles): a soft corner, not a pill, so no word meets the curve; the seconds are tabular so they do not shift as they count. */
+.eb-chip { pointer-events: auto; order: 2; margin: 0; padding: 3px var(--space-4); border-radius: 14px; border: 1px solid var(--lava); background: color-mix(in srgb, var(--panel) 96%, transparent); color: var(--text); font-size: var(--fs-2); line-height: 1.35; text-align: center; font-variant-numeric: tabular-nums; }
 .eb-chip[data-state="served"] { border-color: var(--access-public, #3ecf8e); }

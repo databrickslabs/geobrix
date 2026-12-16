@@ -1,12 +1,14 @@
 import { TILE_SOURCES, type TileSource } from "../shell/Footer";
 import { ENGINE_NAMES } from "./engineState";
-import { chipText, promptLines } from "./promptWords";
+import { chipText, promptLines, waitKind, type EngineWait } from "./promptWords";
 import type { Unserved } from "./telemetry";
 
 interface Props {
   source: TileSource;
   gaps: Unserved[];
   asked: number;
+  /** What the badge knows of the engine it waits on; null for a recording. With `fallbackOn` the Volume stands in, and only a wait is said. */
+  wait?: EngineWait | null;
   /** The presenter chose to wait: only the chip shows. */
   waiting: boolean;
   /** Tiles were missing and are all served now. */
@@ -21,16 +23,18 @@ interface Props {
  * and offers three things: wait for the engine (the map keeps asking, and a small chip follows), fill the gaps from the Volume (the fallback goes on), or read
  * from another engine. Nothing is replaced until one is chosen.
  */
-export function FallbackPrompt({ source, gaps, asked, waiting, recovered, onWait, onFill, onSwitch }: Props) {
+export function FallbackPrompt({ source, gaps, asked, wait = null, waiting, recovered, onWait, onFill, onSwitch }: Props) {
   const engine = ENGINE_NAMES[source].label;
-  if (waiting || (gaps.length === 0 && recovered)) {
-    const text = chipText(source, gaps, recovered);
-    if (!text) return null;
-    return (
-      <p className="eb-chip" role="status" data-state={gaps.length === 0 ? "served" : "waiting"} data-fallback-chip>
+  const chip = (text: string | null) =>
+    text && (
+      <p className="eb-chip" role="status" data-state={gaps.length === 0 ? "served" : "waiting"} data-wait={waitKind(source, gaps, wait) ?? undefined} data-fallback-chip>
         {text}
       </p>
     );
+  // With the Volume standing in there is nothing to choose: the chip says what the engine is waited on for, and that the Volume shows meanwhile.
+  if (wait?.fallbackOn) return chip(chipText(source, gaps, false, wait)) || null;
+  if (waiting || (gaps.length === 0 && recovered)) {
+    return chip(chipText(source, gaps, recovered, wait)) || null;
   }
   if (gaps.length === 0) return null;
   const lines = promptLines(source, gaps, asked);

@@ -30,6 +30,7 @@ import { aheadOf, makeEngineProtocol, prefetchTiles, registerAskers, retryingPmt
 import { atDestination, destinationTiles, Flight, holdsFor, type Destination } from "./flight";
 import { mapTileView, releaseTileView, setTileView } from "./tilePriority";
 import { telemetry } from "./telemetry";
+import { retryTiles as retryTilesOf } from "./retryTiles";
 import { cellSelection, deckSelection, selectionData, selectionLayers, selectionOff, SELECT_LAYERS, SELECT_SOURCE, tileSelection, type Selection } from "./highlight";
 import type { MapFocus } from "../agent/answerOnMap";
 import type { Bounds } from "./answerPlaces";
@@ -95,7 +96,7 @@ export interface MapController {
   /** Reloads every tile source with the URLs of the cache epoch now; returns how many. A fake may leave it out. */
   refreshSources?(): number;
   /** Asks again for the tiles of these tile sources (the tiles that came back as a gap, a slow answer or an error are tried again). */
-  retryTiles?(tilesets: string[]): void;
+  retryTiles?(tilesets: string[], tiles?: { tileset: string; key: string }[]): void;
   resize(): void;
   destroy(): void;
 }
@@ -288,7 +289,10 @@ export const createMapController: ControllerFactory = async (container, initial)
   });
   map.on("move", () => flight.tick());
   map.on("moveend", () => {
-    if (!map.isMoving()) flight.end();
+    if (map.isMoving()) return;
+    flight.end();
+    // what was slow in a part of the map that is no longer in view is not waited on
+    telemetry.pruneUnserved((t) => tileView.wanted(t));
   });
   // The viewer takes the camera (a drag, the wheel, a button): the flight is over.
   map.on("movestart", (e) => {
@@ -1244,8 +1248,8 @@ export const createMapController: ControllerFactory = async (container, initial)
       map.resize();
     },
     refreshSources,
-    retryTiles(tilesets) {
-      for (const id of tilesets) if (map.getSource(id)) map.refreshTiles(id);
+    retryTiles(tilesets, tiles) {
+      retryTilesOf(map, tilesets, tiles);
     },
     destroy() {
       forgetCaches();

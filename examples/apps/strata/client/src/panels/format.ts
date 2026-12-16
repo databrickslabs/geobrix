@@ -22,6 +22,21 @@ export const fmtMs = (v: number | null): string => {
 };
 
 /**
+ * A wait as a clock reads: whole seconds up to a minute ("3 s", "59 s"), minutes and seconds up to 10 minutes ("1 min 5 s", "9 min 59 s"), then whole minutes
+ * ("12 min"), then hours and minutes ("1 h 5 min"). A zero part is left out ("1 min", "1 h"). Never a decimal: that reads as a measurement (`fmtMs` is for those).
+ */
+export const fmtElapsed = (v: number | null): string => {
+  if (v === null || !Number.isFinite(v)) return "–";
+  const total = Math.floor(Math.max(0, v) / 1000);
+  if (total < 60) return `${total} s`;
+  const min = Math.floor(total / 60);
+  if (min < 10) return total % 60 ? `${min} min ${total % 60} s` : `${min} min`;
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60);
+  return min % 60 ? `${h} h ${min % 60} min` : `${h} h`;
+};
+
+/**
  * A count of tiles as the screen says it: whole with a thousands separator up to 9,999, then three digits and a unit: "12.3K", "123K", "1.2M", "1.0B".
  * A value that rounds up into the next unit is said in that unit ("999,999" is "1.0M"), never as "1000K".
  */

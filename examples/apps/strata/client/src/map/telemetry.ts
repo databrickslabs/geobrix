@@ -93,11 +93,18 @@ export class TileTelemetry {
   private byTileset = new Map<string, TilesetSource>();
   /** The tiles each source was asked for and did not serve (the fallback off), until a later read of the same tile is served. */
   private unservedBy: Record<TileSource, Map<string, Unserved>> = { volume: new Map(), dbsql: new Map(), rt: new Map(), lakebase: new Map() };
+  /** With the fallback on: the tiles the Volume stood in for after a timeout, until the engine serves them. */
+  private timedOutBy: Record<TileSource, Map<string, Unserved>> = { volume: new Map(), dbsql: new Map(), rt: new Map(), lakebase: new Map() };
+  /** When the counts of each source began (the switch to it, the fallback setting, a step): what the wait is timed from. */
+  private countsAt: Record<TileSource, number>;
   private stripAt: Partial<Record<TileSource, number>> = {};
   private listeners = new Set<() => void>();
   private version = 0;
 
-  constructor(private window = 200, private now: () => number = () => Date.now()) {}
+  constructor(private window = 200, private now: () => number = () => Date.now()) {
+    const t = now();
+    this.countsAt = { volume: t, dbsql: t, rt: t, lakebase: t };
+  }
 
   record(sample: TileSample): void {
     const s = this.samples[sample.requested];
@@ -126,6 +133,9 @@ export class TileTelemetry {
       const gaps = this.unservedBy[sample.requested];
       if (sample.failed) gaps.set(`${sample.tileset}/${sample.key}`, { key: sample.key, tileset: sample.tileset, reason: sample.failed });
       else gaps.delete(`${sample.tileset}/${sample.key}`);
+      const waiting = this.timedOutBy[sample.requested];
+      if (sample.fallback === "timeout") waiting.set(`${sample.tileset}/${sample.key}`, { key: sample.key, tileset: sample.tileset, reason: "timeout" });
+      else waiting.delete(`${sample.tileset}/${sample.key}`);
     }
     if (sample.tileset) {
       this.byTileset.set(`${sample.requested}/${sample.tileset}`, { requested: sample.requested, servedBy: sample.servedBy, fallback: sample.fallback, failed: sample.failed ?? null, layers: sample.layers ?? null, recorded: !!sample.recorded });
@@ -178,6 +188,42 @@ export class TileTelemetry {
     return [...this.unservedBy[source].values()];
   }
 
+  /** With the fallback on: the tiles of the source that the Volume stood in for after a timeout, and the engine has not served since. */
+  timedOut(source: TileSource): Unserved[] {
+    return [...this.timedOutBy[source].values()];
+  }
+
+  /**
+   * Drops from the waiting sets the tiles the map no longer covers: the presenter panned or zoomed away, and what was slow there is not waited on any more. `wanted`
+   * says, for a tileset, the `z/x/y` the camera covers now (null: the map has no such source, and nothing of it is dropped). Only the sets of unserved and timed-out
+   * tiles shrink: the counts, the failures and the times are what the engine did, and stay. A dropped tile that is asked for again and fails again is waiting again.
+   * Returns how many were dropped.
+   */
+  pruneUnserved(wanted: (tileset: string) => ReadonlySet<string> | null): number {
+    let dropped = 0;
+    for (const sets of [this.unservedBy, this.timedOutBy]) {
+      for (const map of Object.values(sets)) {
+        for (const [id, g] of map) {
+          const covered = wanted(g.tileset);
+          if (covered && !covered.has(g.key)) {
+            map.delete(id);
+            dropped += 1;
+          }
+        }
+      }
+    }
+    if (dropped > 0) {
+      this.version += 1;
+      for (const l of this.listeners) l();
+    }
+    return dropped;
+  }
+
+  /** How long ago the counts of the source began, in ms: the time the page has been reading from it. */
+  since(source: TileSource): number {
+    return this.now() - this.countsAt[source];
+  }
+
   /** How `tileset` was last served when the map asked `source` for it; null before a tile of it was read. */
   forTileset(source: TileSource, tileset: string): TilesetSource | null {
     return this.byTileset.get(`${source}/${tileset}`) ?? null;
@@ -188,6 +234,8 @@ export class TileTelemetry {
       if (source && k !== source) continue;
       this.counts[k] = emptyCounts();
       this.unservedBy[k].clear();
+      this.timedOutBy[k].clear();
+      this.countsAt[k] = this.now();
       delete this.stripAt[k];
     }
     if (!source) this.byTileset.clear();

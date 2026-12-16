@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { fmtMs, fmtTiles } from "../panels/format";
+import { fmtElapsed, fmtMs, fmtTiles } from "../panels/format";
 
 // The engine badge's numbers are the point of it: they are written to fit (three digits and a unit), never cut.
 describe("a time as the screen says it", () => {
@@ -58,5 +58,32 @@ describe("a count of tiles as the screen says it", () => {
 
   test("it is never more than 6 characters", () => {
     for (const n of [9999, 10_000, 99_999, 100_000, 999_999, 1e6, 9.99e6, 99.9e6, 999e6, 1e9, 12.3e9]) expect(fmtTiles(n).length, String(n)).toBeLessThanOrEqual(6);
+  });
+});
+
+// A clock that counts is read as a clock: whole seconds, then minutes and seconds, never a measurement's decimals.
+describe("a wait as a clock", () => {
+  test.each([
+    [0, "0 s"],
+    [999, "0 s"],
+    [1_000, "1 s"],
+    [3_400, "3 s"],
+    [42_900, "42 s"],
+    [59_000, "59 s"],
+    [60_000, "1 min"],
+    [65_000, "1 min 5 s"],
+    [125_000, "2 min 5 s"],
+    [599_000, "9 min 59 s"],
+    [600_000, "10 min"],
+    [719_000, "11 min"],
+    [750_000, "12 min"],
+    [3_599_000, "59 min"],
+    [3_600_000, "1 h"],
+    [3_900_000, "1 h 5 min"],
+    [-5_000, "0 s"],
+    [null, "–"],
+    [Number.NaN, "–"],
+  ])("%s ms reads %s", (ms, text) => {
+    expect(fmtElapsed(ms)).toBe(text);
   });
 });

@@ -711,7 +711,7 @@ def test_the_copy_names_agree_with_what_the_serving_task_makes():
 
     for sync, spec in _serving.LAKEBASE_SOURCES.items():
         assert X.LAKEBASE_OF[sync] == X.SERVING_COPIES[spec["source"]], sync
-    assert X.SERVING_COPIES[_serving.WELLS_H3] == X.SERVING_COPIES[_serving.WELLS_SLOPE] == "wells"
+    assert X.SERVING_COPIES[_serving.WELLS_H3] == X.SERVING_COPIES[_serving.WELLS_SLOPE] == X.SERVING_COPIES[_serving.WELLS_PROXIMITY] == "wells"
     assert [n for n, _ in X.COUNT_RULES] == ["lakebase_sync", "tile_archive", "tile_table", "intermediate", "bronze", "raw_landing", "serving_copy", "lod_band", "pipeline_log",
                                               "render", "raster_copies"]
     assert all(callable(f) and f.__doc__ for _, f in X.COUNT_RULES)  # each rule says what it counts and why

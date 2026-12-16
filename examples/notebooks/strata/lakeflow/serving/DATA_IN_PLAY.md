@@ -40,7 +40,7 @@ Each measured object says how it was counted:
 4. **`intermediate`.** A step's pieces, staging or scratch table: a name that ends `_pieces`, `_scratch`, `_stage`, `_staging`, `_render` or `_tmp`, and the complex polygons' `complex_parts` and `complex_chips` (the silver features cut up for the screening). Storage, not data; `copy_of` is the result the pieces make (`change_pieces` makes `change_polygons`).
 5. **`bronze`.** A bronze table is the landed form of a silver table. Its rows are counted once, in the silver or gold table the demo serves (`BRONZE_TO_SILVER`). The bronze bytes and files still count.
 6. **`raw_landing`.** `telemetry_raw` is where the readings land; `telemetry` holds the same rows unpacked. Counted once, in `telemetry`.
-7. **`serving_copy`.** `wells_h3`, `wells_slope`, `wells_wkb`, `federal_land_wkb` and `aoi_watersheds_wkb` hold the rows of the silver or gold table they serve, with a column added or changed (`SERVING_COPIES`).
+7. **`serving_copy`.** `wells_h3`, `wells_slope`, `wells_proximity`, `wells_wkb`, `federal_land_wkb` and `aoi_watersheds_wkb` hold the rows of the silver or gold table they serve, with a column added or changed (`SERVING_COPIES`).
 8. **`lod_band`.** `lod_<x>` is the geometry of `silver_<x>` again, simplified in bands for the tile builders.
 9. **`pipeline_log`.** A pipeline's event log is bookkeeping, not data.
 10. **`render`.** A raster rendered from another raster (`RENDERS`: a hillshade or colour relief of a DEM, an RGB or false-colour picture of imagery, a colour overlay of a slope) holds no pixels of its own. Its bytes count, its pixels are `copy_pixels`, and `copy_of` names the raster it is made from. A computed layer (a slope, an NDVI, a change) is data and is not a render.

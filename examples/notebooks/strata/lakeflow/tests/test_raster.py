@@ -636,6 +636,53 @@ def test_naip_with_no_year_folder_is_refused_with_a_fix(tmp_path):
         task.naip_files(str(tmp_path))
 
 
+def test_the_task_installs_every_geobrix_function_its_two_sql_functions_call():
+    """A SQL function is checked when it is made: on a workspace where the serving task has not run yet, `raster_values_at_points` is refused
+    unless `gbx_rst_samplepoints` is in the GeoBrix schema, so the raster task installs it with the functions of `aoi_raster_stats`."""
+    import re
+
+    from tiles import raster_task as task
+
+    called = set(re.findall(r"gbx_rst_\w+", R.aoi_function_ddl("cat", "sch", "cat.sch_gbx") + R.values_function_ddl("cat", "sch", "cat.sch_gbx")))
+    # the names in the comments are not calls: keep the ones that are followed by a parenthesis in the statements
+    ddl = R.aoi_function_ddl("cat", "sch", "cat.sch_gbx") + R.values_function_ddl("cat", "sch", "cat.sch_gbx")
+    called = {n for n in called if re.search(rf"{n}\(", ddl)}
+    assert {"gbx_rst_fromfile", "gbx_rst_samplepoints"} <= called
+    assert called <= set(task.UC_FUNCTIONS), sorted(called - set(task.UC_FUNCTIONS))
+
+
+def test_the_serving_step_makes_both_functions_and_proves_the_wrapper_with_the_points_as_one_json_string(monkeypatch):
+    """The step the bundle's raster task runs makes `aoi_raster_stats` and `raster_values_at_points`, then calls the wrapper once: the points go in
+    as the JSON string the wrapper takes (an array of structs cast to text is not JSON, the wrapper read no point, and the task failed)."""
+    import json
+    import re
+
+    from tiles import raster_task as task
+
+    seen = []
+
+    def on_warehouse(warehouse_id, statement, limit_s=900):
+        seen.append(statement)
+        if "raster_values_at_points('dem'" in statement:
+            return [["a", "921.4", "10.0"], ["b", "930.0", "10.0"]]
+        if ".aoi_raster_stats(" in statement:
+            return [["slope_gt_10pct_acres", "3.95", "acre"]]
+        return []
+
+    monkeypatch.setattr(task, "on_warehouse", on_warehouse)
+    monkeypatch.setattr(task, "presets", lambda c, warehouse_id: seen.append("PRESETS"))
+    task.install_uc({"catalog": "cat", "schema": "sch"}, "/Volumes/x/geobrix.whl", "wh", gbx_schema="cat.sch_gbx")
+    made = [s for s in seen if "CREATE OR REPLACE FUNCTION" in s]
+    assert [re.search(r"FUNCTION `cat`.`sch`.(\w+)", m).group(1) for m in made] == ["aoi_raster_stats", "raster_values_at_points"]
+    call = next(s for s in seen if "raster_values_at_points('dem'" in s)
+    points = call.split("'dem', '", 1)[1].rsplit("', true)", 1)[0]
+    assert [p["id"] for p in json.loads(points)] == ["a", "b"] and "named_struct" not in call and "array(" not in call
+    assert seen.index(call) > seen.index(made[1]) and seen[-1] == "PRESETS"
+    with pytest.raises(RuntimeError, match="raster_values_at_points gave"):
+        monkeypatch.setattr(task, "on_warehouse", lambda w, s, limit_s=900: [] if "raster_values_at_points('dem'" in s else [["m", "1", "u"]])
+        task.install_uc({"catalog": "cat", "schema": "sch"}, "/Volumes/x/geobrix.whl", "wh", gbx_schema="cat.sch_gbx")
+
+
 def test_the_check_tolerance_is_one_percent_with_a_floor_for_a_few_pixels():
     from tiles import raster_task as task
 

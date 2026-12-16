@@ -263,6 +263,7 @@ LAKEBASE_OF = {"wells_sync": "wells", "federal_land_sync": "silver_federal_land"
 SERVING_COPIES = {
     "wells_h3": "wells",
     "wells_slope": "wells",
+    "wells_proximity": "wells",
     "wells_wkb": "wells",
     "federal_land_wkb": "silver_federal_land",
     "aoi_watersheds_wkb": "silver_watersheds",

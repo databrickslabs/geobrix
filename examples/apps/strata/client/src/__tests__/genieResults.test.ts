@@ -1,6 +1,6 @@
 // The stream of the Genie plugin folded into an answer: every statement's result is kept, with the column types and what the manifest says of its size.
 import { describe, expect, test } from "vitest";
-import { summarize, type GenieEvent } from "../queries/genie";
+import { errorCodeOf, failureNote, summarize, type GenieEvent } from "../queries/genie";
 import { rowsNote } from "../panels/Agent";
 
 const result = (statementId: string, columns: { name: string; type_name?: string }[], rows: string[][], manifest: { total_row_count?: number; truncated?: boolean } = {}): GenieEvent => ({
@@ -35,5 +35,46 @@ describe("summarize", () => {
     expect(rowsNote({ rows: [["a"]] })).toBe("1 row");
     expect(rowsNote({ rows: [["a"], ["b"]] })).toBe("2 rows");
     expect(rowsNote({ rows: [["a"], ["b"]], totalRows: 9000, truncated: true })).toBe("First 2 rows of 9000");
+  });
+});
+
+describe("an answer without a query, and one that failed", () => {
+  const start: GenieEvent = { type: "message_start", conversationId: "c", messageId: "m", spaceId: "s" };
+  const message = (m: Record<string, unknown>): GenieEvent => ({ type: "message_result", message: { status: "COMPLETED", content: "", ...m } as never });
+
+  test("suggested questions alone: they are kept, with no sql, table or error", () => {
+    const a = summarize([start, message({ attachments: [{ suggestedQuestions: ["Which pads are new?", "How many wells?"] }] })]);
+    expect(a.suggestedQuestions).toEqual(["Which pads are new?", "How many wells?"]);
+    expect([a.sql, a.error, a.errorCode, a.columns, a.rows, a.results]).toEqual([undefined, undefined, undefined, [], [], []]);
+    expect(a.status).toBe("COMPLETED");
+  });
+
+  test("the API's { questions } form is read as a list, and an empty list is none", () => {
+    expect(summarize([start, message({ attachments: [{ suggestedQuestions: { questions: ["a?"] } }] })]).suggestedQuestions).toEqual(["a?"]);
+    expect(summarize([start, message({ attachments: [{ suggestedQuestions: [] }] })]).suggestedQuestions).toBeUndefined();
+  });
+
+  test("no attachments and no words: nothing but the status", () => {
+    const a = summarize([start, message({ attachments: [] })]);
+    expect([a.text, a.suggestedQuestions, a.sql, a.error]).toEqual([undefined, undefined, undefined, undefined]);
+  });
+
+  test("a FAILED message is an error with the code Genie named, or else the status", () => {
+    expect(summarize([start, message({ status: "FAILED", error: "INTERNAL_ERROR" })]).errorCode).toBe("INTERNAL_ERROR");
+    expect(summarize([start, message({ status: "FAILED", error: "UNEXPECTED_REPLY_PROCESS_EXCEPTION: boom at x.Y(Z.scala:1)" })]).errorCode).toBe("UNEXPECTED_REPLY_PROCESS_EXCEPTION");
+    const bare = summarize([start, message({ status: "FAILED" })]);
+    expect([bare.error, bare.errorCode]).toEqual(["FAILED", "FAILED"]);
+    expect(summarize([start, message({ status: "FAILED", error: "the warehouse was not reachable" })]).errorCode).toBe("FAILED");
+  });
+
+  test("an error event of the stream gets a code too, and a completed message has none", () => {
+    expect(summarize([start, { type: "error", error: "Genie request failed" }]).errorCode).toBe("ERROR");
+    expect(summarize([start, message({ attachments: [{ query: { query: "SELECT 1" } }] })]).errorCode).toBeUndefined();
+  });
+
+  test("the code is never the error's words, and the line names it", () => {
+    expect(errorCodeOf("failed at https://adb-1.azuredatabricks.net/api", undefined)).toBe("ERROR");
+    expect(errorCodeOf(undefined, "CANCELLED")).toBe("CANCELLED");
+    expect(failureNote({ errorCode: "INTERNAL_ERROR" })).toBe("Genie could not answer (INTERNAL_ERROR). Ask again, or try another question.");
   });
 });

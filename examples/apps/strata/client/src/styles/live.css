@@ -103,6 +103,7 @@
 .agent-q.is-followup::before { content: "\21b3\00a0"; }
 .agent-q:disabled { opacity: .6; cursor: not-allowed; }
 .agent-q-time { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.agent-suggested { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-3); }
 .agent-followup { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); }
 .agent-followup .btn { padding: 5px 12px; }
 .agent-followup .engine-note { margin: 0; }

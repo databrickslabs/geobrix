@@ -35,6 +35,31 @@ async function genie(page: Page): Promise<Posted[]> {
   return posted;
 }
 
+const SUGGESTED = ["Which pads are new since 2020?", "How many wells are on state land?"];
+
+/** Genie answers with a message that has no query: only suggested questions (as the plugin streams them), or a FAILED status with its error. */
+async function genieNoQuery(page: Page, mode: "suggested" | "failed"): Promise<Posted[]> {
+  const posted: Posted[] = [];
+  await page.route("**/api/genie/default/messages", async (route) => {
+    const body = JSON.parse(route.request().postData() ?? "{}") as Posted;
+    posted.push(body);
+    const message =
+      mode === "suggested" && posted.length === 1
+        ? { messageId: "m1", conversationId: "c1", spaceId: "s1", status: "COMPLETED", content: "", attachments: [{ attachmentId: "a1", suggestedQuestions: SUGGESTED }] }
+        : mode === "failed"
+          ? { messageId: "m1", conversationId: "c1", spaceId: "s1", status: "FAILED", content: "", attachments: [], error: "UNEXPECTED_REPLY_PROCESS_EXCEPTION" }
+          : { messageId: "m2", conversationId: "c1", spaceId: "s1", status: "COMPLETED", content: "", attachments: [{ attachmentId: "a2", query: { query: "SELECT 1 AS wells", statementId: "st1" } }] };
+    const events: object[] = [
+      { type: "message_start", conversationId: "c1", messageId: message.messageId, spaceId: "s1" },
+      { type: "status", status: "ASKING_AI" },
+      { type: "message_result", message },
+    ];
+    if (message.attachments.some((a) => "query" in a)) events.push({ type: "query_result", attachmentId: "a2", statementId: "st1", data: { manifest: { schema: { columns: [{ name: "wells" }] } }, result: { data_array: [["9"]] } } });
+    await route.fulfill({ status: 200, contentType: "text/event-stream", body: events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("") });
+  });
+  return posted;
+}
+
 for (const vp of VIEWPORTS) {
   test(`the chips render and fit at ${vp.width}x${vp.height}: every question, no scrolling, with an answer under them`, async ({ page }) => {
     const w = watch(page);
@@ -117,7 +142,56 @@ test("the Agents and tools step is a drawing: stepping into it and through its t
   expect(w.errors, "console errors").toEqual([]);
 });
 
+test("a message with no query says so, offers Genie's suggestions as chips that ask, and keeps Show on map off", async ({ page }) => {
+  const w = watch(page);
+  const posted = await genieNoQuery(page, "suggested");
+  await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
+  await page.locator('button[data-question="q5"]').click();
+  await expect(page.locator(".agent-result")).toContainText("Genie did not write a query for this question.");
+  await expect(page.locator(".agent-result")).not.toContainText("No rows");
+  await expect(page.locator(".agent-table")).toHaveCount(0);
+  await expect(page.locator("button.agent-view")).toBeDisabled();
+  await expect(page.locator("button.agent-view")).toHaveAttribute("data-tip", /No places in this answer/);
+  const chips = page.locator("button[data-suggested]");
+  await expect(chips).toHaveText(SUGGESTED);
+  expect(await overflows(page)).toEqual([]);
+  await chips.nth(0).click();
+  await expect.poll(() => posted.length).toBe(2);
+  expect(posted[1]).toEqual({ content: SUGGESTED[0] });
+  await expect(page.locator(".agent-table tbody tr")).toHaveCount(1);
+  expect(w.errors, "console errors").toEqual([]);
+});
+
+test("a message that FAILED names its code, with no table and no 'No rows'", async ({ page }) => {
+  await genieNoQuery(page, "failed");
+  await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
+  await page.locator('button[data-question="q5"]').click();
+  await expect(page.locator(".engine-error")).toHaveText("Genie could not answer (UNEXPECTED_REPLY_PROCESS_EXCEPTION). Ask again, or try another question.");
+  await expect(page.locator(".agent-result")).not.toContainText("No rows");
+  await expect(page.locator("button.agent-view")).toBeDisabled();
+});
+
 for (const theme of THEMES) {
+  test(`axe: the agent step with no query and Genie's suggestions, ${theme} theme`, async ({ page }) => {
+    await genieNoQuery(page, "suggested");
+    await openApp(page, { theme, hash: hashOf("agent-genie"), stepByStep: false });
+    await page.locator('button[data-question="q5"]').click();
+    await expect(page.locator("button[data-suggested]")).toHaveCount(SUGGESTED.length);
+    await page.waitForTimeout(800);
+    const results = await new AxeBuilder({ page }).analyze();
+    expect(results.violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => `${v.id}: ${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
+  });
+
+  test(`axe: the agent step after a FAILED message, ${theme} theme`, async ({ page }) => {
+    await genieNoQuery(page, "failed");
+    await openApp(page, { theme, hash: hashOf("agent-genie"), stepByStep: false });
+    await page.locator('button[data-question="q5"]').click();
+    await expect(page.locator(".engine-error")).toContainText("Genie could not answer");
+    await page.waitForTimeout(800);
+    const results = await new AxeBuilder({ page }).analyze();
+    expect(results.violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => `${v.id}: ${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
+  });
+
   test(`axe: the agent step with its chips and an answer, ${theme} theme`, async ({ page }) => {
     await genie(page);
     await openApp(page, { theme, hash: hashOf("agent-genie"), stepByStep: false });

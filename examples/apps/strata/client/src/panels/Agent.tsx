@@ -4,7 +4,7 @@ import { explainers } from "../data";
 import type { PanelProps } from "../registry";
 import { answerStore } from "../map/answerStore";
 import { placesNote, placesOf } from "../map/answerPlaces";
-import { askGenie, type GenieAnswer } from "../queries/genie";
+import { askGenie, failureNote, type GenieAnswer } from "../queries/genie";
 import { hasScaleTier } from "../scale/model";
 import { useScale } from "../scale/context";
 import { setLiveNote } from "../shell/liveNotes";
@@ -55,6 +55,14 @@ export function rowsNote(a: Pick<GenieAnswer, "rows" | "totalRows" | "truncated"
   return a.truncated && a.totalRows ? `First ${shown} of ${a.totalRows}` : shown;
 }
 
+/** The line for an answer that has no query to show: Genie's own words where it sent any, else this. */
+export const NO_QUERY = "Genie did not write a query for this question.";
+
+/** An answer that came back with no query: only words, suggested questions, or nothing. (A query that returned no rows has its SQL and columns.) */
+export function hasNoQuery(a: GenieAnswer | null): boolean {
+  return a !== null && !a.error && !a.sql && a.columns.length === 0 && (a.results?.length ?? 0) === 0;
+}
+
 /** The question a text is, when it is one of the chips' (typed or filled: the words decide). */
 export function questionOf(all: AgentQuestion[], text: string): AgentQuestion | undefined {
   return all.find((q) => q.text === text.trim());
@@ -78,6 +86,8 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
   const [onMap, setOnMap] = useState(held.onMap);
   const places = useMemo(() => (answer && !answer.error ? placesOf(answer) : null), [answer]);
   const mapped = onMap && places !== null;
+  const noQuery = hasNoQuery(answer);
+  const failed = answer?.error !== undefined && answer.error !== "";
   useEffect(() => {
     if (!mapped || !places) return;
     answerStore.show(places);
@@ -102,15 +112,17 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
     setLiveNote(STEP, "genie-sql", null);
     try {
       const a = await ask(text, conversationId ? { onStatus: setStatus, conversationId } : { onStatus: setStatus });
+      // A failed answer is told by its code alone, never by the error's own words.
+      const failure = a.error ? (a.errorCode ? failureNote(a) : a.error) : null;
       held.answer = a.error ? null : a;
-      held.error = a.error ?? null;
+      held.error = failure;
       if (!a.error && !conversationId) {
         held.conversationId = a.conversationId ?? null;
         held.opener = questionOf(all, text)?.id ?? null;
       }
       setAnswer(a);
-      if (a.error) {
-        setError(a.error);
+      if (failure) {
+        setError(failure);
         setPhase("error");
         return;
       }
@@ -126,6 +138,12 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
   const ask1 = (q: AgentQuestion) => {
     setQuestion(q.text);
     void submit(q.text, q.follows);
+  };
+
+  // A question Genie suggested is asked as one typed in the box: a new conversation, with no chip behind it.
+  const ask1Text = (text: string) => {
+    setQuestion(text);
+    void submit(text);
   };
 
   return (
@@ -157,14 +175,14 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
           <button type="button" className="btn btn-primary" disabled={phase === "asking" || !question.trim()} onClick={() => void submit()}>
             {phase === "asking" ? "Asking…" : "Ask"}
           </button>
-          {answer && !answer.error && answer.columns.length > 0 && (
+          {answer && ((!answer.error && answer.columns.length > 0) || noQuery || failed) && (
             <button
               type="button"
               className="btn agent-view"
               data-view={mapped ? "map" : "table"}
               aria-pressed={mapped}
               disabled={!places}
-              data-tip={places ? (mapped ? "Show table\nThe answer as rows, in the wide layout" : `Show on map\n${placesNote(places)}`) : "No places in this answer\nIts rows carry no coordinates, shape, cell or id the map knows"}
+              data-tip={places ? (mapped ? "Show table\nThe answer as rows, in the wide layout" : `Show on map\n${placesNote(places)}`) : noQuery || failed ? "No places in this answer\nGenie sent no query result" : "No places in this answer\nIts rows carry no coordinates, shape, cell or id the map knows"}
               onClick={() => choose(!mapped)}
             >
               {mapped ? "Show table" : "Show on map"}
@@ -190,7 +208,7 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
             {error}
           </p>
         )}
-        {answer && !answer.error && answer.text && <p className="agent-text">{boldParts(answer.text)}</p>}
+        {answer && !answer.error && !noQuery && answer.text && <p className="agent-text">{boldParts(answer.text)}</p>}
       </div>
       <div className="card agent-result" aria-live="polite">
         {answer && !answer.error && answer.columns.length > 0 ? (
@@ -223,6 +241,20 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
               <p className="panel-note agent-places" data-places={places ? places.placed : 0}>
                 {places ? placesNote(places) : "No places in this answer: its rows carry no coordinates, shape, cell or id the map knows."}
               </p>
+            )}
+          </>
+        ) : noQuery ? (
+          <>
+            <p className="agent-text agent-noquery">{answer?.text ? boldParts(answer.text) : NO_QUERY}</p>
+            {answer?.suggestedQuestions && (
+              <div className="agent-suggested" role="group" aria-label="Questions Genie suggests">
+                <span className="field-label">Genie suggests</span>
+                {answer.suggestedQuestions.map((sq) => (
+                  <button key={sq} type="button" className="chip agent-q" data-suggested="1" disabled={phase === "asking"} onClick={() => ask1Text(sq)}>
+                    {sq}
+                  </button>
+                ))}
+              </div>
             )}
           </>
         ) : (

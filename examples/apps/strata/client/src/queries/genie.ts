@@ -12,7 +12,7 @@ export type GenieEvent =
         status: string;
         content: string;
         error?: string;
-        attachments?: { query?: { title?: string; description?: string; query?: string }; text?: { content?: string }; suggestedQuestions?: string[] }[];
+        attachments?: { query?: { title?: string; description?: string; query?: string }; text?: { content?: string }; suggestedQuestions?: string[] | { questions?: string[] } }[];
       };
     }
   | {
@@ -44,6 +44,10 @@ export interface GenieAnswer {
   title?: string;
   text?: string;
   suggestedQuestions?: string[];
+  /** The status of the message as Genie sent it, such as COMPLETED or FAILED. */
+  status?: string;
+  /** What went wrong, as a code to show (INTERNAL_ERROR, FAILED): never the text of the error, which may carry a stack or a host. */
+  errorCode?: string;
   /** The columns and rows of the first statement: the table the panel shows. */
   columns: string[];
   rows: (string | null)[][];
@@ -53,6 +57,29 @@ export interface GenieAnswer {
   totalRows?: number;
   truncated?: boolean;
   error?: string;
+}
+
+const CODE = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/;
+
+/** Statuses of a message that ended without an answer. */
+const FAILED = new Set(["FAILED", "CANCELLED"]);
+
+/** The code of a failure: the upper-case name in Genie's error (INTERNAL_ERROR), else the message's status, else ERROR. Never the error's own words. */
+export function errorCodeOf(error: string | undefined, status: string | undefined): string {
+  const named = error && (/^[A-Z][A-Z0-9_]*$/.test(error.trim()) ? error.trim() : CODE.exec(error)?.[0]);
+  return named || (status && FAILED.has(status) ? status : "ERROR");
+}
+
+/** What the panel says for an answer that failed, and nothing of the error's words. */
+export function failureNote(a: Pick<GenieAnswer, "errorCode">): string {
+  return `Genie could not answer (${a.errorCode ?? "ERROR"}). Ask again, or try another question.`;
+}
+
+/** The questions Genie suggests, as the plugin sends them (a list) or as the API names them (`{ questions }`). */
+function suggestionsOf(a: { suggestedQuestions?: string[] | { questions?: string[] } } | undefined): string[] | undefined {
+  const s = a?.suggestedQuestions;
+  const list = Array.isArray(s) ? s : s?.questions;
+  return list && list.length > 0 ? list : undefined;
 }
 
 /** Folds the stream into one answer: the SQL, the words, and the table. */
@@ -70,6 +97,9 @@ export function summarize(events: GenieEvent[]): GenieAnswer {
   }));
   const att = result?.message.attachments ?? [];
   const q = att.find((a) => a.query)?.query;
+  const status = result?.message.status;
+  // A message that FAILED is an error even where Genie names none.
+  const error = err?.error ?? result?.message.error ?? (status && FAILED.has(status) ? status : undefined);
   const start = events.find((e): e is Extract<GenieEvent, { type: "message_start" }> => e.type === "message_start");
   return {
     conversationId: start?.conversationId,
@@ -77,13 +107,15 @@ export function summarize(events: GenieEvent[]): GenieAnswer {
     description: q?.description,
     title: q?.title,
     text: att.find((a) => a.text?.content)?.text?.content ?? (result?.message.content || undefined),
-    suggestedQuestions: att.find((a) => a.suggestedQuestions)?.suggestedQuestions,
+    suggestedQuestions: suggestionsOf(att.find((a) => suggestionsOf(a))),
+    status,
     columns: query?.data.manifest.schema.columns.map((c) => c.name) ?? [],
     rows: query?.data.result?.data_array ?? [],
     results,
     totalRows: results[0]?.totalRows,
     truncated: results[0]?.truncated,
-    error: err?.error ?? result?.message.error,
+    error,
+    errorCode: error === undefined ? undefined : errorCodeOf(error, status),
   };
 }
 

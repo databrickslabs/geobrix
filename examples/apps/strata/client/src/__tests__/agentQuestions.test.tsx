@@ -209,3 +209,101 @@ describe("the conversation of a follow-up", () => {
     expect(b.calls[0].payload).toEqual({ content: "q2", conversationId: "c-7" });
   });
 });
+
+describe("an answer that is not a table", () => {
+  /** The stream of the plugin for a message, as `toMessageResponse` shapes it (suggested questions already a list; the error its text). */
+  const streamOf = (message: Record<string, unknown>, extra: object[] = []): ConnectSse => async (o) => {
+    const events = [
+      { type: "message_start", conversationId: "c-1", messageId: "m-1", spaceId: "s-1" },
+      { type: "status", status: "ASKING_AI" },
+      { type: "message_result", message: { messageId: "m-1", conversationId: "c-1", spaceId: "s-1", content: "", ...message } },
+      ...extra,
+    ];
+    for (const e of events) await o.onMessage({ id: "", data: JSON.stringify(e) });
+  };
+  const askWith = (connect: ConnectSse) => (q: string, o?: { onStatus?: (s: string) => void; conversationId?: string }) => askGenie(q, { ...o, connect });
+  const result = () => container.querySelector(".agent-result")!.textContent;
+  const toggleBtn = () => container.querySelector<HTMLButtonElement>("button.agent-view");
+  const ask = () => click([...container.querySelectorAll("button")].find((b) => b.textContent === "Ask"));
+  const SUGGESTED = ["Which wells were drilled after 2020?", "How many pads have no well within 100 m?"];
+
+  test("only suggested questions: no table, the line says Genie wrote no query, the suggestions are chips that ask, and the map toggle is off", async () => {
+    const connect = streamOf({ status: "COMPLETED", attachments: [{ attachmentId: "a-1", suggestedQuestions: SUGGESTED }] });
+    const asked: string[] = [];
+    const ask_ = askWith(connect);
+    mount(<Agent overMap ask={(q, o) => (asked.push(q), ask_(q, o))} />);
+    await ask();
+    expect(container.querySelector("table")).toBeNull();
+    expect(result()).toContain("Genie did not write a query for this question.");
+    expect(result()).not.toContain("No rows");
+    expect(toggleBtn()!.disabled).toBe(true);
+    expect(toggleBtn()!.getAttribute("data-tip")).toContain("No places in this answer");
+    const chips = [...container.querySelectorAll<HTMLButtonElement>("button[data-suggested]")];
+    expect(chips.map((c) => c.textContent)).toEqual(SUGGESTED);
+    expect(chips.every((c) => c.classList.contains("chip") && c.classList.contains("agent-q"))).toBe(true);
+    await click(chips[1]);
+    expect(asked).toHaveLength(2);
+    expect(asked[1]).toBe(SUGGESTED[1]);
+    expect(container.querySelector<HTMLTextAreaElement>(".agent textarea")!.value).toBe(SUGGESTED[1]);
+  });
+
+  test("the API's own shape for suggested questions, { questions }, gives the same chips", async () => {
+    const connect = streamOf({ status: "COMPLETED", attachments: [{ suggestedQuestions: { questions: SUGGESTED } }] });
+    mount(<Agent overMap ask={askWith(connect)} />);
+    await ask();
+    expect([...container.querySelectorAll("button[data-suggested]")].map((c) => c.textContent)).toEqual(SUGGESTED);
+  });
+
+  test("text and no query: Genie's words are shown, in place of the table's line", async () => {
+    const connect = streamOf({ status: "COMPLETED", attachments: [{ text: { content: "I can only answer questions about **wells**." } }] });
+    mount(<Agent overMap ask={askWith(connect)} />);
+    await ask();
+    expect(result()).toContain("I can only answer questions about wells.");
+    expect(result()).not.toContain("did not write a query");
+    expect(container.querySelectorAll(".agent-text")).toHaveLength(1);
+    expect(container.querySelector("button[data-suggested]")).toBeNull();
+    expect(toggleBtn()!.disabled).toBe(true);
+  });
+
+  test("no attachments at all says Genie wrote no query", async () => {
+    mount(<Agent overMap ask={askWith(streamOf({ status: "COMPLETED", attachments: [] }))} />);
+    await ask();
+    expect(result()).toContain("Genie did not write a query for this question.");
+    expect(toggleBtn()!.disabled).toBe(true);
+  });
+
+  test("a message that FAILED names its code and tells the presenter what to do, with nothing of the error's text", async () => {
+    const stack = "UNEXPECTED_REPLY_PROCESS_EXCEPTION: java.lang.NullPointerException at com.databricks.genie.Reply.process(Reply.scala:88) on https://adb-123.4.azuredatabricks.net";
+    mount(<Agent overMap ask={askWith(streamOf({ status: "FAILED", error: stack }))} />);
+    await ask();
+    const alert = container.querySelector("[role=alert]")!.textContent!;
+    expect(alert).toBe("Genie could not answer (UNEXPECTED_REPLY_PROCESS_EXCEPTION). Ask again, or try another question.");
+    expect(container.textContent).not.toMatch(/azuredatabricks|NullPointer|Reply\.scala/);
+    expect(result()).not.toContain("No rows");
+    expect(toggleBtn()!.disabled).toBe(true);
+    expect(container.querySelector("table")).toBeNull();
+  });
+
+  test("a message that FAILED with the code alone shows that code; stepping away and back shows the same line", async () => {
+    mount(<Agent overMap ask={askWith(streamOf({ status: "FAILED", error: "INTERNAL_ERROR" }))} />);
+    await ask();
+    const line = "Genie could not answer (INTERNAL_ERROR). Ask again, or try another question.";
+    expect(container.querySelector("[role=alert]")!.textContent).toBe(line);
+    act(() => root.render(<div />));
+    mount(<Agent overMap ask={askWith(streamOf({ status: "FAILED", error: "INTERNAL_ERROR" }))} />);
+    expect(container.querySelector("[role=alert]")!.textContent).toBe(line);
+  });
+
+  test("a query that returned no rows is still an empty answer: it has its table and says so", async () => {
+    const connect = streamOf(
+      { status: "COMPLETED", attachments: [{ attachmentId: "a-1", query: { query: "SELECT id FROM wells WHERE false", statementId: "st-1" } }, { text: { content: "No wells match." } }] },
+      [{ type: "query_result", attachmentId: "a-1", statementId: "st-1", data: { manifest: { schema: { columns: [{ name: "id", type_name: "STRING" }] }, total_row_count: 0 }, result: {} } }],
+    );
+    mount(<Agent overMap ask={askWith(connect)} />);
+    await ask();
+    expect(container.querySelector("table")).not.toBeNull();
+    expect(result()).toContain("No rows: nothing matches.");
+    expect(result()).not.toContain("did not write a query");
+    expect(container.querySelector("button[data-suggested]")).toBeNull();
+  });
+});

@@ -53,7 +53,7 @@ VALUES_SQL_FILE = Path(__file__).resolve().parent.parent / "serving" / "sql" / "
 # the `rasters` table: (column, comment). The FILE column `file` is made by gbx_file_write from `path`.
 RASTERS_COLUMNS = [
     ("name", "The file name without its extension"),
-    ("kind", "naip (aerial imagery), dem (elevation in metres), slope (percent grade) or nlcd (land cover classes)"),
+    ("kind", "What the raster is, one of four: naip (aerial imagery, many files: one for each flight tile and year), dem (the 10 m elevation in metres, one file), slope (the 10 m percent grade, one file) or nlcd (the 30 m land cover classes, one file). Count every row, all kinds, to say how many rasters there are"),
     ("vintage", "The year of a NAIP flight; NULL for the other kinds"),
     ("file", "FILE EXTERNAL reference to the raster; pass it to gbx_rst_fromfile"),
     ("footprint", "Bounding box of the raster as a GEOMETRY(4326); a raster in a projected CRS has no-data corners inside it"),
@@ -64,8 +64,10 @@ RASTERS_COLUMNS = [
     ("note", "How the raster was made from its source"),
 ]
 RASTERS_COMMENT = (
-    "One row per raster: the NAIP imagery of each vintage, the 10 m elevation of the basin, its slope as a percent grade "
-    "and the land cover of the basin, each registered through a FILE column."
+    "The registry of every raster file we hold, one row per file, of four kinds (column kind): naip, the aerial imagery of each flight tile and "
+    "vintage (the many files); dem, the 10 m elevation of the basin; slope, its 10 m percent grade; and nlcd, the 30 m land cover. "
+    "Each is registered through a FILE column. A question about which rasters we hold, how many, or what they cover is about all rows of all four "
+    "kinds: group by kind, never only naip."
 )
 
 

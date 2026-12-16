@@ -179,6 +179,42 @@ def test_the_instructions_hold_the_general_rules_for_raster_points_calls_and_dis
     assert "never select the file column" in text
 
 
+def test_the_space_reads_the_precomputed_proximity_tables_and_the_instructions_prefer_them_to_a_distance_at_query_time():
+    tables, _ = SP.names("cat", "sch")
+    assert {"cat.sch.wells_proximity", "cat.sch.pipeline_corridor_1km"} <= set(tables)
+    assert {"wells_proximity", "pipeline_corridor_1km"} <= set(GOLD.TABLES.values()) | set(SERVING.READ_TABLES), "granted to the app like the other gold tables"
+    text = SP.instructions(S)
+    assert "prefer them to computing st_distance or a buffer at query time" in text
+    assert f"{S}.wells_proximity has one row for each well (well_id, status, state, nearest_pipeline_m, nearest_road_m)" in text
+    assert "nearest_pipeline_m <= 500" in text and "nearest_road_m > 3000" in text
+    assert f"{S}.pipeline_corridor_1km" in text and "st_intersects(<feature>.geom, c.geom)" in text and "never buffer or union the pipelines yourself for 1 km" in text
+    # the precomputed tables come before the distance-join rules they spare
+    assert text.index("Precomputed distances and corridors") < text.index("Distance joins:")
+    # no question-specific SQL: the examples stay the agent questions and the function examples
+    assert not any("wells_proximity" in sql or "pipeline_corridor" in sql for _, sql in SP.examples(S))
+
+
+def test_the_instructions_forbid_grouping_a_geometry_and_say_what_the_steep_function_returns_and_what_the_rasters_table_holds():
+    text = SP.instructions(S)
+    assert "Never GROUP BY, SELECT DISTINCT or PARTITION BY a geometry column" in text and "join the geometry back from the table afterwards" in text
+    # the function lists every falling-gauge watershed: the question's filter is the caller's
+    assert "including those with no steep well (wells_steep 0)" in text and "ALWAYS filter wells_steep > 0" in text
+    # the rasters table is every kind, not the naip rows
+    assert "one row for each raster file of every kind: naip" in text and "never only the naip rows" in text
+    for kind in ("dem", "slope", "nlcd"):
+        assert kind in text.split("rasters (one row for each raster file of every kind")[1][:600]
+
+
+def test_the_steep_function_and_the_rasters_table_say_in_their_comments_what_they_hold():
+    import raster as R
+
+    comment = GOLD.comment_of("steep_wells_by_watershed")
+    assert "also returns the falling-gauge watersheds that have no steep well (wells_steep 0)" in comment and "always filter wells_steep > 0" in comment
+    kinds = dict(R.RASTERS_COLUMNS)["kind"]
+    assert all(k in kinds for k in ("naip", "dem", "slope", "nlcd")) and "Count every row, all kinds" in kinds
+    assert all(k in R.RASTERS_COMMENT for k in ("naip", "dem", "slope", "nlcd")) and "never only naip" in R.RASTERS_COMMENT
+
+
 def test_the_title_names_the_schema():
     assert SP.title("sch") != SP.title("other") and "Strata" in SP.title("sch")
 

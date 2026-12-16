@@ -47,10 +47,20 @@ LAKEBASE_SOURCES = {
 WELLS_H3 = "wells_h3"
 WELLS_SLOPE = "wells_slope"
 WELLS_H3_RES = 9
+# the precomputed proximity of the gold layer: the distance of each well to the nearest pipeline and road, and the ground within 1 km of a pipeline
+WELLS_PROXIMITY = "wells_proximity"
+PIPELINE_CORRIDOR = "pipeline_corridor_1km"
+CORRIDOR_M = 1000
+# The distance search widens in steps. Each step measures the pairs a buffer of `margin` degrees finds (a spatial join the warehouse prunes by) and
+# keeps a well's result only when it is within the metres the margin is sure to hold (a degree of longitude is 88 km or more up to 37 N, the north
+# edge of the data, so the buffer holds every line within margin * 88000 m: a farther result may have missed a nearer line the buffer did not reach).
+# The wells that are left try the next margin, and the last step measures what remains against every line. The result is the exact nearest line.
+PROXIMITY_MARGINS = (0.02, 0.1, 0.6)
+LON_M_PER_DEG = 88000
 
 # the tables and views the app's service principal reads, and the functions it calls
 READ_TABLES = [
-    "assets", "wells", "wells_h3", "wells_slope", "silver_federal_land", "silver_public_land", "silver_pipelines", "silver_roads", "silver_watersheds", "complex_chips",
+    "assets", "wells", "wells_h3", "wells_slope", "wells_proximity", "pipeline_corridor_1km", "silver_federal_land", "silver_public_land", "silver_pipelines", "silver_roads", "silver_watersheds", "complex_chips",
     "lod_public_land", "lod_pipelines", "lod_roads", "lod_watersheds", "rasters", "aoi_raster_stats_preset", "tiles", "tiles_mvt", "tiles_png",
     "tiles_webp", "gauges_latest", "telemetry", "telemetry_raw",
     # the raster act's tables (terrain_tiles and change make them, before serving)
@@ -106,7 +116,7 @@ RT_FUNCTIONS = ["assets_near", "latest_readings", "tile"]
 TAG_KEY = "strata_asset_class"
 TAGS = {
     **{t: "vector" for t in (
-        "assets", "wells", "wells_h3", "wells_slope", "wells_wkb", "federal_land_wkb", "aoi_watersheds_wkb", "silver_federal_land", "silver_public_land", "silver_pipelines",
+        "assets", "wells", "wells_h3", "wells_slope", "wells_proximity", "pipeline_corridor_1km", "wells_wkb", "federal_land_wkb", "aoi_watersheds_wkb", "silver_federal_land", "silver_public_land", "silver_pipelines",
         "silver_roads", "silver_watersheds", "complex_chips", "complex_parts", "lod_public_land", "lod_pipelines", "lod_roads",
         "lod_watersheds", "tiles_mvt")},
     **{t: "raster" for t in ("rasters", "aoi_raster_stats_preset", "tiles_png", "tiles_webp")},
@@ -130,6 +140,17 @@ COMMENTS = {
     }),
     "wells_slope": ("The ground slope at each well, as a percent grade (rise over run times 100), sampled from the 10 m slope raster at its own resolution with GeoBrix gbx_rst_samplepoints, one call for the wells of each 0.1 degree cell. A well outside the raster, or on no-data, has a null slope. The slope of the terrain does not change, so this is made once. wells_on_slope reads the raster itself: over a small area (a lease) it reads the same 10 m pixels, over a wide one a coarser overview, so its slopes can differ from these there.", {
         "well_id": "Stable id, as in wells", "slope_pct": "Percent grade of the ground at the well; null outside the slope raster",
+    }),
+    "wells_proximity": ("PRECOMPUTED DISTANCES: one row for each well with a position (same well_id as wells), with the metres from the well to the nearest pipeline (nearest_pipeline_m, from silver_pipelines) and to the nearest road (nearest_road_m, from silver_roads, subtype road only), measured once in EPSG:5070 when the table was built. Use it, and not st_distance at query time, for every question about how near or far wells are from pipelines or roads: wells within 500 m of a pipeline is nearest_pipeline_m <= 500, farther than 3 km from any road is nearest_road_m > 3000, near a pipeline but far from a road is both filters at once. Join to wells by well_id when a question needs the operator or the geometry; status and state are here already. For a distance from something that is not a well (a pad, a patch, a point) or to another layer, use the distance-join rules instead.", {
+        "well_id": "Stable id, as in wells (the join key)", "status": "Common status, as in wells: Active, Permitted, Shut-in, Plugged, Dry Hole, Cancelled or Unknown",
+        "state": "TX or NM",
+        "nearest_pipeline_m": "Metres from the well to the nearest pipeline of silver_pipelines, EPSG:5070 ground distance; never NULL for a well in this table. Filter it directly: within 500 m is <= 500",
+        "nearest_road_m": "Metres from the well to the nearest road (silver_roads, subtype road; not rail or water), EPSG:5070 ground distance; never NULL for a well in this table. Filter it directly: more than 3 km from any road is > 3000",
+    }),
+    "pipeline_corridor_1km": ("PRECOMPUTED CORRIDOR: the ground within 1 km of any pipeline (silver_pipelines), dissolved into one shape and cut along the whole degrees of longitude and latitude into a few polygons (one row each) that do not overlap. Use it for any question about land, wells, patches or other features within 1 km of a pipeline: st_intersects(feature.geom, c.geom) against this table is a fast spatial join over a handful of polygons, where buffering every pipeline at query time is slow. For an area (acres of public land within 1 km of a pipeline) sum st_area(st_transform(st_intersection(feature.geom, c.geom), 5070)) over the rows, which is safe because no row overlaps another; do not union the rows again. For a distance of a well to a pipeline use wells_proximity; for a corridor of another width, buffer in EPSG:5070 metres.", {
+        "corridor_id": "The whole-degree cell the polygon was cut at, x<longitude>_y<latitude> of its south-west corner (x-104_y32 is the cell from 104 W, 32 N)",
+        "geom": "The ground within 1 km of any pipeline inside the cell, GEOMETRY(4326), a polygon or a multipolygon",
+        "area_km2": "Area of the polygon in square kilometres, measured in EPSG:5070; the rows add up to the area of the whole corridor",
     }),
     "wells_h3": ("Wells with their H3 cell at resolution 9, clustered by cell: assets_near reads the cells around a point, then measures the distance. Same rows as wells.", {
         "well_id": "Stable id, as in wells", "state": "TX or NM", "operator": "Operator name; null for a Texas well with no API number",
@@ -225,15 +246,72 @@ def schema_fq(c):
     return f"{c['catalog']}.{c['schema']}"
 
 
+def _nearest_ctes(key, lines, margins=PROXIMITY_MARGINS):
+    """The CTEs that give each well in `w` the distance (EPSG:5070 metres) to the nearest line of the CTE `lines`.
+
+    `<key>1` .. `<key>N` hold the wells each margin of `margins` settles (a result within the metres the margin is sure of), `<key>_r<i>` the wells it
+    leaves, and `<key>N+1` measures the wells that are left after the last margin against every line, which are few. The distance of a well is the
+    `coalesce` of its row in each, and it is the exact nearest line.
+    """
+    out, src = [], "w"
+    for i, m in enumerate(margins, 1):
+        out.append(
+            f"{key}{i} AS (SELECT well_id, d FROM (SELECT s.well_id, min(st_distance(s.g, l.g)) AS d FROM {src} s JOIN {lines} l "
+            f"ON st_intersects(l.geom, st_buffer(s.geom, {m})) GROUP BY s.well_id) WHERE d <= {round(m * LON_M_PER_DEG)})"
+        )
+        out.append(f"{key}_r{i} AS (SELECT s.well_id, s.geom, s.g FROM {src} s LEFT ANTI JOIN {key}{i} ON {key}{i}.well_id = s.well_id)")
+        src = f"{key}_r{i}"
+    out.append(f"{key}{len(margins) + 1} AS (SELECT s.well_id, min(st_distance(s.g, l.g)) AS d FROM {src} s CROSS JOIN {lines} l GROUP BY s.well_id)")
+    return ",\n".join(out)
+
+
+def proximity_sql(s, margins=PROXIMITY_MARGINS):
+    """The statement of `wells_proximity`: for each well with a position, the metres to the nearest pipeline and the nearest road (subtype road).
+
+    Every distance is measured in EPSG:5070 between the well and the line, once, here: a question of "within 500 m of a pipeline" or "more than
+    3 km from any road" is then a filter, not a distance join over the wells, the pipelines and the roads at query time.
+    """
+    tiers = [f"{k}{i}" for k in "pr" for i in range(1, len(margins) + 2)]
+    near = lambda k: "coalesce(" + ", ".join(f"{k}{i}.d" for i in range(1, len(margins) + 2)) + ")"  # noqa: E731
+    joins = " ".join(f"LEFT JOIN {t} ON {t}.well_id = w.well_id" for t in tiers)
+    return (
+        f"CREATE OR REPLACE TABLE {s}.{WELLS_PROXIMITY} AS\n"
+        f"WITH w AS (SELECT well_id, state, status, geom, st_transform(geom, 5070) AS g FROM {s}.wells WHERE geom IS NOT NULL),\n"
+        f"pl AS (SELECT geom, st_transform(geom, 5070) AS g FROM {s}.silver_pipelines),\n"
+        f"rd AS (SELECT geom, st_transform(geom, 5070) AS g FROM {s}.silver_roads WHERE subtype = 'road'),\n"
+        f"{_nearest_ctes('p', 'pl', margins)},\n"
+        f"{_nearest_ctes('r', 'rd', margins)}\n"
+        f"SELECT w.well_id, w.status, w.state, CAST(round({near('p')}, 1) AS DOUBLE) AS nearest_pipeline_m, "
+        f"CAST(round({near('r')}, 1) AS DOUBLE) AS nearest_road_m\nFROM w {joins}"
+    )
+
+
+def corridor_sql(s, metres=CORRIDOR_M):
+    """The statement of `pipeline_corridor_1km`: the ground within `metres` of any pipeline, dissolved, then cut along the whole degrees of
+    longitude and latitude into polygons that do not overlap (one row each, so the rows add up and a feature meets only a few of them)."""
+    return (
+        f"CREATE OR REPLACE TABLE {s}.{PIPELINE_CORRIDOR} AS\n"
+        f"WITH u AS (SELECT st_transform(st_union_agg(st_buffer(st_transform(geom, 5070), {metres})), 4326) AS g FROM {s}.silver_pipelines),\n"
+        f"b AS (SELECT CAST(floor(st_xmin(g)) AS INT) AS x0, CAST(floor(st_xmax(g)) AS INT) AS x1, CAST(floor(st_ymin(g)) AS INT) AS y0, CAST(floor(st_ymax(g)) AS INT) AS y1 FROM u),\n"
+        f"cells AS (SELECT x, y, st_geomfromtext(concat('POLYGON((', x, ' ', y, ',', x + 1, ' ', y, ',', x + 1, ' ', y + 1, ',', x, ' ', y + 1, ',', x, ' ', y, '))'), 4326) AS box\n"
+        f"  FROM b LATERAL VIEW explode(sequence(x0, x1)) ex AS x LATERAL VIEW explode(sequence(y0, y1)) ey AS y),\n"
+        f"c AS (SELECT concat('x', cells.x, '_y', cells.y) AS corridor_id, st_intersection(u.g, cells.box) AS geom FROM u JOIN cells ON st_intersects(u.g, cells.box))\n"
+        f"SELECT corridor_id, geom, CAST(st_area(st_transform(geom, 5070)) / 1e6 AS DOUBLE) AS area_km2 FROM c WHERE st_area(st_transform(geom, 5070)) > 1"
+    )
+
+
 def table_ddl(c):
-    """`[(table, statement)]`: the clustered wells table of `assets_near` and the WKB sources of the Lakebase synced tables."""
+    """`[(table, statement)]`: the clustered wells table of `assets_near`, the precomputed proximity (`wells_proximity`, `pipeline_corridor_1km`)
+    and the WKB sources of the Lakebase synced tables."""
     s = schema_fq(c)
     out = [
         (
             WELLS_H3,
             f"CREATE OR REPLACE TABLE {s}.{WELLS_H3} CLUSTER BY (h3) AS SELECT well_id, state, operator, status, well_type, "
             f"h3_longlatash3(st_x(geom), st_y(geom), {WELLS_H3_RES}) AS h3, geom FROM {s}.wells WHERE geom IS NOT NULL",
-        )
+        ),
+        (WELLS_PROXIMITY, proximity_sql(s)),
+        (PIPELINE_CORRIDOR, corridor_sql(s)),
     ]
     for meta in LAKEBASE_SOURCES.values():
         out.append((meta["source"], f"CREATE OR REPLACE TABLE {s}.{meta['source']} AS " + meta["ddl"].format(schema=s)))

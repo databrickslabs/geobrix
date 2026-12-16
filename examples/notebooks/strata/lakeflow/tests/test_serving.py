@@ -32,6 +32,53 @@ def test_the_h3_wells_table_is_clustered_by_cell():
     assert name == "wells_h3" and "CLUSTER BY (h3)" in ddl and "h3_longlatash3(st_x(geom), st_y(geom), 9)" in ddl
 
 
+def test_the_proximity_tables_are_gold_tables_with_a_comment_that_says_when_to_use_them():
+    ddl = dict(S.table_ddl(C))
+    assert {S.WELLS_PROXIMITY, S.PIPELINE_CORRIDOR} <= set(ddl) and list(ddl)[:3] == ["wells_h3", "wells_proximity", "pipeline_corridor_1km"]
+    for name in (S.WELLS_PROXIMITY, S.PIPELINE_CORRIDOR):
+        assert name in S.READ_TABLES and S.TAGS[name] == "vector"
+        text, cols = S.COMMENTS[name]
+        assert "Use " in text and "query time" in text, name
+        assert all(cols.values()), name
+    assert set(S.COMMENTS["wells_proximity"][1]) == {"well_id", "status", "state", "nearest_pipeline_m", "nearest_road_m"}
+    assert set(S.COMMENTS["pipeline_corridor_1km"][1]) == {"corridor_id", "geom", "area_km2"}
+
+
+def test_wells_proximity_measures_in_5070_with_a_spatial_prefilter_and_never_leaves_a_well_without_its_nearest_line():
+    sql = dict(S.table_ddl(C))["wells_proximity"]
+    steps = len(S.PROXIMITY_MARGINS)
+    # each layer: one spatial join on a buffer in degrees for each margin, a well settled by it leaves the search, and every line for what is left
+    for key, lines in (("p", "pl"), ("r", "rd")):
+        for i, m in enumerate(S.PROXIMITY_MARGINS, 1):
+            assert f"st_buffer(s.geom, {m})" in sql and f"{key}{i} AS" in sql and f"LEFT ANTI JOIN {key}{i} ON" in sql
+        assert f"CROSS JOIN {lines} s" not in sql and f"{key}_r{steps} s CROSS JOIN {lines} l" in sql
+        assert f"coalesce({', '.join(f'{key}{i}.d' for i in range(1, steps + 2))})" in sql
+    assert "st_transform(geom, 5070)" in sql and "st_distance(s.g, l.g)" in sql
+    assert "FROM cat.sch.silver_roads WHERE subtype = 'road'" in sql, "roads only, not rail or water"
+    assert "FROM cat.sch.silver_pipelines" in sql and "FROM cat.sch.wells WHERE geom IS NOT NULL" in sql
+    assert "SELECT w.well_id, w.status, w.state, " in sql and "AS nearest_pipeline_m" in sql and "AS nearest_road_m" in sql
+    assert "GROUP BY geom" not in sql
+
+
+def test_a_margin_keeps_only_the_distances_it_is_sure_of():
+    """A buffer of m degrees holds every line within m * 88000 m (a degree of longitude at 37 N, the north edge of the data), so a result farther than
+    that may have missed a nearer line, and the well goes on to the next margin: the table holds the exact nearest line, not the nearest of those found."""
+    sql = dict(S.table_ddl(C))["wells_proximity"]
+    assert S.LON_M_PER_DEG <= 111320 * 0.7986  # cos(37 N) = 0.7986: a degree of longitude is never shorter than 88.9 km up to 37 N
+    for m in S.PROXIMITY_MARGINS:
+        assert f"WHERE d <= {round(m * S.LON_M_PER_DEG)}" in sql
+    assert list(S.PROXIMITY_MARGINS) == sorted(S.PROXIMITY_MARGINS)
+
+
+def test_the_corridor_is_one_dissolved_buffer_cut_into_polygons_that_do_not_overlap():
+    sql = dict(S.table_ddl(C))["pipeline_corridor_1km"]
+    assert "st_buffer(st_transform(geom, 5070), 1000)" in sql and "st_union_agg(" in sql, "one union, so no row overlaps another"
+    assert "st_intersection(u.g, cells.box)" in sql and "sequence(x0, x1)" in sql and "sequence(y0, y1)" in sql
+    assert "SELECT corridor_id, geom, CAST(st_area(st_transform(geom, 5070)) / 1e6 AS DOUBLE) AS area_km2" in sql
+    assert "GROUP BY" not in sql, "no geometry is grouped"
+    assert "st_buffer(st_transform(geom, 5070), 2500)" in S.corridor_sql("cat.sch", 2500)
+
+
 def test_each_synced_table_has_a_wkb_source_with_its_key():
     ddl = dict(S.table_ddl(C))
     for synced, meta in S.LAKEBASE_SOURCES.items():
@@ -726,15 +773,27 @@ def test_the_steps_and_their_defaults():
 class CheckEngine:
     """Answers the statements of `check` the way the workspace does: text from a classic warehouse, numbers from RT."""
 
-    def __init__(self, realtime=False, tile_bytes=522, near=("A", "B"), fed=0.1546, steep=12.5, hero_wells=1990, basin_hucs=("H1",), stored=12.5, preset=3.95):
+    def __init__(self, realtime=False, tile_bytes=522, near=("A", "B"), fed=0.1546, steep=12.5, hero_wells=1990, basin_hucs=("H1",), stored=12.5, preset=3.95,
+                 prox=(100, 100, 100, 100, 100), prox_off=0, corridor_wells=100, overlaps=0):
         self.realtime, self.tile_bytes, self.near, self.fed, self.preset = realtime, tile_bytes, near, fed, preset
         self.steep, self.hero_wells, self.basin_hucs, self.stored = steep, hero_wells, basin_hucs, stored
+        self.prox, self.prox_off, self.corridor_wells, self.overlaps = prox, prox_off, corridor_wells, overlaps
 
     def val(self, v):
         return v if self.realtime else str(v)
 
     def run(self, statement, params=None, limit_s=0):
         v = self.val
+        if "FROM cat.sch.wells_proximity" in statement and "count(DISTINCT well_id)" in statement:
+            return [dict(zip(("wells", "rows", "ids", "pipe", "road"), (v(x) for x in self.prox)))], 1.0
+        if "CROSS JOIN l" in statement:
+            return [{"n": v(40), "off": v(self.prox_off)}], 1.0
+        if "nearest_pipeline_m <= 1000" in statement:
+            return [{"n": v(100)}], 1.0
+        if "JOIN cat.sch.pipeline_corridor_1km c ON" in statement:
+            return [{"n": v(self.corridor_wells)}], 1.0
+        if "FROM cat.sch.pipeline_corridor_1km a JOIN" in statement:
+            return [{"n": v(self.overlaps)}], 1.0
         if "screen_aoi(" in statement:
             if "POLYGON((10 10" in statement:
                 names = ["wells_total", "wells_tx", "wells_nm", "federal_land_pct"]
@@ -775,7 +834,23 @@ class CheckEngine:
 def test_check_passes_when_the_engines_agree(capsys):
     T.check(CheckEngine(), CheckEngine(realtime=True), None, S, C)
     out = capsys.readouterr().out
-    assert out.count("CHECK ok") == 16 and "FAIL" not in out
+    assert out.count("CHECK ok") == 21 and "FAIL" not in out
+
+
+@pytest.mark.parametrize(
+    "bad, what",
+    [
+        ({"prox": (100, 99, 99, 99, 99)}, "wells_proximity has one row with both distances"),
+        ({"prox": (100, 100, 100, 100, 90)}, "wells_proximity has one row with both distances"),
+        ({"prox_off": 3}, "of 40 wells of the hero area equals the distance to every line"),
+        ({"corridor_wells": 60}, "the wells in pipeline_corridor_1km"),
+        ({"overlaps": 1}, "no two polygons of pipeline_corridor_1km overlap"),
+    ],
+)
+def test_check_fails_naming_the_proximity_check_that_does_not_hold(bad, what):
+    with pytest.raises(SystemExit) as e:
+        T.check(CheckEngine(**bad), CheckEngine(realtime=True), None, S, C)
+    assert what in str(e.value)
 
 
 def test_check_compares_the_hero_screening_with_the_stored_preset_row_not_a_fixed_number():

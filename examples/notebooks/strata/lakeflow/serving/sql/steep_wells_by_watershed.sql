@@ -6,7 +6,7 @@ CREATE OR REPLACE FUNCTION {{function}}(
   min_slope_pct DOUBLE DEFAULT 10.0 COMMENT 'The least slope, as a percent grade (rise over run times 100). Default 10.'
 )
 RETURNS TABLE (huc12 STRING, watershed STRING, gauges_falling INT, wells_total INT, wells_steep INT, max_slope_pct DOUBLE)
-COMMENT 'The HUC-12 watersheds that have at least one falling stream gauge, with gauges_falling, the wells in each (wells_total), how many of them are on a slope of min_slope_pct percent or more (wells_steep, default 10) and the steepest slope among those wells. Filter wells_steep > 0 for the watersheds that have wells on steep slopes and gauges that are falling. The basin-wide answer: it takes no area. The slope of each well is read from the table wells_slope, so it answers in a few seconds. Example: SELECT * FROM steep_wells_by_watershed(10) WHERE wells_steep > 0'
+COMMENT 'Every HUC-12 watershed that has at least one falling stream gauge, with gauges_falling, the wells in each (wells_total), how many of them are on a slope of min_slope_pct percent or more (wells_steep, default 10) and the steepest slope among those wells. It also returns the falling-gauge watersheds that have no steep well (wells_steep 0): for the watersheds that have wells on steep slopes and gauges that are falling, always filter wells_steep > 0. The basin-wide answer: it takes no area. The slope of each well is read from the table wells_slope, so it answers in a few seconds. Example: SELECT * FROM steep_wells_by_watershed(10) WHERE wells_steep > 0'
 RETURN
 WITH falling AS (
   SELECT s.huc, count(DISTINCT g.gauge_id) AS n

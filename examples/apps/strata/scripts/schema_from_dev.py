@@ -40,9 +40,9 @@ TABLES = {
     "lakebase_source": ["wells_wkb", "federal_land_wkb", "aoi_watersheds_wkb"],
     "scale": ["scale_aoi", "scale_screening", "scale_screening_run", "scale_change_polygons", "scale_stats"],
 }
-FUNCTIONS = ["tile", "assets_near", "latest_readings", "screen_aoi", "wells_on_slope", "steep_wells_by_watershed", "aoi_raster_stats", "scale_screened"]
+FUNCTIONS = ["tile", "assets_near", "latest_readings", "screen_aoi", "wells_on_slope", "steep_wells_by_watershed", "aoi_raster_stats", "raster_values_at_points", "scale_screened"]
 # What a warehouse (DBSQL) runs, beside what the serving task says Lakehouse//RT and Lakebase run: the report, the registry and the scale tier.
-DBSQL_FUNCTIONS = {"screen_aoi", "wells_on_slope", "steep_wells_by_watershed", "aoi_raster_stats", "scale_screened"}
+DBSQL_FUNCTIONS = {"screen_aoi", "wells_on_slope", "steep_wells_by_watershed", "aoi_raster_stats", "raster_values_at_points", "scale_screened"}
 DBSQL_TABLES = {"assets", "wells_slope", "aoi_raster_stats_preset"} | set(TABLES["scale"])
 
 

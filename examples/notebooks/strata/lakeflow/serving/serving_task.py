@@ -731,6 +731,7 @@ def check(sql, rt, lb, S, c, gbx_schema=None):
     # a classic warehouse answers in JSON (text) and RT in Arrow (numbers)
     expect(bool(a) and bool(b) and int(a[0]["n"]) == int(b[0]["n"]), f"tile(z, x, y) returns the tile the view holds by tile_id ({a[0]['n'] if a else None} bytes)")
     check_wells_on_slope(sql, s, expect, int(hero["wells_total"]), gbx)
+    check_proximity(sql, s, expect)
     if lb is not None:
         gone = lb.missing_geometry_objects()
         expect(not gone, "the Postgres geometry views and expression indexes are in place" + ("" if not gone else f", missing {gone}: run the lakebase step, which makes them again"))
@@ -752,6 +753,33 @@ def check(sql, rt, lb, S, c, gbx_schema=None):
         expect(pg == int(sql_n[0]["n"]), f"PostGIS counts the same wells in the hero area as SQL ({pg}), and saved_aoi takes a polygon and a multipolygon")
     if problems:
         raise SystemExit(f"{len(problems)} checks failed: {problems}")
+
+
+def check_proximity(sql, s, expect):
+    """`wells_proximity` and `pipeline_corridor_1km` against a plain query on the silver tables: the same wells, no missing distance, the distance of
+    the wells of the hero area against every line, and the wells of the corridor against the wells within 1 km."""
+    n, _ = sql.run(
+        f"SELECT (SELECT count(*) FROM {s}.wells WHERE geom IS NOT NULL) AS wells, count(*) AS rows, count(DISTINCT well_id) AS ids, "
+        f"count(nearest_pipeline_m) AS pipe, count(nearest_road_m) AS road FROM {s}.wells_proximity"
+    )
+    n = {k: int(v) for k, v in n[0].items()}
+    expect(n["rows"] == n["wells"] == n["ids"] and n["pipe"] == n["rows"] and n["road"] == n["rows"], f"wells_proximity has one row with both distances for each of the {n['wells']} wells with a position")
+    # 40 wells of the hero area, against the distance to every pipeline and every road (a cross join: the table is built with a prefilter)
+    for column, lines, where in (("nearest_pipeline_m", "silver_pipelines", ""), ("nearest_road_m", "silver_roads", "WHERE subtype = 'road'")):
+        bad, _ = sql.run(
+            f"WITH w AS (SELECT well_id, st_transform(geom, 5070) AS g FROM {s}.wells WHERE st_intersects(geom, st_geomfromwkt('{HERO}', 4326)) ORDER BY well_id LIMIT 40), "
+            f"l AS (SELECT st_transform(geom, 5070) AS g FROM {s}.{lines} {where}), "
+            f"d AS (SELECT w.well_id, min(st_distance(w.g, l.g)) AS d FROM w CROSS JOIN l GROUP BY w.well_id) "
+            f"SELECT count(*) AS n, count_if(abs(p.{column} - d.d) > 0.2) AS off FROM d JOIN {s}.wells_proximity p ON p.well_id = d.well_id"
+        )
+        expect(int(bad[0]["n"]) > 0 and int(bad[0]["off"]) == 0, f"{column} of {bad[0]['n']} wells of the hero area equals the distance to every line of {lines}")
+    # the corridor: a well is in it when the nearest pipeline is within 1 km (a corridor edge is a 1 km buffer approximated by segments: a margin of 1 in 1000)
+    a, _ = sql.run(f"SELECT count(*) AS n FROM {s}.wells_proximity WHERE nearest_pipeline_m <= 1000")
+    b, _ = sql.run(f"SELECT count(DISTINCT w.well_id) AS n FROM {s}.wells w JOIN {s}.pipeline_corridor_1km c ON st_intersects(w.geom, c.geom)")
+    na, nb = int(a[0]["n"]), int(b[0]["n"])
+    expect(na > 0 and abs(na - nb) <= max(5, na // 500), f"the wells in pipeline_corridor_1km ({nb}) are the wells with nearest_pipeline_m <= 1000 ({na})")
+    ov, _ = sql.run(f"SELECT count(*) AS n FROM {s}.pipeline_corridor_1km a JOIN {s}.pipeline_corridor_1km b ON a.corridor_id < b.corridor_id AND st_area(st_transform(st_intersection(a.geom, b.geom), 5070)) > 1")
+    expect(int(ov[0]["n"]) == 0, "no two polygons of pipeline_corridor_1km overlap")
 
 
 def check_wells_on_slope(sql, s, expect, hero_wells, gbx=None):

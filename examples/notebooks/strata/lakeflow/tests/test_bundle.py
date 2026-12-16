@@ -291,3 +291,33 @@ def test_the_scale_stats_tasks_reach_lakebase_read_only_with_psycopg_in_their_en
             assert _param(t, flag) == "${var." + var + "}", (job, flag)
         env = next(e for e in BUNDLE["resources"]["jobs"][job]["environments"] if e["environment_key"] == "stats_env")
         assert any(d.startswith("psycopg") for d in env["spec"]["dependencies"]), job
+
+
+def _ancestors(tasks, key):
+    """Every task `key` waits for, directly or through others."""
+    out, todo = set(), [key]
+    while todo:
+        for d in tasks[todo.pop()].get("depends_on", []):
+            if d["task_key"] not in out:
+                out.add(d["task_key"])
+                todo.append(d["task_key"])
+    return out
+
+
+def test_the_setup_job_grants_after_the_functions_are_made_and_the_job_makes_them_before_it_regrants():
+    """`CREATE OR REPLACE FUNCTION` drops the grants of the function it replaces: whatever makes `raster_values_at_points` (the raster task's
+    `serving` step) must run before the serving task that grants it again, and the setup job's grant job must run after the whole job."""
+    jobs = BUNDLE["resources"]["jobs"]
+    job = {t["task_key"]: t for t in jobs["strata_lf_job"]["tasks"]}
+    assert "raster_tiles" in _ancestors(job, "serving")
+    params = job["serving"]["spark_python_task"]["parameters"]
+    assert "--grant-app" in params, "the serving task grants the functions it replaced again"
+    setup = {t["task_key"]: t for t in jobs["strata_lf_setup"]["tasks"]}
+    assert setup["data"]["run_job_task"]["job_id"] == "${resources.jobs.strata_lf_job.id}"
+    assert {"data", "app"} <= _ancestors(setup, "serving_grant")
+    assert setup["serving_grant"]["run_job_task"]["job_id"] == "${resources.jobs.strata_lf_serving_grant.id}"
+    assert "serving_grant" in {d["task_key"] for d in setup["preshow"]["depends_on"]}
+    # the raster task runs its serving step by default, and that step is what makes the wrapper the Genie space attaches
+    src = (LAKEFLOW / "tiles" / "raster_task.py").read_text()
+    assert 'STEPS = ("derive", "rasters", "tiles", "publish", "serving", "check")' in src
+    assert "R.values_function_ddl(" in src.split("def install_uc", 1)[1].split("def presets", 1)[0]

@@ -2,7 +2,7 @@
 // the legend and the map's switch; an answer drawn with no click; a refused question kept to the dock. Recorded mode, the committed e2e recording.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { hashOf, openApp, press, THEMES, VIEWPORTS } from "./helpers";
+import { hashOf, openApp, press, steps, THEMES, VIEWPORTS } from "./helpers";
 
 const dock = (page: Page) => page.locator(".genie-dock");
 const surface = (page: Page) => page.locator(".map-surface").first();
@@ -20,6 +20,8 @@ const rect = async (l: Locator): Promise<R> => {
   return b;
 };
 const OPEN_MIN = 360;
+/** The boxes the dock keeps clear of (GenieDock.tsx OBSTACLES). */
+const OBSTACLES = ".stage-map > :not(h1), .stage-panel.over-map .panel-head, .stage-panel.over-map .panel-body, .map-legend > *, .map-controls > *";
 const full = (stageWidth: number) => (stageWidth < 1280 ? 560 : 640);
 
 test("the pill is on the steps with the map in view and on no other", async ({ page }) => {
@@ -122,6 +124,55 @@ for (const vp of VIEWPORTS) {
     } else expect(d.width).toBe(full(vp.width));
   });
 }
+
+// The step where the caption and the map's switch together span the band: the open dock is lifted above the switch instead of sitting over them.
+for (const vp of VIEWPORTS) {
+  test(`open at ${vp.width}x${vp.height} on ras-bands the dock covers neither the caption, the legend nor the map's switch`, async ({ page }) => {
+    await page.setViewportSize(vp);
+    await openApp(page, { hash: hashOf("ras-bands"), stepByStep: false });
+    await page.keyboard.press("/");
+    await expect(dock(page)).toHaveAttribute("data-state", "open");
+    await expect(page.locator(".map-controls .map-switch")).toBeVisible();
+    await expect
+      .poll(async () => {
+        const d = await rect(dock(page));
+        return [
+          overlap(d, await rect(page.locator(".caption"))),
+          overlap(d, await rect(page.locator(".map-legend .lg-list"))),
+          overlap(d, await rect(page.locator(".map-legend .lg-head"))),
+          overlap(d, await rect(page.locator(".map-controls .map-switch"))),
+        ];
+      })
+      .toEqual([false, false, false, false]);
+  });
+}
+
+// Every step with the map in view, the dock open at the 1280x720 a laptop gives: it covers none of the boxes it keeps clear of (GenieDock.tsx OBSTACLES).
+test("open at 1280x720 the dock covers nothing it keeps clear of on any step with the map in view", async ({ page }) => {
+  test.setTimeout(240_000);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await openApp(page, { hash: hashOf("reg-zoom"), stepByStep: false });
+  const covered: string[] = [];
+  for (const step of steps().filter((st) => st.kind === "map" || st.overMap)) {
+    await go(page, step.id);
+    await page.keyboard.press("/");
+    await expect(dock(page)).toHaveAttribute("data-state", "open");
+    // Let the dock measure the boxes the map mounts after the step does (the legend, the switch) before reading where it sits.
+    await page.waitForTimeout(400);
+    const hits = await page.evaluate((sel) => {
+      const d = document.querySelector<HTMLElement>(".genie-dock")!;
+      const host = d.closest(".stage-host")!;
+      const a = d.getBoundingClientRect();
+      return [...host.querySelectorAll<HTMLElement>(sel)]
+        .filter((o) => !d.contains(o))
+        .map((o) => ({ cls: `${o.tagName.toLowerCase()}.${String(o.className).split(" ")[0]}`, r: o.getBoundingClientRect() }))
+        .filter(({ r }) => r.width > 0 && r.height > 0 && a.left < r.right && r.left < a.right && a.top < r.bottom && r.top < a.bottom)
+        .map(({ cls }) => cls);
+    }, OBSTACLES);
+    if (hits.length) covered.push(`${step.id}: ${hits.join(", ")}`);
+  }
+  expect(covered).toEqual([]);
+});
 
 test("in recorded mode a question the recording lacks, asked from a map step, is refused in the dock: the answer on the map and the history stay, and the talk stays where it is", async ({ page }) => {
   await openApp(page, { hash: hashOf("reg-zoom"), stepByStep: false });

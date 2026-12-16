@@ -51,7 +51,7 @@ export function GenieDock({ stepId, request, title, visible, onMap = null, outsi
     const h = host.getBoundingClientRect();
     const stage = { width: h.width, height: h.height };
     const next = dockSlot(stage, open ? openWant(stage) : PILL, boxesIn(host, el));
-    setSlot((prev) => (prev && prev.left === next.left && prev.width === next.width ? prev : next));
+    setSlot((prev) => (prev && prev.left === next.left && prev.width === next.width && prev.bottom === next.bottom && prev.height === next.height ? prev : next));
   };
   const measureRef = useRef(measure);
   measureRef.current = measure;
@@ -107,7 +107,8 @@ export function GenieDock({ stepId, request, title, visible, onMap = null, outsi
     genieDock.setOpen(request, false);
   };
   if (!visible) return null;
-  const style = slot ? { left: slot.left, width: slot.width, transform: "none" } : undefined;
+  // `bottom` is the lift above an obstacle the band could not clear; the open dock is held to the height that leaves it under the stage's top margin.
+  const style = slot ? { left: slot.left, width: slot.width, bottom: slot.bottom, ...(open ? { maxHeight: slot.height } : {}), transform: "none" } : undefined;
   return (
     <section ref={root} className="genie-dock" role="region" aria-label="Genie Agent" data-state={open ? "open" : "min"} style={style}>
       {open ? (

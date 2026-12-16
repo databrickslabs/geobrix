@@ -1,5 +1,5 @@
 import { createApp, getExecutionContext, server, analytics, genie, lakebase } from '@databricks/appkit';
-import { bootRecordingName, ENGINE_MODES, normalizeHost, readConfig } from './config.js';
+import { bootRecordingName, ENGINE_MODES, GENIE_TIMEOUT_MS, normalizeHost, readConfig } from './config.js';
 import { registerStrataRoutes } from './routes/strata.js';
 import { registerEngineConnect } from './routes/engineConnect.js';
 import { batching } from './tiles/batcher.js';
@@ -84,7 +84,7 @@ createApp({
     // and proxies /api here. In production dist/client is served directly.
     server({ port: PORT, staticPath: 'dist/client' }),
     analytics({}),
-    ...(GENIE_SPACE_ID ? [genie({ spaces: { default: GENIE_SPACE_ID } })] : []),
+    ...(GENIE_SPACE_ID ? [genie({ spaces: { default: GENIE_SPACE_ID }, timeout: GENIE_TIMEOUT_MS })] : []),
     // The postgres app resource injects the connection; without it the Lakebase panel says so.
     ...(CONFIG.lakebaseEndpoint ? [lakebase()] : []),
   ],

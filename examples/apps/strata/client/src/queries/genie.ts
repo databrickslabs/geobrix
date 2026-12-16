@@ -21,7 +21,7 @@ export type GenieEvent =
       statementId?: string;
       data: { manifest: { schema: { columns: { name: string; type_name?: string }[] }; total_row_count?: number; truncated?: boolean }; result?: { data_array?: (string | null)[][] } };
     }
-  | { type: "error"; error: string }
+  | { type: "error"; error: string; code?: string }
   | { type: string };
 
 /** One statement's result as Genie sent it: the columns with their types, every value as text, and what the manifest says of the size. */
@@ -64,10 +64,18 @@ const CODE = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/;
 /** Statuses of a message that ended without an answer. */
 const FAILED = new Set(["FAILED", "CANCELLED"]);
 
-/** The code of a failure: the upper-case name in Genie's error (INTERNAL_ERROR), else the message's status, else ERROR. Never the error's own words. */
-export function errorCodeOf(error: string | undefined, status: string | undefined): string {
-  const named = error && (/^[A-Z][A-Z0-9_]*$/.test(error.trim()) ? error.trim() : CODE.exec(error)?.[0]);
-  return named || (status && FAILED.has(status) ? status : "ERROR");
+/** How long the panel waits for Genie: a live answer takes 60 to 130 s, so this is well past the slowest and still ends. The server's wait (`GENIE_TIMEOUT_MS`) is a little shorter, so its own TIMEOUT arrives first. */
+export const GENIE_WAIT_MS = 300_000;
+
+/**
+ * The code of a failure: the code the stream gives (TIMEOUT), else the upper-case name in Genie's error (INTERNAL_ERROR), else TIMEOUT for an error that
+ * says it timed out, else the message's status, else ERROR. Never the error's own words.
+ */
+export function errorCodeOf(error: string | undefined, status: string | undefined, code?: string): string {
+  const named = (code && /^[A-Z][A-Z0-9_]*$/.test(code) ? code : undefined) ?? (error && (/^[A-Z][A-Z0-9_]*$/.test(error.trim()) ? error.trim() : CODE.exec(error)?.[0]));
+  if (named) return named;
+  if (error && /time[ds]?[ -]?out/i.test(error)) return "TIMEOUT";
+  return status && FAILED.has(status) ? status : "ERROR";
 }
 
 /** What the panel says for an answer that failed, and nothing of the error's words. */
@@ -100,6 +108,7 @@ export function summarize(events: GenieEvent[]): GenieAnswer {
   const status = result?.message.status;
   // A message that FAILED is an error even where Genie names none.
   const error = err?.error ?? result?.message.error ?? (status && FAILED.has(status) ? status : undefined);
+  const streamCode = err && "code" in err ? err.code : undefined;
   const start = events.find((e): e is Extract<GenieEvent, { type: "message_start" }> => e.type === "message_start");
   return {
     conversationId: start?.conversationId,
@@ -115,7 +124,7 @@ export function summarize(events: GenieEvent[]): GenieAnswer {
     totalRows: results[0]?.totalRows,
     truncated: results[0]?.truncated,
     error,
-    errorCode: error === undefined ? undefined : errorCodeOf(error, status),
+    errorCode: error === undefined ? undefined : errorCodeOf(error, status, streamCode),
   };
 }
 
@@ -127,6 +136,8 @@ export type ConnectSse = (options: {
   onError: (error: unknown) => void;
   signal?: AbortSignal;
   maxRetries: number;
+  /** How long the connection may take to open (`connectSSE` clears it once the response starts): the same wait, not its default. */
+  timeout?: number;
 }) => Promise<void>;
 
 export interface AskOptions {
@@ -136,41 +147,68 @@ export interface AskOptions {
   onStatus?: (status: string) => void;
   /** Continue this conversation (a follow-up question); left out, the question opens a new one. */
   conversationId?: string;
+  /** The longest the question waits for its answer, in ms (default `GENIE_WAIT_MS`); a test gives a short one. */
+  waitMs?: number;
+}
+
+/** What the panel shows while a question is out: Genie's own status where the stream gave one, and the seconds so far (`Writing the SQL… 42 s`). */
+export function waitingNote(statusWords: string | null, elapsedMs: number): string {
+  return `${statusWords ?? "Sending the question"}… ${Math.max(0, Math.floor(elapsedMs / 1000))} s`;
 }
 
 /**
  * Sends the question and reads the stream to its end, with AppKit's `connectSSE` as genie_map does (no retry: asking
- * twice would be a second question). It reports a connection that failed, such as a space that is not connected.
+ * twice would be a second question). It reports a connection that failed, such as a space that is not connected. A question
+ * that is still unanswered after `waitMs` is stopped and answers TIMEOUT; so does a stream that ended with no answer (a proxy cut it).
  */
-export async function askGenie(question: string, { connect = connectSSE as ConnectSse, signal, onStatus, conversationId }: AskOptions = {}): Promise<GenieAnswer> {
+export async function askGenie(question: string, { connect = connectSSE as ConnectSse, signal, onStatus, conversationId, waitMs = GENIE_WAIT_MS }: AskOptions = {}): Promise<GenieAnswer> {
   const events: GenieEvent[] = [];
   let failure: unknown;
-  await connect({
-    url: "/api/genie/default/messages",
-    // A new question sends only its words, so a recording of it still matches; a follow-up adds the conversation it continues.
-    payload: conversationId ? { content: question, conversationId } : { content: question },
-    maxRetries: 0,
-    signal,
-    onMessage: async (m) => {
-      if (!m.data) return;
-      try {
-        const e = JSON.parse(m.data) as GenieEvent;
-        events.push(e);
-        if (e.type === "status" && "status" in e) onStatus?.(String(e.status));
-      } catch {
-        // A malformed event is skipped, as in genie_map.
-      }
-    },
-    onError: (e) => {
-      failure = e;
-    },
-  });
+  // The hard stop: it ends a Genie that hangs, whatever the server and the proxy do.
+  const stop = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    stop.abort();
+  }, waitMs);
+  const onCaller = () => stop.abort();
+  if (signal?.aborted) stop.abort();
+  else signal?.addEventListener("abort", onCaller, { once: true });
+  try {
+    await connect({
+      url: "/api/genie/default/messages",
+      // A new question sends only its words, so a recording of it still matches; a follow-up adds the conversation it continues.
+      payload: conversationId ? { content: question, conversationId } : { content: question },
+      maxRetries: 0,
+      timeout: waitMs,
+      signal: stop.signal,
+      onMessage: async (m) => {
+        if (!m.data) return;
+        try {
+          const e = JSON.parse(m.data) as GenieEvent;
+          events.push(e);
+          if (e.type === "status" && "status" in e) onStatus?.(String(e.status));
+        } catch {
+          // A malformed event is skipped, as in genie_map.
+        }
+      },
+      onError: (e) => {
+        failure = e;
+      },
+    });
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onCaller);
+  }
   // A stream that ended early after an answer is still an answer; one that never gave one is the failure.
   const answered = events.some((e) => e.type === "message_result" || e.type === "error");
+  if (timedOut && !answered) return summarize([...events, { type: "error", error: "TIMEOUT", code: "TIMEOUT" }]);
   if (failure && !answered) {
     const msg = failure instanceof Error ? failure.message : String(failure);
     throw new Error(/HTTP 404/.test(msg) ? "the Genie space is not connected to this app" : /HTTP 409/.test(msg) ? "Recorded mode: this question was not sent. Press R to go live." : /HTTP \d+/.test(msg) ? `Genie answered ${msg.replace("HTTP ", "")}` : msg);
   }
   if (events.length === 0) throw new Error("Genie sent no answer");
+  // The stream closed with Genie still working: no answer, and no word of why.
+  if (!answered && !signal?.aborted) return summarize([...events, { type: "error", error: "STREAM_ENDED", code: "STREAM_ENDED" }]);
   return summarize(events);
 }

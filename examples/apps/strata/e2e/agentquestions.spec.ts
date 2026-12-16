@@ -171,6 +171,60 @@ test("a message that FAILED names its code, with no table and no 'No rows'", asy
   await expect(page.locator("button.agent-view")).toBeDisabled();
 });
 
+/** Genie holds its answer until the test lets it go (`release`); the browser's clock is the test's, so a 140 s wait takes no time. */
+async function genieHeld(page: Page): Promise<{ release: () => void; posted: Posted[] }> {
+  const posted: Posted[] = [];
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((r) => (release = r));
+  await page.route("**/api/genie/default/messages", async (route) => {
+    posted.push(JSON.parse(route.request().postData() ?? "{}") as Posted);
+    await gate;
+    const events = [
+      { type: "message_start", conversationId: "slow-1", messageId: "m1", spaceId: "s1" },
+      { type: "message_result", message: { status: "COMPLETED", content: "Done.", attachments: [{ query: { query: "SELECT 1 AS wells" } }, { text: { content: "Nine pads." } }] } },
+      { type: "query_result", data: { manifest: { schema: { columns: [{ name: "pad" }] } }, result: { data_array: [["chg_pad_1"], ["chg_pad_2"]] } } },
+    ];
+    // The page may have given up by now (the 300 s stop): the answer then has nowhere to go.
+    await route.fulfill({ status: 200, contentType: "text/event-stream", body: events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("") }).catch(() => undefined);
+  });
+  return { release, posted };
+}
+
+test("while Genie is slow the panel counts the seconds, and an answer that comes at 140 s is still shown", async ({ page }) => {
+  const w = watch(page);
+  await page.clock.install();
+  const { release } = await genieHeld(page);
+  await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
+  await page.locator('button[data-question="q5"]').click();
+  const note = page.locator(".agent-ask p[role=status]");
+  await expect(note).toHaveText(/^Sending the question… \d+ s$/);
+  await page.clock.fastForward(42_000);
+  await expect(note).toHaveText(/^Sending the question… (4[2-9]|5\d) s$/);
+  // Past the 120 s at which the plugin used to give up: the question is still out, and the chips stay off.
+  await page.clock.fastForward(98_000);
+  await expect(note).toHaveText(/^Sending the question… (1[4-9]\d) s$/);
+  await expect(page.locator("button[data-question]").first()).toBeDisabled();
+  await expect(page.locator(".engine-error")).toHaveCount(0);
+  release();
+  await expect(page.locator(".agent-table tbody tr")).toHaveCount(2);
+  await expect(note).toHaveCount(0);
+  await expect(page.locator(".engine-error")).toHaveCount(0);
+  expect(w.errors, "console errors").toEqual([]);
+});
+
+test("a Genie that never answers ends at 300 s with the honest TIMEOUT message, and the chips come back", async ({ page }) => {
+  await page.clock.install();
+  await genieHeld(page);
+  await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
+  await page.locator('button[data-question="q5"]').click();
+  await expect(page.locator(".agent-ask p[role=status]")).toBeVisible();
+  await page.clock.fastForward(299_000);
+  await expect(page.locator(".engine-error")).toHaveCount(0);
+  await page.clock.fastForward(2_000);
+  await expect(page.locator(".engine-error")).toHaveText("Genie could not answer (TIMEOUT). Ask again, or try another question.");
+  await expect(page.locator('button[data-question="q8"]')).toBeEnabled();
+});
+
 for (const theme of THEMES) {
   test(`axe: the agent step with no query and Genie's suggestions, ${theme} theme`, async ({ page }) => {
     await genieNoQuery(page, "suggested");

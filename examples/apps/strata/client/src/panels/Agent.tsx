@@ -4,7 +4,7 @@ import { explainers } from "../data";
 import type { PanelProps } from "../registry";
 import { answerStore } from "../map/answerStore";
 import { placesNote, placesOf } from "../map/answerPlaces";
-import { askGenie, failureNote, type GenieAnswer } from "../queries/genie";
+import { askGenie, failureNote, waitingNote, type GenieAnswer } from "../queries/genie";
 import { hasScaleTier } from "../scale/model";
 import { useScale } from "../scale/context";
 import { setLiveNote } from "../shell/liveNotes";
@@ -21,6 +21,18 @@ export const STATUS_TEXT: Record<string, string> = {
 
 export function statusText(s: string): string {
   return STATUS_TEXT[s] ?? s.toLowerCase().replace(/_/g, " ");
+}
+
+/** The milliseconds since `since` while it is set, counted each second (the seconds a question has waited); 0 when it is not. */
+export function useWaited(since: number | null): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (since === null) return;
+    setNow(Date.now());
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [since]);
+  return since === null ? 0 : Math.max(0, now - since);
 }
 
 /** The last question and its answer, kept while the app runs: stepping away and back shows the same answer, and the drawer's SQL still belongs to it. */
@@ -80,6 +92,9 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
   const [question, setQuestion] = useState(held.question ?? explainers["agent-genie"]?.prompt ?? "");
   const [phase, setPhase] = useState<"idle" | "asking" | "done" | "error">(held.answer ? "done" : held.error ? "error" : "idle");
   const [status, setStatus] = useState<string | null>(null);
+  // When the question went out: the note under the box counts the seconds from here, for the presenter to narrate over a slow answer.
+  const [askedAt, setAskedAt] = useState<number | null>(null);
+  const waited = useWaited(phase === "asking" ? askedAt : null);
   const [answer, setAnswer] = useState<GenieAnswer | null>(held.answer);
   const [error, setError] = useState<string | null>(held.error);
   // Where the answer is seen: the table (the panel is wide), or the map (the panel is a column over it). The presenter chooses; an answer never flips the view by itself.
@@ -102,6 +117,7 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
   // question before it; any other question opens a new one.
   async function submit(text = question, follows?: string) {
     const conversationId = follows && held.opener === follows ? held.conversationId ?? undefined : undefined;
+    setAskedAt(Date.now());
     setPhase("asking");
     setStatus(null);
     setError(null);
@@ -199,8 +215,8 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
           </div>
         )}
         {phase === "asking" && (
-          <p className="engine-note" role="status">
-            {status ? statusText(status) : "Sending the question"}…
+          <p className="engine-note" role="status" aria-live="off">
+            {waitingNote(status ? statusText(status) : null, waited)}
           </p>
         )}
         {error && (

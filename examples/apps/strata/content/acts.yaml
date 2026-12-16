@@ -830,7 +830,7 @@ acts:
             facts: [{ v: "1", l: "AppKit plugin" }, { v: "SSE", l: "answer stream" }, { v: "1", l: "Genie space" }]
             docs: https://docs.databricks.com/genie-agents/conversation-api
             file: examples/apps/strata/server/index.ts
-            start: "genie({ spaces: { default: GENIE_SPACE_ID } })"
+            start: "genie({ spaces: { default: GENIE_SPACE_ID }, timeout: GENIE_TIMEOUT_MS })"
             lang: typescript
           - target: gbx-raster
             tab: Raster functions
@@ -899,5 +899,5 @@ acts:
             facts: [{ v: "routing", l: "by cost" }, { v: "guardrails", l: "on requests" }]
             docs: https://docs.databricks.com/unity-gateway/index
             file: examples/notebooks/strata/lakeflow/genie/_space.py
-            start: "def instructions(s, scale=False, gbx_schema=None):"
+            start: "def instructions(s, scale=False):"
             lang: python

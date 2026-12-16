@@ -808,7 +808,7 @@ acts:
         title: Ask across every asset class
         label: "Genie"
         seconds: 105
-        functions: [st_intersects]
+        functions: [st_intersects, gbx_rst_fromfile, gbx_rst_samplepoints]
         explainer: agent-genie
         panel: agent-panel
         layout: wide

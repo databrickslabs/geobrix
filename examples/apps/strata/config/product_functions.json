@@ -24,7 +24,7 @@
     "st_makeenvelope": "https://postgis.net/docs/ST_MakeEnvelope.html",
     "st_makevalid": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions",
     "st_point": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions",
-    "st_setsrid": "https://postgis.net/docs/ST_SetSRID.html",
+    "st_setsrid": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions",
     "st_simplify": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions",
     "st_transform": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions",
     "st_union_agg": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions",

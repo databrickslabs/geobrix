@@ -247,7 +247,7 @@ Zerobus writes each reading straight into a Delta table. A SELECT with colon pat
 
 Strata serves the same map from a Volume archive, a SQL warehouse, Lakehouse//RT (Public Preview) or Lakebase, and times each one. All of them read one copy of the governed tables.
 
-<LoopVideo clip="engine-compare" />
+<StepShot topic="engines" label="Engine tiles" />
 
 <StepGallery topic="engines">
 <StepCard label="One copy">
@@ -265,12 +265,12 @@ The schema each engine reads: tiles and lookups by key, reports, and synced copi
 The app runs as its own service principal and reads each map tile from a Volume archive or from an engine.
 
 </StepCard>
-<StepCard label="Engine compare">
+<StepCard label="Engine compare" clip="engine-compare">
 
 One area answered on each engine: a full report on the warehouse, lookups on Lakehouse//RT (Public Preview) and a PostGIS count on Lakebase.
 
 </StepCard>
-<StepCard label="Engine tiles">
+<StepCard label="Engine tiles" noImage>
 
 The same map served by the Volume archive, the SQL warehouse, Lakehouse//RT (Public Preview) or Lakebase, switched from the footer.
 
@@ -299,7 +299,7 @@ In Strata, a Genie space answers plain-language questions about the whole basin,
 
 <StepShot topic="agent" label="Genie" />
 
-Genie reads pixels as well as rows. The space serves <Fact of="breadth.genieFunctions" /> functions of the app and <Fact of="breadth.genieGeobrix" /> GeoBrix raster functions, so a question about terrain or imagery runs in SQL on a warehouse. In all, <Fact of="breadth.ucFunctions" /> GeoBrix functions install as [Unity Catalog functions](../api/uc-functions), <Fact of="breadth.ucRaster" /> of them raster, and any agent or tool can call them.
+Genie reads pixels as well as rows. The space serves <Fact of="breadth.genieFunctions" /> functions of the app and <Fact of="breadth.genieGeobrix" /> GeoBrix raster functions, `gbx_rst_fromfile` and `gbx_rst_samplepoints`. A question about terrain or imagery then runs in SQL on a warehouse. In all, <Fact of="breadth.ucFunctions" /> GeoBrix functions install as [Unity Catalog functions](../api/uc-functions), <Fact of="breadth.ucRaster" /> of them raster, and any agent or tool can call them.
 
 <Diagram name="agent-wiring" />
 
@@ -320,7 +320,7 @@ The Agent is Genie over governed tables with GeoBrix raster functions one call a
 
 The bundle seeds the [Genie space](https://docs.databricks.com/aws/en/genie/) over the serving tables and their comments. GeoBrix Python helpers build and apply the space; see [Genie](../api/genie).
 
-GeoBrix raster functions installed as [Unity Catalog functions](../api/uc-functions) are attached to the space as tools, and any other agent can call them the same way.
+GeoBrix raster functions installed as [Unity Catalog functions](../api/uc-functions) are attached to the space as tools, and any other agent can call them the same way. The list below also holds the raster functions that the app's own functions call.
 
 <TopicCalls topic="agent" />
 

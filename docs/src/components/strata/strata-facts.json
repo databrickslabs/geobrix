@@ -526,7 +526,7 @@
         {
           "name": "st_setsrid",
           "side": "databricks",
-          "href": "https://postgis.net/docs/ST_SetSRID.html"
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
         },
         {
           "name": "st_simplify",
@@ -739,7 +739,7 @@
         {
           "name": "st_setsrid",
           "side": "databricks",
-          "href": "https://postgis.net/docs/ST_SetSRID.html"
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
         },
         {
           "name": "st_transform",
@@ -804,6 +804,11 @@
           "name": "gbx_rst_pixelwidth",
           "side": "geobrix",
           "to": "/docs/api/raster-functions#rst_pixelwidth"
+        },
+        {
+          "name": "gbx_rst_samplepoints",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_samplepoints"
         },
         {
           "name": "gbx_rst_stats_partial",

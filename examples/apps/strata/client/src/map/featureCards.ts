@@ -193,6 +193,17 @@ export function rasterCard(def: string): FeatureCard | null {
   return { layer: def, title, rows: about ? [{ l: "Shows", v: about }] : [] };
 }
 
+/** What the mouse is over: its card, and whether the card is the picture's own (a raster says what it shows, it is not a thing on the map). */
+export interface CardFound {
+  card: FeatureCard;
+  raster?: boolean;
+}
+
+/** The card a hover shows: a raster covers the whole map, so its card waits for a click and a hover over a picture says nothing. */
+export function hoverCardOf(f: CardFound | null): FeatureCard | null {
+  return f && !f.raster ? f.card : null;
+}
+
 /** A screened cell of the basin: where it is, how many of the eight classes of asset it holds, and which. */
 export function cellCard(props: Props): FeatureCard {
   const p = props ?? {};

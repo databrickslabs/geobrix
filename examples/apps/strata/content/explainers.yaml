@@ -237,10 +237,10 @@ ras-scale-change:
 
 ras-viewshed:
   headline: "What can see *the proposed pad*"
-  lead: Lease B, and the ground a structure on the proposed pad can be seen from, out to ten kilometres. Hover the shaded ground for the numbers, or the pad for what stands on it.
+  lead: Lease B, and the ground a structure on the proposed pad can be seen from, out to ten kilometres. Click the shaded ground for the numbers, or hover the pad for what stands on it.
   hood:
     why: "Shows what a proposed pad can be seen from, so visual impact and setbacks are checked before a permit goes in."
-    flow: { in: "The 10 m DEM of Lease B and a proposed pad: a 10 m structure, a 10 km radius.", runs: "The terrain tiles task (serverless): gbx_rst_viewshed marks the ground that can see the pad, 128 visible regions, and tiles it.", stored: "Viewshed PMTiles (178 KB) on the Volume, and the visible acres in a Delta table.", reaches: "The map reads the tiles from {tile sources}; a hover reads the pixel under the cursor, and the card is one row of viewshed_summary." }
+    flow: { in: "The 10 m DEM of Lease B and a proposed pad: a 10 m structure, a 10 km radius.", runs: "The terrain tiles task (serverless): gbx_rst_viewshed marks the ground that can see the pad, 128 visible regions, and tiles it.", stored: "Viewshed PMTiles (178 KB) on the Volume, and the visible acres in a Delta table.", reaches: "The map reads the tiles from {tile sources}; a click reads the pixel under the cursor, and the card is one row of viewshed_summary." }
     headline: "Viewshed from a point"
     sentence: "GeoBrix marks the ground a structure on the pad can be seen from, and the map shows it as tiles."
     side: geobrix

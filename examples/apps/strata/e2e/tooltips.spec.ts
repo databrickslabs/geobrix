@@ -232,24 +232,41 @@ test("a gauge says its reading and when it was read", async ({ page }) => {
   expect(w.errors).toEqual([]);
 });
 
-test("a raster layer says which layer it is, and what it shows", async ({ page }) => {
+/** A spot of the ras-change map with no vector feature on it (the wells, the pipelines and the new pads of the lease are drawn too): the raster on top is all there is. */
+async function plainRaster(page: Page): Promise<Pt> {
+  return page.evaluate(() => {
+    const m = (window as unknown as { __strataMap: any }).__strataMap; // eslint-disable-line @typescript-eslint/no-explicit-any
+    const vec = m.getStyle().layers.filter((l: { type: string; id: string }) => ["circle", "line", "fill"].includes(l.type) && l.id.startsWith("strata-")).map((l: { id: string }) => l.id);
+    for (let y = 200; y < 460; y += 12) for (let x = 400; x < 760; x += 12) if (m.queryRenderedFeatures([[x - 6, y - 6], [x + 16, y + 16]], { layers: vec }).length === 0) return { x, y };
+    return { x: 400, y: 200 };
+  });
+}
+
+test("a raster has no tooltip on hover; a click pins a card that says which layer it is, and what it shows", async ({ page }) => {
   const w = watch(page);
   await openApp(page, { hash: hashOf("ras-change"), query: "e2e=1" });
   await mapReady(page);
   const o = await origin(page);
-  // A spot with no vector feature on it (the wells, the pipelines and the new pads of the lease are drawn too): the raster on top answers.
-  const spot = await page.evaluate(() => {
-    const m = (window as unknown as { __strataMap: any }).__strataMap; // eslint-disable-line @typescript-eslint/no-explicit-any
-    const vec = m.getStyle().layers.filter((l: { type: string; id: string }) => ["circle", "line", "fill"].includes(l.type) && l.id.startsWith("strata-")).map((l: { id: string }) => l.id);
-    for (let y = 200; y < 460; y += 12) for (let x = 400; x < 760; x += 12) if (m.queryRenderedFeatures([x - 6, y - 6, x + 16, y + 16].length ? [[x - 6, y - 6], [x + 16, y + 16]] : [x, y], { layers: vec }).length === 0) return { x, y };
-    return { x: 400, y: 200 };
-  });
+  const spot = await plainRaster(page);
+  // The mouse moves over the picture: no tooltip follows it, and the cursor stays the plain one.
   await page.mouse.move(o.x + spot.x, o.y + spot.y);
-  await page.mouse.move(o.x + spot.x + 6, o.y + spot.y + 3, { steps: 2 });
-  await expect(tip(page).first()).toBeVisible();
-  await expect(tip(page).first().locator(".tip-title")).toHaveText(/^(Imagery|Hillshade|Slope over 10%)$/);
-  await expect(tip(page).first().locator("dt")).toHaveText("Shows");
-  await noNull(page);
+  await page.mouse.move(o.x + spot.x + 6, o.y + spot.y + 3, { steps: 4 });
+  await page.waitForTimeout(400);
+  await expect(tip(page)).toHaveCount(0);
+  await expect(popup(page)).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { __strataMap: { getCanvas(): HTMLElement } }).__strataMap.getCanvas().style.cursor)).not.toBe("pointer");
+  // A click pins the raster's card.
+  await page.mouse.click(o.x + spot.x + 6, o.y + spot.y + 3);
+  await expect(popup(page)).toBeVisible();
+  await expect(popup(page).locator(".tip-title")).toHaveText(/^(Imagery|Hillshade|Slope over 10%)$/);
+  await expect(popup(page).locator("dt")).toHaveText("Shows");
+  await noNull(page, popup(page));
+  // It stays while the mouse moves on over the picture, and nothing else shows beside it.
+  await page.mouse.move(o.x + spot.x + 30, o.y + spot.y + 12, { steps: 3 });
+  await expect(popup(page)).toBeVisible();
+  await expect(tip(page)).toHaveCount(0);
+  await popup(page).getByRole("button", { name: "Close" }).click();
+  await expect(popup(page)).toHaveCount(0);
   expect(w.errors).toEqual([]);
 });
 
@@ -318,6 +335,24 @@ for (const theme of THEMES) {
     await expect(popup(page)).toBeVisible();
     await page.locator(".theme-toggle").hover();
     await expect(page.locator("#strata-tip")).toHaveAttribute("data-open", "1");
+    const results = await new AxeBuilder({ page }).analyze();
+    const bad = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
+    expect(bad.map((v) => `${v.id} (${v.impact}): ${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
+    expect(w.errors).toEqual([]);
+  });
+}
+
+for (const theme of THEMES) {
+  test(`axe is clean with a pinned raster popup showing, ${theme} theme`, async ({ page }) => {
+    const w = watch(page);
+    await openApp(page, { theme, hash: hashOf("ras-change"), query: "e2e=1" });
+    await mapReady(page);
+    const o = await origin(page);
+    const spot = await plainRaster(page);
+    await page.mouse.move(o.x + spot.x - 4, o.y + spot.y - 4);
+    await page.mouse.click(o.x + spot.x, o.y + spot.y);
+    await expect(popup(page)).toBeVisible();
+    await expect(popup(page).locator("dt")).toHaveText("Shows");
     const results = await new AxeBuilder({ page }).analyze();
     const bad = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
     expect(bad.map((v) => `${v.id} (${v.impact}): ${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);

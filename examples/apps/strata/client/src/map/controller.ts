@@ -21,7 +21,7 @@ import { assetsGeoJson, ASSETS_SOURCE } from "./plumeAssets";
 import { archiveAlpha, insideRing, visibleAt, type AlphaTile } from "./viewshedSample";
 import { archiveUrl } from "./pmtilesSource";
 import { fallbackSetting } from "./engineState";
-import { answerCard, cellCard, DEF_OF_SOURCE_LAYER, defOfStyleLayer, gaugeCard, isCellSource, notVisibleCard, padCard, rasterCard, tileCard, viewshedCard, wellCard, type FeatureCard } from "./featureCards";
+import { answerCard, cellCard, DEF_OF_SOURCE_LAYER, defOfStyleLayer, gaugeCard, hoverCardOf, isCellSource, notVisibleCard, padCard, rasterCard, tileCard, viewshedCard, wellCard, type FeatureCard } from "./featureCards";
 import { liveCamera, zoomText } from "./liveCamera";
 import { anyPulsing, gaugeLayers, PULSE_MS, type GaugeFrame } from "./liveGauges";
 import { windowOutlines } from "./fixtureWindow";
@@ -901,12 +901,14 @@ export const createMapController: ControllerFactory = async (container, initial)
   // What is under the mouse: a deck.gl dot (a well, a gauge) first, else the top vector-tile feature. Once a frame at most.
   let events: FeatureEvents | null = null;
   const vectorLayers = (): string[] => styleIds.filter((id) => map.getLayer(id) && map.getLayer(id)!.type !== "raster");
-  /** What is under the mouse: its card, and what a click marks on the map for it (nothing for a layer that is a picture). */
+  /** What is under the mouse: its card, and what a click marks on the map for it (nothing for a layer that is a picture). A `raster` card is the picture's own: a click shows it, a hover does not. */
   interface Found {
     card: FeatureCard;
     selection: Selection | null;
+    raster?: boolean;
   }
   const found = (card: FeatureCard | null, selection: Selection | null = null): Found | null => (card ? { card, selection } : null);
+  const foundRaster = (card: FeatureCard | null): Found | null => (card ? { card, selection: null, raster: true } : null);
   const pointAt = (lon: number, lat: number) => ({ type: "Point", coordinates: [lon, lat] });
   function thingAt(point: MapPoint): Found | null | Promise<Found | null> {
     const hit = overlayOn ? overlay.pickObject({ x: point.x, y: point.y, radius: 6 }) : null;
@@ -948,8 +950,8 @@ export const createMapController: ControllerFactory = async (container, initial)
     // Over nothing but a picture: the name of the raster on top. The tiles are images, not values, so it says what they show.
     const rasters = styleIds.filter((id) => map.getLayer(id)?.type === "raster" && !id.endsWith("basemap"));
     const top = rasters[rasters.length - 1];
-    if (top && defOfStyleLayer(top) === "viewshed" && viewshedRow) return viewshedHover(point).then((card) => found(card));
-    return top ? found(rasterCard(defOfStyleLayer(top))) : null;
+    if (top && defOfStyleLayer(top) === "viewshed" && viewshedRow) return viewshedHover(point).then((card) => foundRaster(card));
+    return top ? foundRaster(rasterCard(defOfStyleLayer(top))) : null;
   }
   let hoverRaf = 0;
   let lastMove: MapPoint | null = null;
@@ -962,9 +964,11 @@ export const createMapController: ControllerFactory = async (container, initial)
       if (!events || !lastMove || drawing?.active) return;
       const at = lastMove;
       const here = thingAt(at);
+      // A picture's own card (a raster, the viewshed pixel) is for a click: a hover over it shows no tooltip and keeps the plain cursor.
       const show = (f: Found | null) => {
-        map.getCanvas().style.cursor = f ? "pointer" : "";
-        events?.hover(f?.card ?? null, at);
+        const card = hoverCardOf(f);
+        map.getCanvas().style.cursor = card ? "pointer" : "";
+        events?.hover(card, at);
       };
       // A card that needs the pixel under the cursor arrives after it is read; it is shown only if the mouse is still where it was asked.
       if (here instanceof Promise) void here.then((f) => lastMove === at && show(f));

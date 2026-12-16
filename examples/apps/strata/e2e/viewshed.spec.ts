@@ -56,7 +56,7 @@ test("the whole analysis ring is in view, over relief that reaches past it: no e
   expect(n).toBeGreaterThan(lat + dlat);
 });
 
-test("the tooltip follows the pixel: seen from the pad on the shaded ground, not visible on clear ground inside the ring, nothing outside it", async ({ page }) => {
+test("a click reads the pixel: seen from the pad on the shaded ground, not visible on clear ground inside the ring, nothing outside it; a hover shows no tooltip", async ({ page }) => {
   await open(page);
   const lon = Number(row.pad_lon), lat = Number(row.pad_lat), km = Number(row.radius_km);
   // Scan the map for a point of each kind, with the page's own reading of the tile under it.
@@ -71,7 +71,8 @@ test("the tooltip follows the pixel: seen from the pad on the shaded ground, not
           const ll = w.__strataMap.unproject([x, y]);
           const km = Math.hypot((ll.lng - plon) * 111.32 * Math.cos((plat * Math.PI) / 180), (ll.lat - plat) * 110.574);
           if (km > radius + 1) {
-            out.outside ??= { x: r.left + x, y: r.top + y };
+            // A point of the picture itself: not under a control or a card drawn over the map.
+            if (!out.outside && document.elementFromPoint(r.left + x, r.top + y)?.classList.contains("maplibregl-canvas")) out.outside = { x: r.left + x, y: r.top + y };
             continue;
           }
           if (km > radius - 0.5) continue;
@@ -90,15 +91,26 @@ test("the tooltip follows the pixel: seen from the pad on the shaded ground, not
     await page.mouse.move(p.x + 6, p.y + 6);
     await page.mouse.move(p.x, p.y);
   };
+  const click = async (p: { x: number; y: number }) => {
+    await hover(p);
+    await page.mouse.click(p.x, p.y);
+  };
+  // The ground is a picture: a hover over it says nothing, on shaded and on clear ground alike.
   await hover(found.visible!);
-  await expect(page.locator(".map-tip[data-layer='viewshed']")).toContainText("Seen from the pad");
+  await page.waitForTimeout(500);
+  await expect(page.locator(".map-tip:not(.map-popup)")).toHaveCount(0);
   await hover(found.clear!);
-  await expect(page.locator(".map-tip[data-layer='viewshed']")).toContainText("Not visible from the pad");
-  await expect(page.locator(".map-tip[data-layer='viewshed']")).not.toContainText("Seen from the pad");
+  await page.waitForTimeout(500);
+  await expect(page.locator(".map-tip:not(.map-popup)")).toHaveCount(0);
+  await click(found.visible!);
+  await expect(page.locator(".map-popup[data-layer='viewshed']")).toContainText("Seen from the pad");
+  await click(found.clear!);
+  await expect(page.locator(".map-popup[data-layer='viewshed']")).toContainText("Not visible from the pad");
+  await expect(page.locator(".map-popup[data-layer='viewshed']")).not.toContainText("Seen from the pad");
   if (found.outside) {
-    await hover(found.outside);
+    await click(found.outside);
     await page.waitForTimeout(500);
-    await expect(page.locator(".map-tip[data-layer='viewshed']")).toHaveCount(0);
+    await expect(page.locator(".map-popup")).toHaveCount(0);
   }
 });
 

@@ -1,6 +1,7 @@
 // The Genie Agent, docked in the map as in most map apps: a pill at the bottom of every step with the map in view, open by itself on the Agent topic's Genie
 // step. `/` or a click opens it; – and × minimize it, and nothing is lost. It is placed in the room the caption, the legend and the map's switch leave
 // (dockSlot.ts), read from their boxes after every render and on a resize.
+import type { KeyboardEvent } from "react";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Bounds } from "../map/answerPlaces";
 import type { askGenie } from "../queries/genie";
@@ -106,11 +107,15 @@ export function GenieDock({ stepId, request, title, visible, onMap = null, outsi
     setRefocus(true);
     genieDock.setOpen(request, false);
   };
+  // Escape is the way out of the box: while the textarea has the focus the clicker's keys are the typist's, so the keyboard has no other.
+  const onKey = (e: KeyboardEvent<HTMLElement>) => {
+    if (e.key === "Escape" && !e.defaultPrevented) minimize();
+  };
   if (!visible) return null;
   // `bottom` is the lift above an obstacle the band could not clear; the open dock is held to the height that leaves it under the stage's top margin.
   const style = slot ? { left: slot.left, width: slot.width, bottom: slot.bottom, ...(open ? { maxHeight: slot.height } : {}), transform: "none" } : undefined;
   return (
-    <section ref={root} className="genie-dock" role="region" aria-label="Genie Agent" data-state={open ? "open" : "min"} style={style}>
+    <section ref={root} className="genie-dock" role="region" aria-label="Genie Agent" data-state={open ? "open" : "min"} style={style} onKeyDown={open ? onKey : undefined}>
       {open ? (
         <>
           <header className="genie-head">

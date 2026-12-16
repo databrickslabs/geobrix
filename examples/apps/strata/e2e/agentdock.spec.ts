@@ -43,6 +43,15 @@ test("/ opens the dock with the box in focus; – and × minimize with the quest
   await page.keyboard.press("/");
   await expect(dock(page)).toHaveAttribute("data-state", "open");
   await expect(page.locator(".genie-dock textarea")).toBeFocused();
+  // Escape is the way out of the box: back on the pill, and the clicker's keys walk the talk again.
+  await page.keyboard.press("Escape");
+  await expect(dock(page)).toHaveAttribute("data-state", "min");
+  await expect(page.locator(".genie-pill")).toBeFocused();
+  await press(page, "ArrowRight");
+  await expect(page.locator(".app")).toHaveAttribute("data-step", /^(?!reg-zoom$).+/);
+  await go(page, "reg-zoom");
+  await page.keyboard.press("/");
+  await expect(dock(page)).toHaveAttribute("data-state", "open");
   await page.locator(".genie-dock textarea").fill("Which wells sit near a pipeline?");
   await page.getByRole("button", { name: "Minimize the Genie Agent" }).click();
   await expect(dock(page)).toHaveAttribute("data-state", "min");

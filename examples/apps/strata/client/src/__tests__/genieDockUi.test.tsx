@@ -63,6 +63,17 @@ describe("minimized", () => {
 });
 
 describe("open", () => {
+  test("Escape in the box minimizes the dock and puts the focus on the pill", async () => {
+    mount(<GenieDock stepId="reg-zoom" request={3} title="T" visible />);
+    await click(container.querySelector("button.genie-pill"));
+    const box = container.querySelector<HTMLTextAreaElement>(".genie-dock textarea")!;
+    expect(document.activeElement).toBe(box);
+    await act(async () => void box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    await flush();
+    expect(dock()!.getAttribute("data-state")).toBe("min");
+    expect(document.activeElement).toBe(container.querySelector(".genie-pill"));
+  });
+
   test("the tooltips of the pill, minimize and close are a title line and a body line", async () => {
     const tips = () => [...container.querySelectorAll<HTMLElement>("[data-tip]")].map((el) => el.getAttribute("data-tip")!);
     mount(<GenieDock stepId="reg-zoom" request={3} title="T" visible />);

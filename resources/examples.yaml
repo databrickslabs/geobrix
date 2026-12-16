@@ -255,7 +255,7 @@ series:
     links: [installation, api/execution-tiers]
 
   - id: strata-app
-    title: "Strata App: deploy, run and present the Strata showcase"
+    title: "Strata App: deploy, run and present"
     path: examples/apps/strata
     docs_page: examples/strata-app
     type: app
@@ -265,6 +265,7 @@ series:
     run:
       - Run the Strata Lakeflow bundle so that its tables exist.
       - Copy `databricks.env.example` to `databricks.env` and fill in your values.
+      - Build the drawer sources with `pnpm --dir examples/apps/strata install && pnpm --dir examples/apps/strata extract`.
       - Deploy the app with the bundle in `examples/apps/strata`, or let the Lakeflow bundle's `run` target deploy it.
     compute: A Databricks App and a SQL warehouse.
     tier: bronze

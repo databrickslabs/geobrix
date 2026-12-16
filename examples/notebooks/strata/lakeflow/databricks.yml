@@ -2700,3 +2700,4 @@ targets:
       include:
         - ../../../apps/strata/client/src/generated/sources.json
         - ../../../apps/strata/client/src/generated/functions.json
+        - ../../../apps/strata/client/src/generated/breadth.json

@@ -31,6 +31,9 @@ import { atDestination, destinationTiles, Flight, holdsFor, type Destination } f
 import { mapTileView, releaseTileView, setTileView } from "./tilePriority";
 import { telemetry } from "./telemetry";
 import { cellSelection, deckSelection, selectionData, selectionLayers, selectionOff, SELECT_LAYERS, SELECT_SOURCE, tileSelection, type Selection } from "./highlight";
+import type { MapFocus } from "../agent/answerOnMap";
+import type { Bounds } from "./answerPlaces";
+import { FOCUS_PREFIX, FOCUS_SOURCE, focusPlan } from "./focus";
 
 /** What the map stage needs from the map: a seam, so a test can stand in a fake. */
 /** What the draw tool shows on the map, and where its mouse events go while it is on. */
@@ -83,6 +86,10 @@ export interface MapController {
   setPickedCell?(cellId: string | null): void;
   /** The thing a pinned popup is about, marked on the map (null takes the mark away); a fake may leave it out. */
   setSelection?(selection: Selection | null): void;
+  /** The focus of the Genie Agent's answer on a layer the step draws (null takes it away): the rest of the layer dimmed, the features it names marked. A fake may leave it out. */
+  setFocus?(focus: MapFocus | null): void;
+  /** The box the camera shows now, as [west, south, east, north]; a fake may leave it out. */
+  viewBounds?(): Bounds | null;
   /** Where the swipe handle is, as a share of the map's width from the left: the older flight shows to its left. A fake may leave it out. */
   setCompareSplit?(split: number): void;
   /** Reloads every tile source with the URLs of the cache epoch now; returns how many. A fake may leave it out. */
@@ -650,6 +657,7 @@ export const createMapController: ControllerFactory = async (container, initial)
     container.dataset.hiddenParts = hiddenStyle.filter((id) => id.startsWith("deck:")).join(",");
     easeTerrain();
     syncSelection();
+    syncFocus();
     render();
   }
   let changeById = new Map<string, ChangeRow>();
@@ -710,6 +718,41 @@ export const createMapController: ControllerFactory = async (container, initial)
     mark();
   }
 
+  // The focus of the Genie Agent's answer: paints of the layer's own style layers dimmed (and put back as they were), a copy of the named features and the
+  // highlight over them. Made again after every draw that makes the layers again (a step, a theme), and taken off before the layers it reads go.
+  let focus: MapFocus | null = null;
+  let focusShown: { focus: MapFocus; theme: MapTheme } | null = null;
+  let focusDimmed: { id: string; prop: string; was: unknown }[] = [];
+  function removeFocusLayers(): void {
+    for (const d of focusDimmed) if (map.getLayer(d.id)) map.setPaintProperty(d.id, d.prop as never, d.was as never);
+    focusDimmed = [];
+    for (const l of map.getStyle()?.layers ?? []) if (l.id.startsWith(FOCUS_PREFIX)) map.removeLayer(l.id);
+    if (map.getSource(FOCUS_SOURCE)) map.removeSource(FOCUS_SOURCE);
+    focusShown = null;
+    delete container.dataset.focus;
+  }
+  function syncFocus(): void {
+    if (!loaded) return;
+    if (focusShown && focusShown.focus === focus && focusShown.theme === drawTheme) return;
+    removeFocusLayers();
+    const plan = focus ? focusPlan(focus, drawTheme, (id) => (map.getLayer(id) ? map.getFilter(id) : undefined)) : null;
+    // A focus on a layer whose style layers are not on the map yet waits: the draw that adds them comes back here (applyHidden).
+    if (!focus || !plan || !plan.dim.every((d) => map.getLayer(d.id))) return mark();
+    for (const d of plan.dim) {
+      focusDimmed.push({ id: d.id, prop: d.prop, was: map.getPaintProperty(d.id, d.prop as never) });
+      map.setPaintProperty(d.id, d.prop as never, d.value as never);
+    }
+    if (plan.data) map.addSource(FOCUS_SOURCE, { type: "geojson", data: plan.data } as never);
+    for (const l of plan.add) {
+      // `before` is a hint of ours (a line's band goes under the line), as for the selection.
+      const { before, ...spec } = l as { before?: string[] } & Record<string, unknown>;
+      map.addLayer(spec as never, before?.find((id) => map.getLayer(id)));
+    }
+    focusShown = { focus, theme: drawTheme };
+    container.dataset.focus = `${focus.layer}:${focus.ids.length}`;
+    mark();
+  }
+
   // A fixture run (a tileset that is a sample window): the tiles it holds, outlined faintly. A whole archive has no window, so nothing is drawn for it.
   const WINDOW_SOURCE = "strata-fixture-window";
   let windowInfos: TilesetInfo[] = [];
@@ -758,6 +801,7 @@ export const createMapController: ControllerFactory = async (container, initial)
     if (wantIds.join("|") !== styleIds.join("|") || styleTheme !== theme || stale.length > 0) {
       // The mark is taken off first (it may read a source that goes) and put on again over the new layers, in the colours of the theme.
       removeSelectionLayers();
+      removeFocusLayers();
       for (const id of styleIds) if (map.getLayer(id)) map.removeLayer(id);
       if (stale.length > 0 && terrainOn) {
         // The ground is lifted by a source that goes: it is put down, and lifted again below when the step wants it.
@@ -880,6 +924,7 @@ export const createMapController: ControllerFactory = async (container, initial)
     if (!map.getLayer("strata-lease_wells") || !aoi?.length) return;
     const poly = { type: "MultiPolygon", coordinates: aoi.map((ring) => [[...ring, ring[0]]]) };
     map.setFilter("strata-lease_wells", ["all", ["==", ["geometry-type"], "Point"], ["within", poly as never]] as never);
+    if (focus?.layer === "lease_wells") focusShown = null;
   }
 
   // The draw tool: the map's mouse events go to it while it is on.
@@ -1165,6 +1210,14 @@ export const createMapController: ControllerFactory = async (container, initial)
     setSelection(next) {
       selection = next;
       syncSelection();
+    },
+    setFocus(next) {
+      focus = next;
+      syncFocus();
+    },
+    viewBounds() {
+      const b = map.getBounds();
+      return [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
     },
     setCompareSplit(split) {
       cmpSplit = Math.min(1, Math.max(0, split));

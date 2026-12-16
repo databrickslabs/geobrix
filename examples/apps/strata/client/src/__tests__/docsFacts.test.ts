@@ -89,7 +89,7 @@ describe("the facts of the Strata docs pages", () => {
       expect(c.poster).toBe(CLIPS.find((x) => x.id === c.id)!.poster ? `/img/strata/posters/${c.id}.webp` : s.image);
       expect(c.src).toBe(`/media/strata/${c.id}.webm`);
     }
-    expect(facts.clips.map((c) => c.id)).toEqual(["basin-to-pad", "3d-terrain", "change", "methane", "replay", "engine-compare", "overview-build", "agent-answer", "screening"]);
+    expect(facts.clips.map((c) => c.id)).toEqual(["basin-to-pad", "complex-polygon", "3d-terrain", "change", "methane", "replay", "engine-compare", "overview-build", "agent-answer", "screening"]);
     expect(facts.diagrams.map((d) => d.name)).toEqual(["overview", "pipeline", "agent-wiring"]);
     expect(facts.hero.image).toBe("/img/strata/hero.webp");
     for (const d of facts.diagrams) {

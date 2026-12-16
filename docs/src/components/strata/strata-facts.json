@@ -934,6 +934,16 @@
       "height": 720
     },
     {
+      "id": "complex-polygon",
+      "topic": "registration",
+      "label": "Complex polygon",
+      "src": "/media/strata/complex-polygon.webm",
+      "poster": "/img/strata/registration/complex-polygon.webp",
+      "alt": "Two parcels of public land are clicked on the map of New Mexico: Cibola National Forest is outlined with its card, then the dissolved BLM surface polygon, the largest, is outlined across the whole state",
+      "width": 1280,
+      "height": 720
+    },
+    {
       "id": "3d-terrain",
       "topic": "raster",
       "label": "3D terrain",

@@ -93,6 +93,11 @@ async function teaserChecks(browser) {
     await page.close();
   }
   {
+    const { page } = await open(browser, `${TEASER}?topic=registration`);
+    check((await page.locator(`${PANEL} [data-strata-card="Complex polygon"] [data-strata-clip="complex-polygon"]`).count()) === 1, 'the Complex polygon card holds its clip');
+    await page.close();
+  }
+  {
     const { page } = await open(browser, `${TEASER}?topic=engines`);
     check((await page.locator(`${PANEL} > [data-strata-clip="engine-compare"]`).count()) === 1, 'the Engines tab opens on the engine-compare clip');
     check((await page.locator(`${PANEL} [data-strata-card="Engine compare"] img`).count()) === 1 && (await page.locator(`${PANEL} [data-strata-card="Engine compare"] [data-strata-clip]`).count()) === 0, 'the Engine compare card shows its still, as its clip leads the tab');

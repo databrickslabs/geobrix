@@ -321,6 +321,73 @@ const AFTER = {
   },
 };
 
+
+/**
+ * A pixel inside the polygon of public land called `name`, found from the features the map draws (the tiles' own geometry): the pixel of a grid, in
+ * `area` (x0, y0, x1, y1 of the map, clear of the panels), whose top feature is that one and whose nearest other feature is the farthest, so a click
+ * there cannot land on a neighbour. A pixel under a card of the page is not offered.
+ */
+async function insidePolygon(page, name, area) {
+  const hit = await page.evaluate(
+    ({ name, area }) => {
+      const m = window.__strataMap;
+      const host = document.querySelector(".map-layer.is-visible .map-canvas").getBoundingClientRect();
+      const step = 6;
+      const cols = Math.ceil(m.getCanvas().clientWidth / step);
+      const rows = Math.ceil(m.getCanvas().clientHeight / step);
+      const at = (i, j) => m.queryRenderedFeatures([i * step + step / 2, j * step + step / 2], { layers: ["strata-surface-fill"] })[0]?.properties.name ?? null;
+      const grid = [];
+      for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) grid.push(at(i, j));
+      const free = (x, y) => !!document.elementFromPoint(host.left + x, host.top + y)?.closest(".map-canvas");
+      let best = null;
+      for (let j = 0; j < rows; j++) {
+        for (let i = 0; i < cols; i++) {
+          const x = i * step + step / 2;
+          const y = j * step + step / 2;
+          if (grid[j * cols + i] !== name || x < area[0] || x > area[2] || y < area[1] || y > area[3] || !free(x, y)) continue;
+          // The distance, in cells, to the nearest cell that is another feature (or none).
+          let d = 1;
+          for (let found = false; !found && d <= 25; d++) {
+            for (let dj = -d; dj <= d && !found; dj++) {
+              for (let di = -d; di <= d && !found; di++) {
+                if (Math.max(Math.abs(di), Math.abs(dj)) !== d) continue;
+                const ii = i + di;
+                const jj = j + dj;
+                if (ii < 0 || jj < 0 || ii >= cols || jj >= rows || grid[jj * cols + ii] !== name) found = true;
+              }
+            }
+          }
+          if (!best || d > best.d) best = { x, y, d };
+        }
+      }
+      return best;
+    },
+    { name, area },
+  );
+  if (!hit || hit.d < 3) throw new Error(`no pixel well inside the polygon "${name}" in view (${JSON.stringify(hit)})`);
+  return hit;
+}
+
+/** Clicks a pixel of the map (container pixels) as a hand would, and holds until the popup that pins says `name` and the map marks that feature. */
+async function pickPolygon(page, at, name, ms) {
+  const o = await page.evaluate(() => {
+    const r = document.querySelector(".map-layer.is-visible .map-canvas").getBoundingClientRect();
+    return { x: r.left, y: r.top };
+  });
+  await page.mouse.move(o.x + at.x, o.y + at.y, { steps: Math.max(1, Math.round(ms / 40)) });
+  await page.waitForTimeout(250);
+  await page.mouse.click(o.x + at.x, o.y + at.y);
+  const title = page.locator(".map-popup .tip-title");
+  await title.waitFor({ timeout: 5000 });
+  const said = ((await title.innerText()) ?? "").trim();
+  if (said.toLowerCase() !== name.toLowerCase()) throw new Error(`the popup says "${said}", not "${name}"`);
+  await page.waitForFunction((n) => (document.querySelector(".map-layer.is-visible .map-surface")?.getAttribute("data-selection") ?? "").includes(`name=${n},`), name, { timeout: 5000 });
+}
+
+/** The two parcels of public land the Complex polygon clip picks: a national forest, then the dissolved BLM polygon of New Mexico. */
+const CIBOLA = "Cibola National Forest";
+const BLM = "BLM surface, New Mexico (dissolved)";
+
 /** Each clip: which step it opens on (its own, or the one before), what is set up off camera, and what happens on camera. */
 const MOMENTS = {
   "basin-to-pad": {
@@ -335,6 +402,21 @@ const MOMENTS = {
       await page.evaluate((v) => window.__strataMap.easeTo({ center: v.center, zoom: v.zoom, duration: 5000 }), view);
       await page.waitForTimeout(5200);
       await still(page);
+    },
+  },
+  // The step's own view, then two clicks on the public land: a national forest, then the dissolved BLM polygon (the one the card counts the vertices of).
+  // Each click pins its popup and marks the whole feature; the points are found from the drawn features, not typed.
+  "complex-polygon": {
+    setup: async (page) => ({
+      cibola: await insidePolygon(page, CIBOLA, [360, 110, 1480, 700]),
+      blm: await insidePolygon(page, BLM, [950, 250, 1480, 700]),
+    }),
+    act: async (page, at) => {
+      await page.waitForTimeout(1400);
+      await pickPolygon(page, at.cibola, CIBOLA, 700);
+      await page.waitForTimeout(2300);
+      await pickPolygon(page, at.blm, BLM, 900);
+      await page.waitForTimeout(2800);
     },
   },
   "3d-terrain": {

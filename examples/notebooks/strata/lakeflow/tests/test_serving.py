@@ -289,7 +289,7 @@ def test_the_grants_cover_every_table_and_function_the_app_reads():
             continue
         names |= set(re.findall(r"schema(?: \|\| '|\})\.([a-z][a-z0-9_]+)", f.read_text()))
     names -= {"tiles"}  # the tile route reads the view through its own query, granted as a table
-    granted = set(S.READ_TABLES) | set(S.FUNCTIONS) | set(T.SCALE_TABLES) | set(T.SCALE_FUNCTIONS)
+    granted = set(S.READ_TABLES) | set(S.OPTIONAL_TABLES) | set(S.FUNCTIONS) | set(T.SCALE_TABLES) | set(T.SCALE_FUNCTIONS)
     assert names and names - granted == set(), sorted(names - granted)
 
 

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -149,7 +150,9 @@ def emit_fixtures(profile: str, warehouse: str, schema: str) -> None:
     wells and pads within 1 km of the strongest plume, and the 1 km line round its outline. No operator or asset name is selected."""
     q = ROOT / "fixtures" / "queries"
     for name in ("emit_plumes_meta", "emit_plume_assets", "emit_plume_ring"):
-        sql = (ROOT / "config" / "queries" / f"{name}.sql").read_text().replace("{{strata_schema}}", schema)
+        sql = (ROOT / "config" / "queries" / f"{name}.sql").read_text()
+        sql = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
+        sql = re.sub(r"IDENTIFIER\(:strata_schema \|\| '\.(\w+)'\)", lambda m: f"{schema}.{m.group(1)}", sql)
         rows = run(profile, warehouse, sql, typed=True)
         assert "operator" not in json.dumps(rows).lower() and "asset_name" not in json.dumps(rows).lower(), f"{name} carries a name"
         (q / f"{name}.json").write_text(json.dumps(rows, indent=1) + "\n")

@@ -4,4 +4,4 @@
 -- Parameters:
 --   strata_schema  STRING  the catalog.schema that holds the Strata tables (added by the app)
 SELECT emit_id, max_conc_ppmm, wells_near, active_wells_near, pads_near, nearest_well_m, wind_speed_ms
-FROM {{strata_schema}}.emit_plumes
+FROM IDENTIFIER(:strata_schema || '.emit_plumes')

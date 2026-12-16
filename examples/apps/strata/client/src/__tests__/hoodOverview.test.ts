@@ -24,7 +24,8 @@ const manifest = (JSON.parse(readFileSync(resolve(REPO, "python/geobrix/src/data
 const products = Object.keys((JSON.parse(readFileSync(resolve(APP, "config/product_functions.json"), "utf8")) as { functions: Record<string, string> }).functions);
 const steps = acts.flatMap((a) => a.steps).filter((s: Step) => s.kind !== "architecture");
 /** A step whose data work calls no function of GeoBrix or of the product, so its overview names none: it reads tables the scale job wrote. */
-const NO_FUNCTIONS = new Set(["architecture-scale"]);
+// A step that calls nothing itself: the scale architecture, and the Sources step, which names where each dataset comes from.
+const NO_FUNCTIONS = new Set(["architecture-scale", "reg-sources"]);
 
 describe("the overview of every map and panel step", () => {
   test.each(steps.map((s) => [s.id, s] as const))("%s says why and the step end to end, with figures", (_id, s) => {

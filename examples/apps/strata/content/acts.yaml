@@ -123,7 +123,6 @@ acts:
         label: "Sources"
         seconds: 30
         skim: true
-        functions: [st_transform]
         explainer: reg-sources
         panel: sources-panel
         layout: wide

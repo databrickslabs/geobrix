@@ -92,7 +92,7 @@ The Agent step shows a row of question chips over the box: one click puts the qu
   Shows: Two GeoBrix raster UC functions over every active well, gbx_rst_fromfile and gbx_rst_samplepoints, then a second read at the raster's own pixel size for the shortlist.
 - **Q11, Raster files we hold**, 18-20 s: Which raster files do we have, what does each one cover, and at what pixel size and CRS?
   Shows: The registry of raster files, with each file's kind, footprint, pixel size and CRS.
-- **Q12, Best cells in Loving and Ward** (scale tier only), 12-15 s: Across Loving and Ward counties, which lease-sized cells hit the most asset classes?
+- **Q12, Best cells in Loving and Ward** (scale tier only), 20-23 s: Across Loving and Ward counties, which lease-sized cells hit the most asset classes?
   Shows: The scale tier. The scale_screened function ranks lease-sized cells by how many asset classes each one holds.
 
 ## Recovery

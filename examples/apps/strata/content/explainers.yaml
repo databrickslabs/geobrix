@@ -525,7 +525,7 @@ agent-genie:
       label: Best cells in Loving and Ward
       text: Across Loving and Ward counties, which lease-sized cells hit the most asset classes?
       shows: The scale tier. The scale_screened function ranks lease-sized cells by how many asset classes each one holds.
-      typical: 12-15 s
+      typical: 20-23 s
       tier: scale
   claims:
     - text: Genie lets users ask data questions in natural language, with answers grounded in the organization's data and governed through Unity Catalog.

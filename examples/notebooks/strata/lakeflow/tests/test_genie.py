@@ -206,6 +206,12 @@ def test_the_instructions_forbid_grouping_a_geometry_and_say_what_the_steep_func
         assert kind in text.split("rasters (one row for each raster file of every kind")[1][:600]
 
 
+def test_the_instructions_keep_the_rows_a_lookup_has_no_match_for():
+    # the ten highest wells once dropped the highest (in no watershed) by inner-joining the watershed before the ranking
+    text = SP.instructions(S)
+    assert "rank or list first and add the attribute with a LEFT JOIN" in text and "never INNER JOIN the lookup, or filter on its columns, before the ranking" in text
+
+
 def test_the_instructions_say_how_to_compare_areas_in_one_table():
     # a comparison of two leases once wrote Lease A's columns with MAX(CASE ...) and no test of the lease: both leases then showed the largest value of the two
     text = SP.instructions(S)

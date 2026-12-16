@@ -777,7 +777,7 @@
           "label": "Genie",
           "slug": "genie",
           "title": "Ask across every asset class",
-          "kind": "panel",
+          "kind": "map",
           "image": "/img/strata/agent/genie.webp",
           "alt": "The Strata app, Agent · Genie: Ask across every asset class",
           "width": 1920,
@@ -1020,7 +1020,7 @@
       "label": "Genie",
       "src": "/media/strata/agent-answer.webm",
       "poster": "/img/strata/posters/agent-answer.webp",
-      "alt": "A question about the whole basin is clicked and Genie answers in plain language, then Show on map draws the lease-sized cells it names across Loving and Ward",
+      "alt": "A question about the whole basin is clicked in the Genie Agent, and its answer draws the lease-sized cells it names across Loving and Ward, with no other click",
       "width": 1280,
       "height": 720
     },

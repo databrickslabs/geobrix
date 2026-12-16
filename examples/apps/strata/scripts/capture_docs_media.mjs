@@ -27,7 +27,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { chromium } from "@playwright/test";
 import { parse } from "yaml";
-import { APP_DIR, BUDGET, CLIP, CLIPS, DIAGRAMS, ENGINE_STEP, forbiddenIn, HERO, IMG_DIR, MEDIA_DIR, OPERATOR_DIRS, operatorNames, selectCapture, SHOT } from "./docs_media.mjs";
+import { APP_DIR, BUDGET, CLIP, CLIPS, DIAGRAMS, ENGINE_STEP, forbiddenIn, HERO, IMG_DIR, MEDIA_DIR, OPERATOR_DIRS, operatorNames, PILL_SHOT, selectCapture, SHOT } from "./docs_media.mjs";
 import { slug } from "./slug.mjs";
 
 const args = process.argv.slice(2);
@@ -60,6 +60,8 @@ const queryOf = (name) => `?recorded=${name}&e2e=1`;
 const HIDDEN = [".mode-chip", ".badge-recorded", ".badge-fixtures", ".eb-stat", ".eb-counts", ".eb-recorded", ".chip-recorded", ".complex-latency", ".tile-p50", ".map-window-note", '.data-chip[data-measured="0"]', '.size[data-size="tile"]', ".maplibregl-ctrl-attrib"];
 const HIDE = `${HIDDEN.join(", ")} { display: none !important; }`;
 const NO_CHROME = "header.chrome, footer.foot, .maplibregl-ctrl-top-left { display: none !important; }";
+// The Genie Agent's dock shows on every map step: the step pictures keep it out (they were taken without it), except the Genie step's and the one picture of the pill.
+const HIDE_DOCK = ".genie-dock { display: none !important; }";
 const recordingOf = (stepId) => (stepId === ENGINE_STEP ? engineName : E2E);
 const GL = args.includes("--swiftshader") ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] : ["--ignore-gpu-blocklist", "--enable-gpu"];
 
@@ -169,10 +171,10 @@ async function still(page) {
   await page.waitForTimeout(1200);
 }
 
-async function open(page, step, { chrome = true } = {}) {
+async function open(page, step, { chrome = true, dock = false } = {}) {
   await page.goto(`${origin}/${queryOf(recordingOf(step.id))}${hashOf(step)}`);
   await page.locator(`.app[data-step="${step.id}"]`).waitFor({ timeout: 60_000 });
-  await page.addStyleTag({ content: HIDE + (chrome ? "" : NO_CHROME) });
+  await page.addStyleTag({ content: HIDE + (chrome ? "" : NO_CHROME) + (dock || step.id === "agent-genie" ? "" : HIDE_DOCK) });
   await still(page);
 }
 
@@ -278,11 +280,11 @@ const BEFORE = {
     await enginesDone(page);
     await page.waitForTimeout(1500);
   },
-  // The first question chip, then its answer on the map.
+  // The first question chip, then its answer on the map as it comes (there is no button for it).
   "agent-genie": async (page) => {
     await page.locator('button[data-question="q3"]').click();
     await page.locator('.agent[data-state="done"]').waitFor({ timeout: 60_000 });
-    await page.locator("button.agent-view", { hasText: /Show on map/ }).click();
+    await page.waitForFunction(() => (document.querySelector(".map-surface")?.getAttribute("data-answer-places") ?? "") !== "");
     await still(page);
   },
   "tel-replay": async (page) => {
@@ -654,13 +656,13 @@ const MOMENTS = {
       await page.waitForTimeout(3000);
     },
   },
-  // A chip is clicked, the answer arrives, and "Show on map" draws the places it names; the map holds for more than half of the loop. The poster is the
+  // A chip is clicked in the Genie Agent and the answer draws the places it names as it arrives; the map holds for more than half of the loop. The poster is the
   // clip's strongest frame: the map with the answer's cells on it.
   "agent-answer": {
     poster: async (page) => {
       await page.locator(`button[data-question="${AGENT_QUESTION}"]`).click();
       await page.locator('.agent[data-state="done"]').waitFor({ timeout: 60_000 });
-      await page.locator("button.agent-view", { hasText: /Show on map/ }).click();
+      await page.waitForFunction(() => (document.querySelector(".map-surface")?.getAttribute("data-answer-places") ?? "") !== "");
       await still(page);
       await page.waitForTimeout(800);
     },
@@ -668,10 +670,9 @@ const MOMENTS = {
       await page.waitForTimeout(800);
       await page.locator(`button[data-question="${AGENT_QUESTION}"]`).click();
       await page.locator('.agent[data-state="done"]').waitFor({ timeout: 60_000 });
-      await page.waitForTimeout(1300);
-      await page.locator("button.agent-view", { hasText: /Show on map/ }).click();
+      await page.waitForFunction(() => (document.querySelector(".map-surface")?.getAttribute("data-answer-places") ?? "") !== "");
       await still(page);
-      await page.waitForTimeout(3200);
+      await page.waitForTimeout(3800);
     },
   },
   // The cells are drawn; one of the best ten is hovered and picked, and the camera flies to it.
@@ -707,6 +708,16 @@ async function shots(browser) {
     await AFTER[s.id]?.(page);
     // What the presenter did stays in the page (an answer on the map, a finished run): the next step opens in a fresh document.
     if (BEFORE[s.id]) await page.goto("about:blank");
+  }
+  // The Genie Agent minimized, with its step's picture: taken whenever the Genie step's is.
+  if (plan.steps.some((s) => s.id === "agent-genie")) {
+    await page.goto("about:blank");
+    await open(page, byId(PILL_SHOT.step), { dock: true });
+    await guard(page, "genie-agent-pill");
+    const out = path.join(IMG_DIR, PILL_SHOT.file);
+    mkdirSync(path.dirname(out), { recursive: true });
+    const q = webp(await page.screenshot({ type: "png" }), out);
+    log(`${path.relative(APP_DIR, out)}  q${q}  ${(statSync(out).size / 1000).toFixed(0)} KB`);
   }
   if (!onlySteps.length) {
     const hero = byId(HERO.step);

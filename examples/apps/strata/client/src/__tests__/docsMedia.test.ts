@@ -7,7 +7,8 @@ import { tableFromArrays, tableToIPC } from "apache-arrow";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
-import { BUDGET, CLIPS, ENGINE_STEP, FACTS_FILE, forbiddenIn, IMG_DIR, MEDIA_DIR, operatorNames, REPO_ROOT, selectCapture } from "../../../scripts/docs_media.mjs";
+import { BUDGET, CLIPS, ENGINE_STEP, FACTS_FILE, forbiddenIn, IMG_DIR, MEDIA_DIR, operatorNames, PILL_SHOT, REPO_ROOT, selectCapture } from "../../../scripts/docs_media.mjs";
+import { acts } from "../data";
 import { diagrams } from "../registry";
 
 const facts = JSON.parse(readFileSync(FACTS_FILE, "utf8")) as {
@@ -23,6 +24,8 @@ const media = [...filesUnder(IMG_DIR), ...filesUnder(MEDIA_DIR)];
 const named = new Set(
   [facts.hero.image, ...facts.topics.flatMap((t) => t.steps.map((s) => s.image)), ...facts.clips.map((c) => c.src), ...facts.clips.map((c) => c.poster), ...facts.diagrams.flatMap((d) => [d.light, d.dark])].map((u) => path.join(staticDir, u)),
 );
+// The one picture the app page names by hand (the Genie Agent minimized), not through the facts file.
+named.add(path.join(IMG_DIR, PILL_SHOT.file));
 const rel = (f: string) => path.relative(staticDir, f);
 
 /** The chunk ids of a WebP: RIFF, size, WEBP, then fourcc + little-endian size + data, padded to an even length. */
@@ -190,5 +193,15 @@ describe("the media of the Strata docs pages", () => {
     expect(omitted).toMatch(/drawer/i);
     expect(html.replace(omitted, "")).not.toMatch(/drawer/i);
     expect(html).not.toMatch(/\b(?:one|two|three|four|five|six)\s+engines?\b/i);
+  });
+});
+
+describe("the picture of the minimized Genie Agent", () => {
+  test("is taken on a map step, kept apart from the topic folders (which a full capture prunes), and described", () => {
+    const step = acts.flatMap((a) => a.steps).find((s) => s.id === PILL_SHOT.step)!;
+    expect(step.kind).toBe("map");
+    expect(PILL_SHOT.file.startsWith("extras/")).toBe(true);
+    expect(PILL_SHOT.alt).toMatch(/Genie Agent/);
+    expect(CLIPS.find((c) => c.id === "agent-answer")!.alt).not.toMatch(/Show on map/);
   });
 });

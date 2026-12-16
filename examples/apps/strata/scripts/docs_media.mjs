@@ -30,11 +30,13 @@ export const CLIPS = [
   { id: "engine-compare", step: "eng-compare", alt: "One area answered by a SQL warehouse, Lakehouse//RT (Public Preview) and Lakebase, side by side: the warehouse's report is in, then the lookups finish and the PostGIS count lands" },
   { id: "overview-build", step: "architecture-overview", alt: "The architecture builds up in stages: the engines first, then the synced tables between Lakehouse and Lakebase, then the maps, agents and tools that read the same governed tables" },
   // Its poster is the map with the answer on it, taken as the moment ends: the step's own screenshot is another question's answer.
-  { id: "agent-answer", step: "agent-genie", poster: true, alt: "A question about the whole basin is clicked and Genie answers in plain language, then Show on map draws the lease-sized cells it names across Loving and Ward" },
+  { id: "agent-answer", step: "agent-genie", poster: true, alt: "A question about the whole basin is clicked in the Genie Agent, and its answer draws the lease-sized cells it names across Loving and Ward, with no other click" },
   { id: "screening", step: "eng-screening", alt: "The whole basin screened into lease-sized cells, then two of the best ten picked: the map flies to each cell" },
 ];
 /** The step whose screenshot, poster and clip play a measured engine recording that is never committed. */
 export const ENGINE_STEP = "eng-compare";
+/** The one picture of the Genie Agent minimized on a map step. The other step pictures hide the dock, so they need no new capture. */
+export const PILL_SHOT = { step: "ras-change", file: "extras/genie-agent-pill.webp", alt: "The Strata app on the Raster topic's Change step, with the Genie Agent minimized at the bottom of the map" };
 
 /**
  * What one capture takes. Without an engine recording the engine comparison is not taken, and its committed screenshot and clip stay

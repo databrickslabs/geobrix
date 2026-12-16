@@ -298,7 +298,7 @@ async function appChecks(browser) {
   const code = await page.locator('main code').allInnerTexts();
   const exact = (list, w) => list.some((t) => t.trim() === w);
   const absent = [
-    ...['Build diagrams step by step', 'Clear cache', 'Tailor the talk...', 'Only', 'Show all', 'Save as preset', 'Copy link', 'Show all layers', 'Show on map', 'Show table'].filter((w) => !exact(bold, w)),
+    ...['Build diagrams step by step', 'Clear cache', 'Tailor the talk...', 'Only', 'Show all', 'Save as preset', 'Copy link', 'Show all layers', 'Genie Agent', 'Show table', 'Fly to them', 'Clear'].filter((w) => !exact(bold, w)),
     ...['show_recordings', 'rt_recording'].filter((w) => !exact(code, w)),
     ...(code.some((t) => /^\?cut=\S+/.test(t.trim())) ? [] : ['?cut=<list>']),
     ...(/\bSkim\b/.test(text) ? [] : ['Skim']),

@@ -1,7 +1,7 @@
 // The Genie Agent docked in the map: a pill on every step with the map in view and on no other; open on the Genie step; `/` to ask; clear of the caption,
 // the legend and the map's switch; an answer drawn with no click; a refused question kept to the dock. Recorded mode, the committed e2e recording.
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { hashOf, openApp, press, THEMES, VIEWPORTS } from "./helpers";
 
 const dock = (page: Page) => page.locator(".genie-dock");
@@ -11,7 +11,16 @@ const go = async (page: Page, id: string) => {
   await expect(page.locator(".app")).toHaveAttribute("data-step", id);
 };
 type R = { x: number; y: number; width: number; height: number };
-const overlap = (a: R | null, b: R | null) => !!a && !!b && a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+const overlap = (a: R, b: R) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+/** The box of something that must be on the page: a hidden or missing one fails here, so it can never pass a "clear of it" check by not being there. */
+const rect = async (l: Locator): Promise<R> => {
+  await expect(l.first()).toBeVisible();
+  const b = await l.first().boundingBox();
+  if (!b) throw new Error("no box for a visible element");
+  return b;
+};
+const OPEN_MIN = 360;
+const full = (stageWidth: number) => (stageWidth < 1280 ? 560 : 640);
 
 test("the pill is on the steps with the map in view and on no other", async ({ page }) => {
   await openApp(page, { hash: hashOf("reg-zoom"), stepByStep: false });
@@ -63,40 +72,78 @@ for (const vp of VIEWPORTS) {
     await page.setViewportSize(vp);
     await openApp(page, { hash: hashOf("ras-terrain"), stepByStep: false });
     await expect(page.locator(".map-controls .map-switch")).toBeVisible();
-    await expect.poll(async () => overlap(await page.locator(".map-controls .map-switch").boundingBox(), await page.locator(".genie-pill").boundingBox())).toBe(false);
-    const sw = (await page.locator(".map-controls .map-switch").boundingBox())!;
-    const pill = (await page.locator(".genie-pill").boundingBox())!;
+    await expect(page.locator(".genie-pill")).toBeVisible();
+    await expect.poll(async () => overlap(await rect(page.locator(".map-controls .map-switch")), await rect(page.locator(".genie-pill")))).toBe(false);
+    const sw = await rect(page.locator(".map-controls .map-switch"));
+    const pill = await rect(page.locator(".genie-pill"));
     expect(pill.x).toBeGreaterThanOrEqual(sw.x + sw.width);
   });
 }
 
-test("open at 1280x720 the dock covers neither the caption nor the legend", async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 720 });
-  for (const id of ["agent-genie", "reg-zoom"]) {
-    await openApp(page, { hash: hashOf(id), stepByStep: false });
-    if (id !== "agent-genie") await page.keyboard.press("/");
+// The open dock at the width the design names (640, 560 under a 1280 stage) where only the caption and the legend are in its way; narrower, but never under
+// OPEN_MIN and clear of the card, where a step's card holds the right of its band.
+for (const vp of VIEWPORTS) {
+  test(`open at ${vp.width}x${vp.height} on the Genie step the dock has its full width, right of the caption and clear of the legend`, async ({ page }) => {
+    await page.setViewportSize(vp);
+    await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
     await expect(dock(page)).toHaveAttribute("data-state", "open");
     await expect(page.locator(".map-legend .lg-list")).toBeVisible();
     await expect
       .poll(async () => {
-        const d = await dock(page).boundingBox();
-        return [overlap(d, await page.locator(".caption").boundingBox()), overlap(d, await page.locator(".map-legend .lg-list").boundingBox()), overlap(d, await page.locator(".map-legend .lg-head").boundingBox())];
+        const d = await rect(dock(page));
+        return [overlap(d, await rect(page.locator(".caption"))), overlap(d, await rect(page.locator(".map-legend .lg-list"))), overlap(d, await rect(page.locator(".map-legend .lg-head")))];
       })
       .toEqual([false, false, false]);
-    // The Genie step has the room of the bottom band; reg-zoom's card holds the right of it, so the dock takes the stretch between the caption and the card (never under 360).
-    expect((await dock(page).boundingBox())!.width).toBeGreaterThanOrEqual(id === "agent-genie" ? 560 : 360);
-    if (id === "reg-zoom") expect(overlap(await dock(page).boundingBox(), await page.locator(".complex-card").boundingBox())).toBe(false);
-  }
-});
+    const d = await rect(dock(page));
+    const cap = await rect(page.locator(".caption"));
+    expect(d.width).toBe(full(vp.width));
+    expect(d.x).toBeGreaterThanOrEqual(cap.x + cap.width + 16);
+  });
 
-test("in recorded mode a question the recording lacks, asked from a map step, is refused in the dock, and the talk stays where it is", async ({ page }) => {
+  test(`open at ${vp.width}x${vp.height} on a step with a card the dock keeps clear of the caption, the legend and the card`, async ({ page }) => {
+    await page.setViewportSize(vp);
+    await openApp(page, { hash: hashOf("reg-zoom"), stepByStep: false });
+    await page.keyboard.press("/");
+    await expect(dock(page)).toHaveAttribute("data-state", "open");
+    await expect
+      .poll(async () => {
+        const d = await rect(dock(page));
+        return [overlap(d, await rect(page.locator(".caption"))), overlap(d, await rect(page.locator(".map-legend .lg-list"))), overlap(d, await rect(page.locator(".map-legend .lg-head"))), overlap(d, await rect(page.locator(".complex-card")))];
+      })
+      .toEqual([false, false, false, false]);
+    const d = await rect(dock(page));
+    const cap = await rect(page.locator(".caption"));
+    expect(d.x).toBeGreaterThanOrEqual(cap.x + cap.width + 16);
+    // At 1280 the card leaves 380 (the stretch between the caption and the card); at 1920 there is room for all of it.
+    if (vp.width === 1280) {
+      expect(d.width).toBe(380);
+      expect(d.width).toBeGreaterThanOrEqual(OPEN_MIN);
+      expect(d.width).toBeLessThan(full(vp.width));
+    } else expect(d.width).toBe(full(vp.width));
+  });
+}
+
+test("in recorded mode a question the recording lacks, asked from a map step, is refused in the dock: the answer on the map and the history stay, and the talk stays where it is", async ({ page }) => {
   await openApp(page, { hash: hashOf("reg-zoom"), stepByStep: false });
   await page.keyboard.press("/");
+  // Two recorded answers first: the map draws the second, and the first is in the history.
+  await page.locator('button[data-question="q7"]').click();
+  await expect.poll(() => surface(page).getAttribute("data-focus")).toBe("wells:16");
+  await page.locator('button[data-question="q12"]').click();
+  await expect(page.locator(".agent")).toHaveAttribute("data-state", "done");
+  await expect.poll(() => surface(page).getAttribute("data-answer-places")).toBe("10");
+  const mapNow = async () => [(await surface(page).getAttribute("data-answer-places")) ?? "", (await surface(page).getAttribute("data-focus")) ?? ""];
+  const before = await mapNow();
+  // The chips offer every held answer but the one on show: q7's before, and, once the box shows no answer, q12's too (the history itself is the two, indexes 0 and 1).
+  const held = async () => Math.max(-1, ...(await page.locator("button.agent-earlier").evaluateAll((els) => els.map((e) => Number(e.getAttribute("data-history"))))));
+  expect(await held()).toBe(1);
   await page.locator(".genie-dock textarea").fill("How many wells did each operator drill in 1987?");
   await page.locator(".genie-dock button.btn-primary").click();
   await expect(page.locator(".genie-dock [role=alert]")).toContainText("Recorded mode: this question was not sent");
   await expect(page.locator(".app")).toHaveAttribute("data-step", "reg-zoom");
-  expect((await surface(page).getAttribute("data-answer-places")) ?? "").toBe("");
+  expect(await mapNow()).toEqual(before);
+  expect(await held(), "no entry was added to the history").toBe(1);
+  await expect(page.locator('button.agent-earlier[data-tip*="1987"]')).toHaveCount(0);
 });
 
 test("with the drawer open, / leaves the dock as it is", async ({ page }) => {

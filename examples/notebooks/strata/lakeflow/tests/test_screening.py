@@ -498,7 +498,16 @@ def test_steep_wells_by_watershed_floor_is_at_least_and_a_parameter(spark, world
     assert by_watershed(spark, 10.0)["130700000001"].wells_steep == 3, "the well at exactly 10 counts"
     assert by_watershed(spark, 10.01)["130700000001"].wells_steep == 2
     high = by_watershed(spark, 25.0)
-    assert high["130700000001"].wells_steep == 0 and high["130700000001"].max_slope_pct is None and high["130700000002"].wells_steep == 1
+    assert set(high) == {"130700000002"} and high["130700000002"].wells_steep == 1, "a watershed with no steep well is not listed"
+
+
+def test_steep_wells_by_watershed_lists_no_watershed_without_a_steep_well(spark, world):
+    """The function is the answer to "which watersheds have wells on steep slopes and a falling gauge": every row has a steep well, so a caller
+    needs no filter (the Genie space asked for the function and kept the rows with none)."""
+    for floor in (0.0, 10.0, 25.0, 40.0):
+        got = by_watershed(spark, floor)
+        assert all(r.wells_steep >= 1 and r.max_slope_pct is not None and r.gauges_falling >= 1 for r in got.values()), floor
+    assert by_watershed(spark, 99.0) == {}
 
 
 def test_steep_wells_by_watershed_ignores_gauges_that_are_not_falling(spark, world):

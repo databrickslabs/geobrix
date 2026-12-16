@@ -115,7 +115,8 @@ def not_found(exc):
 def gold(sql, S, c):
     for table, statement in S.table_ddl(c):
         t0 = time.time()
-        sql.run(statement)
+        # wells_proximity measures every well against every pipeline and road: about 10 minutes on a small warehouse
+        sql.run(statement, limit_s=2400)
         n = sql.run(f"SELECT count(*) AS n FROM {S.schema_fq(c)}.{table}")[0][0]["n"]
         say(f"GOLD {S.schema_fq(c)}.{table}: {n} rows ({time.time() - t0:.0f}s)")
 
@@ -818,12 +819,19 @@ def check_wells_on_slope(sql, s, expect, hero_wells, gbx=None):
     by_huc = {r["huc"]: int(r["n"]) for r in falling}
     expect(all(int(r["gauges_falling"]) == by_huc.get(r["huc12"], 0) for r in steep_rows), "gauges_falling of each well's watershed equals a direct count of the falling gauges in it")
     basin, ms = sql.run(f"SELECT huc12, gauges_falling, wells_total, wells_steep, max_slope_pct FROM {s}.steep_wells_by_watershed(10)")
+    # the watersheds that have a falling gauge and a well on a slope of 10 or more, from the tables and not from the function
+    steep, _ = sql.run(
+        f"SELECT DISTINCT w.huc FROM {s}.silver_watersheds w JOIN {s}.gauges_latest g ON st_intersects(w.geom, g.geom) AND g.trend = 'falling' "
+        f"JOIN {s}.wells x ON st_intersects(x.geom, w.geom) JOIN {s}.wells_slope ws ON ws.well_id = x.well_id AND ws.slope_pct >= 10 WHERE w.huc_level = 12"
+    )
     expect(
-        bool(basin) and all(int(r["gauges_falling"]) >= 1 and int(r["wells_steep"]) <= int(r["wells_total"]) for r in basin) and {r["huc12"] for r in basin} == set(by_huc),
-        f"steep_wells_by_watershed lists the watersheds with a falling gauge and no others ({len(basin)}, {ms / 1000:.1f}s)",
+        bool(basin)
+        and all(int(r["gauges_falling"]) >= 1 and 1 <= int(r["wells_steep"]) <= int(r["wells_total"]) for r in basin)
+        and {r["huc12"] for r in basin} == {r["huc"] for r in steep},
+        f"steep_wells_by_watershed lists the watersheds with a falling gauge and a steep well, and no others ({len(basin)}, {ms / 1000:.1f}s)",
     )
     own = {r["huc12"] for r in steep_rows if int(r["gauges_falling"]) > 0}
-    seen = {r["huc12"] for r in basin if int(r["wells_steep"]) > 0}
+    seen = {r["huc12"] for r in basin}
     expect(own <= seen, "every watershed with a steep well and a falling gauge in the Chalk Bluff window is among the basin-wide answers")
 
 

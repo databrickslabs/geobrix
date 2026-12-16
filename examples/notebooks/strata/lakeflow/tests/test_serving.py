@@ -774,16 +774,18 @@ class CheckEngine:
     """Answers the statements of `check` the way the workspace does: text from a classic warehouse, numbers from RT."""
 
     def __init__(self, realtime=False, tile_bytes=522, near=("A", "B"), fed=0.1546, steep=12.5, hero_wells=1990, basin_hucs=("H1",), stored=12.5, preset=3.95,
-                 prox=(100, 100, 100, 100, 100), prox_off=0, corridor_wells=100, overlaps=0):
+                 prox=(100, 100, 100, 100, 100), prox_off=0, corridor_wells=100, overlaps=0, steep_hucs=("H1",)):
         self.realtime, self.tile_bytes, self.near, self.fed, self.preset = realtime, tile_bytes, near, fed, preset
         self.steep, self.hero_wells, self.basin_hucs, self.stored = steep, hero_wells, basin_hucs, stored
-        self.prox, self.prox_off, self.corridor_wells, self.overlaps = prox, prox_off, corridor_wells, overlaps
+        self.prox, self.prox_off, self.corridor_wells, self.overlaps, self.steep_hucs = prox, prox_off, corridor_wells, overlaps, steep_hucs
 
     def val(self, v):
         return v if self.realtime else str(v)
 
     def run(self, statement, params=None, limit_s=0):
         v = self.val
+        if statement.startswith("SELECT DISTINCT w.huc FROM cat.sch.silver_watersheds"):
+            return [{"huc": h} for h in self.steep_hucs], 1.0
         if "FROM cat.sch.wells_proximity" in statement and "count(DISTINCT well_id)" in statement:
             return [dict(zip(("wells", "rows", "ids", "pipe", "road"), (v(x) for x in self.prox)))], 1.0
         if "CROSS JOIN l" in statement:
@@ -1087,10 +1089,12 @@ def test_check_fails_when_the_hero_area_loses_wells_in_wells_on_slope():
     assert "wells_on_slope(hero, 0)" in str(e.value)
 
 
-def test_check_fails_when_the_basin_wide_list_is_not_the_watersheds_with_a_falling_gauge():
+def test_check_fails_when_the_basin_wide_list_is_not_the_watersheds_with_a_falling_gauge_and_a_steep_well():
     with pytest.raises(SystemExit) as e:
         T.check(CheckEngine(basin_hucs=("H1", "H2")), CheckEngine(realtime=True), None, S, C)
-    assert "steep_wells_by_watershed lists the watersheds with a falling gauge" in str(e.value)
+    assert "steep_wells_by_watershed lists the watersheds with a falling gauge and a steep well" in str(e.value)
+    with pytest.raises(SystemExit):
+        T.check(CheckEngine(basin_hucs=("H1",), steep_hucs=("H1", "H3")), CheckEngine(realtime=True), None, S, C)
 
 
 class IndexlessLakebase:

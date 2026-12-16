@@ -42,7 +42,7 @@ def test_the_examples_answer_each_question_with_the_function_made_for_it():
         assert "st_contains(st_geomfromtext(" in sql and "st_centroid(geometry)" in sql  # the pad is on the lease by its centroid, as change_summary counts it
         assert "st_distance(" in sql and "5070" in sql and "st_distancesphere" not in sql  # st_distancesphere takes points, a pipeline is a line
     # the basin question names no lease: no polygon, and the basin-wide function
-    assert "steep_wells_by_watershed(10)" in basin and "wells_steep > 0" in basin and "POLYGON" not in basin
+    assert "steep_wells_by_watershed(10)" in basin and "wells_steep > 0" not in basin and "POLYGON" not in basin
 
 
 def test_every_name_in_an_example_is_a_table_or_function_of_the_space():
@@ -197,8 +197,8 @@ def test_the_space_reads_the_precomputed_proximity_tables_and_the_instructions_p
 def test_the_instructions_forbid_grouping_a_geometry_and_say_what_the_steep_function_returns_and_what_the_rasters_table_holds():
     text = SP.instructions(S)
     assert "Never GROUP BY, SELECT DISTINCT or PARTITION BY a geometry column" in text and "join the geometry back from the table afterwards" in text
-    # the function lists every falling-gauge watershed: the question's filter is the caller's
-    assert "including those with no steep well (wells_steep 0)" in text and "ALWAYS filter wells_steep > 0" in text
+    # the function lists only the watersheds that have a steep well (asked for in chat mode, the space kept the rows with none): no filter for the caller
+    assert "at least one well on a slope of at least min_slope_pct percent" in text and "return its rows as they are" in text and "ALWAYS filter" not in text
     # the rasters table is every kind, not the naip rows
     assert "one row for each raster file of every kind: naip" in text and "never only the naip rows" in text
     for kind in ("dem", "slope", "nlcd"):
@@ -209,7 +209,8 @@ def test_the_steep_function_and_the_rasters_table_say_in_their_comments_what_the
     import raster as R
 
     comment = GOLD.comment_of("steep_wells_by_watershed")
-    assert "also returns the falling-gauge watersheds that have no steep well (wells_steep 0)" in comment and "always filter wells_steep > 0" in comment
+    assert "Every row has wells_steep of 1 or more, so the result needs no filter" in comment and "not listed" in comment
+    assert "WHERE p.wells_steep > 0" in GOLD.sql_file("steep_wells_by_watershed.sql")
     kinds = dict(R.RASTERS_COLUMNS)["kind"]
     assert all(k in kinds for k in ("naip", "dem", "slope", "nlcd")) and "Count every row, all kinds" in kinds
     assert all(k in R.RASTERS_COMMENT for k in ("naip", "dem", "slope", "nlcd")) and "never only naip" in R.RASTERS_COMMENT

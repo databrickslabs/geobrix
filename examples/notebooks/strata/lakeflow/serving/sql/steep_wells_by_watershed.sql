@@ -1,12 +1,13 @@
 -- steep_wells_by_watershed(min_slope_pct): the basin-wide form of the agent question. One row for each HUC-12 watershed that has a
--- falling gauge, with how many wells in it are on a slope of at least a grade. A Unity Catalog SQL table function. The slope of the
+-- falling gauge and at least one well on a slope of at least a grade, with how many wells in it are (a watershed with a falling gauge and no
+-- steep well is not an answer to the question, and a caller that has to filter it out forgets to: the Genie space did). A Unity Catalog SQL table function. The slope of the
 -- ground at each well is in `wells_slope` (read once from the slope raster by the serving task), so this reads tables only and needs no
 -- raster read: reading one slope window for each watershed does not fit the memory of a small warehouse.
 CREATE OR REPLACE FUNCTION {{function}}(
   min_slope_pct DOUBLE DEFAULT 10.0 COMMENT 'The least slope, as a percent grade (rise over run times 100). Default 10.'
 )
 RETURNS TABLE (huc12 STRING, watershed STRING, gauges_falling INT, wells_total INT, wells_steep INT, max_slope_pct DOUBLE)
-COMMENT 'Every HUC-12 watershed that has at least one falling stream gauge, with gauges_falling, the wells in each (wells_total), how many of them are on a slope of min_slope_pct percent or more (wells_steep, default 10) and the steepest slope among those wells. It also returns the falling-gauge watersheds that have no steep well (wells_steep 0): for the watersheds that have wells on steep slopes and gauges that are falling, always filter wells_steep > 0. The basin-wide answer: it takes no area. The slope of each well is read from the table wells_slope, so it answers in a few seconds. Example: SELECT * FROM steep_wells_by_watershed(10) WHERE wells_steep > 0'
+COMMENT 'The HUC-12 watersheds that have at least one falling stream gauge and at least one well on a slope of min_slope_pct percent or more (default 10): the answer to which watersheds have wells on steep slopes and gauges that are falling. Every row has wells_steep of 1 or more, so the result needs no filter; a falling-gauge watershed with no steep well is not listed. Columns: gauges_falling, the wells in the watershed (wells_total), how many of them are on a slope of min_slope_pct or more (wells_steep) and the steepest slope among those wells (max_slope_pct). The basin-wide answer: it takes no area. The slope of each well is read from the table wells_slope, so it answers in a few seconds. Example: SELECT * FROM steep_wells_by_watershed(10)'
 RETURN
 WITH falling AS (
   SELECT s.huc, count(DISTINCT g.gauge_id) AS n
@@ -35,7 +36,8 @@ per_huc AS (
   GROUP BY huc
 )
 SELECT t.huc AS huc12, t.name AS watershed, CAST(t.n AS INT) AS gauges_falling,
-       CAST(coalesce(p.wells_total, 0) AS INT) AS wells_total, CAST(coalesce(p.wells_steep, 0) AS INT) AS wells_steep,
+       CAST(p.wells_total AS INT) AS wells_total, CAST(p.wells_steep AS INT) AS wells_steep,
        CAST(p.max_slope_pct AS DOUBLE) AS max_slope_pct
-FROM targets t LEFT JOIN per_huc p ON p.huc = t.huc
+FROM targets t JOIN per_huc p ON p.huc = t.huc
+WHERE p.wells_steep > 0
 ORDER BY wells_steep DESC, t.huc

@@ -70,7 +70,7 @@ A question that names a lease (Lease A, Lease A: basin floor, Lease B, Lease B: 
 
 Use the functions before the tables. They do the spatial work and return plain columns:
 - {s}.wells_on_slope(aoi_wkt, min_slope_pct): the wells inside an area whose ground slope is at least min_slope_pct percent, with slope_pct, the HUC-12 watershed (huc12, watershed) and gauges_falling, the number of falling stream gauges in that watershed. For "wells on slopes over 10% inside watersheds whose gauges are falling" call it with 10 and filter gauges_falling > 0. Slope is a percent grade: rise over run times 100.
-- {s}.steep_wells_by_watershed(min_slope_pct): the whole basin, no area: one row for each HUC-12 watershed that has a falling gauge, with gauges_falling, wells_total, wells_steep (wells on a slope of at least min_slope_pct percent) and max_slope_pct. It lists every such watershed, including those with no steep well (wells_steep 0). For "which watersheds have wells on slopes over 10% and gauges that are falling" call it with 10 and ALWAYS filter wells_steep > 0: a watershed with no steep well is not an answer.
+- {s}.steep_wells_by_watershed(min_slope_pct): the whole basin, no area: one row for each HUC-12 watershed that has a falling gauge and at least one well on a slope of at least min_slope_pct percent, with gauges_falling, wells_total, wells_steep (the wells on that slope, at least 1 in every row) and max_slope_pct. For "which watersheds have wells on slopes over 10% and gauges that are falling" call it with 10 and return its rows as they are: it already leaves out the watersheds with no steep well.
 - {s}.screen_aoi(aoi_wkt, aoi_name): one row for each metric of an area (wells by state and status, pipeline_km, federal_land_pct (the share on federal land), public_land_pct (the share on federal land and on state and university trust surface, split by owner in its detail, with the share on State mineral estate under private surface noted apart), roads_km, watersheds_hu12, gauges_in_watersheds, gauges_falling, slope and elevation). Pass aoi_name 'hero' for Lease A and 'escarpment' for Lease B, NULL for any other area.
 - {s}.assets_near(lon, lat, radius_m): the wells within a distance of a point, nearest first.
 - {s}.latest_readings(aoi_wkt): the newest reading of each stream gauge in an area; NULL for all gauges.
@@ -120,7 +120,7 @@ def _hero_examples(s):
         (
             QUESTIONS["basin"],
             f"SELECT huc12, watershed, gauges_falling, wells_total, wells_steep, round(max_slope_pct, 1) AS max_slope_pct "
-            f"FROM {s}.steep_wells_by_watershed(10) WHERE wells_steep > 0 ORDER BY wells_steep DESC",
+            f"FROM {s}.steep_wells_by_watershed(10) ORDER BY wells_steep DESC",
         ),
         (
             "Screen Lease B: Pecos breaks, with wells, pipelines, federal and public land, roads, watersheds, falling gauges and slope.",

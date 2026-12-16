@@ -88,10 +88,10 @@ export function GenieDock({ stepId, request, title, visible, onMap = null, outsi
               <p className="genie-name">Genie Agent</p>
               <p className="genie-sub">{title}</p>
             </div>
-            <button type="button" className="btn-icon genie-min" aria-label="Minimize the Genie Agent" data-tip="Minimize\nThe question and the answer stay" onClick={minimize}>
+            <button type="button" className="btn-icon genie-min" aria-label="Minimize the Genie Agent" data-tip={"Minimize\nThe question and the answer stay"} onClick={minimize}>
               &ndash;
             </button>
-            <button type="button" className="btn-icon genie-close" aria-label="Close the Genie Agent" data-tip="Close\nThe question and the answer stay" onClick={minimize}>
+            <button type="button" className="btn-icon genie-close" aria-label="Close the Genie Agent" data-tip={"Close\nThe question and the answer stay"} onClick={minimize}>
               &times;
             </button>
           </header>
@@ -100,7 +100,7 @@ export function GenieDock({ stepId, request, title, visible, onMap = null, outsi
           </div>
         </>
       ) : (
-        <button ref={pill} type="button" className="genie-pill" aria-keyshortcuts="/" data-tip="Ask the Genie Agent\nPress / to type a question" onClick={() => genieDock.focusAsk(request)}>
+        <button ref={pill} type="button" className="genie-pill" aria-keyshortcuts="/" data-tip={"Ask the Genie Agent\nPress / to type a question"} onClick={() => genieDock.focusAsk(request)}>
           <span className="genie-icon" aria-hidden="true" />
           <span className="genie-pill-text">
             Ask <strong>Genie Agent</strong> about this map…

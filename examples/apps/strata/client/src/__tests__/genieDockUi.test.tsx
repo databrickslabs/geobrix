@@ -3,9 +3,10 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { resolveOnMap, sortAnswer } from "../agent/answerOnMap";
+import { resolveOnMap, sortAnswer, TABLE_ONLY } from "../agent/answerOnMap";
 import { GenieDock } from "../agent/GenieDock";
 import { genieDock, resetAgent } from "../agent/genieDockStore";
+import { answerStore } from "../map/answerStore";
 import { StrataCtx, type StrataContext } from "../context";
 import { EMPTY_FRAME } from "../map/liveGauges";
 import type { QueryClient } from "../queries/client";
@@ -62,6 +63,20 @@ describe("minimized", () => {
 });
 
 describe("open", () => {
+  test("the tooltips of the pill, minimize and close are a title line and a body line", async () => {
+    const tips = () => [...container.querySelectorAll<HTMLElement>("[data-tip]")].map((el) => el.getAttribute("data-tip")!);
+    mount(<GenieDock stepId="reg-zoom" request={3} title="T" visible />);
+    const pillTip = container.querySelector("button.genie-pill")!.getAttribute("data-tip")!;
+    expect(pillTip).toBe("Ask the Genie Agent\nPress / to type a question");
+    await click(container.querySelector("button.genie-pill"));
+    expect(byName("Minimize the Genie Agent")!.getAttribute("data-tip")).toBe("Minimize\nThe question and the answer stay");
+    expect(byName("Close the Genie Agent")!.getAttribute("data-tip")).toBe("Close\nThe question and the answer stay");
+    for (const t of [pillTip, ...tips()]) {
+      expect(t).toContain("\n");
+      expect(t).not.toContain("\\n");
+    }
+  });
+
   test("on the Genie step, with the icon, its name, the step's title, and minimize and close that both keep the state", async () => {
     mount(<GenieDock stepId="agent-genie" request={7} title="Ask across every asset class" visible />);
     expect(dock()!.getAttribute("data-state")).toBe("open");
@@ -123,5 +138,25 @@ describe("what the dock says of the map", () => {
 
   test("a sorted answer of no drawn layer and no place says which layer it names", () => {
     expect(sortAnswer({ columns: ["well_id"], rows: [["w1"]] })).not.toBeNull();
+  });
+
+  test("an answer whose rows name a layer the map does not draw says which layer it names", async () => {
+    const ids: GenieAnswer = { sql: "SELECT 1", text: "Two wells.", columns: ["well_id", "status"], rows: [["w1", "Active"], ["w2", "Active"]] };
+    mount(<GenieDock stepId="agent-genie" request={7} title="T" visible ask={async () => ids} />);
+    await click(container.querySelector('button[data-question="q7"]'));
+    const sorted = genieDock.get().sorted!;
+    expect(sorted.places).toBeNull();
+    mount(<GenieDock stepId="agent-genie" request={7} title="T" visible onMap={resolveOnMap(sorted, [])} />);
+    expect(resolveOnMap(sorted, [])).toBe(TABLE_ONLY);
+    expect(container.querySelector(".agent-places")!.textContent).toBe("Its rows name Wells, which this map does not draw.");
+  });
+
+  test("an answer the map does not hold says it is not on the map now", async () => {
+    mount(<GenieDock stepId="agent-genie" request={7} title="T" visible ask={async () => WELLS} />);
+    await click(container.querySelector('button[data-question="q7"]'));
+    expect(genieDock.get().sorted).not.toBeNull();
+    act(() => answerStore.hide());
+    mount(<GenieDock stepId="agent-genie" request={7} title="T" visible onMap={resolveOnMap(genieDock.get().sorted, ["wells"])} />);
+    expect(container.querySelector(".agent-places")!.textContent).toBe("Not on the map now.");
   });
 });

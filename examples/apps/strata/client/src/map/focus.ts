@@ -27,6 +27,44 @@ export function scaleOpacity(v: unknown, k: number): unknown {
   return ["*", v, k];
 }
 
+/** The polygon of a `within` in a filter (the lease's cut of its wells), however deep the filter nests it; null when it has none. */
+function withinOf(filter: unknown): number[][][][] | null {
+  if (!Array.isArray(filter)) return null;
+  if (filter[0] === "within") {
+    const g = filter[1] as { type?: string; coordinates?: unknown } | undefined;
+    const c = g?.coordinates as number[][][][] | number[][][] | undefined;
+    if (!Array.isArray(c) || c.length === 0) return null;
+    return g?.type === "Polygon" ? [c as number[][][]] : (c as number[][][][]);
+  }
+  for (const part of filter.slice(1)) {
+    const found = withinOf(part);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** Whether a point lies in a ring (even-odd). */
+function inRing(x: number, y: number, ring: number[][]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+/** The places that lie in the cut the layer is under: a point outside it is not on the layer, so it gets no ring. A place that is not a point, or a layer under no cut, stays. */
+export function placesInCut(features: readonly PlaceFeature[], filter: unknown): PlaceFeature[] {
+  const polygons = withinOf(filter);
+  if (!polygons) return [...features];
+  return features.filter((f) => {
+    if (f.geometry.type !== "Point") return true;
+    const [x, y] = f.geometry.coordinates as number[];
+    return polygons.some((rings) => rings.some((ring) => inRing(x, y, ring)));
+  });
+}
+
 export interface FocusPlan {
   /** Paint changes on the layer's own style layers: the rest of it dimmed. */
   dim: { id: string; prop: string; value: unknown }[];
@@ -53,10 +91,12 @@ export function focusPlan(focus: MapFocus, theme: MapTheme, liveFilter: (styleId
   });
   const shape: Shape = own.some((l) => l.type === "fill") ? "polygon" : own.some((l) => l.type === "line") ? "line" : "point";
   // Dots are ringed where the answer put them (any zoom); areas and lines are outlined from their own tiles, whole across tile edges.
+  // A layer under a cut (the lease's wells) rings only the places in it: the answer may name wells of the whole basin.
+  const rung = shape === "point" ? placesInCut(focus.features, liveFilter(own[0].id as string)) : focus.features;
   const fromPlaces = shape === "point" && focus.features.length > 0;
   const sel: Selection = fromPlaces
     ? { hideKey: own[0].id as string, shape, label: `${focus.layer}:focus` }
     : { hideKey: own[0].id as string, shape, label: `${focus.layer}:focus`, by: { source: def.tileset, sourceLayer: def.sourceLayer, filter: match } };
   const marks = selectionLayers(sel, theme).map((l) => ({ ...l, id: String(l.id).replace("strata-select-", `${FOCUS_PREFIX}mark-`), ...(l.source === SELECT_SOURCE ? { source: FOCUS_SOURCE } : {}) }));
-  return { dim, add: [...copies, ...marks], data: fromPlaces ? { type: "FeatureCollection", features: focus.features } : null };
+  return { dim, add: [...copies, ...marks], data: fromPlaces ? { type: "FeatureCollection", features: rung } : null };
 }

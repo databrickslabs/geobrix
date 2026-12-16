@@ -2,7 +2,7 @@
 import { describe, expect, test } from "vitest";
 import { sortAnswer, resolveOnMap } from "../agent/answerOnMap";
 import { LOOKUPS } from "../map/answerPlaces";
-import { FOCUS_DIM, FOCUS_PREFIX, FOCUS_SOURCE, focusPlan, idFilter, scaleOpacity } from "../map/focus";
+import { FOCUS_DIM, FOCUS_PREFIX, FOCUS_SOURCE, focusPlan, idFilter, placesInCut, scaleOpacity } from "../map/focus";
 import { SELECT_COLORS } from "../map/layers";
 
 const wellsFocus = resolveOnMap(sortAnswer({ columns: ["well_id", "lon", "lat"], rows: [["w1", "-103.5", "32.1"], ["w2", "-103.4", "32.2"]] }), ["wells"]).focus!;
@@ -48,6 +48,19 @@ describe("the plan of a focus", () => {
     const within = ["within", { type: "MultiPolygon", coordinates: [] }];
     const p = focusPlan(focus, "dark", (id) => (id === "strata-lease_wells" ? within : undefined))!;
     expect(p.add.find((l) => l.id === `${FOCUS_PREFIX}copy-strata-lease_wells`)!.filter).toEqual(["all", within, idFilter("well_id", focus.ids)]);
+  });
+
+  test("on the lease's wells the rings are drawn only where the lease is: a well of the basin outside it gets none", () => {
+    const sq = [[-103.6, 32.0], [-103.2, 32.0], [-103.2, 32.3], [-103.6, 32.3], [-103.6, 32.0]];
+    const cut = ["all", ["==", ["geometry-type"], "Point"], ["within", { type: "MultiPolygon", coordinates: [[sq]] }]];
+    const focus = resolveOnMap(sortAnswer({ columns: ["well_id", "lon", "lat"], rows: [["w1", "-103.5", "32.1"], ["w2", "-102.0", "32.1"]] }), ["lease_wells"]).focus!;
+    const p = focusPlan(focus, "dark", (id) => (id === "strata-lease_wells" ? cut : undefined))!;
+    expect(p.data!.features.map((f) => f.properties.row)).toEqual([0]);
+    // no cut, no change; a cut that holds none leaves no ring (not the tile highlight, which has no cut)
+    expect(focusPlan(focus, "dark")!.data!.features).toHaveLength(2);
+    const none = focusPlan({ ...focus, features: focus.features.slice(1) }, "dark", () => cut)!;
+    expect(none.data!.features).toEqual([]);
+    expect(placesInCut(focus.features, ["within", { type: "Polygon", coordinates: [sq] }])).toHaveLength(1);
   });
 
   test("each theme marks in its own selection ink, so a theme switch redraws the focus in the new one", () => {

@@ -193,6 +193,32 @@ export class TileTelemetry {
     return [...this.timedOutBy[source].values()];
   }
 
+  /**
+   * Drops from the waiting sets the tiles the map no longer covers: the presenter panned or zoomed away, and what was slow there is not waited on any more. `wanted`
+   * says, for a tileset, the `z/x/y` the camera covers now (null: the map has no such source, and nothing of it is dropped). Only the sets of unserved and timed-out
+   * tiles shrink: the counts, the failures and the times are what the engine did, and stay. A dropped tile that is asked for again and fails again is waiting again.
+   * Returns how many were dropped.
+   */
+  pruneUnserved(wanted: (tileset: string) => ReadonlySet<string> | null): number {
+    let dropped = 0;
+    for (const sets of [this.unservedBy, this.timedOutBy]) {
+      for (const map of Object.values(sets)) {
+        for (const [id, g] of map) {
+          const covered = wanted(g.tileset);
+          if (covered && !covered.has(g.key)) {
+            map.delete(id);
+            dropped += 1;
+          }
+        }
+      }
+    }
+    if (dropped > 0) {
+      this.version += 1;
+      for (const l of this.listeners) l();
+    }
+    return dropped;
+  }
+
   /** How long ago the counts of the source began, in ms: the time the page has been reading from it. */
   since(source: TileSource): number {
     return this.now() - this.countsAt[source];

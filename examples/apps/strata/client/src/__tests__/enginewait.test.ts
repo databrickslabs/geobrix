@@ -61,12 +61,14 @@ describe("what the chip says while an engine is slow", () => {
     expect(chipText("rt", gaps(2), true, wait({ fallbackOn: true, sinceMs: 2_000 }))).toBe("Lakehouse RT: waiting on the first answer · 2 s (2 tiles), showing Volume tiles meanwhile");
     // an engine that is only slow for the rest is the strip's to say, not the chip's
     expect(chipText("dbsql", gaps(12), true, wait({ served: 4, fallbackOn: true }))).toBeNull();
-    expect(chipText("dbsql", gaps(0), true, wait({ fallbackOn: true, waited: true }))).toBeNull();
+    expect(chipText("dbsql", gaps(0), true, wait({ fallbackOn: true, waited: true, served: 3 }))).toBeNull();
   });
 
   test("when it comes up and every tile lands, it says ready; one that never waited says what it always has", () => {
-    expect(chipText("dbsql", gaps(0), true, wait({ waited: true }))).toBe("DBSQL: ready, all tiles served");
-    expect(chipText("lakebase", gaps(0), true, wait({ waited: true }))).toBe("Lakebase: ready, all tiles served");
+    expect(chipText("dbsql", gaps(0), true, wait({ waited: true, served: 12 }))).toBe("DBSQL: ready, all tiles served");
+    expect(chipText("lakebase", gaps(0), true, wait({ waited: true, served: 1 }))).toBe("Lakebase: ready, all tiles served");
+    // tiles that left the view are not tiles served: with none served, the engine is not said to be ready
+    expect(chipText("dbsql", gaps(0), true, wait({ waited: true, served: 0 }))).toBeNull();
     expect(chipText("dbsql", gaps(0), true, wait({ waited: false }))).toBe("DBSQL: all tiles served");
     expect(chipText("dbsql", gaps(0), false, wait({ waited: true }))).toBeNull();
   });

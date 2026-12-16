@@ -209,3 +209,68 @@ test("a starting warehouse: the chip says what DBSQL is waiting on, counts the s
     await page.request.post("/api/admin/cache/clear");
   }
 });
+
+// What the presenter is waiting on is what the map shows: the tiles of a part of the map that was left (a pan, a zoom) are not waited on, and the clock and
+// the count follow the view the presenter is in. Ready is said when the engine is up and the tiles of the view they are in have landed.
+test("a pan away during the wait drops the tiles left behind from the count, and the chip still reaches ready", async ({ page }) => {
+  test.setTimeout(150_000);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.request.get("/dev/warehouse?dbsql=STARTING");
+  await page.request.get("/dev/engine?dbsql=3000");
+  await page.request.post("/api/admin/cache/clear");
+  type Hook = { unserved(s: string): { tileset: string; key: string }[]; subscribe(cb: () => void): () => void };
+  try {
+    await openWithPhoto(page, { hash: hashOf("ras-tiles"), recorded: false, query: "e2e=1" });
+    await choose(page, "dbsql");
+    const prompt = page.locator("[data-fallback-prompt]");
+    await expect(prompt).toBeVisible({ timeout: 30_000 });
+    await prompt.getByRole("button", { name: "Wait for DBSQL" }).click();
+    const chip = page.locator("[data-fallback-chip]");
+    const waiting = async (): Promise<number> => Number(/\((\d+) tiles? waiting\)/.exec((await chip.textContent()) ?? "")?.[1] ?? NaN);
+    await expect(chip).toContainText("the warehouse is starting", { timeout: 30_000 });
+    // let the whole view time out, then note what is waited on
+    await expect.poll(async () => {
+      const a = await waiting();
+      await page.waitForTimeout(2500);
+      return a === (await waiting());
+    }, { timeout: 30_000 }).toBe(true);
+    const before = await waiting();
+    expect(before).toBeGreaterThan(10);
+    // what the page is waiting on, as it changes, from now on
+    await page.evaluate(() => {
+      const t = (window as unknown as { __strataTelemetry: Hook }).__strataTelemetry;
+      const seen: number[] = [];
+      (window as unknown as { __waits: number[] }).__waits = seen;
+      t.subscribe(() => seen.push(t.unserved("dbsql").length));
+    });
+    const old = await page.evaluate(() => (window as unknown as { __strataTelemetry: Hook }).__strataTelemetry.unserved("dbsql").map((g) => `${g.tileset}/${g.key}`));
+    // the presenter pans to a part of the map that shares no tile with the one they left
+    await page.evaluate(() => {
+      const m = (window as unknown as { __strataMap: { getCenter(): { lng: number; lat: number }; jumpTo(o: object): void } }).__strataMap;
+      const c = m.getCenter();
+      m.jumpTo({ center: [c.lng + 0.6, c.lat] });
+    });
+    // the tiles left behind are gone at once: the count dips below what it was before the new view's own tiles are slow
+    await expect.poll(() => page.evaluate(() => Math.min(...((window as unknown as { __waits: number[] }).__waits.length ? (window as unknown as { __waits: number[] }).__waits : [Infinity])))).toBeLessThan(before);
+    const dip = await page.evaluate(() => Math.min(...(window as unknown as { __waits: number[] }).__waits));
+    // and none of them is waited on again
+    await expect.poll(async () => (await page.evaluate(() => (window as unknown as { __strataTelemetry: Hook }).__strataTelemetry.unserved("dbsql").map((g) => `${g.tileset}/${g.key}`))).filter((k) => old.includes(k)).length).toBe(0);
+    // the new view's own tiles are slow too, and are waited on: the count is of the view the presenter is in
+    await expect.poll(() => chip.textContent().then(() => waiting()).catch(() => NaN), { timeout: 30_000 }).toBeGreaterThan(0);
+    await expect.poll(async () => {
+      const a = await waiting();
+      await page.waitForTimeout(2500);
+      return a === (await waiting());
+    }, { timeout: 30_000 }).toBe(true);
+    console.log(`waiting before the pan: ${before}, lowest right after it: ${dip}, then for the new view: ${await waiting()}`);
+    // it comes up: the tiles of the new view land, and only then is it ready
+    await page.request.get("/dev/warehouse?reset=1");
+    await page.request.get("/dev/engine?dbsql=120");
+    await page.request.post("/api/admin/cache/clear");
+    await expect(chip).toHaveText("DBSQL: ready, all tiles served", { timeout: 90_000 });
+  } finally {
+    await page.request.get("/dev/warehouse?reset=1");
+    await page.request.get("/dev/engine?dbsql=120");
+    await page.request.post("/api/admin/cache/clear");
+  }
+});

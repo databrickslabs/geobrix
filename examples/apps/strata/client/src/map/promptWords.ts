@@ -88,7 +88,12 @@ const tiles = (n: number): string => `${fmtTiles(n)} tile${n === 1 ? "" : "s"}`;
  */
 export function chipText(source: TileSource, gaps: Unserved[], hadIssue: boolean, wait?: EngineWait | null): string | null {
   const engine = ENGINE_NAMES[source].label;
-  if (gaps.length === 0) return hadIssue && !wait?.fallbackOn ? `${engine}: ${wait?.waited ? "ready, " : ""}all tiles served` : null;
+  if (gaps.length === 0) {
+    if (!hadIssue || wait?.fallbackOn) return null;
+    // Tiles that left the view are not served: an engine that has served nothing is not said to be ready.
+    if (wait?.waited) return wait.served > 0 ? `${engine}: ready, all tiles served` : null;
+    return `${engine}: all tiles served`;
+  }
   const slow = gaps.filter((g) => g.reason === "timeout").length;
   const down = gaps.filter((g) => g.reason === "error" || g.reason === "unconfigured").length;
   const lack = gaps.length - slow - down;

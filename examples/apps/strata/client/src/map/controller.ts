@@ -282,7 +282,10 @@ export const createMapController: ControllerFactory = async (container, initial)
   });
   map.on("move", () => flight.tick());
   map.on("moveend", () => {
-    if (!map.isMoving()) flight.end();
+    if (map.isMoving()) return;
+    flight.end();
+    // what was slow in a part of the map that is no longer in view is not waited on
+    telemetry.pruneUnserved((t) => tileView.wanted(t));
   });
   // The viewer takes the camera (a drag, the wheel, a button): the flight is over.
   map.on("movestart", (e) => {

@@ -204,3 +204,68 @@ describe("the telemetry of the wait", () => {
     expect(tele.since("dbsql")).toBe(42_000);
   });
 });
+
+describe("the tiles the map no longer holds", () => {
+  const view = (...keys: string[]) => (tileset: string) => (tileset === "naip" ? new Set(keys) : null);
+
+  test("only the unserved and timed-out sets shrink: the counts, the failures and the p50 stay what the engine did", () => {
+    const t = new TileTelemetry();
+    for (const key of ["12/1/1", "12/2/1", "12/3/1"]) t.record(sample({ failed: "timeout", key }));
+    for (const key of ["12/1/1", "12/2/1"]) t.record(sample({ requested: "rt", servedBy: "volume", fallback: "timeout", key }));
+    t.record(sample({ ms: 90, key: "12/9/9" }));
+    const before = { counts: JSON.stringify(t.view("dbsql")), p50: t.p50("dbsql"), rt: JSON.stringify(t.view("rt")) };
+    // the map holds one of the three now
+    expect(t.pruneUnserved(view("12/2/1"))).toBe(3);
+    expect(t.unserved("dbsql").map((g) => g.key)).toEqual(["12/2/1"]);
+    expect(t.timedOut("rt").map((g) => g.key)).toEqual(["12/2/1"]);
+    expect({ counts: JSON.stringify(t.view("dbsql")), p50: t.p50("dbsql"), rt: JSON.stringify(t.view("rt")) }).toEqual(before);
+  });
+
+  test("a tileset the map has no source for is left alone, and nothing dropped tells nobody", () => {
+    const t = new TileTelemetry();
+    t.record(sample({ failed: "timeout", tileset: "slope", key: "12/1/1" }));
+    let told = 0;
+    t.subscribe(() => told++);
+    expect(t.pruneUnserved(view("12/1/1"))).toBe(0);
+    expect(t.unserved("dbsql")).toHaveLength(1);
+    expect(told).toBe(0);
+    expect(t.pruneUnserved(() => new Set())).toBe(1);
+    expect(told).toBe(1);
+  });
+
+  test("a tile that comes back into view and fails again is waited on again", () => {
+    const t = new TileTelemetry();
+    t.record(sample({ failed: "timeout", key: "12/1/1" }));
+    t.pruneUnserved(view("12/2/1"));
+    expect(t.unserved("dbsql")).toEqual([]);
+    t.record(sample({ failed: "timeout", key: "12/1/1" }));
+    expect(t.unserved("dbsql")).toHaveLength(1);
+  });
+
+  test("the chip's count drops when the presenter pans away; it does not say ready while nothing has been served, and says it when the rest lands", async () => {
+    vi.useFakeTimers();
+    fallbackSetting.set(false);
+    telemetry.resetCounts();
+    const r = route("starting");
+    const el = mount(<EngineBadge source="dbsql" getState={r.get} />);
+    act(() => slow(36));
+    act(() => el.querySelector<HTMLButtonElement>('[data-action="wait"]')?.click());
+    await settle();
+    expect(chip(el)).toBe("DBSQL: the warehouse is starting, waiting on its first answer · 0 s (36 tiles waiting)");
+    // the view moves: 5 of the 36 are still in it
+    act(() => void telemetry.pruneUnserved(() => new Set(["12/0/1", "12/1/1", "12/2/1", "12/3/1", "12/4/1"])));
+    expect(chip(el)).toBe("DBSQL: the warehouse is starting, waiting on its first answer · 0 s (5 tiles waiting)");
+    // the view moves on and none is left: the engine is still starting, so nothing is ready
+    act(() => void telemetry.pruneUnserved(() => new Set()));
+    expect(chip(el)).toBeNull();
+    // new tiles of the new view are slow too; the engine comes up and they land
+    act(() => slow(3));
+    r.world.state = "running";
+    await advance(6_100);
+    act(() => {
+      for (let i = 0; i < 3; i++) telemetry.record(sample({ key: `12/${i}/1` }));
+    });
+    expect(chip(el)).toBe("DBSQL: ready, all tiles served");
+  });
+});
+

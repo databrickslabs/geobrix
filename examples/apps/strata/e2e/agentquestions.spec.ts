@@ -79,6 +79,58 @@ for (const vp of VIEWPORTS) {
   });
 }
 
+const GAUGE_CHIPS = ["q1", "q5", "q8"];
+const NEEDS_GAUGES = "Needs gauge readings: run the telemetry replay first";
+
+/** A workspace with no gauge readings: the serving table of the gauges is not built, which the server says as the app's queries know it. */
+async function noGaugeReadings(page: Page): Promise<void> {
+  await page.route("**/api/*/query/gauges_latest_dots", (route) => route.fulfill({ status: 200, headers: { "x-strata-unavailable": "gauges_latest is not built here yet" }, body: "" }));
+}
+
+test("the panel opens with Q3 in the box, a question of the static tables, with nothing asked", async ({ page }) => {
+  const posted = await genie(page);
+  await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
+  await expect(page.locator(".agent textarea")).toHaveValue(q("q3").text);
+  expect(posted).toEqual([]);
+});
+
+test("the starting question plays from the recording: Ask on the opening box answers with its rows, and nothing is refused", async ({ page }) => {
+  await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
+  await expect(page.locator(".agent textarea")).toHaveValue(q("q3").text);
+  await page.locator(".agent button.btn-primary").click();
+  await expect(page.locator(".agent")).toHaveAttribute("data-state", "done");
+  expect(await page.locator(".agent-table tbody tr").count()).toBeGreaterThan(1);
+  await expect(page.locator(".engine-error")).toHaveCount(0);
+});
+
+test("with the recording's gauge readings the three live-gauges chips are tagged and on", async ({ page }) => {
+  await genie(page);
+  await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
+  for (const id of GAUGE_CHIPS) {
+    const chip = page.locator(`button[data-question="${id}"]`);
+    await expect(chip.locator(".agent-q-live")).toHaveText("live gauges");
+    await expect(chip).toBeEnabled();
+    expect(await chip.getAttribute("data-tip")).not.toContain(NEEDS_GAUGES);
+  }
+  await expect(page.locator(".agent-q-live")).toHaveCount(GAUGE_CHIPS.length);
+});
+
+test("with no gauge readings the three live-gauges chips are tagged, off, and say to run the replay; the others stay on", async ({ page }) => {
+  const posted = await genie(page);
+  await noGaugeReadings(page);
+  await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
+  for (const id of GAUGE_CHIPS) {
+    const chip = page.locator(`button[data-question="${id}"]`);
+    await expect(chip).toBeDisabled();
+    await expect(chip.locator(".agent-q-live")).toHaveText("live gauges");
+    expect(await chip.getAttribute("data-tip")).toContain(NEEDS_GAUGES);
+  }
+  for (const id of ["q2", "q3", "q6", "q7"]) await expect(page.locator(`button[data-question="${id}"]`)).toBeEnabled();
+  await page.locator('button[data-question="q3"]').click();
+  await expect(page.locator(".agent-table tbody tr")).toHaveCount(2);
+  expect(posted).toEqual([{ content: q("q3").text }]);
+});
+
 test("a click puts the question in the box and asks it; the follow-up waits for its question and then continues that conversation", async ({ page }) => {
   const posted = await genie(page);
   await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
@@ -241,6 +293,16 @@ for (const theme of THEMES) {
     await openApp(page, { theme, hash: hashOf("agent-genie"), stepByStep: false });
     await page.locator('button[data-question="q5"]').click();
     await expect(page.locator(".engine-error")).toContainText("Genie could not answer");
+    await page.waitForTimeout(800);
+    const results = await new AxeBuilder({ page }).analyze();
+    expect(results.violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => `${v.id}: ${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
+  });
+
+  test(`axe: the agent step with the gauge chips off, ${theme} theme`, async ({ page }) => {
+    await genie(page);
+    await noGaugeReadings(page);
+    await openApp(page, { theme, hash: hashOf("agent-genie"), stepByStep: false });
+    await expect(page.locator('button[data-question="q8"]')).toBeDisabled();
     await page.waitForTimeout(800);
     const results = await new AxeBuilder({ page }).analyze();
     expect(results.violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => `${v.id}: ${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);

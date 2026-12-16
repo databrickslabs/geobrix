@@ -194,6 +194,7 @@ export function questionProblems(questions: unknown, key: string): string[] {
       seen.add(q.id);
     }
     if (q?.tier !== undefined && q.tier !== "scale") out.push(`${where}: tier is scale, or left out`);
+    if (q?.needs !== undefined && q.needs !== "gauges") out.push(`${where}: needs is gauges, or left out`);
     if (q?.slow !== undefined && typeof q.slow !== "boolean") out.push(`${where}: slow is true or false`);
   }
   const texts = (questions as { text?: string }[]).map((q) => q.text);
@@ -210,7 +211,11 @@ export function validateExplainers(data: unknown): string[] {
     if (!e.hood) problems.push(`${key}: needs a hood, the step's card in the under-the-hood drawer`);
     else problems.push(...cardProblems(e.hood as never, `${key} hood`));
     for (const [engine, line] of Object.entries(e.why ?? {})) if (typeof line !== "string" || !line.trim()) problems.push(`${key} why ${engine}: needs a sentence`);
-    if (e.prompt !== undefined && (typeof e.prompt !== "string" || !e.prompt.trim())) problems.push(`${key}: the prompt is empty`);
+    if (e.start !== undefined) {
+      const first = (e.questions ?? []).find((q) => q.id === e.start);
+      if (!first) problems.push(`${key}: start names ${JSON.stringify(e.start)}, which is not one of its questions`);
+      else if (first.needs !== undefined || first.tier !== undefined || first.follows !== undefined) problems.push(`${key}: start is ${e.start}, which needs ${first.needs ?? first.tier ?? "an earlier question"}: the panel starts with a question of the static tables`);
+    }
     if (e.followup !== undefined) {
       for (const f of ["label", "prompt", "note"] as const) if (typeof e.followup[f] !== "string" || !e.followup[f].trim()) problems.push(`${key}: the follow-up ${f} is empty`);
       if (typeof e.followup.prompt === "string" && e.followup.prompt.trim() && !e.followup.prompt.includes("{lease}")) problems.push(`${key}: the follow-up prompt needs {lease}, where the lease's name goes`);

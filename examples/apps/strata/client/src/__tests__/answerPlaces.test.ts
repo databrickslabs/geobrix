@@ -243,7 +243,6 @@ describe("the bundled lookups of ids", () => {
     expect(gauges.filter((id) => !LOOKUPS.gauges[id])).toEqual([]);
     const named = new Set<string>();
     for (const q of explainers["agent-genie"].questions!) for (const row of fakeGenieAnswer(q.text, FIXTURES).rows) for (const v of row) if (/^1306\d{8}$|^1307\d{8}$/.test(v)) named.add(v);
-    for (const row of fakeGenieAnswer(explainers["agent-genie"].prompt!, FIXTURES).rows) for (const v of row) if (/^130\d{9}$/.test(v)) named.add(v);
     expect(named.size).toBeGreaterThan(3);
     expect([...named].filter((h) => !LOOKUPS.huc12[h])).toEqual([]);
   });

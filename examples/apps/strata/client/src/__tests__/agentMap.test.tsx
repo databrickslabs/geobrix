@@ -122,7 +122,7 @@ describe("the step's layout", () => {
 
   test("the panel takes the over-map layout, not the wide one, while the answer is on the map", () => {
     const html = (overMap: boolean) => {
-      act(() => root.render(<PanelStep act={topic} step={step} reveal={0} overMap={overMap} />));
+      act(() => root.render(<ScaleCtx.Provider value={EMPTY_SCALE}><StrataCtx.Provider value={ctx()}><PanelStep act={topic} step={step} reveal={0} overMap={overMap} /></StrataCtx.Provider></ScaleCtx.Provider>));
       return container.querySelector("section.stage-panel")!.className;
     };
     expect(html(false)).toContain("is-wide");

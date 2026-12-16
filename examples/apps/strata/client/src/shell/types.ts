@@ -168,6 +168,8 @@ export interface AgentQuestion {
   follows?: string;
   /** `scale`: the question reads the scale tables, so the chip shows only where the scale tier is built. */
   tier?: "scale";
+  /** `gauges`: the question reads the gauges' telemetry, so its chip carries "live gauges" and is off until the workspace has gauge readings. */
+  needs?: "gauges";
 }
 
 export interface Explainer {
@@ -176,8 +178,8 @@ export interface Explainer {
   lead: string;
   /** Why each engine does its job, by engine id (`dbsql`, `rt`, `lakebase`): the engine panel shows them. */
   why?: Record<string, string>;
-  /** The question the agent panel starts with. */
-  prompt?: string;
+  /** The id of the question the agent panel starts with: its text is what the box holds. */
+  start?: string;
   /** A second question the presenter can click to put in the box, and a note on what its answer should be. `{lease}` in the prompt is the name of the lease on the switch. */
   followup?: { label: string; prompt: string; note: string };
   /** The questions the agent panel offers as chips. */

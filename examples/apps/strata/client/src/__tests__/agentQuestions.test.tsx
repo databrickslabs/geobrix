@@ -8,7 +8,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { StrataCtx, type StrataContext } from "../context";
 import { explainers } from "../data";
-import { chipQuestions, questionOf, Agent, resetAgent } from "../panels/Agent";
+import { chipQuestions, haveGauges, lacksGauges, NEEDS_GAUGES_TIP, questionOf, startQuestion, Agent, resetAgent } from "../panels/Agent";
 import type { GenieAnswer } from "../queries/genie";
 import { askGenie, type ConnectSse } from "../queries/genie";
 import type { QueryClient } from "../queries/client";
@@ -42,10 +42,12 @@ const click = async (el: Element | null | undefined) => {
   await flush();
 };
 const chip = (id: string) => container.querySelector<HTMLButtonElement>(`button[data-question="${id}"]`);
-const ctx = (): StrataContext => ({ queries: { run: async () => ({ rows: [], source: "live" }) } as QueryClient, guard: { requestId: 1 }, tileSource: "volume", gauges: { frame: EMPTY_FRAME, error: null, source: null } });
-function mount(node: ReactNode, scale = false) {
+const ctx = (): StrataContext => ({ queries: { run: async (key: string) => ({ rows: key === "gauges_latest_dots" ? [{ gauge_id: "g1" }] : [], source: "live" }) } as QueryClient, guard: { requestId: 1 }, tileSource: "volume", gauges: { frame: EMPTY_FRAME, error: null, source: null } });
+/** A workspace with gauge readings (rows from the serving table of the gauges) or without. */
+const withGauges = (rows: object[]): StrataContext => ({ ...ctx(), queries: { run: async (key: string) => ({ rows: key === "gauges_latest_dots" ? rows : [], source: "live" }) } as QueryClient });
+function mount(node: ReactNode, scale = false, c: StrataContext = ctx()) {
   const model = scale ? buildScale([{ act: "engines,agent", asset_class: "scale", object: "scale_screening", kind: "table" }], [], []) : EMPTY_SCALE;
-  act(() => root.render(<ScaleCtx.Provider value={model}><StrataCtx.Provider value={ctx()}>{node}</StrataCtx.Provider></ScaleCtx.Provider>));
+  act(() => root.render(<ScaleCtx.Provider value={model}><StrataCtx.Provider value={c}>{node}</StrataCtx.Provider></ScaleCtx.Provider>));
 }
 const answer = (conversationId?: string): GenieAnswer => ({ conversationId, sql: "SELECT 1", text: "ok", columns: ["a"], rows: [["1"]] });
 
@@ -98,6 +100,74 @@ describe("the list of questions", () => {
   });
 });
 
+describe("the starting question", () => {
+  test("is the chip the content names, Q3, so the box holds a question of the static tables", () => {
+    expect(explainers["agent-genie"].start).toBe("q3");
+    expect(startQuestion(QUESTIONS, "q3")).toBe(byId("q3").text);
+    expect(startQuestion(QUESTIONS, undefined)).toBe("");
+    mount(<Agent overMap ask={async () => answer()} />);
+    expect((container.querySelector("textarea") as HTMLTextAreaElement).value).toBe(byId("q3").text);
+  });
+});
+
+describe("the live gauges chips", () => {
+  const GAUGE_IDS = ["q1", "q5", "q8"];
+
+  test("the three questions that name a gauge are marked, and no other", () => {
+    expect(QUESTIONS.filter((q) => q.needs === "gauges").map((q) => q.id)).toEqual(GAUGE_IDS);
+    for (const q of QUESTIONS.filter((q) => q.needs !== "gauges")) expect(q.text, q.id).not.toMatch(/gauge/i);
+    for (const id of GAUGE_IDS) expect(byId(id).text, id).toMatch(/gauge/i);
+  });
+
+  test("the rule: off only where the workspace is known to have no readings", () => {
+    expect(lacksGauges(byId("q1"), false)).toBe(true);
+    expect(lacksGauges(byId("q1"), true)).toBe(false);
+    expect(lacksGauges(byId("q1"), null)).toBe(false);
+    expect(lacksGauges(byId("q3"), false)).toBe(false);
+    expect(haveGauges({ status: "ready", rows: [{}] })).toBe(true);
+    expect(haveGauges({ status: "ready", rows: [] })).toBe(false);
+    expect(haveGauges({ status: "loading", rows: [] })).toBeNull();
+    expect(haveGauges({ status: "error", rows: [] })).toBeNull();
+  });
+
+  test("with no gauge readings the three chips are tagged, off, and say what to run; the others are on", async () => {
+    mount(<Agent overMap ask={async () => answer()} />, false, withGauges([]));
+    await flush();
+    for (const id of GAUGE_IDS) {
+      expect(chip(id)!.disabled, id).toBe(true);
+      expect(chip(id)!.getAttribute("data-tip"), id).toContain(NEEDS_GAUGES_TIP);
+      expect(chip(id)!.querySelector(".agent-q-live")?.textContent, id).toBe("live gauges");
+      expect(chip(id)!.getAttribute("aria-label"), id).toContain("live gauges");
+    }
+    expect(NEEDS_GAUGES_TIP).toBe("Needs gauge readings: run the telemetry replay first");
+    for (const id of ["q2", "q3", "q6", "q7", "q9", "q10", "q11"]) {
+      expect(chip(id)!.disabled, id).toBe(false);
+      expect(chip(id)!.querySelector(".agent-q-live"), id).toBeNull();
+    }
+  });
+
+  test("with gauge readings the tagged chips are on, with the tag and no warning in the tip", async () => {
+    mount(<Agent overMap ask={async () => answer()} />, false, withGauges([{ gauge_id: "g1" }]));
+    await flush();
+    for (const id of GAUGE_IDS) {
+      expect(chip(id)!.disabled, id).toBe(false);
+      expect(chip(id)!.querySelector(".agent-q-live")?.textContent, id).toBe("live gauges");
+      expect(chip(id)!.getAttribute("data-tip"), id).not.toContain(NEEDS_GAUGES_TIP);
+    }
+  });
+
+  test("a table the workspace has not built is no readings, and a failed read does not hold a chip off", async () => {
+    const unavailable = { ...ctx(), queries: { run: async () => ({ rows: [], source: "live", unavailable: "gauges_latest is not built" }) } as QueryClient };
+    mount(<Agent overMap ask={async () => answer()} />, false, unavailable);
+    await flush();
+    expect(chip("q8")!.disabled).toBe(true);
+    const failing = { ...ctx(), queries: { run: async () => Promise.reject(new Error("boom")) } as QueryClient };
+    mount(<Agent overMap ask={async () => answer()} />, false, failing);
+    await flush();
+    expect(chip("q8")!.disabled).toBe(false);
+  });
+});
+
 describe("the chips", () => {
   test("one chip for each question the workspace can answer: the scale tier's waits for the scale tables", () => {
     expect(hasScaleTier(EMPTY_SCALE)).toBe(false);
@@ -117,10 +187,12 @@ describe("the chips", () => {
     expect(q10.tagName).toBe("BUTTON");
     // The name starts with the words on the chip, the time included, so a voice command that says what it reads works.
     expect(q10.getAttribute("aria-label")).toBe(`${byId("q10").label} · ~1.5 min: ${byId("q10").text}`);
-    expect(chip("q1")!.getAttribute("aria-label")).toBe(`${byId("q1").label}: ${byId("q1").text}`);
+    expect(chip("q1")!.getAttribute("aria-label")).toBe(`${byId("q1").label} live gauges: ${byId("q1").text}`);
+    expect(chip("q2")!.getAttribute("aria-label")).toBe(`${byId("q2").label}: ${byId("q2").text}`);
     expect(q10.textContent).toContain("~1.5 min");
     expect(chip("q9")!.textContent).toContain("~55 s");
-    expect(chip("q1")!.textContent).toBe(byId("q1").label);
+    expect(chip("q1")!.textContent).toBe(`${byId("q1").label} live gauges`);
+    expect(chip("q2")!.textContent).toBe(byId("q2").label);
     expect(container.querySelector('[role="group"]')?.getAttribute("aria-label")).toBe("Questions to ask the Agent");
   });
 

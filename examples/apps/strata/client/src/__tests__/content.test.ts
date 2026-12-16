@@ -49,7 +49,6 @@ describe("explainer claims", () => {
     const prose = Object.entries(explainers).flatMap(([key, e]) => [
       [key, e.lead] as const,
       ...Object.values(e.why ?? {}).map((w) => [key, w] as const),
-      ...(e.prompt ? [[key, e.prompt] as const] : []),
       ...(e.followup ? [[key, e.followup.prompt] as const, [key, e.followup.note] as const] : []),
       ...(e.claims ?? []).map((c) => [key, c.text] as const),
     ]);
@@ -103,8 +102,13 @@ describe("the engine lines and the agent question", () => {
     expect(sources).toMatch(/real-time/);
   });
 
-  test("the agent starts with the basin-wide question, which has an answer", () => {
-    expect(explainers["agent-genie"].prompt).toBe("Which watersheds have wells on slopes over 10% and gauges that are falling?");
+  test("the agent starts with a chip's question of the static tables, named by id: no gauge reading is needed to answer it", () => {
+    const ag = explainers["agent-genie"];
+    expect(ag.start).toBe("q3");
+    const first = ag.questions!.find((q) => q.id === ag.start)!;
+    expect(first.text).toBe("Where has new ground been cleared since 2012 with no well on it yet? Rank the patches by distance to the nearest pipeline.");
+    expect(first.needs).toBeUndefined();
+    expect(validateExplainers({ "agent-genie": ag })).toEqual([]);
   });
 
   test("the lease question is the follow-up: the new pads of the change act, which have an answer on both leases", () => {
@@ -116,7 +120,7 @@ describe("the engine lines and the agent question", () => {
     // It reads the change tables, not the trend of the gauges, so the note says what the nine pads are and does not promise an empty table.
     expect(f.note).toBe("The pads are the new ground of the change detection that has a pad's shape and no well within 100 m, nine on each lease. The pipeline distances are measured on an equal-area projection.");
     expect(f.note).not.toMatch(/empty|falling/);
-    expect(f.prompt).not.toBe(explainers["agent-genie"].prompt);
+    expect(f.prompt).not.toBe(explainers["agent-genie"].start);
   });
 
   test("Genie's markdown bold is drawn bold, and no raw asterisks are left on screen", () => {
@@ -127,7 +131,16 @@ describe("the engine lines and the agent question", () => {
 
   test("an empty line or prompt is a problem", () => {
     expect(validateExplainers({ k: { headline: "h", lead: "l", why: { rt: " " } } }).join()).toMatch(/why rt/);
-    expect(validateExplainers({ k: { headline: "h", lead: "l", prompt: "" } }).join()).toMatch(/prompt/);
+    const qs = [
+      { id: "a", label: "A", text: "ta", shows: "s", typical: "1 s" },
+      { id: "b", label: "B", text: "tb", shows: "s", typical: "1 s", needs: "gauges" as const },
+    ];
+    const hood = { headline: "h", sentence: "s", side: "databricks" as const, facts: [] };
+    const k = (over: object) => validateExplainers({ k: { headline: "h", lead: "l", hood, questions: qs, ...over } }).join();
+    expect(k({ start: "a" })).not.toMatch(/start/);
+    expect(k({ start: "zz" })).toMatch(/start names "zz"/);
+    expect(k({ start: "b" })).toMatch(/start is b, which needs gauges/);
+    expect(validateExplainers({ k: { headline: "h", lead: "l", hood, questions: [{ ...qs[0], needs: "wells" }] } } as never).join()).toMatch(/needs is gauges/);
     expect(validateExplainers({ k: { headline: "h", lead: "l", followup: { label: "a", prompt: "b", note: " " } } }).join()).toMatch(/follow-up note/);
     expect(validateExplainers({ k: { headline: "h", lead: "l", followup: { label: "a", prompt: "Wells in this AOI.", note: "n" } } }).join()).toMatch(/needs \{lease\}/);
   });

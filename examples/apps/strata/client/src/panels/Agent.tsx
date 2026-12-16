@@ -7,6 +7,8 @@ import { placesNote, placesOf } from "../map/answerPlaces";
 import { askGenie, failureNote, waitingNote, type GenieAnswer } from "../queries/genie";
 import { hasScaleTier } from "../scale/model";
 import { useScale } from "../scale/context";
+import { useStrata } from "../context";
+import { useQuery } from "../queries/useQuery";
 import { setLiveNote } from "../shell/liveNotes";
 import type { AgentQuestion } from "../shell/types";
 
@@ -61,6 +63,24 @@ export function chipQuestions(all: AgentQuestion[], scale: boolean): AgentQuesti
   return all.filter((q) => q.tier !== "scale" || scale);
 }
 
+/** What a gauge chip says when it is off. */
+export const NEEDS_GAUGES_TIP = "Needs gauge readings: run the telemetry replay first";
+
+/** Whether the workspace has gauge readings: the rows of the serving table of the gauges, or null while they are not known (a chip is not held off for that). */
+export function haveGauges(s: { status: string; rows: unknown[] }): boolean | null {
+  return s.status === "ready" ? s.rows.length > 0 : null;
+}
+
+/** Whether a chip is off for want of gauge readings: its question reads the gauges' telemetry, and the workspace has none. */
+export function lacksGauges(q: Pick<AgentQuestion, "needs">, have: boolean | null): boolean {
+  return q.needs === "gauges" && have === false;
+}
+
+/** The text the box starts with: the question the content names as the start. */
+export function startQuestion(all: AgentQuestion[], start: string | undefined): string {
+  return all.find((q) => q.id === start)?.text ?? "";
+}
+
 /** The count line under the table: the rows shown, and of how many when Genie cut the answer. */
 export function rowsNote(a: Pick<GenieAnswer, "rows" | "totalRows" | "truncated">): string {
   const shown = a.rows.length === 1 ? "1 row" : `${a.rows.length} rows`;
@@ -85,11 +105,14 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
   const followup = explainers["agent-genie"]?.followup;
   const all = explainers["agent-genie"]?.questions ?? [];
   const chips = chipQuestions(all, hasScaleTier(useScale()));
+  // The workspace has gauge readings when its serving table of the gauges has rows; the recording answers the same query in recorded mode.
+  const strata = useStrata();
+  const gauges = haveGauges(useQuery(strata.queries, "gauges_latest_dots", undefined, strata.guard));
   // The follow-up names the lease on the switch. A drawn area is not a lease the agent's tables know, so it has no button.
   const lease = useSyncExternalStore(aoiChoice.subscribe, aoiChoice.get);
   const drawn = currentDrawn(useSyncExternalStore(drawnAoi.subscribe, drawnAoi.get));
   const followupPrompt = followup ? leaseQuestion(followup.prompt, AOIS[lease].label) : "";
-  const [question, setQuestion] = useState(held.question ?? explainers["agent-genie"]?.prompt ?? "");
+  const [question, setQuestion] = useState(held.question ?? startQuestion(all, explainers["agent-genie"]?.start));
   const [phase, setPhase] = useState<"idle" | "asking" | "done" | "error">(held.answer ? "done" : held.error ? "error" : "idle");
   const [status, setStatus] = useState<string | null>(null);
   // When the question went out: the note under the box counts the seconds from here, for the presenter to narrate over a slow answer.
@@ -168,15 +191,23 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
         <div className="agent-questions" role="group" aria-label="Questions to ask the Agent">
           <span className="field-label">Ask one of these</span>
           {chips.map((q) => {
-            const off = phase === "asking" || (q.follows !== undefined && !(held.opener === q.follows && held.conversationId));
+            const noGauges = lacksGauges(q, gauges);
+            const off = phase === "asking" || noGauges || (q.follows !== undefined && !(held.opener === q.follows && held.conversationId));
             const parent = q.follows ? all.find((p) => p.id === q.follows) : undefined;
             const needs = q.follows && off && phase !== "asking" ? `Ask "${parent?.label}" first: this continues its conversation. ` : "";
             const time = q.slow ? ` · ${q.typical.replace(/^about /, "~")}` : "";
-            const tip = `${q.text}\n${needs}About ${q.typical.replace(/^about /, "")}.`;
+            const live = q.needs === "gauges" ? " live gauges" : "";
+            const tip = `${q.text}\n${needs}${noGauges ? `${NEEDS_GAUGES_TIP}. ` : ""}About ${q.typical.replace(/^about /, "")}.`;
             return (
-              <button key={q.id} type="button" className={`chip agent-q${q.follows ? " is-followup" : ""}`} data-question={q.id} data-slow={q.slow ? "1" : undefined} data-tip={tip} aria-label={`${q.label}${time}: ${q.text}`} disabled={off} onClick={() => ask1(q)}>
+              <button key={q.id} type="button" className={`chip agent-q${q.follows ? " is-followup" : ""}`} data-question={q.id} data-slow={q.slow ? "1" : undefined} data-tip={tip} aria-label={`${q.label}${time}${live}: ${q.text}`} disabled={off} onClick={() => ask1(q)}>
                 {q.label}
                 {q.slow && <span className="agent-q-time">{time}</span>}
+                {q.needs === "gauges" && (
+                  <>
+                    {" "}
+                    <span className="agent-q-live">live gauges</span>
+                  </>
+                )}
               </button>
             );
           })}

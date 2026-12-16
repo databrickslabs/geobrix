@@ -59,17 +59,18 @@ For a shorter slot or another audience, hide what you will not show: ⋯ in the 
 
 ## Questions for the Agent topic
 
-The Agent step shows a row of question chips over the box: one click puts the question in the box and asks it, in a conversation of its own. The box stays editable for a question of your own. Each question was asked of the Strata Genie space on the dev workspace, three times in new conversations, and its answer checked against SQL of its own. The times are what those runs took with the warehouse warm.
+The Agent step shows a row of question chips over the box: one click puts the question in the box and asks it, in a conversation of its own. The panel starts with Q3 in the box, a question of the static tables that needs no replay. The box stays editable for a question of your own. Each question was asked of the Strata Genie space on the dev workspace, three times in new conversations, and its answer checked against SQL of its own. The times are what those runs took with the warehouse warm.
 
 - Most answers take 10 to 55 seconds. Say what Genie is doing while you wait: it reads the table descriptions, writes the SQL, and runs it on the warehouse; the SQL is in the drawer (U) when the answer lands.
 - Q10 takes about 1.5 minutes: two GeoBrix raster reads (`gbx_rst_fromfile` and `gbx_rst_samplepoints`) over about 88,000 active wells, the second at the raster's own pixel size. Ask it early in the step, or narrate the SQL as it runs; do not leave it for the last minute of a slot.
 - Q9 takes about 55 seconds, close to a minute: ask it when you have something to say meanwhile.
 - Q4 is a follow-up to Q3. Its chip is off until Q3 has been asked, and it continues that conversation, so "the pad farthest from a pipeline" means the one in Q3's ranking.
+- **Q1, Q5 and Q8 need the telemetry replay.** They read the gauges' readings, which exist only where the replay has run. Their chips carry a small "live gauges" tag, and where the workspace has no gauge readings the chips are off, with the tip "Needs gauge readings: run the telemetry replay first". In recorded mode the tag shows, and the chips follow the recording's own gauge data. Run the replay (the Telemetry topic) before the Agent topic if you mean to ask them.
 - Q12 reads the scale tables: its chip shows only on a workspace that built the scale tier.
 - In recorded mode a question that is not in the recording is refused with "this question was not sent" and press R to go live; nothing is asked.
 - **Show on map.** Beside Ask, a button puts the answer on the map: "Show on map" flips the panel to a column over the map and draws the answer's places; "Show table" brings the wide table back. Nothing flips by itself, and a new question starts on the table. The legend entry "Genie's answer" switches the places off and on, and a hover on a place says which row it is. Nine of the twelve questions draw: Q1 (the circle), Q2 (both leases), Q3 (the pads, as dots), Q4 (the 1 km box), Q5 (the watersheds), Q7 (the wells), Q8 (the gauges), Q11 (the rasters' footprints) and Q12 (the cells). Q6, Q9 and Q10 stay a table: counts by owner, a ranking by a name that is not a place, and a refusal; their button is grey and says why. The map reads the answer's own columns (coordinates, a shape, a box, a cell id, or an id Strata knows: a new pad, a HUC-12, a gauge, a lease), so a question you type draws only if its answer carries one of those. A note under the table says how many rows are on the map. Recorded answers draw the same way, with no second call.
 
-- **Q1, 2 km circle at a gauge**, 35-45 s: Draw a 2 km circle around the falling stream gauge with the lowest latest reading, and tell me how steep, how high and how disturbed the ground around it is.
+- **Q1, 2 km circle at a gauge** (needs the telemetry replay), 35-45 s: Draw a 2 km circle around the falling stream gauge with the lowest latest reading, and tell me how steep, how high and how disturbed the ground around it is.
   Shows: A circle drawn around the lowest falling gauge, then one aoi_raster_stats call, which reads slope, height and disturbed ground with the GeoBrix raster UC functions.
 - **Q2, Lease A against Lease B**, 11-13 s: Compare Lease A and Lease B side by side: elevation range, mean slope and disturbed acres.
   Shows: The two leases' raster results, held in a table already, so no raster is read while you ask.
@@ -77,13 +78,13 @@ The Agent step shows a row of question chips over the box: one click puts the qu
   Shows: The change detection as a table, with every patch of new ground that has no well, ranked by distance from its centre to the nearest pipeline.
 - **Q4, Follow-up: farthest pad** (follow-up of Q3), 30-45 s: Take the pad farthest from a pipeline, draw a 1 km box around it, and tell me how steep and how disturbed the ground is there.
   Shows: Continues the answer to the question before it (ask that one first, in the same conversation), then one aoi_raster_stats call over the 1 km box.
-- **Q5, Steep wells, falling gauges**, 9-12 s: Which watersheds have wells on slopes over 10% and a stream gauge that is falling?
+- **Q5, Steep wells, falling gauges** (needs the telemetry replay), 9-12 s: Which watersheds have wells on slopes over 10% and a stream gauge that is falling?
   Shows: The steep_wells_by_watershed function, which joins well slopes to the watersheds that have a falling gauge.
 - **Q6, Trust land against federal**, 30-50 s: How many active wells sit on Texas University Lands or New Mexico State Trust land, and how does that compare with federal land?
   Shows: Active wells on state trust and university land set against federal land, from the public land layer, answered by state and owner class.
 - **Q7, Near a pipeline, far from roads**, 38-46 s: Which active wells are within 500 m of a pipeline but more than 3 km from any road?
   Shows: A distance filter on two layers, written so that the warehouse prunes by a degree buffer before it measures.
-- **Q8, Falling gauges**, 9-10 s: Which stream gauges are falling right now? Give their latest reading and the HUC-12 watershed each one is in.
+- **Q8, Falling gauges** (needs the telemetry replay), 9-10 s: Which stream gauges are falling right now? Give their latest reading and the HUC-12 watershed each one is in.
   Shows: The latest reading of each gauge and the watershed it sits in, the quickest answer of the set.
 - **Q9, Public land by pipelines**, about 55 s: Which public landowner holds the most acres within 1 km of a pipeline, and how many active wells are on that land?
   Shows: A union of pipeline buffers intersected with the public land layer, by owner, and the wells on the winner's land.

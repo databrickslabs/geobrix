@@ -445,8 +445,9 @@ agent-genie:
     icon: chat
     facts: [{ v: "121", l: "comments set" }, { v: "7", l: "functions attached" }, { v: "13.6 s", l: "basin question", size: "wells" }, { v: "26 s", l: "lease question", size: "wells" }]
     docs: https://docs.databricks.com/aws/en/genie/
-  # The question the agent panel starts with; the presenter can edit it. It covers the whole basin, where the answer has rows.
-  prompt: Which watersheds have wells on slopes over 10% and gauges that are falling?
+  # The chip the agent panel starts with, by id; its text is the one in the box, and the presenter can edit it. It is a question of the static tables
+  # (no `needs`), because a gauge question answers only where the telemetry replay has run.
+  start: q3
   # A second question the presenter can click to put in the box. {lease} is the lease on the switch, named as the switch names it
   # ("Lease A: basin floor" or "Lease B: Pecos breaks"). It reads the change tables, so each lease answers with nine pads and their distance to a pipeline.
   followup:
@@ -455,13 +456,15 @@ agent-genie:
     note: The pads are the new ground of the change detection that has a pad's shape and no well within 100 m, nine on each lease. The pipeline distances are measured on an equal-area projection.
   # The questions the presenter can click to ask, in the order of the talk. Each was asked of the Strata Genie space and its answer checked against SQL of its own
   # (examples/notebooks/strata/PRESENTER.md lists them with what each shows). `label` is the chip; `text` is what Genie is asked; `shows` and `typical` are
-  # for the presenter's list; `slow` puts the time on the chip; `follows` continues the conversation of that question; `tier: scale` needs the scale tables.
+  # for the presenter's list; `slow` puts the time on the chip; `follows` continues the conversation of that question; `tier: scale` needs the scale tables;
+  # `needs: gauges` marks a question that reads the gauges' telemetry: its chip says "live gauges" and is off until the workspace has gauge readings.
   questions:
     - id: q1
       label: 2 km circle at a gauge
       text: Draw a 2 km circle around the falling stream gauge with the lowest latest reading, and tell me how steep, how high and how disturbed the ground around it is.
       shows: A circle drawn around the lowest falling gauge, then one aoi_raster_stats call, which reads slope, height and disturbed ground with the GeoBrix raster UC functions.
       typical: 35-45 s
+      needs: gauges
     - id: q2
       label: Lease A against Lease B
       text: "Compare Lease A and Lease B side by side: elevation range, mean slope and disturbed acres."
@@ -483,6 +486,7 @@ agent-genie:
       text: Which watersheds have wells on slopes over 10% and a stream gauge that is falling?
       shows: The steep_wells_by_watershed function, which joins well slopes to the watersheds that have a falling gauge.
       typical: 9-12 s
+      needs: gauges
     - id: q6
       label: Trust land against federal
       text: How many active wells sit on Texas University Lands or New Mexico State Trust land, and how does that compare with federal land?
@@ -498,6 +502,7 @@ agent-genie:
       text: Which stream gauges are falling right now? Give their latest reading and the HUC-12 watershed each one is in.
       shows: The latest reading of each gauge and the watershed it sits in, the quickest answer of the set.
       typical: 9-10 s
+      needs: gauges
     - id: q9
       label: Public land by pipelines
       text: Which public landowner holds the most acres within 1 km of a pipeline, and how many active wells are on that land?

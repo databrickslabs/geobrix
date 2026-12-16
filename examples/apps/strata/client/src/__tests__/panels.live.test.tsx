@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Api, ReplayStatus } from "../api";
 import { AOIS, aoiChoice, chooseLease, drawnAoi } from "../aoi";
+import { explainers } from "../data";
 import { drawSession } from "../draw/session";
 import { recording } from "../recording";
 import { StrataCtx, type StrataContext } from "../context";
@@ -347,7 +348,7 @@ describe("the agent panel", () => {
     const ask = vi.fn(async (_q: string) => answer);
     mount(<Agent overMap ask={ask} />);
     const box = container.querySelector("textarea") as HTMLTextAreaElement;
-    expect(box.value).toBe("Which watersheds have wells on slopes over 10% and gauges that are falling?");
+    expect(box.value).toBe(explainers["agent-genie"].questions!.find((q) => q.id === "q3")!.text);
     await click(byText("button", /^Ask$/));
     expect(ask.mock.calls[0][0]).toBe(box.value);
     expect(container.querySelectorAll("tbody tr")).toHaveLength(2);

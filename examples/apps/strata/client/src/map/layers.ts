@@ -379,7 +379,7 @@ export function roadWidth(scale: number, zoomFactor: number): unknown[] {
 
 /** What a layer is called in the layer list, where it has a marker. */
 export const LAYER_LABELS: Record<string, string> = {
-  answer: "Genie's answer",
+  answer: "Genie Agent answer",
   scale_change: "The two counties",
   counties: "Loving and Ward counties",
   leases: "The two leases",
@@ -501,7 +501,7 @@ export const LEGEND_NOTES: Record<string, string> = {
 
 /** What a layer is, for its chip's tooltip: a label and a line. */
 export const LAYER_TIPS: Record<string, string> = {
-  answer: "Genie's answer\nThe places in the rows of the answer, found from its own columns: coordinates, shapes, cell ids, or ids the app knows",
+  answer: "Genie Agent answer\nThe places in the rows of the answer, found from its own columns: coordinates, shapes, cell ids, or ids the app knows",
   scale_change: "The two counties\nLoving and Ward, each in its own colour, and a dot for each change polygon until its tiles take over",
   counties: "Loving and Ward counties\nThe outline of each county, in its own colour, for the ground the places stand on",
   leases: "The two leases\nThe outline of Lease A and of Lease B",

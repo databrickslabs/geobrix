@@ -1,0 +1,134 @@
+// @vitest-environment jsdom
+// The answer on the map stage: a focus on a layer the step draws, or the temporary layer; its legend rows; when the camera frames it.
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { sortAnswer } from "../agent/answerOnMap";
+import type { MapController } from "../map/controller";
+import { MapStage, TERRAIN_ANSWER_NOTE } from "../map/MapStage";
+import type { AnswerOnMap } from "../map/answerStore";
+import type { GenieAnswer } from "../queries/genie";
+
+(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root;
+let container: HTMLElement;
+beforeEach(() => {
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+});
+const flush = async () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+const click = async (el: Element | null | undefined) => {
+  await act(async () => (el as HTMLElement).click());
+  await flush();
+};
+
+const WELLS: GenieAnswer = { columns: ["well_id", "lon", "lat"], rows: [["w1", "-103.5", "32.1"], ["w2", "-103.4", "32.2"]] };
+const TILESETS = { vector_basin: { minzoom: 0, maxzoom: 14 }, terrain: { minzoom: 0, maxzoom: 12 } } as never;
+
+function fake(view: [number, number, number, number] | null = null) {
+  const calls = { focus: [] as unknown[], answer: [] as unknown[], fits: 0 };
+  const controller: MapController = {
+    apply: () => undefined,
+    setGauges: () => undefined,
+    setAnswer: (p) => void calls.answer.push(p),
+    setFocus: (f) => void calls.focus.push(f),
+    viewBounds: () => view,
+    moveTo: (v) => void (v.fit && calls.fits++),
+    setHiddenLayers: () => undefined,
+    resize: () => undefined,
+    destroy: () => undefined,
+  };
+  return { calls, factory: async () => controller };
+}
+let cleared = 0;
+const draw = (f: ReturnType<typeof fake>, answer: AnswerOnMap | null, layers: string[]) =>
+  act(async () =>
+    root.render(
+      <MapStage view={{ center: [-103.5, 32], zoom: 9 }} layers={layers} tileSource="volume" requestId={1} loader={{ load: async (ids: string[]) => ({ ids, tilesets: TILESETS, wells: [] }) }} visible dimmed={false} answer={answer} onClearAnswer={() => void cleared++} createController={f.factory} reducedMotion={() => true} />,
+    ),
+  );
+const row = (id: string) => container.querySelector<HTMLElement>(`.map-legend li[data-layer="${id}"]`);
+
+describe("an answer on a step that draws its layer", () => {
+  test("is a focus: no new layer, the legend row says how many of how many, and Clear takes it off", async () => {
+    const f = fake();
+    cleared = 0;
+    await draw(f, { sorted: sortAnswer(WELLS)!, n: 1 }, ["wells"]);
+    await flush();
+    expect(f.calls.focus.at(-1)).toMatchObject({ layer: "wells", key: "well_id", ids: ["w1", "w2"], of: 2 });
+    expect(f.calls.answer.at(-1)).toBeNull();
+    expect(row("answer")).toBeNull();
+    expect(row("wells")!.querySelector(".lg-focus")!.textContent).toBe("focused by Genie Agent (2 of 2) · Clear");
+    await click(row("wells")!.querySelector("button.lg-clear"));
+    expect(cleared).toBe(1);
+  });
+
+  test("a focus whose layer the legend switches off is drawn as the temporary layer, and comes back", async () => {
+    const f = fake();
+    const sorted = sortAnswer(WELLS)!;
+    await draw(f, { sorted, n: 1 }, ["wells"]);
+    await flush();
+    await click(row("wells")!.querySelector("button.lg-toggle"));
+    expect(f.calls.focus.at(-1)).toBeNull();
+    expect(f.calls.answer.at(-1)).toBe(sorted.places);
+    await click(row("wells")!.querySelector("button.lg-toggle"));
+    expect(f.calls.focus.at(-1)).toMatchObject({ layer: "wells" });
+    expect(f.calls.answer.at(-1)).toBeNull();
+  });
+
+  test("the legend says how many of how many when the answer names more ids than the map draws", async () => {
+    const rows = Array.from({ length: 6000 }, (_, i) => [`w${i}`, String(-104 + i / 10000), "32"]);
+    await draw(fake(), { sorted: sortAnswer({ columns: ["well_id", "lon", "lat"], rows })!, n: 1 }, ["wells"]);
+    await flush();
+    expect(row("wells")!.querySelector(".lg-focus")!.textContent).toContain("(5000 of 6000)");
+  });
+});
+
+describe("an answer on a step that does not draw its layer", () => {
+  test("is the temporary layer, in a legend group of its own, with a switch and a close", async () => {
+    const f = fake();
+    cleared = 0;
+    const sorted = sortAnswer(WELLS)!;
+    await draw(f, { sorted, n: 1 }, ["surface"]);
+    await flush();
+    expect(f.calls.focus.at(-1)).toBeNull();
+    expect(f.calls.answer.at(-1)).toBe(sorted.places);
+    expect(container.querySelector('.lg-group[data-role="agent"]')!.textContent).toBe("Genie Agent");
+    expect(row("answer")!.querySelector(".legend-label")!.textContent).toBe("Genie Agent answer");
+    expect(row("answer")!.querySelector("button.lg-toggle")!.getAttribute("role")).toBe("switch");
+    await click(row("answer")!.querySelector("button.lg-close"));
+    expect(cleared).toBe(1);
+  });
+
+  test("over lifted ground the legend says the temporary layer is not drawn there", async () => {
+    await draw(fake(), { sorted: sortAnswer(WELLS)!, n: 1 }, ["terrain"]);
+    await flush();
+    expect(row("answer")!.textContent).toContain(TERRAIN_ANSWER_NOTE);
+  });
+});
+
+describe("framing an answer as it comes", () => {
+  test("only when some of its places lie outside the view, once for each new answer", async () => {
+    const inside = fake([-104, 31, -103, 33]);
+    await draw(inside, { sorted: sortAnswer(WELLS)!, n: 1 }, ["wells"]);
+    await flush();
+    expect(inside.calls.fits).toBe(0);
+    const outside = fake([-103.45, 32.15, -103, 33]);
+    act(() => root.unmount());
+    root = createRoot(container);
+    const sorted = sortAnswer(WELLS)!;
+    await draw(outside, { sorted, n: 2 }, ["surface"]);
+    await flush();
+    expect(outside.calls.fits).toBe(1);
+    // a layer change (the step's layers) re-resolves, and does not frame again
+    await draw(outside, { sorted, n: 2 }, ["wells"]);
+    await flush();
+    expect(outside.calls.fits).toBe(1);
+  });
+});

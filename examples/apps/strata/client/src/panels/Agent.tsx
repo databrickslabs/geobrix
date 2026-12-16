@@ -4,6 +4,7 @@ import { explainers } from "../data";
 import type { PanelProps } from "../registry";
 import { answerStore } from "../map/answerStore";
 import { placesNote, placesOf } from "../map/answerPlaces";
+import { sortAnswer } from "../agent/answerOnMap";
 import { askGenie, failureNote, waitingNote, type GenieAnswer } from "../queries/genie";
 import { hasScaleTier } from "../scale/model";
 import { useScale } from "../scale/context";
@@ -137,7 +138,8 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
   const [error, setError] = useState<string | null>(held.error);
   // Where the answer is seen: the table (the panel is wide), or the map (the panel is a column over it). The presenter chooses; an answer never flips the view by itself.
   const [onMap, setOnMap] = useState(held.onMap);
-  const places = useMemo(() => (answer && !answer.error ? placesOf(answer) : null), [answer]);
+  const sorted = useMemo(() => (answer && !answer.error ? sortAnswer(answer) : null), [answer]);
+  const places = sorted?.places ?? null;
   const mapped = onMap && places !== null;
   // The cue: an answer with places is waiting to be put on the map, and the button pulses until it is clicked or a new question goes out.
   const [cued, setCued] = useState(held.cued);
@@ -147,10 +149,10 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
   const placesShown = !!answer && !answer.error && answer.columns.length > 0 && answer.rows.length > 0;
   const failed = answer?.error !== undefined && answer.error !== "";
   useEffect(() => {
-    if (!mapped || !places) return;
-    answerStore.show(places);
+    if (!mapped || !sorted) return;
+    answerStore.show(sorted);
     return () => answerStore.hide();
-  }, [mapped, places]);
+  }, [mapped, sorted]);
   const choose = (on: boolean) => {
     held.onMap = on;
     held.cued = false;

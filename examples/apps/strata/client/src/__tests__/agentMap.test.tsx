@@ -10,7 +10,7 @@ import { StrataCtx, type StrataContext } from "../context";
 import { LAYER_DEFS, DATA_LEGEND, DRAWN_PARTS } from "../map/layers";
 import { legendEntries } from "../map/legend";
 import { ANSWER_STEP, answerStore, mapLayersFor } from "../map/answerStore";
-import { placesOf } from "../map/answerPlaces";
+import { sortAnswer } from "../agent/answerOnMap";
 import type { MapController } from "../map/controller";
 import { EMPTY_FRAME } from "../map/liveGauges";
 import { MapStage } from "../map/MapStage";
@@ -129,8 +129,8 @@ describe("the toggle in the Agent panel", () => {
     expect(toggle()!.textContent).toBe("Show table");
     expect(toggle()!.getAttribute("aria-pressed")).toBe("true");
     expect(container.querySelector(".agent")!.classList.contains("is-on-map")).toBe(true);
-    expect(answerStore.get()!.places.placed).toBe(2);
-    expect(answerStore.get()!.places.role).toBe("lonlat");
+    expect(answerStore.get()!.sorted.places!.placed).toBe(2);
+    expect(answerStore.get()!.sorted.places!.role).toBe("lonlat");
 
     await click(toggle());
     expect(toggle()!.textContent).toBe("Show on map");
@@ -167,7 +167,7 @@ describe("the toggle in the Agent panel", () => {
     // stepping back: the same answer, still chosen for the map
     mount(<Agent overMap ask={async () => COUNTS} />);
     expect(container.querySelector(".agent")!.classList.contains("is-on-map")).toBe(true);
-    expect(answerStore.get()!.places.placed).toBe(2);
+    expect(answerStore.get()!.sorted.places!.placed).toBe(2);
     // a question of the presenter's: the table again
     await click(chip("q6"));
     expect(answerStore.get()).toBeNull();
@@ -220,7 +220,7 @@ describe("the legend entry", () => {
     expect(DATA_LEGEND).toContain("answer");
     expect(DRAWN_PARTS.answer).toEqual(["deck:answer"]);
     const [e] = legendEntries(["answer"], { theme: "dark", zoom: 8, tilesets: {}, answerShapes: ["point", "outline"] });
-    expect(e.label).toBe("Genie's answer");
+    expect(e.label).toBe("Genie Agent answer");
     expect(e.toggle).toBe(true);
     expect(e.drawn).toEqual(["deck:answer"]);
     expect(e.swatches.map((s) => s.kind)).toEqual(["point", "fill"]);
@@ -233,11 +233,11 @@ describe("the context in the legend", () => {
   const entries = (theme: "dark" | "light") =>
     legendEntries(["answer", ...step.layers!], { theme, zoom: 9, tilesets: { relief_basin: { minzoom: 0, maxzoom: 12 } as never }, answerShapes: ["outline"], story: step.story, context: step.context, hasData: () => true });
 
-  test("lists the answer first, under the point of the step, and the ground after it under Context", () => {
+  test("lists the answer first, in the Genie Agent's own group, and the ground after it under Context", () => {
     for (const theme of ["dark", "light"] as const) {
       const e = entries(theme);
       expect(e.map((x) => [x.id, x.role])).toEqual([
-        ["answer", "story"],
+        ["answer", "agent"],
         ["counties", "context"],
         ["leases", "context"],
         ["relief_basin", "context"],
@@ -265,7 +265,8 @@ describe("the context in the legend", () => {
 });
 
 describe("the map stage", () => {
-  const places = placesOf({ columns: WELLS.columns, rows: WELLS.rows })!;
+  const sorted = sortAnswer({ columns: WELLS.columns, rows: WELLS.rows })!;
+  const places = sorted.places!;
   function fake() {
     const calls = { answer: [] as unknown[], moves: [] as { view: { fit?: { bounds: number[]; maxZoom?: number } }; padding: unknown }[], hidden: [] as string[][] };
     const controller: MapController = {
@@ -280,14 +281,14 @@ describe("the map stage", () => {
     return { calls, factory: async () => controller };
   }
   const loader = { load: async (ids: string[]) => ({ ids, tilesets: {}, wells: [] }) };
-  const draw = (f: ReturnType<typeof fake>, answer: { places: typeof places; n: number } | null) =>
+  const draw = (f: ReturnType<typeof fake>, answer: { sorted: typeof sorted; n: number } | null) =>
     act(async () => root.render(<MapStage view={{ center: [0, 0], zoom: 5 }} layers={[]} tileSource="volume" requestId={1} loader={loader} visible dimmed={false} answer={answer} createController={f.factory} reducedMotion={() => true} />));
 
   test("draws the places while the answer is shown, frames them once for each show, and clears them when it is taken off", async () => {
     const f = fake();
     await draw(f, null);
     expect(f.calls.answer).toEqual([null]);
-    await draw(f, { places, n: 1 });
+    await draw(f, { sorted, n: 1 });
     expect(f.calls.answer.at(-1)).toBe(places);
     const fits = f.calls.moves.filter((m) => m.view.fit);
     expect(fits).toHaveLength(1);
@@ -298,9 +299,9 @@ describe("the map stage", () => {
     expect(s).toBeLessThanOrEqual(32.1);
     expect(n).toBeGreaterThanOrEqual(32.2);
     // a re-render of the same show does not fly again; a new show does
-    await draw(f, { places, n: 1 });
+    await draw(f, { sorted, n: 1 });
     expect(f.calls.moves.filter((m) => m.view.fit)).toHaveLength(1);
-    await draw(f, { places, n: 2 });
+    await draw(f, { sorted, n: 2 });
     expect(f.calls.moves.filter((m) => m.view.fit)).toHaveLength(2);
     await draw(f, null);
     expect(f.calls.answer.at(-1)).toBeNull();
@@ -308,8 +309,8 @@ describe("the map stage", () => {
 
   test("a single place is framed with room round it, not as a point", async () => {
     const f = fake();
-    const one = placesOf({ columns: ["lon", "lat"], rows: [["-103.5", "32"]] })!;
-    await draw(f, { places: one, n: 1 });
+    const one = sortAnswer({ columns: ["lon", "lat"], rows: [["-103.5", "32"]] })!;
+    await draw(f, { sorted: one, n: 1 });
     const [w, s, e, n] = f.calls.moves.find((m) => m.view.fit)!.view.fit!.bounds;
     expect(e - w).toBeGreaterThan(0.0199);
     expect(n - s).toBeGreaterThan(0.0199);
@@ -317,9 +318,9 @@ describe("the map stage", () => {
 
   test("lists the answer in the legend, and a click on its entry turns the deck part off", async () => {
     const f = fake();
-    await draw(f, { places, n: 1 });
+    await draw(f, { sorted, n: 1 });
     const entry = container.querySelector<HTMLElement>('.map-legend li[data-layer="answer"]')!;
-    expect(entry.textContent).toContain("Genie's answer");
+    expect(entry.textContent).toContain("Genie Agent answer");
     expect(entry.textContent).toContain("A place the answer names");
     expect(container.querySelector(".map-legend")!.getAttribute("data-hidden-count")).toBeNull();
     await click(entry.querySelector("button.lg-toggle"));

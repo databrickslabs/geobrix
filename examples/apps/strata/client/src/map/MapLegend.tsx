@@ -28,7 +28,7 @@ export function SwatchView({ s }: { s: Swatch }) {
 }
 
 /** What a group of the legend is called: by what its layers are to the step. */
-export const ROLE_WORDS = { story: "The point of this step", support: "Supporting", context: "Context" } as const;
+export const ROLE_WORDS = { agent: "Genie Agent", story: "The point of this step", support: "Supporting", context: "Context" } as const;
 
 /** The words with a symbol: a class or a part says its own; a ramp says its ends and its unit. */
 function words(s: Swatch): string | null {
@@ -36,7 +36,7 @@ function words(s: Swatch): string | null {
   return s.label ?? null;
 }
 
-export function MapLegend({ entries, tileSource = "volume", foot, collapsed, onCollapse, onToggle, onReset }: { entries: LegendEntry[]; /** What the Tiles select names: each tile layer says what serves it. */ tileSource?: TileSource; /** A line under the list that is not a layer (the photo basemap under the NAIP). */ foot?: string; collapsed: boolean; onCollapse: (c: boolean) => void; onToggle: (id: string) => void; /** Shows every layer of the step again. */ onReset?: () => void }) {
+export function MapLegend({ entries, tileSource = "volume", foot, collapsed, onCollapse, onToggle, onReset, onClear }: { entries: LegendEntry[]; /** What the Tiles select names: each tile layer says what serves it. */ tileSource?: TileSource; /** A line under the list that is not a layer (the photo basemap under the NAIP). */ foot?: string; collapsed: boolean; onCollapse: (c: boolean) => void; onToggle: (id: string) => void; /** Shows every layer of the step again. */ onReset?: () => void; /** Takes the Genie Agent's answer off the map (Clear on a focused layer, × on its own layer). */ onClear?: () => void }) {
   if (entries.length === 0) return null;
   const hidden = entries.filter((e) => e.hidden).length;
   return (
@@ -72,6 +72,21 @@ export function MapLegend({ entries, tileSource = "volume", foot, collapsed, onC
                   )}
                   <span className="legend-label">{e.label}</span>
                 </button>
+                {e.closable && onClear && (
+                  <button type="button" className="lg-close" aria-label="Close the Genie Agent answer" data-tip={"Close\nTakes the answer off the map; the Genie Agent keeps it"} onClick={onClear}>
+                    &times;
+                  </button>
+                )}
+                {e.focus && (
+                  <span className="lg-note lg-focus" data-focus={`${e.focus.n}/${e.focus.of}`}>
+                    focused by Genie Agent ({e.focus.n} of {e.focus.of}) ·{" "}
+                    {onClear && (
+                      <button type="button" className="lg-clear" onClick={onClear}>
+                        Clear
+                      </button>
+                    )}
+                  </span>
+                )}
                 {e.hidden && <span className="lg-note lg-hidden">hidden</span>}
                 {e.building && <span className="lg-note lg-building">building</span>}
                 {!e.building && !e.hidden && e.zooms && <span className="lg-note lg-zoom">{e.zooms}</span>}

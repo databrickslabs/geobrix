@@ -1,21 +1,17 @@
-// The answer the Agent panel has put on the map, while it is there. The panel publishes it when the presenter chooses "Show on map" and takes it back
-// with "Show table" or on leaving the step; the page hands it to the map stage only for the Agent step, so no other step ever draws it.
-import type { Places } from "./answerPlaces";
+// The answer of the Genie Agent on the map: one at a time, on every step. The dock's store publishes it when an answer comes (or one is shown again from
+// the earlier questions), and the legend's Clear and × take it off. The map stage resolves it against the layers drawn (agent/answerOnMap.ts).
+import type { SortedAnswer } from "../agent/answerOnMap";
 
-/** The step the answer belongs to: the map shows it only there. */
+/** The step the answer belonged to before the dock: kept until the page stops reading it (App.tsx). */
 export const ANSWER_STEP = "agent-genie";
 
-/**
- * The layers the map holds. The Agent step names the ground its answer stands on (acts.yaml `layers`), but its wide layout keeps the map out of sight until the answer
- * is on it: until then the map keeps what the steps before it drew (and the step after it inherits those, never the ground), so the ground is asked for only for an answer
- * that is shown. Every other step has its own layers, or holds the last ones.
- */
+/** The layers the map holds: the Agent step's own only while the answer is on it (until the Genie step becomes a map step). */
 export function mapLayersFor(stepId: string, own: string[] | undefined, held: string[], answerShown: boolean): string[] {
   return stepId === ANSWER_STEP && answerShown && own ? own : held;
 }
 
 export interface AnswerOnMap {
-  places: Places;
+  sorted: SortedAnswer;
   /** A new show has a new number, so showing the same answer again frames it again. */
   n: number;
 }
@@ -32,8 +28,8 @@ class AnswerStore {
 
   get = (): AnswerOnMap | null => this.value;
 
-  show(places: Places): void {
-    this.value = { places, n: ++this.n };
+  show(sorted: SortedAnswer): void {
+    this.value = { sorted, n: ++this.n };
     this.listeners.forEach((l) => l());
   }
 

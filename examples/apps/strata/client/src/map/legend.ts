@@ -37,9 +37,13 @@ export interface LegendEntry {
   drawn: string[];
   /** What the layer is to the step: its point, what supports it, or the ground it stands on. None where the step names no point. */
   role?: LayerRole;
+  /** The Genie Agent's answer focuses this layer: how many ids it names, of how many rows. */
+  focus?: { n: number; of: number };
+  /** The entry can be closed (the Genie Agent's temporary layer): its × takes the answer off the map. */
+  closable?: boolean;
 }
 
-export type LayerRole = "story" | "support" | "context";
+export type LayerRole = "agent" | "story" | "support" | "context";
 
 const COLOR = /^(#[0-9a-f]{3,8}|rgba?\([^)]*\))$/i;
 
@@ -204,9 +208,13 @@ export interface LegendOptions {
   context?: string[];
   /** What the Agent's answer draws on the map (`answer` layer): its dots and its outlined areas each have a symbol. */
   answerShapes?: readonly ("point" | "outline")[];
+  /** The layer the Genie Agent's answer focuses, with how many ids of how many rows. */
+  focus?: { layer: string; n: number; of: number };
+  /** A line under the temporary layer of the answer where it is not drawn (over lifted ground). */
+  answerNote?: string;
 }
 
-const RANK: Record<LayerRole, number> = { story: 0, support: 1, context: 2 };
+const RANK: Record<LayerRole, number> = { agent: -1, story: 0, support: 1, context: 2 };
 
 /** The legend of the layers a step names: one entry for each, top of the stack first, with the symbology the style draws at this zoom. */
 export function legendEntries(ids: string[], o: LegendOptions): LegendEntry[] {
@@ -242,13 +250,16 @@ export function legendEntries(ids: string[], o: LegendOptions): LegendEntry[] {
       swatches: sw,
       zooms: id === "roads" && !zoomed ? `from z${ROADS_MINZOOM}` : (zoomed ?? (first !== undefined ? `from z${first}` : undefined)),
       lod: present && LOD_LAYERS.includes(id) && !outOfRange ? BAND_LABELS[bandOf(o.zoom)] : undefined,
-      note: LEGEND_NOTES[id],
+      note: id === "answer" && o.answerNote ? o.answerNote : LEGEND_NOTES[id],
       building: !present,
       outOfRange,
       toggle: present && (all.length > 0 || drawn.length > 0),
       hidden: (o.hidden ?? []).includes(id),
       drawn,
-      role: o.story?.length ? (o.story.includes(id) ? "story" : (o.context ?? []).includes(id) ? "context" : "support") : undefined,
+      // The Genie Agent's temporary layer is its own group, whatever the step makes its point.
+      role: id === "answer" ? "agent" : o.story?.length ? (o.story.includes(id) ? "story" : (o.context ?? []).includes(id) ? "context" : "support") : undefined,
+      ...(o.focus?.layer === id ? { focus: { n: o.focus.n, of: o.focus.of } } : {}),
+      ...(id === "answer" ? { closable: true } : {}),
     });
   }
   // Within a role (or with no roles) the top of the stack comes first.

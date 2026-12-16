@@ -161,11 +161,11 @@ describe("validateActs", () => {
     expect(validateActs(good({ layers: ["surface"], lease: "escarpment", story: ["surface"], off: ["change"], view: { center: [-103.6, 31.9], zoom: 9 } }), opts).join("\n")).toMatch(/does not draw/);
   });
 
-  test("ras-tiles opens with the new ground off, and every off layer in the act script is drawn by its step and is not its story", async () => {
+  test("ras-tiles opens with the new ground and the NAIP photo off, and every off layer in the act script is drawn by its step and is not its story", async () => {
     const { stepLayers } = await import("../map/layers");
     type S = { id: string; layers?: string[]; lease?: string; aoi_switch?: boolean; story?: string[]; off?: string[]; view?: { zoom: number; pitch?: number } };
     const steps = acts.acts.flatMap((x: { steps: S[] }) => x.steps) as S[];
-    expect(steps.find((x) => x.id === "ras-tiles")!.off).toEqual(["change"]);
+    expect(steps.find((x) => x.id === "ras-tiles")!.off).toEqual(["change", "imagery"]);
     for (const st of steps.filter((x) => x.off)) {
       const draws = stepLayers(st.layers ?? [], st.lease || st.aoi_switch ? "lease" : undefined, st.view);
       for (const l of st.off!) {

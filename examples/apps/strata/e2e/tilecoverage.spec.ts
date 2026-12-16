@@ -47,6 +47,8 @@ async function check(page: Page, ids: string[]): Promise<number> {
 
 test("Lease B imagery and slope: every tile the view intersects loads, as the view is dragged over the edges of the tiles", async ({ page }) => {
   await openApp(page, { hash: hashOf("ras-tiles"), query: "e2e=1" });
+  // The step opens with the photo switched off (a hidden layer asks for no tiles): switch it on, so its tiles are held to the same rule as the slope's.
+  await page.locator('.legend-chip[data-layer="imagery"]').getByRole("switch").click();
   await settled(page);
   let over = await check(page, ["naip", "slope"]);
   // The step has its panel on the left and its legend on the right: the drags start and end on the map between them (a button released over a card is the card's).

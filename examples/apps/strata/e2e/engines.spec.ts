@@ -19,6 +19,12 @@ function watchSources(page: Page, engine: string): Map<string, Set<string>> {
   return seen;
 }
 
+/** Imagery & slope opens with the NAIP photo switched off (a hidden layer asks for no tiles): these checks are about the engines serving it, so the photo is switched on first. */
+const openWithPhoto = async (page: Page, opts: Parameters<typeof openApp>[1]) => {
+  await openApp(page, opts);
+  await page.locator('.legend-chip[data-layer="imagery"]').getByRole("switch").click();
+};
+
 const choose = async (page: Page, source: string) => {
   await page.locator("footer label", { hasText: "Tiles" }).locator("select").selectOption(source);
   await ready(page);
@@ -35,7 +41,7 @@ test.afterEach(async ({ page }) => {
 
 for (const engine of ["dbsql", "rt", "lakebase"] as const) {
   test(`${engine}: every raster layer of the lease is served by the engine itself, and the map says so`, async ({ page }) => {
-    await openApp(page, { hash: hashOf("ras-tiles"), recorded: false, query: "e2e=1" });
+    await openWithPhoto(page, { hash: hashOf("ras-tiles"), recorded: false, query: "e2e=1" });
     const seen = watchSources(page, engine);
     await choose(page, engine);
     await expect.poll(() => seen.size, { timeout: 30_000 }).toBeGreaterThanOrEqual(2);
@@ -63,7 +69,7 @@ test("lakebase: the basin's tiles are served whole from the synced tables, with 
 
 test("an engine that lacks a tileset: the map says what is wrong and asks; filling the gaps turns the fallback on and the strip says so", async ({ page }) => {
   await lack(page, "rt:naip");
-  await openApp(page, { hash: hashOf("ras-tiles"), recorded: false, query: "e2e=1" });
+  await openWithPhoto(page, { hash: hashOf("ras-tiles"), recorded: false, query: "e2e=1" });
   await choose(page, "rt");
   const prompt = page.locator("[data-fallback-prompt]");
   await expect(prompt).toBeVisible();
@@ -86,7 +92,7 @@ test("an engine that lacks a tileset: the map says what is wrong and asks; filli
 
 test("waiting keeps the engine and shows a chip; another engine clears the message", async ({ page }) => {
   await lack(page, "rt:naip");
-  await openApp(page, { hash: hashOf("ras-tiles"), recorded: false, query: "e2e=1" });
+  await openWithPhoto(page, { hash: hashOf("ras-tiles"), recorded: false, query: "e2e=1" });
   await choose(page, "rt");
   await page.getByRole("button", { name: "Wait for Lakehouse RT" }).click();
   await expect(page.locator("[data-fallback-prompt]")).toHaveCount(0);
@@ -107,7 +113,7 @@ for (const [reason, set, words] of [
     await page.request.get(`/dev/engine?${set}`);
     await page.request.post("/api/admin/cache/clear");
     try {
-      await openApp(page, { hash: hashOf("ras-tiles"), recorded: false, query: "e2e=1" });
+      await openWithPhoto(page, { hash: hashOf("ras-tiles"), recorded: false, query: "e2e=1" });
       await choose(page, "rt");
       const prompt = page.locator("[data-fallback-prompt]");
       await expect(prompt).toBeVisible({ timeout: 20_000 });
@@ -140,7 +146,7 @@ test("the badge opens the card of what it takes to connect, with the live values
 for (const theme of THEMES) {
   test(`the message and the chip are axe clean, ${theme} theme`, async ({ page }) => {
     await lack(page, "rt:naip");
-    await openApp(page, { hash: hashOf("ras-tiles"), recorded: false, query: "e2e=1", theme });
+    await openWithPhoto(page, { hash: hashOf("ras-tiles"), recorded: false, query: "e2e=1", theme });
     await choose(page, "rt");
     await expect(page.locator("[data-fallback-prompt]")).toBeVisible();
     const serious = (await new AxeBuilder({ page }).include(".engine-badge").analyze()).violations.filter((v) => v.impact === "serious" || v.impact === "critical");

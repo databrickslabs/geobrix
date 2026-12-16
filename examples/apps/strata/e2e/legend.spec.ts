@@ -317,8 +317,9 @@ for (const theme of ["dark", "light"] as const) {
 }
 
 // The steps that open with the new ground switched off, as it hides what they show: the slope; the bands. Run on a CPU slowed six times, as a loaded machine is: the layer is
-// never visible to the map, not for a frame, so it asks for no tile however late the frames come.
-for (const [step, story] of [["ras-tiles", "slope"], ["ras-bands", "ndvi_2024"]] as const) {
+// never visible to the map, not for a frame, so it asks for no tile however late the frames come. (Imagery & slope also opens with the NAIP photo off, so the count of hidden
+// layers there is one more: `rest`, the layers that stay off when the new ground is switched on.)
+for (const [step, story, rest] of [["ras-tiles", "slope", 1], ["ras-bands", "ndvi_2024", 0]] as const) {
 test(`${step} opens with the new ground switched off, so ${story} shows: a switch draws it, the next step and back hide it again, Show all layers shows it`, async ({ page }) => {
   const w = watch(page);
   const cdp = await page.context().newCDPSession(page);
@@ -337,7 +338,7 @@ test(`${step} opens with the new ground switched off, so ${story} shows: a switc
     await expect(chip).toHaveAttribute("data-hidden", "1");
     await expect(chip.locator(".lg-hidden")).toHaveText("hidden");
     await expect(sw(page, "change")).toHaveAttribute("aria-checked", "false");
-    await expect(page.locator(".map-legend .lg-head")).toContainText("1 hidden");
+    await expect(page.locator(".map-legend .lg-head")).toContainText(`${1 + rest} hidden`);
     await expect.poll(vis).toBe("none");
   };
   // hidden on arrival, and the slope (the point of the step) is not
@@ -348,7 +349,8 @@ test(`${step} opens with the new ground switched off, so ${story} shows: a switc
   await expect(chip).not.toHaveAttribute("data-hidden", "1");
   await expect.poll(vis).toBe("visible");
   await expect.poll(() => asked.includes("change"), { timeout: 20000 }).toBe(true);
-  await expect(page.locator(".map-legend .lg-head")).not.toContainText("hidden");
+  if (rest) await expect(page.locator(".map-legend .lg-head")).toContainText(`${rest} hidden`);
+  else await expect(page.locator(".map-legend .lg-head")).not.toContainText("hidden");
   // away and back: it is hidden again
   await page.keyboard.press("ArrowRight");
   await expect(page.locator(".app")).not.toHaveAttribute("data-step", step);
@@ -361,6 +363,42 @@ test(`${step} opens with the new ground switched off, so ${story} shows: a switc
   await expect(chip).not.toHaveAttribute("data-hidden", "1");
   await expect.poll(vis).toBe("visible");
   await expect(page.getByRole("button", { name: "Show all layers" })).toHaveCount(0);
+  // it shows every layer that was off, the photo of Imagery & slope too
+  if (rest) await expect(page.locator('.legend-chip[data-layer="imagery"]')).not.toHaveAttribute("data-hidden", "1");
   expect(w.errors).toEqual([]);
 });
 }
+
+// Imagery & slope opens with the NAIP photo switched off, so the slope reads on its own: the photo is still drawn (a hidden layer asks for no tiles), and its switch brings it back.
+test("ras-tiles opens with the NAIP photo switched off: its switch draws it, the Esri photo comes back under it, and the next step and back hide it again", async ({ page }) => {
+  const w = watch(page);
+  const asked: string[] = [];
+  page.on("request", (r) => { const m = /\/api\/pmtiles\/(\w+)\.pmtiles/.exec(r.url()); if (m && r.headers().range && !/bytes=0-/.test(r.headers().range ?? "")) asked.push(m[1]); });
+  await openApp(page, { hash: hashOf("ras-tiles"), query: "e2e=1" });
+  await expect.poll(() => labels(page), { timeout: 30000 }).toContain("slope > 10%");
+  await expect.poll(() => asked.includes("slope"), { timeout: 60000 }).toBe(true);
+  await page.waitForTimeout(3000);
+  expect(asked.filter((a) => a === "naip" || a === "naip_aoi_s"), "no tile of the photo is asked for while it is off").toEqual([]);
+  const vis = () => page.evaluate(() => (window as unknown as { __strataMap: { getLayoutProperty(id: string, p: string): string | undefined } }).__strataMap.getLayoutProperty("strata-imagery_aoi_s", "visibility"));
+  const chip = page.locator('.legend-chip[data-layer="imagery"]');
+  const closed = async () => {
+    await expect(chip).toHaveAttribute("data-hidden", "1");
+    await expect(sw(page, "imagery")).toHaveAttribute("aria-checked", "false");
+    await expect(page.locator(".map-layer")).toHaveAttribute("data-basemap", "dark");
+    await expect.poll(vis).toBe("none");
+  };
+  await closed();
+  await expect(page.locator('.legend-chip[data-layer="slope"]')).not.toHaveAttribute("data-hidden", "1");
+  await sw(page, "imagery").click();
+  await expect(chip).not.toHaveAttribute("data-hidden", "1");
+  await expect(page.locator(".map-layer")).toHaveAttribute("data-basemap", "imagery");
+  await expect.poll(vis).toBe("visible");
+  await expect.poll(() => asked.some((a) => a === "naip" || a === "naip_aoi_s"), { timeout: 30000 }).toBe(true);
+  await page.keyboard.press("ArrowRight");
+  await expect(page.locator(".app")).not.toHaveAttribute("data-step", "ras-tiles");
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.locator(".app")).toHaveAttribute("data-step", "ras-tiles");
+  await expect.poll(() => labels(page), { timeout: 30000 }).toContain("slope > 10%");
+  await closed();
+  expect(w.errors).toEqual([]);
+});

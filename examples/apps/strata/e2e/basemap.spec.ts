@@ -103,8 +103,9 @@ const MAP_STEPS = [
   { hash: "#engines/engine-tiles", id: "eng-tiles" },
 ];
 
-// A step with the NAIP photo has the Esri photo under it where the gray canvas would be, so its credit is the photo's (see underPhoto in map/basemap.ts).
-const PHOTO_STEPS = new Set(["ras-tiles"]);
+// A step that draws the NAIP photo has the Esri photo under it where the gray canvas would be, so its credit is the photo's (see underPhoto in map/basemap.ts). None of the steps
+// above opens with the photo drawn: Imagery & slope opens with it switched off, and shows the gray canvas's credit until the photo's switch is on.
+const PHOTO_STEPS = new Set<string>();
 
 for (const viewport of VIEWPORTS) {
   for (const theme of THEMES) {
@@ -157,6 +158,23 @@ for (const viewport of VIEWPORTS) {
     });
   }
 }
+
+test("Imagery & slope opens on the gray canvas with the gray credit; the imagery's switch brings the Esri photo and its credit back, and off again takes them away", async ({ page }) => {
+  await openApp(page, { theme: "dark", hash: "#raster/imagery-and-slope", query: "e2e=1" });
+  await expect(page.locator(".app")).toHaveAttribute("data-step", "ras-tiles");
+  const credit = page.locator(".map-layer .maplibregl-ctrl-attrib").first();
+  const imagery = page.locator('.legend-chip[data-layer="imagery"]').getByRole("switch");
+  await expect(imagery).toHaveAttribute("aria-checked", "false");
+  await expect(page.locator(".map-layer")).toHaveAttribute("data-basemap", "dark");
+  await expect(credit).toContainText(CREDIT.gray);
+  await expect(credit).not.toContainText(CREDIT.imagery);
+  await imagery.click();
+  await expect(page.locator(".map-layer")).toHaveAttribute("data-basemap", "imagery");
+  await expect(credit).toContainText(CREDIT.imagery);
+  await imagery.click();
+  await expect(page.locator(".map-layer")).toHaveAttribute("data-basemap", "dark");
+  await expect(credit).toContainText(CREDIT.gray);
+});
 
 test("with the provider out of reach the map is the stage background and the data layers still draw, with one warning", async ({ page }) => {
   const seen = watch(page);

@@ -25,7 +25,7 @@ import { answerCard, cellCard, DEF_OF_SOURCE_LAYER, defOfStyleLayer, gaugeCard, 
 import { liveCamera, zoomText } from "./liveCamera";
 import { anyPulsing, gaugeLayers, PULSE_MS, type GaugeFrame } from "./liveGauges";
 import { windowOutlines } from "./fixtureWindow";
-import { countyStyle, PALETTE, resolveLayers, sourceSpec, styleLayers, TERRAIN_EXAGGERATION, type MapTheme } from "./layers";
+import { countyStyle, PALETTE, QUIET_OPACITY, resolveLayers, sourceSpec, styleLayers, TERRAIN_EXAGGERATION, type MapTheme } from "./layers";
 import { aheadOf, makeEngineProtocol, prefetchTiles, registerAskers, retryingPmtiles, sharedProtocol, tilePrefetch, timedVolumeProtocol, tileUrls } from "./pmtilesSource";
 import { atDestination, destinationTiles, Flight, holdsFor, type Destination } from "./flight";
 import { mapTileView, releaseTileView, setTileView } from "./tilePriority";
@@ -75,6 +75,8 @@ export interface MapController {
   setCallout?(callout: { text: string; box: [number, number, number, number] } | null): void;
   /** The style layers the legend has turned off: hidden, not removed, so a turn back on is at once. A fake may leave it out. */
   setHiddenLayers?(styleIds: string[]): void;
+  /** The raster style layers drawn quietly (at `QUIET_OPACITY`) because the step stands on them, not on them alone. A fake may leave it out. */
+  setQuietLayers?(styleIds: string[]): void;
   /** The places of the Agent's answer, drawn over the map (null takes them away); a fake may leave it out. */
   setAnswer?(places: Places | null): void;
   /** The screened cell to outline brightly (null for none); a fake may leave it out. */
@@ -309,8 +311,11 @@ export const createMapController: ControllerFactory = async (container, initial)
 
   // The change over AOI-S, below the first zoom of its tiles: the two counties' outlines, and a dot for each polygon until the tiles take over.
   let scaleChange: LayerState["scaleChange"] | null = null;
+  // Which of the two layers that draw the counties the step names: `scale_change` (with the change dots) and `counties` (the outlines alone).
+  let hasScaleChange = false;
+  let hasCounties = false;
   const TILES_FROM_ZOOM = 10;
-  function overviewLayers(): Layer[] {
+  function overviewLayers(withDots: boolean): Layer[] {
     if (!scaleChange) return [];
     const c = PALETTE[drawTheme];
     const z = map.getZoom();
@@ -339,18 +344,23 @@ export const createMapController: ControllerFactory = async (container, initial)
         fontSettings: { sdf: true },
         pickable: false,
       }),
-      new ScatterplotLayer({
-        id: `aois-dots-${drawTheme}`,
-        data: scaleChange.dots,
-        visible: z < TILES_FROM_ZOOM + 0.4,
-        getPosition: (d: { lon: number; lat: number }) => [d.lon, d.lat],
-        getRadius: (d: { acres: number }) => 40 + Math.sqrt(d.acres) * 14,
-        radiusUnits: "meters",
-        radiusMinPixels: 1.5,
-        radiusMaxPixels: 7,
-        getFillColor: [r, g, b, 130],
-        pickable: false,
-      }),
+      // The dots are the change polygons: the layer of the counties alone (the Agent's map) leaves them out.
+      ...(withDots
+        ? [
+            new ScatterplotLayer({
+              id: `aois-dots-${drawTheme}`,
+              data: scaleChange.dots,
+              visible: z < TILES_FROM_ZOOM + 0.4,
+              getPosition: (d: { lon: number; lat: number }) => [d.lon, d.lat],
+              getRadius: (d: { acres: number }) => 40 + Math.sqrt(d.acres) * 14,
+              radiusUnits: "meters",
+              radiusMinPixels: 1.5,
+              radiusMaxPixels: 7,
+              getFillColor: [r, g, b, 130],
+              pickable: false,
+            }),
+          ]
+        : []),
     ];
   }
   // The places of the Agent's answer, one GeoJSON layer (`deck:answer` in the legend). The data object is kept as it is so deck.gl does not rebuild it on every frame of a zoom.
@@ -413,14 +423,19 @@ export const createMapController: ControllerFactory = async (container, initial)
 
   function render(): void {
     const dots = gaugesOn && gaugeFrame && !drawnOff("deck:gauges") ? gaugeLayers(gaugeFrame, performance.now(), { theme: drawTheme, reducedMotion: prefersReducedMotion() }) : [];
-    const overview = [...(drawnOff("deck:scale_change") ? [] : overviewLayers()), ...leaseLabels()];
-    container.dataset.leaseLabels = map.getZoom() < LABELS_BELOW_ZOOM ? Object.values(LEASE_NAMES).join(",") : "";
+    // The counties come with the change dots (`scale_change`) or alone (`counties`); a switched-off layer takes its part away.
+    const withDots = hasScaleChange && !drawnOff("deck:scale_change");
+    const overview = [...(withDots || (hasCounties && !drawnOff("deck:counties")) ? overviewLayers(withDots) : []), ...(leasesOff() ? [] : leaseLabels())];
+    container.dataset.leaseLabels = !leasesOff() && map.getZoom() < LABELS_BELOW_ZOOM ? Object.values(LEASE_NAMES).join(",") : "";
     // What the overview shows now, for a check in the browser: the outlines always, the dots until the tiles take over.
     if (scaleChange) container.dataset.overview = overview.some((l) => l.id.startsWith("aois-dots") && l.props.visible) ? "outline,dots" : "outline";
     else delete container.dataset.overview;
     // A layer taken out of the overlay cannot be put back (deck.gl has finalized it): a hidden one stays, with `visible` off.
     const base = [...padLayers.map((l) => (drawnOff("deck:viewshed_pad") ? l.clone({ visible: false }) : l)), ...wellLayers.map((l) => (drawnOff("deck:wells") ? l.clone({ visible: false }) : l))];
-    if (overlayOn) overlay.setProps({ layers: [...base, ...overview, ...drawLayers, ...dots, ...answerLayers()] });
+    // The two leases' outlines are one part of the drawing (`deck:leases`): off, the rings go and the area the presenter draws stays.
+    // (A layer taken out of the overlay cannot be put back, so a hidden one stays with `visible` off, like the wells.)
+    const drawn = leasesOff() ? drawLayers.map((l) => (l.id.startsWith("aoi-outline-") ? l.clone({ visible: false }) : l)) : drawLayers;
+    if (overlayOn) overlay.setProps({ layers: [...base, ...overview, ...drawn, ...dots, ...answerLayers()] });
   }
 
   /** Keeps drawing while a ring is growing, and stops when none is. With reduced motion the ring is drawn once and cleared. */
@@ -615,6 +630,16 @@ export const createMapController: ControllerFactory = async (container, initial)
   function drawnOff(part: string): boolean {
     return hiddenStyle.includes(part);
   }
+  function leasesOff(): boolean {
+    return drawnOff("deck:leases");
+  }
+  /** The raster style layers the step draws quietly (`quiet`), and the opacity each has when it is not. */
+  let quietStyle: string[] = [];
+  const fullOpacity = new Map<string, number>();
+  function applyQuiet(): void {
+    if (!loaded) return;
+    for (const id of styleIds) if (map.getLayer(id) && map.getLayer(id)!.type === "raster") map.setPaintProperty(id, "raster-opacity", quietStyle.includes(id) ? QUIET_OPACITY : (fullOpacity.get(id) ?? 1));
+  }
   function applyHidden(): void {
     if (!loaded) return;
     for (const id of styleIds) if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", hiddenStyle.includes(id) ? "none" : "visible");
@@ -717,6 +742,8 @@ export const createMapController: ControllerFactory = async (container, initial)
     plumeById = new Map((state.plumes ?? []).map((r) => [r.emit_id, r]));
     viewshedRow = state.viewshed ?? null;
     scaleChange = defs.some((d) => d.kind === "points") ? (state.scaleChange ?? null) : null;
+    hasScaleChange = defs.some((d) => d.id === "scale_change");
+    hasCounties = defs.some((d) => d.id === "counties");
     viewshedInfo = state.tilesets.viewshed ?? null;
     const wantLayers = defs.flatMap((d) => styleLayers(d, theme));
     const wantIds = wantLayers.map((l) => l.id as string);
@@ -772,7 +799,10 @@ export const createMapController: ControllerFactory = async (container, initial)
         const { before, ...spec } = l as { before?: string[] } & Record<string, unknown>;
         // A layer the legend has off (or the step opens with off) is added hidden: it is never visible to the map, so its tiles are not asked for, not even for a frame.
         const layout = hiddenStyle.includes(spec.id as string) ? { ...(spec.layout as Record<string, unknown> | undefined), visibility: "none" } : spec.layout;
-        map.addLayer({ ...spec, ...(layout ? { layout } : {}) } as never, before?.find((id) => map.getLayer(id)));
+        // A raster the step stands on rather than shows is drawn quietly from the first frame.
+        const paint = spec.type === "raster" && quietStyle.includes(spec.id as string) ? { ...(spec.paint as Record<string, unknown> | undefined), "raster-opacity": QUIET_OPACITY } : spec.paint;
+        if (spec.type === "raster") fullOpacity.set(spec.id as string, ((spec.paint as Record<string, unknown> | undefined)?.["raster-opacity"] as number | undefined) ?? 1);
+        map.addLayer({ ...spec, ...(layout ? { layout } : {}), ...(paint ? { paint } : {}) } as never, before?.find((id) => map.getLayer(id)));
       }
       styleIds = wantIds;
       styleTheme = theme;
@@ -1114,6 +1144,10 @@ export const createMapController: ControllerFactory = async (container, initial)
     setHiddenLayers(styleIds) {
       hiddenStyle = styleIds;
       applyHidden();
+    },
+    setQuietLayers(styleIds) {
+      quietStyle = styleIds;
+      applyQuiet();
     },
     setAnswer(places) {
       answer = places ? { type: "FeatureCollection", features: places.features } : null;

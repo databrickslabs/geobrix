@@ -280,7 +280,7 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
       });
       if (a) state.plumeAssets = a;
     }
-    if (defs.some((d) => d.id === "scale_change")) {
+    if (defs.some((d) => d.id === "scale_change" || d.id === "counties")) {
       const over = await scaleChange().catch(() => {
         forget();
         return null;

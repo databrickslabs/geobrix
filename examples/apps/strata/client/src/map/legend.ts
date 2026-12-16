@@ -126,10 +126,12 @@ function dataSwatches(def: LayerDef, theme: MapTheme, answerShapes: readonly ("p
     ];
   // The gauges are dots on the deck, coloured by the trend of their readings: the classes are the table the dots read.
   if (def.id === "gauges") return GAUGE_CLASSES.map((k): Swatch => ({ kind: "point", color: c[k.key], stroke: theme === "light" ? "#1d3a3d" : "#f9f7f4", radius: 6, label: k.label }));
-  if (def.id !== "scale_change") return [];
+  // The outlines of the two leases: the bright line of the lease the switch has chosen, and the quiet one of the other.
+  if (def.id === "leases") return [{ kind: "line", color: c.gold, width: 2.5, label: "The lease the map is about" }, { kind: "line", color: theme === "light" ? "#586474" : "#96a5b6", width: 1, label: "The other lease" }];
+  if (def.id !== "scale_change" && def.id !== "counties") return [];
   return [
     ...COUNTY_STYLE.map((k): Swatch => ({ kind: "fill", color: c[k.color], opacity: 0.18, outline: c[k.color], outlineWidth: 2, label: k.label })),
-    { kind: "point", color: c.lava, stroke: c.lava, radius: 3, label: "A change polygon, until its tiles take over at z10" },
+    ...(def.id === "scale_change" ? [{ kind: "point", color: c.lava, stroke: c.lava, radius: 3, label: "A change polygon, until its tiles take over at z10" } as Swatch] : []),
   ];
 }
 

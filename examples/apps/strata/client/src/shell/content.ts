@@ -111,6 +111,7 @@ export function validateActs(data: unknown, { explainers, fileExists }: Opts): s
       if (s.aoi_switch !== undefined && typeof s.aoi_switch !== "boolean") problems.push(`${where}: aoi_switch must be true or false`);
       if (s.lease !== undefined && s.lease !== "hero" && s.lease !== "escarpment") problems.push(`${where}: lease must be hero or escarpment`);
       if (s.outline_only !== undefined && !(Array.isArray(s.outline_only) && s.outline_only.length > 0 && s.outline_only.every((l) => typeof l === "string"))) problems.push(`${where}: outline_only must be a list of layer ids`);
+      if (s.quiet !== undefined && !(Array.isArray(s.quiet) && s.quiet.length > 0 && s.quiet.every((l) => typeof l === "string" && !!LAYER_DEFS[l] && LAYER_DEFS[l].kind === "raster" && (s.layers ?? []).includes(l)))) problems.push(`${where}: quiet must be a list of raster layers the step draws`);
       for (const key of ["story", "context"] as const) {
         const v = s[key];
         if (v !== undefined && !(Array.isArray(v) && v.length > 0 && v.every((l) => typeof l === "string" && !!LAYER_DEFS[l]))) problems.push(`${where}: ${key} must be a list of layer ids the map knows`);

@@ -53,6 +53,8 @@ export interface MapStageProps {
   layerSwitch?: LayerSwitch;
   /** Layers drawn as an outline only (their fills are not drawn). */
   outlineOnly?: string[];
+  /** The raster layers the step draws quietly (acts.yaml `quiet`): ground the point of the step stands on. */
+  quiet?: string[];
   /** The layers that are the point of the step, and those that are the ground it stands on: the legend groups its entries by them. */
   story?: string[];
   context?: string[];
@@ -98,7 +100,7 @@ const realController: ControllerFactory = (container, initial) => import("./cont
  * The map under every step. It loads the layers a step names, and applies them only if that step is still the
  * current one when the load finishes: the presenter can step past a slow load, and its layers never land.
  */
-export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark", basemap = "gray", requestId, loader, wellsAoi, gauges = null, visible, dimmed, callout, layerSwitch, outlineOnly, story, context, off, answer = null, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
+export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark", basemap = "gray", requestId, loader, wellsAoi, gauges = null, visible, dimmed, callout, layerSwitch, outlineOnly, story, context, quiet, off, answer = null, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
   const host = useRef<HTMLDivElement>(null);
   const [controller, setController] = useState<MapController | null>(null);
   const [applied, setApplied] = useState<LayerState | null>(null);
@@ -326,7 +328,8 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
   const switchOff = layerSwitch ? switchLayers(layerSwitch).filter((l) => !selected.includes(l)) : [];
   // What the legend lists: the layers of the step, less the switch's other choices, and the photo where a picture of the bands covers it.
   const covered = !!applied && photoCovered(allLayers.filter((id) => !switchOff.includes(id)), applied.tilesets);
-  const listed = [...allLayers.filter((id) => !switchOff.includes(id) && !(covered && (id === "imagery" || id === "imagery_aoi_s"))).flatMap((id) => (id === "viewshed" && applied?.viewshed ? [id, "viewshed_pad"] : [id])), ...(answerPlaces ? ["answer"] : [])];
+  // The answer is listed only while it is on the map (below), though the step names it as its story.
+  const listed = [...allLayers.filter((id) => id !== "answer" && !switchOff.includes(id) && !(covered && (id === "imagery" || id === "imagery_aoi_s"))).flatMap((id) => (id === "viewshed" && applied?.viewshed ? [id, "viewshed_pad"] : [id])), ...(answerPlaces ? ["answer"] : [])];
   const entries = useMemo(
     () =>
       applied
@@ -350,6 +353,10 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
   useEffect(() => {
     controller?.setHiddenLayers?.(offKey ? offKey.split(",") : []);
   }, [controller, offKey, applied]);
+  const quietKey = styleIdsOf(quiet ?? []).join(",");
+  useEffect(() => {
+    controller?.setQuietLayers?.(quietKey ? quietKey.split(",") : []);
+  }, [controller, quietKey, applied]);
   // The legend switches off the layer the popup is about: its mark goes (the popup stays, and a switch back on does not bring the mark back).
   useEffect(() => {
     const off = offKey ? offKey.split(",") : [];

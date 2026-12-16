@@ -123,6 +123,8 @@ export interface Step {
   functions?: string[];
   /** Layers of the step drawn as an outline only: their fill is not drawn, so what is under them shows (the new pads over the relief of the local-relief step). */
   outline_only?: string[];
+  /** Raster layers the step draws quietly, at a fraction of their opacity: the ground the point of the step stands on (the Agent's answer over the basin's relief). */
+  quiet?: string[];
   /** The layers that are the point of the step: the legend lists them first, under "The point of this step". */
   story?: string[];
   /** The layers that are the ground the step stands on: the legend lists them last, under "Context". A layer the step names in neither list is supporting. */

@@ -144,6 +144,14 @@ describe("validateActs", () => {
     }
   });
 
+  test("quiet names raster layers the step draws, and nothing else", () => {
+    const good = (step: Record<string, unknown>) => ({ acts: [{ ...ok.acts[0], steps: [{ ...ok.acts[0].steps[0], ...step }] }] });
+    const opts = { explainers: {}, fileExists: () => true };
+    expect(validateActs(good({ layers: ["surface", "relief_basin"], story: ["surface"], quiet: ["relief_basin"] }), opts)).toEqual([]);
+    expect(validateActs(good({ layers: ["surface", "relief_basin"], story: ["surface"], quiet: ["surface"] }), opts).join("\n")).toContain("quiet must be a list of raster layers the step draws");
+    expect(validateActs(good({ layers: ["surface"], story: ["surface"], quiet: ["relief_basin"] }), opts).join("\n")).toContain("quiet must be a list of raster layers the step draws");
+  });
+
   test("an off layer the step draws and that is not its story is accepted, the lease's contents included", () => {
     const good = (step: Record<string, unknown>) => ({ acts: [{ ...ok.acts[0], steps: [{ ...ok.acts[0].steps[0], ...step }] }] });
     const opts = { explainers: {}, fileExists: () => true };

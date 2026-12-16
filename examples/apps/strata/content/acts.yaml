@@ -812,6 +812,12 @@ acts:
         explainer: agent-genie
         panel: agent-panel
         layout: wide
+        # The map is out of sight until the presenter chooses "Show on map". Then it holds the answer (the point of the step) over quiet ground: the basin's
+        # relief, the two counties and the two leases. These layers load only while the answer is on the map.
+        layers: [relief_basin, counties, leases, answer]
+        story: [answer]
+        context: [relief_basin, counties, leases]
+        quiet: [relief_basin]
       - id: agent-wiring
         kind: architecture
         title: Wire in any agent

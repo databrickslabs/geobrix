@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { StrataCtx, type StrataContext } from "../context";
 import { LAYER_DEFS, DATA_LEGEND, DRAWN_PARTS } from "../map/layers";
 import { legendEntries } from "../map/legend";
-import { ANSWER_STEP, answerStore } from "../map/answerStore";
+import { ANSWER_STEP, answerStore, mapLayersFor } from "../map/answerStore";
 import { placesOf } from "../map/answerPlaces";
 import type { MapController } from "../map/controller";
 import { EMPTY_FRAME } from "../map/liveGauges";
@@ -113,11 +113,27 @@ describe("the step's layout", () => {
   const step = acts.flatMap((a) => a.steps).find((s) => s.id === ANSWER_STEP)!;
   const topic = acts.find((a) => a.steps.includes(step))!;
 
-  test("the Agent step is wide, with no layers and no view, and no step of the talk is over the map for it", () => {
+  test("the Agent step is wide, with no view, and no step of the talk is over the map for it", () => {
     expect(step.layout).toBe("wide");
     expect(step.over_map).toBeFalsy();
-    expect(step.layers ?? []).toEqual([]);
     expect(step.view).toBeUndefined();
+  });
+
+  test("the Agent step names the ground its answer stands on: the answer is the point, the relief, the counties and the leases are context", () => {
+    expect(step.layers).toEqual(["relief_basin", "counties", "leases", "answer"]);
+    expect(step.story).toEqual(["answer"]);
+    expect(step.context).toEqual(["relief_basin", "counties", "leases"]);
+  });
+
+  test("the context loads only while the answer is on the map", () => {
+    const own = step.layers!;
+    const held = ["slope"];
+    // until the answer is shown the map holds what the steps before drew; the ground is the map's while the answer is on it
+    expect(mapLayersFor(step.id, own, held, false)).toBe(held);
+    expect(mapLayersFor(step.id, own, held, true)).toBe(own);
+    // any other step holds the layers it is given (its own, or the last ones), answer or not
+    expect(mapLayersFor("agent-wiring", undefined, held, false)).toBe(held);
+    expect(mapLayersFor("ras-scale-change", ["scale_change"], ["scale_change"], false)).toEqual(["scale_change"]);
   });
 
   test("the panel takes the over-map layout, not the wide one, while the answer is on the map", () => {
@@ -143,6 +159,42 @@ describe("the legend entry", () => {
     expect(e.drawn).toEqual(["deck:answer"]);
     expect(e.swatches.map((s) => s.kind)).toEqual(["point", "fill"]);
     expect(legendEntries(["answer"], { theme: "light", zoom: 8, tilesets: {}, answerShapes: ["outline"] })[0].swatches.map((s) => s.kind)).toEqual(["fill"]);
+  });
+});
+
+describe("the context in the legend", () => {
+  const step = acts.flatMap((a) => a.steps).find((s) => s.id === ANSWER_STEP)!;
+  const entries = (theme: "dark" | "light") =>
+    legendEntries(["answer", ...step.layers!], { theme, zoom: 9, tilesets: { relief_basin: { minzoom: 0, maxzoom: 12 } as never }, answerShapes: ["outline"], story: step.story, context: step.context, hasData: () => true });
+
+  test("lists the answer first, under the point of the step, and the ground after it under Context", () => {
+    for (const theme of ["dark", "light"] as const) {
+      const e = entries(theme);
+      expect(e.map((x) => [x.id, x.role])).toEqual([
+        ["answer", "story"],
+        ["counties", "context"],
+        ["leases", "context"],
+        ["relief_basin", "context"],
+      ]);
+    }
+  });
+
+  test("each context layer can be switched; the counties are outlines with no change dot, the leases two lines", () => {
+    const e = entries("dark");
+    const by = (id: string) => e.find((x) => x.id === id)!;
+    expect(by("counties").toggle).toBe(true);
+    expect(by("counties").drawn).toEqual(["deck:counties"]);
+    expect(by("counties").swatches.map((s) => s.label)).toEqual(["Loving County, TX", "Ward County, TX"]);
+    expect(by("leases").toggle).toBe(true);
+    expect(by("leases").drawn).toEqual(["deck:leases"]);
+    expect(by("leases").swatches.map((s) => s.kind)).toEqual(["line", "line"]);
+    expect(by("relief_basin").toggle).toBe(true);
+  });
+
+  test("the change layer keeps its dot, the counties layer has none", () => {
+    const o = { theme: "dark" as const, zoom: 9, tilesets: {}, hasData: () => true };
+    expect(legendEntries(["scale_change"], o)[0].swatches.some((s) => s.kind === "point")).toBe(true);
+    expect(legendEntries(["counties"], o)[0].swatches.some((s) => s.kind === "point")).toBe(false);
   });
 });
 

@@ -19,6 +19,7 @@ export const QUERY_LAYERS: Record<string, { text: string; tip: string }> = {
   gauges: { text: "query: RT", tip: "The live gauge dots: a Lakehouse//RT query for the latest readings, the SQL warehouse if RT does not answer. The Tiles select does not change it." },
   screening: { text: "query: DBSQL", tip: "The screened cells: one query on the SQL warehouse (scale_screening_cells). The Tiles select does not change it." },
   scale_change: { text: "query: DBSQL", tip: "The two counties and a dot for each change polygon: queries on the SQL warehouse, drawn until the tiles take over. The Tiles select does not change it." },
+  counties: { text: "query: DBSQL", tip: "The outlines of the two counties: a query on the SQL warehouse. The Tiles select does not change it." },
   emit_assets: { text: "query: DBSQL", tip: "The wells and pads within 1 km of the plume: queries on the SQL warehouse. The Tiles select does not change it." },
 };
 

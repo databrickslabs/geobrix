@@ -19,6 +19,9 @@ const ask = async (page: Page, id: string) => {
   await expect(page.locator(".agent-table tbody tr").first()).toBeVisible();
 };
 const toggle = (page: Page) => page.locator("button.agent-view");
+const legendIds = (page: Page) => page.locator(".map-legend li[data-layer]").evaluateAll((els) => els.map((e) => e.getAttribute("data-layer")));
+const hiddenParts = (page: Page) => surface(page).getAttribute("data-hidden-parts");
+const styleLayers = (page: Page) => surface(page).getAttribute("data-style-layers");
 
 /** Every call the page makes to the app server from now on, as "METHOD /path". */
 function calls(page: Page): string[] {
@@ -60,9 +63,9 @@ test("a recorded answer that carries ids only (the new pads) is drawn from the b
   await expect(page.locator(".stage-panel")).toHaveClass(/is-wide/);
   await expect(page.locator(".map-layer")).not.toHaveClass(/is-visible/);
   expect(await places(page)).toBe("");
-  // The only call the page made is the question: no query for the places, no tile of a new layer.
-  expect(seen.filter((c) => c !== "POST /api/genie/default/messages")).toEqual([]);
+  // Apart from the question, the page asked only for the ground under the answer (the counties' outlines and the relief's tiles) when the answer went on the map: the places themselves need no query.
   expect(seen.filter((c) => c === "POST /api/genie/default/messages")).toHaveLength(1);
+  expect(seen.filter((c) => c !== "POST /api/genie/default/messages" && c !== "GET /api/pmtiles/relief_basin.pmtiles" && !/^POST \/api\/analytics\/query\/scale_(aoi_s_outline|change_centroids)$/.test(c))).toEqual([]);
   expect(w.errors, "console errors").toEqual([]);
 });
 
@@ -159,3 +162,65 @@ for (const theme of THEMES) {
     expect(results.violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => `${v.id}: ${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
   });
 }
+
+// The ground under the answer: quiet context the places stand on (the basin's relief, the two counties, the two leases), loaded only while the answer is on the map.
+test("the answer stands on context: none before Show on map, the relief, the counties and the leases under the answer after, and Show table takes them away", async ({ page }) => {
+  const w = watch(page);
+  const tiles: string[] = [];
+  page.on("request", (r) => {
+    // a read of the archive's first bytes is its header (every tileset's is read at the start); a tile is any other range
+    const m = /\/api\/pmtiles\/(\w+)\.pmtiles/.exec(r.url());
+    if (m && r.headers().range && !/bytes=0-/.test(r.headers().range ?? "")) tiles.push(m[1]);
+  });
+  await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false, query: "e2e=1" });
+  await ask(page, "q12");
+  await page.waitForTimeout(800);
+  // the wide layout hides the map: nothing of the ground is loaded, listed or drawn
+  expect(await legendIds(page)).toEqual([]);
+  expect(tiles.filter((t) => t === "relief_basin")).toEqual([]);
+  expect(await styleLayers(page)).not.toContain("strata-relief_basin");
+
+  await toggle(page).click();
+  await expect.poll(() => places(page)).toBe("10");
+  // the answer first, under the point of the step; the ground after it, under Context
+  await expect.poll(() => legendIds(page), { timeout: 30000 }).toEqual(["answer", "counties", "leases", "relief_basin"]);
+  const heads = await page.locator(".map-legend .lg-group").allTextContents();
+  expect(heads.join("|")).toMatch(/The point of this step.*Context/);
+  await expect.poll(() => styleLayers(page)).toContain("strata-relief_basin");
+  await expect(surface(page)).toHaveAttribute("data-overview", "outline");
+  await expect(surface(page)).toHaveAttribute("data-lease-labels", /Lease A/);
+  expect(tiles.filter((t) => t === "relief_basin").length).toBeGreaterThan(0);
+
+  // each can be switched; the answer stays; a hidden layer loads no tile
+  await page.locator('.map-legend li[data-layer="leases"] button.lg-toggle').click();
+  await expect.poll(() => hiddenParts(page)).toContain("deck:leases");
+  await expect(surface(page)).toHaveAttribute("data-lease-labels", "");
+  await page.locator('.map-legend li[data-layer="counties"] button.lg-toggle').click();
+  await expect.poll(() => hiddenParts(page)).toContain("deck:counties");
+  await page.locator('.map-legend li[data-layer="relief_basin"] button.lg-toggle').click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __strataMap: { getLayoutProperty(id: string, p: string): string | undefined } }).__strataMap.getLayoutProperty("strata-relief_basin", "visibility"))).toBe("none");
+  expect(await places(page)).toBe("10");
+  await page.waitForTimeout(1000);
+  const asked: string[] = [];
+  page.on("request", (r) => {
+    const m = /\/api\/pmtiles\/(\w+)\.pmtiles/.exec(r.url());
+    if (m && r.headers().range && !/bytes=0-/.test(r.headers().range ?? "")) asked.push(m[1]);
+  });
+  await page.evaluate(() => {
+    const m = (window as unknown as { __strataMap: { getCanvas(): HTMLCanvasElement; unproject(p: number[]): { lng: number; lat: number }; jumpTo(o: object): void } }).__strataMap;
+    m.jumpTo({ center: m.unproject([m.getCanvas().clientWidth * 1.4, m.getCanvas().clientHeight * 0.5]) });
+  });
+  await page.waitForTimeout(1500);
+  expect(asked.filter((a) => a === "relief_basin"), "no tile of the hidden relief is asked for").toEqual([]);
+  await page.locator('.map-legend li[data-layer="relief_basin"] button.lg-toggle').click();
+  await page.locator('.map-legend li[data-layer="leases"] button.lg-toggle').click();
+  await page.locator('.map-legend li[data-layer="counties"] button.lg-toggle').click();
+  await expect.poll(() => hiddenParts(page)).toBe("");
+
+  // Show table: the wide layout, no ground on the map
+  await toggle(page).click();
+  await expect(page.locator(".map-layer")).not.toHaveClass(/is-visible/);
+  expect(await places(page)).toBe("");
+  await expect.poll(() => styleLayers(page)).not.toContain("strata-relief_basin");
+  expect(w.errors, "console errors").toEqual([]);
+});

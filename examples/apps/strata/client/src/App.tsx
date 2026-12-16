@@ -9,7 +9,7 @@ import { fixtureMode } from "./map/fixtureWindow";
 import { fetchTilesetInfo, makeLayerLoader } from "./map/loader";
 import { warmArchives } from "./map/pmtilesSource";
 import { gaugePolling, useGauges } from "./map/useGauges";
-import { ANSWER_STEP, answerStore } from "./map/answerStore";
+import { ANSWER_STEP, answerStore, mapLayersFor } from "./map/answerStore";
 import { MapStage } from "./map/MapStage";
 import { serving } from "./map/serving";
 import { telemetry } from "./map/telemetry";
@@ -37,8 +37,6 @@ import { HoodCtx, makeHood } from "./shell/hood";
 import { TipLayer } from "./shell/TipLayer";
 import { useKeys } from "./shell/useKeys";
 
-/** The layers of a step whose own are out of the way (the answer of the Agent is drawn alone on the basemap). */
-const NO_LAYERS: string[] = [];
 const DEFAULT_VIEW: View = { center: [-103.6, 31.9], zoom: 7 };
 
 /** The schema the queries read, from the server; a server that is not there leaves the recorded results to answer. */
@@ -162,7 +160,8 @@ export function App() {
   if (view && view !== held.current.view) held.current = { ...held.current, view };
   // A step about a lease draws what the lease holds as well (its wells, its pipelines, its new pads), whatever else it makes much of.
   const stepLayers = useMemo(() => (step.layers ? layersOfStep(step.layers, step.lease || step.aoi_switch ? "lease" : undefined, step.view) : undefined), [step.layers, step.lease, step.aoi_switch, step.view]);
-  if (stepLayers && stepLayers !== held.current.layers) held.current = { ...held.current, layers: stepLayers };
+  // The Agent step's layers are the ground under its answer: they are the map's only while the answer is on it, so the next step never inherits them.
+  if (stepLayers && step.id !== ANSWER_STEP && stepLayers !== held.current.layers) held.current = { ...held.current, layers: stepLayers };
   const camera = held.current.view;
   const layers = held.current.layers;
 
@@ -271,6 +270,7 @@ export function App() {
   const answer = step.id === ANSWER_STEP ? shown : null;
   const overMap = (step.kind === "panel" && !!step.over_map) || !!answer;
   const mapVisible = step.kind === "map" || overMap;
+  const mapLayers = mapLayersFor(step.id, stepLayers, layers, !!answer);
 
   return (
     <ScaleProvider queries={queries}>
@@ -281,7 +281,7 @@ export function App() {
       <main className="stage-host">
         <MapStage
           view={camera}
-          layers={answer ? NO_LAYERS : layers}
+          layers={mapLayers}
           answer={answer}
           tileSource={tileSource}
           onTileSource={chooseSource}
@@ -296,6 +296,7 @@ export function App() {
           callout={step.callout}
           layerSwitch={step.switch}
           outlineOnly={step.outline_only}
+          quiet={step.quiet}
           story={step.story}
           context={step.context}
           off={step.off}

@@ -107,6 +107,9 @@ function wellPieces(id: string, source: string, color: string, edge: string, dot
 
 export type MapTheme = "dark" | "light";
 
+/** The opacity of a raster layer a step names in `quiet` (acts.yaml): ground the point of the step stands on, so it shows the basemap through it. */
+export const QUIET_OPACITY = 0.4;
+
 /**
  * The colours are the Hub tokens (tokens.css) written out: a map paint cannot read a CSS variable.
  * The light set is the darker tint of each token, so a stroke keeps 3:1 against the light stage.
@@ -235,7 +238,7 @@ export const COUNTY_STYLE: { name: string; label: string; color: "blue" | "lilac
 export const countyStyle = (name: string, index = 0) => COUNTY_STYLE.find((c) => c.name === name) ?? { name, label: `${name} County`, color: (["mint", "gold", "blue", "lilac"] as const)[index % 4] };
 
 /** Layers that a step draws with no style layer of their own (a data layer on the deck): they still have a legend entry, from `dataSwatches` in legend.ts. */
-export const DATA_LEGEND: readonly string[] = ["scale_change", "gauges", "viewshed_pad", "naip2012", "answer"];
+export const DATA_LEGEND: readonly string[] = ["scale_change", "counties", "leases", "gauges", "viewshed_pad", "naip2012", "answer"];
 
 /**
  * What the map draws for a layer apart from its style layers, each part under a name the controller reads (`setHiddenLayers`): the wells on the deck, the gauge dots,
@@ -246,6 +249,8 @@ export const DRAWN_PARTS: Record<string, string[]> = {
   wells: ["deck:wells"],
   gauges: ["deck:gauges"],
   scale_change: ["deck:scale_change"],
+  counties: ["deck:counties"],
+  leases: ["deck:leases"],
   viewshed_pad: ["deck:viewshed_pad"],
   naip2012: ["deck:naip2012"],
   terrain: ["deck:terrain"],
@@ -331,6 +336,10 @@ export const LAYER_DEFS: Record<string, LayerDef> = {
   // tiles are not there yet is not drawn, and is not an error.
   change_aoi_s: { id: "change_aoi_s", tileset: "change_aoi_s", kind: "vector", sourceLayer: "change", order: 6.55 },
   scale_change: { id: "scale_change", kind: "points", order: 6.4 },
+  // The same two counties without the change dots (the Agent's map): the outlines, the wash and the names, from the same query as `scale_change`.
+  counties: { id: "counties", kind: "points", order: 6.35 },
+  // The outlines of the two leases (and their names), which the deck draws on every map: listed on its own where a step wants them switchable.
+  leases: { id: "leases", kind: "none", order: 6.3 },
   slope_aoi_s: { id: "slope_aoi_s", tileset: "slope_aoi_s", kind: "raster", order: 1.1, optional: true },
   relief_aoi_s: { id: "relief_aoi_s", tileset: "terrain_aoi_s", kind: "relief", order: 1.25, optional: true },
   // The elevation bands and contour lines of the DEM: every 50 m and 10 m on a lease, every 200 m and 50 m over the basin. One tileset, four tile layers.
@@ -372,6 +381,8 @@ export function roadWidth(scale: number, zoomFactor: number): unknown[] {
 export const LAYER_LABELS: Record<string, string> = {
   answer: "Genie's answer",
   scale_change: "The two counties",
+  counties: "Loving and Ward counties",
+  leases: "The two leases",
   emit_ch4: "Methane (EMIT)",
   emit_plumes: "Methane plumes",
   wells_dim: "Wells of the basin",
@@ -492,6 +503,8 @@ export const LEGEND_NOTES: Record<string, string> = {
 export const LAYER_TIPS: Record<string, string> = {
   answer: "Genie's answer\nThe places in the rows of the answer, found from its own columns: coordinates, shapes, cell ids, or ids the app knows",
   scale_change: "The two counties\nLoving and Ward, each in its own colour, and a dot for each change polygon until its tiles take over",
+  counties: "Loving and Ward counties\nThe outline of each county, in its own colour, for the ground the places stand on",
+  leases: "The two leases\nThe outline of Lease A and of Lease B",
   wells_dim: "Wells of the basin\nDimmed: below zoom 10 a hexagon counts every well in it, from zoom 10 a dot for each well. The ones near the plume have a halo",
   emit_assets: "Within 1 km of the plume\nA halo on each well, an outline on each pad, and a dashed line 1 km from the plume",
   emit_ch4: "Methane (EMIT)\nNASA EMIT methane enhancement from the space station, in ppm·m: a lead to check on the ground",

@@ -5,13 +5,268 @@ sidebar_label: Strata
 description: One region of the Permian Basin, end to end on the Databricks platform, with GeoBrix where the product stops.
 ---
 
+import TabItem from '@theme/TabItem';
+import { Diagram, Fact, LoopVideo, StatTiles, StepCard, StepGallery, StepShot, StrataHero, TopicTabs } from '@site/src/components/strata';
+
 # Strata: a spatial showcase on Databricks
 
+<StrataHero>
+
 One app runs a region of the Permian Basin through the Databricks platform, end to end, and shows where GeoBrix fills the gaps.
+
+</StrataHero>
+
+<StatTiles />
 
 :::info Runs on Serverless
 The bundle's tasks run on Serverless environment 6 with the GeoBrix env6 wheel, so no JAR is needed. See [Choose an install path](../installation#choose-an-install-path).
 :::
+
+## Explore by topic
+
+Each tab covers one topic of the app and stands on its own. Each card is one step of the app, captured in its recorded mode.
+
+<TopicTabs>
+<TabItem value="architecture" label="Architecture" default>
+
+Strata runs one region of the Permian Basin through the Databricks platform, from landed files to a plain-language agent. This topic shows the whole build and where GeoBrix fills the gaps.
+
+<Diagram name="overview" />
+
+<StepGallery topic="architecture">
+<StepCard label="Scenario">
+
+One region of the Permian Basin carries every kind of spatial data, from survey polygons and imagery to live river gauges.
+
+</StepCard>
+<StepCard label="Overview">
+
+Files land once in Unity Catalog, a pipeline prepares them, the engines serve them, and an agent answers questions about them.
+
+</StepCard>
+<StepCard label="What's served">
+
+Each engine reads its own slice of the same tables: lookups by key, reports, and synced Postgres copies.
+
+</StepCard>
+<StepCard label="Scale">
+
+The size, rows and files of each asset class, read from the pipeline's own measurement tables rather than typed.
+
+</StepCard>
+<StepCard label="Where GeoBrix helps">
+
+Databricks brings the types, functions, pipelines, serving and agent; GeoBrix adds file readers, raster functions, subdivide and tile writers.
+
+</StepCard>
+<StepCard label="What is new">
+
+What is generally available for spatial data on Databricks, and what is in preview, each item linked to its documentation.
+
+</StepCard>
+<StepCard label="Your data">
+
+The questions that size the same build for another dataset: its formats, its asset classes and the first question to answer.
+
+</StepCard>
+<StepCard label="Pipeline">
+
+Every dataset of the pipeline, from files on a Volume to the tables the engines read, with the checks between them.
+
+</StepCard>
+</StepGallery>
+
+</TabItem>
+<TabItem value="registration" label="Registration">
+
+Vector sources land in their own formats and coordinate systems, and become governed Lakehouse tables. The map stays fast from the whole basin down to a single pad.
+
+<LoopVideo clip="basin-to-pad" />
+
+<StepGallery topic="registration">
+<StepCard label="Formats">
+
+Each source lands as published, in its own format and coordinate system, and a GeoBrix reader opens the vector files.
+
+</StepCard>
+<StepCard label="Registry">
+
+A registry table describes every source, and each Lakehouse table lists the files it was generated from.
+
+</StepCard>
+<StepCard label="Spatial type">
+
+One GEOMETRY type runs from the Parquet file to the Delta column and into SQL, with no WKB or WKT round trips.
+
+</StepCard>
+<StepCard label="Complex polygon">
+
+The largest surface polygon has hundreds of thousands of vertices; its statistics come from the registry, not from drawing it.
+
+</StepCard>
+<StepCard label="Basin to pad">
+
+Each zoom level reads a simplified copy of the geometry, so the map stays fast from the whole basin to one pad.
+
+</StepCard>
+<StepCard label="Levels of detail">
+
+The largest polygons are subdivided, simplified per zoom band and written as a tile pyramid to a table and an archive.
+
+</StepCard>
+</StepGallery>
+
+</TabItem>
+<TabItem value="raster" label="Raster">
+
+Imagery and elevation rasters stay files on a Volume, referenced from Delta and read by GeoBrix functions. Two leases anchor the story: Lease A on the flat basin floor and Lease B in the steep Pecos breaks.
+
+<LoopVideo clip="3d-terrain" />
+
+<StepGallery topic="raster">
+<StepCard label="File references">
+
+Each raster is a FILE value in a Delta table: a governed pointer into a Volume that GeoBrix functions read.
+
+</StepCard>
+<StepCard label="Imagery & slope">
+
+Aerial imagery and slope tiles over a lease, with a panel that counts the same steep pixels the map shades.
+
+</StepCard>
+<StepCard label="3D terrain">
+
+The steep ground of Lease B lifted from elevation tiles, the aerial photo draped over it, with contour lines and height bands.
+
+</StepCard>
+<StepCard label="Change" clip="change">
+
+Two aerial flights of Lease A under a swipe handle, with polygons on the ground that is new in the later flight.
+
+</StepCard>
+<StepCard label="Bands">
+
+The same ground in false-colour infrared and NDVI, from the near-infrared band of the aerial imagery.
+
+</StepCard>
+<StepCard label="Micro-relief">
+
+Elevation less its local average shows the pads, roads and berms that stand only a little above the ground.
+
+</StepCard>
+<StepCard label="Methane" clip="methane">
+
+Methane plumes seen by NASA's EMIT instrument, matched to the wells and pads near each one as leads to check on the ground.
+
+</StepCard>
+<StepCard label="Change at scale">
+
+The same two-flight comparison over two whole counties, with each changed polygon and its nearest well.
+
+</StepCard>
+<StepCard label="Viewshed">
+
+The ground from which a structure on a proposed pad can be seen, computed from the elevation grid of Lease B.
+
+</StepCard>
+<StepCard label="Raster pipeline">
+
+Aerial flights and an elevation grid become change, a viewshed and contours, cut into tiles and served from one copy.
+
+</StepCard>
+</StepGallery>
+
+</TabItem>
+<TabItem value="telemetry" label="Telemetry">
+
+River gauge readings stream into Delta through Zerobus and light the map as they land. The payloads stay semi-structured and are queried in place.
+
+<LoopVideo clip="replay" />
+
+<StepGallery topic="telemetry">
+<StepCard label="Zerobus">
+
+Gauge readings stream into a Delta table through Zerobus, with no message bus to run.
+
+</StepCard>
+<StepCard label="Replay">
+
+A replay of recorded readings lights each gauge on the map as its row lands in the table.
+
+</StepCard>
+<StepCard label="VARIANT payload">
+
+Each payload lands as a VARIANT column, and colon paths read its fields in place with no schema defined first.
+
+</StepCard>
+</StepGallery>
+
+</TabItem>
+<TabItem value="engines" label="Engines">
+
+Strata serves the same map from a Volume archive, a SQL warehouse, Lakehouse//RT (Public Preview) or Lakebase, and times each one. All of them read one copy of the governed tables.
+
+<LoopVideo clip="engine-compare" />
+
+<StepGallery topic="engines">
+<StepCard label="One copy">
+
+A SQL warehouse, Lakehouse//RT (Public Preview) and Lakebase each read the tables the pipeline prepared once.
+
+</StepCard>
+<StepCard label="Serving schema">
+
+The schema each engine reads: tiles and lookups by key, reports, and synced copies with saved areas.
+
+</StepCard>
+<StepCard label="App serving">
+
+The app runs as its own service principal and reads each map tile from a Volume archive or from an engine.
+
+</StepCard>
+<StepCard label="Engine compare">
+
+One area answered on each engine: a full report on the warehouse, lookups on Lakehouse//RT (Public Preview) and a PostGIS count on Lakebase.
+
+</StepCard>
+<StepCard label="Engine tiles">
+
+The same map served by the Volume archive, the SQL warehouse, Lakehouse//RT (Public Preview) or Lakebase, switched from the footer.
+
+</StepCard>
+<StepCard label="Screening">
+
+Every lease-sized square of the basin's counties, scored on each class of asset in one statement on the warehouse.
+
+</StepCard>
+</StepGallery>
+
+</TabItem>
+<TabItem value="agent" label="Agent">
+
+In Strata, a Genie space answers plain-language questions about the whole basin, and the map shows the places each answer names. It works because the columns are typed and Unity Catalog describes them.
+
+<StepShot topic="agent" label="Genie" />
+
+Genie reads pixels as well as rows. The space serves <Fact of="breadth.genieFunctions" /> functions of the app and <Fact of="breadth.genieGeobrix" /> GeoBrix raster functions, so a question about terrain or imagery runs in SQL on a warehouse. In all, <Fact of="breadth.ucFunctions" /> GeoBrix functions install as [Unity Catalog functions](../api/uc-functions), <Fact of="breadth.ucRaster" /> of them raster, and any agent or tool can call them.
+
+<Diagram name="agent-wiring" />
+
+<StepGallery topic="agent">
+<StepCard label="Genie">
+
+A question in plain language across every asset class, answered by a Genie space over the typed, described tables.
+
+</StepCard>
+<StepCard label="Agents and tools">
+
+The Agent is Genie over governed tables with GeoBrix raster functions one call away, and other agents and tools can reach the same tables.
+
+</StepCard>
+</StepGallery>
+
+</TabItem>
+</TopicTabs>
 
 {/* BEGIN GENERATED what-this-shows: edit the notebooks, then run gbx:sage:gen */}
 ## What this shows

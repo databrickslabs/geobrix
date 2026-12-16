@@ -1,0 +1,165 @@
+#!/usr/bin/env node
+/**
+ * Checks the built Strata docs pages (notebooks/strata, examples/strata-app) in a browser, then saves screenshots of each tab at 1280 and
+ * 1920, light and dark, for review. Exit 1 on any failed check.
+ *   node scripts/verify-strata-page.mjs --base http://localhost:3001/geobrix [--shots <dir>]
+ * Serve the build first: bash scripts/commands/gbx-docs-serve-local.sh --skip-build --port 3001
+ */
+import { chromium } from 'playwright';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const arg = (n, d) => {
+  const i = process.argv.indexOf(`--${n}`);
+  return i > 0 && process.argv[i + 1] && !process.argv[i + 1].startsWith('--') ? process.argv[i + 1] : d;
+};
+const base = arg('base', 'http://localhost:3001/geobrix').replace(/\/$/, '');
+const shots = arg('shots', '');
+const facts = JSON.parse(readFileSync(new URL('../src/components/strata/strata-facts.json', import.meta.url), 'utf8'));
+const TEASER = `${base}/docs/notebooks/strata`;
+const APP = `${base}/docs/examples/strata-app`;
+const failures = [];
+const check = (ok, what) => {
+  if (!ok) failures.push(what);
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`);
+};
+const PANEL = '[data-strata-tabs] [role="tabpanel"]:not([hidden])';
+
+async function open(browser, url, { width = 1280, height = 900, theme = 'light', reducedMotion = 'no-preference' } = {}) {
+  const page = await browser.newPage({ viewport: { width, height }, reducedMotion });
+  await page.addInitScript((t) => window.localStorage.setItem('theme', t), theme);
+  const errors = [];
+  const webm = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  page.on('request', (r) => r.url().endsWith('.webm') && webm.push(r.url()));
+  await page.goto(url, { waitUntil: 'networkidle' });
+  return { page, errors, webm };
+}
+
+async function scrollThrough(page) {
+  await page.evaluate(async () => {
+    for (let y = 0; y < document.body.scrollHeight; y += 500) {
+      window.scrollTo(0, y);
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    window.scrollTo(0, 0);
+  });
+  await page.waitForTimeout(400);
+}
+
+const headings = (page) => page.$$eval('main h2', (hs) => hs.map((h) => h.textContent.replace(/[​#]/g, '').trim()));
+
+async function teaserChecks(browser) {
+  for (const t of facts.topics) {
+    const { page, errors } = await open(browser, `${TEASER}?topic=${t.slug}`);
+    const selected = (await page.locator('[data-strata-tabs] [role="tab"][aria-selected="true"]').innerText({ timeout: 3000 }).catch(() => '(no tab)')).trim();
+    check(selected === t.title, `?topic=${t.slug} opens the ${t.title} tab (got ${selected})`);
+    const labels = await page.locator(`${PANEL} [data-strata-card]`).evaluateAll((els) => els.map((e) => e.getAttribute('data-strata-card')));
+    check(JSON.stringify(labels) === JSON.stringify(t.steps.map((s) => s.label)), `${t.title}: one card per label, in the app's order`);
+    await scrollThrough(page);
+    const broken = await page.locator(`${PANEL} img`).evaluateAll((els) => els.filter((e) => !(e.complete && e.naturalWidth > 0)).map((e) => e.getAttribute('src')));
+    check(broken.length === 0, `${t.title}: every picture loads ${broken.join(' ')}`);
+    const bare = await page.locator('main img').evaluateAll((els) => els.filter((e) => !(e.getAttribute('alt') || '').trim()).length);
+    check(bare === 0, `${t.title}: every picture has alt text`);
+    const vids = await page.locator(`${PANEL} video`).evaluateAll((els) => els.map((v) => ({ muted: v.muted, loop: v.loop, inline: v.playsInline, poster: !!v.getAttribute('poster'), label: (v.getAttribute('aria-label') || '').length > 0 })));
+    check(vids.every((v) => v.muted && v.loop && v.inline && v.poster && v.label), `${t.title}: every clip is muted, loops, plays inline, has a poster and a label`);
+    const words = await page.locator(PANEL).innerText({ timeout: 3000 }).catch(() => '');
+    check(!/\b(Act|Step) ?\d*\b/.test(words), `${t.title}: no "Act" or "Step" words`);
+    const lead = await page.locator(`${PANEL} > p`).first().innerText({ timeout: 3000 }).catch(() => '');
+    check(lead.trim().split(/\s+/).length >= 8, `${t.title}: the tab opens with its own hook, so it stands on its own`);
+    check(errors.length === 0, `${t.title}: no page or console errors ${errors.join(' | ')}`);
+    await page.close();
+  }
+
+  {
+    const { page } = await open(browser, `${TEASER}?topic=agent`);
+    const panel = await page.locator(PANEL).innerText({ timeout: 3000 }).catch(() => '');
+    check((await page.locator(`${PANEL} [data-strata-shot="Genie"] img`).count()) === 1, 'the Agent tab opens on the answer shown on the map');
+    check((await page.locator(`${PANEL} [data-strata-diagram="agent-wiring"]`).count()) === 1, 'the Agent tab shows the agent-wiring diagram');
+    const want = ['Genie', 'Unity Catalog', String(facts.breadth.ucFunctions), String(facts.breadth.ucRaster)];
+    const missing = want.filter((w) => !panel.includes(w));
+    check(missing.length === 0, `the Agent tab names Genie, the raster functions in Unity Catalog and their breadth (missing: ${missing.join(', ')})`);
+    await page.close();
+  }
+  {
+    const { page } = await open(browser, TEASER);
+    const text = await page.locator('main').innerText();
+    const alts = await page.locator('main [alt], main [aria-label]').evaluateAll((els) => els.map((e) => e.getAttribute('alt') || e.getAttribute('aria-label')));
+    const bad = [...text.matchAll(/Lakehouse\/\/RT(?! \(?Public Preview)/g), ...alts.join('\n').matchAll(/Lakehouse\/\/RT(?! \(?Public Preview)/g)];
+    check(bad.length === 0, `Lakehouse//RT is always labelled Public Preview (${bad.length} unlabelled)`);
+    await page.close();
+  }
+  {
+    const { page, webm } = await open(browser, `${TEASER}?topic=architecture`);
+    await page.waitForTimeout(1500);
+    check(webm.length === 0, `no clip is fetched before its tab is shown (${webm.length} fetched)`);
+    await page.close();
+  }
+  {
+    const { page } = await open(browser, `${TEASER}?topic=raster`);
+    const v = page.locator(`${PANEL} video`).first();
+    await v.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
+    const playing = await page.waitForFunction((sel) => { const x = document.querySelector(sel); return x && !x.paused; }, `${PANEL} video`, { timeout: 8000 }).then(() => true, () => false);
+    check(playing, 'a clip plays when it is in view');
+    await page.close();
+  }
+  {
+    const { page } = await open(browser, `${TEASER}?topic=raster`, { reducedMotion: 'reduce' });
+    const videos = await page.locator('video').count();
+    const posters = await page.locator(`${PANEL} [data-strata-clip] img`).count();
+    check(videos === 0 && posters > 0, `reduced motion shows posters only (${videos} videos, ${posters} posters)`);
+    await page.close();
+  }
+  {
+    const { page } = await open(browser, TEASER);
+    const tiles = await page.locator('[data-strata-tiles]').innerText({ timeout: 3000 }).catch(() => '');
+    const want = [facts.totals.size, facts.totals.rows, facts.totals.files, facts.telemetry.rows, `${facts.talk.topics} topics`, `${facts.talk.steps} steps`, ...facts.engines.map((e) => e.p50)];
+    const missing = want.filter((w) => !tiles.includes(w));
+    check(missing.length === 0, `the stat tiles show every fact (missing: ${missing.join(', ')})`);
+    const ways = ['zero', 'one', 'two', 'three', 'four', 'five', 'six'][facts.engines.length];
+    check(new RegExp(`${ways} ways to serve the map`, 'i').test(tiles), `the engine tile counts "${ways} ways to serve the map", one per engine measured`);
+    const deploy = await page.locator('[data-strata-hero] a', { hasText: 'Deploy it' }).getAttribute('href', { timeout: 3000 }).catch(() => '');
+    check(/\/docs\/examples\/strata-app#deploy-it$/.test(deploy || ''), `the hero's Deploy it links to the app page's deploy section (${deploy})`);
+    const clipIds = await page.locator('[data-strata-clip]').evaluateAll((els) => els.map((e) => e.getAttribute('data-strata-clip')).sort());
+    check(JSON.stringify(clipIds) === JSON.stringify(facts.clips.map((c) => c.id).sort()), `every clip is on the page once (${clipIds.join(', ')})`);
+    await page.close();
+  }
+  for (const t of facts.topics) {
+    const url = `${TEASER}?topic=${t.slug}`;
+    const { page } = await open(browser, url, { width: 390, height: 844 });
+    await scrollThrough(page);
+    const wide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    check(wide <= 1, `no sideways scroll at 390 px: ${t.title} (${wide} px)`);
+    await page.close();
+  }
+}
+
+async function screenshots(browser) {
+  if (!shots) return;
+  mkdirSync(shots, { recursive: true });
+  for (const width of [1280, 1920]) {
+    for (const theme of ['light', 'dark']) {
+      for (const t of facts.topics) {
+        const { page } = await open(browser, `${TEASER}?topic=${t.slug}`, { width, height: 1000, theme });
+        await scrollThrough(page);
+        await page.screenshot({ path: join(shots, `teaser-${t.slug}-${width}-${theme}.png`), fullPage: true });
+        await page.close();
+      }
+    }
+  }
+  console.log(`screenshots in ${shots}`);
+}
+
+const browser = await chromium.launch({ headless: true });
+try {
+  await teaserChecks(browser);
+  await screenshots(browser);
+} finally {
+  await browser.close();
+}
+if (failures.length) {
+  console.error(`\n${failures.length} check(s) failed:\n- ${failures.join('\n- ')}`);
+  process.exit(1);
+}
+console.log('\nall Strata page checks passed');

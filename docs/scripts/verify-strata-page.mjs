@@ -250,8 +250,15 @@ async function appChecks(browser) {
   const link = `#raster/${raster.steps.find((s) => s.label === '3D terrain').slug}`;
   check(text.includes(link), `the app page shows a step link in the app's form (${link})`);
   check(!OLD_VOCABULARY.test(text) && !APP_WORDS.test(text), 'the app page says no workshop, act, "Act N", "Step N" or work in progress');
-  const tools = ['Build diagrams step by step', 'Clear cache', 'Tailor the talk', 'Only', 'Copy link', '?cut=', 'Skim', 'show_recordings', 'Show on map', 'Show table'];
-  const absent = tools.filter((w) => !text.includes(w));
+  const bold = await page.locator('main strong').allInnerTexts();
+  const code = await page.locator('main code').allInnerTexts();
+  const exact = (list, w) => list.some((t) => t.trim() === w);
+  const absent = [
+    ...['Build diagrams step by step', 'Clear cache', 'Tailor the talk...', 'Only', 'Show all', 'Save as preset', 'Copy link', 'Show all layers', 'Show on map', 'Show table'].filter((w) => !exact(bold, w)),
+    ...['show_recordings', 'rt_recording'].filter((w) => !exact(code, w)),
+    ...(code.some((t) => /^\?cut=\S+/.test(t.trim())) ? [] : ['?cut=<list>']),
+    ...(/\bSkim\b/.test(text) ? [] : ['Skim']),
+  ];
   check(absent.length === 0, `the app page names every presenter control (missing: ${absent.join(', ')})`);
   const first = (await page.locator('main h2#deploy-it').count()) === 1 && (await page.locator('main h2').nth(0).innerText()).includes('What this shows');
   check(first, 'the generated block sits above Deploy it');

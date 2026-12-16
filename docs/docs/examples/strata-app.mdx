@@ -72,16 +72,18 @@ Each bundle reads a git-ignored `databricks.override.yml` that you copy from its
 | `examples/notebooks/strata/lakeflow` | `profile`, `warehouse_id`, `rt_warehouse_id`, `lakebase_project`, `lakebase_branch`, `lakebase_database`, `region`, and on the run target `emit_secret_scope` and `emit_secret_key` for the methane layer |
 | `examples/apps/strata` | `host`, `warehouse_id`, `genie_space_id`, `catalog`, `schema`, `volume`, `rt_warehouse_id`, `lakebase_branch`, `lakebase_database` |
 
+Set `gbx_wheel` in the Lakeflow override too, and `catalog` where it differs from the default. `show_recordings` and `rt_recording` are bundle variables that you set there for the talk; see [Rehearse and record](#rehearse-and-record).
+
 The Lakeflow bundle README has [the full variable table](https://github.com/databrickslabs/geobrix/blob/main/examples/notebooks/strata/lakeflow/README.md#variables).
 
 ### Grants
 
-The app runs as its own service principal. The app bundle's resources give it `CAN USE` on both warehouses and `READ VOLUME` on the data Volume. Two grant jobs give the rest:
+The app runs as its own service principal. The app bundle's resources give it `CAN USE` on both warehouses, `CAN RUN` on the Genie space, the Lakebase connection, and `READ VOLUME` on the data Volume. The dev target gives `WRITE VOLUME` instead, so the app can write recordings. Two grant jobs give the rest:
 
-- `strata_lf_serving_grant` grants `SELECT` on the Strata tables and `EXECUTE` on the serving functions, then the Lakebase privileges. It also grants the EMIT plume tables where the methane step made them.
-- `strata_lf_telemetry_grant` grants `MODIFY` on `telemetry_raw`, because the replay writes as the app's service principal.
+- `strata_lf_serving_grant` grants `USE CATALOG`, `USE SCHEMA` and `SELECT` on the Strata tables, `SELECT` on the scale tables and `EXECUTE` on the serving functions, then the Lakebase privileges. It also grants `SELECT` on the EMIT plume tables where the methane step made them, and `READ VOLUME` on the wheel's Volume.
+- `strata_lf_telemetry_grant` grants `MODIFY` and `SELECT` on `telemetry_raw`, because the replay writes as the app's service principal. It also grants `SELECT` on `gauges_latest`.
 
-Each grant job fails and names what is missing, so it never grants part of the set. The setup job below runs both.
+Each grant job fails and names what is missing. The serving grant checks first and grants nothing until everything exists. The telemetry grant grants what exists, then fails. The setup job below runs both.
 
 ### A workspace from nothing
 
@@ -110,20 +112,20 @@ The pre-show check starts the SQL warehouse and reads tiles through the app's ow
 
 | | Deployed | Local live | Recorded mode |
 |---|---|---|---|
-| What answers | The app on Databricks Apps, with the workspace's engines | The app server on your machine, against your workspace | A recording of the app's answers, played back at their recorded pace |
+| What answers | The app on Databricks Apps, with the workspace's engines | The app server on your machine, against your workspace | What was rehearsed, played back at its recorded pace |
 | Start | Deploy the bundle (above) | `bash scripts/commands/gbx-app-dev.sh --app strata --live --profile <profile>` | Press R in the app, or open it with `?recorded=<name>` |
-| Use it for | The talk and the in-region timings | Checking a change against real data before a deploy | A talk with no live calls, or a fallback when an engine is slow |
+| Use it for | The talk and the in-region timings | Checking a change against real data before a deploy | Playing back what was rehearsed, or a fallback when an engine is slow |
 
 Local live is read-only unless you add `--allow-writes`. It runs as you, not as the app's service principal, so it cannot show a missing grant.
 
-Recorded mode never sends a change, and it refuses a Genie question the recording lacks. The footer shows `recorded`. Volume tiles stay live, and an engine tile the recording lacks comes from the Volume and is marked.
+Recorded mode plays back what was rehearsed, at its recorded pace. Volume tiles and any read the recording lacks stay live. It never sends a change, and it refuses a Genie question the recording lacks. The footer shows `recorded`. An engine tile the recording lacks comes from the Volume and is marked.
 
 ## Presenter controls
 
 The talk has <Fact of="talk.topics" /> topics and <Fact of="talk.steps" /> steps. The critical path takes about <Fact of="talk.critical" />, and the full run about <Fact of="talk.full" />.
 
 - **Topics and labels.** The tabs across the top are the topics. Each step has a short label, and the footer shows the label, its place in the topic and a dot for each step.
-- **Links.** The address follows the step as `#<topic>/<label>`, for example `#raster/3d-terrain` or `#engines/app-serving`, so a link opens that step. The link form is the label in lower case with hyphens.
+- **Links.** The address follows the step as `#<topic>/<label>`, for example `#raster/3d-terrain` or `#engines/app-serving`, so a link opens that step. The link form is the label in lower case. An "&" becomes "and", apostrophes drop out, and any other run of signs becomes one hyphen.
 - **Keys.** The keys are in this table. A held key fires once.
 
 | Key | Does |
@@ -137,10 +139,10 @@ The talk has <Fact of="talk.topics" /> topics and <Fact of="talk.steps" /> steps
 
 - **The presenter menu** (Shift+P) holds Skim, the timer, the recording to play and the pace. Skim makes the arrows pass the quick steps, and a click on a dot still reaches them. The pace shows the critical path and the full run. With the timer on, it also shows the time used, the time left and whether you are ahead or behind.
 - **Build diagrams step by step** is a switch in the header's ⋯ menu. On, a diagram builds a part at a time and each part gets a smaller dot. Off, the default, a diagram opens fully built.
-- **Tailor the talk...** in the ⋯ menu hides whole topics or single steps for an audience or a time slot. Each row has a switch and an **Only** button, and the footer has **Show all**, **Save as preset** and **Copy link**. The ⋯ button shows an "N hidden" badge while a cut is on. The timer and the presenter menu pace against what is shown.
+- **Tailor the talk...** in the ⋯ menu hides whole topics or single steps for an audience or a time slot. Each row has a switch, and a topic's row also has an **Only** button. The footer has **Show all**, **Save as preset** and **Copy link**. The ⋯ button shows an "N hidden" badge while a cut is on. The timer and the presenter menu pace against what is shown.
 - **Cut links.** A copied link carries the cut as `?cut=`, for example `?cut=telemetry,raster/micro-relief`. A link to a step the cut hides opens the next shown step, with a note and a **Show it** button. Hiding changes only what is presented, never the data.
-- **Clear cache** in the ⋯ menu empties the server's caches and the page's. It keeps the theme and the presenter's settings.
-- **Layer switches.** Each entry in the map's legend is a switch. A hidden layer is dimmed, the legend says "N hidden", and **Show all layers** brings every layer back. A new step shows every layer again.
+- **Clear cache** in the ⋯ menu empties the server's caches and the page's. It keeps the theme, the presenter's settings, and the Tailor cut and its presets.
+- **Layer switches.** An entry in the map's legend that can be switched off carries a switch. A hidden layer is dimmed, the legend says "N hidden", and **Show all layers** brings every layer back. A new step opens with its own layers, and a step may open with one off.
 
 ### The Agent step
 
@@ -152,7 +154,7 @@ Genie sometimes writes no query. The panel then says "Genie did not write a quer
 
 ## Rehearse and record
 
-1. Deploy the app's `dev` target, which has rehearsal on and lets the app write to the data Volume.
+1. Deploy the app's `dev` target with `bash scripts/commands/gbx-app-deploy.sh --app strata --profile <profile> --target dev`. It turns rehearsal on.
 2. Open the presenter menu (Shift+P), name the rehearsal and select **Start rehearsal**.
 3. Walk the talk. The app records every answer with its time, and each step's dwell, into `recordings/<name>` on the data Volume.
 4. Select **Stop**. The recording is then ready to play with R or `?recorded=<name>`.

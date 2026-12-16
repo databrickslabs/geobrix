@@ -1,14 +1,21 @@
 import { useStrata } from "../context";
 import { useQuery } from "../queries/useQuery";
+import { cardForLayer } from "../shell/sourceCards";
 import { fmtInt } from "./format";
 import { COMPLEX_VERTICES, groupByTable } from "./registryGroups";
 
 type Row = Record<string, unknown>;
 
+/** The tooltip of a source's name: what the dataset is called plainly, and who publishes it. A layer no card names has none. */
+function tipOfLayer(layer: string): string | undefined {
+  const c = cardForLayer(layer)?.card;
+  return c ? `${c.name}\n${c.publisher}` : undefined;
+}
+
 /** The arrow reads "generated from" to a screen reader and `←` to the eye. */
-function From({ children }: { children: string }) {
+function From({ children, layer }: { children: string; layer?: string }) {
   return (
-    <span className="from">
+    <span className="from" data-layer={layer} data-tip={layer ? tipOfLayer(layer) : undefined}>
       <span aria-hidden="true">← </span>
       <span className="visually-hidden">generated from </span>
       {children}
@@ -71,7 +78,7 @@ export function Registry() {
                   <tr className={complex ? "is-complex" : undefined}>
                     <th scope="row">
                       <code className="table-name">{g.table}</code>
-                      {layer !== g.table && <From>{layer}</From>}
+                      {layer !== g.table && <From layer={layer}>{layer}</From>}
                     </th>
                     <SourceCells r={r} />
                   </tr>
@@ -98,7 +105,7 @@ export function Registry() {
                   const complex = Number(r.vertices_max) >= COMPLEX_VERTICES;
                   return (
                     <tr key={String(r.asset_id)} className={complex ? "is-complex" : undefined}>
-                      <th scope="row" className="source"><code>{String(r.layer)}</code></th>
+                      <th scope="row" className="source"><code data-layer={String(r.layer)} data-tip={tipOfLayer(String(r.layer))}>{String(r.layer)}</code></th>
                       <SourceCells r={r} />
                     </tr>
                   );

@@ -129,6 +129,17 @@
       },
       "steps": [
         {
+          "id": "reg-sources",
+          "label": "Sources",
+          "slug": "sources",
+          "title": "Where every layer comes from",
+          "kind": "panel",
+          "image": "/img/strata/registration/sources.webp",
+          "alt": "The Strata app, Registration · Sources: Where every layer comes from",
+          "width": 1920,
+          "height": 1080
+        },
+        {
           "id": "reg-formats",
           "label": "Formats",
           "slug": "formats",
@@ -218,6 +229,11 @@
         },
         {
           "name": "st_simplify",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "st_transform",
           "side": "databricks",
           "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
         }
@@ -872,7 +888,7 @@
   },
   "talk": {
     "topics": 6,
-    "steps": 35,
+    "steps": 36,
     "critical": "33 min",
     "full": "39 min"
   },

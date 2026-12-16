@@ -1,0 +1,43 @@
+/* The Sources step: tabs for the groups of datasets (the chip look of the engine card's tabs), and under the chosen one a card for each dataset. The cards
+   are roomy where the stage has the height; on a short stage the long words are cut to a line or two, and are in the card's tooltip. */
+.panel-body:has(.sources) { overflow: visible; }
+.sources { display: flex; flex-direction: column; gap: var(--space-4); }
+.src-tabs { gap: var(--space-2); }
+.src-tab { display: inline-flex; align-items: baseline; gap: var(--space-2); padding: 6px 14px; font-size: var(--fs-3); }
+.src-tab[aria-selected="true"] { color: var(--text); border-color: var(--text); background: var(--panel); }
+.src-tab:hover { color: var(--text); border-color: var(--border-strong); }
+.src-tab:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.src-count { font-size: var(--fs-1); font-weight: 600; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+.src-tab[aria-selected="true"] .src-count { color: var(--text-muted); }
+.src-panel[data-group="land"] { --group-tint: var(--tint-spatial); }
+.src-panel[data-group="wells"] { --group-tint: var(--tint-geobrix); }
+.src-panel[data-group="imagery"] { --group-tint: var(--tint-examples); }
+.src-panel[data-group="water"] { --group-tint: var(--tint-partners); }
+.src-panel[data-group="space"] { --group-tint: var(--tint-spokes); }
+.src-cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: var(--space-3); }
+.src-card { --card-tint: var(--group-tint); min-width: 0; padding: var(--space-3) var(--space-4) var(--space-4); gap: var(--space-1); font-size: var(--fs-2); line-height: 1.35; }
+.src-top { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2); padding-top: 3px; }
+.src-name { margin: 0; font-size: var(--fs-3); font-weight: 700; line-height: 1.25; color: var(--text); }
+.src-ext { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; margin: -2px -6px 0 0; border-radius: 6px; color: var(--text-muted); }
+.src-ext:hover { color: var(--accent-text); background: color-mix(in srgb, var(--accent-text) 12%, transparent); }
+.src-ext:focus-visible, .src-steps a:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.src-meta, .src-use, .src-licence { margin: 0; }
+.src-meta { color: var(--text-muted); }
+.src-use { color: var(--text); }
+.src-licence { color: var(--text-faint); font-size: var(--fs-1); }
+.src-chips { margin: var(--space-1) 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.src-chip { font: var(--fs-1) var(--mono); padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--panel-2); color: var(--text-muted); white-space: nowrap; }
+.src-steps { margin: auto 0 0; padding-top: var(--space-1); display: flex; flex-wrap: wrap; gap: 0 var(--space-3); font-size: var(--fs-2); }
+.src-steps a { color: var(--accent-text); text-decoration: none; }
+.src-steps a:hover { text-decoration: underline; }
+@media (max-height: 820px) {
+  .src-cards { grid-template-columns: repeat(auto-fill, minmax(268px, 1fr)); gap: var(--space-2); }
+  .src-card { padding: 6px var(--space-3) var(--space-2); gap: 1px; font-size: var(--fs-1); line-height: 1.28; }
+  .src-name { font-size: var(--fs-2); }
+  .src-meta, .src-use, .src-licence { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
+  .src-meta, .src-licence { -webkit-line-clamp: 1; }
+  .src-use { -webkit-line-clamp: 2; }
+  .src-chips { margin: 2px 0; gap: 4px; }
+  .src-steps { font-size: var(--fs-1); }
+  .src-licence { font-size: inherit; }
+}

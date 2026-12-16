@@ -18,6 +18,7 @@ import { ComplexCard } from "./panels/ComplexCard";
 import { Scenario } from "./panels/Scenario";
 import { ScalePanel } from "./scale/ScaleViews";
 import { Registry as RegistryTable } from "./panels/Registry";
+import { Sources } from "./panels/Sources";
 import { Lod } from "./diagrams/Lod";
 import { OpenTypes } from "./diagrams/OpenTypes";
 import { PipelineGraph } from "./diagrams/PipelineGraph";
@@ -58,6 +59,7 @@ export const diagrams: Record<string, ComponentType<DiagramProps>> = {
   "agent-wiring": AgentWiring,
 };
 export const panels: Record<string, ComponentType<PanelProps>> = {
+  "sources-panel": Sources,
   "registry-table": RegistryTable,
   "aoi-raster-stats": AoiStats,
   "variant-inspector": Payload,

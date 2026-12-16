@@ -10,6 +10,7 @@ import "./styles/sheet.css";
 import "./styles/tip.css";
 import "./styles/scale.css";
 import "./styles/scenario.css";
+import "./styles/sources.css";
 import "./styles/cache.css";
 import "./styles/engines.css";
 import { App } from "./App";

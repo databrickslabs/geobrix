@@ -8,6 +8,7 @@ const STEPS = [
   { kind: "architecture", hash: "#registration/formats", id: "reg-formats" },
   { kind: "map", hash: "#registration/complex-polygon", id: "reg-complex" },
   { kind: "panel", hash: "#registration/registry", id: "reg-registry" },
+  { kind: "tabbed panel", hash: "#registration/sources", id: "reg-sources" },
   { kind: "panel over the map", hash: "#raster/imagery-and-slope", id: "ras-tiles" },
   { kind: "wide panel", hash: "#engines/engine-compare", id: "eng-compare" },
 ] as const;

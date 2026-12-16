@@ -95,9 +95,9 @@ describe("the ?cut= of a link", () => {
 
 describe("the time of a cut", () => {
   test("the critical path and the full run of what is shown, against the whole talk's", () => {
-    expect(cutTotals(acts, cut(...TEL))).toEqual({ shown: { critical: 1755, full: 2115 }, all: { critical: 1965, full: 2325 } });
-    expect(totalsLine(acts, cut(...TEL))).toBe("29:15 critical · 35:15 full of 32:45 · 38:45");
-    expect(totalsLine(acts, NO_CUT)).toBe("32:45 critical · 38:45 full of 32:45 · 38:45");
+    expect(cutTotals(acts, cut(...TEL))).toEqual({ shown: { critical: 1755, full: 2145 }, all: { critical: 1965, full: 2355 } });
+    expect(totalsLine(acts, cut(...TEL))).toBe("29:15 critical · 35:45 full of 32:45 · 39:15");
+    expect(totalsLine(acts, NO_CUT)).toBe("32:45 critical · 39:15 full of 32:45 · 39:15");
   });
 });
 

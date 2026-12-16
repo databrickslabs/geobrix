@@ -9,12 +9,12 @@ From `examples/apps/strata/content/acts.yaml` (each step's `seconds`; the critic
 | Topic | Critical path | Full run |
 |---|---|---|
 | Architecture | 5:25 | 7:30 |
-| Registration | 3:40 | 6:55 |
+| Registration | 3:40 | 7:25 |
 | Raster | 9:15 | 9:55 |
 | Telemetry | 3:30 | 3:30 |
 | Engines | 8:00 | 8:00 |
 | Agent | 2:55 | 2:55 |
-| **Total** | **32:45** | **38:45** |
+| **Total** | **32:45** | **39:15** |
 
 `pnpm --dir examples/apps/strata timing <recording>` sets a rehearsal against these numbers.
 

@@ -35,18 +35,18 @@ test("a topic switched off leaves the tabs, and the ⋯ button says how many ste
 
 test("a step switched off: the dots, the positions and the arrows pass it", async ({ page }) => {
   await openApp(page, { hash: hashOf("reg-formats"), stepByStep: false });
-  await expect(page.locator(".foot-step")).toHaveText("Formats · 1 of 6");
+  await expect(page.locator(".foot-step")).toHaveText("Formats · 2 of 7");
   await openTailor(page);
   await stepSwitch(page, "Spatial type").click();
   await expect(topicBox(page, "Registration")).toHaveAttribute("aria-checked", "mixed");
   await page.keyboard.press("Escape");
-  await expect(page.locator(".dots .dot")).toHaveCount(5);
-  await expect(page.locator(".foot-step")).toHaveText("Formats · 1 of 5");
+  await expect(page.locator(".dots .dot")).toHaveCount(6);
+  await expect(page.locator(".foot-step")).toHaveText("Formats · 2 of 6");
   await press(page, "ArrowRight");
   await expect(page.locator(".app")).toHaveAttribute("data-step", "reg-registry");
   await press(page, "ArrowRight");
   await expect(page.locator(".app")).toHaveAttribute("data-step", "reg-complex");
-  await expect(page.locator(".foot-step")).toHaveText("Complex polygon · 3 of 5");
+  await expect(page.locator(".foot-step")).toHaveText("Complex polygon · 4 of 6");
   await press(page, "ArrowLeft");
   await expect(page.locator(".app")).toHaveAttribute("data-step", "reg-registry");
 });
@@ -227,7 +227,7 @@ for (const vp of VIEWPORTS) {
       }).length;
       return { top: r.top, left: r.left, bottom: r.bottom, right: r.right, vw: innerWidth, vh: innerHeight, over: body.scrollHeight - body.clientHeight, out, count: switches.length, page: document.documentElement.scrollHeight - innerHeight };
     });
-    expect(m.count).toBe(6 + 35);
+    expect(m.count).toBe(6 + 36);
     expect(m.top).toBeGreaterThanOrEqual(0);
     expect(m.left).toBeGreaterThanOrEqual(0);
     expect(m.bottom).toBeLessThanOrEqual(m.vh);

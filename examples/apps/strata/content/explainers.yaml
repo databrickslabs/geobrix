@@ -7,6 +7,19 @@
 # the drawer adds the source file. A component of a step has its own card in acts.yaml (the first drawer entry of its target).
 # The build rejects a card over these limits.
 
+reg-sources:
+  headline: "Twenty-five sources, *each in its own shape*"
+  lead: Each dataset comes from its own publisher, in its own format and CRS, under its own terms. Each card says where it comes from, and which steps use it.
+  hood:
+    why: "Names the publisher, the terms and the format of every dataset, so a lease decision can be traced to where its data came from."
+    flow: { in: "25 public datasets from 13 publishers, in 9 file formats and several CRSs, exactly as each publisher serves them.", runs: "Lakeflow tasks fetch each source from its publisher's service and check the file opens; nothing is reprojected or converted.", stored: "The files as published on a Unity Catalog Volume, one source after another (25 sources).", reaches: "These cards read one content file, which a test keeps equal to the sources the land task stages; no query runs." }
+    headline: "Where every layer comes from"
+    sentence: "Each card names the publisher, the service Strata reads, the format and CRS as published, and the terms."
+    side: databricks
+    icon: file
+    facts: [{ v: "25", l: "sources" }, { v: "9", l: "file formats" }, { v: "13", l: "publishers" }]
+    docs: https://docs.databricks.com/aws/en/volumes/
+
 reg-formats:
   headline: "Every format, *one registry*"
   lead: Files land as published, each in its own CRS. GeoBrix adds the readers for FileGDB, Shapefile, GeoJSON and GeoParquet 1.x.

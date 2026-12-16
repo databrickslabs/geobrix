@@ -33,8 +33,14 @@ function isTyping(target: unknown): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || t.isContentEditable === true || t.getAttribute?.("role") === "slider";
 }
 
+/** A tab of a tab list takes the left and right arrows, to move between the tabs (WAI-ARIA); anywhere else they step the talk. */
+function isTab(target: unknown): boolean {
+  return (target as { getAttribute?: (n: string) => string | null } | null | undefined)?.getAttribute?.("role") === "tab";
+}
+
 export function keyAction(e: KeyLike): KeyAction | null {
   if (e.ctrlKey || e.metaKey || e.altKey || isTyping(e.target)) return null;
+  if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && isTab(e.target)) return null;
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   const action = MAP[k] ?? null;
   // The presenter menu is for the presenter: it takes Shift+P, so a stray P cannot open it.

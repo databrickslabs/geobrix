@@ -22,7 +22,7 @@ const major = (page: Page, n: number) => page.locator(".dots .dot").nth(n);
 
 test("a step that builds in stages pulses its dot until its last stage, then stops", async ({ page }) => {
   await openApp(page, { hash: "#registration/formats" });
-  const dot = major(page, 0);
+  const dot = major(page, 1);
   await expect(dot).toHaveClass(/is-building/);
   await expect(dot).toHaveAttribute("aria-label", /builds in 3 parts, 1 shown/);
   const minors = page.locator(".dots .minor");
@@ -40,7 +40,7 @@ test("a step that builds in stages pulses its dot until its last stage, then sto
   await press(page, "ArrowLeft");
   await expect(dot).toHaveClass(/is-building/);
   // A step with no stages never pulses.
-  await page.locator(".dots .dot").nth(1).click();
+  await page.locator(".dots .dot").nth(2).click();
   await ready(page);
   await expect(page.locator(".dots .is-building")).toHaveCount(0);
 });
@@ -48,7 +48,7 @@ test("a step that builds in stages pulses its dot until its last stage, then sto
 test("the pulse runs, and with reduced motion it is a static ring", async ({ page }) => {
   await openApp(page, { hash: "#registration/formats" });
   const style = () =>
-    major(page, 0).evaluate((el) => {
+    major(page, 1).evaluate((el) => {
       const cs = getComputedStyle(el, "::before");
       return { name: cs.animationName, duration: cs.animationDuration, shadow: cs.boxShadow };
     });
@@ -69,16 +69,16 @@ test("clicking a smaller dot shows that stage, and the pulse follows", async ({ 
   await minors.nth(1).click();
   await ready(page);
   await expect(body).toHaveAttribute("data-reveal", "2");
-  await expect(major(page, 0)).not.toHaveClass(/is-building/);
+  await expect(major(page, 1)).not.toHaveClass(/is-building/);
   await expect(minors.nth(1)).toHaveAttribute("aria-current", "true");
   await expect(page.locator(".dots .minor.is-on")).toHaveCount(2);
   await minors.nth(0).click();
   await ready(page);
   await expect(body).toHaveAttribute("data-reveal", "1");
-  await expect(major(page, 0)).toHaveClass(/is-building/);
+  await expect(major(page, 1)).toHaveClass(/is-building/);
   await expect(page.locator(".dots .minor.is-on")).toHaveCount(1);
   // The step's own dot goes to its first stage.
-  await major(page, 0).click();
+  await major(page, 1).click();
   await ready(page);
   await expect(body).toHaveAttribute("data-reveal", "0");
   // A smaller dot of another step goes to that step, at that stage.
@@ -121,7 +121,7 @@ test("Skim in the presenter menu: the arrows pass the skim steps, a dot click st
   // The skim step's dots are lighter, and a click on one still goes there.
   const lods = page.locator(".dots .dot-step.is-skim").last();
   expect(await lods.locator(".dot").evaluate((el) => getComputedStyle(el).opacity)).toBe("0.5");
-  expect(await major(page, 0).evaluate((el) => getComputedStyle(el).opacity)).toBe("1");
+  expect(await major(page, 1).evaluate((el) => getComputedStyle(el).opacity)).toBe("1");
   await lods.locator(".dot").click();
   await ready(page);
   await expect(app).toHaveAttribute("data-step", "reg-lods");
@@ -240,7 +240,7 @@ test("the basemap choice and Skim are still there after a reload", async ({ page
 test("the presenter menu shows the critical path and the full run, and paces the talk against the critical path", async ({ page }) => {
   await openApp(page, { hash: "#architecture/scenario", query: "presenter=1&timer=1" });
   const time = page.getByRole("region", { name: "Time", exact: true });
-  await expect(time).toContainText("Critical path 32:45 · full run 38:45");
+  await expect(time).toContainText("Critical path 32:45 · full run 39:15");
   await expect(time).toContainText("critical path left 32:45");
   // Moving on spends the step: the scenario is 0:45 and the overview 1:50.
   await page.keyboard.press("Escape");

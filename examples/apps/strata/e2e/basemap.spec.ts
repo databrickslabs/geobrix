@@ -83,16 +83,17 @@ test("the credit is the provider's, and it changes with the basemap", async ({ p
   const credit = page.locator(".map-layer .maplibregl-ctrl-attrib").first();
   await expect(credit).toContainText("Powered by Esri");
   await expect(credit.getByRole("link", { name: "Esri" })).toHaveAttribute("href", "https://www.esri.com");
-  await expect(credit).toContainText("Esri, HERE, Garmin");
+  await expect(credit).toContainText("Powered by Esri | HERE, Garmin");
+  await expect(credit).not.toContainText("Esri, HERE");
   const select = page.getByLabel("Basemap");
   await select.selectOption("imagery");
-  await expect(credit).toContainText("Source: Esri, Vantor, Earthstar Geographics");
+  await expect(credit).toContainText("Powered by Esri | Vantor, Earthstar Geographics");
   await select.selectOption("topo");
-  await expect(credit).toContainText("Esri, HERE, Garmin, Intermap");
+  await expect(credit).toContainText("Powered by Esri | HERE, Garmin, Intermap");
   await expect(credit).toContainText("Powered by Esri");
 });
 
-const CREDIT: Record<string, string> = { gray: "Esri, HERE, Garmin", topo: "Intermap", imagery: "Earthstar Geographics" };
+const CREDIT: Record<string, string> = { gray: "HERE, Garmin", topo: "Intermap", imagery: "Earthstar Geographics" };
 
 // The steps where the map is in view with something else on it.
 const MAP_STEPS = [

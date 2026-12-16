@@ -50,9 +50,17 @@ describe("the Esri services", () => {
     for (const id of Object.keys(BASEMAPS) as (keyof typeof BASEMAPS)[]) {
       const html = basemapAttribution(id);
       expect(html).toMatch(/^Powered by <a href="https:\/\/www\.esri\.com"[^>]*>Esri<\/a> \| /);
-      expect(html).toContain(BASEMAPS[id].credit);
-      expect(html).toContain("Esri");
+      // Esri is named once, by the required credit: the service's own list does not open with it again.
+      const [before, after] = html.split(" | ");
+      expect(before.replace(/<[^>]*>/g, "")).toBe("Powered by Esri");
+      expect(after).not.toMatch(/^(Sources?: )?Esri\b/);
+      expect(after).toBe(BASEMAPS[id].credit.replace(/^(?:Sources?: )?Esri, /, ""));
     }
+    expect(basemapAttribution("light")).toMatch(/\| HERE, Garmin, © OpenStreetMap contributors, and the GIS user community$/);
+    expect(basemapAttribution("imagery")).toMatch(/\| Vantor, Earthstar Geographics, and the GIS User Community$/);
+    // Other Esri-named entities in the topo list stay.
+    expect(basemapAttribution("topo")).toContain("Esri Japan");
+    expect(basemapAttribution("topo")).toContain("Esri China (Hong Kong)");
     expect(basemapAttribution("imagery")).toContain("Earthstar Geographics");
     expect(basemapAttribution("light")).toContain("OpenStreetMap");
   });

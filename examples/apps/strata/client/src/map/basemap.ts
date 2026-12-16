@@ -62,9 +62,10 @@ export function basemapTemplate(id: BasemapId): string {
   return `basemap://${id}/{z}/{y}/{x}`;
 }
 
-/** The credit line: the provider's required "Powered by Esri", then the service's own source credits. */
+/** The credit line: the provider's required "Powered by Esri", then the service's own source credits. The service names Esri first ("Esri, HERE, ..."): after "Powered by Esri" that is said once, so it is left off. */
 export function basemapAttribution(id: BasemapId): string {
-  return `Powered by <a href="https://www.esri.com" target="_blank" rel="noopener noreferrer">Esri</a> | ${BASEMAPS[id].credit}`;
+  const sources = BASEMAPS[id].credit.replace(/^(?:Sources?: )?Esri, /, "");
+  return `Powered by <a href="https://www.esri.com" target="_blank" rel="noopener noreferrer">Esri</a> | ${sources}`;
 }
 
 /** The MapLibre source of a basemap. */

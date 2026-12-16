@@ -11,6 +11,7 @@ export const BUDGET: { clip: number; image: number; total: number };
 export const CLIPS: { id: string; step: string; alt: string }[];
 export const DIAGRAMS: { name: string; step: string }[];
 export const HERO: { step: string };
+export const OPERATOR_DIRS: string[];
 export const FORBIDDEN: RegExp[];
 export function forbiddenIn(text: string, operators: string[]): string[];
 export function operatorNames(dirs?: string[]): string[];

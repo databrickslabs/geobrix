@@ -3,6 +3,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { tableFromIPC } from "apache-arrow";
 
 export const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const REPO_ROOT = path.resolve(APP_DIR, "../../..");
@@ -36,6 +37,9 @@ export const DIAGRAMS = [
 /** The hero: the opening view, without the header and footer. */
 export const HERO = { step: "architecture-scenario" };
 
+/** The folders operatorNames reads by default: the query fixtures and the committed e2e recording the capture plays. */
+export const OPERATOR_DIRS = [path.join(APP_DIR, "fixtures/queries"), path.join(APP_DIR, "e2e/fixtures/recording/e2e")];
+
 /** What must never reach a picture: a workspace host or id, an email, a path on a machine. Well operators are added by operatorNames. */
 export const FORBIDDEN = [
   /cloud\.databricks\.com/i,
@@ -58,18 +62,115 @@ export function forbiddenIn(text, operators) {
   return hits;
 }
 
-/** Every well operator named in the app's fixtures and its e2e recording: a key with "operator" in its name, a value of six characters or more. */
-export function operatorNames(dirs = [path.join(APP_DIR, "fixtures/queries"), path.join(APP_DIR, "e2e/fixtures/recording/e2e")]) {
+/** The fields of a protobuf message between two offsets: the field number, and either its varint `value` or the `start` and `end` of the bytes it holds. */
+function* pbFields(buf, start = 0, end = buf.length) {
+  let o = start;
+  const varint = () => {
+    let v = 0;
+    for (let shift = 0; o < end; shift += 7) {
+      const b = buf[o++];
+      v += (b & 127) * 2 ** shift;
+      if (!(b & 128)) break;
+    }
+    return v;
+  };
+  while (o < end) {
+    const tag = varint();
+    const wire = tag % 8;
+    const num = Math.floor(tag / 8);
+    if (wire === 0) yield { num, value: varint() };
+    else if (wire === 2) {
+      const len = varint();
+      yield { num, start: o, end: o + len };
+      o += len;
+    } else if (wire === 1) o += 8;
+    else if (wire === 5) o += 4;
+    else return;
+  }
+}
+
+/** Packed varints between two offsets. */
+function pbVarints(buf, start, end) {
+  const out = [];
+  for (let o = start; o < end; ) {
+    let v = 0;
+    for (let shift = 0; o < end; shift += 7) {
+      const b = buf[o++];
+      v += (b & 127) * 2 ** shift;
+      if (!(b & 128)) break;
+    }
+    out.push(v);
+  }
+  return out;
+}
+
+/** The string attributes a vector tile holds under a key with "operator" in its name. */
+function tileOperators(buf, add) {
+  for (const layer of pbFields(buf)) {
+    if (layer.num !== 3 || layer.start === undefined) continue;
+    const keys = [];
+    const values = [];
+    const features = [];
+    for (const f of pbFields(buf, layer.start, layer.end)) {
+      if (f.start === undefined) continue;
+      if (f.num === 2) features.push(f);
+      else if (f.num === 3) keys.push(buf.toString("utf8", f.start, f.end));
+      else if (f.num === 4) {
+        const str = [...pbFields(buf, f.start, f.end)].find((v) => v.num === 1 && v.start !== undefined);
+        values.push(str ? buf.toString("utf8", str.start, str.end) : undefined);
+      }
+    }
+    const wanted = new Set(keys.flatMap((k, i) => (/operator/i.test(k) ? [i] : [])));
+    if (!wanted.size) continue;
+    for (const f of features) {
+      const tags = [...pbFields(buf, f.start, f.end)].find((x) => x.num === 2 && x.start !== undefined);
+      if (!tags) continue;
+      // Packed varints: key index, value index, key index, value index, ...
+      const ids = pbVarints(buf, tags.start, tags.end);
+      for (let t = 0; t + 1 < ids.length; t += 2) if (wanted.has(ids[t])) add(values[ids[t + 1]]);
+    }
+  }
+}
+
+/**
+ * Every well operator named in folders of fixtures or of recordings: a key or column with "operator" in its name, a value of six
+ * characters or more. A recording keeps each answer as base64 in its entry: JSON and event streams are walked, an Arrow stream by
+ * column and a vector tile by attribute; pictures hold none.
+ */
+export function operatorNames(dirs = OPERATOR_DIRS) {
   const names = new Set();
+  const add = (x) => {
+    if (typeof x === "string" && x.trim().length >= 6 && x.trim() !== "not on file") names.add(x.trim());
+  };
   const walk = (v) => {
     if (Array.isArray(v)) v.forEach(walk);
     else if (v && typeof v === "object") {
       for (const [k, x] of Object.entries(v)) {
-        if (/operator/i.test(k) && typeof x === "string" && x.trim().length >= 6 && x.trim() !== "not on file") names.add(x.trim());
+        if (/operator/i.test(k) && typeof x === "string") add(x);
         else walk(x);
       }
     }
   };
-  for (const d of dirs) for (const f of readdirSync(d).filter((x) => x.endsWith(".json"))) walk(JSON.parse(readFileSync(path.join(d, f), "utf8")));
+  const answer = (e) => {
+    const body = Buffer.from(e.body, "base64");
+    const type = String(e.headers?.["content-type"] ?? "").toLowerCase();
+    if (type.includes("arrow")) {
+      const table = tableFromIPC(body);
+      for (const f of table.schema.fields.filter((x) => /operator/i.test(x.name))) for (const v of table.getChild(f.name) ?? []) add(v);
+    } else if (type.includes("vector-tile")) tileOperators(body, add);
+    else if (type.includes("json")) walk(JSON.parse(body.toString("utf8")));
+    else if (type.includes("text")) {
+      for (const line of body.toString("utf8").split("\n")) if (line.startsWith("data:")) walk(JSON.parse(line.slice(5)));
+    }
+  };
+  for (const d of dirs) {
+    for (const f of readdirSync(d).filter((x) => x.endsWith(".json"))) {
+      const j = JSON.parse(readFileSync(path.join(d, f), "utf8"));
+      if (j && typeof j.route === "string" && typeof j.body === "string") {
+        walk(j.params);
+        answer(j);
+      } else walk(j);
+    }
+  }
   return [...names];
 }

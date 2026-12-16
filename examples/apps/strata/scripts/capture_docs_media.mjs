@@ -1,0 +1,467 @@
+/* global document, window, getComputedStyle, XMLSerializer, FileReader -- the page functions below run in the browser */
+// Captures the media of the Strata docs pages from the app in recorded mode: the built client on the fixture server, playing the committed
+// e2e recording, so no workspace is called and no workspace URL is on screen. It writes, under docs/static:
+//   img/strata/<topic>/<label>.webp         one 1920 x 1080 screenshot per step (dark theme)
+//   img/strata/hero.webp                    the opening view, without the header and footer
+//   img/strata/diagrams/<name>-<theme>.svg  the overview and pipeline diagrams, from the app's own SVG, light and dark
+//   media/strata/<clip>.webm                5 to 10 s muted loops of the moments in docs_media.mjs CLIPS, 1280 x 720
+// then the facts file (scripts/docs_facts.ts). Every screen is checked for a host, an id, an email or a well operator before anything
+// is kept. The readouts that describe this machine (tile times, the fixture and mode chips, the fixture-window outline) are hidden.
+// The basemap is always answered with flat local tiles, as in the e2e tests: no picture carries a map provider's imagery.
+//
+// The engine comparison (its screenshot, the poster of its clip and the clip) plays a measured recording instead, because the e2e recording
+// holds only the app's own fakes there. Give it a local, read-only copy of a rehearsal recording made on a workspace; it is never committed,
+// and its well operators are added to the guard.
+//
+//   pnpm build:client && pnpm docs:media --engine-recording <dir> --engine-recording-name <name>    everything
+//   pnpm docs:media --only shots|clips|diagrams     one kind (the engine comparison is in shots and clips)
+//   pnpm docs:media --swiftshader                   software WebGL (a smoke run; clips stutter)
+// Needs ffmpeg with libvpx-vp9 and cwebp on PATH (brew install ffmpeg webp).
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { chromium } from "@playwright/test";
+import { parse } from "yaml";
+import { APP_DIR, BUDGET, CLIP, CLIPS, DIAGRAMS, forbiddenIn, HERO, IMG_DIR, MEDIA_DIR, OPERATOR_DIRS, operatorNames, SHOT } from "./docs_media.mjs";
+import { slug } from "./slug.mjs";
+
+const args = process.argv.slice(2);
+const opt = (name, fallback) => {
+  const i = args.indexOf(`--${name}`);
+  return i >= 0 && args[i + 1] && !args[i + 1].startsWith("--") ? args[i + 1] : fallback;
+};
+const only = opt("only", "all");
+if (!["all", "shots", "clips", "diagrams"].includes(only)) throw new Error(`--only is shots, clips or diagrams, not ${only}`);
+const E2E = "e2e";
+const engineDir = opt("engine-recording", "");
+const engineName = opt("engine-recording-name", "");
+if (!engineDir !== !engineName) throw new Error("--engine-recording <dir> and --engine-recording-name <name> go together");
+if (engineName && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(engineName)) throw new Error(`--engine-recording-name ${engineName} is not a recording name`);
+if (engineName && !existsSync(path.join(path.resolve(engineDir), engineName))) throw new Error(`PRECONDITION MISSING: no recording ${path.join(engineDir, engineName)}`);
+const PORT = Number(process.env.STRATA_CAPTURE_PORT) || 3196;
+const origin = `http://localhost:${PORT}`;
+const queryOf = (name) => `?recorded=${name}&e2e=1`;
+// The readouts of this machine and of this recording: tile times and counts, the chips that say "recorded" and "fixtures", the sample-window note.
+const HIDE = ".mode-chip, .badge-recorded, .badge-fixtures, .eb-stat, .eb-counts, .eb-recorded, .chip-recorded, .complex-latency, .tile-p50, .map-window-note { display: none !important; }";
+const NO_CHROME = "header.chrome, footer.foot, .maplibregl-ctrl-top-left { display: none !important; }";
+/** The step whose screenshot and clip play the engine recording. */
+const ENGINE_STEP = "eng-compare";
+const recordingOf = (stepId) => (stepId === ENGINE_STEP ? engineName : E2E);
+const needEngineRecording = () => {
+  if (!engineName) throw new Error("the engine comparison plays a measured recording: pass --engine-recording <dir> --engine-recording-name <name> (a local copy of a rehearsal recording)");
+};
+const GL = args.includes("--swiftshader") ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] : ["--ignore-gpu-blocklist", "--enable-gpu"];
+
+function need(cmd, argv, what) {
+  try {
+    return execFileSync(cmd, argv, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  } catch {
+    throw new Error(`${what}: install it (brew install ffmpeg webp) and run again`);
+  }
+}
+if (!need("ffmpeg", ["-hide_banner", "-encoders"], "ffmpeg is not on PATH").includes("libvpx-vp9")) throw new Error("ffmpeg has no libvpx-vp9 encoder: brew install ffmpeg");
+need("cwebp", ["-version"], "cwebp is not on PATH");
+if (!existsSync(path.join(APP_DIR, "dist/client/index.html"))) throw new Error("no built client: run pnpm build:client first");
+
+const acts = parse(readFileSync(path.join(APP_DIR, "content/acts.yaml"), "utf8")).acts;
+const all = acts.flatMap((a) => a.steps.map((s) => ({ topic: a.id, id: s.id, label: s.label })));
+const byId = (id) => {
+  const s = all.find((x) => x.id === id);
+  if (!s) throw new Error(`no step ${id} in content/acts.yaml`);
+  return s;
+};
+const prevOf = (id) => all[all.findIndex((x) => x.id === id) - 1];
+const hashOf = (s) => `#${s.topic}/${slug(s.label)}`;
+const operators = operatorNames(engineName ? [...OPERATOR_DIRS, path.join(path.resolve(engineDir), engineName)] : OPERATOR_DIRS);
+const tmp = mkdtempSync(path.join(tmpdir(), "strata-docs-"));
+// One folder of recordings for the server: the committed one, and the engine one when given, linked and not copied.
+const recordingsDir = path.join(tmp, "recordings");
+mkdirSync(recordingsDir);
+symlinkSync(path.join(APP_DIR, "e2e/fixtures/recording", E2E), path.join(recordingsDir, E2E));
+if (engineName) symlinkSync(path.join(path.resolve(engineDir), engineName), path.join(recordingsDir, engineName));
+const log = (...m) => console.log(...m);
+
+async function newPage(browser, theme) {
+  const page = await browser.newPage({ viewport: SHOT, deviceScaleFactor: 1 });
+  const grey = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPQ0tICAAEAAH/YikUSAAAAAElFTkSuQmCC", "base64");
+  await page.context().route(/^https:\/\/[\w.-]*arcgisonline\.com\//, (r) => r.fulfill({ status: 200, contentType: "image/png", headers: { "access-control-allow-origin": "*" }, body: grey }));
+  await page.addInitScript((t) => {
+    try {
+      window.localStorage.setItem("strata-theme", t);
+    } catch {
+      // storage blocked: the dark default stands
+    }
+  }, theme);
+  return page;
+}
+
+/** The outline of the fixture window is the capture's own artifact: hide it now, and again whenever a step draws it anew (a clip crosses steps). */
+async function hideWindow(page) {
+  await page.evaluate(() => {
+    const hide = () => {
+      const m = window.__strataMap;
+      for (const l of m?.getStyle()?.layers ?? []) if (l.id.startsWith("strata-fixture-window") && m.getLayoutProperty(l.id, "visibility") !== "none") m.setLayoutProperty(l.id, "visibility", "none");
+    };
+    hide();
+    if (!window.__hideWindowTimer) window.__hideWindowTimer = window.setInterval(hide, 30);
+  });
+}
+
+/** The step is drawn and still: no panel loading, the stage's entrance over, and on a map step its layers on and its tiles in. */
+async function still(page) {
+  await page.waitForFunction(
+    () => {
+      if (document.querySelectorAll('.stage [data-state="loading"]').length > 0) return false;
+      const s = document.querySelector(".stage");
+      if (!s) return false;
+      const cs = getComputedStyle(s);
+      if (cs.opacity !== "1" || !(cs.transform === "none" || cs.transform === "matrix(1, 0, 0, 1, 0, 0)")) return false;
+      const layer = document.querySelector(".map-layer");
+      if (!layer?.classList.contains("is-visible")) return true;
+      if (layer.dataset.layers && (layer.dataset.applied ?? "") === "") return false;
+      const m = window.__strataMap;
+      return !!m && !m.isMoving() && m.areTilesLoaded();
+    },
+    undefined,
+    { timeout: 60_000 },
+  );
+  await hideWindow(page);
+  // The basemap's own tiles, which the map does not count as its layers.
+  await page.waitForTimeout(1200);
+}
+
+async function open(page, step, { chrome = true } = {}) {
+  await page.goto(`${origin}/${queryOf(recordingOf(step.id))}${hashOf(step)}`);
+  await page.locator(`.app[data-step="${step.id}"]`).waitFor({ timeout: 60_000 });
+  await page.addStyleTag({ content: HIDE + (chrome ? "" : NO_CHROME) });
+  await still(page);
+}
+
+async function guard(page, what) {
+  const hits = forbiddenIn(await page.evaluate(() => document.body.innerText), operators);
+  if (hits.length) throw new Error(`${what}: the screen shows ${hits.join(", ")}; nothing kept`);
+}
+
+function webp(png, out) {
+  const src = path.join(tmp, "shot.png");
+  writeFileSync(src, png);
+  mkdirSync(path.dirname(out), { recursive: true });
+  for (const q of [82, 74, 66, 58, 50]) {
+    execFileSync("cwebp", ["-quiet", "-q", String(q), "-m", "6", "-metadata", "none", src, "-o", out]);
+    if (statSync(out).size <= BUDGET.image) return q;
+  }
+  throw new Error(`${out}: over ${BUDGET.image} bytes at quality 50`);
+}
+
+function encode(raw, out, seconds) {
+  let kbps = Math.floor((BUDGET.clip * 0.9 * 8) / 1000 / seconds);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const common = ["-hide_banner", "-loglevel", "error", "-y", "-i", raw, "-t", seconds.toFixed(2), "-an", "-vf", `fps=${CLIP.fps},scale=${CLIP.width}:${CLIP.height}:flags=lanczos`, "-c:v", "libvpx-vp9", "-b:v", `${kbps}k`, "-maxrate", `${Math.round(kbps * 1.3)}k`, "-bufsize", `${kbps * 2}k`, "-pix_fmt", "yuv420p", "-row-mt", "1", "-deadline", "good", "-cpu-used", "2", "-passlogfile", path.join(tmp, "vp9")];
+    execFileSync("ffmpeg", [...common, "-pass", "1", "-f", "webm", "/dev/null"]);
+    execFileSync("ffmpeg", [...common, "-pass", "2", "-map_metadata", "-1", "-map_chapters", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact", out]);
+    if (statSync(out).size <= BUDGET.clip) return kbps;
+    kbps = Math.floor(kbps * 0.8);
+  }
+  throw new Error(`${out}: over ${BUDGET.clip} bytes after three passes`);
+}
+
+/** Moves the pointer from one point to another over `ms`, as a hand would. */
+async function glide(page, from, to, y, ms) {
+  const n = Math.max(1, Math.round(ms / 40));
+  for (let k = 1; k <= n; k++) {
+    await page.mouse.move(from + ((to - from) * k) / n, y);
+    await page.waitForTimeout(40);
+  }
+}
+
+/** The three engine cards, as the presenter drives them. The recorded answers are the rehearsal's: the report took 3.7 s and the burst 10 s. */
+const btn = (page, name) => page.locator("button.btn", { hasText: name });
+const runReport = (page) => btn(page, /Run the report/).click();
+const startBurst = (page) => btn(page, /Start the burst/).click();
+async function saveAndCount(page) {
+  await btn(page, /Save the AOI/).click();
+  // Enabled once the save has answered.
+  await btn(page, /Count wells with PostGIS/).click();
+}
+const enginesDone = async (page) => {
+  for (const id of ["dbsql", "rt", "lakebase"]) await page.locator(`.engine-${id} .engine-big`).waitFor({ timeout: 60_000 });
+};
+
+/** Before the screenshot of a step: what the presenter does there. */
+const BEFORE = {
+  "eng-compare": async (page) => {
+    await runReport(page);
+    await startBurst(page);
+    await saveAndCount(page);
+    await enginesDone(page);
+    await page.waitForTimeout(1500);
+  },
+  // The first question chip, then its answer on the map.
+  "agent-genie": async (page) => {
+    await page.locator('button[data-question="q3"]').click();
+    await page.locator('.agent[data-state="done"]').waitFor({ timeout: 60_000 });
+    await page.locator("button.agent-view", { hasText: /Show on map/ }).click();
+    await still(page);
+  },
+  "tel-replay": async (page) => {
+    await page.locator("button.btn", { hasText: /Start the replay/ }).click();
+    await page.waitForTimeout(5000);
+  },
+};
+/** How long the burst has run when the engine clip starts. */
+const ENGINE_HEAD_START = 1500;
+const AFTER = {
+  "tel-replay": async (page) => {
+    const stop = page.locator("button.btn", { hasText: /Stop the replay/ });
+    if (await stop.count()) await stop.click();
+  },
+};
+
+/** Each clip: which step it opens on (its own, or the one before), what is set up off camera, and what happens on camera. */
+const MOMENTS = {
+  "basin-to-pad": {
+    // From two zoom levels out (the widest the fixture tiles cover around the pad) down to the step's own view.
+    setup: async (page) => {
+      const view = await page.evaluate(() => ({ center: window.__strataMap.getCenter().toArray(), zoom: window.__strataMap.getZoom() }));
+      await page.evaluate((v) => window.__strataMap.jumpTo({ center: v.center, zoom: v.zoom - 2 }), view);
+      await still(page);
+      return view;
+    },
+    act: async (page, view) => {
+      await page.evaluate((v) => window.__strataMap.easeTo({ center: v.center, zoom: v.zoom, duration: 5000 }), view);
+      await page.waitForTimeout(5200);
+      await still(page);
+    },
+  },
+  "3d-terrain": {
+    act: (page) =>
+      page.evaluate(
+        () =>
+          new Promise((done) => {
+            const m = window.__strataMap;
+            const b = m.getBearing();
+            m.easeTo({ bearing: b + 40, duration: 4000 });
+            m.once("moveend", () => {
+              m.easeTo({ bearing: b, duration: 4000 });
+              m.once("moveend", done);
+            });
+          }),
+      ),
+  },
+  change: {
+    setup: (page) => page.waitForFunction(() => !!window.__strataCompare),
+    act: async (page) => {
+      const handle = await page.getByRole("slider", { name: /Swipe between/ }).boundingBox();
+      const map = await page.locator(".map-surface").boundingBox();
+      const y = handle.y + handle.height / 2;
+      const x0 = handle.x + handle.width / 2;
+      await page.mouse.move(x0, y);
+      await page.mouse.down();
+      await glide(page, x0, map.x + map.width * 0.25, y, 2200);
+      await glide(page, map.x + map.width * 0.25, map.x + map.width * 0.75, y, 3000);
+      await glide(page, map.x + map.width * 0.75, map.x + map.width * 0.5, y, 1400);
+      await page.mouse.up();
+    },
+  },
+  methane: {
+    from: "prev",
+    act: async (page) => {
+      await page.keyboard.press("ArrowRight");
+      await page.locator('.app[data-step="ras-methane"]').waitFor();
+      await still(page);
+      await page.waitForTimeout(1500);
+    },
+  },
+  replay: {
+    act: async (page) => {
+      await page.locator("button.btn", { hasText: /Start the replay/ }).click();
+      await page.waitForTimeout(8000);
+    },
+    after: AFTER["tel-replay"],
+  },
+  // The burst is started a moment before the recording, so that the 10 s the rehearsal took end inside the clip's 10 s.
+  "engine-compare": {
+    setup: async (page) => {
+      await startBurst(page);
+      await page.waitForTimeout(ENGINE_HEAD_START);
+    },
+    act: async (page) => {
+      await runReport(page);
+      await page.locator(".engine-dbsql .engine-big").waitFor({ timeout: 60_000 });
+      await saveAndCount(page);
+      await enginesDone(page);
+      await page.waitForTimeout(1000);
+    },
+  },
+};
+
+async function shots(browser) {
+  needEngineRecording();
+  for (const a of acts) rmSync(path.join(IMG_DIR, a.id), { recursive: true, force: true });
+  const page = await newPage(browser, "dark");
+  log(`WebGL: ${await page.evaluate(() => {
+    const gl = document.createElement("canvas").getContext("webgl2");
+    const ext = gl?.getExtension("WEBGL_debug_renderer_info");
+    return ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : "unknown";
+  })}`);
+  for (const s of all) {
+    await open(page, s);
+    await BEFORE[s.id]?.(page);
+    await guard(page, `${s.topic}/${slug(s.label)}`);
+    const out = path.join(IMG_DIR, s.topic, `${slug(s.label)}.webp`);
+    const q = webp(await page.screenshot({ type: "png" }), out);
+    log(`${path.relative(APP_DIR, out)}  q${q}  ${(statSync(out).size / 1000).toFixed(0)} KB`);
+    await AFTER[s.id]?.(page);
+    // What the presenter did stays in the page (an answer on the map, a finished run): the next step opens in a fresh document.
+    if (BEFORE[s.id]) await page.goto("about:blank");
+  }
+  const hero = byId(HERO.step);
+  await page.goto("about:blank");
+  await open(page, hero, { chrome: false });
+  await guard(page, "hero");
+  webp(await page.screenshot({ type: "png" }), path.join(IMG_DIR, "hero.webp"));
+  await page.close();
+}
+
+async function clips(browser) {
+  needEngineRecording();
+  rmSync(MEDIA_DIR, { recursive: true, force: true });
+  mkdirSync(MEDIA_DIR, { recursive: true });
+  for (const c of CLIPS) {
+    const m = MOMENTS[c.id];
+    if (!m) throw new Error(`no moment for clip ${c.id}`);
+    const page = await newPage(browser, "dark");
+    await open(page, m.from === "prev" ? prevOf(c.step) : byId(c.step));
+    const state = m.setup ? await m.setup(page) : undefined;
+    const raw = path.join(tmp, `${c.id}.raw.webm`);
+    const t0 = Date.now();
+    await page.screencast.start({ path: raw, size: { width: CLIP.width, height: CLIP.height }, fps: CLIP.fps });
+    await m.act(page, state);
+    const spent = (Date.now() - t0) / 1000;
+    if (spent < CLIP.minSeconds) await page.waitForTimeout((CLIP.minSeconds - spent) * 1000);
+    await page.screencast.stop();
+    if (spent > CLIP.maxSeconds + 0.5) throw new Error(`${c.id}: the moment took ${spent.toFixed(1)} s, over ${CLIP.maxSeconds} s`);
+    await guard(page, c.id);
+    const out = path.join(MEDIA_DIR, `${c.id}.webm`);
+    const kbps = encode(raw, out, Math.min(CLIP.maxSeconds, Math.max(CLIP.minSeconds, spent)));
+    log(`${path.relative(APP_DIR, out)}  ${spent.toFixed(1)} s  ${kbps} kbit/s  ${(statSync(out).size / 1000).toFixed(0)} KB`);
+    await m.after?.(page);
+    await page.close();
+  }
+}
+
+/** The diagram on the stage as a standalone SVG: computed styles inlined, hidden parts and motion dropped, images inlined. */
+async function exportSvg() {
+  const src = document.querySelector('.stage svg[role="img"]');
+  if (!src) throw new Error("no diagram on the stage");
+  const INHERITED = ["fill", "fill-opacity", "stroke", "stroke-opacity", "stroke-width", "stroke-dasharray", "stroke-linecap", "stroke-linejoin", "font-family", "font-size", "font-weight", "font-style", "letter-spacing", "text-anchor", "dominant-baseline", "paint-order"];
+  const KEEP_AS_IS = "defs, marker, clipPath, mask, pattern, filter, linearGradient, radialGradient, symbol";
+  const SHAPE = ["fill", "fill-opacity", "stroke", "stroke-opacity", "stroke-width"];
+  const PAINTED = { stop: ["stop-color", "stop-opacity"], feDropShadow: ["flood-color", "flood-opacity"], feFlood: ["flood-color", "flood-opacity"], path: SHAPE, rect: SHAPE, circle: SHAPE, ellipse: SHAPE, line: SHAPE, polygon: SHAPE, polyline: SHAPE };
+  const out = src.cloneNode(true);
+  const a = [src, ...src.querySelectorAll("*")];
+  const b = [out, ...out.querySelectorAll("*")];
+  const drop = [];
+  a.forEach((el, k) => {
+    const o = b[k];
+    if (/^(animate|animateMotion|animateTransform|set|mpath)$/.test(el.tagName)) return drop.push(o);
+    if (el !== src && el.closest(KEEP_AS_IS)) {
+      // A gradient stop, a shadow or a marker's shape keeps its place, with the colours the page's stylesheet gives it in this theme
+      // (the light theme recolours the dark tiles' stops by attribute selector, which a standalone SVG does not carry).
+      const props = PAINTED[el.tagName];
+      if (props) {
+        const own = getComputedStyle(el);
+        const decl = props.map((p) => `${p}:${own.getPropertyValue(p)}`);
+        if (own.opacity !== "1") decl.push(`opacity:${own.opacity}`);
+        o.setAttribute("style", decl.join(";"));
+      }
+      return undefined;
+    }
+    const cs = getComputedStyle(el);
+    if (cs.display === "none" || cs.visibility === "hidden") return drop.push(o);
+    const parent = el === src ? null : getComputedStyle(el.parentElement);
+    const decl = INHERITED.filter((p) => !parent || parent.getPropertyValue(p) !== cs.getPropertyValue(p)).map((p) => `${p}:${cs.getPropertyValue(p)}`);
+    if (cs.opacity !== "1") decl.push(`opacity:${cs.opacity}`);
+    if (decl.length) o.setAttribute("style", decl.join(";"));
+    else o.removeAttribute("style");
+    o.removeAttribute("class");
+    for (const at of [...o.attributes]) if (at.name.startsWith("data-")) o.removeAttribute(at.name);
+    return undefined;
+  });
+  for (const o of drop) o.remove();
+  for (const img of out.querySelectorAll("image")) {
+    const href = img.getAttribute("href");
+    if (href && !href.startsWith("data:")) {
+      const blob = await (await fetch(href)).blob();
+      img.setAttribute("href", await new Promise((r) => {
+        const f = new FileReader();
+        f.onload = () => r(f.result);
+        f.readAsDataURL(blob);
+      }));
+    }
+  }
+  const vb = src.viewBox.baseVal;
+  out.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+  out.setAttribute("width", String(vb.width));
+  out.setAttribute("height", String(vb.height));
+  return new XMLSerializer().serializeToString(out);
+}
+
+async function diagrams(browser) {
+  const dir = path.join(IMG_DIR, "diagrams");
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  for (const theme of ["dark", "light"]) {
+    const page = await newPage(browser, theme);
+    for (const d of DIAGRAMS) {
+      await open(page, byId(d.step));
+      const svg = await page.evaluate(exportSvg);
+      const hits = forbiddenIn(svg, operators);
+      if (hits.length) throw new Error(`${d.name}-${theme}.svg names ${hits.join(", ")}; not written`);
+      if (Buffer.byteLength(svg) > BUDGET.image) throw new Error(`${d.name}-${theme}.svg is ${Buffer.byteLength(svg)} bytes, over ${BUDGET.image}`);
+      writeFileSync(path.join(dir, `${d.name}-${theme}.svg`), svg);
+      log(`diagrams/${d.name}-${theme}.svg  ${(Buffer.byteLength(svg) / 1000).toFixed(0)} KB`);
+    }
+    await page.close();
+  }
+}
+
+const server = spawn("pnpm", ["exec", "tsx", "server/dev/devServer.ts"], {
+  cwd: APP_DIR,
+  env: { ...process.env, PORT: String(PORT), STRATA_STATIC: "dist/client", STRATA_RECORDINGS_DIR: recordingsDir },
+  stdio: ["ignore", "inherit", "inherit"],
+  // Its own process group: `pnpm exec` starts the server as a child, and the whole group is stopped at the end.
+  detached: true,
+});
+let failed;
+try {
+  for (let i = 0; ; i++) {
+    try {
+      if ((await fetch(`${origin}/api/strata/config`)).ok) break;
+    } catch {
+      // not up yet
+    }
+    if (i > 100) throw new Error("the fixture server did not start");
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  const browser = await chromium.launch({ channel: "chromium", args: GL });
+  if (only === "all" || only === "shots") await shots(browser);
+  if (only === "all" || only === "diagrams") await diagrams(browser);
+  if (only === "all" || only === "clips") await clips(browser);
+  await browser.close();
+  execFileSync("pnpm", ["exec", "tsx", "scripts/docs_facts.ts", "--write"], { cwd: APP_DIR, stdio: "inherit" });
+} catch (e) {
+  failed = e;
+} finally {
+  try {
+    process.kill(-server.pid);
+  } catch {
+    // already gone
+  }
+  rmSync(tmp, { recursive: true, force: true });
+}
+if (failed) {
+  console.error(failed instanceof Error ? failed.message : failed);
+  process.exit(1);
+}

@@ -258,6 +258,17 @@ pnpm e2e                                # builds the client, then runs Playwrigh
 - It also walks every map step zooming 13 to 15 (readout and legend band), hovers and clicks one feature of every layer, checks the chrome tooltips on hover and focus, samples pixels along a tile edge of the federal land for a seam (and plants one, so the check is known to see it), and measures the text of every diagram reveal.
 - `pnpm e2e:run` skips the build. `pnpm e2e:fixture` rebuilds the recording in `e2e/fixtures/recording/e2e/`, which must stay under 1.25 MB.
 
+## Docs media
+
+The Strata docs pages show this app through captured media and a facts file, never by hand.
+
+- `pnpm docs:facts` writes `docs/src/components/strata/strata-facts.json` from `content/acts.yaml`, the scale and tile-timing fixtures and the drawers' code. `client/src/__tests__/docsFacts.test.ts` fails when the file is stale.
+- `pnpm build:client && pnpm docs:media --engine-recording <dir> --engine-recording-name <name>` captures one screenshot per step, a hero, the clips and the diagrams (the overview, the pipeline and the agent wiring, each in both themes) into `docs/static/img/strata` and `docs/static/media/strata`, then writes the facts file. It needs `ffmpeg` with VP9 and `cwebp` (`brew install ffmpeg webp`). `--only shots|clips|diagrams` runs one kind; `--swiftshader` is a slow smoke run on a machine with no GPU.
+- Every screen but one plays the committed e2e recording (no workspace). The engine comparison (its screenshot, its poster and its clip) plays a rehearsal recording made on a workspace, because the e2e recording holds only the app's fakes there, and the page must show measured times. Copy that recording to a local, read-only folder (`databricks fs cp -r dbfs:/Volumes/.../recordings/<name> <dir>/<name>`), name it with the two options, and never commit it. Its well operators join the guard.
+- The basemap is answered with flat local tiles, so no picture carries a map provider's imagery. The readouts that describe the capturing machine (tile times, the fixture and mode chips, the sample-window note) are hidden, and a screen that shows a host, an id, an email or a well operator stops the run.
+- Run `pnpm docs:media` again after a change to what a step shows, a label, the topics, `scripts/docs_media.mjs` or the e2e recording. Run `pnpm docs:facts` after a change to `tile_timings.json`, `scale_summary.json`, `scale_stats.json`, a step's `functions` or a drawer entry.
+- `client/src/__tests__/docsMedia.test.ts` holds each clip to 1.5 MB, each picture to 250 KB and the whole set to 20 MB, and checks that no file carries metadata.
+
 ## Slides
 
 `pnpm build:client && pnpm slides` writes 2560x1440 PNGs of the first map step of the Registration topic and each Architecture step to `slides/`, which git ignores. The options are `--theme light`, `--out <folder>`, `--chrome` and `--url <origin>`.

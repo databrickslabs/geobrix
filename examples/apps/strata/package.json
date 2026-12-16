@@ -29,7 +29,9 @@
     "slides": "node scripts/export_slides.mjs",
     "timing": "tsx scripts/timing.ts",
     "check:acts": "tsx scripts/check_acts.ts",
-    "probe:engines": "python3 scripts/probe_engines.py"
+    "probe:engines": "python3 scripts/probe_engines.py",
+    "docs:facts": "tsx scripts/docs_facts.ts --write",
+    "docs:media": "node scripts/capture_docs_media.mjs"
   },
   "dependencies": {
     "@databricks/appkit": "^0.45.0",

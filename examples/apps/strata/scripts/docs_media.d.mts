@@ -1,0 +1,16 @@
+export const APP_DIR: string;
+export const REPO_ROOT: string;
+export const IMG_DIR: string;
+export const MEDIA_DIR: string;
+export const FACTS_FILE: string;
+export const IMG_URL: string;
+export const MEDIA_URL: string;
+export const SHOT: { width: number; height: number };
+export const CLIP: { width: number; height: number; fps: number; minSeconds: number; maxSeconds: number };
+export const BUDGET: { clip: number; image: number; total: number };
+export const CLIPS: { id: string; step: string; alt: string }[];
+export const DIAGRAMS: { name: string; step: string }[];
+export const HERO: { step: string };
+export const FORBIDDEN: RegExp[];
+export function forbiddenIn(text: string, operators: string[]): string[];
+export function operatorNames(dirs?: string[]): string[];

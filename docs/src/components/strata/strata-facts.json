@@ -1,0 +1,1002 @@
+{
+  "topics": [
+    {
+      "slug": "architecture",
+      "title": "Architecture",
+      "minutes": {
+        "critical": "5 min",
+        "full": "8 min"
+      },
+      "steps": [
+        {
+          "id": "architecture-scenario",
+          "label": "Scenario",
+          "slug": "scenario",
+          "title": "A spatial showcase on Databricks",
+          "kind": "panel",
+          "image": "/img/strata/architecture/scenario.webp",
+          "alt": "The Strata app, Architecture · Scenario: A spatial showcase on Databricks",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "architecture-overview",
+          "label": "Overview",
+          "slug": "overview",
+          "title": "The whole architecture",
+          "kind": "architecture",
+          "image": "/img/strata/architecture/overview.webp",
+          "alt": "The Strata app, Architecture · Overview: The whole architecture",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "architecture-serving",
+          "label": "What's served",
+          "slug": "whats-served",
+          "title": "What the engines serve",
+          "kind": "architecture",
+          "image": "/img/strata/architecture/whats-served.webp",
+          "alt": "The Strata app, Architecture · What's served: What the engines serve",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "architecture-scale",
+          "label": "Scale",
+          "slug": "scale",
+          "title": "How much data it is",
+          "kind": "panel",
+          "image": "/img/strata/architecture/scale.webp",
+          "alt": "The Strata app, Architecture · Scale: How much data it is",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "architecture-line",
+          "label": "Where GeoBrix helps",
+          "slug": "where-geobrix-helps",
+          "title": "Where the product stops and GeoBrix helps",
+          "kind": "architecture",
+          "image": "/img/strata/architecture/where-geobrix-helps.webp",
+          "alt": "The Strata app, Architecture · Where GeoBrix helps: Where the product stops and GeoBrix helps",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "architecture-new",
+          "label": "What is new",
+          "slug": "what-is-new",
+          "title": "What is new",
+          "kind": "architecture",
+          "image": "/img/strata/architecture/what-is-new.webp",
+          "alt": "The Strata app, Architecture · What is new: What is new",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "architecture-next",
+          "label": "Your data",
+          "slug": "your-data",
+          "title": "What would it take for your data?",
+          "kind": "architecture",
+          "image": "/img/strata/architecture/your-data.webp",
+          "alt": "The Strata app, Architecture · Your data: What would it take for your data?",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "architecture-pipeline",
+          "label": "Pipeline",
+          "slug": "pipeline",
+          "title": "The pipeline, dataset by dataset",
+          "kind": "architecture",
+          "image": "/img/strata/architecture/pipeline.webp",
+          "alt": "The Strata app, Architecture · Pipeline: The pipeline, dataset by dataset",
+          "width": 1920,
+          "height": 1080
+        }
+      ],
+      "calls": [
+        {
+          "name": "gbx_rst_slope",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_slope"
+        },
+        {
+          "name": "gbx_st_asmvt_pyramid",
+          "side": "geobrix",
+          "to": "/docs/api/vectorx-functions#st_asmvt_pyramid"
+        },
+        {
+          "name": "gbx_st_subdivide",
+          "side": "geobrix",
+          "to": "/docs/api/vectorx-functions#st_subdivide"
+        },
+        {
+          "name": "st_intersects",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        }
+      ]
+    },
+    {
+      "slug": "registration",
+      "title": "Registration",
+      "minutes": {
+        "critical": "4 min",
+        "full": "7 min"
+      },
+      "steps": [
+        {
+          "id": "reg-formats",
+          "label": "Formats",
+          "slug": "formats",
+          "title": "Formats, pipeline, registry",
+          "kind": "architecture",
+          "image": "/img/strata/registration/formats.webp",
+          "alt": "The Strata app, Registration · Formats: Formats, pipeline, registry",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "reg-registry",
+          "label": "Registry",
+          "slug": "registry",
+          "title": "The registry table",
+          "kind": "panel",
+          "image": "/img/strata/registration/registry.webp",
+          "alt": "The Strata app, Registration · Registry: The registry table",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "reg-types",
+          "label": "Spatial type",
+          "slug": "spatial-type",
+          "title": "One spatial type, file to SQL",
+          "kind": "architecture",
+          "image": "/img/strata/registration/spatial-type.webp",
+          "alt": "The Strata app, Registration · Spatial type: One spatial type, file to SQL",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "reg-complex",
+          "label": "Complex polygon",
+          "slug": "complex-polygon",
+          "title": "Click the most complex polygon",
+          "kind": "map",
+          "image": "/img/strata/registration/complex-polygon.webp",
+          "alt": "The Strata app, Registration · Complex polygon: Click the most complex polygon",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "reg-zoom",
+          "label": "Basin to pad",
+          "slug": "basin-to-pad",
+          "title": "Basin to pad",
+          "kind": "map",
+          "image": "/img/strata/registration/basin-to-pad.webp",
+          "alt": "The Strata app, Registration · Basin to pad: Basin to pad",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "reg-lods",
+          "label": "Levels of detail",
+          "slug": "levels-of-detail",
+          "title": "How the levels of detail were made",
+          "kind": "architecture",
+          "image": "/img/strata/registration/levels-of-detail.webp",
+          "alt": "The Strata app, Registration · Levels of detail: How the levels of detail were made",
+          "width": 1920,
+          "height": 1080
+        }
+      ],
+      "calls": [
+        {
+          "name": "gbx_st_asmvt_pyramid",
+          "side": "geobrix",
+          "to": "/docs/api/vectorx-functions#st_asmvt_pyramid"
+        },
+        {
+          "name": "gbx_st_simplifypreservetopology",
+          "side": "geobrix",
+          "to": "/docs/api/vectorx-functions#st_simplifypreservetopology"
+        },
+        {
+          "name": "gbx_st_subdivide",
+          "side": "geobrix",
+          "to": "/docs/api/vectorx-functions#st_subdivide"
+        },
+        {
+          "name": "st_makevalid",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "st_simplify",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        }
+      ]
+    },
+    {
+      "slug": "raster",
+      "title": "Raster",
+      "minutes": {
+        "critical": "9 min",
+        "full": "10 min"
+      },
+      "steps": [
+        {
+          "id": "ras-file",
+          "label": "File references",
+          "slug": "file-references",
+          "title": "Rasters as governed file references",
+          "kind": "architecture",
+          "image": "/img/strata/raster/file-references.webp",
+          "alt": "The Strata app, Raster · File references: Rasters as governed file references",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "ras-tiles",
+          "label": "Imagery & slope",
+          "slug": "imagery-and-slope",
+          "title": "Imagery, slope and the lease's stats",
+          "kind": "panel",
+          "image": "/img/strata/raster/imagery-and-slope.webp",
+          "alt": "The Strata app, Raster · Imagery & slope: Imagery, slope and the lease's stats",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "ras-terrain",
+          "label": "3D terrain",
+          "slug": "3d-terrain",
+          "title": "The Pecos breaks in 3D",
+          "kind": "map",
+          "image": "/img/strata/raster/3d-terrain.webp",
+          "alt": "The Strata app, Raster · 3D terrain: The Pecos breaks in 3D",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "ras-change",
+          "label": "Change",
+          "slug": "change",
+          "title": "New ground on Lease A",
+          "kind": "map",
+          "image": "/img/strata/raster/change.webp",
+          "alt": "The Strata app, Raster · Change: New ground on Lease A",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "ras-bands",
+          "label": "Bands",
+          "slug": "bands",
+          "title": "Same ground, other bands",
+          "kind": "map",
+          "image": "/img/strata/raster/bands.webp",
+          "alt": "The Strata app, Raster · Bands: Same ground, other bands",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "ras-micro",
+          "label": "Micro-relief",
+          "slug": "micro-relief",
+          "title": "Lease A, the small shapes",
+          "kind": "map",
+          "image": "/img/strata/raster/micro-relief.webp",
+          "alt": "The Strata app, Raster · Micro-relief: Lease A, the small shapes",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "ras-methane",
+          "label": "Methane",
+          "slug": "methane",
+          "title": "Methane from space, matched to the wells",
+          "kind": "map",
+          "image": "/img/strata/raster/methane.webp",
+          "alt": "The Strata app, Raster · Methane: Methane from space, matched to the wells",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "ras-scale-change",
+          "label": "Change at scale",
+          "slug": "change-at-scale",
+          "title": "The whole of Loving and Ward, changed",
+          "kind": "map",
+          "image": "/img/strata/raster/change-at-scale.webp",
+          "alt": "The Strata app, Raster · Change at scale: The whole of Loving and Ward, changed",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "ras-viewshed",
+          "label": "Viewshed",
+          "slug": "viewshed",
+          "title": "What can see the proposed pad",
+          "kind": "map",
+          "image": "/img/strata/raster/viewshed.webp",
+          "alt": "The Strata app, Raster · Viewshed: What can see the proposed pad",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "ras-pipeline",
+          "label": "Raster pipeline",
+          "slug": "raster-pipeline",
+          "title": "From pixels to the map",
+          "kind": "architecture",
+          "image": "/img/strata/raster/raster-pipeline.webp",
+          "alt": "The Strata app, Raster · Raster pipeline: From pixels to the map",
+          "width": 1920,
+          "height": 1080
+        }
+      ],
+      "calls": [
+        {
+          "name": "gbx_rst_align_to",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_align_to"
+        },
+        {
+          "name": "gbx_rst_avg",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_avg"
+        },
+        {
+          "name": "gbx_rst_boundingbox",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_boundingbox"
+        },
+        {
+          "name": "gbx_rst_clip",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_clip"
+        },
+        {
+          "name": "gbx_rst_cog_convert",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_cog_convert"
+        },
+        {
+          "name": "gbx_rst_color_relief",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_color_relief"
+        },
+        {
+          "name": "gbx_rst_contour",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_contour"
+        },
+        {
+          "name": "gbx_rst_frombands",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_frombands"
+        },
+        {
+          "name": "gbx_rst_fromfile",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_fromfile"
+        },
+        {
+          "name": "gbx_rst_gdal",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_gdal"
+        },
+        {
+          "name": "gbx_rst_hillshade",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_hillshade"
+        },
+        {
+          "name": "gbx_rst_histogram",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_histogram"
+        },
+        {
+          "name": "gbx_rst_initnodata",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_initnodata"
+        },
+        {
+          "name": "gbx_rst_isoband",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_isoband"
+        },
+        {
+          "name": "gbx_rst_mapalgebra",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_mapalgebra"
+        },
+        {
+          "name": "gbx_rst_ndvi",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_ndvi"
+        },
+        {
+          "name": "gbx_rst_pixelheight",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_pixelheight"
+        },
+        {
+          "name": "gbx_rst_pixelwidth",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_pixelwidth"
+        },
+        {
+          "name": "gbx_rst_polygonize",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_polygonize"
+        },
+        {
+          "name": "gbx_rst_resample_to_res",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_resample_to_res"
+        },
+        {
+          "name": "gbx_rst_slope",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_slope"
+        },
+        {
+          "name": "gbx_rst_stats_partial",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_stats_partial"
+        },
+        {
+          "name": "gbx_rst_terrainpyramid",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_terrainpyramid"
+        },
+        {
+          "name": "gbx_rst_threshold",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_threshold"
+        },
+        {
+          "name": "gbx_rst_tooverlappingtiles",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_tooverlappingtiles"
+        },
+        {
+          "name": "gbx_rst_viewshed",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_viewshed"
+        },
+        {
+          "name": "gbx_rst_xyzpyramid",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_xyzpyramid"
+        },
+        {
+          "name": "gbx_st_asmvt_pyramid",
+          "side": "geobrix",
+          "to": "/docs/api/vectorx-functions#st_asmvt_pyramid"
+        },
+        {
+          "name": "gbx_tiles_to_pmtiles",
+          "side": "geobrix",
+          "to": "/docs/api/tiles-functions#gbx_tiles_to_pmtiles"
+        },
+        {
+          "name": "gbx_tiles_write",
+          "side": "geobrix",
+          "to": "/docs/api/tiles-functions#gbx_tiles_write"
+        },
+        {
+          "name": "st_area",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "st_asbinary",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "st_geomfromtext",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "st_geomfromwkb",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "st_intersects",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "st_makevalid",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "st_setsrid",
+          "side": "databricks",
+          "href": "https://postgis.net/docs/ST_SetSRID.html"
+        },
+        {
+          "name": "st_simplify",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "st_transform",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "st_xmax",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "st_xmin",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "st_ymax",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "st_ymin",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        }
+      ]
+    },
+    {
+      "slug": "telemetry",
+      "title": "Telemetry",
+      "minutes": {
+        "critical": "4 min",
+        "full": "4 min"
+      },
+      "steps": [
+        {
+          "id": "tel-zerobus",
+          "label": "Zerobus",
+          "slug": "zerobus",
+          "title": "Zerobus straight into Delta",
+          "kind": "architecture",
+          "image": "/img/strata/telemetry/zerobus.webp",
+          "alt": "The Strata app, Telemetry · Zerobus: Zerobus straight into Delta",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "tel-replay",
+          "label": "Replay",
+          "slug": "replay",
+          "title": "Start the replay",
+          "kind": "map",
+          "image": "/img/strata/telemetry/replay.webp",
+          "alt": "The Strata app, Telemetry · Replay: Start the replay",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "tel-variant",
+          "label": "VARIANT payload",
+          "slug": "variant-payload",
+          "title": "The VARIANT payload",
+          "kind": "panel",
+          "image": "/img/strata/telemetry/variant-payload.webp",
+          "alt": "The Strata app, Telemetry · VARIANT payload: The VARIANT payload",
+          "width": 1920,
+          "height": 1080
+        }
+      ],
+      "calls": [
+        {
+          "name": "st_x",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "st_y",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "variant_get",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/functions/variant_get"
+        }
+      ]
+    },
+    {
+      "slug": "engines",
+      "title": "Engines",
+      "minutes": {
+        "critical": "8 min",
+        "full": "8 min"
+      },
+      "steps": [
+        {
+          "id": "eng-one-copy",
+          "label": "One copy",
+          "slug": "one-copy",
+          "title": "One copy, three engines",
+          "kind": "architecture",
+          "image": "/img/strata/engines/one-copy.webp",
+          "alt": "The Strata app, Engines · One copy: One copy, three engines",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "eng-serving",
+          "label": "Serving schema",
+          "slug": "serving-schema",
+          "title": "The serving schema",
+          "kind": "architecture",
+          "image": "/img/strata/engines/serving-schema.webp",
+          "alt": "The Strata app, Engines · Serving schema: The serving schema",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "eng-app",
+          "label": "App serving",
+          "slug": "app-serving",
+          "title": "How the app serves the map",
+          "kind": "architecture",
+          "image": "/img/strata/engines/app-serving.webp",
+          "alt": "The Strata app, Engines · App serving: How the app serves the map",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "eng-compare",
+          "label": "Engine compare",
+          "slug": "engine-compare",
+          "title": "The same AOI on three engines",
+          "kind": "panel",
+          "image": "/img/strata/engines/engine-compare.webp",
+          "alt": "The Strata app, Engines · Engine compare: The same AOI on three engines",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "eng-tiles",
+          "label": "Engine tiles",
+          "slug": "engine-tiles",
+          "title": "The map served by an engine",
+          "kind": "map",
+          "image": "/img/strata/engines/engine-tiles.webp",
+          "alt": "The Strata app, Engines · Engine tiles: The map served by an engine",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "eng-screening",
+          "label": "Screening",
+          "slug": "screening",
+          "title": "The whole basin, screened",
+          "kind": "map",
+          "image": "/img/strata/engines/screening.webp",
+          "alt": "The Strata app, Engines · Screening: The whole basin, screened",
+          "width": 1920,
+          "height": 1080
+        }
+      ],
+      "calls": [
+        {
+          "name": "gbx_tiles_to_pmtiles",
+          "side": "geobrix",
+          "to": "/docs/api/tiles-functions#gbx_tiles_to_pmtiles"
+        },
+        {
+          "name": "gbx_tiles_write",
+          "side": "geobrix",
+          "to": "/docs/api/tiles-functions#gbx_tiles_write"
+        },
+        {
+          "name": "st_area",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "st_geomfromtext",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "st_geomfromwkb",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "st_intersection",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "st_intersects",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "st_length",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "st_setsrid",
+          "side": "databricks",
+          "href": "https://postgis.net/docs/ST_SetSRID.html"
+        },
+        {
+          "name": "st_transform",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "st_union_agg",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        }
+      ]
+    },
+    {
+      "slug": "agent",
+      "title": "Agent",
+      "minutes": {
+        "critical": "3 min",
+        "full": "3 min"
+      },
+      "steps": [
+        {
+          "id": "agent-genie",
+          "label": "Genie",
+          "slug": "genie",
+          "title": "Ask across every asset class",
+          "kind": "panel",
+          "image": "/img/strata/agent/genie.webp",
+          "alt": "The Strata app, Agent · Genie: Ask across every asset class",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "id": "agent-wiring",
+          "label": "Agents and tools",
+          "slug": "agents-and-tools",
+          "title": "Wire in any agent",
+          "kind": "architecture",
+          "image": "/img/strata/agent/agents-and-tools.webp",
+          "alt": "The Strata app, Agent · Agents and tools: Wire in any agent",
+          "width": 1920,
+          "height": 1080
+        }
+      ],
+      "calls": [
+        {
+          "name": "gbx_rst_fromfile",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_fromfile"
+        },
+        {
+          "name": "gbx_rst_histogram",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_histogram"
+        },
+        {
+          "name": "gbx_rst_pixelheight",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_pixelheight"
+        },
+        {
+          "name": "gbx_rst_pixelwidth",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_pixelwidth"
+        },
+        {
+          "name": "gbx_rst_stats_partial",
+          "side": "geobrix",
+          "to": "/docs/api/raster-functions#rst_stats_partial"
+        },
+        {
+          "name": "st_intersects",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        }
+      ]
+    }
+  ],
+  "totals": {
+    "size": "236 GB",
+    "rows": "76.1 M rows",
+    "files": "24.8 K files",
+    "measured": "14 Dec 2026"
+  },
+  "dataInPlay": [
+    {
+      "assetClass": "raster",
+      "label": "Raster",
+      "size": "204 GB",
+      "count": "180.3 B pixels",
+      "files": "23.7 K files"
+    },
+    {
+      "assetClass": "vector",
+      "label": "Vector",
+      "size": "20.4 GB",
+      "count": "47.0 M rows",
+      "files": "863 files"
+    },
+    {
+      "assetClass": "tiles",
+      "label": "Tiles",
+      "size": "10.2 GB",
+      "count": "719.0 K tiles",
+      "files": "95 files"
+    },
+    {
+      "assetClass": "telemetry",
+      "label": "Telemetry",
+      "size": "781 MB",
+      "count": "29.1 M rows",
+      "files": "50 files"
+    },
+    {
+      "assetClass": "serving",
+      "label": "Serving",
+      "size": "4.6 MB",
+      "count": "3,540 rows",
+      "files": "119 files"
+    }
+  ],
+  "telemetry": {
+    "rows": "29.1 M",
+    "table": "telemetry_raw"
+  },
+  "talk": {
+    "topics": 6,
+    "steps": 35,
+    "critical": "33 min",
+    "full": "39 min"
+  },
+  "engines": [
+    {
+      "source": "volume",
+      "name": "Volume (PMTiles)",
+      "p50": "144 ms",
+      "p95": "257 ms",
+      "tiles": 172,
+      "zoom": 12,
+      "tileset": "vector_basin"
+    },
+    {
+      "source": "dbsql",
+      "name": "SQL warehouse",
+      "p50": "567 ms",
+      "p95": "685 ms",
+      "tiles": 30,
+      "zoom": 12,
+      "tileset": "vector_basin"
+    },
+    {
+      "source": "rt",
+      "name": "Lakehouse//RT",
+      "preview": "Public Preview",
+      "p50": "59 ms",
+      "p95": "72 ms",
+      "tiles": 30,
+      "zoom": 12,
+      "tileset": "vector_basin"
+    },
+    {
+      "source": "lakebase",
+      "name": "Lakebase",
+      "p50": "22 ms",
+      "p95": "24 ms",
+      "tiles": 30,
+      "zoom": 12,
+      "tileset": "vector_basin"
+    }
+  ],
+  "enginesMeasured": "15 Dec 2026",
+  "clips": [
+    {
+      "id": "basin-to-pad",
+      "topic": "registration",
+      "label": "Basin to pad",
+      "src": "/media/strata/basin-to-pad.webm",
+      "poster": "/img/strata/registration/basin-to-pad.webp",
+      "alt": "The map zooms down to one pad, and the geometry stays sharp at every level",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "id": "3d-terrain",
+      "topic": "raster",
+      "label": "3D terrain",
+      "src": "/media/strata/3d-terrain.webm",
+      "poster": "/img/strata/raster/3d-terrain.webp",
+      "alt": "The steep ground of Lease B in 3D, turning slowly, with the aerial photo draped over the elevation",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "id": "change",
+      "topic": "raster",
+      "label": "Change",
+      "src": "/media/strata/change.webm",
+      "poster": "/img/strata/raster/change.webp",
+      "alt": "A swipe handle moves across Lease A between two aerial flights and uncovers the new ground",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "id": "methane",
+      "topic": "raster",
+      "label": "Methane",
+      "src": "/media/strata/methane.webm",
+      "poster": "/img/strata/raster/methane.webp",
+      "alt": "The map moves to methane plumes seen from space, with the wells and pads near each one",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "id": "replay",
+      "topic": "telemetry",
+      "label": "Replay",
+      "src": "/media/strata/replay.webm",
+      "poster": "/img/strata/telemetry/replay.webp",
+      "alt": "Recorded gauge readings arrive and light each gauge on the map as its row lands",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "id": "engine-compare",
+      "topic": "engines",
+      "label": "Engine compare",
+      "src": "/media/strata/engine-compare.webm",
+      "poster": "/img/strata/engines/engine-compare.webp",
+      "alt": "One area answered by a SQL warehouse, Lakehouse//RT (Public Preview) and Lakebase, side by side",
+      "width": 1280,
+      "height": 720
+    }
+  ],
+  "diagrams": [
+    {
+      "name": "overview",
+      "light": "/img/strata/diagrams/overview-light.svg",
+      "dark": "/img/strata/diagrams/overview-dark.svg",
+      "alt": "The whole architecture"
+    },
+    {
+      "name": "pipeline",
+      "light": "/img/strata/diagrams/pipeline-light.svg",
+      "dark": "/img/strata/diagrams/pipeline-dark.svg",
+      "alt": "The pipeline, dataset by dataset"
+    },
+    {
+      "name": "agent-wiring",
+      "light": "/img/strata/diagrams/agent-wiring-light.svg",
+      "dark": "/img/strata/diagrams/agent-wiring-dark.svg",
+      "alt": "Wire in any agent"
+    }
+  ],
+  "hero": {
+    "image": "/img/strata/hero.webp",
+    "alt": "The Strata app at its opening view: A spatial showcase on Databricks",
+    "width": 1920,
+    "height": 1080
+  }
+}

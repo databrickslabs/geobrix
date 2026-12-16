@@ -157,3 +157,61 @@ for (const theme of THEMES) {
     expect(chip.map((v) => v.id)).toEqual([]);
   });
 }
+
+// A warehouse that is starting is said so on the badge, instead of "tiles still slow": the fake workspace answers STARTING, the fake engine is slower than the
+// route's 1.5 s, and then both come up. The seconds count, the words are whole at the smallest stage, and coming up is said as ready.
+test("a starting warehouse: the chip says what DBSQL is waiting on, counts the seconds, and says ready when it is up and the tiles land", async ({ page }) => {
+  test.setTimeout(150_000);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.request.get("/dev/warehouse?dbsql=STARTING");
+  await page.request.get("/dev/engine?dbsql=3000");
+  await page.request.post("/api/admin/cache/clear");
+  try {
+    await openWithPhoto(page, { hash: hashOf("ras-tiles"), recorded: false, query: "e2e=1" });
+    await choose(page, "dbsql");
+    const prompt = page.locator("[data-fallback-prompt]");
+    await expect(prompt).toBeVisible({ timeout: 30_000 });
+    await expect(prompt).toContainText("DBSQL is slow here");
+    await prompt.getByRole("button", { name: "Wait for DBSQL" }).click();
+    const chip = page.locator("[data-fallback-chip]");
+    await expect(chip).toContainText("DBSQL: the warehouse is starting, waiting on its first answer · ", { timeout: 20_000 });
+    await expect(chip).toHaveAttribute("data-wait", "starting");
+    const words = /^DBSQL: the warehouse is starting, waiting on its first answer · ([\d.]+) (ms|s|min) \((\d+) tiles? waiting\)$/;
+    const seconds = async (): Promise<number> => {
+      const m = words.exec((await chip.textContent()) ?? "");
+      if (!m) throw new Error(`the chip says "${await chip.textContent()}"`);
+      return Number(m[1]) * (m[2] === "ms" ? 0.001 : m[2] === "min" ? 60 : 1);
+    };
+    const first = await seconds();
+    await expect.poll(seconds, { timeout: 15_000, message: "the seconds count" }).toBeGreaterThan(first + 1.5);
+    // the words are whole: nothing of the chip or the badge is cut or out of the window
+    const cut = await page.evaluate(() => {
+      const out: string[] = [];
+      for (const el of document.querySelectorAll<HTMLElement>(".engine-badge, .eb-chip, .eb-main")) {
+        const r = el.getBoundingClientRect();
+        if (el.scrollWidth > el.clientWidth + 1) out.push(`${el.className}: scrollWidth ${el.scrollWidth} > clientWidth ${el.clientWidth}`);
+        if (r.left < 0 || r.right > window.innerWidth) out.push(`${el.className} is off the window`);
+      }
+      return out;
+    });
+    expect(cut).toEqual([]);
+    await page.screenshot({ path: `/tmp/strata-engine-wait-1280.png`, clip: { x: 0, y: 0, width: 1280, height: 260 } });
+    // it comes up: the fake workspace says RUNNING and the engine answers fast; the next ask for the slow tiles lands them
+    await page.request.get("/dev/warehouse?reset=1");
+    await page.request.get("/dev/engine?dbsql=120");
+    await page.request.post("/api/admin/cache/clear");
+    // running, with some tiles served and others not yet: the plain words
+    await expect(chip).toHaveText(/^DBSQL: (\d+ tiles? still slow|ready, all tiles served)$/, { timeout: 60_000 });
+    // the rest land as the engine's own tiles (the map's retry does not reach the basin's vector tiles of the fixture)
+    await page.evaluate(() => {
+      const t = (window as unknown as { __strataTelemetry: { unserved(s: string): { tileset: string; key: string }[]; record(s: Record<string, unknown>): void } }).__strataTelemetry;
+      for (const g of t.unserved("dbsql")) t.record({ requested: "dbsql", servedBy: "dbsql", fallback: null, ms: 40, tileset: g.tileset, key: g.key });
+    });
+    await expect(chip).toHaveText("DBSQL: ready, all tiles served");
+    await expect(chip).toHaveAttribute("data-state", "served");
+  } finally {
+    await page.request.get("/dev/warehouse?reset=1");
+    await page.request.get("/dev/engine?dbsql=120");
+    await page.request.post("/api/admin/cache/clear");
+  }
+});

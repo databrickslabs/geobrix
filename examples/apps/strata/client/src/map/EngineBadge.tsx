@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { EngineStateName } from "../../../server/routes/engineConnect";
 import { recording } from "../recording";
 import type { TileSource } from "../shell/Footer";
 import { EngineCard } from "../shell/EngineCard";
-import { ENGINE_NAMES, fallbackSetting, reasonWords, useFallback } from "./engineState";
+import { ENGINE_NAMES, fallbackSetting, fetchEngineState, reasonWords, useFallback } from "./engineState";
 import { FallbackPrompt } from "./FallbackPrompt";
 import { fmtMs, fmtTiles } from "../panels/format";
-import { retryDelayMs, WAITABLE, worthAsking } from "./promptWords";
+import { retryDelayMs, waitKind, WAITABLE, worthAsking, type EngineWait } from "./promptWords";
 import { telemetry, type ViewCounts } from "./telemetry";
 
 // The time is the point of the badge: written in a unit that fits (`694 ms`, `1.03 s`, `1.2 min`), so it is never cut.
@@ -31,7 +32,20 @@ export function countsText(source: TileSource, c: ViewCounts): string {
  * select (or the fallback switch, or the step) last changed. When the Volume stood in for the engine, a strip under the badge says so, in words, and stays a
  * while after the last tile that needed it. A click opens the engine's card: what it takes to connect.
  */
-export function EngineBadge({ source, onSwitch = () => undefined, onRetry = () => undefined }: { source: TileSource; /** Read from another engine. */ onSwitch?: (s: TileSource) => void; /** Ask again for the tilesets that were slow or failed. */ onRetry?: (tilesets: string[]) => void }) {
+export function EngineBadge({
+  source,
+  onSwitch = () => undefined,
+  onRetry = () => undefined,
+  getState = (s) => fetchEngineState(s),
+}: {
+  source: TileSource;
+  /** Read from another engine. */
+  onSwitch?: (s: TileSource) => void;
+  /** Ask again for the tilesets that were slow or failed. */
+  onRetry?: (tilesets: string[]) => void;
+  /** What an engine is doing now (the app's `/api/engines/state`); null when it cannot say. */
+  getState?: (source: TileSource) => Promise<EngineStateName | null>;
+}) {
   useSyncExternalStore(telemetry.subscribe, telemetry.getVersion, telemetry.getVersion);
   const rec = useSyncExternalStore(recording.subscribe, recording.get, recording.get);
   const fallbackOn = useFallback();
@@ -42,6 +56,9 @@ export function EngineBadge({ source, onSwitch = () => undefined, onRetry = () =
   const [hadIssue, setHadIssue] = useState(false);
   const attempt = useRef(0);
   const [asks, setAsks] = useState(0);
+  // What the engine was last said to be doing, while its slow tiles are waited on; and whether the chip has said it was waiting (coming up is then said as ready).
+  const [engineWord, setEngineWord] = useState<{ source: TileSource; state: EngineStateName } | null>(null);
+  const [waited, setWaited] = useState(false);
   const name = ENGINE_NAMES[source];
   const view = telemetry.view(source);
   const strip = telemetry.strip(source);
@@ -61,8 +78,51 @@ export function EngineBadge({ source, onSwitch = () => undefined, onRetry = () =
   useEffect(() => {
     setChoice("ask");
     setHadIssue(false);
+    setWaited(false);
     attempt.current = 0;
   }, [source, fallbackOn]);
+  // With the Volume standing in, the tiles it stood in for after a timeout are the ones waited on, while the strip says it is still happening.
+  const standIn = source !== "volume" && !recorded && fallbackOn && strip?.worst === "timeout" ? telemetry.timedOut(source) : [];
+  const chipGaps = fallbackOn ? standIn : gaps;
+  const slowTiles = chipGaps.some((g) => g.reason === "timeout");
+  // The engine is asked what it is doing while its slow tiles are waited on (the presenter chose to wait, or the Volume stands in), on the retry's cadence. A recording never asks.
+  const polling = source !== "volume" && !recorded && slowTiles && (fallbackOn || choice === "wait");
+  const probes = useRef(0);
+  useEffect(() => {
+    if (!polling) {
+      probes.current = 0;
+      setEngineWord(null);
+      return;
+    }
+    let live = true;
+    let timer: number | undefined;
+    const ask = () => {
+      void getState(source).then((state) => {
+        if (!live) return;
+        if (state) setEngineWord({ source, state });
+        timer = window.setTimeout(ask, retryDelayMs(probes.current++));
+      });
+    };
+    ask();
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+  }, [polling, source]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The seconds of the wait count on the chip.
+  useEffect(() => {
+    if (!polling) return;
+    const id = window.setInterval(() => tick((n) => n + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [polling]);
+  const wait: EngineWait | null =
+    source === "volume" || recorded
+      ? null
+      : { state: engineWord?.source === source ? engineWord.state : null, sinceMs: Math.max(1, Math.floor(telemetry.since(source) / 1000)) * 1000, served: view.servedBy[source] ?? 0, fallbackOn, waited };
+  const kind = waitKind(source, chipGaps, wait);
+  useEffect(() => {
+    if (kind) setWaited(true);
+  }, [kind]);
   useEffect(() => {
     if (gaps.length > 0) setHadIssue(true);
   }, [gaps.length]);
@@ -84,7 +144,10 @@ export function EngineBadge({ source, onSwitch = () => undefined, onRetry = () =
   const recovered = choice === "wait" && hadIssue && gaps.length === 0;
   useEffect(() => {
     if (!recovered) return;
-    const t = window.setTimeout(() => setHadIssue(false), 6000);
+    const t = window.setTimeout(() => {
+      setHadIssue(false);
+      setWaited(false);
+    }, 6000);
     return () => window.clearTimeout(t);
   }, [recovered]);
 
@@ -103,11 +166,12 @@ export function EngineBadge({ source, onSwitch = () => undefined, onRetry = () =
           </span>
         </p>
       )}
-      {source !== "volume" && !fallbackOn && (
+      {source !== "volume" && (
         <FallbackPrompt
           source={source}
-          gaps={choice === "wait" ? gaps : asking}
+          gaps={fallbackOn ? standIn : choice === "wait" ? gaps : asking}
           asked={view.asked}
+          wait={wait}
           waiting={choice === "wait"}
           recovered={recovered}
           onWait={() => setChoice("wait")}

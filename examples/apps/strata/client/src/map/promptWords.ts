@@ -1,5 +1,7 @@
 // What the map says when the engine it was told to read from does not serve some tiles of the view, and the fallback to the Volume is off: what is wrong, with
 // the engine named, per tileset. The words are built here so a test can read each of them.
+import type { EngineStateName } from "../../../server/routes/engineConnect";
+import { fmtMs, fmtTiles } from "../panels/format";
 import type { TileSource } from "../shell/Footer";
 import { ENGINE_NAMES, ENGINE_TIMEOUT_S } from "./engineState";
 import type { Unserved } from "./telemetry";
@@ -51,15 +53,60 @@ export function promptLines(source: TileSource, gaps: Unserved[], asked: number)
 /** A reason a wait can help: the engine was busy or down, not lacking the data. */
 export const WAITABLE = new Set(["timeout", "error"]);
 
-/** The short words of the chip while the presenter waits. */
-export function chipText(source: TileSource, gaps: Unserved[], hadIssue: boolean): string | null {
+/** What the badge knows of the engine it waits on: what the engine is doing, how long the page has been waiting, and what it has had from it. */
+export interface EngineWait {
+  /** What `GET /api/engines/state` last said; null before it has, or in a recording. */
+  state: EngineStateName | null;
+  /** How long since the page began reading from this engine (the switch to it, or the step), in ms. */
+  sinceMs: number;
+  /** The tiles this engine has served since then. */
+  served: number;
+  /** The Volume stands in for the tiles that are waiting. */
+  fallbackOn: boolean;
+  /** The chip has already said the engine was waiting: coming up is then said as ready. */
+  waited: boolean;
+}
+
+/** What the badge is waiting on: a warehouse that is starting, a compute that is waking, or the first answer of an engine that is up. */
+export type WaitKind = "starting" | "waking" | "first";
+
+/** The wait the slow tiles are, when the engine's state says what it is waiting on; null when it is just slow (or the state is not known). */
+export function waitKind(source: TileSource, gaps: Unserved[], wait: EngineWait | null | undefined): WaitKind | null {
+  if (!wait || !gaps.some((g) => g.reason === "timeout")) return null;
+  if (source === "lakebase") {
+    if (wait.state === "waking" || wait.state === "idle" || wait.state === "starting") return "waking";
+  } else if (wait.state === "starting" || wait.state === "stopped") return "starting";
+  return wait.state === "running" && wait.served === 0 ? "first" : null;
+}
+
+const tiles = (n: number): string => `${fmtTiles(n)} tile${n === 1 ? "" : "s"}`;
+
+/**
+ * The short words of the chip while the presenter waits. With what the badge knows of the engine (`wait`) the slow tiles say what is waited on: a warehouse
+ * that is starting, a compute that is waking, or the first answer of an engine that is up; otherwise they are just slow. With the Volume standing in, only a
+ * wait says anything (the strip says the rest), and it says the Volume shows meanwhile.
+ */
+export function chipText(source: TileSource, gaps: Unserved[], hadIssue: boolean, wait?: EngineWait | null): string | null {
   const engine = ENGINE_NAMES[source].label;
-  if (gaps.length === 0) return hadIssue ? `${engine}: all tiles served` : null;
+  if (gaps.length === 0) return hadIssue && !wait?.fallbackOn ? `${engine}: ${wait?.waited ? "ready, " : ""}all tiles served` : null;
   const slow = gaps.filter((g) => g.reason === "timeout").length;
   const down = gaps.filter((g) => g.reason === "error" || g.reason === "unconfigured").length;
   const lack = gaps.length - slow - down;
-  const parts = [slow ? `${slow} tile${slow === 1 ? "" : "s"} still slow` : "", down ? `${down} tile${down === 1 ? "" : "s"} still failing` : "", lack ? `${lack} tile${lack === 1 ? "" : "s"} the engine does not have` : ""].filter(Boolean);
-  return `${engine}: ${parts.join(", ")}`;
+  const kind = waitKind(source, gaps, wait);
+  if (wait?.fallbackOn && !kind) return null;
+  const since = fmtMs(wait?.sinceMs ?? null);
+  const slowWords =
+    kind === "starting"
+      ? `the warehouse is starting, waiting on its first answer · ${since} (${tiles(slow)} waiting)`
+      : kind === "waking"
+        ? `the compute is waking up · ${since} (${tiles(slow)} waiting)`
+        : kind === "first"
+          ? `waiting on the first answer · ${since} (${tiles(slow)})`
+          : slow
+            ? `${tiles(slow)} still slow`
+            : "";
+  const parts = [slowWords, down ? `${tiles(down)} still failing` : "", lack ? `${tiles(lack)} the engine does not have` : ""].filter(Boolean);
+  return `${engine}: ${parts.join(", ")}${kind && wait?.fallbackOn ? ", showing Volume tiles meanwhile" : ""}`;
 }
 
 /** When to ask again for the tiles that were slow or failed: after the route's 5 s cool-down, then less and less often, never more than every 20 s. */

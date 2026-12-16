@@ -76,6 +76,7 @@ function engineFor(warehouseId: string | undefined, mode: 'sync' | 'poll'): Tile
 // - any /api route with the x-strata-recorded header   answered from that recording, after the recorded time; a request that changes something is never sent live
 // - /api/live/query/:key               the queries asked again every 2 seconds (never cached)
 // - /api/admin/cache/clear             POST: empties every cache the server keeps (cache/registry.ts) and says what it dropped
+// - /api/engines/state?source=dbsql|rt|lakebase   what that engine is doing now (starting, running, waking ...), kept 5 s
 // - /api/tiles/:source/:tileset/:z/:x/:y   a tile from the Volume, DBSQL, RT or Lakebase (a slow engine falls back to the Volume)
 // - /api/pmtiles/<tileset>.pmtiles     the Volume archive, with range requests
 createApp({

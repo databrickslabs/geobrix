@@ -2,7 +2,7 @@
 // query, a snippet, and the live state of what can be asked cheaply. Nothing here is a secret: a token, a client secret and a password are never read,
 // and the service principal is shown by the start of its application id.
 import type express from "express";
-import { sendError } from "../http.js";
+import { HttpError, sendError } from "../http.js";
 import { appCaches } from "../cache/registry.js";
 import type { StrataConfig } from "../config.js";
 import type { TileSourceName } from "../tiles/types.js";
@@ -34,6 +34,60 @@ export interface EngineConnect {
   limits?: string;
 }
 
+/** The sources that have a state to ask: the Volume has none. */
+export const STATE_SOURCES = ["dbsql", "rt", "lakebase"] as const;
+export type StateSource = (typeof STATE_SOURCES)[number];
+
+/** What an engine is doing, in the words the badge reads: a warehouse is starting or stopped, a Lakebase compute is waking or idle, and either is running. */
+export type EngineStateName = "starting" | "running" | "stopped" | "waking" | "idle" | "unknown" | "unconfigured";
+
+export interface EngineState {
+  source: StateSource;
+  state: EngineStateName;
+  /** It answers a query now, without waking: only `running`. */
+  ready: boolean;
+}
+
+/** What one read of a warehouse or a compute came to: the body, or why there is none. */
+type Read<T> = { kind: "ok"; body: T } | { kind: "unset" } | { kind: "noauth" } | { kind: "http"; status: number } | { kind: "error"; message: string };
+
+interface WarehouseBody {
+  state?: string;
+  name?: string;
+  cluster_size?: string;
+  warehouse_type?: string;
+  enable_serverless_compute?: boolean;
+}
+interface LakebaseBody {
+  status?: { current_state?: string; suspend_timeout_duration?: string; autoscaling_limit_min_cu?: number; autoscaling_limit_max_cu?: number };
+}
+
+/** A warehouse's own state as the badge says it. */
+export function warehouseWord(raw: string | undefined): EngineStateName {
+  switch ((raw ?? "").toUpperCase()) {
+    case "RUNNING":
+      return "running";
+    case "STARTING":
+      return "starting";
+    case "STOPPED":
+    case "STOPPING":
+    case "DELETING":
+    case "DELETED":
+      return "stopped";
+    default:
+      return "unknown";
+  }
+}
+
+/** A Lakebase compute's own state as the badge says it: suspended is idle, and one coming up is waking. */
+export function lakebaseWord(raw: string | undefined): EngineStateName {
+  const s = (raw ?? "").toUpperCase();
+  if (s === "ACTIVE" || s === "RUNNING" || s === "READY") return "running";
+  if (/IDLE|SUSPEND/.test(s)) return "idle";
+  if (/INIT|START|RESUM|PROVISION|WAK|UPDAT|SCALING/.test(s)) return "waking";
+  return "unknown";
+}
+
 export interface ConnectDeps {
   cfg: StrataConfig;
   /** The workspace host and the app's identity; absent without a workspace (a local run). */
@@ -51,6 +105,8 @@ export function redactId(id: string | undefined): string {
 }
 
 const LIVE_TTL_MS = 15_000;
+/** An engine's state is kept this long, for each source: the badge asks every few seconds, and the workspace is asked once in that time. */
+const STATE_TTL_MS = 5_000;
 
 async function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   let t: ReturnType<typeof setTimeout> | undefined;
@@ -72,6 +128,13 @@ export function makeEngineConnect(deps: ConnectDeps) {
     return n;
   });
 
+  const states = new Map<StateSource, { at: number; value: EngineState }>();
+  appCaches.register("engines.state", "what each engine is doing, for the badge's waiting words (kept 5 seconds)", () => {
+    const n = states.size;
+    states.clear();
+    return n;
+  });
+
   const host = (): string => {
     try {
       return deps.auth?.().host ?? "https://<workspace>";
@@ -80,36 +143,84 @@ export function makeEngineConnect(deps: ConnectDeps) {
     }
   };
 
-  async function warehouseFact(id: string | undefined, what: string): Promise<LiveFact[]> {
-    if (!id) return [{ label: what, value: "not set in this app", ok: false }];
-    if (!deps.auth) return [{ label: what, value: `${id} (no workspace to ask)` }];
+  /** One read of a warehouse (`GET /api/2.0/sql/warehouses/{id}`): what both the engine card and the state route say is made from it. */
+  async function readWarehouse(id: string | undefined): Promise<Read<WarehouseBody>> {
+    if (!id) return { kind: "unset" };
+    if (!deps.auth) return { kind: "noauth" };
     try {
       const a = deps.auth();
       const res = await withTimeout(doFetch(`${a.host.replace(/\/$/, "")}/api/2.0/sql/warehouses/${encodeURIComponent(id)}`, { headers: await a.authHeaders() }), 4000);
-      if (!res.ok) return [{ label: what, value: `${id}, state unknown (${res.status})` }];
-      const w = (await res.json()) as { state?: string; name?: string; cluster_size?: string; warehouse_type?: string; enable_serverless_compute?: boolean };
-      const kind = [w.warehouse_type, w.cluster_size, w.enable_serverless_compute ? "serverless" : ""].filter(Boolean).join(", ");
-      return [{ label: what, value: `${w.name ?? id} (${kind}) is ${w.state ?? "unknown"}`, ok: w.state === "RUNNING" }];
+      if (!res.ok) return { kind: "http", status: res.status };
+      return { kind: "ok", body: (await res.json()) as WarehouseBody };
     } catch (e) {
-      return [{ label: what, value: `${id}, state unknown (${e instanceof Error ? e.message : String(e)})` }];
+      return { kind: "error", message: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  /** One read of the Lakebase compute (`GET /api/2.0/postgres/{endpoint}`). */
+  async function readLakebase(): Promise<Read<LakebaseBody>> {
+    const ep = cfg.lakebaseEndpoint;
+    if (!ep) return { kind: "unset" };
+    if (!deps.auth) return { kind: "noauth" };
+    try {
+      const a = deps.auth();
+      const res = await withTimeout(doFetch(`${a.host.replace(/\/$/, "")}/api/2.0/postgres/${ep.replace(/^\//, "")}`, { headers: await a.authHeaders() }), 4000);
+      if (!res.ok) return { kind: "http", status: res.status };
+      return { kind: "ok", body: (await res.json()) as LakebaseBody };
+    } catch (e) {
+      return { kind: "error", message: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  async function warehouseFact(id: string | undefined, what: string): Promise<LiveFact[]> {
+    const r = await readWarehouse(id);
+    switch (r.kind) {
+      case "unset":
+        return [{ label: what, value: "not set in this app", ok: false }];
+      case "noauth":
+        return [{ label: what, value: `${id} (no workspace to ask)` }];
+      case "http":
+        return [{ label: what, value: `${id}, state unknown (${r.status})` }];
+      case "error":
+        return [{ label: what, value: `${id}, state unknown (${r.message})` }];
+      case "ok": {
+        const w = r.body;
+        const kind = [w.warehouse_type, w.cluster_size, w.enable_serverless_compute ? "serverless" : ""].filter(Boolean).join(", ");
+        return [{ label: what, value: `${w.name ?? id} (${kind}) is ${w.state ?? "unknown"}`, ok: w.state === "RUNNING" }];
+      }
     }
   }
 
   async function lakebaseFact(): Promise<LiveFact[]> {
-    const ep = cfg.lakebaseEndpoint;
-    if (!ep) return [{ label: "Lakebase", value: "the app has no postgres resource", ok: false }];
-    if (!deps.auth) return [{ label: "Lakebase endpoint", value: ep }];
-    try {
-      const a = deps.auth();
-      const res = await withTimeout(doFetch(`${a.host.replace(/\/$/, "")}/api/2.0/postgres/${ep.replace(/^\//, "")}`, { headers: await a.authHeaders() }), 4000);
-      if (!res.ok) return [{ label: "Lakebase compute", value: `state unknown (${res.status})` }];
-      const e = (await res.json()) as { status?: { current_state?: string; suspend_timeout_duration?: string; autoscaling_limit_min_cu?: number; autoscaling_limit_max_cu?: number } };
-      const s = e.status ?? {};
-      const cu = s.autoscaling_limit_min_cu !== undefined ? `${s.autoscaling_limit_min_cu}-${s.autoscaling_limit_max_cu} CU` : "";
-      return [{ label: "Lakebase compute", value: [s.current_state ?? "unknown", cu, s.suspend_timeout_duration ? `suspends after ${s.suspend_timeout_duration} idle` : ""].filter(Boolean).join(", "), ok: s.current_state === "ACTIVE" || s.current_state === "IDLE" }];
-    } catch (e) {
-      return [{ label: "Lakebase compute", value: `state unknown (${e instanceof Error ? e.message : String(e)})` }];
+    const r = await readLakebase();
+    switch (r.kind) {
+      case "unset":
+        return [{ label: "Lakebase", value: "the app has no postgres resource", ok: false }];
+      case "noauth":
+        return [{ label: "Lakebase endpoint", value: cfg.lakebaseEndpoint ?? "" }];
+      case "http":
+        return [{ label: "Lakebase compute", value: `state unknown (${r.status})` }];
+      case "error":
+        return [{ label: "Lakebase compute", value: `state unknown (${r.message})` }];
+      case "ok": {
+        const s = r.body.status ?? {};
+        const cu = s.autoscaling_limit_min_cu !== undefined ? `${s.autoscaling_limit_min_cu}-${s.autoscaling_limit_max_cu} CU` : "";
+        return [{ label: "Lakebase compute", value: [s.current_state ?? "unknown", cu, s.suspend_timeout_duration ? `suspends after ${s.suspend_timeout_duration} idle` : ""].filter(Boolean).join(", "), ok: s.current_state === "ACTIVE" || s.current_state === "IDLE" }];
+      }
     }
+  }
+
+  /** What one engine is doing now, from the same reads as the cards. Nothing here throws: a state that cannot be read is `unknown`. */
+  async function readState(source: StateSource): Promise<EngineState> {
+    let state: EngineStateName;
+    if (source === "lakebase") {
+      const r = await readLakebase();
+      state = r.kind === "unset" ? "unconfigured" : r.kind === "ok" ? lakebaseWord(r.body.status?.current_state) : "unknown";
+    } else {
+      const r = await readWarehouse(source === "rt" ? cfg.rtWarehouseId : cfg.warehouseId);
+      state = r.kind === "unset" ? "unconfigured" : r.kind === "ok" ? warehouseWord(r.body.state) : "unknown";
+    }
+    return { source, state, ready: state === "running" };
   }
 
   async function build(): Promise<EngineConnect[]> {
@@ -221,6 +332,14 @@ export function makeEngineConnect(deps: ConnectDeps) {
       held = { at: now(), value };
       return value;
     },
+    /** What `source` is doing: kept 5 s, so a badge that asks every few seconds costs the workspace one read. */
+    async state(source: StateSource): Promise<EngineState> {
+      const kept = states.get(source);
+      if (kept && now() - kept.at < STATE_TTL_MS) return kept.value;
+      const value = await readState(source);
+      states.set(source, { at: now(), value });
+      return value;
+    },
   };
 }
 
@@ -229,6 +348,20 @@ export function registerEngineConnect(app: express.Application, deps: ConnectDep
   app.get("/api/engines/connect", async (_req, res) => {
     try {
       res.json({ engines: await connect.all() });
+    } catch (e) {
+      sendError(res, e);
+    }
+  });
+  // What an engine is doing now, for the badge's words while tiles are slow: `starting`, `waking` ... A recorded page never reaches the workspace.
+  app.get("/api/engines/state", async (req, res) => {
+    try {
+      const source = STATE_SOURCES.find((s) => s === req.query.source);
+      if (!source) throw new HttpError(`source must be one of ${STATE_SOURCES.join(", ")}`, 400);
+      if (req.get("x-strata-recorded") !== undefined) {
+        res.json({ source, state: "unknown", ready: false } satisfies EngineState);
+        return;
+      }
+      res.json(await connect.state(source));
     } catch (e) {
       sendError(res, e);
     }

@@ -38,9 +38,9 @@ def test_the_examples_answer_each_question_with_the_function_made_for_it():
     hero, esc, basin = ex[SP.QUESTIONS["hero"]], ex[SP.QUESTIONS["escarpment"]], ex[SP.QUESTIONS["basin"]]
     for sql, own, other in ((hero, SP.HERO_AOI_WKT, SP.ESCARPMENT_AOI_WKT), (esc, SP.ESCARPMENT_AOI_WKT, SP.HERO_AOI_WKT)):
         assert own in sql and other not in sql
-        assert f"{S}.change_polygons" in sql and f"{S}.silver_pipelines" in sql and "is_pad AND NOT has_well_100m" in sql
+        assert f"{S}.change_polygons" in sql and "is_pad AND NOT has_well_100m" in sql
         assert "st_contains(st_geomfromtext(" in sql and "st_centroid(geometry)" in sql  # the pad is on the lease by its centroid, as change_summary counts it
-        assert "st_distance(" in sql and "5070" in sql and "st_distancesphere" not in sql  # st_distancesphere takes points, a pipeline is a line
+        assert "ORDER BY nearest_pipeline_m" in sql and "silver_pipelines" not in sql and "st_distance" not in sql  # the distance is a column of the table, measured once
     # the basin question names no lease: no polygon, and the basin-wide function
     assert "steep_wells_by_watershed(10)" in basin and "wells_steep > 0" not in basin and "POLYGON" not in basin
 
@@ -168,6 +168,7 @@ def test_the_instructions_hold_the_general_rules_for_raster_points_calls_and_dis
     assert "never carry a geometry through a GROUP BY or an aggregate" in text and "join the ids back to the table for its geometry" in text
     assert "never use a geometry column of the outer query inside a subquery" in text and "LEFT JOIN that table on st_intersects" in text and "For roads use subtype = 'road'" in text
     assert "measured from the centroid of the patch, in metres" in text and "5070" in text
+    assert "change_polygons.nearest_pipeline_m is that distance already" in text
     assert "a patch, any new ground" in text.replace("one row for each patch, any new ground", "a patch, any new ground") and "only a question that says pads uses is_pad" in text
     # a ranking shortlists on the coarse read, then reads native only around the shortlist; buffers and boxes are built in EPSG:5070 metres
     assert "only shortlists" in text and "at most 3 times the number asked for (30 for a top 10)" in text and "call it again with exact true" in text
@@ -191,6 +192,10 @@ def test_the_space_reads_the_precomputed_proximity_tables_and_the_instructions_p
     # the precomputed tables come before the distance-join rules they spare
     assert f"{S}.wells_public_land has one row for each well on public land with the owner of that land" in text and "COUNT(DISTINCT well_id)" in text
     assert text.index("Precomputed distances, corridors and land") < text.index("Distance joins:")
+    # the patches carry their own distance to a pipeline: ranking is ORDER BY on the column, no join to the pipelines, no measuring at query time
+    assert f"{S}.change_polygons carries its distances too: nearest_pipeline_m" in text and "ORDER BY nearest_pipeline_m on that table, with no join to" in text
+    assert "has_well_100m = false" in text and text.index("nearest_pipeline_m on that table") < text.index("Distance joins:")
+    assert "has_well_100m (a well record within 100 m of the patch), nearest_well_m, nearest_pipeline_m" in text and '"no well on it yet" is has_well_100m = false' in text
     # no question-specific SQL: the examples stay the agent questions and the function examples
     assert not any("wells_proximity" in sql or "pipeline_corridor" in sql or "wells_public_land" in sql for _, sql in SP.examples(S))
 

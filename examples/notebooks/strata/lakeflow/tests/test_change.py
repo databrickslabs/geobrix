@@ -637,9 +637,37 @@ def test_the_change_polygons_comments_define_a_patch_and_a_pad():
     spec = importlib.util.spec_from_file_location("change_task_comments", Path(__file__).resolve().parent.parent / "tiles" / "change_task.py")
     task = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(task)
-    assert "a patch: any new ground" in task.POLYGONS_COMMENT and "centroid of the patch, in metres on EPSG:5070" in task.POLYGONS_COMMENT
+    assert "a patch: every row is a patch of new ground" in task.POLYGONS_COMMENT and "from the centroid of the patch, in metres on EPSG:5070" in task.POLYGONS_COMMENT
     assert "A patch is any new ground (every row), a pad only a patch with is_pad" in task.POLYGONS_COLUMNS["is_pad"]
-    assert set(task.POLYGONS_COLUMNS) >= {"id", "acres", "is_pad", "has_well_100m", "nearest_well_m"}
+    assert set(task.POLYGONS_COLUMNS) >= {"id", "acres", "is_pad", "has_well_100m", "nearest_well_m", "nearest_pipeline_m"}
+    # "no well on it yet" is has_well_100m = false, said in the table's comment and in the column's
+    assert "every row is a patch of new ground" in task.POLYGONS_COMMENT and "has_well_100m = false" in task.POLYGONS_COMMENT
+    assert "has_well_100m = false" in task.POLYGONS_COLUMNS["has_well_100m"]
+    # the distance to a pipeline is a column: from the centroid, EPSG:5070, never NULL, ranked on directly
+    col = task.POLYGONS_COLUMNS["nearest_pipeline_m"]
+    assert "centroid of the patch" in col and "EPSG:5070" in col and "never NULL" in col and "ORDER BY nearest_pipeline_m" in col
+    assert "do not measure at query time" in task.POLYGONS_COMMENT
+
+
+def test_the_nearest_pipeline_is_the_exact_minimum_from_the_centroid_in_5070_made_from_the_stage_table():
+    sql = C.pipeline_distance_sql("c.s.stage", "c.s.silver_pipelines")
+    assert "st_transform(st_centroid(geometry), 5070) AS c FROM c.s.stage" in sql  # the centroid in lon/lat, as the Genie instructions state it
+    assert "st_transform(geom, 5070) AS g FROM c.s.silver_pipelines" in sql
+    assert "min(st_distance(p.c, l.g))" in sql and "CROSS JOIN" in sql and "GROUP BY p.id" in sql  # every line: exact, not the nearest one a prefilter found
+    assert "AS nearest_pipeline_m" in sql and "round(" in sql
+    # the polygons statement is the one it was: the dissolve is read once more by the well distance only, never again for the pipelines
+    assert "nearest_pipeline_m" not in C.polygons_sql("p", "w", "o", {"pad_window": (2012, 2024)})
+    assert "nearest pipeline: min(st_distance(st_transform(st_centroid(geometry), 5070)" in C.PRODUCT_CALL
+
+
+def test_the_pipeline_recount_checks_the_distance_by_dwithin_both_ways():
+    sql = C.pipeline_recount_sql("c.s.change_polygons", "c.s.silver_pipelines")
+    assert "st_dwithin(p.c, l.g, p.d + 1)" in sql and "st_dwithin(p.c, l.g, p.d - 1)" in sql and "st_centroid(geometry)" in sql
+    assert "min(" not in sql  # a different form than the column's own minimum
+    assert C.pipeline_recount_verdict({"patches": 1554, "missing": 0, "unreached": 0, "closer": 0}) == []
+    bad = C.pipeline_recount_verdict({"patches": 1554, "missing": 2, "unreached": 3, "closer": 4})
+    assert len(bad) == 3 and "2 of 1554 patches has no nearest_pipeline_m" in bad[0] and "nearer" in bad[2]
+    assert C.pipeline_recount_verdict({"patches": 0, "missing": 0, "unreached": 0, "closer": 0})
 
 
 def test_the_bare_test_and_the_tolerance_are_parameters_of_the_rule():

@@ -344,7 +344,7 @@ resources:
               - ${var.terrain_steps}
           environment_key: strata_land_env
         # New disturbance between the oldest 4-band NAIP and the newest: change_polygons, change_summary, the naip_<year> and change tilesets and their PMTiles.
-        # It reads the NAIP from `land` and the `wells` table from `pipeline`.
+        # It reads the NAIP from `land` and the `wells` and `silver_pipelines` tables from `pipeline` (each patch's distance to the nearest pipeline is made here).
         - task_key: change
           depends_on:
             - task_key: land

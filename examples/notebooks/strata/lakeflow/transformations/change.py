@@ -85,6 +85,7 @@ MIN_ACRES = 0.5  # smaller pieces are slivers
 PAD_ACRES = (1.0, 5.0)  # a well pad is roughly 1 to 5 acres; larger polygons are joined pads or facilities
 WELL_M = 100.0  # a pad with no well within this many metres has no well record
 WELL_SEARCH_M = 5000.0  # the nearest well is looked for this far; beyond it nearest_well_m is NULL
+PIPELINE_SRID = 5070  # nearest_pipeline_m is ground distance in this equal-area CRS, as the instructions of the Genie space state
 
 # The thresholds of one lease, as `calibrate` derives them.
 Calibration = namedtuple(
@@ -649,9 +650,21 @@ FROM numbered n JOIN y ON y.window_name = n.window_name
 LEFT JOIN near ON near.id = n.id"""
 
 
+def pipeline_distance_sql(polygons, pipelines):
+    """`SELECT id, nearest_pipeline_m`: for each polygon of `polygons` (a table with `id` and `geometry`, GEOMETRY(4326)) the exact metres
+    from its centroid (taken in lon/lat) to the nearest line of `pipelines` (a table with a `geom` column, GEOMETRY(4326)), measured
+    in EPSG:5070 against every line. It reads the polygons as a table, so the dissolve that made them is not made again, and it is
+    made once here: a question that ranks or filters the patches by distance to a pipeline reads a column and measures nothing."""
+    return f"""SELECT p.id, round(min(st_distance(p.c, l.g)), 1) AS nearest_pipeline_m
+FROM (SELECT id, st_transform(st_centroid(geometry), {PIPELINE_SRID}) AS c FROM {polygons}) p
+CROSS JOIN (SELECT st_transform(geom, {PIPELINE_SRID}) AS g FROM {pipelines} WHERE geom IS NOT NULL) l
+GROUP BY p.id"""
+
+
 PRODUCT_CALL = (
     f"st_union_agg(st_geomfromwkb(geom_wkb, {UTM_SRID})) -> st_dump -> st_makevalid -> st_buffer(st_buffer(g, -{OPEN_M:g}), {OPEN_M:g}) -> st_dump "
     f"-> st_area >= {MIN_ACRES:g} acre; nearest well: min(st_distance(g, st_transform(wells.geom, {UTM_SRID}))) where st_dwithin(.., {WELL_SEARCH_M:g}); "
+    f"nearest pipeline: min(st_distance(st_transform(st_centroid(geometry), {PIPELINE_SRID}), st_transform(silver_pipelines.geom, {PIPELINE_SRID}))); "
     f"is_pad: st_area between {PAD_ACRES[0]:g} and {PAD_ACRES[1]:g} acres; geometry: st_transform(g, 4326)"
 )
 SUMMARY_CALL = (
@@ -690,6 +703,33 @@ SELECT a.aoi_name, CAST(a.since_year AS INT) AS since_year, CAST(a.to_year AS IN
        nullif(a.note, '') AS note
 FROM a LEFT JOIN p ON p.window_name = a.window_name AND st_intersects(p.g, a.g)
 GROUP BY a.aoi_name, a.since_year, a.to_year, a.note"""
+
+
+def pipeline_recount_sql(polygons, pipelines):
+    """One row that says whether `nearest_pipeline_m` of `polygons` is the exact nearest, by another form than the column's own (a minimum
+    over every pair): `st_dwithin` of the centroid against every line, once at the distance plus a metre (some line must be within it)
+    and once at the distance less a metre (none may be). `missing` counts the patches with no value, `unreached` those with no line
+    within their distance, `closer` those with a line nearer than their distance, all of `patches`."""
+    return f"""WITH p AS (
+  SELECT id, nearest_pipeline_m AS d, st_transform(st_centroid(geometry), {PIPELINE_SRID}) AS c FROM {polygons}
+), l AS (
+  SELECT st_transform(geom, {PIPELINE_SRID}) AS g FROM {pipelines} WHERE geom IS NOT NULL
+), hit AS (
+  SELECT p.id, p.d, count_if(st_dwithin(p.c, l.g, p.d + 1)) AS within, count_if(p.d > 1 AND st_dwithin(p.c, l.g, p.d - 1)) AS closer
+  FROM p CROSS JOIN l GROUP BY p.id, p.d
+)
+SELECT count(*) AS patches, count_if(d IS NULL) AS missing, count_if(d IS NOT NULL AND within = 0) AS unreached, count_if(closer > 0) AS closer FROM hit"""
+
+
+def pipeline_recount_verdict(row):
+    """The failures of `pipeline_recount_sql`'s row (a dict): every patch has a distance, some line is within it, no line is nearer."""
+    out = []
+    if int(row["patches"]) == 0:
+        out.append("no change polygons to check the distance to a pipeline of")
+    for k, what in (("missing", "has no nearest_pipeline_m"), ("unreached", "has no pipeline within its nearest_pipeline_m"), ("closer", "has a pipeline nearer than its nearest_pipeline_m")):
+        if int(row[k]):
+            out.append(f"{int(row[k])} of {int(row['patches'])} patches {what}")
+    return out
 
 
 RECOUNT_SRID = 32613  # UTM zone 13N on WGS 84: another CRS than the summary's NAD 83 one, for the well test

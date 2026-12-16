@@ -8,12 +8,14 @@ Steps (`--steps`, default all):
                brightness, 2.4 m blocks, the change rule and the mask (`transformations/change.py`), kept for the step in
                `change_blocks`; the mask's polygons go to `change_pieces`, and the NDVI drop of the blocks becomes a COG,
                `<volume>/cogs/change/ndvi_drop_<window>.cog`.
-2. `polygons`  the product: `change_polygons` (dissolved, made valid, opened, area-filtered, the nearest well) with the NDVI
-               drop of each polygon (GeoBrix, from the COG), and `change_summary` for both preset leases.
+2. `polygons`  the product: `change_polygons` (dissolved, made valid, opened, area-filtered, the nearest well and the nearest
+               pipeline, `nearest_pipeline_m`, from the centroid in EPSG:5070) with the NDVI drop of each polygon (GeoBrix, from
+               the COG), and `change_summary` for both preset leases.
 3. `tiles`     the older vintage as the tileset `naip_<year>` (WebP, z12-17, `tiles_webp`) and the polygons as `change` (MVT,
                gzip, z10-16, `tiles_mvt`).
 4. `publish`   `naip_<year>.pmtiles` and `change.pmtiles` under `<volume>/tiles/`.
-5. `check`     fails the task unless the summary is reproduced from the geometry of `change_polygons` alone, the three largest
+5. `check`     fails the task unless the summary is reproduced from the geometry of `change_polygons` alone, every
+               `nearest_pipeline_m` is the exact nearest (`st_dwithin` against every line), the three largest
                polygons and the three largest pads are change in the two vintages read with rasterio and numpy (the oracle),
                and every tile that meets the older picture is written.
 
@@ -66,9 +68,12 @@ LEASES = (C.Lease("hero", HERO_AOI_WKT, "pad_window"), C.Lease("escarpment", ESC
 ATTRIBUTION = "USDA Farm Production and Conservation Business Center, NAIP"
 POLYGONS_COMMENT = (
     "Ground newly disturbed between two NAIP flights (well pads, roads cut off): GeoBrix finds the changed 2.4 m blocks in the "
-    "pixels (bright and bare now, not before), the product dissolves, opens and filters them, and finds the nearest well. "
-    "One row per polygon, a patch: any new ground, of any size. A pad is a patch of 1 to 5 acres (is_pad), so the pads are some of the patches. "
-    "Distances to a pipeline or a road are measured from the centroid of the patch, in metres on EPSG:5070. geometry is GEOMETRY(4326)."
+    "pixels (bright and bare now, not before), the product dissolves, opens and filters them, and finds the nearest well and the nearest pipeline. "
+    "One row per polygon, a patch: every row is a patch of new ground, of any size, so \"new ground\" or \"cleared ground\" is every row. "
+    "A pad is a patch of 1 to 5 acres (is_pad), so the pads are some of the patches. "
+    "\"No well on it yet\" means has_well_100m = false (no well record within 100 m of the patch). "
+    "The distances are precomputed: nearest_pipeline_m (from the centroid of the patch, in metres on EPSG:5070) and nearest_well_m; rank or filter on them, "
+    "do not measure at query time. geometry is GEOMETRY(4326)."
 )
 POLYGONS_COLUMNS = {
     "id": "chg_<window>_<n>, numbered north to south",
@@ -77,8 +82,9 @@ POLYGONS_COLUMNS = {
     "ndvi_drop": "Mean NDVI of the older flight less the newer one over the polygon, less the lease's NDVI shift (change_calibration)",
     "first_year": "The older NAIP flight",
     "last_year": "The newer NAIP flight",
-    "nearest_well_m": "Metres to the nearest well of the wells table (EPSG:26913), NULL when none is within 5 km",
-    "has_well_100m": "A well record lies within 100 m of the polygon",
+    "nearest_well_m": "PRECOMPUTED: metres from the polygon to the nearest well of the wells table (EPSG:26913), NULL when none is within 5 km",
+    "nearest_pipeline_m": "PRECOMPUTED: metres from the centroid of the patch to the nearest pipeline of silver_pipelines, EPSG:5070 ground distance; never NULL. Rank (ORDER BY nearest_pipeline_m) or filter on it directly instead of st_distance at query time",
+    "has_well_100m": "True when a well record lies within 100 m of the polygon; \"no well on it yet\" is has_well_100m = false",
     "is_pad": "True when the patch is 1 to 5 acres, the size of a cleared well pad; larger ones are joined pads or facilities. A patch is any new ground (every row), a pad only a patch with is_pad. Use is_pad only when a question says pad",
     "window_name": "pad_window (around the hero lease) or escarpment",
 }
@@ -394,8 +400,9 @@ def polygons(spark, c, vint):
     drops = parts[0]
     for p in parts[1:]:
         drops = drops.unionByName(p)
-    cols = ["id", "geometry", "acres", F.round("ndvi_drop", 4).alias("ndvi_drop"), "first_year", "last_year", "nearest_well_m", "has_well_100m", "is_pad", "window_name"]
-    final = spark.table(stage).join(drops, "id", "left").select(*cols)
+    cols = ["id", "geometry", "acres", F.round("ndvi_drop", 4).alias("ndvi_drop"), "first_year", "last_year", "nearest_well_m", "nearest_pipeline_m", "has_well_100m", "is_pad", "window_name"]
+    pipe = spark.sql(C.pipeline_distance_sql(stage, fq(c, "silver_pipelines")))  # from the stage table: the dissolve is not made again
+    final = spark.table(stage).join(drops, "id", "left").join(pipe, "id", "left").select(*cols)
     final.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(out)
     spark.sql(f"DROP TABLE IF EXISTS {stage}")
     cal = read_calibration(spark, c)
@@ -516,6 +523,9 @@ def check(spark, c, vint):
         a = again[name]
         say(f"CHECK {name}: summary {s['disturbed_acres_new']} acres, {s['new_pads']} pads, {s['pads_without_well_100m']} without a well; recount from the geometry {a['acres']:.2f} acres (EPSG:5070), {a['pads']} pads, {a['no_well']} without a well (EPSG:32613 buffer), {a['borderline']} borderline")
         failures += [f"{name}: {f}" for f in C.recount_verdict(s, a)]
+    near = spark.sql(C.pipeline_recount_sql(fq(c, "change_polygons"), fq(c, "silver_pipelines"))).first().asDict()
+    say(f"CHECK nearest_pipeline_m: {near['patches']} patches, {near['missing']} without a distance, {near['unreached']} with no pipeline within it, {near['closer']} with a nearer pipeline (st_dwithin of the centroid against every line)")
+    failures += C.pipeline_recount_verdict(near)
     pick = ["id", "acres", "ndvi_drop", "window_name", F.call_function("st_astext", F.call_function("st_transform", F.col("geometry"), F.lit(C.UTM_SRID))).alias("wkt")]
     t = spark.table(fq(c, "change_polygons"))
     largest = t.orderBy(F.desc("acres")).limit(3).select(*pick).collect() + t.where("is_pad").orderBy(F.desc("acres")).limit(3).select(*pick).collect()

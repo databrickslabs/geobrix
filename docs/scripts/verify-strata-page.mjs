@@ -141,6 +141,9 @@ const SRC = (p) => readFileSync(new URL(`../docs/${p}`, import.meta.url), 'utf8'
 /** The app's old vocabulary: "Act", or "act N" and "step N" in any case. The plain words act and step stay allowed. */
 const OLD_VOCABULARY = /\bAct\b|\b(?:act|step)\s*\d+\b/i;
 
+/** Words the app page no longer uses: the talk is not a workshop, its parts are topics (not acts), and the app is not a work in progress. */
+const APP_WORDS = /workshop|work in progress|\bacts?\b/i;
+
 /** The hand-written prose lines of an MDX page: not front matter, code, imports, JSX, headings, admonition markers, tables or the generated block. */
 function prose(mdx) {
   const out = [];
@@ -173,6 +176,8 @@ function sourceChecks() {
   check(typed.length === 0, `strata.mdx types no number by hand (numbers come from strata-facts.json): ${typed.map((t) => `line ${t.n}`).join(', ')}`);
   const words = prose(teaser).filter(({ line }) => OLD_VOCABULARY.test(line) || /workshop|work in progress/i.test(line));
   check(words.length === 0, `strata.mdx uses topics and labels, never Act or Step N: ${words.map((w) => `line ${w.n}`).join(', ')}`);
+  const app = prose(SRC('examples/strata-app.mdx')).filter(({ line }) => OLD_VOCABULARY.test(line) || APP_WORDS.test(line));
+  check(app.length === 0, `strata-app.mdx has no workshop, no acts as the talk's parts, no work in progress, never Act or Step N: ${app.map((w) => `line ${w.n}`).join(', ')}`);
 }
 
 async function builtChecks(browser) {
@@ -235,6 +240,29 @@ async function builtChecks(browser) {
   }
 }
 
+async function appChecks(browser) {
+  const { page, errors } = await open(browser, APP);
+  const order = await headings(page);
+  check(JSON.stringify(order) === JSON.stringify(['What this shows', 'Deploy it', 'Ways to run', 'Presenter controls', 'Rehearse and record']), `the app page's sections (${order.join(' / ')})`);
+  check((await page.locator('#deploy-it').count()) === 1, 'the app page has the #deploy-it anchor the teaser links to');
+  const text = await page.locator('main').innerText();
+  const raster = facts.topics.find((t) => t.slug === 'raster');
+  const link = `#raster/${raster.steps.find((s) => s.label === '3D terrain').slug}`;
+  check(text.includes(link), `the app page shows a step link in the app's form (${link})`);
+  check(!OLD_VOCABULARY.test(text) && !APP_WORDS.test(text), 'the app page says no workshop, act, "Act N", "Step N" or work in progress');
+  const tools = ['Build diagrams step by step', 'Clear cache', 'Tailor the talk', 'Only', 'Copy link', '?cut=', 'Skim', 'show_recordings', 'Show on map', 'Show table'];
+  const absent = tools.filter((w) => !text.includes(w));
+  check(absent.length === 0, `the app page names every presenter control (missing: ${absent.join(', ')})`);
+  const first = (await page.locator('main h2#deploy-it').count()) === 1 && (await page.locator('main h2').nth(0).innerText()).includes('What this shows');
+  check(first, 'the generated block sits above Deploy it');
+  check(errors.length === 0, `the app page has no page or console errors ${errors.join(' | ')}`);
+  await page.close();
+  const narrow = await open(browser, APP, { width: 390, height: 844 });
+  const wide = await narrow.page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  check(wide <= 1, `no sideways scroll at 390 px: ${APP} (${wide} px)`);
+  await narrow.page.close();
+}
+
 async function screenshots(browser) {
   if (!shots) return;
   mkdirSync(shots, { recursive: true });
@@ -244,6 +272,11 @@ async function screenshots(browser) {
         const { page } = await open(browser, `${TEASER}?topic=${t.slug}`, { width, height: 1000, theme });
         await scrollThrough(page);
         await page.screenshot({ path: join(shots, `teaser-${t.slug}-${width}-${theme}.png`), fullPage: true });
+        await page.close();
+      }
+      {
+        const { page } = await open(browser, APP, { width, height: 1000, theme });
+        await page.screenshot({ path: join(shots, `app-${width}-${theme}.png`), fullPage: true });
         await page.close();
       }
     }
@@ -256,6 +289,7 @@ try {
   sourceChecks();
   await teaserChecks(browser);
   await builtChecks(browser);
+  await appChecks(browser);
   await screenshots(browser);
 } finally {
   await browser.close();

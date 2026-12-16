@@ -201,3 +201,34 @@ test("a provider that did not answer is left alone for the pause, even when it i
   await page.waitForTimeout(500);
   expect(provider.urls.length - asked).toBeLessThanOrEqual(0);
 });
+
+for (const theme of THEMES) {
+  test(`the Agent's map has the ${theme} gray canvas under the answer once it is shown, and its tiles are asked for and drawn`, async ({ page }) => {
+    const provider = await routeProvider(page);
+    await openApp(page, { theme, hash: "#agent/genie", stepByStep: false, query: "e2e=1" });
+    await page.locator('button[data-question="q2"]').click();
+    await expect(page.locator(".agent-table tbody tr").first()).toBeVisible();
+    provider.urls.length = 0;
+    await page.locator("button.agent-view").click();
+    await expect(page.locator(".map-layer")).toHaveClass(/is-visible/);
+    const id = theme === "light" ? "light" : "dark";
+    // The answer is a deck layer, so the canvas is the only style layer: the answer has nothing under it but this.
+    await expect(surface(page)).toHaveAttribute("data-basemap", id);
+    await expect.poll(async () => await layerOrder(page)).toEqual(["strata-basemap"]);
+    await expect.poll(() => surface(page).getAttribute("data-answer-places")).toBe("2");
+    // The canvas is the one the map is asked to draw, visible, and the tiles of it have arrived (not the stage gradient showing through).
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const m = (window as unknown as { __strataMap: { getLayoutProperty(l: string, p: string): unknown; getPaintProperty(l: string, p: string): unknown; areTilesLoaded(): boolean } }).__strataMap;
+          return [m.getLayoutProperty("strata-basemap", "visibility") ?? "visible", m.getPaintProperty("strata-basemap", "raster-opacity") ?? 1, m.areTilesLoaded()];
+        }),
+      )
+      .toEqual(["visible", 1, true]);
+    const service = theme === "light" ? "World_Light_Gray_Base" : "World_Dark_Gray_Base";
+    // The flight to the answer ends, and the tiles of where it ends are asked for from the provider of the theme, and only from it.
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __strataMap: { isMoving(): boolean } }).__strataMap.isMoving()), { timeout: 60_000 }).toBe(false);
+    await expect.poll(() => provider.urls.length).toBeGreaterThan(0);
+    expect(provider.urls.every((u) => u.includes(service))).toBe(true);
+  });
+}

@@ -58,6 +58,9 @@ async function teaserChecks(browser) {
     check(selected === t.title, `?topic=${t.slug} opens the ${t.title} tab (got ${selected})`);
     const labels = await page.locator(`${PANEL} [data-strata-card]`).evaluateAll((els) => els.map((e) => e.getAttribute('data-strata-card')));
     check(JSON.stringify(labels) === JSON.stringify(t.steps.map((s) => s.label)), `${t.title}: one card per label, in the app's order`);
+    const tops = await page.locator(`${PANEL} [data-strata-card]`).evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top + window.scrollY)));
+    const rows = tops.filter((top) => tops.some((o) => o !== top && Math.abs(o - top) < 12));
+    check(rows.length === 0, `${t.title}: the cards of a row share one top edge (${rows.length} off)`);
     await scrollThrough(page);
     const broken = await page.locator(`${PANEL} img`).evaluateAll((els) => els.filter((e) => !(e.complete && e.naturalWidth > 0)).map((e) => e.getAttribute('src')));
     check(broken.length === 0, `${t.title}: every picture loads ${broken.join(' ')}`);
@@ -116,6 +119,8 @@ async function teaserChecks(browser) {
     const { page } = await open(browser, TEASER);
     const tiles = await page.locator('[data-strata-tiles]').innerText({ timeout: 3000 }).catch(() => '');
     const want = [facts.totals.size, spellScale(facts.totals.rows), spellScale(facts.totals.files), spellScale(facts.telemetry.rows), `${facts.talk.topics} topics`, `${facts.talk.steps} steps`, ...facts.engines.map((e) => e.p50)];
+    const tileTops = await page.locator('[data-strata-tile]').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
+    check(new Set(tileTops.slice(0, 3)).size === 1, `the first row of stat tiles shares one top edge (${tileTops.slice(0, 3).join(', ')})`);
     const missing = want.filter((w) => !tiles.includes(w));
     check(missing.length === 0, `the stat tiles show every fact (missing: ${missing.join(', ')})`);
     const ways = ['zero', 'one', 'two', 'three', 'four', 'five', 'six'][facts.engines.length];

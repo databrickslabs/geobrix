@@ -101,7 +101,9 @@ export function GenieDock({ stepId, request, title, visible, onMap = null, outsi
     const host = root.current?.closest<HTMLElement>(".stage-host");
     if (!host || !open || !slot) return;
     host.style.setProperty("--dock-top", `${host.getBoundingClientRect().height - slot.bottom - slot.height}px`);
-    return () => host.style.removeProperty("--dock-top");
+    return () => {
+      host.style.removeProperty("--dock-top");
+    };
   }, [open, slot, visible]);
   // A minimize puts the focus back on the pill, so the keyboard is not left on nothing.
   const [refocus, setRefocus] = useState(false);

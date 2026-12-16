@@ -45,6 +45,7 @@ class Series:
     part_of: str = ""
     tested_with: str = ""
     agent_text: Tuple[str, ...] = ()
+    docs_block_before: str = ""
 
 
 def load_examples(path: Optional[Path] = None) -> List[Series]:
@@ -70,6 +71,7 @@ def load_examples(path: Optional[Path] = None) -> List[Series]:
                 part_of=row.get("part_of") or "",
                 tested_with=str(row.get("tested_with") or ""),
                 agent_text=tuple(row.get("agent_text") or ()),
+                docs_block_before=row.get("docs_block_before") or "",
             )
         )
     return out
@@ -217,24 +219,34 @@ def _markers(flavor: str) -> Tuple[str, str]:
     return f"<!-- BEGIN GENERATED {KEY} -->", f"<!-- END GENERATED {KEY} -->"
 
 
-def _insertion_point(text: str) -> int:
-    """Where the block goes: before the first `## ` heading or the first `<Tabs` line outside a code fence.
+def _starts_block(line: str, anchor: str) -> bool:
+    if anchor:
+        return line.rstrip("\n") == anchor
+    return line.startswith("## ") or line.startswith("<Tabs")
+
+
+def _insertion_point(text: str, anchor: str = "") -> int:
+    """Where the block goes: before the line `anchor` when the page names one, else before the first `## ` heading
+    or the first `<Tabs` line, in each case outside a code fence.
 
     A tabbed page keeps the block above its tabs, so a reader of any tab sees it. The end of the text when the page
-    has neither.
+    has neither. A named line the page lacks raises ValueError, so a renamed heading fails the check instead of
+    moving the block.
     """
     pos, fenced = 0, False
     for line in text.splitlines(keepends=True):
         if line.lstrip().startswith("```"):
             fenced = not fenced
-        elif not fenced and (line.startswith("## ") or line.startswith("<Tabs")):
+        elif not fenced and _starts_block(line, anchor):
             return pos
         pos += len(line)
+    if anchor:
+        raise ValueError(f"the page has no line {anchor!r}, which the block goes before")
     return len(text)
 
 
-def _insert(base: str, block: str) -> str:
-    at = _insertion_point(base)
+def _insert(base: str, block: str, anchor: str = "") -> str:
+    at = _insertion_point(base, anchor)
     head = base[:at].rstrip("\n")
     tail = base[at:]
     return (
@@ -244,11 +256,11 @@ def _insert(base: str, block: str) -> str:
     )
 
 
-def _place(text: str, flavor: str, body: str) -> Tuple[str, str]:
+def _place(text: str, flavor: str, body: str, anchor: str = "") -> Tuple[str, str]:
     """(new text, state) with the block written: state is 'current', 'stale' or 'missing' before the write.
 
     An existing block is taken out and written again at the insertion point, so a block that sits in the wrong place
-    (inside a tab) is moved and counts as stale.
+    (inside a tab) is moved and counts as stale. `anchor` is the page's `docs_block_before` (mdx only).
     """
     begin, end = _markers(flavor)
     block = f"{begin}\n{body.rstrip(chr(10))}\n{end}"
@@ -258,9 +270,9 @@ def _place(text: str, flavor: str, body: str) -> Tuple[str, str]:
         before = text[:i].rstrip("\n")
         after = text[j + len(end) :].lstrip("\n")
         base = before + ("\n\n" if before and after else "") + after
-        new = _insert(base, block)
+        new = _insert(base, block, anchor)
         return new, ("current" if new == text else "stale")
-    return _insert(text, block), "missing"
+    return _insert(text, block, anchor), "missing"
 
 
 def apply(
@@ -296,8 +308,15 @@ def apply(
         for path, flavor in targets:
             body = render(s, usage, caps, flavor=flavor, parent=parent)
             text = path.read_text()
-            new, state = _place(text, flavor, body)
             rel = path.relative_to(repo).as_posix()
+            anchor = s.docs_block_before if flavor == "mdx" else ""
+            try:
+                new, state = _place(text, flavor, body, anchor)
+            except ValueError as e:
+                findings.append(
+                    f"{rel}: {e}; fix docs_block_before in resources/examples.yaml"
+                )
+                continue
             if state != "current" and not write:
                 what = (
                     "has no What this shows block"

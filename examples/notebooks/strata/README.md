@@ -1,6 +1,6 @@
-# strata: a geospatial workshop on the Databricks platform
+# Strata: a spatial showcase on Databricks
 
-A workshop example that shows how far the Databricks platform takes you on geospatial work, and uses [GeoBrix](https://databrickslabs.github.io/geobrix/) where the product stops. It is a work in progress: only the workspace check exists so far.
+A showcase of geospatial work on the Databricks platform, end to end, on one region of the Permian Basin. It uses [GeoBrix](https://databrickslabs.github.io/geobrix/) where the product stops. The [Strata app](../../apps/strata/README.md) presents it: an explainer and a live demo in one Databricks App.
 
 The example is a Lakeflow bundle. It prepares the data once, serves it from the engine that fits each question, and checks that the workspace has every feature it needs.
 
@@ -42,19 +42,20 @@ Python helpers: `genie.agent.ask`, `genie.space.apply_space`, `genie.space.build
 ### Compute and products
 
 - Compute: Serverless environment 6, with no JAR.
-- Products: Unity Catalog, Lakeflow Declarative Pipelines, Databricks Asset Bundles, Genie
+- Products: Unity Catalog, Lakeflow Declarative Pipelines, Databricks Asset Bundles, Databricks Apps, Lakebase, Genie
 
 ### How to run
 
 1. Stage the GeoBrix env6 wheel on a Unity Catalog Volume.
 2. Copy `lakeflow/databricks.override.yml.example` to `lakeflow/databricks.override.yml` and fill in your values.
-3. Deploy the Lakeflow bundle in `lakeflow/` and run its `verify` task to check the workspace.
+3. Deploy the Lakeflow bundle in `lakeflow/` with the `run` target, then run its `strata_lf_setup` job.
+4. Run `strata_lf_preshow` and open the app.
 <!-- END GENERATED what-this-shows -->
 
 ## What is here
 
-- [`lakeflow/`](lakeflow/README.md) holds the bundle. Its `verify` task checks the workspace features (a Lakehouse//RT warehouse, FILE columns, Lakebase, Zerobus, Genie and the managed MCP server) and writes a report table.
+- [`lakeflow/`](lakeflow/README.md) holds the bundle: the job that lands and prepares every source, the pipelines, the tile and serving tasks, the Genie space and the pre-show check.
+- [`PRESENTER.md`](PRESENTER.md) is the runbook for the person giving the talk.
+- [`examples/apps/strata`](../../apps/strata/README.md) is the app that presents it.
 
-See [`lakeflow/README.md`](lakeflow/README.md) to deploy and run it.
-
----
+See [`lakeflow/README.md`](lakeflow/README.md) to deploy and run it, and the [Strata App page](https://databrickslabs.github.io/geobrix/docs/examples/strata-app) of the docs to present it.

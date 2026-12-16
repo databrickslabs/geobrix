@@ -53,6 +53,7 @@ PRODUCT_SLUGS: Dict[str, Optional[str]] = {
     "AI/BI dashboards": "aibi-dashboards",
     "Databricks Apps": "databricks-apps",
     "Genie": "genie",
+    "Lakebase": "lakebase",
     "SQL warehouses": "dbsql",
     "MLflow": "mlflow",
     "Model Serving": "model-serving",

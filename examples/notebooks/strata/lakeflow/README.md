@@ -1,6 +1,6 @@
 # Strata: Lakeflow job and pipeline
 
-A [Lakeflow job](https://docs.databricks.com/aws/en/jobs/) built as a [Databricks Asset Bundle](https://docs.databricks.com/aws/en/dev-tools/bundles/). It prepares the data for the Strata workshop and checks the workspace first.
+A [Lakeflow job](https://docs.databricks.com/aws/en/jobs/) built as a [Databricks Asset Bundle](https://docs.databricks.com/aws/en/dev-tools/bundles/). It prepares the data for the Strata showcase and checks the workspace first.
 
 > The staged wheel (`gbx_wheel`) must be the `+env6` wheel, for example `geobrix-0.6.1+env6-py3-none-any.whl`. The job tasks run on Serverless environment 6.
 

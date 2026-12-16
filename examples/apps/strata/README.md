@@ -1,6 +1,6 @@
 # Strata app
 
-The presenter app for the Strata workshop: an explainer and a live demo in one. A path of topics, each a sequence of three kinds of step:
+The presenter app for the Strata showcase: an explainer and a live demo in one. A path of topics, each a sequence of three kinds of step:
 
 - **Architecture**: the whole stage, no map. A diagram opens fully built (its last reveal) and the arrow goes straight on; with **Build diagrams step by step** on, the reveals inside the step count as steps.
 - **The scenario** (`architecture-scenario`, the first step of the talk): what the showcase is, one line for each topic (each a link that jumps to the topic's first shown step, tagged Databricks and GeoBrix), and the data in play. The words are the `scenario` block of its explainer; the data line is the `all` row of `scale_summary`, the one the header chip reads, so it moves with the table. Its hood card names the wells, gauges, vector layers and raster kinds of the example, and a test ties each to its fixture.
@@ -10,7 +10,7 @@ The presenter app for the Strata workshop: an explainer and a live demo in one. 
 <!-- BEGIN GENERATED what-this-shows -->
 ## What this shows
 
-This example is part of the [Strata: a geospatial workshop on the Databricks platform](https://databrickslabs.github.io/geobrix/docs/notebooks/strata) example.
+This example is part of the [Strata: a spatial showcase on Databricks](https://databrickslabs.github.io/geobrix/docs/notebooks/strata) example.
 
 ### Capabilities
 
@@ -33,7 +33,7 @@ No GeoBrix format is read or written in the code of this example.
 
 1. Run the Strata Lakeflow bundle so that its tables exist.
 2. Copy `databricks.env.example` to `databricks.env` and fill in your values.
-3. Deploy the app with the bundle in `examples/apps/strata`.
+3. Deploy the app with the bundle in `examples/apps/strata`, or let the Lakeflow bundle's `run` target deploy it.
 <!-- END GENERATED what-this-shows -->
 
 ## Keys

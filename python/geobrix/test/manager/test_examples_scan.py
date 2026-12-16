@@ -630,6 +630,57 @@ def test_a_block_inside_the_first_tab_is_moved_above_the_tabs(blocks):
     assert blocks._place(new, "mdx", "## What this shows\n\nBody.\n")[1] == "current"
 
 
+BODY = "## What this shows\n\nBody.\n"
+
+
+def test_a_page_block_goes_before_its_named_line(blocks):
+    page = "# T\n\nIntro.\n\n## How it's built\n\nText.\n\n## Run it yourself\n\nMore.\n"
+    new, state = blocks._place(page, "mdx", BODY, anchor="## Run it yourself")
+    assert state == "missing"
+    assert (
+        new.index("## How it's built")
+        < new.index("## What this shows")
+        < new.index("## Run it yourself")
+    )
+    again, state = blocks._place(new, "mdx", BODY, anchor="## Run it yourself")
+    assert (again, state) == (new, "current")
+
+
+def test_a_block_elsewhere_is_moved_before_its_named_line(blocks):
+    begin, end = blocks._markers("mdx")
+    page = (
+        f"# T\n\n{begin}\n{BODY}{end}\n\n## How it's built\n\nText.\n\n"
+        "## Run it yourself\n"
+    )
+    new, state = blocks._place(page, "mdx", BODY, anchor="## Run it yourself")
+    assert state == "stale"
+    assert new.index("## How it's built") < new.index(begin)
+
+
+def test_a_named_line_the_page_lacks_fails_instead_of_moving_the_block(blocks):
+    with pytest.raises(ValueError, match="Run it yourself"):
+        blocks._place("# T\n\n## Other\n", "mdx", BODY, anchor="## Run it yourself")
+
+
+def test_a_named_line_inside_a_code_fence_does_not_count(blocks):
+    page = "# T\n\n```md\n## Run it yourself\n```\n"
+    with pytest.raises(ValueError):
+        blocks._place(page, "mdx", BODY, anchor="## Run it yourself")
+
+
+def test_without_a_named_line_the_block_goes_above_the_first_heading_or_tabs(blocks):
+    new, _ = blocks._place(
+        "# T\n\nIntro.\n\n<Tabs>\n\n## In a tab\n", "mdx", BODY, anchor=""
+    )
+    assert new.index("## What this shows") < new.index("<Tabs>")
+
+
+def test_the_strata_page_block_sits_before_run_it_yourself(blocks):
+    rows = {s.id: s for s in blocks.load_examples()}
+    assert rows["strata"].docs_block_before == "## Run it yourself"
+    assert rows["strata-app"].docs_block_before == ""
+
+
 def test_the_docs_pages_carry_the_block_above_their_tabs():
     for page in sorted((REPO / "docs" / "docs").glob("notebooks/*.mdx")) + sorted(
         (REPO / "docs" / "docs").glob("examples/*.mdx")

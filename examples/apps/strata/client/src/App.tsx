@@ -9,7 +9,8 @@ import { fixtureMode } from "./map/fixtureWindow";
 import { fetchTilesetInfo, makeLayerLoader } from "./map/loader";
 import { warmArchives } from "./map/pmtilesSource";
 import { gaugePolling, useGauges } from "./map/useGauges";
-import { ANSWER_STEP, answerStore, mapLayersFor } from "./map/answerStore";
+import { answerStore } from "./map/answerStore";
+import { genieDock } from "./agent/genieDockStore";
 import { MapStage } from "./map/MapStage";
 import { serving } from "./map/serving";
 import { telemetry } from "./map/telemetry";
@@ -160,8 +161,7 @@ export function App() {
   if (view && view !== held.current.view) held.current = { ...held.current, view };
   // A step about a lease draws what the lease holds as well (its wells, its pipelines, its new pads), whatever else it makes much of.
   const stepLayers = useMemo(() => (step.layers ? layersOfStep(step.layers, step.lease || step.aoi_switch ? "lease" : undefined, step.view) : undefined), [step.layers, step.lease, step.aoi_switch, step.view]);
-  // The Agent step's layers are the ground under its answer: they are the map's only while the answer is on it, so the next step never inherits them.
-  if (stepLayers && step.id !== ANSWER_STEP && stepLayers !== held.current.layers) held.current = { ...held.current, layers: stepLayers };
+  if (stepLayers && stepLayers !== held.current.layers) held.current = { ...held.current, layers: stepLayers };
   const camera = held.current.view;
   const layers = held.current.layers;
 
@@ -241,6 +241,11 @@ export function App() {
   }, []);
   useEffect(() => attachDrawKeys(window as unknown as Parameters<typeof attachDrawKeys>[0], drawSession, () => pageOverlayOpen()), []);
 
+  // The Genie Agent's answer is the map's on every step (MapStage resolves it into a focus or its own layer); the dock shows where the map is in view.
+  const answer = useSyncExternalStore(answerStore.subscribe, answerStore.get);
+  const overMap = step.kind === "panel" && !!step.over_map;
+  const mapVisible = step.kind === "map" || overMap;
+
   useKeys({
     prev: whenIdle(whenClosed(() => runner.prev())),
     next: whenIdle(whenClosed(() => runner.next())),
@@ -252,6 +257,10 @@ export function App() {
     timer: whenClosed(() => setShowTimer((t) => !t)),
     live: whenClosed(() => void recording.toggle()),
     presenter: () => setPresenterOpen((o) => !o),
+    // `/` asks the Genie Agent where its dock is: the map in view, and no drawer over it.
+    ask: whenClosed(() => {
+      if (mapVisible) genieDock.focusAsk(state.requestId);
+    }),
   });
 
   // The markers of the step's components: only the components the act script gives an entry have one.
@@ -265,12 +274,6 @@ export function App() {
   );
 
   const common = { act, step, explainer, reveal: state.reveal, stepByStep };
-  // The Agent's answer, while the presenter has it on the map: the map is in view under the panel, which takes its over-map layout, and the step's own layers give way to the answer.
-  const shown = useSyncExternalStore(answerStore.subscribe, answerStore.get);
-  const answer = step.id === ANSWER_STEP ? shown : null;
-  const overMap = (step.kind === "panel" && !!step.over_map) || !!answer;
-  const mapVisible = step.kind === "map" || overMap;
-  const mapLayers = mapLayersFor(step.id, stepLayers, layers, !!answer);
 
   return (
     <ScaleProvider queries={queries}>
@@ -279,9 +282,10 @@ export function App() {
       <ActTabs acts={talk.shown} active={act.id} theme={theme} onToggleTheme={() => setTheme(otherTheme(theme))} stepByStep={stepByStep} onStepByStep={setStepByStep} tailor={{ acts, cut: talk.cut, onCut: changeCut, presets, onPresets: keepPresets }} />
       <HoodCtx.Provider value={hood}>
       <main className="stage-host">
+        <StrataCtx.Provider value={strata}>
         <MapStage
           view={camera}
-          layers={mapLayers}
+          layers={layers}
           answer={answer}
           tileSource={tileSource}
           onTileSource={chooseSource}
@@ -300,8 +304,9 @@ export function App() {
           story={step.story}
           context={step.context}
           off={step.off}
+          onClearAnswer={() => answerStore.hide()}
+          dock={{ stepId: step.id, request: state.requestId, title: step.title }}
         />
-        <StrataCtx.Provider value={strata}>
           {step.kind === "architecture" && <ArchitectureStep {...common} />}
           {step.kind === "map" && <MapStep {...common} view={camera} />}
           {step.kind === "panel" && <PanelStep {...common} overMap={overMap} />}

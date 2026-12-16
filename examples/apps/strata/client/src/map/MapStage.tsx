@@ -9,6 +9,7 @@ import { PHOTO_BASEMAP_LABEL, resolveBasemap, underPhoto, type BasemapChoice } f
 import { cacheEpoch } from "../cache/epoch";
 import { recording } from "../recording";
 import { flyRequests } from "./flyRequests";
+import { GenieDock } from "../agent/GenieDock";
 import type { AnswerOnMap } from "./answerStore";
 import { boundsOf } from "./answerPlaces";
 import { fitWanted, placesOutside, resolveOnMap, type OnMap } from "../agent/answerOnMap";
@@ -66,6 +67,8 @@ export interface MapStageProps {
   answer?: AnswerOnMap | null;
   /** The legend's Clear and ×: the answer leaves the map (the dock keeps it). */
   onClearAnswer?: () => void;
+  /** The Genie Agent's dock: the step in view, its request (a presenter's open or minimize lasts until the next one) and its title. Left out, no dock (a test). */
+  dock?: { stepId: string; request: number; title: string };
   /** A seam for tests; the real map is loaded on demand. */
   createController?: ControllerFactory;
   reducedMotion?: () => boolean;
@@ -81,13 +84,15 @@ export const ANSWER_MAX_ZOOM = 14;
 /** What the legend says of the temporary layer over lifted ground: the deck that draws it is off there (controller.ts applyTerrain). */
 export const TERRAIN_ANSWER_NOTE = "Not drawn over the 3D terrain: the places show on the flat map.";
 
-/** The room the map's frame keeps clear: a margin all round, and on the left the explainer panel when one is over the map: its card and the scrim that fades out beside it. */
-export function framePadding(el: Element | null): Padding {
+/** The room the map's frame keeps clear: a margin all round; on the left the explainer panel when one is over the map (its card and the scrim beside it); and, with `dock`, below it the open Genie Agent (an answer's frame). */
+export function framePadding(el: Element | null, o: { dock?: boolean } = {}): Padding {
   const margin = 28;
   const stage = el?.closest(".stage-host");
   let left = margin;
+  let bottom = margin;
   if (stage) {
-    const edge = stage.getBoundingClientRect().left;
+    const box = stage.getBoundingClientRect();
+    const edge = box.left;
     for (const part of stage.querySelectorAll(".stage-panel.over-map .panel-head, .stage-panel.over-map .panel-body")) {
       const r = part.getBoundingClientRect();
       if (r.width > 0) left = Math.max(left, r.right - edge + margin);
@@ -96,8 +101,14 @@ export function framePadding(el: Element | null): Padding {
       const r = panel.getBoundingClientRect();
       if (r.width > 0) left = Math.max(left, r.left - edge + SCRIM_FADE * r.width);
     }
+    if (o.dock) {
+      for (const d of stage.querySelectorAll('.genie-dock[data-state="open"]')) {
+        const r = d.getBoundingClientRect();
+        if (r.height > 0) bottom = Math.max(bottom, box.bottom - r.top + margin);
+      }
+    }
   }
-  return { top: margin, right: margin, bottom: margin, left };
+  return { top: margin, right: margin, bottom, left };
 }
 
 const realController: ControllerFactory = (container, initial) => import("./controller").then((m) => m.createMapController(container, initial));
@@ -106,7 +117,7 @@ const realController: ControllerFactory = (container, initial) => import("./cont
  * The map under every step. It loads the layers a step names, and applies them only if that step is still the
  * current one when the load finishes: the presenter can step past a slow load, and its layers never land.
  */
-export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark", basemap = "gray", requestId, loader, wellsAoi, gauges = null, visible, dimmed, callout, layerSwitch, outlineOnly, story, context, quiet, off, answer = null, onClearAnswer, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
+export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark", basemap = "gray", requestId, loader, wellsAoi, gauges = null, visible, dimmed, callout, layerSwitch, outlineOnly, story, context, quiet, off, answer = null, onClearAnswer, dock, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
   const host = useRef<HTMLDivElement>(null);
   const [controller, setController] = useState<MapController | null>(null);
   const [applied, setApplied] = useState<LayerState | null>(null);
@@ -337,7 +348,7 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
     const pad = Math.max(0, 0.01 - (e - w) / 2, 0.01 - (n - s) / 2);
     const bounds: [number, number, number, number] = [w - pad, s - pad, e + pad, n + pad];
     // More room above (the engine badge) and below (the legend, and the open dock) than the usual margin: a place at the edge of the frame is not under either.
-    const room = framePadding(host.current);
+    const room = framePadding(host.current, { dock: true });
     controller.moveTo({ center: [(w + e) / 2, (s + n) / 2], zoom: 10, fit: { bounds, maxZoom: ANSWER_MAX_ZOOM } }, reducedMotion() || !visibleRef.current, { ...room, top: room.top + 48, bottom: room.bottom + 72 });
   };
   const framed = useRef(0);
@@ -351,7 +362,6 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
   }, [controller, answer]);
   // The places of the temporary layer outside the view now: the dock offers to fly to them. Read again as the camera moves (the live camera re-renders this).
   const outside = onMap.temporary && controller?.viewBounds ? placesOutside(onMap.temporary.features, controller.viewBounds()) : 0;
-  void outside;
   // What the legend lists: the layers of the step, less the switch's other choices, and the photo where a picture of the bands covers it.
   const covered = !!applied && photoCovered(allLayers.filter((id) => !switchOff.includes(id)), applied.tilesets);
   // The answer is listed only while it is on the map (below), though the step names it as its story.
@@ -427,6 +437,11 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
         </p>
       )}
       {swipe && <SwipeHandle split={split} onSplit={setSplit} older={flights.older} newer={flights.newer} />}
+      {dock && (
+        <AboveCards>
+          <GenieDock {...dock} visible={visible} onMap={answer ? onMap : null} outside={outside} onFly={frameAnswer} viewBounds={() => controller?.viewBounds?.() ?? null} />
+        </AboveCards>
+      )}
       {loadError && import.meta.env.DEV && <p className="map-error" role="alert">{loadError}</p>}
     </div>
   );

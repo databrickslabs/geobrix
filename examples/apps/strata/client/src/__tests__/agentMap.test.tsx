@@ -3,20 +3,14 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { StrataCtx, type StrataContext } from "../context";
 import { LAYER_DEFS, DATA_LEGEND, DRAWN_PARTS } from "../map/layers";
 import { legendEntries } from "../map/legend";
-import { ANSWER_STEP, answerStore, mapLayersFor } from "../map/answerStore";
+import { answerStore } from "../map/answerStore";
 import { sortAnswer } from "../agent/answerOnMap";
 import type { MapController } from "../map/controller";
-import { EMPTY_FRAME } from "../map/liveGauges";
 import { MapStage } from "../map/MapStage";
-import { PanelStep } from "../shell/Stage";
 import { resetAgent } from "../agent/genieDockStore";
-import type { QueryClient } from "../queries/client";
 import type { GenieAnswer } from "../queries/genie";
-import { ScaleCtx } from "../scale/context";
-import { EMPTY_SCALE } from "../scale/model";
 import { acts } from "../data";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -39,13 +33,11 @@ const click = async (el: Element | null | undefined) => {
   await act(async () => (el as HTMLElement).click());
   await flush();
 };
-const ctx = (): StrataContext => ({ queries: { run: async () => ({ rows: [], source: "live" }) } as QueryClient, guard: { requestId: 1 }, tileSource: "volume", gauges: { frame: EMPTY_FRAME, error: null, source: null } });
 
 const WELLS: GenieAnswer = { sql: "SELECT 1", text: "ok", columns: ["well_id", "lon", "lat"], rows: [["w1", "-103.5", "32.1"], ["w2", "-103.4", "32.2"]] };
 
 describe("the step's layout", () => {
-  const step = acts.flatMap((a) => a.steps).find((s) => s.id === ANSWER_STEP)!;
-  const topic = acts.find((a) => a.steps.includes(step))!;
+  const step = acts.flatMap((a) => a.steps).find((s) => s.id === "agent-genie")!;
 
   test("the Agent step is wide, with no view, and no step of the talk is over the map for it", () => {
     expect(step.layout).toBe("wide");
@@ -57,28 +49,6 @@ describe("the step's layout", () => {
     expect(step.layers).toEqual(["relief_basin", "counties", "leases", "answer"]);
     expect(step.story).toEqual(["answer"]);
     expect(step.context).toEqual(["relief_basin", "counties", "leases"]);
-  });
-
-  test("the context loads only while the answer is on the map", () => {
-    const own = step.layers!;
-    const held = ["slope"];
-    // until the answer is shown the map holds what the steps before drew; the ground is the map's while the answer is on it
-    expect(mapLayersFor(step.id, own, held, false)).toBe(held);
-    expect(mapLayersFor(step.id, own, held, true)).toBe(own);
-    // any other step holds the layers it is given (its own, or the last ones), answer or not
-    expect(mapLayersFor("agent-wiring", undefined, held, false)).toBe(held);
-    expect(mapLayersFor("ras-scale-change", ["scale_change"], ["scale_change"], false)).toEqual(["scale_change"]);
-  });
-
-  test("the panel takes the over-map layout, not the wide one, while the answer is on the map", () => {
-    const html = (overMap: boolean) => {
-      act(() => root.render(<ScaleCtx.Provider value={EMPTY_SCALE}><StrataCtx.Provider value={ctx()}><PanelStep act={topic} step={step} reveal={0} overMap={overMap} /></StrataCtx.Provider></ScaleCtx.Provider>));
-      return container.querySelector("section.stage-panel")!.className;
-    };
-    expect(html(false)).toContain("is-wide");
-    expect(html(false)).not.toContain("over-map");
-    expect(html(true)).toContain("over-map");
-    expect(html(true)).not.toContain("is-wide");
   });
 });
 
@@ -97,7 +67,7 @@ describe("the legend entry", () => {
 });
 
 describe("the context in the legend", () => {
-  const step = acts.flatMap((a) => a.steps).find((s) => s.id === ANSWER_STEP)!;
+  const step = acts.flatMap((a) => a.steps).find((s) => s.id === "agent-genie")!;
   const entries = (theme: "dark" | "light") =>
     legendEntries(["answer", ...step.layers!], { theme, zoom: 9, tilesets: { relief_basin: { minzoom: 0, maxzoom: 12 } as never }, answerShapes: ["outline"], story: step.story, context: step.context, hasData: () => true });
 

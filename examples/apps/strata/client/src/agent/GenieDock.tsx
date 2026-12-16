@@ -55,15 +55,28 @@ export function GenieDock({ stepId, request, title, visible, onMap = null, outsi
   };
   const measureRef = useRef(measure);
   measureRef.current = measure;
+  // The observer watches the stage and every obstacle in it; a box that mounts later (a legend once the layers load, a map's switch) is watched from the render that shows it.
+  const watcher = useRef<ResizeObserver | null>(null);
+  const watch = () => {
+    const host = root.current?.closest(".stage-host");
+    if (host) for (const o of host.querySelectorAll(OBSTACLES)) watcher.current?.observe(o);
+  };
   // After every render: the caption, the legend and the switch change with the step, the layers and the camera. Set only when the slot moves.
-  useLayoutEffect(() => measureRef.current());
+  useLayoutEffect(() => {
+    watch();
+    measureRef.current();
+  });
   useEffect(() => {
     const host = root.current?.closest(".stage-host");
     if (!host || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => measureRef.current());
+    watcher.current = ro;
     ro.observe(host);
-    for (const o of host.querySelectorAll(OBSTACLES)) ro.observe(o);
-    return () => ro.disconnect();
+    watch();
+    return () => {
+      ro.disconnect();
+      watcher.current = null;
+    };
   }, [visible, open, stepId, request]);
   // A minimize puts the focus back on the pill, so the keyboard is not left on nothing.
   const [refocus, setRefocus] = useState(false);

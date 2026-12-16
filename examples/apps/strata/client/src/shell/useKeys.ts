@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 
-export type KeyAction = "prev" | "next" | "explain" | "under" | "timer" | "live" | "presenter";
+export type KeyAction = "prev" | "next" | "explain" | "under" | "timer" | "live" | "presenter" | "ask";
 
 export interface KeyLike {
   key: string;
@@ -23,6 +23,8 @@ const MAP: Record<string, KeyAction> = {
   t: "timer",
   r: "live",
   p: "presenter",
+  // The Genie Agent: opens its dock and puts the cursor in the box, on any step with the map in view.
+  "/": "ask",
 };
 
 function isTyping(target: unknown): boolean {

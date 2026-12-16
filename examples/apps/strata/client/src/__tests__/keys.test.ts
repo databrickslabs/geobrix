@@ -11,6 +11,7 @@ describe("keyAction", () => {
     ["u", "under"], ["U", "under"],
     ["t", "timer"], ["T", "timer"],
     ["r", "live"], ["R", "live"],
+    ["/", "ask"],
   ])("%s maps to %s", (k, action) => {
     expect(keyAction(key(k))).toBe(action);
   });

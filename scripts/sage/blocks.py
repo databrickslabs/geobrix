@@ -46,6 +46,7 @@ class Series:
     tested_with: str = ""
     agent_text: Tuple[str, ...] = ()
     docs_block_before: str = ""
+    shows: str = ""
 
 
 def load_examples(path: Optional[Path] = None) -> List[Series]:
@@ -72,6 +73,7 @@ def load_examples(path: Optional[Path] = None) -> List[Series]:
                 tested_with=str(row.get("tested_with") or ""),
                 agent_text=tuple(row.get("agent_text") or ()),
                 docs_block_before=row.get("docs_block_before") or "",
+                shows=(row.get("shows") or "").strip(),
             )
         )
     return out
@@ -139,9 +141,13 @@ def render(
             "",
         ]
 
-    out += ["### Capabilities", ""]
+    if series.shows:
+        out += [series.shows, ""]
+
+    # A section with nothing in it is left out, so a series that calls no GeoBrix function reads as what it is.
     credited = credit(usage, caps)
     if credited:
+        out += ["### Capabilities", ""]
         for guide, n in credited:
             page = (guide.docs or guide.also_docs)[0]
             n_fn = sum(1 for f in usage.functions if f in guide.functions)
@@ -161,39 +167,35 @@ def render(
             out.append(
                 f"- [{guide.title}]({_doc_link(page, flavor)}): {', '.join(parts)}."
             )
-    else:
-        out.append("No GeoBrix capability is called in the code of this example.")
-    out.append("")
+        out.append("")
 
-    out += ["### Functions called", ""]
+    called: List[str] = []
     if usage.functions:
-        out += [
-            f"{_plural(len(usage.functions), 'function')}, by SQL name. The Python API drops the `gbx_` prefix.",
-            "",
-            _join(usage.functions),
-        ]
-    elif not usage.procedures:
-        out.append("No GeoBrix function is called in the code of this example.")
+        called.append(
+            f"{_plural(len(usage.functions), 'function')}, by SQL name. The Python API drops the `gbx_` prefix.\n\n"
+            + _join(usage.functions)
+        )
     if usage.offered:
-        out += ["", "Offered to the Genie agent: " + _join(usage.offered) + "."]
+        called.append("Offered to the Genie agent: " + _join(usage.offered) + ".")
     if usage.procedures:
-        out += ["", "Unity Catalog procedures: " + _join(usage.procedures) + "."]
+        called.append("Unity Catalog procedures: " + _join(usage.procedures) + ".")
     if usage.helpers:
-        out += ["", "Python helpers: " + _join(usage.helpers) + "."]
-    out.append("")
+        called.append("Python helpers: " + _join(usage.helpers) + ".")
+    if called:
+        out += ["### Functions called", ""]
+        out += "\n\n".join(called).split("\n")
+        out.append("")
 
-    out += ["### Formats", ""]
     if usage.formats:
         pages = _datasource_pages()
+        out += ["### Formats", ""]
         out.append(
             ", ".join(
                 f"[`{f}`]({_doc_link(pages[f], flavor)})" if f in pages else f"`{f}`"
                 for f in usage.formats
             )
         )
-    else:
-        out.append("No GeoBrix format is read or written in the code of this example.")
-    out.append("")
+        out.append("")
 
     out += [
         "### Compute and products",

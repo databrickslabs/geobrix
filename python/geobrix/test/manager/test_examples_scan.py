@@ -418,9 +418,48 @@ def test_the_functions_line_lists_every_function_once_sorted(scan, blocks, caps)
 def test_the_block_states_only_what_the_scan_found(scan, blocks, caps):
     u = scan.scan_series(FIXTURES / "sql_and_strings.ipynb")
     text = blocks.render(_series(blocks), u, caps)
-    assert "No GeoBrix format" in text  # the series reads no *_gbx format
+    assert "### Formats" not in text  # the series reads no *_gbx format: no section
     assert "gtiff_gbx" not in text
     assert "gbx_rst_ndvi" not in text
+
+
+def test_an_empty_section_is_left_out(scan, blocks, caps):
+    empty = _series(blocks)
+    text = blocks.render(empty, scan.Usage(), caps)
+    heads = re.findall(r"^#{2,3} (.+)$", text, re.M)
+    assert heads == ["What this shows", "Compute and products", "How to run"]
+    assert "No GeoBrix" not in text
+    # A section that has something stays: only the formats are empty here.
+    u = scan.scan_series(FIXTURES / "sql_and_strings.ipynb")
+    heads = re.findall(r"^#{2,3} (.+)$", blocks.render(empty, u, caps), re.M)
+    assert "Functions called" in heads and "Formats" not in heads
+
+
+def test_shows_is_printed_under_the_heading_after_the_part_of_line(scan, blocks, caps):
+    parent = _series(
+        blocks, id="parent", title="Parent series", docs_page="notebooks/parent"
+    )
+    child = _series(
+        blocks,
+        part_of="parent",
+        shows="The app shows the platform. It reads what GeoBrix built.",
+    )
+    text = blocks.render(child, scan.Usage(), caps, parent=parent, flavor="mdx")
+    lines = [ln for ln in text.splitlines() if ln]
+    assert lines[0] == "## What this shows"
+    assert lines[1].startswith("This example is part of the [Parent series]")
+    assert lines[2] == "The app shows the platform. It reads what GeoBrix built."
+    plain = blocks.render(_series(blocks), scan.Usage(), caps)
+    assert "The app shows" not in plain  # a series without `shows` prints no note
+
+
+def test_the_example_manifest_sets_shows_for_the_strata_app(blocks):
+    row = next(s for s in blocks.load_examples() if s.id == "strata-app")
+    assert "Lakehouse//RT (Public Preview)" in row.shows
+    assert "raster_values_at_points" in row.shows
+    for sentence in re.split(r"(?<=[.!?])\s+", row.shows):
+        assert len(sentence.split()) <= 25, sentence
+    assert not any(s.shows for s in blocks.load_examples() if s.id != "strata-app")
 
 
 def test_a_part_of_series_names_its_parent(scan, blocks, caps):

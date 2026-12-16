@@ -47,13 +47,7 @@ This example is part of the [Vapor-Eyes: methane detection cascade](https://data
 
 ### Functions called
 
-No GeoBrix function is called in the code of this example.
-
 Python helpers: `genie.space.apply_space`, `genie.space.build_serialized_space`.
-
-### Formats
-
-No GeoBrix format is read or written in the code of this example.
 
 ### Compute and products
 

@@ -10,6 +10,7 @@
 #   path              the series folder, relative to the repository root; its README.md holds the block
 #   docs_page         the docs page id (under docs/docs) that holds the block
 #   docs_block_before the line of the docs page the block goes before (optional); the default is above the first heading or tabs
+#   shows             a short note printed under "What this shows", after the "part of" line (optional); for a series whose code calls no GeoBrix function
 #   type              notebook-series, notebook, app or sql-examples
 #   industry          one industry id: agriculture, oil-and-gas-upstream, telecom, energy-utilities or horizontals
 #   other_industries  further industry ids
@@ -272,6 +273,10 @@ series:
     screenshot: resources/images/diagrams/installation/installation-paths.png
     links: [installation]
     part_of: strata
+    shows: >-
+      The app is a showcase of Databricks platform capabilities: Databricks Apps (AppKit), a SQL warehouse, Lakehouse//RT (Public Preview), Lakebase, Genie Agents and Unity Catalog.
+      It reads the tables, tiles and Unity Catalog functions that GeoBrix built in the Strata Lakeflow bundle.
+      Its Genie Agent calls the GeoBrix raster functions through the `raster_values_at_points` Unity Catalog function.
 
   - id: uc-functions
     title: "GeoBrix Unity Catalog SQL examples"

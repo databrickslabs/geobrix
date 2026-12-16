@@ -42,10 +42,6 @@ features need, so that it stays readable for training.
 
 Python helpers: `sample.zarr_era5.write_era5_cube`, `vizx.plot_raster`, `zarr.block_to_numpy`, `zarr.gbx_zarr_history`, `zarr.gbx_zarr_read`, `zarr.gbx_zarr_register`, `zarr.gbx_zarr_sample`, `zarr.gbx_zarr_tag`, `zarr.gbx_zarr_write`.
 
-### Formats
-
-No GeoBrix format is read or written in the code of this example.
-
 ### Compute and products
 
 - Compute: Serverless environment 6 or Databricks Runtime 19, with no JAR.

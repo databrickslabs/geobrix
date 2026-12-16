@@ -28,6 +28,22 @@ export const CLIPS = [
   { id: "replay", step: "tel-replay", alt: "Recorded gauge readings arrive and light each gauge on the map as its row lands" },
   { id: "engine-compare", step: "eng-compare", alt: "One area answered by a SQL warehouse, Lakehouse//RT (Public Preview) and Lakebase, side by side" },
 ];
+/** The step whose screenshot, poster and clip play a measured engine recording that is never committed. */
+export const ENGINE_STEP = "eng-compare";
+
+/**
+ * What one capture takes. Without an engine recording the engine comparison is not taken, and its committed screenshot and clip stay
+ * where they are, so a maintainer without the private recording can capture everything else. `kept` names what stays.
+ */
+export function selectCapture({ steps, clips, withEngine }) {
+  if (withEngine) return { steps, clips, kept: { steps: [], clips: [] } };
+  return {
+    steps: steps.filter((s) => s.id !== ENGINE_STEP),
+    clips: clips.filter((c) => c.step !== ENGINE_STEP),
+    kept: { steps: steps.filter((s) => s.id === ENGINE_STEP).map((s) => s.id), clips: clips.filter((c) => c.step === ENGINE_STEP).map((c) => c.id) },
+  };
+}
+
 /** The diagrams exported as SVG from the app's own components. */
 export const DIAGRAMS = [
   {

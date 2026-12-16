@@ -7,7 +7,7 @@ import { tableFromArrays, tableToIPC } from "apache-arrow";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
-import { BUDGET, FACTS_FILE, forbiddenIn, IMG_DIR, MEDIA_DIR, operatorNames, REPO_ROOT } from "../../../scripts/docs_media.mjs";
+import { BUDGET, CLIPS, ENGINE_STEP, FACTS_FILE, forbiddenIn, IMG_DIR, MEDIA_DIR, operatorNames, REPO_ROOT, selectCapture } from "../../../scripts/docs_media.mjs";
 import { diagrams } from "../registry";
 
 const facts = JSON.parse(readFileSync(FACTS_FILE, "utf8")) as {
@@ -80,6 +80,23 @@ function tileWith(key: string, value: string): Buffer {
 const entry = (route: string, type: string, body: Buffer | Uint8Array) => JSON.stringify({ route, params: {}, status: 200, headers: { "content-type": type }, body: Buffer.from(body).toString("base64"), ms: 5 });
 
 describe("the media of the Strata docs pages", () => {
+  test("without an engine recording the capture skips the engine comparison and keeps its committed files", () => {
+    const steps = [{ id: "reg-zoom" }, { id: ENGINE_STEP }, { id: "agent-genie" }];
+    const without = selectCapture({ steps, clips: CLIPS, withEngine: false });
+    expect(without.steps.map((s) => s.id)).toEqual(["reg-zoom", "agent-genie"]);
+    expect(without.clips.map((c) => c.id)).not.toContain("engine-compare");
+    expect(without.clips).toHaveLength(CLIPS.length - 1);
+    expect(without.kept).toEqual({ steps: [ENGINE_STEP], clips: ["engine-compare"] });
+    const withIt = selectCapture({ steps, clips: CLIPS, withEngine: true });
+    expect(withIt.steps).toEqual(steps);
+    expect(withIt.clips).toEqual(CLIPS);
+    expect(withIt.kept).toEqual({ steps: [], clips: [] });
+  });
+
+  test("the engine comparison's clip is the one clip on the engine step", () => {
+    expect(CLIPS.filter((c) => c.step === ENGINE_STEP).map((c) => c.id)).toEqual(["engine-compare"]);
+  });
+
   test("the guard finds a host, an email and a well operator, and passes plain text", () => {
     const ops = operatorNames();
     expect(ops.length).toBeGreaterThan(0);

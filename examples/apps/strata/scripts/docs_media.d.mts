@@ -15,3 +15,5 @@ export const OPERATOR_DIRS: string[];
 export const FORBIDDEN: RegExp[];
 export function forbiddenIn(text: string, operators: string[]): string[];
 export function operatorNames(dirs?: string[]): string[];
+export const ENGINE_STEP: string;
+export function selectCapture<S extends { id: string }, C extends { id: string; step: string }>(o: { steps: S[]; clips: C[]; withEngine: boolean }): { steps: S[]; clips: C[]; kept: { steps: string[]; clips: string[] } };

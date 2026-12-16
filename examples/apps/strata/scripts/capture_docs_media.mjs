@@ -3,7 +3,7 @@
 // e2e recording, so no workspace is called and no workspace URL is on screen. It writes, under docs/static:
 //   img/strata/<topic>/<label>.webp         one 1920 x 1080 screenshot per step (dark theme)
 //   img/strata/hero.webp                    the opening view, without the header and footer
-//   img/strata/diagrams/<name>-<theme>.svg  the overview and pipeline diagrams, from the app's own SVG, light and dark
+//   img/strata/diagrams/<name>-<theme>.svg  the overview, pipeline and agent-wiring diagrams, from the app's own SVG, light and dark
 //   media/strata/<clip>.webm                5 to 10 s muted loops of the moments in docs_media.mjs CLIPS, 1280 x 720
 // then the facts file (scripts/docs_facts.ts). Every screen is checked for a host, an id, an email or a well operator before anything
 // is kept; a clip is checked every 500 ms while it records. The guard reads the DOM's text (not the text a canvas draws). The readouts that
@@ -12,19 +12,19 @@
 //
 // The engine comparison (its screenshot, the poster of its clip and the clip) plays a measured recording instead, because the e2e recording
 // holds only the app's own fakes there. Give it a local, read-only copy of a rehearsal recording made on a workspace; it is never committed,
-// and its well operators are added to the guard.
+// and its well operators are added to the guard. Without it the engine comparison is not captured, and its committed files stay.
 //
 //   pnpm build:client && pnpm docs:media --engine-recording <dir> --engine-recording-name <name>    everything
 //   pnpm docs:media --only shots|clips|diagrams     one kind (the engine comparison is in shots and clips)
 //   pnpm docs:media --swiftshader                   software WebGL (a smoke run; clips stutter)
 // Needs ffmpeg with libvpx-vp9 and cwebp on PATH (brew install ffmpeg webp).
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { chromium } from "@playwright/test";
 import { parse } from "yaml";
-import { APP_DIR, BUDGET, CLIP, CLIPS, DIAGRAMS, forbiddenIn, HERO, IMG_DIR, MEDIA_DIR, OPERATOR_DIRS, operatorNames, SHOT } from "./docs_media.mjs";
+import { APP_DIR, BUDGET, CLIP, CLIPS, DIAGRAMS, ENGINE_STEP, forbiddenIn, HERO, IMG_DIR, MEDIA_DIR, OPERATOR_DIRS, operatorNames, selectCapture, SHOT } from "./docs_media.mjs";
 import { slug } from "./slug.mjs";
 
 const args = process.argv.slice(2);
@@ -50,12 +50,7 @@ const queryOf = (name) => `?recorded=${name}&e2e=1`;
 const HIDDEN = [".mode-chip", ".badge-recorded", ".badge-fixtures", ".eb-stat", ".eb-counts", ".eb-recorded", ".chip-recorded", ".complex-latency", ".tile-p50", ".map-window-note", '.data-chip[data-measured="0"]', '.size[data-size="tile"]', ".maplibregl-ctrl-attrib"];
 const HIDE = `${HIDDEN.join(", ")} { display: none !important; }`;
 const NO_CHROME = "header.chrome, footer.foot, .maplibregl-ctrl-top-left { display: none !important; }";
-/** The step whose screenshot and clip play the engine recording. */
-const ENGINE_STEP = "eng-compare";
 const recordingOf = (stepId) => (stepId === ENGINE_STEP ? engineName : E2E);
-const needEngineRecording = () => {
-  if (!engineName) throw new Error("the engine comparison plays a measured recording: pass --engine-recording <dir> --engine-recording-name <name> (a local copy of a rehearsal recording)");
-};
 const GL = args.includes("--swiftshader") ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] : ["--ignore-gpu-blocklist", "--enable-gpu"];
 
 function need(cmd, argv, what) {
@@ -86,6 +81,14 @@ mkdirSync(recordingsDir);
 symlinkSync(path.join(APP_DIR, "e2e/fixtures/recording", E2E), path.join(recordingsDir, E2E));
 if (engineName) symlinkSync(path.join(path.resolve(engineDir), engineName), path.join(recordingsDir, engineName));
 const log = (...m) => console.log(...m);
+// With no engine recording the engine comparison is not taken, and its committed screenshot, poster and clip stay as they are.
+const plan = selectCapture({ steps: all, clips: CLIPS, withEngine: !!engineName });
+if (plan.kept.steps.length) log(`no --engine-recording: the engine comparison is not captured; its committed screenshot and clip stay (${[...plan.kept.steps, ...plan.kept.clips].join(", ")})`);
+/** Removes the files of the folder that no step or clip owns any more; the files of a step this run does not take are owned, so they stay. */
+const prune = (dir, owned) => {
+  if (!existsSync(dir)) return;
+  for (const f of readdirSync(dir)) if (!owned.has(f)) rmSync(path.join(dir, f), { force: true, recursive: true });
+};
 
 async function newPage(browser, theme) {
   const page = await browser.newPage({ viewport: SHOT, deviceScaleFactor: 1 });
@@ -356,15 +359,14 @@ const MOMENTS = {
 };
 
 async function shots(browser) {
-  needEngineRecording();
-  for (const a of acts) rmSync(path.join(IMG_DIR, a.id), { recursive: true, force: true });
+  for (const a of acts) prune(path.join(IMG_DIR, a.id), new Set(all.filter((s) => s.topic === a.id).map((s) => `${slug(s.label)}.webp`)));
   const page = await newPage(browser, "dark");
   log(`WebGL: ${await page.evaluate(() => {
     const gl = document.createElement("canvas").getContext("webgl2");
     const ext = gl?.getExtension("WEBGL_debug_renderer_info");
     return ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : "unknown";
   })}`);
-  for (const s of all) {
+  for (const s of plan.steps) {
     await open(page, s);
     await BEFORE[s.id]?.(page);
     await guard(page, `${s.topic}/${slug(s.label)}`);
@@ -384,10 +386,9 @@ async function shots(browser) {
 }
 
 async function clips(browser) {
-  needEngineRecording();
-  rmSync(MEDIA_DIR, { recursive: true, force: true });
   mkdirSync(MEDIA_DIR, { recursive: true });
-  for (const c of CLIPS) {
+  prune(MEDIA_DIR, new Set(CLIPS.map((c) => `${c.id}.webm`)));
+  for (const c of plan.clips) {
     const m = MOMENTS[c.id];
     if (!m) throw new Error(`no moment for clip ${c.id}`);
     const page = await newPage(browser, "dark");

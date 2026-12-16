@@ -1,5 +1,5 @@
 {
-  "read": "2026-12-13",
+  "read": "2026-12-16",
   "schema": "geospatial_docs.strata",
   "volume": "/Volumes/geospatial_docs/strata/data/tiles",
   "tables": [
@@ -65,7 +65,7 @@
       "engines": [
         "rt"
       ],
-      "definition": "CREATE VIEW strata.tiles (\n  tileset COMMENT 'vector_basin',\n  tile_id COMMENT 'PMTiles tile id',\n  z COMMENT 'Zoom level',\n  x COMMENT 'Tile column from the west',\n  y COMMENT 'Tile row from the north',\n  tile COMMENT 'Gzip-compressed Mapbox vector tile',\n  tile_type COMMENT 'mvt, png or webp',\n  encoding COMMENT 'terrain-rgb for the terrain tiles (heights packed in the colour bytes, the mapbox encoding); NULL for every other tile')\nCOMMENT 'Every web tile of Strata in one view: the vector tiles (tiles_mvt), and the PNG and WebP raster tiles. Look a tile up by tile_id and tileset.'\nWITH SCHEMA COMPENSATION\nAS SELECT tileset, tile_id, z, x, y, tile, 'mvt' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.tiles_mvt\nUNION ALL\nSELECT tileset, tile_id, z, x, y, tile, 'png' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.tiles_png\nUNION ALL\nSELECT tileset, tile_id, z, x, y, tile, 'webp' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.tiles_webp\nUNION ALL\nSELECT tileset, tile_id, z, x, y, tile, 'png' AS tile_type, 'terrain-rgb' AS encoding FROM `geospatial_docs`.`strata`.tiles_terrain\n"
+      "definition": "CREATE VIEW strata.tiles (\n  tileset COMMENT 'vector_basin',\n  tile_id COMMENT 'PMTiles tile id',\n  z COMMENT 'Zoom level',\n  x COMMENT 'Tile column from the west',\n  y COMMENT 'Tile row from the north',\n  tile COMMENT 'Gzip-compressed Mapbox vector tile',\n  tile_type COMMENT 'mvt, png or webp',\n  encoding COMMENT 'terrain-rgb for the terrain tiles (heights packed in the colour bytes, the mapbox encoding); NULL for every other tile')\nCOMMENT 'Every web tile of Strata in one view: the vector tiles (tiles_mvt), and the PNG and WebP raster tiles. Look a tile up by tile_id and tileset.'\nWITH SCHEMA COMPENSATION\nAS SELECT tileset, tile_id, z, x, y, tile, 'mvt' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.tiles_mvt\nUNION ALL\nSELECT tileset, tile_id, z, x, y, tile, 'png' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.tiles_png\nUNION ALL\nSELECT tileset, tile_id, z, x, y, tile, 'webp' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.tiles_webp\nUNION ALL\nSELECT tileset, tile_id, z, x, y, tile, 'png' AS tile_type, 'terrain-rgb' AS encoding FROM `geospatial_docs`.`strata`.tiles_terrain\nUNION ALL\nSELECT tileset, tile_id, z, x, y, tile, 'mvt' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.scale_tiles_mvt\nUNION ALL\nSELECT tileset, tile_id, z, x, y, tile, 'png' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.scale_tiles_png\nUNION ALL\nSELECT tileset, tile_id, z, x, y, tile, 'png' AS tile_type, 'terrain-rgb' AS encoding FROM `geospatial_docs`.`strata`.scale_tiles_terrain\nUNION ALL\nSELECT tileset, tile_id, z, x, y, tile, 'webp' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.scale_tiles_naip\nUNION ALL\nSELECT concat(tileset, '_', CAST(year AS STRING)) AS tileset, tile_id, z, x, y, tile, 'webp' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.scale_tiles_timelapse\n"
     },
     {
       "name": "tiles_mvt",
@@ -287,7 +287,7 @@
           "name": "layer",
           "type": "string",
           "nullable": true,
-          "comment": "The map layer the asset feeds: watersheds, federal_land, wells_tx, wells_nm, pipelines or roads."
+          "comment": "The source layer of the asset: watersheds, federal_land, padus_tx, nm_trust, tx_psf, tx_psf_minerals, ul_sections, wells_tx, wells_nm, pipelines, roads or emit_plumes. The land layers are drawn together as the map layer public_land."
         },
         {
           "name": "format",
@@ -329,7 +329,7 @@
           "name": "vertices_max",
           "type": "bigint",
           "nullable": true,
-          "comment": "The vertex count of the largest feature. From 50,000 vertices the feature is a complex polygon."
+          "comment": "The vertex count of the largest feature. Above 50,000 the feature is a complex polygon."
         },
         {
           "name": "parts_max",
@@ -560,7 +560,7 @@
       "name": "aoi_raster_stats_preset",
       "group": "lookup",
       "kind": "table",
-      "comment": "The aoi_raster_stats metrics of the two preset areas of interest, worked out once: hero (a lease on the Texas-New Mexico line, flat) and escarpment (the foot of the Delaware Mountains, with relief). One row for each area and metric: aoi_name, metric, value and unit. A plain table with no FILE column, so a lookup (Lakehouse//RT, an app) reads it directly.",
+      "comment": "The aoi_raster_stats metrics of the two preset areas of interest, worked out once: hero (a lease on the Texas-New Mexico line, flat) and escarpment (Lease B on the Pecos River breaks in Loving County, with relief). One row for each area and metric: aoi_name, metric, value and unit. A plain table with no FILE column, so a lookup (Lakehouse//RT, an app) reads it directly.",
       "columns": [
         {
           "name": "aoi_name",
@@ -888,7 +888,7 @@
       "name": "scale_screening",
       "group": "scale",
       "kind": "table",
-      "comment": "Every lease-sized cell (0.04 degrees a side) of the seven-county basin footprint, screened in one statement against the scale tier: wells by status and state, Overture buildings, storage tanks and places, pipeline, road and power line km, federal (BLM) and state (GLO) leases and their dissolved acres, RRC survey abstracts, the classes hit (of 8) and the rank over the footprint and over AOI-S (Loving and Ward).",
+      "comment": "Every lease-sized cell (0.04 degrees a side) of the seven-county basin footprint, screened in one statement against the silver layers of the scale tier (the silver_scale_* tables of the pipeline): wells by status and state, Overture buildings, storage tanks and places, pipeline, road and power line km, federal (BLM) and state (GLO) leases and their dissolved acres, RRC survey abstracts, the classes hit (of 8) and the rank over the footprint and over AOI-S (Loving and Ward).",
       "columns": [
         {
           "name": "cell_id",
@@ -1311,6 +1311,48 @@
           "comment": "What a NULL means, or a difference between two ways of measuring"
         },
         {
+          "name": "storage",
+          "type": "string",
+          "nullable": true,
+          "comment": "Where the bytes live: delta (a Delta table), volume (Volume files and tile archives) or lakebase (a synced Postgres copy)"
+        },
+        {
+          "name": "counts_rows",
+          "type": "bigint",
+          "nullable": true,
+          "comment": "1 when the object's rows are counted in the totals, 0 when its rows are held in another object (bronze, a copy, an intermediate, a pipeline log) or are tiles (a tile table's rows count as tiles). Bytes and files always count"
+        },
+        {
+          "name": "counts_tiles",
+          "type": "bigint",
+          "nullable": true,
+          "comment": "1 when the object's tiles are counted in the totals, 0 for a copy of a tile table (an archive of it, a Lakebase sync)"
+        },
+        {
+          "name": "counts_pixels",
+          "type": "bigint",
+          "nullable": true,
+          "comment": "1 when the pixels of the object's raster files are counted, 0 for a table (a FILE table names files a Volume object counts) and for a raster that is only a render"
+        },
+        {
+          "name": "copy_pixels",
+          "type": "bigint",
+          "nullable": true,
+          "comment": "Pixels of the object's raster files that are held again and not counted: a render of another raster, a warped sidecar of a mosaic, a COG copy of a file counted elsewhere. `pixels` is what is counted"
+        },
+        {
+          "name": "copy_of",
+          "type": "string",
+          "nullable": true,
+          "comment": "The dataset this object copies, renders or refines (its silver table, its Delta tile table, the table a Lakebase table syncs, the raster a render is made from; a comma list for a mosaic folder); NULL when it is a dataset itself"
+        },
+        {
+          "name": "rule",
+          "type": "string",
+          "nullable": true,
+          "comment": "The named rule that set counts_rows, counts_tiles and copy_of (dataset when none applies)"
+        },
+        {
           "name": "measured_at",
           "type": "timestamp",
           "nullable": true,
@@ -1331,7 +1373,7 @@
         {
           "name": "tileset",
           "type": "string",
-          "comment": "The tileset: vector_basin, contours, naip, hillshade, slope, terrain or viewshed"
+          "comment": "The tileset, by the name of its archive: any tileset of the tiles view (vector_basin, naip, hillshade, slope, terrain, viewshed, contours, the change, relief and band tilesets, change_aoi_s, naip_lease_a_<year>)"
         },
         {
           "name": "z",
@@ -1461,7 +1503,7 @@
     },
     {
       "name": "screen_aoi",
-      "comment": "Screens an area of interest across the Strata asset classes, one row for each metric: wells_total, wells_tx, wells_nm and wells by status (Active, Permitted, Shut-in, Plugged, Dry Hole, Cancelled, Unknown, with the Texas and New Mexico split in detail), pipeline_km, federal_land_pct (percent of the area on federal land), roads_km, watersheds_hu12 (HUC-12 watersheds the area touches, named in detail), gauges_in_watersheds and gauges_falling (stream gauges inside those watersheds whose trend is falling, named in detail), and the raster metrics slope_gt_10pct_acres, disturbed_acres, mean_slope_pct, min_elevation_m, max_elevation_m and mean_elevation_m. The area is repaired with st_makevalid. An area outside the data, an empty one or invalid WKT gives 0 for every metric. aoi_wkt is a WKT polygon in EPSG:4326. The two preset areas (hero and escarpment) skip the live raster read (about 15 s warm, 30 to 55 s cold): pass aoi_name, or the exact preset polygon. Example: SELECT * FROM screen_aoi('POLYGON((-103.86 31.98, -103.82 31.98, -103.82 32.02, -103.86 32.02, -103.86 31.98))', 'hero')",
+      "comment": "Screens an area of interest across the Strata asset classes, one row for each metric: wells_total, wells_tx, wells_nm and wells by status (Active, Permitted, Shut-in, Plugged, Dry Hole, Cancelled, Unknown, with the Texas and New Mexico split in detail), pipeline_km, federal_land_pct (percent of the area on federal land), roads_km, watersheds_hu12 (HUC-12 watersheds the area touches, named in detail), gauges_in_watersheds and gauges_falling (stream gauges inside those watersheds whose trend is falling, named in detail), public_land_pct (percent of the area on public and trust surface: federal land and the state and university trust land, split by owner in detail, with the share on State mineral estate under private surface noted apart), and the raster metrics slope_gt_10pct_acres, disturbed_acres, mean_slope_pct, min_elevation_m, max_elevation_m and mean_elevation_m. The area is repaired with st_makevalid. An area outside the data, an empty one or invalid WKT gives 0 for every metric. aoi_wkt is a WKT polygon in EPSG:4326. The two preset areas (hero and escarpment) skip the live raster read (about 15 s warm, 30 to 55 s cold): pass aoi_name, or the exact preset polygon. Example: SELECT * FROM screen_aoi('POLYGON((-103.86 31.98, -103.82 31.98, -103.82 32.02, -103.86 32.02, -103.86 31.98))', 'hero')",
       "params": [
         {
           "name": "aoi_wkt",
@@ -1561,7 +1603,7 @@
     },
     {
       "name": "steep_wells_by_watershed",
-      "comment": "The HUC-12 watersheds that have at least one falling stream gauge, with gauges_falling, the wells in each (wells_total), how many of them are on a slope of min_slope_pct percent or more (wells_steep, default 10) and the steepest slope among those wells. Filter wells_steep > 0 for the watersheds that have wells on steep slopes and gauges that are falling. The basin-wide answer: it takes no area. The slope of each well is read from the table wells_slope, so it answers in a few seconds. Example: SELECT * FROM steep_wells_by_watershed(10) WHERE wells_steep > 0",
+      "comment": "The HUC-12 watersheds that have at least one falling stream gauge and at least one well on a slope of min_slope_pct percent or more (default 10): the answer to which watersheds have wells on steep slopes and gauges that are falling. Every row has wells_steep of 1 or more, so the result needs no filter; a falling-gauge watershed with no steep well is not listed. Columns: gauges_falling, the wells in the watershed (wells_total), how many of them are on a slope of min_slope_pct or more (wells_steep) and the steepest slope among those wells (max_slope_pct). The basin-wide answer: it takes no area. The slope of each well is read from the table wells_slope, so it answers in a few seconds. Example: SELECT * FROM steep_wells_by_watershed(10)",
       "params": [
         {
           "name": "min_slope_pct",
@@ -1630,8 +1672,47 @@
       ]
     },
     {
+      "name": "raster_values_at_points",
+      "comment": "The value of a raster at each of an array of points. raster_kind is dem (elevation in m), slope (percent grade), nlcd (land cover class) or naip. points is one JSON string of an array of id, lon and lat objects (EPSG:4326): to_json(collect_list(struct(well_id AS id, st_x(geom) AS lon, st_y(geom) AS lat))). Returns one row for each point: its id, value (the raster value there, NULL for a point outside the raster) and read_pixel_m (the pixel size in metres the raster was read at). The raster is read inside the function, so call it once with all the points in the one array, never once for each point or each row (build the one string in a scalar subquery, not a literal). With exact false (the default) it is one fast read over the box of the points, at a coarser pixel size when the box is large: use it over many points to shortlist, never to report a value. With exact true it reads the raster's own pixel size cell by cell, about a second for each 0.2-degree cell that holds a point: use it for a short list of points (30 or fewer), to get their exact values. A point that no raster of that kind covers has a NULL value, or no row at all when its whole group (with exact true, its 0.2-degree cell) is outside the raster. Example: SELECT * FROM raster_values_at_points('dem', '[{\"id\":\"a\",\"lon\":-103.84,\"lat\":31.90}]', true)",
+      "params": [
+        {
+          "name": "raster_kind",
+          "type": "string",
+          "comment": "The raster kind: dem (elevation, m), slope (percent grade), nlcd (land cover class) or naip (aerial image)"
+        },
+        {
+          "name": "points",
+          "type": "string",
+          "comment": "The points as one JSON array: to_json(collect_list(struct(<key> AS id, <lon> AS lon, <lat> AS lat))), longitude and latitude in EPSG:4326"
+        },
+        {
+          "name": "exact",
+          "type": "boolean",
+          "comment": "false: one fast read over the box of all the points, coarser when the box is large. true: the raster's own pixel size, read cell by cell (0.2 degrees), for a short list of points"
+        }
+      ],
+      "returns": "TABLE",
+      "returns_columns": [
+        {
+          "name": "id",
+          "type": "string"
+        },
+        {
+          "name": "value",
+          "type": "double"
+        },
+        {
+          "name": "read_pixel_m",
+          "type": "double"
+        }
+      ],
+      "engines": [
+        "dbsql"
+      ]
+    },
+    {
       "name": "scale_screened",
-      "comment": "The top n lease-sized cells of an area from the precomputed scale screening (scale_screening), best first: most asset classes hit, then most active wells, then most pipeline km. Example: SELECT * FROM scale_screened('aoi_s', 10)",
+      "comment": "The top n lease-sized cells of an area from the precomputed scale screening (scale_screening, made from the silver_scale_* tables of the pipeline), best first: most asset classes hit, then most active wells, then most pipeline km. Example: SELECT * FROM scale_screened('aoi_s', 10)",
       "params": [
         {
           "name": "aoi",
@@ -1739,43 +1820,119 @@
   "archives": [
     {
       "name": "change.pmtiles",
-      "bytes": 850038
+      "bytes": 4643473
     },
     {
       "name": "change_aoi_s.pmtiles",
       "bytes": 20569482
     },
     {
+      "name": "cir_2012.pmtiles",
+      "bytes": 8770444
+    },
+    {
+      "name": "cir_2024.pmtiles",
+      "bytes": 6948034
+    },
+    {
       "name": "contours.pmtiles",
-      "bytes": 11593459
+      "bytes": 10263634
     },
     {
       "name": "hillshade.pmtiles",
       "bytes": 21326652
     },
     {
+      "name": "lrm.pmtiles",
+      "bytes": 8352509
+    },
+    {
+      "name": "lrm_naip.pmtiles",
+      "bytes": 9328379
+    },
+    {
       "name": "naip.pmtiles",
-      "bytes": 26120446
+      "bytes": 97206924
     },
     {
       "name": "naip_2012.pmtiles",
       "bytes": 28053970
     },
     {
+      "name": "naip_aoi_s.pmtiles",
+      "bytes": 2595828731
+    },
+    {
+      "name": "naip_lease_a_2012.pmtiles",
+      "bytes": 7502125
+    },
+    {
+      "name": "naip_lease_a_2014.pmtiles",
+      "bytes": 6371541
+    },
+    {
+      "name": "naip_lease_a_2016.pmtiles",
+      "bytes": 5145890
+    },
+    {
+      "name": "naip_lease_a_2018.pmtiles",
+      "bytes": 7492231
+    },
+    {
+      "name": "naip_lease_a_2020.pmtiles",
+      "bytes": 5958931
+    },
+    {
+      "name": "naip_lease_a_2022.pmtiles",
+      "bytes": 5959340
+    },
+    {
+      "name": "naip_lease_a_2024.pmtiles",
+      "bytes": 4839578
+    },
+    {
+      "name": "ndvi_2012.pmtiles",
+      "bytes": 6978330
+    },
+    {
+      "name": "ndvi_2024.pmtiles",
+      "bytes": 5847568
+    },
+    {
+      "name": "relief.pmtiles",
+      "bytes": 4437733
+    },
+    {
+      "name": "relief_basin.pmtiles",
+      "bytes": 2316616
+    },
+    {
+      "name": "relief_naip.pmtiles",
+      "bytes": 15363914
+    },
+    {
       "name": "slope.pmtiles",
       "bytes": 146113567
     },
     {
+      "name": "slope_aoi_s.pmtiles",
+      "bytes": 22550082
+    },
+    {
       "name": "terrain.pmtiles",
-      "bytes": 30768236
+      "bytes": 21898554
+    },
+    {
+      "name": "terrain_aoi_s.pmtiles",
+      "bytes": 34536482
     },
     {
       "name": "vector_basin.pmtiles",
-      "bytes": 118795096
+      "bytes": 129399394
     },
     {
       "name": "viewshed.pmtiles",
-      "bytes": 166492
+      "bytes": 178496
     }
   ],
   "tileset_formats": {
@@ -1784,10 +1941,30 @@
     "contours": "mvt",
     "slope": "png",
     "viewshed": "png",
+    "cir_2012": "webp",
     "naip": "webp",
+    "cir_2024": "webp",
     "naip_2012": "webp",
+    "ndvi_2024": "webp",
+    "lrm_naip": "webp",
+    "ndvi_2012": "webp",
+    "lrm": "webp",
+    "relief": "webp",
+    "relief_basin": "webp",
+    "relief_naip": "webp",
     "hillshade": "webp",
-    "terrain": "png"
+    "terrain": "png",
+    "change_aoi_s": "mvt",
+    "slope_aoi_s": "png",
+    "terrain_aoi_s": "png",
+    "naip_aoi_s": "webp",
+    "naip_lease_a_2018": "webp",
+    "naip_lease_a_2020": "webp",
+    "naip_lease_a_2014": "webp",
+    "naip_lease_a_2016": "webp",
+    "naip_lease_a_2022": "webp",
+    "naip_lease_a_2012": "webp",
+    "naip_lease_a_2024": "webp"
   },
   "lakebase": {
     "schema": "public",

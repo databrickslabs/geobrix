@@ -555,7 +555,7 @@ eng-serving:
     sentence: "Each engine reads the tables and functions that suit it, from one governed schema."
     side: databricks
     icon: engines
-    facts: [{ v: "19", l: "tables and views" }, { v: "8", l: "functions" }, { v: "10", l: "tile archives" }]
+    facts: [{ v: "19", l: "tables and views" }, { v: "9", l: "functions" }, { v: "29", l: "tile archives" }]
     docs: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
   claims:
     - text: Lakehouse//RT is in Public Preview. It is a serverless SQL warehouse type built for low-latency, high-concurrency workloads.
@@ -570,7 +570,7 @@ architecture-serving:
     sentence: "Lakehouse//RT serves keyed lookups, a warehouse serves reports and scale, and Lakebase serves saved areas."
     side: databricks
     icon: engines
-    facts: [{ v: "3", l: "engines" }, { v: "8", l: "functions" }, { v: "5", l: "Postgres tables" }]
+    facts: [{ v: "3", l: "engines" }, { v: "9", l: "functions" }, { v: "5", l: "Postgres tables" }]
     docs: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
 
 architecture-pipeline:

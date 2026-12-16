@@ -18,7 +18,17 @@ SELECT tileset, tile_id, z, x, y, tile, 'png' AS tile_type, CAST(NULL AS STRING)
 UNION ALL
 SELECT tileset, tile_id, z, x, y, tile, 'webp' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.tiles_webp
 UNION ALL
-SELECT tileset, tile_id, z, x, y, tile, 'png' AS tile_type, 'terrain-rgb' AS encoding FROM `geospatial_docs`.`strata`.tiles_terrain;
+SELECT tileset, tile_id, z, x, y, tile, 'png' AS tile_type, 'terrain-rgb' AS encoding FROM `geospatial_docs`.`strata`.tiles_terrain
+UNION ALL
+SELECT tileset, tile_id, z, x, y, tile, 'mvt' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.scale_tiles_mvt
+UNION ALL
+SELECT tileset, tile_id, z, x, y, tile, 'png' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.scale_tiles_png
+UNION ALL
+SELECT tileset, tile_id, z, x, y, tile, 'png' AS tile_type, 'terrain-rgb' AS encoding FROM `geospatial_docs`.`strata`.scale_tiles_terrain
+UNION ALL
+SELECT tileset, tile_id, z, x, y, tile, 'webp' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.scale_tiles_naip
+UNION ALL
+SELECT concat(tileset, '_', CAST(year AS STRING)) AS tileset, tile_id, z, x, y, tile, 'webp' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.scale_tiles_timelapse;
 -- strata:end
 
 -- strata:snippet [table-tiles_mvt]
@@ -285,6 +295,13 @@ CREATE TABLE geospatial_docs.strata.scale_stats (
   tiles BIGINT,
   source STRING,
   note STRING,
+  storage STRING,
+  counts_rows BIGINT,
+  counts_tiles BIGINT,
+  counts_pixels BIGINT,
+  copy_pixels BIGINT,
+  copy_of STRING,
+  rule STRING,
   measured_at TIMESTAMP
 );
 -- strata:end
@@ -324,6 +341,11 @@ CREATE FUNCTION geospatial_docs.strata.aoi_raster_stats(aoi_wkt STRING)
 RETURNS TABLE (metric STRING, value DOUBLE, unit STRING);
 -- strata:end
 
+-- strata:snippet [function-raster_values_at_points]
+CREATE FUNCTION geospatial_docs.strata.raster_values_at_points(raster_kind STRING, points STRING, exact BOOLEAN)
+RETURNS TABLE (id STRING, value DOUBLE, read_pixel_m DOUBLE);
+-- strata:end
+
 -- strata:snippet [function-scale_screened]
 CREATE FUNCTION geospatial_docs.strata.scale_screened(aoi STRING, n INT)
 RETURNS TABLE (cell_id STRING, county STRING, state STRING, west DOUBLE, south DOUBLE, east DOUBLE, north DOUBLE, classes_hit INT, wells BIGINT, wells_active BIGINT, wells_permitted BIGINT, buildings BIGINT, storage_tanks BIGINT, pipeline_km DOUBLE, roads_km DOUBLE, powerline_km DOUBLE, blm_leases BIGINT, glo_leases BIGINT, blm_lease_acres DOUBLE, rank INT, cell_wkt STRING);
@@ -357,14 +379,33 @@ CREATE TABLE IF NOT EXISTS public.annotation (id serial PRIMARY KEY, aoi_id int 
 
 -- strata:snippet [archives]
 -- /Volumes/geospatial_docs/strata/data/tiles
---   change.pmtiles  850,038 bytes
+--   change.pmtiles  4,643,473 bytes
 --   change_aoi_s.pmtiles  20,569,482 bytes
---   contours.pmtiles  11,593,459 bytes
+--   cir_2012.pmtiles  8,770,444 bytes
+--   cir_2024.pmtiles  6,948,034 bytes
+--   contours.pmtiles  10,263,634 bytes
 --   hillshade.pmtiles  21,326,652 bytes
---   naip.pmtiles  26,120,446 bytes
+--   lrm.pmtiles  8,352,509 bytes
+--   lrm_naip.pmtiles  9,328,379 bytes
+--   naip.pmtiles  97,206,924 bytes
 --   naip_2012.pmtiles  28,053,970 bytes
+--   naip_aoi_s.pmtiles  2,595,828,731 bytes
+--   naip_lease_a_2012.pmtiles  7,502,125 bytes
+--   naip_lease_a_2014.pmtiles  6,371,541 bytes
+--   naip_lease_a_2016.pmtiles  5,145,890 bytes
+--   naip_lease_a_2018.pmtiles  7,492,231 bytes
+--   naip_lease_a_2020.pmtiles  5,958,931 bytes
+--   naip_lease_a_2022.pmtiles  5,959,340 bytes
+--   naip_lease_a_2024.pmtiles  4,839,578 bytes
+--   ndvi_2012.pmtiles  6,978,330 bytes
+--   ndvi_2024.pmtiles  5,847,568 bytes
+--   relief.pmtiles  4,437,733 bytes
+--   relief_basin.pmtiles  2,316,616 bytes
+--   relief_naip.pmtiles  15,363,914 bytes
 --   slope.pmtiles  146,113,567 bytes
---   terrain.pmtiles  30,768,236 bytes
---   vector_basin.pmtiles  118,795,096 bytes
---   viewshed.pmtiles  166,492 bytes
+--   slope_aoi_s.pmtiles  22,550,082 bytes
+--   terrain.pmtiles  21,898,554 bytes
+--   terrain_aoi_s.pmtiles  34,536,482 bytes
+--   vector_basin.pmtiles  129,399,394 bytes
+--   viewshed.pmtiles  178,496 bytes
 -- strata:end

@@ -32,6 +32,7 @@ from verify.probes import Check
 VERSION = 1
 MAX_KEPT = 3  # per step
 MIN_KEPT = 2  # the survivors of a step are asked until this many are kept
+STEP_FLOOR = 4  # asks every step may make before the others share what is left: up to 2 recommendation asks and 2 asks of suggestions
 DRAW_EXTRA = 2  # asks beyond MIN_KEPT, made while none of the kept questions draws on the map
 MAX_PROMPTS = 3  # recommendation asks per step: the steered wording, then two others
 ENOUGH = 3  # the recommendation is not asked again once this many suggestions have passed the checks that need no ask
@@ -788,6 +789,11 @@ def repeat_of(question, validated=None):
     return best
 
 
+def same_meaning(a, b):
+    """Whether two questions repeat each other by their words (the rule of `repeat_of`, read in both directions: the shorter is contained in the longer)."""
+    return bool(repeat_of(a, {"b": b}) or repeat_of(b, {"a": a}))
+
+
 def figures_in(question, figures=None):
     """The keys of the figures the question asks for: all the words of one group of the figure are in it."""
     text = question.lower()
@@ -1182,7 +1188,9 @@ def vet_step(api, step_id, step, pace=lambda: None, now=lambda: datetime.now(tim
                 out.append(fixed)
         return out, drop
 
-    for words in wordings[:MAX_PROMPTS]:
+    # the asks for suggestions leave MIN_KEPT of the step's asks for the suggestions themselves (a floor of 4 is 2 and 2)
+    rec_limit = MAX_PROMPTS if max_calls is None else max(1, min(MAX_PROMPTS, max_calls - MIN_KEPT))
+    for words in wordings[:rec_limit]:
         if not can_ask():
             break
         pace()
@@ -1231,16 +1239,23 @@ def vet_step(api, step_id, step, pace=lambda: None, now=lambda: datetime.now(tim
             dropped.append({"question": q, "reason": why})
             continue
         role = draws_role(answer)
-        vetted.append(
-            {
-                "question": q,
-                "seconds": round(float(answer.get("seconds") or 0), 1),
-                "rows": result.total,
-                "draws": role is not None,
-                "role": role,
-                "demoted": shown_verdict(q, step.get("answers")) == "demote",
-            }
-        )
+        item = {
+            "question": q,
+            "seconds": round(float(answer.get("seconds") or 0), 1),
+            "rows": result.total,
+            "draws": role is not None,
+            "role": role,
+            "demoted": shown_verdict(q, step.get("answers")) == "demote",
+        }
+        twin = next((v for v in vetted if same_meaning(q, v["question"])), None)
+        if twin is not None:
+            # the same question in other words, within the step: the one that draws is kept, else the one with more rows; the next survivor is asked
+            if (item["draws"], item["rows"]) <= (twin["draws"], twin["rows"]):
+                dropped.append({"question": q, "reason": "repeat of kept question"})
+                continue
+            vetted.remove(twin)
+            dropped.append({"question": twin["question"], "reason": "repeat of kept question"})
+        vetted.append(item)
     entry = {
         "prompt": prompt,
         "layers": list(step["layers"]),
@@ -1273,6 +1288,10 @@ def drop_counts(entry):
     return counts
 
 
+# What the dock shows where a step has none kept, for the steps whose line says so (the app's curated Suggestions stand in).
+NONE_KEPT_NOTES = {"tel-replay": " The dock shows the curated gauge questions there."}
+
+
 def step_check(step_id, entry, error):
     """The pre-show row of a step: `kept N of M (dropped: repeats r, off-map o, vague v, ...)`, green with a question kept, amber without. Never red."""
     name = f"genie_recommends {step_id}"
@@ -1285,7 +1304,7 @@ def step_check(step_id, entry, error):
     rest = "; ".join(x for x in (f"dropped: {dropped}" if dropped else "", f"not asked {entry['unasked']}" if entry.get("unasked") else "") if x)
     line = f"kept {len(vetted)} of {entry['suggested']}" + (f" ({rest})" if rest else "")
     if not vetted:
-        return Check(name, "warn", line)
+        return Check(name, "warn", line + NONE_KEPT_NOTES.get(step_id, ""))
     p50 = int(statistics.median(v["seconds"] for v in vetted) + 0.5)  # half up
     return Check(name, "ok", f"{line}; {sum(v['draws'] for v in vetted)} draw, p50 {p50} s")
 
@@ -1357,7 +1376,10 @@ def run_recommends(w, cfg, steps=None, api=None, store=None, sleep=time.sleep, p
                     entry, error, n, secs = None, BUDGET_SPENT, 0, 0.0
                 else:
                     # each step gets an equal share of the asks and of the time that are left, so a slow step cannot starve the ones after it
-                    share = max(1, calls_left // (len(steps) - i))
+                    # every step keeps its floor; what is over the floors is shared equally (with the floors over the cap it is what is left, equally)
+                    left = len(steps) - i
+                    spare = calls_left - STEP_FLOOR * left
+                    share = STEP_FLOOR + spare // left if spare >= 0 else max(1, calls_left // left)
                     started_at = clock()
                     seconds_share = max(0.0, max_seconds - (started_at - t0)) / (len(steps) - i)
                     entry, error, n, secs = vet_step(
@@ -1369,16 +1391,17 @@ def run_recommends(w, cfg, steps=None, api=None, store=None, sleep=time.sleep, p
             if entry:
                 entries[sid] = entry
             results.append((sid, entry, error))
+        floor_note = f"; the floor of {STEP_FLOOR} asks a step for {len(steps)} steps is over the cap of {max_calls}, so the later steps got what was left" if STEP_FLOOR * len(steps) > max_calls else ""
         dedupe_across(entries, config)  # one question in the vetted set of one step only: the rows count what is left
         rows += [step_check(sid, entry, error) for sid, entry, error in results]
         if entries:
             try:
                 store.write(path, merged(store.read(path), space_id, entries, now))
-                rows.append(Check("genie_recommends", "ok", f"{asks} asks, {int(round(seconds))} s, written to {path}"))
+                rows.append(Check("genie_recommends", "ok", f"{asks} asks, {int(round(seconds))} s, written to {path}{floor_note}"))
             except Exception as exc:  # noqa: BLE001
-                rows.append(Check("genie_recommends", "warn", f"{asks} asks, {int(round(seconds))} s, could not write {path}: {_err(exc)}"))
+                rows.append(Check("genie_recommends", "warn", f"{asks} asks, {int(round(seconds))} s, could not write {path}: {_err(exc)}{floor_note}"))
         else:
-            rows.append(Check("genie_recommends", "warn", f"{asks} asks, {int(round(seconds))} s, nothing to write: the app keeps its own suggestions"))
+            rows.append(Check("genie_recommends", "warn", f"{asks} asks, {int(round(seconds))} s, nothing to write: the app keeps its own suggestions{floor_note}"))
     except Exception as exc:  # noqa: BLE001 - the feature is optional
         why = f"the space could not be asked: {_err(exc)}"
         rows = [Check(f"genie_recommends {sid}", "warn", why) for sid in steps] + [Check("genie_recommends", "warn", f"nothing written: {why}")]

@@ -1080,6 +1080,87 @@ def test_the_time_a_step_does_not_use_goes_to_the_steps_after_it():
     assert per_step["tel-replay"] >= 1 and all(per_step[sid] == 3 for sid in gr.RECOMMEND_STEPS if sid != "tel-replay"), per_step
 
 
+FILES = "Which NAIP imagery files cover Lease A and what are their vintages?"
+AERIAL = "Which aerial imagery rasters cover Lease A and what are their vintages and resolutions?"
+THIRD = "How many pipelines are on Lease A?"
+
+
+def test_two_near_identical_questions_of_a_step_keep_the_one_with_more_rows_and_the_next_survivor_is_asked():
+    assert gr.same_meaning(AERIAL, FILES) and gr.same_meaning(FILES, AERIAL)  # the same similarity tables as the repeat of a validated question
+    assert not gr.same_meaning(FILES, THIRD)
+    answers = {FILES: "reg-zoom_q2_six", AERIAL: "reg-zoom_q2", THIRD: "agent-genie_q1"}  # 6 rows, 21 rows, 1 row; none draws
+    rows, api, store = _pool_run({"ras-micro": [[FILES, AERIAL, THIRD]]}, steps=["ras-micro"], answers=answers)
+    entry = store.doc["steps"]["ras-micro"]
+    assert asked_questions(api) == [FILES, AERIAL, THIRD]
+    assert [v["question"] for v in entry["vetted"]] == [AERIAL, THIRD]
+    assert {"question": FILES, "reason": "repeat of kept question"} in entry["dropped"]
+    assert by_name(rows)["genie_recommends ras-micro"].detail.startswith("kept 2 of 3 (dropped: repeats 1)")
+
+
+def test_of_two_near_identical_questions_the_one_that_draws_is_kept_whatever_the_rows():
+    answers = {FILES: "tel-replay_q1", AERIAL: "reg-zoom_q2", THIRD: "agent-genie_q1"}  # FILES draws (4 rows); AERIAL has 21 rows and does not
+    rows, api, store = _pool_run({"ras-micro": [[FILES, AERIAL, THIRD]]}, steps=["ras-micro"], answers=answers)
+    entry = store.doc["steps"]["ras-micro"]
+    assert [v["question"] for v in entry["vetted"]] == [FILES, THIRD] and entry["vetted"][0]["draws"]
+    assert {"question": AERIAL, "reason": "repeat of kept question"} in entry["dropped"]
+    # a later one that draws replaces an earlier one that does not
+    answers = {FILES: "reg-zoom_q2", AERIAL: "tel-replay_q1", THIRD: "agent-genie_q1"}
+    _, _, store = _pool_run({"ras-micro": [[FILES, AERIAL, THIRD]]}, steps=["ras-micro"], answers=answers)
+    assert [v["question"] for v in store.doc["steps"]["ras-micro"]["vetted"]][0] == AERIAL
+
+
+def _many(step_ix, n=7):
+    """`n` questions that fit any step, each one about wells, gauges and nothing the others repeat."""
+    return [f"Which wells and gauges have operator number {step_ix}{i}?" for i in range(n)]
+
+
+def _floor_run(max_calls=None, steps=None, **kw):
+    steps = steps or list(gr.RECOMMEND_STEPS)
+    questions = {sid: _many(i) for i, sid in enumerate(steps)}
+    answers = {q: "agent-genie_A_1" for qs in questions.values() for q in qs}  # a clarification: every ask is dropped, so a step spends all it may
+    now = [0.0]
+    api = TimedGenie({sid: [qs] for sid, qs in questions.items()}, {**ANSWERS, **answers}, now, 20)
+    extra = {} if max_calls is None else {"max_calls": max_calls}
+    rows = gr.run_recommends(None, CFG, steps=steps, api=api, store=MemStore(), sleep=lambda s: None, now=NOW, clock=lambda: now[0], **extra, **kw)
+    return rows, api
+
+
+def test_every_step_has_a_floor_of_four_asks_with_the_genie_step_first():
+    assert gr.STEP_FLOOR == 4
+    rows, api = _floor_run()
+    per_step = Counter()
+    sid_of = {q: sid for i, sid in enumerate(gr.RECOMMEND_STEPS) for q in _many(i)}
+    for c in api.asked:
+        per_step[PROMPTS.get(c) or sid_of[c]] += 1
+    assert set(per_step) == set(gr.RECOMMEND_STEPS) and min(per_step.values()) >= gr.STEP_FLOOR and sum(per_step.values()) <= 30, per_step
+    assert PROMPTS[api.asked[0]] == "agent-genie"
+    assert "floor" not in by_name(rows)["genie_recommends"].detail
+
+
+def test_a_step_asks_for_suggestions_twice_at_most_and_keeps_two_asks_of_its_floor_for_the_suggestions():
+    ok = ["How many wells are on Lease A?", "How many pipelines are on Lease A?"]
+    answers = {q: "tel-replay_q1" for q in ok}
+    # two suggestions in each of the first asks: the third ask for suggestions is not made, as two of the four asks are for the suggestions
+    rows, api, store = _pool_run({"ras-change": [[ok[0]], [ok[1]], ["How long are the roads on Lease A?"]]}, answers=answers, max_calls=4)
+    assert len([c for c in api.asked if c in PROMPTS]) == 2 and asked_questions(api) == ok
+    assert [v["question"] for v in store.doc["steps"]["ras-change"]["vetted"]] == ok
+
+
+def test_a_floor_that_does_not_fit_the_cap_is_said_in_the_summary_line_and_no_step_is_skipped_silently():
+    rows, api = _floor_run(max_calls=18)  # 5 steps x 4 = 20 asks
+    summary = by_name(rows)["genie_recommends"].detail
+    assert "floor of 4 asks a step for 5 steps is over the cap of 18" in summary
+    assert set(PROMPTS[c] for c in api.asked if c in PROMPTS) == set(gr.RECOMMEND_STEPS)  # every step still asked
+    assert all(r.name == "genie_recommends" or r.status in ("ok", "warn") for r in rows)
+
+
+def test_a_step_with_nothing_kept_on_the_gauges_says_the_dock_shows_the_curated_gauge_questions():
+    rows, _, _ = _pool_run({"tel-replay": [["Which stream gauges are falling right now?", "Which stream gauges are falling and in which watershed?"]] * 3}, steps=["tel-replay"])
+    assert by_name(rows)["genie_recommends tel-replay"].detail.endswith(" The dock shows the curated gauge questions there.")
+    rows, _, _ = _pool_run({"ras-change": [[OFF_B, OFF_A, REPEAT]] * 3})
+    assert "curated" not in by_name(rows)["genie_recommends ras-change"].detail
+
+
 def test_the_line_of_a_step_counts_what_was_dropped_and_why():
     rows, _, _ = _pool_run({"ras-change": [[OFF_B, OFF_A, REPEAT, "How many new pads are near the line?"]] * 3})
     r = by_name(rows)["genie_recommends ras-change"]

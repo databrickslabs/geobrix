@@ -85,8 +85,11 @@ test("a single place does not take the camera past z14", async ({ page }) => {
 
 test("an earlier answer shown again from the dock is fitted again", async ({ page }) => {
   await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false, query: "e2e=1" });
+  const opened = await camera(page);
   await page.locator('button[data-question="q12"]').click();
   await expect.poll(() => attr(page, "data-answer-places")).toBe("10");
+  // the fit starts a moment after the answer lands: wait for the camera to leave the step's view, then to rest
+  await expect.poll(async () => Math.abs((await camera(page)).zoom - opened.zoom), { timeout: 15000 }).toBeGreaterThan(0.3);
   await expect.poll(async () => (await camera(page)).moving, { timeout: 15000 }).toBe(false);
   const first = await camera(page);
   await page.locator('button[data-question="q1"]').click();

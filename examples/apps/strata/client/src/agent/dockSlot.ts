@@ -19,12 +19,13 @@ export interface Want {
   bottom: number;
 }
 
-/** Where the dock goes: its left and width, how far above the stage's bottom it sits, and the tallest it may be there. */
+/** Where the dock goes: its left and width, how far above the stage's bottom it sits, and the tallest it may be there. `top` is set only where the presenter has moved it (dockPlace.ts): it is then placed by its top. */
 export interface Slot {
   left: number;
   width: number;
   bottom: number;
   height: number;
+  top?: number;
 }
 
 /** The room kept to the stage's edges, and between the dock and anything beside it. */

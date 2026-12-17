@@ -4,6 +4,7 @@
 import type { Bounds } from "../map/answerPlaces";
 import type { Padding } from "../map/controller";
 import { LAYER_LABELS } from "../map/layers";
+import { avoidDock } from "./dockPlace";
 
 /** The note holds about this many words, the polygon and the layer titles included. */
 export const NOTE_WORDS = 60;
@@ -68,18 +69,18 @@ export function askedElsewhere(on: AskedOn | null, stepId: string, now: Bounds |
 }
 
 /**
- * The part of the map the open dock covers, as a padding for `viewBounds`: the strip from the dock's top edge to the bottom of the stage. The box the question is asked
- * about is what is left above it. No open dock (or no stage) covers nothing.
+ * The part of the map the open dock covers, as a padding for `viewBounds`: the strip on whichever side the dock is (its real rectangle, wherever the presenter has moved
+ * it). The box the question is asked about is what is left. No open dock (or no stage) covers nothing.
  */
 export function dockStrip(el: Element | null): Padding {
   const none: Padding = { top: 0, right: 0, bottom: 0, left: 0 };
   const stage = el?.closest(".stage-host");
   if (!stage) return none;
   const box = stage.getBoundingClientRect();
-  let bottom = 0;
+  let pad = none;
   for (const d of stage.querySelectorAll('.genie-dock[data-state="open"]')) {
     const r = d.getBoundingClientRect();
-    if (r.height > 0) bottom = Math.max(bottom, box.bottom - r.top);
+    if (r.height > 0) pad = avoidDock({ width: box.width, height: box.height }, pad, { left: r.left - box.left, top: r.top - box.top, width: r.width, height: r.height }, 0);
   }
-  return { ...none, bottom };
+  return pad;
 }

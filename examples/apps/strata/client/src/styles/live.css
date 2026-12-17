@@ -139,6 +139,11 @@
 .genie-dock { position: absolute; z-index: 4; left: 50%; bottom: calc(var(--space-5) + 22px); width: 380px; transform: translateX(-50%); color: var(--text); pointer-events: auto; }
 .genie-dock[data-state="open"] { width: 640px; max-height: 55%; display: flex; flex-direction: column; box-sizing: border-box; border-radius: 14px; border: 1px solid var(--border-strong); border-top: 3px solid var(--accent-text); background: color-mix(in srgb, var(--panel) 97%, transparent); box-shadow: 0 14px 40px rgba(0, 0, 0, .35); overflow: hidden; }
 .genie-head { flex: none; display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--border); }
+.genie-grip { flex: none; display: flex; align-items: center; padding: 4px; margin: -4px; border-radius: 8px; }
+.genie-head[data-draggable] { cursor: grab; touch-action: none; user-select: none; }
+.genie-head[data-draggable]:active { cursor: grabbing; }
+.genie-head[data-draggable] .btn-icon, .genie-head[data-draggable] .chip { cursor: pointer; }
+.genie-grip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .genie-names { flex: 1; min-width: 0; }
 .genie-name { margin: 0; font-weight: 700; font-size: var(--fs-3); }
 .genie-sub { margin: 0; color: var(--text-muted); font-size: var(--fs-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

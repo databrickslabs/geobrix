@@ -94,6 +94,18 @@ describe("the strip the open dock covers", () => {
     expect(dockStrip(stage('<section class="genie-dock" data-state="open"></section>'))).toEqual({ top: 0, right: 0, bottom: 420, left: 0 });
     document.body.innerHTML = "";
   });
+  test("follows the dock to the left, the right or the top of the stage", () => {
+    const place = (l: number, t: number, w: number, h: number) => {
+      document.body.innerHTML = `<main class="stage-host"><div class="map-canvas"></div><section class="genie-dock" data-state="open"></section></main>`;
+      (document.querySelector(".stage-host") as HTMLElement).getBoundingClientRect = () => ({ left: 0, right: 1280, width: 1280, top: 0, bottom: 720, height: 720, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+      (document.querySelector(".genie-dock") as HTMLElement).getBoundingClientRect = () => ({ left: l, right: l + w, width: w, top: t, bottom: t + h, height: h, x: l, y: t, toJSON: () => ({}) }) as DOMRect;
+      return dockStrip(document.querySelector(".map-canvas"));
+    };
+    expect(place(0, 60, 380, 600)).toEqual({ top: 0, right: 0, bottom: 0, left: 380 });
+    expect(place(900, 60, 380, 600)).toEqual({ top: 0, right: 380, bottom: 0, left: 0 });
+    expect(place(300, 0, 680, 300)).toEqual({ top: 300, right: 0, bottom: 0, left: 0 });
+    document.body.innerHTML = "";
+  });
   test("is nothing for the minimized pill, with no dock, and with no stage", () => {
     expect(dockStrip(stage('<section class="genie-dock" data-state="min"></section>')).bottom).toBe(0);
     expect(dockStrip(stage("")).bottom).toBe(0);

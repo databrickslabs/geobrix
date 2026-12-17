@@ -1,12 +1,13 @@
 // The Genie Agent, docked in the map as in most map apps: a pill at the bottom of every step with the map in view, open by itself on the Agent topic's Genie
 // step. `/` or a click opens it; – and × minimize it, and nothing is lost. It is placed in the room the caption, the legend and the map's switch leave
 // (dockSlot.ts), read from their boxes after every render and on a resize.
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Bounds } from "../map/answerPlaces";
 import type { askGenie } from "../queries/genie";
 import type { OnMap } from "./answerOnMap";
-import { dockSlot, openWant, PILL, type Box, type Slot } from "./dockSlot";
+import { clampRect, dockPlace, fromPlace, nudge, toPlace } from "./dockPlace";
+import { dockSlot, dockWidth, openWant, PILL, type Box, type Slot } from "./dockSlot";
 import { GenieConversation } from "./GenieConversation";
 import { genieDock, isOpen } from "./genieDockStore";
 import { prefetchRecommends } from "./recommends";
@@ -50,6 +51,8 @@ function boxesIn(host: HTMLElement, own: HTMLElement): Box[] {
 export function GenieDock({ stepId, request, title, visible, onMap = null, outside = 0, onFly, viewBounds, layers, defaultLayers, answers, ask }: GenieDockProps) {
   const s = useSyncExternalStore(genieDock.subscribe, genieDock.get);
   const open = isOpen(s, stepId, request);
+  // Where the presenter has moved the open dock (a fraction of the stage), if they have: the pill is always in its default slot.
+  const place = useSyncExternalStore(dockPlace.subscribe, dockPlace.get);
   const root = useRef<HTMLElement>(null);
   const pill = useRef<HTMLButtonElement>(null);
   const [slot, setSlot] = useState<Slot | null>(null);
@@ -63,8 +66,16 @@ export function GenieDock({ stepId, request, title, visible, onMap = null, outsi
     if (!el || !host) return;
     const h = host.getBoundingClientRect();
     const stage = { width: h.width, height: h.height };
-    const next = dockSlot(stage, open ? openWant(stage) : PILL, boxesIn(host, el));
-    setSlot((prev) => (prev && prev.left === next.left && prev.width === next.width && prev.bottom === next.bottom && prev.height === next.height ? prev : next));
+    let next: Slot;
+    if (open && place) {
+      // Moved by the presenter: placed by its top, clamped to the stage at the size it has now (so a resize, or a taller answer, brings it back inside).
+      const want = openWant(stage);
+      const width = Math.min(dockWidth(stage.width), stage.width);
+      const height = Math.min(el.getBoundingClientRect().height || want.height, want.height);
+      const at = clampRect({ ...fromPlace(place, stage), width, height }, stage);
+      next = { left: at.left, top: at.top, width, bottom: 0, height: want.height };
+    } else next = dockSlot(stage, open ? openWant(stage) : PILL, boxesIn(host, el));
+    setSlot((prev) => (prev && prev.left === next.left && prev.width === next.width && prev.bottom === next.bottom && prev.height === next.height && prev.top === next.top ? prev : next));
   };
   const measureRef = useRef(measure);
   measureRef.current = measure;
@@ -112,7 +123,10 @@ export function GenieDock({ stepId, request, title, visible, onMap = null, outsi
   useLayoutEffect(() => {
     const host = root.current?.closest<HTMLElement>(".stage-host");
     if (!host || !open || !slot) return;
-    host.style.setProperty("--dock-top", `${host.getBoundingClientRect().height - slot.bottom - slot.height}px`);
+    // The swipe's grip sits above the dock where the dock is in the lower part of the stage; a dock moved to the top leaves it where it is.
+    const stageHeight = host.getBoundingClientRect().height;
+    const top = slot.top ?? stageHeight - slot.bottom - slot.height;
+    if (top + slot.height / 2 > stageHeight / 2) host.style.setProperty("--dock-top", `${top}px`);
     return () => {
       host.style.removeProperty("--dock-top");
     };
@@ -132,23 +146,70 @@ export function GenieDock({ stepId, request, title, visible, onMap = null, outsi
   const onKey = (e: KeyboardEvent<HTMLElement>) => {
     if (e.key === "Escape" && !e.defaultPrevented) minimize();
   };
+  // The header moves the dock: a drag with the pointer (held to the stage, kept from the map under it), the arrow keys (16 px, Shift 64) and Home from the focused handle,
+  // and a double-click puts it back. The place is the dock's top-left as a fraction of the stage.
+  const drag = useRef<{ x: number; y: number; left: number; top: number; width: number; height: number } | null>(null);
+  const stageOf = () => {
+    const host = root.current?.closest<HTMLElement>(".stage-host");
+    const h = host?.getBoundingClientRect();
+    const own = root.current?.getBoundingClientRect();
+    return h && own ? { stage: { width: h.width, height: h.height }, rect: { left: own.left - h.left, top: own.top - h.top, width: own.width, height: own.height } } : null;
+  };
+  const inButton = (t: EventTarget) => (t as Element).closest?.("button") !== null;
+  const onGripDown = (e: ReactPointerEvent<HTMLElement>) => {
+    if (e.button !== 0 || inButton(e.target)) return;
+    const at = stageOf();
+    if (!at) return;
+    e.stopPropagation();
+    drag.current = { x: e.clientX, y: e.clientY, ...at.rect };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+  const onGripMove = (e: ReactPointerEvent<HTMLElement>) => {
+    const d = drag.current;
+    const at = stageOf();
+    if (!d || !at) return;
+    e.stopPropagation();
+    dockPlace.set(toPlace(clampRect({ ...d, left: d.left + e.clientX - d.x, top: d.top + e.clientY - d.y }, at.stage), at.stage));
+  };
+  const onGripUp = (e: ReactPointerEvent<HTMLElement>) => {
+    if (!drag.current) return;
+    drag.current = null;
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+  };
+  const onGripKey = (e: KeyboardEvent<HTMLElement>) => {
+    const at = stageOf();
+    if (!at) return;
+    const to = nudge(at.rect, e.key, e.shiftKey, at.stage);
+    if (to === undefined) return;
+    // These keys are the dock's while its handle has the focus: the talk's arrows do not step.
+    e.preventDefault();
+    e.stopPropagation();
+    if (to === null) dockPlace.reset();
+    else dockPlace.set(toPlace(to, at.stage));
+  };
   // An answer is on the map now (a focus or a layer of its own): the header and the pill say so, and a click on either resets the map.
   const answerOn = !!onMap && onMap.kind !== "table";
   // An action, not a status: it takes the answer off the map. The pill has little room, so its label is the shorter.
   const resetChip = (cls: string, label: string) => (
-    <button type="button" className={`chip genie-answer-chip ${cls}`} data-answer-chip="1" aria-label="Clear the answer from the map and go back to this step's view" data-tip={RESET_TIP} onClick={() => genieDock.resetMap()}>
+    <button type="button" className={`chip genie-answer-chip ${cls}`} data-answer-chip="1" aria-label={`${label}: clear the answer from the map and go back to this step's view`} data-tip={RESET_TIP} onClick={() => genieDock.resetMap()}>
       <span aria-hidden="true">↺</span> {label}
     </button>
   );
   if (!visible) return null;
   // `bottom` is the lift above an obstacle the band could not clear; the open dock is held to the height that leaves it under the stage's top margin.
-  const style = slot ? { left: slot.left, width: slot.width, bottom: slot.bottom, ...(open ? { maxHeight: slot.height } : {}), transform: "none" } : undefined;
+  const style = slot
+    ? slot.top !== undefined
+      ? { left: slot.left, top: slot.top, width: slot.width, bottom: "auto", maxHeight: slot.height, transform: "none" }
+      : { left: slot.left, width: slot.width, bottom: slot.bottom, ...(open ? { maxHeight: slot.height } : {}), transform: "none" }
+    : undefined;
   return (
     <section ref={root} className="genie-dock" role="region" aria-label="Genie Agent" data-state={open ? "open" : "min"} style={style} onKeyDown={open ? onKey : undefined}>
       {open ? (
         <>
-          <header className="genie-head">
-            <span className="genie-icon" aria-hidden="true" />
+          <header className="genie-head" data-draggable="1" onPointerDown={onGripDown} onPointerMove={onGripMove} onPointerUp={onGripUp} onPointerCancel={onGripUp} onMouseDown={(e) => !inButton(e.target) && e.stopPropagation()} onDoubleClick={(e) => !inButton(e.target) && dockPlace.reset()}>
+            <div className="genie-grip" role="button" tabIndex={0} aria-label="Move the Genie dock" aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Home" data-tip={"Move the dock\nDrag the header, or use the arrow keys (Shift for bigger steps); double-click or Home puts it back"} onKeyDown={onGripKey}>
+              <span className="genie-icon" aria-hidden="true" />
+            </div>
             <div className="genie-names">
               <p className="genie-name">Genie Agent</p>
               <p className="genie-sub">{title}</p>

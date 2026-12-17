@@ -11,6 +11,7 @@ import { recording } from "../recording";
 import { flyRequests } from "./flyRequests";
 import { mapReset } from "./mapReset";
 import { GenieDock } from "../agent/GenieDock";
+import { avoidDock } from "../agent/dockPlace";
 import { dockStrip } from "../agent/mapArea";
 import type { AnswerOnMap } from "./answerStore";
 import { fitBoundsOf } from "./answerPlaces";
@@ -104,6 +105,8 @@ export function framePadding(el: Element | null, o: { dock?: boolean } = {}): Pa
   const stage = el?.closest(".stage-host");
   let left = margin;
   let bottom = margin;
+  let right = margin;
+  let top = margin;
   if (stage) {
     const box = stage.getBoundingClientRect();
     const edge = box.left;
@@ -116,13 +119,18 @@ export function framePadding(el: Element | null, o: { dock?: boolean } = {}): Pa
       if (r.width > 0) left = Math.max(left, r.left - edge + SCRIM_FADE * r.width);
     }
     if (o.dock) {
+      // The open dock is kept clear of on whichever side it is: its real rectangle, wherever it sits (the default slot at the bottom, or where the presenter moved it).
       for (const d of stage.querySelectorAll('.genie-dock[data-state="open"]')) {
         const r = d.getBoundingClientRect();
-        if (r.height > 0) bottom = Math.max(bottom, box.bottom - r.top + margin);
+        if (r.height > 0) {
+          const next = avoidDock({ width: box.width, height: box.height }, { top: margin, right: margin, bottom, left }, { left: r.left - box.left, top: r.top - box.top, width: r.width, height: r.height }, margin);
+          ({ right, bottom, left } = next);
+          top = next.top;
+        }
       }
     }
   }
-  return { top: margin, right: margin, bottom, left };
+  return { top, right, bottom, left };
 }
 
 const NO_IDS: string[] = [];

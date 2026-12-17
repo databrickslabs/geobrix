@@ -1249,7 +1249,10 @@ export const createMapController: ControllerFactory = async (container, initial)
     },
     refreshSources,
     retryTiles(tilesets, tiles) {
-      retryTilesOf(map, tilesets, tiles);
+      // A tile the map asked for as a stand-in (the parent of a tile that is loading) is not waited on once the camera does not cover it: the map drops it when the
+      // tiles of the view land, and a tile it no longer holds is never asked for again, so it would stay waiting for good.
+      telemetry.pruneUnserved((t) => tileView.wanted(t));
+      retryTilesOf(map, tilesets, tiles?.filter((t) => tileView.wanted(t.tileset)?.has(t.key) ?? true));
     },
     destroy() {
       forgetCaches();

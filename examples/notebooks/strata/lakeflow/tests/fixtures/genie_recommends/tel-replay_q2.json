@@ -1,0 +1,186 @@
+{
+ "tag": "tel-replay_q2",
+ "prompt": "How many stream gauges are there in each watershed of the Pecos River basin?",
+ "seconds": 16.6,
+ "status": "COMPLETED",
+ "message": {
+  "attachments": [
+   {
+    "attachment_id": "01f1f9aa41051928a455f5f67c20f96b",
+    "query": {
+     "query": "SELECT\n  w.`huc`,\n  w.`name` AS `watershed`,\n  COUNT(g.`gauge_id`) AS `gauge_count`\nFROM `geospatial_docs`.`strata`.`silver_watersheds` w\nLEFT JOIN `geospatial_docs`.`strata`.`gauges_latest` g\n  ON ST_INTERSECTS(w.`geom`, g.`geom`)\nWHERE w.`huc_level` = 12\n  AND w.`huc` IS NOT NULL\n  AND w.`name` IS NOT NULL\nGROUP BY w.`huc`, w.`name`\nORDER BY `gauge_count` DESC, w.`huc`",
+     "query_result_metadata": {
+      "row_count": 1044
+     }
+    },
+    "_result": {
+     "statement_response": {
+      "manifest": {
+       "schema": {
+        "columns": [
+         {
+          "name": "huc",
+          "type_name": "STRING"
+         },
+         {
+          "name": "watershed",
+          "type_name": "STRING"
+         },
+         {
+          "name": "gauge_count",
+          "type_name": "LONG"
+         }
+        ]
+       },
+       "total_row_count": 1044,
+       "truncated": false
+      },
+      "result": {
+       "data_array": [
+        [
+         "130600111007",
+         "Lake Avalon-Pecos River",
+         "3"
+        ],
+        [
+         "130600111108",
+         "Jurnigan Draw-Black River",
+         "3"
+        ],
+        [
+         "130600111109",
+         "Outlet Black River",
+         "3"
+        ],
+        [
+         "130600110909",
+         "Dark Canyon Draw",
+         "2"
+        ],
+        [
+         "130600111003",
+         "Brantley Lake-Pecos River",
+         "2"
+        ],
+        [
+         "130600111106",
+         "Slaughter Canyon-Black River",
+         "2"
+        ],
+        [
+         "130700030201",
+         "San Solomon Creek-Toyah Creek",
+         "2"
+        ],
+        [
+         "130600071204",
+         "City of Artesia-Eagle Creek",
+         "1"
+        ],
+        [
+         "130600071403",
+         "Logan Draw-Pecos River",
+         "1"
+        ],
+        [
+         "130600100605",
+         "Willar Well-Rio Penasco",
+         "1"
+        ],
+        [
+         "130600110308",
+         "Outlet Palmilla Draw",
+         "1"
+        ],
+        [
+         "130600110408",
+         "Outlet Fourmile Draw",
+         "1"
+        ],
+        [
+         "130600110507",
+         "Outlet South Seven Rivers",
+         "1"
+        ],
+        [
+         "130600110707",
+         "Outlet Rocky Arroyo",
+         "1"
+        ],
+        [
+         "130600111001",
+         "Chalk Bluff Draw-Pecos River",
+         "1"
+        ],
+        [
+         "130600111005",
+         "Spencer Draw-Pecos River",
+         "1"
+        ],
+        [
+         "130600111008",
+         "Esperanza Draw-Pecos River",
+         "1"
+        ],
+        [
+         "130600111401",
+         "Harroun Lake-Pecos River",
+         "1"
+        ],
+        [
+         "130600111403",
+         "Pierce Canyon-Pecos River",
+         "1"
+        ],
+        [
+         "130600111407",
+         "Coad Tank-Pecos River",
+         "1"
+        ],
+        [
+         "130700010401",
+         "Arroyo Bonito-Pecos River",
+         "1"
+        ],
+        [
+         "130700010402",
+         "130700010402-Pecos River",
+         "1"
+        ],
+        [
+         "130700010704",
+         "Barstow Dam-Pecos River",
+         "1"
+        ],
+        [
+         "130700010705",
+         "Barstow Canal-Pecos River",
+         "1"
+        ],
+        [
+         "130700010904",
+         "Lateral Number One-Pecos River",
+         "1"
+        ]
+       ]
+      }
+     }
+    }
+   },
+   {
+    "text": {
+     "content": "Examples include:\n- **Lake Avalon-Pecos River** \u2014 **3** stream gauges\n- **Jurnigan Draw-Black River** \u2014 **3** stream gauges\n- **Outlet Black River** \u2014 **3** stream gauges\n- **Dark Canyon Draw** \u2014 **2*"
+    }
+   },
+   {
+    "suggested_questions": {
+     "questions": [
+      "How many stream gauges are there in each HUC-8 watershed of the Pecos River basin?",
+      "What is the distribution of stream gauges by trend (rising, falling, flat) in each watershed of the Pecos River basin?",
+      "How many stream gauges are there in each HUC-4 watershed of the Pecos River basin?"
+     ]
+    }
+   }
+  ]
+ }
+}

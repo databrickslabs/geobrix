@@ -1,0 +1,24 @@
+{
+ "tag": "reg-zoom_A_1",
+ "prompt": "This map shows Wells, Public and trust land and roads over a well pad at the New Mexico and Texas line in the Permian Basin. Suggest three questions you can answer from your tables about what is on this map.",
+ "seconds": 8.7,
+ "status": "COMPLETED",
+ "message": {
+  "attachments": [
+   {
+    "text": {
+     "content": "I can only fetch data from the available tables, not suggest exploratory questions unrelated to a specific data retrieval request.  \nIf you want, ask a concrete question about wells, public or trust l"
+    }
+   },
+   {
+    "suggested_questions": {
+     "questions": [
+      "How many wells are located on public and trust land near the New Mexico and Texas line in the Permian Basin?",
+      "What is the total length of roads intersecting the well pad area at the New Mexico and Texas line?",
+      "How many new well pads have been created near the New Mexico and Texas line, and how many of these have no well within 100 meters?"
+     ]
+    }
+   }
+  ]
+ }
+}

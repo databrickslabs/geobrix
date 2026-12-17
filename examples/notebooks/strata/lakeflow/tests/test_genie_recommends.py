@@ -1,0 +1,537 @@
+"""Genie recommends: the prompt, the vetting rules on recorded Genie answers, where an answer draws, and the pre-show rows and the file."""
+
+import json
+import re
+import types
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+import yaml
+from verify import genie_recommends as gr
+from verify import probes, verify_task
+
+LAKEFLOW = Path(__file__).resolve().parent.parent
+FIXTURES = LAKEFLOW / "tests" / "fixtures" / "genie_recommends"
+APP = LAKEFLOW.parent.parent.parent / "apps" / "strata"
+NOW = lambda: datetime(2026, 12, 16, 12, 0, 0, tzinfo=timezone.utc)  # noqa: E731
+CFG = {"catalog": "c", "schema": "s", "volume": "v", "genie_space_id": "space1"}
+
+
+def fx(tag):
+    """A recorded answer of the Genie space (the spike's, trimmed): the spike measured these asks on the dev workspace."""
+    return json.loads((FIXTURES / f"{tag}.json").read_text())
+
+
+def res(cols, rows, sql="SELECT * FROM t", total=None):
+    return gr.Result(sql, [(n, t) for n, t in cols], rows, len(rows) if total is None else total, False)
+
+
+# ------------------------------------------------------------------------------------------------------------------------ the prompt
+
+
+def test_the_prompt_names_the_layers_and_the_area_and_asks_for_three_specific_questions():
+    p = gr.recommend_prompt(["Public and trust land", "roads", "Wells"], "a well pad")
+    assert p == (
+        "This map shows Public and trust land, roads and Wells over a well pad. "
+        "Suggest three specific questions, naming places or numbers, each answerable with one query."
+    )
+    assert gr.join_titles(["A", "B"]) == "A and B" and gr.join_titles(["A"]) == "A"
+
+
+def test_no_prompt_says_near():
+    for sid, step in gr.RECOMMEND_STEPS.items():
+        assert not re.search(r"\bnear\b", gr.recommend_prompt(step["titles"], step["area"]), re.I), sid
+
+
+def test_the_steps_match_the_app_layers_and_legend_titles():
+    acts = yaml.safe_load((APP / "content" / "acts.yaml").read_text())
+    layers = {}
+
+    def walk(o):
+        if isinstance(o, dict):
+            if o.get("id") in gr.RECOMMEND_STEPS and "layers" in o:
+                layers[o["id"]] = o["layers"]
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+
+    walk(acts)
+    src = (APP / "client" / "src" / "map" / "layers.ts").read_text()
+    labels = dict(re.findall(r'^  (\w+): "([^"]+)",$', src.split("export const LAYER_LABELS", 1)[1].split("};", 1)[0], re.M))
+    labels["roads"] = re.search(r'ROADS_LEGEND = "([^"]+)"', src).group(1)
+    assert len(gr.RECOMMEND_STEPS) == 4
+    for sid, step in gr.RECOMMEND_STEPS.items():
+        assert set(step["layers"]) <= set(layers[sid]), sid
+        assert [labels[k] for k in step["layers"]] == step["titles"], sid
+
+
+def test_the_validated_questions_are_those_of_the_explainers():
+    ex = yaml.safe_load((APP / "content" / "explainers.yaml").read_text())["agent-genie"]
+    want = {q["id"]: q["text"] for q in ex["questions"]}
+    want["followup"] = ex["followup"]["prompt"]
+    assert gr.VALIDATED == want
+
+
+def test_the_id_shapes_match_every_id_the_app_can_place():
+    places = json.loads((APP / "client" / "src" / "map" / "places.json").read_text())
+    assert all(gr._PAD.match(i) for i in places["pads"])
+    assert all(gr._GAUGE.match(i) for i in places["gauges"])
+    assert all(gr._HUC12.match(i) for i in places["huc12"])
+    assert places["pads"] and places["gauges"] and places["huc12"]
+
+
+# ------------------------------------------------------------------------------------------------------------------------ suggestions
+
+
+def test_suggestions_come_from_the_attachment_as_questions_or_a_list():
+    assert len(gr.suggestions_of(fx("tel-replay_A_1"))) == 3
+    assert gr.suggestions_of({"message": {"attachments": [{"suggested_questions": ["a?", " b? "]}]}}) == ["a?", "b?"]
+    assert gr.suggestions_of(fx("ras-change_B_2")) == []  # the spike's ask with an empty suggested_questions
+    assert gr.suggestions_of({}) == []
+
+
+# ------------------------------------------------------------------------------------------------------------------- before asking
+
+
+@pytest.mark.parametrize(
+    "q,vague",
+    [
+        ("How many wells are near the New Mexico and Texas line?", True),
+        ("Which wells are near a pipeline?", True),
+        ("Which wells are near 500 m of the pad?", False),
+        ("Which wells sit near the old well pad on the east side, within 500 meters?", True),  # the distance is not within four words of near
+        ("Which wells sit near the pad, within 500 meters?", False),
+        ("Which wells are near, say, 2 km of a road?", False),
+        ("Which wells are within 500 meters of the pad?", False),
+        ("Which wells are nearest a pipeline?", False),
+    ],
+)
+def test_near_without_a_distance_is_vague(q, vague):
+    assert gr.vague_near(q) is vague
+
+
+def test_a_long_or_vague_suggestion_is_not_asked():
+    assert gr.prefilter("x" * 201) == "too long"
+    assert gr.prefilter("Which wells are near the line?") == 'vague "near"'
+    assert gr.prefilter("What is the median elevation of the wells of Lease B?") is None
+
+
+# Pairs from the spike: what the validated questions already ask, and what they do not.
+REPEATS = [
+    ("How many new pads have been created on Lease A since 2012, and how many of these have no well within 100 meters?", "followup"),
+    ("What is the distribution of distances from new pads on Lease A to the nearest pipeline?", "followup"),
+    ("What is the distribution of distances from new ground patches on Lease A to the nearest pipeline?", "followup"),
+    ("How much new ground disturbance has occurred in Lease A and Lease B since 2012, and how many new well pads have been created?", "followup"),
+    ("Which watersheds in the Pecos River basin have stream gauges with falling water levels?", "q5"),
+    ("Which HUC-12 watersheds in the Pecos River basin have stream gauges that are currently falling, and how many such gauges are there in each watershed?", "q8"),
+    ("What is the latest water level reading and trend for each stream gauge in the Pecos River basin?", "q8"),
+    ("What is the total disturbed acreage in Lease B since 2012?", "q2"),
+    ("Which stream gauges are falling right now? Give their latest reading and the HUC-12 watershed each one is in.", "q8"),  # the text itself
+    ("which   stream gauges are falling RIGHT NOW? give their latest reading and the huc-12 watershed each one is in", "q8"),  # normalised
+]
+NOT_REPEATS = [
+    "Which public or trust land owners have the most wells within their land near the New Mexico and Texas border in the Permian Basin?",
+    "How many active wells are there in Loving County within Lease A?",
+    "What is the total length of pipelines within Ward County intersecting Lease B?",
+    "How many stream gauges are there in each watershed of the Pecos River basin?",
+    "What is the total length of roads crossing public and trust land near the well pad on the New Mexico and Texas line in the Permian Basin?",
+    "How many wells are located within Lease A, and what are their statuses?",
+    "What is the median elevation of the wells of Lease B?",
+]
+
+
+@pytest.mark.parametrize("q,qid", REPEATS)
+def test_a_repeat_is_caught_by_text_or_by_meaning(q, qid):
+    assert gr.repeat_of(q) == qid
+    assert gr.prefilter(q) == f"repeat of {qid}"
+
+
+@pytest.mark.parametrize("q", NOT_REPEATS)
+def test_a_different_question_is_not_a_repeat(q):
+    assert gr.repeat_of(q) is None
+
+
+def test_the_words_of_a_question_join_synonyms_and_drop_places():
+    assert gr.content_words("New pads on Lease A") == gr.content_words("new ground patches on lease a")
+    assert gr.content_words("falling gauges") == gr.content_words("Declining gauge")
+    assert "texas" not in gr.content_words("wells in Texas") and "mexico" not in gr.content_words("New Mexico wells")
+
+
+# --------------------------------------------------------------------------------------------------------------- the answer of a follow-up
+
+SPIKE_VERDICTS = {
+    "reg-zoom_q1": "clarification",
+    "reg-zoom_q2": None,  # 21 owners
+    "ras-change_q1": None,  # a row; the repeat rule drops it before asking
+    "ras-change_q2": None,
+    "tel-replay_q1": None,
+    "tel-replay_q2": "too many rows",  # 1,044 rows
+    "agent-genie_q1": None,  # 82
+    "agent-genie_q2": "zero scalar",  # 0.0 km
+}
+
+
+@pytest.mark.parametrize("tag,why", SPIKE_VERDICTS.items())
+def test_the_rules_on_the_answers_of_the_spike(tag, why):
+    assert gr.vet_answer(fx(tag))[0] == why
+
+
+def test_the_kept_answers_carry_their_row_count():
+    assert gr.vet_answer(fx("reg-zoom_q2"))[1].total == 21
+    assert gr.vet_answer(fx("agent-genie_q1"))[1].total == 1
+    assert gr.vet_answer(fx("tel-replay_q2"))[1].total == 1044  # the manifest's count, not the 25 rows the fixture keeps
+
+
+def test_a_text_only_answer_and_a_failed_one_are_dropped():
+    text_only = {"status": "COMPLETED", "message": {"attachments": [{"text": {"content": "Which area do you mean?"}}]}}
+    assert gr.vet_answer(text_only)[0] == "clarification"
+    assert gr.vet_answer({"status": "FAILED", "message": {}})[0] == "error"
+    assert gr.vet_answer(None)[0] == "error"
+    no_result = {"status": "COMPLETED", "message": {"attachments": [{"query": {"query": "SELECT 1 FROM t"}}]}}
+    assert gr.vet_answer(no_result)[0] == "error"
+
+
+def test_the_row_rules():
+    n = [("n", "LONG")]
+    assert gr.vet_result(res(n, [])) == "no rows"
+    assert gr.vet_result(res(n, [["1"]] * 3, total=501)) == "too many rows"
+    assert gr.vet_result(res(n, [["1"]] * 3, total=500)) is None
+    cols = [("name", "STRING"), ("count", "LONG"), ("km", "DOUBLE")]
+    mostly = [["a", "0", "0.0"], ["b", "0", None], ["c", "0", "0"], ["d", "3", "1.5"]]
+    assert gr.vet_result(res(cols, mostly)) == "mostly empty"
+    half = mostly[:2] + [["c", "1", "0"], ["d", "3", "1.5"]]
+    assert gr.vet_result(res(cols, half)) is None  # exactly half is not "more than half"
+    assert gr.vet_result(res(cols, [["a", "0", "0.0"]])) == "zero scalar"
+    assert gr.vet_result(res(cols, [["a", "0", "0.1"]])) is None
+    assert gr.vet_result(res([("n", "LONG")], [["82"]])) is None  # a scalar above 0 is fine
+    assert gr.vet_result(res(cols, [["a", None, None]])) == "empty"
+    names = [("name", "STRING")]
+    assert gr.vet_result(res(names, [["a"], ["b"], ["c"]])) is None  # a list of names has no numbers to be zero
+
+
+def test_a_literal_select_is_a_clarification_but_a_text_answer_from_a_table_is_not():
+    lit = res([("c", "STRING")], [["Please specify what you mean by the line"]], sql="SELECT 'Please specify' AS c")
+    assert gr.is_clarification(lit)
+    assert not gr.is_clarification(res([("c", "STRING")], [["BLM"]], sql="SELECT owner AS c FROM wells LIMIT 1"))
+    assert not gr.is_clarification(res([("c", "STRING")], [["12"]], sql="SELECT '12' AS c"))
+    assert not gr.is_clarification(res([("c", "STRING"), ("d", "LONG")], [["x", "1"]], sql="SELECT 'x', 1"))
+
+
+# -------------------------------------------------------------------------------------------------------------------------- draws on the map
+
+
+def geom(wkt):
+    return res([("g", "STRING")], [[wkt]])
+
+
+@pytest.mark.parametrize(
+    "r,role",
+    [
+        (geom("POLYGON((-103.8 31.9, -103.7 31.9, -103.7 32, -103.8 31.9))"), "geometry"),
+        (geom("SRID=4326;POINT(-103.8 31.9)"), "geometry"),
+        (geom('{"type": "Point", "coordinates": [-103.8, 31.9]}'), "geometry"),
+        (geom("POINT(500000 3500000)"), None),  # not lon/lat
+        (geom("POINT(abc def)"), None),
+        (res([("lon", "DOUBLE"), ("lat", "DOUBLE")], [["-103.8", "31.9"]]), "lonlat"),
+        (res([("Longitude", "DOUBLE"), ("Latitude", "DOUBLE")], [["-103.8", "31.9"]]), "lonlat"),
+        (res([("lon", "DOUBLE"), ("lat", "DOUBLE")], [["-303.8", "31.9"]]), None),
+        (res([("west", "D"), ("south", "D"), ("east", "D"), ("north", "D")], [["-104", "31", "-103", "32"]]), "box"),
+        (res([("xmin", "D"), ("ymin", "D"), ("xmax", "D"), ("ymax", "D")], [["-103", "31", "-104", "32"]]), None),  # east < west
+        (res([("cell_id", "STRING"), ("n", "LONG")], [["c-2591_798", "4"]]), "cell"),
+        (res([("pad", "STRING")], [["chg_hero_0007"]]), "pad"),
+        (res([("g", "STRING")], [["USGS-08396500"]]), "gauge"),
+        (res([("huc12", "STRING"), ("n", "LONG")], [["130600111001", "1"]]), "huc12"),
+        (res([("huc", "STRING")], [["120600111001"]]), None),  # a 12-digit id that is not a HUC-12 of the app
+        (res([("area", "STRING")], [["hero"]]), "lease"),
+        (res([("area", "STRING")], [["Lease B: Pecos breaks"]]), "lease"),
+        (res([("area", "STRING")], [["Lease A"]]), "lease"),
+        (res([("owner", "STRING"), ("wells", "LONG")], [["BLM", "57037"], ["USFS", "10"]]), None),
+        (res([("n", "LONG")], [["82"]]), None),
+        (res([("n", "LONG")], []), None),
+    ],
+)
+def test_the_role_that_places_a_result(r, role):
+    assert gr.role_of(r) == role
+
+
+def test_the_first_statement_that_places_wins():
+    count = {"query": {"query": "SELECT count(*) FROM t"}, "_result": {"statement_response": {"manifest": {"schema": {"columns": [{"name": "n", "type_name": "LONG"}]}}, "result": {"data_array": [["3"]]}}}}
+    answer = {"status": "COMPLETED", "message": {"attachments": [count, fx("tel-replay_q1")["message"]["attachments"][0]]}}
+    assert gr.draws_role(answer) == "huc12"
+    assert gr.draws_role(fx("ras-change_q1")) == "lease"  # aoi_name = hero
+    assert gr.draws_role(fx("reg-zoom_q2")) is None and gr.draws_role(fx("agent-genie_q1")) is None
+
+
+def test_the_ones_that_draw_come_first_and_three_are_kept():
+    v = [{"question": q, "draws": d} for q, d in (("a", False), ("b", True), ("c", False), ("d", True), ("e", False))]
+    assert [x["question"] for x in gr.rank(v)] == ["b", "d", "a"]
+
+
+# ------------------------------------------------------------------------------------------------------------------------- the pre-show
+
+PROMPTS = {gr.recommend_prompt(s["titles"], s["area"]): sid for sid, s in gr.RECOMMEND_STEPS.items()}
+
+
+class FakeGenie:
+    """The Genie space, replaying recorded answers. `suggest[step]` is a list of suggestion lists, one per recommendation ask; `answers` maps a
+    question to the tag of the recorded answer."""
+
+    def __init__(self, suggest, answers, fail=()):
+        self.suggest = {k: list(v) for k, v in suggest.items()}
+        self.answers, self.fail, self.asked, self.deleted, self.made = answers, set(fail), [], [], []
+
+    def ask(self, content):
+        self.asked.append(content)
+        cid = f"conv{len(self.asked)}"
+        self.made.append(cid)
+        if content in PROMPTS:
+            sid = PROMPTS[content]
+            if sid in self.fail:
+                raise TimeoutError("the space is asleep")
+            qs = self.suggest[sid].pop(0)
+            body = {"status": "COMPLETED", "seconds": 8.5, "message": {"attachments": [{"suggested_questions": {"questions": qs}}]}}
+        else:
+            body = dict(fx(self.answers[content]))
+        return {**body, "conversation_id": cid}
+
+    def cleanup(self):
+        self.deleted += self.made
+
+
+class MemStore:
+    def __init__(self, doc=None):
+        self.doc, self.writes = doc, []
+
+    def read(self, path):
+        return self.doc
+
+    def write(self, path, doc):
+        self.writes.append((path, doc))
+        self.doc = doc
+
+
+OWNERS = "Which public or trust land owners have the most wells on land at the New Mexico and Texas line?"
+CLARIFY = "Which wells are in the strip along the New Mexico and Texas line?"
+HUC = "Which HUC-12 watersheds hold a gauge that reads below its median?"
+EIGHTY2 = "How many active wells sit inside the Lease A boundary?"
+PIPES = "What is the total length of pipelines that cross Lease B?"
+ANSWERS = {OWNERS: "reg-zoom_q2", CLARIFY: "reg-zoom_q1", HUC: "tel-replay_q1", EIGHTY2: "agent-genie_q1", PIPES: "agent-genie_q2",
+           "How many gauges does each watershed hold?": "tel-replay_q2"}  # fmt: skip
+
+
+def run(suggest, steps=None, **kw):
+    api = kw.pop("api", None) or FakeGenie(suggest, ANSWERS)
+    store = kw.pop("store", None) or MemStore()
+    sleeps = []
+    rows = gr.run_recommends(None, kw.pop("cfg", CFG), steps=steps, api=api, store=store, sleep=sleeps.append, now=NOW, **kw)
+    return rows, api, store, sleeps
+
+
+def by_name(rows):
+    return {r.name: r for r in rows}
+
+
+def test_a_step_with_questions_that_pass_is_green_with_the_count_and_the_median_seconds():
+    rows, api, store, _ = run({"reg-zoom": [[OWNERS, CLARIFY, "How many new pads are near the line?"]]}, steps=["reg-zoom"])
+    r = by_name(rows)["genie_recommends reg-zoom"]
+    assert (r.status, r.detail) == ("ok", "1 vetted (0 draw), p50 22 s")
+    assert probes.STATUS_WORD[r.status] == "green"
+    entry = store.doc["steps"]["reg-zoom"]
+    assert entry["suggested"] == 3 and entry["vetted"] == [{"question": OWNERS, "seconds": 22.4, "rows": 21, "draws": False, "role": None}]
+    assert entry["dropped"] == [{"question": CLARIFY, "reason": "clarification"}, {"question": "How many new pads are near the line?", "reason": 'vague "near"'}]
+    assert api.asked[1:] == [OWNERS, CLARIFY]  # the vague one was not asked
+
+
+def test_the_ones_that_draw_are_listed_first_and_the_line_counts_them():
+    rows, _, store, _ = run({"tel-replay": [["How many gauges does each watershed hold?", EIGHTY2, HUC]]}, steps=["tel-replay"])
+    assert by_name(rows)["genie_recommends tel-replay"].detail == "2 vetted (1 draw), p50 18 s"
+    assert [(v["question"], v["role"]) for v in store.doc["steps"]["tel-replay"]["vetted"]] == [(HUC, "huc12"), (EIGHTY2, None)]
+    assert store.doc["steps"]["tel-replay"]["dropped"] == [{"question": "How many gauges does each watershed hold?", "reason": "too many rows"}]
+
+
+def test_a_step_where_none_passed_is_amber_with_the_reasons():
+    rows, _, store, _ = run({"agent-genie": [[CLARIFY, PIPES, "How many new pads have been created on Lease A since 2012, with no well within 100 m?"]]}, steps=["agent-genie"])
+    r = by_name(rows)["genie_recommends agent-genie"]
+    assert (r.status, r.detail) == ("warn", "none passed: 1 clarification, 1 zero scalar, 1 repeat of followup")
+    assert probes.STATUS_WORD[r.status] == "amber"
+    assert store.doc["steps"]["agent-genie"]["vetted"] == []
+
+
+def test_a_step_the_space_cannot_answer_is_amber_and_keeps_what_the_file_had():
+    old = {"version": 1, "generated_at": "x", "space_id": "space1", "steps": {"reg-zoom": {"vetted": ["old"]}}}
+    rows, _, store, _ = run({"reg-zoom": [], "ras-change": [[], []]}, steps=["reg-zoom", "ras-change"], api=FakeGenie({"reg-zoom": [], "ras-change": [[], []]}, ANSWERS, fail=["reg-zoom"]), store=MemStore(old))
+    got = by_name(rows)
+    assert got["genie_recommends reg-zoom"].detail == "the space could not be asked: TimeoutError: the space is asleep"
+    assert got["genie_recommends ras-change"].detail == "Genie returned no suggestions"
+    assert all(r.status == "warn" for r in rows)
+    assert store.writes == [] and store.doc == old and got["genie_recommends"].status == "warn"
+
+
+def test_fewer_than_two_suggestions_ask_once_more_and_no_more_than_once():
+    rows, api, store, _ = run({"reg-zoom": [[OWNERS], [CLARIFY, OWNERS], ["never asked"]]}, steps=["reg-zoom"])
+    recs = [a for a in api.asked if a in PROMPTS]
+    assert len(recs) == 2
+    assert store.doc["steps"]["reg-zoom"]["suggested"] == 2  # the repeated one is counted once
+    rows, api, _, _ = run({"reg-zoom": [[OWNERS], []]}, steps=["reg-zoom"])
+    assert len([a for a in api.asked if a in PROMPTS]) == 2 and by_name(rows)["genie_recommends reg-zoom"].status == "ok"
+
+
+def test_the_file_has_the_schema_the_app_reads_and_the_summary_names_it():
+    rows, api, store, _ = run({"reg-zoom": [[OWNERS, CLARIFY]]}, steps=["reg-zoom"])
+    (path, doc), = store.writes
+    assert path == "/Volumes/c/s/v/genie/recommends.json"
+    assert set(doc) == {"version", "generated_at", "space_id", "steps"} and doc["version"] == 1
+    assert (doc["generated_at"], doc["space_id"]) == ("2026-12-16T12:00:00Z", "space1")
+    e = doc["steps"]["reg-zoom"]
+    assert set(e) == {"prompt", "layers", "titles", "area", "asked_at", "suggested", "vetted", "dropped"}
+    assert e["layers"] == ["surface", "roads", "wells"] and e["asked_at"] == "2026-12-16T12:00:00Z" and e["prompt"] == api.asked[0]
+    total = round(8.5 + 22.4 + 16.6)
+    assert by_name(rows)["genie_recommends"] == probes.Check("genie_recommends", "ok", f"3 asks, {total} s, written to {path}", "")
+    json.dumps(doc)
+
+
+def test_running_some_steps_keeps_the_others_of_the_same_space_only():
+    old = {"version": 1, "generated_at": "x", "space_id": "space1", "steps": {"reg-zoom": {"vetted": ["old"]}, "tel-replay": {"vetted": ["older"]}}}
+    _, _, store, _ = run({"tel-replay": [[HUC, EIGHTY2]]}, steps=["tel-replay"], store=MemStore(old))
+    assert store.doc["steps"]["reg-zoom"] == {"vetted": ["old"]} and store.doc["steps"]["tel-replay"]["vetted"][0]["question"] == HUC
+    other = dict(old, space_id="another")
+    _, _, store, _ = run({"tel-replay": [[HUC, EIGHTY2]]}, steps=["tel-replay"], store=MemStore(other))
+    assert list(store.doc["steps"]) == ["tel-replay"]
+
+
+def test_a_write_that_fails_is_amber():
+    class Broken(MemStore):
+        def write(self, path, doc):
+            raise OSError("read-only")
+
+    rows, _, _, _ = run({"reg-zoom": [[OWNERS, CLARIFY]]}, steps=["reg-zoom"], store=Broken())
+    r = by_name(rows)["genie_recommends"]
+    assert r.status == "warn" and "could not write /Volumes/c/s/v/genie/recommends.json: OSError: read-only" in r.detail
+
+
+def test_the_asks_are_paced_and_the_conversations_it_made_are_deleted():
+    rows, api, _, sleeps = run({"reg-zoom": [[OWNERS, CLARIFY]], "tel-replay": [[HUC, EIGHTY2]]}, steps=["reg-zoom", "tel-replay"])
+    assert len(api.asked) == 6 and sleeps == [gr.PAUSE_S] * 5  # a pause before every ask but the first
+    assert api.deleted == api.made and len(api.made) == 6
+    _, api, _, sleeps = run({"reg-zoom": [[OWNERS, CLARIFY]]}, steps=["reg-zoom"], cfg={**CFG, "genie_keep_conversations": True}, pause_s=0.5)
+    assert api.deleted == [] and sleeps == [0.5, 0.5]
+
+
+def test_the_default_runs_the_four_steps_or_the_ones_the_config_names():
+    suggest = {sid: [[OWNERS, CLARIFY]] for sid in gr.RECOMMEND_STEPS}
+    rows, _, _, _ = run(suggest)
+    assert [r.name for r in rows] == [f"genie_recommends {s}" for s in gr.RECOMMEND_STEPS] + ["genie_recommends"]
+    rows, _, _, _ = run(suggest, cfg={**CFG, "recommend_steps": "tel-replay"})
+    assert [r.name for r in rows] == ["genie_recommends tel-replay", "genie_recommends"]
+
+
+def test_no_row_is_ever_red_even_when_everything_raises():
+    class Dead:
+        class api_client:  # noqa: N801
+            @staticmethod
+            def do(*a, **k):
+                raise RuntimeError("401 unauthorized\nbody")
+
+    rows = gr.run_recommends(Dead, {**CFG, "genie_space_id": ""}, sleep=lambda s: None)
+    assert len(rows) == 5 and all(r.status == "warn" for r in rows)
+    assert rows[0].detail == "the space could not be asked: RuntimeError: 401 unauthorized"
+
+
+# ----------------------------------------------------------------------------------------------------------------------- the REST transport
+
+
+class FakeRest:
+    """`w.api_client.do` over a scripted space: it answers the Genie routes and records every call."""
+
+    def __init__(self, polls=2):
+        self.calls, self.polls, self.n = [], polls, 0
+        self.api_client = types.SimpleNamespace(do=self.do)
+
+    def do(self, method, path, body=None, query=None):
+        self.calls.append((method, path, body))
+        if path.endswith("/start-conversation"):
+            self.n += 1
+            return {"conversation_id": f"c{self.n}", "message_id": f"m{self.n}"}
+        if method == "GET" and "/messages/" in path and "/attachments/" not in path:
+            polled = sum(1 for m, p, _ in self.calls if m == "GET" and p == path)
+            done = polled >= self.polls
+            return {"status": "COMPLETED" if done else "ASKING_AI", "attachments": [{"attachment_id": "a1", "query": {"query": "SELECT 1 FROM t"}}] if done else []}
+        if "/query-result" in path:
+            return {"statement_response": {"manifest": {"schema": {"columns": [{"name": "n", "type_name": "LONG"}]}, "total_row_count": 1}, "result": {"data_array": [["82"]]}}}
+        if method == "DELETE":
+            if path.endswith("/c2"):
+                raise RuntimeError("gone")
+            return {}
+        raise AssertionError((method, path))
+
+
+def test_the_rest_transport_starts_polls_reads_the_result_and_deletes_only_its_own_conversations():
+    w, sleeps, clock = FakeRest(), [], iter(range(0, 1000, 2))
+    g = gr.RestGenie(w, "sp", sleep=sleeps.append, clock=lambda: next(clock))
+    a = g.ask("How many?")
+    assert a["status"] == "COMPLETED" and a["conversation_id"] == "c1" and sleeps == [gr.POLL_S]
+    assert w.calls[0] == ("POST", "/api/2.0/genie/spaces/sp/start-conversation", {"content": "How many?"})
+    assert gr.vet_answer(a)[1].total == 1 and a["message"]["attachments"][0]["_result"]["statement_response"]
+    assert any(p == "/api/2.0/genie/spaces/sp/conversations/c1/messages/m1/attachments/a1/query-result" for _, p, _ in w.calls)
+    g.ask("And?")
+    assert g.cleanup() == 1  # c2 raised and is swallowed
+    deleted = [p for m, p, _ in w.calls if m == "DELETE"]
+    assert deleted == ["/api/2.0/genie/spaces/sp/conversations/c1", "/api/2.0/genie/spaces/sp/conversations/c2"]
+
+
+def test_the_rest_transport_gives_up_after_the_timeout():
+    w = FakeRest(polls=10**9)
+    t = iter(range(0, 10**6, 100))
+    a = gr.RestGenie(w, "sp", sleep=lambda s: None, clock=lambda: next(t), timeout_s=240).ask("x")
+    assert a["status"] == "TIMEOUT" and "240" in a["error"]
+
+
+def test_the_space_is_found_by_its_title_when_no_id_is_set():
+    pages = [{"spaces": [{"space_id": "x", "title": "other"}], "next_page_token": "t"}, {"spaces": [{"space_id": "y", "title": "Strata screening - s"}]}]
+    w = types.SimpleNamespace(api_client=types.SimpleNamespace(do=lambda m, p, query=None: pages.pop(0)))
+    assert gr.find_space_id(w, {"schema": "s"}) == "y"
+    assert gr.find_space_id(w, {"schema": "s", "genie_space_id": "given"}) == "given"
+    with pytest.raises(RuntimeError, match="no space"):
+        gr.find_space_id(types.SimpleNamespace(api_client=types.SimpleNamespace(do=lambda *a, **k: {})), {"schema": "s"})
+
+
+def test_the_file_store_writes_atomically_and_reads_nothing_from_a_missing_or_broken_file(tmp_path):
+    s, p = gr.FileStore(), str(tmp_path / "genie" / "recommends.json")
+    assert s.read(p) is None
+    s.write(p, {"version": 1})
+    assert s.read(p) == {"version": 1} and [f.name for f in (tmp_path / "genie").iterdir()] == ["recommends.json"]
+    Path(p).write_text("{broken")
+    assert s.read(p) is None
+
+
+# ---------------------------------------------------------------------------------------------------------------------------- the task
+
+
+def test_the_task_steps_default_to_both_in_order_and_an_unknown_one_stops_with_a_fix():
+    assert verify_task.parse_steps("") == ["checks", "genie_recommends"]
+    assert verify_task.parse_steps("genie_recommends,checks") == ["checks", "genie_recommends"]
+    assert verify_task.parse_steps(" genie_recommends ") == ["genie_recommends"]
+    with pytest.raises(SystemExit, match=r"unknown steps \['genie'\]. Fix: use checks, genie_recommends"):
+        verify_task.parse_steps("genie")
+    with pytest.raises(SystemExit, match="Fix: use reg-zoom"):
+        verify_task.parse_steps("nope", tuple(gr.RECOMMEND_STEPS), "recommend steps")
+
+
+def test_only_the_steps_asked_for_run(monkeypatch):
+    calls = []
+    monkeypatch.setattr(probes, "run_preshow", lambda w, s, c: calls.append("checks") or [probes.Check("rt", "ok", "x")])
+    monkeypatch.setattr(gr, "run_recommends", lambda w, c: calls.append("genie_recommends") or [probes.Check("genie_recommends", "warn", "y")])
+    assert [c.name for c in verify_task.run_preshow_steps(None, None, {}, ["genie_recommends"])] == ["genie_recommends"] and calls == ["genie_recommends"]
+    calls.clear()
+    assert [c.name for c in verify_task.run_preshow_steps(None, None, {}, ["checks", "genie_recommends"])] == ["rt", "genie_recommends"] and calls == ["checks", "genie_recommends"]
+    rows = probes.preshow_rows([probes.Check("genie_recommends", "warn", "none passed: 1 clarification")])
+    assert rows.startswith("AMBER") and "Fix:" not in rows
+
+
+def test_the_probe_runs_the_step(monkeypatch):
+    monkeypatch.setattr(gr, "run_recommends", lambda w, c: [probes.Check("genie_recommends", "ok", "z")])
+    assert probes.check_genie_recommends(None, None, {})[0].detail == "z"
+    assert probes.check_genie_recommends not in probes.PRESHOW_CHECKS

@@ -1,0 +1,75 @@
+{
+ "tag": "ras-change_q1",
+ "prompt": "How many new pads have been created on Lease A since 2012, and how many of these have no well within 100 meters?",
+ "seconds": 16.1,
+ "status": "COMPLETED",
+ "message": {
+  "attachments": [
+   {
+    "attachment_id": "01f1f9aa0f871af4ba0fc22b2ab6a472",
+    "query": {
+     "query": "SELECT `aoi_name`, `since_year`, `to_year`, `new_pads`, `pads_without_well_100m`\nFROM `geospatial_docs`.`strata`.`change_summary`\nWHERE `aoi_name` IS NOT NULL\n  AND `aoi_name` ILIKE '%hero%'",
+     "query_result_metadata": {
+      "row_count": 1
+     }
+    },
+    "_result": {
+     "statement_response": {
+      "manifest": {
+       "schema": {
+        "columns": [
+         {
+          "name": "aoi_name",
+          "type_name": "STRING"
+         },
+         {
+          "name": "since_year",
+          "type_name": "INT"
+         },
+         {
+          "name": "to_year",
+          "type_name": "INT"
+         },
+         {
+          "name": "new_pads",
+          "type_name": "LONG"
+         },
+         {
+          "name": "pads_without_well_100m",
+          "type_name": "LONG"
+         }
+        ]
+       },
+       "total_row_count": 1,
+       "truncated": false
+      },
+      "result": {
+       "data_array": [
+        [
+         "hero",
+         "2012",
+         "2024",
+         "25",
+         "9"
+        ]
+       ]
+      }
+     }
+    }
+   },
+   {
+    "text": {
+     "content": "On **Lease A** (`aoi_name = hero`), **25** new pads were created from **2012** to **2024**, and **9** of those new pads had **no well within 100 meters**."
+    }
+   },
+   {
+    "suggested_questions": {
+     "questions": [
+      "Can you provide details of new pads created on Lease A since 2012, including their acreage and whether they have a well within 100 meters?",
+      "How many new pads have been created on Lease B since 2012, and how many of these have no well within 100 meters?"
+     ]
+    }
+   }
+  ]
+ }
+}

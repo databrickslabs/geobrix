@@ -1,0 +1,56 @@
+{
+ "tag": "agent-genie_q1",
+ "prompt": "How many active wells are there in Loving County within Lease A?",
+ "seconds": 16.5,
+ "status": "COMPLETED",
+ "message": {
+  "attachments": [
+   {
+    "attachment_id": "01f1f9aa50071f329a370f2cfa006f9a",
+    "query": {
+     "query": "SELECT COUNT(*) AS active_wells_in_lease_a\nFROM `geospatial_docs`.`strata`.`wells`\nWHERE `wells`.`status` = 'Active'\n  AND `wells`.`geom` IS NOT NULL\n  AND ST_INTERSECTS(\n    `wells`.`geom`,\n    ST_GEOMFROMTEXT('POLYGON((-103.86 31.98, -103.82 31.98, -103.82 32.02, -103.86 32.02, -103.86 31.98))', 4326)\n  )",
+     "query_result_metadata": {
+      "row_count": 1
+     }
+    },
+    "_result": {
+     "statement_response": {
+      "manifest": {
+       "schema": {
+        "columns": [
+         {
+          "name": "active_wells_in_lease_a",
+          "type_name": "LONG"
+         }
+        ]
+       },
+       "total_row_count": 1,
+       "truncated": false
+      },
+      "result": {
+       "data_array": [
+        [
+         "82"
+        ]
+       ]
+      }
+     }
+    }
+   },
+   {
+    "text": {
+     "content": "There are **82 active wells** within **Lease A** based on the Lease A boundary used in the query."
+    }
+   },
+   {
+    "suggested_questions": {
+     "questions": [
+      "How many wells of any status are there in Loving County within Lease A?",
+      "What is the total number of active wells in Loving County regardless of lease?",
+      "How many active wells are there in Lease A regardless of county?"
+     ]
+    }
+   }
+  ]
+ }
+}

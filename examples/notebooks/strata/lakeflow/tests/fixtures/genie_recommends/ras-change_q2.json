@@ -1,0 +1,86 @@
+{
+ "tag": "ras-change_q2",
+ "prompt": "What is the distribution of distances from new pads on Lease A to the nearest pipeline?",
+ "seconds": 20.8,
+ "status": "COMPLETED",
+ "message": {
+  "attachments": [
+   {
+    "attachment_id": "01f1f9aa204e1c01b1473d900e85d477",
+    "query": {
+     "query": "SELECT count(*) AS pad_count, round(min(`nearest_pipeline_m`), 2) AS min_nearest_pipeline_m, round(percentile(`nearest_pipeline_m`, 0.25), 2) AS p25_nearest_pipeline_m, round(percentile(`nearest_pipeline_m`, 0.5), 2) AS median_nearest_pipeline_m, round(percentile(`nearest_pipeline_m`, 0.75), 2) AS p75_nearest_pipeline_m, round(max(`nearest_pipeline_m`), 2) AS max_nearest_pipeline_m, round(avg(`nearest_pipeline_m`), 2) AS avg_nearest_pipeline_m FROM `geospatial_docs`.`strata`.`change_polygons` WHERE `is_pad` = true AND `nearest_pipeline_m` IS NOT NULL AND st_contains(st_geomfromtext('POLYGON((-103.86 31.98, -103.82 31.98, -103.82 32.02, -103.86 32.02, -103.86 31.98))', 4326), st_centroid(`geometry`))",
+     "query_result_metadata": {
+      "row_count": 1
+     }
+    },
+    "_result": {
+     "statement_response": {
+      "manifest": {
+       "schema": {
+        "columns": [
+         {
+          "name": "pad_count",
+          "type_name": "LONG"
+         },
+         {
+          "name": "min_nearest_pipeline_m",
+          "type_name": "DOUBLE"
+         },
+         {
+          "name": "p25_nearest_pipeline_m",
+          "type_name": "DOUBLE"
+         },
+         {
+          "name": "median_nearest_pipeline_m",
+          "type_name": "DOUBLE"
+         },
+         {
+          "name": "p75_nearest_pipeline_m",
+          "type_name": "DOUBLE"
+         },
+         {
+          "name": "max_nearest_pipeline_m",
+          "type_name": "DOUBLE"
+         },
+         {
+          "name": "avg_nearest_pipeline_m",
+          "type_name": "DOUBLE"
+         }
+        ]
+       },
+       "total_row_count": 1,
+       "truncated": false
+      },
+      "result": {
+       "data_array": [
+        [
+         "25",
+         "36.3",
+         "267.4",
+         "578.5",
+         "1283.3",
+         "1949.3",
+         "773.68"
+        ]
+       ]
+      }
+     }
+    }
+   },
+   {
+    "suggested_questions": {
+     "questions": [
+      "What is the count and total acreage of new pads on Lease A since 2012?",
+      "How many new pads on Lease A have no well within 100 meters?",
+      "What is the distribution of distances from new pads on Lease B to the nearest pipeline?"
+     ]
+    }
+   },
+   {
+    "text": {
+     "content": "On **Lease A**, there are **25** new pads with a recorded nearest-pipeline distance. The distance distribution is **36.3 m** minimum, **267.4 m** at the 25th percentile, **578.5 m** median, **1,283.3 "
+    }
+   }
+  ]
+ }
+}

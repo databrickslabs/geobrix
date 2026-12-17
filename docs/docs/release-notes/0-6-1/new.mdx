@@ -1,7 +1,7 @@
 ---
 title: New in 0.6.1
 sidebar_label: New
-description: What GeoBrix 0.6.1 adds — native spatial types mode, tile tables, terrain tiles, tile id functions, a GeoParquet reader, evaluator and writer, the Big Data Formats docs, an H3 resolution fit for a raster, faster H3 covering, many-point raster sampling, crop-data downloaders, the H3 Pixels example series with a yield model, and progress lines for long cells.
+description: What GeoBrix 0.6.1 adds — native spatial types mode, tile tables, terrain tiles, tile id functions, a GeoParquet reader, evaluator and writer, the Big Data Formats docs, an H3 resolution fit for a raster, faster H3 covering, many-point raster sampling, crop-data downloaders, the Strata showcase and the Big Data Formats example, the H3 Pixels example series with a yield model, and progress lines for long cells.
 ---
 
 # New in 0.6.1
@@ -198,6 +198,11 @@ GeoBrix 0.6.1 adds an opt-in native spatial types mode, GeoParquet read, evaluat
 
 ## Examples {#examples}
 
+- **[Strata (Showcase)](../../notebooks/strata) is an end-to-end showcase app and Lakeflow bundle.**
+  - It runs one region of the Permian Basin through the Databricks platform and shows where GeoBrix fills the gaps.
+- **[Big Data Formats](../../notebooks/bigdata-formats) is an example that takes Overture GeoParquet to governed tables.**
+  - It loads the files into Delta and Iceberg tables, queries them with Databricks spatial SQL, and writes GeoParquet out.
+  - It also serves a tile table from a SQL warehouse.
 - **[H3 Pixels (Crop Yield)](../../notebooks/h3-pixels-crop-yield?flavor=notebooks) is an example series.**
   - It scores field polygons on H3 against six datasets.
   - The notebooks draw their data. Figures show NDVI, the cloud mask, scene footprints and true colour.

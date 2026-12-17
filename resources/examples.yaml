@@ -28,6 +28,48 @@
 #   part_of           the id of the listing this extra belongs to (optional)
 
 series:
+  - id: strata
+    title: "Strata: a spatial showcase on Databricks"
+    path: examples/notebooks/strata
+    docs_page: notebooks/strata
+    docs_block_before: "## Run it yourself"
+    type: notebook-series
+    industry: horizontals
+    other_industries: []
+    products: [Unity Catalog, Lakeflow Declarative Pipelines, Databricks Asset Bundles, Databricks Apps, Lakebase, Genie]
+    run:
+      - Stage the GeoBrix env6 wheel on a Unity Catalog Volume.
+      - Copy `lakeflow/databricks.override.yml.example` to `lakeflow/databricks.override.yml` and fill in your values.
+      - Deploy the Lakeflow bundle in `lakeflow/` with the `run` target, then run its `strata_lf_setup` job.
+      - Run `strata_lf_preshow` and open the app.
+    compute: Serverless environment 6, with no JAR.
+    tier: bronze
+    screenshot: resources/images/diagrams/installation/installation-paths.png
+    links: [installation, api/execution-tiers]
+
+  - id: strata-app
+    title: "Strata App: deploy, run and present"
+    path: examples/apps/strata
+    docs_page: examples/strata-app
+    type: app
+    industry: horizontals
+    other_industries: []
+    products: [Databricks Apps, Unity Catalog]
+    run:
+      - Run the Strata Lakeflow bundle so that its tables exist.
+      - Copy `databricks.env.example` to `databricks.env` and fill in your values.
+      - Build the drawer sources with `pnpm --dir examples/apps/strata install && pnpm --dir examples/apps/strata extract`.
+      - Deploy the app with the bundle in `examples/apps/strata`, or let the Lakeflow bundle's `run` target deploy it.
+    compute: A Databricks App and a SQL warehouse.
+    tier: bronze
+    screenshot: resources/images/diagrams/installation/installation-paths.png
+    links: [installation]
+    part_of: strata
+    shows: >-
+      The app is a showcase of Databricks platform capabilities: Databricks Apps (AppKit), a SQL warehouse, Lakehouse//RT (Public Preview), Lakebase, Genie Agents and Unity Catalog.
+      It reads the tables, tiles and Unity Catalog functions that GeoBrix built in the Strata Lakeflow bundle.
+      Its Genie Agent calls the GeoBrix raster functions through the `raster_values_at_points` Unity Catalog function.
+
   - id: crop-yield
     title: "H3 Pixels: crop yield features"
     path: examples/notebooks/h3-pixels-crop-yield
@@ -235,48 +277,6 @@ series:
     tested_with: "0.6.0"
     screenshot: resources/images/diagrams/zarr-weather-features/zarr-weather-features.png
     links: [api/zarr-stores, installation]
-
-  - id: strata
-    title: "Strata: a spatial showcase on Databricks"
-    path: examples/notebooks/strata
-    docs_page: notebooks/strata
-    docs_block_before: "## Run it yourself"
-    type: notebook-series
-    industry: horizontals
-    other_industries: []
-    products: [Unity Catalog, Lakeflow Declarative Pipelines, Databricks Asset Bundles, Databricks Apps, Lakebase, Genie]
-    run:
-      - Stage the GeoBrix env6 wheel on a Unity Catalog Volume.
-      - Copy `lakeflow/databricks.override.yml.example` to `lakeflow/databricks.override.yml` and fill in your values.
-      - Deploy the Lakeflow bundle in `lakeflow/` with the `run` target, then run its `strata_lf_setup` job.
-      - Run `strata_lf_preshow` and open the app.
-    compute: Serverless environment 6, with no JAR.
-    tier: bronze
-    screenshot: resources/images/diagrams/installation/installation-paths.png
-    links: [installation, api/execution-tiers]
-
-  - id: strata-app
-    title: "Strata App: deploy, run and present"
-    path: examples/apps/strata
-    docs_page: examples/strata-app
-    type: app
-    industry: horizontals
-    other_industries: []
-    products: [Databricks Apps, Unity Catalog]
-    run:
-      - Run the Strata Lakeflow bundle so that its tables exist.
-      - Copy `databricks.env.example` to `databricks.env` and fill in your values.
-      - Build the drawer sources with `pnpm --dir examples/apps/strata install && pnpm --dir examples/apps/strata extract`.
-      - Deploy the app with the bundle in `examples/apps/strata`, or let the Lakeflow bundle's `run` target deploy it.
-    compute: A Databricks App and a SQL warehouse.
-    tier: bronze
-    screenshot: resources/images/diagrams/installation/installation-paths.png
-    links: [installation]
-    part_of: strata
-    shows: >-
-      The app is a showcase of Databricks platform capabilities: Databricks Apps (AppKit), a SQL warehouse, Lakehouse//RT (Public Preview), Lakebase, Genie Agents and Unity Catalog.
-      It reads the tables, tiles and Unity Catalog functions that GeoBrix built in the Strata Lakeflow bundle.
-      Its Genie Agent calls the GeoBrix raster functions through the `raster_values_at_points` Unity Catalog function.
 
   - id: uc-functions
     title: "GeoBrix Unity Catalog SQL examples"

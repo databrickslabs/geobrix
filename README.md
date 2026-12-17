@@ -155,6 +155,7 @@ End-to-end worked examples live in [`examples/notebooks/`](./examples/notebooks/
 
 | Notebook | Series | What it shows |
 |---|---|---|
+| [`strata`](https://databrickslabs.github.io/geobrix/docs/notebooks/strata) | Showcase: a spatial platform tour | One region of the Permian Basin, end to end on the Databricks platform: landing, Lakeflow pipelines, raster and vector processing, telemetry, serving engines and an agent, with GeoBrix where the product stops. The showcase example. |
 | [`eo-series`](https://databrickslabs.github.io/geobrix/docs/notebooks/eo-series) | Earth Observation (STAC) | A four-notebook Earth Observation series over Sentinel-2 L2A (Alaska), moving from a vector area-of-interest → STAC discovery (Microsoft Planetary Computer) → band download → gridded (H3) raster tables → multi-band stacking and clipping, on Serverless. |
 | [`xview`](https://databrickslabs.github.io/geobrix/docs/notebooks/xview) | Per-object clipping | Loads high-resolution aerial GeoTIFFs from the [xView Detection Challenge](https://challenge.xviewdataset.org/) into Lakehouse tables and clips rasters to labeled GeoJSON objects: raw TGZ → `gtiff` raster table → GeoJSON object table (EWKT + SRID) → per-object clipped tiles written back to a Volume, using RasterX with the built-in Spatial SQL functions. |
 | [`wireless-coverage`](https://databrickslabs.github.io/geobrix/docs/notebooks/wireless-coverage) | 01 → 02a / 02b → 03a → 03b → 04 · LiDAR surfaces → H3 gridding + raster-pixel contrast → tower siting | A six-notebook series over San Francisco. Parts 1 and 2a build the LiDAR surface stack (`lidar_gbx`, `rst_binpoints_agg`, `rst_chm`, `rst_dtmfromgeoms_agg`) — DSM, bare-earth DTM, CHM — as permanent Delta tables; Part 2b is the DSM-raster alternative. Part 3a H3-grids all three surfaces (`rst_isoband`, `gbx_rst_h3_rastertogridmax`, `h3_cellfill`). Part 3b is the raster-pixel counterpoint: native 1 m pixels vs H3 cells, with both a raster viewshed (`rst_viewshed_towers`) and an inline H3 line-of-sight pass run independently — the two engines compared head-to-head on the same towers. Part 4 places one candidate tower per H3 res-9 centroid, rules out ~65% with a cheap coarse quick-pass, then runs an exact H3 line-of-sight viewshed via `h3_los_visible` for each survivor, scoring sites on two independent factors (required mast height and viewshed cell count) and writing per-cell coverage-depth tables. |
@@ -170,6 +171,7 @@ End-to-end worked examples live in [`examples/notebooks/`](./examples/notebooks/
 
 | App | What it does |
 |---|---|
+| [Strata App](https://databrickslabs.github.io/geobrix/docs/examples/strata-app) | Databricks App that presents the Strata showcase by topic: an explainer and a live demo in one. |
 | [Genie Map](https://databrickslabs.github.io/geobrix/docs/examples/genie-map) | Databricks App (React + kepler.gl) that turns Vapor-Eyes methane gold data into an interactive map you can query by natural language. |
 
 ## Known limitations

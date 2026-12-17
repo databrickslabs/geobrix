@@ -71,6 +71,7 @@ const sidebars = {
           label: 'Notebooks',
           collapsed: true,
           items: [
+            'notebooks/strata',
             'notebooks/eo-series',
             'notebooks/xview',
             'notebooks/wireless-coverage',
@@ -82,7 +83,6 @@ const sidebars = {
             'notebooks/zarr-size-ladder',
             'notebooks/raster-genie',
             'notebooks/h3-pixels-crop-yield',
-            'notebooks/strata',
           ],
         },
         {
@@ -90,8 +90,8 @@ const sidebars = {
           label: 'Apps',
           collapsed: true,
           items: [
-            'examples/genie-map',
             'examples/strata-app',
+            'examples/genie-map',
           ],
         },
         'examples/uc-functions',

@@ -4,6 +4,7 @@ Runnable, end-to-end example notebook series for [GeoBrix](https://databrickslab
 
 | Series | What it shows | Docs walkthrough |
 |---|---|---|
+| [`strata`](strata/) | The showcase: one region of the Permian Basin, end to end on the Databricks platform. A Lakeflow bundle prepares the data once, serves it from the engine that fits each question, and checks that the workspace has every feature it needs, with GeoBrix where the product stops. | [Docs](https://databrickslabs.github.io/geobrix/docs/notebooks/strata) |
 | [`eo-series`](eo-series/) | A four-notebook Earth Observation series over Sentinel-2 L2A (Alaska): vector area-of-interest → STAC discovery (Microsoft Planetary Computer) → band download → gridded (H3) raster tables → multi-band stacking and clipping, on the lightweight tier (Serverless). | [Docs](https://databrickslabs.github.io/geobrix/docs/notebooks/eo-series) |
 | [`xview`](xview/) | Loads high-resolution aerial GeoTIFFs from the xView Detection Challenge into Lakehouse tables and clips rasters to labeled GeoJSON objects, using RasterX with the built-in Spatial SQL functions. | [Docs](https://databrickslabs.github.io/geobrix/docs/notebooks/xview) |
 | [`wireless-coverage`](wireless-coverage/) | Builds the elevation/surface data foundation for wireless-coverage analysis from a USGS 3DEP LiDAR point cloud over San Francisco: binned DSM/DTM/CHM (`rst_binpoints_agg`, `rst_chm`) plus a binned-vs-TIN bare earth (`rst_dtmfromgeoms_agg`). | [Docs](https://databrickslabs.github.io/geobrix/docs/notebooks/wireless-coverage) |

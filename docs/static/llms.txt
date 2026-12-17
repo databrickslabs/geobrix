@@ -83,6 +83,7 @@ To find a function, read the function index. To use a function, read its package
 ## Examples
 
 - [Examples Overview](https://databrickslabs.github.io/geobrix/docs/examples/overview)
+- [Strata: a spatial showcase on Databricks](https://databrickslabs.github.io/geobrix/docs/notebooks/strata)
 - [Unity Catalog SQL examples](https://databrickslabs.github.io/geobrix/docs/examples/uc-functions)
 - [Genie Map — Explore Methane Gold by Map or by Question](https://databrickslabs.github.io/geobrix/docs/examples/genie-map)
 - [EO Series](https://databrickslabs.github.io/geobrix/docs/notebooks/eo-series)
@@ -91,7 +92,6 @@ To find a function, read the function index. To use a function, read its package
 - [Helios — Tiling to PMTiles](https://databrickslabs.github.io/geobrix/docs/notebooks/helios)
 - [Orthomosaic Photogrammetry](https://databrickslabs.github.io/geobrix/docs/notebooks/orthomosaic)
 - [Raster Genie — Smokehouse Creek Fire](https://databrickslabs.github.io/geobrix/docs/notebooks/raster-genie)
-- [Strata: a spatial showcase on Databricks](https://databrickslabs.github.io/geobrix/docs/notebooks/strata)
 - [Vapor-Eyes — Permian Methane Monitoring](https://databrickslabs.github.io/geobrix/docs/notebooks/vapor-eyes)
 - [Wireless Coverage](https://databrickslabs.github.io/geobrix/docs/notebooks/wireless-coverage)
 - [Clipping - xView](https://databrickslabs.github.io/geobrix/docs/notebooks/xview)

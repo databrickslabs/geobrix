@@ -65,6 +65,7 @@ READERS_WRITERS = (
 )
 EXAMPLES = (
     ("examples/overview", ""),
+    ("notebooks/strata", ""),
     ("examples/uc-functions", ""),
     ("examples/genie-map", ""),
 )
@@ -192,7 +193,7 @@ def render_llms(man) -> str:
         + _glob_entries("writers", ("overview",)),
     )
     lines += _section(
-        "Examples", list(EXAMPLES) + _glob_entries("notebooks")
+        "Examples", list(EXAMPLES) + _glob_entries("notebooks", ("strata",))
     )
     lines += [
         "## Function index",

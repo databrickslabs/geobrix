@@ -830,13 +830,13 @@ acts:
         functions: [st_intersects, gbx_rst_fromfile, gbx_rst_samplepoints]
         explainer: agent-genie
         # The Genie Agent opens here over the basin (on every other map step it waits minimized). Its answer is the point of the step, over a neutral picture of the
-        # basin: its relief (quiet), the two leases, the wells (dimmed: a hexagon count of the basin is the whole picture at this zoom, and the full-strength wells hide the relief
-        # and the answer) and the pipelines. No layer is chosen for a question: the Agent turns on what a question names when it is
+        # basin: its relief (quiet), the two leases, the wells and the pipelines (both dimmed: a hexagon count of the basin is the whole picture at this zoom, and the full-strength wells and
+        # pipelines hide the relief and the answer). No layer is chosen for a question: the Agent turns on what a question names when it is
         # asked and what its answer carries when it comes (the counties for Q12, say), and + Layers adds any other. The view is the change-at-scale step's.
         view: { center: [-103.4, 31.65], zoom: 9, fit: { bounds: [-104.05, 31.25, -102.75, 32.05], maxZoom: 9.6 } }
-        layers: [relief_basin, leases, wells_dim, pipelines, answer]
+        layers: [relief_basin, leases, wells_dim, pipelines_dim, answer]
         story: [answer]
-        context: [relief_basin, leases, wells_dim, pipelines]
+        context: [relief_basin, leases, wells_dim, pipelines_dim]
         quiet: [relief_basin]
       - id: agent-wiring
         kind: architecture

@@ -77,6 +77,7 @@ export const NOT_OFFERED: Record<string, string> = {
   viewshed_pad: "The pad and the ring round it are drawn with the viewshed, and come on the map and into the legend with it.",
   answer: "The Genie Agent's answer is the dock's own temporary layer: it goes on the map when Genie answers, and the legend's x takes it off.",
   wells_dim: "The dimmed wells are the methane step's quiet variant of the wells; the panel offers the wells.",
+  pipelines_dim: "The quiet pipelines are the Genie step's variant of the pipelines; the panel offers the pipelines.",
   lease_wells: "The wells of the lease are the wells cut to the area of a lease step; the panel offers the wells of the basin.",
   imagery_aoi_s: "The photo of the two counties goes with the imagery, as it does on a step, and is one switch with it.",
   scale_change: "The counties' change dots only lead into the tiles of the new ground over the two counties, which the panel offers; the counties come as their own layer.",
@@ -124,6 +125,7 @@ export function availableIds(tilesets: Record<string, unknown>, found: Found): S
 export const VARIANTS: Record<string, { base: string; note: string }> = {
   wells_dim: { base: "wells", note: "dimmed on this step" },
   lease_wells: { base: "wells", note: "this lease's" },
+  pipelines_dim: { base: "pipelines", note: "dimmed on this step" },
 };
 
 /** The step's variant of a catalog layer, if the step draws one. */
@@ -243,8 +245,11 @@ export const SUBJECT_LAYER: Record<string, string> = {
   counties: "counties",
 };
 
-/** The family a layer counts in for a question's subject: the questions' own (`families` of the subjects' table), the dimmed wells of the Genie step standing for the wells. */
-const familyOf = (id: string): string => SUBJECTS.families[id] ?? id;
+/**
+ * The family a layer counts in for a question's subject: the questions' own (`families` of the subjects' table), the dimmed wells of the Genie step standing for the wells.
+ * The quiet pipelines of that step do not stand for the pipelines: a question about them draws the pipelines at full strength.
+ */
+const familyOf = (id: string): string => (id === "pipelines_dim" ? id : (SUBJECTS.families[id] ?? id));
 /** The family a layer counts in for an answer's ids: the dimmed wells have no ids to focus, so the answer brings the wells over them. */
 const strictFamilyOf = (id: string): string => (id === "wells_dim" ? id : familyOf(id));
 

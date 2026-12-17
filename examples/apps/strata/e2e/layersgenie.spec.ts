@@ -12,7 +12,7 @@ const done = (page: Page) => expect(page.locator(".agent")).toHaveAttribute("dat
 test("the Genie step opens on the basin's relief, the two leases, the wells and the pipelines; the counties are off until a question names them", async ({ page }) => {
   const w = watch(page);
   await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false, query: "e2e=1" });
-  await expect.poll(() => legendIds(page), { timeout: 30000 }).toEqual(expect.arrayContaining(["relief_basin", "leases", "wells_dim", "pipelines"]));
+  await expect.poll(() => legendIds(page), { timeout: 30000 }).toEqual(expect.arrayContaining(["relief_basin", "leases", "wells_dim", "pipelines_dim"]));
   expect(await legendIds(page)).not.toContain("counties");
   expect(await legendIds(page)).not.toContain("answer");
   await expect(page.locator(".map-legend .lg-head")).not.toContainText("added");
@@ -26,7 +26,7 @@ test("the Genie step opens on the basin's relief, the two leases, the wells and 
   // Reset map takes what Genie added off again, and the neutral picture stays
   await page.locator("button[data-reset-map]").click();
   await expect.poll(() => legendIds(page)).not.toContain("counties");
-  expect(await legendIds(page)).toEqual(expect.arrayContaining(["relief_basin", "leases", "wells_dim", "pipelines"]));
+  expect(await legendIds(page)).toEqual(expect.arrayContaining(["relief_basin", "leases", "wells_dim", "pipelines_dim"]));
   expect(w.errors, "console errors").toEqual([]);
 });
 
@@ -57,12 +57,15 @@ test("a wells answer on a map with no wells adds them under Added and focuses th
   await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false, query: "e2e=1" });
   await expect.poll(() => legendIds(page), { timeout: 30000 }).toContain("wells_dim");
   expect(await legendIds(page)).not.toContain("wells");
+  expect(await legendIds(page)).not.toContain("pipelines");
   await page.locator('button[data-question="q7"]').click();
   await expect(entry(page, "wells")).toHaveAttribute("data-role", "added");
   await done(page);
   await expect.poll(() => attr(page, "data-focus")).toBe("wells:16");
   await expect(entry(page, "wells").locator(".lg-focus")).toContainText("focused by Genie Agent (16 of 16)");
-  await expect(entry(page, "pipelines")).toHaveCount(1);
+  // Q7 names the pipelines too: the Genie step draws them quiet, so the question brings them at full strength over the quiet ones
+  await expect(entry(page, "pipelines")).toHaveAttribute("data-role", "added");
+  await expect(entry(page, "pipelines_dim")).toHaveCount(1);
 });
 
 test("a wells answer on a step that draws the wells, switched off in the legend, switches them on and does not add them", async ({ page }) => {
@@ -89,6 +92,9 @@ test("on the Genie step the Wells row of + Layers is checked as dimmed; unchecki
   const wells = page.locator('.lg-panel input[data-layer="wells"]');
   await expect(wells).toBeChecked();
   await expect(page.locator('.lg-panel-row:has(input[data-layer="wells"])')).toContainText("dimmed on this step");
+  // The quiet pipelines of the step are the Pipelines row the same way.
+  await expect(page.locator('.lg-panel input[data-layer="pipelines"]')).toBeChecked();
+  await expect(page.locator('.lg-panel-row:has(input[data-layer="pipelines"])')).toContainText("dimmed on this step");
   // The dimmed wells are not a row of their own.
   await expect(page.locator('.lg-panel input[data-layer="wells_dim"]')).toHaveCount(0);
   // The legend still lists them, and the row follows its switch.

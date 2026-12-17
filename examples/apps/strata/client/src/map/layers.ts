@@ -76,7 +76,7 @@ function wellPieces(id: string, source: string, color: string, edge: string, dot
       ...(i > 0 ? { minzoom: st.from } : {}),
       maxzoom: st.to,
       // Drawn under the roads and the pipelines wherever the step has them (the controller adds it before the first of these that is there).
-      before: ["strata-roads", "strata-pipelines"],
+      before: ["strata-roads", "strata-pipelines", "strata-pipelines_dim"],
       paint: {
         "fill-color": wellDensityColor(color, st.breaks),
         "fill-outline-color": rgba(color, 0.45),
@@ -360,6 +360,8 @@ export const LAYER_DEFS: Record<string, LayerDef> = {
   surface: { id: "surface", tileset: "vector_basin", kind: "vector", sourceLayer: "public_land", order: 4 },
   roads: { id: "roads", tileset: "vector_basin", kind: "vector", sourceLayer: "roads", order: 5 },
   pipelines: { id: "pipelines", tileset: "vector_basin", kind: "vector", sourceLayer: "pipelines", order: 6 },
+  // The same lines, quiet: the Genie step draws them in the roads' grey under its answer, as it draws the wells dimmed. A question about pipelines brings the full-strength layer over them.
+  pipelines_dim: { id: "pipelines_dim", tileset: "vector_basin", kind: "vector", sourceLayer: "pipelines", order: 6 },
   // The ground newly disturbed between the two flights: polygons from the change task, id, acres, is_pad and has_well_100m on each.
   change: { id: "change", tileset: "change", kind: "vector", sourceLayer: "change", order: 6.5 },
   wells: { id: "wells", tileset: "vector_basin", kind: "vector", sourceLayer: "wells", order: 7 },
@@ -420,6 +422,7 @@ export const LAYER_LABELS: Record<string, string> = {
   surface: "Public and trust land",
   roads: ROADS_LEGEND,
   pipelines: "Pipelines",
+  pipelines_dim: "Pipelines of the basin",
   wells: "Wells",
   lease_wells: "Wells of the lease",
   gauges: "Gauges",
@@ -541,6 +544,7 @@ export const LAYER_TIPS: Record<string, string> = {
   surface: "Public and trust land\nFederal land and state and university trust land, by owner. Edges follow the survey grid",
   roads: "Roads\nShown from zoom 9",
   pipelines: "Pipelines\nLines in the pipeline layer",
+  pipelines_dim: "Pipelines of the basin\nDimmed: the lines in the pipeline layer. A question about pipelines draws them at full strength",
   wells: "Wells\nBelow zoom 10 a hexagon counts every well in it, shaded by wells per square km; from zoom 10 a dot for each well",
   lease_wells: "Wells of the lease\nThe wells inside the lease the step is about, one dot for each",
   gauges: "Gauges\nLatest stream and reservoir readings",
@@ -713,6 +717,8 @@ export function styleLayers(def: LayerDef, theme: MapTheme = "dark"): Record<str
       ];
     case "pipelines":
       return [{ id: "strata-pipelines", type: "line", ...base, paint: { "line-color": c.blue, "line-opacity": 0.95, "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.8 * b, 12, 2.2 * b] } }];
+    case "pipelines_dim":
+      return [{ id: "strata-pipelines_dim", type: "line", ...base, paint: { "line-color": c.road, "line-opacity": theme === "light" ? 0.8 : 0.75, "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.6 * b, 12, 1.6 * b] } }];
     case "wells":
       return wellPieces("strata-wells", source, c.lava, c.coral, 0.95, ["interpolate", ["linear"], ["zoom"], 5, 1.4 * (theme === "light" ? 1.3 : 1), 10, 2.6 * (theme === "light" ? 1.3 : 1), 15, 5], theme === "light" ? 0.8 : 0.6);
     case "lease_wells":

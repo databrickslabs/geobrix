@@ -29,7 +29,7 @@ describe("the catalog", () => {
   });
 
   test("the layers that cannot draw outside their step are left out", () => {
-    for (const id of ["naip2012", "terrain", "viewshed_pad", "answer", "wells_dim", "lease_wells"]) expect(NOT_OFFERED[id], id).toBeTruthy();
+    for (const id of ["naip2012", "terrain", "viewshed_pad", "answer", "wells_dim", "pipelines_dim", "lease_wells"]) expect(NOT_OFFERED[id], id).toBeTruthy();
   });
 
   test("each group has layers, and every layer has a legend title", () => {
@@ -152,6 +152,12 @@ describe("the panel's rows", () => {
     expect(row("wells", { own: ["wells_dim"], added: ["wells"], hidden: ["wells_dim", "wells"] }).checked).toBe(false);
   });
 
+  test("the quiet pipelines of the Genie step stand for the Pipelines row the same way", () => {
+    expect(row("pipelines", { own: ["pipelines_dim"] })).toMatchObject({ checked: true, own: true, note: "dimmed on this step" });
+    expect(rows({ own: ["pipelines_dim"] }).map((r) => r.id)).not.toContain("pipelines_dim");
+    expect(chooseRow("pipelines", { own: ["pipelines_dim"], hidden: [], added: [] })).toEqual({ hide: ["pipelines_dim"], show: [], drop: [], add: [] });
+  });
+
   test("a step with the wells themselves keeps the Wells row as it was", () => {
     expect(row("wells", { own: ["wells"] })).toMatchObject({ checked: true, own: true });
     expect(row("wells", { own: ["wells"] }).note).toBeUndefined();
@@ -224,6 +230,14 @@ describe("a question's subjects are layers", () => {
   test("the dimmed wells of the Genie step stand for the wells in a question, and not in an answer, whose ids need the wells themselves", () => {
     expect(plan({ question: "Which wells are active?", own: ["relief_basin", "wells_dim"] })).toEqual({ show: [], add: [], skipped: [] });
     expect(plan({ layers: ["wells"], own: ["relief_basin", "wells_dim"] })).toMatchObject({ add: ["wells"] });
+  });
+
+  test("the quiet pipelines of the Genie step do not stand for the pipelines in a question: it brings them at full strength, over the quiet ones", () => {
+    const own = ["relief_basin", "wells_dim", "pipelines_dim"];
+    expect(plan({ question: "Which pipelines are here?", own })).toMatchObject({ add: ["pipelines"], show: [] });
+    expect(plan({ question: "Which wells are active?", own })).toEqual({ show: [], add: [], skipped: [] });
+    // Already brought: not added again.
+    expect(plan({ question: "Which pipelines are here?", own, added: ["pipelines"] })).toEqual({ show: [], add: [], skipped: [] });
   });
 
   test("an answer's layer that tells its features apart only from a closer zoom is not added from further out", () => {

@@ -189,7 +189,7 @@ test("the answer stands on the step's context, and a hidden context layer loads 
   await ask(page, "q12");
   await expect.poll(() => attr(page, "data-answer-places")).toBe("10");
   // the answer first, under the point of the step; the ground after it, under Context
-  await expect.poll(() => legendIds(page), { timeout: 30000 }).toEqual(expect.arrayContaining(["answer", "counties", "leases", "relief_basin", "wells_dim", "pipelines"]));
+  await expect.poll(() => legendIds(page), { timeout: 30000 }).toEqual(expect.arrayContaining(["answer", "counties", "leases", "relief_basin", "wells_dim", "pipelines_dim"]));
   expect((await page.locator(".map-legend .lg-group").allTextContents()).join("|")).toMatch(/Genie Agent.*Context/);
   await expect.poll(() => attr(page, "data-style-layers")).toContain("strata-relief_basin");
   await expect(surface(page)).toHaveAttribute("data-lease-labels", /Lease A/);

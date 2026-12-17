@@ -127,7 +127,7 @@ describe("the wells below z10 are counted, not sampled", () => {
         expect([h.type, h["source-layer"]]).toEqual(["fill", "wells_density"]);
         expect(h.minzoom).toBe(i === 0 ? undefined : WELL_HEX_STEPS[i].from);
         expect(h.maxzoom).toBe(WELL_HEX_STEPS[i].to);
-        expect(h.before).toEqual(["strata-roads", "strata-pipelines"]);
+        expect(h.before).toEqual(["strata-roads", "strata-pipelines", "strata-pipelines_dim"]);
         // The fill covers at most half of what is under it, with a thin outline of its own hue.
         expect(paintAt(h.paint["fill-opacity"], 6)).toBeLessThanOrEqual(0.5);
         expect(h.paint["fill-outline-color"]).toMatch(/^rgba\(/);

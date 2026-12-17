@@ -165,6 +165,7 @@ SUBJECTS = {
         "naip2012": "imagery",
         "lease_wells": "wells",
         "wells_dim": "wells",
+        "pipelines_dim": "pipelines",
         "scale_change": "counties"
     },
     "words": {

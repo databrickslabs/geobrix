@@ -3,7 +3,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { LAYER_DEFS, DATA_LEGEND, DRAWN_PARTS } from "../map/layers";
+import { LAYER_DEFS, LAYER_LABELS, LAYER_TIPS, DATA_LEGEND, DRAWN_PARTS, styleLayers } from "../map/layers";
+import { SUBJECTS } from "../agent/fit";
 import { legendEntries } from "../map/legend";
 import { answerStore } from "../map/answerStore";
 import { sortAnswer } from "../agent/answerOnMap";
@@ -47,11 +48,11 @@ describe("the Genie step", () => {
     expect(step.view).toEqual(all.find((s) => s.id === "ras-scale-change")!.view);
   });
 
-  test("opens on a neutral picture of the basin: the relief (quiet), the two leases, the wells (dimmed) and the pipelines; no layer is chosen for a question, and the counties are not drawn", () => {
-    expect(step.layers).toEqual(["relief_basin", "leases", "wells_dim", "pipelines", "answer"]);
+  test("opens on a neutral picture of the basin: the relief (quiet), the two leases, the wells and the pipelines (both dimmed); no layer is chosen for a question, and the counties are not drawn", () => {
+    expect(step.layers).toEqual(["relief_basin", "leases", "wells_dim", "pipelines_dim", "answer"]);
     expect(step.layers).not.toContain("counties");
     expect(step.story).toEqual(["answer"]);
-    expect(step.context).toEqual(["relief_basin", "leases", "wells_dim", "pipelines"]);
+    expect(step.context).toEqual(["relief_basin", "leases", "wells_dim", "pipelines_dim"]);
     expect(step.quiet).toEqual(["relief_basin"]);
   });
 });
@@ -82,7 +83,7 @@ describe("the context in the legend", () => {
         ["answer", "agent"],
         ["wells_dim", "context"],
         ["leases", "context"],
-        ["pipelines", "context"],
+        ["pipelines_dim", "context"],
         ["relief_basin", "context"],
       ]);
     }
@@ -176,5 +177,28 @@ describe("the map stage", () => {
     expect(container.querySelector('.map-legend li[data-layer="answer"]')!.getAttribute("data-hidden")).toBe("1");
     // the part is named for the controller: the map hides it
     expect(f.calls.hidden.at(-1)).toContain("deck:answer");
+  });
+});
+
+describe("the quiet pipelines", () => {
+  const dim = styleLayers(LAYER_DEFS.pipelines_dim, "dark")[0] as { id: string; type: string; paint: Record<string, unknown> };
+  const full = styleLayers(LAYER_DEFS.pipelines, "dark")[0] as { id: string; paint: Record<string, unknown> };
+
+  test("are the pipelines' tiles drawn thinner, fainter and in the roads' grey, as the dimmed wells are", () => {
+    expect(LAYER_DEFS.pipelines_dim).toMatchObject({ tileset: LAYER_DEFS.pipelines.tileset, sourceLayer: LAYER_DEFS.pipelines.sourceLayer, kind: "vector", order: LAYER_DEFS.pipelines.order });
+    expect(dim).toMatchObject({ id: "strata-pipelines_dim", type: "line" });
+    expect(dim.paint["line-color"]).not.toEqual(full.paint["line-color"]);
+    expect(dim.paint["line-opacity"] as number).toBeLessThan(full.paint["line-opacity"] as number);
+    expect(JSON.stringify(dim.paint["line-width"])).not.toEqual(JSON.stringify(full.paint["line-width"]));
+  });
+
+  test("have a title, a note and a tip of their own in the legend, and share the pipelines' feature card", () => {
+    expect(LAYER_LABELS.pipelines_dim).toBe("Pipelines of the basin");
+    expect(LAYER_TIPS.pipelines_dim).toMatch(/^Pipelines of the basin\n.+/);
+  });
+
+  test("count as pipelines for the questions' tags, as the dimmed wells count as wells", () => {
+    expect(SUBJECTS.families.pipelines_dim).toBe("pipelines");
+    expect(SUBJECTS.families.wells_dim).toBe("wells");
   });
 });

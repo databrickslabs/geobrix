@@ -103,8 +103,11 @@ test("Genie recommends: Fresh ideas asks live, counts the wait, and marks what c
   await expect(fresh).toHaveCount(2);
   await expect(fresh.locator(".agent-idea-question")).toHaveText(["Which operator has the most wells?", "What is the total length of roads on BLM land?"]);
   await expect(fresh.first().locator(".agent-idea-unchecked")).toHaveText("not checked yet");
-  expect(asked).toMatch(/^This map shows .+ over .+\. Suggest three specific questions, naming places or numbers, each answerable with one query\. Every question must be about .+\. Don't suggest these, the app already asks them: .+\.$/);
-  expect(asked).not.toMatch(/\bnear\b/i);
+  // The ask for ideas carries the note on the map area after its words (the switch is on).
+  const [words, note] = asked.split("\n\n");
+  expect(note).toMatch(/^Answer for this map area only: POLYGON\(\(/);
+  expect(words).toMatch(/^This map shows .+ over .+\. Suggest three specific questions, naming places or numbers, each answerable with one query\. Every question must be about .+\. Don't suggest these, the app already asks them: .+\.$/);
+  expect(words).not.toMatch(/\bnear\b/i);
 });
 
 test("Genie recommends: with nothing checked for the map and no fresh idea, the curated Suggestions stand in", async ({ page }) => {
@@ -192,7 +195,7 @@ test("Reset map on the Genie step: the cells leave the map, the camera is back a
   await page.locator('button[data-question="q12"]').click();
   await expect(page.locator(".agent")).toHaveAttribute("data-state", "done");
   await expect.poll(() => attr(page, "data-answer-places")).toBe("10");
-  await expect(page.locator(".genie-head [data-answer-chip]")).toHaveText("answer on map");
+  await expect(page.locator(".genie-head [data-answer-chip]")).toHaveText("↺ Clear map answer");
   await page.evaluate(() => (window as unknown as { __strataMap: { jumpTo(o: object): void } }).__strataMap.jumpTo({ center: [-101, 30], zoom: 6 }));
   const reset = page.locator("button[data-reset-map]");
   await expect(reset).toHaveText("Reset map");
@@ -239,7 +242,7 @@ test("An answer carried to the next map step shows the chip on the pill there, a
   await expect(dock(page)).toHaveAttribute("data-state", "min");
   await expect.poll(() => attr(page, "data-answer-places")).not.toBe("");
   const chip = page.locator(".genie-pill-chip");
-  await expect(chip).toHaveText("answer on map");
+  await expect(chip).toHaveText("↺ Clear answer");
   await chip.click();
   await expect.poll(() => attr(page, "data-answer-places")).toBe("");
   await expect(chip).toHaveCount(0);

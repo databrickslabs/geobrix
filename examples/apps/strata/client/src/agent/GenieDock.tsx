@@ -134,9 +134,10 @@ export function GenieDock({ stepId, request, title, visible, onMap = null, outsi
   };
   // An answer is on the map now (a focus or a layer of its own): the header and the pill say so, and a click on either resets the map.
   const answerOn = !!onMap && onMap.kind !== "table";
-  const resetChip = (cls: string) => (
-    <button type="button" className={`chip genie-answer-chip ${cls}`} data-answer-chip="1" aria-label="Answer on map: reset the map" data-tip={RESET_TIP} onClick={() => genieDock.resetMap()}>
-      answer on map
+  // An action, not a status: it takes the answer off the map. The pill has little room, so its label is the shorter.
+  const resetChip = (cls: string, label: string) => (
+    <button type="button" className={`chip genie-answer-chip ${cls}`} data-answer-chip="1" aria-label="Clear the answer from the map and go back to this step's view" data-tip={RESET_TIP} onClick={() => genieDock.resetMap()}>
+      <span aria-hidden="true">↺</span> {label}
     </button>
   );
   if (!visible) return null;
@@ -152,7 +153,7 @@ export function GenieDock({ stepId, request, title, visible, onMap = null, outsi
               <p className="genie-name">Genie Agent</p>
               <p className="genie-sub">{title}</p>
             </div>
-            {answerOn && resetChip("genie-head-chip")}
+            {answerOn && resetChip("genie-head-chip", "Clear map answer")}
             <button type="button" className="btn-icon genie-min" aria-label="Minimize the Genie Agent" data-tip={"Minimize\nThe question and the answer stay"} onClick={minimize}>
               &ndash;
             </button>
@@ -175,7 +176,7 @@ export function GenieDock({ stepId, request, title, visible, onMap = null, outsi
           </kbd>
         </button>
       )}
-      {!open && answerOn && resetChip("genie-pill-chip")}
+      {!open && answerOn && resetChip("genie-pill-chip", "Clear answer")}
       {!open && (
         <button type="button" className="genie-pill-ideas" aria-label="Suggestions for this map" data-tip={"Suggestions\nQuestions this map is about"} onClick={() => genieDock.openIdeas(request, "suggest")}>
           <span aria-hidden="true">✦</span>

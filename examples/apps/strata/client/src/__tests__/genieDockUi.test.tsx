@@ -171,3 +171,22 @@ describe("what the dock says of the map", () => {
     expect(container.querySelector(".agent-places")!.textContent).toBe("Not on the map now.");
   });
 });
+
+describe("the chip that clears the map's answer", () => {
+  const on = { kind: "temporary" } as never;
+  const label = "Clear the answer from the map and go back to this step's view";
+
+  test("is an action in the pill and the header: a ↺ and Clear answer on the pill, Clear map answer in the header, one aria-label, the Reset map tooltip", async () => {
+    mount(<GenieDock stepId="reg-zoom" request={3} title="T" visible onMap={on} />);
+    const pillChip = container.querySelector<HTMLButtonElement>(".genie-pill-chip")!;
+    expect(pillChip.textContent).toBe("↺ Clear answer");
+    expect(pillChip.getAttribute("aria-label")).toBe(label);
+    expect(pillChip.getAttribute("data-tip")).toBe("Reset map\nClear the answer from the map and go back to this step's view");
+    await click(container.querySelector("button.genie-pill"));
+    const head = container.querySelector<HTMLButtonElement>(".genie-head-chip")!;
+    expect(head.textContent).toBe("↺ Clear map answer");
+    expect(head.getAttribute("aria-label")).toBe(label);
+    expect(head.getAttribute("data-tip")).toBe(pillChip.getAttribute("data-tip"));
+    expect(container.textContent).not.toContain("answer on map");
+  });
+});

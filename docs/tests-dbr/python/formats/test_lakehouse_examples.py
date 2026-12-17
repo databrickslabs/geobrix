@@ -19,19 +19,19 @@ def _source(gpq, short="roads_4326"):
     return name
 
 
-def test_serving_table_clusters_by_geohash(gpq):
+def test_serving_table_clusters_by_bbox(gpq):
     table = f"{gpq.catalog}.{gpq.schema}.roads_serving"
     ex.create_serving_table(gpq.spark, table)
     source = _source(gpq)
-    gpq.spark.sql(f"INSERT INTO {source} VALUES (3, 'none', NULL)")  # no geometry, so no geohash: skipped
+    gpq.spark.sql(f"INSERT INTO {source} VALUES (3, 'none', NULL)")  # no geometry, so no extent: skipped
     ex.load_serving_table(gpq.spark, table, source)
     detail = gpq.spark.sql(f"DESCRIBE DETAIL {table}").first()
-    assert list(detail.clusteringColumns) == ["geohash"]
+    assert list(detail.clusteringColumns) == ["xmin", "ymin", "xmax", "ymax"]
     assert gpq.spark.table(table).count() == 2
     assert [r.name for r in ex.query_box(gpq.spark, table, BOUNDS).collect()] == ["in"]
-    # The Lakebase section's key layout: a synced table's primary key (id, or (geohash, id)) must be NOT NULL.
+    # The Lakebase section's key layout: a synced table's primary key (id) must be NOT NULL.
     nullable = {f.name: f.nullable for f in gpq.spark.table(table).schema.fields}
-    assert (nullable["id"], nullable["geohash"]) == (False, False)
+    assert nullable["id"] is False
 
 
 def test_other_grid_keys(gpq):
@@ -58,8 +58,8 @@ def test_iceberg_table(gpq):
     ex.create_iceberg_table(gpq.spark, table)
     props = {r.key: r.value for r in gpq.spark.sql(f"SHOW TBLPROPERTIES {table}").collect()}
     assert props.get("format-version") == "3"
-    gpq.spark.sql(f"INSERT INTO {table} SELECT 1, 'gcpvhe', st_geomfromwkt('POINT (-0.12 51.5)', 4326)")
+    gpq.spark.sql(f"INSERT INTO {table} SELECT 1, -0.12, 51.5, -0.12, 51.5, st_geomfromwkt('POINT (-0.12 51.5)', 4326)")
     t = gpq.spark.table(table)
     assert t.count() == 1
     assert t.schema["geometry"].dataType.simpleString() == "geometry(4326)"
-    assert list(gpq.spark.sql(f"DESCRIBE DETAIL {table}").first().clusteringColumns) == ["geohash"]
+    assert list(gpq.spark.sql(f"DESCRIBE DETAIL {table}").first().clusteringColumns) == ["xmin", "ymin", "xmax", "ymax"]

@@ -106,7 +106,7 @@ and Iceberg refuse it with `DELTA_GEOSPATIAL_SRID_NOT_SUPPORTED`. Give the colum
 - A `GEOMETRY` or `GEOGRAPHY` column turns on the Delta `geospatial` table feature: reader version 3, writer version 7.
 - A geometry column cannot be a `CLUSTER BY` column (`DELTA_CLUSTERING_COLUMNS_DATATYPE_NOT_SUPPORTED`), a Z-order
   column (`DELTA_OPERATION_NOT_SUPPORTED_FOR_DATATYPES`) or a partition column (`INVALID_PARTITION_COLUMN_DATA_TYPE`).
-  Cluster by a geohash instead, as in [Delta Lake](./delta-lake#cluster-by-a-geohash).
+  Cluster by the bbox columns instead, as in [Delta Lake](./delta-lake#cluster-by-the-bbox-columns).
 - A managed Iceberg table with a geometry column is format version 3, the default. Creating it in version 2 fails.
   Databricks stores it as a Delta table with Iceberg compatibility version 3.
 

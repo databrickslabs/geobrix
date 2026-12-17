@@ -48,7 +48,7 @@ GeoBrix 0.6.1 adds an opt-in native spatial types mode, GeoParquet read, evaluat
   - The default is GeoParquet 2.0, with the `geo` key and a bbox covering column. `version="1.1"` writes WKB for tools that read only 1.x.
   - `profile="arcgis"` writes [ArcGIS-compatible files](../../writers/geoparquet.mdx#arcgis-compatible-files).
   - `version_as_of` and `timestamp_as_of` write an earlier version of a Delta table.
-  - `sort_col` writes [files sorted by a grid cell](../../writers/geoparquet.mdx#files-sorted-by-a-grid-cell), so readers skip more files.
+  - `sort_col` writes [files sorted by a column](../../writers/geoparquet.mdx#files-sorted-by-a-bbox-column), so readers skip more files.
   - The output path is a Volume or a local folder.
 - **The three functions are in the Python API, with no SQL binding.**
   - They run at the Python level, so there is no JAR to install.

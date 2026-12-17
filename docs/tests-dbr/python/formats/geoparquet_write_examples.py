@@ -36,13 +36,13 @@ def evaluate_arcgis(spark, out):
     return report
 
 
-def write_sorted_by_cell(spark, table, out):
+def write_sorted_by_bbox(spark, table, out):
     from databricks.labs.gbx.geoparquet import gbx_geoparquet_write
     from pyspark.sql import functions as F
 
-    # The cell is a Databricks built-in geohash of one point of each feature; the table's GEOMETRY(4326) column is geometry
-    df = spark.table(table).withColumn("cell", F.expr("st_geohash(st_pointonsurface(geometry), 6)"))
-    return gbx_geoparquet_write(spark, df, out, sort_col="cell", mode="overwrite")
+    # xmin is a Databricks built-in bbox column of the table's GEOMETRY(4326) column, named geometry here
+    df = spark.table(table).withColumn("xmin", F.expr("st_xmin(geometry)"))
+    return gbx_geoparquet_write(spark, df, out, sort_col="xmin", mode="overwrite")
 
 
 def write_time_travel(spark, table, out):

@@ -108,16 +108,18 @@ ArcGIS release.
   source="docs/tests-dbr/python/formats/geoparquet_write_examples.py"
   testFile="docs/tests-dbr/python/formats/test_geoparquet_write_examples.py" />
 
-## Files sorted by a grid cell
+## Files sorted by a bbox column {#files-sorted-by-a-bbox-column}
 
-Sort the rows by a grid cell, so each part file holds a run of neighbouring cells and readers skip more files. The
-cell column stays in the files. The example reads a table whose geometry column is `geometry`.
+Sort the rows by one numeric column, so each part file and row group holds a narrow band of values and readers skip the
+bands a search box misses. The sort column stays in the files. `sort_col` takes one column. Sort by the numeric bbox
+column `xmin` for search boxes that are narrow in longitude. Sort by `ymin` for boxes that are narrow in latitude.
 
-<CodeFromTest code={writeExamples} language="python" functionName="write_sorted_by_cell"
+<CodeFromTest code={writeExamples} language="python" functionName="write_sorted_by_bbox"
   source="docs/tests-dbr/python/formats/geoparquet_write_examples.py"
   testFile="docs/tests-dbr/python/formats/test_geoparquet_write_examples.py" />
 
-The cell is a Databricks built-in `st_geohash` of one point of each feature. The example needs `st_pointonsurface`, which DBR 18 and later have.
+The bbox columns come from the Databricks built-in `st_xmin`. The column can also be a grid cell, such as a quadbin
+cell from [`gbx_quadbin_pointascell`](../api/gridx-functions#quadbin_pointascell). The writer sorts any attribute column.
 
 ## Limits
 

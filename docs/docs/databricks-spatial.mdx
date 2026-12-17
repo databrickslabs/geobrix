@@ -223,7 +223,7 @@ Some files still need help. Spark alone refuses a PROJJSON, WKT2 or empty CRS, w
 
 - **GeoParquet 1.0, 1.1 and 2.0:** [`gbx_geoparquet_read`](./readers/geoparquet) returns `GEOMETRY` columns. It can transform to another CRS on load and set the CRS of a file whose own is wrong.
 - **Before you load:** [`gbx_geoparquet_evaluate`](./api/geoparquet-functions#gbx_geoparquet_evaluate) reports on a folder and says whether Spark alone, GeoBrix or neither reads it.
-- **Writing:** [`gbx_geoparquet_write`](./writers/geoparquet) writes GeoParquet 2.0 or 1.1, with a profile for ArcGIS and files sorted by a grid cell.
+- **Writing:** [`gbx_geoparquet_write`](./writers/geoparquet) writes GeoParquet 2.0 or 1.1, with a profile for ArcGIS and files sorted by a column.
 - **Legacy geometry:** `gbx_st_legacyaswkb` converts an older geometry encoding to WKB, so the built-in ST functions read it.
 
 [Databricks spatial types and Parquet](./formats/spatial-types-and-parquet#per-runtime) has the table for each runtime. [Big Data Formats](./formats/overview) explains when to use files and when to use tables.

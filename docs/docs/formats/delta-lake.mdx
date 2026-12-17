@@ -18,7 +18,7 @@ without the feature cannot read the table. To hand data to such a reader, export
 [`gbx_geoparquet_write`](../writers/geoparquet).
 
 Delta keeps the minimum and maximum point of a `GEOMETRY` column in each file's statistics, on DBR 18, DBR 19 and
-Serverless environment 6. A `GEOGRAPHY` column gets a null count only. Cluster by a geohash, as below.
+Serverless environment 6. A `GEOGRAPHY` column gets a null count only. To skip files, cluster by the bbox columns, as below.
 
 ### A write error on DBR 19.17 {#dbr-19-17-write-error}
 
@@ -31,21 +31,25 @@ DBR 18 and Serverless write the same table. On DBR 19.17, use one of these:
 - Put the geometry columns last: `df.select(*[c for c in df.columns if c != "g"], "g")`.
 - Leave out the rows with a NULL geometry: `df.where("g IS NOT NULL")`.
 
-## Cluster by a geohash {#cluster-by-a-geohash}
+## Optional: cluster by the bbox columns {#cluster-by-the-bbox-columns}
 
-A geometry column cannot be a `CLUSTER BY`, Z-order or partition column. Databricks built-in functions give you a key
-to cluster by. GeoBrix is not needed to make these queries fast.
+A table layout is optional. A table with no layout works. A layout helps the queries that filter by area.
 
-- Cluster by `st_geohash(st_pointonsurface(geometry), 6)`. Features that are close on the ground share a geohash
-  prefix, so each file holds one small area.
-- Store the extent as four `DOUBLE` columns: `st_xmin`, `st_ymin`, `st_xmax` and `st_ymax`. Delta keeps minimum and
-  maximum statistics for them and skips the files outside your search box.
+A geometry column cannot be a `CLUSTER BY`, Z-order or partition column. Clustering directly on a `GEOMETRY` column is
+coming to Databricks. Until then, cluster by the bbox columns. Databricks built-in functions make them, and GeoBrix is
+not needed to make these queries fast.
+
+- Store the extent as four numeric columns: `st_xmin`, `st_ymin`, `st_xmax` and `st_ymax`. They are `DOUBLE`.
+- Cluster by all four: `CLUSTER BY (xmin, ymin, xmax, ymax)`. Delta keeps minimum and maximum statistics for them and
+  skips the files outside your search box.
+- A bbox is more accurate than one cell value. A cell value, such as a geohash, cannot describe a large polygon or a
+  line. A bbox is also more efficient, because Delta compares numbers, not strings.
 - Databricks documents both steps: [liquid clustering](https://docs.databricks.com/aws/en/tables/clustering) and
   [data skipping](https://docs.databricks.com/aws/en/tables/data-skipping).
 
 The [Big Data Formats example](../notebooks/bigdata-formats) does this with Overture buildings. Clustering cut the files read
-for one area query from 64 to 9 and the data read from 57.6 MB to 7.4 MB. The same page shows the files of the
-clustered and unclustered tables on a map.
+for one area query from 24 to 1 and the data read from 46.7 MB to 2.4 MB. The same page shows the files
+of the clustered and unclustered tables on a map.
 
 The examples take `spark`. `table` below is the name of the serving table, such as `main.geo.roads_serving`.
 
@@ -53,15 +57,11 @@ The examples take `spark`. `table` below is the name of the serving table, such 
   source="docs/tests-dbr/python/formats/lakehouse_examples.py"
   testFile="docs/tests-dbr/python/formats/test_lakehouse_examples.py" />
 
-`DESCRIBE DETAIL` lists `geohash` under `clusteringColumns` on DBR 18, DBR 19 and Serverless environment 6. `id` and
-`geohash` stay `NOT NULL`, and `geometry` can be null.
+`DESCRIBE DETAIL` lists the four bbox columns under `clusteringColumns` on DBR 18, DBR 19 and Serverless environment 6.
+`id` stays `NOT NULL`, and `geometry` can be null.
 
-The geohash comes from one point of each feature. `st_pointonsurface` needs DBR 18 or later; use `st_centroid` on
-DBR 17.3. The bbox columns hold the feature's exact extent. A geohash of 6 characters is a cell of about 1.2 km by
-0.6 km. Pick the length that gives your files one small area each.
-
-`source` is a table with the columns `id`, `name` and `geometry GEOMETRY(4326)`. A row with no point has no geohash,
-so the example skips it.
+The bbox columns hold the feature's exact extent. `source` is a table with the columns `id`, `name` and
+`geometry GEOMETRY(4326)`. A row with no geometry has no extent, so the example skips it.
 
 <CodeFromTest code={examples} language="python" functionName="load_serving_table"
   source="docs/tests-dbr/python/formats/lakehouse_examples.py"
@@ -110,5 +110,4 @@ Delta time travel works with `GEOMETRY` columns. `version_as_of` and `timestamp_
 
 ## Lakebase
 
-A Lakebase synced table needs a primary key: use `id`, or `(geohash, id)`. Both are `NOT NULL` in the serving table
-above. GeoBrix has not tested a `GEOMETRY` column in a synced table.
+A Lakebase synced table needs a primary key: use `id`, which is `NOT NULL` in the serving table above. GeoBrix has not tested a `GEOMETRY` column in a synced table.

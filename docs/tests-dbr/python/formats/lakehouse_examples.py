@@ -8,21 +8,21 @@ Catalog table name such as ``main.geo.roads_serving``), ``source`` (a table with
 
 
 def create_serving_table(spark, table):
-    # A geometry column cannot be a clustering key: cluster by a geohash of one point of each feature
+    # Optional: a geometry column cannot be a clustering key, so cluster by its four numeric bbox columns
     spark.sql(f"""
         CREATE OR REPLACE TABLE {table} (
-          id BIGINT NOT NULL, geohash STRING NOT NULL, geometry GEOMETRY(4326),
+          id BIGINT NOT NULL, geometry GEOMETRY(4326),
           xmin DOUBLE, ymin DOUBLE, xmax DOUBLE, ymax DOUBLE, name STRING
-        ) CLUSTER BY (geohash)""")
+        ) CLUSTER BY (xmin, ymin, xmax, ymax)""")
 
 
 def load_serving_table(spark, table, source):
-    # Databricks built-in functions only. A row with no point has no geohash, and geohash is NOT NULL: skipped
+    # Databricks built-in functions only. A row with no geometry has no extent: skipped
     spark.sql(f"""
         INSERT INTO {table}
-        SELECT id, geohash, geometry, st_xmin(geometry), st_ymin(geometry), st_xmax(geometry), st_ymax(geometry), name
-        FROM (SELECT *, st_geohash(st_pointonsurface(geometry), 6) AS geohash FROM {source})
-        WHERE geohash IS NOT NULL""")
+        SELECT id, geometry, st_xmin(geometry), st_ymin(geometry), st_xmax(geometry), st_ymax(geometry), name
+        FROM {source}
+        WHERE st_xmin(geometry) IS NOT NULL""")
 
 
 def query_box(spark, table, bounds):
@@ -62,5 +62,6 @@ def time_travel_export(spark, table, out):
 def create_iceberg_table(spark, table):
     # Managed Iceberg with a geometry column needs format version 3
     spark.sql(f"""
-        CREATE OR REPLACE TABLE {table} (id BIGINT, geohash STRING, geometry GEOMETRY(4326))
-        USING ICEBERG CLUSTER BY (geohash) TBLPROPERTIES ('format-version' = '3')""")
+        CREATE OR REPLACE TABLE {table} (
+          id BIGINT, xmin DOUBLE, ymin DOUBLE, xmax DOUBLE, ymax DOUBLE, geometry GEOMETRY(4326))
+        USING ICEBERG CLUSTER BY (xmin, ymin, xmax, ymax) TBLPROPERTIES ('format-version' = '3')""")

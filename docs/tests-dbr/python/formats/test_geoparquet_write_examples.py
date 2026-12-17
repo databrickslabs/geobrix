@@ -93,13 +93,13 @@ def _spread(gpq, name="spread"):
     return table
 
 
-def test_write_sorted_by_cell(gpq):
+def test_write_sorted_by_bbox(gpq):
     table = _spread(gpq)
-    out = gpq.volume + "/out/roads_cells"
-    result = ex.write_sorted_by_cell(gpq.spark, table, out)
+    out = gpq.volume + "/out/roads_xmin"
+    result = ex.write_sorted_by_bbox(gpq.spark, table, out)
     assert result["rows"] == 9
     assert _simple(gbx_geoparquet_read(gpq.spark, out)) == "geometry(4326)"
-    assert set(gpq.spark.read.parquet(out).columns) == {"id", "geometry", "cell", "bbox"}  # every column is kept
+    assert set(gpq.spark.read.parquet(out).columns) == {"id", "geometry", "xmin", "bbox"}  # every column is kept
 
 
 def test_sorted_by_cell_gives_part_files_with_disjoint_cell_ranges(gpq):

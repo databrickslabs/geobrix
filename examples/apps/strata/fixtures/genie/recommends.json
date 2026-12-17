@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "generated_at": "2026-12-16T09:30:00Z",
+  "space_id": "fixture",
+  "steps": {
+    "reg-zoom": {
+      "prompt": "This map shows Public and trust land, roads and Wells over a well pad on the New Mexico and Texas line, in the Permian Basin. Suggest three specific questions, naming places or numbers, each answerable with one query.",
+      "layers": ["surface", "roads", "wells"],
+      "titles": ["Public and trust land", "roads", "Wells"],
+      "area": "a well pad on the New Mexico and Texas line, in the Permian Basin",
+      "asked_at": "2026-12-16T09:25:00Z",
+      "suggested": 3,
+      "vetted": [
+        { "question": "Which public or trust land owners have the most wells within their land?", "seconds": 22.4, "rows": 21, "draws": false, "role": null },
+        { "question": "How many active wells are there in Lease A?", "seconds": 16.5, "rows": 1, "draws": true, "role": "lease" }
+      ],
+      "dropped": [{ "question": "How many wells are located on public and trust land near the line?", "reason": "vague \"near\"" }]
+    },
+    "ras-change": {
+      "prompt": "This map shows Imagery, Older flight and New ground over Lease A, the basin floor. Suggest three specific questions, naming places or numbers, each answerable with one query.",
+      "layers": ["imagery", "naip2012", "change"],
+      "titles": ["Imagery", "Older flight", "New ground"],
+      "area": "Lease A, the basin floor",
+      "asked_at": "2026-12-16T09:26:00Z",
+      "suggested": 3,
+      "vetted": [
+        { "question": "What is the total acreage of new ground disturbed on Lease A since 2012?", "seconds": 18.2, "rows": 1, "draws": false, "role": null },
+        { "question": "Which new pads on Lease A are larger than 3 acres?", "seconds": 17.0, "rows": 6, "draws": true, "role": "pad" }
+      ],
+      "dropped": []
+    },
+    "tel-replay": {
+      "prompt": "This map shows Watersheds and Gauges over the Pecos River basin in New Mexico and west Texas. Suggest three specific questions, naming places or numbers, each answerable with one query.",
+      "layers": ["watersheds", "gauges"],
+      "titles": ["Watersheds", "Gauges"],
+      "area": "the Pecos River basin in New Mexico and west Texas",
+      "asked_at": "2026-12-16T09:27:00Z",
+      "suggested": 3,
+      "vetted": [
+        { "question": "Which HUC-12 watersheds have more than one stream gauge?", "seconds": 15.8, "rows": 9, "draws": true, "role": "huc12" }
+      ],
+      "dropped": []
+    }
+  }
+}

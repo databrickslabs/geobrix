@@ -161,6 +161,8 @@ export interface FakeGenieAnswer {
   more?: { sql: string; columns: string[]; rows: string[][] }[];
   /** Genie declined: text only, no query. */
   declined?: boolean;
+  /** The questions Genie suggests (a recommendation ask): an attachment of suggested questions beside its text. */
+  suggested?: string[];
 }
 
 /**
@@ -420,8 +422,17 @@ export function questionAnswer(question: string, fixtures: string): FakeGenieAns
   return null;
 }
 
+/** The words Genie is asked for recommendations with (the dock's "Fresh ideas"), and what it answers: a refusal in words and three suggested questions, none for a viewshed map. */
+const RECOMMEND_ASK = /Suggest three specific questions/;
+const REFUSAL = "I can only fetch data from the available tables, not suggest questions.";
+const FRESH_IDEAS = ["Which public and trust land owners hold the most active wells?", "How many active wells are within 500 m of a pipeline on Lease A?", "Which HUC-12 watersheds have the most wells on slopes over 10%?"];
+function recommendAnswer(prompt: string): FakeGenieAnswer {
+  return { title: "", description: "", sql: "", text: REFUSAL, columns: [], rows: [], declined: true, suggested: /Viewshed/i.test(prompt) ? [] : FRESH_IDEAS };
+}
+
 /** The question of the story is basin-wide; the one that names a lease ("Lease A: basin floor", "Lease B: Pecos breaks") is the follow-up. */
 export function fakeGenieAnswer(question: string, fixtures = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../fixtures")): FakeGenieAnswer {
+  if (RECOMMEND_ASK.test(question)) return recommendAnswer(question);
   const chip = questionAnswer(question, fixtures);
   if (chip) return chip;
   if (/\bLease B\b/i.test(question)) return LEASE_B_PADS;
@@ -447,7 +458,11 @@ export function genieEvents(a: FakeGenieAnswer, o: { conversationId?: string; to
         spaceId: "s1",
         status: "COMPLETED",
         content: "",
-        attachments: [...statements.map((st, i) => ({ attachmentId: `a${i + 1}`, query: { title: a.title, description: a.description, query: st.sql, statementId: `st${i + 1}` } })), { text: { content: a.text } }],
+        attachments: [
+          ...statements.map((st, i) => ({ attachmentId: `a${i + 1}`, query: { title: a.title, description: a.description, query: st.sql, statementId: `st${i + 1}` } })),
+          { text: { content: a.text } },
+          ...(a.suggested && a.suggested.length > 0 ? [{ attachmentId: "sq", suggestedQuestions: { questions: a.suggested } }] : []),
+        ],
       },
     },
     ...statements.map((st, i) => ({

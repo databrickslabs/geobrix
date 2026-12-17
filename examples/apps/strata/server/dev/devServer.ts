@@ -27,6 +27,7 @@ import { aoiQueryGuard } from "../routes/aoiQueryGuard.js";
 import { installRehearsal, makeRehearsal, mountFirst } from "../routes/rehearse.js";
 import { registerStrataRoutes } from "../routes/strata.js";
 import { registerEngineConnect } from "../routes/engineConnect.js";
+import { makeRecommends, readRecommends, registerRecommendsRoute } from "../routes/genieRecommends.js";
 import { registerAdminRoutes } from "../routes/admin.js";
 import { localRoot } from "../recordingFs.js";
 import { bootRecordingName, readConfig } from "../config.js";
@@ -165,6 +166,8 @@ const reads = { ms: Object.fromEntries(readRows.map((r) => [r.engine, r.ms])), s
 registerScreeningRoutes(app, makeScreening({ readers: fakeCellReaders(FIXTURES), measured: { ms: reads.ms, note: reads.short } }));
 registerLiveRoutes(app, makeLive({ dir: path.resolve(here, "../../config/queries"), schema: "strata", rt: telemetry.runner, dbsql: telemetry.runner }));
 registerFakeGenie(app);
+// The vetted questions of the pre-show, from fixtures/genie/recommends.json.
+registerRecommendsRoute(app, makeRecommends({ read: () => readRecommends(localRoot(FIXTURES)) }));
 
 // The recorded query results, served the way the analytics route serves ARROW_STREAM.
 const queryFiles = new Set(readdirSync(path.join(FIXTURES, "queries")).map((f) => f.replace(/\.json$/, "")));

@@ -12,6 +12,7 @@ import { makeReplay, registerReplayRoutes, type Replay } from "./routes/replay.j
 import { StatementRunner, type SqlRunner } from "./sql/runner.js";
 import { filesApiRoot } from "./recordingFs.js";
 import { makeRehearsal, type Rehearsal } from "./routes/rehearse.js";
+import { makeRecommends, readRecommends, registerRecommendsRoute } from "./routes/genieRecommends.js";
 
 /** The app's own identity: the workspace host and the headers that sign a call. */
 export interface WorkspaceAuth {
@@ -100,6 +101,8 @@ export function registerLiveRoutesFor(app: express.Application, d: LiveWiringDep
     }),
   );
   registerLiveRoutes(app, makeLive({ dir: cfg.queriesDir, schema: cfg.schemaFqn, rt, dbsql }));
+  // What Genie recommends for a map: the file the pre-show vetted, in the data volume. Without a volume the route answers no vetted question.
+  registerRecommendsRoute(app, makeRecommends({ read: async () => (d.auth && cfg.volumeDir ? readRecommends(filesApiRoot(d.auth(), cfg.volumeDir)) : null) }));
   return replay;
 }
 

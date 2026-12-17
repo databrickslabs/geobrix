@@ -12,6 +12,7 @@ import { memFs, type RecFs } from "../recorder";
 import type { RecRoot } from "../recordingFs";
 import { CACHE_CLEAR_PATH, registerAdminRoutes } from "../routes/admin";
 import { makeEngineConnect } from "../routes/engineConnect";
+import { makeRecommends } from "../routes/genieRecommends";
 import { makeLive } from "../routes/live";
 import { optionalTableGuard } from "../routes/optionalTableGuard";
 import { ADMIN_POSTS, installRehearsal, makeRehearsal, mountFirst, mustNotSend, normalisePath } from "../routes/rehearse";
@@ -59,6 +60,7 @@ async function wireEverything() {
   const route = makeTilesRoute({ volume });
   const pm = PmtilesVolume.fromDir(FIXTURES);
   makeLive({ dir: QUERIES, schema: "c.s", dbsql: runner });
+  makeRecommends({ read: async () => null });
   makeEngineConnect({ cfg: readConfig({}), env: {} });
   optionalTableGuard({ dir: QUERIES, schemaFqn: "c.s", runner });
   const rehearsal = makeRehearsal({ rehearsal: true, root: memRoot(), log: () => undefined });
@@ -72,6 +74,7 @@ const EXPECTED = [
   "appkit.query-cache",
   "engines.connect-live",
   "engines.state",
+  "genie.recommends",
   "live.sql-files",
   "optional-table.known",
   "pmtiles.archive-handles",
@@ -148,6 +151,7 @@ describe("every cache in the code is registered", () => {
     "recorder.ts": "a recording's index and playback positions: held by the recorder, emptied with rehearse.recorders",
     "routes/engineConnect.ts": ["engines.connect-live", "engines.state"],
     "routes/engines.ts": "reads in flight, dropped when they finish (not kept)",
+    "routes/genieRecommends.ts": ["genie.recommends"],
     "routes/live.ts": ["live.sql-files"],
     "routes/optionalTableGuard.ts": ["optional-table.known"],
     "routes/rehearse.ts": ["rehearse.recorders"],

@@ -1,6 +1,7 @@
 // The questions of the Genie Agent and the words around them: the statuses Genie reports, the start question, the chips, the follow-up for a lease,
 // the count line under the table. Pure; the dock's conversation (GenieConversation.tsx) uses them.
 import { LAYER_LABELS } from "../map/layers";
+import { SUBJECTS } from "./fit";
 import type { GenieAnswer } from "../queries/genie";
 import type { AgentQuestion } from "../shell/types";
 import { alreadyShown } from "./shown";
@@ -77,19 +78,7 @@ export const SUGGEST_MIN = 3;
 export const SUGGEST_MAX = 5;
 
 /** A layer of a step that stands for another in the questions' tags: the basin's relief is the relief, a lease's wells are the wells. */
-const FAMILY: Record<string, string> = {
-  relief_basin: "relief",
-  relief_aoi_s: "relief",
-  terrain: "relief",
-  hillshade: "relief",
-  slope_aoi_s: "slope",
-  change_aoi_s: "change",
-  imagery_aoi_s: "imagery",
-  naip2012: "imagery",
-  lease_wells: "wells",
-  wells_dim: "wells",
-  scale_change: "counties",
-};
+const FAMILY: Record<string, string> = SUBJECTS.families;
 export const tagOf = (layer: string): string => FAMILY[layer] ?? layer;
 
 /** A question with no tags is about the basin as a whole: it fits where the step draws the basin's own ground, the counties or the relief. */

@@ -187,8 +187,8 @@ class GenieDockStore {
     }
   }
 
-  /** Asks Genie for ideas on the map in view: `prompts` are the asks in turn (the next only when Genie suggests nothing to the one before), and the suggested questions it sends back are kept for the step, in the app's names (`Lease A`, not `Lease A (hero)`). One at a time, and not while a question is out. */
-  async askFresh(stepId: string, prompts: string | string[], ask?: typeof askGenie): Promise<void> {
+  /** Asks Genie for ideas on the map in view: `prompts` are the asks in turn (the next only when Genie suggests nothing to the one before), and the suggested questions it sends back are kept for the step, in the app's names (`Lease A`, not `Lease A (hero)`). `fit` keeps one that fits the map (its time phrase fixed) and drops the rest, before the first FRESH_MAX are kept. One at a time, and not while a question is out. */
+  async askFresh(stepId: string, prompts: string | string[], ask?: typeof askGenie, fit?: (question: string) => string | null): Promise<void> {
     if (this.state.fresh.phase === "asking" || this.state.phase === "asking") return;
     const n = ++this.freshSeq;
     this.set({ fresh: { stepId, phase: "asking", askedAt: Date.now(), status: null, questions: [] } });
@@ -202,7 +202,7 @@ class GenieDockStore {
         if (n !== this.freshSeq) return;
         // Genie's own words are always a refusal to suggest; only the suggested questions count. A failed ask is no ideas.
         failed = !!a.error;
-        const questions = a.error ? [] : (a.suggestedQuestions ?? []).filter((q) => q.trim() !== "").map(cleanQuestion).slice(0, FRESH_MAX);
+        const questions = a.error ? [] : (a.suggestedQuestions ?? []).filter((q) => q.trim() !== "").map(cleanQuestion).flatMap((q) => (fit ? (fit(q) ?? []) : [q])).slice(0, FRESH_MAX);
         if (questions.length > 0) return this.set({ fresh: { stepId, phase: "done", askedAt: null, status: null, questions } });
         if (a.error) break;
       }

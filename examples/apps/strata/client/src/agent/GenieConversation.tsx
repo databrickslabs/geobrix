@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { AOIS, aoiChoice, currentDrawn, drawnAoi } from "../aoi";
 import { useStrata } from "../context";
-import { explainers, figureTable } from "../data";
+import { acts, explainers, figureTable } from "../data";
 import { placesNote, type Bounds } from "../map/answerPlaces";
 import { answerStore } from "../map/answerStore";
 import { LAYER_LABELS } from "../map/layers";
@@ -17,6 +17,7 @@ import { genieDock, OPEN_ON } from "./genieDockStore";
 import { RESET_TIP } from "../map/mapReset";
 import { RecommendsPanel, SuggestionsPanel } from "./Ideas";
 import { freshPrompts, useRecommends, type RecommendsState } from "./recommends";
+import { fitQuestion } from "./fit";
 import { applyShown } from "./shown";
 import { chipQuestions, hasNoQuery, haveGauges, lacksGauges, leaseQuestion, NEEDS_GAUGES_TIP, NO_QUERY, questionOf, rowsNote, startQuestion, statusText, suggestQuestions } from "./questions";
 import { useRecordedQuestions } from "./useRecordedQuestions";
@@ -114,7 +115,10 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
   const ask1 = (q: AgentQuestion) => submit(q.text, q.follows);
   // Fresh ideas are asked with the words the pre-show used for this step where it did, else the legend's titles of the layers drawn; see freshPrompts for the asks that follow.
   const prompts = freshPrompts(layers ?? [], recommends.data);
-  const askFresh = () => void genieDock.askFresh(stepId, prompts, ask);
+  // A fresh idea must be about what the map shows: its layers, its lease (both where the presenter switches it), the full menu on the Genie step.
+  const step = acts.flatMap((a) => a.steps).find((x) => x.id === stepId);
+  const stepLease = step?.aoi_switch ? "both" : step?.lease;
+  const askFresh = () => void genieDock.askFresh(stepId, prompts, ask, (q) => fitQuestion(q, { layers: layers ?? [], lease: stepLease, full: stepId === OPEN_ON }));
   // What the step's card already shows is not suggested: a vetted or fresh question that asks only for it is dropped, one that goes beyond it comes last.
   const shownOnly = <T,>(items: readonly T[], textOf: (t: T) => string): T[] => applyShown(items, textOf, restrict ? answers : undefined, figureTable).kept;
   const recommendsShown: RecommendsState = recommends.status === "ready" ? { status: "ready", data: { ...recommends.data, vetted: shownOnly(recommends.data.vetted, (v) => v.question) } } : recommends;

@@ -54,6 +54,7 @@ RECOMMEND_STEPS = {
         "titles": ["Imagery", "Older flight", "New ground"],
         "area": "Lease A, the basin floor",
         "answers": ["new_disturbance_acres", "new_pads", "pads_without_well"],
+        "lease": "hero",
     },
     "tel-replay": {
         "layers": ["watersheds", "gauges"],
@@ -66,12 +67,14 @@ RECOMMEND_STEPS = {
         "titles": ["Imagery", "Wells of the lease", "Pipelines", "New ground"],
         "area": "the Permian Basin",
         "answers": [],
+        "lease": "hero",
     },
     "agent-genie": {
         "layers": ["relief_basin", "counties", "leases"],
         "titles": ["Shaded relief of the basin", "Loving and Ward counties", "The two leases"],
         "area": "the Permian Basin",
         "answers": [],
+        "full": True,  # the Genie step offers every question: it shows everything
     },
 }
 
@@ -118,7 +121,7 @@ VALIDATED = {
 # The names the app shows for the ids of its data (`Lease A (hero)`, `aoi_s`): a copy of content/aliases.json, which the client reads too. A test compares this
 # with the file.
 ALIASES = {
-    "note": "The names the app shows for the ids the data uses, so a question Genie suggests reads as the app does. Read by the client (client/src/agent/aliases.ts) and copied into the pre-show vetting (notebooks/strata/lakeflow/verify/genie_recommends.py, ALIASES), which a test keeps equal. A rule's `find` is a case-insensitive regular expression that both Python and JavaScript read, with no capture groups; its match becomes `to`. A bare id is rewritten only beside the word for a lease or an area, so `hero` and `escarpment` stay as they are anywhere else.",
+    "note": "The names the app shows for the ids the data uses, so a question Genie suggests reads as the app does. Read by the client (client/src/agent/aliases.ts) and copied into the pre-show vetting (notebooks/strata/lakeflow/verify/genie_recommends.py, ALIASES), which a test keeps equal. A rule's `find` is a case-insensitive regular expression that both Python and JavaScript read, with no capture groups; its match becomes `to`. A bare id is rewritten only beside the word for a lease or an area, so `hero` and `escarpment` stay as they are anywhere else. The long labels of the switch (`Lease A: basin floor`) are the short names too.",
     "leases": {"hero": "Lease A", "escarpment": "Lease B"},
     "area": "the Loving and Ward screening area",
     "rules": [
@@ -127,8 +130,294 @@ ALIASES = {
         {"find": "\\b(?:the\\s+)?(?:[\"']?hero[\"']?\\s+(?:lease|AOI|area)(?:\\s+area)?|lease\\s+[\"']?hero[\"']?)\\b", "to": "Lease A"},
         {"find": "\\b(?:the\\s+)?(?:[\"']?escarpment[\"']?\\s+(?:lease|AOI|area)(?:\\s+area)?|lease\\s+[\"']?escarpment[\"']?)\\b", "to": "Lease B"},
         {"find": "\\b(?:the\\s+)?AOI[-_]S\\b(?:\\s+area)?", "to": "the Loving and Ward screening area"},
+        {"find": "\\b(?:the\\s+)?Lease A\\s*:\\s*basin floor\\b(?:\\s+area)?", "to": "Lease A"},
+        {"find": "\\b(?:the\\s+)?Lease B\\s*:\\s*Pecos breaks\\b(?:\\s+area)?", "to": "Lease B"},
     ],
 }  # fmt: skip
+# What a question is about, by the layer family it names (a copy of content/subjects.json, which the client reads too; a test compares this with the file).
+SUBJECTS = {
+    "note": "What a question is about, by the layer family it names: the words a question uses for each layer's subject (lower case, matched as substrings, like answers.yaml). A suggested question must name a subject the step shows (or a lease or area it shows), and must not name a place the step does not show. Read by the client (client/src/agent/fit.ts) and copied into the pre-show vetting (notebooks/strata/lakeflow/verify/genie_recommends.py, SUBJECTS), which a test keeps equal. `families` is the map of a layer that stands for another in the questions' tags (questions.ts reads it). `only_where_shown` are subjects that are places or kinds of object that a map either draws or does not: a question that names one the map does not draw is off the map. `time.vague` is a case-insensitive regular expression with no capture groups for a time phrase that means nothing on the map; `time.to` replaces it where the question is about new ground, and the question is dropped otherwise.",
+    "families": {
+        "relief_basin": "relief",
+        "relief_aoi_s": "relief",
+        "terrain": "relief",
+        "hillshade": "relief",
+        "slope_aoi_s": "slope",
+        "change_aoi_s": "change",
+        "imagery_aoi_s": "imagery",
+        "naip2012": "imagery",
+        "lease_wells": "wells",
+        "wells_dim": "wells",
+        "scale_change": "counties"
+    },
+    "words": {
+        "change": [
+            "new ground",
+            "new pad",
+            "pads",
+            "disturb",
+            "cleared",
+            "clearing",
+            "patch"
+        ],
+        "wells": [
+            "well"
+        ],
+        "pipelines": [
+            "pipeline"
+        ],
+        "roads": [
+            "road"
+        ],
+        "slope": [
+            "slope",
+            "steep"
+        ],
+        "relief": [
+            "relief",
+            "elevation",
+            "terrain",
+            "hillshade",
+            "contour"
+        ],
+        "imagery": [
+            "imagery",
+            "aerial",
+            "photo",
+            "naip",
+            "infrared",
+            "ndvi",
+            "vegetation",
+            "true colo",
+            "flight"
+        ],
+        "gauges": [
+            "gauge",
+            "reading"
+        ],
+        "watersheds": [
+            "watershed",
+            "huc"
+        ],
+        "surface": [
+            "public land",
+            "public and trust",
+            "trust land",
+            "blm",
+            "federal",
+            "landowner",
+            "land owner",
+            "university lands"
+        ],
+        "emit": [
+            "methane",
+            "plume",
+            "emit"
+        ],
+        "viewshed": [
+            "viewshed",
+            "visible",
+            "line of sight"
+        ],
+        "screening": [
+            "cell",
+            "asset class"
+        ],
+        "counties": [
+            "loving",
+            "county",
+            "counties",
+            "screening area"
+        ],
+        "lease_a": [
+            "lease a"
+        ],
+        "lease_b": [
+            "lease b"
+        ]
+    },
+    "only_where_shown": [
+        "screening",
+        "lease_a",
+        "lease_b"
+    ],
+    "leases": {
+        "hero": "lease_a",
+        "escarpment": "lease_b"
+    },
+    "time": {
+        "vague": "\\b(?:since|after|before|from|until|as of)\\s+(?:the\\s+)?(?:last|latest|previous|prior|most recent|first|earlier|older|newer|recent|current)\\s+(?:[\\w-]+\\s+){0,2}(?:flight|survey|image|imagery|photo|pass|capture|acquisition|update|run|year|period|date|naip)\\b|\\b(?:in|over|during|within)\\s+the\\s+(?:last|past|previous)\\s+(?:\\w+\\s+)?(?:years?|decades?)\\b",
+        "to": "since 2012"
+    }
+}  # fmt: skip
+
+# The tags of the validated questions (`layers`, `requires` and `figures` of content/explainers.yaml): a copy, which a test compares with the file.
+VALIDATED_TAGS = {
+    "q1": {
+        "layers": [
+            "gauges",
+            "slope",
+            "relief"
+        ],
+        "requires": [
+            "gauges"
+        ],
+        "figures": [
+            "gauge_circle_stats"
+        ]
+    },
+    "q2": {
+        "layers": [
+            "leases",
+            "relief",
+            "slope"
+        ],
+        "requires": [
+            "leases"
+        ],
+        "figures": [
+            "mean_slope",
+            "disturbed_acres",
+            "elevation_range"
+        ]
+    },
+    "q3": {
+        "layers": [
+            "change",
+            "wells",
+            "pipelines"
+        ],
+        "requires": [
+            "change"
+        ],
+        "figures": [
+            "pads_without_well",
+            "pad_pipeline_distance"
+        ]
+    },
+    "q4": {
+        "layers": [
+            "change",
+            "pipelines",
+            "slope"
+        ],
+        "requires": [
+            "change"
+        ],
+        "figures": [
+            "pad_box_stats"
+        ]
+    },
+    "q5": {
+        "layers": [
+            "wells",
+            "slope",
+            "watersheds",
+            "gauges"
+        ],
+        "requires": [
+            "gauges",
+            "watersheds"
+        ],
+        "figures": [
+            "steep_wells_by_watershed"
+        ]
+    },
+    "q6": {
+        "layers": [
+            "surface",
+            "wells"
+        ],
+        "requires": [
+            "surface"
+        ],
+        "figures": [
+            "trust_land_wells"
+        ]
+    },
+    "q7": {
+        "layers": [
+            "wells",
+            "pipelines",
+            "roads"
+        ],
+        "requires": [
+            "wells",
+            "pipelines"
+        ],
+        "figures": [
+            "wells_near_pipeline_far_from_roads"
+        ]
+    },
+    "q8": {
+        "layers": [
+            "gauges",
+            "watersheds"
+        ],
+        "requires": [
+            "gauges"
+        ],
+        "figures": [
+            "falling_gauges"
+        ]
+    },
+    "q9": {
+        "layers": [
+            "surface",
+            "pipelines",
+            "wells"
+        ],
+        "requires": [
+            "surface",
+            "pipelines"
+        ],
+        "figures": [
+            "public_land_by_pipeline"
+        ]
+    },
+    "q10": {
+        "layers": [
+            "wells",
+            "watersheds",
+            "relief"
+        ],
+        "requires": [
+            "wells"
+        ],
+        "figures": [
+            "highest_wells"
+        ]
+    },
+    "q11": {
+        "layers": [
+            "imagery",
+            "relief",
+            "slope"
+        ],
+        "requires": [
+            "imagery"
+        ],
+        "figures": [
+            "raster_registry"
+        ]
+    },
+    "q12": {
+        "layers": [
+            "screening",
+            "counties"
+        ],
+        "requires": [
+            "screening"
+        ],
+        "figures": [
+            "best_cells"
+        ]
+    }
+}  # fmt: skip
+LEASE_CONTENTS = ("lease_wells", "pipelines", "change")  # a step about a lease also draws what the lease holds (LEASE_CONTENTS of layers.ts)
+PLACE_TAGS = ("lease_a", "lease_b", "counties")  # what a question names where it is: they are not what it is about
+_PLACE_LABELS = {"screening": "cells", "lease_a": "Lease A", "lease_b": "Lease B"}
+
 _RULES = [(re.compile(r["find"], re.I), r["to"]) for r in ALIASES["rules"]]
 
 
@@ -146,6 +435,118 @@ def _names_ask(titles, area):
         return ""
     names = list(ALIASES["leases"].values())
     return f" Use these names where they apply: {', '.join(names[:-1])}, {names[-1]} and {ALIASES['area']}."
+
+
+# ------------------------------------------------------------------------------------------------------------ what a map shows, and what a question is about
+
+
+def tag_of(layer):
+    """The family a layer stands for in the questions' tags (the basin's relief is the relief, a lease's wells are the wells)."""
+    return SUBJECTS["families"].get(layer, layer)
+
+
+def subjects_in(text):
+    """The tags of the layers a question is about: those with a word in it."""
+    t = text.lower()
+    return {tag for tag, words in SUBJECTS["words"].items() if any(w in t for w in words)}
+
+
+def shown_tags(step):
+    """What a step shows: the families of the layers it draws, the lease's contents and the lease itself for a step about a lease, both leases where it draws them
+    (`leases`). The Genie step is the full menu: everything."""
+    if step.get("full"):
+        return set(SUBJECTS["words"])
+    layers = list(step["layers"])
+    lease = step.get("lease")
+    if lease:
+        layers += [c for c in LEASE_CONTENTS if c not in layers]
+    tags = {tag_of(layer) for layer in layers}
+    if "leases" in layers:
+        tags |= {"lease_a", "lease_b"}
+    if lease:
+        tags.add(SUBJECTS["leases"][lease])
+    return tags
+
+
+def off_map(question, step):
+    """Why a question is not about this map, or None: it names a place or a kind of object the map does not draw (the cells of the screening, a lease it does not
+    show), or nothing the map shows."""
+    shown, mentioned = shown_tags(step), subjects_in(question)
+    off = sorted(t for t in mentioned if t in SUBJECTS["only_where_shown"] and t not in shown)
+    if off:
+        return f"names {_PLACE_LABELS[off[0]]}, which this map does not show"
+    if not mentioned & shown:
+        return "names nothing this map shows"
+    return None
+
+
+def meaning_repeat(question):
+    """The id of the validated question this one repeats by what it is about, or None: it asks for a figure of that question (`figures`), or it names the
+    subjects of that question's table family (exactly its `layers`, at least two, which include all its `requires`). Places are not subjects."""
+    asked = set(figures_in(question))
+    for qid, t in VALIDATED_TAGS.items():
+        if asked & set(t["figures"]):
+            return qid
+    about = subjects_in(question) - set(PLACE_TAGS)
+    for qid, t in VALIDATED_TAGS.items():
+        if about == set(t["layers"]) and len(about) >= 2 and set(t["requires"]) <= about:
+            return qid
+    return None
+
+
+def anchor_time(question):
+    """`(question, None)` with a time phrase that means nothing on the map (since the last flight, in the last five years) made `since 2012` when the question is
+    about new ground (the change is 2012 to 2024), else `(None, why)`. A question with a year, or with no time phrase, comes back as it was."""
+    vague = re.compile(SUBJECTS["time"]["vague"], re.I)
+    if not vague.search(question):
+        return question, None
+    if "change" in subjects_in(question):
+        return vague.sub(SUBJECTS["time"]["to"], question), None
+    return None, "time phrase means nothing on the map"
+
+
+_RANKY = re.compile(r"\b(?:which|top|highest|lowest|rank\w*)\b", re.I)
+_SINGLE = re.compile(
+    r"\b(?:which|what)\s+(?:is|was)\s+the\b|\b(?:which|what)\s+(?:[\w-]+\s+){1,4}?(?:has|holds|owns|contains|is)\s+the\b|\bthe\s+(?:single|one|only)\b|\btop\s+(?:one|1)\b", re.I
+)
+
+
+def suspect_rank(question, rows):
+    """A question that ranks (which, top, highest, lowest) and got one row, when it did not ask for `the` single one: the answer is not a ranking."""
+    return rows == 1 and bool(_RANKY.search(question)) and not _SINGLE.search(question)
+
+
+def _same_question(a, b):
+    shared, _, jaccard = similarity(a, b)
+    return _norm(a) == _norm(b) or (shared >= SIMILAR_MIN_SHARED and jaccard >= 0.8)
+
+
+def dedupe_across(entries, config):
+    """One question in at most one step's vetted set: the step whose layers it fits best (most of its subjects shown there; the Genie step, which shows all, only
+    on a tie in favour of the specific step, then the earlier step). The others keep it as dropped (`better fit on <step>`). `entries` is changed."""
+    order = list(entries)
+    groups = []
+    for sid in order:
+        for v in entries[sid]["vetted"]:
+            for g in groups:
+                if _same_question(v["question"], g[0][1]["question"]):
+                    g.append((sid, v))
+                    break
+            else:
+                groups.append([(sid, v)])
+    for g in groups:
+        if len(g) < 2:
+            continue
+
+        def fit(c):
+            step = config[c[0]]
+            return (len(subjects_in(c[1]["question"]) & shown_tags(step)), not step.get("full"), -order.index(c[0]))
+
+        best = max(g, key=fit)
+        for sid, v in g:
+            if v is not best[1]:
+                entries[sid]["vetted"].remove(v)
+                entries[sid]["dropped"].append({"question": v["question"], "reason": f"better fit on {best[0]}"})
 
 
 # ------------------------------------------------------------------------------------------------------------ the prompt and the suggestions
@@ -280,18 +681,31 @@ def shown_verdict(question, answers, figures=None):
     return "demote" if BEYOND.search(question) else "drop"
 
 
-def prefilter(question, answers=None):
-    """Why a suggestion is not asked, or None: `too long`, `vague "near"`, `repeat of q3`, `shows new_pads` (the step's card already shows it)."""
+def prefilter(question, answers=None, step=None):
+    """Why a suggestion is not asked, or None: `too long`, `vague "near"`, `names Lease A, which this map does not show` (with a `step`), `repeat of q3` (by text,
+    by meaning or by figure), `shows new_pads` (the step's card already shows it)."""
     if len(question) > MAX_LENGTH:
         return "too long"
     if vague_near(question):
         return 'vague "near"'
-    qid = repeat_of(question)
+    if step is not None:
+        why = off_map(question, step)
+        if why:
+            return why
+    qid = repeat_of(question) or meaning_repeat(question)
     if qid:
         return f"repeat of {qid}"
     if shown_verdict(question, answers) == "drop":
         return "shows " + next(k for k in figures_in(question) if k in answers)
     return None
+
+
+def screen(question, step):
+    """`(question, why)` for a suggestion before it is asked: the question with its time phrase fixed (`since 2012`, for new ground), and why it is not asked, or None."""
+    fixed, why = anchor_time(question)  # a time phrase that means nothing on the map is `since 2012` for new ground, else the question is dropped
+    if fixed is None:
+        return question, why
+    return fixed, prefilter(fixed, step.get("answers"), step)
 
 
 # -------------------------------------------------------------------------------------------------------------------- reading an answer
@@ -647,7 +1061,7 @@ def vet_step(api, step_id, step, pace=lambda: None, now=lambda: datetime.now(tim
 
     vetted, dropped = [], []
     for q in suggestions[:MAX_ASKED]:
-        why = prefilter(q, step.get("answers"))
+        q, why = screen(q, step)
         if why:
             dropped.append({"question": q, "reason": why})
             continue
@@ -661,6 +1075,8 @@ def vet_step(api, step_id, step, pace=lambda: None, now=lambda: datetime.now(tim
         asks += 1
         seconds += float(answer.get("seconds") or 0)
         why, result = vet_answer(answer)
+        if not why and suspect_rank(q, result.total):
+            why = "rank question with 1 row"
         if why:
             dropped.append({"question": q, "reason": why})
             continue
@@ -759,6 +1175,7 @@ def run_recommends(w, cfg, steps=None, api=None, store=None, sleep=time.sleep, p
                 sleep(pause_s)
             started.append(1)
 
+        results = []
         for sid in steps:
             try:
                 entry, error, n, secs = vet_step(api, sid, config[sid], pace=pace, now=now)
@@ -767,7 +1184,9 @@ def run_recommends(w, cfg, steps=None, api=None, store=None, sleep=time.sleep, p
             asks, seconds = asks + n, seconds + secs
             if entry:
                 entries[sid] = entry
-            rows.append(step_check(sid, entry, error))
+            results.append((sid, entry, error))
+        dedupe_across(entries, config)  # one question in the vetted set of one step only: the rows count what is left
+        rows += [step_check(sid, entry, error) for sid, entry, error in results]
         if entries:
             try:
                 store.write(path, merged(store.read(path), space_id, entries, now))

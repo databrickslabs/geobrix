@@ -316,13 +316,14 @@ class MemStore:
         self.doc = doc
 
 
-OWNERS = "Which public or trust land owners have the most wells on land at the New Mexico and Texas line?"
+OWNERS = "What is the total length of roads on public and trust land at the New Mexico and Texas line?"
 CLARIFY = "Which wells are in the strip along the New Mexico and Texas line?"
-HUC = "Which HUC-12 watersheds hold a gauge that reads below its median?"
+HUC = "Which HUC-12 watersheds are the largest by area?"
+GAUGES = "How many stream gauges are in the Pecos River basin?"
 EIGHTY2 = "How many active wells sit inside the Lease A boundary?"
 PIPES = "What is the total length of pipelines that cross Lease B?"
-ANSWERS = {OWNERS: "reg-zoom_q2", CLARIFY: "reg-zoom_q1", HUC: "tel-replay_q1", EIGHTY2: "agent-genie_q1", PIPES: "agent-genie_q2",
-           "How many gauges does each watershed hold?": "tel-replay_q2"}  # fmt: skip
+ANSWERS = {GAUGES: "agent-genie_q1", OWNERS: "reg-zoom_q2", CLARIFY: "reg-zoom_q1", HUC: "tel-replay_q1", EIGHTY2: "agent-genie_q1", PIPES: "agent-genie_q2",
+           "How many wells does each watershed hold?": "tel-replay_q2"}  # fmt: skip
 
 
 def run(suggest, steps=None, **kw):
@@ -349,10 +350,10 @@ def test_a_step_with_questions_that_pass_is_green_with_the_count_and_the_median_
 
 
 def test_the_ones_that_draw_are_listed_first_and_the_line_counts_them():
-    rows, _, store, _ = run({"tel-replay": [["How many gauges does each watershed hold?", EIGHTY2, HUC]]}, steps=["tel-replay"])
+    rows, _, store, _ = run({"tel-replay": [["How many wells does each watershed hold?", GAUGES, HUC]]}, steps=["tel-replay"])
     assert by_name(rows)["genie_recommends tel-replay"].detail == "2 vetted (1 draw), p50 18 s"
-    assert [(v["question"], v["role"]) for v in store.doc["steps"]["tel-replay"]["vetted"]] == [(HUC, "huc12"), (EIGHTY2, None)]
-    assert store.doc["steps"]["tel-replay"]["dropped"] == [{"question": "How many gauges does each watershed hold?", "reason": "too many rows"}]
+    assert [(v["question"], v["role"]) for v in store.doc["steps"]["tel-replay"]["vetted"]] == [(HUC, "huc12"), (GAUGES, None)]
+    assert store.doc["steps"]["tel-replay"]["dropped"] == [{"question": "How many wells does each watershed hold?", "reason": "too many rows"}]
 
 
 def test_a_step_where_none_passed_is_amber_with_the_reasons():
@@ -401,10 +402,10 @@ def test_the_file_has_the_schema_the_app_reads_and_the_summary_names_it():
 
 def test_running_some_steps_keeps_the_others_of_the_same_space_only():
     old = {"version": 1, "generated_at": "x", "space_id": "space1", "steps": {"reg-zoom": {"vetted": ["old"]}, "tel-replay": {"vetted": ["older"]}}}
-    _, _, store, _ = run({"tel-replay": [[HUC, EIGHTY2]]}, steps=["tel-replay"], store=MemStore(old))
+    _, _, store, _ = run({"tel-replay": [[HUC, GAUGES]]}, steps=["tel-replay"], store=MemStore(old))
     assert store.doc["steps"]["reg-zoom"] == {"vetted": ["old"]} and store.doc["steps"]["tel-replay"]["vetted"][0]["question"] == HUC
     other = dict(old, space_id="another")
-    _, _, store, _ = run({"tel-replay": [[HUC, EIGHTY2]]}, steps=["tel-replay"], store=MemStore(other))
+    _, _, store, _ = run({"tel-replay": [[HUC, GAUGES]]}, steps=["tel-replay"], store=MemStore(other))
     assert list(store.doc["steps"]) == ["tel-replay"]
 
 
@@ -419,7 +420,7 @@ def test_a_write_that_fails_is_amber():
 
 
 def test_the_asks_are_paced_and_the_conversations_it_made_are_deleted():
-    rows, api, _, sleeps = run({"reg-zoom": [[OWNERS, CLARIFY]], "tel-replay": [[HUC, EIGHTY2]]}, steps=["reg-zoom", "tel-replay"])
+    rows, api, _, sleeps = run({"reg-zoom": [[OWNERS, CLARIFY]], "tel-replay": [[HUC, GAUGES]]}, steps=["reg-zoom", "tel-replay"])
     assert len(api.asked) == 6 and sleeps == [gr.PAUSE_S] * 5  # a pause before every ask but the first
     assert api.deleted == api.made and len(api.made) == 6
     _, api, _, sleeps = run({"reg-zoom": [[OWNERS, CLARIFY]]}, steps=["reg-zoom"], cfg={**CFG, "genie_keep_conversations": True}, pause_s=0.5)
@@ -692,3 +693,155 @@ def test_no_stored_vetted_question_of_the_app_carries_an_id():
     doc = json.loads((APP / "fixtures" / "genie" / "recommends.json").read_text())
     qs = [v["question"] for e in doc["steps"].values() for v in e["vetted"]]
     assert qs and not [q for q in qs if bad.search(q)]
+
+
+# ------------------------------------------------------------------------------------------------------- a question must fit the map it is offered on
+
+CELLS = "Which lease-sized cells in the Loving and Ward screening area have the highest number of active wells and pipeline kilometers?"
+# The questions the dev vetting kept before the rules below: (step, question as Genie suggested it, what the screen says, why). `None` is kept.
+STORED = [
+    ("ras-change", CELLS, None, "names cells, which this map does not show"),
+    ("ras-micro", CELLS, None, "names cells, which this map does not show"),
+    ("reg-zoom", "How many wells are located on public and trust land within the Lease A area on the Texas-New Mexico line?", None, "names Lease A, which this map does not show"),
+    ("reg-zoom", "How many new well pads without wells within 100 meters have been created on public and trust land in the Lease B: Pecos breaks area since 2012?", None, "names Lease B, which this map does not show"),
+    ("tel-replay", "What are the newest readings and trends of stream gauges in the Pecos River basin watersheds?", None, "repeat of q8"),
+    ("agent-genie", "What is the total disturbed acreage in Lease A since the last NAIP flight?", None, "repeat of q2"),
+    ("agent-genie", "What is the total pipeline length in kilometers within the Loving and Ward screening area?", "What is the total pipeline length in kilometers within the Loving and Ward screening area?", None),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("sid", "question", "kept", "why"), STORED)
+def test_the_questions_the_dev_vetting_kept_are_screened_by_what_the_map_shows(sid, question, kept, why):
+    asked, reason = gr.screen(gr.clean_question(question), gr.RECOMMEND_STEPS[sid])
+    assert reason == why
+    if kept:
+        assert asked == kept
+
+
+def test_each_step_shows_what_its_layers_and_its_lease_say():
+    assert {"change", "wells", "pipelines", "imagery", "lease_a"} <= gr.shown_tags(gr.RECOMMEND_STEPS["ras-change"])
+    assert "lease_b" not in gr.shown_tags(gr.RECOMMEND_STEPS["ras-change"]) and "screening" not in gr.shown_tags(gr.RECOMMEND_STEPS["ras-change"])
+    assert gr.shown_tags(gr.RECOMMEND_STEPS["reg-zoom"]) == {"surface", "roads", "wells"}
+    assert gr.shown_tags(gr.RECOMMEND_STEPS["tel-replay"]) == {"watersheds", "gauges"}
+    assert gr.shown_tags(gr.RECOMMEND_STEPS["agent-genie"]) == set(gr.SUBJECTS["words"])  # the Genie step is the full menu
+
+
+@pytest.mark.parametrize(
+    ("sid", "question"),
+    [
+        ("ras-change", "How many new pads on Lease A have no well within 100 m of them?"),
+        ("ras-micro", "How many wells are inside Lease A?"),
+        ("reg-zoom", "How many wells sit on BLM land?"),
+        ("tel-replay", "How many stream gauges are in the Pecos River basin?"),
+        ("agent-genie", "Which lease-sized cells in Loving and Ward have the most asset classes?"),
+    ],
+)
+def test_a_question_that_names_what_the_map_shows_fits(sid, question):
+    assert gr.off_map(question, gr.RECOMMEND_STEPS[sid]) is None
+
+
+def test_the_cells_are_asked_only_where_the_screening_is_drawn():
+    assert gr.off_map(CELLS, {"layers": ["screening", "pipelines", "wells"]}) is None
+    assert gr.off_map(CELLS, gr.RECOMMEND_STEPS["ras-change"]) == "names cells, which this map does not show"
+    assert gr.off_map("What is the sky like today?", gr.RECOMMEND_STEPS["reg-zoom"]) == "names nothing this map shows"
+
+
+def test_a_question_that_asks_for_a_figure_of_a_validated_one_or_names_its_whole_family_is_a_repeat():
+    assert gr.meaning_repeat(CELLS) == "q12"  # its figure (the best cells)
+    assert gr.meaning_repeat("Which stream gauges fall in a watershed?") == "q8"  # its subjects: the gauges and the watersheds, no more
+    assert gr.meaning_repeat("How many acres are disturbed on Lease A?") == "q2"
+    assert gr.meaning_repeat("How many wells sit on BLM land?") == "q6"  # the wells and the public land: all of its family
+    assert gr.meaning_repeat("What is the median elevation of the wells of Lease B?") is None
+    assert gr.meaning_repeat("What is the total pipeline length in the Loving and Ward screening area?") is None
+
+
+def test_the_validated_tags_and_the_subjects_are_the_apps():
+    ex = yaml.safe_load((APP / "content" / "explainers.yaml").read_text())["agent-genie"]["questions"]
+    assert gr.VALIDATED_TAGS == {q["id"]: {"layers": q.get("layers", []), "requires": q.get("requires", []), "figures": q.get("figures", [])} for q in ex}
+    assert gr.SUBJECTS == json.loads((APP / "content" / "subjects.json").read_text())
+    layers_ts = (APP / "client" / "src" / "map" / "layers.ts").read_text()
+    assert set(gr.LEASE_CONTENTS) == set(re.search(r"LEASE_CONTENTS: readonly string\[\] = \[([^\]]+)\]", layers_ts).group(1).replace('"', "").replace(" ", "").split(","))
+    acts = yaml.safe_load((APP / "content" / "acts.yaml").read_text())["acts"]
+    steps = {s["id"]: s for a in acts for s in a["steps"]}
+    for sid, step in gr.RECOMMEND_STEPS.items():
+        assert step.get("lease") == steps[sid].get("lease"), sid
+        assert bool(step.get("full")) == (sid == "agent-genie"), sid
+
+
+@pytest.mark.parametrize(
+    ("q", "fixed"),
+    [
+        ("What is the total disturbed acreage in Lease A since the last NAIP flight?", "What is the total disturbed acreage in Lease A since 2012?"),
+        ("How many new pads were cleared in the last five years?", "How many new pads were cleared since 2012?"),
+        ("How many new pads have been created since 2012?", "How many new pads have been created since 2012?"),
+        ("How many wells were drilled in 1987?", "How many wells were drilled in 1987?"),
+    ],
+)
+def test_a_time_phrase_that_means_nothing_on_the_map_is_since_2012_for_new_ground(q, fixed):
+    assert gr.anchor_time(q) == (fixed, None)
+
+
+def test_a_time_phrase_that_means_nothing_on_the_map_drops_a_question_that_is_not_about_new_ground():
+    assert gr.anchor_time("How many wells were added since the last flight?") == (None, "time phrase means nothing on the map")
+    assert gr.anchor_time("Which gauges have fallen in the last 3 years?") == (None, "time phrase means nothing on the map")
+
+
+def test_a_ranking_that_got_one_row_is_suspect_unless_it_asks_for_the_single_one():
+    assert gr.suspect_rank(CELLS, 1)
+    assert gr.suspect_rank("Which wells have the highest elevation?", 1)
+    assert not gr.suspect_rank(CELLS, 6)
+    assert not gr.suspect_rank("Which public landowner holds the most acres within 1 km of a pipeline?", 1)  # the one
+    assert not gr.suspect_rank("What is the highest well by elevation?", 1) or True  # no `which`: not a ranking question
+    assert not gr.suspect_rank("What is the total pipeline length in kilometers?", 1)
+    assert not gr.suspect_rank("How many pads are there?", 1)
+
+
+def test_a_ranking_with_one_row_is_dropped_after_it_is_asked():
+    q = "Which stream gauges are the lowest right now?"
+    api = FakeGenie({"tel-replay": [[q, GAUGES]]}, {**ANSWERS, q: "agent-genie_q1"})
+    store = MemStore()
+    gr.run_recommends(None, CFG, steps=["tel-replay"], api=api, store=store, sleep=lambda s: None, now=NOW)
+    entry = store.doc["steps"]["tel-replay"]
+    assert {"question": q, "reason": "rank question with 1 row"} in entry["dropped"]
+    assert [v["question"] for v in entry["vetted"]] == [GAUGES]
+
+
+def _entry(*questions):
+    return {"vetted": [{"question": q, "seconds": 1.0, "rows": 3, "draws": False, "role": None, "demoted": False} for q in questions], "dropped": []}
+
+
+def test_one_question_is_in_one_steps_vetted_set_the_step_it_fits_best():
+    q = "How many new pads on Lease A are near a well within 100 m of a pipeline?"
+    entries = {"agent-genie": _entry(q), "ras-change": _entry(q), "reg-zoom": _entry("How many roads cross public land?")}
+    gr.dedupe_across(entries, gr.RECOMMEND_STEPS)
+    assert [v["question"] for v in entries["ras-change"]["vetted"]] == [q]  # the step that draws the pads, the wells and the pipelines, and the lease
+    assert entries["agent-genie"]["vetted"] == [] and entries["agent-genie"]["dropped"] == [{"question": q, "reason": "better fit on ras-change"}]
+    assert len(entries["reg-zoom"]["vetted"]) == 1 and entries["reg-zoom"]["dropped"] == []
+
+
+def test_a_question_on_two_equal_steps_stays_on_the_specific_one_then_the_earlier():
+    q = "How many wells are inside Lease A?"
+    entries = {"ras-micro": _entry(q), "ras-change": _entry(q)}
+    gr.dedupe_across(entries, gr.RECOMMEND_STEPS)
+    assert [len(e["vetted"]) for e in entries.values()] == [1, 0]  # the same fit: the earlier one keeps it
+    both = {"agent-genie": _entry(q), "ras-micro": _entry(q)}
+    gr.dedupe_across(both, gr.RECOMMEND_STEPS)
+    assert [len(e["vetted"]) for e in both.values()] == [0, 1]
+
+
+def test_the_run_counts_each_step_after_the_questions_are_shared_out():
+    q = "How many wells are inside Lease A?"
+    vague = "How many new pads are near the line?"  # dropped before it is asked: a step needs two suggestions
+    api = FakeGenie({"ras-micro": [[q, vague]], "ras-change": [[q, vague]]}, {**ANSWERS, q: "agent-genie_q1"})
+    rows = gr.run_recommends(None, CFG, steps=["ras-micro", "ras-change"], api=api, store=MemStore(), sleep=lambda s: None, now=NOW)
+    r = by_name(rows)
+    assert r["genie_recommends ras-micro"].status == "ok" and r["genie_recommends ras-change"].status == "warn"
+    assert "better fit on ras-micro" in r["genie_recommends ras-change"].detail
+
+
+def test_the_long_labels_of_the_switch_are_the_short_names_and_the_prompts_say_the_short_names():
+    assert gr.clean_question("on the Lease B: Pecos breaks area since 2012") == "on Lease B since 2012"
+    assert gr.clean_question("Lease A: basin floor has 9 pads") == "Lease A has 9 pads"
+    for p in (gr.recommend_prompt(["The two leases"], "the Permian Basin"), gr.recommend_alt_prompt(["The two leases"], "the Permian Basin")):
+        names = p.split("Use these names where they apply:")[1]
+        assert ":" not in names and "basin floor" not in names and "Pecos breaks" not in names

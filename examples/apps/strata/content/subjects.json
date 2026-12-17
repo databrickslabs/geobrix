@@ -1,0 +1,43 @@
+{
+  "note": "What a question is about, by the layer family it names: the words a question uses for each layer's subject (lower case, matched as substrings, like answers.yaml). A suggested question must name a subject the step shows (or a lease or area it shows), and must not name a place the step does not show. Read by the client (client/src/agent/fit.ts) and copied into the pre-show vetting (notebooks/strata/lakeflow/verify/genie_recommends.py, SUBJECTS), which a test keeps equal. `families` is the map of a layer that stands for another in the questions' tags (questions.ts reads it). `only_where_shown` are subjects that are places or kinds of object that a map either draws or does not: a question that names one the map does not draw is off the map. `time.vague` is a case-insensitive regular expression with no capture groups for a time phrase that means nothing on the map; `time.to` replaces it where the question is about new ground, and the question is dropped otherwise.",
+  "families": {
+    "relief_basin": "relief",
+    "relief_aoi_s": "relief",
+    "terrain": "relief",
+    "hillshade": "relief",
+    "slope_aoi_s": "slope",
+    "change_aoi_s": "change",
+    "imagery_aoi_s": "imagery",
+    "naip2012": "imagery",
+    "lease_wells": "wells",
+    "wells_dim": "wells",
+    "scale_change": "counties"
+  },
+  "words": {
+    "change": ["new ground", "new pad", "pads", "disturb", "cleared", "clearing", "patch"],
+    "wells": ["well"],
+    "pipelines": ["pipeline"],
+    "roads": ["road"],
+    "slope": ["slope", "steep"],
+    "relief": ["relief", "elevation", "terrain", "hillshade", "contour"],
+    "imagery": ["imagery", "aerial", "photo", "naip", "infrared", "ndvi", "vegetation", "true colo", "flight"],
+    "gauges": ["gauge", "reading"],
+    "watersheds": ["watershed", "huc"],
+    "surface": ["public land", "public and trust", "trust land", "blm", "federal", "landowner", "land owner", "university lands"],
+    "emit": ["methane", "plume", "emit"],
+    "viewshed": ["viewshed", "visible", "line of sight"],
+    "screening": ["cell", "asset class"],
+    "counties": ["loving", "county", "counties", "screening area"],
+    "lease_a": ["lease a"],
+    "lease_b": ["lease b"]
+  },
+  "only_where_shown": ["screening", "lease_a", "lease_b"],
+  "leases": {
+    "hero": "lease_a",
+    "escarpment": "lease_b"
+  },
+  "time": {
+    "vague": "\\b(?:since|after|before|from|until|as of)\\s+(?:the\\s+)?(?:last|latest|previous|prior|most recent|first|earlier|older|newer|recent|current)\\s+(?:[\\w-]+\\s+){0,2}(?:flight|survey|image|imagery|photo|pass|capture|acquisition|update|run|year|period|date|naip)\\b|\\b(?:in|over|during|within)\\s+the\\s+(?:last|past|previous)\\s+(?:\\w+\\s+)?(?:years?|decades?)\\b",
+    "to": "since 2012"
+  }
+}

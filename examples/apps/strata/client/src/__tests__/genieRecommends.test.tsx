@@ -140,9 +140,9 @@ describe("fresh ideas", () => {
     await act(async () => void vi.advanceTimersByTime(4000));
     expect(wait()).toBe("Genie is thinking… 7 s");
     expect(freshBtn().disabled).toBe(true);
-    await act(async () => finish({ text: "I can only fetch data", columns: [], rows: [], suggestedQuestions: ["How many wells are on Lease A?", "Which operator has the most pads?", "x"] }));
+    await act(async () => finish({ text: "I can only fetch data", columns: [], rows: [], suggestedQuestions: ["How many wells are on BLM land?", "Which operator has the most wells?", "How many wells are there?"] }));
     expect(wait()).toBeUndefined();
-    expect(freshIdeas().map((b) => b.querySelector(".agent-idea-question")!.textContent)).toEqual(["How many wells are on Lease A?", "Which operator has the most pads?", "x"]);
+    expect(freshIdeas().map((b) => b.querySelector(".agent-idea-question")!.textContent)).toEqual(["How many wells are on BLM land?", "Which operator has the most wells?", "How many wells are there?"]);
     expect(freshIdeas().every((b) => b.querySelector(".agent-idea-unchecked")!.textContent === "not checked yet")).toBe(true);
     expect(recommended()).toHaveLength(2);
     // A fresh ask is not a question of the conversation: the answer, the draft and the history are as they were.
@@ -151,14 +151,14 @@ describe("fresh ideas", () => {
   });
 
   test("a fresh idea is asked like any question", async () => {
-    const ask = vi.fn(async (q: string) => (q.startsWith("This map shows") ? ({ text: "no", columns: [], rows: [], suggestedQuestions: ["How many wells are on Lease A?"] } as GenieAnswer) : OK));
+    const ask = vi.fn(async (q: string) => (q.startsWith("This map shows") ? ({ text: "no", columns: [], rows: [], suggestedQuestions: ["How many wells are on BLM land?"] } as GenieAnswer) : OK));
     await mount(<GenieDock stepId="reg-zoom" request={1} title="T" visible layers={["wells"]} ask={ask as never} />);
     await click(container.querySelector("button.genie-pill"));
     await click(btn());
     await click(freshBtn());
     await click(freshIdeas()[0]);
-    expect(ask.mock.calls.map((c) => (c as unknown[])[0])).toEqual([SET.prompt, "How many wells are on Lease A?"]);
-    expect(genieDock.get().question).toBe("How many wells are on Lease A?");
+    expect(ask.mock.calls.map((c) => (c as unknown[])[0])).toEqual([SET.prompt, "How many wells are on BLM land?"]);
+    expect(genieDock.get().question).toBe("How many wells are on BLM land?");
   });
 
   test("a step with no vetted set asks with the legend's titles of the map", async () => {
@@ -214,7 +214,7 @@ describe("with nothing to recommend", () => {
     await click(btn());
     await click(freshBtn());
     expect(panel()!.querySelector("[data-fallback]")).not.toBeNull();
-    suggested = ["How many wells are on Lease A?"];
+    suggested = ["How many wells are on BLM land?"];
     await click(freshBtn());
     expect(panel()!.querySelector("[data-fallback]")).toBeNull();
     expect(freshIdeas()).toHaveLength(1);

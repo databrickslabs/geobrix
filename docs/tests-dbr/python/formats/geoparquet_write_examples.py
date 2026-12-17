@@ -37,15 +37,11 @@ def evaluate_arcgis(spark, out):
 
 
 def write_sorted_by_cell(spark, table, out):
-    import databricks.labs.gbx as gbx
     from databricks.labs.gbx.geoparquet import gbx_geoparquet_write
     from pyspark.sql import functions as F
 
-    gbx.register(spark)  # registers gbx_quadbin_pointascell
-    point = "st_pointonsurface(geometry)"  # the table's GEOMETRY(4326) column is geometry
-    df = spark.table(table).withColumn(
-        "cell", F.expr(f"gbx_quadbin_pointascell(st_x({point}), st_y({point}), 12)")
-    )
+    # The cell is a Databricks built-in geohash of one point of each feature; the table's GEOMETRY(4326) column is geometry
+    df = spark.table(table).withColumn("cell", F.expr("st_geohash(st_pointonsurface(geometry), 6)"))
     return gbx_geoparquet_write(spark, df, out, sort_col="cell", mode="overwrite")
 
 

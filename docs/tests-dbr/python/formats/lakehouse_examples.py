@@ -8,37 +8,31 @@ Catalog table name such as ``main.geo.roads_serving``), ``source`` (a table with
 
 
 def create_serving_table(spark, table):
-    # A geometry column cannot be a clustering key: cluster by a grid cell instead
+    # A geometry column cannot be a clustering key: cluster by a geohash of one point of each feature
     spark.sql(f"""
         CREATE OR REPLACE TABLE {table} (
-          id BIGINT NOT NULL, cell BIGINT NOT NULL, geometry GEOMETRY(4326),
+          id BIGINT NOT NULL, geohash STRING NOT NULL, geometry GEOMETRY(4326),
           xmin DOUBLE, ymin DOUBLE, xmax DOUBLE, ymax DOUBLE, name STRING
-        ) CLUSTER BY (cell)""")
+        ) CLUSTER BY (geohash)""")
 
 
 def load_serving_table(spark, table, source):
-    import databricks.labs.gbx as gbx
-
-    gbx.register(spark)  # registers gbx_quadbin_pointascell
-    # A row with no point has no cell, and cell is NOT NULL: the filter skips such rows
+    # Databricks built-in functions only. A row with no point has no geohash, and geohash is NOT NULL: skipped
     spark.sql(f"""
         INSERT INTO {table}
-        SELECT id, cell, geometry, st_xmin(geometry), st_ymin(geometry), st_xmax(geometry), st_ymax(geometry), name
-        FROM (SELECT *, gbx_quadbin_pointascell(st_x(p), st_y(p), 12) AS cell
-              FROM (SELECT *, st_pointonsurface(geometry) AS p FROM {source}))
-        WHERE cell IS NOT NULL""")
+        SELECT id, geohash, geometry, st_xmin(geometry), st_ymin(geometry), st_xmax(geometry), st_ymax(geometry), name
+        FROM (SELECT *, st_geohash(st_pointonsurface(geometry), 6) AS geohash FROM {source})
+        WHERE geohash IS NOT NULL""")
 
 
-def query_box(spark, table, wkt):
-    import databricks.labs.gbx as gbx
-
-    gbx.register(spark)  # registers gbx_quadbin_polyfill; once per session is enough
-    # Cells first (fast, uses the clustering), then the exact test
+def query_box(spark, table, bounds):
+    x0, y0, x1, y1 = bounds
+    wkt = f"POLYGON(({x0} {y0}, {x1} {y0}, {x1} {y1}, {x0} {y1}, {x0} {y0}))"
+    # The bbox columns let Delta skip files by their statistics; the exact test follows
     return spark.sql(f"""
-        WITH cells AS (SELECT explode(gbx_quadbin_polyfill('{wkt}', 12)) AS cell)
-        SELECT DISTINCT r.id, r.name
-        FROM {table} r JOIN cells USING (cell)
-        WHERE st_intersects(r.geometry, st_geomfromwkt('{wkt}', 4326))""")
+        SELECT id, name FROM {table}
+        WHERE xmax >= {x0} AND xmin <= {x1} AND ymax >= {y0} AND ymin <= {y1}
+          AND st_intersects(geometry, st_geomfromwkt('{wkt}', 4326))""")
 
 
 def h3_cell(spark, source):
@@ -68,5 +62,5 @@ def time_travel_export(spark, table, out):
 def create_iceberg_table(spark, table):
     # Managed Iceberg with a geometry column needs format version 3
     spark.sql(f"""
-        CREATE OR REPLACE TABLE {table} (id BIGINT, cell BIGINT, geometry GEOMETRY(4326))
-        USING ICEBERG CLUSTER BY (cell) TBLPROPERTIES ('format-version' = '3')""")
+        CREATE OR REPLACE TABLE {table} (id BIGINT, geohash STRING, geometry GEOMETRY(4326))
+        USING ICEBERG CLUSTER BY (geohash) TBLPROPERTIES ('format-version' = '3')""")

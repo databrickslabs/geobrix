@@ -18,7 +18,7 @@ without the feature cannot read the table. To hand data to such a reader, export
 [`gbx_geoparquet_write`](../writers/geoparquet).
 
 Delta keeps the minimum and maximum point of a `GEOMETRY` column in each file's statistics, on DBR 18, DBR 19 and
-Serverless environment 6. A `GEOGRAPHY` column gets a null count only. Cluster by a grid cell, as below.
+Serverless environment 6. A `GEOGRAPHY` column gets a null count only. Cluster by a geohash, as below.
 
 ### A write error on DBR 19.17 {#dbr-19-17-write-error}
 
@@ -31,63 +31,73 @@ DBR 18 and Serverless write the same table. On DBR 19.17, use one of these:
 - Put the geometry columns last: `df.select(*[c for c in df.columns if c != "g"], "g")`.
 - Leave out the rows with a NULL geometry: `df.where("g IS NOT NULL")`.
 
-## Cluster by a grid cell {#cluster-by-a-cell}
+## Cluster by a geohash {#cluster-by-a-geohash}
 
-A geometry column cannot be a `CLUSTER BY`, Z-order or partition column. Store a grid cell beside it and cluster by
-that cell.
+A geometry column cannot be a `CLUSTER BY`, Z-order or partition column. Databricks built-in functions give you a key
+to cluster by. GeoBrix is not needed to make these queries fast.
 
-- Quadbin is the default key.
-  [`gbx_quadbin_pointascell(longitude, latitude, resolution)`](../api/gridx-functions#quadbin_pointascell) takes
-  EPSG:4326 degrees and a resolution from 0 to 26.
-- Use the Databricks function `h3_longlatash3(longitude, latitude, resolution)` when your joins use H3. It returns
-  a `BIGINT`.
-- For British National Grid data, use
-  [`gbx_bng_pointascell(geom, resolution)`](../api/gridx-functions#bng_pointascell). It takes WKB or WKT (or a `GEOMETRY`, in
-  [native mode](../api/native-spatial-types.mdx)) in EPSG:27700, not a coordinate pair, and returns a `STRING` cell id. Make `cell` a `STRING` column then.
+- Cluster by `st_geohash(st_pointonsurface(geometry), 6)`. Features that are close on the ground share a geohash
+  prefix, so each file holds one small area.
+- Store the extent as four `DOUBLE` columns: `st_xmin`, `st_ymin`, `st_xmax` and `st_ymax`. Delta keeps minimum and
+  maximum statistics for them and skips the files outside your search box.
+- Databricks documents both steps: [liquid clustering](https://docs.databricks.com/aws/en/tables/clustering) and
+  [data skipping](https://docs.databricks.com/aws/en/tables/data-skipping).
 
-The examples take `spark`. Call `databricks.labs.gbx.register(spark)` once per session before you use a `gbx_*`
-SQL function. `table` below is the name of the serving table, such as `main.geo.roads_serving`.
+The [Big Data Formats example](../notebooks/bigdata-formats) does this with Overture buildings. Clustering cut the files read
+for one area query from 64 to 9 and the data read from 57.6 MB to 7.4 MB. The same page shows the files of the
+clustered and unclustered tables on a map.
+
+The examples take `spark`. `table` below is the name of the serving table, such as `main.geo.roads_serving`.
 
 <CodeFromTest code={examples} language="python" functionName="create_serving_table"
   source="docs/tests-dbr/python/formats/lakehouse_examples.py"
   testFile="docs/tests-dbr/python/formats/test_lakehouse_examples.py" />
 
-`DESCRIBE DETAIL` lists `cell` under `clusteringColumns` on DBR 18, DBR 19 and Serverless environment 6. `id` and
-`cell` stay `NOT NULL`, and `geometry` can be null.
+`DESCRIBE DETAIL` lists `geohash` under `clusteringColumns` on DBR 18, DBR 19 and Serverless environment 6. `id` and
+`geohash` stay `NOT NULL`, and `geometry` can be null.
 
-The cell comes from one point of each feature. `st_pointonsurface` needs DBR 18 or later; use `st_centroid` on
-DBR 17.3. The bbox columns hold the feature's exact extent.
+The geohash comes from one point of each feature. `st_pointonsurface` needs DBR 18 or later; use `st_centroid` on
+DBR 17.3. The bbox columns hold the feature's exact extent. A geohash of 6 characters is a cell of about 1.2 km by
+0.6 km. Pick the length that gives your files one small area each.
 
-`source` is a table with the columns `id`, `name` and `geometry GEOMETRY(4326)`. A row with no point has no cell, so
-the example skips it.
+`source` is a table with the columns `id`, `name` and `geometry GEOMETRY(4326)`. A row with no point has no geohash,
+so the example skips it.
 
 <CodeFromTest code={examples} language="python" functionName="load_serving_table"
   source="docs/tests-dbr/python/formats/lakehouse_examples.py"
   testFile="docs/tests-dbr/python/formats/test_lakehouse_examples.py" />
 
-Query by cells first, then test the exact geometry. `wkt` is the search box as WKT in EPSG:4326. Fill and query at
-the same resolution. `gbx_quadbin_polyfill` takes resolutions 0 to 20.
+Filter on the bbox columns with literal numbers, then test the exact geometry. `bounds` is the search box as
+`(x0, y0, x1, y1)` in EPSG:4326.
 
 <CodeFromTest code={examples} language="python" functionName="query_box"
   source="docs/tests-dbr/python/formats/lakehouse_examples.py"
   testFile="docs/tests-dbr/python/formats/test_lakehouse_examples.py" />
 
-A feature that crosses the search box, but whose cell point lies outside the box's cells, is not found. For large
-features, widen the cells with `gbx_quadbin_kring(cell, k)`. Or skip the cell join and compare the numeric bbox
-columns with the box. Delta keeps file statistics for numeric columns.
+Delta keeps statistics for the geometry column too, so `st_intersects` alone also skips files. In the example page, both
+forms read the same 9 files.
 
-## Other cell keys
+## Other keys
 
-These examples read the same `source` table. The H3 call needs no registration. The BNG call transforms the point
-to EPSG:27700 and writes it as WKB first.
+Databricks has built-in H3 functions. Use `h3_longlatash3(longitude, latitude, resolution)` when your joins use H3.
+It returns a `BIGINT` and needs no registration.
 
 <CodeFromTest code={examples} language="python" functionName="h3_cell"
   source="docs/tests-dbr/python/formats/lakehouse_examples.py"
   testFile="docs/tests-dbr/python/formats/test_lakehouse_examples.py" />
 
+Databricks has no British National Grid function. For BNG data, use
+[`gbx_bng_pointascell(geom, resolution)`](../api/gridx-functions#bng_pointascell). It takes WKB or WKT (or a
+`GEOMETRY`, in [native mode](../api/native-spatial-types.mdx)) in EPSG:27700, not a coordinate pair, and returns a
+`STRING` cell id. Call `databricks.labs.gbx.register(spark)` once per session first. The example transforms the point
+to EPSG:27700 and writes it as WKB.
+
 <CodeFromTest code={examples} language="python" functionName="bng_cell"
   source="docs/tests-dbr/python/formats/lakehouse_examples.py"
   testFile="docs/tests-dbr/python/formats/test_lakehouse_examples.py" />
+
+GeoBrix also has quadbin cells, which Databricks lacks. Use them to exchange cell ids with a quadbin-based tool, not
+to make a table query faster.
 
 ## Time travel and export
 
@@ -100,5 +110,5 @@ Delta time travel works with `GEOMETRY` columns. `version_as_of` and `timestamp_
 
 ## Lakebase
 
-A Lakebase synced table needs a primary key: use `id`, or `(cell, id)`. Both are `NOT NULL` in the serving table
+A Lakebase synced table needs a primary key: use `id`, or `(geohash, id)`. Both are `NOT NULL` in the serving table
 above. GeoBrix has not tested a `GEOMETRY` column in a synced table.

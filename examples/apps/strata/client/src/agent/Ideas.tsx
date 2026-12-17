@@ -21,7 +21,7 @@ function SuggestionItems({ list, busy, onAsk }: SuggestionsPanelProps) {
     <ul className="agent-ideas">
       {list.items.map(({ question: q }) => (
         <li key={q.id}>
-          <button type="button" className="agent-idea" data-suggest={q.id} disabled={busy} data-tip={`${q.text}\nAbout ${q.typical.replace(/^about /, "")}.`} aria-label={`${q.label}: ${q.text}`} onClick={() => onAsk(q)}>
+          <button type="button" className="agent-idea" data-suggest={q.id} disabled={busy} data-tip={`${q.text}\nAbout ${q.typical.replace(/^about /, "")}.`} onClick={() => onAsk(q)}>
             <span className="agent-idea-label">{q.label}</span>
             <span className="agent-idea-text">{q.text}</span>
           </button>
@@ -81,7 +81,7 @@ export function RecommendsPanel({ recommends, fresh, stepId, waited, busy, fallb
           <ul className="agent-ideas" aria-label="Checked by the pre-show">
             {vetted.map((v) => (
               <li key={v.question}>
-                <button type="button" className="agent-idea" data-recommended="1" data-draws={v.draws ? "1" : "0"} disabled={busy} data-tip={`${v.question}\nChecked before the show: ${vettedMeta(v)}`} aria-label={`${v.question} (${vettedMeta(v)})`} onClick={() => onAsk(v.question)}>
+                <button type="button" className="agent-idea" data-recommended="1" data-draws={v.draws ? "1" : "0"} disabled={busy} data-tip={`${v.question}\nChecked before the show: ${vettedMeta(v)}`} onClick={() => onAsk(v.question)}>
                   <span className="agent-idea-text agent-idea-question">{v.question}</span>
                   <span className="agent-idea-meta">{vettedMeta(v)}</span>
                 </button>
@@ -105,7 +105,7 @@ export function RecommendsPanel({ recommends, fresh, stepId, waited, busy, fallb
         <ul className="agent-ideas" aria-label="Fresh ideas">
           {freshQuestions.map((q) => (
             <li key={q}>
-              <button type="button" className="agent-idea" data-fresh-idea="1" disabled={busy} aria-label={`${q} (not checked yet)`} onClick={() => onAsk(q)}>
+              <button type="button" className="agent-idea" data-fresh-idea="1" disabled={busy} onClick={() => onAsk(q)}>
                 <span className="agent-idea-text agent-idea-question">{q}</span>
                 <span className="agent-idea-meta agent-idea-unchecked">not checked yet</span>
               </button>

@@ -171,3 +171,4 @@
 .agent-fresh .engine-note { margin: 0; }
 .agent-ideas-fallback { display: flex; flex-direction: column; gap: var(--space-2); }
 .agent-ideas-fallback .engine-note { margin: 0; }
+.agent-questions .agent-ideas-panel { flex: 1 0 100%; box-sizing: border-box; }

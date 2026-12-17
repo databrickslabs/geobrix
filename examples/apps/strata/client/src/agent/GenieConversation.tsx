@@ -95,6 +95,12 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
   // The map shows this answer while the map's store holds it (a newer one, an earlier one shown again, or a Clear, and it does not).
   const mine = s.sorted !== null && shown?.sorted === s.sorted;
   const box = useRef<HTMLTextAreaElement>(null);
+  // A list of ideas opens over the chips at the top of the dock: the dock's body is brought back to its top, where the box's focus may have scrolled it away from.
+  const ideasAt = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const body = ideasAt.current?.closest<HTMLElement>(".genie-body");
+    if (s.ideas && body) body.scrollTop = 0;
+  }, [s.ideas]);
   useEffect(() => {
     if (!s.wantFocus) return;
     box.current?.focus();
@@ -117,7 +123,7 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
   return (
     <div className="agent" data-state={phase}>
       {chips.length > 0 && (
-        <div className="agent-questions" role="group" aria-label="Questions to ask the Genie Agent">
+        <div ref={ideasAt} className="agent-questions" role="group" aria-label="Questions to ask the Genie Agent">
           <span className="field-label">Ask one of these</span>
           <button type="button" className="btn agent-ideas-btn" data-ideas-btn="suggest" aria-pressed={s.ideas === "suggest"} data-tip={"Suggestions\nQuestions this map is about"} onClick={() => genieDock.toggleIdeas("suggest")}>
             <span aria-hidden="true">✦</span> Suggestions
@@ -125,6 +131,8 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
           <button type="button" className="btn agent-ideas-btn" data-ideas-btn="genie" aria-pressed={s.ideas === "genie"} data-tip={"Genie recommends\nQuestions the Genie Agent suggests for this map"} onClick={() => genieDock.toggleIdeas("genie")}>
             <span aria-hidden="true">✦</span> Genie recommends
           </button>
+          {s.ideas === "suggest" && <SuggestionsPanel list={suggestions} busy={busy} onAsk={ask1} />}
+          {s.ideas === "genie" && <RecommendsPanel recommends={recommends} fresh={s.fresh} stepId={stepId} waited={freshWaited} busy={busy} fallback={suggestions} onAsk={(text) => submit(text)} onAskQuestion={ask1} onFresh={askFresh} />}
           {chips.map((q) => {
             const noGauges = lacksGauges(q, gauges);
             const off = busy || noGauges || (q.follows !== undefined && !(s.opener === q.follows && s.conversationId));
@@ -148,8 +156,6 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
           })}
         </div>
       )}
-      {s.ideas === "suggest" && <SuggestionsPanel list={suggestions} busy={busy} onAsk={ask1} />}
-      {s.ideas === "genie" && <RecommendsPanel recommends={recommends} fresh={s.fresh} stepId={stepId} waited={freshWaited} busy={busy} fallback={suggestions} onAsk={(text) => submit(text)} onAskQuestion={ask1} onFresh={askFresh} />}
       <div className="card agent-ask">
         <label className="field">
           <span className="field-label">Ask Genie Agent</span>

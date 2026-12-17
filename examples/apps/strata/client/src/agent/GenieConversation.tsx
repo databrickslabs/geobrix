@@ -85,11 +85,8 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
   const lease = useSyncExternalStore(aoiChoice.subscribe, aoiChoice.get);
   const drawn = currentDrawn(useSyncExternalStore(drawnAoi.subscribe, drawnAoi.get));
   const followupPrompt = followup ? leaseQuestion(followup.prompt, AOIS[lease].label) : "";
-  const first = startQuestion(all, explainers["agent-genie"]?.start, scaleTier);
   const s = useSyncExternalStore(genieDock.subscribe, genieDock.get);
   const shown = useSyncExternalStore(answerStore.subscribe, answerStore.get);
-  // A box nobody has touched shows the start question as it is known now (q12 once the scale tier is known, q3 without it).
-  const question = s.draft ?? first;
   const { phase, answer, error } = s;
   const waited = useWaited(phase === "asking" ? s.askedAt : null);
   const freshWaited = useWaited(s.fresh.phase === "asking" ? s.fresh.askedAt : null);
@@ -123,6 +120,9 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
   const recommendsShown: RecommendsState = recommends.status === "ready" ? { status: "ready", data: { ...recommends.data, vetted: shownOnly(recommends.data.vetted, (v) => v.question) } } : recommends;
   const freshShown = { ...s.fresh, questions: s.fresh.stepId === stepId ? shownOnly(s.fresh.questions, (q) => q) : [] };
   const suggestions = suggestQuestions(all, { layers: layers ?? [], restrict, answers, scale: scaleTier, gauges, opener: s.opener, conversation: !!s.conversationId, recorded, general: explainers["agent-genie"]?.general });
+  // A box nobody has touched (no draft: nothing typed, no question asked or recalled) shows the start as it is known now: on the Genie step q12 once the scale tier is known and q3 without it,
+  // on any other map the top of the Suggestions (nothing, where none fits). A draft is the presenter's or the conversation's, and no step change replaces it.
+  const question = s.draft ?? (stepId === OPEN_ON ? startQuestion(all, explainers["agent-genie"]?.start, scaleTier) : (suggestions.items[0]?.question.text ?? ""));
   // The answers before the one in view, newest first: a click shows one again from memory. The one in view is offered too once it has places the map no longer shows (a Clear, the layer's x).
   const earlier = s.history.map((h, i) => ({ h, i })).filter(({ h }) => h.answer !== s.answer || (s.sorted !== null && !mine));
 
@@ -165,7 +165,7 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
       <div className="card agent-ask">
         <label className="field">
           <span className="field-label">Ask Genie Agent</span>
-          <textarea ref={box} rows={3} value={question} onChange={(e) => genieDock.setDraft(e.target.value)} />
+          <textarea ref={box} rows={3} value={question} placeholder="Ask about this map…" onChange={(e) => genieDock.setDraft(e.target.value)} />
         </label>
         <div className="btn-row">
           <button type="button" className="btn btn-primary" disabled={busy || !question.trim()} onClick={() => submit()}>

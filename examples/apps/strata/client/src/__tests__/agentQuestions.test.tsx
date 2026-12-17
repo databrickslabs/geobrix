@@ -7,10 +7,11 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { StrataCtx, type StrataContext } from "../context";
-import { explainers } from "../data";
-import { chipQuestions, haveGauges, lacksGauges, NEEDS_GAUGES_TIP, questionOf, startQuestion } from "../agent/questions";
+import { acts, explainers } from "../data";
+import { stepLayers } from "../map/layers";
+import { genieDock, resetAgent } from "../agent/genieDockStore";
+import { chipQuestions, haveGauges, lacksGauges, NEEDS_GAUGES_TIP, questionOf, startQuestion, suggestQuestions } from "../agent/questions";
 import { GenieConversation } from "../agent/GenieConversation";
-import { resetAgent } from "../agent/genieDockStore";
 import type { GenieAnswer } from "../queries/genie";
 import { askGenie, type ConnectSse } from "../queries/genie";
 import type { QueryClient } from "../queries/client";
@@ -137,6 +138,56 @@ describe("the starting question", () => {
     await click(chip("q2"));
     mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />, false);
     mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />, true);
+    expect(box().value).toBe(byId("q2").text);
+  });
+});
+
+describe("the starting question off the Genie step", () => {
+  const steps = acts.flatMap((a) => a.steps);
+  const stepOf = (id: string) => steps.find((s) => s.id === id)!;
+  const layersOf = (id: string) => stepLayers(stepOf(id).layers ?? [], stepOf(id).lease || stepOf(id).aoi_switch ? "lease" : undefined, stepOf(id).view);
+  const box = () => container.querySelector("textarea") as HTMLTextAreaElement;
+  const mountStep = (id: string, scale = false) => mount(<GenieConversation stepId={id} layers={layersOf(id)} answers={stepOf(id).answers} ask={async () => answer()} />, scale);
+  /** The first question of the list the Suggestions show for the step, as the dock builds it. */
+  const topOf = (id: string, scale = false) => suggestQuestions(QUESTIONS, { layers: layersOf(id), restrict: true, answers: stepOf(id).answers, scale, gauges: true, opener: null, conversation: false, recorded: null, general: explainers["agent-genie"].general }).items[0]?.question;
+
+  test("is the step's top Suggestion: q6 on Complex polygon, not the scale question", () => {
+    mountStep("reg-complex", true);
+    expect(topOf("reg-complex", true)!.id).toBe("q6");
+    expect(box().value).toBe(byId("q6").text);
+    expect(box().value).not.toBe(byId("q12").text);
+  });
+
+  test("is the first of the ranking on the telemetry replay too", () => {
+    mountStep("tel-replay");
+    expect(topOf("tel-replay")).toBeDefined();
+    expect(box().value).toBe(topOf("tel-replay")!.text);
+  });
+
+  test("is empty, with its placeholder, where no question fits the map", () => {
+    mount(<GenieConversation stepId="reg-nothing" layers={[]} answers={undefined} ask={async () => answer()} />, true);
+    expect(box().value).toBe("");
+    expect(box().placeholder).toBe("Ask about this map…");
+  });
+
+  test("on the Genie step stays q12 with the scale tier and q3 without it", () => {
+    mount(<GenieConversation stepId="agent-genie" layers={layersOf("agent-genie")} ask={async () => answer()} />, true);
+    expect(box().value).toBe(byId("q12").text);
+    mount(<GenieConversation stepId="agent-genie" layers={layersOf("agent-genie")} ask={async () => answer()} />, false);
+    expect(box().value).toBe(byId("q3").text);
+  });
+
+  test("follows the map while nobody has touched the box, and keeps what the presenter typed or asked through a step change", async () => {
+    mountStep("reg-complex", true);
+    expect(box().value).toBe(byId("q6").text);
+    mountStep("tel-replay", true);
+    expect(box().value).toBe(topOf("tel-replay", true)!.text);
+    act(() => genieDock.setDraft("my own words"));
+    mountStep("reg-complex", true);
+    expect(box().value).toBe("my own words");
+    // a question held in the conversation stays too
+    await act(async () => genieDock.ask(byId("q2").text, { all: QUESTIONS, stepId: "reg-complex", ask: async () => answer() }));
+    mountStep("tel-replay", true);
     expect(box().value).toBe(byId("q2").text);
   });
 });

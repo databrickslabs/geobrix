@@ -38,6 +38,23 @@ test("the pill is on the steps with the map in view and on no other", async ({ p
   }
 });
 
+test("off the Genie step the box starts on the map's own top question, not the scale question; typed words stay across a step change", async ({ page }) => {
+  await openApp(page, { hash: hashOf("reg-complex"), stepByStep: false });
+  await page.keyboard.press("/");
+  await expect(dock(page)).toHaveAttribute("data-state", "open");
+  const box = page.locator(".genie-dock textarea");
+  const q6 = "How many active wells sit on Texas University Lands or New Mexico State Trust land, and how does that compare with federal land?";
+  await expect(box).toHaveValue(q6);
+  await go(page, "tel-replay");
+  await page.keyboard.press("/");
+  await expect(box).not.toHaveValue(q6);
+  await expect(box).not.toHaveValue("");
+  await box.fill("Which wells sit near a pipeline?");
+  await go(page, "reg-complex");
+  await page.keyboard.press("/");
+  await expect(box).toHaveValue("Which wells sit near a pipeline?");
+});
+
 test("/ opens the dock with the box in focus; – and × minimize with the question kept; a step change goes back to the step's own default", async ({ page }) => {
   await openApp(page, { hash: hashOf("reg-zoom"), stepByStep: false });
   await page.keyboard.press("/");

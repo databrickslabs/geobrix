@@ -61,8 +61,8 @@ DONE = ("COMPLETED", "FAILED", "CANCELLED")
 # the area the prompt names. An area never says "near": Genie answers a question that says it with a question back.
 RECOMMEND_STEPS = {
     "agent-genie": {
-        "layers": ["relief_basin", "counties", "leases"],
-        "titles": ["Shaded relief of the basin", "Loving and Ward counties", "The two leases"],
+        "layers": ["relief_basin", "leases", "wells_dim", "pipelines"],
+        "titles": ["Shaded relief of the basin", "The two leases", "Wells of the basin", "Pipelines"],
         "area": "the Permian Basin",
         "answers": [],
         "full": True,  # the Genie step offers every question: it shows everything
@@ -242,6 +242,7 @@ SUBJECTS = {
         ],
         "counties": [
             "loving",
+            " ward",
             "county",
             "counties",
             "screening area"

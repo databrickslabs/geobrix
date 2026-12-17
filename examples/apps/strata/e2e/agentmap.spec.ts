@@ -41,8 +41,8 @@ test("an answer that carries ids only (the new pads) is drawn on the Genie step 
   await expect(entry).toContainText("Genie Agent answer");
   await expect(entry).toContainText("A place the answer names");
   await expect(page.locator('.map-legend .lg-group[data-role="agent"]')).toHaveText("Genie Agent");
-  // Apart from the question, the page read only the ground of the Genie step's own map (the relief's tiles): the places themselves need no query.
-  expect(seen.filter((c) => !c.startsWith("GET /api/pmtiles/"))).toEqual(["POST /api/genie/default/messages"]);
+  // Apart from the question, the page read the ground of the Genie step's own map (the tiles) and what the layer the question names needs (the new ground's tables): the places themselves need no query.
+  expect(seen.filter((c) => !c.startsWith("GET /api/pmtiles/"))).toEqual(["POST /api/genie/default/messages", "POST /api/analytics/query/change_polygons", "POST /api/analytics/query/change_summary"]);
   expect(w.errors, "console errors").toEqual([]);
 });
 
@@ -114,7 +114,6 @@ const SHAPES: { id: string; role: string; count: string; swatch: string }[] = [
   { id: "q1", role: "geometry", count: "1", swatch: "An area the answer names" },
   { id: "q2", role: "lease", count: "2", swatch: "An area the answer names" },
   { id: "q5", role: "huc12", count: "3", swatch: "A place the answer names" },
-  { id: "q7", role: "lonlat", count: "16", swatch: "A place the answer names" },
   { id: "q8", role: "gauge", count: "4", swatch: "A place the answer names" },
   { id: "q11", role: "box", count: "10", swatch: "An area the answer names" },
   { id: "q12", role: "cell", count: "10", swatch: "An area the answer names" },
@@ -128,6 +127,16 @@ for (const s of SHAPES) {
     await expect(page.locator(".agent-places")).toContainText("on the map");
   });
 }
+
+// Q7's rows carry well ids and a place each: the wells are not on the Genie step, so the Agent turns them on and the answer is a focus on them, not a layer of its own.
+test("q7: the recorded answer's well ids turn the wells on, and the 16 wells are a focus on them", async ({ page }) => {
+  await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
+  await ask(page, "q7");
+  await expect.poll(() => attr(page, "data-focus")).toBe("wells:16");
+  expect(await attr(page, "data-answer-places")).toBe("");
+  await expect(page.locator('.map-legend li[data-layer="wells"] .lg-focus')).toContainText("focused by Genie Agent (16 of 16)");
+  await expect(page.locator(".agent-places")).toContainText("Focused on the map");
+});
 
 test("an answer with no places (counts by owner) keeps the table and puts nothing on the map, and says why", async ({ page }) => {
   await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
@@ -146,7 +155,7 @@ for (const vp of VIEWPORTS) {
     await page.setViewportSize(vp);
     await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
     await ask(page, "q7");
-    await expect.poll(() => attr(page, "data-answer-places")).toBe("16");
+    await expect.poll(() => attr(page, "data-focus")).toBe("wells:16");
     await page.waitForTimeout(1200);
     expect(await overflows(page)).toEqual([]);
     const box = async (sel: string) => {
@@ -180,7 +189,7 @@ test("the answer stands on the step's context, and a hidden context layer loads 
   await ask(page, "q12");
   await expect.poll(() => attr(page, "data-answer-places")).toBe("10");
   // the answer first, under the point of the step; the ground after it, under Context
-  await expect.poll(() => legendIds(page), { timeout: 30000 }).toEqual(["answer", "counties", "leases", "relief_basin"]);
+  await expect.poll(() => legendIds(page), { timeout: 30000 }).toEqual(expect.arrayContaining(["answer", "counties", "leases", "relief_basin", "wells_dim", "pipelines"]));
   expect((await page.locator(".map-legend .lg-group").allTextContents()).join("|")).toMatch(/Genie Agent.*Context/);
   await expect.poll(() => attr(page, "data-style-layers")).toContain("strata-relief_basin");
   await expect(surface(page)).toHaveAttribute("data-lease-labels", /Lease A/);

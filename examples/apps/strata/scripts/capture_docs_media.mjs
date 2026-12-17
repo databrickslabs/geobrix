@@ -237,10 +237,15 @@ function webp(png, out) {
   throw new Error(`${out}: over ${BUDGET.image} bytes at quality 50`);
 }
 
-function encode(raw, out, seconds) {
+/** `cut` is a span of the raw video, in seconds from its start, that is left out (a wait the clip does not need to sit through); the picture before and after it are joined. */
+function encode(raw, out, seconds, cut) {
   let kbps = Math.floor((BUDGET.clip * 0.9 * 8) / 1000 / seconds);
+  const frame = `fps=${CLIP.fps},scale=${CLIP.width}:${CLIP.height}:flags=lanczos`;
+  const filter = cut
+    ? ["-filter_complex", `[0:v]trim=0:${cut[0].toFixed(3)},setpts=PTS-STARTPTS[a];[0:v]trim=start=${cut[1].toFixed(3)},setpts=PTS-STARTPTS[b];[a][b]concat=n=2:v=1:a=0,${frame}[v]`, "-map", "[v]"]
+    : ["-vf", frame];
   for (let attempt = 0; attempt < 3; attempt++) {
-    const common = ["-hide_banner", "-loglevel", "error", "-y", "-i", raw, "-t", seconds.toFixed(2), "-an", "-vf", `fps=${CLIP.fps},scale=${CLIP.width}:${CLIP.height}:flags=lanczos`, "-c:v", "libvpx-vp9", "-b:v", `${kbps}k`, "-maxrate", `${Math.round(kbps * 1.3)}k`, "-bufsize", `${kbps * 2}k`, "-pix_fmt", "yuv420p", "-row-mt", "1", "-deadline", "good", "-cpu-used", "2", "-passlogfile", path.join(tmp, "vp9")];
+    const common = ["-hide_banner", "-loglevel", "error", "-y", "-i", raw, "-t", seconds.toFixed(2), "-an", ...filter, "-c:v", "libvpx-vp9", "-b:v", `${kbps}k`, "-maxrate", `${Math.round(kbps * 1.3)}k`, "-bufsize", `${kbps * 2}k`, "-pix_fmt", "yuv420p", "-row-mt", "1", "-deadline", "good", "-cpu-used", "2", "-passlogfile", path.join(tmp, "vp9")];
     execFileSync("ffmpeg", [...common, "-pass", "1", "-f", "webm", "/dev/null"]);
     execFileSync("ffmpeg", [...common, "-pass", "2", "-map_metadata", "-1", "-map_chapters", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact", out]);
     if (statSync(out).size <= BUDGET.clip) return kbps;
@@ -280,11 +285,12 @@ const BEFORE = {
     await enginesDone(page);
     await page.waitForTimeout(1500);
   },
-  // The first question chip, then its answer on the map as it comes (there is no button for it).
+  // The first question chip, then its answer on the map as it comes (there is no button for it). Q3 names the new ground, which the step does not draw: the Agent turns it
+  // on at Ask, and the answer's pads are a focus on it.
   "agent-genie": async (page) => {
     await page.locator('button[data-question="q3"]').click();
     await page.locator('.agent[data-state="done"]').waitFor({ timeout: 60_000 });
-    await page.waitForFunction(() => (document.querySelector(".map-surface")?.getAttribute("data-answer-places") ?? "") !== "");
+    await page.waitForFunction(() => ["data-answer-places", "data-focus"].some((a) => (document.querySelector(".map-surface")?.getAttribute(a) ?? "") !== ""));
     await still(page);
   },
   "tel-replay": async (page) => {
@@ -315,8 +321,6 @@ const BEFORE = {
     await still(page);
   },
 };
-/** The chip the Agent clip asks: the scale tier's, across Loving and Ward. */
-const AGENT_QUESTION = "q12";
 /** The dock grows when the answer arrives, after the camera was framed for the room it had: a place it now covers is offered back as "Show them", and the click frames above the dock as the app does. */
 async function frameAboveDock(page) {
   const fly = page.locator(".agent-fly");
@@ -664,25 +668,48 @@ const MOMENTS = {
       await page.waitForTimeout(3000);
     },
   },
-  // A chip is clicked in the Genie Agent and the answer draws the places it names as it arrives; the map holds for more than half of the loop. The poster is the
-  // clip's strongest frame: the map with the answer's cells on it.
+  // Three beats: the map before the question (the step's base layers, the dock open with the question in its box), the question asked (the Agent turns on the counties
+  // and the cells' layer as Ask is pressed, and the wait note ticks), and the answer (its text and table in the dock, its cells on the map). The real wait is 15 to 25 s: the
+  // recording answers in a few, and what is left is cut out of the video between the second tick and the last moment before the answer (the clock jumps there, as it did).
+  // The poster is the last frame: the map with the answer's cells on it, none under the dock.
   "agent-answer": {
     poster: async (page) => {
-      await page.locator(`button[data-question="${AGENT_QUESTION}"]`).click();
+      // The pointer marker of the recording is not part of the picture.
+      await page.screencast.hideActions?.().catch(() => undefined);
+      await page.getByRole("button", { name: "Ask", exact: true }).click();
       await page.locator('.agent[data-state="done"]').waitFor({ timeout: 60_000 });
       await page.waitForFunction(() => (document.querySelector(".map-surface")?.getAttribute("data-answer-places") ?? "") !== "");
       await frameAboveDock(page);
       await still(page);
       await page.waitForTimeout(800);
     },
-    act: async (page) => {
-      await page.waitForTimeout(800);
-      await page.locator(`button[data-question="${AGENT_QUESTION}"]`).click();
+    act: async (page, _state, mark) => {
+      // 1. the map before the question
+      await page.waitForTimeout(1500);
+      // 2. the question: the pointer goes to Ask and presses it
+      const ask = page.getByRole("button", { name: "Ask", exact: true });
+      const box = await ask.boundingBox();
+      await page.screencast.showActions({ cursor: "pointer", duration: 350, style: { point: "width: 22px; height: 22px; border-radius: 50%; background: rgba(255, 255, 255, 0.55); border: 2px solid #fff", title: "display: none" } });
+      await page.mouse.move(box.x + box.width + 120, box.y - 90);
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 8 });
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      await page.locator('.agent[data-state="asking"]').waitFor({ timeout: 10_000 });
+      // The dock keeps its height while it waits: the note under the box is brought into view, so the clip shows what Genie is doing.
+      await page.locator('.agent .engine-note[role="status"]').scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => undefined);
+      const asked = mark();
       await page.locator('.agent[data-state="done"]').waitFor({ timeout: 60_000 });
+      const answered = mark();
+      // 3. the answer: the camera eases to fit its cells above the dock while they pulse twice, then the map rests for a moment
       await page.waitForFunction(() => (document.querySelector(".map-surface")?.getAttribute("data-answer-places") ?? "") !== "");
-      await frameAboveDock(page);
-      await still(page);
-      await page.waitForTimeout(3800);
+      // The dock shows the answer's words and its table under the box: the wait note it was scrolled to gives way to them.
+      await page.locator(".agent-table-wrap").scrollIntoViewIfNeeded().catch(() => undefined);
+      await page.waitForTimeout(1300);
+      await page.waitForFunction(() => !window.__strataMap.isMoving());
+      await page.waitForTimeout(2000);
+      // The wait is shown for its first second and a half and its last half second; the rest is cut.
+      const SHOWN_FIRST = 1.5;
+      const SHOWN_LAST = 0.5;
+      return answered - asked > SHOWN_FIRST + SHOWN_LAST + 1 ? { cut: [asked + SHOWN_FIRST, answered - SHOWN_LAST] } : undefined;
     },
   },
   // The cells are drawn; one of the best ten is hovered and picked, and the camera flies to it.
@@ -759,8 +786,10 @@ async function clips(browser) {
     const t0 = Date.now();
     await page.screencast.start({ path: raw, size: { width: CLIP.width, height: CLIP.height }, fps: CLIP.fps });
     const stopSampling = sampler(page, c.id);
-    await m.act(page, state);
-    const spent = (Date.now() - t0) / 1000;
+    const started = Date.now();
+    const result = await m.act(page, state, () => (Date.now() - started) / 1000);
+    const cut = result?.cut;
+    const spent = (Date.now() - t0) / 1000 - (cut ? cut[1] - cut[0] : 0);
     if (spent < CLIP.minSeconds) await page.waitForTimeout((CLIP.minSeconds - spent) * 1000);
     await page.screencast.stop();
     await stopSampling();
@@ -775,7 +804,7 @@ async function clips(browser) {
       webp(await page.screenshot({ type: "png" }), path.join(IMG_DIR, "posters", `${c.id}.webp`));
     }
     const out = path.join(MEDIA_DIR, `${c.id}.webm`);
-    const kbps = encode(raw, out, Math.min(CLIP.maxSeconds, Math.max(CLIP.minSeconds, spent)));
+    const kbps = encode(raw, out, Math.min(CLIP.maxSeconds, Math.max(CLIP.minSeconds, spent)), cut);
     log(`${path.relative(APP_DIR, out)}  ${spent.toFixed(1)} s  ${kbps} kbit/s  ${(statSync(out).size / 1000).toFixed(0)} KB`);
     await m.after?.(page);
     await page.close();

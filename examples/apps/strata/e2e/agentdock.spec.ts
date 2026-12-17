@@ -266,7 +266,8 @@ test("in recorded mode a question the recording lacks, asked from a map step, is
   await expect.poll(() => surface(page).getAttribute("data-focus")).toBe("wells:16");
   await page.locator('button[data-question="q3"]').click();
   await expect(page.locator(".agent")).toHaveAttribute("data-state", "done");
-  await expect.poll(async () => (await surface(page).getAttribute("data-focus")) ?? "").toMatch(/^change:/);
+  // The pads are a focus on the new ground while the map is close enough to tell them apart (z10), and the answer's own places once the camera has framed all sixty and is farther out.
+  await expect.poll(async () => (await surface(page).getAttribute("data-answer-places")) ?? "").toBe("60");
   const mapNow = async () => [(await surface(page).getAttribute("data-answer-places")) ?? "", (await surface(page).getAttribute("data-focus")) ?? ""];
   const before = await mapNow();
   // The chips offer every held answer but the one on show: q7's before, and, once the box shows no answer, q3's too (the history itself is the two, indexes 0 and 1).

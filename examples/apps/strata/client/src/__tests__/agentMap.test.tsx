@@ -47,10 +47,11 @@ describe("the Genie step", () => {
     expect(step.view).toEqual(all.find((s) => s.id === "ras-scale-change")!.view);
   });
 
-  test("names the ground its answer stands on: the answer is the point, the relief, the counties and the leases are context, the relief drawn quietly", () => {
-    expect(step.layers).toEqual(["relief_basin", "counties", "leases", "answer"]);
+  test("opens on a neutral picture of the basin: the relief (quiet), the two leases, the wells (dimmed) and the pipelines; no layer is chosen for a question, and the counties are not drawn", () => {
+    expect(step.layers).toEqual(["relief_basin", "leases", "wells_dim", "pipelines", "answer"]);
+    expect(step.layers).not.toContain("counties");
     expect(step.story).toEqual(["answer"]);
-    expect(step.context).toEqual(["relief_basin", "counties", "leases"]);
+    expect(step.context).toEqual(["relief_basin", "leases", "wells_dim", "pipelines"]);
     expect(step.quiet).toEqual(["relief_basin"]);
   });
 });
@@ -79,15 +80,16 @@ describe("the context in the legend", () => {
       const e = entries(theme);
       expect(e.map((x) => [x.id, x.role])).toEqual([
         ["answer", "agent"],
-        ["counties", "context"],
+        ["wells_dim", "context"],
         ["leases", "context"],
+        ["pipelines", "context"],
         ["relief_basin", "context"],
       ]);
     }
   });
 
-  test("each context layer can be switched; the counties are outlines with no change dot, the leases two lines", () => {
-    const e = entries("dark");
+  test("each context layer can be switched; the counties (turned on by a question) are outlines with no change dot, the leases two lines", () => {
+    const e = legendEntries(["counties", ...step.layers!], { theme: "dark", zoom: 9, tilesets: { relief_basin: { minzoom: 0, maxzoom: 12 } as never }, answerShapes: ["outline"], story: step.story, context: step.context, hasData: () => true });
     const by = (id: string) => e.find((x) => x.id === id)!;
     expect(by("counties").toggle).toBe(true);
     expect(by("counties").drawn).toEqual(["deck:counties"]);
@@ -125,11 +127,14 @@ describe("the map stage", () => {
   const draw = (f: ReturnType<typeof fake>, answer: { sorted: typeof sorted; n: number } | null) =>
     act(async () => root.render(<MapStage view={{ center: [0, 0], zoom: 5 }} layers={[]} tileSource="volume" requestId={1} loader={loader} visible dimmed={false} answer={answer} createController={f.factory} reducedMotion={() => true} />));
 
+  /** Past the pause before an answer is framed. */
+  const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 200))));
   test("draws the places while the answer is shown, frames them once for each show, and clears them when it is taken off", async () => {
     const f = fake();
     await draw(f, null);
     expect(f.calls.answer).toEqual([null]);
     await draw(f, { sorted, n: 1 });
+    await settle();
     expect(f.calls.answer.at(-1)).toBe(places);
     const fits = f.calls.moves.filter((m) => m.view.fit);
     expect(fits).toHaveLength(1);
@@ -141,8 +146,10 @@ describe("the map stage", () => {
     expect(n).toBeGreaterThanOrEqual(32.2);
     // a re-render of the same show does not fly again; a new show does
     await draw(f, { sorted, n: 1 });
+    await settle();
     expect(f.calls.moves.filter((m) => m.view.fit)).toHaveLength(1);
     await draw(f, { sorted, n: 2 });
+    await settle();
     expect(f.calls.moves.filter((m) => m.view.fit)).toHaveLength(2);
     await draw(f, null);
     expect(f.calls.answer.at(-1)).toBeNull();
@@ -152,6 +159,7 @@ describe("the map stage", () => {
     const f = fake();
     const one = sortAnswer({ columns: ["lon", "lat"], rows: [["-103.5", "32"]] })!;
     await draw(f, { sorted: one, n: 1 });
+    await settle();
     const [w, s, e, n] = f.calls.moves.find((m) => m.view.fit)!.view.fit!.bounds;
     expect(e - w).toBeGreaterThan(0.0199);
     expect(n - s).toBeGreaterThan(0.0199);

@@ -1,5 +1,5 @@
 {
- "recorded": "2026-12-17 on dev, Strata screening space, Conversation API. For each map step the asks the dock makes in turn while Genie suggests nothing (the first in the step's own words, the later ones in other words); ras-change and ras-micro: the first ask, then the same words asked differently (see client/src/agent/recommends.ts freshPrompts)",
+ "recorded": "2026-12-17 on dev, Strata screening space, Conversation API. For each map step the asks the dock makes in turn while Genie suggests nothing (the first in the step's own words, the later ones in other words); ras-change and ras-micro: the first ask, then the same words asked differently (see client/src/agent/recommends.ts freshPrompts); agent-genie is left out until its asks are recorded again: its layers are the base set of the step (the relief, the leases, the dimmed wells, the pipelines) and the Genie Agent adds the rest",
  "steps": {
   "reg-complex": {
    "layers": [
@@ -316,25 +316,6 @@
       "Which wells are within 500 meters of the pipeline corridor in Reeves County, and what are their statuses and operators?"
      ],
      "text": "I can\u2019t suggest questions or advice. I can answer specific data questions about the available Permian Basin tables if you ask one."
-    }
-   ]
-  },
-  "agent-genie": {
-   "layers": [
-    "relief_basin",
-    "counties",
-    "leases",
-    "answer"
-   ],
-   "prompt": "This map shows Shaded relief of the basin, Loving and Ward counties and The two leases over the Permian Basin. Suggest three specific questions, naming places or numbers, each answerable with one query.",
-   "attempts": [
-    {
-     "seconds": 8.5,
-     "suggested": [
-      "How many new well pads without wells within 100 meters are there on Lease B: Pecos breaks?",
-      "What is the length of pipelines within Ward County?"
-     ],
-     "text": "I can\u2019t suggest questions proactively here. If you want, I can answer a specific data question about the basin, Loving or Ward County, Lease A (`hero`), or Lease B (`escarpment`)."
     }
    ]
   }

@@ -27,7 +27,7 @@
     "emit": ["methane", "plume", "emit"],
     "viewshed": ["viewshed", "visible", "line of sight"],
     "screening": ["cell", "asset class"],
-    "counties": ["loving", "county", "counties", "screening area"],
+    "counties": ["loving", " ward", "county", "counties", "screening area"],
     "lease_a": ["lease a"],
     "lease_b": ["lease b"]
   },

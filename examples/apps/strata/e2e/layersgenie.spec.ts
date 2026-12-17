@@ -1,0 +1,82 @@
+// The Genie Agent turns on the layers a question needs: those its subjects name when Ask is pressed, and the one its answer's ids belong to when it comes. Recorded mode, the
+// committed e2e recording (the questions are the chips' own, so the recording holds their answers).
+import { expect, test, type Page } from "@playwright/test";
+import { hashOf, openApp, watch } from "./helpers";
+
+const surface = (page: Page) => page.locator(".map-surface").first();
+const attr = async (page: Page, name: string) => (await surface(page).getAttribute(name)) ?? "";
+const legendIds = (page: Page) => page.locator(".map-legend li[data-layer]").evaluateAll((els) => els.map((e) => e.getAttribute("data-layer")));
+const entry = (page: Page, id: string) => page.locator(`.map-legend li[data-layer="${id}"]`);
+const done = (page: Page) => expect(page.locator(".agent")).toHaveAttribute("data-state", "done");
+
+test("the Genie step opens on the basin's relief, the two leases, the wells and the pipelines; the counties are off until a question names them", async ({ page }) => {
+  const w = watch(page);
+  await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false, query: "e2e=1" });
+  await expect.poll(() => legendIds(page), { timeout: 30000 }).toEqual(expect.arrayContaining(["relief_basin", "leases", "wells_dim", "pipelines"]));
+  expect(await legendIds(page)).not.toContain("counties");
+  expect(await legendIds(page)).not.toContain("answer");
+  await expect(page.locator(".map-legend .lg-head")).not.toContainText("added");
+  // asking Q12 turns the counties on at Ask, under Added, for Genie's question, and the answer's cells are drawn
+  await page.locator('button[data-question="q12"]').click();
+  await expect(entry(page, "counties")).toHaveAttribute("data-role", "added");
+  await expect(entry(page, "counties").locator(".lg-genie")).toHaveText("for Genie's question");
+  await done(page);
+  await expect.poll(() => attr(page, "data-answer-places")).toBe("10");
+  await expect(page.locator(".map-legend .lg-head")).toContainText("added");
+  // Reset map takes what Genie added off again, and the neutral picture stays
+  await page.locator("button[data-reset-map]").click();
+  await expect.poll(() => legendIds(page)).not.toContain("counties");
+  expect(await legendIds(page)).toEqual(expect.arrayContaining(["relief_basin", "leases", "wells_dim", "pipelines"]));
+  expect(w.errors, "console errors").toEqual([]);
+});
+
+test("on the change step, a question about gauges and watersheds turns them on, under Added, and the next step does not have them", async ({ page }) => {
+  await openApp(page, { hash: hashOf("ras-change"), stepByStep: false, query: "e2e=1" });
+  await expect.poll(() => legendIds(page), { timeout: 30000 }).toContain("change");
+  expect(await legendIds(page)).not.toContain("gauges");
+  await page.keyboard.press("/");
+  await expect(page.locator(".genie-dock")).toHaveAttribute("data-state", "open");
+  // the text of Q8 typed: the recording holds its answer
+  const q8 = "Which stream gauges are falling right now? Give their latest reading and the HUC-12 watershed each one is in.";
+  await page.locator(".genie-dock textarea").fill(q8);
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
+  await expect(entry(page, "gauges")).toHaveAttribute("data-role", "added");
+  await expect(entry(page, "watersheds")).toHaveAttribute("data-role", "added");
+  await expect(entry(page, "gauges").locator(".lg-genie")).toHaveText("for Genie's question");
+  await expect(entry(page, "gauges").locator("button.lg-remove")).toBeVisible();
+  await done(page);
+  await expect(page.locator(".map-legend .lg-head")).toContainText("2 added");
+  await page.evaluate((h) => (window.location.hash = h), hashOf("ras-bands"));
+  await expect(page.locator(".app")).toHaveAttribute("data-step", "ras-bands");
+  await expect.poll(() => legendIds(page)).not.toContain("gauges");
+  expect(await legendIds(page)).not.toContain("watersheds");
+});
+
+test("a wells answer on a map with no wells adds them under Added and focuses them", async ({ page }) => {
+  // the Genie step has the dimmed wells only: Q7 names the wells and its answer carries their ids
+  await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false, query: "e2e=1" });
+  await expect.poll(() => legendIds(page), { timeout: 30000 }).toContain("wells_dim");
+  expect(await legendIds(page)).not.toContain("wells");
+  await page.locator('button[data-question="q7"]').click();
+  await expect(entry(page, "wells")).toHaveAttribute("data-role", "added");
+  await done(page);
+  await expect.poll(() => attr(page, "data-focus")).toBe("wells:16");
+  await expect(entry(page, "wells").locator(".lg-focus")).toContainText("focused by Genie Agent (16 of 16)");
+  await expect(entry(page, "pipelines")).toHaveCount(1);
+});
+
+test("a wells answer on a step that draws the wells, switched off in the legend, switches them on and does not add them", async ({ page }) => {
+  await openApp(page, { hash: hashOf("eng-tiles"), stepByStep: false, query: "e2e=1" });
+  await page.keyboard.press("/");
+  await expect(entry(page, "wells")).toBeVisible();
+  await entry(page, "wells").locator("button.lg-toggle").click();
+  await expect(entry(page, "wells")).toHaveAttribute("data-hidden", "1");
+  await page.locator('button[data-question="q7"]').click();
+  await expect(entry(page, "wells")).not.toHaveAttribute("data-hidden", "1");
+  await done(page);
+  await expect.poll(() => attr(page, "data-focus")).toBe("wells:16");
+  // the wells are the step's own (not added); Q7 also names the roads, which the step does not draw, and those are the one layer added
+  await expect(entry(page, "wells")).not.toHaveAttribute("data-role", "added");
+  await expect(entry(page, "roads")).toHaveAttribute("data-role", "added");
+  await expect(page.locator(".map-legend .lg-head")).toContainText("1 added");
+});

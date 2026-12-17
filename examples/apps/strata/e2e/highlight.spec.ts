@@ -270,12 +270,11 @@ test("a screened cell is marked by its cell id", async ({ page }) => {
 test("a place of the Agent's answer is marked (a dot, and an area)", async ({ page }) => {
   const w = watch(page);
   await openApp(page, { hash: hashOf("agent-genie"), query: "e2e=1", stepByStep: false });
-  const ask = async (id: string) => {
-    await page.locator(`button[data-question="${id}"]`).click();
-    await expect(page.locator(".agent-table tbody tr").first()).toBeVisible();
-    await expect.poll(() => page.locator(".map-surface").first().getAttribute("data-answer-places")).not.toBe("");
-  };
-  await ask("q7");
+  // Q7 names wells, which the Agent turns on and focuses; with that layer switched off in the legend the same rows are the layer of their own.
+  await page.locator('button[data-question="q7"]').click();
+  await expect(page.locator(".agent-table tbody tr").first()).toBeVisible();
+  await page.locator('.map-legend li[data-layer="wells"] button.lg-toggle').click();
+  await expect.poll(() => page.locator(".map-surface").first().getAttribute("data-answer-places")).toBe("16");
   await mapReady(page, false);
   // The rows of the answer carry lon and lat: read them from the table, click each in turn.
   const rows = await page.evaluate(() => {

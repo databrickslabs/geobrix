@@ -47,7 +47,7 @@ test("beside Ask is a labelled pair, This map area on; a typed question carries 
   expect(question).toBe("How many wells are there?");
   expect(note).toMatch(/^Answer for this map area only: POLYGON\(\(-?\d+\.\d{4} -?\d+\.\d{4}, /);
   expect(note).toContain("WGS 84 lon/lat. Use ST_Intersects with ST_GeomFromText of that polygon, 4326, on the geometry columns.");
-  expect(note).toContain("The map shows: Shaded relief of the basin, The two leases, Wells of the basin, Pipelines.");
+  expect(note).toContain("The map shows: Shaded relief of the basin, The two leases, Wells of the basin, Pipelines of the basin.");
   expect(note.trim().split(/\s+/).length).toBeLessThanOrEqual(60);
   // What the dock shows is the question as typed.
   await expect(page.locator(".agent textarea")).toHaveValue("How many wells are there?");

@@ -23,7 +23,7 @@ const drawn = (page: Page, id: string) => page.evaluate((l) => { const m = (wind
 const serious = async (page: Page) =>
   (await new AxeBuilder({ page }).analyze()).violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => `${v.id}: ${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`);
 
-test("on the change step: the wells and the roads are added, draw, are counted in the legend, and the next step does not have them", async ({ page }) => {
+test("on the change step: the watersheds and the roads are added, draw, are counted in the legend, and the next step does not have them", async ({ page }) => {
   const w = watch(page);
   await openApp(page, { hash: hashOf("ras-change"), stepByStep: false, query: "e2e=1" });
   await expect.poll(() => applied(page)).toContain("change");
@@ -33,17 +33,19 @@ test("on the change step: the wells and the roads are added, draw, are counted i
   await expect(sw(page, "change")).toBeChecked();
   await expect(sw(page, "pipelines")).toBeChecked();
   await expect(sw(page, "imagery")).toBeChecked();
-  await expect(sw(page, "wells")).not.toBeChecked();
+  // the wells of the lease are the step's own wells: the row is checked, and says so
+  await expect(sw(page, "wells")).toBeChecked();
+  await expect(panel(page).locator('.lg-panel-row:has(input[data-layer="wells"])')).toContainText("this lease's");
+  await expect(sw(page, "watersheds")).not.toBeChecked();
   await expect(sw(page, "roads")).not.toBeChecked();
-  await sw(page, "wells").check();
+  await sw(page, "watersheds").check();
   await sw(page, "roads").check();
-  await expect.poll(() => applied(page)).toEqual(expect.arrayContaining(["wells", "roads"]));
+  await expect.poll(() => applied(page)).toEqual(expect.arrayContaining(["watersheds", "roads"]));
   await expect.poll(() => drawn(page, "strata-roads")).toBe(true);
-  await expect.poll(() => drawn(page, "strata-wells")).toBe(true);
   await expect(page.locator(".map-legend .lg-head")).toContainText("2 added");
   await expect(page.locator('.map-legend .lg-group[data-role="added"]')).toHaveText("Added");
   await expect(page.locator('.map-legend li[data-layer="roads"]')).toHaveAttribute("data-role", "added");
-  await expect(page.locator('.map-legend li[data-layer="wells"]')).toHaveAttribute("data-role", "added");
+  await expect(page.locator('.map-legend li[data-layer="watersheds"]')).toHaveAttribute("data-role", "added");
   // a step's own layer unchecked is the legend's switch
   await sw(page, "pipelines").uncheck();
   await expect(page.locator('.map-legend li[data-layer="pipelines"]')).toHaveAttribute("data-hidden", "1");
@@ -54,7 +56,7 @@ test("on the change step: the wells and the roads are added, draw, are counted i
   // the next step opens with its own layers
   await go(page, "ras-bands");
   await expect.poll(() => applied(page)).toContain("rgb_2024");
-  expect(await applied(page)).not.toContain("wells");
+  expect(await applied(page)).not.toContain("watersheds");
   expect(await applied(page)).not.toContain("roads");
   await expect(page.locator(".map-legend .lg-head")).not.toContainText("added");
   expect(w.errors, "console errors").toEqual([]);
@@ -79,14 +81,14 @@ test("Reset map takes the added layers off and puts the step's own back", async 
   await expect(page.locator('.map-legend li[data-layer="pipelines"]')).not.toHaveAttribute("data-hidden", "1");
 });
 
-test("on the Genie step: with the wells added, an answer of well ids is focused on them", async ({ page }) => {
+test("on the Genie step: an answer of well ids brings the wells and is focused on them, and unchecking the Wells row takes both off", async ({ page }) => {
   const w = watch(page);
   await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false, query: "e2e=1" });
   await expect.poll(() => applied(page)).toContain("answer");
   expect(await applied(page)).not.toContain("wells");
+  // the dimmed wells are the step's own: the Wells row is checked before anything is asked
   await openPanel(page);
-  await sw(page, "wells").check();
-  await expect.poll(() => applied(page)).toContain("wells");
+  await expect(sw(page, "wells")).toBeChecked();
   await page.keyboard.press("Escape");
   await page.locator('button[data-question="q7"]').click();
   await expect(page.locator(".agent")).toHaveAttribute("data-state", "done");

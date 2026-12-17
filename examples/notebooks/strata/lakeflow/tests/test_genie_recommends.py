@@ -62,9 +62,11 @@ def test_the_steps_match_the_app_layers_and_legend_titles():
     src = (APP / "client" / "src" / "map" / "layers.ts").read_text()
     labels = dict(re.findall(r'^  (\w+): "([^"]+)",$', src.split("export const LAYER_LABELS", 1)[1].split("};", 1)[0], re.M))
     labels["roads"] = re.search(r'ROADS_LEGEND = "([^"]+)"', src).group(1)
-    assert len(gr.RECOMMEND_STEPS) == 4
+    assert len(gr.RECOMMEND_STEPS) == 5
     for sid, step in gr.RECOMMEND_STEPS.items():
-        assert set(step["layers"]) <= set(layers[sid]), sid
+        # a step about a lease also draws the lease's contents (LEASE_CONTENTS of layers.ts: its wells, the pipelines, the new ground)
+        drawn = set(layers[sid]) | ({"lease_wells", "pipelines", "change"} if sid == "ras-micro" else set())
+        assert set(step["layers"]) <= drawn, sid
         assert [labels[k] for k in step["layers"]] == step["titles"], sid
 
 
@@ -273,6 +275,7 @@ def test_the_ones_that_draw_come_first_and_three_are_kept():
 # ------------------------------------------------------------------------------------------------------------------------- the pre-show
 
 PROMPTS = {gr.recommend_prompt(s["titles"], s["area"]): sid for sid, s in gr.RECOMMEND_STEPS.items()}
+PROMPTS.update({gr.recommend_alt_prompt(s["titles"], s["area"]): sid for sid, s in gr.RECOMMEND_STEPS.items()})
 
 
 class FakeGenie:
@@ -340,7 +343,7 @@ def test_a_step_with_questions_that_pass_is_green_with_the_count_and_the_median_
     assert (r.status, r.detail) == ("ok", "1 vetted (0 draw), p50 22 s")
     assert probes.STATUS_WORD[r.status] == "green"
     entry = store.doc["steps"]["reg-zoom"]
-    assert entry["suggested"] == 3 and entry["vetted"] == [{"question": OWNERS, "seconds": 22.4, "rows": 21, "draws": False, "role": None}]
+    assert entry["suggested"] == 3 and entry["vetted"] == [{"question": OWNERS, "seconds": 22.4, "rows": 21, "draws": False, "role": None, "demoted": False}]
     assert entry["dropped"] == [{"question": CLARIFY, "reason": "clarification"}, {"question": "How many new pads are near the line?", "reason": 'vague "near"'}]
     assert api.asked[1:] == [OWNERS, CLARIFY]  # the vague one was not asked
 
@@ -362,7 +365,7 @@ def test_a_step_where_none_passed_is_amber_with_the_reasons():
 
 def test_a_step_the_space_cannot_answer_is_amber_and_keeps_what_the_file_had():
     old = {"version": 1, "generated_at": "x", "space_id": "space1", "steps": {"reg-zoom": {"vetted": ["old"]}}}
-    rows, _, store, _ = run({"reg-zoom": [], "ras-change": [[], []]}, steps=["reg-zoom", "ras-change"], api=FakeGenie({"reg-zoom": [], "ras-change": [[], []]}, ANSWERS, fail=["reg-zoom"]), store=MemStore(old))
+    rows, _, store, _ = run({"reg-zoom": [], "ras-change": [[], [], []]}, steps=["reg-zoom", "ras-change"], api=FakeGenie({"reg-zoom": [], "ras-change": [[], [], []]}, ANSWERS, fail=["reg-zoom"]), store=MemStore(old))
     got = by_name(rows)
     assert got["genie_recommends reg-zoom"].detail == "the space could not be asked: TimeoutError: the space is asleep"
     assert got["genie_recommends ras-change"].detail == "Genie returned no suggestions"
@@ -370,12 +373,15 @@ def test_a_step_the_space_cannot_answer_is_amber_and_keeps_what_the_file_had():
     assert store.writes == [] and store.doc == old and got["genie_recommends"].status == "warn"
 
 
-def test_fewer_than_two_suggestions_ask_once_more_and_no_more_than_once():
+def test_fewer_than_two_suggestions_ask_again_in_other_words_and_no_more_than_three_times():
+    st = gr.RECOMMEND_STEPS["reg-zoom"]
     rows, api, store, _ = run({"reg-zoom": [[OWNERS], [CLARIFY, OWNERS], ["never asked"]]}, steps=["reg-zoom"])
     recs = [a for a in api.asked if a in PROMPTS]
-    assert len(recs) == 2
+    assert len(recs) == 2 and recs[1] == gr.recommend_alt_prompt(st["titles"], st["area"])
     assert store.doc["steps"]["reg-zoom"]["suggested"] == 2  # the repeated one is counted once
-    rows, api, _, _ = run({"reg-zoom": [[OWNERS], []]}, steps=["reg-zoom"])
+    rows, api, _, _ = run({"reg-zoom": [[], [], [], ["never asked"]]}, steps=["reg-zoom"])
+    assert len([a for a in api.asked if a in PROMPTS]) == 3 and by_name(rows)["genie_recommends reg-zoom"].detail == "Genie returned no suggestions"
+    rows, api, _, _ = run({"reg-zoom": [[OWNERS], [CLARIFY]]}, steps=["reg-zoom"])
     assert len([a for a in api.asked if a in PROMPTS]) == 2 and by_name(rows)["genie_recommends reg-zoom"].status == "ok"
 
 
@@ -386,7 +392,7 @@ def test_the_file_has_the_schema_the_app_reads_and_the_summary_names_it():
     assert set(doc) == {"version", "generated_at", "space_id", "steps"} and doc["version"] == 1
     assert (doc["generated_at"], doc["space_id"]) == ("2026-12-16T12:00:00Z", "space1")
     e = doc["steps"]["reg-zoom"]
-    assert set(e) == {"prompt", "layers", "titles", "area", "asked_at", "suggested", "vetted", "dropped"}
+    assert set(e) == {"prompt", "layers", "titles", "area", "answers", "asked_at", "suggested", "vetted", "dropped"}
     assert e["layers"] == ["surface", "roads", "wells"] and e["asked_at"] == "2026-12-16T12:00:00Z" and e["prompt"] == api.asked[0]
     total = round(8.5 + 22.4 + 16.6)
     assert by_name(rows)["genie_recommends"] == probes.Check("genie_recommends", "ok", f"3 asks, {total} s, written to {path}", "")
@@ -436,7 +442,7 @@ def test_no_row_is_ever_red_even_when_everything_raises():
                 raise RuntimeError("401 unauthorized\nbody")
 
     rows = gr.run_recommends(Dead, {**CFG, "genie_space_id": ""}, sleep=lambda s: None)
-    assert len(rows) == 5 and all(r.status == "warn" for r in rows)
+    assert len(rows) == 6 and all(r.status == "warn" for r in rows)
     assert rows[0].detail == "the space could not be asked: RuntimeError: 401 unauthorized"
 
 
@@ -535,3 +541,72 @@ def test_the_probe_runs_the_step(monkeypatch):
     monkeypatch.setattr(gr, "run_recommends", lambda w, c: [probes.Check("genie_recommends", "ok", "z")])
     assert probes.check_genie_recommends(None, None, {})[0].detail == "z"
     assert probes.check_genie_recommends not in probes.PRESHOW_CHECKS
+
+
+# ------------------------------------------------------------------------------------------------- the figures a step's card already shows
+
+
+def test_the_figures_table_is_the_apps_answers_file():
+    import yaml
+
+    app = Path(__file__).resolve().parents[4] / "apps" / "strata" / "content"
+    table = yaml.safe_load((app / "answers.yaml").read_text())
+    assert gr.FIGURES == table
+
+
+def test_the_steps_answers_are_the_apps_and_name_known_figures():
+    import yaml
+
+    acts = yaml.safe_load((Path(__file__).resolve().parents[4] / "apps" / "strata" / "content" / "acts.yaml").read_text())["acts"]
+    by_id = {s["id"]: s for a in acts for s in a["steps"]}
+    for sid, step in gr.RECOMMEND_STEPS.items():
+        assert step["answers"] == by_id[sid].get("answers", []), sid
+        assert set(step["answers"]) <= set(gr.FIGURES), sid
+
+
+# The suggestions Genie made for the steps in the spike and on dev: a question for a figure the card shows is dropped, one that goes beyond it is kept and ranked last.
+NEW_GROUND = ["new_disturbance_acres", "new_pads", "pads_without_well"]
+DROPPED_FOR_CHANGE = [
+    "What is the total acreage of new ground disturbed on Lease A since 2012?",
+    "How many new pads have been created on Lease A since 2012?",
+    "How many new pads on Lease A have no well within 100 m?",
+    "What is the total acres of new disturbance on Lease A since the older NAIP flight?",
+]
+KEPT_FOR_CHANGE = [
+    "Which owners hold the most wells on Lease A?",
+    "How many active wells are there in Loving County within Lease A?",
+    "Which new pads on Lease A are farthest from a pipeline?",
+]
+
+
+@pytest.mark.parametrize("question", DROPPED_FOR_CHANGE)
+def test_a_question_for_a_figure_the_change_card_shows_is_dropped(question):
+    assert gr.shown_verdict(question, NEW_GROUND) == "drop"
+    assert gr.prefilter(question, NEW_GROUND) is not None  # by this rule, or by the repeat of a validated question that comes first
+
+
+@pytest.mark.parametrize("question", KEPT_FOR_CHANGE)
+def test_a_question_that_asks_for_something_else_is_kept_and_none_is_kept_where_nothing_is_shown(question):
+    assert gr.shown_verdict(question, NEW_GROUND) in ("keep", "demote")
+    assert gr.shown_verdict(DROPPED_FOR_CHANGE[0], []) == "keep"
+    assert gr.shown_verdict(DROPPED_FOR_CHANGE[0], None) == "keep"
+
+
+def test_a_question_that_goes_beyond_the_shown_figure_is_demoted_and_ranked_last():
+    beyond = "How many new pads on Lease A are larger than 3 acres, ranked by size?"
+    assert gr.shown_verdict(beyond, NEW_GROUND) == "demote"
+    ranked = gr.rank(
+        [
+            {"question": beyond, "draws": True, "demoted": True},
+            {"question": "plain", "draws": False, "demoted": False},
+            {"question": "plain draws", "draws": True, "demoted": False},
+        ]
+    )
+    assert [v["question"] for v in ranked] == ["plain draws", "plain", beyond]
+
+
+def test_the_slope_card_shows_slope_acres_and_mean_slope_but_not_a_wells_on_steep_ground_count():
+    shown = ["slope_gt_10pct_acres", "disturbed_acres", "mean_slope"]
+    assert gr.shown_verdict("How many acres have a slope over 10% on Lease B?", shown) == "drop"
+    assert gr.shown_verdict("What is the mean slope of Lease A?", shown) == "drop"
+    assert gr.shown_verdict("How many active wells sit on a slope over 10%?", shown) == "keep"

@@ -47,23 +47,55 @@ RECOMMEND_STEPS = {
         "layers": ["surface", "roads", "wells"],
         "titles": ["Public and trust land", "roads", "Wells"],
         "area": "a well pad on the New Mexico and Texas line, in the Permian Basin",
+        "answers": ["largest_polygon_vertices"],
     },
     "ras-change": {
         "layers": ["imagery", "naip2012", "change"],
         "titles": ["Imagery", "Older flight", "New ground"],
         "area": "Lease A, the basin floor",
+        "answers": ["new_disturbance_acres", "new_pads", "pads_without_well"],
     },
     "tel-replay": {
         "layers": ["watersheds", "gauges"],
         "titles": ["Watersheds", "Gauges"],
         "area": "the Pecos River basin in New Mexico and west Texas",
+        "answers": ["gauge_freshness"],
+    },
+    "ras-micro": {
+        "layers": ["imagery", "lease_wells", "pipelines", "change"],
+        "titles": ["Imagery", "Wells of the lease", "Pipelines", "New ground"],
+        "area": "the Permian Basin",
+        "answers": [],
     },
     "agent-genie": {
         "layers": ["relief_basin", "counties", "leases"],
         "titles": ["Shaded relief of the basin", "Loving and Ward counties", "The two leases"],
         "area": "the Permian Basin",
+        "answers": [],
     },
 }
+
+# The figures a map step already shows in its card (`answers` of acts.yaml), and the words a question uses to ask for each: a copy of content/answers.yaml
+# (a group is a list of words that must all be in the question). A test compares this with the file.
+FIGURES = {
+    "largest_polygon_vertices": [["vertices"], ["largest", "polygon"]],
+    "slope_gt_10pct_acres": [["acre", "slope"], ["acre", "10%"]],
+    "disturbed_acres": [["acre", "disturbed"], ["acre", "disturbance"]],
+    "mean_slope": [["mean", "slope"], ["average", "slope"]],
+    "new_disturbance_acres": [["acre", "new ground"], ["acre", "disturb"], ["acre", "cleared"]],
+    "new_pads": [["how many", "pad"], ["number of", "pad"], ["count", "pad"]],
+    "pads_without_well": [["pad", "no well"], ["pad", "without well"], ["pad", "without a well"], ["new ground", "no well"], ["patch", "no well"]],
+    "visible_acres": [["viewshed"], ["acre", "visible"], ["acre", "can see"]],
+    "gauge_freshness": [["newest", "reading"], ["freshness"], ["how old", "reading"]],
+    "best_cells": [["best", "cell"], ["lease-sized", "cell"], ["cell", "asset class"], ["cell", "classes"]],
+    "cells_screened": [["how many", "cells"], ["number of", "cells"]],
+}
+# Words that make a question more than the figure it names (it compares, ranks, explains or breaks the figure down): it is kept, and ranked last.
+BEYOND = re.compile(
+    r"\b(rank\w*|compar\w*|farthest|furthest|nearest|closest|distances?|highest|lowest|largest|smallest|biggest|most|least|each|per|top|why|explain\w*|"
+    r"average|ratio|percent\w*|share|breakdown|trend\w*|which|where|who|what are|list|order\w*|between|versus|vs)\b",
+    re.I,
+)
 
 # The questions the Agent step already offers (`agent-genie.questions` and `agent-genie.followup.prompt` of content/explainers.yaml), copied here:
 # the dev bundle syncs only its own folder. A test compares this with the file.
@@ -96,6 +128,14 @@ def recommend_prompt(titles, area):
     return (
         f"This map shows {join_titles(titles)} over {area}. "
         "Suggest three specific questions, naming places or numbers, each answerable with one query."
+    )
+
+
+def recommend_alt_prompt(titles, area):
+    """The same ask in other words: Genie suggests nothing to some wordings of it on a map of rasters, and something to this one (the app asks it the same way)."""
+    return (
+        f"This map shows {join_titles(titles)} over {area}. "
+        "What are three specific data questions I could ask about it, naming places or numbers, that you can each answer with one query?"
     )
 
 
@@ -194,14 +234,31 @@ def repeat_of(question, validated=None):
     return best
 
 
-def prefilter(question):
-    """Why a suggestion is not asked, or None: `too long`, `vague "near"`, `repeat of q3`."""
+def figures_in(question, figures=None):
+    """The keys of the figures the question asks for: all the words of one group of the figure are in it."""
+    text = question.lower()
+    return [k for k, groups in (FIGURES if figures is None else figures).items() if any(all(w in text for w in g) for g in groups)]
+
+
+def shown_verdict(question, answers, figures=None):
+    """`keep`, `demote` or `drop` for a step that shows `answers`: a question for a shown figure is dropped, or, when it goes beyond it, kept and ranked last."""
+    if not answers or not any(k in answers for k in figures_in(question, figures)):
+        return "keep"
+    return "demote" if BEYOND.search(question) else "drop"
+
+
+def prefilter(question, answers=None):
+    """Why a suggestion is not asked, or None: `too long`, `vague "near"`, `repeat of q3`, `shows new_pads` (the step's card already shows it)."""
     if len(question) > MAX_LENGTH:
         return "too long"
     if vague_near(question):
         return 'vague "near"'
     qid = repeat_of(question)
-    return f"repeat of {qid}" if qid else None
+    if qid:
+        return f"repeat of {qid}"
+    if shown_verdict(question, answers) == "drop":
+        return "shows " + next(k for k in figures_in(question) if k in answers)
+    return None
 
 
 # -------------------------------------------------------------------------------------------------------------------- reading an answer
@@ -436,8 +493,8 @@ def draws_role(answer):
 
 
 def rank(vetted):
-    """The ones that draw on the map first, then in the order Genie suggested them; at most MAX_KEPT."""
-    return sorted(vetted, key=lambda v: not v["draws"])[:MAX_KEPT]
+    """The ones that draw on the map first, then in the order Genie suggested them, those that go beyond a figure the step shows last; at most MAX_KEPT."""
+    return sorted(vetted, key=lambda v: (v.get("demoted", False), not v["draws"]))[:MAX_KEPT]
 
 
 # ---------------------------------------------------------------------------------------------------------------------- the Genie space
@@ -536,10 +593,11 @@ def vet_step(api, step_id, step, pace=lambda: None, now=lambda: datetime.now(tim
     prompt = recommend_prompt(step["titles"], step["area"])
     asked_at = _iso(now)
     suggestions, asks, seconds = [], 0, 0.0
-    for _ in range(2):  # one retry when fewer than MIN_SUGGESTIONS come back
+    alt = recommend_alt_prompt(step["titles"], step["area"])
+    for words in (prompt, alt, alt):  # asked again, in other words, while fewer than MIN_SUGGESTIONS come back
         pace()
         try:
-            answer = api.ask(prompt)
+            answer = api.ask(words)
         except Exception as exc:  # noqa: BLE001
             return None, f"the space could not be asked: {_err(exc)}", asks, seconds
         asks += 1
@@ -555,7 +613,7 @@ def vet_step(api, step_id, step, pace=lambda: None, now=lambda: datetime.now(tim
 
     vetted, dropped = [], []
     for q in suggestions[:MAX_ASKED]:
-        why = prefilter(q)
+        why = prefilter(q, step.get("answers"))
         if why:
             dropped.append({"question": q, "reason": why})
             continue
@@ -573,12 +631,22 @@ def vet_step(api, step_id, step, pace=lambda: None, now=lambda: datetime.now(tim
             dropped.append({"question": q, "reason": why})
             continue
         role = draws_role(answer)
-        vetted.append({"question": q, "seconds": round(float(answer.get("seconds") or 0), 1), "rows": result.total, "draws": role is not None, "role": role})
+        vetted.append(
+            {
+                "question": q,
+                "seconds": round(float(answer.get("seconds") or 0), 1),
+                "rows": result.total,
+                "draws": role is not None,
+                "role": role,
+                "demoted": shown_verdict(q, step.get("answers")) == "demote",
+            }
+        )
     entry = {
         "prompt": prompt,
         "layers": list(step["layers"]),
         "titles": list(step["titles"]),
         "area": step["area"],
+        "answers": list(step.get("answers") or []),
         "asked_at": asked_at,
         "suggested": len(suggestions),
         "vetted": rank(vetted),

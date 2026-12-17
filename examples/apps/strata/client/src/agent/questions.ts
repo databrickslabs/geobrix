@@ -23,6 +23,12 @@ export function leaseQuestion(template: string, leaseName: string): string {
   return template.replace("{lease}", leaseName);
 }
 
+/** The follow-up's note, told with the answer of the follow-up question itself (the prompt for any lease) and with no other: never beside its button, a chip's answer, or a typed question's. */
+export function followupNoteFor(followup: { prompt: string; note: string } | undefined, question: string | null, leaseLabels: readonly string[]): string | undefined {
+  if (!followup || question === null) return undefined;
+  return leaseLabels.some((l) => leaseQuestion(followup.prompt, l) === question.trim()) ? followup.note : undefined;
+}
+
 /** The questions the panel offers as chips, in the talk's order; those of the scale tier only where it is built. With `layers`, only those whose layers the step draws (the Genie step passes none, and offers all). */
 export function chipQuestions(all: AgentQuestion[], scale: boolean, layers?: readonly string[], answers?: readonly string[]): AgentQuestion[] {
   return all.filter((q) => (q.tier !== "scale" || scale) && (layers === undefined || (fits(q, layers) && !alreadyShown(q, answers))));

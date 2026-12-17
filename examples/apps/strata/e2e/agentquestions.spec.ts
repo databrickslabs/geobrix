@@ -9,7 +9,8 @@ import { fileURLToPath } from "node:url";
 import { hashOf, openApp, overflows, press, THEMES, VIEWPORTS, watch } from "./helpers";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const questions = (parse(readFileSync(path.resolve(here, "../content/explainers.yaml"), "utf8")) as Record<string, { questions: { id: string; label: string; text: string; follows?: string }[] }>)["agent-genie"].questions;
+const explainers = (parse(readFileSync(path.resolve(here, "../content/explainers.yaml"), "utf8")) as Record<string, { questions: { id: string; label: string; text: string; follows?: string }[]; followup: { prompt: string } }>)["agent-genie"];
+const questions = explainers.questions;
 const q = (id: string) => questions.find((x) => x.id === id)!;
 
 interface Posted {
@@ -139,6 +140,43 @@ test("the starting question plays from the recording: Ask on the opening box ans
   await expect(page.locator(".agent")).toHaveAttribute("data-state", "done");
   await expect(page.locator(".agent-table tbody tr")).toHaveCount(1);
   await expect(page.locator(".engine-error")).toHaveCount(0);
+});
+
+test("recorded: the lease follow-up's note is not there at the start, nor with the recorded answer of Q1 or Q3", async ({ page }) => {
+  const note = page.locator(".agent-followup-note");
+  await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
+  await expect(page.locator(".agent textarea")).toHaveValue(q("q1").text);
+  await expect(note).toHaveCount(0);
+  await page.locator('button[data-question="q3"]').click();
+  await expect(page.locator(".agent")).toHaveAttribute("data-state", "done");
+  await expect(page.locator(".agent-table tbody tr").first()).toBeVisible();
+  await expect(page.locator(".agent-text")).toBeVisible();
+  await expect(note).toHaveCount(0);
+  await page.locator('button[data-question="q1"]').click();
+  await expect(page.locator(".agent")).toHaveAttribute("data-state", "done");
+  await expect(page.locator(".agent-table tbody tr")).toHaveCount(1);
+  await expect(page.locator(".agent-text")).toBeVisible();
+  await expect(note).toHaveCount(0);
+});
+
+test("the lease follow-up's note is told with its own answer only, and the next question's answer does not carry it", async ({ page }) => {
+  const posted = await genie(page);
+  const note = page.locator(".agent-followup-note");
+  const lease = explainers.followup.prompt.replace("{lease}", "Lease A: basin floor");
+  await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
+  await expect(note).toHaveCount(0);
+  await page.locator("button.btn", { hasText: /Ask it for this lease/ }).click();
+  await expect(page.locator(".agent textarea")).toHaveValue(lease);
+  await expect(note).toHaveCount(0);
+  await page.locator(".agent button.btn-primary").click();
+  await expect(page.locator(".agent")).toHaveAttribute("data-state", "done");
+  await expect(note).toHaveCount(1);
+  await expect(note).toContainText("nine on each lease");
+  expect(posted.map((p) => p.content)).toEqual([lease]);
+  await page.locator('button[data-question="q3"]').click();
+  await expect.poll(() => posted.length).toBe(2);
+  await expect(page.locator(".agent-table tbody tr")).toHaveCount(2);
+  await expect(note).toHaveCount(0);
 });
 
 test("with the recording's gauge readings the three live-gauges chips are tagged and on", async ({ page }) => {

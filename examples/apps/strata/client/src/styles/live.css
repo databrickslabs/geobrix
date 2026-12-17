@@ -107,7 +107,6 @@
 .agent-suggested { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-3); }
 .agent-followup { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); }
 .agent-followup .btn { padding: 5px 12px; }
-.agent-followup .engine-note { margin: 0; }
 .agent-text { margin: 0; color: var(--text); font-size: var(--fs-2); }
 .agent-result { min-height: 160px; }
 .agent-empty { margin: auto; color: var(--text-faint); font-size: var(--fs-2); }

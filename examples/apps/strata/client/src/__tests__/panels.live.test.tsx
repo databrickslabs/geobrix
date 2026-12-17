@@ -10,7 +10,7 @@ import { recording } from "../recording";
 import { StrataCtx, type StrataContext } from "../context";
 import { EMPTY_FRAME, nextFrame } from "../map/liveGauges";
 import { GenieConversation } from "../agent/GenieConversation";
-import { resetAgent } from "../agent/genieDockStore";
+import { genieDock, resetAgent } from "../agent/genieDockStore";
 import { AoiStats } from "../panels/AoiStats";
 import { Engines } from "../panels/Engines";
 import { Payload } from "../panels/Payload";
@@ -378,7 +378,8 @@ describe("the Agent dock", () => {
     const ask = vi.fn(async (_q: string) => ({ sql: "SELECT 1", text: "Lease A has nine new pads.", columns: ["id", "acres", "nearest_pipeline_m"], rows: pads as (string | null)[][] }));
     mount(<GenieConversation stepId="agent-genie" ask={ask} />);
     const box = container.querySelector("textarea") as HTMLTextAreaElement;
-    expect(container.querySelector(".agent-followup")?.textContent).toContain("nine on each lease");
+    // Its note is told with its answer, not beside the button.
+    expect(container.querySelector(".agent-followup-note")).toBeNull();
     await click(byText("button", /Ask it for this lease/));
     expect(box.value).toBe("New pads on Lease A: basin floor since 2012 with no well within 100 m, and how far is each from the nearest pipeline?");
     expect(ask).not.toHaveBeenCalled();
@@ -386,6 +387,32 @@ describe("the Agent dock", () => {
     expect(ask.mock.calls[0][0]).toBe("New pads on Lease A: basin floor since 2012 with no well within 100 m, and how far is each from the nearest pipeline?");
     expect(container.querySelectorAll("tbody tr")).toHaveLength(3);
     expect(container.querySelector(".agent-text")?.textContent).toBe("Lease A has nine new pads.");
+    expect(container.querySelector(".agent-followup-note")?.textContent).toContain("nine on each lease");
+  });
+
+  test("the lease question's note shows with its own answer only: not at the start, not with Q3's or Q1's answer, not for a typed question", async () => {
+    const ask = vi.fn(async (_q: string) => ({ sql: "SELECT 1", text: "An answer.", columns: ["a"], rows: [["1"]] as (string | null)[][] }));
+    mount(<GenieConversation stepId="agent-genie" ask={ask} />);
+    const note = () => container.querySelector(".agent-followup-note");
+    const asked = async (text: string) => {
+      act(() => genieDock.setDraft(text));
+      await click(byText("button", /^Ask$/));
+    };
+    const q = (id: string) => (explainers["agent-genie"].questions ?? []).find((x) => x.id === id)!.text;
+    expect(note()).toBeNull();
+    await asked(explainers["agent-genie"].followup!.prompt.replace("{lease}", AOIS.hero.label));
+    expect(note()?.textContent).toContain("nine on each lease");
+    await asked(q("q3"));
+    expect(note()).toBeNull();
+    await asked(q("q1"));
+    expect(note()).toBeNull();
+    await asked("Which pipelines are here?");
+    expect(note()).toBeNull();
+    // Asked again, and recalled from memory, it is back; its neighbours' answers stay without it.
+    await asked(explainers["agent-genie"].followup!.prompt.replace("{lease}", AOIS.escarpment.label));
+    expect(note()?.textContent).toContain("nine on each lease");
+    await click(byText("button.agent-earlier", /Q3|New ground/));
+    expect(note()).toBeNull();
   });
 
   test("the follow-up button is off while a question is out", async () => {

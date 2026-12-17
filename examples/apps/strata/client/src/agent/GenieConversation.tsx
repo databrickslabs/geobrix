@@ -23,7 +23,7 @@ import { freshPrompts, steerOf, useRecommends, type RecommendsState } from "./re
 import { fitQuestion } from "./fit";
 import { repeatsOffered, type Offered } from "./repeats";
 import { applyShown } from "./shown";
-import { chipQuestions, hasNoQuery, haveGauges, lacksGauges, layerSetKey, leaseQuestion, NEEDS_GAUGES_TIP, NO_QUERY, questionOf, rowsNote, startQuestion, statusText, suggestQuestions } from "./questions";
+import { chipQuestions, followupNoteFor, hasNoQuery, haveGauges, lacksGauges, layerSetKey, leaseQuestion, NEEDS_GAUGES_TIP, NO_QUERY, questionOf, rowsNote, startQuestion, statusText, suggestQuestions } from "./questions";
 import { useRecordedQuestions } from "./useRecordedQuestions";
 
 /** The milliseconds since `since` while it is set, counted each second (the seconds a question has waited); 0 when it is not. */
@@ -95,6 +95,8 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
   const s = useSyncExternalStore(genieDock.subscribe, genieDock.get);
   const shown = useSyncExternalStore(answerStore.subscribe, answerStore.get);
   const { phase, answer, error } = s;
+  // The follow-up's note belongs to the answer of that question (the answer in view, whichever lease it names), and to no other.
+  const followupNote = phase === "done" && answer && !answer.error ? followupNoteFor(followup, s.question, Object.values(AOIS).map((a) => a.label)) : undefined;
   // Recorded mode asks across all data (a recording is matched on the question alone), so the switch is held off there.
   const recordedMode = useSyncExternalStore(recording.subscribe, recording.get).mode === "recorded";
   const here = s.scope === "here" && !recordedMode;
@@ -226,7 +228,6 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
             <button type="button" className="btn" disabled={phase === "asking"} onClick={() => genieDock.setDraft(followupPrompt)}>
               {followup.label}
             </button>
-            <p className="engine-note">{followup.note}</p>
           </div>
         )}
         {phase === "asking" && (
@@ -240,6 +241,7 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
           </p>
         )}
         {answer && !answer.error && !noQuery && answer.text && <p className="agent-text">{boldParts(answer.text)}</p>}
+        {followupNote && <p className="engine-note agent-followup-note">{followupNote}</p>}
         {earlierArea && (
           <p className="engine-note agent-earlier-area" data-earlier-area="1">
             Asked for an earlier map area ·{" "}

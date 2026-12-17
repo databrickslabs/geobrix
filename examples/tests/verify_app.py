@@ -2,13 +2,13 @@
 """Check that a deployed Databricks App runs and answers (gbx:app:verify).
 
 1. With ``--local-checks``: ``pnpm lint`` and ``pnpm test --run`` in the app folder (host, no workspace).
-2. With ``--deploy``: ``gbx:app:deploy --profile <p>`` (build, ``bundle deploy``, ``bundle run``, Genie re-seed).
+2. With ``--deploy``: ``gbx:app:deploy --profile <p>`` (build, ``bundle deploy``, ``bundle run``).
 3. ``apps.get(<name>)`` until the app is RUNNING on ACTIVE compute, within ``--wait-min``; CRASHED, ERROR or
    STOPPED fail at once, as does a failed active deployment.
 4. One GET of ``<app url><--path>`` with the profile's OAuth token (an app accepts the workspace OAuth token, not a
    PAT). A 2xx answer passes; anything else, a redirect to a login page included, fails.
 
-The app folder is ``--app`` (default ``genie_map``); the deployed app name defaults to the bundle's
+The app folder is ``--app`` (default ``strata``); the deployed app name defaults to the bundle's
 (``resources.apps.<key>.name`` in ``examples/apps/<app>/databricks.yml``) and ``--name`` overrides it.
 """
 
@@ -26,7 +26,7 @@ from typing import Callable, Optional
 
 _SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 PROJECT_ROOT = (_SCRIPT_DIR / ".." / "..").resolve()
-DEFAULT_APP = "genie_map"
+DEFAULT_APP = "strata"
 APP_DIR = PROJECT_ROOT / "examples" / "apps" / DEFAULT_APP
 DEPLOY_SH = PROJECT_ROOT / "scripts" / "commands" / "gbx-app-deploy.sh"
 _FAILED_APP = {"CRASHED"}
@@ -112,7 +112,7 @@ def deploy_command(folder: str, profile: str, target: Optional[str]) -> list[str
 def main(argv=None, workspace_client=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--profile", default=None, help="Databricks CLI profile (required)")
-    p.add_argument("--app", default=None, help="the app folder under examples/apps (default: genie_map)")
+    p.add_argument("--app", default=None, help="the app folder under examples/apps (default: strata)")
     p.add_argument("--name", default=None, help="the deployed app name (default: the bundle's)")
     p.add_argument("--target", default=None, help="the bundle target --deploy uses (default: the bundle's default)")
     p.add_argument("--deploy", action="store_true", help="run gbx:app:deploy first")

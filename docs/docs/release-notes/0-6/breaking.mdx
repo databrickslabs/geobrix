@@ -147,4 +147,4 @@ These changes alter results without a change to the call. Read each before you u
 
 - **The model is now `system.ai.gpt-5-2`.** The serving endpoint `databricks-gpt-5-2` is refused with `PERMISSION_DENIED`.
 - **To migrate,** set `DATABRICKS_LLM_MODEL` in `app.yaml` and the bundle variable `llm_model`, to the same value. They replace `DATABRICKS_SERVING_ENDPOINT_NAME` and `serving_endpoint_name`.
-- **The app's resource grants `EXECUTE` on the model service,** in place of `CAN_QUERY` on a serving endpoint. See [Genie Map](../../examples/genie-map.mdx).
+- **The app's resource grants `EXECUTE` on the model service,** in place of `CAN_QUERY` on a serving endpoint. See Genie Map, removed in 0.6.1.

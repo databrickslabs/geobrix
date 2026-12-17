@@ -4,7 +4,7 @@ Bumps the library's own release version (e.g. `0.5.0` → `0.5.1`) across every 
 
 **This is not `gbx:versions:audit`.** That command tracks pinned Python *tooling* (pip/numpy/pyspark) and never touches the library version. This one changes the library's version and nothing else.
 
-It applies only the **safe, targeted** replacements, then **reports** every remaining bare occurrence of the old number so you can judge the historically-scoped ones ("introduced in 0.5.0", "Requires GeoBrix 0.5.0+") that must stay true after the bump. It never rewrites those, never touches lock files or the standalone `genie_map` app version, and does not regenerate the committed diagram PNGs (that needs a headless-Chrome screenshot of the SVG — the command prints the exact manual step).
+It applies only the **safe, targeted** replacements, then **reports** every remaining bare occurrence of the old number so you can judge the historically-scoped ones ("introduced in 0.5.0", "Requires GeoBrix 0.5.0+") that must stay true after the bump. It never rewrites those, never touches lock files, and does not regenerate the committed diagram PNGs (that needs a headless-Chrome screenshot of the SVG — the command prints the exact manual step).
 
 ## Usage
 
@@ -47,7 +47,7 @@ gbx:versions:bump --from 0.5.0 --to 0.5.1
 ## What it will NOT touch (reported for you to judge)
 
 - **Historically-scoped prose** — "introduced in `<OLD>`", "Requires GeoBrix `<OLD>`+", "capabilities introduced in `<OLD>`". These state *when* a feature landed and stay true after a bump; bumping them would be factually wrong. Listed under "Residual bare occurrences" for review.
-- **Lock files** (`package-lock.json`, `pnpm-lock.yaml`), the standalone `genie_map` app version (`examples/apps/genie_map/package.json`), and third-party dep pins that happen to share the number — all false positives.
+- **Lock files** (`package-lock.json`, `pnpm-lock.yaml`), and third-party dep pins that happen to share the number — all false positives.
 - **The committed diagram PNGs** — the docs site displays the `.png`, not the `.svg`. After the SVG pill text is bumped, re-render each PNG from its SVG (headless-Chrome screenshot per the generator header). A version bump alone leaves stale PNGs on the site. The command prints this reminder.
 
 ## Verify after applying

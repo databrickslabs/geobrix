@@ -263,14 +263,12 @@ def test_the_scan_is_stable(scan):
 
 SILVER = {
     "crop-yield",
-    "vapor-eyes",
     "wireless-coverage",
     "raster-genie",
     "uc-functions",
 }
 LISTINGS = {
     "crop-yield",
-    "vapor-eyes",
     "wireless-coverage",
     "raster-genie",
     "eo-series",
@@ -292,7 +290,7 @@ def examples(blocks):
 def test_the_manifest_lists_every_example_once(examples):
     ids = [s.id for s in examples]
     assert len(ids) == len(set(ids))
-    assert set(ids) == LISTINGS | {"genie-map", "h3-rasterize", "strata-app"}
+    assert set(ids) == LISTINGS | {"h3-rasterize", "strata-app"}
     rows = {s.path for s in examples}
     hint = (
         "add a row to resources/examples.yaml (and a README.md for a notebook folder)"
@@ -318,7 +316,6 @@ def test_the_manifest_lists_every_example_once(examples):
 def test_the_extras_belong_to_their_listing(examples):
     by_id = {s.id: s for s in examples}
     assert by_id["h3-rasterize"].part_of == "wireless-coverage"
-    assert by_id["genie-map"].part_of == "vapor-eyes"
     assert by_id["strata-app"].part_of == "strata"
     assert {s.id for s in examples if not s.part_of} == LISTINGS
 
@@ -326,8 +323,6 @@ def test_the_extras_belong_to_their_listing(examples):
 def test_the_listing_facts_follow_the_plan(examples):
     by_id = {s.id: s for s in examples}
     assert by_id["crop-yield"].industry == "agriculture"
-    assert by_id["vapor-eyes"].industry == "oil-and-gas-upstream"
-    assert by_id["vapor-eyes"].other_industries == ("energy-utilities",)
     assert by_id["wireless-coverage"].industry == "telecom"
     assert by_id["helios"].industry == "energy-utilities"
     for sid in (

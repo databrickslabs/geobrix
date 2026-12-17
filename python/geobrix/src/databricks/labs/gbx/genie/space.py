@@ -11,8 +11,7 @@ _SPACES_PATH = "/api/2.0/genie/spaces"
 def _hid(*parts: str) -> str:
     """Deterministic 32-char lowercase hex id from content (md5 hexdigest).
 
-    Same derivation as the Genie Map seeder, so re-seeding a space is idempotent and the
-    ids stay stable when that seeder moves onto this helper.
+    The same content always gives the same id, so re-seeding a space is idempotent.
     """
     return hashlib.md5(
         "\x1e".join(parts).encode("utf-8"), usedforsecurity=False

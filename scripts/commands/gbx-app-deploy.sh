@@ -1,5 +1,5 @@
 #!/bin/bash
-# gbx:app:deploy - Build + deploy an app from examples/apps to Databricks Apps via DAB (default genie_map)
+# gbx:app:deploy - Build + deploy an app from examples/apps to Databricks Apps via DAB (default strata)
 
 # Get the directory where this script is located
 # Edit-safe: bash reads a script as it runs, so an edit during a run shifts what it reads next and can start the
@@ -11,7 +11,7 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # Source common utilities
 source "$SCRIPT_DIR/common.sh"
 
-APP="genie_map"
+APP="strata"
 
 # --profile is required: no workspace is picked for you.
 PROFILE=""
@@ -30,9 +30,9 @@ USAGE:
 
 OPTIONS:
     --profile <p>    Databricks CLI profile of the target workspace (required)
-    --app <name>     App folder under examples/apps (default: genie_map)
+    --app <name>     App folder under examples/apps (default: strata)
     --target <t>     Bundle target to deploy and run (e.g. dev or run for strata). Without it the bundle's
-                     default target is used, as before: genie_map has no targets.
+                     default target is used (dev for strata).
     --log <path>     Tee output to a log file (filename → test-logs/<name>)
     --help, -h       Display this help message
 
@@ -41,7 +41,6 @@ NOTES:
       and fill it in). It is sourced into the shell so the build picks up the vars.
     - Runs 'pnpm install' automatically if node_modules is missing.
     - Deploys the bundle at examples/apps/<app> (databricks.yml), then runs the app (the bundle resource key is the folder name).
-    - Re-seeds the Genie Space only for an app that has docs/GENIE-SPACE.md (genie_map).
 
 EXAMPLES:
     bash scripts/commands/gbx-app-deploy.sh --profile <profile>
@@ -119,21 +118,5 @@ TARGET_ARGS=()
 echo "Bundle target: ${TARGET:-(default)}"
 databricks bundle deploy --profile "$PROFILE" ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} || exit 1
 databricks bundle run "$APP" --profile "$PROFILE" ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"}
-RUN_RC=$?
-
-# Only an app with a Genie-space source of truth has anything to re-seed.
-if [ ! -f "$APP_DIR/docs/GENIE-SPACE.md" ]; then
-    exit "$RUN_RC"
-fi
-
-# Re-seed the Genie Space instructions + example SQLs. The DAB genie_space
-# resource re-applies only the table set on deploy, wiping any curated
-# instructions/examples — gbx:app:seed-genie restores them from GENIE-SPACE.md.
-# It resolves the space id + warehouse from 'bundle summary' for THIS profile,
-# so it targets whatever workspace we just deployed to (no profile assumptions).
-echo ""
-echo "Re-seeding Genie Space instructions + examples (DAB wipes these on deploy)..."
-bash "$SCRIPT_DIR/gbx-app-seed-genie.sh" --app "$APP" --profile "$PROFILE" ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} \
-    || echo "⚠️  Genie-space seed failed — run 'gbx:app:seed-genie --profile $PROFILE' manually (see docs/GENIE-SPACE.md)."
 exit $?
 }

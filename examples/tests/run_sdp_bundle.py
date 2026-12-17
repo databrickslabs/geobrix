@@ -43,7 +43,6 @@ _SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 PROJECT_ROOT = (_SCRIPT_DIR / ".." / "..").resolve()
 
 BUNDLES = {
-    "vapor_eyes_lf": PROJECT_ROOT / "examples" / "notebooks" / "vapor-eyes" / "lakeflow",
     "wireless_coverage_lf": PROJECT_ROOT / "examples" / "notebooks" / "wireless-coverage" / "lakeflow",
     "h3_pixels_crop_yield_lf": PROJECT_ROOT / "examples" / "notebooks" / "h3-pixels-crop-yield" / "lakeflow",
     "raster_genie_lf": PROJECT_ROOT / "examples" / "notebooks" / "raster-genie" / "lakeflow",
@@ -60,7 +59,7 @@ _DESTRUCTIVE = ("delete", "recreate")
 
 
 def resolve_bundle(arg: str) -> pathlib.Path:
-    """A bundle name (``vapor_eyes_lf``) or a directory holding a ``databricks.yml``."""
+    """A bundle name (``wireless_coverage_lf``) or a directory holding a ``databricks.yml``."""
     if arg in BUNDLES:
         return BUNDLES[arg]
     path = pathlib.Path(arg).expanduser().resolve()

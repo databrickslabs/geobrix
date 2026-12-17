@@ -332,9 +332,9 @@ don't use `declare_ingest`, and they show the pipeline setup around it:
 - **[Wireless Coverage](../notebooks/wireless-coverage?flavor=lakeflow)**: an Auto Loader
   `laz_inventory` streaming table over staged USGS 3DEP LiDAR feeds DSM, DTM and CHM surfaces and
   H3 tower viewsheds.
-- **[Vapor-Eyes](../notebooks/vapor-eyes?flavor=lakeflow)**: five raw sources land on a Volume and
-  become a bronze streaming-table inventory, then silver detection and attribution and gold
-  map-ready tables and PMTiles.
+- **[H3 Pixels (Crop Yield)](../notebooks/h3-pixels-crop-yield?flavor=lakeflow)**: five Auto Loader
+  streaming tables inventory the staged weather, soil and vegetation files. `read_paths` reads the
+  listed NetCDF files into the H3 layer, and a later run adds only the new seasons.
 :::
 
 - [Lakeflow SDP](./lakeflow-sdp): pipeline setup, Serverless notes and the building blocks

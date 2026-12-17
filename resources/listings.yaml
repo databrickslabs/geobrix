@@ -65,29 +65,6 @@ examples:
       - Network access over HTTPS for the downloaders.
       - "Size and time, as the README measures them: all Iowa corn for 2023 (270,033 fields) scored in about 46 minutes on Serverless environment 6. Each added season took about 3 hours and about 100 GB of Delta, and the HLS files total 140 GB over five seasons."
     tags: [crop-yield, agriculture, h3, raster, weather, soil, feature-engineering, lakeflow]
-  vapor-eyes:
-    tagline: "Find methane plumes from satellites and trace them to well pads and operators"
-    what:
-      - >-
-        A five-notebook series that takes one Permian Basin bounding box and works a satellite methane signal from a
-        wide-area screen down to a named operator's candidate well pads. It packages the result as a shareable PMTiles map.
-      - >-
-        The series also ships as a Lakeflow pipeline with an AI/BI dashboard, and a Databricks App, Genie Map, that lets
-        you explore the gold data on a map or by asking questions.
-    reuse: needs adaptation
-    reuse_note: The cascade fits other regions and operators once the data sources and the area are changed.
-    business_user: No. A data engineer runs the notebooks or the bundle. The README describes the dashboard and the app as the way to explore the result.
-    prerequisites:
-      - Serverless (set Environment to version 6), or Databricks Runtime 17.3 LTS or 18 LTS. The default runs at the Python level, with no JAR.
-      - GeoBrix 0.6.0. `config_nb` installs the environment 6 wheel from the release.
-      - A Unity Catalog catalog and schema set in `config_nb`, and a Volume named `data` that already exists under the schema.
-      - "An Earthdata Login token, stored as the Unity Catalog secret `<catalog>.<schema>.earthdata_token`, for notebook 03 only."
-      - Network access over HTTPS to Planetary Computer, NASA LP DAAC and the Texas Railroad Commission ArcGIS service. There is no offline fallback.
-      - "For the Genie Map app: the methane gold schema from the Vapor-Eyes pipeline, a curated Genie space that returns geometry for the map, a Mapbox access token and a SQL warehouse."
-    tags: [methane, emissions, oil-and-gas, sentinel-5p, emit, pmtiles, lakeflow, dashboard, genie-map]
-    origin_note: >-
-      The Genie Map app grew out of the AI-powered map-agent demo from a public Data + AI Summit 2026 session. See
-      https://databrickslabs.github.io/geobrix/docs/examples/genie-map.
   wireless-coverage:
     tagline: "Build the LiDAR surface models that wireless coverage and antenna siting need"
     what:

@@ -1,5 +1,5 @@
 #!/bin/bash
-# gbx:app:verify - Check that an app from examples/apps (default genie_map; deployed, or deployed by this command) runs and answers
+# gbx:app:verify - Check that an app from examples/apps (default strata; deployed, or deployed by this command) runs and answers
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
@@ -8,7 +8,7 @@ source "$SCRIPT_DIR/common.sh"
 show_help() {
     show_banner "GeoBrix: Verify an app"
     cat <<'HELP'
-Check that an app from examples/apps (default genie_map) runs and answers: wait until it is RUNNING on ACTIVE compute, then GET its
+Check that an app from examples/apps (default strata) runs and answers: wait until it is RUNNING on ACTIVE compute, then GET its
 root (or --path) with the profile's OAuth token; a 2xx answer passes. Optionally lint and test the app
 first, and deploy it with gbx:app:deploy.
 
@@ -16,10 +16,10 @@ Usage: bash scripts/commands/gbx-app-verify.sh --profile <name> [options]
 
 Options:
   --profile <name>   Databricks config profile of the app's workspace (required; never chosen for you)
-  --app <name>       App folder under examples/apps (default: genie_map). A name that is not a folder is read as --name
+  --app <name>       App folder under examples/apps (default: strata). A name that is not a folder is read as --name
   --name <name>      The deployed app name (default: the bundle's)
   --target <t>       Bundle target for --deploy (default: the bundle's default target)
-  --deploy           Run gbx:app:deploy --profile <name> first (build, bundle deploy, run, Genie re-seed)
+  --deploy           Run gbx:app:deploy --profile <name> first (build, bundle deploy, run)
   --local-checks     Run pnpm lint and pnpm test --run in examples/apps/<app> first (host)
   --path <path>      The URL path to GET (default /)
   --wait-min N       How long to wait for RUNNING (default 10)

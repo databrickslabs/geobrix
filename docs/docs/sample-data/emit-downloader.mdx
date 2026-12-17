@@ -248,4 +248,4 @@ clipped.select(
 
 ## Notebook Reference
 
-`EmitDownloader` is used in the [Vapor-Eyes example](../notebooks/vapor-eyes) (notebook 03) to confirm and quantify a candidate methane plume at 60 m resolution. It cross-checks GeoBrix's clipped-raster enhancement against JPL's reported emission rate. This happens after Sentinel-5P screening and Sentinel-2 detection narrow the search area.
+`EmitDownloader` is used in the [Strata example](../notebooks/strata). Its land task stages the EMIT methane plume complexes over the Permian Basin, and `read_plumes` reads each plume's GeoJSON outline and JPL emission-rate estimate.

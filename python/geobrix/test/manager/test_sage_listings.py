@@ -1,6 +1,6 @@
 """The catalog listings: 37 reports and field files written by `gbx:sage:gen --out`, and the command's `--check` gate.
 
-The listings are the library, twelve example series and the 25 capability guides. A report holds only facts of the
+The listings are the library, eleven example series and the 25 capability guides. A report holds only facts of the
 repository: every name comes from the manifest and the capability inventory, every link resolves to a docs page or a
 repository path, and nothing internal appears. These tests pin the headings, the fields, the tiers and the drift gate.
 """
@@ -20,7 +20,6 @@ HEADINGS = ["### What it is", "### Who it's for", "### How to use it", "### Orig
 SILVER = {
     "geobrix-library",
     "geobrix-example-crop-yield",
-    "geobrix-example-vapor-eyes",
     "geobrix-example-wireless-coverage",
     "geobrix-example-raster-genie",
     "geobrix-example-uc-functions",
@@ -148,30 +147,23 @@ def _resolves(url):
 
 
 def test_every_listing_has_a_unique_client_ref(built):
-    assert len(built) == 38
+    assert len(built) == 37
     refs = [x.client_ref for x in built]
-    assert len(set(refs)) == 38
+    assert len(set(refs)) == 37
     assert all(x.client_ref == x.id for x in built)
     assert sum(1 for x in built if x.id == "geobrix-library") == 1
-    assert sum(1 for x in built if x.id.startswith("geobrix-example-")) == 12
+    assert sum(1 for x in built if x.id.startswith("geobrix-example-")) == 11
     assert sum(1 for x in built if x.id.startswith("geobrix-guide-")) == 25
 
 
 def test_a_series_that_is_part_of_another_has_no_listing(by_id):
-    assert "geobrix-example-genie-map" not in by_id
+    assert "geobrix-example-strata-app" not in by_id
     assert "geobrix-example-h3-rasterize" not in by_id
 
 
 def test_a_part_is_folded_into_its_listing(by_id):
-    vapor = by_id["geobrix-example-vapor-eyes"].report
-    assert "Genie Map" in vapor
-    assert (
-        "geobrix-vapor-eyes" not in vapor
-    )  # the tracker id is a field, not report text
     assert "H3 Rasterize" in by_id["geobrix-example-wireless-coverage"].report
-    assert by_id["geobrix-example-vapor-eyes"].fields[
-        "products"
-    ] and "databricks-apps" in (by_id["geobrix-example-vapor-eyes"].fields["products"])
+    assert "databricks-apps" in by_id["geobrix-example-strata"].fields["products"]
 
 
 def test_reports_have_the_four_headings(built):
@@ -227,7 +219,6 @@ def test_types_and_industries(by_id, built):
             assert x.fields["type"] == "guide" and x.fields["industry"] == "horizontals"
     expected = {
         "crop-yield": "agriculture",
-        "vapor-eyes": "oil-and-gas-upstream",
         "wireless-coverage": "telecom",
         "raster-genie": "horizontals",
         "eo-series": "horizontals",
@@ -240,9 +231,6 @@ def test_types_and_industries(by_id, built):
     }
     for sid, industry in expected.items():
         assert by_id[f"geobrix-example-{sid}"].fields["industry"] == industry
-    assert by_id["geobrix-example-vapor-eyes"].fields["other_industries"] == [
-        "energy-utilities"
-    ]
 
 
 def test_silver_is_exactly_the_agreed_set(built):
@@ -254,15 +242,6 @@ def test_silver_is_exactly_the_agreed_set(built):
                 "tier": "silver",
                 "confirmed": ["many_users", "maintained", "quality", "help"],
             }
-
-
-def test_the_tracker_id_is_on_vapor_eyes_only(built):
-    with_id = {
-        x.id: x.fields["dbdemos_tracker_id"]
-        for x in built
-        if "dbdemos_tracker_id" in x.fields
-    }
-    assert with_id == {"geobrix-example-vapor-eyes": "geobrix-vapor-eyes"}
 
 
 def test_every_guide_has_a_tagline_in_the_listing_text(mods, caps):
@@ -363,12 +342,7 @@ def test_origin_says_who_built_it_and_makes_no_negative_claim(built):
         assert "earlier idea" not in origin
 
 
-def test_the_genie_map_origin_names_the_public_session_and_no_customer(by_id):
-    origin = by_id["geobrix-example-vapor-eyes"].report.split(HEADINGS[3], 1)[1]
-    assert "Data + AI Summit 2026" in origin
-    assert SITE + "docs/examples/genie-map" in origin
-    for name in ("S&P", "Boguski", "Johns"):
-        assert name not in by_id["geobrix-example-vapor-eyes"].report
+def test_no_origin_names_a_summit_session(by_id):
     for sid in ("crop-yield", "helios", "xview"):
         assert "Summit" not in by_id[f"geobrix-example-{sid}"].report
 
@@ -420,14 +394,6 @@ def test_prerequisites_follow_each_readme(by_id):
         "0.6.1 or newer",
     ):
         assert needle in crop, needle
-    vapor = by_id["geobrix-example-vapor-eyes"].report
-    for needle in (
-        "earthdata_token",
-        "notebook 03 only",
-        "Mapbox access token",
-        "SQL warehouse",
-    ):
-        assert needle in vapor, needle
     assert "xView account" in by_id["geobrix-example-xview"].report
     assert "Old Orchard" in by_id["geobrix-example-orthomosaic"].report
     assert "gbx.uc.install" in by_id["geobrix-example-uc-functions"].report
@@ -531,10 +497,10 @@ def test_out_writes_a_report_and_fields_file_per_listing_and_the_readme(
     assert md == js == sorted(x.id for x in built)
     assert (tmp_path / "README.md").is_file()
     row = json.loads(
-        (tmp_path / "listings" / "geobrix-example-vapor-eyes.json").read_text()
+        (tmp_path / "listings" / "geobrix-example-wireless-coverage.json").read_text()
     )
     assert set(row) == {"title", "links", "client_ref", "fields", "level"}
-    assert row["client_ref"] == "geobrix-example-vapor-eyes"
+    assert row["client_ref"] == "geobrix-example-wireless-coverage"
     bronze = json.loads(
         (tmp_path / "listings" / "geobrix-example-xview.json").read_text()
     )

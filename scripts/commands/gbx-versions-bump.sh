@@ -9,7 +9,7 @@
 # "Current version" banners, diagram pills). It then REPORTS every remaining bare occurrence
 # of the old number so a human can judge the historically-scoped ones ("introduced in 0.5.0",
 # "Requires GeoBrix 0.5.0+") that must stay true after the bump. It never rewrites those, and
-# it never touches lock files or the standalone genie_map app version.
+# it never touches lock files.
 #
 # The committed diagram PNGs are NOT regenerated here (that needs a headless-Chrome screenshot
 # of the SVG) — the command prints the exact manual step at the end.
@@ -40,7 +40,7 @@ show_help() {
     echo ""
     echo -e "${CYAN}What it will NOT touch (reports for you to judge):${NC}"
     echo -e "  - Historically-scoped prose ('introduced in <OLD>', 'Requires GeoBrix <OLD>+') — stays true."
-    echo -e "  - Lock files, the genie_map app version, third-party deps that share the number."
+    echo -e "  - Lock files, third-party deps that share the number."
     echo -e "  - The committed diagram PNGs (manual Chrome re-render — printed at the end)."
     echo ""
 }
@@ -179,9 +179,7 @@ show_separator
 echo -e "${CYAN}4. Diagram version pills (generators + committed SVG)${NC}"
 PILL_FILES=(
     "resources/images/generators/rasterx-tile-structure.py"
-    "resources/images/generators/vapor-eyes-lakeflow-functions.py"
     "resources/images/diagrams/rasterx/rasterx-tile-structure.svg"
-    "resources/images/diagrams/vapor-eyes/vapor-eyes-lakeflow-functions.svg"
 )
 for f in "${PILL_FILES[@]}"; do
     # Pill string is "v<VER>" — replace only the versioned token to avoid touching prose.
@@ -191,7 +189,7 @@ show_separator
 
 echo -e "${CYAN}5. Residual bare '${OLD_VER}' occurrences — JUDGE each (not auto-changed)${NC}"
 echo -e "  ${BLUE}Historically-scoped prose ('introduced in ${OLD_VER}', 'Requires GeoBrix ${OLD_VER}+')${NC}"
-echo -e "  ${BLUE}stays TRUE after the bump — do NOT change it. Lock files / genie_map app / shared${NC}"
+echo -e "  ${BLUE}stays TRUE after the bump — do NOT change it. Lock files / shared${NC}"
 echo -e "  ${BLUE}third-party pins are false positives.${NC}"
 echo ""
 RESID=$(git grep -nE "(^|[^0-9.])${O_ESC}([^0-9]|$)" -- . \

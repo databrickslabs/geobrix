@@ -1,6 +1,6 @@
 """The catalog listings: one report and one field set per listing, written from the repository alone.
 
-There are 38 listings: the library, twelve example series and the 25 capability guides. A series that is part of another
+There are 37 listings: the library, eleven example series and the 25 capability guides. A series that is part of another
 (`part_of` in resources/examples.yaml) is folded into the listing of that series and has none of its own.
 
 Each report follows the four headings of the catalog's submission guide (What it is, Who it's for, How to use it,
@@ -41,7 +41,6 @@ SILVER = {
     "tier": "silver",
     "confirmed": ["many_users", "maintained", "quality", "help"],
 }
-TRACKER_IDS = {"vapor-eyes": "geobrix-vapor-eyes"}
 MAX_LINKS = 20
 MAX_TAGS = 15
 
@@ -174,7 +173,7 @@ def _count(n: int, one: str, many: str = "") -> str:
 
 
 def _short(title: str) -> str:
-    """The name of a series without its subtitle ("Genie Map: an AI map app" is "Genie Map")."""
+    """The name of a series without its subtitle ("Helios: distributed tiling to PMTiles" is "Helios")."""
     return title.split(":")[0]
 
 
@@ -543,8 +542,6 @@ def _example_listing(
         "products": slugs,
         "tags": tags,
     }
-    if s.id in TRACKER_IDS:
-        fields["dbdemos_tracker_id"] = TRACKER_IDS[s.id]
     return Listing(
         EXAMPLE_PREFIX + s.id,
         s.title,
@@ -667,7 +664,7 @@ def build_all(
     caps: Optional[capabilities.Capabilities] = None,
     text: Optional[dict] = None,
 ) -> List[Listing]:
-    """The 38 listings, in order: the library, the example series (file order), the guides (inventory order)."""
+    """The 37 listings, in order: the library, the example series (file order), the guides (inventory order)."""
     repo = Path(repo) if repo else REPO
     if man is None:
         from databricks.labs.gbx import manifest

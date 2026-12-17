@@ -55,7 +55,7 @@ def test_ids_are_32_hex_and_deterministic():
     assert all(_HEX32.match(i) for i in ids)
 
 
-def test_ids_follow_the_genie_map_seeder_hid():
+def test_ids_are_the_md5_hex_digest_of_the_record_separated_parts():
     import hashlib
 
     from databricks.labs.gbx.genie.space import _hid

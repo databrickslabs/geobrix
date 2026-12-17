@@ -1,4 +1,4 @@
-"""gbx:app:* commands take --app <folder under examples/apps>, defaulting to genie_map."""
+"""gbx:app:* commands take --app <folder under examples/apps>, defaulting to strata."""
 
 import subprocess
 
@@ -6,7 +6,7 @@ import pytest
 from conftest import REPO_ROOT
 
 COMMANDS = REPO_ROOT / "scripts" / "commands"
-NAMES = ["dev", "deploy", "setup", "verify", "seed-genie"]
+NAMES = ["dev", "deploy", "setup", "verify"]
 
 
 def _run(name, *args):
@@ -18,7 +18,7 @@ def test_help_lists_app(name):
     res = _run(name, "--help")
     assert res.returncode == 0, res.stderr
     assert "--app" in res.stdout
-    assert "genie_map" in res.stdout
+    assert "default: strata" in res.stdout
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -34,12 +34,6 @@ def test_an_unknown_app_folder_fails_before_any_work(name, args):
     res = _run(name, *args)
     assert res.returncode == 2
     assert "examples/apps/nope does not exist" in res.stderr + res.stdout
-
-
-def test_seed_genie_refuses_an_app_without_a_genie_space_doc():
-    res = _run("seed-genie", "--app", "strata", "--dry-run")
-    assert res.returncode == 2
-    assert "GENIE-SPACE.md" in res.stderr
 
 
 def test_dev_accepts_client_only():
@@ -75,24 +69,22 @@ _DATABRICKS = {
 }
 
 
-@pytest.mark.parametrize("args,deployed,secrets", [
-    ([], "genie-map", True),
-    (["--app", "genie_map"], "genie-map", True),
-    (["--app", "genie-map"], "genie-map", True),  # the old meaning: a name that is not a folder is the deployed name
-    (["--app", "strata"], "strata", False),
-    (["--app", "strata", "--name", "strata-dev"], "strata-dev", False),
-    (["--app", "other-name"], "other-name", True),
+@pytest.mark.parametrize("args,deployed", [
+    ([], "strata"),
+    (["--app", "strata"], "strata"),
+    (["--app", "strata", "--name", "strata-dev"], "strata-dev"),
+    (["--app", "other-name"], "other-name"),  # a name that is not a folder is the deployed name
 ])
-def test_setup_reads_app_as_a_folder_or_as_the_deployed_name(tmp_path, args, deployed, secrets):
+def test_setup_reads_app_as_a_folder_or_as_the_deployed_name(tmp_path, args, deployed):
     res, calls = _run_stubbed(tmp_path, "setup", ["--profile", "p", "--warehouse", "w", "--catalog", "c", *args],
                               ["databricks"], _DATABRICKS)
     assert res.returncode == 0, res.stdout + res.stderr
     assert any(c.startswith("databricks ") and f"apps get {deployed} -p p" in c for c in calls), calls
-    assert any("secrets-uc" in c for c in calls) is secrets
+    assert not any("secrets-uc" in c for c in calls)
 
 
-def test_setup_gives_a_non_default_app_its_own_schema(tmp_path):
-    res, calls = _run_stubbed(tmp_path, "setup", ["--profile", "p", "--warehouse", "w", "--catalog", "c", "--app", "strata"],
+def test_setup_gives_an_app_its_own_schema(tmp_path):
+    res, calls = _run_stubbed(tmp_path, "setup", ["--profile", "p", "--warehouse", "w", "--catalog", "c"],
                               ["databricks"], _DATABRICKS)
     assert res.returncode == 0, res.stdout + res.stderr
     assert "c.strata" in res.stdout
@@ -129,7 +121,7 @@ def _deploy_tree(tmp_path, app="strata"):
 
     cmds = tmp_path / "tree" / "scripts" / "commands"
     cmds.mkdir(parents=True)
-    for f in ("gbx-app-deploy.sh", "common.sh", "gbx-app-seed-genie.sh"):
+    for f in ("gbx-app-deploy.sh", "common.sh"):
         shutil.copy(COMMANDS / f, cmds / f)
     docker = tmp_path / "tree" / "scripts" / "docker"
     docker.mkdir(parents=True)
@@ -175,13 +167,7 @@ def test_deploy_target_without_a_value_fails():
     assert "--target needs a value" in res.stderr
 
 
-@pytest.mark.parametrize("name", ["deploy", "verify", "seed-genie"])
+@pytest.mark.parametrize("name", ["deploy", "verify"])
 def test_target_is_documented(name):
     assert "--target" in _run(name, "--help").stdout
     assert "--target" in (COMMANDS / f"gbx-app-{name}.md").read_text(encoding="utf-8")
-
-
-def test_seed_genie_reads_the_summary_of_the_target(tmp_path):
-    res, calls = _run_stubbed(tmp_path, "seed-genie", ["--profile", "p", "--target", "run"], ["databricks"],
-                              {"databricks": "echo '{}'"})
-    assert any("bundle summary --profile p --target run" in c for c in calls), calls + [res.stdout, res.stderr]

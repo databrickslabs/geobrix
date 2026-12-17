@@ -67,7 +67,6 @@ EXAMPLES = (
     ("examples/overview", ""),
     ("notebooks/strata", ""),
     ("examples/uc-functions", ""),
-    ("examples/genie-map", ""),
 )
 OPTIONAL = (
     ("release-notes-0-5-and-earlier", "Release notes for 0.5.2 and earlier."),

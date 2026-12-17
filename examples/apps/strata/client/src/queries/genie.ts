@@ -1,5 +1,5 @@
 // Asking the Genie space through the AppKit genie plugin: POST /api/genie/default/messages answers with server-sent
-// events, read with `connectSSE` of `@databricks/appkit-ui`, the same call genie_map makes.
+// events, read with `connectSSE` of `@databricks/appkit-ui`.
 import { connectSSE } from "@databricks/appkit-ui/js";
 
 /** The events of the plugin's stream, as far as the Agent dock reads them. */
@@ -159,7 +159,7 @@ export function waitingNote(statusWords: string | null, elapsedMs: number): stri
 }
 
 /**
- * Sends the question and reads the stream to its end, with AppKit's `connectSSE` as genie_map does (no retry: asking
+ * Sends the question and reads the stream to its end, with AppKit's `connectSSE` (no retry: asking
  * twice would be a second question). It reports a connection that failed, such as a space that is not connected. A question
  * that is still unanswered after `waitMs` is stopped and answers TIMEOUT; so does a stream that ended with no answer (a proxy cut it).
  */
@@ -192,7 +192,7 @@ export async function askGenie(question: string, { connect = connectSSE as Conne
           events.push(e);
           if (e.type === "status" && "status" in e) onStatus?.(String(e.status));
         } catch {
-          // A malformed event is skipped, as in genie_map.
+          // A malformed event is skipped.
         }
       },
       onError: (e) => {

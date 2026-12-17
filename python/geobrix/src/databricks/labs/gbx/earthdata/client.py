@@ -64,8 +64,8 @@ _DISCOVER_SCHEMA = StructType(
 def _norm_temporal(temporal):
     """Normalize a temporal window to the (start, end) tuple earthaccess/CMR wants.
 
-    Callers may pass the STAC-style slash string ``"start/end"`` (as the vapor-eyes
-    notebooks do, sharing one ``DATE_WINDOW`` across STAC and Earthdata searches);
+    Callers may pass the STAC-style slash string ``"start/end"`` (one
+    ``DATE_WINDOW`` shared across STAC and Earthdata searches);
     earthaccess expects a 2-tuple and mis-parses a single slash string into an
     out-of-range tz offset. A tuple/list passes through; ``None`` stays ``None``.
     """

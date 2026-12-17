@@ -16,7 +16,7 @@ def va(monkeypatch):
     return importlib.import_module("verify_app")
 
 
-def _app(app="RUNNING", compute="ACTIVE", dep="SUCCEEDED", url="https://genie-map-1.aws.databricksapps.com"):
+def _app(app="RUNNING", compute="ACTIVE", dep="SUCCEEDED", url="https://strata-1.aws.databricksapps.com"):
     return NS(app_status=NS(state=app, message="m"), compute_status=NS(state=compute, message=""),
               active_deployment=NS(status=NS(state=dep, message="")), url=url)
 
@@ -46,25 +46,25 @@ def test_help_and_an_unknown_option():
 
 
 def test_the_app_name_comes_from_the_bundle(va):
-    assert va.bundle_app_name() == "genie-map"
+    assert va.bundle_app_name() == "strata"
 
 
 def test_the_wait_ends_when_the_app_runs(va):
     c = Clock()
-    app, problem = va.wait_running(_w(_app("DEPLOYING", "STARTING"), _app()), "genie-map", 600, say=lambda s: None,
+    app, problem = va.wait_running(_w(_app("DEPLOYING", "STARTING"), _app()), "strata", 600, say=lambda s: None,
                                    now=c.now, sleep=c.sleep)
     assert problem is None and app.url.startswith("https://")
 
 
 @pytest.mark.parametrize("bad", [_app("CRASHED"), _app(compute="ERROR"), _app("DEPLOYING", dep="FAILED")])
 def test_a_crashed_or_failed_app_fails_at_once(va, bad):
-    _, problem = va.wait_running(_w(bad), "genie-map", 600, say=lambda s: None, now=Clock().now, sleep=Clock().sleep)
-    assert problem and "genie-map" in problem
+    _, problem = va.wait_running(_w(bad), "strata", 600, say=lambda s: None, now=Clock().now, sleep=Clock().sleep)
+    assert problem and "strata" in problem
 
 
 def test_the_wait_is_bounded(va):
     c = Clock()
-    _, problem = va.wait_running(_w(_app("DEPLOYING", "STARTING")), "genie-map", 60, poll_s=15, say=lambda s: None,
+    _, problem = va.wait_running(_w(_app("DEPLOYING", "STARTING")), "strata", 60, poll_s=15, say=lambda s: None,
                                  now=c.now, sleep=c.sleep)
     assert "not RUNNING within" in problem and c.t <= 90
 
@@ -80,18 +80,18 @@ def test_the_root_must_answer_2xx(va, monkeypatch, status, code):
     seen = []
     monkeypatch.setattr(va, "probe", lambda url, headers: seen.append((url, headers)) or (status, 10, ""))
     assert va.main(["--profile", "p", "--poll-secs", "0"], workspace_client=lambda profile: _w(_app())) == code
-    assert seen == [("https://genie-map-1.aws.databricksapps.com/", {"Authorization": "Bearer t"})]
+    assert seen == [("https://strata-1.aws.databricksapps.com/", {"Authorization": "Bearer t"})]
 
 
 def test_the_app_folder_and_the_deployed_name(va):
-    assert va.resolve_app(None) == ("genie_map", None)
+    assert va.resolve_app(None) == ("strata", None)
     assert va.resolve_app("strata") == ("strata", None)
-    assert va.resolve_app("genie_map") == ("genie_map", None)
-    assert va.resolve_app("genie-map") == ("genie_map", "genie-map")  # a name that is not a folder: the deployed name
+    assert va.resolve_app("strata-demo") == ("strata", "strata-demo")  # a name that is not a folder: the deployed name
 
 
-def test_the_bundle_name_of_another_app(va):
-    assert va.bundle_app_name(va.APP_DIR.parent / "strata") == "strata"
+def test_the_bundle_name_of_another_app(va, tmp_path):
+    (tmp_path / "databricks.yml").write_text("resources:\n  apps:\n    other:\n      name: other-app\n")
+    assert va.bundle_app_name(tmp_path) == "other-app"
 
 
 def test_deploy_is_called_with_the_target_when_one_is_named(va):

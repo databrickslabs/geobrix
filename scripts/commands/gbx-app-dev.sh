@@ -1,5 +1,5 @@
 #!/bin/bash
-# gbx:app:dev - Run an app from examples/apps locally (pnpm dev); default genie_map
+# gbx:app:dev - Run an app from examples/apps locally (pnpm dev); default strata
 
 # Get the directory where this script is located
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -8,7 +8,7 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # Source common utilities
 source "$SCRIPT_DIR/common.sh"
 
-APP="genie_map"
+APP="strata"
 CLIENT_ONLY=""
 LIVE=""
 PROFILE=""
@@ -36,7 +36,7 @@ USAGE:
     bash scripts/commands/gbx-app-dev.sh [OPTIONS]
 
 OPTIONS:
-    --app <name>       App folder under examples/apps (default: genie_map)
+    --app <name>       App folder under examples/apps (default: strata)
     --client-only      Run only the Vite client; needs no workspace and no databricks.env
     --live             Run the server against the workspace as you (your CLI profile), with the client
                        on its own ports. Read-only unless --allow-writes. Needs databricks.env.

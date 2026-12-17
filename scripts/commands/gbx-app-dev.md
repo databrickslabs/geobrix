@@ -1,6 +1,6 @@
 # Run an app (dev)
 
-Run an app from `examples/apps` locally with hot reload (client :5173, server :3000). The default is `genie_map`.
+Run an app from `examples/apps` locally with hot reload (client :5173, server :3000). The default is `strata`.
 
 Strata has two local levels. Its header chip names the one you are on.
 
@@ -15,7 +15,7 @@ bash scripts/commands/gbx-app-dev.sh [OPTIONS]
 
 ## Options
 
-- `--app <name>` - App folder under `examples/apps` (default `genie_map`).
+- `--app <name>` - App folder under `examples/apps` (default `strata`).
 - `--client-only` - Run only the Vite client. It needs no workspace and no `databricks.env`.
 - `--live` - Run the server against the workspace as you, with the client on its own ports. It needs `databricks.env`.
 - `--profile <name>` - The CLI profile `--live` runs as. Required with `--live`; never chosen for you.

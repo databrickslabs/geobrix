@@ -108,45 +108,6 @@ series:
     screenshot: resources/images/screenshots/h3-pixels-crop-yield/crop-nb10-county-maps.png
     links: [installation, api/execution-tiers]
 
-  - id: vapor-eyes
-    title: "Vapor-Eyes: methane detection cascade"
-    path: examples/notebooks/vapor-eyes
-    docs_page: notebooks/vapor-eyes
-    type: notebook-series
-    industry: oil-and-gas-upstream
-    other_industries: [energy-utilities]
-    products: [Unity Catalog, Lakeflow Declarative Pipelines, AI/BI dashboards, Databricks Asset Bundles]
-    run:
-      - Import the notebooks into a Databricks workspace.
-      - Set `catalog_name` and `schema_name` in `config_nb`, and check that the Volume `data` exists.
-      - For notebook 03, create the `earthdata_token` secret in Unity Catalog.
-      - Run notebooks 01 to 05 in numeric order.
-      - To run it on a schedule, deploy the Lakeflow bundle in `lakeflow/`.
-    compute: Serverless environment 6, with no JAR.
-    tier: silver
-    tested_with: "0.6.0"
-    screenshot: resources/images/diagrams/vapor-eyes/lakeflow-dashboard-current-status.png
-    links: [installation, api/execution-tiers]
-
-  - id: genie-map
-    title: "Genie Map: an AI map app"
-    path: examples/apps/genie_map
-    docs_page: examples/genie-map
-    type: app
-    industry: oil-and-gas-upstream
-    other_industries: [energy-utilities]
-    products: [Databricks Apps, Genie, SQL warehouses, Unity Catalog]
-    run:
-      - Run the Vapor-Eyes pipeline so that the gold schema exists.
-      - Copy `databricks.env.example` to `databricks.env` and fill in your values.
-      - Run `gbx:app:dev` to try the app locally.
-      - Run `gbx:app:deploy` with your profile to deploy it.
-    compute: A Databricks App and a SQL warehouse.
-    tier: silver
-    screenshot: resources/images/screenshots/genie-map/ai-emit-plumes-by-county.png
-    links: [installation]
-    part_of: vapor-eyes
-
   - id: wireless-coverage
     title: "Wireless Coverage: LiDAR surface foundations"
     path: examples/notebooks/wireless-coverage

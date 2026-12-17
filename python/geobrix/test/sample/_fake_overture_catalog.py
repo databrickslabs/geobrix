@@ -66,7 +66,7 @@ class FakeOvertureCatalog:
         places_theme_cat = _ThemeCatalog({"place": place_type_cat})
 
         release = _ReleaseCatalog(
-            "2026-06-17.0",
+            "2024-07-01",
             {
                 "buildings": buildings_theme_cat,
                 "places": places_theme_cat,

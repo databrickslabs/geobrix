@@ -733,7 +733,7 @@ class OvertureClient:
         rel = resolve_release(opener, release or self.release)
         pairs = expand_themes(themes)
 
-        rows = traverse_catalog(opener, bbox, pairs, self._item_loader)
+        rows = traverse_catalog(opener, bbox, pairs, self._item_loader, release=rel)
 
         for r in rows:
             r["release"] = rel

@@ -53,7 +53,29 @@ def expand_themes(themes: Optional[List[str]]) -> List[Tuple[str, str]]:
     return pairs
 
 
-def traverse_catalog(opener, bbox, theme_pairs, _item_loader=None):
+def release_child(children, release: Optional[str] = None):
+    """The release catalog to read: `release` by id, else the one flagged `latest`, else the newest id.
+
+    Release ids are dates, so the newest is the greatest. A catalog that flags no release `latest` must not fall back to
+    the first child: that is the oldest release.
+    """
+    children = list(children)
+    if release is not None:
+        for child in children:
+            if getattr(child, "id", None) == release:
+                return child
+        ids = sorted(str(getattr(c, "id", "")) for c in children)
+        raise ValueError(f"Overture release {release!r} is not in the catalog; releases: {ids}")
+    flagged = next(
+        (c for c in children if (getattr(c, "extra_fields", None) or {}).get("latest")),
+        None,
+    )
+    if flagged is not None:
+        return flagged
+    return max(children, key=lambda c: str(getattr(c, "id", ""))) if children else None
+
+
+def traverse_catalog(opener, bbox, theme_pairs, _item_loader=None, release=None):
     """Walk a nested static STAC catalog and return one dict per intersecting GeoParquet asset.
 
     The real Overture catalog is nested: root → release child (extra_fields={"latest":True})
@@ -73,12 +95,8 @@ def traverse_catalog(opener, bbox, theme_pairs, _item_loader=None):
     rows = []
     catalog = opener()
 
-    # Navigate to the latest release child.
-    children = list(catalog.get_children())
-    release_cat = next(
-        (c for c in children if (getattr(c, "extra_fields", None) or {}).get("latest")),
-        children[0] if children else None,
-    )
+    # Navigate to the release child: the one asked for, else the latest.
+    release_cat = release_child(catalog.get_children(), release)
     if release_cat is None:
         return rows
 
@@ -125,13 +143,7 @@ def resolve_release(opener, release: Optional[str] = None) -> str:
     if release is not None:
         return release
     catalog = opener()
-    children = list(catalog.get_children())
-    latest = next(
-        (c for c in children if (getattr(c, "extra_fields", None) or {}).get("latest")),
-        None,
-    )
-    if latest is None and children:
-        latest = children[0]
+    latest = release_child(catalog.get_children())
     if latest is not None and getattr(latest, "id", None) is not None:
         return latest.id
     raise ValueError(

@@ -104,10 +104,12 @@ describe("the engine lines and the agent question", () => {
     expect(sources).toMatch(/real-time/);
   });
 
-  test("the agent starts with the scale tier's chip, falling back to a question of the static tables: no gauge reading is needed to answer either", () => {
+  test("the agent starts with the gauge question where there are readings, then the scale tier's chip, and falls back to a question of the static tables", () => {
     const ag = explainers["agent-genie"];
-    expect(ag.start).toEqual(["q12", "q3"]);
-    const [scale, fallback] = (ag.start as string[]).map((id) => ag.questions!.find((q) => q.id === id)!);
+    expect(ag.start).toEqual(["q1", "q12", "q3"]);
+    const [gauge, scale, fallback] = (ag.start as string[]).map((id) => ag.questions!.find((q) => q.id === id)!);
+    expect(gauge.text).toBe("Draw a 2 km circle around the falling stream gauge with the lowest latest reading, and tell me how steep, how high and how disturbed the ground around it is.");
+    expect(gauge.needs).toBe("gauges");
     expect(scale.text).toBe("Across Loving and Ward counties, which lease-sized cells hit the most asset classes?");
     expect(scale.tier).toBe("scale");
     expect(fallback.text).toBe("Where has new ground been cleared since 2012 with no well on it yet? Rank the patches by distance to the nearest pipeline.");
@@ -128,7 +130,10 @@ describe("the engine lines and the agent question", () => {
     expect(check("s")).toBe("");
     expect(check(["t"])).toMatch(/start is t, which needs scale/);
     expect(check("t")).toMatch(/the panel starts with a question of the static tables/);
-    expect(check(["g", "s"])).toMatch(/start is g, which needs gauges/);
+    // A gauge question or a scale question may come before the fallback; the last must be there wherever the app runs.
+    expect(check(["g", "s"])).toBe("");
+    expect(check(["g", "t", "s"])).toBe("");
+    expect(check(["g"])).toMatch(/start is g, which needs gauges: the panel starts with a question of the static tables/);
     expect(check(["f", "s"])).toMatch(/start is f, which needs an earlier question/);
     expect(check(["t", "nope"])).toMatch(/start names "nope"/);
     expect(check([])).toMatch(/start names no question/);

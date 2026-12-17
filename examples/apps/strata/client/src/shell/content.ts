@@ -227,8 +227,8 @@ export function validateExplainers(data: unknown): string[] {
         const q = (e.questions ?? []).find((x) => x.id === id);
         const last = i === ids.length - 1;
         if (!q) problems.push(`${key}: start names ${JSON.stringify(id)}, which is not one of its questions`);
-        // Only the last one has to be there wherever the app runs: it is the fallback. An earlier one may be a question of the scale tier.
-        else if (q.needs !== undefined || q.follows !== undefined || (last && q.tier !== undefined)) problems.push(`${key}: start is ${id}, which needs ${q.needs ?? q.tier ?? "an earlier question"}: ${last ? "the panel starts with a question of the static tables" : "only the scale tier may come before the fallback"}`);
+        // Only the last one has to be there wherever the app runs: it is the fallback. An earlier one may be a question of the scale tier or one that reads the gauges.
+        else if (q.follows !== undefined || (last && (q.needs !== undefined || q.tier !== undefined))) problems.push(`${key}: start is ${id}, which needs ${q.needs ?? q.tier ?? "an earlier question"}: ${last ? "the panel starts with a question of the static tables" : "a start is not a follow-up"}`);
       });
     }
     if (e.followup !== undefined) {

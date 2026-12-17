@@ -93,8 +93,18 @@ async function noScaleTier(page: Page): Promise<void> {
   await page.route("**/api/*/query/scale_stats", (route) => route.fulfill({ status: 200, headers: { "x-strata-unavailable": "the scale tables are not built here yet" }, body: "" }));
 }
 
-test("the panel opens with Q12, the scale question, in the box, with nothing asked", async ({ page }) => {
+test("with gauge readings the panel opens with Q1, the circle round the gauge, in the box, with nothing asked", async ({ page }) => {
   const posted = await genie(page);
+  await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
+  await expect(page.locator('button[data-question="q1"]')).toBeVisible();
+  await expect(page.locator(".agent textarea")).toHaveValue(q("q1").text);
+  await expect(page.locator(".agent textarea")).toHaveValue("Draw a 2 km circle around the falling stream gauge with the lowest latest reading, and tell me how steep, how high and how disturbed the ground around it is.");
+  expect(posted).toEqual([]);
+});
+
+test("with no gauge readings but the scale tier the panel opens with Q12, the scale question", async ({ page }) => {
+  const posted = await genie(page);
+  await noGaugeReadings(page);
   await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
   await expect(page.locator('button[data-question="q12"]')).toBeVisible();
   await expect(page.locator(".agent textarea")).toHaveValue(q("q12").text);
@@ -102,9 +112,10 @@ test("the panel opens with Q12, the scale question, in the box, with nothing ask
   expect(posted).toEqual([]);
 });
 
-test("with no scale tier the scale chip is not shown and the panel opens with Q3, a question of the static tables", async ({ page }) => {
+test("with neither the readings nor the scale tier the scale chip is not shown and the panel opens with Q3, a question of the static tables", async ({ page }) => {
   const posted = await genie(page);
   await noScaleTier(page);
+  await noGaugeReadings(page);
   await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
   await expect(page.locator('button[data-question="q3"]')).toBeVisible();
   await expect(page.locator('button[data-question="q12"]')).toHaveCount(0);
@@ -112,12 +123,21 @@ test("with no scale tier the scale chip is not shown and the panel opens with Q3
   expect(posted).toEqual([]);
 });
 
+test("typed words stay when the readings arrive: the start never overwrites them", async ({ page }) => {
+  await genie(page);
+  await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
+  await expect(page.locator(".agent textarea")).toHaveValue(q("q1").text);
+  await page.locator(".agent textarea").fill("Which pipelines are here?");
+  await page.waitForTimeout(500);
+  await expect(page.locator(".agent textarea")).toHaveValue("Which pipelines are here?");
+});
+
 test("the starting question plays from the recording: Ask on the opening box answers with its rows, and nothing is refused", async ({ page }) => {
   await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
-  await expect(page.locator(".agent textarea")).toHaveValue(q("q12").text);
+  await expect(page.locator(".agent textarea")).toHaveValue(q("q1").text);
   await page.locator(".agent button.btn-primary").click();
   await expect(page.locator(".agent")).toHaveAttribute("data-state", "done");
-  expect(await page.locator(".agent-table tbody tr").count()).toBeGreaterThan(1);
+  await expect(page.locator(".agent-table tbody tr")).toHaveCount(1);
   await expect(page.locator(".engine-error")).toHaveCount(0);
 });
 

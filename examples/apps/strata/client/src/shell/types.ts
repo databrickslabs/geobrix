@@ -190,7 +190,7 @@ export interface Explainer {
   lead: string;
   /** Why each engine does its job, by engine id (`dbsql`, `rt`, `lakebase`): the engine panel shows them. */
   why?: Record<string, string>;
-  /** The id of the question the Agent dock starts with: its text is what the box holds. A list is read in order and the first question whose chip shows is the start, so `[q12, q3]` starts with the scale question where the scale tier is built and with q3 elsewhere. */
+  /** The id of the question the Agent dock starts with: its text is what the box holds. A list is read in order and the first question whose chip shows is the start, so `[q1, q12, q3]` starts with the gauge question where the workspace has gauge readings, the scale question where the scale tier is built, and q3 elsewhere. */
   start?: string | string[];
   /** A second question the presenter can click to put in the box, and a note on what its answer should be. `{lease}` in the prompt is the name of the lease on the switch. */
   followup?: { label: string; prompt: string; note: string };

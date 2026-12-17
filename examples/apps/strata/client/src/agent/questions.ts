@@ -41,12 +41,15 @@ export function lacksGauges(q: Pick<AgentQuestion, "needs">, have: boolean | nul
   return q.needs === "gauges" && have === false;
 }
 
-/** The text the box starts with: the first of the questions the content names as the start whose chip shows (a list is a fallback order, `[q12, q3]`). */
-export function startQuestion(all: AgentQuestion[], start: string | string[] | undefined, scale = false): string {
+/**
+ * The text the box starts with: the first of the questions the content names as the start whose chip shows, and whose gauge readings are there where it reads them
+ * (a list is a fallback order, `[q1, q12, q3]`: the gauge question, the scale tier's, a question of the static tables). Readings not known yet count as none.
+ */
+export function startQuestion(all: AgentQuestion[], start: string | string[] | undefined, scale = false, gauges = false): string {
   const shown = chipQuestions(all, scale);
   for (const id of Array.isArray(start) ? start : start === undefined ? [] : [start]) {
     const q = shown.find((x) => x.id === id);
-    if (q) return q.text;
+    if (q && (q.needs !== "gauges" || gauges)) return q.text;
   }
   return "";
 }

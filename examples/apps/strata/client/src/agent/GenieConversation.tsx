@@ -154,9 +154,9 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
   };
   const freshShown = { ...s.fresh, questions: s.fresh.stepId === stepId ? shownOnly(s.fresh.questions, (q) => q) : [] };
   const suggestions = suggestQuestions(all, { layers: layers ?? [], restrict, answers, scale: scaleTier, gauges, opener: s.opener, conversation: !!s.conversationId, recorded, general: explainers["agent-genie"]?.general });
-  // A box nobody has touched (no draft: nothing typed, no question asked or recalled) shows the start as it is known now: on the Genie step q12 once the scale tier is known and q3 without it,
+  // A box nobody has touched (no draft: nothing typed, no question asked or recalled) shows the start as it is known now: on the Genie step Q1 where there are gauge readings, else q12 once the scale tier is known, else q3,
   // on any other map the top of the Suggestions (nothing, where none fits). A draft is the presenter's or the conversation's, and no step change replaces it.
-  const question = s.draft ?? (stepId === OPEN_ON ? startQuestion(all, explainers["agent-genie"]?.start, scaleTier) : (suggestions.items[0]?.question.text ?? ""));
+  const question = s.draft ?? (stepId === OPEN_ON ? startQuestion(all, explainers["agent-genie"]?.start, scaleTier, gauges === true) : (suggestions.items[0]?.question.text ?? ""));
   // The answers before the one in view, newest first: a click shows one again from memory. The one in view is offered too once it has places the map no longer shows (a Clear, the layer's x).
   // An answer asked for a map area is for an earlier one once the step has changed or the view has moved well away (the box is read each render; the camera re-renders the dock).
   const earlierArea = phase === "done" && !!s.question && askedElsewhere(s.askedOn, stepId, viewBounds?.() ?? null);

@@ -104,41 +104,70 @@ describe("the list of questions", () => {
 });
 
 describe("the starting question", () => {
-  test("is the scale tier's chip where the tier is built, and q3's, a question of the static tables, where it is not", () => {
+  const NONE = withGauges([]);
+  test("is Q1 where the workspace has gauge readings, the scale tier's chip where it has none but the tier is built, and q3's, a question of the static tables, otherwise", () => {
     const start = explainers["agent-genie"].start;
-    expect(start).toEqual(["q12", "q3"]);
+    expect(start).toEqual(["q1", "q12", "q3"]);
     // One source of truth: the box holds the text of the chip, whichever one the start picks.
+    expect(startQuestion(QUESTIONS, start, true, true)).toBe(byId("q1").text);
+    expect(startQuestion(QUESTIONS, start, false, true)).toBe(byId("q1").text);
+    expect(startQuestion(QUESTIONS, start, true, false)).toBe(byId("q12").text);
     expect(startQuestion(QUESTIONS, start, true)).toBe(byId("q12").text);
-    expect(startQuestion(QUESTIONS, start, false)).toBe(byId("q3").text);
+    expect(startQuestion(QUESTIONS, start, false, false)).toBe(byId("q3").text);
     expect(startQuestion(QUESTIONS, start)).toBe(byId("q3").text);
+    expect(byId("q1").text).toBe("Draw a 2 km circle around the falling stream gauge with the lowest latest reading, and tell me how steep, how high and how disturbed the ground around it is.");
     expect(byId("q12").text).toBe("Across Loving and Ward counties, which lease-sized cells hit the most asset classes?");
     expect(startQuestion(QUESTIONS, "q3", true)).toBe(byId("q3").text);
     expect(startQuestion(QUESTIONS, ["q12"], false)).toBe("");
+    expect(startQuestion(QUESTIONS, ["q1"], true, false)).toBe("");
     expect(startQuestion(QUESTIONS, undefined)).toBe("");
   });
 
-  test("opens the panel with q12 in the box with the scale tier, and with q3 without it", () => {
+  test("opens the panel with Q1 in the box where there are gauge readings", async () => {
     mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />, true);
+    await flush();
+    expect((container.querySelector("textarea") as HTMLTextAreaElement).value).toBe(byId("q1").text);
+  });
+
+  test("opens the panel with q12 in the box with the scale tier and no readings, and with q3 without either", async () => {
+    mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />, true, NONE);
+    await flush();
     expect((container.querySelector("textarea") as HTMLTextAreaElement).value).toBe(byId("q12").text);
     act(() => root.unmount());
     root = createRoot(container);
     resetAgent();
-    mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />);
+    mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />, false, NONE);
+    await flush();
     expect((container.querySelector("textarea") as HTMLTextAreaElement).value).toBe(byId("q3").text);
     expect(chip("q12")).toBeNull();
   });
 
-  test("moves an untouched box to q12 when the scale tier is known a moment after the panel opens, and leaves a question the presenter chose", async () => {
-    mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />);
+  test("moves an untouched box to the better start when the readings and the scale tier are known a moment after the panel opens, and leaves a question the presenter chose", async () => {
+    mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />, false, NONE);
+    await flush();
     const box = () => container.querySelector("textarea") as HTMLTextAreaElement;
     expect(box().value).toBe(byId("q3").text);
-    mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />, true);
+    mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />, true, NONE);
+    await flush();
     expect(box().value).toBe(byId("q12").text);
+    mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />, true);
+    await flush();
+    expect(box().value).toBe(byId("q1").text);
     // asked: the box is the presenter's from now on
     await click(chip("q2"));
-    mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />, false);
+    mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />, false, NONE);
     mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />, true);
+    await flush();
     expect(box().value).toBe(byId("q2").text);
+  });
+
+  test("never overwrites typed words when the readings arrive", async () => {
+    mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />, true, NONE);
+    await flush();
+    act(() => genieDock.setDraft("my own words"));
+    mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />, true);
+    await flush();
+    expect((container.querySelector("textarea") as HTMLTextAreaElement).value).toBe("my own words");
   });
 });
 
@@ -170,10 +199,15 @@ describe("the starting question off the Genie step", () => {
     expect(box().placeholder).toBe("Ask about this map…");
   });
 
-  test("on the Genie step stays q12 with the scale tier and q3 without it", () => {
+  test("on the Genie step stays Q1 with readings, q12 with the scale tier and none, and q3 without either", async () => {
     mount(<GenieConversation stepId="agent-genie" layers={layersOf("agent-genie")} ask={async () => answer()} />, true);
+    await flush();
+    expect(box().value).toBe(byId("q1").text);
+    mount(<GenieConversation stepId="agent-genie" layers={layersOf("agent-genie")} ask={async () => answer()} />, true, withGauges([]));
+    await flush();
     expect(box().value).toBe(byId("q12").text);
-    mount(<GenieConversation stepId="agent-genie" layers={layersOf("agent-genie")} ask={async () => answer()} />, false);
+    mount(<GenieConversation stepId="agent-genie" layers={layersOf("agent-genie")} ask={async () => answer()} />, false, withGauges([]));
+    await flush();
     expect(box().value).toBe(byId("q3").text);
   });
 
@@ -326,6 +360,8 @@ describe("the chips", () => {
   test("the first question typed as the chip's words counts as that question", async () => {
     const ask = vi.fn(async (_q: string, _o?: unknown) => answer("c-9"));
     mount(<GenieConversation stepId="agent-genie" ask={ask as never} />);
+    // The readings arrive and the box settles on its start (Q1) before the words are typed.
+    await flush();
     const box = container.querySelector("textarea") as HTMLTextAreaElement;
     await act(async () => {
       const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;

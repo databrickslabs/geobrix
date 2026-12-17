@@ -11,7 +11,7 @@ const go = async (page: Page, id: string) => {
   await expect(page.locator(".app")).toHaveAttribute("data-step", id);
 };
 /** Where the map's camera is. */
-const camera = (page: Page) => page.evaluate(() => { const m = (window as unknown as { __strataMap: { getCenter(): { lng: number; lat: number }; getZoom(): number } }).__strataMap; return { lng: m.getCenter().lng, lat: m.getCenter().lat, zoom: m.getZoom() }; });
+const camera = (page: Page) => page.evaluate(() => { const m = (window as unknown as { __strataMap: { getCenter(): { lng: number; lat: number }; getZoom(): number; isMoving(): boolean } }).__strataMap; return { lng: m.getCenter().lng, lat: m.getCenter().lat, zoom: m.getZoom(), moving: m.isMoving() }; });
 
 const dock = (page: Page) => page.locator(".genie-dock");
 const open = async (page: Page, id: string, o: { recorded?: boolean } = {}) => {
@@ -191,6 +191,7 @@ test("Reset map on the Genie step: the cells leave the map, the camera is back a
   await openApp(page, { hash: hashOf("agent-genie"), query: "e2e=1", stepByStep: false });
   await expect(dock(page)).toHaveAttribute("data-state", "open");
   await page.waitForTimeout(1500);
+  await expect.poll(async () => (await camera(page)).moving, { timeout: 15_000 }).toBe(false);
   const home = await camera(page);
   await page.locator('button[data-question="q12"]').click();
   await expect(page.locator(".agent")).toHaveAttribute("data-state", "done");

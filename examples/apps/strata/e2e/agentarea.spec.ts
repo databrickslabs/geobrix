@@ -110,7 +110,7 @@ test("the box left on the start question asks it as checked, with no note", asyn
   await live(page);
   await page.locator(".agent button.btn-primary").click();
   await expect(page.locator(".agent")).toHaveAttribute("data-state", "done");
-  expect(posted[0].content).toBe("Across Loving and Ward counties, which lease-sized cells hit the most asset classes?");
+  expect(posted[0].content).toBe("Draw a 2 km circle around the falling stream gauge with the lowest latest reading, and tell me how steep, how high and how disturbed the ground around it is.");
 });
 
 test("recorded mode asks across all data: the switch is disabled with its tooltip, no chip is tagged, and a typed question goes with no note", async ({ page }) => {

@@ -459,9 +459,9 @@ agent-genie:
     facts: [{ v: "121", l: "comments set" }, { v: "7", l: "functions attached" }, { v: "22 s", l: "scale-cells question", size: "patches" }, { v: "47 s", l: "farthest-pad follow-up", size: "patches" }]
     docs: https://docs.databricks.com/aws/en/genie/
   # The chip the Agent dock starts with, by id; its text is the one in the box, and the presenter can edit it. A list is read in order and the first chip
-  # that shows wins: q12 (the scale tier's) where the scale tier is built, else q3, so the last must be a question of the static tables (no `needs`, no `tier`),
-  # because a gauge question answers only where the telemetry replay has run.
-  start: [q12, q3]
+  # that shows wins: q1 (it reads the gauges) where the workspace has gauge readings, else q12 (the scale tier's) where the scale tier is built, else q3, so the
+  # last must be a question of the static tables (no `needs`, no `tier`), because a gauge question answers only where the telemetry replay has run.
+  start: [q1, q12, q3]
   # A second question the presenter can click to put in the box. {lease} is the lease on the switch, named as the switch names it
   # ("Lease A: basin floor" or "Lease B: Pecos breaks"). It reads the change tables, so each lease answers with nine pads and their distance to a pipeline.
   followup:

@@ -23,6 +23,8 @@ test("the Genie step opens on the basin's relief, the two leases, the wells and 
   await done(page);
   await expect.poll(() => attr(page, "data-answer-places")).toBe("10");
   await expect(page.locator(".map-legend .lg-head")).toContainText("added");
+  // the layers Genie turned on are listed above the context
+  await expect.poll(() => page.locator(".map-legend .lg-group").allTextContents()).toEqual(["Genie Agent", "Added", "Context"]);
   // Reset map takes what Genie added off again, and the neutral picture stays
   await page.locator("button[data-reset-map]").click();
   await expect.poll(() => legendIds(page)).not.toContain("counties");
@@ -110,4 +112,14 @@ test("on the Genie step the Wells row of + Layers is checked as dimmed; unchecki
   await expect(wells).not.toBeChecked();
   expect(await legendIds(page)).toContain("wells_dim");
   expect(w.errors, "console errors").toEqual([]);
+});
+
+test("Q1 on the Genie step turns on the gauges, the slope and the new ground, in the Added group above the context, and plays from the recording", async ({ page }) => {
+  await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false, query: "e2e=1" });
+  await expect.poll(() => legendIds(page), { timeout: 30000 }).toContain("wells_dim");
+  await page.locator('button[data-question="q1"]').click();
+  for (const id of ["gauges", "slope", "change"]) await expect(entry(page, id)).toHaveAttribute("data-role", "added");
+  await done(page);
+  await expect(page.locator(".map-legend .lg-group").last()).toHaveText("Context");
+  expect(await page.locator(".map-legend .lg-group").allTextContents()).toEqual(expect.arrayContaining(["Added", "Context"]));
 });

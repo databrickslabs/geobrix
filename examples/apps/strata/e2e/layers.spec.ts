@@ -44,6 +44,8 @@ test("on the change step: the watersheds and the roads are added, draw, are coun
   await expect.poll(() => drawn(page, "strata-roads")).toBe(true);
   await expect(page.locator(".map-legend .lg-head")).toContainText("2 added");
   await expect(page.locator('.map-legend .lg-group[data-role="added"]')).toHaveText("Added");
+  // what is new on the map is above the ground it stands on
+  expect(await page.locator(".map-legend .lg-group").allTextContents()).toEqual(["The point of this step", "Supporting", "Added", "Context"]);
   await expect(page.locator('.map-legend li[data-layer="roads"]')).toHaveAttribute("data-role", "added");
   await expect(page.locator('.map-legend li[data-layer="watersheds"]')).toHaveAttribute("data-role", "added");
   // a step's own layer unchecked is the legend's switch

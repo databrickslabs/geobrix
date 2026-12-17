@@ -259,3 +259,29 @@ describe("the legend as a list of layers a presenter can switch", () => {
     expect(e.swatches.map((s) => s.kind)).toEqual(["point", "line"]);
   });
 });
+
+describe("the order of the legend's groups", () => {
+  const opts = { theme: "dark" as const, zoom: 12, tilesets: { vector_basin: {} } as never, hasData: () => true };
+  const roles = (ids: string[], o: Record<string, unknown>) => legendEntries(ids, { ...opts, ...o }).map((e) => `${e.role}:${e.id}`);
+
+  test("the answer, the point of the step, the supporting layers, then what was added, then the context", () => {
+    expect(roles(["answer", "roads", "surface", "wells", "pipelines", "watersheds"], { story: ["wells"], context: ["roads"], added: ["watersheds"], answerShapes: ["outline"] })).toEqual([
+      "agent:answer",
+      "story:wells",
+      "support:pipelines",
+      "support:surface",
+      "added:watersheds",
+      "context:roads",
+    ]);
+  });
+
+  test("the layers the Genie Agent turned on are in the added group, above the context", () => {
+    const e = legendEntries(["roads", "wells", "gauges"], { ...opts, story: ["wells"], context: ["roads"], added: ["gauges"], addedByGenie: ["gauges"] });
+    expect(e.map((x) => x.role)).toEqual(["story", "added", "context"]);
+    expect(e[1].by).toBe("genie");
+  });
+
+  test("a step with no roles has no groups but the added one, last", () => {
+    expect(roles(["roads", "surface", "wells"], { added: ["surface"] })).toEqual(["undefined:wells", "undefined:roads", "added:surface"]);
+  });
+});

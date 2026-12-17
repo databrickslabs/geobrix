@@ -227,7 +227,8 @@ export interface LegendOptions {
   answerNote?: string;
 }
 
-const RANK: Record<LayerRole, number> = { agent: -1, story: 0, support: 1, context: 2, added: 3 };
+/** The order of the groups: the answer, the point of the step, its supporting layers, what was added (new on the map, so above the ground), and the context. A step with no roles has no groups but the added one: its layers rank as `none`. */
+const RANK: Record<LayerRole | "none", number> = { agent: -1, story: 0, support: 1, none: 1, added: 2, context: 3 };
 
 /** The legend of the layers a step names: one entry for each, top of the stack first, with the symbology the style draws at this zoom. */
 export function legendEntries(ids: string[], o: LegendOptions): LegendEntry[] {
@@ -278,6 +279,6 @@ export function legendEntries(ids: string[], o: LegendOptions): LegendEntry[] {
       ...((o.fresh ?? []).includes(id) ? { fresh: true } : {}),
     });
   }
-  // Within a role (or with no roles) the top of the stack comes first; what was added comes last, in a group of its own, whether or not the step has roles.
-  return entries.sort((a, b) => ((a.role === "added") !== (b.role === "added") ? (a.role === "added" ? 1 : -1) : a.role && b.role && a.role !== b.role ? RANK[a.role] - RANK[b.role] : LAYER_DEFS[b.id].order - LAYER_DEFS[a.id].order));
+  // By the rank of the role, and within a role (or with none) the top of the stack comes first.
+  return entries.sort((a, b) => RANK[a.role ?? "none"] - RANK[b.role ?? "none"] || LAYER_DEFS[b.id].order - LAYER_DEFS[a.id].order);
 }

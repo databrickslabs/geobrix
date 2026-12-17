@@ -26,7 +26,7 @@ import { HoodMark } from "../shell/hood";
 import { legendEntries, photoCovered } from "./legend";
 import { MapLegend } from "./MapLegend";
 import { LayersPanel } from "./LayersPanel";
-import { availableIds, expandAdded, panelGroups, planNeeds, rowLabel, type Found } from "./addable";
+import { availableIds, chooseRow, expandAdded, panelGroups, planNeeds, rowLabel, type Found } from "./addable";
 import { layerNeeds, mapLayers } from "./layerChoices";
 import { EngineBadge } from "./EngineBadge";
 import { useFallback } from "./engineState";
@@ -477,10 +477,10 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
     setHidden((h) => h.filter((x) => x !== id));
   };
   const choose = (id: string) => {
-    if (own.includes(id)) setHidden((h) => (h.includes(id) ? h.filter((x) => x !== id) : [...h, id]));
-    else if (!added.includes(id)) setAdded((a) => [...a, id]);
-    else if (hidden.includes(id)) setHidden((h) => h.filter((x) => x !== id));
-    else drop(id);
+    const c = chooseRow(id, { own, hidden, added });
+    if (c.add.length > 0) setAdded((a) => [...a, ...c.add]);
+    c.drop.forEach(drop);
+    if (c.hide.length > 0 || c.show.length > 0) setHidden((h) => [...h.filter((x) => !c.show.includes(x) && !c.hide.includes(x)), ...c.hide]);
   };
   // The Genie Agent's question or answer needs layers: switch back on the ones on the map that are off, add the others, and say what cannot be drawn here.
   const need = useSyncExternalStore(layerNeeds.subscribe, layerNeeds.get);

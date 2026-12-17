@@ -80,3 +80,28 @@ test("a wells answer on a step that draws the wells, switched off in the legend,
   await expect(entry(page, "roads")).toHaveAttribute("data-role", "added");
   await expect(page.locator(".map-legend .lg-head")).toContainText("1 added");
 });
+
+test("on the Genie step the Wells row of + Layers is checked as dimmed; unchecking removes the dimmed wells, and checking brings them back", async ({ page }) => {
+  const w = watch(page);
+  await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false, query: "e2e=1" });
+  await expect.poll(() => legendIds(page), { timeout: 30000 }).toContain("wells_dim");
+  await page.locator(".map-legend .lg-add").click();
+  const wells = page.locator('.lg-panel input[data-layer="wells"]');
+  await expect(wells).toBeChecked();
+  await expect(page.locator('.lg-panel-row:has(input[data-layer="wells"])')).toContainText("dimmed on this step");
+  // The dimmed wells are not a row of their own.
+  await expect(page.locator('.lg-panel input[data-layer="wells_dim"]')).toHaveCount(0);
+  // The legend still lists them, and the row follows its switch.
+  await expect(entry(page, "wells_dim")).toBeVisible();
+  await wells.uncheck();
+  await expect(wells).not.toBeChecked();
+  await expect(entry(page, "wells_dim").locator("button.lg-toggle")).toHaveAttribute("aria-checked", "false");
+  await wells.check();
+  await expect(wells).toBeChecked();
+  await expect(entry(page, "wells_dim").locator("button.lg-toggle")).toHaveAttribute("aria-checked", "true");
+  // Switching it off in the legend unchecks the row.
+  await entry(page, "wells_dim").locator("button.lg-toggle").click();
+  await expect(wells).not.toBeChecked();
+  expect(await legendIds(page)).toContain("wells_dim");
+  expect(w.errors, "console errors").toEqual([]);
+});

@@ -1,7 +1,7 @@
 // The layers the + Layers panel offers: every key is a layer the map can draw, every layer left out says why, each group has layers, and the panel's rows
 // read the step's own switches (the hidden state) for the layers it draws.
 import { describe, expect, test } from "vitest";
-import { ADDABLE, ADDABLE_GROUPS, availableIds, deckOnly, expandAdded, NOT_OFFERED, panelGroups, TERRAIN_NOTE } from "../map/addable";
+import { ADDABLE, ADDABLE_GROUPS, availableIds, chooseRow, deckOnly, expandAdded, NOT_OFFERED, panelGroups, TERRAIN_NOTE } from "../map/addable";
 import { LAYER_DEFS, LAYER_LABELS } from "../map/layers";
 
 describe("the catalog", () => {
@@ -134,6 +134,46 @@ describe("the panel's rows", () => {
 
   test("a layer that is the step's own is never disabled", () => {
     expect(row("counties", { terrain: true, own: ["counties"] }).disabled).toBeUndefined();
+  });
+
+  test("a step's variant of the wells stands for the wells: the Wells row is checked and says how the step draws them", () => {
+    expect(row("wells", { own: ["wells_dim"] })).toMatchObject({ checked: true, own: true, added: false, note: "dimmed on this step" });
+    expect(row("wells", { own: ["lease_wells"] })).toMatchObject({ checked: true, own: true, note: "this lease's" });
+    // The variant is not a row of its own.
+    expect(rows({ own: ["wells_dim"] }).map((r) => r.id)).not.toContain("wells_dim");
+  });
+
+  test("the variant switched off in the legend leaves the Wells row unchecked, and keeps its note", () => {
+    expect(row("wells", { own: ["wells_dim"], hidden: ["wells_dim"] })).toMatchObject({ checked: false, own: true, note: "dimmed on this step" });
+  });
+
+  test("wells added beside the variant are checked while either is shown", () => {
+    expect(row("wells", { own: ["wells_dim"], added: ["wells"], hidden: ["wells_dim"] }).checked).toBe(true);
+    expect(row("wells", { own: ["wells_dim"], added: ["wells"], hidden: ["wells_dim", "wells"] }).checked).toBe(false);
+  });
+
+  test("a step with the wells themselves keeps the Wells row as it was", () => {
+    expect(row("wells", { own: ["wells"] })).toMatchObject({ checked: true, own: true });
+    expect(row("wells", { own: ["wells"] }).note).toBeUndefined();
+  });
+});
+
+describe("a check on the panel's row", () => {
+  const base = { own: ["wells_dim", "pipelines"], hidden: [] as string[], added: [] as string[] };
+  test("unchecking the Wells row of a step with a variant hides the variant; checking it brings the step's variant back", () => {
+    const off = chooseRow("wells", base);
+    expect(off).toEqual({ hide: ["wells_dim"], show: [], drop: [], add: [] });
+    expect(chooseRow("wells", { ...base, hidden: ["wells_dim"] })).toEqual({ hide: [], show: ["wells_dim"], drop: [], add: [] });
+  });
+  test("with wells added too, unchecking takes both off the map", () => {
+    expect(chooseRow("wells", { ...base, added: ["wells"] })).toEqual({ hide: ["wells_dim"], show: [], drop: ["wells"], add: [] });
+  });
+  test("a step's own layer toggles its legend switch; another layer is added, then switched, then dropped", () => {
+    expect(chooseRow("pipelines", base)).toEqual({ hide: ["pipelines"], show: [], drop: [], add: [] });
+    expect(chooseRow("pipelines", { ...base, hidden: ["pipelines"] })).toEqual({ hide: [], show: ["pipelines"], drop: [], add: [] });
+    expect(chooseRow("roads", base)).toEqual({ hide: [], show: [], drop: [], add: ["roads"] });
+    expect(chooseRow("roads", { ...base, added: ["roads"], hidden: ["roads"] })).toEqual({ hide: [], show: ["roads"], drop: [], add: [] });
+    expect(chooseRow("roads", { ...base, added: ["roads"] })).toEqual({ hide: [], show: [], drop: ["roads"], add: [] });
   });
 });
 

@@ -120,6 +120,15 @@ export function availableIds(tilesets: Record<string, unknown>, found: Found): S
   return out;
 }
 
+/** The layers a step draws in place of a layer of the catalog: the panel lists the catalog's layer, checked, with this note. */
+export const VARIANTS: Record<string, { base: string; note: string }> = {
+  wells_dim: { base: "wells", note: "dimmed on this step" },
+  lease_wells: { base: "wells", note: "this lease's" },
+};
+
+/** The step's variant of a catalog layer, if the step draws one. */
+const variantOf = (base: string, own: readonly string[]): string | undefined => own.find((o) => VARIANTS[o]?.base === base);
+
 export interface PanelRow {
   id: string;
   label: string;
@@ -160,20 +169,50 @@ export const rowLabel = (id: string): string => {
   return t.charAt(0).toUpperCase() + t.slice(1);
 };
 
+/** What a check on a row changes: layers to hide in the legend, show again, drop from the added ones, and add. */
+export interface RowChoice {
+  hide: string[];
+  show: string[];
+  drop: string[];
+  add: string[];
+}
+
+/**
+ * A check on a row. A step's own layer is its legend switch. Where the step draws a variant of the row's layer, the variant is that switch: unchecking hides it (and drops wells
+ * added beside it), checking brings the step's variant back. Another layer is added, switched off and on again in the legend, and dropped.
+ */
+export function chooseRow(id: string, s: { own: readonly string[]; hidden: readonly string[]; added: readonly string[] }): RowChoice {
+  const none: RowChoice = { hide: [], show: [], drop: [], add: [] };
+  const variant = variantOf(id, s.own);
+  const target = variant ?? (s.own.includes(id) ? id : undefined);
+  if (target) {
+    const added = s.added.includes(id) && !s.hidden.includes(id);
+    const shown = !s.hidden.includes(target) || added;
+    if (shown) return { ...none, hide: s.hidden.includes(target) ? [] : [target], drop: s.added.includes(id) ? [id] : [] };
+    return { ...none, show: [target] };
+  }
+  if (!s.added.includes(id)) return { ...none, add: [id] };
+  return s.hidden.includes(id) ? { ...none, show: [id] } : { ...none, drop: [id] };
+}
+
 /** The panel's groups: every layer the step draws or has had added, and the rest that have data here; a group with none is left out. */
 export function panelGroups(i: PanelInput): PanelGroup[] {
   return ADDABLE_GROUPS.map((g) => ({
     title: g.title,
     rows: g.layers.flatMap((l): PanelRow[] => {
-      const own = i.own.includes(l.id);
+      // A step's variant (the dimmed wells, the wells of the lease) is its draw of the catalog's layer: the row is the step's own and is checked while the variant is shown.
+      const variant = variantOf(l.id, i.own);
+      const own = i.own.includes(l.id) || !!variant;
       const added = i.added.includes(l.id);
       if (!own && !added && i.available && !i.available.has(l.id)) return [];
+      const shown = (own && !i.hidden.includes(variant ?? l.id)) || (added && !i.hidden.includes(l.id));
+      const note = variant ? VARIANTS[variant].note : l.note;
       return [
         {
           id: l.id,
           label: rowLabel(l.id),
-          ...(l.note ? { note: l.note } : {}),
-          checked: (own || added) && !i.hidden.includes(l.id),
+          ...(note ? { note } : {}),
+          checked: shown,
           own,
           added,
           ...(!own && !added && i.unavailable?.includes(l.id) ? { disabled: UNREAD_NOTE } : i.terrain && !own && deckOnly(l.id) ? { disabled: TERRAIN_NOTE } : {}),

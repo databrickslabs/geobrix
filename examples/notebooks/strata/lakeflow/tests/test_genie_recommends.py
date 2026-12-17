@@ -799,7 +799,7 @@ def test_a_ranking_that_got_one_row_is_suspect_unless_it_asks_for_the_single_one
     assert gr.suspect_rank("Which wells have the highest elevation?", 1)
     assert not gr.suspect_rank(CELLS, 6)
     assert not gr.suspect_rank("Which public landowner holds the most acres within 1 km of a pipeline?", 1)  # the one
-    assert not gr.suspect_rank("What is the highest well by elevation?", 1) or True  # no `which`: not a ranking question
+    assert not gr.suspect_rank("What is the highest well by elevation?", 1)  # no `which`: not a ranking question
     assert not gr.suspect_rank("What is the total pipeline length in kilometers?", 1)
     assert not gr.suspect_rank("How many pads are there?", 1)
 

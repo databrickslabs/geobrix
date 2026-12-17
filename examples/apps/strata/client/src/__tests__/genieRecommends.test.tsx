@@ -72,7 +72,9 @@ const freshIdeas = () => [...container.querySelectorAll<HTMLButtonElement>("butt
 
 describe("the pieces", () => {
   test("the prompt is the pre-show's: the layers of the map, the area and the ask, and never the word near", () => {
-    expect(recommendPrompt(["Wells", "Pipelines", "New ground"], "Lease A")).toBe("This map shows Wells, Pipelines and New ground over Lease A. Suggest three specific questions, naming places or numbers, each answerable with one query.");
+    expect(recommendPrompt(["Wells", "Pipelines", "New ground"], "a well pad")).toBe("This map shows Wells, Pipelines and New ground over a well pad. Suggest three specific questions, naming places or numbers, each answerable with one query.");
+    // a map about a lease asks Genie to use the app's names for the leases and the screening area
+    expect(recommendPrompt(["Wells"], "Lease A")).toBe("This map shows Wells over Lease A. Suggest three specific questions, naming places or numbers, each answerable with one query. Use these names where they apply: Lease A, Lease B and the Loving and Ward screening area.");
     expect(recommendPrompt(["Wells"])).toContain("over the Permian Basin.");
     expect(recommendPrompt(["Wells"])).not.toMatch(/\bnear\b/i);
   });

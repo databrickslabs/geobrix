@@ -610,3 +610,85 @@ def test_the_slope_card_shows_slope_acres_and_mean_slope_but_not_a_wells_on_stee
     assert gr.shown_verdict("How many acres have a slope over 10% on Lease B?", shown) == "drop"
     assert gr.shown_verdict("What is the mean slope of Lease A?", shown) == "drop"
     assert gr.shown_verdict("How many active wells sit on a slope over 10%?", shown) == "keep"
+
+
+# ----------------------------------------------------------------------------------------------------------- the app's names, not the data's ids
+
+SAMPLES = [
+    ("How many wells are within Lease A (hero)?", "How many wells are within Lease A?"),
+    ("Compare new pads on Lease B (escarpment) with Lease A (hero).", "Compare new pads on Lease B with Lease A."),
+    ("Which cells are within the AOI-S area?", "Which cells are within the Loving and Ward screening area?"),
+]
+
+
+@pytest.mark.parametrize(("dirty", "clean"), SAMPLES)
+def test_the_ids_of_the_data_are_rewritten_to_the_apps_names(dirty, clean):
+    assert gr.clean_question(dirty) == clean
+    assert gr.clean_question(clean) == clean  # and a clean question is left as it is
+
+
+@pytest.mark.parametrize(
+    ("dirty", "clean"),
+    [
+        ("How many pads are on the hero lease?", "How many pads are on Lease A?"),
+        ("Which wells sit on the escarpment lease?", "Which wells sit on Lease B?"),
+        ("What is the slope of the hero AOI?", "What is the slope of Lease A?"),
+        ("How many acres are in the 'escarpment' lease area?", "How many acres are in Lease B?"),
+        ("aoi_s cells with the most asset classes?", "The Loving and Ward screening area cells with the most asset classes?"),
+        ("AOI-S: which cells hit the most classes?", "The Loving and Ward screening area: which cells hit the most classes?"),
+    ],
+)
+def test_a_bare_name_is_rewritten_in_a_lease_context_only(dirty, clean):
+    assert gr.clean_question(dirty) == clean
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        "Which operator is the hero of the basin, by wells drilled?",
+        "How many wells sit on the Capitan escarpment?",
+        "What is the hero image of the lease A page?",
+        "Which pads sit above the escarpment, in Loving County?",
+    ],
+)
+def test_a_word_outside_a_lease_context_is_not_rewritten(q):
+    assert gr.clean_question(q) == q
+
+
+def test_the_alias_table_is_the_apps_and_names_what_the_app_shows():
+    table = json.loads((APP / "content" / "aliases.json").read_text())
+    assert gr.ALIASES == table
+    # the leases are the prefixes of the app's own labels on its switch (aoi.ts)
+    labels = re.findall(r'label: "([^"]+)"', (APP / "client" / "src" / "aoi.ts").read_text())
+    for name in table["leases"].values():
+        assert any(label.startswith(name + ":") for label in labels), name
+    for rule in table["rules"]:
+        assert "(?:" in rule["find"] or "(" not in rule["find"].replace("\\(", "").replace("\\)", ""), rule  # no capture groups: the client reads the same table
+        assert rule["to"] in [*table["leases"].values(), table["area"]]
+
+
+def test_the_prompt_names_the_leases_and_the_area_where_the_map_is_about_them():
+    lease = gr.recommend_prompt(["Imagery", "New ground"], "Lease A, the basin floor")
+    assert lease.endswith("Use these names where they apply: Lease A, Lease B and the Loving and Ward screening area.")
+    assert gr.recommend_alt_prompt(["The two leases"], "the Permian Basin").endswith("the Loving and Ward screening area.")
+    plain = gr.recommend_prompt(["Wells"], "a well pad")
+    assert "Use these names" not in plain
+
+
+def test_a_suggestion_is_rewritten_before_it_is_asked_and_the_stored_question_is_the_clean_one():
+    dirty, clean = "What is the total length of pipelines that cross Lease B (escarpment)?", PIPES
+    api = FakeGenie({"agent-genie": [[dirty, EIGHTY2]]}, ANSWERS)
+    store = MemStore()
+    rows = gr.run_recommends(None, CFG, steps=["agent-genie"], api=api, store=store, sleep=lambda s: None, now=NOW)
+    assert api.asked[1:] == [clean, EIGHTY2]  # the clean words were asked, never the dirty ones
+    entry = store.doc["steps"]["agent-genie"]
+    assert clean in [x["question"] for x in entry["vetted"] + entry["dropped"]]  # whether it passed or not, it is kept in the clean words
+    assert dirty not in json.dumps(store.doc)
+    assert not any(r.status == "fail" for r in rows)
+
+
+def test_no_stored_vetted_question_of_the_app_carries_an_id():
+    bad = re.compile(r"hero|escarpment|aoi[-_ ]?s\b", re.I)
+    doc = json.loads((APP / "fixtures" / "genie" / "recommends.json").read_text())
+    qs = [v["question"] for e in doc["steps"].values() for v in e["vetted"]]
+    assert qs and not [q for q in qs if bad.search(q)]

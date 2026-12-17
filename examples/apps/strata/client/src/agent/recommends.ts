@@ -4,6 +4,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { clientCaches } from "../cache/registry";
 import { LAYER_LABELS } from "../map/layers";
 import { recording } from "../recording";
+import { namesAsk } from "./aliases";
 import { andList, tagOf } from "./questions";
 
 /** One vetted question, as the server sends it. */
@@ -31,7 +32,7 @@ export const DEFAULT_AREA = "the Permian Basin";
 
 /** The ask for ideas: the layers of the map, its area, and what is wanted. The pre-show's vetting uses the same words (lakeflow `verify/genie_recommends.py`). */
 export function recommendPrompt(titles: readonly string[], area: string = DEFAULT_AREA): string {
-  return `This map shows ${andList([...titles])} over ${area}. Suggest three specific questions, naming places or numbers, each answerable with one query.`;
+  return `This map shows ${andList([...titles])} over ${area}. Suggest three specific questions, naming places or numbers, each answerable with one query.${namesAsk(titles, area)}`;
 }
 
 /** The legend titles of some layers, one for each kind of layer (the photo of the two counties is the photo; the shaded relief of the basin and of the counties are one relief). */
@@ -49,7 +50,7 @@ export function titlesOf(layers: readonly string[]): string[] {
 
 /** The same ask in other words: Genie suggests nothing to some wordings of it on a map of rasters, and something to this one. */
 export function recommendAltPrompt(titles: readonly string[], area: string = DEFAULT_AREA): string {
-  return `This map shows ${andList([...titles])} over ${area}. What are three specific data questions I could ask about it, naming places or numbers, that you can each answer with one query?`;
+  return `This map shows ${andList([...titles])} over ${area}. What are three specific data questions I could ask about it, naming places or numbers, that you can each answer with one query?${namesAsk(titles, area)}`;
 }
 
 /**

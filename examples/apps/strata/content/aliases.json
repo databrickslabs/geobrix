@@ -1,0 +1,12 @@
+{
+  "note": "The names the app shows for the ids the data uses, so a question Genie suggests reads as the app does. Read by the client (client/src/agent/aliases.ts) and copied into the pre-show vetting (notebooks/strata/lakeflow/verify/genie_recommends.py, ALIASES), which a test keeps equal. A rule's `find` is a case-insensitive regular expression that both Python and JavaScript read, with no capture groups; its match becomes `to`. A bare id is rewritten only beside the word for a lease or an area, so `hero` and `escarpment` stay as they are anywhere else.",
+  "leases": {"hero": "Lease A", "escarpment": "Lease B"},
+  "area": "the Loving and Ward screening area",
+  "rules": [
+    {"find": "\\bLease A\\s*\\(\\s*hero\\s*\\)", "to": "Lease A"},
+    {"find": "\\bLease B\\s*\\(\\s*escarpment\\s*\\)", "to": "Lease B"},
+    {"find": "\\b(?:the\\s+)?(?:[\"']?hero[\"']?\\s+(?:lease|AOI|area)(?:\\s+area)?|lease\\s+[\"']?hero[\"']?)\\b", "to": "Lease A"},
+    {"find": "\\b(?:the\\s+)?(?:[\"']?escarpment[\"']?\\s+(?:lease|AOI|area)(?:\\s+area)?|lease\\s+[\"']?escarpment[\"']?)\\b", "to": "Lease B"},
+    {"find": "\\b(?:the\\s+)?AOI[-_]S\\b(?:\\s+area)?", "to": "the Loving and Ward screening area"}
+  ]
+}

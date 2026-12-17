@@ -115,6 +115,39 @@ VALIDATED = {
     "followup": "New pads on {lease} since 2012 with no well within 100 m, and how far is each from the nearest pipeline?",
 }
 
+# The names the app shows for the ids of its data (`Lease A (hero)`, `aoi_s`): a copy of content/aliases.json, which the client reads too. A test compares this
+# with the file.
+ALIASES = {
+    "note": "The names the app shows for the ids the data uses, so a question Genie suggests reads as the app does. Read by the client (client/src/agent/aliases.ts) and copied into the pre-show vetting (notebooks/strata/lakeflow/verify/genie_recommends.py, ALIASES), which a test keeps equal. A rule's `find` is a case-insensitive regular expression that both Python and JavaScript read, with no capture groups; its match becomes `to`. A bare id is rewritten only beside the word for a lease or an area, so `hero` and `escarpment` stay as they are anywhere else.",
+    "leases": {"hero": "Lease A", "escarpment": "Lease B"},
+    "area": "the Loving and Ward screening area",
+    "rules": [
+        {"find": "\\bLease A\\s*\\(\\s*hero\\s*\\)", "to": "Lease A"},
+        {"find": "\\bLease B\\s*\\(\\s*escarpment\\s*\\)", "to": "Lease B"},
+        {"find": "\\b(?:the\\s+)?(?:[\"']?hero[\"']?\\s+(?:lease|AOI|area)(?:\\s+area)?|lease\\s+[\"']?hero[\"']?)\\b", "to": "Lease A"},
+        {"find": "\\b(?:the\\s+)?(?:[\"']?escarpment[\"']?\\s+(?:lease|AOI|area)(?:\\s+area)?|lease\\s+[\"']?escarpment[\"']?)\\b", "to": "Lease B"},
+        {"find": "\\b(?:the\\s+)?AOI[-_]S\\b(?:\\s+area)?", "to": "the Loving and Ward screening area"},
+    ],
+}  # fmt: skip
+_RULES = [(re.compile(r["find"], re.I), r["to"]) for r in ALIASES["rules"]]
+
+
+def clean_question(text):
+    """A question in the app's names: `Lease A (hero)` is `Lease A`, `the AOI-S area` is `the Loving and Ward screening area`. A match at the start of the text
+    is capitalised (`The Loving and Ward screening area ...`). Nothing else is touched, and a clean question comes back as it was."""
+    for rule, to in _RULES:
+        text = rule.sub(lambda m, to=to: to[0].upper() + to[1:] if m.start() == 0 else to, text)
+    return text
+
+
+def _names_ask(titles, area):
+    """The sentence that tells Genie the app's names, where the map is about the leases or the screening area (so a map of wells is not asked about leases)."""
+    if not re.search(r"lease|screening|loving and ward", f"{area} {' '.join(titles)}", re.I):
+        return ""
+    names = list(ALIASES["leases"].values())
+    return f" Use these names where they apply: {', '.join(names[:-1])}, {names[-1]} and {ALIASES['area']}."
+
+
 # ------------------------------------------------------------------------------------------------------------ the prompt and the suggestions
 
 
@@ -127,7 +160,7 @@ def join_titles(titles):
 def recommend_prompt(titles, area):
     return (
         f"This map shows {join_titles(titles)} over {area}. "
-        "Suggest three specific questions, naming places or numbers, each answerable with one query."
+        "Suggest three specific questions, naming places or numbers, each answerable with one query." + _names_ask(titles, area)
     )
 
 
@@ -135,7 +168,7 @@ def recommend_alt_prompt(titles, area):
     """The same ask in other words: Genie suggests nothing to some wordings of it on a map of rasters, and something to this one (the app asks it the same way)."""
     return (
         f"This map shows {join_titles(titles)} over {area}. "
-        "What are three specific data questions I could ask about it, naming places or numbers, that you can each answer with one query?"
+        "What are three specific data questions I could ask about it, naming places or numbers, that you can each answer with one query?" + _names_ask(titles, area)
     )
 
 
@@ -605,7 +638,8 @@ def vet_step(api, step_id, step, pace=lambda: None, now=lambda: datetime.now(tim
         if answer.get("status") != "COMPLETED":
             return None, f"the space could not be asked: {answer.get('error') or answer.get('status')}", asks, seconds
         seen = {_norm(q) for q in suggestions}
-        suggestions += [q for q in suggestions_of(answer) if _norm(q) not in seen and not seen.add(_norm(q))]
+        # In the app's names, before anything is checked or asked: what is stored, asked and timed is what the chip will say.
+        suggestions += [q for q in map(clean_question, suggestions_of(answer)) if _norm(q) not in seen and not seen.add(_norm(q))]
         if len(suggestions) >= MIN_SUGGESTIONS:
             break
     if not suggestions:

@@ -679,7 +679,7 @@ architecture-overview:
     sentence: "Files land in a volume, a pipeline prepares tables, three engines serve them, Genie answers."
     side: databricks
     icon: layers
-    facts: [{ v: "4", l: "file formats" }, { v: "3", l: "engines" }, { v: "22", l: "screening metrics" }, { v: "5", l: "tile layers" }]
+    facts: [{ v: "4", l: "file formats" }, { v: "3", l: "engines" }, { v: "22", l: "metrics per area" }, { v: "5", l: "tile layers" }]
     docs: https://docs.databricks.com/aws/en/delta/
   claims:
     - text: Delta Lake is the optimized storage layer that provides the foundation for tables in a lakehouse on Databricks.
@@ -764,5 +764,5 @@ architecture-next:
     sentence: "Name the formats, the asset classes and the question you want answered first."
     side: geobrix
     icon: layers
-    facts: [{ v: "6", l: "source layers" }, { v: "22", l: "screening metrics" }, { v: "3", l: "engines" }]
+    facts: [{ v: "6", l: "source layers" }, { v: "22", l: "metrics per area" }, { v: "3", l: "engines" }]
     docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions

@@ -294,7 +294,7 @@ export function ServingSchema({ reveal }: DiagramProps) {
   );
 }
 
-/** The short version, for the architecture act: the tables and functions of each engine by name, with what keys them. */
+/** The short version, for the architecture act: the tables and functions of each engine by name, with what keys them. A function line opens its card. */
 export function ServingSchemaShort({ reveal }: DiagramProps) {
   const names = (g: string[]) => g.map(byName);
   const cols: { x: number; w: number; accent: string; title: string; sub: string; tables: Table[]; fns: string[]; extra?: string[] }[] = [
@@ -337,11 +337,16 @@ export function ServingSchemaShort({ reveal }: DiagramProps) {
             ))}
             {c.fns.map((n, j) => {
               const f = schema.functions.find((x) => x.name === n)!;
+              // A function line opens its drawer card like a table box: a transparent box gives it a hit area (and the marker) of its own.
+              const y = 66 + (c.tables.length || 5) * 42 + 30 + j * 24;
               return (
-                <text key={n} x={c.x + 20} y={66 + (c.tables.length || 5) * 42 + 30 + j * 22} fontSize="14" fill="#f9f7f4" fontFamily={MONO}>
-                  <tspan fill={c.accent}>ƒ </tspan>
-                  {signature(f)}
-                </text>
+                <g key={n} className="node" data-target={`schema-fn-${n}`}>
+                  <rect className="box" x={c.x + 14} y={y - 18} width={c.w - 28} height="26" rx="7" fill="rgba(255,255,255,0)" stroke={c.accent} strokeOpacity="0" strokeWidth="1.2" />
+                  <text x={c.x + 20} y={y} fontSize="14" fill="#f9f7f4" fontFamily={MONO}>
+                    <tspan fill={c.accent}>ƒ </tspan>
+                    {signature(f)}
+                  </text>
+                </g>
               );
             })}
           </g>

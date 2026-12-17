@@ -135,6 +135,11 @@ describe("the drawing", () => {
   test("the short version names the same tables and functions and no others", () => {
     const dom = draw(0, true);
     for (const g of dom.querySelectorAll("g[data-target^='schema-']")) {
+      const fn = g.getAttribute("data-target")!.replace("schema-fn-", "");
+      if (g.getAttribute("data-target")!.startsWith("schema-fn-")) {
+        expect(schema.functions.map((f) => f.name), fn).toContain(fn);
+        continue;
+      }
       const name = g.getAttribute("data-target")!.replace("schema-", "");
       expect(schema.tables.map((t) => t.name), name).toContain(name);
     }
@@ -169,7 +174,7 @@ describe("the drawer", () => {
   });
 
   test("each card shows the DDL or the signature of its table, from the generated file, and says the numbers the file has", () => {
-    for (const d of cards("eng-serving")) {
+    for (const d of [...cards("eng-serving"), ...cards("architecture-serving")]) {
       expect(d.file).toBe("examples/apps/strata/content/serving_ddl.sql");
       const m = /^snippet \[([\w-]+)\]$/.exec(d.start!);
       expect(m, d.target).toBeTruthy();

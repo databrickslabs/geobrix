@@ -8,7 +8,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
-import { ARCHIVES_SHOWN, byName, schema, ServingSchema, ServingSchemaShort, shownColumns, signature, topArchives } from "../diagrams/ServingSchema";
+import { byName, FULL_SCHEMA_HASH, schema, ServingSchema, ServingSchemaShort, signature } from "../diagrams/ServingSchema";
+import { resolveHash } from "../shell/hash";
 import type { ActsFile } from "../shell/types";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -68,61 +69,54 @@ describe("the schema file", () => {
 });
 
 describe("the drawing", () => {
-  test("every entity lists the columns the file has, with their types, and counts the rest", () => {
+  const targets = (dom: Element) => [...dom.querySelectorAll("[data-target]")].map((g) => g.getAttribute("data-target")!);
+
+  test("the band holds every table of the schema, each with its column count and its keys", () => {
     const dom = draw(2);
-    const entities = [...dom.querySelectorAll<SVGGElement>("g[data-table]")];
-    expect(entities.length).toBeGreaterThanOrEqual(8);
-    for (const g of entities) {
-      const nm = g.getAttribute("data-table")!;
-      const t = schema.tables.find((x) => x.name === nm) ?? schema.lakebase.native.find((x) => x.name === nm)!;
-      const cols = [...g.querySelectorAll("g[data-col]")].map((c) => c.getAttribute("data-col"));
-      expect(cols.length, t.name).toBeGreaterThan(0);
-      const { shown, more } = shownColumns(t.columns, t.keys, cols.length);
-      expect(cols, t.name).toEqual(shown.map((c) => c.name));
-      for (const c of g.querySelectorAll("g[data-col]")) {
-        const col = t.columns.find((x) => x.name === c.getAttribute("data-col"))!;
-        expect(c.textContent, `${t.name}.${col.name}`).toContain(col.type.replace(/\(.*$/, "").toLowerCase());
-      }
-      const rest = g.querySelector("[data-more]");
-      expect(rest?.textContent ?? "", t.name).toBe(more > 0 ? `+${more} more` : "");
-      for (const k of t.keys) if (cols.includes(k)) expect(g.querySelector(`g[data-col="${k}"]`)!.getAttribute("data-key"), `${t.name}.${k}`).toBe("1");
+    for (const t of schema.tables) {
+      const g = dom.querySelector(`g[data-table="${t.name}"]`);
+      expect(g, t.name).toBeTruthy();
+      expect(g!.getAttribute("data-target"), t.name).toBe(`schema-${t.name}`);
+      expect(g!.textContent, t.name).toContain(`${t.columns.length} columns`);
+      for (const k of t.keys) expect(g!.textContent, `${t.name}.${k}`).toContain(k);
     }
+    expect(dom.textContent).toContain(`${schema.schema} · one governed copy · ${schema.tables.length} tables and views, ${schema.functions.length} functions`);
   });
 
-  test("the tiles view shows its real columns", () => {
-    const g = draw(0).querySelector('g[data-table="tiles"]')!;
-    const cols = [...g.querySelectorAll("g[data-col]")].map((c) => c.getAttribute("data-col"));
-    expect(cols).toEqual(["tileset", "tile_id", "z", "x", "y"]);
-    expect(byName("tiles").columns.map((c) => c.name)).toEqual(["tileset", "tile_id", "z", "x", "y", "tile", "tile_type", "encoding"]);
-  });
-
-  test("every function is written as its signature, and sits in the column of the engine that runs it", () => {
+  test("every function is written as its signature, once, and the card of its engine lists it", () => {
     const dom = draw(2);
     for (const f of schema.functions) {
-      const g = dom.querySelector(`g[data-fn="${f.name}"]`);
-      if (!g) continue; // the report helpers not drawn (the drawing lists the ones an engine serves)
-      expect(g.textContent, f.name).toContain(signature(f));
+      const gs = dom.querySelectorAll(`g[data-fn="${f.name}"]`);
+      expect(gs.length, f.name).toBe(1);
+      expect(gs[0].textContent, f.name).toContain(signature(f));
     }
-    const drawn = [...dom.querySelectorAll("g[data-fn]")].map((g) => g.getAttribute("data-fn")!);
-    for (const n of ["tile", "assets_near", "latest_readings", "screen_aoi", "wells_on_slope", "scale_screened"]) expect(drawn, n).toContain(n);
   });
 
-  test("the archives box counts the volume's archives and lists the largest", () => {
+  test("the archives chip counts the volume's archives", () => {
     const g = draw(0).querySelector('g[data-target="schema-archives"]')!;
-    const top = topArchives(ARCHIVES_SHOWN);
-    for (const a of top) expect(g.textContent).toContain(a.name.replace(".pmtiles", ""));
-    expect(g.querySelector("[data-more]")!.textContent).toBe(`+${schema.archives.length - top.length} archives`);
+    expect(g.textContent).toContain(`${schema.archives.length} archives`);
   });
 
-  test("Lakebase draws its synced tables, views and indexes, and its two native tables", () => {
+  test("Lakebase lists its synced copies with their views, and its native tables, and nothing else; the tables it copies are in the band", () => {
     const dom = draw(2);
     for (const g of schema.lakebase.synced) {
       const box = dom.querySelector(`g[data-synced="${g.synced}"]`)!;
-      expect(box.textContent).toContain(g.view);
-      expect(box.textContent).toContain(g.index);
-      expect(box.textContent).toContain(g.source);
+      expect(box.textContent).toBe(`${g.synced} → ${g.view}`);
+      expect(dom.querySelector(`g[data-table="${g.source}"]`), g.source).toBeTruthy();
     }
     for (const t of schema.lakebase.native) expect(dom.querySelector(`g[data-table="${t.name}"]`), t.name).toBeTruthy();
+    // The Lakebase card is the last group: its targets are the synced and the native tables.
+    const card = [...dom.querySelectorAll("svg > g")].find((g) => g.classList.contains("r3"))!;
+    const own = new Set([...schema.lakebase.synced.map((g) => `schema-${g.synced}`), ...schema.lakebase.native.map((t) => `schema-${t.name}`)]);
+    expect(targets(card).sort()).toEqual([...own].sort());
+  });
+
+  test("the cards say what each engine reads, and the footer says Strata chooses", () => {
+    const text = draw(2).textContent!;
+    expect(text).toContain("every table, full SQL");
+    expect(text).toContain("plain-column tables, light SQL");
+    expect(text).toContain("synced copies + its own tables");
+    expect(text).toContain("Strata sends each workload to the engine that fits it best");
   });
 
   test("parts appear in order: Lakehouse//RT first, then the warehouse, then Lakebase", () => {
@@ -132,19 +126,38 @@ describe("the drawing", () => {
     expect(hidden(2)).toBe(0);
   });
 
-  test("the short version names the same tables and functions and no others", () => {
+  test("a table is outlined in its engine's colour only once that engine has appeared", () => {
+    const stroke = (r: number, name: string) => draw(r).querySelector(`g[data-table="${name}"] rect`)!.getAttribute("stroke");
+    expect(stroke(0, "tiles")).toBe("#ff8a73");
+    expect(stroke(0, "scale_stats")).not.toBe("#e8c46a");
+    expect(stroke(1, "scale_stats")).toBe("#e8c46a");
+    expect(stroke(1, "wells_wkb")).not.toBe("#98c9b8");
+    expect(stroke(2, "wells_wkb")).toBe("#98c9b8");
+  });
+
+  test("the short version is a selection: its tables and functions are the file's, and it counts the rest", () => {
     const dom = draw(0, true);
-    for (const g of dom.querySelectorAll("g[data-target^='schema-']")) {
-      const fn = g.getAttribute("data-target")!.replace("schema-fn-", "");
-      if (g.getAttribute("data-target")!.startsWith("schema-fn-")) {
-        expect(schema.functions.map((f) => f.name), fn).toContain(fn);
-        continue;
-      }
-      const name = g.getAttribute("data-target")!.replace("schema-", "");
-      expect(schema.tables.map((t) => t.name), name).toContain(name);
+    const ts = targets(dom);
+    const tableTargets = ts.filter((t) => !t.startsWith("schema-fn-"));
+    const fnTargets = ts.filter((t) => t.startsWith("schema-fn-"));
+    for (const t of tableTargets) expect(schema.tables.map((x) => `schema-${x.name}`), t).toContain(t);
+    for (const t of fnTargets) expect(schema.functions.map((f) => `schema-fn-${f.name}`), t).toContain(t);
+    expect(dom.textContent).toContain(`+${schema.tables.length - tableTargets.length} more tables`);
+    const sqlFns = schema.functions.filter((f) => f.engines.includes("dbsql")).length;
+    expect(dom.textContent).toContain(`+${sqlFns - fnTargets.filter((t) => schema.functions.find((f) => `schema-fn-${f.name}` === t)!.engines.includes("dbsql")).length} more functions`);
+    for (const g of schema.lakebase.synced) {
+      expect(dom.textContent).toContain(`${g.synced} → ${g.view}`);
+      expect(tableTargets, g.source).toContain(`schema-${g.source}`);
     }
-    expect(dom.textContent).toContain("tiles");
-    for (const g of schema.lakebase.synced) expect(dom.textContent).toContain(`${g.synced} → ${g.view}`);
+    for (const t of schema.lakebase.native) expect(dom.textContent).toContain(t.name);
+    expect(dom.textContent).toContain("One governed copy of the tables");
+  });
+
+  test("the short version links to the step that draws all of it", () => {
+    const dom = draw(0, true);
+    const r = resolveHash(FULL_SCHEMA_HASH, acts, acts);
+    expect(acts.find((a) => a.id === r!.act)!.steps[r!.step].id).toBe("eng-serving");
+    expect(dom.querySelector(`a[href="${FULL_SCHEMA_HASH}"]`)).toBeTruthy();
   });
 });
 

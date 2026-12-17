@@ -54,8 +54,9 @@ export interface ServingSchemaJson {
 }
 export const schema = schemaJson as unknown as ServingSchemaJson;
 
-const TITLE = "The serving layer: tables, keys and functions, by the engine that reads them";
-const DESC = "Lakehouse//RT reads the tiles view, with its PMTiles archives on the volume, and the lookup tables by key, through three functions. A SQL warehouse reads the scale tables and runs the report functions. Lakebase holds synced copies of the wells, the federal land and the watersheds as WKB, with a view and an expression index that rebuild the PostGIS geometry, and two native tables for saved areas and their notes.";
+const TITLE = "The serving layer: one governed copy of the tables, and what Strata sends to each engine";
+const DESC = "The tables and functions are one governed copy in a Unity Catalog schema. A SQL warehouse reads every table and runs the full SQL, Lakehouse//RT reads the plain-column tables and runs light SQL, and Lakebase, Postgres with PostGIS, reads only the copies that synced tables keep current and its own native tables. The engine cards show what Strata sends to each engine because it fits best: keyed lookups and tiles to Lakehouse//RT, reports and the scale tier to the warehouse, saved areas and PostGIS to Lakebase.";
+const SHORT_DESC = "The tables and functions are one governed copy in a Unity Catalog schema, shown here as a selection. A SQL warehouse reads every table, Lakehouse//RT reads the plain-column tables, and Lakebase reads only the synced copies of three tables and its own native tables. The engine cards show what Strata sends to each engine because it fits best.";
 
 const RT = "#ff8a73";
 const SQL = "#e8c46a";
@@ -63,296 +64,316 @@ const PG = "#98c9b8";
 
 export const byName = (n: string): Table => schema.tables.find((t) => t.name === n)!;
 
-/** The columns an entity box lists: its keys first, then the others in the table's order, up to `max`; the rest are counted. */
-export function shownColumns(cols: Col[], keys: string[], max: number): { shown: Col[]; more: number } {
-  const key = cols.filter((c) => keys.includes(c.name));
-  const rest = cols.filter((c) => !keys.includes(c.name));
-  const shown = [...key, ...rest.slice(0, Math.max(0, max - key.length))];
-  return { shown, more: cols.length - shown.length };
-}
-
-/** The type as the box prints it: a parameterised type is cut to its name. */
-const typeText = (t: string): string => t.replace(/\(.*$/, "").toLowerCase();
-
 export const signature = (f: Fn): string => `${f.name}(${f.params.map((p) => p.name).join(", ")})`;
 
-/** The pitch of a row of an entity box, in drawing units: a label lifted to the floor of the stage still has its own line. */
-const ROW = 21;
-
-/** The height of an entity box. */
-const entityH = (shown: number, more: number): number => 34 + shown * ROW + (more ? ROW : 0) + 8;
-
-function Entity({ t, x, y, w, max, accent, badge }: { t: Table; x: number; y: number; w: number; max: number; accent: string; badge?: string }) {
-  const { shown, more } = shownColumns(t.columns, t.keys, max);
-  const h = entityH(shown.length, more);
-  let ry = y + 34;
-  return (
-    <g className="node" data-target={`schema-${t.name}`} data-table={t.name}>
-      <rect className="box" x={x} y={y} width={w} height={h} rx="10" fill="#1f3841" stroke={accent} strokeWidth="1.4" />
-      <text data-keep="1" x={x + 10} y={y + 22} fontSize="15" fontWeight="700" fill="#f9f7f4" fontFamily="ui-monospace,Menlo,monospace">
-        {t.name}
-      </text>
-      {(badge ?? (t.kind === "view" ? "view" : "")) && (
-        <text x={x + w - 10} y={y + 22} fontSize="13.5" fill={accent} textAnchor="end">
-          {badge ?? "view"}
-        </text>
-      )}
-      {shown.map((c) => {
-        ry += ROW;
-        const key = t.keys.includes(c.name);
-        return (
-          <g key={c.name} data-col={c.name} data-key={key ? "1" : undefined}>
-            <text x={x + 10} y={ry - 6} fontSize="13.5" fill={key ? accent : "#dbe3e6"} fontFamily="ui-monospace,Menlo,monospace">
-              {c.name}
-            </text>
-            <text x={x + w - 10} y={ry - 6} fontSize="13.5" fill={key ? accent : "#a7b6ba"} textAnchor="end">
-              {`${key ? "key " : ""}${typeText(c.type)}`}
-            </text>
-          </g>
-        );
-      })}
-      {more > 0 && (
-        <text x={x + 10} y={ry + ROW - 6} fontSize="13.5" fill="#a7b6ba" data-more={more}>
-          {`+${more} more`}
-        </text>
-      )}
-    </g>
-  );
-}
-
-const entityHeight = (t: Table, max: number): number => {
-  const { shown, more } = shownColumns(t.columns, t.keys, max);
-  return entityH(shown.length, more);
-};
-
-function Functions({ names, x, y, w, accent }: { names: string[]; x: number; y: number; w: number; accent: string }) {
-  const fns = names.map((n) => schema.functions.find((f) => f.name === n)!);
-  return (
-    <g>
-      <line x1={x} x2={x + w} y1={y} y2={y} stroke={accent} strokeOpacity=".4" strokeDasharray="4 5" />
-      {fns.map((f, i) => (
-        <g key={f.name} className="node" data-target={`schema-fn-${f.name}`} data-fn={f.name}>
-          <rect className="box" x={x - 6} y={y + 8 + i * 33} width={w + 6} height={30} rx="7" fill="#16282f" stroke={accent} strokeOpacity=".35" />
-          <text x={x + 2} y={y + 28 + i * 33} fontSize="14" fill="#f9f7f4" fontFamily="ui-monospace,Menlo,monospace">
-            <tspan fill={accent}>ƒ </tspan>
-            {signature(f)}
-            <tspan fill="#a7b6ba" fontFamily="inherit">{f.returns === "TABLE" ? "  table" : `  ${f.returns.toLowerCase()}`}</tspan>
-          </text>
-        </g>
-      ))}
-    </g>
-  );
-}
-
-const mb = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`);
-
-/** The largest archives, as the box lists them. */
-export const topArchives = (n: number): Archive[] => [...schema.archives].sort((a, b) => b.bytes - a.bytes).slice(0, n);
-
-/** How many archives the box names; the rest are counted. */
-export const ARCHIVES_SHOWN = 2;
-
-function Archives({ x, y, w }: { x: number; y: number; w: number }) {
-  const top = topArchives(ARCHIVES_SHOWN);
-  const rest = schema.archives.length - top.length;
-  return (
-    <g className="node" data-target="schema-archives">
-      <rect className="box" x={x} y={y} width={w} height={34 + top.length * ROW + 26} rx="10" fill="#1f3841" stroke={RT} strokeWidth="1.4" strokeDasharray="6 4" />
-      <text data-keep="1" x={x + 10} y={y + 22} fontSize="15" fontWeight="700" fill="#f9f7f4">
-        PMTiles files
-      </text>
-      {top.map((a, i) => (
-        <g key={a.name}>
-          <text x={x + 10} y={y + 34 + ROW * (i + 1) - 6} fontSize="13.5" fill="#dbe3e6" fontFamily="ui-monospace,Menlo,monospace">
-            {a.name.replace(".pmtiles", "")}
-          </text>
-          <text x={x + w - 10} y={y + 34 + ROW * (i + 1) - 6} fontSize="13.5" fill="#a7b6ba" textAnchor="end">
-            {mb(a.bytes)}
-          </text>
-        </g>
-      ))}
-      <text x={x + 10} y={y + 34 + ROW * top.length + 17} fontSize="13.5" fill="#a7b6ba" data-more={rest}>
-        {`+${rest} archives`}
-      </text>
-    </g>
-  );
-}
 
 const MONO = "ui-monospace,Menlo,monospace";
+const MUTED = "#a7b6ba";
+const WHITE = "#f9f7f4";
+/** A table before the engine that Strata sends it to has appeared. */
+const IDLE = "rgba(167,182,186,.4)";
 
-export function ServingSchema({ reveal }: DiagramProps) {
-  const tiles = byName("tiles");
-  const lookups = ["wells_h3", "gauges_latest"].map(byName);
-  const scale = ["scale_screening", "scale_stats", "scale_aoi", "wells_slope"].map(byName);
-  const lb = schema.lakebase;
-  const Y = 64;
-  const archiveH = 34 + ARCHIVES_SHOWN * ROW + 26;
-  const tilesY = Y + archiveH + 14;
-  const rtFns = schema.functions.filter((f) => f.engines.includes("rt")).map((f) => f.name);
-  const sqlFns = schema.functions.filter((f) => f.engines.includes("dbsql")).map((f) => f.name);
-  let ry = Y;
-  const rtRight = lookups.map((t) => {
-    const y = ry;
-    ry += entityHeight(t, 3) + 12;
-    return { t, y };
-  });
-  const rtEnd = Math.max(ry, tilesY + entityHeight(tiles, 5) + 12);
-  let sy = Y;
-  const sqlBoxes = scale.map((t, i) => {
-    const y = sy;
-    if (i % 2 === 1) sy += Math.max(entityHeight(scale[i - 1], 3), entityHeight(t, 3)) + 12;
-    return { t, y, x: 456 + (i % 2) * 180 };
-  });
+type Engine = "rt" | "dbsql" | "lakebase";
+const ACCENT: Record<Engine, string> = { rt: RT, dbsql: SQL, lakebase: PG };
+const TINT: Record<Engine, string> = { rt: "rgba(255,138,115,.05)", dbsql: "rgba(232,196,106,.05)", lakebase: "rgba(152,201,184,.06)" };
+
+/** The engine Strata sends a table to: Lakehouse//RT for what it serves, else the warehouse; a table Lakebase copies is the source of its synced copy. */
+const routedTo = (t: Table): Engine => (t.engines.includes("rt") ? "rt" : t.engines.includes("dbsql") ? "dbsql" : "lakebase");
+
+/** The tables of the schema in the order the band lists them: RT's, then the warehouse's, then the sources of Lakebase's synced copies. */
+const bandTables = (): Table[] => (["rt", "dbsql", "lakebase"] as Engine[]).flatMap((e) => schema.tables.filter((t) => routedTo(t) === e));
+
+const detailOf = (t: Table): string => (t.keys.length ? `key ${t.keys.join(", ")}` : `${t.columns.length} columns`);
+
+/** What the band says about the schema: counted from the file. */
+const bandLabel = `${schema.schema} · one governed copy · ${schema.tables.length} tables and views, ${schema.functions.length} functions`;
+
+const FOOTER = "One governed copy of the tables. Strata sends each workload to the engine that fits it best.";
+
+/** Where the whole schema is drawn: the step "Serving schema" of the Engines topic (links read #<topic>/<step>). */
+export const FULL_SCHEMA_HASH = "#engines/serving-schema";
+
+const LEGEND = [
+  { cls: "sw-coral", text: "Lakehouse//RT: lookups by key" },
+  { cls: "sw-gold", text: "SQL warehouse: reports and the scale tier" },
+  { cls: "sw-teal", text: "Lakebase: synced copies and saved areas" },
+];
+
+/** An engine card: a solid outline (a card is what Strata sends to the engine, not a wall round what it can read), its scope in one line, then its workload. */
+function Card({ x, y, w, h, engine, title, tag, uses }: { x: number; y: number; w: number; h: number; engine: Engine; title: string; tag: string; uses: string }) {
+  const accent = ACCENT[engine];
   return (
     <>
-      <svg viewBox="0 0 1240 540" role="img" aria-labelledby="dg-serving-t dg-serving-d">
-        <title id="dg-serving-t">{TITLE}</title>
-        <desc id="dg-serving-d">{DESC}</desc>
-
-        <g className="reveal r1">
-          <rect x="16" y="12" width="412" height="516" rx="16" fill="rgba(255,138,115,.04)" stroke={RT} strokeOpacity=".6" strokeWidth="1.4" strokeDasharray="7 6" />
-          <text data-keep="1" x="32" y="42" fontSize="17" fontWeight="700" fill="#f9f7f4">
-            Lakehouse//RT
-          </text>
-          <text data-keep="1" x="412" y="42" fontSize="13.5" fill={RT} textAnchor="end">
-            lookups · Public Preview
-          </text>
-          <Archives x={30} y={Y} w={190} />
-          <path d={`M125,${Y + archiveH} v14`} stroke={RT} strokeWidth="1.6" strokeDasharray="3 4" fill="none" />
-          <Entity t={tiles} x={30} y={tilesY} w={190} max={5} accent={RT} />
-          {rtRight.map(({ t, y }) => (
-            <Entity key={t.name} t={t} x={232} y={y} w={184} max={3} accent={RT} />
-          ))}
-          <Functions names={rtFns} x={30} y={rtEnd + 4} w={380} accent={RT} />
-        </g>
-
-        <g className={at(reveal, 1, "reveal r2")}>
-          <rect x="444" y="12" width="372" height="516" rx="16" fill="rgba(232,196,106,.04)" stroke={SQL} strokeOpacity=".6" strokeWidth="1.4" strokeDasharray="7 6" />
-          <text data-keep="1" x="460" y="42" fontSize="17" fontWeight="700" fill="#f9f7f4">
-            SQL warehouse
-          </text>
-          <text data-keep="1" x="802" y="42" fontSize="13.5" fill={SQL} textAnchor="end">
-            reports · scale
-          </text>
-          {sqlBoxes.map(({ t, y, x }) => (
-            <Entity key={t.name} t={t} x={x} y={y} w={168} max={3} accent={SQL} />
-          ))}
-          <Functions names={sqlFns} x={458} y={sy + 4} w={346} accent={SQL} />
-        </g>
-
-        <g className={at(reveal, 2, "reveal r3")}>
-          <rect x="832" y="12" width="392" height="516" rx="16" fill="rgba(152,201,184,.05)" stroke={PG} strokeOpacity=".6" strokeWidth="1.4" strokeDasharray="7 6" />
-          <text data-keep="1" x="848" y="42" fontSize="17" fontWeight="700" fill="#f9f7f4">
-            Lakebase
-          </text>
-          <text data-keep="1" x="1210" y="42" fontSize="13.5" fill={PG} textAnchor="end">
-            Postgres + PostGIS
-          </text>
-          {lb.synced.map((g, i) => {
-            const y = Y + i * 98;
-            const src = byName(g.source);
-            return (
-              <g key={g.synced} className="node" data-target={`schema-${g.synced}`} data-synced={g.synced}>
-                <rect className="box" x="846" y={y} width="364" height="90" rx="10" fill="#1f3841" stroke={PG} strokeWidth="1.4" />
-                <text data-keep="1" x="856" y={y + 20} fontSize="15" fontWeight="700" fill="#f9f7f4" fontFamily={MONO}>
-                  {g.synced}
-                </text>
-                <text x="1200" y={y + 20} fontSize="13.5" fill={PG} textAnchor="end">
-                  synced from {g.source}
-                </text>
-                <text x="856" y={y + 40} fontSize="13.5" fill={PG}>
-                  {`key: ${g.key}`}
-                  <tspan fill="#a7b6ba">{`  ·  ${src.columns.length} columns, geometry as wkb`}</tspan>
-                </text>
-                <text x="856" y={y + 60} fontSize="13.5" fill="#dbe3e6">
-                  <tspan fill={PG}>view </tspan>
-                  <tspan fontFamily={MONO}>{g.view}</tspan>
-                  <tspan fill="#a7b6ba">{" adds geom from wkb"}</tspan>
-                </text>
-                <text x="856" y={y + 80} fontSize="13.5" fill="#dbe3e6">
-                  <tspan fill={PG}>index </tspan>
-                  <tspan fontFamily={MONO}>{g.index}</tspan>
-                </text>
-              </g>
-            );
-          })}
-          {lb.native.map((t, i) => {
-            const tb: Table = { name: t.name, group: "lakebase", kind: "table", comment: "", columns: t.columns, keys: t.keys, engines: ["lakebase"] };
-            return <Entity key={t.name} t={tb} x={846 + i * 186} y={Y + 3 * 98 + 4} w={178} max={3} accent={PG} badge="native" />;
-          })}
-        </g>
-      </svg>
-      <Legend
-        items={[
-          { cls: "sw-coral", text: "Lakehouse//RT: lookups by key" },
-          { cls: "sw-gold", text: "SQL warehouse: reports and the scale tier" },
-          { cls: "sw-teal", text: "Lakebase: synced copies and saved areas" },
-        ]}
-        end={`Columns read from ${schema.schema} on ${schema.read}`}
-      />
+      <rect x={x} y={y} width={w} height={h} rx="14" fill={TINT[engine]} stroke={accent} strokeOpacity=".75" strokeWidth="1.4" />
+      <text data-keep="1" x={x + 16} y={y + 30} fontSize="17" fontWeight="700" fill={WHITE}>
+        {title}
+      </text>
+      <text x={x + 16} y={y + 52} fontSize="13.5" fill={accent}>
+        {tag}
+      </text>
+      <text x={x + 16} y={y + 76} fontSize="13.5" fill={MUTED}>
+        {"Strata uses it for: "}
+        <tspan fill="#dbe3e6">{uses}</tspan>
+      </text>
     </>
   );
 }
 
-/** The short version, for the architecture act: the tables and functions of each engine by name, with what keys them. A function line opens its card. */
-export function ServingSchemaShort({ reveal }: DiagramProps) {
-  const names = (g: string[]) => g.map(byName);
-  const cols: { x: number; w: number; accent: string; title: string; sub: string; tables: Table[]; fns: string[]; extra?: string[] }[] = [
-    { x: 16, w: 392, accent: RT, title: "Lakehouse//RT", sub: "lookups by key", tables: names(["tiles", "wells_h3", "gauges_latest", "assets"]), fns: schema.functions.filter((f) => f.engines.includes("rt")).map((f) => f.name) },
-    { x: 424, w: 392, accent: SQL, title: "SQL warehouse", sub: "reports · scale tier", tables: names(["scale_screening", "scale_change_polygons", "scale_aoi", "scale_stats"]), fns: ["screen_aoi", "wells_on_slope", "scale_screened"] },
-    { x: 832, w: 392, accent: PG, title: "Lakebase", sub: "Postgres + PostGIS", tables: [], fns: [], extra: [...schema.lakebase.synced.map((g) => `${g.synced} → ${g.view}`), ...schema.lakebase.native.map((t) => t.name)] },
-  ];
+/** A function line: it opens its drawer card like a table box, and a transparent box gives it a hit area (and the marker) of its own. */
+function FnRow({ f, x, y, w, accent }: { f: Fn; x: number; y: number; w: number; accent: string }) {
+  return (
+    <g className="node" data-target={`schema-fn-${f.name}`} data-fn={f.name}>
+      <rect className="box" x={x} y={y - 18} width={w} height="26" rx="7" fill="rgba(255,255,255,0)" stroke={accent} strokeOpacity="0" strokeWidth="1.2" />
+      <text x={x + 8} y={y} fontSize="14" fill={WHITE} fontFamily={MONO}>
+        <tspan fill={accent}>ƒ </tspan>
+        {signature(f)}
+      </text>
+    </g>
+  );
+}
+
+/** A table in the band: Strata's routing is its outline, drawn once its engine has appeared. */
+function Chip({ t, x, y, w, accent, full }: { t: Table; x: number; y: number; w: number; accent?: string; full: boolean }) {
+  return (
+    <g className="node" data-target={`schema-${t.name}`} data-table={t.name}>
+      <rect className="box" x={x} y={y} width={w} height={full ? 44 : 34} rx="9" fill="#1f3841" stroke={accent ?? IDLE} strokeWidth="1.3" />
+      <text x={x + 12} y={y + (full ? 19 : 22)} fontSize="14.5" fontWeight="700" fill={WHITE} fontFamily={MONO}>
+        {t.name}
+      </text>
+      <text x={full ? x + 12 : x + w - 12} y={y + (full ? 37 : 22)} fontSize="13.5" fill={MUTED} textAnchor={full ? "start" : "end"}>
+        {full ? `${t.columns.length} columns${t.keys.length ? ` · ${detailOf(t)}` : ""}` : detailOf(t)}
+      </text>
+    </g>
+  );
+}
+
+/** An arrow head at (x, y) pointing down or up. */
+const head = (x: number, y: number, up: boolean, fill: string) => <path d={up ? `M${x - 6},${y + 9} L${x},${y} L${x + 6},${y + 9} Z` : `M${x - 6},${y - 9} L${x},${y} L${x + 6},${y - 9} Z`} fill={fill} />;
+
+/** The band that is the one governed copy: its label, and a frame that every engine reads from. */
+function Band({ x, y, w, h, children }: { x: number; y: number; w: number; h: number; children: React.ReactNode }) {
   return (
     <>
-      <svg viewBox="0 0 1240 430" role="img" aria-labelledby="dg-serving-s-t dg-serving-s-d">
-        <title id="dg-serving-s-t">The serving layer by engine</title>
-        <desc id="dg-serving-s-d">Lakehouse//RT reads the tiles view and three lookup tables, through three functions. A SQL warehouse reads the scale tables and runs the report functions. Lakebase holds three synced tables with PostGIS views, and two native tables.</desc>
-        {cols.map((c, i) => (
-          <g key={c.title} className={at(reveal, 0, `reveal r${i + 1}`)}>
-            <rect x={c.x} y="16" width={c.w} height="396" rx="16" fill="rgba(255,255,255,.03)" stroke={c.accent} strokeOpacity=".6" strokeWidth="1.4" strokeDasharray="7 6" />
-            <text data-keep="1" x={c.x + 16} y="50" fontSize="17" fontWeight="700" fill="#f9f7f4">
-              {c.title}
-            </text>
-            <text data-keep="1" x={c.x + c.w - 16} y="50" fontSize="13.5" fill={c.accent} textAnchor="end">
-              {c.sub}
-            </text>
-            {c.tables.map((t, j) => (
-              <g key={t.name} className="node" data-target={`schema-${t.name}`}>
-                <rect className="box" x={c.x + 14} y={66 + j * 42} width={c.w - 28} height="34" rx="9" fill="#1f3841" stroke={c.accent} strokeWidth="1.2" />
-                <text x={c.x + 26} y={88 + j * 42} fontSize="14.5" fontWeight="700" fill="#f9f7f4" fontFamily={MONO}>
-                  {t.name}
+      <rect x={x} y={y} width={w} height={h} rx="14" fill="rgba(255,255,255,.035)" stroke="rgba(167,182,186,.5)" strokeWidth="1.4" />
+      <text data-keep="1" x={x + 16} y={y + 24} fontSize="14.5" fontWeight="700" fill={WHITE}>
+        {bandLabel}
+      </text>
+      {children}
+    </>
+  );
+}
+
+export function ServingSchema({ reveal }: DiagramProps) {
+  const lb = schema.lakebase;
+  const rtFns = schema.functions.filter((f) => f.engines.includes("rt"));
+  const sqlFns = schema.functions.filter((f) => f.engines.includes("dbsql"));
+  const STAGE: Record<Engine, number> = { rt: 0, dbsql: 1, lakebase: 2 };
+  const accentOf = (e: Engine) => (reveal >= STAGE[e] ? ACCENT[e] : undefined);
+  const CY = 8;
+  const CH = 250;
+  const BT = 284;
+  const CW = 233.6;
+  const colX = (i: number) => 20 + i * (CW + 8);
+  const rowY = (r: number) => BT + 44 + r * 52;
+  // The sources of the synced copies sit at the right of the first row, under the Lakebase card; the rest follow in the order of the band.
+  const ordered = bandTables();
+  const sources = ordered.filter((t) => routedTo(t) === "lakebase");
+  const others = ordered.filter((t) => routedTo(t) !== "lakebase");
+  const slots: { key: string; i: number; r: number; t?: Table }[] = [];
+  let n = 0;
+  const place = (key: string, t?: Table) => {
+    const k = n++;
+    slots.push({ key, i: k % 5, r: Math.floor(k / 5), t });
+  };
+  others.slice(0, 2).forEach((t) => place(t.name, t));
+  sources.forEach((t) => place(t.name, t));
+  others.slice(2).forEach((t) => place(t.name, t));
+  place("archives");
+  const syncX = colX(2) - 6;
+  const syncW = colX(4) + CW + 6 - syncX;
+  return (
+    <>
+      <svg viewBox="0 0 1240 570" role="img" aria-labelledby="dg-serving-t dg-serving-d">
+        <title id="dg-serving-t">{TITLE}</title>
+        <desc id="dg-serving-d">{DESC}</desc>
+
+        <Band x={8} y={BT} w={1224} h={252}>
+          <rect x={syncX} y={rowY(0) - 6} width={syncW} height="56" rx="10" fill="rgba(152,201,184,.09)" className={at(reveal, STAGE.lakebase)} />
+          {slots.map(({ key, i, r, t }) =>
+            t ? (
+              <Chip key={key} t={t} x={colX(i)} y={rowY(r)} w={CW} accent={accentOf(routedTo(t))} full />
+            ) : (
+              <g key={key} className="node" data-target="schema-archives">
+                <rect className="box" x={colX(i)} y={rowY(r)} width={CW} height="44" rx="9" fill="#1f3841" stroke={accentOf("rt") ?? IDLE} strokeWidth="1.3" strokeDasharray="6 4" />
+                <text x={colX(i) + 12} y={rowY(r) + 19} fontSize="14.5" fontWeight="700" fill={WHITE}>
+                  PMTiles files
                 </text>
-                <text x={c.x + c.w - 26} y={88 + j * 42} fontSize="13.5" fill="#a7b6ba" textAnchor="end">
-                  {t.keys.length ? `key ${t.keys.join(", ")}` : `${t.columns.length} columns`}
+                <text x={colX(i) + 12} y={rowY(r) + 37} fontSize="13.5" fill={MUTED}>
+                  {`${schema.archives.length} archives on the volume`}
                 </text>
               </g>
-            ))}
-            {c.extra?.map((e, j) => (
-              <g key={e} className="node">
-                <rect className="box" x={c.x + 14} y={66 + j * 42} width={c.w - 28} height="34" rx="9" fill="#1f3841" stroke={c.accent} strokeWidth="1.2" />
-                <text x={c.x + 26} y={88 + j * 42} fontSize="14.5" fontWeight="700" fill="#f9f7f4" fontFamily={MONO}>
-                  {e}
+            ),
+          )}
+        </Band>
+
+        <g className="reveal r1">
+          <Card x={8} y={CY} w={320} h={CH} engine="rt" title="Lakehouse//RT" tag="plain-column tables, light SQL" uses="keyed lookups and tiles" />
+          {rtFns.map((f, j) => (
+            <FnRow key={f.name} f={f} x={16} y={CY + 100 + j * 26} w={304} accent={RT} />
+          ))}
+          <path d={`M168,${CY + CH} V${BT - 9}`} stroke={RT} strokeWidth="1.8" fill="none" />
+          {head(168, BT, false, RT)}
+        </g>
+
+        <g className={at(reveal, 1, "reveal r2")}>
+          <Card x={340} y={CY} w={490} h={CH} engine="dbsql" title="SQL warehouse" tag="every table, full SQL" uses="reports and the scale tier" />
+          {sqlFns.map((f, j) => (
+            <FnRow key={f.name} f={f} x={348} y={CY + 100 + j * 26} w={474} accent={SQL} />
+          ))}
+          <path d={`M585,${CY + CH} V${BT - 9}`} stroke={SQL} strokeWidth="1.8" fill="none" />
+          {head(585, BT, false, SQL)}
+        </g>
+
+        <g className={at(reveal, 2, "reveal r3")}>
+          <Card x={842} y={CY} w={390} h={CH} engine="lakebase" title="Lakebase" tag="synced copies + its own tables" uses="saved areas and PostGIS" />
+          {lb.synced.map((g, i) => {
+            const y = CY + 90 + i * 40;
+            return (
+              <g key={g.synced} className="node" data-target={`schema-${g.synced}`} data-synced={g.synced}>
+                <rect className="box" x="852" y={y} width="370" height="34" rx="9" fill="#1f3841" stroke={PG} strokeWidth="1.3" />
+                <text data-keep="1" x="864" y={y + 22} fontSize="14" fill={WHITE} fontFamily={MONO}>
+                  {g.synced}
+                  <tspan fill={PG}>{" → "}</tspan>
+                  {g.view}
                 </text>
               </g>
-            ))}
-            {c.fns.map((n, j) => {
-              const f = schema.functions.find((x) => x.name === n)!;
-              // A function line opens its drawer card like a table box: a transparent box gives it a hit area (and the marker) of its own.
-              const y = 66 + (c.tables.length || 5) * 42 + 30 + j * 24;
-              return (
-                <g key={n} className="node" data-target={`schema-fn-${n}`}>
-                  <rect className="box" x={c.x + 14} y={y - 18} width={c.w - 28} height="26" rx="7" fill="rgba(255,255,255,0)" stroke={c.accent} strokeOpacity="0" strokeWidth="1.2" />
-                  <text x={c.x + 20} y={y} fontSize="14" fill="#f9f7f4" fontFamily={MONO}>
-                    <tspan fill={c.accent}>ƒ </tspan>
-                    {signature(f)}
-                  </text>
-                </g>
-              );
-            })}
-          </g>
-        ))}
+            );
+          })}
+          {lb.native.map((t, i) => (
+            <g key={t.name} className="node" data-target={`schema-${t.name}`} data-table={t.name}>
+              <rect className="box" x={852 + i * 187} y={CY + 90 + 3 * 40} width="183" height="34" rx="9" fill="#1f3841" stroke={PG} strokeWidth="1.3" />
+              <text data-keep="1" x={864 + i * 187} y={CY + 90 + 3 * 40 + 22} fontSize="14" fill={WHITE} fontFamily={MONO}>
+                {t.name}
+              </text>
+              <text x={852 + i * 187 + 171} y={CY + 90 + 3 * 40 + 22} fontSize="13.5" fill={MUTED} textAnchor="end">
+                native
+              </text>
+            </g>
+          ))}
+          <path d={`M${syncX + syncW / 2},${rowY(0) - 8} V${CY + CH + 9}`} stroke={PG} strokeWidth="1.8" fill="none" />
+          {head(syncX + syncW / 2, CY + CH, true, PG)}
+          <text x={syncX + syncW / 2 + 12} y={BT - 8} fontSize="13.5" fill={PG}>
+            synced tables
+          </text>
+        </g>
+
+        <text data-keep="1" x="16" y="562" fontSize="15" fill={WHITE}>
+          {FOOTER}
+        </text>
       </svg>
-      <Legend items={[{ cls: "sw-coral", text: "one copy of the tables" }, { cls: "sw-gold", text: "three engines read it" }]} end={`Read from ${schema.schema} on ${schema.read}`} />
+      <Legend items={LEGEND} end={`Read from ${schema.schema} on ${schema.read}`} />
+    </>
+  );
+}
+
+/** The tables the short version names, in the band's order: what Strata sends to RT and to the warehouse, then the sources Lakebase copies. */
+const SHORT_RT = ["tiles", "wells_h3", "gauges_latest", "assets"];
+const SHORT_SQL = ["scale_screening", "scale_change_polygons", "scale_aoi", "scale_stats"];
+/** The functions of the warehouse the short version lists; the rest are counted. */
+const SHORT_SQL_FNS = ["screen_aoi", "wells_on_slope", "scale_screened"];
+
+/** The short version, for the architecture act: one governed copy of the tables as a band, a selection of its tables, and what Strata sends to each engine. */
+export function ServingSchemaShort({ reveal }: DiagramProps) {
+  const lb = schema.lakebase;
+  const rtFns = schema.functions.filter((f) => f.engines.includes("rt"));
+  const sqlAll = schema.functions.filter((f) => f.engines.includes("dbsql"));
+  const sqlFns = SHORT_SQL_FNS.map((n) => schema.functions.find((f) => f.name === n)!);
+  const sources = lb.synced.map((g) => byName(g.source));
+  const left = [...SHORT_RT, ...SHORT_SQL].map(byName);
+  const shown = left.length + sources.length;
+  const more = schema.tables.length - shown;
+  const CY = 8;
+  const CH = 222;
+  const BT = 256;
+  const CW = 290;
+  const colX = (i: number) => 28 + i * (CW + 8);
+  const rowY = (r: number) => BT + 44 + r * 42;
+  const accentOf = (t: Table) => ACCENT[routedTo(t)];
+  const syncX = colX(3) - 6;
+  const arrowX = colX(3) + CW / 2;
+  return (
+    <>
+      <svg viewBox="0 0 1240 462" role="group" aria-labelledby="dg-serving-s-t dg-serving-s-d">
+        <title id="dg-serving-s-t">The serving layer by engine</title>
+        <desc id="dg-serving-s-d">{SHORT_DESC}</desc>
+
+        <g className={at(reveal, 0, "reveal r1")}>
+          <Band x={16} y={BT} w={1208} h={170}>
+            <a href={FULL_SCHEMA_HASH}>
+              <text x={900} y={BT + 24} fontSize="13.5" textAnchor="end" fill={RT} textDecoration="underline">
+                Full list: Engines · Serving schema
+              </text>
+            </a>
+            <rect x={syncX} y={rowY(0) - 6} width={CW + 12} height={3 * 42 + 4} rx="10" fill="rgba(152,201,184,.09)" />
+            {left.map((t, k) => (
+              <Chip key={t.name} t={t} x={colX(k % 3)} y={rowY(Math.floor(k / 3))} w={CW} accent={accentOf(t)} full={false} />
+            ))}
+            <g>
+              <rect x={colX(2)} y={rowY(2)} width={CW} height="34" rx="9" fill="rgba(255,255,255,0)" stroke={IDLE} strokeWidth="1.3" strokeDasharray="6 4" />
+              <text x={colX(2) + 12} y={rowY(2) + 22} fontSize="14.5" fill={MUTED}>
+                {`+${more} more tables`}
+              </text>
+            </g>
+            {sources.map((t, k) => (
+              <Chip key={t.name} t={t} x={colX(3)} y={rowY(k)} w={CW} accent={PG} full={false} />
+            ))}
+          </Band>
+        </g>
+
+        <g className={at(reveal, 0, "reveal r2")}>
+          <Card x={16} y={CY} w={392} h={CH} engine="rt" title="Lakehouse//RT" tag="plain-column tables, light SQL" uses="keyed lookups and tiles" />
+          {rtFns.map((f, j) => (
+            <FnRow key={f.name} f={f} x={24} y={CY + 100 + j * 26} w={376} accent={RT} />
+          ))}
+          <path d={`M212,${CY + CH} V${BT - 9}`} stroke={RT} strokeWidth="1.8" fill="none" />
+          {head(212, BT, false, RT)}
+
+          <Card x={424} y={CY} w={392} h={CH} engine="dbsql" title="SQL warehouse" tag="every table, full SQL" uses="reports and the scale tier" />
+          {sqlFns.map((f, j) => (
+            <FnRow key={f.name} f={f} x={432} y={CY + 100 + j * 26} w={376} accent={SQL} />
+          ))}
+          <text x={448} y={CY + 100 + 3 * 26} fontSize="13.5" fill={MUTED}>
+            {`+${sqlAll.length - sqlFns.length} more functions`}
+          </text>
+          <path d={`M620,${CY + CH} V${BT - 9}`} stroke={SQL} strokeWidth="1.8" fill="none" />
+          {head(620, BT, false, SQL)}
+
+          <Card x={832} y={CY} w={392} h={CH} engine="lakebase" title="Lakebase" tag="synced copies + its own tables" uses="saved areas and PostGIS" />
+          {lb.synced.map((g, j) => (
+            <text key={g.synced} x={852} y={CY + 100 + j * 26} fontSize="14" fill={WHITE} fontFamily={MONO}>
+              {g.synced}
+              <tspan fill={PG}>{" → "}</tspan>
+              {g.view}
+            </text>
+          ))}
+          {lb.native.map((t, j) => (
+            <text key={t.name} x={852} y={CY + 100 + (lb.synced.length + j) * 26} fontSize="14" fill={WHITE} fontFamily={MONO}>
+              {t.name}
+              <tspan fill={MUTED} fontFamily="inherit">{"  native"}</tspan>
+            </text>
+          ))}
+          <path d={`M${arrowX},${rowY(0) - 8} V${CY + CH + 9}`} stroke={PG} strokeWidth="1.8" fill="none" />
+          {head(arrowX, CY + CH, true, PG)}
+          <text x={arrowX + 12} y={BT - 8} fontSize="13.5" fill={PG}>
+            synced tables
+          </text>
+        </g>
+
+        <text data-keep="1" x="16" y="454" fontSize="15" fill={WHITE}>
+          {FOOTER}
+        </text>
+      </svg>
+      <Legend items={LEGEND} end={`Read from ${schema.schema} on ${schema.read}`} />
     </>
   );
 }

@@ -319,10 +319,10 @@ tel-variant:
 
 eng-one-copy:
   headline: "One copy, *three engines*"
-  lead: Prepare once in the pipeline. A SQL warehouse, the real-time engine and Postgres each read the same governed tables. The real-time engine is in Public Preview.
+  lead: Prepare once in the pipeline. A SQL warehouse and the real-time engine read the same governed tables, and Postgres keeps synced copies. The real-time engine is in Public Preview.
   hood:
     headline: "One copy, three engines"
-    sentence: "The pipeline prepares tables once; a warehouse, Lakehouse//RT and Postgres each read the same data."
+    sentence: "The pipeline prepares tables once; a warehouse and Lakehouse//RT read them, and Postgres keeps synced copies."
     side: databricks
     icon: engines
     facts: [{ v: "2.0 s", l: "preset-lease report", size: "screening" }, { v: "85 ms", l: "RT lookup", size: "wells" }, { v: "5 ms", l: "PostGIS count", size: "wells" }]
@@ -608,10 +608,10 @@ agent-wiring:
 
 eng-serving:
   headline: "The schema each *engine reads*"
-  lead: Tiles and lookups by key on Lakehouse//RT (Public Preview), reports and the scale tier on a warehouse, synced copies and saved areas on Postgres. Every column is read from the catalog.
+  lead: One governed copy of the tables and functions. Strata sends tiles and lookups to Lakehouse//RT (Public Preview), reports and the scale tier to a warehouse, saved areas to Postgres. Every column is read from the catalog.
   hood:
     headline: "What each engine reads"
-    sentence: "Each engine reads the tables and functions that suit it, from one governed schema."
+    sentence: "Strata sends each workload to the engine that fits; Lakebase reads only synced copies and its own tables."
     side: databricks
     icon: engines
     facts: [{ v: "19", l: "tables and views" }, { v: "9", l: "functions" }, { v: "29", l: "tile archives" }]
@@ -623,10 +623,10 @@ eng-serving:
 
 architecture-serving:
   headline: "What each *engine serves*"
-  lead: Lookups by key, reports and the scale tier, and synced Postgres copies. The tables are the same ones the pipeline prepared.
+  lead: One governed copy of the tables, prepared once by the pipeline. Each engine can serve on its own; the cards show what Strata sends to each.
   hood:
     headline: "Tables and functions by engine"
-    sentence: "Lakehouse//RT serves keyed lookups, a warehouse serves reports and scale, and Lakebase serves saved areas."
+    sentence: "Each engine serves on its own; Strata sends lookups to Lakehouse//RT, reports to a warehouse, saved areas to Lakebase."
     side: databricks
     icon: engines
     facts: [{ v: "3", l: "engines" }, { v: "9", l: "functions" }, { v: "5", l: "Postgres tables" }]

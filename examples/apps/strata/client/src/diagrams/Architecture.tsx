@@ -68,7 +68,7 @@ export function Architecture({ reveal }: DiagramProps) {
 
         {/* the governed boundary */}
         <g className="reveal r1">
-          <rect x="150" y="116" width="1080" height="386" rx="22" fill="rgba(249,247,244,.015)" stroke="#a7b6ba" strokeOpacity=".35" strokeWidth="1.3" strokeDasharray="7 7" />
+          <rect x="150" y="116" width="1080" height="390" rx="22" fill="rgba(249,247,244,.015)" stroke="#a7b6ba" strokeOpacity=".35" strokeWidth="1.3" strokeDasharray="7 7" />
           <rect x="170" y="104" width="300" height="24" rx="12" fill="#0f1e24" stroke="#a7b6ba" strokeOpacity=".45" />
           <text data-keep="1" x="320" y="121" fontSize="14.5" fill="#a7b6ba" textAnchor="middle" letterSpacing=".4">UNITY CATALOG · one governed copy</text>
         </g>
@@ -139,16 +139,16 @@ export function Architecture({ reveal }: DiagramProps) {
 
         {/* the lake */}
         <g className="reveal r1">
-          <path d="M170,402 C 260,382 340,422 440,402 S 620,382 720,402 S 900,422 1000,402 S 1190,390 1210,396 L1210,488 Q1210,496 1202,496 L178,496 Q170,496 170,488 Z" fill="url(#lakeFill)" stroke="#9fc3d6" strokeOpacity=".35" />
+          <path d="M170,402 C 260,382 340,422 440,402 S 620,382 720,402 S 900,422 1000,402 S 1190,390 1210,396 L1210,494 Q1210,502 1202,502 L178,502 Q170,502 170,494 Z" fill="url(#lakeFill)" stroke="#9fc3d6" strokeOpacity=".35" />
           <text data-keep="1" x="690" y="424" fontSize="19" fontWeight="800" fill="#f9f7f4" textAnchor="middle" letterSpacing="2">DELTA LAKE  ·  ICEBERG</text>
           <text data-keep="1" x="690" y="444" fontSize="15" fill="#9fc3d6" textAnchor="middle">Open-format tables, one governed copy</text>
-          <rect x="190" y="458" width="1000" height="34" rx="10" fill="rgba(15,30,36,.35)" stroke="#9fc3d6" strokeOpacity=".55" strokeWidth="1.2" strokeDasharray="5 5" />
+          <rect x="190" y="458" width="1000" height="40" rx="10" fill="rgba(15,30,36,.35)" stroke="#9fc3d6" strokeOpacity=".55" strokeWidth="1.2" strokeDasharray="5 5" />
           <g transform="translate(0,0)">
-            <rect x="198" y="450" width="236" height="20" rx="10" fill="#0f1e24" stroke="#9fc3d6" strokeOpacity=".75" /><image href={logos.geobrixMark} x="204" y="452" width="16" height="16" role="img" aria-label="GeoBrix mark" /><text data-keep="1" x="330" y="464.5" fontSize="14" fontWeight="700" fill="#cfe0e6" textAnchor="middle">GeoBrix readers &amp; writers</text>
+            <rect x="198" y="448" width="236" height="20" rx="10" fill="#0f1e24" stroke="#9fc3d6" strokeOpacity=".75" /><image href={logos.geobrixMark} x="204" y="450" width="16" height="16" role="img" aria-label="GeoBrix mark" /><text data-keep="1" x="330" y="462.5" fontSize="14" fontWeight="700" fill="#cfe0e6" textAnchor="middle">GeoBrix readers &amp; writers</text>
           </g>
           <g fontFamily="ui-monospace,Menlo,monospace" fontSize="14" fill="#cfe0e6">
             {chips.map((c) => (
-              <g key={c.label} transform={`translate(${c.x + 4},468)`}><rect width={c.w} height="22" rx="6" fill="#0f1e24" stroke="#2b4650" /><text data-keep="1" x={c.w / 2} y="15.5" textAnchor="middle">{c.label}</text></g>
+              <g key={c.label} transform={`translate(${c.x + 4},473)`}><rect width={c.w} height="22" rx="6" fill="#0f1e24" stroke="#2b4650" /><text data-keep="1" x={c.w / 2} y="15.5" textAnchor="middle">{c.label}</text></g>
             ))}
           </g>
         </g>

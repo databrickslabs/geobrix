@@ -95,6 +95,44 @@ test("the Genie step opens the dock under the step's title, and an answer is dra
   await expect(page.locator('.map-legend li[data-layer="answer"]')).toContainText("Genie Agent answer");
 });
 
+// The answer table in the open dock (a six-column answer, q12): no header and no value is cut at either size. A cell's own text fits its cell, and the cell is
+// inside the scroll box's edge, or the box scrolls sideways and its far end brings the cell into view.
+const cut = (page: Page) =>
+  page.locator(".agent-table").evaluate((table) => {
+    const wrap = table.closest(".table-wrap") as HTMLElement;
+    const w = wrap.getBoundingClientRect();
+    const scrolls = wrap.scrollWidth > wrap.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(wrap).overflowX);
+    const reach = scrolls ? wrap.scrollWidth - wrap.clientWidth : 0;
+    return {
+      columns: table.querySelectorAll("thead th").length,
+      scrolls,
+      cut: [...table.querySelectorAll("th, td")]
+        .filter((c) => {
+          const r = c.getBoundingClientRect();
+          const inside = r.left >= w.left - 1 && r.right <= w.right + 1;
+          const reachable = scrolls && r.right - wrap.scrollLeft - w.left <= wrap.clientWidth + reach + 1;
+          return c.scrollWidth > c.clientWidth || !(inside || reachable);
+        })
+        .map((c) => `${c.tagName} ${(c.textContent ?? "").trim()}`),
+    };
+  });
+for (const vp of VIEWPORTS) {
+  test(`the answer table's headers and values are whole at ${vp.width}x${vp.height}, with a long number too`, async ({ page }) => {
+    await page.setViewportSize(vp);
+    await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
+    await page.locator('button[data-question="q12"]').click();
+    await expect(page.locator(".agent")).toHaveAttribute("data-state", "done");
+    const first = await cut(page);
+    expect(first.columns).toBeGreaterThanOrEqual(6);
+    expect(first.cut).toEqual([]);
+    expect(first.scrolls, "the recorded answer fits the dock with no sideways scroll").toBe(false);
+    // A long number in the last column: the table may need the scroll box, but the number is not cut.
+    await page.locator(".agent-table tbody tr").first().locator("td").last().evaluate((td) => (td.textContent = "1,234,567,890,123.45"));
+    const long = await cut(page);
+    expect(long.cut).toEqual([]);
+  });
+}
+
 for (const vp of VIEWPORTS) {
   test(`the pill sits clear of the 3D terrain's switch, right of it, at ${vp.width}x${vp.height}`, async ({ page }) => {
     await page.setViewportSize(vp);

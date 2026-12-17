@@ -111,8 +111,18 @@
 .agent-text { margin: 0; color: var(--text); font-size: var(--fs-2); }
 .agent-result { min-height: 160px; }
 .agent-empty { margin: auto; color: var(--text-faint); font-size: var(--fs-2); }
-.agent-table th, .agent-table td { padding: 6px var(--space-3); word-break: normal; overflow-wrap: normal; }
-.agent-table thead th { white-space: nowrap; }
+.agent-table th, .agent-table td { padding: 6px var(--space-2); word-break: normal; overflow-wrap: normal; }
+/* A header wraps onto a second line (a word is never broken) so six columns fit the dock's width; the values stay on one line. If a long number still needs more
+   room, the box scrolls sideways and a fade at the edge with more to see says so. */
+.agent-table thead th { white-space: normal; vertical-align: bottom; line-height: 1.25; }
+.agent-table-wrap {
+  scrollbar-width: thin;
+  background:
+    linear-gradient(to right, var(--panel) 30%, transparent) left center / 24px 100% no-repeat local,
+    linear-gradient(to left, var(--panel) 30%, transparent) right center / 24px 100% no-repeat local,
+    linear-gradient(to right, rgba(128, 128, 128, .35), transparent) left center / 10px 100% no-repeat scroll,
+    linear-gradient(to left, rgba(128, 128, 128, .35), transparent) right center / 10px 100% no-repeat scroll;
+}
 .agent-table td { font-variant-numeric: tabular-nums; }
 
 .agent-places { margin: 0; }

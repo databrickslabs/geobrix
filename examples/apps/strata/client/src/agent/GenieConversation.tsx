@@ -212,7 +212,7 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
         {table ? (
           <>
             {tableShown && (
-              <div className="table-wrap" role="region" aria-label="The Genie Agent's answer" tabIndex={0}>
+              <div className="table-wrap agent-table-wrap" role="region" aria-label="The Genie Agent's answer" tabIndex={0}>
                 <table className="data-table agent-table">
                   <caption className="visually-hidden">The Genie Agent's answer</caption>
                   <thead>

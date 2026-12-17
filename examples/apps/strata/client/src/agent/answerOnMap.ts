@@ -1,6 +1,7 @@
 // What an answer of the Genie Agent is on the map. It is sorted once, when it comes: the layers whose features it names by id (a focus), its own places
 // (a temporary layer), or nothing (a count, a ranking by name: the table only). Which of these it is follows the layers drawn now, and resolving that
 // is cheap, so a focus whose layer leaves the map is drawn as the temporary layer and comes back with its layer, with no new question.
+import { FOCUS_FROM_ZOOM } from "../map/layers";
 import { boundsOf, LOOKUPS, MAX_FEATURES, placesOf, resultsOf, type Bounds, type PlaceFeature, type Places } from "../map/answerPlaces";
 import type { GenieAnswer, GenieResult } from "../queries/genie";
 
@@ -89,10 +90,13 @@ export interface OnMap {
 
 export const TABLE_ONLY: OnMap = { kind: "table", focus: null, temporary: null };
 
-/** What the answer is on the map with these layers drawn (the step's, less what the legend or the switch has off). */
-export function resolveOnMap(sorted: SortedAnswer | null, drawn: readonly string[]): OnMap {
+/**
+ * What the answer is on the map with these layers drawn (the step's, less what the legend or the switch has off). With the map's `zoom`, a layer that tells its features
+ * apart only from a closer zoom (FOCUS_FROM_ZOOM) is not a focus yet: the answer's own places are drawn, as for a layer that is not on the map.
+ */
+export function resolveOnMap(sorted: SortedAnswer | null, drawn: readonly string[], zoom?: number): OnMap {
   if (!sorted) return TABLE_ONLY;
-  const c = sorted.focus.find((f) => drawn.includes(f.layer));
+  const c = sorted.focus.find((f) => drawn.includes(f.layer) && (zoom === undefined || zoom >= (FOCUS_FROM_ZOOM[f.layer] ?? 0)));
   if (c) {
     const rows = new Set(c.rows);
     const features = sorted.places ? sorted.places.features.filter((f) => rows.has(f.properties.row)) : [];
@@ -114,4 +118,16 @@ export function placesOutside(features: readonly PlaceFeature[], view: Bounds | 
 /** Whether an answer that has just come is framed: it has places, and some lie outside the view (or the view is not known). */
 export function fitWanted(features: readonly PlaceFeature[], view: Bounds | null): boolean {
   return features.length > 0 && (view === null || placesOutside(features, view) > 0);
+}
+
+/**
+ * The layer of the catalog an answer needs on the map: the one its ids belong to (the wells for well ids, the new ground for pads, the watersheds for HUC-12s; the wells of a lease
+ * are the wells), and the gauges for an answer whose rows are gauges, which are drawn on the deck and so are not a focus, only a layer for the answer's places to sit over.
+ */
+export function answerLayers(sorted: SortedAnswer | null): string[] {
+  if (!sorted) return [];
+  const best = sorted.focus[0]?.layer;
+  const out = best ? [best === "lease_wells" ? "wells" : best] : [];
+  if (sorted.places?.role === "gauge") out.push("gauges");
+  return out;
 }

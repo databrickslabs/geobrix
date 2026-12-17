@@ -3,12 +3,14 @@
 // is, and a minimize, a step with no map, or a remount loses nothing. The map's one answer is published to answerStore.
 import type { Bounds } from "../map/answerPlaces";
 import { answerStore } from "../map/answerStore";
+import { layerNeeds } from "../map/layerChoices";
 import { mapReset } from "../map/mapReset";
 import { askGenie, failureNote, type GenieAnswer } from "../queries/genie";
 import { GENIE_NOTES, setLiveNote } from "../shell/liveNotes";
 import type { AgentQuestion } from "../shell/types";
 import { cleanQuestion } from "./aliases";
-import { sortAnswer, type SortedAnswer } from "./answerOnMap";
+import { answerLayers, sortAnswer, type SortedAnswer } from "./answerOnMap";
+import { subjectsIn } from "./fit";
 
 /** The step that opens the dock: the Agent topic's Genie step. Every other step opens it minimized. */
 export const OPEN_ON = "agent-genie";
@@ -27,13 +29,15 @@ export const FRESH_MAX = 3;
 export interface FreshIdeas {
   /** The step it was asked on: the ideas are shown there only. */
   stepId: string | null;
+  /** The layers on the map when it was asked (`layerSetKey`): ideas for another set are marked as for the earlier map. Null where none was named. */
+  key: string | null;
   phase: "idle" | "asking" | "done" | "error";
   askedAt: number | null;
   status: string | null;
   questions: string[];
 }
 
-const NO_FRESH: FreshIdeas = { stepId: null, phase: "idle", askedAt: null, status: null, questions: [] };
+const NO_FRESH: FreshIdeas = { stepId: null, key: null, phase: "idle", askedAt: null, status: null, questions: [] };
 
 /** Where a question was asked: the step and the view's bounds (room for "Asked on <step> · Ask again here"). */
 export interface AskedOn {
@@ -100,6 +104,8 @@ class GenieDockStore {
   /** A number for each question, so an answer that comes after a reset is dropped. */
   private seq = 0;
   private freshSeq = 0;
+  /** What came back from an ask for ideas, by step and set of layers: asking again for the same map shows it, and asks Genie nothing. */
+  private freshKept = new Map<string, string[]>();
 
   subscribe = (fn: () => void): (() => void) => {
     this.listeners.add(fn);
@@ -156,6 +162,8 @@ class GenieDockStore {
     const conversationId = o.follows && s.opener === o.follows ? (s.conversationId ?? undefined) : undefined;
     const n = ++this.seq;
     this.set({ draft: text, question: text, phase: "asking", status: null, askedAt: Date.now(), answer: null, error: null, ideas: null });
+    // The layers the question names go on the map now, so they are drawing while Genie thinks.
+    layerNeeds.request({ tags: [...subjectsIn(text)] });
     // The SQL note stays with the answer on the map until a new answer replaces it: a refusal or a failure leaves both as they were.
     const onStatus = (status: string) => {
       if (n === this.seq) this.set({ status });
@@ -179,6 +187,8 @@ class GenieDockStore {
         history: [held, ...this.state.history].slice(0, HISTORY_MAX),
       });
       setLiveNote(GENIE_NOTES, "genie-sql", sqlNote(a));
+      // An answer whose ids belong to a layer that is not on the map brings the layer, and the focus follows it (the map stage resolves it against the layers drawn).
+      layerNeeds.request({ layers: answerLayers(sorted) });
       if (sorted) answerStore.show(sorted);
       else answerStore.hide();
     } catch (e) {
@@ -188,10 +198,12 @@ class GenieDockStore {
   }
 
   /** Asks Genie for ideas on the map in view: `prompts` are the asks in turn (the next only when Genie suggests nothing to the one before), and the suggested questions it sends back are kept for the step, in the app's names (`Lease A`, not `Lease A (hero)`). `fit` keeps one that fits the map (its time phrase fixed) and drops the rest, before the first FRESH_MAX are kept. One at a time, and not while a question is out. */
-  async askFresh(stepId: string, prompts: string | string[], ask?: typeof askGenie, fit?: (question: string) => string | null): Promise<void> {
+  async askFresh(stepId: string, prompts: string | string[], ask?: typeof askGenie, fit?: (question: string) => string | null, key: string | null = null): Promise<void> {
     if (this.state.fresh.phase === "asking" || this.state.phase === "asking") return;
+    const kept = key === null ? undefined : this.freshKept.get(`${stepId}|${key}`);
+    if (kept) return this.set({ fresh: { stepId, key, phase: "done", askedAt: null, status: null, questions: kept } });
     const n = ++this.freshSeq;
-    this.set({ fresh: { stepId, phase: "asking", askedAt: Date.now(), status: null, questions: [] } });
+    this.set({ fresh: { stepId, key, phase: "asking", askedAt: Date.now(), status: null, questions: [] } });
     const onStatus = (status: string) => {
       if (n === this.freshSeq) this.set({ fresh: { ...this.state.fresh, status } });
     };
@@ -203,12 +215,15 @@ class GenieDockStore {
         // Genie's own words are always a refusal to suggest; only the suggested questions count. A failed ask is no ideas.
         failed = !!a.error;
         const questions = a.error ? [] : (a.suggestedQuestions ?? []).filter((q) => q.trim() !== "").map(cleanQuestion).flatMap((q) => (fit ? (fit(q) ?? []) : [q])).slice(0, FRESH_MAX);
-        if (questions.length > 0) return this.set({ fresh: { stepId, phase: "done", askedAt: null, status: null, questions } });
+        if (questions.length > 0) {
+          if (key !== null) this.freshKept.set(`${stepId}|${key}`, questions);
+          return this.set({ fresh: { stepId, key, phase: "done", askedAt: null, status: null, questions } });
+        }
         if (a.error) break;
       }
-      this.set({ fresh: { stepId, phase: failed ? "error" : "done", askedAt: null, status: null, questions: [] } });
+      this.set({ fresh: { stepId, key, phase: failed ? "error" : "done", askedAt: null, status: null, questions: [] } });
     } catch {
-      if (n === this.freshSeq) this.set({ fresh: { stepId, phase: "error", askedAt: null, status: null, questions: [] } });
+      if (n === this.freshSeq) this.set({ fresh: { stepId, key, phase: "error", askedAt: null, status: null, questions: [] } });
     }
   }
 
@@ -226,6 +241,7 @@ class GenieDockStore {
   reset(): void {
     this.seq++;
     this.freshSeq++;
+    this.freshKept.clear();
     this.state = START;
     answerStore.hide();
     setLiveNote(GENIE_NOTES, "genie-sql", null);

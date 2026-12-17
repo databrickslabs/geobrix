@@ -68,6 +68,14 @@ describe("resolving against the layers drawn now", () => {
     expect(on.temporary).toBeNull();
   });
 
+  test("a layer that tells its features apart only from a closer zoom is a focus from there: farther out the answer's own places are drawn", () => {
+    const pads = sortAnswer({ columns: ["id", "lon", "lat"], rows: PADS.map((p) => [p, "-103.5", "32.1"]) })!;
+    expect(resolveOnMap(pads, ["change"]).kind).toBe("focus");
+    expect(resolveOnMap(pads, ["change"], 9.4).kind).toBe("temporary");
+    expect(resolveOnMap(pads, ["change"], 10).kind).toBe("focus");
+    expect(resolveOnMap(sortAnswer(WELLS), ["wells"], 5).kind).toBe("focus");
+  });
+
   test("the lease's wells take the focus where the basin's are not drawn", () => {
     expect(resolveOnMap(sortAnswer(WELLS), ["lease_wells"]).focus!.layer).toBe("lease_wells");
   });

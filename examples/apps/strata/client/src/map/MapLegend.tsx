@@ -1,4 +1,4 @@
-import { Fragment } from "react";
+import { Fragment, type Ref } from "react";
 import { HoodMark } from "../shell/hood";
 import type { TileSource } from "../shell/Footer";
 import { LAYER_TIPS } from "./layers";
@@ -29,7 +29,7 @@ export function SwatchView({ s }: { s: Swatch }) {
 }
 
 /** What a group of the legend is called: by what its layers are to the step. */
-export const ROLE_WORDS = { agent: "Genie Agent", story: "The point of this step", support: "Supporting", context: "Context" } as const;
+export const ROLE_WORDS = { agent: "Genie Agent", story: "The point of this step", support: "Supporting", context: "Context", added: "Added" } as const;
 
 /** The words with a symbol: a class or a part says its own; a ramp says its ends and its unit. */
 function words(s: Swatch): string | null {
@@ -37,7 +37,7 @@ function words(s: Swatch): string | null {
   return s.label ?? null;
 }
 
-export function MapLegend({ entries, tileSource = "volume", foot, collapsed, onCollapse, onToggle, onReset, onClear }: { entries: LegendEntry[]; /** What the Tiles select names: each tile layer says what serves it. */ tileSource?: TileSource; /** A line under the list that is not a layer (the photo basemap under the NAIP). */ foot?: string; collapsed: boolean; onCollapse: (c: boolean) => void; onToggle: (id: string) => void; /** Shows every layer of the step again. */ onReset?: () => void; /** Takes the Genie Agent's answer off the map (Clear on a focused layer, × on its own layer). */ onClear?: () => void }) {
+export function MapLegend({ entries, tileSource = "volume", foot, collapsed, onCollapse, onToggle, onReset, onClear, added = 0, note, onRemove, layersOpen = false, onLayers, addRef }: { entries: LegendEntry[]; /** What the Tiles select names: each tile layer says what serves it. */ tileSource?: TileSource; /** A line under the list that is not a layer (the photo basemap under the NAIP). */ foot?: string; collapsed: boolean; onCollapse: (c: boolean) => void; onToggle: (id: string) => void; /** Shows every layer of the step again. */ onReset?: () => void; /** Takes the Genie Agent's answer off the map (Clear on a focused layer, × on its own layer). */ onClear?: () => void; /** How many layers + Layers has added. */ added?: number; /** A line under the buttons: what the Genie Agent asked for that cannot be drawn here. */ note?: string; /** The × of an added layer takes it off the map. */ onRemove?: (id: string) => void; /** The + Layers button and whether its panel is open; left out, no button. */ layersOpen?: boolean; onLayers?: () => void; addRef?: Ref<HTMLButtonElement> }) {
   if (entries.length === 0) return null;
   const hidden = entries.filter((e) => e.hidden).length;
   return (
@@ -46,12 +46,27 @@ export function MapLegend({ entries, tileSource = "volume", foot, collapsed, onC
         <span className="lg-title">Legend</span>
         <span className="lg-count">{entries.length}</span>
         {hidden > 0 && <span className="lg-count lg-changed">{hidden} hidden</span>}
+        {added > 0 && <span className="lg-count lg-changed" data-added-count={added}>{added} added</span>}
         <span className="lg-chevron" aria-hidden="true">{collapsed ? "▴" : "▾"}</span>
       </button>
-      {!collapsed && hidden > 0 && onReset && (
-        <div className="lg-reset">
-          <button type="button" onClick={onReset}>Show all layers</button>
+      {!collapsed && ((hidden > 0 && onReset) || onLayers) && (
+        <div className="lg-tools">
+          {onLayers && (
+            <button ref={addRef} type="button" className="lg-add" aria-haspopup="dialog" aria-expanded={layersOpen} data-tip={"Layers\nAdd any other layer to the map. The next step opens with its own"} onClick={onLayers}>
+              <span aria-hidden="true">＋</span> Layers
+            </button>
+          )}
+          {hidden > 0 && onReset && (
+            <div className="lg-reset">
+              <button type="button" onClick={onReset}>Show all layers</button>
+            </div>
+          )}
         </div>
+      )}
+      {!collapsed && note && (
+        <p className="lg-skip" role="status">
+          {note}
+        </p>
       )}
       {!collapsed && (
         <ul className="lg-list" tabIndex={0} aria-label="Layers on the map">
@@ -62,7 +77,7 @@ export function MapLegend({ entries, tileSource = "volume", foot, collapsed, onC
                   {ROLE_WORDS[e.role]}
                 </li>
               )}
-              <li className={`legend-chip hood-host${e.hidden ? " is-off" : ""}${e.building || e.outOfRange ? " is-dim" : ""}`} data-layer={e.id} data-role={e.role} data-building={e.building ? "1" : undefined} data-hidden={e.hidden ? "1" : undefined} data-tip={LAYER_TIPS[e.id]}>
+              <li className={`legend-chip hood-host${e.hidden ? " is-off" : ""}${e.building || e.outOfRange ? " is-dim" : ""}${e.fresh ? " is-new" : ""}`} data-new={e.fresh ? "1" : undefined} data-layer={e.id} data-role={e.role} data-building={e.building ? "1" : undefined} data-hidden={e.hidden ? "1" : undefined} data-tip={LAYER_TIPS[e.id]}>
                 <button type="button" className="lg-toggle" disabled={!e.toggle} role={e.toggle ? "switch" : undefined} aria-checked={e.toggle ? !e.hidden : undefined} aria-label={e.label} onClick={() => onToggle(e.id)}>
                   {e.toggle ? (
                     <span className="lg-switch" aria-hidden="true" data-on={e.hidden ? "0" : "1"}>
@@ -73,6 +88,11 @@ export function MapLegend({ entries, tileSource = "volume", foot, collapsed, onC
                   )}
                   <span className="legend-label">{e.label}</span>
                 </button>
+                {e.removable && onRemove && (
+                  <button type="button" className="lg-close lg-remove" aria-label={`Remove ${e.label} from the map`} data-tip={"Remove\nTakes the layer off the map"} onClick={() => onRemove(e.id)}>
+                    &times;
+                  </button>
+                )}
                 {e.closable && onClear && (
                   <button type="button" className="lg-close" aria-label="Close the Genie Agent answer" data-tip={LEGEND_CLEAR_TIP} onClick={onClear}>
                     &times;
@@ -88,6 +108,7 @@ export function MapLegend({ entries, tileSource = "volume", foot, collapsed, onC
                     )}
                   </span>
                 )}
+                {e.by === "genie" && <span className="lg-note lg-genie">for Genie&apos;s question</span>}
                 {e.hidden && <span className="lg-note lg-hidden">hidden</span>}
                 {e.building && <span className="lg-note lg-building">building</span>}
                 {!e.building && !e.hidden && e.zooms && <span className="lg-note lg-zoom">{e.zooms}</span>}

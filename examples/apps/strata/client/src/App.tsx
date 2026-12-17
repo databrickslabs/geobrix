@@ -10,6 +10,7 @@ import { fixtureMode } from "./map/fixtureWindow";
 import { fetchTilesetInfo, makeLayerLoader } from "./map/loader";
 import { warmArchives } from "./map/pmtilesSource";
 import { gaugePolling, useGauges } from "./map/useGauges";
+import { mapLayers } from "./map/layerChoices";
 import { answerStore } from "./map/answerStore";
 import { genieDock } from "./agent/genieDockStore";
 import { MapStage } from "./map/MapStage";
@@ -181,7 +182,9 @@ export function App() {
   const loader = useMemo(() => makeLayerLoader({ fetchInfo: fetchTilesetInfo, queries }), [queries]);
   const guard = useMemo(() => ({ requestId: state.requestId }), [state.requestId]);
   // The live gauge dots, kept across steps; polled only where the act script wants them (see gaugePolling).
-  const polling = gaugePolling(act.id, layers);
+  // The layers added with + Layers (or turned on by the Genie Agent) count: the gauges added to a step are read too.
+  const addedLayers = useSyncExternalStore(mapLayers.subscribe, mapLayers.get);
+  const polling = gaugePolling(act.id, [...layers, ...addedLayers]);
   // A new object each render would restart the polling: it is keyed by the sources it names.
   const gauges = useGauges(queries, polling);
   const strata = useMemo(() => ({ queries, guard, tileSource, gauges }), [queries, guard, tileSource, gauges]);
@@ -305,6 +308,8 @@ export function App() {
           story={step.story}
           context={step.context}
           off={step.off}
+          stepLease={step.aoi_switch ? "both" : step.lease}
+          unavailable={gaugePolling(act.id, ["gauges"]) ? undefined : ["gauges"]}
           onClearAnswer={() => mapReset.request(false)}
           dock={{ stepId: step.id, request: state.requestId, title: step.title, answers: step.answers }}
         />

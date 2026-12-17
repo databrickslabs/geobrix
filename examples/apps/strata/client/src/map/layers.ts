@@ -273,6 +273,12 @@ export const gaugeKey = (trend: string | null): (typeof GAUGE_CLASSES)[number]["
  */
 export const LEASE_CONTENTS: readonly string[] = ["lease_wells", "pipelines", "change"];
 /**
+ * The first map zoom at which a layer's features can be told apart by their ids, for the layers a Genie answer is focused on: the new ground starts with its tiles (z10) and the HUC-12
+ * watersheds at z11 (below, the watershed tiles hold coarser basins with other ids). Below it a focus draws nothing, so the answer's own places are drawn instead.
+ */
+export const FOCUS_FROM_ZOOM: Record<string, number> = { change: 10, watersheds: 11 };
+
+/**
  * The layers a step draws: its own, the NAIP of the two counties under its photo (so the photo does not end at the edge of a window), and, for a step about a lease, what
  * the lease holds. The per-window photo draws over the county one where both have a tile.
  */

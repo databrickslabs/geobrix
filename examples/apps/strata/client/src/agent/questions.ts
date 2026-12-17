@@ -84,6 +84,9 @@ export const tagOf = (layer: string): string => FAMILY[layer] ?? layer;
 /** A question with no tags is about the basin as a whole: it fits where the step draws the basin's own ground, the counties or the relief. */
 const BASIN_CONTEXT = ["counties", "relief"];
 
+/** The layers on a map as one name, in the order the layers do not matter: sorted and each once, the Genie answer's temporary layer left out (it is not a layer of the map). */
+export const layerSetKey = (layers: readonly string[]): string => [...new Set(layers.filter((l) => l !== "answer"))].sort().join(",");
+
 /** The layers of a step as the questions' tags name them: the layers it draws and shows, each by its family. */
 export const tagsDrawn = (layers: readonly string[]): Set<string> => new Set(layers.map(tagOf));
 

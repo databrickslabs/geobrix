@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { sortAnswer } from "../agent/answerOnMap";
 import type { MapController, Padding } from "../map/controller";
-import { MapStage, TERRAIN_ANSWER_NOTE } from "../map/MapStage";
+import { ANSWER_EASE_MS, ANSWER_FRAME_DELAY_MS, ANSWER_MAX_ZOOM, MapStage, TERRAIN_ANSWER_NOTE } from "../map/MapStage";
 import type { AnswerOnMap } from "../map/answerStore";
 import type { GenieAnswer } from "../queries/genie";
 
@@ -23,6 +23,8 @@ afterEach(() => {
   container.remove();
 });
 const flush = async () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+/** Past the pause before an answer is framed (the dock has taken its height by then). */
+const framed = async () => act(async () => void (await new Promise((r) => setTimeout(r, ANSWER_FRAME_DELAY_MS + 60))));
 const click = async (el: Element | null | undefined) => {
   await act(async () => (el as HTMLElement).click());
   await flush();
@@ -32,7 +34,7 @@ const WELLS: GenieAnswer = { columns: ["well_id", "lon", "lat"], rows: [["w1", "
 const TILESETS = { vector_basin: { minzoom: 0, maxzoom: 14 }, terrain: { minzoom: 0, maxzoom: 12 } } as never;
 
 function fake(view: [number, number, number, number] | null = null, seen?: (p?: Padding) => [number, number, number, number] | null) {
-  const calls = { focus: [] as unknown[], answer: [] as unknown[], fits: 0, paddings: [] as (Padding | undefined)[] };
+  const calls = { focus: [] as unknown[], answer: [] as unknown[], fits: 0, paddings: [] as (Padding | undefined)[], moves: [] as { view: import("../shell/types").View }[] };
   const controller: MapController = {
     apply: () => undefined,
     setGauges: () => undefined,
@@ -42,6 +44,7 @@ function fake(view: [number, number, number, number] | null = null, seen?: (p?: 
     moveTo: (v, _jump, p) => {
       if (v.fit) calls.fits++;
       calls.paddings.push(p);
+      calls.moves.push({ view: v });
     },
     setHiddenLayers: () => undefined,
     resize: () => undefined,
@@ -117,22 +120,48 @@ describe("an answer on a step that does not draw its layer", () => {
 });
 
 describe("framing an answer as it comes", () => {
-  test("only when some of its places lie outside the view, once for each new answer", async () => {
+  test("always, as it comes, once for each new answer, whether or not its places are in view", async () => {
     const inside = fake([-104, 31, -103, 33]);
     await draw(inside, { sorted: sortAnswer(WELLS)!, n: 1 }, ["wells"]);
-    await flush();
-    expect(inside.calls.fits).toBe(0);
+    await framed();
+    expect(inside.calls.fits).toBe(1);
     const outside = fake([-103.45, 32.15, -103, 33]);
     act(() => root.unmount());
     root = createRoot(container);
     const sorted = sortAnswer(WELLS)!;
     await draw(outside, { sorted, n: 2 }, ["surface"]);
-    await flush();
+    await framed();
     expect(outside.calls.fits).toBe(1);
     // a layer change (the step's layers) re-resolves, and does not frame again
     await draw(outside, { sorted, n: 2 }, ["wells"]);
-    await flush();
+    await framed();
     expect(outside.calls.fits).toBe(1);
+    // the same answer shown again (a recall of an earlier one) is a new show: the camera fits it again
+    await draw(outside, { sorted, n: 3 }, ["wells"]);
+    await framed();
+    expect(outside.calls.fits).toBe(2);
+  });
+
+  test("an ease in place: the answer's box, the cap of z14 for a single place, the angle kept, 0.8 s", async () => {
+    const f = fake();
+    await draw(f, { sorted: sortAnswer({ columns: ["well_id", "lon", "lat"], rows: [["w1", "-103.5", "32.1"]] })!, n: 1 }, ["wells"]);
+    await framed();
+    const m = f.calls.moves.at(-1)!;
+    expect(m.view.ease).toEqual({ ms: ANSWER_EASE_MS });
+    expect(ANSWER_EASE_MS).toBe(800);
+    expect(m.view.fit!.maxZoom).toBe(ANSWER_MAX_ZOOM);
+    expect(ANSWER_MAX_ZOOM).toBe(14);
+    // a single place has no extent: a box of about a kilometre round it
+    const [w, s, e, n] = m.view.fit!.bounds;
+    expect(e - w).toBeGreaterThanOrEqual(0.02 - 1e-9);
+    expect(n - s).toBeGreaterThanOrEqual(0.02 - 1e-9);
+  });
+
+  test("an answer with no place has nothing to fit", async () => {
+    const f = fake();
+    await draw(f, { sorted: sortAnswer({ columns: ["well_id"], rows: [["w1"]] })!, n: 1 }, ["wells"]);
+    await framed();
+    expect(f.calls.fits).toBe(0);
   });
 
   test("what the open dock covers is outside the view: places under it are framed, clear of the dock, with no extra room added", async () => {
@@ -150,7 +179,7 @@ describe("framing an answer as it comes", () => {
     await flush();
     container.appendChild(dock);
     await draw(f, { sorted: sortAnswer(WELLS)!, n: 1 }, ["surface"]);
-    await flush();
+    await framed();
     expect(f.calls.fits).toBe(1);
     expect(f.calls.paddings.at(-1)!.bottom).toBe(348);
     dock.remove();

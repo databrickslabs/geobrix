@@ -21,12 +21,12 @@ afterEach(() => {
 
 const row = (id: string, ts: number) => ({ gauge_id: id, ts: new Date(ts).toISOString(), value: 1, trend: "flat", lon: -103.6, lat: 31.9 });
 
-test("the telemetry act reads the Zerobus table every 2 s over the history; the engine act reads nothing", () => {
+test("the telemetry act reads the Zerobus table every 2 s over the history; another act that has the gauges added reads the history; the engine act reads nothing", () => {
   expect(gaugePolling("telemetry", ["gauges"])).toEqual({ live: { key: "latest_readings", ms: 2000 }, history: { key: "gauges_latest_dots", ms: 15_000 } });
-  expect(gaugePolling("registration", ["surface", "gauges"])).toBeNull();
-  // The engine act measures latency: nothing else may share a warehouse with it. The agent step has no map.
+  expect(gaugePolling("registration", ["surface", "gauges"])).toEqual({ history: { key: "gauges_latest_dots", ms: 15_000 } });
+  expect(gaugePolling("raster", ["imagery", "gauges"])).toEqual({ history: { key: "gauges_latest_dots", ms: 15_000 } });
+  // The engine act measures latency: nothing else may share a warehouse with it.
   expect(gaugePolling("engines", ["gauges"])).toBeNull();
-  expect(gaugePolling("agent", ["gauges"])).toBeNull();
   expect(gaugePolling("telemetry", ["surface"])).toBeNull();
   expect(gaugePolling("raster", [])).toBeNull();
 });

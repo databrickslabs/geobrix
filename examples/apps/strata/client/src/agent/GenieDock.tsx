@@ -27,8 +27,10 @@ export interface GenieDockProps {
   outside?: number;
   onFly?: () => void;
   viewBounds?: () => Bounds | null;
-  /** The layers the step draws, for the Suggestions. */
+  /** The layers on the map, for the Suggestions: the step's, less those switched off in the legend, plus those added. */
   layers?: readonly string[];
+  /** The layers the step opens with (its own, less its `off`): where `layers` differ, the dock says the map has changed. */
+  defaultLayers?: readonly string[];
   /** The figures the step's card shows. */
   answers?: readonly string[];
   ask?: typeof askGenie;
@@ -45,7 +47,7 @@ function boxesIn(host: HTMLElement, own: HTMLElement): Box[] {
     .filter((b) => b.right > b.left && b.bottom > b.top);
 }
 
-export function GenieDock({ stepId, request, title, visible, onMap = null, outside = 0, onFly, viewBounds, layers, answers, ask }: GenieDockProps) {
+export function GenieDock({ stepId, request, title, visible, onMap = null, outside = 0, onFly, viewBounds, layers, defaultLayers, answers, ask }: GenieDockProps) {
   const s = useSyncExternalStore(genieDock.subscribe, genieDock.get);
   const open = isOpen(s, stepId, request);
   const root = useRef<HTMLElement>(null);
@@ -159,7 +161,7 @@ export function GenieDock({ stepId, request, title, visible, onMap = null, outsi
             </button>
           </header>
           <div className="genie-body">
-            <GenieConversation stepId={stepId} onMap={onMap} outside={outside} onFly={onFly} viewBounds={viewBounds} layers={layers} answers={answers} ask={ask} />
+            <GenieConversation stepId={stepId} onMap={onMap} outside={outside} onFly={onFly} viewBounds={viewBounds} layers={layers} defaultLayers={defaultLayers} answers={answers} ask={ask} />
           </div>
         </>
       ) : (

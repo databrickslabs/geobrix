@@ -13,12 +13,13 @@ export interface GaugeSource {
  * Where a step gets its dots. The telemetry act reads the Zerobus table every 2 s, so a dot lights when its record
  * lands, over the serving table's history every 15 s, so the gauges that have no reading yet are on the map. Nothing is
  * polled where another act is measuring something
- * (the engine act's burst must not share a warehouse with a poll), or where the gauges layer is off.
+ * (the engine act's burst must not share a warehouse with a poll), or where the gauges layer is off. Where the gauges are added to another step, only the history is read.
  */
-export function gaugePolling(actId: string, layers: string[]): { live?: GaugeSource; history?: GaugeSource } | null {
+export function gaugePolling(actId: string, layers: readonly string[]): { live?: GaugeSource; history?: GaugeSource } | null {
   if (!layers.includes("gauges")) return null;
   if (actId === "telemetry") return { live: { key: "latest_readings", ms: 2000 }, history: { key: "gauges_latest_dots", ms: 15_000 } };
-  return null;
+  // Anywhere else the gauges are on the map because the presenter added them (+ Layers) or the Genie Agent turned them on: the serving table's last readings are enough.
+  return actId === "engines" ? null : { history: { key: "gauges_latest_dots", ms: 15_000 } };
 }
 
 export interface GaugeState {

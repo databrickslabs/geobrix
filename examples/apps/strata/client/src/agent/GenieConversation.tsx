@@ -20,7 +20,7 @@ import { freshPrompts, steerOf, useRecommends, type RecommendsState } from "./re
 import { fitQuestion } from "./fit";
 import { repeatsOffered, type Offered } from "./repeats";
 import { applyShown } from "./shown";
-import { chipQuestions, hasNoQuery, haveGauges, lacksGauges, leaseQuestion, NEEDS_GAUGES_TIP, NO_QUERY, questionOf, rowsNote, startQuestion, statusText, suggestQuestions } from "./questions";
+import { chipQuestions, hasNoQuery, haveGauges, lacksGauges, layerSetKey, leaseQuestion, NEEDS_GAUGES_TIP, NO_QUERY, questionOf, rowsNote, startQuestion, statusText, suggestQuestions } from "./questions";
 import { useRecordedQuestions } from "./useRecordedQuestions";
 
 /** The milliseconds since `since` while it is set, counted each second (the seconds a question has waited); 0 when it is not. */
@@ -63,15 +63,17 @@ export interface GenieConversationProps {
   onFly?: () => void;
   /** The box the camera shows, kept with a question as where it was asked. */
   viewBounds?: () => Bounds | null;
-  /** The layers the step draws: the Suggestions rank the questions by them. */
+  /** The layers on the map: the Suggestions rank the questions by them. */
   layers?: readonly string[];
+  /** The layers the step opens with: where `layers` differ, the map has changed. */
+  defaultLayers?: readonly string[];
   /** The figures the step's card already shows: a question that asks only for them is not suggested. */
   answers?: readonly string[];
   /** A seam for tests. */
   ask?: typeof askGenie;
 }
 
-export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, viewBounds, layers, answers, ask = askGenie }: GenieConversationProps) {
+export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, viewBounds, layers, defaultLayers, answers, ask = askGenie }: GenieConversationProps) {
   const followup = explainers["agent-genie"]?.followup;
   const all = explainers["agent-genie"]?.questions ?? [];
   const scaleTier = hasScaleTier(useScale());
@@ -118,17 +120,22 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
   const step = acts.flatMap((a) => a.steps).find((x) => x.id === stepId);
   const stepLease = step?.aoi_switch ? "both" : step?.lease;
   const steer = steerOf({ answers: step?.answers, lease: stepLease }, layers ?? [], all, stepId === OPEN_ON);
-  const prompts = freshPrompts(layers ?? [], recommends.data, steer);
+  // The layers on the map are the step's own, or they are not: then the ask for ideas and the vetted questions go by the layers now, not by the step's defaults.
+  const mapKey = layerSetKey(layers ?? []);
+  const changed = defaultLayers !== undefined && layers !== undefined && layerSetKey(defaultLayers) !== mapKey;
+  const prompts = freshPrompts(layers ?? [], recommends.data, steer, changed);
   // A fresh idea must be about what the map shows: its layers, its lease (both where the presenter switches it), the full menu on the Genie step.
   // What the step's card already shows is not suggested: a vetted or fresh question that asks only for it is dropped, one that goes beyond it comes last.
   const shownOnly = <T,>(items: readonly T[], textOf: (t: T) => string): T[] => applyShown(items, textOf, restrict ? answers : undefined, figureTable).kept;
-  const recommendsShown: RecommendsState = recommends.status === "ready" ? { status: "ready", data: { ...recommends.data, vetted: shownOnly(recommends.data.vetted, (v) => v.question) } } : recommends;
+  // The vetted questions were checked for the step's own layers: with others on the map, those that still fit the layers on it (the Suggestions' rule) are kept.
+  const fitsMap = (question: string) => !changed || fitQuestion(question, { layers: layers ?? [], lease: stepLease, full: stepId === OPEN_ON }) !== null;
+  const recommendsShown: RecommendsState = recommends.status === "ready" ? { status: "ready", data: { ...recommends.data, vetted: shownOnly(recommends.data.vetted, (v) => v.question).filter((v) => fitsMap(v.question)) } } : recommends;
   // What the dock offers on this step: a fresh idea that repeats a chip, a vetted recommend or the follow-up is not shown (same words and tags as the vetting).
   const offered: Offered = { texts: [...chips.map((q) => q.text), ...(recommendsShown.data?.vetted ?? []).map((v) => v.question), ...(followup ? [followupPrompt] : [])], chips, figures: figureTable };
   const askFresh = () => void genieDock.askFresh(stepId, prompts, ask, (q) => {
     const fitted = fitQuestion(q, { layers: layers ?? [], lease: stepLease, full: stepId === OPEN_ON });
     return fitted !== null && repeatsOffered(fitted, offered) === null ? fitted : null;
-  });
+  }, mapKey);
   const freshShown = { ...s.fresh, questions: s.fresh.stepId === stepId ? shownOnly(s.fresh.questions, (q) => q) : [] };
   const suggestions = suggestQuestions(all, { layers: layers ?? [], restrict, answers, scale: scaleTier, gauges, opener: s.opener, conversation: !!s.conversationId, recorded, general: explainers["agent-genie"]?.general });
   // A box nobody has touched (no draft: nothing typed, no question asked or recalled) shows the start as it is known now: on the Genie step q12 once the scale tier is known and q3 without it,
@@ -149,7 +156,7 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
             <span aria-hidden="true">✦</span> Genie recommends
           </button>
           {s.ideas === "suggest" && <SuggestionsPanel list={suggestions} busy={busy} onAsk={ask1} onRecommends={() => genieDock.showIdeas("genie")} onFresh={() => (genieDock.showIdeas("genie"), askFresh())} />}
-          {s.ideas === "genie" && <RecommendsPanel recommends={recommendsShown} fresh={freshShown} rawFresh={s.fresh.stepId === stepId ? s.fresh.questions.length : 0} askAbout={prompts[0]} stepId={stepId} waited={freshWaited} busy={busy} fallback={suggestions} onAsk={(text) => submit(text)} onAskQuestion={ask1} onFresh={askFresh} />}
+          {s.ideas === "genie" && <RecommendsPanel recommends={recommendsShown} fresh={freshShown} rawFresh={s.fresh.stepId === stepId ? s.fresh.questions.length : 0} askAbout={prompts[0]} stepId={stepId} waited={freshWaited} busy={busy} fallback={suggestions} changed={changed} mapKey={mapKey} onAsk={(text) => submit(text)} onAskQuestion={ask1} onFresh={askFresh} />}
           {chips.map((q) => {
             const noGauges = lacksGauges(q, gauges);
             const off = busy || noGauges || (q.follows !== undefined && !(s.opener === q.follows && s.conversationId));

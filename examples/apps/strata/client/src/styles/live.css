@@ -188,3 +188,8 @@
 .genie-head-chip { margin-right: var(--space-2); }
 .genie-pill-chip { position: absolute; right: 44px; top: 50%; transform: translateY(-50%); }
 .genie-dock[data-state="min"]:has(.genie-pill-chip) .genie-pill { padding-right: 150px; }
+
+/* The dock's ideas when the map is not the step's own: the cue over the list, and the mark on ideas asked for an earlier map. */
+.agent-map-changed, .agent-fresh-stale { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; }
+.agent-fresh-stale { color: var(--text); }
+.agent-ideas[data-stale="1"] { opacity: 0.75; }

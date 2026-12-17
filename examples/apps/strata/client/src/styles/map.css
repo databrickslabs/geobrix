@@ -254,3 +254,36 @@
 .lg-clear:focus-visible, .lg-close:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .app[data-drawing] .map-legend :is(.lg-clear, .lg-close) { pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { .lg-switch i { transition: none; } }
+
+/* + Layers: the button beside "Show all layers" in the legend's head, and the panel it opens (a popover beside the legend, above the dock). */
+.lg-tools { pointer-events: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.lg-add { pointer-events: auto; font: 600 var(--fs-1) var(--font); color: var(--text); background: color-mix(in srgb, var(--panel) 94%, transparent); border: 1px solid var(--border-strong); border-radius: 999px; padding: 2px 10px; cursor: pointer; }
+.lg-add[aria-expanded="true"] { border-color: var(--accent-text); color: var(--accent-text); }
+.lg-add:focus-visible, .lg-panel-close:focus-visible, .lg-panel-row input:focus-visible + .lg-switch { outline: 2px solid var(--focus, var(--accent-text)); outline-offset: 2px; }
+.app[data-drawing] .map-legend .lg-add { pointer-events: none; }
+.lg-group[data-role="added"] { color: var(--accent-text); }
+.lg-panel { position: absolute; z-index: 7; left: calc(var(--space-5) + 300px + var(--space-3)); bottom: calc(var(--space-5) + var(--caption-h, 0px) + var(--space-3)); width: 300px; max-height: min(520px, calc(100% - 96px)); box-sizing: border-box; display: flex; flex-direction: column; border-radius: 12px; border: 1px solid var(--border-strong); background: var(--panel); color: var(--text); box-shadow: 0 14px 40px rgba(0, 0, 0, .35); pointer-events: auto; }
+.app:has(.stage-panel.over-map) .lg-panel { left: auto; right: calc(var(--space-5) + 300px + var(--space-3)); bottom: calc(var(--space-5) + 26px); }
+.lg-panel:focus { outline: none; }
+.lg-panel-head { flex: none; display: flex; align-items: center; justify-content: space-between; padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--border); }
+.lg-panel-title { margin: 0; font: 700 var(--fs-2) var(--font); }
+.lg-panel-close { margin-left: 0; }
+.lg-panel-lead { flex: none; margin: 0; padding: var(--space-2) var(--space-3) 0; color: var(--text-muted); font-size: var(--fs-1); line-height: 1.3; }
+.lg-panel-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: var(--space-2) var(--space-3) var(--space-3); }
+.lg-panel-group { margin: var(--space-2) 0 0; padding: 0; border: 0; border-top: 1px solid var(--border); min-width: 0; }
+.lg-panel-group legend { padding: 0 4px 0 0; color: var(--text-muted); font-size: var(--fs-1); font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+.lg-panel-group ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.lg-panel-row { display: flex; flex-direction: column; padding: 1px 0; font-size: var(--fs-2); }
+.lg-panel-row label { position: relative; display: inline-flex; align-items: center; gap: var(--space-2); cursor: pointer; font-weight: 600; }
+/* The switch is the native control, laid over its whole row and left clear, so a click, a tap and Space all reach it. */
+.lg-panel-row input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; z-index: 1; }
+.lg-panel-row input:disabled + .lg-switch, .lg-panel-row input:disabled ~ .lg-panel-label { opacity: 0.5; }
+.lg-panel-row input:disabled, .lg-panel-row label:has(input:disabled) { cursor: default; }
+.lg-panel-note { padding-left: 34px; color: var(--text-muted); font-size: var(--fs-1); line-height: 1.25; }
+.lg-remove { flex: none; }
+.lg-skip { pointer-events: auto; margin: 0; padding: 2px 10px; max-width: 100%; box-sizing: border-box; border-radius: 8px; border: 1px dashed var(--border-strong); background: color-mix(in srgb, var(--panel) 94%, transparent); color: var(--text); font-size: var(--fs-1); line-height: 1.3; }
+.lg-genie { color: var(--accent-text); border-color: var(--accent-text); }
+/* A layer the Genie Agent has just added: its row pulses twice, then rests. Reduced motion keeps no pulse. */
+@keyframes lg-new-pulse { 0%, 50%, 100% { background: transparent; } 25%, 75% { background: color-mix(in srgb, var(--accent-text) 28%, transparent); } }
+.legend-chip.is-new { border-radius: 6px; animation: lg-new-pulse 1.2s ease-in-out 1; }
+@media (prefers-reduced-motion: reduce) { .legend-chip.is-new { animation: none; } }

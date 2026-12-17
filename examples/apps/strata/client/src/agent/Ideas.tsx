@@ -80,16 +80,27 @@ export interface RecommendsPanelProps {
   busy: boolean;
   /** The curated Suggestions, which stand in while Genie has nothing to recommend. */
   fallback: Suggestions;
+  /** The layers on the map are not the step's own (the legend or + Layers changed them). */
+  changed?: boolean;
+  /** The layers on the map as one name (`layerSetKey`): fresh ideas asked for another set are marked as for the earlier map. */
+  mapKey?: string;
   onAsk: (text: string) => void;
   onAskQuestion: (q: AgentQuestion) => void;
   onFresh: () => void;
 }
 
-export function RecommendsPanel({ recommends, fresh, rawFresh, askAbout, stepId, waited, busy, fallback, onAsk, onAskQuestion, onFresh }: RecommendsPanelProps) {
+/** What the panel says over its list when the map is not the step's own. */
+export const MAP_CHANGED = "The map has changed — ";
+export const STALE_WORDS = "for the earlier map";
+
+export function RecommendsPanel({ recommends, fresh, rawFresh, askAbout, stepId, waited, busy, fallback, changed = false, mapKey, onAsk, onAskQuestion, onFresh }: RecommendsPanelProps) {
   const vetted = recommends.data?.vetted ?? [];
   const mine = fresh.stepId === stepId;
   const asking = mine && fresh.phase === "asking";
   const freshQuestions = mine ? fresh.questions : [];
+  // Ideas asked for another set of layers are shown as they were, marked; asking again is the Refresh, and an ask is never made as the layers change.
+  const forThisMap = mine && (mapKey === undefined || fresh.key === mapKey);
+  const stale = mine && fresh.phase === "done" && freshQuestions.length > 0 && !forThisMap;
   // Nothing checked and nothing fresh: the curated Suggestions stand in, once the read has ended and no ask for ideas is out.
   const standIn = recommends.status === "ready" && vetted.length === 0 && freshQuestions.length === 0 && !asking;
   return (
@@ -113,6 +124,14 @@ export function RecommendsPanel({ recommends, fresh, rawFresh, askAbout, stepId,
           </ul>
         )
       )}
+      {changed && !(forThisMap && fresh.phase === "done") && (
+        <p className="engine-note agent-map-changed" data-map-changed="1">
+          {MAP_CHANGED}
+          <button type="button" className="btn agent-fresh-btn" disabled={busy} data-tip={"Fresh ideas for this map\nAsks Genie about the layers on the map now; it takes about ten seconds"} onClick={onFresh}>
+            <span aria-hidden="true">✦</span> Fresh ideas for this map
+          </button>
+        </p>
+      )}
       <div className="agent-fresh">
         <button type="button" className="btn agent-fresh-btn" data-fresh="1" disabled={busy} data-tip={"Fresh ideas\nAsks Genie now; it takes about ten seconds"} onClick={onFresh}>
           <span aria-hidden="true">✦</span> Fresh ideas
@@ -129,8 +148,16 @@ export function RecommendsPanel({ recommends, fresh, rawFresh, askAbout, stepId,
           </span>
         )}
       </div>
+      {stale && (
+        <p className="engine-note agent-fresh-stale" data-fresh-stale="1">
+          Fresh ideas {STALE_WORDS}{" "}
+          <button type="button" className="btn agent-fresh-btn" disabled={busy} data-tip={"Refresh\nAsks Genie about the layers on the map now"} onClick={onFresh}>
+            <span aria-hidden="true">↻</span> Refresh
+          </button>
+        </p>
+      )}
       {freshQuestions.length > 0 && (
-        <ul className="agent-ideas" aria-label="Fresh ideas">
+        <ul className="agent-ideas" aria-label={stale ? `Fresh ideas ${STALE_WORDS}` : "Fresh ideas"} data-stale={stale ? "1" : undefined}>
           {freshQuestions.map((q) => (
             <li key={q}>
               <button type="button" className="agent-idea" data-fresh-idea="1" disabled={busy} onClick={() => onAsk(q)}>

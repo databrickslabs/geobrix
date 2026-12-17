@@ -12,8 +12,8 @@ import { flyRequests } from "./flyRequests";
 import { mapReset } from "./mapReset";
 import { GenieDock } from "../agent/GenieDock";
 import type { AnswerOnMap } from "./answerStore";
-import { boundsOf } from "./answerPlaces";
-import { fitWanted, placesOutside, resolveOnMap, type OnMap } from "../agent/answerOnMap";
+import { fitBoundsOf } from "./answerPlaces";
+import { placesOutside, resolveOnMap, type OnMap } from "../agent/answerOnMap";
 import { frameOf, pastWindow, WINDOW_NOTE } from "./windowNote";
 import { liveCamera } from "./liveCamera";
 import type { FeatureCard } from "./featureCards";
@@ -24,6 +24,9 @@ import type { ControllerFactory, MapController, Padding } from "./controller";
 import { HoodMark } from "../shell/hood";
 import { legendEntries, photoCovered } from "./legend";
 import { MapLegend } from "./MapLegend";
+import { LayersPanel } from "./LayersPanel";
+import { availableIds, expandAdded, panelGroups, planNeeds, rowLabel, type Found } from "./addable";
+import { layerNeeds, mapLayers } from "./layerChoices";
 import { EngineBadge } from "./EngineBadge";
 import { useFallback } from "./engineState";
 import { telemetry } from "./telemetry";
@@ -64,6 +67,10 @@ export interface MapStageProps {
   context?: string[];
   /** Layers the step draws but opens with switched off (acts.yaml `off`): a new step, or coming back to it, starts with these hidden. */
   off?: string[];
+  /** The step's lease (an id of the data, or `both` where the presenter switches it): a layer that covers the other lease only is not added for the Genie Agent. */
+  stepLease?: string;
+  /** Layers this step cannot read (the gauges, where the engines' burst is measured): offered off, and not added for the Genie Agent. */
+  unavailable?: string[];
   /** The answer of the Genie Agent on the map, one at a time and on every step: resolved here against the layers drawn, into a focus or a temporary layer. */
   answer?: AnswerOnMap | null;
   /** The legend's Clear and ×: the answer leaves the map (the dock keeps it). */
@@ -82,6 +89,11 @@ export interface MapStageProps {
 export const SCRIM_FADE = 0.36;
 /** The closest the camera comes to frame an answer: a single pad is seen with its surroundings, not as a speck on the photo. */
 export const ANSWER_MAX_ZOOM = 14;
+/** How long the camera eases to an answer, and how long after it comes the frame is made (the dock has taken the height the answer gives it by then). */
+export const ANSWER_EASE_MS = 800;
+export const ANSWER_FRAME_DELAY_MS = 120;
+/** How long the row of a layer the Genie Agent has just added pulses in the legend. */
+export const FRESH_MS = 1500;
 /** What the legend says of the temporary layer over lifted ground: the deck that draws it is off there (controller.ts applyTerrain). */
 export const TERRAIN_ANSWER_NOTE = "Not drawn over the 3D terrain: the places show on the flat map.";
 
@@ -112,27 +124,44 @@ export function framePadding(el: Element | null, o: { dock?: boolean } = {}): Pa
   return { top: margin, right: margin, bottom, left };
 }
 
+const NO_IDS: string[] = [];
+
 const realController: ControllerFactory = (container, initial) => import("./controller").then((m) => m.createMapController(container, initial));
 
 /**
  * The map under every step. It loads the layers a step names, and applies them only if that step is still the
  * current one when the load finishes: the presenter can step past a slow load, and its layers never land.
  */
-export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark", basemap = "gray", requestId, loader, wellsAoi, gauges = null, visible, dimmed, callout, layerSwitch, outlineOnly, story, context, quiet, off, answer = null, onClearAnswer, dock, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
+export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark", basemap = "gray", requestId, loader, wellsAoi, gauges = null, visible, dimmed, callout, layerSwitch, outlineOnly, story, context, quiet, off, stepLease, unavailable = NO_IDS, answer = null, onClearAnswer, dock, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
   const host = useRef<HTMLDivElement>(null);
   const [controller, setController] = useState<MapController | null>(null);
   const [applied, setApplied] = useState<LayerState | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   // The layers the step shows, and those its switch can show: all are on the map, and the controls choose which are seen.
-  const allLayers = useMemo(() => [...new Set([...layers, ...(layerSwitch ? switchLayers(layerSwitch) : [])])], [layers.join(","), layerSwitch]); // eslint-disable-line react-hooks/exhaustive-deps
-  const layersKey = allLayers.join(",");
+  const baseLayers = useMemo(() => [...new Set([...layers, ...(layerSwitch ? switchLayers(layerSwitch) : [])])], [layers.join(","), layerSwitch]); // eslint-disable-line react-hooks/exhaustive-deps
+  const baseKey = baseLayers.join(",");
   // The layers switched off in the legend, for this step: a new step opens in its own default (all on, but for the layers it names in `off`), so Back never reopens a half-hidden map.
   // The default is read in the render that has the new step (no effect lags behind it), so the map is told what is off in the same commit as it is told what to draw.
+  // The step is named by its own layers, not by what has been added to it: adding a layer is not a new step.
   const stepOff = off ?? [];
-  const stepKey = `${layersKey}|${requestId}|${stepOff.join(",")}`;
+  const stepKey = `${baseKey}|${requestId}|${stepOff.join(",")}`;
   const [hiddenState, setHiddenState] = useState<{ key: string; ids: string[] }>(() => ({ key: stepKey, ids: stepOff }));
   const hidden = hiddenState.key === stepKey ? hiddenState.ids : stepOff;
   const setHidden = (next: (h: string[]) => string[]) => setHiddenState((prev) => ({ key: stepKey, ids: next(prev.key === stepKey ? prev.ids : stepOff) }));
+  // The layers the presenter added with + Layers, for this step only: the next step opens with its own, and Reset map takes them off.
+  // `genie` is the part of them the Genie Agent turned on for its question (the legend says so).
+  const [addedState, setAddedState] = useState<{ key: string; ids: string[]; genie: string[] }>(() => ({ key: stepKey, ids: NO_IDS, genie: NO_IDS }));
+  const added = addedState.key === stepKey ? addedState.ids : NO_IDS;
+  const addedByGenie = addedState.key === stepKey ? addedState.genie : NO_IDS;
+  const setAdded = (next: (a: string[]) => string[]) => setAddedState((prev) => ({ key: stepKey, ids: next(prev.key === stepKey ? prev.ids : NO_IDS), genie: prev.key === stepKey ? prev.genie : NO_IDS }));
+  const addedKey = added.join(",");
+  // The rows of the layers the Genie Agent has just added pulse for a moment.
+  const [fresh, setFresh] = useState<string[]>(NO_IDS);
+  const freshTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(freshTimer.current), []);
+  const addedLayers = useMemo(() => expandAdded(added), [addedKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const allLayers = useMemo(() => [...new Set([...baseLayers, ...addedLayers])], [baseKey, addedLayers.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
+  const layersKey = allLayers.join(",");
   // "Clear cache" changes the epoch: the layers are loaded again (the loader has dropped what it held), and the tile sources reload their tiles.
   const epoch = useSyncExternalStore(cacheEpoch.subscribe, cacheEpoch.get);
   const viewRef = useRef(view);
@@ -198,8 +227,8 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
   // The basemap under every layer: gray is the canvas of the theme, imagery and topo are the presenter's choice; a step with the NAIP photo has the Esri photo under it.
   // With the imagery switched off the photo goes with it: the theme's gray canvas shows (the footer's Basemap select still chooses).
   const imageryOff = hidden.includes("imagery");
-  const photoUnder = basemap === "gray" && underPhoto(basemap, layers) === "imagery" && !imageryOff;
-  const basemapId = resolveBasemap(imageryOff ? basemap : underPhoto(basemap, layers), theme);
+  const photoUnder = basemap === "gray" && underPhoto(basemap, allLayers) === "imagery" && !imageryOff;
+  const basemapId = resolveBasemap(imageryOff ? basemap : underPhoto(basemap, allLayers), theme);
   useEffect(() => {
     controller?.setBasemap?.(basemapId);
   }, [controller, basemapId]);
@@ -331,17 +360,32 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
     seenReset.current = reset.n;
     setHiddenState({ key: stepKey, ids: stepOff });
     setChoice(startChoice());
-    if (reset.camera) controller?.moveTo(viewRef.current, reducedMotion() || !visibleRef.current, framePadding(host.current));
+    // The dock's Reset map puts the step back as it opens, so the layers added to it go; the legend's Clear takes the answer off and leaves them.
+    if (reset.camera) {
+      setAddedState({ key: stepKey, ids: NO_IDS, genie: NO_IDS });
+      setNeedNote(null);
+      controller?.moveTo(viewRef.current, reducedMotion() || !visibleRef.current, framePadding(host.current));
+    }
   }, [reset.n]); // eslint-disable-line react-hooks/exhaustive-deps
   const selected = layerSwitch ? layersOf(layerSwitch, choice.option, choice.year) : [];
-  const switchOff = layerSwitch ? switchLayers(layerSwitch).filter((l) => !selected.includes(l)) : [];
+  // The choices of the step's switch that are not picked are off the map, unless the panel added them: an added layer is on.
+  const stepSwitchOff = layerSwitch ? switchLayers(layerSwitch).filter((l) => !selected.includes(l)) : [];
+  const switchOff = stepSwitchOff.filter((l) => !addedLayers.includes(l));
 
   // The answer of the Genie Agent, sorted when it came and resolved here against the layers drawn now: those the step loaded, less the ones the legend or
   // the switch has off. A focus whose layer leaves is drawn as the temporary layer, and comes back with its layer, with no new question.
   // What the dock's Suggestions go by: the layers of the step that are shown now, not those the legend or the switch has off.
   const shownLayers = useMemo(() => allLayers.filter((id) => !hidden.includes(id) && !switchOff.includes(id)), [layersKey, hidden.join(","), switchOff.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The layers the step opens with: its own, less its `off` and the choices of its switch that are not the first: the dock says the map has changed when they differ.
+  const startSwitch = layerSwitch ? layersOf(layerSwitch, layerSwitch.start.option, layerSwitch.start.year) : [];
+  const defaultShown = useMemo(
+    () => baseLayers.filter((id) => !stepOff.includes(id) && !(layerSwitch && switchLayers(layerSwitch).includes(id) && !startSwitch.includes(id))),
+    [baseKey, stepOff.join(","), layerSwitch], // eslint-disable-line react-hooks/exhaustive-deps
+  );
   const drawnKey = (applied?.ids ?? []).filter((id) => !hidden.includes(id) && !switchOff.includes(id)).join(",");
-  const onMap: OnMap = useMemo(() => resolveOnMap(answer?.sorted ?? null, drawnKey ? drawnKey.split(",") : []), [answer, drawnKey]);
+  // A layer that tells its features apart only from a closer zoom is a focus only from there; farther out the answer's own places are drawn. Read at whole zooms.
+  const focusZoom = Math.floor(zoomNow);
+  const onMap: OnMap = useMemo(() => resolveOnMap(answer?.sorted ?? null, drawnKey ? drawnKey.split(",") : [], focusZoom), [answer, drawnKey, focusZoom]);
   const answerPlaces = onMap.temporary;
   useEffect(() => {
     controller?.setAnswer?.(answerPlaces);
@@ -354,26 +398,29 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
   // What the camera frames for the answer: the places of the focused rows (a dot for each well), else those of the temporary layer.
   const answerFeatures = onMap.focus?.features.length ? onMap.focus.features : (onMap.temporary?.features ?? []);
   const frameAnswer = () => {
-    const b = boundsOf(answerFeatures.map((f) => f.geometry));
-    if (!controller || !b) return;
-    const [w, s, e, n] = b;
-    // One place, or places on one spot, have no extent: a box of about a kilometre keeps the zoom where the ground reads.
-    const pad = Math.max(0, 0.01 - (e - w) / 2, 0.01 - (n - s) / 2);
-    const bounds: [number, number, number, number] = [w - pad, s - pad, e + pad, n + pad];
+    const bounds = fitBoundsOf(answerFeatures);
+    if (!controller || !bounds) return;
+    const [w, s, e, n] = bounds;
     // More room above (the engine badge) and below (the legend) than the usual margin: a place at the edge of the frame is not under either. With the dock open its
     // room already holds the frame clear of it, so only the pill's room (the margin and the legend) is raised.
     const room = framePadding(host.current, { dock: true });
-    controller.moveTo({ center: [(w + e) / 2, (s + n) / 2], zoom: 10, fit: { bounds, maxZoom: ANSWER_MAX_ZOOM } }, reducedMotion() || !visibleRef.current, { ...room, top: room.top + 48, bottom: Math.max(room.bottom, 28 + 72) });
+    // An ease in place: the camera keeps its angle and takes ANSWER_EASE_MS; a single place stops at ANSWER_MAX_ZOOM.
+    controller.moveTo({ center: [(w + e) / 2, (s + n) / 2], zoom: 10, ease: { ms: ANSWER_EASE_MS }, fit: { bounds, maxZoom: ANSWER_MAX_ZOOM } }, reducedMotion() || !visibleRef.current, { ...room, top: room.top + 48, bottom: Math.max(room.bottom, 28 + 72) });
   };
   const framed = useRef(0);
+  const frameLater = useRef<number | undefined>(undefined);
   useEffect(() => {
     if (!controller || !answer || answer.n === framed.current) return;
     framed.current = answer.n;
-    // Framed as it comes, and only when some of its places lie outside the view: a focus whose features are all in view keeps the camera.
-    if (fitWanted(answerFeatures, controller.viewBounds?.(framePadding(host.current, { dock: true })) ?? null)) frameAnswer();
+    // Every answer with places is fitted as it comes (a recall of an earlier one too), in the room above the open dock. The dock takes its height from the answer after this
+    // render, so the frame is made once it has settled.
+    if (answerFeatures.length === 0) return;
+    window.clearTimeout(frameLater.current);
+    frameLater.current = window.setTimeout(frameAnswer, ANSWER_FRAME_DELAY_MS);
     // The frame follows a new answer (its number), not a layer change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [controller, answer]);
+  useEffect(() => () => window.clearTimeout(frameLater.current), []);
   // The places of the temporary layer outside the view now: the dock offers to fly to them. Read again as the camera moves (the live camera re-renders this).
   // The view is what the presenter sees: what the open dock covers is outside it.
   const outside = onMap.temporary && controller?.viewBounds ? placesOutside(onMap.temporary.features, controller.viewBounds(framePadding(host.current, { dock: true }))) : 0;
@@ -381,6 +428,8 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
   const covered = !!applied && photoCovered(allLayers.filter((id) => !switchOff.includes(id)), applied.tilesets);
   // The answer is listed only while it is on the map (below), though the step names it as its story.
   const listed = [...allLayers.filter((id) => id !== "answer" && !switchOff.includes(id) && !(covered && (id === "imagery" || id === "imagery_aoi_s"))).flatMap((id) => (id === "viewshed" && applied?.viewshed ? [id, "viewshed_pad"] : [id])), ...(answerPlaces ? ["answer"] : [])];
+  // The layers the legend groups as Added: what the panel put on the map, and the pad that is drawn with an added viewshed.
+  const addedRoles = [...addedLayers, ...(added.includes("viewshed") ? ["viewshed_pad"] : [])];
   const entries = useMemo(
     () =>
       applied
@@ -392,6 +441,9 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
             outlineOnly,
             story,
             context,
+            added: addedRoles,
+            addedByGenie,
+            fresh,
             answerShapes: answerPlaces?.shapes,
             focus: onMap.focus ? { layer: onMap.focus.layer, n: onMap.focus.ids.length, of: onMap.focus.of } : undefined,
             answerNote: answerPlaces && applied.ids.includes("terrain") ? TERRAIN_ANSWER_NOTE : undefined,
@@ -399,8 +451,68 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
           })
         : [],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [applied, listed.join(","), theme, zoomNow, hidden, (outlineOnly ?? []).join(","), (story ?? []).join(","), (context ?? []).join(","), answerPlaces?.shapes.join(","), onMap.focus?.layer, onMap.focus?.ids.length, onMap.focus?.of],
+    [applied, listed.join(","), addedRoles.join(","), addedByGenie.join(","), fresh.join(","), theme, zoomNow, hidden, (outlineOnly ?? []).join(","), (story ?? []).join(","), (context ?? []).join(","), answerPlaces?.shapes.join(","), onMap.focus?.layer, onMap.focus?.ids.length, onMap.focus?.of],
   );
+  // + Layers: the panel lists every layer the map can draw. The step's own are the legend's switches (the hidden state); the others are added for this step.
+  const [panelOpen, setPanelOpen] = useState(false);
+  const addButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => setPanelOpen(false), [requestId, visible]);
+  const [found, setFound] = useState<{ epoch: unknown; tilesets: Record<string, unknown>; data: Found } | null>(null);
+  useEffect(() => {
+    if (!panelOpen || !loader.tilesets || (found && found.epoch === epoch)) return;
+    let live = true;
+    const get = <T,>(p: Promise<T>): Promise<T | undefined> => p.catch(() => undefined);
+    void Promise.all([loader.tilesets(), get(loader.load(["screening"])), get(loader.load(["counties"])), get(loader.load(["emit_assets"]))]).then(([tilesets, cells, counties, assets]) => {
+      if (live) setFound({ epoch, tilesets, data: { cells: cells?.cells, scaleChange: counties?.scaleChange, plumeAssets: assets?.plumeAssets } });
+    }).catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [panelOpen, loader, epoch]); // eslint-disable-line react-hooks/exhaustive-deps
+  const own = baseLayers.filter((id) => !stepSwitchOff.includes(id));
+  const groups = panelGroups({ own, hidden, added, available: found ? availableIds(found.tilesets, found.data) : null, terrain: allLayers.includes("terrain"), unavailable });
+  const drop = (id: string) => {
+    setAddedState((prev) => ({ key: stepKey, ids: (prev.key === stepKey ? prev.ids : NO_IDS).filter((x) => x !== id), genie: (prev.key === stepKey ? prev.genie : NO_IDS).filter((x) => x !== id) }));
+    setHidden((h) => h.filter((x) => x !== id));
+  };
+  const choose = (id: string) => {
+    if (own.includes(id)) setHidden((h) => (h.includes(id) ? h.filter((x) => x !== id) : [...h, id]));
+    else if (!added.includes(id)) setAdded((a) => [...a, id]);
+    else if (hidden.includes(id)) setHidden((h) => h.filter((x) => x !== id));
+    else drop(id);
+  };
+  // The Genie Agent's question or answer needs layers: switch back on the ones on the map that are off, add the others, and say what cannot be drawn here.
+  const need = useSyncExternalStore(layerNeeds.subscribe, layerNeeds.get);
+  const seenNeed = useRef(need.n);
+  const [needNote, setNeedNote] = useState<{ key: string; text: string } | null>(null);
+  useEffect(() => {
+    if (need.n === seenNeed.current) return;
+    seenNeed.current = need.n;
+    if (!visible) return;
+    const plan = planNeeds({ tags: need.tags, layers: need.layers, own, added, hidden, lease: stepLease, terrain: allLayers.includes("terrain"), unavailable, zoom: zoomNow });
+    if (plan.show.length > 0) setHidden((h) => h.filter((x) => !plan.show.includes(x)));
+    if (plan.add.length > 0) {
+      setFresh(plan.add);
+      window.clearTimeout(freshTimer.current);
+      freshTimer.current = window.setTimeout(() => setFresh(NO_IDS), FRESH_MS);
+      setAddedState((prev) => {
+        const ids = prev.key === stepKey ? prev.ids : NO_IDS;
+        const genie = prev.key === stepKey ? prev.genie : NO_IDS;
+        const fresh = plan.add.filter((x) => !ids.includes(x));
+        return { key: stepKey, ids: [...ids, ...fresh], genie: [...genie, ...fresh] };
+      });
+    }
+    setNeedNote(plan.skipped.length > 0 ? { key: stepKey, text: `The question needs ${plan.skipped.map((k) => rowLabel(k.id).toLowerCase()).join(" and ")}: ${plan.skipped[0].why.charAt(0).toLowerCase()}${plan.skipped[0].why.slice(1)}.` } : null);
+  }, [need.n]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The page reads what is added to know what is on the map (the gauges are read only where they are drawn).
+  useEffect(() => {
+    mapLayers.set(addedLayers);
+    return () => mapLayers.set([]);
+  }, [addedKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const closePanel = () => {
+    setPanelOpen(false);
+    addButton.current?.focus();
+  };
   const styleIdsOf = (ids: string[]) => ids.flatMap((id) => (LAYER_DEFS[id] ? (styleLayers(LAYER_DEFS[id], theme) as unknown as { id: string }[]).map((l) => l.id) : []));
   const offKey = [...entries.filter((e) => e.hidden).flatMap((e) => [...e.styleIds, ...e.drawn]), ...styleIdsOf(switchOff), ...styleIdsOf(outlineOnly ?? []).filter((id) => /-fill$/.test(id))].join(",");
   useEffect(() => {
@@ -444,7 +556,12 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
           <BandSwitch sw={layerSwitch} choice={choice} present={(l) => !!(LAYER_DEFS[l]?.tileset && applied.tilesets[LAYER_DEFS[l].tileset as string])} onChoice={setChoice} />
         </div>
       )}
-      <MapLegend entries={entries} tileSource={tileSource} foot={photoUnder && !covered ? PHOTO_BASEMAP_LABEL : undefined} collapsed={collapsed} onCollapse={collapse} onReset={() => setHidden(() => [])} onClear={onClearAnswer} onToggle={(id) => setHidden((h) => (h.includes(id) ? h.filter((x) => x !== id) : [...h, id]))} />
+      <MapLegend entries={entries} tileSource={tileSource} foot={photoUnder && !covered ? PHOTO_BASEMAP_LABEL : undefined} collapsed={collapsed} onCollapse={collapse} onReset={() => setHidden(() => [])} onClear={onClearAnswer} onToggle={(id) => setHidden((h) => (h.includes(id) ? h.filter((x) => x !== id) : [...h, id]))} added={added.length} note={needNote?.key === stepKey ? needNote.text : undefined} onRemove={drop} layersOpen={panelOpen} onLayers={() => (panelOpen ? closePanel() : setPanelOpen(true))} addRef={addButton} />
+      {panelOpen && (
+        <AboveCards>
+          <LayersPanel groups={groups} checking={!!loader.tilesets && !found} onChoose={choose} onClose={closePanel} />
+        </AboveCards>
+      )}
       {visible && <EngineBadge source={tileSource} onSwitch={onTileSource} onRetry={(ids, tiles) => controller?.retryTiles?.(ids, tiles)} />}
       {past && (
         <p className="map-window-note" role="note" data-window-note>
@@ -454,7 +571,7 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
       {swipe && <SwipeHandle split={split} onSplit={setSplit} older={flights.older} newer={flights.newer} />}
       {dock && (
         <AboveCards>
-          <GenieDock {...dock} layers={shownLayers} visible={visible} onMap={answer ? onMap : null} outside={outside} onFly={frameAnswer} viewBounds={() => controller?.viewBounds?.() ?? null} />
+          <GenieDock {...dock} layers={shownLayers} defaultLayers={defaultShown} visible={visible} onMap={answer ? onMap : null} outside={outside} onFly={frameAnswer} viewBounds={() => controller?.viewBounds?.() ?? null} />
         </AboveCards>
       )}
       {loadError && import.meta.env.DEV && <p className="map-error" role="alert">{loadError}</p>}

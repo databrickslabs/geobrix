@@ -3,6 +3,7 @@
 // are coloured by the pipeline (slope, the viewshed, the hillshade).
 import { BAND_LABELS, bandOf } from "../panels/format";
 import type { TilesetInfo } from "../shared";
+import { ADDABLE } from "./addable";
 import { COUNTY_STYLE, DATA_LEGEND, DRAWN_PARTS, GAUGE_CLASSES, LAYER_DEFS, LAYER_LABELS, PALETTE, LEGEND_CLASSES, LEGEND_NOTES, LEGEND_PARTS, LEGEND_SKIP, LOD_LAYERS, RASTER_LEGEND, ROADS_MINZOOM, screeningRamp, styleLayers, type LayerDef, type MapTheme } from "./layers";
 
 export type Swatch =
@@ -39,11 +40,17 @@ export interface LegendEntry {
   role?: LayerRole;
   /** The Genie Agent's answer focuses this layer: how many ids it names, of how many rows. */
   focus?: { n: number; of: number };
+  /** The layer was added with + Layers: its × takes it off the map. */
+  removable?: boolean;
+  /** The Genie Agent turned it on for its question. */
+  by?: "genie";
+  /** It was added a moment ago: the row pulses once. */
+  fresh?: boolean;
   /** The entry can be closed (the Genie Agent's temporary layer): its × takes the answer off the map. */
   closable?: boolean;
 }
 
-export type LayerRole = "agent" | "story" | "support" | "context";
+export type LayerRole = "agent" | "story" | "support" | "context" | "added";
 
 const COLOR = /^(#[0-9a-f]{3,8}|rgba?\([^)]*\))$/i;
 
@@ -206,6 +213,12 @@ export interface LegendOptions {
   story?: string[];
   /** The layers that are the ground the step stands on (acts.yaml `context`); a layer in neither list supports the point. */
   context?: string[];
+  /** The layers the + Layers panel put on the map (and the pad that comes with an added viewshed): their own group, last. */
+  added?: readonly string[];
+  /** Of those, the layers the Genie Agent added for its question. */
+  addedByGenie?: readonly string[];
+  /** The layers added a moment ago (the Genie Agent's, just now): their rows pulse. */
+  fresh?: readonly string[];
   /** What the Agent's answer draws on the map (`answer` layer): its dots and its outlined areas each have a symbol. */
   answerShapes?: readonly ("point" | "outline")[];
   /** The layer the Genie Agent's answer focuses, with how many ids of how many rows. */
@@ -214,7 +227,7 @@ export interface LegendOptions {
   answerNote?: string;
 }
 
-const RANK: Record<LayerRole, number> = { agent: -1, story: 0, support: 1, context: 2 };
+const RANK: Record<LayerRole, number> = { agent: -1, story: 0, support: 1, context: 2, added: 3 };
 
 /** The legend of the layers a step names: one entry for each, top of the stack first, with the symbology the style draws at this zoom. */
 export function legendEntries(ids: string[], o: LegendOptions): LegendEntry[] {
@@ -257,11 +270,14 @@ export function legendEntries(ids: string[], o: LegendOptions): LegendEntry[] {
       hidden: (o.hidden ?? []).includes(id),
       drawn,
       // The Genie Agent's temporary layer is its own group, whatever the step makes its point.
-      role: id === "answer" ? "agent" : o.story?.length ? (o.story.includes(id) ? "story" : (o.context ?? []).includes(id) ? "context" : "support") : undefined,
+      role: id === "answer" ? "agent" : (o.added ?? []).includes(id) ? "added" : o.story?.length ? (o.story.includes(id) ? "story" : (o.context ?? []).includes(id) ? "context" : "support") : undefined,
       ...(o.focus?.layer === id ? { focus: { n: o.focus.n, of: o.focus.of } } : {}),
       ...(id === "answer" ? { closable: true } : {}),
+      ...((o.added ?? []).includes(id) && ADDABLE.some((l) => l.id === id) ? { removable: true } : {}),
+      ...((o.addedByGenie ?? []).includes(id) ? { by: "genie" as const } : {}),
+      ...((o.fresh ?? []).includes(id) ? { fresh: true } : {}),
     });
   }
-  // Within a role (or with no roles) the top of the stack comes first.
-  return entries.sort((a, b) => (a.role && b.role && a.role !== b.role ? RANK[a.role] - RANK[b.role] : LAYER_DEFS[b.id].order - LAYER_DEFS[a.id].order));
+  // Within a role (or with no roles) the top of the stack comes first; what was added comes last, in a group of its own, whether or not the step has roles.
+  return entries.sort((a, b) => ((a.role === "added") !== (b.role === "added") ? (a.role === "added" ? 1 : -1) : a.role && b.role && a.role !== b.role ? RANK[a.role] - RANK[b.role] : LAYER_DEFS[b.id].order - LAYER_DEFS[a.id].order));
 }

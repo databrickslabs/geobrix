@@ -13,6 +13,8 @@ import { wktRings } from "../../../server/aoiGeometry";
 export interface LayerLoader {
   /** `aoiWkt` is the area the wells layer asks for (the hero area when left out). */
   load(ids: string[], aoiWkt?: string): Promise<LayerState>;
+  /** The tilesets the Volume holds, all of them: the + Layers panel offers those whose archive is there. A loader without it offers every layer. */
+  tilesets?(): Promise<Record<string, TilesetInfo>>;
 }
 
 export const HERO_AOI_WKT: string = hero.wkt;
@@ -309,6 +311,7 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
   }
 
   return {
+    tilesets: () => infos(),
     load(ids, aoiWkt = HERO_AOI_WKT) {
       const defs = resolveLayers(ids);
       // The wells depend on the area, so a layer set with them is kept per area.

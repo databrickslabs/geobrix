@@ -219,6 +219,7 @@ describe("every cache of the page is registered", () => {
    * what it holds is not one. A new file that keeps something fails here until it is listed.
    */
   const CLASSIFIED: Record<string, string[] | string> = {
+    "agent/genieDockStore.ts": "the dock's conversation and the ideas Genie suggested for each map (step and layers), kept for the session: what the presenter asked, not fetched data",
     "agent/recommends.ts": ["genie.recommends"],
     "agent/questions.ts": "the count of layers for the header of the Suggestions, built inside one call and dropped",
     "aoi.ts": "viewCache is the identity of a step's camera, not data: clearing it would restart the camera of the step in view",

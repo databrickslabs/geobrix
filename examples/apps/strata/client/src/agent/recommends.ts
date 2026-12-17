@@ -116,8 +116,11 @@ export function recommendAltPrompt(titles: readonly string[], area: string = DEF
 /**
  * The asks for fresh ideas, in turn, the second only when no idea of the first fits the map: the step's own words (the pre-show's, steered, where it asked) and the same
  * in other words. Genie's suggestions vary from ask to ask, and it gives none to some maps of rasters in the first wording, so a single ask is not enough; no more than two.
+ * `changed`: the layers on the map are not the step's own, so the words are made from them.
  */
-export function freshPrompts(layers: readonly string[], d: Pick<Recommends, "prompt" | "titles" | "area"> | null, steer?: Steer): string[] {
+export function freshPrompts(layers: readonly string[], d: Pick<Recommends, "prompt" | "titles" | "area"> | null, steer?: Steer, changed = false): string[] {
+  // With the layers on the map not the step's own, the pre-show's prompt and titles are about another map: the ask is made of the layers now, in the step's area.
+  if (changed) d = d ? { prompt: null, titles: [], area: d.area } : null;
   const titles = d && d.titles.length > 0 ? d.titles : titlesOf(layers.filter((l) => l !== "answer"));
   const area = d?.area ?? DEFAULT_AREA;
   const primary = d?.prompt ?? recommendPrompt(titles, area, steer);

@@ -37,7 +37,7 @@ ARTIFACTS=$(cat <<'EOF'
 com/fasterxml/jackson/core/jackson-annotations/2.18.3/jackson-annotations-2.18.3.pom|b9c98ba9e29ea61b693d4c8c801968feaae220b2b2002364a7bcec524998384b|0f752e188ec3c8f0a3bd6060b67243750d01eda3adc9fbfa7c3c114f784eae5e
 com/fasterxml/jackson/core/jackson-core/2.18.3/jackson-core-2.18.3.pom|37dc6b8f6391a4709ac215ca98fa2341c6dd65613c2277d96a4fd82a2f50e3c9|81f47a9b1d9b40d6679888ea23f42b076f79c923f0a31ad27bde68faa3429851
 com/fasterxml/jackson/core/jackson-databind/2.18.3/jackson-databind-2.18.3.pom|e58f48ac14e4dbd48595d69e20bad35019ec1281514ef7ef155e18072ada617f|da0ea4a494ed5368e3e5579fffe677ba2208faf82f88df890169bfa08817c7b3
-net/alchim31/maven/scala-maven-plugin/4.9.9/scala-maven-plugin-4.9.9.pom|6fc2ece5857f70bcb3fc08a41c5a9f6dcb23c359cab649a48a838b7948a72ed5|b8e4a5cbb07e2492ff72f2d8c0b00a05749082ee49d70e2fd7622de261191e2e
+net/alchim31/maven/scala-maven-plugin/4.10.2/scala-maven-plugin-4.10.2.pom|2d5dc166de593c53db17fbb0bcd9210e0bf6eb56492ae61f7a6408d6fa55916d|169b36e394803b95e2c4c138a41ae88355f13e2df4be802d471620011889f11b
 org/iq80/snappy/snappy/0.4/snappy-0.4.pom|a709ce17111e4149d9b79a5295644e0cd5a8355aec4b2ef4c0436aba7b25d08a|1dcdccaf5d6eb766e4daa9b9a386fa697594ede0f5e273062813aea534e13bc6
 javax/servlet/javax.servlet-api/3.1.0/javax.servlet-api-3.1.0.pom|b31109e22ea3f2df1ad7955432e718a35def50ae6c19698034afa8a0cf9e9069|c7130f17422295faabf1885daa6f1c8a1a8c05d6a573c512148119f2a4aa42f3
 EOF

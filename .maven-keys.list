@@ -497,7 +497,6 @@ junit:junit:pom:3.8.2                                                           
 junit:junit:pom:4.13.2                                                                     = noSig
 log4j:log4j:jar:1.2.12                                                                     = noSig
 log4j:log4j:pom:1.2.12                                                                     = noSig
-net.alchim31.maven:scala-maven-plugin:jar:4.9.9                                            = noSig
 net.openhft:zero-allocation-hashing:jar:0.16                                               = noSig
 net.openhft:zero-allocation-hashing:pom:0.16                                               = noSig
 org.apache-extras.beanshell:bsh:jar:2.0b6                                                  = noSig
@@ -1215,10 +1214,15 @@ org.codehaus.mojo:build-helper-maven-plugin:pom:3.9.0                           
 #
 # Versions are pinned at the exact artifact:packaging:version level so
 # future releases inherit strict verification rather than the override.
+#
+# scala-maven-plugin moved from 4.9.9 to 4.10.2: the 4.10.2 .pom fails the same way
+# through db-maven (its .jar verifies OK), so the override moved with the version. The
+# Maven Central bytes (via maven-proxy.dev.databricks.com) verify with gpg as a Good
+# signature from 0x8A7F1608CFBFFBB4F49B6FFFE71E012811DEC588; pom sha256 2d5dc166...5916d.
 
 com.fasterxml.jackson.core:jackson-annotations:pom:2.18.3                                  = badSig
 com.fasterxml.jackson.core:jackson-core:pom:2.18.3                                         = badSig
 com.fasterxml.jackson.core:jackson-databind:pom:2.18.3                                     = badSig
 javax.servlet:javax.servlet-api:pom:3.1.0                                                  = badSig
-net.alchim31.maven:scala-maven-plugin:pom:4.9.9                                            = badSig
+net.alchim31.maven:scala-maven-plugin:pom:4.10.2                                           = badSig
 org.iq80.snappy:snappy:pom:0.4                                                             = badSig

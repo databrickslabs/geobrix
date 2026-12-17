@@ -187,7 +187,10 @@ describe("the drawer", () => {
   });
 
   test("each card shows the DDL or the signature of its table, from the generated file, and says the numbers the file has", () => {
-    for (const d of [...cards("eng-serving"), ...cards("architecture-serving")]) {
+    // A card's follow-up entry (no headline) is a second snippet of the same part: the call that invokes assets_near on Lakehouse//RT.
+    const follow = [...cards("eng-serving"), ...cards("architecture-serving")].filter((d) => !d.headline);
+    expect(follow.map((d) => `${d.target} ${d.file} ${d.start}`)).toEqual(Array(2).fill("schema-fn-assets_near examples/apps/strata/server/routes/engines.ts strata:snippet lookup-sql"));
+    for (const d of [...cards("eng-serving"), ...cards("architecture-serving")].filter((x) => x.headline)) {
       expect(d.file).toBe("examples/apps/strata/content/serving_ddl.sql");
       const m = /^snippet \[([\w-]+)\]$/.exec(d.start!);
       expect(m, d.target).toBeTruthy();

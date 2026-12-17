@@ -626,7 +626,7 @@ architecture-serving:
   lead: One governed copy of the tables, prepared once by the pipeline. Each engine can serve on its own; the cards show what Strata sends to each.
   hood:
     headline: "Tables and functions by engine"
-    sentence: "Each engine serves on its own; Strata sends lookups to Lakehouse//RT, reports to a warehouse, saved areas to Lakebase."
+    sentence: "Lookups go to Lakehouse//RT, which runs Unity Catalog functions too: assets_near answers a click in one call."
     side: databricks
     icon: engines
     facts: [{ v: "3", l: "engines" }, { v: "9", l: "functions" }, { v: "5", l: "Postgres tables" }]

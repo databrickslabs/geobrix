@@ -290,8 +290,7 @@ const BEFORE = {
   "agent-genie": async (page) => {
     await dockToRight(page);
     await page.locator('button[data-question="q1"]').click();
-    await page.locator('.agent[data-state="done"]').waitFor({ timeout: 60_000 });
-    await page.waitForFunction(() => ["data-answer-places", "data-focus"].some((a) => (document.querySelector(".map-surface")?.getAttribute(a) ?? "") !== ""));
+    await answerComplete(page);
     await still(page);
   },
   "tel-replay": async (page) => {
@@ -322,6 +321,28 @@ const BEFORE = {
     await still(page);
   },
 };
+/**
+ * The Agent's answer is whole before it is kept: the camera has stopped and its tiles are in (every source on the map, the added layers included), the fit has settled (the answer's
+ * extent is the same over three reads), the pulse is over, no legend row is still building, the layers the question turned on are listed, and the dock holds the answer.
+ */
+async function answerComplete(page) {
+  await page.waitForFunction(() => document.querySelector('.agent[data-state="done"]') !== null && (document.querySelector(".map-surface")?.getAttribute("data-answer-places") ?? "") !== "", undefined, { timeout: 60_000 });
+  let last = "";
+  for (let stable = 0; stable < 3; ) {
+    await page.waitForFunction(() => !!window.__strataMap && !window.__strataMap.isMoving() && window.__strataMap.areTilesLoaded(), undefined, { timeout: 60_000 });
+    const now = await page.evaluate(() => {
+      const el = document.querySelector(".map-surface");
+      const m = window.__strataMap;
+      const c = m.getCenter();
+      return [el?.getAttribute("data-answer-bounds"), el?.getAttribute("data-pulse") ?? "", m.getZoom().toFixed(3), c.lng.toFixed(5), c.lat.toFixed(5), document.querySelectorAll('.map-legend [data-building="1"]').length, document.querySelectorAll('.map-legend li[data-role="added"]').length].join("|");
+    });
+    stable = now === last && /\|\|/.test(now) ? stable + 1 : 0;
+    last = now;
+    await page.waitForTimeout(350);
+  }
+  // The basemap's own tiles, and the gauges' first poll.
+  await page.waitForTimeout(1500);
+}
 /** The open dock moved to the right edge of the stage, as a presenter moves it with the keyboard, so the map keeps the room left of it for an answer. */
 async function dockToRight(page) {
   const grip = page.getByRole("button", { name: "Move the Genie dock" });
@@ -694,6 +715,7 @@ const MOMENTS = {
       await page.locator('.agent[data-state="done"]').waitFor({ timeout: 60_000 });
       await page.waitForFunction(() => (document.querySelector(".map-surface")?.getAttribute("data-answer-places") ?? "") !== "");
       await frameAboveDock(page);
+      await answerComplete(page);
       await still(page);
       await page.waitForTimeout(800);
     },
@@ -718,8 +740,8 @@ const MOMENTS = {
       // The dock shows the answer's words and its table under the box: the wait note it was scrolled to gives way to them.
       await page.locator(".agent-table-wrap").scrollIntoViewIfNeeded().catch(() => undefined);
       await page.waitForTimeout(1300);
-      await page.waitForFunction(() => !window.__strataMap.isMoving());
-      await page.waitForTimeout(2000);
+      // The answer is whole (its last second and a half is the hold on the finished picture).
+      await answerComplete(page);
       // The wait is shown for its first second and a half and its last half second; the rest is cut.
       const SHOWN_FIRST = 1.5;
       const SHOWN_LAST = 0.5;

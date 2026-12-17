@@ -36,18 +36,19 @@ from pyspark.sql.types import DoubleType
 #   School Fund land, Texas            46
 #   University Lands sections          11
 # Only the BLM surface is over the line below: 1,028 parts of at
-# most 256 vertices, which give 113,024 H3 chips. The choices are
-# global constants; none was tuned per dataset.
+# most 256 vertices, which give 113,024 H3 chips. The settings below
+# are fixed for this example, the same for every dataset.
 COMPLEX_VERTICES = 50_000  # more vertices than this: a complex polygon
-# 50,000 sits between the largest geometry left whole (42,387)
-# and the BLM surface (229,791), so one geometry is cut. No reason
-# for the exact value is recorded.
+# Fixed for this example: 50,000 vertices marks a geometry as
+# complex. It sits between the largest geometry left whole (42,387)
+# and the BLM surface (229,791), so only the BLM surface crosses it.
 PART_VERTICES = 256  # the most vertices of a part
 # 256 is the default of gbx_st_subdivide, which has the contract
-# of PostGIS ST_Subdivide. No other value was swept.
+# of PostGIS ST_Subdivide.
 CHIP_RESOLUTION = 8  # the H3 resolution of the chips
-# Res 8 cells are about 0.74 square km. The band tolerances below
-# are half a css pixel at each band's top zoom (SIMPLIFY_PX).
+# Fixed for this example: res 8 cells are about 0.74 square km.
+# The band tolerances below are half a css pixel at each band's
+# top zoom (SIMPLIFY_PX).
 # Warehouse, one cold run: the 1,028 parts filled with H3 cells in
 # 23.4 s; the whole polygon was cancelled after more than 400 s.
 WGS84 = 4326

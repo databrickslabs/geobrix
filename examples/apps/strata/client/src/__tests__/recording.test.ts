@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { fetchRecordingInfo, makeRecordingStore, newest, recordedFetch, RECORDED_HEADER, RECORDING_HEADER, SESSION_HEADER, stateFromSearch } from "../recording";
+import { fetchAskedQuestions, fetchRecordingInfo, makeRecordingStore, newest, recordedFetch, RECORDED_HEADER, RECORDING_HEADER, SESSION_HEADER, stateFromSearch } from "../recording";
 
 test("?recorded=<name> opens in recorded mode; anything else is live", () => {
   expect(stateFromSearch("?recorded=rehearsal-dev")).toEqual({ mode: "recorded", name: "rehearsal-dev" });
@@ -158,4 +158,17 @@ test("the details of a recording are asked of the server by its name", async () 
   expect(await fetchRecordingInfo("x", (async () => Promise.reject(new Error("down"))) as typeof fetch)).toBeNull();
   // a server that predates the date says none
   expect(await fetchRecordingInfo("x", (async () => new Response('{"steps":0,"calls":2}')) as typeof fetch)).toEqual({ name: "x", startedAt: null, steps: 0, calls: 2 });
+});
+
+test("the questions a recording holds are asked of the server by their words, and a server that cannot say gives null", async () => {
+  const seen: string[] = [];
+  const f = (async (u: RequestInfo | URL) => {
+    seen.push(String(u));
+    return new Response(JSON.stringify({ name: "a b", asked: ["Which wells?"] }));
+  }) as typeof fetch;
+  expect([...(await fetchAskedQuestions("a b", ["Which wells?", "Which gauges & more?"], f))!]).toEqual(["Which wells?"]);
+  expect(seen).toEqual(["/api/recordings/a%20b/asked?content=Which%20wells%3F&content=Which%20gauges%20%26%20more%3F"]);
+  expect([...(await fetchAskedQuestions("a", [], f))!]).toEqual([]);
+  expect(await fetchAskedQuestions("x", ["q"], (async () => new Response("{}", { status: 404 })) as typeof fetch)).toBeNull();
+  expect(await fetchAskedQuestions("x", ["q"], (async () => Promise.reject(new Error("down"))) as typeof fetch)).toBeNull();
 });

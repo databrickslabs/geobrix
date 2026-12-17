@@ -15,6 +15,9 @@ export const HISTORY_MAX = 5;
 
 export type DockPhase = "idle" | "asking" | "done" | "error";
 
+/** The list of ideas the dock has open over its chips: the curated Suggestions, or null for none. */
+export type IdeasPanel = "suggest";
+
 /** Where a question was asked: the step and the view's bounds (room for "Asked on <step> · Ask again here"). */
 export interface AskedOn {
   stepId: string;
@@ -50,9 +53,11 @@ export interface DockState {
   opener: string | null;
   /** The last answers, newest first, at most HISTORY_MAX. */
   history: HeldAnswer[];
+  /** The list of ideas open over the chips (it closes when a question is asked). */
+  ideas: IdeasPanel | null;
 }
 
-const START: DockState = { override: null, wantFocus: false, draft: null, phase: "idle", status: null, askedAt: null, question: null, answer: null, sorted: null, error: null, conversationId: null, opener: null, history: [] };
+const START: DockState = { override: null, wantFocus: false, draft: null, phase: "idle", status: null, askedAt: null, question: null, answer: null, sorted: null, error: null, conversationId: null, opener: null, history: [], ideas: null };
 
 /** Whether the dock is open on this step: the presenter's choice for this step change, else open on the Genie step only. */
 export function isOpen(s: Pick<DockState, "override">, stepId: string, request: number): boolean {
@@ -97,6 +102,16 @@ class GenieDockStore {
     this.set({ override: { request, open: true }, wantFocus: true });
   }
 
+  /** Opens the dock on this step with a list of ideas over its chips (the pill's ✦). */
+  openIdeas(request: number, which: IdeasPanel): void {
+    this.set({ override: { request, open: true }, ideas: which });
+  }
+
+  /** The ✦ button: the list opens, or closes when it is the one open. */
+  toggleIdeas(which: IdeasPanel): void {
+    this.set({ ideas: this.state.ideas === which ? null : which });
+  }
+
   focusTaken(): void {
     if (this.state.wantFocus) this.set({ wantFocus: false });
   }
@@ -111,7 +126,7 @@ class GenieDockStore {
     const s = this.state;
     const conversationId = o.follows && s.opener === o.follows ? (s.conversationId ?? undefined) : undefined;
     const n = ++this.seq;
-    this.set({ draft: text, question: text, phase: "asking", status: null, askedAt: Date.now(), answer: null, error: null });
+    this.set({ draft: text, question: text, phase: "asking", status: null, askedAt: Date.now(), answer: null, error: null, ideas: null });
     // The SQL note stays with the answer on the map until a new answer replaces it: a refusal or a failure leaves both as they were.
     const onStatus = (status: string) => {
       if (n === this.seq) this.set({ status });

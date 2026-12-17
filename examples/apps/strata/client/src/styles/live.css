@@ -146,3 +146,20 @@
 .app[data-drawing] .genie-dock { pointer-events: none; }
 .agent-history { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .agent-history .field-label { margin-right: var(--space-2); }
+
+/* The ideas the dock opens over its chips: a ✦ button beside the label, the pill's own ✦, and the list of the questions the map in view is about. */
+.agent-ideas-btn { padding: 4px 12px; font-size: var(--fs-2); border-radius: 999px; }
+.agent-ideas-btn[aria-pressed="true"] { border-color: var(--accent-text); color: var(--accent-text); }
+.genie-dock[data-state="min"] .genie-pill { padding-right: 52px; }
+.genie-pill-ideas { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--border-strong); background: transparent; color: var(--accent-text); font: 600 15px/1 var(--font); cursor: pointer; }
+.genie-pill-ideas:hover { border-color: var(--text-muted); }
+.genie-pill-ideas:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.agent-ideas-panel { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--border); border-radius: 10px; background: color-mix(in srgb, var(--panel) 92%, var(--accent-text) 8%); }
+.agent-ideas-head { margin: 0; }
+.agent-ideas { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.agent-idea { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; box-sizing: border-box; padding: 6px var(--space-3); text-align: left; border: 1px solid var(--border-strong); border-radius: 8px; background: transparent; color: var(--text); font: var(--fs-2) var(--font); cursor: pointer; }
+.agent-idea:hover:not(:disabled) { border-color: var(--text-muted); }
+.agent-idea:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.agent-idea:disabled { opacity: .6; cursor: not-allowed; }
+.agent-idea-label { font-weight: 700; }
+.agent-idea-text { color: var(--text-muted); font-size: var(--fs-1); }

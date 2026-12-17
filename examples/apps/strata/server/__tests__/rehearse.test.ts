@@ -862,3 +862,23 @@ test("asking for a recording's details in recorded mode is not a miss: it is the
   expect(res.status).toBe(200);
   expect(res.headers.get("x-strata-recorded")).toBeNull();
 });
+
+test("a recording says which of the asked questions it holds: a Genie question is held when its request is, and nothing else is", async () => {
+  const root = memRoot();
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
+  const { url } = await start(rh);
+  await rh.start("r");
+  await post(`${url}/api/genie/default/messages`, { content: "Which wells are on trust land?" });
+  await post(`${url}/api/genie/default/messages`, { content: "Which gauges are falling?" });
+  await new Promise((r) => setTimeout(r, 400));
+  await rh.stop();
+  const ask = (qs: string[], headers: Record<string, string> = {}) => fetch(`${url}/api/recordings/r/asked?${qs.map((q) => `content=${encodeURIComponent(q)}`).join("&")}`, { headers });
+  const got = await ask(["Which gauges are falling?", "Which wells are on trust land?", "A question nobody asked"]);
+  expect(await got.json()).toEqual({ name: "r", asked: ["Which gauges are falling?", "Which wells are on trust land?"] });
+  expect(await (await ask([])).json()).toEqual({ name: "r", asked: [] });
+  expect((await fetch(`${url}/api/recordings/none/asked?content=x`)).status).toBe(404);
+  // In recorded mode it is the app's own route, not a miss of the recording.
+  const inRecorded = await ask(["Which gauges are falling?"], { "x-strata-recorded": "1", "x-strata-recording": "r" });
+  expect(inRecorded.status).toBe(200);
+  expect(inRecorded.headers.get("x-strata-recorded")).toBeNull();
+});

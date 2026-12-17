@@ -198,6 +198,19 @@ export async function fetchRecordingInfo(name: string, doFetch: typeof fetch = (
   }
 }
 
+/** Which of these questions the recording holds (the words, as asked of a new conversation), or null when the server cannot say (no such recording, or no answer). */
+export async function fetchAskedQuestions(name: string, questions: string[], doFetch: typeof fetch = (...a) => fetch(...a)): Promise<Set<string> | null> {
+  if (questions.length === 0) return new Set();
+  try {
+    const res = await doFetch(`/api/recordings/${encodeURIComponent(name)}/asked?${questions.map((q) => `content=${encodeURIComponent(q)}`).join("&")}`);
+    if (!res.ok) return null;
+    const j = (await res.json()) as { asked?: unknown };
+    return new Set(Array.isArray(j.asked) ? j.asked.filter((x): x is string => typeof x === "string") : []);
+  } catch {
+    return null;
+  }
+}
+
 /** Called once, before the app renders. */
 export function installRecordedFetch(target: { fetch: typeof fetch } = window): void {
   target.fetch = recordedFetch(target.fetch.bind(target));

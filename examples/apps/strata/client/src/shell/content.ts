@@ -197,6 +197,10 @@ export function questionProblems(questions: unknown, key: string): string[] {
     if (q?.tier !== undefined && q.tier !== "scale") out.push(`${where}: tier is scale, or left out`);
     if (q?.needs !== undefined && q.needs !== "gauges") out.push(`${where}: needs is gauges, or left out`);
     if (q?.slow !== undefined && typeof q.slow !== "boolean") out.push(`${where}: slow is true or false`);
+    if (q?.layers !== undefined) {
+      if (!Array.isArray(q.layers) || q.layers.length === 0) out.push(`${where}: layers is a non-empty list of layer keys, or left out`);
+      else for (const l of q.layers) if (!Object.prototype.hasOwnProperty.call(LAYER_DEFS, l)) out.push(`${where}: layers names ${JSON.stringify(l)}, which is not a layer of the map`);
+    }
   }
   const texts = (questions as { text?: string }[]).map((q) => q.text);
   if (new Set(texts).size !== texts.length) out.push(`${key}: two questions have the same text`);
@@ -228,6 +232,16 @@ export function validateExplainers(data: unknown): string[] {
       if (typeof e.followup.prompt === "string" && e.followup.prompt.trim() && !e.followup.prompt.includes("{lease}")) problems.push(`${key}: the follow-up prompt needs {lease}, where the lease's name goes`);
     }
     if (e.questions !== undefined) problems.push(...questionProblems(e.questions, key));
+    if (e.general !== undefined) {
+      const byId = new Map((e.questions ?? []).map((q) => [q.id, q]));
+      if (!Array.isArray(e.general) || e.general.length === 0) problems.push(`${key}: general is a non-empty list of question ids, or left out`);
+      else
+        for (const id of e.general) {
+          const q = byId.get(id);
+          if (!q) problems.push(`${key}: general names ${JSON.stringify(id)}, which is not one of its questions`);
+          else if (q.follows !== undefined || q.needs !== undefined) problems.push(`${key}: general names ${id}, which needs ${q.needs ?? "an earlier question"}: the list fills with questions that can be asked at once`);
+        }
+    }
     (e.claims ?? []).forEach((c, i) => {
       const where = `${key} claim ${i + 1}`;
       if (!c.text) problems.push(`${where}: needs text`);

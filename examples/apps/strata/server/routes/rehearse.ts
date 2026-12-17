@@ -29,6 +29,9 @@ const KEEP_HEADER = /^(content-type|cache-control|x-strata-.+|x-appkit-.+|access
  */
 const SKIP = /^\/api\/(rehearse(\/|$)|recordings(\/|$)|admin\/|pmtiles\/|products\/|tiles\/(volume\/|stats)|strata\/private\/)/;
 const ENGINE_TILE = /^\/api\/tiles\/(dbsql|rt|lakebase)\//i;
+/** The route a Genie question is asked on, and the most questions one `asked` call looks up. */
+export const GENIE_ROUTE = "/api/genie/default/messages";
+const MAX_ASKED = 40;
 /** Recorders kept in memory, and how long an index is trusted before the folder is read again. */
 const MAX_RECORDERS = 8;
 const REFRESH_MS = 30_000;
@@ -578,6 +581,21 @@ export function installRehearsal(app: express.Application, rehearsal: Rehearsal,
       const rec = await rehearsal.playback(req.params.name);
       if (!rec) throw new HttpError("no such recording", 404);
       res.json({ name: req.params.name, ...(await rec.info()) });
+    } catch (e) {
+      sendError(res, e);
+    }
+  });
+  // Which of these questions the recording holds, for the Agent dock's Suggestions: a recording offers only the questions it can play. A question is held when its
+  // request (a new conversation: the words alone) is in the index; nothing is read from the recording's files, so this is cheap.
+  app.get("/api/recordings/:name/asked", async (req, res) => {
+    try {
+      const rec = await rehearsal.playback(req.params.name);
+      if (!rec) throw new HttpError("no such recording", 404);
+      const q = req.query.content;
+      const asked = (Array.isArray(q) ? q : q === undefined ? [] : [q]).filter((c): c is string => typeof c === "string").slice(0, MAX_ASKED);
+      const held: string[] = [];
+      for (const content of asked) if (await rec.has(GENIE_ROUTE, { content })) held.push(content);
+      res.json({ name: req.params.name, asked: held });
     } catch (e) {
       sendError(res, e);
     }

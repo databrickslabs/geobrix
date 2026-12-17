@@ -1,5 +1,6 @@
 // The questions of the Genie Agent and the words around them: the statuses Genie reports, the start question, the chips, the follow-up for a lease,
 // the count line under the table. Pure; the dock's conversation (GenieConversation.tsx) uses them.
+import { LAYER_LABELS } from "../map/layers";
 import type { GenieAnswer } from "../queries/genie";
 import type { AgentQuestion } from "../shell/types";
 
@@ -65,4 +66,118 @@ export function hasNoQuery(a: GenieAnswer | null): boolean {
 /** The question a text is, when it is one of the chips' (typed or filled: the words decide). */
 export function questionOf(all: AgentQuestion[], text: string): AgentQuestion | undefined {
   return all.find((q) => q.text === text.trim());
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// Suggestions: the validated questions ranked by the map in view
+
+/** The Suggestions list shows at least this many questions (the general ones fill what the map does not name) and at most this many. */
+export const SUGGEST_MIN = 3;
+export const SUGGEST_MAX = 5;
+
+/** A layer of a step that stands for another in the questions' tags: the basin's relief is the relief, a lease's wells are the wells. */
+const FAMILY: Record<string, string> = {
+  relief_basin: "relief",
+  relief_aoi_s: "relief",
+  terrain: "relief",
+  hillshade: "relief",
+  slope_aoi_s: "slope",
+  change_aoi_s: "change",
+  imagery_aoi_s: "imagery",
+  naip2012: "imagery",
+  lease_wells: "wells",
+  wells_dim: "wells",
+  scale_change: "counties",
+};
+const tagOf = (layer: string): string => FAMILY[layer] ?? layer;
+
+export interface SuggestOptions {
+  /** The layers the step in view draws. */
+  layers: readonly string[];
+  /** The scale tier is built here. */
+  scale: boolean;
+  /** Whether the workspace has gauge readings; null while it is not known (a question is not held off for that). */
+  gauges: boolean | null;
+  /** The question whose conversation is open (the last opener) and whether a conversation is open: a follow-up needs its parent's. */
+  opener: string | null;
+  conversation: boolean;
+  /** The texts of the questions the recording holds, in recorded mode with a recording that says; null otherwise. */
+  recorded: ReadonlySet<string> | null;
+  /** The ids that fill the list, strongest first (`general` of the agent's content). */
+  general?: readonly string[];
+}
+
+export interface Suggested {
+  question: AgentQuestion;
+  /** The layers of the step that this question is about. */
+  matched: string[];
+}
+
+export interface Suggestions {
+  items: Suggested[];
+  /** The step's layers the shown questions are about, the one most of them are about first. Empty for a list of general questions only. */
+  layers: string[];
+}
+
+/** Whether a question can be asked now: the chips' gates (the follow-up's parent, the gauge readings, the scale tier) and, in a recording, the recording's questions. */
+export function askable(q: AgentQuestion, o: Pick<SuggestOptions, "scale" | "gauges" | "opener" | "conversation" | "recorded">, all: AgentQuestion[] = []): boolean {
+  if (q.tier === "scale" && !o.scale) return false;
+  if (lacksGauges(q, o.gauges)) return false;
+  if (q.follows !== undefined && !(o.opener === q.follows && o.conversation)) return false;
+  if (o.recorded === null) return true;
+  // A follow-up is asked inside its parent's conversation, whose id is the recording's own: the recording holds it when it holds the parent.
+  const asked = q.follows !== undefined ? (all.find((p) => p.id === q.follows) ?? q) : q;
+  return o.recorded.has(asked.text);
+}
+
+/**
+ * Three to five of the questions: those that are about the layers the step draws first, the one with most of them on top (then the one whose tags the map covers
+ * most, then the talk's order), and the general questions to fill what is free up to three.
+ */
+export function suggestQuestions(all: AgentQuestion[], o: SuggestOptions): Suggestions {
+  const drawn = o.layers.map((l) => ({ layer: l, tag: tagOf(l) }));
+  const tags = new Set(drawn.map((d) => d.tag));
+  const open = all.filter((q) => askable(q, o, all));
+  const ranked = open
+    .map((q, order) => {
+      const t = q.layers ?? [];
+      const hit = t.filter((x) => tags.has(x));
+      return { q, hit, share: t.length ? hit.length / t.length : 0, order };
+    })
+    .filter((r) => r.hit.length > 0)
+    .sort((a, b) => b.hit.length - a.hit.length || b.share - a.share || a.order - b.order)
+    .slice(0, SUGGEST_MAX);
+  const items: Suggested[] = ranked.map((r) => ({ question: r.q, matched: drawn.filter((d) => r.hit.includes(d.tag)).map((d) => d.layer) }));
+  if (items.length < SUGGEST_MIN) {
+    const have = new Set(items.map((i) => i.question.id));
+    for (const id of o.general ?? []) {
+      const q = open.find((x) => x.id === id);
+      if (q && !have.has(q.id)) {
+        items.push({ question: q, matched: [] });
+        have.add(q.id);
+        if (items.length >= SUGGEST_MIN) break;
+      }
+    }
+  }
+  // The layers the header names: how many of the shown questions are about each, most first, in the step's own order among equals.
+  const weight = new Map<string, number>();
+  for (const i of items) for (const l of new Set(i.matched)) weight.set(l, (weight.get(l) ?? 0) + 1);
+  const layers = [...weight.keys()].sort((a, b) => weight.get(b)! - weight.get(a)! || o.layers.indexOf(a) - o.layers.indexOf(b));
+  return { items, layers };
+}
+
+/** A legend title as it reads inside a sentence: its first letter in lower case, unless the title carries a name or an acronym of its own. */
+export function inSentence(label: string): string {
+  return /^[A-Z][a-z]/.test(label) && !/[A-Z]/.test(label.slice(1)) ? label[0].toLowerCase() + label.slice(1) : label;
+}
+
+/** "a", "a and b", "a, b and c". */
+export function andList(words: string[]): string {
+  return words.length <= 1 ? (words[0] ?? "") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
+}
+
+/** The line over the list: the layers the questions are about, in the legend's words, "For wells, pipelines and new ground on this map". */
+export function suggestHeader(s: Suggestions): string {
+  if (s.layers.length === 0) return "General questions about the data";
+  return `For ${andList(s.layers.slice(0, 3).map((l) => inSentence(LAYER_LABELS[l] ?? l)))} on this map`;
 }

@@ -441,7 +441,7 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
       {swipe && <SwipeHandle split={split} onSplit={setSplit} older={flights.older} newer={flights.newer} />}
       {dock && (
         <AboveCards>
-          <GenieDock {...dock} visible={visible} onMap={answer ? onMap : null} outside={outside} onFly={frameAnswer} viewBounds={() => controller?.viewBounds?.() ?? null} />
+          <GenieDock {...dock} layers={layers} visible={visible} onMap={answer ? onMap : null} outside={outside} onFly={frameAnswer} viewBounds={() => controller?.viewBounds?.() ?? null} />
         </AboveCards>
       )}
       {loadError && import.meta.env.DEV && <p className="map-error" role="alert">{loadError}</p>}

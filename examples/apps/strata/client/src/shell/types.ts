@@ -172,6 +172,8 @@ export interface AgentQuestion {
   tier?: "scale";
   /** `gauges`: the question reads the gauges' telemetry, so its chip carries "live gauges" and is off until the workspace has gauge readings. */
   needs?: "gauges";
+  /** The map layers the question is about (keys of the map's layers): the Suggestions list ranks it by how many of them the step in view draws. */
+  layers?: string[];
 }
 
 export interface Explainer {
@@ -186,6 +188,8 @@ export interface Explainer {
   followup?: { label: string; prompt: string; note: string };
   /** The questions the Agent dock offers as chips. */
   questions?: AgentQuestion[];
+  /** The ids of the questions that fill the Suggestions list on a map none of them is about, strongest first. */
+  general?: string[];
   claims?: Claim[];
   /** The scenario step's text: the example, the two areas, the one line on other businesses, and a line for each act after this one (each jumps to it). */
   scenario?: { example: string; areas: string; pattern: string; shows: { act: string; text: string; sides: ("databricks" | "geobrix")[] }[] };

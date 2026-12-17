@@ -25,6 +25,8 @@ export interface GenieDockProps {
   outside?: number;
   onFly?: () => void;
   viewBounds?: () => Bounds | null;
+  /** The layers the step draws, for the Suggestions. */
+  layers?: readonly string[];
   ask?: typeof askGenie;
 }
 
@@ -39,7 +41,7 @@ function boxesIn(host: HTMLElement, own: HTMLElement): Box[] {
     .filter((b) => b.right > b.left && b.bottom > b.top);
 }
 
-export function GenieDock({ stepId, request, title, visible, onMap = null, outside = 0, onFly, viewBounds, ask }: GenieDockProps) {
+export function GenieDock({ stepId, request, title, visible, onMap = null, outside = 0, onFly, viewBounds, layers, ask }: GenieDockProps) {
   const s = useSyncExternalStore(genieDock.subscribe, genieDock.get);
   const open = isOpen(s, stepId, request);
   const root = useRef<HTMLElement>(null);
@@ -141,7 +143,7 @@ export function GenieDock({ stepId, request, title, visible, onMap = null, outsi
             </button>
           </header>
           <div className="genie-body">
-            <GenieConversation stepId={stepId} onMap={onMap} outside={outside} onFly={onFly} viewBounds={viewBounds} ask={ask} />
+            <GenieConversation stepId={stepId} onMap={onMap} outside={outside} onFly={onFly} viewBounds={viewBounds} layers={layers} ask={ask} />
           </div>
         </>
       ) : (
@@ -153,6 +155,11 @@ export function GenieDock({ stepId, request, title, visible, onMap = null, outsi
           <kbd className="genie-key" aria-hidden="true">
             /
           </kbd>
+        </button>
+      )}
+      {!open && (
+        <button type="button" className="genie-pill-ideas" aria-label="Suggestions for this map" data-tip={"Suggestions\nQuestions this map is about"} onClick={() => genieDock.openIdeas(request, "suggest")}>
+          <span aria-hidden="true">✦</span>
         </button>
       )}
     </section>

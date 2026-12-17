@@ -62,7 +62,7 @@ test("the temporary layer's switch hides it, and its × takes it off the map whi
 
 test("a wells answer focuses the wells of a step that draws them, falls back to a layer of its own where they are off or not drawn, and comes back", async ({ page }) => {
   const w = watch(page);
-  await openApp(page, { hash: hashOf("reg-zoom"), stepByStep: false });
+  await openApp(page, { hash: hashOf("eng-tiles"), stepByStep: false });
   const seen = calls(page);
   await page.keyboard.press("/");
   await page.locator('button[data-question="q7"]').click();
@@ -78,15 +78,19 @@ test("a wells answer focuses the wells of a step that draws them, falls back to 
   await expect(surface(page)).toHaveAttribute("data-basemap", "light");
   await expect.poll(() => attr(page, "data-focus")).toBe("wells:16");
   // The legend switches the wells off: the same rows are drawn as the temporary layer, and come back as the focus.
+  // (Where the step also draws the lease's wells, those take the focus once the basin's are off: both go off.)
+  const lease = page.locator('.map-legend li[data-layer="lease_wells"]');
   await wells.locator("button.lg-toggle").click();
+  if ((await lease.count()) > 0) await lease.locator("button.lg-toggle").click();
   await expect.poll(() => attr(page, "data-answer-places")).toBe("16");
   expect(await attr(page, "data-focus")).toBe("");
   await wells.locator("button.lg-toggle").click();
+  if ((await lease.count()) > 0) await lease.locator("button.lg-toggle").click();
   await expect.poll(() => attr(page, "data-focus")).toBe("wells:16");
   // A step that does not draw the wells shows the temporary layer; back on the wells, the focus again.
   await go(page, "tel-replay");
   await expect.poll(() => attr(page, "data-answer-places")).toBe("16");
-  await go(page, "reg-zoom");
+  await go(page, "eng-tiles");
   await expect.poll(() => attr(page, "data-focus")).toBe("wells:16");
   await wells.locator("button.lg-clear").click();
   await expect.poll(() => attr(page, "data-focus")).toBe("");

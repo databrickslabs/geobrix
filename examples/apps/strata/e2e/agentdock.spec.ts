@@ -204,23 +204,23 @@ for (const size of [{ width: 1280, height: 720 }, { width: 1920, height: 1080 }]
 }
 
 test("in recorded mode a question the recording lacks, asked from a map step, is refused in the dock: the answer on the map and the history stay, and the talk stays where it is", async ({ page }) => {
-  await openApp(page, { hash: hashOf("reg-zoom"), stepByStep: false });
+  await openApp(page, { hash: hashOf("eng-tiles"), stepByStep: false });
   await page.keyboard.press("/");
   // Two recorded answers first: the map draws the second, and the first is in the history.
   await page.locator('button[data-question="q7"]').click();
   await expect.poll(() => surface(page).getAttribute("data-focus")).toBe("wells:16");
-  await page.locator('button[data-question="q12"]').click();
+  await page.locator('button[data-question="q3"]').click();
   await expect(page.locator(".agent")).toHaveAttribute("data-state", "done");
-  await expect.poll(() => surface(page).getAttribute("data-answer-places")).toBe("10");
+  await expect.poll(async () => (await surface(page).getAttribute("data-focus")) ?? "").toMatch(/^change:/);
   const mapNow = async () => [(await surface(page).getAttribute("data-answer-places")) ?? "", (await surface(page).getAttribute("data-focus")) ?? ""];
   const before = await mapNow();
-  // The chips offer every held answer but the one on show: q7's before, and, once the box shows no answer, q12's too (the history itself is the two, indexes 0 and 1).
+  // The chips offer every held answer but the one on show: q7's before, and, once the box shows no answer, q3's too (the history itself is the two, indexes 0 and 1).
   const held = async () => Math.max(-1, ...(await page.locator("button.agent-earlier").evaluateAll((els) => els.map((e) => Number(e.getAttribute("data-history"))))));
   expect(await held()).toBe(1);
   await page.locator(".genie-dock textarea").fill("How many wells did each operator drill in 1987?");
   await page.locator(".genie-dock button.btn-primary").click();
   await expect(page.locator(".genie-dock [role=alert]")).toContainText("Recorded mode: this question was not sent");
-  await expect(page.locator(".app")).toHaveAttribute("data-step", "reg-zoom");
+  await expect(page.locator(".app")).toHaveAttribute("data-step", "eng-tiles");
   expect(await mapNow()).toEqual(before);
   expect(await held(), "no entry was added to the history").toBe(1);
   await expect(page.locator('button.agent-earlier[data-tip*="1987"]')).toHaveCount(0);

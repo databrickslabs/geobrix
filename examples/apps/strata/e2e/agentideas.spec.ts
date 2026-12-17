@@ -4,6 +4,15 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { hashOf, openApp, THEMES, VIEWPORTS } from "./helpers";
 
+const surface = (page: Page) => page.locator(".map-surface").first();
+const attr = async (page: Page, name: string) => (await surface(page).getAttribute(name)) ?? "";
+const go = async (page: Page, id: string) => {
+  await page.evaluate((h) => (window.location.hash = h), hashOf(id));
+  await expect(page.locator(".app")).toHaveAttribute("data-step", id);
+};
+/** Where the map's camera is. */
+const camera = (page: Page) => page.evaluate(() => { const m = (window as unknown as { __strataMap: { getCenter(): { lng: number; lat: number }; getZoom(): number } }).__strataMap; return { lng: m.getCenter().lng, lat: m.getCenter().lat, zoom: m.getZoom() }; });
+
 const dock = (page: Page) => page.locator(".genie-dock");
 const open = async (page: Page, id: string, o: { recorded?: boolean } = {}) => {
   await openApp(page, { hash: hashOf(id), stepByStep: false, ...o });
@@ -20,8 +29,9 @@ test("Suggestions: a ✦ beside the chips lists three to five questions for the 
   const head = page.locator('[data-ideas="suggest"] .agent-ideas-head');
   await expect(head).toHaveText(/^For .+ on this map$/);
   await expect(head).toContainText(/wells/i);
+  // Off the Genie step only the questions about the map's layers are offered: Basin to pad draws land, roads and wells.
   const n = await suggestions(page).count();
-  expect(n).toBeGreaterThanOrEqual(3);
+  expect(n).toBeGreaterThanOrEqual(1);
   expect(n).toBeLessThanOrEqual(5);
   // The questions offered are those the recording holds: asking one plays its recorded answer, and the list closes.
   const id = await suggestions(page).first().getAttribute("data-suggest");
@@ -106,7 +116,7 @@ test("Genie recommends: with nothing checked for the map and no fresh idea, the 
   const fallback = page.locator('[data-fallback="1"]');
   await expect(fallback).toContainText("Genie has no checked questions for this map yet");
   await expect(page.locator("button[data-recommended]")).toHaveCount(0);
-  expect(await fallback.locator("button[data-suggest]").count()).toBeGreaterThanOrEqual(3);
+  expect(await fallback.locator("button[data-suggest]").count()).toBeGreaterThanOrEqual(1);
   await page.locator("button[data-fresh]").click();
   await expect(page.locator("[data-fresh-wait]")).toHaveCount(0, { timeout: 10_000 });
   await expect(fallback).toBeVisible();
@@ -127,3 +137,111 @@ for (const theme of THEMES) {
     });
   }
 }
+
+test("Imagery & slope: no chip and no suggestion is about the gauges, which the map does not draw", async ({ page }) => {
+  await openApp(page, { hash: "#raster/imagery-and-slope", stepByStep: false });
+  await page.keyboard.press("/");
+  await expect(dock(page)).toHaveAttribute("data-state", "open");
+  const chips = await page.locator("button[data-question]").evaluateAll((els) => els.map((e) => `${e.getAttribute("data-question")} ${e.textContent} ${e.getAttribute("data-tip")}`));
+  expect(chips.length).toBeGreaterThan(0);
+  for (const c of chips) expect(c, c).not.toMatch(/gauge/i);
+  await suggestBtn(page).click();
+  const texts = await suggestions(page).evaluateAll((els) => els.map((e) => e.textContent ?? ""));
+  expect(texts.length).toBeGreaterThan(0);
+  for (const t of texts) expect(t, t).not.toMatch(/gauge/i);
+  expect(await page.locator('[data-ideas="suggest"] .agent-ideas-head').textContent()).not.toMatch(/gauge/i);
+});
+
+test("Change: nothing is suggested for the acres of new disturbance, the new pads or the pads with no well, which the card above already shows", async ({ page }) => {
+  await openApp(page, { hash: "#raster/change", stepByStep: false });
+  await page.keyboard.press("/");
+  await suggestBtn(page).click();
+  const texts = await suggestions(page).evaluateAll((els) => els.map((e) => e.textContent ?? ""));
+  expect(texts.length).toBeGreaterThan(0);
+  for (const t of texts) {
+    expect(t, t).not.toMatch(/acres? of new (disturbance|ground)/i);
+    expect(t, t).not.toMatch(/how many new pads/i);
+  }
+  await expect(page.locator('.change-card [data-figure="acres"]')).toBeVisible();
+});
+
+test("Micro-relief: when Genie suggests nothing the list says so, keeps the curated suggestions that fit, and never says 0 fresh ideas", async ({ page }) => {
+  let asks = 0;
+  await page.route("**/api/genie/default/messages", async (route) => {
+    asks++;
+    const message = { messageId: "m1", conversationId: "c1", spaceId: "s1", status: "COMPLETED", content: "", attachments: [{ text: { content: "I can only fetch data from the available tables." } }, { attachmentId: "x" }] };
+    const events = [{ type: "message_start", conversationId: "c1", messageId: "m1", spaceId: "s1" }, { type: "message_result", message }];
+    await route.fulfill({ status: 200, contentType: "text/event-stream", body: events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("") });
+  });
+  await open(page, "ras-micro", { recorded: false });
+  await genieBtn(page).click();
+  await page.locator("button[data-fresh]").click();
+  await expect(page.locator("[data-fresh-none]")).toHaveText("Genie had no new questions for this map.");
+  expect(asks).toBe(3);
+  await expect(page.locator('[data-ideas="genie"]')).not.toContainText(/\b0 fresh ideas/i);
+  expect(await page.locator('[data-fallback="1"] button[data-suggest]').count()).toBeGreaterThanOrEqual(1);
+});
+
+test("Reset map on the Genie step: the cells leave the map, the camera is back at the step's view, and the question stays in the history", async ({ page }) => {
+  await openApp(page, { hash: hashOf("agent-genie"), query: "e2e=1", stepByStep: false });
+  await expect(dock(page)).toHaveAttribute("data-state", "open");
+  await page.waitForTimeout(1500);
+  const home = await camera(page);
+  await page.locator('button[data-question="q12"]').click();
+  await expect(page.locator(".agent")).toHaveAttribute("data-state", "done");
+  await expect.poll(() => attr(page, "data-answer-places")).toBe("10");
+  await expect(page.locator(".genie-head [data-answer-chip]")).toHaveText("answer on map");
+  await page.evaluate(() => (window as unknown as { __strataMap: { jumpTo(o: object): void } }).__strataMap.jumpTo({ center: [-101, 30], zoom: 6 }));
+  const reset = page.locator("button[data-reset-map]");
+  await expect(reset).toHaveText("Reset map");
+  expect(await reset.getAttribute("data-tip")).toBe("Reset map\nClear the answer from the map and go back to this step's view");
+  await reset.click();
+  await expect.poll(() => attr(page, "data-answer-places")).toBe("");
+  await expect(page.locator('.map-legend li[data-layer="answer"]')).toHaveCount(0);
+  await expect(page.locator("button[data-reset-map]")).toHaveCount(0);
+  await expect(page.locator(".genie-head [data-answer-chip]")).toHaveCount(0);
+  await expect.poll(async () => Math.abs((await camera(page)).zoom - home.zoom), { timeout: 15_000 }).toBeLessThan(0.15);
+  const back = await camera(page);
+  expect(Math.abs(back.lng - home.lng)).toBeLessThan(0.05);
+  expect(Math.abs(back.lat - home.lat)).toBeLessThan(0.05);
+  // The conversation stays: Q12 is in the history and shows the cells again with no new question.
+  await expect(page.locator("button.agent-earlier[data-history]").first()).toBeVisible();
+  await page.locator("button.agent-earlier[data-history]").first().click();
+  await expect.poll(() => attr(page, "data-answer-places")).toBe("10");
+});
+
+test("Reset map on another step: Change draws the pads of the answer, and Reset map takes them off and puts the camera and the layers back", async ({ page }) => {
+  await openApp(page, { hash: hashOf("ras-change"), query: "e2e=1", stepByStep: false });
+  await page.keyboard.press("/");
+  await page.waitForTimeout(1500);
+  const home = await camera(page);
+  await page.locator('button[data-question="q3"]').click();
+  await expect(page.locator(".agent")).toHaveAttribute("data-state", "done");
+  await expect.poll(() => attr(page, "data-focus")).toMatch(/^change:/);
+  await page.evaluate(() => (window as unknown as { __strataMap: { jumpTo(o: object): void } }).__strataMap.jumpTo({ center: [-101, 30], zoom: 7 }));
+  await page.locator("button[data-reset-map]").click();
+  await expect.poll(() => attr(page, "data-focus")).toBe("");
+  await expect.poll(async () => Math.abs((await camera(page)).zoom - home.zoom), { timeout: 15_000 }).toBeLessThan(0.15);
+  expect(Math.abs((await camera(page)).lng - home.lng)).toBeLessThan(0.05);
+  await expect(page.locator("button.agent-earlier[data-history]").first()).toBeVisible();
+});
+
+test("An answer carried to the next map step shows the chip on the pill there, and one click on it resets the map everywhere", async ({ page }) => {
+  await openApp(page, { hash: hashOf("ras-change"), stepByStep: false });
+  await page.keyboard.press("/");
+  await page.locator('button[data-question="q3"]').click();
+  await expect(page.locator(".agent")).toHaveAttribute("data-state", "done");
+  await expect.poll(() => attr(page, "data-focus")).toMatch(/^change:/);
+  await go(page, "tel-replay");
+  // The dock is minimized there, and the answer is on this map as a layer of its own: the chip is on the pill.
+  await expect(dock(page)).toHaveAttribute("data-state", "min");
+  await expect.poll(() => attr(page, "data-answer-places")).not.toBe("");
+  const chip = page.locator(".genie-pill-chip");
+  await expect(chip).toHaveText("answer on map");
+  await chip.click();
+  await expect.poll(() => attr(page, "data-answer-places")).toBe("");
+  await expect(chip).toHaveCount(0);
+  await go(page, "ras-change");
+  await expect.poll(() => attr(page, "data-focus")).toBe("");
+  await expect(page.locator(".genie-pill-chip")).toHaveCount(0);
+});

@@ -18,6 +18,7 @@ import { RESET_TIP } from "../map/mapReset";
 import { RecommendsPanel, SuggestionsPanel } from "./Ideas";
 import { freshPrompts, steerOf, useRecommends, type RecommendsState } from "./recommends";
 import { fitQuestion } from "./fit";
+import { repeatsOffered, type Offered } from "./repeats";
 import { applyShown } from "./shown";
 import { chipQuestions, hasNoQuery, haveGauges, lacksGauges, leaseQuestion, NEEDS_GAUGES_TIP, NO_QUERY, questionOf, rowsNote, startQuestion, statusText, suggestQuestions } from "./questions";
 import { useRecordedQuestions } from "./useRecordedQuestions";
@@ -119,10 +120,15 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
   const steer = steerOf({ answers: step?.answers, lease: stepLease }, layers ?? [], all, stepId === OPEN_ON);
   const prompts = freshPrompts(layers ?? [], recommends.data, steer);
   // A fresh idea must be about what the map shows: its layers, its lease (both where the presenter switches it), the full menu on the Genie step.
-  const askFresh = () => void genieDock.askFresh(stepId, prompts, ask, (q) => fitQuestion(q, { layers: layers ?? [], lease: stepLease, full: stepId === OPEN_ON }));
   // What the step's card already shows is not suggested: a vetted or fresh question that asks only for it is dropped, one that goes beyond it comes last.
   const shownOnly = <T,>(items: readonly T[], textOf: (t: T) => string): T[] => applyShown(items, textOf, restrict ? answers : undefined, figureTable).kept;
   const recommendsShown: RecommendsState = recommends.status === "ready" ? { status: "ready", data: { ...recommends.data, vetted: shownOnly(recommends.data.vetted, (v) => v.question) } } : recommends;
+  // What the dock offers on this step: a fresh idea that repeats a chip, a vetted recommend or the follow-up is not shown (same words and tags as the vetting).
+  const offered: Offered = { texts: [...chips.map((q) => q.text), ...(recommendsShown.data?.vetted ?? []).map((v) => v.question), ...(followup ? [followupPrompt] : [])], chips, figures: figureTable };
+  const askFresh = () => void genieDock.askFresh(stepId, prompts, ask, (q) => {
+    const fitted = fitQuestion(q, { layers: layers ?? [], lease: stepLease, full: stepId === OPEN_ON });
+    return fitted !== null && repeatsOffered(fitted, offered) === null ? fitted : null;
+  });
   const freshShown = { ...s.fresh, questions: s.fresh.stepId === stepId ? shownOnly(s.fresh.questions, (q) => q) : [] };
   const suggestions = suggestQuestions(all, { layers: layers ?? [], restrict, answers, scale: scaleTier, gauges, opener: s.opener, conversation: !!s.conversationId, recorded, general: explainers["agent-genie"]?.general });
   // A box nobody has touched (no draft: nothing typed, no question asked or recalled) shows the start as it is known now: on the Genie step q12 once the scale tier is known and q3 without it,

@@ -269,8 +269,41 @@ describe("the dock", () => {
     expect(container.querySelector(".agent-text")?.textContent).toContain("I can only fetch data");
   });
 
+  test("a fresh idea that repeats a vetted question, a near-duplicate of one, or the follow-up is not listed; a new one is", async () => {
+    served["ras-change"] = {
+      ...noRecommends("ras-change"),
+      vetted: [
+        { question: "What is the distribution of wells by status on Lease A?", seconds: 16, rows: 4, draws: false, role: null },
+        { question: "Which NAIP imagery vintages are available for Lease A, and what are their resolutions and extents?", seconds: 21, rows: 3, draws: false, role: null },
+      ],
+    };
+    const ideas = [
+      "What is the distribution of wells by status on Lease A?",
+      "Which NAIP imagery vintages cover Lease A, and what are their resolutions and coverage extents?",
+      "What are the top five new ground patches on Lease A, and their distances to the nearest pipeline?",
+      "How many pipelines cross Lease A, and how long is each one?",
+    ];
+    const ask = vi.fn(async () => ({ text: "x", columns: [], rows: [], suggestedQuestions: ideas }) as GenieAnswer);
+    await mount(dockOn("ras-change", ask));
+    await open();
+    await click(container.querySelector("button[data-fresh]"));
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(questions("button[data-fresh-idea]")).toEqual([ideas[3]]);
+  });
+
+  test("fresh ideas that all repeat what the dock offers are asked for again, and say nothing new came", async () => {
+    served["ras-change"] = { ...noRecommends("ras-change"), vetted: [{ question: "What is the distribution of wells by status on Lease A?", seconds: 16, rows: 4, draws: false, role: null }] };
+    const ask = vi.fn(async () => ({ text: "x", columns: [], rows: [], suggestedQuestions: ["What is the distribution of wells by status on Lease A?"] }) as GenieAnswer);
+    await mount(dockOn("ras-change", ask));
+    await open();
+    await click(container.querySelector("button[data-fresh]"));
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect(container.querySelectorAll("button[data-fresh-idea]")).toHaveLength(0);
+    expect(container.querySelector("[data-fresh-none]")!.textContent).toBe("Genie had no new questions for this map.");
+  });
+
   test("fresh ideas that all ask for what the card shows say so, and are not listed", async () => {
-    const ask = vi.fn(async () => ({ text: "x", columns: [], rows: [], suggestedQuestions: ["How many new pads have been created on Lease A since 2012?", "What is the total acreage of new ground disturbed on Lease A?"] }) as GenieAnswer);
+    const ask = vi.fn(async () => ({ text: "x", columns: [], rows: [], suggestedQuestions: ["How many acres of new disturbance are on Lease A?", "How many acres of disturbed ground are on Lease A?"] }) as GenieAnswer);
     await mount(dockOn("ras-change", ask));
     await open();
     await click(container.querySelector("button[data-fresh]"));

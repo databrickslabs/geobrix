@@ -86,7 +86,7 @@ test("Genie recommends: Fresh ideas asks live, counts the wait, and marks what c
   await page.route("**/api/genie/default/messages", async (route) => {
     asked = (JSON.parse(route.request().postData() ?? "{}") as { content: string }).content;
     await new Promise((r) => setTimeout(r, 3500));
-    const message = { messageId: "m1", conversationId: "c1", spaceId: "s1", status: "COMPLETED", content: "", attachments: [{ text: { content: "I can only fetch data." } }, { attachmentId: "sq", suggestedQuestions: { questions: ["How many wells are on BLM land?", "Which operator has the most wells?", "How many new pads are in Lease A?"] } }] };
+    const message = { messageId: "m1", conversationId: "c1", spaceId: "s1", status: "COMPLETED", content: "", attachments: [{ text: { content: "I can only fetch data." } }, { attachmentId: "sq", suggestedQuestions: { questions: ["How many wells are on BLM land?", "Which operator has the most wells?", "What is the total length of roads on BLM land?", "How many new pads are in Lease A?"] } }] };
     const events = [{ type: "message_start", conversationId: "c1", messageId: "m1", spaceId: "s1" }, { type: "status", status: "ASKING_AI" }, { type: "message_result", message }];
     await route.fulfill({ status: 200, contentType: "text/event-stream", body: events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("") });
   });
@@ -99,8 +99,9 @@ test("Genie recommends: Fresh ideas asks live, counts the wait, and marks what c
   await expect.poll(async () => Number(/(\d+) s/.exec((await wait.textContent()) ?? "0 s")![1]), { timeout: 5000 }).toBeGreaterThan(first);
   await expect(wait).toHaveCount(0, { timeout: 10_000 });
   const fresh = page.locator("button[data-fresh-idea]");
-  // the third is about a lease this map does not show: it is not offered
+  // the first asks for what the Trust land chip asks (the wells on public land), and the last is about a lease this map does not show: neither is offered
   await expect(fresh).toHaveCount(2);
+  await expect(fresh.locator(".agent-idea-question")).toHaveText(["Which operator has the most wells?", "What is the total length of roads on BLM land?"]);
   await expect(fresh.first().locator(".agent-idea-unchecked")).toHaveText("not checked yet");
   expect(asked).toMatch(/^This map shows .+ over .+\. Suggest three specific questions, naming places or numbers, each answerable with one query\. Every question must be about .+\. Don't suggest these, the app already asks them: .+\.$/);
   expect(asked).not.toMatch(/\bnear\b/i);

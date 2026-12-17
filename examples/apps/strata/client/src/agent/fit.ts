@@ -22,6 +22,8 @@ export const SUBJECTS: Subjects = subjects;
 
 /** What a lease holds, drawn with a step about it (LEASE_CONTENTS of map/layers.ts: its wells, the pipelines, the new ground). */
 const LEASE_CONTENTS = ["lease_wells", "pipelines", "change"];
+/** What a question names where it is, not what it is about: a lease or the counties. */
+export const PLACE_TAGS = ["lease_a", "lease_b", "counties"];
 const LABELS: Record<string, string> = { screening: "cells", lease_a: "Lease A", lease_b: "Lease B" };
 
 const familyOf = (layer: string): string => SUBJECTS.families[layer] ?? layer;

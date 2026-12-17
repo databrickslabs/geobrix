@@ -776,6 +776,13 @@ def test_the_validated_tags_and_the_subjects_are_the_apps():
         assert bool(step.get("full")) == (sid == "agent-genie"), sid
 
 
+def test_the_similarity_words_are_the_apps():
+    """The client drops a fresh idea that repeats an offered question with the same word tables (client/src/agent/repeats.ts)."""
+    sim = json.loads((APP / "content" / "similarity.json").read_text())
+    assert gr._STOP == set(sim["stop"]) and gr._SYNONYMS == sim["synonyms"]
+    assert (gr.SIMILAR_CONTAINMENT, gr.SIMILAR_JACCARD, gr.SIMILAR_MIN_SHARED) == (sim["containment"], sim["jaccard"], sim["min_shared"])
+
+
 @pytest.mark.parametrize(
     ("q", "fixed"),
     [

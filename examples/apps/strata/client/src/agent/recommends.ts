@@ -6,7 +6,7 @@ import { LAYER_LABELS } from "../map/layers";
 import { recording } from "../recording";
 import type { AgentQuestion } from "../shell/types";
 import { namesAsk } from "./aliases";
-import { shownTags, SUBJECTS } from "./fit";
+import { PLACE_TAGS, shownTags, SUBJECTS } from "./fit";
 import { andList, chipQuestions, tagOf } from "./questions";
 
 /** One vetted question, as the server sends it. */
@@ -48,15 +48,13 @@ export interface Steer {
 export const STEER_ASKED = 4;
 /** Genie answers a question that says `near` with a question back: it is not said to it, even in the name of a chip. */
 const noNear = (text: string): string => text.replace(/\bnear\b/gi, (m) => (m[0] === "n" ? "close to" : "Close to"));
-/** The tags of what a question names where it is: they are not what it is about. */
-const PLACES = ["lease_a", "lease_b", "counties"];
 
 /** The steer for a step: its figures (`answers`), its lease (an id of the data, or `both` where the presenter switches it), the layers it draws and the curated questions. */
 export function steerOf(step: { answers?: readonly string[]; lease?: string }, layers: readonly string[], all: AgentQuestion[], full = false): Steer {
   const shown = shownTags({ layers, lease: step.lease, full });
   const leaseTag = step.lease ? SUBJECTS.leases[step.lease] : undefined;
   return {
-    subjects: full ? [] : Object.keys(SUBJECTS.words).filter((t) => shown.has(t) && !PLACES.includes(t)).map((t) => SUBJECTS.names[t]),
+    subjects: full ? [] : Object.keys(SUBJECTS.words).filter((t) => shown.has(t) && !PLACE_TAGS.includes(t)).map((t) => SUBJECTS.names[t]),
     lease: leaseTag ? SUBJECTS.names[leaseTag] : null,
     asked: chipQuestions(all, true, full ? undefined : layers, step.answers).map((q) => noNear(q.label)).slice(0, STEER_ASKED),
     shown: (step.answers ?? []).map((k) => k.replace(/_/g, " ")),

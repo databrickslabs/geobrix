@@ -210,6 +210,43 @@ test("a starting warehouse: the chip says what DBSQL is waiting on, counts the s
   }
 });
 
+// The retry of tiles that timed out is asked while the map keeps drawing: a raster tile that is being asked again has no picture yet, and drawing it threw
+// "Cannot read properties of undefined (reading 'bind')" on a cold DBSQL. The engine answers the retry slowly (under the route's 1.5 s) so the tiles are in
+// flight for a while, and the map is made to draw all through.
+test("asking again for the DBSQL tiles that timed out throws nothing while the map draws, and every tile lands", async ({ page }) => {
+  test.setTimeout(150_000);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.request.get("/dev/warehouse?dbsql=STARTING");
+  await page.request.get("/dev/engine?dbsql=3000");
+  await page.request.post("/api/admin/cache/clear");
+  const thrown: string[] = [];
+  page.on("pageerror", (e) => thrown.push(e.message));
+  try {
+    await openWithPhoto(page, { hash: hashOf("ras-tiles"), recorded: false, query: "e2e=1" });
+    await choose(page, "dbsql");
+    const prompt = page.locator("[data-fallback-prompt]");
+    await expect(prompt).toBeVisible({ timeout: 30_000 });
+    await prompt.getByRole("button", { name: "Wait for DBSQL" }).click();
+    const chip = page.locator("[data-fallback-chip]");
+    await expect(chip).toContainText("the warehouse is starting", { timeout: 30_000 });
+    // the map draws all the time from here on
+    await page.evaluate(() => {
+      const m = (window as unknown as { __strataMap: { triggerRepaint(): void } }).__strataMap;
+      window.setInterval(() => m.triggerRepaint(), 15);
+    });
+    // the warehouse is up and answers every tile in a second: the next ask for the tiles that timed out is in flight for that long
+    await page.request.get("/dev/warehouse?reset=1");
+    await page.request.get("/dev/engine?dbsql=1000");
+    await page.request.post("/api/admin/cache/clear");
+    await expect(chip).toHaveText("DBSQL: ready, all tiles served", { timeout: 90_000 });
+    expect(thrown).toEqual([]);
+  } finally {
+    await page.request.get("/dev/warehouse?reset=1");
+    await page.request.get("/dev/engine?dbsql=120");
+    await page.request.post("/api/admin/cache/clear");
+  }
+});
+
 // What the presenter is waiting on is what the map shows: the tiles of a part of the map that was left (a pan, a zoom) are not waited on, and the clock and
 // the count follow the view the presenter is in. Ready is said when the engine is up and the tiles of the view they are in have landed.
 test("a pan away during the wait drops the tiles left behind from the count, and the chip still reaches ready", async ({ page }) => {

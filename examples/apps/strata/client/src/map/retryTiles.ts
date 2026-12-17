@@ -7,7 +7,7 @@ export interface TileId {
 
 /** The part of the map the retry uses. */
 export interface RetryMap {
-  getSource(id: string): unknown;
+  getSource(id: string): { type?: string } | undefined;
   refreshTiles(sourceId: string, tileIds?: TileId[]): void;
 }
 
@@ -18,14 +18,17 @@ export function tileIdOf(key: string): TileId | null {
 }
 
 /**
- * Asks again for the tiles of `tilesets` that were not served. Each tile is named to the map: a whole-source reload puts an errored vector tile back to
+ * Asks again for the tiles of `tilesets` that were not served. A vector tile is named to the map: a whole-source reload puts an errored vector tile back to
  * "loading" while its source still waits on the load that failed (maplibre-gl `TileManager.reload` and `VectorTileSource.loadTile`), so the tile is never asked
- * for; a named tile is reloaded as an expired one, which asks. A tileset with no tile named is reloaded whole, and one the map has no source for is left alone.
+ * for; a named tile is reloaded as an expired one, which asks. A raster tile is not named: an expired tile is drawn, and an errored raster tile has no
+ * picture yet (`tile.texture` is undefined, so drawing it throws "reading 'bind'"), while the whole-source reload puts it back to loading, which a raster
+ * source asks for. A vector tileset with no tile named is reloaded whole, and one the map has no source for is left alone.
  */
 export function retryTiles(map: RetryMap, tilesets: string[], tiles: { tileset: string; key: string }[] = []): void {
   for (const id of tilesets) {
-    if (!map.getSource(id)) continue;
-    const ids = tiles.flatMap((t) => (t.tileset === id ? [tileIdOf(t.key)] : [])).filter((t): t is TileId => t !== null);
+    const source = map.getSource(id);
+    if (!source) continue;
+    const ids = source.type === "vector" ? tiles.flatMap((t) => (t.tileset === id ? [tileIdOf(t.key)] : [])).filter((t): t is TileId => t !== null) : [];
     if (ids.length) map.refreshTiles(id, ids);
     else map.refreshTiles(id);
   }

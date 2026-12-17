@@ -90,7 +90,7 @@ def _full(column, shown, full, caps, label) -> ColumnCrs:
         Finding(
             "warn",
             "crs",
-            f"column {column}: {label} CRS; Databricks cannot open this file alone",
+            f"column {column}: {label} CRS; Spark alone does not read it as a geometry CRS",
             "Use gbx_geoparquet_read",
         )
     ]

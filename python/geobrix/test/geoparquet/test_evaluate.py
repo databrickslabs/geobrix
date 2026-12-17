@@ -229,6 +229,23 @@ def test_native_check_judges_the_types_spark_reports(
     assert found[-1].message.startswith("NATIVE: " if native else "GEOBRIX: ")
 
 
+def test_projjson_warning_does_not_say_spark_cannot_open_a_wkb_file(fixtures_dir):
+    # A GeoParquet 1.x file (what gbx_geoparquet_write version="1.1" writes) opens in Spark alone: the geometry comes
+    # back as BINARY and the geo key's CRS is not read. The warning must say that, not that the file cannot be opened.
+    found = evaluate(
+        _spark_with([("g", "binary")]),
+        str(fixtures_dir / "b_gpq11_projjson_27700_bbox.parquet"),
+        caps=ALL,
+        cap_bytes=CAP,
+    )
+    crs = [f for f in found if (f.severity, f.check) == ("warn", "crs")]
+    assert len(crs) == 1
+    assert "cannot open" not in crs[0].message
+    assert crs[0].message.startswith("column g: PROJJSON CRS; Spark alone ")
+    # the verdict stands: Spark alone gets no geometry
+    assert found[-1].message.startswith("GEOBRIX: ")
+
+
 def test_srid_form_warns_only_when_spark_refuses_that_column(fixtures_dir):
     path = str(fixtures_dir / "b_geom_srid_27700.parquet")
     opens = evaluate(

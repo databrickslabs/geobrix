@@ -4,7 +4,7 @@ Bumps the library's own release version (e.g. `0.5.0` → `0.5.1`) across every 
 
 **This is not `gbx:versions:audit`.** That command tracks pinned Python *tooling* (pip/numpy/pyspark) and never touches the library version. This one changes the library's version and nothing else.
 
-It applies only the **safe, targeted** replacements, then **reports** every remaining bare occurrence of the old number so you can judge the historically-scoped ones ("introduced in 0.5.0", "Requires GeoBrix 0.5.0+") that must stay true after the bump. It never rewrites those, never touches lock files, and does not regenerate the committed diagram PNGs (that needs a headless-Chrome screenshot of the SVG — the command prints the exact manual step).
+It applies only the **safe, targeted** replacements. Then it **reports** every remaining bare occurrence of the old number. Judge the historically-scoped ones ("introduced in 0.5.0", "Requires GeoBrix 0.5.0+") that must stay true after the bump. It never rewrites those and never touches lock files. It does not regenerate the committed diagram PNGs, which needs a headless-Chrome screenshot of the SVG; the command prints the exact manual step.
 
 ## Usage
 

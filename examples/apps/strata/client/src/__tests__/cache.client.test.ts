@@ -219,6 +219,8 @@ describe("every cache of the page is registered", () => {
    * what it holds is not one. A new file that keeps something fails here until it is listed.
    */
   const CLASSIFIED: Record<string, string[] | string> = {
+    "agent/recommends.ts": ["genie.recommends"],
+    "agent/questions.ts": "the count of layers for the header of the Suggestions, built inside one call and dropped",
     "aoi.ts": "viewCache is the identity of a step's camera, not data: clearing it would restart the camera of the step in view",
     "cache/clear.ts": "the clear itself",
     "cache/epoch.ts": "the epoch: kept on purpose, under a key Clear cache does not remove",
@@ -239,6 +241,7 @@ describe("every cache of the page is registered", () => {
     "map/viewshedSample.ts": "the decoded viewshed tiles: held by the controller's viewshedTiles, dropped by map.tile-sources",
     "recording.ts": "the recording store: the presenter's choice (strata-recording), kept on purpose",
     "scale/model.ts": "a grouping built inside one call and dropped",
+    "shell/content.ts": "a lookup of the questions by id, built inside one check and dropped",
     "shell/hood.tsx": "lookups built inside one call and dropped",
     "shell/liveNotes.ts": "the notes a step wrote while it ran (the SQL Genie wrote), not fetched data; they belong to the steps in view",
     "shell/prefs.ts": "the presenter's settings (basemap, Skim, the cut of the talk and its presets), kept on purpose",

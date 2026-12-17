@@ -1,6 +1,7 @@
 // What Genie recommends for a map: the questions the pre-show asked the Genie space and checked (`GET /api/genie/recommends?step=<id>`), kept for the session so
 // the dock shows them at once; and the words a fresh ask for ideas uses (the same the pre-show used).
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { clientCaches } from "../cache/registry";
 import { recording } from "../recording";
 import { andList } from "./questions";
 
@@ -60,6 +61,11 @@ export async function fetchRecommends(step: string, doFetch: typeof fetch = (...
 
 // One read for each step, live or recorded and whichever recording: the dock asks when a step with a map comes into view, and the panel reads the same answer.
 const kept = new Map<string, Promise<Recommends>>();
+clientCaches.register("genie.recommends", "what Genie recommends for each step, read once for the session (the dock's Genie recommends list)", () => {
+  const n = kept.size;
+  kept.clear();
+  return n;
+}, { fixed: true });
 const keyOf = (step: string): string => {
   const r = recording.get();
   return `${r.mode}:${r.name ?? ""}:${step}`;

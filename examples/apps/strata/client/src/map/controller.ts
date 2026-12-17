@@ -15,7 +15,7 @@ import { fitBoundsAt, type View } from "../shell/types";
 import type { ChangeRow, LayerState, PlumeRow, ScreeningCell, TilesetInfo, ViewshedRow } from "../shared";
 import { BASEMAP_LAYER, BASEMAP_SOURCE, basemapSource, downWarning, Health, makeBasemapProtocol, type BasemapId } from "./basemap";
 import { planCamera, prefersReducedMotion } from "./camera";
-import type { PlaceFeature, Places } from "./answerPlaces";
+import { boundsOf, type PlaceFeature, type Places } from "./answerPlaces";
 import { cellsGeoJson, CELLS_SOURCE, PICK_SOURCE } from "./cells";
 import { assetsGeoJson, ASSETS_SOURCE } from "./plumeAssets";
 import { archiveAlpha, insideRing, visibleAt, type AlphaTile } from "./viewshedSample";
@@ -34,7 +34,8 @@ import { retryTiles as retryTilesOf } from "./retryTiles";
 import { cellSelection, deckSelection, selectionData, selectionLayers, selectionOff, SELECT_LAYERS, SELECT_SOURCE, tileSelection, type Selection } from "./highlight";
 import type { MapFocus } from "../agent/answerOnMap";
 import type { Bounds } from "./answerPlaces";
-import { FOCUS_PREFIX, FOCUS_SOURCE, focusPlan } from "./focus";
+import { FOCUS_PREFIX, FOCUS_SOURCE, focusPlan, scaleOpacity } from "./focus";
+import { PULSE_MS as ANSWER_PULSE_MS, pulseAt, pulseScale, pulseWanted } from "./pulse";
 
 /** What the map stage needs from the map: a seam, so a test can stand in a fake. */
 /** What the draw tool shows on the map, and where its mouse events go while it is on. */
@@ -376,6 +377,44 @@ export const createMapController: ControllerFactory = async (container, initial)
   }
   // The places of the Agent's answer, one GeoJSON layer (`deck:answer` in the legend). The data object is kept as it is so deck.gl does not rebuild it on every frame of a zoom.
   let answer: { type: "FeatureCollection"; features: PlaceFeature[] } | null = null;
+  /** The pulse of an answer that has just landed: its intensity now (0 at rest), and the paint of the focus's marks it changes and puts back. */
+  let answerPulse = 0;
+  let answerShown: PlaceFeature[] | null = null;
+  let pulseRaf = 0;
+  let pulseBase: { id: string; prop: string; was: unknown; gain: number }[] = [];
+  function stopPulse(): void {
+    cancelAnimationFrame(pulseRaf);
+    for (const b of pulseBase) if (map.getLayer(b.id)) map.setPaintProperty(b.id, b.prop as never, b.was as never);
+    pulseBase = [];
+    const was = answerPulse;
+    answerPulse = 0;
+    delete container.dataset.pulse;
+    if (was !== 0) render();
+  }
+  /** What the pulse changes of a focus's marks (the halo and the ring of dots, the lines and the lift of an area): a width or a radius, or an opacity. */
+  const PULSED: Record<string, [string, number][]> = { circle: [["circle-radius", 0.9]], line: [["line-width", 1.2]], fill: [["fill-opacity", 1.5]] };
+  /** The answer's features flash twice in the highlight colour over about 1.2 s, then rest: the marks of the focus by paint, the places of the temporary layer on the deck. Not with reduced motion. */
+  function startPulse(): void {
+    stopPulse();
+    if (!pulseWanted(prefersReducedMotion())) return;
+    for (const l of map.getStyle()?.layers ?? []) {
+      if (!l.id.startsWith(`${FOCUS_PREFIX}mark-`)) continue;
+      for (const [prop, gain] of PULSED[l.type] ?? []) pulseBase.push({ id: l.id, prop, was: map.getPaintProperty(l.id, prop as never), gain });
+    }
+    if (pulseBase.length === 0 && !answer) return;
+    container.dataset.pulse = "1";
+    const t0 = performance.now();
+    const tick = (now: number) => {
+      const elapsed = now - t0;
+      if (elapsed >= ANSWER_PULSE_MS) return stopPulse();
+      const p = pulseAt(elapsed);
+      for (const b of pulseBase) if (map.getLayer(b.id)) map.setPaintProperty(b.id, b.prop as never, scaleOpacity(b.was ?? 1, pulseScale(p, b.gain)) as never);
+      answerPulse = p;
+      if (answer) render();
+      pulseRaf = requestAnimationFrame(tick);
+    };
+    pulseRaf = requestAnimationFrame(tick);
+  }
   function answerLayers(): Layer[] {
     if (!answer || drawnOff("deck:answer")) return [];
     const [r, g, b] = rgb(PALETTE[drawTheme].lava);
@@ -396,6 +435,9 @@ export const createMapController: ControllerFactory = async (container, initial)
         getPointRadius: 5.5,
         pointRadiusUnits: "pixels",
         pointRadiusMinPixels: 4,
+        // The pulse as the answer lands: the outlines and the dots swell twice, then rest.
+        lineWidthScale: pulseScale(answerPulse, 1.6),
+        pointRadiusScale: pulseScale(answerPulse, 0.9),
       }),
     ];
   }
@@ -727,6 +769,7 @@ export const createMapController: ControllerFactory = async (container, initial)
   let focus: MapFocus | null = null;
   let focusShown: { focus: MapFocus; theme: MapTheme } | null = null;
   let focusDimmed: { id: string; prop: string; was: unknown }[] = [];
+  let pulsedFocus: MapFocus | null = null;
   function removeFocusLayers(): void {
     for (const d of focusDimmed) if (map.getLayer(d.id)) map.setPaintProperty(d.id, d.prop as never, d.was as never);
     focusDimmed = [];
@@ -756,6 +799,11 @@ export const createMapController: ControllerFactory = async (container, initial)
     }
     focusShown = { focus, theme: drawTheme };
     container.dataset.focus = `${focus.layer}:${focus.ids.length}`;
+    // A focus that has just come flashes once; the same focus drawn again (a theme) does not.
+    if (pulsedFocus !== focus) {
+      pulsedFocus = focus;
+      startPulse();
+    }
     mark();
   }
 
@@ -1182,6 +1230,8 @@ export const createMapController: ControllerFactory = async (container, initial)
           target = { ...view, center: [c.lng, c.lat], zoom: cam.zoom };
         }
       }
+      // An ease in place keeps the angle the presenter has the map at.
+      if (view.ease) target = { ...target, pitch: from.pitch, bearing: from.bearing };
       const plan = planCamera(from, target, jump);
       if (plan.method === "none") return;
       if (plan.method === "jumpTo") map.jumpTo(plan.options);
@@ -1205,9 +1255,16 @@ export const createMapController: ControllerFactory = async (container, initial)
       applyQuiet();
     },
     setAnswer(places) {
+      const fresh = !!places && places.features !== answerShown;
+      answerShown = places ? places.features : null;
       answer = places ? { type: "FeatureCollection", features: places.features } : null;
       container.dataset.answerPlaces = places ? String(places.features.length) : "";
+      // The extent of the places, for a check in the browser that the camera has fitted them.
+      const extent = places ? boundsOf(places.features.map((f) => f.geometry)) : null;
+      container.dataset.answerBounds = extent ? extent.join(",") : "";
+      if (!places) stopPulse();
       render();
+      if (fresh) startPulse();
     },
     setPickedCell(cellId) {
       pickedCell = cellId;
@@ -1219,6 +1276,10 @@ export const createMapController: ControllerFactory = async (container, initial)
     },
     setFocus(next) {
       focus = next;
+      if (!next) {
+        pulsedFocus = null;
+        stopPulse();
+      }
       syncFocus();
     },
     viewBounds(padding) {
@@ -1255,6 +1316,7 @@ export const createMapController: ControllerFactory = async (container, initial)
       retryTilesOf(map, tilesets, tiles?.filter((t) => tileView.wanted(t.tileset)?.has(t.key) ?? true));
     },
     destroy() {
+      cancelAnimationFrame(pulseRaf);
       forgetCaches();
       cancelAnimationFrame(publishRaf);
       cancelAnimationFrame(hoverRaf);

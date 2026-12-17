@@ -35,7 +35,7 @@ export function planCamera(from: View, to: View, reducedMotion: boolean): Camera
   const target = { center: to.center, zoom: to.zoom, pitch: to.pitch ?? 0, bearing: to.bearing ?? 0 };
   if (same(from, to)) return { method: "none", options: target };
   if (reducedMotion) return { method: "jumpTo", options: target };
-  return { method: "flyTo", options: { ...target, duration: flightDuration(from, to), essential: true, curve: 1.5 } };
+  return { method: "flyTo", options: { ...target, duration: to.ease?.ms ?? flightDuration(from, to), essential: true, curve: 1.5 } };
 }
 
 export function prefersReducedMotion(): boolean {

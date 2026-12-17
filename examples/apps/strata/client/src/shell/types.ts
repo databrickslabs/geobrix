@@ -11,6 +11,8 @@ export interface View {
    * `minWidth` px wide or more, which has the room to show more ground than the narrower one.
    */
   fit?: { bounds: [number, number, number, number]; maxZoom?: number; wide?: { minWidth: number; bounds: [number, number, number, number] } };
+  /** An ease in place (an answer's frame): the camera keeps its pitch and bearing and takes this long, instead of the flight a step's view makes. */
+  ease?: { ms: number };
 }
 
 /** The box a view with `fit` frames on a stage `width` px wide: its own, or on a stage as wide as `wide.minWidth` the wider one (a big stage has room for more ground). */

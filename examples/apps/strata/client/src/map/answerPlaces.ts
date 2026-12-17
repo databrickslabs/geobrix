@@ -237,6 +237,18 @@ export function boundsOf(geoms: Geometry[]): Bounds | null {
   return Number.isFinite(w) ? [w, s, e, n] : null;
 }
 
+/** The least a box the camera fits has on a side, in degrees: one place, or places on one spot, have no extent, and a box of about a kilometre keeps the ground readable. */
+export const MIN_FIT_HALF_SIDE = 0.01;
+
+/** The box [west, south, east, north] the camera fits for the places of an answer: their extent, at least `MIN_FIT_HALF_SIDE` each side of the middle; null where there are none. */
+export function fitBoundsOf(features: readonly PlaceFeature[]): Bounds | null {
+  const b = boundsOf(features.map((f) => f.geometry));
+  if (!b) return null;
+  const [w, s, e, n] = b;
+  const pad = Math.max(0, MIN_FIT_HALF_SIDE - (e - w) / 2, MIN_FIT_HALF_SIDE - (n - s) / 2);
+  return [w - pad, s - pad, e + pad, n + pad];
+}
+
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------
 // Roles
 

@@ -60,6 +60,10 @@ redirect hop is checked, and no `~/.netrc` is read. When `allowed_hosts` is set 
 
 Returns a DataFrame with columns: `theme`, `type`, `href`, `asset_bbox`, `release`.
 
+Each part file is listed twice, once on AWS and once on the Azure mirror. To keep one, filter on the host, for example `F.col("href").contains("amazonaws.com")`.
+
+If Overture's catalog answers HTTP 429, `discover` waits and tries again, up to five tries, and honours `Retry-After`. If the 429 does not clear, it raises rather than return a short list.
+
 #### `download(assets_df, out_dir, *, bbox=None, table=None, validate=True, max_tries=5, partitions=None, force=False) → DataFrame`
 
 | Parameter | Type | Description |

@@ -77,3 +77,28 @@ class FakeOvertureCatalog:
 
 def open_fake_overture():
     return FakeOvertureCatalog()
+
+
+class _Throttled(Exception):
+    """What pystac's urllib reader raises on HTTP 429: ``code`` and ``headers`` sit on the error itself."""
+
+    def __init__(self, retry_after=None):
+        super().__init__("HTTP Error 429: Too Many Requests")
+        self.code = 429
+        self.headers = {"Retry-After": retry_after} if retry_after else {}
+
+
+class ThrottledOnce:
+    """Wraps a callable (a catalog opener or an item loader): the first ``fails`` calls raise a 429, then it answers."""
+
+    def __init__(self, fn, fails=1, retry_after=None):
+        self._fn = fn
+        self.fails = fails
+        self.calls = 0
+        self._retry_after = retry_after
+
+    def __call__(self, *args, **kwargs):
+        self.calls += 1
+        if self.calls <= self.fails:
+            raise _Throttled(self._retry_after)
+        return self._fn(*args, **kwargs)

@@ -10,10 +10,12 @@ import databricksSpatialCode from '!!raw-loader!../tests-dbr/python/databricks_s
 
 Databricks provides **built-in spatial types** and **ST (spatial) and H3 (grid) functions** in Databricks SQL and Databricks Runtime 17.1+. This page gives a concise overview with runnable examples.
 
-GeoBrix is built to complement these native capabilities and bring more data onto them. Use GeoBrix readers and writers to move vector/raster data in and out of Databricks `GEOMETRY`/`GEOGRAPHY`. Then lean on the built-in ST and H3 functions, alongside GeoBrix RasterX and GridX (e.g. BNG), for the analysis at scale.
+GeoBrix complements these native capabilities and brings more data onto them. GeoBrix readers and writers move vector, raster and array data in and out of `GEOMETRY` and `GEOGRAPHY`. The built-in ST and H3 functions then do the analysis at scale, alongside RasterX, GridX and VectorX. See [Combining with GeoBrix](#combining-with-geobrix).
 
-:::info Databricks Runtime required
-Examples on this page are validated under `docs/tests-dbr/` and require **Databricks Runtime 17.1+** (or Databricks SQL with ST/H3 support). They will skip when run on open-source Spark.
+:::info Which runtime
+The Databricks ST and H3 functions need Databricks Runtime 17.1+ or Databricks SQL. The examples on this page run there, and skip on open-source Spark.
+
+GeoBrix itself runs on Databricks Runtime 17.3 and later, and on Serverless environments 5 and 6. See [Installation](./installation#env-wheel).
 :::
 
 **References** (cloud-specific Databricks docs):
@@ -21,6 +23,14 @@ Examples on this page are validated under `docs/tests-dbr/` and require **Databr
 - **GEOGRAPHY type** — Lat/lon; SRID 4326 (DBR 19 and Serverless environments 5 and 6 also take 4269 and 4267) · [AWS](https://docs.databricks.com/aws/en/sql/language-manual/data-types/geography-type) | [Azure](https://learn.microsoft.com/en-us/azure/databricks/sql/language-manual/data-types/geography-type) | [GCP](https://docs.databricks.com/gcp/en/sql/language-manual/data-types/geography-type)
 - **ST geospatial functions** — Import, export, measurements, predicates, overlay · [AWS](https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions) | [Azure](https://learn.microsoft.com/en-us/azure/databricks/sql/language-manual/sql-ref-st-geospatial-functions) | [GCP](https://docs.databricks.com/gcp/en/sql/language-manual/sql-ref-st-geospatial-functions)
 - **H3 geospatial functions** — Grid indexing with hexagons · [AWS](https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-h3-geospatial-functions) | [Azure](https://learn.microsoft.com/en-us/azure/databricks/sql/language-manual/sql-ref-h3-geospatial-functions) | [GCP](https://docs.databricks.com/gcp/en/sql/language-manual/sql-ref-h3-geospatial-functions)
+
+---
+
+## Which format for spatial data on Databricks {#which-format}
+
+Keep vector data in Delta or managed Iceberg tables with `GEOMETRY` or `GEOGRAPHY` columns, and query it with the functions on this page. Write GeoParquet files only when a tool outside Databricks must read the data.
+
+[Choosing a Format](./choosing-a-format) covers raster, array, vector and tile data, with a reader, a writer and functions for each. [Big Data Formats](./formats/overview) covers Parquet, GeoParquet, Delta Lake and Iceberg.
 
 ---
 
@@ -201,11 +211,71 @@ H3 expressions require Photon-enabled clusters or Databricks SQL (Pro/Serverless
 
 ---
 
-## Combining with GeoBrix
+## Combining with GeoBrix {#combining-with-geobrix}
 
-- **Native mode:** `register(spark, geometry="native")` makes every GeoBrix geometry result a `GEOMETRY`, and the vector readers return `GEOMETRY(<srid>)`. Every geometry function at the Python level takes `GEOMETRY` and `GEOGRAPHY`. In native mode, 15 functions changed default to a faster form. Three SQL kernels take a `GEOMETRY` alone, so convert WKB and WKT first for those. The JVM forms take every form. In the default mode, a function the JAR serves takes WKB, EWKB and text only: pass `st_asewkb(geom)`. See [Native spatial types](/docs/api/native-spatial-types).
-- **Readers:** Use [GeoBrix readers](/docs/readers/overview) (GDAL, GeoJSON, Shapefile, etc.) to load vector/raster data. By default they return WKB, so use `st_geomfromwkb(geom_0)` or similar to get Databricks `GEOMETRY`/`GEOGRAPHY` for ST or H3. In native mode they return `GEOMETRY` already.
-- **Writers:** Use [GeoBrix writers](/docs/writers/overview) to export back out — the `*_gbx` vector writers (GeoJSON, Shapefile, GeoPackage, GeoDatabase) plus raster and PMTiles. The vector writers take a Databricks `GEOMETRY`/`GEOGRAPHY` column as it is, with its SRID (see the [Vector Writer](/docs/writers/vector) schema).
-- **GridX:** Discrete global-grid indexing beyond H3. [GridX functions](/docs/api/gridx-functions) cover **British National Grid** (`bng_polyfill`, `bng_tessellate`, `bng_pointascell`, k-ring/k-loop neighbors and explode variants, cell area/distance, cell set ops with `_agg` aggregates). They also cover **Quadbin** and **custom user-defined grids** (point→cell, polyfill, tessellate, k-ring, cell geometry/centroid). Use these for BNG or bespoke grids. For a global hex grid use Databricks H3. GeoBrix raster→grid aggregation targets both H3 and Quadbin.
-- **RasterX:** A full raster toolkit (100+ functions) for the raster workloads Databricks-native spatial doesn't cover. See [Raster Functions](/docs/api/raster-functions). It covers I/O and tiling (GDAL/GeoTIFF, `maketiles`/`retile`/`tooverlappingtiles`, overviews, `resample`/`warp`/`clip`), band math (NDVI, `frombands`, `combine`, `merge`), terrain (`slope`, `hillshade`, `aspect`), focal filters and `viewshed`, and vector↔raster (`rasterize`, `polygonize`, `contour`, DTM-from-geometries, grid-from-points). Aggregate rasters onto grid cells with `rst_h3_rastertogrid*` / `rst_quadbin_rastertogrid*`, then combine with native ST/H3 for zonal stats in SQL.
-- **VectorX:** Augments native ST — vector-tile (MVT) encoding (`st_asmvt`, `st_asmvt_pyramid`) for serving web tiles, TIN surface modeling and elevation interpolation (`st_triangulate`, `st_interpolateelevationgeom`), and legacy-geometry migration (`st_legacyaswkb`). Pair with Databricks `GEOMETRY` and the [PMTiles writer](/docs/writers/pmtiles) to publish maps.
+GeoBrix runs on Databricks Runtime 17.3 and later, and on Serverless environments 5 and 6. Install the [env wheel](./installation#env-wheel) and call `databricks.labs.gbx.register(spark)` once per session. Every function runs at the Python level, and the [JAR](./api/execution-tiers#the-levels) adds a JVM level where it measures faster.
+
+### Formats {#formats}
+
+Databricks reads and writes the Parquet `GEOMETRY` and `GEOGRAPHY` types, and stores them in Delta and managed Iceberg tables. `GEOMETRY` is generally available. `GEOGRAPHY` is in Public Preview.
+
+Some files still need help. Spark alone refuses a PROJJSON, WKT2 or empty CRS, writes no GeoParquet `geo` key, and refuses a column of mixed SRIDs. DBR 17.3 also refuses `GEOGRAPHY` files and Iceberg `GEOMETRY` columns.
+
+- **GeoParquet 1.0, 1.1 and 2.0:** [`gbx_geoparquet_read`](./readers/geoparquet) returns `GEOMETRY` columns. It can transform to another CRS on load and set the CRS of a file whose own is wrong.
+- **Before you load:** [`gbx_geoparquet_evaluate`](./api/geoparquet-functions#gbx_geoparquet_evaluate) reports on a folder and says whether Spark alone, GeoBrix or neither reads it.
+- **Writing:** [`gbx_geoparquet_write`](./writers/geoparquet) writes GeoParquet 2.0 or 1.1, with a profile for ArcGIS and files sorted by a grid cell.
+- **Legacy geometry:** `gbx_st_legacyaswkb` converts an older geometry encoding to WKB, so the built-in ST functions read it.
+
+[Databricks spatial types and Parquet](./formats/spatial-types-and-parquet#per-runtime) has the table for each runtime. [Big Data Formats](./formats/overview) explains when to use files and when to use tables.
+
+### Readers and writers {#readers-and-writers}
+
+Every GeoBrix reader and writer is pure Python and needs no JAR. See the [readers overview](./readers/overview) and the [writers overview](./writers/overview).
+
+- **Vector:** [`vector_gbx`](./readers/vector), [`shapefile_gbx`](./readers/shapefile), [`geojson_gbx`](./readers/geojson), [`geojsonl_gbx`](./writers/geojsonl), [`gpkg_gbx`](./readers/geopackage) and [`file_gdb_gbx`](./readers/filegdb) read and write.
+- **GeoParquet:** [`gbx_geoparquet_read`](./readers/geoparquet) and [`gbx_geoparquet_write`](./writers/geoparquet) are functions, not DataSources.
+- **Raster:** [`raster_gbx`](./readers/raster), [`gtiff_gbx`](./readers/geotiff) and [`cog_gbx`](./readers/cog) read and write rasters.
+- **Arrays:** [`zarr_gbx`](./readers/zarr) and [`gbx_zarr_write`](./writers/zarr) handle Zarr stores. [`netcdf_gbx`](./readers/netcdf) reads and writes NetCDF.
+- **Tiles:** [`pmtiles_gbx`](./readers/pmtiles) reads and writes PMTiles. [`gbx_tiles_write`](./writers/tile-tables) writes a tile pyramid to a Delta table. [Terrain tiles](./writers/terrain-tiles) write elevation tiles.
+- **Points and images:** [`lidar_gbx`](./readers/lidar) reads and writes LAS and LAZ. [`exif_gbx`](./readers/exif) reads drone and camera telemetry. [`file_gbx`](./readers/file) lists files.
+
+In the default mode the vector readers return WKB, so use `st_geomfromwkb(geom_0)` to get a `GEOMETRY` for ST or H3. The vector writers take a `GEOMETRY` or `GEOGRAPHY` column as it is, with its SRID. See the [Vector Writer](./writers/vector) schema.
+
+### Native mode {#native-mode}
+
+`register(spark, geometry="native")` makes every GeoBrix geometry result a `GEOMETRY`. The vector readers return `GEOMETRY(<srid>)`, and the writers take a native column.
+
+- Every function at the Python level takes `GEOMETRY` and `GEOGRAPHY`.
+- In native mode, 15 functions changed default to a faster form. Three SQL kernels take a `GEOMETRY` alone, so convert WKB and WKT first for those.
+- The JVM forms take every form. In the default mode, a function the JAR serves takes WKB, EWKB and text only: pass `st_asewkb(geom)`.
+
+See [Native spatial types](./api/native-spatial-types).
+
+### RasterX {#rasterx}
+
+[RasterX](./api/raster-functions) is a raster toolkit of 100+ functions for the work that Databricks-native spatial does not cover.
+
+- **I/O and tiling:** `gbx_rst_maketiles`, `gbx_rst_retile`, `gbx_rst_tooverlappingtiles`, `gbx_rst_buildoverviews`, `gbx_rst_resample`, `gbx_rst_transform` and `gbx_rst_clip`.
+- **Band math and mosaics:** `gbx_rst_ndvi`, `gbx_rst_frombands`, `gbx_rst_combineavg` and `gbx_rst_merge`. [`mint_vrt`](./api/vrt-mosaic#mixed-grids) builds a VRT mosaic from sources in different CRSs and pixel sizes.
+- **Sampling:** [`gbx_rst_samplepoints`](./api/raster-functions#rst_samplepoints) reads many points of one tile in one call. See [Raster sampling](./api/raster-sampling).
+- **Terrain:** `gbx_rst_slope`, `gbx_rst_aspect`, `gbx_rst_hillshade` and `gbx_rst_viewshed`. [`gbx_rst_terrainxyz`](./api/raster-functions#rst_terrainxyz) and `gbx_rst_terraindecode` encode and decode terrain tiles.
+- **Web tiles:** [`gbx_rst_xyzpyramid`](./api/raster-functions#rst_xyzpyramid) and [`gbx_rst_terrainpyramid`](./api/raster-functions#rst_terrainpyramid) render a tile pyramid. [`gbx_tiles_write`](./writers/tile-tables) stores it in a table keyed by [`gbx_tile_id`](./api/tiles-functions#tile_id).
+- **Vector and raster:** `gbx_rst_rasterize`, `gbx_rst_polygonize`, `gbx_rst_contour`, `gbx_rst_dtmfromgeoms` and `gbx_rst_gridfrompoints`.
+- **Raster to grid:** `gbx_rst_h3_rastertogrid*` and `gbx_rst_quadbin_rastertogrid*` aggregate a raster onto grid cells. [`gbx_rst_h3_fitresolution`](./api/raster-functions#rst_h3_fitresolution) picks the H3 resolution that fits a raster. Then combine the cells with native ST and H3 for zonal statistics in SQL.
+
+### GridX {#gridx}
+
+[GridX](./api/gridx-functions) adds discrete global grids beyond H3.
+
+- **British National Grid:** `gbx_bng_polyfill`, `gbx_bng_tessellate`, `gbx_bng_pointascell`, k-ring and k-loop neighbors, cell area and distance, and cell set operations with aggregates.
+- **Quadbin and custom grids:** point to cell, polyfill, tessellate, k-ring and the cell geometry and centroid.
+- **H3:** use the Databricks H3 functions for a global hex grid. GridX adds helpers such as `gbx_h3_cell_bbox`.
+
+### VectorX {#vectorx}
+
+[VectorX](./api/vectorx-functions) augments the native ST functions.
+
+- **Vector tiles:** `gbx_st_asmvt` and `gbx_st_asmvt_pyramid` encode MVT tiles. Pair them with [`gbx_pmtiles_agg`](./api/pmtiles-functions) and the [PMTiles writer](./writers/pmtiles) to publish a map.
+- **Subdividing:** [`gbx_st_subdivide`](./api/vectorx-functions#st_subdivide) splits a large geometry into parts so joins and indexes run faster. See [Subdividing geometries](./api/subdivide-geometries).
+- **Surfaces:** `gbx_st_triangulate` and `gbx_st_interpolateelevationgeom` build TIN surfaces and interpolate elevation.
+- **Legacy geometry:** `gbx_st_legacyaswkb` migrates an older encoding.

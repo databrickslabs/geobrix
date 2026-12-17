@@ -1211,6 +1211,22 @@ def test_a_carried_question_that_now_fails_is_dropped_and_leaves_the_history_aft
     assert WELLS not in [h["question"] for h in store.doc["steps"]["ras-change"]["history"]]
 
 
+def test_a_carried_question_whose_ask_errors_or_times_out_is_not_counted_as_failed():
+    class Flaky(FakeGenie):
+        def ask(self, content):
+            if content == WELLS:
+                self.asked.append(content)
+                return {"status": "TIMEOUT", "seconds": 45.0, "error": "no answer in 45 s", "message": {}, "conversation_id": "c"}
+            return super().ask(content)
+
+    old = {"question": WELLS, "last_passed": BEFORE, "pass_count": 2, "fails": 0, "seconds": 5.0, "rows": 3, "draws": False, "role": None}
+    store = MemStore(_doc("ras-change", [_before(WELLS)], [old]))
+    api = Flaky({"ras-change": [[PIPES_Q]]}, {**ANSWERS, PIPES_Q: "reg-zoom_q2"})
+    gr.run_recommends(None, CFG, steps=["ras-change"], api=api, store=store, sleep=lambda s: None, now=NOW)
+    hist = {h["question"]: h for h in store.doc["steps"]["ras-change"]["history"]}
+    assert hist[WELLS]["fails"] == 0 and hist[WELLS]["pass_count"] == 2  # the space was slow, the question did not fail
+
+
 def test_a_new_question_that_draws_beats_a_carried_one_that_does_not_and_the_carried_one_stays_in_the_history():
     doc = _doc("ras-change", [_before(WELLS), _before(PIPES_Q)])
     answers = {WELLS: "reg-zoom_q2", PIPES_Q: "reg-zoom_q2_six", NEWDRAW: "tel-replay_q1"}
@@ -1274,6 +1290,30 @@ def test_no_ask_is_started_that_would_end_after_the_time_cap_at_the_pace_of_the_
     for steps in (list(gr.RECOMMEND_STEPS), ["reg-zoom", "tel-replay"]):
         rows, api, now = _timed_run(100, steps=steps, max_seconds=450)
         assert now[0] <= 450 and len(api.asked) >= 3, (steps, now[0])
+
+
+class TimeoutGenie(TimedGenie):
+    """A space that has the timeout of its asks as an attribute (`RestGenie` does), and notes what it was at each ask."""
+
+    timeout_s = gr.TIMEOUT_S
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.timeouts = []
+
+    def ask(self, content):
+        self.timeouts.append(self.timeout_s)
+        return super().ask(content)
+
+
+def test_an_ask_may_not_run_past_the_share_of_time_its_step_has_or_the_cap():
+    now = [0.0]
+    suggest = {sid: [[OFF_B, OFF_A, REPEAT]] * 3 for sid in gr.RECOMMEND_STEPS}
+    api = TimeoutGenie(suggest, ANSWERS, now, 20)
+    gr.run_recommends(None, CFG, steps=list(gr.RECOMMEND_STEPS), api=api, store=MemStore(), sleep=lambda s: None, now=NOW, clock=lambda: now[0], max_seconds=450)
+    assert api.timeouts[0] == 90  # the first of five steps: a fifth of 450 s
+    assert all(gr.MIN_TIMEOUT_S <= t <= gr.TIMEOUT_S for t in api.timeouts)
+    assert gr.RestGenie(None, "sp").timeout_s == gr.TIMEOUT_S
 
 
 def test_the_line_of_a_step_counts_what_was_dropped_and_why():

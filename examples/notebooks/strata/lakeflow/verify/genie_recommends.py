@@ -52,6 +52,7 @@ MAX_LENGTH = 200
 PAUSE_S = 3.0  # between two asks, so the space is not hammered
 POLL_S = 1.5
 TIMEOUT_S = 240
+MIN_TIMEOUT_S = 45  # an ask is given at least this long, whatever time its step has left
 SPACES = "/api/2.0/genie/spaces"
 DONE = ("COMPLETED", "FAILED", "CANCELLED")
 
@@ -1313,7 +1314,8 @@ def vet_step(api, step_id, step, pace=lambda: None, now=lambda: datetime.now(tim
         tally["seconds"] += secs
         if why:
             dropped.append({"question": q, "reason": why})
-            failed.append(q)
+            if why != "error":  # an ask that errored or timed out says nothing of the question
+                failed.append(q)
         else:
             _add_passed(vetted, dropped, {**item, "carried": True})
 
@@ -1451,12 +1453,19 @@ MIN_ASK_S = 30  # what an ask is expected to take until the asks of the run say 
 
 
 class _Timed:
-    """The Genie space, with the time every ask took on the run's clock: the run does not start an ask that would end after its time cap."""
+    """The Genie space, with the time every ask took on the run's clock. The run does not start an ask that would end after its time cap, and an ask is given no
+    longer than the time its step has left (at least MIN_TIMEOUT_S, at most the space's own TIMEOUT_S): a slow answer cannot take the time of the steps after it."""
 
     def __init__(self, api, clock):
-        self.api, self.clock, self.took = api, clock, []
+        self.api, self.clock, self.took, self.deadline = api, clock, [], None
+
+    def until(self, deadline):
+        """The time (on the run's clock) the asks that follow should be over by."""
+        self.deadline = deadline
 
     def ask(self, content):
+        if self.deadline is not None and hasattr(self.api, "timeout_s"):
+            self.api.timeout_s = max(MIN_TIMEOUT_S, min(TIMEOUT_S, self.deadline - self.clock()))
         t = self.clock()
         try:
             return self.api.ask(content)
@@ -1516,6 +1525,7 @@ def run_recommends(w, cfg, steps=None, api=None, store=None, sleep=time.sleep, p
                     started_at = clock()
                     seconds_share = max(0.0, max_seconds - (started_at - t0)) / (len(steps) - i)
                     states[sid] = {}
+                    api.until(min(t0 + max_seconds, started_at + seconds_share))
                     entry, error, n, secs = vet_step(
                         api,
                         sid,
@@ -1540,6 +1550,7 @@ def run_recommends(w, cfg, steps=None, api=None, store=None, sleep=time.sleep, p
                 continue
             if calls_left <= 0 or out_of_cap():
                 break
+            api.until(t0 + max_seconds)
             try:
                 n, secs = resume_step(api, config[sid], entry, states[sid], pace, calls_left, out_of_cap)
             except Exception:  # noqa: BLE001 - the first pass stands

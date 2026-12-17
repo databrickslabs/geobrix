@@ -108,6 +108,8 @@ export interface Step {
    * tiles of a recorded run must cover it. Tests keep a tile window that covers it, with a margin, at every stage size. A list is one close view for each place the talk goes to.
    */
   zoom_in?: View | View[];
+  /** Layers the step does not draw, that its questions turn on (the Agent adds them when a question names them): a recorded run must find their tiles at the step's views, so the fixture cut keeps them. */
+  asks_for?: string[];
   /** A note on the map: the text beside a box that is outlined once as the step opens (the notches of the survey grid, say). */
   callout?: Callout;
   /** A switch between layers of one kind, over the map (true colour, false-colour infrared and NDVI; Lease A's local relief alone or over the photo). */

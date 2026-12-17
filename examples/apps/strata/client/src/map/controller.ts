@@ -9,6 +9,7 @@ import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import escarpment from "../../../config/escarpment_aoi.json";
 import hero from "../../../config/hero_aoi.json";
 import { clientCaches } from "../cache/registry";
+import { geometryClass, answerBefore, pickOrder, type Candidate } from "./pickOrder";
 import { isNearFirst, type Corner, type DrawEvent } from "../draw/machine";
 import type { TileSource } from "../shell/Footer";
 import { fitBoundsAt, type View } from "../shell/types";
@@ -427,8 +428,9 @@ export const createMapController: ControllerFactory = async (container, initial)
         filled: true,
         stroked: true,
         pickable: true,
-        // An area is a light wash with an outline; a place is a dot with a light edge, so it reads on the dark and the light map alike.
-        getFillColor: (f: unknown) => ((f as PlaceFeature).geometry.type.endsWith("Point") ? [r, g, b, 235] : [r, g, b, 56]),
+        // A place is a dot with a light edge, so it reads on the dark and the light map alike. An area is an outline here: its wash is a layer of the map itself, under
+        // the points and lines (placeAnswerArea); the deck's fill is one step short of clear, so the area can still be pointed at.
+        getFillColor: (f: unknown) => ((f as PlaceFeature).geometry.type.endsWith("Point") ? [r, g, b, 235] : [r, g, b, 1]),
         getLineColor: (f: unknown) => ((f as PlaceFeature).geometry.type.endsWith("Point") ? edge : [r, g, b, 240]),
         getLineWidth: (f: unknown) => ((f as PlaceFeature).geometry.type.endsWith("Point") ? 1.2 : 2),
         lineWidthUnits: "pixels",
@@ -440,6 +442,34 @@ export const createMapController: ControllerFactory = async (container, initial)
         pointRadiusScale: pulseScale(answerPulse, 0.9),
       }),
     ];
+  }
+  /**
+   * The wash of the answer's areas: a fill layer of the map, put under the roads, the pipelines and the wells so that none of them is covered (the deck draws over every layer
+   * of the map, so a wash on the deck could not go under them). Above the rasters and the areas of the ground. The outline stays on the deck, on top.
+   */
+  const ANSWER_AREA = "answer-area";
+  function placeAnswerArea(): void {
+    if (!loaded) return;
+    const style = map.getStyle();
+    if (!style) return;
+    const areas = !answer || drawnOff("deck:answer") ? [] : answer.features.filter((f) => geometryClass(f.geometry.type) === 2);
+    if (areas.length === 0) {
+      if (map.getLayer(`${ANSWER_AREA}-fill`)) map.removeLayer(`${ANSWER_AREA}-fill`);
+      if (map.getSource(ANSWER_AREA)) map.removeSource(ANSWER_AREA);
+      container.dataset.answerArea = "";
+      return;
+    }
+    const data = { type: "FeatureCollection", features: areas };
+    if (!map.getSource(ANSWER_AREA)) map.addSource(ANSWER_AREA, { type: "geojson", data } as never);
+    else (map.getSource(ANSWER_AREA) as GeoJSONSource).setData(data as never);
+    const before = answerBefore((style.layers ?? []).map((l) => l.id));
+    const lava = PALETTE[drawTheme].lava;
+    if (!map.getLayer(`${ANSWER_AREA}-fill`)) map.addLayer({ id: `${ANSWER_AREA}-fill`, type: "fill", source: ANSWER_AREA, paint: { "fill-color": lava, "fill-opacity": 56 / 255 } } as never, before);
+    else {
+      map.setPaintProperty(`${ANSWER_AREA}-fill`, "fill-color", lava);
+      map.moveLayer(`${ANSWER_AREA}-fill`, before);
+    }
+    container.dataset.answerArea = before ?? "top";
   }
   /** The names of the two leases, beside their outlines while the map is far enough out that an outline is a mark with no name: "Lease A" and "Lease B". */
   const LEASE_NAMES: Record<string, string> = { hero: "Lease A", escarpment: "Lease B" };
@@ -701,6 +731,7 @@ export const createMapController: ControllerFactory = async (container, initial)
     if (cmpEl) cmpEl.style.display = olderOff ? "none" : "";
     if (cmp?.getLayer(COMPARE_LAYER)) cmp.setLayoutProperty(COMPARE_LAYER, "visibility", olderOff ? "none" : "visible");
     container.dataset.hiddenParts = hiddenStyle.filter((id) => id.startsWith("deck:")).join(",");
+    placeAnswerArea();
     easeTerrain();
     syncSelection();
     syncFocus();
@@ -1010,41 +1041,56 @@ export const createMapController: ControllerFactory = async (container, initial)
   const foundRaster = (card: FeatureCard | null): Found | null => (card ? { card, selection: null, raster: true } : null);
   const pointAt = (lon: number, lat: number) => ({ type: "Point", coordinates: [lon, lat] });
   function thingAt(point: MapPoint): Found | null | Promise<Found | null> {
-    const hit = overlayOn ? overlay.pickObject({ x: point.x, y: point.y, radius: 6 }) : null;
-    if (hit?.object && hit.layer) {
+    // Everything under the pointer is a candidate, and the smallest is the one pointed at: a point (a well, a gauge, an answer's place), then a line, then an area, the answer's own
+    // area last (pickOrder). The deck's objects are the first of their class (it is drawn over the map).
+    const found_: Candidate<() => Found | null>[] = [];
+    const deckHits = overlayOn ? overlay.pickMultipleObjects({ x: point.x, y: point.y, radius: 6, depth: 8 }) : [];
+    for (const hit of deckHits) {
+      if (!hit?.object || !hit.layer) continue;
       if (hit.layer.id === "aoi-wells") {
         const w = hit.object as { well_id: string; lon: number; lat: number };
-        return found(wellCard(w as never), deckSelection("wells", w.well_id, pointAt(w.lon, w.lat)));
-      }
-      if (hit.layer.id === "viewshed-pad") {
+        found_.push({ item: () => found(wellCard(w as never), deckSelection("wells", w.well_id, pointAt(w.lon, w.lat))), cls: 0, deck: true });
+      } else if (hit.layer.id === "viewshed-pad") {
         const v = hit.object as ViewshedRow;
-        return found(padCard(v), deckSelection("viewshed_pad", String(v.pad_id), pointAt(v.pad_lon, v.pad_lat)));
-      }
-      if (hit.layer.id === "gauge-dots") {
+        found_.push({ item: () => found(padCard(v), deckSelection("viewshed_pad", String(v.pad_id), pointAt(v.pad_lon, v.pad_lat))), cls: 0, deck: true });
+      } else if (hit.layer.id === "gauge-dots") {
         const g = hit.object as { gauge_id: string; lon: number; lat: number };
-        return found(gaugeCard(g as never, Date.now()), deckSelection("gauges", g.gauge_id, pointAt(g.lon, g.lat)));
-      }
-      if (hit.layer.id === "answer-features") {
+        found_.push({ item: () => found(gaugeCard(g as never, Date.now()), deckSelection("gauges", g.gauge_id, pointAt(g.lon, g.lat))), cls: 0, deck: true });
+      } else if (hit.layer.id === "answer-features") {
         const a = hit.object as PlaceFeature;
-        return found(answerCard(a.properties), deckSelection("answer", `row=${a.properties.row}`, a.geometry));
+        found_.push({ item: () => found(answerCard(a.properties), deckSelection("answer", `row=${a.properties.row}`, a.geometry)), cls: geometryClass(a.geometry.type), deck: true });
       }
     }
     // On lifted ground (3D) a query at one pixel finds nothing on a vector layer, so the lookup takes a few pixels around the cursor there.
     const at = (layers: string[]) => (map.getTerrain() ? map.queryRenderedFeatures([[point.x - 3, point.y - 3], [point.x + 3, point.y + 3]], { layers }) : map.queryRenderedFeatures([point.x, point.y], { layers }));
     const ids = vectorLayers().filter((id) => !(id.startsWith("strata-change") && hiddenByCompare(point)));
-    // The screened cells are what the screening step is about: a hover on one answers with the cell, not with the hexagon of wells drawn over it.
+    // The screened cells are what the screening step is about: a hover on one answers with the cell, not with the hexagon of wells drawn over it, so they are tried as a point is
+    // (after the deck's, before the other features of the map).
     const cells = ids.filter((id) => id.startsWith("strata-screening"));
     const cellOf = (f: { properties?: Record<string, unknown> | null; layer: { id: string } }) => found(cellCard(f.properties), cellSelection(String(f.properties?.cell_id ?? ""), f.layer.id));
     if (cells.length > 0) {
-      for (const f of at(cells)) if (isCellSource(f.source)) return cellOf(f);
+      for (const f of at(cells)) if (isCellSource(f.source)) found_.push({ item: () => cellOf(f), cls: 0, deck: false });
     }
-    // The topmost feature of the layers that draw something to point at: the filled and stroked ones.
+    // The features of the layers that draw something to point at: the filled and stroked ones, the topmost first.
     if (ids.length > 0) {
       for (const f of at(ids)) {
-        if (isCellSource(f.source)) return cellOf(f);
-        const card = tileCard(f.sourceLayer ?? "", f.properties, (id) => changeById.get(id), (id) => plumeById.get(id));
-        if (card && DEF_OF_SOURCE_LAYER[f.sourceLayer ?? ""]) return found(card, tileSelection({ source: f.source, sourceLayer: f.sourceLayer, layerId: f.layer.id, geometry: f.geometry, properties: f.properties }));
+        if (isCellSource(f.source)) {
+          found_.push({ item: () => cellOf(f), cls: 0, deck: false });
+          continue;
+        }
+        found_.push({
+          item: () => {
+            const card = tileCard(f.sourceLayer ?? "", f.properties, (id) => changeById.get(id), (id) => plumeById.get(id));
+            return card && DEF_OF_SOURCE_LAYER[f.sourceLayer ?? ""] ? found(card, tileSelection({ source: f.source, sourceLayer: f.sourceLayer, layerId: f.layer.id, geometry: f.geometry, properties: f.properties })) : null;
+          },
+          cls: geometryClass(f.geometry?.type ?? ""),
+          deck: false,
+        });
       }
+    }
+    for (const c of pickOrder(found_)) {
+      const hit = c.item();
+      if (hit) return hit;
     }
     // Over nothing but a picture: the name of the raster on top. The tiles are images, not values, so it says what they show.
     const rasters = styleIds.filter((id) => map.getLayer(id)?.type === "raster" && !id.endsWith("basemap"));
@@ -1263,6 +1309,7 @@ export const createMapController: ControllerFactory = async (container, initial)
       const extent = places ? boundsOf(places.features.map((f) => f.geometry)) : null;
       container.dataset.answerBounds = extent ? extent.join(",") : "";
       if (!places) stopPulse();
+      placeAnswerArea();
       render();
       if (fresh) startPulse();
     },

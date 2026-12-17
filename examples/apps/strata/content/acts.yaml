@@ -838,6 +838,9 @@ acts:
         story: [answer]
         context: [relief_basin, leases, wells_dim, pipelines_dim]
         quiet: [relief_basin]
+        # What Q1 turns on (the gauges, the slope and the new ground) and the close view its 2 km circle round the lowest falling gauge fits: a recorded run holds their tiles there.
+        asks_for: [gauges, slope, change]
+        zoom_in: { center: [-103.006, 31.367], zoom: 13.9 }
       - id: agent-wiring
         kind: architecture
         title: Wire in any agent

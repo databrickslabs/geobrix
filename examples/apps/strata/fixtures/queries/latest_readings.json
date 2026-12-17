@@ -62,5 +62,13 @@
   "lon": -103.64,
   "lat": 31.88,
   "site_name": "Pecos River near Mentone"
+ },
+ {
+  "gauge_id": "USGS-08437710",
+  "ts": "2026-12-10T07:30:00+00:00",
+  "value": 0.24,
+  "lon": -103.00599,
+  "lat": 31.36681,
+  "site_name": "Pecos River near Red Bluff"
  }
 ]

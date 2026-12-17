@@ -71,6 +71,8 @@ export function layersOf(step: Step): string[] {
   if (!step.layers) return [];
   const own = stepLayers(step.layers, step.lease || step.aoi_switch ? "lease" : undefined, step.view);
   const out = new Set(own);
+  // What the step's questions turn on is held to the same views: not drawn on opening, but a recorded run of the step finds its tiles.
+  for (const l of step.asks_for ?? []) out.add(l);
   const sw = step.switch;
   if (sw) for (const o of sw.options) for (const y of sw.years?.length ? sw.years : [undefined]) for (const l of o.layer.replace("{year}", String(y ?? "")).split(",")) out.add(l.trim());
   return [...out];

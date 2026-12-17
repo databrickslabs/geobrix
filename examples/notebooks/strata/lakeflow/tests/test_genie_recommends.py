@@ -531,7 +531,7 @@ def test_the_task_steps_default_to_both_in_order_and_an_unknown_one_stops_with_a
     assert verify_task.parse_steps(" genie_recommends ") == ["genie_recommends"]
     with pytest.raises(SystemExit, match=r"unknown steps \['genie'\]. Fix: use checks, genie_recommends"):
         verify_task.parse_steps("genie")
-    with pytest.raises(SystemExit, match="Fix: use reg-zoom"):
+    with pytest.raises(SystemExit, match="Fix: use agent-genie"):
         verify_task.parse_steps("nope", tuple(gr.RECOMMEND_STEPS), "recommend steps")
 
 
@@ -959,8 +959,7 @@ def test_the_whole_run_is_capped_in_asks_and_in_time():
     rows, api, _ = _pool_run(suggest, steps=list(gr.RECOMMEND_STEPS), max_calls=10)
     assert len(api.asked) <= 10
     assert all(r.status in ("ok", "warn") for r in rows)
-    ticks = iter(range(0, 10_000, 100))
-    rows, api, _ = _pool_run(suggest, steps=list(gr.RECOMMEND_STEPS), max_seconds=250, clock=lambda: next(ticks))
+    rows, api, _ = _timed_run(100, steps=list(gr.RECOMMEND_STEPS), max_seconds=250)  # every ask takes 100 s of the fake clock
     assert 0 < len(api.asked) < 15  # the clock ran out: later steps are told so
     assert any("budget" in r.detail for r in rows if r.name != "genie_recommends")
 
@@ -970,6 +969,57 @@ def test_each_step_gets_its_share_of_the_asks():
     _, api, _ = _pool_run(suggest, steps=list(gr.RECOMMEND_STEPS), max_calls=30)
     per_step = Counter(PROMPTS[c] for c in api.asked if c in PROMPTS)
     assert set(per_step) == set(gr.RECOMMEND_STEPS) and max(per_step.values()) <= 3
+
+
+class TimedGenie(FakeGenie):
+    """The space, each ask of which takes `cost` seconds of a fake clock."""
+
+    def __init__(self, suggest, answers, clock, cost):
+        super().__init__(suggest, answers)
+        self.clock, self.cost = clock, cost
+
+    def ask(self, content):
+        self.clock[0] += self.cost(content) if callable(self.cost) else self.cost
+        return super().ask(content)
+
+
+def _timed_run(cost, steps=None, **kw):
+    now = [0.0]
+    suggest = {sid: [[OFF_B, OFF_A, REPEAT]] * 3 for sid in gr.RECOMMEND_STEPS}
+    api = TimedGenie(suggest, ANSWERS, now, cost)
+    rows = gr.run_recommends(None, CFG, steps=steps, api=api, store=MemStore(), sleep=lambda s: None, now=NOW, clock=lambda: now[0], **kw)
+    return rows, api, now
+
+
+def test_the_genie_step_is_vetted_first_whatever_order_the_steps_are_named_in():
+    assert next(iter(gr.RECOMMEND_STEPS)) == "agent-genie"
+    for names in (list(gr.RECOMMEND_STEPS), ["reg-zoom", "ras-change", "agent-genie"], ["tel-replay", "agent-genie"]):
+        rows, api, _ = _timed_run(1, steps=names)
+        assert PROMPTS[api.asked[0]] == "agent-genie", names
+        assert [r.name for r in rows][0] == "genie_recommends agent-genie", names
+    rows, api, _ = _timed_run(1, steps=["reg-zoom", "tel-replay"])  # no Genie step asked for: the others keep their order
+    assert [PROMPTS[api.asked[0]]] == ["reg-zoom"]
+
+
+def test_the_whole_run_may_take_ten_minutes():
+    assert gr.MAX_SECONDS == 600 and "10 min" in gr.BUDGET_SPENT
+
+
+def test_a_slow_step_cannot_take_the_time_of_the_steps_after_it():
+    # every ask takes 130 s of a 600 s run over five steps: a step's share of the time left is about 120 s, so each step gets its first ask and none gets three
+    rows, api, now = _timed_run(130, steps=list(gr.RECOMMEND_STEPS))
+    per_step = Counter(PROMPTS[c] for c in api.asked if c in PROMPTS)
+    assert set(per_step) == set(gr.RECOMMEND_STEPS), per_step
+    assert max(per_step.values()) == 1, per_step
+    assert not any("budget" in r.detail for r in rows if r.name != "genie_recommends")  # no step was told the budget was spent
+
+
+def test_the_time_a_step_does_not_use_goes_to_the_steps_after_it():
+    # one step takes 200 s an ask and is stopped after it; the quick steps ask three times, and the one after the slow step has the time it left
+    cost = lambda c: 10 if PROMPTS.get(c) != "tel-replay" else 200  # noqa: E731
+    rows, api, now = _timed_run(cost, steps=list(gr.RECOMMEND_STEPS))
+    per_step = Counter(PROMPTS[c] for c in api.asked if c in PROMPTS)
+    assert per_step["tel-replay"] >= 1 and all(per_step[sid] == 3 for sid in gr.RECOMMEND_STEPS if sid != "tel-replay"), per_step
 
 
 def test_the_line_of_a_step_counts_what_was_dropped_and_why():

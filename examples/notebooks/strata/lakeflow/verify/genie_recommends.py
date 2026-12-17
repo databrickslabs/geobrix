@@ -33,8 +33,9 @@ MAX_KEPT = 3  # per step
 MIN_KEPT = 2  # the survivors of a step are asked until this many are kept
 MAX_PROMPTS = 3  # recommendation asks per step: the steered wording, then two others
 ENOUGH = 3  # the recommendation is not asked again once this many suggestions have passed the checks that need no ask
+FIRST_STEP = "agent-genie"  # vetted before the others: the budget must reach it
 MAX_CALLS = 30  # Genie calls in the whole pre-show vetting...
-MAX_SECONDS = 480  # ...and the seconds it may take (8 min)
+MAX_SECONDS = 600  # ...and the seconds it may take (10 min)
 STEER_ASKED = 4  # the most chips named to Genie as questions the app already asks
 MAX_ROWS = 500
 MAX_LENGTH = 200
@@ -44,9 +45,17 @@ TIMEOUT_S = 240
 SPACES = "/api/2.0/genie/spaces"
 DONE = ("COMPLETED", "FAILED", "CANCELLED")
 
-# The map steps that get recommendations: step id -> the layer keys of the step (acts.yaml), the titles of their legends (LAYER_LABELS of layers.ts) and
+# The map steps that get recommendations, in the order they are vetted: the Genie step first (it is the step the show opens the dock on, and the one the budget
+# must reach), then the others. Step id -> the layer keys of the step (acts.yaml), the titles of their legends (LAYER_LABELS of layers.ts) and
 # the area the prompt names. An area never says "near": Genie answers a question that says it with a question back.
 RECOMMEND_STEPS = {
+    "agent-genie": {
+        "layers": ["relief_basin", "counties", "leases"],
+        "titles": ["Shaded relief of the basin", "Loving and Ward counties", "The two leases"],
+        "area": "the Permian Basin",
+        "answers": [],
+        "full": True,  # the Genie step offers every question: it shows everything
+    },
     "reg-zoom": {
         "layers": ["surface", "roads", "wells"],
         "titles": ["Public and trust land", "roads", "Wells"],
@@ -72,13 +81,6 @@ RECOMMEND_STEPS = {
         "area": "the Permian Basin",
         "answers": [],
         "lease": "hero",
-    },
-    "agent-genie": {
-        "layers": ["relief_basin", "counties", "leases"],
-        "titles": ["Shaded relief of the basin", "Loving and Ward counties", "The two leases"],
-        "area": "the Permian Basin",
-        "answers": [],
-        "full": True,  # the Genie step offers every question: it shows everything
     },
 }
 
@@ -1297,10 +1299,11 @@ def run_recommends(w, cfg, steps=None, api=None, store=None, sleep=time.sleep, p
 
     `steps`: the step ids to run (default `cfg["recommend_steps"]`, a comma list, or all of `RECOMMEND_STEPS`). `api` is the Genie space (default:
     `RestGenie` over `w`); `store` reads and writes the file; `sleep` and `pause_s` pace the asks; `config` replaces `RECOMMEND_STEPS`. The whole run is held to `max_calls` asks
-    and `max_seconds` (read on `clock`): each step gets an equal share of the asks left, and a step that finds the budget spent says so."""
+    and `max_seconds` (read on `clock`): the Genie step is vetted first, each step gets an equal share of the asks and of the time left, and a step that finds the budget spent says so."""
     config = RECOMMEND_STEPS if config is None else config
     if steps is None:
         steps = [s.strip() for s in str(cfg.get("recommend_steps") or "").split(",") if s.strip()] or list(config)
+    steps = sorted(steps, key=lambda s: s != FIRST_STEP)  # the Genie step first, the others as named
     store = store or FileStore()
     path = recommends_path(cfg)
     rows, entries, asks, seconds = [], {}, 0, 0.0
@@ -1323,8 +1326,13 @@ def run_recommends(w, cfg, steps=None, api=None, store=None, sleep=time.sleep, p
                 if calls_left <= 0 or clock() - t0 >= max_seconds:
                     entry, error, n, secs = None, BUDGET_SPENT, 0, 0.0
                 else:
+                    # each step gets an equal share of the asks and of the time that are left, so a slow step cannot starve the ones after it
                     share = max(1, calls_left // (len(steps) - i))
-                    entry, error, n, secs = vet_step(api, sid, config[sid], pace=pace, now=now, max_calls=share, out_of_time=lambda: clock() - t0 >= max_seconds)
+                    started_at = clock()
+                    seconds_share = max(0.0, max_seconds - (started_at - t0)) / (len(steps) - i)
+                    entry, error, n, secs = vet_step(
+                        api, sid, config[sid], pace=pace, now=now, max_calls=share, out_of_time=lambda started_at=started_at, seconds_share=seconds_share: clock() - t0 >= max_seconds or clock() - started_at >= seconds_share
+                    )
             except Exception as exc:  # noqa: BLE001 - one step must not hide the others
                 entry, error, n, secs = None, f"the space could not be asked: {_err(exc)}", 0, 0.0
             asks, seconds, calls_left = asks + n, seconds + secs, calls_left - n

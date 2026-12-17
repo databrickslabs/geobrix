@@ -634,10 +634,12 @@ architecture-serving:
 
 architecture-pipeline:
   headline: "The pipeline, *dataset by dataset*"
-  lead: From files on a volume to the tables the three engines read, with the checks on the way. The names are read from the pipeline's own source.
+  lead: Files land on a Volume as published. Auto Loader finds each new or changed file, a GeoBrix reader turns it into rows, and silver checks them.
   hood:
-    headline: "Files to served tables"
-    sentence: "Land, bronze, silver, registry, tiles and serving: each stage is a dataset or a few, read from the pipeline source."
+    why: "A new or changed source file reaches the governed tables on the next update, with every version kept and bad records set aside."
+    flow: { in: "25 sources land on a Volume as published, in 9 file formats and several CRSs.", runs: "Auto Loader finds each new or changed file, and a GeoBrix reader turns it into one row per feature.", stored: "19 bronze tables keep each row's file path and hash; 12 silver tables hold valid geometry in one CRS.", reaches: "The registry, tiles and serving tables read silver, so every engine reads the same checked copy." }
+    headline: "From files to checked rows"
+    sentence: "Auto Loader finds each new or changed file, GeoBrix reads it into rows, and silver checks them."
     side: databricks
     icon: layers
     facts: [{ v: "36", l: "datasets" }, { v: "6", l: "stages" }, { v: "13", l: "expectations" }]

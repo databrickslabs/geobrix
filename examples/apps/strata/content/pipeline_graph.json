@@ -10,14 +10,14 @@
   },
   {
    "name": "bronze_glo_psf",
-   "kind": "streaming table (Auto Loader, FILE lineage)",
+   "kind": "streaming table (declare_ingest)",
    "file": "transformations/_bronze.py",
    "stage": "bronze",
    "expectations": []
   },
   {
    "name": "bronze_nmslo_trust",
-   "kind": "streaming table (Auto Loader, FILE lineage)",
+   "kind": "streaming table (declare_ingest)",
    "file": "transformations/_bronze.py",
    "stage": "bronze",
    "expectations": []
@@ -38,21 +38,21 @@
   },
   {
    "name": "bronze_padus_nm",
-   "kind": "streaming table (Auto Loader, FILE lineage)",
+   "kind": "streaming table (declare_ingest)",
    "file": "transformations/_bronze.py",
    "stage": "bronze",
    "expectations": []
   },
   {
    "name": "bronze_padus_tx",
-   "kind": "streaming table (Auto Loader, FILE lineage)",
+   "kind": "streaming table (declare_ingest)",
    "file": "transformations/_bronze.py",
    "stage": "bronze",
    "expectations": []
   },
   {
    "name": "bronze_pipelines",
-   "kind": "streaming table (Auto Loader, FILE lineage)",
+   "kind": "streaming table (declare_ingest)",
    "file": "transformations/_bronze.py",
    "stage": "bronze",
    "expectations": []
@@ -80,56 +80,56 @@
   },
   {
    "name": "bronze_scale_dem1m",
-   "kind": "streaming table (Auto Loader)",
+   "kind": "streaming table (Auto Loader listing)",
    "file": "transformations/_scale.py",
    "stage": "bronze",
    "expectations": []
   },
   {
    "name": "bronze_scale_naip",
-   "kind": "streaming table (Auto Loader)",
+   "kind": "streaming table (Auto Loader listing)",
    "file": "transformations/_scale.py",
    "stage": "bronze",
    "expectations": []
   },
   {
    "name": "bronze_ul_sections",
-   "kind": "streaming table (Auto Loader, FILE lineage)",
+   "kind": "streaming table (declare_ingest)",
    "file": "transformations/_bronze.py",
    "stage": "bronze",
    "expectations": []
   },
   {
    "name": "bronze_wbd_hu12",
-   "kind": "streaming table (Auto Loader, FILE lineage)",
+   "kind": "streaming table (declare_ingest)",
    "file": "transformations/_bronze.py",
    "stage": "bronze",
    "expectations": []
   },
   {
    "name": "bronze_wbd_hu4",
-   "kind": "streaming table (Auto Loader, FILE lineage)",
+   "kind": "streaming table (declare_ingest)",
    "file": "transformations/_bronze.py",
    "stage": "bronze",
    "expectations": []
   },
   {
    "name": "bronze_wbd_hu8",
-   "kind": "streaming table (Auto Loader, FILE lineage)",
+   "kind": "streaming table (declare_ingest)",
    "file": "transformations/_bronze.py",
    "stage": "bronze",
    "expectations": []
   },
   {
    "name": "bronze_wells_nm",
-   "kind": "streaming table (Auto Loader, FILE lineage)",
+   "kind": "streaming table (declare_ingest)",
    "file": "transformations/_bronze.py",
    "stage": "bronze",
    "expectations": []
   },
   {
    "name": "bronze_wells_tx",
-   "kind": "streaming table (Auto Loader, FILE lineage)",
+   "kind": "streaming table (declare_ingest)",
    "file": "transformations/_bronze.py",
    "stage": "bronze",
    "expectations": []

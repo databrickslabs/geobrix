@@ -65,16 +65,31 @@ describe("the drawing", () => {
 
   test("says the counts of the file: bronze, silver, the expectations, and the dataset total", () => {
     const text0 = dom(2).textContent ?? "";
-    expect(text0).toContain(`${datasets.filter((d) => d.stage === "bronze").length} streaming tables`);
+    const bronze = datasets.filter((d) => d.stage === "bronze");
+    expect(text0).toContain(`${bronze.length} tables · ${bronze.filter((d) => d.kind.includes("declare_ingest")).length} by declare_ingest`);
     expect(text0).toContain(`${datasets.filter((d) => d.stage === "silver").length} tables · ${expectationCount("silver")} expectations`);
     expect(text0).toContain(`${datasets.length} datasets read from the pipeline source`);
+  });
+
+  test("bronze reads in the order the code does: Auto Loader finds the files, then a GeoBrix reader makes the rows; no FILE row is claimed", () => {
+    const t = dom(2).textContent ?? "";
+    expect(t.indexOf("Auto Loader")).toBeGreaterThan(-1);
+    expect(t.indexOf("Auto Loader")).toBeLessThan(t.indexOf("GeoBrix reader"));
+    expect(t).toContain("one row per feature");
+    expect(t).not.toMatch(/FILE\s+row|read by the GeoBrix/);
+    // the rows come from the readers `declare_ingest` is given, and the Auto Loader half is `cloudFiles` in changes.py
+    const ingest = datasets.filter((d) => d.kind.includes("declare_ingest"));
+    expect(ingest.length).toBe([...text("_bronze.py").matchAll(/^\s*Bronze\("(\w+)"/gm)].length);
+    expect(text("bronze.py")).toMatch(/declare_ingest\(/);
+    const changes = readFileSync(resolve(APP, "../../../python/geobrix/src/databricks/labs/gbx/ds/changes.py"), "utf8");
+    expect(changes).toContain('format("cloudFiles")');
   });
 
   test("builds in three parts: files to silver, then gold, tiles and serving, then the telemetry path", () => {
     const hidden = (r: number) => [...dom(r).querySelectorAll("svg > g.gone")].length;
     expect(hidden(0)).toBeGreaterThan(hidden(1));
     expect(hidden(2)).toBe(0);
-    for (const id of ["stage-bronze", "stage-silver", "stage-gold", "stage-tiles", "stage-telemetry", "pipeline-ui"]) expect(dom(2).querySelector(`[data-target="${id}"]`), id).toBeTruthy();
+    for (const id of ["stage-bronze", "stage-ingest", "stage-silver", "stage-gold", "stage-tiles", "stage-telemetry", "pipeline-ui"]) expect(dom(2).querySelector(`[data-target="${id}"]`), id).toBeTruthy();
   });
 
   test("the telemetry path is Zerobus, the raw table, the checked table and the latest reading, from the file's own datasets", () => {

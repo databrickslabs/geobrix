@@ -60,11 +60,11 @@ def datasets() -> list[dict]:
                             found[n] = {"name": n, "kind": {"table": "streaming table", "materialized_view": "materialized view", "view": "view"}[d.func.attr], "file": f"transformations/{path.name}", "stage": stage_of(n), "expectations": expectations(node)}
     bronze = (SRC / "_bronze.py").read_text()
     for n in re.findall(r'^\s*Bronze\("(\w+)"', bronze, re.M):
-        found[n] = {"name": n, "kind": "streaming table (Auto Loader, FILE lineage)", "file": "transformations/_bronze.py", "stage": "bronze", "expectations": []}
+        found[n] = {"name": n, "kind": "streaming table (declare_ingest)", "file": "transformations/_bronze.py", "stage": "bronze", "expectations": []}
     scale = (SRC / "_scale.py").read_text()
     m = re.search(r"^RASTERS = \[(.*?)\]$", scale, re.M | re.S)
     for n in re.findall(r'\("(\w+)",', m.group(1)) if m else []:
-        found[n] = {"name": n, "kind": "streaming table (Auto Loader)", "file": "transformations/_scale.py", "stage": "bronze", "expectations": []}
+        found[n] = {"name": n, "kind": "streaming table (Auto Loader listing)", "file": "transformations/_scale.py", "stage": "bronze", "expectations": []}
     return sorted(found.values(), key=lambda d: (d["stage"], d["name"]))
 
 

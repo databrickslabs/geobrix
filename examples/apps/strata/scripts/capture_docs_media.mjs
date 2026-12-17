@@ -17,7 +17,9 @@
 //
 //   pnpm build:client && pnpm docs:media --engine-recording <dir> --engine-recording-name <name>    everything
 //   pnpm docs:media --only shots|clips|diagrams     one kind (the engine comparison is in shots and clips)
-//   pnpm docs:media --steps ras-tiles,ras-bands     only those screenshots (step ids);  --clips change,screening  only those clips (clip ids)
+//   pnpm docs:media --steps ras-tiles,ras-bands     only those screenshots (step ids): implies --only shots, no clip or diagram is taken again
+//   pnpm docs:media --clips change,screening        only those clips (clip ids): implies --only clips
+//                                                   (give --only yourself to override either; both lists together take both kinds)
 //   pnpm docs:media --only clips --clips 3d-terrain --record-needs   write the tiles the 3D terrain camera asks for (fixtures/clip_needs.json), for the fixture cut; no clip
 //   pnpm docs:media --swiftshader                   software WebGL (a smoke run; clips stutter)
 // Needs ffmpeg with libvpx-vp9 and cwebp on PATH (brew install ffmpeg webp).
@@ -35,13 +37,15 @@ const opt = (name, fallback) => {
   const i = args.indexOf(`--${name}`);
   return i >= 0 && args[i + 1] && !args[i + 1].startsWith("--") ? args[i + 1] : fallback;
 };
-const only = opt("only", "all");
-if (!["all", "shots", "clips", "diagrams"].includes(only)) throw new Error(`--only is shots, clips or diagrams, not ${only}`);
 // --steps <ids> and --clips <ids> narrow a run to some screenshots or clips (by step id and clip id, comma-separated), so a changed step is
-// taken again without taking every file again. What is not taken stays as it is.
+// taken again without taking every file again. What is not taken stays as it is. --steps alone implies --only shots and --clips alone implies
+// --only clips (both together, all); an explicit --only wins.
 const list = (name) => opt(name, "").split(",").filter(Boolean);
 const onlySteps = list("steps");
 const onlyClips = list("clips");
+const narrowed = onlySteps.length && onlyClips.length ? "all" : onlySteps.length ? "shots" : onlyClips.length ? "clips" : "all";
+const only = opt("only", narrowed);
+if (!["all", "shots", "clips", "diagrams"].includes(only)) throw new Error(`--only is shots, clips or diagrams, not ${only}`);
 // --record-needs: the 3D terrain clip records the tiles its camera asks for over the path in fixtures/clip_needs.json (the fixture cut reads it) instead of recording.
 const recordNeeds = args.includes("--record-needs");
 const E2E = "e2e";

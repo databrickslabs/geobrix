@@ -10,6 +10,7 @@ import { dockSlot, openWant, PILL, type Box, type Slot } from "./dockSlot";
 import { GenieConversation } from "./GenieConversation";
 import { genieDock, isOpen } from "./genieDockStore";
 import { prefetchRecommends } from "./recommends";
+import { RESET_TIP } from "../map/mapReset";
 
 /** What the dock keeps clear of: the caption and cards of a map step, the column of a panel over the map, the legend's parts, and the map's switch. */
 export const OBSTACLES = ".stage-map > :not(h1), .stage-panel.over-map .panel-head, .stage-panel.over-map .panel-body, .map-legend > *, .map-controls > *";
@@ -28,6 +29,8 @@ export interface GenieDockProps {
   viewBounds?: () => Bounds | null;
   /** The layers the step draws, for the Suggestions. */
   layers?: readonly string[];
+  /** The figures the step's card shows. */
+  answers?: readonly string[];
   ask?: typeof askGenie;
 }
 
@@ -42,7 +45,7 @@ function boxesIn(host: HTMLElement, own: HTMLElement): Box[] {
     .filter((b) => b.right > b.left && b.bottom > b.top);
 }
 
-export function GenieDock({ stepId, request, title, visible, onMap = null, outside = 0, onFly, viewBounds, layers, ask }: GenieDockProps) {
+export function GenieDock({ stepId, request, title, visible, onMap = null, outside = 0, onFly, viewBounds, layers, answers, ask }: GenieDockProps) {
   const s = useSyncExternalStore(genieDock.subscribe, genieDock.get);
   const open = isOpen(s, stepId, request);
   const root = useRef<HTMLElement>(null);
@@ -127,6 +130,13 @@ export function GenieDock({ stepId, request, title, visible, onMap = null, outsi
   const onKey = (e: KeyboardEvent<HTMLElement>) => {
     if (e.key === "Escape" && !e.defaultPrevented) minimize();
   };
+  // An answer is on the map now (a focus or a layer of its own): the header and the pill say so, and a click on either resets the map.
+  const answerOn = !!onMap && onMap.kind !== "table";
+  const resetChip = (cls: string) => (
+    <button type="button" className={`chip genie-answer-chip ${cls}`} data-answer-chip="1" aria-label="Answer on map: reset the map" data-tip={RESET_TIP} onClick={() => genieDock.resetMap()}>
+      answer on map
+    </button>
+  );
   if (!visible) return null;
   // `bottom` is the lift above an obstacle the band could not clear; the open dock is held to the height that leaves it under the stage's top margin.
   const style = slot ? { left: slot.left, width: slot.width, bottom: slot.bottom, ...(open ? { maxHeight: slot.height } : {}), transform: "none" } : undefined;
@@ -140,6 +150,7 @@ export function GenieDock({ stepId, request, title, visible, onMap = null, outsi
               <p className="genie-name">Genie Agent</p>
               <p className="genie-sub">{title}</p>
             </div>
+            {answerOn && resetChip("genie-head-chip")}
             <button type="button" className="btn-icon genie-min" aria-label="Minimize the Genie Agent" data-tip={"Minimize\nThe question and the answer stay"} onClick={minimize}>
               &ndash;
             </button>
@@ -148,7 +159,7 @@ export function GenieDock({ stepId, request, title, visible, onMap = null, outsi
             </button>
           </header>
           <div className="genie-body">
-            <GenieConversation stepId={stepId} onMap={onMap} outside={outside} onFly={onFly} viewBounds={viewBounds} layers={layers} ask={ask} />
+            <GenieConversation stepId={stepId} onMap={onMap} outside={outside} onFly={onFly} viewBounds={viewBounds} layers={layers} answers={answers} ask={ask} />
           </div>
         </>
       ) : (
@@ -162,6 +173,7 @@ export function GenieDock({ stepId, request, title, visible, onMap = null, outsi
           </kbd>
         </button>
       )}
+      {!open && answerOn && resetChip("genie-pill-chip")}
       {!open && (
         <button type="button" className="genie-pill-ideas" aria-label="Suggestions for this map" data-tip={"Suggestions\nQuestions this map is about"} onClick={() => genieDock.openIdeas(request, "suggest")}>
           <span aria-hidden="true">✦</span>

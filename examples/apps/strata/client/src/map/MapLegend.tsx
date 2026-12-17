@@ -2,6 +2,7 @@ import { Fragment } from "react";
 import { HoodMark } from "../shell/hood";
 import type { TileSource } from "../shell/Footer";
 import { LAYER_TIPS } from "./layers";
+import { LEGEND_CLEAR_TIP } from "./mapReset";
 import { SourceTag } from "./SourceTag";
 import type { LegendEntry, Swatch } from "./legend";
 
@@ -73,7 +74,7 @@ export function MapLegend({ entries, tileSource = "volume", foot, collapsed, onC
                   <span className="legend-label">{e.label}</span>
                 </button>
                 {e.closable && onClear && (
-                  <button type="button" className="lg-close" aria-label="Close the Genie Agent answer" data-tip={"Close\nTakes the answer off the map; the Genie Agent keeps it"} onClick={onClear}>
+                  <button type="button" className="lg-close" aria-label="Close the Genie Agent answer" data-tip={LEGEND_CLEAR_TIP} onClick={onClear}>
                     &times;
                   </button>
                 )}
@@ -81,7 +82,7 @@ export function MapLegend({ entries, tileSource = "volume", foot, collapsed, onC
                   <span className="lg-note lg-focus" data-focus={`${e.focus.n}/${e.focus.of}`}>
                     focused by Genie Agent ({e.focus.n} of {e.focus.of}) ·{" "}
                     {onClear && (
-                      <button type="button" className="lg-clear" aria-label="Clear the Genie Agent focus" onClick={onClear}>
+                      <button type="button" className="lg-clear" aria-label="Clear the Genie Agent focus" data-tip={LEGEND_CLEAR_TIP} onClick={onClear}>
                         Clear
                       </button>
                     )}

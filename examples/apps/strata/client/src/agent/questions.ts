@@ -3,6 +3,7 @@
 import { LAYER_LABELS } from "../map/layers";
 import type { GenieAnswer } from "../queries/genie";
 import type { AgentQuestion } from "../shell/types";
+import { alreadyShown } from "./shown";
 
 export const STATUS_TEXT: Record<string, string> = {
   FETCHING_METADATA: "Reading the table descriptions",
@@ -21,9 +22,9 @@ export function leaseQuestion(template: string, leaseName: string): string {
   return template.replace("{lease}", leaseName);
 }
 
-/** The questions the panel offers as chips, in the talk's order; those of the scale tier only where it is built. */
-export function chipQuestions(all: AgentQuestion[], scale: boolean): AgentQuestion[] {
-  return all.filter((q) => q.tier !== "scale" || scale);
+/** The questions the panel offers as chips, in the talk's order; those of the scale tier only where it is built. With `layers`, only those whose layers the step draws (the Genie step passes none, and offers all). */
+export function chipQuestions(all: AgentQuestion[], scale: boolean, layers?: readonly string[], answers?: readonly string[]): AgentQuestion[] {
+  return all.filter((q) => (q.tier !== "scale" || scale) && (layers === undefined || (fits(q, layers) && !alreadyShown(q, answers))));
 }
 
 /** What a gauge chip says when it is off. */
@@ -89,11 +90,28 @@ const FAMILY: Record<string, string> = {
   wells_dim: "wells",
   scale_change: "counties",
 };
-const tagOf = (layer: string): string => FAMILY[layer] ?? layer;
+export const tagOf = (layer: string): string => FAMILY[layer] ?? layer;
+
+/** A question with no tags is about the basin as a whole: it fits where the step draws the basin's own ground, the counties or the relief. */
+const BASIN_CONTEXT = ["counties", "relief"];
+
+/** The layers of a step as the questions' tags name them: the layers it draws and shows, each by its family. */
+export const tagsDrawn = (layers: readonly string[]): Set<string> => new Set(layers.map(tagOf));
+
+/** Whether the step draws what the question is about: every layer it requires (all its layers when it names none), or, with no tags, the basin's own ground. */
+export function fits(q: Pick<AgentQuestion, "layers" | "requires">, layers: readonly string[]): boolean {
+  const drawn = tagsDrawn(layers);
+  const need = q.requires ?? q.layers ?? [];
+  return need.length === 0 ? BASIN_CONTEXT.some((t) => drawn.has(t)) : need.every((t) => drawn.has(t));
+}
 
 export interface SuggestOptions {
-  /** The layers the step in view draws. */
+  /** The layers the step in view draws and shows. */
   layers: readonly string[];
+  /** Off the Genie step: only the questions whose layers the step draws are offered, and no general question fills the list. On the Genie step every question is offered. */
+  restrict?: boolean;
+  /** The figures the step's card already shows (acts.yaml `answers`): off the Genie step, a question that asks only for them is not offered. */
+  answers?: readonly string[];
   /** The scale tier is built here. */
   scale: boolean;
   /** Whether the workspace has gauge readings; null while it is not known (a question is not held off for that). */
@@ -137,7 +155,7 @@ export function askable(q: AgentQuestion, o: Pick<SuggestOptions, "scale" | "gau
 export function suggestQuestions(all: AgentQuestion[], o: SuggestOptions): Suggestions {
   const drawn = o.layers.map((l) => ({ layer: l, tag: tagOf(l) }));
   const tags = new Set(drawn.map((d) => d.tag));
-  const open = all.filter((q) => askable(q, o, all));
+  const open = all.filter((q) => askable(q, o, all) && (!o.restrict || (fits(q, o.layers) && !alreadyShown(q, o.answers))));
   const ranked = open
     .map((q, order) => {
       const t = q.layers ?? [];
@@ -148,7 +166,7 @@ export function suggestQuestions(all: AgentQuestion[], o: SuggestOptions): Sugge
     .sort((a, b) => b.hit.length - a.hit.length || b.share - a.share || a.order - b.order)
     .slice(0, SUGGEST_MAX);
   const items: Suggested[] = ranked.map((r) => ({ question: r.q, matched: drawn.filter((d) => r.hit.includes(d.tag)).map((d) => d.layer) }));
-  if (items.length < SUGGEST_MIN) {
+  if (items.length < SUGGEST_MIN && !o.restrict) {
     const have = new Set(items.map((i) => i.question.id));
     for (const id of o.general ?? []) {
       const q = open.find((x) => x.id === id);
@@ -175,6 +193,9 @@ export function inSentence(label: string): string {
 export function andList(words: string[]): string {
   return words.length <= 1 ? (words[0] ?? "") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
 }
+
+/** The line the lists say when no question fits the map. */
+export const NONE_FIT = "No checked question fits this map yet.";
 
 /** The line over the list: the layers the questions are about, in the legend's words, "For wells, pipelines and new ground on this map". */
 export function suggestHeader(s: Suggestions): string {

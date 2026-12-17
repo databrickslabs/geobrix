@@ -473,6 +473,7 @@ agent-genie:
   # for the presenter's list; `slow` puts the time on the chip; `follows` continues the conversation of that question; `tier: scale` needs the scale tables;
   # `needs: gauges` marks a question that reads the gauges' telemetry: its chip says "live gauges" and is off until the workspace has gauge readings.
   # `layers` names the map layers a question is about (keys of the map's layers): the Suggestions list ranks the questions by how many of them the step in view draws.
+  # `figures` names the figures a question asks for (keys of content/answers.yaml where a step shows one): a question whose figures a step already shows in its card is not offered there.
   # `general` is the order of the questions that fill the Suggestions list on a step none of them is about.
   general: [q12, q3, q6, q2]
   questions:
@@ -482,6 +483,8 @@ agent-genie:
       shows: A circle drawn around the lowest falling gauge, then one aoi_raster_stats call, which reads slope, height and disturbed ground with the GeoBrix raster UC functions.
       typical: 35-45 s
       layers: [gauges, slope, relief]
+      requires: [gauges]
+      figures: [gauge_circle_stats]
       needs: gauges
     - id: q2
       label: Lease A against Lease B
@@ -489,18 +492,24 @@ agent-genie:
       shows: The two leases' raster results, held in a table already, so no raster is read while you ask.
       typical: 11-13 s
       layers: [leases, relief, slope]
+      requires: [leases]
+      figures: [mean_slope, disturbed_acres, elevation_range]
     - id: q3
       label: New ground, no well yet
       text: Where has new ground been cleared since 2012 with no well on it yet? Rank the patches by distance to the nearest pipeline.
       shows: The change detection as a table, with every patch of new ground that has no well, ranked by distance from its centre to the nearest pipeline.
       typical: 18-21 s
       layers: [change, wells, pipelines]
+      requires: [change]
+      figures: [pads_without_well, pad_pipeline_distance]
     - id: q4
       label: "Follow-up: farthest pad"
       text: Take the pad farthest from a pipeline, draw a 1 km box around it, and tell me how steep and how disturbed the ground is there.
       shows: Continues the answer to the question before it (ask that one first, in the same conversation), then one aoi_raster_stats call over the 1 km box.
       typical: 45-80 s
       layers: [change, pipelines, slope]
+      requires: [change]
+      figures: [pad_box_stats]
       follows: q3
     - id: q5
       label: Steep wells, falling gauges
@@ -508,6 +517,8 @@ agent-genie:
       shows: The steep_wells_by_watershed function, which joins well slopes to the watersheds that have a falling gauge.
       typical: 9-12 s
       layers: [wells, slope, watersheds, gauges]
+      requires: [gauges, watersheds]
+      figures: [steep_wells_by_watershed]
       needs: gauges
     - id: q6
       label: Trust land against federal
@@ -515,18 +526,24 @@ agent-genie:
       shows: Active wells on state trust and university land set against federal land, from the public land layer, answered by state and owner class.
       typical: 30-50 s
       layers: [surface, wells]
+      requires: [surface]
+      figures: [trust_land_wells]
     - id: q7
       label: Near a pipeline, far from roads
       text: Which active wells are within 500 m of a pipeline but more than 3 km from any road?
       shows: A distance filter on two layers, written so that the warehouse prunes by a degree buffer before it measures.
       typical: 38-46 s
       layers: [wells, pipelines, roads]
+      requires: [wells, pipelines]
+      figures: [wells_near_pipeline_far_from_roads]
     - id: q8
       label: Falling gauges
       text: Which stream gauges are falling right now? Give their latest reading and the HUC-12 watershed each one is in.
       shows: The latest reading of each gauge and the watershed it sits in, the quickest answer of the set.
       typical: 9-10 s
       layers: [gauges, watersheds]
+      requires: [gauges]
+      figures: [falling_gauges]
       needs: gauges
     - id: q9
       label: Public land by pipelines
@@ -534,6 +551,8 @@ agent-genie:
       shows: A union of pipeline buffers intersected with the public land layer, by owner, and the wells on the winner's land.
       typical: about 55 s
       layers: [surface, pipelines, wells]
+      requires: [surface, pipelines]
+      figures: [public_land_by_pipeline]
       slow: true
     - id: q10
       label: Ten highest wells
@@ -541,6 +560,8 @@ agent-genie:
       shows: Two GeoBrix raster UC functions over every active well, gbx_rst_fromfile and gbx_rst_samplepoints, then a second read at the raster's own pixel size for the shortlist.
       typical: about 1.5 min
       layers: [wells, watersheds, relief]
+      requires: [wells]
+      figures: [highest_wells]
       slow: true
     - id: q11
       label: Raster files we hold
@@ -548,12 +569,16 @@ agent-genie:
       shows: The registry of raster files, with each file's kind, footprint, pixel size and CRS.
       typical: 18-20 s
       layers: [imagery, relief, slope]
+      requires: [imagery]
+      figures: [raster_registry]
     - id: q12
       label: Best cells in Loving and Ward
       text: Across Loving and Ward counties, which lease-sized cells hit the most asset classes?
       shows: The scale tier. The scale_screened function ranks lease-sized cells by how many asset classes each one holds.
       typical: 20-23 s
       layers: [screening, counties]
+      requires: [screening]
+      figures: [best_cells]
       tier: scale
   claims:
     - text: Genie lets users ask data questions in natural language, with answers grounded in the organization's data and governed through Unity Catalog.

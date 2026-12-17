@@ -188,8 +188,20 @@ describe("with nothing to recommend", () => {
     const fb = panel()!.querySelector("[data-fallback]")!;
     expect(fb.textContent).toContain("Genie has no checked questions for this map yet");
     expect(fb.querySelector(".agent-ideas-head")!.textContent).toMatch(/^For .*wells.* on this map$/);
-    expect(fb.querySelectorAll("button[data-suggest]").length).toBeGreaterThanOrEqual(3);
+    expect(fb.querySelectorAll("button[data-suggest]").length).toBeGreaterThanOrEqual(1);
     expect(recommended()).toHaveLength(0);
+  });
+
+  test("where no checked question fits the map, the line says so and the list offers Genie recommends and Fresh ideas", async () => {
+    await mount(<GenieDock stepId="other" request={1} title="T" visible layers={["viewshed"]} />);
+    await click(container.querySelector("button.genie-pill"));
+    await click(container.querySelector('button[data-ideas-btn="suggest"]'));
+    const p = container.querySelector('[data-ideas="suggest"]')!;
+    expect(p.querySelector("[data-none-fit]")!.textContent).toBe("No checked question fits this map yet.");
+    expect(p.querySelectorAll("button[data-suggest]")).toHaveLength(0);
+    await click(p.querySelector("button[data-to-recommends]"));
+    expect(panel()).not.toBeNull();
+    expect(panel()!.textContent).toContain("No checked question fits this map yet.");
   });
 
   test("fresh ideas that come back empty leave the fallback; ones that come back with questions replace it", async () => {

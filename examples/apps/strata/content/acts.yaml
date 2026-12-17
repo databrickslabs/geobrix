@@ -23,6 +23,7 @@
 # The target is an architecture diagram node (the node carries data-target="<id>"), a map layer (the layer's id: imagery, hillshade,
 # slope, ...), or a panel figure (an AOI statistic: its metric name). An entry with no target is the step-level view that U opens.
 # Entries with the same target are one component's. No entry for a component, no marker on it.
+# A step with answers: names the figures its card or panel already shows (keys of content/answers.yaml). The Agent dock does not suggest a question that asks only for those.
 
 acts:
   - id: architecture
@@ -166,6 +167,7 @@ acts:
         # The box of the polygon itself (its extent in the source: all of New Mexico, with the leases of the story low on the Texas line), framed in the room the panel leaves.
         view: { center: [-106.03, 34.17], zoom: 6, fit: { bounds: [-109.06, 31.32, -103.0, 37.01], maxZoom: 6.6 } }
         layers: [surface, roads]
+        answers: [largest_polygon_vertices]
         story: [surface]
         context: [roads]
       - id: reg-zoom
@@ -177,6 +179,7 @@ acts:
         explainer: reg-zoom
         view: { center: [-103.84, 32], zoom: 12.93 }
         layers: [surface, roads, wells]
+        answers: [largest_polygon_vertices]
         story: [wells]
         context: [surface, roads]
         # The notch of the BLM land at the state line is the survey grid of the source, not a rendering fault: outlined once as the step opens.
@@ -328,6 +331,7 @@ acts:
         # The box moves with the lease: Lease A is framed the same way (see stepView in aoi.ts). The zoom is the estimate.
         view: { center: [-103.8375, 31.9], zoom: 12.2, fit: { bounds: [-103.93, 31.85, -103.745, 31.95], maxZoom: 12.6, wide: { minWidth: 1600, bounds: [-103.958, 31.85, -103.745, 31.95] } } }
         layers: [imagery, hillshade, slope]
+        answers: [slope_gt_10pct_acres, disturbed_acres, mean_slope]
         # What the legend says each layer is to the step: `story` is the point, `context` the ground it stands on, the rest supports.
         story: [slope]
         # The lease's new ground is drawn over the slope and hides it, so it opens switched off (a switch in the legend brings it back).
@@ -395,6 +399,7 @@ acts:
         explainer: ras-change
         lease: hero
         layers: [imagery, naip2012, change]
+        answers: [new_disturbance_acres, new_pads, pads_without_well]
         story: [change, naip2012]
         context: [imagery]
         view: { center: [-103.84, 32], zoom: 13.1 }
@@ -483,6 +488,7 @@ acts:
         seconds: 60
         explainer: ras-scale-change
         layers: [relief_basin, relief_aoi_s, slope_aoi_s, scale_change, change_aoi_s]
+        answers: [new_disturbance_acres, new_pads, pads_without_well]
         story: [change_aoi_s]
         context: [relief_basin, relief_aoi_s, scale_change]
         view: { center: [-103.4, 31.65], zoom: 9, fit: { bounds: [-104.05, 31.25, -102.75, 32.05], maxZoom: 9.6 } }
@@ -525,6 +531,7 @@ acts:
         explainer: ras-viewshed
         lease: escarpment
         layers: [relief, viewshed]
+        answers: [visible_acres]
         story: [viewshed, viewshed_pad]
         context: [relief]
         view: { center: [-103.84, 31.9], zoom: 10.6, fit: { bounds: [-103.95, 31.81, -103.74, 31.99], maxZoom: 11.5 } }
@@ -642,6 +649,7 @@ acts:
         explainer: tel-replay
         view: { center: [-103.6, 31.9], zoom: 8 }
         layers: [watersheds, gauges]
+        answers: [gauge_freshness]
         story: [gauges]
         context: [watersheds]
         drawer:
@@ -770,6 +778,7 @@ acts:
         explainer: eng-screening
         view: { center: [-103.7, 31.75], zoom: 6.7 }
         layers: [screening, pipelines, wells]
+        answers: [best_cells, cells_screened]
         story: [screening]
         drawer:
           - target: screening

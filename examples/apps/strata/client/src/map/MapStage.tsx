@@ -9,6 +9,7 @@ import { PHOTO_BASEMAP_LABEL, resolveBasemap, underPhoto, type BasemapChoice } f
 import { cacheEpoch } from "../cache/epoch";
 import { recording } from "../recording";
 import { flyRequests } from "./flyRequests";
+import { mapReset } from "./mapReset";
 import { GenieDock } from "../agent/GenieDock";
 import type { AnswerOnMap } from "./answerStore";
 import { boundsOf } from "./answerPlaces";
@@ -68,7 +69,7 @@ export interface MapStageProps {
   /** The legend's Clear and ×: the answer leaves the map (the dock keeps it). */
   onClearAnswer?: () => void;
   /** The Genie Agent's dock: the step in view, its request (a presenter's open or minimize lasts until the next one) and its title. Left out, no dock (a test). */
-  dock?: { stepId: string; request: number; title: string };
+  dock?: { stepId: string; request: number; title: string; answers?: string[] };
   /** A seam for tests; the real map is loaded on demand. */
   createController?: ControllerFactory;
   reducedMotion?: () => boolean;
@@ -322,11 +323,23 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
   const [choice, setChoice] = useState<SwitchChoice>(startChoice);
   const switchKey = layerSwitch ? JSON.stringify(layerSwitch) : "";
   useEffect(() => setChoice(startChoice()), [requestId, switchKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Reset map (the dock) and Clear (the legend): the answer is off the map already; the step's layers go back to how it opens, and the dock's reset eases the camera home.
+  const reset = useSyncExternalStore(mapReset.subscribe, mapReset.get);
+  const seenReset = useRef(reset.n);
+  useEffect(() => {
+    if (reset.n === seenReset.current) return;
+    seenReset.current = reset.n;
+    setHiddenState({ key: stepKey, ids: stepOff });
+    setChoice(startChoice());
+    if (reset.camera) controller?.moveTo(viewRef.current, reducedMotion() || !visibleRef.current, framePadding(host.current));
+  }, [reset.n]); // eslint-disable-line react-hooks/exhaustive-deps
   const selected = layerSwitch ? layersOf(layerSwitch, choice.option, choice.year) : [];
   const switchOff = layerSwitch ? switchLayers(layerSwitch).filter((l) => !selected.includes(l)) : [];
 
   // The answer of the Genie Agent, sorted when it came and resolved here against the layers drawn now: those the step loaded, less the ones the legend or
   // the switch has off. A focus whose layer leaves is drawn as the temporary layer, and comes back with its layer, with no new question.
+  // What the dock's Suggestions go by: the layers of the step that are shown now, not those the legend or the switch has off.
+  const shownLayers = useMemo(() => allLayers.filter((id) => !hidden.includes(id) && !switchOff.includes(id)), [layersKey, hidden.join(","), switchOff.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
   const drawnKey = (applied?.ids ?? []).filter((id) => !hidden.includes(id) && !switchOff.includes(id)).join(",");
   const onMap: OnMap = useMemo(() => resolveOnMap(answer?.sorted ?? null, drawnKey ? drawnKey.split(",") : []), [answer, drawnKey]);
   const answerPlaces = onMap.temporary;
@@ -441,7 +454,7 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
       {swipe && <SwipeHandle split={split} onSplit={setSplit} older={flights.older} newer={flights.newer} />}
       {dock && (
         <AboveCards>
-          <GenieDock {...dock} layers={layers} visible={visible} onMap={answer ? onMap : null} outside={outside} onFly={frameAnswer} viewBounds={() => controller?.viewBounds?.() ?? null} />
+          <GenieDock {...dock} layers={shownLayers} visible={visible} onMap={answer ? onMap : null} outside={outside} onFly={frameAnswer} viewBounds={() => controller?.viewBounds?.() ?? null} />
         </AboveCards>
       )}
       {loadError && import.meta.env.DEV && <p className="map-error" role="alert">{loadError}</p>}

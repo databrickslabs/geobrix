@@ -5,6 +5,7 @@ import { ShownCtx, StrataCtx } from "./context";
 import { acts, explainers, functionChips, sources } from "./data";
 import type { BasemapChoice } from "./map/basemap";
 import { stepLayers as layersOfStep } from "./map/layers";
+import { mapReset } from "./map/mapReset";
 import { fixtureMode } from "./map/fixtureWindow";
 import { fetchTilesetInfo, makeLayerLoader } from "./map/loader";
 import { warmArchives } from "./map/pmtilesSource";
@@ -304,8 +305,8 @@ export function App() {
           story={step.story}
           context={step.context}
           off={step.off}
-          onClearAnswer={() => answerStore.hide()}
-          dock={{ stepId: step.id, request: state.requestId, title: step.title }}
+          onClearAnswer={() => mapReset.request(false)}
+          dock={{ stepId: step.id, request: state.requestId, title: step.title, answers: step.answers }}
         />
           {step.kind === "architecture" && <ArchitectureStep {...common} />}
           {step.kind === "map" && <MapStep {...common} view={camera} />}

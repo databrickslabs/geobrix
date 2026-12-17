@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { AOIS, aoiChoice, currentDrawn, drawnAoi } from "../aoi";
 import { useStrata } from "../context";
-import { explainers } from "../data";
+import { explainers, figureTable } from "../data";
 import { placesNote, type Bounds } from "../map/answerPlaces";
 import { answerStore } from "../map/answerStore";
 import { LAYER_LABELS } from "../map/layers";
@@ -13,9 +13,11 @@ import { useScale } from "../scale/context";
 import { hasScaleTier } from "../scale/model";
 import type { AgentQuestion } from "../shell/types";
 import type { OnMap, SortedAnswer } from "./answerOnMap";
-import { genieDock } from "./genieDockStore";
+import { genieDock, OPEN_ON } from "./genieDockStore";
+import { RESET_TIP } from "../map/mapReset";
 import { RecommendsPanel, SuggestionsPanel } from "./Ideas";
-import { DEFAULT_AREA, recommendPrompt, useRecommends } from "./recommends";
+import { freshPrompts, useRecommends, type RecommendsState } from "./recommends";
+import { applyShown } from "./shown";
 import { chipQuestions, hasNoQuery, haveGauges, lacksGauges, leaseQuestion, NEEDS_GAUGES_TIP, NO_QUERY, questionOf, rowsNote, startQuestion, statusText, suggestQuestions } from "./questions";
 import { useRecordedQuestions } from "./useRecordedQuestions";
 
@@ -61,15 +63,19 @@ export interface GenieConversationProps {
   viewBounds?: () => Bounds | null;
   /** The layers the step draws: the Suggestions rank the questions by them. */
   layers?: readonly string[];
+  /** The figures the step's card already shows: a question that asks only for them is not suggested. */
+  answers?: readonly string[];
   /** A seam for tests. */
   ask?: typeof askGenie;
 }
 
-export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, viewBounds, layers = [], ask = askGenie }: GenieConversationProps) {
+export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, viewBounds, layers, answers, ask = askGenie }: GenieConversationProps) {
   const followup = explainers["agent-genie"]?.followup;
   const all = explainers["agent-genie"]?.questions ?? [];
   const scaleTier = hasScaleTier(useScale());
-  const chips = chipQuestions(all, scaleTier);
+  // Off the Genie step the chips and the Suggestions are the questions whose layers the map in view draws; the Genie step is the full menu.
+  const restrict = layers !== undefined && stepId !== OPEN_ON;
+  const chips = chipQuestions(all, scaleTier, restrict ? layers : undefined, answers);
   // The workspace has gauge readings when its serving table of the gauges has rows; the recording answers the same query in recorded mode.
   const strata = useStrata();
   const gauges = haveGauges(useQuery(strata.queries, "gauges_latest_dots", undefined, strata.guard));
@@ -109,30 +115,30 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
   // One question at a time. A follow-up continues the conversation of the question before it; any other question opens a new one.
   const submit = (text = question, follows?: string) => void genieDock.ask(text, { follows, all, stepId, bounds: viewBounds?.() ?? undefined, ask });
   const ask1 = (q: AgentQuestion) => submit(q.text, q.follows);
-  // Fresh ideas are asked with the words the pre-show used for this step where it did, else the legend's titles of the layers drawn.
-  const titles = layers.filter((l) => l !== "answer").map((l) => LAYER_LABELS[l] ?? l);
-  const askFresh = () => {
-    const d = recommends.data;
-    const prompt = d?.prompt ?? recommendPrompt(d && d.titles.length > 0 ? d.titles : titles, d?.area ?? DEFAULT_AREA);
-    void genieDock.askFresh(stepId, prompt, ask);
-  };
-  const suggestions = suggestQuestions(all, { layers, scale: scaleTier, gauges, opener: s.opener, conversation: !!s.conversationId, recorded, general: explainers["agent-genie"]?.general });
+  // Fresh ideas are asked with the words the pre-show used for this step where it did, else the legend's titles of the layers drawn; see freshPrompts for the asks that follow.
+  const prompts = freshPrompts(layers ?? [], recommends.data);
+  const askFresh = () => void genieDock.askFresh(stepId, prompts, ask);
+  // What the step's card already shows is not suggested: a vetted or fresh question that asks only for it is dropped, one that goes beyond it comes last.
+  const shownOnly = <T,>(items: readonly T[], textOf: (t: T) => string): T[] => applyShown(items, textOf, restrict ? answers : undefined, figureTable).kept;
+  const recommendsShown: RecommendsState = recommends.status === "ready" ? { status: "ready", data: { ...recommends.data, vetted: shownOnly(recommends.data.vetted, (v) => v.question) } } : recommends;
+  const freshShown = { ...s.fresh, questions: s.fresh.stepId === stepId ? shownOnly(s.fresh.questions, (q) => q) : [] };
+  const suggestions = suggestQuestions(all, { layers: layers ?? [], restrict, answers, scale: scaleTier, gauges, opener: s.opener, conversation: !!s.conversationId, recorded, general: explainers["agent-genie"]?.general });
   // The answers before the one in view, newest first: a click shows one again from memory. The one in view is offered too once it has places the map no longer shows (a Clear, the layer's x).
   const earlier = s.history.map((h, i) => ({ h, i })).filter(({ h }) => h.answer !== s.answer || (s.sorted !== null && !mine));
 
   return (
     <div className="agent" data-state={phase}>
-      {chips.length > 0 && (
+      {(chips.length > 0 || restrict) && (
         <div ref={ideasAt} className="agent-questions" role="group" aria-label="Questions to ask the Genie Agent">
-          <span className="field-label">Ask one of these</span>
+          <span className="field-label">{chips.length > 0 ? "Ask one of these" : "Ideas for this map"}</span>
           <button type="button" className="btn agent-ideas-btn" data-ideas-btn="suggest" aria-pressed={s.ideas === "suggest"} data-tip={"Suggestions\nQuestions this map is about"} onClick={() => genieDock.toggleIdeas("suggest")}>
             <span aria-hidden="true">✦</span> Suggestions
           </button>
           <button type="button" className="btn agent-ideas-btn" data-ideas-btn="genie" aria-pressed={s.ideas === "genie"} data-tip={"Genie recommends\nQuestions the Genie Agent suggests for this map"} onClick={() => genieDock.toggleIdeas("genie")}>
             <span aria-hidden="true">✦</span> Genie recommends
           </button>
-          {s.ideas === "suggest" && <SuggestionsPanel list={suggestions} busy={busy} onAsk={ask1} />}
-          {s.ideas === "genie" && <RecommendsPanel recommends={recommends} fresh={s.fresh} stepId={stepId} waited={freshWaited} busy={busy} fallback={suggestions} onAsk={(text) => submit(text)} onAskQuestion={ask1} onFresh={askFresh} />}
+          {s.ideas === "suggest" && <SuggestionsPanel list={suggestions} busy={busy} onAsk={ask1} onRecommends={() => genieDock.showIdeas("genie")} onFresh={() => (genieDock.showIdeas("genie"), askFresh())} />}
+          {s.ideas === "genie" && <RecommendsPanel recommends={recommendsShown} fresh={freshShown} rawFresh={s.fresh.stepId === stepId ? s.fresh.questions.length : 0} askAbout={prompts[0]} stepId={stepId} waited={freshWaited} busy={busy} fallback={suggestions} onAsk={(text) => submit(text)} onAskQuestion={ask1} onFresh={askFresh} />}
           {chips.map((q) => {
             const noGauges = lacksGauges(q, gauges);
             const off = busy || noGauges || (q.follows !== undefined && !(s.opener === q.follows && s.conversationId));
@@ -171,6 +177,11 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
             </button>
           )}
           {answer?.sql && <span className="chip" title="Press U for under the hood">SQL in the drawer (U)</span>}
+          {mine && onMap && onMap.kind !== "table" && (
+            <button type="button" className="btn agent-reset" data-reset-map="1" data-tip={RESET_TIP} onClick={() => genieDock.resetMap()}>
+              Reset map
+            </button>
+          )}
         </div>
         {followup && !drawn && (
           <div className="agent-followup">

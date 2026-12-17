@@ -1,7 +1,8 @@
 // The Suggestions list: the twelve validated questions ranked by how many of their layers the step in view draws, gated like the chips.
 import { describe, expect, test } from "vitest";
-import { explainers } from "../data";
-import { SUGGEST_MAX, SUGGEST_MIN, suggestHeader, suggestQuestions, type SuggestOptions } from "../agent/questions";
+import { acts, explainers } from "../data";
+import { stepLayers } from "../map/layers";
+import { chipQuestions, fits, NONE_FIT, SUGGEST_MAX, SUGGEST_MIN, suggestHeader, suggestQuestions, type SuggestOptions } from "../agent/questions";
 import { questionProblems, validateExplainers } from "../shell/content";
 
 const AG = explainers["agent-genie"];
@@ -125,5 +126,73 @@ describe("the header", () => {
 
   test("says so when the list is the general one", () => {
     expect(head(["viewshed"])).toBe("General questions about the data");
+  });
+});
+
+/** The layers a step of the talk draws, as the app hands them to the dock. */
+const drawnBy = (id: string): string[] => {
+  const step = acts.flatMap((a) => a.steps).find((x) => x.id === id)!;
+  return stepLayers(step.layers ?? [], step.lease || step.aoi_switch ? "lease" : undefined, step.view);
+};
+const GAUGE = ["q1", "q5", "q8"];
+const restricted = (id: string, over: Partial<SuggestOptions> = {}) => suggestQuestions(ALL, opts({ layers: drawnBy(id), restrict: true, ...over })).items.map((s) => s.question.id);
+
+describe("off the Genie step only the questions the map is about are offered", () => {
+  test("every question names what it requires, from among its layers", () => {
+    for (const q of ALL) {
+      expect(q.requires, q.id).toBeDefined();
+      expect(q.requires!.every((l) => q.layers!.includes(l)), q.id).toBe(true);
+    }
+    const q = { id: "a", label: "A", text: "t", shows: "s", typical: "1 s", layers: ["wells"] };
+    expect(questionProblems([{ ...q, requires: ["roads"] }], "k").join("|")).toMatch(/requires names "roads", which is not one of its layers/);
+    expect(questionProblems([{ ...q, requires: [] }], "k").join("|")).toMatch(/requires is a non-empty list/);
+  });
+
+  test("Imagery & slope (imagery, hillshade, slope, the lease's new ground and wells) offers no gauge question, and only questions about those layers", () => {
+    const layers = drawnBy("ras-tiles");
+    expect(layers).toEqual(expect.arrayContaining(["imagery", "slope", "change", "lease_wells"]));
+    expect(layers).not.toContain("gauges");
+    const got = restricted("ras-tiles", { opener: "q3", conversation: true });
+    expect(got.length).toBeGreaterThan(0);
+    for (const id of GAUGE) expect(got).not.toContain(id);
+    const drawn = new Set(layers.map((l) => ({ lease_wells: "wells", hillshade: "relief" })[l as "lease_wells"] ?? l));
+    for (const id of got) {
+      const q = ALL.find((x) => x.id === id)!;
+      expect(q.requires!.every((l) => drawn.has(l)), `${id} requires ${q.requires}`).toBe(true);
+    }
+    expect(chipQuestions(ALL, true, layers).map((q) => q.id).filter((id) => GAUGE.includes(id))).toEqual([]);
+    expect(got).not.toContain("q12");
+  });
+
+  test("Replay (the watersheds and the gauges) offers the gauge questions, and none about wells or new ground", () => {
+    const got = restricted("tel-replay");
+    expect(got).toEqual(["q8", "q5", "q1"]);
+    expect(chipQuestions(ALL, true, drawnBy("tel-replay")).map((q) => q.id)).toEqual(["q1", "q5", "q8"]);
+  });
+
+  test("no general question fills a list off the Genie step: a map with nothing that fits has an empty list", () => {
+    const none = suggestQuestions(ALL, opts({ layers: ["viewshed"], restrict: true }));
+    expect(none.items).toEqual([]);
+    expect(suggestHeader(none)).toBe("General questions about the data");
+    expect(NONE_FIT).toBe("No checked question fits this map yet.");
+    expect(chipQuestions(ALL, true, ["viewshed"])).toEqual([]);
+  });
+
+  test("a layer the legend hides is not drawn: without the gauges there are no gauge questions", () => {
+    expect(restricted("tel-replay").length).toBe(3);
+    const shown = drawnBy("tel-replay").filter((l) => l !== "gauges");
+    expect(suggestQuestions(ALL, opts({ layers: shown, restrict: true })).items).toEqual([]);
+  });
+
+  test("a question with no tags is about the basin: it fits only where the counties or the relief are drawn", () => {
+    const basin = { layers: undefined, requires: undefined };
+    expect(fits(basin, ["wells"])).toBe(false);
+    expect(fits(basin, ["relief_basin"])).toBe(true);
+    expect(fits(basin, ["counties"])).toBe(true);
+  });
+
+  test("the Genie step offers every question, as before", () => {
+    expect(chipQuestions(ALL, true).length).toBe(12);
+    expect(ids(["relief_basin", "counties", "leases"]).length).toBeGreaterThanOrEqual(3);
   });
 });

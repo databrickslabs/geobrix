@@ -3,7 +3,7 @@
 import { fmtElapsed } from "../panels/format";
 import type { AgentQuestion } from "../shell/types";
 import type { FreshIdeas } from "./genieDockStore";
-import { suggestHeader, type Suggestions } from "./questions";
+import { NONE_FIT, suggestHeader, type Suggestions } from "./questions";
 import type { RecommendsState, VettedQuestion } from "./recommends";
 
 export interface SuggestionsPanelProps {
@@ -11,12 +11,17 @@ export interface SuggestionsPanelProps {
   /** A question is out: none can be asked. */
   busy: boolean;
   onAsk: (q: AgentQuestion) => void;
+  /** Where no question fits the map: the ways on, Genie recommends and a fresh ask. */
+  onRecommends?: () => void;
+  onFresh?: () => void;
 }
 
 /** The items of a Suggestions list, without its frame: the panel of the Suggestions and the fallback of Genie recommends both show them. */
 function SuggestionItems({ list, busy, onAsk }: SuggestionsPanelProps) {
   return list.items.length === 0 ? (
-    <p className="engine-note">None of the questions can be asked here now. Ask one of the chips, or type your own.</p>
+    <p className="engine-note" data-none-fit="1">
+      {NONE_FIT}
+    </p>
   ) : (
     <ul className="agent-ideas">
       {list.items.map(({ question: q }) => (
@@ -34,8 +39,22 @@ function SuggestionItems({ list, busy, onAsk }: SuggestionsPanelProps) {
 export function SuggestionsPanel(p: SuggestionsPanelProps) {
   return (
     <div className="agent-ideas-panel" role="group" aria-label="Suggested questions" data-ideas="suggest">
-      <p className="field-label agent-ideas-head">{p.list.items.length > 0 ? suggestHeader(p.list) : "No suggestion fits this map"}</p>
+      <p className="field-label agent-ideas-head">{p.list.items.length > 0 ? suggestHeader(p.list) : "Suggestions"}</p>
       <SuggestionItems {...p} />
+      {p.list.items.length === 0 && (p.onRecommends || p.onFresh) && (
+        <div className="agent-fresh">
+          {p.onRecommends && (
+            <button type="button" className="btn agent-fresh-btn" data-to-recommends="1" disabled={p.busy} onClick={p.onRecommends}>
+              <span aria-hidden="true">✦</span> Genie recommends
+            </button>
+          )}
+          {p.onFresh && (
+            <button type="button" className="btn agent-fresh-btn" data-to-fresh="1" disabled={p.busy} onClick={p.onFresh}>
+              <span aria-hidden="true">✦</span> Fresh ideas
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -49,6 +68,10 @@ export function vettedMeta(v: Pick<VettedQuestion, "seconds" | "rows" | "draws">
 export interface RecommendsPanelProps {
   recommends: RecommendsState;
   fresh: FreshIdeas;
+  /** How many questions Genie suggested to the last ask for ideas on this step, before the shown figures were taken out. */
+  rawFresh: number;
+  /** The words of the ask for ideas, to ask Genie about the map as a plain question when nothing else is offered. */
+  askAbout: string;
   /** The step in view: fresh ideas are shown on the step they were asked on. */
   stepId: string;
   /** The milliseconds a fresh ask has waited. */
@@ -62,7 +85,7 @@ export interface RecommendsPanelProps {
   onFresh: () => void;
 }
 
-export function RecommendsPanel({ recommends, fresh, stepId, waited, busy, fallback, onAsk, onAskQuestion, onFresh }: RecommendsPanelProps) {
+export function RecommendsPanel({ recommends, fresh, rawFresh, askAbout, stepId, waited, busy, fallback, onAsk, onAskQuestion, onFresh }: RecommendsPanelProps) {
   const vetted = recommends.data?.vetted ?? [];
   const mine = fresh.stepId === stepId;
   const asking = mine && fresh.phase === "asking";
@@ -100,6 +123,11 @@ export function RecommendsPanel({ recommends, fresh, stepId, waited, busy, fallb
           </span>
         )}
         {mine && fresh.phase === "error" && <span className="engine-note">Genie could not suggest questions now.</span>}
+        {mine && fresh.phase === "done" && freshQuestions.length === 0 && (
+          <span className="engine-note" data-fresh-none="1">
+            {rawFresh > 0 ? "Genie's new questions ask for what this map already shows." : "Genie had no new questions for this map."}
+          </span>
+        )}
       </div>
       {freshQuestions.length > 0 && (
         <ul className="agent-ideas" aria-label="Fresh ideas">
@@ -115,9 +143,14 @@ export function RecommendsPanel({ recommends, fresh, stepId, waited, busy, fallb
       )}
       {standIn && (
         <div className="agent-ideas-fallback" data-fallback="1">
-          <p className="engine-note">Genie has no checked questions for this map yet. These are the curated suggestions.</p>
-          <p className="field-label agent-ideas-head">{fallback.items.length > 0 ? suggestHeader(fallback) : "No suggestion fits this map"}</p>
+          <p className="engine-note">Genie has no checked questions for this map yet.{fallback.items.length > 0 ? " These are the curated suggestions." : ""}</p>
+          {fallback.items.length > 0 && <p className="field-label agent-ideas-head">{suggestHeader(fallback)}</p>}
           <SuggestionItems list={fallback} busy={busy} onAsk={onAskQuestion} />
+          {fallback.items.length === 0 && (
+            <button type="button" className="chip agent-q agent-ask-about" data-ask-about="1" disabled={busy} data-tip={"Ask Genie about this map\nSends the request for ideas as a question: Genie's own words show as the answer"} onClick={() => onAsk(askAbout)}>
+              Ask Genie about this map
+            </button>
+          )}
         </div>
       )}
     </div>

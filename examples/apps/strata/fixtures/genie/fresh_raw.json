@@ -1,0 +1,342 @@
+{
+ "recorded": "2026-12-17 on dev, Strata screening space, Conversation API. For each map step the asks the dock makes in turn while Genie suggests nothing (the first in the step's own words, the later ones in other words); ras-change and ras-micro: the first ask, then the same words asked differently (see client/src/agent/recommends.ts freshPrompts)",
+ "steps": {
+  "reg-complex": {
+   "layers": [
+    "surface",
+    "roads"
+   ],
+   "prompt": "This map shows Public and trust land and roads over the Permian Basin. Suggest three specific questions, naming places or numbers, each answerable with one query.",
+   "attempts": [
+    {
+     "seconds": 8.5,
+     "suggested": [
+      "What is the total acreage of public and trust land owned by the Texas General Land Office Permanent School Fund (TX PSF (GLO)) in Reeves County?",
+      "How many kilometers of roads are there in Loving County within the Permian Basin?",
+      "What is the number of wells located on New Mexico State Trust land within the Permian Basin?"
+     ],
+     "text": "I can\u2019t do that because suggesting questions is not fetching data from the provided tables. If you want, ask a specific data question about public/trust land or roads in the Permian Basin, and I\u2019ll qu"
+    }
+   ]
+  },
+  "reg-zoom": {
+   "layers": [
+    "surface",
+    "roads",
+    "wells"
+   ],
+   "prompt": "This map shows Public and trust land, roads and Wells over the Permian Basin. Suggest three specific questions, naming places or numbers, each answerable with one query.",
+   "attempts": [
+    {
+     "seconds": 6.9,
+     "suggested": [
+      "How many wells are located on BLM land within Loving County?",
+      "What is the total length of roads in kilometers within the Texas General Land Office Permanent School Fund tracts?",
+      "How many new well pads without wells within 100 meters have been created on Lease B: Pecos breaks since 2012?"
+     ],
+     "text": "I can\u2019t suggest questions or advice. I can answer specific questions against this database if you ask one."
+    }
+   ]
+  },
+  "ras-tiles": {
+   "layers": [
+    "imagery",
+    "hillshade",
+    "slope",
+    "imagery_aoi_s",
+    "lease_wells",
+    "pipelines",
+    "change"
+   ],
+   "prompt": "This map shows Imagery, Hillshade, slope > 10%, Wells of the lease, Pipelines and New ground over the Permian Basin. Suggest three specific questions, naming places or numbers, each answerable with one query.",
+   "attempts": [
+    {
+     "seconds": 8.6,
+     "suggested": [],
+     "text": "I can\u2019t suggest questions or advice. I can answer specific data questions about the available tables and functions if you ask one."
+    },
+    {
+     "seconds": 8.4,
+     "suggested": [
+      "How many new pads without wells within 100m are there on Lease A: basin floor, and what are their distances to the nearest pipeline?",
+      "Which watersheds have wells on slopes over 10% and gauges that are falling?",
+      "What is the total length of pipelines and number of wells in the escarpment lease area?"
+     ],
+     "text": "I can\u2019t suggest questions because that would be advice rather than fetching data from the available tables.  \nIf you want, ask for a specific metric or place from the map\u2014such as Lease A, Lease B, a w"
+    }
+   ]
+  },
+  "ras-terrain": {
+   "layers": [
+    "imagery",
+    "terrain",
+    "imagery_aoi_s",
+    "lease_wells",
+    "pipelines"
+   ],
+   "prompt": "This map shows Imagery, 3D terrain, Wells of the lease and Pipelines over the Permian Basin. Suggest three specific questions, naming places or numbers, each answerable with one query.",
+   "attempts": [
+    {
+     "seconds": 8.7,
+     "suggested": [],
+     "text": "I can\u2019t suggest questions or advice. I can answer specific data questions about the available tables and functions if you ask one."
+    },
+    {
+     "seconds": 8.5,
+     "suggested": [],
+     "text": "I can\u2019t suggest questions or advice. I can only fetch data from the tables in this space.\n\nIf you want, ask one specific data question about wells, pipelines, leases, gauges, watersheds, land, rasters"
+    },
+    {
+     "seconds": 8.6,
+     "suggested": [
+      "How many new well pads without wells within 100 meters have been created on Lease B: Pecos breaks since 2012, and what are their distances to the nearest pipeline?",
+      "Which wells are located within 500 meters of the point at longitude -103.65 and latitude 31.98?",
+      "Which watersheds have wells on slopes over 10% and have stream gauges with falling trends?"
+     ],
+     "text": "I can\u2019t suggest questions or advice. I can answer specific data questions about the available tables and functions if you ask one."
+    }
+   ]
+  },
+  "ras-change": {
+   "layers": [
+    "imagery",
+    "naip2012",
+    "change",
+    "imagery_aoi_s",
+    "lease_wells",
+    "pipelines"
+   ],
+   "prompt": "This map shows Imagery, New ground, Wells of the lease and Pipelines over the Permian Basin. Suggest three specific questions, naming places or numbers, each answerable with one query.",
+   "attempts": [
+    {
+     "seconds": 8.5,
+     "suggested": [],
+     "text": "I can\u2019t suggest questions or advice. I can answer specific data questions about the available tables and functions if you ask one."
+    },
+    {
+     "seconds": 10.6,
+     "suggested": [
+      "How many new well pads without wells within 100 meters are there on Lease A: basin floor, and what are their distances to the nearest pipeline?",
+      "What is the total disturbed acreage and number of new pads without wells within 100 meters on Lease B: Pecos breaks since 2012?",
+      "Which wells are within 500 meters of longitude -103.65 and latitude 31.98, and what are their states, operators, and statuses?"
+     ],
+     "text": "I can only fetch data from the available tables and functions, not suggest exploratory questions unrelated to a specific data retrieval request. If you want, ask one concrete question about leases, we"
+    },
+    {
+     "seconds": 10.6,
+     "suggested": [
+      "How many new ground patches without wells are there in Lease A, and what are their sizes and distances to the nearest pipeline?",
+      "What is the total disturbed acreage and number of new pads without wells on Lease B: Pecos breaks since 2012?",
+      "Which wells are within 500 meters of longitude -103.65 and latitude 31.98, and what are their operators and statuses?"
+     ],
+     "text": "I can only fetch data from the available tables, not suggest exploratory questions unrelated to a specific data retrieval request.  \nIf you want, ask about a concrete place, lease, distance, count, or"
+    }
+   ]
+  },
+  "ras-bands": {
+   "layers": [
+    "imagery",
+    "imagery_aoi_s",
+    "lease_wells",
+    "pipelines",
+    "change"
+   ],
+   "prompt": "This map shows Imagery, Wells of the lease, Pipelines and New ground over the Permian Basin. Suggest three specific questions, naming places or numbers, each answerable with one query.",
+   "attempts": [
+    {
+     "seconds": 9.3,
+     "suggested": [],
+     "text": "I can\u2019t suggest questions proactively because my job here is only to fetch data from the available tables and functions.  \nIf you want, I can answer a specific data question about the lease, wells, pi"
+    },
+    {
+     "seconds": 8.5,
+     "suggested": [],
+     "text": "I can only fetch data from the available tables, not suggest analysis questions unrelated to a specific data retrieval request.  \nIf you want, ask for a concrete query about a lease, wells, pipelines,"
+    },
+    {
+     "seconds": 8.4,
+     "suggested": [
+      "How many new well pads without wells within 100 meters are there on Lease B: Pecos breaks, and what are their distances to the nearest pipeline?",
+      "What is the total disturbed acreage and number of new pads without wells within 100 meters on Lease A: basin floor since 2012?",
+      "Which wells are within 500 meters of longitude -103.65 and latitude 31.98, and what are their operators and statuses?"
+     ],
+     "text": "I can\u2019t suggest questions because my job here is only to fetch data from the available tables and functions, not provide advice or ideas. If you want, ask one specific data question about the lease, w"
+    }
+   ]
+  },
+  "ras-micro": {
+   "layers": [
+    "imagery",
+    "imagery_aoi_s",
+    "lease_wells",
+    "pipelines",
+    "change"
+   ],
+   "prompt": "This map shows Imagery, Wells of the lease, Pipelines and New ground over the Permian Basin. Suggest three specific questions, naming places or numbers, each answerable with one query.",
+   "attempts": [
+    {
+     "seconds": 8.5,
+     "suggested": [],
+     "text": "I can\u2019t suggest questions proactively because my job here is only to fetch data from the available tables.  \nIf you want, ask one concrete question about the basin, a lease, wells, pipelines, or new g"
+    },
+    {
+     "seconds": 8.4,
+     "suggested": [],
+     "text": "I can only fetch data from the available tables, not suggest exploratory questions unrelated to a specific data retrieval task.  \nIf you want, ask one concrete question about wells, pipelines, leases,"
+    },
+    {
+     "seconds": 8.6,
+     "suggested": [
+      "How many new well pads without wells within 100m are there on Lease A: basin floor, and what are their distances to the nearest pipeline?",
+      "What is the total disturbed acreage and number of new pads without wells within 100m on Lease B: Pecos breaks since 2012?",
+      "Which wells are within 500 meters of longitude -103.65 and latitude 31.98, and what are their operators and statuses?"
+     ],
+     "text": "I can only fetch data from the available tables, not suggest exploratory questions unrelated to a specific data retrieval request.  \nIf you want, ask for a concrete query such as counts, distances, ra"
+    }
+   ]
+  },
+  "ras-methane": {
+   "layers": [
+    "emit_ch4",
+    "emit_plumes",
+    "wells_dim",
+    "emit_assets"
+   ],
+   "prompt": "This map shows Methane (EMIT), Methane plumes, Wells of the basin and Within 1 km of the plume over the Permian Basin. Suggest three specific questions, naming places or numbers, each answerable with one query.",
+   "attempts": [
+    {
+     "seconds": 8.7,
+     "suggested": [
+      "How many wells are within 1 km of methane plumes in the Permian Basin, and what are their statuses?",
+      "What is the total area of new ground cleared since 2012 within 1 km of methane plumes in the Permian Basin?",
+      "Which wells in the Permian Basin are closest to methane plumes, and what are their distances to the nearest pipeline?"
+     ],
+     "text": "I can\u2019t suggest questions because that would be advice rather than fetching data from the available schema.  \nIf you want, ask a specific data question about the basin\u2019s wells, plumes\u2019 1 km surroundin"
+    }
+   ]
+  },
+  "ras-scale-change": {
+   "layers": [
+    "relief_basin",
+    "relief_aoi_s",
+    "slope_aoi_s",
+    "scale_change",
+    "change_aoi_s"
+   ],
+   "prompt": "This map shows Shaded relief of the basin, slope > 10%, The two counties and New ground over the Permian Basin. Suggest three specific questions, naming places or numbers, each answerable with one query.",
+   "attempts": [
+    {
+     "seconds": 10.7,
+     "suggested": [
+      "What is the total area of new ground cleared since 2012 in Loving County with no well on it yet?",
+      "How many wells are located on slopes greater than 10% in Ward County?",
+      "What is the length of pipelines running through the two counties in the Permian Basin?"
+     ],
+     "text": "I can\u2019t suggest questions proactively because my job here is only to fetch data from the available tables and functions.  \nIf you want, I can answer a specific data question about the shaded relief, s"
+    }
+   ]
+  },
+  "ras-viewshed": {
+   "layers": [
+    "relief",
+    "viewshed",
+    "lease_wells",
+    "pipelines"
+   ],
+   "prompt": "This map shows Shaded relief, Viewshed, Wells of the lease and Pipelines over the Permian Basin. Suggest three specific questions, naming places or numbers, each answerable with one query.",
+   "attempts": [
+    {
+     "seconds": 10.5,
+     "suggested": [],
+     "text": "I can\u2019t suggest questions or advice. If you want data from this schema, ask a specific queryable question about the basin, a lease, wells, pipelines, watersheds, gauges, or public land."
+    },
+    {
+     "seconds": 8.4,
+     "suggested": [
+      "How many new well pads without wells within 100 meters have been created on Lease B: Pecos breaks since 2012, and what are their distances to the nearest pipeline?",
+      "Which watersheds in the Permian Basin have wells on slopes over 10% and stream gauges that are falling?",
+      "What are the top 10 lease-sized cells in Loving and Ward counties with the most asset classes hit, including active wells, buildings, storage tanks, and pipeline kilometers?"
+     ],
+     "text": "I can\u2019t suggest questions or advice. I can answer a specific data question about the available tables if you ask one."
+    }
+   ]
+  },
+  "tel-replay": {
+   "layers": [
+    "watersheds",
+    "gauges"
+   ],
+   "prompt": "This map shows Watersheds and Gauges over the Permian Basin. Suggest three specific questions, naming places or numbers, each answerable with one query.",
+   "attempts": [
+    {
+     "seconds": 8.7,
+     "suggested": [
+      "Which HUC-12 watershed in the Permian Basin has the highest number of wells on slopes over 10% with falling gauges?",
+      "How many stream gauges are currently falling in the HUC-12 watershed named 'Pecos River'?",
+      "What is the total area in square kilometers of the HUC-8 watershed with the code '1307' in the Permian Basin?"
+     ],
+     "text": "I can\u2019t suggest questions or advice. I can answer a specific data question about the available `geospatial_docs.strata` tables and functions if you ask one."
+    }
+   ]
+  },
+  "eng-tiles": {
+   "layers": [
+    "surface",
+    "wells",
+    "lease_wells",
+    "pipelines",
+    "change"
+   ],
+   "prompt": "This map shows Public and trust land, Wells, Pipelines and New ground over the Permian Basin. Suggest three specific questions, naming places or numbers, each answerable with one query.",
+   "attempts": [
+    {
+     "seconds": 8.5,
+     "suggested": [
+      "How many wells are currently active on BLM land in New Mexico within the Permian Basin?",
+      "What is the total length of pipelines running through public and trust land in Loving County?",
+      "Which new ground patches without wells are closest to pipelines in the escarpment AOI?"
+     ],
+     "text": "I can\u2019t suggest questions or advice. I can answer specific questions about the available `geospatial_docs.strata` data if you ask one."
+    }
+   ]
+  },
+  "eng-screening": {
+   "layers": [
+    "screening",
+    "pipelines",
+    "wells"
+   ],
+   "prompt": "This map shows Classes of asset present, Pipelines and Wells over the Permian Basin. Suggest three specific questions, naming places or numbers, each answerable with one query.",
+   "attempts": [
+    {
+     "seconds": 8.5,
+     "suggested": [
+      "How many active wells are there in Loving County, and what is the total length of pipelines in that county?",
+      "What are the top 3 lease-sized cells in AOI-S (Loving and Ward) with the most asset classes hit, and how many active wells and pipeline kilometers do they have?",
+      "Which wells are within 500 meters of the pipeline corridor in Reeves County, and what are their statuses and operators?"
+     ],
+     "text": "I can\u2019t suggest questions or advice. I can answer specific data questions about the available Permian Basin tables if you ask one."
+    }
+   ]
+  },
+  "agent-genie": {
+   "layers": [
+    "relief_basin",
+    "counties",
+    "leases",
+    "answer"
+   ],
+   "prompt": "This map shows Shaded relief of the basin, Loving and Ward counties and The two leases over the Permian Basin. Suggest three specific questions, naming places or numbers, each answerable with one query.",
+   "attempts": [
+    {
+     "seconds": 8.5,
+     "suggested": [
+      "How many new well pads without wells within 100 meters are there on Lease B: Pecos breaks?",
+      "What is the length of pipelines within Ward County?"
+     ],
+     "text": "I can\u2019t suggest questions proactively here. If you want, I can answer a specific data question about the basin, Loving or Ward County, Lease A (`hero`), or Lease B (`escarpment`)."
+    }
+   ]
+  }
+ }
+}

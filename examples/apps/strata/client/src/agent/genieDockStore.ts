@@ -3,6 +3,7 @@
 // is, and a minimize, a step with no map, or a remount loses nothing. The map's one answer is published to answerStore.
 import type { Bounds } from "../map/answerPlaces";
 import { answerStore } from "../map/answerStore";
+import { mapReset } from "../map/mapReset";
 import { askGenie, failureNote, type GenieAnswer } from "../queries/genie";
 import { GENIE_NOTES, setLiveNote } from "../shell/liveNotes";
 import type { AgentQuestion } from "../shell/types";
@@ -124,6 +125,16 @@ class GenieDockStore {
     this.set({ override: { request, open: true }, ideas: which });
   }
 
+  /** Reset map: the answer leaves the map, the step's layers go back to how it opens, and the camera eases to its view. The conversation, the answer in the dock and the history stay. */
+  resetMap(): void {
+    mapReset.request(true);
+  }
+
+  /** Opens a list of ideas, whichever is open (the empty Suggestions send the presenter to Genie recommends). */
+  showIdeas(which: IdeasPanel): void {
+    this.set({ ideas: which });
+  }
+
   /** The ✦ button: the list opens, or closes when it is the one open. */
   toggleIdeas(which: IdeasPanel): void {
     this.set({ ideas: this.state.ideas === which ? null : which });
@@ -175,20 +186,26 @@ class GenieDockStore {
     }
   }
 
-  /** Asks Genie for ideas on the map in view: `prompt` is the ask, and the suggested questions it sends back are kept for the step. One at a time, and not while a question is out. */
-  async askFresh(stepId: string, prompt: string, ask?: typeof askGenie): Promise<void> {
+  /** Asks Genie for ideas on the map in view: `prompts` are the asks in turn (the next only when Genie suggests nothing to the one before), and the suggested questions it sends back are kept for the step. One at a time, and not while a question is out. */
+  async askFresh(stepId: string, prompts: string | string[], ask?: typeof askGenie): Promise<void> {
     if (this.state.fresh.phase === "asking" || this.state.phase === "asking") return;
     const n = ++this.freshSeq;
     this.set({ fresh: { stepId, phase: "asking", askedAt: Date.now(), status: null, questions: [] } });
     const onStatus = (status: string) => {
       if (n === this.freshSeq) this.set({ fresh: { ...this.state.fresh, status } });
     };
+    let failed = false;
     try {
-      const a = await (ask ?? askGenie)(prompt, { onStatus });
-      if (n !== this.freshSeq) return;
-      // Genie's own words are always a refusal to suggest; only the suggested questions count. A failed ask is no ideas.
-      const questions = a.error ? [] : (a.suggestedQuestions ?? []).filter((q) => q.trim() !== "").slice(0, FRESH_MAX);
-      this.set({ fresh: { stepId, phase: a.error ? "error" : "done", askedAt: null, status: null, questions } });
+      for (const prompt of Array.isArray(prompts) ? prompts : [prompts]) {
+        const a = await (ask ?? askGenie)(prompt, { onStatus });
+        if (n !== this.freshSeq) return;
+        // Genie's own words are always a refusal to suggest; only the suggested questions count. A failed ask is no ideas.
+        failed = !!a.error;
+        const questions = a.error ? [] : (a.suggestedQuestions ?? []).filter((q) => q.trim() !== "").slice(0, FRESH_MAX);
+        if (questions.length > 0) return this.set({ fresh: { stepId, phase: "done", askedAt: null, status: null, questions } });
+        if (a.error) break;
+      }
+      this.set({ fresh: { stepId, phase: failed ? "error" : "done", askedAt: null, status: null, questions: [] } });
     } catch {
       if (n === this.freshSeq) this.set({ fresh: { stepId, phase: "error", askedAt: null, status: null, questions: [] } });
     }

@@ -2,8 +2,9 @@
 // the dock shows them at once; and the words a fresh ask for ideas uses (the same the pre-show used).
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { clientCaches } from "../cache/registry";
+import { LAYER_LABELS } from "../map/layers";
 import { recording } from "../recording";
-import { andList } from "./questions";
+import { andList, tagOf } from "./questions";
 
 /** One vetted question, as the server sends it. */
 export interface VettedQuestion {
@@ -31,6 +32,36 @@ export const DEFAULT_AREA = "the Permian Basin";
 /** The ask for ideas: the layers of the map, its area, and what is wanted. The pre-show's vetting uses the same words (lakeflow `verify/genie_recommends.py`). */
 export function recommendPrompt(titles: readonly string[], area: string = DEFAULT_AREA): string {
   return `This map shows ${andList([...titles])} over ${area}. Suggest three specific questions, naming places or numbers, each answerable with one query.`;
+}
+
+/** The legend titles of some layers, one for each kind of layer (the photo of the two counties is the photo; the shaded relief of the basin and of the counties are one relief). */
+export function titlesOf(layers: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const l of layers) {
+    const kind = tagOf(l);
+    if (seen.has(kind)) continue;
+    seen.add(kind);
+    out.push(LAYER_LABELS[l] ?? l);
+  }
+  return out;
+}
+
+/** The same ask in other words: Genie suggests nothing to some wordings of it on a map of rasters, and something to this one. */
+export function recommendAltPrompt(titles: readonly string[], area: string = DEFAULT_AREA): string {
+  return `This map shows ${andList([...titles])} over ${area}. What are three specific data questions I could ask about it, naming places or numbers, that you can each answer with one query?`;
+}
+
+/**
+ * The asks for fresh ideas, in turn, each only when Genie suggested nothing to the one before: the step's own words (the pre-show's, where it asked), the same in other
+ * words, and that again. Genie's suggestions vary from ask to ask, and it gives none to some maps of rasters in the first wording, so a single ask is not enough.
+ */
+export function freshPrompts(layers: readonly string[], d: Pick<Recommends, "prompt" | "titles" | "area"> | null): string[] {
+  const titles = d && d.titles.length > 0 ? d.titles : titlesOf(layers.filter((l) => l !== "answer"));
+  const area = d?.area ?? DEFAULT_AREA;
+  const primary = d?.prompt ?? recommendPrompt(titles, area);
+  const alt = recommendAltPrompt(titles, area);
+  return [primary, alt, alt];
 }
 
 const isVetted = (v: unknown): v is VettedQuestion => {

@@ -99,6 +99,8 @@ export interface Step {
   reveal_start?: number;
   view?: View;
   layers?: string[];
+  /** The figures the step's card or panel already shows (keys of content/answers.yaml): the Agent dock does not suggest a question that asks only for them. */
+  answers?: string[];
   /**
    * A closer view the talk goes to from `view` (a zoom-in to the part worth reading). The camera starts at `view`; this is where the presenter then looks, so the
    * tiles of a recorded run must cover it. Tests keep a tile window that covers it, with a margin, at every stage size. A list is one close view for each place the talk goes to.
@@ -174,6 +176,10 @@ export interface AgentQuestion {
   needs?: "gauges";
   /** The map layers the question is about (keys of the map's layers): the Suggestions list ranks it by how many of them the step in view draws. */
   layers?: string[];
+  /** The layers among `layers` the question needs on the map: off the Genie step it is offered only where the step draws all of them (default: all of `layers`). */
+  requires?: string[];
+  /** The figures the question asks for (keys of content/answers.yaml where a step shows one): a step that already shows all of them does not offer it. */
+  figures?: string[];
 }
 
 export interface Explainer {

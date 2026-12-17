@@ -78,7 +78,6 @@ const sidebars = {
             'notebooks/wireless-coverage',
             'notebooks/h3-rasterize',
             'notebooks/helios',
-            'notebooks/vapor-eyes',
             'notebooks/orthomosaic',
             'notebooks/zarr-weather-features',
             'notebooks/zarr-size-ladder',
@@ -92,7 +91,6 @@ const sidebars = {
           collapsed: true,
           items: [
             'examples/strata-app',
-            'examples/genie-map',
           ],
         },
         'examples/uc-functions',

@@ -94,7 +94,6 @@ def test_headline_and_blocks(text):
         "coverage",
         "Live: GeoBrix composes",
         "Precomputed summary",
-        "Genie Map",
     ):
         assert word in text
 

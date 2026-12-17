@@ -88,6 +88,9 @@ const config = {
           { from: '/docs/formats/zarr', to: '/docs/api/zarr-stores' },
           // The 0.6.0 release notes split into New, Changes and Breaking pages.
           { from: '/docs/release-notes-0-6', to: '/docs/release-notes/0-6/new' },
+          // The Vapor-Eyes and Genie Map examples are removed; Strata covers their story.
+          { from: '/docs/notebooks/vapor-eyes', to: '/docs/notebooks/strata' },
+          { from: '/docs/examples/genie-map', to: '/docs/notebooks/strata' },
         ],
       },
     ],

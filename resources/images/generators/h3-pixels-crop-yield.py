@@ -1,7 +1,7 @@
 """Generate the diagrams of the h3-pixels-crop-yield series: one overview of the whole series, one per notebook, and the Lakeflow flow (an SVG each).
 
-Reuses vapor-eyes.py's layout (render_diagram, THEMES) and the eo-series / helios glyphs. Then PNGs with headless
-Chrome and a whitespace crop, as in vapor-eyes.py's docstring:
+Reuses diagram_kit.py's layout (render_diagram, THEMES) and the eo-series / helios glyphs. Then PNGs with headless
+Chrome and a whitespace crop, as in installation.py's docstring:
 
     python3 resources/images/generators/h3-pixels-crop-yield.py
     for n in overview 01 02 03 04 05 06 07 08 09 10; do
@@ -33,14 +33,14 @@ def _load(name, file):
     return mod
 
 
-ve = _load("vapor_eyes", "vapor-eyes.py")
+ve = _load("diagram_kit", "diagram_kit.py")
 om = _load("orthomosaic", "orthomosaic.py")  # chip with a size, arrow_xy: the overview's primitives
 eo, hel = ve.eo, ve.hel
 Stage = ve.Stage
 N = 10
 SERIES = "h3-pixels-crop-yield"
 
-# vapor-eyes defines five accents; notebooks 6 to 10 get a green, a teal, an amber, an olive and a plum accent.
+# diagram_kit defines five accents; notebooks 6 to 10 get a green, a teal, an amber, an olive and a plum accent.
 THEMES = dict(ve.THEMES)
 THEMES[6] = {"accent": "#2E7D4F", "tint": "#DDEEE3"}
 THEMES[7] = {"accent": "#1F7A8C", "tint": "#D9EEF2"}

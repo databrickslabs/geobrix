@@ -288,7 +288,8 @@ const BEFORE = {
   // The first question chip, then its answer on the map as it comes (there is no button for it). Q3 names the new ground, which the step does not draw: the Agent turns it
   // on at Ask, and the answer's pads are a focus on it.
   "agent-genie": async (page) => {
-    await page.locator('button[data-question="q3"]').click();
+    await dockToRight(page);
+    await page.locator('button[data-question="q1"]').click();
     await page.locator('.agent[data-state="done"]').waitFor({ timeout: 60_000 });
     await page.waitForFunction(() => ["data-answer-places", "data-focus"].some((a) => (document.querySelector(".map-surface")?.getAttribute(a) ?? "") !== ""));
     await still(page);
@@ -321,6 +322,14 @@ const BEFORE = {
     await still(page);
   },
 };
+/** The open dock moved to the right edge of the stage, as a presenter moves it with the keyboard, so the map keeps the room left of it for an answer. */
+async function dockToRight(page) {
+  const grip = page.getByRole("button", { name: "Move the Genie dock" });
+  await grip.focus();
+  for (let i = 0; i < 14; i++) await page.keyboard.press("Shift+ArrowRight");
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.waitForTimeout(400);
+}
 /** The dock grows when the answer arrives, after the camera was framed for the room it had: a place it now covers is offered back as "Show them", and the click frames above the dock as the app does. */
 async function frameAboveDock(page) {
   const fly = page.locator(".agent-fly");
@@ -668,12 +677,17 @@ const MOMENTS = {
       await page.waitForTimeout(3000);
     },
   },
-  // Three beats: the map before the question (the step's base layers, the dock open with the question in its box), the question asked (the Agent turns on the counties
-  // and the cells' layer as Ask is pressed, and the wait note ticks), and the answer (its text and table in the dock, its cells on the map). The real wait is 15 to 25 s: the
+  // Three beats: the map before the question (the step's base layers, the dock open at the right edge with Q1 in its box), the question asked (the Agent turns on the gauges, the slope
+  // and the new ground as Ask is pressed, and the wait note ticks), and the answer (its text and table in the dock, its circle on the map). The real wait is 15 to 25 s: the
   // recording answers in a few, and what is left is cut out of the video between the second tick and the last moment before the answer (the clock jumps there, as it did).
   // The poster is the last frame: the map with the answer's cells on it, none under the dock.
   "agent-answer": {
+    // The base map with the dock open and moved to the right edge: the clip starts on it.
+    setup: async (page) => {
+      await dockToRight(page);
+    },
     poster: async (page) => {
+      await dockToRight(page);
       // The pointer marker of the recording is not part of the picture.
       await page.screencast.hideActions?.().catch(() => undefined);
       await page.getByRole("button", { name: "Ask", exact: true }).click();

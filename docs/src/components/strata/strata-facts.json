@@ -515,6 +515,11 @@
           "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
         },
         {
+          "name": "st_dwithin",
+          "side": "databricks",
+          "href": "https://postgis.net/docs/ST_DWithin.html"
+        },
+        {
           "name": "st_geomfromtext",
           "side": "databricks",
           "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
@@ -546,6 +551,11 @@
         },
         {
           "name": "st_transform",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "st_union_agg",
           "side": "databricks",
           "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
         },

@@ -2,7 +2,7 @@ import { type DiagramProps, at, Legend } from "./util";
 
 const TITLE = "From pixels to the map";
 const DESC =
-  "From pixels to the map, in five steps. Land: two NAIP flights and a 10 m elevation grid are read by the GeoBrix raster readers and mint_vrt. Operate: GeoBrix raster functions compute NDVI and map algebra for the change, a viewshed, contours and polygons. Products: the results are Delta tables and COG files, such as change_polygons, viewshed_area and contours. Tiles: gbx_rst_xyzpyramid, gbx_rst_terrainpyramid and gbx_st_asmvt_pyramid cut PMTiles archives. Serve: the governed copy is read by Unity Catalog functions, Lakehouse RT, Lakebase and this app.";
+  "From pixels to the map, in five steps. Land: two NAIP flights and a 10 m elevation grid are read by the GeoBrix raster readers and mint_vrt. Operate: GeoBrix raster functions compute NDVI and map algebra for the change, a viewshed, contours and polygons. Products: the results are Delta tables and COG files, such as change_polygons (new ground since the older flight), viewshed_area (the ground that sees the pad), contours (lines of equal height) and dem_10m.cog (the 10 m elevation grid). Tiles: gbx_rst_xyzpyramid, gbx_rst_terrainpyramid and gbx_st_asmvt_pyramid cut PMTiles archives. Serve: the governed copy is read by Unity Catalog functions, Lakehouse RT, Lakebase and this app.";
 
 const LEGEND = [
   { cls: "sw-coral", text: "GeoBrix function or reader" },
@@ -20,15 +20,18 @@ interface Stage {
   tone: Tone;
   /** The reveal at which the stage shows. */
   at: number;
-  items: { text: string; tone: Tone }[];
+  items: { text: string; tone: Tone; /** What the product is, in a few words under its name. */ note?: string; /** A card of its own: a click on the chip opens it. */ target?: string }[];
 }
+
+/** The older NAIP flight the change is measured from (the other is 2024): the `first_year` of every row of `change_polygons`, tied to the data in a test. */
+export const CHANGE_SINCE = 2012;
 
 // Five steps of what the raster act did, left to right: the names are the real ones (the readers, the functions, the tables and the archives), the
 // numbers and the longer descriptions are in the cards under the hood.
 const STAGES: Stage[] = [
   { target: "land", name: "Land", tag: "readers", tone: "gbx", at: 0, items: [{ text: "NAIP 2012 · 2024", tone: "data" }, { text: "3DEP DEM", tone: "data" }, { text: "raster_gbx", tone: "gbx" }, { text: "mint_vrt", tone: "gbx" }] },
   { target: "operate", name: "Operate", tag: "functions", tone: "gbx", at: 0, items: [{ text: "gbx_rst_ndvi", tone: "gbx" }, { text: "gbx_rst_mapalgebra", tone: "gbx" }, { text: "gbx_rst_polygonize", tone: "gbx" }, { text: "gbx_rst_viewshed", tone: "gbx" }, { text: "gbx_rst_contour", tone: "gbx" }] },
-  { target: "products", name: "Products", tag: "Delta · COG", tone: "data", at: 1, items: [{ text: "change_polygons", tone: "data" }, { text: "viewshed_area", tone: "data" }, { text: "contours", tone: "data" }, { text: "dem_10m.cog", tone: "data" }] },
+  { target: "products", name: "Products", tag: "Delta · COG", tone: "data", at: 1, items: [{ text: "change_polygons", tone: "data", note: `new ground since ${CHANGE_SINCE}`, target: "product-change_polygons" }, { text: "viewshed_area", tone: "data", note: "ground that sees the pad", target: "product-viewshed_area" }, { text: "contours", tone: "data", note: "lines of equal height", target: "product-contours" }, { text: "dem_10m.cog", tone: "data", note: "10 m elevation grid", target: "product-dem" }] },
   { target: "tiles", name: "Tiles", tag: "PMTiles", tone: "gbx", at: 1, items: [{ text: "gbx_rst_xyzpyramid", tone: "gbx" }, { text: "gbx_rst_terrainpyramid", tone: "gbx" }, { text: "gbx_st_asmvt_pyramid", tone: "gbx" }, { text: "tiles/*.pmtiles", tone: "data" }] },
   { target: "serve", name: "Serve", tag: "one copy", tone: "engine", at: 2, items: [{ text: "Unity Catalog", tone: "engine" }, { text: "Lakehouse//RT", tone: "engine" }, { text: "Lakebase", tone: "engine" }, { text: "this app", tone: "engine" }] },
 ];
@@ -67,12 +70,18 @@ export function RasterPipeline({ reveal }: DiagramProps) {
                 <text data-keep="1" x={x + 48} y={TOP + 37} fontSize="20" fontWeight="700" fill="#f9f7f4">{s.name}</text>
                 <rect x={x + 16} y={TOP + 46} width={Math.max(72, s.tag.length * 8.4 + 22)} height="24" rx="12" fill={c} fillOpacity=".22" stroke={c} strokeOpacity=".7" />
                 <text data-keep="1" x={x + 16 + Math.max(72, s.tag.length * 8.4 + 22) / 2} y={TOP + 63} fontSize="14" fill="#f9f7f4" textAnchor="middle">{s.tag}</text>
-                {s.items.map((it, k) => (
-                  <g key={it.text}>
-                    <rect x={x + 12} y={TOP + HEAD_H + 8 + k * ROW} width={COL_W - 24} height="44" rx="10" fill="#0f1e24" fillOpacity=".55" stroke={COLOR[it.tone]} strokeOpacity=".55" />
-                    <text data-keep="1" x={x + 22} y={TOP + HEAD_H + 36 + k * ROW} fontSize="14" fill={it.tone === "gbx" ? "#ffd2c9" : "#cfe0e6"} fontFamily="ui-monospace,Menlo,monospace">{it.text}</text>
-                  </g>
-                ))}
+                {s.items.map((it, k) => {
+                  const top = TOP + HEAD_H + 8 + k * ROW;
+                  return (
+                    <g key={it.text} className={it.target ? "node" : undefined} data-target={it.target}>
+                      <rect x={x + 12} y={top} width={COL_W - 24} height={it.note ? 48 : 44} rx="10" fill="#0f1e24" fillOpacity=".55" stroke={COLOR[it.tone]} strokeOpacity=".55" />
+                      <text data-keep="1" x={x + 22} y={it.note ? top + 20 : top + 28} fontSize="14" fill={it.tone === "gbx" ? "#ffd2c9" : "#cfe0e6"} fontFamily="ui-monospace,Menlo,monospace">{it.text}</text>
+                      {it.note && (
+                        <text x={x + 22} y={top + 38} fontSize="13" fill="#a7b6ba">{it.note}</text>
+                      )}
+                    </g>
+                  );
+                })}
               </g>
               {i > 0 && <path d={`M${x - GAP},${TOP + 30} L${x - 2},${TOP + 30}`} fill="none" stroke="#a7b6ba" strokeWidth="1.6" markerEnd="url(#ahPipe)" />}
             </g>

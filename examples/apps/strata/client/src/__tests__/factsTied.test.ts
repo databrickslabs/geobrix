@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import { acts, explainers } from "../data";
+import { CHANGE_SINCE } from "../diagrams/RasterPipeline";
 import { FALLBACK_DEFAULT_ON } from "../map/engineState";
 import { BATCH_MAX, BATCH_WINDOW_MS } from "../../../server/tiles/batcher";
 import { FILES_API_AT_ONCE, HEADER_READ } from "../../../server/tiles/pmtilesVolume";
@@ -44,6 +45,21 @@ describe("the numbers a card states are the tables'", () => {
     const all = fx("scale_summary").find((r) => r.act === "all" && r.asset_class === "all")!;
     expect(said("ras-pipeline", "tiles")).toEqual(new Set([n(all.tiles)]));
     expect(said("ras-pipeline", "NAIP flights")).toEqual(new Set([String(new Set(fx("aoi_products").filter((r) => r.kind === "naip").map((r) => r.vintage)).size + 1)]));
+  });
+
+  test("the pipeline's product cards: the patches of change_polygons, their pads and acres, the flights they lie between, and the viewshed and contour figures", () => {
+    const rows = fx("change_polygons");
+    expect(said("ras-pipeline", "patches")).toEqual(new Set([n(rows.length)]));
+    expect(said("ras-pipeline", "pads, 1-5 acres")).toEqual(new Set([n(rows.filter((r) => r.is_pad).length)]));
+    expect(said("ras-pipeline", "acres in all")).toEqual(new Set([n(Math.round(rows.reduce((a, r) => a + Number(r.acres), 0)))]));
+    // the chip and the card say "since 2012" and "between 2012 and 2024": the flights of every row
+    expect(new Set(rows.map((r) => `${r.first_year}-${r.last_year}`))).toEqual(new Set([`${CHANGE_SINCE}-2024`]));
+    const sentence = acts.flatMap((a) => a.steps).find((s) => s.id === "ras-pipeline")!.drawer!.find((d) => d.target === "product-change_polygons" && d.sentence)!.sentence!;
+    expect(sentence).toContain(`${CHANGE_SINCE} and 2024`);
+    const vs = fx("viewshed_summary")[0];
+    expect(said("ras-pipeline", "regions")).toEqual(new Set([n(stat("viewshed_area").rows)]));
+    expect(said("ras-pipeline", "radius")).toEqual(new Set([`${vs.radius_km} km`]));
+    expect(said("ras-pipeline", "observer height")).toEqual(new Set([`${vs.observer_height_m} m`]));
   });
 
   test("the viewshed: regions and visible pixels", () => {

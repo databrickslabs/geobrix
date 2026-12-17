@@ -263,7 +263,7 @@ ras-viewshed:
 
 ras-pipeline:
   headline: "From pixels *to the map*"
-  lead: Two NAIP flights and a 10 m grid, read by GeoBrix, become change, a viewshed and contours. They are cut into tiles and served from one copy.
+  lead: Two NAIP flights and a 10 m grid, read by GeoBrix, become new ground since 2012, a viewshed and contours. They are cut into tiles and served from one copy.
   hood:
     headline: "GeoBrix, from pixels to tiles"
     sentence: "GeoBrix reads the rasters, computes change, viewshed and contours, and cuts the tiles the map reads."

@@ -278,6 +278,25 @@ series:
     screenshot: resources/images/diagrams/zarr-weather-features/zarr-weather-features.png
     links: [api/zarr-stores, installation]
 
+  - id: bigdata-formats
+    title: "Big data formats: GeoParquet to governed tables and tiles"
+    path: examples/notebooks/bigdata-formats
+    docs_page: notebooks/bigdata-formats
+    type: notebook
+    industry: horizontals
+    other_industries: []
+    products: [Unity Catalog, SQL warehouses]
+    run:
+      - Import the notebook into a Databricks workspace.
+      - Set the `catalog` and `schema` widgets to a schema you can write to.
+      - Set the `warehouse_id` widget to a SQL warehouse, to time queries and tile lookups.
+      - Run all cells from top to bottom.
+    compute: Serverless environment 6, with no JAR, and a SQL warehouse for the timings.
+    tier: bronze
+    tested_with: "0.6.1"
+    screenshot: resources/images/diagrams/bigdata-formats/bigdata-formats.png
+    links: [formats/overview, writers/tile-tables]
+
   - id: uc-functions
     title: "GeoBrix Unity Catalog SQL examples"
     path: examples/uc-functions

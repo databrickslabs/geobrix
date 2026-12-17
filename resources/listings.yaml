@@ -234,6 +234,24 @@ examples:
       - A schema and a Volume you can write to. The notebook creates two Unity Catalog tables and writes files under `WORK_DIR`.
       - The sample cube, generated with `write_era5_cube` into a Volume of yours (about 3.6 MB).
     tags: [zarr, weather, era5, data-cube, time-series, features, versioning, unity-catalog]
+  bigdata-formats:
+    tagline: "Take open GeoParquet to governed tables, fast spatial queries and map tiles"
+    what:
+      - >-
+        A self-contained notebook that takes Overture Maps buildings, places and neighbourhoods for one metro area from
+        open GeoParquet to clustered Delta and Iceberg tables. Databricks' built-in spatial functions query them.
+      - >-
+        It measures how many files clustering lets a SQL warehouse skip, writes GeoParquet and an ArcGIS-compatible
+        variant, and writes the buildings and places as a Delta tile table served from a SQL warehouse.
+    reuse: needs adaptation
+    reuse_note: Change the area box, or point the first steps at your own GeoParquet folder.
+    business_user: No. A data engineer or analyst runs the notebook.
+    prerequisites:
+      - Serverless environment 6 on Python 3.12, or Databricks Runtime 19.
+      - GeoBrix 0.6.1. The install cell adds the `vizx` extra of the environment 6 wheel, then `overturemaps` 2 or later.
+      - A schema you can write to. The notebook creates a Volume named `files` and six tables there.
+      - A SQL warehouse, for the query timings and the tile lookups. Leave it out to skip them.
+    tags: [geoparquet, overture-maps, delta, iceberg, liquid-clustering, spatial-sql, tile-table, arcgis]
   uc-functions:
     tagline: "Run GeoBrix raster, grid and vector functions from a SQL warehouse with ready queries"
     what:

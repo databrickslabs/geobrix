@@ -9,6 +9,7 @@ import type { OnMap } from "./answerOnMap";
 import { dockSlot, openWant, PILL, type Box, type Slot } from "./dockSlot";
 import { GenieConversation } from "./GenieConversation";
 import { genieDock, isOpen } from "./genieDockStore";
+import { prefetchRecommends } from "./recommends";
 
 /** What the dock keeps clear of: the caption and cards of a map step, the column of a panel over the map, the legend's parts, and the map's switch. */
 export const OBSTACLES = ".stage-map > :not(h1), .stage-panel.over-map .panel-head, .stage-panel.over-map .panel-body, .map-legend > *, .map-controls > *";
@@ -47,6 +48,10 @@ export function GenieDock({ stepId, request, title, visible, onMap = null, outsi
   const root = useRef<HTMLElement>(null);
   const pill = useRef<HTMLButtonElement>(null);
   const [slot, setSlot] = useState<Slot | null>(null);
+  // What Genie recommends for the step is read as it comes into view, so the list is there when the presenter opens it.
+  useEffect(() => {
+    if (visible) void prefetchRecommends(stepId);
+  }, [visible, stepId]);
   const measure = () => {
     const el = root.current;
     const host = el?.closest<HTMLElement>(".stage-host");

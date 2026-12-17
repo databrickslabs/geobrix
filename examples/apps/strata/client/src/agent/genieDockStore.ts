@@ -16,7 +16,22 @@ export const HISTORY_MAX = 5;
 export type DockPhase = "idle" | "asking" | "done" | "error";
 
 /** The list of ideas the dock has open over its chips: the curated Suggestions, or null for none. */
-export type IdeasPanel = "suggest";
+export type IdeasPanel = "suggest" | "genie";
+
+/** The most questions a fresh ask for ideas keeps. */
+export const FRESH_MAX = 3;
+
+/** An ask for fresh ideas (Genie asked what to ask, on the map in view): it is not a question of the conversation and leaves the answer and the map as they are. */
+export interface FreshIdeas {
+  /** The step it was asked on: the ideas are shown there only. */
+  stepId: string | null;
+  phase: "idle" | "asking" | "done" | "error";
+  askedAt: number | null;
+  status: string | null;
+  questions: string[];
+}
+
+const NO_FRESH: FreshIdeas = { stepId: null, phase: "idle", askedAt: null, status: null, questions: [] };
 
 /** Where a question was asked: the step and the view's bounds (room for "Asked on <step> · Ask again here"). */
 export interface AskedOn {
@@ -55,9 +70,10 @@ export interface DockState {
   history: HeldAnswer[];
   /** The list of ideas open over the chips (it closes when a question is asked). */
   ideas: IdeasPanel | null;
+  fresh: FreshIdeas;
 }
 
-const START: DockState = { override: null, wantFocus: false, draft: null, phase: "idle", status: null, askedAt: null, question: null, answer: null, sorted: null, error: null, conversationId: null, opener: null, history: [], ideas: null };
+const START: DockState = { override: null, wantFocus: false, draft: null, phase: "idle", status: null, askedAt: null, question: null, answer: null, sorted: null, error: null, conversationId: null, opener: null, history: [], ideas: null, fresh: NO_FRESH };
 
 /** Whether the dock is open on this step: the presenter's choice for this step change, else open on the Genie step only. */
 export function isOpen(s: Pick<DockState, "override">, stepId: string, request: number): boolean {
@@ -81,6 +97,7 @@ class GenieDockStore {
   private listeners = new Set<() => void>();
   /** A number for each question, so an answer that comes after a reset is dropped. */
   private seq = 0;
+  private freshSeq = 0;
 
   subscribe = (fn: () => void): (() => void) => {
     this.listeners.add(fn);
@@ -122,7 +139,7 @@ class GenieDockStore {
 
   /** Sends a question; one at a time (another while one is out is not sent). A new answer replaces the last on the map; a failed one leaves the map as it was. */
   async ask(text: string, o: DockAskOptions): Promise<void> {
-    if (this.state.phase === "asking") return;
+    if (this.state.phase === "asking" || this.state.fresh.phase === "asking") return;
     const s = this.state;
     const conversationId = o.follows && s.opener === o.follows ? (s.conversationId ?? undefined) : undefined;
     const n = ++this.seq;
@@ -158,6 +175,25 @@ class GenieDockStore {
     }
   }
 
+  /** Asks Genie for ideas on the map in view: `prompt` is the ask, and the suggested questions it sends back are kept for the step. One at a time, and not while a question is out. */
+  async askFresh(stepId: string, prompt: string, ask?: typeof askGenie): Promise<void> {
+    if (this.state.fresh.phase === "asking" || this.state.phase === "asking") return;
+    const n = ++this.freshSeq;
+    this.set({ fresh: { stepId, phase: "asking", askedAt: Date.now(), status: null, questions: [] } });
+    const onStatus = (status: string) => {
+      if (n === this.freshSeq) this.set({ fresh: { ...this.state.fresh, status } });
+    };
+    try {
+      const a = await (ask ?? askGenie)(prompt, { onStatus });
+      if (n !== this.freshSeq) return;
+      // Genie's own words are always a refusal to suggest; only the suggested questions count. A failed ask is no ideas.
+      const questions = a.error ? [] : (a.suggestedQuestions ?? []).filter((q) => q.trim() !== "").slice(0, FRESH_MAX);
+      this.set({ fresh: { stepId, phase: a.error ? "error" : "done", askedAt: null, status: null, questions } });
+    } catch {
+      if (n === this.freshSeq) this.set({ fresh: { stepId, phase: "error", askedAt: null, status: null, questions: [] } });
+    }
+  }
+
   /** Shows an earlier answer again, from memory: the dock's answer, its SQL, and the map's one answer, and the conversation it sits in. No question is sent. */
   recall(index: number): void {
     const h = this.state.history[index];
@@ -171,6 +207,7 @@ class GenieDockStore {
   /** For tests: forget the conversation, the map's answer and the SQL note. */
   reset(): void {
     this.seq++;
+    this.freshSeq++;
     this.state = START;
     answerStore.hide();
     setLiveNote(GENIE_NOTES, "genie-sql", null);

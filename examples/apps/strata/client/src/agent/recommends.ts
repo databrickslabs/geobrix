@@ -1,0 +1,102 @@
+// What Genie recommends for a map: the questions the pre-show asked the Genie space and checked (`GET /api/genie/recommends?step=<id>`), kept for the session so
+// the dock shows them at once; and the words a fresh ask for ideas uses (the same the pre-show used).
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { recording } from "../recording";
+import { andList } from "./questions";
+
+/** One vetted question, as the server sends it. */
+export interface VettedQuestion {
+  question: string;
+  /** How long Genie took to answer it when it was checked. */
+  seconds: number;
+  rows: number;
+  /** Its rows have a place the map knows. */
+  draws: boolean;
+  role: string | null;
+}
+
+export interface Recommends {
+  step: string;
+  generatedAt: string | null;
+  prompt: string | null;
+  titles: string[];
+  area: string | null;
+  vetted: VettedQuestion[];
+}
+
+/** The map's area in the words of a fresh ask when the pre-show did not name one for the step. */
+export const DEFAULT_AREA = "the Permian Basin";
+
+/** The ask for ideas: the layers of the map, its area, and what is wanted. The pre-show's vetting uses the same words (lakeflow `verify/genie_recommends.py`). */
+export function recommendPrompt(titles: readonly string[], area: string = DEFAULT_AREA): string {
+  return `This map shows ${andList([...titles])} over ${area}. Suggest three specific questions, naming places or numbers, each answerable with one query.`;
+}
+
+const isVetted = (v: unknown): v is VettedQuestion => {
+  const o = v as Partial<VettedQuestion> | null;
+  return !!o && typeof o.question === "string" && o.question.trim() !== "" && typeof o.seconds === "number" && typeof o.rows === "number" && typeof o.draws === "boolean";
+};
+
+export const noRecommends = (step: string): Recommends => ({ step, generatedAt: null, prompt: null, titles: [], area: null, vetted: [] });
+
+/** The vetted set of a step, or the empty set when the server has none or cannot say. */
+export async function fetchRecommends(step: string, doFetch: typeof fetch = (...a) => fetch(...a), signal?: AbortSignal): Promise<Recommends> {
+  try {
+    const res = await doFetch(`/api/genie/recommends?step=${encodeURIComponent(step)}`, { signal });
+    if (!res.ok) return noRecommends(step);
+    const j = (await res.json()) as Partial<Recommends>;
+    return {
+      step,
+      generatedAt: typeof j.generatedAt === "string" ? j.generatedAt : null,
+      prompt: typeof j.prompt === "string" ? j.prompt : null,
+      titles: Array.isArray(j.titles) ? j.titles.filter((t): t is string => typeof t === "string") : [],
+      area: typeof j.area === "string" ? j.area : null,
+      vetted: Array.isArray(j.vetted) ? j.vetted.filter(isVetted).slice(0, 3) : [],
+    };
+  } catch {
+    return noRecommends(step);
+  }
+}
+
+// One read for each step, live or recorded and whichever recording: the dock asks when a step with a map comes into view, and the panel reads the same answer.
+const kept = new Map<string, Promise<Recommends>>();
+const keyOf = (step: string): string => {
+  const r = recording.get();
+  return `${r.mode}:${r.name ?? ""}:${step}`;
+};
+
+/** Starts the read for a step (a no-op when it is under way or done) and returns it. */
+export function prefetchRecommends(step: string, doFetch?: typeof fetch): Promise<Recommends> {
+  const k = keyOf(step);
+  let p = kept.get(k);
+  if (!p) {
+    p = fetchRecommends(step, doFetch);
+    kept.set(k, p);
+  }
+  return p;
+}
+
+/** For tests: forget what was read. */
+export function forgetRecommends(): void {
+  kept.clear();
+}
+
+export type RecommendsState = { status: "loading"; data: null } | { status: "ready"; data: Recommends };
+
+/** The vetted set of the step in view: loading until the read ends, then ready (an empty set when there is none). */
+export function useRecommends(step: string): RecommendsState {
+  const [state, setState] = useState<{ key: string; data: Recommends } | null>(null);
+  // Live or recorded changes what the server answers: the read is made again.
+  useSyncExternalStore(recording.subscribe, recording.get);
+  const key = keyOf(step);
+  useEffect(() => {
+    let live = true;
+    void prefetchRecommends(step).then((data) => {
+      if (live) setState({ key, data });
+    });
+    return () => {
+      live = false;
+    };
+  }, [step, key]);
+  return state && state.key === key ? { status: "ready", data: state.data } : { status: "loading", data: null };
+}

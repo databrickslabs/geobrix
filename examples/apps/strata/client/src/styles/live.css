@@ -163,3 +163,11 @@
 .agent-idea:disabled { opacity: .6; cursor: not-allowed; }
 .agent-idea-label { font-weight: 700; }
 .agent-idea-text { color: var(--text-muted); font-size: var(--fs-1); }
+.agent-idea-question { color: var(--text); font-size: var(--fs-2); }
+.agent-idea-meta { color: var(--text-muted); font-size: var(--fs-1); font-variant-numeric: tabular-nums; }
+.agent-idea-unchecked { align-self: flex-start; padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: 999px; }
+.agent-fresh { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.agent-fresh-btn { padding: 4px 12px; font-size: var(--fs-2); border-radius: 999px; }
+.agent-fresh .engine-note { margin: 0; }
+.agent-ideas-fallback { display: flex; flex-direction: column; gap: var(--space-2); }
+.agent-ideas-fallback .engine-note { margin: 0; }

@@ -10,7 +10,8 @@ import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { makeRecorder } from "../server/recorder.js";
 import { localRoot } from "../server/recordingFs.js";
-import { genieEvents, questionAnswer } from "../server/dev/fakes.js";
+import { fakeGenieAnswer, genieEvents, questionAnswer } from "../server/dev/fakes.js";
+import { parseRecommends, RECOMMENDS_PATH } from "../server/routes/genieRecommends.js";
 
 const app = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const root = path.join(app, "e2e/fixtures/recording");
@@ -28,7 +29,7 @@ const questions = (parse(await readFile(path.join(app, "content/explainers.yaml"
 const dir = path.join(root, NAME);
 for (const f of await readdir(dir)) {
   const rec = JSON.parse(await readFile(path.join(dir, f), "utf8")) as { route: string };
-  if (rec.route === ROUTE) await rm(path.join(dir, f));
+  if (rec.route === ROUTE || rec.route === RECOMMENDS_PATH) await rm(path.join(dir, f));
 }
 
 const recorder = makeRecorder(localRoot(root).open(NAME), { maxBytes: 8 * 1024 * 1024 });
@@ -45,5 +46,24 @@ for (const q of questions) {
   await recorder.capture({ route: ROUTE, params, status: 200, headers: { "content-type": "text/event-stream", "cache-control": "no-cache" }, body: Buffer.concat(pieces).toString("base64"), ms: chunks.at(-1)!.at, chunks });
   kept.push(q.id);
 }
+
+// What Genie recommends: the answer of the route for each step the fixture file vets, and the stream of each vetted question and of the ask for fresh ideas.
+const recommendsText = await readFile(path.join(FIXTURES, "genie/recommends.json"), "utf8");
+const stream = async (question: string) => {
+  const events = genieEvents(fakeGenieAnswer(question, FIXTURES), { conversationId: "c1" });
+  const pieces = events.map((e) => Buffer.from(`data: ${JSON.stringify(e)}\n\n`));
+  const chunks = pieces.map((p, i) => ({ at: AT[Math.min(i, AT.length - 1)], length: p.length }));
+  await recorder.capture({ route: ROUTE, params: { content: question }, status: 200, headers: { "content-type": "text/event-stream", "cache-control": "no-cache" }, body: Buffer.concat(pieces).toString("base64"), ms: chunks.at(-1)!.at, chunks });
+};
+const recommended: string[] = [];
+for (const step of Object.keys((JSON.parse(recommendsText) as { steps: object }).steps)) {
+  const set = parseRecommends(recommendsText, step);
+  await recorder.capture({ route: RECOMMENDS_PATH, params: { step }, status: 200, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }, body: Buffer.from(JSON.stringify(set)).toString("base64"), ms: 5 });
+  for (const v of set.vetted) await stream(v.question);
+  // The ask for fresh ideas is recorded for the first step only: the others play the fixture server's own answer.
+  if (recommended.length === 0 && set.prompt) await stream(set.prompt);
+  recommended.push(step);
+}
+console.log(`recommendations kept for ${recommended.join(", ")}`);
 const stats = await recorder.stats();
 console.log(`genie answers kept for ${kept.join(", ")}; the recording holds ${stats.count} files, ${(stats.bytes / 1024).toFixed(0)} KB`);

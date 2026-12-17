@@ -184,12 +184,20 @@ class _Release:
 
 def test_release_child_takes_the_newest_when_none_is_flagged_latest():
     # The catalog lists the oldest release first and flags none: the first child is not the latest
-    children = [_Release("2026-10-21.0"), _Release("2026-12-16.0"), _Release("2026-11-18.0")]
+    children = [
+        _Release("2026-10-21.0"),
+        _Release("2026-12-16.0"),
+        _Release("2026-11-18.0"),
+    ]
     assert release_child(children).id == "2026-12-16.0"
 
 
 def test_release_child_prefers_the_flag_then_an_explicit_release():
-    children = [_Release("2026-10-21.0"), _Release("2026-12-16.0"), _Release("2026-11-18.0", latest=True)]
+    children = [
+        _Release("2026-10-21.0"),
+        _Release("2026-12-16.0"),
+        _Release("2026-11-18.0", latest=True),
+    ]
     assert release_child(children).id == "2026-11-18.0"
     assert release_child(children, "2026-10-21.0").id == "2026-10-21.0"
 

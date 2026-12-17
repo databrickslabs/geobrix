@@ -65,7 +65,9 @@ def release_child(children, release: Optional[str] = None):
             if getattr(child, "id", None) == release:
                 return child
         ids = sorted(str(getattr(c, "id", "")) for c in children)
-        raise ValueError(f"Overture release {release!r} is not in the catalog; releases: {ids}")
+        raise ValueError(
+            f"Overture release {release!r} is not in the catalog; releases: {ids}"
+        )
     flagged = next(
         (c for c in children if (getattr(c, "extra_fields", None) or {}).get("latest")),
         None,

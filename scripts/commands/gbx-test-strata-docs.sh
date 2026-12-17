@@ -1,5 +1,5 @@
 #!/bin/bash
-# gbx:test:strata-docs - Check the Strata docs pages: the docs node tests, the app's docs vitest files, a strict docs build, and the page checks in a browser.
+# gbx:test:strata-docs - Check the Strata docs pages: the docs node tests, the app's docs vitest files, a strict docs build, and the page checks in a browser. Also checks that the docs sidebar follows navigation.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd -P)"
@@ -17,6 +17,8 @@ $(print_banner "GeoBrix: Strata Docs Checks")
 Checks the Strata docs pages in four steps: the docs node tests (npm run test:strata),
 the app's docsFacts and docsMedia vitest files, a strict docs build, and
 docs/scripts/verify-strata-page.mjs against that build served on a port.
+The sidebar-follow checks ride along: the node tests (npm run test:sidebar) and
+docs/scripts/verify-sidebar-follow.mjs against the same served build.
 
 USAGE:
     bash scripts/commands/gbx-test-strata-docs.sh [OPTIONS]
@@ -111,6 +113,8 @@ step() {
 }
 
 docs_node() { (cd "$DOCS_DIR" && npm run test:strata); }
+sidebar_node() { (cd "$DOCS_DIR" && npm run test:sidebar); }
+sidebar_checks() { (cd "$DOCS_DIR" && node scripts/verify-sidebar-follow.mjs --base "http://localhost:$PORT/geobrix"); }
 app_vitest() { (cd "$APP_DIR" && pnpm exec vitest run client/src/__tests__/docsFacts.test.ts client/src/__tests__/docsMedia.test.ts); }
 page_checks() {
     local extra=()
@@ -129,10 +133,12 @@ serve_build() {
 }
 
 step "docs node tests (npm run test:strata)" docs_node
+step "sidebar node tests (npm run test:sidebar)" sidebar_node
 step "app vitest: docsFacts and docsMedia" app_vitest
 if step "strict docs build" bash "$SCRIPT_DIR/gbx-docs-build.sh" --strict; then
     if step "serve the build on port $PORT" serve_build; then
         step "verify-strata-page against port $PORT" page_checks
+        step "verify-sidebar-follow against port $PORT" sidebar_checks
     fi
     bash "$SCRIPT_DIR/gbx-docs-stop.sh" --port "$PORT"
 fi

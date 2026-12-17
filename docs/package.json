@@ -10,6 +10,8 @@
     "verify-static-docs": "node scripts/verify-static-docs.mjs",
     "test:strata": "node --test tests/strata/*.test.mjs",
     "verify-strata-page": "node scripts/verify-strata-page.mjs",
+    "test:sidebar": "node --test tests/sidebar/*.test.mjs",
+    "verify-sidebar-follow": "node scripts/verify-sidebar-follow.mjs",
     "swizzle": "docusaurus swizzle",
     "deploy": "docusaurus deploy",
     "clear": "docusaurus clear",

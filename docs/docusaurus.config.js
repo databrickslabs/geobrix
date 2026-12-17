@@ -34,6 +34,7 @@ const config = {
     './src/clientModules/zarrOldAnchors.js',
     './src/clientModules/tabAnchors.js',
     './src/clientModules/tocFollow.js',
+    './src/clientModules/sidebarFollow.js',
   ],
 
   // Markdown configuration

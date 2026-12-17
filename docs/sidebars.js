@@ -72,6 +72,7 @@ const sidebars = {
           collapsed: true,
           items: [
             'notebooks/strata',
+            'notebooks/bigdata-formats',
             'notebooks/eo-series',
             'notebooks/xview',
             'notebooks/wireless-coverage',
@@ -81,7 +82,6 @@ const sidebars = {
             'notebooks/orthomosaic',
             'notebooks/zarr-weather-features',
             'notebooks/zarr-size-ladder',
-            'notebooks/bigdata-formats',
             'notebooks/raster-genie',
             'notebooks/h3-pixels-crop-yield',
           ],

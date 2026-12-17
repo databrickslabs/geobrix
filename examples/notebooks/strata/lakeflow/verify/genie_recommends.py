@@ -11,7 +11,8 @@ The rules, in the order they run on a suggestion:
   (`VALIDATED`, the questions of the Agent step, by normalised text or by meaning) is dropped (`repeat of q3`).
 * The answer: not a clarification, not an error, not empty (`clarification`, `error`, `no rows`); at most 500 rows and not mostly empty
   (`too many rows`, `mostly empty`); not a scalar of 0 (`zero scalar`).
-* The kept ones are ranked: those that draw on the map first (the roles of the app's `answerPlaces.ts`), then in the order Genie suggested.
+* The kept ones are ranked: those that draw on the map first (the roles of the app's `answerPlaces.ts`), then in the order Genie suggested. Where none of the first
+  two kept draws, up to two more survivors are asked for one that does.
 
 The module uses the standard library only (the pre-show job has no wheel) and never reads the app's files: `VALIDATED`, the places and the layer titles
 are copies that `tests/test_genie_recommends.py` checks against the app, so a drift fails there.
@@ -31,6 +32,7 @@ from verify.probes import Check
 VERSION = 1
 MAX_KEPT = 3  # per step
 MIN_KEPT = 2  # the survivors of a step are asked until this many are kept
+DRAW_EXTRA = 2  # asks beyond MIN_KEPT, made while none of the kept questions draws on the map
 MAX_PROMPTS = 3  # recommendation asks per step: the steered wording, then two others
 ENOUGH = 3  # the recommendation is not asked again once this many suggestions have passed the checks that need no ask
 FIRST_STEP = "agent-genie"  # vetted before the others: the budget must reach it
@@ -142,7 +144,7 @@ ALIASES = {
 }  # fmt: skip
 # What a question is about, by the layer family it names (a copy of content/subjects.json, which the client reads too; a test compares this with the file).
 SUBJECTS = {
-    "note": "What a question is about, by the layer family it names: the words a question uses for each layer's subject (lower case, matched as substrings, like answers.yaml). A suggested question must name a subject the step shows (or a lease or area it shows), and must not name a place the step does not show. Read by the client (client/src/agent/fit.ts) and copied into the pre-show vetting (notebooks/strata/lakeflow/verify/genie_recommends.py, SUBJECTS), which a test keeps equal. `names` is how a prompt calls each subject. `families` is the map of a layer that stands for another in the questions' tags (questions.ts reads it). `only_where_shown` are subjects that are places or kinds of object that a map either draws or does not: a question that names one the map does not draw is off the map. `time.vague` is a case-insensitive regular expression with no capture groups for a time phrase that means nothing on the map; `time.to` replaces it where the question is about new ground, and the question is dropped otherwise.",
+    "note": "What a question is about, by the layer family it names: the words a question uses for each layer's subject (lower case, matched as substrings, like answers.yaml). A suggested question must name a subject the step shows (or a lease or area it shows), and must not name a place the step does not show. Read by the client (client/src/agent/fit.ts) and copied into the pre-show vetting (notebooks/strata/lakeflow/verify/genie_recommends.py, SUBJECTS), which a test keeps equal. `names` is how a prompt calls each subject. `draws` is, for the subjects whose answers a map can draw, how a prompt asks for a question that lists them (in the order a prompt prefers: the first of the subjects a step shows). `families` is the map of a layer that stands for another in the questions' tags (questions.ts reads it). `only_where_shown` are subjects that are places or kinds of object that a map either draws or does not: a question that names one the map does not draw is off the map. `time.vague` is a case-insensitive regular expression with no capture groups for a time phrase that means nothing on the map; `time.to` replaces it where the question is about new ground, and the question is dropped otherwise.",
     "families": {
         "relief_basin": "relief",
         "relief_aoi_s": "relief",
@@ -259,6 +261,13 @@ SUBJECTS = {
         "counties": "Loving and Ward counties",
         "lease_a": "Lease A",
         "lease_b": "Lease B"
+    },
+    "draws": {
+        "screening": "which lease-sized cells",
+        "change": "which pads",
+        "wells": "list the wells with their locations",
+        "gauges": "which stream gauges",
+        "watersheds": "which watersheds"
     },
     "only_where_shown": [
         "screening",
@@ -609,7 +618,8 @@ def _no_near(text):
 
 def steer_of(step):
     """What the prompt tells Genie about a map: `subjects` (what it must be about, none on the Genie step, which offers everything), `lease` (the name of
-    the step's lease), `asked` (the chips of the app that fit the map, as their short labels, at most STEER_ASKED) and `shown` (the figures its card shows)."""
+    the step's lease), `asked` (the chips of the app that fit the map, as their short labels, at most STEER_ASKED), `shown` (the figures its card shows) and
+    `draws` (an example of a question whose answer lists places the map can draw, for the first subject of `SUBJECTS["draws"]` the step shows)."""
     answers = list(step.get("answers") or [])
     full = bool(step.get("full"))
     drawn = _drawn(step)
@@ -625,12 +635,13 @@ def steer_of(step):
         "lease": names[SUBJECTS["leases"][step["lease"]]] if step.get("lease") else None,
         "asked": asked[:STEER_ASKED],
         "shown": [k.replace("_", " ") for k in answers],
+        "draws": next((example for tag, example in SUBJECTS["draws"].items() if tag in shown), None),
     }
 
 
 def steer_text(steer):
-    """The sentences that steer Genie to questions the app does not already ask (the app's `recommends.ts` says the same words): what the questions must be
-    about, the chips it asks already, and the figures the map shows."""
+    """The sentences that steer Genie to questions the app does not already ask, and to answers the map can draw (the app's `recommends.ts` says the same words):
+    what the questions must be about, the chips it asks already, the figures the map shows, and the preference for answers that list places."""
     if not steer:
         return ""
     out = ""
@@ -640,29 +651,45 @@ def steer_text(steer):
         out += " Don't suggest these, the app already asks them: " + "; ".join(steer["asked"]) + "."
     if steer["shown"]:
         out += " Don't ask for these, the map shows them: " + "; ".join(steer["shown"]) + "."
-    return out
+    # The answers the map can draw are those that list places (a name with a location, a pad, a cell), so the ask says to prefer them.
+    return out + " Prefer answers listing mappable places" + (f', like "{steer["draws"]}"' if steer.get("draws") else "") + "."
+
+
+MAX_PROMPT_WORDS = 120  # an ask for ideas is short: the chips it names as questions to leave out give way before the rest
+
+
+def _within(build, steer):
+    """`build(steer)` with the last of the chips it names left out, one at a time, until it is within MAX_PROMPT_WORDS (at least one chip stays)."""
+    text = build(steer)
+    while steer and len(steer["asked"]) > 1 and len(text.split()) > MAX_PROMPT_WORDS:
+        steer = {**steer, "asked": steer["asked"][:-1]}
+        text = build(steer)
+    return text
 
 
 def recommend_prompt(titles, area, steer=None):
-    return (
-        f"This map shows {join_titles(titles)} over {area}. "
-        "Suggest three specific questions, naming places or numbers, each answerable with one query." + steer_text(steer) + _names_ask(titles, area)
+    return _within(
+        lambda st: f"This map shows {join_titles(titles)} over {area}. "
+        "Suggest three specific questions, naming places or numbers, each answerable with one query." + steer_text(st) + _names_ask(titles, area),
+        steer,
     )
 
 
 def recommend_alt_prompt(titles, area, steer=None):
     """The same ask in other words: Genie suggests nothing to some wordings of it on a map of rasters, and something to this one (the app asks it the same way)."""
-    return (
-        f"This map shows {join_titles(titles)} over {area}. "
-        "What are three specific data questions I could ask about it, naming places or numbers, that you can each answer with one query?" + steer_text(steer) + _names_ask(titles, area)
+    return _within(
+        lambda st: f"This map shows {join_titles(titles)} over {area}. "
+        "What are three specific data questions I could ask about it, naming places or numbers, that you can each answer with one query?" + steer_text(st) + _names_ask(titles, area),
+        steer,
     )
 
 
 def recommend_more_prompt(titles, area, steer=None):
     """The third ask: other questions than the two before."""
-    return (
-        f"This map shows {join_titles(titles)} over {area}. "
-        "Suggest three different questions than before, naming places or numbers, each answerable with one query." + steer_text(steer) + _names_ask(titles, area)
+    return _within(
+        lambda st: f"This map shows {join_titles(titles)} over {area}. "
+        "Suggest three different questions than before, naming places or numbers, each answerable with one query." + steer_text(st) + _names_ask(titles, area),
+        steer,
     )
 
 
@@ -1180,11 +1207,14 @@ def vet_step(api, step_id, step, pace=lambda: None, now=lambda: datetime.now(tim
     if not pool:
         return None, (BUDGET_SPENT if asks == 0 else "Genie returned no suggestions"), asks, seconds
 
-    vetted, unasked = [], 0
+    vetted, unasked, extra = [], 0, 0
     for q in survivors:
-        if len(vetted) >= MIN_KEPT or not can_ask():
+        # MIN_KEPT are asked; while none of those kept draws on the map, up to DRAW_EXTRA more are asked for one that does (never more than MAX_KEPT kept)
+        seeking = len(vetted) >= MIN_KEPT and len(vetted) < MAX_KEPT and extra < DRAW_EXTRA and not any(v["draws"] for v in vetted)
+        if (len(vetted) >= MIN_KEPT and not seeking) or not can_ask():
             unasked += 1
             continue
+        extra += seeking
         pace()
         try:
             answer = api.ask(q)

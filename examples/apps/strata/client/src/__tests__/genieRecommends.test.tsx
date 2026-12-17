@@ -168,7 +168,7 @@ describe("fresh ideas", () => {
     await click(btn());
     await click(freshBtn());
     expect((ask.mock.calls[0] as unknown[])[0]).toBe(
-      "This map shows Public and trust land and Wells over the Permian Basin. Suggest three specific questions, naming places or numbers, each answerable with one query. Every question must be about wells and public land. Don't suggest these, the app already asks them: Trust land against federal; Ten highest wells.",
+      "This map shows Public and trust land and Wells over the Permian Basin. Suggest three specific questions, naming places or numbers, each answerable with one query. Every question must be about wells and public land. Don't suggest these, the app already asks them: Trust land against federal; Ten highest wells. Prefer answers listing mappable places, like \"list the wells with their locations\".",
     );
   });
 

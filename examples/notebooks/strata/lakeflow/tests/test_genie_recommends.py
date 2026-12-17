@@ -869,6 +869,7 @@ STEER_RAS_CHANGE = (
     "Every question must be about new ground, wells, pipelines and imagery, on Lease A. "
     "Don't suggest these, the app already asks them: New ground, no well yet; Follow-up: farthest pad; Close to a pipeline, far from roads; Ten highest wells. "
     "Don't ask for these, the map shows them: new disturbance acres; new pads; pads without well. "
+    'Prefer answers listing mappable places, like "which pads". '
     "Use these names where they apply: Lease A, Lease B and the Loving and Ward screening area."
 )  # fmt: skip
 
@@ -933,7 +934,7 @@ def test_the_prompt_is_asked_up_to_three_times_and_the_unique_suggestions_are_po
 
 def test_the_asks_stop_when_enough_suggestions_fit_and_the_survivors_are_asked_until_two_are_kept():
     ok = ["How many wells are on Lease A?", "How many pipelines are on Lease A?", "How long are the roads on Lease A?", "How many pads are inside Lease A?"]
-    answers = {q: "agent-genie_q1" for q in ok}
+    answers = {q: "tel-replay_q1" for q in ok}  # each answer draws on the map
     rows, api, store = _pool_run({"ras-change": [ok[:3] + [OFF_A]]}, answers=answers)  # the fourth is only a suggestion that does not fit
     assert len([c for c in api.asked if c in PROMPTS]) == 1  # three that fit: no need to ask again
     assert api.asked[1:] == ok[:2]  # two kept: the third is left, not asked
@@ -969,6 +970,63 @@ def test_each_step_gets_its_share_of_the_asks():
     _, api, _ = _pool_run(suggest, steps=list(gr.RECOMMEND_STEPS), max_calls=30)
     per_step = Counter(PROMPTS[c] for c in api.asked if c in PROMPTS)
     assert set(per_step) == set(gr.RECOMMEND_STEPS) and max(per_step.values()) <= 3
+
+
+# ------------------------------------------------------------------------------------------------------------------------ answers that draw
+
+DRAWS = ["How many wells are on Lease A?", "How many pipelines are on Lease A?", "What is the total length of pipelines on Lease A?", "How many roads cross Lease A?"]
+
+
+def test_the_prompt_prefers_questions_whose_answer_lists_places_the_map_can_draw():
+    draws = {sid: gr.steer_of(step)["draws"] for sid, step in gr.RECOMMEND_STEPS.items()}
+    assert draws == {
+        "agent-genie": "which lease-sized cells",  # the Genie step shows the cells
+        "reg-zoom": "list the wells with their locations",
+        "ras-change": "which pads",
+        "tel-replay": "which stream gauges",
+        "ras-micro": "which pads",
+    }
+    for sid, step in gr.RECOMMEND_STEPS.items():
+        for fn in (gr.recommend_prompt, gr.recommend_alt_prompt, gr.recommend_more_prompt):
+            p = fn(step["titles"], step["area"], gr.steer_of(step))
+            assert f' Prefer answers listing mappable places, like "{draws[sid]}".' in p, (sid, fn.__name__)
+            assert ("lease-sized" in p) == (sid == "agent-genie"), sid  # cells are asked for only where they are drawn
+    assert gr.steer_text({"subjects": [], "lease": None, "asked": [], "shown": [], "draws": None}) == " Prefer answers listing mappable places."
+
+
+def test_a_prompt_over_120_words_leaves_out_the_last_chips_it_names_and_keeps_the_preference():
+    titles = ["Imagery", "Hillshade", "slope > 10%", "Wells of the lease", "Pipelines", "New ground"]
+    steer = {"subjects": ["new ground", "wells", "pipelines", "slope", "relief and elevation", "imagery"], "lease": None, "draws": "which pads", "shown": ["slope gt 10pct acres", "disturbed acres", "mean slope"],
+             "asked": ["New ground, no well yet", "Follow-up: farthest pad", "Close to a pipeline, far from roads", "Ten highest wells"]}  # fmt: skip
+    ask = "What are three specific data questions I could ask about it, naming places or numbers, that you can each answer with one query?"
+    untrimmed = f"This map shows {gr.join_titles(titles)} over the Permian Basin. {ask}{gr.steer_text(steer)}{gr._names_ask(titles, 'the Permian Basin')}"
+    assert len(untrimmed.split()) > 120
+    p = gr.recommend_alt_prompt(titles, "the Permian Basin", steer)
+    assert len(p.split()) <= 120
+    assert "Prefer answers listing mappable places" in p and "the app already asks them: New ground, no well yet" in p and "Ten highest wells" not in p
+
+
+def test_the_drawing_question_is_ranked_first_and_kept_when_one_passed():
+    v = [{"question": q, "draws": d, "demoted": False} for q, d in (("a", False), ("b", False), ("c", True))]
+    assert [x["question"] for x in gr.rank(v)] == ["c", "a", "b"]
+
+
+def test_a_step_whose_first_two_answers_do_not_draw_asks_one_more_for_one_that_does():
+    answers = {DRAWS[0]: "agent-genie_q1", DRAWS[1]: "agent-genie_q1", DRAWS[2]: "tel-replay_q1"}  # the third answer lists huc12 watersheds: it draws
+    rows, api, store = _pool_run({"ras-change": [DRAWS[:3]]}, answers=answers)
+    assert asked_questions(api) == DRAWS[:3]  # two would have been enough, but none of them draws
+    entry = store.doc["steps"]["ras-change"]
+    assert [v["question"] for v in entry["vetted"]] == [DRAWS[2], DRAWS[0], DRAWS[1]] and [v["draws"] for v in entry["vetted"]] == [True, False, False]
+    assert "1 draw" in by_name(rows)["genie_recommends ras-change"].detail
+
+
+def test_the_search_for_a_drawing_answer_is_bounded_and_stops_once_one_draws():
+    answers = {q: "agent-genie_q1" for q in DRAWS}  # none draws
+    rows, api, store = _pool_run({"ras-change": [DRAWS]}, answers=answers)
+    assert len(asked_questions(api)) == 3 and store.doc["steps"]["ras-change"]["unasked"] == 1  # a third is asked, and no more: three are the most kept
+    drawing = {DRAWS[0]: "tel-replay_q1", DRAWS[1]: "agent-genie_q1", DRAWS[2]: "agent-genie_q1"}
+    rows, api, store = _pool_run({"ras-change": [DRAWS[:3]]}, answers=drawing)
+    assert asked_questions(api) == DRAWS[:2]  # the first draws: two are enough
 
 
 class TimedGenie(FakeGenie):

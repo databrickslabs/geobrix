@@ -42,6 +42,8 @@ export interface Steer {
   asked: string[];
   /** The figures the step's card shows, in words. */
   shown: string[];
+  /** An example of a question whose answer lists places the map can draw, for a subject the step shows; null when it shows none of them. */
+  draws: string | null;
 }
 
 /** The most chips named to Genie as questions the app already asks. */
@@ -58,22 +60,39 @@ export function steerOf(step: { answers?: readonly string[]; lease?: string }, l
     lease: leaseTag ? SUBJECTS.names[leaseTag] : null,
     asked: chipQuestions(all, true, full ? undefined : layers, step.answers).map((q) => noNear(q.label)).slice(0, STEER_ASKED),
     shown: (step.answers ?? []).map((k) => k.replace(/_/g, " ")),
+    draws: Object.entries(SUBJECTS.draws).find(([tag]) => shown.has(tag))?.[1] ?? null,
   };
 }
 
-/** The sentences that steer Genie to questions the app does not already ask (the pre-show's vetting says the same words). */
+/** The sentences that steer Genie to questions the app does not already ask, and to answers the map can draw (the pre-show's vetting says the same words). */
 export function steerText(steer?: Steer): string {
   if (!steer) return "";
   let out = "";
   if (steer.subjects.length > 0) out += ` Every question must be about ${andList(steer.subjects)}${steer.lease ? `, on ${steer.lease}` : ""}.`;
   if (steer.asked.length > 0) out += ` Don't suggest these, the app already asks them: ${steer.asked.join("; ")}.`;
   if (steer.shown.length > 0) out += ` Don't ask for these, the map shows them: ${steer.shown.join("; ")}.`;
+  // The answers the map can draw are those that list places (a name with a location, a pad, a cell), so the ask says to prefer them.
+  out += ` Prefer answers listing mappable places${steer.draws ? `, like "${steer.draws}"` : ""}.`;
   return out;
+}
+
+/** The most words an ask for ideas has: Genie answers a short ask better, so the chips named as questions to leave out give way before the rest. */
+export const MAX_PROMPT_WORDS = 120;
+
+/** `build(steer)` with the last of the chips it names left out, one at a time, until it is within MAX_PROMPT_WORDS (at least one chip stays). */
+function within(build: (steer?: Steer) => string, steer?: Steer): string {
+  let s = steer;
+  let text = build(s);
+  while (s && s.asked.length > 1 && text.split(/\s+/).length > MAX_PROMPT_WORDS) {
+    s = { ...s, asked: s.asked.slice(0, -1) };
+    text = build(s);
+  }
+  return text;
 }
 
 /** The ask for ideas: the layers of the map, its area, and what is wanted, with the steer. The pre-show's vetting uses the same words (lakeflow `verify/genie_recommends.py`). */
 export function recommendPrompt(titles: readonly string[], area: string = DEFAULT_AREA, steer?: Steer): string {
-  return `This map shows ${andList([...titles])} over ${area}. Suggest three specific questions, naming places or numbers, each answerable with one query.${steerText(steer)}${namesAsk(titles, area)}`;
+  return within((s) => `This map shows ${andList([...titles])} over ${area}. Suggest three specific questions, naming places or numbers, each answerable with one query.${steerText(s)}${namesAsk(titles, area)}`, steer);
 }
 
 /** The legend titles of some layers, one for each kind of layer (the photo of the two counties is the photo; the shaded relief of the basin and of the counties are one relief). */
@@ -91,7 +110,7 @@ export function titlesOf(layers: readonly string[]): string[] {
 
 /** The same ask in other words: Genie suggests nothing to some wordings of it on a map of rasters, and something to this one. */
 export function recommendAltPrompt(titles: readonly string[], area: string = DEFAULT_AREA, steer?: Steer): string {
-  return `This map shows ${andList([...titles])} over ${area}. What are three specific data questions I could ask about it, naming places or numbers, that you can each answer with one query?${steerText(steer)}${namesAsk(titles, area)}`;
+  return within((s) => `This map shows ${andList([...titles])} over ${area}. What are three specific data questions I could ask about it, naming places or numbers, that you can each answer with one query?${steerText(s)}${namesAsk(titles, area)}`, steer);
 }
 
 /**

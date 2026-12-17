@@ -11,6 +11,8 @@ export interface Subjects {
   words: Record<string, string[]>;
   /** How a prompt calls each subject. */
   names: Record<string, string>;
+  /** How a prompt asks for a question that lists the places of a subject the map can draw, in the order it prefers them. */
+  draws: Record<string, string>;
   /** The subjects a map either draws or does not: a question that names one the map does not draw is off the map. */
   only_where_shown: string[];
   /** The id of a lease in the data -> its tag. */

@@ -20,6 +20,7 @@ const GOLDEN =
   "Every question must be about new ground, wells, pipelines and imagery, on Lease A. " +
   "Don't suggest these, the app already asks them: New ground, no well yet; Follow-up: farthest pad; Close to a pipeline, far from roads; Ten highest wells. " +
   "Don't ask for these, the map shows them: new disturbance acres; new pads; pads without well. " +
+  "Prefer answers listing mappable places, like \"which pads\". " +
   "Use these names where they apply: Lease A, Lease B and the Loving and Ward screening area.";
 
 describe("the steer of a map", () => {
@@ -36,6 +37,18 @@ describe("the steer of a map", () => {
   test("the prompt is the same words as the pre-show's", () => {
     const titles = ["Imagery", "Older flight", "New ground"];
     expect(recommendPrompt(titles, "Lease A, the basin floor", steerFor("ras-change"))).toBe(GOLDEN);
+  });
+
+  // Genie's answers that list places are the ones the map can draw: no vetted question drew on either workspace before the prompt said so.
+  test("the prompt prefers questions whose answer lists places the map can draw, with an example of the subjects the map shows", () => {
+    const draws = (id: string) => steerFor(id).draws;
+    expect(draws("ras-change")).toBe("which pads");
+    expect(draws("reg-zoom")).toBe("list the wells with their locations");
+    expect(draws("tel-replay")).toBe("which stream gauges");
+    expect(draws("agent-genie")).toBe("which lease-sized cells"); // the Genie step shows the cells
+    for (const id of steps.filter((x) => x.kind === "map" || x.over_map).map((x) => x.id)) if (id !== "agent-genie" && id !== "eng-screening") expect(draws(id) ?? "", id).not.toContain("cells");
+    expect(steerText(steerFor("ras-change"))).toContain(" Prefer answers listing mappable places, like \"which pads\".");
+    expect(steerText({ subjects: [], lease: null, asked: [], shown: [], draws: null })).toBe(" Prefer answers listing mappable places.");
   });
 
   test("the Genie step names no subjects, lists the first four chips, and a switch of the lease names none", () => {
@@ -55,6 +68,17 @@ describe("the steer of a map", () => {
         expect(p, s.id).not.toMatch(/\bnear\b/i);
       }
     }
+  });
+
+  test("a prompt over 120 words leaves out the last chips it names, never the preference for places", () => {
+    const steer = steerFor("ras-tiles");
+    const titles = titlesOf(layersOf("ras-tiles").filter((l) => l !== "answer"));
+    expect(steer.asked).toHaveLength(4);
+    const p = recommendAltPrompt(titles, undefined, steer);
+    expect(p.split(/\s+/).length).toBeLessThanOrEqual(120);
+    expect(p).toContain("Prefer answers listing mappable places, like");
+    expect(p).toContain(`the app already asks them: ${steer.asked[0]}`);
+    expect(p).not.toContain(steer.asked[3]);
   });
 
   test("the asks for fresh ideas are the steered words and the same in other words, two at most", () => {

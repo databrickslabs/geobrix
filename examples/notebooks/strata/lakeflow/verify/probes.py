@@ -245,6 +245,7 @@ FIXES = {
     "app_engines": "run the pre-show again (the engines were cold: the first read after a rest is slow); if it stays red, read the error above: an engine the app cannot reach, or "
     "a tile table it cannot read",
     "genie": "run strata_lf_setup (strata_lf_job's genie task makes the space)",
+    "genie_recommends": "never red: the app keeps its own suggestions; run the pre-show again with preshow_steps set to genie_recommends once the space answers",
     "grants": "run the grant jobs after the app deploy: databricks bundle run strata_lf_serving_grant, then strata_lf_telemetry_grant "
     "(strata_lf_setup runs both); the serving grant needs the Lakebase tables first",
     "tiles": "run strata_lf_setup; one archive alone: strata_lf_job with --only tiles, raster_tiles, terrain_tiles or change",
@@ -442,6 +443,13 @@ def check_genie_preshow(w, spark, cfg):
     if not found:
         return Check("genie", "missing", f"no space {want or repr(title)}")
     return Check("genie", "ok", f"{found[0].get('title')}")
+
+
+def check_genie_recommends(w, spark, cfg):
+    """Genie recommends: one row per map step and a summary (see verify/genie_recommends.py). Never red: the app has its own suggestions."""
+    from verify import genie_recommends
+
+    return genie_recommends.run_recommends(w, cfg)
 
 
 def _volume(cfg, *parts):

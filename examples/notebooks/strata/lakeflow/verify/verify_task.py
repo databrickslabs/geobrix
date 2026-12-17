@@ -5,10 +5,14 @@ freshness) and writes `<catalog>.<schema>.verify_report`. It exits 0 unless `--s
 
 `--preshow` is the check before a talk (the strata_lf_preshow job): one line per dependency (the SQL warehouse, which it starts and
 waits for, Lakehouse//RT or its recording, Lakebase, Zerobus, the app, the Genie space, the tile archives, the recordings, the gauges
-and the data's age), GREEN or RED, and a `Fix:` line under each red. It creates nothing.
+and the data's age), GREEN or RED, and a `Fix:` line under each red. It creates nothing, except what `genie_recommends` writes.
+
+`--steps` picks what `--preshow` runs: `checks` (the dependencies above), `genie_recommends` (asks the Genie space for questions to recommend on each
+map step, vets them and writes `<volume>/genie/recommends.json`; AMBER at worst, never red), as a comma list. Empty runs both, in that order.
 
     python verify/verify_task.py --catalog geospatial_docs --schema strata [--strict]
     python verify/verify_task.py --catalog geospatial_docs --schema strata --warehouse-id <id> --preshow --strict
+    python verify/verify_task.py --catalog geospatial_docs --schema strata --preshow --steps genie_recommends
 """
 
 import argparse
@@ -33,7 +37,9 @@ def _add_bundle_dirs():
 
 
 _add_bundle_dirs()
-from verify import probes  # noqa: E402
+from verify import genie_recommends, probes  # noqa: E402
+
+PRESHOW_STEPS = ("checks", "genie_recommends")
 
 
 def parse_args(argv=None):
@@ -55,8 +61,29 @@ def parse_args(argv=None):
     ap.add_argument("--emit-secret-scope", dest="emit_secret_scope", default="", help="the secret scope of the Earthdata token; empty: no methane layer")
     ap.add_argument("--emit-secret-key", dest="emit_secret_key", default="")
     ap.add_argument("--preshow", action="store_true", help="the pre-show check: green or red per dependency, a Fix line under each red")
+    ap.add_argument("--steps", default="", help="what --preshow runs, a comma list of checks, genie_recommends; empty runs both")
+    ap.add_argument("--recommend-steps", dest="recommend_steps", default="", help="the map steps genie_recommends asks about (reg-zoom, ...); empty runs all")
     ap.add_argument("--strict", action="store_true", help="exit non-zero when a check is missing (red, in the pre-show form)")
     return ap.parse_args(argv)
+
+
+def parse_steps(text, known=PRESHOW_STEPS, what="steps"):
+    """The names of a comma list, in the order of `known` (empty: all of them). An unknown name stops the task with a Fix line."""
+    names = [n.strip() for n in (text or "").split(",") if n.strip()]
+    bad = [n for n in names if n not in known]
+    if bad:
+        raise SystemExit(f"unknown {what} {bad}. Fix: use {', '.join(known)}.")
+    return [k for k in known if k in names] or list(known)
+
+
+def run_preshow_steps(w, spark, cfg, steps):
+    """The rows of the pre-show: the dependency checks and/or Genie recommends, in that order."""
+    checks = []
+    if "checks" in steps:
+        checks += probes.run_preshow(w, spark, cfg)
+    if "genie_recommends" in steps:
+        checks += genie_recommends.run_recommends(w, cfg)
+    return checks
 
 
 def main(argv=None):
@@ -64,13 +91,15 @@ def main(argv=None):
     from pyspark.sql import SparkSession
 
     args = parse_args(argv)
+    steps = parse_steps(args.steps)
     cfg = vars(args)
+    cfg["recommend_steps"] = ",".join(parse_steps(args.recommend_steps, tuple(genie_recommends.RECOMMEND_STEPS), "recommend steps")) if args.recommend_steps else ""
     w = WorkspaceClient()
     spark = SparkSession.builder.getOrCreate()
 
     fq = f"{args.catalog}.{args.schema}"
     if args.preshow:
-        checks = probes.run_preshow(w, spark, cfg)
+        checks = run_preshow_steps(w, spark, cfg, steps)
         print(probes.preshow_rows(checks))
         red = [c.name for c in checks if probes.STATUS_WORD.get(c.status, "red") == "red"]
         return 1 if (args.strict and red) else 0

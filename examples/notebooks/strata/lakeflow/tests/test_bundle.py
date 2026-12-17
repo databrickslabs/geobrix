@@ -321,3 +321,9 @@ def test_the_setup_job_grants_after_the_functions_are_made_and_the_job_makes_the
     src = (LAKEFLOW / "tiles" / "raster_task.py").read_text()
     assert 'STEPS = ("derive", "rasters", "tiles", "publish", "serving", "check")' in src
     assert "R.values_function_ddl(" in src.split("def install_uc", 1)[1].split("def presets", 1)[0]
+
+
+def test_the_preshow_job_passes_its_steps_and_the_variable_defaults_to_both():
+    params = _job_tasks("strata_lf_preshow")["verify"]["spark_python_task"]["parameters"]
+    assert params[params.index("--steps") + 1] == "${var.preshow_steps}" and "--preshow" in params
+    assert BUNDLE["variables"]["preshow_steps"]["default"] == ""

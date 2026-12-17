@@ -97,6 +97,8 @@ variables:
   serving_steps: {default: ""}
   # The genie task's steps (seed, ask), as a comma list. Empty runs both.
   genie_steps: {default: ""}
+  # The pre-show's steps (checks, genie_recommends), as a comma list. Empty runs both: the dependency checks, then the questions the app recommends.
+  preshow_steps: {default: ""}
   # The terrain_tiles task's steps (terrain, terrain_publish, terrain_check, viewshed, contours, products, view), as a comma list.
   # Empty runs terrain, viewshed, contours, products and view (terrain_publish and terrain_check run alone).
   terrain_steps: {default: ""}
@@ -2604,7 +2606,8 @@ resources:
 
     # The pre-show check: one line per dependency of the talk (the warehouses, Lakehouse//RT or its recording, Lakebase, Zerobus, the
     # app, the Genie space, the tiles, the recordings, the gauges and the data's age), green or red, and a Fix line under each red. It
-    # starts the SQL warehouse, so it warms it too. `databricks bundle run strata_lf_preshow -t run`; it fails while anything is red.
+    # starts the SQL warehouse, so it warms it too. `databricks bundle run strata_lf_preshow -t run`; it fails while anything is red. It also asks the
+    # Genie space for the questions the app recommends on four map steps and writes the vetted ones to <volume>/genie/recommends.json (amber at worst).
     strata_lf_preshow:
       name: strata_lf_preshow
       max_concurrent_runs: 1
@@ -2620,7 +2623,7 @@ resources:
                          "--genie-space-id", "${var.genie_space_id}", "--region", "${var.region}", "--zerobus-endpoint", "${var.zerobus_endpoint}",
                          "--app-name", "${var.app_name}", "--rt-recording", "${var.rt_recording}", "--recordings", "${var.show_recordings}",
                          "--emit-secret-scope", "${var.emit_secret_scope}", "--emit-secret-key", "${var.emit_secret_key}",
-                         "--preshow", "--strict"]
+                         "--steps", "${var.preshow_steps}", "--preshow", "--strict"]
           environment_key: preshow_env
       environments:
         # no wheel, so the check starts fast: the Postgres driver only (the Lakebase tile read)

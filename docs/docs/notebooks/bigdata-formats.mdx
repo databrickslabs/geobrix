@@ -179,7 +179,7 @@ Each step ends with one small static map, and the committed outputs hold those i
 
 ## Gotchas
 
-- **`as_geography=True` keeps planar columns as `GEOMETRY`.** It applies to columns the file declares `GEOGRAPHY` or with spherical edges. Overture's geometry is planar, so convert one column with `st_geogfromwkb(st_asbinary(geometry))`.
+- **`as_geography=True` keeps planar columns as `GEOMETRY`.** It applies to columns the file declares `GEOGRAPHY` or with non-planar edges. Overture's geometry is planar, so convert one column with `st_geogfromwkb(st_asbinary(geometry))`.
 - **Use `overturemaps` 2 or later.** Version 1.0.x is yanked on PyPI, so `overturemaps>=1.0.2,<2` cannot be installed.
 - **The catalog lists two copies of each part file.** `discover` returns the AWS and the Azure copy. The notebook keeps the AWS one.
 - **Overture's catalog can answer 429.** The notebook waits and asks again.

@@ -96,6 +96,10 @@ The reader loads a `GEOGRAPHY` column as `GEOMETRY(<srid>)` by default, because 
 field metadata keeps the edges. Pass `as_geography=True` for `GEOGRAPHY`. It has spherical edges only, so the reader
 warns when the file says `VINCENTY`, `THOMAS`, `ANDOYER` or `KARNEY`.
 
+`as_geography=True` changes only a column that the file declares `GEOGRAPHY` or whose `geo` metadata gives non-planar
+edges. A planar column, such as Overture's `geometry`, stays `GEOMETRY(4326)`. To get `GEOGRAPHY` from a planar column, convert it
+after the read with `st_geogfromwkb(st_asbinary(geometry))`.
+
 <CodeFromTest code={readExamples} language="python" functionName="read_geography"
   source="docs/tests-dbr/python/formats/geoparquet_read_examples.py"
   testFile="docs/tests-dbr/python/formats/test_geoparquet_read_examples.py" />

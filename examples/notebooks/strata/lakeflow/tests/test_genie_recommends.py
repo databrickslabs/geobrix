@@ -3,6 +3,7 @@
 import json
 import re
 import types
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -274,8 +275,9 @@ def test_the_ones_that_draw_come_first_and_three_are_kept():
 
 # ------------------------------------------------------------------------------------------------------------------------- the pre-show
 
-PROMPTS = {gr.recommend_prompt(s["titles"], s["area"]): sid for sid, s in gr.RECOMMEND_STEPS.items()}
-PROMPTS.update({gr.recommend_alt_prompt(s["titles"], s["area"]): sid for sid, s in gr.RECOMMEND_STEPS.items()})
+PROMPTS = {}
+for _fn in (gr.recommend_prompt, gr.recommend_alt_prompt, gr.recommend_more_prompt):
+    PROMPTS.update({_fn(s["titles"], s["area"], gr.steer_of(s)): sid for sid, s in gr.RECOMMEND_STEPS.items()})
 
 
 class FakeGenie:
@@ -294,7 +296,7 @@ class FakeGenie:
             sid = PROMPTS[content]
             if sid in self.fail:
                 raise TimeoutError("the space is asleep")
-            qs = self.suggest[sid].pop(0)
+            qs = self.suggest[sid].pop(0) if self.suggest[sid] else []  # the later asks of a step give nothing unless the case says so
             body = {"status": "COMPLETED", "seconds": 8.5, "message": {"attachments": [{"suggested_questions": {"questions": qs}}]}}
         else:
             body = dict(fx(self.answers[content]))
@@ -334,6 +336,11 @@ def run(suggest, steps=None, **kw):
     return rows, api, store, sleeps
 
 
+def asked_questions(api):
+    """What was asked of the space apart from the recommendation prompts."""
+    return [a for a in api.asked if a not in PROMPTS]
+
+
 def by_name(rows):
     return {r.name: r for r in rows}
 
@@ -341,17 +348,17 @@ def by_name(rows):
 def test_a_step_with_questions_that_pass_is_green_with_the_count_and_the_median_seconds():
     rows, api, store, _ = run({"reg-zoom": [[OWNERS, CLARIFY, "How many new pads are near the line?"]]}, steps=["reg-zoom"])
     r = by_name(rows)["genie_recommends reg-zoom"]
-    assert (r.status, r.detail) == ("ok", "1 vetted (0 draw), p50 22 s")
+    assert (r.status, r.detail) == ("ok", "kept 1 of 3 (dropped: vague 1, answers 1); 0 draw, p50 22 s")
     assert probes.STATUS_WORD[r.status] == "green"
     entry = store.doc["steps"]["reg-zoom"]
     assert entry["suggested"] == 3 and entry["vetted"] == [{"question": OWNERS, "seconds": 22.4, "rows": 21, "draws": False, "role": None, "demoted": False}]
-    assert entry["dropped"] == [{"question": CLARIFY, "reason": "clarification"}, {"question": "How many new pads are near the line?", "reason": 'vague "near"'}]
-    assert api.asked[1:] == [OWNERS, CLARIFY]  # the vague one was not asked
+    assert entry["dropped"] == [{"question": "How many new pads are near the line?", "reason": 'vague "near"'}, {"question": CLARIFY, "reason": "clarification"}]
+    assert asked_questions(api) == [OWNERS, CLARIFY]  # the vague one was not asked
 
 
 def test_the_ones_that_draw_are_listed_first_and_the_line_counts_them():
     rows, _, store, _ = run({"tel-replay": [["How many wells does each watershed hold?", GAUGES, HUC]]}, steps=["tel-replay"])
-    assert by_name(rows)["genie_recommends tel-replay"].detail == "2 vetted (1 draw), p50 18 s"
+    assert by_name(rows)["genie_recommends tel-replay"].detail == "kept 2 of 3 (dropped: answers 1); 1 draw, p50 18 s"
     assert [(v["question"], v["role"]) for v in store.doc["steps"]["tel-replay"]["vetted"]] == [(HUC, "huc12"), (GAUGES, None)]
     assert store.doc["steps"]["tel-replay"]["dropped"] == [{"question": "How many wells does each watershed hold?", "reason": "too many rows"}]
 
@@ -359,7 +366,7 @@ def test_the_ones_that_draw_are_listed_first_and_the_line_counts_them():
 def test_a_step_where_none_passed_is_amber_with_the_reasons():
     rows, _, store, _ = run({"agent-genie": [[CLARIFY, PIPES, "How many new pads have been created on Lease A since 2012, with no well within 100 m?"]]}, steps=["agent-genie"])
     r = by_name(rows)["genie_recommends agent-genie"]
-    assert (r.status, r.detail) == ("warn", "none passed: 1 clarification, 1 zero scalar, 1 repeat of followup")
+    assert (r.status, r.detail) == ("warn", "kept 0 of 3 (dropped: repeats 1, answers 2)")
     assert probes.STATUS_WORD[r.status] == "amber"
     assert store.doc["steps"]["agent-genie"]["vetted"] == []
 
@@ -374,16 +381,17 @@ def test_a_step_the_space_cannot_answer_is_amber_and_keeps_what_the_file_had():
     assert store.writes == [] and store.doc == old and got["genie_recommends"].status == "warn"
 
 
-def test_fewer_than_two_suggestions_ask_again_in_other_words_and_no_more_than_three_times():
+def test_a_step_asks_for_suggestions_up_to_three_times_in_other_words_and_no_more():
     st = gr.RECOMMEND_STEPS["reg-zoom"]
+    steer = gr.steer_of(st)
     rows, api, store, _ = run({"reg-zoom": [[OWNERS], [CLARIFY, OWNERS], ["never asked"]]}, steps=["reg-zoom"])
     recs = [a for a in api.asked if a in PROMPTS]
-    assert len(recs) == 2 and recs[1] == gr.recommend_alt_prompt(st["titles"], st["area"])
-    assert store.doc["steps"]["reg-zoom"]["suggested"] == 2  # the repeated one is counted once
+    assert recs == [f(st["titles"], st["area"], steer) for f in (gr.recommend_prompt, gr.recommend_alt_prompt, gr.recommend_more_prompt)]
+    assert store.doc["steps"]["reg-zoom"]["suggested"] == 3  # the repeated one is counted once
     rows, api, _, _ = run({"reg-zoom": [[], [], [], ["never asked"]]}, steps=["reg-zoom"])
     assert len([a for a in api.asked if a in PROMPTS]) == 3 and by_name(rows)["genie_recommends reg-zoom"].detail == "Genie returned no suggestions"
     rows, api, _, _ = run({"reg-zoom": [[OWNERS], [CLARIFY]]}, steps=["reg-zoom"])
-    assert len([a for a in api.asked if a in PROMPTS]) == 2 and by_name(rows)["genie_recommends reg-zoom"].status == "ok"
+    assert len([a for a in api.asked if a in PROMPTS]) == 3 and by_name(rows)["genie_recommends reg-zoom"].status == "ok"
 
 
 def test_the_file_has_the_schema_the_app_reads_and_the_summary_names_it():
@@ -393,10 +401,10 @@ def test_the_file_has_the_schema_the_app_reads_and_the_summary_names_it():
     assert set(doc) == {"version", "generated_at", "space_id", "steps"} and doc["version"] == 1
     assert (doc["generated_at"], doc["space_id"]) == ("2026-12-16T12:00:00Z", "space1")
     e = doc["steps"]["reg-zoom"]
-    assert set(e) == {"prompt", "layers", "titles", "area", "answers", "asked_at", "suggested", "vetted", "dropped"}
+    assert set(e) == {"prompt", "layers", "titles", "area", "answers", "asked_at", "suggested", "unasked", "vetted", "dropped"}
     assert e["layers"] == ["surface", "roads", "wells"] and e["asked_at"] == "2026-12-16T12:00:00Z" and e["prompt"] == api.asked[0]
-    total = round(8.5 + 22.4 + 16.6)
-    assert by_name(rows)["genie_recommends"] == probes.Check("genie_recommends", "ok", f"3 asks, {total} s, written to {path}", "")
+    total = round(3 * 8.5 + 22.4 + 16.6)
+    assert by_name(rows)["genie_recommends"] == probes.Check("genie_recommends", "ok", f"5 asks, {total} s, written to {path}", "")
     json.dumps(doc)
 
 
@@ -421,10 +429,10 @@ def test_a_write_that_fails_is_amber():
 
 def test_the_asks_are_paced_and_the_conversations_it_made_are_deleted():
     rows, api, _, sleeps = run({"reg-zoom": [[OWNERS, CLARIFY]], "tel-replay": [[HUC, GAUGES]]}, steps=["reg-zoom", "tel-replay"])
-    assert len(api.asked) == 6 and sleeps == [gr.PAUSE_S] * 5  # a pause before every ask but the first
-    assert api.deleted == api.made and len(api.made) == 6
+    assert len(api.asked) == 10 and sleeps == [gr.PAUSE_S] * 9  # a pause before every ask but the first
+    assert api.deleted == api.made and len(api.made) == 10
     _, api, _, sleeps = run({"reg-zoom": [[OWNERS, CLARIFY]]}, steps=["reg-zoom"], cfg={**CFG, "genie_keep_conversations": True}, pause_s=0.5)
-    assert api.deleted == [] and sleeps == [0.5, 0.5]
+    assert api.deleted == [] and sleeps == [0.5] * 4
 
 
 def test_the_default_runs_the_four_steps_or_the_ones_the_config_names():
@@ -681,7 +689,7 @@ def test_a_suggestion_is_rewritten_before_it_is_asked_and_the_stored_question_is
     api = FakeGenie({"agent-genie": [[dirty, EIGHTY2]]}, ANSWERS)
     store = MemStore()
     rows = gr.run_recommends(None, CFG, steps=["agent-genie"], api=api, store=store, sleep=lambda s: None, now=NOW)
-    assert api.asked[1:] == [clean, EIGHTY2]  # the clean words were asked, never the dirty ones
+    assert asked_questions(api) == [clean, EIGHTY2]  # the clean words were asked, never the dirty ones
     entry = store.doc["steps"]["agent-genie"]
     assert clean in [x["question"] for x in entry["vetted"] + entry["dropped"]]  # whether it passed or not, it is kept in the clean words
     assert dirty not in json.dumps(store.doc)
@@ -757,7 +765,7 @@ def test_a_question_that_asks_for_a_figure_of_a_validated_one_or_names_its_whole
 
 def test_the_validated_tags_and_the_subjects_are_the_apps():
     ex = yaml.safe_load((APP / "content" / "explainers.yaml").read_text())["agent-genie"]["questions"]
-    assert gr.VALIDATED_TAGS == {q["id"]: {"layers": q.get("layers", []), "requires": q.get("requires", []), "figures": q.get("figures", [])} for q in ex}
+    assert gr.VALIDATED_TAGS == {q["id"]: {"label": q["label"], "layers": q.get("layers", []), "requires": q.get("requires", []), "figures": q.get("figures", [])} for q in ex}
     assert gr.SUBJECTS == json.loads((APP / "content" / "subjects.json").read_text())
     layers_ts = (APP / "client" / "src" / "map" / "layers.ts").read_text()
     assert set(gr.LEASE_CONTENTS) == set(re.search(r"LEASE_CONTENTS: readonly string\[\] = \[([^\]]+)\]", layers_ts).group(1).replace('"', "").replace(" ", "").split(","))
@@ -836,7 +844,7 @@ def test_the_run_counts_each_step_after_the_questions_are_shared_out():
     rows = gr.run_recommends(None, CFG, steps=["ras-micro", "ras-change"], api=api, store=MemStore(), sleep=lambda s: None, now=NOW)
     r = by_name(rows)
     assert r["genie_recommends ras-micro"].status == "ok" and r["genie_recommends ras-change"].status == "warn"
-    assert "better fit on ras-micro" in r["genie_recommends ras-change"].detail
+    assert r["genie_recommends ras-change"].detail == "kept 0 of 2 (dropped: vague 1, elsewhere 1)"  # the one that fit went to ras-micro
 
 
 def test_the_long_labels_of_the_switch_are_the_short_names_and_the_prompts_say_the_short_names():
@@ -845,3 +853,119 @@ def test_the_long_labels_of_the_switch_are_the_short_names_and_the_prompts_say_t
     for p in (gr.recommend_prompt(["The two leases"], "the Permian Basin"), gr.recommend_alt_prompt(["The two leases"], "the Permian Basin")):
         names = p.split("Use these names where they apply:")[1]
         assert ":" not in names and "basin floor" not in names and "Pecos breaks" not in names
+
+
+# --------------------------------------------------------------------------------------------- a steered prompt, more asks, a budget
+
+STEER_RAS_CHANGE = (
+    "This map shows Imagery, Older flight and New ground over Lease A, the basin floor. Suggest three specific questions, naming places or numbers, each answerable with one query. "
+    "Every question must be about new ground, wells, pipelines and imagery, on Lease A. "
+    "Don't suggest these, the app already asks them: New ground, no well yet; Follow-up: farthest pad; Close to a pipeline, far from roads; Ten highest wells. "
+    "Don't ask for these, the map shows them: new disturbance acres; new pads; pads without well. "
+    "Use these names where they apply: Lease A, Lease B and the Loving and Ward screening area."
+)  # fmt: skip
+
+
+def test_the_prompt_tells_genie_what_not_to_suggest_and_what_the_map_is_about():
+    step = gr.RECOMMEND_STEPS["ras-change"]
+    steer = gr.steer_of(step)
+    assert steer["subjects"] == ["new ground", "wells", "pipelines", "imagery"] and steer["lease"] == "Lease A"
+    assert steer["shown"] == ["new disturbance acres", "new pads", "pads without well"]
+    assert steer["asked"] == ["New ground, no well yet", "Follow-up: farthest pad", "Close to a pipeline, far from roads", "Ten highest wells"]
+    p = gr.recommend_prompt(step["titles"], step["area"], steer)
+    assert p == STEER_RAS_CHANGE
+    assert "Don't suggest these, the app already asks them: " in p and "Don't ask for these, the map shows them: " in p
+    assert all(label in p for label in steer["asked"])
+    assert "Every question must be about " in p
+
+
+def test_a_steered_prompt_is_short_and_never_says_near_and_the_genie_step_lists_no_subjects():
+    for sid, step in gr.RECOMMEND_STEPS.items():
+        steer = gr.steer_of(step)
+        for fn in (gr.recommend_prompt, gr.recommend_alt_prompt, gr.recommend_more_prompt):
+            p = fn(step["titles"], step["area"], steer)
+            assert len(p.split()) <= 120, (sid, len(p.split()))
+            assert not re.search(r"\bnear\b", p, re.I), sid
+    assert gr.steer_of(gr.RECOMMEND_STEPS["agent-genie"])["subjects"] == []
+    assert "Every question must be about" not in gr.recommend_prompt(["x"], "y", gr.steer_of(gr.RECOMMEND_STEPS["agent-genie"]))
+    assert len(gr.steer_of(gr.RECOMMEND_STEPS["agent-genie"])["asked"]) == 4  # the first four chips
+
+
+def test_the_curated_questions_not_to_suggest_are_those_that_fit_the_map_and_are_not_its_cards():
+    asked = lambda sid: gr.steer_of(gr.RECOMMEND_STEPS[sid])["asked"]  # noqa: E731
+    assert "Best cells in Loving and Ward" not in asked("ras-change")  # needs the screening: not offered on this map
+    assert asked("tel-replay") == ["2 km circle at a gauge", "Steep wells, falling gauges", "Falling gauges"]  # those that need no more than the gauges and the watersheds
+    assert asked("reg-zoom") == ["Trust land against federal", "Ten highest wells"]
+    assert "Close to a pipeline, far from roads" in asked("ras-micro")  # "near" is not said to Genie
+
+
+def _pool_run(suggest, steps=("ras-change",), answers=None, **kw):
+    api = FakeGenie(suggest, {**ANSWERS, **(answers or {})})
+    store = MemStore()
+    rows = gr.run_recommends(None, CFG, steps=list(steps), api=api, store=store, sleep=lambda s: None, now=NOW, **kw)
+    return rows, api, store
+
+
+GOOD = "How many wells are on Lease A?"
+OFF_A = "What is the total disturbed acreage and number of new pads on Lease B since 2012?"
+OFF_B = "How many lease-sized cells in Loving and Ward have an active well?"
+REPEAT = "New pads on Lease A since 2012 with no well within 100 m, and how far is each from the nearest pipeline?"
+
+
+def test_the_prompt_is_asked_up_to_three_times_and_the_unique_suggestions_are_pooled():
+    # the first ask gives repeats and off-map questions; the second repeats one of them and adds one that fits; the third adds nothing more
+    rows, api, store = _pool_run({"ras-change": [[OFF_A, REPEAT], [OFF_A.upper(), OFF_B], [GOOD, "  " + OFF_B + "  "]]}, answers={GOOD: "agent-genie_q1"})
+    entry = store.doc["steps"]["ras-change"]
+    prompts = [c for c in api.asked if c in PROMPTS]
+    assert len(prompts) == 3 and len(set(prompts)) == 3  # the steered wording, then two others
+    assert prompts[0].startswith("This map shows") and "different" in prompts[2].lower()
+    assert entry["suggested"] == 4  # OFF_A, REPEAT, OFF_B, GOOD: each once, whatever its case and spacing
+    assert [v["question"] for v in entry["vetted"]] == [GOOD]
+    assert {d["reason"] for d in entry["dropped"]} == {"names Lease B, which this map does not show", "repeat of followup", "names cells, which this map does not show"}
+
+
+def test_the_asks_stop_when_enough_suggestions_fit_and_the_survivors_are_asked_until_two_are_kept():
+    ok = ["How many wells are on Lease A?", "How many pipelines are on Lease A?", "How long are the roads on Lease A?", "How many pads are inside Lease A?"]
+    answers = {q: "agent-genie_q1" for q in ok}
+    rows, api, store = _pool_run({"ras-change": [ok[:3] + [OFF_A]]}, answers=answers)  # the fourth is only a suggestion that does not fit
+    assert len([c for c in api.asked if c in PROMPTS]) == 1  # three that fit: no need to ask again
+    assert api.asked[1:] == ok[:2]  # two kept: the third is left, not asked
+    entry = store.doc["steps"]["ras-change"]
+    assert len(entry["vetted"]) == 2 and entry["unasked"] == 1
+    assert by_name(rows)["genie_recommends ras-change"].detail.startswith("kept 2 of 4 (dropped: off-map 1; not asked 1)")
+
+
+def test_a_pooled_set_yields_a_fitting_question_the_single_ask_did_not():
+    only_first = {"ras-change": [[OFF_A, OFF_B, REPEAT]]}
+    rows, api, store = _pool_run(only_first)
+    assert store.doc["steps"]["ras-change"]["vetted"] == []
+    assert by_name(rows)["genie_recommends ras-change"].status == "warn"
+    assert by_name(rows)["genie_recommends ras-change"].detail.startswith("kept 0 of 3 (dropped: repeats 1, off-map 2)")
+    pooled = {"ras-change": [[OFF_A, OFF_B, REPEAT], [GOOD], [OFF_A]]}
+    rows, api, store = _pool_run(pooled, answers={GOOD: "agent-genie_q1"})
+    assert [v["question"] for v in store.doc["steps"]["ras-change"]["vetted"]] == [GOOD]
+    assert by_name(rows)["genie_recommends ras-change"].status == "ok"
+
+
+def test_the_whole_run_is_capped_in_asks_and_in_time():
+    suggest = {sid: [[OFF_B, OFF_A, REPEAT]] * 3 for sid in gr.RECOMMEND_STEPS}
+    rows, api, _ = _pool_run(suggest, steps=list(gr.RECOMMEND_STEPS), max_calls=10)
+    assert len(api.asked) <= 10
+    assert all(r.status in ("ok", "warn") for r in rows)
+    ticks = iter(range(0, 10_000, 100))
+    rows, api, _ = _pool_run(suggest, steps=list(gr.RECOMMEND_STEPS), max_seconds=250, clock=lambda: next(ticks))
+    assert 0 < len(api.asked) < 15  # the clock ran out: later steps are told so
+    assert any("budget" in r.detail for r in rows if r.name != "genie_recommends")
+
+
+def test_each_step_gets_its_share_of_the_asks():
+    suggest = {sid: [[OFF_B, OFF_A, REPEAT]] * 3 for sid in gr.RECOMMEND_STEPS}
+    _, api, _ = _pool_run(suggest, steps=list(gr.RECOMMEND_STEPS), max_calls=30)
+    per_step = Counter(PROMPTS[c] for c in api.asked if c in PROMPTS)
+    assert set(per_step) == set(gr.RECOMMEND_STEPS) and max(per_step.values()) <= 3
+
+
+def test_the_line_of_a_step_counts_what_was_dropped_and_why():
+    rows, _, _ = _pool_run({"ras-change": [[OFF_B, OFF_A, REPEAT, "How many new pads are near the line?"]] * 3})
+    r = by_name(rows)["genie_recommends ras-change"]
+    assert r.status == "warn" and r.detail == "kept 0 of 4 (dropped: repeats 1, off-map 2, vague 1)"

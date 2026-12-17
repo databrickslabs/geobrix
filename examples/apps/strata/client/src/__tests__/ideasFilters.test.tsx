@@ -126,7 +126,7 @@ describe("fresh ideas, step by step, from the answers Genie gave on dev", () => 
     await genieDock.askFresh(step, prompts, ask as never);
     const raw = genieDock.get().fresh.questions;
     const { kept, dropped } = applyShown(raw, (q) => q, stepOf(step).answers, figureTable);
-    return { prompts, asked, raw, kept, dropped, recorded: rec.attempts.some((a) => a.suggested.length > 0) };
+    return { prompts, asked, raw, kept, dropped, recorded: rec.attempts.slice(0, 2).some((a) => a.suggested.length > 0) };
   }
 
   test("the prompt of every map step is the one that was asked of Genie, so the answers recorded are those of the step", () => {
@@ -149,20 +149,19 @@ describe("fresh ideas, step by step, from the answers Genie gave on dev", () => 
         expect(r.raw.length, `${step}: Genie suggested`).toBeGreaterThan(0);
         expect(r.kept.length + r.dropped.length).toBe(r.raw.length);
       } else {
-        // Genie itself returned none to every ask
+        // Genie itself returned none to either ask
         expect(r.raw, `${step}: Genie returned none`).toEqual([]);
-        expect(r.asked.length).toBe(3);
+        expect(r.asked.length).toBe(2);
       }
     }
     if (process.env.STRATA_TABLE) console.log(`\n${lines.join("\n")}`);
   });
 
-  test("Genie is asked again in other words when it suggests nothing, up to three asks, and stops at the first that suggests", async () => {
+  test("Genie is asked again in other words when it suggests nothing, up to two asks, and stops at the first that suggests", async () => {
     const r = await freshOn("ras-bands");
-    expect(r.asked).toHaveLength(3);
+    expect(r.asked).toHaveLength(2);
     expect(asRecorded(r.asked[0])).toBe(RAW.steps["ras-bands"].prompt);
     expect(r.asked[1]).toBe(recommendAltPrompt(["Imagery", "Wells of the lease", "Pipelines", "New ground"]));
-    expect(r.asked[1]).toBe(r.asked[2]);
     const one = await freshOn("reg-zoom");
     expect(one.asked).toHaveLength(1);
     expect(recommendPrompt(["Wells"], "Lease A")).not.toBe(recommendAltPrompt(["Wells"], "Lease A"));
@@ -245,7 +244,7 @@ describe("the dock", () => {
     await mount(dockOn("ras-micro", ask));
     await open();
     await click(container.querySelector("button[data-fresh]"));
-    expect(ask).toHaveBeenCalledTimes(3);
+    expect(ask).toHaveBeenCalledTimes(2);
     expect(container.querySelector("[data-fresh-none]")!.textContent).toBe("Genie had no new questions for this map.");
     expect(container.textContent).not.toMatch(/0 fresh ideas/);
     expect(questions("button[data-recommended]")).toEqual(["How many active wells are there in Lease A?"]);
@@ -254,8 +253,8 @@ describe("the dock", () => {
 
   test("with nothing vetted and no curated question that fits, the one chip left asks Genie about the map as a plain question, and its words show", async () => {
     let calls = 0;
-    // The three asks for ideas get no suggestion; the plain question gets Genie's own words.
-    const ask = vi.fn(async () => ({ text: ++calls <= 3 ? "x" : "I can only fetch data from the available tables.", columns: [], rows: [] }) as GenieAnswer);
+    // The two asks for ideas get no suggestion; the plain question gets Genie's own words.
+    const ask = vi.fn(async () => ({ text: ++calls <= 2 ? "x" : "I can only fetch data from the available tables.", columns: [], rows: [] }) as GenieAnswer);
     await mount(<GenieDock stepId="odd" request={1} title="T" visible layers={["viewshed"]} answers={[]} ask={ask as never} />);
     await open();
     await click(container.querySelector("button[data-fresh]"));

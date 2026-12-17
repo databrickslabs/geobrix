@@ -1,5 +1,5 @@
 {
-  "note": "What a question is about, by the layer family it names: the words a question uses for each layer's subject (lower case, matched as substrings, like answers.yaml). A suggested question must name a subject the step shows (or a lease or area it shows), and must not name a place the step does not show. Read by the client (client/src/agent/fit.ts) and copied into the pre-show vetting (notebooks/strata/lakeflow/verify/genie_recommends.py, SUBJECTS), which a test keeps equal. `families` is the map of a layer that stands for another in the questions' tags (questions.ts reads it). `only_where_shown` are subjects that are places or kinds of object that a map either draws or does not: a question that names one the map does not draw is off the map. `time.vague` is a case-insensitive regular expression with no capture groups for a time phrase that means nothing on the map; `time.to` replaces it where the question is about new ground, and the question is dropped otherwise.",
+  "note": "What a question is about, by the layer family it names: the words a question uses for each layer's subject (lower case, matched as substrings, like answers.yaml). A suggested question must name a subject the step shows (or a lease or area it shows), and must not name a place the step does not show. Read by the client (client/src/agent/fit.ts) and copied into the pre-show vetting (notebooks/strata/lakeflow/verify/genie_recommends.py, SUBJECTS), which a test keeps equal. `names` is how a prompt calls each subject. `families` is the map of a layer that stands for another in the questions' tags (questions.ts reads it). `only_where_shown` are subjects that are places or kinds of object that a map either draws or does not: a question that names one the map does not draw is off the map. `time.vague` is a case-insensitive regular expression with no capture groups for a time phrase that means nothing on the map; `time.to` replaces it where the question is about new ground, and the question is dropped otherwise.",
   "families": {
     "relief_basin": "relief",
     "relief_aoi_s": "relief",
@@ -30,6 +30,24 @@
     "counties": ["loving", "county", "counties", "screening area"],
     "lease_a": ["lease a"],
     "lease_b": ["lease b"]
+  },
+  "names": {
+    "change": "new ground",
+    "wells": "wells",
+    "pipelines": "pipelines",
+    "roads": "roads",
+    "slope": "slope",
+    "relief": "relief and elevation",
+    "imagery": "imagery",
+    "gauges": "stream gauges",
+    "watersheds": "watersheds",
+    "surface": "public land",
+    "emit": "methane plumes",
+    "viewshed": "the viewshed",
+    "screening": "screened cells",
+    "counties": "Loving and Ward counties",
+    "lease_a": "Lease A",
+    "lease_b": "Lease B"
   },
   "only_where_shown": ["screening", "lease_a", "lease_b"],
   "leases": {

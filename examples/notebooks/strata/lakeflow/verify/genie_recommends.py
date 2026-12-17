@@ -30,10 +30,14 @@ from verify.probes import Check
 
 VERSION = 1
 MAX_KEPT = 3  # per step
-MAX_ASKED = 3  # follow-up asks per step
+MIN_KEPT = 2  # the survivors of a step are asked until this many are kept
+MAX_PROMPTS = 3  # recommendation asks per step: the steered wording, then two others
+ENOUGH = 3  # the recommendation is not asked again once this many suggestions have passed the checks that need no ask
+MAX_CALLS = 30  # Genie calls in the whole pre-show vetting...
+MAX_SECONDS = 480  # ...and the seconds it may take (8 min)
+STEER_ASKED = 4  # the most chips named to Genie as questions the app already asks
 MAX_ROWS = 500
 MAX_LENGTH = 200
-MIN_SUGGESTIONS = 2  # fewer than this and the recommendation is asked once more
 PAUSE_S = 3.0  # between two asks, so the space is not hammered
 POLL_S = 1.5
 TIMEOUT_S = 240
@@ -136,7 +140,7 @@ ALIASES = {
 }  # fmt: skip
 # What a question is about, by the layer family it names (a copy of content/subjects.json, which the client reads too; a test compares this with the file).
 SUBJECTS = {
-    "note": "What a question is about, by the layer family it names: the words a question uses for each layer's subject (lower case, matched as substrings, like answers.yaml). A suggested question must name a subject the step shows (or a lease or area it shows), and must not name a place the step does not show. Read by the client (client/src/agent/fit.ts) and copied into the pre-show vetting (notebooks/strata/lakeflow/verify/genie_recommends.py, SUBJECTS), which a test keeps equal. `families` is the map of a layer that stands for another in the questions' tags (questions.ts reads it). `only_where_shown` are subjects that are places or kinds of object that a map either draws or does not: a question that names one the map does not draw is off the map. `time.vague` is a case-insensitive regular expression with no capture groups for a time phrase that means nothing on the map; `time.to` replaces it where the question is about new ground, and the question is dropped otherwise.",
+    "note": "What a question is about, by the layer family it names: the words a question uses for each layer's subject (lower case, matched as substrings, like answers.yaml). A suggested question must name a subject the step shows (or a lease or area it shows), and must not name a place the step does not show. Read by the client (client/src/agent/fit.ts) and copied into the pre-show vetting (notebooks/strata/lakeflow/verify/genie_recommends.py, SUBJECTS), which a test keeps equal. `names` is how a prompt calls each subject. `families` is the map of a layer that stands for another in the questions' tags (questions.ts reads it). `only_where_shown` are subjects that are places or kinds of object that a map either draws or does not: a question that names one the map does not draw is off the map. `time.vague` is a case-insensitive regular expression with no capture groups for a time phrase that means nothing on the map; `time.to` replaces it where the question is about new ground, and the question is dropped otherwise.",
     "families": {
         "relief_basin": "relief",
         "relief_aoi_s": "relief",
@@ -236,6 +240,24 @@ SUBJECTS = {
             "lease b"
         ]
     },
+    "names": {
+        "change": "new ground",
+        "wells": "wells",
+        "pipelines": "pipelines",
+        "roads": "roads",
+        "slope": "slope",
+        "relief": "relief and elevation",
+        "imagery": "imagery",
+        "gauges": "stream gauges",
+        "watersheds": "watersheds",
+        "surface": "public land",
+        "emit": "methane plumes",
+        "viewshed": "the viewshed",
+        "screening": "screened cells",
+        "counties": "Loving and Ward counties",
+        "lease_a": "Lease A",
+        "lease_b": "Lease B"
+    },
     "only_where_shown": [
         "screening",
         "lease_a",
@@ -251,9 +273,10 @@ SUBJECTS = {
     }
 }  # fmt: skip
 
-# The tags of the validated questions (`layers`, `requires` and `figures` of content/explainers.yaml): a copy, which a test compares with the file.
+# The chip and the tags of the validated questions (`label`, `layers`, `requires` and `figures` of content/explainers.yaml): a copy, which a test compares with the file.
 VALIDATED_TAGS = {
     "q1": {
+        "label": "2 km circle at a gauge",
         "layers": [
             "gauges",
             "slope",
@@ -267,6 +290,7 @@ VALIDATED_TAGS = {
         ]
     },
     "q2": {
+        "label": "Lease A against Lease B",
         "layers": [
             "leases",
             "relief",
@@ -282,6 +306,7 @@ VALIDATED_TAGS = {
         ]
     },
     "q3": {
+        "label": "New ground, no well yet",
         "layers": [
             "change",
             "wells",
@@ -296,6 +321,7 @@ VALIDATED_TAGS = {
         ]
     },
     "q4": {
+        "label": "Follow-up: farthest pad",
         "layers": [
             "change",
             "pipelines",
@@ -309,6 +335,7 @@ VALIDATED_TAGS = {
         ]
     },
     "q5": {
+        "label": "Steep wells, falling gauges",
         "layers": [
             "wells",
             "slope",
@@ -324,6 +351,7 @@ VALIDATED_TAGS = {
         ]
     },
     "q6": {
+        "label": "Trust land against federal",
         "layers": [
             "surface",
             "wells"
@@ -336,6 +364,7 @@ VALIDATED_TAGS = {
         ]
     },
     "q7": {
+        "label": "Near a pipeline, far from roads",
         "layers": [
             "wells",
             "pipelines",
@@ -350,6 +379,7 @@ VALIDATED_TAGS = {
         ]
     },
     "q8": {
+        "label": "Falling gauges",
         "layers": [
             "gauges",
             "watersheds"
@@ -362,6 +392,7 @@ VALIDATED_TAGS = {
         ]
     },
     "q9": {
+        "label": "Public land by pipelines",
         "layers": [
             "surface",
             "pipelines",
@@ -376,6 +407,7 @@ VALIDATED_TAGS = {
         ]
     },
     "q10": {
+        "label": "Ten highest wells",
         "layers": [
             "wells",
             "watersheds",
@@ -389,6 +421,7 @@ VALIDATED_TAGS = {
         ]
     },
     "q11": {
+        "label": "Raster files we hold",
         "layers": [
             "imagery",
             "relief",
@@ -402,6 +435,7 @@ VALIDATED_TAGS = {
         ]
     },
     "q12": {
+        "label": "Best cells in Loving and Ward",
         "layers": [
             "screening",
             "counties"
@@ -558,18 +592,75 @@ def join_titles(titles):
     return titles[0] if len(titles) == 1 else f"{', '.join(titles[:-1])} and {titles[-1]}"
 
 
-def recommend_prompt(titles, area):
+def _drawn(step):
+    """The families of the layers a step draws, a lease's contents included: what a curated question's tags are matched with."""
+    layers = list(step["layers"])
+    if step.get("lease"):
+        layers += [c for c in LEASE_CONTENTS if c not in layers]
+    return {tag_of(layer) for layer in layers}
+
+
+def _no_near(text):
+    """Genie answers a question that says `near` with a question back: it is not said to it, even in the name of a chip."""
+    return re.sub(r"\bnear\b", lambda m: "close to" if m.group(0)[0] == "n" else "Close to", text, flags=re.I)
+
+
+def steer_of(step):
+    """What the prompt tells Genie about a map: `subjects` (what it must be about, none on the Genie step, which offers everything), `lease` (the name of
+    the step's lease), `asked` (the chips of the app that fit the map, as their short labels, at most STEER_ASKED) and `shown` (the figures its card shows)."""
+    answers = list(step.get("answers") or [])
+    full = bool(step.get("full"))
+    drawn = _drawn(step)
+    asked = []
+    for t in VALIDATED_TAGS.values():
+        fits = full or all(tag in drawn for tag in (t["requires"] or t["layers"]))
+        if fits and not (answers and t["figures"] and all(f in answers for f in t["figures"])):
+            asked.append(_no_near(t["label"]))
+    shown = shown_tags(step)
+    names = SUBJECTS["names"]
+    return {
+        "subjects": [] if full else [names[tag] for tag in SUBJECTS["words"] if tag in shown and tag not in PLACE_TAGS],
+        "lease": names[SUBJECTS["leases"][step["lease"]]] if step.get("lease") else None,
+        "asked": asked[:STEER_ASKED],
+        "shown": [k.replace("_", " ") for k in answers],
+    }
+
+
+def steer_text(steer):
+    """The sentences that steer Genie to questions the app does not already ask (the app's `recommends.ts` says the same words): what the questions must be
+    about, the chips it asks already, and the figures the map shows."""
+    if not steer:
+        return ""
+    out = ""
+    if steer["subjects"]:
+        out += f" Every question must be about {join_titles(steer['subjects'])}" + (f", on {steer['lease']}" if steer["lease"] else "") + "."
+    if steer["asked"]:
+        out += " Don't suggest these, the app already asks them: " + "; ".join(steer["asked"]) + "."
+    if steer["shown"]:
+        out += " Don't ask for these, the map shows them: " + "; ".join(steer["shown"]) + "."
+    return out
+
+
+def recommend_prompt(titles, area, steer=None):
     return (
         f"This map shows {join_titles(titles)} over {area}. "
-        "Suggest three specific questions, naming places or numbers, each answerable with one query." + _names_ask(titles, area)
+        "Suggest three specific questions, naming places or numbers, each answerable with one query." + steer_text(steer) + _names_ask(titles, area)
     )
 
 
-def recommend_alt_prompt(titles, area):
+def recommend_alt_prompt(titles, area, steer=None):
     """The same ask in other words: Genie suggests nothing to some wordings of it on a map of rasters, and something to this one (the app asks it the same way)."""
     return (
         f"This map shows {join_titles(titles)} over {area}. "
-        "What are three specific data questions I could ask about it, naming places or numbers, that you can each answer with one query?" + _names_ask(titles, area)
+        "What are three specific data questions I could ask about it, naming places or numbers, that you can each answer with one query?" + steer_text(steer) + _names_ask(titles, area)
+    )
+
+
+def recommend_more_prompt(titles, area, steer=None):
+    """The third ask: other questions than the two before."""
+    return (
+        f"This map shows {join_titles(titles)} over {area}. "
+        "Suggest three different questions than before, naming places or numbers, each answerable with one query." + steer_text(steer) + _names_ask(titles, area)
     )
 
 
@@ -1032,38 +1123,65 @@ def _iso(now):
     return now().astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def vet_step(api, step_id, step, pace=lambda: None, now=lambda: datetime.now(timezone.utc)):
+BUDGET_SPENT = f"the pre-show's budget is spent ({MAX_CALLS} asks, {MAX_SECONDS // 60} min)"
+
+
+def vet_step(api, step_id, step, pace=lambda: None, now=lambda: datetime.now(timezone.utc), max_calls=None, out_of_time=lambda: False):
     """Ask for the suggestions of one step and vet them. Returns `(entry, error, asks, seconds)`.
 
-    `entry` is the record of the step in the JSON file, or None when nothing was learned (an `error` says why: the space could not be asked, or it
-    suggested nothing). `pace()` is called before every ask. At most two recommendation asks and MAX_ASKED follow-ups."""
-    prompt = recommend_prompt(step["titles"], step["area"])
+    The recommendation is asked up to MAX_PROMPTS times (the steered wording, then two others) and the unique suggestions are pooled; the asks stop early once
+    ENOUGH of them pass the checks that need no ask. The survivors are then asked, in order, until MIN_KEPT are kept. `max_calls` is the step's share of the asks and
+    `out_of_time()` says the time is spent. `entry` is the record of the step in the JSON file, or None when nothing was learned (an `error` says why: the space could
+    not be asked, it suggested nothing, or the budget was spent). `pace()` is called before every ask."""
+    steer = steer_of(step)
+    prompt = recommend_prompt(step["titles"], step["area"], steer)
+    wordings = (prompt, recommend_alt_prompt(step["titles"], step["area"], steer), recommend_more_prompt(step["titles"], step["area"], steer))
     asked_at = _iso(now)
-    suggestions, asks, seconds = [], 0, 0.0
-    alt = recommend_alt_prompt(step["titles"], step["area"])
-    for words in (prompt, alt, alt):  # asked again, in other words, while fewer than MIN_SUGGESTIONS come back
+    pool, survivors, dropped, asks, seconds = [], [], [], 0, 0.0
+
+    def can_ask():
+        return (max_calls is None or asks < max_calls) and not out_of_time()
+
+    def screened():
+        out, drop, seen = [], [], set()
+        for q in pool:
+            fixed, why = screen(q, step)
+            if why:
+                drop.append({"question": fixed, "reason": why})
+            elif _norm(fixed) not in seen:
+                seen.add(_norm(fixed))
+                out.append(fixed)
+        return out, drop
+
+    for words in wordings[:MAX_PROMPTS]:
+        if not can_ask():
+            break
         pace()
         try:
             answer = api.ask(words)
         except Exception as exc:  # noqa: BLE001
+            if pool:
+                break  # what the earlier asks gave is vetted
             return None, f"the space could not be asked: {_err(exc)}", asks, seconds
         asks += 1
         seconds += float(answer.get("seconds") or 0)
         if answer.get("status") != "COMPLETED":
+            if pool:
+                break
             return None, f"the space could not be asked: {answer.get('error') or answer.get('status')}", asks, seconds
-        seen = {_norm(q) for q in suggestions}
+        seen = {_norm(q) for q in pool}
         # In the app's names, before anything is checked or asked: what is stored, asked and timed is what the chip will say.
-        suggestions += [q for q in map(clean_question, suggestions_of(answer)) if _norm(q) not in seen and not seen.add(_norm(q))]
-        if len(suggestions) >= MIN_SUGGESTIONS:
+        pool += [q for q in map(clean_question, suggestions_of(answer)) if _norm(q) not in seen and not seen.add(_norm(q))]
+        survivors, dropped = screened()
+        if len(survivors) >= ENOUGH:
             break
-    if not suggestions:
-        return None, "Genie returned no suggestions", asks, seconds
+    if not pool:
+        return None, (BUDGET_SPENT if asks == 0 else "Genie returned no suggestions"), asks, seconds
 
-    vetted, dropped = [], []
-    for q in suggestions[:MAX_ASKED]:
-        q, why = screen(q, step)
-        if why:
-            dropped.append({"question": q, "reason": why})
+    vetted, unasked = [], 0
+    for q in survivors:
+        if len(vetted) >= MIN_KEPT or not can_ask():
+            unasked += 1
             continue
         pace()
         try:
@@ -1098,24 +1216,46 @@ def vet_step(api, step_id, step, pace=lambda: None, now=lambda: datetime.now(tim
         "area": step["area"],
         "answers": list(step.get("answers") or []),
         "asked_at": asked_at,
-        "suggested": len(suggestions),
+        "suggested": len(pool),
+        "unasked": unasked,
         "vetted": rank(vetted),
         "dropped": dropped,
     }
     return entry, None, asks, seconds
 
 
+# What a dropped question's reason says, in a word, for the line of a step.
+_DROP_GROUPS = (
+    ("repeats", ("repeat of", "shows ")),
+    ("off-map", ("names ", "time phrase")),
+    ("vague", ("vague", "too long")),
+    ("elsewhere", ("better fit",)),
+)
+
+
+def drop_counts(entry):
+    """The dropped questions of a step by group: repeats, off-map, vague, elsewhere (kept on another step), and answers (what Genie answered did not do)."""
+    counts = Counter()
+    for d in entry["dropped"]:
+        counts[next((g for g, starts in _DROP_GROUPS if d["reason"].startswith(starts)), "answers")] += 1
+    return counts
+
+
 def step_check(step_id, entry, error):
-    """The pre-show row of a step: green with the count, amber with the reason. Never red."""
+    """The pre-show row of a step: `kept N of M (dropped: repeats r, off-map o, vague v, ...)`, green with a question kept, amber without. Never red."""
     name = f"genie_recommends {step_id}"
     if error:
         return Check(name, "warn", error)
     vetted = entry["vetted"]
+    counts = drop_counts(entry)
+    groups = [g for g in ("repeats", "off-map", "vague", "answers", "elsewhere") if counts[g]]
+    dropped = ", ".join(f"{g} {counts[g]}" for g in groups)
+    rest = "; ".join(x for x in (f"dropped: {dropped}" if dropped else "", f"not asked {entry['unasked']}" if entry.get("unasked") else "") if x)
+    line = f"kept {len(vetted)} of {entry['suggested']}" + (f" ({rest})" if rest else "")
     if not vetted:
-        why = Counter(d["reason"] for d in entry["dropped"])
-        return Check(name, "warn", "none passed: " + ", ".join(f"{n} {r}" for r, n in why.items()))
+        return Check(name, "warn", line)
     p50 = int(statistics.median(v["seconds"] for v in vetted) + 0.5)  # half up
-    return Check(name, "ok", f"{len(vetted)} vetted ({sum(v['draws'] for v in vetted)} draw), p50 {p50} s")
+    return Check(name, "ok", f"{line}; {sum(v['draws'] for v in vetted)} draw, p50 {p50} s")
 
 
 # ----------------------------------------------------------------------------------------------------------------------- the file
@@ -1152,11 +1292,12 @@ def merged(old, space_id, steps, now):
 # ------------------------------------------------------------------------------------------------------------------------- the check
 
 
-def run_recommends(w, cfg, steps=None, api=None, store=None, sleep=time.sleep, pause_s=PAUSE_S, now=lambda: datetime.now(timezone.utc), config=None):
+def run_recommends(w, cfg, steps=None, api=None, store=None, sleep=time.sleep, pause_s=PAUSE_S, now=lambda: datetime.now(timezone.utc), config=None, max_calls=MAX_CALLS, max_seconds=MAX_SECONDS, clock=time.monotonic):
     """The pre-show rows of Genie recommends: one per step, then a summary. It never raises and never returns a red row.
 
     `steps`: the step ids to run (default `cfg["recommend_steps"]`, a comma list, or all of `RECOMMEND_STEPS`). `api` is the Genie space (default:
-    `RestGenie` over `w`); `store` reads and writes the file; `sleep` and `pause_s` pace the asks; `config` replaces `RECOMMEND_STEPS`."""
+    `RestGenie` over `w`); `store` reads and writes the file; `sleep` and `pause_s` pace the asks; `config` replaces `RECOMMEND_STEPS`. The whole run is held to `max_calls` asks
+    and `max_seconds` (read on `clock`): each step gets an equal share of the asks left, and a step that finds the budget spent says so."""
     config = RECOMMEND_STEPS if config is None else config
     if steps is None:
         steps = [s.strip() for s in str(cfg.get("recommend_steps") or "").split(",") if s.strip()] or list(config)
@@ -1176,12 +1317,17 @@ def run_recommends(w, cfg, steps=None, api=None, store=None, sleep=time.sleep, p
             started.append(1)
 
         results = []
-        for sid in steps:
+        t0, calls_left = clock(), max_calls
+        for i, sid in enumerate(steps):
             try:
-                entry, error, n, secs = vet_step(api, sid, config[sid], pace=pace, now=now)
+                if calls_left <= 0 or clock() - t0 >= max_seconds:
+                    entry, error, n, secs = None, BUDGET_SPENT, 0, 0.0
+                else:
+                    share = max(1, calls_left // (len(steps) - i))
+                    entry, error, n, secs = vet_step(api, sid, config[sid], pace=pace, now=now, max_calls=share, out_of_time=lambda: clock() - t0 >= max_seconds)
             except Exception as exc:  # noqa: BLE001 - one step must not hide the others
                 entry, error, n, secs = None, f"the space could not be asked: {_err(exc)}", 0, 0.0
-            asks, seconds = asks + n, seconds + secs
+            asks, seconds, calls_left = asks + n, seconds + secs, calls_left - n
             if entry:
                 entries[sid] = entry
             results.append((sid, entry, error))

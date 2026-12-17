@@ -16,7 +16,7 @@ import type { OnMap, SortedAnswer } from "./answerOnMap";
 import { genieDock, OPEN_ON } from "./genieDockStore";
 import { RESET_TIP } from "../map/mapReset";
 import { RecommendsPanel, SuggestionsPanel } from "./Ideas";
-import { freshPrompts, useRecommends, type RecommendsState } from "./recommends";
+import { freshPrompts, steerOf, useRecommends, type RecommendsState } from "./recommends";
 import { fitQuestion } from "./fit";
 import { applyShown } from "./shown";
 import { chipQuestions, hasNoQuery, haveGauges, lacksGauges, leaseQuestion, NEEDS_GAUGES_TIP, NO_QUERY, questionOf, rowsNote, startQuestion, statusText, suggestQuestions } from "./questions";
@@ -114,10 +114,11 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
   const submit = (text = question, follows?: string) => void genieDock.ask(text, { follows, all, stepId, bounds: viewBounds?.() ?? undefined, ask });
   const ask1 = (q: AgentQuestion) => submit(q.text, q.follows);
   // Fresh ideas are asked with the words the pre-show used for this step where it did, else the legend's titles of the layers drawn; see freshPrompts for the asks that follow.
-  const prompts = freshPrompts(layers ?? [], recommends.data);
-  // A fresh idea must be about what the map shows: its layers, its lease (both where the presenter switches it), the full menu on the Genie step.
   const step = acts.flatMap((a) => a.steps).find((x) => x.id === stepId);
   const stepLease = step?.aoi_switch ? "both" : step?.lease;
+  const steer = steerOf({ answers: step?.answers, lease: stepLease }, layers ?? [], all, stepId === OPEN_ON);
+  const prompts = freshPrompts(layers ?? [], recommends.data, steer);
+  // A fresh idea must be about what the map shows: its layers, its lease (both where the presenter switches it), the full menu on the Genie step.
   const askFresh = () => void genieDock.askFresh(stepId, prompts, ask, (q) => fitQuestion(q, { layers: layers ?? [], lease: stepLease, full: stepId === OPEN_ON }));
   // What the step's card already shows is not suggested: a vetted or fresh question that asks only for it is dropped, one that goes beyond it comes last.
   const shownOnly = <T,>(items: readonly T[], textOf: (t: T) => string): T[] => applyShown(items, textOf, restrict ? answers : undefined, figureTable).kept;

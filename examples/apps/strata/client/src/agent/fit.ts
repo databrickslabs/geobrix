@@ -9,6 +9,8 @@ export interface Subjects {
   families: Record<string, string>;
   /** The words a question uses for the subject of each layer family (lower case, as substrings). */
   words: Record<string, string[]>;
+  /** How a prompt calls each subject. */
+  names: Record<string, string>;
   /** The subjects a map either draws or does not: a question that names one the map does not draw is off the map. */
   only_where_shown: string[];
   /** The id of a lease in the data -> its tag. */

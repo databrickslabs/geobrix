@@ -102,7 +102,7 @@ test("Genie recommends: Fresh ideas asks live, counts the wait, and marks what c
   // the third is about a lease this map does not show: it is not offered
   await expect(fresh).toHaveCount(2);
   await expect(fresh.first().locator(".agent-idea-unchecked")).toHaveText("not checked yet");
-  expect(asked).toMatch(/^This map shows .+ over .+\. Suggest three specific questions, naming places or numbers, each answerable with one query\.$/);
+  expect(asked).toMatch(/^This map shows .+ over .+\. Suggest three specific questions, naming places or numbers, each answerable with one query\. Every question must be about .+\. Don't suggest these, the app already asks them: .+\.$/);
   expect(asked).not.toMatch(/\bnear\b/i);
 });
 
@@ -178,7 +178,7 @@ test("Micro-relief: when Genie suggests nothing the list says so, keeps the cura
   await genieBtn(page).click();
   await page.locator("button[data-fresh]").click();
   await expect(page.locator("[data-fresh-none]")).toHaveText("Genie had no new questions for this map.");
-  expect(asks).toBe(3);
+  expect(asks).toBe(2);
   await expect(page.locator('[data-ideas="genie"]')).not.toContainText(/\b0 fresh ideas/i);
   expect(await page.locator('[data-fallback="1"] button[data-suggest]').count()).toBeGreaterThanOrEqual(1);
 });

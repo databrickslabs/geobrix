@@ -4,8 +4,10 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { clientCaches } from "../cache/registry";
 import { LAYER_LABELS } from "../map/layers";
 import { recording } from "../recording";
+import type { AgentQuestion } from "../shell/types";
 import { namesAsk } from "./aliases";
-import { andList, tagOf } from "./questions";
+import { shownTags, SUBJECTS } from "./fit";
+import { andList, chipQuestions, tagOf } from "./questions";
 
 /** One vetted question, as the server sends it. */
 export interface VettedQuestion {
@@ -30,9 +32,50 @@ export interface Recommends {
 /** The map's area in the words of a fresh ask when the pre-show did not name one for the step. */
 export const DEFAULT_AREA = "the Permian Basin";
 
-/** The ask for ideas: the layers of the map, its area, and what is wanted. The pre-show's vetting uses the same words (lakeflow `verify/genie_recommends.py`). */
-export function recommendPrompt(titles: readonly string[], area: string = DEFAULT_AREA): string {
-  return `This map shows ${andList([...titles])} over ${area}. Suggest three specific questions, naming places or numbers, each answerable with one query.${namesAsk(titles, area)}`;
+/** What the prompt tells Genie about a map besides what it shows: what the questions must be about, the chips the app already asks, and the figures its card shows. */
+export interface Steer {
+  /** What the questions must be about (none on the Genie step, which offers everything). */
+  subjects: string[];
+  /** The name of the step's lease, where it has one. */
+  lease: string | null;
+  /** The short labels of the chips that fit the map: Genie is asked not to suggest them. */
+  asked: string[];
+  /** The figures the step's card shows, in words. */
+  shown: string[];
+}
+
+/** The most chips named to Genie as questions the app already asks. */
+export const STEER_ASKED = 4;
+/** Genie answers a question that says `near` with a question back: it is not said to it, even in the name of a chip. */
+const noNear = (text: string): string => text.replace(/\bnear\b/gi, (m) => (m[0] === "n" ? "close to" : "Close to"));
+/** The tags of what a question names where it is: they are not what it is about. */
+const PLACES = ["lease_a", "lease_b", "counties"];
+
+/** The steer for a step: its figures (`answers`), its lease (an id of the data, or `both` where the presenter switches it), the layers it draws and the curated questions. */
+export function steerOf(step: { answers?: readonly string[]; lease?: string }, layers: readonly string[], all: AgentQuestion[], full = false): Steer {
+  const shown = shownTags({ layers, lease: step.lease, full });
+  const leaseTag = step.lease ? SUBJECTS.leases[step.lease] : undefined;
+  return {
+    subjects: full ? [] : Object.keys(SUBJECTS.words).filter((t) => shown.has(t) && !PLACES.includes(t)).map((t) => SUBJECTS.names[t]),
+    lease: leaseTag ? SUBJECTS.names[leaseTag] : null,
+    asked: chipQuestions(all, true, full ? undefined : layers, step.answers).map((q) => noNear(q.label)).slice(0, STEER_ASKED),
+    shown: (step.answers ?? []).map((k) => k.replace(/_/g, " ")),
+  };
+}
+
+/** The sentences that steer Genie to questions the app does not already ask (the pre-show's vetting says the same words). */
+export function steerText(steer?: Steer): string {
+  if (!steer) return "";
+  let out = "";
+  if (steer.subjects.length > 0) out += ` Every question must be about ${andList(steer.subjects)}${steer.lease ? `, on ${steer.lease}` : ""}.`;
+  if (steer.asked.length > 0) out += ` Don't suggest these, the app already asks them: ${steer.asked.join("; ")}.`;
+  if (steer.shown.length > 0) out += ` Don't ask for these, the map shows them: ${steer.shown.join("; ")}.`;
+  return out;
+}
+
+/** The ask for ideas: the layers of the map, its area, and what is wanted, with the steer. The pre-show's vetting uses the same words (lakeflow `verify/genie_recommends.py`). */
+export function recommendPrompt(titles: readonly string[], area: string = DEFAULT_AREA, steer?: Steer): string {
+  return `This map shows ${andList([...titles])} over ${area}. Suggest three specific questions, naming places or numbers, each answerable with one query.${steerText(steer)}${namesAsk(titles, area)}`;
 }
 
 /** The legend titles of some layers, one for each kind of layer (the photo of the two counties is the photo; the shaded relief of the basin and of the counties are one relief). */
@@ -49,20 +92,19 @@ export function titlesOf(layers: readonly string[]): string[] {
 }
 
 /** The same ask in other words: Genie suggests nothing to some wordings of it on a map of rasters, and something to this one. */
-export function recommendAltPrompt(titles: readonly string[], area: string = DEFAULT_AREA): string {
-  return `This map shows ${andList([...titles])} over ${area}. What are three specific data questions I could ask about it, naming places or numbers, that you can each answer with one query?${namesAsk(titles, area)}`;
+export function recommendAltPrompt(titles: readonly string[], area: string = DEFAULT_AREA, steer?: Steer): string {
+  return `This map shows ${andList([...titles])} over ${area}. What are three specific data questions I could ask about it, naming places or numbers, that you can each answer with one query?${steerText(steer)}${namesAsk(titles, area)}`;
 }
 
 /**
- * The asks for fresh ideas, in turn, each only when Genie suggested nothing to the one before: the step's own words (the pre-show's, where it asked), the same in other
- * words, and that again. Genie's suggestions vary from ask to ask, and it gives none to some maps of rasters in the first wording, so a single ask is not enough.
+ * The asks for fresh ideas, in turn, the second only when no idea of the first fits the map: the step's own words (the pre-show's, steered, where it asked) and the same
+ * in other words. Genie's suggestions vary from ask to ask, and it gives none to some maps of rasters in the first wording, so a single ask is not enough; no more than two.
  */
-export function freshPrompts(layers: readonly string[], d: Pick<Recommends, "prompt" | "titles" | "area"> | null): string[] {
+export function freshPrompts(layers: readonly string[], d: Pick<Recommends, "prompt" | "titles" | "area"> | null, steer?: Steer): string[] {
   const titles = d && d.titles.length > 0 ? d.titles : titlesOf(layers.filter((l) => l !== "answer"));
   const area = d?.area ?? DEFAULT_AREA;
-  const primary = d?.prompt ?? recommendPrompt(titles, area);
-  const alt = recommendAltPrompt(titles, area);
-  return [primary, alt, alt];
+  const primary = d?.prompt ?? recommendPrompt(titles, area, steer);
+  return [primary, recommendAltPrompt(titles, area, steer)];
 }
 
 const isVetted = (v: unknown): v is VettedQuestion => {

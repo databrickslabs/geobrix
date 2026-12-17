@@ -124,7 +124,7 @@ FROM hadoop-builder AS final-base
 # from serving both a bad tarball and a matching bad checksum. To bump
 # MAVEN_VERSION, update MAVEN_SHA512 in lockstep. Take the hash from the official Apache
 # apache-maven-<version>-bin.tar.gz.sha512 (archive.apache.org, downloads.apache.org and
-# dlcdn.apache.org agree for 3.10.2); scripts/ci/test_dev_dockerfile.py keeps a table of the
+# dlcdn.apache.org agree for 3.10.3); scripts/ci/test_dev_dockerfile.py keeps a table of the
 # version/hash pairs and fails when only one of the two changes.
 # CI runs the same version through the Maven wrapper (.mvn/wrapper/maven-wrapper.properties); the
 # wrapper cannot download inside this container (Maven Central is blocked), which is why the image
@@ -135,8 +135,8 @@ FROM hadoop-builder AS final-base
 # wrapper file (and drops comments there), so this note lives here; follow it in the same PR:
 # this ARG pair, the same pair in scripts/ci-local/Dockerfile.gha-runner, pom.xml's floor, and the
 # version/hash table in scripts/ci/test_dev_dockerfile.py.
-ARG MAVEN_VERSION=3.10.2
-ARG MAVEN_SHA512=57d2db6b37e7582119137ade544557bba741b29e62109ef81539a2bdfd6d0e641fdd5d8edb014af1816d0510deac6fac8f347433b3a1aa36316ba85aa77b8119
+ARG MAVEN_VERSION=3.10.3
+ARG MAVEN_SHA512=7d3df2acfb4fd2a6e0e2bd19509e336484cc7c205e6c26bdba4cf5656a6513ee64d97e8de0350eb484b8e905c9b4b0058b9a14086293fed788599b593a3c16ff
 RUN mkdir -p $ROOTDIR/share/maven \
   && curl -fsSL -o /tmp/apache-maven.tar.gz https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz \
   && echo "${MAVEN_SHA512}  /tmp/apache-maven.tar.gz" | sha512sum -c - \

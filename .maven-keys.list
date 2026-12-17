@@ -192,7 +192,7 @@ javax.annotation:javax.annotation-api                                    = 0x4F7
 javax.enterprise:cdi-api                                                 = 0xF2F5A9AFBD6C3FAE324194DCB00369BF54A1AC32
 javax.servlet:javax.servlet-api                                          = 0x4F7E32D440EF90A83011A8FC6425559C47CC79C4
 junit:junit                                                              = 0xFF6E2C001948C5F2F38B0CC385911F425EC61B51
-net.alchim31.maven:scala-maven-plugin                                    = 0xC810A0FEF9B28BCA880B6F179AE9AEF3D958C62E
+net.alchim31.maven:scala-maven-plugin                                    = 0xC810A0FEF9B28BCA880B6F179AE9AEF3D958C62E, 0x8A7F1608CFBFFBB4F49B6FFFE71E012811DEC588
 net.openhft:zero-allocation-hashing                                      = 0xA7D8BE3D575D6C5040E889331B6E3BDDD4415872
 org.apache-extras.beanshell:bsh                                          = 0xDDDEE87612E9FB95F5C8D91E411063A3A0FFD119
 org.apache.commons:commons-compress                                      = 0x2DB4F1EF0FA761ECC4EA935C86FDC7E2A11262CB, 0xCE8075A251547BEE249BC151A2115AE15F6B8B72
@@ -214,7 +214,7 @@ org.apache.maven.doxia:doxia-module-twiki                                = 0x6A8
 org.apache.maven.doxia:doxia-module-xdoc                                 = 0x6A814B1F869C2BBEAB7CB7271A2A1C94BDE89688
 org.apache.maven.doxia:doxia-module-xhtml5                               = 0x6A814B1F869C2BBEAB7CB7271A2A1C94BDE89688
 org.apache.maven.doxia:doxia-module-xhtml                                = 0x6A814B1F869C2BBEAB7CB7271A2A1C94BDE89688
-org.apache.maven.doxia:doxia-sink-api                                    = 0x6A814B1F869C2BBEAB7CB7271A2A1C94BDE89688
+org.apache.maven.doxia:doxia-sink-api                                    = 0x6A814B1F869C2BBEAB7CB7271A2A1C94BDE89688, 0x32118CF76C9EC5D918E54967CA80D1F0EB6CA4BA
 org.apache.maven.doxia:doxia-site-renderer                               = 0x6A814B1F869C2BBEAB7CB7271A2A1C94BDE89688
 org.apache.maven.doxia:doxia-skin-model                                  = 0x6A814B1F869C2BBEAB7CB7271A2A1C94BDE89688
 org.apache.maven.enforcer:enforcer-api                                   = 0x84789D24DF77A32433CE1F079EB80E92EB2135B1
@@ -229,7 +229,7 @@ org.apache.maven.plugins:maven-jar-plugin                                = 0x847
 org.apache.maven.plugins:maven-resources-plugin                          = 0x32118CF76C9EC5D918E54967CA80D1F0EB6CA4BA
 org.apache.maven.plugins:maven-site-plugin                               = 0x6A814B1F869C2BBEAB7CB7271A2A1C94BDE89688
 org.apache.maven.plugins:maven-surefire-plugin                           = 0xF254B35617DC255D9344BCFA873A8E86B4372146, 0x716EE302674CDBB2E660E1B44DB5EA09F2E3C800
-org.apache.maven.reporting:maven-reporting-api                           = 0x6A814B1F869C2BBEAB7CB7271A2A1C94BDE89688
+org.apache.maven.reporting:maven-reporting-api                           = 0x6A814B1F869C2BBEAB7CB7271A2A1C94BDE89688, 0x32118CF76C9EC5D918E54967CA80D1F0EB6CA4BA
 org.apache.maven.reporting:maven-reporting-exec                          = 0x6A814B1F869C2BBEAB7CB7271A2A1C94BDE89688
 org.apache.maven.resolver:maven-resolver-api                             = 0x522CA055B326A636D833EF6A0551FD3684FCBBB7, 0x29BEA2A645F2D6CED7FB12E02B172E3E156466E8, 0x6A814B1F869C2BBEAB7CB7271A2A1C94BDE89688, 0x88BE34F94BDB2B5357044E2E3A387D43964143E3
 org.apache.maven.resolver:maven-resolver-impl                            = 0x6A814B1F869C2BBEAB7CB7271A2A1C94BDE89688
@@ -247,6 +247,7 @@ org.apache.maven.surefire:surefire-booter                                = 0xF25
 org.apache.maven.surefire:surefire-extensions-api                        = 0xF254B35617DC255D9344BCFA873A8E86B4372146, 0x716EE302674CDBB2E660E1B44DB5EA09F2E3C800
 org.apache.maven.surefire:surefire-extensions-spi                        = 0xF254B35617DC255D9344BCFA873A8E86B4372146, 0x716EE302674CDBB2E660E1B44DB5EA09F2E3C800
 org.apache.maven.surefire:surefire-logger-api                            = 0xF254B35617DC255D9344BCFA873A8E86B4372146, 0x716EE302674CDBB2E660E1B44DB5EA09F2E3C800
+org.apache.maven.surefire:surefire-report-parser                         = 0x716EE302674CDBB2E660E1B44DB5EA09F2E3C800
 org.apache.maven.surefire:surefire-shared-utils                          = 0xF254B35617DC255D9344BCFA873A8E86B4372146, 0x716EE302674CDBB2E660E1B44DB5EA09F2E3C800
 org.apache.maven:maven-aether-provider                                   = 0xFB11D4BB7B244678337AAD8BC7BF26D0BB617866
 org.apache.maven:maven-archiver                                          = 0x6A814B1F869C2BBEAB7CB7271A2A1C94BDE89688, 0x32118CF76C9EC5D918E54967CA80D1F0EB6CA4BA, 0xFA77DCFEF2EE6EB2DEBEDD2C012579464D01C06A, 0x84789D24DF77A32433CE1F079EB80E92EB2135B1
@@ -286,7 +287,7 @@ org.codehaus.plexus:plexus-io                                            = 0xFA7
 org.codehaus.plexus:plexus-java                                          = 0x32118CF76C9EC5D918E54967CA80D1F0EB6CA4BA
 org.codehaus.plexus:plexus-resources                                     = 0x32118CF76C9EC5D918E54967CA80D1F0EB6CA4BA, 0xF254B35617DC255D9344BCFA873A8E86B4372146
 org.codehaus.plexus:plexus-sec-dispatcher                                = 0x2BE13D052E9AA567D657D9791FD507154FB9BA39
-org.codehaus.plexus:plexus-utils                                         = 0x6A814B1F869C2BBEAB7CB7271A2A1C94BDE89688, 0xEA23DB1360D9029481E7F2EFECDFEA3CB4493B94, 0x84789D24DF77A32433CE1F079EB80E92EB2135B1
+org.codehaus.plexus:plexus-utils                                         = 0x6A814B1F869C2BBEAB7CB7271A2A1C94BDE89688, 0xEA23DB1360D9029481E7F2EFECDFEA3CB4493B94, 0x84789D24DF77A32433CE1F079EB80E92EB2135B1, 0x32118CF76C9EC5D918E54967CA80D1F0EB6CA4BA
 org.codehaus.plexus:plexus-velocity                                      = 0x190D5A957FF22273E601F7A7C92C5FEC70161C62
 org.codehaus.plexus:plexus-xml                                           = 0xFA77DCFEF2EE6EB2DEBEDD2C012579464D01C06A, 0x84789D24DF77A32433CE1F079EB80E92EB2135B1, 0x32118CF76C9EC5D918E54967CA80D1F0EB6CA4BA
 org.eclipse.aether:aether-api                                            = 0xBA926F64CA647B6D853A38672E2010F8A7FF4A41
@@ -319,27 +320,27 @@ org.scala-lang.modules:scala-parallel-collections_2.13                   = 0xC44
 org.scala-lang.modules:scala-parser-combinators_2.11                     = 0xDBE61B6BA51DFCAEDED256477090AF43A5E10D0B
 org.scala-lang.modules:scala-parser-combinators_2.13                     = 0xDBE61B6BA51DFCAEDED256477090AF43A5E10D0B
 org.scala-lang.modules:scala-xml_2.11                                    = 0x8D0C8FA7175F26274A6A9F87EFEC7EA866CC43AE
-org.scala-lang:scala-compiler                                            = 0x86DA41A5E1699C9CEBE964A8A9052B1B6D92E560
-org.scala-lang:scala-library                                             = 0x86DA41A5E1699C9CEBE964A8A9052B1B6D92E560, 0x3D3A4396458FD629DEAE0F88E9DF618BB41F2BCE
-org.scala-lang:scala-reflect                                             = 0x86DA41A5E1699C9CEBE964A8A9052B1B6D92E560
+org.scala-lang:scala-compiler                                            = 0x86DA41A5E1699C9CEBE964A8A9052B1B6D92E560, 0x2A5E8B338438CAC7033F9D8FB8A045C0A6EC398E
+org.scala-lang:scala-library                                             = 0x86DA41A5E1699C9CEBE964A8A9052B1B6D92E560, 0x3D3A4396458FD629DEAE0F88E9DF618BB41F2BCE, 0x2A5E8B338438CAC7033F9D8FB8A045C0A6EC398E
+org.scala-lang:scala-reflect                                             = 0x86DA41A5E1699C9CEBE964A8A9052B1B6D92E560, 0x2A5E8B338438CAC7033F9D8FB8A045C0A6EC398E
 org.scala-sbt:collections_2.13                                           = 0x2BE67AC00D699E04E840B7FE29967E804D85663F
-org.scala-sbt:compiler-bridge_2.13                                       = 0x2BE67AC00D699E04E840B7FE29967E804D85663F
-org.scala-sbt:compiler-interface                                         = 0x2BE67AC00D699E04E840B7FE29967E804D85663F
+org.scala-sbt:compiler-bridge_2.13                                       = 0x2BE67AC00D699E04E840B7FE29967E804D85663F, 0x2EE0EA64E40A89B84B2DF73499E82A75642AC823
+org.scala-sbt:compiler-interface                                         = 0x2BE67AC00D699E04E840B7FE29967E804D85663F, 0x2EE0EA64E40A89B84B2DF73499E82A75642AC823
 org.scala-sbt:core-macros_2.13                                           = 0x2BE67AC00D699E04E840B7FE29967E804D85663F
-org.scala-sbt:io_2.13                                                    = 0x2BE67AC00D699E04E840B7FE29967E804D85663F
+org.scala-sbt:io_2.13                                                    = 0x2BE67AC00D699E04E840B7FE29967E804D85663F, 0x2EE0EA64E40A89B84B2DF73499E82A75642AC823
 org.scala-sbt:util-control_2.13                                          = 0x2BE67AC00D699E04E840B7FE29967E804D85663F
 org.scala-sbt:util-interface                                             = 0x2BE67AC00D699E04E840B7FE29967E804D85663F
 org.scala-sbt:util-logging_2.13                                          = 0x2BE67AC00D699E04E840B7FE29967E804D85663F
 org.scala-sbt:util-position_2.13                                         = 0x2BE67AC00D699E04E840B7FE29967E804D85663F
 org.scala-sbt:util-relation_2.13                                         = 0x2BE67AC00D699E04E840B7FE29967E804D85663F
-org.scala-sbt:zinc-apiinfo_2.13                                          = 0x2BE67AC00D699E04E840B7FE29967E804D85663F
-org.scala-sbt:zinc-classfile_2.13                                        = 0x2BE67AC00D699E04E840B7FE29967E804D85663F
-org.scala-sbt:zinc-classpath_2.13                                        = 0x2BE67AC00D699E04E840B7FE29967E804D85663F
-org.scala-sbt:zinc-compile-core_2.13                                     = 0x2BE67AC00D699E04E840B7FE29967E804D85663F
-org.scala-sbt:zinc-core_2.13                                             = 0x2BE67AC00D699E04E840B7FE29967E804D85663F
-org.scala-sbt:zinc-persist-core-assembly                                 = 0x2BE67AC00D699E04E840B7FE29967E804D85663F
-org.scala-sbt:zinc-persist_2.13                                          = 0x2BE67AC00D699E04E840B7FE29967E804D85663F
-org.scala-sbt:zinc_2.13                                                  = 0x2BE67AC00D699E04E840B7FE29967E804D85663F
+org.scala-sbt:zinc-apiinfo_2.13                                          = 0x2BE67AC00D699E04E840B7FE29967E804D85663F, 0x2EE0EA64E40A89B84B2DF73499E82A75642AC823
+org.scala-sbt:zinc-classfile_2.13                                        = 0x2BE67AC00D699E04E840B7FE29967E804D85663F, 0x2EE0EA64E40A89B84B2DF73499E82A75642AC823
+org.scala-sbt:zinc-classpath_2.13                                        = 0x2BE67AC00D699E04E840B7FE29967E804D85663F, 0x2EE0EA64E40A89B84B2DF73499E82A75642AC823
+org.scala-sbt:zinc-compile-core_2.13                                     = 0x2BE67AC00D699E04E840B7FE29967E804D85663F, 0x2EE0EA64E40A89B84B2DF73499E82A75642AC823
+org.scala-sbt:zinc-core_2.13                                             = 0x2BE67AC00D699E04E840B7FE29967E804D85663F, 0x2EE0EA64E40A89B84B2DF73499E82A75642AC823
+org.scala-sbt:zinc-persist-core-assembly                                 = 0x2BE67AC00D699E04E840B7FE29967E804D85663F, 0x2EE0EA64E40A89B84B2DF73499E82A75642AC823
+org.scala-sbt:zinc-persist_2.13                                          = 0x2BE67AC00D699E04E840B7FE29967E804D85663F, 0x2EE0EA64E40A89B84B2DF73499E82A75642AC823
+org.scala-sbt:zinc_2.13                                                  = 0x2BE67AC00D699E04E840B7FE29967E804D85663F, 0x2EE0EA64E40A89B84B2DF73499E82A75642AC823
 org.scalactic:scalactic_2.13                                             = 0x6766B3EC6ECC2FFD5F899F7C63BB5E152DFF95F0
 org.scalamock:scalamock_2.13                                             = 0x59593FDD6216AF090F33BCB695BFD10F272BAD4A
 org.scalariform:scalariform_2.11                                         = 0x5C6E778B2A635CDDC6770D4430BCB5D0C5BCAF2E
@@ -497,7 +498,6 @@ junit:junit:pom:3.8.2                                                           
 junit:junit:pom:4.13.2                                                                     = noSig
 log4j:log4j:jar:1.2.12                                                                     = noSig
 log4j:log4j:pom:1.2.12                                                                     = noSig
-net.alchim31.maven:scala-maven-plugin:jar:4.9.9                                            = noSig
 net.openhft:zero-allocation-hashing:jar:0.16                                               = noSig
 net.openhft:zero-allocation-hashing:pom:0.16                                               = noSig
 org.apache-extras.beanshell:bsh:jar:2.0b6                                                  = noSig
@@ -1215,10 +1215,15 @@ org.codehaus.mojo:build-helper-maven-plugin:pom:3.9.0                           
 #
 # Versions are pinned at the exact artifact:packaging:version level so
 # future releases inherit strict verification rather than the override.
+#
+# scala-maven-plugin moved from 4.9.9 to 4.10.2: the 4.10.2 .pom fails the same way
+# through db-maven (its .jar verifies OK), so the override moved with the version. The
+# Maven Central bytes (via maven-proxy.dev.databricks.com) verify with gpg as a Good
+# signature from 0x8A7F1608CFBFFBB4F49B6FFFE71E012811DEC588; pom sha256 2d5dc166...5916d.
 
 com.fasterxml.jackson.core:jackson-annotations:pom:2.18.3                                  = badSig
 com.fasterxml.jackson.core:jackson-core:pom:2.18.3                                         = badSig
 com.fasterxml.jackson.core:jackson-databind:pom:2.18.3                                     = badSig
 javax.servlet:javax.servlet-api:pom:3.1.0                                                  = badSig
-net.alchim31.maven:scala-maven-plugin:pom:4.9.9                                            = badSig
+net.alchim31.maven:scala-maven-plugin:pom:4.10.2                                           = badSig
 org.iq80.snappy:snappy:pom:0.4                                                             = badSig

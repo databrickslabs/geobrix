@@ -292,7 +292,7 @@
                                 <!-- The floor is the version .mvn/wrapper/maven-wrapper.properties pins,
                                      so a different Maven cannot build what CI builds. -->
                                 <requireMavenVersion>
-                                    <version>[3.10.2,)</version>
+                                    <version>[3.10.3,)</version>
                                     <message>This repo needs the Maven version pinned in .mvn/wrapper/maven-wrapper.properties or newer. On the host and in CI, run ./mvnw instead of mvn (it downloads and checksum-verifies the pinned Maven). Inside the geobrix-dev container ./mvnw cannot work; the image's Maven is out of date, so rebuild the image with gbx:docker:rebuild.</message>
                                 </requireMavenVersion>
                                 <requireJavaVersion>
@@ -307,7 +307,7 @@
                 <!-- see http://davidb.github.com/scala-maven-plugin -->
                 <groupId>net.alchim31.maven</groupId>
                 <artifactId>scala-maven-plugin</artifactId>
-                <version>4.9.9</version>
+                <version>4.10.2</version>
                 <executions>
                     <execution>
                         <?m2e execute onConfiguration?>
@@ -327,7 +327,7 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
-                <version>3.6.1</version>
+                <version>3.7.0</version>
                 <configuration>
                     <!-- Tests will be run with scalatest-maven-plugin instead -->
                     <skipTests>true</skipTests>

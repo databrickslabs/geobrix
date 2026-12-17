@@ -118,7 +118,7 @@ This is a single notebook; run all cells top to bottom. The `%pip install` + `%r
 pair at the top restarts the Python kernel — subsequent cells import from the freshly installed
 wheel. Cells after the restart are safe to re-run individually once the wheel is installed.
 
-1. **Install and restart** — `%pip install "geobrix[stac,vizx] @ https://github.com/databrickslabs/geobrix/releases/download/v0.6.0/geobrix-0.6.0+env5-py3-none-any.whl"`, then `%pip install "overturemaps>=1.0.2,<2"` (the Overture CLI), + `%restart_python`.
+1. **Install and restart** — `%pip install "geobrix[stac,vizx] @ https://github.com/databrickslabs/geobrix/releases/download/v0.6.0/geobrix-0.6.0+env5-py3-none-any.whl"`, then `%pip install "overturemaps>=2,<3"` (the Overture CLI), + `%restart_python`.
 2. **Imports and registration** — `gbx.register(spark)` installs the SQL functions and the readers.
 3. **Download DEM and land mask** — `DemDownloader().download(…)` fetches USGS 3DEP
    seamless (10 m) tiles (idempotent); `OvertureClient` fetches Overture Maps `base/water`

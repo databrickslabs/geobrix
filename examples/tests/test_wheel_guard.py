@@ -145,7 +145,7 @@ def test_every_geobrix_pip_line_gets_a_forced_install_first_and_a_forced_one_is_
     out, n = g.force_pip_lines(lines)
     assert n == 1 and out == [forced, lines[0], lines[1]]
     assert g.force_pip_lines(out) == (out, 0)  # a second pass adds nothing
-    other = ['%pip install "overturemaps>=1.0.2,<2"\n', forced]
+    other = ['%pip install "overturemaps>=2,<3"\n', forced]
     assert g.force_pip_lines(other) == (other, 0)
     assert g.pip_wheel_of(lines) == w and g.pip_wheel_of(other[:1]) is None
 

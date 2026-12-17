@@ -181,7 +181,7 @@ def test_a_release_url_install_cell_matches_the_forced_and_repointed_lines_of_a_
 def test_a_serverless_install_cell_gets_the_provenance_line_and_other_pip_cells_are_cleared():
     nb = {"cells": [
         _code('%pip install "geobrix[stac] @ file:///Volumes/x/geobrix-0.6.0+env6-py3-none-any.whl"', STALE),
-        _code('%pip install "overturemaps>=1.0.2,<2"', STALE),
+        _code('%pip install "overturemaps>=2,<3"', STALE),
         _code("dbutils.library.restartPython()", STALE),
         _code("print(1)", STALE),
     ]}

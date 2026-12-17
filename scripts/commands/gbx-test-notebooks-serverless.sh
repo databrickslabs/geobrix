@@ -57,7 +57,7 @@ show_help() {
     echo -e "  ${GREEN}--extras CSV${NC}          Geobrix extras whose deps to install (default: stac,vizx). With an"
     echo -e "                        env wheel, that wheel's extras (envs/env<N>/extra-*.txt); no light_*."
     echo -e "  ${GREEN}--extra-deps CSV${NC}      Additional pip requirements (comma-separated; a specifier keeps"
-    echo -e "                        its own commas, e.g. 'rich,overturemaps>=1.0.2,<2')."
+    echo -e "                        its own commas, e.g. 'rich,overturemaps>=2,<3')."
     echo -e "  ${GREEN}--wheel VOLPATH${NC}       Volume path to the geobrix wheel (default: the versioned staged env wheel,"
     echo -e "                        /Volumes/geospatial_docs/geobrix/sample-data/geobrix/<version>/env<N>/geobrix-<version>+env<N>-py3-none-any.whl:"
     echo -e "                        env6 for --env-version 6 and DBR 19, env5 for --env-version 5 and DBR 17.3/18)."
@@ -180,7 +180,7 @@ if [[ "$HAS_NOTEBOOK_OR_DIR" == false ]]; then
     for nb in "$HELIOS_DIR"/0*.ipynb; do
         RUNNER_ARGS+=("--notebook" "$nb")
     done
-    RUNNER_ARGS+=("--extra-deps" "rich,overturemaps>=1.0.2,<2")
+    RUNNER_ARGS+=("--extra-deps" "rich,overturemaps>=2,<3")
 fi
 
 # ---------------------------------------------------------------------------

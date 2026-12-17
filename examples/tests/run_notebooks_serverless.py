@@ -160,7 +160,7 @@ def _env_extras_deps(env: int, extras: list[str]) -> list[str]:
         if _canon_extra(extra) not in by_key:
             raise SystemExit(
                 f"--extras {extra}: the env{env} wheel has no [{extra}] (its extras: {', '.join(have)}). "
-                "Fix: pass its packages with --extra-deps (e.g. --extra-deps 'overturemaps>=1.0.2,<2')"
+                "Fix: pass its packages with --extra-deps (e.g. --extra-deps 'overturemaps>=2,<3')"
             )
         for line in (envdir / f"extra-{by_key[_canon_extra(extra)]}.txt").read_text().splitlines():
             req = line.split("#", 1)[0].strip()

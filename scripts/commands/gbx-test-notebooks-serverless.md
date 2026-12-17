@@ -34,7 +34,7 @@ bash scripts/commands/gbx-test-notebooks-serverless.sh [OPTIONS]
   - By default each import stays 60 min after its run ends, or 24 h after a failure. Then the sweep removes it.
   - Each launch sweeps its own old imports first. Items in `--ws-dir` that the runner did not import stay.
 - `--extras CSV` – Geobrix extras whose deps to install (default: `stac,vizx`). With an env wheel (`geobrix-<version>+env5` / `+env6`, the Databricks install) these are that wheel's extras, read from `python/geobrix/envs/env<N>/extra-<name>.txt`: `databricks`, `stac`, `vizx`, and on env6 `zarr`. A `light_*` name is refused (the env wheel needs no light extra). So is an extra the env wheel does not have, such as `overture` or `earthdata` (pass their packages with `--extra-deps`). With the plain wheel they are read from `pyproject.toml`.
-- `--extra-deps CSV` – Additional pip requirements (comma-separated; a specifier keeps its own commas, so `rich,overturemaps>=1.0.2,<2` is two requirements).
+- `--extra-deps CSV` – Additional pip requirements (comma-separated; a specifier keeps its own commas, so `rich,overturemaps>=2,<3` is two requirements).
 - `--wheel VOLPATH` – Volume path to the geobrix wheel. Default: the versioned staged env wheel, `/Volumes/geospatial_docs/geobrix/sample-data/geobrix/<version>/env<N>/geobrix-<version>+env<N>-py3-none-any.whl` (`<version>` from the checkout). It is env6 for `--env-version 6` and DBR 19, env5 for `--env-version 5` and DBR 17.3/18. Stage both with `gbx:data:stage-wheel --env both --versioned`. An env wheel must match `--env-version` (the env5 wheel with `--env-version 5`): the other environment's wheel refuses to import, so the runner stops before submitting.
 - On `--new-cluster`, `--wheel` is also installed as a library of the cluster, and its environment must match the runtime (DBR 17.3 and 18: env5, DBR 19: env6).
 - With `--hardware-accelerator`, pass the env6 wheel and `--env-version 6`: the UDF workers of Serverless GPU run environment 6. An env5 wheel prints a warning.
@@ -104,7 +104,7 @@ The executed export (`databricks jobs export-run --views-to-export CODE`) is the
 
 Without `--notebook` or `--dir`, runs all four Helios example notebooks
 (`examples/notebooks/helios/0*.ipynb`) on the env6 wheel with `extras=stac,vizx`
-and `--extra-deps rich,overturemaps>=1.0.2,<2` (the Overture CLI fast path the notebooks use).
+and `--extra-deps rich,overturemaps>=2,<3` (the Overture CLI fast path the notebooks use).
 
 ## Examples
 

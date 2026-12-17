@@ -241,7 +241,7 @@ Add extras in brackets after the name, on the same line:
 Overture and NASA Earthdata are not extras. Install their packages as a separate step after the wheel, only if you
 use them:
 
-- Overture CLI, the fast path of [Overture Maps](./sample-data/overture-downloader): `%pip install "overturemaps>=1.0.2,<2"`.
+- Overture CLI, the fast path of [Overture Maps](./sample-data/overture-downloader): `%pip install "overturemaps>=2,<3"`.
   It raises `click` to 8.5 and `tqdm` to 4.70 or later, and installs PyPI's `shapely`, which GeoBrix does not use.
   The Overture downloader also works without the CLI, through the STAC catalog.
 - Earthdata ([NASA Earthdata / EMIT](./sample-data/emit-downloader)): `%pip install "earthaccess>=0.11,<1" "botocore<1.44.0"`.

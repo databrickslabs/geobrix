@@ -1447,6 +1447,27 @@ def merged(old, space_id, steps, now):
 # ------------------------------------------------------------------------------------------------------------------------- the check
 
 
+MIN_ASK_S = 30  # what an ask is expected to take until the asks of the run say otherwise
+
+
+class _Timed:
+    """The Genie space, with the time every ask took on the run's clock: the run does not start an ask that would end after its time cap."""
+
+    def __init__(self, api, clock):
+        self.api, self.clock, self.took = api, clock, []
+
+    def ask(self, content):
+        t = self.clock()
+        try:
+            return self.api.ask(content)
+        finally:
+            self.took.append(self.clock() - t)
+
+    def expected(self):
+        """The seconds the next ask is expected to take: the mean of the asks so far, at least MIN_ASK_S."""
+        return max(MIN_ASK_S, sum(self.took) / len(self.took)) if self.took else MIN_ASK_S
+
+
 def run_recommends(w, cfg, steps=None, api=None, store=None, sleep=time.sleep, pause_s=PAUSE_S, now=lambda: datetime.now(timezone.utc), config=None, max_calls=MAX_CALLS, max_seconds=MAX_SECONDS, clock=time.monotonic):
     """The pre-show rows of Genie recommends: one per step, then a summary. It never raises and never returns a red row.
 
@@ -1460,11 +1481,13 @@ def run_recommends(w, cfg, steps=None, api=None, store=None, sleep=time.sleep, p
     store = store or FileStore()
     path = recommends_path(cfg)
     rows, entries, asks, seconds = [], {}, 0, 0.0
+    raw_api = api
     try:
         space_id = cfg.get("genie_space_id") or ""
         if api is None:
             space_id = find_space_id(w, cfg)
             api = RestGenie(w, space_id, sleep=sleep)
+        raw_api, api = api, _Timed(api, clock)
         started = []
 
         def pace():
@@ -1476,9 +1499,13 @@ def run_recommends(w, cfg, steps=None, api=None, store=None, sleep=time.sleep, p
         earlier = old.get("steps", {}) if isinstance(old, dict) and old.get("version") == VERSION and old.get("space_id") == space_id else {}
         results, states = [], {}
         t0, calls_left = clock(), max_calls
+
+        def out_of_cap():
+            return clock() - t0 + api.expected() >= max_seconds  # the next ask would end after the cap
+
         for i, sid in enumerate(steps):
             try:
-                if calls_left <= 0 or clock() - t0 >= max_seconds:
+                if calls_left <= 0 or out_of_cap():
                     entry, error, n, secs = None, BUDGET_SPENT, 0, 0.0
                 else:
                     # each step gets an equal share of the asks and of the time that are left, so a slow step cannot starve the ones after it
@@ -1496,7 +1523,7 @@ def run_recommends(w, cfg, steps=None, api=None, store=None, sleep=time.sleep, p
                         pace=pace,
                         now=now,
                         max_calls=share,
-                        out_of_time=lambda started_at=started_at, seconds_share=seconds_share: clock() - t0 >= max_seconds or clock() - started_at >= seconds_share,
+                        out_of_time=lambda started_at=started_at, seconds_share=seconds_share: out_of_cap() or clock() - started_at >= seconds_share,
                         prev=earlier.get(sid) if isinstance(earlier.get(sid), dict) else None,
                         state_out=states[sid],
                     )
@@ -1511,10 +1538,10 @@ def run_recommends(w, cfg, steps=None, api=None, store=None, sleep=time.sleep, p
             entry = entries.get(sid)
             if not entry or not states.get(sid, {}).get("left"):
                 continue
-            if calls_left <= 0 or clock() - t0 >= max_seconds:
+            if calls_left <= 0 or out_of_cap():
                 break
             try:
-                n, secs = resume_step(api, config[sid], entry, states[sid], pace, calls_left, lambda: clock() - t0 >= max_seconds)
+                n, secs = resume_step(api, config[sid], entry, states[sid], pace, calls_left, out_of_cap)
             except Exception:  # noqa: BLE001 - the first pass stands
                 continue
             asks, seconds, calls_left = asks + n, seconds + secs, calls_left - n
@@ -1533,6 +1560,6 @@ def run_recommends(w, cfg, steps=None, api=None, store=None, sleep=time.sleep, p
         why = f"the space could not be asked: {_err(exc)}"
         rows = [Check(f"genie_recommends {sid}", "warn", why) for sid in steps] + [Check("genie_recommends", "warn", f"nothing written: {why}")]
     finally:
-        if api is not None and not cfg.get("genie_keep_conversations"):
-            api.cleanup()  # best effort: only the conversations the api made
+        if raw_api is not None and not cfg.get("genie_keep_conversations"):
+            raw_api.cleanup()  # best effort: only the conversations the api made
     return rows

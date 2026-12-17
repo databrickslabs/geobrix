@@ -1065,12 +1065,13 @@ def test_the_whole_run_may_take_ten_minutes():
 
 
 def test_a_slow_step_cannot_take_the_time_of_the_steps_after_it():
-    # every ask takes 130 s of a 600 s run over five steps: a step's share of the time left is about 120 s, so each step gets its first ask and none gets three
+    # every ask takes 130 s of a 600 s run over five steps: a step's share of the time left is about 120 s, so each step gets its first ask and none gets two; the fifth
+    # ask would end at 650 s, after the cap, so it is not started and the last step says the budget is spent
     rows, api, now = _timed_run(130, steps=list(gr.RECOMMEND_STEPS))
     per_step = Counter(PROMPTS[c] for c in api.asked if c in PROMPTS)
-    assert set(per_step) == set(gr.RECOMMEND_STEPS), per_step
-    assert max(per_step.values()) == 1, per_step
-    assert not any("budget" in r.detail for r in rows if r.name != "genie_recommends")  # no step was told the budget was spent
+    assert set(per_step) == set(gr.RECOMMEND_STEPS) - {"ras-micro"} and max(per_step.values()) == 1, per_step
+    assert now[0] <= 600
+    assert [r.detail for r in rows if r.name == "genie_recommends ras-micro"][0].startswith("the pre-show's budget is spent")
 
 
 def test_the_time_a_step_does_not_use_goes_to_the_steps_after_it():
@@ -1266,6 +1267,13 @@ def test_the_second_pass_stays_inside_the_time_cap():
     api = TimedGenie({"reg-zoom": [qs], "tel-replay": [[]]}, {**ANSWERS, **{q: "agent-genie_A_1" for q in qs}}, now, 100)
     gr.run_recommends(None, CFG, steps=["reg-zoom", "tel-replay"], api=api, store=MemStore(), sleep=lambda s: None, now=NOW, clock=lambda: now[0], max_calls=10, max_seconds=450)
     assert len(api.asked) <= 5 and now[0] <= 600
+
+
+def test_no_ask_is_started_that_would_end_after_the_time_cap_at_the_pace_of_the_asks_so_far():
+    # every ask takes 100 s of the fake clock: the run stops at 400 s of 450, where the next ask would end at 500; the second pass obeys the same cap
+    for steps in (list(gr.RECOMMEND_STEPS), ["reg-zoom", "tel-replay"]):
+        rows, api, now = _timed_run(100, steps=steps, max_seconds=450)
+        assert now[0] <= 450 and len(api.asked) >= 3, (steps, now[0])
 
 
 def test_the_line_of_a_step_counts_what_was_dropped_and_why():

@@ -8,12 +8,15 @@ import { placesNote, type Bounds } from "../map/answerPlaces";
 import { answerStore } from "../map/answerStore";
 import { LAYER_LABELS } from "../map/layers";
 import { askGenie, waitingNote } from "../queries/genie";
+import { recording } from "../recording";
 import { useQuery } from "../queries/useQuery";
 import { useScale } from "../scale/context";
 import { hasScaleTier } from "../scale/model";
 import type { AgentQuestion } from "../shell/types";
 import type { OnMap, SortedAnswer } from "./answerOnMap";
 import { genieDock, OPEN_ON } from "./genieDockStore";
+import { askedElsewhere, mapAreaNote } from "./mapArea";
+import { AllDataTag, ALL_DATA_TIP, ScopeSwitch } from "./ScopeSwitch";
 import { RESET_TIP } from "../map/mapReset";
 import { RecommendsPanel, SuggestionsPanel } from "./Ideas";
 import { freshPrompts, steerOf, useRecommends, type RecommendsState } from "./recommends";
@@ -92,6 +95,9 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
   const s = useSyncExternalStore(genieDock.subscribe, genieDock.get);
   const shown = useSyncExternalStore(answerStore.subscribe, answerStore.get);
   const { phase, answer, error } = s;
+  // Recorded mode asks across all data (a recording is matched on the question alone), so the switch is held off there.
+  const recordedMode = useSyncExternalStore(recording.subscribe, recording.get).mode === "recorded";
+  const here = s.scope === "here" && !recordedMode;
   const waited = useWaited(phase === "asking" ? s.askedAt : null);
   const freshWaited = useWaited(s.fresh.phase === "asking" ? s.fresh.askedAt : null);
   // One ask at a time: a question and an ask for ideas are not out together.
@@ -114,7 +120,14 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
     genieDock.focusTaken();
   }, [s.wantFocus]);
   // One question at a time. A follow-up continues the conversation of the question before it; any other question opens a new one.
-  const submit = (text = question, follows?: string) => void genieDock.ask(text, { follows, all, stepId, bounds: viewBounds?.() ?? undefined, ask });
+  // With the switch on, a question that is not a checked one carries the note on the map area in view (the box less the open dock, and the layers on the map).
+  // A checked question (a chip, a vetted recommend, or a box left as one of them) goes as it was checked, across all data.
+  const checkedTexts = new Set([...all.map((q) => q.text), ...(recommends.data?.vetted ?? []).map((v) => v.question)]);
+  const noteFor = (text: string, box: Bounds | null): string | undefined => (here && box && !checkedTexts.has(text.trim()) ? mapAreaNote({ bounds: box, layers: layers ?? [] }) : undefined);
+  const submit = (text = question, follows?: string) => {
+    const bounds = viewBounds?.() ?? undefined;
+    void genieDock.ask(text, { follows, all, stepId, bounds, note: noteFor(text, bounds ?? null), ask });
+  };
   const ask1 = (q: AgentQuestion) => submit(q.text, q.follows);
   // Fresh ideas are asked with the words the pre-show used for this step where it did, else the legend's titles of the layers drawn; see freshPrompts for the asks that follow.
   const step = acts.flatMap((a) => a.steps).find((x) => x.id === stepId);
@@ -132,16 +145,21 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
   const recommendsShown: RecommendsState = recommends.status === "ready" ? { status: "ready", data: { ...recommends.data, vetted: shownOnly(recommends.data.vetted, (v) => v.question).filter((v) => fitsMap(v.question)) } } : recommends;
   // What the dock offers on this step: a fresh idea that repeats a chip, a vetted recommend or the follow-up is not shown (same words and tags as the vetting).
   const offered: Offered = { texts: [...chips.map((q) => q.text), ...(recommendsShown.data?.vetted ?? []).map((v) => v.question), ...(followup ? [followupPrompt] : [])], chips, figures: figureTable };
-  const askFresh = () => void genieDock.askFresh(stepId, prompts, ask, (q) => {
-    const fitted = fitQuestion(q, { layers: layers ?? [], lease: stepLease, full: stepId === OPEN_ON });
-    return fitted !== null && repeatsOffered(fitted, offered) === null ? fitted : null;
-  }, mapKey);
+  const askFresh = () => {
+    const box = viewBounds?.() ?? null;
+    void genieDock.askFresh(stepId, prompts, ask, (q) => {
+      const fitted = fitQuestion(q, { layers: layers ?? [], lease: stepLease, full: stepId === OPEN_ON });
+      return fitted !== null && repeatsOffered(fitted, offered) === null ? fitted : null;
+    }, mapKey, here && box ? mapAreaNote({ bounds: box, layers: layers ?? [] }) : undefined);
+  };
   const freshShown = { ...s.fresh, questions: s.fresh.stepId === stepId ? shownOnly(s.fresh.questions, (q) => q) : [] };
   const suggestions = suggestQuestions(all, { layers: layers ?? [], restrict, answers, scale: scaleTier, gauges, opener: s.opener, conversation: !!s.conversationId, recorded, general: explainers["agent-genie"]?.general });
   // A box nobody has touched (no draft: nothing typed, no question asked or recalled) shows the start as it is known now: on the Genie step q12 once the scale tier is known and q3 without it,
   // on any other map the top of the Suggestions (nothing, where none fits). A draft is the presenter's or the conversation's, and no step change replaces it.
   const question = s.draft ?? (stepId === OPEN_ON ? startQuestion(all, explainers["agent-genie"]?.start, scaleTier) : (suggestions.items[0]?.question.text ?? ""));
   // The answers before the one in view, newest first: a click shows one again from memory. The one in view is offered too once it has places the map no longer shows (a Clear, the layer's x).
+  // An answer asked for a map area is for an earlier one once the step has changed or the view has moved well away (the box is read each render; the camera re-renders the dock).
+  const earlierArea = phase === "done" && !!s.question && askedElsewhere(s.askedOn, stepId, viewBounds?.() ?? null);
   const earlier = s.history.map((h, i) => ({ h, i })).filter(({ h }) => h.answer !== s.answer || (s.sorted !== null && !mine));
 
   return (
@@ -155,8 +173,8 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
           <button type="button" className="btn agent-ideas-btn" data-ideas-btn="genie" aria-pressed={s.ideas === "genie"} data-tip={"Genie recommends\nQuestions the Genie Agent suggests for this map"} onClick={() => genieDock.toggleIdeas("genie")}>
             <span aria-hidden="true">✦</span> Genie recommends
           </button>
-          {s.ideas === "suggest" && <SuggestionsPanel list={suggestions} busy={busy} onAsk={ask1} onRecommends={() => genieDock.showIdeas("genie")} onFresh={() => (genieDock.showIdeas("genie"), askFresh())} />}
-          {s.ideas === "genie" && <RecommendsPanel recommends={recommendsShown} fresh={freshShown} rawFresh={s.fresh.stepId === stepId ? s.fresh.questions.length : 0} askAbout={prompts[0]} stepId={stepId} waited={freshWaited} busy={busy} fallback={suggestions} changed={changed} mapKey={mapKey} onAsk={(text) => submit(text)} onAskQuestion={ask1} onFresh={askFresh} />}
+          {s.ideas === "suggest" && <SuggestionsPanel list={suggestions} busy={busy} allData={here} onAsk={ask1} onRecommends={() => genieDock.showIdeas("genie")} onFresh={() => (genieDock.showIdeas("genie"), askFresh())} />}
+          {s.ideas === "genie" && <RecommendsPanel recommends={recommendsShown} allData={here} fresh={freshShown} rawFresh={s.fresh.stepId === stepId ? s.fresh.questions.length : 0} askAbout={prompts[0]} stepId={stepId} waited={freshWaited} busy={busy} fallback={suggestions} changed={changed} mapKey={mapKey} onAsk={(text) => submit(text)} onAskQuestion={ask1} onFresh={askFresh} />}
           {chips.map((q) => {
             const noGauges = lacksGauges(q, gauges);
             const off = busy || noGauges || (q.follows !== undefined && !(s.opener === q.follows && s.conversationId));
@@ -164,7 +182,7 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
             const needs = q.follows && off && phase !== "asking" ? `Ask "${parent?.label}" first: this continues its conversation. ` : "";
             const time = q.slow ? ` · ${q.typical.replace(/^about /, "~")}` : "";
             const live = q.needs === "gauges" ? " live gauges" : "";
-            const tip = `${q.text}\n${needs}${noGauges ? `${NEEDS_GAUGES_TIP}. ` : ""}About ${q.typical.replace(/^about /, "")}.`;
+            const tip = `${q.text}\n${needs}${noGauges ? `${NEEDS_GAUGES_TIP}. ` : ""}About ${q.typical.replace(/^about /, "")}.${here ? ` ${ALL_DATA_TIP}` : ""}`;
             return (
               <button key={q.id} type="button" className={`chip agent-q${q.follows ? " is-followup" : ""}`} data-question={q.id} data-slow={q.slow ? "1" : undefined} data-tip={tip} aria-label={`${q.label}${time}${live}: ${q.text}`} disabled={off} onClick={() => ask1(q)}>
                 {q.label}
@@ -175,6 +193,7 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
                     <span className="agent-q-live">live gauges</span>
                   </>
                 )}
+                {here && <AllDataTag />}
               </button>
             );
           })}
@@ -189,6 +208,7 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
           <button type="button" className="btn btn-primary" disabled={busy || !question.trim()} onClick={() => submit()}>
             {phase === "asking" ? "Asking…" : "Ask"}
           </button>
+          <ScopeSwitch scope={s.scope} recorded={recordedMode} onChange={(scope) => genieDock.setScope(scope)} />
           {table && (
             <button type="button" className="btn agent-table-toggle" aria-pressed={tableShown} data-tip={tableShown ? "Hide table\nThe map gets the room" : "Show table\nThe rows of the answer"} onClick={() => setTableShown((t) => !t)}>
               {tableShown ? "Hide table" : "Show table"}
@@ -220,6 +240,14 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
           </p>
         )}
         {answer && !answer.error && !noQuery && answer.text && <p className="agent-text">{boldParts(answer.text)}</p>}
+        {earlierArea && (
+          <p className="engine-note agent-earlier-area" data-earlier-area="1">
+            Asked for an earlier map area ·{" "}
+            <button type="button" className="btn agent-fresh-btn" disabled={busy} data-tip={"Ask again here\nAsks the same question for the map area in view"} onClick={() => submit(s.question ?? "", undefined)}>
+              Ask again here
+            </button>
+          </p>
+        )}
       </div>
       <div className="card agent-result" aria-live="polite">
         {table ? (

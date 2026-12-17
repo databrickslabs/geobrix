@@ -11,6 +11,7 @@ import type { AgentQuestion } from "../shell/types";
 import { cleanQuestion } from "./aliases";
 import { answerLayers, sortAnswer, type SortedAnswer } from "./answerOnMap";
 import { subjectsIn } from "./fit";
+import type { AskedOn } from "./mapArea";
 
 /** The step that opens the dock: the Agent topic's Genie step. Every other step opens it minimized. */
 export const OPEN_ON = "agent-genie";
@@ -39,11 +40,10 @@ export interface FreshIdeas {
 
 const NO_FRESH: FreshIdeas = { stepId: null, key: null, phase: "idle", askedAt: null, status: null, questions: [] };
 
-/** Where a question was asked: the step and the view's bounds (room for "Asked on <step> · Ask again here"). */
-export interface AskedOn {
-  stepId: string;
-  bounds?: Bounds;
-}
+export type { AskedOn };
+
+/** What a typed question is asked about: the map area in view (the default), or all data. */
+export type AskScope = "here" | "all";
 
 export interface HeldAnswer {
   question: string;
@@ -72,6 +72,10 @@ export interface DockState {
   error: string | null;
   conversationId: string | null;
   opener: string | null;
+  /** The switch beside Ask: a typed question is asked for the map area in view, or across all data. */
+  scope: AskScope;
+  /** Where the answer in view was asked (a recall shows where that one was): the dock says so when the view has moved away from it. */
+  askedOn: AskedOn | null;
   /** The last answers, newest first, at most HISTORY_MAX. */
   history: HeldAnswer[];
   /** The list of ideas open over the chips (it closes when a question is asked). */
@@ -79,7 +83,7 @@ export interface DockState {
   fresh: FreshIdeas;
 }
 
-const START: DockState = { override: null, wantFocus: false, draft: null, phase: "idle", status: null, askedAt: null, question: null, answer: null, sorted: null, error: null, conversationId: null, opener: null, history: [], ideas: null, fresh: NO_FRESH };
+const START: DockState = { override: null, wantFocus: false, draft: null, phase: "idle", status: null, askedAt: null, question: null, answer: null, sorted: null, error: null, conversationId: null, opener: null, scope: "here", askedOn: null, history: [], ideas: null, fresh: NO_FRESH };
 
 /** Whether the dock is open on this step: the presenter's choice for this step change, else open on the Genie step only. */
 export function isOpen(s: Pick<DockState, "override">, stepId: string, request: number): boolean {
@@ -92,6 +96,8 @@ export interface DockAskOptions {
   all: AgentQuestion[];
   stepId: string;
   bounds?: Bounds;
+  /** The note on the map area (`mapAreaNote`), sent after the question; left out for a checked question and for an ask across all data. */
+  note?: string;
   /** A seam for tests. */
   ask?: typeof askGenie;
 }
@@ -147,6 +153,10 @@ class GenieDockStore {
     this.set({ ideas: this.state.ideas === which ? null : which });
   }
 
+  setScope(scope: AskScope): void {
+    this.set({ scope });
+  }
+
   focusTaken(): void {
     if (this.state.wantFocus) this.set({ wantFocus: false });
   }
@@ -161,7 +171,7 @@ class GenieDockStore {
     const s = this.state;
     const conversationId = o.follows && s.opener === o.follows ? (s.conversationId ?? undefined) : undefined;
     const n = ++this.seq;
-    this.set({ draft: text, question: text, phase: "asking", status: null, askedAt: Date.now(), answer: null, error: null, ideas: null });
+    this.set({ draft: text, question: text, phase: "asking", status: null, askedAt: Date.now(), answer: null, askedOn: null, error: null, ideas: null });
     // The layers the question names go on the map now, so they are drawing while Genie thinks.
     layerNeeds.request({ tags: [...subjectsIn(text)] });
     // The SQL note stays with the answer on the map until a new answer replaces it: a refusal or a failure leaves both as they were.
@@ -169,7 +179,7 @@ class GenieDockStore {
       if (n === this.seq) this.set({ status });
     };
     try {
-      const a = await (o.ask ?? askGenie)(text, conversationId ? { onStatus, conversationId } : { onStatus });
+      const a = await (o.ask ?? askGenie)(text, { onStatus, ...(conversationId ? { conversationId } : {}), ...(o.note ? { note: o.note } : {}) });
       if (n !== this.seq) return;
       // A failed answer is told by its code alone, never by the error's own words.
       const failure = a.error ? (a.errorCode ? failureNote(a) : a.error) : null;
@@ -178,10 +188,12 @@ class GenieDockStore {
       const thread = conversationId
         ? { conversationId, opener: s.opener }
         : { conversationId: a.conversationId ?? null, opener: o.all.find((q) => q.text === text.trim())?.id ?? null };
-      const held: HeldAnswer = { question: text, answer: a, sorted, askedOn: { stepId: o.stepId, ...(o.bounds ? { bounds: o.bounds } : {}) }, ...thread };
+      const askedOn: AskedOn = { stepId: o.stepId, ...(o.bounds ? { bounds: o.bounds } : {}), ...(o.note ? { here: true as const } : {}) };
+      const held: HeldAnswer = { question: text, answer: a, sorted, askedOn, ...thread };
       this.set({
         answer: a,
         sorted,
+        askedOn,
         phase: "done",
         ...thread,
         history: [held, ...this.state.history].slice(0, HISTORY_MAX),
@@ -198,7 +210,7 @@ class GenieDockStore {
   }
 
   /** Asks Genie for ideas on the map in view: `prompts` are the asks in turn (the next only when Genie suggests nothing to the one before), and the suggested questions it sends back are kept for the step, in the app's names (`Lease A`, not `Lease A (hero)`). `fit` keeps one that fits the map (its time phrase fixed) and drops the rest, before the first FRESH_MAX are kept. One at a time, and not while a question is out. */
-  async askFresh(stepId: string, prompts: string | string[], ask?: typeof askGenie, fit?: (question: string) => string | null, key: string | null = null): Promise<void> {
+  async askFresh(stepId: string, prompts: string | string[], ask?: typeof askGenie, fit?: (question: string) => string | null, key: string | null = null, note?: string): Promise<void> {
     if (this.state.fresh.phase === "asking" || this.state.phase === "asking") return;
     const kept = key === null ? undefined : this.freshKept.get(`${stepId}|${key}`);
     if (kept) return this.set({ fresh: { stepId, key, phase: "done", askedAt: null, status: null, questions: kept } });
@@ -210,7 +222,7 @@ class GenieDockStore {
     let failed = false;
     try {
       for (const prompt of Array.isArray(prompts) ? prompts : [prompts]) {
-        const a = await (ask ?? askGenie)(prompt, { onStatus });
+        const a = await (ask ?? askGenie)(prompt, { onStatus, ...(note ? { note } : {}) });
         if (n !== this.freshSeq) return;
         // Genie's own words are always a refusal to suggest; only the suggested questions count. A failed ask is no ideas.
         failed = !!a.error;
@@ -231,7 +243,7 @@ class GenieDockStore {
   recall(index: number): void {
     const h = this.state.history[index];
     if (!h || this.state.phase === "asking") return;
-    this.set({ draft: h.question, question: h.question, answer: h.answer, sorted: h.sorted, error: null, status: null, phase: "done", conversationId: h.conversationId, opener: h.opener });
+    this.set({ draft: h.question, question: h.question, answer: h.answer, sorted: h.sorted, askedOn: h.askedOn, error: null, status: null, phase: "done", conversationId: h.conversationId, opener: h.opener });
     setLiveNote(GENIE_NOTES, "genie-sql", sqlNote(h.answer));
     if (h.sorted) answerStore.show(h.sorted);
     else answerStore.hide();

@@ -484,7 +484,8 @@ export function genieEvents(a: FakeGenieAnswer, o: { conversationId?: string; to
 /** The Genie plugin's route, with a canned answer to each question, streamed as server-sent events. */
 export function registerFakeGenie(app: express.Application, delayMs = 700): void {
   app.post("/api/genie/default/messages", async (req, res) => {
-    const question = String((req.body as { content?: string } | undefined)?.content ?? "");
+    // A question asked for a map area has its note after a blank line (the client joins them): the answer is for the question alone.
+    const question = String((req.body as { content?: string } | undefined)?.content ?? "").split("\n\nAnswer for this map area only")[0];
     const a = fakeGenieAnswer(question);
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache");

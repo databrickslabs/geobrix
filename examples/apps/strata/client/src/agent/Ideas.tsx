@@ -5,11 +5,14 @@ import type { AgentQuestion } from "../shell/types";
 import type { FreshIdeas } from "./genieDockStore";
 import { NONE_FIT, suggestHeader, type Suggestions } from "./questions";
 import type { RecommendsState, VettedQuestion } from "./recommends";
+import { AllDataTag, ALL_DATA_TIP } from "./ScopeSwitch";
 
 export interface SuggestionsPanelProps {
   list: Suggestions;
   /** A question is out: none can be asked. */
   busy: boolean;
+  /** The map-area switch is on: the checked questions say they are asked across all data. */
+  allData?: boolean;
   onAsk: (q: AgentQuestion) => void;
   /** Where no question fits the map: the ways on, Genie recommends and a fresh ask. */
   onRecommends?: () => void;
@@ -17,7 +20,7 @@ export interface SuggestionsPanelProps {
 }
 
 /** The items of a Suggestions list, without its frame: the panel of the Suggestions and the fallback of Genie recommends both show them. */
-function SuggestionItems({ list, busy, onAsk }: SuggestionsPanelProps) {
+function SuggestionItems({ list, busy, allData = false, onAsk }: SuggestionsPanelProps) {
   return list.items.length === 0 ? (
     <p className="engine-note" data-none-fit="1">
       {NONE_FIT}
@@ -26,9 +29,10 @@ function SuggestionItems({ list, busy, onAsk }: SuggestionsPanelProps) {
     <ul className="agent-ideas">
       {list.items.map(({ question: q }) => (
         <li key={q.id}>
-          <button type="button" className="agent-idea" data-suggest={q.id} disabled={busy} data-tip={`${q.text}\nAbout ${q.typical.replace(/^about /, "")}.`} onClick={() => onAsk(q)}>
+          <button type="button" className="agent-idea" data-suggest={q.id} disabled={busy} data-tip={`${q.text}\nAbout ${q.typical.replace(/^about /, "")}.${allData ? ` ${ALL_DATA_TIP}` : ""}`} onClick={() => onAsk(q)}>
             <span className="agent-idea-label">{q.label}</span>
             <span className="agent-idea-text">{q.text}</span>
+            {allData && <AllDataTag />}
           </button>
         </li>
       ))}
@@ -67,6 +71,8 @@ export function vettedMeta(v: Pick<VettedQuestion, "seconds" | "rows" | "draws">
 
 export interface RecommendsPanelProps {
   recommends: RecommendsState;
+  /** The map-area switch is on: the checked questions say they are asked across all data. */
+  allData?: boolean;
   fresh: FreshIdeas;
   /** How many questions Genie suggested to the last ask for ideas on this step, before the shown figures were taken out. */
   rawFresh: number;
@@ -93,7 +99,7 @@ export interface RecommendsPanelProps {
 export const MAP_CHANGED = "The map has changed — ";
 export const STALE_WORDS = "for the earlier map";
 
-export function RecommendsPanel({ recommends, fresh, rawFresh, askAbout, stepId, waited, busy, fallback, changed = false, mapKey, onAsk, onAskQuestion, onFresh }: RecommendsPanelProps) {
+export function RecommendsPanel({ recommends, allData = false, fresh, rawFresh, askAbout, stepId, waited, busy, fallback, changed = false, mapKey, onAsk, onAskQuestion, onFresh }: RecommendsPanelProps) {
   const vetted = recommends.data?.vetted ?? [];
   const mine = fresh.stepId === stepId;
   const asking = mine && fresh.phase === "asking";
@@ -115,9 +121,10 @@ export function RecommendsPanel({ recommends, fresh, rawFresh, askAbout, stepId,
           <ul className="agent-ideas" aria-label="Checked by the pre-show">
             {vetted.map((v) => (
               <li key={v.question}>
-                <button type="button" className="agent-idea" data-recommended="1" data-draws={v.draws ? "1" : "0"} disabled={busy} data-tip={`${v.question}\nChecked before the show: ${vettedMeta(v)}`} onClick={() => onAsk(v.question)}>
+                <button type="button" className="agent-idea" data-recommended="1" data-draws={v.draws ? "1" : "0"} disabled={busy} data-tip={`${v.question}\nChecked before the show: ${vettedMeta(v)}${allData ? `. ${ALL_DATA_TIP}` : ""}`} onClick={() => onAsk(v.question)}>
                   <span className="agent-idea-text agent-idea-question">{v.question}</span>
                   <span className="agent-idea-meta">{vettedMeta(v)}</span>
+                  {allData && <AllDataTag />}
                 </button>
               </li>
             ))}
@@ -172,7 +179,7 @@ export function RecommendsPanel({ recommends, fresh, rawFresh, askAbout, stepId,
         <div className="agent-ideas-fallback" data-fallback="1">
           <p className="engine-note">Genie has no checked questions for this map yet.{fallback.items.length > 0 ? " These are the curated suggestions." : ""}</p>
           {fallback.items.length > 0 && <p className="field-label agent-ideas-head">{suggestHeader(fallback)}</p>}
-          <SuggestionItems list={fallback} busy={busy} onAsk={onAskQuestion} />
+          <SuggestionItems list={fallback} busy={busy} allData={allData} onAsk={onAskQuestion} />
           {fallback.items.length === 0 && (
             <button type="button" className="chip agent-q agent-ask-about" data-ask-about="1" disabled={busy} data-tip={"Ask Genie about this map\nSends the request for ideas as a question: Genie's own words show as the answer"} onClick={() => onAsk(askAbout)}>
               Ask Genie about this map

@@ -100,7 +100,7 @@ describe("the one conversation", () => {
 });
 
 describe("the question as sent", () => {
-  test("carries only its words: the map context is room for later, and never set", async () => {
+  test("carries only its words unless a note on the map area is given; the note follows the question in the same message", async () => {
     const payloads: unknown[] = [];
     const connect: ConnectSse = async (o) => {
       payloads.push(o.payload);
@@ -108,8 +108,36 @@ describe("the question as sent", () => {
     };
     await genieDock.ask("x", { all, stepId: "reg-zoom", ask: (q, o) => askGenie(q, { ...o, connect }) });
     expect(payloads).toEqual([{ content: "x" }]);
-    await askGenie("y", { connect, context: { layers: ["wells"], bounds: [-104, 31, -103, 33] } });
-    expect(payloads[1]).toEqual({ content: "y", context: { layers: ["wells"], bounds: [-104, 31, -103, 33] } });
+    await askGenie("y", { connect, note: "Answer for this map area only: POLYGON((0 0))." });
+    expect(payloads[1]).toEqual({ content: "y\n\nAnswer for this map area only: POLYGON((0 0))." });
+    await askGenie("z", { connect, conversationId: "c9", note: "n" });
+    expect(payloads[2]).toEqual({ content: "z\n\nn", conversationId: "c9" });
+  });
+
+  test("the store hands the note to the ask, keeps the question as typed, and holds the answer for that area", async () => {
+    const seen: unknown[] = [];
+    await genieDock.ask("How many wells are there?", { all, stepId: "agent-genie", bounds: [-104, 31, -103, 32], note: "NOTE", ask: async (q, o) => (seen.push([q, o?.note]), WELLS) });
+    expect(seen).toEqual([["How many wells are there?", "NOTE"]]);
+    expect(genieDock.get().question).toBe("How many wells are there?");
+    expect(genieDock.get().askedOn).toEqual({ stepId: "agent-genie", bounds: [-104, 31, -103, 32], here: true });
+    expect(genieDock.get().history[0].askedOn).toEqual({ stepId: "agent-genie", bounds: [-104, 31, -103, 32], here: true });
+    await genieDock.ask("again", { all, stepId: "agent-genie", bounds: [-104, 31, -103, 32], ask: async (q, o) => (seen.push([q, o?.note]), WELLS) });
+    expect(seen[1]).toEqual(["again", undefined]);
+    expect(genieDock.get().askedOn).toEqual({ stepId: "agent-genie", bounds: [-104, 31, -103, 32] });
+  });
+
+  test("the switch is on by default and the store keeps it across a recall", () => {
+    expect(genieDock.get().scope).toBe("here");
+    genieDock.setScope("all");
+    expect(genieDock.get().scope).toBe("all");
+    resetAgent();
+    expect(genieDock.get().scope).toBe("here");
+  });
+
+  test("a fresh ask for ideas carries the note too", async () => {
+    const seen: unknown[] = [];
+    await genieDock.askFresh("agent-genie", "What should I ask?", async (q, o) => (seen.push([q, o?.note]), { columns: [], rows: [], suggestedQuestions: ["a?"] }), undefined, null, "NOTE");
+    expect(seen).toEqual([["What should I ask?", "NOTE"]]);
   });
 });
 

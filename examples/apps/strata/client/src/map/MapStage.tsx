@@ -11,6 +11,7 @@ import { recording } from "../recording";
 import { flyRequests } from "./flyRequests";
 import { mapReset } from "./mapReset";
 import { GenieDock } from "../agent/GenieDock";
+import { dockStrip } from "../agent/mapArea";
 import type { AnswerOnMap } from "./answerStore";
 import { fitBoundsOf } from "./answerPlaces";
 import { placesOutside, resolveOnMap, type OnMap } from "../agent/answerOnMap";
@@ -571,7 +572,7 @@ export function MapStage({ view, layers, tileSource, onTileSource, theme = "dark
       {swipe && <SwipeHandle split={split} onSplit={setSplit} older={flights.older} newer={flights.newer} />}
       {dock && (
         <AboveCards>
-          <GenieDock {...dock} layers={shownLayers} defaultLayers={defaultShown} visible={visible} onMap={answer ? onMap : null} outside={outside} onFly={frameAnswer} viewBounds={() => controller?.viewBounds?.() ?? null} />
+          <GenieDock {...dock} layers={shownLayers} defaultLayers={defaultShown} visible={visible} onMap={answer ? onMap : null} outside={outside} onFly={frameAnswer} viewBounds={() => controller?.viewBounds?.(dockStrip(host.current)) ?? null} />
         </AboveCards>
       )}
       {loadError && import.meta.env.DEV && <p className="map-error" role="alert">{loadError}</p>}

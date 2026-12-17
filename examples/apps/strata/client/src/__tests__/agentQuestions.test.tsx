@@ -281,8 +281,9 @@ describe("the chips", () => {
     expect(chip("q2")!.getAttribute("aria-label")).toBe(`${byId("q2").label}: ${byId("q2").text}`);
     expect(q10.textContent).toContain("~1.5 min");
     expect(chip("q9")!.textContent).toContain("~55 s");
-    expect(chip("q1")!.textContent).toBe(`${byId("q1").label} live gauges`);
-    expect(chip("q2")!.textContent).toBe(byId("q2").label);
+    // While the map-area switch is on (its default) a checked chip wears its "all data" tag.
+    expect(chip("q1")!.textContent).toBe(`${byId("q1").label} live gaugesall data`);
+    expect(chip("q2")!.textContent).toBe(`${byId("q2").label}all data`);
     expect(container.querySelector('[role="group"]')?.getAttribute("aria-label")).toBe("Questions to ask the Genie Agent");
   });
 

@@ -193,3 +193,13 @@
 .agent-map-changed, .agent-fresh-stale { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; }
 .agent-fresh-stale { color: var(--text); }
 .agent-ideas[data-stale="1"] { opacity: 0.75; }
+
+/* "This map area": the switch beside Ask, the tag on a checked question, and the cue on an answer asked for an earlier map area. */
+.agent-scope { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 999px; overflow: hidden; }
+.agent-scope-btn { padding: var(--space-1) var(--space-3); border: 0; background: transparent; color: var(--text-muted); font: inherit; font-size: var(--fs-1); cursor: pointer; white-space: nowrap; }
+.agent-scope-btn[aria-pressed="true"] { background: var(--panel-2); box-shadow: inset 0 0 0 1px var(--accent-text); border-radius: 999px; color: var(--text); font-weight: 600; }
+.agent-scope-btn:disabled { cursor: default; }
+.agent-scope-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.agent-q-scope { margin-left: var(--space-2); padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: 999px; font-size: var(--fs-1); color: var(--text-muted); white-space: nowrap; font-weight: 400; }
+.agent-idea .agent-q-scope { align-self: flex-start; margin-left: 0; }
+.agent-earlier-area { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; }

@@ -2,7 +2,7 @@ import { type DiagramProps, at, Legend } from "./util";
 
 const TITLE = "How the levels of detail were made";
 const DESC =
-  "One polygon with a very high vertex count is found by triage. GeoBrix subdivides it into pieces with a bounded vertex count. Native ST_SIMPLIFY then makes a coarser copy for each of four bands of zoom levels, and the highest band keeps the original. The pieces become a vector tile pyramid, written to a tile table keyed by tile id and to a single PMTiles archive.";
+  "Triage checks the largest geometry of every line and polygon layer against 50,000 vertices. Only one geometry is over it, the BLM surface of New Mexico, 229,791 vertices of the federal land layer. The other layers stay whole: the next largest are 42,387 vertices, the watersheds at 27,940, and seven more layers at 1,848 or fewer. GeoBrix subdivides the one polygon into 1,028 parts of at most 256 vertices. Native ST_SIMPLIFY then makes a coarser copy for each of four bands of zoom levels, and the highest band keeps the original. The pieces become a vector tile pyramid, written to a tile table keyed by tile id and to a single PMTiles archive.";
 
 type Pt = [number, number];
 
@@ -30,6 +30,15 @@ const BANDS: { zoom: string; pts: Pt[]; note: string }[] = [
 ];
 const CELLS = [0, 1, 2].flatMap((i) => [0, 1, 2].map((j) => ({ i, j })));
 const TINTS = ["#98c9b8", "#e8c46a", "#9fc3d6"];
+
+/** The largest geometry of each layer left whole, against the 50,000 line (Strata's registry: vertices_max per asset). */
+const LEFT_WHOLE: { name: string; value: string; n: number }[] = [
+  { name: "Federal land, NM · the other 64", value: "42,387", n: 42387 },
+  { name: "Watershed boundaries", value: "27,940", n: 27940 },
+  { name: "7 other layers, each", value: "≤ 1,848", n: 1848 },
+];
+/** Drawing units per vertex: the 50,000 line sits 360 units right of the bars' start. */
+const BAR = 360 / 50000;
 
 const LEGEND = [
   { cls: "sw-lilac", text: "the polygon" },
@@ -77,30 +86,44 @@ export function Lod({ reveal }: DiagramProps) {
         <rect width="1240" height="520" fill="url(#gratLod)" opacity=".45" />
         <rect width="1240" height="520" fill="url(#gLod)" />
 
-        {/* stage 0: the polygon and its triage */}
+        {/* stage 0: the polygon, and the triage of every layer */}
         <g className="reveal r1">
           <text data-keep="1" x="40" y="52" fontSize="14" fill="#86999f" letterSpacing="1.6">1 · TRIAGE</text>
-          <g transform="translate(180,236)">
-            <polygon points={poly(FULL)} fill="rgba(200,182,226,.10)" stroke="#c8b6e2" strokeWidth="1.4" strokeLinejoin="round" />
+          <g transform="translate(180,150) scale(.6)">
+            <polygon points={poly(FULL)} fill="rgba(200,182,226,.10)" stroke="#c8b6e2" strokeWidth="2.2" strokeLinejoin="round" />
             <g fill="#c8b6e2" opacity=".85">
               {FULL.map(([x, y], i) => (
-                <circle key={i} cx={x} cy={y} r="1.7" />
+                <circle key={i} cx={x} cy={y} r="2.8" />
               ))}
             </g>
           </g>
-          <text data-keep="1" x="180" y="378" fontSize="16.5" fontWeight="700" fill="#f9f7f4" textAnchor="middle">One polygon, every vertex</text>
-          <text data-keep="1" x="180" y="396" fontSize="13.5" fill="#a7b6ba" textAnchor="middle">the registry counts vertices per asset</text>
-          <rect x="70" y="414" width="220" height="24" rx="12" fill="#0f1e24" stroke="#c8b6e2" strokeOpacity=".7" />
-          <text data-keep="1" x="180" y="430" fontSize="13.5" fill="#cfe0e6" textAnchor="middle">over the threshold → subdivide</text>
+          <text data-keep="1" x="180" y="244" fontSize="16.5" fontWeight="700" fill="#f9f7f4" textAnchor="middle">One polygon, every vertex</text>
+          <text data-keep="1" x="180" y="264" fontSize="13.5" fill="#a7b6ba" textAnchor="middle">the registry counts vertices per asset</text>
+          <rect x="70" y="276" width="220" height="24" rx="12" fill="#0f1e24" stroke="#c8b6e2" strokeOpacity=".7" />
+          <text data-keep="1" x="180" y="292" fontSize="13.5" fill="#cfe0e6" textAnchor="middle">over the threshold → subdivide</text>
+
+          <g className="node" data-target="per-dataset">
+            <rect x="30" y="326" width="700" height="122" rx="14" fill="url(#tileLod)" stroke="#c8b6e2" strokeOpacity=".6" strokeWidth="1.4" filter="url(#shdLod)" />
+            <text data-keep="1" x="56" y="352" fontSize="14" fill="#86999f" letterSpacing="1.6">LEFT WHOLE · LARGEST GEOMETRY OF EACH LAYER</text>
+            <text data-keep="1" x="716" y="352" fontSize="14" fill="#ff8a73" textAnchor="end">50,000 line</text>
+            {LEFT_WHOLE.map((r, i) => (
+              <g key={r.name}>
+                <text data-keep="1" x="56" y={380 + i * 24} fontSize="14" fill="#cfe0e6">{r.name}</text>
+                <text data-keep="1" x="320" y={380 + i * 24} fontSize="14" fontWeight="700" fill="#f9f7f4" textAnchor="end">{r.value}</text>
+                <rect x="334" y={369 + i * 24} width={Math.max(3, r.n * BAR)} height="12" rx="3" fill="#98c9b8" fillOpacity=".55" stroke="#98c9b8" strokeWidth="1" />
+              </g>
+            ))}
+            <path d={`M${334 + 50000 * BAR},360 V436`} stroke="#ff8a73" strokeWidth="1.8" strokeDasharray="5 4" fill="none" />
+          </g>
         </g>
 
         {/* stage 1: subdivide */}
         <g className={at(reveal, 1)}>
-          <path id="pLodA" className="draw" pathLength="1" d="M310,236 C 336,224 364,248 392,236" fill="none" stroke="url(#flowLod)" strokeWidth="5" strokeLinecap="round" />
+          <path id="pLodA" className="draw" pathLength="1" d="M310,150 C 336,138 364,162 392,150" fill="none" stroke="url(#flowLod)" strokeWidth="5" strokeLinecap="round" />
         </g>
         <g className={at(reveal, 1, "reveal r1")}>
           <text data-keep="1" x="420" y="52" fontSize="14" fill="#86999f" letterSpacing="1.6">2 · SUBDIVIDE</text>
-          <g transform="translate(540,236) scale(.9)">
+          <g transform="translate(540,150) scale(.54)">
             <g clipPath="url(#clipLodShape)">
               {CELLS.map(({ i, j }) => (
                 <rect key={`${i}${j}`} x={-120 + i * 80} y={-120 + j * 80} width="80" height="80" fill={TINTS[(i + j) % 3]} fillOpacity=".32" stroke="#2b4650" strokeWidth="2" />
@@ -108,19 +131,24 @@ export function Lod({ reveal }: DiagramProps) {
             </g>
             <polygon points={poly(FULL)} fill="none" stroke="#98c9b8" strokeWidth="1.2" strokeLinejoin="round" />
           </g>
-          <g className="node">
-            <rect className="box" x="430" y="352" width="220" height="64" rx="12" fill="url(#tileLod)" stroke="#98c9b8" strokeWidth="1.5" filter="url(#shdLod)" />
+          <g className="node" data-target="subdivide-gain">
+            <rect className="box" x="430" y="232" width="220" height="74" rx="12" fill="url(#tileLod)" stroke="#98c9b8" strokeWidth="1.5" filter="url(#shdLod)" />
             <g className="mono">
-              <text data-keep="1" x="446" y="376" fontSize="15.5" fontWeight="700" fill="#f9f7f4">gbx_st_subdivide</text>
+              <text data-keep="1" x="446" y="256" fontSize="15.5" fontWeight="700" fill="#f9f7f4">gbx_st_subdivide</text>
             </g>
-            <text x="446" y="395" fontSize="13.5" fill="#a7b6ba">pieces with a bounded vertex count</text>
-            <text data-keep="1" x="446" y="408" fontSize="13" fill="#86999f">where the product stops</text>
+            <text x="446" y="277" fontSize="13.5" fill="#a7b6ba">parts with a vertex cap</text>
+            <text data-keep="1" x="446" y="296" fontSize="13" fill="#86999f">where the product stops</text>
+          </g>
+          <g className="node" data-target="why-numbers">
+            <rect className="box" x="30" y="456" width="700" height="52" rx="14" fill="url(#tileLod)" stroke="#98c9b8" strokeWidth="1.5" filter="url(#shdLod)" />
+            <text data-keep="1" x="56" y="478" fontSize="14.5" fontWeight="700" fill="#f9f7f4">Subdivided · Federal land, New Mexico (PAD-US)</text>
+            <text data-keep="1" x="56" y="498" fontSize="14" fill="#cfe0e6">1 of 65 geometries · 229,791 vertices → 1,028 parts ≤ 256</text>
           </g>
         </g>
 
         {/* stage 2: levels of detail, then the pyramid */}
         <g className={at(reveal, 2)}>
-          <path id="pLodB" className="draw" pathLength="1" d="M662,236 C 686,224 708,248 732,236" fill="none" stroke="url(#flowLod)" strokeWidth="5" strokeLinecap="round" />
+          <path id="pLodB" className="draw" pathLength="1" d="M662,150 C 686,138 708,162 732,150" fill="none" stroke="url(#flowLod)" strokeWidth="5" strokeLinecap="round" />
         </g>
         <g className={at(reveal, 2, "reveal r1")}>
           <text data-keep="1" x="760" y="52" fontSize="14" fill="#86999f" letterSpacing="1.6">3 · ONE COPY PER BAND OF ZOOMS</text>
@@ -135,7 +163,7 @@ export function Lod({ reveal }: DiagramProps) {
                 </g>
               )}
               <text data-keep="1" y="62" fontSize="15.5" fontWeight="700" fill="#f9f7f4" textAnchor="middle">{b.zoom}</text>
-              <text y="78" fontSize="13" fill="#a7b6ba" textAnchor="middle">{b.note}</text>
+              <text y="82" fontSize="13" fill="#a7b6ba" textAnchor="middle">{b.note}</text>
             </g>
           ))}
           <g className="mono">
@@ -152,20 +180,20 @@ export function Lod({ reveal }: DiagramProps) {
           </g>
           <path d="M860,352 V374 M1060,352 V374" stroke="#a7b6ba" strokeWidth="1.6" fill="none" />
           <g className="node">
-            <rect className="box" x="760" y="378" width="196" height="64" rx="12" fill="url(#tileLod)" stroke="#98c9b8" strokeWidth="1.5" filter="url(#shdLod)" />
+            <rect className="box" x="760" y="378" width="196" height="76" rx="12" fill="url(#tileLod)" stroke="#98c9b8" strokeWidth="1.5" filter="url(#shdLod)" />
             <g className="mono">
-              <text data-keep="1" x="776" y="402" fontSize="14.5" fontWeight="700" fill="#f9f7f4">gbx_tiles_write</text>
+              <text data-keep="1" x="776" y="401" fontSize="14.5" fontWeight="700" fill="#f9f7f4">gbx_tiles_write</text>
             </g>
-            <text data-keep="1" x="776" y="420" fontSize="13.5" fill="#a7b6ba">a tile table, keyed by tile_id</text>
-            <text x="776" y="434" fontSize="13" fill="#86999f">served by any engine</text>
+            <text data-keep="1" x="776" y="421" fontSize="13.5" fill="#a7b6ba">a tile table, keyed by tile_id</text>
+            <text x="776" y="441" fontSize="13" fill="#86999f">served by any engine</text>
           </g>
           <g className="node">
-            <rect className="box" x="964" y="378" width="196" height="64" rx="12" fill="url(#tileLod)" stroke="#98c9b8" strokeWidth="1.5" filter="url(#shdLod)" />
+            <rect className="box" x="964" y="378" width="196" height="76" rx="12" fill="url(#tileLod)" stroke="#98c9b8" strokeWidth="1.5" filter="url(#shdLod)" />
             <g className="mono">
-              <text data-keep="1" x="980" y="402" fontSize="14.5" fontWeight="700" fill="#f9f7f4">gbx_tiles_to_pmtiles</text>
+              <text data-keep="1" x="980" y="401" fontSize="14.5" fontWeight="700" fill="#f9f7f4">gbx_tiles_to_pmtiles</text>
             </g>
-            <text data-keep="1" x="980" y="420" fontSize="13.5" fill="#a7b6ba">one archive on a Volume</text>
-            <text x="980" y="434" fontSize="13" fill="#86999f">range reads, no server</text>
+            <text data-keep="1" x="980" y="421" fontSize="13.5" fill="#a7b6ba">one archive on a Volume</text>
+            <text x="980" y="441" fontSize="13" fill="#86999f">range reads, no server</text>
           </g>
         </g>
 
@@ -178,9 +206,8 @@ export function Lod({ reveal }: DiagramProps) {
           </circle>
         </g>
 
-        <text x="620" y="490" fontSize="16.5" fill="#a7b6ba" textAnchor="middle">
-          Few vertices where you are zoomed out · <tspan fill="#ff8a73" fontWeight="600">full detail where you are close</tspan>
-        </text>
+        <text x="960" y="486" fontSize="16.5" fill="#a7b6ba" textAnchor="middle">Few vertices where you are zoomed out</text>
+        <text x="960" y="508" fontSize="16.5" fontWeight="600" fill="#ff8a73" textAnchor="middle">full detail where you are close</text>
       </svg>
       <Legend items={LEGEND} />
     </>

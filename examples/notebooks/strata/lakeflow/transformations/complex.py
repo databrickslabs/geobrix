@@ -23,9 +23,33 @@ from pyspark.sql import Column
 from pyspark.sql import functions as F
 from pyspark.sql.types import DoubleType
 
-COMPLEX_VERTICES = 50_000  # a geometry with more vertices than this is a complex polygon
+# Triage, layer by layer: the largest geometry of each layer
+# in vertices (dev run of 2026-12-15).
+#   Federal land, New Mexico     229,791  the BLM surface
+#                                 42,387  the other 64 of 65
+#   Watershed boundaries           27,940
+#   Federal land, Texas             1,848
+#   Roads, rails and waterways      1,734
+#   New Mexico state trust land       317
+#   Natural gas pipelines             311
+#   School Fund minerals, Texas       123
+#   School Fund land, Texas            46
+#   University Lands sections          11
+# Only the BLM surface is over the line below: 1,028 parts of at
+# most 256 vertices, which give 113,024 H3 chips. The choices are
+# global constants; none was tuned per dataset.
+COMPLEX_VERTICES = 50_000  # more vertices than this: a complex polygon
+# 50,000 sits between the largest geometry left whole (42,387)
+# and the BLM surface (229,791), so one geometry is cut. No reason
+# for the exact value is recorded.
 PART_VERTICES = 256  # the most vertices of a part
-CHIP_RESOLUTION = 8  # the H3 resolution of the chips (cells of about 0.74 square km)
+# 256 is the default of gbx_st_subdivide, which has the contract
+# of PostGIS ST_Subdivide. No other value was swept.
+CHIP_RESOLUTION = 8  # the H3 resolution of the chips
+# Res 8 cells are about 0.74 square km. The band tolerances below
+# are half a css pixel at each band's top zoom (SIMPLIFY_PX).
+# Warehouse, one cold run: the 1,028 parts filled with H3 cells in
+# 23.4 s; the whole polygon was cancelled after more than 400 s.
 WGS84 = 4326
 
 MIN_ZOOM, MAX_ZOOM = 5, 15

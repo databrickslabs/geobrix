@@ -123,10 +123,10 @@ reg-zoom:
 
 reg-lods:
   headline: "How the *levels of detail* were made"
-  lead: Triage by vertex count, subdivide the largest polygons, simplify per zoom band, then write a tile pyramid to a table and one archive. GeoBrix adds subdivide and the tile writers.
+  lead: Triage checks the largest geometry of every layer, and only the BLM surface crossed the line. GeoBrix subdivides it, then each zoom band is simplified and written as tiles.
   hood:
     headline: "Levels of detail, built once"
-    sentence: "Triage by vertex count, subdivide giants, simplify per band, then write tiles and one archive."
+    sentence: "Triage checks every layer; only the BLM surface crossed the line, so only it was subdivided."
     side: geobrix
     icon: layers
     facts: [{ v: "316,340", l: "tiles" }, { v: "129 MB", l: "PMTiles archive" }, { v: "z5-15", l: "zoom range" }, { v: "1,333 s", l: "build time", size: "build" }]

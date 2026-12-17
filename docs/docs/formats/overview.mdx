@@ -19,6 +19,12 @@ grid cell and keeps its history. Write GeoParquet files when another system must
 [Databricks spatial types and Parquet](./spatial-types-and-parquet) lists what each Databricks runtime reads and
 writes without GeoBrix, and where GeoBrix fills the gaps.
 
+## Worked example
+
+The [Big Data Formats example](../notebooks/bigdata-formats) runs this path on Overture Maps for one metro area. It evaluates open
+GeoParquet, loads it into clustered Delta and Iceberg tables, queries it with the product's `st_*` functions and measures
+the files each query skips. It then writes GeoParquet and a tile table.
+
 :::note GDAL
 The env wheel's GDAL has no Parquet or Arrow driver, so the GeoBrix vector readers do not read GeoParquet.
 :::

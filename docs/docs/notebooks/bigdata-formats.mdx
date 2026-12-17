@@ -1,0 +1,197 @@
+---
+sidebar_position: 9
+title: Big Data Formats, from GeoParquet to Tables and Tiles
+sidebar_label: Big Data Formats
+---
+
+# Big Data Formats: from Open GeoParquet to Governed Tables and Fast Spatial Queries
+
+An end-to-end example that takes Overture Maps for the Washington, DC area from open GeoParquet to governed tables, fast spatial queries and map tiles. GeoBrix evaluates and loads the files and writes them back out. Databricks governs the tables and runs the queries with its built-in `st_*` functions. No GeoBrix function sits in the query path.
+
+The notebook uses three Overture themes for one metro box, about 23 km by 22 km:
+
+- **Buildings:** 411,034 polygons, `buildings/building`.
+- **Places:** 119,772 points, `places/place`.
+- **Neighbourhoods:** 163 polygons, `divisions/division_area`.
+
+It takes them through six steps:
+
+1. **Find and evaluate** the part files with `OvertureClient` and `gbx_geoparquet_evaluate`, before any load.
+2. **Load native** into `GEOMETRY(4326)` with `gbx_geoparquet_read`, and measure footprints in square metres on `GEOGRAPHY`.
+3. **Govern as tables.** Write Delta tables with liquid clustering on a geohash, a managed Iceberg table, and read an earlier version.
+4. **Query fast** with `st_contains`, `st_intersects`, `st_area`, `st_distance` and `st_buffer`, and measure the files that clustering lets a SQL warehouse skip.
+5. **Exchange out** as GeoParquet 1.1 and as an ArcGIS-compatible variant, with `gbx_geoparquet_write`, and read both back.
+6. **Serve tiles** from a Delta tile table with `gbx_st_asmvt_pyramid` and `gbx_tiles_write`, and look up one tile on a SQL warehouse.
+
+Overture Maps data is also in Databricks Marketplace, provided by CARTO: see the [Overture Maps listings](https://marketplace.databricks.com/?searchKey=overture&sortBy=popularity). This example starts from the published GeoParquet files on purpose, to show the GeoParquet path.
+
+![Big data formats: evaluate and load the files with GeoBrix, govern and query them with Databricks, write them out as GeoParquet and tiles with GeoBrix](../../../resources/images/diagrams/bigdata-formats/bigdata-formats.png)
+
+:::tip View on GitHub
+**[examples/notebooks/bigdata-formats](https://github.com/databrickslabs/geobrix/tree/main/examples/notebooks/bigdata-formats)** — download `01_bigdata_formats.ipynb` and import it into your Databricks workspace to run.
+:::
+
+:::info Runs on Serverless (`geobrix[vizx]`, env6 wheel)
+The notebook needs no JAR. It targets **Serverless environment 6** with the env6 wheel and `geobrix[vizx]`, plus `overturemaps` 2 or later for the download. The committed outputs are from a run on Serverless environment 6 over the metro box, which took about 10 minutes. See [Installation](../installation#env-wheel).
+:::
+
+---
+
+{/* BEGIN GENERATED what-this-shows: edit the notebooks, then run gbx:sage:gen */}
+## What this shows
+
+### Capabilities
+
+- [GeoParquet, Databricks spatial types and Delta, Iceberg and Parquet tables](../readers/geoparquet): 3 Python helpers.
+- [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](../api/vizx): 3 Python helpers.
+- [Vector tiles, PMTiles and tile tables](../api/pmtiles-functions): 1 function, 1 Python helper.
+- [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](../api/stac): 1 Python helper.
+
+### Functions called
+
+1 function, by SQL name. The Python API drops the `gbx_` prefix.
+
+`gbx_st_asmvt_pyramid`
+
+Python helpers: `geoparquet.gbx_geoparquet_evaluate`, `geoparquet.gbx_geoparquet_read`, `geoparquet.gbx_geoparquet_write`, `sample.OvertureClient`, `tiles.functions.gbx_tiles_write`, `vizx.plot_interactive`, `vizx.plot_static`, `vizx.vector_layer`.
+
+### Compute and products
+
+- Compute: Serverless environment 6, with no JAR, and a SQL warehouse for the timings.
+- Products: Unity Catalog, SQL warehouses
+
+### How to run
+
+1. Import the notebook into a Databricks workspace.
+2. Set the `catalog` and `schema` widgets to a schema you can write to.
+3. Set the `warehouse_id` widget to a SQL warehouse, to time queries and tile lookups.
+4. Run all cells from top to bottom.
+
+Tested with GeoBrix 0.6.1.
+{/* END GENERATED what-this-shows */}
+
+## Prepare the data for each kind of map
+
+The same tables feed three kinds of map. Each needs a different file or table layout. GeoBrix writes all of them. This example does the first two and points to the third.
+
+| Map need | What GeoBrix writes | In this example |
+|---|---|---|
+| Desktop GIS and other systems, such as ArcGIS | GeoParquet, with an ArcGIS-compatible variant | **Written and read back here** (step 5) |
+| App and engine serving: a SQL warehouse, Lakehouse//RT, Lakebase | Governed Delta tables, and a tile table of MVT tiles | **Written here, and served from a SQL warehouse** (step 6); the other two are linked |
+| Static web maps from files | Tiles on a Volume: PMTiles, terrain tiles, XYZ folders | **Mentioned only**: see [PMTiles](../writers/pmtiles), [terrain tiles](../writers/terrain-tiles) and [Strata](strata) |
+
+Keep a feature table for queries and joins. Write a tile table for map tiles at fixed zooms.
+
+---
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `01_bigdata_formats.ipynb` | The walk-through: evaluate, load, govern, query, exchange out, serve tiles, with a map for each step. |
+| `README.md` | Setup instructions, requirements and a summary of each step. |
+
+---
+
+## Prerequisites
+
+- **Serverless environment 6** (Python 3.12). On Databricks Runtime 19, install the same env6 wheel.
+- **GeoBrix 0.6.1.** The `%pip` cell installs the env6 wheel from the v0.6.1 GitHub release, then `overturemaps>=2,<3`. For other installs, see [Installation](../installation).
+- **A schema you can write to.** The notebook creates the schema, a Volume named `files` and six tables there.
+- **A SQL warehouse**, for the query timings and the tile lookups. Leave the `warehouse_id` widget empty to skip them.
+- **Network access** to Overture's public catalog and files, and to the Esri basemap tiles.
+
+---
+
+## What each step shows
+
+### 1. Find and evaluate
+
+`OvertureClient.discover` lists 5 part files for the newest release, 2026-12-16.0. The notebook reads their footers. The buildings file has 256 row groups, and 26 of them meet the box (525,901 of 5,028,871 rows). The places file has 512 row groups, and 12 meet it. The download takes only those rows, in about 19 seconds. `gbx_geoparquet_evaluate` reads the footers of the downloaded files. It returns the verdict `GEOBRIX` for each theme: the geometry is WKB, the CRS is `OGC:CRS84` and the `bbox` covering column is present.
+
+![The row groups of the buildings and places part files near the metro box: the download reads the green ones](../../../resources/images/screenshots/bigdata-formats/01-row-groups.png)
+
+### 2. Load native
+
+`register(spark, geometry="native")` makes every read land as `GEOMETRY(4326)`. The Overture files are already in WGS 84, so the read needs no `to_crs`. Measured on `GEOGRAPHY`, the buildings cover 67.5 km2, with a median footprint of 89 m2.
+
+![A sample of buildings, places and neighbourhood outlines after the native load](../../../resources/images/screenshots/bigdata-formats/02-loaded-themes.png)
+
+### 3. Govern as tables
+
+Each table holds a `geohash` made with `st_geohash` and four bbox columns made with `st_xmin`, `st_ymin`, `st_xmax` and `st_ymax`. The Delta tables cluster by `geohash`. The buildings table has 64 files. A managed Iceberg table of the places holds 119,772 rows. Deleting the 11,636 places with a `confidence` below 0.5 leaves 108,136, and `VERSION AS OF` still reads the 119,772 rows.
+
+Databricks documents [liquid clustering](https://docs.databricks.com/aws/en/tables/clustering) on the columns that queries filter on, and [data skipping](https://docs.databricks.com/aws/en/tables/data-skipping) from per-file minimum and maximum values. Its [H3 functions](https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-h3-geospatial-functions) page clusters on a grid cell id. This example uses the built-in `st_geohash` for the same job.
+
+![The files of the buildings table: the unsorted copy covers the whole area in every file, the clustered table one small tile per file](../../../resources/images/screenshots/bigdata-formats/03-files-clustered.png)
+
+### 4. Fast spatial queries
+
+All queries use Databricks' built-in functions. A join on `st_contains` puts 45,569 of the 108,136 places into 157 neighbourhoods in about 1 second. The Golden Triangle has the most, 9,429. A join on `st_intersects` finds the buildings that touch the five busiest neighbourhoods: Jefferson Houston alone has 5,178 buildings with 890,365 m2 of footprint. A corridor made with `st_buffer` along the National Mall holds 183 buildings.
+
+![Places per neighbourhood, from a join on st_contains](../../../resources/images/screenshots/bigdata-formats/04-places-per-neighbourhood.png)
+
+![Buildings that touch the five busiest neighbourhoods and the Mall corridor, from st_intersects](../../../resources/images/screenshots/bigdata-formats/04-buildings-intersect.png)
+
+The same area query runs on a SQL warehouse, and the query history gives its profile metrics:
+
+| Table | Query | Files read | Files pruned | MB read | Milliseconds (median of 3) |
+|---|---|---|---|---|---|
+| Unsorted copy | geometry only | 64 | 0 | 57.6 | 500 |
+| Unsorted copy | bbox columns | 64 | 0 | 57.6 | 533 |
+| Clustered by geohash | geometry only | 9 | 55 | 7.4 | 396 |
+| Clustered by geohash | bbox columns | 9 | 55 | 7.4 | 410 |
+
+All four queries return the same 3,177 buildings. Clustering cuts the files read from 64 to 9, and the data read from 57.6 MB to 7.4 MB. The elapsed time changes little at this size. A 2X-Small warehouse needs 0.4 to 0.5 seconds for either table, and a repeat run can differ by about 0.1 seconds. Delta keeps minimum and maximum statistics for the geometry column too, so the geometry-only form prunes as well as the bbox form.
+
+### 5. Exchange out
+
+`gbx_geoparquet_write` writes the buildings sorted by the geohash, with row groups of about 2 MB.
+
+| File | Rows | Part files | Size |
+|---|---|---|---|
+| GeoParquet 1.1 | 411,034 | 8 | 84.2 MB |
+| ArcGIS-compatible variant (`profile="arcgis"`) | 411,034 | 8 | 72.3 MB |
+
+The ArcGIS-compatible variant keeps within the limits ArcGIS states: one geometry column, a supported compression and no nested column, so it has no `bbox` struct. GeoBrix does not run ArcGIS here, so the notebook checks the file layout and does not claim that ArcGIS opened it. `gbx_geoparquet_evaluate(target="arcgis")` reports one finding for the standard file: its `bbox` column is nested. Both files read back with 411,034 rows, and the geometry equals the table's for all 2,047 sampled buildings.
+
+The standard file has 54 row groups in 8 files. The search box meets 6 of them, so a bbox filter reads 45,750 of the 411,034 rows and skips 48 row groups.
+
+![The row groups a bbox filter reads (green) and skips (grey) in the GeoParquet file, with the table sample and the read-back sample on top](../../../resources/images/screenshots/bigdata-formats/05-geoparquet-row-groups.png)
+
+### 6. Serve tiles from a table
+
+`gbx_st_asmvt_pyramid` cuts the buildings and the places into MVT tiles for zoom 12 to 14, as two layers of the same tiles. `gbx_tiles_write` stores them in a Delta tile table of 258 tiles, clustered by the PMTiles `tile_id`. It records the tile type, zoom range and bounds as table properties. No file is written to a Volume.
+
+A server computes the `tile_id` with `zxy_to_tileid` from the `pmtiles` package and queries by the id. On the SQL warehouse, five lookups of the busiest zoom 14 tiles took 993 to 1,792 milliseconds round trip, with a median of 1,004. The first lookup is the slowest. The busiest tile holds 1,671 buildings and 11,425 places in 1.1 MB. A lookup by `z`, `x` and `y` took 1,216 milliseconds. The table is one file at this size, so every lookup reads that file.
+
+The tile table is a governed Delta table, so a SQL warehouse, Lakehouse//RT (Public Preview) and Lakebase can all serve it. The notebook creates no Lakehouse//RT or Lakebase resource. [Strata](strata) serves one set of tables from all three. See [Tile tables](../writers/tile-tables) for the table, its properties and its lookups.
+
+![Tiles read from the table: the tiles of one zoom over the middle of the area, decoded from MVT](../../../resources/images/screenshots/bigdata-formats/06-tiles-in-view.png)
+
+---
+
+## The maps
+
+Each step ends with one small static map, and the committed outputs hold those images. A notebook map is a driver-side view. It draws at most `MAP_CAP` (5,000) features, and the tile map reads the tile rows for one view. It is not a tile server. Set `INTERACTIVE_PLOTS = True` to draw the same layers as a pan and zoom map under each static map. An app serves tiles from the table: see [Strata](strata).
+
+---
+
+## Gotchas
+
+- **`as_geography=True` keeps planar columns as `GEOMETRY`.** It applies to columns the file declares `GEOGRAPHY` or with spherical edges. Overture's geometry is planar, so convert one column with `st_geogfromwkb(st_asbinary(geometry))`.
+- **Use `overturemaps` 2 or later.** Version 1.0.x is yanked on PyPI, so `overturemaps>=1.0.2,<2` cannot be installed.
+- **The catalog lists two copies of each part file.** `discover` returns the AWS and the Azure copy. The notebook keeps the AWS one.
+- **Overture's catalog can answer 429.** The notebook waits and asks again.
+- **A small target file size.** The tables are small, so the buildings use `delta.targetFileSize = 1mb` to give clustering files to skip. A production table keeps the default.
+- **Dense places make big tiles.** Filter or cap the places for a production tile table.
+
+---
+
+## Related resources
+
+- [Parquet and GeoParquet](../formats/parquet), [GeoParquet reader](../readers/geoparquet) and [GeoParquet writer](../writers/geoparquet)
+- [Delta Lake](../formats/delta-lake) and [Iceberg](../formats/iceberg)
+- [Tile tables](../writers/tile-tables), [PMTiles writer](../writers/pmtiles) and [terrain tiles](../writers/terrain-tiles)
+- [Native spatial types](../api/native-spatial-types)
+- [Strata](strata) and the [Strata app](../examples/strata-app)

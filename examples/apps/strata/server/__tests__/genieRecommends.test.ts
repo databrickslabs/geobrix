@@ -132,6 +132,24 @@ describe("GET /api/genie/recommends", () => {
     expect(body.vetted.map((v) => v.question)[0]).toBe("Which watersheds have a falling gauge?");
   });
 
+  // The vetting keeps a history of the questions that passed, and marks the ones carried from the run before: extra fields the route does not send.
+  test("answers the same shape from a file with the vetting's history and its carried marks as from one without", async () => {
+    const withHistory = JSON.parse(JSON.stringify(FILE)) as { steps: Record<string, Record<string, unknown>> };
+    const step = withHistory.steps["reg-zoom"];
+    step.carried = 1;
+    step.carry_asked = 2;
+    step.history = [{ question: "Which owners hold the most wells?", last_passed: "2026-12-16T10:00:00Z", pass_count: 3, fails: 0, seconds: 22.4, rows: 21, draws: false, role: null }];
+    for (const v of step.vetted as Record<string, unknown>[]) Object.assign(v, { carried: true, demoted: false });
+    const plain = await app(async () => JSON.stringify(FILE));
+    const before = await (await fetch(`${plain}?step=reg-zoom`)).json();
+    await new Promise<void>((r) => (server ? server.close(() => r()) : r()));
+    const url = await app(async () => JSON.stringify(withHistory));
+    const after = (await (await fetch(`${url}?step=reg-zoom`)).json()) as { vetted: Record<string, unknown>[] };
+    expect(after).toEqual(before);
+    expect(Object.keys(after).sort()).toEqual(["area", "generatedAt", "prompt", "step", "titles", "vetted"]);
+    for (const v of after.vetted) expect(Object.keys(v).sort()).toEqual(["draws", "question", "role", "rows", "seconds"]);
+  });
+
   test("answers an empty set, with 200, for a step nobody vetted", async () => {
     const url = await app(async () => JSON.stringify(FILE));
     const res = await fetch(`${url}?step=tel-replay`);

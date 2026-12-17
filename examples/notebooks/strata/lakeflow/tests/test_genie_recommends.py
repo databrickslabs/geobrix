@@ -268,9 +268,9 @@ def test_the_first_statement_that_places_wins():
     assert gr.draws_role(fx("reg-zoom_q2")) is None and gr.draws_role(fx("agent-genie_q1")) is None
 
 
-def test_the_ones_that_draw_come_first_and_three_are_kept():
+def test_the_ones_that_draw_come_first_and_two_are_kept():
     v = [{"question": q, "draws": d} for q, d in (("a", False), ("b", True), ("c", False), ("d", True), ("e", False))]
-    assert [x["question"] for x in gr.rank(v)] == ["b", "d", "a"]
+    assert [x["question"] for x in gr.rank(v)] == ["b", "d"]
 
 
 # ------------------------------------------------------------------------------------------------------------------------- the pre-show
@@ -351,7 +351,7 @@ def test_a_step_with_questions_that_pass_is_green_with_the_count_and_the_median_
     assert (r.status, r.detail) == ("ok", "kept 1 of 3 (dropped: vague 1, answers 1); 0 draw, p50 22 s")
     assert probes.STATUS_WORD[r.status] == "green"
     entry = store.doc["steps"]["reg-zoom"]
-    assert entry["suggested"] == 3 and entry["vetted"] == [{"question": OWNERS, "seconds": 22.4, "rows": 21, "draws": False, "role": None, "demoted": False}]
+    assert entry["suggested"] == 3 and entry["vetted"] == [{"question": OWNERS, "seconds": 22.4, "rows": 21, "draws": False, "role": None, "demoted": False, "carried": False}]
     assert entry["dropped"] == [{"question": "How many new pads are near the line?", "reason": 'vague "near"'}, {"question": CLARIFY, "reason": "clarification"}]
     assert asked_questions(api) == [OWNERS, CLARIFY]  # the vague one was not asked
 
@@ -401,7 +401,7 @@ def test_the_file_has_the_schema_the_app_reads_and_the_summary_names_it():
     assert set(doc) == {"version", "generated_at", "space_id", "steps"} and doc["version"] == 1
     assert (doc["generated_at"], doc["space_id"]) == ("2026-12-16T12:00:00Z", "space1")
     e = doc["steps"]["reg-zoom"]
-    assert set(e) == {"prompt", "layers", "titles", "area", "answers", "asked_at", "suggested", "unasked", "vetted", "dropped"}
+    assert set(e) == {"prompt", "layers", "titles", "area", "answers", "asked_at", "suggested", "unasked", "vetted", "dropped", "carried", "carry_asked", "history"}
     assert e["layers"] == ["surface", "roads", "wells"] and e["asked_at"] == "2026-12-16T12:00:00Z" and e["prompt"] == api.asked[0]
     total = round(3 * 8.5 + 22.4 + 16.6)
     assert by_name(rows)["genie_recommends"] == probes.Check("genie_recommends", "ok", f"5 asks, {total} s, written to {path}", "")
@@ -611,7 +611,8 @@ def test_a_question_that_goes_beyond_the_shown_figure_is_demoted_and_ranked_last
             {"question": "plain draws", "draws": True, "demoted": False},
         ]
     )
-    assert [v["question"] for v in ranked] == ["plain draws", "plain", beyond]
+    assert [v["question"] for v in ranked] == ["plain draws", "plain"]  # the best two: the one that goes beyond the shown figure is last
+    assert [v["question"] for v in gr.rank([{"question": beyond, "draws": True, "demoted": True}, {"question": "plain draws", "draws": True, "demoted": False}])] == ["plain draws", beyond]
 
 
 def test_the_slope_card_shows_slope_acres_and_mean_slope_but_not_a_wells_on_steep_ground_count():
@@ -1008,7 +1009,7 @@ def test_a_prompt_over_120_words_leaves_out_the_last_chips_it_names_and_keeps_th
 
 def test_the_drawing_question_is_ranked_first_and_kept_when_one_passed():
     v = [{"question": q, "draws": d, "demoted": False} for q, d in (("a", False), ("b", False), ("c", True))]
-    assert [x["question"] for x in gr.rank(v)] == ["c", "a", "b"]
+    assert [x["question"] for x in gr.rank(v)] == ["c", "a"]
 
 
 def test_a_step_whose_first_two_answers_do_not_draw_asks_one_more_for_one_that_does():
@@ -1016,7 +1017,7 @@ def test_a_step_whose_first_two_answers_do_not_draw_asks_one_more_for_one_that_d
     rows, api, store = _pool_run({"ras-change": [DRAWS[:3]]}, answers=answers)
     assert asked_questions(api) == DRAWS[:3]  # two would have been enough, but none of them draws
     entry = store.doc["steps"]["ras-change"]
-    assert [v["question"] for v in entry["vetted"]] == [DRAWS[2], DRAWS[0], DRAWS[1]] and [v["draws"] for v in entry["vetted"]] == [True, False, False]
+    assert [v["question"] for v in entry["vetted"]] == [DRAWS[2], DRAWS[0]] and [v["draws"] for v in entry["vetted"]] == [True, False]
     assert "1 draw" in by_name(rows)["genie_recommends ras-change"].detail
 
 
@@ -1159,6 +1160,112 @@ def test_a_step_with_nothing_kept_on_the_gauges_says_the_dock_shows_the_curated_
     assert by_name(rows)["genie_recommends tel-replay"].detail.endswith(" The dock shows the curated gauge questions there.")
     rows, _, _ = _pool_run({"ras-change": [[OFF_B, OFF_A, REPEAT]] * 3})
     assert "curated" not in by_name(rows)["genie_recommends ras-change"].detail
+
+
+# ---------------------------------------------------------------------------------------------------------------------- accumulating across runs
+
+WELLS, PIPES_Q, NEWDRAW = "How many wells are on Lease A?", "How many pipelines are on Lease A?", "What is the total length of pipelines on Lease A?"
+BEFORE = "2026-12-15T12:00:00Z"
+
+
+def _before(question, rows=3, seconds=5.0, draws=False):
+    return {"question": question, "seconds": seconds, "rows": rows, "draws": draws, "role": "huc12" if draws else None, "demoted": False}
+
+
+def _doc(step, vetted, history=None, asked_at=BEFORE):
+    return {"version": 1, "generated_at": asked_at, "space_id": "space1", "steps": {step: {"asked_at": asked_at, "vetted": vetted, **({"history": history} if history is not None else {})}}}
+
+
+def _acc_run(doc, suggest, answers, steps, **kw):
+    store = kw.pop("store", None) or MemStore(doc)
+    api = FakeGenie(suggest, {**ANSWERS, **answers})
+    rows = gr.run_recommends(None, CFG, steps=steps, api=api, store=store, sleep=lambda s: None, now=NOW, **kw)
+    return rows, api, store
+
+
+def test_a_carried_question_is_asked_first_and_kept_when_it_still_passes_with_its_seconds_and_rows_updated():
+    doc = _doc("ras-change", [_before(WELLS)])
+    rows, api, store = _acc_run(doc, {"ras-change": [[PIPES_Q]]}, {WELLS: "reg-zoom_q2", PIPES_Q: "reg-zoom_q2_six"}, ["ras-change"])
+    assert api.asked[0] == WELLS  # before any ask for suggestions
+    entry = store.doc["steps"]["ras-change"]
+    assert [(v["question"], v["carried"]) for v in entry["vetted"]] == [(WELLS, True), (PIPES_Q, False)]
+    assert (entry["vetted"][0]["seconds"], entry["vetted"][0]["rows"]) == (22.4, 21)
+    hist = {h["question"]: h for h in entry["history"]}
+    assert hist[WELLS]["pass_count"] == 2 and hist[WELLS]["last_passed"] == "2026-12-16T12:00:00Z" and hist[PIPES_Q]["pass_count"] == 1
+    assert "1 carried" in by_name(rows)["genie_recommends ras-change"].detail
+
+
+def test_a_carried_question_that_now_fails_is_dropped_and_leaves_the_history_after_the_second_failure():
+    old = {"question": WELLS, "last_passed": BEFORE, "pass_count": 3, "fails": 0, "seconds": 5.0, "rows": 3, "draws": False, "role": None}
+    store = MemStore(_doc("ras-change", [_before(WELLS)], [old]))
+    answers = {WELLS: "agent-genie_A_1", PIPES_Q: "reg-zoom_q2"}  # a clarification now
+    _, _, store = _acc_run(None, {"ras-change": [[PIPES_Q]]}, answers, ["ras-change"], store=store)
+    entry = store.doc["steps"]["ras-change"]
+    assert [v["question"] for v in entry["vetted"]] == [PIPES_Q]
+    assert {"question": WELLS, "reason": "clarification"} in entry["dropped"]
+    assert {h["question"]: h["fails"] for h in entry["history"]}[WELLS] == 1  # one failure: still remembered
+    # the second run asks it once more, as it failed once: it fails again and leaves the history
+    _, api, store = _acc_run(None, {"ras-change": [[PIPES_Q]]}, answers, ["ras-change"], store=store)
+    assert WELLS in api.asked
+    assert WELLS not in [h["question"] for h in store.doc["steps"]["ras-change"]["history"]]
+
+
+def test_a_new_question_that_draws_beats_a_carried_one_that_does_not_and_the_carried_one_stays_in_the_history():
+    doc = _doc("ras-change", [_before(WELLS), _before(PIPES_Q)])
+    answers = {WELLS: "reg-zoom_q2", PIPES_Q: "reg-zoom_q2_six", NEWDRAW: "tel-replay_q1"}
+    _, api, store = _acc_run(doc, {"ras-change": [[NEWDRAW]]}, answers, ["ras-change"])
+    entry = store.doc["steps"]["ras-change"]
+    assert [(v["question"], v["draws"], v["carried"]) for v in entry["vetted"]] == [(NEWDRAW, True, False), (WELLS, False, True)]
+    assert {h["question"] for h in entry["history"]} == {WELLS, PIPES_Q, NEWDRAW}
+
+
+def test_a_step_that_keeps_two_with_one_that_draws_looks_for_nothing_new():
+    doc = _doc("ras-change", [_before(NEWDRAW, draws=True), _before(WELLS)])
+    _, api, store = _acc_run(doc, {"ras-change": [[PIPES_Q]]}, {NEWDRAW: "tel-replay_q1", WELLS: "reg-zoom_q2"}, ["ras-change"])
+    assert api.asked == [NEWDRAW, WELLS]
+    assert [v["carried"] for v in store.doc["steps"]["ras-change"]["vetted"]] == [True, True]
+
+
+def test_the_history_holds_the_last_six_distinct_questions_that_passed():
+    many = [{"question": f"How many wells have number {i}?", "last_passed": f"2026-12-{10 + i:02d}T00:00:00Z", "pass_count": 1, "fails": 0, "seconds": 1, "rows": 2, "draws": False, "role": None} for i in range(6)]
+    doc = _doc("ras-change", [_before(WELLS)], many)
+    _, _, store = _acc_run(doc, {"ras-change": [[PIPES_Q]]}, {WELLS: "reg-zoom_q2", PIPES_Q: "reg-zoom_q2_six"}, ["ras-change"])
+    hist = store.doc["steps"]["ras-change"]["history"]
+    assert len(hist) == 6 and {WELLS, PIPES_Q} <= {h["question"] for h in hist}
+    assert [h["last_passed"] for h in hist] == sorted((h["last_passed"] for h in hist), reverse=True)
+
+
+def test_the_old_file_without_a_history_is_carried_from_its_vetted_set():
+    doc = _doc("ras-change", [_before(WELLS)])
+    _, _, store = _acc_run(doc, {"ras-change": [[]]}, {WELLS: "reg-zoom_q2"}, ["ras-change"])
+    assert [h["question"] for h in store.doc["steps"]["ras-change"]["history"]] == [WELLS]
+    assert [v["question"] for v in store.doc["steps"]["ras-change"]["vetted"]] == [WELLS]  # nothing new was suggested: the carried one is the set
+
+
+def test_the_other_space_or_no_file_carries_nothing():
+    doc = {**_doc("ras-change", [_before(WELLS)]), "space_id": "another"}
+    _, api, _ = _acc_run(doc, {"ras-change": [[PIPES_Q]]}, {WELLS: "reg-zoom_q2", PIPES_Q: "reg-zoom_q2"}, ["ras-change"])
+    assert WELLS not in api.asked
+
+
+def test_leftover_calls_go_to_the_steps_that_ended_with_unasked_survivors_in_step_order():
+    qs = [f"Which wells have operator number {i}?" for i in range(6)]
+    answers = {q: "agent-genie_A_1" for q in qs}  # each is dropped when asked
+    # reg-zoom is the first step with 5 asks of 10: 1 for suggestions and 4 for the survivors, so 2 of its 6 are left; tel-replay gives nothing, so 4 asks are left over
+    rows, api, store = _acc_run(None, {"reg-zoom": [qs], "tel-replay": [[]]}, answers, ["reg-zoom", "tel-replay"], store=MemStore(), max_calls=10)
+    assert [q for q in asked_questions(api)] == qs
+    assert len(api.asked) <= 10
+    entry = store.doc["steps"]["reg-zoom"]
+    assert entry["unasked"] == 0 and len(entry["dropped"]) == 6
+    assert by_name(rows)["genie_recommends reg-zoom"].detail.startswith("kept 0 of 6")
+
+
+def test_the_second_pass_stays_inside_the_time_cap():
+    qs = [f"Which wells have operator number {i}?" for i in range(6)]
+    now = [0.0]
+    api = TimedGenie({"reg-zoom": [qs], "tel-replay": [[]]}, {**ANSWERS, **{q: "agent-genie_A_1" for q in qs}}, now, 100)
+    gr.run_recommends(None, CFG, steps=["reg-zoom", "tel-replay"], api=api, store=MemStore(), sleep=lambda s: None, now=NOW, clock=lambda: now[0], max_calls=10, max_seconds=450)
+    assert len(api.asked) <= 5 and now[0] <= 600
 
 
 def test_the_line_of_a_step_counts_what_was_dropped_and_why():

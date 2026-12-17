@@ -11,6 +11,10 @@ The rules, in the order they run on a suggestion:
   (`VALIDATED`, the questions of the Agent step, by normalised text or by meaning) is dropped (`repeat of q3`).
 * The answer: not a clarification, not an error, not empty (`clarification`, `error`, `no rows`); at most 500 rows and not mostly empty
   (`too many rows`, `mostly empty`); not a scalar of 0 (`zero scalar`).
+* The vetting accumulates: the questions the earlier file kept are asked again first (one ask each) and kept when they still pass every rule, with their seconds
+  and rows updated (`carried`); a question that failed once is asked once more and leaves the step's history when it fails again. The `history` of a step (the last
+  6 distinct questions that passed, with `last_passed` and `pass_count`) is extra to the file the app reads. Survivors a step had no asks for are asked in a second
+  pass with the asks and the time left over.
 * The kept ones are ranked: those that draw on the map first (the roles of the app's `answerPlaces.ts`), then in the order Genie suggested. Where none of the first
   two kept draws, up to two more survivors are asked for one that does.
 
@@ -30,7 +34,10 @@ from datetime import datetime, timezone
 from verify.probes import Check
 
 VERSION = 1
-MAX_KEPT = 3  # per step
+MAX_KEPT = 2  # per step: the best two of what passed in the run, carried or new
+SEEK_MAX = 3  # while none draws, the survivors are asked until this many have passed (the best MAX_KEPT are kept)
+HISTORY_MAX = 6  # the distinct questions a step remembers: those that passed last
+HISTORY_FAILS = 2  # a question that fails this many runs in a row leaves the history
 MIN_KEPT = 2  # the survivors of a step are asked until this many are kept
 STEP_FLOOR = 4  # asks every step may make before the others share what is left: up to 2 recommendation asks and 2 asks of suggestions
 DRAW_EXTRA = 2  # asks beyond MIN_KEPT, made while none of the kept questions draws on the map
@@ -1066,7 +1073,7 @@ def draws_role(answer):
 
 
 def rank(vetted):
-    """The ones that draw on the map first, then in the order Genie suggested them, those that go beyond a figure the step shows last; at most MAX_KEPT."""
+    """The ones that draw on the map first, then in the order they passed (carried ones before new ones), those that go beyond a figure the step shows last; at most MAX_KEPT."""
     return sorted(vetted, key=lambda v: (v.get("demoted", False), not v["draws"]))[:MAX_KEPT]
 
 
@@ -1161,21 +1168,122 @@ def _iso(now):
 BUDGET_SPENT = f"the pre-show's budget is spent ({MAX_CALLS} asks, {MAX_SECONDS // 60} min)"
 
 
-def vet_step(api, step_id, step, pace=lambda: None, now=lambda: datetime.now(timezone.utc), max_calls=None, out_of_time=lambda: False):
+def _ask_question(api, q, step, pace):
+    """Ask `q` once and vet the answer. Returns `(item, reason, seconds)`: the item of the vetted set when it passes every rule on the answer, else the reason it does not."""
+    pace()
+    try:
+        answer = api.ask(q)
+    except Exception:  # noqa: BLE001
+        return None, "error", 0.0
+    seconds = float(answer.get("seconds") or 0)
+    why, result = vet_answer(answer)
+    if not why and suspect_rank(q, result.total):
+        why = "rank question with 1 row"
+    if why:
+        return None, why, seconds
+    role = draws_role(answer)
+    return {
+        "question": q,
+        "seconds": round(seconds, 1),
+        "rows": result.total,
+        "draws": role is not None,
+        "role": role,
+        "demoted": shown_verdict(q, step.get("answers")) == "demote",
+        "carried": False,
+    }, None, seconds
+
+
+def _add_passed(vetted, dropped, item):
+    """Put a question that passed among those that passed. The same question in other words, within the step: the one that draws is kept, else the one with more rows."""
+    twin = next((v for v in vetted if same_meaning(item["question"], v["question"])), None)
+    if twin is not None:
+        if (item["draws"], item["rows"]) <= (twin["draws"], twin["rows"]):
+            dropped.append({"question": item["question"], "reason": "repeat of kept question"})
+            return
+        vetted.remove(twin)
+        dropped.append({"question": twin["question"], "reason": "repeat of kept question"})
+    vetted.append(item)
+
+
+def _ask_survivors(api, survivors, step, vetted, dropped, can_ask, pace, tally):
+    """Ask the survivors in order until MIN_KEPT have passed; while none that passed draws on the map, up to DRAW_EXTRA more are asked for one that does. Returns those not
+    asked. `tally` counts `asks`, `seconds` and `extra`."""
+    left = []
+    for q in survivors:
+        seeking = len(vetted) >= MIN_KEPT and len(vetted) < SEEK_MAX and tally["extra"] < DRAW_EXTRA and not any(v["draws"] for v in vetted)
+        if (len(vetted) >= MIN_KEPT and not seeking) or not can_ask():
+            left.append(q)
+            continue
+        tally["extra"] += seeking
+        item, why, secs = _ask_question(api, q, step, pace)
+        tally["asks"] += 1
+        tally["seconds"] += secs
+        if why:
+            dropped.append({"question": q, "reason": why})
+        else:
+            _add_passed(vetted, dropped, item)
+    return left
+
+
+def _history_of(prev_history, passed, failed, asked_at):
+    """The step's history after a run: the questions that passed (all of them, carried or new) with `last_passed`, `pass_count` and their latest seconds, rows and place;
+    a question that failed has one more failure in a row and leaves at HISTORY_FAILS. The last HISTORY_MAX distinct questions that passed are kept."""
+    by = {_norm(h["question"]): dict(h) for h in prev_history}
+    for v in passed:
+        h = by.get(_norm(v["question"]), {"question": v["question"], "pass_count": 0})
+        by[_norm(v["question"])] = {**h, "last_passed": asked_at, "pass_count": h.get("pass_count", 0) + 1, "fails": 0, "seconds": v["seconds"], "rows": v["rows"], "draws": v["draws"], "role": v["role"]}
+    for q in failed:
+        h = by.get(_norm(q))
+        if h is not None:
+            h["fails"] = h.get("fails", 0) + 1
+            if h["fails"] >= HISTORY_FAILS:
+                del by[_norm(q)]
+    order = sorted(by.values(), key=lambda h: h.get("last_passed") or "", reverse=True)  # stable: this run's, in the order they were ranked, then the older ones
+    return order[:HISTORY_MAX]
+
+
+def _seed_history(prev):
+    """The history of a step in the earlier file: its own, else the questions it kept (a file written before the history)."""
+    if not prev:
+        return []
+    if isinstance(prev.get("history"), list):
+        return [h for h in prev["history"] if isinstance(h, dict) and h.get("question")]
+    return [{"question": v["question"], "last_passed": prev.get("asked_at") or "", "pass_count": 1, "fails": 0, "seconds": v.get("seconds", 0), "rows": v.get("rows", 0), "draws": bool(v.get("draws")), "role": v.get("role")} for v in prev.get("vetted") or [] if isinstance(v, dict) and v.get("question")]
+
+
+def _finish(entry, state):
+    """The fields of the entry that come from what passed so far: the best MAX_KEPT, the history, what was dropped and what is left to ask."""
+    ranked = rank(state["vetted"])
+    ordered = sorted(state["vetted"], key=lambda v: (v.get("demoted", False), not v["draws"]))
+    entry["vetted"] = ranked
+    entry["dropped"] = state["dropped"]
+    entry["unasked"] = len(state["left"])
+    entry["carried"] = sum(1 for v in ranked if v["carried"])
+    entry["carry_asked"] = state["carry_asked"]
+    entry["history"] = _history_of(state["prev_history"], ordered, state["failed"], entry["asked_at"])
+
+
+def vet_step(api, step_id, step, pace=lambda: None, now=lambda: datetime.now(timezone.utc), max_calls=None, out_of_time=lambda: False, prev=None, state_out=None):
     """Ask for the suggestions of one step and vet them. Returns `(entry, error, asks, seconds)`.
 
-    The recommendation is asked up to MAX_PROMPTS times (the steered wording, then two others) and the unique suggestions are pooled; the asks stop early once
-    ENOUGH of them pass the checks that need no ask. The survivors are then asked, in order, until MIN_KEPT are kept. `max_calls` is the step's share of the asks and
-    `out_of_time()` says the time is spent. `entry` is the record of the step in the JSON file, or None when nothing was learned (an `error` says why: the space could
-    not be asked, it suggested nothing, or the budget was spent). `pace()` is called before every ask."""
+    `prev` is the step as the earlier file has it: the questions it kept (and those that failed once) are asked first, one ask each, and the ones that still pass every
+    rule are kept again with their seconds and rows updated (`carried`). Then, unless the step already holds MIN_KEPT with one that draws, the recommendation is asked up
+    to MAX_PROMPTS times (the steered wording, then two others) and the unique suggestions are pooled; the asks stop early once ENOUGH of them pass the checks that need
+    no ask. The survivors are then asked, in order, until MIN_KEPT have passed. The stored set is the best MAX_KEPT of what passed in this run, and the history keeps
+    the last HISTORY_MAX distinct questions that passed. `max_calls` is the step's share of the asks and `out_of_time()` says the time is spent. `entry` is the record of the
+    step in the JSON file, or None when nothing was learned (an `error` says why: the space could not be asked, it suggested nothing, or the budget was spent).
+    `state_out`, a dict, is filled with what a second pass needs to ask the survivors that were left. `pace()` is called before every ask."""
     steer = steer_of(step)
     prompt = recommend_prompt(step["titles"], step["area"], steer)
     wordings = (prompt, recommend_alt_prompt(step["titles"], step["area"], steer), recommend_more_prompt(step["titles"], step["area"], steer))
     asked_at = _iso(now)
-    pool, survivors, dropped, asks, seconds = [], [], [], 0, 0.0
+    prev_history = _seed_history(prev)
+    pool, survivors, dropped, dropped_screen = [], [], [], []
+    tally = {"asks": 0, "seconds": 0.0, "extra": 0}
+    vetted, failed, carry_asked = [], [], 0
 
     def can_ask():
-        return (max_calls is None or asks < max_calls) and not out_of_time()
+        return (max_calls is None or tally["asks"] < max_calls) and not out_of_time()
 
     def screened():
         out, drop, seen = [], [], set()
@@ -1188,8 +1296,30 @@ def vet_step(api, step_id, step, pace=lambda: None, now=lambda: datetime.now(tim
                 out.append(fixed)
         return out, drop
 
+    # What the earlier file kept, and what failed once (a second chance), is asked first: it still passes every rule, or it is dropped.
+    carry = [v["question"] for v in (prev or {}).get("vetted", []) if isinstance(v, dict) and v.get("question")][:MAX_KEPT]
+    carry += [h["question"] for h in prev_history if h.get("fails") and _norm(h["question"]) not in {_norm(c) for c in carry}][:1]
+    for q in carry:
+        fixed, why = screen(q, step)
+        if why:
+            dropped.append({"question": q, "reason": why})
+            failed.append(q)
+            continue
+        if not can_ask():
+            continue  # not asked: neither kept nor failed
+        item, why, secs = _ask_question(api, fixed, step, pace)
+        tally["asks"] += 1
+        carry_asked += 1
+        tally["seconds"] += secs
+        if why:
+            dropped.append({"question": q, "reason": why})
+            failed.append(q)
+        else:
+            _add_passed(vetted, dropped, {**item, "carried": True})
+
+    satisfied = len(vetted) >= MIN_KEPT and any(v["draws"] for v in vetted)
     # the asks for suggestions leave MIN_KEPT of the step's asks for the suggestions themselves (a floor of 4 is 2 and 2)
-    rec_limit = MAX_PROMPTS if max_calls is None else max(1, min(MAX_PROMPTS, max_calls - MIN_KEPT))
+    rec_limit = 0 if satisfied else MAX_PROMPTS if max_calls is None else max(1, min(MAX_PROMPTS, max_calls - tally["asks"] - MIN_KEPT))
     for words in wordings[:rec_limit]:
         if not can_ask():
             break
@@ -1197,65 +1327,26 @@ def vet_step(api, step_id, step, pace=lambda: None, now=lambda: datetime.now(tim
         try:
             answer = api.ask(words)
         except Exception as exc:  # noqa: BLE001
-            if pool:
+            if pool or carry:
                 break  # what the earlier asks gave is vetted
-            return None, f"the space could not be asked: {_err(exc)}", asks, seconds
-        asks += 1
-        seconds += float(answer.get("seconds") or 0)
+            return None, f"the space could not be asked: {_err(exc)}", tally["asks"], tally["seconds"]
+        tally["asks"] += 1
+        tally["seconds"] += float(answer.get("seconds") or 0)
         if answer.get("status") != "COMPLETED":
-            if pool:
+            if pool or carry:
                 break
-            return None, f"the space could not be asked: {answer.get('error') or answer.get('status')}", asks, seconds
+            return None, f"the space could not be asked: {answer.get('error') or answer.get('status')}", tally["asks"], tally["seconds"]
         seen = {_norm(q) for q in pool}
         # In the app's names, before anything is checked or asked: what is stored, asked and timed is what the chip will say.
         pool += [q for q in map(clean_question, suggestions_of(answer)) if _norm(q) not in seen and not seen.add(_norm(q))]
-        survivors, dropped = screened()
+        survivors, dropped_screen = screened()
         if len(survivors) >= ENOUGH:
             break
-    if not pool:
-        return None, (BUDGET_SPENT if asks == 0 else "Genie returned no suggestions"), asks, seconds
+    if not pool and not vetted and not failed:  # nothing was suggested, and nothing of the earlier file was asked: the earlier file stays
+        return None, (BUDGET_SPENT if tally["asks"] == 0 else "Genie returned no suggestions"), tally["asks"], tally["seconds"]
 
-    vetted, unasked, extra = [], 0, 0
-    for q in survivors:
-        # MIN_KEPT are asked; while none of those kept draws on the map, up to DRAW_EXTRA more are asked for one that does (never more than MAX_KEPT kept)
-        seeking = len(vetted) >= MIN_KEPT and len(vetted) < MAX_KEPT and extra < DRAW_EXTRA and not any(v["draws"] for v in vetted)
-        if (len(vetted) >= MIN_KEPT and not seeking) or not can_ask():
-            unasked += 1
-            continue
-        extra += seeking
-        pace()
-        try:
-            answer = api.ask(q)
-        except Exception as exc:  # noqa: BLE001
-            dropped.append({"question": q, "reason": "error"})
-            asks += 1
-            continue
-        asks += 1
-        seconds += float(answer.get("seconds") or 0)
-        why, result = vet_answer(answer)
-        if not why and suspect_rank(q, result.total):
-            why = "rank question with 1 row"
-        if why:
-            dropped.append({"question": q, "reason": why})
-            continue
-        role = draws_role(answer)
-        item = {
-            "question": q,
-            "seconds": round(float(answer.get("seconds") or 0), 1),
-            "rows": result.total,
-            "draws": role is not None,
-            "role": role,
-            "demoted": shown_verdict(q, step.get("answers")) == "demote",
-        }
-        twin = next((v for v in vetted if same_meaning(q, v["question"])), None)
-        if twin is not None:
-            # the same question in other words, within the step: the one that draws is kept, else the one with more rows; the next survivor is asked
-            if (item["draws"], item["rows"]) <= (twin["draws"], twin["rows"]):
-                dropped.append({"question": q, "reason": "repeat of kept question"})
-                continue
-            vetted.remove(twin)
-            dropped.append({"question": twin["question"], "reason": "repeat of kept question"})
-        vetted.append(item)
+    dropped = dropped + dropped_screen
+    left = _ask_survivors(api, survivors, step, vetted, dropped, can_ask, pace, tally)
     entry = {
         "prompt": prompt,
         "layers": list(step["layers"]),
@@ -1264,11 +1355,23 @@ def vet_step(api, step_id, step, pace=lambda: None, now=lambda: datetime.now(tim
         "answers": list(step.get("answers") or []),
         "asked_at": asked_at,
         "suggested": len(pool),
-        "unasked": unasked,
-        "vetted": rank(vetted),
-        "dropped": dropped,
     }
-    return entry, None, asks, seconds
+    state = {"vetted": vetted, "dropped": dropped, "left": left, "failed": failed, "prev_history": prev_history, "extra": tally["extra"], "carry_asked": carry_asked}
+    _finish(entry, state)
+    if state_out is not None:
+        state_out.update(state)
+    return entry, None, tally["asks"], tally["seconds"]
+
+
+def resume_step(api, step, entry, state, pace, max_calls, out_of_time):
+    """The second pass: ask the survivors a step had left, with the asks and the time that are left over, and bring its entry up to date. Returns `(asks, seconds)`."""
+    if not state["left"] or (len(state["vetted"]) >= MIN_KEPT and any(v["draws"] for v in state["vetted"])):
+        return 0, 0.0
+    tally = {"asks": 0, "seconds": 0.0, "extra": state["extra"]}
+    state["left"] = _ask_survivors(api, state["left"], step, state["vetted"], state["dropped"], lambda: tally["asks"] < max_calls and not out_of_time(), pace, tally)
+    state["extra"] = tally["extra"]
+    _finish(entry, state)
+    return tally["asks"], tally["seconds"]
 
 
 # What a dropped question's reason says, in a word, for the line of a step.
@@ -1301,8 +1404,9 @@ def step_check(step_id, entry, error):
     counts = drop_counts(entry)
     groups = [g for g in ("repeats", "off-map", "vague", "answers", "elsewhere") if counts[g]]
     dropped = ", ".join(f"{g} {counts[g]}" for g in groups)
-    rest = "; ".join(x for x in (f"dropped: {dropped}" if dropped else "", f"not asked {entry['unasked']}" if entry.get("unasked") else "") if x)
-    line = f"kept {len(vetted)} of {entry['suggested']}" + (f" ({rest})" if rest else "")
+    carried = entry.get("carried", 0)
+    rest = "; ".join(x for x in (f"{carried} carried" if carried else "", f"dropped: {dropped}" if dropped else "", f"not asked {entry['unasked']}" if entry.get("unasked") else "") if x)
+    line = f"kept {len(vetted)} of {entry['suggested'] + entry.get('carry_asked', 0)}" + (f" ({rest})" if rest else "")
     if not vetted:
         return Check(name, "warn", line + NONE_KEPT_NOTES.get(step_id, ""))
     p50 = int(statistics.median(v["seconds"] for v in vetted) + 0.5)  # half up
@@ -1368,7 +1472,9 @@ def run_recommends(w, cfg, steps=None, api=None, store=None, sleep=time.sleep, p
                 sleep(pause_s)
             started.append(1)
 
-        results = []
+        old = store.read(path)
+        earlier = old.get("steps", {}) if isinstance(old, dict) and old.get("version") == VERSION and old.get("space_id") == space_id else {}
+        results, states = [], {}
         t0, calls_left = clock(), max_calls
         for i, sid in enumerate(steps):
             try:
@@ -1382,8 +1488,17 @@ def run_recommends(w, cfg, steps=None, api=None, store=None, sleep=time.sleep, p
                     share = STEP_FLOOR + spare // left if spare >= 0 else max(1, calls_left // left)
                     started_at = clock()
                     seconds_share = max(0.0, max_seconds - (started_at - t0)) / (len(steps) - i)
+                    states[sid] = {}
                     entry, error, n, secs = vet_step(
-                        api, sid, config[sid], pace=pace, now=now, max_calls=share, out_of_time=lambda started_at=started_at, seconds_share=seconds_share: clock() - t0 >= max_seconds or clock() - started_at >= seconds_share
+                        api,
+                        sid,
+                        config[sid],
+                        pace=pace,
+                        now=now,
+                        max_calls=share,
+                        out_of_time=lambda started_at=started_at, seconds_share=seconds_share: clock() - t0 >= max_seconds or clock() - started_at >= seconds_share,
+                        prev=earlier.get(sid) if isinstance(earlier.get(sid), dict) else None,
+                        state_out=states[sid],
                     )
             except Exception as exc:  # noqa: BLE001 - one step must not hide the others
                 entry, error, n, secs = None, f"the space could not be asked: {_err(exc)}", 0, 0.0
@@ -1391,6 +1506,18 @@ def run_recommends(w, cfg, steps=None, api=None, store=None, sleep=time.sleep, p
             if entry:
                 entries[sid] = entry
             results.append((sid, entry, error))
+        # The second pass: the asks and the time left over go to the steps that ended with survivors not asked, in step order, until the caps.
+        for sid in steps:
+            entry = entries.get(sid)
+            if not entry or not states.get(sid, {}).get("left"):
+                continue
+            if calls_left <= 0 or clock() - t0 >= max_seconds:
+                break
+            try:
+                n, secs = resume_step(api, config[sid], entry, states[sid], pace, calls_left, lambda: clock() - t0 >= max_seconds)
+            except Exception:  # noqa: BLE001 - the first pass stands
+                continue
+            asks, seconds, calls_left = asks + n, seconds + secs, calls_left - n
         floor_note = f"; the floor of {STEP_FLOOR} asks a step for {len(steps)} steps is over the cap of {max_calls}, so the later steps got what was left" if STEP_FLOOR * len(steps) > max_calls else ""
         dedupe_across(entries, config)  # one question in the vetted set of one step only: the rows count what is left
         rows += [step_check(sid, entry, error) for sid, entry, error in results]

@@ -184,7 +184,7 @@ def render():
              optional=("Optional: table layout", ["xmin", "ymin", "xmax", "ymax"], "CLUSTER BY the bbox columns, made with st_xmin, st_ymin, st_xmax, st_ymax")),
         dict(step="4", title="Query with Databricks spatial SQL", side="databricks", chips=ST_FUNCTIONS,
              caption="Databricks ST functions on native GEOMETRY: any of them, in SQL or Python",
-             sub="Built-in functions only: no GeoBrix function in the query path"),
+             sub="Query path can use built-in as well as GeoBrix functions"),
         dict(step="5", title="Exchange out", side="geobrix",
              glyph=lambda cx, cy, c, t: eo.g_delta_table(cx, cy, c, t, label=".parquet"),
              chip_text="gbx_geoparquet_write", sub="GeoParquet 1.1 and an ArcGIS-compatible variant, read back"),

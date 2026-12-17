@@ -11,7 +11,7 @@ This example starts from the published GeoParquet files on purpose, to show the 
 
 ![Big data formats: evaluate and load the files with GeoBrix, govern and query them with Databricks, write them out as GeoParquet and tiles with GeoBrix](../../../resources/images/diagrams/bigdata-formats/bigdata-formats.png)
 
-> **No JAR needed.** Every GeoBrix function here runs from the env wheel alone: `geobrix[vizx]` from the env6 wheel on **Serverless environment 6**. The queries use no GeoBrix function.
+> **No JAR needed.** Every GeoBrix function here runs from the env wheel alone: `geobrix[vizx]` from the env6 wheel on **Serverless environment 6**. The queries here use built-in `st_*` functions, and a query can use GeoBrix functions as well.
 > See [Installation](https://databrickslabs.github.io/geobrix/docs/installation).
 
 > **Data: Overture Maps.** The notebook downloads the rows of one area from Overture's public GeoParquet files with `OvertureClient`. The metro box is about 23 km by 22 km and holds

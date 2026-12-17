@@ -61,7 +61,7 @@ def side_pill(x, y, w, side):
     )
 
 
-def stage_card(x, y, w, h, step, title, side, sub, chip_text=None, glyph=None, chips=None, caption=None):
+def stage_card(x, y, w, h, step, title, side, sub, chip_text=None, glyph=None, chips=None, caption=None, optional=None):
     fg, bg = (GBX_FG, GBX_BG) if side == "geobrix" else (DBX_FG, DBX_BG)
     out = [eo.card(x, y, w, h, stroke=fg if side == "databricks" else C_BORDER, fill=bg if side == "databricks" and chips else "#FFFFFF"), eo.top_stripe(x, y, w, fg)]
     out.append(side_pill(x, y, w, side))
@@ -109,6 +109,22 @@ def stage_card(x, y, w, h, step, title, side, sub, chip_text=None, glyph=None, c
         out.append(wrap(x + 10, cy + 6, w - 20, caption, size=11, fill=fg, lines=4))
         cy += 62
     out.append(wrap(x + 10, cy + 4, w - 20, sub, size=12))
+    if optional:
+        # A dashed box round the optional part of the step: a label, the chips and a line of explanation.
+        label, items, note = optional
+        bx, by, bw, bh = x + 10, y + h - 128, w - 20, 112
+        out.append(
+            f'<rect x="{bx}" y="{by}" width="{bw}" height="{bh}" rx="10" ry="10" fill="none" stroke="{fg}" '
+            f'stroke-width="1.6" stroke-dasharray="6 5"/>'
+        )
+        out.append(eo.text(bx + bw / 2, by + 20, label, size=11, weight=800, fill=fg, anchor="middle"))
+        total = sum(small_chip(0, 0, t, fg, bg)[1] for t in items) + 6 * (len(items) - 1)
+        cx = bx + (bw - total) / 2
+        for t in items:
+            svg, cw = small_chip(cx, by + 30, t, fg, bg)
+            out.append(svg)
+            cx += cw + 6
+        out.append(wrap(bx + 4, by + 76, bw - 8, note, size=11, fill=fg, lines=3, line_h=14))
     return "".join(out)
 
 
@@ -120,7 +136,7 @@ def render():
     n, gap = 6, 34
     inner = CANVAS_W - 2 * PAD
     w = (inner - gap * (n - 1)) // n
-    y, h = PAD + eo.HEADER_H + 20, 372
+    y, h = PAD + eo.HEADER_H + 20, 400
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {CANVAS_W} {CANVAS_H}" width="{CANVAS_W}" '
         f'height="{CANVAS_H}" style="font-family: Inter, -apple-system, system-ui, sans-serif;">',
@@ -164,7 +180,8 @@ def render():
              chip_text="gbx_geoparquet_read", sub="Native mode: every theme lands as GEOMETRY(4326)"),
         dict(step="3", title="Govern as tables", side="databricks",
              glyph=lambda cx, cy, c, t: eo.g_delta_table(cx, cy, c, t, label="Delta"),
-             chip_text="st_geohash", sub="Delta and Iceberg in Unity Catalog, liquid clustering on a geohash"),
+             sub="Delta and managed Iceberg tables in Unity Catalog, with time travel",
+             optional=("Optional: table layout", ["xmin", "ymin", "xmax", "ymax"], "CLUSTER BY the bbox columns, made with st_xmin, st_ymin, st_xmax, st_ymax")),
         dict(step="4", title="Query with Databricks spatial SQL", side="databricks", chips=ST_FUNCTIONS,
              caption="Databricks ST functions on native GEOMETRY: any of them, in SQL or Python",
              sub="Built-in functions only: no GeoBrix function in the query path"),

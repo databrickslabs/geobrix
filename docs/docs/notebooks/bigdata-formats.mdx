@@ -8,6 +8,8 @@ sidebar_label: Big Data Formats
 
 An end-to-end example that takes Overture Maps for the Washington, DC area from open GeoParquet to governed tables, fast spatial queries and map tiles. GeoBrix evaluates and loads the files and writes them back out. Databricks governs the tables and runs the queries with its built-in `st_*` functions. No GeoBrix function sits in the query path.
 
+This is a quick start. It uses one metro on purpose, so you can learn the formats in minutes. The same steps are built for big data: use more metros or the whole country with the same code.
+
 The notebook uses three Overture themes for one metro box, about 23 km by 22 km:
 
 - **Buildings:** 411,034 polygons, `buildings/building`.
@@ -18,7 +20,7 @@ It takes them through six steps:
 
 1. **Find and evaluate** the part files with `OvertureClient` and `gbx_geoparquet_evaluate`, before any load.
 2. **Load native** into `GEOMETRY(4326)` with `gbx_geoparquet_read`, and measure footprints in square metres on `GEOGRAPHY`.
-3. **Govern as tables.** Write Delta tables with liquid clustering on a geohash, a managed Iceberg table, and read an earlier version.
+3. **Govern as tables.** Write Delta tables and a managed Iceberg table, with an optional layout on the bbox columns, and read an earlier version.
 4. **Query fast** with `st_contains`, `st_intersects`, `st_area`, `st_distance` and `st_buffer`, and measure the files that clustering lets a SQL warehouse skip.
 5. **Exchange out** as GeoParquet 1.1 and as an ArcGIS-compatible variant, with `gbx_geoparquet_write`, and read both back.
 6. **Serve tiles** from a Delta tile table with `gbx_st_asmvt_pyramid` and `gbx_tiles_write`, and look up one tile on a SQL warehouse.
@@ -119,9 +121,11 @@ Keep a feature table for queries and joins. Write a tile table for map tiles at 
 
 ### 3. Govern as tables
 
-Each table holds a `geohash` made with `st_geohash` and four bbox columns made with `st_xmin`, `st_ymin`, `st_xmax` and `st_ymax`. The Delta tables cluster by `geohash`. The buildings table has 64 files. A managed Iceberg table of the places holds 119,772 rows. Deleting the 11,636 places with a `confidence` below 0.5 leaves 108,136, and `VERSION AS OF` still reads the 119,772 rows.
+The tables hold four numeric bbox columns, made with `st_xmin`, `st_ymin`, `st_xmax` and `st_ymax`. The buildings table has 24 files. A managed Iceberg table of the places holds 119,772 rows. Deleting the 11,636 places with a `confidence` below 0.5 leaves 108,136, and `VERSION AS OF` still reads the 119,772 rows.
 
-Databricks documents [liquid clustering](https://docs.databricks.com/aws/en/tables/clustering) on the columns that queries filter on, and [data skipping](https://docs.databricks.com/aws/en/tables/data-skipping) from per-file minimum and maximum values. Its [H3 functions](https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-h3-geospatial-functions) page clusters on a grid cell id. This example uses the built-in `st_geohash` for the same job.
+**Optional: table layout.** A table works with no layout. A layout lets Databricks skip files for queries that filter by area. Cluster the Delta tables by the four bbox columns: `CLUSTER BY (xmin, ymin, xmax, ymax)`. A bbox is more accurate than one cell value, which cannot describe a large polygon or a line. The columns are numeric, so Delta compares numbers, not strings.
+
+Databricks documents [liquid clustering](https://docs.databricks.com/aws/en/tables/clustering) on the columns that queries filter on, and [data skipping](https://docs.databricks.com/aws/en/tables/data-skipping) from per-file minimum and maximum values. Clustering directly on a `GEOMETRY` column is coming to Databricks. Until then, cluster by the bbox columns. The managed Iceberg table takes the same `CLUSTER BY` on Serverless environment 6.
 
 ![The files of the buildings table: the unsorted copy covers the whole area in every file, the clustered table one small tile per file](../../../resources/images/screenshots/bigdata-formats/03-files-clustered.png)
 
@@ -137,25 +141,25 @@ The same area query runs on a SQL warehouse, and the query history gives its pro
 
 | Table | Query | Files read | Files pruned | MB read | Milliseconds (median of 3) |
 |---|---|---|---|---|---|
-| Unsorted copy | geometry only | 64 | 0 | 57.6 | 500 |
-| Unsorted copy | bbox columns | 64 | 0 | 57.6 | 533 |
-| Clustered by geohash | geometry only | 9 | 55 | 7.4 | 396 |
-| Clustered by geohash | bbox columns | 9 | 55 | 7.4 | 410 |
+| Unsorted copy | geometry only | 24 | 0 | 46.7 | 439 |
+| Unsorted copy | bbox columns | 24 | 0 | 54.6 | 445 |
+| Clustered by bbox columns | geometry only | 1 | 23 | 2.4 | 319 |
+| Clustered by bbox columns | bbox columns | 1 | 23 | 2.7 | 331 |
 
-All four queries return the same 3,177 buildings. Clustering cuts the files read from 64 to 9, and the data read from 57.6 MB to 7.4 MB. The elapsed time changes little at this size. A 2X-Small warehouse needs 0.4 to 0.5 seconds for either table, and a repeat run can differ by about 0.1 seconds. Delta keeps minimum and maximum statistics for the geometry column too, so the geometry-only form prunes as well as the bbox form.
+All four queries return the same 3,177 buildings. The layout cuts the files read from 24 to 1, and the data read from 46.7 MB to 2.4 MB for the geometry-only form. The elapsed time falls from about 0.44 to 0.32 seconds on this 2X-Small warehouse. A repeat run can differ by about 0.1 seconds. Delta keeps minimum and maximum statistics for the geometry column too, so the geometry-only form prunes as well as the bbox form.
 
 ### 5. Exchange out
 
-`gbx_geoparquet_write` writes the buildings sorted by the geohash, with row groups of about 2 MB.
+`gbx_geoparquet_write` writes the buildings sorted by `xmin`, with row groups of about 2 MB. `sort_col` takes one column, and `xmin` is a numeric bbox column. Each row group then holds a narrow band of longitudes.
 
 | File | Rows | Part files | Size |
 |---|---|---|---|
-| GeoParquet 1.1 | 411,034 | 8 | 84.2 MB |
-| ArcGIS-compatible variant (`profile="arcgis"`) | 411,034 | 8 | 72.3 MB |
+| GeoParquet 1.1 | 411,034 | 8 | 83.4 MB |
+| ArcGIS-compatible variant (`profile="arcgis"`) | 411,034 | 8 | 71.5 MB |
 
 The ArcGIS-compatible variant keeps within the limits ArcGIS states: one geometry column, a supported compression and no nested column, so it has no `bbox` struct. GeoBrix does not run ArcGIS here, so the notebook checks the file layout and does not claim that ArcGIS opened it. `gbx_geoparquet_evaluate(target="arcgis")` reports one finding for the standard file: its `bbox` column is nested. Both files read back with 411,034 rows, and the geometry equals the table's for all 2,047 sampled buildings.
 
-The standard file has 54 row groups in 8 files. The search box meets 6 of them, so a bbox filter reads 45,750 of the 411,034 rows and skips 48 row groups.
+The standard file has 56 row groups in 8 files. The search box meets 8 of them, so a bbox filter reads 57,587 of the 411,034 rows and skips 48 row groups. One sort column gives bands of longitude, so this suits a box that is narrow in longitude. Delta's layout on all four columns skips more, 23 of 24 files.
 
 ![The row groups a bbox filter reads (green) and skips (grey) in the GeoParquet file, with the table sample and the read-back sample on top](../../../resources/images/screenshots/bigdata-formats/05-geoparquet-row-groups.png)
 
@@ -163,7 +167,7 @@ The standard file has 54 row groups in 8 files. The search box meets 6 of them, 
 
 `gbx_st_asmvt_pyramid` cuts the buildings and the places into MVT tiles for zoom 12 to 14, as two layers of the same tiles. `gbx_tiles_write` stores them in a Delta tile table of 258 tiles, clustered by the PMTiles `tile_id`. It records the tile type, zoom range and bounds as table properties. No file is written to a Volume.
 
-A server computes the `tile_id` with `zxy_to_tileid` from the `pmtiles` package and queries by the id. On the SQL warehouse, five lookups of the busiest zoom 14 tiles took 993 to 1,792 milliseconds round trip, with a median of 1,004. The first lookup is the slowest. The busiest tile holds 1,671 buildings and 11,425 places in 1.1 MB. A lookup by `z`, `x` and `y` took 1,216 milliseconds. The table is one file at this size, so every lookup reads that file.
+A server computes the `tile_id` with `zxy_to_tileid` from the `pmtiles` package and queries by the id. On the SQL warehouse, five lookups of the busiest zoom 14 tiles took 890 to 1,635 milliseconds round trip, with a median of 947. The first lookup is the slowest. The busiest tile holds 1,671 buildings and 11,425 places in 1.1 MB. A lookup by `z`, `x` and `y` took 1,168 milliseconds. The table is one file at this size, so every lookup reads that file.
 
 The tile table is a governed Delta table, so a SQL warehouse, Lakehouse//RT (Public Preview) and Lakebase can all serve it. The notebook creates no Lakehouse//RT or Lakebase resource. [Strata](strata) serves one set of tables from all three. See [Tile tables](../writers/tile-tables) for the table, its properties and its lookups.
 

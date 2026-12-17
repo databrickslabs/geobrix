@@ -1,10 +1,10 @@
 # Big data formats: from open GeoParquet to governed tables and fast spatial queries
 
-A self-contained notebook that takes Overture Maps for the Washington, DC area from open GeoParquet to governed tables, fast spatial queries and map tiles. It
-discovers and evaluates the part files, loads three themes (buildings, places and neighbourhoods) as native `GEOMETRY`, writes them as Delta tables with liquid
-clustering and as a managed Iceberg table, and counts places per neighbourhood and buildings per area with Databricks' built-in `st_*` functions. It measures how
-many files clustering lets a SQL warehouse skip, writes GeoParquet 1.1 and an ArcGIS-compatible variant and reads both back, and writes the buildings and places as a Delta tile table
-served from a SQL warehouse. Each step ends with a small map.
+A self-contained notebook that takes Overture Maps for the Washington, DC area from open GeoParquet to governed tables, fast spatial queries and map tiles.
+
+This is a quick start. It uses one metro on purpose, so you can learn the formats in minutes. The same steps are built for big data: use more metros or the whole country with the same code.
+
+The notebook discovers and evaluates the part files and loads three themes (buildings, places and neighbourhoods) as native `GEOMETRY`. It writes them as Delta tables and as a managed Iceberg table, with an optional layout on the bbox columns. It counts places per neighbourhood and buildings per area with Databricks' built-in `st_*` functions. It measures how many files the layout lets a SQL warehouse skip. It writes GeoParquet 1.1 and an ArcGIS-compatible variant and reads both back. It writes the buildings and places as a Delta tile table served from a SQL warehouse. Each step ends with a small map.
 
 Overture Maps data is also in Databricks Marketplace, provided by CARTO: see the [Overture Maps listings](https://marketplace.databricks.com/?searchKey=overture&sortBy=popularity).
 This example starts from the published GeoParquet files on purpose, to show the GeoParquet path.
@@ -72,9 +72,9 @@ The whole walk-through, in six steps. The committed outputs are from a run on Se
 
 1. **Find and evaluate.** `OvertureClient.discover` lists 5 part files. Their footers show the buildings file has 256 row groups and 26 meet the box. `gbx_geoparquet_evaluate` returns the verdict `GEOBRIX` for each theme.
 2. **Load native.** `register(spark, geometry="native")` and `gbx_geoparquet_read` load all three themes as `GEOMETRY(4326)`. Converting one column to `GEOGRAPHY` gives the footprints in square metres.
-3. **Govern as tables.** Three Delta tables with liquid clustering on an `st_geohash` column, an unsorted copy of the buildings, a managed Iceberg table of the places, and a `VERSION AS OF` read after a delete.
-4. **Fast spatial queries.** `st_contains` counts the places of each neighbourhood. `st_intersects`, `st_area`, `st_distance` and `st_buffer` measure the buildings that touch chosen areas. On a SQL warehouse, an area query reads 9 of 64 files of the clustered table and all 64 files of the unsorted copy.
-5. **Exchange out.** `gbx_geoparquet_write` writes GeoParquet 1.1 and the ArcGIS-compatible variant, sorted by the geohash. Both read back with equal row counts and equal geometry for every sampled building.
+3. **Govern as tables.** Three Delta tables, optionally clustered by the bbox columns `xmin, ymin, xmax, ymax`, an unsorted copy of the buildings, a managed Iceberg table of the places, and a `VERSION AS OF` read after a delete.
+4. **Fast spatial queries.** `st_contains` counts the places of each neighbourhood. `st_intersects`, `st_area`, `st_distance` and `st_buffer` measure the buildings that touch chosen areas. On a SQL warehouse, an area query reads 1 of 24 files of the clustered table and all 24 files of the unsorted copy.
+5. **Exchange out.** `gbx_geoparquet_write` writes GeoParquet 1.1 and the ArcGIS-compatible variant, sorted by `xmin`. Both read back with equal row counts and equal geometry for every sampled building.
 6. **Serve tiles.** `gbx_st_asmvt_pyramid` and `gbx_tiles_write` write 258 MVT tiles for zoom 12 to 14 into a Delta tile table. A SQL warehouse serves one tile in about 1 second.
 
 ---
@@ -118,7 +118,7 @@ Run all cells from top to bottom. The `%pip` cell and `%restart_python` restart 
 - **GeoParquet** (`databricks.labs.gbx.geoparquet`): `gbx_geoparquet_evaluate`, `gbx_geoparquet_read` (native mode) and `gbx_geoparquet_write` (`version="1.1"`, `profile="arcgis"`, `sort_col`).
 - **Overture** (`databricks.labs.gbx.sample`): `OvertureClient.discover` and `download`.
 - **Tiles** (`databricks.labs.gbx.tiles.functions`): `gbx_tiles_write`, with `gbx_st_asmvt_pyramid` for the MVT bytes.
-- **Databricks built-ins** (not GeoBrix): `st_contains`, `st_intersects`, `st_area`, `st_distance`, `st_buffer`, `st_geohash`, `st_xmin` and the other bbox accessors.
+- **Databricks built-ins** (not GeoBrix): `st_contains`, `st_intersects`, `st_area`, `st_distance`, `st_buffer`, `st_xmin` and the other bbox accessors.
 - **GeoBrix viz** (`gbx.vizx`): `plot_static` and `plot_interactive`.
 - **Reference**: [GeoParquet reader](https://databrickslabs.github.io/geobrix/docs/readers/geoparquet) ·
   [GeoParquet writer](https://databrickslabs.github.io/geobrix/docs/writers/geoparquet) ·
@@ -134,7 +134,7 @@ Run all cells from top to bottom. The `%pip` cell and `%restart_python` restart 
 - **The catalog lists two copies of each part file.** `discover` returns the AWS and the Azure copy. The notebook keeps the AWS one.
 - **Overture's catalog can answer 429.** The notebook waits and asks again.
 - **A small target file size.** The tables are small, so the buildings use `delta.targetFileSize = 1mb` to give clustering files to skip. A production table keeps the default.
-- **Time barely changes at this size.** The pruning saves files and bytes read. A 2X-Small warehouse needs 0.4 to 0.5 seconds for either table.
+- **Time changes little at this size.** The layout saves files and bytes read. A 2X-Small warehouse needs about 0.3 to 0.4 seconds for either table.
 - **Dense places make big tiles.** The busiest zoom 14 tile holds 11,425 places and is 1.1 MB. Filter or cap places for a production tile table.
 - **A notebook map is not a tile server.** It draws up to `MAP_CAP` features. An app serves tiles from the table.
 

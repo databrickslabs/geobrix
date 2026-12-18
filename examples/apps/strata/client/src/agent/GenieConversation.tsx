@@ -186,7 +186,7 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
             const live = q.needs === "gauges" ? " live gauges" : "";
             const tip = `${q.text}\n${needs}${noGauges ? `${NEEDS_GAUGES_TIP}. ` : ""}About ${q.typical.replace(/^about /, "")}.${here ? ` ${ALL_DATA_TIP}` : ""}`;
             return (
-              <button key={q.id} type="button" className={`chip agent-q${q.follows ? " is-followup" : ""}`} data-question={q.id} data-slow={q.slow ? "1" : undefined} data-tip={tip} aria-label={`${q.label}${time}${live}: ${q.text}`} disabled={off} onClick={() => ask1(q)}>
+              <button key={q.id} type="button" className={`chip agent-q${q.follows ? " is-followup" : ""}`} data-question={q.id} data-slow={q.slow ? "1" : undefined} data-tip={tip} aria-label={`${q.label}${time}${live}${here ? " all data" : ""}: ${q.text}`} disabled={off} onClick={() => ask1(q)}>
                 {q.label}
                 {q.slow && <span className="agent-q-time">{time}</span>}
                 {q.needs === "gauges" && (
@@ -195,7 +195,12 @@ export function GenieConversation({ stepId, onMap = null, outside = 0, onFly, vi
                     <span className="agent-q-live">live gauges</span>
                   </>
                 )}
-                {here && <AllDataTag />}
+                {here && (
+                  <>
+                    {" "}
+                    <AllDataTag />
+                  </>
+                )}
               </button>
             );
           })}

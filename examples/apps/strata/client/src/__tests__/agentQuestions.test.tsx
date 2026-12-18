@@ -310,14 +310,15 @@ describe("the chips", () => {
     const q10 = chip("q10")!;
     expect(q10.tagName).toBe("BUTTON");
     // The name starts with the words on the chip, the time included, so a voice command that says what it reads works.
-    expect(q10.getAttribute("aria-label")).toBe(`${byId("q10").label} · ~1.5 min: ${byId("q10").text}`);
-    expect(chip("q1")!.getAttribute("aria-label")).toBe(`${byId("q1").label} live gauges: ${byId("q1").text}`);
-    expect(chip("q2")!.getAttribute("aria-label")).toBe(`${byId("q2").label}: ${byId("q2").text}`);
+    // The tag the chip wears while This map area is on ("all data") is on the chip, so it is in the name too (WCAG 2.5.3, axe label-content-name-mismatch).
+    expect(q10.getAttribute("aria-label")).toBe(`${byId("q10").label} · ~1.5 min all data: ${byId("q10").text}`);
+    expect(chip("q1")!.getAttribute("aria-label")).toBe(`${byId("q1").label} live gauges all data: ${byId("q1").text}`);
+    expect(chip("q2")!.getAttribute("aria-label")).toBe(`${byId("q2").label} all data: ${byId("q2").text}`);
     expect(q10.textContent).toContain("~1.5 min");
     expect(chip("q9")!.textContent).toContain("~55 s");
     // While the map-area switch is on (its default) a checked chip wears its "all data" tag.
-    expect(chip("q1")!.textContent).toBe(`${byId("q1").label} live gaugesall data`);
-    expect(chip("q2")!.textContent).toBe(`${byId("q2").label}all data`);
+    expect(chip("q1")!.textContent).toBe(`${byId("q1").label} live gauges all data`);
+    expect(chip("q2")!.textContent).toBe(`${byId("q2").label} all data`);
     expect(container.querySelector('[role="group"]')?.getAttribute("aria-label")).toBe("Questions to ask the Genie Agent");
   });
 

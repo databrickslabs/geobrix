@@ -1,7 +1,7 @@
 // axe on one step of each kind, in both themes: no serious or critical violation.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
-import { openApp, positions, press, THEMES, topicHash } from "./helpers";
+import { hashOf, openApp, positions, press, THEMES, topicHash } from "./helpers";
 
 const STEPS = [
   { kind: "scenario panel", hash: "#architecture/scenario", id: "architecture-scenario" },
@@ -32,6 +32,19 @@ for (const theme of THEMES) {
     await openApp(page, { theme, hash: "#registration/registry" });
     await page.locator(".foot .badge-recorded").click();
     await expect(page.locator(".rec-pop [data-field=when]")).toBeVisible();
+    const results = await new AxeBuilder({ page }).analyze();
+    const bad = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
+    expect(bad.map((v) => `${v.id} (${v.impact}): ${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
+  });
+}
+
+// The Genie dock open on the agent step in live mode: This map area is on, so each checked question carries an "all data" tag. Recorded mode
+// (the default of openApp) holds the switch at all data and shows no tag, so the tab name of a chip is only tested here.
+for (const theme of THEMES) {
+  test(`axe: the Genie dock with its checked questions tagged all data, ${theme} theme`, async ({ page }) => {
+    await openApp(page, { theme, hash: hashOf("agent-genie"), stepByStep: false, recorded: false });
+    await expect(page.locator(".app")).toHaveAttribute("data-step", "agent-genie");
+    await expect(page.locator(".agent-q-scope").first()).toBeVisible();
     const results = await new AxeBuilder({ page }).analyze();
     const bad = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
     expect(bad.map((v) => `${v.id} (${v.impact}): ${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);

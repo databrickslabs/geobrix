@@ -143,6 +143,8 @@ describe("the checked chips", () => {
     await mount();
     const chip = container.querySelector<HTMLButtonElement>('button[data-question="q7"]')!;
     expect(chip.querySelector(".agent-q-scope")!.textContent).toBe("all data");
+    // The name holds the words the chip shows, the tag too (axe label-content-name-mismatch).
+    expect(chip.getAttribute("aria-label")).toMatch(/ all data: /);
     expect(chip.getAttribute("data-tip")).toContain(ALL_DATA_TIP);
     expect(ALL_DATA_TIP.toLowerCase()).toBe("checked across all data; asks the same way.");
     await click(chip);
@@ -154,6 +156,7 @@ describe("the checked chips", () => {
     await mount();
     await click(scope("All data"));
     expect(container.querySelector('button[data-question="q7"] .agent-q-scope')).toBeNull();
+    expect(container.querySelector('button[data-question="q7"]')!.getAttribute("aria-label")).not.toContain("all data");
     expect(container.querySelector('button[data-question="q7"]')!.getAttribute("data-tip")).not.toContain(ALL_DATA_TIP);
   });
 

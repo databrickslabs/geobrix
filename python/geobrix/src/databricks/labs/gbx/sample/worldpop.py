@@ -23,6 +23,10 @@ streamed in 1 MiB chunks to a scratch file, checked against the server's Content
 ETag), then published atomically; a cut-short transfer leaves no file. Every later call, for
 any bbox, finds the copy by its size and windows it locally with no download. A source that
 does serve ranges keeps the direct windowed read and no copy is made.
+
+CACHE FIRST: a whole copy already in ``cache_dir`` is used with no call to the host, so a host that is down (it has
+reset every connection on some days) costs a run that needs no download nothing. Only a missing copy probes and
+downloads; if that fails, ``SourceUnavailable`` names the host and the error.
 """
 
 from __future__ import annotations
@@ -150,23 +154,23 @@ class WorldPopDownloader:
         return to_local_path(chosen)
 
     def _source(self, out_dir: str, cache_dir: Optional[str]) -> str:
-        """The href to window: itself when the server serves ranges, else the local copy."""
-        info = self._range_info()
-        if info.supports_range:
-            return self.href
-        from databricks.labs.gbx.stac._download import (
-            MAX_SOURCE_BYTES,
-            local_source_copy,
-        )
+        """The href to window: itself when the server serves ranges, else the local copy.
 
-        return local_source_copy(
+        A copy already in the cache folder is used first, with no call to the host (the file never changes under
+        its name); the host is probed only when there is none."""
+        from databricks.labs.gbx.stac._download import MAX_SOURCE_BYTES, source_copy
+
+        path, _ = source_copy(
             self.href,
             self._cache_for(out_dir, cache_dir),
-            info,
+            self._range_info,
             allowed_hosts=_ALLOWED_HOSTS,
             max_bytes=self.max_source_bytes or MAX_SOURCE_BYTES,
             fetch=self._fetch,
+            trust_cache=True,
+            use_ranges=True,
         )
+        return path or self.href
 
     @property
     def _item_id(self) -> str:

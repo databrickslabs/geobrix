@@ -97,30 +97,35 @@ class CsbDownloader:
 
     def _zip(self, out_dir: str) -> str:
         """The Volume copy of the zip, current by size and the server's Last-Modified (kept in ``<zip>.last_modified``)."""
-        from databricks.labs.gbx.stac._download import _write_text, local_source_copy
+        from databricks.labs.gbx.stac._download import _write_text, source_copy
 
-        probe = (self._probe or _http.probe_range)(
-            self.href, allowed_hosts=_ALLOWED_HOSTS
-        )
         cache = os.path.join(out_dir, _SOURCE)
         stamp = os.path.join(cache, os.path.basename(self.href) + ".last_modified")
         seen = None
         if os.path.exists(stamp):
             with open(stamp) as fh:
                 seen = fh.read()
-        if probe.last_modified is not None and seen != probe.last_modified:
-            _forget(
-                os.path.join(cache, os.path.basename(self.href))
-            )  # another file on the server: fetch again
-        path = local_source_copy(
+        # The national zip is re-issued under one name, so the server is asked first (Last-Modified decides) while
+        # it answers; when it is down, a whole cached zip is used with a one-line warning instead of failing the run.
+        path, probe = source_copy(
             self.href,
             cache,
-            probe,
+            lambda: (self._probe or _http.probe_range)(
+                self.href, allowed_hosts=_ALLOWED_HOSTS
+            ),
             allowed_hosts=_ALLOWED_HOSTS,
             max_bytes=MAX_ZIP_BYTES,
             fetch=self._fetch,
+            trust_cache=False,
+            validate=zipfile.is_zipfile,
+            refresh_if=lambda p: p.last_modified is not None
+            and seen != p.last_modified,
         )
-        if probe.last_modified is not None and seen != probe.last_modified:
+        if (
+            probe is not None
+            and probe.last_modified is not None
+            and seen != probe.last_modified
+        ):
             # written after the copy is published (a cut-short fetch leaves no stamp), and published whole
             scratch = new_scratch_dir(cache)
             os.makedirs(scratch, exist_ok=True)
@@ -254,13 +259,6 @@ def _check_local_disk(local: str) -> None:
             f"zip and its extract need {MIN_LOCAL_FREE_BYTES / 1e9:.1f} GB. Fix: run on a driver with more local "
             "disk, or point GBX_LOCAL_TEMP_DIR at a larger local folder."
         )
-
-
-def _forget(path: str) -> None:
-    try:
-        os.remove(path)
-    except OSError:
-        pass
 
 
 def _gpkg_valid(path: str) -> bool:

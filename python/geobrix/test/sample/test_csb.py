@@ -307,3 +307,35 @@ def test_real_iowa_from_a_local_copy_of_the_zip(spark, tmp_path):
     df = dl.read(spark, str(tmp_path / "csb"))
     assert df.count() == 628_672
     assert set(df.columns) >= set(C.FIELDS) | {"geom"}
+
+
+def _dead_probe(url, allowed_hosts=None, timeout=100):
+    import requests
+
+    raise requests.ConnectionError("Connection reset by peer")
+
+
+def test_a_dead_host_uses_the_cached_zip_and_warns(spark, tmp_path):
+    z = _tiny_national(tmp_path)
+    out = str(tmp_path / "csb")
+    href = "https://www.nass.usda.gov/x/NationalCSB_tiny.zip"
+    CsbDownloader(href=href, _fetch=_Fetch(z), _probe=_probe(z)).download(
+        out, spark=spark
+    )
+    f = _Fetch(z)
+    dl = CsbDownloader(href=href, _fetch=f, _probe=_dead_probe)
+    with pytest.warns(UserWarning, match="www.nass.usda.gov.*using the cached copy"):
+        rows = dl.download(out, force=True, spark=spark).collect()
+    assert rows[0]["is_out_file_valid"] and f.calls == 0
+
+
+def test_a_dead_host_and_no_zip_names_the_host_and_the_error(spark, tmp_path):
+    from databricks.labs.gbx.stac._download import SourceUnavailable
+
+    dl = CsbDownloader(
+        href="https://www.nass.usda.gov/x/NationalCSB_tiny.zip",
+        _fetch=_Fetch("unused"),
+        _probe=_dead_probe,
+    )
+    with pytest.raises(SourceUnavailable, match="www.nass.usda.gov.*Connection reset"):
+        dl.download(str(tmp_path / "csb"), spark=spark)

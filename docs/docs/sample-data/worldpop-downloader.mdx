@@ -28,7 +28,7 @@ WorldPop's constrained grid places people only in pixels with mapped settlement,
 
 3. **`read(out_dir, bbox=None, ...)`** loads the GeoTIFFs in `out_dir` via the `raster_gbx` reader. With `bbox`, it reads only that window's file. Returns a DataFrame with a `tile` column ready for the RasterX functions.
 
-**One national copy, then local windows.** `data.worldpop.org` does not serve byte ranges, so GDAL cannot read a window over HTTP. On the first call the downloader checks for range support. Without it, the downloader fetches the national file once (about 0.5 GB for the USA) into `cache_dir` (default `<out_dir>/_source`). The copy is checked against the server's size and ETag, then published in one step, so a cut-short transfer leaves no file. Every later call, for any bbox, windows that local copy.
+**One national copy, then local windows.** `data.worldpop.org` does not serve byte ranges, so GDAL cannot read a window over HTTP. On the first call the downloader checks for range support. Without it, the downloader fetches the national file once (about 0.5 GB for the USA) into `cache_dir` (default `<out_dir>/_source`). The copy is checked against the server's size and ETag, then published in one step, so a cut-short transfer leaves no file. Every later call, for any bbox, windows that local copy. A copy already in `cache_dir` is used without contacting the host.
 
 **File names follow the bbox.** The file name carries a short hash of the bbox and `max_mpp`. Two bboxes in one `out_dir` do not overwrite each other, and `repair` checks the file of the bbox you pass. A failed call never damages an earlier file: the window is written on local disk, then copied to the Volume and renamed into place.
 

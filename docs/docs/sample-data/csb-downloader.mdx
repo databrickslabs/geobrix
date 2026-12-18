@@ -23,7 +23,7 @@ CSB field polys carry the Cropland Data Layer crop code of each year, `CDL2018` 
 
 The zip's main table is compressed, so a range read does not help. `download(out_dir, state_fips)` runs on the driver in three steps:
 
-1. It copies the zip once to `<out_dir>/_source`. The server sends no ETag, so later calls reuse the copy while its size and the server's `Last-Modified` match.
+1. It copies the zip once to `<out_dir>/_source`. The server sends no ETag, so later calls reuse the copy while its size and the server's `Last-Modified` match. If the server cannot be reached, the cached copy is used with a warning.
 2. It copies the zip to the driver's local disk and extracts it there. It never extracts on a Volume or on a Spark worker.
 3. It clips one state in a single streaming pass with an OGR attribute filter. The result is `<out_dir>/csb_<state>.gpkg`.
 

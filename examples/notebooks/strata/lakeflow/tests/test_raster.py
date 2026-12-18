@@ -814,3 +814,42 @@ def test_a_warp_with_a_chunk_that_gives_no_tile_fails_and_names_the_warp(spark, 
     bounds = (-105.0 + d, 32.05 - 55 * d, -105.0 + 120 * d, 32.05 - d)
     with pytest.raises(RuntimeError, match=r"dem warp chunks were not written"):
         R.grid_warp(spark, src, bounds, str(tmp_path / "cogs"), "dem", str(tmp_path / "s"), str(tmp_path / "w"), 10.0, as_float=True, chunk=64)
+
+
+# --- the ground around a stream gauge, precomputed ---------------------------------------------------------------------------
+
+
+def test_the_gauge_circle_is_a_2_km_circle_in_metres_around_the_point():
+    import pyproj
+    import shapely
+    from shapely.ops import transform as shp_transform
+
+    wkt = R.gauge_circle_wkt(-103.84, 31.87)
+    to_albers = pyproj.Transformer.from_crs("EPSG:4326", R.ALBERS, always_xy=True).transform
+    circle = shp_transform(to_albers, shapely.from_wkt(wkt))
+    centre = shp_transform(to_albers, shapely.Point(-103.84, 31.87))
+    assert circle.area == pytest.approx(np.pi * 2000.0**2, rel=0.01)
+    assert circle.centroid.distance(centre) < 1.0
+    assert R.gauge_circle_wkt(-103.84, 31.87, 300.0) != wkt
+
+
+def test_the_ground_stats_of_a_gauge_are_the_six_metrics_of_its_circle(spark, synthetic_slope):
+    """A gauge on the line where the slope changes from 15% to 5%: half its circle is steep. One far away is outside every raster: six zeros."""
+    sys_path = str(LAKEFLOW / "serving")
+    import sys as _sys
+
+    _sys.path.insert(0, sys_path)
+    import serving_task as T
+
+    from rasterio.warp import transform
+
+    lon, lat = transform(UTM13, "EPSG:4326", [X0 + 500], [Y0 - 500])
+    table = rasters_table(spark, synthetic_slope)
+    rows = T.gauge_stats_rows(spark, [("g-near", lon[0], lat[0]), ("g-far", -110.0, 40.0)], table, radius_m=300.0, workers=2)
+    near = {m: (v, u) for g, m, v, u in rows if g == "g-near"}
+    far = {m: v for g, m, v, u in rows if g == "g-far"}
+    assert sorted(near) == sorted(far) == ["disturbed_acres", "max_elevation_m", "mean_elevation_m", "mean_slope_pct", "min_elevation_m", "slope_gt_10pct_acres"]
+    half_circle_acres = np.pi * 300.0**2 / 2 / R.ACRE_M2
+    assert near["slope_gt_10pct_acres"][0] == pytest.approx(half_circle_acres, rel=0.1) and near["slope_gt_10pct_acres"][1] == "acre"
+    assert 5.0 < near["mean_slope_pct"][0] < 15.0 and near["mean_slope_pct"][1] == "pct"
+    assert all(v == 0.0 for v in far.values())

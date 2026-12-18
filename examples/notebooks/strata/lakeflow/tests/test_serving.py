@@ -1575,3 +1575,22 @@ def test_the_compute_is_raised_to_two_capacity_units_and_never_lowered(sdk_model
     lb.resolve()
     lb.ensure_capacity()
     assert not [x for x in big.postgres.log if x.startswith("update_endpoint")]
+
+
+# --- gauge_ground_stats: the ground around each gauge, made on the task's own session --------------------------------------------
+
+
+def test_the_gauge_stats_step_follows_the_wells_slope_step_and_the_app_is_granted_the_table_when_it_exists():
+    steps = list(T.DEFAULT_STEPS)
+    assert steps.index("wells_slope") < steps.index("gauge_stats") < steps.index("functions")
+    n = S.securables(C, "cat.sch_gbx")
+    sql = FakeSql([*n["table"], "cat.sch.gauge_ground_stats"], n["function"])
+    T.grants(sql, None, S, C, APP_ID, "cat.sch_gbx", log=lambda m: None)
+    assert any("GRANT SELECT ON TABLE cat.sch.gauge_ground_stats TO" in str(x) for x in sql.log)
+
+
+def test_the_gauge_stats_step_skips_with_a_line_where_there_are_no_gauge_readings(monkeypatch):
+    said = []
+    monkeypatch.setattr(T, "say", said.append)
+    T.gauge_ground_stats(FakeSql([], []), None, S, C)
+    assert said and "skipped" in said[0] and "gauges_latest" in said[0]

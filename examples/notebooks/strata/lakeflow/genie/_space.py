@@ -35,6 +35,11 @@ GBX_FUNCTIONS = ["gbx_rst_fromfile", "gbx_rst_samplepoints"]
 # - the screening of the seven-county footprint, made by the scale job's screening task (the two tables and the function come from it together). The
 #   scale question needs only this part.
 # - the statewide layers (the pipeline's silver_scale_* tables), which the screening is computed from but the question does not read.
+# At any tier the space also reads the ground around each stream gauge, precomputed (the serving task's `gauge_stats` step makes the table where there
+# are gauge readings; `genie_task.py` checks it): a question about the 2 km around a gauge is a join of two plain tables, with no raster read
+# and no Unity Catalog function that reads a FILE.
+GAUGE_TABLES = ["gauge_ground_stats"]
+GAUGE_QUESTION = "Draw a 2 km circle around the falling stream gauge with the lowest latest reading, and tell me how steep, how high and how disturbed the ground around it is."
 SCREENING_TABLES = ["scale_screening", "scale_screening_aoi"]
 SCREENING_FUNCTIONS = ["scale_screened"]
 STATEWIDE_TABLES = ["silver_scale_wells", "silver_scale_pipelines", "silver_scale_leases"]
@@ -76,9 +81,20 @@ def gbx_schema_of(catalog, schema, gbx_schema=None):
     return gbx_schema or f"{catalog}.{schema}_gbx"
 
 
-def instructions(s, screening=False, statewide=False):
-    """The instruction text of the space. `s` is `catalog.schema` of the Strata tables; `screening` and `statewide` add the text of that part of the scale tier."""
-    return _hero_instructions(s) + (scale_instructions(s, screening, statewide) if screening or statewide else "")
+def gauge_instructions(s):
+    """The text the space adds where `gauge_ground_stats` is: the ground around a gauge is read from it, never from a raster function."""
+    return (
+        f"\n\nGround around a stream gauge (precomputed): {s}.gauge_ground_stats has one row for each gauge and metric (gauge_id, metric, value, unit): "
+        "slope_gt_10pct_acres, disturbed_acres, mean_slope_pct, min_elevation_m, max_elevation_m, mean_elevation_m over the 2 km circle around that gauge. "
+        "For any question about the slope, height or disturbance within 2 km of a gauge, join gauge_ground_stats to gauges_latest on gauge_id and do NOT call "
+        "aoi_raster_stats or draw the circle yourself. Return gauge_id, ts, the latest reading as latest_value, metric, value and unit."
+    )
+
+
+def instructions(s, screening=False, statewide=False, gauges=False):
+    """The instruction text of the space. `s` is `catalog.schema` of the Strata tables; `screening` and `statewide` add the text of that part of the scale tier,
+    `gauges` the precomputed ground around each gauge."""
+    return _hero_instructions(s) + (scale_instructions(s, screening, statewide) if screening or statewide else "") + (gauge_instructions(s) if gauges else "")
 
 
 def _hero_instructions(s):
@@ -117,10 +133,20 @@ Answer text: every count, total, number or place name you write in the answer mu
 When no attached table or function answers a question, say what is missing and stop: do not look for a workaround with repeated or per-row calls. A breakdown the tables do not carry (wells have a state, not a county) is answered by the column that exists, and say so; do not rebuild it from the cells of another table."""
 
 
-def examples(s, screening=False):
-    """`[(question, sql)]`: the agent question for each lease and for the whole basin, four more, and the scale question with `screening` (it reads the screening only)."""
+def gauge_example(s):
+    """The example of the gauge question: the lowest falling gauge joined to its precomputed ground, with the columns the app draws the answer from."""
+    return (
+        GAUGE_QUESTION,
+        f"WITH low AS (SELECT gauge_id, ts, value AS latest_value FROM {s}.gauges_latest WHERE trend = 'falling' AND value IS NOT NULL ORDER BY value ASC, gauge_id LIMIT 1) "
+        f"SELECT l.gauge_id, l.ts, l.latest_value, s.metric, round(s.value, 2) AS value, s.unit FROM low l LEFT JOIN {s}.gauge_ground_stats s ON s.gauge_id = l.gauge_id ORDER BY s.metric",
+    )
+
+
+def examples(s, screening=False, gauges=False):
+    """`[(question, sql)]`: the agent question for each lease and for the whole basin, four more, the scale question with `screening` (it reads the screening only)
+    and the gauge question with `gauges`."""
     extra = [(SCALE_QUESTION, f"SELECT cell_id, county, classes_hit, wells_active, buildings, storage_tanks, round(pipeline_km, 1) AS pipeline_km FROM {s}.scale_screened('aoi_s', 10)")]
-    return _hero_examples(s) + (extra if screening else [])
+    return _hero_examples(s) + (extra if screening else []) + ([gauge_example(s)] if gauges else [])
 
 
 def _new_pads_sql(s, wkt):
@@ -162,17 +188,17 @@ def _hero_examples(s):
     ]
 
 
-def names(catalog, schema, screening=False, statewide=False):
-    """`(tables, functions)` with their full names, all in the Strata schema; `statewide` and `screening` add that part of the scale tier."""
+def names(catalog, schema, screening=False, statewide=False, gauges=False):
+    """`(tables, functions)` with their full names, all in the Strata schema; `statewide` and `screening` add that part of the scale tier, `gauges` the gauge table."""
     s = f"{catalog}.{schema}"
-    tables = TABLES + (STATEWIDE_TABLES if statewide else []) + (SCREENING_TABLES if screening else [])
+    tables = TABLES + (STATEWIDE_TABLES if statewide else []) + (SCREENING_TABLES if screening else []) + (GAUGE_TABLES if gauges else [])
     functions = FUNCTIONS + (SCREENING_FUNCTIONS if screening else [])
     return [f"{s}.{t}" for t in tables], [f"{s}.{f}" for f in functions]
 
 
-def instruction_count(s="c.s", screening=False, statewide=False):
+def instruction_count(s="c.s", screening=False, statewide=False, gauges=False):
     """How many of Genie's instructions the space uses: each attached function, each example, and the text block."""
-    return len(names("c", "s", screening, statewide)[1]) + len(examples(s, screening)) + 1
+    return len(names("c", "s", screening, statewide)[1]) + len(examples(s, screening, gauges)) + 1
 
 
 def full_names_in(sql):

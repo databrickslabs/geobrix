@@ -480,8 +480,8 @@ agent-genie:
     - id: q1
       label: 2 km circle at a gauge
       text: Draw a 2 km circle around the falling stream gauge with the lowest latest reading, and tell me how steep, how high and how disturbed the ground around it is.
-      shows: A circle drawn around the lowest falling gauge, then one aoi_raster_stats call, which reads slope, height and disturbed ground with the GeoBrix raster UC functions.
-      typical: 35-45 s
+      shows: The lowest falling gauge, and the slope, height and disturbed ground within 2 km of it, read from a table worked out once with the GeoBrix raster functions (aoi_raster_stats over that circle), so no raster is read while you ask.
+      typical: 10-20 s
       layers: [gauges, slope, relief]
       requires: [gauges]
       figures: [gauge_circle_stats]

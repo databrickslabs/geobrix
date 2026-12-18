@@ -1,12 +1,15 @@
 """Strata's gold layer and its three serving engines: the `serving` task of the strata_lf job, and the grant step that follows the app.
 
-Steps (`--steps`, default all but `measure`):
+Steps (`--steps`, default all but `measure`; `gauge_stats` follows `wells_slope` and is listed under it):
 
 1. `gold`       the tables the engines read: `wells_h3` (the wells clustered by H3 cell, for `assets_near`) and the WKB copies that
                 feed the Lakebase synced tables. On a SQL warehouse.
 2. `wells_slope` `wells_slope`: the ground slope at each well, sampled from the slope raster with GeoBrix `gbx_rst_samplepoints`, one
                 call for the wells of each 0.1 degree cell, at the raster's own 10 m.
                 The ground does not change, so the basin-wide function reads this table and not the raster.
+   `gauge_stats` `gauge_ground_stats`: slope, height and disturbed ground within 2 km of each stream gauge, one row for each gauge and metric. The
+                `aoi_raster_stats` body runs on the task's own session (the rasters are read from their paths, never through a Unity Catalog function),
+                so the table keeps working where a function that reads a FILE is refused. Skipped with a line where there are no gauge readings.
 3. `functions`  the GeoBrix functions `gbx_rst_sample` and `gbx_rst_samplepoints` in the GeoBrix schema, and the gold functions `screen_aoi`, `wells_on_slope`,
                 `assets_near`, `latest_readings` and `tile` in the Strata schema. On a SQL warehouse: a job session cannot create
                 a function that reads a FILE column.
@@ -31,8 +34,8 @@ import sys
 import time
 from pathlib import Path
 
-STEPS = ("gold", "wells_slope", "functions", "comments", "rt", "lakebase", "check", "measure", "grants")
-DEFAULT_STEPS = ("gold", "wells_slope", "functions", "comments", "rt", "lakebase", "check")
+STEPS = ("gold", "wells_slope", "gauge_stats", "functions", "comments", "rt", "lakebase", "check", "measure", "grants")
+DEFAULT_STEPS = ("gold", "wells_slope", "gauge_stats", "functions", "comments", "rt", "lakebase", "check")
 
 
 def say(msg):
@@ -179,6 +182,65 @@ def wells_slope(sql, spark, S, c):
     say(f"TERRAIN {table}: {n} wells, {with_slope} with a slope ({time.time() - t0:.0f}s), from {path}")
     if with_slope == 0:
         raise RuntimeError(f"no well has a slope in {table}. Fix: check that the slope raster {path} covers the wells.")
+
+
+# --- 2b. gauge_stats -------------------------------------------------------------------------------------------------------
+
+
+def gauge_stats_rows(spark, gauges, rasters_view, radius_m=None, workers=4):
+    """`[(gauge_id, metric, value, unit)]` for `gauges` (`(gauge_id, lon, lat)`): the `aoi_raster_stats` metrics of the circle of `radius_m` around each.
+
+    It runs the one SQL body the Unity Catalog function is made from (`raster.aoi_raster_stats`) on this session, over `rasters_view` (columns
+    `kind`, `file` as a path, `footprint`, `res_m`), so no Unity Catalog function reads a FILE. The gauges run `workers` at a time: each is a
+    read of a few windows, mostly waiting on the files.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    import raster as R
+
+    radius = R.GAUGE_RADIUS_M if radius_m is None else radius_m
+
+    def one(g):
+        gauge_id, lon, lat = g
+        rows = R.aoi_raster_stats(spark, R.gauge_circle_wkt(lon, lat, radius), rasters_view).collect()
+        return [(gauge_id, r.metric, float(r.value), r.unit) for r in rows]
+
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        return [row for rows in pool.map(one, gauges) for row in rows]
+
+
+def gauge_ground_stats(sql, spark, S, c, workers=4):
+    """Make `gauge_ground_stats`. Skips with a line when the schema has no gauge readings (the telemetry replay has not run) or no rasters."""
+    from pyspark.sql import functions as F
+
+    import raster as R
+
+    s = S.schema_fq(c)
+    table = f"{s}.{R.GAUGE_STATS_TABLE}"
+    cat, sch = s.split(".")
+    have, _ = sql.run(f"SELECT table_name AS n FROM {cat}.information_schema.tables WHERE table_schema = '{sch}' AND table_name IN ('gauges_latest', 'rasters')")
+    if {r["n"] for r in have} != {"gauges_latest", "rasters"}:
+        say(f"GAUGE-STATS skipped: {s} has no gauges_latest or no rasters yet (the telemetry replay and the raster_tiles task make them), so there is no {R.GAUGE_STATS_TABLE}")
+        return
+    from databricks.labs import gbx
+
+    gbx.register(spark)
+    gauges = [(r.gauge_id, r.lon, r.lat) for r in spark.table(f"{s}.gauges_latest").where("geom IS NOT NULL").select("gauge_id", F.expr("st_x(geom)").alias("lon"), F.expr("st_y(geom)").alias("lat")).collect()]
+    if not gauges:
+        say(f"GAUGE-STATS skipped: {s}.gauges_latest has no gauge with a position")
+        return
+    view = "strata_gauge_rasters"
+    spark.table(f"{s}.rasters").select("kind", F.col("path").alias("file"), "res_m", "footprint").createOrReplaceTempView(view)
+    t0 = time.time()
+    rows = gauge_stats_rows(spark, gauges, view, workers=workers)
+    spark.createDataFrame(rows, "gauge_id string, metric string, value double, unit string").write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(table)
+    spark.sql(f"COMMENT ON TABLE {table} IS '{R.GAUGE_STATS_COMMENT.replace(chr(39), chr(39) * 2)}'")
+    for col, text in R.GAUGE_STATS_COLUMNS.items():
+        spark.sql(f"ALTER TABLE {table} ALTER COLUMN {col} COMMENT '{text}'")
+    n, g, m = spark.sql(f"SELECT count(*), count(DISTINCT gauge_id), count(DISTINCT metric) FROM {table}").first()
+    say(f"GAUGE-STATS {table}: {n} rows, {g} gauges, {m} metrics ({time.time() - t0:.0f}s)")
+    if g != len(gauges) or m != 6 or n != 6 * len(gauges):
+        raise RuntimeError(f"{table} has {n} rows for {g} gauges and {m} metrics, not 6 for each of {len(gauges)} gauges. Fix: read the raster read errors above.")
 
 
 # --- 3. functions --------------------------------------------------------------------------------------------------------
@@ -953,6 +1015,8 @@ SCALE_FUNCTIONS = ("scale_screened",)
 TILE_BASE_TABLES = ("tiles_terrain", "scale_tiles_mvt", "scale_tiles_png", "scale_tiles_terrain", "scale_tiles_naip", "scale_tiles_timelapse")
 # the Volume of the lease products (terrain_tiles makes it); the app streams a product from it through the Files API
 PRODUCTS_VOLUME = "products"
+# made by the gauge_stats step where there are gauge readings: the Genie space reads it as its asker, the app's service principal gets it when it exists
+GAUGE_TABLES = ("gauge_ground_stats",)
 
 
 def scale_table_grants(sql, S, c, application_id, log=say):
@@ -968,7 +1032,7 @@ def scale_table_grants(sql, S, c, application_id, log=say):
     vols, _ = sql.run(f"SELECT volume_name AS n FROM {cat}.information_schema.volumes WHERE volume_schema = '{sch}'")
     have_vol = {r["n"] for r in vols}
     to = S.principal(application_id)
-    out = [(f"table {s}.{t}", f"GRANT SELECT ON TABLE {s}.{t} TO {to}") for t in (*SCALE_TABLES, *TILE_BASE_TABLES, *S.OPTIONAL_TABLES) if t in have]
+    out = [(f"table {s}.{t}", f"GRANT SELECT ON TABLE {s}.{t} TO {to}") for t in (*SCALE_TABLES, *TILE_BASE_TABLES, *GAUGE_TABLES, *S.OPTIONAL_TABLES) if t in have]
     for t in S.OPTIONAL_TABLES:
         if t not in have:
             log(f"skipped (not in {s}: the step that makes it has not run in this workspace; the app answers its queries as 'building'): table {s}.{t}")
@@ -1091,6 +1155,10 @@ def main(argv=None):
         from pyspark.sql import SparkSession
 
         wells_slope(sql, SparkSession.builder.getOrCreate(), S, c)
+    if "gauge_stats" in steps:
+        from pyspark.sql import SparkSession
+
+        gauge_ground_stats(sql, SparkSession.builder.getOrCreate(), S, c)
     if "functions" in steps:
         functions(sql, G, S, c, gbx_schema, ns.gbx_wheel, ns.gbx_uc_deps, _app_principal(ns))
     if "comments" in steps:

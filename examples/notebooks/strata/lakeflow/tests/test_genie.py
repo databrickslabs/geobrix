@@ -403,3 +403,30 @@ def test_the_space_of_a_workspace_with_every_scale_table_is_what_it_was_before_t
     scale_text = text[len(SP.instructions(S)) :]
     assert text == SP.instructions(S) + scale_text and hashlib.sha256(scale_text.encode()).hexdigest() == "a40f2ccb140c3e049b699682e2c02baf512f896573c410557acb666c3202457b"
     assert examples[:-1] == SP.examples(S) and examples[-1][0] == SP.SCALE_QUESTION and "scale_screened('aoi_s', 10)" in examples[-1][1]
+
+
+def test_a_workspace_with_the_gauge_table_reads_the_ground_around_a_gauge_from_it(monkeypatch):
+    """Where `gauge_ground_stats` is, the space attaches it, says to join it to gauges_latest and not to call aoi_raster_stats for a gauge circle, and the
+    example answers the gauge question with that join and the columns the app draws from (gauge_id, ts, latest_value, metric, value, unit)."""
+    tables, functions, text, examples, out = _seed_with(monkeypatch, {"gauge_ground_stats"})
+    assert "cat.sch.gauge_ground_stats" in tables and SP.GAUGE_QUESTION in dict(examples)
+    assert "cat.sch.gauge_ground_stats has one row for each gauge and metric" in text and "do NOT call aoi_raster_stats" in text
+    sql = dict(examples)[SP.GAUGE_QUESTION]
+    assert "gauge_ground_stats" in sql and "gauges_latest" in sql and "aoi_raster_stats" not in sql and "gbx_" not in sql
+    for col in ("gauge_id", "l.ts", "latest_value", "s.metric", "AS value", "s.unit"):
+        assert col in sql, col
+    assert "gauge_ground_stats" in out[-2]
+    _names_resolve(tables, functions, examples)
+    assert SP.instruction_count(S, gauges=True) == len(functions) + len(examples) + 1 <= SP.INSTRUCTION_LIMIT
+
+
+def test_a_workspace_without_the_gauge_table_keeps_the_space_it_had(monkeypatch):
+    tables, functions, text, examples, out = _seed_with(monkeypatch, set(), functions_there=())
+    assert "gauge_ground_stats" not in " ".join(tables) + text + " ".join(q for q, _ in examples)
+    assert SP.GAUGE_QUESTION not in dict(examples)
+
+
+def test_the_gauge_question_is_the_default_question_of_the_app_dock():
+    """The text of the example is the chip text of the app's first question (q1 in explainers.yaml), so Genie finds the example for the question that is asked."""
+    explainers = (LAKEFLOW.parents[2] / "apps" / "strata" / "content" / "explainers.yaml").read_text()
+    assert f"text: {SP.GAUGE_QUESTION}" in explainers

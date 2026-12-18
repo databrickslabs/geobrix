@@ -479,6 +479,34 @@ PRESET_COLUMNS = {
 }
 
 
+GAUGE_STATS_TABLE = "gauge_ground_stats"
+GAUGE_RADIUS_M = 2000.0
+GAUGE_STATS_COMMENT = (
+    "The ground within 2 km of each stream gauge: slope, height and disturbed ground. One row for each gauge and metric (slope_gt_10pct_acres, "
+    "disturbed_acres, mean_slope_pct, min_elevation_m, max_elevation_m, mean_elevation_m), worked out once from the aoi_raster_stats metrics of a 2 km "
+    "circle (a buffer in EPSG:5070, back to 4326) so no raster is read when a question is asked. A plain table with no FILE column."
+)
+GAUGE_STATS_COLUMNS = {
+    "gauge_id": "The stream gauge (a gauge_id of gauges_latest)",
+    "metric": "slope_gt_10pct_acres, disturbed_acres, mean_slope_pct, min_elevation_m, max_elevation_m or mean_elevation_m",
+    "value": "The value of the metric over the 2 km circle around the gauge",
+    "unit": "acre, pct or m",
+}
+
+
+def gauge_circle_wkt(lon, lat, radius_m=GAUGE_RADIUS_M):
+    """The circle of `radius_m` metres around a point as WKT in EPSG:4326, longitude first: a buffer in EPSG:5070 (metres), then back to 4326,
+    the way the Genie question builds it (`st_transform(st_buffer(st_transform(geom, 5070), 2000), 4326)`)."""
+    import pyproj
+    import shapely
+    from shapely.ops import transform as shp_transform
+
+    fwd = pyproj.Transformer.from_crs("EPSG:4326", ALBERS, always_xy=True).transform
+    back = pyproj.Transformer.from_crs(ALBERS, "EPSG:4326", always_xy=True).transform
+    circle = shapely.buffer(shp_transform(fwd, shapely.Point(float(lon), float(lat))), float(radius_m), quad_segs=8)
+    return shapely.to_wkt(shp_transform(back, circle), rounding_precision=8)
+
+
 def preset_sql(table, function, presets):
     """`CREATE OR REPLACE TABLE <table> AS` the function called for each preset: `presets` is `{name: wkt}`."""
     parts = [f"SELECT '{name}' AS aoi_name, metric, value, unit FROM {function}('{wkt}')" for name, wkt in presets.items()]

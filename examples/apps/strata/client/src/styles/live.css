@@ -30,10 +30,14 @@
 .payload { padding: var(--space-3) var(--space-4); }
 /* Compact rows, so the five newest fit under the heading at 1280 x 720 without a scrollbar. */
 .payload-table th, .payload-table td { padding: 5px var(--space-3); }
-.payload-table .payload-json { white-space: normal; min-width: 300px; max-width: 660px; }
+/* The payload is the wide column: it takes about three fifths of the table (the other four columns hold a gauge id, a time, a number and a site name, and
+   shrink to their words), so at 1280 a live row, full-precision floats and a long site name, is three lines, not four or five. */
+.payload-table td:last-child { white-space: normal; overflow-wrap: anywhere; }
+.payload-table .payload-json { white-space: normal; width: 60%; min-width: 300px; max-width: 780px; }
 .payload-table .payload-json code { color: var(--text); word-break: break-word; line-height: 1.4; }
 /* A real reading is about 200 characters (full-precision coordinates, a long site name): at most three lines a row, so
    five rows still fit at 1280 x 720. The whole payload is in the cell's title. */
+@media (max-width: 1400px) { .payload-table .payload-json code { font-size: 11px; } }
 .payload-table .payload-json code { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
 .payload-table thead code { text-transform: none; letter-spacing: 0; color: var(--tint-geobrix); font-size: var(--fs-1); }
 .payload-table td.faint { padding: var(--space-5) var(--space-3); }

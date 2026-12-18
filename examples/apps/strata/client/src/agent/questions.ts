@@ -49,13 +49,15 @@ export function lacksGauges(q: Pick<AgentQuestion, "needs">, have: boolean | nul
 
 /**
  * The text the box starts with: the first of the questions the content names as the start whose chip shows, and whose gauge readings are there where it reads them
- * (a list is a fallback order, `[q1, q12, q3]`: the gauge question, the scale tier's, a question of the static tables). Readings not known yet count as none.
+ * (a list is a fallback order, `[q1, q12, q3]`: the gauge question, the scale tier's, a question of the static tables).
+ * Readings not known yet (`null`, while the serving table of the gauges loads, minutes on a cold warehouse) count as there, as they do for the chips: the box starts with the gauge
+ * question from the first paint, and falls back only where the readings are known to be absent (`false`; left out, they are taken as absent).
  */
-export function startQuestion(all: AgentQuestion[], start: string | string[] | undefined, scale = false, gauges = false): string {
+export function startQuestion(all: AgentQuestion[], start: string | string[] | undefined, scale = false, gauges: boolean | null = false): string {
   const shown = chipQuestions(all, scale);
   for (const id of Array.isArray(start) ? start : start === undefined ? [] : [start]) {
     const q = shown.find((x) => x.id === id);
-    if (q && (q.needs !== "gauges" || gauges)) return q.text;
+    if (q && (q.needs !== "gauges" || gauges !== false)) return q.text;
   }
   return "";
 }

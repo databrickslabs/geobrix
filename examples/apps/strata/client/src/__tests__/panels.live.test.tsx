@@ -349,7 +349,8 @@ describe("the Agent dock", () => {
     const ask = vi.fn(async (_q: string) => answer);
     mount(<GenieConversation stepId="agent-genie" ask={ask} />);
     const box = container.querySelector("textarea") as HTMLTextAreaElement;
-    expect(box.value).toBe(explainers["agent-genie"].questions!.find((q) => q.id === "q3")!.text);
+    // The gauge readings are not known on the first paint: that counts as there, so the box starts with Q1.
+    expect(box.value).toBe(explainers["agent-genie"].questions!.find((q) => q.id === "q1")!.text);
     await click(byText("button", /^Ask$/));
     expect(ask.mock.calls[0][0]).toBe(box.value);
     expect(container.querySelectorAll("tbody tr")).toHaveLength(2);

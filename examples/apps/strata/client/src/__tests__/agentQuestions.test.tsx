@@ -115,6 +115,9 @@ describe("the starting question", () => {
     expect(startQuestion(QUESTIONS, start, true)).toBe(byId("q12").text);
     expect(startQuestion(QUESTIONS, start, false, false)).toBe(byId("q3").text);
     expect(startQuestion(QUESTIONS, start)).toBe(byId("q3").text);
+    // Readings not known yet (null) count as there: the start is Q1 from the first paint, and only readings known to be absent fall back.
+    expect(startQuestion(QUESTIONS, start, true, null)).toBe(byId("q1").text);
+    expect(startQuestion(QUESTIONS, start, false, null)).toBe(byId("q1").text);
     expect(byId("q1").text).toBe("Draw a 2 km circle around the falling stream gauge with the lowest latest reading, and tell me how steep, how high and how disturbed the ground around it is.");
     expect(byId("q12").text).toBe("Across Loving and Ward counties, which lease-sized cells hit the most asset classes?");
     expect(startQuestion(QUESTIONS, "q3", true)).toBe(byId("q3").text);
@@ -127,6 +130,21 @@ describe("the starting question", () => {
     mount(<GenieConversation stepId="agent-genie" ask={async () => answer()} />, true);
     await flush();
     expect((container.querySelector("textarea") as HTMLTextAreaElement).value).toBe(byId("q1").text);
+  });
+
+  test("opens the panel with Q1 in the box while the readings are not known yet, on the first paint, and Ask asks it", async () => {
+    const pending: StrataContext = { ...ctx(), queries: { run: () => new Promise(() => undefined) } as unknown as QueryClient };
+    const ask = vi.fn(async (_q: string, _o?: unknown) => answer("c-9"));
+    mount(<GenieConversation stepId="agent-genie" ask={ask as never} />, true, pending);
+    // no flush: the first render, before any query has answered
+    expect((container.querySelector("textarea") as HTMLTextAreaElement).value).toBe(byId("q1").text);
+    await flush();
+    expect((container.querySelector("textarea") as HTMLTextAreaElement).value).toBe(byId("q1").text);
+    // the chip of a gauge question is not held off for readings not known yet, so Ask on Q1 goes out
+    expect(chip("q1")!.disabled).toBe(false);
+    await click([...container.querySelectorAll<HTMLButtonElement>(".agent-ask .btn-primary")].find((b) => b.textContent === "Ask"));
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask.mock.calls[0][0]).toBe(byId("q1").text);
   });
 
   test("opens the panel with q12 in the box with the scale tier and no readings, and with q3 without either", async () => {

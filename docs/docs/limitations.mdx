@@ -99,16 +99,14 @@ full allowlist.
 
 ## FILE contents in Unity Catalog functions
 
-Databricks SQL 2026.49 refuses a Unity Catalog function or view that reads the contents of a FILE value. Only a FILE MANAGED column is allowed. The call fails with `FILE_ACCESS_IN_CATALOG_OBJECT`. `CREATE FUNCTION` succeeds, so the error shows at the first call.
+Databricks SQL 2026.49 and later refuse the windowed read of the UC function `gbx_rst_fromfile`, for a FILE column that is managed or external. The call fails with `FILE_ACCESS_IN_CATALOG_OBJECT`. `CREATE FUNCTION` succeeds, so the error shows at the first call.
 
-At the UC level, `gbx_rst_fromfile` reads a FILE MANAGED column, and it reads the whole file. The seven functions of `gbx.uc.genie_surface` inherit this, and the generator refuses a FILE EXTERNAL column before it creates them.
+No Unity Catalog function reads FILE contents today. The seven functions of `gbx.uc.genie_surface` call `gbx_rst_fromfile`, so they fail too. The generator refuses a FILE column, managed or external, before it creates them.
 
-These forms are not catalog objects, and the refusal does not apply to them:
+Session scope is not a catalog object, and the refusal does not apply to it:
 
-- the session function `gbx_rst_fromfile`, in a notebook or a job, for a FILE EXTERNAL reference or a window of a file;
-- a temporary function in a SQL script;
-- a SQL procedure;
-- a statement run directly on a warehouse.
+- the session function `gbx_rst_fromfile`, in a notebook or a job, for a FILE reference, a path or a window of a file;
+- a statement run directly on a warehouse, such as `CAST(<file column> AS BINARY)` over a whole file.
 
 For a SQL warehouse, a dashboard or a Genie Agent, prepare the answer in a notebook or job. Save it as a table and query the table. A file up to 64 MiB also reads with `read_files` and `gbx_rst_fromcontent`: see [Read a small raster file](./api/uc-functions#read-a-small-raster-file).
 

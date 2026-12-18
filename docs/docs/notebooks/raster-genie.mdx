@@ -22,7 +22,7 @@ Notebooks 04 to 06 and the bundle need GeoBrix 0.6.1 or newer. Notebook 05 and t
 :::
 
 :::warning FILE contents in Unity Catalog functions
-Databricks SQL 2026.49 refuses a Unity Catalog function that reads the contents of an external FILE. The call fails with `FILE_ACCESS_IN_CATALOG_OBJECT`. The `gbx_rst_fromfile` statements and the surface functions on this page read the `FILE EXTERNAL` column of `rasters`, so they fail on a warehouse of that version or later. Read the files in a notebook or job, and save the answers as tables for a warehouse or an agent to query. See [Limitations](../limitations#file-contents-in-unity-catalog-functions).
+On Databricks SQL 2026.49 and later, the UC function `gbx_rst_fromfile` fails for a FILE column. The call raises `FILE_ACCESS_IN_CATALOG_OBJECT`. The `gbx_rst_fromfile` statements and the surface functions on this page read the `FILE EXTERNAL` column of `rasters`, so they fail on a warehouse of that version or later. Read the files in a notebook or job, and save the answers as tables for a warehouse or an agent to query. See [Limitations](../limitations#file-contents-in-unity-catalog-functions).
 :::
 
 :::note Data sources
@@ -293,7 +293,7 @@ Notebook 04 prints the `coverage` table, with 901 rows, and draws the map below.
 
 ### Windowed reads and burn severity in SQL {#burn-severity}
 
-`gbx_rst_fromfile(file, 'GTiff', <perimeter>, 'EPSG:4326', <resolution>)` reads only the COG blocks the perimeter needs, at a suitable overview. It does so in session scope, in a notebook or job. At the UC level it reads a FILE MANAGED column only. See [Read a window of a raster file](../api/uc-functions#read-a-window-of-a-raster-file).
+`gbx_rst_fromfile(file, 'GTiff', <perimeter>, 'EPSG:4326', <resolution>)` reads only the COG blocks the perimeter needs, at a suitable overview. It does so in session scope, in a notebook or job. The UC function fails for a FILE on Databricks SQL 2026.49 and later. See [Read a window of a raster file](../api/uc-functions#read-a-window-of-a-raster-file).
 
 A Unity Catalog function can return at most 64 MiB. The notebook sizes the perimeter's window first. At 20 m the window is 306.5 MiB. The read steps up through the 40 m overview to the 80 m overview, where each window is 19.2 MiB.
 

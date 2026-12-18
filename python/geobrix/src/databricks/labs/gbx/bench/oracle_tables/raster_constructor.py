@@ -463,9 +463,10 @@ _HEAD = (
     "least(f.size, CAST(4194304 AS BIGINT)), 'content_type', f.content_type, 'checksum', f.checksum) AS FILE) AS BINARY)"
 )
 
-# What the function gives for a FILE it may read. Databricks SQL 2026.49 allows a Unity Catalog function to read the
-# contents of a FILE MANAGED column only, so no row below runs as written: `_UC_FROMFILE` judges the same statements as
-# the refusal the platform documents. `uc_fromfile_clip_ranges` casts at the top level of the statement, and stays as is.
+# What the function gives for a FILE it can read. Databricks SQL 2026.49 and later refuse the windowed read of the UC
+# function, for a managed and an external FILE, so no row below runs as written: `_UC_FROMFILE` judges the same
+# statements as the refusal the platform raises. `uc_fromfile_clip_ranges` casts at the top level of the statement, and
+# stays as is. Keep these rows: they are what the function gives once a UC form can read a FILE.
 # Underscored so the oracle discovery does not list these rows as a table of their own: they run once, as part of
 # RASTER_CONSTRUCTOR below (a slice table of their own would run each twice).
 _UC_FROMFILE_READS = (
@@ -587,8 +588,9 @@ _UC_FROMFILE_READS = (
 )
 
 
-# The platform's refusal of a UC function that reads an external FILE's bytes: raised when the statement runs, never at
-# CREATE. The `to_file('{vol}/...')` value is a FILE EXTERNAL reference, as a FILE EXTERNAL column is.
+# The platform's refusal of a UC function that reads a FILE's bytes: raised when the statement runs, never at CREATE. The
+# `to_file('{vol}/...')` value is a FILE EXTERNAL reference, as a FILE EXTERNAL column is. The function is refused for a
+# FILE MANAGED column too (checked by hand on Databricks SQL 2026.49); the gate stages no managed table, so no row has one.
 FILE_ACCESS_REFUSED = "FILE_ACCESS_IN_CATALOG_OBJECT"
 
 _UC_FROMFILE = tuple(

@@ -103,8 +103,8 @@ GeoBrix 0.6.1 adds an opt-in native spatial types mode, GeoParquet read, evaluat
 
 ## Unity Catalog {#unity-catalog}
 
-- **`gbx.uc.genie_surface` writes Genie-ready table functions over a FILE MANAGED raster table.**
-  - It refuses a FILE EXTERNAL column, which a Unity Catalog function cannot read: see [Changes](./changes.mdx#unity-catalog).
+- **`gbx.uc.genie_surface` writes Genie-ready table functions over a raster table.**
+  - It refuses a FILE column, which a Unity Catalog function cannot read on Databricks SQL 2026.49 and later: see [Changes](./changes.mdx#unity-catalog).
   - See [Generate a Genie surface](../../api/uc-functions.mdx#genie-surface).
 
 ## Tile tables {#tile-tables}

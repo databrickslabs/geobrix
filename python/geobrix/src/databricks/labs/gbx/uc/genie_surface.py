@@ -1,11 +1,14 @@
 """gbx.uc.genie_surface: Unity Catalog table functions over one table of rasters, for a Genie Agent.
 
 A Genie Agent answers a question by calling a function with scalar arguments. ``genie_surface`` writes seven
-``LANGUAGE SQL`` table functions bound to one table that holds a FILE MANAGED column of Cloud Optimized GeoTIFFs: metadata,
+``LANGUAGE SQL`` table functions bound to one table that holds a FILE column of Cloud Optimized GeoTIFFs: metadata,
 statistics, index statistics, terrain statistics, a histogram, a change between two date windows and a zonal
 statistic. Every parameter is a STRING, INT or DOUBLE, because an attached function with a STRUCT, MAP, BINARY or
 GEOMETRY parameter empties every standard-mode answer. ``'all'`` is the explicit all-value of a filter, because Genie
 sends the string 'NULL' for a missing value.
+
+On Databricks SQL 2026.49 and later a Unity Catalog function cannot read FILE contents, so ``genie_surface`` refuses a
+FILE column before it creates a function (see ``_refuse_file_column``).
 
 Each function reads only the files its filters select, at the ``resolution`` the caller asks for. A closed
 vocabulary (a statistic, an index, a terrain operation, a tier) is checked before any file is opened, and a bad value
@@ -703,14 +706,14 @@ _BUILDERS = {
 }
 
 
-def _refuse_external_file(spark, source: str, q_src: str, file_col: str) -> None:
-    """Raise when ``file_col`` of ``source`` is a FILE EXTERNAL column.
+def _refuse_file_column(spark, source: str, q_src: str, file_col: str) -> None:
+    """Raise when ``file_col`` of ``source`` is a FILE column, managed or external.
 
-    Databricks SQL 2026.49 refuses a Unity Catalog function that reads the contents of a FILE unless it traces to a
-    FILE MANAGED column. ``CREATE FUNCTION`` still succeeds, so without this check the seven functions would fail at
-    their first call. The check reads the column type with ``DESCRIBE TABLE``. A column of another type, a missing
-    column or a table that cannot be described passes: the check refuses only what it can see, and ``CREATE`` reports
-    the rest.
+    The functions read the column through ``gbx_rst_fromfile``. Its windowed read of a FILE is refused by Databricks SQL
+    2026.49 and later (``FILE_ACCESS_IN_CATALOG_OBJECT``). ``CREATE FUNCTION`` still succeeds, so without this check
+    the seven functions would fail at their first call. The check reads the column type with ``DESCRIBE TABLE``. A
+    column of another type, a missing column or a table that cannot be described passes: the check refuses only
+    what it can see, and ``CREATE`` reports the rest.
     """
     try:
         rows = spark.sql(f"DESCRIBE TABLE {q_src}").collect()
@@ -719,14 +722,13 @@ def _refuse_external_file(spark, source: str, q_src: str, file_col: str) -> None
     for r in rows:
         if r["col_name"] == file_col:
             kind = str(r["data_type"] or "").strip().lower()
-            if kind.startswith("file") and "external" in kind:
+            if kind.startswith("file"):
                 raise ValueError(
-                    f"column `{file_col}` of {source} is FILE EXTERNAL. Databricks SQL 2026.49 and later refuses a "
-                    "Unity Catalog function that reads the contents of an external FILE: these functions would fail "
-                    "at their first call with FILE_ACCESS_IN_CATALOG_OBJECT. "
+                    f"column `{file_col}` of {source} is a FILE column ({kind}). A Unity Catalog function cannot read "
+                    "the contents of a FILE, managed or external, on Databricks SQL 2026.49 and later: these functions "
+                    "would fail at their first call with FILE_ACCESS_IN_CATALOG_OBJECT. "
                     "Fix: pre-aggregate the raster statistics into a table on session compute (a notebook or a job) "
-                    "and query that table, or point file_col at a FILE MANAGED column "
-                    "(a function then reads the whole file)."
+                    "and query that table."
                 )
             return
 
@@ -761,8 +763,9 @@ def genie_surface(
     is then computed exactly. The default 1.0 is for reflectance from 0 to 1 and adds nothing to the SQL.
     ``dry_run`` only returns the statements, and then ``spark`` may be None.
 
-    The functions read the FILE column's contents, which a Unity Catalog function may do only for a FILE MANAGED
-    column (the whole file). A FILE EXTERNAL column is refused before any function is created.
+    The functions read the FILE column's contents through ``gbx_rst_fromfile``, which a Unity Catalog function cannot do
+    on Databricks SQL 2026.49 and later, for a managed or an external FILE. A FILE column is refused before any
+    function is created: pre-aggregate on session compute, and query the table.
     """
     q_src, q_schema, q_uc = _names(source, schema, uc_schema)
     if (
@@ -816,7 +819,7 @@ def genie_surface(
             raise ValueError(
                 "spark is None. Fix: pass the SparkSession, or dry_run=True to get the statements only."
             )
-        _refuse_external_file(spark, source, q_src, file_col)
+        _refuse_file_column(spark, source, q_src, file_col)
         for s in stmts:
             spark.sql(s)
     return stmts

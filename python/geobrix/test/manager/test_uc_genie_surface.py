@@ -135,14 +135,18 @@ def _run(spark, **kw):
     return gs.genie_surface(spark, source=SRC, schema=SCH, uc_schema=UC, **kw)
 
 
-def test_an_external_file_column_is_refused_before_any_function_is_created():
-    spark = _FakeSpark("file external")
+@pytest.mark.parametrize(
+    "file_type", ["file external", "file managed", "FILE MANAGED", "file"]
+)
+def test_any_file_column_is_refused_before_any_function_is_created(file_type):
+    """The functions read the column through gbx_rst_fromfile, which no FILE reaches on Databricks SQL 2026.49 and later."""
+    spark = _FakeSpark(file_type)
     with pytest.raises(ValueError) as e:
         _run(spark)
     msg = str(e.value)
-    assert "FILE_ACCESS_IN_CATALOG_OBJECT" in msg and "FILE EXTERNAL" in msg
+    assert "FILE_ACCESS_IN_CATALOG_OBJECT" in msg and "managed or external" in msg
     assert "`file`" in msg and "Fix:" in msg
-    assert "pre-aggregate" in msg and "FILE MANAGED" in msg
+    assert "pre-aggregate" in msg and "query that table" in msg
     assert not any(s.startswith("CREATE") for s in spark.statements)
 
 
@@ -155,16 +159,9 @@ def test_the_refusal_names_a_file_column_given_by_file_col():
         _run(spark, file_col="cog")
 
 
-@pytest.mark.parametrize("file_type", ["file managed", "FILE MANAGED"])
-def test_a_managed_file_column_creates_the_seven_functions(file_type):
-    spark = _FakeSpark(file_type)
-    stmts = _run(spark)
-    created = [s for s in spark.statements if s.startswith("CREATE")]
-    assert created == stmts and len(created) == len(gs.FUNCTIONS)
-
-
 def test_a_column_that_is_no_file_type_or_cannot_be_described_is_left_to_create():
     # a STRING column, a missing table: the check says nothing it cannot know; the CREATE reports its own error
+    # (a STRING column has no FILE contents to refuse)
     for spark in (
         _FakeSpark("string"),
         _FakeSpark("file external", describe_fails=True),
@@ -173,7 +170,7 @@ def test_a_column_that_is_no_file_type_or_cannot_be_described_is_left_to_create(
 
 
 def test_a_dry_run_reads_no_table_and_checks_nothing():
-    spark = _FakeSpark("file external")
+    spark = _FakeSpark("file managed")
     assert len(_run(spark, dry_run=True)) == len(gs.FUNCTIONS)
     assert spark.statements == []
 

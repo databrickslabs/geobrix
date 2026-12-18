@@ -1312,7 +1312,7 @@ def test_a_deferred_row_is_judged_in_the_container_with_the_runs_tables(driver, 
 
 def test_the_container_judge_finds_a_narrowed_table_and_fails_a_result_with_no_case(driver, tmp_path):
     inp, out = tmp_path / "in.json", tmp_path / "out.json"
-    inp.write_text(json.dumps({"uc_fromfile_clip": {"value": 700}, "uc_fromfile_resolution": {"value": 7}, "no_such_row": {"value": 1}}))
+    inp.write_text(json.dumps({"uc_fromfile_clip_ranges": {"value": True}, "uc_fromfile_resolution": {"value": 7}, "no_such_row": {"value": 1}}))
     base = ["--judge-uc", str(inp), "--judge-out", str(out), "--scope", "core"]
     assert driver.main(base + ["--tables", "RASTER_CONSTRUCTOR"]) == 0
     failures = json.loads(out.read_text())["failures"]

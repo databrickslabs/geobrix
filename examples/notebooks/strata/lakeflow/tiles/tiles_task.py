@@ -2,9 +2,9 @@
 
 Steps (`--steps`, default all):
 
-1. `lod`      `lod_<layer>`: each silver geometry in four bands, simplified to one css pixel at the band's top zoom with every ring
-              kept (`gbx_st_simplifypreservetopology`), and a check of each band's Hausdorff distance to the original
-              (`transformations/complex.py`).
+1. `lod`      `lod_<layer>`: each silver geometry in four bands, simplified to half a css pixel at the band's top zoom with every ring
+              kept (`gbx_st_simplifypreservetopology`), and a check that each band's Hausdorff distance to the original is at most
+              one css pixel there (`transformations/complex.py`).
 2. `complex`  the geometries with more than 50,000 vertices: `complex_parts` (`gbx_st_subdivide`, 256 vertices a part) and
               `complex_chips` (H3 cells at resolution 8, `h3_tessellateaswkb`).
 3. `tiles`    a pyramid for each layer and band (`gbx_st_asmvt_pyramid`), with the time of each, then the tile table
@@ -105,7 +105,7 @@ def build_lod(spark, c, layers):
         comment(
             spark,
             target,
-            f"{layer.name} in four level-of-detail bands, each simplified to one css pixel at its top zoom with every ring kept: band 0 for z5-7 "
+            f"{layer.name} in four level-of-detail bands, each simplified to half a css pixel at its top zoom with every ring kept, and checked to lie within one css pixel of the original there: band 0 for z5-7 "
             f"(gbx_st_simplifypreservetopology {complex.BAND_TOLERANCE[0]:.6f} degrees), 1 for z8-10 ({complex.BAND_TOLERANCE[1]:.6f}), "
             f"2 for z11-13 ({complex.BAND_TOLERANCE[2]:.6f}), 3 for z14 and up (the original). "
             + ("Each band holds only the HU level that draws from it (HU4, HU8, HU12, HU12)." if layer.name == "watersheds" else ""),

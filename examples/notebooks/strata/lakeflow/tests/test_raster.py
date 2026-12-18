@@ -648,7 +648,9 @@ def test_the_task_installs_every_geobrix_function_its_two_sql_functions_call():
     ddl = R.aoi_function_ddl("cat", "sch", "cat.sch_gbx") + R.values_function_ddl("cat", "sch", "cat.sch_gbx")
     called = {n for n in called if re.search(rf"{n}\(", ddl)}
     assert {"gbx_rst_fromfile", "gbx_rst_samplepoints"} <= called
-    assert called <= set(task.UC_FUNCTIONS), sorted(called - set(task.UC_FUNCTIONS))
+    # gbx_rst_fromfile has no UC function in 0.6.1: `gbx.uc.install(only=[...])` refuses it, so the install list holds every other call
+    assert "gbx_rst_fromfile" not in task.UC_FUNCTIONS
+    assert called - {"gbx_rst_fromfile"} <= set(task.UC_FUNCTIONS), sorted(called - set(task.UC_FUNCTIONS))
 
 
 def test_the_serving_step_makes_both_functions_and_proves_the_wrapper_with_the_points_as_one_json_string(monkeypatch):
@@ -680,6 +682,36 @@ def test_the_serving_step_makes_both_functions_and_proves_the_wrapper_with_the_p
     assert seen.index(call) > seen.index(made[1]) and seen[-1] == "PRESETS"
     with pytest.raises(RuntimeError, match="raster_values_at_points gave"):
         monkeypatch.setattr(task, "on_warehouse", lambda w, s, limit_s=900: [] if "raster_values_at_points('dem'" in s else [["m", "1", "u"]])
+        task.install_uc({"catalog": "cat", "schema": "sch"}, "/Volumes/x/geobrix.whl", "wh", gbx_schema="cat.sch_gbx")
+
+
+def test_the_serving_step_skips_the_functions_when_unity_catalog_lacks_gbx_rst_fromfile_and_does_not_crash(monkeypatch, capsys):
+    """Where `gbx_rst_fromfile` is not a Unity Catalog function (0.6.1, Databricks SQL 2026.49 and later) the two creates are refused. The step
+    says so once for each function, skips the calls and the presets that need them, and finishes."""
+    from tiles import raster_task as task
+
+    seen = []
+
+    def on_warehouse(warehouse_id, statement, limit_s=900):
+        seen.append(statement)
+        if "CREATE OR REPLACE FUNCTION" in statement:
+            raise RuntimeError(
+                f"statement failed on warehouse {warehouse_id}: [UNRESOLVED_ROUTINE] Cannot resolve routine `cat`.`sch_gbx`.`gbx_rst_fromfile` on search path [..]. "
+                f"SQLSTATE: 42883. Statement: {statement[:200]}"
+            )
+        return []
+
+    monkeypatch.setattr(task, "on_warehouse", on_warehouse)
+    monkeypatch.setattr(task, "presets", lambda c, warehouse_id: seen.append("PRESETS"))
+    task.install_uc({"catalog": "cat", "schema": "sch"}, "/Volumes/x/geobrix.whl", "wh", gbx_schema="cat.sch_gbx")
+    out = capsys.readouterr().out.splitlines()
+    skipped = [x for x in out if x.startswith("SKIPPED cat.sch.")]
+    assert [x.split(":")[0] for x in skipped[:2]] == ["SKIPPED cat.sch.aoi_raster_stats", "SKIPPED cat.sch.raster_values_at_points"]
+    assert all("gbx_rst_fromfile" in x and "2026.48" in x for x in skipped[:2]) and "PRESETS" not in seen
+    assert not any(s.startswith("SELECT") for s in seen)  # no call of a function that is not there
+    # any other refusal still stops the step
+    monkeypatch.setattr(task, "on_warehouse", lambda w, s, limit_s=900: (_ for _ in ()).throw(RuntimeError("statement failed: [PARSE_SYNTAX_ERROR] x. Statement: y")))
+    with pytest.raises(RuntimeError, match="PARSE_SYNTAX_ERROR"):
         task.install_uc({"catalog": "cat", "schema": "sch"}, "/Volumes/x/geobrix.whl", "wh", gbx_schema="cat.sch_gbx")
 
 

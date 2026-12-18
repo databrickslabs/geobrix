@@ -288,31 +288,45 @@ def install_gbx(sql, c, wheel, gbx_schema, S, uc_deps="shared"):
     say(f"GBX functions installed in {gbx_schema}: {need} (deps {deps})")
 
 
-def regrant_functions(sql, S, c, gbx_schema, principal, log=say):
+def regrant_functions(sql, S, c, gbx_schema, principal, log=say, skip=()):
     """Grant EXECUTE on the functions again, to the app's service principal (`principal`: its application id).
 
     `CREATE OR REPLACE FUNCTION` drops the grants on the function it replaces, so a task that installs or replaces functions would leave
     the app with `INSUFFICIENT_PERMISSIONS` until the grant job ran. The statements are the grant job's own (`S.grant_statements`): the
-    functions and the GeoBrix schema, not the tables.
+    functions and the GeoBrix schema, not the tables. A function in `skip` was not created, so nothing is granted on it.
     """
-    statements = [(what, st) for what, st in S.grant_statements(c, principal, gbx_schema) if what.startswith(("function ", "schema-execute "))]
+    statements = [(what, st) for what, st in S.grant_statements(c, principal, gbx_schema, skip=skip) if what.startswith(("function ", "schema-execute "))]
     for _, st in statements:
         sql.run(st)
     log(f"GRANTS EXECUTE again on {len(statements)} function securables for {principal}")
 
 
 def functions(sql, G, S, c, gbx_schema, wheel, uc_deps="shared", principal=None):
-    """Install the GeoBrix functions, create the gold functions, and (with `principal`) grant EXECUTE on them again."""
+    """Install the GeoBrix functions, create the gold functions, and (with `principal`) grant EXECUTE on them again.
+
+    A gold function that reads a raster through `gbx_rst_fromfile` cannot be created where that function is not in Unity Catalog (0.6.1,
+    Databricks SQL 2026.49 and later): it is skipped, with one line that says why, and the others are created.
+    """
+    import raster as R
+
     schema = S.schema_fq(c)
     if "aoi_raster_stats" not in existing_functions(sql, schema):
-        raise SystemExit(f"{schema}.aoi_raster_stats does not exist. Fix: run the raster_tiles task first (it creates the function).")
+        say(f"{schema}.aoi_raster_stats is not there: the raster_tiles task has not run, or it skipped the function (gbx_rst_fromfile has no Unity Catalog function in 0.6.1). The functions that call it are skipped.")
     install_gbx(sql, c, wheel, gbx_schema, S, uc_deps)
+    skipped = []
     for name in G.FUNCTIONS:
         t0 = time.time()
-        sql.run(G.function_ddl(name, c["catalog"], c["schema"], gbx_schema=gbx_schema))
+        try:
+            sql.run(G.function_ddl(name, c["catalog"], c["schema"], gbx_schema=gbx_schema))
+        except RuntimeError as exc:
+            if name not in R.FROMFILE_FUNCTIONS or not R.fromfile_missing(exc):
+                raise
+            skipped.append(name)
+            say(R.fromfile_skip_line(f"{schema}.{name}"))
+            continue
         say(f"FUNCTION {schema}.{name} ({G.FUNCTIONS[name][2]}): created in {time.time() - t0:.1f}s")
     if principal:
-        regrant_functions(sql, S, c, gbx_schema, principal)
+        regrant_functions(sql, S, c, gbx_schema, principal, skip=skipped)
     else:
         say("GRANTS: no --grant-app or --grant-to, so the functions just replaced are not granted again; run the serving_grant job")
 
@@ -1048,8 +1062,15 @@ def grants(sql, lb, S, c, application_id, gbx_schema, log=say, gbx_wheel=""):
     With `gbx_wheel` (the Volume path of the GeoBrix wheel) it also grants `READ VOLUME` on the wheel's Volume. It grants `SELECT` on the
     scale tables that exist.
     """
+    import raster as R
+
     S.principal(application_id)  # a UUID, or nothing is run
-    needs = S.securables(c, gbx_schema)
+    # a function that reads a raster through gbx_rst_fromfile may not be there (no Unity Catalog function in 0.6.1): say so, and grant the rest
+    have = existing_functions(sql, S.schema_fq(c))
+    skipped = [f for f in R.FROMFILE_FUNCTIONS if f in S.FUNCTIONS and f not in have]
+    for f in skipped:
+        log(R.fromfile_skip_line(f"{S.schema_fq(c)}.{f}"))
+    needs = S.securables(c, gbx_schema, skip=skipped)
     present = {}
     missing = []
     for kind, names in needs.items():
@@ -1067,7 +1088,7 @@ def grants(sql, lb, S, c, application_id, gbx_schema, log=say, gbx_wheel=""):
         # the Postgres role and tables are checked before any Unity Catalog grant, so a missing role leaves nothing half granted
         lb.verify_grant_targets(S, application_id)
     extra = volume_grants(S, application_id, gbx_wheel) + scale_table_grants(sql, S, c, application_id, log)
-    for what, statement in S.grant_statements(c, application_id, gbx_schema) + extra:
+    for what, statement in S.grant_statements(c, application_id, gbx_schema, skip=skipped) + extra:
         try:
             sql.run(statement)
         except RuntimeError as exc:
@@ -1078,7 +1099,7 @@ def grants(sql, lb, S, c, application_id, gbx_schema, log=say, gbx_wheel=""):
     # check what was granted, from the catalog's own view of the principal
     p = S.principal(application_id)
     absent = []
-    for what, statement in S.grant_statements(c, application_id, gbx_schema):
+    for what, statement in S.grant_statements(c, application_id, gbx_schema, skip=skipped):
         kind, name = what.split(" ", 1)
         if kind in ("catalog", "schema"):
             continue  # the USE grants are best effort
@@ -1096,7 +1117,7 @@ def grants(sql, lb, S, c, application_id, gbx_schema, log=say, gbx_wheel=""):
                 absent.append(what)
     if absent:
         raise RuntimeError(f"the grants ran but the principal does not hold them on: {absent}")
-    log(f"GRANTS for {application_id}: {len(S.grant_statements(c, application_id, gbx_schema)) + len(extra)} statements, checked")
+    log(f"GRANTS for {application_id}: {len(S.grant_statements(c, application_id, gbx_schema, skip=skipped)) + len(extra)} statements, checked")
     if lb is not None:
         lb.grant(S, application_id)
 

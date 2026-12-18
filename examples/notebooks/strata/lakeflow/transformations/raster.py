@@ -534,6 +534,27 @@ def read_res_sql(res="r.res_m", area="aoi.area_m2", pixels=None):
     return READ_RES_SQL.format(res=res, area=area, pixels=f"{float(pixels or WINDOW_PIXELS)}")
 
 
+# GeoBrix 0.6.1 has no Unity Catalog function `gbx_rst_fromfile`: Databricks SQL 2026.49 and later refuse a catalog object that reads a FILE.
+# These gold functions read a raster through it, directly or through `aoi_raster_stats`, so a CREATE of one can fail with an unresolved
+# routine. The tasks that create them skip such a function, with one line that names the limitation, and go on with the rest.
+FROMFILE_FUNCTIONS = ("aoi_raster_stats", "raster_values_at_points", "screen_aoi", "wells_on_slope")
+
+
+def fromfile_missing(exc):
+    """True when `exc` (a failed statement) is an unresolved `gbx_rst_fromfile` or `aoi_raster_stats` routine, the one this limitation causes."""
+    text = str(exc).split(". Statement:", 1)[0]  # the error only: the statement echoed after it names the function it creates
+    return ("UNRESOLVED_ROUTINE" in text or "ROUTINE_NOT_FOUND" in text) and ("gbx_rst_fromfile" in text or "aoi_raster_stats" in text)
+
+
+def fromfile_skip_line(function):
+    """The one line a task logs for a function it could not create because of the `gbx_rst_fromfile` limitation."""
+    return (
+        f"SKIPPED {function}: it reads rasters through gbx_rst_fromfile, which has no Unity Catalog function in GeoBrix 0.6.1 "
+        "(Databricks SQL 2026.49 and later refuse it). Fix: use a SQL warehouse pinned to Databricks SQL 2026.48 "
+        "(release notes 0.6.1, Known limitations), then run this step again."
+    )
+
+
 def _fill(sql, values):
     for k, v in values.items():
         sql = sql.replace("{{" + k + "}}", v)

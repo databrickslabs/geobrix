@@ -72,9 +72,10 @@ READ_TABLES = [
 OPTIONAL_TABLES = ["emit_plumes", "emit_plume_assets"]
 FUNCTIONS = ["screen_aoi", "wells_on_slope", "steep_wells_by_watershed", "assets_near", "latest_readings", "tile", "aoi_raster_stats", "raster_values_at_points"]
 # `screen_aoi` calls `aoi_raster_stats`, which calls these: the caller needs `EXECUTE` on them too
-GBX_FUNCTIONS = ["gbx_rst_fromfile", "gbx_rst_stats_partial", "gbx_rst_histogram", "gbx_rst_pixelwidth", "gbx_rst_pixelheight", "gbx_rst_sample", "gbx_rst_samplepoints"]
+# (`gbx_rst_fromfile` has no Unity Catalog function in 0.6.1, so it is not here: see `raster.FROMFILE_FUNCTIONS`)
+GBX_FUNCTIONS = ["gbx_rst_stats_partial", "gbx_rst_histogram", "gbx_rst_pixelwidth", "gbx_rst_pixelheight", "gbx_rst_sample", "gbx_rst_samplepoints"]
 # the GeoBrix functions `raster_values_at_points` (a function of the Genie space) calls (genie/_space.py GBX_FUNCTIONS): whoever asks the space needs EXECUTE on them, and on the schema's helpers (gbx__*)
-GENIE_GBX_FUNCTIONS = ["gbx_rst_fromfile", "gbx_rst_samplepoints"]
+GENIE_GBX_FUNCTIONS = ["gbx_rst_samplepoints"]
 # what Lakehouse//RT reads: no FILE column, no Python function with a Volume dependency
 
 def function_dependencies(description):
@@ -382,11 +383,12 @@ def principal(application_id):
     return f"`{application_id}`"
 
 
-def grant_statements(c, application_id, gbx_schema):
+def grant_statements(c, application_id, gbx_schema, skip=()):
     """`[(securable description, statement)]`: what the app's service principal needs in Unity Catalog.
 
     Read on the tables and views, `EXECUTE` on the functions, `EXECUTE` on the GeoBrix schema `gbx_schema` (a `catalog.schema`) for
-    the functions they call and those functions' helpers, and the `USE` privileges on both schemas, first.
+    the functions they call and those functions' helpers, and the `USE` privileges on both schemas, first. `skip` names functions of the
+    Strata schema that were not created (the `gbx_rst_fromfile` limitation): nothing is granted on them.
     """
     to = principal(application_id)
     s = schema_fq(c)
@@ -398,10 +400,11 @@ def grant_statements(c, application_id, gbx_schema):
     for t in READ_TABLES:
         out.append((f"table {s}.{t}", f"GRANT SELECT ON TABLE {s}.{t} TO {to}"))
     for f in FUNCTIONS:
-        out.append((f"function {s}.{f}", f"GRANT EXECUTE ON FUNCTION {s}.{f} TO {to}"))
+        if f not in skip:
+            out.append((f"function {s}.{f}", f"GRANT EXECUTE ON FUNCTION {s}.{f} TO {to}"))
     # the GeoBrix schema holds the functions and their private helpers (gbx__*): EXECUTE on the schema covers all of them
     out.append((f"schema-execute {gbx_schema}", f"GRANT EXECUTE ON SCHEMA {gbx_schema} TO {to}"))
-    # the two the Genie space attaches, named, so the grant survives a schema whose EXECUTE is revoked and a check can read it
+    # the ones the Genie space's wrapper calls, named, so the grant survives a schema whose EXECUTE is revoked and a check can read it
     for f in GENIE_GBX_FUNCTIONS:
         out.append((f"function {gbx_schema}.{f}", f"GRANT EXECUTE ON FUNCTION {gbx_schema}.{f} TO {to}"))
     return out
@@ -425,12 +428,12 @@ def space_user_statements(gbx_schema, users):
     return out
 
 
-def securables(c, gbx_schema):
+def securables(c, gbx_schema, skip=()):
     """`{kind: [full names]}` that must exist before a grant: the tables and the functions the grants name."""
     s = schema_fq(c)
     return {
         "table": [f"{s}.{t}" for t in READ_TABLES],
-        "function": [f"{s}.{f}" for f in FUNCTIONS] + [f"{gbx_schema}.{f}" for f in GBX_FUNCTIONS],
+        "function": [f"{s}.{f}" for f in FUNCTIONS if f not in skip] + [f"{gbx_schema}.{f}" for f in GBX_FUNCTIONS],
     }
 
 

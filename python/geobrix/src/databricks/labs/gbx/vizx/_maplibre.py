@@ -29,6 +29,7 @@ import warnings as _warnings
 from typing import TYPE_CHECKING, Any
 
 from databricks.labs.gbx._gdal_policy import open_bytes, open_data
+from databricks.labs.gbx.vizx._style import PALETTE_LIGHT
 
 if TYPE_CHECKING:
     from databricks.labs.gbx.vizx._layers import Layer
@@ -214,6 +215,15 @@ _CARTO_STYLES = {
 }
 
 _DEFAULT_RASTER_MAX_PX = 1024
+
+# The colour of a vector or grid layer given none: the first hue of the palette, the
+# same as on the static map.
+_DEFAULT_COLOR = PALETTE_LIGHT[0]
+
+# Vector coordinates are written to the page rounded to this many degrees (about 11 cm),
+# so a map embeds in roughly a third fewer bytes. The rounding is pointwise: no point
+# moves to fix a shape.
+_COORD_GRID_DEG = 1e-6
 
 # Cycled per source-layer for a multi-layer vector archive rendered without an
 # explicit pmtiles_layer color, so each layer gets its own hue (blue/orange/teal/
@@ -1656,9 +1666,21 @@ def _is_text_column(values) -> bool:
     return False
 
 
+def _round_coords(gdf):
+    """``gdf`` with every coordinate rounded to ``_COORD_GRID_DEG``; unchanged on failure."""
+    try:
+        out = gdf.copy()
+        out.geometry = out.geometry.set_precision(_COORD_GRID_DEG, mode="pointwise")
+        return out
+    except (
+        Exception
+    ):  # noqa: BLE001 -- an old shapely or an odd geometry: keep full precision
+        return gdf
+
+
 def _vector_or_grid(layer, idx: int) -> tuple[dict, list[dict], int]:
     sid = f"gbx{idx}"
-    gdf = _gdf_for(layer).to_crs(4326)
+    gdf = _round_coords(_gdf_for(layer).to_crs(4326))
     st = getattr(layer, "theme", None)
 
     # Data-driven fill: map layer.column through layer.cmap to a per-feature hex color
@@ -1711,7 +1733,7 @@ def _vector_or_grid(layer, idx: int) -> tuple[dict, list[dict], int]:
             geom_types.add(t)
 
     layers: list[dict] = []
-    color = layer.color or "#3388ff"
+    color = layer.color or _DEFAULT_COLOR
     fill_color = fill_color_expr if fill_color_expr is not None else color
     # User-set opacity / width win over emphasis defaults; record the keys left at
     # default in the _gbx_emphasis sidecar so build_html fills them per emphasis.
@@ -1827,7 +1849,7 @@ def _vector_or_grid(layer, idx: int) -> tuple[dict, list[dict], int]:
                 }
             )
         line_paint = {
-            "line-color": layer.color or "#1f6fb5",
+            "line-color": layer.color or _DEFAULT_COLOR,
             "line-width": layer.width or 1.0,
         }
         layers.append(
@@ -1847,7 +1869,7 @@ def _vector_or_grid(layer, idx: int) -> tuple[dict, list[dict], int]:
                 "type": "line",
                 "source": sid,
                 "paint": {
-                    "line-color": layer.color or "#1f6fb5",
+                    "line-color": layer.color or _DEFAULT_COLOR,
                     "line-width": layer.width or 1.0,
                 },
                 _GBX_EMPHASIS: [] if user_width else ["line-width"],
@@ -1861,7 +1883,7 @@ def _vector_or_grid(layer, idx: int) -> tuple[dict, list[dict], int]:
                 "type": "circle",
                 "source": sid,
                 "paint": {
-                    "circle-color": layer.color or "#e04e2a",
+                    "circle-color": layer.color or _DEFAULT_COLOR,
                     "circle-radius": 4,
                 },
             }

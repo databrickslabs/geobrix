@@ -538,3 +538,182 @@ def test_interactive_text_column_takes_the_palette(monkeypatch):
     gdf["kind"] = ["x", "y"]
     html = _html(monkeypatch, [vector_layer(gdf, column="kind")], style="light")
     assert LIGHT.categorical[0] in html and LIGHT.categorical[1] in html
+
+
+# --- the output cap, rounding and default colours ----------------------------
+
+
+def test_cap_is_raised_only_when_the_page_is_over_the_default_budget(monkeypatch):
+    import databricks.labs.gbx.vizx._interactive as itx
+
+    small = "x" * 1000
+    big = "x" * (4 * 1_048_576)
+    assert itx._wants_cap_raise("auto", small) is False
+    assert itx._wants_cap_raise("auto", big) is True
+    assert itx._wants_cap_raise(True, small) is True
+    assert itx._wants_cap_raise(False, big) is False
+
+
+def test_a_map_that_fits_the_default_cap_never_runs_the_cap_magic(monkeypatch):
+    import databricks.labs.gbx.vizx._interactive as itx
+
+    calls = []
+    monkeypatch.setattr(itx, "_raise_cell_output_cap", lambda: calls.append(1) or True)
+    _html(monkeypatch, [vector_layer(_points())], style="light")
+    assert calls == []
+    _html(monkeypatch, [vector_layer(_points())], set_cell_max_output=True)
+    assert calls == [1]
+
+
+def test_a_large_map_raises_the_cap_once_and_says_what_it_clears(monkeypatch, capsys):
+    import databricks.labs.gbx.vizx._interactive as itx
+
+    calls = []
+    monkeypatch.setattr(itx, "_raise_cell_output_cap", lambda: calls.append(1) or True)
+    monkeypatch.setattr(itx, "_wants_cap_raise", lambda setting, html: True)
+    monkeypatch.setattr(itx, "_notebook_display_html", lambda: None)
+    plot_interactive([vector_layer(_points())])
+    assert calls == [1]
+    assert "clears the earlier output" in capsys.readouterr().out
+
+
+def test_interactive_coordinates_are_rounded_to_about_ten_centimetres(monkeypatch):
+    pts = gpd.GeoDataFrame(
+        geometry=[Point(-77.0123456789012, 38.9123456789012)], crs="EPSG:4326"
+    )
+    html = _html(monkeypatch, [vector_layer(pts)])
+    assert "-77.012346" in html and "-77.0123456789" not in html
+
+
+def test_unstyled_layers_take_the_first_palette_hue_on_both_maps(monkeypatch):
+    import matplotlib.pyplot as plt
+
+    first = LIGHT.categorical[0]
+    html = _html(monkeypatch, [vector_layer(_cells([1])), vector_layer(_points())])
+    assert html.count(first) >= 3 and "#3388ff" not in html and "#e04e2a" not in html
+    ax = plot_static([vector_layer(_cells([1, 2]))], basemap=False, style="classic")
+    face = ax.collections[0].get_facecolor()[0][:3]
+    assert matplotlib.colors.to_hex(face) == first
+    plt.close(ax.figure)
+    ax = plot_static(_points(), basemap=False, style="classic")
+    assert matplotlib.colors.to_hex(ax.collections[0].get_facecolor()[0][:3]) == first
+    plt.close(ax.figure)
+
+
+def test_static_quantile_scale_draws_classes_without_a_style():
+    import matplotlib.pyplot as plt
+
+    values = [1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 3000]
+    gdf = _cells(values)
+    classed = plot_static(
+        [vector_layer(gdf, column="n", cmap="viridis", scale="quantile")], basemap=False
+    )
+    linear = plot_static([vector_layer(gdf, column="n", cmap="viridis")], basemap=False)
+    norm_q = classed.collections[0].norm
+    assert type(norm_q).__name__ == "BoundaryNorm" and len(norm_q.boundaries) > 3
+    assert type(linear.collections[0].norm).__name__ == "Normalize"
+    # a skewed column: the high class does not swallow the rest
+    assert max(norm_q.boundaries[:-1]) < 3000
+    plt.close("all")
+
+
+# --- framing: aspect-fit figure, wrapped title, labels, scale bar, inset -------
+
+
+def _strip(width_deg, height_deg, n=4):
+    geoms = [
+        box(0, i * height_deg / n, width_deg, (i + 1) * height_deg / n)
+        for i in range(n)
+    ]
+    return gpd.GeoDataFrame({"n": range(n)}, geometry=geoms, crs="EPSG:4326")
+
+
+def test_a_styled_figure_follows_the_extent_aspect():
+    import matplotlib.pyplot as plt
+
+    tall = plot_static([vector_layer(_strip(0.1, 0.8))], style="light", basemap=False)
+    wide = plot_static([vector_layer(_strip(0.8, 0.1))], style="light", basemap=False)
+    square = plot_static(
+        [vector_layer(_strip(0.1, 0.8))], style="light", basemap=False, fit_aspect=False
+    )
+    tw, th = tall.figure.get_size_inches()
+    ww, wh = wide.figure.get_size_inches()
+    assert tw < th * 0.5 and ww > wh * 1.4
+    assert tuple(square.figure.get_size_inches()) == (10, 10)
+    plt.close("all")
+
+
+def test_a_long_title_wraps_to_the_width_of_a_narrow_map():
+    import matplotlib.pyplot as plt
+
+    ax = plot_static(
+        [vector_layer(_strip(0.1, 0.8))],
+        style="light",
+        basemap=False,
+        title="Row groups of the part files that meet the metro box",
+    )
+    assert "\n" in ax.get_title(loc="left")
+    plt.close(ax.figure)
+
+
+def test_place_names_are_drawn_under_the_data_at_the_styles_opacity(monkeypatch):
+    import matplotlib.pyplot as plt
+
+    _record_basemaps(monkeypatch)
+    ax = plot_static([vector_layer(_points())], style="light")
+    imgs = [i for i in ax.images if i.get_zorder() == 1.8]
+    assert len(imgs) == 1 and imgs[0].get_alpha() == LIGHT.label_alpha
+    assert imgs[0].get_zorder() < min(c.get_zorder() for c in ax.collections)
+    plt.close(ax.figure)
+    ax = plot_static([vector_layer(_points())], style="dark")
+    assert [i.get_alpha() for i in ax.images if i.get_zorder() == 1.8] == [
+        DARK.label_alpha
+    ]
+    plt.close(ax.figure)
+
+
+def test_the_scale_bar_sits_on_a_box_in_the_surface_colour():
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import FancyBboxPatch
+
+    ax = plot_static([vector_layer(_points())], style="light", basemap=False)
+    boxes = [p for p in ax.patches if isinstance(p, FancyBboxPatch)]
+    assert len(boxes) == 1
+    assert matplotlib.colors.to_hex(boxes[0].get_facecolor()) == LIGHT.surface
+    assert boxes[0].get_zorder() > max(c.get_zorder() for c in ax.collections)
+    plt.close(ax.figure)
+
+
+def test_an_inset_zooms_a_small_area_and_leaves_the_map_extent_alone():
+    import matplotlib.pyplot as plt
+
+    layers = [
+        vector_layer(_cells([1, 2, 3, 4]), label="cells"),
+        vector_layer(_points()),
+    ]
+    plain = plot_static(layers, style="light", basemap=False)
+    extent = (plain.get_xlim(), plain.get_ylim())
+    plt.close(plain.figure)
+    ax = plot_static(
+        layers,
+        style="light",
+        basemap=False,
+        inset={"bounds": (0.0, 0.0, 0.01, 0.01), "title": "Zoom", "loc": "upper right"},
+    )
+    assert len(ax.child_axes) == 1
+    assert (ax.get_xlim(), ax.get_ylim()) == extent
+    inset = ax.child_axes[0]
+    assert any(t.get_text() == "Zoom" for t in inset.texts)
+    x0, x1 = inset.get_xlim()
+    assert 0 < (x1 - x0) < 2000  # about a kilometre of Web Mercator, not the whole map
+    plt.close(ax.figure)
+
+
+def test_an_inset_is_ignored_without_a_style():
+    import matplotlib.pyplot as plt
+
+    ax = plot_static(
+        [vector_layer(_points())], basemap=False, inset={"bounds": (0, 0, 0.01, 0.01)}
+    )
+    assert len(ax.child_axes) == 0
+    plt.close(ax.figure)

@@ -112,6 +112,8 @@ class Style:
     dpi: int = 140
     title_size: float = 12.0
     scale_bar: bool = True
+    fit_aspect: bool = True  # size a created figure to the extent's aspect
+    label_alpha: float = 0.55  # place names of the basemap, under the data
     basemap_labels: bool = True
     extras: dict = field(default_factory=dict)
 
@@ -191,6 +193,7 @@ DARK = Style(
     edge="#1a1a19",
     marker_edge="#1a1a19",
     fill_alpha=0.85,
+    label_alpha=0.7,
 )
 
 #: The named presets: ``style="light"`` and ``style="dark"``.
@@ -271,7 +274,7 @@ def class_hexes(cmap_name: str, n: int) -> list:
     import matplotlib
     import matplotlib.colors as mcolors
 
-    cmap = matplotlib.colormaps[cmap_name]
+    cmap = matplotlib.colormaps[cmap_name] if isinstance(cmap_name, str) else cmap_name
     if n == 1:
         return [mcolors.to_hex(cmap(0.5))]
     return [mcolors.to_hex(cmap(i / (n - 1))) for i in range(n)]

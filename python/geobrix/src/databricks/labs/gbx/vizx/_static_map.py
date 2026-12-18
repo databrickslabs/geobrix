@@ -239,6 +239,14 @@ def _resolve_gdf(
 
 _CATEGORY_FALLBACK_COLOR = "#bbbbbb"
 
+# The colour of a layer given no colour and no column: the first hue of the palette, the
+# same on the static and the interactive map.
+from databricks.labs.gbx.vizx._style import PALETTE_LIGHT as _PALETTE  # noqa: E402
+
+DEFAULT_COLOR = _PALETTE[0]
+# Classes of a quantile-scaled layer drawn without a style (a style sets its own).
+QUANTILE_CLASSES = 6
+
 
 def _add_category_legend(ax, color_map, present, fallback=_CATEGORY_FALLBACK_COLOR):
     """Add a discrete Patch legend for the present categories, ordered by the
@@ -622,10 +630,14 @@ def _nice_length(target):
 
 
 def _add_scale_bar(ax, st):
-    """A ground-distance scale bar at the lower left of a Web Mercator map."""
+    """A ground-distance scale bar at the lower left of a Web Mercator map.
+
+    The bar and its label sit on a small box in the surface colour, so a place name of
+    the basemap never runs through them.
+    """
     import math
 
-    import matplotlib.patheffects as pe
+    from matplotlib.patches import FancyBboxPatch
 
     x0, x1 = ax.get_xlim()
     y0, y1 = ax.get_ylim()
@@ -635,9 +647,21 @@ def _add_scale_bar(ax, st):
     if length_m <= 0:
         return
     span = length_m / ground
-    bx = x0 + (x1 - x0) * 0.03
-    by = y0 + (y1 - y0) * 0.035
-    halo = [pe.withStroke(linewidth=3.2, foreground=st.surface, alpha=0.9)]
+    dx, dy = x1 - x0, y1 - y0
+    bx, by = x0 + dx * 0.035, y0 + dy * 0.04
+    pad_x, pad_y = dx * 0.012, dy * 0.012
+    ax.add_patch(
+        FancyBboxPatch(
+            (bx - pad_x, by - pad_y),
+            span + 2 * pad_x,
+            dy * 0.045 + 2 * pad_y,
+            boxstyle="round,pad=0,rounding_size=%g" % (dx * 0.006),
+            facecolor=st.surface,
+            edgecolor="none",
+            alpha=0.88,
+            zorder=8.5,
+        )
+    )
     ax.plot(
         [bx, bx + span],
         [by, by],
@@ -645,12 +669,11 @@ def _add_scale_bar(ax, st):
         linewidth=1.6,
         solid_capstyle="butt",
         zorder=9,
-        path_effects=halo,
     )
     text = f"{length_m / 1000:g} km" if length_m >= 1000 else f"{length_m:g} m"
-    t = ax.text(
+    ax.text(
         bx,
-        by + (y1 - y0) * 0.012,
+        by + dy * 0.01,
         text,
         color=st.ink,
         fontsize=7.5,
@@ -658,7 +681,6 @@ def _add_scale_bar(ax, st):
         ha="left",
         zorder=9,
     )
-    t.set_path_effects([pe.withStroke(linewidth=2.4, foreground=st.surface, alpha=0.9)])
     ax.set_xlim(x0, x1)
     ax.set_ylim(y0, y1)
 
@@ -680,7 +702,7 @@ def _pick_zoom(ax, max_zoom=16):
     return int(max(0, min(max_zoom, z)))
 
 
-def _add_styled_basemap(ax, st, source_name, crs, labels):
+def _add_styled_basemap(ax, st, source_name, crs, labels, attribution=True):
     """Basemap tiles for a style: the canvas, an optional dark veil and place labels.
 
     ``st`` may be ``None`` (the default grey canvas of an unstyled map): no veil, and the
@@ -730,7 +752,13 @@ def _add_styled_basemap(ax, st, source_name, crs, labels):
                     source=ref,
                     ll=False,
                 )
-                ax.imshow(img, extent=ext, zorder=1.8, interpolation="bilinear")
+                ax.imshow(
+                    img,
+                    extent=ext,
+                    zorder=1.8,
+                    interpolation="bilinear",
+                    alpha=st.label_alpha if st is not None else 0.55,
+                )
             except Exception as exc:  # noqa: BLE001 -- labels are a nicety
                 warnings.warn(
                     f"plot_static: place labels unavailable ({type(exc).__name__}: {exc}).",
@@ -742,7 +770,7 @@ def _add_styled_basemap(ax, st, source_name, crs, labels):
     ink, surface = (
         (st.ink_muted, st.surface) if st is not None else ("#52514e", "#ffffff")
     )
-    if note:
+    if note and attribution:
         t = ax.text(
             0.995,
             0.006,
@@ -759,6 +787,43 @@ def _add_styled_basemap(ax, st, source_name, crs, labels):
         )
 
 
+def _flat_default(kwargs, plot_gdf):
+    """Give a layer with no color and no column the default hue.
+
+    geopandas lets ``color`` win over ``facecolor``, which would break ``fill=False``, so
+    polygons take ``facecolor`` and points and lines take ``color``.
+    """
+    if set(plot_gdf.geom_type.dropna().unique()) <= {"Polygon", "MultiPolygon"}:
+        kwargs["facecolor"] = DEFAULT_COLOR
+    else:
+        kwargs["color"] = DEFAULT_COLOR
+
+
+def _apply_quantile(kwargs, lyr, plot_gdf):
+    """Colour a numeric column in quantile classes: about the same number of features
+    in each, so a few large values do not wash out the rest. Ties merge classes; a
+    column with fewer than two distinct values keeps the linear ramp."""
+    from matplotlib.colors import BoundaryNorm, ListedColormap
+    from matplotlib.ticker import FuncFormatter
+
+    from databricks.labs.gbx.vizx._style import class_edges, class_hexes
+
+    edges = class_edges(
+        plot_gdf[lyr.column].to_numpy(dtype="float64"), QUANTILE_CLASSES
+    )
+    if edges is None:
+        return
+    n = len(edges) - 1
+    kwargs["cmap"] = ListedColormap(class_hexes(lyr.cmap, n))
+    kwargs["norm"] = BoundaryNorm(edges, n)
+    kwargs.pop("vmin", None)
+    kwargs.pop("vmax", None)
+    bar = dict(kwargs.get("legend_kwds") or {})
+    bar["ticks"] = edges
+    bar["format"] = FuncFormatter(_count_format)
+    kwargs["legend_kwds"] = bar
+
+
 def _draw_plain_vector(lyr, plot_gdf, ax, *, legend, em, debug_mode):
     """Draw one vector/grid layer in the emphasis look (no style)."""
     geom_kinds = set(plot_gdf.geom_type.dropna().unique())
@@ -771,12 +836,17 @@ def _draw_plain_vector(lyr, plot_gdf, ax, *, legend, em, debug_mode):
     if lyr.color is not None:
         # Scalar color: geopandas disallows 'cmap' + 'color' together.
         kwargs["color"] = lyr.color
+    elif lyr.column is None:
+        # A layer with no color and no column takes the first hue of the palette.
+        _flat_default(kwargs, plot_gdf)
     else:
         kwargs["cmap"] = lyr.cmap
     if lyr.column is not None:
         kwargs["column"] = lyr.column
         kwargs["legend"] = legend
         kwargs.update(_ramp_kwargs(lyr, legend))
+        if lyr.scale == "quantile" and not _is_categorical(plot_gdf[lyr.column]):
+            _apply_quantile(kwargs, lyr, plot_gdf)
     # Line width: explicit lyr.width wins; else the emphasis bump (bolder for
     # lines, a thin outline for polygons in data mode).
     if lyr.width is not None:
@@ -1159,9 +1229,14 @@ def _add_plain_basemap(ax, basemap_source, crs="EPSG:3857", classic=False):
 
 
 def _style_title(ax, st, title):
-    """A left-aligned, semibold title in the style's ink."""
+    """A left-aligned, semibold title in the style's ink, wrapped to the width of the map."""
+    import textwrap
+
+    fig = ax.figure
+    width_in = fig.get_size_inches()[0] * ax.get_position().width
+    chars = max(18, int(width_in * 72 / (st.title_size * 0.62)))
     ax.set_title(
-        title or "",
+        "\n".join(textwrap.wrap(title or "", chars)) if title else "",
         loc="left",
         fontsize=st.title_size,
         color=st.ink,
@@ -1170,8 +1245,8 @@ def _style_title(ax, st, title):
     )
 
 
-def _style_finish(ax, st, legend_items, legend, created, scale_bar):
-    """Scale bar, legend under the map and figure margins of a styled map."""
+def _style_finish(ax, st, legend_items, legend, scale_bar):
+    """Scale bar and legend under the map of a styled map."""
     if st.scale_bar if scale_bar is None else scale_bar:
         _add_scale_bar(ax, st)
     if legend and legend_items:
@@ -1179,8 +1254,107 @@ def _style_finish(ax, st, legend_items, legend, created, scale_bar):
             a is not ax and a.get_label() == "<colorbar>" for a in ax.figure.axes
         )
         _style_legend(ax, st, legend_items, below_bar=has_bar)
-    if created and legend:
+
+
+def _fit_figure(ax, fig_w, fig_h, need_bottom):
+    """Size the figure to the extent: fit the map box inside ``fig_w`` x ``fig_h`` at the
+    extent's aspect, and add the room a title and a legend need. A tall map is narrow,
+    so it leaves no white space beside it."""
+    x0, x1 = ax.get_xlim()
+    y0, y1 = ax.get_ylim()
+    ar = (x1 - x0) / (y1 - y0) if y1 != y0 else 1.0
+    w, h = min(fig_w, fig_h * ar), min(fig_h, fig_w / ar)
+    top, bottom = 0.6, (1.0 if need_bottom else 0.35)
+    total = h + top + bottom
+    fig = ax.figure
+    fig.set_size_inches(w, total)
+    fig.subplots_adjust(
+        left=0.01, right=0.99, bottom=bottom / total, top=1 - top / total
+    )
+
+
+def _frame_styled(
+    ax, st, *, overlay, created, pad, fit_aspect, fig_w, fig_h, need_bottom
+):
+    """Colour bars, extent padding and figure size of a styled map, before the basemap."""
+    _style_colorbars(ax, st)
+    if overlay:
+        return
+    ax.set_facecolor(st.surface)
+    _pad_extent(ax, st.pad if pad is None else pad)
+    if not created:
+        return
+    if st.fit_aspect if fit_aspect is None else fit_aspect:
+        _fit_figure(ax, fig_w, fig_h, need_bottom)
+    else:
         ax.figure.subplots_adjust(left=0.02, right=0.98, top=0.93, bottom=0.08)
+
+
+def _add_inset(ax, lyrs, st, spec, **draw):
+    """A zoomed inset of ``spec["bounds"]`` (west, south, east, north in degrees).
+
+    ``spec`` may set ``loc`` (``"upper left"``, ``"upper right"``, ``"lower left"`` or
+    ``"lower right"``), ``size`` (the inset's width as a fraction of the map, 0.38) and
+    ``title``. The inset draws the same layers over its own basemap, and the map shows
+    the zoomed box and its connectors.
+    """
+    from pyproj import Transformer
+
+    w, s_, e, n = spec["bounds"]
+    tr = Transformer.from_crs(4326, 3857, always_xy=True)
+    x0, y0 = tr.transform(w, s_)
+    x1, y1 = tr.transform(e, n)
+    fig = ax.figure
+    fig.canvas.draw()
+    box = ax.get_position()
+    fw, fh = fig.get_size_inches()
+    width = float(spec.get("size", 0.38))
+    height = width * (box.width * fw) / (box.height * fh) * (y1 - y0) / (x1 - x0)
+    if height > 0.6:
+        width, height = width * 0.6 / height, 0.6
+    loc, m = spec.get("loc", "upper left"), 0.02
+    left = m if "left" in loc else 1 - m - width
+    bottom = 1 - m - height if "upper" in loc else m + 0.07
+    iax = ax.inset_axes([left, bottom, width, height], zorder=10)
+    for lyr in lyrs:
+        _draw_one_layer(lyr, iax, legend=False, legend_items=[], **draw["layer"])
+    iax.set_xlim(x0, x1)
+    iax.set_ylim(y0, y1)
+    iax.set_aspect("equal", adjustable="datalim")
+    iax.set_xticks([])
+    iax.set_yticks([])
+    if draw["basemap"]:
+        try:
+            _add_styled_basemap(
+                iax, st, draw["source"], "EPSG:3857", draw["labels"], attribution=False
+            )
+        except Exception as exc:  # noqa: BLE001
+            warnings.warn(
+                f"plot_static: inset basemap unavailable ({exc}).", stacklevel=2
+            )
+    iax.set_xlim(x0, x1)
+    iax.set_ylim(y0, y1)
+    for sp in iax.spines.values():
+        sp.set_edgecolor(st.ink)
+        sp.set_linewidth(1.3)
+    if spec.get("title"):
+        iax.text(
+            0.02,
+            0.96,
+            spec["title"],
+            transform=iax.transAxes,
+            va="top",
+            ha="left",
+            fontsize=8,
+            color=st.ink,
+            bbox={"facecolor": st.surface, "edgecolor": "none", "alpha": 0.9, "pad": 2},
+            zorder=12,
+        )
+    _add_scale_bar(iax, st)
+    xl, yl = ax.get_xlim(), ax.get_ylim()
+    ax.indicate_inset_zoom(iax, edgecolor=st.ink, linewidth=1.2)
+    ax.set_xlim(xl)
+    ax.set_ylim(yl)
 
 
 def _plot_layers(
@@ -1205,6 +1379,8 @@ def _plot_layers(
     basemap_labels,
     title,
     classic=False,
+    fit_aspect=None,
+    inset=None,
 ):
     """The layer-list path of :func:`plot_static`: draw, frame, basemap, title, legend."""
     import matplotlib.pyplot as plt
@@ -1247,19 +1423,29 @@ def _plot_layers(
     # drawn earlier: it leaves the title, the extent and the scale bar of that map alone.
     overlay = st is not None and not created and not basemap
     if st is not None:
-        _style_colorbars(ax, st)
-        if not overlay:
-            ax.set_facecolor(st.surface)
-            _pad_extent(ax, st.pad if pad is None else pad)
+        has_bar = any(
+            a is not ax and a.get_label() == "<colorbar>" for a in ax.figure.axes
+        )
+        _frame_styled(
+            ax,
+            st,
+            overlay=overlay,
+            created=created,
+            pad=pad,
+            fit_aspect=fit_aspect,
+            fig_w=fig_w,
+            fig_h=fig_h,
+            need_bottom=bool(legend and (legend_items or has_bar)),
+        )
+    source = st.basemap if st is not None and basemap_source is None else basemap_source
+    labels = (
+        st.basemap_labels
+        if st is not None and basemap_labels is None
+        else basemap_labels
+    )
     if basemap and st is not None:
         try:
-            _add_styled_basemap(
-                ax,
-                st,
-                st.basemap if basemap_source is None else basemap_source,
-                "EPSG:3857",
-                st.basemap_labels if basemap_labels is None else basemap_labels,
-            )
+            _add_styled_basemap(ax, st, source, "EPSG:3857", labels)
         except Exception as exc:  # noqa: BLE001
             warnings.warn(
                 f"plot_static: basemap unavailable ({type(exc).__name__}: {exc}); "
@@ -1268,6 +1454,24 @@ def _plot_layers(
             )
     elif basemap:
         _add_plain_basemap(ax, basemap_source, "EPSG:3857", classic)
+    if st is not None and inset is not None:
+        _add_inset(
+            ax,
+            lyrs,
+            st,
+            inset,
+            layer=dict(
+                max_rows=max_rows,
+                sample_seed=sample_seed,
+                srid=srid,
+                emphasis=emphasis,
+                debug_mode=debug_mode,
+                markersize=markersize,
+            ),
+            basemap=basemap,
+            source=source,
+            labels=labels,
+        )
     # Compositor owns the title — set unconditionally so a per-layer plot_cog
     # default ("COG") never leaks onto the composite.
     if st is not None:
@@ -1277,7 +1481,7 @@ def _plot_layers(
         ax.set_title(title or "")
     ax.set_axis_off()
     if st is not None and not overlay:
-        _style_finish(ax, st, legend_items, legend, created, scale_bar)
+        _style_finish(ax, st, legend_items, legend, scale_bar)
     else:
         _fix_colorbar_position(ax, created)
     _fit_legend(ax, created)
@@ -1312,6 +1516,8 @@ def plot_static(
     pad=None,
     scale_bar=None,
     basemap_labels=None,
+    fit_aspect=None,
+    inset=None,
 ):
     """Render geometries / DGGS cells over a basemap as a static figure.
 
@@ -1358,7 +1564,11 @@ def plot_static(
     bar and a padded extent. It supersedes ``emphasis``. Explicit layer settings and
     ``basemap_source`` still win. ``pad`` (a fraction of the larger side),
     ``scale_bar`` and ``basemap_labels`` tune the styled framing; they apply only
-    with ``style``. Without ``style`` every default is unchanged.
+    with ``style``. A styled figure that ``plot_static`` creates is sized to the
+    extent's aspect inside ``fig_w`` x ``fig_h`` (``fit_aspect=False`` keeps the
+    square box). ``inset={"bounds": (west, south, east, north), "loc": "upper left",
+    "size": 0.38, "title": "..."}`` adds a zoomed inset of a small area, so a small
+    highlighted set stays readable. Without ``style`` every default is unchanged.
     Requires the [vizx] extra.
     """
     from databricks.labs.gbx.vizx._env import assert_viz_available
@@ -1437,6 +1647,8 @@ def plot_static(
             basemap_labels=basemap_labels,
             title=title,
             classic=classic,
+            fit_aspect=fit_aspect,
+            inset=inset,
         )
 
     # --- Legacy single-data path (Spark DataFrame / GeoDataFrame / bare) ---
@@ -1472,13 +1684,11 @@ def plot_static(
         level=2,
         debug_mode=debug_mode,
     )
-    kwargs = {
-        "ax": ax,
-        "alpha": eff_alpha,
-        "edgecolor": eff_edgecolor,
-        "cmap": eff_cmap,
-    }
-    if column is not None:
+    kwargs = {"ax": ax, "alpha": eff_alpha, "edgecolor": eff_edgecolor}
+    if column is None:
+        _flat_default(kwargs, plot_gdf)  # no column: the first hue of the palette
+    else:
+        kwargs["cmap"] = eff_cmap
         kwargs["column"] = column
         kwargs["legend"] = legend
     if eff_markersize is not None:

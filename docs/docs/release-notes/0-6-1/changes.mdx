@@ -365,6 +365,10 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 - **[`plot_static` draws on the Esri light grey canvas with place names.](../../api/vizx-styles.mdx#defaults-and-the-classic-look)** Before, the default was the Esri street map.
   - Colored data stands out on the grey canvas.
   - Pass `style="classic"` or `basemap_source="streetmap"` for the old basemap. An explicit `basemap_source` always wins.
+- **A layer with no color and no column takes the first palette hue, `#2a78d6`,** on the static and the interactive map. The static map used the matplotlib blue, and the interactive map used `#3388ff`, orange points and `#1f6fb5` lines.
+- **`scale="quantile"` works on the static map.** `plot_static` draws six quantile classes and a stepped color bar. Before, only the interactive map honored the setting.
+- **`plot_interactive` raises the Serverless output cap only for a map over 3 MB.** The magic that raises the cap clears the earlier output of its cell. Set `set_cell_max_output=True` for the old behavior.
+- **The interactive map rounds coordinates to about 11 cm,** and embeds in about a third fewer bytes.
 - **An interactive vector layer with `category_colors` draws those colors.** Before, its features drew in grey.
 
 ## Sample-data downloaders {#downloaders}

@@ -37,6 +37,19 @@ def _raise_cell_output_cap() -> bool:
         return False
 
 
+def _wants_cap_raise(setting, html: str) -> bool:
+    """True when the cell-output cap should be raised for ``html``.
+
+    ``True`` always raises it and ``False`` never does. ``"auto"`` raises it only when the
+    page is larger than the default cap holds (``DEFAULT_MAX_EMBED_MB``).
+    """
+    from databricks.labs.gbx.vizx._maplibre import DEFAULT_MAX_EMBED_MB
+
+    if setting == "auto":
+        return len(html.encode()) > DEFAULT_MAX_EMBED_MB * 1_048_576
+    return bool(setting)
+
+
 def _notebook_display_html():
     """Return Databricks' notebook ``displayHTML`` callable, or None.
 
@@ -109,7 +122,7 @@ def plot_interactive(
     basemap: str = "auto",
     simplify_tiles_spec=None,
     max_embed_mb: float | None = None,
-    set_cell_max_output: bool = True,
+    set_cell_max_output: "bool | str" = "auto",
     fallback: bool = True,
     center=None,
     zoom=None,
@@ -134,11 +147,14 @@ def plot_interactive(
                               ``None`` resolves to 6 MB when ``set_cell_max_output``
                               is on (sized for the raised 20 MB cap), else 3 MB.
                               Measured against the base64-rendered HTML.
-        set_cell_max_output:  When ``True`` (default), raise the Databricks Serverless
-                              cell-output cap to its 20 MB max before an interactive
-                              embed (via ``%set_cell_max_output_size_in_mb``) so a
-                              larger map isn't truncated. Graceful no-op off
-                              Serverless. ``False`` leaves the cap untouched.
+        set_cell_max_output:  ``"auto"`` (default) raises the Databricks Serverless
+                              cell-output cap to its 20 MB max only when the map is
+                              too large for the default cap (over 3 MB), so a map
+                              that fits keeps the earlier output of its cell: the
+                              magic that raises the cap clears it. ``True`` always
+                              raises it. ``False`` never does, and the budget stays
+                              3 MB unless ``max_embed_mb`` says more. Graceful no-op
+                              off Serverless.
         fallback:             When ``True`` (default), degrade to
                               :func:`~databricks.labs.gbx.vizx._static_map.plot_static`
                               when the budget is exceeded.  When ``False``, raise.
@@ -232,14 +248,6 @@ def plot_interactive(
         return audit
 
     if result["mode"] == "interactive":
-        # Interactive embed only: raise the Serverless cell-output cap to its max so
-        # the base64-embedded map isn't truncated. Graceful no-op off Serverless.
-        if set_cell_max_output and _raise_cell_output_cap():
-            _emit(
-                "[vizx] set_cell_max_output=False to skip adjusting output size",
-                level=1,
-                debug_mode=debug_mode,
-            )
         if debug_mode >= 2:
             _emit(
                 "[vizx]   display channel: "
@@ -259,6 +267,18 @@ def plot_interactive(
             emphasis=emphasis,
             style=st,
         )
+        # Raise the Serverless cell-output cap to its max so a larger base64-embedded map
+        # isn't truncated. Graceful no-op off Serverless. "auto" raises it only when this
+        # page is over the budget the default cap holds: the magic clears the earlier
+        # output of its cell, so a map that fits the default cap never triggers it.
+        if _wants_cap_raise(set_cell_max_output, html) and _raise_cell_output_cap():
+            _emit(
+                "[vizx] raised the output cap for this map, which clears the earlier "
+                "output of this cell. To keep it, run %set_cell_max_output_size_in_mb 20 "
+                "in a cell above, and pass set_cell_max_output=False.",
+                level=1,
+                debug_mode=debug_mode,
+            )
         # Attempt notebook display (Databricks displayHTML via IPython user ns).
         dh = _notebook_display_html()
         if dh is not None:

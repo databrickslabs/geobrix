@@ -115,7 +115,7 @@ Each constructor exposes a `label=` argument used in audit output and map legend
 | `scale` | Mapping | Use when |
 |---|---|---|
 | `"linear"` (default) | Ramp position = `(value − min) / (max − min)` | Values are roughly uniform across their range. |
-| `"quantile"` | Ramp position = the value's **percentile rank** | Values are **skewed** — a dense low range with a long tail. |
+| `"quantile"` | Ramp position = the value's **percentile rank**; the static map draws six quantile classes | Values are **skewed** — a dense low range with a long tail. |
 
 Linear normalization crushes a skewed distribution into one end of the ramp. Most cells may hold a small value with a few large outliers (e.g. roof counts of 1–25 in a 1–128 range). Then nearly every cell renders as the same pale color. `"quantile"` spreads the dense range across the full ramp so those cells stay distinguishable; the legend gains a median tick to keep the (non-linear) mapping honest.
 

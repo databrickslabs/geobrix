@@ -106,16 +106,40 @@ Pass the copy as `style=`. These `plot_static` arguments tune the framing of a s
 |---|---|---|
 | `pad` | `0.04` | Extra space around the data, as a fraction of the larger side |
 | `scale_bar` | `True` | Draw a ground-distance scale bar |
-| `basemap_labels` | `True` | Draw place names over the grey canvas |
+| `basemap_labels` | `True` | Draw place names on the grey canvas, under the data and at 55% opacity |
+| `fit_aspect` | `True` | Size a figure that `plot_static` creates to the extent's aspect inside `fig_w` by `fig_h`, so a tall map is narrow |
+| `inset` | `None` | A zoomed inset of a small area (see below) |
 | `basemap_source` | the style's; the grey canvas without a style | A preset name (`"gray"`, `"dark-gray"`, `"imagery"`, `"topo"`, `"streetmap"`) or any contextily provider |
 
 An explicit layer setting (`color`, `opacity`, `width`) always beats the style.
 
+## Read a small highlighted set
+
+A few hundred buildings are a smear at the scale of a metro. Give the layer a thicker `width`, and add an inset of the area:
+
+```python
+plot_static(
+    layers,
+    style="light",
+    inset={"bounds": (-77.056, 38.884, -77.004, 38.8945), "title": "Mall corridor", "loc": "upper left"},
+)
+```
+
+`bounds` is west, south, east and north in degrees. The inset draws the same layers over its own basemap and has its own scale bar. The map marks the zoomed box and joins it to the inset. `loc` is `"upper left"`, `"upper right"`, `"lower left"` or `"lower right"`, and `size` is the inset's width as a fraction of the map (0.38). The interactive map has no inset, because you can zoom it.
+
+The scale bar sits on a box in the surface color, so a place name never runs through it. A title that is longer than the map wraps.
+
 ## Defaults and the classic look
 
-One default changed for every static map: the basemap. `plot_static` now draws the Esri light grey canvas with place names. Colored data stands out on it, and the street map no longer competes with it.
+These defaults changed, with or without `style=`:
 
-To get the old look, pass `style="classic"` or `basemap_source="streetmap"`. `style="classic"` also turns off every other styling option. An explicit `basemap_source` always wins.
+- **The static basemap.** `plot_static` draws the Esri light grey canvas with place names. Colored data stands out on it, and the street map no longer competes with it.
+- **The default color.** A layer with no `color` and no `column` takes the first hue of the palette, `#2a78d6`, on the static and the interactive map. Before, the static map used the matplotlib blue and the interactive map used `#3388ff`, orange points and `#1f6fb5` lines.
+- **`scale="quantile"` on the static map.** A layer with `scale="quantile"` draws six quantile classes and a stepped color bar. Before, only the interactive map honored it.
+- **The output cap.** `plot_interactive(set_cell_max_output="auto")` raises the Serverless cell-output cap only for a map over 3 MB. A map that fits the default cap leaves the earlier output of its cell alone, because the magic that raises the cap clears it. `True` always raises it and `False` never does.
+- **Rounded coordinates.** The interactive map writes coordinates to the page rounded to about 11 cm. A map embeds in about a third fewer bytes.
+
+To get the old basemap, pass `style="classic"` or `basemap_source="streetmap"`. `style="classic"` also turns off every styling option. An explicit `basemap_source` always wins.
 
 Nothing else changes without `style=`. The static fill, edge, legend and extent keep their values, and `plot_interactive` keeps CARTO Positron. `plot_cog` and `plot_pmtiles` keep their basemap defaults.
 

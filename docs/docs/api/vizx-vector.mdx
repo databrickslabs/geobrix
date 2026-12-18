@@ -35,7 +35,7 @@ interactive map from GeoBrix results: it is **scale-safe** and
 ```python
 plot_interactive(
     layers, *, basemap="carto-positron", simplify_tiles_spec=None,
-    max_embed_mb=None, set_cell_max_output=True, fallback=True,
+    max_embed_mb=None, set_cell_max_output="auto", fallback=True,
     center=None, zoom=None, dry_run=False, debug_mode=1, emphasis="blend",
 )
 ```
@@ -57,7 +57,7 @@ outside a notebook by returning the HTML string.
 | `basemap` | `str` | `"carto-positron"` | Base layer style: `"carto-positron"` (CARTO Positron) or `"none"` (blank dark canvas). |
 | `simplify_tiles_spec` | `dict` or `None` | `None` | Optional vector-tile simplification spec (see the compositor page). |
 | `max_embed_mb` | `float` or `None` | `None` | Max assembled-HTML embed size, in MiB, measured against the base64-rendered HTML. `None` resolves to ~6 MB when `set_cell_max_output` is on (sized for the raised 20 MB cap), else ~3 MB. |
-| `set_cell_max_output` | `bool` | `True` | On Databricks Serverless, raise the cell-output cap to its 20 MB max before an interactive embed so a larger map isn't truncated (graceful no-op elsewhere). `False` leaves the cap untouched. |
+| `set_cell_max_output` | `bool` or `"auto"` | `"auto"` | On Databricks Serverless, raise the cell-output cap to its 20 MB max when the map is over 3 MB, so a larger map isn't truncated (graceful no-op elsewhere). The magic that raises the cap clears the earlier output of its cell, so a smaller map leaves the cap alone. `True` always raises it. `False` never does. |
 | `fallback` | `bool` | `True` | When the embed budget is exceeded, degrade to `plot_static` (`True`) or raise (`False`). |
 | `center` | `[lon, lat]` or `None` | `None` | Map centre override. |
 | `zoom` | `float` or `None` | `None` | Initial zoom level override. |
@@ -102,7 +102,7 @@ plot_static(
     basemap=True, basemap_source=None, alpha=None, edgecolor=None, fill=True,
     markersize=None, title=None, fig_w=10, fig_h=10, ax=None,
     emphasis="blend", debug_mode=1, style=None, pad=None, scale_bar=None,
-    basemap_labels=None,
+    basemap_labels=None, fit_aspect=None, inset=None,
 )
 ```
 

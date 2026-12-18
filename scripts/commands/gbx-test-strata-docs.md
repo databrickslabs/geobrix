@@ -21,7 +21,7 @@ bash scripts/commands/gbx-test-strata-docs.sh [OPTIONS]
 2. `docsFacts.test.ts` and `docsMedia.test.ts` of `examples/apps/strata`, with vitest.
 3. `gbx:docs:build --strict`.
 4. `gbx:docs:serve-local --skip-build` on the port.
-5. `docs/scripts/verify-strata-page.mjs` and `docs/scripts/verify-sidebar-follow.mjs` against the served build. The second opens a page, follows a link to a page far down the sidebar and back up, and checks that the active sidebar entry is in view and the window stays put.
+5. `docs/scripts/verify-strata-page.mjs` and `docs/scripts/verify-sidebar-follow.mjs` against the served build. The second opens a page, follows a link far down the sidebar and back up. It checks that the active sidebar entry is in view and the window stays put.
 6. `gbx:docs:stop` on the port, on success and on failure.
 
 ## Examples

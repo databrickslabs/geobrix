@@ -340,7 +340,7 @@ A Lakeflow job lands each source on a Volume as published. Lakeflow Declarative 
 
 <Diagram name="pipeline" />
 
-Auto Loader finds each new or changed file, and a GeoBrix reader turns it into rows, one for each feature, with the path and hash of its file on every row; what a reader cannot read is set aside in a table of its own. A few sources, such as the Overture roads, are read directly instead.
+Auto Loader finds each new or changed file. A GeoBrix reader turns it into one row per feature, with the path and hash of its file on every row. What a reader cannot read is set aside in a table of its own. A few sources, such as the Overture roads, are read directly instead.
 
 <Snippet code={bronzePy} file="examples/notebooks/strata/lakeflow/transformations/_bronze.py" start="SPECS = [" lang="python" title="The bronze sources and their readers" />
 

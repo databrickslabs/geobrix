@@ -152,7 +152,7 @@
 .sheet-card[data-overview] .sheet-flow dt { font-size: 13px; }
 .sheet-card[data-overview] .sheet-flow dd { font-size: 14px; line-height: 1.25; }
 .sheet-card[data-overview] .sheet-fns { margin: 10px 0; }
-.sheet-card[data-overview] .sheet-facts { margin: 10px 0 0; gap: 6px; }
+.sheet-card[data-overview] .sheet-facts { margin: 10px 0 12px; gap: 6px; }
 /* The functions already leave their room below: the facts under them add none. */
 .sheet-card[data-overview] .sheet-fns + .sheet-facts { margin-top: 0; }
 .sheet-card[data-overview] .fact { padding: 5px 10px; }

@@ -263,7 +263,8 @@
 .app[data-drawing] .map-legend .lg-add { pointer-events: none; }
 .lg-group[data-role="added"] { color: var(--accent-text); }
 .lg-panel { position: absolute; z-index: 7; left: calc(var(--space-5) + 300px + var(--space-3)); bottom: calc(var(--space-5) + var(--caption-h, 0px) + var(--space-3)); width: 300px; max-height: min(520px, calc(100% - 96px)); box-sizing: border-box; display: flex; flex-direction: column; border-radius: 12px; border: 1px solid var(--border-strong); background: var(--panel); color: var(--text); box-shadow: 0 14px 40px rgba(0, 0, 0, .35); pointer-events: auto; }
-.app:has(.stage-panel.over-map) .lg-panel { left: auto; right: calc(var(--space-5) + 300px + var(--space-3)); bottom: calc(var(--space-5) + 26px); }
+/* Over the map the panel sits beside the legend, and the Genie pill is in the middle of the bottom edge: the panel stands clear above the pill (22 px up, 40 px tall). */
+.app:has(.stage-panel.over-map) .lg-panel { left: auto; right: calc(var(--space-5) + 300px + var(--space-3)); bottom: calc(var(--space-5) + 22px + 40px + var(--space-3)); max-height: min(520px, calc(100% - 96px - 76px)); }
 .lg-panel:focus { outline: none; }
 .lg-panel-head { flex: none; display: flex; align-items: center; justify-content: space-between; padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--border); }
 .lg-panel-title { margin: 0; font: 700 var(--fs-2) var(--font); }

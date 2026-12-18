@@ -47,7 +47,7 @@
 /* The three engines: one row each on the left, the three latencies on one axis on the right */
 .engines { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); gap: var(--space-4); align-items: start; }
 .engine-list { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
-.engine-card { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.4fr) minmax(0, .8fr); gap: var(--space-2) var(--space-4); align-items: start; padding: var(--space-2) var(--space-4) var(--space-3); }
+.engine-card { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.65fr) minmax(0, .7fr); gap: var(--space-2) var(--space-4); align-items: start; padding: var(--space-2) var(--space-4) var(--space-3); }
 .engine-dbsql { --card-tint: var(--b-blue); }
 .engine-rt { --card-tint: var(--lava); }
 .engine-lakebase { --card-tint: var(--tint-examples); }
@@ -68,7 +68,9 @@
 .save-aoi { display: flex; flex-direction: column; gap: var(--space-2); }
 .engine-card .btn { padding: 5px 12px; white-space: nowrap; }
 .engine-card .btn-row { flex-wrap: nowrap; }
-.engine-card .field input { padding: 4px 8px; }
+.engine-card .field input { padding: 4px 6px; }
+/* The two fields of the Lakebase card hold a name and a note of a couple of dozen characters: the row has the room for them whole. */
+.engine-card .field-row { gap: var(--space-2); }
 .engine-card .field-label { font-size: 10px; }
 
 /* The three latencies on one log axis: name and value above, the bar, the detail below */

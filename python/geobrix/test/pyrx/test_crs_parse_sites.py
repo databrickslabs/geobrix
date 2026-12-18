@@ -192,9 +192,16 @@ PY_ALLOW_BY_LINE = {
     ): (
         "src_crs is the layer's CRS object (the reader resolved it); no string from a caller reaches this call"
     ),
+    (
+        "vizx/_static_map.py",
+        "tr = Transformer.from_crs(4326, 3857, always_xy=True)",
+    ): VIEWER_CONST,  # the inset's box, lon/lat to the viewer's web mercator: two constant integers
     ("bench/oracles.py", "srs.ImportFromEPSG(3857)"): CONST_CRS,
     ("vizx/_dynamic.py", "first_source = _gdf_for(layer).to_crs(4326)"): VIEWER_CONST,
-    ("vizx/_maplibre.py", "gdf = _gdf_for(layer).to_crs(4326)"): VIEWER_CONST,
+    (
+        "vizx/_maplibre.py",
+        "gdf = _round_coords(_gdf_for(layer).to_crs(4326))",
+    ): VIEWER_CONST,
     ("vizx/_maplibre.py", "source = _gdf_for(layer).to_crs(4326)"): VIEWER_CONST,
     (
         "vizx/_static_map.py",

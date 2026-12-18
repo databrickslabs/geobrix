@@ -719,6 +719,7 @@ def run_one(
     poll_secs: int,
     strip_pip: bool,
     set_vars: list[str] | None = None,
+    params: dict[str, str] | None = None,
     hardware_accelerator: str | None = None,
     existing_cluster_id: str | None = None,
     harvest_outputs: bool = False,
@@ -789,7 +790,7 @@ def run_one(
             tasks=[
                 jobs.SubmitTask(
                     task_key=task_key,
-                    notebook_task=jobs.NotebookTask(notebook_path=ws_path),
+                    notebook_task=jobs.NotebookTask(notebook_path=ws_path, base_parameters=params or None),
                     max_retries=0,  # run exactly once — never retry a failed run
                     **where,
                 )
@@ -825,7 +826,7 @@ def run_one(
                     task_key=task_key,
                     environment_key=ENV_KEY,
                     compute=gpu_compute,
-                    notebook_task=jobs.NotebookTask(notebook_path=ws_path),
+                    notebook_task=jobs.NotebookTask(notebook_path=ws_path, base_parameters=params or None),
                     # Run exactly once — do not retry a failed validation run (a retry
                     # just re-burns compute on the same failure and doubles the child
                     # runs to sift through).
@@ -1470,6 +1471,18 @@ def main() -> int:
         ),
     )
     parser.add_argument(
+        "--param",
+        metavar="NAME=VALUE",
+        action="append",
+        dest="params",
+        help=(
+            "Notebook parameter: the job passes NAME=VALUE to the notebook task, which a notebook reads as the "
+            "widget NAME (dbutils.widgets.get). Use it for a notebook whose widget default derives other names in "
+            "the same cell, where --set-var comes too late. The committed notebook keeps its defaults. The value "
+            "is a plain string. Repeatable. Applies to every submitted notebook."
+        ),
+    )
+    parser.add_argument(
         "--set-var",
         metavar="NAME=VALUE",
         action="append",
@@ -1599,6 +1612,11 @@ def main() -> int:
         name, sep, _ = sv.partition("=")
         if not sep or not name.strip().isidentifier():
             parser.error(f"--set-var must be NAME=VALUE with NAME a valid identifier; got {sv!r}")
+
+    for pv in args.params or []:
+        name, sep, _ = pv.partition("=")
+        if not sep or not name.strip():
+            parser.error(f"--param must be NAME=VALUE with a non-empty NAME; got {pv!r}")
 
     if args.dep_dirs and (args.jar_task or args.python_task):
         parser.error("--dep-dir goes with notebooks (--notebook/--dir), not --jar-task or --python-task")
@@ -1870,6 +1888,7 @@ def main() -> int:
                 poll_secs=args.poll_secs,
                 strip_pip=args.strip_pip,
                 set_vars=args.set_vars,
+                params=dict(p.split("=", 1) for p in args.params or []),
                 hardware_accelerator=args.hardware_accelerator,
                 existing_cluster_id=args.existing_cluster_id,
                 harvest_outputs=args.harvest_outputs,

@@ -3818,3 +3818,29 @@ def test_function_info_imports_the_checkouts_source_in_a_new_container(sandbox):
     assert len(gen) == 1, res.output
     assert "PYTHONPATH=python/geobrix/src" in gen[0]
     assert gen[0].index("PYTHONPATH=") < gen[0].index("python3 scripts/manifest/gen_surfaces.py")
+
+
+def test_the_serverless_runner_passes_param_values_to_the_notebook_task_as_widgets(monkeypatch):
+    import pathlib
+    import types
+    from types import SimpleNamespace
+
+    runner = _launcher("run_notebooks_serverless", monkeypatch)
+
+    class Stop(Exception):
+        pass
+
+    jobs_mod = types.ModuleType("databricks.sdk.service.jobs")
+    jobs_mod.SubmitTask = jobs_mod.NotebookTask = lambda **kw: SimpleNamespace(**kw)
+    service = types.ModuleType("databricks.sdk.service")
+    service.jobs, service.compute = jobs_mod, types.ModuleType("databricks.sdk.service.compute")
+    for name, mod in (("databricks.sdk", types.ModuleType("databricks.sdk")), ("databricks.sdk.service", service), ("databricks.sdk.service.jobs", jobs_mod)):
+        monkeypatch.setitem(sys.modules, name, mod)
+    monkeypatch.setattr(runner, "_import_notebook", lambda *a, **k: "/ws/nb")
+    sent = {}
+    monkeypatch.setattr(runner, "submit_once", lambda w, **kw: sent.update(kw) or SimpleNamespace(run_id=5))
+    w = SimpleNamespace(jobs=SimpleNamespace(get_run=lambda *a, **k: (_ for _ in ()).throw(Stop())))
+    for params, want in (({"catalog": "c1", "schema": "s1"}, {"catalog": "c1", "schema": "s1"}), (None, None)):
+        with pytest.raises(Stop):
+            runner.run_one(w, pathlib.Path("nb.ipynb"), "/ws", [], "6", 1, False, params=params, existing_cluster_id="0101-x")
+        assert sent["tasks"][0].notebook_task.base_parameters == want

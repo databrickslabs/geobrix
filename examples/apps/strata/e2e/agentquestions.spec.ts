@@ -343,16 +343,16 @@ test("while Genie is slow the dock counts the seconds, and an answer that comes 
   expect(w.errors, "console errors").toEqual([]);
 });
 
-test("a Genie that never answers ends at 300 s with the honest TIMEOUT message, and the chips come back", async ({ page }) => {
+test("a Genie that never answers ends at 180 s with the honest TIMEOUT message, and the chips come back", async ({ page }) => {
   await page.clock.install();
   await genieHeld(page);
   await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false });
   await page.locator('button[data-question="q5"]').click();
   await expect(page.locator(".agent-ask p[role=status]")).toBeVisible();
-  await page.clock.fastForward(299_000);
+  await page.clock.fastForward(179_000);
   await expect(page.locator(".engine-error")).toHaveCount(0);
   await page.clock.fastForward(2_000);
-  await expect(page.locator(".engine-error")).toHaveText("Genie could not answer (TIMEOUT). Ask again, or try another question.");
+  await expect(page.locator(".engine-error")).toHaveText("Genie did not answer in 3 min. Ask again, or press R for the recorded answer.");
   await expect(page.locator('button[data-question="q8"]')).toBeEnabled();
 });
 

@@ -64,8 +64,8 @@ const CODE = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/;
 /** Statuses of a message that ended without an answer. */
 const FAILED = new Set(["FAILED", "CANCELLED"]);
 
-/** How long the dock waits for Genie: a live answer takes 60 to 130 s, so this is well past the slowest and still ends. The server's wait (`GENIE_TIMEOUT_MS`) is a little shorter, so its own TIMEOUT arrives first. */
-export const GENIE_WAIT_MS = 300_000;
+/** How long the dock waits for Genie, in all: a live answer takes 60 to 130 s, so this is past the slowest and still ends (3 min). The server's wait (`GENIE_TIMEOUT_MS`) is a little shorter, so its own TIMEOUT arrives first. */
+export const GENIE_WAIT_MS = 180_000;
 
 /**
  * The code of a failure: the code the stream gives (TIMEOUT), else the upper-case name in Genie's error (INTERNAL_ERROR), else TIMEOUT for an error that
@@ -80,6 +80,7 @@ export function errorCodeOf(error: string | undefined, status: string | undefine
 
 /** What the panel says for an answer that failed, and nothing of the error's words. */
 export function failureNote(a: Pick<GenieAnswer, "errorCode">): string {
+  if (a.errorCode === "TIMEOUT") return `Genie did not answer in ${GENIE_WAIT_MS / 60_000} min. Ask again, or press R for the recorded answer.`;
   return `Genie could not answer (${a.errorCode ?? "ERROR"}). Ask again, or try another question.`;
 }
 
@@ -161,7 +162,7 @@ export function waitingNote(statusWords: string | null, elapsedMs: number): stri
 /**
  * Sends the question and reads the stream to its end, with AppKit's `connectSSE` (no retry: asking
  * twice would be a second question). It reports a connection that failed, such as a space that is not connected. A question
- * that is still unanswered after `waitMs` is stopped and answers TIMEOUT; so does a stream that ended with no answer (a proxy cut it).
+ * that is still unanswered after `waitMs` is stopped and answers TIMEOUT, even when its connection never settles; so does a stream that ended with no answer (a proxy cut it).
  */
 export async function askGenie(question: string, { connect = connectSSE as ConnectSse, signal, onStatus, conversationId, note, waitMs = GENIE_WAIT_MS }: AskOptions = {}): Promise<GenieAnswer> {
   const events: GenieEvent[] = [];
@@ -176,8 +177,10 @@ export async function askGenie(question: string, { connect = connectSSE as Conne
   const onCaller = () => stop.abort();
   if (signal?.aborted) stop.abort();
   else signal?.addEventListener("abort", onCaller, { once: true });
+  // The stop also frees the wait here: a connection that never settles (a socket that ignores the abort) cannot hold the question past its deadline.
+  const stopped = new Promise<void>((resolve) => stop.signal.addEventListener("abort", () => resolve(), { once: true }));
   try {
-    await connect({
+    const open = connect({
       url: "/api/genie/default/messages",
       // A question with no note sends only its words, so a recording of it still matches; a follow-up adds the conversation it continues. The note goes in the
       // same message after a blank line: the genie plugin reads the message alone, so it is joined here, and the question the dock shows stays as typed.
@@ -199,6 +202,8 @@ export async function askGenie(question: string, { connect = connectSSE as Conne
         failure = e;
       },
     });
+    open.catch(() => {}); // a connection that fails after the stop has freed the wait is not an unhandled rejection
+    await Promise.race([open, stopped]);
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", onCaller);

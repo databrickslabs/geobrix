@@ -184,7 +184,7 @@ class GenieDockStore {
       // A failed answer is told by its code alone, never by the error's own words.
       const failure = a.error ? (a.errorCode ? failureNote(a) : a.error) : null;
       if (failure) return this.set({ answer: a, error: failure, phase: "error" });
-      const sorted = sortAnswer(a);
+      const sorted = sortAnswer(a, text);
       const thread = conversationId
         ? { conversationId, opener: s.opener }
         : { conversationId: a.conversationId ?? null, opener: o.all.find((q) => q.text === text.trim())?.id ?? null };

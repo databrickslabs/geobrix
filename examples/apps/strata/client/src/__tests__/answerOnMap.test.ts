@@ -1,6 +1,6 @@
 // The answer of the Genie Agent on the map: sorted once when it comes, resolved against the layers drawn now.
 import { describe, expect, test } from "vitest";
-import { FOCUS_TARGETS, fitWanted, placesOutside, resolveOnMap, sortAnswer, TABLE_ONLY } from "../agent/answerOnMap";
+import { circleKm, FOCUS_TARGETS, fitWanted, placesOutside, resolveOnMap, sortAnswer, TABLE_ONLY } from "../agent/answerOnMap";
 import { LOOKUPS, MAX_FEATURES } from "../map/answerPlaces";
 import type { GenieAnswer } from "../queries/genie";
 
@@ -103,5 +103,44 @@ describe("places outside the view", () => {
     expect(fitWanted(f, [-103.45, 32.15, -103, 33])).toBe(true);
     expect(fitWanted(f, null)).toBe(true);
     expect(fitWanted([], null)).toBe(false);
+  });
+});
+
+describe("a circle the question asks for around a gauge", () => {
+  const Q1 = "Draw a 2 km circle around the falling stream gauge with the lowest latest reading, and tell me how steep, how high and how disturbed the ground around it is.";
+  const GAUGE = Object.keys(LOOKUPS.gauges)[0];
+  const [glon, glat] = LOOKUPS.gauges[GAUGE];
+  const metrics: GenieAnswer = { columns: ["gauge_id", "ts", "latest_value", "metric", "value", "unit"], rows: [[GAUGE, "2026-12-15", "0.23", "mean_slope_pct", "1.07", "pct"], [GAUGE, "2026-12-15", "0.23", "min_elevation_m", "744.05", "m"]] };
+
+  test("the radius is read from the words: km or m, before or after circle, buffer, radius", () => {
+    expect(circleKm(Q1)).toBe(2);
+    expect(circleKm("a 500 m buffer around gauge X")).toBeCloseTo(0.5, 6);
+    expect(circleKm("a circle of 1.5 km around it")).toBe(1.5);
+    expect(circleKm("a 2-km circle")).toBe(2);
+    expect(circleKm("which gauges are falling")).toBeNull();
+    expect(circleKm("a 2 km pipeline corridor")).toBeNull();
+    expect(circleKm(undefined)).toBeNull();
+  });
+
+  test("a gauge answer with no geometry column is drawn as the circle when the question asks for one, 2 km about the gauge", () => {
+    const p = sortAnswer(metrics, Q1)!.places!;
+    expect(p.role).toBe("gauge");
+    expect(p.shapes).toEqual(["outline"]);
+    expect(p.features).toHaveLength(2);
+    const g = p.features[0].geometry;
+    expect(g.type).toBe("Polygon");
+    const [w, s, e, n] = p.bounds;
+    expect((n - s) / 2 * 111.32).toBeCloseTo(2, 1);
+    expect((w + e) / 2).toBeCloseTo(glon, 4);
+    expect((s + n) / 2).toBeCloseTo(glat, 4);
+  });
+
+  test("with no such question the gauge stays a dot; an answer that brings its own circle is left as it is", () => {
+    expect(sortAnswer(metrics)!.places!.shapes).toEqual(["point"]);
+    expect(sortAnswer(metrics, "Which stream gauges are falling?")!.places!.shapes).toEqual(["point"]);
+    const circle = "POLYGON((-103.52 31.98, -103.5 31.96, -103.48 31.98, -103.5 32, -103.52 31.98))";
+    const own = sortAnswer({ columns: ["gauge_id", "circle_wkt"], rows: [[GAUGE, circle]] }, Q1)!.places!;
+    expect(own.role).toBe("geometry");
+    expect(own.bounds).toEqual([-103.52, 31.96, -103.48, 32]);
   });
 });

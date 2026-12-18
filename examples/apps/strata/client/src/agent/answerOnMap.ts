@@ -2,7 +2,7 @@
 // (a temporary layer), or nothing (a count, a ranking by name: the table only). Which of these it is follows the layers drawn now, and resolving that
 // is cheap, so a focus whose layer leaves the map is drawn as the temporary layer and comes back with its layer, with no new question.
 import { FOCUS_FROM_ZOOM } from "../map/layers";
-import { boundsOf, LOOKUPS, MAX_FEATURES, placesOf, resultsOf, type Bounds, type PlaceFeature, type Places } from "../map/answerPlaces";
+import { boundsOf, LOOKUPS, MAX_FEATURES, OUTLINE_MAX_ROWS, placesOf, resultsOf, type Bounds, type Geometry, type PlaceFeature, type Places } from "../map/answerPlaces";
 import type { GenieAnswer, GenieResult } from "../queries/genie";
 
 /** A layer an answer can focus: the property that names one feature in its tiles (`HIGHLIGHT_KEYS` in layers.ts), and how a column of an answer is known to hold it. */
@@ -58,11 +58,39 @@ function candidates(r: GenieResult): FocusCandidate[] {
   return out;
 }
 
-/** The answer, sorted for the map: null when it has neither a place nor an id of a layer (the table only). The statement read is the one its places are from, else the first that names a layer. */
-export function sortAnswer(a: Pick<GenieAnswer, "columns" | "rows" | "results" | "error">): SortedAnswer | null {
+/** The radius, in km, a question asks to be drawn around a place ("a 2 km circle", "a 500 m buffer", "a circle of 2 km"); null when it asks for none. */
+export function circleKm(question: string | undefined): number | null {
+  if (!question) return null;
+  const m = /(\d+(?:\.\d+)?)\s*-?\s*(km|kilomet(?:er|re)s?|m|met(?:er|re)s?)\s+(?:circle|buffer|radius)\b/i.exec(question) ?? /\b(?:circle|buffer|radius)\s+(?:of|around)?\s*(\d+(?:\.\d+)?)\s*-?\s*(km|kilomet(?:er|re)s?|m|met(?:er|re)s?)\b/i.exec(question);
+  if (!m) return null;
+  const km = Number(m[1]) * (/^k/i.test(m[2]) ? 1 : 0.001);
+  return km > 0 && km <= 50 ? km : null;
+}
+
+/** A circle of `km` around a point, as a polygon of 64 vertices (flat-earth offsets: exact enough at a few km, and it is only drawn). */
+function circleAt([lon, lat]: [number, number], km: number): Geometry {
+  const dLat = km / 111.32;
+  const dLon = dLat / Math.max(0.01, Math.cos((lat * Math.PI) / 180));
+  const ring: [number, number][] = Array.from({ length: 64 }, (_, i) => [lon + dLon * Math.cos((i * 2 * Math.PI) / 64), lat + dLat * Math.sin((i * 2 * Math.PI) / 64)]);
+  return { type: "Polygon", coordinates: [[...ring, ring[0]]] };
+}
+
+/**
+ * An answer whose rows are gauges (placed by the gauge's id) to a question that asks for a circle of some radius around one: Genie writes its own SQL and does not always
+ * return the circle, so the app draws it from the gauge's place. An answer that carries its own geometry is never touched (that role is read first).
+ */
+function circled(p: Places | null, question: string | undefined): Places | null {
+  const km = circleKm(question);
+  if (!p || p.role !== "gauge" || km === null || p.features.length > OUTLINE_MAX_ROWS) return p;
+  const features = p.features.map((f) => (f.geometry.type === "Point" ? { ...f, geometry: circleAt(f.geometry.coordinates, km) } : f));
+  return { ...p, features, shapes: ["outline"], bounds: boundsOf(features.map((f) => f.geometry)) ?? p.bounds };
+}
+
+/** The answer, sorted for the map: null when it has neither a place nor an id of a layer (the table only). The statement read is the one its places are from, else the first that names a layer. With the `question`, a gauge the question asks a circle around is drawn as the circle. */
+export function sortAnswer(a: Pick<GenieAnswer, "columns" | "rows" | "results" | "error">, question?: string): SortedAnswer | null {
   if (a.error) return null;
   const all = resultsOf(a);
-  const places = placesOf(a);
+  const places = circled(placesOf(a), question);
   const at = places ? places.result : all.findIndex((r) => candidates(r).length > 0);
   if (at < 0) return null;
   const r = all[at];

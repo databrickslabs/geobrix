@@ -82,6 +82,10 @@ Python-only keywords (the force-output trio) are declared in the row's `python` 
 - A body can call Python: L4 `private` lists `uc_private` routines, called as `{q}gbx__<name>(...)`. `install` creates
   them before the function. Use it only with a literal L4 `sql` (not `"L0"`). Spark refuses a Python call anywhere in a
   lambda body, so call one only at the top level or as a helper argument (see `gbx_rst_fromfile`).
+- A catalog object may not read a FILE's contents unless the FILE is FILE MANAGED (Databricks SQL 2026.49:
+  `FILE_ACCESS_IN_CATALOG_OBJECT`, raised when the function runs, never at `CREATE`). A new L4 body that casts a FILE
+  to BINARY needs a canary row like `uc_fromfile_external_file_canary` in the oracle table. Session-scoped forms
+  (a temporary function in a SQL script, a procedure, an ad hoc statement) are not catalog objects.
 - Known limits (documented, not fixed): `install` does not check that a form the caller forces is one the row can be
   (the DDL builder raises instead); a kernel rename of a parameter reaches a helper's body only through inlining, so a
   helper that spells the same name for another purpose is rewritten too; code that reads `functions.json` directly sees

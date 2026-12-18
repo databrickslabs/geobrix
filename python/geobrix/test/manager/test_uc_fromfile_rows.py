@@ -16,6 +16,9 @@ from databricks.labs.gbx.pyrx.core import cog_ranges as cr
 
 REPO = Path(__file__).resolve().parents[4]
 UC_ROWS = {c.cid: c for c in rc._UC_FROMFILE}
+READ_ROWS = {
+    c.cid: c for c in rc._UC_FROMFILE_READS
+}  # what the function gives for a FILE it may read
 
 
 def _fixtures_module():
@@ -33,7 +36,7 @@ def test_the_rows_are_uc_recipes_of_fromfile_in_the_slice():
         "uc_fromfile_clip", "uc_fromfile_clip_pixels", "uc_fromfile_clip_ranges", "uc_fromfile_full_pixels",
         "uc_fromfile_resolution", "uc_fromfile_outside_null", "uc_fromfile_geom4326", "uc_fromfile_offset_file",
         "uc_fromfile_striped_refused", "uc_fromfile_not_tiff_refused",
-        "uc_fromfile_no_geotransform_refused", "uc_fromfile_no_crs_refused",
+        "uc_fromfile_no_geotransform_refused", "uc_fromfile_no_crs_refused", "uc_fromfile_external_file_canary",
     }  # fmt: skip
     in_slice = {c.cid for c in probes.uc_slice_cases(("RASTER_CONSTRUCTOR",))}
     assert set(UC_ROWS) <= in_slice
@@ -41,6 +44,33 @@ def test_the_rows_are_uc_recipes_of_fromfile_in_the_slice():
         c.fn == "gbx_rst_fromfile" and c.surfaces == ("uc",) and c.sql
         for c in UC_ROWS.values()
     )
+
+
+def test_rows_that_read_an_external_file_expect_the_platform_refusal():
+    """Databricks SQL 2026.49 refuses a UC function that reads an external FILE's bytes when the statement runs. Every
+    row that calls the installed function on one expects that refusal; the one that casts at the top level still reads.
+    """
+    refused = {cid for cid, c in UC_ROWS.items() if c.kind == "raises"}
+    assert refused == set(UC_ROWS) - {"uc_fromfile_clip_ranges"}
+    assert len(refused) == 12  # the 11 rows that called the function, and the canary
+    assert all(UC_ROWS[cid].expect == rc.FILE_ACCESS_REFUSED for cid in refused)
+    assert UC_ROWS["uc_fromfile_clip_ranges"].kind == "exact"
+    # the statements are the read rows' own: only the judgement changed
+    assert all(UC_ROWS[cid].sql == READ_ROWS[cid].sql for cid in READ_ROWS)
+
+
+def test_the_canary_reads_a_whole_external_file_and_is_judged_by_the_refusal():
+    c = UC_ROWS["uc_fromfile_external_file_canary"]
+    assert "to_file('{vol}/fixtures/cog.tif')" in c.sql and "gbx_rst_fromfile(" in c.sql
+    msg = "[FILE_ACCESS_IN_CATALOG_OBJECT.READ] File access in the function X is limited to reading BLOBs."
+    assert oracles.check_uc_results([c], {c.cid: {"error": msg}}, "/tmp") == []
+    # a warehouse before 2026.49 reads the file: the row fails there, and says so
+    bad = oracles.check_uc_results([c], {c.cid: {"value": 2000}}, "/tmp")
+    assert len(bad) == 1 and "uc_fromfile_external_file_canary" in bad[0]
+    other = oracles.check_uc_results(
+        [c], {c.cid: {"error": "the GeoTIFF is striped"}}, "/tmp"
+    )
+    assert len(other) == 1 and "FILE_ACCESS_IN_CATALOG_OBJECT" in other[0]
 
 
 def test_vol_and_q_are_substituted_and_an_unset_vol_names_no_real_folder():
@@ -106,7 +136,7 @@ def test_the_clip_window_needs_more_than_one_range_past_the_head():
 
 
 def test_a_recipe_list_of_doubles_that_arrives_as_text_is_judged_by_value():
-    c = UC_ROWS["uc_fromfile_clip_pixels"]
+    c = READ_ROWS["uc_fromfile_clip_pixels"]
     want = rc._clip_avg()
     assert (
         oracles.check_uc_results(
@@ -163,7 +193,7 @@ def test_the_refusal_rows_pin_the_wording_the_function_raises(tmp_path):
         ("uc_fromfile_striped_refused", "striped.tif"),
         ("uc_fromfile_not_tiff_refused", "notiff.bin"),
     ):
-        row = UC_ROWS[cid]
+        row = READ_ROWS[cid]
         assert row.kind == "raises" and "Fix:" in row.expect
         blob = (tmp_path / name).read_bytes()
         with pytest.raises(ValueError) as exc:
@@ -192,7 +222,7 @@ def test_the_unplaceable_rows_pin_the_wording_and_the_levels_agree(tmp_path):
         ("uc_fromfile_no_geotransform_refused", "nogeo.tif", "no geotransform"),
         ("uc_fromfile_no_crs_refused", "nocrs.tif", "no CRS"),
     ):
-        row = UC_ROWS[cid]
+        row = READ_ROWS[cid]
         assert row.kind == "raises" and why in row.expect
         blob = (tmp_path / name).read_bytes()
         with pytest.raises(ValueError) as exc:

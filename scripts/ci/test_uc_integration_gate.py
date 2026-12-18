@@ -320,6 +320,7 @@ def driver(monkeypatch):
     # No workspace call: the warehouse looks fine unless a test says otherwise.
     monkeypatch.setattr(mod, "warehouse_problem", lambda *a, **k: None)
     monkeypatch.setattr(mod, "catalog_problem", lambda *a, **k: None)
+    monkeypatch.setattr(mod, "warehouse_dbsql_version", lambda *a, **k: "2026.49")
     monkeypatch.setattr(mod.Gate, "client", lambda self: object())
     return mod
 
@@ -813,6 +814,7 @@ def test_an_against_run_of_a_part_runs_its_share_and_writes_only_the_adhoc_file(
     assert driver.main(["--profile", "p", "--scope", "full", "--against", "sch", "--warehouse-id", "w", "--run-part", "2/3"]) == 0
     ev = json.loads((tmp_path / "evidence-adhoc.json").read_text())
     assert seen == [(2, 3)] and ev["part"] == "2/3" and ev["result"] == "pass" and ev["examples"] is None
+    assert ev["dbsql_version"] == "2026.49"  # the evidence says which Databricks SQL version the warehouse ran
     assert not (tmp_path / "evidence.json").exists() and not list(tmp_path.glob("*/parts-*.json"))
     bad = {**ok, "passed": 1, "failed": 1, "failed_ids": ["x"]}
     monkeypatch.setattr(driver.Gate, "step_warehouse", lambda self, tables, known, part=(1, 1): (bad, None))

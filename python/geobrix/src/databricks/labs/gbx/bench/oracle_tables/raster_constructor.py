@@ -6,6 +6,8 @@ of `tile_4326` (EPSG:4326, NoData -9999) and a 16 x 12 UInt8 PNG are the files a
 raster must open as exactly those (format, size, type, CRS) with the pixels unchanged. `fromfile` has one level (the
 light file reader) and reads the file `tile_virtual` is a window of."""
 
+from dataclasses import replace
+
 from databricks.labs.gbx.bench.oracle_tables._uc_tile import recipe, share
 from databricks.labs.gbx.bench.oracles import Build, Case, builder
 
@@ -461,9 +463,12 @@ _HEAD = (
     "least(f.size, CAST(4194304 AS BIGINT)), 'content_type', f.content_type, 'checksum', f.checksum) AS FILE) AS BINARY)"
 )
 
+# What the function gives for a FILE it may read. Databricks SQL 2026.49 allows a Unity Catalog function to read the
+# contents of a FILE MANAGED column only, so no row below runs as written: `_UC_FROMFILE` judges the same statements as
+# the refusal the platform documents. `uc_fromfile_clip_ranges` casts at the top level of the statement, and stays as is.
 # Underscored so the oracle discovery does not list these rows as a table of their own: they run once, as part of
 # RASTER_CONSTRUCTOR below (a slice table of their own would run each twice).
-_UC_FROMFILE = (
+_UC_FROMFILE_READS = (
     # a polygon clips the read to its window (a 700 x 600 pixel box); the window's blocks are past the head
     recipe(
         "uc_fromfile_clip",
@@ -578,6 +583,32 @@ _UC_FROMFILE = (
         "SELECT " + _read(_file("notiff.bin")) + " AS out",
         "raises",
         "reads tiled GeoTIFF/COG files only. Fix:",
+    ),
+)
+
+
+# The platform's refusal of a UC function that reads an external FILE's bytes: raised when the statement runs, never at
+# CREATE. The `to_file('{vol}/...')` value is a FILE EXTERNAL reference, as a FILE EXTERNAL column is.
+FILE_ACCESS_REFUSED = "FILE_ACCESS_IN_CATALOG_OBJECT"
+
+_UC_FROMFILE = tuple(
+    (
+        c
+        if c.cid == "uc_fromfile_clip_ranges"
+        else replace(c, kind="raises", expect=FILE_ACCESS_REFUSED)
+    )
+    for c in _UC_FROMFILE_READS
+) + (
+    # The canary of the platform rule. It reads a whole external FILE through the installed function and EXPECTS the
+    # refusal. It passes on Databricks SQL 2026.49 and later. On an older warehouse the read succeeds and the row
+    # fails: the evidence then records a version that cannot show the behaviour users get. If the platform allows the
+    # read again, the row fails and says so: update the docs on reading FILE contents first.
+    recipe(
+        "uc_fromfile_external_file_canary",
+        FF,
+        "SELECT {q}gbx_rst_width(" + _read(_file("cog.tif")) + ") AS out",
+        "raises",
+        FILE_ACCESS_REFUSED,
     ),
 )
 

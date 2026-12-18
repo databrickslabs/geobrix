@@ -91,6 +91,9 @@ Behaviour:
   which must be running (gbx:docker:start).
   Exit code: 0 when the result is pass, 1 on fail or refusal, 2 for bad options.
   Known failures: scripts/ci/uc_integration_known_failures.txt (empty).
+  The evidence records the warehouse's Databricks SQL version (dbsql_version). The slice holds a canary row,
+  uc_fromfile_external_file_canary: a UC function that reads an external FILE. It expects the refusal
+  FILE_ACCESS_IN_CATALOG_OBJECT, which Databricks SQL 2026.49 and later raise, so it fails on an older warehouse.
 
 Examples:
   bash scripts/commands/gbx-uc-tests.sh --profile fevm-geospatial

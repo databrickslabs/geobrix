@@ -272,3 +272,39 @@ def test_a_bad_deps_key_value_is_refused_with_a_fix(uw, tmp_path):
     cfg.write_text("GBX_GATE_DEPS__hub_ws=wheelhouse\n")
     with pytest.raises(ValueError, match="pypi.*volume"):
         uw.apply_gate_target(args(profile="hub-ws", deps=None), cfg, "dflt", "/Volumes/dflt")
+
+
+class _Statements:
+    """A statement-execution API that answers one statement, or raises."""
+
+    def __init__(self, rows=None, error=None):
+        self.rows, self.error, self.sent = rows, error, []
+        self.statement_execution = SimpleNamespace(execute_statement=self._run)
+
+    def _run(self, **kw):
+        self.sent.append(kw)
+        if self.error:
+            raise self.error
+        return SimpleNamespace(result=SimpleNamespace(data_array=self.rows))
+
+
+def test_the_dbsql_version_is_read_from_the_warehouse_with_one_statement(uw):
+    w = _Statements(rows=[["2026.49"]])
+    assert uw.warehouse_dbsql_version(w, "wid") == "2026.49"
+    assert len(w.sent) == 1 and w.sent[0]["warehouse_id"] == "wid"
+    assert "current_version().dbsql_version" in w.sent[0]["statement"]
+
+
+def test_an_unreadable_dbsql_version_is_none_never_an_error(uw):
+    assert uw.warehouse_dbsql_version(_Statements(error=RuntimeError("down")), "wid") is None
+    assert uw.warehouse_dbsql_version(_Statements(rows=[]), "wid") is None
+    assert uw.warehouse_dbsql_version(_Statements(rows=None), "wid") is None
+
+
+def test_a_dbsql_version_is_compared_by_its_numbers(uw):
+    assert uw.dbsql_version_at_least("2026.49", "2026.49")
+    assert uw.dbsql_version_at_least("2026.50", "2026.49")
+    assert uw.dbsql_version_at_least("2027.01", "2026.49")
+    assert not uw.dbsql_version_at_least("2026.48", "2026.49")
+    assert not uw.dbsql_version_at_least(None, "2026.49")
+    assert not uw.dbsql_version_at_least("preview", "2026.49")

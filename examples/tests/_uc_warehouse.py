@@ -161,6 +161,37 @@ def catalog_problem(w, catalog: str, config: Optional[Path] = None, profile: str
     return f"the catalog {catalog} ({where}) {why} in the workspace of profile {profile or '<profile>'} [{reason}].\nFix: {fix}."
 
 
+# The first Databricks SQL version that refuses a Unity Catalog function or view that reads the contents of an
+# external FILE (FILE_ACCESS_IN_CATALOG_OBJECT). The UC rows of gbx_rst_fromfile judge that refusal.
+FILE_CAST_REFUSED_FROM = "2026.49"
+
+
+def warehouse_dbsql_version(w, warehouse_id: str) -> Optional[str]:
+    """`current_version().dbsql_version` of the warehouse (for example "2026.49"), or None when it cannot be read.
+
+    The version goes into the evidence: the platform changes what a UC function may do (a FILE read), and a green run
+    means nothing without the version it ran on. One statement; a failure is None and never stops the run.
+    """
+    try:
+        r = w.statement_execution.execute_statement(
+            statement="SELECT current_version().dbsql_version", warehouse_id=warehouse_id, wait_timeout="50s"
+        )
+        rows = r.result.data_array if r and r.result else None
+        return str(rows[0][0]) if rows and rows[0] and rows[0][0] is not None else None
+    except Exception:  # noqa: BLE001 - the version is a record, not a gate
+        return None
+
+
+def dbsql_version_at_least(version: Optional[str], least: str) -> bool:
+    """True when `version` ("2026.49") is `least` or later, by its numbers. An unreadable version is False."""
+    def nums(v):
+        m = re.fullmatch(r"(\d+)\.(\d+)", str(v or "").strip())
+        return (int(m.group(1)), int(m.group(2))) if m else None
+
+    a, b = nums(version), nums(least)
+    return a is not None and b is not None and a >= b
+
+
 def publish_evidence(ev: dict, out_dir: Path, name: str = "evidence") -> bool:
     """Write the evidence of a finished gated run. True when the shared file `<name>.json` now holds this run.
 

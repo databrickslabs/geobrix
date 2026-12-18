@@ -23,7 +23,7 @@ bash scripts/commands/gbx-docs-build.sh [OPTIONS]
 
 ## Detecting a server you started by hand
 
-A `docusaurus start --port 3000` run in your own terminal writes no `/tmp/docusaurus-<port>.pid`. The command finds it anyway: any listener (`lsof -nP -iTCP -sTCP:LISTEN`) whose working directory is this checkout's `docs/` and whose command line is `docusaurus ... start`. A build then stops it, builds, and **relaunches the same command line from the same directory**, detached, with its log in `/tmp/docusaurus-<port>.log` (and a pid file, so `gbx:docs:stop` finds it afterward). Your terminal's foreground job ends when the server is stopped; the relaunched one runs in the background.
+A `docusaurus start --port 3000` run in your own terminal writes no `/tmp/docusaurus-<port>.pid`. The command finds it anyway: any listener (`lsof -nP -iTCP -sTCP:LISTEN`) whose working directory is this checkout's `docs/` and whose command line is `docusaurus ... start`. A build then stops it and builds. It then **relaunches the same command line from the same directory**, detached, with its log in `/tmp/docusaurus-<port>.log` and a pid file, so `gbx:docs:stop` finds it afterward. Your terminal's foreground job ends when the server is stopped; the relaunched one runs in the background.
 
 Why stop and restart, rather than build into a separate cache: Docusaurus writes `.docusaurus/` under the site directory and has no flag to move it. A separate cache would mean building a copy of `docs/` (and every `../` path its config reads), which can drift from the real tree. Stop and restart is the repo rule for this command, and it keeps the one tree. The relaunch splits the command line on spaces, so a path with a space in it is not supported.
 

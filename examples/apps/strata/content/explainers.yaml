@@ -629,7 +629,7 @@ architecture-serving:
     sentence: "Lookups go to Lakehouse//RT, which runs Unity Catalog functions too: assets_near answers a click in one call."
     side: databricks
     icon: engines
-    facts: [{ v: "3", l: "engines" }, { v: "9", l: "functions" }, { v: "5", l: "Postgres tables" }]
+    facts: [{ v: "3", l: "engines" }, { v: "9", l: "functions" }, { v: "4", l: "Postgres tables" }]
     docs: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
 
 architecture-pipeline:

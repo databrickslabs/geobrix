@@ -51,7 +51,8 @@
 /* The three engines: one row each on the left, the three latencies on one axis on the right */
 .engines { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); gap: var(--space-4); align-items: start; }
 .engine-list { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
-.engine-card { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.65fr) minmax(0, .7fr); gap: var(--space-2) var(--space-4); align-items: start; padding: var(--space-2) var(--space-4) var(--space-3); }
+/* The middle column holds the Lakebase fields whole; the left keeps the width that holds each card's title and why text to the same line count, or the three cards outgrow the stage. */
+.engine-card { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.65fr) minmax(0, .65fr); gap: var(--space-2) var(--space-4); align-items: start; padding: var(--space-2) var(--space-4) var(--space-3); }
 .engine-dbsql { --card-tint: var(--b-blue); }
 .engine-rt { --card-tint: var(--lava); }
 .engine-lakebase { --card-tint: var(--tint-examples); }

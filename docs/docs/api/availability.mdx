@@ -152,7 +152,7 @@ Python names are relative to the `databricks.labs.gbx` package. For example,
 | `gbx_rst_frombands` | ✓ | ✓ | `rasterx.functions.rst_frombands` |  |
 | `gbx_rst_frombands_agg` | ✓ |  | `rasterx.functions.rst_frombands_agg` |  |
 | `gbx_rst_fromcontent` | ✓ | ✓ | `rasterx.functions.rst_fromcontent` | ✓ |
-| `gbx_rst_fromfile` | ✓ | ✓ | `rasterx.functions.rst_fromfile` |  |
+| `gbx_rst_fromfile` | ✓ | ✓ † | `rasterx.functions.rst_fromfile` |  |
 | `gbx_rst_gdal` | ✓ |  | `rasterx.functions.rst_gdal` |  |
 | `gbx_rst_georeference` | ✓ | ✓ | `rasterx.functions.rst_georeference` |  |
 | `gbx_rst_getnodata` | ✓ | ✓ | `rasterx.functions.rst_getnodata` |  |
@@ -287,6 +287,8 @@ Python names are relative to the `databricks.labs.gbx` package. For example,
 | `gbx_st_wrapx` | ✓ | ✓ | `vectorx.functions.st_wrapx` |  |
 | `gbx_tile_id` | ✓ | ✓ | `tiles.functions.tile_id` |  |
 | `gbx_tile_zxy` | ✓ | ✓ | `tiles.functions.tile_zxy` |  |
+
+† On Databricks SQL 2026.49 and later, the Unity Catalog function fails for a FILE column, managed or external, with `FILE_ACCESS_IN_CATALOG_OBJECT`. Read the pixels in a notebook or a job. See [Limitations](../limitations#file-contents-in-unity-catalog-functions).
 {/* END GENERATED functions */}
 
 ## Readers and writers

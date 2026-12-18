@@ -1135,6 +1135,15 @@ class Helper:
     status: str
 
 
+@dataclass(frozen=True)
+class UcNote:
+    """A platform restriction on a function's Unity Catalog level: the text under the availability matrix, and the docs
+    page (and anchor) that explains it, as `<page>#<anchor>` relative to `docs/docs`."""
+
+    text: str
+    see: str
+
+
 # eq=False keeps identity hashing: the level specs are mappings, which do not hash.
 @dataclass(frozen=True, eq=False)
 class Function:
@@ -1174,6 +1183,9 @@ class Function:
     # The fields of a struct or array result that hold the geometry (``chip``, ``geom_wkb``); empty when the whole
     # result is the geometry.
     geometry_fields: Tuple[str, ...] = ()
+    # A platform restriction on the UC level (the availability matrix marks the tick and prints the note); only a row
+    # with a UC level has one.
+    uc_note: Optional[UcNote] = None
 
     @property
     def max_args(self) -> int:
@@ -1204,6 +1216,24 @@ class Function:
         if "companion" in self.levels.get("L1", {}):
             out.append("scala")
         return tuple(out)
+
+
+def _parse_uc_note(name: str, raw, has_uc: bool) -> Optional[UcNote]:
+    """A row's `uc_note`: {"text": ..., "see": "<page>#<anchor>"}, on a row that has a UC function."""
+    if raw is None:
+        return None
+    if (
+        not isinstance(raw, dict)
+        or set(raw) != {"text", "see"}
+        or not all(isinstance(v, str) and v.strip() for v in raw.values())
+        or "#" not in raw["see"]
+    ):
+        raise ValueError(
+            f'{name}: uc_note is {{"text": <note>, "see": "<page>#<anchor>"}}'
+        )
+    if not has_uc:
+        raise ValueError(f"{name}: uc_note needs a row with a Unity Catalog function")
+    return UcNote(raw["text"], raw["see"])
 
 
 def usage_args(fn: "Function") -> str:
@@ -1378,6 +1408,7 @@ def parse(raw: Mapping) -> Manifest:
             bool(r.get("source")),
             r.get("geometry_srid"),
             tuple(r.get("geometry_fields", ())),
+            _parse_uc_note(r["sql_name"], r.get("uc_note"), "L4" in levels_raw),
         )
         if fns[r["sql_name"]].source and (
             r["kind"] != "generator" or r.get("table_input")

@@ -234,6 +234,53 @@ def test_availability_renders_reader_and_writer_rows():
     assert "| `ogr` | ✓ |  | scala |" in out
 
 
+def test_availability_marks_a_uc_tick_that_has_a_platform_note():
+    surfaces = _tool("surfaces")
+    out = surfaces.render_availability(manifest.load())[0]
+    rows = {
+        ln.split("|")[1].strip(): ln for ln in out.splitlines() if ln.startswith("| `")
+    }
+    assert "| ✓ | ✓ † |" in rows["`gbx_rst_fromfile`"]
+    assert "†" not in rows["`gbx_rst_clip`"]
+    assert (
+        "† On Databricks SQL 2026.49 and later" in out
+        and "[Limitations](../limitations#file-contents-in-unity-catalog-functions)"
+        in out
+    )
+
+
+def test_a_uc_note_needs_text_a_page_anchor_and_a_uc_function():
+    parse = manifest._parse_uc_note
+    assert parse("f", None, True) is None
+    assert (
+        parse("f", {"text": "t", "see": "limitations#a"}, True).see == "limitations#a"
+    )
+    for bad in (
+        {"text": "t"},
+        {"text": "", "see": "p#a"},
+        {"text": "t", "see": "p"},
+        "t",
+    ):
+        with pytest.raises(ValueError, match="uc_note"):
+            parse("f", bad, True)
+    with pytest.raises(ValueError, match="needs a row with a Unity Catalog"):
+        parse("f", {"text": "t", "see": "p#a"}, False)
+
+
+def test_check_names_a_uc_note_with_a_dead_link():
+    import dataclasses
+
+    chk = _tool("check_surfaces")
+    fn = manifest.load().functions["gbx_rst_fromfile"]
+    assert chk.uc_note_findings([fn]) == []
+    for see, word in (
+        ("nowhere#x", "no docs page"),
+        ("limitations#nope", "no heading"),
+    ):
+        bad = dataclasses.replace(fn, uc_note=manifest.UcNote("t", see))
+        assert any(word in f for f in chk.uc_note_findings([bad]))
+
+
 def test_a_datasource_row_parses(monkeypatch):
     import json
     from types import SimpleNamespace

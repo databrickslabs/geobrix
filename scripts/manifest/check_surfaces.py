@@ -742,6 +742,30 @@ def geometry_findings(fns: Iterable) -> List[str]:
     return out
 
 
+def _heading_anchors(text: str) -> set:
+    """The anchors of a docs page's headings, as Docusaurus slugs them (lower case, words joined by hyphens)."""
+    out = set()
+    for h in re.findall(r"^#{1,6}\s+(.+?)\s*$", text, re.M):
+        h = re.sub(r"\{#([\w-]+)\}$", "", h).strip()
+        out.add(re.sub(r"\s+", "-", re.sub(r"[^\w\s-]", "", h.lower())))
+    return out
+
+
+def uc_note_findings(fns: Iterable) -> List[str]:
+    """A `uc_note` points at a docs page and a heading that exist, so the matrix's link is never dead."""
+    out: List[str] = []
+    for fn in fns:
+        if fn.uc_note is None:
+            continue
+        page, _, anchor = fn.uc_note.see.partition("#")
+        path = DOCS / f"{page}.mdx"
+        if not path.is_file():
+            out.append(f"{fn.sql_name}: uc_note.see names no docs page {page!r}")
+        elif anchor not in _heading_anchors(path.read_text()):
+            out.append(f"{fn.sql_name}: uc_note.see names no heading #{anchor} in {_rel(path)}")
+    return out
+
+
 def run() -> List[str]:
     import sys
 
@@ -763,6 +787,7 @@ def run() -> List[str]:
         + docs_findings(fns)
         + legacy_findings(fns)
         + geometry_findings(fns)
+        + uc_note_findings(fns)
         + rasterio_matrix.findings(man)
     )
 

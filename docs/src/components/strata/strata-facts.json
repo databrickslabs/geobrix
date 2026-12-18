@@ -963,10 +963,10 @@
     "full": "39 min"
   },
   "breadth": {
-    "ucFunctions": 235,
-    "ucRaster": 155,
+    "ucFunctions": 234,
+    "ucRaster": 154,
     "genieFunctions": 7,
-    "genieGeobrix": 2
+    "genieGeobrix": 1
   },
   "engines": [
     {

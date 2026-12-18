@@ -593,7 +593,7 @@ agent-wiring:
     sentence: "The Genie Agent runs here; MCP servers, your own agents and Unity Gateway reach the same governed tables."
     side: databricks
     icon: chat
-    facts: [{ v: "235", l: "GeoBrix UC functions" }, { v: "155", l: "of them raster" }, { v: "7", l: "Strata functions" }, { v: "121", l: "column comments" }]
+    facts: [{ v: "234", l: "GeoBrix UC functions" }, { v: "154", l: "of them raster" }, { v: "7", l: "Strata functions" }, { v: "121", l: "column comments" }]
     docs: https://docs.databricks.com/unity-gateway/index
   claims:
     - text: Unity Gateway is a central management layer for AI use across applications and coding agents, covering models, MCP servers and tools, skills, guardrails and routing.

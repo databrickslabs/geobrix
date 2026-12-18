@@ -89,7 +89,7 @@ describe("the drawing", () => {
     const hidden = (r: number) => [...dom(r).querySelectorAll("svg > g.gone")].length;
     expect(hidden(0)).toBeGreaterThan(hidden(1));
     expect(hidden(2)).toBe(0);
-    for (const id of ["stage-bronze", "stage-ingest", "stage-silver", "stage-gold", "stage-tiles", "stage-telemetry", "pipeline-ui"]) expect(dom(2).querySelector(`[data-target="${id}"]`), id).toBeTruthy();
+    for (const id of ["stage-bronze", "stage-ingest", "stage-silver", "stage-gold", "stage-lod", "stage-tiles", "stage-telemetry", "pipeline-ui"]) expect(dom(2).querySelector(`[data-target="${id}"]`), id).toBeTruthy();
   });
 
   test("the telemetry path is Zerobus, the raw table, the checked table and the latest reading, from the file's own datasets", () => {

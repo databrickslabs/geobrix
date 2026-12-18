@@ -196,7 +196,7 @@ test("Reset map on the Genie step: the cells leave the map, the camera is back a
   await page.locator('button[data-question="q12"]').click();
   await expect(page.locator(".agent")).toHaveAttribute("data-state", "done");
   await expect.poll(() => attr(page, "data-answer-places")).toBe("10");
-  await expect(page.locator(".genie-head [data-answer-chip]")).toHaveText("↺ Clear map answer");
+  await expect(page.locator(".genie-head [data-answer-chip]")).toHaveText("↺ Reset map");
   await page.evaluate(() => (window as unknown as { __strataMap: { jumpTo(o: object): void } }).__strataMap.jumpTo({ center: [-101, 30], zoom: 6 }));
   const reset = page.locator("button[data-reset-map]");
   await expect(reset).toHaveText("Reset map");
@@ -232,22 +232,22 @@ test("Reset map on another step: Change draws the pads of the answer, and Reset 
   await expect(page.locator("button.agent-earlier[data-history]").first()).toBeVisible();
 });
 
-test("An answer carried to the next map step shows the chip on the pill there, and one click on it resets the map everywhere", async ({ page }) => {
+test("An answer asked on one map step is drawn there, not carried to the next: the pill there says it is ready, and the Agent step has it", async ({ page }) => {
   await openApp(page, { hash: hashOf("ras-change"), stepByStep: false });
   await page.keyboard.press("/");
   await page.locator('button[data-question="q3"]').click();
   await expect(page.locator(".agent")).toHaveAttribute("data-state", "done");
   await expect.poll(() => attr(page, "data-focus")).toMatch(/^change:/);
   await go(page, "tel-replay");
-  // The dock is minimized there, and the answer is on this map as a layer of its own: the chip is on the pill.
+  // The dock is minimized there and the map draws none of it: the pill says an answer is ready.
   await expect(dock(page)).toHaveAttribute("data-state", "min");
-  await expect.poll(() => attr(page, "data-answer-places")).not.toBe("");
-  const chip = page.locator(".genie-pill-chip");
-  await expect(chip).toHaveText("↺ Clear answer");
-  await chip.click();
-  await expect.poll(() => attr(page, "data-answer-places")).toBe("");
-  await expect(chip).toHaveCount(0);
-  await go(page, "ras-change");
-  await expect.poll(() => attr(page, "data-focus")).toBe("");
+  expect(await attr(page, "data-answer-places")).toBe("");
+  expect(await attr(page, "data-focus")).toBe("");
+  await expect(page.locator(".genie-pill")).toHaveText("Answer ready · back to Agent");
   await expect(page.locator(".genie-pill-chip")).toHaveCount(0);
+  // Back on the map it was asked on, it opens with its own layers; the Agent step draws the answer.
+  await go(page, "ras-change");
+  expect(await attr(page, "data-focus")).toBe("");
+  await go(page, "agent-genie");
+  await expect.poll(() => attr(page, "data-focus")).toMatch(/^change:/);
 });

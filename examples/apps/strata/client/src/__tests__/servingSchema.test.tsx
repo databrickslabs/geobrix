@@ -8,7 +8,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
-import { byName, FULL_SCHEMA_HASH, schema, ServingSchema, ServingSchemaShort, signature } from "../diagrams/ServingSchema";
+import { byName, FULL_SCHEMA_HASH, NATIVE_SHOWN, schema, ServingSchema, ServingSchemaShort, shownNative, signature } from "../diagrams/ServingSchema";
 import { resolveHash } from "../shell/hash";
 import sources from "../generated/sources.json";
 import { sourceKey } from "../../../scripts/extract_sources.mjs";
@@ -106,10 +106,16 @@ describe("the drawing", () => {
       expect(box.textContent).toBe(`${g.synced} → ${g.view}`);
       expect(dom.querySelector(`g[data-table="${g.source}"]`), g.source).toBeTruthy();
     }
-    for (const t of schema.lakebase.native) expect(dom.querySelector(`g[data-table="${t.name}"]`), t.name).toBeTruthy();
-    // The Lakebase card is the last group: its targets are the synced and the native tables.
+    expect(shownNative().map((t) => t.name)).toEqual(["saved_aoi"]);
+    for (const t of shownNative()) expect(dom.querySelector(`g[data-table="${t.name}"]`), t.name).toBeTruthy();
+    // annotation is created by the serving task, but the app never reads or writes it: it is in the file and not on the card.
+    expect(schema.lakebase.native.map((t) => t.name)).toContain("annotation");
+    expect(dom.querySelector('g[data-table="annotation"]')).toBeNull();
+    expect(dom.textContent).not.toContain("annotation");
+    expect(dom.querySelector('g[data-table="saved_aoi"]')!.textContent).toBe("saved_aoisaved areas, with a note");
+    // The Lakebase card is the last group: its targets are the synced tables and the native table it shows.
     const card = [...dom.querySelectorAll("svg > g")].find((g) => g.classList.contains("r3"))!;
-    const own = new Set([...schema.lakebase.synced.map((g) => `schema-${g.synced}`), ...schema.lakebase.native.map((t) => `schema-${t.name}`)]);
+    const own = new Set([...schema.lakebase.synced.map((g) => `schema-${g.synced}`), ...shownNative().map((t) => `schema-${t.name}`)]);
     expect(targets(card).sort()).toEqual([...own].sort());
   });
 
@@ -151,7 +157,8 @@ describe("the drawing", () => {
       expect(dom.textContent).toContain(`${g.synced} → ${g.view}`);
       expect(tableTargets, g.source).toContain(`schema-${g.source}`);
     }
-    for (const t of schema.lakebase.native) expect(dom.textContent).toContain(t.name);
+    for (const t of shownNative()) expect(dom.textContent).toContain(`${t.name}  ${NATIVE_SHOWN[t.name]}`);
+    expect(dom.textContent).not.toContain("annotation");
     expect(dom.textContent).toContain("One governed copy of the tables");
   });
 
@@ -172,7 +179,7 @@ describe("the step cards", () => {
     expect(Number(fact("eng-serving", /functions/))).toBe(schema.functions.length);
     expect(Number(fact("eng-serving", /archives/))).toBe(schema.archives.length);
     expect(Number(fact("architecture-serving", /functions/))).toBe(schema.functions.length);
-    expect(Number(fact("architecture-serving", /Postgres tables/))).toBe(schema.lakebase.synced.length + schema.lakebase.native.length);
+    expect(Number(fact("architecture-serving", /Postgres tables/))).toBe(schema.lakebase.synced.length + shownNative().length);
     expect(Number(fact("architecture-serving", /engines/))).toBe(3);
   });
 });

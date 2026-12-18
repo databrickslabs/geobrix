@@ -60,7 +60,7 @@ test("the temporary layer's switch hides it, and its × takes it off the map whi
   await expect(page.locator(".agent-places")).toHaveText("Not on the map now.");
 });
 
-test("a wells answer focuses the wells of a step that draws them, falls back to a layer of its own where they are off or not drawn, and comes back", async ({ page }) => {
+test("a wells answer focuses the wells of a step that draws them, falls back to a layer of its own where they are off, and comes back on the Agent step", async ({ page }) => {
   const w = watch(page);
   await openApp(page, { hash: hashOf("eng-tiles"), stepByStep: false });
   const seen = calls(page);
@@ -87,10 +87,13 @@ test("a wells answer focuses the wells of a step that draws them, falls back to 
   await wells.locator("button.lg-toggle").click();
   if ((await lease.count()) > 0) await lease.locator("button.lg-toggle").click();
   await expect.poll(() => attr(page, "data-focus")).toBe("wells:16");
-  // A step that does not draw the wells shows the temporary layer; back on the wells, the focus again.
+  // Another map draws none of it, and this one opens with its own layers when the presenter comes back; the Agent step draws the answer again, focused.
   await go(page, "tel-replay");
-  await expect.poll(() => attr(page, "data-answer-places")).toBe("16");
+  expect(await attr(page, "data-answer-places")).toBe("");
+  expect(await attr(page, "data-focus")).toBe("");
   await go(page, "eng-tiles");
+  expect(await attr(page, "data-focus")).toBe("");
+  await go(page, "agent-genie");
   await expect.poll(() => attr(page, "data-focus")).toBe("wells:16");
   await wells.locator("button.lg-clear").click();
   await expect.poll(() => attr(page, "data-focus")).toBe("");

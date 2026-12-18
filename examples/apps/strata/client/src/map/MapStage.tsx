@@ -78,7 +78,7 @@ export interface MapStageProps {
   /** The legend's Clear and ×: the answer leaves the map (the dock keeps it). */
   onClearAnswer?: () => void;
   /** The Genie Agent's dock: the step in view, its request (a presenter's open or minimize lasts until the next one) and its title. Left out, no dock (a test). */
-  dock?: { stepId: string; request: number; title: string; answers?: string[] };
+  dock?: { stepId: string; request: number; title: string; answers?: string[]; onGoAgent?: () => void };
   /** A seam for tests; the real map is loaded on demand. */
   createController?: ControllerFactory;
   reducedMotion?: () => boolean;

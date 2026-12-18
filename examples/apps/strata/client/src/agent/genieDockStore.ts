@@ -1,6 +1,7 @@
 // The Genie Agent's state across the talk: whether its dock is open on the step in view, and its one conversation (the draft in the box, the question
 // out, the answer held, the five before it). It lives outside React, so a question still out when the presenter changes step lands where the presenter
-// is, and a minimize, a step with no map, or a remount loses nothing. The map's one answer is published to answerStore.
+// is, and a minimize, a step with no map, or a remount loses nothing. A question lives until Clear: no step change ends it. The map's one answer is published
+// to answerStore; the App hands it to the map of the Agent step (and of the step it was asked on), and `stepChanged` draws it again when the presenter comes back.
 import type { Bounds } from "../map/answerPlaces";
 import { answerStore } from "../map/answerStore";
 import { layerNeeds } from "../map/layerChoices";
@@ -19,6 +20,11 @@ export const OPEN_ON = "agent-genie";
 export const HISTORY_MAX = 5;
 
 export type DockPhase = "idle" | "asking" | "done" | "error";
+
+/** Where the dock's answer is drawn: the map of the Agent step, and of the step the question was asked on. Every other map shows only the pill. */
+export function drawsOn(s: Pick<DockState, "shownOn">, stepId: string): boolean {
+  return stepId === OPEN_ON || s.shownOn === stepId;
+}
 
 /** The list of ideas the dock has open over its chips: the curated Suggestions, or null for none. */
 export type IdeasPanel = "suggest" | "genie";
@@ -76,6 +82,8 @@ export interface DockState {
   scope: AskScope;
   /** Where the answer in view was asked (a recall shows where that one was): the dock says so when the view has moved away from it. */
   askedOn: AskedOn | null;
+  /** The step besides the Agent's whose map draws the answer in view, while the presenter stays on it: where it was asked, or where an earlier one was shown again; null for none. */
+  shownOn: string | null;
   /** The last answers, newest first, at most HISTORY_MAX. */
   history: HeldAnswer[];
   /** The list of ideas open over the chips (it closes when a question is asked). */
@@ -83,7 +91,7 @@ export interface DockState {
   fresh: FreshIdeas;
 }
 
-const START: DockState = { override: null, wantFocus: false, draft: null, phase: "idle", status: null, askedAt: null, question: null, answer: null, sorted: null, error: null, conversationId: null, opener: null, scope: "here", askedOn: null, history: [], ideas: null, fresh: NO_FRESH };
+const START: DockState = { override: null, wantFocus: false, draft: null, phase: "idle", status: null, askedAt: null, question: null, answer: null, sorted: null, error: null, conversationId: null, opener: null, scope: "here", askedOn: null, shownOn: null, history: [], ideas: null, fresh: NO_FRESH };
 
 /** Whether the dock is open on this step: the presenter's choice for this step change, else open on the Genie step only. */
 export function isOpen(s: Pick<DockState, "override">, stepId: string, request: number): boolean {
@@ -110,6 +118,8 @@ class GenieDockStore {
   /** A number for each question, so an answer that comes after a reset is dropped. */
   private seq = 0;
   private freshSeq = 0;
+  /** The step in view (`stepChanged`); null until the page says, as in a test that drives the store alone. */
+  private at: string | null = null;
   /** What came back from an ask for ideas, by step and set of layers: asking again for the same map shows it, and asks Genie nothing. */
   private freshKept = new Map<string, string[]>();
 
@@ -136,6 +146,43 @@ class GenieDockStore {
   /** Opens the dock on this step with a list of ideas over its chips (the pill's ✦). */
   openIdeas(request: number, which: IdeasPanel): void {
     this.set({ override: { request, open: true }, ideas: which });
+  }
+
+  /** The step in view changed. Arriving where the answer is drawn puts it on the map again, with the layers it needs, as it came (the map frames it and pulses it). */
+  stepChanged(stepId: string): void {
+    const was = this.at;
+    this.at = stepId;
+    if (was === stepId) return;
+    // A question asked on another map is drawn there while the presenter stays; leaving ends that: from then on only the Agent step draws it.
+    if (this.state.shownOn !== null && this.state.shownOn !== stepId) this.set({ shownOn: null });
+    if (drawsOn(this.state, stepId)) this.redraw();
+  }
+
+  /** Whether the step in view draws the dock's answer (true where the page has not said which step is in view). */
+  private drawsHere(): boolean {
+    return this.at === null || drawsOn(this.state, this.at);
+  }
+
+  /** The held answer goes on the map again: the layers its question names and its answer carries, then the answer itself (a new show, so the map frames it again). */
+  private redraw(): void {
+    // What the map's store holds is what the presenter left on the map (a Reset map has taken it off, and it stays off).
+    const on = answerStore.get();
+    if (!on) return;
+    layerNeeds.request({ tags: [...subjectsIn(this.state.question ?? "")], layers: answerLayers(on.sorted) });
+    answerStore.show(on.sorted);
+  }
+
+  /**
+   * Clear: the conversation in view is emptied (the box, the question, the answer and its SQL, the thread), and a question still out is dropped (its answer is not kept when it
+   * comes). The answer leaves the map; where the step in view draws it, the map is reset to how the step opens. The five earlier answers stay: a click recalls one.
+   */
+  clear(): void {
+    const here = this.drawsHere();
+    this.seq++;
+    this.set({ draft: null, phase: "idle", status: null, askedAt: null, question: null, answer: null, sorted: null, error: null, conversationId: null, opener: null, askedOn: null, shownOn: null, ideas: null });
+    setLiveNote(GENIE_NOTES, "genie-sql", null);
+    if (here) mapReset.request(true);
+    else answerStore.hide();
   }
 
   /** Reset map: the answer leaves the map, the step's layers go back to how it opens, and the camera eases to its view. The conversation, the answer in the dock and the history stay. */
@@ -171,7 +218,7 @@ class GenieDockStore {
     const s = this.state;
     const conversationId = o.follows && s.opener === o.follows ? (s.conversationId ?? undefined) : undefined;
     const n = ++this.seq;
-    this.set({ draft: text, question: text, phase: "asking", status: null, askedAt: Date.now(), answer: null, askedOn: null, error: null, ideas: null });
+    this.set({ draft: text, question: text, phase: "asking", status: null, askedAt: Date.now(), answer: null, askedOn: null, shownOn: o.stepId, error: null, ideas: null });
     // The layers the question names go on the map now, so they are drawing while Genie thinks.
     layerNeeds.request({ tags: [...subjectsIn(text)] });
     // The SQL note stays with the answer on the map until a new answer replaces it: a refusal or a failure leaves both as they were.
@@ -200,7 +247,8 @@ class GenieDockStore {
       });
       setLiveNote(GENIE_NOTES, "genie-sql", sqlNote(a));
       // An answer whose ids belong to a layer that is not on the map brings the layer, and the focus follows it (the map stage resolves it against the layers drawn).
-      layerNeeds.request({ layers: answerLayers(sorted) });
+      // A presenter who has moved to a map that does not draw it gets the layers when they come back (`stepChanged`), not on that map.
+      if (this.drawsHere()) layerNeeds.request({ layers: answerLayers(sorted) });
       if (sorted) answerStore.show(sorted);
       else answerStore.hide();
     } catch (e) {
@@ -243,7 +291,7 @@ class GenieDockStore {
   recall(index: number): void {
     const h = this.state.history[index];
     if (!h || this.state.phase === "asking") return;
-    this.set({ draft: h.question, question: h.question, answer: h.answer, sorted: h.sorted, askedOn: h.askedOn, error: null, status: null, phase: "done", conversationId: h.conversationId, opener: h.opener });
+    this.set({ draft: h.question, question: h.question, answer: h.answer, sorted: h.sorted, askedOn: h.askedOn, shownOn: this.at ?? h.askedOn.stepId, error: null, status: null, phase: "done", conversationId: h.conversationId, opener: h.opener });
     setLiveNote(GENIE_NOTES, "genie-sql", sqlNote(h.answer));
     if (h.sorted) answerStore.show(h.sorted);
     else answerStore.hide();
@@ -254,6 +302,7 @@ class GenieDockStore {
     this.seq++;
     this.freshSeq++;
     this.freshKept.clear();
+    this.at = null;
     this.state = START;
     answerStore.hide();
     setLiveNote(GENIE_NOTES, "genie-sql", null);

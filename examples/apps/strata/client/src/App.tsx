@@ -12,7 +12,7 @@ import { warmArchives } from "./map/pmtilesSource";
 import { gaugePolling, useGauges } from "./map/useGauges";
 import { mapLayers } from "./map/layerChoices";
 import { answerStore } from "./map/answerStore";
-import { genieDock } from "./agent/genieDockStore";
+import { drawsOn, genieDock, OPEN_ON } from "./agent/genieDockStore";
 import { MapStage } from "./map/MapStage";
 import { serving } from "./map/serving";
 import { telemetry } from "./map/telemetry";
@@ -245,8 +245,21 @@ export function App() {
   }, []);
   useEffect(() => attachDrawKeys(window as unknown as Parameters<typeof attachDrawKeys>[0], drawSession, () => pageOverlayOpen()), []);
 
-  // The Genie Agent's answer is the map's on every step (MapStage resolves it into a focus or its own layer); the dock shows where the map is in view.
-  const answer = useSyncExternalStore(answerStore.subscribe, answerStore.get);
+  // The Genie Agent's answer (MapStage resolves it into a focus or a layer of its own) is drawn on the map of the Agent step, and of the step it was asked on.
+  // Every other map shows none (its pill says one is ready) and opens with its own layers.
+  const onMapNow = useSyncExternalStore(answerStore.subscribe, answerStore.get);
+  const shownOn = useSyncExternalStore(genieDock.subscribe, () => genieDock.get().shownOn);
+  const answer = onMapNow && drawsOn({ shownOn }, step.id) ? onMapNow : null;
+  // Coming to a step that draws it puts the answer on the map again, with its layers (a step change clears nothing; Clear does).
+  useEffect(() => {
+    genieDock.stepChanged(step.id);
+  }, [step.id, state.requestId]);
+  // The pill on any other map goes back to the Agent step: its place in the talk, shown again if the cut hides it.
+  const toAgent = useCallback(() => {
+    const at = positionOf(talkRef.current.shown, OPEN_ON);
+    if (at) runner.goto(at.act, at.step);
+    else showStep(OPEN_ON);
+  }, [runner, showStep]);
   const overMap = step.kind === "panel" && !!step.over_map;
   const mapVisible = step.kind === "map" || overMap;
 
@@ -311,7 +324,7 @@ export function App() {
           stepLease={step.aoi_switch ? "both" : step.lease}
           unavailable={gaugePolling(act.id, ["gauges"]) ? undefined : ["gauges"]}
           onClearAnswer={() => mapReset.request(false)}
-          dock={{ stepId: step.id, request: state.requestId, title: step.title, answers: step.answers }}
+          dock={{ stepId: step.id, request: state.requestId, title: step.title, answers: step.answers, onGoAgent: toAgent }}
         />
           {step.kind === "architecture" && <ArchitectureStep {...common} />}
           {step.kind === "map" && <MapStep {...common} view={camera} />}

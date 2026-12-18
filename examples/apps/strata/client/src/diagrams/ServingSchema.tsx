@@ -54,6 +54,11 @@ export interface ServingSchemaJson {
 }
 export const schema = schemaJson as unknown as ServingSchemaJson;
 
+/** The Postgres tables the Lakebase card lists, with the label each carries. The serving task creates others (`annotation`) that the app never reads or writes, so they stay in the file and off the drawing. */
+export const NATIVE_SHOWN: Record<string, string> = { saved_aoi: "saved areas, with a note" };
+/** The native tables of the file that the drawing shows, in the file's order. */
+export const shownNative = (): Native[] => schema.lakebase.native.filter((t) => t.name in NATIVE_SHOWN);
+
 const TITLE = "The serving layer: one governed copy of the tables, and what Strata sends to each engine";
 const DESC = "The tables and functions are one governed copy in a Unity Catalog schema. A SQL warehouse reads every table and runs the full SQL, Lakehouse//RT reads the plain-column tables and runs light SQL, and Lakebase, Postgres with PostGIS, reads only the copies that synced tables keep current and its own native tables. The engine cards show what Strata sends to each engine because it fits best: keyed lookups and tiles to Lakehouse//RT, reports and the scale tier to the warehouse, saved areas and PostGIS to Lakebase.";
 const SHORT_DESC = "The tables and functions are one governed copy in a Unity Catalog schema, shown here as a selection. A SQL warehouse reads every table, Lakehouse//RT reads the plain-column tables, and Lakebase reads only the synced copies of three tables and its own native tables. The engine cards show what Strata sends to each engine because it fits best.";
@@ -255,14 +260,14 @@ export function ServingSchema({ reveal }: DiagramProps) {
               </g>
             );
           })}
-          {lb.native.map((t, i) => (
+          {shownNative().map((t, i) => (
             <g key={t.name} className="node" data-target={`schema-${t.name}`} data-table={t.name}>
-              <rect className="box" x={852 + i * 187} y={CY + 90 + 3 * 40} width="183" height="34" rx="9" fill="#1f3841" stroke={PG} strokeWidth="1.3" />
-              <text data-keep="1" x={864 + i * 187} y={CY + 90 + 3 * 40 + 22} fontSize="14" fill={WHITE} fontFamily={MONO}>
+              <rect className="box" x="852" y={CY + 90 + (lb.synced.length + i) * 40} width="370" height="34" rx="9" fill="#1f3841" stroke={PG} strokeWidth="1.3" />
+              <text data-keep="1" x="864" y={CY + 90 + (lb.synced.length + i) * 40 + 22} fontSize="14" fill={WHITE} fontFamily={MONO}>
                 {t.name}
               </text>
-              <text x={852 + i * 187 + 171} y={CY + 90 + 3 * 40 + 22} fontSize="13.5" fill={MUTED} textAnchor="end">
-                native
+              <text x="1210" y={CY + 90 + (lb.synced.length + i) * 40 + 22} fontSize="13.5" fill={MUTED} textAnchor="end">
+                {NATIVE_SHOWN[t.name]}
               </text>
             </g>
           ))}
@@ -362,10 +367,10 @@ export function ServingSchemaShort({ reveal }: DiagramProps) {
               {g.view}
             </text>
           ))}
-          {lb.native.map((t, j) => (
+          {shownNative().map((t, j) => (
             <text key={t.name} x={852} y={CY + 100 + (lb.synced.length + j) * 26} fontSize="14" fill={WHITE} fontFamily={MONO}>
               {t.name}
-              <tspan fill={MUTED} fontFamily="inherit">{"  native"}</tspan>
+              <tspan fill={MUTED} fontFamily="inherit">{`  ${NATIVE_SHOWN[t.name]}`}</tspan>
             </text>
           ))}
           <path d={`M${arrowX},${rowY(0) - 8} V${CY + CH + 9}`} stroke={PG} strokeWidth="1.8" fill="none" />

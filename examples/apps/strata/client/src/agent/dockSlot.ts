@@ -35,6 +35,8 @@ export const DOCK_GAP = 16;
 export const DOCK_BOTTOM = 46;
 /** The minimized pill: 380 wide, and as narrow as 240 beside a switch. */
 export const PILL: Want = { want: 380, min: 240, height: 44, minHeight: 44, bottom: DOCK_BOTTOM };
+/** The pill that says what Genie is doing (answering, an answer ready) and has the Clear button beside it: wider, to hold the words. */
+export const PILL_STATE: Want = { ...PILL, want: 460, min: 300 };
 /** The narrowest the open dock takes before it falls back to the centre. */
 export const OPEN_MIN = 360;
 /** The shortest a lift may leave the open dock: its header, a row of questions and the box. */

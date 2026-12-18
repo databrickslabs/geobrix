@@ -51,7 +51,8 @@
 /* The three engines: one row each on the left, the three latencies on one axis on the right */
 .engines { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); gap: var(--space-4); align-items: start; }
 .engine-list { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
-.engine-card { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.65fr) minmax(0, .7fr); gap: var(--space-2) var(--space-4); align-items: start; padding: var(--space-2) var(--space-4) var(--space-3); }
+/* The middle column holds the Lakebase fields whole; the left keeps the width that holds each card's title and why text to the same line count, or the three cards outgrow the stage. */
+.engine-card { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.65fr) minmax(0, .65fr); gap: var(--space-2) var(--space-4); align-items: start; padding: var(--space-2) var(--space-4) var(--space-3); }
 .engine-dbsql { --card-tint: var(--b-blue); }
 .engine-rt { --card-tint: var(--lava); }
 .engine-lakebase { --card-tint: var(--tint-examples); }
@@ -196,8 +197,14 @@
 .genie-answer-chip:hover { background: color-mix(in srgb, var(--accent-text) 12%, transparent); }
 .genie-answer-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .genie-head-chip { margin-right: var(--space-2); }
-.genie-pill-chip { position: absolute; right: 44px; top: 50%; transform: translateY(-50%); }
+.genie-pill-actions { position: absolute; right: 44px; top: 50%; transform: translateY(-50%); display: flex; align-items: center; gap: var(--space-2); }
+.genie-dock[data-state="min"]:has(.genie-pill-clear) .genie-pill { padding-right: 118px; }
 .genie-dock[data-state="min"]:has(.genie-pill-chip) .genie-pill { padding-right: 150px; }
+.genie-dock[data-state="min"]:has(.genie-pill-chip):has(.genie-pill-clear) .genie-pill { padding-right: 232px; }
+.genie-clear { flex: none; cursor: pointer; font-size: var(--fs-1); color: var(--text-muted); border-color: var(--border-strong); background: transparent; }
+.genie-clear:hover { color: var(--text); border-color: var(--text-muted); }
+.genie-clear:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.genie-head-clear { margin-right: var(--space-2); }
 
 /* The dock's ideas when the map is not the step's own: the cue over the list, and the mark on ideas asked for an earlier map. */
 .agent-map-changed, .agent-fresh-stale { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; }

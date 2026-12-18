@@ -107,15 +107,21 @@ Pass the copy as `style=`. These `plot_static` arguments tune the framing of a s
 | `pad` | `0.04` | Extra space around the data, as a fraction of the larger side |
 | `scale_bar` | `True` | Draw a ground-distance scale bar |
 | `basemap_labels` | `True` | Draw place names over the grey canvas |
-| `basemap_source` | the style's | A preset name (`"gray"`, `"dark-gray"`, `"imagery"`, `"topo"`, `"streetmap"`) or any contextily provider |
+| `basemap_source` | the style's; the grey canvas without a style | A preset name (`"gray"`, `"dark-gray"`, `"imagery"`, `"topo"`, `"streetmap"`) or any contextily provider |
 
 An explicit layer setting (`color`, `opacity`, `width`) always beats the style.
 
-## What a style changes
+## Defaults and the classic look
 
-A style replaces `emphasis=`. Without a style, nothing changes: the default basemap is still Esri World Street Map on the static map and CARTO Positron on the interactive map.
+One default changed for every static map: the basemap. `plot_static` now draws the Esri light grey canvas with place names. Colored data stands out on it, and the street map no longer competes with it.
 
-Two fixes apply to every interactive map, styled or not. A vector layer with `category_colors` now uses those colors. Before, the features drew in grey. The `"gray"` and `"dark-gray"` basemap presets are also available to `plot_cog` and `plot_static` through `basemap_source=`.
+To get the old look, pass `style="classic"` or `basemap_source="streetmap"`. `style="classic"` also turns off every other styling option. An explicit `basemap_source` always wins.
+
+Nothing else changes without `style=`. The static fill, edge, legend and extent keep their values, and `plot_interactive` keeps CARTO Positron. `plot_cog` and `plot_pmtiles` keep their basemap defaults.
+
+A style replaces `emphasis=`. The `"gray"` and `"dark-gray"` presets are also valid `basemap_source` values for `plot_cog`.
+
+One fix applies to every interactive map, styled or not. A vector layer with `category_colors` now uses those colors, where before the features drew in grey.
 
 ## Next steps
 

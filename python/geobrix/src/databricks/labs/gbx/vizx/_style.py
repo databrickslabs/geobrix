@@ -199,10 +199,13 @@ STYLES: dict = {"light": LIGHT, "dark": DARK}
 
 def get_style(style) -> Optional[Style]:
     """Resolve ``style`` to a :class:`Style`: ``None`` stays ``None``, a name is looked
-    up in :data:`STYLES`, and a :class:`Style` passes through."""
+    up in :data:`STYLES`, and a :class:`Style` passes through. ``"classic"`` is the look
+    before styles existed, and resolves to ``None``."""
     if style is None or isinstance(style, Style):
         return style
     if isinstance(style, str):
+        if style == "classic":
+            return None
         if style in STYLES:
             return STYLES[style]
         raise ValueError(

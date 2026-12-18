@@ -1643,6 +1643,19 @@ def _legend_html(legends, style=None):
     )
 
 
+def _is_text_column(values) -> bool:
+    """True when the non-null ``values`` are not numbers (a category column)."""
+    seen = [v for v in values if v is not None]
+    if not seen:
+        return False
+    for v in seen:
+        try:
+            float(v)
+        except (TypeError, ValueError):
+            return True
+    return False
+
+
 def _vector_or_grid(layer, idx: int) -> tuple[dict, list[dict], int]:
     sid = f"gbx{idx}"
     gdf = _gdf_for(layer).to_crs(4326)
@@ -1659,17 +1672,20 @@ def _vector_or_grid(layer, idx: int) -> tuple[dict, list[dict], int]:
         _vals = gdf[layer.column].tolist()
         _scale = getattr(layer, "scale", "linear")
         _classes = st.classes if st is not None else None
-        if layer.category_colors:
-            gdf["_gbx_color"] = [layer.category_colors.get(v, "#bbbbbb") for v in _vals]
+        cats = layer.category_colors
+        if not cats and st is not None and _is_text_column(_vals):
+            # A text column in a styled map takes the palette, in order of appearance.
+            cats = st.category_colors([v for v in _vals if v is not None])
+        if cats:
+            gdf["_gbx_color"] = [cats.get(v, "#bbbbbb") for v in _vals]
             present = list(dict.fromkeys(v for v in _vals if v is not None))
-            ordered = [c for c in layer.category_colors if c in present] + [
-                c for c in present if c not in layer.category_colors
+            ordered = [c for c in cats if c in present] + [
+                c for c in present if c not in cats
             ]
             legend = {
                 "label": layer.label or layer.column,
                 "items": [
-                    {"color": layer.category_colors.get(c, "#bbbbbb"), "label": str(c)}
-                    for c in ordered
+                    {"color": cats.get(c, "#bbbbbb"), "label": str(c)} for c in ordered
                 ],
             }
         else:
@@ -1728,10 +1744,10 @@ def _vector_or_grid(layer, idx: int) -> tuple[dict, list[dict], int]:
                         "paint": {"fill-color": fill_color, "fill-opacity": alpha},
                     }
                 )
-                edge = st.edge if data_driven else color
+                edge = layer.edgecolor or (st.edge if data_driven else color)
                 lw = edge_w
             else:
-                edge = color
+                edge = layer.edgecolor or color
                 lw = layer.width if user_width else st.line_width
             layers.append(
                 {

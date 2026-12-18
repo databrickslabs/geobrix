@@ -379,3 +379,162 @@ def test_interactive_line_layers_are_round_and_use_the_style_width(monkeypatch):
     html = _html(monkeypatch, [vector_layer(gdf, color="#abcdef")], style="light")
     assert '"line-cap": "round"' in html
     assert f'"line-width": {LIGHT.line_width}' in html
+
+
+# --- defaults of an unstyled map ---------------------------------------------
+
+
+def _record_basemaps(monkeypatch):
+    """Replace the tile fetches with recorders; return the list of sources asked for."""
+    import contextily as cx
+    import numpy as np
+
+    asked = []
+
+    def fake_add(ax, source=None, **kw):
+        asked.append(("canvas", source))
+
+    def fake_bounds(*a, source=None, **kw):
+        asked.append(("labels", source))
+        return np.zeros((4, 4, 4), dtype="uint8"), (0, 1, 0, 1)
+
+    monkeypatch.setattr(cx, "add_basemap", fake_add)
+    monkeypatch.setattr(cx, "bounds2img", fake_bounds)
+    return asked
+
+
+def _url(source):
+    return source.build_url()
+
+
+def test_default_static_basemap_is_the_grey_canvas_with_place_names(monkeypatch):
+    import matplotlib.pyplot as plt
+
+    asked = _record_basemaps(monkeypatch)
+    ax = plot_static([vector_layer(_points())])
+    kinds = [k for k, _ in asked]
+    assert kinds == ["canvas", "labels"]
+    assert "Light_Gray_Base" in _url(asked[0][1]) or "Gray" in _url(asked[0][1])
+    assert "Light_Gray_Reference" in _url(asked[1][1])
+    plt.close(ax.figure)
+
+
+def test_default_basemap_also_applies_to_a_bare_frame(monkeypatch):
+    import matplotlib.pyplot as plt
+
+    asked = _record_basemaps(monkeypatch)
+    ax = plot_static(_cells([1, 2, 3]), column="n")
+    assert asked and "Gray" in _url(asked[0][1])
+    plt.close(ax.figure)
+
+
+def test_classic_keeps_the_street_map_and_the_old_look(monkeypatch):
+    import matplotlib.pyplot as plt
+
+    asked = _record_basemaps(monkeypatch)
+    ax = plot_static([vector_layer(_points(), label="p")], style="classic")
+    assert [k for k, _ in asked] == ["canvas"]
+    assert "World_Street_Map" in _url(asked[0][1])
+    assert ax.get_legend() is None and not ax.texts
+    assert ax.figure.get_dpi() == matplotlib.rcParams["figure.dpi"]
+    plt.close(ax.figure)
+
+
+def test_an_explicit_basemap_source_beats_the_default(monkeypatch):
+    import matplotlib.pyplot as plt
+
+    asked = _record_basemaps(monkeypatch)
+    ax = plot_static([vector_layer(_points())], basemap_source="topo")
+    assert [k for k, _ in asked] == ["canvas"]
+    assert "World_Topo_Map" in _url(asked[0][1])
+    plt.close(ax.figure)
+
+
+def test_basemap_false_fetches_nothing(monkeypatch):
+    import matplotlib.pyplot as plt
+
+    asked = _record_basemaps(monkeypatch)
+    ax = plot_static([vector_layer(_points())], basemap=False)
+    assert asked == []
+    plt.close(ax.figure)
+
+
+def test_classic_is_not_a_style():
+    assert get_style("classic") is None
+
+
+def test_interactive_classic_matches_no_style(monkeypatch):
+    layers = [vector_layer(_points())]
+    html = _html(monkeypatch, layers, style="classic")
+    assert "positron-gl-style" in html and "ScaleControl" not in html
+
+
+# --- styled overlays, columns and edges --------------------------------------
+
+
+def test_a_styled_overlay_call_keeps_the_title_extent_and_scale_bar_of_the_map_below():
+    import matplotlib.pyplot as plt
+
+    base = plot_static(
+        _cells([1, 2, 3]), column="n", style="light", basemap=False, title="Base"
+    )
+    before = base.get_xlim()
+    n_texts = len(base.texts)
+    box_gdf = gpd.GeoDataFrame(geometry=[box(0, 0, 0.03, 0.01)], crs="EPSG:4326")
+    plot_static(
+        box_gdf, ax=base, fill=False, edgecolor="#ff0000", basemap=False, style="light"
+    )
+    assert base.get_title(loc="left") == "Base"
+    assert base.get_xlim() == before
+    assert len(base.texts) == n_texts
+    colors = [
+        tuple(c.get_edgecolor()[0][:3])
+        for c in base.collections
+        if len(c.get_edgecolor())
+    ]
+    assert (1.0, 0.0, 0.0) in [tuple(round(v, 3) for v in c) for c in colors]
+    plt.close(base.figure)
+
+
+def test_styled_points_coloured_by_a_number_use_the_ramp_and_a_colour_bar():
+    import matplotlib.pyplot as plt
+
+    pts = _points(8)
+    pts["v"] = range(8)
+    ax = plot_static(
+        [vector_layer(pts, column="v", cmap="viridis")], style="light", basemap=False
+    )
+    assert [a for a in ax.figure.axes if a.get_label() == "<colorbar>"]
+    plt.close(ax.figure)
+
+
+def test_styled_text_column_takes_the_palette_in_order_of_appearance():
+    import matplotlib.pyplot as plt
+
+    gdf = _cells([1, 2, 3])
+    gdf["kind"] = ["b", "a", "b"]
+    ax = plot_static(
+        [vector_layer(gdf, column="kind", label="kind")], style="light", basemap=False
+    )
+    labels = [t.get_text() for t in ax.get_legend().get_texts()]
+    assert labels == ["b", "a"]
+    handles = ax.get_legend().legend_handles
+    assert matplotlib.colors.to_hex(handles[0].get_edgecolor()) == LIGHT.categorical[0]
+    assert matplotlib.colors.to_hex(handles[1].get_edgecolor()) == LIGHT.categorical[1]
+    plt.close(ax.figure)
+
+
+def test_layer_edgecolor_sets_the_edge_of_a_styled_polygon_layer(monkeypatch):
+    html = _html(
+        monkeypatch,
+        [vector_layer(_cells([1]), color="#112233", edgecolor="#abcdef")],
+        style="light",
+    )
+    assert '"line-color": "#abcdef"' in html
+
+
+def test_interactive_text_column_takes_the_palette(monkeypatch):
+    gdf = _cells([1, 2])
+    gdf["kind"] = ["x", "y"]
+    html = _html(monkeypatch, [vector_layer(gdf, column="kind")], style="light")
+    assert LIGHT.categorical[0] in html and LIGHT.categorical[1] in html

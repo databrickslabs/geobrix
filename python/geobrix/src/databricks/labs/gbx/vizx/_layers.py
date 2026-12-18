@@ -36,6 +36,8 @@ class Layer:
     extent: Optional[tuple] = None
     # The Style this layer is drawn in (set by apply_style); None = the unstyled look.
     theme: Any = None
+    # Edge colour of a styled polygon layer; None = the style's.
+    edgecolor: Optional[str] = None
 
     def __post_init__(self):
         if self.kind not in _VALID:
@@ -56,6 +58,7 @@ def vector_layer(
     opacity=None,
     simplify=None,
     label=None,
+    edgecolor=None,
 ):
     """A vector layer colored by ``column`` (through ``cmap``) or a single ``color``.
 
@@ -66,6 +69,9 @@ def vector_layer(
     "impervious": "gray", ...}`` instead of a colormap's arbitrary (alphabetical)
     assignment. Categories present in the data but absent from the map fall back
     to a neutral gray and are appended to the legend.
+
+    ``edgecolor`` sets the edge of a polygon layer drawn with a ``style``; without one
+    the edge is the layer color, or the style's edge for a layer colored by a column.
     """
     return Layer(
         "vector",
@@ -81,6 +87,7 @@ def vector_layer(
         opacity=opacity,
         simplify=simplify,
         label=label,
+        edgecolor=edgecolor,
     )
 
 

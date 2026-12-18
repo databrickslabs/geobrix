@@ -101,7 +101,8 @@ plot_static(
     max_rows=10_000, sample_seed=None, srid=None, cmap="viridis", legend=True,
     basemap=True, basemap_source=None, alpha=None, edgecolor=None, fill=True,
     markersize=None, title=None, fig_w=10, fig_h=10, ax=None,
-    emphasis="blend", debug_mode=1,
+    emphasis="blend", debug_mode=1, style=None, pad=None, scale_bar=None,
+    basemap_labels=None,
 )
 ```
 
@@ -156,7 +157,7 @@ ax = plot_static(cells_df, grid_system="h3", column="count", title="Coverage")
 plot_static(grid_gdf, ax=ax, fill=False, edgecolor="red", basemap=False)
 ```
 
-`basemap_source` overrides the default `contextily.providers.CartoDB.Positron`;
+`basemap_source` overrides the default basemap, the Esri light grey canvas with place names; `style="classic"` or `basemap_source="streetmap"` gives the Esri street map that was the default before. [Map styles](./vizx-styles) covers `style`, `pad`, `scale_bar` and `basemap_labels`;
 `basemap=False` skips tiles entirely (deterministic, no network).
 
 ## Adapters

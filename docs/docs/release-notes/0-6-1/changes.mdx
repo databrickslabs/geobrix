@@ -413,3 +413,33 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 - **The bundled zlib is 1.4.**
   - It fixes CVE-2026-85091.
   - It also fixes some inflate and deflate edge cases.
+
+## Known limitations in 0.6.1 {#known-limitations}
+
+### Unity Catalog FILE reads on Databricks SQL 2026.49 and later {#known-fromfile}
+
+`gbx_rst_fromfile` has no Unity Catalog function, so a warehouse cannot read pixels from a FILE column. See [Breaking changes](./breaking.mdx#unity-catalog).
+
+- Read the pixels in a notebook or a job, and save them as a table.
+- The [Strata](../../notebooks/strata) drawn-area screening and Engine compare report need a warehouse on Databricks SQL 2026.48 until a later release fixes this.
+- The pixel answers of [Raster Genie](../../notebooks/raster-genie) need the same warehouse.
+
+To run on 2026.48, create or pin a warehouse with the CLI or the API. The warehouse UI offers only the Current and Preview channels.
+
+Create a warehouse pinned to 2026.48:
+
+```bash
+databricks warehouses create --json '{"name": "geobrix-2026-48", "cluster_size": "2X-Small", "warehouse_type": "PRO", "enable_serverless_compute": true, "channel": {"name": "CHANNEL_NAME_CUSTOM", "dbsql_version": "2026.48"}}'
+```
+
+To pin an existing warehouse, read its settings with `databricks warehouses get <warehouse-id>`. Then run `databricks warehouses edit <warehouse-id> --json '<settings>'`. The edit replaces the whole configuration, so send the current settings back with only `channel` changed to this:
+
+```json
+{"channel": {"name": "CHANNEL_NAME_CUSTOM", "dbsql_version": "2026.48"}}
+```
+
+A version pin works only while Databricks offers that version.
+
+### Container images {#known-dcs}
+
+Databricks Container Services images for 0.6.1 are coming soon. Until then, [install the 0.6.1 wheel](../../installation.mdx#env-wheel).

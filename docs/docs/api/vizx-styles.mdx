@@ -1,0 +1,123 @@
+---
+sidebar_position: 13
+title: Map styles
+---
+
+import CodeFromTest from '@site/src/components/CodeFromTest';
+import vizxStyles from '!!raw-loader!../../tests/python/api/vizx_styles.py';
+
+# Map styles
+
+A **style** is a named look for a map. One `style=` argument sets the basemap, the layer colors, fills, edges, line widths, legend and framing. Pass the same style to `plot_static` and `plot_interactive`, and the two maps look alike.
+
+Styles are opt-in. Without `style=`, every map renders as before.
+
+## Use a style
+
+Pass `style="light"` or `style="dark"`. Each flat layer takes the next hue of the palette, in order. A layer you color yourself keeps its color.
+
+<CodeFromTest
+  code={vizxStyles}
+  language="python"
+  title="A styled static map"
+  source="docs/tests/python/api/vizx_styles.py"
+  testFile="docs/tests/python/api/test_vizx_styles.py"
+  functionName="styled_static_example"
+/>
+
+A styled static map gives you:
+
+- a quiet grey basemap with place names, so colored data stands out;
+- translucent fills with solid edges, and a light halo on points;
+- a legend under the map for every layer that has a `label=`;
+- a scale bar, a left-aligned title and a padded extent.
+
+A styled interactive map takes the same colors. It adds zoom buttons and a scale bar. With no `center` or `zoom`, it opens framed on your vector and grid layers.
+
+## The two presets
+
+| | `"light"` | `"dark"` |
+|---|---|---|
+| Static basemap | Esri World Light Gray Canvas | Esri World Dark Gray Canvas, dimmed |
+| Interactive basemap | CARTO Positron | CARTO Dark Matter |
+| Place names | Grey, over the data | Light grey, over the data |
+| Frame and scale bar | Near-black | Near-white |
+| Fill opacity | 0.78 | 0.85 |
+
+All the basemaps load without an API key. OpenStreetMap tiles refuse scripted requests, and CARTO raster tiles need a key, so the static presets use Esri tiles.
+
+Pick `"light"` for notebooks and the docs. Pick `"dark"` for a dashboard or a screen that is already dark.
+
+## Palettes
+
+The palettes are plain constants. Use them for your own charts, so a notebook has one set of colors.
+
+| Constant | Contents |
+|---|---|
+| `PALETTE_LIGHT` | Eight hues for the light preset: blue, orange, aqua, yellow, magenta, green, violet, red |
+| `PALETTE_DARK` | The same eight hues, stepped for a dark surface |
+| `SEQUENTIAL_LIGHT`, `SEQUENTIAL_DARK` | Six-step ramps in `"blue"` and `"orange"` |
+
+Assign hues in order. A ninth category is an error, because a cycled hue would stand for two categories. Fold the smallest categories into "Other", or split the map into small multiples.
+
+Both categorical palettes pass the palette checks on their basemap surface:
+
+- Worst CVD distance between neighbours: 9.1 (light), 8.4 (dark). The target is 8.
+- Worst distance between neighbours for normal vision: 19.6 (light), 19.3 (dark). The floor is 15.
+- The first three hues also pass with every pair compared, for maps where any two areas can touch.
+
+On the light preset, four hues fall under 3:1 contrast against the grey canvas. Keep the legend on, so color is never the only cue.
+
+Each sequential ramp is one hue and runs one way: light to dark on `"light"`, dim to bright on `"dark"`. Its lowest step stays at least 2:1 against the basemap, so the lowest class is still visible.
+
+## Choropleths
+
+`choropleth_layer` shades polygons by a number, through the style's sequential ramp.
+
+<CodeFromTest
+  code={vizxStyles}
+  language="python"
+  title="A quantile choropleth on both maps"
+  source="docs/tests/python/api/vizx_styles.py"
+  testFile="docs/tests/python/api/test_vizx_styles.py"
+  functionName="choropleth_example"
+/>
+
+The default `scale="quantile"` cuts the values into six classes with about the same number of areas each. A few very large values do not wash out the rest. The static map shows a stepped color bar, and the interactive map shows the same classes in its legend. Use `scale="linear"` to spread the ramp evenly from the lowest to the highest value.
+
+Match the hue to the data. The examples use orange for places and blue for buildings, so one color means one thing across a notebook.
+
+## Tune a style
+
+A style is a frozen dataclass. Copy it with `dataclasses.replace` to change one setting.
+
+<CodeFromTest
+  code={vizxStyles}
+  language="python"
+  title="Palettes and a tuned style"
+  source="docs/tests/python/api/vizx_styles.py"
+  testFile="docs/tests/python/api/test_vizx_styles.py"
+  functionName="palette_example"
+/>
+
+Pass the copy as `style=`. These `plot_static` arguments tune the framing of a styled map:
+
+| Argument | Default | Effect |
+|---|---|---|
+| `pad` | `0.04` | Extra space around the data, as a fraction of the larger side |
+| `scale_bar` | `True` | Draw a ground-distance scale bar |
+| `basemap_labels` | `True` | Draw place names over the grey canvas |
+| `basemap_source` | the style's | A preset name (`"gray"`, `"dark-gray"`, `"imagery"`, `"topo"`, `"streetmap"`) or any contextily provider |
+
+An explicit layer setting (`color`, `opacity`, `width`) always beats the style.
+
+## What a style changes
+
+A style replaces `emphasis=`. Without a style, nothing changes: the default basemap is still Esri World Street Map on the static map and CARTO Positron on the interactive map.
+
+Two fixes apply to every interactive map, styled or not. A vector layer with `category_colors` now uses those colors. Before, the features drew in grey. The `"gray"` and `"dark-gray"` basemap presets are also available to `plot_cog` and `plot_static` through `basemap_source=`.
+
+## Next steps
+
+- [Multi-Layer Compositor](./vizx-layers): layer types, the embed-size ladder and the audit
+- [Vector](./vizx-vector): single-layer maps and the vector adapters

@@ -3,7 +3,9 @@
 Raster rendering (plot_raster / plot_file), static and interactive map
 rendering (plot_static / plot_interactive), Spark DataFrame ->
 GeoDataFrame adapters (as_gdf / cells_as_gdf), layer constructors
-(vector_layer, raster_layer, grid_layer, pmtiles_layer, point_cloud_layer),
+(vector_layer, raster_layer, grid_layer, pmtiles_layer, point_cloud_layer,
+choropleth_layer), named map styles (``Style``, ``STYLES``: one ``style="light"`` or
+``"dark"`` drives ``plot_static`` and ``plot_interactive``) with their validated palettes,
 tile simplification
 (simplify_tiles_from_source), and embed-size auditing (audit_layers). Install
 with ``pip install 'geobrix[vizx]'``.
@@ -13,6 +15,7 @@ from databricks.labs.gbx.vizx._cog import plot_cog, plot_tile
 from databricks.labs.gbx.vizx._gallery import plot_gallery
 from databricks.labs.gbx.vizx._interactive import plot_interactive
 from databricks.labs.gbx.vizx._layers import (
+    choropleth_layer,
     grid_layer,
     pmtiles_layer,
     point_cloud_layer,
@@ -31,6 +34,16 @@ from databricks.labs.gbx.vizx._raster import (
 )
 from databricks.labs.gbx.vizx._show_flythrough import show_flythrough
 from databricks.labs.gbx.vizx._static_map import plot_static
+from databricks.labs.gbx.vizx._style import (
+    PALETTE_DARK,
+    PALETTE_LIGHT,
+    SEQUENTIAL_DARK,
+    SEQUENTIAL_LIGHT,
+    STYLES,
+    Style,
+    apply_style,
+    get_style,
+)
 from databricks.labs.gbx.vizx._tiles import plot_tiles
 from databricks.labs.gbx.vizx._vector import as_gdf, cells_as_gdf, grid_as_gdf
 
@@ -78,6 +91,15 @@ __all__ = [
     "cells_as_gdf",
     "grid_as_gdf",
     "vector_layer",
+    "choropleth_layer",
+    "Style",
+    "STYLES",
+    "get_style",
+    "apply_style",
+    "PALETTE_LIGHT",
+    "PALETTE_DARK",
+    "SEQUENTIAL_LIGHT",
+    "SEQUENTIAL_DARK",
     "raster_layer",
     "grid_layer",
     "pmtiles_layer",

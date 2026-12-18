@@ -348,6 +348,424 @@ def _ramp_kwargs(lyr, legend):
     return out
 
 
+# ---------------------------------------------------------------------------
+# styled rendering (style= is set): one preset drives colour, edges, widths, legend
+# ---------------------------------------------------------------------------
+
+
+def _geom_kind(plot_gdf):
+    """``'point'``, ``'line'`` or ``'polygon'``: the dominant kind of a frame's geometry."""
+    kinds = set(plot_gdf.geom_type.dropna().unique())
+    if kinds & {"Polygon", "MultiPolygon"}:
+        return "polygon"
+    if kinds & {"LineString", "MultiLineString"}:
+        return "line"
+    return "point"
+
+
+def _count_format(value, _pos=None):
+    """Tick text of a count or an area: thousands separated, no trailing zeros."""
+    if abs(value) >= 10 or abs(value - round(value)) < 1e-9:
+        return f"{value:,.0f}"
+    return f"{value:,.3g}"
+
+
+def _draw_styled_vector(lyr, plot_gdf, ax, *, legend, legend_items, markersize):
+    """Draw one vector/grid layer in its Style (``lyr.theme``).
+
+    Polygons get a translucent fill and a solid edge; a data-coloured polygon layer gets
+    the style's edge colour. Points get a light halo so a dense cluster stays readable.
+    Explicit layer settings (``color``, ``opacity``, ``width``) win over the style.
+    Flat layers with a ``label`` add an entry to ``legend_items``.
+    """
+    from matplotlib.colors import BoundaryNorm, ListedColormap, to_rgba
+
+    from databricks.labs.gbx.vizx._style import class_edges, class_hexes
+
+    st = lyr.theme
+    kind = _geom_kind(plot_gdf)
+    color = lyr.color
+    z = 3
+    if kind == "point":
+        size = (
+            st.marker_size if markersize is _UNSET or markersize is None else markersize
+        )
+        alpha = lyr.opacity if lyr.opacity is not None else st.point_alpha
+        kw = dict(
+            markersize=size,
+            edgecolor=st.marker_edge,
+            linewidth=st.marker_edge_width,
+            alpha=alpha,
+            zorder=z,
+        )
+        if lyr.category_colors is not None and lyr.column is not None:
+            kw["color"] = [
+                lyr.category_colors.get(v, _CATEGORY_FALLBACK_COLOR)
+                for v in plot_gdf[lyr.column]
+            ]
+        else:
+            kw["color"] = color or st.categorical[0]
+        plot_gdf.plot(ax=ax, **kw)
+        if lyr.label and lyr.column is None:
+            legend_items.append((lyr.label, "point", kw["color"], alpha))
+    elif kind == "line":
+        lw = lyr.width if lyr.width is not None else st.line_width
+        c = color or st.categorical[0]
+        alpha = lyr.opacity if lyr.opacity is not None else 1.0
+        plot_gdf.plot(
+            ax=ax,
+            color=c,
+            linewidth=lw,
+            alpha=alpha,
+            zorder=z,
+            capstyle="round",
+            joinstyle="round",
+        )
+        if lyr.label and lyr.column is None:
+            legend_items.append((lyr.label, "line", c, alpha))
+    else:
+        alpha = lyr.opacity if lyr.opacity is not None else st.fill_alpha
+        data_col = lyr.column is not None and lyr.category_colors is None
+        if lyr.column is not None and lyr.category_colors is not None:
+            rows = [
+                lyr.category_colors.get(v, _CATEGORY_FALLBACK_COLOR)
+                for v in plot_gdf[lyr.column]
+            ]
+            plot_gdf.plot(
+                ax=ax,
+                color=[to_rgba(c, alpha) for c in rows],
+                edgecolor="none",
+                zorder=z,
+            )
+            lw = lyr.width if lyr.width is not None else st.edge_width
+            plot_gdf.boundary.plot(ax=ax, color=st.edge, linewidth=lw, zorder=z)
+            if legend:
+                present = list(dict.fromkeys(plot_gdf[lyr.column].dropna().tolist()))
+                for cat in [c for c in lyr.category_colors if c in present] + [
+                    c for c in present if c not in lyr.category_colors
+                ]:
+                    legend_items.append(
+                        (
+                            str(cat),
+                            "polygon",
+                            lyr.category_colors.get(cat, _CATEGORY_FALLBACK_COLOR),
+                            alpha,
+                        )
+                    )
+        elif data_col:
+            # A data-coloured fill keeps its ramp colours: nearly opaque, so the validated
+            # steps are the ones the reader sees.
+            alpha = lyr.opacity if lyr.opacity is not None else st.data_alpha
+            kwargs = {
+                "ax": ax,
+                "cmap": lyr.cmap,
+                "edgecolor": "none",
+                "alpha": alpha,
+                "zorder": z,
+            }
+            if not _is_categorical(plot_gdf[lyr.column]):
+                vals = plot_gdf[lyr.column].to_numpy(dtype="float64")
+                kwargs["column"] = lyr.column
+                title = lyr.label or lyr.column
+                edges = (
+                    class_edges(vals, st.classes) if lyr.scale == "quantile" else None
+                )
+                cb = {
+                    "label": title,
+                    "orientation": "horizontal",
+                    "shrink": 0.45,
+                    "pad": 0.01,
+                    "aspect": 38,
+                }
+                if edges is not None:
+                    n = len(edges) - 1
+                    kwargs["cmap"] = ListedColormap(class_hexes(lyr.cmap, n))
+                    kwargs["norm"] = BoundaryNorm(edges, n)
+                    cb["ticks"] = edges
+                else:
+                    if lyr.vmin is not None:
+                        kwargs["vmin"] = lyr.vmin
+                    if lyr.vmax is not None:
+                        kwargs["vmax"] = lyr.vmax
+                from matplotlib.ticker import FuncFormatter
+
+                cb["format"] = FuncFormatter(_count_format)
+                kwargs["legend"] = legend
+                kwargs["legend_kwds"] = cb
+            else:
+                kwargs["column"] = lyr.column
+                kwargs["legend"] = legend
+            plot_gdf.plot(**kwargs)
+            lw = lyr.width if lyr.width is not None else st.edge_width
+            plot_gdf.boundary.plot(ax=ax, color=st.edge, linewidth=lw, zorder=z)
+        else:
+            c = color or st.categorical[0]
+            if lyr.fill:
+                lw = lyr.width if lyr.width is not None else st.edge_width
+                plot_gdf.plot(
+                    ax=ax,
+                    facecolor=to_rgba(c, alpha),
+                    edgecolor=c,
+                    linewidth=lw,
+                    zorder=z,
+                )
+            else:
+                lw = lyr.width if lyr.width is not None else st.line_width
+                plot_gdf.plot(
+                    ax=ax, facecolor="none", edgecolor=c, linewidth=lw, zorder=z
+                )
+            if lyr.label:
+                legend_items.append(
+                    (lyr.label, "polygon" if lyr.fill else "line", c, alpha)
+                )
+
+
+def _style_legend(ax, st, items, below_bar):
+    """A compact legend of the flat layers, centred under the map."""
+    from matplotlib.colors import to_rgba
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
+
+    handles = []
+    for label, kind, color, alpha in items:
+        if kind == "point":
+            handles.append(
+                Line2D(
+                    [],
+                    [],
+                    marker="o",
+                    linestyle="none",
+                    markersize=6.5,
+                    markerfacecolor=to_rgba(color, alpha),
+                    markeredgecolor=st.marker_edge,
+                    markeredgewidth=0.6,
+                    label=label,
+                )
+            )
+        elif kind == "line":
+            handles.append(Line2D([], [], color=color, linewidth=2.2, label=label))
+        else:
+            handles.append(
+                Patch(
+                    facecolor=to_rgba(color, alpha),
+                    edgecolor=color,
+                    linewidth=0.8,
+                    label=label,
+                )
+            )
+    leg = ax.legend(
+        handles=handles,
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.1 if below_bar else -0.005),
+        ncols=min(len(handles), 3),
+        frameon=False,
+        fontsize=9,
+        labelcolor=st.ink_muted,
+        handlelength=1.6,
+        columnspacing=1.8,
+    )
+    return leg
+
+
+def _pad_extent(ax, pad):
+    """Widen the view by ``pad`` of the larger side on every edge, so data does not touch
+    the frame."""
+    x0, x1 = ax.get_xlim()
+    y0, y1 = ax.get_ylim()
+    m = max(abs(x1 - x0), abs(y1 - y0)) * pad
+    ax.set_xlim(x0 - m, x1 + m)
+    ax.set_ylim(y0 - m, y1 + m)
+
+
+def _nice_length(target):
+    """The largest 1, 2 or 5 times a power of ten that is at most ``target``."""
+    import math
+
+    if target <= 0:
+        return 0.0
+    p = 10 ** math.floor(math.log10(target))
+    for m in (5, 2, 1):
+        if m * p <= target:
+            return m * p
+    return p
+
+
+def _add_scale_bar(ax, st):
+    """A ground-distance scale bar at the lower left of a Web Mercator map."""
+    import math
+
+    import matplotlib.patheffects as pe
+
+    x0, x1 = ax.get_xlim()
+    y0, y1 = ax.get_ylim()
+    lat = math.atan(math.sinh((y0 + y1) / 2 / 6378137.0))
+    ground = math.cos(lat)  # ground metres per map metre
+    length_m = _nice_length((x1 - x0) * ground * 0.2)
+    if length_m <= 0:
+        return
+    span = length_m / ground
+    bx = x0 + (x1 - x0) * 0.03
+    by = y0 + (y1 - y0) * 0.035
+    halo = [pe.withStroke(linewidth=3.2, foreground=st.surface, alpha=0.9)]
+    ax.plot(
+        [bx, bx + span],
+        [by, by],
+        color=st.ink,
+        linewidth=1.6,
+        solid_capstyle="butt",
+        zorder=9,
+        path_effects=halo,
+    )
+    text = f"{length_m / 1000:g} km" if length_m >= 1000 else f"{length_m:g} m"
+    t = ax.text(
+        bx,
+        by + (y1 - y0) * 0.012,
+        text,
+        color=st.ink,
+        fontsize=7.5,
+        va="bottom",
+        ha="left",
+        zorder=9,
+    )
+    t.set_path_effects([pe.withStroke(linewidth=2.4, foreground=st.surface, alpha=0.9)])
+    ax.set_xlim(x0, x1)
+    ax.set_ylim(y0, y1)
+
+
+def _pick_zoom(ax, max_zoom=16):
+    """A web tile zoom that gives about one tile pixel per figure pixel."""
+    import math
+
+    fig = ax.figure
+    fig.canvas.draw()
+    bb = ax.get_window_extent()
+    px = max(bb.width, bb.height, 256.0)
+    x0, x1 = ax.get_xlim()
+    y0, y1 = ax.get_ylim()
+    extent = max(abs(x1 - x0), abs(y1 - y0))
+    if extent <= 0:
+        return None
+    z = math.ceil(math.log2(px * 40075016.686 / (extent * 256.0)))
+    return int(max(0, min(max_zoom, z)))
+
+
+def _add_styled_basemap(ax, st, source_name, crs, labels):
+    """Basemap tiles for a style: the canvas, an optional dark veil and place labels."""
+    import contextily as cx
+    import matplotlib.patheffects as pe
+    from matplotlib.patches import Rectangle
+
+    from databricks.labs.gbx.vizx._basemap import (
+        _basemap_add_kwargs,
+        _enable_tile_cache,
+        _resolve_basemap_source,
+        _resolve_reference_source,
+    )
+
+    _enable_tile_cache()
+    source = _resolve_basemap_source(source_name)
+    zoom = _pick_zoom(ax, max_zoom=getattr(source, "max_zoom", 16) or 16)
+    kw = dict(source=source, crs=crs, attribution=False, **_basemap_add_kwargs())
+    if zoom is not None:
+        kw["zoom"] = zoom
+    xlim, ylim = ax.get_xlim(), ax.get_ylim()
+    cx.add_basemap(ax, **kw)
+    if st.basemap_dim:
+        ax.add_patch(
+            Rectangle(
+                (xlim[0], ylim[0]),
+                xlim[1] - xlim[0],
+                ylim[1] - ylim[0],
+                facecolor="black",
+                edgecolor="none",
+                alpha=st.basemap_dim,
+                zorder=1.5,
+            )
+        )
+    if labels:
+        ref = _resolve_reference_source(source_name)
+        if ref is not None:
+            try:
+                img, ext = cx.bounds2img(
+                    xlim[0],
+                    ylim[0],
+                    xlim[1],
+                    ylim[1],
+                    zoom=zoom or "auto",
+                    source=ref,
+                    ll=False,
+                )
+                ax.imshow(img, extent=ext, zorder=1.8, interpolation="bilinear")
+            except Exception as exc:  # noqa: BLE001 -- labels are a nicety
+                warnings.warn(
+                    f"plot_static: place labels unavailable ({type(exc).__name__}: {exc}).",
+                    stacklevel=3,
+                )
+    ax.set_xlim(xlim)
+    ax.set_ylim(ylim)
+    note = getattr(source, "attribution", None)
+    if note:
+        t = ax.text(
+            0.995,
+            0.006,
+            note,
+            transform=ax.transAxes,
+            ha="right",
+            va="bottom",
+            fontsize=5.5,
+            color=st.ink_muted,
+            zorder=9,
+        )
+        t.set_path_effects(
+            [pe.withStroke(linewidth=1.8, foreground=st.surface, alpha=0.85)]
+        )
+
+
+def _draw_plain_vector(lyr, plot_gdf, ax, *, legend, em, debug_mode):
+    """Draw one vector/grid layer in the emphasis look (no style)."""
+    geom_kinds = set(plot_gdf.geom_type.dropna().unique())
+    is_pointish = bool(geom_kinds & {"Point", "MultiPoint"})
+    is_lineish = bool(geom_kinds & {"LineString", "MultiLineString"})
+    # User opacity wins over the emphasis alpha default.
+    alpha = lyr.opacity if lyr.opacity is not None else em["alpha"]
+    edgecolor = (em["point_edgecolor"] or "face") if is_pointish else em["edgecolor"]
+    kwargs = {"ax": ax, "alpha": alpha, "edgecolor": edgecolor}
+    if lyr.color is not None:
+        # Scalar color: geopandas disallows 'cmap' + 'color' together.
+        kwargs["color"] = lyr.color
+    else:
+        kwargs["cmap"] = lyr.cmap
+    if lyr.column is not None:
+        kwargs["column"] = lyr.column
+        kwargs["legend"] = legend
+        kwargs.update(_ramp_kwargs(lyr, legend))
+    # Line width: explicit lyr.width wins; else the emphasis bump (bolder for
+    # lines, a thin outline for polygons in data mode).
+    if lyr.width is not None:
+        kwargs["linewidth"] = lyr.width
+    else:
+        em_lw = em["line_linewidth"] if is_lineish else em["linewidth"]
+        if em_lw is not None:
+            kwargs["linewidth"] = em_lw
+    if is_pointish and em["markersize"] is not None:
+        kwargs["markersize"] = em["markersize"]
+    if not lyr.fill:
+        kwargs["facecolor"] = "none"
+    # Vectors are overlays: composite them ABOVE any raster layer. plot_cog draws a
+    # raster at zorder=2 (so it sits above a basemap at zorder=1); without a higher
+    # zorder here, a raster layer would occlude the vectors entirely (they otherwise
+    # take geopandas' lower default zorder), rendering a raster+vector composite as
+    # raster-only.
+    kwargs.setdefault("zorder", 3)
+    if lyr.category_colors is not None and lyr.column is not None:
+        _draw_category_colors(plot_gdf, lyr, ax, kwargs, legend)
+        return
+    plot_gdf.plot(**kwargs)
+    _note_palette_reuse(
+        plot_gdf, lyr.column, lyr.cmap, legend, debug_mode, color=lyr.color
+    )
+
+
 def _draw_one_layer(
     lyr,
     ax,
@@ -358,6 +776,8 @@ def _draw_one_layer(
     legend=True,
     emphasis="blend",
     debug_mode=1,
+    legend_items=None,
+    markersize=_UNSET,
 ):
     """Draw a single Layer onto an existing matplotlib Axes (already in EPSG:3857).
 
@@ -385,48 +805,18 @@ def _draw_one_layer(
             sample_seed,
         )
         plot_gdf = gdf.to_crs(3857) if gdf.crs is not None else gdf
-        geom_kinds = set(plot_gdf.geom_type.dropna().unique())
-        is_pointish = bool(geom_kinds & {"Point", "MultiPoint"})
-        is_lineish = bool(geom_kinds & {"LineString", "MultiLineString"})
-        # User opacity wins over the emphasis alpha default.
-        alpha = lyr.opacity if lyr.opacity is not None else em["alpha"]
-        edgecolor = (
-            (em["point_edgecolor"] or "face") if is_pointish else em["edgecolor"]
-        )
-        kwargs = {"ax": ax, "alpha": alpha, "edgecolor": edgecolor}
-        if lyr.color is not None:
-            # Scalar color: geopandas disallows 'cmap' + 'color' together.
-            kwargs["color"] = lyr.color
-        else:
-            kwargs["cmap"] = lyr.cmap
-        if lyr.column is not None:
-            kwargs["column"] = lyr.column
-            kwargs["legend"] = legend
-            kwargs.update(_ramp_kwargs(lyr, legend))
-        # Line width: explicit lyr.width wins; else the emphasis bump (bolder for
-        # lines, a thin outline for polygons in data mode).
-        if lyr.width is not None:
-            kwargs["linewidth"] = lyr.width
-        else:
-            em_lw = em["line_linewidth"] if is_lineish else em["linewidth"]
-            if em_lw is not None:
-                kwargs["linewidth"] = em_lw
-        if is_pointish and em["markersize"] is not None:
-            kwargs["markersize"] = em["markersize"]
-        if not lyr.fill:
-            kwargs["facecolor"] = "none"
-        # Vectors are overlays: composite them ABOVE any raster layer. plot_cog draws a
-        # raster at zorder=2 (so it sits above a basemap at zorder=1); without a higher
-        # zorder here, a raster layer would occlude the vectors entirely (they otherwise
-        # take geopandas' lower default zorder), rendering a raster+vector composite as
-        # raster-only.
-        kwargs.setdefault("zorder", 3)
-        if lyr.category_colors is not None and lyr.column is not None:
-            _draw_category_colors(plot_gdf, lyr, ax, kwargs, legend)
+        if lyr.theme is not None:
+            _draw_styled_vector(
+                lyr,
+                plot_gdf,
+                ax,
+                legend=legend,
+                legend_items=legend_items if legend_items is not None else [],
+                markersize=markersize,
+            )
             return
-        plot_gdf.plot(**kwargs)
-        _note_palette_reuse(
-            plot_gdf, lyr.column, lyr.cmap, legend, debug_mode, color=lyr.color
+        _draw_plain_vector(
+            lyr, plot_gdf, ax, legend=legend, em=em, debug_mode=debug_mode
         )
     elif lyr.kind == "raster":
         import numpy as np
@@ -681,6 +1071,171 @@ def _resolve_static_style(plot_gdf, em, *, cmap, alpha, edgecolor, markersize):
     return eff_cmap, eff_alpha, eff_edgecolor, eff_markersize, em_lw
 
 
+def _style_colorbars(ax, st):
+    """Colour a styled map's colour bars in the style's muted ink."""
+    for bar in (
+        a for a in ax.figure.axes if a is not ax and a.get_label() == "<colorbar>"
+    ):
+        bar.tick_params(colors=st.ink_muted, labelsize=8.5, length=3, width=0.6)
+        for lab in (bar.xaxis.label, bar.yaxis.label):
+            lab.set_color(st.ink_muted)
+            lab.set_size(9)
+        for sp in bar.spines.values():
+            sp.set_visible(False)
+
+
+def _add_plain_basemap(ax, basemap_source):
+    """The default contextily basemap of an unstyled map; a failure only warns."""
+    try:
+        import contextily as cx
+
+        from databricks.labs.gbx.vizx._basemap import (
+            _basemap_add_kwargs,
+            _enable_tile_cache,
+            _resolve_basemap_source,
+        )
+
+        # Enable disk cache once per session (prevents re-fetching the same
+        # tiles on every render of the same AOI → avoids rate-limit blocks).
+        _enable_tile_cache()
+        # Default is Esri.WorldStreetMap — keyless from Databricks egress.
+        # OSM/CartoDB are blocked/key-gated from datacenter IPs.
+        # Override with basemap_source="imagery"|"topo" or any cx provider.
+        source = _resolve_basemap_source(basemap_source)
+        cx.add_basemap(
+            ax,
+            source=source,
+            crs="EPSG:3857",
+            **_basemap_add_kwargs(),
+        )
+    except Exception as exc:  # noqa: BLE001
+        warnings.warn(
+            f"plot_static: basemap unavailable ({type(exc).__name__}: {exc}); "
+            "rendering without basemap.",
+            stacklevel=3,
+        )
+
+
+def _style_title(ax, st, title):
+    """A left-aligned, semibold title in the style's ink."""
+    ax.set_title(
+        title or "",
+        loc="left",
+        fontsize=st.title_size,
+        color=st.ink,
+        fontweight="semibold",
+        pad=8,
+    )
+
+
+def _style_finish(ax, st, legend_items, legend, created, scale_bar):
+    """Scale bar, legend under the map and figure margins of a styled map."""
+    if st.scale_bar if scale_bar is None else scale_bar:
+        _add_scale_bar(ax, st)
+    if legend and legend_items:
+        has_bar = any(
+            a is not ax and a.get_label() == "<colorbar>" for a in ax.figure.axes
+        )
+        _style_legend(ax, st, legend_items, below_bar=has_bar)
+    if created and legend:
+        ax.figure.subplots_adjust(left=0.02, right=0.98, top=0.93, bottom=0.08)
+
+
+def _plot_layers(
+    data,
+    *,
+    st,
+    ax,
+    fig_w,
+    fig_h,
+    emphasis,
+    em,
+    debug_mode,
+    max_rows,
+    sample_seed,
+    srid,
+    legend,
+    markersize,
+    pad,
+    scale_bar,
+    basemap,
+    basemap_source,
+    basemap_labels,
+    title,
+):
+    """The layer-list path of :func:`plot_static`: draw, frame, basemap, title, legend."""
+    import matplotlib.pyplot as plt
+
+    from databricks.labs.gbx.vizx._layers import as_layers
+    from databricks.labs.gbx.vizx._maplibre import _emit
+    from databricks.labs.gbx.vizx._style import apply_style
+
+    lyrs = as_layers(data)
+    if st is not None:
+        lyrs = apply_style(lyrs, st)
+    created = ax is None
+    if created:
+        _, ax = plt.subplots(1, figsize=(fig_w, fig_h))
+        if st is not None:
+            ax.figure.set_dpi(st.dpi)
+            ax.figure.set_facecolor(st.surface)
+    _emit(
+        f"[vizx]   emphasis={emphasis}: edgecolor={em['edgecolor']}, "
+        f"linewidth={em['linewidth']}, alpha={em['alpha']}, "
+        f"raster_alpha={em['raster_alpha']}",
+        level=2,
+        debug_mode=debug_mode,
+    )
+    legend_items = []
+    for lyr in lyrs:
+        _draw_one_layer(
+            lyr,
+            ax,
+            max_rows=max_rows,
+            sample_seed=sample_seed,
+            srid=srid,
+            legend=legend,
+            emphasis=emphasis,
+            debug_mode=debug_mode,
+            legend_items=legend_items,
+            markersize=markersize,
+        )
+    if st is not None:
+        _style_colorbars(ax, st)
+        ax.set_facecolor(st.surface)
+        _pad_extent(ax, st.pad if pad is None else pad)
+    if basemap and st is not None:
+        try:
+            _add_styled_basemap(
+                ax,
+                st,
+                st.basemap if basemap_source is None else basemap_source,
+                "EPSG:3857",
+                st.basemap_labels if basemap_labels is None else basemap_labels,
+            )
+        except Exception as exc:  # noqa: BLE001
+            warnings.warn(
+                f"plot_static: basemap unavailable ({type(exc).__name__}: {exc}); "
+                "rendering without basemap.",
+                stacklevel=2,
+            )
+    elif basemap:
+        _add_plain_basemap(ax, basemap_source)
+    # Compositor owns the title — set unconditionally so a per-layer plot_cog
+    # default ("COG") never leaks onto the composite.
+    if st is not None:
+        _style_title(ax, st, title)
+    else:
+        ax.set_title(title or "")
+    ax.set_axis_off()
+    if st is not None:
+        _style_finish(ax, st, legend_items, legend, created, scale_bar)
+    else:
+        _fix_colorbar_position(ax, created)
+    _fit_legend(ax, created)
+    return ax
+
+
 def plot_static(
     data,
     *,
@@ -705,6 +1260,10 @@ def plot_static(
     ax=None,
     emphasis="blend",
     debug_mode=1,
+    style=None,
+    pad=None,
+    scale_bar=None,
+    basemap_labels=None,
 ):
     """Render geometries / DGGS cells over a basemap as a static figure.
 
@@ -744,10 +1303,18 @@ def plot_static(
     ``column`` / ``color`` kwargs always override the emphasis defaults.
     ``debug_mode`` mirrors the interactive entrypoints: ``0`` silent, ``1``
     (default) concise notes, ``2`` prints the chosen emphasis style values.
+
+    ``style`` (``"light"``, ``"dark"`` or a :class:`~databricks.labs.gbx.vizx.Style`)
+    opts in to a named look: a quiet grey basemap with place names, a validated
+    palette, translucent fills with solid edges, a legend under the map, a scale
+    bar and a padded extent. It supersedes ``emphasis``. Explicit layer settings and
+    ``basemap_source`` still win. ``pad`` (a fraction of the larger side),
+    ``scale_bar`` and ``basemap_labels`` tune the styled framing; they apply only
+    with ``style``. Without ``style`` every default is unchanged.
     Requires the [vizx] extra.
     """
     from databricks.labs.gbx.vizx._env import assert_viz_available
-    from databricks.labs.gbx.vizx._layers import Layer, as_layers
+    from databricks.labs.gbx.vizx._layers import Layer
     from databricks.labs.gbx.vizx._maplibre import _emit
 
     _validate_emphasis(emphasis)
@@ -769,65 +1336,56 @@ def plot_static(
         isinstance(data, (list, tuple)) and data and isinstance(data[0], Layer)
     )
 
-    if is_layer_input:
-        lyrs = as_layers(data)
-        created = ax is None
-        if created:
-            _, ax = plt.subplots(1, figsize=(fig_w, fig_h))
-        _emit(
-            f"[vizx]   emphasis={emphasis}: edgecolor={em['edgecolor']}, "
-            f"linewidth={em['linewidth']}, alpha={em['alpha']}, "
-            f"raster_alpha={em['raster_alpha']}",
-            level=2,
-            debug_mode=debug_mode,
-        )
-        for lyr in lyrs:
-            _draw_one_layer(
-                lyr,
-                ax,
-                max_rows=max_rows,
-                sample_seed=sample_seed,
-                srid=srid,
-                legend=legend,
-                emphasis=emphasis,
-                debug_mode=debug_mode,
+    from databricks.labs.gbx.vizx._style import get_style
+
+    st = get_style(style)
+    if st is not None and not is_layer_input:
+        # A bare frame: wrap it in the layer the styled path draws.
+        from databricks.labs.gbx.vizx._layers import grid_layer, vector_layer
+
+        extra = {} if cmap is _UNSET else {"cmap": cmap}
+        if grid_system is not None:
+            data = grid_layer(
+                data,
+                grid_system=grid_system,
+                cellid_col=geom_col,
+                column=column,
+                grid_conf=grid_conf,
+                **extra,
             )
-        if basemap:
-            try:
-                import contextily as cx
+        else:
+            data = vector_layer(
+                data,
+                geom_col=geom_col,
+                column=column,
+                fill=fill,
+                opacity=None if alpha is _UNSET else alpha,
+                **extra,
+            )
+        is_layer_input = True
 
-                from databricks.labs.gbx.vizx._basemap import (
-                    _basemap_add_kwargs,
-                    _enable_tile_cache,
-                    _resolve_basemap_source,
-                )
-
-                # Enable disk cache once per session (prevents re-fetching the same
-                # tiles on every render of the same AOI → avoids rate-limit blocks).
-                _enable_tile_cache()
-                # Default is Esri.WorldStreetMap — keyless from Databricks egress.
-                # OSM/CartoDB are blocked/key-gated from datacenter IPs.
-                # Override with basemap_source="imagery"|"topo" or any cx provider.
-                source = _resolve_basemap_source(basemap_source)
-                cx.add_basemap(
-                    ax,
-                    source=source,
-                    crs="EPSG:3857",
-                    **_basemap_add_kwargs(),
-                )
-            except Exception as exc:  # noqa: BLE001
-                warnings.warn(
-                    f"plot_static: basemap unavailable ({type(exc).__name__}: {exc}); "
-                    "rendering without basemap.",
-                    stacklevel=2,
-                )
-        # Compositor owns the title — set unconditionally so a per-layer plot_cog
-        # default ("COG") never leaks onto the composite.
-        ax.set_title(title or "")
-        ax.set_axis_off()
-        _fix_colorbar_position(ax, created)
-        _fit_legend(ax, created)
-        return ax
+    if is_layer_input:
+        return _plot_layers(
+            data,
+            st=st,
+            ax=ax,
+            fig_w=fig_w,
+            fig_h=fig_h,
+            emphasis=emphasis,
+            em=em,
+            debug_mode=debug_mode,
+            max_rows=max_rows,
+            sample_seed=sample_seed,
+            srid=srid,
+            legend=legend,
+            markersize=markersize,
+            pad=pad,
+            scale_bar=scale_bar,
+            basemap=basemap,
+            basemap_source=basemap_source,
+            basemap_labels=basemap_labels,
+            title=title,
+        )
 
     # --- Legacy single-data path (Spark DataFrame / GeoDataFrame / bare) ---
     gdf = _resolve_gdf(

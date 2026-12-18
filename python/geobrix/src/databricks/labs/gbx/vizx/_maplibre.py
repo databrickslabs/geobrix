@@ -206,6 +206,12 @@ _PMTILES_JS_SRI = (
     "sha384-QfbOCebHNw8pQiPAOd2IFee2v2A5VYZxBk0+JGZ5H+3mfzVIp6zsQNkTsfGJot93"
 )
 _CARTO_STYLE = "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json"
+# Named basemaps. An unknown name keeps the Positron look, as it always did.
+_CARTO_STYLES = {
+    "carto-positron": _CARTO_STYLE,
+    "carto-dark-matter": "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",
+    "carto-voyager": "https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json",
+}
 
 _DEFAULT_RASTER_MAX_PX = 1024
 
@@ -262,7 +268,7 @@ def layer_to_sources_layers(
 # ---------------------------------------------------------------------------
 
 
-def _fit_zoom_for_bounds(w, s, e, n, viewport_px=760):
+def _fit_zoom_for_bounds(w, s, e, n, viewport_px=760, tile_px=256):
     """Web-mercator zoom that frames the bounds ``[w, s, e, n]`` (lon/lat degrees) in a
     ~``viewport_px`` square, computed WITHOUT the map container.
 
@@ -270,7 +276,8 @@ def _fit_zoom_for_bounds(w, s, e, n, viewport_px=760):
     container-measured fitBounds (unreliable in a notebook iframe — see build_html). This
     derives that opening zoom from the data extent alone: fit the more constraining of the
     lon/lat spans into the viewport with a small padding margin. Degenerate extent -> a
-    sensible mid zoom.
+    sensible mid zoom. ``tile_px`` is the world width at zoom 0: 256 for the archive
+    view this was written for, 512 for MapLibre's own zoom scale (the data view).
     """
     import math
 
@@ -288,8 +295,31 @@ def _fit_zoom_for_bounds(w, s, e, n, viewport_px=760):
         return 11.0
     # World at zoom z is 256*2^z px wide; fit `frac` of the world into viewport_px with a
     # 0.9 padding margin so the extent doesn't touch the edges.
-    z = math.log2(viewport_px * 0.9 / (256.0 * frac))
+    z = math.log2(viewport_px * 0.9 / (float(tile_px) * frac))
     return max(0.0, min(22.0, z))
+
+
+def _bounds_of_geojson_sources(sources):
+    """``(west, south, east, north)`` of every GeoJSON source, or ``None``."""
+    xs0, ys0 = [], []
+
+    def walk(coords):
+        if coords and isinstance(coords[0], (int, float)):
+            xs0.append(coords[0])
+            ys0.append(coords[1])
+            return
+        for c in coords or []:
+            walk(c)
+
+    for sdef in sources.values():
+        data = sdef.get("data") if sdef.get("type") == "geojson" else None
+        if not isinstance(data, dict):
+            continue
+        for feat in data.get("features", []):
+            walk((feat.get("geometry") or {}).get("coordinates"))
+    if not xs0:
+        return None
+    return (min(xs0), min(ys0), max(xs0), max(ys0))
 
 
 def _auto_view_from_pmtiles(pm_pairs):
@@ -338,6 +368,7 @@ def build_html(
     center=None,
     zoom=None,
     emphasis: str = "blend",
+    style=None,
 ) -> str:
     """Assemble N per-layer adapter outputs into one self-contained HTML viewer.
 
@@ -347,7 +378,8 @@ def build_html(
                   mutated in-place: any ``_gbx_pmtiles`` sidecar key is popped
                   before the source is serialised into the MapLibre style.
         basemap:  ``"carto-positron"`` (default) uses the CARTO Positron style as
-                  the base layer.  Pass ``"none"`` to render a blank dark canvas.
+                  the base layer; ``"carto-dark-matter"`` and ``"carto-voyager"`` pick
+                  the other CARTO styles.  Pass ``"none"`` to render a blank dark canvas.
         center:   ``[lon, lat]`` map centre (default San Francisco ``[-122.43, 37.77]``).
         zoom:     Initial zoom level (default ``11``).
         emphasis: ``"data"`` fills the emphasis-controlled paint keys so
@@ -355,6 +387,10 @@ def build_html(
                   prior soft composite. Per-layer ``_gbx_emphasis`` sidecars name
                   the keys the user left at default — only those are filled, so
                   explicit user style kwargs always win.
+        style:    A :class:`~databricks.labs.gbx.vizx.Style` (or ``None``). With a
+                  style the legend takes its colours, the map gets a scale bar and zoom
+                  buttons, and a map given no ``center`` or ``zoom`` opens framed on
+                  its vector and grid layers.
 
     Returns:
         A self-contained HTML string with inline ``<script>`` tags, SRI hashes,
@@ -417,7 +453,7 @@ def build_html(
             layers.append(ly)
 
     if basemap and basemap != "none":
-        base_js = f'"{_CARTO_STYLE}"'
+        base_js = f'"{_CARTO_STYLES.get(basemap, _CARTO_STYLE)}"'
     else:
         base_js = "{version:8,sources:{},layers:[]}"
 
@@ -435,6 +471,15 @@ def build_html(
         auto_bounds, auto_min_zoom, auto_max_zoom, auto_center = (
             _auto_view_from_pmtiles(pm_pairs)
         )
+        data_fit = False
+        if auto_bounds is None and style is not None:
+            # No archive to frame: open on the vector and grid data instead of a fixed
+            # default view.
+            auto_bounds = _bounds_of_geojson_sources(sources)
+            if auto_bounds is not None:
+                w_, s_, e_, n_ = auto_bounds
+                auto_center = [(w_ + e_) / 2, (s_ + n_) / 2]
+                data_fit = True
 
     # Both view modes open via an EXPLICIT center+zoom (constructor + a jumpTo once the
     # container is measured). We deliberately do NOT use MapLibre's constructor `bounds`
@@ -452,7 +497,17 @@ def build_html(
         eff_center = (
             auto_center if auto_center is not None else [(w + e) / 2, (s + n) / 2]
         )
-        eff_zoom = max(min_z, min(max_z, _fit_zoom_for_bounds(w, s, e, n)))
+        eff_zoom = max(
+            min_z,
+            min(
+                max_z,
+                (
+                    _fit_zoom_for_bounds(w, s, e, n, 700, 512)
+                    if data_fit
+                    else _fit_zoom_for_bounds(w, s, e, n)
+                ),
+            ),
+        )
         init_view_js = f"center: {_json_for_script(eff_center)}, zoom: {eff_zoom}, minZoom: {min_z}"
         load_view_js = f"map.jumpTo({{ center: {_json_for_script(eff_center)}, zoom: {eff_zoom} }});"
     else:
@@ -462,7 +517,13 @@ def build_html(
         load_view_js = f"map.jumpTo({{ center: {_json_for_script(eff_center)}, zoom: {eff_zoom} }});"
 
     container = f"gbx-map-{uid}"
-    legend_html = _legend_html(legends)
+    legend_html = _legend_html(legends, style)
+    controls_js = (
+        "map.addControl(new maplibregl.NavigationControl({showCompass: false}), 'top-right');\n"
+        "  map.addControl(new maplibregl.ScaleControl({maxWidth: 120, unit: 'metric'}), 'bottom-left');"
+        if style is not None
+        else ""
+    )
     return f"""\
 <div style="position:relative">
 <div id="{container}" style="height:720px"></div>
@@ -494,6 +555,7 @@ def build_html(
   // iframe the map is built before layout (container 0-sized), so we defer resize()+
   // framing until the container is measured — via map load AND a ResizeObserver, since
   // Databricks often sizes the output iframe after the map is constructed.
+  {controls_js}
   let _gbxFramed = false;
   const _gbxApplyView = () => {{
     const c = map.getContainer();
@@ -1350,7 +1412,7 @@ def _gdf_for(layer) -> Any:
     return _vector.as_gdf(data, wkt_col=wkt_col)
 
 
-def _cmap_hex_colors(values, cmap_name, scale="linear"):
+def _cmap_hex_colors(values, cmap_name, scale="linear", classes=None):
     """Map numeric ``values`` through a matplotlib colormap to hex color strings.
 
     ``scale`` controls the value -> ramp-position mapping:
@@ -1360,7 +1422,9 @@ def _cmap_hex_colors(values, cmap_name, scale="linear"):
         spreads across the full ramp instead of collapsing into one end of the colormap.
 
     Finite values map to a color; non-finite/None -> neutral grey. A single distinct
-    finite value -> mid-ramp. MapLibre has no server-side colormap, so the interactive
+    finite value -> mid-ramp. With ``classes`` and ``scale="quantile"`` each value takes
+    the colour of its quantile class (the same classes the static map draws).
+    MapLibre has no server-side colormap, so the interactive
     vector/grid renderer precomputes a per-feature color; this is what makes a grid
     heatmap render a real ramp instead of one flat fill.
     """
@@ -1381,6 +1445,23 @@ def _cmap_hex_colors(values, cmap_name, scale="linear"):
         return ["#cccccc"] * len(nums)
     lo, hi = min(finite), max(finite)
     span = hi - lo
+
+    if classes and scale == "quantile" and span != 0:
+        import numpy as np
+
+        from databricks.labs.gbx.vizx._style import class_edges, class_hexes
+
+        edges = class_edges(finite, classes)
+        if edges is not None:
+            hexes = class_hexes(cmap_name, len(edges) - 1)
+            out = []
+            for x in nums:
+                if not math.isfinite(x):
+                    out.append("#cccccc")
+                    continue
+                i = int(np.searchsorted(edges, x, side="right")) - 1
+                out.append(hexes[min(max(i, 0), len(hexes) - 1)])
+            return out
 
     if span == 0:
         positions = [None if not math.isfinite(x) else 0.5 for x in nums]
@@ -1403,7 +1484,7 @@ def _cmap_hex_colors(values, cmap_name, scale="linear"):
     return ["#cccccc" if p is None else mcolors.to_hex(cmap(p)) for p in positions]
 
 
-def _legend_for(values, cmap_name, label, scale="linear"):
+def _legend_for(values, cmap_name, label, scale="linear", classes=None):
     """Legend descriptor for a data-driven layer: ``{label, vmin, vmax, stops[, mid]}``
     or None.
 
@@ -1431,6 +1512,14 @@ def _legend_for(values, cmap_name, label, scale="linear"):
     cmap = matplotlib.colormaps[cmap_name]
     stops = [mcolors.to_hex(cmap(i / 8.0)) for i in range(9)]
     lg = {"label": str(label), "vmin": min(nums), "vmax": max(nums), "stops": stops}
+    if classes and scale == "quantile":
+        from databricks.labs.gbx.vizx._style import class_edges, class_hexes
+
+        edges = class_edges(nums, classes)
+        if edges is not None:
+            lg["edges"] = edges
+            lg["stops"] = class_hexes(cmap_name, len(edges) - 1)
+            return lg
     if scale == "quantile" and len(nums) > 2:
         import numpy as np
 
@@ -1438,56 +1527,126 @@ def _legend_for(values, cmap_name, label, scale="linear"):
     return lg
 
 
-def _legend_html(legends):
-    """An absolute-positioned colormap legend overlay for data-driven layers (or "")."""
+def _legend_html(legends, style=None):
+    """An absolute-positioned legend overlay for the layers of a map (or "").
+
+    Without ``style`` the box keeps its original light look. With a style it takes the
+    style's surface and ink, so a dark map gets a dark legend. Flat labelled layers
+    arrive as ``{"flat": True, "items": [...]}`` entries and share one list.
+    """
     if not legends:
         return ""
     import html as _html
 
+    if style is not None:
+        bg, ink, muted, rim = style.surface, style.ink, style.ink_muted, style.muted
+    else:
+        bg, ink, muted, rim = "#ffffff", "#222", "#555", "#aaa"
+    font = (
+        "system-ui,-apple-system,'Segoe UI',sans-serif"
+        if style is not None
+        else "sans-serif"
+    )
+
+    def swatch(color, shape):
+        c = _html.escape(str(color))
+        if shape == "point":
+            return (
+                '<span style="display:inline-block;width:10px;height:10px;border-radius:50%;'
+                f'border:1px solid {_html.escape(style.marker_edge) if style else rim};background:{c}"></span>'
+            )
+        if shape == "line":
+            return f'<span style="display:inline-block;width:14px;height:0;border-top:3px solid {c};border-radius:2px"></span>'
+        return (
+            '<span style="display:inline-block;width:12px;height:12px;border-radius:2px;'
+            f'border:1px solid {c};background:{c}"></span>'
+        )
+
     entries = []
+    flat_rows = []
     for lg in legends:
+        if lg.get("flat"):
+            for it in lg["items"]:
+                flat_rows.append(
+                    '<div style="display:flex;align-items:center;gap:7px;margin:3px 0">'
+                    + swatch(it["color"], it.get("shape", "polygon"))
+                    + f'<span style="font:11px {font};color:{ink}">{_html.escape(str(it["label"]))}</span></div>'
+                )
+            continue
         if lg.get("items"):  # categorical: a colored swatch + label per item
             rows = []
             if lg.get("label"):
                 rows.append(
-                    '<div style="font:600 11px sans-serif;color:#222;margin-bottom:3px">'
+                    f'<div style="font:600 11px {font};color:{ink};margin-bottom:3px">'
                     f'{_html.escape(str(lg["label"]))}</div>'
                 )
             for it in lg["items"]:
                 rows.append(
                     '<div style="display:flex;align-items:center;gap:6px;margin:2px 0">'
                     '<span style="display:inline-block;width:12px;height:12px;'
-                    "border-radius:2px;border:1px solid #aaa;"
+                    f"border-radius:2px;border:1px solid {rim};"
                     f'background:{_html.escape(str(it["color"]))}"></span>'
-                    '<span style="font:11px sans-serif;color:#333">'
+                    f'<span style="font:11px {font};color:{ink}">'
                     f'{_html.escape(str(it["label"]))}</span></div>'
                 )
             entries.append('<div style="margin:3px 0 5px">' + "".join(rows) + "</div>")
             continue
+        title = (
+            f'<div style="font:600 11px {font};color:{ink};margin-bottom:3px">'
+            f'{_html.escape(lg["label"])}</div>'
+        )
+        if lg.get("edges"):  # classed ramp: one block per class, a tick at each edge
+            blocks = "".join(
+                f'<span style="flex:1;height:10px;background:{_html.escape(c)}"></span>'
+                for c in lg["stops"]
+            )
+            ticks = "".join(
+                f"<span>{e:,.3g}</span>" if abs(e) < 10 else f"<span>{e:,.0f}</span>"
+                for e in lg["edges"]
+            )
+            entries.append(
+                f'<div style="margin:3px 0 5px">{title}'
+                f'<div style="display:flex;width:210px;gap:1px">{blocks}</div>'
+                f'<div style="display:flex;justify-content:space-between;width:210px;'
+                f'font:10px {font};color:{muted};margin-top:2px">{ticks}</div></div>'
+            )
+            continue
         grad = ", ".join(lg["stops"])
         entries.append(
-            '<div style="margin:3px 0 5px">'
-            '<div style="font:600 11px sans-serif;color:#222;margin-bottom:2px">'
-            f'{_html.escape(lg["label"])}</div>'
-            '<div style="width:130px;height:10px;border:1px solid #aaa;'
+            f'<div style="margin:3px 0 5px">{title.replace("margin-bottom:3px", "margin-bottom:2px")}'
+            f'<div style="width:130px;height:10px;border:1px solid {rim};'
             f'background:linear-gradient(to right,{grad})"></div>'
             '<div style="display:flex;justify-content:space-between;'
-            'font:10px sans-serif;color:#555">'
+            f'font:10px {font};color:{muted}">'
             f'<span>{lg["vmin"]:.3g}</span>'
             + (f'<span>{lg["mid"]:.3g}</span>' if lg.get("mid") is not None else "")
             + f'<span>{lg["vmax"]:.3g}</span></div>'
             "</div>"
         )
+    if flat_rows:
+        entries.insert(
+            0, '<div style="margin:3px 0 6px">' + "".join(flat_rows) + "</div>"
+        )
+    if style is not None:
+        box = (
+            f"background:{_html.escape(bg)};opacity:0.96;padding:9px 12px;border-radius:8px;"
+            f"border:1px solid {_html.escape(rim)}55;box-shadow:0 1px 6px rgba(0,0,0,0.25)"
+        )
+        pos = "bottom:30px;right:12px"
+    else:
+        box = "background:rgba(255,255,255,0.92);padding:8px 10px;border-radius:6px;box-shadow:0 1px 4px rgba(0,0,0,0.3)"
+        pos = "bottom:14px;right:14px"
     return (
-        '<div style="position:absolute;bottom:14px;right:14px;z-index:2;'
-        "background:rgba(255,255,255,0.92);padding:8px 10px;border-radius:6px;"
-        'box-shadow:0 1px 4px rgba(0,0,0,0.3)">' + "".join(entries) + "</div>"
+        f'<div style="position:absolute;{pos};z-index:2;{box}">'
+        + "".join(entries)
+        + "</div>"
     )
 
 
 def _vector_or_grid(layer, idx: int) -> tuple[dict, list[dict], int]:
     sid = f"gbx{idx}"
     gdf = _gdf_for(layer).to_crs(4326)
+    st = getattr(layer, "theme", None)
 
     # Data-driven fill: map layer.column through layer.cmap to a per-feature hex color
     # (MapLibre has no server-side colormap, so precompute per feature). An explicit
@@ -1499,15 +1658,33 @@ def _vector_or_grid(layer, idx: int) -> tuple[dict, list[dict], int]:
         gdf = gdf.copy()
         _vals = gdf[layer.column].tolist()
         _scale = getattr(layer, "scale", "linear")
-        gdf["_gbx_color"] = _cmap_hex_colors(_vals, layer.cmap, _scale)
+        _classes = st.classes if st is not None else None
+        if layer.category_colors:
+            gdf["_gbx_color"] = [layer.category_colors.get(v, "#bbbbbb") for v in _vals]
+            present = list(dict.fromkeys(v for v in _vals if v is not None))
+            ordered = [c for c in layer.category_colors if c in present] + [
+                c for c in present if c not in layer.category_colors
+            ]
+            legend = {
+                "label": layer.label or layer.column,
+                "items": [
+                    {"color": layer.category_colors.get(c, "#bbbbbb"), "label": str(c)}
+                    for c in ordered
+                ],
+            }
+        else:
+            gdf["_gbx_color"] = _cmap_hex_colors(_vals, layer.cmap, _scale, _classes)
+            legend = _legend_for(
+                _vals, layer.cmap, layer.label or layer.column, _scale, _classes
+            )
         fill_color_expr = ["get", "_gbx_color"]
-        legend = _legend_for(_vals, layer.cmap, layer.label or layer.column, _scale)
 
     gj = json.loads(gdf.to_json())
 
     src = {sid: {"type": "geojson", "data": gj}}
-    if legend:
-        src[sid]["_gbx_legend"] = legend
+    flat_labelled = (
+        st is not None and layer.label and layer.column is None and layer.color
+    )
 
     # Collect all geometry types present in this feature collection.
     geom_types: set[str] = set()
@@ -1525,6 +1702,94 @@ def _vector_or_grid(layer, idx: int) -> tuple[dict, list[dict], int]:
     user_opacity = layer.opacity is not None
     user_width = layer.width is not None
     opacity = layer.opacity if user_opacity else 0.5
+
+    if st is not None:
+        # A styled layer takes every paint value from the style (or the layer's own
+        # setting): nothing is left for the emphasis pass to fill.
+        data_driven = fill_color_expr is not None
+        kind = (
+            "polygon"
+            if geom_types & {"Polygon", "MultiPolygon"}
+            else "line" if geom_types & {"LineString", "MultiLineString"} else "point"
+        )
+        if kind == "polygon":
+            alpha = (
+                layer.opacity
+                if user_opacity
+                else (st.data_alpha if data_driven else st.fill_alpha)
+            )
+            edge_w = layer.width if user_width else st.edge_width
+            if getattr(layer, "fill", True):
+                layers.append(
+                    {
+                        "id": f"{sid}-fill",
+                        "type": "fill",
+                        "source": sid,
+                        "paint": {"fill-color": fill_color, "fill-opacity": alpha},
+                    }
+                )
+                edge = st.edge if data_driven else color
+                lw = edge_w
+            else:
+                edge = color
+                lw = layer.width if user_width else st.line_width
+            layers.append(
+                {
+                    "id": f"{sid}-line",
+                    "type": "line",
+                    "source": sid,
+                    "layout": {"line-join": "round", "line-cap": "round"},
+                    "paint": {"line-color": edge, "line-width": lw},
+                }
+            )
+            shape = "polygon" if getattr(layer, "fill", True) else "line"
+        elif kind == "line":
+            layers.append(
+                {
+                    "id": f"{sid}-line",
+                    "type": "line",
+                    "source": sid,
+                    "layout": {"line-join": "round", "line-cap": "round"},
+                    "paint": {
+                        "line-color": color,
+                        "line-width": layer.width if user_width else st.line_width,
+                        "line-opacity": layer.opacity if user_opacity else 1.0,
+                    },
+                }
+            )
+            shape = "line"
+        else:
+            layers.append(
+                {
+                    "id": f"{sid}-circle",
+                    "type": "circle",
+                    "source": sid,
+                    "paint": {
+                        "circle-color": fill_color,
+                        "circle-radius": (
+                            (layer.width / 2.0) if user_width else st.marker_radius
+                        ),
+                        "circle-opacity": (
+                            layer.opacity if user_opacity else st.point_alpha
+                        ),
+                        "circle-stroke-color": st.marker_edge,
+                        "circle-stroke-width": st.marker_edge_width + 0.2,
+                    },
+                }
+            )
+            shape = "point"
+        if flat_labelled and legend is None:
+            legend = {
+                "flat": True,
+                "items": [{"color": color, "label": str(layer.label), "shape": shape}],
+            }
+        if legend:
+            src[sid]["_gbx_legend"] = legend
+        embed_bytes = len(json.dumps(gj).encode())
+        return src, layers, embed_bytes
+
+    if legend:
+        src[sid]["_gbx_legend"] = legend
 
     # Polygons → fill + outline line.
     if geom_types & {"Polygon", "MultiPolygon"}:

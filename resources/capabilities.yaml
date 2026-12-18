@@ -484,6 +484,7 @@ guides:
       - api/vizx-raster
       - api/vizx-vector
       - api/vizx-layers
+      - api/vizx-styles
       - api/vizx-pmtiles
     packages: [vizx]
     tags: [vizx, map, visualization, notebook, plot, interactive, layers, pmtiles, point-cloud, 3d]

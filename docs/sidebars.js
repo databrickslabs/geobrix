@@ -239,6 +239,7 @@ const sidebars = {
           link: { type: 'doc', id: 'api/vizx' },
           items: [
             'api/vizx-layers',
+            'api/vizx-styles',
             'api/vizx-pmtiles',
             'api/vizx-vector',
             'api/vizx-raster',

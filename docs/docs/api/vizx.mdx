@@ -60,6 +60,7 @@ from databricks.labs.gbx.pmtiles import pmtiles_info
 | Sub-page | What it covers | When to use it |
 |---|---|---|
 | [Multi-Layer Compositor](./vizx-layers) | `plot_static` / `plot_interactive` with multiple layers; embed-size ladder; audit; simplify | Overlaying vector, raster, grid, and PMTiles layers in one map |
+| [Map styles](./vizx-styles) | `style="light"` / `"dark"`, `choropleth_layer`, the validated palettes | Making the static and interactive maps of a notebook look alike |
 | [PMTiles Viewers](./vizx-pmtiles) | `pmtiles_info`, `plot_pmtiles`, `plot_cog` | Inspecting and rendering PMTiles archives and COGs inline |
 | [Vector](./vizx-vector) | `plot_interactive` (single-layer), `plot_static` (single-layer), `as_gdf`, `cells_as_gdf`, `grid_as_gdf` | Interactive and static single-layer maps; converting DataFrames to GeoDataFrames |
 | [Raster](./vizx-raster) | `plot_raster`, `plot_file`, `plot_mask_layers`, `plot_mosaic`, escape hatches | Rendering raster tiles from bytes or disk, and whole VRT mosaics |
@@ -67,6 +68,7 @@ from databricks.labs.gbx.pmtiles import pmtiles_info
 ## Next steps
 
 - [Multi-Layer Compositor](./vizx-layers) — layer types, embed-size ladder, ephemeral/durable simplify, scale guidance
+- [Map styles](./vizx-styles) — one preset for static and interactive maps, validated palettes, quantile choropleths
 - [PMTiles Viewers](./vizx-pmtiles) — `pmtiles_info`, `plot_pmtiles`, `plot_cog`
 - [Vector](./vizx-vector) — interactive and static single-layer maps, vector adapters
 - [Raster](./vizx-raster) — raster rendering, escape hatches

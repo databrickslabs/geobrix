@@ -106,7 +106,7 @@ def _format_audit_line(audit: dict, max_embed_mb: float) -> str:
 def plot_interactive(
     layers,
     *,
-    basemap: str = "carto-positron",
+    basemap: str = "auto",
     simplify_tiles_spec=None,
     max_embed_mb: float | None = None,
     set_cell_max_output: bool = True,
@@ -116,6 +116,7 @@ def plot_interactive(
     dry_run: bool = False,
     debug_mode: int = 1,
     emphasis: str = "blend",
+    style=None,
 ) -> "str | None | dict":
     """Render one or more layers as an interactive MapLibre GL map.
 
@@ -124,7 +125,9 @@ def plot_interactive(
                               a list of layers, or any input accepted by
                               :func:`~databricks.labs.gbx.vizx._layers.as_layers`
                               (GeoDataFrame, bytes pmtiles archive, etc.).
-        basemap:              ``"carto-positron"`` (default) or ``"none"``.
+        basemap:              ``"auto"`` (default) is ``"carto-positron"``, or the
+                              style's basemap with ``style``. Or ``"carto-positron"``,
+                              ``"carto-dark-matter"``, ``"carto-voyager"`` or ``"none"``.
         simplify_tiles_spec:  Optional simplification spec (not yet
                               implemented — pass ``None``).
         max_embed_mb:         Maximum HTML embed size in mebibytes. Default
@@ -154,6 +157,14 @@ def plot_interactive(
                               raster opacity); ``"blend"`` (default) reproduces the prior
                               soft composite. Explicit per-layer style kwargs
                               (``color``/``opacity``/``width``) always override.
+        style:                ``"light"``, ``"dark"`` or a
+                              :class:`~databricks.labs.gbx.vizx.Style`: opts in to a named
+                              look that matches the same ``style`` in ``plot_static``. It
+                              sets the basemap, the layer colours, fills, edges, the legend,
+                              a scale bar and zoom buttons, and opens a map with no
+                              ``center`` or ``zoom`` framed on its vector and grid layers.
+                              Explicit layer settings and ``basemap`` win. It supersedes
+                              ``emphasis``. ``None`` (default) leaves every default as it was.
 
     Returns:
         ``dry_run=True``: the audit dict (see :func:`audit_layers`).
@@ -171,10 +182,16 @@ def plot_interactive(
         build_html,
         prepare_layers,
     )
+    from databricks.labs.gbx.vizx._style import apply_style, get_style
 
     _validate_emphasis(emphasis)
+    st = get_style(style)
     max_embed_mb = _resolve_embed_budget(max_embed_mb, set_cell_max_output)
     lyrs = as_layers(layers)
+    if st is not None:
+        lyrs = apply_style(lyrs, st)
+    if basemap == "auto":
+        basemap = st.basemap_interactive if st is not None else "carto-positron"
     _vals = _MAPLIBRE_EMPHASIS[emphasis]
     _emit(
         f"[vizx]   emphasis={emphasis}: fill-opacity={_vals['fill_opacity']}, "
@@ -240,6 +257,7 @@ def plot_interactive(
             center=center,
             zoom=zoom,
             emphasis=emphasis,
+            style=st,
         )
         # Attempt notebook display (Databricks displayHTML via IPython user ns).
         dh = _notebook_display_html()
@@ -260,4 +278,6 @@ def plot_interactive(
     # result["warnings"] were already warn()'d inside prepare_layers; don't re-warn.
     from databricks.labs.gbx.vizx._static_map import plot_static
 
-    return plot_static(result["prepared"], emphasis=emphasis, debug_mode=debug_mode)
+    return plot_static(
+        result["prepared"], emphasis=emphasis, debug_mode=debug_mode, style=st
+    )

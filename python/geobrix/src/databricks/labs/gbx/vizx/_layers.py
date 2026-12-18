@@ -34,6 +34,8 @@ class Layer:
     # (left, right, bottom, top) in EPSG:3857 metres for an ndarray raster that is
     # georeferenced (a decoded PMTiles overview); None = pixel space, unplaceable.
     extent: Optional[tuple] = None
+    # The Style this layer is drawn in (set by apply_style); None = the unstyled look.
+    theme: Any = None
 
     def __post_init__(self):
         if self.kind not in _VALID:
@@ -222,6 +224,53 @@ def pmtiles_layer(
         label=label,
         opacity=opacity,
         color=color,
+    )
+
+
+def choropleth_layer(
+    data,
+    column,
+    *,
+    style="light",
+    hue=None,
+    scale="quantile",
+    geom_col=None,
+    opacity=None,
+    width=None,
+    label=None,
+):
+    """A vector layer shaded by ``column`` through the style's sequential ramp.
+
+    ``hue`` picks the ramp (``"blue"`` or ``"orange"``; default the style's). The
+    default ``scale="quantile"`` cuts the values into ``style.classes`` classes with
+    about the same number of features each, so a few very high values do not wash out
+    the rest. Static and interactive maps use the same classes. ``"linear"`` spreads
+    the ramp evenly from the lowest to the highest value instead.
+
+    ``style`` is a preset name or a :class:`~databricks.labs.gbx.vizx.Style`; pass the
+    same one to ``plot_static`` / ``plot_interactive``.
+    """
+    from databricks.labs.gbx.vizx._style import get_style
+
+    st = get_style(style)
+    if st is None:
+        raise ValueError(
+            "choropleth_layer: style= is required to pick the ramp. "
+            "Fix: pass 'light', 'dark' or a Style."
+        )
+    if scale not in ("quantile", "linear"):
+        raise ValueError(
+            f"choropleth_layer: scale must be 'quantile' or 'linear'; got {scale!r}."
+        )
+    return vector_layer(
+        data,
+        geom_col=geom_col,
+        column=column,
+        cmap=st.cmap(hue),
+        scale=scale,
+        opacity=opacity,
+        width=width,
+        label=label or column,
     )
 
 

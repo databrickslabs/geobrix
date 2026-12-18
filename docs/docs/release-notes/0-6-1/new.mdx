@@ -189,6 +189,14 @@ GeoBrix 0.6.1 adds an opt-in native spatial types mode, GeoParquet read, evaluat
   - The downloaders and the SfM and dense orthomosaic runs use it.
   - See [Progress lines](../../api/progress.mdx).
 
+## Map styles {#vizx-styles}
+
+- **[`style="light"` and `style="dark"`](../../api/vizx-styles.mdx) give the static and the interactive map one look.**
+  - A style sets the basemap, a validated palette, fills, edges, the legend, a scale bar and the padding of the extent.
+  - `choropleth_layer` shades by a number in quantile classes, and the two maps use the same classes.
+  - `PALETTE_LIGHT`, `PALETTE_DARK`, `SEQUENTIAL_LIGHT` and `SEQUENTIAL_DARK` hold the palettes.
+  - Styles are opt-in. A map without `style=` renders as before.
+
 ## Documentation {#documentation}
 
 - **Registration cost and `only=` are documented.**

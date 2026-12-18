@@ -43,6 +43,7 @@ To migrate from 0.5.x, see the [migration guide](./migration-0-6.mdx). For the 0
 - **[The downloaders retry server errors](./release-notes/0-6-1/changes.mdx#downloaders)** and check disk first.
 - **[A VRT mosaic opens once per Spark task,](./release-notes/0-6-1/changes.mdx#raster-held-vrt)** not once per tile.
 - **[The bundled zlib is 1.4](./release-notes/0-6-1/changes.mdx#security),** which fixes CVE-2026-85091.
+- **[`gbx_rst_fromfile` on Unity Catalog needs a FILE MANAGED column.](./release-notes/0-6-1/changes.mdx#unity-catalog)** Databricks SQL 2026.49 refuses an external FILE in a function. Read windows of external files in a notebook or job.
 
 ### Breaking {#v061-breaking}
 

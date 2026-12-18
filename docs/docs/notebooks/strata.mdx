@@ -304,7 +304,7 @@ In Strata, the Genie Agent is part of the map: it waits minimized at the bottom 
 
 <LoopVideo clip="agent-answer" />
 
-Genie reads pixels as well as rows. The space has <Fact of="breadth.genieFunctions" /> functions of the app attached, and the ones that read pixels call <Fact of="breadth.genieGeobrix" /> GeoBrix raster functions, `gbx_rst_fromfile` and `gbx_rst_samplepoints`. A question about terrain or imagery then runs in SQL on a warehouse. In all, <Fact of="breadth.ucFunctions" /> GeoBrix functions install as [Unity Catalog functions](../api/uc-functions), <Fact of="breadth.ucRaster" /> of them raster, and any agent or tool can call them.
+Genie answers pixel questions from tables that session compute prepared. A Unity Catalog function cannot read the contents of an external FILE. A notebook or job reads the rasters instead, and saves its answer as a table. The space has <Fact of="breadth.genieFunctions" /> functions of the app attached, and a question about terrain or imagery runs in SQL on a warehouse over those tables. In all, <Fact of="breadth.ucFunctions" /> GeoBrix functions install as [Unity Catalog functions](../api/uc-functions), <Fact of="breadth.ucRaster" /> of them raster, and any agent or tool can call them.
 
 <Diagram name="agent-wiring" />
 

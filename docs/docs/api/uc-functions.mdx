@@ -66,17 +66,25 @@ The sandbox installs the packages from PyPI. When it cannot reach PyPI, the crea
 
 ## Prepare a table of raster files
 
-UC functions read raster files through a table with a FILE column. The table holds one row for each tiled GeoTIFF, such as a COG, in a Volume folder. Each row holds a FILE reference to the file and the header columns of the file. Every UC query on the rasters starts from this table.
+A table with a FILE column catalogs raster files for session code. The table holds one row for each tiled GeoTIFF, such as a COG, in a Volume folder. Each row holds a FILE reference to the file and the header columns of the file.
+
+:::warning A UC function reads FILE contents from a FILE MANAGED column only
+Databricks SQL 2026.49 refuses a Unity Catalog function or view that reads the contents of a FILE that is not FILE MANAGED. The call fails with `FILE_ACCESS_IN_CATALOG_OBJECT`. `CREATE FUNCTION` still succeeds, so the failure shows at the first call.
+
+At the UC level, `gbx_rst_fromfile` reads a FILE MANAGED column, and it reads the whole file. A FILE EXTERNAL reference, and a window of a file, need session scope: a notebook, a job, a SQL script or a procedure.
+
+For a SQL warehouse, a dashboard or a Genie Agent, compute the answer in a notebook or job. Save it as a table, and query the table. See [Limitations](../limitations#file-contents-in-unity-catalog-functions).
+:::
 
 :::tip Write the table once
-A UC function cannot open a Volume path. Writing this table is the minimum step that gives UC functions, and a Genie Agent, the files.
+A UC function cannot open a Volume path. The table gives a notebook or job one listing and one header read, and it gives a query the columns to filter on.
 
-It is the alternative to a table with a tile column (which is also accepted). A tile column copies the pixels, and UC refuses a tile over 64 MiB decoded. The FILE table keeps references, and `gbx_rst_fromfile` reads only the blocks a query needs.
+It is the alternative to a table with a tile column (which is also accepted). A tile column copies the pixels, and UC refuses a tile over 64 MiB decoded. The FILE table keeps references, and a session reads only the blocks a query needs with `gbx_rst_fromfile`.
 :::
 
 The written table gives you:
 
-- **UC functions alone.** A Genie Agent, a SQL warehouse or a dashboard queries the table with no session step. A query starts at `gbx_rst_fromfile` on the `file` column.
+- **A table for session code.** A notebook or job calls `gbx_rst_fromfile` on the `file` column. A SQL warehouse, a dashboard or a Genie Agent queries the tables that such a job prepares.
 - **One listing and one header read.** They run once, at ingest, not on every query.
 - **A filter before the pixels.** A query filters or joins on `footprint`, `srid`, `pixel_size` and `name` before it reads any pixel. For example, `st_intersects` on `footprint` picks the files that meet a polygon.
 - **A governed UC table.** It carries grants and lineage. Add table and column comments so a Genie Agent knows what each column holds. The [Raster Genie](../notebooks/raster-genie) notebook does this.
@@ -105,13 +113,19 @@ The recommended form also reads each header once and keeps the header columns. A
 
 ### Query the table
 
-#### From a Genie Agent, a SQL warehouse or a dashboard
+#### From a notebook or job
 
-A query on the `rasters` table calls UC functions only, so it needs no session. It starts at `gbx_rst_fromfile` on `r.file`. The join on `footprint` picks the files before any pixel is read.
+A query on the `rasters` table starts at `gbx_rst_fromfile` on `r.file`. The join on `footprint` picks the files before any pixel is read.
 
 <CodeFromTest code={ucExamples} language="sql" functionName="UC_FROMFILE_WINDOW_SQL" source="docs/tests/python/api/uc_functions_examples.py" testFile="docs/tests/python/api/test_uc_functions_examples.py" />
 
+The statement names the UC functions. It runs as written on a FILE MANAGED `file` column, and it reads each whole file. For a FILE EXTERNAL column, drop the `main.geobrix.` qualifier and run it in a notebook or job after `register(spark)`. The session function reads only the blocks of the window.
+
 See [Read a window of a raster file](#read-a-window-of-a-raster-file) for the arguments and the 64 MiB window limit.
+
+#### From a Genie Agent, a SQL warehouse or a dashboard
+
+These callers run catalog objects only, and a catalog object cannot read the contents of an external FILE. Prepare the answer in a notebook or job, and save it as a table. The query on the warehouse then reads the table, with no raster function.
 
 #### On the fly, in a session
 
@@ -125,7 +139,7 @@ Use this route for one-off exploration. Each query costs more:
 - There is no `footprint` to filter on, unless the query reads the headers again.
 - A SQL warehouse, a dashboard or a Genie Agent cannot run it, because `gbx_file_read` is a session function.
 
-For repeated queries, or for a Genie Agent, [write the table](#write-the-table). A file up to 64 MiB needs no table: see [Read a small raster file](#read-a-small-raster-file).
+For repeated queries, [write the table](#write-the-table). A file up to 64 MiB needs no table: see [Read a small raster file](#read-a-small-raster-file).
 
 ## Where UC functions run
 
@@ -137,7 +151,7 @@ UC functions run on:
 
 They do not run on clusters that use a [Databricks Container Service](../installation/dcs.mdx) image. They do not run on classic SQL warehouses.
 
-A warehouse reads rasters and vector files through the session readers. Ingest the files into a Delta table, then query the table with UC functions. UC has no function that reads a raw file. For rasters, write a table with a FILE column once: see [Prepare a table of raster files](#prepare-a-table-of-raster-files).
+A warehouse reads rasters and vector files through the session readers. Ingest the files into a Delta table, then query the table with UC functions. UC has no function that reads a raw file, and none reads an external FILE. For rasters, write a table with a FILE column in a notebook or job: see [Prepare a table of raster files](#prepare-a-table-of-raster-files).
 
 ## What UC provides
 
@@ -554,11 +568,15 @@ To read a window of a large COG in a FILE column, see [Read a window of a raster
 
 ### Read a window of a raster file
 
-`gbx_rst_fromfile` takes a FILE value and reads only the COG blocks it needs. Pass a FILE or FILE EXTERNAL column directly, with no cast. Add a `GEOMETRY` as `geom` to clip, or a `resolution` in the raster's CRS units to read an overview. The file must be a tiled GeoTIFF or a COG. The function refuses a window over 64 MiB decoded and raises a `Fix:` that says to pass a coarser `resolution` or a smaller `geom`.
+`gbx_rst_fromfile` takes a FILE value. Pass the FILE column directly, with no cast. Add a `GEOMETRY` as `geom` to clip, or a `resolution` in the raster's CRS units to read an overview. The file must be a tiled GeoTIFF or a COG. The function refuses a window over 64 MiB decoded and raises a `Fix:` that says to pass a coarser `resolution` or a smaller `geom`.
+
+:::warning FILE MANAGED columns only
+At the UC level the function reads a FILE MANAGED column, and it reads the whole file. A FILE EXTERNAL reference fails with `FILE_ACCESS_IN_CATALOG_OBJECT`, because Databricks SQL 2026.49 does not let a catalog object read the contents of an external FILE. Reading only the blocks of a window needs session scope: a notebook, a job, a SQL script or a procedure. The session function `gbx_rst_fromfile` reads a window of an external FILE or of a path.
+:::
 
 <CodeFromTest code={ucExamples} language="sql" functionName="UC_FROMFILE_WINDOW_SQL" source="docs/tests/python/api/uc_functions_examples.py" testFile="docs/tests/python/api/test_uc_functions_examples.py" />
 
-The query assumes that `rasters` has a `name`, a `file` FILE column and a `footprint` GEOMETRY column. It assumes that `aois` has a `name` and a `geom` column. [Prepare a table of raster files](#prepare-a-table-of-raster-files) builds `rasters` with these columns.
+The query assumes that `rasters` has a `name`, a `file` FILE MANAGED column and a `footprint` GEOMETRY column. Run it in a session for a FILE EXTERNAL column, as above. It assumes that `aois` has a `name` and a `geom` column. [Prepare a table of raster files](#prepare-a-table-of-raster-files) builds `rasters` with these columns.
 
 See [`rst_fromfile`](./raster-functions#rst_fromfile) for every argument and refusal.
 
@@ -661,11 +679,13 @@ The vector tile procedure writes tiles to a table. A `.pmtiles` archive is built
 
 `gbx.uc.genie_surface` writes seven table functions over one table of rasters. A Genie Agent calls them to answer raster questions. Run it after `gbx.uc.install`, from an env 6 notebook or job.
 
+The functions read the `file` column, so it must be a FILE MANAGED column, and each call reads whole files. `genie_surface` refuses a FILE EXTERNAL column before it creates a function, with a `Fix:`. For external files, prepare the statistics in a notebook or job and save them as a table that the agent queries.
+
 <CodeFromTest code={ucExamples} language="python" functionName="GENIE_SURFACE_PYTHON" source="docs/tests/python/api/uc_functions_examples.py" testFile="docs/tests/python/api/test_uc_functions_examples.py" />
 
 `source` is the [table of raster files](#prepare-a-table-of-raster-files), and it needs these columns, each renamable with a `*_col` argument:
 
-- `file`, the FILE column.
+- `file`, the FILE MANAGED column.
 - `footprint`, the bounding box.
 - `asset_id`, a unique key.
 - `acquired_date`.

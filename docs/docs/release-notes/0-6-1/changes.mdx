@@ -254,6 +254,15 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - `workers=` on the call or `GBX_MINT_VRT_WORKERS` sets the pool. `1` reads one by one. The default is four threads per CPU, up to 32. It is used for sources on a Volume, DBFS or a remote name, or for 256 sources or more. A few local files are read one by one. A call with a netCDF or HDF member reads one by one.
   - A source GDAL cannot read raises an error with a `Fix:` that names it: the first such source in the list.
 
+## Unity Catalog {#unity-catalog}
+
+- **[`gbx_rst_fromfile` on Unity Catalog needs a FILE MANAGED column.](../../limitations.mdx#file-contents-in-unity-catalog-functions)** Databricks SQL 2026.49 refuses a Unity Catalog function or view that reads the bytes of a FILE EXTERNAL value, with `FILE_ACCESS_IN_CATALOG_OBJECT`.
+  - A FILE MANAGED column reads the whole file.
+  - To read a window of an external COG, run the function in a notebook, a job, a SQL script or a procedure.
+  - A warehouse or a Genie Agent queries tables that a notebook or job prepared.
+  - The 0.6.0 note that `gbx_rst_fromfile` reads windows in SQL warehouses and Unity Catalog holds only for warehouses before 2026.49.
+- **`gbx.uc.genie_surface` refuses a FILE EXTERNAL column,** before it creates any function, with a `Fix:`. The seven functions read the `file` column, so they need a FILE MANAGED one.
+
 ## Grid functions {#grid}
 
 - **Every BNG function accepts a resolution as digit text, such as `'3'`.**

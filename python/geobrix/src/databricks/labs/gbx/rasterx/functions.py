@@ -2734,7 +2734,8 @@ def rst_fromfile(
     Args:
         path: The raster file: a path (local, `/Volumes/...`, `/Workspace/...`) or a
             FILE value. A remote URL is refused unless the driver's remote-read switch is
-            on.
+            on. On Unity Catalog the value must be a FILE MANAGED column, which reads the
+            whole file: an external FILE needs session scope.
         driver: The GDAL driver short name hint, in any case. It goes into the tile's
             `driver` metadata; a name that is no raster driver (no driver of that name, or a
             vector-only one such as `'GeoJSON'`) raises. SQL default: ``'GTiff'``.
@@ -2756,7 +2757,10 @@ def rst_fromfile(
         `geom` that cannot be read. A file, or a window, whose decoded size is over the
         materialize cap fails the call with an error that says how to fix it. On Unity
         Catalog there is no error tile: a format the function refuses, or a window over
-        its cap, fails the call with a `Fix:` error.
+        its cap, fails the call with a `Fix:` error. Databricks SQL 2026.49 refuses the
+        function for an external FILE with `FILE_ACCESS_IN_CATALOG_OBJECT`, so it reads
+        a FILE MANAGED column only. Read an external FILE, or a window of one, in a
+        notebook, a job, a SQL script or a procedure.
 
     SQL: ``gbx_rst_fromfile(path, [driver], [geom], [clip_crs], [resolution])``
     """

@@ -97,6 +97,21 @@ fewer files/rows, so each task decodes less at once). See the Databricks docs on
 [configuring Spark properties for Serverless](https://docs.databricks.com/aws/en/spark/conf) for the
 full allowlist.
 
+## FILE contents in Unity Catalog functions
+
+Databricks SQL 2026.49 refuses a Unity Catalog function or view that reads the contents of a FILE value. Only a FILE MANAGED column is allowed. The call fails with `FILE_ACCESS_IN_CATALOG_OBJECT`. `CREATE FUNCTION` succeeds, so the error shows at the first call.
+
+At the UC level, `gbx_rst_fromfile` reads a FILE MANAGED column, and it reads the whole file. The seven functions of `gbx.uc.genie_surface` inherit this, and the generator refuses a FILE EXTERNAL column before it creates them.
+
+These forms are not catalog objects, and the refusal does not apply to them:
+
+- the session function `gbx_rst_fromfile`, in a notebook or a job, for a FILE EXTERNAL reference or a window of a file;
+- a temporary function in a SQL script;
+- a SQL procedure;
+- a statement run directly on a warehouse.
+
+For a SQL warehouse, a dashboard or a Genie Agent, prepare the answer in a notebook or job. Save it as a table and query the table. A file up to 64 MiB also reads with `read_files` and `gbx_rst_fromcontent`: see [Read a small raster file](./api/uc-functions#read-a-small-raster-file).
+
 ## Zarr Stores
 
 GeoBrix reads, registers and writes [Zarr stores](./api/zarr-stores) within these limits. The

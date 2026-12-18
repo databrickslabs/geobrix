@@ -2081,7 +2081,7 @@ _Constructor — builds a tile from binary content. Example uses Spark's `binary
 
 | Parameter | SQL type | UC type | Default | Description |
 |---|---|---|---|---|
-| `path` | `STRING` or `FILE` | `FILE` |  | The raster file: a path (local, `/Volumes/...`, `/Workspace/...`) or a FILE value. A remote URL is refused unless the driver's remote-read switch is on. |
+| `path` | `STRING` or `FILE` | `FILE` |  | The raster file: a path (local, `/Volumes/...`, `/Workspace/...`) or a FILE value. A remote URL is refused unless the driver's remote-read switch is on. On Unity Catalog the value must be a FILE MANAGED column, which reads the whole file: an external FILE needs session scope. |
 | `driver` | `STRING` | `STRING` | `'GTiff'` | The GDAL driver short name hint, in any case. It goes into the tile's `driver` metadata; a name that is no raster driver (no driver of that name, or a vector-only one such as `'GeoJSON'`) raises. |
 | `geom` | `BINARY` or `STRING` or `GEOMETRY` | `GEOMETRY` | `NULL` | An optional polygon to clip to, as WKB, EWKB, WKT or EWKT, or a GEOMETRY. Only the blocks the polygon covers are read. |
 | `clip_crs` | `STRING` | `STRING` | `NULL` | The CRS of a `geom` that carries no SRID: `EPSG:<code>`, `ESRI:<code>`, WKT or an integer code. The CRS of the raster when NULL. An EWKB or EWKT SRID wins. |
@@ -2092,7 +2092,7 @@ Read a raster file into a tile. Pass a path, or a FILE value, as `path`. Add `ge
 
 In Python, `rst_fromfile` returns a _virtual_ tile by default. It holds no bytes, points at `path` over the whole-file window and reads `width`, `height` and the CRS from the header. No pixel is read until a later function needs it, so it is the way to load large rasters lazily. Pass `materialize=True` to read the pixels now. There is no `virtualize_dir` or `virtualize_prefix` argument, because the source file is the durable store.
 
-The SQL function `gbx_rst_fromfile` always reads the file's pixels and returns a tile that holds them, so every function accepts it. It is a Python function and needs the env wheel. It reads UC Volume `/Volumes/...` paths with the credential held by the Spark Python worker. A path that cannot be opened gives null.
+The session SQL function `gbx_rst_fromfile` always reads the file's pixels and returns a tile that holds them, so every function accepts it. It is a Python function and needs the env wheel. It reads UC Volume `/Volumes/...` paths with the credential held by the Spark Python worker. A path that cannot be opened gives null.
 
 #### Read a window: `geom` and `resolution`
 
@@ -2111,7 +2111,11 @@ The SQL function `gbx_rst_fromfile` always reads the file's pixels and returns a
 
 The Unity Catalog function takes a FILE value as `path`. A path string is not accepted.
 
-- **Pass a FILE or a FILE EXTERNAL column directly.** Do not write `CAST(<col> AS FILE)`: from a FILE EXTERNAL column it fails with `CAST_TO_FILE_TYPE.FROM_FILE`.
+:::warning FILE MANAGED columns only
+Databricks SQL 2026.49 refuses a Unity Catalog function that reads the contents of a FILE that is not FILE MANAGED. The call fails with `FILE_ACCESS_IN_CATALOG_OBJECT`. At the UC level, `gbx_rst_fromfile` reads a FILE MANAGED column, and it reads the whole file. A FILE EXTERNAL reference, and a window of a file, need session scope: a notebook, a job, a SQL script or a procedure. See [Limitations](../limitations#file-contents-in-unity-catalog-functions).
+:::
+
+- **Pass the FILE column directly.** Do not write `CAST(<col> AS FILE)`: from a FILE EXTERNAL column it fails with `CAST_TO_FILE_TYPE.FROM_FILE`.
 - **Pass a `GEOMETRY(4326)` column directly as `geom`.** No cast is needed.
 - **The function reads FILE byte ranges, so the file must be a tiled GeoTIFF or a COG.** A FILE value with its own offset, a slice of an object, reads correctly.
 - **The function has no error tile.** A refused read raises an error with a `Fix:`.
@@ -2121,6 +2125,7 @@ The Unity Catalog function takes a FILE value as `path`. A path string is not ac
 | A window over 64 MiB decoded | Pass a coarser `resolution` or a smaller `geom`. |
 | A striped GeoTIFF | Write the file as a COG with [`cog_gbx`](../writers/cog). |
 | A file that is not a TIFF | Run the function in a notebook or job session. Or read the bytes with `read_files` and call `gbx_rst_fromcontent`. |
+| An external FILE (`FILE_ACCESS_IN_CATALOG_OBJECT`) | Read it in a notebook, job, SQL script or procedure. Or use a FILE MANAGED column. |
 | A header over 4 MiB | Write smaller COGs with `cog_gbx`, with a smaller raster per file. |
 | A block table that names bytes outside the file | Write the file again as a COG with `cog_gbx`. |
 | A fetch over 256 MiB | Pass a coarser `resolution` or a smaller `geom`, or run the function in a notebook or job session. |

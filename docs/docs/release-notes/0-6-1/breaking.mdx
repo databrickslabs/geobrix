@@ -37,7 +37,7 @@ Each entry says what is different in 0.6.1 and what to do. A refusal carries a m
   - The call `SELECT gbx_rst_fromfile(...)` in a warehouse, a dashboard or a Genie Agent is gone. It worked on Databricks SQL 2026.48 and earlier.
   - To migrate, read the raster in a notebook or a job, with the session function `gbx_rst_fromfile`. Save the result as a table. Warehouses and Genie query that table.
   - Delete a `gbx_rst_fromfile` function that an earlier install left in your schema.
-  - Strata and Raster Genie need a warehouse on Databricks SQL 2026.48 until a later release. See [Known limitations in 0.6.1](./changes.mdx#known-limitations).
+  - On a fresh 0.6.1 deploy, Strata's area screening and Engine compare, and the live form of Raster Genie, are not available until a later release. A schema that already has the functions GeoBrix 0.6.0 created keeps working on a warehouse pinned to Databricks SQL 2026.48. See [Known limitations in 0.6.1](./changes.mdx#known-limitations).
 
 ## Raster functions {#raster}
 

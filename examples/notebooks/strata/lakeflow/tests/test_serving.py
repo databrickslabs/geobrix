@@ -380,7 +380,7 @@ def test_grants_skip_the_functions_that_need_gbx_rst_fromfile_when_they_are_not_
     granted = [x for x in sql.log if x.startswith("GRANT EXECUTE ON FUNCTION")]
     assert granted and not any(f"cat.sch.{f}" in x for x in granted for f in R.FROMFILE_FUNCTIONS)
     assert len([m for m in said if m.startswith("SKIPPED ")]) == len(R.FROMFILE_FUNCTIONS)
-    assert all("2026.48" in m and "gbx_rst_fromfile" in m for m in said if m.startswith("SKIPPED "))
+    assert all("Known limitations" in m and "gbx_rst_fromfile" in m and "0.6.1" in m for m in said if m.startswith("SKIPPED "))
 
 
 def test_grants_fail_when_the_principal_does_not_hold_them_afterwards():
@@ -1526,7 +1526,7 @@ def test_check_leaves_out_the_checks_of_a_skipped_function_with_one_line_each_an
     out = capsys.readouterr().out
     lines = [x for x in out.splitlines() if x.startswith("SKIPPED ")]
     assert [x.split(":")[0] for x in lines] == ["SKIPPED cat.sch.screen_aoi", "SKIPPED cat.sch.wells_on_slope"]
-    assert all("gbx_rst_fromfile" in x and "2026.48" in x for x in lines)
+    assert all("gbx_rst_fromfile" in x and "Known limitations" in x and "0.6.1" in x for x in lines)
     assert not any("screen_aoi(" in st or "wells_on_slope(" in st or "gbx_rst_fromfile(" in st for st in spy.seen)
     assert "CHECK ok   assets_near finds" in out and "CHECK FAIL" not in out  # the checks that need no skipped function still ran
     # and they still fail hard
@@ -1587,7 +1587,7 @@ def test_the_functions_step_skips_a_function_that_needs_gbx_rst_fromfile_and_goe
     assert skipped  # the gold functions that read a raster
     for f in skipped:
         line = next(x for x in out.splitlines() if x.startswith(f"SKIPPED cat.sch.{f}:"))
-        assert "gbx_rst_fromfile" in line and "0.6.1" in line and "2026.48" in line
+        assert "gbx_rst_fromfile" in line and "0.6.1" in line and "Known limitations" in line
     # the others were made, and the grants are for those only
     made = [x for x in out.splitlines() if x.startswith("FUNCTION cat.sch.")]
     assert len(made) == len(G.FUNCTIONS) - len(skipped)

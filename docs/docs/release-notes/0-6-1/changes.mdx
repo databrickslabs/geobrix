@@ -418,27 +418,51 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 
 ### Unity Catalog FILE reads on Databricks SQL 2026.49 and later {#known-fromfile}
 
-`gbx_rst_fromfile` has no Unity Catalog function, so a warehouse cannot read pixels from a FILE column. See [Breaking changes](./breaking.mdx#unity-catalog).
+`gbx_rst_fromfile` has no Unity Catalog function in 0.6.1, so a warehouse or a Genie Agent cannot read pixels from a FILE column. Read the pixels in a notebook or a job, and save them as a table. See [Breaking changes](./breaking.mdx#unity-catalog).
 
-- Read the pixels in a notebook or a job, and save them as a table.
-- The [Strata](../../notebooks/strata) drawn-area screening and Engine compare report need a warehouse on Databricks SQL 2026.48 until a later release fixes this.
-- The pixel answers of [Raster Genie](../../notebooks/raster-genie) need the same warehouse.
+- On a fresh 0.6.1 deploy, these are not available:
+  - The [Strata](../../notebooks/strata) area screening: the Lease A and Lease B presets and drawn areas.
+  - The raster half of Strata's Engine compare.
+  - The pixel questions of Strata's Genie space.
+- The rest of Strata runs.
+- [Raster Genie](../../notebooks/raster-genie) answers from its precomputed summary. Its live form, which reads the COGs for each question, does not work.
+- These return in a later release.
+- **Existing deployments:** a schema that already has the functions GeoBrix 0.6.0 created keeps working on a warehouse pinned to Databricks SQL 2026.48. A pin does not bring the function back to a schema that never had it.
 
-To run on 2026.48, create or pin a warehouse with the CLI or the API. The warehouse UI offers only the Current and Preview channels.
+#### Pin a warehouse to Databricks SQL 2026.48 {#pin-warehouse}
 
-Create a warehouse pinned to 2026.48:
+The warehouse UI offers only the Current and Preview channels, so pin with the CLI or the API.
+
+Create a new warehouse that is pinned:
 
 ```bash
 databricks warehouses create --json '{"name": "geobrix-2026-48", "cluster_size": "2X-Small", "warehouse_type": "PRO", "enable_serverless_compute": true, "channel": {"name": "CHANNEL_NAME_CUSTOM", "dbsql_version": "2026.48"}}'
 ```
 
-To pin an existing warehouse, read its settings with `databricks warehouses get <warehouse-id>`. Then run `databricks warehouses edit <warehouse-id> --json '<settings>'`. The edit replaces the whole configuration, so send the current settings back with only `channel` changed to this:
+Pin an existing warehouse. The edit replaces the whole configuration, so read the current settings, change only `channel`, and send all of them back:
 
-```json
-{"channel": {"name": "CHANNEL_NAME_CUSTOM", "dbsql_version": "2026.48"}}
+```bash
+databricks warehouses get <warehouse-id> -o json \
+  | jq '{name, cluster_size, min_num_clusters, max_num_clusters, auto_stop_mins, enable_photon, enable_serverless_compute, warehouse_type, spot_instance_policy, tags, channel: {name: "CHANNEL_NAME_CUSTOM", dbsql_version: "2026.48"}} | del(.. | nulls)' > warehouse.json
+databricks warehouses edit <warehouse-id> --json @warehouse.json
 ```
 
-A version pin works only while Databricks offers that version.
+In a Databricks Asset Bundle, set the same `channel` on the `sql_warehouses` resource:
+
+```yaml
+resources:
+  sql_warehouses:
+    geobrix_pinned:
+      name: geobrix-2026-48
+      cluster_size: 2X-Small
+      warehouse_type: PRO
+      enable_serverless_compute: true
+      channel:
+        name: CHANNEL_NAME_CUSTOM
+        dbsql_version: "2026.48"
+```
+
+Check the pin with `databricks warehouses get <warehouse-id>`: the `channel` shows the version. A pin works only while Databricks offers that version.
 
 ### Container images {#known-dcs}
 

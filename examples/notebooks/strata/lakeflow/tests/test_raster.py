@@ -707,7 +707,7 @@ def test_the_serving_step_skips_the_functions_when_unity_catalog_lacks_gbx_rst_f
     out = capsys.readouterr().out.splitlines()
     skipped = [x for x in out if x.startswith("SKIPPED cat.sch.")]
     assert [x.split(":")[0] for x in skipped[:2]] == ["SKIPPED cat.sch.aoi_raster_stats", "SKIPPED cat.sch.raster_values_at_points"]
-    assert all("gbx_rst_fromfile" in x and "2026.48" in x for x in skipped[:2]) and "PRESETS" not in seen
+    assert all("gbx_rst_fromfile" in x and "Known limitations" in x and "0.6.1" in x for x in skipped[:2]) and "PRESETS" not in seen
     assert not any(s.startswith("SELECT") for s in seen)  # no call of a function that is not there
     # any other refusal still stops the step
     monkeypatch.setattr(task, "on_warehouse", lambda w, s, limit_s=900: (_ for _ in ()).throw(RuntimeError("statement failed: [PARSE_SYNTAX_ERROR] x. Statement: y")))

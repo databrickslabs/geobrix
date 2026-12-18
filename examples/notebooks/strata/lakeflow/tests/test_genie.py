@@ -462,7 +462,7 @@ def test_the_space_is_built_without_the_raster_functions_that_were_skipped_and_s
     skipped = [x for x in out if x.startswith("SKIPPED ")]
     assert len([x for x in skipped if "example" not in x.split(":")[0]]) == len(gone) + 1
     assert any(x.startswith("SKIPPED example 'Screen Lease B") for x in skipped)
-    assert all("2026.48" in x or x.startswith("SKIPPED example") for x in skipped)
+    assert all("Known limitations" in x or x.startswith("SKIPPED example") for x in skipped)
 
 
 def test_a_space_with_every_raster_function_is_built_as_before(monkeypatch):

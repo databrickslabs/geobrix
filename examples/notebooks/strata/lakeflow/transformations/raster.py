@@ -550,8 +550,8 @@ def fromfile_skip_line(name, effect=""):
     """The one line a task logs for a function, table, check or example it skips because of the `gbx_rst_fromfile` limitation. `effect` says what the task does instead."""
     return (
         f"SKIPPED {name}: it reads rasters through gbx_rst_fromfile, which has no Unity Catalog function in GeoBrix 0.6.1 "
-        "(Databricks SQL 2026.49 and later refuse it). Fix: use a SQL warehouse pinned to Databricks SQL 2026.48 "
-        "(release notes 0.6.1, Known limitations), then run this step again." + (f" {effect}" if effect else "")
+        "(Databricks SQL 2026.49 and later refuse it). Fix: none on a fresh install; a schema that has the GeoBrix 0.6.0 functions works on a "
+        "warehouse pinned to Databricks SQL 2026.48 (release notes 0.6.1, Known limitations)." + (f" {effect}" if effect else "")
     )
 
 

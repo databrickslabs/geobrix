@@ -93,15 +93,15 @@ export function Registry({ reveal }: DiagramProps) {
         <g className={at(reveal, 1, "reveal r1")}>
           <rect x="396" y="52" width="410" height="380" rx="18" fill="rgba(255,138,115,.04)" stroke="#ff8a73" strokeOpacity=".6" strokeWidth="1.4" strokeDasharray="7 6" />
           <text data-keep="1" x="416" y="82" fontSize="17.5" fontWeight="700" fill="#f9f7f4">Declarative pipeline</text>
-          <text x="416" y="100" fontSize="13.5" fill="#a7b6ba">Spark Declarative Pipelines · batch and streaming</text>
+          <text x="416" y="103" fontSize="13.5" fill="#a7b6ba">Spark Declarative Pipelines · batch and streaming</text>
 
           <g className="node">
             <rect className="box" x="416" y="118" width="370" height="84" rx="12" fill="url(#tileReg)" stroke="#ff8a73" strokeWidth="1.5" filter="url(#shdReg)" />
             <circle cx="442" cy="146" r="12" fill="#ff8a73" />
             <text data-keep="1" x="442" y="151" fontSize="16.5" fontWeight="800" fill="#0f1e24" textAnchor="middle">1</text>
             <text data-keep="1" x="464" y="151" fontSize="16" fontWeight="700" fill="#f9f7f4">Auto Loader</text>
-            <text data-keep="1" x="436" y="176" fontSize="14" fill="#a7b6ba">picks up most new files as they arrive</text>
-            <text x="436" y="192" fontSize="13" fill="#86999f">source path, hash and version kept with every row</text>
+            <text data-keep="1" x="436" y="174" fontSize="14" fill="#a7b6ba">picks up most new files as they arrive</text>
+            <text x="436" y="194" fontSize="13" fill="#86999f">source path, hash and version kept per row</text>
           </g>
           <g className="node">
             <rect className="box" x="416" y="214" width="370" height="112" rx="12" fill="url(#tileReg)" stroke="#98c9b8" strokeWidth="1.5" filter="url(#shdReg)" />
@@ -121,9 +121,9 @@ export function Registry({ reveal }: DiagramProps) {
             <text data-keep="1" x="442" y="371" fontSize="16.5" fontWeight="800" fill="#0f1e24" textAnchor="middle">3</text>
             <text data-keep="1" x="464" y="371" fontSize="16" fontWeight="700" fill="#f9f7f4">Native SQL</text>
             <g className="mono">
-              <text data-keep="1" x="436" y="396" fontSize="13.5" fill="#cfe0e6">st_transform → 4326 · st_makevalid</text>
+              <text data-keep="1" x="436" y="394" fontSize="13.5" fill="#cfe0e6">st_transform → 4326 · st_makevalid</text>
             </g>
-            <text x="436" y="412" fontSize="13" fill="#86999f">rows a reader rejects are quarantined in their own table</text>
+            <text x="436" y="414" fontSize="13" fill="#86999f">rows a reader rejects go to a quarantine table</text>
           </g>
         </g>
 

@@ -85,6 +85,12 @@ const bandTables = (): Table[] => (["rt", "dbsql", "lakebase"] as Engine[]).flat
 
 const detailOf = (t: Table): string => (t.keys.length ? `key ${t.keys.join(", ")}` : `${t.columns.length} columns`);
 
+/** The line under a table's name in the full drawing: its columns and key; the word "key" goes where the whole would not fit the box (a table of two key columns). */
+const fullDetail = (t: Table): string => {
+  const whole = `${t.columns.length} columns${t.keys.length ? ` · ${detailOf(t)}` : ""}`;
+  return whole.length > 30 ? `${t.columns.length} columns · ${t.keys.join(", ")}` : whole;
+};
+
 /** What the band says about the schema: counted from the file. */
 const bandLabel = `${schema.schema} · one governed copy · ${schema.tables.length} tables and views, ${schema.functions.length} functions`;
 
@@ -136,12 +142,12 @@ function FnRow({ f, x, y, w, accent }: { f: Fn; x: number; y: number; w: number;
 function Chip({ t, x, y, w, accent, full }: { t: Table; x: number; y: number; w: number; accent?: string; full: boolean }) {
   return (
     <g className="node" data-target={`schema-${t.name}`} data-table={t.name}>
-      <rect className="box" x={x} y={y} width={w} height={full ? 44 : 34} rx="9" fill="#1f3841" stroke={accent ?? IDLE} strokeWidth="1.3" />
-      <text x={x + 12} y={y + (full ? 19 : 22)} fontSize="14.5" fontWeight="700" fill={WHITE} fontFamily={MONO}>
+      <rect className="box" x={x} y={y} width={w} height={full ? 48 : 34} rx="9" fill="#1f3841" stroke={accent ?? IDLE} strokeWidth="1.3" />
+      <text x={x + 12} y={y + (full ? 18 : 22)} fontSize="14.5" fontWeight="700" fill={WHITE} fontFamily={MONO}>
         {t.name}
       </text>
-      <text x={full ? x + 12 : x + w - 12} y={y + (full ? 37 : 22)} fontSize="13.5" fill={MUTED} textAnchor={full ? "start" : "end"}>
-        {full ? `${t.columns.length} columns${t.keys.length ? ` · ${detailOf(t)}` : ""}` : detailOf(t)}
+      <text x={full ? x + 12 : x + w - 12} y={y + (full ? 40 : 22)} fontSize="13.5" fill={MUTED} textAnchor={full ? "start" : "end"}>
+        {full ? fullDetail(t) : detailOf(t)}
       </text>
     </g>
   );
@@ -204,11 +210,11 @@ export function ServingSchema({ reveal }: DiagramProps) {
               <Chip key={key} t={t} x={colX(i)} y={rowY(r)} w={CW} accent={accentOf(routedTo(t))} full />
             ) : (
               <g key={key} className="node" data-target="schema-archives">
-                <rect className="box" x={colX(i)} y={rowY(r)} width={CW} height="44" rx="9" fill="#1f3841" stroke={accentOf("rt") ?? IDLE} strokeWidth="1.3" strokeDasharray="6 4" />
-                <text x={colX(i) + 12} y={rowY(r) + 19} fontSize="14.5" fontWeight="700" fill={WHITE}>
+                <rect className="box" x={colX(i)} y={rowY(r)} width={CW} height="48" rx="9" fill="#1f3841" stroke={accentOf("rt") ?? IDLE} strokeWidth="1.3" strokeDasharray="6 4" />
+                <text x={colX(i) + 12} y={rowY(r) + 18} fontSize="14.5" fontWeight="700" fill={WHITE}>
                   PMTiles files
                 </text>
-                <text x={colX(i) + 12} y={rowY(r) + 37} fontSize="13.5" fill={MUTED}>
+                <text x={colX(i) + 12} y={rowY(r) + 40} fontSize="13.5" fill={MUTED}>
                   {`${schema.archives.length} archives on the volume`}
                 </text>
               </g>

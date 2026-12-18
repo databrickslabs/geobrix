@@ -335,7 +335,7 @@ describe("the diagrams match Strata's own sources and claims", () => {
 
   test("a rejected row is quarantined in a table of its own; no copy says the table always exists", () => {
     const all = JSON.stringify(explainers) + read("Registry.tsx");
-    expect(all).toMatch(/rows a reader rejects are quarantined in their own table/);
+    expect(all).toMatch(/rows a reader rejects go to a quarantine table/);
     expect(all).not.toMatch(/bad records are kept in their own table|cannot be read aside/);
   });
 

@@ -66,18 +66,19 @@ export function Zerobus({ reveal }: DiagramProps) {
         <g className="reveal r1">
           <text data-keep="1" x="40" y="52" fontSize="14" fill="#86999f" letterSpacing="1.6">IN THE FIELD</text>
           <g className="node">
-            <rect className="box" x="40" y="72" width="230" height="170" rx="14" fill="url(#tileZb)" stroke="#e8c46a" strokeOpacity=".7" strokeWidth="1.4" filter="url(#shdZb)" />
+            <rect className="box" x="40" y="72" width="230" height="200" rx="14" fill="url(#tileZb)" stroke="#e8c46a" strokeOpacity=".7" strokeWidth="1.4" filter="url(#shdZb)" />
             <g transform="translate(76,128)">
               <circle r="4" fill="#e8c46a" />
               <path d="M-10,-8a14,14 0 0,0 0,16M10,-8a14,14 0 0,1 0,16M-16,-13a22,22 0 0,0 0,26M16,-13a22,22 0 0,1 0,26" fill="none" stroke="#e8c46a" strokeWidth="1.5" />
             </g>
             <text data-keep="1" x="116" y="124" fontSize="16" fontWeight="700" fill="#f9f7f4">Gauge</text>
             <text data-keep="1" x="116" y="142" fontSize="14" fill="#a7b6ba">sends readings</text>
-            <rect x="58" y="164" width="194" height="58" rx="8" fill="#0f1e24" stroke="#2b4650" />
+            <rect x="58" y="164" width="194" height="94" rx="8" fill="#0f1e24" stroke="#2b4650" />
             <g className="mono" fontSize="13" fill="#f3d98f">
-              <text data-keep="1" x="68" y="182">{'{ "gauge_id": "…",'}</text>
-              <text x="68" y="196">{'  "ts": "…", "value": 3.2,'}</text>
-              <text data-keep="1" x="68" y="210">{'  "unit": "ft" }'}</text>
+              <text data-keep="1" x="68" y="184">{'{ "gauge_id": "…",'}</text>
+              <text x="68" y="203">{'  "ts": "…",'}</text>
+              <text x="68" y="222">{'  "value": 3.2,'}</text>
+              <text data-keep="1" x="68" y="241">{'  "unit": "ft" }'}</text>
             </g>
           </g>
           <path id="pZbA" className="draw" pathLength="1" d="M274,156 C 292,148 318,164 336,156" fill="none" stroke="url(#flowZb)" strokeWidth="5" strokeLinecap="round" />
@@ -103,7 +104,7 @@ export function Zerobus({ reveal }: DiagramProps) {
         </g>
         <g className={at(reveal, 1, "reveal r1")}>
           <g className="node">
-            <rect className="box" x="654" y="72" width="270" height="250" rx="16" fill="url(#tileZb)" stroke="#9fc3d6" strokeOpacity=".6" strokeWidth="1.4" filter="url(#shdZb)" />
+            <rect className="box" x="654" y="72" width="270" height="278" rx="16" fill="url(#tileZb)" stroke="#9fc3d6" strokeOpacity=".6" strokeWidth="1.4" filter="url(#shdZb)" />
             <text data-keep="1" x="674" y="102" fontSize="16.5" fontWeight="700" fill="#f9f7f4">Delta table</text>
             <text data-keep="1" x="790" y="102" fontSize="14" fill="#a7b6ba">· Unity Catalog</text>
             <rect x="654" y="118" width="270" height="26" fill="#0f1e24" />
@@ -112,25 +113,25 @@ export function Zerobus({ reveal }: DiagramProps) {
               <text data-keep="1" x="760" y="136" fill="#ff8a73" fontWeight="700">payload  VARIANT</text>
             </g>
             <g className="mono" fontSize="13" fill="#cfe0e6">
-              <text data-keep="1" x="674" y="168">10:00</text>
-              <text data-keep="1" x="674" y="200">10:15</text>
-              <text data-keep="1" x="674" y="232">10:30</text>
+              <text data-keep="1" x="674" y="176">10:00</text>
+              <text data-keep="1" x="674" y="216">10:15</text>
+              <text data-keep="1" x="674" y="256">10:30</text>
             </g>
-            <rect x="750" y="150" width="162" height="98" rx="10" fill="rgba(255,54,33,.07)" stroke="#ff3621" strokeWidth="1.6" />
+            <rect x="750" y="150" width="162" height="124" rx="10" fill="rgba(255,54,33,.07)" stroke="#ff3621" strokeWidth="1.6" />
             <g className="mono" fontSize="13" fill="#ffd2c9">
               <text data-keep="1" x="762" y="170">{'{"gauge_id":"…",'}</text>
-              <text x="762" y="186">{' "value": 3.2 }'}</text>
-              <text data-keep="1" x="762" y="212" fill="#a7b6ba">{"{…}"}</text>
-              <text data-keep="1" x="762" y="236" fill="#a7b6ba">{"{…}"}</text>
+              <text x="762" y="189">{' "value": 3.2 }'}</text>
+              <text data-keep="1" x="762" y="216" fill="#a7b6ba">{"{…}"}</text>
+              <text data-keep="1" x="762" y="256" fill="#a7b6ba">{"{…}"}</text>
             </g>
-            <path d="M664,178 H914 M664,210 H914" stroke="#2b4650" strokeWidth="1" />
-            <rect x="662" y="250" width="254" height="58" rx="8" fill="#0f1e24" stroke="#2b4650" />
+            <path d="M664,196 H914 M664,236 H914" stroke="#2b4650" strokeWidth="1" />
+            <rect x="662" y="280" width="254" height="58" rx="8" fill="#0f1e24" stroke="#2b4650" />
             <g className="mono" fontSize="14" fill="#f3d98f">
-              <text data-keep="1" x="670" y="272">SELECT payload:value::double</text>
-              <text data-keep="1" x="670" y="296">FROM telemetry_raw</text>
+              <text data-keep="1" x="670" y="302">SELECT payload:value::double</text>
+              <text data-keep="1" x="670" y="326">FROM telemetry_raw</text>
             </g>
           </g>
-          <text data-keep="1" x="789" y="346" fontSize="14" fill="#a7b6ba" textAnchor="middle">semi-structured, queried in place</text>
+          <text data-keep="1" x="789" y="374" fontSize="14" fill="#a7b6ba" textAnchor="middle">semi-structured, queried in place</text>
         </g>
 
         {/* stage 2: streaming silver and the map */}
@@ -139,9 +140,9 @@ export function Zerobus({ reveal }: DiagramProps) {
         </g>
         <g className={at(reveal, 2, "reveal r1")}>
           <g className="node">
-            <rect className="box" x="976" y="72" width="234" height="84" rx="14" fill="url(#tileZb)" stroke="#ff8a73" strokeWidth="1.6" filter="url(#shdZb)" />
+            <rect className="box" x="976" y="72" width="248" height="84" rx="14" fill="url(#tileZb)" stroke="#ff8a73" strokeWidth="1.6" filter="url(#shdZb)" />
             <text data-keep="1" x="994" y="102" fontSize="15.5" fontWeight="700" fill="#f9f7f4">Streaming silver</text>
-            <text x="994" y="122" fontSize="13.5" fill="#ff8a73">builds the GEOMETRY downstream</text>
+            <text x="994" y="122" fontSize="13.5" fill="#ff8a73">builds GEOMETRY downstream</text>
             <text data-keep="1" x="994" y="140" fontSize="13.5" fill="#a7b6ba">latest reading per gauge</text>
           </g>
           <path d="M1093,156 V176" stroke="#a7b6ba" strokeWidth="1.6" fill="none" />

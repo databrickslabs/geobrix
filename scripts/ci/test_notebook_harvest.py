@@ -616,13 +616,17 @@ def test_the_runner_submits_the_notebooks_as_they_were_at_launch_and_harvests_in
     """A notebook edited while the launch is live must not change what is submitted; outputs go back to the original."""
     nb = tmp_path / "main.ipynb"
     dep = tmp_path / "dep.ipynb"
-    nb.write_text("main v1")
-    dep.write_text("dep v1")
+
+    def body(label):  # a real notebook: the runner reads its cells for the %pip lines
+        return json.dumps({"cells": [], "metadata": {"marker": label}})
+
+    nb.write_text(body("main v1"))
+    dep.write_text(body("dep v1"))
     seen = {"runs": [], "deps": []}
 
     def client(*a, **k):  # built after the launch-time snapshot: the edit lands between snapshot and submit
-        nb.write_text("main v2 (edited during the launch)")
-        dep.write_text("dep v2 (edited during the launch)")
+        nb.write_text(body("main v2 (edited during the launch)"))
+        dep.write_text(body("dep v2 (edited during the launch)"))
         return types.SimpleNamespace()
 
     monkeypatch.setitem(sys.modules, "databricks.sdk", types.SimpleNamespace(WorkspaceClient=client))
@@ -638,7 +642,7 @@ def test_the_runner_submits_the_notebooks_as_they_were_at_launch_and_harvests_in
     )  # fmt: skip
 
     assert rns.main() == 0
-    assert seen["runs"][0][0] == "main v1" and seen["deps"] == ["dep v1"]  # what was there at launch
+    assert seen["runs"][0][0] == body("main v1") and seen["deps"] == [body("dep v1")]  # what was there at launch
     assert seen["runs"][0][1] == nb.resolve()  # the harvest targets the original, not the snapshot copy
 
 

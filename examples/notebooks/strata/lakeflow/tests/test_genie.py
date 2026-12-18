@@ -413,7 +413,8 @@ def test_a_workspace_with_the_gauge_table_reads_the_ground_around_a_gauge_from_i
     assert "cat.sch.gauge_ground_stats has one row for each gauge and metric" in text and "do NOT call aoi_raster_stats" in text
     sql = dict(examples)[SP.GAUGE_QUESTION]
     assert "gauge_ground_stats" in sql and "gauges_latest" in sql and "aoi_raster_stats" not in sql and "gbx_" not in sql
-    for col in ("gauge_id", "l.ts", "latest_value", "s.metric", "AS value", "s.unit"):
+    assert "st_buffer(st_transform(geom, 5070), 2000)" in sql  # the circle the map draws is a geometry of the gauge, not a raster read
+    for col in ("gauge_id", "l.ts", "latest_value", "l.circle_wkt", "s.metric", "AS value", "s.unit"):
         assert col in sql, col
     assert "gauge_ground_stats" in out[-2]
     _names_resolve(tables, functions, examples)

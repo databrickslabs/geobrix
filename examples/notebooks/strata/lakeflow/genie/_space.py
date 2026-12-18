@@ -87,7 +87,8 @@ def gauge_instructions(s):
         f"\n\nGround around a stream gauge (precomputed): {s}.gauge_ground_stats has one row for each gauge and metric (gauge_id, metric, value, unit): "
         "slope_gt_10pct_acres, disturbed_acres, mean_slope_pct, min_elevation_m, max_elevation_m, mean_elevation_m over the 2 km circle around that gauge. "
         "For any question about the slope, height or disturbance within 2 km of a gauge, join gauge_ground_stats to gauges_latest on gauge_id and do NOT call "
-        "aoi_raster_stats or draw the circle yourself. Return gauge_id, ts, the latest reading as latest_value, metric, value and unit."
+        "aoi_raster_stats. Return gauge_id, ts, the latest reading as latest_value, circle_wkt (the 2 km circle of the gauge as WKT, which the map draws: "
+        "st_astext(st_transform(st_buffer(st_transform(geom, 5070), 2000), 4326))), metric, value and unit."
     )
 
 
@@ -134,11 +135,13 @@ When no attached table or function answers a question, say what is missing and s
 
 
 def gauge_example(s):
-    """The example of the gauge question: the lowest falling gauge joined to its precomputed ground, with the columns the app draws the answer from."""
+    """The example of the gauge question: the lowest falling gauge joined to its precomputed ground, with the columns the app draws the answer from
+    (`gauge_id` for the gauge, `circle_wkt` for the 2 km circle)."""
     return (
         GAUGE_QUESTION,
-        f"WITH low AS (SELECT gauge_id, ts, value AS latest_value FROM {s}.gauges_latest WHERE trend = 'falling' AND value IS NOT NULL ORDER BY value ASC, gauge_id LIMIT 1) "
-        f"SELECT l.gauge_id, l.ts, l.latest_value, s.metric, round(s.value, 2) AS value, s.unit FROM low l LEFT JOIN {s}.gauge_ground_stats s ON s.gauge_id = l.gauge_id ORDER BY s.metric",
+        f"WITH low AS (SELECT gauge_id, ts, value AS latest_value, st_astext(st_transform(st_buffer(st_transform(geom, 5070), 2000), 4326)) AS circle_wkt FROM {s}.gauges_latest "
+        f"WHERE trend = 'falling' AND value IS NOT NULL ORDER BY value ASC, gauge_id LIMIT 1) "
+        f"SELECT l.gauge_id, l.ts, l.latest_value, l.circle_wkt, s.metric, round(s.value, 2) AS value, s.unit FROM low l LEFT JOIN {s}.gauge_ground_stats s ON s.gauge_id = l.gauge_id ORDER BY s.metric",
     )
 
 

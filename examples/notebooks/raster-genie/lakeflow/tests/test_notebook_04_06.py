@@ -152,15 +152,20 @@ def test_nb05_builds_the_surface_for_10000_scaled_imagery():
 
 
 def test_nb05_prints_the_seven_surface_function_names():
-    """Run the surface cell against the real generator: it prints the seven names it created."""
+    """Run the surface cell against the real generator: it creates the seven functions on the warehouse, not in the session."""
     from databricks.labs.gbx.uc import genie_surface as gs
 
     cell = _cell(NB05, "genie_surface.genie_surface(")
     spark = mock.MagicMock()
+    seed = mock.MagicMock()
+    seed.pick_warehouse.return_value = ("wh-1", "my warehouse")
     ns = {
         "SEED_AGENTS": True,
         "genie_surface": gs,
         "spark": spark,
+        "seed_agent": seed,
+        "WorkspaceClient": mock.MagicMock(),
+        "WAREHOUSE_ID": "",
         "SOURCE": "main.data.rasters",
         "SCHEMA": "main.data",
         "UC": "main.fns",
@@ -169,7 +174,11 @@ def test_nb05_prints_the_seven_surface_function_names():
     }
     exec(compile(cell, "<nb05 surface>", "exec"), ns)
     assert ns["surface_names"] == [f"raster_{f}" for f in gs.FUNCTIONS]
-    assert spark.sql.call_count == 7
+    # Unity Catalog refuses a FILE-reading function from a Spark Connect session: nothing goes through spark
+    assert spark.sql.call_count == 0
+    ran = [c.args[2] for c in seed.run_on_warehouse.call_args_list]
+    assert len(ran) == 7 and all(r.startswith("CREATE OR REPLACE FUNCTION") for r in ran)
+    assert {c.args[1] for c in seed.run_on_warehouse.call_args_list} == {"wh-1"}
 
 
 def test_nb05_surface_step_is_skipped_with_a_message_when_seeding_is_off():
@@ -248,11 +257,9 @@ def test_nb05_prints_answers_through_run_questions_clean_text():
 
 
 def _pick_warehouse(warehouse_id_knob):
-    cell = _cell(NB05, "def pick_warehouse(")
-    fn = next(n for n in ast.parse(cell).body if isinstance(n, ast.FunctionDef) and n.name == "pick_warehouse")
-    ns = {"WAREHOUSE_ID": warehouse_id_knob}
-    exec(ast.get_source_segment(cell, fn), ns)
-    return ns["pick_warehouse"]
+    import seed_agent
+
+    return lambda client: seed_agent.pick_warehouse(client, warehouse_id_knob)
 
 
 def _wh(name, creator, state="RUNNING", ident=None):
@@ -279,7 +286,42 @@ def test_nb05_uses_only_the_warehouse_you_own_and_says_its_name():
     with pytest.raises(RuntimeError, match="Fix: set WAREHOUSE_ID to your SQL warehouse"):
         _pick_warehouse("")(client)
     assert re.search(r'^WAREHOUSE_ID = ""', _code(NB05)[1], re.M)
+    assert re.search(r'^WAREHOUSE_ID = ""', _code(NB06)[1], re.M)
     assert "serverless" not in "\n".join(_code(NB05))
+
+
+def _statement_response(state, columns=(), rows=(), error=None):
+    resp = mock.MagicMock()
+    resp.statement_id = "s1"
+    resp.status.state.value = state
+    resp.status.error = mock.MagicMock(message=error) if error else None
+    cols = []
+    for name, kind in columns:
+        col = mock.MagicMock()
+        col.name = name
+        col.type_name.value = kind
+        cols.append(col)
+    resp.manifest.schema.columns = cols
+    resp.result.data_array = [list(r) for r in rows]
+    return resp
+
+
+def test_run_on_warehouse_returns_typed_rows_and_names_a_refusal():
+    import datetime
+
+    import seed_agent
+
+    client = mock.MagicMock()
+    client.statement_execution.execute_statement.return_value = _statement_response(
+        "SUCCEEDED",
+        [("class_id", "INT"), ("acres", "DOUBLE"), ("first_date", "DATE"), ("severity", "STRING"), ("x", "LONG")],
+        [("2", "12.5", "2024-03-05", "Low", None)],
+    )
+    (row,) = seed_agent.run_on_warehouse(client, "wh", "SELECT 1")
+    assert row == {"class_id": 2, "acres": 12.5, "first_date": datetime.date(2024, 3, 5), "severity": "Low", "x": None}
+    client.statement_execution.execute_statement.return_value = _statement_response("FAILED", error="nope")
+    with pytest.raises(RuntimeError, match="The warehouse refused the statement: nope"):
+        seed_agent.run_on_warehouse(client, "wh", "SELECT 1")
 
 
 # ---- 06: the extras --------------------------------------------------------------------------------------------------

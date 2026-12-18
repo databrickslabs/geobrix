@@ -24,7 +24,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import agent_spec as spec  # noqa: E402
-
 from databricks.labs.gbx.genie.space import (  # noqa: E402
     apply_space,
     build_serialized_space,
@@ -40,6 +39,82 @@ SPACES_PATH = "/api/2.0/genie/spaces"
 def default_parent_path(client) -> str:
     """The folder of a new space: `/Workspace/Users/<current user>/geobrix/raster-genie`."""
     return f"/Workspace/Users/{client.current_user.me().user_name}/geobrix/raster-genie"
+
+
+def pick_warehouse(client, warehouse_id: str = ""):
+    """The warehouse to run on, as (id, name): `warehouse_id`, else one that you created (a running one first).
+    Another team's warehouse is never taken."""
+    if warehouse_id:
+        return warehouse_id, client.warehouses.get(warehouse_id).name
+    me = client.current_user.me().user_name
+    mine = [w for w in client.warehouses.list() if w.creator_name == me]
+    mine.sort(
+        key=lambda w: (getattr(w.state, "value", w.state) != "RUNNING", w.name or "")
+    )
+    if not mine:
+        raise RuntimeError(
+            "No SQL warehouse of yours was found. Fix: set WAREHOUSE_ID to your SQL warehouse."
+        )
+    return mine[0].id, mine[0].name
+
+
+_TYPED = {
+    "BYTE": int,
+    "SHORT": int,
+    "INT": int,
+    "LONG": int,
+    "FLOAT": float,
+    "DOUBLE": float,
+    "DECIMAL": float,
+    "BOOLEAN": lambda v: v == "true",
+}
+
+
+def run_on_warehouse(
+    client, warehouse_id: str, statement: str, limit_s: int = 1800
+) -> list[dict]:
+    """Run one statement on a SQL warehouse and return its rows as dicts with Python numbers.
+
+    Unity Catalog refuses to create or call a function that reads a FILE column from a Spark Connect session
+    (Serverless, `FILE_ACCESS_IN_CATALOG_OBJECT`). A SQL warehouse accepts the same statements.
+    """
+    import datetime
+    import time
+
+    resp = client.statement_execution.execute_statement(
+        statement=statement, warehouse_id=warehouse_id, wait_timeout="50s"
+    )
+    end = time.time() + limit_s
+    while resp.status.state.value in ("PENDING", "RUNNING"):
+        if time.time() > end:
+            client.statement_execution.cancel_execution(resp.statement_id)
+            raise RuntimeError(
+                f"The statement ran over {limit_s} s on the warehouse and was cancelled."
+            )
+        time.sleep(5)
+        resp = client.statement_execution.get_statement(resp.statement_id)
+    if resp.status.state.value != "SUCCEEDED":
+        err = resp.status.error
+        raise RuntimeError(
+            f"The warehouse refused the statement: {err.message if err else resp.status.state.value}"
+        )
+    cols = (
+        resp.manifest.schema.columns if resp.manifest and resp.manifest.schema else []
+    )
+    rows = (resp.result.data_array if resp.result else None) or []
+    out = []
+    for row in rows:
+        rec = {}
+        for col, v in zip(cols, row):
+            kind = col.type_name.value if col.type_name else "STRING"
+            if v is None:
+                rec[col.name] = None
+            elif kind == "DATE":
+                rec[col.name] = datetime.date.fromisoformat(v)
+            else:
+                rec[col.name] = _TYPED.get(kind, lambda x: x)(v)
+        out.append(rec)
+    return out
 
 
 def _norm_path(path: str | None) -> str:

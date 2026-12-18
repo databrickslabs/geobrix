@@ -946,5 +946,5 @@ acts:
             facts: [{ v: "routing", l: "by cost" }, { v: "guardrails", l: "on requests" }]
             docs: https://docs.databricks.com/unity-gateway/index
             file: examples/notebooks/strata/lakeflow/genie/_space.py
-            start: "def instructions(s, screening=False, statewide=False):"
+            start: "def instructions(s, screening=False, statewide=False, gauges=False):"
             lang: python

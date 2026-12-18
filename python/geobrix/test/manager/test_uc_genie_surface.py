@@ -108,6 +108,76 @@ def test_bad_names_refused_with_a_fix():
         gs.genie_surface(source="a.b.c d", schema=SCH, uc_schema=UC, dry_run=True)
 
 
+class _FakeSpark:
+    """A session that answers DESCRIBE TABLE with the rows of a FILE column of the given type and records every statement."""
+
+    def __init__(self, file_type, describe_fails=False):
+        from pyspark.sql import Row
+
+        self.rows = [
+            Row(col_name="asset_id", data_type="string", comment=None),
+            Row(col_name="file", data_type=file_type, comment=None),
+        ]
+        self.describe_fails = describe_fails
+        self.statements = []
+
+    def sql(self, statement):
+        self.statements.append(statement)
+        if statement.startswith("DESCRIBE TABLE"):
+            if self.describe_fails:
+                raise RuntimeError("TABLE_OR_VIEW_NOT_FOUND")
+            rows = self.rows
+            return type("R", (), {"collect": lambda _self: rows})()
+        return None
+
+
+def _run(spark, **kw):
+    return gs.genie_surface(spark, source=SRC, schema=SCH, uc_schema=UC, **kw)
+
+
+def test_an_external_file_column_is_refused_before_any_function_is_created():
+    spark = _FakeSpark("file external")
+    with pytest.raises(ValueError) as e:
+        _run(spark)
+    msg = str(e.value)
+    assert "FILE_ACCESS_IN_CATALOG_OBJECT" in msg and "FILE EXTERNAL" in msg
+    assert "`file`" in msg and "Fix:" in msg
+    assert "pre-aggregate" in msg and "FILE MANAGED" in msg
+    assert not any(s.startswith("CREATE") for s in spark.statements)
+
+
+def test_the_refusal_names_a_file_column_given_by_file_col():
+    spark = _FakeSpark("file external")
+    spark.rows[1] = type(spark.rows[1])(
+        col_name="cog", data_type="file external", comment=None
+    )
+    with pytest.raises(ValueError, match="`cog`"):
+        _run(spark, file_col="cog")
+
+
+@pytest.mark.parametrize("file_type", ["file managed", "FILE MANAGED"])
+def test_a_managed_file_column_creates_the_seven_functions(file_type):
+    spark = _FakeSpark(file_type)
+    stmts = _run(spark)
+    created = [s for s in spark.statements if s.startswith("CREATE")]
+    assert created == stmts and len(created) == len(gs.FUNCTIONS)
+
+
+def test_a_column_that_is_no_file_type_or_cannot_be_described_is_left_to_create():
+    # a STRING column, a missing table: the check says nothing it cannot know; the CREATE reports its own error
+    for spark in (
+        _FakeSpark("string"),
+        _FakeSpark("file external", describe_fails=True),
+    ):
+        assert len(_run(spark)) == len(gs.FUNCTIONS)
+
+
+def test_a_dry_run_reads_no_table_and_checks_nothing():
+    spark = _FakeSpark("file external")
+    assert len(_run(spark, dry_run=True)) == len(gs.FUNCTIONS)
+    assert spark.statements == []
+
+
 def test_histogram_band_key_matches_the_manifest():
     from databricks.labs.gbx import manifest
 

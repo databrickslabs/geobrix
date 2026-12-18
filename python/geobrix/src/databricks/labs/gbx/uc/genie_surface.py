@@ -1,7 +1,7 @@
 """gbx.uc.genie_surface: Unity Catalog table functions over one table of rasters, for a Genie Agent.
 
 A Genie Agent answers a question by calling a function with scalar arguments. ``genie_surface`` writes seven
-``LANGUAGE SQL`` table functions bound to one table that holds a FILE column of Cloud Optimized GeoTIFFs: metadata,
+``LANGUAGE SQL`` table functions bound to one table that holds a FILE MANAGED column of Cloud Optimized GeoTIFFs: metadata,
 statistics, index statistics, terrain statistics, a histogram, a change between two date windows and a zonal
 statistic. Every parameter is a STRING, INT or DOUBLE, because an attached function with a STRUCT, MAP, BINARY or
 GEOMETRY parameter empties every standard-mode answer. ``'all'`` is the explicit all-value of a filter, because Genie
@@ -703,6 +703,34 @@ _BUILDERS = {
 }
 
 
+def _refuse_external_file(spark, source: str, q_src: str, file_col: str) -> None:
+    """Raise when ``file_col`` of ``source`` is a FILE EXTERNAL column.
+
+    Databricks SQL 2026.49 refuses a Unity Catalog function that reads the contents of a FILE unless it traces to a
+    FILE MANAGED column. ``CREATE FUNCTION`` still succeeds, so without this check the seven functions would fail at
+    their first call. The check reads the column type with ``DESCRIBE TABLE``. A column of another type, a missing
+    column or a table that cannot be described passes: the check refuses only what it can see, and ``CREATE`` reports
+    the rest.
+    """
+    try:
+        rows = spark.sql(f"DESCRIBE TABLE {q_src}").collect()
+    except Exception:
+        return
+    for r in rows:
+        if r["col_name"] == file_col:
+            kind = str(r["data_type"] or "").strip().lower()
+            if kind.startswith("file") and "external" in kind:
+                raise ValueError(
+                    f"column `{file_col}` of {source} is FILE EXTERNAL. Databricks SQL 2026.49 and later refuses a "
+                    "Unity Catalog function that reads the contents of an external FILE: these functions would fail "
+                    "at their first call with FILE_ACCESS_IN_CATALOG_OBJECT. "
+                    "Fix: pre-aggregate the raster statistics into a table on session compute (a notebook or a job) "
+                    "and query that table, or point file_col at a FILE MANAGED column "
+                    "(a function then reads the whole file)."
+                )
+            return
+
+
 def genie_surface(
     spark=None,
     *,
@@ -732,6 +760,9 @@ def genie_surface(
     ``reflectance_scale`` is the factor of the pixel values over reflectance (10000 for Sentinel-2 L2A COGs): SAVI
     is then computed exactly. The default 1.0 is for reflectance from 0 to 1 and adds nothing to the SQL.
     ``dry_run`` only returns the statements, and then ``spark`` may be None.
+
+    The functions read the FILE column's contents, which a Unity Catalog function may do only for a FILE MANAGED
+    column (the whole file). A FILE EXTERNAL column is refused before any function is created.
     """
     q_src, q_schema, q_uc = _names(source, schema, uc_schema)
     if (
@@ -785,6 +816,7 @@ def genie_surface(
             raise ValueError(
                 "spark is None. Fix: pass the SparkSession, or dry_run=True to get the statements only."
             )
+        _refuse_external_file(spark, source, q_src, file_col)
         for s in stmts:
             spark.sql(s)
     return stmts

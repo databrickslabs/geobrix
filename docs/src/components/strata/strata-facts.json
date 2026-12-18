@@ -114,7 +114,37 @@
           "to": "/docs/api/vectorx-functions#st_subdivide"
         },
         {
+          "name": "h3_kring",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-h3-geospatial-functions"
+        },
+        {
+          "name": "h3_longlatash3",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-h3-geospatial-functions"
+        },
+        {
+          "name": "st_distancesphere",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
           "name": "st_intersects",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "st_point",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "st_x",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "st_y",
           "side": "databricks",
           "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
         }
@@ -728,7 +758,22 @@
           "to": "/docs/api/tiles-functions#gbx_tiles_write"
         },
         {
+          "name": "h3_kring",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-h3-geospatial-functions"
+        },
+        {
+          "name": "h3_longlatash3",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-h3-geospatial-functions"
+        },
+        {
           "name": "st_area",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "st_distancesphere",
           "side": "databricks",
           "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
         },
@@ -758,6 +803,11 @@
           "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
         },
         {
+          "name": "st_point",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
           "name": "st_setsrid",
           "side": "databricks",
           "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
@@ -769,6 +819,16 @@
         },
         {
           "name": "st_union_agg",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "st_x",
+          "side": "databricks",
+          "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
+        },
+        {
+          "name": "st_y",
           "side": "databricks",
           "href": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions"
         }

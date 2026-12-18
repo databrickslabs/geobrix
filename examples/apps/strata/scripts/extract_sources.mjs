@@ -48,8 +48,22 @@ export const SQL_TOKENS = {
   ...Object.fromEntries(["st_geomfromtext", "st_contains", "st_point", "st_intersects", "st_intersection", "st_length", "st_transform", "st_area", "st_union_agg", "st_astext"].map((f) => [f, f])),
 };
 
+/**
+ * `{{function}}` is the name of the function the file creates, so it differs by file; the file's own tokens come first. assets_near.sql
+ * (serving/sql) reads the clustered wells table and the product H3 and distance functions.
+ */
+export const FILE_TOKENS = {
+  "assets_near.sql": {
+    function: "strata.assets_near",
+    wells_h3: "strata.wells_h3",
+    ...Object.fromEntries(["h3_longlatash3", "h3_kring", "st_distancesphere", "st_x", "st_y"].map((f) => [f, f])),
+  },
+};
+
 export function renderSql(code, file = "the file") {
+  const own = FILE_TOKENS[file.split("/").pop()] ?? {};
   return code.replace(/\{\{(\w+)\}\}/g, (_m, name) => {
+    if (name in own) return own[name];
     if (!(name in SQL_TOKENS)) throw new Error(`the SQL token {{${name}}} in ${file} has no rendering: add it to SQL_TOKENS in scripts/extract_sources.mjs`);
     return SQL_TOKENS[name];
   });

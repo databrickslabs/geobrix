@@ -20,6 +20,9 @@ function bracketDelta(line) {
   return d;
 }
 
+/** An `end` that means the file's last line: a function body that is the whole rest of its file has no marker after it to end on. */
+export const END_OF_FILE = "<end of file>";
+
 export function extractSnippet(text, start, end, file = "the file", inclusive = false) {
   const lines = text.split("\n");
   const hits = lines.flatMap((l, i) => (l.includes(start) ? [i] : []));
@@ -28,6 +31,11 @@ export function extractSnippet(text, start, end, file = "the file", inclusive = 
     throw new Error(`marker "${start}" matches ${hits.length} lines of ${file} (lines ${hits.map((i) => i + 1).join(", ")}); make it unique`);
   }
   const s = hits[0];
+  if (end === END_OF_FILE) {
+    let last = lines.length;
+    while (last > s + 1 && lines[last - 1].trim() === "") last--;
+    return dedent(lines.slice(inclusive ? s : s + 1, last));
+  }
   if (end) {
     const e = lines.findIndex((l, i) => i > s && l.includes(end));
     if (e < 0) throw new Error(`end marker "${end}" not found after "${start}" in ${file}`);

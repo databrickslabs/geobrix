@@ -10,6 +10,8 @@ import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import { byName, FULL_SCHEMA_HASH, schema, ServingSchema, ServingSchemaShort, signature } from "../diagrams/ServingSchema";
 import { resolveHash } from "../shell/hash";
+import sources from "../generated/sources.json";
+import { sourceKey } from "../../../scripts/extract_sources.mjs";
 import type { ActsFile } from "../shell/types";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -191,11 +193,17 @@ describe("the drawer", () => {
     const follow = [...cards("eng-serving"), ...cards("architecture-serving")].filter((d) => !d.headline);
     expect(follow.map((d) => `${d.target} ${d.file} ${d.start}`)).toEqual(Array(2).fill("schema-fn-assets_near examples/apps/strata/server/routes/engines.ts strata:snippet lookup-sql"));
     for (const d of [...cards("eng-serving"), ...cards("architecture-serving")].filter((x) => x.headline)) {
-      expect(d.file).toBe("examples/apps/strata/content/serving_ddl.sql");
-      const m = /^snippet \[([\w-]+)\]$/.exec(d.start!);
-      expect(m, d.target).toBeTruthy();
-      expect(ddl, d.target).toContain(`-- strata:snippet [${m![1]}]`);
       const name = d.target!.replace("schema-fn-", "").replace("schema-", "");
+      // The one exception: a function's card (schema-fn-*) may show the function's own body, the SQL file the serving task creates it from.
+      const body = d.target!.startsWith("schema-fn-") && d.file === `examples/notebooks/strata/lakeflow/serving/sql/${name}.sql`;
+      if (body) {
+        expect(readFileSync(resolve(REPO, d.file!), "utf8"), d.target).toContain(d.start!);
+      } else {
+        expect(d.file).toBe("examples/apps/strata/content/serving_ddl.sql");
+        const m = /^snippet \[([\w-]+)\]$/.exec(d.start!);
+        expect(m, d.target).toBeTruthy();
+        expect(ddl, d.target).toContain(`-- strata:snippet [${m![1]}]`);
+      }
       const t = schema.tables.find((x) => x.name === name);
       const f = schema.functions.find((x) => x.name === name);
       const sy = schema.lakebase.synced.find((x) => x.synced === name);
@@ -213,6 +221,19 @@ describe("the drawer", () => {
         if (fact.l === "returns") expect(fact.v).toBe(f!.returns);
         if (fact.l === "largest file") expect(fact.v).toBe(`${Math.round(Math.max(...schema.archives.map((a) => a.bytes)) / 1e6)} MB`);
       }
+    }
+  });
+
+  test("the assets_near card shows the function's body, with the H3 cells and the exact distance, and the call after it", () => {
+    for (const id of ["eng-serving", "architecture-serving"]) {
+      const near = cards(id).filter((d) => d.target === "schema-fn-assets_near");
+      expect(near.map((d) => d.file), id).toEqual(["examples/notebooks/strata/lakeflow/serving/sql/assets_near.sql", "examples/apps/strata/server/routes/engines.ts"]);
+      const code = (sources as Record<string, { code: string }>)[sourceKey(near[0])].code;
+      expect(code).toMatch(/^CREATE OR REPLACE FUNCTION strata\.assets_near\(/);
+      expect(code).toContain("h3_kring");
+      expect(code).toContain("st_distancesphere");
+      expect(code).toContain("strata.wells_h3");
+      expect(code).not.toContain("{{");
     }
   });
 

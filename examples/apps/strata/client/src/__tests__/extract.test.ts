@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, test } from "vitest";
 import { extractSnippet, extractAll, loadHighlighter, renderSql, sourceKey, SQL_TOKENS } from "../../../scripts/extract_sources.mjs";
+import { END_OF_FILE } from "../../../scripts/snippet.mjs";
 import { sourceKey as clientKey } from "../shell/sources";
 
 const py = [
@@ -85,6 +86,11 @@ describe("extractSnippet, harder cases", () => {
     expect(extractSnippet("def f():\n    return 1", "def f")).toBe("def f():\n    return 1");
   });
 
+  test("with the end-of-file end, a body that is the rest of its file is whole, without the trailing blank lines", () => {
+    const sql = "-- header\nCREATE FUNCTION f()\nRETURN\nSELECT 1\nLIMIT 5\n\n";
+    expect(extractSnippet(sql, "CREATE FUNCTION", END_OF_FILE, "f.sql", true)).toBe("CREATE FUNCTION f()\nRETURN\nSELECT 1\nLIMIT 5");
+  });
+
   test("a start that matches more than one line fails", () => {
     const code = "def check_rt():\n    pass\n\ndef check_rt_helper():\n    pass\n";
     expect(() => extractSnippet(code, "def check_rt", undefined, "p.py")).toThrow(/matches 2 lines.*p\.py/);
@@ -135,6 +141,11 @@ describe("SQL templates", () => {
     expect(a.code).toBe("WITH t AS (\n  SELECT strata_gbx.f() FROM strata.rasters\n),");
     expect(a.rendered).toBe(true);
     expect(b.rendered).toBeUndefined();
+  });
+
+  test("assets_near.sql renders with its own function name, and the raster files keep theirs", () => {
+    expect(renderSql("CREATE OR REPLACE FUNCTION {{function}}(", "a/assets_near.sql")).toBe("CREATE OR REPLACE FUNCTION strata.assets_near(");
+    expect(renderSql("{{function}}", "a/aoi_raster_stats.sql")).toBe("strata.aoi_raster_stats");
   });
 
   test("every token the real raster SQL uses has a rendering", () => {

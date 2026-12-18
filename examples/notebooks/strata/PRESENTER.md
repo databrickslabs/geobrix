@@ -56,7 +56,7 @@ For a shorter slot or another audience, hide what you will not show: ⋯ in the 
 - **Skim.** With Skim on (Shift+P), the arrows pass the steps marked as quick ones; the critical path is what remains.
 - **Live or recorded.** R plays the chosen recording (the newest by default); `?recorded=<name>` opens on one. Recorded answers come after their recorded time; nothing is ever written in recorded mode.
 - **Lakehouse//RT (Public Preview).** Where the workspace offers the `REALTIME` type, the run target's override adds the warehouse (`lakeflow/README.md`) and the beat runs live. On a workspace without it, the run target's override sets `rt_recording`: the burst and the RT tiles play from that recording while the rest of the talk stays live. To show RT live instead, open the app on the workspace that has RT for the Engines topic.
-- **A Unity Catalog function on Lakehouse//RT.** On What's served (or Serving schema), click `ƒ assets_near`: one drawer, the function's DDL first, then the call the app sends to the RT warehouse. It shows that RT runs Unity Catalog functions. The 83 ms is the burst p50 of the live dev run; no p95 is recorded for it.
+- **A Unity Catalog function on Lakehouse//RT.** On What's served (or Serving schema), click `ƒ assets_near`: one drawer, the function's body first (H3 cells, then the exact distance), then the call the app sends to the RT warehouse. It shows that RT runs Unity Catalog functions. The 83 ms is the burst p50 of the live dev run; no p95 is recorded for it.
 
 ## Questions for the Agent topic
 

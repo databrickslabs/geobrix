@@ -30,5 +30,6 @@ export function breadthOf(o: { repoRoot: string; readFile?: (path: string) => st
 export function chipOf(name: string, index: FnIndex): { name: string; side: "geobrix" | "databricks"; href: string } | null;
 export function functionsIn(code: string, lang: string, index: FnIndex): string[];
 export const SQL_TOKENS: Record<string, string>;
+export const FILE_TOKENS: Record<string, Record<string, string>>;
 export function renderSql(code: string, file?: string): string;
 export function loadHighlighter(): Promise<(code: string, lang: string) => string | undefined>;

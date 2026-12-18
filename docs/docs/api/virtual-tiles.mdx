@@ -106,7 +106,7 @@ FILE is a [Databricks data type](https://docs.databricks.com/aws/en/pyspark/refe
 When FILE is available (Databricks Runtime 19 dedicated clusters and Serverless, in a workspace with the File type preview), GeoBrix:
 
 - Stamps each virtual tile row with a `path_mode` field: `"external"` or `"managed"` (see [Tile Structure](./tile-structure)).
-- Opens the file via `fref.open()` (byte-range stream) rather than through the FUSE mount.
+- Opens the file via `fref.open()` (byte-range stream) in the virtual-tile operations, rather than through the FUSE mount. `rst_fromfile` reads by the file's uri, through FUSE, with windowed GDAL reads.
 - Falls back gracefully to the FUSE path if the FILE feature-detect fails.
 
 **Key point:** A `FileRef` is minted and consumed within each tile operation, then discarded. It is never stored as a DataFrame column and does not affect the tile struct's public shape.

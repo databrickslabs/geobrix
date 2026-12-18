@@ -207,6 +207,8 @@ raises `ValueError` with an upgrade message — use
 
 A notebook or job reads a window of a raster in a FILE column with `gbx_rst_fromfile`. A SQL warehouse cannot read FILE contents.
 
+In Python, pass the FILE column itself: `rx.rst_fromfile(F.col("file"))` reads the file by its uri, and a window of a large COG takes the time of a path read (measured parity with `file.uri`). In session SQL, pass `file.uri`: a FILE argument there is copied whole to local disk first.
+
 :::warning FILE contents in a UC function
 On Databricks SQL 2026.49 and later, the UC function `gbx_rst_fromfile` fails for a FILE column, managed or external, with `FILE_ACCESS_IN_CATALOG_OBJECT`. Read the window in a notebook or a job. For a warehouse, save the answer as a table in a notebook or job, and query the table, or use a SQL warehouse pinned to Databricks SQL 2026.48 (see [Known limitations in 0.6.1](../release-notes/0-6-1/changes.mdx#known-fromfile)). See [Limitations](../limitations#file-contents-in-unity-catalog-functions).
 :::

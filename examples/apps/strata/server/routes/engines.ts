@@ -19,6 +19,20 @@ export interface RtLookup {
   lookup(p: { lon: number; lat: number; radiusM: number }, signal?: AbortSignal): Promise<{ ms: number }>;
 }
 
+// GeoBrix 0.6.1 has no Unity Catalog function `gbx_rst_fromfile`, so a fresh deploy has no `screen_aoi` (nor the `aoi_raster_stats` it calls). The warehouse then
+// answers with a missing-routine error, which is turned into one plain sentence (a 501) the card shows as it is. Only that error is: any other failure stays loud.
+// The check reads the error's code and the name of the routine it names. The runner keeps the first line of the message only, so the statement is not in it.
+const MISSING_ROUTINE = /UNRESOLVED_ROUTINE|ROUTINE_NOT_FOUND|FUNCTION_NOT_FOUND|\broutines?\b.*\bcannot be found/i;
+const FROMFILE_ROUTINES = /\b(screen_aoi|aoi_raster_stats|raster_values_at_points|wells_on_slope|gbx_rst_fromfile)\b/i;
+export const FROMFILE_UNAVAILABLE =
+  "Not available in GeoBrix 0.6.1: screen_aoi reads rasters through gbx_rst_fromfile, which has no Unity Catalog function. See Known limitations in the 0.6.1 release notes.";
+
+/** True when `e` is a warehouse error that a routine of the raster screening (or `gbx_rst_fromfile`) is not there. */
+export function isFromfileMissing(e: unknown): boolean {
+  const text = e instanceof Error ? e.message : String(e);
+  return MISSING_ROUTINE.test(text) && FROMFILE_ROUTINES.test(text);
+}
+
 /** The screening report: the UC function `screen_aoi`, run on a SQL warehouse. `schema` is `catalog.schema`. */
 export function dbsqlScreen(runner: SqlRunner, schema: string): ScreenEngine {
   if (!IDENT.test(schema)) throw new Error(`schema "${schema}" is not a plain name`);
@@ -184,6 +198,7 @@ export function makeEngines(deps: EnginesDeps): Engines {
           return { rows, ms: Math.round(now() - t0) };
         } catch (e) {
           if (timedOut) throw new EngineError(`the report did not finish in ${Math.round(screenTimeoutMs / 1000)} s and was cancelled`, 504);
+          if (isFromfileMissing(e)) throw new EngineError(FROMFILE_UNAVAILABLE, 501);
           throw e;
         } finally {
           clearTimeout(timer);

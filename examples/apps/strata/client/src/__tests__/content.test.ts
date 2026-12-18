@@ -319,6 +319,10 @@ describe("the diagrams match Strata's own sources and claims", () => {
     expect(src).not.toMatch(/native: true|needs no reader|reads it natively|read natively/);
     expect(src).toMatch(/file_gdb_gbx · shapefile_gbx · geojson_gbx/);
     expect(src).toContain("gbx_geoparquet_read");
+    // Auto Loader finds most of the files, not the GeoParquet roads (bronze_roads.py reads them directly), so neither the alt text nor the slide says all.
+    expect(src).toContain("picks most of them up with Auto Loader (the GeoParquet roads are read directly)");
+    expect(src).toContain(">picks up most new files as they arrive<");
+    expect(src).not.toMatch(/picks them up with Auto Loader|>picks up new files as they arrive</);
     expect(explainers["reg-formats"].lead).not.toMatch(/natively/);
     expect(explainers["reg-formats"].lead).toMatch(/GeoBrix adds the readers for FileGDB, Shapefile, GeoJSON and GeoParquet 1\.x/);
   });

@@ -4,7 +4,7 @@ import { ASSETS, compact, logBar, shownAssets } from "./registryRows";
 
 const SHOWN_COUNT = shownAssets().length;
 const TITLE = "Every format into one registry";
-const DESC = `FileGDB, Shapefile, GeoJSON and GeoParquet files sit in a volume as published, each in its own CRS. A declarative pipeline picks them up with Auto Loader, reads every one with a GeoBrix reader and cleans them with native SQL. Rows a reader rejects are quarantined in their own table. It records one row per asset in the registry table: layer, format, source CRS, row and vertex counts and what was fixed. The drawing lists ${SHOWN_COUNT} of its ${ASSETS.length} assets, with each one's row count as a bar on a log scale.`;
+const DESC = `FileGDB, Shapefile, GeoJSON and GeoParquet files sit in a volume as published, each in its own CRS. A declarative pipeline picks most of them up with Auto Loader (the GeoParquet roads are read directly), reads every one with a GeoBrix reader and cleans them with native SQL. Rows a reader rejects are quarantined in their own table. It records one row per asset in the registry table: layer, format, source CRS, row and vertex counts and what was fixed. The drawing lists ${SHOWN_COUNT} of its ${ASSETS.length} assets, with each one's row count as a bar on a log scale.`;
 
 /**
  * Strata's own sources, from the registry itself (registryRows.ts): layer, format and source CRS. Every one is read with a GeoBrix reader: Databricks
@@ -100,7 +100,7 @@ export function Registry({ reveal }: DiagramProps) {
             <circle cx="442" cy="146" r="12" fill="#ff8a73" />
             <text data-keep="1" x="442" y="151" fontSize="16.5" fontWeight="800" fill="#0f1e24" textAnchor="middle">1</text>
             <text data-keep="1" x="464" y="151" fontSize="16" fontWeight="700" fill="#f9f7f4">Auto Loader</text>
-            <text data-keep="1" x="436" y="176" fontSize="14" fill="#a7b6ba">picks up new files as they arrive</text>
+            <text data-keep="1" x="436" y="176" fontSize="14" fill="#a7b6ba">picks up most new files as they arrive</text>
             <text x="436" y="192" fontSize="13" fill="#86999f">source path, hash and version kept with every row</text>
           </g>
           <g className="node">

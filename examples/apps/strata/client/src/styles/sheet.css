@@ -132,7 +132,8 @@
 .sheet-flow dd { margin: 0; font-size: var(--fs-3); line-height: 1.38; color: var(--text); }
 
 /* The functions a step or a component calls: a chip each, on its side of the line, linking to its docs page. */
-.sheet-fns { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 12px 0 0; }
+/* Its own room above and below, whatever follows it (the facts, the code, the swap button): a block that sets only its top margin sits flush on the next one. */
+.sheet-fns { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 12px 0 14px; }
 .fns-label { font-size: var(--fs-2); font-weight: 700; color: var(--text-muted); margin-right: 4px; }
 .fn-chip { --side: var(--border-strong); display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; min-height: 24px; border-radius: 999px; border: 1px solid var(--side); background: transparent; color: var(--text); font: 600 var(--fs-2) var(--mono); text-decoration: none; }
 .fn-chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--side); }
@@ -150,8 +151,10 @@
 .sheet-card[data-overview] .sheet-flow > div { grid-template-columns: 7.2em 1fr; gap: 10px; padding: 4px 10px; }
 .sheet-card[data-overview] .sheet-flow dt { font-size: 13px; }
 .sheet-card[data-overview] .sheet-flow dd { font-size: 14px; line-height: 1.25; }
-.sheet-card[data-overview] .sheet-fns { margin: 10px 0 0; }
+.sheet-card[data-overview] .sheet-fns { margin: 10px 0; }
 .sheet-card[data-overview] .sheet-facts { margin: 10px 0 0; gap: 6px; }
+/* The functions already leave their room below: the facts under them add none. */
+.sheet-card[data-overview] .sheet-fns + .sheet-facts { margin-top: 0; }
 .sheet-card[data-overview] .fact { padding: 5px 10px; }
 .sheet-card[data-overview] .fact b { font-size: 16px; }
 .sheet-card[data-overview] .fact span { font-size: 13px; }
@@ -167,7 +170,7 @@
 .fn-more { font: 600 var(--fs-2) var(--mono); color: var(--accent-text); background: none; border: 1px dashed var(--accent-text); border-radius: 999px; padding: 0 10px; min-height: 22px; cursor: pointer; }
 @media (max-height: 800px) {
   .fn-chip { min-height: 20px; padding: 0 8px; font-size: 12px; }
-  .sheet-fns { margin-top: 6px; gap: 4px 6px; }
+  .sheet-fns { margin: 6px 0 8px; gap: 4px 6px; }
 }
 .sheet-card[data-overview].no-code .sheet-facts { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
 .sheet-card[data-overview] .sheet-facts, .sheet-card.no-code .sheet-facts { align-items: start; }

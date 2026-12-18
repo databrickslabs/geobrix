@@ -17,15 +17,15 @@ import org.apache.spark.sql.functions._
 val areaDf = spark.sql("SELECT gbx_bng_cellarea('TQ3080') as area")
 areaDf.show()
 
-// Create BNG cells from points (point as WKT; GeoBrix does not accept st_point)
+// Create BNG cells from points (point as WKT in EPSG:27700, easting and northing in metres)
 val pointsDf = Seq(
-  (51.5074, -0.1278)
-).toDF("lat", "lon")
+  (530000.0, 180000.0)
+).toDF("easting", "northing")
 
 val bngCells = pointsDf.select(
-  col("lat"),
-  col("lon"),
-  expr("gbx_bng_pointascell(concat('POINT(', cast(lon as string), ' ', cast(lat as string), ')'), 1000)").alias("bng_cell")
+  col("easting"),
+  col("northing"),
+  expr("gbx_bng_pointascell(concat('POINT(', cast(easting as string), ' ', cast(northing as string), ')'), '1km')").alias("bng_cell")
 )
 
 bngCells.show()"""
@@ -37,10 +37,10 @@ bngCells.show()"""
 |1.0        |
 +-----------+
 
-+-------+-------+----------+
-|lat    |lon    |bng_cell  |
-+-------+-------+----------+
-|51.5074|-0.1278|TQ 30 80  |
-+-------+-------+----------+"""
++--------+--------+--------+
+|easting |northing|bng_cell|
++--------+--------+--------+
+|530000.0|180000.0|TQ3080  |
++--------+--------+--------+"""
 
 }

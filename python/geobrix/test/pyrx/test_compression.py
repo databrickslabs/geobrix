@@ -747,3 +747,33 @@ def test_drop_ycbcr_unless_jpeg_keeps_the_key_only_for_a_jpeg_codec():
         assert kept["photometric"] == "YCbCr"
     rgb = {"photometric": "rgb", "compress": "zstd"}
     assert C.drop_ycbcr(rgb, unless_jpeg=True) == rgb
+
+
+def test_a_vrt_source_loses_its_block_layout_and_a_file_keeps_it():
+    """A VRT's blocks are its cache unit: GDAL gives a VRT 100 rows high a block 100 rows high, which a GTiff refuses."""
+    prof = {
+        "driver": "VRT",
+        "width": 200,
+        "height": 100,
+        "tiled": True,
+        "blockxsize": 128,
+        "blockysize": 100,
+        "dtype": "float32",
+    }
+    assert C.source_profile(prof) == {
+        "driver": "VRT",
+        "width": 200,
+        "height": 100,
+        "dtype": "float32",
+    }
+    as_gtiff = {**prof, "driver": "GTiff"}
+    assert C.source_profile(as_gtiff, source_driver="VRT") == {
+        "driver": "GTiff",
+        "width": 200,
+        "height": 100,
+        "dtype": "float32",
+    }
+    assert (
+        C.source_profile(as_gtiff) == as_gtiff
+        and C.source_profile(as_gtiff, source_driver="GTiff") == as_gtiff
+    )

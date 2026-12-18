@@ -10,6 +10,44 @@ The single notebook moves from raw xView TGZ archives → a raster table loaded 
 
 ---
 
+<!-- BEGIN GENERATED what-this-shows -->
+## What this shows
+
+### Capabilities
+
+- [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](https://databrickslabs.github.io/geobrix/docs/api/vizx): 6 Python helpers.
+- [Raster tiles, large rasters, virtual tiles and raster I/O helpers](https://databrickslabs.github.io/geobrix/docs/api/tile-structure): 2 functions.
+- [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](https://databrickslabs.github.io/geobrix/docs/readers/overview): 1 format.
+- [Process rasters in SQL and Python: clip, resample, reproject, filter and combine](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 1 function.
+- [Raster statistics, sampling and zonal statistics](https://databrickslabs.github.io/geobrix/docs/api/raster-sampling): 1 function.
+
+### Functions called
+
+4 functions, by SQL name. The Python API drops the `gbx_` prefix.
+
+`gbx_rst_boundingbox`, `gbx_rst_clip`, `gbx_rst_srid`, `gbx_rst_summary`
+
+Python helpers: `vizx.as_gdf`, `vizx.plot_file`, `vizx.plot_interactive`, `vizx.plot_raster`, `vizx.raster_layer`, `vizx.vector_layer`.
+
+### Formats
+
+[`gtiff_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/geotiff)
+
+### Compute and products
+
+- Compute: Serverless environment 6, with no JAR.
+- Products: Unity Catalog
+
+### How to run
+
+1. Import `Clipping - xView.ipynb` into a Databricks workspace.
+2. Set `catalog_name` and `schema_name` at the top, and create the Volume `data`.
+3. Paste your xView download links into the `train_url` and `labels_url` cells.
+4. Run all cells.
+
+Tested with GeoBrix 0.6.0.
+<!-- END GENERATED what-this-shows -->
+
 ## Files
 
 | File | Purpose |
@@ -62,7 +100,7 @@ gtiff writer (nameCol)
 ## Gotchas
 
 - **xView is session-signed**: download links from `challenge.xviewdataset.org` are time-limited. If `download_extract` hangs or returns tiny files, regenerate your links and re-run — the helper cleans `/tmp` on each run, so it is safe to retry.
-- **Pass `[E]WKT` strings or `[E]WKB` bytes — not native geometry columns**: `rst_clip` expects a `String`/`Binary` column. Do **not** pass `st_geomfromtext(...)` / `st_geomfromwkb(...)` / DBR geometry or geography types directly. Serialize with `st_asewkt` (preferred — carries SRID) or `st_aswkb` / `st_asewkb` first.
+- **`rst_clip` takes `[E]WKT` strings, `[E]WKB` bytes or a native geometry**: a `GEOMETRY` column (`st_geomfromtext(...)`, `st_geomfromwkb(...)`) carries its SRID, and a `GEOGRAPHY` is read as SRID 4326. The notebook serializes with `st_asewkt` (preferred — carries SRID).
 - **Prefer EWKT/EWKB for `rst_clip` (SRID handling)**: **EWKT/EWKB is the recommended input** because the SRID travels with the geometry, so `rst_clip` reprojects the cutline to the raster CRS automatically when they differ. Plain **WKT**/**WKB** (no SRID) is assumed to already be in the raster's CRS and is **not reprojected** — silently wrong if it isn't. xView imagery is EPSG:4326, and `st_asewkt(st_geomfromgeojson(...))` emits `SRID=4326;...`, so the two match for this dataset — but EWKT keeps the pipeline correct when sources differ.
 - **`gtiff` writer enforces an exact `(source, tile)` schema**: to control output filenames, set `nameCol` and put the desired basename in `source` (the writer emits `<source>.tif`). Drop any extra columns down to exactly `source` + `tile` before `.save(...)` — extras or a missing column both fail.
 - **Filter before clipping for demo runs**: `xview_object` contains hundreds of thousands of features across 60+ classes. The notebook filters to `type_name = 'Yacht'` (type_id=50) before the join + clip so the demo finishes quickly. Remove the filter for a full materialization.

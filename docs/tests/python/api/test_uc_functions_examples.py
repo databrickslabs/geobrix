@@ -44,6 +44,41 @@ def test_the_install_preview_is_one_create_per_function_plus_default_wrappers():
     assert any("GEOMETRY(ANY)" in s for s in statements)
 
 
+def test_the_genie_surface_preview_is_seven_creates_bound_to_the_source():
+    statements = ex.preview_genie_surface()
+    assert len(statements) == 7
+    assert all(s.startswith("CREATE OR REPLACE FUNCTION `main`.`rasters`.") for s in statements)
+    assert all("`main`.`rasters`.`scenes`" in s for s in statements)
+    names = {re.search(r"FUNCTION `main`.`rasters`.(\w+)\(", s).group(1) for s in statements}
+    assert names == {
+        "raster_metadata",
+        "raster_stats",
+        "raster_index_stats",
+        "raster_terrain_stats",
+        "raster_histogram",
+        "raster_change",
+        "raster_zonal",
+    }
+    assert any("`main`.`geobrix_uc`.gbx_rst_fromfile(" in s for s in statements)
+
+
+def test_the_genie_surface_call_on_the_page_runs_with_its_arguments(monkeypatch):
+    """The page shows the real call, which needs a workspace: run the same text with the call turned into a dry run."""
+    from databricks.labs.gbx.uc import genie_surface
+
+    real = genie_surface.genie_surface
+    expected = ex.preview_genie_surface()
+    got = []
+
+    def as_dry_run(spark, **kw):
+        got.extend(real(None, dry_run=True, **kw))
+        return got
+
+    monkeypatch.setattr(genie_surface, "genie_surface", as_dry_run)
+    exec(ex.GENIE_SURFACE_PYTHON, {"spark": object()})
+    assert got == expected
+
+
 def test_every_function_carries_a_version_comment():
     statements = ex.preview_install()
     assert all(f"COMMENT 'geobrix {VERSION}: " in s for s in statements)
@@ -248,6 +283,15 @@ def test_the_triangulate_example_passes_geometry_arrays_to_a_table_function():
     assert man.functions[name].min_args <= len(_split_args(args)) <= len(man.functions[name].params)
     assert man.functions[name].kind == "generator" and "LATERAL" in ex.UC_VECTOR_TRIANGULATE_SQL
     assert "CAST(geom AS GEOMETRY(ANY))" in ex.UC_VECTOR_TRIANGULATE_SQL and "ARRAY<GEOMETRY(ANY)>" in args
+
+
+def test_the_subdivide_example_passes_ewkb_to_a_table_function():
+    man = manifest.load()
+    name = "gbx_st_subdivide"
+    args = ex.UC_VECTOR_SUBDIVIDE_SQL.split(f"main.geobrix.{name}(", 1)[1].rsplit(") AS s", 1)[0]
+    assert man.functions[name].min_args <= len(_split_args(args)) <= len(man.functions[name].params)
+    assert man.functions[name].kind == "generator" and "LATERAL" in ex.UC_VECTOR_SUBDIVIDE_SQL
+    assert "st_asewkb(f.geom)" in args and "st_geomfromewkb(s.geom)" in ex.UC_VECTOR_SUBDIVIDE_SQL
 
 
 def test_the_terrain_example_has_a_valid_argument_count_and_geometry_arrays():
@@ -638,3 +682,25 @@ def test_the_on_the_fly_read_runs_in_a_session(spark):
         with rasterio.open(r["path"]) as ds:
             want = [ds.read(b, masked=True).mean() for b in range(1, ds.count + 1)]
         assert r["band_means"] is not None and np.allclose(r["band_means"], [float(w) for w in want], rtol=1e-6)
+
+
+@pytest.mark.filterwarnings("ignore::rasterio.errors.NotGeoreferencedWarning")  # the file that cannot place a window is the point
+def test_screening_keeps_a_file_that_cannot_place_a_window_out_of_the_uc_call(spark, tmp_path):
+    import rasterio
+    from shapely.geometry import box
+
+    from databricks.labs.gbx import manager as gbx_manager
+
+    from ._fixtures import single_band_path
+
+    gbx_manager.register_family(spark, ("gbx_rst_",), level="L3")
+    good_path = str(single_band_path())
+    with rasterio.open(good_path) as d:
+        window = box(*d.bounds).buffer(-200).wkt  # inside the raster, in its own CRS
+        crs = str(d.crs)
+    bad = tmp_path / "no_geotransform.tif"
+    with rasterio.open(bad, "w", driver="GTiff", height=50, width=50, count=1, dtype="uint8") as d:
+        d.write(rasterio.open(good_path).read(1)[:50, :50].astype("uint8"), 1)
+    keep, quarantined = ex.screen_files(spark, [good_path, str(bad)], window, crs)
+    assert keep == [good_path]
+    assert list(quarantined) == [str(bad)] and "no geotransform" in quarantined[str(bad)] and "Fix:" in quarantined[str(bad)]

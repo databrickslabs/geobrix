@@ -23,7 +23,10 @@ from databricks.labs.gbx import _pyspark  # noqa: F401
 
 # isort: split
 
+import inspect
 import os
+import re
+import time
 from datetime import datetime
 from typing import Callable, List, Optional, Sequence, Tuple
 
@@ -35,6 +38,8 @@ from pyspark.sql.types import (
     StructType,
     TimestampType,
 )
+
+from databricks.labs.gbx import progress
 
 RESULT_SCHEMA = StructType(
     [
@@ -59,8 +64,8 @@ _DISCOVER_SCHEMA = StructType(
 def _norm_temporal(temporal):
     """Normalize a temporal window to the (start, end) tuple earthaccess/CMR wants.
 
-    Callers may pass the STAC-style slash string ``"start/end"`` (as the vapor-eyes
-    notebooks do, sharing one ``DATE_WINDOW`` across STAC and Earthdata searches);
+    Callers may pass the STAC-style slash string ``"start/end"`` (one
+    ``DATE_WINDOW`` shared across STAC and Earthdata searches);
     earthaccess expects a 2-tuple and mis-parses a single slash string into an
     out-of-range tz offset. A tuple/list passes through; ``None`` stays ``None``.
     """
@@ -72,6 +77,130 @@ def _norm_temporal(temporal):
     return tuple(temporal)
 
 
+EULA_FIX = (
+    "Fix: the Earthdata user must approve the data provider's application at "
+    "https://urs.earthdata.nasa.gov/profile (Applications > Authorized Apps), "
+    "e.g. 'NASA GESDISC DATA ARCHIVE' for GES DISC; then re-run (valid files "
+    "are kept)."
+)
+
+
+class EarthdataAuthorizationError(RuntimeError):
+    """The Earthdata user has not authorised the data provider (EULA not accepted).
+
+    Not a per-file failure: every download from that provider will fail the same
+    way, so the client raises instead of recording invalid rows.
+    """
+
+
+_EULA_WORD = re.compile(r"\beula\b", re.IGNORECASE)
+_EULA_CLASS = re.compile(r"\bEulaNotAccepted\b")
+_URL = re.compile(r"\S+://\S+")
+# An explicit status phrase ("status code: 403", "HTTP 403", "403 Forbidden"),
+# never a bare number.
+_AUTH_STATUS = re.compile(
+    r"\b(?:status(?:\s+code)?|http|error|code)\b[:=\s]*40[13]\b"
+    r"|\b40[13]\s+(?:forbidden|unauthori[sz]ed|client\s+error)",
+    re.IGNORECASE,
+)
+
+
+def _http_status(exc: BaseException) -> Optional[int]:
+    """Status code from the exception's ``response`` (requests-style), else None."""
+    code = getattr(getattr(exc, "response", None), "status_code", None)
+    return code if isinstance(code, int) else None
+
+
+_SERVER_ERROR_TEXT = re.compile(r"\b5\d\d\s+server\s+error", re.IGNORECASE)
+_CMR_ATTEMPTS = 4
+_CMR_BACKOFF_S = 2.0
+_sleep = time.sleep  # tests replace this to skip the waits
+
+
+def _chain(exc: BaseException):
+    """``exc`` and its ``__cause__`` / ``__context__`` chain, each error once."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        yield exc
+        exc = exc.__cause__ or exc.__context__
+
+
+def _connection_types() -> tuple:
+    """The errors of a dropped or timed-out connection: the builtins, and requests' own (which are not subclasses)."""
+    try:
+        import requests
+    except ImportError:
+        return (ConnectionError, TimeoutError)
+    ex = requests.exceptions
+    return (
+        ConnectionError,
+        TimeoutError,
+        ex.ConnectionError,
+        ex.Timeout,
+        ex.ChunkedEncodingError,
+    )
+
+
+def _is_transient(exc: BaseException) -> bool:
+    """A CMR failure worth another try: a 5xx, or a dropped or timed-out connection.
+
+    earthaccess raises ``RuntimeError(response.text) from <requests.HTTPError>``, so the status is on the cause, not
+    on the error raised: the whole cause/context chain is read. A status anywhere in it decides (5xx retries, 4xx never
+    does); without one a connection-level error retries, and so does a message that names a 5xx server error.
+    Anything else, a bad argument for instance, is not retried.
+    """
+    chain = list(_chain(exc))
+    for e in chain:
+        status = _http_status(e)
+        if status is not None:
+            return status >= 500
+    if any(isinstance(e, _connection_types()) for e in chain):
+        return True
+    return any(_SERVER_ERROR_TEXT.search(_URL.sub(" ", str(e))) for e in chain)
+
+
+def _is_eula_failure(exc: BaseException) -> bool:
+    """True when ``exc`` or anything in its cause/context chain is a EULA refusal.
+
+    Matches (a) earthaccess's ``EulaNotAccepted`` by type name anywhere in the MRO,
+    or by name inside a wrapping error's message; or (b) for earthaccess releases
+    without that class, an HTTP 401/403 whose text mentions the word "EULA". The
+    status comes from the exception's ``response`` when present, else from the
+    message with URLs stripped (so a URL containing "eula" or "403" never counts);
+    a 500 is not a match unless the message names ``EulaNotAccepted``.
+
+    A message that names ``EulaNotAccepted`` matches without any status: earthaccess
+    raises that class only on a 401/403 refusal, so the name alone is conclusive.
+    """
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if any(c.__name__ == "EulaNotAccepted" for c in type(exc).__mro__):
+            return True
+        text = _URL.sub(" ", str(exc))
+        if _EULA_CLASS.search(text):
+            return True
+        if _EULA_WORD.search(text):
+            status = _http_status(exc)
+            if status in (401, 403) or (
+                status is None and _AUTH_STATUS.search(text) is not None
+            ):
+                return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+def _accepts_kwarg(fn, name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in params or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
 class EarthdataClient:
     def __init__(self, _earthaccess=None):
         self._earthaccess = _earthaccess
@@ -79,6 +208,10 @@ class EarthdataClient:
     def _ea(self):
         if self._earthaccess is not None:
             return self._earthaccess
+        # tqdm reads TQDM_DISABLE once at import: set it BEFORE earthaccess pulls
+        # tqdm in (the only switch on releases without show_progress). A
+        # user-set value wins.
+        os.environ.setdefault("TQDM_DISABLE", "1")
         try:
             import earthaccess
         except ImportError as exc:
@@ -92,6 +225,21 @@ class EarthdataClient:
     def login(self) -> None:
         # strategy="environment" reads EARTHDATA_TOKEN (Databricks secret -> env).
         self._ea().login(strategy="environment")
+
+    @staticmethod
+    def _cmr_search(ea, kwargs) -> list:
+        """``ea.search_data(**kwargs)``, retried on a 5xx or a dropped connection.
+
+        Waits 2 s, 4 s, 8 s between four tries; a 4xx or any other error is raised at once.
+        """
+        for attempt in range(1, _CMR_ATTEMPTS + 1):
+            try:
+                return list(ea.search_data(**kwargs))
+            except Exception as exc:
+                if attempt == _CMR_ATTEMPTS or not _is_transient(exc):
+                    raise
+                _sleep(_CMR_BACKOFF_S * 2 ** (attempt - 1))
+        raise AssertionError("unreachable")  # pragma: no cover
 
     def _search_rows(
         self,
@@ -113,7 +261,7 @@ class EarthdataClient:
             )
             if temporal is not None:
                 _kwargs["temporal"] = temporal
-            for g in ea.search_data(**_kwargs):
+            for g in self._cmr_search(ea, _kwargs):
                 for url in g.data_links(access="external"):
                     asset = asset_fn(url)
                     if asset is None:
@@ -145,18 +293,22 @@ class EarthdataClient:
         validate_fn: Callable[[str, str], bool],
         force: bool = False,
         spark=None,
+        label: str = "Earthdata",
     ):
         """Fetch each (item_id, asset_name, href) row to out_dir, validate, and
         return the 6-column result frame. ``rows`` is a DataFrame (with those
-        columns) or a list of tuples."""
+        columns) or a list of tuples. Prints ``... <label>: file i of n (<name>)``
+        for each file it downloads, with a heartbeat and the size at the end."""
         from pyspark.sql import SparkSession
 
         spark = spark or SparkSession.getActiveSession()
         ea = self._ea()
         # earthaccess renders a tqdm/ipywidgets progress bar per file; in a
-        # Databricks notebook that surfaces as a stack of "Loading the widget is
-        # taking longer than expected" placeholders. Force tqdm to no-op.
-        os.environ["TQDM_DISABLE"] = "1"
+        # notebook that floods the output. Newer earthaccess takes show_progress;
+        # older ones rely on TQDM_DISABLE, which _ea() sets before the import.
+        dl_kwargs = {"local_path": out_dir}
+        if _accepts_kwarg(ea.download, "show_progress"):
+            dl_kwargs["show_progress"] = False
         if hasattr(rows, "collect"):
             rows = [
                 (r["item_id"], r["asset_name"], r["href"])
@@ -164,7 +316,8 @@ class EarthdataClient:
             ]
         os.makedirs(out_dir, exist_ok=True)
         results = []
-        for item_id, asset, href in rows:
+        rows = list(rows)
+        for i, (item_id, asset, href) in enumerate(rows, start=1):
             dest = os.path.join(out_dir, os.path.basename(href))
             if not force and os.path.exists(dest) and validate_fn(dest, asset):
                 results.append(
@@ -176,12 +329,25 @@ class EarthdataClient:
             # DataGranule objects — a custom adapter raises DispatchError. Honor the
             # returned path; fall back to the basename in out_dir.
             got = None
-            try:
-                ret = ea.download([href], local_path=out_dir)
-                if ret:
-                    got = str(ret[0])
-            except Exception:
-                got = None
+            name = os.path.basename(href)
+            with progress.step(f"{label}: file {i} of {len(rows)} ({name})") as st:
+                try:
+                    ret = ea.download([href], **dl_kwargs)
+                    if ret:
+                        got = str(ret[0])
+                except Exception as exc:
+                    if _is_eula_failure(exc):
+                        raise EarthdataAuthorizationError(
+                            f"Earthdata download refused for {href}: the user has not "
+                            f"accepted the data provider's EULA ({exc}). {EULA_FIX}"
+                        ) from exc
+                    got = None
+                got_path = got if (got and os.path.exists(got)) else dest
+                st.note(
+                    f"{os.path.getsize(got_path) / 1e6:.1f} MB"
+                    if os.path.exists(got_path)
+                    else "not fetched"
+                )
             cand = got if (got and os.path.exists(got)) else dest
             if os.path.exists(cand) and validate_fn(cand, asset):
                 results.append(

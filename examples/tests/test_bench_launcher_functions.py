@@ -68,9 +68,29 @@ def test_the_preflight_refuses_a_spec_without_the_wheel_a_wrong_family_and_a_sta
     assert "no local build" in _preflight.check_wheel(None, sha, WHEEL)[0]
 
 
+def test_a_local_build_named_by_the_caller_replaces_the_dist_lookup(tmp_path):
+    """An A/B of two builds stages a wheel that was built in another tree: --local-wheel names that build."""
+
+    class Files:
+        @staticmethod
+        def download(path):
+            return types.SimpleNamespace(contents=io.BytesIO(b"the old build"))
+
+    w = types.SimpleNamespace(files=Files)
+    (tmp_path / "dist" / "env6").mkdir(parents=True)
+    (tmp_path / "dist" / "env6" / "geobrix-0.6.0+env6-py3-none-any.whl").write_bytes(b"this tree's build")
+    other = tmp_path / "other.whl"
+    other.write_bytes(b"the old build")
+    assert "not the local build" in _preflight.wheel_problems(w, WHEEL, tmp_path)[0]  # dist/ holds another build
+    assert _preflight.wheel_problems(w, WHEEL, tmp_path, local_build=other) == []
+    other.write_bytes(b"a third build")
+    assert "not the local build" in _preflight.wheel_problems(w, WHEEL, tmp_path, local_build=other)[0]
+    assert "no local build" in _preflight.wheel_problems(w, WHEEL, tmp_path, local_build=tmp_path / "gone.whl")[0]
+
+
 def test_a_plain_staged_wheel_is_checked_when_dist_has_it_and_skipped_with_a_reason_when_not(tmp_path, capsys):
     """A wheel without +env<N> has no env family to look up: it is not a launch failure by itself."""
-    plain = "/Volumes/c/s/v/geobrix-0.6.0-py3-none-any.whl"
+    plain = "/Volumes/c/s/v/geobrix-0.6.1-py3-none-any.whl"
 
     class Files:
         @staticmethod
@@ -81,7 +101,7 @@ def test_a_plain_staged_wheel_is_checked_when_dist_has_it_and_skipped_with_a_rea
     assert _preflight.wheel_problems(w, plain, tmp_path) == []  # nothing in dist/: skipped, and says why
     assert "no +env<N> in the name" in capsys.readouterr().out
     (tmp_path / "dist").mkdir()
-    built = tmp_path / "dist" / "geobrix-0.6.0-py3-none-any.whl"
+    built = tmp_path / "dist" / "geobrix-0.6.1-py3-none-any.whl"
     built.write_bytes(b"the build")
     assert _preflight.wheel_problems(w, plain, tmp_path) == []  # in dist/: the bytes are compared
     built.write_bytes(b"another build")

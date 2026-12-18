@@ -6,7 +6,7 @@ Two free-form diagrams for docs/docs/installation.mdx and its sub-page:
     installation-paths  the three install paths, picked by compute + level
     installation-dcs    GeoBrix container image -> dedicated cluster -> levels
 
-Reuses the eo-series / vapor-eyes / genie-map primitive library (card, stripe,
+Reuses the eo-series / diagram_kit primitive library (card, stripe,
 chip, node, arrow, header/footer helpers), so these sit visually alongside the
 other GeoBrix diagrams — same palette, same fonts, same background.
 
@@ -42,8 +42,7 @@ def _load(name, filename):
 
 
 eo = _load("eo_series", "eo-series.py")
-ve = _load("vapor_eyes_gen", "vapor-eyes.py")
-gm = _load("genie_map_gen", "genie-map.py")
+ve = gm = _load("diagram_kit", "diagram_kit.py")
 
 # Shared primitives / constants
 text, chip, esc, mono = eo.text, eo.chip, eo.esc, eo.mono
@@ -54,7 +53,7 @@ C_INK, C_MUTED, C_MUTED_2, C_MUTED_3, C_BORDER = (
 )
 CANVAS_W, CANVAS_H, PAD = eo.CANVAS_W, eo.CANVAS_H, eo.PAD
 
-# vapor-eyes accent progression (blue -> orange -> teal -> violet -> rose)
+# diagram_kit accent progression (blue -> orange -> teal -> violet -> rose)
 THEMES = ve.THEMES
 BLUE, ORANGE, TEAL, VIOLET, ROSE = (THEMES[i] for i in (1, 2, 3, 4, 5))
 

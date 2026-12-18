@@ -19,6 +19,17 @@ VERIFY_PYTHON = '''from databricks.labs.gbx import register
 register(spark, target="uc", catalog="main", schema="geobrix")
 '''
 
+# Generate the seven Genie functions over one table of rasters, as a user runs it from an env 6 notebook or job.
+GENIE_SURFACE_PYTHON = '''from databricks.labs.gbx.uc import genie_surface
+
+genie_surface.genie_surface(
+    spark,
+    source="main.rasters.scenes",
+    schema="main.rasters",
+    uc_schema="main.geobrix_uc",
+)
+'''
+
 # Opt in to unqualified names. GeoBrix never runs SET PATH for you.
 SET_PATH_SQL = (
     "SET PATH = `main`.`geobrix`, system.session, system.builtin, system.ai, CURRENT_SCHEMA"
@@ -110,6 +121,11 @@ FROM rasters AS r,
 UC_VECTOR_TRIANGULATE_SQL = """SELECT t.triangle
 FROM (SELECT collect_list(CAST(geom AS GEOMETRY(ANY))) AS pts FROM spot_heights) AS s,
      LATERAL main.geobrix.gbx_st_triangulate(s.pts, CAST(NULL AS ARRAY<GEOMETRY(ANY)>), 0.0, 0.0, 'NONENCROACHING') AS t"""
+
+# A GEOMETRY column goes in as EWKB, which keeps the SRID. Each part comes out as EWKB; wrap it to get a GEOMETRY.
+UC_VECTOR_SUBDIVIDE_SQL = """SELECT f.geo_id, s.part, st_geomfromewkb(s.geom) AS geom
+FROM features AS f,
+     LATERAL main.geobrix.gbx_st_subdivide(st_asewkb(f.geom), 256) AS s"""
 
 # The points of a terrain are collected as GEOMETRY values; the Z of each point is kept.
 UC_RASTER_DTM_SQL = """SELECT main.geobrix.gbx_rst_dtmfromgeoms(
@@ -243,6 +259,20 @@ def preview_install():
         "main",
         "geobrix",
         "/Volumes/main/geobrix/artifacts/env6",
+        dry_run=True,
+    )
+    return statements
+
+
+def preview_genie_surface():
+    """Return the statements genie_surface would run, without running them: no session and no table is read."""
+    from databricks.labs.gbx.uc import genie_surface
+
+    statements = genie_surface.genie_surface(
+        None,
+        source="main.rasters.scenes",
+        schema="main.rasters",
+        uc_schema="main.geobrix_uc",
         dry_run=True,
     )
     return statements
@@ -528,3 +558,27 @@ def read_on_the_fly(spark):
     # gbx_rst_fromfile takes the FILE value of each row directly.
     band_means = files.selectExpr("path", "gbx_rst_avg(gbx_rst_fromfile(file, 'GTiff')) AS band_means")
     return band_means
+
+
+def screen_files(spark, paths, window_wkt, window_crs=None):
+    """Keep one file that cannot place a window from failing a Unity Catalog query.
+
+    A session turns such a file (no geotransform, or no CRS) into an error tile, one row, with its reason in
+    `metadata['last_error']`. Unity Catalog has no error tile and raises. So read each file's window in a session first, keep the paths
+    whose tile has pixels, and give the quarantined ones their reason. Run the Unity Catalog call over the kept paths.
+    """
+    from pyspark.sql import functions as f
+
+    from databricks.labs.gbx.rasterx import functions as rx
+
+    files = spark.createDataFrame([(p,) for p in paths], ["path"])
+    tiles = files.select("path", rx.rst_fromfile(f.col("path"), None, f.lit(window_wkt), window_crs).alias("tile"))
+    good = [r.path for r in tiles.where(f.col("tile.raster").isNotNull()).select("path").collect()]
+    quarantined = {
+        r.path: r.why
+        for r in tiles.where(f.col("tile.raster").isNull())
+        .select("path", f.col("tile.metadata")["last_error"].alias("why"))
+        .where(f.col("why").isNotNull())
+        .collect()
+    }
+    return good, quarantined

@@ -16,7 +16,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Iterable, Mapping, Optional, Tuple
+from typing import Any, Iterable, List, Mapping, Optional, Tuple
 
 SCHEMA_VERSION = 2
 
@@ -26,11 +26,30 @@ SCHEMA_VERSION = 2
 # `dispatch` (L1) names how the SQL wrapper of a tile function splits the tiles between the JVM and light: absent, a virtual
 # tile goes to light and a NULL or error tile gives NULL (or itself); `"bytes_to_jvm"`, only a tile with bytes goes to the
 # JVM and light answers every other tile, NULL and error tiles included (see manager/sqlwrap.bytes_dispatch).
+# `native_companion` (L1) is the Catalyst companion a `geometry="native"` session installs in place of `companion`: the same SQL name
+# and arity, a different expression (a `gbx_rst_boundingbox` that writes EWKB with the raster's SRID, where `companion` writes plain
+# WKB). The flag lives in the expression, so one cluster serves a wkb and a native session at once. It is installed only where a
+# native session forces the JVM level; the default level of a native session is the Python one.
+# `native_serves` (L1) is the SQL condition (helpers of the row's L0 `sql_helpers` or its L1 `native_helpers` (the same shape), called as
+# `{q}gbx__<x>(...)`; the manifest gate (`scripts/manifest/check_surfaces.py`) refuses an undeclared helper, a name that is no parameter, unbalanced brackets and a fragment that is no
+# boolean expression) under which the native
+# JVM form answers; every other row goes to the row's Python level, which keeps the answers of the two levels the same (the CRS rule of
+# `gbx_st_transformcrs`: the JVM writes plain WKB for a target with no integer authority code, where the Python level refuses it).
 # `engine` marks a light (L3) level that runs the row's `gdal` block on the GDAL spec engine where that engine can
 # serve, and its own implementation (the other keys) elsewhere. The engine has no JVM level (L1).
 LEVEL_KEYS = {
-    "L0": frozenset({"sql", "sql_helpers"}),
-    "L1": frozenset({"companion", "needs_gdal", "session_returns", "dispatch"}),
+    "L0": frozenset({"sql", "sql_helpers", "modes"}),
+    "L1": frozenset(
+        {
+            "companion",
+            "native_companion",
+            "native_serves",
+            "native_helpers",
+            "needs_gdal",
+            "session_returns",
+            "dispatch",
+        }
+    ),
     "L3": frozenset(
         {
             "register",
@@ -78,6 +97,15 @@ LEVEL_KEYS = {
 # the session (which inlines its helpers). A helper is {"name": "gbx__<x>", "params": [[name, type], ...], "returns": type,
 # "sql": body, "summary": text (optional)}. `stub` (an L4 spec with no other key) is the Fix text of a function that has no
 # UC form: `gbx.uc.install(..., stubs=True)` makes it a SQL function that raises, and the row has no UC level otherwise.
+# `modes` (L0) lists the geometry modes (`GEOMETRY_MODES`: "wkb", "native") the kernel serves; absent, it serves both. A kernel
+# that calls the built-in `st_*` functions takes a native GEOMETRY, so it says `["native"]`: the manager skips it in
+# `wkb` mode, and it is created with GEOMETRY parameters (and a GEOMETRY result where the row returns a geometry).
+# `{l3}` (L0 body) is the session's private Python function of the same row (`gbx__l3_<x>`, registered with the kernel): the
+# kernel's route for the arguments it cannot serve (`CASE WHEN <served> THEN <built-in> ELSE {l3}(IF(<served>, NULL, g), ...)`;
+# the NULL keeps the Python function from working a row the built-in served: Spark runs a Python UDF of a CASE on every row).
+# A body with `{l3}` is not a Unity Catalog body (UC has no such function): L4 `sql` is never "L0" beside it.
+L3_TOKEN = "{l3}"
+L0_MODES = ("wkb", "native")
 # Keys every spec of that level must carry.
 LEVEL_REQUIRED = {
     "L0": frozenset({"sql"}),
@@ -124,6 +152,7 @@ GDAL_ARG_KEYS = frozenset(
         "formulas",
         "and",
         "when_empty",
+        "skip_when",
     }
 )
 GDAL_IN_KINDS = frozenset({"raster", "rasters", "text"})
@@ -197,6 +226,7 @@ PACKAGE_OF_PREFIX = {
     "h3": "gridx.h3",
     "st": "vectorx",
     "pmtiles": "pmtiles",
+    "tile": "tiles",
     "drivers": "drivers",
 }
 # How the Python API reads a bare str for a parameter: a column name, or a literal (a CRS, a unit, a mode).
@@ -234,6 +264,29 @@ class Param:
     # The Python API takes this parameter as a Python str only and refuses a Column (SQL is unchanged): the source of
     # code that runs in the session, which a caller writes as a literal rather than reads from a column.
     str_only: bool = False
+    # The parameter holds geometries whose type the signature cannot tell: an ``ARRAY<BINARY>`` of WKB members, or the
+    # geometry field inside an array of structs. Set in the manifest row; a parameter typed BINARY and STRING, an array
+    # of those, or GEOMETRY is a geometry without it.
+    geometry: bool = False
+    # The struct fields (of this parameter's struct, or of each struct of its array) that hold a geometry as BINARY, such as the `chip`
+    # of a BNG chip. A native session passes a GEOMETRY there; the JVM takes bytes, so the builder of its native JVM form
+    # rebuilds the chip and hands the JVM `st_asewkb(<field>)`. The gate checks that each name is a binary field of the declared type.
+    geometry_fields: Tuple[str, ...] = ()
+
+    @property
+    def is_geometry(self) -> bool:
+        """True for a geometry input: a parameter that takes WKB / EWKB (BINARY) and WKT / EWKT (STRING) text, or an
+        array of them, or declares GEOMETRY, or the manifest marks (``geometry``). It is also where a native GEOMETRY /
+        GEOGRAPHY value is accepted: such a parameter registers without a declared input type.
+        """
+        kinds = {t.upper() for t in self.session}
+        return (
+            self.geometry
+            or {"BINARY", "STRING"} <= kinds
+            or {"ARRAY<BINARY>", "ARRAY<STRING>"} <= kinds
+            or "GEOMETRY" in kinds
+            or "GEOMETRY" in self.uc.upper()
+        )
 
 
 @dataclass(frozen=True)
@@ -326,6 +379,9 @@ class GdalArg:
     # `when_empty`: the name of a list parameter; the argument is bound only when that list is NULL or empty (an interval
     # that the fixed levels replace).
     when_empty: Optional[str] = None
+    # `skip_when`: {param: (words, ...)}; the argument is not bound when that param's value (lower case) is one of the words
+    # (an option GDAL refuses beside another one: hillshade's azimuth with the multidirectional variant).
+    skip_when: Mapping[str, Tuple[str, ...]] = MappingProxyType({})
 
 
 @dataclass(frozen=True)
@@ -636,7 +692,23 @@ def _parse_gdal_arg(raw: Mapping) -> GdalArg:
         ),
         and_=raw.get("and"),
         when_empty=raw.get("when_empty"),
+        skip_when=_skip_when(name, raw.get("skip_when", {})),
     )
+
+
+def _skip_when(name: str, raw) -> Mapping[str, Tuple[str, ...]]:
+    """An argument's `skip_when` -> {param: (lower-case words, ...)}; refuses any other shape."""
+    if not isinstance(raw, Mapping) or not all(
+        isinstance(k, str)
+        and isinstance(v, list)
+        and v
+        and all(isinstance(w, str) for w in v)
+        for k, v in raw.items()
+    ):
+        raise ValueError(
+            f"gdal spec: argument {name!r}: skip_when maps a parameter to a list of words"
+        )
+    return MappingProxyType({k: tuple(w.lower() for w in v) for k, v in raw.items()})
 
 
 def parse_gdal_spec(raw: Mapping) -> GdalSpec:
@@ -833,6 +905,155 @@ def _check_sql_param_case(name: str, params, levels: Mapping) -> None:
             )
 
 
+_BOOLEAN_WORDS = frozenset(
+    {
+        "AND",
+        "OR",
+        "NOT",
+        "IS",
+        "NULL",
+        "TRUE",
+        "FALSE",
+        "IN",
+        "LIKE",
+        "RLIKE",
+        "BETWEEN",
+    }
+)
+_BOOLEAN_TOP = re.compile(
+    r"(?:\bIS\b|\bAND\b|\bOR\b|\bNOT\b|\bLIKE\b|\bRLIKE\b|\bIN\b|\bBETWEEN\b|<=|>=|<>|!=|=|<|>)",
+    re.IGNORECASE,
+)
+
+
+def native_serves_problems(name: str, params, levels: Mapping) -> List[str]:
+    """What is wrong with the native JVM form's L1 keys of one row (empty when nothing is): ``native_helpers`` are helper
+    declarations like ``sql_helpers``; ``native_serves`` is a boolean SQL fragment that calls only the helpers the row declares
+    (its L0 ``sql_helpers`` and its ``native_helpers``), names only its parameters, has balanced brackets, and inlines.
+    """
+    from databricks.labs.gbx.uc import sqlbody
+
+    l1 = levels.get("L1", {})
+    cond = l1.get("native_serves")
+    extra = l1.get("native_helpers", ())
+    out: List[str] = []
+    if extra and cond is None:
+        return [f"{name} L1: native_helpers without native_serves"]
+    if cond is None:
+        return out
+    if not (isinstance(cond, str) and cond.strip()):
+        return [f"{name} L1: native_serves must be non-empty text"]
+    try:
+        _check_sql_helpers(name, "L1.native_helpers", extra)
+    except ValueError as exc:
+        return [str(exc)]
+    declared = {h["name"]: h for h in levels.get("L0", {}).get("sql_helpers", ())}
+    for h in extra:
+        if h["name"] in declared and declared[h["name"]]["sql"] != h["sql"]:
+            out.append(
+                f"{name} L1: native_helpers {h['name']} differs from the L0 helper of that name"
+            )
+        declared[h["name"]] = h
+    code = "".join(piece for is_code, piece in sqlbody._segments(cond) if is_code)
+    depth, top = 0, []
+    for ch in code:
+        depth += (ch == "(") - (ch == ")")
+        if depth < 0:
+            break
+        top.append(ch if depth == 0 else " ")
+    if depth != 0:
+        out.append(f"{name} L1: native_serves has unbalanced brackets: {cond!r}")
+    elif not _BOOLEAN_TOP.search("".join(top)):
+        out.append(
+            f"{name} L1: native_serves is not a boolean expression (no comparison or boolean operator): {cond!r}"
+        )
+    allowed = {p.name for p in params}
+    for word in re.findall(
+        r"(?<![\w.$}])([A-Za-z_]\w*)(?![\w(])", code.replace(sqlbody.Q, " ")
+    ):
+        if (
+            word not in allowed
+            and word.upper() not in _BOOLEAN_WORDS
+            and not word.isdigit()
+        ):
+            out.append(
+                f"{name} L1: native_serves names {word!r}, which is no parameter of the row"
+            )
+    try:
+        sqlbody.inlined(cond, list(declared.values()))
+    except ValueError as exc:
+        out.append(f"{name} L1: native_serves does not inline: {exc}")
+    return out
+
+
+_GEOMETRY_FIELD_NAMES = frozenset({"chip", "geom", "geometry", "wkb"})
+
+
+def geometry_fields_problems(fn) -> List[str]:
+    """What is wrong with the ``geometry_fields`` of a row's parameters (empty when nothing is): each name is a BINARY field of the
+    parameter's struct (or of each struct of its array), and a struct parameter of a row with a JVM level whose binary field is named
+    like a geometry (`chip`, `geom`, `geometry`, `wkb`) declares it, so a native session's wrapper converts it.
+    """
+    from databricks.labs.gbx.manager.sqlwrap import struct_fields
+
+    out: List[str] = []
+    for p in fn.params:
+        text = p.session[0]
+        try:
+            fields = dict(struct_fields(text))
+        except ValueError:
+            if p.geometry_fields:
+                out.append(
+                    f"{fn.sql_name}: {p.name} declares geometry_fields but is not a struct or an array of structs"
+                )
+            continue
+        for name in p.geometry_fields:
+            if fields.get(name, "").strip().lower() != "binary":
+                out.append(
+                    f"{fn.sql_name}: {p.name} geometry field {name!r} is not a binary field of {text}"
+                )
+        if "L1" in fn.levels:
+            for name, typ in fields.items():
+                if (
+                    typ.strip().lower() == "binary"
+                    and name.lower() in _GEOMETRY_FIELD_NAMES
+                    and name not in p.geometry_fields
+                ):
+                    out.append(
+                        f"{fn.sql_name}: {p.name} has a binary field {name!r} that reads as a geometry and is not in geometry_fields"
+                    )
+    return out
+
+
+def _check_l0_modes_and_l3(
+    name: str, levels: Mapping, l0: Mapping, l4: Mapping
+) -> None:
+    """The rules of the L0 keys `modes` and of the `{l3}` token a kernel body may call (see `L3_TOKEN`)."""
+    if "modes" in l0:
+        modes = l0["modes"]
+        if (
+            isinstance(modes, (str, bytes))
+            or not modes
+            or not set(modes) <= set(L0_MODES)
+            or len(set(modes)) != len(modes)
+        ):
+            raise ValueError(
+                f"{name} L0: modes must list each of {L0_MODES} at most once (got {modes!r})"
+            )
+    if L3_TOKEN in "".join(
+        [l0.get("sql", "")] + [h["sql"] for h in l0.get("sql_helpers", ())]
+    ):
+        if "L3" not in levels:
+            raise ValueError(
+                f"{name} L0: {L3_TOKEN} calls the row's Python level, and the row has none"
+            )
+        if l4.get("sql") == SQL_FROM_L0:
+            raise ValueError(
+                f"{name}: the L0 body calls {L3_TOKEN}, which Unity Catalog has no function for. "
+                "Fix: give L4 its own sql body (or none)."
+            )
+
+
 def _check_sql_levels(
     name: str,
     levels: Mapping,
@@ -844,6 +1065,7 @@ def _check_sql_levels(
     `private` needs a body and names only `uc_private` routines (`private_names`, the manifest's).
     """
     l0, l4 = levels.get("L0", {}), levels.get("L4", {})
+    _check_l0_modes_and_l3(name, levels, l0, l4)
     for level, spec in (("L0", l0), ("L4", l4)):
         if "sql_helpers" in spec and "sql" not in spec:
             raise ValueError(f"{name} {level}: sql_helpers without sql")
@@ -913,6 +1135,15 @@ class Helper:
     status: str
 
 
+@dataclass(frozen=True)
+class UcNote:
+    """A platform restriction on a function's Unity Catalog level: the text under the availability matrix, and the docs
+    page (and anchor) that explains it, as `<page>#<anchor>` relative to `docs/docs`."""
+
+    text: str
+    see: str
+
+
 # eq=False keeps identity hashing: the level specs are mappings, which do not hash.
 @dataclass(frozen=True, eq=False)
 class Function:
@@ -945,10 +1176,32 @@ class Function:
     # A generator that reads no input row: it is called as `SELECT * FROM fn(args)`, and the Python entry takes the
     # arguments alone (no DataFrame). Its arguments are constants.
     source: bool = False
+    # What a native-mode session returns for the geometry this function returns: the SRID rule (``input``, ``target``,
+    # ``fixed:<n>``, ``grid``, ``arg:<param>``, or ``format`` for a function that states its format in its name). None
+    # for a function that returns no geometry. See ``_native_out``.
+    geometry_srid: Optional[str] = None
+    # The fields of a struct or array result that hold the geometry (``chip``, ``geom_wkb``); empty when the whole
+    # result is the geometry.
+    geometry_fields: Tuple[str, ...] = ()
+    # A platform restriction on the UC level (the availability matrix marks the tick and prints the note); only a row
+    # with a UC level has one.
+    uc_note: Optional[UcNote] = None
 
     @property
     def max_args(self) -> int:
         return len(self.params)
+
+    @property
+    def takes_geometry(self) -> bool:
+        """True when a parameter is a geometry input (``Param.is_geometry``)."""
+        return any(p.is_geometry for p in self.params)
+
+    @property
+    def returns_geometry(self) -> bool:
+        """True when this function returns a geometry that a native session returns as GEOMETRY: its row carries a
+        ``geometry_srid`` rule other than ``format`` (``*_aswkb`` and ``*_aswkt`` are the same in both modes).
+        """
+        return self.geometry_srid is not None and self.geometry_srid != "format"
 
     @property
     def surfaces(self) -> Tuple[str, ...]:
@@ -963,6 +1216,24 @@ class Function:
         if "companion" in self.levels.get("L1", {}):
             out.append("scala")
         return tuple(out)
+
+
+def _parse_uc_note(name: str, raw, has_uc: bool) -> Optional[UcNote]:
+    """A row's `uc_note`: {"text": ..., "see": "<page>#<anchor>"}, on a row that has a UC function."""
+    if raw is None:
+        return None
+    if (
+        not isinstance(raw, dict)
+        or set(raw) != {"text", "see"}
+        or not all(isinstance(v, str) and v.strip() for v in raw.values())
+        or "#" not in raw["see"]
+    ):
+        raise ValueError(
+            f'{name}: uc_note is {{"text": <note>, "see": "<page>#<anchor>"}}'
+        )
+    if not has_uc:
+        raise ValueError(f"{name}: uc_note needs a row with a Unity Catalog function")
+    return UcNote(raw["text"], raw["see"])
 
 
 def usage_args(fn: "Function") -> str:
@@ -1061,6 +1332,8 @@ def parse(raw: Mapping) -> Manifest:
                 p.get("py", "col"),
                 tuple(p.get("choices", ())),
                 bool(p.get("str_only")),
+                bool(p.get("geometry")),
+                tuple(p.get("geometry_fields", ())),
             )
             for p in r["params"]
         )
@@ -1133,6 +1406,9 @@ def parse(raw: Mapping) -> Manifest:
             ),
             stub,
             bool(r.get("source")),
+            r.get("geometry_srid"),
+            tuple(r.get("geometry_fields", ())),
+            _parse_uc_note(r["sql_name"], r.get("uc_note"), "L4" in levels_raw),
         )
         if fns[r["sql_name"]].source and (
             r["kind"] != "generator" or r.get("table_input")

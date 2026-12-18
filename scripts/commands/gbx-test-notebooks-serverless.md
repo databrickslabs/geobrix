@@ -15,14 +15,27 @@ bash scripts/commands/gbx-test-notebooks-serverless.sh [OPTIONS]
 - `--notebook PATH` – Local `.ipynb` file to run (repeatable).
 - `--dir DIR` – Directory of `.ipynb` files to run (all `*.ipynb`, sorted).
 - `--dep-notebook PATH` – Local `.ipynb` to import into `--ws-dir` but NOT submit (e.g. a shared `config_nb.ipynb` referenced via `%run ./config_nb`). Repeatable.
+- `--dep-dir PATH` – Local folder whose files are imported into `--ws-dir` as workspace files (e.g. `lakeflow/land`, modules a notebook imports). Each keeps its path relative to the notebooks' directory. Skips `__pycache__`, `*.pyc`, hidden files and `tests` folders. `PATH` must lie under the first `--notebook`'s directory. Repeatable.
 - `--pip-wheel VOLPATH` – In the classic modes (`%pip` kept), repoint the geobrix `%pip` lines of the uploaded copy at this wheel. It covers both `@ file:///Volumes/....whl` and `@ https://....whl` (GitHub release) lines. Example: the env6 wheel of an isolated staging folder. The committed notebook is unchanged.
-- `--set-var NAME=VALUE` – Inject a Python assignment into the **uploaded** notebook copy, right after the last cell that assigns that name (so it also wins over a series notebook's own parameter cell), else after the `%run`/config cell, so a validation run forces compute steps the committed notebook would skip. Example series notebooks gate expensive reader/`rst_*` rebuilds on `do_overwrite=FORCE_REBUILD` with `FORCE_REBUILD=False` committed — so if the output tables already exist, a default run skips the very logic under test. `--set-var FORCE_REBUILD=True` overrides that in the run only; the committed notebook keeps its safe default. `VALUE` is inlined as a Python literal. Repeatable; applies to every submitted notebook.
-- `--ws-dir WSPATH` – Workspace folder to import notebooks into (default: `/Users/<current-user>/jobs/geobrix/serverless-run`).
+- `--param NAME=VALUE` – Pass `NAME=VALUE` to each submitted notebook as a job parameter, which the notebook reads as the widget `NAME` (`dbutils.widgets.get`). Use it for a notebook whose widget default derives other names in the same cell, where `--set-var` comes too late (`--param catalog=geospatial_catalog` for the big data formats notebook). The committed notebook keeps its defaults. The value is a plain string. Repeatable.
+- `--set-var NAME=VALUE` – Inject a Python assignment into the **uploaded** copies, so a validation run forces compute steps the committed notebook would skip. The committed notebooks never change.
+  - A submitted notebook gets it right after the last cell that assigns that name, or after the `%run`/config cell if a later one follows. That way it wins over the series notebook's own parameter cell.
+  - The exception is a name read as `NAME = globals().get("NAME", <default>)`. That cell takes an outside value by design, and it often derives other names from it in the same cell. The override goes BEFORE the first such cell, even if a plain assignment of the name comes later, so the derived names see it. Example: `--set-var FIELDS_TABLE='"field_polys_ftw"'` for `07_score_on_the_fly`, which derives its score and helper table names from `FIELDS_TABLE`.
+  - A `--dep-notebook` copy follows the same two rules. A dep notebook that does not assign the name stays unchanged. So a value that a `%run ./config_nb` assigns, such as `schema_name`, is overridden there too.
+  - The run log prints one line per notebook saying where the override went.
+  - A name that no notebook assigns but one mentions, such as `FORCE_SERIALIZE` read through `globals().get`, goes into the submitted copy after the `%run` cell. The log prints a `WARNING:` that says so.
+  - The launch fails before any upload when a notebook cannot be read, or when no submitted or dep notebook mentions the name in code. The `Fix:` says to correct the name or pass the config with `--dep-notebook`.
+  - Example: series notebooks gate rebuilds on `do_overwrite=FORCE_REBUILD` with `FORCE_REBUILD=False` committed. `--set-var FORCE_REBUILD=True` overrides that in the run only.
+  - `VALUE` is inlined as a Python literal. Repeatable; applies to every submitted notebook.
+- `--ws-dir WSPATH` – Workspace folder to import notebooks into.
+  - Default: `/Users/<current-user>/jobs/geobrix/serverless-run/<launch id>`, a new folder for each launch.
+  - Launches that share a folder overwrite each other's same-named notebooks. A run reads its notebook when it starts, so it can run the other launch's copy.
+- `--run-name LABEL` – Label added to each job run's name: `gbx-nb:<notebook> [LABEL]` (`gbx-jar:` / `gbx-py:` for a JAR or Python task). Use it to tell apart overlapping runs of one notebook in the Jobs UI.
 - `--keep-notebooks` – Do not record the imports for `gbx:workspace:sweep`.
   - By default each import stays 60 min after its run ends, or 24 h after a failure. Then the sweep removes it.
   - Each launch sweeps its own old imports first. Items in `--ws-dir` that the runner did not import stay.
 - `--extras CSV` – Geobrix extras whose deps to install (default: `stac,vizx`). With an env wheel (`geobrix-<version>+env5` / `+env6`, the Databricks install) these are that wheel's extras, read from `python/geobrix/envs/env<N>/extra-<name>.txt`: `databricks`, `stac`, `vizx`, and on env6 `zarr`. A `light_*` name is refused (the env wheel needs no light extra). So is an extra the env wheel does not have, such as `overture` or `earthdata` (pass their packages with `--extra-deps`). With the plain wheel they are read from `pyproject.toml`.
-- `--extra-deps CSV` – Additional pip requirements (comma-separated; a specifier keeps its own commas, so `rich,overturemaps>=1.0.2,<2` is two requirements).
+- `--extra-deps CSV` – Additional pip requirements (comma-separated; a specifier keeps its own commas, so `rich,overturemaps>=2,<3` is two requirements).
 - `--wheel VOLPATH` – Volume path to the geobrix wheel. Default: the versioned staged env wheel, `/Volumes/geospatial_docs/geobrix/sample-data/geobrix/<version>/env<N>/geobrix-<version>+env<N>-py3-none-any.whl` (`<version>` from the checkout). It is env6 for `--env-version 6` and DBR 19, env5 for `--env-version 5` and DBR 17.3/18. Stage both with `gbx:data:stage-wheel --env both --versioned`. An env wheel must match `--env-version` (the env5 wheel with `--env-version 5`): the other environment's wheel refuses to import, so the runner stops before submitting.
 - On `--new-cluster`, `--wheel` is also installed as a library of the cluster, and its environment must match the runtime (DBR 17.3 and 18: env5, DBR 19: env6).
 - With `--hardware-accelerator`, pass the env6 wheel and `--env-version 6`: the UDF workers of Serverless GPU run environment 6. An env5 wheel prints a warning.
@@ -46,6 +59,7 @@ bash scripts/commands/gbx-test-notebooks-serverless.sh [OPTIONS]
 - `--profile PROFILE` – Databricks config profile (required; `DATABRICKS_CONFIG_PROFILE` counts as given). No profile is picked for you.
 - `--poll-secs N` – Polling interval in seconds (default: `20`).
 - `--timeout-min N` – Time limit of each run in minutes (default: `60`); the Jobs service ends a run that outlives it. The command runs from a snapshot of its files and copies each notebook at launch. An edit during the run changes nothing (`GBX_NO_SNAPSHOT=1` runs in place).
+- `--no-pip-deps` – Do not add the requirements of a notebook's own `%pip` lines to the environment (see "Notebook `%pip` requirements" below).
 - `--no-strip-pip` – Do NOT strip `%pip`/`%restart_python` cells from uploaded notebooks.
 - `--jar-task MAIN`, `--jar VOLPATH`, `--jar-args CSV` (`--jar` also serves `--new-cluster`, above) – Run ONE Serverless JAR task instead of notebooks. The task is `spark_jar_task(main_class_name=MAIN, parameters=<the CSV>)`. The JAR (a `/Volumes` path) is the environment's `java_dependencies`, which is the Serverless JAR task form (environment version 4 or later; `--env-version`, default `6`). It is submitted once (`max_retries=0`, auto-optimization retries off), and the run's state message and the end of its output are printed. It runs alone: no `--notebook`, `--dir`, `--existing-cluster-id` or `--new-cluster`.
 - `--python-task PY`, `--python-args CSV`, `--extra-jar VOLPATH` – Run ONE `spark_python_task` instead of notebooks. The local `.py` file is imported into `--ws-dir` as a workspace file. It runs on a new job cluster (`--new-cluster` is required; `--python-args` are its parameters). The cluster installs `--wheel`, `--jar` and each `--extra-jar` (repeatable) as libraries before the file runs, so the file can call Scala code on the same session through `spark._jvm`. Pass the env wheel that fits the runtime (`+env5` for DBR 17.3 and 18). The run is submitted once (`max_retries=0`), and the task's stdout, state message and cluster id are printed. It runs alone: no `--notebook`, `--dir`, `--existing-cluster-id` or `--hardware-accelerator`.
@@ -55,6 +69,16 @@ bash scripts/commands/gbx-test-notebooks-serverless.sh [OPTIONS]
 - `--prelude LIST` – With `--cells`: more cells to run before each piece, for example `5` or `5,8:9`.
 - `--log <path>` – Write output to log file (filename → `test-logs/<name>`).
 - `--help` – Help and examples.
+
+## Notebook `%pip` requirements
+
+The runner strips `%pip` cells, so a package such as `overturemaps>=2,<3` would be missing from the run. It reads each notebook's own `%pip install` lines and adds their requirements to the environment.
+
+- The GeoBrix requirement and every pip option are left out, and a requirement already in the list is added once.
+- A commented line names nothing.
+- The run log prints one line: `Notebook %pip deps: ...`.
+- A classic cluster (`--existing-cluster-id`, `--pool`, `--new-cluster`) keeps its `%pip` cells and installs them itself, so nothing is added there.
+- `--no-pip-deps` turns this off. `--extra-deps` still adds packages by hand.
 
 ## Interpreter
 
@@ -92,7 +116,7 @@ The executed export (`databricks jobs export-run --views-to-export CODE`) is the
 
 Without `--notebook` or `--dir`, runs all four Helios example notebooks
 (`examples/notebooks/helios/0*.ipynb`) on the env6 wheel with `extras=stac,vizx`
-and `--extra-deps rich,overturemaps>=1.0.2,<2` (the Overture CLI fast path the notebooks use).
+and `--extra-deps rich,overturemaps>=2,<3` (the Overture CLI fast path the notebooks use).
 
 ## Examples
 
@@ -137,6 +161,12 @@ bash scripts/commands/gbx-test-notebooks-serverless.sh --profile oauth-fe \
 # A long notebook in two pieces, both harvested into the same .ipynb
 bash scripts/commands/gbx-test-notebooks-serverless.sh --profile oauth-fe \
   --notebook 'examples/notebooks/eo-series/03. Gridded EO Data.ipynb' --harvest-outputs --cells 1:20 --cells 21:
+
+# A series whose notebook imports modules beside it (lakeflow/land/*.py go to <ws folder>/lakeflow/land/)
+bash scripts/commands/gbx-test-notebooks-serverless.sh --profile oauth-fe \
+  --notebook examples/notebooks/raster-genie/02_statewide_standard.ipynb \
+  --dep-notebook examples/notebooks/raster-genie/config_nb.ipynb \
+  --dep-dir examples/notebooks/raster-genie/lakeflow/land
 
 # Harvest an earlier run again (no new run)
 bash scripts/commands/gbx-test-notebooks-serverless.sh --profile oauth-fe \

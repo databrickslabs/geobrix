@@ -190,9 +190,3 @@ S5P revisits daily. Leaving `temporal=None` searches the full mission-to-date wi
 :::info Swath, not a grid
 S5P L2 CH4 has no regular lat/lon grid — each ground pixel carries its own coordinates. `read()` uses the NetCDF reader's **vector mode** for exactly this reason; see [NetCDF Reader](../readers/netcdf) for how vector mode differs from raster mode.
 :::
-
----
-
-## Notebook Reference
-
-`TropomiDownloader` is used in the [Vapor-Eyes example](../notebooks/vapor-eyes) (notebook 01) to screen a Delaware Basin AOI for candidate methane super-emitter cells. It uses a single day of Sentinel-5P coverage. Later notebooks zoom in with Sentinel-2 and EMIT.

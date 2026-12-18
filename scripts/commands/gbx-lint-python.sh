@@ -1,5 +1,5 @@
 #!/bin/bash
-# gbx:lint:python - Run isort, black, flake8 on the Python package + Lakeflow connector (same as CI)
+# gbx:lint:python - Run isort, black, flake8 on the Python package, scripts/sage and the Lakeflow connector (same as CI)
 
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -16,9 +16,9 @@ show_help() {
     echo -e "  ${GREEN}--check${NC}         Check only (no edits). Default when run in CI or without --fix."
     echo -e "  ${GREEN}--fix${NC}            Apply isort and black (in Docker, py3.12 — same as CI), then run flake8."
     echo -e "  ${GREEN}--path <file|dir>${NC} Lint (or, with --fix, format) only this file or directory. Repeatable. It must be"
-    echo -e "                      under python/geobrix or connectors/lakeflow; relative paths are taken from the"
+    echo -e "                      under python/geobrix, scripts/sage, scripts/manifest or connectors/lakeflow; relative paths are taken from the"
     echo -e "                      current directory, else from the repo root. Without --path both scopes run in full."
-    echo -e "                      The manifest generator (scripts/manifest) and its generated doc examples"
+    echo -e "                      The manifest generator (scripts/manifest), the catalog-listing tools (scripts/sage) and the generated doc examples"
     echo -e "                      (docs/tests/python/api/generated_examples.py) lint with the package's settings."
     echo -e "  ${GREEN}--log <path>${NC}     Write output to log file."
     echo -e "  ${GREEN}--help${NC}           Show this help."
@@ -66,10 +66,10 @@ add_lint_path() {
         connectors/lakeflow/*) LAKEFLOW_PATHS+="${rel#connectors/lakeflow/}"$'\n' ;;
         # The manifest generator and the file it writes for the docs: linted from the package scope
         # (its settings), by a path relative to it.
-        scripts/manifest|scripts/manifest/*|docs/tests/python/api/generated_examples.py)
+        scripts/manifest|scripts/manifest/*|docs/tests/python/api/generated_examples.py|scripts/sage|scripts/sage/*)
             PKG_PATHS+="../../$rel"$'\n' ;;
         *)
-            echo -e "${RED}--path: $raw is outside the lint scopes (python/geobrix, connectors/lakeflow)${NC}" >&2
+            echo -e "${RED}--path: $raw is outside the lint scopes (python/geobrix, scripts/sage, scripts/manifest, connectors/lakeflow)${NC}" >&2
             exit 2 ;;
     esac
     SCOPED=true
@@ -112,7 +112,7 @@ setup_log_file "$LOG_PATH"
 
 # One in-container driver for both modes. Each scope (a project dir + the paths in it) is
 # linted from its own cwd, so isort/black/flake8 read THAT project's pyproject.toml:
-#   - python/geobrix      src test   (the package; unchanged)
+#   - python/geobrix      src test ../../scripts/sage   (the package and the catalog-listing tools under scripts/sage)
 #   - connectors/lakeflow sources    (the Lakeflow Connect connector; its own pyproject.toml)
 # Keep the default paths identical to the "Lint Python" step in .github/actions/python_build/action.yml.
 # --path replaces them: LINT_PKG_PATHS / LINT_LAKEFLOW_PATHS are newline-separated paths per scope.
@@ -172,7 +172,7 @@ run_lint_docker() {
     # Docker writes to the /root/geobrix bind mount preserve host file ownership.
     local pkg_paths="$PKG_PATHS" lakeflow_paths="$LAKEFLOW_PATHS"
     if [ "$SCOPED" = false ]; then
-        pkg_paths=$'src\ntest\n'
+        pkg_paths=$'src\ntest\n../../scripts/sage\n'
         lakeflow_paths=$'sources\n'
     else
         echo -e "${CYAN}Scoped to: $(printf '%s' "$pkg_paths$lakeflow_paths" | tr '\n' ' ')${NC}"

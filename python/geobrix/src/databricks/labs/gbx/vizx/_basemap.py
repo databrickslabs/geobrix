@@ -126,6 +126,40 @@ def _enable_tile_cache(cache_dir: str | None = None) -> None:
         )
 
 
+_ESRI_ATTRIBUTION = "Esri, HERE, Garmin, (c) OpenStreetMap contributors"
+
+
+def _esri_provider(service: str, name: str):
+    """A contextily provider for an Esri ``Canvas`` service the bundled list lacks."""
+    import xyzservices
+
+    return xyzservices.TileProvider(
+        name=name,
+        url=(
+            "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/"
+            + service
+            + "/MapServer/tile/{z}/{y}/{x}"
+        ),
+        attribution=_ESRI_ATTRIBUTION,
+        max_zoom=16,
+    )
+
+
+def _resolve_reference_source(basemap_source):
+    """The transparent place-name layer that goes over a grey canvas, or ``None``.
+
+    Only the two canvas presets have one; any other source (a preset such as
+    ``"imagery"``, or a provider object) returns ``None`` so no labels are added.
+    """
+    service = {
+        "gray": "World_Light_Gray_Reference",
+        "dark-gray": "World_Dark_Gray_Reference",
+    }.get(basemap_source if isinstance(basemap_source, str) else None)
+    if service is None:
+        return None
+    return _esri_provider(service, "Esri Canvas labels")
+
+
 def _resolve_basemap_source(basemap_source=None):
     """Resolve a basemap source for ``cx.add_basemap``.
 
@@ -134,7 +168,8 @@ def _resolve_basemap_source(basemap_source=None):
     * ``None`` — return the default preset (``Esri.WorldStreetMap``), which
       renders keyless from Databricks datacenter egress.  OSM.Mapnik and
       CartoDB providers are blocked or key-gated there.
-    * A **preset string** (``"streetmap"``, ``"imagery"``, ``"topo"``) — return
+    * A **preset string** (``"streetmap"``, ``"imagery"``, ``"topo"``, ``"gray"``,
+      ``"dark-gray"``) — return
       the corresponding Esri contextily provider object.  Raises
       :exc:`ValueError` listing valid presets for unknown strings.
     * **Anything else** (a contextily provider object, a URL, …) — returned
@@ -156,6 +191,12 @@ def _resolve_basemap_source(basemap_source=None):
             "streetmap": cx.providers.Esri.WorldStreetMap,
             "imagery": cx.providers.Esri.WorldImagery,
             "topo": cx.providers.Esri.WorldTopoMap,
+            # The two quiet canvases the map styles use: land and water are pale or
+            # dark grey, so coloured data stands out. Keyless, like the other Esri tiles.
+            "gray": cx.providers.Esri.WorldGrayCanvas,
+            "dark-gray": _esri_provider(
+                "World_Dark_Gray_Base", "Esri Dark Gray Canvas"
+            ),
         }
 
     if basemap_source is None:

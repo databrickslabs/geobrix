@@ -29,6 +29,8 @@ Pick based on pyramid size:
 | **`gbx_pmtiles_agg` UDAF** (this page) | The full pyramid fits in a single Spark cell. Returns a `BINARY` column. Convenient for one-shot bundle generation. | ~100 MiB of tile payload by default; hard ceiling at the 2 GiB Spark cell limit. |
 | [**PMTiles Writer**](../writers/pmtiles) (`.write.format("pmtiles_gbx")`) | Larger pyramids; per-partition writes with spatial sharding, no in-memory consolidation. | Bound only by available disk. |
 
+To hold a pyramid in a Delta table and export it to PMTiles later, see [Tile tables](../writers/tile-tables).
+
 ## Registration
 
 The Python entry (`px.pmtiles_agg`) registers `gbx_pmtiles_agg` in the session on its first call. To call it from SQL first, register it once per session:
@@ -185,7 +187,7 @@ The 4-argument form omits the metadata JSON (defaults to `'{}'`):
 
 When multiple rows share the same tile coordinates `(z, x, y)`:
 
-- **Vector (MVT) tiles** — features from all matching rows are combined into one multi-feature tile. Features from different layers are kept in their respective layers; attributes are preserved per feature.
+- **Vector (MVT) tiles** — features from all matching rows are combined into one multi-feature tile. Features from different layers are kept in their respective layers; attributes are preserved per feature. Gzipped MVT tiles merge too, and the merged tile is gzipped. A layer takes the extent of the first tile that holds it.
 - **Raster tiles (PNG, JPEG, WebP)** — the first non-null tile is used; subsequent tiles for the same coordinates are ignored (raster images cannot be meaningfully combined).
 
 Tile type is detected automatically from the content of the first non-null payload (see [Tile-type detection](#tile-type-detection) above).
@@ -195,7 +197,7 @@ Tile type is detected automatically from the content of the first non-null paylo
 - **Raster pyramid:** `gbx_rst_xyzpyramid(tile, minZoom, maxZoom)` produces per-tile rows of PNG bytes — pipe straight into `gbx_pmtiles_agg`.
 - **Vector pyramid:** `gbx_st_asmvt_pyramid(geom, attrs, minZoom, maxZoom, layer)` produces per-tile MVT bytes — pipe straight into `gbx_pmtiles_agg`. Because `gbx_st_asmvt_pyramid` emits one row per feature, the aggregate merges all features that share a tile coordinate into a single multi-feature tile.
 
-For pyramids that exceed the Spark cell ceiling, use the [PMTiles Writer](../writers/pmtiles) instead.
+For pyramids that exceed the Spark cell ceiling, use the [PMTiles Writer](../writers/pmtiles) instead. It merges rows that share a tile the same way, so write the `gbx_st_asmvt_pyramid` rows as they are.
 
 See the [Helios notebooks](../notebooks/helios) for a worked end-to-end example. There `gbx_pmtiles_agg` packages vector MVT tiles (NB01), a raster XYZ pyramid (NB02), and a hillshade pyramid (NB03) into separate PMTiles archives over a San Francisco AOI.
 

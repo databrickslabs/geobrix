@@ -8,7 +8,6 @@ and holes-drop bugs fixed in both tiers).
 
 from typing import Any, List, Optional, Sequence
 
-from shapely import to_wkb
 from shapely.geometry import (
     LineString,
     MultiLineString,
@@ -17,6 +16,8 @@ from shapely.geometry import (
     Point,
     Polygon,
 )
+
+from databricks.labs.gbx._geom import write_ewkb
 
 _POINT, _MULTIPOINT, _LINESTRING, _MULTILINESTRING = 1, 2, 3, 4
 _POLYGON, _MULTIPOLYGON, _LINEARRING, _GEOMETRYCOLLECTION = 5, 6, 7, 8
@@ -67,6 +68,6 @@ def legacy_to_wkb(row: Any) -> Optional[bytes]:
     if row is None:
         return None
     geom = legacy_to_geom(row)
-    return to_wkb(
-        geom
-    )  # shapely default: ISO flavor, dim 3 -> Z preserved when present
+    return write_ewkb(
+        geom, include_srid=False
+    )  # shapely default flavor, dim 3 -> Z preserved when present

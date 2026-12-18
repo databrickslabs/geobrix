@@ -243,10 +243,10 @@ def gridx_complete_example(spark):
     # Register functions
     gbx.register(spark)
     
-    # Aggregate points by BNG cell (point as WKT in SQL)
+    # Aggregate points by BNG cell (point as WKT in SQL; easting and northing are EPSG:27700 metres)
     result = spark.sql("""
         SELECT
-            gbx_bng_pointascell(concat('POINT(', cast(longitude as string), ' ', cast(latitude as string), ')'), 1000) as bng_cell,
+            gbx_bng_pointascell(concat('POINT(', cast(easting as string), ' ', cast(northing as string), ')'), '1km') as bng_cell,
             COUNT(*) as point_count,
             AVG(value) as avg_value
         FROM measurements
@@ -540,7 +540,7 @@ bng_pointtocell_example_output = """
 +----------+
 |bng_cell  |
 +----------+
-|TQ 30 80  |
+|TQ3080    |
 +----------+
 """
 

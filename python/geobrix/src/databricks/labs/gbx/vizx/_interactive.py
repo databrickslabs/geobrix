@@ -37,6 +37,19 @@ def _raise_cell_output_cap() -> bool:
         return False
 
 
+def _wants_cap_raise(setting, html: str) -> bool:
+    """True when the cell-output cap should be raised for ``html``.
+
+    ``True`` always raises it and ``False`` never does. ``"auto"`` raises it only when the
+    page is larger than the default cap holds (``DEFAULT_MAX_EMBED_MB``).
+    """
+    from databricks.labs.gbx.vizx._maplibre import DEFAULT_MAX_EMBED_MB
+
+    if setting == "auto":
+        return len(html.encode()) > DEFAULT_MAX_EMBED_MB * 1_048_576
+    return bool(setting)
+
+
 def _notebook_display_html():
     """Return Databricks' notebook ``displayHTML`` callable, or None.
 
@@ -106,16 +119,17 @@ def _format_audit_line(audit: dict, max_embed_mb: float) -> str:
 def plot_interactive(
     layers,
     *,
-    basemap: str = "carto-positron",
+    basemap: str = "auto",
     simplify_tiles_spec=None,
     max_embed_mb: float | None = None,
-    set_cell_max_output: bool = True,
+    set_cell_max_output: "bool | str" = "auto",
     fallback: bool = True,
     center=None,
     zoom=None,
     dry_run: bool = False,
     debug_mode: int = 1,
     emphasis: str = "blend",
+    style=None,
 ) -> "str | None | dict":
     """Render one or more layers as an interactive MapLibre GL map.
 
@@ -124,18 +138,23 @@ def plot_interactive(
                               a list of layers, or any input accepted by
                               :func:`~databricks.labs.gbx.vizx._layers.as_layers`
                               (GeoDataFrame, bytes pmtiles archive, etc.).
-        basemap:              ``"carto-positron"`` (default) or ``"none"``.
+        basemap:              ``"auto"`` (default) is ``"carto-positron"``, or the
+                              style's basemap with ``style``. Or ``"carto-positron"``,
+                              ``"carto-dark-matter"``, ``"carto-voyager"`` or ``"none"``.
         simplify_tiles_spec:  Optional simplification spec (not yet
                               implemented — pass ``None``).
         max_embed_mb:         Maximum HTML embed size in mebibytes. Default
                               ``None`` resolves to 6 MB when ``set_cell_max_output``
                               is on (sized for the raised 20 MB cap), else 3 MB.
                               Measured against the base64-rendered HTML.
-        set_cell_max_output:  When ``True`` (default), raise the Databricks Serverless
-                              cell-output cap to its 20 MB max before an interactive
-                              embed (via ``%set_cell_max_output_size_in_mb``) so a
-                              larger map isn't truncated. Graceful no-op off
-                              Serverless. ``False`` leaves the cap untouched.
+        set_cell_max_output:  ``"auto"`` (default) raises the Databricks Serverless
+                              cell-output cap to its 20 MB max only when the map is
+                              too large for the default cap (over 3 MB), so a map
+                              that fits keeps the earlier output of its cell: the
+                              magic that raises the cap clears it. ``True`` always
+                              raises it. ``False`` never does, and the budget stays
+                              3 MB unless ``max_embed_mb`` says more. Graceful no-op
+                              off Serverless.
         fallback:             When ``True`` (default), degrade to
                               :func:`~databricks.labs.gbx.vizx._static_map.plot_static`
                               when the budget is exceeded.  When ``False``, raise.
@@ -154,6 +173,14 @@ def plot_interactive(
                               raster opacity); ``"blend"`` (default) reproduces the prior
                               soft composite. Explicit per-layer style kwargs
                               (``color``/``opacity``/``width``) always override.
+        style:                ``"light"``, ``"dark"`` or a
+                              :class:`~databricks.labs.gbx.vizx.Style`: opts in to a named
+                              look that matches the same ``style`` in ``plot_static``. It
+                              sets the basemap, the layer colours, fills, edges, the legend,
+                              a scale bar and zoom buttons, and opens a map with no
+                              ``center`` or ``zoom`` framed on its vector and grid layers.
+                              Explicit layer settings and ``basemap`` win. It supersedes
+                              ``emphasis``. ``None`` (default) leaves every default as it was.
 
     Returns:
         ``dry_run=True``: the audit dict (see :func:`audit_layers`).
@@ -171,10 +198,16 @@ def plot_interactive(
         build_html,
         prepare_layers,
     )
+    from databricks.labs.gbx.vizx._style import apply_style, get_style
 
     _validate_emphasis(emphasis)
+    st = get_style(style)
     max_embed_mb = _resolve_embed_budget(max_embed_mb, set_cell_max_output)
     lyrs = as_layers(layers)
+    if st is not None:
+        lyrs = apply_style(lyrs, st)
+    if basemap == "auto":
+        basemap = st.basemap_interactive if st is not None else "carto-positron"
     _vals = _MAPLIBRE_EMPHASIS[emphasis]
     _emit(
         f"[vizx]   emphasis={emphasis}: fill-opacity={_vals['fill_opacity']}, "
@@ -215,14 +248,6 @@ def plot_interactive(
         return audit
 
     if result["mode"] == "interactive":
-        # Interactive embed only: raise the Serverless cell-output cap to its max so
-        # the base64-embedded map isn't truncated. Graceful no-op off Serverless.
-        if set_cell_max_output and _raise_cell_output_cap():
-            _emit(
-                "[vizx] set_cell_max_output=False to skip adjusting output size",
-                level=1,
-                debug_mode=debug_mode,
-            )
         if debug_mode >= 2:
             _emit(
                 "[vizx]   display channel: "
@@ -240,7 +265,20 @@ def plot_interactive(
             center=center,
             zoom=zoom,
             emphasis=emphasis,
+            style=st,
         )
+        # Raise the Serverless cell-output cap to its max so a larger base64-embedded map
+        # isn't truncated. Graceful no-op off Serverless. "auto" raises it only when this
+        # page is over the budget the default cap holds: the magic clears the earlier
+        # output of its cell, so a map that fits the default cap never triggers it.
+        if _wants_cap_raise(set_cell_max_output, html) and _raise_cell_output_cap():
+            _emit(
+                "[vizx] raised the output cap for this map, which clears the earlier "
+                "output of this cell. To keep it, run %set_cell_max_output_size_in_mb 20 "
+                "in a cell above, and pass set_cell_max_output=False.",
+                level=1,
+                debug_mode=debug_mode,
+            )
         # Attempt notebook display (Databricks displayHTML via IPython user ns).
         dh = _notebook_display_html()
         if dh is not None:
@@ -260,4 +298,6 @@ def plot_interactive(
     # result["warnings"] were already warn()'d inside prepare_layers; don't re-warn.
     from databricks.labs.gbx.vizx._static_map import plot_static
 
-    return plot_static(result["prepared"], emphasis=emphasis, debug_mode=debug_mode)
+    return plot_static(
+        result["prepared"], emphasis=emphasis, debug_mode=debug_mode, style=st
+    )

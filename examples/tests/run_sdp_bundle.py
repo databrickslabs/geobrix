@@ -8,8 +8,11 @@ Steps, each stopping the command on a failure:
    ``--var``. The wheel's environment must be the bundle's ``environment_version``.
 2. ``databricks bundle plan``: a plan that deletes or recreates a resource stops here. Deleting a pipeline drops its
    tables, so this command never does it; it prints one line for the orchestrator.
-3. ``databricks bundle deploy`` (no ``--auto-approve``), then ``bundle summary`` for the job and pipeline ids.
-4. The run: the bundle's job (``run_now``, one idempotency token; ``--only`` for some tasks), or with
+3. ``databricks bundle deploy`` (no ``--auto-approve``), then ``bundle summary`` for the job and pipeline ids. The
+   deployment is stamped there (``deploy_stamp``).
+4. The run: first the job must be idle: while it is busy the command waits up to ``--max-wait-min`` (default 10), then
+   exits non-zero without starting anything. Then the deployment is stamped again; if it differs (another deploy
+   landed) the command refuses. Only then the bundle's job (``run_now``, one idempotency token; ``--only`` for some tasks), or with
    ``--pipeline-only`` one pipeline update. It is polled to its end within ``--timeout-min``; on time-out it is
    cancelled. A failed flow or update of the bundle's pipeline (an ERROR event of this run) stops it at once.
    A pipeline whose update failed is stopped: outside development mode Lakeflow retries a failed update by itself.
@@ -25,12 +28,14 @@ Usage: see scripts/commands/gbx-test-sdp.md.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import pathlib
 import re
 import subprocess
 import sys
 import time
+import urllib.parse
 import uuid
 from typing import Callable, Optional
 
@@ -38,11 +43,15 @@ _SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 PROJECT_ROOT = (_SCRIPT_DIR / ".." / "..").resolve()
 
 BUNDLES = {
-    "vapor_eyes_lf": PROJECT_ROOT / "examples" / "notebooks" / "vapor-eyes" / "lakeflow",
     "wireless_coverage_lf": PROJECT_ROOT / "examples" / "notebooks" / "wireless-coverage" / "lakeflow",
+    "h3_pixels_crop_yield_lf": PROJECT_ROOT / "examples" / "notebooks" / "h3-pixels-crop-yield" / "lakeflow",
+    "raster_genie_lf": PROJECT_ROOT / "examples" / "notebooks" / "raster-genie" / "lakeflow",
 }
 DEFAULT_TIMEOUT_MIN = 30
 DEFAULT_POLL_SECS = 30
+DEFAULT_MAX_WAIT_MIN = 10
+_clock = time.time  # the wait reads these two names, so a test can swap them
+_nap = time.sleep
 _DESTRUCTIVE = ("delete", "recreate")
 
 
@@ -50,7 +59,7 @@ _DESTRUCTIVE = ("delete", "recreate")
 
 
 def resolve_bundle(arg: str) -> pathlib.Path:
-    """A bundle name (``vapor_eyes_lf``) or a directory holding a ``databricks.yml``."""
+    """A bundle name (``wireless_coverage_lf``) or a directory holding a ``databricks.yml``."""
     if arg in BUNDLES:
         return BUNDLES[arg]
     path = pathlib.Path(arg).expanduser().resolve()
@@ -107,12 +116,25 @@ def default_wheel(env: int = DEFAULT_WHEEL_ENV) -> str:
 # ---------------------------------------------------------------------------------------------- the CLI
 
 
+def var_arg(name: str, value: str) -> str:
+    """The `--var=...` argument for one bundle variable.
+
+    The CLI reads `--var` as a CSV list of `NAME=VALUE` pairs, so a value with a comma (`a,b`) is split into two pairs and
+    fails. A pair holding a comma, a double quote or a newline is therefore written as one CSV field: wrapped in double
+    quotes, with each inner double quote doubled.
+    """
+    pair = f"{name}={value}"
+    if any(c in pair for c in ',"\n'):
+        pair = '"' + pair.replace('"', '""') + '"'
+    return f"--var={pair}"
+
+
 def cli(sub: list[str], profile: str, target: Optional[str], variables: dict[str, str], output_json=False) -> list[str]:
     cmd = ["databricks", "bundle", *sub, "--profile", profile]
     if target:
         cmd += ["--target", target]
     for k, v in variables.items():
-        cmd.append(f"--var={k}={v}")
+        cmd.append(var_arg(k, v))
     if output_json:
         cmd += ["-o", "json"]
     return cmd
@@ -181,6 +203,86 @@ def drop_hint(message: str) -> Optional[str]:
         what = "MATERIALIZED VIEW"  # the old object is the one to drop
     return (f"DROP NEEDED: DROP {what} {name}  -- the pipeline cannot replace it ({message.strip()[:200]}); "
             "this command drops nothing: the orchestrator decides")
+
+
+# ---------------------------------------------------------------------------------------------- the guards
+
+
+def run_path(url: Optional[str], job_id=None, run_id=None) -> str:
+    """The URL path of a run page without scheme, host or query: logs may be committed, and the host names a workspace."""
+    if url:
+        u = urllib.parse.urlparse(url)
+        path = u.path + (f"#{u.fragment}" if u.fragment else "")
+        if u.path.strip("/") or u.fragment:
+            return path
+    return f"/jobs/{job_id}/runs/{run_id}"
+
+
+def active_run(w, job_id: int) -> Optional[int]:
+    """The id of a run of the job that has not ended, or None."""
+    for r in w.jobs.list_runs(job_id=job_id, active_only=True):
+        return getattr(r, "run_id", None)
+    return None
+
+
+def wait_until_idle(w, job_id: int, max_wait_min: int, poll_s: int, say=print, now=None, sleep=None) -> Optional[int]:
+    """Wait up to ``max_wait_min`` for the job to have no active run. None once it is idle, else the active run's id
+    (the caller gives up). ``max_wait_min`` 0 looks once and does not wait."""
+    now, sleep = now or _clock, sleep or _nap
+    start, seen = now(), None
+    while True:
+        active = active_run(w, job_id)
+        if active is None:
+            return None
+        left = max_wait_min * 60 - (now() - start)
+        if left <= 0:
+            return active
+        if active != seen:
+            say(f"    job {job_id} is busy (active run {active}): waiting up to {max_wait_min} min")
+            seen = active
+        sleep(max(1, min(poll_s, left)))
+
+
+def _fingerprint(obj) -> str:
+    data = obj.as_dict() if hasattr(obj, "as_dict") else obj
+    return hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def _deployment_state(w, state_path: Optional[str]) -> tuple:
+    """(``seq`` and ``timestamp`` of the bundle's ``deployment.json`` in the workspace, None) or (None, why not).
+    Every deploy by anyone moves ``seq`` and ``timestamp`` (read from a dev workspace: version, seq, cli_version,
+    timestamp, files, id)."""
+    if not state_path:
+        return None, "the bundle summary names no state path"
+    try:
+        raw = w.workspace.download(state_path.rstrip("/") + "/deployment.json").read()
+        data = json.loads(raw)
+        if "seq" not in data and "timestamp" not in data:
+            return None, "deployment.json has neither seq nor timestamp"
+        return f"seq={data.get('seq')} timestamp={data.get('timestamp')}", None
+    except Exception as exc:  # noqa: BLE001 - the job and pipeline definitions below still stamp the deployment
+        return None, f"deployment.json is unreadable ({type(exc).__name__})"
+
+
+def deploy_stamp(w, summary: dict, jobs_: dict, pipelines: dict) -> dict:
+    """What the deployed bundle looks like now: the workspace's deployment state (``deployment.json``: ``seq`` and
+    ``timestamp`` move on every deploy, even of identical content) and a hash of each job's and pipeline's deployed
+    definition (the wheel path and every task move it). The state file alone would miss a CLI that keeps its state
+    elsewhere; the definitions alone would miss a redeploy that changed only synced files. Together, any redeploy
+    since this run was prepared shows."""
+    def one(read):
+        try:
+            return _fingerprint(read())
+        except Exception as exc:  # noqa: BLE001
+            return f"(unreadable: {type(exc).__name__})"
+
+    state, why = _deployment_state(w, (summary.get("workspace") or {}).get("state_path"))
+    return {
+        "state": state,  # None when the state file cannot be read: the check then rests on the definitions
+        "state_note": why,
+        "jobs": {k: one(lambda i=i: w.jobs.get(job_id=int(i)).settings) for k, i in sorted(jobs_.items())},
+        "pipelines": {k: one(lambda i=i: w.pipelines.get(pipeline_id=i).spec) for k, i in sorted(pipelines.items())},
+    }
 
 
 # ---------------------------------------------------------------------------------------------- the run
@@ -266,7 +368,7 @@ def poll(
                     for t in r.tasks or []:
                         if _state(t, "state", "result_state") not in (None, "SUCCESS"):
                             problems.append(f"task {t.task_key}: {_state(t, 'state', 'result_state')} "
-                                            f"{(_state(t, 'state', 'state_message') or '')[:300]} page={t.run_page_url}")
+                                            f"{(_state(t, 'state', 'state_message') or '')[:300]} page={run_path(t.run_page_url)}")
         for key, pid in pipeline_ids.items():
             if update is not None and pid != update[0]:
                 continue
@@ -302,6 +404,17 @@ def poll(
             _cancel(w, run_id, update, say)
             return False, [f"no end within {timeout_s // 60} min (--timeout-min): cancelled"]
         sleep(poll_s)
+
+
+def pipelines_run_by(settings, only, pipelines: dict) -> dict:
+    """The pipelines of ``pipelines`` (key -> id) that a job run of the tasks ``only`` updates: those a selected task's
+    ``pipeline_task`` names. The poll stops a run on a failed flow of the pipelines it watches, and a pipeline another lane
+    updates while a run of other tasks goes on is not this run's. No ``only``, or settings that list no tasks, watch them all."""
+    tasks = getattr(settings, "tasks", None)
+    if not only or tasks is None:
+        return dict(pipelines)
+    ids = {getattr(getattr(t, "pipeline_task", None), "pipeline_id", None) for t in tasks if t.task_key in only}
+    return {k: v for k, v in pipelines.items() if v in ids}
 
 
 def _stop_retries(w, pipeline_ids, say):
@@ -374,6 +487,16 @@ def check_tables(w, pipeline_id: str, warehouse_id: str, allow_empty=(), say=pri
 # ---------------------------------------------------------------------------------------------- main
 
 
+def config_warehouse(profile: str, config: Optional[pathlib.Path] = None) -> tuple:
+    """(id, key) of the profile's warehouse in the cluster config: GBX_UC_GATE_WAREHOUSE_ID__<profile>, then
+    GBX_UC_GATE_WAREHOUSE_ID, then GBX_UC_WAREHOUSE_ID (the gates' order, `_uc_warehouse.gate_warehouse`)."""
+    sys.path.insert(0, str(_SCRIPT_DIR))
+    from _cluster_config import cluster_config_file
+    from _uc_warehouse import gate_warehouse
+
+    return gate_warehouse(config or cluster_config_file(_SCRIPT_DIR), profile)
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--bundle", required=True, help=f"a bundle name ({', '.join(sorted(BUNDLES))}) or its directory")
@@ -384,20 +507,30 @@ def main(argv=None) -> int:
     p.add_argument("--job", default=None, help="the job to run (default: the bundle's only job)")
     p.add_argument("--only", default=None, metavar="TASKS", help="comma-separated task keys of the job to run")
     p.add_argument("--pipeline-only", action="store_true", help="start one update of the bundle's pipeline, not the job")
+    p.add_argument("--pipeline", default=None, metavar="KEY",
+                   help="with --pipeline-only: the bundle pipeline to update (needed when the bundle has more than one)")
     p.add_argument("--full-refresh", action="store_true", help="a full refresh of the pipeline (job or update)")
     p.add_argument("--validate-only", action="store_true", help="validate and plan; deploy and run nothing")
     p.add_argument("--no-run", action="store_true", help="validate, plan and deploy; run nothing")
+    p.add_argument("--no-deploy", action="store_true",
+                   help="run the job as it is deployed now (no validate, plan or deploy): another tree's deploy stays live")
     p.add_argument("--warehouse-id", default=None, help="SQL warehouse for the row counts")
     p.add_argument("--no-table-check", action="store_true", help="skip the table check")
     p.add_argument("--allow-empty", action="append", default=[], metavar="TABLE", help="a table that may be empty")
     p.add_argument("--timeout-min", type=int, default=DEFAULT_TIMEOUT_MIN, help="the run's limit; cancelled after it")
     p.add_argument("--poll-secs", type=int, default=DEFAULT_POLL_SECS)
+    p.add_argument("--max-wait-min", type=int, default=DEFAULT_MAX_WAIT_MIN,
+                   help="how long to wait for a busy job before giving up without starting a run (0: do not wait)")
     args = p.parse_args(argv)
 
     if not args.profile:
         p.error("--profile is required: no profile is picked for you")
     if args.timeout_min < 1:
         p.error("--timeout-min must be at least 1")
+    if args.max_wait_min < 0:
+        p.error("--max-wait-min must be 0 or more")
+    if args.pipeline and not args.pipeline_only:
+        p.error("--pipeline names the pipeline of --pipeline-only; give both")
     bundle_dir = resolve_bundle(args.bundle)
     text = bundle_text(bundle_dir)
     variables = {}
@@ -413,24 +546,33 @@ def main(argv=None) -> int:
     if problem:
         p.error(problem)
     variables = {"gbx_wheel": wheel, **variables}
-    if not args.validate_only and not args.no_run and not args.no_table_check and not args.warehouse_id:
-        p.error("--warehouse-id is required for the table check (or --no-table-check)")
+    if args.no_deploy and (args.no_run or args.validate_only):
+        p.error("--no-deploy runs what is deployed: it does not combine with --no-run or --validate-only")
+    needs_warehouse = not args.validate_only and not args.no_run and not args.no_table_check
+    warehouse_from = "--warehouse-id"
+    if needs_warehouse and not args.warehouse_id:
+        args.warehouse_id, warehouse_from = config_warehouse(args.profile)
+    if needs_warehouse and not args.warehouse_id:
+        p.error("--warehouse-id is required for the table check (or --no-table-check), or set "
+                "GBX_UC_GATE_WAREHOUSE_ID__<profile> in examples/tests/databricks_cluster_config.env")
 
     name = bundle_name(text) or bundle_dir.name
     mode = "validate + plan" if args.validate_only else "deploy" if args.no_run else (
         "pipeline update" if args.pipeline_only else f"job {args.job or '(the only one)'}"
-        + (f" tasks {args.only}" if args.only else ""))
+        + (f" tasks {args.only}" if args.only else "")) + (" as deployed (no deploy)" if args.no_deploy else "")
     print(f"=== gbx:test:sdp {name} ===")
     print(f"    bundle   : {bundle_dir}")
     print(f"    profile  : {args.profile}   target: {args.target or '(default)'}")
     print(f"    wheel    : {wheel}")
+    if needs_warehouse:
+        print(f"    warehouse: {args.warehouse_id} (from {warehouse_from})")
     print(f"    vars     : {', '.join(f'{k}={v}' for k, v in variables.items() if k != 'gbx_wheel') or '(defaults)'}")
     print(f"    runs     : {mode}{' (full refresh)' if args.full_refresh else ''}; limit {args.timeout_min} min, "
           "cancelled after it; a failed flow stops it")
     print("    expects  : every table the pipeline owns exists and holds rows"
           + ("" if not args.no_table_check else " (table check skipped)"))
 
-    steps = [("validate", ["validate"], True), ("plan", ["plan"], True)]
+    steps = [] if args.no_deploy else [("validate", ["validate"], True), ("plan", ["plan"], True)]
     for step, sub, as_json in steps:
         res = run_cli(cli(sub, args.profile, args.target, variables, output_json=as_json), bundle_dir)
         if res.returncode != 0:
@@ -461,7 +603,10 @@ def main(argv=None) -> int:
                 print(f"!!! {problem}")
                 return 2
 
-    res = run_cli(cli(["deploy"], args.profile, args.target, variables), bundle_dir)
+    if args.no_deploy:  # another tree's deploy is live: a deploy from here would roll its code back
+        res = subprocess.CompletedProcess([], 0, "", "")
+    else:
+        res = run_cli(cli(["deploy"], args.profile, args.target, variables), bundle_dir)
     if res.returncode != 0:
         out = (res.stderr or "") + (res.stdout or "")
         hint = drop_hint(out)
@@ -473,24 +618,52 @@ def main(argv=None) -> int:
     if res.returncode != 0:
         print(f"!!! bundle summary failed:\n{(res.stderr or res.stdout)[-2000:]}")
         return 1
-    jobs_, pipelines = summary_ids(json.loads(res.stdout))
+    summary = json.loads(res.stdout)
+    jobs_, pipelines = summary_ids(summary)
     print(f"    deployed: jobs {jobs_ or '{}'}  pipelines {pipelines or '{}'}")
     if args.no_run:
         print("=== DEPLOYED ===")
         return 0
-    if not pipelines:
+    if not pipelines and (args.pipeline_only or not args.only):
+        # A bundle may start as job-only (a verify task); naming the tasks with --only runs them without a pipeline.
         print("!!! the bundle deployed no pipeline")
         return 1
 
     from databricks.sdk.service import jobs as jobs_api
 
+    stamped = dict(pipelines)  # every deployed pipeline: --pipeline narrows the update, not the bundle check
+    prepared = deploy_stamp(w, summary, jobs_, stamped)  # what this invocation deployed
+    if prepared["state_note"]:
+        print(f"    note: {prepared['state_note']}: the bundle check uses the job and pipeline definitions only")
+
+    def bundle_changed() -> bool:
+        now_stamp = deploy_stamp(w, summary, jobs_, stamped)
+        if prepared["state"] is None:  # no baseline for the state file: it never blocks a run
+            now_stamp["state"] = None
+        if all(now_stamp[k] == prepared[k] for k in ("state", "jobs", "pipelines")):
+            return False
+        print("!!! the deployed bundle changed since this run was prepared: another deploy landed. Nothing was started; "
+              "deploy and run again.")
+        for k in ("state", "jobs", "pipelines"):
+            if now_stamp[k] != prepared[k]:
+                print(f"    {k}: was {prepared[k]}, now {now_stamp[k]}")
+        return True
+
     since_ms = int(time.time() * 1000) - 5_000
     run_id, update = None, None
+    watched = pipelines
     if args.pipeline_only:
+        if args.pipeline:
+            if args.pipeline not in pipelines:
+                print(f"!!! --pipeline {args.pipeline}: the bundle's pipelines are {sorted(pipelines)}")
+                return 1
+            pipelines = {args.pipeline: pipelines[args.pipeline]}  # the update, and the table check, are this pipeline's
         if len(pipelines) != 1:
-            print(f"!!! --pipeline-only needs one pipeline; the bundle has {sorted(pipelines)}")
+            print(f"!!! --pipeline-only needs one pipeline; the bundle has {sorted(pipelines)}. Fix: name one with --pipeline <key>")
             return 1
         pid = next(iter(pipelines.values()))
+        if bundle_changed():
+            return 1
         up = w.pipelines.start_update(pipeline_id=pid, full_refresh=args.full_refresh)
         update = (pid, up.update_id)
         print(f"    started pipeline update {up.update_id} of {pid}")
@@ -499,15 +672,26 @@ def main(argv=None) -> int:
         if key not in jobs_:
             print(f"!!! --job: the bundle's jobs are {sorted(jobs_)}")
             return 1
+        busy = wait_until_idle(w, int(jobs_[key]), args.max_wait_min, args.poll_secs)
+        if busy is not None:
+            print(f"!!! gave up waiting for {key}: still busy after {args.max_wait_min} min (active run {busy}). "
+                  "No run was started.")
+            return 1
+        if bundle_changed():
+            return 1
         kw = {"job_id": int(jobs_[key]), "idempotency_token": uuid.uuid4().hex}
         if args.only:
             kw["only"] = [t.strip() for t in args.only.split(",") if t.strip()]
         if args.full_refresh:
             kw["pipeline_params"] = jobs_api.PipelineParams(full_refresh=True)
         run_id = w.jobs.run_now(**kw).run_id
-        print(f"    job run {run_id}: {w.jobs.get_run(run_id=run_id).run_page_url}")
+        print(f"    started job run {run_id}: {run_path(w.jobs.get_run(run_id=run_id).run_page_url, jobs_[key], run_id)}")
+        if args.only:
+            watched = pipelines_run_by(w.jobs.get(job_id=int(jobs_[key])).settings, kw["only"], pipelines)
+            if watched != pipelines:
+                print(f"    watching pipelines {sorted(watched) or 'none'}: the tasks run update no other")
 
-    ok, problems = poll(w, pipeline_ids=pipelines, run_id=run_id, update=update, since_ms=since_ms,
+    ok, problems = poll(w, pipeline_ids=watched, run_id=run_id, update=update, since_ms=since_ms,
                         timeout_s=args.timeout_min * 60, poll_s=args.poll_secs)
     if not ok:
         print("!!! the run failed:")
@@ -519,6 +703,9 @@ def main(argv=None) -> int:
         return 1
     print("    the run SUCCEEDED")
     if args.no_table_check:
+        return 0
+    if not pipelines:
+        print("=== SDP RUN OK (no pipeline: no tables checked) ===")
         return 0
     problems = []
     for key, pid in pipelines.items():

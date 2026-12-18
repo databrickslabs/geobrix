@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import importlib
 import importlib.util
 import os
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, Iterable, List, Optional, Tuple
 
-from databricks.labs.gbx import manifest
+from databricks.labs.gbx import _api, manifest
 from databricks.labs.gbx.manager import capabilities, levels, messages
 from databricks.labs.gbx.manager.levels import Choice
 
@@ -80,6 +81,50 @@ def _active():
     return SparkSession.builder.getOrCreate()
 
 
+def _check_geometry_arg(geometry: Optional[str], target: str) -> None:
+    """Refuse a ``geometry`` that is no mode, or that comes with ``target='uc'``; each message ends in its Fix."""
+    if geometry is None:
+        return
+    if target == "uc":
+        raise ValueError(
+            "register(geometry=...) applies to session functions, and target='uc' verifies the Unity Catalog "
+            "functions, which take and return native GEOMETRY already. "
+            "Fix: drop geometry=, or register the session with target='session'."
+        )
+    if geometry not in _api.GEOMETRY_MODES:
+        raise ValueError(
+            f"register(geometry=...) must be one of {_api.GEOMETRY_MODES} (got {geometry!r}). "
+            'Fix: pass geometry="wkb" or geometry="native".'
+        )
+
+
+def _switch_mode(spark, geometry: Optional[str], man, names):
+    """(the session's mode, the names to register): ``geometry`` sets the mode; when it changes, the names a mode
+    changes (a geometry input or output) that this session registered before come again, besides ``names``, so no
+    function stays registered as the old mode made it. ``None`` keeps the mode the session has.
+    """
+    current = _api.geometry_mode(spark)
+    mode = current if geometry is None else geometry
+    if geometry is not None:
+        _api.set_geometry_mode(spark, mode)
+    if mode == current:
+        return mode, names
+    again = [
+        n
+        for n in _api.chosen(spark)
+        if n not in names
+        and n in man.functions
+        and (
+            man.functions[n].takes_geometry
+            or man.functions[n].returns_geometry
+            or levels.l0_modes(man.functions[n]) == ("native",)
+            or n
+            in levels.NATIVE_PREFERENCE  # its native default differs from its wkb one (a function with no geometry too)
+        )
+    ]
+    return mode, list(names) + again
+
+
 def register(
     spark=None,
     target: str = "session",
@@ -87,12 +132,45 @@ def register(
     only: Optional[Iterable[str]] = None,
     catalog: Optional[str] = None,
     schema: Optional[str] = None,
+    geometry: Optional[str] = None,
     _levels: Optional[Dict[str, Tuple[str, str]]] = None,
     _prefer: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Choice]:
     """Register GeoBrix SQL functions on the best level this session offers.
 
     The return value is a ``dict`` (name -> ``Choice``) that displays as a one-line summary.
+
+    ``geometry`` is the session's geometry mode, ``"wkb"`` (the default) or ``"native"``; ``None`` keeps the mode the
+    session has. In ``"native"`` mode every geometry input takes a native GEOMETRY or GEOGRAPHY value, besides WKB, EWKB,
+    WKT and EWKT, at the Python level, and a function with a geometry input registers with no SQL wrapper that would type
+    the geometry. Two kinds of function run a faster form by default instead (``levels.NATIVE_PREFERENCE``): a SQL kernel
+    (``gbx_st_crs``, ``gbx_st_setcrs``, ``gbx_st_makevalid`` and ``gbx_h3_cell_bbox``) and a JVM form, a builder the JAR
+    installs under the SQL name (no SQL function stands in front of it, so ``explode`` takes it) that hands the JVM the EWKB
+    of a GEOMETRY or GEOGRAPHY argument and returns a native geometry. The JVM defaults take every geometry form (GEOMETRY,
+    GEOGRAPHY, WKB, EWKB, WKT, EWKT); the three SQL kernels that take a geometry take a GEOMETRY alone, so convert WKB and WKT
+    first. Without the JAR a JVM form runs at the Python level, which takes every form.
+    The other scalar functions have a JVM form too, installed only where the level is forced (``_levels``, the ``native-l1``
+    bench forms). One function is the exception: ``gbx_rst_viewshed`` keeps a SQL wrapper where the session supports FILE
+    (the FILE reference of its tile is minted in SQL), and that wrapper takes a GEOMETRY observer only.
+
+    In ``"wkb"`` mode the Python level takes a native value too, but a name registered at the JVM level (a JAR is
+    present, and the name has one: the BNG and custom-grid functions that take a geometry, ``gbx_st_triangulate``,
+    ``gbx_st_interpolateelevationbbox`` and ``gbx_st_transformcrs``) refuses one, as does ``gbx_rst_viewshed``, whose
+    wrapper types its observer BINARY. Use ``geometry="native"``, or pass ``st_asewkb(g)``, until the JVM level reads a
+    native value too.
+
+    In ``"native"`` mode every geometry a function returns is ``GEOMETRY(ANY)`` (a struct or array result holds it in the
+    fields its manifest row lists; a table function's geometry column is one too), with the SRID the row's
+    ``geometry_srid`` rule gives: the input's, the target CRS's, 27700 for a BNG cell, 4326 for a quadbin cell, the grid
+    spec's. A result whose CRS has no integer SRID (``gbx_st_transformcrs`` to a CRS with no EPSG or ESRI code) is refused
+    with a Fix to register with ``geometry="wkb"``. ``*_aswkb`` stays BINARY and ``*_aswkt`` STRING in both modes. The JVM level
+    keeps a scalar function (its result goes through ``st_geomfromewkb``); an aggregate or a table function that returns a
+    geometry runs at the Python level, and so does a scalar function whose geometry takes the SRID of an input the JVM does not
+    write (a raster, a grid, a legacy geometry), unless the JVM form is forced.
+
+    Registering a session in the other mode registers again every function the mode changes. If that registration
+    fails, the session is left in the mode it had, with the functions registered again in that mode. ``geometry``
+    with ``target='uc'`` is refused: Unity Catalog functions are native already.
 
     With no ``only`` it registers every GeoBrix SQL function and the light data sources (``raster_gbx`` and
     the others). ``target='uc'`` verifies the Unity Catalog functions instead of registering session ones.
@@ -110,6 +188,7 @@ def register(
     """
     if target not in ("session", "uc"):
         raise ValueError(f"target must be 'session' or 'uc' (got {target!r})")
+    _check_geometry_arg(geometry, target)
     # A catalog or schema name is checked first: a bad one fails before any session function is created.
     from databricks.labs.gbx.uc import ddl
 
@@ -144,19 +223,118 @@ def register(
         return RegisterResult(label="Unity Catalog functions verified")
     overrides = _levels or {}
     prefer = _prefer or {}
+    before = (_api.geometry_mode(spark), dict(_api.chosen(spark)))
+    mode, names = _switch_mode(spark, geometry, man, names)
+    try:
+        out = _register_names(
+            spark,
+            man,
+            names,
+            mode,
+            only,
+            overrides,
+            prefer,
+            catalog,
+            schema,
+        )
+        if mode != before[0] and only is not None:
+            # the vector readers this session registered carry the mode: they come again, as the functions did
+            again = sorted(_api.mode_sources(spark))
+            if again:
+                register_sources(spark, only=again)
+        return out
+    except BaseException:
+        if mode != before[0]:
+            _restore_mode(spark, man, names, before)
+        raise
+
+
+def _restore_mode(spark, man, names, before) -> None:
+    """A ``register`` that failed after it changed the session's geometry mode: the mode it had comes back, and each name
+    it had registered, among the ones this call touched, is registered again in that mode, at the level it had. A name
+    the call registered for the first time is dropped, so the session ends as it was. A name that cannot be restored or
+    dropped is left as it is (the failure the caller sees is the first one).
+    """
+    mode, chosen = before
+    _api.set_geometry_mode(spark, mode)
+    again = sorted(_api.mode_sources(spark))
+    if again:
+        try:
+            register_sources(spark, only=again)
+        except Exception:  # noqa: BLE001 - the original failure is the one to raise
+            pass
+    for n in names:
+        if n in chosen or n not in man.functions:
+            continue
+        try:
+            spark.sql(f"DROP TEMPORARY FUNCTION IF EXISTS {man.functions[n].sql_name}")
+        except Exception:  # noqa: BLE001 - the original failure is the one to raise
+            continue
+    try:
+        caps = capabilities.detect(spark, True)
+    except Exception:  # noqa: BLE001 - the original failure is the one to raise
+        return
+    # a native default that is a SQL kernel needs the SQL-function probe a full registration runs (Serverless reports none)
+    kernel_caps = caps
+    if mode == "native" and not caps.sql_functions:
+        try:
+            kernel_caps = dataclasses.replace(
+                caps, sql_functions=capabilities.sql_functions_supported(spark)
+            )
+        except Exception:  # noqa: BLE001 - the original failure is the one to raise
+            kernel_caps = caps
+    for n in names:
+        if n not in chosen or n not in man.functions:
+            continue
+        fn = man.functions[n]
+        level, variant = chosen[n]
+        use = kernel_caps if "L0" in levels.NATIVE_PREFERENCE.get(n, ()) else caps
+        try:
+            choice = levels.select(fn, use, None, level, geometry=mode)
+            forced = False
+            if choice.level != level:
+                # the name was at a level the mode's defaults do not give it (a level forced when it was registered): it comes back there
+                choice, forced = Choice(level, variant, ()), True
+            _install_one(spark, use, fn, choice, forced)
+        except Exception:  # noqa: BLE001
+            continue
+
+
+def _register_names(
+    spark, man, names, mode, only, overrides, prefer, catalog, schema
+) -> Dict[str, Choice]:
+    """The part of ``register`` that selects a level for each of ``names`` and installs it."""
     if overrides or only is None:
         # a forced level, or a full registration, may follow a JAR staged since the last call; the per-name first-use
         # registrations of the Python API (`only=[name]`) keep the session's probes
         capabilities.forget(spark)
-    need_jvm = any("L1" in man.functions[n].levels for n in names)
+    # a native session's default can be a SQL kernel (`levels.NATIVE_PREFERENCE`): the names whose row lists one need the SQL
+    # function probe, which `detect` runs with the JVM probes only, and Serverless reports no SQL functions to the other levels
+    kernel_names = {
+        n
+        for n in names
+        if mode == "native" and "L0" in levels.NATIVE_PREFERENCE.get(n, ())
+    }
+    need_jvm = any("L1" in man.functions[n].levels for n in names) or bool(kernel_names)
     caps = capabilities.detect(spark, need_jvm)
+    kernel_caps = caps
+    if kernel_names and not caps.sql_functions:
+        kernel_caps = dataclasses.replace(
+            caps, sql_functions=capabilities.sql_functions_supported(spark)
+        )
     out = RegisterResult()
     lines: List[Tuple[str, str]] = []
     chosen = []
     for n in names:
         fn = man.functions[n]
         try:
-            choice = levels.select(fn, caps, overrides.get(n), prefer.get(n))
+            choice = levels.select(
+                fn,
+                kernel_caps if n in kernel_names else caps,
+                overrides.get(n),
+                prefer.get(n),
+                geometry=mode,
+            )
         except levels.NoLevelAvailable as exc:
             # The rest still register; the skipped name is reported once.
             why = "; ".join(r.removeprefix("geobrix: ") for r in exc.reasons)
@@ -166,7 +344,9 @@ def register(
     installed = _each(
         spark,
         [(fn, choice, n in overrides) for n, fn, choice in chosen],
-        lambda item: _install_one(spark, caps, *item),
+        lambda item: _install_one(
+            spark, kernel_caps if item[0].sql_name in kernel_names else caps, *item
+        ),
         prepare=lambda item: _warm_imports(item[0]),
     )
     for (n, _fn, _choice), (done, said) in zip(chosen, installed):
@@ -192,8 +372,6 @@ def register(
     out.notes = messages.say_grouped(spark, lines)
     if catalog is not None and schema is not None:
         _warn_uc_version(spark, catalog, schema)
-    from databricks.labs.gbx import _api
-
     _api.mark_registered(spark, out.keys(), out)
     return out
 
@@ -391,14 +569,28 @@ def register_sources(spark=None, only: Optional[Iterable[str]] = None) -> List[s
     from databricks.labs.gbx.ds.file_gbx import report_detected_cap
 
     cap = report_detected_cap(spark)
+    # a vector reader carries the session's geometry mode: its geometry column is GEOMETRY(<srid>) in "native" mode
+    mode = _api.geometry_mode(spark)
     _each(
         spark,
         selected,
         lambda name: spark.dataSource.register(
-            _gdal_policy.carrying_source(by_name[name], allowed, cap)
+            _gdal_policy.carrying_source(by_name[name], allowed, cap, mode)
         ),
     )
+    _api.mark_mode_sources(
+        spark, set(selected) & set(_mode_sources())
+    )  # a later mode change registers these again
     return selected
+
+
+def _mode_sources() -> List[str]:
+    """The data sources whose output depends on the geometry mode (the vector readers)."""
+    return sorted(
+        src.name()
+        for src in manifest.datasource_classes()
+        if hasattr(src, "_gbx_session_geometry")
+    )
 
 
 def names_at_level(prefixes: Iterable[str], level: str) -> list:
@@ -420,9 +612,11 @@ def register_family(
     *,
     only: Optional[Iterable[str]] = None,
     level: Optional[str] = None,
+    geometry: Optional[str] = None,
 ) -> Dict[str, Choice]:
     """Register the names under ``prefixes`` (``('gbx_rst_',)``, ``('gbx_bng_', 'gbx_h3_')``), or ``only``, and
-    nothing else: the part of a session a test, a bench leg or a self-check needs. ``level`` ('L1' or 'L3')
+    nothing else: the part of a session a test, a bench leg or a self-check needs. ``geometry`` is the geometry mode,
+    as in ``register``. ``level`` ('L1' or 'L3')
     forces that level for them, so a test can compare two levels; without it the manager chooses, as in
     ``register(spark)``. With ``level``, a name that has no row at that level raises ``ValueError`` naming the names
     (with ``only`` or without), so a leg pinned to a level can never fall back to another one without saying so.
@@ -447,7 +641,9 @@ def register_family(
                 f"the manager choose."
             )
     forced = None if level is None else {n: (level, "-") for n in names}
-    return register(spark, only=names, _levels=forced) if names else RegisterResult()
+    if not names:
+        return RegisterResult()
+    return register(spark, only=names, geometry=geometry, _levels=forced)
 
 
 @contextlib.contextmanager
@@ -481,6 +677,18 @@ def _light_deps(fn):
         ) from exc
 
 
+def _say_native_kernel(spark, fn, forced: bool, lines) -> None:
+    """A native session that runs the SQL kernel of a geometry input as its native default says what the function takes now."""
+    if (
+        not forced
+        and _api.geometry_mode(spark) == "native"
+        and levels.native_default(fn, "L0", "native")
+    ):
+        note = levels.native_default_note(fn, "L0")
+        if note:
+            lines.append((fn.sql_name, note))
+
+
 def _install(spark, fn, choice: Choice, caps, forced: bool, lines) -> Choice:
     """Install ``fn`` at ``choice``; each line it has to say goes into ``lines`` as (name, line)."""
     from databricks.labs.gbx.manager import l3
@@ -500,20 +708,32 @@ def _install(spark, fn, choice: Choice, caps, forced: bool, lines) -> Choice:
     if level == "L0":
         from databricks.labs.gbx.manager import sqlwrap
 
-        try:
-            # a function of this name that an earlier install made as a UDF cannot be replaced by a SQL function
-            spark.sql(f"DROP TEMPORARY FUNCTION IF EXISTS {fn.sql_name}")
-            spark.sql(sqlwrap.sql_kernel(fn))
-            why = None
-        except (
-            Exception
-        ) as exc:  # noqa: BLE001 - the engine's refusal is the reason a lower level serves
-            why = f"{type(exc).__name__}: {str(exc).splitlines()[0][:160] if str(exc) else ''}"
+        # a kernel marked for native mode only calls the built-in spatial functions on a native GEOMETRY: it is no level
+        # of a wkb session, forced or not
+        why = levels.l0_mode_skip(fn, _api.geometry_mode(spark))
+        if why is None:
+            try:
+                # a function of this name that an earlier install made as a UDF cannot be replaced by a SQL function
+                spark.sql(f"DROP TEMPORARY FUNCTION IF EXISTS {fn.sql_name}")
+                if sqlwrap.routes_to_l3(fn):
+                    # the arguments the kernel does not serve go to the Python level, under its private name
+                    from databricks.labs.gbx.manager import jvm
+
+                    with _light_deps(fn):
+                        jvm._install_light_side(spark, fn)
+                spark.sql(
+                    sqlwrap.sql_kernel(fn, native="wkb" not in levels.l0_modes(fn))
+                )
+            except (
+                Exception
+            ) as exc:  # noqa: BLE001 - the engine's refusal is the reason a lower level serves
+                why = f"{type(exc).__name__}: {str(exc).splitlines()[0][:160] if str(exc) else ''}"
         if why is None:
             for r in reasons:
                 lines.append(
                     (fn.sql_name, f"{r}; using the {levels.NAMES[level]} level")
                 )
+            _say_native_kernel(spark, fn, forced, lines)
             return choice
         if forced:
             raise RuntimeError(f"{fn.sql_name}: forced {level} failed: {why}")

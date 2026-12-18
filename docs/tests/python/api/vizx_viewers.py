@@ -134,6 +134,41 @@ def plot_pmtiles_static_example():
     plt.close("all")
 
 
+def plot_pmtiles_choropleth_example():
+    """plot_pmtiles colours a vector archive by one numeric tile property."""
+    import mapbox_vector_tile as mvt
+    import matplotlib.pyplot as plt
+    import shapely
+    from databricks.labs.gbx.vizx import plot_pmtiles
+
+    plt.close("all")
+
+    # One tile of six field squares, each carrying a numeric "score" property.
+    features = [
+        {
+            "geometry": shapely.box(100 + 600 * i, 1000, 600 * i + 600, 1500),
+            "properties": {"score": float(score)},
+        }
+        for i, score in enumerate([2, 4, 5, 7, 8, 9])
+    ]
+    tile = mvt.encode(
+        {"name": "fields", "features": features},
+        default_options={"extents": 4096, "y_coord_down": True},
+    )
+    archive = _build_archive([(6, 10, 20, tile)], TileType.MVT)
+
+    # column= colours the fill through cmap between vmin and vmax; leave vmin and vmax
+    # out for the 2nd to 98th percentile. max_embed_mb=0 forces the static map.
+    ax = plot_pmtiles(
+        archive, max_embed_mb=0, column="score", cmap="YlGn", vmin=0, vmax=10,
+        label="Score",
+    )
+
+    colored = [c for c in ax.collections if c.get_array() is not None]
+    assert colored and colored[0].get_clim() == (0, 10)
+    plt.close("all")
+
+
 def plot_cog_example():
     """plot_cog reads a local GeoTIFF and renders a matplotlib figure."""
     import tempfile

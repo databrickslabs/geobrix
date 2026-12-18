@@ -1,0 +1,215 @@
+/* Acts 3 to 5: the replay card, the payload table, the three engines, the agent. Colours are the Hub tokens. */
+
+/* Buttons and fields */
+.btn { font: inherit; font-size: var(--fs-2); font-weight: 600; padding: 7px 14px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--panel-2); color: var(--text); cursor: pointer; transition: border-color .15s ease, background .15s ease; }
+.btn:hover:not(:disabled) { border-color: var(--text-muted); }
+.btn:disabled { opacity: .55; cursor: default; }
+/* White text needs 4.5:1: the brand lava (#ff3621) gives 3.6:1, so the button uses the darker red in both themes. */
+.btn-primary { background: #c4361f; border-color: #c4361f; color: #fff; }
+.btn-primary:hover:not(:disabled) { border-color: var(--accent-text); filter: brightness(1.06); }
+.btn-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.field-label { color: var(--text-faint); font-size: var(--fs-1); text-transform: uppercase; letter-spacing: .6px; font-weight: 600; }
+.field input, .field textarea { font: inherit; font-size: var(--fs-2); color: var(--text); background: var(--panel-2); border: 1px solid var(--border-strong); border-radius: 8px; padding: 6px 10px; width: 100%; box-sizing: border-box; }
+.field textarea { resize: vertical; line-height: 1.4; }
+.field-row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
+.engine-note { margin: 0; color: var(--text-muted); font-size: var(--fs-2); }
+.engine-error { margin: 0; color: var(--accent-text); font-size: var(--fs-2); }
+
+/* The replay, over the map */
+.replay-card { position: absolute; right: var(--space-5); top: var(--space-5); width: min(340px, calc(100% - 48px)); pointer-events: auto; background: color-mix(in srgb, var(--panel) 94%, transparent); }
+.replay-row { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+.replay-chip { cursor: default; text-transform: capitalize; }
+.replay-chip.is-running { border-color: var(--access-public); color: var(--text); }
+.replay-count { color: var(--text-muted); font-size: var(--fs-2); font-variant-numeric: tabular-nums; }
+.replay-fresh { margin: var(--space-2) 0 0; }
+.replay-note { margin: 0; font-size: var(--fs-1); color: var(--text-faint); }
+.replay-error { margin: 0; font-size: var(--fs-2); color: var(--accent-text); }
+
+/* The VARIANT payload */
+.payload { padding: var(--space-3) var(--space-4); }
+/* Compact rows, so the five newest fit under the heading at 1280 x 720 without a scrollbar. */
+.payload-table th, .payload-table td { padding: 5px var(--space-3); }
+/* The payload is the wide column: it takes about three fifths of the table (the other four columns hold a gauge id, a time, a number and a site name, and
+   shrink to their words), so at 1280 a live row, full-precision floats and a long site name, is three lines, not four or five. */
+.payload-table td:last-child { white-space: normal; overflow-wrap: anywhere; }
+.payload-table .payload-json { white-space: normal; width: 60%; min-width: 300px; max-width: 780px; }
+.payload-table .payload-json code { color: var(--text); word-break: break-word; line-height: 1.4; }
+/* A real reading is about 200 characters (full-precision coordinates, a long site name): at most three lines a row, so
+   five rows still fit at 1280 x 720. The whole payload is in the cell's title. */
+@media (max-width: 1400px) { .payload-table .payload-json code { font-size: 11px; } }
+.payload-table .payload-json code { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
+.payload-table thead code { text-transform: none; letter-spacing: 0; color: var(--tint-geobrix); font-size: var(--fs-1); }
+.payload-table td.faint { padding: var(--space-5) var(--space-3); }
+
+/* A wide panel: the whole stage, two columns, a compact heading, so the step fits at 1280 x 720 without scrolling. */
+.stage-panel.is-wide { padding: clamp(14px, 1.6vw, 24px) clamp(20px, 4vw, 56px); gap: var(--space-3); }
+.stage-panel.is-wide .panel-title { font-size: clamp(22px, 2.2vw, 32px); max-width: none; margin: 2px 0; }
+.stage-panel.is-wide .panel-lead { font-size: var(--fs-2); max-width: none; }
+.stage-panel.is-wide .panel-body { overflow: visible; }
+
+/* The three engines: one row each on the left, the three latencies on one axis on the right */
+.engines { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); gap: var(--space-4); align-items: start; }
+.engine-list { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.engine-card { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.65fr) minmax(0, .7fr); gap: var(--space-2) var(--space-4); align-items: start; padding: var(--space-2) var(--space-4) var(--space-3); }
+.engine-dbsql { --card-tint: var(--b-blue); }
+.engine-rt { --card-tint: var(--lava); }
+.engine-lakebase { --card-tint: var(--tint-examples); }
+.engine-info, .engine-act, .engine-out { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.engine-title { margin: 0; font-size: var(--fs-3); line-height: 1.25; }
+.engine-why { margin: 0; color: var(--text-muted); font-size: var(--fs-1); line-height: 1.4; }
+.engine-big { margin: 0; font-size: var(--fs-5); font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.engine-big span { display: block; font-size: var(--fs-1); font-weight: 500; color: var(--text-faint); }
+.engine-big-bad { color: var(--accent-text); font-size: var(--fs-4); }
+.engine-warn { margin: 0; color: var(--accent-text); font-size: var(--fs-1); }
+.engine-note { font-size: var(--fs-1); }
+.metric-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: var(--fs-1); }
+.metric-list li { display: flex; justify-content: space-between; gap: var(--space-3); border-bottom: 1px solid var(--border); padding: 1px 0; text-transform: capitalize; color: var(--text-muted); }
+.metric-list li { flex-wrap: wrap; }
+.metric-list .metric-detail { flex: 1 0 100%; font-size: var(--fs-1); color: var(--text-faint); text-transform: none; line-height: 1.3; }
+.metric-list b { color: var(--text); font-variant-numeric: tabular-nums; }
+.burst-progress { width: 100%; height: 6px; accent-color: var(--lava); }
+.save-aoi { display: flex; flex-direction: column; gap: var(--space-2); }
+.engine-card .btn { padding: 5px 12px; white-space: nowrap; }
+.engine-card .btn-row { flex-wrap: nowrap; }
+.engine-card .field input { padding: 4px 6px; }
+/* The two fields of the Lakebase card hold a name and a note of a couple of dozen characters: the row has the room for them whole. */
+.engine-card .field-row { gap: var(--space-2); }
+.engine-card .field-label { font-size: 10px; }
+
+/* The three latencies on one log axis: name and value above, the bar, the detail below */
+.latency { margin: 0; gap: var(--space-2); padding: var(--space-3) var(--space-4); }
+.bars { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-3); }
+.bar-row { display: grid; grid-template-columns: 1fr auto; grid-template-areas: "engine value" "track track" "detail detail"; align-items: baseline; column-gap: var(--space-3); row-gap: 3px; }
+.bar-engine { grid-area: engine; font-weight: 600; font-size: var(--fs-2); }
+.bar-track { grid-area: track; position: relative; height: 12px; border-radius: 6px; background: var(--panel-2); }
+.bar-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 6px; background: var(--bar, var(--lava)); transition: width .4s ease; }
+.bar-dbsql { --bar: var(--b-blue); }
+.bar-rt { --bar: var(--lava); }
+.bar-lakebase { --bar: var(--tint-examples); }
+.bar-p95 { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--text); opacity: .7; }
+.bar-value { grid-area: value; font-variant-numeric: tabular-nums; font-weight: 700; text-align: right; }
+.bar-row[data-ms=""] .bar-value { font-weight: 400; color: var(--text-faint); }
+.bar-detail { grid-area: detail; color: var(--text-faint); font-size: var(--fs-1); line-height: 1.25; }
+.bar-axis { position: relative; height: 14px; margin: 0 12px 0 0; font-size: 10px; color: var(--text-faint); }
+.bar-axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.bar-axis span:first-child { transform: none; }
+.bar-axis span:last-child { transform: translateX(-100%); }
+
+/* The agent: the question on the left, the answer table on the right */
+.agent { display: grid; grid-template-columns: minmax(300px, 1fr) minmax(0, 1.9fr); gap: var(--space-4); align-items: start; }
+.agent-ask { gap: var(--space-3); }
+/* The questions the presenter can click: one row of chips over the two cards. */
+.agent-questions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.agent-questions .field-label { margin-right: var(--space-2); }
+.agent-q { font-size: var(--fs-2); padding: 5px 12px; color: var(--text); }
+.agent-q:hover:not(:disabled) { border-color: var(--text-muted); }
+.agent-q:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.agent-q.is-followup { border-style: dashed; }
+.agent-q.is-followup::before { content: "\21b3\00a0"; }
+.agent-q:disabled { opacity: .6; cursor: not-allowed; }
+.agent-q-time { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.agent-q-live { margin-left: var(--space-2); padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: 999px; font-size: var(--fs-1); color: var(--text-muted); white-space: nowrap; }
+.agent-suggested { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-3); }
+.agent-followup { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); }
+.agent-followup .btn { padding: 5px 12px; }
+.agent-text { margin: 0; color: var(--text); font-size: var(--fs-2); }
+.agent-result { min-height: 160px; }
+.agent-empty { margin: auto; color: var(--text-faint); font-size: var(--fs-2); }
+.agent-table th, .agent-table td { padding: 6px var(--space-2); word-break: normal; overflow-wrap: normal; }
+/* A header wraps onto a second line (a word is never broken) so six columns fit the dock's width; the values stay on one line. If a long number still needs more
+   room, the box scrolls sideways and a fade at the edge with more to see says so. */
+.agent-table thead th { white-space: normal; vertical-align: bottom; line-height: 1.25; }
+.agent-table-wrap {
+  scrollbar-width: thin;
+  background:
+    linear-gradient(to right, var(--panel) 30%, transparent) left center / 24px 100% no-repeat local,
+    linear-gradient(to left, var(--panel) 30%, transparent) right center / 24px 100% no-repeat local,
+    linear-gradient(to right, rgba(128, 128, 128, .35), transparent) left center / 10px 100% no-repeat scroll,
+    linear-gradient(to left, rgba(128, 128, 128, .35), transparent) right center / 10px 100% no-repeat scroll;
+}
+.agent-table td { font-variant-numeric: tabular-nums; }
+
+.agent-places { margin: 0; }
+
+@media (max-width: 1100px) {
+  .engines, .agent { grid-template-columns: 1fr; }
+  .engine-card { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bar-fill { transition: none; }
+}
+/* The Genie Agent, docked in the map: a pill at the bottom of every map step, a panel when open, above the cards of the step and under the map's tooltips.
+   Its left and width are set from the room the caption, the legend and the map's switch leave (agent/dockSlot.ts); until then it is centred. */
+.genie-dock { position: absolute; z-index: 4; left: 50%; bottom: calc(var(--space-5) + 22px); width: 380px; transform: translateX(-50%); color: var(--text); pointer-events: auto; }
+.genie-dock[data-state="open"] { width: 640px; max-height: 55%; display: flex; flex-direction: column; box-sizing: border-box; border-radius: 14px; border: 1px solid var(--border-strong); border-top: 3px solid var(--accent-text); background: color-mix(in srgb, var(--panel) 97%, transparent); box-shadow: 0 14px 40px rgba(0, 0, 0, .35); overflow: hidden; }
+.genie-head { flex: none; display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--border); }
+.genie-grip { flex: none; display: flex; align-items: center; padding: 4px; margin: -4px; border-radius: 8px; }
+.genie-head[data-draggable] { cursor: grab; touch-action: none; user-select: none; }
+.genie-head[data-draggable]:active { cursor: grabbing; }
+.genie-head[data-draggable] .btn-icon, .genie-head[data-draggable] .chip { cursor: pointer; }
+.genie-grip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.genie-names { flex: 1; min-width: 0; }
+.genie-name { margin: 0; font-weight: 700; font-size: var(--fs-3); }
+.genie-sub { margin: 0; color: var(--text-muted); font-size: var(--fs-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.genie-head .btn-icon { width: 30px; height: 30px; flex: none; border-radius: 8px; border: 1px solid var(--border-strong); background: transparent; color: var(--text); font: 600 16px/1 var(--font); cursor: pointer; }
+.genie-body { flex: 1; min-height: 0; overflow: auto; padding: var(--space-3) var(--space-4) var(--space-4); }
+.genie-body .agent { grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
+.genie-body .agent-result { min-height: 0; }
+.genie-body .agent-outside { margin: 0; display: flex; align-items: center; gap: var(--space-2); }
+.genie-body .agent-fly { padding: 2px 10px; }
+.genie-pill { display: flex; align-items: center; gap: var(--space-3); width: 100%; box-sizing: border-box; padding: 8px var(--space-4); border-radius: 999px; border: 1px solid var(--border-strong); background: color-mix(in srgb, var(--panel) 96%, transparent); color: var(--text); font: var(--fs-2) var(--font); cursor: pointer; box-shadow: 0 6px 20px rgba(0, 0, 0, .25); }
+.genie-pill-text { flex: 1; min-width: 0; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.genie-key { padding: 0 6px; border: 1px solid var(--border-strong); border-radius: 4px; font: 600 var(--fs-1) var(--mono); color: var(--text-muted); }
+.genie-icon { width: 22px; height: 22px; flex: none; background: url("../assets/icon-genie.svg") center / contain no-repeat; }
+.genie-pill:focus-visible, .genie-head .btn-icon:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.app[data-drawing] .genie-dock { pointer-events: none; }
+.agent-history { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.agent-history .field-label { margin-right: var(--space-2); }
+
+/* The ideas the dock opens over its chips: a ✦ button beside the label, the pill's own ✦, and the list of the questions the map in view is about. */
+.agent-ideas-btn { padding: 4px 12px; font-size: var(--fs-2); border-radius: 999px; }
+.agent-ideas-btn[aria-pressed="true"] { border-color: var(--accent-text); color: var(--accent-text); }
+.genie-dock[data-state="min"] .genie-pill { padding-right: 52px; }
+.genie-pill-ideas { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--border-strong); background: transparent; color: var(--accent-text); font: 600 15px/1 var(--font); cursor: pointer; }
+.genie-pill-ideas:hover { border-color: var(--text-muted); }
+.genie-pill-ideas:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.agent-ideas-panel { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--border); border-radius: 10px; background: color-mix(in srgb, var(--panel) 92%, var(--accent-text) 8%); }
+.agent-ideas-head { margin: 0; }
+.agent-ideas { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.agent-idea { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; box-sizing: border-box; padding: 6px var(--space-3); text-align: left; border: 1px solid var(--border-strong); border-radius: 8px; background: transparent; color: var(--text); font: var(--fs-2) var(--font); cursor: pointer; }
+.agent-idea:hover:not(:disabled) { border-color: var(--text-muted); }
+.agent-idea:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.agent-idea:disabled { opacity: .6; cursor: not-allowed; }
+.agent-idea-label { font-weight: 700; }
+.agent-idea-text { color: var(--text-muted); font-size: var(--fs-1); }
+.agent-idea-question { color: var(--text); font-size: var(--fs-2); }
+.agent-idea-meta { color: var(--text-muted); font-size: var(--fs-1); font-variant-numeric: tabular-nums; }
+.agent-idea-unchecked { align-self: flex-start; padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: 999px; }
+.agent-fresh { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.agent-fresh-btn { padding: 4px 12px; font-size: var(--fs-2); border-radius: 999px; }
+.agent-fresh .engine-note { margin: 0; }
+.agent-ideas-fallback { display: flex; flex-direction: column; gap: var(--space-2); }
+.agent-ideas-fallback .engine-note { margin: 0; }
+.agent-questions .agent-ideas-panel { flex: 1 0 100%; box-sizing: border-box; }
+.genie-answer-chip { flex: none; cursor: pointer; color: var(--accent-text); border-color: var(--accent-text); font-size: var(--fs-1); }
+.genie-answer-chip:hover { background: color-mix(in srgb, var(--accent-text) 12%, transparent); }
+.genie-answer-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.genie-head-chip { margin-right: var(--space-2); }
+.genie-pill-chip { position: absolute; right: 44px; top: 50%; transform: translateY(-50%); }
+.genie-dock[data-state="min"]:has(.genie-pill-chip) .genie-pill { padding-right: 150px; }
+
+/* The dock's ideas when the map is not the step's own: the cue over the list, and the mark on ideas asked for an earlier map. */
+.agent-map-changed, .agent-fresh-stale { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; }
+.agent-fresh-stale { color: var(--text); }
+.agent-ideas[data-stale="1"] { opacity: 0.75; }
+
+/* "This map area": the switch beside Ask, the tag on a checked question, and the cue on an answer asked for an earlier map area. */
+.agent-scope { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 999px; overflow: hidden; }
+.agent-scope-btn { padding: var(--space-1) var(--space-3); border: 0; background: transparent; color: var(--text-muted); font: inherit; font-size: var(--fs-1); cursor: pointer; white-space: nowrap; }
+.agent-scope-btn[aria-pressed="true"] { background: var(--panel-2); box-shadow: inset 0 0 0 1px var(--accent-text); border-radius: 999px; color: var(--text); font-weight: 600; }
+.agent-scope-btn:disabled { cursor: default; }
+.agent-scope-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.agent-q-scope { margin-left: var(--space-2); padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: 999px; font-size: var(--fs-1); color: var(--text-muted); white-space: nowrap; font-weight: 400; }
+.agent-idea .agent-q-scope { align-self: flex-start; margin-left: 0; }
+.agent-earlier-area { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; }

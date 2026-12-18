@@ -11,7 +11,7 @@ Loaded via single_band_tile_df(spark) which uses rst_fromcontent (no JAR require
 The light tier returns materialized v2 tiles (raster bytes populated, path null).
 """
 
-from _fixtures import single_band_tile_df
+from _fixtures import dem_tile_df, single_band_tile_df
 
 # ============================================================================
 # Coordinate Transforms
@@ -244,6 +244,88 @@ rst_xyzpyramid_python_example_output = """
 |0  |0  |0  |[BINARY]|
 +---+---+---+--------+
 (one row per XYZ tile: z, x, y, and the PNG image bytes)
+"""
+
+
+def rst_terrainxyz_python_example(spark):
+    """Render a web-mercator XYZ tile of a DEM as a terrain image (heights in the colour bytes)."""
+    from databricks.labs import gbx
+    from databricks.labs.gbx.rasterx import functions as rx_api
+    from pyspark.sql import functions as f
+
+    gbx.register(spark)
+    df = dem_tile_df(spark)
+    # Tile 13/2389/3081 covers the DEM. The PNG is RGB with no alpha band: a height is
+    # packed in the three colour bytes. A tile with no height would be NULL, not transparent.
+    result = df.select(
+        rx_api.rst_terrainxyz(
+            "tile", f.lit(13), f.lit(2389), f.lit(3081), f.lit("terrain-rgb")
+        ).alias("terrain_png")
+    ).first()
+    return result["terrain_png"]
+
+
+rst_terrainxyz_python_example_output = """
++-----------+
+|terrain_png|
++-----------+
+|[BINARY]   |
++-----------+
+(RGB PNG bytes, 256×256 pixels; decode with rst_terraindecode)
+"""
+
+
+def rst_terrainpyramid_python_example(spark):
+    """Generate terrain images across a zoom range (UDTF: one row per tile).
+
+    rst_terrainpyramid is a Python UDTF: invoke it as a SQL LATERAL table function
+    (a plain df.select would raise NotImplementedError).
+    """
+    from databricks.labs import gbx
+
+    gbx.register(spark)
+    dem_tile_df(spark).createOrReplaceTempView("dems")
+    # One row per (z, x, y) tile of the DEM across zoom 12..13, as terrarium PNGs.
+    return spark.sql(
+        "SELECT t.* FROM dems, "
+        "LATERAL gbx_rst_terrainpyramid(tile, 12, 13, 'terrarium') t"
+    ).collect()
+
+
+rst_terrainpyramid_python_example_output = """
++---+----+----+--------+
+|z  |x   |y   |bytes   |
++---+----+----+--------+
+|12 |1194|1540|[BINARY]|
+|13 |2389|3081|[BINARY]|
++---+----+----+--------+
+(one row per XYZ tile: z, x, y, and the terrain image bytes)
+"""
+
+
+def rst_terraindecode_python_example(spark):
+    """Decode a terrain image back into a tile of heights in metres."""
+    from databricks.labs import gbx
+    from databricks.labs.gbx.rasterx import functions as rx_api
+    from pyspark.sql import functions as f
+
+    gbx.register(spark)
+    df = dem_tile_df(spark)
+    z, x, y = f.lit(13), f.lit(2389), f.lit(3081)
+    # Render the tile, then decode it: a one-band Float32 tile in EPSG:3857 whose
+    # values are heights in metres, within half a step (0.05 m) of the DEM's.
+    png = df.select(rx_api.rst_terrainxyz("tile", z, x, y).alias("png"))
+    result = png.select(rx_api.rst_terraindecode("png", z, x, y).alias("heights")).first()
+    return result["heights"]
+
+
+rst_terraindecode_python_example_output = """
++--------------------------------------------------+
+|heights                                           |
++--------------------------------------------------+
+|{0, <raster bytes>, null, {driver -> GTiff, ...}} |
++--------------------------------------------------+
+(Float32 heights in metres, EPSG:3857, on the grid of web tile 13/2389/3081)
 """
 
 

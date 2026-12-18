@@ -9,16 +9,9 @@ import json
 import re
 from typing import Optional
 
-from shapely import (
-    get_srid,
-    is_valid_reason,
-    make_valid,
-    orient_polygons,
-    set_srid,
-    to_wkb,
-)
+from shapely import get_srid, is_valid_reason, make_valid, orient_polygons
 
-from ._geom import parse_geom
+from databricks.labs.gbx._geom import parse_geom, write_ewkb
 
 _LEVELS = ("structure", "linework", "ogc")
 
@@ -42,13 +35,6 @@ _REASON_CODE = {
 }
 
 _LOC_RE = re.compile(r"\[\s*([-\d.eE+]+)\s+([-\d.eE+]+)\s*\]")
-
-
-def _finish(g, srid: int) -> bytes:
-    """Re-stamp original SRID and emit EWKB (SRID preserved, no reprojection)."""
-    if srid:
-        g = set_srid(g, srid)
-    return to_wkb(g, include_srid=True)
 
 
 def st_makevalid(geom, level="linework") -> Optional[bytes]:
@@ -79,7 +65,7 @@ def st_makevalid(geom, level="linework") -> Optional[bytes]:
         repaired = orient_polygons(
             make_valid(g, method=lv, keep_collapsed=True), exterior_cw=False
         )
-    return _finish(repaired, srid)
+    return write_ewkb(repaired, srid)
 
 
 def explain_validity(geom) -> Optional[str]:

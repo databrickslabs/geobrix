@@ -43,7 +43,7 @@ from shapely.geometry import Polygon as _Polygon
 from shapely.geometry import mapping as _mapping
 
 from . import _dilate
-from ._geom import jvm_rect, parse_geom
+from ._geom import jvm_rect, parse_geom, write_ewkb
 
 CRS_ID = 27700
 NAME = "BNG"
@@ -433,7 +433,7 @@ def cell_id_to_geometry(cell_id: int):
 
 def cell_aswkb(cell_id: int) -> bytes:
     """Cell polygon as plain WKB (no SRID; heavy uses toWKB, not toEWKB)."""
-    return _to_wkb(cell_id_to_geometry(cell_id))  # include_srid defaults False
+    return write_ewkb(cell_id_to_geometry(cell_id), include_srid=False)
 
 
 def cell_aswkt(cell_id: int) -> str:
@@ -443,7 +443,7 @@ def cell_aswkt(cell_id: int) -> str:
 
 def cell_centroid(cell_id: int) -> bytes:
     """Cell centre as plain WKB POINT (no SRID)."""
-    return _to_wkb(cell_id_to_geometry(cell_id).centroid)
+    return write_ewkb(cell_id_to_geometry(cell_id).centroid, include_srid=False)
 
 
 def _loop_points(x: int, y: int, edge: int, k: int):

@@ -357,6 +357,23 @@ def test_a_reprojection_over_the_decoded_budget_streams_to_the_same_tile(
     assert (a == b).all()
 
 
+def test_a_streamed_warp_is_not_bound_by_the_hold_ceiling_of_band_math(
+    engine, monkeypatch
+):
+    """The hold ceiling (``budget.streamed_hold_ceiling``) bounds the band math that streams since 0.6.1. A streamed
+    warp keeps its earlier rule: refused only when its output tile passes the read cap. The budget values are pinned, as
+    ``test_strip_memory`` pins the cache share: a 64 MiB decoded budget, a 256 MiB read cap, a ceiling of one byte.
+    """
+    from databricks.labs.gbx.pyrx.core import budget
+
+    src = _viewshed_like(False)
+    monkeypatch.setattr(run, "decoded_budget", lambda: 64 << 20)
+    monkeypatch.setattr(budget, "tile_read_cap", lambda: 256 << 20)
+    monkeypatch.setattr(budget, "streamed_hold_ceiling", lambda: 1)
+    got = engine.run(M[TR], [src], {"srid": 32610})
+    assert got.error is None and got.raster is not None, got.error
+
+
 def test_a_virtual_tile_with_an_overview_is_read_at_its_target_size(engine, tmp_path):
     import rasterio
     from rasterio.enums import Resampling

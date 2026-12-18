@@ -275,7 +275,8 @@ def render_surfaces(kicker: str) -> str:
 def render(reg: dict[str, dict], cats: list[Category]) -> str:
     total = sum(len(c.fns) for c in cats)
     n_jvm = sum("L1" in reg[f]["levels"] for c in cats for f in c.fns)
-    n_uc = sum("L4" in reg[f]["levels"] for c in cats for f in c.fns)
+    # a stub (a raising placeholder for a session-only function) is not an installed function: count real forms only
+    n_uc = sum("L4" in reg[f]["levels"] and "stub" not in reg[f]["levels"]["L4"] for c in cats for f in c.fns)
     cols = masonry(cats)
     bottom = max(y + card_height(c) for col in cols for y, c in col)
     h = round(bottom + 44)

@@ -201,6 +201,11 @@ reader selection options, and how `rst_*` functions choose their output shape.
 Prepare your COGs
 here; read them there.
 
+A mosaic of prepared COGs keeps their overviews. [`mint_vrt`](./vrt-mosaic#overviews) lists the overview factors
+that every COG has, so a read of the mosaic at a coarser `resolution` reads each COG's own overview. The read cap
+counts what the COGs decode at that level. Build the same overview levels on every COG, because a COG with none
+makes the mosaic list none.
+
 :::tip Virtual tiles + large COGs: byte-range reads
 When virtual tiles reference **windows** of a large Cloud-Optimized GeoTIFF,
 Databricks FILE fetches only the bytes covering each window's COG tile blocks.

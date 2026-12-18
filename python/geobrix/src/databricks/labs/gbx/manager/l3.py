@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Optional, Tuple
 
+from databricks.labs.gbx import _native_out
 from databricks.labs.gbx.manifest import resolve_ref
 
 _TYPES = {
@@ -67,14 +68,68 @@ def _factory_args(kind: str, spark=None):
     raise ValueError(kind)
 
 
+def _carries_file_ref(spark, fn) -> bool:
+    """True when the light level of ``fn`` takes the tile's FILE reference and this session can mint one: only a SQL
+    wrapper can (``file_ref_sql`` is NULL where FILE is not supported, and the wrapper would carry nothing).
+    """
+    if fn.levels["L3"].get("file_ref") is None:
+        return False
+    from databricks.labs.gbx.ds.file_gbx import file_ref_sql
+
+    return file_ref_sql(fn.params[0].name, spark) != "NULL"
+
+
+def untyped_geometry(spark, fn) -> bool:
+    """True when ``fn`` registers with no SQL wrapper because it has a geometry input and the session is in native mode.
+
+    A SQL function declares each parameter's type, and the wrappers declare a geometry as its first session type
+    (BINARY), which refuses a native GEOMETRY or GEOGRAPHY argument (no cast, and no overloading). So in native mode the
+    light UDF itself is registered under the SQL name: a Python UDF declares no input types, and one name takes a
+    native value, WKB, EWKB, WKT and EWKT. In ``wkb`` mode the wrappers stay as they are.
+
+    The exception is a function whose light level reads the tile through its FILE reference (``rst_viewshed``) on a
+    session that supports FILE: the FILE reference is minted in SQL, so it keeps a wrapper (see ``native_wrapper``).
+    """
+    from databricks.labs.gbx import _api
+
+    return (
+        fn.takes_geometry
+        and _api.geometry_mode(spark) == "native"
+        and not _carries_file_ref(spark, fn)
+    )
+
+
+def native_wrapper(spark, fn) -> bool:
+    """True when the SQL wrapper of ``fn`` is built for a native session: a function with a geometry input that needs
+    its wrapper for the FILE reference, in native mode. That wrapper types the geometry GEOMETRY and passes it on as
+    ``{srid, wkb}``, so it takes a GEOMETRY and no other form (a SQL function has typed parameters; use
+    ``st_geomfromwkb`` or ``st_geomfromwkt`` on a BINARY or STRING observer)."""
+    from databricks.labs.gbx import _api
+
+    return (
+        fn.takes_geometry
+        and _api.geometry_mode(spark) == "native"
+        and _carries_file_ref(spark, fn)
+    )
+
+
 def register_l3(spark, fn, variant: str, name: Optional[str] = None) -> None:
     from databricks.labs.gbx import _gdal_policy
 
     spec, name = fn.levels["L3"], name or fn.sql_name
-    reg = _gdal_policy.carrying_session(
-        spark
-    )  # the driver's remote-path switch goes to the workers
-    if spec.get("file_ref") not in (None, "engine") and name == fn.sql_name:
+    reg = _native_out.registrar(
+        spark,
+        _gdal_policy.carrying_session(
+            spark
+        ),  # the driver's remote-path switch goes to the workers
+        fn,
+    )  # a native session registers a geometry result as GEOMETRY (see _native_out)
+    returns = _native_out.sql_return_type(fn, spark)
+    if (
+        spec.get("file_ref") not in (None, "engine")
+        and name == fn.sql_name
+        and not untyped_geometry(spark, fn)
+    ):
         from databricks.labs.gbx.manager import capabilities
 
         if capabilities._sql_functions(spark):
@@ -97,7 +152,11 @@ def register_l3(spark, fn, variant: str, name: Optional[str] = None) -> None:
                 spark,
                 fn,
                 sqlwrap.file_ref_wrapper(
-                    fn, private, file_ref_sql(fn.params[0].name, spark)
+                    fn,
+                    private,
+                    file_ref_sql(fn.params[0].name, spark),
+                    native=native_wrapper(spark, fn),
+                    returns=returns,
                 ),
             )
             return
@@ -133,6 +192,10 @@ def register_l3(spark, fn, variant: str, name: Optional[str] = None) -> None:
         )
     elif "udtf" in spec:
         table_fn = resolve_ref(spec["udtf"])
+        if spec.get("factory_args") == "proj_grid_dirs":
+            # a table function that reads the raster is built with the driver's PROJ grid directories (a worker has
+            # no registry), as a UDF's factory is
+            table_fn = table_fn.with_grid_dirs(*_factory_args("proj_grid_dirs"))
         if spec.get("arrow"):
             # a table function over tiles or large BINARY: Arrow batches between the JVM and Python where the session
             # hands an Arrow UDTF its arguments exactly (``arrow_tile_udtf_transport``), pickles elsewhere
@@ -146,7 +209,9 @@ def register_l3(spark, fn, variant: str, name: Optional[str] = None) -> None:
     if target != name:
         from databricks.labs.gbx.manager import jvm, sqlwrap
 
-        jvm._create_wrapper(spark, fn, sqlwrap.default_wrapper(fn, target))
+        jvm._create_wrapper(
+            spark, fn, sqlwrap.default_wrapper(fn, target, returns=returns)
+        )
 
 
 def _session_udtf(table_fn):
@@ -163,6 +228,10 @@ def _needs_default_wrapper(spark, fn, spec, name: str, built=None) -> bool:
     exist. (A generator or an aggregate cannot sit behind a scalar SQL function; the light kernels of those rows
     take their own defaults.)"""
     if name != fn.sql_name or fn.kind != "scalar" or fn.max_args == fn.min_args:
+        return False
+    if untyped_geometry(
+        spark, fn
+    ):  # a wrapper would type the geometry (see untyped_geometry)
         return False
     if not any(k in spec for k in ("variants", "factory", "callable")):
         return False
@@ -223,7 +292,7 @@ def register_engine_c0(spark, fn, name: str, file_ref: bool = False) -> None:
     from databricks.labs.gbx.ds.file_gbx import report_detected_cap
     from databricks.labs.gbx.engine import l3 as engine_l3
 
-    reg = _gdal_policy.carrying_session(spark)
+    reg = _native_out.registrar(spark, _gdal_policy.carrying_session(spark), fn)
     grid = _factory_args("proj_grid_dirs")[0]
     udf = engine_l3.c0(
         fn.sql_name, grid, read_cap=report_detected_cap(spark), file_ref=file_ref
@@ -245,8 +314,10 @@ def _engine_file_ref(spark, fn) -> bool:
     session has SQL functions to carry the wrapper."""
     from databricks.labs.gbx.manager import capabilities, levels
 
-    return fn.levels["L3"].get("file_ref") == levels.ENGINE_FILE_REF and bool(
-        capabilities._sql_functions(spark)
+    return (
+        fn.levels["L3"].get("file_ref") == levels.ENGINE_FILE_REF
+        and bool(capabilities._sql_functions(spark))
+        and not untyped_geometry(spark, fn)
     )
 
 
@@ -266,7 +337,12 @@ def register_l3_engine(spark, fn, form: str = "engine") -> str:
     from databricks.labs.gbx.engine import l3 as engine_l3
     from databricks.labs.gbx.manager import capabilities, jvm, levels, sqlwrap
 
-    reg = _gdal_policy.carrying_session(spark)  # its UDFs carry the driver's switch
+    reg = _native_out.registrar(
+        spark,
+        _gdal_policy.carrying_session(spark),  # its UDFs carry the driver's switch
+        fn,
+    )
+    returns = _native_out.sql_return_type(fn, spark)
     grid = _factory_args("proj_grid_dirs")[0]
     name = fn.sql_name
     if form == levels.ENGINE:
@@ -288,12 +364,16 @@ def register_l3_engine(spark, fn, form: str = "engine") -> str:
             ),
         )
         return "engine-c1" if arrow else "engine-c0"
-    wrapped = fn.gdal.out_kind == "raster" and (
-        form == "engine-c1"
-        or (
-            form == "engine"
-            and not capabilities.is_connect(spark)
-            and capabilities._sql_functions(spark)
+    wrapped = (
+        fn.gdal.out_kind == "raster"
+        and not untyped_geometry(spark, fn)
+        and (
+            form == "engine-c1"
+            or (
+                form == "engine"
+                and not capabilities.is_connect(spark)
+                and capabilities._sql_functions(spark)
+            )
         )
     )  # a features output has no batch form: its row-wise UDF serves every form
     file_aware = _engine_file_ref(spark, fn)
@@ -307,7 +387,11 @@ def register_l3_engine(spark, fn, form: str = "engine") -> str:
             spark,
             fn,
             sqlwrap.file_ref_wrapper(
-                fn, private, file_ref_sql(fn.params[0].name, spark)
+                fn,
+                private,
+                file_ref_sql(fn.params[0].name, spark),
+                native=native_wrapper(spark, fn),
+                returns=returns,
             ),
         )
         return "engine-c0"
@@ -333,6 +417,7 @@ def register_l3_engine(spark, fn, form: str = "engine") -> str:
             sqlwrap.tile_from_result(c1_name + "({tile}.raster{rest})", first),
             c0_name,
             (_file_sql(spark, first) if file_aware else ""),
+            native=native_wrapper(spark, fn),
         )
     jvm._create_wrapper(spark, fn, ddl)
     return "engine-c1"

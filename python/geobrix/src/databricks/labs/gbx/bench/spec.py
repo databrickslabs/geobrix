@@ -12,6 +12,7 @@ own adapters in a later task and are added with the appropriate `modes`.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 from dataclasses import dataclass, field, replace
@@ -36,8 +37,10 @@ from databricks.labs.gbx.pyrx.core import (
     features,
     focal,
     gridagg,
+    h3fit,
     ops,
     stretch,
+    terrain,
     tessellate,
     tiling,
     tin,
@@ -451,6 +454,7 @@ _WARP_LIGHT = (_PYRX + "warp.py",)
 _COORDS_LIGHT = (_PYRX + "coords.py",)
 _TILING_LIGHT = (_PYRX + "tiling.py",)
 _XYZ_LIGHT = (_PYRX + "xyz.py",)
+_TERRAIN_LIGHT = (_PYRX + "terrain.py", _PYRX + "xyz.py")
 _OPS_LIGHT = (_PYRX + "ops.py",)
 _ANALYSIS_LIGHT = (_PYRX + "analysis.py",)
 _STRETCH_LIGHT = (_PYRX + "stretch.py", _NODATA)
@@ -770,6 +774,16 @@ def pin_light_level(spark, sql_names) -> None:
         _register(spark, only=list(forced), _levels=forced)
 
 
+@functools.lru_cache(maxsize=1)
+def _terrain_bench_png() -> bytes:
+    """The input of the terrain decode bench: a 256 x 256 terrain-rgb PNG of a ramp from 0 to about 300 m."""
+    import numpy as np
+
+    row, col = np.mgrid[0:256, 0:256]
+    rgb, _ = terrain.encode(0.5 * col + 0.25 * row, "terrain-rgb")
+    return terrain.write_image(rgb, "PNG")
+
+
 def _lateral_only(*_args, **_kwargs):
     """The ``col_fn`` of a table function (a UDTF): it has no scalar Column form, so a runner path that builds one
     fails here, naming the cause, instead of on ``None.alias``. The spark-path runner routes ``udtf=True`` specs
@@ -971,6 +985,7 @@ REGISTRY: Dict[str, FnSpec] = {
                 "z_factor": a["z_factor"],
                 "xscale": None,
                 "yscale": None,
+                "variant": "regular",
             },
         )(ds),
         col_fn=lambda t, a: rx.rst_hillshade(
@@ -1973,6 +1988,24 @@ REGISTRY: Dict[str, FnSpec] = {
         core=False,
         fingerprint=False,
     ),
+    # --- samplepoints (ops.py): timing-only, as rst_sample: 64 copies of the sample point in one call ---
+    "rst_samplepoints": FnSpec(
+        "rst_samplepoints",
+        "gbx_rst_samplepoints",
+        "format",
+        ("pure-core",),
+        {},
+        core_fn=lambda ds, a: ops.sample_points(
+            ds, [shapely.wkb.loads(_SAMPLE_POINT_WKB)] * 64
+        ),
+        col_fn=lambda t, a: rx.rst_samplepoints(
+            t, F.array(*[F.lit(_SAMPLE_POINT_WKB)] * 64)
+        ),
+        sources=_OPS_LIGHT,
+        heavy=False,
+        core=False,
+        fingerprint=False,
+    ),
     # --- bucket C, group C1: readers + buildoverviews -------------------------
     # The reader/constructor fns take CONTENT or a PATH, not an open dataset, so
     # they use the `input_kind` adapter: the runner hands core_fn the raw bytes
@@ -2367,6 +2400,70 @@ REGISTRY: Dict[str, FnSpec] = {
         fingerprint=False,
         heavy=False,  # no heavyweight level: the JVM expression is deleted
     ),
+    # The terrain functions: a DEM tile in, heights packed in an image out. Timing-only like their imagery
+    # twins: the bytes depend on the warp and encode stack, so they are timed, never compared. No JVM level.
+    "rst_terrainxyz": FnSpec(
+        "rst_terrainxyz",
+        "gbx_rst_terrainxyz",
+        "accessor",
+        ("pure-core",),
+        {"z": 12, "x": 1205, "y": 1539},
+        core_fn=lambda ds, a: terrain.render_terrain_tile(
+            ds, a["z"], a["x"], a["y"], "terrain-rgb", "PNG", 256, "bilinear", 0.0, 1.0
+        )[0],
+        col_fn=lambda t, a: rx.rst_terrainxyz(t, a["z"], a["x"], a["y"]),
+        sources=_TERRAIN_LIGHT,
+        core=False,
+        fingerprint=False,
+        heavy=False,
+    ),
+    "rst_terrainpyramid": FnSpec(
+        "rst_terrainpyramid",
+        "gbx_rst_terrainpyramid",
+        "format",
+        ("pure-core",),
+        {
+            "min_z": 10,
+            "max_z": 11,
+        },  # as rst_xyzpyramid: a handful of small tiles over the corpus extent
+        core_fn=lambda ds, a: [
+            b
+            for _z, _x, _y, b in terrain.iter_terrain_pyramid(
+                ds,
+                a["min_z"],
+                a["max_z"],
+                "terrain-rgb",
+                "PNG",
+                256,
+                "bilinear",
+                0.0,
+                1.0,
+            )
+        ],
+        col_fn=_lateral_only,  # a table function with no spark-path leg: kept callable, and naming the cause if called
+        sources=_TERRAIN_LIGHT,
+        core=False,
+        fingerprint=False,
+        heavy=False,
+    ),
+    # rst_terraindecode reads a terrain image, not the corpus tile: it decodes one fixed 256 x 256 image (a ramp).
+    "rst_terraindecode": FnSpec(
+        "rst_terraindecode",
+        "gbx_rst_terraindecode",
+        "format",
+        ("pure-core",),
+        {"z": 12, "x": 1205, "y": 1539},
+        core_fn=lambda ds, a: terrain.decode_to_gtiff(
+            _terrain_bench_png(), a["z"], a["x"], a["y"], "terrain-rgb"
+        ),
+        col_fn=lambda t, a: rx.rst_terraindecode(
+            F.lit(_terrain_bench_png()), a["z"], a["x"], a["y"]
+        ),
+        sources=_TERRAIN_LIGHT,
+        core=False,
+        fingerprint=False,
+        heavy=False,
+    ),
     # --- bucket B, group B-grid: DGGS functions (11) --------------------------
     # rst_h3_tessellate + the 10 rst_{h3,quadbin}_rastertogrid{avg,count,max,
     # median,min} functions map a raster into discrete-global-grid cells. They
@@ -2432,6 +2529,19 @@ REGISTRY: Dict[str, FnSpec] = {
         core=False,
         heavy=False,  # no heavyweight level: the JVM expression is deleted
         variant_of="rst_h3_tessellate",
+    ),
+    # header-only scalar: the H3 resolution fitted to the centre pixel (no pixel I/O, no heavyweight level)
+    "rst_h3_fitresolution": FnSpec(
+        "rst_h3_fitresolution",
+        "gbx_rst_h3_fitresolution",
+        "accessor",
+        _BOTH,
+        {"rule": "not_larger"},
+        core_fn=lambda ds, a: h3fit.fit_resolution_of(ds, a["rule"]),
+        col_fn=lambda t, a: rx.rst_h3_fitresolution(t, F.lit(a["rule"])),
+        sources=(_PYRX + "h3fit.py", _PYRX + "crs.py", _NODATA),
+        core=False,
+        heavy=False,  # no heavyweight level
     ),
     # --- H3 raster->grid aggregates (gridagg.py): {avg,count,max,median,min} ---
     "rst_h3_rastertogridavg": FnSpec(
@@ -3785,6 +3895,24 @@ REGISTRY: Dict[str, FnSpec] = {
         + _TIN_CONFORMING
         + (_VECTORX + "ST_Triangulate.scala",),
     ),
+    # st_subdivide is a geometry-input table function (one geometry -> one row per part). Benched
+    # through the geometry-input UDTF-LATERAL path, as st_asmvt_pyramid is:
+    #   SELECT t.* FROM <geom view> AS d, LATERAL gbx_st_subdivide(d.geom, max_vertices) AS t
+    "st_subdivide": FnSpec(
+        "st_subdivide",
+        "gbx_st_subdivide",
+        "vector",
+        ("spark-path",),
+        {"max_vertices": 256},
+        col_fn=_lateral_only,  # a table function: SQL LATERAL, never a scalar Column
+        core_fn=lambda ds, a: None,  # Placeholder; spark-path only (UDTF)
+        core=False,
+        fingerprint=False,
+        input_kind="geometry",
+        geometry_set="srid_4326",
+        udtf=True,
+        sources=(_PYVX + "_subdivide.py", _PYVX + "_geom.py"),
+    ),
     "st_interpolateelevationgeom": FnSpec(
         "st_interpolateelevationgeom",
         "gbx_st_interpolateelevationgeom",
@@ -4242,6 +4370,7 @@ _NO_BENCH_DISPATCH = frozenset(
         "st_transformcrs",
         "st_shiftlongitude",
         "st_split",
+        "st_subdivide",
         "st_wrapx",
         "st_explainvalidity",
         "st_makevalid",

@@ -1,0 +1,1 @@
+{"route": "/api/rehearse/dwell", "params": {"act": "registration", "step": "reg-zoom", "entered": 1765000290000, "left": 1765000330000}, "status": 200, "headers": {}, "body": "eyJhY3QiOiJyZWdpc3RyYXRpb24iLCJzdGVwIjoicmVnLXpvb20iLCJlbnRlcmVkIjoxNzY1MDAwMjkwMDAwLCJsZWZ0IjoxNzY1MDAwMzMwMDAwfQ==", "ms": 40000}

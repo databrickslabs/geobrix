@@ -24,5 +24,10 @@ def test_plot_pmtiles_static_example():
     ex.plot_pmtiles_static_example()
 
 
+@pytest.mark.filterwarnings("ignore::UserWarning")
+def test_plot_pmtiles_choropleth_example():
+    ex.plot_pmtiles_choropleth_example()
+
+
 def test_plot_cog_example():
     ex.plot_cog_example()

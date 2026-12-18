@@ -11,6 +11,23 @@ from databricks.labs.gbx.pyrx.core import _nodata as _nd
 from databricks.labs.gbx.pyrx.core import compression as _comp
 
 
+def windows_block_cache(ds):
+    """GDAL's block cache held to one row of *ds*'s blocks (``budget.row_cache_bytes``) while its windows are cut left to
+    right, row of windows by row of windows: a block is decoded once for the windows it spans, and the raster is
+    never held whole in the cache, whatever size GDAL took from the machine's RAM. A dataset with no block layout of its
+    own (a view that cuts its own windows) keeps the cache as it is."""
+    import contextlib
+
+    from databricks.labs.gbx.pyrx._env import capped_block_cache
+    from databricks.labs.gbx.pyrx.core.budget import row_cache_bytes
+
+    try:
+        size = row_cache_bytes(ds)
+    except (AttributeError, IndexError, TypeError):
+        return contextlib.nullcontext()
+    return capped_block_cache(size)
+
+
 def tile_range(
     coord_m: float, origin_m: float, radius_m: float, tile_m: float
 ) -> tuple[int, int]:

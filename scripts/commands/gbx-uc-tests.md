@@ -72,7 +72,8 @@ Run the Unity Catalog tests on Databricks: the UC oracle slice and the example f
 
 ## Install that stays
 
-- `--install-into SCHEMA` stages the `dist/env6` wheel and its JAR into `<volroot>/uc-install/SCHEMA/`.
+- `--install-into SCHEMA` stages the `dist/env6` wheel and its JAR into `<volroot>/uc-install/SCHEMA/<wheel version>/`.
+  - Each wheel version gets its own folder, such as `0.6.1-env6`. The installed functions read their wheel from it at every call, so a new version never shares the folder of the install it replaces.
 - Any clean build serves: an install is not evidence, so the wheel need not fit HEAD. `--rebuild` builds one.
 - It installs with `procedures=True` from a Serverless environment 6 job, then calls `gbx_probe_build()`.
 - The schema and the folder stay: each function reads the wheel from that folder.
@@ -126,7 +127,7 @@ Run the Unity Catalog tests on Databricks: the UC oracle slice and the example f
 - A run writes the file when it ends, pass or fail. A starting run never deletes it.
 - Each run also writes `evidence.<profile>.json` (the profile name with `-` as `_`).
 - A run that does not pass never replaces a pass at the same `sources_hash` in `evidence.json`.
-- Fields: `head_sha`, `sources_hash`, `scope`, `started`, `finished`, `profile`, `warehouse_id`, `schema`, `job_run_ids`, `slice`, `examples`, `result`.
+- Fields: `head_sha`, `sources_hash`, `scope`, `started`, `finished`, `profile`, `warehouse_id`, `dbsql_version`, `schema`, `job_run_ids`, `slice`, `examples`, `result`.
 - `result` is `pass` when the slice has no failure outside the known-failures file and every example statement succeeded.
 - Known failures: `scripts/ci/uc_integration_known_failures.txt`, one `<case id>: <reason>` per line. It is empty.
 - An `--against` run writes `evidence-adhoc.json` with `"adhoc": true`. The QC check never reads it.

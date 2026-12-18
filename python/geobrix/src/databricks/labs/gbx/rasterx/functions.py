@@ -744,8 +744,8 @@ def rst_bng_rastertogridavg(
         the band's valid pixels in the cell. A pixel is valid when the band's NoData and
         mask (and the alpha band, if the raster has one) say so. A NULL tile, a NULL
         resolution, an error tile and a tile that cannot be read give no rows. A raster
-        in another CRS is reprojected to EPSG:27700 (nearest neighbour, so values are
-        never interpolated); pixels outside Great Britain are left out.
+        in another CRS is gridded on its own pixels; it is reprojected first only when
+        some of its points do not transform. Pixels outside Great Britain are left out.
 
     SQL: ``gbx_rst_bng_rastertogridavg(tile, resolution, [coverage], [assignment])``
     """
@@ -787,8 +787,8 @@ def rst_bng_rastertogridcount(
         their area shares). A pixel is valid when the band's NoData and mask (and the
         alpha band, if the raster has one) say so. A NULL tile, a NULL resolution, an
         error tile and a tile that cannot be read give no rows. A raster in another CRS
-        is reprojected to EPSG:27700 (nearest neighbour, so values are never
-        interpolated); pixels outside Great Britain are left out.
+        is gridded on its own pixels; it is reprojected first only when some of its
+        points do not transform. Pixels outside Great Britain are left out.
 
     SQL: ``gbx_rst_bng_rastertogridcount(tile, resolution, [coverage], [assignment])``
     """
@@ -829,8 +829,9 @@ def rst_bng_rastertogridmax(
         value of the band's valid pixels in the cell. A pixel is valid when the band's
         NoData and mask (and the alpha band, if the raster has one) say so. A NULL tile,
         a NULL resolution, an error tile and a tile that cannot be read give no rows. A
-        raster in another CRS is reprojected to EPSG:27700 (nearest neighbour, so values
-        are never interpolated); pixels outside Great Britain are left out.
+        raster in another CRS is gridded on its own pixels; it is reprojected first only
+        when some of its points do not transform. Pixels outside Great Britain are left
+        out.
 
     SQL: ``gbx_rst_bng_rastertogridmax(tile, resolution, [coverage], [assignment])``
     """
@@ -871,8 +872,8 @@ def rst_bng_rastertogridmedian(
         of the band's valid pixels in the cell. A pixel is valid when the band's NoData
         and mask (and the alpha band, if the raster has one) say so. A NULL tile, a NULL
         resolution, an error tile and a tile that cannot be read give no rows. A raster
-        in another CRS is reprojected to EPSG:27700 (nearest neighbour, so values are
-        never interpolated); pixels outside Great Britain are left out.
+        in another CRS is gridded on its own pixels; it is reprojected first only when
+        some of its points do not transform. Pixels outside Great Britain are left out.
 
     SQL: ``gbx_rst_bng_rastertogridmedian(tile, resolution, [coverage], [assignment])``
     """
@@ -913,8 +914,9 @@ def rst_bng_rastertogridmin(
         value of the band's valid pixels in the cell. A pixel is valid when the band's
         NoData and mask (and the alpha band, if the raster has one) say so. A NULL tile,
         a NULL resolution, an error tile and a tile that cannot be read give no rows. A
-        raster in another CRS is reprojected to EPSG:27700 (nearest neighbour, so values
-        are never interpolated); pixels outside Great Britain are left out.
+        raster in another CRS is gridded on its own pixels; it is reprojected first only
+        when some of its points do not transform. Pixels outside Great Britain are left
+        out.
 
     SQL: ``gbx_rst_bng_rastertogridmin(tile, resolution, [coverage], [assignment])``
     """
@@ -955,9 +957,9 @@ def rst_bng_rastertogridstddev(
         population standard deviation (divisor n) of the band's valid pixels in the
         cell. A pixel is valid when the band's NoData and mask (and the alpha band, if
         the raster has one) say so. A NULL tile, a NULL resolution, an error tile and a
-        tile that cannot be read give no rows. A raster in another CRS is reprojected to
-        EPSG:27700 (nearest neighbour, so values are never interpolated); pixels outside
-        Great Britain are left out.
+        tile that cannot be read give no rows. A raster in another CRS is gridded on its
+        own pixels; it is reprojected first only when some of its points do not
+        transform. Pixels outside Great Britain are left out.
 
     SQL: ``gbx_rst_bng_rastertogridstddev(tile, resolution, [coverage], [assignment])``
     """
@@ -998,8 +1000,8 @@ def rst_bng_rastertogridsum(
         the band's valid pixels in the cell. A pixel is valid when the band's NoData and
         mask (and the alpha band, if the raster has one) say so. A NULL tile, a NULL
         resolution, an error tile and a tile that cannot be read give no rows. A raster
-        in another CRS is reprojected to EPSG:27700 (nearest neighbour, so values are
-        never interpolated); pixels outside Great Britain are left out.
+        in another CRS is gridded on its own pixels; it is reprojected first only when
+        some of its points do not transform. Pixels outside Great Britain are left out.
 
     SQL: ``gbx_rst_bng_rastertogridsum(tile, resolution, [coverage], [assignment])``
     """
@@ -1040,9 +1042,9 @@ def rst_bng_rastertogridvariance(
         population variance (divisor n) of the band's valid pixels in the cell. A pixel
         is valid when the band's NoData and mask (and the alpha band, if the raster has
         one) say so. A NULL tile, a NULL resolution, an error tile and a tile that
-        cannot be read give no rows. A raster in another CRS is reprojected to
-        EPSG:27700 (nearest neighbour, so values are never interpolated); pixels outside
-        Great Britain are left out.
+        cannot be read give no rows. A raster in another CRS is gridded on its own
+        pixels; it is reprojected first only when some of its points do not transform.
+        Pixels outside Great Britain are left out.
 
     SQL: ``gbx_rst_bng_rastertogridvariance(tile, resolution, [coverage], [assignment])``
     """
@@ -2732,7 +2734,8 @@ def rst_fromfile(
     Args:
         path: The raster file: a path (local, `/Volumes/...`, `/Workspace/...`) or a
             FILE value. A remote URL is refused unless the driver's remote-read switch is
-            on.
+            on. On Unity Catalog the function cannot read a FILE: read the file in a
+            notebook or a job.
         driver: The GDAL driver short name hint, in any case. It goes into the tile's
             `driver` metadata; a name that is no raster driver (no driver of that name, or a
             vector-only one such as `'GeoJSON'`) raises. SQL default: ``'GTiff'``.
@@ -2754,7 +2757,10 @@ def rst_fromfile(
         `geom` that cannot be read. A file, or a window, whose decoded size is over the
         materialize cap fails the call with an error that says how to fix it. On Unity
         Catalog there is no error tile: a format the function refuses, or a window over
-        its cap, fails the call with a `Fix:` error.
+        its cap, fails the call with a `Fix:` error. Databricks SQL 2026.49 and later
+        refuse the function for a FILE, managed or external, with
+        `FILE_ACCESS_IN_CATALOG_OBJECT`, because its windowed read is not allowed in a
+        catalog object. Read the file in a notebook or a job.
 
     SQL: ``gbx_rst_fromfile(path, [driver], [geom], [clip_crs], [resolution])``
     """
@@ -2991,6 +2997,32 @@ def rst_gridfrompoints_agg(
     )
 
 
+def rst_h3_fitresolution(
+    tile: ColLike,
+    rule: ColLike = None,
+) -> Column:
+    """Return the H3 resolution that fits the raster's pixel size.
+
+    Args:
+        tile: The raster tile. Clip it to the area of interest first, so its centre
+            pixel is at that latitude.
+        rule: `'not_larger'` gives the coarsest resolution whose average cell area is no
+            larger than the pixel area. `'log_nearest'` gives the resolution nearest the
+            pixel area on a log scale. Any other word raises. SQL default: ``'not_larger'``.
+
+    Returns:
+        An H3 resolution from 0 to 15 for the pixel at the tile centre, or NULL for a
+        NULL or error tile. A tile with no CRS is read as EPSG:4326.
+
+    SQL: ``gbx_rst_h3_fitresolution(tile, [rule])``
+    """
+    return _api.call(
+        "gbx_rst_h3_fitresolution",
+        tile,
+        rule,
+    )
+
+
 def rst_h3_rasterize(
     cells: ColLike,
     out_srid: ColLike,
@@ -3178,8 +3210,9 @@ def rst_h3_rastertogridavg(
         the band's valid pixels in the cell. A pixel is valid when the band's NoData and
         mask (and the alpha band, if the raster has one) say so. A NULL tile, a NULL
         resolution, an error tile and a tile that cannot be read give no rows. A raster
-        in another CRS is reprojected to EPSG:4326 (nearest neighbour, so values are
-        never interpolated); a raster with no CRS is taken as already in EPSG:4326.
+        in another CRS is gridded on its own pixels; it is reprojected first only when
+        some of its points do not transform. A raster with no CRS is taken as already in
+        EPSG:4326.
 
     SQL: ``gbx_rst_h3_rastertogridavg(tile, resolution, [coverage], [assignment])``
     """
@@ -3220,8 +3253,8 @@ def rst_h3_rastertogridcount(
         their area shares). A pixel is valid when the band's NoData and mask (and the
         alpha band, if the raster has one) say so. A NULL tile, a NULL resolution, an
         error tile and a tile that cannot be read give no rows. A raster in another CRS
-        is reprojected to EPSG:4326 (nearest neighbour, so values are never
-        interpolated); a raster with no CRS is taken as already in EPSG:4326.
+        is gridded on its own pixels; it is reprojected first only when some of its
+        points do not transform. A raster with no CRS is taken as already in EPSG:4326.
 
     SQL: ``gbx_rst_h3_rastertogridcount(tile, resolution, [coverage], [assignment])``
     """
@@ -3261,8 +3294,9 @@ def rst_h3_rastertogridmax(
         value of the band's valid pixels in the cell. A pixel is valid when the band's
         NoData and mask (and the alpha band, if the raster has one) say so. A NULL tile,
         a NULL resolution, an error tile and a tile that cannot be read give no rows. A
-        raster in another CRS is reprojected to EPSG:4326 (nearest neighbour, so values
-        are never interpolated); a raster with no CRS is taken as already in EPSG:4326.
+        raster in another CRS is gridded on its own pixels; it is reprojected first only
+        when some of its points do not transform. A raster with no CRS is taken as
+        already in EPSG:4326.
 
     SQL: ``gbx_rst_h3_rastertogridmax(tile, resolution, [coverage], [assignment])``
     """
@@ -3302,8 +3336,9 @@ def rst_h3_rastertogridmedian(
         of the band's valid pixels in the cell. A pixel is valid when the band's NoData
         and mask (and the alpha band, if the raster has one) say so. A NULL tile, a NULL
         resolution, an error tile and a tile that cannot be read give no rows. A raster
-        in another CRS is reprojected to EPSG:4326 (nearest neighbour, so values are
-        never interpolated); a raster with no CRS is taken as already in EPSG:4326.
+        in another CRS is gridded on its own pixels; it is reprojected first only when
+        some of its points do not transform. A raster with no CRS is taken as already in
+        EPSG:4326.
 
     SQL: ``gbx_rst_h3_rastertogridmedian(tile, resolution, [coverage], [assignment])``
     """
@@ -3343,8 +3378,9 @@ def rst_h3_rastertogridmin(
         value of the band's valid pixels in the cell. A pixel is valid when the band's
         NoData and mask (and the alpha band, if the raster has one) say so. A NULL tile,
         a NULL resolution, an error tile and a tile that cannot be read give no rows. A
-        raster in another CRS is reprojected to EPSG:4326 (nearest neighbour, so values
-        are never interpolated); a raster with no CRS is taken as already in EPSG:4326.
+        raster in another CRS is gridded on its own pixels; it is reprojected first only
+        when some of its points do not transform. A raster with no CRS is taken as
+        already in EPSG:4326.
 
     SQL: ``gbx_rst_h3_rastertogridmin(tile, resolution, [coverage], [assignment])``
     """
@@ -3384,9 +3420,9 @@ def rst_h3_rastertogridstddev(
         population standard deviation (divisor n) of the band's valid pixels in the
         cell. A pixel is valid when the band's NoData and mask (and the alpha band, if
         the raster has one) say so. A NULL tile, a NULL resolution, an error tile and a
-        tile that cannot be read give no rows. A raster in another CRS is reprojected to
-        EPSG:4326 (nearest neighbour, so values are never interpolated); a raster with
-        no CRS is taken as already in EPSG:4326.
+        tile that cannot be read give no rows. A raster in another CRS is gridded on its
+        own pixels; it is reprojected first only when some of its points do not
+        transform. A raster with no CRS is taken as already in EPSG:4326.
 
     SQL: ``gbx_rst_h3_rastertogridstddev(tile, resolution, [coverage], [assignment])``
     """
@@ -3426,8 +3462,9 @@ def rst_h3_rastertogridsum(
         the band's valid pixels in the cell. A pixel is valid when the band's NoData and
         mask (and the alpha band, if the raster has one) say so. A NULL tile, a NULL
         resolution, an error tile and a tile that cannot be read give no rows. A raster
-        in another CRS is reprojected to EPSG:4326 (nearest neighbour, so values are
-        never interpolated); a raster with no CRS is taken as already in EPSG:4326.
+        in another CRS is gridded on its own pixels; it is reprojected first only when
+        some of its points do not transform. A raster with no CRS is taken as already in
+        EPSG:4326.
 
     SQL: ``gbx_rst_h3_rastertogridsum(tile, resolution, [coverage], [assignment])``
     """
@@ -3467,9 +3504,9 @@ def rst_h3_rastertogridvariance(
         population variance (divisor n) of the band's valid pixels in the cell. A pixel
         is valid when the band's NoData and mask (and the alpha band, if the raster has
         one) say so. A NULL tile, a NULL resolution, an error tile and a tile that
-        cannot be read give no rows. A raster in another CRS is reprojected to EPSG:4326
-        (nearest neighbour, so values are never interpolated); a raster with no CRS is
-        taken as already in EPSG:4326.
+        cannot be read give no rows. A raster in another CRS is gridded on its own
+        pixels; it is reprojected first only when some of its points do not transform. A
+        raster with no CRS is taken as already in EPSG:4326.
 
     SQL: ``gbx_rst_h3_rastertogridvariance(tile, resolution, [coverage], [assignment])``
     """
@@ -3546,6 +3583,7 @@ def rst_hillshade(
     z_factor: ColLike = None,
     xscale: ColLike = None,
     yscale: ColLike = None,
+    variant: ColLike = None,
     virtualize_dir: Optional[str] = None,
     virtualize_prefix: Optional[str] = None,
     materialize: Optional[bool] = None,
@@ -3554,13 +3592,18 @@ def rst_hillshade(
 
     Args:
         tile: The single-band DEM tile.
-        azimuth: Sun azimuth in degrees clockwise from north. SQL default: ``315.0``.
+        azimuth: Sun azimuth in degrees clockwise from north. The multidirectional
+            variant lights from four azimuths of its own and does not use it. SQL default:
+            ``315.0``.
         altitude: Sun elevation above the horizon in degrees. SQL default: ``45.0``.
         z_factor: Vertical exaggeration applied to the gradients. SQL default: ``1.0``.
         xscale: Vertical units per horizontal unit along x; set it with `yscale`. When
             both are NULL, the scale comes from the raster CRS. SQL default: ``NULL``.
         yscale: Vertical units per horizontal unit along y; set it with `xscale`. SQL
             default: ``NULL``.
+        variant: `regular` (one sun, at `azimuth`) or `multidirectional` (the
+            oblique-weighted blend of suns at 225, 270, 315 and 360 degrees, which shows
+            ridges of every orientation). SQL default: ``'regular'``.
         virtualize_dir: Python only: write the result under this directory and return a virtual tile.
         virtualize_prefix: Python only: the file-name prefix used with ``virtualize_dir``.
         materialize: Python only: ``True`` returns the raster bytes in the tile.
@@ -3568,7 +3611,7 @@ def rst_hillshade(
     Returns:
         A single-band Byte tile with values from 1 to 255; 0 is NoData.
 
-    SQL: ``gbx_rst_hillshade(tile, [azimuth], [altitude], [z_factor], [xscale], [yscale])``
+    SQL: ``gbx_rst_hillshade(tile, [azimuth], [altitude], [z_factor], [xscale], [yscale], [variant])``
     """
     if _api.forced(virtualize_dir, virtualize_prefix, materialize):
         return _api.force_output(
@@ -3582,6 +3625,7 @@ def rst_hillshade(
             z_factor,
             xscale,
             yscale,
+            variant,
         )
     return _api.call(
         "gbx_rst_hillshade",
@@ -3591,6 +3635,7 @@ def rst_hillshade(
         z_factor,
         xscale,
         yscale,
+        variant,
     )
 
 
@@ -4578,8 +4623,9 @@ def rst_quadbin_rastertogridavg(
         the band's valid pixels in the cell. A pixel is valid when the band's NoData and
         mask (and the alpha band, if the raster has one) say so. A NULL tile, a NULL
         resolution, an error tile and a tile that cannot be read give no rows. A raster
-        in another CRS is reprojected to EPSG:4326 (nearest neighbour, so values are
-        never interpolated); a raster with no CRS is taken as already in EPSG:4326.
+        in another CRS is gridded on its own pixels; it is reprojected first only when
+        some of its points do not transform. A raster with no CRS is taken as already in
+        EPSG:4326.
 
     SQL: ``gbx_rst_quadbin_rastertogridavg(tile, resolution, [coverage], [assignment])``
     """
@@ -4620,8 +4666,8 @@ def rst_quadbin_rastertogridcount(
         their area shares). A pixel is valid when the band's NoData and mask (and the
         alpha band, if the raster has one) say so. A NULL tile, a NULL resolution, an
         error tile and a tile that cannot be read give no rows. A raster in another CRS
-        is reprojected to EPSG:4326 (nearest neighbour, so values are never
-        interpolated); a raster with no CRS is taken as already in EPSG:4326.
+        is gridded on its own pixels; it is reprojected first only when some of its
+        points do not transform. A raster with no CRS is taken as already in EPSG:4326.
 
     SQL: ``gbx_rst_quadbin_rastertogridcount(tile, resolution, [coverage], [assignment])``
     """
@@ -4661,8 +4707,9 @@ def rst_quadbin_rastertogridmax(
         value of the band's valid pixels in the cell. A pixel is valid when the band's
         NoData and mask (and the alpha band, if the raster has one) say so. A NULL tile,
         a NULL resolution, an error tile and a tile that cannot be read give no rows. A
-        raster in another CRS is reprojected to EPSG:4326 (nearest neighbour, so values
-        are never interpolated); a raster with no CRS is taken as already in EPSG:4326.
+        raster in another CRS is gridded on its own pixels; it is reprojected first only
+        when some of its points do not transform. A raster with no CRS is taken as
+        already in EPSG:4326.
 
     SQL: ``gbx_rst_quadbin_rastertogridmax(tile, resolution, [coverage], [assignment])``
     """
@@ -4702,8 +4749,9 @@ def rst_quadbin_rastertogridmedian(
         of the band's valid pixels in the cell. A pixel is valid when the band's NoData
         and mask (and the alpha band, if the raster has one) say so. A NULL tile, a NULL
         resolution, an error tile and a tile that cannot be read give no rows. A raster
-        in another CRS is reprojected to EPSG:4326 (nearest neighbour, so values are
-        never interpolated); a raster with no CRS is taken as already in EPSG:4326.
+        in another CRS is gridded on its own pixels; it is reprojected first only when
+        some of its points do not transform. A raster with no CRS is taken as already in
+        EPSG:4326.
 
     SQL: ``gbx_rst_quadbin_rastertogridmedian(tile, resolution, [coverage], [assignment])``
     """
@@ -4743,8 +4791,9 @@ def rst_quadbin_rastertogridmin(
         value of the band's valid pixels in the cell. A pixel is valid when the band's
         NoData and mask (and the alpha band, if the raster has one) say so. A NULL tile,
         a NULL resolution, an error tile and a tile that cannot be read give no rows. A
-        raster in another CRS is reprojected to EPSG:4326 (nearest neighbour, so values
-        are never interpolated); a raster with no CRS is taken as already in EPSG:4326.
+        raster in another CRS is gridded on its own pixels; it is reprojected first only
+        when some of its points do not transform. A raster with no CRS is taken as
+        already in EPSG:4326.
 
     SQL: ``gbx_rst_quadbin_rastertogridmin(tile, resolution, [coverage], [assignment])``
     """
@@ -4784,9 +4833,9 @@ def rst_quadbin_rastertogridstddev(
         population standard deviation (divisor n) of the band's valid pixels in the
         cell. A pixel is valid when the band's NoData and mask (and the alpha band, if
         the raster has one) say so. A NULL tile, a NULL resolution, an error tile and a
-        tile that cannot be read give no rows. A raster in another CRS is reprojected to
-        EPSG:4326 (nearest neighbour, so values are never interpolated); a raster with
-        no CRS is taken as already in EPSG:4326.
+        tile that cannot be read give no rows. A raster in another CRS is gridded on its
+        own pixels; it is reprojected first only when some of its points do not
+        transform. A raster with no CRS is taken as already in EPSG:4326.
 
     SQL: ``gbx_rst_quadbin_rastertogridstddev(tile, resolution, [coverage], [assignment])``
     """
@@ -4826,8 +4875,9 @@ def rst_quadbin_rastertogridsum(
         the band's valid pixels in the cell. A pixel is valid when the band's NoData and
         mask (and the alpha band, if the raster has one) say so. A NULL tile, a NULL
         resolution, an error tile and a tile that cannot be read give no rows. A raster
-        in another CRS is reprojected to EPSG:4326 (nearest neighbour, so values are
-        never interpolated); a raster with no CRS is taken as already in EPSG:4326.
+        in another CRS is gridded on its own pixels; it is reprojected first only when
+        some of its points do not transform. A raster with no CRS is taken as already in
+        EPSG:4326.
 
     SQL: ``gbx_rst_quadbin_rastertogridsum(tile, resolution, [coverage], [assignment])``
     """
@@ -4867,9 +4917,9 @@ def rst_quadbin_rastertogridvariance(
         population variance (divisor n) of the band's valid pixels in the cell. A pixel
         is valid when the band's NoData and mask (and the alpha band, if the raster has
         one) say so. A NULL tile, a NULL resolution, an error tile and a tile that
-        cannot be read give no rows. A raster in another CRS is reprojected to EPSG:4326
-        (nearest neighbour, so values are never interpolated); a raster with no CRS is
-        taken as already in EPSG:4326.
+        cannot be read give no rows. A raster in another CRS is gridded on its own
+        pixels; it is reprojected first only when some of its points do not transform. A
+        raster with no CRS is taken as already in EPSG:4326.
 
     SQL: ``gbx_rst_quadbin_rastertogridvariance(tile, resolution, [coverage], [assignment])``
     """
@@ -5344,6 +5394,37 @@ def rst_sample(
     )
 
 
+def rst_samplepoints(
+    tile: ColLike,
+    points_array: ColLike,
+    crs: ColLike = None,
+) -> Column:
+    """Return the pixel value of each band at each point of an array, reading the tile once.
+
+    Args:
+        tile: The raster tile.
+        points_array: The POINTs as WKB, EWKB, WKT or EWKT, as an array, for example
+            `collect_list(geom)` over the points of one tile. A NULL or empty element gives
+            NULL in its place.
+        crs: The CRS of a point with no SRID: `EPSG:<code>`, `ESRI:<code>`, WKT or an
+            integer code. The raster CRS when NULL. SQL default: ``NULL``.
+
+    Returns:
+        One array per point, in the order of `points_array`: the value of each band, as
+        `gbx_rst_sample` gives it. NULL for a point outside the raster, a NULL or empty
+        point, or one with coordinates that are not finite; a band on NoData is NULL in
+        its array. An empty array gives an empty array.
+
+    SQL: ``gbx_rst_samplepoints(tile, points_array, [crs])``
+    """
+    return _api.call(
+        "gbx_rst_samplepoints",
+        tile,
+        points_array,
+        crs,
+    )
+
+
 def rst_savi(
     tile: ColLike,
     red_idx: ColLike,
@@ -5686,6 +5767,171 @@ def rst_summary(
     return _api.call(
         "gbx_rst_summary",
         tile,
+    )
+
+
+def rst_terraindecode(
+    bytes: ColLike,
+    z: ColLike,
+    x: ColLike,
+    y: ColLike,
+    encoding: ColLike = None,
+) -> Column:
+    """Decode a terrain image into a tile of heights on the grid of its web tile.
+
+    Args:
+        bytes: The bytes of a terrain image, PNG or WebP, for example one made by
+            `gbx_rst_terrainxyz`.
+        z: The zoom level of the web tile the image covers, from 0.
+        x: The tile column, from 0 to 2^z - 1.
+        y: The tile row (north-down slippy-map order), from 0 to 2^z - 1.
+        encoding: `'terrain-rgb'` (0.1 m steps) or `'terrarium'` (1/256 m steps). Any
+            other word raises. SQL default: ``'terrain-rgb'``.
+
+    Returns:
+        A one-band Float32 GeoTIFF tile in EPSG:3857, with the bounds of web tile z/x/y
+        and the image's size; each value is a height in metres. Bytes that are not a PNG
+        or WebP image, a NULL value, and a z, x or y outside the tile grid give NULL.
+
+    SQL: ``gbx_rst_terraindecode(bytes, z, x, y, [encoding])``
+    """
+    return _api.call(
+        "gbx_rst_terraindecode",
+        bytes,
+        z,
+        x,
+        y,
+        encoding,
+    )
+
+
+def rst_terrainpyramid(
+    df: DataFrame,
+    tile: ColLike,
+    min_z: ColLike,
+    max_z: ColLike,
+    encoding: ColLike = None,
+    format: ColLike = None,
+    size: ColLike = None,
+    resampling: ColLike = None,
+    nodata_height: ColLike = None,
+    vertical_scale: ColLike = None,
+    root_z: ColLike = None,
+    root_x: ColLike = None,
+    root_y: ColLike = None,
+) -> DataFrame:
+    """Render every web-mercator XYZ tile that a DEM touches, across a range of zoom levels, as terrain images.
+
+    Args:
+        df: The input DataFrame; each row is joined with the rows generated from it.
+        tile: The DEM tile to render. Band 1 holds the heights.
+        min_z: The first zoom level, from 0.
+        max_z: The last zoom level, at least `min_z` and at most 20.
+        encoding: `'terrain-rgb'` (0.1 m steps) or `'terrarium'` (1/256 m steps). Any
+            other word raises. SQL default: ``'terrain-rgb'``.
+        format: `'PNG'` or lossless `'WEBP'`, in any case. `'JPEG'` raises, as lossy
+            compression corrupts heights. SQL default: ``'PNG'``.
+        size: The side of each output tile in pixels, in (0, 4096]. Any other value
+            raises. SQL default: ``256``.
+        resampling: The GDAL warp resampling of the heights, as for `gbx_rst_tilexyz`.
+            Any other word raises. SQL default: ``'bilinear'``.
+        nodata_height: The height written where the source has none (NoData, NaN or
+            outside the raster). It is not scaled by `vertical_scale`. SQL default: ``0.0``.
+        vertical_scale: A factor applied to every height, for example 0.3048 to turn
+            feet into metres. It must be finite and not 0. SQL default: ``1.0``.
+        root_z: The zoom of the root tile. With `root_x` and `root_y` it names one tile,
+            and only the tiles at or below it are rendered: a window read with a margin
+            renders the tiles it owns and not the margin's. All three NULL render every tile
+            the DEM touches; one or two of them raise, as does a tile outside the grid. SQL
+            default: ``NULL``.
+        root_x: The column of the root tile, from 0 to 2^`root_z` - 1. SQL default:
+            ``NULL``.
+        root_y: The row of the root tile (north-down slippy-map order), from 0 to
+            2^`root_z` - 1. SQL default: ``NULL``.
+
+    Returns:
+        One row per tile that holds a height: `z`, `x`, `y` and the terrain image
+        `bytes`, as for `gbx_rst_terrainxyz`. A NULL tile, an error tile and a tile that
+        cannot be read give no rows. A pyramid of more than 1,000,000 candidate tiles
+        raises.
+
+    SQL: ``gbx_rst_terrainpyramid(tile, min_z, max_z, [encoding], [format], [size], [resampling], [nodata_height], [vertical_scale], [root_z], [root_x], [root_y])``
+    """
+    return _api.table(
+        df,
+        "gbx_rst_terrainpyramid",
+        tile,
+        min_z,
+        max_z,
+        encoding,
+        format,
+        size,
+        resampling,
+        nodata_height,
+        vertical_scale,
+        root_z,
+        root_x,
+        root_y,
+    )
+
+
+def rst_terrainxyz(
+    tile: ColLike,
+    z: ColLike,
+    x: ColLike,
+    y: ColLike,
+    encoding: ColLike = None,
+    format: ColLike = None,
+    size: ColLike = None,
+    resampling: ColLike = None,
+    nodata_height: ColLike = None,
+    vertical_scale: ColLike = None,
+) -> Column:
+    """Render one web-mercator XYZ tile of a DEM as a terrain image: each pixel's height packed into its three colour bytes.
+
+    Args:
+        tile: The DEM tile to render. Band 1 holds the heights.
+        z: The zoom level of the web tile, from 0.
+        x: The tile column, from 0 to 2^z - 1.
+        y: The tile row (north-down slippy-map order), from 0 to 2^z - 1.
+        encoding: `'terrain-rgb'` (0.1 m steps) or `'terrarium'` (1/256 m steps). Any
+            other word raises. SQL default: ``'terrain-rgb'``.
+        format: `'PNG'` or lossless `'WEBP'`, in any case. `'JPEG'` raises, as lossy
+            compression corrupts heights. SQL default: ``'PNG'``.
+        size: The side of the output tile in pixels, in (0, 4096]. Any other value
+            raises. SQL default: ``256``.
+        resampling: The GDAL warp resampling of the heights, as for `gbx_rst_tilexyz`.
+            Any other word raises. SQL default: ``'bilinear'``.
+        nodata_height: The height written where the source has none (NoData, NaN or
+            outside the raster). It is not scaled by `vertical_scale`. SQL default: ``0.0``.
+        vertical_scale: A factor applied to every height, for example 0.3048 to turn
+            feet into metres. It must be finite and not 0. SQL default: ``1.0``.
+
+    Returns:
+        The image bytes: an RGB PNG or lossless WebP with no alpha band. The heights
+        come from band 1: each is (raw value × band scale + band offset) ×
+        `vertical_scale`. They are resampled as numbers before they are packed. A tile
+        outside the raster, a NULL tile, an error tile, or a tile that cannot be read or
+        has no CRS gives NULL. So does a tile with no valid height, and a z, x or y
+        outside the tile grid. This differs from `gbx_rst_tilexyz`, which returns a
+        transparent image: a filled image would be served as a real 0 m surface. A NULL
+        z, x or y gives NULL. A height outside the encoding's range is clamped to its
+        end. The session warns once for each worker; a Unity Catalog function is silent.
+
+    SQL: ``gbx_rst_terrainxyz(tile, z, x, y, [encoding], [format], [size], [resampling], [nodata_height], [vertical_scale])``
+    """
+    return _api.call(
+        "gbx_rst_terrainxyz",
+        tile,
+        z,
+        x,
+        y,
+        encoding,
+        format,
+        size,
+        resampling,
+        nodata_height,
+        vertical_scale,
     )
 
 
@@ -6266,6 +6512,9 @@ def rst_xyzpyramid(
     size: ColLike = None,
     resampling: ColLike = None,
     rescale: ColLike = None,
+    root_z: ColLike = None,
+    root_x: ColLike = None,
+    root_y: ColLike = None,
 ) -> DataFrame:
     """Render every web-mercator XYZ tile that the raster touches, across a range of zoom levels.
 
@@ -6281,13 +6530,22 @@ def rst_xyzpyramid(
         resampling: The GDAL warp resampling, as for `gbx_rst_tilexyz`. Any other word
             raises. SQL default: ``'bilinear'``.
         rescale: The 8-bit contrast, as for `gbx_rst_tilexyz`. SQL default: ``'auto'``.
+        root_z: The zoom of the root tile. With `root_x` and `root_y` it names one tile,
+            and only the tiles at or below it are rendered: a window read with a margin
+            renders the tiles it owns and not the margin's. All three NULL render every tile
+            the raster touches; one or two of them raise, as does a tile outside the grid.
+            SQL default: ``NULL``.
+        root_x: The column of the root tile, from 0 to 2^`root_z` - 1. SQL default:
+            ``NULL``.
+        root_y: The row of the root tile (north-down slippy-map order), from 0 to
+            2^`root_z` - 1. SQL default: ``NULL``.
 
     Returns:
         One row per tile: `z`, `x`, `y` and the image `bytes`. A NULL tile, an error
         tile and a tile that cannot be read give no rows. A pyramid of more than
         1,000,000 candidate tiles raises.
 
-    SQL: ``gbx_rst_xyzpyramid(tile, min_z, max_z, [format], [size], [resampling], [rescale])``
+    SQL: ``gbx_rst_xyzpyramid(tile, min_z, max_z, [format], [size], [resampling], [rescale], [root_z], [root_x], [root_y])``
     """
     return _api.table(
         df,
@@ -6299,6 +6557,9 @@ def rst_xyzpyramid(
         size,
         resampling,
         rescale,
+        root_z,
+        root_x,
+        root_y,
     )
 
 

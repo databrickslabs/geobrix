@@ -1,0 +1,142 @@
+{
+ "_about": "Every tileset the app serves, and the Unity Catalog tile table that holds its engine copy (the view `tiles` reads each table, and the app reads the table itself, with this type). `tileset` and `time_col`/`time` name the rows of a time-keyed table: the timelapse's years are one tileset `naip_lease_a` keyed by `year`, and the view names each `<tileset>_<year>`. The server's TILESETS and the lakeflow view builder are both tested against it. `archive: false` is a table with no PMTiles archive, which the tile route cannot serve.",
+ "tilesets": {
+  "vector_basin": {
+   "type": "mvt",
+   "table": "tiles_mvt"
+  },
+  "naip": {
+   "type": "webp",
+   "table": "tiles_webp"
+  },
+  "hillshade": {
+   "type": "webp",
+   "table": "tiles_webp"
+  },
+  "slope": {
+   "type": "png",
+   "table": "tiles_png"
+  },
+  "terrain": {
+   "type": "png",
+   "table": "tiles_terrain"
+  },
+  "naip_2012": {
+   "type": "webp",
+   "table": "tiles_webp"
+  },
+  "change": {
+   "type": "mvt",
+   "table": "tiles_mvt"
+  },
+  "viewshed": {
+   "type": "png",
+   "table": "tiles_png"
+  },
+  "contours": {
+   "type": "mvt",
+   "table": "tiles_mvt"
+  },
+  "change_aoi_s": {
+   "type": "mvt",
+   "table": "scale_tiles_mvt"
+  },
+  "slope_aoi_s": {
+   "type": "png",
+   "table": "scale_tiles_png"
+  },
+  "terrain_aoi_s": {
+   "type": "png",
+   "table": "scale_tiles_terrain"
+  },
+  "emit_ch4": {
+   "type": "png",
+   "table": "tiles_png"
+  },
+  "emit_plumes": {
+   "type": "mvt",
+   "table": "tiles_mvt"
+  },
+  "cir_2012": {
+   "type": "webp",
+   "table": "tiles_webp"
+  },
+  "cir_2024": {
+   "type": "webp",
+   "table": "tiles_webp"
+  },
+  "ndvi_2012": {
+   "type": "webp",
+   "table": "tiles_webp"
+  },
+  "ndvi_2024": {
+   "type": "webp",
+   "table": "tiles_webp"
+  },
+  "lrm": {
+   "type": "webp",
+   "table": "tiles_webp"
+  },
+  "lrm_naip": {
+   "type": "webp",
+   "table": "tiles_webp"
+  },
+  "relief_basin": {
+   "type": "webp",
+   "table": "tiles_webp"
+  },
+  "naip_lease_a_2012": {
+   "type": "webp",
+   "table": "scale_tiles_timelapse",
+   "tileset": "naip_lease_a",
+   "time_col": "year",
+   "time": 2012
+  },
+  "naip_lease_a_2014": {
+   "type": "webp",
+   "table": "scale_tiles_timelapse",
+   "tileset": "naip_lease_a",
+   "time_col": "year",
+   "time": 2014
+  },
+  "naip_lease_a_2016": {
+   "type": "webp",
+   "table": "scale_tiles_timelapse",
+   "tileset": "naip_lease_a",
+   "time_col": "year",
+   "time": 2016
+  },
+  "naip_lease_a_2018": {
+   "type": "webp",
+   "table": "scale_tiles_timelapse",
+   "tileset": "naip_lease_a",
+   "time_col": "year",
+   "time": 2018
+  },
+  "naip_lease_a_2020": {
+   "type": "webp",
+   "table": "scale_tiles_timelapse",
+   "tileset": "naip_lease_a",
+   "time_col": "year",
+   "time": 2020
+  },
+  "naip_lease_a_2022": {
+   "type": "webp",
+   "table": "scale_tiles_timelapse",
+   "tileset": "naip_lease_a",
+   "time_col": "year",
+   "time": 2022
+  },
+  "naip_lease_a_2024": {
+   "type": "webp",
+   "table": "scale_tiles_timelapse",
+   "tileset": "naip_lease_a",
+   "time_col": "year",
+   "time": 2024
+  },
+  "naip_aoi_s": {
+   "type": "webp",
+   "table": "scale_tiles_naip"
+  }
+ }
+}

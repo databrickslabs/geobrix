@@ -1,0 +1,2224 @@
+{
+"_about": "The objects scale_stats measured in the last dev run before the counting rules (191 rows) and the tilesets of the Delta tile tables: the input of the counting-rule tests.",
+"objects": [
+{
+"object": "aoi_products",
+"kind": "table",
+"act": "raster",
+"asset_class": "raster",
+"bytes": 6357,
+"rows": 4,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "aoi_raster_stats_preset",
+"kind": "table",
+"act": "raster",
+"asset_class": "raster",
+"bytes": 18476,
+"rows": 12,
+"files": 12,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "aoi_watersheds_wkb",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 13757014,
+"rows": 1044,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "assets",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 7795,
+"rows": 11,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "assets_scale",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": 7395,
+"rows": 13,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_emit_plumes",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 0,
+"rows": 0,
+"files": 0,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_glo_psf",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 700395,
+"rows": 5685,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_nmslo_trust",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 10540509,
+"rows": 327145,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_overture_roads",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 36271639,
+"rows": 127590,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_padus_nm",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 15671102,
+"rows": 1424,
+"files": 2,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_padus_tx",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 60089,
+"rows": 5,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_pipelines",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 171397,
+"rows": 994,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_rrc_operators",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 828522,
+"rows": 78437,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_rrc_permits",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 9071514,
+"rows": 1953917,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_rrc_wellbore",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 15242797,
+"rows": 1372250,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_scale_dem1m",
+"kind": "table",
+"act": "raster,basin",
+"asset_class": "raster",
+"bytes": 7779,
+"rows": 71,
+"files": 3,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_scale_leases_blm",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": 56661492,
+"rows": 78222,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_scale_leases_glo",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": 7279840,
+"rows": 7455,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_scale_naip",
+"kind": "table",
+"act": "raster,basin",
+"asset_class": "raster",
+"bytes": 7744,
+"rows": 282,
+"files": 2,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_scale_overture_building",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": 2430655100,
+"rows": 20948284,
+"files": 10,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_scale_overture_connector",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": 467138716,
+"rows": 9661425,
+"files": 2,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_scale_overture_infrastructure",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": 254269915,
+"rows": 3213694,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_scale_overture_place",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": 286990621,
+"rows": 2293235,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_scale_overture_segment",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": 1355327113,
+"rows": 7349384,
+"files": 5,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_scale_overture_water",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": 380943906,
+"rows": 772258,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_scale_pipelines_eia",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": 1419444,
+"rows": 12255,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_scale_pipelines_rrc",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": 270743047,
+"rows": 577071,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_scale_surveys",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": 49503869,
+"rows": 311160,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_scale_wells_nm",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": 11074815,
+"rows": 142721,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_scale_wells_tx",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": 76272262,
+"rows": 1521142,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_ul_sections",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 40535,
+"rows": 410,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_wbd_hu12",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 56503284,
+"rows": 4176,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_wbd_hu4",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 5252209,
+"rows": 12,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_wbd_hu8",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 9738023,
+"rows": 74,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_wells_nm",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 11021254,
+"rows": 142721,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "bronze_wells_tx",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 3752620,
+"rows": 70336,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "change_calibration",
+"kind": "table",
+"act": "raster",
+"asset_class": "raster",
+"bytes": 12655,
+"rows": 2,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "change_pieces",
+"kind": "table",
+"act": "raster",
+"asset_class": "raster",
+"bytes": 24690719,
+"rows": 795701,
+"files": 8,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "change_polygons",
+"kind": "table",
+"act": "raster",
+"asset_class": "raster",
+"bytes": 15323976,
+"rows": 1554,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "change_summary",
+"kind": "table",
+"act": "raster",
+"asset_class": "raster",
+"bytes": 2228,
+"rows": 2,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "cogs/change",
+"kind": "volume",
+"act": "raster",
+"asset_class": "raster",
+"bytes": 738778755,
+"rows": null,
+"files": 7,
+"pixels": 398797876,
+"tiles": null
+},
+{
+"object": "cogs/dem_10m.cog",
+"kind": "volume",
+"act": "raster",
+"asset_class": "raster",
+"bytes": 1156171663,
+"rows": null,
+"files": 1,
+"pixels": 518221864,
+"tiles": null
+},
+{
+"object": "cogs/hillshade_10m.cog",
+"kind": "volume",
+"act": "raster",
+"asset_class": "raster",
+"bytes": 210623635,
+"rows": null,
+"files": 1,
+"pixels": 518221864,
+"tiles": null
+},
+{
+"object": "cogs/naip_2024_rgb.cog",
+"kind": "volume",
+"act": "raster",
+"asset_class": "raster",
+"bytes": 878474367,
+"rows": null,
+"files": 1,
+"pixels": 882686610,
+"tiles": null
+},
+{
+"object": "cogs/naip_2024_rgb_escarpment.cog",
+"kind": "volume",
+"act": "raster",
+"asset_class": "raster",
+"bytes": 2883402462,
+"rows": null,
+"files": 1,
+"pixels": 3003342513,
+"tiles": null
+},
+{
+"object": "cogs/nlcd_basin_5070.cog",
+"kind": "volume",
+"act": "raster",
+"asset_class": "raster",
+"bytes": 5444357,
+"rows": null,
+"files": 1,
+"pixels": 65976498,
+"tiles": null
+},
+{
+"object": "cogs/relief",
+"kind": "volume",
+"act": "raster",
+"asset_class": "raster",
+"bytes": 3135860550,
+"rows": null,
+"files": 31,
+"pixels": 5413318707,
+"tiles": null
+},
+{
+"object": "cogs/scale",
+"kind": "volume",
+"act": "raster,basin",
+"asset_class": "raster",
+"bytes": 46926145353,
+"rows": null,
+"files": 23082,
+"pixels": 90560530356,
+"tiles": null
+},
+{
+"object": "cogs/slope_overlay_10m.cog",
+"kind": "volume",
+"act": "raster",
+"asset_class": "raster",
+"bytes": 77876272,
+"rows": null,
+"files": 1,
+"pixels": 2072887456,
+"tiles": null
+},
+{
+"object": "cogs/slope_pct_10m.cog",
+"kind": "volume",
+"act": "raster",
+"asset_class": "raster",
+"bytes": 2086849488,
+"rows": null,
+"files": 1,
+"pixels": 518221864,
+"tiles": null
+},
+{
+"object": "cogs/viewshed_escarpment_pad_1.tif",
+"kind": "volume",
+"act": "raster",
+"asset_class": "raster",
+"bytes": 40044,
+"rows": null,
+"files": 1,
+"pixels": 4004001,
+"tiles": null
+},
+{
+"object": "contours",
+"kind": "table",
+"act": "raster",
+"asset_class": "raster",
+"bytes": 27940361,
+"rows": 12679,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "engine_latency",
+"kind": "table",
+"act": "engines,agent",
+"asset_class": "serving",
+"bytes": 2323,
+"rows": 8,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "event_log_05eeeea0_4096_48d4_b1ef_086cb0e74ea3",
+"kind": "table",
+"act": "engines",
+"asset_class": "serving",
+"bytes": 937433,
+"rows": 327,
+"files": 42,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "event_log_0d8159cb_92f3_42e8_b9d5_c18a3922001f",
+"kind": "table",
+"act": "engines",
+"asset_class": "serving",
+"bytes": 604998,
+"rows": 262,
+"files": 24,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "event_log_21bb5df8_f017_404b_8399_3becef4fa6ec",
+"kind": "table",
+"act": "engines",
+"asset_class": "serving",
+"bytes": 189921,
+"rows": 67,
+"files": 10,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "event_log_9a413aa5_0032_4d99_aec9_f8dc71c00df7",
+"kind": "table",
+"act": "engines",
+"asset_class": "serving",
+"bytes": 97732,
+"rows": 31,
+"files": 4,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "event_log_c128f43f_4d13_4b23_a2c5_3af04295a683",
+"kind": "table",
+"act": "engines",
+"asset_class": "serving",
+"bytes": 478852,
+"rows": 3571,
+"files": 14,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "event_log_e551c79f_f981_46f1_b46f_e7eba7e6116a",
+"kind": "table",
+"act": "engines",
+"asset_class": "serving",
+"bytes": 147656,
+"rows": 54,
+"files": 6,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "event_log_fb4d14ed_e2ef_4c69_ae58_bc08c992cd0f",
+"kind": "table",
+"act": "engines",
+"asset_class": "serving",
+"bytes": 267575,
+"rows": 2299,
+"files": 2,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "federal_land_wkb",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 4816171,
+"rows": 65,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "gauges_latest",
+"kind": "table",
+"act": "telemetry",
+"asset_class": "telemetry",
+"bytes": 3454,
+"rows": 44,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "genie_answers",
+"kind": "table",
+"act": "engines,agent",
+"asset_class": "serving",
+"bytes": 12132,
+"rows": 3,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "inventory",
+"kind": "table",
+"act": "engines,agent",
+"asset_class": "serving",
+"bytes": 5931,
+"rows": 18,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "isobands",
+"kind": "table",
+"act": "raster",
+"asset_class": "raster",
+"bytes": 2929268,
+"rows": 2869,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "lakebase/aoi_watersheds_sync",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": null,
+"rows": 1044,
+"files": null,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "lakebase/federal_land_sync",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": null,
+"rows": 65,
+"files": null,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "lakebase/scale_screening_aoi_sync",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "serving",
+"bytes": null,
+"rows": 9,
+"files": null,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "lakebase/scale_screening_sync",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "serving",
+"bytes": null,
+"rows": 3485,
+"files": null,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "lakebase/scale_tiles_mvt_sync",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "tiles",
+"bytes": null,
+"rows": 8681,
+"files": null,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "lakebase/scale_tiles_naip_sync",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "tiles",
+"bytes": null,
+"rows": 313339,
+"files": null,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "lakebase/scale_tiles_png_sync",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "tiles",
+"bytes": null,
+"rows": 1349,
+"files": null,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "lakebase/scale_tiles_timelapse_sync",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "tiles",
+"bytes": null,
+"rows": 4242,
+"files": null,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "lakebase/tiles_mvt_sync",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "tiles",
+"bytes": null,
+"rows": 334164,
+"files": null,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "lakebase/tiles_png_sync",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "tiles",
+"bytes": null,
+"rows": 16769,
+"files": null,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "lakebase/tiles_terrain_sync",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "tiles",
+"bytes": null,
+"rows": 604,
+"files": null,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "lakebase/tiles_webp_sync",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "tiles",
+"bytes": null,
+"rows": 38516,
+"files": null,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "lakebase/wells_sync",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": null,
+"rows": 213057,
+"files": null,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "lod_federal_land",
+"kind": "table",
+"act": "registration",
+"asset_class": "vector",
+"bytes": 9054327,
+"rows": 260,
+"files": 4,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "lod_pipelines",
+"kind": "table",
+"act": "registration",
+"asset_class": "vector",
+"bytes": 241201,
+"rows": 3976,
+"files": 4,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "lod_public_land",
+"kind": "table",
+"act": "registration",
+"asset_class": "vector",
+"bytes": 10987314,
+"rows": 23604,
+"files": 4,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "lod_roads",
+"kind": "table",
+"act": "registration",
+"asset_class": "vector",
+"bytes": 45438346,
+"rows": 382770,
+"files": 3,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "lod_watersheds",
+"kind": "table",
+"act": "registration",
+"asset_class": "vector",
+"bytes": 22192977,
+"rows": 2113,
+"files": 4,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "complex_chips",
+"kind": "table",
+"act": "registration",
+"asset_class": "vector",
+"bytes": 7821470,
+"rows": 113024,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "complex_parts",
+"kind": "table",
+"act": "registration",
+"asset_class": "vector",
+"bytes": 3053850,
+"rows": 1028,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "raster_layers",
+"kind": "table",
+"act": "engines",
+"asset_class": "serving",
+"bytes": 39790,
+"rows": 9,
+"files": 3,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "rasters",
+"kind": "table",
+"act": "raster",
+"asset_class": "raster",
+"bytes": 9448,
+"rows": 21,
+"files": 1,
+"pixels": 7117331886,
+"tiles": null
+},
+{
+"object": "raw/dem",
+"kind": "volume",
+"act": "raster",
+"asset_class": "raster",
+"bytes": 953059740,
+"rows": null,
+"files": 9,
+"pixels": 564567385,
+"tiles": null
+},
+{
+"object": "raw/dem1m_escarpment",
+"kind": "volume",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 3096309123,
+"rows": null,
+"files": 12,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "raw/dem1m_lease_a",
+"kind": "volume",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 1070746860,
+"rows": null,
+"files": 6,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "raw/glo_psf",
+"kind": "volume",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 4047741,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "raw/naip",
+"kind": "volume",
+"act": "raster",
+"asset_class": "raster",
+"bytes": 4815144325,
+"rows": null,
+"files": 18,
+"pixels": 6014911660,
+"tiles": null
+},
+{
+"object": "raw/naip_aoi",
+"kind": "volume",
+"act": "raster",
+"asset_class": "raster",
+"bytes": 582906348,
+"rows": null,
+"files": 3,
+"pixels": 738988160,
+"tiles": null
+},
+{
+"object": "raw/naip_change",
+"kind": "volume",
+"act": "raster",
+"asset_class": "raster",
+"bytes": 5438367837,
+"rows": null,
+"files": 46,
+"pixels": 7066519800,
+"tiles": null
+},
+{
+"object": "raw/nlcd",
+"kind": "volume",
+"act": "raster",
+"asset_class": "raster",
+"bytes": 1457983950,
+"rows": null,
+"files": 1,
+"pixels": 16800000000,
+"tiles": null
+},
+{
+"object": "raw/nmslo_trust",
+"kind": "volume",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 17656944,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "raw/overture_roads",
+"kind": "volume",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 37577395,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "raw/padus_nm",
+"kind": "volume",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 2164306,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "raw/padus_tx",
+"kind": "volume",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 170569,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "raw/pipelines",
+"kind": "volume",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 697950,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "raw/rrc_p5",
+"kind": "volume",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 19538661,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "raw/rrc_permits",
+"kind": "volume",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 174571642,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "raw/rrc_wellbore",
+"kind": "volume",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 497495260,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "raw/scale/dem10_aoi_s",
+"kind": "volume",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": 223686581,
+"rows": null,
+"files": 6,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "raw/scale/dem1m",
+"kind": "volume",
+"act": "raster,basin",
+"asset_class": "raster",
+"bytes": 16638251603,
+"rows": null,
+"files": 79,
+"pixels": 7918971376,
+"tiles": null
+},
+{
+"object": "raw/scale/naip",
+"kind": "volume",
+"act": "raster,basin",
+"asset_class": "raster",
+"bytes": 101643842967,
+"rows": null,
+"files": 282,
+"pixels": 121173264800,
+"tiles": null
+},
+{
+"object": "raw/scale/timelapse",
+"kind": "volume",
+"act": "raster,basin",
+"asset_class": "raster",
+"bytes": 9938951478,
+"rows": null,
+"files": 63,
+"pixels": 12302315724,
+"tiles": null
+},
+{
+"object": "raw/scale/usgs_iv",
+"kind": "volume",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": 81999370,
+"rows": null,
+"files": 728,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "raw/scale/vectors",
+"kind": "volume",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": 8251065237,
+"rows": null,
+"files": 23,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "raw/ul_sections",
+"kind": "volume",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 262513,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "raw/usgs_water",
+"kind": "volume",
+"act": "telemetry",
+"asset_class": "telemetry",
+"bytes": 16603678,
+"rows": null,
+"files": 36,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "raw/wbd_pecos",
+"kind": "volume",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 58742759,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "raw/wells_nm",
+"kind": "volume",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 17545792,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "raw/wells_tx",
+"kind": "volume",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 34548047,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "replay",
+"kind": "volume",
+"act": "telemetry",
+"asset_class": "telemetry",
+"bytes": 364004,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "scale_aoi",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": 704523,
+"rows": 7,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "scale_change_calibration",
+"kind": "table",
+"act": "raster,basin",
+"asset_class": "raster",
+"bytes": 43732,
+"rows": 63,
+"files": 12,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "scale_change_pieces",
+"kind": "table",
+"act": "raster,basin",
+"asset_class": "raster",
+"bytes": 195916824,
+"rows": 7218680,
+"files": 3,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "scale_change_polygons",
+"kind": "table",
+"act": "raster,basin",
+"asset_class": "raster",
+"bytes": 126278275,
+"rows": 7031,
+"files": 2,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "scale_change_summary",
+"kind": "table",
+"act": "raster,basin",
+"asset_class": "raster",
+"bytes": 3425,
+"rows": 1,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "scale_manifest",
+"kind": "table",
+"act": "raster,basin",
+"asset_class": "raster",
+"bytes": 10666,
+"rows": 361,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "scale_rasters",
+"kind": "table",
+"act": "raster,basin",
+"asset_class": "raster",
+"bytes": 30297,
+"rows": 366,
+"files": 1,
+"pixels": 129092236176,
+"tiles": null
+},
+{
+"object": "scale_screening",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "serving",
+"bytes": 229951,
+"rows": 3485,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "scale_screening_aoi",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "serving",
+"bytes": 16548,
+"rows": 9,
+"files": 3,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "scale_screening_run",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "serving",
+"bytes": 4096,
+"rows": 1,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "scale_tiles_mvt",
+"kind": "table",
+"act": "raster,basin",
+"asset_class": "tiles",
+"bytes": 20609206,
+"rows": 8681,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "scale_tiles_naip",
+"kind": "table",
+"act": "raster,basin",
+"asset_class": "tiles",
+"bytes": 2597936751,
+"rows": 313339,
+"files": 48,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "scale_tiles_png",
+"kind": "table",
+"act": "raster,basin",
+"asset_class": "tiles",
+"bytes": 22566864,
+"rows": 1349,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "scale_tiles_terrain",
+"kind": "table",
+"act": "raster,basin",
+"asset_class": "tiles",
+"bytes": 34559012,
+"rows": 1349,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "scale_tiles_timelapse",
+"kind": "table",
+"act": "raster,basin",
+"asset_class": "tiles",
+"bytes": 43301264,
+"rows": 4242,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "silver_emit_plumes",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 0,
+"rows": 0,
+"files": 0,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "silver_federal_land",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 5172722,
+"rows": 65,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "silver_pipelines",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 151169,
+"rows": 994,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "silver_public_land",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 5989891,
+"rows": 5901,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "silver_roads",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 26161076,
+"rows": 127590,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "silver_scale_buildings",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": 2410877840,
+"rows": 20948284,
+"files": 9,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "silver_scale_connectors",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": 439607332,
+"rows": 9661425,
+"files": 2,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "silver_scale_infrastructure",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": 318903581,
+"rows": 3213694,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "silver_scale_leases",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": 33116408,
+"rows": 49468,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "silver_scale_pipelines",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": 267618788,
+"rows": 545764,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "silver_scale_places",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": 126105071,
+"rows": 2293235,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "silver_scale_rasters",
+"kind": "table",
+"act": "raster,basin",
+"asset_class": "raster",
+"bytes": 26685,
+"rows": 353,
+"files": 1,
+"pixels": 128290315024,
+"tiles": null
+},
+{
+"object": "silver_scale_roads",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": 1007362620,
+"rows": 7349384,
+"files": 3,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "silver_scale_surveys",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": 72760103,
+"rows": 308177,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "silver_scale_water",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": 382619141,
+"rows": 772258,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "silver_scale_wells",
+"kind": "table",
+"act": "engines,basin",
+"asset_class": "vector",
+"bytes": 62731353,
+"rows": 1541606,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "silver_watersheds",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 16724395,
+"rows": 1069,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "telemetry",
+"kind": "table",
+"act": "telemetry",
+"asset_class": "telemetry",
+"bytes": 475687932,
+"rows": 29067316,
+"files": 7,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "telemetry_raw",
+"kind": "table",
+"act": "telemetry",
+"asset_class": "telemetry",
+"bytes": 287412767,
+"rows": 29067316,
+"files": 8,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "telemetry_rejects",
+"kind": "table",
+"act": "telemetry",
+"asset_class": "telemetry",
+"bytes": 0,
+"rows": 0,
+"files": 0,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "tile_stats",
+"kind": "table",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 3801,
+"rows": 32,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "tiles/change.pmtiles",
+"kind": "archive",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 4643473,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 1502
+},
+{
+"object": "tiles/change_aoi_s.pmtiles",
+"kind": "archive",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 20569482,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 8681
+},
+{
+"object": "tiles/cir_2012.pmtiles",
+"kind": "archive",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 8770444,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 525
+},
+{
+"object": "tiles/cir_2024.pmtiles",
+"kind": "archive",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 6948034,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 525
+},
+{
+"object": "tiles/contours.pmtiles",
+"kind": "archive",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 10263634,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 16322
+},
+{
+"object": "tiles/hillshade.pmtiles",
+"kind": "archive",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 21326652,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 16581
+},
+{
+"object": "tiles/lrm.pmtiles",
+"kind": "archive",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 8352509,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 1224
+},
+{
+"object": "tiles/lrm_naip.pmtiles",
+"kind": "archive",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 9328379,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 1224
+},
+{
+"object": "tiles/naip.pmtiles",
+"kind": "archive",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 97206924,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 9727
+},
+{
+"object": "tiles/naip_2012.pmtiles",
+"kind": "archive",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 28053970,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 2294
+},
+{
+"object": "tiles/naip_aoi_s.pmtiles",
+"kind": "archive",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 2595828731,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 313339
+},
+{
+"object": "tiles/naip_lease_a_2012.pmtiles",
+"kind": "archive",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 7502125,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 606
+},
+{
+"object": "tiles/naip_lease_a_2014.pmtiles",
+"kind": "archive",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 6371541,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 606
+},
+{
+"object": "tiles/naip_lease_a_2016.pmtiles",
+"kind": "archive",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 5145890,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 606
+},
+{
+"object": "tiles/naip_lease_a_2018.pmtiles",
+"kind": "archive",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 7492231,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 606
+},
+{
+"object": "tiles/naip_lease_a_2020.pmtiles",
+"kind": "archive",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 5958931,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 606
+},
+{
+"object": "tiles/naip_lease_a_2022.pmtiles",
+"kind": "archive",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 5959340,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 606
+},
+{
+"object": "tiles/naip_lease_a_2024.pmtiles",
+"kind": "archive",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 4839578,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 606
+},
+{
+"object": "tiles/ndvi_2012.pmtiles",
+"kind": "archive",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 6978330,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 525
+},
+{
+"object": "tiles/ndvi_2024.pmtiles",
+"kind": "archive",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 5847568,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 525
+},
+{
+"object": "tiles/relief.pmtiles",
+"kind": "archive",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 4437733,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 2124
+},
+{
+"object": "tiles/relief_basin.pmtiles",
+"kind": "archive",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 2316616,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 1120
+},
+{
+"object": "tiles/relief_naip.pmtiles",
+"kind": "archive",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 15363914,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 2122
+},
+{
+"object": "tiles/slope.pmtiles",
+"kind": "archive",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 146113567,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 16593
+},
+{
+"object": "tiles/slope_aoi_s.pmtiles",
+"kind": "archive",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 22550082,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 1349
+},
+{
+"object": "tiles/terrain.pmtiles",
+"kind": "archive",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 21898554,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 604
+},
+{
+"object": "tiles/terrain_aoi_s.pmtiles",
+"kind": "archive",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 34536482,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 1349
+},
+{
+"object": "tiles/vector_basin.pmtiles",
+"kind": "archive",
+"act": "basin,engines",
+"asset_class": "tiles",
+"bytes": 129399394,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 316340
+},
+{
+"object": "tiles/viewshed.pmtiles",
+"kind": "archive",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 178496,
+"rows": null,
+"files": 1,
+"pixels": null,
+"tiles": 176
+},
+{
+"object": "tiles_mvt",
+"kind": "table",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 133468118,
+"rows": 334164,
+"files": 4,
+"pixels": null,
+"tiles": 334164
+},
+{
+"object": "tiles_png",
+"kind": "table",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 144846705,
+"rows": 16769,
+"files": 4,
+"pixels": null,
+"tiles": 16769
+},
+{
+"object": "tiles_terrain",
+"kind": "table",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 21909541,
+"rows": 604,
+"files": 1,
+"pixels": null,
+"tiles": 604
+},
+{
+"object": "tiles_webp",
+"kind": "table",
+"act": "raster,engines",
+"asset_class": "tiles",
+"bytes": 214634905,
+"rows": 38516,
+"files": 4,
+"pixels": null,
+"tiles": 38516
+},
+{
+"object": "verify_report",
+"kind": "table",
+"act": "engines,agent",
+"asset_class": "serving",
+"bytes": 1870,
+"rows": 7,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "viewshed_area",
+"kind": "table",
+"act": "raster",
+"asset_class": "raster",
+"bytes": 440010,
+"rows": 128,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "viewshed_summary",
+"kind": "table",
+"act": "raster",
+"asset_class": "raster",
+"bytes": 5430,
+"rows": 1,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "wells",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 7508206,
+"rows": 213057,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "wells_h3",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 7570496,
+"rows": 213057,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "wells_slope",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 3812441,
+"rows": 213057,
+"files": 1,
+"pixels": null,
+"tiles": null
+},
+{
+"object": "wells_wkb",
+"kind": "table",
+"act": "basin,registration",
+"asset_class": "vector",
+"bytes": 7602366,
+"rows": 213057,
+"files": 1,
+"pixels": null,
+"tiles": null
+}
+],
+"tilesets": {
+"cir_2012": [
+"tiles_webp",
+525
+],
+"cir_2024": [
+"tiles_webp",
+525
+],
+"hillshade": [
+"tiles_webp",
+16581
+],
+"lrm": [
+"tiles_webp",
+1224
+],
+"lrm_naip": [
+"tiles_webp",
+1224
+],
+"naip": [
+"tiles_webp",
+9727
+],
+"naip_2012": [
+"tiles_webp",
+2294
+],
+"ndvi_2012": [
+"tiles_webp",
+525
+],
+"ndvi_2024": [
+"tiles_webp",
+525
+],
+"relief": [
+"tiles_webp",
+2124
+],
+"relief_basin": [
+"tiles_webp",
+1120
+],
+"relief_naip": [
+"tiles_webp",
+2122
+],
+"slope": [
+"tiles_png",
+16593
+],
+"viewshed": [
+"tiles_png",
+176
+],
+"change": [
+"tiles_mvt",
+1502
+],
+"contours": [
+"tiles_mvt",
+16322
+],
+"vector_basin": [
+"tiles_mvt",
+316340
+],
+"terrain": [
+"tiles_terrain",
+604
+],
+"naip_aoi_s": [
+"scale_tiles_naip",
+313339
+],
+"change_aoi_s": [
+"scale_tiles_mvt",
+8681
+],
+"naip_lease_a_2012": [
+"scale_tiles_timelapse",
+606
+],
+"naip_lease_a_2014": [
+"scale_tiles_timelapse",
+606
+],
+"naip_lease_a_2016": [
+"scale_tiles_timelapse",
+606
+],
+"naip_lease_a_2018": [
+"scale_tiles_timelapse",
+606
+],
+"naip_lease_a_2020": [
+"scale_tiles_timelapse",
+606
+],
+"naip_lease_a_2022": [
+"scale_tiles_timelapse",
+606
+],
+"naip_lease_a_2024": [
+"scale_tiles_timelapse",
+606
+],
+"slope_aoi_s": [
+"scale_tiles_png",
+1349
+],
+"terrain_aoi_s": [
+"scale_tiles_terrain",
+1349
+]
+}
+}

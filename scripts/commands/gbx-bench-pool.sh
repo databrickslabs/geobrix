@@ -1,5 +1,8 @@
 #!/bin/bash
 # gbx:bench:pool — a pool of long-lived bench clusters: up, status, down.
+# Edit-safe: bash reads a script as it runs, so an edit during a run shifts what it reads next and can start the
+# launcher twice. The body is one block that bash parses whole first; it ends in exit and nothing follows it.
+{
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/common.sh"
@@ -47,3 +50,5 @@ fi
 gbx_python_with_sdk || exit 1
 "${GBX_SDK_PYTHON[@]}" "$PROJECT_ROOT/examples/tests/bench_pool.py" "${PASS_ARGS[@]}"
 exit $?
+exit $?
+}

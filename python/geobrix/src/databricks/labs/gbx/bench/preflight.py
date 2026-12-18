@@ -166,7 +166,18 @@ def probe_failures(
         for f in every
         if f.memory_probe
     ]
-    forms = [f for f in every if not f.memory_probe]
+    from databricks.labs.gbx.bench.levels import is_native_form
+
+    def product_only(f) -> bool:
+        # a native session, or a form of the NB set (its wkb forms build a GEOMETRY and read it back with the product's `st_*`)
+        return is_native_form(f) or f.mvp == "NB"
+
+    skipped += [
+        f"{f.fn} {f.level}/{f.variant}: not checkable here (a native session on the product's spatial functions: a workspace)"
+        for f in every
+        if product_only(f)
+    ]
+    forms = [f for f in every if not f.memory_probe and not product_only(f)]
     from databricks.labs.gbx.engine import run as engine_run
 
     no_engine = (

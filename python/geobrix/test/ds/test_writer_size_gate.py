@@ -35,6 +35,7 @@ from rasterio.transform import from_origin
 
 import databricks.labs.gbx.ds.cog_writer as _cw_mod
 import databricks.labs.gbx.ds.file_gbx as _fgbx
+import databricks.labs.gbx.pyrx.core.analysis as _analysis_mod
 from databricks.labs.gbx.ds.cog_writer import CogCommitMessage, CogGbxWriter
 from databricks.labs.gbx.ds.file_gbx import StageTooLargeError, materialize_decision
 from databricks.labs.gbx.ds.raster import reader_schema_v2
@@ -553,7 +554,7 @@ def test_a_source_over_the_cap_is_deferred_to_the_driver_and_logged(
     src = tmp_path / "in" / "large.tif"
     src.parent.mkdir()
     _write_cog_src(str(src))
-    with patch.object(_cw_mod, "cog_convert_file", create=True) as convert:
+    with patch.object(_analysis_mod, "cog_write") as convert:
         with caplog.at_level(logging.INFO, logger="databricks.labs.gbx.ds.cog_writer"):
             msg = _cog_writer(tmp_path).write(iter([{"path": str(src)}]))
     convert.assert_not_called()

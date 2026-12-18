@@ -1,0 +1,313 @@
+# Where every dataset of the talk comes from: the cards of the Sources step (Registration), read by client/src/panels/Sources.tsx.
+# Keyed by the source names of examples/notebooks/strata/lakeflow/land/sources.py (SOURCES), plus the sources only the scale tier stages
+# (land/scale_task.py, land/scale_aoi.py). lakeflow/tests/test_source_cards.py ties the keys, each format and each CRS to the land task, and each
+# step id to acts.yaml, so a source added or changed there fails a test here.
+#
+# name       the plain name on the card
+# publisher  who publishes it
+# via        the service or host Strata reads it from
+# use        one line: what Strata uses it for
+# format     the format as published (SOURCES[k].fmt); crs is its CRS as published (SOURCES[k].expected_crs; a table has none; "as served" is the layer's own)
+# licence    "Public domain (...)", or "No licence stated; ..." with the attribution the source notes give. Nothing is stated that the notes do not say.
+# link       the publisher's page
+# group      one of the groups below
+# steps      the steps the source feeds (ids of acts.yaml)
+# layers     the layer names the registry table calls the source by (assets.layer), where it has them
+
+groups:
+  - { id: land, name: Land & Ownership }
+  - { id: wells, name: Wells & Infrastructure }
+  - { id: imagery, name: Imagery & Elevation }
+  - { id: water, name: Water }
+  - { id: space, name: From Space }
+
+sources:
+  padus_nm:
+    name: Federal land, New Mexico (PAD-US)
+    publisher: USGS
+    via: USGS ScienceBase, or the USGS PAD-US service when the download is not served
+    use: "The BLM and other federal surface of New Mexico, drawn as public land."
+    format: FileGDB
+    crs: "ESRI:102039"
+    licence: Public domain (USGS)
+    link: https://www.usgs.gov/programs/gap-analysis-project/science/pad-us-data-overview
+    group: land
+    steps: [reg-registry, reg-complex, reg-zoom]
+    layers: [federal_land]
+  padus_tx:
+    name: Federal land, Texas (PAD-US)
+    publisher: USGS
+    via: the USGS PAD-US service, federal fee land of Texas
+    use: "The Texas federal tracts over the basin: BLM and two National Park units."
+    format: GeoJSON
+    crs: "EPSG:4326"
+    licence: Public domain (USGS)
+    link: https://www.usgs.gov/programs/gap-analysis-project/science/pad-us-data-overview
+    group: land
+    steps: [reg-registry, reg-zoom]
+    layers: [padus_tx]
+  nmslo_trust:
+    name: New Mexico state trust land
+    publisher: New Mexico State Land Office
+    via: the State Land Office GIS downloads
+    use: "Who owns the surface and subsurface of each survey subdivision."
+    format: Shapefile
+    crs: "EPSG:26913"
+    licence: "No licence stated; provided as is, not a record of title. Attribution: New Mexico State Land Office"
+    link: https://www.nmstatelands.org/
+    group: land
+    steps: [reg-registry, reg-zoom]
+    layers: [nm_trust]
+  glo_psf:
+    name: Permanent School Fund land, Texas
+    publisher: Texas General Land Office
+    via: the GLO's public hosted feature service
+    use: "Tracts whose surface the State owns, and mineral-only tracts, as their own classes."
+    format: GeoJSON
+    crs: "EPSG:3857"
+    licence: "No licence stated; a disclaimer only. Attribution: Texas General Land Office"
+    link: https://www.glo.texas.gov/
+    group: land
+    steps: [reg-registry, reg-zoom]
+    layers: [tx_psf, tx_psf_minerals]
+  ul_sections:
+    name: University Lands sections
+    publisher: University Lands, The University of Texas System
+    via: University Lands' public hosted feature service
+    use: "The University's own trust land in the basin, by section."
+    format: GeoJSON
+    crs: "EPSG:3857"
+    licence: "No licence stated; a disclaimer only. Attribution: University Lands, The University of Texas System"
+    link: https://universitylands.utsystem.edu/
+    group: land
+    steps: [reg-registry, reg-zoom]
+    layers: [ul_sections]
+  blm_leases:
+    name: BLM oil and gas leases
+    publisher: Bureau of Land Management
+    via: the BLM hub feature service, National MLRS oil and gas leases
+    use: "Leases over Texas and New Mexico, an asset class of the screening."
+    format: GeoJSON
+    crs: as served
+    licence: "No licence stated; attribution: Bureau of Land Management"
+    link: https://www.blm.gov/programs/energy-and-minerals/oil-and-gas
+    group: land
+    steps: [eng-screening, agent-genie]
+  glo_leases:
+    name: Texas GLO oil and gas leases
+    publisher: Texas General Land Office
+    via: the GLO's public hosted feature service, active leases
+    use: "The State's active leases, the other lease class of the screening."
+    format: GeoJSON
+    crs: as served
+    licence: "No licence stated; attribution: Texas General Land Office"
+    link: https://www.glo.texas.gov/
+    group: land
+    steps: [eng-screening, agent-genie]
+  rrc_surveys:
+    name: RRC survey abstracts
+    publisher: Texas Railroad Commission
+    via: the RRC public map viewer service, survey layer
+    use: "The survey blocks of Texas, so a screening cell names its survey."
+    format: GeoJSON
+    crs: as served
+    licence: "No licence stated; the Commission's public data. Attribution: Texas Railroad Commission"
+    link: https://www.rrc.texas.gov/resource-center/research/gis-viewer/
+    group: land
+    steps: [eng-screening]
+  tigerweb_counties:
+    name: County boundaries
+    publisher: US Census Bureau
+    via: Census TIGERweb, State and County service
+    use: "The seven footprint counties, two of them (Loving, Ward) processed at 1 m."
+    format: GeoJSON
+    crs: "EPSG:4326"
+    licence: Public domain (US Census Bureau TIGERweb)
+    link: https://tigerweb.geo.census.gov/tigerwebmain/tigerweb_main.html
+    group: land
+    steps: [ras-scale-change, eng-screening, agent-genie]
+
+  wells_tx:
+    name: Texas oil and gas wells
+    publisher: Texas Railroad Commission
+    via: the RRC public map viewer service, Well Locations
+    use: "About 70,000 well locations in the basin, drawn and counted on every map."
+    format: GeoJSON
+    crs: "EPSG:4326"
+    licence: "No licence stated; the Commission's public data. Attribution: Texas Railroad Commission"
+    link: https://www.rrc.texas.gov/
+    group: wells
+    steps: [reg-registry, reg-zoom, eng-screening]
+    layers: [wells_tx]
+  wells_nm:
+    name: New Mexico oil and gas wells
+    publisher: New Mexico Oil Conservation Division
+    via: the OCD data hub, shapefile download
+    use: "The New Mexico wells, drawn and counted with the Texas wells as one table."
+    format: Shapefile
+    crs: "EPSG:4269"
+    licence: "No licence stated; attribution: New Mexico Oil Conservation Division (OCD)"
+    link: https://ocd-hub-nm-emnrd.hub.arcgis.com/
+    group: wells
+    steps: [reg-registry, reg-zoom, eng-screening]
+    layers: [wells_nm]
+  rrc_wellbore:
+    name: RRC wellbore data
+    publisher: Texas Railroad Commission
+    via: the RRC download page, Wellbore Query Data
+    use: "The operator number and name of each well, by API number."
+    format: CSV
+    crs: none
+    licence: "No licence stated; the Commission's public data. Attribution: Texas Railroad Commission"
+    link: https://www.rrc.texas.gov/resource-center/research/data-sets-available-for-download/
+    group: wells
+    steps: [reg-zoom, eng-tiles]
+  rrc_p5:
+    name: RRC operator names
+    publisher: Texas Railroad Commission
+    via: the RRC download page, P-5 Organization file
+    use: "Each operator number with its name as filed."
+    format: Text
+    crs: none
+    licence: "No licence stated; the Commission's public data. Attribution: Texas Railroad Commission"
+    link: https://www.rrc.texas.gov/resource-center/research/data-sets-available-for-download/
+    group: wells
+    steps: [reg-zoom, eng-tiles]
+  rrc_permits:
+    name: RRC drilling permits
+    publisher: Texas Railroad Commission
+    via: the RRC download page, Drilling Permit Master and Trailer
+    use: "Each W-1 application with its operator, and each permit with its API."
+    format: Text
+    crs: none
+    licence: "No licence stated; the Commission's public data. Attribution: Texas Railroad Commission"
+    link: https://www.rrc.texas.gov/resource-center/research/data-sets-available-for-download/
+    group: wells
+    steps: [reg-zoom, eng-screening]
+  pipelines:
+    name: Natural gas pipelines
+    publisher: US Energy Information Administration
+    via: a public federal-data feature service, EIA pipelines
+    use: "Interstate and intrastate gas pipelines, kept in their own Web Mercator CRS."
+    format: GeoJSON
+    crs: "EPSG:3857"
+    licence: "No licence stated; attribution: EIA pipelines"
+    link: https://atlas.eia.gov/
+    group: wells
+    steps: [reg-registry, eng-screening]
+    layers: [pipelines]
+  rrc_pipelines:
+    name: RRC pipelines
+    publisher: Texas Railroad Commission
+    via: the RRC public map viewer service, pipeline layers
+    use: "The Texas pipeline segments, for the basin screening."
+    format: GeoJSON
+    crs: as served
+    licence: "No licence stated; the Commission's public data. Attribution: Texas Railroad Commission"
+    link: https://www.rrc.texas.gov/resource-center/research/gis-viewer/
+    group: wells
+    steps: [eng-screening]
+  overture_roads:
+    name: Roads, rails and waterways
+    publisher: Overture Maps Foundation
+    via: Overture's GeoParquet on S3, read with a bounding-box filter
+    use: "The road, rail and waterway segments drawn under the land and the wells."
+    format: GeoParquet
+    crs: "OGC:CRS84"
+    licence: "No licence stated; attribution: Overture Maps"
+    link: https://overturemaps.org/
+    group: wells
+    steps: [reg-registry, reg-complex, reg-zoom]
+    layers: [roads]
+  overture_scale:
+    name: Buildings, places and water
+    publisher: Overture Maps Foundation
+    via: Overture's GeoParquet on S3, Texas and New Mexico
+    use: "Buildings, places, infrastructure and water for the basin screening."
+    format: GeoParquet
+    crs: "OGC:CRS84"
+    licence: "No licence stated; attribution: Overture Maps"
+    link: https://overturemaps.org/
+    group: wells
+    steps: [eng-screening]
+
+  naip:
+    name: NAIP aerial imagery
+    publisher: USDA Farm Service Agency
+    via: Microsoft Planetary Computer
+    use: "The two latest flights over the pad, at 0.6 m and 0.3 m: the photo under the map."
+    format: GeoTIFF
+    crs: "EPSG:26913"
+    licence: Public domain (USDA FSA; NAIP imagery has been in the public domain since 2003)
+    link: https://www.fpacbc.usda.gov/geospatial-services/imagery/naip.html
+    group: imagery
+    steps: [ras-tiles, ras-terrain, ras-bands]
+  naip_change:
+    name: NAIP, the earlier flights
+    publisher: USDA Farm Service Agency
+    via: Microsoft Planetary Computer
+    use: "The oldest four-band flight over each lease window: the change's \"before\"."
+    format: GeoTIFF
+    crs: "EPSG:26913"
+    licence: Public domain (USDA FSA; NAIP imagery has been in the public domain since 2003)
+    link: https://www.fpacbc.usda.gov/geospatial-services/imagery/naip.html
+    group: imagery
+    steps: [ras-change, ras-bands, ras-scale-change]
+  dem:
+    name: 3DEP elevation
+    publisher: USGS
+    via: Microsoft Planetary Computer (10 m); the USGS National Map (1 m tiles at scale)
+    use: "Hillshade, slope, 3D terrain, contours and the viewshed."
+    format: GeoTIFF
+    crs: "EPSG:4269"
+    licence: "No licence stated; attribution: USGS 3D Elevation Program"
+    link: https://www.usgs.gov/3d-elevation-program
+    group: imagery
+    steps: [ras-tiles, ras-terrain, ras-viewshed]
+  nlcd:
+    name: Annual NLCD land cover
+    publisher: MRLC Consortium
+    via: the MRLC download, the CONUS zip for 2025
+    use: "Land-cover classes that stand in for a cleared pad in the lease statistics."
+    format: GeoTIFF
+    crs: "WKT:AEA WGS84"
+    licence: "No licence stated; attribution: Multi-Resolution Land Characteristics (MRLC) Consortium"
+    link: https://www.mrlc.gov/data
+    group: imagery
+    steps: [ras-tiles]
+
+  wbd_pecos:
+    name: Watershed boundaries (WBD)
+    publisher: USGS
+    via: USGS National Map staged products, region 13
+    use: "The watershed outlines (HUC 4, 8 and 12) the map and the gauge replay draw."
+    format: FileGDB
+    crs: "EPSG:4269"
+    licence: "No licence stated; attribution: USGS WBD"
+    link: https://www.usgs.gov/national-hydrography/watershed-boundary-dataset
+    group: water
+    steps: [reg-registry, tel-replay]
+    layers: [watersheds]
+  usgs_water:
+    name: USGS gauge readings
+    publisher: USGS
+    via: the USGS Water Data OGC API, continuous collection
+    use: "The last 14 days of readings from the basin's gauges, which seed the replay."
+    format: JSON
+    crs: "EPSG:4326"
+    licence: "No licence stated; attribution: USGS"
+    link: https://api.waterdata.usgs.gov/
+    group: water
+    steps: [tel-zerobus, tel-replay, tel-variant]
+
+  emit:
+    name: EMIT methane plumes
+    publisher: NASA EMIT, JPL
+    via: the LP DAAC, searched through NASA CMR
+    use: "Methane plume complexes over the basin, matched to the nearest wells."
+    format: COG
+    crs: "EPSG:4326"
+    licence: "No licence stated; attribution: NASA EMIT L2B CH4 plume complexes (LP DAAC), JPL"
+    link: https://earth.jpl.nasa.gov/emit/
+    group: space
+    steps: [ras-methane]

@@ -49,10 +49,10 @@ INK, MUTED, FAINT, STAGE, LINE = "#f9f7f4", "#a7b6ba", "#86999f", "#0f1e24", "#2
 # --- The function groups: read by name pattern, listed by what each one does -------------------------------
 
 FUNCTION_GROUPS = [
-    ("read", {"fromfile", "clip", "merge"}),
+    ("read", {"fromfile", "clip", "merge", "align_to", "combineavg"}),
     ("inspect", {"width", "height", "pixelwidth", "pixelheight", "srid", "boundingbox", "numbands", "metadata"}),
     ("stats", {"avg", "min", "max", "median", "summary", "pixelcount", "histogram", "stats_partial"}),
-    ("indices", {"ndvi", "nbr", "savi", "ndwi", "evi", "index"}),
+    ("indices", {"ndvi", "nbr", "savi", "ndwi", "evi", "index", "land_cover"}),
     ("map algebra", {"mapalgebra"}),
     ("terrain", {"slope", "aspect", "hillshade", "tpi", "tri", "roughness"}),
 ]
@@ -88,9 +88,11 @@ def load(path: Path, name: str):
 
 
 def attached_functions() -> list[str]:
-    """The short rst names (no catalog, schema or gbx_rst_ prefix) attached to the agent, in order."""
+    """The short rst names (no catalog, schema or gbx_rst_ prefix) attached to the agent, in order. The generated
+    surface functions (raster_*) are not GeoBrix functions and get no pill."""
     fns = load(AGENT_SPEC, "raster_genie_agent_spec").FUNCTIONS
-    return [f.rsplit(".", 1)[-1] for f in fns]
+    names = [f.rsplit(".", 1)[-1] for f in fns]
+    return [n for n in names if n.startswith("gbx_rst_")]
 
 
 def questions() -> list[tuple[str, str, str, bool]]:
@@ -423,11 +425,10 @@ def chain(x: float, y: float, names: list[str], max_w: float, color: str) -> tup
 
 
 def genie_band(x: float, y: float, w: float, qs: list[tuple[str, str, str, bool]], grouped: list[tuple[str, list[str]]]) -> tuple[str, float]:
-    """The Genie Agent band: the agent and its two forms, the headline questions, the later Genie Map."""
+    """The Genie Agent band: the agent and its two forms, and the headline questions."""
     fw = 262  # one form
     qx = x + PAD + 2 * fw + 12 + 18
-    later_w = 230
-    qw = x + w - PAD - 16 - later_w - qx
+    qw = x + w - PAD - 16 - qx
     text_w = qw - 136
     chip_h = [max(14 * len(wrap(t, text_w)) + 18, 54) for _, _, t, _ in qs]
     h = 56 + sum(chip_h) + 7 * (len(qs) - 1) + 16
@@ -497,23 +498,6 @@ def genie_band(x: float, y: float, w: float, qs: list[tuple[str, str, str, bool]
             out.append(f'<text x="{qx + 126}" y="{cy + 20 + 14 * i}" font-size="11" fill="{INK}">{escape(line)}</text>')
         out.append("</g>")
         cy += ch + 7
-    # later: Genie Map
-    lx = qx + qw + 16
-    lw = x + w - PAD - lx
-    out.append(
-        f'<g class="later"><rect x="{lx}" y="{y + 16}" width="{lw}" height="{h - 32}" rx="12" fill="none" stroke="{LINE}" stroke-width="1.3" stroke-dasharray="5 4"/>'
-        f'<g opacity=".7"><text x="{lx + 14}" y="{y + 42}" font-size="9.5" font-weight="700" letter-spacing="1.3" fill="{FAINT}">LATER</text>'
-        f'<text x="{lx + 14}" y="{y + 64}" font-size="14" font-weight="700" fill="{INK}">Genie Map</text>'
-    )
-    for i, line in enumerate(wrap("selects a Genie Agent, then answers on a map", lw - 28)):
-        out.append(f'<text x="{lx + 14}" y="{y + 84 + 14 * i}" font-size="11" fill="{MUTED}">{line}</text>')
-    mx, my = lx + 14, y + 128
-    out.append(
-        f'<path d="M{mx},{my + 6} L{mx + 22},{my} L{mx + 44},{my + 6} L{mx + 66},{my} V{my + 34} L{mx + 44},{my + 40} L{mx + 22},{my + 34} L{mx},{my + 40} Z" '
-        f'fill="none" stroke="{LINE}" stroke-width="1.4" stroke-linejoin="round"/>'
-        f'<path d="M{mx + 22},{my} V{my + 34} M{mx + 44},{my + 6} V{my + 40}" stroke="{LINE}" stroke-width="1" stroke-dasharray="2 3"/>'
-        "</g></g>"
-    )
     return "".join(out), h
 
 
@@ -552,7 +536,7 @@ def render() -> str:
         "TIGER counties in this example, with USGS 3DEP, ESA WorldCover and TX RRC wells planned. Land writes master COGs "
         "with 512 pixel tiles, overviews, compression and a cloud mask at 10 m. The FILE table rasters holds metadata "
         f"columns and a FILE column, next to aois, s2_scene_assets and coverage. {n_fn} GeoBrix Unity Catalog functions "
-        "are attached to the Genie Agent, which answers in two forms, live and precomputed. Genie Map is planned."
+        "are attached to the Genie Agent, which answers in two forms, live and precomputed."
     )
     # Two particles per connector. Every duration divides the 4.8 s GIF loop, so the loop closes.
     particles = "".join(

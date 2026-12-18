@@ -473,3 +473,45 @@ def test_a_failing_local_temp_leaves_no_scratch_on_the_volume(
             BBOX, str(out_dir), spark=spark
         )
     assert os.listdir(out_dir) == []
+
+
+# ---------------------------------------------------------------------------
+# A copy already in cache_dir is used without contacting the host (data.worldpop.org resets
+# connections some days; a run that needs no download must not fail on it).
+# ---------------------------------------------------------------------------
+
+
+def _dead_probe(calls):
+    def probe(url, allowed_hosts=None, timeout=100):
+        calls.append(url)
+        raise __import__("requests").ConnectionError("Connection reset by peer")
+
+    return probe
+
+
+def test_a_cached_source_and_a_dead_host_makes_no_network_call(spark, tmp_path):
+    src = str(tmp_path / "national.tif")
+    _write_source(src)
+    out = str(tmp_path / "out")
+    cache = os.path.join(out, "_source")
+    os.makedirs(cache)
+    import shutil
+
+    shutil.copyfile(src, os.path.join(cache, "usa_ppp_2020_constrained.tif"))
+    probes, fetch = [], _Fetch(src)
+    dl = WorldPopDownloader(_probe=_dead_probe(probes), _fetch=fetch, native_deg=1.0)
+    row = dl.download(SRC_BBOX, out, spark=spark).collect()[0]
+    assert row["is_out_file_valid"] is True
+    assert probes == [] and fetch.calls == []
+
+
+def test_no_cache_and_a_dead_host_names_the_host_and_the_error(spark, tmp_path):
+    from databricks.labs.gbx.stac._download import SourceUnavailable
+
+    probes = []
+    dl = WorldPopDownloader(
+        _probe=_dead_probe(probes), _fetch=_Fetch("unused"), native_deg=1.0
+    )
+    with pytest.raises(SourceUnavailable, match="data.worldpop.org.*Connection reset"):
+        dl.download(SRC_BBOX, str(tmp_path / "out"), spark=spark)
+    assert len(probes) == 1

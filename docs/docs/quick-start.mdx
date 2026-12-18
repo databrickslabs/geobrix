@@ -58,7 +58,7 @@ You do not need to register functions if you are only using the included readers
   testFile="docs/tests/python/quickstart/test_examples.py"
 />
 
-`register(spark, only=["gbx_rst_width"])` limits the functions it registers.
+`register(spark, only=["gbx_rst_width"])` limits the functions it registers, which also makes repeated registration fast. See [Register only some functions](./installation#register-only-some-functions).
 
 Scala registers no SQL. Register from Python or SQL, then call the SQL names from Scala:
 

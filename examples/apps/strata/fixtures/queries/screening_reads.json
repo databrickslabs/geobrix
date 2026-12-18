@@ -1,0 +1,32 @@
+[
+ {
+  "engine": "dbsql",
+  "ms": 535.3,
+  "min_ms": 500.0,
+  "max_ms": 656.4,
+  "runs": 5,
+  "cell_id": "c-2591_798",
+  "measured_at": "2026-12-13T03:30:17Z",
+  "note": "Medians of 5 warm reads, measured from a laptop (network included)."
+ },
+ {
+  "engine": "rt",
+  "ms": 132.7,
+  "min_ms": 130.4,
+  "max_ms": 137.6,
+  "runs": 5,
+  "cell_id": "c-2591_798",
+  "measured_at": "2026-12-13T03:30:17Z",
+  "note": "Medians of 5 warm reads, measured from a laptop (network included)."
+ },
+ {
+  "engine": "lakebase",
+  "ms": 101.6,
+  "min_ms": 99.8,
+  "max_ms": 198.9,
+  "runs": 5,
+  "cell_id": "c-2591_798",
+  "measured_at": "2026-12-13T03:30:17Z",
+  "note": "Medians of 5 warm reads, measured from a laptop (network included)."
+ }
+]

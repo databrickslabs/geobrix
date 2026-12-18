@@ -1,0 +1,46 @@
+# The figures a map step already shows in its own card or panel, by key, and the words a question uses when it asks for one.
+# A step names the figures it shows in acts.yaml (`answers:`); a question of the Agent dock that asks only for those is not offered there.
+# A question matches a figure when ALL the words of one of its groups are in it (lower case, as a substring: "acre" is acres and acreage).
+# The pre-show's vetting of Genie's suggestions (examples/notebooks/strata/lakeflow/verify/genie_recommends.py) holds a copy of this file; a test keeps the two equal.
+largest_polygon_vertices:
+  - [vertices]
+  - [largest, polygon]
+slope_gt_10pct_acres:
+  - [acre, slope]
+  - [acre, 10%]
+disturbed_acres:
+  - [acre, disturbed]
+  - [acre, disturbance]
+mean_slope:
+  - [mean, slope]
+  - [average, slope]
+new_disturbance_acres:
+  - [acre, new ground]
+  - [acre, disturb]
+  - [acre, cleared]
+new_pads:
+  - [how many, pad]
+  - [number of, pad]
+  - [count, pad]
+pads_without_well:
+  - [pad, no well]
+  - [pad, without well]
+  - [pad, without a well]
+  - [new ground, no well]
+  - [patch, no well]
+visible_acres:
+  - [viewshed]
+  - [acre, visible]
+  - [acre, can see]
+gauge_freshness:
+  - [newest, reading]
+  - [freshness]
+  - [how old, reading]
+best_cells:
+  - [best, cell]
+  - [lease-sized, cell]
+  - [cell, asset class]
+  - [cell, classes]
+cells_screened:
+  - [how many, cells]
+  - [number of, cells]

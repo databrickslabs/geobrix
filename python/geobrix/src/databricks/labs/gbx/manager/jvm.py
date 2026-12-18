@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib
 from typing import Optional
 
+from databricks.labs.gbx import _api, _native_out
 from databricks.labs.gbx.manager import capabilities, l3, levels, sqlwrap
 
 
@@ -78,7 +79,16 @@ def install_l1(spark, fn, caps) -> Optional[str]:
     try:
         _point_jvm_at_payload(spark)
         _pass_read_cap(spark)
-        fqn = fn.levels["L1"]["companion"]
+        native = _api.geometry_mode(spark) == "native"
+        if native:
+            # a native session wraps the JVM function (a geometry in as EWKB, st_geomfromewkb out): an aggregate and a table
+            # function cannot be wrapped, and a result whose SRID cannot be had in SQL is not wrapped either
+            gap = levels.native_jvm_form_gap(fn)
+            if gap is not None:
+                return f"{fn.sql_name}: {gap}"
+        spec = fn.levels["L1"]
+        # the companion a native session installs where the row has one (the expression that writes the SRID the SQL cannot know)
+        fqn = (spec.get("native_companion") if native else None) or spec["companion"]
         inst = spark._jvm.com.databricks.labs.gbx.kernels.L1Installer
         want = ",".join(str(n) for n in range(fn.min_args, fn.max_args + 1))
         got = str(inst.acceptedArities(fqn, fn.min_args, fn.max_args))
@@ -89,38 +99,116 @@ def install_l1(spark, fn, caps) -> Optional[str]:
             # dispatch wrapper: a generator cannot be wrapped in a scalar SQL function.
             r = str(inst.installGenerator(spark._jsparkSession, fn.sql_name, fqn))
             return None if r == "ok" else r
-        if not fn.accepts_virtual_tile:
+        plan = _native_out.native_plan(spark, fn)
+        # the native JVM form: the JVM function behind a builder that wraps a geometry input for it and its geometry result
+        wrapped = native and (
+            fn.takes_geometry
+            or plan is not None
+            or any(p.geometry_fields for p in fn.params)
+        )
+        if not fn.accepts_virtual_tile and not wrapped:
             r = str(inst.install(spark._jsparkSession, fn.sql_name, fqn))
+            return None if r == "ok" else r
+        if not fn.accepts_virtual_tile:
+            # A native session: no SQL function stands in front of the JVM function. Spark refuses a SQL function inside a
+            # generator (`explode(gbx_bng_polyfill(g, 3))`), so the installer puts a builder under the SQL name instead. It sees the
+            # types of the arguments: a GEOMETRY goes to the JVM as EWKB, a BINARY or STRING as it is, and the result comes back as
+            # a native geometry (`_native_out.geometry_sql`).
+            served, light = _native_route(spark, fn, spec)
+            template = sqlwrap.native_form_template(
+                fn,
+                plan,
+                _native_out.sql_return_type(fn, spark),
+                served=served,
+                l3_name=light,
+            )
+            try:
+                r = str(
+                    inst.installNative(
+                        spark._jsparkSession,
+                        fn.sql_name,
+                        fqn,
+                        sqlwrap.native_form_spec(fn, template),
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001 - told apart below
+                if _jar_lacks_native_builder(exc):
+                    return f"{fn.sql_name}: {NO_NATIVE_BUILDER}"
+                raise
             return None if r == "ok" else r
         r = str(inst.install(spark._jsparkSession, _priv(fn, "L1"), fqn))
         if r != "ok":
             return r
         light = _install_light_side(spark, fn)
-        _create_wrapper(spark, fn, dispatch_ddl(fn, _priv(fn, "L1"), light))
+        _create_wrapper(spark, fn, dispatch_ddl(fn, _priv(fn, "L1"), light, plan))
         return None
     except Exception as exc:  # noqa: BLE001 - any failure is a fallback reason
         return f"{fn.sql_name}: JVM level install failed ({type(exc).__name__}: {str(exc)[:160]})"
+
+
+# Why a native session runs a JVM form at the Python level when the JAR on the classpath is older than the builder (its installer has
+# no `installNative`): said plainly, not as the Py4J text of the missing method.
+NO_NATIVE_BUILDER = "the JAR has no native builder; using the Python level"
+
+
+def _jar_lacks_native_builder(exc: Exception) -> bool:
+    """True when ``exc`` says the installer has no ``installNative``: an ``AttributeError`` (a stand-in installer) or the Py4J
+    message of a method the JVM class does not have (``Method installNative([...]) does not exist``).
+    """
+    if isinstance(exc, AttributeError):
+        return "installNative" in str(exc)
+    text = str(exc)
+    return "installNative" in text and (
+        "does not exist" in text or "not found" in text.lower()
+    )
+
+
+def _native_route(spark, fn, spec):
+    """``(served, l3_name)`` of a native JVM form whose row says under what condition the JVM answers (``native_serves``): the
+    condition as SQL, with the row's L0 helpers inlined, and the Python level registered under its private name for the rows that
+    fall outside it. ``("", "")`` for a row with no such condition."""
+    cond = spec.get("native_serves")
+    if not cond:
+        return "", ""
+    from databricks.labs.gbx.uc import sqlbody
+
+    helpers = {h["name"]: h for h in fn.levels.get("L0", {}).get("sql_helpers", ())}
+    helpers.update({h["name"]: h for h in spec.get("native_helpers", ())})
+    return sqlbody.inlined(cond, list(helpers.values())), _install_light_side(spark, fn)
 
 
 def _is_tiles(fn) -> bool:
     return fn.params[0].session[0] == "ARRAY<TILE>"
 
 
-def dispatch_ddl(fn, l1_name: str, l3_name: str) -> str:
+def dispatch_ddl(fn, l1_name: str, l3_name: str, plan=None) -> str:
     """The wrapper that goes under the SQL name of a tile function served by the JVM: a virtual tile (a path, no raster)
     goes to the light function ``l3_name``, which reads it, and a materialized tile to the JVM function ``l1_name``,
     which cannot (it raises ``VirtualTileException``). The array form (``ARRAY<TILE>``) sends an array with any virtual,
     NULL or error element to light. A row whose L1 ``dispatch`` is ``"bytes_to_jvm"`` sends every tile without bytes to
-    light, NULL and error tiles included (``sqlwrap.bytes_dispatch``).
+    light, NULL and error tiles included (``sqlwrap.bytes_dispatch``). With a native ``plan`` the JVM branch returns its
+    geometry as a GEOMETRY (``_native_out.geometry_sql``) and the wrapper declares that type.
     """
     dispatch = fn.levels["L1"].get("dispatch")
+    returns = "" if plan is None else _native_out.sql_return_type(fn, True)
+
+    def call(args: str) -> str:
+        text = f"{l1_name}({args})"
+        if plan is None:
+            return text
+        return _native_out.geometry_sql(text, plan, fn.returns_session)
+
     if dispatch == "bytes_to_jvm":
-        return sqlwrap.bytes_dispatch(fn, l1_name + "({tile}{rest})", l3_name)
+        return sqlwrap.bytes_dispatch(
+            fn, call("{tile}{rest}"), l3_name, returns=returns
+        )
     if dispatch is not None:
         raise ValueError(f"{fn.sql_name}: unknown L1 dispatch {dispatch!r}")
     if _is_tiles(fn):
-        return sqlwrap.tiles_dispatch(fn, l1_name + "({tiles}{rest})", l3_name)
-    return sqlwrap.tile_dispatch(fn, l1_name + "({tile}{rest})", l3_name)
+        return sqlwrap.tiles_dispatch(
+            fn, call("{tiles}{rest}"), l3_name, returns=returns
+        )
+    return sqlwrap.tile_dispatch(fn, call("{tile}{rest}"), l3_name, returns=returns)
 
 
 def install_companion(spark, fqn: str, name: str) -> Optional[str]:

@@ -24,6 +24,8 @@ class Layer:
     fill: bool = True
     band: Optional[int] = None
     style: Optional[dict] = None
+    vmin: Optional[float] = None
+    vmax: Optional[float] = None
     simplify: Optional[dict] = None
     label: Optional[str] = None
     max_points: Optional[int] = None
@@ -32,6 +34,10 @@ class Layer:
     # (left, right, bottom, top) in EPSG:3857 metres for an ndarray raster that is
     # georeferenced (a decoded PMTiles overview); None = pixel space, unplaceable.
     extent: Optional[tuple] = None
+    # The Style this layer is drawn in (set by apply_style); None = the unstyled look.
+    theme: Any = None
+    # Edge colour of a styled polygon layer; None = the style's.
+    edgecolor: Optional[str] = None
 
     def __post_init__(self):
         if self.kind not in _VALID:
@@ -52,6 +58,7 @@ def vector_layer(
     opacity=None,
     simplify=None,
     label=None,
+    edgecolor=None,
 ):
     """A vector layer colored by ``column`` (through ``cmap``) or a single ``color``.
 
@@ -62,6 +69,9 @@ def vector_layer(
     "impervious": "gray", ...}`` instead of a colormap's arbitrary (alphabetical)
     assignment. Categories present in the data but absent from the map fall back
     to a neutral gray and are appended to the legend.
+
+    ``edgecolor`` sets the edge of a polygon layer drawn with a ``style``; without one
+    the edge is the layer color, or the style's edge for a layer colored by a column.
     """
     return Layer(
         "vector",
@@ -77,6 +87,7 @@ def vector_layer(
         opacity=opacity,
         simplify=simplify,
         label=label,
+        edgecolor=edgecolor,
     )
 
 
@@ -159,7 +170,17 @@ def grid_layer(
 
 
 def pmtiles_layer(
-    data, *, style=None, simplify=None, label=None, opacity=None, color=None
+    data,
+    *,
+    column=None,
+    cmap="viridis",
+    vmin=None,
+    vmax=None,
+    style=None,
+    simplify=None,
+    label=None,
+    opacity=None,
+    color=None,
 ):
     """A PMTiles layer (raster or vector, auto-detected from the archive tile type).
 
@@ -167,15 +188,96 @@ def pmtiles_layer(
     ``color`` sets the fill-color for vector tiles. Both default to None → the tier's
     standard defaults (raster-opacity 1.0; vector fill from ``emphasis``). Use a low
     ``opacity`` to make a PMTiles layer a muted underlay/context in a multi-layer overlay.
+
+    A vector archive can be a choropleth: ``column`` names a numeric tile property and
+    ``cmap`` the colormap that colours it between ``vmin`` and ``vmax`` (default: the 2nd
+    to 98th percentile of the property, read from the archive at one zoom). ``label``
+    titles the legend. ``column`` cannot combine with ``color``. A remote ``https://``
+    archive has no bytes to read, so it needs both ``vmin`` and ``vmax``.
+
+    ``style`` is refused: it never had an effect. Use ``column`` / ``cmap`` / ``vmin`` /
+    ``vmax`` / ``color`` / ``opacity``.
     """
+    if style is not None:
+        raise ValueError(
+            "pmtiles_layer: style= is not supported. Fix: colour a vector archive by a "
+            "tile property with column=, cmap=, vmin= and vmax=, or set color= / "
+            "opacity=."
+        )
+    if column is None:
+        if vmin is not None or vmax is not None:
+            raise ValueError(
+                "pmtiles_layer: vmin= / vmax= set the range of a property colour ramp. "
+                "Fix: pass column= (the tile property to colour by), or drop them."
+            )
+    else:
+        if color is not None:
+            raise ValueError(
+                "pmtiles_layer: column= and color= both set the fill. Fix: pass one."
+            )
+        if vmin is not None and vmax is not None and not vmin < vmax:
+            raise ValueError(
+                f"pmtiles_layer: vmin must be below vmax; got vmin={vmin!r}, vmax={vmax!r}. "
+                "Fix: pass a vmin that is lower than vmax."
+            )
     return Layer(
         "pmtiles",
         data,
-        style=style,
+        column=column,
+        cmap=cmap,
+        vmin=vmin,
+        vmax=vmax,
         simplify=simplify,
         label=label,
         opacity=opacity,
         color=color,
+    )
+
+
+def choropleth_layer(
+    data,
+    column,
+    *,
+    style="light",
+    hue=None,
+    scale="quantile",
+    geom_col=None,
+    opacity=None,
+    width=None,
+    label=None,
+):
+    """A vector layer shaded by ``column`` through the style's sequential ramp.
+
+    ``hue`` picks the ramp (``"blue"`` or ``"orange"``; default the style's). The
+    default ``scale="quantile"`` cuts the values into ``style.classes`` classes with
+    about the same number of features each, so a few very high values do not wash out
+    the rest. Static and interactive maps use the same classes. ``"linear"`` spreads
+    the ramp evenly from the lowest to the highest value instead.
+
+    ``style`` is a preset name or a :class:`~databricks.labs.gbx.vizx.Style`; pass the
+    same one to ``plot_static`` / ``plot_interactive``.
+    """
+    from databricks.labs.gbx.vizx._style import get_style
+
+    st = get_style(style)
+    if st is None:
+        raise ValueError(
+            "choropleth_layer: style= is required to pick the ramp. "
+            "Fix: pass 'light', 'dark' or a Style."
+        )
+    if scale not in ("quantile", "linear"):
+        raise ValueError(
+            f"choropleth_layer: scale must be 'quantile' or 'linear'; got {scale!r}."
+        )
+    return vector_layer(
+        data,
+        geom_col=geom_col,
+        column=column,
+        cmap=st.cmap(hue),
+        scale=scale,
+        opacity=opacity,
+        width=width,
+        label=label or column,
     )
 
 

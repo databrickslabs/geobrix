@@ -1402,6 +1402,31 @@ def _probe_direct_open(path: str) -> None:
     _retry_transient(_do, path=path)  # a GDAL open's error names no file
 
 
+def _open_direct_checked(path: str, open_raster):
+    """The dataset of a Volume (FUSE) *path* opened once and checked with a 1 x 1 read of band 1, or None when the
+    path is not on a FUSE mount, staging is forced (``GBX_FORCE_STAGE``), or the open or the read fails after the
+    transient retries (the caller then stages a copy, as :func:`_stage_local_if_needed` does). The open takes the
+    reader's own folder-listing setting, as the open after a probe did, so sidecar files are still found.
+    """
+    if not _is_fuse_path(path) or os.environ.get("GBX_FORCE_STAGE"):
+        return None
+    from rasterio.windows import Window
+
+    def _do():
+        ds = open_raster(path)
+        try:
+            ds.read(1, window=Window(0, 0, 1, 1))
+        except BaseException:
+            ds.close()
+            raise
+        return ds
+
+    try:
+        return _retry_transient(_do, path=path)
+    except Exception:  # noqa: BLE001 - no direct reads here: the caller stages a copy
+        return None
+
+
 class StageTooLargeError(Exception):
     """Raised when a source file exceeds ``GBX_STAGE_MAX_BYTES`` and cannot be staged.
 
@@ -1665,6 +1690,11 @@ class _OpenerContext:
             _stage_local_if_needed as _stage,
         )
 
+        # A Volume path that reads directly: one open, checked with a 1 x 1 read, and kept. The staging helper
+        # would probe with an open of its own, close it, and leave the real open to do again.
+        direct = _open_direct_checked(uri, open_raster)
+        if direct is not None:
+            return direct
         local_path, is_temp = _stage(uri)
         opened = False
         try:
@@ -1689,6 +1719,11 @@ class _OpenerContext:
                     # the sidecars staged beside it (an .aux.xml, an .hdr) were read at open; they leave with the file
                     remove_staged(local_path)
         return ds
+
+    def holds_copy_on_disk(self, src) -> bool:
+        """Whether *src* reads a staged copy that is still on disk (a driver that may reopen the file by name: not
+        unlinked at open), which ``close`` removes."""
+        return id(src) in self._staged_temps
 
     def close(self, src) -> None:
         tmp = self._staged_temps.pop(id(src), None)
@@ -1794,6 +1829,14 @@ class OpenResourceLRU:
             self.evictions += 1
             self._closer(evicted)
         return res
+
+    def discard(self, key: str) -> None:
+        """Close and drop the resource held under *key*, if any (its file changed on disk)."""
+        item = self._store.pop(key, None)
+        if item is not None:
+            res, w = item
+            self.bytes -= w
+            self._closer(res)
 
     def close_all(self) -> None:
         while self._store:

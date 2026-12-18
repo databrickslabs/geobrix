@@ -1,0 +1,69 @@
+/* The engine badge on the map, its fallback strip, the source tag on a legend chip and the engine card (map/EngineBadge.tsx, map/SourceTag.tsx, shell/EngineCard.tsx). */
+.engine-badge { position: absolute; z-index: 3; top: var(--space-3); left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: var(--space-2); max-width: min(720px, calc(100% - 520px)); pointer-events: none; }
+/* Beside the column of a step over the map (shell.css: the padding and the column's 29%, at most 470px) the badge keeps clear of it: the column's buttons sit above the badge and would cover its numbers. */
+.app:has(.stage-panel.over-map) .engine-badge { max-width: min(720px, calc(100% - 2 * (clamp(20px, 4vw, 56px) + min(470px, (100% - 2 * clamp(20px, 4vw, 56px)) * .29) + var(--space-4)))); }
+.eb-main { pointer-events: auto; display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px var(--space-3); max-width: 100%; padding: 4px var(--space-4); border-radius: 18px; border: 1px solid var(--border-strong); background: color-mix(in srgb, var(--panel) 94%, transparent); color: var(--text); font: inherit; font-size: var(--fs-2); line-height: 1.3; cursor: pointer; white-space: nowrap; overflow: hidden; }
+.eb-main:hover { border-color: var(--text-muted); }
+.eb-main:focus-visible, .ec-close:focus-visible, .ec-tabs .chip:focus-visible, .fallback-toggle:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.eb-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--text-muted); }
+.engine-badge[data-state="ok"] .eb-dot { background: var(--access-public, #3ecf8e); }
+.engine-badge[data-state="fallback"] .eb-dot, .engine-badge[data-state="failed"] .eb-dot { background: var(--lava); }
+.eb-label b { font-weight: 700; }
+/* The numbers are never cut: the time stays on one line, and the counts, when the pill is too narrow for them beside the rest, go to a line of their own (and wrap there). Only the engine's name may give way, and its whole text is on its title. */
+.eb-label { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.eb-stat { flex: none; white-space: nowrap; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.eb-counts { flex: 0 1 auto; white-space: normal; text-align: center; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.eb-recorded, .eb-off { padding: 0 var(--space-2); border-radius: 999px; border: 1px solid var(--border-strong); color: var(--text-muted); font-size: var(--fs-1); }
+.eb-off { border-color: var(--lava); color: var(--accent-text); }
+.eb-strip { pointer-events: auto; order: 2; margin: 0; padding: 4px var(--space-4); border-radius: 12px; border: 1px solid var(--lava); background: color-mix(in srgb, var(--panel) 96%, transparent); color: var(--text); font-size: var(--fs-2); line-height: 1.35; text-align: center; }
+.eb-strip b { color: var(--accent-text); }
+.eb-strip-n { color: var(--text-muted); }
+.lg-source { font-variant-numeric: tabular-nums; line-height: 1.05; margin-block: -1px; white-space: nowrap; }
+.lg-source[data-state="fallback"], .lg-source[data-state="failed"] { color: var(--accent-text); border-color: var(--lava); }
+.lg-source[data-state="query"], .lg-source[data-state="volume-only"] { font-style: italic; }
+.fallback-toggle[aria-checked="false"] { border-color: var(--lava); color: var(--accent-text); }
+
+.ec-backdrop { z-index: 80; }
+.ec-card { width: min(780px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto; display: flex; flex-direction: column; gap: var(--space-3); box-shadow: 0 16px 48px rgba(0, 0, 0, .5); }
+.ec-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.ec-title { margin: 0; font-size: var(--fs-4); }
+.ec-tabs { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.ec-tabs .chip[aria-pressed="true"] { border-color: var(--text); color: var(--text); }
+.ec-body h3 { margin: var(--space-3) 0 var(--space-1); font-size: var(--fs-2); color: var(--text-muted); font-weight: 600; text-transform: none; }
+.ec-summary { margin: 0; font-size: var(--fs-3); line-height: 1.45; }
+.ec-rows { margin: 0; display: grid; gap: 2px; }
+.ec-row { display: grid; grid-template-columns: 130px 1fr; gap: var(--space-3); font-size: var(--fs-2); }
+.ec-row dt { color: var(--text-muted); }
+.ec-row dd { margin: 0; font-family: var(--mono); word-break: break-all; }
+.ec-list { margin: 0; padding-left: var(--space-5); font-size: var(--fs-2); line-height: 1.45; }
+.ec-live li[data-ok="0"] { color: var(--accent-text); }
+.ec-code { margin: 0; padding: var(--space-3); border-radius: 8px; background: var(--panel-2); border: 1px solid var(--border); font: 12px/1.45 var(--mono); white-space: pre-wrap; word-break: break-word; overflow: auto; }
+.ec-note, .ec-limits { margin: 0; font-size: var(--fs-2); color: var(--text-muted); line-height: 1.4; }
+
+/* A screened cell's tooltip: the eight classes of asset, each with a mark for the ones the cell has and its count. */
+.tip-checks { list-style: none; margin: var(--space-2) 0 0; padding: var(--space-2) 0 0; border-top: 1px solid var(--border); display: grid; gap: 2px; }
+.tip-checks li { display: grid; grid-template-columns: 16px 1fr auto; gap: 6px; align-items: baseline; font-size: var(--fs-2); line-height: 1.3; }
+.tip-checks li[data-on="0"], .tip-checks li[data-on="unknown"] { color: var(--text-muted); }
+.tip-mark { font-weight: 800; text-align: center; }
+.tip-checks li[data-on="1"] .tip-mark { color: var(--access-public, #3ecf8e); }
+.tip-check-detail { font-variant-numeric: tabular-nums; text-align: right; }
+.tip-checks li[data-on="0"] .tip-check-detail { opacity: .75; }
+
+/* The eight classes of a cell in the best-ten list: a mark for each, filled for those it has. The marks sit in the line's own height (the card has no room for a taller row). */
+.screening-row .hits { display: inline-flex; align-items: center; gap: 6px; }
+.class-pips { display: inline-flex; gap: 2px; height: 9px; }
+.class-pips i { width: 5px; height: 9px; border-radius: 1px; border: 1px solid var(--text-muted); box-sizing: border-box; }
+.class-pips i[data-on="1"] { background: var(--tint-geobrix, var(--text)); border-color: var(--tint-geobrix, var(--text)); }
+.class-pips i[data-on="unknown"] { border-style: dotted; }
+
+/* The message on the map when the engine it reads from does not serve tiles and the fallback is off, and the chip it becomes while the presenter waits. */
+.eb-prompt { pointer-events: auto; order: 2; margin: 0; padding: var(--space-3) var(--space-4); border-radius: 12px; border: 1px solid var(--lava); background: color-mix(in srgb, var(--panel) 97%, transparent); color: var(--text); font-size: var(--fs-2); line-height: 1.35; display: grid; gap: var(--space-2); max-width: 560px; box-shadow: 0 8px 24px rgba(0, 0, 0, .3); }
+.eb-prompt p { margin: 0; }
+.eb-prompt-line { font-weight: 650; }
+.eb-prompt-ask { color: var(--text-muted); }
+.eb-prompt-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.eb-prompt-actions .btn { font-size: var(--fs-2); padding: 3px var(--space-3); }
+.eb-prompt-actions .btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+/* What the chip waits on can run to a second line (the engine, what it is doing, the seconds and the tiles): a soft corner, not a pill, so no word meets the curve; the seconds are tabular so they do not shift as they count. */
+.eb-chip { pointer-events: auto; order: 2; margin: 0; padding: 3px var(--space-4); border-radius: 14px; border: 1px solid var(--lava); background: color-mix(in srgb, var(--panel) 96%, transparent); color: var(--text); font-size: var(--fs-2); line-height: 1.35; text-align: center; font-variant-numeric: tabular-nums; }
+.eb-chip[data-state="served"] { border-color: var(--access-public, #3ecf8e); }

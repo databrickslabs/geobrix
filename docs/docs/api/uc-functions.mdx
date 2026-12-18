@@ -66,17 +66,25 @@ The sandbox installs the packages from PyPI. When it cannot reach PyPI, the crea
 
 ## Prepare a table of raster files
 
-UC functions read raster files through a table with a FILE column. The table holds one row for each tiled GeoTIFF, such as a COG, in a Volume folder. Each row holds a FILE reference to the file and the header columns of the file. Every UC query on the rasters starts from this table.
+A table with a FILE column catalogs raster files for session code. The table holds one row for each tiled GeoTIFF, such as a COG, in a Volume folder. Each row holds a FILE reference to the file and the header columns of the file.
+
+:::warning A UC function cannot read FILE contents
+On Databricks SQL 2026.49 and later, the UC function `gbx_rst_fromfile` fails for a FILE column, managed or external. The call raises `FILE_ACCESS_IN_CATALOG_OBJECT`, because the windowed read is refused in a catalog object. `CREATE FUNCTION` still succeeds, so the failure shows at the first call.
+
+Read the pixels in a notebook or a job, where the session function `gbx_rst_fromfile` runs.
+
+For a SQL warehouse, a dashboard or a Genie Agent, compute the answer in a notebook or job. Save it as a table, and query the table. See [Limitations](../limitations#file-contents-in-unity-catalog-functions).
+:::
 
 :::tip Write the table once
-A UC function cannot open a Volume path. Writing this table is the minimum step that gives UC functions, and a Genie Agent, the files.
+A UC function cannot open a Volume path. The table gives a notebook or job one listing and one header read, and it gives a query the columns to filter on.
 
-It is the alternative to a table with a tile column (which is also accepted). A tile column copies the pixels, and UC refuses a tile over 64 MiB decoded. The FILE table keeps references, and `gbx_rst_fromfile` reads only the blocks a query needs.
+It is the alternative to a table with a tile column (which is also accepted). A tile column copies the pixels, and UC refuses a tile over 64 MiB decoded. The FILE table keeps references, and a session reads only the blocks a query needs with `gbx_rst_fromfile`.
 :::
 
 The written table gives you:
 
-- **UC functions alone.** A Genie Agent, a SQL warehouse or a dashboard queries the table with no session step. A query starts at `gbx_rst_fromfile` on the `file` column.
+- **A table for session code.** A notebook or job calls `gbx_rst_fromfile` on the `file` column. A SQL warehouse, a dashboard or a Genie Agent queries the tables that such a job prepares.
 - **One listing and one header read.** They run once, at ingest, not on every query.
 - **A filter before the pixels.** A query filters or joins on `footprint`, `srid`, `pixel_size` and `name` before it reads any pixel. For example, `st_intersects` on `footprint` picks the files that meet a polygon.
 - **A governed UC table.** It carries grants and lineage. Add table and column comments so a Genie Agent knows what each column holds. The [Raster Genie](../notebooks/raster-genie) notebook does this.
@@ -105,13 +113,19 @@ The recommended form also reads each header once and keeps the header columns. A
 
 ### Query the table
 
-#### From a Genie Agent, a SQL warehouse or a dashboard
+#### From a notebook or job
 
-A query on the `rasters` table calls UC functions only, so it needs no session. It starts at `gbx_rst_fromfile` on `r.file`. The join on `footprint` picks the files before any pixel is read.
+A query on the `rasters` table starts at `gbx_rst_fromfile` on `r.file`. The join on `footprint` picks the files before any pixel is read.
 
 <CodeFromTest code={ucExamples} language="sql" functionName="UC_FROMFILE_WINDOW_SQL" source="docs/tests/python/api/uc_functions_examples.py" testFile="docs/tests/python/api/test_uc_functions_examples.py" />
 
+The statement names the UC functions, and they fail on Databricks SQL 2026.49 and later. Drop the `main.geobrix.` qualifier and run the statement in a notebook or job after `register(spark)`. The session function reads only the blocks of the window.
+
 See [Read a window of a raster file](#read-a-window-of-a-raster-file) for the arguments and the 64 MiB window limit.
+
+#### From a Genie Agent, a SQL warehouse or a dashboard
+
+These callers run catalog objects only, and a catalog object cannot read the contents of a FILE. Prepare the answer in a notebook or job, and save it as a table. The query on the warehouse then reads the table, with no raster function.
 
 #### On the fly, in a session
 
@@ -125,7 +139,7 @@ Use this route for one-off exploration. Each query costs more:
 - There is no `footprint` to filter on, unless the query reads the headers again.
 - A SQL warehouse, a dashboard or a Genie Agent cannot run it, because `gbx_file_read` is a session function.
 
-For repeated queries, or for a Genie Agent, [write the table](#write-the-table). A file up to 64 MiB needs no table: see [Read a small raster file](#read-a-small-raster-file).
+For repeated queries, [write the table](#write-the-table). A file up to 64 MiB needs no table: see [Read a small raster file](#read-a-small-raster-file).
 
 ## Where UC functions run
 
@@ -137,7 +151,7 @@ UC functions run on:
 
 They do not run on clusters that use a [Databricks Container Service](../installation/dcs.mdx) image. They do not run on classic SQL warehouses.
 
-A warehouse reads rasters and vector files through the session readers. Ingest the files into a Delta table, then query the table with UC functions. UC has no function that reads a raw file. For rasters, write a table with a FILE column once: see [Prepare a table of raster files](#prepare-a-table-of-raster-files).
+A warehouse reads rasters and vector files through the session readers. Ingest the files into a Delta table, then query the table with UC functions. UC has no function that reads a raw file, and none reads FILE contents. For rasters, write a table with a FILE column in a notebook or job: see [Prepare a table of raster files](#prepare-a-table-of-raster-files).
 
 ## What UC provides
 
@@ -148,8 +162,9 @@ A warehouse reads rasters and vector files through the session readers. Ingest t
 | H3 cells | `gbx_h3_geomkring`, `gbx_h3_geomkloop`, `gbx_h3_cell_bbox`, `gbx_h3_cellfill_array` |
 | Custom grid cells | `gbx_custom_grid`, `gbx_custom_pointascell`, `gbx_custom_polyfill`, `gbx_custom_kring`, `gbx_custom_kloop`, `gbx_custom_geomkring`, `gbx_custom_geomkloop`, `gbx_custom_cellaswkb`, `gbx_custom_cellaswkt`, `gbx_custom_centroid`, `gbx_custom_distance`, `gbx_custom_cellfill_array` |
 | Vector | `gbx_st_explainvalidity`, `gbx_st_makevalid`, `gbx_st_wrapx`, `gbx_st_legacyaswkb`, `gbx_st_node`, `gbx_st_snap`, `gbx_st_split`, `gbx_st_simplifypreservetopology`, `gbx_st_reduceprecision`, `gbx_st_removerepeatedpoints`, `gbx_st_shiftlongitude`, `gbx_st_asmvt_array`, `gbx_st_coverageisvalid_array`, `gbx_st_coverageinvalidedges_array` |
+| Tiles | `gbx_tile_id`, `gbx_tile_zxy` |
 | Raster | See [Raster functions](#raster-functions) |
-| Table functions | `gbx_bng_kringexplode`, `gbx_bng_kloopexplode`, `gbx_bng_geomkringexplode`, `gbx_bng_geomkloopexplode`, `gbx_bng_tessellateexplode`, `gbx_h3_geomkringexplode`, `gbx_h3_geomkloopexplode`, `gbx_quadbin_geomkringexplode`, `gbx_quadbin_geomkloopexplode`, `gbx_custom_geomkringexplode`, `gbx_custom_geomkloopexplode`, `gbx_st_asmvt_pyramid`, `gbx_st_triangulate`, `gbx_st_interpolateelevationbbox`, `gbx_st_interpolateelevationgeom` |
+| Table functions | `gbx_bng_kringexplode`, `gbx_bng_kloopexplode`, `gbx_bng_geomkringexplode`, `gbx_bng_geomkloopexplode`, `gbx_bng_tessellateexplode`, `gbx_h3_geomkringexplode`, `gbx_h3_geomkloopexplode`, `gbx_quadbin_geomkringexplode`, `gbx_quadbin_geomkloopexplode`, `gbx_custom_geomkringexplode`, `gbx_custom_geomkloopexplode`, `gbx_st_asmvt_pyramid`, `gbx_st_triangulate`, `gbx_st_interpolateelevationbbox`, `gbx_st_interpolateelevationgeom`, `gbx_st_subdivide` |
 
 A function with default arguments installs as a SQL wrapper over a private function named `gbx__<name>`. Call the public name.
 
@@ -237,8 +252,8 @@ The raster functions take the arguments of their session functions and give the 
 
 **The GDAL functions run the session's GDAL call.** These are the terrain functions, the spectral indices, `gbx_rst_index`, `gbx_rst_threshold`, `gbx_rst_mapalgebra`, the warp and resample functions, `gbx_rst_fillnodata`, `gbx_rst_viewshed`, `gbx_rst_color_relief`, `gbx_rst_summary`, `gbx_rst_contour` and `gbx_rst_polygonize`. Each gives the tile, lines or JSON its session function gives. These rules apply on top:
 
-- The input and the result of one call together must fit 64 MiB decoded. Over that, the call is refused with the session's `Fix:`, before GDAL runs.
-- A tile with no CRS, given to a function that reprojects, gives `NULL`, as a corrupt tile does. A session gives an error tile for both.
+- The input and the result of one call together must fit 64 MiB decoded. Over that, the call is refused with the session's `Fix:`, before GDAL runs. The warp and resample functions are the exception, and so is band math (`gbx_rst_mapalgebra`, the spectral indices, `gbx_rst_index` and `gbx_rst_threshold`). They stream a call over it, as in a session. They are refused only when one tile or the result is over 64 MiB.
+- A tile with no CRS, given to a function that reprojects, gives `NULL`, as a corrupt tile does. A session gives an error tile for both. `gbx_rst_fromfile` is the exception on Unity Catalog. It raises with a `Fix:` when a raster cannot place the window it was asked for. That means no geotransform, or no CRS when the `geom` has one. A NULL would look like a window that missed. [Screen the files in a session](./raster-functions#on-unity-catalog) to keep one such file from failing a query.
 - The `gbx_rst_viewshed` observer is a `GEOMETRY`. Its SRID wins over `crs`.
 - `gbx_rst_polygonize` is a table function. A result over 64 MiB is refused with a `Fix:`.
 
@@ -267,7 +282,7 @@ A tile function takes a tile column. An array function takes an `ARRAY` of tiles
 | Header accessors: geotransform | `gbx_rst_pixelwidth`, `gbx_rst_pixelheight`, `gbx_rst_upperleftx`, `gbx_rst_upperlefty`, `gbx_rst_scalex`, `gbx_rst_scaley`, `gbx_rst_skewx`, `gbx_rst_skewy`, `gbx_rst_rotation` |
 | Header accessors: metadata | `gbx_rst_metadata`, `gbx_rst_bandmetadata`, `gbx_rst_subdatasets` |
 | Header accessors: pixel and world coordinates | `gbx_rst_rastertoworldcoord`, `gbx_rst_rastertoworldcoordx`, `gbx_rst_rastertoworldcoordy`, `gbx_rst_worldtorastercoord`, `gbx_rst_worldtorastercoordx`, `gbx_rst_worldtorastercoordy` |
-| Pixel statistics | `gbx_rst_avg`, `gbx_rst_min`, `gbx_rst_max`, `gbx_rst_median`, `gbx_rst_pixelcount`, `gbx_rst_summary`, `gbx_rst_histogram`, `gbx_rst_isempty`, `gbx_rst_sample`, `gbx_rst_tryopen` |
+| Pixel statistics | `gbx_rst_avg`, `gbx_rst_min`, `gbx_rst_max`, `gbx_rst_median`, `gbx_rst_pixelcount`, `gbx_rst_summary`, `gbx_rst_histogram`, `gbx_rst_isempty`, `gbx_rst_sample`, `gbx_rst_samplepoints`, `gbx_rst_tryopen` |
 | Tile operations: warp and edit | `gbx_rst_transform`, `gbx_rst_transformcrs`, `gbx_rst_to_webmercator`, `gbx_rst_setsrid`, `gbx_rst_setcrs`, `gbx_rst_resample`, `gbx_rst_resample_to_size`, `gbx_rst_resample_to_res`, `gbx_rst_clip`, `gbx_rst_align_to`, `gbx_rst_updatetype`, `gbx_rst_initnodata`, `gbx_rst_threshold`, `gbx_rst_band`, `gbx_rst_asformat`, `gbx_rst_getsubdataset`, `gbx_rst_filter`, `gbx_rst_convolve`, `gbx_rst_fillnodata` |
 | Tile operations: terrain | `gbx_rst_slope`, `gbx_rst_aspect`, `gbx_rst_hillshade`, `gbx_rst_tpi`, `gbx_rst_tri`, `gbx_rst_roughness`, `gbx_rst_color_relief`, `gbx_rst_viewshed` |
 | Tile operations: indices | `gbx_rst_ndvi`, `gbx_rst_ndwi`, `gbx_rst_nbr`, `gbx_rst_savi`, `gbx_rst_evi`, `gbx_rst_index` |
@@ -277,12 +292,12 @@ A tile function takes a tile column. An array function takes an `ARRAY` of tiles
 | Tile arrays: merge, bands and map algebra | `gbx_rst_merge`, `gbx_rst_frombands`, `gbx_rst_mapalgebra` |
 | Constructors from points and vectors | `gbx_rst_rasterize`, `gbx_rst_binpoints`, `gbx_rst_gridfrompoints`, `gbx_rst_dtmfromgeoms`, `gbx_rst_h3_rasterize`, `gbx_rst_quadbin_rasterize`, `gbx_rst_bng_rasterize`, `gbx_rst_custom_rasterize`, `gbx_rst_binpoints_partial`, `gbx_rst_binpoints_finalize` |
 | Tile splitting (table functions) | `gbx_rst_retile`, `gbx_rst_maketiles`, `gbx_rst_tooverlappingtiles`, `gbx_rst_separatebands` |
-| Raster to grid | `gbx_rst_h3_rastertogrid_partial`, `gbx_rst_h3_rastertogridavg`, `gbx_rst_h3_rastertogridcount`, `gbx_rst_h3_rastertogridmax`, `gbx_rst_h3_rastertogridmedian`, `gbx_rst_h3_rastertogridmin`, `gbx_rst_h3_rastertogridstddev`, `gbx_rst_h3_rastertogridsum`, `gbx_rst_h3_rastertogridvariance`, `gbx_rst_quadbin_rastertogrid_partial`, `gbx_rst_quadbin_rastertogridavg`, `gbx_rst_quadbin_rastertogridcount`, `gbx_rst_quadbin_rastertogridmax`, `gbx_rst_quadbin_rastertogridmedian`, `gbx_rst_quadbin_rastertogridmin`, `gbx_rst_quadbin_rastertogridstddev`, `gbx_rst_quadbin_rastertogridsum`, `gbx_rst_quadbin_rastertogridvariance`, `gbx_rst_bng_rastertogrid_partial`, `gbx_rst_bng_rastertogridavg`, `gbx_rst_bng_rastertogridcount`, `gbx_rst_bng_rastertogridmax`, `gbx_rst_bng_rastertogridmedian`, `gbx_rst_bng_rastertogridmin`, `gbx_rst_bng_rastertogridstddev`, `gbx_rst_bng_rastertogridsum`, `gbx_rst_bng_rastertogridvariance`, `gbx_rst_custom_rastertogrid_partial`, `gbx_rst_custom_rastertogridavg`, `gbx_rst_custom_rastertogridcount`, `gbx_rst_custom_rastertogridmax`, `gbx_rst_custom_rastertogridmedian`, `gbx_rst_custom_rastertogridmin`, `gbx_rst_custom_rastertogridstddev`, `gbx_rst_custom_rastertogridsum`, `gbx_rst_custom_rastertogridvariance` |
+| Raster to grid | `gbx_rst_h3_fitresolution`, `gbx_rst_h3_rastertogrid_partial`, `gbx_rst_h3_rastertogridavg`, `gbx_rst_h3_rastertogridcount`, `gbx_rst_h3_rastertogridmax`, `gbx_rst_h3_rastertogridmedian`, `gbx_rst_h3_rastertogridmin`, `gbx_rst_h3_rastertogridstddev`, `gbx_rst_h3_rastertogridsum`, `gbx_rst_h3_rastertogridvariance`, `gbx_rst_quadbin_rastertogrid_partial`, `gbx_rst_quadbin_rastertogridavg`, `gbx_rst_quadbin_rastertogridcount`, `gbx_rst_quadbin_rastertogridmax`, `gbx_rst_quadbin_rastertogridmedian`, `gbx_rst_quadbin_rastertogridmin`, `gbx_rst_quadbin_rastertogridstddev`, `gbx_rst_quadbin_rastertogridsum`, `gbx_rst_quadbin_rastertogridvariance`, `gbx_rst_bng_rastertogrid_partial`, `gbx_rst_bng_rastertogridavg`, `gbx_rst_bng_rastertogridcount`, `gbx_rst_bng_rastertogridmax`, `gbx_rst_bng_rastertogridmedian`, `gbx_rst_bng_rastertogridmin`, `gbx_rst_bng_rastertogridstddev`, `gbx_rst_bng_rastertogridsum`, `gbx_rst_bng_rastertogridvariance`, `gbx_rst_custom_rastertogrid_partial`, `gbx_rst_custom_rastertogridavg`, `gbx_rst_custom_rastertogridcount`, `gbx_rst_custom_rastertogridmax`, `gbx_rst_custom_rastertogridmedian`, `gbx_rst_custom_rastertogridmin`, `gbx_rst_custom_rastertogridstddev`, `gbx_rst_custom_rastertogridsum`, `gbx_rst_custom_rastertogridvariance` |
 | Raster to vector | `gbx_rst_contour`, `gbx_rst_isoband`, `gbx_rst_polygonize` (table function) |
 | From file bytes | `gbx_rst_fromcontent` |
 | From a FILE value, by window | `gbx_rst_fromfile` |
 | Tessellation (table functions) | `gbx_rst_h3_tessellate`, `gbx_rst_quadbin_tessellate`, `gbx_rst_bng_tessellate`, `gbx_rst_custom_tessellate` |
-| Web tiles | `gbx_rst_tilexyz`, `gbx_rst_xyzpyramid` (table function) |
+| Web tiles | `gbx_rst_tilexyz`, `gbx_rst_xyzpyramid` (table function), `gbx_rst_terrainxyz`, `gbx_rst_terrainpyramid` (table function), `gbx_rst_terraindecode` |
 
 ### Points as geometries
 
@@ -410,6 +425,17 @@ These functions keep the 64 MiB limit of a pixel function, not the 256 MiB of th
 - **A bad argument raises with a `Fix:`.** That covers an unknown assignment or coverage word, a resolution the grid does not define, and a bad zoom range, format or size.
 - **A tile that cannot be read gives no rows.** So does a NULL tile or resolution. The session gives one error tile for an unreadable tile. An error tile goes out as itself, and a virtual tile is refused.
 
+### Terrain tiles
+
+`gbx_rst_terrainxyz`, `gbx_rst_terrainpyramid` and `gbx_rst_terraindecode` give the same heights as the session functions. See [Terrain tiles](../writers/terrain-tiles). Four differences are specific to Unity Catalog:
+
+- **A clamped height is silent.** A height outside the range of the encoding is clamped. The session warns: `gbx_rst_terrainxyz` once on each worker, and `gbx_rst_terrainpyramid` once for each call. A Unity Catalog function cannot warn.
+- **A render is refused from a `size` of 1484 up.** A size of 1024 passes.
+- **A DEM tile of more than about 3 million pixels is refused.** Cut it first with `gbx_rst_retile`, then render each piece.
+- **A virtual tile is refused.** The `Fix:` names the session function.
+
+A tile with no height gives NULL on both surfaces, where `gbx_rst_tilexyz` gives a transparent image. `gbx_rst_terrainpyramid` gives no row for it. `gbx_rst_terraindecode` refuses an image of more than about 1 million pixels (1024 × 1024).
+
 ### Triangulating points
 
 `gbx_st_triangulate`, `gbx_st_interpolateelevationbbox` and `gbx_st_interpolateelevationgeom` are table functions over a surface of points and break lines. The points and break lines are `ARRAY<GEOMETRY(ANY)>`, so the Z of each point is kept. The session functions take WKB or WKT arrays.
@@ -419,6 +445,16 @@ These functions keep the 64 MiB limit of a pixel function, not the 256 MiB of th
 Each triangle comes out as 2D WKB and each elevation point as WKB with its Z. Wrap a column in `st_geomfromwkb` to get a `GEOMETRY`. The bytes carry no SRID, as in the session. Both modes, `'constrained'` and `'conforming'`, run here.
 
 The result is sized before the surface is built. A triangulation can have at most two triangles for each point, and an elevation grid has one point for each cell. The grid estimate is never under the real size, so it can refuse a grid with cells outside the surface. The elevation functions also build a surface, so they check the same triangle estimate before they build it. The `'conforming'` mode can add points, so it checks the estimate again as it adds them, before it builds any triangle. Past 64 MiB the `Fix:` says to use fewer points, a coarser grid, or the session function.
+
+### Subdividing geometries
+
+`gbx_st_subdivide` is a table function that splits a large geometry into parts of at most `max_vertices` vertices. See [Subdividing geometries](./subdivide-geometries).
+
+The input is `BINARY`, because Unity Catalog refuses a `LATERAL` call over a `GEOMETRY` column. Pass `st_asewkb(geom)`, which keeps the SRID. Each part comes out as EWKB. Wrap it in `st_geomfromewkb` to get a `GEOMETRY` with the same SRID.
+
+<CodeFromTest code={ucExamples} language="sql" functionName="UC_VECTOR_SUBDIVIDE_SQL" source="docs/tests/python/api/uc_functions_examples.py" testFile="docs/tests/python/api/test_uc_functions_examples.py" />
+
+The parts and their numbers are the same as the session function gives, because both run the same code. The parts of one geometry are counted as they are made. Past 64 MiB the function stops with a `Fix:` that says to run the session function or to split the input.
 
 ## Python and Scala handlers
 
@@ -532,11 +568,15 @@ To read a window of a large COG in a FILE column, see [Read a window of a raster
 
 ### Read a window of a raster file
 
-`gbx_rst_fromfile` takes a FILE value and reads only the COG blocks it needs. Pass a FILE or FILE EXTERNAL column directly, with no cast. Add a `GEOMETRY` as `geom` to clip, or a `resolution` in the raster's CRS units to read an overview. The file must be a tiled GeoTIFF or a COG. The function refuses a window over 64 MiB decoded and raises a `Fix:` that says to pass a coarser `resolution` or a smaller `geom`.
+`gbx_rst_fromfile` takes a FILE value. Pass the FILE column directly, with no cast. Add a `GEOMETRY` as `geom` to clip, or a `resolution` in the raster's CRS units to read an overview. The file must be a tiled GeoTIFF or a COG. The function refuses a window over 64 MiB decoded and raises a `Fix:` that says to pass a coarser `resolution` or a smaller `geom`.
+
+:::warning Not on Databricks SQL 2026.49 and later
+The UC function fails for a FILE column, managed or external, with `FILE_ACCESS_IN_CATALOG_OBJECT`. The platform refuses the windowed read in a catalog object. Read a window in a notebook or a job with the session function `gbx_rst_fromfile`, which takes a FILE value or a path.
+:::
 
 <CodeFromTest code={ucExamples} language="sql" functionName="UC_FROMFILE_WINDOW_SQL" source="docs/tests/python/api/uc_functions_examples.py" testFile="docs/tests/python/api/test_uc_functions_examples.py" />
 
-The query assumes that `rasters` has a `name`, a `file` FILE column and a `footprint` GEOMETRY column. It assumes that `aois` has a `name` and a `geom` column. [Prepare a table of raster files](#prepare-a-table-of-raster-files) builds `rasters` with these columns.
+The query assumes that `rasters` has a `name`, a `file` FILE column and a `footprint` GEOMETRY column. Run it in a session, as above. It assumes that `aois` has a `name` and a `geom` column. [Prepare a table of raster files](#prepare-a-table-of-raster-files) builds `rasters` with these columns.
 
 See [`rst_fromfile`](./raster-functions#rst_fromfile) for every argument and refusal.
 
@@ -634,6 +674,55 @@ Tiles of a key should not overlap in `gbx_mosaic_by_key`: which of two overlappi
 A merged or combined tile over 64 MiB is refused, because a UC function returns no more. The `Fix:` of `gbx_mosaic_by_key` names `mint_vrt` for a mosaic that large (see [VRT & Mosaics](./vrt-mosaic)). The `Fix:` of `gbx_combine_by_key` says to combine that key with the session aggregate, or to split the key. A key that needs more than 10 levels of 8 tiles is refused: split the key. The H3 surface and vector tile procedures refuse an array over 64 MiB and name the session function.
 
 The vector tile procedure writes tiles to a table. A `.pmtiles` archive is built outside Unity Catalog.
+
+## Generate a Genie surface {#genie-surface}
+
+`gbx.uc.genie_surface` writes seven table functions over one table of rasters. A Genie Agent calls them to answer raster questions. Run it after `gbx.uc.install`, from an env 6 notebook or job.
+
+The functions read the `file` column with `gbx_rst_fromfile`, which fails for a FILE on Databricks SQL 2026.49 and later. So `genie_surface` refuses a FILE column, managed or external, before it creates a function. The error has a `Fix:`: prepare the statistics in a notebook or job, and save them as a table that the agent queries.
+
+<CodeFromTest code={ucExamples} language="python" functionName="GENIE_SURFACE_PYTHON" source="docs/tests/python/api/uc_functions_examples.py" testFile="docs/tests/python/api/test_uc_functions_examples.py" />
+
+`source` is the [table of raster files](#prepare-a-table-of-raster-files), and it needs these columns, each renamable with a `*_col` argument:
+
+- `file`, the FILE column.
+- `footprint`, the bounding box.
+- `asset_id`, a unique key.
+- `acquired_date`.
+- `bands`, a list of band names such as `B04`.
+- `product` and `tier`.
+
+SAVI expects reflectance from 0 to 1. For scaled imagery, such as Sentinel-2 L2A at 10000, pass `reflectance_scale=10000` and the statistics are exact.
+
+`schema` receives the functions. `uc_schema` is where `gbx.uc.install` created the `gbx_rst_*` functions. The call returns the seven `CREATE OR REPLACE FUNCTION` statements and runs them. Pass `dry_run=True` to get the statements without running them. A dry run reads no table and needs no session.
+
+<CodeFromTest code={ucExamples} language="python" functionName="preview_genie_surface" source="docs/tests/python/api/uc_functions_examples.py" testFile="docs/tests/python/api/test_uc_functions_examples.py" />
+
+| Function | Returns |
+|---|---|
+| `raster_metadata` | One row per asset: product, tier, date, bands, `srid`, band count and pixel size. |
+| `raster_stats` | A statistic of one band, for each asset. |
+| `raster_index_stats` | A statistic of `ndvi`, `nbr`, `savi` or `ndwi`, for each asset. |
+| `raster_terrain_stats` | A statistic of the elevation, `slope`, `aspect`, `tpi`, `tri` or `hillshade`, for each asset. |
+| `raster_histogram` | The pixel count of each bucket of one band, for each asset. |
+| `raster_change` | The mean of an index in two date windows, and the change between them. |
+| `raster_zonal` | A statistic of an index over the mean of all the selected assets as one mosaic. |
+
+Every function takes the same filters first: `asset_filter`, `area_wkt`, `date_from`, `date_to`, `product` and `tier`. Its own parameters follow, and `resolution` comes last. The read takes the coarsest overview at least that fine. A statistic is `avg`, `min`, `max`, `median`, `count` or `stddev`, or a comma list of them.
+
+Every parameter is a STRING, an INT or a DOUBLE. An attached function with a STRUCT, MAP, BINARY or GEOMETRY parameter empties every standard-mode answer of a Genie Agent. So `area_wkt` is a WKT string in EPSG:4326. It takes three forms:
+
+- **A literal.** Pass the WKT text, such as `'POLYGON((-0.2 51.4, 0.1 51.4, 0.1 51.6, -0.2 51.6, -0.2 51.4))'`.
+- **A scalar subquery.** Pass `(SELECT st_astext(geom) FROM zones WHERE name = 'x')` as the argument.
+- **A STRING column in a CTE.** Build `st_astext(geom) AS wkt` in a CTE `a`, then call the function with `FROM a, LATERAL raster_stats(..., a.wkt, ...)` to run one call for each row.
+
+Never use `LATERAL` over a `GEOMETRY` column: UC refuses a correlated geometry reference.
+
+Pass `'all'` for a filter you do not need. Genie sends the string `'NULL'` for a missing value, so `'all'` is the explicit all-value. A value outside a closed list, such as a statistic, fails before any file opens. The error names the allowed values.
+
+`raster_zonal` merges the index tiles and averages them, and a UC call merges at most eight tiles and combines at most six. Select at most six assets for it.
+
+A call to a UC Python function has a floor of about 13 seconds. Filter first, with `asset_filter`, `area_wkt` and the dates, and ask for a coarser `resolution` on a large area. A read over 64 MiB is refused.
 
 ## Names and the path
 

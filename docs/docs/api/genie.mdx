@@ -95,6 +95,8 @@ Returns a dict:
 
 The example builds a space over a FILE table and asks it one question.
 
+The attached `gbx_rst_fromfile` runs at the UC level. On Databricks SQL 2026.49 and later it fails for a FILE column, managed or external, with `FILE_ACCESS_IN_CATALOG_OBJECT`. Attach tables that a notebook or job prepared instead. See [Raster in Genie](./raster-in-genie#prepared).
+
 ```python
 from databricks.labs.gbx.genie import apply_space, ask, build_serialized_space
 

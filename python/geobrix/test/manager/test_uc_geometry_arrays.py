@@ -17,6 +17,7 @@ MAN = manifest.load()
 FUNCTIONS = [
     ("gbx_rst_dtmfromgeoms", ("points_array", "breaklines_array")),
     ("gbx_rst_gridfrompoints", ("points_array",)),
+    ("gbx_rst_samplepoints", ("points_array",)),
 ]
 
 
@@ -60,6 +61,8 @@ def test_the_function_ddl_declares_the_arrays_as_array_of_geometry_any():
     assert "breaklines_array ARRAY<GEOMETRY(ANY)>" in dtm
     assert "points_array ARRAY<GEOMETRY(ANY)>" in gfp
     assert "values_array ARRAY<DOUBLE>" in gfp
+    sp = next(s for s in stmts if ".gbx_rst_samplepoints(" in s)
+    assert "points_array ARRAY<GEOMETRY(ANY)>" in sp
 
 
 PLANE = [(0.0, 0.0), (10.0, 0.0), (0.0, 10.0), (10.0, 10.0), (5.0, 5.0)]
@@ -107,6 +110,45 @@ def test_a_null_element_is_dropped_with_its_value_and_a_bad_element_names_the_fi
     assert (same == with_null).all()
     with pytest.raises(TypeError, match="Fix: build the GEOMETRY first"):
         gfp([b"\x01\x01\x00\x00\x00"], [1.0], *args)
+
+
+def test_samplepoints_takes_geometry_points_in_their_own_srid_and_keeps_a_null_in_place(
+    tmp_path,
+):
+    """Each Geometry point moves from its SRID into the raster CRS; a NULL element is NULL in its place; a polygon raises
+    with a Fix."""
+    import numpy as np
+    from rasterio.io import MemoryFile
+    from rasterio.transform import from_origin
+
+    data = np.arange(12, dtype="float32").reshape(1, 3, 4)
+    with MemoryFile() as mf:
+        with mf.open(
+            driver="GTiff",
+            width=4,
+            height=3,
+            count=1,
+            dtype="float32",
+            crs="EPSG:3857",
+            transform=from_origin(0.0, 30.0, 10.0, 10.0),
+        ) as ds:
+            ds.write(data)
+        tile = {"cellid": 0, "raster": mf.read(), "metadata": {"driver": "GTiff"}}
+    import pyproj
+
+    lon, lat = pyproj.Transformer.from_crs(3857, 4326, always_xy=True).transform(
+        35.0, 5.0
+    )
+    pts = [
+        Geometry(shapely.Point(15.0, 25.0), 3857),
+        None,
+        Geometry(shapely.Point(lon, lat), 4326),
+    ]
+    sp = tier_b.HANDLERS["gbx_rst_samplepoints"]
+    assert sp(tile, pts, None) == [[1.0], None, [11.0]]
+    assert sp(tile, [], None) == []
+    with pytest.raises(ValueError, match="Fix: pass an array of the points"):
+        sp(tile, [Geometry(shapely.box(0, 0, 1, 1), 3857)], None)
 
 
 def test_breaklines_are_geometries_too():

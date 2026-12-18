@@ -26,6 +26,7 @@ MODULE_FILES = {
         "gridx.h3",
         "vectorx",
         "pmtiles",
+        "tiles",
         "drivers",
     )
 }
@@ -54,6 +55,7 @@ SECTION_OF_PREFIX = {
     "h3": "gridx",
     "st": "vectorx",
     "pmtiles": "pmtiles",
+    "tile": "tiles",
     "drivers": "other",
 }
 BADGE_OF_PREFIX = {
@@ -64,6 +66,7 @@ BADGE_OF_PREFIX = {
     "h3": "GridX",
     "st": "VectorX",
     "pmtiles": "PMTiles",
+    "tile": "Tiles",
     "drivers": "General",
 }
 
@@ -594,13 +597,25 @@ def render_availability(man) -> Tuple[str, str]:
         "| Function | SQL (session) | SQL (Unity Catalog) | Python | Scala |",
         "|---|---|---|---|---|",
     ]
+    marks = ("†", "‡", "§", "¶")
+    notes: List[Tuple[str, str]] = []  # (mark, text with its link), one per distinct note
     for f in sorted(man.functions.values(), key=lambda f: f.sql_name):
         if f.status != "stable":
             continue
         py = f"`{f.python.module}.functions.{f.python.name}`" if f.python else ""
         uc = yes if "uc" in f.surfaces else ""
+        if f.uc_note:
+            body = f"{f.uc_note.text} See [Limitations](../{f.uc_note.see})."
+            mark = next((m for m, t in notes if t == body), None)
+            if mark is None:
+                mark = marks[len(notes)]
+                notes.append((mark, body))
+            uc = f"{uc} {mark}"
         sc = yes if "scala" in f.surfaces else ""
         rows.append(f"| `{f.sql_name}` | {yes} | {uc} | {py} | {sc} |")
+    if notes:
+        rows.append("")
+        rows.extend(f"{m} {t}" for m, t in notes)
     ds = ["| Format | Read | Write | Implementation | Page |", "|---|---|---|---|---|"]
     for d in sorted(man.datasources, key=lambda d: d.name):
         if d.status == "stable":
@@ -740,7 +755,7 @@ def render_counts_md(man) -> str:
         label = BADGE_OF_PREFIX[n.split("_")[1]]
         count[label] = count.get(label, 0) + 1
     lines = []
-    for k in ("Functions", "RasterX", "GridX", "VectorX", "PMTiles", "General"):
+    for k in ("Functions", "RasterX", "GridX", "VectorX", "PMTiles", "Tiles", "General"):
         if k in count:
             slug, colour = (
                 ("functions", "2e7d32") if k == "Functions" else (k, "1565c0")

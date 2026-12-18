@@ -107,6 +107,17 @@ def _check_per_band(name: str, block: GdalSpec) -> None:
         )
 
 
+def _check_reads(name: str, a, params) -> None:
+    """The other parameters an argument reads (`when_empty`, `and`, `skip_when`) are the function's own."""
+    reads = [("when_empty", a.when_empty), ("and", a.and_)]
+    reads += [("skip_when", p) for p in a.skip_when]
+    for key, other in reads:
+        if other is not None and other not in params:
+            raise SpecError(
+                f"{name}: '{a.arg}' reads '{other}' ({key}), which is not a parameter"
+            )
+
+
 def validate(fn, section: GdalSection, block: Optional[GdalSpec] = None) -> None:
     """Raise SpecError unless `block` (default: the row's own) is one the engine runs for `fn`: its algorithm and
     every argument on the allowlist, none on the deny list, every param and input the function's own, and each
@@ -157,17 +168,10 @@ def validate(fn, section: GdalSection, block: Optional[GdalSpec] = None) -> None
                 raise SpecError(
                     f"{name}: the formula '{fname}' of '{a.arg}' must be named in lower case and use exactly its bands"
                 )
-        if a.when_empty is not None and a.when_empty not in params:
-            raise SpecError(
-                f"{name}: '{a.arg}' reads '{a.when_empty}' (when_empty), which is not a parameter"
-            )
+        _check_reads(name, a, params)
         if a.type == "checked_name" and "*" not in a.map:
             raise SpecError(
                 f"{name}: '{a.arg}' is a checked_name, which needs the fixed word GDAL gets under '*' in its map"
-            )
-        if a.and_ is not None and a.and_ not in params:
-            raise SpecError(
-                f"{name}: '{a.arg}' reads '{a.and_}' (and), which is not a parameter"
             )
         if a.with_ is not None:
             other = by_arg.get(a.with_)

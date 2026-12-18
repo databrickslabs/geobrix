@@ -4,6 +4,7 @@ Every light-tier write site routes profile-building through creation_opts so the
 materialize story is consistent. Mirrors heavy OperatorOptions.appendOptions.
 """
 
+import contextlib
 import os
 import warnings
 from typing import Optional
@@ -406,17 +407,31 @@ def drop_stripe_blocks(profile: dict) -> dict:
 
 
 def source_profile(
-    profile: dict, *, unless_jpeg: bool = False, driver: Optional[str] = None
+    profile: dict,
+    *,
+    unless_jpeg: bool = False,
+    driver: Optional[str] = None,
+    source_driver: Optional[str] = None,
 ) -> dict:
     """The profile of a source dataset, cleaned to be the base of a new GTiff.
 
     The one place a writer starts from a source's ``profile``: :func:`drop_ycbcr` (a YCbCr
     ``photometric`` is valid only with JPEG; ``unless_jpeg`` as there) and
-    :func:`drop_stripe_blocks` (the strip width of an untiled source). Every other key is kept,
+    :func:`drop_stripe_blocks` (the strip width of an untiled source), and a VRT source's block layout (its cache unit, which
+    a GTiff can refuse; ``source_driver`` names the source's driver when the caller has already set the profile's to GTiff).
+    Every other key is kept,
     except that for a ``driver`` that takes no codec options (PNG, JPEG; see
     :func:`creation_opts`) the source's own codec keys go too.
     """
     prof = drop_stripe_blocks(drop_ycbcr(profile, unless_jpeg=unless_jpeg))
+    if str(source_driver or prof.get("driver", "")).upper() == "VRT":
+        # a VRT's blocks are its cache unit, not a file layout: GDAL gives a VRT under 128 pixels a side a block of its own
+        # size (100 rows, say), which a GTiff refuses (a tile side must be a multiple of 16). The new file takes its own layout.
+        prof = {
+            k: v
+            for k, v in prof.items()
+            if k not in ("tiled", "blockxsize", "blockysize")
+        }
     if str(driver).upper() in _NO_CODEC_OPTION_DRIVERS:
         prof = {k: v for k, v in prof.items() if k not in _CODEC_KEYS}
     return prof
@@ -501,6 +516,31 @@ def internal_mask_env(mask):
     )
 
 
+class RowStrips:
+    """A ``(bands, rows, cols)`` raster that :func:`write_gtiff` takes a band of rows at a time, so the whole of it is
+    never in memory with the file it writes. ``parts(band=None)`` is a callable returning the ``(first_row, array)``
+    pairs, top to bottom, each array ``(bands, rows, cols)`` of *dtype*; given a band number (from 1) it returns only
+    that band, as ``(1, rows, cols)``. A band-interleaved file is written one band after another, as a whole write lays
+    it out. ``nbytes`` is the decoded size, which picks the codec level."""
+
+    def __init__(self, shape, dtype, parts, cache_bytes=0):
+        import numpy as np
+
+        self.shape = tuple(int(v) for v in shape)
+        self.dtype = np.dtype(dtype)
+        self.parts = parts
+        # the block cache the reads of ``parts`` need while the file is written (``budget.strip_cache_bytes``): the write holds
+        # GDAL's cache to its share, and a source read through a smaller cache decodes its blocks again for each strip
+        self.cache_bytes = int(cache_bytes)
+
+    @property
+    def nbytes(self) -> int:
+        n = self.dtype.itemsize
+        for v in self.shape:
+            n *= v
+        return n
+
+
 def write_gtiff(
     profile: dict, data, alpha_like=None, mask=None, all_labels: bool = False
 ) -> bytes:
@@ -509,7 +549,7 @@ def write_gtiff(
     The single light-tier GTiff writer: every derived raster goes through here so its
     encoding never inherits the source file's codec (a YCbCr photometric, which only
     JPEG can carry, is dropped with it). *profile* is not modified.
-    *data* is a ``(bands, rows, cols)`` array matching ``profile['count']``.
+    *data* is a ``(bands, rows, cols)`` array matching ``profile['count']``, or a :class:`RowStrips` of one.
     *alpha_like*, the ``colorinterp`` of the dataset *data* derives from, makes the output
     label a band alpha exactly where that dataset does (see :func:`match_alpha`);
     ``all_labels`` also copies the source's other labels band by band.
@@ -521,17 +561,51 @@ def write_gtiff(
     # importable where rasterio is absent (the heavy-tier build); numpy likewise above.
     import numpy as np
     from rasterio.io import MemoryFile
+    from rasterio.windows import Window
 
     prof = source_profile(profile)
     prof["driver"] = "GTiff"
-    dtype = prof.get("dtype", str(np.asarray(data).dtype))
+    strips = data if isinstance(data, RowStrips) else None
+    dtype = prof.get("dtype", str(strips.dtype if strips else np.asarray(data).dtype))
     decoded = data.nbytes if hasattr(data, "nbytes") else None
     prof.update(creation_opts(dtype, decoded_bytes=decoded, compress="auto"))
-    with internal_mask_env(mask):
+    from databricks.labs.gbx.pyrx._env import capped_block_cache
+    from databricks.labs.gbx.pyrx.core.budget import block_cache_bytes
+
+    # A write bigger than the tile share of GDAL's block cache is held to that share: the blocks it has finished are
+    # compressed into the file at once, and not kept as dirty blocks (the whole raster, at the cache size GDAL takes
+    # from the machine's RAM). A smaller one leaves the cache alone: it also holds the clean blocks of the dataset a
+    # caller clips many chips from, and flushing them made each chip decode its blocks again.
+    share = block_cache_bytes("auto")
+    cap = (
+        capped_block_cache(max(share, strips.cache_bytes if strips is not None else 0))
+        if decoded is not None and decoded > share
+        else contextlib.nullcontext()
+    )
+    band_major = (
+        strips is not None
+        and strips.shape[0] > 1
+        and str(prof.get("interleave", "")).lower() == "band"
+    )
+    with internal_mask_env(mask), cap:
         with MemoryFile() as mf:
             with mf.open(**prof) as dst:
                 match_alpha(dst, alpha_like, all_labels=all_labels)
-                dst.write(data)
+                if strips is None:
+                    dst.write(data)
+                elif band_major:
+                    for band in range(1, strips.shape[0] + 1):
+                        for row, part in strips.parts(band):
+                            dst.write(
+                                part[0],
+                                indexes=band,
+                                window=Window(0, row, part.shape[2], part.shape[1]),
+                            )
+                else:
+                    for row, part in strips.parts():
+                        dst.write(
+                            part, window=Window(0, row, part.shape[2], part.shape[1])
+                        )
                 if mask is not None:
                     dst.write_mask(mask)
             return mf.read()

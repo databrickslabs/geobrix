@@ -1,4 +1,4 @@
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 
 # An env wheel refuses the other environment's runtime, then serves its native payload (the
 # bindings under their public names, GDAL/PROJ data, CA): both before anything imports a binding.
@@ -20,7 +20,11 @@ from databricks.labs.gbx.crs_grids import register_proj_grids  # noqa: E402
 def register(spark=None, target="session", **kwargs):
     """Register GeoBrix SQL functions on the best level this session offers.
 
-    See ``databricks.labs.gbx.manager.register`` for the arguments.
+    ``geometry="wkb"`` (the default) or ``geometry="native"`` sets the session's geometry mode. In ``"native"`` mode every
+    geometry input takes a native GEOMETRY or GEOGRAPHY value (``gbx_rst_viewshed`` takes a GEOMETRY observer only,
+    where the session supports FILE). In ``"wkb"`` mode the Python level takes one too, but a name registered at the JVM
+    level (a JAR is present) refuses one: use ``geometry="native"`` or pass ``st_asewkb(g)``. See
+    ``databricks.labs.gbx.manager.register`` for the arguments.
     """
     from databricks.labs.gbx.manager import register as _register
 

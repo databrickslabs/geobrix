@@ -1,0 +1,49 @@
+{
+  "measured_at": "2026-12-15T22:49:23.946Z",
+  "where": "the deployed app, in the workspace's region: the app's own time to read a tile from the source, read from X-Strata-Ms; an engine is read with the fallback off",
+  "timings": [
+    {
+      "source": "volume",
+      "tileset": "vector_basin",
+      "zoom": 12,
+      "asked": 200,
+      "tiles": 172,
+      "p50_ms": 144,
+      "p95_ms": 257,
+      "min_ms": 120
+    },
+    {
+      "source": "dbsql",
+      "tileset": "vector_basin",
+      "zoom": 12,
+      "asked": 74,
+      "tiles": 30,
+      "p50_ms": 567,
+      "p95_ms": 685,
+      "min_ms": 510,
+      "measured_at": "2026-12-15T20:37:29.592Z"
+    },
+    {
+      "source": "rt",
+      "tileset": "vector_basin",
+      "zoom": 12,
+      "asked": 30,
+      "tiles": 30,
+      "p50_ms": 59,
+      "p95_ms": 72,
+      "min_ms": 51,
+      "measured_at": "2026-12-15T20:37:37.891Z"
+    },
+    {
+      "source": "lakebase",
+      "tileset": "vector_basin",
+      "zoom": 12,
+      "asked": 87,
+      "tiles": 30,
+      "p50_ms": 22,
+      "p95_ms": 24,
+      "min_ms": 20,
+      "measured_at": "2026-12-15T22:49:23.945Z"
+    }
+  ]
+}

@@ -1175,7 +1175,18 @@ def rst_custom_tessellate_tiles(tile, grid, resolution, assignment, coverage):
 # cap, so it keeps both. The tile count is not known to be small: the tiles are counted as they are rendered and the
 # running total is held to the cap, so a pyramid over it stops there (the session's own guard, 1,000,000 tiles, still
 # applies first).
-def rst_xyzpyramid_tiles(tile, min_z, max_z, format, size, resampling, rescale):
+def rst_xyzpyramid_tiles(
+    tile,
+    min_z,
+    max_z,
+    format,
+    size,
+    resampling,
+    rescale,
+    root_z=None,
+    root_x=None,
+    root_y=None,
+):
     """gbx__rst_xyzpyramid_tiles: the ``(z, x, y, bytes)`` of every web tile the tile touches across the zoom range, as an
     array, in the session's order. A NULL, error or unreadable tile has no tiles; a virtual tile is refused.
     """
@@ -1193,10 +1204,11 @@ def rst_xyzpyramid_tiles(tile, min_z, max_z, format, size, resampling, rescale):
     try:
         fmt, sz, resamp, rsc = xyzc.render_args(format, size, resampling, rescale)
         lo, hi = xyzc._validate_zoom_range(min_z, max_z)
+        root = xyzc.root_of(root_z, root_x, root_y)
     except ValueError as exc:
         raise _Parameter(
             f"{exc}. Fix: use a format of PNG, JPEG or WEBP, a size in (0, 4096], a GDAL resampling word, a rescale of "
-            "'auto', 'none' or 'min,max', and 0 <= min_z <= max_z <= 20"
+            "'auto', 'none' or 'min,max', 0 <= min_z <= max_z <= 20, and root_z, root_x and root_y of one tile or all NULL"
         ) from exc
     if tile is None:
         return None
@@ -1230,7 +1242,94 @@ def rst_xyzpyramid_tiles(tile, min_z, max_z, format, size, resampling, rescale):
             ask="a smaller size",
         )
         out, total = [], 0
-        for z, x, y, blob in xyzc.iter_pyramid(ds, lo, hi, fmt, sz, resamp, rsc):
+        for z, x, y, blob in xyzc.iter_pyramid(ds, lo, hi, fmt, sz, resamp, rsc, root):
+            total += len(blob) + _TILE_OVERHEAD
+            if total > DECODED_CAP:
+                raise _Refusal(
+                    f"{fn}: the pyramid is {size_text(total)} so far, over the {size_text(DECODED_CAP)} a Unity "
+                    f"Catalog function returns. Fix: lower max_z, pass a smaller size, or run {fn} in a notebook "
+                    "or job session"
+                )
+            out.append({"z": z, "x": x, "y": y, "bytes": blob})
+        return out
+
+
+# --- the terrain pyramid: a DEM rendered into the web tiles it touches, as terrain images ---------------------------
+# It renders through the kernel of gbx_rst_terrainxyz, so it keeps the 64 MiB pixel cap and the render-size cap, and the
+# tiles are counted as they are rendered, as for gbx_rst_xyzpyramid. An empty tile is no row (the session's rows).
+def rst_terrainpyramid_tiles(
+    tile,
+    min_z,
+    max_z,
+    encoding,
+    format,
+    size,
+    resampling,
+    nodata_height,
+    vertical_scale,
+    root_z=None,
+    root_x=None,
+    root_y=None,
+):
+    """gbx__rst_terrainpyramid_tiles: the ``(z, x, y, bytes)`` of every web tile of the DEM that holds a height across
+    the zoom range, as an array, in the session's order. A NULL, error or unreadable tile has no tiles; a virtual
+    tile is refused.
+    """
+    import contextlib
+
+    from rasterio.io import MemoryFile
+
+    from databricks.labs.gbx._gdal_policy import open_bytes
+    from databricks.labs.gbx.uc.tier_b import check_made, terrain_options
+
+    fn = "gbx_rst_terrainpyramid"
+    terrain = importlib.import_module(f"{_CORES}.terrain")
+    xyzc = importlib.import_module(f"{_CORES}.xyz")
+    args = terrain_options(
+        encoding, format, size, resampling, nodata_height, vertical_scale
+    )
+    if min_z is None or max_z is None:
+        return None
+    try:
+        lo, hi = xyzc._validate_zoom_range(min_z, max_z, fn=fn, fix=True)
+        root = xyzc.root_of(root_z, root_x, root_y, fn=fn)
+    except ValueError as exc:  # the core's text already ends in its Fix
+        raise _Parameter(str(exc)) from exc
+    raster = raster_of(fn, tile)
+    if raster is None:
+        return None
+    sz = args[2]
+    with contextlib.ExitStack() as stack:
+        try:
+            ds = stack.enter_context(
+                open_bytes(stack.enter_context(MemoryFile(raster)))
+            )
+        except (MemoryError, RecursionError, ImportError):
+            raise
+        except (
+            Exception
+        ):  # noqa: BLE001 - bytes GDAL cannot open: no tiles, as the session
+            return None
+        decoded = decoded_bytes(ds)
+        if decoded > DECODED_CAP:
+            raise _Refusal(
+                f"{fn}: the tile is {size_text(decoded)} decoded, over the {size_text(DECODED_CAP)} a Unity Catalog "
+                f"function decodes. Fix: run {fn} in a notebook or job session, or retile first (gbx_rst_retile) so "
+                "each tile is smaller"
+            )
+        check_made(
+            fn,
+            sz,
+            sz,
+            ["uint8"] * 3,
+            terrain.render_working_bytes(sz, ds.width * ds.height),
+            ask="a smaller size, or retile the DEM first (gbx_rst_retile)",
+        )
+        out, total = [], 0
+        # a tile whose pixels cannot be read (a truncated file that opened) is no row, as the session
+        for z, x, y, blob in terrain.iter_terrain_pyramid(
+            ds, lo, hi, *args, on_unreadable=lambda _exc: None, root=root
+        ):
             total += len(blob) + _TILE_OVERHEAD
             if total > DECODED_CAP:
                 raise _Refusal(
@@ -1515,6 +1614,35 @@ def st_interpolateelevationgeom_rows(
     )
 
 
+# --- the subdivision: the parts of one geometry ------------------------------------------------------------------------
+# gbx__st_subdivide_rows returns the session's rows as an array of (part, geom) structs. The geometry arrives as BINARY
+# (WKB or EWKB): UC refuses a correlated GEOMETRY under LATERAL, so a user passes st_asewkb(geom) and wraps the parts
+# with st_geomfromewkb, which keeps the SRID. The parts are counted against the cap as they are made.
+def st_subdivide_rows(geom, max_vertices, grid_size):
+    """gbx__st_subdivide_rows: the ``(part, geom)`` of the parts of one geometry (EWKB, the input SRID kept), numbered
+    from 1, as an array. A NULL or empty geometry gives no rows; an unreadable one raises; a bad ``max_vertices`` or
+    ``grid_size`` raises even for a NULL geometry, as in the session.
+    """
+    from databricks.labs.gbx._geom import parse_geom
+    from databricks.labs.gbx.pyvx import _subdivide
+
+    fn = "gbx_st_subdivide"
+    mv, gs = _subdivide.check_args(max_vertices, grid_size)
+    if geom is not None and len(geom) > DECODED_CAP:
+        raise _too_big(fn, "the geometry", len(geom), fn)
+    g = parse_geom(geom)
+    if g is None or g.is_empty:
+        return None
+    out: List[dict] = []
+    size = 0
+    for i, blob in _subdivide.part_blobs(g, mv, gs):
+        size += len(blob) + _ROW_OVERHEAD
+        if size > DECODED_CAP:
+            raise _too_big(fn, "the parts of this geometry", size, fn)
+        out.append({"part": i, "geom": blob})
+    return out
+
+
 HANDLERS = {
     "gbx_st_coverageisvalid_array": st_coverageisvalid_array,
     "gbx_st_coverageinvalidedges_array": st_coverageinvalidedges_array,
@@ -1538,7 +1666,9 @@ HANDLERS = {
     "gbx__rst_bng_tessellate_tiles": rst_bng_tessellate_tiles,
     "gbx__rst_custom_tessellate_tiles": rst_custom_tessellate_tiles,
     "gbx__rst_xyzpyramid_tiles": rst_xyzpyramid_tiles,
+    "gbx__rst_terrainpyramid_tiles": rst_terrainpyramid_tiles,
     "gbx__st_triangulate_rows": st_triangulate_rows,
+    "gbx__st_subdivide_rows": st_subdivide_rows,
     "gbx__st_interpolateelevationbbox_rows": st_interpolateelevationbbox_rows,
     "gbx__st_interpolateelevationgeom_rows": st_interpolateelevationgeom_rows,
 }

@@ -152,13 +152,14 @@ Python names are relative to the `databricks.labs.gbx` package. For example,
 | `gbx_rst_frombands` | ✓ | ✓ | `rasterx.functions.rst_frombands` |  |
 | `gbx_rst_frombands_agg` | ✓ |  | `rasterx.functions.rst_frombands_agg` |  |
 | `gbx_rst_fromcontent` | ✓ | ✓ | `rasterx.functions.rst_fromcontent` | ✓ |
-| `gbx_rst_fromfile` | ✓ | ✓ | `rasterx.functions.rst_fromfile` |  |
+| `gbx_rst_fromfile` | ✓ | ✓ † | `rasterx.functions.rst_fromfile` |  |
 | `gbx_rst_gdal` | ✓ |  | `rasterx.functions.rst_gdal` |  |
 | `gbx_rst_georeference` | ✓ | ✓ | `rasterx.functions.rst_georeference` |  |
 | `gbx_rst_getnodata` | ✓ | ✓ | `rasterx.functions.rst_getnodata` |  |
 | `gbx_rst_getsubdataset` | ✓ | ✓ | `rasterx.functions.rst_getsubdataset` |  |
 | `gbx_rst_gridfrompoints` | ✓ | ✓ | `rasterx.functions.rst_gridfrompoints` |  |
 | `gbx_rst_gridfrompoints_agg` | ✓ |  | `rasterx.functions.rst_gridfrompoints_agg` |  |
+| `gbx_rst_h3_fitresolution` | ✓ | ✓ | `rasterx.functions.rst_h3_fitresolution` |  |
 | `gbx_rst_h3_rasterize` | ✓ | ✓ | `rasterx.functions.rst_h3_rasterize` |  |
 | `gbx_rst_h3_rasterize_agg` | ✓ |  | `rasterx.functions.rst_h3_rasterize_agg` | ✓ |
 | `gbx_rst_h3_rastertogrid_partial` | ✓ | ✓ | `rasterx.functions.rst_h3_rastertogrid_partial` |  |
@@ -223,6 +224,7 @@ Python names are relative to the `databricks.labs.gbx` package. For example,
 | `gbx_rst_rotation` | ✓ | ✓ | `rasterx.functions.rst_rotation` |  |
 | `gbx_rst_roughness` | ✓ | ✓ | `rasterx.functions.rst_roughness` |  |
 | `gbx_rst_sample` | ✓ | ✓ | `rasterx.functions.rst_sample` |  |
+| `gbx_rst_samplepoints` | ✓ | ✓ | `rasterx.functions.rst_samplepoints` |  |
 | `gbx_rst_savi` | ✓ | ✓ | `rasterx.functions.rst_savi` |  |
 | `gbx_rst_scalex` | ✓ | ✓ | `rasterx.functions.rst_scalex` |  |
 | `gbx_rst_scaley` | ✓ | ✓ | `rasterx.functions.rst_scaley` |  |
@@ -236,6 +238,9 @@ Python names are relative to the `databricks.labs.gbx` package. For example,
 | `gbx_rst_stats_partial` | ✓ | ✓ | `rasterx.functions.rst_stats_partial` |  |
 | `gbx_rst_subdatasets` | ✓ | ✓ | `rasterx.functions.rst_subdatasets` |  |
 | `gbx_rst_summary` | ✓ | ✓ | `rasterx.functions.rst_summary` |  |
+| `gbx_rst_terraindecode` | ✓ | ✓ | `rasterx.functions.rst_terraindecode` |  |
+| `gbx_rst_terrainpyramid` | ✓ | ✓ | `rasterx.functions.rst_terrainpyramid` |  |
+| `gbx_rst_terrainxyz` | ✓ | ✓ | `rasterx.functions.rst_terrainxyz` |  |
 | `gbx_rst_threshold` | ✓ | ✓ | `rasterx.functions.rst_threshold` |  |
 | `gbx_rst_tilexyz` | ✓ | ✓ | `rasterx.functions.rst_tilexyz` | ✓ |
 | `gbx_rst_to_webmercator` | ✓ | ✓ | `rasterx.functions.rst_to_webmercator` |  |
@@ -276,9 +281,14 @@ Python names are relative to the `databricks.labs.gbx` package. For example,
 | `gbx_st_simplifypreservetopology` | ✓ | ✓ | `vectorx.functions.st_simplifypreservetopology` |  |
 | `gbx_st_snap` | ✓ | ✓ | `vectorx.functions.st_snap` |  |
 | `gbx_st_split` | ✓ | ✓ | `vectorx.functions.st_split` |  |
+| `gbx_st_subdivide` | ✓ | ✓ | `vectorx.functions.st_subdivide` |  |
 | `gbx_st_transformcrs` | ✓ |  | `vectorx.functions.st_transformcrs` | ✓ |
 | `gbx_st_triangulate` | ✓ | ✓ | `vectorx.functions.st_triangulate` | ✓ |
 | `gbx_st_wrapx` | ✓ | ✓ | `vectorx.functions.st_wrapx` |  |
+| `gbx_tile_id` | ✓ | ✓ | `tiles.functions.tile_id` |  |
+| `gbx_tile_zxy` | ✓ | ✓ | `tiles.functions.tile_zxy` |  |
+
+† On Databricks SQL 2026.49 and later, the Unity Catalog function fails for a FILE column, managed or external, with `FILE_ACCESS_IN_CATALOG_OBJECT`. Read the pixels in a notebook or a job. See [Limitations](../limitations#file-contents-in-unity-catalog-functions).
 {/* END GENERATED functions */}
 
 ## Readers and writers

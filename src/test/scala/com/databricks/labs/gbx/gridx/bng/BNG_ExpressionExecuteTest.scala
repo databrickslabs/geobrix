@@ -236,6 +236,53 @@ class BNG_ExpressionExecuteTest extends AnyFunSuite {
         polyfill2.length shouldBe 4950
     }
 
+    test("BNG_Tessellate reads a resolution as an index, as its digits, or as a size name, and refuses any other text") {
+        val wkb = JTS.toWKB(JTS.fromWKT("POLYGON ((10000 10000, 20000 10000, 20000 20000, 10000 10000))"))
+        def cells(res: Any): Seq[String] = {
+            val data = res match {
+                case i: Int    => BNG_Tessellate.eval(wkb, i, keepCoreGeom = true)
+                case s: String => BNG_Tessellate.eval(wkb, UTF8String.fromString(s), keepCoreGeom = true)
+            }
+            (0 until data.numElements()).map(k => data.getStruct(k, 3).getUTF8String(0).toString).sorted
+        }
+        val byIndex = cells(3)
+        byIndex.length shouldBe 55
+        cells("3") shouldBe byIndex // the digits of an index (a SQL STRING parameter receives an INT as its digits)
+        cells("1km") shouldBe byIndex
+        cells("3.0") shouldBe byIndex
+        assert(cells("-3") != byIndex)
+        intercept[IllegalStateException] { cells("1000") }
+    }
+
+    test("BNG_TessellateExplode and BNG_Polyfill read a resolution as an index, as its digits, or as a size name") {
+        import org.apache.spark.sql.catalyst.InternalRow
+        import org.apache.spark.sql.catalyst.expressions.Literal
+        import com.databricks.labs.gbx.gridx.bng.generators.BNG_TessellateExplode
+        val wkt = "POLYGON ((10000 10000, 20000 10000, 20000 20000, 10000 10000))"
+        val wkb = JTS.toWKB(JTS.fromWKT(wkt))
+        def rows(res: Any): Int = {
+            val r = res match {
+                case i: Int    => Literal(i)
+                case s: String => Literal(UTF8String.fromString(s))
+            }
+            BNG_TessellateExplode(Literal(wkb), r, Literal(true)).eval(InternalRow.empty).iterator.size
+        }
+        val byIndex = rows(3)
+        byIndex shouldBe 55
+        rows("3") shouldBe byIndex
+        rows("1km") shouldBe byIndex
+        rows("3.0") shouldBe byIndex
+        rows("-3") should not be byIndex
+        intercept[IllegalStateException] { rows("1000") }
+
+        val geom = JTS.fromWKT(wkt)
+        val polyfill = BNG_Polyfill.execute(geom, 3).toSeq
+        assert(polyfill.nonEmpty)
+        BNG_Polyfill.execute(geom, "3").toSeq shouldBe polyfill
+        BNG_Polyfill.execute(geom, "1km").toSeq shouldBe polyfill
+        intercept[IllegalStateException] { BNG_Polyfill.execute(geom, "1000").toSeq }
+    }
+
     test("BNG_Tessellate should return chips of the geometry") {
         val wkt = "POLYGON ((10000 10000, 20000 10000, 20000 20000, 10000 10000))"
         val wkb = JTS.toWKB(JTS.fromWKT(wkt))

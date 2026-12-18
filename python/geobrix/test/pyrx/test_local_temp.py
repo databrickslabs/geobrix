@@ -454,11 +454,28 @@ def test_an_edited_sidecar_beside_an_unchanged_file_is_staged_again(
     monkeypatch.setattr(_env, "_LISTINGS", _env._FolderListings(relist_interval_s=0))
     monkeypatch.setattr(_env, "_RELIST_COST_FACTOR", 0.0)
     sig = lt.raster_source_signature
+
+    def settled():
+        # a listing never holds a call up: the call that finds one due starts it in a thread and the next call sees it
+        flight = _env._LISTINGS._inflight.get(_env._LISTINGS._key(os.path.dirname(a)))
+        if flight is not None:
+            assert flight.done.wait(10)
+        return sig(a)
+
+    def seen(want_changed):
+        # the wait is nil here, so a relist may already be running from before the change was made and lists without it:
+        # the next call starts another that does
+        for _ in range(5):
+            if (settled() != before) == want_changed:
+                return True
+        return False
+
     before = sig(a)
+    settled()
     Path(a + ".aux.xml").write_bytes(b"<PAMDataset/>")
-    assert sig(a) != before
+    assert seen(True)
     Path(a + ".aux.xml").unlink()
-    assert sig(a) == before
+    assert seen(False)
 
 
 def test_the_stage_leaves_an_overview_file_behind(monkeypatch, tmp_path):
@@ -581,7 +598,13 @@ def test_the_signature_of_a_staged_raster_lists_its_folder_instead_of_a_stat_a_n
     monkeypatch.setattr(_env, "_LISTINGS", _env._FolderListings())
     a = _src(tmp_path, "a.tif", 10)
     Path(a + ".aux.xml").write_bytes(b"<PAMDataset/>")
-    before = lt.raster_source_signature(a)
+    before = lt.raster_source_signature(a)  # the first look-up of a folder is by name
+    assert (
+        lt.raster_source_signature(a) == before
+    )  # the second starts its listing in a thread
+    flight = _env._LISTINGS._inflight.get(_env._LISTINGS._key(os.path.dirname(a)))
+    if flight is not None:
+        assert flight.done.wait(10)
     real, seen = os.stat, []
 
     def _stat(path, *args, **kwargs):

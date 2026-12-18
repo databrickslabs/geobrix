@@ -37,3 +37,13 @@ def test_vrt_bng_mosaic(spark):
 def test_vrt_mint_windowed(spark):
     """mint_vrt builds a transient VRT for a windowed rasterio read across members."""
     ex.vrt_mint_windowed(spark)
+
+
+def test_vrt_mint_mixed_grids():
+    """mint_vrt mosaics sources in different UTM zones and pixel sizes onto one grid."""
+    ex.vrt_mint_mixed_grids()
+
+
+def test_vrt_mint_bands():
+    """mint_vrt(bands=[1, 2, 3]) gives a three-band RGB mosaic of four-band scenes."""
+    ex.vrt_mint_bands()

@@ -1,0 +1,59 @@
+/* The "more" menu beside the theme toggle in the header, its confirm and its toast (shell/CacheMenu.tsx). The dialog and the toast live on the page body. */
+.cache-menu { position: relative; display: inline-flex; }
+.cache-more { padding: var(--space-1) var(--space-3); line-height: 1.2; font-size: var(--fs-3); border-radius: 999px; border: 1px solid var(--border-strong); background: transparent; color: var(--text-muted); font-family: inherit; cursor: pointer; }
+.cache-more[aria-expanded="true"] { color: var(--text); border-color: var(--border-strong); }
+.cache-more:focus-visible, .cache-item:focus-visible, .cache-switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.cache-panel { position: absolute; right: 0; top: calc(100% + var(--space-2)); min-width: 260px; padding: var(--space-1); background: var(--panel); border: 1px solid var(--border-strong); border-radius: 10px; box-shadow: 0 8px 24px rgba(0, 0, 0, .35); z-index: 30; }
+.cache-item, .cache-switch { display: block; width: 100%; text-align: left; font: inherit; font-size: var(--fs-2); padding: 7px 10px; border: 0; border-radius: 8px; background: none; color: var(--text); cursor: pointer; }
+.cache-item:hover, .cache-switch:hover { background: var(--panel-2); }
+/* A switch in the panel: its words, and a tag that says On or Off in words, not by colour alone. */
+.cache-switch { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); white-space: nowrap; }
+.cache-switch-state { min-width: 2.2em; text-align: center; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border-strong); font-size: var(--fs-1); color: var(--text-muted); }
+.cache-switch[aria-checked="true"] .cache-switch-state { border-color: var(--access-public); color: var(--text); }
+.cache-backdrop { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; background: rgba(8, 16, 20, .55); }
+.cache-dialog { width: min(440px, calc(100vw - 32px)); gap: var(--space-3); box-shadow: 0 16px 48px rgba(0, 0, 0, .5); }
+.cache-title { margin: 0; font-size: var(--fs-4); }
+.cache-text { margin: 0; color: var(--text-muted); font-size: var(--fs-2); line-height: 1.45; }
+.cache-dialog .btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.cache-toast-host { position: fixed; left: 50%; bottom: 56px; transform: translateX(-50%); z-index: 70; width: min(560px, calc(100vw - 32px)); pointer-events: none; }
+.cache-toast { pointer-events: auto; display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-3) var(--space-4); background: var(--panel); color: var(--text); border: 1px solid var(--border-strong); border-left: 4px solid var(--access-public); border-radius: 10px; box-shadow: 0 8px 24px rgba(0, 0, 0, .35); font-size: var(--fs-2); line-height: 1.4; }
+.cache-toast[data-kind="failed"] { border-left-color: var(--lava); }
+.cache-toast-text { flex: 1; }
+.cache-toast-action { flex: none; padding: 3px 12px; }
+@media (prefers-reduced-motion: no-preference) { .cache-toast { animation: cache-toast-in .18s ease-out; } }
+@keyframes cache-toast-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+/* Which level this is (shell/ModeChip.tsx), beside "Data in play": local fixtures or local live; nothing on a deployed app. */
+.mode-chip { flex: none; white-space: nowrap; font-size: 13px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--panel-2); color: var(--text-muted); }
+.mode-chip[data-mode="local-live"] { color: var(--text); border-color: var(--accent-text); }
+.mode-chip[data-mode="local-live"][data-readonly="0"] { border-color: var(--lava); }
+/* On a 1280-wide window the header holds one row of tabs only if the chip is short: "Local", and what level it is in the tooltip. */
+@media (max-width: 1499px) { .mode-chip .mode-rest { display: none; } }
+
+/* "Tailor the talk" (shell/TailorDialog.tsx): the topics in three columns, so every switch is on screen at 1280x720; the list scrolls inside the dialog if it must. */
+.tailor-dialog { width: min(1080px, calc(100vw - 48px)); max-height: calc(100vh - 48px); display: flex; flex-direction: column; gap: var(--space-3); box-shadow: 0 16px 48px rgba(0, 0, 0, .5); }
+.tailor-dialog:focus { outline: none; }
+.tailor-head { display: flex; align-items: baseline; gap: var(--space-4); }
+.tailor-head .hl-close { margin-left: auto; align-self: center; }
+.tailor-totals { margin: 0; font-size: var(--fs-1); color: var(--text-muted); }
+.tailor-body { overflow-y: auto; min-height: 0; columns: 3; column-gap: var(--space-5); }
+.tailor-topic { break-inside: avoid; margin: 0 0 var(--space-3); }
+.tailor-topic-row { display: flex; align-items: center; gap: var(--space-2); }
+.tailor-steps { list-style: none; margin: 0; padding: 0 0 0 var(--space-3); }
+.tailor-switch { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); width: 100%; font: inherit; font-size: var(--fs-2); line-height: 1.3; padding: 3px 8px; border: 0; border-radius: 6px; background: none; color: var(--text); cursor: pointer; text-align: left; }
+.tailor-switch.is-topic { font-weight: 700; flex: 1; }
+.tailor-switch:hover { background: var(--panel-2); }
+.tailor-switch[aria-checked="true"] .cache-switch-state { border-color: var(--access-public); color: var(--text); }
+.tailor-switch[aria-checked="mixed"] .cache-switch-state { border-style: dashed; color: var(--text); }
+.tailor-switch[aria-disabled="true"] { cursor: not-allowed; }
+.tailor-switch[aria-disabled="true"] .cache-switch-state { border-style: dotted; }
+.tailor-only { padding: 2px 10px; font-size: var(--fs-1); }
+.tailor-switch:focus-visible, .tailor-only:focus-visible, .tailor-foot .btn:focus-visible, .tailor-foot input:focus-visible, .tailor-preset .hl-close:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.tailor-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); border-top: 1px solid var(--border); padding-top: var(--space-3); }
+.tailor-copy { margin-left: auto; }
+.tailor-ask { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.tailor-name { display: inline-flex; align-items: center; gap: var(--space-2); }
+.tailor-presets { display: flex; flex-wrap: wrap; gap: var(--space-2); list-style: none; margin: 0; padding: 0; }
+.tailor-preset { display: inline-flex; align-items: center; }
+/* The ⋯ button while a cut is on: how many steps are hidden, in words. */
+.cut-badge { margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: var(--fs-1); color: var(--text); background: var(--panel-2); border: 1px solid var(--access-public); }

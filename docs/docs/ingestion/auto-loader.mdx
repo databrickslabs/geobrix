@@ -5,6 +5,7 @@ title: Auto Loader ingestion
 
 import CodeFromTest from '@site/src/components/CodeFromTest';
 import autoLoaderExamples from '!!raw-loader!../../tests/python/ingestion/auto_loader_examples.py';
+import geoparquetRead from '!!raw-loader!../../tests-dbr/python/formats/geoparquet_read_examples.py';
 
 # Auto Loader ingestion
 
@@ -303,6 +304,24 @@ always reads this way.
   still part of the micro-batch's `replaceWhere`. Its earlier rows are therefore removed, and no new rows
   are written for it.
 
+## GeoParquet folders {#geoparquet-folders}
+
+`gbx_geoparquet_read(spark, path, stream=True)` returns an Auto Loader stream of a GeoParquet folder, with the same
+`GEOMETRY` columns as a batch read. It runs in a job, and a Lakeflow pipeline table can return it. The pipeline
+table keeps the `GEOMETRY` type and its SRID.
+The example passes `drop_crs_col=True`. The table then keeps the SRID in the column type and the CRS in the field
+metadata. It also avoids a [Delta write error on DBR 19.17](../formats/delta-lake#dbr-19-17-write-error).
+
+<CodeFromTest code={geoparquetRead} language="python" functionName="stream_folder"
+  source="docs/tests-dbr/python/formats/geoparquet_read_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_geoparquet_read_examples.py" />
+
+- GeoBrix plans the schema from the files in the folder when you call the function. Call it after the first file
+  lands. A folder that already holds two CRSs is refused, as in a batch read.
+- Spark checks nothing for the files that land after the plan. Such a file in another CRS gets the first files' SRID,
+  with no error. Run [`gbx_geoparquet_evaluate`](../api/geoparquet-functions#gbx_geoparquet_evaluate) on the landing
+  folder with `sample_files=-1` to find such files. That reads every footer.
+
 ## See also
 
 :::tip Production examples
@@ -313,9 +332,9 @@ don't use `declare_ingest`, and they show the pipeline setup around it:
 - **[Wireless Coverage](../notebooks/wireless-coverage?flavor=lakeflow)**: an Auto Loader
   `laz_inventory` streaming table over staged USGS 3DEP LiDAR feeds DSM, DTM and CHM surfaces and
   H3 tower viewsheds.
-- **[Vapor-Eyes](../notebooks/vapor-eyes?flavor=lakeflow)**: five raw sources land on a Volume and
-  become a bronze streaming-table inventory, then silver detection and attribution and gold
-  map-ready tables and PMTiles.
+- **[H3 Pixels (Crop Yield)](../notebooks/h3-pixels-crop-yield?flavor=lakeflow)**: five Auto Loader
+  streaming tables inventory the staged weather, soil and vegetation files. `read_paths` reads the
+  listed NetCDF files into the H3 layer, and a later run adds only the new seasons.
 :::
 
 - [Lakeflow SDP](./lakeflow-sdp): pipeline setup, Serverless notes and the building blocks

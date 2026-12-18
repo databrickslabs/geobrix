@@ -1,0 +1,416 @@
+---
+title: Changes in 0.6.1
+sidebar_label: Changes
+description: Behavior in GeoBrix 0.6.1 that differs from 0.6.0 — the netcdf_gbx reader, raster-to-grid in another CRS, band math over the memory budget, PROJ grids on workers, the downloaders, the example series and the bundled zlib.
+---
+
+# Changes in 0.6.1
+
+This page lists the behavior that differs from 0.6.0, grouped by area. Most items fix a result or a refusal. [New in 0.6.1](./new.mdx) lists the new capabilities, and [Breaking changes](./breaking.mdx) lists the reads to update.
+
+## NetCDF reader {#netcdf}
+
+### Raster mode {#netcdf-raster}
+
+- **[`netcdf_gbx` raster mode](../../readers/netcdf.mdx#bbox) returns the standard tile.**
+  - The `gbx_rst_*` functions take it directly.
+  - `bbox` cuts the grid on read.
+- **A table written from an earlier read keeps the three-field tile.** Rewrite it, or append with `mergeSchema`.
+
+### CRS {#netcdf-crs}
+
+- **[`netcdf_gbx`](../../readers/netcdf.mdx) takes the CRS of a grid from its CF `grid_mapping`.**
+  - This covers polar stereographic, Lambert conformal and others.
+  - For any projected CRS, `x` / `y` in kilometres are scaled to the units of the CRS.
+
+### Edge cases {#netcdf-edge-cases}
+
+- **A grid one pixel wide takes its pixel size from the CF `bounds` variable.**
+  - It is refused with a `Fix:` when there is no `bounds` variable.
+  - Before, it raised `IndexError`.
+- **Projected axes in `ft` or `US_survey_foot` are scaled to the units of the CRS.**
+  - Any other unknown unit is still refused.
+  - The message lists the known units.
+- **Vector mode of a file with 2-D `lat` / `lon` logs a warning when a leading extra dimension is longer than one.**
+  - The warning names the variable and the slice taken, index 0.
+  - The rows are unchanged.
+- **An extra dimension after another, such as `y, time, x`, is now refused with a `Fix:`.** Its values did not line up with the points.
+
+### Vector mode {#netcdf-vector}
+
+- **[`netcdf_gbx` vector mode](../../readers/netcdf.mdx) reads a projected grid.**
+  - It uses the 2-D `lat` / `lon` and returns one point per cell.
+
+## Raster-to-grid {#raster-to-grid}
+
+### A raster in another CRS {#raster-to-grid-crs}
+
+- **[`gbx_rst_<grid>_rastertogrid*` grids a raster on its own pixels](../../api/coordinate-reference-systems.mdx#grid-aggregation-works-in-the-rasters-own-crs).** There is no nearest-neighbour warp first.
+  - This applies to H3 and quadbin outside EPSG:4326, and to BNG outside EPSG:27700.
+  - Cell values change. They are the exact area-weighted values, and `count` is in source pixels.
+- **A raster across the antimeridian or around a pole now grids too.**
+- **A source with no NoData now counts all its values,** for example 65535.
+- **A source's mask band decides validity over a declared NoData.** This matches a raster already in the grid's CRS.
+
+### Longitudes that wrap and the grid's ends {#raster-to-grid-edges}
+
+- **[`gbx_rst_<grid>_rastertogrid*` gives every pixel to its cells](../../api/coordinate-reference-systems.mdx#grid-aggregation-works-in-the-rasters-own-crs) in four cases.**
+  - A global lon/lat raster.
+  - A lon/lat raster across 180°.
+  - A raster with longitudes 0–360.
+  - An EPSG:3857 raster past 180°.
+- **Before, these cases lost pixels, counted some twice, or raised a GEOS error.**
+- **Pixels beyond quadbin's ±85.05° are dropped.** They are no longer added to the first and last rows of cells.
+- **Pixels west or south of the BNG origin are dropped too.**
+- **A pixel no longer loses part of its weight to a cell the lookup missed.**
+  - This covered an H3 pixel smaller than its cell.
+  - It also covered a BNG pixel larger than its cells.
+- **A BNG pixel across the grid's west or south edge no longer counts whole.**
+- **`gbx_rst_bng_tessellate` and `gbx_rst_quadbin_tessellate` with `centroid` drop the same out-of-grid pixels.**
+- **A raster with no pixel inside its CRS's valid area raises an error with a `Fix:`.**
+
+### Large rasters {#raster-to-grid-large}
+
+- **`gbx_rst_h3_rastertogrid*` with `covering` builds the cells of a large raster in blocks of pixels.**
+  - Before, a full 3660 x 3660 HLS scene at resolution 12 listed about 39 million candidate cells at once.
+  - A raster whose valid pixels fit one block of about a million cells is gridded as before.
+  - The cells are the same. The values are the same, to rounding on curved frames such as NWS HRAP. Only the order of the rows can differ.
+- **`gbx_rst_<grid>_rastertogrid_partial` hands the cells to Spark as columns where it runs as an Arrow UDF.**
+  - That is Spark 4.1 and later, including Serverless. Before, each cell was a Python dict, about 430 bytes against 56 raw.
+  - In a local run on a 2048 x 2048 HLS-like tile at resolution 12, peak memory fell from 6.4 GB to 2.6 GB with `complete`.
+  - With `sparse` it fell from 3.1 GB to 1.1 GB in the same run.
+  - Elsewhere the rows are built as Python dicts once. In the same run that took `complete` from 5.6 GB to 4.0 GB.
+  - The return type and the values are the same.
+- **`gbx_rst_h3_rastertogrid_partial` builds the cells of a call once, and refuses a call that would take more than four times the decoded budget.**
+  - The columns of each band, and of each row of an Arrow batch, are copied into the result and released as they go.
+  - In a local run the peak fell from 1.9 to 1.1 times the output for one call.
+  - For a batch of rows it fell from 3.1 to 1.2 times.
+  - A tile whose estimated output (bands times cells, 52 bytes each) would pass four times the call's decoded budget is refused before it runs.
+  - The `Fix:` names the tile size to cut to with `gbx_rst_retile`. The cap is 256 MiB on Serverless.
+  - The check covers H3 grids. The others get the leaner build only.
+  - One call over a whole year of daily gridMET bands (365 bands) in Iowa is 14.5 million cells, 720 MiB. That is over the 256 MiB Serverless cap, so it is now refused with a `Fix:` that names a retile size.
+  - The series cuts the tile smaller and is unaffected. Before, that call completed on Serverless in 460 s.
+  - The values are the same.
+- **The `complete` pass that adds the empty cells works in blocks of pixels.**
+  - This holds for H3, and for quadbin and BNG on a raster in another CRS. Before, it listed the cells of the whole raster at once.
+  - It also keeps the known cells as an array of ids, not a Python set.
+  - On a lon/lat raster it is also faster. In a local run a 1024 x 1024 tile at resolution 12 took 24 s instead of 63 s.
+  - The cells are the same. Only the order of the rows can differ.
+- **A large tile in a curved frame, such as NWS HRAP, is gridded up to twice as fast.** In a local run a 1024 x 1024 tile with `complete` took 56 s instead of 121 s.
+- **A cell that only touches a pixel no longer appears with a count near 0.**
+  - Such a cell had a weight of about 1e-20.
+  - Any other state moves by at most 1e-14 for each pixel.
+
+## Raster functions {#raster}
+
+### Splitting a large tile {#raster-split}
+
+- **`gbx_rst_retile`, `gbx_rst_tooverlappingtiles` and `gbx_rst_maketiles` cut a tile of a file into virtual pieces.**
+  - Each piece is a window of the same file with no pixels, read when a function uses it.
+  - Before, every piece of one input row carried its pixels, and they came back from the call together. A 23 km NAIP mosaic, 38,000 x 38,000 pixels in four bands (5.8 GB), crashed its Python worker on Serverless.
+  - The pixels a function reads from a piece are the same as before. A piece's `window` is now in the file's pixels, not the input tile's.
+- **A tile cut with its pixels (a materialized, clipped or reprojected tile) over 2 GiB decoded is refused with a `Fix:`.** Before, it crashed the worker with no reason given. `GBX_SPLIT_HOLD_MAX_BYTES` sets the limit.
+
+### Warps and an alpha band {#raster-warp-alpha}
+
+- **[`gbx_rst_resample`, `gbx_rst_resample_to_res`, `gbx_rst_resample_to_size`, `gbx_rst_transform`, `gbx_rst_transformcrs` and `gbx_rst_to_webmercator`](../../api/raster-functions.mdx#warp-alpha) warp a band declared alpha as a band of values when it holds values, not a mask.** So does a `reproject` step of `gbx_rst_gdal`.
+  - Before, GDAL's warp read every band declared alpha as the mask of the others and wrote 255 wherever a pixel was valid. A NAIP file declares its near-infrared band alpha, so a resampled NAIP tile lost its near-infrared, and an NDVI of it was wrong.
+  - Such a band is declared alpha again on the result, as `gbx_rst_align_to` already treated it.
+  - An alpha band that holds only 0 and the full value (255 for Byte) is still a mask, as before. An alpha band with soft edges is now warped as values: its alpha and the colour under its transparent pixels are interpolated.
+
+### Band math over the memory budget {#raster-band-math}
+
+- **`gbx_rst_mapalgebra` streams a call over the compute's decoded budget.**
+  - Before, three full 3660 x 3660 HLS inputs needed 114 MiB against 64 MiB on Serverless. The tile came back NULL with a `Fix:`.
+  - GDAL now evaluates the expression block by block and writes the output on local disk. The tile is the same.
+  - The same holds for the spectral indices, `gbx_rst_index` and `gbx_rst_threshold`.
+  - In a local run the peak memory of that call fell from 167 MiB to 36 MiB.
+  - A call whose output tile is over the read cap is still refused, with a `Fix:`.
+  - A streamed band calculation is refused when its input bytes and output would hold over half the task's memory limit.
+  - Where the worker cannot read that limit, the bound is 768 MiB, half the classic budget.
+  - A streamed warp keeps its earlier rule: it is refused only when its output tile is over the read cap.
+  - The `Fix:` says to retile or use fewer inputs.
+
+### Map algebra NoData {#raster-mapalgebra-nodata}
+
+- **[`gbx_rst_mapalgebra`](../../api/raster-functions.mdx#rst_mapalgebra) makes a pixel NoData where any band of any input is NoData.**
+  - Before, only the bands the expression named counted. `"A"` over two tiles kept `A` where `B` was NoData. A 4-band tile read as `A_band` 4 and `B_band` 3 ignored the NoData of bands 1 and 2.
+  - NoData is a band's own NoData value. A band whose NoData is NaN is NoData where it holds NaN. A band with no NoData value is never NoData. An infinity or a NaN in it is data, and the pixel keeps the value the expression gives.
+  - The bands the expression does not name are tested after GDAL evaluates it, in one read of each input. The cost is that read, paid only for bands that declare a NoData value. The bands are read in groups that fit the memory budget. A 224-band 256 x 256 Float32 tile read as `"A"` takes 0.26 s, against 0.08 s when only band 1 is tested.
+  - The same on every level, in a session and on Unity Catalog. Only map algebra changes: the spectral indices and `gbx_rst_threshold` test the bands their formula reads.
+
+### Point sampling {#raster-sampling}
+
+- **`gbx_rst_sample` returns NULL for a band on a NaN NoData.** Before, it returned NaN there, although NoData is NULL elsewhere. `gbx_rst_samplepoints` gives the same.
+- **Point reads of a virtual tile open its file once.**
+  - A Volume file that reads directly opens once, not once to check and again to read.
+  - A tile whose window must be decoded reads it from the file already open for the task. That applies to a pending warp, a mask band and a window past the file.
+  - A file rewritten on disk is opened again.
+
+### VRT mosaics read in a task {#raster-held-vrt}
+
+- **A VRT mosaic read in a Spark task opens once for the task.**
+  - Before, each tile of the mosaic opened the VRT again, and the members its window read.
+  - The members GDAL opened stay open for the next tile. The engine checks the VRT file once per file version.
+  - A rewritten VRT, and a new task, open it again. The pixels are the same.
+  - A member file rewritten during a task is seen from the next task on. With no task (a call on the driver), each read opens the VRT.
+
+### Memory of a full scene {#raster-scene-memory}
+
+- **A full scene takes much less memory through `gbx_rst_fromfile` with a clip geometry, `gbx_rst_clip` and the tessellate chips.**
+  - The clip reads, masks and writes a band of rows at a time, not the whole window.
+  - A write larger than the tile share of GDAL's block cache holds the cache to a few blocks.
+  - On a 3660 x 3660 scene, a local clip peaked at 59 MiB, down from 170 MiB.
+- **`gbx_rst_retile`, `gbx_rst_tooverlappingtiles` and `gbx_rst_maketiles` hold the cache to one row of blocks.**
+  - A local retile of that scene peaked at 23 MiB, down from 74 MiB.
+- **The tiles are byte for byte the same,** for tiled and striped sources, and for band and pixel interleave.
+
+### Web-tile resampling {#raster-web-tile-resampling}
+
+- **`gbx_rst_tilexyz` and `gbx_rst_xyzpyramid` warp with the `resampling` you ask for, at the Python level.**
+  - Before, a source in another CRS than EPSG:3857 was warped nearest-neighbour whatever the word. The default `bilinear` now gives a bilinear tile, so tile pixels differ from 0.6.0.
+  - A source already in EPSG:3857 was not warped, so the words that resample a read (`nearest`, `bilinear`, `cubic`, `cubic_spline`, `lanczos`, `average`, `mode`) already worked there.
+  - The words `max`, `min`, `med`, `q1` and `q3` gave a transparent image for every source before. They now render a tile for every source, in any CRS.
+  - With the default `rescale`, a source with no valid pixel gives transparent tiles, and an unreadable source gives a transparent tile or no pyramid rows. Before, the task failed.
+
+### A raster over the read cap {#raster-web-tile-cap}
+
+- **`gbx_rst_tilexyz`, `gbx_rst_xyzpyramid`, `gbx_rst_terrainxyz` and `gbx_rst_terrainpyramid` refuse a raster that is decoded over the read cap.**
+  - Before, a pyramid gave no rows and a single tile a transparent image, so a raster too big for the task looked empty.
+  - The error gives the reason and a Fix: cut the raster into windows with `gbx_rst_fromfile` (a `geom`) or `gbx_rst_retile`, and render each window.
+  - The two terrain functions gave NULL or no rows, with a warning whose Fix (check the tile with `gbx_rst_isvalid`) did not fit.
+  - A damaged source still gives no rows, NULL or a transparent tile, and the terrain functions still warn for it.
+  - The JVM level of `gbx_rst_tilexyz` still gives a transparent image for such a materialized tile. The session and Unity Catalog levels raise.
+  - A materialized tile over the cap now raises `WindowOverReadCap`, a `ValueError` as before.
+
+### Terrain pixels with no height {#raster-terrain-nodata}
+
+- **`gbx_rst_terrainxyz` and `gbx_rst_terrainpyramid` warn when a pixel had no height and took `nodata_height`.**
+  - The warning gives how many pixels of how many, and a Fix: lay a coarser DEM under the source (`mint_vrt` with it first), or pass `nodata_height`.
+  - Before, the fill was silent. A DEM with holes or a ragged edge gave 0 m pits that a 3D viewer draws as cliffs.
+  - The tiles are the same as before. The pyramid warns once per call, and the single-tile function once per worker.
+
+### A file that cannot be read {#raster-fromfile-window}
+
+- **`gbx_rst_fromfile` gives NULL only for a file it cannot read.**
+  - A missing path, a file that is no raster and a block GDAL cannot read give NULL, at the Python level and on Unity Catalog.
+  - Before, any other failure gave NULL too, so a defect looked like a raster with nothing in it.
+  - Now such a failure raises, with its own message.
+- **A read of a file on a Volume no longer stats about fifty sidecar names on each call.**
+  - `gbx_rst_fromfile` took 2 to 2.6 s on Serverless for a window of a few megabytes. Of that, 1.6 s went in stats of names that are not there (about 35 ms each). The window reads and the whole-file read now take the names from the folder's listing, which the worker holds, and a window takes 0.6 s.
+  - A call never waits for a listing. The first call for a folder is by name and starts no listing, so a folder read once (one scene a folder) is never listed. The second starts the listing in a thread while it states the names. It leaves out the names a finished listing does not hold. A folder of a few thousand names ends in a few stats. A folder of tens of thousands ends as it always did. At most four listings run at once, and a folder over 100,000 names is read by name. Opening a file in a folder that is being listed was not held up. With 10,000 names it took 0.42 to 0.59 s, against 0.45 to 0.54 s idle.
+  - A sidecar written beside a file after its folder was listed is not seen from the held listing until the folder is listed again. The folder is listed again at the next call after the longer of 10 s and ten times the last listing's time. A 3 s listing waits 30 s. The sidecar is seen at the call after that listing is stored. This holds for the whole-file read as much as for a window read. It also holds for the staged copy of a raster: a new `.aux.xml` or `.hdr` stages the file again one call later than it did. GDAL's own look-up for a file it opens in place takes the same listing. So it does not see such a sidecar in that time either. An external `.ovr` is not affected. GDAL finds it by name when it opens the file in place. A window read at a `resolution` that stages the file takes it by name.
+- **A window read in strips reads each source block once.**
+  - A window written bigger than GDAL's 4 MiB block cache share was read through that cache. So a source whose blocks are 512 pixels high, such as a four-band NAIP mosaic, decoded each block again for each strip. A window of 2,600 by 2,400 pixels read 8 times its bytes and took three times the cpu.
+  - The read now asks for the cache it needs. That is four rows of the source's blocks across the window. It is at most 128 MiB and at most a quarter of what the task may hold. The window, the tile and the pixels are the same.
+  - It applies to every function that writes a window or a clip bigger than the share. These are `gbx_rst_fromfile` with a `geom` or a `resolution` (session and Unity Catalog). They also include `gbx_rst_clip` and its grouped form (`rst_clip_grouped`), and the tessellation functions (`gbx_rst_h3_tessellate`, `gbx_rst_quadbin_tessellate`, `gbx_rst_bng_tessellate`, `gbx_rst_custom_tessellate`). Any function that reads a virtual tile cut to a polygon applies too.
+- **A raster that cannot place a window gives an error tile with a `Fix:`.**
+  - That is a raster with no geotransform, or with no CRS when the `geom` has one.
+  - On Unity Catalog, which has no error tile, the call raises the same reason.
+  - Before, the Python level gave NULL.
+- **`gbx_rst_fromfile` reads a `/Volumes` file again when the Volume fails the read for a while.**
+  - An I/O error, a timeout, or a miss of a file that is there is tried again. The retries run up to 8 times and about 14 seconds in all.
+  - Before, a transient Volume read failure gave NULL, so a tile went missing from the result without a trace.
+  - A path with no file, a file that is no raster and a corrupt block still give NULL at once.
+  - The retries are counted, and a task logs them once.
+
+### Bounding box of a raster {#raster-boundingbox}
+
+- **`gbx_rst_boundingbox` returns the same ring at every level, for every raster orientation.**
+  - The ring starts at the lower-right corner and runs counter-clockwise, so the bytes are equal at the JVM and Python levels.
+  - A south-up or east-west flipped raster gives the box a north-up one gives.
+  - A rotated or skewed raster gives the box of its footprint's bounds.
+  - The JVM level returns the ring in this order, so its bytes can differ from 0.6.0.
+- **The JVM level returns a box for a raster with no CRS.** It returned NULL. The box is in the raster's own coordinates, with no SRID, as at the Python level.
+
+### Native mode refuses a raster CRS with no integer SRID {#native-raster-crs}
+
+- **In native mode, `gbx_rst_boundingbox`, `gbx_rst_contour`, `gbx_rst_isoband` and `gbx_rst_polygonize` refuse a raster whose CRS has no EPSG or ESRI code.**
+  - A native `GEOMETRY` cannot carry such a CRS. These functions returned SRID 0 and dropped it.
+  - The `Fix:` says to register with `geometry="wkb"`, the same text the vector readers give. The JVM form gives it too.
+  - A raster with no CRS at all still gives SRID 0. The default mode is unchanged.
+- **`gbx_st_legacyaswkb` returns `BINARY` WKB in native mode too,** like every `*_aswkb`. It had returned a `GEOMETRY` in a native session.
+
+### VRT mosaics from `mint_vrt` {#raster-mint-vrt}
+
+- **`mint_vrt` resamples sources of one CRS and different pixel sizes to the finest.**
+  - Before, the mosaic took the first tile's pixel size and placed the others at the wrong scale, with no error.
+  - A call over sources on one CRS and pixel size writes the same VRT as before, plus the overview list below.
+- **[`mint_vrt`](../../api/vrt-mosaic.mdx#overviews) lists the overview factors that every member has, so a read at a coarser resolution reads the members' overviews.**
+  - GDAL shows no overview of a VRT of two or more sources unless the VRT lists them.
+  - Before, a `gbx_rst_fromfile` read of such a mosaic with a `resolution` decoded at full resolution and was refused over the read cap.
+  - A warped member has the overviews GDAL makes from its source. One member with no overviews means the mosaic lists none, and its VRT is the same as before.
+  - The `mosaic.vrt` of the [`cog_gbx`](../../writers/cog.mdx) writer (`writeVrt`) lists them the same way.
+- **`gbx_rst_fromfile` judges a read of a VRT at an overview level by what its sources decode.**
+  - A source with no overview at the level counts at full resolution, as GDAL decodes it.
+  - A VRT that lists a level its sources lack is refused with a `Fix:` that names a source.
+  - A task opens each covered source's header once. A source rewritten in place under an unchanged VRT is judged again from the next task on.
+- **`mint_vrt` raises with a `Fix:` where it used to build a mosaic that looked fine.**
+  - A source with no CRS among sources that have one, and two CRSs that cover the same area.
+  - A warp with no NoData on any source, and a NoData that the dtype cannot hold.
+  - A mask band with no NoData on a source that needs a warp.
+- **`mint_vrt` reads the member headers on a bounded pool of threads.**
+  - A serial scan of 11,481 COGs on a UC Volume took 23 min. The VRT it writes is the same, byte for byte. A member that cannot be opened raises the error of the first such member in the list.
+  - `workers=` on the call or `GBX_MINT_VRT_WORKERS` sets the pool. `1` reads one by one. The default is four threads per CPU, up to 32. It is used for sources on a Volume, DBFS or a remote name, or for 256 sources or more. A few local files are read one by one. A call with a netCDF or HDF member reads one by one.
+  - A source GDAL cannot read raises an error with a `Fix:` that names it: the first such source in the list.
+
+## Unity Catalog {#unity-catalog}
+
+- **[The Unity Catalog function `gbx_rst_fromfile` fails for a FILE column on Databricks SQL 2026.49 and later.](../../limitations.mdx#file-contents-in-unity-catalog-functions)** The call raises `FILE_ACCESS_IN_CATALOG_OBJECT`, for a managed and an external FILE.
+  - Read the file in a notebook or a job, with the session function.
+  - A warehouse, a dashboard or a Genie Agent queries tables that a notebook or job prepared.
+  - The 0.6.0 note that `gbx_rst_fromfile` reads windows in SQL warehouses and Unity Catalog holds only for warehouses before 2026.49.
+- **`gbx.uc.genie_surface` refuses a FILE column,** before it creates any function, with a `Fix:`. The seven functions call `gbx_rst_fromfile`, so they fail for a FILE on Databricks SQL 2026.49 and later.
+
+## Grid functions {#grid}
+
+- **Every BNG function accepts a resolution as digit text, such as `'3'`.**
+  - `gbx_bng_tessellate` and its explode form read only resolution names at the JVM level, so `'3'` raised an error. They now read digits too.
+- **`gbx_bng_geomkring` and `gbx_bng_geomkloop` accept a polygon with Z or M, and so do the custom-grid versions.**
+  - At the Python level they raised a `ValueError` for such a polygon.
+
+## CRS and PROJ grids {#crs}
+
+- **`gbx_st_setcrs` ends its refusal of a CRS with no integer SRID with a `Fix:`.**
+  - Such a CRS is a raw WKT or PROJ string, or a non-numeric code such as `OGC:CRS84`. The call was refused before, in both modes, with no `Fix:`.
+  - The `Fix:` says to pass an EPSG or ESRI code.
+- **`gbx_st_transformcrs` to a CRS whose area of use crosses the antimeridian now returns coordinates.**
+  - NAD83 (`EPSG:4269`) is one such CRS. A reprojection to it returned NULL for every row, at the JVM level and at the Python level.
+  - Both levels now read a west bound that lies east of its east bound as a box that wraps. The check of the target's area of use does this.
+  - A point outside the area still gives NULL.
+- **`gbx_st_transformcrs` to a WKT or PROJ-string CRS is faster.**
+  - It resolves each pair of CRSes once per worker thread, not once per row.
+  - A row to the NWS HRAP WKT took 5 ms on a laptop and now takes 0.06 ms.
+  - The results are unchanged.
+- **Registered PROJ grids are found on every worker.**
+  - This now holds for `gbx_rst_h3_fitresolution`, `gbx_rst_<grid>_rastertogrid*`, `gbx_rst_<grid>_tessellate`, `gbx_rst_<grid>_rasterize_agg` and the clip polygons of the raster readers.
+  - Call `register_proj_grids` first, as for the other CRS functions.
+- **`gbx_rst_h3_tessellate` and `gbx_rst_quadbin_tessellate` move cells and pixels the same way.**
+  - In a few CRSs, PROJ moves points to EPSG:4326 and back by two operations metres apart. ED50 / UTM 31N differs by up to 3 m.
+  - A covering chip then missed pixels of its own cell.
+  - Both directions now use one operation.
+
+## PMTiles {#pmtiles}
+
+- **The [`pmtiles_gbx` writer](../../writers/pmtiles.mdx) and [`gbx_tiles_to_pmtiles`](../../api/tiles-functions.mdx#gbx_tiles_to_pmtiles) write an archive of any size.**
+  - Before, the driver buffered every tile in a temporary file on its local disk, then copied it to the output. A 2.6 GB archive on Serverless stopped with `No space left on device`.
+  - Now the writer reads the tiles twice, once for the directory and once to stream each tile straight to the output. The local disk holds nothing, and memory holds the directory and one tile.
+  - The archive is byte for byte the same as before.
+  - When the output folder reports less free space than the archive needs, the write stops before it starts, with a `Fix:` that names the size.
+  - The same tiles now give the same archive bytes on every run. Before, each directory and the metadata carried the time of the write.
+- **The [`pmtiles_gbx` writer](../../writers/pmtiles.mdx#duplicate-tiles) merges the vector rows of one tile.**
+  - `gbx_st_asmvt_pyramid` emits one row per feature and tile.
+  - Before, the writer kept one row per tile and dropped the rest without a message.
+  - Each partition merges its own rows of a tile, then the driver merges what is left. The merge works on the tile's protobuf, so a feature keeps its geometry bytes.
+  - A row that is not a valid MVT is now refused with a `Fix:`.
+  - Raster rows keep the first, as before. This holds for gzipped raster rows too.
+- **[`gbx_pmtiles_agg`](../../api/pmtiles-functions.mdx#duplicate-tile-coordinates) merges gzipped MVT tiles of one tile id.**
+  - Before, it skipped a gzipped tile it could not decode.
+  - The merged tile is gzipped. Unique tiles are unchanged.
+  - A layer keeps the extent of the first tile that holds it.
+- **The bounds of a tile table and of a PMTiles header frame every tile that no finer tile covers.**
+  - Before, they framed the tiles of the top zoom only.
+  - A pyramid whose zooms cover the same data gets the same box as before. A coarse tile is wider than its data, so it is not added.
+  - A pyramid with a basin at z8 to z11 and two leases at z12 to z14 now gets the basin too. Before, a client that obeys the bounds never asked for the basin tiles.
+  - [`gbx_tiles_write`](../../api/tiles-functions.mdx#gbx_tiles_write) and [`gbx_tiles_to_pmtiles`](../../api/tiles-functions.mdx#gbx_tiles_to_pmtiles) take `bounds=(west, south, east, north)` to set the box yourself. An `append` or a `merge` keeps it.
+  - [`gbx_tiles_tilejson`](../../api/tiles-functions.mdx#gbx_tiles_tilejson) takes `tileset=` and `time=`, so one tileset's TileJSON carries its own box. The table's box stays the box of every tileset together.
+
+## Vector functions {#vector}
+
+- **[`gbx_st_simplifypreservetopology`](../../api/geometry-cleaning.mdx) always returns a valid geometry.**
+  - At a coarse tolerance GEOS can move a shell across one of its holes, leaving a polygon with "Hole lies outside shell".
+  - The function now rebuilds that polygon as its shell minus its holes.
+  - A result that was valid is unchanged.
+  - **An invalid input is now repaired too.** Before, an invalid polygon in gave an invalid polygon out.
+  - The result is the area the rings define. A bowtie gives its two triangles. A hole that crosses the shell is cut out of it.
+  - A repaired polygon can become a `MultiPolygon`, or empty when the shell collapses.
+- **The `_array` forms of the coverage functions accept WKT and EWKT members.**
+  - `gbx_st_coverageisvalid_array` and `gbx_st_coverageinvalidedges_array` raised a `TypeError` for a text member. They read it as the aggregate forms do, with its SRID.
+
+## Readers {#readers}
+
+- **[`file_gdb_gbx`](../../readers/filegdb.mdx) reads a zip that holds one `.gdb` folder beside other files.**
+  - State downloads ship a `.gdb` folder with KMZ copies of each layer in the same zip.
+  - Before, GDAL opened such a zip as its first KMZ, and the layer was not found.
+  - A zip with two `.gdb` folders is refused, with an error that names them and a `Fix:`.
+- **[`raster_gbx`](../../readers/raster.mdx) `windows` now gives one virtual tile per window.**
+  - Virtual tiles are the default. Before, a virtual read with `windows` gave one tile of the whole file, and the windows were dropped.
+  - A read of a county-sized mosaic by its windows now spreads over the tasks. Each row is a window, and its pixels are read where it is used.
+  - With a `.vrt` path, `windows` and `tileSize` are pixels of the mosaic: the VRT is read as one raster. Before, they were applied to each member in the member's own pixels. So a window past the first member was dropped, and another came back once per member.
+  - A window of a VRT smaller than 128 pixels a side is written as a GeoTIFF again. The VRT's block size is no longer carried into the tile.
+  - A VRT read as one raster is checked first, unless remote paths are allowed. GeoBrix finds a VRT by its content, whatever its name or first bytes, and reads its element names without case, as GDAL does. A source, overview, mask or warp source that names a remote location is refused, at any depth of nested VRTs, in a cloud store too. A VRT kind other than a plain or warped mosaic is refused. So are a VRT over 64 MiB, a VRT GeoBrix cannot parse, and a cloud-store object it cannot read. Each error has a `Fix:`.
+  - Windows and tiles of a mosaic whose members are named relative to it (mint_vrt's warped members) read again with `virtualTiles=false`. A mosaic of `/vsis3/`, `/vsigs/`, `/vsiaz/` or `/vsiadls/` members reads with `windows` and `tileSize` too.
+  - Documented: a directory gives files × windows, duplicate windows are kept, a negative offset is clipped to 0, and `manifest` / `tilesTable` rows keep their own windows.
+- **Raster reads keep GDAL off the network while remote paths are off.** This covers each raster read GeoBrix opens, not only `raster_gbx`. It covers the planning open, each partition read and each later read of a virtual tile by a `gbx_rst_*` function. It also covers the engine's reads of a tile's file, a tile index row, and tile bytes. The driver policy can be on or off.
+  - A read of local files sends no request through GDAL's file systems. GDAL threads that do not get the thread's settings may fetch only what the other open reads in the process may fetch. A read that names cloud-store objects may fetch those objects and their sidecars. It may also fetch an object of one of their buckets whose key ends in a listed object's name. An S3 or GCS bucket that no open read names gets no request. GeoBrix uses GDAL's own settings for this. So they also cover a file GeoBrix does not check, such as an overview sidecar or a netCDF member. The environment's `NO_PROXY` does not change them.
+  - A cloud-store path whose bucket name breaks the store's naming rules (such as a host and port) is refused at every entry. GDAL would connect to it. The bucket is everything up to the first `/`.
+  - A kerchunk JSON reference, which GDAL's Zarr driver opens, is checked like a VRT: a chunk that names a remote location is refused. A reference stored in a cloud store is refused with a `Fix:` (copy it to a Volume).
+  - A cloud object whose name holds a space or a comma is refused with a `Fix:`: GDAL's list option cannot hold it.
+  - The check reads the files a VRT names 32 at a time, and a second open in the process reuses it at once. A VRT of over 512 files (`GBX_VRT_LEAF_CHECK_MAX`) is checked without reading the files named like a raster; GDAL's network settings hold for those. See [Security § 7](../../security.mdx#7-raster-data-other-principals-can-write).
+  - Vector reads hold the same barrier for the path they name. A URL inside a local vector file is not fetched. A cloud vector read fetches its objects and the files beside them, by name.
+  - GeoBrix tells a VRT as GDAL's VRT driver does, whatever bytes come first, and refuses one with bytes before its `<VRTDataset>` element.
+  - GDAL's own HTTP client is refused too, such as for a netCDF CRS given as a URL. GDAL fetches a cloud store's credentials only during a request GeoBrix makes itself to that store, and only from GDAL's own credential endpoints.
+  - While a read names cloud-store objects, `/vsicurl/` and the other file systems that are not a cloud store refuse every name, listings included.
+  - A read that names over 4096 cloud-store objects, or an object without a full bucket and key, is refused with a `Fix:`.
+  - A path from data that names a URL inside an archive wrapper (`/vsizip/vsicurl?url=…`) is now refused, like the other remote forms.
+  - See [Security § 7](../../security.mdx#7-raster-data-other-principals-can-write) for the limits.
+
+## Writers {#writers}
+
+- **[`cog_gbx`](../../writers/cog.mdx#how-each-file-is-written) writes each COG in one pass and checks it before it is published.**
+  - The source is read once, in sequence. GDAL's COG driver builds the overviews in memory.
+  - The writer checks the COG in memory against the layout rules of GDAL's COG validator, so a file cut short fails. It reads the structure and each block's size and trailer bytes, not the pixels. It then copies the file to the Volume whole.
+  - Before, GDAL read the source by name several times over the Volume mount. On Serverless a 1046 x 1046 float32 tile took about 11 s; now it takes about 1 s.
+  - Compression, predictor, block size and overview levels are unchanged. Pixels, masks and georeferencing are equal.
+  - A source with a file beside it (a world file, an overview or mask file) is converted by name so GDAL reads that file. A source over the memory budget goes through local disk.
+
+## Visualization {#vizx}
+
+- **[`plot_pmtiles`](../../api/vizx-pmtiles.mdx) and `pmtiles_layer` colour a vector archive by a tile property.**
+  - Pass `column`, with `cmap`, `vmin` and `vmax`. This works on the interactive map and in the static fallback.
+  - Before, an archive had one colour per source-layer, and the static fallback had no `column`.
+- **The static fallback of a vector archive draws each tile the right way up.** It mirrored the features of every tile north to south.
+- **[`plot_static` draws on the Esri light grey canvas with place names.](../../api/vizx-styles.mdx#defaults-and-the-classic-look)** Before, the default was the Esri street map.
+  - Colored data stands out on the grey canvas.
+  - Pass `style="classic"` or `basemap_source="streetmap"` for the old basemap. An explicit `basemap_source` always wins.
+- **A layer with no color and no column takes the first palette hue, `#2a78d6`,** on the static and the interactive map. The static map used the matplotlib blue, and the interactive map used `#3388ff`, orange points and `#1f6fb5` lines.
+- **`scale="quantile"` works on the static map.** `plot_static` draws six quantile classes and a stepped color bar. Before, only the interactive map honored the setting.
+- **`plot_interactive` raises the Serverless output cap only for a map over 3 MB.** The magic that raises the cap clears the earlier output of its cell. Set `set_cell_max_output=True` for the old behavior.
+- **The interactive map rounds coordinates to about 11 cm,** and embeds in about a third fewer bytes.
+- **An interactive vector layer with `category_colors` draws those colors.** Before, its features drew in grey.
+
+## Sample-data downloaders {#downloaders}
+
+- **The GRACE-DA, HLS and EMIT downloaders retry a server error from NASA's search.**
+  - A 5xx or a dropped connection is tried again, up to four times.
+  - A 4xx still fails at once.
+- **The CSB downloader checks local disk before it fetches the national zip.** Before, a driver with too little disk fetched 3.76 GB, then failed.
+- **Two `repair` calls in one session no longer share a temporary view.** Each downloader's `repair` of a table now uses its own view.
+- **[Downloaders that use `fetch_files` write each file whole to the Volume.](../../sample-data/overview.mdx#robust-volume-writes)**
+  - Before, a file was fetched into a scratch folder on the Volume. Now it is fetched to local disk, checked, then copied front to back, so no write lands at an offset.
+  - The Volume copy is checked by size, and by sha256 for a small file. A transient error is tried again with a backoff, then raises `VolumeWriteError`.
+  - The folder `_gbx_manifest/` in the output folder records path, size, sha256 and status. Each run or `part=` writes its own file, so parts that run at once keep every entry. A re-run fetches only what is missing or fails the check.
+  - A scratch folder that a killed run left is removed by the next run once it is 6 hours old. A full local disk stops the run with a `Fix:` line.
+  - `file_gbx`, `netcdf_gbx` and the PMTiles and NetCDF vector readers skip names that begin with `_` or `.`, so the manifest and scratch folders are never data.
+- **[`DemDownloader.download_1m`](../../sample-data/dem-downloader.mdx) keeps a 1 m tile of each state in a square on a state line.**
+  - 3DEP publishes such a square once for each state's project, and each tile has data only on its own side of the line.
+  - Before, only the newest project's tile was kept, so the other side of the line had no 1 m heights.
+- **[`DemDownloader.download_1m`](../../sample-data/dem-downloader.mdx) keeps a tile of each project in a square, in one state too.**
+  - Two projects of one state can each cover part of a square. In southern Ward County, TX_Pecos_Dallas_2018 covers the north of a square and TX_WestTexas_2018 the south.
+  - Before, only the newest project of the state was kept, so part of the square had no 1 m heights. Now only the same project delivered again (`_D19`, then `_D24`) replaces a tile, and only that tile is marked `superseded`.
+- **An error from a download names a signed URL without its token.** The text shows `?<redacted>` in place of the query string, and `Authorization` and `Bearer` credentials are removed too. Before, it repeated the token.
+
+## Examples {#examples}
+
+- **The H3 Pixels notebook 03 writes `h3_dataset_measures` one dataset at a time, each with its own status line.**
+  - A partial table is rewritten on the next run.
+  - HLS fans out at about 4 sub-tiles per call, and all of Iowa took 28 minutes.
+  - See [Measured at state scale](../../notebooks/h3-pixels-crop-yield?flavor=notebooks#measured-state).
+- **The Vapor-Eyes and Genie Map examples are removed.** [Strata](../../notebooks/strata) covers their story: methane on the Permian, and a Genie answer drawn on a map.
+
+## Security {#security}
+
+- **The remote-path gate also refuses the indirect remote references that 0.6.0 let through.** See [Security § 7](../../security.mdx#7-raster-data-other-principals-can-write).
+- **The bundled zlib is 1.4.**
+  - It fixes CVE-2026-85091.
+  - It also fixes some inflate and deflate edge cases.

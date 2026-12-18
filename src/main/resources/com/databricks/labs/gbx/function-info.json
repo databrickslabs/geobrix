@@ -764,6 +764,17 @@
       ],
       "since": "0.4.0"
     },
+    "gbx_rst_h3_fitresolution": {
+      "examples": "Examples:\n      > SELECT gbx_rst_h3_fitresolution(tile) AS h3_res, gbx_rst_h3_fitresolution(tile, 'log_nearest') AS h3_res_log_nearest FROM rasters;",
+      "usage_args": "tile, [rule]",
+      "description": "Return the H3 resolution that fits the raster's pixel size.",
+      "surfaces": [
+        "session",
+        "uc",
+        "python"
+      ],
+      "since": "0.6.1"
+    },
     "gbx_rst_h3_rasterize": {
       "examples": "Examples:\n      > SELECT gbx_rst_h3_rasterize( collect_list(struct(cellid, value)), 4326, 0.01, 0.005, 0.005, 0.025, 0.025, 2, 2, 'centroids', 0 ) AS content FROM (VALUES (619056821909585919L, 1.0), (619056822407921663L, 2.0), (619056559519170559L, 3.0) ) AS t(cellid, value);",
       "usage_args": "cells, out_srid, pixel_size, xmin, ymin, xmax, ymax, width, height, mode, kring_pad, [out_crs]",
@@ -909,7 +920,7 @@
     },
     "gbx_rst_hillshade": {
       "examples": "Examples:\n      > SELECT gbx_rst_hillshade(tile, 315.0, 45.0, 1.0) AS hillshade FROM dem_rasters;",
-      "usage_args": "tile, [azimuth], [altitude], [z_factor], [xscale], [yscale]",
+      "usage_args": "tile, [azimuth], [altitude], [z_factor], [xscale], [yscale], [variant]",
       "description": "Compute shaded relief from a single-band DEM tile (Horn's 3x3 method).",
       "surfaces": [
         "session",
@@ -1465,6 +1476,17 @@
       ],
       "since": "0.4.0"
     },
+    "gbx_rst_samplepoints": {
+      "examples": "Examples:\n      > WITH pts AS ( SELECT array( 'SRID=32618;POINT(500320 4500320)', 'SRID=32618;POINT(500105 4500505)', 'SRID=32618;POINT(500605 4500105)', 'SRID=32618;POINT(501000 4500000)' ) AS points ) SELECT gbx_rst_samplepoints(tile, points) AS values FROM dem_rasters CROSS JOIN pts;",
+      "usage_args": "tile, points_array, [crs]",
+      "description": "Return the pixel value of each band at each point of an array, reading the tile once.",
+      "surfaces": [
+        "session",
+        "uc",
+        "python"
+      ],
+      "since": "0.6.1"
+    },
     "gbx_rst_savi": {
       "examples": "Examples:\n      > SELECT gbx_rst_savi(tile, 1, 2, 0.5) AS savi FROM multiband_rasters;",
       "usage_args": "tile, red_idx, nir_idx, [l]",
@@ -1607,6 +1629,39 @@
         "python"
       ],
       "since": "0.2.0"
+    },
+    "gbx_rst_terraindecode": {
+      "examples": "Examples:\n      > SELECT t.z, t.x, t.y, gbx_rst_terraindecode(t.bytes, t.z, t.x, t.y) AS heights FROM dem_rasters, LATERAL gbx_rst_terrainpyramid(tile, 13, 13) t;",
+      "usage_args": "bytes, z, x, y, [encoding]",
+      "description": "Decode a terrain image into a tile of heights on the grid of its web tile.",
+      "surfaces": [
+        "session",
+        "uc",
+        "python"
+      ],
+      "since": "0.6.1"
+    },
+    "gbx_rst_terrainpyramid": {
+      "examples": "Examples:\n      > SELECT path, t.z, t.x, t.y, t.bytes AS terrain_png FROM dem_rasters, LATERAL gbx_rst_terrainpyramid(tile, 12, 13, 'terrarium') t;",
+      "usage_args": "tile, min_z, max_z, [encoding], [format], [size], [resampling], [nodata_height], [vertical_scale], [root_z], [root_x], [root_y]",
+      "description": "Render every web-mercator XYZ tile that a DEM touches, across a range of zoom levels, as terrain images.",
+      "surfaces": [
+        "session",
+        "uc",
+        "python"
+      ],
+      "since": "0.6.1"
+    },
+    "gbx_rst_terrainxyz": {
+      "examples": "Examples:\n      > SELECT path, gbx_rst_terrainxyz(tile, 13, 2389, 3081) AS terrain_png FROM dem_rasters;",
+      "usage_args": "tile, z, x, y, [encoding], [format], [size], [resampling], [nodata_height], [vertical_scale]",
+      "description": "Render one web-mercator XYZ tile of a DEM as a terrain image: each pixel's height packed into its three colour bytes.",
+      "surfaces": [
+        "session",
+        "uc",
+        "python"
+      ],
+      "since": "0.6.1"
     },
     "gbx_rst_threshold": {
       "examples": "Examples:\n      > SELECT gbx_rst_threshold(tile, '>', 100.0) AS mask FROM rasters;",
@@ -1810,7 +1865,7 @@
     },
     "gbx_rst_xyzpyramid": {
       "examples": "Examples:\n      > SELECT path, t.z, t.x, t.y, t.bytes AS png_bytes FROM rasters, LATERAL gbx_rst_xyzpyramid(tile, 4, 6) t;",
-      "usage_args": "tile, min_z, max_z, [format], [size], [resampling], [rescale]",
+      "usage_args": "tile, min_z, max_z, [format], [size], [resampling], [rescale], [root_z], [root_x], [root_y]",
       "description": "Render every web-mercator XYZ tile that the raster touches, across a range of zoom levels.",
       "surfaces": [
         "session",
@@ -2632,6 +2687,17 @@
       ],
       "since": "0.5.0"
     },
+    "gbx_st_subdivide": {
+      "examples": "Examples:\n      > SELECT t.part, t.geom FROM (SELECT 'POLYGON ((0 0, 2 0, 4 0, 6 0, 8 0, 10 0, 10 2, 10 4, 10 6, 10 8, 10 10, 8 10, 6 10, 4 10, 2 10, 0 10, 0 8, 0 6, 0 4, 0 2, 0 0))' AS wkt) AS src, LATERAL gbx_st_subdivide(src.wkt, 8) t;",
+      "usage_args": "geom, [max_vertices], [grid_size]",
+      "description": "Split a geometry into parts of at most a vertex limit, one row per part, so a large polygon or line joins and indexes faster.",
+      "surfaces": [
+        "session",
+        "uc",
+        "python"
+      ],
+      "since": "0.6.1"
+    },
     "gbx_st_transformcrs": {
       "examples": "Examples:\n      > SELECT gbx_st_transformcrs(geom, 'EPSG:32633') AS utm33n FROM vector_geoms;",
       "usage_args": "geom, target_crs, [source_crs]",
@@ -2861,6 +2927,29 @@
         "python"
       ],
       "since": "0.4.0"
+    },
+    "_package_tiles": "--- tiles ---",
+    "gbx_tile_id": {
+      "examples": "Examples:\n      > SELECT gbx_tile_id(14, 8185, 5449) AS tile_id;",
+      "usage_args": "z, x, y",
+      "description": "Return the PMTiles tile id of an XYZ tile.",
+      "surfaces": [
+        "session",
+        "uc",
+        "python"
+      ],
+      "since": "0.6.1"
+    },
+    "gbx_tile_zxy": {
+      "examples": "Examples:\n      > SELECT gbx_tile_zxy(129743575) AS zxy;",
+      "usage_args": "tile_id",
+      "description": "Return the zoom, column and row of a PMTiles tile id.",
+      "surfaces": [
+        "session",
+        "uc",
+        "python"
+      ],
+      "since": "0.6.1"
     }
   }
 }

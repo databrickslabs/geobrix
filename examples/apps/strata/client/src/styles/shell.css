@@ -1,0 +1,158 @@
+html, body, #root { height: 100%; }
+#root { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.app { display: flex; flex-direction: column; height: 100vh; min-height: 0; }
+.chrome-row.wrap { max-width: none; padding: 0 var(--space-5); }
+
+/* The stage: the map layer stays mounted under every step; each step draws over it. */
+.stage-host { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--bg); }
+.map-layer {
+  position: absolute; inset: 0; visibility: hidden;
+  /* The map's own z-indexes (the overlay canvas, the tooltips) stay inside it: the cards of the step are above all of it. */
+  isolation: isolate;
+  background:
+    repeating-linear-gradient(0deg, transparent 0 63px, color-mix(in srgb, var(--border) 45%, transparent) 63px 64px),
+    repeating-linear-gradient(90deg, transparent 0 63px, color-mix(in srgb, var(--border) 45%, transparent) 63px 64px),
+    radial-gradient(ellipse at 60% 40%, color-mix(in srgb, var(--tint-examples) 16%, var(--panel)) 0, var(--bg) 72%);
+}
+.map-layer.is-visible { visibility: visible; }
+.stage { position: absolute; inset: 0; overflow: auto; animation: step-in .25s ease both; }
+@keyframes step-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+/* Architecture: the whole stage */
+.stage-arch { background: var(--dg-bg); }
+.stage-arch .dg { margin: 0; border-radius: 0; height: 100%; min-height: 0; padding: clamp(10px, 1.1vw, 22px) clamp(16px, 2vw, 56px) clamp(6px, .6vw, 12px); display: flex; flex-direction: column; box-shadow: none; overflow: auto; }
+.stage-arch .dg-kicker { font-size: var(--fs-1); }
+.stage-arch .dg-headline { font-size: clamp(24px, 2.2vw, 36px); margin: 2px 0; max-width: none; }
+.stage-arch .dg-lead { font-size: clamp(14px, 1.1vw, 18px); max-width: none; margin-bottom: 2px; }
+.dg-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* The diagram scales to the room left under the copy, so a whole step shows without scrolling. */
+/* The drawing scales to fit down to a 1280 px wide window (1228 px of drawing: the smallest label, 10 units of a 1240-unit drawing, is then 9.9 px). A narrower window scrolls instead of shrinking it further. */
+.stage-arch .dg-body > svg { flex: 1 1 0; min-height: 0; min-width: 1228px; width: 100%; height: 100%; }
+.stage-arch .dg-body > .legend { flex: none; }
+.dg-progress { margin: var(--space-4) 0 0; font-size: var(--fs-1); color: var(--dg-faint); }
+.stage-arch .dg-progress { position: absolute; top: clamp(14px, 1.6vw, 26px); right: clamp(16px, 2vw, 56px); margin: 0; }
+
+/* Live map: the caption card sits in a corner */
+.stage-map { pointer-events: none; overflow: visible; }
+.caption { position: absolute; left: var(--space-5); bottom: var(--space-5); width: min(440px, calc(100% - 48px)); pointer-events: auto; background: color-mix(in srgb, var(--panel) 94%, transparent); }
+.app[data-drawing] .caption { pointer-events: none; }
+.kicker-sm { margin: 0; font-size: 10px; letter-spacing: 1.2px; text-transform: uppercase; color: var(--text-faint); font-weight: 600; }
+.caption-title { margin: 0; font-weight: 700; font-size: 20px; line-height: 1.2; }
+.caption-lead { margin: 0; color: var(--text-muted); font-size: var(--fs-2); }
+
+/* Live panel: a data view, over a dimmed map when it is about the map */
+.stage-panel { padding: clamp(20px, 3vw, 40px) clamp(20px, 4vw, 56px); display: flex; flex-direction: column; gap: var(--space-4); }
+/* Over the map the data sits in a column on the left, on a scrim that fades out, so the AOI in the middle stays clear. */
+.stage-panel.over-map {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--bg) 92%, transparent) 0, color-mix(in srgb, var(--bg) 92%, transparent) 30%, color-mix(in srgb, var(--bg) 25%, transparent) 36%, transparent 42%);
+}
+.stage-panel.over-map .panel-head, .stage-panel.over-map .panel-body { max-width: min(470px, 29%); }
+/* The map beside the column is the map's: it pans and zooms (the tiles sharpen as the presenter zooms), and its legend can be reached. The column itself keeps the mouse. */
+.stage-panel.over-map { pointer-events: none; }
+.stage-panel.over-map .panel-head, .stage-panel.over-map .panel-body { pointer-events: auto; }
+/* While an area is being drawn the map shows through: the mouse goes to the map anywhere on it, under the panel's text too, and only the controls keep it. Otherwise the text can be selected and the wheel and drag over the panel leave the map alone. */
+.app[data-drawing] .stage-panel.over-map, .app[data-drawing] .stage-panel.over-map * { pointer-events: none; }
+.app[data-drawing] .stage-panel.over-map :is(button, input, select, textarea, a, label) { pointer-events: auto; }
+.stage-panel.over-map .panel-title { font-size: clamp(24px, 2.4vw, 34px); }
+.panel-title { margin: var(--space-1) 0; font-size: clamp(26px, 3vw, 40px); line-height: 1.15; max-width: 24ch; }
+.panel-lead { margin: 0; color: var(--text-muted); font-size: var(--fs-3); max-width: 70ch; }
+.panel-body { flex: 1; min-height: 0; }
+.panel-title span, .caption-title span {
+  background: linear-gradient(90deg, var(--lava), var(--accent-text) 55%, var(--tint-geobrix));
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+
+.coming { display: flex; align-items: center; gap: var(--space-3); margin-top: var(--space-5); padding: var(--space-4); border: 1px dashed var(--border-strong); border-radius: var(--radius); color: var(--text-muted); max-width: 640px; }
+.coming-what { color: var(--text-faint); text-transform: uppercase; letter-spacing: .8px; font-size: var(--fs-1); }
+.coming code { font-family: var(--mono); color: var(--text); }
+
+/* Footer */
+.foot { container: foot / inline-size; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-5); padding: var(--space-2) var(--space-5); background: var(--chrome); border-top: 1px solid var(--border); font-size: var(--fs-1); color: var(--text-muted); }
+.foot-group { display: flex; align-items: center; gap: var(--space-3); }
+.foot-right { margin-left: auto; }
+.foot-label { color: var(--text-faint); }
+/* The step in view: its label and its place in the topic. A long label gives way (the tooltip has it whole) and the place stays, so the footer stays one row at 1280. */
+.foot-step { display: inline-flex; max-width: 26ch; vertical-align: middle; white-space: pre; }
+.foot-step-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.foot-step-at { flex: none; }
+/* Step by step at 1280 adds a small dot for each stage: those dots close up (as in a long topic) and the gaps narrow, so every label shows whole on one row. */
+@container foot (max-width: 1500px) {
+  .foot:has(.minor) .foot-group { gap: 8px; }
+  .foot:has(.minor) .dots .dot { width: 19px; }
+  .foot:has(.minor) .dots .dot::before { inset: 6px 3.5px; }
+  .foot:has(.minor) .dots .minor { width: 14px; }
+  .foot:has(.minor) .dots .minor::before { left: 4px; }
+}
+/* The footer's own gap and padding sit on the container itself, which a container query cannot reach: the viewport stands in for its width. */
+@media (max-width: 1500px) {
+  .foot:has(.minor) { gap: var(--space-3) 8px; padding-left: 8px; padding-right: 8px; }
+}
+.foot select { font: inherit; background: var(--panel-2); color: var(--text); border: 1px solid var(--border-strong); border-radius: 8px; padding: 2px 6px; }
+.dots { display: flex; align-items: center; }
+.dot { position: relative; width: 24px; height: 24px; padding: 0; border: 0; background: transparent; cursor: pointer; }
+/* An act of many steps (the raster act): tighter dots, so the footer stays one row at 1280. */
+.dots.is-dense .dot { width: 19px; }
+.dots.is-dense .dot::before { inset: 6px 3.5px; }
+.dots.is-dense .minor { width: 14px; }
+.dots.is-dense .minor::before { left: 4px; }
+.dot::before { content: ""; position: absolute; inset: 6px; border-radius: 50%; border: 2px solid var(--dot, var(--border-strong)); }
+.dot-architecture { --dot: var(--tint-geobrix); }
+.dot-panel { --dot: var(--tint-examples); }
+.dot-map { --dot: var(--b-blue); }
+.dot[aria-current]::before { background: var(--dot); box-shadow: 0 0 0 3px color-mix(in srgb, var(--dot) 30%, transparent); }
+/* A step that builds in stages: a smaller dot per stage after the first, filled as each is shown. Each is a button
+   with a 24 px target (the padding); the dot drawn in it is 6 px. */
+.dot-step { display: inline-flex; align-items: center; }
+/* A skim step: lighter dots, still in the path and clickable; full strength under the pointer or the keyboard. */
+.dot-step.is-skim .dot, .dot-step.is-skim .minor { opacity: .5; }
+.dot-step.is-skim .dot:hover, .dot-step.is-skim .minor:hover, .dot-step.is-skim .dot:focus-visible, .dot-step.is-skim .minor:focus-visible, .dot-step.is-skim .dot[aria-current] { opacity: 1; }
+.minor { position: relative; width: 18px; height: 24px; padding: 0; border: 0; background: transparent; cursor: pointer; flex: none; }
+.minor::before { content: ""; position: absolute; left: 6px; top: 9px; width: 6px; height: 6px; box-sizing: border-box; border-radius: 50%; border: 1.5px solid var(--dot, var(--border-strong)); }
+.minor.is-on::before { background: var(--dot); }
+.minor[aria-current]::before { box-shadow: 0 0 0 3px color-mix(in srgb, var(--dot) 30%, transparent); }
+/* While stages are left to build, the dot's ring breathes once every 1.2 s: press next to build. */
+.dot.is-building::before { animation: dot-build 1.2s ease-in-out infinite; }
+@keyframes dot-build { 0%, 100% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--dot) 45%, transparent); } 50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--dot) 8%, transparent); } }
+.chip[role="switch"][aria-checked="true"] { border-color: var(--access-public); color: var(--text); }
+.keys { color: var(--text-faint); white-space: nowrap; }
+/* Below a wide stage the key hint keeps its keys and drops its words, so the footer stays on one row (the title spells it out). */
+@container foot (max-width: 1500px) { .keys-text { display: none; } }
+kbd { font: var(--fs-1) var(--mono); background: var(--panel-2); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; }
+.timer { font: var(--fs-2) var(--mono); color: var(--text); }
+
+
+@media (prefers-reduced-motion: reduce) {
+  .stage { animation: none; }
+  /* A static ring in place of the pulse. */
+  .dot.is-building::before { animation: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--dot) 45%, transparent); }
+}
+
+/* The presenter menu: hidden until ?presenter=1 or Shift+P */
+.presenter { position: fixed; right: var(--space-4); bottom: 64px; width: min(380px, calc(100vw - 32px)); z-index: 20; box-shadow: 0 10px 40px rgba(0, 0, 0, .45); background: var(--panel); }
+.presenter-head { display: flex; align-items: center; justify-content: space-between; }
+.presenter-title { margin: 0; font-size: var(--fs-3); }
+.presenter-row { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+.presenter-col { display: flex; flex-direction: column; gap: var(--space-2); }
+.presenter-field { display: flex; align-items: center; gap: var(--space-2); }
+.presenter select { font: inherit; background: var(--panel-2); color: var(--text); border: 1px solid var(--border-strong); border-radius: 8px; padding: 2px 6px; max-width: 220px; }
+.presenter .hl-close { position: static; }
+.badge-fixtures { font-size: var(--fs-1); color: var(--text); border: 1px dashed var(--border-strong); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+/* A local run adds a chip to a footer that is already full at 1280: the key hints (decoration) give way to it, below a wide footer. */
+@container foot (max-width: 1499px) { .foot:has(.badge-fixtures) .keys, .badge-fixtures .bf-rest { display: none; } }
+.badge-recorded { font: inherit; font-size: var(--fs-1); color: var(--text); background: none; border: 1px solid var(--border-strong); border-radius: 999px; padding: 1px 8px; cursor: pointer; }
+.badge-recorded:hover, .badge-recorded[aria-expanded="true"] { border-color: var(--accent-text); }
+.badge-recorded:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+/* The details of the recording, opened from its label: above the footer, in the look of the Data in play popover. */
+.rec-wrap { position: relative; display: inline-flex; }
+.rec-pop { position: absolute; left: 0; bottom: calc(100% + 10px); z-index: 30; box-sizing: border-box; width: max-content; min-width: 300px; max-width: min(380px, calc(100vw - 32px)); padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border-strong); background: var(--panel); color: var(--text); font-size: 13px; box-shadow: 0 14px 40px rgba(0, 0, 0, .35); overflow-wrap: anywhere; }
+.rec-pop p { margin: 0; }
+.rec-pop-name { font: 600 13px var(--mono); }
+.rec-pop-line { margin-top: 4px !important; color: var(--text-muted); white-space: normal; }
+.rec-pop-head { margin-top: 12px !important; color: var(--text-faint); font-size: var(--fs-1); text-transform: uppercase; letter-spacing: .04em; }
+.rec-pop-counts { margin: 4px 0 0; }
+.rec-pop-counts > div { display: flex; justify-content: space-between; gap: 16px; padding: 2px 0; }
+.rec-pop-counts dt { color: var(--text-muted); }
+.rec-pop-counts dd { margin: 0; font-variant-numeric: tabular-nums; color: var(--text); font-weight: 600; }
+.rec-pop-always { margin-top: 10px !important; }
+.rec-pop-live { margin-top: 12px; }
+.rec-pop .btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

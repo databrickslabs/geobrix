@@ -27,7 +27,9 @@ const sidebars = {
     },
     'quick-start',
     'databricks-spatial',
+    'api/native-spatial-types',
     'serverless-and-memory',
+    'versions',
     {
       type: 'category',
       label: 'Release Notes',
@@ -36,8 +38,18 @@ const sidebars = {
       items: [
         {
           type: 'category',
-          label: '0.6.0',
+          label: '0.6.1',
           collapsed: false,
+          items: [
+            'release-notes/0-6-1/new',
+            'release-notes/0-6-1/changes',
+            'release-notes/0-6-1/breaking',
+          ],
+        },
+        {
+          type: 'category',
+          label: '0.6.0',
+          collapsed: true,
           items: [
             'release-notes/0-6/new',
             'release-notes/0-6/changes',
@@ -59,16 +71,18 @@ const sidebars = {
           label: 'Notebooks',
           collapsed: true,
           items: [
+            'notebooks/strata',
+            'notebooks/bigdata-formats',
             'notebooks/eo-series',
             'notebooks/xview',
             'notebooks/wireless-coverage',
             'notebooks/h3-rasterize',
             'notebooks/helios',
-            'notebooks/vapor-eyes',
             'notebooks/orthomosaic',
             'notebooks/zarr-weather-features',
             'notebooks/zarr-size-ladder',
             'notebooks/raster-genie',
+            'notebooks/h3-pixels-crop-yield',
           ],
         },
         {
@@ -76,7 +90,7 @@ const sidebars = {
           label: 'Apps',
           collapsed: true,
           items: [
-            'examples/genie-map',
+            'examples/strata-app',
           ],
         },
         'examples/uc-functions',
@@ -101,6 +115,13 @@ const sidebars = {
         'sample-data/wells-downloader',
         'sample-data/fire-perimeter-downloader',
         'sample-data/worldpop-downloader',
+        'sample-data/stage4-downloader',
+        'sample-data/nclimgrid-downloader',
+        'sample-data/gridmet-downloader',
+        'sample-data/grace-da-downloader',
+        'sample-data/hls-downloader',
+        'sample-data/csb-downloader',
+        'sample-data/arcgis-downloader',
       ],
     },
     {
@@ -137,7 +158,7 @@ const sidebars = {
           items: [
             'readers/overview',
             { type: 'category', label: 'General', collapsed: true, items: ['readers/raster', 'readers/vector'] },
-            { type: 'category', label: 'Named', collapsed: true, items: ['readers/geotiff', 'readers/cog', 'readers/netcdf', 'readers/zarr', 'readers/pmtiles', 'readers/shapefile', 'readers/geojson', 'readers/geopackage', 'readers/filegdb', 'readers/lidar', 'readers/exif'] },
+            { type: 'category', label: 'Named', collapsed: true, items: ['readers/geotiff', 'readers/cog', 'readers/netcdf', 'readers/zarr', 'readers/geoparquet', 'readers/pmtiles', 'readers/shapefile', 'readers/geojson', 'readers/geopackage', 'readers/filegdb', 'readers/lidar', 'readers/exif'] },
             'readers/file',
           ],
         },
@@ -148,10 +169,22 @@ const sidebars = {
           items: [
             'writers/overview',
             { type: 'category', label: 'General', collapsed: true, items: ['writers/raster', 'writers/vector'] },
-            { type: 'category', label: 'Named', collapsed: true, items: ['writers/geotiff', 'writers/cog', 'writers/netcdf', 'writers/zarr', 'writers/lidar', 'writers/pmtiles', 'writers/shapefile', 'writers/geojson', 'writers/geojsonl', 'writers/geopackage', 'writers/filegdb'] },
+            { type: 'category', label: 'Named', collapsed: true, items: ['writers/geotiff', 'writers/cog', 'writers/netcdf', 'writers/zarr', 'writers/geoparquet', 'writers/lidar', 'writers/pmtiles', 'writers/tile-tables', 'writers/terrain-tiles', 'writers/shapefile', 'writers/geojson', 'writers/geojsonl', 'writers/geopackage', 'writers/filegdb'] },
             'writers/file',
           ],
         },
+      ],
+    },
+    {
+      type: 'category',
+      label: 'Big Data Formats',
+      collapsed: true,
+      link: { type: 'doc', id: 'formats/overview' },
+      items: [
+        'formats/parquet',
+        'formats/delta-lake',
+        'formats/iceberg',
+        'formats/spatial-types-and-parquet',
       ],
     },
     {
@@ -164,6 +197,7 @@ const sidebars = {
         'api/jar-functions',
         'api/coordinate-reference-systems',
         'api/error-handling',
+        'api/progress',
         'api/language-bindings',
         'api/availability',
         'api/uc-functions',
@@ -191,6 +225,7 @@ const sidebars = {
           items: [
             'api/geometry-validity',
             'api/coverage-validity',
+            'api/subdivide-geometries',
             'api/geometry-cleaning',
             'api/antimeridian',
             // 'api/shapely-distributed' — reserved for the Shapely Distributed page
@@ -204,13 +239,16 @@ const sidebars = {
           link: { type: 'doc', id: 'api/vizx' },
           items: [
             'api/vizx-layers',
+            'api/vizx-styles',
             'api/vizx-pmtiles',
             'api/vizx-vector',
             'api/vizx-raster',
           ],
         },
         { type: 'doc', id: 'api/pmtiles-functions', label: 'PMTiles' },
+        { type: 'doc', id: 'api/tiles-functions', label: 'Tiles' },
         { type: 'doc', id: 'api/general-functions', label: 'General' },
+        { type: 'doc', id: 'api/geoparquet-functions', label: 'GeoParquet' },
         {
           type: 'category',
           label: 'Zarr',
@@ -227,6 +265,7 @@ const sidebars = {
         },
         { type: 'doc', id: 'api/stac', label: 'STAC' },
         { type: 'doc', id: 'api/genie', label: 'Genie' },
+        { type: 'doc', id: 'api/raster-in-genie', label: 'Raster in Genie' },
         {
           type: 'category',
           label: 'Performance & Benchmarking',

@@ -73,6 +73,7 @@ def vectorx_registered(spark):
             "gbx_st_triangulate",
             "gbx_st_interpolateelevationbbox",
             "gbx_st_interpolateelevationgeom",
+            "gbx_st_subdivide",
         ],
     )
     create_setup_views_vectorx_heavy(spark)
@@ -711,3 +712,16 @@ def test_coverageinvalidedges_array_sql_example(vectorx_registered):
         _statement(vectorx_functions_sql.st_coverageinvalidedges_sql_example())
     ).collect()
     assert edges.equals(wkb_loads(bytes(agg[0]["bad_edges"])))
+
+
+def test_st_subdivide_sql_example(vectorx_registered):
+    """The square of 20 vertices splits into parts of at most 8 vertices, numbered from 1."""
+    import shapely  # noqa: PLC0415
+    from shapely.wkb import loads as wkb_loads  # noqa: PLC0415
+
+    spark = vectorx_registered
+    result = spark.sql(_statement(vectorx_functions_sql.st_subdivide_sql_example())).collect()
+    assert sorted(row["part"] for row in result) == list(range(1, len(result) + 1))
+    assert len(result) >= 2
+    for row in result:
+        assert shapely.get_num_coordinates(wkb_loads(bytes(row["geom"]))) <= 8

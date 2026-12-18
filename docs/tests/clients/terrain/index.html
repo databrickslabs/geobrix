@@ -1,0 +1,133 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>GeoBrix terrain tiles in MapLibre raster-dem</title>
+<style>
+  html, body, #map { margin: 0; height: 100%; width: 100%; }
+</style>
+<!-- Query string: enc=terrain-rgb|terrarium  ml=6|5 (MapLibre line, default 6)  explicit=0 (do not pass `encoding` in the source; the default passes it)
+     dem=check (default: a gentle DEM, the decode check) | placement (a steep plane, the placement check) | scenic (a rugged DEM
+     for the documentation screenshot, not checked)  pitch=0|45 (camera tilt; the screenshot uses 45)  zoom=<n> (scenic only) -->
+</head>
+<body>
+<div id="map"></div>
+<script type="module">
+const PINNED = {
+  "5": { js: "https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.js",
+         css: "https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.css", esm: false },
+  "6": { js: "https://cdn.jsdelivr.net/npm/maplibre-gl@6.21.0/dist/maplibre-gl.mjs",
+         css: "https://cdn.jsdelivr.net/npm/maplibre-gl@6.21.0/dist/maplibre-gl.css", esm: true },
+};
+const PMTILES = "https://cdn.jsdelivr.net/npm/pmtiles@4.5.0/dist/pmtiles.js";
+
+const q = new URLSearchParams(location.search);
+const enc = q.get("enc") || "terrain-rgb";
+const line = q.get("ml") || "6";
+const explicitEncoding = q.get("explicit") !== "0";  // explicit=0: rely on the archive metadata alone
+const pitch = Number(q.get("pitch") || 0);
+const dem = q.get("dem") || "check";
+const scenic = dem === "scenic";
+const placement = dem === "placement";
+const clientEncoding = { "terrain-rgb": "mapbox", terrarium: "terrarium" }[enc];
+const cfg = PINNED[line];
+
+function loadScript(src) {
+  return new Promise((ok, fail) => {
+    const s = document.createElement("script");
+    s.src = src; s.onload = ok; s.onerror = () => fail(new Error("cannot load " + src));
+    document.head.appendChild(s);
+  });
+}
+const link = document.createElement("link");
+link.rel = "stylesheet"; link.href = cfg.css; document.head.appendChild(link);
+
+window.__result = null;
+window.__error = null;
+try {
+  await loadScript(PMTILES);
+  let maplibregl;
+  if (cfg.esm) { const mod = await import(cfg.js); maplibregl = mod.default || mod; }
+  else { await loadScript(cfg.js); maplibregl = window.maplibregl; }
+
+  const expected = await (await fetch("expected.json")).json();
+  const EXAGGERATION = scenic ? 1.5 : 1;  // 1 for the height check
+  const protocol = new pmtiles.Protocol();
+  maplibregl.addProtocol("pmtiles", protocol.tile);
+
+  const demSource = { type: "raster-dem", url: `pmtiles://${location.origin}/out/${scenic ? "scenic-" : placement ? "placement-" : ""}${enc}.pmtiles`, tileSize: 256 };
+  if (explicitEncoding) demSource.encoding = clientEncoding;
+
+  const map = new maplibregl.Map({
+    container: "map",
+    style: {
+      version: 8,
+      sources: { dem: demSource },
+      layers: [
+        { id: "bg", type: "background", paint: { "background-color": scenic ? "#c9d6e0" : "#dfe6ec" } },
+        { id: "hills", type: "hillshade", source: "dem",
+          paint: { "hillshade-exaggeration": scenic ? 1.0 : 0.6, "hillshade-shadow-color": "#1c2833",
+                   "hillshade-highlight-color": scenic ? "#fff3d6" : "#ffffff", "hillshade-accent-color": "#3d5a73" } },
+      ],
+    },
+    center: expected.center,
+    zoom: scenic ? Number(q.get("zoom") || 11.4) : 11.5,
+    pitch,
+    bearing: pitch ? -25 : 0,
+    maxPitch: 85,
+    canvasContextAttributes: { preserveDrawingBuffer: true },
+    preserveDrawingBuffer: true,
+  });
+  window.__map = map;
+  map.on("error", (e) => { window.__error = String(e.error && e.error.message || e.error); });
+  await new Promise((r) => map.on("load", r));
+  map.setTerrain({ source: "dem", exaggeration: EXAGGERATION });
+  // the points are queried at the zoom the source is shown at: fit the extent first, then wait for idle
+  await new Promise((r) => { map.once("idle", r); map.triggerRepaint(); });
+  // a second idle: terrain tiles requested by setTerrain arrive after the first one
+  await new Promise((r) => { map.once("idle", r); map.triggerRepaint(); });
+
+  // The DEM tiles the terrain holds are the ones queryTerrainElevation reads. The check fails when there are none, or
+  // when any is coarser than the zoom the map shows (floor of the map zoom), so a fallback to a coarse level cannot pass.
+  const manager = map.terrain && (map.terrain.tileManager || map.terrain.sourceCache);
+  const demTiles = manager && manager._tiles ? Object.values(manager._tiles) : [];
+  const zooms = [...new Set(demTiles.map((t) => t.tileID.canonical.z))].sort((a, b) => a - b);
+  const targetZoom = Math.floor(map.getZoom());
+  const zoomOk = zooms.length > 0 && zooms.every((z) => z >= targetZoom);
+
+  const points = (placement ? expected.placement.points : expected.points).map((p) => {
+    // queryTerrainElevation returns metres times the exaggeration; divide it out
+    const raw = map.queryTerrainElevation([p.lon, p.lat]);
+    const got = raw == null ? null : raw / EXAGGERATION;
+    return { lon: p.lon, lat: p.lat, expected: p.expected, got, diff: got == null ? null : got - p.expected };
+  });
+  const step = expected.step[enc];
+  const tolerance = step + 1.0;
+  const result = {
+    version: maplibregl.getVersion ? maplibregl.getVersion() : null,
+    dem, encoding: enc, explicit: explicitEncoding, mapZoom: map.getZoom(),
+    loadedTileZooms: zooms, targetZoom, zoomOk, points, tolerance,
+    maxAbsDiff: Math.max(...points.map((p) => Math.abs(p.diff))),
+  };
+  result.allPointsWithinTolerance = points.every((p) => p.got != null && Math.abs(p.diff) <= tolerance);
+  if (placement) {
+    // One DEM pixel at the zoom used, in web mercator metres; half of it times the smaller slope is the least a
+    // half-pixel placement error moves a height. The tolerance must be at least 3x below that, or the check is blind.
+    const pixel = 2 * Math.PI * 6378137 / (256 * 2 ** (zooms[0] || targetZoom));
+    result.halfPixelEffect = 0.5 * pixel * Math.min(expected.placement.slope_x, expected.placement.slope_y);
+    result.placementSensitive = result.halfPixelEffect >= 3 * tolerance;
+  }
+  // 6.x is asserted. 5.x is reported only on the placement DEM (it is about one pixel off there; see the README).
+  result.informational = placement && line !== "6";
+  result.pass = result.informational
+    ? null
+    : zoomOk && result.allPointsWithinTolerance && (!placement || result.placementSensitive);
+  window.__result = result;
+  document.title = "done";
+} catch (e) {
+  window.__error = String(e && e.stack || e);
+  document.title = "failed";
+}
+</script>
+</body>
+</html>

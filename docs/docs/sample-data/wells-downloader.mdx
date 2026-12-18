@@ -184,9 +184,3 @@ candidates.select("operator", "lease", "field", "dist_m").show()
 :::tip Reuse for other ArcGIS FeatureServers
 `WellsDownloader(service_url=...)` accepts any ArcGIS REST FeatureServer query endpoint that supports `f=geojson` paging. Pass a different `service_url` to reuse the same discover/download/read pattern against another state's well registry or a different feature layer entirely.
 :::
-
----
-
-## Notebook Reference
-
-`WellsDownloader` is used in the [Vapor-Eyes example](../notebooks/vapor-eyes) (notebook 04) to shortlist candidate operator well pads near a quantified EMIT plume's origin. The pads are ranked by distance with native Databricks `st_distancesphere`.

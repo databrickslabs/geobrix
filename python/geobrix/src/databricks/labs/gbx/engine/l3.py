@@ -42,7 +42,7 @@ from pyspark.sql.types import (
     StructType,
 )
 
-from databricks.labs.gbx import _gdal_policy, manifest
+from databricks.labs.gbx import _gdal_policy, _native_out, manifest
 from databricks.labs.gbx.engine import _tile as tile_checks
 from databricks.labs.gbx.engine import run
 from databricks.labs.gbx.engine.spec import sql_default
@@ -107,9 +107,36 @@ def _log_once(sql_name: str, reason: str) -> None:
     )
 
 
-def _value(fn, res: Optional[run.Result]):
+def _stamp_srid(fn, res) -> int:
+    """The SRID a native session stamps on the geometry of ``res``'s features: the input's integer code, 0 in a ``wkb`` session and
+    for an input with no CRS. A CRS with no integer code is refused with a Fix to register with ``geometry="wkb"``.
+    """
+    if res is None or not _native_out.stamping():
+        return 0
+    if res.crs_without_code:
+        close = getattr(
+            res.features, "close", None
+        )  # the feature stream holds a scratch file the caller removes
+        if close is not None:
+            close()
+        raise _native_out.NativeOutputError(_native_out.no_srid_text(fn.sql_name))
+    return res.srid
+
+
+def _stamped(rows, srid: int):
+    """The feature tuples ``rows`` with their geometry (the first value) as EWKB with ``srid``: what a native session gets
+    (``_native_out.stamping``); in ``wkb`` mode a feature's geometry is plain WKB, as it was.
+    """
+    from databricks.labs.gbx._geom import ewkb_from_wkb
+
+    for row in rows:
+        row = tuple(row)
+        yield (row[0] if row[0] is None else ewkb_from_wkb(row[0], srid),) + row[1:]
+
+
+def _value(fn, res: Optional[run.Result], srid: int = 0):
     """A features or JSON result as SQL sees it: a list of structs or GDAL's text, or None for a NULL result or a failed
-    call."""
+    call. A positive ``srid`` stamps each feature's geometry (a native session)."""
     if res is None:
         return None
     if res.error is not None:
@@ -118,7 +145,8 @@ def _value(fn, res: Optional[run.Result]):
     if fn.gdal.out_kind == "json":
         return res.text
     names = ["geom_wkb"] + [n for n, _, _ in fn.gdal.out_fields]
-    return [dict(zip(names, row)) for row in res.features]
+    rows = _stamped(res.features, srid) if srid else res.features
+    return [dict(zip(names, row)) for row in rows]
 
 
 def metadata(res: run.Result) -> dict:
@@ -206,8 +234,11 @@ def _virtual_raster(
                 # dbfs:/ and file:/ spellings, /Volumes staging, which retries a Volume file on its own); the
                 # policy and the reads below judge that path
                 vt = dataclasses.replace(
-                    vt, path=ot._resolve_local_or_windowed(vt, file_ref, held)
-                )
+                    vt,
+                    path=ot._resolve_local_or_windowed(
+                        vt, file_ref, held, held_ok=file_ref is None
+                    ),
+                )  # a VRT is then read through the task's held source (``open_tile._held_vrt``)
 
             def attempt() -> bytes:
                 try:
@@ -631,7 +662,9 @@ def c0(
             if rasters is None:
                 return passthrough if raster_out else None
             res = run.run(fn, rasters, values, _section(section_ref), src_sizes=sizes)
-            return _tile(res, cellid) if raster_out else _value(fn, res)
+            if raster_out:
+                return _tile(res, cellid)
+            return _value(fn, res, _stamp_srid(fn, res))
 
     return _session_udf(fn, _c0, return_type(fn))
 
@@ -697,8 +730,9 @@ def udtf(
                 _log_once(fn.sql_name, res.error)
                 return
             stream = res.features
+            srid = _stamp_srid(fn, res)
             try:
-                yield from stream
+                yield from (_stamped(stream, srid) if srid else stream)
             except run.DataError as exc:
                 if getattr(stream, "expected", None) is None:
                     # the output file failed its check before any row: the tile gives no rows, as an unreadable tile does

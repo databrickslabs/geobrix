@@ -1,0 +1,92 @@
+{
+ "tag": "reg-zoom_q2",
+ "prompt": "Which public or trust land owners have the most wells within their land near the New Mexico and Texas border in the Permian Basin?",
+ "seconds": 22.4,
+ "status": "COMPLETED",
+ "message": {
+  "attachments": [
+   {
+    "attachment_id": "01f1f9a9feaa1231ac7ad6fcd14fa0c3",
+    "query": {
+     "query": "WITH owner_counts AS (\n  SELECT\n    `owner_class`,\n    `owner_name`,\n    COUNT(DISTINCT `well_id`) AS `wells`\n  FROM `geospatial_docs`.`strata`.`wells_public_land`\n  WHERE `owner_class` IS NOT NULL\n    AND `owner_name` IS NOT NULL\n    AND `state` IS NOT NULL\n    AND `state` IN ('TX', 'NM')\n    AND `owner_class` NOT ILIKE '%TX PSF minerals (surface sold)%'\n  GROUP BY `owner_class`, `owner_name`\n), ranked AS (\n  SELECT\n    `owner_class`,\n    `owner_name`,\n    `wells`,\n    RANK() OVER (ORDER BY `wells` DESC, `owner_class` ASC, `owner_name` ASC) AS `owner_rank`\n  FROM owner_counts\n)\nSELECT\n  `owner_rank`,\n  `owner_class`,\n  `owner_name`,\n  `wells`\nFROM ranked\nORDER BY `owner_rank`, `owner_class`, `owner_name`",
+     "query_result_metadata": {
+      "row_count": 21
+     }
+    },
+    "_result": {
+     "statement_response": {
+      "manifest": {
+       "schema": {
+        "columns": [
+         {
+          "name": "owner_rank",
+          "type_name": "INT"
+         },
+         {
+          "name": "owner_class",
+          "type_name": "STRING"
+         },
+         {
+          "name": "owner_name",
+          "type_name": "STRING"
+         },
+         {
+          "name": "wells",
+          "type_name": "LONG"
+         }
+        ]
+       },
+       "total_row_count": 6,
+       "truncated": false
+      },
+      "result": {
+       "data_array": [
+        [
+         "1",
+         "BLM",
+         "BLM",
+         "57037"
+        ],
+        [
+         "2",
+         "NM State Trust",
+         "Common Schools",
+         "20007"
+        ],
+        [
+         "3",
+         "University Lands",
+         "University of Texas System (Permanent University Fund)",
+         "3958"
+        ],
+        [
+         "4",
+         "Other federal",
+         "USFS",
+         "1495"
+        ],
+        [
+         "5",
+         "NM State Trust",
+         "Capital (Public) buildings",
+         "777"
+        ],
+        [
+         "6",
+         "NM State Trust",
+         "New Mexico State University",
+         "628"
+        ]
+       ]
+      }
+     }
+    }
+   },
+   {
+    "text": {
+     "content": "The owners with the most wells on public or trust land in the Texas and New Mexico Permian data are led by **BLM** with **57,037** wells, followed by **Common Schools** with **20,007** and the **Unive"
+    }
+   }
+  ]
+ }
+}

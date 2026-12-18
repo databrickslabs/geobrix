@@ -292,6 +292,45 @@ rst_sample_python_example_output = """
 """
 
 
+def rst_samplepoints_python_example(spark):
+    """Sample one raster at a table of points: group the points by cell, join the tile, zip the values back to the ids."""
+    from databricks.labs.gbx.rasterx import functions as rx
+    from pyspark.sql import functions as f
+
+    tiles = dem_tile_df(spark)
+    wells = spark.createDataFrame(
+        [("w1", 500320.0, 4500320.0), ("w2", 500105.0, 4500505.0), ("w3", 501000.0, 4500000.0)],
+        "well_id string, x double, y double",
+    ).select(
+        "well_id",
+        f.concat(f.lit("SRID=32618;POINT("), "x", f.lit(" "), "y", f.lit(")")).alias("geom"),
+        # a 1 km cell of the points: each call gets the points of one cell
+        f.floor(f.col("x") / 1000).alias("cx"),
+        f.floor(f.col("y") / 1000).alias("cy"),
+    )
+    # group first, then join the tile: the tile is joined to one row per cell, not copied onto every point
+    grouped = wells.groupBy("cx", "cy").agg(f.collect_list(f.struct("well_id", "geom")).alias("w")).crossJoin(tiles)
+    sampled = grouped.select(
+        f.col("w.well_id").alias("ids"), rx.rst_samplepoints("tile", f.col("w.geom")).alias("vals")
+    )
+    out = sampled.select(f.inline(f.arrays_zip("ids", "vals"))).select(
+        f.col("ids").alias("well_id"), f.col("vals")[0].alias("elevation")
+    )
+    return {r["well_id"]: r["elevation"] for r in out.collect()}
+
+
+rst_samplepoints_python_example_output = """
++-------+-----------------+
+|well_id|elevation        |
++-------+-----------------+
+|w1     |302.0061340332031|
+|w2     |51.75143051147461|
+|w3     |NULL             |
++-------+-----------------+
+(w3 is outside the DEM)
+"""
+
+
 def rst_gridfrompoints_python_example(spark):
     """IDW (Inverse Distance Weighting) interpolation from arrays of points and values."""
     from databricks.labs import gbx

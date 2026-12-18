@@ -1,3 +1,5 @@
+> This is the maintainer guide for changing this repo. To use GeoBrix, see the [docs site](https://databrickslabs.github.io/geobrix/) and the "Using GeoBrix" section of `AGENTS.md`.
+
 # CLAUDE.md
 
 Entry point for any Claude (or Cursor) session in this repo. User-global preferences live at
@@ -8,7 +10,7 @@ core. The index of those rules is at the bottom.
 
 ## Project
 
-**GeoBrix** is a high-performance spatial processing library — a modern successor to [DBLabs Mosaic](https://databrickslabs.github.io/mosaic/), targeting Databricks Runtime (DBR 17.3, 18, or 19). Current version **0.6.0**. APIs may break to stabilize, and there are **no function aliases** — one canonical name per function. See `docs/docs/release-notes.mdx` for breaking changes.
+**GeoBrix** is a high-performance spatial processing library — a modern successor to [DBLabs Mosaic](https://databrickslabs.github.io/mosaic/), targeting Databricks Runtime (DBR 17.3, 18, or 19). Current version **0.6.1**. APIs may break to stabilize, and there are **no function aliases** — one canonical name per function. See `docs/docs/release-notes.mdx` for breaking changes.
 
 Every function runs at the Python level from the env wheel (Python UDFs, some with a Rust kernel). The JAR (Scala/Spark) is a performance add-on that adds a JVM level where measured faster, on dedicated compute only. Vocabulary: a **surface** is what you call (SQL, the Python API, Unity Catalog SQL, Scala); a **level** is what runs it — SQL expression (L0), JVM (L1), Python (L3), Unity Catalog function (L4). *Lightweight* = the Python level and *heavyweight* = the JVM level are shorthand only, defined in `api/execution-tiers`, installation and performance.
 
@@ -21,7 +23,7 @@ Geobrix-specific translations of user-global preferences:
 - **Survey before you design — this is a large, mature codebase.** Before designing or building ANY non-trivial capability (especially raster/vector memory, scale, or out-of-core work), FIRST survey what GeoBrix already provides, or you WILL reinvent a maintained mechanism and ship something worse. (1) Read the relevant **`docs/docs/**.mdx`** — they are the authoritative *architecture* reference (e.g. `serverless-and-memory`, `large-rasters`, `virtual-tiles`, `vrt-mosaic`); `grep -ril "<concept>" docs/docs/` finds them. (2) grep `python/geobrix/src` (and Scala) for the concept + existing functions; an `Explore` subagent ("how does GeoBrix already handle <X>?") is cheap. (3) Design only the **delta** — if a documented mechanism covers it (virtual tiles, `mint_vrt`, VRT mosaics, FILE-column tables, the connect-aware memory cap), USE it; if you believe you must build new, first state which existing mechanism is insufficient and why. Reading one function is NOT architecture-level understanding. Only then invoke brainstorming/writing-plans. See the memory `survey-codebase-before-designing`.
 - **`gbx:*` commands are authoritative.** Canonical entry points for tests, coverage, docs, lint, Docker, data, CI, security. If a `gbx:*` command doesn't do what you need, **fix the command** — don't work around it with ad-hoc shell or extra inline logic. See `.claude/rules/gbx-commands.md`.
 - **Orchestrator-master + per-task subagents** — Never run a `gbx:*` command inline if it touches the Docker container, Maven, or the doc-test suite. Dispatch a Task subagent with the full task text. Test suites take minutes; inline blocks the main session. **Orient every subagent** with the "Subagent orientation" section below.
-- **Check Databricks auth BEFORE dispatching, not after a browser tab appears.** The main agent owns auth readiness. Run `bash ~/.claude/hooks/databricks-auth-status.sh PreDispatch` (read-only, never opens a browser) before each dispatch block, and confirm the profiles the work needs are `VALID`. Most geobrix work is local (Docker/Maven/pytest/docs/git) and needs **no** profile. Subagents must never fix auth; `databricks auth login` is hook-blocked and only the user can run it.
+- **Check Databricks auth BEFORE dispatching, not after a browser tab appears.** The main agent owns auth readiness. Run `bash ~/.claude/hooks/databricks-auth-status.sh PreDispatch </dev/null` (read-only, never opens a browser; the `</dev/null` matters — the hook drains stdin and otherwise can block forever) before each dispatch block, and confirm the profiles the work needs are `VALID`. Most geobrix work is local (Docker/Maven/pytest/docs/git) and needs **no** profile. Subagents must never fix auth; `databricks auth login` is hook-blocked and only the user can run it.
 - **Skills first** — For adjacent work: `databricks-query` (SQL against the workspace), `databricks-workspace-files` (notebooks), `databricks-lakeview-dashboard`, `databricks-authentication`. The Field Engineering skills (`fevm`, `sage-context-catalog`) are unrelated to geobrix.
 - **Runtime judge** — Has learned the common `gbx:*` scripts. New patterns pay a 10-20s warmup; learned patterns are instant. Don't disable.
 - **QC judge** — Project config at `.claude/qc-judge/config.json`. Gates `git push`. When it blocks, read `~/.claude/qc-judge/reports/<latest>.md` and address findings — don't reflexively `QC_OVERRIDE=1` (and if you do, it must be *exported*, not an inline prefix). It runs binding-parity, doc-coverage, internals-leak (wave-number regex), python lint, secrets, and commit-message hygiene (subjects ≤72 chars + a WHY body).
@@ -57,7 +59,7 @@ All Maven/test/doc/coverage work runs inside the **`geobrix-dev` Docker containe
 
 ## Commands (the `gbx:*` palette)
 
-**103 `gbx:*` commands** in `scripts/commands/` (each a `.md` registration + a `.sh` implementation). They handle Docker setup, env vars, log paths (`--log filename` → `test-logs/filename`; relative → under `test-logs/`; absolute → as-is), and profile selection. **If a command fails, fix the command** — don't work around it (procedure in `.claude/rules/gbx-commands.md`).
+**102 `gbx:*` commands** in `scripts/commands/` (each a `.md` registration + a `.sh` implementation). They handle Docker setup, env vars, log paths (`--log filename` → `test-logs/filename`; relative → under `test-logs/`; absolute → as-is), and profile selection. **If a command fails, fix the command** — don't work around it (procedure in `.claude/rules/gbx-commands.md`).
 
 - **Tests**: `gbx:test:scala`, `gbx:test:python`, `gbx:test:scala-docs`, `gbx:test:python-docs`, `gbx:test:sql-docs`, `gbx:test:docs`, `gbx:test:function-info` (the DESCRIBE contract row), `gbx:test:notebooks`, `gbx:test:mutation-gate` (Tier-0 mutation gate for a test fold)
   - Single Scala suite: `gbx:test:scala --suite 'com.databricks.labs.gbx.gridx.*'` or `--suites 'A,B'`
@@ -112,7 +114,6 @@ Work that touches a workspace (staging to a Volume, Serverless jobs, `databricks
 | `oauth-fe` | `e2-demo-field-eng` | The usual one for geobrix — Volumes, jobs, warehouses |
 | `logfood` | `adb-2548836972759138` (Azure) | Internal metrics/logfood queries |
 | `oauth` | `fevm-serverless-stable-vqr02h` | FEVM serverless workspace |
-| `genie-map-env` | `fevm-serverless-stable-genie-map` | Genie Map app workspace |
 | `DEFAULT` | `e2-demo-field-eng` | PAT-based; prefer `oauth-fe` |
 
 - The `oauth*` profiles use U2M OAuth: access tokens last ~1 h but the CLI refreshes silently, so an expired access token is normal and not by itself a reason to re-login. Repeated browser prompts mean the *refresh* token expired (`databricks auth login --host <url> --profile <name>` for that ONE profile), a `DATABRICKS_HOST`/`DATABRICKS_TOKEN` env var is shadowing the profile, or genuinely idle-aged creds.
@@ -149,3 +150,4 @@ Path-scoped — each loads automatically when you edit a matching file. Read the
 | `notebooks-on-databricks.md` | `examples/**`, notebook runner commands | Staging on dogfood, `%pip` wheel-install incantations, canonical runners, viz |
 | `gbx-commands.md` | `scripts/commands/**` | How to add or fix a `gbx:*` command |
 | `cluster-work.md` | `bench/**`, the cluster launcher, `gbx-bench-*`, `gbx-test-notebooks*`, `gbx-uc-tests*`, `gbx-data-stage-*` | Any work on Databricks compute: fail fast, split and size parts, prepare inputs once, a DBR 19 pool only when a fixed cluster is needed (60-min idle), isolated staging + sha check, env6 first, isolated timing, an at-a-glance header per run, cleanup |
+| `rust-assessment.md` | `python/geobrix/src/**`, `rust/**`, `.superpowers/specs/**`, `.superpowers/plans/**` | Standing: every design or hot path where Python touches rows gets a Rust assessment (rows touched, kernel vs boundary share, batch first, ratio + confidence, a register row tagged `RUST-REVISIT`); the bars (no firm 2x; track all) and the 0.6.0 priors |

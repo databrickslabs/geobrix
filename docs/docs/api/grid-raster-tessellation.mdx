@@ -5,6 +5,8 @@ title: Grid Raster Tessellation
 
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
+import CodeFromTest from '@site/src/components/CodeFromTest';
+import runOnceCode from '!!raw-loader!../../tests/python/api/grid_run_once_sql.py';
 
 # Grid Raster Tessellation
 
@@ -41,6 +43,7 @@ The footprint used for covered-cell enumeration is the raster's **outline** (its
 - **`covering`** — the meaning differs by function family:
   - **Chip-emitting (`rst_<grid>_tessellate`):** covering-set clip. A cell is emitted if and only if its geometry has positive-area overlap with the raster; a boundary-touch with zero pixel overlap is excluded. A within-extent cell that contains only NoData pixels is still emitted (NoData renders in place). The chip's pixels outside the cell are NoData. A source without NoData gets its data type's fallback value (for example 65535 for `uint16`), and its pixels equal to that value are NoData too.
   - **Scalar-reducing (`rst_<grid>_rastertogrid*`):** area-weighted. Each pixel contributes to every cell its footprint overlaps, weighted by the fraction of the pixel's area inside that cell. Interior pixels (entirely within one cell) carry weight 1; only boundary pixels split. This fills centroid-aliasing gaps — a cell that catches no centroid in `centroid` mode receives area-weighted contributions under `covering`. `sum` and `count` remain globally mass-conserving.
+  - The overlap is measured on the raster's own pixels. A raster in another CRS than the grid's is not reprojected: each cell is moved into the raster's CRS instead. So `count` is in source pixels, and a weight is within about 1e-4 of the exact share. One exception is a raster whose pixel corners leave its CRS's valid area, such as a Mollweide or Robinson world raster. Its corners are off the globe. It is reprojected to the grid's CRS first, so its `count` is in reprojected pixels.
 
 The interaction between the two policies:
 
@@ -69,6 +72,38 @@ One tie-break rule applies uniformly across H3, quadbin, BNG, and custom grids: 
 ### Large rasters
 
 `rst_<grid>_tessellate` with `assignment='centroid'` assigns pixels to cells a strip of rows at a time, so its memory grows with the pixel count, not with cells × pixels. With `assignment='covering'`, it reads only each cell's window of the raster. For scene-sized tiles, run `gbx_rst_retile` before tessellating to spread the work across tasks. A cell on a seam between two of those tiles then appears in more than one row, once per tile it overlaps. Group by `cellid` to combine them. See [Large Rasters](./large-rasters) for preparing scenes that are too big to load whole.
+
+### Run a function once after a shuffle {#run-once-after-a-shuffle}
+
+A subquery, CTE or view can hold the call of a GeoBrix function after a `repartition`, with `LATERAL VIEW inline(...)` reading its column. Spark then infers a `size(...) > 0` filter and pushes it below the shuffle.
+The function runs twice, once before the shuffle in one task per input.
+Two forms run it once. Both return the same rows.
+
+Write `LATERAL VIEW OUTER inline(...) c` and add `WHERE c.cellid IS NOT NULL`:
+
+<CodeFromTest
+  language="sql"
+  title="OUTER and a NULL filter"
+  source="docs/tests/python/api/grid_run_once_sql.py"
+  testFile="docs/tests/python/api/test_grid_run_once_sql.py"
+  functionName="run_once_outer_sql_example"
+  outputConstant="run_once_outer_sql_example_output"
+  code={runOnceCode}
+/>
+
+Or wrap the call in a struct, and inline the struct's field. It needs no `OUTER` and no filter:
+
+<CodeFromTest
+  language="sql"
+  title="A struct around the call"
+  source="docs/tests/python/api/grid_run_once_sql.py"
+  testFile="docs/tests/python/api/test_grid_run_once_sql.py"
+  functionName="run_once_struct_sql_example"
+  outputConstant="run_once_struct_sql_example_output"
+  code={runOnceCode}
+/>
+
+See also [`rst_h3_rastertogrid_partial`](./raster-functions.mdx#rst_h3_rastertogrid_partial).
 
 ---
 
@@ -100,6 +135,42 @@ LATERAL gbx_rst_h3_rastertogridavg(r.tile, 7) t;
 
 ---
 
+## Choosing a resolution {#choosing-a-resolution}
+
+Pick the H3 resolution from the pixel size, at the latitude of your data. [`gbx_rst_h3_fitresolution`](./raster-functions.mdx#rst_h3_fitresolution) does it for a tile. It measures the pixel at the tile centre and returns the coarsest resolution whose average cell area is no larger than that pixel. A cell then holds at most about one pixel, and covering assignment gives it the area-weighted mean of the pixels it overlaps.
+
+| Resolution | Average cell area | Average edge |
+|---|---|---|
+| 5 | 252.9 km² | 9.85 km |
+| 6 | 36.13 km² | 3.72 km |
+| 7 | 5.16 km² | 1.41 km |
+| 8 | 0.737 km² | 531 m |
+| 9 | 0.105 km² | 201 m |
+| 10 | 15,048 m² | 75.9 m |
+| 11 | 2,150 m² | 28.7 m |
+| 12 | 307 m² | 10.8 m |
+| 13 | 43.9 m² | 4.1 m |
+
+Average areas are from the [H3 cell statistics table](https://h3geo.org/docs/core-library/restable).
+
+Examples at 42°N:
+
+| Raster | Pixel on the ground | Resolution (`'not_larger'`) | `'log_nearest'` |
+|---|---|---|---|
+| Stage IV precipitation (HRAP, 4.76 km at 60°N) | 4.26 km x 4.26 km | 7 | 6 |
+| 1/24° grids (gridMET, nClimGrid) | 4.63 km x 3.45 km | 7 | 6 |
+| 0.125° grids (GRACE-DA) | 13.9 km x 10.4 km | 6 | 5 |
+| 30 m UTM (Landsat, HLS) | 30 m x 30 m | 12 | 11 |
+| 10 m UTM (Sentinel-2) | 10 m x 10 m | 13 | 13 |
+
+- Clip the raster to your area first. The pixel area changes with latitude in a lon/lat or polar grid.
+- Grid vector data at the same or a finer resolution than every raster you join it to.
+- `'log_nearest'` picks the resolution whose cell area is nearest the pixel on a log scale. It is often one level coarser.
+- The covering pass is fast for cells smaller than pixels: each cell overlaps only a few pixels.
+- The [crop-data downloaders](../sample-data/overview.mdx#bring-your-own-aoi-downloaders) stage the rasters of the table above.
+
+---
+
 ## Per-grid details
 
 <Tabs groupId="grid-type">
@@ -109,7 +180,9 @@ LATERAL gbx_rst_h3_rastertogridavg(r.tile, 7) t;
 
 **CRS handling:**
 - `rst_h3_tessellate` reprojects the tile extent to **EPSG:4326** internally before H3 cell lookups. Any CRS supported by GDAL is accepted; no pre-transformation of the tile is required.
-- `rst_h3_rastertogrid*` reprojects the tile to **EPSG:4326** internally, with nearest-neighbour resampling so pixel values are never interpolated, before binning pixels into H3 cells. A tile in a projected CRS (e.g., UTM) needs no upstream `rst_transform`. A tile with no CRS is assumed to be in EPSG:4326 already.
+- `rst_h3_rastertogrid*` grids the tile in its own CRS, so pixels are never resampled. With `covering`, each H3 cell is moved into the tile's CRS and shares out the pixels it overlaps. With `centroid`, each pixel centre is moved to EPSG:4326. A tile in a projected CRS (e.g., UTM) needs no upstream `rst_transform`. A tile with no CRS is assumed to be in EPSG:4326 already.
+- A tile across the antimeridian or around a pole is gridded the same way. A cell across the tile CRS's own seam (for example EPSG:3857 at 180°) is cut on that meridian. Each piece is moved on its own side. Only a tile with points that do not transform is reprojected to EPSG:4326 first, with nearest-neighbour resampling. A tile with no pixel inside its CRS's valid area raises an error with a `Fix:`.
+- A lon/lat tile has no seam: its longitudes continue past 180°. A global tile, a tile across 180°, and a tile with longitudes 0–360 (as GRIB data often has) all work. Every pixel goes to its cells, on any datum. A tile in a cylindrical CRS that extends past the CRS's seam (for example EPSG:3857 past x = 20037508 m) is gridded the same way.
 
 **Resolution:** an integer level 0–15 (higher = finer hexagons; level 7 ≈ 5 km² per cell; level 9 ≈ 0.1 km²).
 
@@ -156,7 +229,9 @@ See the [Helios notebooks](../notebooks/helios) for a worked example of `gbx_rst
 
 **Cell-id type:** `BIGINT` — a Quadbin integer cell ID.
 
-**CRS handling:** tiles are reprojected to geographic coordinates internally. Any CRS supported by GDAL is accepted; no pre-transformation required.
+**CRS handling:** `rst_quadbin_tessellate` reprojects the tile extent to geographic coordinates internally. `rst_quadbin_rastertogrid*` grids the tile in its own CRS, as for H3. Any CRS supported by GDAL is accepted; no pre-transformation required.
+
+**Latitude range:** quadbin cells stop at ±85.05°. A pixel beyond that latitude is in no cell, as a pixel outside the grid is for BNG. In `rst_quadbin_rastertogrid*` with `covering`, only the part of a pixel inside the range counts. With `centroid`, in `rst_quadbin_rastertogrid*` and `rst_quadbin_tessellate` alike, a pixel whose centre is beyond it is dropped.
 
 **Resolution:** an integer zoom level 0–20 (higher = finer tiles). Quadbin cells align with Web Mercator tile boundaries.
 
@@ -171,7 +246,7 @@ See the [Helios notebooks](../notebooks/helios) for a worked example of `gbx_rst
 
 **Cell-id type:** `STRING` — a human-readable BNG cell reference (e.g., `TQ38`, `TQ3882`).
 
-**CRS handling:** tiles are reprojected to **EPSG:27700** (British National Grid) internally. Any CRS supported by GDAL is accepted.
+**CRS handling:** `rst_bng_tessellate` reprojects the tile to **EPSG:27700** (British National Grid) internally, so each chip is a 27700 raster aligned to its cell. `rst_bng_rastertogrid*` grids the tile in its own CRS, as for H3: each BNG cell is moved into the tile's CRS. Any CRS supported by GDAL is accepted. A pixel west or south of the grid's origin (a negative easting or northing) is outside the grid. With `centroid`, both functions drop a pixel whose centre is there. With `covering`, only the part of a pixel inside the grid counts.
 
 **Resolution:** an integer index 1–6, where 1 = 100 km, 2 = 10 km, and 3 = 1 km. Index 4 = 100 m, 5 = 10 m, and 6 = 1 m. A string key from the BNG resolution map (e.g., `"1km"`, `"100m"`) also works. Negative indices (−1 to −6) select quadrant sub-cells.
 

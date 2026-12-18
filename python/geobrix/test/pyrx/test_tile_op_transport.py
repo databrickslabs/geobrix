@@ -37,10 +37,12 @@ STAY_PICKLED = {
     (prx, "_h3_cell_bbox_udf"),  # (cellid, srid, mode, ...) -> bbox doubles
 }
 # Row UDTFs over tiles that stay pickled: TABLE(...) PARTITION BY table functions, whose Serverless failure (an
-# IndexError once a task holds two rows) every UDTF form shares; their form stays as it is.
+# IndexError once a task holds two rows) every UDTF form shares; their form stays as it is. A table function that
+# takes a geometry (not a tile) stays pickled too: its manifest row carries no `arrow`.
 STAY_PICKLED_UDTF = {
     (prx, "_RstMergeTvf"),
     (prx, "_RstBngRasterizeTvf"),
+    (pvx, "_SubdivideUDTF"),
 }
 
 

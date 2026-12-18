@@ -1,0 +1,181 @@
+/* Under the hood: a side sheet over the stage. One card at a time: the side of the line, the headline, one sentence, the facts, the code. */
+.hood-sheet {
+  position: fixed; inset: 0 0 0 auto; margin: 0; padding: 0; width: clamp(520px, 40vw, 720px); max-width: 100vw; height: 100vh; max-height: 100vh;
+  border: 0; border-left: 5px solid var(--side, var(--border-strong)); background: var(--panel); color: var(--text); overflow: hidden;
+  box-shadow: -28px 0 70px rgba(0, 0, 0, .38);
+  --side: var(--border-strong);
+}
+.hood-sheet[data-side="databricks"] { --side: var(--side-databricks); }
+.hood-sheet[data-side="geobrix"] { --side: var(--side-geobrix); }
+.hood-sheet:not([open]) { display: none; }
+.hood-sheet::backdrop { background: rgba(6, 14, 18, .5); }
+.hood-sheet[open] { display: block; animation: sheet-in .2s ease-out both; }
+.hood-sheet[open]::backdrop { animation: sheet-fade .2s ease-out both; }
+@keyframes sheet-in { from { opacity: 0; transform: translateX(28px); } to { opacity: 1; transform: none; } }
+@keyframes sheet-fade { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .hood-sheet[open], .hood-sheet[open]::backdrop { animation: none; }
+}
+
+.sheet { height: 100%; box-sizing: border-box; padding: 32px; display: flex; flex-direction: column; min-height: 0; }
+.sheet-top { display: flex; align-items: center; gap: var(--space-3); margin-bottom: 12px; }
+.sheet-step { flex: 1; min-width: 0; text-align: right; font-size: var(--fs-2); color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sheet-top .hl-close { flex: none; }
+
+/* Which side of the line the component is on */
+.side-badge { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 14px 0 10px; border-radius: 999px; border: 1.5px solid var(--side); color: var(--side); font-size: var(--fs-2); font-weight: 700; letter-spacing: .2px; background: color-mix(in srgb, var(--side) 12%, transparent); white-space: nowrap; }
+.side-badge i { width: 10px; height: 10px; border-radius: 50%; background: var(--side); }
+.side-badge[data-side="databricks"] { --side: var(--side-databricks); }
+.side-badge[data-side="geobrix"] { --side: var(--side-geobrix); }
+
+/* The step's components */
+.hood-list ul { list-style: none; display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0 0 18px; padding: 0; }
+.hood-item { font: inherit; font-size: var(--fs-2); font-weight: 600; padding: 4px 14px; min-height: 28px; border-radius: 999px; border: 1px solid var(--border); background: transparent; color: var(--text-muted); cursor: pointer; white-space: nowrap; }
+.hood-item:hover { color: var(--text); border-color: var(--border-strong); }
+.hood-item[aria-current="true"] { color: var(--text); background: var(--panel-2); border-color: var(--side); }
+/* "This step" is the overview of the whole step: its own colour, so it reads apart from the tabs of the layers and components. */
+.hood-overview { display: inline-flex; align-items: center; gap: 7px; color: var(--accent-text); border-color: color-mix(in srgb, var(--accent-text) 55%, transparent); }
+.hood-overview:hover { color: var(--accent-text); border-color: var(--accent-text); }
+.hood-overview[aria-current="true"] { color: var(--accent-text); background: var(--panel-2); border-color: var(--accent-text); box-shadow: inset 0 0 0 1px var(--accent-text); }
+
+.sheet-card { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.sheet-head { display: flex; align-items: center; gap: 16px; }
+.sheet-icon { flex: none; width: 52px; height: 52px; border-radius: 14px; display: grid; place-items: center; color: var(--side); background: color-mix(in srgb, var(--side) 14%, transparent); }
+.hood-entry-title { margin: 0; font-size: clamp(28px, 2.1vw, 32px); line-height: 1.12; font-weight: 750; letter-spacing: -.012em; text-wrap: balance; }
+.hood-entry-title:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; border-radius: 4px; }
+.sheet-sentence { margin: 12px 0 18px; font-size: 19px; line-height: 1.45; color: var(--text-muted); max-width: 56ch; text-wrap: pretty; }
+
+/* A fact: a value and what it is, on one line that never breaks */
+.sheet-facts { list-style: none; margin: 0 0 18px; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.sheet-facts .fact:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.fact { display: flex; align-items: baseline; gap: 9px; min-width: 0; padding: 8px 12px; border: 1px solid var(--border); border-left: 3px solid var(--side); border-radius: 10px; background: var(--panel-2); white-space: nowrap; overflow: hidden; }
+.fact b { flex: none; font-size: 20px; line-height: 1.1; font-weight: 750; font-variant-numeric: tabular-nums; color: var(--text); }
+.fact span { min-width: 0; font-size: 14px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; }
+
+/* Several files for one card: a switch, so the one that shows has the room */
+.code-switch { flex: none; display: flex; flex-wrap: wrap; gap: 8px; }
+.code-tab { font: inherit; font-family: var(--mono); font-size: var(--fs-1); padding: 3px 12px; min-height: 26px; border-radius: 8px; border: 1px solid var(--border); background: transparent; color: var(--text-muted); cursor: pointer; }
+.code-tab:hover { color: var(--text); border-color: var(--border-strong); }
+.code-tab[aria-pressed="true"] { color: var(--text); background: var(--panel-2); border-color: var(--side); }
+/* The code is the centre; it is the one place that scrolls */
+.sheet-code { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+.code-block { margin: 0; flex: 0 1 auto; min-height: 96px; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.code-block figcaption { flex: none; font-size: var(--fs-2); color: var(--text-muted); }
+.code-block figcaption a { color: var(--text-muted); text-decoration: none; display: inline-flex; align-items: center; gap: 8px; }
+.code-block figcaption a:hover { color: var(--text); }
+.code-block figcaption code { font-family: var(--mono); font-size: var(--fs-2); color: var(--text); }
+.code-block .code { flex: 0 1 auto; min-height: 0; margin: 0; padding: 18px 22px; overflow: auto; border-radius: 12px; border: 1px solid var(--border); border-left: 3px solid var(--side); background: var(--code-bg); font: 15px/1.6 var(--mono); tab-size: 4; }
+/* A long line scrolls sideways in its block, and the bar is always there (a laptop hides an overlay bar until it is used, and a cut-off
+   line would read as the end of the code). */
+.code-block .code::-webkit-scrollbar { height: 12px; width: 12px; background: transparent; }
+.code-block .code::-webkit-scrollbar-track { background: color-mix(in srgb, var(--text) 8%, transparent); border-radius: 6px; }
+.code-block .code::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--text) 38%, transparent); border-radius: 6px; border: 2px solid transparent; background-clip: content-box; min-width: 40px; }
+.code-block .code::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--text) 55%, transparent); background-clip: content-box; }
+.code-block .code::-webkit-scrollbar-corner { background: transparent; }
+@supports (-moz-appearance: none) { .code-block .code { scrollbar-width: auto; scrollbar-color: color-mix(in srgb, var(--text) 40%, transparent) color-mix(in srgb, var(--text) 8%, transparent); } }
+.code-block .code code { font: inherit; white-space: pre; color: var(--hl-base); }
+.code-block .code:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.sheet-missing, .sheet-hint { margin: 0; color: var(--text-muted); font-size: 17px; }
+.hood-note { flex: none; margin: 10px 0 0; font-size: var(--fs-1); line-height: 1.45; color: var(--text-muted); }
+.hood-note code { font-family: var(--mono); color: var(--text); }
+.sheet-links { flex: none; margin: auto 0 0; padding-top: 14px; font-size: var(--fs-3); }
+.sheet-links a { color: var(--text); font-weight: 650; text-decoration: underline; text-underline-offset: 3px; display: inline-flex; align-items: center; gap: 8px; }
+.sheet-links a:hover { color: var(--side); }
+.sheet a:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 3px; }
+
+/* highlight.js classes, in the hub's tints */
+.hljs-keyword, .hljs-selector-tag, .hljs-literal.hljs-keyword { color: var(--hl-keyword); }
+.hljs-string, .hljs-regexp, .hljs-template-string { color: var(--hl-string); }
+.hljs-number, .hljs-literal, .hljs-symbol { color: var(--hl-number); }
+.hljs-comment, .hljs-doctag, .hljs-meta { color: var(--hl-comment); font-style: italic; }
+.hljs-title, .hljs-function, .hljs-section, .hljs-attr, .hljs-attribute, .hljs-property { color: var(--hl-title); }
+.hljs-built_in, .hljs-type, .hljs-class .hljs-title { color: var(--hl-builtin); }
+.hljs-params, .hljs-variable, .hljs-subst, .hljs-punctuation, .hljs-operator { color: var(--hl-params); }
+
+/* A projector at 1920: the sheet is wider and every size steps up one, and the code takes the room that is left, so the sheet is full. */
+@media (min-width: 1800px) {
+  .hood-sheet { width: clamp(780px, 44vw, 900px); }
+  .sheet { padding: 40px; }
+  .hood-entry-title { font-size: 40px; }
+  .sheet-icon { width: 64px; height: 64px; }
+  .sheet-sentence { font-size: 24px; margin: 16px 0 24px; max-width: 60ch; }
+  .sheet-facts { gap: 12px; margin-bottom: 24px; }
+  .fact { padding: 12px 16px; gap: 12px; }
+  .fact b { font-size: 26px; }
+  .fact span { font-size: 18px; }
+  .hood-item, .code-tab { font-size: var(--fs-3); }
+  .code-block figcaption, .code-block figcaption code { font-size: var(--fs-3); }
+  .sheet-code { flex: 1 1 auto; }
+  .code-block { flex: 1 1 auto; }
+  .code-block .code { flex: 1 1 auto; font-size: 18px; }
+  .sheet-links { font-size: 20px; }
+  /* A card with no code behind it has its facts to show: compact cards in one row of up to four, as tall as their words (never stretched into empty boxes). */
+  .sheet-card.no-code .sheet-facts { flex: none; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); grid-auto-rows: auto; align-content: start; margin-bottom: 8px; }
+  .sheet-card.no-code .fact { flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 4px; padding: 12px 16px; white-space: normal; }
+  .sheet-card.no-code .fact b { font-size: 30px; line-height: 1.15; }
+  .sheet-card.no-code .fact span { font-size: 18px; line-height: 1.25; }
+  .sheet-card.no-code .sheet-links { margin-top: 12px; }
+}
+
+/* A screenshot of a Databricks product, or the labelled place it will go. */
+.product-image { margin: 0 0 var(--space-3); display: flex; flex-direction: column; gap: 6px; }
+.product-image img { width: 100%; height: auto; max-height: 22vh; object-fit: contain; border-radius: 10px; border: 1px solid var(--border); background: var(--panel-2); }
+.product-placeholder { height: 18vh; min-height: 84px; display: flex; align-items: center; justify-content: center; text-align: center; padding: var(--space-4); border-radius: 10px; border: 2px dashed var(--border-strong); color: var(--text-muted); font-size: var(--fs-2); }
+.product-image figcaption { color: var(--text-faint); font-size: var(--fs-1); }
+
+/* The overview of a step: why it matters, and the step end to end. */
+.sheet-why { margin: 10px 0 0; font-size: var(--fs-3); line-height: 1.4; color: var(--text); }
+.sheet-why b { color: var(--accent-text); font-weight: 700; margin-right: 6px; }
+.sheet-flow { margin: 14px 0 0; display: grid; gap: 8px; }
+.sheet-flow > div { display: grid; grid-template-columns: 9.5em 1fr; gap: 12px; align-items: baseline; padding: 8px 12px; border-radius: 10px; background: var(--panel-2); }
+.sheet-flow dt { font-size: var(--fs-2); font-weight: 700; color: var(--text-muted); text-transform: none; }
+.sheet-flow dd { margin: 0; font-size: var(--fs-3); line-height: 1.38; color: var(--text); }
+
+/* The functions a step or a component calls: a chip each, on its side of the line, linking to its docs page. */
+/* Its own room above and below, whatever follows it (the facts, the code, the swap button): a block that sets only its top margin sits flush on the next one. */
+.sheet-fns { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 12px 0 14px; }
+.fns-label { font-size: var(--fs-2); font-weight: 700; color: var(--text-muted); margin-right: 4px; }
+.fn-chip { --side: var(--border-strong); display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; min-height: 24px; border-radius: 999px; border: 1px solid var(--side); background: transparent; color: var(--text); font: 600 var(--fs-2) var(--mono); text-decoration: none; }
+.fn-chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--side); }
+.fn-chip[data-side="databricks"] { --side: var(--side-databricks); }
+.fn-chip[data-side="geobrix"] { --side: var(--side-geobrix); }
+.fn-chip:hover, .fn-chip:focus-visible { background: var(--panel-2); }
+.hint-link { font: inherit; color: var(--accent-text); background: none; border: 0; border-bottom: 1px solid currentColor; padding: 0; margin: 0 10px 0 0; cursor: pointer; }
+
+/* The overview packs more than a component's card (why, the four rows of the flow, the functions, the facts): tighter, so it fits the sheet at 1280. */
+.sheet-card[data-overview] .sheet-icon { width: 40px; height: 40px; border-radius: 11px; }
+.sheet-card[data-overview] .hood-entry-title { font-size: clamp(22px, 1.8vw, 28px); }
+.sheet-card[data-overview] .sheet-sentence { margin: 8px 0 6px; font-size: 16px; line-height: 1.4; }
+.sheet-card[data-overview] .sheet-why { margin: 4px 0 0; font-size: 15px; line-height: 1.35; }
+.sheet-card[data-overview] .sheet-flow { margin: 10px 0 0; gap: 5px; }
+.sheet-card[data-overview] .sheet-flow > div { grid-template-columns: 7.2em 1fr; gap: 10px; padding: 4px 10px; }
+.sheet-card[data-overview] .sheet-flow dt { font-size: 13px; }
+.sheet-card[data-overview] .sheet-flow dd { font-size: 14px; line-height: 1.25; }
+.sheet-card[data-overview] .sheet-fns { margin: 10px 0; }
+.sheet-card[data-overview] .sheet-facts { margin: 10px 0 12px; gap: 6px; }
+/* The functions already leave their room below: the facts under them add none. */
+.sheet-card[data-overview] .sheet-fns + .sheet-facts { margin-top: 0; }
+.sheet-card[data-overview] .fact { padding: 5px 10px; }
+.sheet-card[data-overview] .fact b { font-size: 16px; }
+.sheet-card[data-overview] .fact span { font-size: 13px; }
+/* Where the sheet is short (1280 x 720) the facts give way: the flow already says the figures. */
+@media (max-height: 800px) {
+  .sheet-card[data-overview] .sheet-facts, .sheet-card[data-overview] .sheet-hint { display: none; }
+  .sheet-card[data-overview] .fn-chip { min-height: 20px; padding: 0 8px; font-size: 12px; }
+  .sheet-card[data-overview] .sheet-fns { gap: 4px 6px; }
+  .sheet-card[data-overview] .sheet-flow > div { grid-template-columns: 8.4em 1fr; }
+  /* The sentence is what the why and the flow already say. */
+  .sheet-card[data-overview] .sheet-sentence { display: none; }
+}
+.fn-more { font: 600 var(--fs-2) var(--mono); color: var(--accent-text); background: none; border: 1px dashed var(--accent-text); border-radius: 999px; padding: 0 10px; min-height: 22px; cursor: pointer; }
+@media (max-height: 800px) {
+  .fn-chip { min-height: 20px; padding: 0 8px; font-size: 12px; }
+  .sheet-fns { margin: 6px 0 8px; gap: 4px 6px; }
+}
+.sheet-card[data-overview].no-code .sheet-facts { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+.sheet-card[data-overview] .sheet-facts, .sheet-card.no-code .sheet-facts { align-items: start; }
+@media (max-height: 800px) {
+  .sheet-sentence { margin: 8px 0 10px; }
+  .sheet-facts { margin-bottom: 10px; }
+}
+.sheet-swap { align-self: flex-start; margin: 10px 0 0; font: 600 var(--fs-2) var(--font); color: var(--accent-text); background: none; border: 1px solid var(--accent-text); border-radius: 999px; padding: 3px 14px; cursor: pointer; }

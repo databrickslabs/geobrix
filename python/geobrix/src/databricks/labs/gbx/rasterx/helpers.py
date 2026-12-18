@@ -38,7 +38,7 @@ from pyspark.sql import functions as F
 from pyspark.sql import functions as f
 from pyspark.sql.types import BinaryType, DoubleType, StructField, StructType
 
-__all__ = [  # noqa: F822  (the last five load on first use)
+__all__ = [  # noqa: F822  (the last six load on first use)
     "retile_virtual",
     "bng_tessellate_virtual",
     "merge_by_key",
@@ -64,6 +64,7 @@ __all__ = [  # noqa: F822  (the last five load on first use)
     "mint_vrt",
     "tile_to_numpy",
     "rst_apply",
+    "tile_chain",
 ]
 
 _FIX_VIRTUAL = (
@@ -214,7 +215,7 @@ def _clip_in_bng(clip: bytes, clip_crs: Optional[str], src_crs):
     from databricks.labs.gbx._geom import parse_geom
     from databricks.labs.gbx.core.crs import crs_equal, resolve_source_crs
 
-    geom = parse_geom(bytes(clip))
+    geom = parse_geom(clip)
     crs = resolve_source_crs(shapely.get_srid(geom), crs=clip_crs) or src_crs
     if crs_equal(crs, _BNG):
         return geom
@@ -1589,6 +1590,7 @@ def rst_hillshade_grouped(
     z_factor: float = 1.0,
     xscale=None,
     yscale=None,
+    variant: str = "regular",
     *,
     tile_col: str = "tile",
     out_col: str = "tile",
@@ -1599,8 +1601,9 @@ def rst_hillshade_grouped(
     are routed through ``grouped_tile_map`` with ``view="pixels"``; source opens
     are amortized per partition.
 
-    *azimuth*, *altitude*, *z_factor*, *xscale*, and *yscale* are driver-side
-    constants.
+    *azimuth*, *altitude*, *z_factor*, *xscale*, *yscale*, and *variant*
+    (``'regular'`` or ``'multidirectional'``, as in ``gbx_rst_hillshade``) are
+    driver-side constants.
 
     Returns a new DataFrame with the same columns as *df* plus *out_col* (a
     V2_TILE_SCHEMA struct).
@@ -1617,6 +1620,7 @@ def rst_hillshade_grouped(
             "z_factor": float(z_factor),
             "xscale": None if xscale is None else float(xscale),
             "yscale": None if yscale is None else float(yscale),
+            "variant": variant,
         },
     )
 
@@ -1840,10 +1844,10 @@ def rst_h3_gridspec(
 
 
 def __getattr__(name: str):
-    """``tile_range``, ``prepare_cogs``, ``mint_vrt``, ``tile_to_numpy`` and ``rst_apply`` load on first use: their
-    modules need rasterio, and importing the helpers must not. Each is the one public path of its function (same
-    object, signature and docstring): the driver-side COG preparer, the transient VRT mosaic, and the two NumPy
-    escape hatches.
+    """``tile_range``, ``prepare_cogs``, ``mint_vrt``, ``tile_to_numpy``, ``rst_apply`` and ``tile_chain`` load on first
+    use: their modules need rasterio, and importing the helpers must not. Each is the one public path of its function
+    (same object, signature and docstring): the driver-side COG preparer, the transient VRT mosaic, the two NumPy
+    escape hatches, and the chain of light functions run in one Python call per batch.
     """
     if name == "tile_range":
         from databricks.labs.gbx.pyrx.core.tiling import tile_range
@@ -1865,4 +1869,8 @@ def __getattr__(name: str):
         from databricks.labs.gbx.pyrx.core.escape import rst_apply
 
         return rst_apply
+    if name == "tile_chain":
+        from databricks.labs.gbx.pyrx.tile_chain import tile_chain
+
+        return tile_chain
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

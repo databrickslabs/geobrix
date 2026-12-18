@@ -5,6 +5,7 @@ conftest.py's ContainerSandbox): nothing reaches a daemon, and the work a comman
 into the container (pytest, Maven) is recorded instead of run.
 """
 
+import base64
 import json
 import os
 import re
@@ -707,6 +708,52 @@ def test_a_run_that_selects_nothing_says_which_cases_are_skipped(sandbox):
     assert res.returncode == 5 and "--perf" not in hint and "--with-integration" not in hint
 
 
+def test_spatial_types_runs_the_spatial_types_marker_in_the_pyspark_42_venv(sandbox):
+    # --spatial-types: the connector venv (PySpark 4.2), the `spatial_types` marker ANDed with the default, its test dir
+    python, log = _fake_venv(sandbox, sandbox.root / ".venv-connectors")
+    argv = Path(str(log) + ".argv")
+
+    res = sandbox.run("gbx-test-pyrx.sh", "--spatial-types")
+
+    assert res.returncode == 0, res.output
+    workers, driver, args = _last_python_call(log)
+    assert Path(workers).resolve() == Path(driver).resolve() == python.resolve()
+    assert "-m pytest python/geobrix/test/spatial_types/" in args
+    assert _last_m(argv.read_text().splitlines()) == "((not integration) and (not perf)) and (spatial_types)"
+    assert sandbox.execs() == []  # the host run never reaches the container
+
+    # --markers narrows it further; --path replaces the default dir
+    sandbox.run("gbx-test-pyrx.sh", "--spatial-types", "--markers", "not delta", "--path", "python/geobrix/test/spatial_types/test_x.py")
+    words = argv.read_text().splitlines()
+    assert _last_m(words) == "((not integration) and (not perf)) and (spatial_types and (not delta))"
+    assert "python/geobrix/test/spatial_types/test_x.py" in words
+
+
+def test_spatial_types_prefers_the_spatial_venv_to_the_connector_venv(sandbox):
+    # .venv-spatial (gbx:venv:sync --spatial: the CI shard's lock, with the oracle tables' dependencies) wins when it exists
+    connectors, connectors_log = _fake_venv(sandbox, sandbox.root / ".venv-connectors")
+    spatial, spatial_log = _fake_venv(sandbox, sandbox.root / ".venv-spatial")
+
+    res = sandbox.run("gbx-test-pyrx.sh", "--spatial-types")
+
+    assert res.returncode == 0, res.output
+    workers, _driver, _args = _last_python_call(spatial_log)
+    assert Path(workers).resolve() == spatial.resolve()
+    assert not connectors_log.exists()  # the connector venv is the fallback only
+
+
+def test_spatial_types_refuses_a_venv_without_the_geometry_type_and_the_container(sandbox):
+    python, log = _fake_venv(sandbox, sandbox.root / ".venv-connectors")
+    python.write_text("#!/bin/sh\nexit 3\n")  # `import ... GeometryType` fails: PySpark 4.0
+    res = sandbox.run("gbx-test-pyrx.sh", "--spatial-types")
+    assert res.returncode == 2 and "PySpark 4.2" in res.output and "Fix:" in res.output
+    assert not log.exists()  # pytest never started
+
+    res = sandbox.run("gbx-test-pyrx.sh", "--spatial-types", "--docker")
+    assert res.returncode == 2 and "Fix: drop --docker" in res.output
+    assert sandbox.execs() == []
+
+
 def test_the_host_run_pins_utc_as_the_container_and_ci_do(sandbox):
     # The container and the CI runners are UTC; a developer's local zone makes the timestamp
     # tests (e.g. test/zarr/test_read.py) fail natively.
@@ -904,6 +951,35 @@ def test_venv_sync_creates_the_venv_when_it_is_missing(sandbox):
 
     calls = uv_log.read_text().splitlines()
     assert calls[0].startswith("venv ") and "--python 3.12" in calls[0], calls
+
+
+def test_venv_sync_spatial_installs_the_spatial_lock_into_the_spatial_venv(sandbox):
+    # --spatial: the `spatial types` CI shard's lock (the env6 lock with PySpark 4.2) in .venv-spatial, the check wanting 4.2
+    _fake_venv(sandbox, sandbox.root / ".venv-spatial")
+    uv_log = _fake_uv(sandbox)
+    _fake_lock(sandbox)
+    spatial = sandbox.root / "python" / "geobrix" / "requirements-light-env6-spatial-ci.txt"
+    spatial.write_text("pyspark==4.2.0 \\\n    --hash=sha256:bb\n")
+
+    res = sandbox.run("gbx-venv-sync.sh", "--spatial")
+
+    calls = uv_log.read_text().splitlines()
+    installs = [c for c in calls if c.startswith("pip install")]
+    assert f"-r {spatial}" in installs[0] and "--require-hashes" in installs[0], (calls, res.output)
+    assert str(sandbox.root / ".venv-spatial" / "bin" / "python") in installs[0]
+    # an explicit venv still wins over the default
+    other = sandbox.root / "other-venv"
+    _fake_venv(sandbox, other)
+    uv_log.unlink()
+    sandbox.run("gbx-venv-sync.sh", "--spatial", "--venv", str(other))
+    assert str(other / "bin" / "python") in uv_log.read_text().splitlines()[0]
+
+
+def test_venv_sync_spatial_refuses_the_container_match(sandbox):
+    uv_log = _fake_uv(sandbox)
+    res = sandbox.run("gbx-venv-sync.sh", "--spatial", "--match-container")
+    assert res.returncode == 2 and "Fix:" in res.output
+    assert not uv_log.exists()
 
 
 def test_venv_sync_refuses_to_run_without_the_lock(sandbox):
@@ -1232,9 +1308,32 @@ class _Files:
     def get_metadata(self, path):
         return type("M", (), {"content_length": self.size})()
 class WorkspaceClient:
-    def __init__(self, **kw):
+    def __init__(self, config=None, **kw):
+        log = os.environ.get("FAKE_CONFIG_LOG")
+        if log:
+            import json
+            open(log, "w").write(json.dumps(getattr(config, "kw", None)))
         self.files = _Files()
 """
+
+# `databricks.sdk.core`: the script builds a Config (with a short retry budget) and hands it to the client
+_SDK_CORE = """
+class Config:
+    def __init__(self, **kw):
+        self.kw = kw
+"""
+
+
+def _write_stub_sdk(stub, source):
+    """The package `databricks` with a stub `databricks.sdk` (`source`) and its `core.Config` under ``stub``."""
+    (stub / "databricks" / "sdk").mkdir(parents=True)
+    (stub / "databricks" / "__init__.py").write_text("")
+    (stub / "databricks" / "sdk" / "__init__.py").write_text(source)
+    (stub / "databricks" / "sdk" / "core.py").write_text(_SDK_CORE)
+
+
+# what the script gives the client: a short retry budget, so a failing probe of the host gives up instead of holding the stage
+_RETRY_BUDGET = {"profile": "p", "retry_timeout_seconds": 60}
 
 
 @pytest.mark.parametrize("log_args", [[], ["--log", "stage.log"]], ids=["no-log", "tee-log"])
@@ -1243,9 +1342,7 @@ def test_stage_wheel_exits_nonzero_when_the_upload_raises(sandbox, tmp_path, log
     # swallows it. The real script runs on a stub SDK whose upload raises; with and without the
     # `| tee` of --log the command's own status is the script's, never tee's.
     stub = tmp_path / "stub"
-    (stub / "databricks" / "sdk").mkdir(parents=True)
-    (stub / "databricks" / "__init__.py").write_text("")
-    (stub / "databricks" / "sdk" / "__init__.py").write_text(_FAILING_SDK)
+    _write_stub_sdk(stub, _FAILING_SDK)
     python, _ = _venv_python(sandbox, sdk=True)
     # A venv python that has the stub SDK. The command probes a venv with `-c` (version, SDK import); this one
     # answers those itself, so the run does not depend on the interpreter running pytest (a host python older
@@ -1269,9 +1366,11 @@ def test_stage_wheel_exits_nonzero_when_the_upload_raises(sandbox, tmp_path, log
     assert "NotFound: Volume" in res.output and "does not exist" in res.output, res.output
     assert "Done:" not in res.output
 
-    res = sandbox.run("gbx-data-stage-wheel.sh", *args)  # the same run with a working upload
+    config_log = tmp_path / "config.json"
+    res = sandbox.run("gbx-data-stage-wheel.sh", *args, FAKE_CONFIG_LOG=str(config_log))  # the same run with a working upload
 
     assert res.returncode == 0, res.output
+    assert json.loads(config_log.read_text()) == _RETRY_BUDGET, "the client is built on a Config with retry_timeout_seconds=60"
     assert "Done: /Volumes/main/default/geobrix_samples/geobrix-0.6.0+env6-py3-none-any.whl" in res.output
 
 
@@ -1282,9 +1381,7 @@ def test_stage_wheel_dest_stages_one_env_wheel_to_the_folder_and_refuses_the_res
     # exactly one --env and no --versioned, and says so with exit 2 before anything is uploaded. The
     # script runs on a stub SDK, so the launcher's interpreter choice is not part of this test.
     stub = tmp_path / "stub"
-    (stub / "databricks" / "sdk").mkdir(parents=True)
-    (stub / "databricks" / "__init__.py").write_text("")
-    (stub / "databricks" / "sdk" / "__init__.py").write_text(_FAILING_SDK)
+    _write_stub_sdk(stub, _FAILING_SDK)
     tests = tmp_path / "root" / "examples" / "tests"
     tests.mkdir(parents=True)
     for name in ("stage_wheel_to_volume.py", "_artifact_volume.py", "_cli.py", "_cluster_config.py"):
@@ -1307,8 +1404,11 @@ def test_stage_wheel_dest_stages_one_env_wheel_to_the_folder_and_refuses_the_res
         )
 
     dest = "/Volumes/c/s/v/uc-env6"
+    config_log = tmp_path / "config.json"
+    env["FAKE_CONFIG_LOG"] = str(config_log)
     res = stage("--env", "6", "--dest", dest)
     assert res.returncode == 0, res.stderr
+    assert json.loads(config_log.read_text()) == _RETRY_BUDGET
     assert f"Done: {dest}/geobrix-0.6.0+env6-py3-none-any.whl" in res.stdout
     for args in (
         ["--dest", dest],
@@ -1346,9 +1446,7 @@ _PRUNING_SDK = _FAILING_SDK.replace(
 
 def test_stage_wheel_dest_removes_the_other_wheels_only_after_the_upload_landed(tmp_path):
     stub = tmp_path / "stub"
-    (stub / "databricks" / "sdk").mkdir(parents=True)
-    (stub / "databricks" / "__init__.py").write_text("")
-    (stub / "databricks" / "sdk" / "__init__.py").write_text(_PRUNING_SDK)
+    _write_stub_sdk(stub, _PRUNING_SDK)
     tests = tmp_path / "root" / "examples" / "tests"
     tests.mkdir(parents=True)
     for name in ("stage_wheel_to_volume.py", "_artifact_volume.py", "_cli.py", "_cluster_config.py"):
@@ -1457,8 +1555,8 @@ def test_lint_path_scopes_the_run_to_the_files_named(sandbox):
     assert env["LINT_LAKEFLOW_PATHS"] == "sources\n"
     assert env["BLACK_FLAGS"] == "--check"
 
-    res, env = lint()  # no --path: the CI scopes, unchanged
-    assert env["LINT_PKG_PATHS"] == "src\ntest\n"
+    res, env = lint()  # no --path: the CI scopes, unchanged (the package plus the catalog-listing tools)
+    assert env["LINT_PKG_PATHS"] == "src\ntest\n../../scripts/sage\n"
     assert env["LINT_LAKEFLOW_PATHS"] == "sources\n"
 
     before = len(sandbox.execs())
@@ -2363,11 +2461,11 @@ def _extra(env, name):
         (ENV6, [], "6", [ENV6]),  # the bare env wheel: its core is the wheel's own Requires-Dist
         (ENV6, ["light_env6"], "6", "needs no light extra"),
         (ENV6.replace("env6", "env5"), ["models_gpu_env5"], "5", "--extra-deps 'torch==2.9.0,torchvision==0.24.0,segment-geospatial,opencv-python-headless==4.11.0.86'"),
-        ("/Volumes/c/s/v/geobrix-0.6.0-py3-none-any.whl", ["photogrammetry_gpu_env5"], "5", "--extra-deps 'pycolmap-cuda12==4.2.1'"),
-        ("/Volumes/c/s/v/geobrix-0.6.0-py3-none-any.whl", ["light_env6"], "6", "it requires geobrix==0.6.0+env6"),
+        ("/Volumes/c/s/v/geobrix-0.6.1-py3-none-any.whl", ["photogrammetry_gpu_env5"], "5", "--extra-deps 'pycolmap-cuda12==4.2.1'"),
+        ("/Volumes/c/s/v/geobrix-0.6.1-py3-none-any.whl", ["light_env6"], "6", "it requires geobrix==0.6.1+env6"),
         (ENV6, ["overture"], "6", "has no [overture]"),
         (ENV6, ["vizx"], "5", "Fix: pass --env-version 6"),
-        ("/Volumes/c/s/v/geobrix-0.6.0-py3-none-any.whl", ["vizx"], "6", None),  # the plain wheel: pyproject's [vizx]
+        ("/Volumes/c/s/v/geobrix-0.6.1-py3-none-any.whl", ["vizx"], "6", None),  # the plain wheel: pyproject's [vizx]
     ],
 )  # fmt: skip
 def test_the_serverless_runner_installs_an_env_wheel_with_its_own_extras(monkeypatch, wheel, extras, env_version, want):
@@ -2385,7 +2483,7 @@ def test_the_serverless_runner_installs_an_env_wheel_with_its_own_extras(monkeyp
     else:
         assert deps == want
     assert runner.wheel_env(runner.DEFAULT_WHEEL) == int(runner.DEFAULT_ENV_VERSION) == 6
-    assert runner._split_deps("rich, overturemaps>=1.0.2,<2") == ["rich", "overturemaps>=1.0.2,<2"]
+    assert runner._split_deps("rich, overturemaps>=2,<3") == ["rich", "overturemaps>=2,<3"]
     # Fail on revert: an option line of an offline install (--no-index, --find-links=DIR) is its own entry, not glued
     # to its neighbours (pip: "Invalid requirement: --no-index,--find-links=...").
     assert runner._split_deps("--no-index,--find-links=/V/x86_64,--find-links=/V/aarch64,geobrix @ file:///V/g.whl,h3==4.5.0") == [
@@ -2399,9 +2497,9 @@ def test_the_serverless_runner_installs_an_env_wheel_with_its_own_extras(monkeyp
         (ENV6, "Light-Env6", "needs no light extra"),
         (ENV6.replace("env6", "env5"), "models-gpu-env5", "a 0.5.x GPU extra, dropped in 0.6.0"),
         (ENV6.replace("env6", "env5"), "GPU.ENV5.ALL", "a 0.5.x GPU extra, dropped in 0.6.0"),
-        ("/Volumes/c/s/v/geobrix-0.6.0-py3-none-any.whl", "models-gpu-env5", "a 0.5.x GPU extra, dropped in 0.6.0"),
-        ("/Volumes/c/s/v/geobrix-0.6.0-py3-none-any.whl", "light-dbr19", "a 0.5.x name; it requires geobrix=="),
-        ("/Volumes/c/s/v/geobrix-0.6.0-py3-none-any.whl", "Light.Env6", "it requires geobrix==0.6.0+env6"),
+        ("/Volumes/c/s/v/geobrix-0.6.1-py3-none-any.whl", "models-gpu-env5", "a 0.5.x GPU extra, dropped in 0.6.0"),
+        ("/Volumes/c/s/v/geobrix-0.6.1-py3-none-any.whl", "light-dbr19", "a 0.5.x name; it requires geobrix=="),
+        ("/Volumes/c/s/v/geobrix-0.6.1-py3-none-any.whl", "Light.Env6", "it requires geobrix==0.6.1+env6"),
     ],
 )  # fmt: skip
 def test_the_serverless_runner_normalizes_extra_names_before_it_refuses_one(monkeypatch, wheel, extra, want):
@@ -2413,12 +2511,12 @@ def test_the_serverless_runner_normalizes_extra_names_before_it_refuses_one(monk
 def test_the_serverless_runner_finds_an_extra_under_any_spelling(monkeypatch):
     runner = _launcher("run_notebooks_serverless", monkeypatch)
     assert runner._build_dep_list(ENV6, ["STAC"], [], "6") == runner._build_dep_list(ENV6, ["stac"], [], "6")
-    plain = "/Volumes/c/s/v/geobrix-0.6.0-py3-none-any.whl"
+    plain = "/Volumes/c/s/v/geobrix-0.6.1-py3-none-any.whl"
     assert runner._build_dep_list(plain, ["Zarr-Env6"], [], "6") == runner._build_dep_list(plain, ["zarr_env6"], [], "6")
     assert runner._build_dep_list(plain, ["zarr-env6"], [], "6")[1:]  # it has packages: not "not found"
 
 
-@pytest.mark.parametrize("wheel", [ENV6, "/Volumes/c/s/v/geobrix-0.6.0-py3-none-any.whl"])
+@pytest.mark.parametrize("wheel", [ENV6, "/Volumes/c/s/v/geobrix-0.6.1-py3-none-any.whl"])
 def test_an_empty_extras_option_means_the_wheel_alone(monkeypatch, wheel):
     """--extras '' (the CSV is empty) must reach the job environment as the wheel and nothing else."""
     runner = _launcher("run_notebooks_serverless", monkeypatch)
@@ -2514,6 +2612,119 @@ def test_the_serverless_runner_submits_one_python_task_on_a_new_cluster_with_the
     ]  # fmt: skip
 
 
+def _series_tree(tmp_path):
+    """A series folder: a notebook, and lakeflow/land with modules, a data file, a cache, a hidden file and tests."""
+    series = tmp_path / "series"
+    land = series / "lakeflow" / "land"
+    (land / "__pycache__").mkdir(parents=True)
+    (land / "tests").mkdir()
+    (land / "sub").mkdir()
+    (series / "02_nb.ipynb").write_text('{"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}')
+    (land / "scenes.py").write_text("X = 1\n")
+    (land / "ledger.py").write_text("Y = 2\n")
+    (land / "sub" / "deep.py").write_text("Z = 3\n")
+    (land / "schema.json").write_text("{}")
+    (land / "__pycache__" / "scenes.cpython-312.pyc").write_bytes(b"\0")
+    (land / "tests" / "test_scenes.py").write_text("def test(): pass\n")
+    (land / ".hidden.py").write_text("H = 1\n")
+    return series
+
+
+def _fake_workspace(monkeypatch):
+    """A workspace client that records mkdirs/import_, with the SDK's ImportFormat stubbed (no SDK needed)."""
+    from enum import Enum
+    from types import SimpleNamespace
+
+    class ImportFormat(Enum):
+        AUTO = "AUTO"
+        JUPYTER = "JUPYTER"
+
+    for name in ("databricks.sdk", "databricks.sdk.service"):
+        monkeypatch.setitem(sys.modules, name, type(sys)(name))
+    ws_mod = type(sys)("databricks.sdk.service.workspace")
+    ws_mod.ImportFormat = ImportFormat
+    monkeypatch.setitem(sys.modules, "databricks.sdk.service.workspace", ws_mod)
+    calls = SimpleNamespace(dirs=[], imports={})
+    w = SimpleNamespace(workspace=SimpleNamespace(
+        mkdirs=lambda d: calls.dirs.append(d),
+        import_=lambda path, **kw: calls.imports.__setitem__(path, kw),
+    ))  # fmt: skip
+    return w, calls, ImportFormat
+
+
+def test_dep_dir_files_land_at_their_relative_path_as_files_and_skip_cache_hidden_and_tests(monkeypatch, tmp_path):
+    runner = _launcher("run_notebooks_serverless", monkeypatch)
+    series = _series_tree(tmp_path)
+    w, calls, fmt = _fake_workspace(monkeypatch)
+    recorded = []
+    monkeypatch.setattr(runner._workspace_sweep, "record", lambda w_, paths, scope: recorded.extend(paths))
+
+    files = runner._collect_dep_dirs([str(series / "lakeflow" / "land")], series)
+    runner._import_dep_files(w, files, "/Users/me@x.com/jobs/geobrix/serverless-run/L1/")
+
+    root = "/Users/me@x.com/jobs/geobrix/serverless-run/L1/lakeflow/land"
+    assert sorted(calls.imports) == [f"{root}/ledger.py", f"{root}/scenes.py", f"{root}/schema.json",
+                                     f"{root}/sub/deep.py"]  # fmt: skip
+    assert all(kw["format"] == fmt.AUTO and kw["overwrite"] for kw in calls.imports.values())  # files, not notebooks
+    assert base64.b64decode(calls.imports[f"{root}/scenes.py"]["content"]) == b"X = 1\n"
+    assert {root, f"{root}/sub"} <= set(calls.dirs)  # the parent folders are made
+    assert sorted(recorded) == sorted(calls.imports)  # recorded for gbx:workspace:sweep
+
+
+def test_dep_dir_files_are_not_recorded_with_keep_notebooks(monkeypatch, tmp_path):
+    runner = _launcher("run_notebooks_serverless", monkeypatch)
+    series = _series_tree(tmp_path)
+    w, calls, _ = _fake_workspace(monkeypatch)
+    recorded, forgotten = [], []
+    monkeypatch.setattr(runner._workspace_sweep, "record", lambda w_, paths, scope: recorded.extend(paths))
+    monkeypatch.setattr(runner._workspace_sweep, "forget", lambda w_, paths: forgotten.extend(paths))
+    monkeypatch.setattr(runner, "KEEP_NOTEBOOKS", True)
+
+    runner._import_dep_files(w, runner._collect_dep_dirs([str(series / "lakeflow" / "land")], series), "/ws")
+
+    assert recorded == [] and sorted(forgotten) == sorted(calls.imports) and calls.imports
+
+
+def test_a_dep_dir_outside_the_notebook_directory_is_refused_with_a_fix(monkeypatch, tmp_path):
+    runner = _launcher("run_notebooks_serverless", monkeypatch)
+    series = _series_tree(tmp_path)
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    (other / "m.py").write_text("A = 1\n")
+
+    with pytest.raises(ValueError, match=r"outside the notebooks' directory[\s\S]*Fix:"):
+        runner._collect_dep_dirs([str(other)], series)
+    with pytest.raises(ValueError, match=r"not a directory[\s\S]*Fix:"):
+        runner._collect_dep_dirs([str(series / "missing")], series)
+
+
+def test_a_dep_dir_python_source_notebook_is_refused_with_a_fix(monkeypatch, tmp_path):
+    runner = _launcher("run_notebooks_serverless", monkeypatch)
+    series = _series_tree(tmp_path)
+    (series / "lakeflow" / "land" / "nb.py").write_text("# Databricks notebook source\nprint(1)\n")
+
+    with pytest.raises(ValueError, match=r"source notebook[\s\S]*Fix:"):
+        runner._collect_dep_dirs([str(series / "lakeflow" / "land")], series)
+
+
+def test_the_launcher_refuses_a_dep_dir_outside_the_notebooks_before_any_workspace_call(
+    monkeypatch, tmp_path, capsys
+):
+    runner = _launcher("run_notebooks_serverless", monkeypatch)
+    series = _series_tree(tmp_path)
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    argv = ["--notebook", str(series / "02_nb.ipynb"), "--no-wheel", "--dep-dir", str(other)]
+
+    with pytest.raises(SystemExit) as exc:
+        _run_main_to_the_workspace_client(runner, monkeypatch, argv)
+    assert exc.value.code == 2
+    assert "Fix:" in capsys.readouterr().err
+    # inside the notebook directory the same launch gets as far as the workspace client
+    argv[-1] = str(series / "lakeflow" / "land")
+    assert _run_main_to_the_workspace_client(runner, monkeypatch, argv)
+
+
 def _run_main_to_the_workspace_client(runner, monkeypatch, argv):
     """Run the launcher's main() with a stub client: True when it got as far as the workspace client."""
 
@@ -2540,7 +2751,7 @@ def _run_main_to_the_workspace_client(runner, monkeypatch, argv):
         ("19.x-scala2.13", ENV6.replace("env6", "env5"), "takes the env6 wheel"),
         ("17.3.x-scala2.13", ENV6.replace("env6", "env5"), None),
         ("19.x-scala2.13", ENV6, None),
-        ("19.x-scala2.13", "/Volumes/c/s/v/geobrix-0.6.0-py3-none-any.whl", None),  # the plain wheel has no env
+        ("19.x-scala2.13", "/Volumes/c/s/v/geobrix-0.6.1-py3-none-any.whl", None),  # the plain wheel has no env
     ],
 )  # fmt: skip
 def test_the_serverless_python_task_checks_the_wheel_against_the_cluster_runtime(
@@ -2717,6 +2928,25 @@ def test_the_warehouse_runner_counts_the_rows_a_statement_returned(monkeypatch):
         assert info["rows"] == want
 
 
+def _fake_sdk(monkeypatch, files):
+    """A stub `databricks.sdk` (a `WorkspaceClient` that takes `config=` and a `core.Config` that keeps its keywords) in
+    ``sys.modules``. Returns the list of configs the clients were built with."""
+    built = []
+    core = type(sys)("databricks.sdk.core")
+    core.Config = type("Config", (), {"__init__": lambda self, **kw: setattr(self, "kw", kw)})
+    sdk = type(sys)("databricks.sdk")
+
+    def client(config=None, **kw):
+        built.append(config)
+        return type("W", (), {"files": files})()
+
+    sdk.WorkspaceClient = client
+    sdk.core = core
+    monkeypatch.setitem(sys.modules, "databricks.sdk", sdk)
+    monkeypatch.setitem(sys.modules, "databricks.sdk.core", core)
+    return built
+
+
 class _FakeFiles:
     def __init__(self, listing):
         self.calls, self.listing, self.sizes = [], listing, {}
@@ -2747,10 +2977,8 @@ class _FakeFiles:
 def test_stage_wheel_env_puts_each_env_wheel_on_the_bundle_volroot_by_its_own_name(tmp_path, monkeypatch, args):
     # The artifact Volume dir's plain wheel (another lane's) is never listed, pruned or overwritten.
     stage = _launcher("stage_wheel_to_volume", monkeypatch)
-    files = _FakeFiles(["geobrix-0.6.0-py3-none-any.whl"])
-    sdk = type(sys)("databricks.sdk")
-    sdk.WorkspaceClient = lambda **kw: type("W", (), {"files": files})()
-    monkeypatch.setitem(sys.modules, "databricks.sdk", sdk)
+    files = _FakeFiles(["geobrix-0.6.1-py3-none-any.whl"])
+    built = _fake_sdk(monkeypatch, files)
     project = tmp_path / "repo"
     for env in (5, 6):
         (project / "dist" / f"env{env}").mkdir(parents=True)
@@ -2764,6 +2992,7 @@ def test_stage_wheel_env_puts_each_env_wheel_on_the_bundle_volroot_by_its_own_na
     monkeypatch.setattr(sys, "argv", ["stage_wheel_to_volume.py", *args])
 
     assert stage.main() == 0
+    assert [c.kw for c in built] == [_RETRY_BUDGET], "one client, on a Config with retry_timeout_seconds=60"
     envs = (5, 6) if "both" in args else (6,)
     uploads = [c[1] for c in files.calls if c[0] == "upload"]
     assert uploads == [f"/Volumes/c/s/v/geobrix-0.6.0+env{e}-py3-none-any.whl" for e in envs]
@@ -2774,9 +3003,7 @@ def test_stage_wheel_env_puts_each_env_wheel_on_the_bundle_volroot_by_its_own_na
 def _stage_env_wheels(tmp_path, monkeypatch, files, args, short=()):
     """main() of stage_wheel_to_volume for ``args`` against a scratch project with both env wheels built."""
     stage = _launcher("stage_wheel_to_volume", monkeypatch)
-    sdk = type(sys)("databricks.sdk")
-    sdk.WorkspaceClient = lambda **kw: type("W", (), {"files": files})()
-    monkeypatch.setitem(sys.modules, "databricks.sdk", sdk)
+    built = _fake_sdk(monkeypatch, files)
     project = tmp_path / "repo"
     for env in (5, 6):
         (project / "dist" / f"env{env}").mkdir(parents=True)
@@ -2788,6 +3015,7 @@ def _stage_env_wheels(tmp_path, monkeypatch, files, args, short=()):
     monkeypatch.delenv("GBX_ARTIFACT_VOLUME", raising=False)
     monkeypatch.delenv("GBX_BUNDLE_SKIP_WHEEL_UPLOAD", raising=False)
     monkeypatch.setattr(sys, "argv", ["stage_wheel_to_volume.py", *args])
+    stage.built = built
     return stage
 
 
@@ -2795,7 +3023,7 @@ def test_stage_wheel_env_versioned_gives_each_env_its_own_folder_and_keeps_only_
     root = "/Volumes/c/s/v/geobrix/0.6.0"
     held = {  # what each folder holds before the stage
         f"{root}/env5": ["geobrix-0.5.2+env5-py3-none-any.whl", "geobrix-0.6.0+env5-py3-none-any.whl", "notes.txt"],
-        f"{root}/env6": ["geobrix-0.6.0-py3-none-any.whl", "geobrix-0.6.0+env6-py3-none-any.whl"],
+        f"{root}/env6": ["geobrix-0.6.1-py3-none-any.whl", "geobrix-0.6.0+env6-py3-none-any.whl"],
     }
     files = _FakeFiles([])
     real = files.list_directory_contents
@@ -2803,6 +3031,7 @@ def test_stage_wheel_env_versioned_gives_each_env_its_own_folder_and_keeps_only_
     stage = _stage_env_wheels(tmp_path, monkeypatch, files, ["--env", "both", "--versioned"])
 
     assert stage.main() == 0
+    assert [c.kw for c in stage.built] == [_RETRY_BUDGET], "the client is built on a Config with retry_timeout_seconds=60"
     calls = files.calls
     assert [c for c in calls if c[0] == "upload"] == [
         ("upload", f"{root}/env5/geobrix-0.6.0+env5-py3-none-any.whl"),
@@ -2812,7 +3041,7 @@ def test_stage_wheel_env_versioned_gives_each_env_its_own_folder_and_keeps_only_
     # every other wheel of a folder goes, this env's own is overwritten, notes.txt is no wheel
     assert [c for c in calls if c[0] == "delete"] == [
         ("delete", f"{root}/env5/geobrix-0.5.2+env5-py3-none-any.whl"),
-        ("delete", f"{root}/env6/geobrix-0.6.0-py3-none-any.whl"),
+        ("delete", f"{root}/env6/geobrix-0.6.1-py3-none-any.whl"),
     ]
     assert not [c for c in calls if c[1].rstrip("/") == "/Volumes/c/s/v"]  # the volroot itself is never touched
 
@@ -2839,9 +3068,9 @@ def test_the_plain_wheel_stage_prunes_only_other_plain_wheels(monkeypatch):
     # if GBX_ARTIFACT_VOLUME is the bundle volroot, a plain stage must not delete the env wheels staged there
     av = _launcher("_artifact_volume", monkeypatch)
     files = _FakeFiles(["geobrix-0.5.2-py3-none-any.whl", "geobrix-0.6.0+env5-py3-none-any.whl",
-                        "geobrix-0.6.0+env6-py3-none-any.whl", "geobrix-0.6.0-py3-none-any.whl", "other.txt"])  # fmt: skip
+                        "geobrix-0.6.0+env6-py3-none-any.whl", "geobrix-0.6.1-py3-none-any.whl", "other.txt"])  # fmt: skip
     w = type("W", (), {"files": files})()
-    removed = av.prune_stale(w, "/Volumes/c/s/v", "geobrix-", ".whl", "geobrix-0.6.0-py3-none-any.whl", exclude="+env")
+    removed = av.prune_stale(w, "/Volumes/c/s/v", "geobrix-", ".whl", "geobrix-0.6.1-py3-none-any.whl", exclude="+env")
     assert removed == ["/Volumes/c/s/v/geobrix-0.5.2-py3-none-any.whl"]
     text = (REPO_ROOT / "examples/tests/stage_wheel_to_volume.py").read_text()
     assert 'whl.name, exclude="+env")' in text  # the stage passes it
@@ -3362,6 +3591,62 @@ def test_no_wheel_installs_only_the_extra_deps_and_no_cluster_library(
     assert seen[0]["deps"][0] == runner.DEFAULT_WHEEL
 
 
+def _launch_cells(runner, monkeypatch, tmp_path, sources, *argv):
+    """Launch a notebook whose code cells hold ``sources``; return (exit code, the run_one calls)."""
+    nb = tmp_path / "nbp.ipynb"
+    nb.write_text(
+        json.dumps(
+            {
+                "cells": [
+                    {"cell_type": "code", "metadata": {}, "outputs": [], "source": src.splitlines(True)}
+                    for src in sources
+                ],
+                "metadata": {},
+                "nbformat": 4,
+                "nbformat_minor": 5,
+            }
+        )
+    )
+    seen = []
+    monkeypatch.setattr(runner, "run_one", lambda **kw: seen.append(kw) or True)
+    monkeypatch.setattr(sys, "argv", ["run_notebooks_serverless.py", "--notebook", str(nb), *argv])
+    return runner.main(), seen
+
+
+PIP_CELLS = [
+    '# the wheel\n%pip install --quiet "geobrix[vizx] @ https://example.com/geobrix-0.6.1+env6-py3-none-any.whl"',
+    '%pip install --quiet "overturemaps>=2,<3"',
+    "%pip install -r reqs.txt --index-url https://x/simple tqdm==4.66 rich",
+    "# %pip install commented-out",
+    "%restart_python",
+]
+
+
+def test_the_runner_installs_what_the_notebooks_own_pip_lines_name(runner, monkeypatch, tmp_path, capsys):
+    """The %pip cells are stripped, so `overturemaps` (a separate %pip line) was missing from the run and the
+    download quietly copied whole part files. The runner now reads the notebook's own %pip requirements."""
+    code, seen = _launch_cells(runner, monkeypatch, tmp_path, PIP_CELLS)
+    assert code == 0
+    deps = seen[0]["deps"]
+    assert deps[0] == runner.DEFAULT_WHEEL
+    assert deps[-3:] == ["overturemaps>=2,<3", "tqdm==4.66", "rich"]
+    assert not any("geobrix" in d for d in deps[1:]) and "reqs.txt" not in deps
+    assert "commented-out" not in deps and "--index-url" not in deps and "https://x/simple" not in deps
+    assert "Notebook %pip deps: overturemaps>=2,<3, tqdm==4.66, rich" in capsys.readouterr().out
+
+
+def test_a_pip_requirement_is_added_once_and_no_pip_deps_skips_them(runner, monkeypatch, tmp_path):
+    code, seen = _launch_cells(runner, monkeypatch, tmp_path, PIP_CELLS, "--extra-deps", "overturemaps>=2,<3")
+    assert seen[0]["deps"].count("overturemaps>=2,<3") == 1
+    code, seen = _launch_cells(runner, monkeypatch, tmp_path, PIP_CELLS, "--no-pip-deps")
+    assert "overturemaps>=2,<3" not in seen[0]["deps"] and "tqdm==4.66" not in seen[0]["deps"]
+
+
+def test_a_classic_cluster_keeps_its_pip_cells_and_gets_no_added_requirements(runner, monkeypatch, tmp_path):
+    code, seen = _launch_cells(runner, monkeypatch, tmp_path, PIP_CELLS, "--new-cluster", "19.x-scala2.13")
+    assert code == 0 and "overturemaps>=2,<3" not in seen[0]["deps"]
+
+
 def test_no_wheel_and_wheel_are_exclusive(runner, monkeypatch, tmp_path, capsys):
     with pytest.raises(SystemExit) as exc:
         _launch(runner, monkeypatch, tmp_path, "--no-wheel", "--wheel", ENV6)
@@ -3589,3 +3874,29 @@ def test_function_info_imports_the_checkouts_source_in_a_new_container(sandbox):
     assert len(gen) == 1, res.output
     assert "PYTHONPATH=python/geobrix/src" in gen[0]
     assert gen[0].index("PYTHONPATH=") < gen[0].index("python3 scripts/manifest/gen_surfaces.py")
+
+
+def test_the_serverless_runner_passes_param_values_to_the_notebook_task_as_widgets(monkeypatch):
+    import pathlib
+    import types
+    from types import SimpleNamespace
+
+    runner = _launcher("run_notebooks_serverless", monkeypatch)
+
+    class Stop(Exception):
+        pass
+
+    jobs_mod = types.ModuleType("databricks.sdk.service.jobs")
+    jobs_mod.SubmitTask = jobs_mod.NotebookTask = lambda **kw: SimpleNamespace(**kw)
+    service = types.ModuleType("databricks.sdk.service")
+    service.jobs, service.compute = jobs_mod, types.ModuleType("databricks.sdk.service.compute")
+    for name, mod in (("databricks.sdk", types.ModuleType("databricks.sdk")), ("databricks.sdk.service", service), ("databricks.sdk.service.jobs", jobs_mod)):
+        monkeypatch.setitem(sys.modules, name, mod)
+    monkeypatch.setattr(runner, "_import_notebook", lambda *a, **k: "/ws/nb")
+    sent = {}
+    monkeypatch.setattr(runner, "submit_once", lambda w, **kw: sent.update(kw) or SimpleNamespace(run_id=5))
+    w = SimpleNamespace(jobs=SimpleNamespace(get_run=lambda *a, **k: (_ for _ in ()).throw(Stop())))
+    for params, want in (({"catalog": "c1", "schema": "s1"}, {"catalog": "c1", "schema": "s1"}), (None, None)):
+        with pytest.raises(Stop):
+            runner.run_one(w, pathlib.Path("nb.ipynb"), "/ws", [], "6", 1, False, params=params, existing_cluster_id="0101-x")
+        assert sent["tasks"][0].notebook_task.base_parameters == want

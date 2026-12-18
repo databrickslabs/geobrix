@@ -54,7 +54,17 @@ sys.path.insert(0, str(REPO_ROOT / "python" / "geobrix" / "src"))  # databricks.
 import check_uc_integration_evidence as gate  # noqa: E402
 from _cluster_config import cluster_config_file  # noqa: E402
 from _job_submit import jobs_root  # noqa: E402
-from _uc_warehouse import apply_gate_target, catalog_problem, gate_warehouse, publish_evidence, target_line, warehouse_problem  # noqa: E402
+from _uc_warehouse import (  # noqa: E402
+    FILE_CAST_REFUSED_FROM,
+    apply_gate_target,
+    catalog_problem,
+    dbsql_version_at_least,
+    gate_warehouse,
+    publish_evidence,
+    target_line,
+    warehouse_dbsql_version,
+    warehouse_problem,
+)
 import uc_sources_hash  # noqa: E402
 
 CMD = REPO_ROOT / "scripts" / "commands"
@@ -213,6 +223,12 @@ def decide(slice_: dict, examples: dict) -> str:
         and examples["total"] > 0
         else "fail"
     )
+
+
+def wheel_folder(name: str) -> str:
+    """The folder name of a kept install's wheel: its version and env tag (`geobrix-0.6.1+env6-...whl` -> `0.6.1-env6`)."""
+    m = re.match(r"geobrix-([^-]+)-py3", name)
+    return (m.group(1) if m else Path(name).stem).replace("+", "-")
 
 
 def wheel_info(wheel: Path) -> dict:
@@ -577,7 +593,7 @@ def parse_args(argv=None):
     p.add_argument("--judge-uc", metavar="FILE", default=None, help=argparse.SUPPRESS)  # internal: judge these results (run in the dev container, where osgeo exists)
     p.add_argument("--judge-out", metavar="FILE", default=None, help=argparse.SUPPRESS)
     p.add_argument("--emit-slice", metavar="FILE", default=None, help=argparse.SUPPRESS)  # internal: write the slice statements as JSON and exit (run in the dev container, where osgeo exists)
-    p.add_argument("--install-into", metavar="SCHEMA", default=None, help="install the functions and procedures into SCHEMA and keep them: stage into <volroot>/uc-install/SCHEMA/, install, probe; no warehouse step, no evidence")
+    p.add_argument("--install-into", metavar="SCHEMA", default=None, help="install the functions and procedures into SCHEMA and keep them: stage into <volroot>/uc-install/SCHEMA/<wheel version>/, install, probe; no warehouse step, no evidence")
     p.add_argument("--dry-run", action="store_true", help="print the plan (the slice and example counts); no workspace call, no build")
     a = p.parse_args(argv)
     try:
@@ -603,6 +619,7 @@ class Gate:
         self.run_dir = OUT_DIR / self.sha12
         self.warehouse = args.warehouse_id or warehouse_from_config(profile=args.profile or "")
         self.w = None
+        self.dbsql_version: Optional[str] = None  # the warehouse's Databricks SQL version, read once before the run
         self.run_ids: List[str] = []
         self.ev: dict = {}
         self.created = {"folder": False, "schema": False, "ws": False}
@@ -640,7 +657,7 @@ class Gate:
             say(f"reuse {dist[-1].name}: {'yes' if ok else 'no'}, {why}")
             if ok:
                 return dist[-1]
-        jar = REPO_ROOT / "target" / "geobrix-0.6.0-jar-with-dependencies.jar"
+        jar = REPO_ROOT / "target" / "geobrix-0.6.1-jar-with-dependencies.jar"
         if jar_stale(jar):
             say("building the JAR (target/ is missing or older than the Scala sources)")
             rc, out = run_cmd(["bash", str(CMD / "gbx-data-stage-jar.sh")], self.run_dir / "build-jar.log", "JAR build", env={"GBX_BUNDLE_SKIP_JAR_UPLOAD": "1"})
@@ -925,7 +942,7 @@ def parted_evidence(state: dict, sl: dict, ex: dict, base: dict, tables) -> dict
     done, n = state["done"], state["parts"]
     return {
         **base, "started": min(r["started"] for r in done.values()), "parts": n, "install_head_sha": state["head_sha"],
-        "part_runs": {i: {k: done[i].get(k) for k in ("started", "finished", "warehouse_id", "head_sha")} for i in sorted(done, key=int)},
+        "part_runs": {i: {k: done[i].get(k) for k in ("started", "finished", "warehouse_id", "dbsql_version", "head_sha")} for i in sorted(done, key=int)},
         "wheel": state["install"]["wheel"], "job_run_ids": list(state["install"]["job_run_ids"]),
         "slice": {**sl, "scope": base["scope"], "tables": list(tables)},
         "examples": {"statements_ok": ex["statements_ok"], "total": ex["total"], "failed": ex["failures"][:40], "harness_errors": ex.get("harness_errors", 0)},
@@ -973,6 +990,7 @@ def republish(a, sha12: str) -> int:
                       "pass the profile of that run, or --warehouse-id as recorded")
     sl, ex = merge_parts(done, state.get("expected", []), n)
     base = {"head_sha": uc_sources_hash.head_sha(REPO_ROOT), "sources_hash": src, "profile": a.profile, "warehouse_id": a.warehouse_id,
+            "dbsql_version": next((r["dbsql_version"] for r in done.values() if r.get("dbsql_version")), None),
             "catalog": a.catalog, "schema": state["schema"], "volume_dir": state["volume_dir"], "scope": a.scope,
             "deps": state.get("deps", "pypi"), "finished": state.get("merged") or max(r["finished"] for r in done.values())}
     ev = parted_evidence(state, sl, ex, base, slice_tables(a.scope))
@@ -1018,7 +1036,7 @@ def run_parted(g: "Gate", a, tables, known: Dict[str, str]) -> int:
         state = {"head_sha": g.head, "sources_hash": src, "scope": a.scope, "parts": n, "catalog": a.catalog,
                  "schema": g.schema, "volume_dir": g.folder, "deps": a.deps, "done": {}}
     say(f"part {part}/{n} of a gated {a.scope} run; its record is {path}")
-    rec: dict = {"started": now(), "warehouse_id": g.warehouse, "head_sha": g.head}
+    rec: dict = {"started": now(), "warehouse_id": g.warehouse, "dbsql_version": g.dbsql_version, "head_sha": g.head}
     try:
         inst = state.get("install")
         if inst and not g.schema_exists():
@@ -1058,7 +1076,7 @@ def run_parted(g: "Gate", a, tables, known: Dict[str, str]) -> int:
             f"The schema stays until then (drop an abandoned run with --drop-parts {g.sha12})")
         return 0 if ok else 1
     sl, ex = merge_parts(state["done"], state.get("expected", []), n)
-    base = {"head_sha": g.head, "sources_hash": src, "profile": a.profile, "warehouse_id": g.warehouse, "catalog": a.catalog,
+    base = {"head_sha": g.head, "sources_hash": src, "profile": a.profile, "warehouse_id": g.warehouse, "dbsql_version": g.dbsql_version, "catalog": a.catalog,
             "schema": g.schema, "volume_dir": g.folder, "scope": a.scope, "deps": a.deps, "finished": now()}
     g.ev = parted_evidence(state, sl, ex, base, tables)
     g.write_evidence()
@@ -1123,7 +1141,7 @@ def install_into(g: "Gate", a) -> int:
         return 2
     say(f"install into {a.catalog}.{g.schema} from the Volume folder {g.folder}; the schema and the folder stay")
     if a.dry_run:
-        print(f"dry run: install into {a.catalog}.{g.schema}, staging folder {g.folder}; no workspace call")
+        print(f"dry run: install into {a.catalog}.{g.schema}, staging folder {g.folder}/<wheel version>; no workspace call")
         return 0
     problem = catalog_problem(g.client(), a.catalog, CONFIG, a.profile)
     if problem:
@@ -1132,6 +1150,10 @@ def install_into(g: "Gate", a) -> int:
     try:
         wheel = g.step_wheel()
         info = wheel_info(wheel)
+        # One folder per wheel version under the schema's folder: the installed functions read their wheel from it at
+        # every call, so a new version must not share (or empty) the folder the running install still reads.
+        g.folder = f"{g.folder}/{wheel_folder(info['name'])}"
+        g.vol = g.folder
         g.step_install(g.step_stage(wheel, info))
     except StepFailed as exc:
         print(f"FAILED: {exc}", file=sys.stderr)
@@ -1245,8 +1267,8 @@ def main(argv=None) -> int:
     started = now()
     g.ev = {
         "head_sha": g.head, "sources_hash": uc_sources_hash.sources_hash(REPO_ROOT), "started": started, "profile": a.profile,
-        "warehouse_id": g.warehouse, "catalog": a.catalog, "schema": g.schema, "volume_dir": g.folder, "result": "fail",
-        "scope": a.scope, "deps": a.deps,
+        "warehouse_id": g.warehouse, "dbsql_version": None, "catalog": a.catalog, "schema": g.schema, "volume_dir": g.folder,
+        "result": "fail", "scope": a.scope, "deps": a.deps,
     }
     if a.against:
         g.ev["adhoc"] = True  # not evidence: the installed code may not match HEAD
@@ -1258,6 +1280,13 @@ def main(argv=None) -> int:
     if problem:
         print(f"refused: {problem}", file=sys.stderr)
         return 1
+    g.dbsql_version = g.ev["dbsql_version"] = warehouse_dbsql_version(g.client(), g.warehouse)
+    say(f"warehouse {g.warehouse}: Databricks SQL version {g.dbsql_version or 'unknown'}")
+    if not dbsql_version_at_least(g.dbsql_version, FILE_CAST_REFUSED_FROM):
+        say(
+            f"NOTE: this warehouse is not known to be on Databricks SQL {FILE_CAST_REFUSED_FROM} or later. The canary row "
+            "uc_fromfile_external_file_canary and the refusal rows of gbx_rst_fromfile expect FILE_ACCESS_IN_CATALOG_OBJECT and fail here"
+        )
     if a.run_part and not a.against:
         return run_parted(g, a, tables, known)
     sl = ex = None

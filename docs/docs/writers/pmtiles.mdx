@@ -14,6 +14,8 @@ Package a tile pyramid (`(z, x, y, bytes)`) into [PMTiles](https://docs.protomap
 archives with the `pmtiles_gbx` writer (pure-Python, Serverless-safe, distributed
 spatial sharding; see the [benchmark](../api/benchmarking#tiled-output-pmtiles-writer)).
 
+To keep the tiles in a Delta table, or to turn an archive into one, see [Tile tables](./tile-tables). To package a DEM as terrain tiles for a map client, see [Terrain tiles](./terrain-tiles).
+
 :::tip No JAR needed
 The `*_gbx` writers need **no JAR** and run on every compute, Serverless and standard
 (shared) clusters included. See the [Benchmarking](../api/benchmarking) page for timings and
@@ -72,6 +74,15 @@ tiles = (
 tiles.write.format("pmtiles_gbx").mode("overwrite").save("/Volumes/cat/sch/vol/out")
 ```
 
+### Rows that share a tile {#duplicate-tiles}
+
+[`gbx_st_asmvt_pyramid`](../api/vectorx-functions#st_asmvt_pyramid) emits one row per feature and tile, so a vector pyramid has many rows per `(z, x, y)`. Write them as they are. The writer merges them into one tile.
+
+- **Vector (MVT) rows** are merged: the features of each layer are combined, and every feature keeps its attributes. Gzipped tiles are merged too, and written gzipped.
+- **A row that is not a valid MVT** stops the write with a `Fix:`. It names `gbx_pmtiles_agg` as the way to merge first.
+- **Each Spark partition folds its own rows of a tile first,** so the driver indexes tiles, not rows. To leave nothing to merge on the driver, repartition by tile before the write: `tiles.repartition(n, "z", "x", "y")`. Many small input partitions each write scratch files, so repartition by tile before the write also keeps the write fast.
+- **Raster rows** cannot be combined. The writer keeps the first row of a tile and ignores the others.
+
 **Output:** by default, spatially-sharded `.pmtiles` archives plus a catalog under the target directory; with `shardZoom=0`, a single `.pmtiles` archive file.
 
 ## Options
@@ -86,6 +97,7 @@ The writer is write-only and requires `.mode("overwrite")` — a finalized archi
 | `tileType` | _auto-detect_ | Override the PMTile `tile_type`: `png`, `jpeg`/`jpg`, `webp`, `avif`, or `mvt`. |
 | `tileCompression` | `"none"` | PMTile `tile_compression` advertised in the header: `none`, `gzip`, `brotli`, or `zstd`. Tile bytes pass through unchanged. |
 | `metadata` | `"{}"` | JSON metadata string written into the PMTile header (e.g. `'{"name":"my_tileset","attribution":"..."}'`). |
+| `bounds` | _auto_ | `[west, south, east, north]` in degrees (a JSON list) for the header, in place of the box that frames every tile no finer tile covers. Single-archive mode only (`shardZoom=0`); a sharded write refuses it. |
 | `fileName` | _(none)_ | Name the output unit explicitly. When set, `.save(path)` treats `path` as the **parent directory** (created if missing). In single-archive mode (`shardZoom=0`): output = `path/<fileName>.pmtiles` (extension auto-completed). In sharded mode (default): output directory = `path/<fileName>` (no extension appended). See [Output naming](#output-naming). |
 
 <CodeFromTest code={pmtilesEx} language="python" functionName="OPTIONS_NOTE"

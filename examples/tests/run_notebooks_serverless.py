@@ -37,6 +37,7 @@ import re
 import sys
 import time
 import tomllib
+import uuid
 from dataclasses import dataclass
 from typing import Optional
 
@@ -159,7 +160,7 @@ def _env_extras_deps(env: int, extras: list[str]) -> list[str]:
         if _canon_extra(extra) not in by_key:
             raise SystemExit(
                 f"--extras {extra}: the env{env} wheel has no [{extra}] (its extras: {', '.join(have)}). "
-                "Fix: pass its packages with --extra-deps (e.g. --extra-deps 'overturemaps>=1.0.2,<2')"
+                "Fix: pass its packages with --extra-deps (e.g. --extra-deps 'overturemaps>=2,<3')"
             )
         for line in (envdir / f"extra-{by_key[_canon_extra(extra)]}.txt").read_text().splitlines():
             req = line.split("#", 1)[0].strip()
@@ -230,6 +231,63 @@ def _load_extras_deps(extras: list[str]) -> list[str]:
     for extra in extras:
         _visit(extra)
     return result
+
+
+# ---------------------------------------------------------------------------
+# A notebook's own %pip requirements
+
+# `%pip install` options that take a value: the value is not a requirement.
+_PIP_VALUE_OPTIONS = {
+    "-r", "--requirement", "-c", "--constraint", "-e", "--editable", "-i", "--index-url",
+    "--extra-index-url", "-f", "--find-links", "--target", "-t", "--prefix", "--root",
+}  # fmt: skip
+
+
+def _notebook_pip_requirements(nb_bytes: bytes) -> list[str]:
+    """The requirements a notebook's own ``%pip install`` lines name, except GeoBrix.
+
+    The runner strips ``%pip`` cells (they fail in a Serverless job), so what they installed must come
+    through the environment spec. The GeoBrix wheel is the runner's own ``--wheel``, so any requirement
+    that names it is left out, and so is every pip option. Commented lines name nothing.
+    """
+    import shlex
+
+    out: list[str] = []
+    for cell in json.loads(nb_bytes).get("cells", []):
+        if cell.get("cell_type") != "code":
+            continue
+        source = cell.get("source", [])
+        for line in (source if isinstance(source, list) else source.splitlines()):
+            line = line.strip()
+            if not line.startswith("%pip"):
+                continue
+            try:
+                tokens = shlex.split(line[len("%pip"):], comments=True)
+            except ValueError:
+                continue
+            if not tokens or tokens[0] != "install":
+                continue
+            skip = False
+            for tok in tokens[1:]:
+                if skip:
+                    skip = False
+                elif tok in _PIP_VALUE_OPTIONS:
+                    skip = True
+                elif not tok.startswith("-") and "geobrix" not in tok.lower() and tok not in out:
+                    out.append(tok)
+    return out
+
+
+def _add_notebook_pip_deps(deps: list[str], notebooks: list[pathlib.Path]) -> list[str]:
+    """``deps`` plus the requirements of the notebooks' own ``%pip`` lines, each once; one line says so."""
+    found: list[str] = []
+    for nb in notebooks:
+        for req in _notebook_pip_requirements(pathlib.Path(nb).read_bytes()):
+            if req not in deps and req not in found:
+                found.append(req)
+    if found:
+        print(f"Notebook %pip deps: {', '.join(found)} (read from the notebooks' own %pip lines; --no-pip-deps skips them)", flush=True)
+    return [*deps, *found]
 
 
 # ---------------------------------------------------------------------------
@@ -398,7 +456,30 @@ def _repoint_pip_wheel(nb_bytes: bytes, wheel: str) -> bytes:
     return json.dumps(nb).encode()
 
 
-def _inject_override_cell(nb_bytes: bytes, assignments: list[str]) -> bytes:
+def _cell_text(cell) -> str:
+    """A cell's source as one string (``_cell_source`` returns its lines)."""
+    src = cell.get("source", "")
+    return src if isinstance(src, str) else "".join(src)
+
+
+def _assign_pattern(names) -> "re.Pattern":
+    """Top-level ``NAME = ...`` (not ``==``) for any of `names`."""
+    return re.compile(rf"^(?:{'|'.join(re.escape(n) for n in names)})\s*=(?!=)", re.M)
+
+
+def _assigned_names(nb_bytes: bytes, names) -> set:
+    """The `names` that some code cell of the notebook assigns at top level."""
+    cells = json.loads(nb_bytes).get("cells", [])
+    code = [_cell_text(c) for c in cells if c.get("cell_type") == "code"]
+    return {n for n in names if any(_assign_pattern([n]).search(src) for src in code)}
+
+
+def _reads_outside_value(name: str, src: str) -> bool:
+    """True when `src` assigns `name` as ``NAME = globals().get("NAME", <default>)``: a name the notebook takes from outside."""
+    return bool(re.search(rf"^{re.escape(name)}\s*=\s*globals\(\)\s*\.get\(\s*[\"']{re.escape(name)}[\"']", src, re.M))
+
+
+def _inject_override_cell(nb_bytes: bytes, assignments: list[str], only_assigned: bool = False) -> bytes:
     """Inject a code cell of Python assignments so validation runs force compute.
 
     Example series notebooks skip the expensive compute steps when their output
@@ -408,46 +489,66 @@ def _inject_override_cell(nb_bytes: bytes, assignments: list[str]) -> bytes:
     cell (e.g. ``FORCE_REBUILD=True``) into the UPLOADED copy only — the
     committed notebook keeps its safe defaults.
 
-    Placement: immediately AFTER the later of (a) the last code cell that assigns
-    one of the target names at top level (``NAME = ...``) and (b) the last ``%run``
-    cell (the shared config include), so neither can re-assign the name after the
-    override. With neither present, after the first code cell, else prepended.
+    Placement, name by name:
+
+    * A name that some cell reads as ``NAME = globals().get("NAME", <default>)`` takes an outside value by
+      design, and the same cell often derives other names from it. Its override goes BEFORE the FIRST such cell,
+      so the cell and everything after it see the value. This holds even when a plain assignment of the name
+      comes later: that assignment then replaces the override, as it would replace any value.
+    * Any other name goes immediately AFTER the later of (a) the last code cell that assigns it at top level
+      (``NAME = ...``) and (b) the last ``%run`` cell (the shared config include), so neither can re-assign the
+      name after the override. With neither present, after the first code cell, else prepended.
+
+    ``only_assigned`` is for a ``--dep-notebook`` copy (a config a series ``%run``s): it takes only the
+    assignments whose name the notebook assigns, puts a plain one right after the last cell that assigns it
+    (the ``globals().get`` form goes before its cell, as above), and leaves the notebook unchanged when it
+    assigns none.
     """
     if not assignments:
         return nb_bytes
     nb = json.loads(nb_bytes)
     cells = nb.get("cells", [])
+    _src = _cell_text
 
-    def _src(cell):
-        s = cell.get("source", "")
-        return s if isinstance(s, str) else "".join(s)
-
-    names = "|".join(re.escape(a.split("=", 1)[0].strip()) for a in assignments)
-    assigns = re.compile(rf"^(?:{names})\s*=(?!=)", re.M)
+    if only_assigned:
+        mine = _assigned_names(nb_bytes, [a.split("=", 1)[0].strip() for a in assignments])
+        assignments = [a for a in assignments if a.split("=", 1)[0].strip() in mine]
+        if not assignments:
+            return nb_bytes
     code = [i for i, c in enumerate(cells) if c.get("cell_type") == "code"]
-    last_assign = max((i for i in code if assigns.search(_src(cells[i]))), default=-1)
     last_run = max((i for i in code if re.search(r"^\s*%run", _src(cells[i]), re.M)), default=-1)
-    # After whichever comes last, so neither the notebook's own assignment nor a later
-    # %run config include can re-assign the name after the override.
-    insert_after = max(last_assign, last_run)
-    if insert_after < 0:
-        insert_after = code[0] if code else -1
 
-    body = ["# --- validation override (injected by runner; NOT in the committed notebook) ---\n"]
-    body += [f"{a}\n" for a in assignments]
-    override = {
-        "cell_type": "code",
-        "execution_count": 0,
-        "metadata": {},
-        "outputs": [],
-        "source": body,
-    }
-    cells.insert(insert_after + 1, override)
+    before, after = [], []  # (assignment, the cell to place it by)
+    for a in assignments:
+        name = a.split("=", 1)[0].strip()
+        assigning = [i for i in code if _assign_pattern([name]).search(_src(cells[i]))]
+        reads = [i for i in assigning if _reads_outside_value(name, _src(cells[i]))]
+        if reads:  # the first such cell: it takes the outside value, and names derived from it need the override first
+            before.append((a, reads[0]))
+        else:
+            after.append((a, max(assigning, default=-1)))
+
+    placed = []  # (index to insert at, assignments, label)
+    if before:
+        at = min(last for _, last in before)
+        placed.append((at, [a for a, _ in before], f"before cell {at}"))
+    if after:
+        last_assign = max(last for _, last in after)
+        if only_assigned:
+            insert_after = last_assign
+        else:
+            # After whichever comes last, so neither the notebook's own assignment nor a later
+            # %run config include can re-assign the name after the override.
+            insert_after = max(last_assign, last_run)
+            if insert_after < 0:
+                insert_after = code[0] if code else -1
+        placed.append((insert_after + 1, [a for a, _ in after], f"after cell {insert_after}"))
+    for at, group, label in sorted(placed, key=lambda t: -t[0]):  # the later position first, so the earlier one stays valid
+        body = ["# --- validation override (injected by runner; NOT in the committed notebook) ---\n"]
+        body += [f"{a}\n" for a in group]
+        cells.insert(at, {"cell_type": "code", "execution_count": 0, "metadata": {}, "outputs": [], "source": body})
+        print(f"    injected override cell {label}: {', '.join(group)}", flush=True)
     nb["cells"] = cells
-    print(
-        f"    injected override cell after cell {insert_after}: {', '.join(assignments)}",
-        flush=True,
-    )
     return json.dumps(nb).encode()
 
 
@@ -563,6 +664,18 @@ def _select_piece(nb_bytes: bytes, cells: str, prelude: Optional[str],
     return json.dumps(out).encode()
 
 
+def default_ws_dir(me: str, launch_id: str | None = None) -> str:
+    """The workspace folder one launch imports its notebooks into: ``serverless-run/<launch id>``.
+
+    A task reads its notebook from the workspace path when it STARTS, and an import overwrites a path. Launches that
+    shared one folder replaced each other's same-named notebooks (and ``--dep-notebook`` copies, with their own
+    ``--set-var`` values) before the earlier run began, so that run executed, and its export showed, the later
+    launch's notebook. A folder per launch keeps the notebook and its ``%run`` dependency together and apart from
+    every other launch. A ``--ws-dir`` the caller passes is used as given."""
+    launch_id = launch_id or f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+    return f"{jobs_root(me)}/serverless-run/{launch_id}"
+
+
 def _import_notebook(
     w,
     local_path: pathlib.Path,
@@ -574,7 +687,8 @@ def _import_notebook(
     prelude: Optional[str] = None,
 ) -> str:
     """Import a local .ipynb to the workspace; return the workspace path (`guard=False` for a %run dependency).
-    `cells` uploads only that piece (``A:B``) and its prelude."""
+    `cells` uploads only that piece (``A:B``) and its prelude. A dependency takes `set_vars` only where it assigns
+    the name; the submitted notebook takes all of them."""
     from databricks.sdk.service.workspace import ImportFormat
 
     nb_bytes = local_path.read_bytes()
@@ -598,7 +712,11 @@ def _import_notebook(
         report_only = WHEEL_GUARD["report_only_without_pip"] and not strip_pip and not _notebook_wheel(nb_bytes)
         nb_bytes = _inject_guard_cell(nb_bytes, None if report_only else guard_wheel)
     if set_vars:
-        nb_bytes = _inject_override_cell(nb_bytes, set_vars)
+        injected = _inject_override_cell(nb_bytes, set_vars, only_assigned=not guard)
+        if not guard and injected == nb_bytes:
+            print(f"    override not injected: {local_path.name} assigns none of "
+                  f"{', '.join(v.split('=', 1)[0].strip() for v in set_vars)}", flush=True)
+        nb_bytes = injected
 
     stem = local_path.stem  # filename without .ipynb
     ws_path = f"{ws_dir.rstrip('/')}/{stem}"
@@ -640,6 +758,14 @@ def _accelerator_type(value: str):
 # Notebooks whose run succeeded but whose output harvest failed (reported at the end of the launch).
 HARVEST_FAILURES: list[str] = []
 
+# --run-name: a label added to each job run's name, so runs of one notebook can be told apart in the Jobs UI.
+RUN_LABEL: str | None = None
+
+
+def job_run_name(kind: str, task_key: str) -> str:
+    """The job run's name: ``gbx-<kind>:<task_key>``, then ``[<--run-name>]`` when one was given."""
+    return f"gbx-{kind}:{task_key}" + (f" [{RUN_LABEL}]" if RUN_LABEL else "")
+
 
 def run_one(
     w,
@@ -650,6 +776,7 @@ def run_one(
     poll_secs: int,
     strip_pip: bool,
     set_vars: list[str] | None = None,
+    params: dict[str, str] | None = None,
     hardware_accelerator: str | None = None,
     existing_cluster_id: str | None = None,
     harvest_outputs: bool = False,
@@ -715,12 +842,12 @@ def run_one(
             where["libraries"] = _cluster_libraries(job_cluster)
         waiter = submit_once(
             w,
-            run_name=f"gbx-nb:{task_key}",
+            run_name=job_run_name("nb", task_key),
             timeout_seconds=timeout_min * 60,
             tasks=[
                 jobs.SubmitTask(
                     task_key=task_key,
-                    notebook_task=jobs.NotebookTask(notebook_path=ws_path),
+                    notebook_task=jobs.NotebookTask(notebook_path=ws_path, base_parameters=params or None),
                     max_retries=0,  # run exactly once — never retry a failed run
                     **where,
                 )
@@ -737,7 +864,7 @@ def run_one(
 
         waiter = submit_once(
             w,
-            run_name=f"gbx-nb:{task_key}",
+            run_name=job_run_name("nb", task_key),
             timeout_seconds=timeout_min * 60,
             environments=[
                 jobs.JobEnvironment(
@@ -756,7 +883,7 @@ def run_one(
                     task_key=task_key,
                     environment_key=ENV_KEY,
                     compute=gpu_compute,
-                    notebook_task=jobs.NotebookTask(notebook_path=ws_path),
+                    notebook_task=jobs.NotebookTask(notebook_path=ws_path, base_parameters=params or None),
                     # Run exactly once — do not retry a failed validation run (a retry
                     # just re-burns compute on the same failure and doubles the child
                     # runs to sift through).
@@ -879,7 +1006,7 @@ def run_jar_task(
     print(f"\n=== SUBMIT (serverless JAR task): {main_class} {params} ===", flush=True)
     waiter = submit_once(
         w,
-        run_name=f"gbx-jar:{task_key}",
+        run_name=job_run_name("jar", task_key),
         timeout_seconds=timeout_min * 60,
         environments=[
             jobs.JobEnvironment(
@@ -978,7 +1105,7 @@ def run_python_task(
     )
     waiter = submit_once(
         w,
-        run_name=f"gbx-py:{task_key}",
+        run_name=job_run_name("py", task_key),
         timeout_seconds=timeout_min * 60,
         tasks=[
             jobs.SubmitTask(
@@ -1077,6 +1204,57 @@ def _build_dep_list(
     return deps
 
 
+def _collect_dep_dirs(dep_dirs: list[str], base: pathlib.Path) -> list[tuple[str, pathlib.Path]]:
+    """The files of each ``--dep-dir`` as ``(path relative to base, local file)``, sorted; raises ValueError (with a Fix).
+
+    ``base`` is the directory of the first submitted notebook: a dependency keeps its place relative to the
+    notebooks (a notebook that adds ``<cwd>/lakeflow`` to ``sys.path`` finds ``lakeflow/land/x.py`` beside it), so a
+    folder outside ``base`` has no place in the workspace folder. Skipped: hidden files and folders, ``__pycache__``,
+    ``*.pyc`` and ``tests`` folders."""
+    base = base.resolve()
+    found: dict[str, pathlib.Path] = {}
+    for raw in dep_dirs:
+        d = pathlib.Path(raw).resolve()
+        if not d.is_dir():
+            raise ValueError(f"--dep-dir {raw}: not a directory.\nFix: pass an existing folder under {base}.")
+        if not d.is_relative_to(base):
+            raise ValueError(
+                f"--dep-dir {raw}: lies outside the notebooks' directory {base}, so its place in the workspace "
+                f"folder is undefined.\nFix: pass a folder under {base}, or move the module folder there."
+            )
+        for f in sorted(d.rglob("*")):
+            parts = f.relative_to(d).parts
+            if not f.is_file() or f.suffix == ".pyc":
+                continue
+            if any(x.startswith(".") or x in ("__pycache__", "tests") for x in parts):
+                continue
+            if f.suffix == ".py" and f.read_bytes().lstrip().startswith(b"# Databricks notebook source"):
+                raise ValueError(
+                    f"--dep-dir {raw}: {f.name} is a Databricks source notebook; the import would make it a "
+                    f"notebook, not a file.\nFix: pass it with --dep-notebook as an .ipynb, or drop the header line."
+                )
+            found[f.relative_to(base).as_posix()] = f
+    return sorted(found.items())
+
+
+def _import_dep_files(w, files: list[tuple[str, pathlib.Path]], ws_dir: str) -> None:
+    """Import each ``--dep-dir`` file as a workspace FILE (as --python-task does) at ``<ws_dir>/<relative path>``."""
+    from databricks.sdk.service.workspace import ImportFormat
+
+    root = ws_dir.rstrip("/")
+    for rel, local in files:
+        ws_path = f"{root}/{rel}"
+        w.workspace.mkdirs(ws_path.rsplit("/", 1)[0])
+        w.workspace.import_(
+            ws_path,
+            format=ImportFormat.AUTO,
+            content=base64.b64encode(local.read_bytes()).decode(),
+            overwrite=True,
+        )
+        print(f"    imported file -> {ws_path}", flush=True)
+        _record_import(w, ws_path)
+
+
 def _collect_notebooks(
     notebooks: Optional[list[str]],
     dirs: Optional[list[str]],
@@ -1129,8 +1307,15 @@ def main() -> int:
         default=None,
         help=(
             "Workspace folder to import notebooks into. "
-            "Default: /Users/<current-user>/jobs/geobrix/serverless-run"
+            "Default: /Users/<current-user>/jobs/geobrix/serverless-run/<launch id>, a new folder for each launch. "
+            "Launches that share a folder overwrite each other's same-named notebooks"
         ),
+    )
+    parser.add_argument(
+        "--run-name",
+        metavar="LABEL",
+        default=None,
+        help="Label added to each job run's name (gbx-nb:<notebook> [LABEL]), to tell overlapping runs apart",
     )
     parser.add_argument(
         "--keep-notebooks",
@@ -1301,6 +1486,16 @@ def main() -> int:
         ),
     )
     parser.add_argument(
+        "--no-pip-deps",
+        dest="pip_deps",
+        action="store_false",
+        default=True,
+        help=(
+            "Do NOT add the requirements of a notebook's own %%pip lines to the environment "
+            "(default: add them, except GeoBrix, because the stripped %%pip cell no longer installs them)."
+        ),
+    )
+    parser.add_argument(
         "--no-strip-pip",
         dest="strip_pip",
         action="store_false",
@@ -1308,6 +1503,17 @@ def main() -> int:
         help=(
             "Do NOT strip %%pip/%%restart_python cells from uploaded notebooks "
             "(default: strip them — they fail in Serverless JOB compute)."
+        ),
+    )
+    parser.add_argument(
+        "--dep-dir",
+        metavar="PATH",
+        action="append",
+        dest="dep_dirs",
+        help=(
+            "Local folder whose files are imported into ws-dir as workspace files, at the same relative path as "
+            "PATH has to the notebooks' directory (e.g. lakeflow/land, for modules a notebook imports). Skips "
+            "__pycache__, *.pyc, hidden files and tests folders. Must lie under the first --notebook's directory. Repeatable."
         ),
     )
     parser.add_argument(
@@ -1332,17 +1538,33 @@ def main() -> int:
         ),
     )
     parser.add_argument(
+        "--param",
+        metavar="NAME=VALUE",
+        action="append",
+        dest="params",
+        help=(
+            "Notebook parameter: the job passes NAME=VALUE to the notebook task, which a notebook reads as the "
+            "widget NAME (dbutils.widgets.get). Use it for a notebook whose widget default derives other names in "
+            "the same cell, where --set-var comes too late. The committed notebook keeps its defaults. The value "
+            "is a plain string. Repeatable. Applies to every submitted notebook."
+        ),
+    )
+    parser.add_argument(
         "--set-var",
         metavar="NAME=VALUE",
         action="append",
         dest="set_vars",
         help=(
             "Inject a Python assignment into the UPLOADED notebook copy (after the "
-            "%%run/config cell) so a validation run forces compute the committed "
+            "last cell that assigns it, or before a cell that reads it as NAME = globals().get(\"NAME\", ...)) "
+            "so a validation run forces compute the committed "
             "notebook would skip. Example: --set-var FORCE_REBUILD=True forces the "
             "reader/rst_* rebuild steps that are gated on do_overwrite=FORCE_REBUILD, "
             "without changing the committed default. VALUE is inlined as a Python "
-            "literal. Repeatable. Applies to every submitted notebook."
+            "literal. Repeatable. Applies to every submitted notebook. A --dep-notebook copy follows the same rule "
+            "and stays unchanged if it assigns none. A name that no "
+            "notebook assigns but one reads (globals().get) is injected after the %%run cell, with a warning. "
+            "A name that no notebook mentions fails before any upload."
         ),
     )
     parser.add_argument(
@@ -1432,6 +1654,8 @@ def main() -> int:
     )
 
     args = parser.parse_args()
+    global RUN_LABEL
+    RUN_LABEL = args.run_name
 
     if not args.profile:
         parser.error("--profile is required (or DATABRICKS_CONFIG_PROFILE): no profile is picked for you")
@@ -1456,6 +1680,13 @@ def main() -> int:
         if not sep or not name.strip().isidentifier():
             parser.error(f"--set-var must be NAME=VALUE with NAME a valid identifier; got {sv!r}")
 
+    for pv in args.params or []:
+        name, sep, _ = pv.partition("=")
+        if not sep or not name.strip():
+            parser.error(f"--param must be NAME=VALUE with a non-empty NAME; got {pv!r}")
+
+    if args.dep_dirs and (args.jar_task or args.python_task):
+        parser.error("--dep-dir goes with notebooks (--notebook/--dir), not --jar-task or --python-task")
     if args.jar_task and args.extra_jars:
         parser.error("--extra-jar goes with --python-task (--jar-task runs the one --jar)")
     if args.pip_wheel and not args.pip_wheel.startswith("/Volumes/"):
@@ -1554,6 +1785,13 @@ def main() -> int:
         parser.error(
             "Provide at least one notebook via --notebook or --dir."
         )
+    dep_files: list[tuple[str, pathlib.Path]] = []
+    if args.dep_dirs:
+        nb_base = pathlib.Path(args.notebooks[0] if args.notebooks else notebooks[0]).resolve().parent
+        try:
+            dep_files = _collect_dep_dirs(args.dep_dirs, nb_base)
+        except ValueError as exc:
+            parser.error(str(exc))
     if args.harvest_run_id is not None and len(notebooks) != 1:
         parser.error("--harvest-run-id harvests ONE --notebook")
     for nb_path in notebooks if args.cells else []:  # every piece must fit, and need no skipped cell, before any run
@@ -1577,6 +1815,14 @@ def main() -> int:
     notebooks = [snap.get(nb, nb) for nb in notebooks]
     args.dep_notebooks = [str(snap.get(d, d)) for d in dep_nbs]
 
+    if args.set_vars and args.harvest_run_id is None:
+        problem, warnings = _set_var_problem(args.set_vars, notebooks, [pathlib.Path(d) for d in args.dep_notebooks])
+        for warning in warnings:
+            print(warning, flush=True)
+        if problem:
+            print(f"ERROR: {problem}", file=sys.stderr)
+            return 2
+
     extras = [e.strip() for e in args.extras.split(",") if e.strip()] if args.wheel else []
     extra_deps = _split_deps(args.extra_deps)
     # A new cluster's runtime fixes the wheel environment (--env-version is the Serverless one).
@@ -1590,6 +1836,10 @@ def main() -> int:
         if runtime_env(new_runtime) is not None:
             dep_env = str(runtime_env(new_runtime))
     deps = _build_dep_list(args.wheel, extras, extra_deps, dep_env)
+    # A stripped %pip cell installed something the environment spec must now carry. A classic cluster
+    # keeps its %pip cells and installs them itself.
+    if args.pip_deps and args.strip_pip and not (args.existing_cluster_id or args.new_cluster or args.pool):
+        deps = _add_notebook_pip_deps(deps, notebooks)
 
     if args.harvest_run_id is not None:  # harvest an earlier run; no workspace import, no run
         ctx = _run_context(args, None, new_runtime if args.new_cluster else None)
@@ -1652,7 +1902,7 @@ def main() -> int:
     ws_dir = args.ws_dir
     if not ws_dir:
         me = w.current_user.me().user_name or "unknown"
-        ws_dir = f"{jobs_root(me)}/serverless-run"
+        ws_dir = default_ws_dir(me)
     # Earlier runs' imports stay for their window; remove those past it (bounded, never fails the launch).
     _workspace_sweep.sweep_at_launch(w, ("notebooks",))
 
@@ -1691,7 +1941,11 @@ def main() -> int:
             print(f"ERROR: dep-notebook not found: {dep_path}", file=sys.stderr)
             return 2
         print(f"=== DEP-IMPORT: {dep_path.name} ===", flush=True)
-        _import_notebook(w, dep_path, ws_dir, strip_pip=args.strip_pip, guard=False)
+        _import_notebook(w, dep_path, ws_dir, strip_pip=args.strip_pip, set_vars=args.set_vars, guard=False)
+
+    if dep_files:
+        print(f"=== DEP-DIR: {len(dep_files)} file(s) from {', '.join(args.dep_dirs)} ===", flush=True)
+        _import_dep_files(w, dep_files, ws_dir)
 
     ctx = _run_context(args, w, new_runtime if job_cluster else None)
     for nb_path in notebooks:
@@ -1705,6 +1959,7 @@ def main() -> int:
                 poll_secs=args.poll_secs,
                 strip_pip=args.strip_pip,
                 set_vars=args.set_vars,
+                params=dict(p.split("=", 1) for p in args.params or []),
                 hardware_accelerator=args.hardware_accelerator,
                 existing_cluster_id=args.existing_cluster_id,
                 harvest_outputs=args.harvest_outputs,
@@ -1725,6 +1980,45 @@ def main() -> int:
         print(f"=== OUTPUT HARVEST FAILED for: {', '.join(HARVEST_FAILURES)} (exit 1) ===", flush=True)
         return 1
     return 0
+
+
+def _set_var_problem(set_vars: list[str], notebooks, dep_notebooks) -> tuple:
+    """Check each --set-var name against the submitted and dependency notebooks: ``(error, warnings)``.
+
+    Checked before anything is uploaded. A name that no notebook mentions in code (as an identifier or a string)
+    is an error: it is almost surely a typo, and the run would go on its defaults, for example the demo schema,
+    with a green result. A name that is mentioned but assigned nowhere (read through ``globals().get("X")``, or
+    assigned in a config that was not passed) still goes into the submitted copy after the ``%run`` cell, with a
+    warning."""
+    paths = [*notebooks, *dep_notebooks]
+    missing = [p for p in dep_notebooks if not p.exists()]
+    if missing:
+        return f"dep-notebook not found: {missing[0]}", []
+    names = [v.split("=", 1)[0].strip() for v in set_vars]
+    assigned: set = set()
+    code = []
+    for path in paths:
+        try:
+            raw = path.read_bytes()
+            assigned |= _assigned_names(raw, names)
+            code += [_cell_text(c) for c in json.loads(raw).get("cells", []) if c.get("cell_type") == "code"]
+        except (ValueError, OSError, AttributeError) as exc:
+            return f"cannot read notebook {path.name}: {type(exc).__name__}: {str(exc)[:200]}", []
+    nowhere = [n for n in names if not any(re.search(rf"\b{re.escape(n)}\b", src) for src in code)]
+    if nowhere:
+        return (
+            f"--set-var {', '.join(nowhere)} appears in none of the notebooks "
+            f"({', '.join(p.name for p in paths)}), so the override would land nowhere. "
+            "Fix: correct the name, or pass the notebook that uses it (a config the series %run's) with --dep-notebook."
+        ), []
+    submitted = ", ".join(p.name for p in notebooks)
+    warnings = [
+        f"WARNING: {n} is not assigned in any notebook passed to the runner; injecting it after the %run cell "
+        f"of {submitted}. If a config assigns it, pass that config with --dep-notebook."
+        for n in names
+        if n not in assigned
+    ]
+    return None, warnings
 
 
 def _run_context(args, w, new_runtime: Optional[str]) -> dict:

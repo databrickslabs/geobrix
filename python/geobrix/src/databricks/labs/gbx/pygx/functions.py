@@ -37,7 +37,7 @@ from pyspark.sql.types import (
 from . import _bng, _cellfill, _custom
 from . import _h3 as _h3mod
 from . import _quadbin
-from ._geom import parse_geom
+from ._geom import parse_geom, write_ewkb
 from ._params import (  # noqa: F401 - re-exported: the grid explodes and the accelerators read them here
     _dilate_check_mode,
     _norm_res,
@@ -433,9 +433,7 @@ def _chip_to_row(result):
     cellid, core, chip = result
     chip_wkb = None
     if chip is not None and not chip.is_empty:
-        from shapely import to_wkb as _to_wkb
-
-        chip_wkb = _to_wkb(chip)
+        chip_wkb = write_ewkb(chip, include_srid=False)
     return {"cellid": cellid, "core": bool(core), "chip": chip_wkb}
 
 
@@ -646,9 +644,7 @@ def _fold_chip_geom(chip, op):
         geom = _bng.cell_id_to_geometry(cid) if cid is not None else None
     if geom is None or geom.is_empty:
         return None
-    from shapely import to_wkb as _to_wkb
-
-    return _to_wkb(geom)
+    return write_ewkb(geom, include_srid=False)
 
 
 @pandas_udf(BinaryType())

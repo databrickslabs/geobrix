@@ -105,9 +105,10 @@ def test_only_the_dedicated_branch_sets_a_spark_conf_or_touches_the_jvm():
     assert len(sets) == 1  # the one in the dedicated branch is there
 
 
-def test_the_runners_set_var_lands_after_the_cell_that_assigns_mode(monkeypatch):
+def test_the_runners_set_var_lands_before_the_cell_that_reads_mode(monkeypatch):
     monkeypatch.syspath_prepend(str(TESTS))
     runner = pytest.importorskip("run_notebooks_serverless")
     raw = (TESTS / "probe_native_payload.ipynb").read_bytes()
     cells = json.loads(runner._inject_override_cell(raw, ['MODE="dedicated"']))["cells"]
-    assert 'MODE="dedicated"' in _source(cells[2]) and "MODE = globals()" in _source(cells[1])
+    # The override lands first, so the cell that derives values from MODE sees it.
+    assert 'MODE="dedicated"' in _source(cells[1]) and "MODE = globals()" in _source(cells[2])

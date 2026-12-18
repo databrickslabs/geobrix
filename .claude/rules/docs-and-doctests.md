@@ -70,10 +70,12 @@ Term list (start; extend it when you settle a term):
 - `release-notes.mdx` is the **summary** page: the current-version banner (`gbx:versions:bump`
   edits its "Current version:" string) and, per release, three groups in this order: **New**,
   **Changes**, **Breaking** (omit an empty one). Short user-facing bullets that link to the detail.
-- The 0.6.0 **detail** is a sidebar category with no page of its own, holding
-  `release-notes/0-6/new.mdx`, `changes.mdx` (behavior a user notices, by area) and
-  `breaking.mdx` (each item: what changed + what to do). `release-notes-0-5-and-earlier.mdx`
-  holds v0.5.2 and every earlier release.
+- From 0.6.0 on, each release's **detail** is a sidebar category with no page of its own, holding
+  `release-notes/<ver>/new.mdx`, `changes.mdx` (behavior a user notices, by `## Area {#anchor}`) and
+  `breaking.mdx` (each item: what changed + what to do). 0.6.0 = `release-notes/0-6/`, 0.6.1 =
+  `release-notes/0-6-1/`. The newest category is on top and expanded; older ones collapse.
+  The summary holds 3-5 one-line highlights per group, each linking to its detail anchor.
+  `release-notes-0-5-and-earlier.mdx` holds v0.5.2 and every earlier release.
 - Lead with capabilities; the tone is matter-of-fact, not a list of what broke. No minutiae:
   implementation notes, bench ratios (the Performance page holds them), per-commit fixes.
 - A new change goes on the page for its group. Add a summary bullet only for a key item.

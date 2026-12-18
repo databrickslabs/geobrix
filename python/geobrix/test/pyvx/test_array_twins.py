@@ -51,6 +51,30 @@ def test_a_corrupt_member_gives_null_not_an_error(twins, name):
     assert _one(twins, f"SELECT {name}(g, 0.0D) FROM twin_polys") is None
 
 
+def test_a_member_that_is_no_geometry_raises_in_the_kernel_helper():
+    from databricks.labs.gbx._geom import GeometryInputError
+    from databricks.labs.gbx.pyvx.functions import _array_coverage
+
+    good = _box(0, 1)
+    with pytest.raises(GeometryInputError):
+        _array_coverage([good, 42], 0.0, "coverage_is_valid_agg", NAMES[0])
+    # a NULL member is skipped, unreadable WKB bytes give NULL, as before
+    assert _array_coverage([good, None], 0.0, "coverage_is_valid_agg", NAMES[0])
+    assert (
+        _array_coverage([good, b"\x01junk"], 0.0, "coverage_is_valid_agg", NAMES[0])
+        is None
+    )
+
+
+@pytest.mark.parametrize("name", NAMES[:2])
+def test_a_member_that_is_no_geometry_raises_through_sql(twins, name):
+    twins.createDataFrame([([1, 2],)], "g array<int>").createOrReplaceTempView(
+        "twin_ints"
+    )
+    with pytest.raises(Exception, match="(?i)geometry"):
+        _one(twins, f"SELECT {name}(g, 0.0D) FROM twin_ints")
+
+
 def test_a_clean_coverage_still_answers(twins):
     _polys(twins, [bytearray(_box(0, 1)), bytearray(_box(1, 2))])
     assert _one(twins, "SELECT gbx_st_coverageisvalid_array(g, 0.0D) FROM twin_polys")

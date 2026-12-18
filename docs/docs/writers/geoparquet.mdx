@@ -1,0 +1,135 @@
+---
+sidebar_position: 12
+sidebar_label: GeoParquet
+---
+
+import CodeFromTest from '@site/src/components/CodeFromTest';
+import writeExamples from '!!raw-loader!../../tests-dbr/python/formats/geoparquet_write_examples.py';
+
+# GeoParquet Writer
+
+_Since:_ `gbx_geoparquet_write` **v0.6.1**
+
+Write a table or a DataFrame as GeoParquet 2.0 part files, with the `geo` key and a bbox covering column.
+The default is version 2.0. `version="1.1"` writes GeoParquet 1.1 with WKB, for tools that read only 1.x.
+
+Spark reads the 2.0 files alone, with three exceptions:
+
+- an SRID-0 column with a CRS text: Spark opens it as `GEOMETRY(0)` and drops the CRS (see the table below);
+- a `GEOGRAPHY` column that the runtime refuses, such as SRID 4269 on DBR 18;
+- non-spherical edges, which Spark reads as spherical.
+
+The writer runs at the Python level, so there is no JAR to install. Serverless environment 6, DBR 18 and DBR 19
+run the full test suite. DBR 17.3 and Serverless environment 5 run a smoke test that writes a table. See [Databricks spatial types and Parquet](../formats/spatial-types-and-parquet#per-runtime).
+
+<CodeFromTest code={writeExamples} language="python" functionName="write_table"
+  source="docs/tests-dbr/python/formats/geoparquet_write_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_geoparquet_write_examples.py" />
+
+The function returns the path, the version, the file and row counts, the bytes and `notes`. The notes list what the
+writer chose for you.
+
+## Input
+
+- A Unity Catalog table name, the path of a Delta table, or a DataFrame.
+- Pass `version_as_of` or `timestamp_as_of` to write an earlier version of a table or a Delta path.
+- A managed Iceberg table works as a source. Time travel applies to Delta tables.
+- Every `GEOMETRY` and `GEOGRAPHY` column is written. `geometry_cols` picks some of them.
+- The WKB columns of a GeoBrix vector reader (`geom_0`, `geom_0_srid`) work too. The frame must have no `GEOMETRY`
+  column and hold one SRID.
+
+<CodeFromTest code={writeExamples} language="python" functionName="write_time_travel"
+  source="docs/tests-dbr/python/formats/geoparquet_write_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_geoparquet_write_examples.py" />
+
+## What each file holds
+
+Version 2.0:
+
+| Input column | Parquet type and CRS | `geo` CRS |
+|---|---|---|
+| `GEOMETRY(4326)` | `GEOMETRY`, `OGC:CRS84` | PROJJSON of OGC:CRS84 |
+| `GEOMETRY(4269)`, `GEOMETRY(4267)` | `GEOMETRY`, `OGC:CRS83`, `OGC:CRS27` | PROJJSON of that code |
+| `GEOMETRY(<n>)` | `GEOMETRY`, `EPSG:<n>` or `ESRI:<n>` | PROJJSON of that code |
+| `GEOMETRY(0)` | `GEOMETRY`, `SRID:0` | `null` |
+| `GEOMETRY(0)` with a CRS text | `GEOMETRY`, the PROJJSON of that text | the same PROJJSON |
+| `GEOGRAPHY(4326)` | `GEOGRAPHY`, `OGC:CRS84` | PROJJSON of OGC:CRS84 |
+
+- In version 2.0 the `geo` key takes each column's geometry types and bbox from the file's own statistics. A
+  `GEOGRAPHY` column has no types and no bbox. Serverless environment 6 writes the bbox without types, so
+  `geometry_types` is an empty list there, which means any type.
+- In version 1.1 the bbox comes from the covering column, so `bbox=False` leaves it out.
+- A column that `gbx_geoparquet_read` loaded writes its original edges back, `VINCENTY` included. A function drops
+  that metadata, so a derived column writes planar `GEOMETRY` edges.
+- Non-planar edges need SRID 4326, 4269 or 4267 on a runtime that takes `GEOGRAPHY(<n>)`. The writer refuses other
+  columns, with a Fix.
+- The CRS text of an SRID-0 column comes from `g_srid_proj`, `crs_cols` or the field metadata. The file holds it as
+  PROJJSON, so other GeoParquet readers see the CRS.
+- Databricks alone opens such a file as `GEOMETRY(0)` and drops the CRS, on DBR 18, DBR 19 and Serverless
+  environment 6. `gbx_geoparquet_read` restores the CRS and `g_srid_proj`.
+- A CRS text with no PROJJSON form writes `SRID:0` and a `null` `geo` CRS. The text stays in the field metadata, and
+  the result's `notes` say so.
+- The writer adds a bbox struct column for each planar geometry column: `bbox` for the first, `<g>_bbox` for the
+  others. Pass `bbox=False` to leave it out.
+- The bbox values are `DOUBLE`. With `bbox_type="float"` they are `FLOAT`, rounded outward so each box still holds its
+  geometry.
+
+## GeoParquet 1.1
+
+<CodeFromTest code={writeExamples} language="python" functionName="write_version_11"
+  source="docs/tests-dbr/python/formats/geoparquet_write_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_geoparquet_write_examples.py" />
+
+The geometry column is `BINARY` with no logical type, so only the `geo` key holds the CRS. GeoParquet 1.1 has only
+planar and spherical edges, so the writer refuses a column with other edges. Write 2.0 for it.
+
+## ArcGIS-compatible files
+
+`profile="arcgis"` writes within the limits ArcGIS states. It is a compatibility mode: check the result in your
+ArcGIS release.
+
+- Snappy, GZIP or no compression; the writer refuses `zstd`.
+- EPSG:4326 or EPSG:3857; the writer transforms other SRIDs to 4326.
+- One geometry column. The writer counts Esri classes: point, multipoint, polyline (`LineString` and
+  `MultiLineString`) and polygon (`Polygon` and `MultiPolygon`). It refuses a column that mixes classes. Filter by
+  type and write one folder per type.
+- The writer refuses a non-empty `GEOMETRYCOLLECTION` and an SRID-0 column with no CRS text.
+- A `GEOGRAPHY` column or a column with other edges is written as planar `GEOMETRY`.
+- No `DATE` and no nested columns, so no bbox column.
+- The default `version` is `"1.1"`.
+
+<CodeFromTest code={writeExamples} language="python" functionName="write_arcgis"
+  source="docs/tests-dbr/python/formats/geoparquet_write_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_geoparquet_write_examples.py" />
+
+`gbx_geoparquet_evaluate(spark, path, target="arcgis")` reports the same checks on any folder.
+
+<CodeFromTest code={writeExamples} language="python" functionName="evaluate_arcgis"
+  source="docs/tests-dbr/python/formats/geoparquet_write_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_geoparquet_write_examples.py" />
+
+## Files sorted by a bbox column {#files-sorted-by-a-bbox-column}
+
+Sort the rows by one numeric column. Each part file and row group then holds a narrow band of values. Readers skip the
+bands a search box misses. The sort column stays in the files. `sort_col` takes one column. Sort by the numeric bbox
+column `xmin` for search boxes that are narrow in longitude. Sort by `ymin` for boxes that are narrow in latitude.
+
+<CodeFromTest code={writeExamples} language="python" functionName="write_sorted_by_bbox"
+  source="docs/tests-dbr/python/formats/geoparquet_write_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_geoparquet_write_examples.py" />
+
+The bbox columns come from the Databricks built-in `st_xmin`. The column can also be a grid cell, such as a quadbin
+cell from [`gbx_quadbin_pointascell`](../api/gridx-functions#quadbin_pointascell). The writer sorts any attribute column.
+
+## Limits
+
+- `GEOMETRY(ANY)` is refused before any write. Give the column one SRID with `st_setsrid` or `st_transform`. For a column of one SRID, [`fix_srid`](../api/native-spatial-types.mdx#store) does it. A native result of GeoBrix in native mode is `GEOMETRY(ANY)`.
+- The output path is a Volume or a local folder. The writer refuses a cloud URI. Copy the folder to cloud storage
+  after the write.
+- The writer refuses a folder that holds `_delta_log`, because it is a Delta table.
+- The default `mode="errorifexists"` refuses a folder that holds files. Hidden leftovers such as `_SUCCESS` do not
+  count.
+- `mode="overwrite"` replaces the `.parquet` files of the folder and keeps other files. The result's `notes` list what
+  it kept. Spark's reader opens every file of a folder, so read it with `pathGlobFilter="*.parquet"` when other files
+  stay.
+- The folder holds part files only. The writer publishes nothing when a part file fails its check.

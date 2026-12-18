@@ -232,7 +232,9 @@ absolute member paths resolve there.
   the primary use of `mint_vrt`. Build a VRT over a dynamic tile subset. Open it
   with rasterio **in the same driver/notebook process** for a windowed read, then
   discard it. It is invisible to workers and to later sessions, and you are
-  responsible for deleting the temp file when you are done with it.
+  responsible for deleting the temp file when you are done with it. The warped
+  members of a mixed-grid mosaic sit in that temp folder too, so they are
+  driver-local as well.
 - **A `/Volumes/...` path (FUSE)** — shared across the driver, workers, and
   external clients, and it persists. Use it when the index must outlive the
   process or be read from somewhere else. Because `mint_vrt` bakes **absolute**
@@ -246,16 +248,136 @@ mosaic is the tool for the *whole tile set*.
 
 `mint_vrt` is Connect-safe — pure Python + rasterio, no Spark session, no
 `_jvm`, no `osgeo`. It can be called from a notebook driver cell or from
-any Python process.
+any Python process. It opens each source header once, and a warped source twice. It reads no pixel.
+
+### Many members: parallel header scan {#parallel-scan}
+
+The header opens run on a bounded pool of threads, and on a UC Volume each open is a round trip of about 100 ms. A
+serial scan of thousands of members is minutes of waiting. The VRT is the same, byte for byte, as a serial scan
+writes, with the members in the order of `tile_paths`. A member that cannot be opened raises the error of the first
+such member in that order. The timing of the threads does not change that. The error has a `Fix:` that names it.
+
+Set the pool with `workers=` on the call, or `GBX_MINT_VRT_WORKERS` in the driver's environment. The default is four
+threads per CPU, up to 32. It applies to sources on a Volume, DBFS or a remote name, or to 256 sources or more. A few
+local files are read one by one. `workers=1` reads the headers one by one. The most it takes is 128. On a 4-CPU
+Serverless driver, 11,481 one-metre COGs on a Volume took 23 minutes to scan serially. The default pool took under 2
+minutes. `workers=32` was about 15 percent faster there than the default 16.
+
+A call with a netCDF or HDF member (a name ending `.nc`, `.nc4`, `.cdf`, `.h5`, `.hdf5`, `.he5` or `.hdf`) always
+reads the headers one by one, whatever `workers=` says. GDAL's netCDF and HDF5 drivers are not thread safe.
+
+```python
+vrt = mint_vrt(tile_paths, out="/Volumes/catalog/schema/vol/mosaic/all.vrt", workers=64)
+```
+
+### Overviews of a mosaic {#overviews}
+
+GDAL shows no overview of a VRT that has two or more sources, unless the VRT lists them. Where every member has
+overviews, `mint_vrt` lists the factors that all members have in an `<OverviewList>`. The writer's `mosaic.vrt`
+(`writeVrt`) lists them the same way. `ds.overviews(1)` then reports
+them, and a read at a level reads each member's own overview at that factor. This works in any GDAL reader, and in
+[`gbx_rst_fromfile`](./raster-functions#rst_fromfile) with a `resolution`.
+
+- **The factors are the finest common ones.** With members at `2 4 8` and one member at `2 4`, the mosaic lists `2 4`.
+- **A warped member has the overviews GDAL makes from its source**, a warp of each source overview. A source with no
+  overviews gives its warped member none.
+- **One member with no overviews means the mosaic lists none.** Its VRT is the same, byte for byte, as before.
+- **A merge lists none.** `merge_by_key` and the merge aggregates stream through a VRT of their own, which only the
+  COG conversion reads. The merged COG builds its own full pyramid, whatever overviews the members hold.
+- **The header scan reads the factors, so no file is opened again.** Over 625 local COGs (1006 px, overviews
+  `2 4 8`), a mint took 0.7 to 2 s on two machines. A mint that does not read the factors took the same time.
+
+The read cap judges a read of a mosaic at a coarser resolution by what its members decode. A member with an
+overview at the level counts at the size of that overview. A member with none counts at full resolution, because
+GDAL decodes it at full resolution. So `gbx_rst_fromfile` refuses a VRT from another tool that lists a level its
+members lack. The `Fix:` names a member: build the same overview levels on every member, then mint the VRT again.
+
+A Spark task opens the header of each member a read covers once, while the VRT is unchanged. A member rewritten in
+place under an unchanged VRT stays trusted in that task, until the next task or process opens its header again.
 
 **Parameters:**
 
 | Parameter | Required | Description |
 |---|---|---|
-| `tile_paths` | Yes | Non-empty list of absolute paths to COG tiles. All tiles must share the same CRS, pixel size, band count, and dtype. |
+| `tile_paths` | Yes | Non-empty list of absolute paths to tiles. All tiles must share the same band count and dtype (or, with `bands`, have the bands named). CRS and pixel size may differ; see [Sources on different grids](#mixed-grids). |
 | `out` | No | Optional destination path for the VRT. When omitted, the VRT goes to a private temp directory (driver-local, transient). Put it on a Volume (`/Volumes/...`) if it must be reopened later or read from workers or other clients — see the reachability note above. |
+| `crs` | No | Target CRS of the mosaic: `"EPSG:32613"`, an SRID or WKT. Default: the CRS that covers the most area. |
+| `resolution` | No | Target pixel size in the units of the target CRS: one number, or `(x_size, y_size)`. Default: the finest pixel size among the sources. |
+| `resampling` | No | `nearest`, `bilinear`, `cubic`, `cubic_spline`, `lanczos`, `average`, `mode`, `max`, `min`, `med`, `q1`, `q3`, `sum` or `rms`. Default: set by `kind`. |
+| `kind` | No | `"continuous"` (default, bilinear) or `"categorical"` (nearest). A source with a colour table counts as categorical when `kind` is not given. |
+| `nodata` | No | NoData of the mosaic, and the fill outside each warped source. Default: the first NoData a source declares. |
+| `workers` | No | Threads that open the source headers, 1 to 128: `1` reads them one by one. Default: `GBX_MINT_VRT_WORKERS`, else four per CPU up to 32. See [parallel header scan](#parallel-scan). |
+| `bands` | No | The 1-based source bands the mosaic takes, in the order it gives them: `[1, 2, 3]` for the red, green and blue of four-band scenes. See [Bands](#bands). Default: every band. |
 
 **Returns:** absolute path (`str`) to the written VRT file.
+
+### Bands of a mosaic {#bands}
+
+`bands=[1, 2, 3]` mosaics the first three bands of four-band scenes as a three-band raster. Each band of the mosaic keeps the data type, NoData and colour interpretation of its source band. The overview list stays. A read of a window decodes three bands, a quarter fewer. No band select follows it. That select was `gbx_rst_band` three times, `gbx_rst_frombands` and `gbx_rst_initnodata`. Together they re-encode the window five times. A NAIP pyramid of windows of 19 to 27 MB paid for that in each of its jobs. Every source must have the bands named; a band a source does not have raises with a `Fix:`. A mask band of the mosaic is judged over the bands taken. Give `nodata` too where the sources declare none, for aerial imagery `nodata=0`.
+
+<CodeFromTest code={vrtExamples} language="python" functionName="VRT_MINT_BANDS"
+  source="docs/tests/python/readers/vrt_mosaic_examples.py"
+  testFile="docs/tests/python/readers/test_vrt_mosaic_examples.py" />
+
+### Sources on different grids {#mixed-grids}
+
+Tiles often arrive in several UTM zones and pixel sizes. Examples are aerial imagery at 0.6 m
+and 0.3 m, or elevation tiles in zones 13 and 14. `mint_vrt` builds one mosaic on one target
+grid. It wraps each source that is not on that grid in a warped VRT, which GDAL evaluates only
+when a window is read. Nothing is read, copied or resampled at mint time.
+
+<CodeFromTest code={vrtExamples} language="python" functionName="VRT_MINT_MIXED"
+  source="docs/tests/python/readers/vrt_mosaic_examples.py"
+  testFile="docs/tests/python/readers/test_vrt_mosaic_examples.py" />
+
+**The target grid.** Pass `crs` and `resolution`, or let the rule choose:
+
+- The CRS is the one whose sources cover the most area. The area of each source is its planar area in its own CRS,
+  and overlaps count twice.
+- The pixel size is the finest among the sources, in the units of that CRS. A source in the target CRS counts at its
+  own size. A source in another CRS counts at the size it has in the target, rounded to four figures. So 0.6 m
+  imagery in zone 14 counts as 0.6 m in zone 13, not 0.59997 m.
+- A source already on the target CRS and pixel size is referenced as it is, with no warp. The warped members follow
+  the grid lines of the first such source. Other sources of that kind keep their own origin. The mosaic places them on
+  the nearest pixel, so a sub-pixel offset between them stays as it is in the sources.
+- `merge_by_key(method="vrt")` picks its grid by another rule: the first tile of the lowest EPSG code. `mint_vrt`
+  uses the majority CRS.
+
+**Where the warped members live.** Each one is a small `.vrt` file. With no `out`, they sit in the same temp folder as
+the mosaic, and `minted_vrt` removes them with it. With `out`, they go to `<out name>_warped_<token>/` beside it. The
+token names the inputs. The same inputs give the same folder, and other inputs give another. So a new mint never
+changes a mosaic you wrote before.
+
+**Moving a mosaic.** The mosaic names its warped members, and any source under its own folder, by a path
+relative to itself. Copy the mosaic with its folders and it still opens. A source elsewhere keeps its absolute
+path, so the new place needs the same layout for it. A failed call leaves an earlier mosaic at `out` as it was.
+
+**Resampling.** `kind="continuous"` resamples with bilinear. `kind="categorical"` resamples with nearest, so class
+codes stay class codes. Say which kind the data is: with no `kind`, only a source with a colour table counts as
+categorical. An explicit `resampling` overrides the kind's default.
+
+**NoData.** A warped member is NoData outside its footprint, and the mosaic skips those pixels, so an
+overlapping source shows through. Each source keeps its own NoData. The mosaic reports `nodata`, else the first
+NoData a source declares, taken from its first band that has one. A pixel equal to it is transparent in every
+source. Aerial imagery often declares none, so `nodata=0` is the usual choice. It then also skips a real 0 in the
+data, so pick a value the data never takes.
+
+A call over sources that already share one CRS and pixel size writes the same VRT as before. It adds the [overview
+list](#overviews) where every source has overviews. Sources in one CRS with different pixel sizes used to take the
+first tile's size. They now resample to the finest.
+
+**Refusals.** Each raises `ValueError` with a `Fix:` line:
+
+| Case | Fix |
+|---|---|
+| A source has no CRS, among sources that have one | Assign the CRS to the source. |
+| Two CRSs cover the same area, so none is the majority | Pass `crs`. |
+| No source declares a NoData, and a warp is needed | Pass `nodata`, since the fill outside a member cannot be 0 by default. |
+| The NoData does not fit the dtype, such as `-9999` on `uint8` | Pass a NoData the dtype holds. |
+| A mask band, with no NoData, on a source that needs a warp | Give the source a NoData, or apply the mask to its pixels. |
+| Colour-table and plain rasters both need a warp, with no `kind` | Pass `kind`. |
+| `kind="categorical"` with a blending `resampling` | Use `nearest` or `mode`. |
+| The target grid, or the mosaic, has more than 2^31 pixels along one side | Pass a coarser `resolution`. |
 
 ---
 

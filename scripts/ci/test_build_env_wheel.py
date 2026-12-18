@@ -558,7 +558,7 @@ def test_no_extra_caps_a_package_the_runtimes_preinstall(env):
         (5, "extra-databricks.txt", "databricks-sdk>=0.67", "would move it"),  # above DBR 17.3's 0.49.0
         (6, "extra-zarr.txt", "shapely>=2", "which the wheel vendors"),
         (5, "extra-stac.txt", "GDAL==3.13.3", "which the wheel vendors"),  # osgeo's distribution
-        (6, "extra-overture.txt", "overturemaps>=1.0.2,<2", "declares"),  # not one of EXTRAS[6]
+        (6, "extra-overture.txt", "overturemaps>=2,<3", "declares"),  # not one of EXTRAS[6]
         (5, "extra-zarr.txt", "zarr>=3.4.1,<3.5", "declares"),  # env6 only
     ],
 )

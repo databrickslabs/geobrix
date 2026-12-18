@@ -104,6 +104,11 @@ class Result:
     text: Optional[str] = None
     # the failure is the call over the decoded size this compute holds (``spec.OverCap``), not the data
     over_cap: bool = False
+    # the SRID of the first input (its header's EPSG or ESRI code; 0 when none): a native session stamps it on the geometry
+    # of a features output, from the dataset this call already opened
+    srid: int = 0
+    # the first input has a CRS with no integer SRID: a native session refuses a features result for it (``srid`` is 0 as for no CRS)
+    crs_without_code: bool = False
 
 
 @functools.lru_cache(maxsize=1)
@@ -210,7 +215,48 @@ def virtual_source(sql_name: str, path: str) -> None:
     """
     _gdal_policy.data_path(path, f"{sql_name}: the virtual tile's file")
     apply_driver_policy()
-    with engine_settings(), _gdal_status() as gdal:
+    key = _identity_key(path)
+    if key is not None:
+        # the same file under the same driver policy (on or off, and its driver lists) and the same remote-path switch:
+        # a pass with remote paths allowed, or with the policy off, is no pass without them
+        key = (
+            key,
+            _gdal_policy.enabled(),
+            virtual_drivers(),
+            refused_drivers(),
+            _gdal_policy.remote_paths_allowed(),
+        )
+    if key is not None and key in _PASSED_SOURCES:
+        return  # the same file passed already in this process: a mosaic's many tiles are judged once
+    _judge_virtual_source(sql_name, path)
+    if key is not None:
+        with _PASSED_LOCK:
+            if len(_PASSED_SOURCES) >= _PASSED_MAX:
+                _PASSED_SOURCES.clear()
+            _PASSED_SOURCES.add(key)
+
+
+# The files that passed virtual_source in this process, by path, identity and driver policy: a rewritten file is
+# judged again.
+_PASSED_SOURCES: set = set()
+_PASSED_MAX = 4096
+_PASSED_LOCK = threading.Lock()
+
+
+def _identity_key(path: str):
+    """``(path, inode, size, mtime_ns, ctime_ns)`` of a local file, or None when it cannot be stat'ed (a URL, a vsi
+    path): such a path is judged at every call."""
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError, TypeError):
+        return None
+    return path, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _judge_virtual_source(sql_name: str, path: str) -> None:
+    """The driver check of :func:`virtual_source`, which raises for a file it refuses. A VRT's tree is walked, and the
+    open runs under GDAL's network barrier (``_gdal_policy.network_scope``)."""
+    with _gdal_policy.network_scope(path), engine_settings(), _gdal_status() as gdal:
         drv = gdal.IdentifyDriverEx(
             path, gdal.OF_RASTER, allowed_drivers=list(virtual_drivers())
         )
@@ -260,6 +306,22 @@ def _open_source(gdal, sql_name: str, name: str, drivers: Sequence[str]):
     return ds
 
 
+def _srid_of(ds) -> int:
+    """The integer SRID of an open GDAL dataset's CRS: its EPSG or ESRI authority code; 0 when it has no CRS or no code."""
+    sr = ds.GetSpatialRef()
+    if sr is None:
+        return 0
+    name, code = sr.GetAuthorityName(None), sr.GetAuthorityCode(None)
+    if name in ("EPSG", "ESRI") and code and str(code).isdigit():
+        return int(code)
+    return 0
+
+
+def _crs_without_code(ds) -> bool:
+    """True when the dataset has a CRS and it has no integer SRID (a custom projection): a native session refuses it."""
+    return ds.GetSpatialRef() is not None and _srid_of(ds) == 0
+
+
 def _props(
     gdal,
     sql_name: str,
@@ -300,6 +362,14 @@ def _props(
             px_y=abs(gt[5]),
             mask=own or not declared,  # _carries_mask
             fill_mask=own or _alpha_index(gdal, ds) is not None,
+            srid=_srid_of(ds),
+            crs_without_code=_crs_without_code(ds),
+            alpha_bands=tuple(
+                i + 1
+                for i in range(ds.RasterCount)
+                if ds.GetRasterBand(i + 1).GetColorInterpretation()
+                == gdal.GCI_AlphaBand
+            ),
         )
     finally:
         ds = None
@@ -694,7 +764,7 @@ def _carry_mask(
 
     ds = (
         _open_geotiff(gdal, src)
-        if src.startswith(PREFIX)
+        if src.startswith(PREFIX) and not src.endswith(".vrt")
         else _open_source(gdal, "gbx_rst_gdal", src, virtual_drivers())
     )
     try:
@@ -737,11 +807,18 @@ def _carry_mask(
     finally:
         src_mask = None
         ds = None
+    # the mask is a GeoTIFF the engine wrote, whatever the driver of the source (a file read by its path, a VRT)
     args = [
         t
         for t in tokens
         if not t.startswith(
-            ("--input=", "--output=", "--creation-option=", "--resampling=")
+            (
+                "--input=",
+                "--input-format=",
+                "--output=",
+                "--creation-option=",
+                "--resampling=",
+            )
         )
     ]
     mask_out = f"{prefix}/mask_out.tif"
@@ -750,6 +827,7 @@ def _carry_mask(
     else:
         mask_argv = [
             f"--input={prefix}/mask_in.tif",
+            "--input-format=GTiff",
             f"--output={mask_out}",
             "--resampling=nearest",
         ] + args
@@ -1713,20 +1791,35 @@ def _judge_read_cap(fn, sizes, cap: Optional[int] = None) -> int:
     return cap
 
 
-# The algorithm whose call over the decoded budget runs streamed (``_judge_budget``): GDAL warps a block at a time.
-_STREAMED_ALG = "raster reproject"
+# The algorithms whose call over the decoded budget runs streamed (``_judge_budget``): GDAL warps a block at a time, and
+# its ``raster calc`` evaluates the expression a block at a time, each writing its output on local disk.
+_STREAMED_ALGS = ("raster reproject", "raster calc")
+# The one of them whose streamed call is also bound by what it holds (``budget.streamed_hold_ceiling``): the band math
+# that streams since 0.6.1. A streamed warp keeps its earlier rule, refused only when its output tile passes the read cap.
+_HOLD_BOUND_ALGS = ("raster calc",)
 
 
 def _judge_budget(
-    gdal, fn, tokens, props, names, sources, drivers, decoded, budget, read_cap
+    gdal,
+    fn,
+    tokens,
+    props,
+    names,
+    sources,
+    drivers,
+    decoded,
+    budget,
+    read_cap,
+    encoded: int = 0,
 ) -> tuple:
     """``(held, streamed)``: the decoded bytes the call holds (its inputs and its estimated output), and whether it runs
-    streamed. OverCap (with a Fix) unless they fit the decoded budget at once (spec 4.1), or the call is a warp
-    (``_STREAMED_ALG``), or a command with a reproject step, that can run streamed (``_streamed_hold``): it then holds no
-    whole raster (``run``), only what its mask bands, GDAL's warp chunks and any step GDAL holds in memory take
-    (``_STREAMED_STEP_SHARE``). A reprojection's output
-    grid is the one GDAL picks (``_warp_grid``), read from the header. A command is judged by the largest state any of
-    its steps leaves (``argv.pipeline_peak``): each step is sized from the one before it.
+    streamed. OverCap (with a Fix) unless they fit the decoded budget at once (spec 4.1), or the call is a warp or a
+    band calculation (``_STREAMED_ALGS``), or a command with a reproject step, that can run streamed
+    (``_streamed_hold``): it then holds no whole raster (``run``), only what its mask bands, GDAL's warp chunks and any
+    step GDAL holds in memory take (``_STREAMED_STEP_SHARE``). A streamed band calculation (not a warp) also holds
+    its inputs' `encoded` bytes and its output tile, which must stay under ``budget.streamed_hold_ceiling``. A
+    reprojection's output grid is the one GDAL picks (``_warp_grid``), read from the header. A command is judged by the
+    largest state any of its steps leaves (``argv.pipeline_peak``): each step is sized from the one before it.
     """
     if fn.gdal.alg == command_mod.PIPELINE_ALG:
         if not budget:
@@ -1766,12 +1859,26 @@ def _judge_budget(
                 else _warp_grid(gdal, fn.sql_name, names[0], tokens)
             )
         need = decoded + argv_mod.estimate_output(fn, tokens, props, grid)
-        if budget and need > budget and fn.gdal.alg == _STREAMED_ALG:
+        if budget and need > budget and fn.gdal.alg in _STREAMED_ALGS:
             # the output is a tile: decoded, it must fit the read cap of the functions that read it
             tile = argv_mod.estimate_output(
-                fn, tokens, [dataclasses.replace(props[0], mask=False)], grid
+                fn,
+                tokens,
+                [dataclasses.replace(props[0], mask=False), *props[1:]],
+                grid,
             )
             streamed = _streamed_hold(budget, 0, tile, read_cap)
+            if streamed is not None and fn.gdal.alg in _HOLD_BOUND_ALGS:
+                from databricks.labs.gbx.pyrx.core.budget import streamed_hold_ceiling
+
+                ceiling = streamed_hold_ceiling()
+                if encoded + tile > ceiling:
+                    raise OverCap(
+                        f"{fn.sql_name}: the call needs {need // 2**20} MiB decoded (input and output), over this "
+                        f"compute's {budget // 2**20} MiB, and streamed it would still hold {encoded >> 20} MiB of "
+                        f"input bytes and a {tile >> 20} MiB output, over the {ceiling >> 20} MiB a call may hold. "
+                        "Fix: retile the inputs (gbx_rst_retile) or use fewer inputs"
+                    )
             if streamed is not None:
                 return streamed, True
     if budget and need > budget:
@@ -1826,6 +1933,116 @@ def _output_in(folder: str, tokens, out: str, shown) -> tuple:
     return [f"--output={moved}" if t == f"--output={out}" else t for t in tokens], moved
 
 
+def _read_bands(ds, xoff, yoff, xsize, ysize, w, n, bands):
+    """`bands` of `ds` over the window, read onto `n` rows of `w` pixels (GDAL resamples when the window is another size), as
+    a `(len(bands), n, w)` array of the bands' own type."""
+    import numpy as np
+
+    arr = ds.ReadAsArray(
+        xoff, yoff, xsize, ysize, buf_xsize=w, buf_ysize=n, band_list=list(bands)
+    )
+    return np.asarray(arr).reshape(len(bands), n, w)
+
+
+def _unnamed_groups(gdal, sources, w: int, block: int):
+    """`[(ds, [(band, nodata)])]` with each source's bands split into groups whose one row (`w` pixels of each band, at the
+    band's own size) fits `block` bytes, and the bytes of one row of the largest group. With no budget (0) one group each.
+    """
+    groups, widest = [], 1
+    for ds, keep in sources:
+        size = max(
+            gdal.GetDataTypeSize(ds.GetRasterBand(b).DataType) // 8 or 8
+            for b, _ in keep
+        )
+        per = max(1, (block // max(1, w * size)) if block else len(keep))
+        for k in range(0, len(keep), per):
+            part = keep[k : k + per]
+            groups.append((ds, part))
+            widest = max(widest, w * size * len(part))
+    return groups, widest
+
+
+def _mask_unnamed(gdal, fn, tokens, names, props, out: str, budget: int) -> None:
+    """Map algebra: make the output NoData where a band its expression does not name is NoData.
+
+    GDAL's `raster calc --propagate-nodata` propagates the NoData of the bands the expression names only. The others are read
+    here after GDAL has run and compared with their own NoData value, a vectorised test per read: a pixel is NoData where any
+    band of any input is. A band with no NoData value cannot be NoData, so it is not read (a NaN or an infinity in it is data,
+    as GDAL reads it); a band whose NoData is NaN is NoData where it holds NaN. An input whose size differs from the output's
+    (GDAL reads it onto the output's grid) is read through GDAL's resampling to the output size.
+
+    Every read stays inside the call's decoded budget: the bands are read in groups whose rows fit a share of it
+    (``_MASK_BAND_SHARE``), at each band's own size, and the rows of a block follow the widest group, so a stack of hundreds of
+    float64 bands reads as many groups, never one block of all of them.
+    """
+    if fn.gdal.alg != "raster calc" or not any(
+        a.type == "calc_envelope" for a in fn.gdal.args
+    ):
+        return
+    todo = argv_mod.unnamed_bands(tokens, names, [p.bands for p in props])
+    if not todo:
+        return
+    import numpy as np
+
+    sources = []
+    for i, bands in todo.items():
+        # the engine's own GeoTIFF under the call's prefix, else the virtual tile's file with the drivers it allows
+        drivers = ("GTiff",) if names[i].startswith(PREFIX) else virtual_drivers()
+        ds = gdal.OpenEx(
+            names[i], gdal.OF_RASTER | gdal.OF_READONLY, allowed_drivers=list(drivers)
+        )
+        if ds is None:
+            raise DataError(
+                gdal.GetLastErrorMsg() or f"cannot read input {i} for its NoData"
+            )
+        keep = []
+        for b in bands:
+            nd = ds.GetRasterBand(b).GetNoDataValue()
+            if nd is not None:
+                keep.append((b, float(nd)))
+        if keep:
+            sources.append((ds, keep))
+        else:
+            ds = None
+    if not sources:
+        return
+    dst = _open_geotiff(gdal, out, update=True)
+    try:
+        band = dst.GetRasterBand(1)
+        fill = band.GetNoDataValue()
+        w, h = dst.RasterXSize, dst.RasterYSize
+        block = (budget // _MASK_BAND_SHARE) if budget else 0
+        groups, widest = _unnamed_groups(gdal, sources, w, block)
+        rows = max(1, min(h, block // widest)) if block else h
+        for row, n in _bands_of_rows(h, rows):
+            mask = np.zeros((n, w), dtype=bool)
+            for ds, keep in groups:
+                sy = ds.RasterYSize / h
+                yoff, ysize = int(round(row * sy)), max(1, int(round(n * sy)))
+                ysize = min(ysize, ds.RasterYSize - yoff)
+                arr = _read_bands(
+                    ds, 0, yoff, ds.RasterXSize, ysize, w, n, [b for b, _ in keep]
+                )
+                nds = np.array([nd for _, nd in keep], dtype="float64")
+                nan = np.isnan(nds)
+                if (~nan).any():
+                    mask |= (arr[~nan] == nds[~nan][:, None, None]).any(axis=0)
+                if nan.any():
+                    mask |= np.isnan(arr[nan]).any(axis=0)
+                arr = None
+            if mask.any():
+                data = band.ReadAsArray(0, row, w, n)
+                data[mask] = fill
+                if band.WriteArray(data, 0, row) != 0:
+                    raise DataError(
+                        gdal.GetLastErrorMsg() or "the NoData mask could not be written"
+                    )
+        band.FlushCache()
+    finally:
+        dst = None
+        sources = groups = None
+
+
 def _carry_output_mask(
     gdal, block, tokens, src: str, out: str, prefix: str, shown, budget: int
 ) -> None:
@@ -1851,6 +2068,110 @@ def _carry_output_mask(
             window=argv_mod.window_mask(tokens) == "cut",
             budget=budget,
         )
+
+
+def _warps(alg: str, tokens) -> bool:
+    """Whether the call warps its input: a reprojection, or a command with a reproject step."""
+    if alg == "raster reproject":
+        return True
+    return alg == command_mod.PIPELINE_ALG and any(
+        st[0] == "reproject" for st in command_mod.steps_of(tokens)[1:-1]
+    )
+
+
+# The sampled read that tells a mask from a band of values (``_is_mask``): a decimated read, from the overviews where the
+# file has them, of at most this many pixels a side.
+_ALPHA_SAMPLE_PX = 512
+# The opaque value of an alpha mask, by band type: a mask holds only 0 and this.
+_ALPHA_FULL = {"Byte": 255, "UInt16": 65535}
+
+
+def _is_mask(gdal, band) -> bool:
+    """Whether a band declared alpha is a mask: it holds only 0 (transparent) and the type's full value (opaque), as an
+    alpha band GDAL derives a mask from does. A band of other values (NAIP's near-infrared, declared alpha by its files, or
+    a soft edge's partial alpha) is data. Read once, decimated (``_ALPHA_SAMPLE_PX``).
+    """
+    import numpy as np
+
+    full = _ALPHA_FULL.get(gdal.GetDataTypeName(band.DataType))
+    if full is None:
+        return False
+    w, h = band.XSize, band.YSize
+    vals = band.ReadAsArray(
+        buf_xsize=min(w, _ALPHA_SAMPLE_PX), buf_ysize=min(h, _ALPHA_SAMPLE_PX)
+    )
+    if vals is None:
+        raise DataError(gdal.GetLastErrorMsg() or "the alpha band could not be read")
+    return bool(np.isin(vals, (0, full)).all())
+
+
+def _alpha_as_data(gdal, fn, tokens, names, props, prefix: str, shown):
+    """``(tokens, names, bands)``: a warp reads each band the input declares alpha and that holds values, not a mask, as a
+    band of values, as gbx_rst_align_to does; `bands` are those bands (1-based), declared alpha again on the output
+    (``_alpha_again``).
+
+    GDAL's warp takes a band declared alpha as the mask of the others and writes the full value wherever a pixel is valid.
+    A NAIP file declares its near-infrared band alpha, so a resampled NAIP tile lost its near-infrared. An alpha band that
+    holds only 0 and the full value (``_is_mask``) is a mask, and GDAL's warp keeps using it as one: the colour of a
+    transparent pixel stays out of its neighbours'. Any other band declared alpha is read through a VRT that relabels it
+    (no pixel is copied, and the source's overviews stay in reach); the tile's bytes are never opened writable. The input
+    is opened only when its header declares an alpha band.
+    """
+    if not _warps(fn.gdal.alg, tokens) or not props[0].alpha_bands:
+        return tokens, names, []
+    src = names[0]
+    ds = (
+        _open_geotiff(gdal, src)
+        if src.startswith(prefix)
+        else _open_source(gdal, fn.sql_name, src, virtual_drivers())
+    )
+    try:
+        bands = [
+            b for b in props[0].alpha_bands if not _is_mask(gdal, ds.GetRasterBand(b))
+        ]
+        if not bands:
+            return tokens, names, []
+        vrt = f"{prefix}/alpha_as_data.vrt"
+        relabelled = gdal.Translate(vrt, ds, format="VRT")
+        if relabelled is None:
+            raise DataError(
+                gdal.GetLastErrorMsg() or f"{fn.sql_name}: the input could not be read"
+            )
+        for b in bands:
+            relabelled.GetRasterBand(b).SetColorInterpretation(gdal.GCI_Undefined)
+        relabelled = None
+    finally:
+        ds = None
+    shown[vrt] = shown.get(src, "<input>")
+    swapped, at_input = [], False
+    for t in tokens:
+        if t == f"--input={src}":
+            swapped.append(f"--input={vrt}")
+            at_input = True
+        elif at_input and t.startswith("--input-format="):
+            swapped.append("--input-format=VRT")
+            at_input = False
+        else:
+            swapped.append(t)
+    return swapped, [vrt] + list(names[1:]), bands
+
+
+def _alpha_again(gdal, out: str, bands, count: int) -> None:
+    """Declare `bands` of the warp's output alpha again, as its input declared them (``_alpha_as_data``), when the output
+    has the input's `count` of bands (a command that selects bands has another layout, and keeps what it wrote).
+    """
+    if not bands:
+        return
+    ds = gdal.OpenEx(out, gdal.OF_RASTER | gdal.OF_UPDATE, allowed_drivers=["GTiff"])
+    if ds is None:
+        return
+    try:
+        if ds.RasterCount != count:
+            return
+        for b in bands:
+            ds.GetRasterBand(b).SetColorInterpretation(gdal.GCI_AlphaBand)
+    finally:
+        ds = None
 
 
 def run(
@@ -1882,7 +2203,9 @@ def run(
     )
     shown = {**dict(zip(names, placeholders)), out: "<output>"}
     command = None
-    with engine_settings(), _gdal_status() as gdal:
+    # a virtual tile's file is read by GDAL by its path (and what it names): under the network barrier for it
+    files = [r.path for r in rasters if isinstance(r, PathSource)]
+    with _gdal_policy.network_scope(*files), engine_settings(), _gdal_status() as gdal:
         try:
             sources, drivers, props = _stage(
                 gdal, fn, rasters, names, prefix, shown, section, src_sizes
@@ -1932,6 +2255,7 @@ def run(
                 decoded,
                 budget,
                 read_cap,
+                sum(len(r) for r in rasters if not isinstance(r, PathSource)),
             )
             work = prefix
             if streamed:
@@ -1953,6 +2277,9 @@ def run(
             if 0 in sources and _keeps_input(gdal, fn, tokens, names[0]):
                 return Result(_read(gdal, names[0]), None, command)
             _prepare_input(gdal, fn, tokens, props, names, prefix, shown)
+            tokens, names, alpha_bands = _alpha_as_data(
+                gdal, fn, tokens, names, props, prefix, shown
+            )
             tokens, command = _place_observer(
                 gdal,
                 fn,
@@ -1977,7 +2304,14 @@ def run(
                 _execute(gdal, block.alg, tokens, shown, refused)
                 stream = FeatureStream(gdal, out, scratch, block.out_fields)
                 scratch = None  # the stream removes it
-                return Result(None, None, command, features=stream)
+                return Result(
+                    None,
+                    None,
+                    command,
+                    features=stream,
+                    srid=props[0].srid,
+                    crs_without_code=props[0].crs_without_code,
+                )
             if block.out_kind == "features":
                 feats = _execute(
                     gdal,
@@ -1992,7 +2326,14 @@ def run(
                         argv_mod.level_snapper(fn, values),
                     ),
                 )
-                return Result(None, None, command, features=feats)
+                return Result(
+                    None,
+                    None,
+                    command,
+                    features=feats,
+                    srid=props[0].srid,
+                    crs_without_code=props[0].crs_without_code,
+                )
             alpha = (
                 _alpha_of(gdal, names[0]) if block.alg == "raster fill-nodata" else None
             )
@@ -2015,6 +2356,8 @@ def run(
                 _carry_output_mask(
                     gdal, block, tokens, names[0], out, work, shown, budget
                 )
+                _mask_unnamed(gdal, fn, tokens, names, props, out, budget)
+            _alpha_again(gdal, out, alpha_bands, props[0].bands)
             if block.per_band and props[0].bands > 1:
                 _fill_bands(
                     gdal,

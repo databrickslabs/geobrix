@@ -110,6 +110,7 @@ def test_a_byte_hillshade_is_written_striped_not_tiled_and_compressed():
         "z_factor": 1.0,
         "xscale": None,
         "yscale": None,
+        "variant": "regular",
     }
     hill = argv.build(MAN.functions["gbx_rst_hillshade"], values, props)
     assert "--creation-option=COMPRESS=ZSTD" in hill

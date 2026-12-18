@@ -340,6 +340,21 @@ REFUSED_BLOCKS = [
         _row(out={"kind": "raster", "dtype": "Byte", "stream": True}),
         "only a features output can be streamed",
     ),
+    (
+        "a skip_when that is not a map of word lists",
+        _row(
+            args=[
+                {
+                    "arg": "unit",
+                    "from": "unit",
+                    "type": "choice",
+                    "map": {"degrees": "degree"},
+                    "skip_when": {"variant": "multidirectional"},
+                }
+            ]
+        ),
+        "skip_when maps a parameter to a list of words",
+    ),
     ("an in_read outside the vocabulary", _row(in_read="rows"), "rows"),
     ("a same_crs outside the vocabulary", _row(same_crs="reproject"), "reproject"),
     (
@@ -403,6 +418,21 @@ REFUSED_SPECS = [
             ]
         ),
         "levels",
+    ),
+    (
+        "a skip_when param the function lacks",
+        _row(
+            args=[
+                {
+                    "arg": "unit",
+                    "from": "unit",
+                    "type": "choice",
+                    "map": {"degrees": "degree"},
+                    "skip_when": {"variant": ["multidirectional"]},
+                }
+            ]
+        ),
+        "variant",
     ),
     ("a per_band row with no band argument", _row(per_band=True), "per_band"),
     (

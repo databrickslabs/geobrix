@@ -76,34 +76,47 @@ def build_header_info(
     tile_type: TileType,
     tile_compression: Compression,
     metadata: Dict[str, object],
+    bounds: "BBox | None" = None,
 ) -> HeaderInfo:
     """Compute min/max zoom + bbox over a set of (z,x,y) tiles.
 
-    The bbox is framed by the FINEST-zoom (max-zoom) tiles only, not the union
-    across all zooms. A coarse tile is large (a z6 web-mercator tile spans
-    ~5.6 deg), so unioning it with its fine descendants balloons the extent well
-    beyond the data -- which then makes an interactive viewer's fitBounds open
-    far off the data (data appears offset and drifts as you zoom). The
-    highest-zoom tiles bound the same data most tightly.
+    The bbox frames the tiles that no finer tile covers (`tiles._contract.leaf_bounds`, the rule the tile table's own bounds
+    use, worked out from the x and y extent of each zoom), not the union across all zooms. A coarse tile
+    is large (a z6 web-mercator tile spans ~5.6 deg), so unioning it with its fine descendants balloons the extent well
+    beyond the data -- which then makes an interactive viewer's fitBounds open far off the data (data appears offset and
+    drifts as you zoom). For a pyramid whose zooms cover the same data the finest tiles are the leaves, so the bbox is theirs
+    alone; where a coarse zoom reaches ground the finer ones do not (a basin at z8-11 and two leases at z12-14), that
+    ground is framed too. `bounds` (west, south, east, north) replaces the bbox.
     """
     tiles = list(tiles)
     if not tiles:
         raise ValueError("build_header_info requires at least one tile")
     zs = [z for z, _, _ in tiles]
-    zmax = max(zs)
-    minlon = minlat = float("inf")
-    maxlon = maxlat = float("-inf")
-    for z, x, y in tiles:
-        if z != zmax:
-            continue
-        bb = grid.tile_bbox(z, x, y)
-        minlon, minlat = min(minlon, bb[0]), min(minlat, bb[1])
-        maxlon, maxlat = max(maxlon, bb[2]), max(maxlat, bb[3])
+    if bounds is not None:
+        bbox = tuple(bounds)
+    else:
+        from databricks.labs.gbx.tiles._contract import leaf_bounds
+
+        rects: Dict[int, list] = {}
+        for z, x, y in tiles:
+            r = rects.setdefault(z, [x, x, y, y])
+            r[0], r[1], r[2], r[3] = (
+                min(r[0], x),
+                max(r[1], x),
+                min(r[2], y),
+                max(r[3], y),
+            )
+        bbox = leaf_bounds(
+            [
+                {"z": z, "xmin": r[0], "xmax": r[1], "ymin": r[2], "ymax": r[3]}
+                for z, r in rects.items()
+            ]
+        )
     return HeaderInfo(
         tile_type=tile_type,
         tile_compression=tile_compression,
         min_zoom=min(zs),
         max_zoom=max(zs),
-        bbox=(minlon, minlat, maxlon, maxlat),
+        bbox=bbox,
         metadata=metadata,
     )

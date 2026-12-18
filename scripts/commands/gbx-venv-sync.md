@@ -4,13 +4,14 @@ Create or refresh the isolated `uv` venv (`.venv-pyrx/`, no system site-packages
 
 To put the venv somewhere other than `.venv-pyrx`, set `GBX_PYRX_VENV=<dir>` or pass `--venv <dir>`. Use it to try a new lock without disturbing a venv that another test run uses. The test commands honour the variable.
 
-**Usage:** `bash scripts/commands/gbx-venv-sync.sh [--python 3.12] [--recreate] [--connect] [--match-container] [--venv <dir>] [--log <path>]`
+**Usage:** `bash scripts/commands/gbx-venv-sync.sh [--python 3.12] [--recreate] [--connect] [--match-container] [--spatial] [--venv <dir>] [--log <path>]`
 
 **Options:**
 - `--python <ver>` — Python version for a **new** venv (default 3.12). An existing venv keeps the Python it was made with: asking for another version fails with a hint to add `--recreate`, instead of being ignored
 - `--recreate` — build a fresh venv beside the old one and swap it in only after everything installed (see below)
 - `--venv <dir>` — put the venv at `<dir>` instead of `.venv-pyrx` (same as `GBX_PYRX_VENV`)
 - `--connect` — also install the Spark Connect client deps, for the local Connect tier (see below)
+- `--spatial` — build the PySpark 4.2 venv `.venv-spatial` from `requirements-light-env6-spatial-ci.txt`: the env6 lock with that one pin, the environment of the `spatial types` CI shard. `gbx:test:pyrx --spatial-types` uses it. It cannot be combined with `--match-container`
 - `--match-container` — build the venv to match the running `geobrix-dev` container instead of the CI lock (see below)
 - `--log <path>` — tee output to `test-logs/<path>`
 - `--help, -h` — show help

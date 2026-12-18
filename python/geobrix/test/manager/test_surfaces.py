@@ -146,7 +146,7 @@ def test_first_python_call_registers_through_the_manager_on_connect(
     _api.ensure(spark, "gbx_bng_eastnorthasbng")
     _api.ensure(spark, "gbx_bng_eastnorthasbng")
     assert seen == [("gbx_bng_eastnorthasbng",)]
-    assert capsys.readouterr().out.count("geobrix 0.6.0") == 1
+    assert capsys.readouterr().out.count("geobrix 0.6: ") == 1
 
 
 # --- the generator's less-travelled paths ---------------------------------------------------------------
@@ -232,6 +232,53 @@ def test_availability_renders_reader_and_writer_rows():
     )[1]
     assert "| `gtiff_gdal` | ✓ | ✓ | scala | [api/readers](../api/readers) |" in out
     assert "| `ogr` | ✓ |  | scala |" in out
+
+
+def test_availability_marks_a_uc_tick_that_has_a_platform_note():
+    surfaces = _tool("surfaces")
+    out = surfaces.render_availability(manifest.load())[0]
+    rows = {
+        ln.split("|")[1].strip(): ln for ln in out.splitlines() if ln.startswith("| `")
+    }
+    assert "| ✓ | ✓ † |" in rows["`gbx_rst_fromfile`"]
+    assert "†" not in rows["`gbx_rst_clip`"]
+    assert (
+        "† On Databricks SQL 2026.49 and later" in out
+        and "[Limitations](../limitations#file-contents-in-unity-catalog-functions)"
+        in out
+    )
+
+
+def test_a_uc_note_needs_text_a_page_anchor_and_a_uc_function():
+    parse = manifest._parse_uc_note
+    assert parse("f", None, True) is None
+    assert (
+        parse("f", {"text": "t", "see": "limitations#a"}, True).see == "limitations#a"
+    )
+    for bad in (
+        {"text": "t"},
+        {"text": "", "see": "p#a"},
+        {"text": "t", "see": "p"},
+        "t",
+    ):
+        with pytest.raises(ValueError, match="uc_note"):
+            parse("f", bad, True)
+    with pytest.raises(ValueError, match="needs a row with a Unity Catalog"):
+        parse("f", {"text": "t", "see": "p#a"}, False)
+
+
+def test_check_names_a_uc_note_with_a_dead_link():
+    import dataclasses
+
+    chk = _tool("check_surfaces")
+    fn = manifest.load().functions["gbx_rst_fromfile"]
+    assert chk.uc_note_findings([fn]) == []
+    for see, word in (
+        ("nowhere#x", "no docs page"),
+        ("limitations#nope", "no heading"),
+    ):
+        bad = dataclasses.replace(fn, uc_note=manifest.UcNote("t", see))
+        assert any(word in f for f in chk.uc_note_findings([bad]))
 
 
 def test_a_datasource_row_parses(monkeypatch):
@@ -452,3 +499,37 @@ def test_check_names_a_jar_functions_page_that_stopped_importing_link(monkeypatc
     )
     found = gen.check("jar-functions")
     assert any("does not import Link" in f for f in found)
+
+
+def test_rasterio_matrix_covers_every_raster_function_once():
+    rm = _tool("rasterio_matrix")
+    man = manifest.load()
+    rows = [n for n in man.functions if n.startswith("gbx_rst_")]
+    assert rm.findings(man) == []
+    text = rm.render(man)
+    for n in rows:
+        assert f"`rst_{n[len('gbx_rst_'):]}`" in text, n
+    covered, derived, mapped = rm.counts(man)
+    assert covered == len(rows) and derived + mapped == covered
+
+
+def test_rasterio_matrix_gate_names_a_function_with_no_group(monkeypatch):
+    rm = _tool("rasterio_matrix")
+    man = manifest.load()
+    monkeypatch.setattr(
+        rm,
+        "GROUPS",
+        tuple((g, f.replace("fromfile", ""), e) for g, f, e in rm.GROUPS),
+    )
+    assert any(
+        "gbx_rst_fromfile has no capability group" in f for f in rm.findings(man)
+    )
+
+
+def test_rasterio_matrix_gate_names_a_group_that_lists_a_missing_function(
+    monkeypatch,
+):
+    rm = _tool("rasterio_matrix")
+    man = manifest.load()
+    monkeypatch.setattr(rm, "GROUPS", rm.GROUPS + (("Extra", "no_such_function", ()),))
+    assert any("rst_no_such_function" in f for f in rm.findings(man))

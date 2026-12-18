@@ -415,6 +415,24 @@ rst_pixelwidth_sql_example_output = """
 """
 
 
+def rst_h3_fitresolution_sql_example():
+    """Fit an H3 resolution to the pixel size of each raster (10 m pixels give resolution 13)."""
+    return """
+SELECT gbx_rst_h3_fitresolution(tile) AS h3_res,
+       gbx_rst_h3_fitresolution(tile, 'log_nearest') AS h3_res_log_nearest
+FROM rasters;
+"""
+
+
+rst_h3_fitresolution_sql_example_output = """
++------+------------------+
+|h3_res|h3_res_log_nearest|
++------+------------------+
+|13    |13                |
++------+------------------+
+"""
+
+
 def rst_pixelheight_sql_example():
     """Get pixel height in coordinate system units (metres for EPSG:32618 rasters)."""
     return """
@@ -2110,6 +2128,68 @@ rst_xyzpyramid_sql_example_output = """
 """
 
 
+def rst_terrainxyz_sql_example():
+    """Render one web-mercator XYZ tile of a DEM as a terrain image"""
+    return """
+-- Render tile (z=13, x=2389, y=3081) of a DEM as a 256x256 terrain-rgb PNG.
+-- Each pixel packs its height in the three colour bytes. The optional arguments are
+-- encoding ('terrain-rgb' or 'terrarium'), format ('PNG' or 'WEBP'), size, resampling,
+-- nodata_height (the height where the DEM has none) and vertical_scale.
+-- A tile outside the DEM, or one that cannot be read, gives NULL, never a transparent image.
+SELECT
+    path,
+    gbx_rst_terrainxyz(tile, 13, 2389, 3081) AS terrain_png
+FROM dem_rasters;
+"""
+
+
+rst_terrainxyz_sql_example_output = """
++----+-----------+
+|path|terrain_png|
++----+-----------+
+|... |[BINARY]   |
++----+-----------+
+"""
+
+
+def rst_terrainpyramid_sql_example():
+    """Generate one terrain image per (z, x, y) tile across a zoom range"""
+    return """
+-- A table function, called with FROM ..., LATERAL: one (z, x, y, bytes) row per tile
+-- of the DEM across zoom levels 12..13, as terrarium PNGs. A tile with no height is no row.
+SELECT path, t.z, t.x, t.y, t.bytes AS terrain_png
+FROM dem_rasters, LATERAL gbx_rst_terrainpyramid(tile, 12, 13, 'terrarium') t;
+"""
+
+
+rst_terrainpyramid_sql_example_output = """
++----+--+----+----+-----------+
+|path|z |x   |y   |terrain_png|
++----+--+----+----+-----------+
+|... |12|1194|1540|[BINARY]   |
++----+--+----+----+-----------+
+"""
+
+
+def rst_terraindecode_sql_example():
+    """Decode terrain images back into tiles of heights in metres"""
+    return """
+-- Each terrain image becomes a one-band Float32 tile on the grid of its web tile (EPSG:3857).
+-- Pass the encoding the image was made with when it is not 'terrain-rgb'.
+SELECT t.z, t.x, t.y, gbx_rst_terraindecode(t.bytes, t.z, t.x, t.y) AS heights
+FROM dem_rasters, LATERAL gbx_rst_terrainpyramid(tile, 13, 13) t;
+"""
+
+
+rst_terraindecode_sql_example_output = """
++--+----+----+-------------------------------------------------+
+|z |x   |y   |heights                                          |
++--+----+----+-------------------------------------------------+
+|13|2389|3081|{0, <raster bytes>, null, {driver -> GTiff, ...}}|
++--+----+----+-------------------------------------------------+
+"""
+
+
 # ============================================================================
 # Vector<->Raster Bridge Functions
 # ============================================================================
@@ -2842,6 +2922,31 @@ rst_sample_sql_example_output = """
 |[302.0]|
 +-------+
 (array of sampled values, one per band)
+"""
+
+
+def rst_samplepoints_sql_example():
+    """Sample one raster at many points in one call (one array of band values per point)."""
+    return """
+-- Sample the DEM at four points in one call: the tile is read once.
+-- The points carry the DEM's CRS (EPSG:32618); the last one is outside it.
+WITH pts AS (
+  SELECT array(
+    'SRID=32618;POINT(500320 4500320)', 'SRID=32618;POINT(500105 4500505)',
+    'SRID=32618;POINT(500605 4500105)', 'SRID=32618;POINT(501000 4500000)'
+  ) AS points
+)
+SELECT gbx_rst_samplepoints(tile, points) AS values FROM dem_rasters CROSS JOIN pts;
+"""
+
+
+rst_samplepoints_sql_example_output = """
++--------------------------------------------------------------------+
+|values                                                              |
++--------------------------------------------------------------------+
+|[[302.0061340332031], [51.75143051147461], [268.653076171875], NULL]|
++--------------------------------------------------------------------+
+(one array per point, in order; NULL for the point outside the raster)
 """
 
 

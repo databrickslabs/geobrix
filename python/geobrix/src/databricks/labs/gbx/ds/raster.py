@@ -59,6 +59,7 @@ reader; tracked as a follow-up.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -75,8 +76,10 @@ from pyspark.sql.types import BinaryType, StringType, StructField, StructType
 
 from databricks.labs.gbx._gdal_policy import (
     carried,
+    check_vrt_tree,
     data_path,
     driver_switch,
+    is_vrt,
     open_bytes,
 )
 from databricks.labs.gbx.ds import _encode, _listing
@@ -109,6 +112,18 @@ _MAX_TILE_BYTES = 1932735283  # ~1.8 GiB
 _RASTER_STAGE = StageCache(
     "gbx_stage_", copy_source_with_sidecars, retried_raster_source_signature
 )
+
+
+@contextlib.contextmanager
+def _staged_source(path: str):
+    """A local copy of ``path`` (``_RASTER_STAGE``), except for a VRT (by content), which is read where it is: its
+    ``relativeToVRT="1"`` references (mint_vrt's warped members) name files beside it that a copy would not have, and
+    GDAL reads the XML whole and opens each member by its own path either way."""
+    if is_vrt(path):
+        yield _listing.to_local_path(path)
+        return
+    with _RASTER_STAGE.use(path) as local_path:
+        yield local_path
 
 
 def _is_transient_miss(e: BaseException) -> bool:
@@ -495,10 +510,11 @@ def _plan_partitions_for_file(
     #  - clipPolygons: one bytes-free partition per polygon whose envelope
     #    intersects the raster, carrying the clip as instructions that
     #    open_tile applies at read time (raster stays null).
-    # tileSize takes precedence: if tile_size is set, fall through to the
-    # tileSize grid-planning branch which threads emit_virtual correctly.
+    # tileSize and windows take precedence: either one falls through to its own
+    # planning branch, which threads emit_virtual (a virtual read with windows
+    # used to get one whole-file tile here, the windows dropped).
     # ------------------------------------------------------------------
-    if emit_virtual and not tile_size:
+    if emit_virtual and not tile_size and not windows:
         if clip_polygons:
             return _clip_partitions(
                 file_path, clip_polygons, clip_crs, emit_virtual=True
@@ -601,6 +617,7 @@ def _plan_partitions_for_file(
                         is_passthrough=False,
                         is_whole=True,
                         emit_fmt="gtiff",
+                        emit_virtual=emit_virtual,
                     )
                 )
         return parts
@@ -989,12 +1006,18 @@ def _parse_vrt_members(vrt_path: str) -> list:
 
     seen: set = set()
     paths: list = []
-    for sf in tree.getroot().iter("SourceFilename"):
+    # GDAL reads the VRT's element and attribute names without case: so are they read here
+    for sf in tree.getroot().iter():
+        if str(sf.tag).rsplit("}", 1)[-1].lower() != "sourcefilename":
+            continue
         text = (sf.text or "").strip()
         if not text:
             continue
-        rel = sf.get("relativeToVRT", "0")
-        if rel == "1":
+        # the name as GDAL reads it is judged first: normalising can make "/vsicurl/http://..." look like a local path
+        data_path(text, f"raster_gbx: a source of the VRT {vrt_path}")
+        attrs = {str(k).lower(): v for k, v in sf.attrib.items()}
+        rel = attrs.get("relativetovrt", "0").strip()
+        if rel.lstrip("+-").isdigit() and int(rel) != 0:
             abs_path = os.path.normpath(os.path.join(vrt_dir, text))
         elif os.path.isabs(text):
             abs_path = text
@@ -1011,6 +1034,15 @@ def _parse_vrt_members(vrt_path: str) -> list:
             f"raster_gbx: VRT at {vrt_path!r} contains no SourceFilename members"
         )
     return paths
+
+
+def _check_vrt_tree(vrt_path: str) -> frozenset:
+    """Refuse a VRT read as one raster unless the remote-path gate's walk of its tree passes
+    (``_gdal_policy.check_vrt_tree``: found by content, tags read without case, every reference judged raw and resolved,
+    nested VRTs too); the cloud-store objects it names are returned. Every open of it runs under GDAL's own network
+    barrier too (``_gdal_policy.open_data``), which is what holds where the walk cannot see.
+    """
+    return check_vrt_tree(vrt_path)
 
 
 def _read_gbx_member_tags(member_path: str) -> dict:
@@ -1104,6 +1136,11 @@ def _read_tile_index(spark, table: str, version_as_of, timestamp_as_of):
 
 class RasterGbxReader(DataSourceReader):
     def __init__(self, options: Dict[str, str]):
+        from databricks.labs.gbx.core import proj_grids
+
+        # The PROJ grid directories registered on the driver, carried to the executors with the pickled reader: a
+        # clip polygon in another CRS than the raster is moved by PROJ there, and a worker has no registry.
+        self.grid_dirs = tuple(proj_grids.get_registered_dirs())
         self.path = options.get("path")
         if not self.path:
             raise ValueError("raster_gbx requires a 'path' (e.g. .load(path)).")
@@ -1368,6 +1405,30 @@ class RasterGbxReader(DataSourceReader):
         if self.path.lower().endswith(".vrt"):
             with carried(getattr(self, "_gbx_remote_allowed", None)):
                 member_paths = _parse_vrt_members(self.path)
+            if self.windows or self.tile_size:
+                # windows and tileSize are pixel offsets of the mosaic, so the VRT
+                # is read as one raster on its own grid. Its members were checked
+                # above; expanding them would read each offset in each member's
+                # own pixel space (a window past the first member was dropped).
+                with carried(getattr(self, "_gbx_remote_allowed", None)):
+                    # refused at the plan, not first at a read; the planning open runs under the barrier
+                    # (open_data), as every later read of the tiles does
+                    _check_vrt_tree(self.path)
+                    parts = _plan_partitions_for_file(
+                        file_path=_listing.to_local_path(self.path),
+                        budget_bytes=resolved_budget,
+                        windows=self.windows,
+                        tile_size=self.tile_size,
+                        overlap_percent=self.overlap_percent,
+                        emit_virtual=self.emit_virtual,
+                    )
+                return (
+                    parts
+                    if self.skip_ordering
+                    else sorted(
+                        parts, key=lambda p: (p.file_path is None, p.file_path or "")
+                    )
+                )
             result: list = []
             for member_path in member_paths:
                 # Read GBX_CELLID / GBX_GRIDSYSTEM from the member header.
@@ -1438,9 +1499,14 @@ class RasterGbxReader(DataSourceReader):
         return sorted(result, key=lambda p: (p.file_path is None, p.file_path or ""))
 
     def read(self, partition: "_TilePartition") -> Iterator[Tuple]:
+        # every open below is open_data's, which holds GDAL's network barrier for what the file names (a VRT's
+        # sources, overviews and masks, nested VRTs) while remote paths are off
+        yield from self._read_partition(partition)
+
+    def _read_partition(self, partition: "_TilePartition") -> Iterator[Tuple]:
         from databricks.labs.gbx.pyrx import _env
 
-        _env.configure_gdal_env()
+        _env.configure_gdal_env(extra_proj_dirs=getattr(self, "grid_dirs", None))
 
         # Spark's Python DataSource V2 calls read once with a placeholder when the partition
         # list is empty (e.g. all clip polygons miss): None on OSS Spark, a bare InputPartition
@@ -1578,7 +1644,7 @@ class RasterGbxReader(DataSourceReader):
             from databricks.labs.gbx.pyrx.core import _clip
             from databricks.labs.gbx.pyrx.core.crs import crs_to_canonical
 
-            with _RASTER_STAGE.use(partition.file_path) as local_path:
+            with _staged_source(partition.file_path) as local_path:
                 with _env.capped_block_cache(budget.block_cache_bytes(self.strategy)):
                     with open_raster(local_path) as ds:
                         tile_crs = crs_to_canonical(ds.crs)
@@ -1664,7 +1730,7 @@ class RasterGbxReader(DataSourceReader):
         # ------------------------------------------------------------------
         from databricks.labs.gbx.pyrx.core.crs import crs_to_canonical
 
-        with _RASTER_STAGE.use(partition.file_path) as local_path:
+        with _staged_source(partition.file_path) as local_path:
             with _env.capped_block_cache(budget.block_cache_bytes(self.strategy)):
                 with open_raster(local_path) as ds:
                     tile_crs = crs_to_canonical(ds.crs)
@@ -1806,7 +1872,7 @@ class RasterGbxReader(DataSourceReader):
                 compression=compression,
             )
         else:
-            with _RASTER_STAGE.use(path) as local_path:
+            with _staged_source(path) as local_path:
                 with _env.capped_block_cache(budget.block_cache_bytes(self.strategy)):
                     with open_raster(local_path) as ds:
                         cellid, raster_bytes, meta = _encode.encode_tile(

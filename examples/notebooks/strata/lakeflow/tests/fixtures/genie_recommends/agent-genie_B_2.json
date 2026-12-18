@@ -1,0 +1,24 @@
+{
+ "tag": "agent-genie_B_2",
+ "prompt": "This map shows the layers Shaded relief of the basin, Loving and Ward counties, and the two leases (Lease A and Lease B) over the Permian Basin in Loving and Ward counties, Texas. Suggest three specific questions, naming places or numbers, that you can each answer with one query from your tables about what is on this map.",
+ "seconds": 8.6,
+ "status": "COMPLETED",
+ "message": {
+  "attachments": [
+   {
+    "text": {
+     "content": "I can only fetch data from the available tables, not suggest questions or advice unrelated to retrieving results. If you want, ask a specific data question about Lease A, Lease B, Loving County, Ward "
+    }
+   },
+   {
+    "suggested_questions": {
+     "questions": [
+      "What is the total disturbed acreage in Lease B since 2012?",
+      "How many active wells are there in Loving County within the Lease A boundary?",
+      "What is the total length of pipelines within Ward County intersecting Lease B?"
+     ]
+    }
+   }
+  ]
+ }
+}

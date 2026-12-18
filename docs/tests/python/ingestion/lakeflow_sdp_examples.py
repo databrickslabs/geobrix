@@ -64,3 +64,25 @@ def wells_bng():
     return spark.read.table("wells").selectExpr(
         "well_id", "gbx_bng_pointascell(geom_wkt, 3) AS bng_cell"
     )"""
+
+# One helper registers only the functions and readers the pipeline uses. Every dataset function
+# calls it first, so each flow pays a fraction of a second instead of a full registration.
+REGISTER_ONLY_HELPER = """from pyspark import pipelines as dp
+from pyspark.sql import SparkSession
+
+from databricks.labs import gbx
+from databricks.labs.gbx import manager
+
+
+def register_gbx(spark):
+    gbx.register(spark, only=["bng_pointascell"])  # the SQL functions this pipeline calls
+    manager.register_sources(spark, only=["geojson_gbx"])  # the readers it uses
+
+
+@dp.materialized_view
+def wells_bng():
+    spark = SparkSession.getActiveSession()
+    register_gbx(spark)  # first line of every dataset function
+    return spark.read.table("wells").selectExpr(
+        "well_id", "gbx_bng_pointascell(geom_wkt, 3) AS bng_cell"
+    )"""

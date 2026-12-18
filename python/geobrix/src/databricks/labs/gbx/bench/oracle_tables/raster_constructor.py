@@ -6,6 +6,8 @@ of `tile_4326` (EPSG:4326, NoData -9999) and a 16 x 12 UInt8 PNG are the files a
 raster must open as exactly those (format, size, type, CRS) with the pixels unchanged. `fromfile` has one level (the
 light file reader) and reads the file `tile_virtual` is a window of."""
 
+from dataclasses import replace
+
 from databricks.labs.gbx.bench.oracle_tables._uc_tile import recipe, share
 from databricks.labs.gbx.bench.oracles import Build, Case, builder
 
@@ -21,6 +23,7 @@ FILE, PNG_FILE, GARBAGE_FILE, OVERVIEW_FILE = (
     Build("rc_garbage_file"),
     Build("rc_overview_file"),
 )
+NOGEO_FILE, NOCRS_FILE = Build("rc_nogeo_file"), Build("rc_nocrs_file")
 # the rc_file raster is 64 x 48 pixels of 0.01 degrees from (-1, 52): x -1..-0.36, y 51.52..52
 # a quarter pixel inside the pixel edges, so no edge falls on a pixel boundary, where rounding would decide: columns
 # 10..49 and rows 10..39, 40 x 30 pixels
@@ -113,6 +116,54 @@ def _rc_png_file(tmpdir):
 @builder("rc_garbage_file")
 def _rc_garbage_file(tmpdir):
     return _write(tmpdir, "rc_oracle_garbage.tif", b"II*\x00not-a-real-tiff")
+
+
+def unplaceable_bytes(crs=None, transform=None):
+    """A 600 x 600 tiled GeoTIFF that cannot place a window: no geotransform (`transform` None) or no CRS (`crs` None, a transform).
+
+    The UC gate stages the same two files (`examples/tests/uc_fixtures.py`), so a window of either is refused at every level.
+    """
+    import numpy as np
+    from rasterio.io import MemoryFile
+
+    with MemoryFile() as mf:
+        kw = {
+            k: v for k, v in (("crs", crs), ("transform", transform)) if v is not None
+        }
+        with mf.open(
+            driver="GTiff",
+            width=600,
+            height=600,
+            count=1,
+            dtype="uint8",
+            tiled=True,
+            blockxsize=256,
+            blockysize=256,
+            **kw,
+        ) as ds:
+            ds.write(np.ones((1, 600, 600), "uint8"))
+        return mf.read()
+
+
+NOCRS_TRANSFORM = (10.0, 0.0, 400000.0, 0.0, -10.0, 4000000.0)
+
+
+def _nocrs_transform():
+    from rasterio.transform import Affine
+
+    return Affine(*NOCRS_TRANSFORM)
+
+
+@builder("rc_nogeo_file")
+def _rc_nogeo_file(tmpdir):
+    return _write(tmpdir, "rc_oracle_nogeo.tif", unplaceable_bytes())
+
+
+@builder("rc_nocrs_file")
+def _rc_nocrs_file(tmpdir):
+    return _write(
+        tmpdir, "rc_oracle_nocrs.tif", unplaceable_bytes(transform=_nocrs_transform())
+    )
 
 
 _SESSION_ROWS = (
@@ -281,6 +332,24 @@ _SESSION_ROWS = (
     ),
     Case("fromfile_corrupt_file", FF, (GARBAGE_FILE, "GTiff"), "null", None, ONLY),
     Case("fromfile_null_path", FF, (None, "GTiff"), "null", None, ONLY),
+    # a raster that cannot place a window is the file's defect, not a miss: an error tile with its reason and a Fix
+    # (UC has no error tile: its rows below raise the same reason)
+    Case(
+        "fromfile_no_geotransform",
+        FF,
+        (NOGEO_FILE, "GTiff", BOX_IN, None, None),
+        "error_tile_has",
+        "no geotransform",
+        ONLY,
+    ),
+    Case(
+        "fromfile_no_crs",
+        FF,
+        (NOCRS_FILE, "GTiff", "SRID=4326;" + BOX_IN, None, None),
+        "error_tile_has",
+        "no CRS",
+        ONLY,
+    ),
     Case(
         "fromfile_bad_driver",
         FF,
@@ -309,6 +378,7 @@ _SESSION_ROWS = (
 #   cog_prefixed.tif  FIXTURE_PREFIX_BYTES of other bytes, then cog.tif: a FILE with that offset reads as cog.tif.
 #   striped.tif       a 600 x 600 GeoTIFF in strips, which a windowed read refuses.
 #   notiff.bin        bytes that are no TIFF.
+#   nogeo.tif         a 600 x 600 tiled GeoTIFF with no geotransform; nocrs.tif has a geotransform and no CRS.
 FIXTURE_PREFIX_BYTES = 12345
 COG_SHAPE = (3, 1500, 2000)
 _CLIP_WKT = "POLYGON((405000 3990000,412000 3990000,412000 3996000,405000 3996000,405000 3990000))"
@@ -393,9 +463,13 @@ _HEAD = (
     "least(f.size, CAST(4194304 AS BIGINT)), 'content_type', f.content_type, 'checksum', f.checksum) AS FILE) AS BINARY)"
 )
 
+# What the function gives for a FILE it can read. Databricks SQL 2026.49 and later refuse the windowed read of the UC
+# function, for a managed and an external FILE, so no row below runs as written: `_UC_FROMFILE` judges the same
+# statements as the refusal the platform raises. `uc_fromfile_clip_ranges` casts at the top level of the statement, and
+# stays as is. Keep these rows: they are what the function gives once a UC form can read a FILE.
 # Underscored so the oracle discovery does not list these rows as a table of their own: they run once, as part of
 # RASTER_CONSTRUCTOR below (a slice table of their own would run each twice).
-_UC_FROMFILE = (
+_UC_FROMFILE_READS = (
     # a polygon clips the read to its window (a 700 x 600 pixel box); the window's blocks are past the head
     recipe(
         "uc_fromfile_clip",
@@ -488,6 +562,21 @@ _UC_FROMFILE = (
         "raises",
         "the GeoTIFF is striped. Fix: write it as a COG",
     ),
+    # a raster that cannot place a window is refused with its reason, where the session answers an error tile
+    recipe(
+        "uc_fromfile_no_geotransform_refused",
+        FF,
+        "SELECT " + _read(_file("nogeo.tif"), _geom(_CLIP_WKT, 32614)) + " AS out",
+        "raises",
+        "the raster has no geotransform",
+    ),
+    recipe(
+        "uc_fromfile_no_crs_refused",
+        FF,
+        "SELECT " + _read(_file("nocrs.tif"), _geom(_CLIP_WKT, 32614)) + " AS out",
+        "raises",
+        "the raster has no CRS",
+    ),
     # bytes that are no TIFF are refused, not NULL
     recipe(
         "uc_fromfile_not_tiff_refused",
@@ -495,6 +584,33 @@ _UC_FROMFILE = (
         "SELECT " + _read(_file("notiff.bin")) + " AS out",
         "raises",
         "reads tiled GeoTIFF/COG files only. Fix:",
+    ),
+)
+
+
+# The platform's refusal of a UC function that reads a FILE's bytes: raised when the statement runs, never at CREATE. The
+# `to_file('{vol}/...')` value is a FILE EXTERNAL reference, as a FILE EXTERNAL column is. The function is refused for a
+# FILE MANAGED column too (checked by hand on Databricks SQL 2026.49); the gate stages no managed table, so no row has one.
+FILE_ACCESS_REFUSED = "FILE_ACCESS_IN_CATALOG_OBJECT"
+
+_UC_FROMFILE = tuple(
+    (
+        c
+        if c.cid == "uc_fromfile_clip_ranges"
+        else replace(c, kind="raises", expect=FILE_ACCESS_REFUSED)
+    )
+    for c in _UC_FROMFILE_READS
+) + (
+    # The canary of the platform rule. It reads a whole external FILE through the installed function and EXPECTS the
+    # refusal. It passes on Databricks SQL 2026.49 and later. On an older warehouse the read succeeds and the row
+    # fails: the evidence then records a version that cannot show the behaviour users get. If the platform allows the
+    # read again, the row fails and says so: update the docs on reading FILE contents first.
+    recipe(
+        "uc_fromfile_external_file_canary",
+        FF,
+        "SELECT {q}gbx_rst_width(" + _read(_file("cog.tif")) + ") AS out",
+        "raises",
+        FILE_ACCESS_REFUSED,
     ),
 )
 

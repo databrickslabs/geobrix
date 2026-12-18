@@ -15,7 +15,7 @@ from pathlib import Path
 
 # Determine paths
 PROJECT_ROOT = Path(__file__).parent.parent.parent.parent
-GEOBRIX_JAR = PROJECT_ROOT / "target" / "geobrix-0.6.0-jar-with-dependencies.jar"
+GEOBRIX_JAR = PROJECT_ROOT / "target" / "geobrix-0.6.1-jar-with-dependencies.jar"
 
 
 @pytest.fixture(scope="session")
@@ -118,6 +118,13 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers", "structure: marks tests as structure tests (compile/import checks)"
     )
+    config.addinivalue_line(
+        "markers", "subdivide: gbx_st_subdivide on Databricks (the end-to-end suite and the page's product-function examples)"
+    )
+    for name in ("h3", "clip_coarse", "clip_fine", "clip_tiles"):
+        config.addinivalue_line(
+            "markers", f"subdivide_perf_{name}: gbx_st_subdivide against the unsplit geometry (run on Serverless)"
+        )
     config.addinivalue_line(
         "markers", "integration: marks tests as integration tests (require full environment)"
     )

@@ -1,5 +1,8 @@
 #!/bin/bash
 # gbx:bench:cluster — submit the heavy-vs-light benchmark as a one-off job to a Databricks cluster.
+# Edit-safe: bash reads a script as it runs, so an edit during a run shifts what it reads next and can start the
+# launcher twice. The body is one block that bash parses whole first; it ends in exit and nothing follows it.
+{
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/common.sh"
@@ -143,6 +146,8 @@ Options:
   --skip-preflight      Skip the local preflight (logged): the environment spec names the wheel, the staged wheel
                         is the local build, the probe SQL runs on a local Spark, no client input above the cap
                         (exit 5 when a check fails)
+  --local-wheel <file>  The local build the preflight compares the staged wheel with (default: dist/env<N>/ of the source
+                        tree): for a wheel built in another tree, such as one side of an A/B of two builds
   --timeout-min <n>     Time limit of the real run (default 360)
   --form-cap-min <n>    The watchdog cancels the run when one form runs longer (default 15; the smoke 5)
   --stale-min <n>       ... or when the notebook's heartbeat stops changing for this long (default 5);
@@ -153,6 +158,9 @@ Options:
   --rung-cap-min <n>    the most one rung may take; past its deadline it is interrupted and recorded over-bar (default 20)
   --setup-cap-min <n>   the most a rung's setup may take at 1x (x the scale, held to the rung cap); past it, setup-bound (default 10)
   --purpose "<why>"     REQUIRED on a launch: what the run tests and why (heads the notebook, rides on the run name; --explain-only may omit it)
+  --explain-only        Submit a notebook that prints each spark-path function's physical plan on the compute and times nothing.
+                        It does submit a job (no smoke stage): it is not a dry run.
+  --dry-run             Check the arguments, print what the launch would do and stop: no workspace call, lease, upload, smoke or submit
   --pool <name>         lease an idle cluster of the pool (gbx:bench:pool) instead of making one; --pool-wait-min <n> to wait (default 30)
   --mode isolate|explore  isolate (default): timing-grade, one run on its compute; explore: parts may share a cluster, rows flagged and never
                         compared with isolated ones. --concurrent <n> (needs explore) and --part <name> are written on the rows
@@ -203,3 +211,5 @@ echo "Submitting benchmark job (this runs on a real cluster and costs compute)..
 gbx_python_with_sdk || exit 1
 "${GBX_SDK_PYTHON[@]}" "$SNAP_ROOT/examples/tests/push_and_run_bench_on_cluster.py" "${PASS_ARGS[@]}"
 exit $?
+exit $?
+}

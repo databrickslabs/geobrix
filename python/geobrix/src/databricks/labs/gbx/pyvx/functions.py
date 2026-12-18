@@ -19,7 +19,7 @@ from typing import Union
 import pandas as pd
 from pyspark.sql import Column
 from pyspark.sql import functions as f
-from pyspark.sql.functions import pandas_udf
+from pyspark.sql.functions import pandas_udf, udtf
 from pyspark.sql.types import BinaryType, BooleanType
 
 # an array of geometries (a whole coverage, the features of an MVT layer) crosses as Arrow batches on Spark 4.1+
@@ -82,12 +82,15 @@ def _coverageinvalidedges_udf(geom: pd.Series, gap_width: pd.Series = None) -> b
 # --- the array twins of the three aggregates: one scalar over a collected array -------------------------------------
 # gbx_st_asmvt_array, gbx_st_coverageisvalid_array and gbx_st_coverageinvalidedges_array take the group as one ARRAY
 # (collect_list), so a Unity Catalog query can call them; a session registers the same names with the same answers. The
-# members are WKB or EWKB, and the attributes of a feature are JSON text (a struct of any fields has no UC type).
+# members are WKB or EWKB bytes, WKT or EWKT text, or native GEOMETRY / GEOGRAPHY values (each is read by the shared
+# parser), and the attributes of a feature are JSON text (a struct of any fields has no UC type).
 def _array_coverage(geoms, gap_width, kernel: str, fn: str):
-    """One coverage answer over an array: a wrong ``gap_width`` raises with a Fix, a member that is no polygon is NULL,
-    as on Unity Catalog (the same ``forms._gap_width``)."""
+    """One coverage answer over an array: a wrong ``gap_width`` raises with a Fix, a member that is no geometry at
+    all (an int, say) raises, and a member that is unreadable WKB or no polygon is NULL, as on Unity Catalog (the same
+    ``forms._gap_width``)."""
     from shapely.errors import ShapelyError
 
+    from databricks.labs.gbx._geom import geom_to_ewkb
     from databricks.labs.gbx.uc import forms
 
     from . import _coverage as _cov
@@ -95,7 +98,8 @@ def _array_coverage(geoms, gap_width, kernel: str, fn: str):
     if geoms is None:
         return None
     gw = forms._gap_width(fn, gap_width)
-    members = [bytes(g) for g in geoms if g is not None]
+    # a member that is no geometry at all raises (GeometryInputError is a ValueError, so parse it outside the ``try``)
+    members = [geom_to_ewkb(g) for g in geoms if g is not None]
     try:
         return getattr(_cov, kernel)(members, gw)
     except (MemoryError, RecursionError, ImportError):
@@ -123,6 +127,7 @@ def _coverageinvalidedges_array_udf(geoms, gap_width=None):
 
 @_session_udf(returns=BinaryType(), tiles=())
 def _asmvt_array_udf(features, layer_name, extent=None):
+    from databricks.labs.gbx._geom import geom_to_wkb
     from databricks.labs.gbx.uc import forms
 
     fn = "gbx_st_asmvt_array"
@@ -130,7 +135,7 @@ def _asmvt_array_udf(features, layer_name, extent=None):
         return None
     ext = forms._extent(fn, extent)
     feats = [
-        {"geometry": bytes(r["geom"]), "properties": forms._attrs(fn, r["attrs"])}
+        {"geometry": geom_to_wkb(r["geom"]), "properties": forms._attrs(fn, r["attrs"])}
         for r in features
         if r is not None and r["geom"] is not None
     ]
@@ -228,6 +233,32 @@ class _TriangulateUDTF:
             split_point_finder,
         ):
             yield (blob,)
+
+
+# --- st_subdivide: split a geometry into parts of at most max_vertices vertices -----------------------
+# One (part, geom) row per part, numbered from 1 in the kernel's deterministic order; EWKB with the input SRID.
+
+
+def _subdivide_schema():
+    from ._serde import SUBDIVIDE_SCHEMA
+
+    return SUBDIVIDE_SCHEMA
+
+
+# geometry rows, not tiles: the pickled row UDTF, with no Arrow form
+@udtf(returnType=_subdivide_schema())
+class _SubdivideUDTF:
+    def eval(self, geom, max_vertices=None, grid_size=None):
+        from ._geom import parse_geom
+        from ._subdivide import check_args, part_blobs
+
+        # the arguments are checked first: a bad literal raises even for a NULL geometry
+        mv, gs = check_args(max_vertices, grid_size)
+        # an unreadable geometry raises, as in the other st_* functions
+        g = parse_geom(geom)
+        if g is None or g.is_empty:
+            return  # a NULL or empty geometry: no rows, as explode(NULL)
+        yield from part_blobs(g, mv, gs)
 
 
 # --- st_interpolateelevation{bbox,geom}: barycentric Z over the TIN ---------------------------

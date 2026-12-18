@@ -181,7 +181,7 @@ def test_a_release_url_install_cell_matches_the_forced_and_repointed_lines_of_a_
 def test_a_serverless_install_cell_gets_the_provenance_line_and_other_pip_cells_are_cleared():
     nb = {"cells": [
         _code('%pip install "geobrix[stac] @ file:///Volumes/x/geobrix-0.6.0+env6-py3-none-any.whl"', STALE),
-        _code('%pip install "overturemaps>=1.0.2,<2"', STALE),
+        _code('%pip install "overturemaps>=2,<3"', STALE),
         _code("dbutils.library.restartPython()", STALE),
         _code("print(1)", STALE),
     ]}
@@ -506,17 +506,127 @@ def test_set_var_override_falls_back_to_after_run_cell():
     assert "FORCE_RELOAD=True" in "".join(out["cells"][2]["source"])
 
 
+def _nb_bytes(*sources):
+    return json.dumps({"cells": [_code(s) for s in sources]}).encode()
+
+
+def test_set_var_goes_into_a_dep_notebook_right_after_its_assigning_cell():
+    dep = _nb_bytes("import os", "# config", 'schema_name = "demo"\nFULL_AOI = 1', 'ETL_DIR = f"/x/{schema_name}"')
+    out = json.loads(rns._inject_override_cell(dep, ['schema_name="state"'], only_assigned=True))
+    srcs = ["".join(c["source"]) for c in out["cells"]]
+    assert len(srcs) == 5 and srcs[3].endswith('schema_name="state"\n') and srcs[4].startswith("ETL_DIR")
+
+
+def test_set_var_leaves_a_dep_notebook_unchanged_when_it_assigns_none_of_the_names():
+    dep = _nb_bytes("a = 1", "%run ./other")
+    assert rns._inject_override_cell(dep, ["schema_name='s'"], only_assigned=True) == dep
+
+
+def test_set_var_in_a_dep_notebook_covers_only_the_names_it_assigns():
+    dep = _nb_bytes("schema_name = 'demo'", "use(schema_name, N)")
+    out = json.loads(rns._inject_override_cell(dep, ["schema_name='s'", "N=3"], only_assigned=True))
+    override = "".join(out["cells"][1]["source"])
+    assert "schema_name='s'" in override and "N=3" not in override
+
+
+def test_the_names_a_notebook_assigns():
+    nb = _nb_bytes("x = 1", "if a == 2:\n    pass", "  y = 2", "schema_name = 'd'")
+    assert rns._assigned_names(nb, ["x", "a", "y", "schema_name", "zz"]) == {"x", "schema_name"}
+
+
+def _run_main_with_fake_workspace(monkeypatch, tmp_path, nb_cells, dep_cells, extra_args):
+    """main() with the workspace faked: returns (exit code, {notebook stem: uploaded cell sources}, stdout calls)."""
+    nb, dep = tmp_path / "01_main.ipynb", tmp_path / "config_nb.ipynb"
+    nb.write_text(json.dumps({"cells": [_code(s) for s in nb_cells]}))
+    dep.write_text(json.dumps({"cells": [_code(s) for s in dep_cells]}))
+    uploads = {}
+    w = types.SimpleNamespace(
+        workspace=types.SimpleNamespace(
+            mkdirs=lambda p: None,
+            import_=lambda path, format, content, overwrite: uploads.__setitem__(
+                path.rsplit("/", 1)[1],
+                ["".join(c["source"]) for c in json.loads(base64.b64decode(content))["cells"]]),
+        ),
+        current_user=types.SimpleNamespace(me=lambda: types.SimpleNamespace(user_name="me@x.com")),
+    )
+    monkeypatch.setitem(sys.modules, "databricks.sdk", types.SimpleNamespace(WorkspaceClient=lambda **k: w))
+    monkeypatch.setitem(sys.modules, "databricks.sdk.service", types.SimpleNamespace())
+    monkeypatch.setitem(
+        sys.modules, "databricks.sdk.service.workspace", types.SimpleNamespace(ImportFormat=types.SimpleNamespace(JUPYTER="J")))
+    monkeypatch.setenv("GBX_WS_SWEEP_AT_LAUNCH", "0")
+    monkeypatch.setattr(rns, "_record_import", lambda *a, **k: None)
+    monkeypatch.setattr(
+        rns, "run_one",
+        lambda **kw: rns._import_notebook(w, kw["local_path"], kw["ws_dir"], kw["strip_pip"], set_vars=kw["set_vars"]) and True)
+    monkeypatch.setattr(
+        sys, "argv",
+        ["run_notebooks_serverless.py", "--notebook", str(nb), "--dep-notebook", str(dep), "--ws-dir", "/Users/x/y",
+         "--profile", "p", "--no-wheel", *extra_args],
+    )  # fmt: skip
+    return rns.main(), uploads
+
+
+def test_set_var_reaches_the_dep_notebook_and_the_submitted_one_as_before(monkeypatch, tmp_path, capsys):
+    code, up = _run_main_with_fake_workspace(
+        monkeypatch, tmp_path,
+        ["%run ./config_nb", "FORCE_REBUILD = False", "use(schema_name)"],
+        ["x = 1", "y = 2", "schema_name = 'demo'\nFULL_AOI = 1", "ETL_DIR = schema_name"],
+        ["--set-var", "schema_name='state'", "--set-var", "FORCE_REBUILD=True"])
+    assert code == 0
+    cfg = up["config_nb"]
+    assert len(cfg) == 5 and "schema_name='state'" in cfg[3] and "FORCE_REBUILD" not in "".join(cfg)
+    main_nb = up["01_main"]  # schema_name is assigned only in the dep: the submitted copy gets it after %run (as before)
+    assert main_nb[2].count("FORCE_REBUILD=True") == 1
+    out = capsys.readouterr().out
+    assert "config_nb" in out and "after cell 2" in out  # the run log says where the dep got it
+
+
+def test_a_set_var_name_assigned_nowhere_fails_before_anything_is_uploaded(monkeypatch, tmp_path, capsys):
+    code, up = _run_main_with_fake_workspace(
+        monkeypatch, tmp_path, ["%run ./config_nb", "use(a)"], ["a = 1"], ["--set-var", "schema_nam='state'"])
+    assert code == 2 and up == {}
+    err = capsys.readouterr().err
+    assert "schema_nam" in err and "Fix:" in err
+
+
+@pytest.mark.parametrize("read", ['globals().get("FORCE_SERIALIZE", False)', 'int(globals().get("DEV_MAX_IMAGES", 0))'])
+def test_a_set_var_name_that_is_only_read_is_injected_after_the_run_cell_with_a_warning(monkeypatch, tmp_path, capsys, read):
+    name = read.split('"')[1]
+    code, up = _run_main_with_fake_workspace(
+        monkeypatch, tmp_path, ["%run ./config_nb", f"flag = {read}", "use(flag)"], ["a = 1"], ["--set-var", f"{name}=1"])
+    assert code == 0
+    assert up["01_main"][1].endswith(f"{name}=1\n") and up["01_main"][2].startswith("flag")  # as before: after %run
+    assert up["config_nb"] == ["a = 1"]  # the dep assigns none of it
+    out = capsys.readouterr().out
+    assert f"WARNING: {name} is not assigned in any notebook passed to the runner" in out
+    assert "--dep-notebook" in out and "01_main.ipynb" in out
+
+
+def test_a_notebook_that_cannot_be_read_fails_with_its_own_error(monkeypatch, tmp_path, capsys):
+    nb = tmp_path / "01_main.ipynb"
+    nb.write_text("not json")
+    monkeypatch.setattr(sys, "argv", ["run_notebooks_serverless.py", "--notebook", str(nb), "--profile", "p",
+                                      "--set-var", "X=1"])  # fmt: skip
+    assert rns.main() == 2
+    err = capsys.readouterr().err
+    assert "cannot read notebook 01_main.ipynb" in err and "appears in none" not in err
+
+
 def test_the_runner_submits_the_notebooks_as_they_were_at_launch_and_harvests_into_the_original(tmp_path, monkeypatch):
     """A notebook edited while the launch is live must not change what is submitted; outputs go back to the original."""
     nb = tmp_path / "main.ipynb"
     dep = tmp_path / "dep.ipynb"
-    nb.write_text("main v1")
-    dep.write_text("dep v1")
+
+    def body(label):  # a real notebook: the runner reads its cells for the %pip lines
+        return json.dumps({"cells": [], "metadata": {"marker": label}})
+
+    nb.write_text(body("main v1"))
+    dep.write_text(body("dep v1"))
     seen = {"runs": [], "deps": []}
 
     def client(*a, **k):  # built after the launch-time snapshot: the edit lands between snapshot and submit
-        nb.write_text("main v2 (edited during the launch)")
-        dep.write_text("dep v2 (edited during the launch)")
+        nb.write_text(body("main v2 (edited during the launch)"))
+        dep.write_text(body("dep v2 (edited during the launch)"))
         return types.SimpleNamespace()
 
     monkeypatch.setitem(sys.modules, "databricks.sdk", types.SimpleNamespace(WorkspaceClient=client))
@@ -532,7 +642,7 @@ def test_the_runner_submits_the_notebooks_as_they_were_at_launch_and_harvests_in
     )  # fmt: skip
 
     assert rns.main() == 0
-    assert seen["runs"][0][0] == "main v1" and seen["deps"] == ["dep v1"]  # what was there at launch
+    assert seen["runs"][0][0] == body("main v1") and seen["deps"] == [body("dep v1")]  # what was there at launch
     assert seen["runs"][0][1] == nb.resolve()  # the harvest targets the original, not the snapshot copy
 
 

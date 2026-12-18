@@ -1,0 +1,1397 @@
+[
+ {
+  "emit_id": "1345306986_CH4_PlumeComplex-524",
+  "max_conc_ppmm": 5632,
+  "wells_near": 132,
+  "active_wells_near": 22,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 3.4053
+ },
+ {
+  "emit_id": "1345306986_CH4_PlumeComplex-525",
+  "max_conc_ppmm": 2273,
+  "wells_near": 65,
+  "active_wells_near": 18,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1359228292_CH4_PlumeComplex-624",
+  "max_conc_ppmm": 7677,
+  "wells_near": 35,
+  "active_wells_near": 20,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1359228292_CH4_PlumeComplex-625",
+  "max_conc_ppmm": 2790,
+  "wells_near": 78,
+  "active_wells_near": 23,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1359228292_CH4_PlumeComplex-626",
+  "max_conc_ppmm": 2378,
+  "wells_near": 58,
+  "active_wells_near": 26,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1359228292_CH4_PlumeComplex-627",
+  "max_conc_ppmm": 1949,
+  "wells_near": 138,
+  "active_wells_near": 64,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1359228292_CH4_PlumeComplex-628",
+  "max_conc_ppmm": 2041,
+  "wells_near": 91,
+  "active_wells_near": 32,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1359228292_CH4_PlumeComplex-629",
+  "max_conc_ppmm": 1495,
+  "wells_near": 133,
+  "active_wells_near": 36,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1359228292_CH4_PlumeComplex-630",
+  "max_conc_ppmm": 5090,
+  "wells_near": 90,
+  "active_wells_near": 13,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1359228292_CH4_PlumeComplex-631",
+  "max_conc_ppmm": 2414,
+  "wells_near": 44,
+  "active_wells_near": 6,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1365876001_CH4_PlumeComplex-2857",
+  "max_conc_ppmm": 4410,
+  "wells_near": 22,
+  "active_wells_near": 15,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 2.2662
+ },
+ {
+  "emit_id": "1369499243_CH4_PlumeComplex-218",
+  "max_conc_ppmm": 7071,
+  "wells_near": 13,
+  "active_wells_near": 9,
+  "pads_near": 0,
+  "nearest_well_m": 12.2,
+  "wind_speed_ms": 2.9652
+ },
+ {
+  "emit_id": "1369499243_CH4_PlumeComplex-219",
+  "max_conc_ppmm": 3439,
+  "wells_near": 3,
+  "active_wells_near": 2,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 3.1981
+ },
+ {
+  "emit_id": "1369499243_CH4_PlumeComplex-220",
+  "max_conc_ppmm": 4994,
+  "wells_near": 65,
+  "active_wells_near": 31,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 3.0224
+ },
+ {
+  "emit_id": "1370105787_CH4_PlumeComplex-331",
+  "max_conc_ppmm": 1591,
+  "wells_near": 100,
+  "active_wells_near": 33,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 1.6072
+ },
+ {
+  "emit_id": "1370105787_CH4_PlumeComplex-332",
+  "max_conc_ppmm": 1630,
+  "wells_near": 35,
+  "active_wells_near": 17,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1370105787_CH4_PlumeComplex-333",
+  "max_conc_ppmm": 3213,
+  "wells_near": 29,
+  "active_wells_near": 21,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 0.3887
+ },
+ {
+  "emit_id": "1370105787_CH4_PlumeComplex-334",
+  "max_conc_ppmm": 3599,
+  "wells_near": 55,
+  "active_wells_near": 31,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1370105787_CH4_PlumeComplex-335",
+  "max_conc_ppmm": 2457,
+  "wells_near": 15,
+  "active_wells_near": 4,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 1.4588
+ },
+ {
+  "emit_id": "1370105787_CH4_PlumeComplex-337",
+  "max_conc_ppmm": 2965,
+  "wells_near": 57,
+  "active_wells_near": 32,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1370105787_CH4_PlumeComplex-338",
+  "max_conc_ppmm": 2758,
+  "wells_near": 97,
+  "active_wells_near": 48,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1370105787_CH4_PlumeComplex-339",
+  "max_conc_ppmm": 2861,
+  "wells_near": 745,
+  "active_wells_near": 282,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 2.477
+ },
+ {
+  "emit_id": "1370860781_CH4_PlumeComplex-1019",
+  "max_conc_ppmm": 8238,
+  "wells_near": 145,
+  "active_wells_near": 57,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 5.5781
+ },
+ {
+  "emit_id": "1374509498_CH4_PlumeComplex-405",
+  "max_conc_ppmm": 1748,
+  "wells_near": 19,
+  "active_wells_near": 13,
+  "pads_near": 0,
+  "nearest_well_m": 141.5,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1374509498_CH4_PlumeComplex-406",
+  "max_conc_ppmm": 2436,
+  "wells_near": 19,
+  "active_wells_near": 7,
+  "pads_near": 0,
+  "nearest_well_m": 231.5,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1374509498_CH4_PlumeComplex-404",
+  "max_conc_ppmm": 4526,
+  "wells_near": 19,
+  "active_wells_near": 14,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1379881777_CH4_PlumeComplex-1454",
+  "max_conc_ppmm": 2366,
+  "wells_near": 35,
+  "active_wells_near": 20,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1379881777_CH4_PlumeComplex-1447",
+  "max_conc_ppmm": 4987,
+  "wells_near": 152,
+  "active_wells_near": 41,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1379881777_CH4_PlumeComplex-1448",
+  "max_conc_ppmm": 1564,
+  "wells_near": 103,
+  "active_wells_near": 14,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 2.7233
+ },
+ {
+  "emit_id": "1379881777_CH4_PlumeComplex-1449",
+  "max_conc_ppmm": 2569,
+  "wells_near": 222,
+  "active_wells_near": 85,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 2.4138
+ },
+ {
+  "emit_id": "1379881777_CH4_PlumeComplex-1450",
+  "max_conc_ppmm": 2768,
+  "wells_near": 191,
+  "active_wells_near": 63,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 2.4511
+ },
+ {
+  "emit_id": "1379881777_CH4_PlumeComplex-1451",
+  "max_conc_ppmm": 1769,
+  "wells_near": 71,
+  "active_wells_near": 22,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 2.429
+ },
+ {
+  "emit_id": "1379881777_CH4_PlumeComplex-1452",
+  "max_conc_ppmm": 1467,
+  "wells_near": 78,
+  "active_wells_near": 26,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 1.374
+ },
+ {
+  "emit_id": "1379881777_CH4_PlumeComplex-1453",
+  "max_conc_ppmm": 3183,
+  "wells_near": 84,
+  "active_wells_near": 49,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 2.3232
+ },
+ {
+  "emit_id": "1380382037_CH4_PlumeComplex-1520",
+  "max_conc_ppmm": 2086,
+  "wells_near": 77,
+  "active_wells_near": 41,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 1.8481
+ },
+ {
+  "emit_id": "1380382037_CH4_PlumeComplex-1522",
+  "max_conc_ppmm": 1372,
+  "wells_near": 45,
+  "active_wells_near": 22,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1380382037_CH4_PlumeComplex-1524",
+  "max_conc_ppmm": 1304,
+  "wells_near": 35,
+  "active_wells_near": 23,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1380382037_CH4_PlumeComplex-1525",
+  "max_conc_ppmm": 1843,
+  "wells_near": 81,
+  "active_wells_near": 50,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 2.3299
+ },
+ {
+  "emit_id": "1380382037_CH4_PlumeComplex-1526",
+  "max_conc_ppmm": 2918,
+  "wells_near": 150,
+  "active_wells_near": 22,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1380382037_CH4_PlumeComplex-1527",
+  "max_conc_ppmm": 2440,
+  "wells_near": 94,
+  "active_wells_near": 42,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 2.9554
+ },
+ {
+  "emit_id": "1380382037_CH4_PlumeComplex-1528",
+  "max_conc_ppmm": 1415,
+  "wells_near": 51,
+  "active_wells_near": 30,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1380382037_CH4_PlumeComplex-1529",
+  "max_conc_ppmm": 1431,
+  "wells_near": 54,
+  "active_wells_near": 30,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1380382037_CH4_PlumeComplex-1530",
+  "max_conc_ppmm": 3763,
+  "wells_near": 60,
+  "active_wells_near": 7,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 2.9568
+ },
+ {
+  "emit_id": "1380382037_CH4_PlumeComplex-1531",
+  "max_conc_ppmm": 2031,
+  "wells_near": 37,
+  "active_wells_near": 1,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1380382037_CH4_PlumeComplex-1532",
+  "max_conc_ppmm": 2016,
+  "wells_near": 46,
+  "active_wells_near": 13,
+  "pads_near": 0,
+  "nearest_well_m": 13.4,
+  "wind_speed_ms": 1.9692
+ },
+ {
+  "emit_id": "1380382037_CH4_PlumeComplex-1534",
+  "max_conc_ppmm": 1528,
+  "wells_near": 116,
+  "active_wells_near": 77,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 2.4417
+ },
+ {
+  "emit_id": "1382125974_CH4_PlumeComplex-1892",
+  "max_conc_ppmm": 3258,
+  "wells_near": 40,
+  "active_wells_near": 25,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 1.9073
+ },
+ {
+  "emit_id": "1382125974_CH4_PlumeComplex-1893",
+  "max_conc_ppmm": 3994,
+  "wells_near": 29,
+  "active_wells_near": 13,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1382125974_CH4_PlumeComplex-1894",
+  "max_conc_ppmm": 3056,
+  "wells_near": 14,
+  "active_wells_near": 2,
+  "pads_near": 0,
+  "nearest_well_m": 65.3,
+  "wind_speed_ms": 2.2675
+ },
+ {
+  "emit_id": "1382125974_CH4_PlumeComplex-1897",
+  "max_conc_ppmm": 1923,
+  "wells_near": 39,
+  "active_wells_near": 16,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 1.3884
+ },
+ {
+  "emit_id": "1385219423_CH4_PlumeComplex-1999",
+  "max_conc_ppmm": 1495,
+  "wells_near": 96,
+  "active_wells_near": 51,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 4.784
+ },
+ {
+  "emit_id": "1387141224_CH4_PlumeComplex-2249",
+  "max_conc_ppmm": 1840,
+  "wells_near": 120,
+  "active_wells_near": 22,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1387141224_CH4_PlumeComplex-2250",
+  "max_conc_ppmm": 4279,
+  "wells_near": 168,
+  "active_wells_near": 80,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1387141224_CH4_PlumeComplex-2255",
+  "max_conc_ppmm": 1775,
+  "wells_near": 4,
+  "active_wells_near": 0,
+  "pads_near": 0,
+  "nearest_well_m": 134.5,
+  "wind_speed_ms": 10.3268
+ },
+ {
+  "emit_id": "1387141224_CH4_PlumeComplex-2259",
+  "max_conc_ppmm": 2087,
+  "wells_near": 60,
+  "active_wells_near": 18,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1387141224_CH4_PlumeComplex-2266",
+  "max_conc_ppmm": 1377,
+  "wells_near": 16,
+  "active_wells_near": 8,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 8.1634
+ },
+ {
+  "emit_id": "1387141224_CH4_PlumeComplex-2267",
+  "max_conc_ppmm": 2352,
+  "wells_near": 42,
+  "active_wells_near": 24,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1387141224_CH4_PlumeComplex-2613",
+  "max_conc_ppmm": 1315,
+  "wells_near": 26,
+  "active_wells_near": 17,
+  "pads_near": 0,
+  "nearest_well_m": 36.6,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1387141224_CH4_PlumeComplex-2261",
+  "max_conc_ppmm": 1424,
+  "wells_near": 31,
+  "active_wells_near": 21,
+  "pads_near": 0,
+  "nearest_well_m": 67.5,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1387141224_CH4_PlumeComplex-2264",
+  "max_conc_ppmm": 2443,
+  "wells_near": 31,
+  "active_wells_near": 17,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1391218766_CH4_PlumeComplex-2703",
+  "max_conc_ppmm": 3888,
+  "wells_near": 105,
+  "active_wells_near": 49,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1391218766_CH4_PlumeComplex-2702",
+  "max_conc_ppmm": 2673,
+  "wells_near": 106,
+  "active_wells_near": 20,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 3.9832
+ },
+ {
+  "emit_id": "1391218766_CH4_PlumeComplex-2704",
+  "max_conc_ppmm": 1355,
+  "wells_near": 47,
+  "active_wells_near": 20,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 4.7253
+ },
+ {
+  "emit_id": "1391218766_CH4_PlumeComplex-2705",
+  "max_conc_ppmm": 1318,
+  "wells_near": 73,
+  "active_wells_near": 32,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 4.7662
+ },
+ {
+  "emit_id": "1402704002_CH4_PlumeComplex-3332",
+  "max_conc_ppmm": 1346,
+  "wells_near": 16,
+  "active_wells_near": 11,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1408315670_CH4_PlumeComplex-3462",
+  "max_conc_ppmm": 1832,
+  "wells_near": 49,
+  "active_wells_near": 28,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 4.8874
+ },
+ {
+  "emit_id": "1408315670_CH4_PlumeComplex-3463",
+  "max_conc_ppmm": 2083,
+  "wells_near": 23,
+  "active_wells_near": 17,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1408315670_CH4_PlumeComplex-3464",
+  "max_conc_ppmm": 2715,
+  "wells_near": 77,
+  "active_wells_near": 49,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 4.4358
+ },
+ {
+  "emit_id": "1408315670_CH4_PlumeComplex-3465",
+  "max_conc_ppmm": 3536,
+  "wells_near": 31,
+  "active_wells_near": 11,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 5.8738
+ },
+ {
+  "emit_id": "1408315891_CH4_PlumeComplex-3729",
+  "max_conc_ppmm": 5780,
+  "wells_near": 17,
+  "active_wells_near": 2,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 2.4199
+ },
+ {
+  "emit_id": "1411947930_CH4_PlumeComplex-3637",
+  "max_conc_ppmm": 1627,
+  "wells_near": 176,
+  "active_wells_near": 52,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 1.3414
+ },
+ {
+  "emit_id": "1411947930_CH4_PlumeComplex-3636",
+  "max_conc_ppmm": 1220,
+  "wells_near": 77,
+  "active_wells_near": 27,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1411947930_CH4_PlumeComplex-3638",
+  "max_conc_ppmm": 2365,
+  "wells_near": 95,
+  "active_wells_near": 5,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1416638066_CH4_PlumeComplex-3723",
+  "max_conc_ppmm": 4990,
+  "wells_near": 133,
+  "active_wells_near": 42,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1416638066_CH4_PlumeComplex-3724",
+  "max_conc_ppmm": 1590,
+  "wells_near": 99,
+  "active_wells_near": 47,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1416638066_CH4_PlumeComplex-3725",
+  "max_conc_ppmm": 2050,
+  "wells_near": 156,
+  "active_wells_near": 54,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1426291111_CH4_PlumeComplex-3853",
+  "max_conc_ppmm": 2223,
+  "wells_near": 3,
+  "active_wells_near": 2,
+  "pads_near": 0,
+  "nearest_well_m": 28,
+  "wind_speed_ms": 4.7239
+ },
+ {
+  "emit_id": "1426291111_CH4_PlumeComplex-3854",
+  "max_conc_ppmm": 1994,
+  "wells_near": 56,
+  "active_wells_near": 43,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 6.6826
+ },
+ {
+  "emit_id": "1426291111_CH4_PlumeComplex-3855",
+  "max_conc_ppmm": 2581,
+  "wells_near": 123,
+  "active_wells_near": 57,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 5.6326
+ },
+ {
+  "emit_id": "1426291111_CH4_PlumeComplex-3857",
+  "max_conc_ppmm": 1431,
+  "wells_near": 25,
+  "active_wells_near": 19,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 6.1655
+ },
+ {
+  "emit_id": "1426291111_CH4_PlumeComplex-3858",
+  "max_conc_ppmm": 1905,
+  "wells_near": 8,
+  "active_wells_near": 4,
+  "pads_near": 0,
+  "nearest_well_m": 22.7,
+  "wind_speed_ms": 5.4135
+ },
+ {
+  "emit_id": "1426291111_CH4_PlumeComplex-3860",
+  "max_conc_ppmm": 3779,
+  "wells_near": 19,
+  "active_wells_near": 7,
+  "pads_near": 0,
+  "nearest_well_m": 113.9,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1426291111_CH4_PlumeComplex-3861",
+  "max_conc_ppmm": 3393,
+  "wells_near": 70,
+  "active_wells_near": 32,
+  "pads_near": 0,
+  "nearest_well_m": 4.3,
+  "wind_speed_ms": 6.0702
+ },
+ {
+  "emit_id": "1426291111_CH4_PlumeComplex-3862",
+  "max_conc_ppmm": 1696,
+  "wells_near": 55,
+  "active_wells_near": 7,
+  "pads_near": 0,
+  "nearest_well_m": 6.4,
+  "wind_speed_ms": 5.3207
+ },
+ {
+  "emit_id": "1426291111_CH4_PlumeComplex-3863",
+  "max_conc_ppmm": 1635,
+  "wells_near": 97,
+  "active_wells_near": 38,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 5.6714
+ },
+ {
+  "emit_id": "1426291111_CH4_PlumeComplex-3864",
+  "max_conc_ppmm": 1252,
+  "wells_near": 9,
+  "active_wells_near": 3,
+  "pads_near": 0,
+  "nearest_well_m": 63,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1426291111_CH4_PlumeComplex-3865",
+  "max_conc_ppmm": 2306,
+  "wells_near": 128,
+  "active_wells_near": 65,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 5.4648
+ },
+ {
+  "emit_id": "1426291111_CH4_PlumeComplex-3866",
+  "max_conc_ppmm": 1666,
+  "wells_near": 126,
+  "active_wells_near": 81,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1426925465_CH4_PlumeComplex-4369",
+  "max_conc_ppmm": 1026,
+  "wells_near": 9,
+  "active_wells_near": 5,
+  "pads_near": 0,
+  "nearest_well_m": 202.7,
+  "wind_speed_ms": 3.4908
+ },
+ {
+  "emit_id": "1428153681_CH4_PlumeComplex-4358",
+  "max_conc_ppmm": 3164,
+  "wells_near": 67,
+  "active_wells_near": 21,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 4.5075
+ },
+ {
+  "emit_id": "1428153681_CH4_PlumeComplex-4359",
+  "max_conc_ppmm": 3864,
+  "wells_near": 169,
+  "active_wells_near": 55,
+  "pads_near": 16,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 4.8714
+ },
+ {
+  "emit_id": "1428153681_CH4_PlumeComplex-4360",
+  "max_conc_ppmm": 2998,
+  "wells_near": 23,
+  "active_wells_near": 16,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 3.7116
+ },
+ {
+  "emit_id": "1428153681_CH4_PlumeComplex-5335",
+  "max_conc_ppmm": 4078,
+  "wells_near": 3,
+  "active_wells_near": 1,
+  "pads_near": 0,
+  "nearest_well_m": 400.8,
+  "wind_speed_ms": 4.4592
+ },
+ {
+  "emit_id": "1428153681_CH4_PlumeComplex-4361",
+  "max_conc_ppmm": 2521,
+  "wells_near": 54,
+  "active_wells_near": 37,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 4.9464
+ },
+ {
+  "emit_id": "1428153681_CH4_PlumeComplex-4362",
+  "max_conc_ppmm": 1981,
+  "wells_near": 55,
+  "active_wells_near": 28,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 3.36
+ },
+ {
+  "emit_id": "1428153681_CH4_PlumeComplex-4365",
+  "max_conc_ppmm": 4009,
+  "wells_near": 77,
+  "active_wells_near": 55,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 1.9068
+ },
+ {
+  "emit_id": "1428153681_CH4_PlumeComplex-4367",
+  "max_conc_ppmm": 5023,
+  "wells_near": 8,
+  "active_wells_near": 2,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 3.9661
+ },
+ {
+  "emit_id": "1428761305_CH4_PlumeComplex-5891",
+  "max_conc_ppmm": 2712,
+  "wells_near": 91,
+  "active_wells_near": 42,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 3.6034
+ },
+ {
+  "emit_id": "1428761305_CH4_PlumeComplex-4139",
+  "max_conc_ppmm": 3303,
+  "wells_near": 251,
+  "active_wells_near": 118,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 4.0083
+ },
+ {
+  "emit_id": "1428761525_CH4_PlumeComplex-4156",
+  "max_conc_ppmm": 5356,
+  "wells_near": 252,
+  "active_wells_near": 121,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 5.081
+ },
+ {
+  "emit_id": "1431727504_CH4_PlumeComplex-4506",
+  "max_conc_ppmm": 2944,
+  "wells_near": 20,
+  "active_wells_near": 9,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 5.3811
+ },
+ {
+  "emit_id": "1431727504_CH4_PlumeComplex-4507",
+  "max_conc_ppmm": 4922,
+  "wells_near": 166,
+  "active_wells_near": 85,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 3.7123
+ },
+ {
+  "emit_id": "1433547946_CH4_PlumeComplex-4302",
+  "max_conc_ppmm": 2831,
+  "wells_near": 29,
+  "active_wells_near": 4,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 5.5402
+ },
+ {
+  "emit_id": "1437789736_CH4_PlumeComplex-5862",
+  "max_conc_ppmm": 3294,
+  "wells_near": 25,
+  "active_wells_near": 15,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 1.7941
+ },
+ {
+  "emit_id": "1438381301_CH4_PlumeComplex-5304",
+  "max_conc_ppmm": 7255,
+  "wells_near": 46,
+  "active_wells_near": 18,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4709",
+  "max_conc_ppmm": 3034,
+  "wells_near": 21,
+  "active_wells_near": 6,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 1.3421
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4710",
+  "max_conc_ppmm": 4631,
+  "wells_near": 40,
+  "active_wells_near": 21,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 0.8597
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4711",
+  "max_conc_ppmm": 2367,
+  "wells_near": 24,
+  "active_wells_near": 4,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 0.4357
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4712",
+  "max_conc_ppmm": 4717,
+  "wells_near": 15,
+  "active_wells_near": 6,
+  "pads_near": 9,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 0.4066
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "max_conc_ppmm": 14384,
+  "wells_near": 38,
+  "active_wells_near": 18,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1454722195_CH4_PlumeComplex-5117",
+  "max_conc_ppmm": 2092,
+  "wells_near": 16,
+  "active_wells_near": 10,
+  "pads_near": 0,
+  "nearest_well_m": 173.9,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1454722195_CH4_PlumeComplex-5118",
+  "max_conc_ppmm": 1311,
+  "wells_near": 31,
+  "active_wells_near": 20,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 11.1318
+ },
+ {
+  "emit_id": "1454722407_CH4_PlumeComplex-5131",
+  "max_conc_ppmm": 3028,
+  "wells_near": 41,
+  "active_wells_near": 22,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 8.6079
+ },
+ {
+  "emit_id": "1454722407_CH4_PlumeComplex-5132",
+  "max_conc_ppmm": 2401,
+  "wells_near": 20,
+  "active_wells_near": 16,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 8.4633
+ },
+ {
+  "emit_id": "1454722407_CH4_PlumeComplex-5133",
+  "max_conc_ppmm": 8009,
+  "wells_near": 32,
+  "active_wells_near": 17,
+  "pads_near": 0,
+  "nearest_well_m": 81.6,
+  "wind_speed_ms": 8.9642
+ },
+ {
+  "emit_id": "1454722407_CH4_PlumeComplex-5134",
+  "max_conc_ppmm": 2122,
+  "wells_near": 79,
+  "active_wells_near": 45,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 9.1021
+ },
+ {
+  "emit_id": "1454722407_CH4_PlumeComplex-5140",
+  "max_conc_ppmm": 6727,
+  "wells_near": 10,
+  "active_wells_near": 5,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 6.9401
+ },
+ {
+  "emit_id": "1458337382_CH4_PlumeComplex-5293",
+  "max_conc_ppmm": 8443,
+  "wells_near": 17,
+  "active_wells_near": 6,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 2.3399
+ },
+ {
+  "emit_id": "1458938650_CH4_PlumeComplex-5396",
+  "max_conc_ppmm": 3527,
+  "wells_near": 96,
+  "active_wells_near": 48,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 1.3181
+ },
+ {
+  "emit_id": "1463240633_CH4_PlumeComplex-5726",
+  "max_conc_ppmm": 9559,
+  "wells_near": 3,
+  "active_wells_near": 1,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 2.7957
+ },
+ {
+  "emit_id": "1463240633_CH4_PlumeComplex-5709",
+  "max_conc_ppmm": 4857,
+  "wells_near": 131,
+  "active_wells_near": 68,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 1.1984
+ },
+ {
+  "emit_id": "1463240633_CH4_PlumeComplex-5710",
+  "max_conc_ppmm": 3230,
+  "wells_near": 40,
+  "active_wells_near": 21,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 1.307
+ },
+ {
+  "emit_id": "1463240633_CH4_PlumeComplex-5711",
+  "max_conc_ppmm": 1462,
+  "wells_near": 77,
+  "active_wells_near": 36,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 1.89
+ },
+ {
+  "emit_id": "1463240633_CH4_PlumeComplex-5712",
+  "max_conc_ppmm": 3239,
+  "wells_near": 21,
+  "active_wells_near": 11,
+  "pads_near": 0,
+  "nearest_well_m": 130.1,
+  "wind_speed_ms": 2.8157
+ },
+ {
+  "emit_id": "1463240633_CH4_PlumeComplex-5714",
+  "max_conc_ppmm": 3153,
+  "wells_near": 81,
+  "active_wells_near": 35,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 1.8476
+ },
+ {
+  "emit_id": "1463809245_CH4_PlumeComplex-5739",
+  "max_conc_ppmm": 1438,
+  "wells_near": 229,
+  "active_wells_near": 95,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 3.7689
+ },
+ {
+  "emit_id": "1463809245_CH4_PlumeComplex-5740",
+  "max_conc_ppmm": 3365,
+  "wells_near": 80,
+  "active_wells_near": 1,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 3.8531
+ },
+ {
+  "emit_id": "1463809447_CH4_PlumeComplex-5754",
+  "max_conc_ppmm": 1607,
+  "wells_near": 14,
+  "active_wells_near": 3,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 4.2627
+ },
+ {
+  "emit_id": "1463809447_CH4_PlumeComplex-5756",
+  "max_conc_ppmm": 5315,
+  "wells_near": 153,
+  "active_wells_near": 83,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 3.5169
+ },
+ {
+  "emit_id": "1463809447_CH4_PlumeComplex-5757",
+  "max_conc_ppmm": 2480,
+  "wells_near": 158,
+  "active_wells_near": 79,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 4.2703
+ },
+ {
+  "emit_id": "1465163488_CH4_PlumeComplex-5840",
+  "max_conc_ppmm": 2132,
+  "wells_near": 119,
+  "active_wells_near": 66,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 4.0178
+ },
+ {
+  "emit_id": "1465163488_CH4_PlumeComplex-5841",
+  "max_conc_ppmm": 2550,
+  "wells_near": 47,
+  "active_wells_near": 23,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 3.9077
+ },
+ {
+  "emit_id": "1465656747_CH4_PlumeComplex-5920",
+  "max_conc_ppmm": 4243,
+  "wells_near": 20,
+  "active_wells_near": 12,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 1.7008
+ },
+ {
+  "emit_id": "1465656747_CH4_PlumeComplex-5921",
+  "max_conc_ppmm": 6091,
+  "wells_near": 356,
+  "active_wells_near": 155,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 0.817
+ },
+ {
+  "emit_id": "1465656747_CH4_PlumeComplex-5922",
+  "max_conc_ppmm": 2466,
+  "wells_near": 54,
+  "active_wells_near": 30,
+  "pads_near": 0,
+  "nearest_well_m": 43,
+  "wind_speed_ms": 0.5695
+ },
+ {
+  "emit_id": "1465656747_CH4_PlumeComplex-5923",
+  "max_conc_ppmm": 3734,
+  "wells_near": 115,
+  "active_wells_near": 54,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 0.7816
+ },
+ {
+  "emit_id": "1465656747_CH4_PlumeComplex-5924",
+  "max_conc_ppmm": 1640,
+  "wells_near": 38,
+  "active_wells_near": 22,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 1.8081
+ },
+ {
+  "emit_id": "1465656747_CH4_PlumeComplex-5925",
+  "max_conc_ppmm": 1377,
+  "wells_near": 63,
+  "active_wells_near": 43,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 2.0564
+ },
+ {
+  "emit_id": "1465656747_CH4_PlumeComplex-5927",
+  "max_conc_ppmm": 1610,
+  "wells_near": 164,
+  "active_wells_near": 69,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1465656747_CH4_PlumeComplex-5928",
+  "max_conc_ppmm": 7220,
+  "wells_near": 344,
+  "active_wells_near": 66,
+  "pads_near": 16,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 1.278
+ },
+ {
+  "emit_id": "1465656747_CH4_PlumeComplex-5929",
+  "max_conc_ppmm": 2944,
+  "wells_near": 52,
+  "active_wells_near": 24,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 1.655
+ },
+ {
+  "emit_id": "1465656747_CH4_PlumeComplex-5913",
+  "max_conc_ppmm": 7400,
+  "wells_near": 123,
+  "active_wells_near": 59,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1465656747_CH4_PlumeComplex-5915",
+  "max_conc_ppmm": 2238,
+  "wells_near": 4,
+  "active_wells_near": 4,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 1.8178
+ },
+ {
+  "emit_id": "1465656747_CH4_PlumeComplex-5916",
+  "max_conc_ppmm": 2343,
+  "wells_near": 19,
+  "active_wells_near": 17,
+  "pads_near": 0,
+  "nearest_well_m": 105.9,
+  "wind_speed_ms": 1.5586
+ },
+ {
+  "emit_id": "1465656747_CH4_PlumeComplex-5917",
+  "max_conc_ppmm": 3579,
+  "wells_near": 101,
+  "active_wells_near": 52,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 1.4916
+ },
+ {
+  "emit_id": "1465656747_CH4_PlumeComplex-5918",
+  "max_conc_ppmm": 2149,
+  "wells_near": 19,
+  "active_wells_near": 11,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 1.3824
+ },
+ {
+  "emit_id": "1465656747_CH4_PlumeComplex-5919",
+  "max_conc_ppmm": 7446,
+  "wells_near": 71,
+  "active_wells_near": 31,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1465656747_CH4_PlumeComplex-5914",
+  "max_conc_ppmm": 1807,
+  "wells_near": 19,
+  "active_wells_near": 3,
+  "pads_near": 0,
+  "nearest_well_m": 79.6,
+  "wind_speed_ms": 1.3074
+ },
+ {
+  "emit_id": "1466197716_CH4_PlumeComplex-5980",
+  "max_conc_ppmm": 3004,
+  "wells_near": 18,
+  "active_wells_near": 12,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 2.0786
+ },
+ {
+  "emit_id": "1466197716_CH4_PlumeComplex-5985",
+  "max_conc_ppmm": 5427,
+  "wells_near": 4,
+  "active_wells_near": 1,
+  "pads_near": 0,
+  "nearest_well_m": 1.6,
+  "wind_speed_ms": 3.8269
+ },
+ {
+  "emit_id": "1470435180_CH4_PlumeComplex-6076",
+  "max_conc_ppmm": 5095,
+  "wells_near": 93,
+  "active_wells_near": 8,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1470435180_CH4_PlumeComplex-6077",
+  "max_conc_ppmm": 2700,
+  "wells_near": 133,
+  "active_wells_near": 24,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": null
+ },
+ {
+  "emit_id": "1470435390_CH4_PlumeComplex-6092",
+  "max_conc_ppmm": 6015,
+  "wells_near": 225,
+  "active_wells_near": 26,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 1.9418
+ },
+ {
+  "emit_id": "1470435390_CH4_PlumeComplex-6093",
+  "max_conc_ppmm": 5272,
+  "wells_near": 83,
+  "active_wells_near": 14,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 1.8606
+ },
+ {
+  "emit_id": "1470435390_CH4_PlumeComplex-6094",
+  "max_conc_ppmm": 5351,
+  "wells_near": 183,
+  "active_wells_near": 48,
+  "pads_near": 0,
+  "nearest_well_m": 0,
+  "wind_speed_ms": 2.1031
+ }
+]

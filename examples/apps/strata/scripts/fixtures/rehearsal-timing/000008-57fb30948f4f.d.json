@@ -1,0 +1,1 @@
+{"route": "/api/rehearse/dwell", "params": {"act": "telemetry", "step": "tel-zerobus", "entered": 1765000540000, "left": 1765000610000}, "status": 200, "headers": {}, "body": "eyJhY3QiOiJ0ZWxlbWV0cnkiLCJzdGVwIjoidGVsLXplcm9idXMiLCJlbnRlcmVkIjoxNzY1MDAwNTQwMDAwLCJsZWZ0IjoxNzY1MDAwNjEwMDAwfQ==", "ms": 70000}

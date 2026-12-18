@@ -1,0 +1,40 @@
+---
+title: Breaking changes in 0.6.1
+sidebar_label: Breaking
+description: The netcdf_gbx reads and the raster calls that 0.6.1 now refuses, each with what to do instead.
+---
+
+# Breaking changes in 0.6.1
+
+Each entry says what is different in 0.6.1 and what to do. A refusal carries a message that names the fix. [New in 0.6.1](./new.mdx) lists the new capabilities, and [Changes](./changes.mdx) lists the behavior a user notices.
+
+## NetCDF reader {#netcdf}
+
+### A projected grid with more than one slice {#netcdf-slices}
+
+- **[`netcdf_gbx` vector mode](../../readers/netcdf.mdx) refuses a projected grid with more than one slice.**
+  - The grid is a variable on 1-D CF `x` / `y` axes, with 2-D `lat` / `lon` and a leading dimension longer than 1, such as `time`.
+  - It used to read, using only the first slice, depending on the order of the variables.
+  - To migrate, read the file in raster mode, the default. The refusal says so.
+
+### No guessed EPSG:4326 {#netcdf-no-guess}
+
+- **[`netcdf_gbx`](../../readers/netcdf.mdx) no longer labels a grid EPSG:4326 by guess.**
+  - A grid with no CRS whose axes are not 1-D latitude / longitude is refused.
+  - To migrate, add a CF grid mapping variable. Or read the file in vector mode when it has 2-D `lat` / `lon`.
+- **Vector mode refuses a projected grid with no 2-D `lat` / `lon`.** It used to give no rows.
+
+## Visualization {#vizx}
+
+- **[`plot_pmtiles`](../../api/vizx-pmtiles.mdx) and `pmtiles_layer` refuse `style=`.**
+  - It never changed the map, and it now raises a `ValueError`.
+  - To migrate, drop it. To colour a vector archive by a tile property, pass `column`, `cmap`, `vmin` and `vmax`.
+
+## Raster functions {#raster}
+
+### A partial H3 call over the output cap {#partial-cap}
+
+- **[`gbx_rst_h3_rastertogrid_partial`](../../api/raster-functions.mdx#rst_h3_rastertogrid_partial) refuses a call whose estimated output passes the cap.**
+  - The estimate is bands times cells times 52 bytes. The cap is four times the compute's decoded budget: 256 MiB on Serverless and 6 GiB on classic.
+  - It used to run, and could take all of a worker's memory. A tile of a whole year of daily gridMET bands over Iowa, 365 bands and 720 MiB, is now refused.
+  - To migrate, cut the tile smaller first with `gbx_rst_retile`. The refusal names the size to cut to.

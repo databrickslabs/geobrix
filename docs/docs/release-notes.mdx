@@ -5,12 +5,51 @@ title: Release Notes
 
 # Release Notes
 
-:::info Current version: 0.6.0
+:::info Current version: 0.6.1
 :::
 
-This page lists the key items of each release, in three groups: new, changed and breaking. The detail for 0.6.0 is on three pages: [New](./release-notes/0-6/new.mdx), [Changes](./release-notes/0-6/changes.mdx) and [Breaking](./release-notes/0-6/breaking.mdx). [Release Notes: 0.5.x and earlier](./release-notes-0-5-and-earlier.mdx) holds the detail for every earlier release.
+This page lists the key items of each release, in three groups: new, changed and breaking. The detail for 0.6.1 is on three pages: [New](./release-notes/0-6-1/new.mdx), [Changes](./release-notes/0-6-1/changes.mdx) and [Breaking](./release-notes/0-6-1/breaking.mdx). The detail for 0.6.0 is on three more: [New](./release-notes/0-6/new.mdx), [Changes](./release-notes/0-6/changes.mdx) and [Breaking](./release-notes/0-6/breaking.mdx). [Release Notes: 0.5.x and earlier](./release-notes-0-5-and-earlier.mdx) holds the detail for every earlier release.
 
 To migrate from 0.5.x, see the [migration guide](./migration-0-6.mdx). For the 0.2 and 0.3 renames, search for the baseline name in the [rename tables](./release-notes-0-5-and-earlier.mdx#general).
+
+---
+
+## v0.6.1
+
+### New {#v061-new}
+
+- **[Native spatial types (opt-in)](./release-notes/0-6-1/new.mdx#native-types).** `register(spark, geometry="native")` returns `GEOMETRY` from every geometry function. Every geometry function at the Python level takes `GEOMETRY` and `GEOGRAPHY`. Fifteen functions have a measured faster default. Three SQL kernels take a `GEOMETRY` alone, and the JVM forms take every form. The vector readers and writers use native columns, and `fix_srid` makes a result storable. The default stays WKB for now.
+- **[GeoParquet in and out of the lakehouse](./release-notes/0-6-1/new.mdx#geoparquet).** `gbx_geoparquet_read`, `gbx_geoparquet_evaluate` and `gbx_geoparquet_write` move GeoParquet 1.x and 2.0 to and from `GEOMETRY` columns. [Big Data Formats](./release-notes/0-6-1/new.mdx#big-data-formats) covers Parquet, Delta Lake and Iceberg.
+- **[Tile tables](./release-notes/0-6-1/new.mdx#tile-tables).** `gbx_tiles_write` writes a tile pyramid to a Delta table keyed by PMTiles tile id. `gbx_tile_id` and `gbx_tile_zxy` convert between tile ids and `z`, `x`, `y`. Tables convert to and from PMTiles archives.
+- **[Terrain tiles](./release-notes/0-6-1/new.mdx#terrain-tiles).** `gbx_rst_terrainxyz`, `gbx_rst_terrainpyramid` and `gbx_rst_terraindecode` pack DEM heights into Terrain-RGB or Terrarium tiles for MapLibre, deck.gl, OpenLayers and QGIS, and decode them back. `gbx_tiles_write(encoding=)` records the encoding in a tile table and its PMTiles archive.
+- **[Subdivide large geometries](./release-notes/0-6-1/new.mdx#subdivide).** `gbx_st_subdivide` splits a geometry into non-overlapping parts of a vertex limit, so later H3, clip and join steps run on small shapes.
+- **[Fit an H3 resolution to a raster](./release-notes/0-6-1/new.mdx#raster-to-grid).** `gbx_rst_h3_fitresolution` returns the resolution for a raster's pixel size.
+- **[Genie-ready raster functions](./release-notes/0-6-1/new.mdx#unity-catalog)** from `gbx.uc.genie_surface`, written over a table of raster files.
+- **[Crop-data downloaders](./release-notes/0-6-1/new.mdx#downloaders)** for Stage IV, nClimGrid, gridMET, GRACE-DA, HLS and USDA Crop Sequence Boundaries.
+- **[Strata (Showcase)](./notebooks/strata),** the end-to-end showcase app and Lakeflow bundle, with GeoBrix where the product stops.
+- **[Big Data Formats](./notebooks/bigdata-formats),** the example from Overture GeoParquet to governed Delta and Iceberg tables. It adds Databricks spatial SQL, GeoParquet out and a tile table served from DBSQL.
+- **[H3 Pixels (Crop Yield)](./release-notes/0-6-1/new.mdx#examples),** an example series that scores field polygons on H3, from a demo area to all of Iowa. It also detects fields from Sentinel-2.
+- **[VizX map styles](./release-notes/0-6-1/new.mdx#vizx-styles).** `style="light"` or `"dark"` gives `plot_static` and `plot_interactive` one look, with validated palettes and a quantile `choropleth_layer`.
+- **[Progress lines for long cells](./release-notes/0-6-1/new.mdx#progress)** from `databricks.labs.gbx.progress`.
+- **[Chains of raster functions in one Python call](./release-notes/0-6-1/new.mdx#tile-chain)** with `rasterx.helpers.tile_chain`: the same pixels, one crossing a batch.
+
+### Changes {#v061-changes}
+
+- **[`gbx_rst_boundingbox` returns one ring at every level](./release-notes/0-6-1/changes.mdx#raster-boundingbox),** and the JVM level returns a box for a raster with no CRS.
+- **[Every BNG function accepts a digit-text resolution, and the grid k-ring and k-loop functions accept Z and M polygons.](./release-notes/0-6-1/changes.mdx#grid)**
+- **[Raster-to-grid works in the raster's own CRS](./release-notes/0-6-1/changes.mdx#raster-to-grid),** and handles longitudes that wrap and the ends of the grid.
+- **[`netcdf_gbx` returns the standard tile](./release-notes/0-6-1/changes.mdx#netcdf),** reads CF grid mappings and projected grids, and refuses more edge cases with a `Fix:`.
+- **[Registered PROJ grids are found on every worker,](./release-notes/0-6-1/changes.mdx#crs)** and `gbx_st_transformcrs` is faster.
+- **[The downloaders retry server errors](./release-notes/0-6-1/changes.mdx#downloaders)** and check disk first.
+- **[A VRT mosaic opens once per Spark task,](./release-notes/0-6-1/changes.mdx#raster-held-vrt)** not once per tile.
+- **[The bundled zlib is 1.4](./release-notes/0-6-1/changes.mdx#security),** which fixes CVE-2026-85091.
+- **[`gbx_rst_fromfile` on Unity Catalog fails for a FILE column on Databricks SQL 2026.49 and later.](./release-notes/0-6-1/changes.mdx#unity-catalog)** Read the file in a notebook or job, and give a warehouse or a Genie Agent a table.
+
+### Breaking {#v061-breaking}
+
+- **[`netcdf_gbx` vector mode refuses a projected grid with more than one slice.](./release-notes/0-6-1/breaking.mdx#netcdf-slices)** Read it in raster mode.
+- **[`netcdf_gbx` no longer labels a grid EPSG:4326 by guess.](./release-notes/0-6-1/breaking.mdx#netcdf-no-guess)** Add a CF grid mapping variable.
+- **[`gbx_rst_h3_rastertogrid_partial` refuses a call whose estimated output passes four times the decoded budget.](./release-notes/0-6-1/breaking.mdx#partial-cap)** Retile first with `gbx_rst_retile`.
 
 ---
 

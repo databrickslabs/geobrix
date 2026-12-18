@@ -26,12 +26,11 @@ from dataclasses import dataclass
 from typing import Any, List
 
 import shapely  # noqa: F401  (geometry surfaces in later tasks; load-time dep guard)
-from shapely import to_wkb as _to_wkb
 from shapely.geometry import Point as _Point
 from shapely.geometry import box as _box
 
 from . import _dilate
-from ._geom import jvm_rect, parse_geom
+from ._geom import jvm_rect, parse_geom, write_ewkb
 
 ID_BITS = 56  # GridConf.idBits — low 56 bits hold the cell position
 RES_BITS = 8  # GridConf.resBits — top 8 bits hold the resolution
@@ -272,7 +271,7 @@ def cell_id_to_centroid(conf: CustomGridConf, cell_id: int):
 
 def cell_aswkb(conf: CustomGridConf, cell_id: int) -> bytes:
     # Heavy JTS.toWKB — plain 2D WKB, NO SRID (include_srid defaults False).
-    return _to_wkb(cell_id_to_polygon(conf, cell_id))
+    return write_ewkb(cell_id_to_polygon(conf, cell_id), include_srid=False)
 
 
 def cell_aswkt(conf: CustomGridConf, cell_id: int) -> str:
@@ -280,7 +279,7 @@ def cell_aswkt(conf: CustomGridConf, cell_id: int) -> str:
 
 
 def cell_centroid(conf: CustomGridConf, cell_id: int) -> bytes:
-    return _to_wkb(cell_id_to_centroid(conf, cell_id))
+    return write_ewkb(cell_id_to_centroid(conf, cell_id), include_srid=False)
 
 
 # --- polyfill (CustomGridSystem.polyfill) -------------------------------------

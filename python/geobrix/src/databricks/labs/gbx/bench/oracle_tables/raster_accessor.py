@@ -66,6 +66,16 @@ def _acc_stats(tmpdir):
     return _tile(_gtiff(_grid_bands(), "EPSG:32633"))
 
 
+@builder("acc_nan_nodata")
+def _acc_nan_nodata(tmpdir):
+    """`acc_stats` with a NaN NoData: its first pixel is NaN (NoData), the others 2..12."""
+    import numpy as np
+
+    bands = _grid_bands()
+    bands[:, 0, 0] = np.nan
+    return _tile(_gtiff(bands, "EPSG:32633", nodata=float("nan")))
+
+
 @builder("acc_esri")
 def _acc_esri(tmpdir):
     """A tile in ESRI:54008 (Sinusoidal), a CRS with an ESRI authority code and no EPSG one."""
@@ -136,6 +146,21 @@ def _point_wkb(srid=0):
 
 builder("acc_point_wkb")(lambda tmpdir: _point_wkb())
 builder("acc_point_ewkb")(lambda tmpdir: _point_wkb(32633))
+POINT_UTM = "POINT(400015 5759995)"
+
+
+@builder("acc_points_wkb")
+def _acc_points_wkb(tmpdir):
+    """Three points of `acc_stats` as WKB: the pixel holding 2 plain, the same pixel as EWKB in WGS 84 (moved into the
+    raster CRS) and the pixel holding 12 as EWKB in the raster's own CRS."""
+    import shapely
+
+    pts = [
+        shapely.Point(*PIXEL),
+        shapely.set_srid(shapely.Point(*LONLAT), 4326),
+        shapely.set_srid(shapely.Point(400035.0, 5759975.0), 32633),
+    ]
+    return [shapely.to_wkb(p, include_srid=bool(shapely.get_srid(p))) for p in pts]
 
 
 def _c(cid, short, args, kind, expect=None, surfaces=("session",), **kw):
@@ -155,6 +180,7 @@ TWO, ROTD, NOCRS, EMPTY = (
     Build("acc_all_nodata"),
 )
 ERR, CORRUPT = Build("tile_error"), Build("tile_corrupt")
+NAN_ND = Build("acc_nan_nodata")
 
 
 def _oracle_tile_len() -> int:
@@ -466,6 +492,81 @@ _session_stat_rows = (
         "raises",
         "POINT",
     ),
+    # samplepoints: one array per point, in order, each what sample gives; NULL for a point outside, a NULL or empty
+    # point; a band on NoData is NULL in its array (pixel (0, 0) of acc_stats is NoData)
+    _c(
+        "samplepoints",
+        "samplepoints",
+        (
+            STATS,
+            [
+                POINT_UTM,
+                "POINT(500000 5760000)",
+                "POINT(400005 5759995)",
+                "POINT(400035 5759975)",
+            ],
+        ),
+        "exact",
+        [[2.0], None, [None], [12.0]],
+    ),
+    _c(
+        "samplepoints_wkb",
+        "samplepoints",
+        (STATS, Build("acc_points_wkb")),
+        "exact",
+        [[2.0], [2.0], [12.0]],
+    ),
+    _c(
+        "samplepoints_crs_argument",
+        "samplepoints",
+        (
+            STATS,
+            ["POINT(%.9f %.9f)" % LONLAT, "SRID=32633;POINT(400035 5759975)"],
+            "EPSG:4326",
+        ),
+        "exact",
+        [[2.0], [12.0]],
+    ),
+    _c(
+        "samplepoints_two_band",
+        "samplepoints",
+        (TWO, ["POINT(-0.995 51.995)", "POINT(-0.965 51.975)"]),
+        "exact",
+        [[1.0, 2.0], [12.0, 24.0]],
+    ),
+    _c(
+        "samplepoints_null_element",
+        "samplepoints",
+        (STATS, [POINT_UTM, None, "POINT EMPTY"]),
+        "exact",
+        [[2.0], None, None],
+    ),
+    _c("samplepoints_empty", "samplepoints", (STATS, []), "exact", []),
+    # a NaN NoData: the NaN pixel is NoData (NULL in its array), the others are values
+    _c(
+        "sample_nan_nodata",
+        "sample",
+        (NAN_ND, "POINT(400005 5759995)"),
+        "exact",
+        [None],
+    ),
+    _c("sample_nan_nodata_value", "sample", (NAN_ND, POINT_UTM), "exact", [2.0]),
+    _c(
+        "samplepoints_nan_nodata",
+        "samplepoints",
+        (NAN_ND, ["POINT(400005 5759995)", POINT_UTM]),
+        "exact",
+        [[None], [2.0]],
+    ),
+    _c("samplepoints_null_array", "samplepoints", (STATS, None), "null"),
+    _c("samplepoints_null_tile", "samplepoints", (None, [POINT_UTM]), "null"),
+    _c(
+        "samplepoints_not_a_point",
+        "samplepoints",
+        (STATS, [POINT_UTM, "POLYGON((0 0, 1 0, 1 1, 0 1, 0 0))"]),
+        "raises",
+        "POINT",
+    ),
     # tryopen: true for a tile that opens; false for bytes that do not and for a tile with nothing in it
     _c("tryopen", "tryopen", (T4326,), "exact", True),
     _c("tryopen_corrupt", "tryopen", (CORRUPT,), "exact", False),
@@ -514,7 +615,6 @@ RASTER_ACCESSOR = share(
     ),
 )  # fmt: skip
 
-POINT_UTM = "POINT(400015 5759995)"
 RASTER_STAT = share(
     _session_stat_rows,
     "avg", "min", "max", "median", "pixelcount", "avg_two_band", "min_two_band", "max_two_band", "median_two_band",
@@ -526,7 +626,7 @@ RASTER_STAT = share(
     "sample_not_a_point",
 ) + edges(
     ("tryopen",), avg=(), min=(), max=(), median=(), pixelcount=(), isempty=(), histogram=(2,),
-    sample=(POINT_UTM,), tryopen=(),
+    sample=(POINT_UTM,), tryopen=(), samplepoints=([POINT_UTM],),
 ) + (
     # sample: the point is a GEOMETRY carrying its SRID (the `geom_srid` of the row); `crs` names the SRID of one that
     # carries none, and only as an SRID integer, EPSG:<n> or ESRI:<n>
@@ -555,6 +655,35 @@ RASTER_STAT = share(
     # a NULL tile is NULL, a tile with nothing in it is false (as an unreadable one)
     Case("uc_tryopen_null_tile", "gbx_rst_tryopen", (None,), "null", None, ("uc",)),
     Case("uc_sample_null_geom", "gbx_rst_sample", (STATS, None), "null", None, ("uc",)),
+    # samplepoints: an ARRAY<GEOMETRY>, each point in the row's SRID; element i is uc_sample of point i
+    Case(
+        "uc_samplepoints", "gbx_rst_samplepoints",
+        (STATS, [POINT_UTM, "POINT(500000 5760000)", "POINT(400005 5759995)", "POINT(400035 5759975)"]), "exact",
+        [[2.0], None, [None], [12.0]], ("uc",), geom_srid=32633,
+    ),
+    Case(
+        "uc_samplepoints_reprojected", "gbx_rst_samplepoints", (STATS, ["POINT(%.9f %.9f)" % LONLAT]), "exact", [[2.0]],
+        ("uc",), geom_srid=4326,
+    ),
+    Case(
+        "uc_samplepoints_crs_argument", "gbx_rst_samplepoints", (STATS, ["POINT(%.9f %.9f)" % LONLAT], "EPSG:4326"),
+        "exact", [[2.0]], ("uc",), geom_srid=0,
+    ),
+    Case(
+        "uc_samplepoints_null_element", "gbx_rst_samplepoints", (STATS, [None, POINT_UTM]), "exact", [None, [2.0]],
+        ("uc",), geom_srid=32633,
+    ),
+    Case("uc_samplepoints_empty", "gbx_rst_samplepoints", (STATS, []), "exact", [], ("uc",)),
+    # a NaN NoData on UC: the NaN pixel is NULL, as in the session
+    Case(
+        "uc_sample_nan_nodata", "gbx_rst_sample", (NAN_ND, "POINT(400005 5759995)"), "exact", [None], ("uc",),
+        geom_srid=32633,
+    ),
+    Case(
+        "uc_samplepoints_nan_nodata", "gbx_rst_samplepoints", (NAN_ND, ["POINT(400005 5759995)", POINT_UTM]), "exact",
+        [[None], [2.0]], ("uc",), geom_srid=32633,
+    ),
+    Case("uc_samplepoints_null_array", "gbx_rst_samplepoints", (STATS, None), "null", None, ("uc",)),
 )  # fmt: skip
 
 # --- gbx_rst_stats_partial: the mergeable state of each band, in one pass --------------------------------------------

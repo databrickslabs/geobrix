@@ -3,6 +3,8 @@ sidebar_position: 1
 ---
 
 import Link from '@docusaurus/Link';
+import CodeFromTest from '@site/src/components/CodeFromTest';
+import tileChainCode from '!!raw-loader!../../tests/python/api/tile_chain_examples.py';
 
 # Performance
 
@@ -55,7 +57,7 @@ The Python level runs every function on every compute. It is the default for mos
 | `gbx_rst_slope`, `gbx_rst_mapalgebra`, `gbx_rst_transformcrs` | GDAL algorithm in the worker | The JVM form took 0.97x to 1.15x the time at 4x and 16x rows for slope and map algebra. For `gbx_rst_transformcrs` it took 0.99x and 0.78x, but returned NULL tiles under load where the Python forms returned none. It is no longer shipped |
 | `gbx_st_crs`, `gbx_st_setcrs`, `gbx_h3_cell_bbox`, `gbx_rst_frombands`, `gbx_rst_asformat`, `gbx_rst_convolve`, `gbx_rst_initnodata`, `gbx_rst_updatetype` | Python | No JVM form ran 1.2x faster at 4x or 16x rows. The JVM form ran at 0.59x the speed (crs, at 4x rows) and 0.34x and 0.52x (convolve, at 4x and 16x rows). It is no longer shipped. |
 | `gbx_rst_buildoverviews` | GDAL overviews in the worker | The Python form was 2.2x faster than the JVM form, which wrote the overviews in a sidecar file the tile bytes did not carry. It is no longer shipped. |
-| `gbx_rst_percentile_stretch`, `gbx_rst_filter`, `gbx_rst_xyzpyramid`, `gbx_rst_derivedband` | Python | The JVM output differed from the session function, so the JVM form is no longer shipped. The JVM stretch differed by up to 1.24 levels on an 8-bit tile. |
+| `gbx_rst_percentile_stretch`, `gbx_rst_filter`, `gbx_rst_xyzpyramid`, `gbx_rst_derivedband` | Python | The JVM output differed from the session function, so the JVM form is no longer shipped. The JVM stretch differed by up to 1.24 levels on an 8-bit tile. The `gbx_rst_xyzpyramid` comparison was made before 0.6.1, when the Python warp was nearest-neighbour. |
 | `gbx_rst_fillnodata` | GDAL fill in the worker | The JVM form ran at 0.32x and 0.18x the speed at 4x and 16x rows. It is no longer shipped. |
 | `gbx_rst_proximity` | Exact Euclidean distance in Python | The JVM form ran at 1.0x and 1.16x the speed at 4x and 16x rows. It is no longer shipped. |
 | `gbx_rst_summary` | GDAL `raster info` with statistics | The JVM form wrote no band statistics, so its output differed. It is no longer shipped. |
@@ -126,6 +128,7 @@ A later pass timed every other JVM form at 1x and 4x rows on the same cluster, w
 | `gbx_rst_tilexyz` | 1.71 / 4.75 | 2.14 / 5.80 | 1.25x / 1.22x |
 
 A virtual, NULL or error tile goes to the Python form, which returns a transparent image for it.
+These figures were measured before 0.6.1, when the Python warp was nearest-neighbour.
 
 The same pass found nine JVM forms under the line, so the JAR no longer holds them. A later pass found five more: `gbx_rst_band`, `gbx_rst_setsrid`, `gbx_rst_setcrs`, `gbx_rst_getsubdataset` and `gbx_rst_tri`. A pass against the Arrow Python form found 19 raster accessors under the line. See [Which functions run where](../release-notes/0-6/changes.mdx#jar-levels).
 
@@ -240,6 +243,29 @@ These times were measured before the Python aggregates streamed their groups, an
 
 `retile_virtual` is not the large-raster path. It ran 1.16x slower than the plain retile on a dedicated cluster (58.4 s against 50.4 s) and ran out of memory on Serverless.
 
+### Many points on one tile {#many-points}
+
+`gbx_rst_samplepoints` samples one tile at an array of points in one call. `gbx_rst_sample` makes one call per point. Group the points per tile, or per coarse cell of a large raster, with `collect_list`.
+
+- **The call opens the tile once and reads each block that holds a point once.** Dense points (at least half the blocks of their box hold one) are read as one window, up to the tile read cap. The cap is 64 MiB decoded on Serverless. Other points are read block by block, so the memory does not grow with the raster.
+- **The points cross to Python in one row,** so the per-row boundary cost is paid once per group.
+
+Measured locally on `local[8]` with the dense-window read. The input is an 8192 x 8192 Float32 COG with 512-pixel blocks and points in EPSG:4326, grouped by 0.1 degree cells (81 groups):
+
+{/* refresh: the measured performance matrix */}
+
+| Points | `gbx_rst_sample`, one row per point | `gbx_rst_samplepoints`, grouped | Speed-up |
+|---|---|---|---|
+| 10,000 | 4.27 s | 1.04 s | 4.1x |
+| 50,000 | 5.46 s | 0.85 s | 6.4x |
+| 200,000 | 14.13 s | 0.68 s | 20.8x |
+
+The values are equal point for point. In one Python call, 200,000 points take 0.76 s, against about 29 s for 200,000 calls of the per-point function. The rest of the grouped time is Spark's shuffle and task start.
+
+On Serverless (environment 6), 213,057 points on a 10 m slope COG of the Permian Basin took 74 to 81 s over three runs. That is one call per 0.1 degree cell, with the cells spread over 64 tasks by `repartition(64, cx, cy)`. A window read per cell with rasterio alone took 119 s.
+
+On the same COG, `gbx_rst_sample` with the tile joined once takes about 40 ms a point in one task: 2,000 points in 71 to 84 s. The task keeps the file open, so the time is the fetch of the block that holds each point. Building the tile in the same expression, `rst_sample(rst_fromfile(path), point)`, reads the file's header on every row, about 0.23 s a row. Join the tile once instead.
+
 ### Aggregates by compute
 
 The default is the same on every compute: the grouped aggregate. On a dedicated cluster with the JAR, `gbx_rst_bng_rasterize_agg` runs its JVM form, which is the fastest route measured. For large groups, a different route worked best on each compute. The measured columns are ratios to the Python grouped aggregate on the same compute. Lower is faster. Do not compare a ratio from one compute with another.
@@ -300,6 +326,156 @@ SELECT z, x, y, tile
 FROM   your_table,
 LATERAL gbx_rst_h3_rastertogridavg(tile, 8);   -- one row per H3 cell at resolution 8
 ```
+
+---
+
+## Native spatial types {#native-spatial-types}
+
+[Native mode](./native-spatial-types.mdx) returns `GEOMETRY` from every geometry function. These measurements decide what it costs and where it is faster. Every ratio is native over wkb: below 1.0 native is faster. The tests ran on 2026-12-11.
+
+:::note Key takeaways
+- **At the boundary, native mode costs the same as wkb mode.** Eight of nine functions took 0.86x to 1.07x the wkb time. A table function took 1.3x to 1.4x.
+- **A native column skips files.** A selective `st_intersects` read 8 of 768 files, where WKB read all 768. It ran 3.6x faster.
+- **A pipeline costs the same in both modes.** The GeoParquet to Delta pipeline took 1.02x the wkb time.
+- **Nineteen forms are native defaults.** Four SQL kernels and 15 JVM forms are at least 1.2x faster than the Python level, so a native session runs them first. Three kernels take a `GEOMETRY` alone, so convert WKB and WKT first for those. The JVM forms take every form. [Inputs](./native-spatial-types.mdx#inputs) says how.
+:::
+
+### Boundary cost per function {#native-boundary}
+
+Each row runs three forms of one call in one job on Serverless environment 6. `wkb` is a wkb session with bytes in and out. `native` is a native session with `GEOMETRY` in and out. `wkb + convert` is the wkb session with `st_asewkb` on the input and `st_geomfromewkb` on the result: the code you write today to keep the data native. The three forms alternate in rounds, in a rotated order. Times are the median of five rounds after a warm-up round, in seconds. The input is a table the benchmark builds.
+
+| Function | Family | Rows | wkb | wkb + convert | native | native / wkb |
+|---|---|---|---|---|---|---|
+| `gbx_st_simplifypreservetopology` | vectorx | 250,000 | 1.98 | 2.02 | 2.13 | 1.07 |
+| `gbx_st_simplifypreservetopology` | vectorx | 1,000,000 | 6.43 | 6.38 | 6.73 | 1.05 |
+| `gbx_st_reduceprecision` | vectorx | 250,000 | 6.61 | 6.69 | 6.75 | 1.02 |
+| `gbx_st_reduceprecision` | vectorx | 1,000,000 | 22.03 | 22.02 | 22.45 | 1.02 |
+| `gbx_bng_centroid` | BNG | 1,000,000 | 5.52 | 5.50 | 5.63 | 1.02 |
+| `gbx_bng_centroid` | BNG | 4,000,000 | 19.41 | 19.73 | 19.87 | 1.02 |
+| `gbx_bng_tessellate` | BNG | 100,000 | 16.84 | 16.98 | 15.75 | 0.94 |
+| `gbx_h3_geomkring` | H3 | 250,000 | 32.17 | 32.18 | 32.74 | 1.02 |
+| `gbx_quadbin_centroid` | quadbin | 1,000,000 | 4.44 | 4.49 | 4.01 | 0.90 |
+| `gbx_quadbin_centroid` | quadbin | 4,000,000 | 10.52 | 10.65 | 9.08 | 0.86 |
+| `gbx_custom_centroid` | custom grid | 1,000,000 | 7.88 | 7.90 | 8.45 | 1.07 |
+| `gbx_custom_centroid` | custom grid | 4,000,000 | 23.25 | 23.50 | 24.45 | 1.05 |
+| `gbx_rst_boundingbox` | rasterx | 128 tiles | 0.90 | 0.91 | 0.90 | 1.00 |
+| `gbx_rst_boundingbox` | rasterx | 512 tiles | 1.20 | 1.30 | 1.27 | 1.05 |
+| `gbx_rst_polygonize` | rasterx | 16 tiles | 2.46 | 2.45 | 3.23 | 1.31 |
+| `gbx_rst_polygonize` | rasterx | 64 tiles | 6.85 | 6.99 | 9.34 | 1.36 |
+
+- **The target holds.** Native took at most 1.5x the wkb time for every function. It also took no more than wkb plus the two conversions. The conversions cost almost nothing: `wkb + convert` was within 3% of `wkb`, except for `gbx_rst_boundingbox` at 512 tiles (8%, run-to-run noise).
+- **The Python call dominates.** An empty call over the same input took 0.5 to 0.8 s at 100,000 to 1,000,000 rows (`floor` in the results). The geometry boundary is a few percent of a function that does any work.
+- **A table function is the exception.** `gbx_rst_polygonize` returns each feature as a row, and the row path builds a `Geometry` object for each. It took 1.3x to 1.4x the wkb time. `H3 geomkring` takes a geometry and returns cells, so it shows the input side alone: 1.02x.
+- **Rounds in one job agree to about 5%.** Run one after another, the same form once took 4.6 s and then 6.5 s in one job, as the session's speed moved. That is why the three forms alternate.
+
+### A pipeline {#native-pipeline}
+
+One statement reads GeoParquet and calls `gbx_st_simplifypreservetopology`. It keeps the rows that meet a box, joins them to three regions with `st_intersects`, and writes a Delta table with `GEOMETRY(4269)`. The two modes differ only in the call: wkb mode passes bytes and wraps the result with `st_geomfromewkb`. The input is the census blocks of one US state, chosen across the state by a hash of the block key. The runs alternate on Serverless environment 6. Times are the median of five rounds after a warm-up round.
+
+| Rows in | Rows written (a block can meet several regions) | wkb | native | native / wkb |
+|---|---|---|---|---|
+| 62,500 | 73,826 | 8.67 s | 8.82 s | 1.02 |
+| 250,000 | 296,176 | 16.96 s | 17.35 s | 1.02 |
+
+The pipeline is bound by the GEOS simplification and the Delta write, which both modes share. Native mode adds nothing and takes nothing away. Its gain is in storage.
+
+### Storage: file skipping and a spatial join {#native-storage}
+
+Three Delta tables hold the same rows in the same files: `GEOMETRY(4326)`, plain WKB, and WKB with four bounding-box columns. The box columns are the manual way to skip files with WKB. The rows are 2.72 million building footprints, and 12 copies of them moved east (32.6 million rows, 2.2 GB, 768 files). Every filter meets the first copy. The queries ran on one Serverless SQL warehouse, six rounds in a rotated order, with the result cache avoided by a changing literal. The files and bytes come from the warehouse's query history. Times are the median of rounds 2 to 6.
+
+Filter `st_intersects` with a box of 0.01, 0.1 and 0.8 degrees, on the 768-file table:
+
+| Box | Rows read | Native: files read, MB, seconds | WKB: files read, MB, seconds | WKB + bounding box: files read, MB, seconds | WKB / native time |
+|---|---|---|---|---|---|
+| 0.01 degrees | 3,119 | 8, 24, 0.16 | 768, 2,103, 0.57 | 8, 37, 0.17 | 3.6x |
+| 0.1 degrees | 230,393 | 24, 71, 0.19 | 768, 2,103, 0.58 | 24, 101, 0.19 | 3.1x |
+| 0.8 degrees | 1,308,602 | 37, 107, 0.20 | 768, 2,103, 0.59 | 37, 153, 0.21 | 3.0x |
+
+On the 64-file table of 2.72 million rows, the same filters read 8, 24 and 37 files against 64. They took 0.19, 0.20 and 0.19 s against 0.26, 0.23 and 0.23 s (1.2x to 1.4x). A small table has little to skip.
+
+- **A native column skips as many files as hand-made bounding-box columns, with no extra columns.** It reads fewer bytes, because it has no bounding-box columns.
+- **WKB reads every file.** It has no statistics a spatial predicate can use.
+- **The gain grows with the table.** The same filter took 3.6x less time at 32.6 million rows, against 1.4x at 2.7 million.
+
+Spatial join of all rows to 2,016 squares of 0.05 degrees (`st_intersects`):
+
+| Table | Rows | Native | WKB | WKB / native |
+|---|---|---|---|---|
+| 64 files | 2.72 million | 0.41 s | 0.47 s | 1.15x |
+| 768 files | 32.6 million | 0.76 s | 0.90 s | 1.18x |
+
+The join reads every file in all three tables, because the squares cover the data. Native is 1.15x to 1.18x faster. The WKB tables parse each geometry with `st_geomfromwkb` in the join, and the native table does not.
+
+### SQL kernels {#native-kernels}
+
+Four functions have a built-in SQL kernel (L0) in native mode. Each row times the kernel and the Python level over the same native input. Times are the median of three iterations, in seconds. Rows are 1x, 4x and 16x of the base row count.
+
+| Function | Compute | Rows | Python | Kernel | Speed-up |
+|---|---|---|---|---|---|
+| `gbx_h3_cell_bbox` (centroid) | DBR 19, dedicated | 1M, 4M, 16M | 5.64, 24.52, 87.46 | 1.65, 8.49, 24.21 | 3.4x, 2.9x, 3.6x |
+| `gbx_h3_cell_bbox` (envelope) | DBR 19, dedicated | 1M, 4M, 16M | 7.18, 29.99, 109.21 | 4.04, 17.17, 58.43 | 1.8x, 1.8x, 1.9x |
+| `gbx_h3_cell_bbox` (centroid) | Serverless env 6 | 1M, 4M, 16M | 5.83, 13.65, 48.24 | 1.76, 4.22, 14.38 | 3.3x, 3.2x, 3.4x |
+| `gbx_h3_cell_bbox` (envelope) | Serverless env 6 | 1M, 4M, 16M | 4.29, 14.42, 55.30 | 3.29, 10.71, 40.21 | 1.3x, 1.3x, 1.4x |
+| `gbx_st_crs` | DBR 19, dedicated | 250K, 1M, 4M | 2.04, 7.61, 27.64 | 0.97, 3.28, 11.05 | 2.1x, 2.3x, 2.5x |
+| `gbx_st_crs` | Serverless env 6 | 250K, 1M, 4M | 2.16, 4.80, 16.69 | 1.23, 2.32, 6.81 | 1.8x, 2.1x, 2.5x |
+| `gbx_st_setcrs` | DBR 19, dedicated | 250K, 1M, 4M | 2.38, 9.54, 35.04 | 0.94, 3.02, 9.77 | 2.5x, 3.2x, 3.6x |
+| `gbx_st_setcrs` | Serverless env 6 | 250K, 1M, 4M | 2.45, 5.39, 19.07 | 1.34, 2.35, 6.81 | 1.8x, 2.3x, 2.8x |
+| `gbx_st_makevalid` | DBR 19, dedicated | 250K, 1M, 4M | 5.68, 21.91, 88.65 | 2.09, 5.90, 25.75 | 2.7x, 3.7x, 3.4x |
+| `gbx_st_makevalid` | Serverless env 6 | 250K, 1M, 4M | 5.15, 10.65, 45.25 | 2.67, 4.33, 19.82 | 1.9x, 2.5x, 2.3x |
+
+Compare a Serverless row only with the Python level of the same row. The two computes are not compared with each other.
+
+All four kernels pass the 1.2x line on both computes, so all four are native defaults. `gbx_h3_cell_bbox` takes a cell id. The other three take a `GEOMETRY` alone. WKB, WKT and a `GEOGRAPHY` are refused at analysis. Convert them first.
+
+### JVM forms {#native-jvm}
+
+The JVM form (L1) of a function that takes or returns a geometry is a builder the JAR installs under the SQL name. It hands the geometry to the JVM function as EWKB, and it evaluates each argument once per row, however many times the form reads it. It returns the result as a `GEOMETRY`, and it takes every form of a geometry. Each row times it against the Python level in a native session on DBR 19 (one driver and two `m5d.2xlarge` workers, with the JAR). Times are the median of three iterations, measured on 12 December 2026. The speed-up is Python time over JVM time at 1x, 4x and 16x rows.
+
+| Function | Takes a geometry argument | Speed-up at 1x, 4x, 16x | Native default |
+|---|---|---|---|
+| `gbx_custom_centroid` | No | 4.9x, 7.6x, 19.5x | Yes |
+| `gbx_rst_boundingbox` | No | 1.10x, 1.26x, 1.35x | Yes |
+| `gbx_bng_centroid` | No | 3.8x, 4.9x, 8.3x | Yes (already) |
+| `gbx_bng_pointascell` | Yes | 2.9x, 3.2x, 5.7x | Yes |
+| `gbx_bng_polyfill` | Yes | 5.9x, 6.2x, 6.5x | Yes |
+| `gbx_bng_geomkring` | Yes | 5.3x, not run, not run | Yes |
+| `gbx_bng_geomkloop` | Yes | 5.5x, 5.5x, not run | Yes |
+| `gbx_bng_tessellate` | Yes | 2.2x, 2.2x, not run | Yes |
+| `gbx_bng_cellunion` | Chips | 2.3x, 2.6x, 3.4x | Yes |
+| `gbx_bng_cellintersection` | Chips | 2.5x, 2.6x, 3.5x | Yes |
+| `gbx_custom_pointascell` | Yes | 3.0x, 4.4x, 10.3x | Yes |
+| `gbx_custom_polyfill` | Yes | 5.6x, 9.5x, 10.4x | Yes |
+| `gbx_custom_geomkring` | Yes | 4.2x, 4.2x, not run | Yes |
+| `gbx_custom_geomkloop` | Yes | 4.4x, 4.4x, not run | Yes |
+| `gbx_st_transformcrs` | Yes | 3.1x, 3.0x, 3.1x | Yes |
+
+"Not run" means the Python level was projected past the 20-minute cap of a rung, so the benchmark skipped it. At 16x the JVM took 146 s and 138 s for the BNG rings and 118 s for the tessellation. It took 118 s and 116 s for the custom-grid rings.
+
+Every form is at least 1.2x faster than the Python level at every rung where both ran. `gbx_bng_geomkring` ran at 1x only, because its 4x projection of 1210 s passed the cap by 10 s. `gbx_rst_boundingbox` was not measured again in this pass. All 15 are native defaults.
+
+`gbx_st_transformcrs` answers every geometry on the JVM for a literal EPSG target, with no routing and no Python call. A target column keeps the routing, which runs a Python call for every row.
+
+`gbx_st_legacyaswkb` is not in the table. It returns BINARY WKB in both modes, like every `*_aswkb`, so its JVM form is the one it has in a wkb session. That form measured 3.9x and 5.8x faster at 1x and 4x rows, as the [JVM level table](#jvm-level-with-the-jar) shows.
+
+The Python level and a JVM form both take the geometry in every form. A native session takes the faster form by default, as the whole point of native mode is native columns. Compute without the JAR runs the Python level.
+
+### Defaults in native mode {#native-defaults}
+
+A native session uses these levels by default. A wkb session keeps its levels.
+
+| Function | Level | Takes | Measured |
+|---|---|---|---|
+| `gbx_h3_cell_bbox` | SQL kernel (L0), then Python | A cell id | 1.3x to 3.6x |
+| `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_makevalid` | SQL kernel (L0), then Python | A `GEOMETRY` | 1.8x to 3.7x |
+| `gbx_bng_pointascell`, `gbx_bng_polyfill`, `gbx_bng_geomkring`, `gbx_bng_geomkloop`, `gbx_bng_tessellate` | JVM (L1), then Python | Every geometry form | 2.2x to 6.5x |
+| `gbx_bng_cellunion`, `gbx_bng_cellintersection` | JVM (L1), then Python | Chips with a `GEOMETRY` or `BINARY` field | 2.3x to 3.5x |
+| `gbx_custom_pointascell`, `gbx_custom_polyfill`, `gbx_custom_geomkring`, `gbx_custom_geomkloop` | JVM (L1), then Python | Every geometry form | 3.0x to 10.4x |
+| `gbx_st_transformcrs` | JVM (L1), then Python | Every geometry form | 3.0x to 3.1x |
+| `gbx_custom_centroid` | JVM (L1), then Python | A cell id and a grid | 4.9x to 20x |
+| `gbx_rst_boundingbox` | JVM (L1), then Python | A tile | 1.26x and 1.35x at 4x and 16x rows |
+| `gbx_bng_centroid` | JVM (L1), then Python | A cell id | 3.8x to 8.3x. It was already a default. |
+
+The SQL kernels run on every compute that creates SQL functions, Serverless included. The JVM level needs a dedicated cluster with the JAR. On Serverless and standard compute, the JVM-form functions run at the Python level, which takes every geometry form.
 
 ---
 
@@ -432,12 +608,71 @@ The generators that stream:
 
 | Family | Functions |
 |---|---|
-| Tiling | `gbx_rst_retile`, `gbx_rst_tooverlappingtiles`, `gbx_rst_maketiles`, `gbx_rst_separatebands`, `gbx_rst_xyzpyramid` |
+| Tiling | `gbx_rst_retile`, `gbx_rst_tooverlappingtiles`, `gbx_rst_maketiles`, `gbx_rst_separatebands`, `gbx_rst_xyzpyramid`, `gbx_rst_terrainpyramid` |
 | Vectorize | `gbx_rst_polygonize` |
 | Raster to grid | `gbx_rst_{h3,quadbin,bng,custom}_rastertogrid*` |
 | Tessellate | `gbx_rst_{h3,quadbin,bng}_tessellate`, `gbx_bng_tessellateexplode` |
 | BNG explodes | `gbx_bng_{kring,kloop,geomkring,geomkloop}explode` |
-| Vector tiles and TIN | `gbx_st_asmvt_pyramid`, `gbx_st_triangulate`, `gbx_st_interpolateelevationbbox`, `gbx_st_interpolateelevationgeom` |
+| Vector tiles, TIN and subdivision | `gbx_st_asmvt_pyramid`, `gbx_st_triangulate`, `gbx_st_interpolateelevationbbox`, `gbx_st_interpolateelevationgeom`, `gbx_st_subdivide` |
+
+#### Terrain tiles
+
+`gbx_rst_terrainpyramid` renders the same tiles as `gbx_rst_xyzpyramid`, but it warps the heights as floating-point values and packs them into the colour bytes.
+
+Measured on Serverless environment 6 on 2026-12-08, in one task. Each DEM is one row, so each pyramid is one task. The two forms ran in turns, eight rounds each, writing to a sink that stores nothing. The figures are the median of the last four rounds, for zoom 0 to 10.
+
+| DEM | Tiles | `gbx_rst_xyzpyramid` | `gbx_rst_terrainpyramid` | Terrain over imagery |
+|---|---|---|---|---|
+| NYC sample, 64 by 64 pixels | 50 and 48 | 26.6 ms per tile (1.33 s) | 26.5 ms per tile (1.27 s) | 0.99 per tile |
+| Built DEM, 2048 by 2048 pixels | 93 | 28.3 ms per tile (2.63 s) | 42.0 ms per tile (3.91 s) | 1.48 per tile |
+
+The ratio depends on the input. On the small DEM it was 0.99, and on the built 2048 pixel DEM it was 1.48. A second run gave 1.03 and 1.47. Two DEMs are not enough to give a general ratio. The first three rounds on the small DEM took between 6 and 7 seconds for both forms, then both ran in about 1.3 seconds. That start-up was not profiled.
+
+The cause of the 1.48 was not profiled on Serverless. A local check did not reproduce it. On a developer machine, in one process, the same 93 tiles of the built DEM took 7.0 ms each as terrain tiles. As imagery tiles they took 7.9 ms (ratio 0.89). The terrain warp is slower (4.9 ms against 2.3 ms), and the terrain image write is faster (2.3 ms against 5.4 ms). So the local figures do not show the terrain tile costing more.
+
+Where the time goes in one 256-pixel terrain tile, on a developer machine under some load, one process, 200 tiles of the built DEM. The figures are approximate. Repeat them with `python -m databricks.labs.gbx.bench.terrain_timing`.
+
+| Step | PNG | Lossless WebP |
+|---|---|---|
+| Warp the DEM into the tile | 3.4 ms | 3.3 ms |
+| Pack the heights into colour bytes | 0.17 ms | 0.18 ms |
+| Write the image | 2.8 ms | 55.1 ms |
+| One whole tile | 6.6 ms | 58.7 ms |
+
+The packing is under 3 percent of a PNG tile. Choose PNG when write speed matters: lossless WebP took about 20 times as long to write per tile. In the same run the WebP tiles were about 27 percent smaller (49.3 KB against 67.9 KB per tile).
+
+#### Subdividing geometries
+
+`gbx_st_subdivide` cuts one geometry into parts of at most `max_vertices` vertices. Measured on Serverless environment 6 on 2026-12-09, in one task. The input is the Natural Earth 1:10m boundary of Canada (public domain): 412 polygons and 68,193 vertices in one geometry. At 256 vertices it gives 512 parts. Each pair of forms ran in turns on the same compute, and wrote to a sink that stores nothing.
+
+H3 fill with the product function `h3_polyfillash3`. Six rounds each. The figures are the median of the last three rounds. The subdivided form includes the cost of the subdivision. Both forms give the same cells.
+
+| H3 resolution | Cells | Whole boundary | Parts, with the subdivision | Parts over whole | Subdivision alone |
+|---|---|---|---|---|---|
+| 5 | 37,165 | 3.20 s | 1.48 s | 0.46 | 0.81 s |
+| 6 | 260,131 | 15.73 s | 1.86 s | 0.12 | 0.77 s |
+
+The whole-boundary time grew with the cell count. The time with the parts grew less. The subdivision cost 0.8 s in both. That was 54 percent of the subdivided form at resolution 5 and 41 percent at resolution 6.
+
+The raster clip figures below were measured on 2026-12-09 with an earlier build, where the subdivision took about 0.1 s less. That is small next to the clip times. Raster clip, with `gbx_rst_clip(tile, geom, false)` and `gbx_rst_stats_partial`, over a Float32 raster that covers the boundary. The raster was cut into 512-pixel tiles once. The tiles were joined to the zone by bounding box, as the [subdivide page](./subdivide-geometries#zonal) shows. The whole boundary clipped every tile its bounding box touches, with 68,193 vertices. The parts clipped only the tiles each part's own bounding box touches. The pixel counts and sums of the two forms were equal. Three rounds each, the figures are the median of the last two.
+
+| Raster | Tiles | Pixels in the clip | Whole boundary | 512 parts | Parts over whole |
+|---|---|---|---|---|---|
+| 4,430 by 2,080 pixels (0.02 degrees) | 45 | 4,229,061 | 9.70 s | 9.00 s | 0.93 |
+| 8,860 by 4,160 pixels (0.01 degrees) | 162 | 16,919,368 | 22.43 s | 12.07 s | 0.54 |
+
+A first run on the 45-tile raster gave 6.68 s and 7.91 s (ratio 1.18). So at 45 tiles the two forms were within the run-to-run spread, and at 162 tiles the parts were faster in the one run made.
+
+The same clip with the raster held as one tile was much slower with the parts. It took 0.40 s for each of the 512 parts on the 0.05 degree raster. Do not subdivide before a clip of one large tile. Three rounds on the 1,772 by 832 pixel raster, and two on the 8,860 by 4,160 one (the second round is shown).
+
+| Raster, one tile | Pixels in the clip | Whole boundary | 512 parts | Parts over whole |
+|---|---|---|---|---|
+| 1,772 by 832 pixels (0.05 degrees) | 676,633 | 6.13 s | 203.8 s | 33.25 |
+| 8,860 by 4,160 pixels (0.01 degrees) | 16,919,368 | 14.77 s | 829.5 s | 56.2 |
+
+In one process on a developer machine, the 512 clips took 0.75 s on the coarse raster, against 0.15 s for the whole boundary. On the fine raster they took 1.64 s against 0.86 s.
+
+At resolution 5, the subdivision alone took 1.05 to 1.11 s in the first three rounds. The later rounds took 0.8 s.
 
 ### Grouped-aggregate UDFs
 
@@ -464,11 +699,59 @@ This shape fits **one-row-in, one-row-out transforms**: tile accessors, warps, e
 
 The row functions and table functions over tiles move their rows to Python in Arrow batches on every DBR 19 and Serverless compute. A row function gets its batch as `pyarrow` arrays, with no pandas step. So integer arguments, BIGINT cell ids and NULLs arrive exactly, even where classic DBR 19 keeps its legacy pandas conversion on. GeoBrix turns a batch into Python values a slice of rows at a time. So a large batch never holds a second copy of all its tiles. DBR 17.3 and 18 (Spark 4.0) send the rows as pickles, because Spark 4.0 can round a large BIGINT cell id in an Arrow batch. A tile table written in large Parquet row groups still costs memory per batch: see [Tile tables with large row groups](../serverless-and-memory#tile-table-row-groups).
 
+The tile id functions `gbx_tile_id` and `gbx_tile_zxy` read and write `BIGINT` through `pyarrow`, so an id past 2^53 stays exact. They run as an Arrow batch UDF on PySpark 4.1 and later. On PySpark 4.0 they run as an exact row UDF. See [Tiles Function Reference](./tiles-functions).
+
+Measured over 10 million rows, in one task on a developer machine (repeat it with `python -m databricks.labs.gbx.bench.tile_id_timing`):
+
+| Form | Time per row |
+|---|---|
+| Arrow batch UDF (PySpark 4.1) | 226 ns |
+| No-op Arrow batch UDF of the same shape | 128 ns |
+| The tile id arithmetic alone, in 10,000-row batches | 200 ns |
+| Row UDF (PySpark 4.0, DBR 17.3) | 2.6 µs |
+
+The arithmetic takes between 40 and 90 percent of the Arrow UDF time, depending on how you count the boundary cost. The row form on PySpark 4.0 costs about 12 times the Arrow form.
+
+A tile table write adds between 3 and 13 seconds to the time that makes the tiles. The pyramid write was measured at zoom 0 to 10. A pyramid of 664 PNG tiles took 26 seconds to write on a one-node DBR 18 cluster. It took 31 seconds on DBR 19. Making the tiles took 16 and 18 seconds of that, so the write added 10 and 13 seconds.
+
+In one Serverless task, the same pyramid took 29 seconds to write. Making the tiles took 26 seconds of that, so the write added 3 seconds.
+
+A filter that calls `gbx_tile_id` runs the function on every row, so it scans the table. Compute the id first and filter by the value: the filter then holds no Python call and the clustering on `tile_id` applies. The filter that called the function took about 1 second on a cluster and about 6 seconds in one Serverless task. The id computed as its own statement, then the lookup, took about 0.5 seconds at the median on a cluster and 0.75 seconds on Serverless. A lookup by an id computed beforehand took about 0.4 seconds.
+
+For serving, compute the id in the server and query by it. Use `zxy_to_tileid` from the `pmtiles` Python package or `zxyToTileId` from the `pmtiles` JavaScript package. The Unity Catalog function suits ad hoc SQL on a warehouse. Each statement that calls it costs about 10 seconds there. See [Tile tables](../writers/tile-tables#look-up-a-tile).
+
 ### Chaining functions
 
-Compose tile functions in **one expression**, for example `rx.rst_slope(rx.rst_setcrs(col("tile"), "EPSG:32633"))`. Do not split them across separate `.select()` or `.withColumn()` steps.
+Each Python function call in a Column chain is a step of the query plan. Spark runs one step for the calls at the same depth of the expression. Each step sends its tiles from the JVM to Python and back. A chain such as `rx.rst_resample_to_res(rx.rst_ndvi(rx.rst_initnodata(col("tile")), 1, 4), 2.4, 2.4, "average")` crosses the boundary once per call. With tiles of a few MB, the crossings can cost more than the GDAL work.
 
-Spark fuses chained Column calls into a single Python worker. The intermediate tile passes between functions as a live object. The JVM and Python boundary is crossed once for the chain. Separate steps send each intermediate tile back to the JVM and re-serialize it. Chaining also composes with virtual-tile deferral: deferrable operations stay lazy and stay in one worker.
+Run a chain of several calls a row in **one Python call** with [`rasterx.helpers.tile_chain`](./raster-functions#tile_chain):
+
+<CodeFromTest
+  language="python"
+  title="Block NDVI of each tile in one Python call"
+  source="docs/tests/python/api/tile_chain_examples.py"
+  testFile="docs/tests/python/api/test_tile_chain_examples.py"
+  code={tileChainCode}
+/>
+
+- **The Python level, so the same pixels.** `gbx.rst_ndvi(...)` runs the Python level of `gbx_rst_ndvi`, with the SQL defaults for an argument left out. A form that `register` installs for the Column calls instead (the engine's batch form, the JVM level) gives the same pixels.
+- **One crossing a batch.** The rows go to Python once, in Arrow batches (`mapInArrow`), in slices of about 64 MiB. Only the returned columns, and the `keep` columns, come back.
+- **Reuse within the row.** An intermediate tile stays a Python value: compute it once and use it twice. `gbx.materialize(tile)` reads a virtual tile's window once, for a tile that several calls read.
+- **Row functions only.** A table function (`rst_polygonize`) or an aggregate raises a `Fix:`. Call it on the DataFrame that `tile_chain` returns.
+
+A VRT mosaic read in a Spark task opens once for the task. The next tile of the same mosaic reads from the open dataset, and the members GDAL opened stay open. A rewritten VRT, and a new task, open it again. A member file rewritten during a task is seen from the next task on. With no task (a call on the driver), each read opens the VRT.
+
+Measured on Serverless (environment 6): 16 NAIP tiles of 1024 x 1024 x 4 bands in 4 tasks. They were read from two VRT mosaics on a Volume (136 and 146 files). Per tile, the chain warps a window of the older flight onto the newer grid. It then makes brightness, NDVI and 4 x 4 block rasters of both flights. The Column chain makes 16 calls a tile, in 5 plan steps. The `tile_chain` form makes 14, because it reads the newer window once and makes each flight's NDVI once.
+
+{/* refresh: the measured performance matrix */}
+
+| Form | Executor core-seconds per tile, first query of a job | Later queries |
+|---|---|---|
+| Column chain, each tile opens the VRTs (0.6.0) | 14.5, 14.7 | 7.6 to 16.6 |
+| Column chain, the VRTs held per task | 20.9, 22.0 | 3.0 to 5.7 |
+| `tile_chain` | not run first | 2.2 to 12.4 (4 of 5 queries at 2.2 to 3.1) |
+
+The first query of a job also starts the Python workers. The blocks are the same, pixel for pixel, in all three forms.
 
 ### Vectorized cores
 

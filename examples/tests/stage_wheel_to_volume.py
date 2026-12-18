@@ -155,7 +155,18 @@ def main() -> int:
             print("Install databricks-sdk: pip install databricks-sdk", file=sys.stderr)
             return 2
 
-        w = WorkspaceClient(profile=profile) if profile else WorkspaceClient(host=host, token=token)
+        # The SDK probes /.well-known/databricks-config at start with the retry budget below. The probe is best-effort,
+        # but a 503 there (2026-12-11, three runs) held every stage for the default 300 s and then failed it:
+        # 60 s lets the probe give up and fall back to the profile.
+        from databricks.sdk.core import Config
+
+        w = WorkspaceClient(
+            config=(
+                Config(profile=profile, retry_timeout_seconds=60)
+                if profile
+                else Config(host=host, token=token, retry_timeout_seconds=60)
+            )
+        )
 
     if envs is not None:
         wheels = _env_wheels(project_root, envs)

@@ -1,0 +1,156 @@
+---
+sidebar_position: 12
+title: Raster in Genie and SQL warehouses
+sidebar_label: Raster in Genie
+description: Keep master COGs in FILE columns, prepare raster answers as tables, and attach GeoBrix functions or a generated surface to a Genie Agent.
+---
+
+# Raster in Genie and SQL warehouses
+
+A Genie Agent or a SQL warehouse can answer raster questions from Cloud Optimized GeoTIFFs (COGs) that stay in a Volume. The files sit in a `FILE` column. A notebook or job reads only the blocks it needs, with `gbx_rst_fromfile`. This page covers the table, the read, the Genie setup and the limits to plan for.
+
+:::warning A warehouse or a Genie Agent cannot read FILE contents
+On Databricks SQL 2026.49 and later, the UC function `gbx_rst_fromfile` fails for a FILE column, managed or external. The call raises `FILE_ACCESS_IN_CATALOG_OBJECT`. This page calls `gbx_rst_fromfile` in SQL. Read it as session SQL, run in a notebook or a job.
+
+For a warehouse or a Genie Agent, prepare the raster answers in a notebook or job, save them as tables, and attach the tables. See [Prepare tables for a warehouse or an agent](#prepared).
+:::
+
+The [Raster Genie example](../notebooks/raster-genie) runs the whole flow on Sentinel-2 imagery for Texas.
+
+## FILE columns for master COGs {#file-columns}
+
+Keep one master COG for each scene, and register it in a table. The table is the catalog, and Unity Catalog opens each file under the caller's grants. Nothing is copied.
+
+1. Write each master with the [COG writer](../writers/cog). Use 512-pixel blocks and add overviews.
+2. Land the paths with `gbx_file_write`, with `file_mode="external"` and `file_col="file"`. The `file` column is a `FILE EXTERNAL` reference.
+3. Keep the header columns that a query filters on, such as `footprint`, the acquisition date, the band names and the pixel size.
+
+[Prepare a table of raster files](./uc-functions#prepare-a-table-of-raster-files) has the code. `file_mode="external"` needs compute with FILE support, such as Serverless env 6.
+
+A COG suits this table for two reasons:
+
+- **Tiles.** A tiled file lets the read fetch only the blocks a polygon covers.
+- **Overviews.** A coarse question reads a small overview, not every pixel.
+
+A striped GeoTIFF or another format is refused with a `Fix:`. A tile column is the alternative, but it copies the pixels, and UC refuses a tile over 64 MiB decoded.
+
+## Read a window with `gbx_rst_fromfile` {#fromfile}
+
+In a notebook or job, `gbx_rst_fromfile` takes the `file` column directly, with no cast. Join `rasters` to your areas on `footprint` first, so the query opens only the files that meet them.
+
+```sql
+SELECT gbx_rst_fromfile(r.file, 'GTiff', a.geom, 'EPSG:4326', 80.0) AS tile
+FROM rasters r JOIN aois a ON st_intersects(r.footprint, a.geom)
+```
+
+| Argument | Role |
+|---|---|
+| `geom` | The clip geometry. Only the blocks it covers are read. A `geom` that misses the raster gives NULL. |
+| `clip_crs` | The CRS of a `geom` that has no SRID. An SRID in the geometry wins. |
+| `resolution` | A pixel size in the raster's CRS units. The read takes the coarsest overview at least that fine. |
+
+A tile returned from a UC function holds at most 64 MiB. A window over that is refused with a `Fix:` that says to pass a coarser `resolution` or a smaller `geom`. Size the window before the query. Divide the bounding box in the raster's CRS into pixels at the read resolution, then multiply by the bands and bytes per pixel. Step `resolution` up to the next overview until it fits.
+
+See [Read a window of a raster file](./uc-functions#read-a-window-of-a-raster-file) and [`rst_fromfile`](./raster-functions#rst_fromfile) for every argument and refusal.
+
+## Prepare tables for a warehouse or an agent {#prepared}
+
+A warehouse query, a dashboard or a Genie Agent calls catalog objects, and none of them can read an external FILE. Move the raster read into session code, and give the agent its result.
+
+1. Run the read in a notebook or job: `gbx_rst_fromfile` on the `file` column, then the statistics you need.
+2. Save the result as a table, such as a table of statistics for each area and date.
+3. Attach the table to the Genie space, with comments on its columns.
+
+The agent then answers from rows. A question about an area that no table holds needs a new run of the job. Plan the tables for the questions you expect.
+
+## Attach functions to a Genie Agent {#attach}
+
+[`databricks.labs.gbx.genie`](./genie) builds the space and asks it a question. Genie grants `EXECUTE` only on an attached function, so list every function that the instructions or an example call. A function that reads an external FILE fails for the agent: see the warning at the top of this page.
+
+Genie answers in two modes:
+
+- **Agent mode** composes `gbx_rst_*` chains itself. It reads the instructions and runs one or more statements. Use it for raster work.
+- **Standard mode** calls one attached function with scalar arguments. It returns an empty answer for every question when an attached function has a STRUCT, MAP, BINARY or GEOMETRY parameter.
+
+Many `gbx_rst_*` functions take a tile or a geometry. For standard mode, use a surface of functions that take only STRING, INT and DOUBLE arguments. The next section generates one.
+
+Each attached function, each example and the text block count against Genie's limit of 100 instructions. The example agents use 54 and 55 of them.
+
+## The generated surface {#surface}
+
+`gbx.uc.genie_surface` writes seven table functions over one table of rasters with a FILE column. The functions call `gbx_rst_fromfile`, so `genie_surface` refuses a FILE column, managed or external, with a `Fix:`, before it creates a function. They give metadata, statistics, index statistics, terrain statistics, a histogram, a change between two date windows and a zonal statistic. Each takes only STRING, INT and DOUBLE parameters, so they work in both modes.
+
+[Generate a Genie surface](./uc-functions#genie-surface) has the call, the table columns, the filters, `'all'` and the comma lists of statistics. It also gives `reflectance_scale` for scaled imagery, such as Sentinel-2 L2A at 10000.
+
+## Pass an area {#area}
+
+`area_wkt` is a WKT string in EPSG:4326, longitude first. It takes three forms.
+
+- **A literal.** Pass the WKT text.
+- **A scalar subquery.** Pass `(SELECT st_astext(geom) FROM aois WHERE name = 'Lubbock')`.
+- **A STRING column.** Build `st_astext(geom) AS wkt` in a CTE `a`. Then call the function with `FROM a, LATERAL raster_stats(..., a.wkt, ...)`. One call runs for each row.
+
+Never use `LATERAL` over a `GEOMETRY` column. UC refuses a correlated geometry reference.
+
+## Limits of a UC function {#limits}
+
+Plan the query around these limits. The [Unity Catalog functions](./uc-functions) page lists the others.
+
+- **Window size.** A read and its result must fit 64 MiB decoded.
+- **Merge and combine.** One call merges at most eight tiles. It combines at most six. Take the clearest scene of each tile, or work one month at a time.
+- **Overlaps.** `gbx_rst_merge` keeps the value of one tile where tiles overlap. For the mean, merge the tiles to get the union grid. Put each tile on it with `gbx_rst_align_to`. Then take `gbx_rst_combineavg`.
+- **One read for an area.** Read the raster once for the whole area. Cut that tile for each well or block group with `gbx_rst_clip`. A `gbx_rst_fromfile` call for each row costs one UC call for each row.
+- **FILE contents.** A UC function cannot read a FILE, managed or external. Read the files in a notebook or job.
+
+## Latency {#latency}
+
+Each call to a UC Python function has a floor of about 13 seconds. A surface function is one such call.
+
+| Call | Time |
+|---|---|
+| A warm surface call | 12 to 16 s |
+| The first cold call | 79.5 s |
+
+The cold figure is one `raster_index_stats` call for the NDVI mean, maximum and median over a 0.1 degree box.
+
+- **Filter first.** Narrow with `asset_filter`, `area_wkt` and the dates before the read.
+- **Ask for a coarser `resolution`** on a large area.
+- **Pre-warm the agent.** Ask it one cheap question of each kind before a demo or a timed run. The example does this, so the first timed answer is not a cold start.
+
+An agent answer takes longer than one call, because the agent runs several statements. The [Raster Genie example](../notebooks/raster-genie) prints the SQL and the time of each answer.
+
+## Measured answers {#evidence}
+
+The figures come from runs on warehouses before Databricks SQL 2026.49. The example asks each question of each agent three times in Agent mode. It re-runs the agent's SQL on the warehouse and judges the rows against values computed straight from the COGs. All 30 runs gave a correct answer. The table shows the median time of each question.
+
+| Question | Live agent | Precomputed agent |
+|---|---|---|
+| Q3: fire acres by severity class | 3 of 3 correct, 81.65 s | 3 of 3 correct, 27.58 s |
+| Q1: coverage of Hutchinson County | 3 of 3 correct, 40.5 s | 3 of 3 correct, 40.4 s |
+| Q5n: severity of Hutchinson County, a new area | 3 of 3 correct, 64.1 s | 3 of 3 correct, 109.7 s |
+| Q2: Lubbock cropland NDVI, 2024 against 2023 | 3 of 3 correct, 51.0 s | 3 of 3 correct, 54.2 s |
+| Q4: Permian wells near new bare ground on steep terrain | 3 of 3 correct, 62.2 s | 3 of 3 correct, 60.5 s |
+
+The precomputed agent reads a saved table for the fire, so it answers Q3 about three times faster. Notebook 06 times the same question once: 24.75 s against 83.71 s (3.4 times).
+
+The precomputed agent is slower on Q5n. The saved table holds only the fire perimeter, so for a new area the agent computes the whole severity chain, as the live agent does. Its three runs took 72 to 132 s. A saved table speeds up only the questions it holds.
+
+In notebook 05, the live agent's first answers took 42 s (Q1), 57 s (Q2), 84 s (Q3) and 66 s (Q4).
+
+The values the answers are judged against:
+
+- **Q3.** 632,933 acres at low severity or worse. Notebook 01 gives 632,771 acres, within 0.03%.
+- **Q5n.** A mean offset dNBR of 0.027, and 3,391 acres at moderate-low severity or worse.
+- **Q2.** A change in mean NDVI of +0.0216.
+- **Q4.** 17 wells flagged. Of the 200 sampled wells, 50 are dropped because their 100 m buffer holds no valid pixel in one of the years. The other 150 are evaluated.
+
+## Register only what a pipeline uses {#registration}
+
+`gbx.register(spark)` registers every function each time it runs. A pipeline that calls a few functions saves setup time with `register(spark, only=[...])`. See [Register only what the pipeline uses](../ingestion/lakeflow-sdp#register-only-what-the-pipeline-uses).
+
+## See also
+
+- [Raster Genie example](../notebooks/raster-genie), as a notebook series and as a Lakeflow bundle
+- [Genie Helpers](./genie)
+- [Unity Catalog functions](./uc-functions)
+- [File reader](../readers/file)

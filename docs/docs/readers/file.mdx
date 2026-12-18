@@ -205,20 +205,36 @@ raises `ValueError` with an upgrade message — use
 
 ## Query FILE columns from Unity Catalog
 
-A SQL warehouse reads a window of a raster in a FILE column with `gbx_rst_fromfile`. It needs no session.
+A notebook or job reads a window of a raster in a FILE column with `gbx_rst_fromfile`. A SQL warehouse cannot read FILE contents.
+
+:::warning FILE contents in a UC function
+On Databricks SQL 2026.49 and later, the UC function `gbx_rst_fromfile` fails for a FILE column, managed or external, with `FILE_ACCESS_IN_CATALOG_OBJECT`. Read the window in a notebook or a job. For a warehouse, save the answer as a table in a notebook or job, and query the table. See [Limitations](../limitations#file-contents-in-unity-catalog-functions).
+:::
 
 1. Write COGs with [`cog_gbx`](../writers/cog). Land them with [`gbx_file_write`](../common-functions), using `file_mode="external"` and `file_col="file"`. See [Prepare a table of raster files](../api/uc-functions#prepare-a-table-of-raster-files).
 2. Select the rows. Join the table to the polygons that you want to cut.
 3. Call `gbx_rst_fromfile` on the FILE column, with a `geom` or a `resolution`.
 
-The table then holds a FILE EXTERNAL column that points at each COG. The query assumes that `rasters` has a `footprint` GEOMETRY column, and that `aois` has a `geom` column. The GeoBrix Unity Catalog functions are installed in `main.geobrix` (see [Unity Catalog functions](../api/uc-functions)).
+The table then holds a FILE EXTERNAL column that points at each COG. The query assumes that `rasters` has a `footprint` GEOMETRY column, and that `aois` has a `geom` column. The statement names the UC functions in `main.geobrix` (see [Unity Catalog functions](../api/uc-functions)). Drop the `main.geobrix.` qualifier and run it in a notebook or job.
 
 <CodeFromTest code={ucExamples} language="sql" functionName="UC_FILE_COLUMN_WINDOW_SQL" source="docs/tests/python/api/uc_functions_examples.py" testFile="docs/tests/python/api/test_uc_functions_examples.py" />
 
-Pass the FILE column directly. `CAST(<col> AS FILE)` fails with `CAST_TO_FILE_TYPE.FROM_FILE`. A `GEOMETRY(4326)` column also passes directly as `geom`. The function reads only the COG blocks it needs. See [`rst_fromfile`](../api/raster-functions#rst_fromfile) for the refusals and their fixes.
+Pass the FILE column directly. `CAST(<col> AS FILE)` fails with `CAST_TO_FILE_TYPE.FROM_FILE`. A `GEOMETRY(4326)` column also passes directly as `geom`. In a session, the function reads only the COG blocks it needs. See [`rst_fromfile`](../api/raster-functions#rst_fromfile) for the refusals and their fixes.
+
+## Read a window from a FILE column
+
+`gbx_rst_fromfile` reads a window of a COG in a FILE column, clipped to a geometry and read at a chosen resolution:
+
+```sql
+SELECT gbx_rst_fromfile(r.file, 'GTiff', a.geom, 'EPSG:4326', 80.0) AS tile
+FROM rasters r JOIN aois a ON st_intersects(r.footprint, a.geom)
+```
+
+It reads only the blocks the geometry needs, at the coarsest overview at least that fine. See [Raster in Genie and SQL warehouses](../api/raster-in-genie#fromfile) for the 64 MiB window limit and for asking a Genie Agent about these tables.
 
 ## Next steps
 
+- [Raster in Genie and SQL warehouses](../api/raster-in-genie) — FILE tables, windowed reads and prepared tables for Genie
 - [COG Reader](./cog) — windowed read from prepared COGs
 - [COG Writer](../writers/cog) — convert source files to master COGs
 - [Raster Reader](./raster) — decode rasters into the `(source, tile)` schema

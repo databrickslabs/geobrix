@@ -14,6 +14,7 @@ LOG_PATH=""
 # An extras install floats: an older venv keeps stale versions (h3, pyogrio, numpy) that change
 # test results, and the `test` extra pins mapbox-vector-tile<2.2, which the env6 lock's 2.2 rejects.
 LIGHT_LOCK="${PROJECT_ROOT}/python/geobrix/requirements-light-env6-ci.txt"
+SPATIAL_LOCK="${PROJECT_ROOT}/python/geobrix/requirements-light-env6-spatial-ci.txt"
 
 show_help() {
     show_banner "gbx:venv:sync — isolated pyrx venv"
@@ -27,9 +28,12 @@ python/geobrix itself (editable, --no-deps). Re-running refreshes an existing ve
 untouched on a failure, and restored if the swap itself is interrupted. GBX_PYRX_VENV=<dir> or --venv <dir> moves the venv
 from .venv-pyrx.
 
-Usage: bash scripts/commands/gbx-venv-sync.sh [--python 3.12] [--recreate] [--connect] [--match-container] [--venv <dir>] [--log <path>]
+Usage: bash scripts/commands/gbx-venv-sync.sh [--python 3.12] [--recreate] [--connect] [--match-container] [--spatial] [--venv <dir>] [--log <path>]
 Options:
   --venv <dir>     Put the venv at <dir> instead of .venv-pyrx (same as GBX_PYRX_VENV)
+  --spatial        Build the PySpark 4.2 venv the native spatial-types tests need (the `spatial types` CI shard's environment):
+                   the lock requirements-light-env6-spatial-ci.txt, the env6 lock with that one pin. The venv is .venv-spatial
+                   unless --venv or GBX_PYRX_VENV says otherwise; gbx:test:pyrx --spatial-types uses it
   --python <ver>   Python version for a NEW venv (default 3.12). An existing venv keeps the
                    Python it was made with: asking for another version fails (use --recreate)
   --recreate       Build a fresh venv beside the old one and swap it in on success only
@@ -56,21 +60,36 @@ EOF
 RECREATE=0
 CONNECT=0
 MATCH=0
+SPATIAL=0
+VENV_EXPLICIT=0
+[[ -n "${GBX_PYRX_VENV:-}" ]] && VENV_EXPLICIT=1
 PYTHON_EXPLICIT=0
 while [[ $# -gt 0 ]]; do case $1 in
     --python|--log|--venv) [[ $# -ge 2 ]] || { echo "Option $1 needs a value" >&2; exit 2; }
         case $1 in
             --python) PYTHON_VERSION="$2"; PYTHON_EXPLICIT=1 ;;
-            --venv) VENV_DIR="$2" ;;
+            --venv) VENV_DIR="$2"; VENV_EXPLICIT=1 ;;
             *) LOG_PATH=$(resolve_log_path "$2") ;;
         esac
         shift 2 ;;
     --match-container) MATCH=1; shift ;;
     --recreate) RECREATE=1; shift ;;
     --connect) CONNECT=1; shift ;;
+    --spatial) SPATIAL=1; shift ;;
     --help|-h) show_help; exit 0 ;;
     *) echo "Unknown option: $1" >&2; show_help; exit 1 ;;
 esac; done
+EXPECT_PYSPARK="4.0."   # the Delta test jars need Spark 4.0.x; the spatial venv is PySpark 4.2 (the GEOMETRY type)
+if [[ $SPATIAL -eq 1 ]]; then
+    if [[ $MATCH -eq 1 ]]; then
+        echo "--spatial cannot be combined with --match-container: the container runs PySpark 4.0." >&2
+        echo "Fix: drop one of them." >&2
+        exit 2
+    fi
+    LIGHT_LOCK="$SPATIAL_LOCK"
+    EXPECT_PYSPARK="4.2."
+    [[ $VENV_EXPLICIT -eq 1 ]] || VENV_DIR="${PROJECT_ROOT}/.venv-spatial"
+fi
 VENV_DIR="$(abs_path "$VENV_DIR")"
 
 cd "$PROJECT_ROOT"
@@ -211,7 +230,7 @@ PY
 fi
 
 # Assert isolation: the venv must not see host site-packages.
-"$VENV_DIR/bin/python" - <<'PY'
+GBX_EXPECT_PYSPARK="$EXPECT_PYSPARK" "$VENV_DIR/bin/python" - <<'PY'
 import sys
 # Confirm rasterio resolves from the venv, not host.
 import rasterio, pathlib
@@ -221,7 +240,9 @@ print("venv isolation OK:", sys.prefix)
 print("rasterio", rasterio.__version__, "GDAL", rasterio.__gdal_version__)
 # The Zarr set and the Spark line the Delta test jars need.
 import pyspark, zarr
-assert pyspark.__version__.startswith("4.0."), f"pyspark {pyspark.__version__}: Delta 4.0.x jars need Spark 4.0.x"
+import os
+want = os.environ["GBX_EXPECT_PYSPARK"]
+assert pyspark.__version__.startswith(want), f"pyspark {pyspark.__version__}: this venv needs Spark {want}x"
 print("pyspark", pyspark.__version__, "zarr", zarr.__version__)
 PY
 EXIT_CODE=$?

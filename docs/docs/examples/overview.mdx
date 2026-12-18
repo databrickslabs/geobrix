@@ -12,29 +12,33 @@ End-to-end, runnable notebook walkthroughs. Each links to the notebook source on
 
 | Series | What it covers |
 |---|---|
+| [Strata (Showcase)](../notebooks/strata) | One region of the Permian Basin, end to end on the platform: landing, pipelines, raster, telemetry, serving engines and an agent, with GeoBrix where the product stops. |
+| [Big Data Formats](../notebooks/bigdata-formats) | Take Overture Maps buildings, places and neighbourhoods for the Washington, DC area from open GeoParquet to governed Delta and Iceberg tables, fast `st_*` queries with measured file pruning, GeoParquet and ArcGIS-compatible files, and a tile table served from a SQL warehouse. |
 | [EO Series](../notebooks/eo-series) | STAC discovery → band download → gridded (H3) raster tables → multi-band stacking, with Sentinel-2 over Alaska. |
 | [Clipping — xView](../notebooks/xview) | Load high-resolution aerial GeoTIFFs and clip rasters per labeled object from the xView dataset. |
 | [Wireless Coverage](../notebooks/wireless-coverage) | LiDAR → tower siting over San Francisco: build DSM / TIN-DTM / CHM surfaces from a USGS 3DEP LiDAR point cloud, index them to H3, and rank candidate tower sites with distributed H3 line-of-sight viewsheds (`h3_viewshed_towers`) — as a notebook series and as a production Lakeflow Declarative Pipeline (SDP) bundle. |
 | [H3 Rasterize (DEM)](../notebooks/h3-rasterize) | Convert polygon isobands (elevation contours) into a pixel-aligned, multi-band H3 raster stack. |
 | [Helios — Tiling to PMTiles](../notebooks/helios) | Four-notebook San Francisco series: vector, raster basemap, terrain scoring, and a sharded PMTiles mosaic. |
-| [Vapor-Eyes — Permian Methane](../notebooks/vapor-eyes) | Screen a satellite methane signal over the Permian Basin down to the leaking operator. |
 | [Orthomosaic Photogrammetry](../notebooks/orthomosaic) | Build a georeferenced orthomosaic from a drone image dataset: `exif_gbx` telemetry extraction, GSD estimation, sparse SfM, orthomosaic GeoTIFF, COG conversion, and PMTiles packaging — capped off with an optional GeoSAM segmentation step (`gbx.models`) that turns the published orthomosaic into georeferenced object polygons, in-notebook or via a served GPU endpoint. |
 | [Weather Features with Zarr](../notebooks/zarr-weather-features) | Register an ERA5-like weather cube in place as a transactional Zarr store, sample 100 sites into a features table, write a derived wind speed back as a new variable in one transaction, read an earlier version, map it as raster tiles clipped with `rst_clip`, and tag the version for training. |
 | [Zarr at Scale](../notebooks/zarr-size-ladder) | Measure what reading and writing a Zarr store costs as it grows from 10 MB to 10 GB, for a county wind model on a 1 km grid and a global 11 km model. |
-| [Raster Genie — Smokehouse Creek Fire](../notebooks/raster-genie) | Land Sentinel-2 and WorldPop rasters as master COGs in FILE columns, compute burn severity and people for the 2024 Smokehouse Creek fire in plain SQL with `gbx_rst_*`, and ask two Genie Agents the same questions. |
+| [Raster Genie — Smokehouse Creek Fire](../notebooks/raster-genie) | Land Sentinel-2 and WorldPop rasters as master COGs in FILE columns, compute burn severity and people for the 2024 Smokehouse Creek fire in plain SQL with `gbx_rst_*`, and ask two Genie Agents the same questions. The series then covers all of Texas in two tiers. Also a Lakeflow bundle that seeds both agents. |
+| [H3 Pixels — Crop Yield Features](../notebooks/h3-pixels-crop-yield) | A ten-notebook series. Put six crop datasets on H3 at fitted resolutions and score field polys on res-13 cells, beside the centroid baseline. Then detect fields and train a county yield model. Also a Lakeflow bundle that adds one season at a time. |
 
 :::tip Lakeflow SDP pipelines
-[Wireless Coverage](../notebooks/wireless-coverage?flavor=lakeflow) and
-[Vapor-Eyes](../notebooks/vapor-eyes?flavor=lakeflow) also ship as production Lakeflow SDP
-bundles whose bronze layer is an Auto Loader streaming table over the landed files. To keep your
-own tables in sync with a landing folder, see [Ingestion Pipelines](../ingestion/overview).
+[Wireless Coverage](../notebooks/wireless-coverage?flavor=lakeflow),
+[Raster Genie](../notebooks/raster-genie?flavor=lakeflow) and
+[H3 Pixels (Crop Yield)](../notebooks/h3-pixels-crop-yield?flavor=lakeflow) also ship as production Lakeflow SDP
+bundles. The bronze layer of the other two is an Auto Loader streaming table over the landed files. Raster Genie
+differs: its land task lands master COGs in a FILE table, and its pipeline builds materialized views over that table.
+To keep your own tables in sync with a landing folder, see [Ingestion Pipelines](../ingestion/overview).
 :::
 
 ## Apps
 
 | App | What it does |
 |---|---|
-| [Genie Map](./genie-map) | Databricks App (React + kepler.gl) that turns Vapor-Eyes methane gold data into an interactive map you can query by natural language. |
+| [Strata App](./strata-app) | Databricks App that presents Strata by topic: an explainer and a live demo in one, with the deploy, run and presenter guide. |
 
 ## Unity Catalog SQL
 

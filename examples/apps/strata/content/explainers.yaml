@@ -1,0 +1,770 @@
+# Copy for each step. Wrap the words that take the gradient in asterisks.
+# Every claim about Databricks carries a public source; reviewed is the date the page was last read.
+# Lead sentences are short, put the result first, and name the Databricks capability before what GeoBrix adds.
+# hood is the step's card in the under-the-hood drawer, the same four things in the same order and few words: a headline of up to
+# 6 words, one sentence of up to 20, 2 to 4 facts (each a value and a label, up to 4 words together; measured numbers from the
+# project's reports, never invented), and the side of the line the step is on (databricks or geobrix). docs is one public docs page;
+# the drawer adds the source file. A component of a step has its own card in acts.yaml (the first drawer entry of its target).
+# The build rejects a card over these limits.
+
+reg-sources:
+  headline: "Twenty-five sources, *each in its own shape*"
+  lead: Each dataset comes from its own publisher, in its own format and CRS, under its own terms. Each card says where it comes from, and which steps use it.
+  hood:
+    why: "Names the publisher, the terms and the format of every dataset, so a lease decision can be traced to where its data came from."
+    flow: { in: "25 public datasets from 13 publishers, in 9 file formats and several CRSs, exactly as each publisher serves them.", runs: "Lakeflow tasks fetch each source from its publisher's service and check the file opens; nothing is reprojected or converted.", stored: "The files as published on a Unity Catalog Volume, one source after another (25 sources).", reaches: "These cards read one content file, which a test keeps equal to the sources the land task stages; no query runs." }
+    headline: "Where every layer comes from"
+    sentence: "Each card names the publisher, the service Strata reads, the format and CRS as published, and the terms."
+    side: databricks
+    icon: file
+    facts: [{ v: "25", l: "sources" }, { v: "9", l: "file formats" }, { v: "13", l: "publishers" }]
+    docs: https://docs.databricks.com/aws/en/volumes/
+
+reg-formats:
+  headline: "Every format, *one registry*"
+  lead: Files land as published, each in its own CRS. GeoBrix adds the readers for FileGDB, Shapefile, GeoJSON and GeoParquet 1.x.
+  hood:
+    headline: "Four formats, one registry"
+    sentence: "GeoBrix reads FileGDB, Shapefile, GeoJSON and GeoParquet as published; each file is logged."
+    side: geobrix
+    icon: layers
+    facts: [{ v: "6", l: "source layers" }, { v: "4", l: "source CRSs" }, { v: "4", l: "file formats" }]
+    docs: https://databrickslabs.github.io/geobrix/docs/ingestion/auto-loader
+  claims:
+    - text: Spark Declarative Pipelines on Lakeflow is a declarative framework for building batch and streaming data pipelines in SQL and Python.
+      source: https://docs.databricks.com/aws/en/ldp/
+      reviewed: 2026-12-12
+    - text: Auto Loader incrementally and efficiently processes new data files as they arrive in cloud storage.
+      source: https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/
+      reviewed: 2026-12-12
+    - text: In Databricks Runtime 18, Apache Spark's native geometry and geography types support Parquet read and write.
+      source: https://docs.databricks.com/aws/en/release-notes/runtime/18
+      reviewed: 2026-12-12
+    - text: GeoBrix declare_ingest records each file's source path and hash, and keeps every version of a file.
+      source: https://databrickslabs.github.io/geobrix/docs/ingestion/auto-loader
+      reviewed: 2026-12-12
+    - text: GeoBrix declare_ingest sets rows a reader rejects aside in a bad-records table of their own.
+      source: https://databrickslabs.github.io/geobrix/docs/ingestion/auto-loader
+      reviewed: 2026-12-12
+
+reg-registry:
+  headline: "Each source, *generated into a Lakehouse table*"
+  lead: Each source landed in its as-provided format and was generated into a governed Lakehouse table. Each table heads the sources it was generated from.
+  hood:
+    why: "Shows which table each source became, from which format and CRS, and what had to be repaired, so a lease decision rests on data whose lineage is known."
+    flow: { in: "11 vector sources in their as-provided formats (shapefile, GeoJSON, GeoParquet and file geodatabase): 20.4 GB and 47.0 M rows in all.", runs: "The bronze and silver stages of the strata pipeline (Lakeflow, serverless) read each source and generate a Lakehouse table from it, repairing bad geometry with st_makevalid.", stored: "One governed table, assets: a row per source with the table it became, its source format and CRS, rows, vertices and repairs (11 rows).", reaches: "The panel runs one SELECT of that table on the SQL warehouse and shows each row; nothing is computed in the browser." }
+    headline: "One row per source"
+    sentence: "A governed table records the Lakehouse table each source became, with its source format, CRS, row count, vertices and repairs."
+    side: databricks
+    icon: table
+    facts: [{ v: "11", l: "vector sources" }, { v: "229,791", l: "max vertices" }, { v: "12", l: "invalid, repaired" }]
+    docs: https://docs.databricks.com/aws/en/data-governance/unity-catalog/
+  claims:
+    - text: Unity Catalog is the unified governance layer for data and AI.
+      source: https://docs.databricks.com/aws/en/data-governance/unity-catalog/
+      reviewed: 2026-12-12
+
+reg-types:
+  headline: "GEOMETRY and GEOGRAPHY, *native from file to function*"
+  lead: One spatial type runs from the Parquet file to the Delta column, the engine and SQL. There are no WKB or WKT round trips.
+  hood:
+    headline: "Native types, file to function"
+    sentence: "GEOMETRY and GEOGRAPHY run from Parquet to Delta to SQL with no WKB or WKT round trips."
+    side: databricks
+    icon: polygon
+    facts: [{ v: "GA", l: "GEOMETRY" }, { v: "Preview", l: "GEOGRAPHY" }, { v: "17.1+", l: "DBR for ST" }, { v: "DBR 18", l: "Parquet read" }]
+    docs: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+  claims:
+    - text: GEOMETRY is generally available, and GEOGRAPHY is in Public Preview.
+      source: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+      reviewed: 2026-12-12
+    - text: The ST functions apply to Databricks SQL and Databricks Runtime 17.1 and above.
+      source: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+      reviewed: 2026-12-12
+    - text: In Databricks Runtime 18, Apache Spark's native geometry and geography types support Parquet read and write.
+      source: https://docs.databricks.com/aws/en/release-notes/runtime/18
+      reviewed: 2026-12-12
+    - text: Delta Lake extends Parquet data files with a file-based transaction log.
+      source: https://docs.databricks.com/aws/en/delta/
+      reviewed: 2026-12-12
+    - text: Delta Lake tables and managed Iceberg v3 tables can hold GEOMETRY and GEOGRAPHY columns.
+      source: https://docs.databricks.com/aws/en/iceberg/iceberg-v3
+      reviewed: 2026-12-12
+
+reg-complex:
+  headline: "One polygon, *about 230,000 vertices*"
+  lead: Click the largest surface polygon. It has about 230,000 vertices in more than 4,300 parts. Its edges follow the survey grid. Its stats come from the registry, not from drawing it.
+  hood:
+    why: "Shows that the largest land parcel, 230,000 vertices of surveyed boundary, still draws and screens quickly, so no parcel is generalised away."
+    flow: { in: "One public-land polygon: 229,791 vertices in 4,338 parts, the largest BLM surface.", runs: "The strata pipeline (serverless) splits it with gbx_st_subdivide into 1,028 parts and tessellates them into 113,024 H3 chips.", stored: "Its 1,028 parts in a silver table, its 4 detail bands in the vector tiles, and its vertex counts in the registry row.", reaches: "The map draws the tile bands from {tile sources}; the figures beside it come from the registry table, not from drawing." }
+    headline: "One polygon, 230,000 vertices"
+    sentence: "GeoBrix cuts the largest federal polygon into 256-vertex parts along H3 cells for tiling."
+    side: geobrix
+    icon: polygon
+    facts: [{ v: "229,791", l: "vertices" }, { v: "4,338", l: "parts in source" }, { v: "1,028", l: "subdivided parts" }, { v: "113,024", l: "H3 chips" }]
+    docs: https://databrickslabs.github.io/geobrix/docs/api/pmtiles-functions
+
+reg-zoom:
+  headline: "Basin to pad, *instant at every zoom*"
+  lead: Each zoom level reads a simplified copy of the geometry. The preview stays fast from the basin down to a single pad.
+  hood:
+    why: "Keeps the basin view fast from the whole play down to a single pad, so a screening session never waits on geometry."
+    flow: { in: "The layers of the basin map: the largest polygon alone has 229,791 vertices.", runs: "st_simplify cuts 4 detail bands (16,970 vertices at z5-7, 229,791 at z14-15), then gbx_st_asmvt_pyramid tiles each; the tiles task, serverless.", stored: "The vector PMTiles archive (about 130 MB) and its Delta copy: each zoom reads its own band.", reaches: "MapLibre asks {tile sources} for the tiles of the zoom it is at, so a pad opens as fast as the basin." }
+    headline: "Simplified per zoom, instant"
+    sentence: "ST_SIMPLIFY cuts four detail bands, so a pad opens as fast as the whole basin."
+    side: databricks
+    icon: layers
+    facts: [{ v: "4", l: "detail bands" }, { v: "16,970", l: "z5-7 vertices" }, { v: "229,791", l: "z14-15 vertices" }, { v: "316,340", l: "tiles" }]
+    docs: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+  claims:
+    - text: ST functions such as ST_SIMPLIFY and ST_TRANSFORM are built in.
+      source: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+      reviewed: 2026-12-12
+
+reg-lods:
+  headline: "How the *levels of detail* were made"
+  lead: Triage checks the largest geometry of every layer, and only the BLM surface crossed the line. GeoBrix subdivides it, then each zoom band is simplified and written as tiles.
+  hood:
+    headline: "Levels of detail, built once"
+    sentence: "Triage checks every layer; only the BLM surface crossed the line, so only it was subdivided."
+    side: geobrix
+    icon: layers
+    facts: [{ v: "316,340", l: "tiles" }, { v: "129 MB", l: "PMTiles archive" }, { v: "z5-15", l: "zoom range" }, { v: "1,333 s", l: "build time", size: "build" }]
+    docs: https://databrickslabs.github.io/geobrix/docs/api/pmtiles-functions
+  claims:
+    - text: ST_SIMPLIFY is a built-in function.
+      source: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+      reviewed: 2026-12-12
+    - text: H3 functions are built in for joins and aggregation.
+      source: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-h3-geospatial-functions
+      reviewed: 2026-12-12
+
+ras-file:
+  headline: "Rasters are *governed file references*"
+  lead: Each raster is a FILE value in a Delta table, a pointer into a volume that Unity Catalog governs. FILE is in Beta. GeoBrix adds the raster functions that read the pixels.
+  hood:
+    headline: "Rasters stay files, governed"
+    sentence: "Each raster is a FILE value in a Delta table: a pointer into a volume that Unity Catalog governs."
+    side: databricks
+    icon: file
+    facts: [{ v: "100 B", l: "per row" }, { v: "4", l: "raster kinds" }, { v: "10", l: "table columns" }, { v: "Beta", l: "FILE type" }]
+    docs: https://docs.databricks.com/aws/en/sql/language-manual/data-types/file-type
+  claims:
+    - text: FILE is in Beta. A FILE value is a reference to an unstructured file and its metadata, and it is supported for Delta Lake tables only.
+      source: https://docs.databricks.com/aws/en/sql/language-manual/data-types/file-type
+      reviewed: 2026-12-12
+    - text: Volumes are Unity Catalog objects that govern non-tabular data of any format.
+      source: https://docs.databricks.com/aws/en/volumes/
+      reviewed: 2026-12-12
+
+ras-tiles:
+  headline: "Pad-level slope, *and its stats*"
+  lead: Zoom and the tiles sharpen; coral is a grade over 10%, and the panel counts those same pixels.
+  hood:
+    why: "Shows a lease's slope and cover before a pad is staked, so steep, costly ground is seen without a site visit."
+    flow: { in: "NAIP imagery (2 flights, 0.3-0.6 m pixels) and the 10 m DEM, whose slope COG is 2,087 MB.", runs: "The raster tiles task (serverless) renders imagery with gbx_rst_xyzpyramid and slope with gbx_rst_slope; the stats are one SQL function on the warehouse.", stored: "naip and slope PMTiles on the Volume (97 MB and 146 MB) with Delta copies, and 6 rows of lease stats in aoi_raster_stats_preset.", reaches: "The map reads its tiles from {tile sources}; the panel is one SELECT of the preset table, 2.0 s on the warehouse." }
+    headline: "Imagery, slope and lease stats"
+    sentence: "GeoBrix renders imagery and slope into tiles, and one SQL function counts the same pixels on Lease B."
+    side: geobrix
+    icon: image
+    facts: [{ v: "z12-17", l: "NAIP zooms" }, { v: "z8-14", l: "slope zooms" }, { v: "10 m", l: "DEM pixel" }, { v: "2.0 s", l: "preset-lease report", size: "screening" }]
+    docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+
+ras-terrain:
+  headline: "The Pecos breaks, *in 3D*"
+  lead: Lease B, where the ground climbs, lifted from the elevation tiles with the aerial photo laid over it, heights drawn 5 times taller. Tilt and turn the map, then switch to lines every ten metres and bands every fifty, cut from the same grid. Hover one for its height.
+  hood:
+    why: "Shows how steep and rough the ground is in 3D, and gives engineers the contours and bands to design roads and pads against, before a crew goes."
+    flow: { in: "The 10 m DEM of Lease B (a 2,087 MB slope COG) and the NAIP photo laid over it.", runs: "The terrain tiles task (serverless): gbx_rst_terrainpyramid packs the heights into 3D tiles, z8-14; gbx_rst_contour and gbx_rst_isoband cut the lines and bands, tiled with gbx_st_asmvt_pyramid.", stored: "Terrain PMTiles (21.9 MB, 604 tiles) and contours PMTiles (10.3 MB, 12,679 line rows), each with a Delta copy.", reaches: "MapLibre reads both from {tile sources} and draws the 3D ground; a hover on a line or band reads its height." }
+    headline: "Terrain tiles, lifted in 3D"
+    sentence: "GeoBrix packs the 10 m elevation into terrain tiles, and the map lifts the ground 5 times taller."
+    side: geobrix
+    icon: mountain
+    facts: [{ v: "604", l: "terrain tiles" }, { v: "z8-14", l: "zoom range" }, { v: "10 m", l: "DEM pixel" }, { v: "5x", l: "height exaggeration" }]
+    docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+
+ras-change:
+  headline: "New ground, *before and after*"
+  lead: The same ground in two NAIP flights. Drag the handle to uncover the older one; the lit polygons are ground the newer flight shows and the older one does not. Hover one for its size and nearest well.
+  hood:
+    why: "Finds pads and roads built since 2012 that no permit explains, so compliance and land teams see unrecorded disturbance."
+    flow: { in: "Two NAIP flights over Lease A, 2012 and 2024, and the wells table for the nearest-well test.", runs: "The change task (serverless) compares the flights in 2.4 m blocks with GeoBrix map algebra; the product turns what changed into 275 polygons.", stored: "Change PMTiles (4.6 MB, z10-16) on the Volume, and the polygons with acres and nearest well in a Delta table.", reaches: "The map reads the change tiles from {tile sources} and draws the 2012 flight on a second map; a hover reads the polygon's row by id." }
+    headline: "Change found by comparing flights"
+    sentence: "GeoBrix compares two NAIP flights in 2.4 m blocks, and the product turns what changed into polygons."
+    side: geobrix
+    icon: function
+    facts: [{ v: "2.4 m", l: "block size" }, { v: "191,203", l: "change pieces" }, { v: "275", l: "polygons" }, { v: "z10-16", l: "zoom range" }]
+    docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+
+ras-micro:
+  headline: "The ground's *small shapes*"
+  lead: Pads, roads and berms stand a metre or two high. The 1 m elevation less its 30 m average shows them, shaded, over the photo or on bare ground.
+  hood:
+    why: "Shows pads, roads and berms a metre high that the photo hides, so a survey finds existing disturbance before a new one is planned."
+    flow: { in: "The 1 m elevation of Lease A, and the 30 m average taken from it.", runs: "The relief tiles task (serverless) subtracts the 30 m average, colours the difference with gbx_rst_color_relief and shades it into tiles, z14-17.", stored: "lrm and lrm_naip PMTiles on the Volume (8.4 MB and 9.3 MB).", reaches: "The relief switch shows the tiles alone or over the photo; the map reads them from {tile sources}." }
+    headline: "Local relief from lidar"
+    sentence: "GeoBrix takes a 30 m average from the 1 m elevation, colours the difference, and shades it into tiles."
+    side: geobrix
+    icon: mountain
+    facts: [{ v: "1 m", l: "elevation" }, { v: "30 m", l: "smoothing" }, { v: "z14-17", l: "zoom range" }]
+    docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+
+ras-bands:
+  headline: "Same ground, *other bands*"
+  lead: NAIP also records near-infrared. Switch the photo to false-colour infrared, where plants are red, or to NDVI, for 2012 and 2024. On one shared ramp, 2024 is much drier.
+  hood:
+    why: "Shows which ground is greening or drying between flights, so reclamation and drought stress are seen from space without a visit."
+    flow: { in: "4-band NAIP (red, green, blue, near-infrared) for 2012 and 2024.", runs: "The relief tiles tasks (serverless) compute NDVI with gbx_rst_ndvi and the false-colour picture, then tile each with gbx_rst_xyzpyramid.", stored: "True-colour, false-colour and NDVI PMTiles for both flights on the Volume: 6 archives of 5.8 to 8.8 MB, with the NAIP flights.", reaches: "The bands switch picks one layer and one flight; the map reads those tiles from {tile sources}." }
+    headline: "Bands the eye cannot see"
+    sentence: "GeoBrix reads the near-infrared band of NAIP and writes false-colour and NDVI tiles for two flights."
+    side: geobrix
+    icon: layers
+    facts: [{ v: "4", l: "NAIP bands" }, { v: "2", l: "flights" }, { v: "NDVI", l: "ramp" }]
+    docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+
+ras-methane:
+  headline: "Methane from space, *matched to the wells and pads nearby*"
+  lead: NASA's EMIT instrument saw these plumes from the space station. A plume near a well is a lead to check on the ground, not an attribution.
+  hood:
+    why: "Points a crew at the wells and pads nearest a plume the satellite saw: a lead to check on the ground, not an attribution."
+    flow: { in: "NASA EMIT methane plume complexes (the strongest peaks at 14,384 ppm·m), and the wells and pads near them.", runs: "The emit tiles task colours the enhancement raster with gbx_rst_color_relief and tiles it, cuts the plume outlines, and counts what lies within 1 km in one SQL join.", stored: "emit_ch4 and emit_plumes PMTiles on the Volume, and a table of the assets near each plume (38 wells within 1 km of the strongest).", reaches: "The map reads the two tilesets from {tile sources}, and one live query for the wells and pads within 1 km of the strongest plume, 38 wells." }
+    headline: "Plumes tiled, with what is near"
+    sentence: "For the strongest plume: the wells and pads within 1 km are counted, and the nearest well is measured."
+    side: geobrix
+    icon: layers
+    facts: [{ v: "38", l: "wells, 1 km" }, { v: "0 m", l: "nearest well" }, { v: "0", l: "pads, 1 km" }, { v: "14,384", l: "peak ppm·m" }]
+    docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+
+ras-scale-change:
+  headline: "The whole of Loving and Ward, *changed*"
+  lead: The same comparison of two flights, over two whole counties. Zoom in past the first tiles to see each polygon and hover one for its size and nearest well.
+  hood:
+    why: "Scales the change screen from one lease to two counties, so a land team can look for unrecorded disturbance across a whole position."
+    flow: { in: "282 NAIP files of Loving and Ward counties (101.6 GB read per flight pair), and the wells for the nearest-well test.", runs: "12 serverless scale_change tasks run the same chain, map algebra then polygonize; scale_change_polygons joins the parts and tiles them.", stored: "6,836 polygons in a Delta table, and change_aoi_s PMTiles (20.6 MB, z10-16) on the Volume.", reaches: "The map reads the polygon tiles from {tile sources}; the headline is one row of scale_change_summary, and dots stand in below z10." }
+    headline: "The change chain, at county scale"
+    sentence: "GeoBrix runs the same chain over every flight file of two counties, in parts, and tiles the polygons."
+    side: geobrix
+    icon: function
+    facts: [{ v: "282", l: "NAIP files" }, { v: "2.4 m", l: "change block" }, { v: "6,836", l: "county polygons" }]
+    docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+
+ras-viewshed:
+  headline: "What can see *the proposed pad*"
+  lead: Lease B, and the ground a structure on the proposed pad can be seen from, out to ten kilometres. Click the shaded ground for the numbers, or hover the pad for what stands on it.
+  hood:
+    why: "Shows what a proposed pad can be seen from, so visual impact and setbacks are checked before a permit goes in."
+    flow: { in: "The 10 m DEM of Lease B and a proposed pad: a 10 m structure, a 10 km radius.", runs: "The terrain tiles task (serverless): gbx_rst_viewshed marks the ground that can see the pad, 128 visible regions, and tiles it.", stored: "Viewshed PMTiles (178 KB) on the Volume, and the visible acres in a Delta table.", reaches: "The map reads the tiles from {tile sources}; a click reads the pixel under the cursor, and the card is one row of viewshed_summary." }
+    headline: "Viewshed from a point"
+    sentence: "GeoBrix marks the ground a structure on the pad can be seen from, and the map shows it as tiles."
+    side: geobrix
+    icon: mountain
+    facts: [{ v: "10 m", l: "structure height" }, { v: "10 km", l: "search radius" }, { v: "128", l: "visible regions" }, { v: "z8-14", l: "zoom range" }]
+    docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+
+ras-pipeline:
+  headline: "From pixels *to the map*"
+  lead: Two NAIP flights and a 10 m grid, read by GeoBrix, become new ground since 2012, a viewshed and contours. They are cut into tiles and served from one copy.
+  hood:
+    headline: "GeoBrix, from pixels to tiles"
+    sentence: "GeoBrix reads the rasters, computes change, viewshed and contours, and cuts the tiles the map reads."
+    side: geobrix
+    icon: layers
+    facts: [{ v: "2", l: "NAIP flights" }, { v: "10 m", l: "DEM pixel" }, { v: "719,013", l: "tiles" }]
+    docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+
+tel-zerobus:
+  headline: "Straight into Delta, *no new system*"
+  lead: Gauge readings are pushed into a table with no message bus to run. Streaming silver builds the geometry downstream.
+  hood:
+    headline: "Push straight into Delta"
+    sentence: "Gauges push readings to Zerobus Ingest, which writes a Delta table with no message bus to run."
+    side: databricks
+    icon: stream
+    facts: [{ v: "1-10 s", l: "to visible", size: "readings" }, { v: "5 s", l: "average delay", size: "readings" }, { v: "44", l: "gauges" }]
+    docs: https://docs.databricks.com/aws/en/ingestion/zerobus-overview
+  claims:
+    - text: Zerobus Ingest is a push-based streaming API that writes data straight into Unity Catalog Delta tables, with no message bus to run.
+      source: https://docs.databricks.com/aws/en/ingestion/zerobus-overview
+      reviewed: 2026-12-12
+
+tel-replay:
+  headline: "Live gauges, *pulsing on the map*"
+  lead: Start the replay and each reading lights its gauge, over the watersheds the gauges sit in. The freshness counter shows how current the table is.
+  hood:
+    why: "Shows stream and reservoir readings land and light the map as they arrive, so field and water teams see conditions as they are."
+    flow: { in: "Readings of 44 gauges: 1,647 replayed, one every 300 ms.", runs: "The app's Zerobus client sends each reading as JSON straight to the table, with no message bus; the dots query reads the newest per gauge with st_x and st_y.", stored: "A Delta table, telemetry_raw: the payload as VARIANT with an ingest time, 29.1 M rows.", reaches: "The map polls the newest reading per gauge on RT, draws each as a dot coloured by trend, and pulses the ones that just arrived." }
+    headline: "Live dots from a table"
+    sentence: "Each reading lights its gauge on the map, and the freshness counter shows how current the table is."
+    side: databricks
+    icon: stream
+    facts: [{ v: "44", l: "gauges" }, { v: "1,647", l: "readings replayed" }, { v: "300 ms", l: "between sends", size: "readings" }]
+    docs: https://docs.databricks.com/aws/en/ingestion/zerobus-overview
+
+tel-variant:
+  headline: "Semi-structured, *queried in place*"
+  lead: The payload lands as a VARIANT column. Paths with the colon operator reach into it, with no schema to define first.
+  hood:
+    why: "Lets analysts read a new sensor field the day it appears, with no schema change, so telemetry stays useful as devices change."
+    flow: { in: "JSON payloads of about 200 characters from 44 gauges: 29.1 M rows.", runs: "Zerobus lands each payload as VARIANT; a SELECT with colon paths, the shorthand of variant_get, reads fields in place on the warehouse or RT.", stored: "The telemetry_raw table (29.1 M rows): the payload as VARIANT, the gauge id and the ingest time.", reaches: "The panel shows the newest rows from one SELECT; it takes 392 ms p50 on DBSQL and 295 ms on RT, timed inside the workspace's region by the app itself." }
+    headline: "Schema-free JSON, queried in place"
+    sentence: "The payload lands as VARIANT, and colon paths read fields with no schema defined first."
+    side: databricks
+    icon: table
+    facts: [{ v: "VARIANT", l: "column type" }, { v: "~200", l: "chars per payload" }, { v: "392 ms", l: "DBSQL p50", size: "readings" }, { v: "295 ms", l: "RT p50", size: "readings" }]
+    docs: https://docs.databricks.com/aws/en/sql/language-manual/data-types/variant-type
+  claims:
+    - text: VARIANT stores semi-structured data and is read with variant_get or the colon operator.
+      source: https://docs.databricks.com/aws/en/sql/language-manual/data-types/variant-type
+      reviewed: 2026-12-12
+
+eng-one-copy:
+  headline: "One copy, *three engines*"
+  lead: Prepare once in the pipeline. A SQL warehouse and the real-time engine read the same governed tables, and Postgres keeps synced copies. The real-time engine is in Public Preview.
+  hood:
+    headline: "One copy, three engines"
+    sentence: "The pipeline prepares tables once; a warehouse and Lakehouse//RT read them, and Postgres keeps synced copies."
+    side: databricks
+    icon: engines
+    facts: [{ v: "2.0 s", l: "preset-lease report", size: "screening" }, { v: "85 ms", l: "RT lookup", size: "wells" }, { v: "5 ms", l: "PostGIS count", size: "wells" }]
+    docs: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
+  claims:
+    - text: A SQL warehouse is a compute resource that lets you query and explore data on Databricks.
+      source: https://docs.databricks.com/aws/en/compute/sql-warehouse/
+      reviewed: 2026-12-12
+    - text: Lakehouse//RT is in Public Preview. It is a serverless SQL warehouse type built for low-latency, high-concurrency workloads.
+      source: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
+      reviewed: 2026-12-12
+    - text: Lakebase is a fully managed Postgres database integrated into Databricks, with native Unity Catalog integration.
+      source: https://docs.databricks.com/aws/en/oltp/projects/
+      reviewed: 2026-12-12
+    - text: Lakehouse//RT queries Unity Catalog tables that use Delta Lake or Apache Iceberg formats.
+      source: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
+      reviewed: 2026-12-12
+    - text: Synced tables keep Lakebase current from Unity Catalog, in Snapshot, Triggered or Continuous mode.
+      source: https://docs.databricks.com/aws/en/oltp/projects/sync-tables
+      reviewed: 2026-12-12
+    - text: Lakebase supports the PostGIS extension.
+      source: https://docs.databricks.com/aws/en/oltp/projects/extensions
+      reviewed: 2026-12-12
+
+eng-app:
+  headline: "How the app *serves the map*"
+  lead: The app is a Databricks App with its own identity and five granted resources. A Volume tile is a byte range of one file; Lakehouse//RT is in Public Preview.
+  hood:
+    why: "Shows what a map app on Databricks needs: one governed identity, tile files read by range, and engines asked only for the tiles in view."
+    flow: { in: "A z/x/y request from the browser, against PMTiles archives on the Volume; the basin's is 129 MB with 316,340 tiles.", runs: "The browser's PMTiles reader turns z/x/y into a byte range; the app server reads that range through the Files API as its service principal.", stored: "One PMTiles file per tileset on the Volume; the server keeps the ranges it read, up to 64 MiB an archive, and the page keeps each header.", reaches: "The footer picks {tile sources}: the Volume by range, the engines through the tile route, which batches a view and names its source." }
+    headline: "One app, five governed resources"
+    sentence: "A Databricks App reads Volume tiles by byte range and engine tiles by key, as its own service principal."
+    side: databricks
+    icon: engines
+    facts: [{ v: "5", l: "app resources" }, { v: "144 ms", l: "Volume p50", size: "tile" }, { v: "4", l: "tile sources" }, { v: "≤ 64", l: "tiles batched" }]
+    docs: https://docs.databricks.com/aws/en/dev-tools/databricks-apps/resources
+  claims:
+    - text: Each Databricks app receives a dedicated service principal as its identity, and the actions the app starts use its permissions.
+      source: https://docs.databricks.com/aws/en/dev-tools/databricks-apps/auth
+      reviewed: 2026-12-15
+    - text: With user authorization, an app acts with the identity of the app user, limited by scopes.
+      source: https://docs.databricks.com/aws/en/dev-tools/databricks-apps/auth
+      reviewed: 2026-12-15
+    - text: An app's resources include SQL warehouses, Unity Catalog volumes, Lakebase databases and Genie spaces, reached by the app's service principal.
+      source: https://docs.databricks.com/aws/en/dev-tools/databricks-apps/resources
+      reviewed: 2026-12-15
+    - text: Volumes are Unity Catalog objects that govern non-tabular datasets.
+      source: https://docs.databricks.com/aws/en/volumes/
+      reviewed: 2026-12-15
+    - text: The Files API download of a file supports the Range header and answers a partial read with 206.
+      source: https://docs.databricks.com/api/workspace/files/download
+      reviewed: 2026-12-15
+    - text: Lakehouse//RT is in Public Preview. Applications query the Unity Catalog tables in place through the Statement Execution API.
+      source: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time-applications
+      reviewed: 2026-12-15
+    - text: GeoBrix gbx_tiles_to_pmtiles writes a tile table as one PMTiles file, with the tiles in tile-id order.
+      source: https://databrickslabs.github.io/geobrix/docs/writers/tile-tables
+      reviewed: 2026-12-15
+
+eng-compare:
+  headline: "The same AOI, *three latencies*"
+  lead: The full report runs on the warehouse. Point lookups run under load on Lakehouse//RT, which is in Public Preview. A saved AOI and a spatial query run on Postgres.
+  hood:
+    why: "Shows which engine answers which question, so a team puts the full report on the warehouse and the lookups on RT or Postgres."
+    flow: { in: "The screening report reads 22 metrics of a lease from wells, roads, watersheds, gauges and the rasters.", runs: "screen_aoi runs on the SQL warehouse (2.0 s preset, 15 s drawn); keyed lookups run on Lakehouse RT; a saved area and its PostGIS count run on Lakebase.", stored: "Delta tables for the report, 3 synced tables in Lakebase, and one saved_aoi row for each area saved.", reaches: "The panel calls the app's engine routes: the Statement Execution API for the warehouse and RT, a Postgres connection for Lakebase." }
+    headline: "Same AOI, three latencies"
+    sentence: "The report runs on the warehouse, lookups under load on Lakehouse//RT, and saved AOIs on Postgres."
+    side: databricks
+    icon: engines
+    facts: [{ v: "22", l: "metrics" }, { v: "83 ms", l: "RT p50", size: "wells" }, { v: "5 ms", l: "PostGIS count", size: "wells" }]
+    docs: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time-applications
+  # One line per engine: why this engine does this job. The engine panel shows each under its latency.
+  why:
+    dbsql: The whole ST function set runs on a SQL warehouse, so the full screening report is one query.
+    rt: Lakehouse//RT, in Public Preview, serves lookups by key under load with SELECT queries.
+    lakebase: Postgres is where the app writes. A saved AOI is one row, and PostGIS answers spatial queries on it.
+  claims:
+    - text: Lakehouse//RT is in Public Preview. It supports the GEOMETRY and GEOGRAPHY types and the ST_ and H3 functions, except those listed as limitations.
+      source: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
+      reviewed: 2026-12-12
+    - text: Lakehouse//RT accepts connections only through the Statement Execution API.
+      source: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time-applications
+      reviewed: 2026-12-12
+    - text: The ST functions apply to Databricks SQL and Databricks Runtime 17.1 and above.
+      source: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+      reviewed: 2026-12-12
+    - text: Lakebase is a fully managed Postgres database integrated into Databricks, with native Unity Catalog integration.
+      source: https://docs.databricks.com/aws/en/oltp/projects/
+      reviewed: 2026-12-12
+    - text: Lakebase supports the PostGIS extension.
+      source: https://docs.databricks.com/aws/en/oltp/projects/extensions
+      reviewed: 2026-12-12
+
+eng-tiles:
+  headline: "The same map, *served by an engine*"
+  lead: Switch the tile source from the volume archive to the warehouse to Lakehouse//RT, which is in Public Preview. Watch the footer.
+  hood:
+    why: "Shows the same map served by three engines, so a team picks the store that fits its latency and governance needs."
+    flow: { in: "The basin's tilesets: 10.2 GB and 719,013 tiles in all.", runs: "gbx_tiles_write writes each tile once into a Delta table, and gbx_tiles_to_pmtiles makes the Volume archive from it.", stored: "Tile tables in Unity Catalog (10.2 GB), PMTiles archives on the Volume, and a copy on RT.", reaches: "The footer picks the source, {tile sources}; the tile route returns the same bytes and names its source in a header." }
+    headline: "One tile, three sources"
+    sentence: "The footer switches tile source; the bytes are identical from the Volume, the warehouse and RT."
+    side: databricks
+    icon: layers
+    facts: [{ v: "144 ms", l: "Volume p50", size: "tile" }, { v: "567 ms", l: "warehouse p50", size: "tile" }, { v: "59 ms", l: "RT p50", size: "tile" }, { v: "26,842 B", l: "same tile" }]
+    docs: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time-applications
+  claims:
+    - text: Lakehouse//RT is in Public Preview. Applications query the Unity Catalog tables in place, with no separate serving database.
+      source: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time-applications
+      reviewed: 2026-12-12
+
+eng-screening:
+  headline: "The whole basin, *screened*"
+  lead: "Every lease-sized square of seven counties, scored on eight classes of asset: active wells, permitted wells, pipelines, storage tanks, power lines, buildings, roads and leases. A square with all eight scores 8. Hover one to see which it has, pick one of the best ten to fly to it, and read the best one three ways."
+  hood:
+    why: "Ranks lease-sized squares of seven counties on the assets that drive cost and risk, so a lease is picked from the basin, not guessed."
+    flow: { in: "9 input tables of wells, buildings, tanks, pipelines, power lines, roads and leases: 36.3 M rows.", runs: "scale_screening is one SQL statement on the warehouse: it bins each asset into 0.04-degree cells and scores 8 classes.", stored: "A table of 3,485 screened cells, and the scale_screened function that returns the best ones.", reaches: "The map draws the cell table; a hover reads the cell; the best-cells list is one call of the function." }
+    headline: "Lease-sized areas, screened in one statement"
+    sentence: "One statement scores each grid square on eight classes of asset, so a lease can be picked from the basin."
+    side: databricks
+    icon: layers
+    facts: [{ v: "3,485", l: "cells screened" }, { v: "9", l: "input tables" }, { v: "8", l: "classes of asset" }, { v: "0.04 deg", l: "cell size" }]
+    docs: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+
+agent-genie:
+  headline: "Ask across *every asset class*"
+  lead: One question in plain language. It works because the columns are typed and the catalog carries the meaning.
+  hood:
+    why: "Lets a land or compliance analyst ask a lease question in plain language and check the SQL behind the answer."
+    flow: { in: "121 column comments and 7 attached functions over typed tables of wells, pads, pipelines and change polygons.", runs: "Genie writes SQL over those tables and runs it on the SQL warehouse; the dock starts with a ranking of lease-sized cells (22 s), and the new-ground question has a raster follow-up (47 s).", stored: "Nothing new: Genie reads the governed tables (121 commented columns), and keeps the question with its SQL in the conversation.", reaches: "The dock calls the Genie conversation API and shows the answer beside the SQL that produced it, as a table or, when its rows have places, on the map over relief from {tile sources}." }
+    headline: "Ask in plain language"
+    sentence: "Genie writes the SQL over typed, commented tables and shows its query beside the answer."
+    side: databricks
+    icon: chat
+    facts: [{ v: "121", l: "comments set" }, { v: "7", l: "functions attached" }, { v: "22 s", l: "scale-cells question", size: "patches" }, { v: "47 s", l: "farthest-pad follow-up", size: "patches" }]
+    docs: https://docs.databricks.com/aws/en/genie/
+  # The chip the Agent dock starts with, by id; its text is the one in the box, and the presenter can edit it. A list is read in order and the first chip
+  # that shows wins: q1 (it reads the gauges) where the workspace has gauge readings, else q12 (the scale tier's) where the scale tier is built, else q3, so the
+  # last must be a question of the static tables (no `needs`, no `tier`), because a gauge question answers only where the telemetry replay has run.
+  start: [q1, q12, q3]
+  # A second question the presenter can click to put in the box. {lease} is the lease on the switch, named as the switch names it
+  # ("Lease A: basin floor" or "Lease B: Pecos breaks"). It reads the change tables, so each lease answers with nine pads and their distance to a pipeline.
+  followup:
+    label: Ask it for this lease
+    prompt: New pads on {lease} since 2012 with no well within 100 m, and how far is each from the nearest pipeline?
+    note: The pads are the new ground of the change detection that has a pad's shape and no well within 100 m, nine on each lease. The pipeline distances are measured on an equal-area projection.
+  # The questions the presenter can click to ask, in the order of the talk. Each was asked of the Strata Genie space and its answer checked against SQL of its own
+  # (examples/notebooks/strata/PRESENTER.md lists them with what each shows). `label` is the chip; `text` is what Genie is asked; `shows` and `typical` are
+  # for the presenter's list; `slow` puts the time on the chip; `follows` continues the conversation of that question; `tier: scale` needs the scale tables;
+  # `needs: gauges` marks a question that reads the gauges' telemetry: its chip says "live gauges" and is off until the workspace has gauge readings.
+  # `layers` names the map layers a question is about (keys of the map's layers): the Suggestions list ranks the questions by how many of them the step in view draws.
+  # `figures` names the figures a question asks for (keys of content/answers.yaml where a step shows one): a question whose figures a step already shows in its card is not offered there.
+  # `general` is the order of the questions that fill the Suggestions list on a step none of them is about.
+  general: [q12, q3, q6, q2]
+  questions:
+    - id: q1
+      label: 2 km circle at a gauge
+      text: Draw a 2 km circle around the falling stream gauge with the lowest latest reading, and tell me how steep, how high and how disturbed the ground around it is.
+      shows: A circle drawn around the lowest falling gauge, and the slope, height and disturbed ground within it, read from a table worked out once with the GeoBrix raster functions (aoi_raster_stats over each gauge's circle), so no raster is read while you ask.
+      typical: 10-20 s
+      layers: [gauges, slope, relief]
+      requires: [gauges]
+      figures: [gauge_circle_stats]
+      needs: gauges
+    - id: q2
+      label: Lease A against Lease B
+      text: "Compare Lease A and Lease B side by side: elevation range, mean slope and disturbed acres."
+      shows: The two leases' raster results, held in a table already, so no raster is read while you ask.
+      typical: 11-13 s
+      layers: [leases, relief, slope]
+      requires: [leases]
+      figures: [mean_slope, disturbed_acres, elevation_range]
+    - id: q3
+      label: New ground, no well yet
+      text: Where has new ground been cleared since 2012 with no well on it yet? Rank the patches by distance to the nearest pipeline.
+      shows: The change detection as a table, with every patch of new ground that has no well, ranked by distance from its centre to the nearest pipeline.
+      typical: 18-21 s
+      layers: [change, wells, pipelines]
+      requires: [change]
+      figures: [pads_without_well, pad_pipeline_distance]
+    - id: q4
+      label: "Follow-up: farthest pad"
+      text: Take the pad farthest from a pipeline, draw a 1 km box around it, and tell me how steep and how disturbed the ground is there.
+      shows: Continues the answer to the question before it (ask that one first, in the same conversation), then one aoi_raster_stats call over the 1 km box.
+      typical: 45-80 s
+      layers: [change, pipelines, slope]
+      requires: [change]
+      figures: [pad_box_stats]
+      follows: q3
+    - id: q5
+      label: Steep wells, falling gauges
+      text: Which watersheds have wells on slopes over 10% and a stream gauge that is falling?
+      shows: The steep_wells_by_watershed function, which joins well slopes to the watersheds that have a falling gauge.
+      typical: 9-12 s
+      layers: [wells, slope, watersheds, gauges]
+      requires: [gauges, watersheds]
+      figures: [steep_wells_by_watershed]
+      needs: gauges
+    - id: q6
+      label: Trust land against federal
+      text: How many active wells sit on Texas University Lands or New Mexico State Trust land, and how does that compare with federal land?
+      shows: Active wells on state trust and university land set against federal land, from the public land layer, answered by state and owner class.
+      typical: 30-50 s
+      layers: [surface, wells]
+      requires: [surface]
+      figures: [trust_land_wells]
+    - id: q7
+      label: Near a pipeline, far from roads
+      text: Which active wells are within 500 m of a pipeline but more than 3 km from any road?
+      shows: A distance filter on two layers, written so that the warehouse prunes by a degree buffer before it measures.
+      typical: 38-46 s
+      layers: [wells, pipelines, roads]
+      requires: [wells, pipelines]
+      figures: [wells_near_pipeline_far_from_roads]
+    - id: q8
+      label: Falling gauges
+      text: Which stream gauges are falling right now? Give their latest reading and the HUC-12 watershed each one is in.
+      shows: The latest reading of each gauge and the watershed it sits in, the quickest answer of the set.
+      typical: 9-10 s
+      layers: [gauges, watersheds]
+      requires: [gauges]
+      figures: [falling_gauges]
+      needs: gauges
+    - id: q9
+      label: Public land by pipelines
+      text: Which public landowner holds the most acres within 1 km of a pipeline, and how many active wells are on that land?
+      shows: A union of pipeline buffers intersected with the public land layer, by owner, and the wells on the winner's land.
+      typical: about 55 s
+      layers: [surface, pipelines, wells]
+      requires: [surface, pipelines]
+      figures: [public_land_by_pipeline]
+      slow: true
+    - id: q10
+      label: Ten highest wells
+      text: What are the ten highest active wells by ground elevation, and which watershed is each in?
+      shows: Two GeoBrix raster UC functions over every active well, gbx_rst_fromfile and gbx_rst_samplepoints, then a second read at the raster's own pixel size for the shortlist.
+      typical: about 1.5 min
+      layers: [wells, watersheds, relief]
+      requires: [wells]
+      figures: [highest_wells]
+      slow: true
+    - id: q11
+      label: Raster files we hold
+      text: Which raster files do we have, what does each one cover, and at what pixel size and CRS?
+      shows: The registry of raster files, with each file's kind, footprint, pixel size and CRS.
+      typical: 18-20 s
+      layers: [imagery, relief, slope]
+      requires: [imagery]
+      figures: [raster_registry]
+    - id: q12
+      label: Best cells in Loving and Ward
+      text: Across Loving and Ward counties, which lease-sized cells hit the most asset classes?
+      shows: The scale tier. The scale_screened function ranks lease-sized cells by how many asset classes each one holds.
+      typical: 20-23 s
+      layers: [screening, counties]
+      requires: [screening]
+      figures: [best_cells]
+      tier: scale
+  claims:
+    - text: Genie lets users ask data questions in natural language, with answers grounded in the organization's data and governed through Unity Catalog.
+      source: https://docs.databricks.com/aws/en/genie/
+      reviewed: 2026-12-12
+
+agent-wiring:
+  headline: "Wire in *any agent*"
+  lead: Strata's Agent is Genie over governed tables, with GeoBrix raster functions one call away. The same tables and functions can serve other agents and tools.
+  hood:
+    headline: "Agents and tools around Strata"
+    sentence: "The Genie Agent runs here; MCP servers, your own agents and Unity Gateway reach the same governed tables."
+    side: databricks
+    icon: chat
+    facts: [{ v: "235", l: "GeoBrix UC functions" }, { v: "155", l: "of them raster" }, { v: "7", l: "Strata functions" }, { v: "121", l: "column comments" }]
+    docs: https://docs.databricks.com/unity-gateway/index
+  claims:
+    - text: Unity Gateway is a central management layer for AI use across applications and coding agents, covering models, MCP servers and tools, skills, guardrails and routing.
+      source: https://docs.databricks.com/unity-gateway/index
+      reviewed: 2026-12-15
+    - text: Databricks provides managed MCP servers, including Genie One and Databricks SQL, and you can add external MCP servers or build custom ones on Databricks Apps.
+      source: https://docs.databricks.com/agents/mcp-tools/index
+      reviewed: 2026-12-15
+    - text: Genie Agents can be integrated into custom chatbots, agents and applications through the Genie Agents API.
+      source: https://docs.databricks.com/genie-agents/conversation-api
+      reviewed: 2026-12-15
+
+eng-serving:
+  headline: "The schema each *engine reads*"
+  lead: One governed copy of the tables and functions. Strata sends tiles and lookups to Lakehouse//RT (Public Preview), reports and the scale tier to a warehouse, saved areas to Postgres. Every column is read from the catalog.
+  hood:
+    headline: "What each engine reads"
+    sentence: "Strata sends each workload to the engine that fits; Lakebase reads only synced copies and its own tables."
+    side: databricks
+    icon: engines
+    facts: [{ v: "19", l: "tables and views" }, { v: "9", l: "functions" }, { v: "29", l: "tile archives" }]
+    docs: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
+  claims:
+    - text: Lakehouse//RT is in Public Preview. It is a serverless SQL warehouse type built for low-latency, high-concurrency workloads.
+      source: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
+      reviewed: 2026-12-13
+
+architecture-serving:
+  headline: "What each *engine serves*"
+  lead: One governed copy of the tables, prepared once by the pipeline. Each engine can serve on its own; the cards show what Strata sends to each.
+  hood:
+    headline: "Tables and functions by engine"
+    sentence: "Lookups go to Lakehouse//RT, which runs Unity Catalog functions too: assets_near answers a click in one call."
+    side: databricks
+    icon: engines
+    facts: [{ v: "3", l: "engines" }, { v: "9", l: "functions" }, { v: "5", l: "Postgres tables" }]
+    docs: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
+
+architecture-pipeline:
+  headline: "The pipeline, *dataset by dataset*"
+  lead: Files land on a Volume as published. Auto Loader finds each new or changed file, a GeoBrix reader turns it into rows, and silver checks them.
+  hood:
+    why: "A new or changed source file reaches the governed tables on the next update, with every version kept and bad records set aside."
+    flow: { in: "25 sources land on a Volume as published, in 9 file formats and several CRSs.", runs: "Auto Loader finds each new or changed file, and a GeoBrix reader turns it into one row per feature.", stored: "19 bronze tables keep each row's file path and hash; 12 silver tables hold valid geometry in one CRS.", reaches: "The registry, tiles and serving tables read silver, so every engine reads the same checked copy." }
+    headline: "From files to checked rows"
+    sentence: "Auto Loader finds each new or changed file, GeoBrix reads it into rows, and silver checks them."
+    side: databricks
+    icon: layers
+    facts: [{ v: "36", l: "datasets" }, { v: "6", l: "stages" }, { v: "13", l: "expectations" }]
+    docs: https://docs.databricks.com/aws/en/dlt/
+
+architecture-scenario:
+  headline: "A spatial showcase, *on Databricks*"
+  lead: One region, every kind of spatial data, end to end. The worked example is oil and gas in the Permian Basin.
+  hood:
+    why: "One governed platform for every spatial asset a field team uses: files, tables, rasters, live readings and an agent over all of it."
+    flow: { in: "Seven counties of the Permian Basin: 213,057 wells, 10 vector layers, 4 raster kinds and 44 live gauges.", runs: "Lakeflow lands and prepares the data; Databricks does the storage, SQL, streaming and serving, and GeoBrix adds the readers and raster functions the product lacks.", stored: "236 GB and 76.1 M rows in Unity Catalog tables, Volume files and tile archives: one governed copy.", reaches: "The map, the SQL warehouse, RT, Lakebase and Genie read that same copy." }
+    headline: "One platform, every spatial asset"
+    sentence: "Wells, land, terrain, imagery, methane and live gauges are governed in one catalog and served from one copy."
+    side: databricks
+    icon: layers
+    facts: [{ v: "213,057", l: "wells" }, { v: "44", l: "gauges" }, { v: "10", l: "vector layers" }, { v: "4", l: "raster kinds" }]
+    docs: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+  claims:
+    - text: GEOMETRY is generally available, and GEOGRAPHY is in Public Preview.
+      source: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+      reviewed: 2026-12-12
+  scenario:
+    example: "Oil and gas in the Permian Basin: wells, pipelines, land status, terrain, imagery, methane and live water gauges, over seven counties."
+    areas: "Two example areas we keep returning to: Lease A on the basin floor and Lease B on the Pecos breaks. Loving and Ward counties are processed at 1 m."
+    pattern: "The same pattern fits any business with assets on a map."
+    shows:
+      - { act: architecture, text: "How it fits together, and where GeoBrix fills in", sides: [databricks, geobrix] }
+      - { act: registration, text: "Every vector format landed, governed and tiled", sides: [databricks, geobrix] }
+      - { act: raster, text: "COG and NAIP at scale: slope, 3D terrain, change and methane", sides: [databricks, geobrix] }
+      - { act: telemetry, text: "Zerobus streaming into Delta, live on the map", sides: [databricks] }
+      - { act: engines, text: "The same tiles from the Volume, DBSQL, Lakehouse//RT and Lakebase", sides: [databricks] }
+      - { act: agent, text: "Genie across every asset class", sides: [databricks] }
+
+architecture-overview:
+  headline: "One governed place, *served fast*"
+  lead: Land the files, prepare once, serve three ways, and ask in plain language. The same governed tables carry all of it.
+  hood:
+    headline: "Land, prepare, serve, ask"
+    sentence: "Files land in a volume, a pipeline prepares tables, three engines serve them, Genie answers."
+    side: databricks
+    icon: layers
+    facts: [{ v: "4", l: "file formats" }, { v: "3", l: "engines" }, { v: "22", l: "metrics per area" }, { v: "5", l: "tile layers" }]
+    docs: https://docs.databricks.com/aws/en/delta/
+  claims:
+    - text: Delta Lake is the optimized storage layer that provides the foundation for tables in a lakehouse on Databricks.
+      source: https://docs.databricks.com/aws/en/delta/
+      reviewed: 2026-12-12
+    - text: Databricks supports managed Apache Iceberg v3 tables, on Databricks Runtime 18 LTS and above.
+      source: https://docs.databricks.com/aws/en/iceberg/iceberg-v3
+      reviewed: 2026-12-12
+
+architecture-new:
+  headline: "What is *new in the platform*"
+  lead: What is available now for spatial data on Databricks, and what is in preview. GEOGRAPHY and Lakehouse//RT are in Public Preview. Each item links to its documentation.
+  hood:
+    headline: "Available now, and in preview"
+    sentence: "Native geospatial types, built-in functions and serving are available; GEOGRAPHY, Lakehouse//RT and FILE are in preview."
+    side: databricks
+    icon: layers
+    facts: [{ v: "6", l: "available now" }, { v: "3", l: "in preview" }, { v: "GA", l: "GEOMETRY type" }]
+    docs: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+  claims:
+    - text: GEOMETRY is generally available, and GEOGRAPHY is in Public Preview.
+      source: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+      reviewed: 2026-12-12
+    - text: H3 functions are built in for joins and aggregation.
+      source: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-h3-geospatial-functions
+      reviewed: 2026-12-12
+    - text: In Databricks Runtime 18, Apache Spark's native geometry and geography types support Parquet read and write.
+      source: https://docs.databricks.com/aws/en/release-notes/runtime/18
+      reviewed: 2026-12-12
+    - text: Delta Lake tables and managed Iceberg v3 tables can hold GEOMETRY and GEOGRAPHY columns.
+      source: https://docs.databricks.com/aws/en/iceberg/iceberg-v3
+      reviewed: 2026-12-12
+    - text: Zerobus Ingest is a push-based streaming API that writes data straight into Unity Catalog Delta tables.
+      source: https://docs.databricks.com/aws/en/ingestion/zerobus-overview
+      reviewed: 2026-12-12
+    - text: Lakebase is a fully managed Postgres database integrated into Databricks, and it supports the PostGIS extension.
+      source: https://docs.databricks.com/aws/en/oltp/projects/extensions
+      reviewed: 2026-12-12
+    - text: Lakehouse//RT is in Public Preview. It is a serverless SQL warehouse type built for low-latency, high-concurrency queries.
+      source: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
+      reviewed: 2026-12-12
+    - text: FILE is in Beta. A FILE value is a reference to an unstructured file and its metadata.
+      source: https://docs.databricks.com/aws/en/sql/language-manual/data-types/file-type
+      reviewed: 2026-12-12
+
+architecture-scale:
+  headline: "How much data *is in play*"
+  lead: Size, rows and files for each asset class, what the pipeline took to build it, and the longest single run of each step. The numbers are read from the scale tables, not typed.
+  hood:
+    why: "Shows how much data, work and money the demo took, measured rather than claimed, so a team can size its own run."
+    flow: { in: "The scale tables: size, rows and files of every table, volume and archive (236 GB, 76.1 M rows in all).", runs: "scale_stats (serverless) lists each object's size and rows; the billing system tables give what each job cost.", stored: "3 plain tables the app reads: scale_stats, scale_summary and bigger_runs.", reaches: "The Data in play chip and this panel read them with one SELECT each, on RT." }
+    headline: "Scale, measured not typed"
+    sentence: "A job writes the size of every table, volume and archive into three plain tables that the app reads."
+    side: databricks
+    icon: database
+    facts: [{ v: "3", l: "scale tables" }, { v: "Plain", l: "RT-readable columns" }]
+    docs: https://docs.databricks.com/aws/en/delta/
+
+architecture-line:
+  headline: "Where the product stops, *and GeoBrix helps*"
+  lead: Databricks brings the types, functions, pipelines, serving and the agent. GeoBrix adds the vector file readers, raster functions over FILE, subdivide and the tile writers.
+  hood:
+    headline: "Where the product stops"
+    sentence: "Databricks brings types and serving; GeoBrix adds readers, raster functions and tile writers."
+    side: geobrix
+    icon: polygon
+    facts: [{ v: "4", l: "vector readers" }, { v: "256", l: "vertices per part" }, { v: "MVT", l: "tile writer" }, { v: "FILE", l: "raster reads" }]
+    docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+  claims:
+    - text: Databricks supports managed Apache Iceberg v3 tables, on Databricks Runtime 18 LTS and above.
+      source: https://docs.databricks.com/aws/en/iceberg/iceberg-v3
+      reviewed: 2026-12-12
+    - text: GEOMETRY is generally available, and GEOGRAPHY is in Public Preview.
+      source: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+      reviewed: 2026-12-12
+
+architecture-next:
+  headline: "What would it take *for your data?*"
+  lead: Which formats, which asset classes, and which question you want answered first.
+  hood:
+    headline: "Your data, your first question"
+    sentence: "Name the formats, the asset classes and the question you want answered first."
+    side: geobrix
+    icon: layers
+    facts: [{ v: "6", l: "source layers" }, { v: "22", l: "metrics per area" }, { v: "3", l: "engines" }]
+    docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions

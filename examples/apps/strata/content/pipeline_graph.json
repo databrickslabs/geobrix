@@ -1,0 +1,282 @@
+{
+ "source": "examples/notebooks/strata/lakeflow/transformations",
+ "datasets": [
+  {
+   "name": "bronze_emit_plumes",
+   "kind": "materialized view",
+   "file": "transformations/bronze_emit.py",
+   "stage": "bronze",
+   "expectations": []
+  },
+  {
+   "name": "bronze_glo_psf",
+   "kind": "streaming table (declare_ingest)",
+   "file": "transformations/_bronze.py",
+   "stage": "bronze",
+   "expectations": []
+  },
+  {
+   "name": "bronze_nmslo_trust",
+   "kind": "streaming table (declare_ingest)",
+   "file": "transformations/_bronze.py",
+   "stage": "bronze",
+   "expectations": []
+  },
+  {
+   "name": "bronze_overture_roads",
+   "kind": "materialized view",
+   "file": "transformations/bronze_roads.py",
+   "stage": "bronze",
+   "expectations": []
+  },
+  {
+   "name": "bronze_overture_roads_bad_records",
+   "kind": "materialized view",
+   "file": "transformations/bronze_roads.py",
+   "stage": "bronze",
+   "expectations": []
+  },
+  {
+   "name": "bronze_padus_nm",
+   "kind": "streaming table (declare_ingest)",
+   "file": "transformations/_bronze.py",
+   "stage": "bronze",
+   "expectations": []
+  },
+  {
+   "name": "bronze_padus_tx",
+   "kind": "streaming table (declare_ingest)",
+   "file": "transformations/_bronze.py",
+   "stage": "bronze",
+   "expectations": []
+  },
+  {
+   "name": "bronze_pipelines",
+   "kind": "streaming table (declare_ingest)",
+   "file": "transformations/_bronze.py",
+   "stage": "bronze",
+   "expectations": []
+  },
+  {
+   "name": "bronze_rrc_operators",
+   "kind": "materialized view",
+   "file": "transformations/silver.py",
+   "stage": "bronze",
+   "expectations": []
+  },
+  {
+   "name": "bronze_rrc_permits",
+   "kind": "materialized view",
+   "file": "transformations/silver.py",
+   "stage": "bronze",
+   "expectations": []
+  },
+  {
+   "name": "bronze_rrc_wellbore",
+   "kind": "materialized view",
+   "file": "transformations/silver.py",
+   "stage": "bronze",
+   "expectations": []
+  },
+  {
+   "name": "bronze_scale_dem1m",
+   "kind": "streaming table (Auto Loader listing)",
+   "file": "transformations/_scale.py",
+   "stage": "bronze",
+   "expectations": []
+  },
+  {
+   "name": "bronze_scale_naip",
+   "kind": "streaming table (Auto Loader listing)",
+   "file": "transformations/_scale.py",
+   "stage": "bronze",
+   "expectations": []
+  },
+  {
+   "name": "bronze_ul_sections",
+   "kind": "streaming table (declare_ingest)",
+   "file": "transformations/_bronze.py",
+   "stage": "bronze",
+   "expectations": []
+  },
+  {
+   "name": "bronze_wbd_hu12",
+   "kind": "streaming table (declare_ingest)",
+   "file": "transformations/_bronze.py",
+   "stage": "bronze",
+   "expectations": []
+  },
+  {
+   "name": "bronze_wbd_hu4",
+   "kind": "streaming table (declare_ingest)",
+   "file": "transformations/_bronze.py",
+   "stage": "bronze",
+   "expectations": []
+  },
+  {
+   "name": "bronze_wbd_hu8",
+   "kind": "streaming table (declare_ingest)",
+   "file": "transformations/_bronze.py",
+   "stage": "bronze",
+   "expectations": []
+  },
+  {
+   "name": "bronze_wells_nm",
+   "kind": "streaming table (declare_ingest)",
+   "file": "transformations/_bronze.py",
+   "stage": "bronze",
+   "expectations": []
+  },
+  {
+   "name": "bronze_wells_tx",
+   "kind": "streaming table (declare_ingest)",
+   "file": "transformations/_bronze.py",
+   "stage": "bronze",
+   "expectations": []
+  },
+  {
+   "name": "assets",
+   "kind": "materialized view",
+   "file": "transformations/registry.py",
+   "stage": "gold",
+   "expectations": []
+  },
+  {
+   "name": "assets_scale",
+   "kind": "materialized view",
+   "file": "transformations/silver_scale.py",
+   "stage": "gold",
+   "expectations": []
+  },
+  {
+   "name": "silver_emit_plumes",
+   "kind": "materialized view",
+   "file": "transformations/bronze_emit.py",
+   "stage": "silver",
+   "expectations": []
+  },
+  {
+   "name": "silver_federal_land",
+   "kind": "materialized view",
+   "file": "transformations/silver.py",
+   "stage": "silver",
+   "expectations": []
+  },
+  {
+   "name": "silver_pipelines",
+   "kind": "materialized view",
+   "file": "transformations/silver.py",
+   "stage": "silver",
+   "expectations": []
+  },
+  {
+   "name": "silver_public_land",
+   "kind": "materialized view",
+   "file": "transformations/silver.py",
+   "stage": "silver",
+   "expectations": []
+  },
+  {
+   "name": "silver_roads",
+   "kind": "materialized view",
+   "file": "transformations/silver.py",
+   "stage": "silver",
+   "expectations": []
+  },
+  {
+   "name": "silver_scale_leases",
+   "kind": "materialized view",
+   "file": "transformations/silver_scale.py",
+   "stage": "silver",
+   "expectations": [
+    "valid geometry",
+    "acres stated or none",
+    "near Texas or New Mexico"
+   ]
+  },
+  {
+   "name": "silver_scale_pipelines",
+   "kind": "materialized view",
+   "file": "transformations/silver_scale.py",
+   "stage": "silver",
+   "expectations": [
+    "valid geometry",
+    "near Texas or New Mexico"
+   ]
+  },
+  {
+   "name": "silver_scale_rasters",
+   "kind": "materialized view",
+   "file": "transformations/silver_scale.py",
+   "stage": "silver",
+   "expectations": [
+    "header read",
+    "has a footprint",
+    "pixel size"
+   ]
+  },
+  {
+   "name": "silver_scale_surveys",
+   "kind": "materialized view",
+   "file": "transformations/silver_scale.py",
+   "stage": "silver",
+   "expectations": [
+    "valid geometry",
+    "has an abstract"
+   ]
+  },
+  {
+   "name": "silver_scale_wells",
+   "kind": "materialized view",
+   "file": "transformations/silver_scale.py",
+   "stage": "silver",
+   "expectations": [
+    "has an id",
+    "status in the vocabulary",
+    "in Texas or New Mexico"
+   ]
+  },
+  {
+   "name": "silver_watersheds",
+   "kind": "materialized view",
+   "file": "transformations/silver.py",
+   "stage": "silver",
+   "expectations": []
+  },
+  {
+   "name": "wells",
+   "kind": "materialized view",
+   "file": "transformations/silver.py",
+   "stage": "silver",
+   "expectations": []
+  },
+  {
+   "name": "gauges_latest",
+   "kind": "materialized view",
+   "file": "transformations/telemetry.py",
+   "stage": "telemetry",
+   "expectations": []
+  },
+  {
+   "name": "telemetry",
+   "kind": "streaming table",
+   "file": "transformations/telemetry.py",
+   "stage": "telemetry",
+   "expectations": []
+  },
+  {
+   "name": "telemetry_rejects",
+   "kind": "streaming table",
+   "file": "transformations/telemetry.py",
+   "stage": "telemetry",
+   "expectations": []
+  }
+ ],
+ "outside": [
+  {
+   "name": "telemetry_raw",
+   "stage": "telemetry",
+   "note": "the Zerobus target: a managed Delta table the producer writes into, read by the pipeline's `telemetry`"
+  }
+ ]
+}

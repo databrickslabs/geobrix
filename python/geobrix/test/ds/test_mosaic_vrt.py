@@ -579,3 +579,51 @@ def test_quadbin_write_vrt_false_no_vrt(tmp_path):
     assert not os.path.exists(
         vrt_path
     ), f"mosaic.vrt unexpectedly created despite writeVrt=false: {vrt_path}"
+
+
+# ---------------------------------------------------------------------------
+# Overviews: the index lists the factors every tile has
+# ---------------------------------------------------------------------------
+
+
+def _tiles_of(vrt_path: str) -> List[str]:
+    base = os.path.dirname(vrt_path)
+    return sorted({os.path.join(base, name) for name in _source_filenames(vrt_path)})
+
+
+def test_the_index_lists_the_overviews_every_tile_has(tmp_path):
+    """1024 px mini-COGs carry overviews 2 4: the index lists them, and a read at 1/4 reads each tile's own overview."""
+    from rasterio.io import MemoryFile
+
+    from databricks.labs.gbx.pyrx.functions import _fromfile_impl
+
+    src = str(tmp_path / "src" / "input.tif")
+    _write_src(src, w=2048, h=1024)
+    _run_mosaic(src, str(tmp_path / "out"), tileSize="1024")
+    vrt = str(tmp_path / "out" / "mosaic.vrt")
+    tiles = _tiles_of(vrt)
+    assert len(tiles) == 2
+    for t in tiles:
+        with rasterio.open(t) as ds:
+            assert ds.overviews(1) == [2, 4]
+    with rasterio.open(vrt) as ds:
+        assert ds.overviews(1) == [2, 4]
+    # 2048 x 1024 uint16 is 4 MiB at full resolution, over a 1 MiB cap; 1/4 is 256 KiB
+    t = _fromfile_impl(vrt, "GTiff", True, cap_bytes=1 << 20, resolution=40.0)
+    with MemoryFile(bytes(t["raster"])) as mf, mf.open() as ds:
+        got = ds.read(1)
+    want = []
+    for p in tiles:  # tile_<stem>_0_0 then _0_1: left to right
+        with rasterio.open(p, overview_level=1) as ds:
+            want.append(ds.read(1))
+    assert np.array_equal(got, np.concatenate(want, axis=1))
+
+
+def test_the_index_of_tiles_without_overviews_lists_none(tmp_path):
+    src = str(tmp_path / "src" / "input.tif")
+    _write_src(src)
+    _run_mosaic(src, str(tmp_path / "out"))
+    vrt = str(tmp_path / "out" / "mosaic.vrt")
+    with rasterio.open(vrt) as ds:
+        assert ds.overviews(1) == []
+    assert "OverviewList" not in open(vrt).read()

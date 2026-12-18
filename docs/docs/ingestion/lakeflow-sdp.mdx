@@ -16,7 +16,7 @@ in order. GeoBrix runs inside a pipeline at the Python level, and both pipeline 
 share: the pipeline environment, Serverless notes, the SDP building blocks GeoBrix uses, and
 deploying a pipeline as code.
 
-![Lakeflow SDP pattern. Files land in a Volume folder. A bronze streaming table over an Auto Loader cloudFiles binaryFile stream lists each new file by path and modification time, without loading its bytes. Silver reads the listed files with read_paths and a \*\_gbx reader, giving rows plus lineage. Gold materialized views build aggregates, H3 grids and map-ready tables. In Wireless Coverage, the bronze laz_inventory streaming table lists staged USGS 3DEP .laz files. The silver wc_lidar_pts streaming table reads only newly inventoried tiles with read_paths. Materialized views build DSM, DTM and CHM surfaces and H3 grids from them. A job task after the pipeline adds tower viewsheds. In Vapor-Eyes, each of five raw sources gets one Auto Loader streaming-table inventory. Silver materialized views read the inventoried satellite files with read_paths for detection and attribution. Gold holds map-ready tables, PMTiles and an AI/BI dashboard. A streaming table reads only new files at each update. A materialized view that calls GeoBrix Python UDFs is recomputed in full](../../../resources/images/diagrams/ingestion/ingestion-lakeflow-sdp.png)
+![Lakeflow SDP pattern. Files land in a Volume folder. A bronze streaming table over an Auto Loader cloudFiles binaryFile stream lists each new file by path and modification time, without loading its bytes. Silver reads the listed files with read_paths and a \*\_gbx reader, giving rows plus lineage. Gold materialized views build aggregates, H3 grids and map-ready tables. In Wireless Coverage, the bronze laz_inventory streaming table lists staged USGS 3DEP .laz files. The silver wc_lidar_pts streaming table reads only newly inventoried tiles with read_paths. Materialized views build DSM, DTM and CHM surfaces and H3 grids from them. A job task after the pipeline adds tower viewsheds. In H3 Pixels (Crop Yield), each of five staged datasets gets one Auto Loader streaming-table inventory. The H3 layer reads the inventoried NetCDF files with read_paths. Gold holds field scores and features. A streaming table reads only new files at each update. A materialized view that calls GeoBrix Python UDFs is recomputed in full](../../../resources/images/diagrams/ingestion/ingestion-lakeflow-sdp.png)
 
 :::tip Production examples
 Two GeoBrix examples ship as complete Lakeflow SDP bundles. Each opens on its Lakeflow tab:
@@ -29,11 +29,12 @@ Two GeoBrix examples ship as complete Lakeflow SDP bundles. Each opens on its La
   update reads only the newly inventoried tiles, with `read_paths` over the bronze inventory
   stream. Shows streaming tables over Auto Loader, `read_paths` in a streaming table, and an Asset
   Bundle.
-- **[Vapor-Eyes](../notebooks/vapor-eyes?flavor=lakeflow)**: an SDP and AI/BI Maps bundle. Five
-  raw sources land on a Volume and become a bronze streaming-table inventory. Materialized views
-  read the inventoried satellite files with `read_paths`, do the silver detection and attribution
-  and produce gold map-ready tables and PMTiles. Shows streaming tables over Auto Loader,
-  `read_paths` joined back to its inventory, and an Asset Bundle with a dashboard.
+- **[H3 Pixels (Crop Yield)](../notebooks/h3-pixels-crop-yield?flavor=lakeflow)**: a job of six
+  tasks around one pipeline. Auto Loader inventories list the staged files. Run-once flows put each
+  dataset and season on H3 once, and a later run adds only the new seasons. The pipeline scores
+  every Iowa field on the fly. Job tasks then train a yield forecaster, score every field and write
+  a PMTiles map. Shows run-once flows into streaming tables that refuse a reset, per-season
+  helper tables, and an Asset Bundle with a model and a validation notebook.
 :::
 
 ## Environment
@@ -54,7 +55,7 @@ when you create or update a pipeline, and change the wheel when the runtime chan
 runtime takes the `+env6` wheel, whichever channel it is on (the other family's wheel refuses to
 import). See [Installation](../installation) for the wheels and their extras.
 
-The [Vapor-Eyes](../notebooks/vapor-eyes) and [Wireless coverage](../notebooks/wireless-coverage) examples run on the `PREVIEW` channel with the env6 wheel. Their bundles take the channel from the `pipeline_channel` variable.
+The [Wireless coverage](../notebooks/wireless-coverage) and [H3 Pixels (Crop Yield)](../notebooks/h3-pixels-crop-yield?flavor=lakeflow) examples run on the `PREVIEW` channel with the env6 wheel. Their bundles take the channel from the `pipeline_channel` variable.
 
 ### Dependency lines
 
@@ -108,7 +109,28 @@ resolves only in the flow that registered it.
   testFile="docs/tests/python/ingestion/test_lakeflow_sdp_examples.py"
 />
 
-Both example bundles register in every dataset function that uses GeoBrix.
+Each example bundle registers in every dataset function that uses GeoBrix.
+
+### Register only what the pipeline uses
+
+`gbx.register(spark)` registers every GeoBrix function and data source each time, unless you pass `only=`. A pipeline
+pays that once per dataset or flow function. It pays it more than once per update, because it builds its graph in
+more than one phase. The cost shows up as long INITIALIZING and SETTING_UP_TABLES phases.
+
+In a pipeline with 27 dataset functions, a full registration in each took about 29 minutes of setup per update.
+Registering only the 11 functions and 3 readers the flows use cut that to about 5 minutes.
+
+Write one helper that registers only the pipeline's functions and readers, and call it first in each dataset function.
+Use `register(spark, only=[...])` for the functions and `manager.register_sources(spark, only=[...])` for the readers.
+After the first call, each call takes under a second.
+
+<CodeFromTest
+  code={sdpExamples}
+  language="python"
+  functionName="REGISTER_ONLY_HELPER"
+  source="docs/tests/python/ingestion/lakeflow_sdp_examples.py"
+  testFile="docs/tests/python/ingestion/test_lakeflow_sdp_examples.py"
+/>
 
 ## Serverless pipelines
 

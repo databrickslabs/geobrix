@@ -10,10 +10,13 @@ import os
 import pytest
 
 from databricks.labs.gbx import _rs, manifest, register
-from databricks.labs.gbx.bench import oracles, product_stand_ins
+from databricks.labs.gbx.bench import oracle_native, oracles, product_stand_ins
+from databricks.labs.gbx.bench.oracle_tables.raster_constructor import (
+    FILE_ACCESS_REFUSED,
+)
 from databricks.labs.gbx.ds.file_gbx import READ_CAP_KEY
 from databricks.labs.gbx.engine import run as engine_run
-from databricks.labs.gbx.manager import capabilities
+from databricks.labs.gbx.manager import capabilities, levels
 from databricks.labs.gbx.manifest import TILE_SQL
 
 _ONLY = {t for t in os.environ.get("GBX_ORACLE_TABLES", "").split(",") if t}
@@ -93,9 +96,9 @@ def _rows(only=None):
             apis = ("sql",) if fn.python is None else ("sql", "python")
             for api in apis:
                 yield from _with_own_items(fn, "L3", variant, api, only)
-        if (
-            "L0" in fn.levels
-        ):  # the session's SQL kernel, a temporary SQL function: no JVM, no import
+        if "L0" in fn.levels and "wkb" in levels.l0_modes(
+            fn
+        ):  # the session's SQL kernel, a temporary SQL function: no JVM, no import (one for native mode only is the native leg's)
             yield from _with_own_items(fn, "L0", "-", "sql", only)
         l1 = fn.levels.get("L1", {})
         if "companion" in l1:
@@ -295,6 +298,325 @@ def _test_family_oracle(
     assert pending <= set(red), f"{level} now passes {sorted(pending - set(red))}"
     # an item of one row judged it: a runner that leaves it out would pass it unrun
     assert not cid or [c.cid for c, _ in ran] == [cid], f"{cid} did not run: {ran}"
+
+
+# --- The native leg ------------------------------------------------------------------------------------------------
+# Every row of a function that takes or returns a geometry, again in `geometry="native"` mode on the L3 forms, judged
+# against the same rows in `wkb` mode (bench/oracle_native.py: per row, in Python, the WKB parts byte-equal and the SRID by
+# the function's `geometry_srid` rule). Needs PySpark 4.2 with spark.sql.geospatial.enabled: where PySpark lacks the
+# types the leg is one skipped item (the host venv and the container are PySpark 4.0); `gbx:test:pyrx --spatial-types`
+# runs it, and so does the `spatial types` CI shard.
+_NATIVE = oracle_native.has_native_types()
+_NATIVE_SKIP = "PySpark has no GEOMETRY type (needs 4.2 or later): the native leg runs in the spatial-types environment"
+# What the local 4.2 session cannot run, named so a skip says why: Databricks (and the CI shard, which has the payload)
+# run them.
+_NATIVE_LIMITS = {
+    "osgeo": "the GDAL spec engine needs osgeo, which the PySpark 4.2 venv lacks (the CI shard has the native payload)",
+}
+
+
+def _native_rows():
+    """The L3 SQL items of the functions whose rows hold a geometry (an input or a `geometry_srid` rule)."""
+    if not _NATIVE:
+        return [
+            pytest.param(
+                "",
+                "",
+                "",
+                "",
+                "",
+                marks=pytest.mark.skip(reason=_NATIVE_SKIP),
+                id="native-leg",
+            )
+        ]
+    out = []
+    for p in ROWS:
+        sql_name, level, variant, api, cid = p.values
+        fn = manifest.load().functions[sql_name]
+        if level != "L3" or api != "sql" or not (fn.takes_geometry or fn.geometry_srid):
+            continue
+        out.append(
+            pytest.param(
+                sql_name,
+                level,
+                variant,
+                api,
+                cid,
+                marks=pytest.mark.spatial_types,
+                id=p.id.replace("-sql", "-native", 1),
+            )
+        )
+    # the SQL kernels (L0) that serve native mode only: the rows run at that kernel in `native` mode, judged against the
+    # same rows at the Python level in `wkb` mode (the kernel takes a native GEOMETRY and nothing else)
+    for fn in sorted(manifest.load().functions.values(), key=lambda f: f.sql_name):
+        if levels.l0_modes(fn) != ("native",) or not _tables_of(fn):
+            continue
+        for cid in _l0_items(fn):
+            out.append(
+                pytest.param(
+                    fn.sql_name,
+                    "L0",
+                    "-",
+                    "sql",
+                    cid,
+                    marks=pytest.mark.spatial_types,
+                    id=f"{fn.sql_name}-L0-native" + (f"-raises-{cid}" if cid else ""),
+                )
+            )
+    return out
+
+
+def _l0_items(fn):
+    """The item cids of a native kernel's rows: one for the form (``""``). A row that must raise is not an item here: the
+    kernel is judged by what it returns, and what it refuses is `test/spatial_types/test_native_l0.py`'s.
+    """
+    return [""]
+
+
+NATIVE_ROWS = _native_rows()
+
+
+@pytest.mark.parametrize("sql_name,level,variant,api,cid", NATIVE_ROWS)
+def test_family_oracle_native(request, tmp_path, sql_name, level, variant, api, cid):
+    """The rows of `sql_name` at its L3 form in `wkb` mode and in `native` mode: native inputs where a row's input is a
+    geometry, and per row the native result equals the `wkb` result (WKB bytes, the SRID by the function's rule).
+    """
+    fn = manifest.load().functions[sql_name]
+    # The Rust kernel form (variant `d`) has no function with a geometry in or out today, so no native item reaches this line;
+    # the skip mirrors the wkb leg for the day one does (an unavailable form is the environment's, as it is there).
+    if (level, variant) == ("L3", "d") and _rs.unavailable_reason():
+        pytest.skip(_rs.unavailable_reason())
+    if level == "L3" and (
+        variant.startswith("engine") or "osgeo" in fn.levels["L3"].get("needs", ())
+    ):
+        if engine_run.unavailable_reason():
+            pytest.skip(f"{_NATIVE_LIMITS['osgeo']}: {engine_run.unavailable_reason()}")
+    spark = request.getfixturevalue("spark")
+    spark.conf.set("spark.sql.geospatial.enabled", "true")
+    native_levels = {sql_name: (level, variant)}
+    wkb_levels = native_levels
+    cases = [
+        c for c in _cases(fn, "sql") if (c.cid == cid if cid else not _own_item(c))
+    ]
+    kernel = level == "L0"
+    if kernel:
+        # the SQL kernel runs in native mode only, against the Python level in wkb mode
+        why = oracle_native.NATIVE_KERNEL_WORKSPACE_ONLY.get(sql_name)
+        if why:
+            pytest.skip(f"{sql_name}: {why}")
+        wkb_levels = {sql_name: ("L3", "-")}
+        cases = oracle_native.kernel_cases(
+            fn, cases, lambda c: oracles.argument_rows(c, str(tmp_path))
+        )
+    wkb_tap, native_tap = oracle_native.Tap(judge=False), oracle_native.Tap(
+        judge=False, refusals=True
+    )
+    # a case with a non-finite coordinate cannot be a native input value (the type validates it): it runs in native mode
+    # with its WKB input, the rest with native inputs. (A kernel takes the native value only: every one of its cases is
+    # built native.)
+    native_in, wkb_in = oracle_native.partition_cases(
+        fn,
+        cases,
+        lambda c: oracles.argument_rows(c, str(tmp_path)),
+        keep_forms=not kernel,
+    )
+    try:
+        register(spark, only=[sql_name], _levels=wkb_levels, geometry="wkb")
+        with wkb_tap.installed():
+            ran_wkb = _run(spark, fn, cases, str(tmp_path))
+        register(spark, only=[sql_name], _levels=native_levels, geometry="native")
+        with native_tap.installed():
+            with oracle_native.native_inputs(spark, fn) as native_views:
+                ran_native = (
+                    _run(spark, fn, native_in, str(tmp_path)) if native_in else []
+                )
+            ran_native += _run(spark, fn, wkb_in, str(tmp_path)) if wkb_in else []
+            # a native value the type refuses (an SRID it does not know, a ring of too few points): the case runs again with
+            # its original input, and is red only if that fails too (then it is the result the type refuses)
+            refused_in = [
+                c
+                for c, m in ran_native
+                if m
+                and oracle_native.is_input_refusal(m)
+                and c.cid in oracle_native.INPUT_REFUSAL_CASES
+            ]
+            if refused_in:
+                ran_native = [(c, m) for c, m in ran_native if c not in refused_in]
+                ran_native += _run(spark, fn, refused_in, str(tmp_path))
+    finally:
+        register(spark, only=[sql_name], _levels=wkb_levels, geometry="wkb")
+    # the wkb leg's own verdicts are test_family_oracle's; here a case that failed to run at all is red
+    red = [("wkb", c.cid, m) for c, m in ran_wkb if m] + [
+        ("native", c.cid, m) for c, m in ran_native if m
+    ]
+    assert not red, "\n".join(f"[{leg}] {m[-500:]}" for leg, _, m in red)
+    differ = []
+    # native inputs are really native: a runner that stopped building the argument views would leave every row on bytes
+    if (
+        sql_name not in oracle_native.NO_NATIVE_VIEW
+        and oracle_native.expects_native_views(
+            fn, native_in, lambda c: oracles.argument_rows(c, str(tmp_path))
+        )
+    ):
+        assert native_views, (
+            f"{sql_name}: {len(native_in)} case(s) hold a geometry value for a native column, but no argument view was built "
+            "native (the runner no longer builds its views with spark.createDataFrame?)"
+        )
+    for c in cases:
+        if c.kind in ("raises", "uc_refused"):
+            continue
+        if c.cid in native_tap.refused:
+            why = oracle_native.refusal_flaw(
+                fn,
+                oracles.argument_rows(c, str(tmp_path)),
+                native_tap.refused[c.cid],
+                wkb_tap.records.get(c.cid),
+            )
+            if why:
+                differ.append(f"{c.cid}: {why}")
+            continue
+        w, n = wkb_tap.records.get(c.cid), native_tap.records.get(c.cid)
+        if w is None or n is None:
+            differ.append(
+                f"{c.cid}: not recorded in the {'wkb' if w is None else 'native'} leg"
+            )
+            continue
+        why = oracle_native.compare(fn, w, n)
+        if why:
+            differ.append(f"{c.cid}: {why}")
+    assert not differ, "\n".join(m[-500:] for m in differ)
+    # one line per item (pytest -rP): the counts the per-table report is made of
+    print(
+        f"NATIVE-LEG {fn.oracle} {sql_name} {variant or '-'} cases={len(cases)} "
+        f"compared={sum(c.cid in native_tap.records for c in cases)} refused={len(native_tap.refused)} "
+        f"buildable={len(native_in)} original_form={len(wkb_in)} native_views={len(native_views)} "
+        f"input_refused={[c.cid for c in refused_in]} refused_cids={sorted(native_tap.refused)}"
+    )
+
+
+# --- The native default leg ----------------------------------------------------------------------------------------------
+# A function whose native default is a SQL kernel (L0) takes a GEOMETRY in each geometry parameter; one whose default is a JVM
+# form (L1) takes every form. This leg runs the rows of each such function in a native session with NO level forced, and holds
+# the session to the default it names. A row that is native input is judged as the native leg judges it (against the same row at
+# the Python level in `wkb` mode). A row that keeps its WKB or WKT form (a value a native value cannot be, and one row in three) is
+# refused at analysis with the type mismatch by a kernel, and answered like the `wkb` leg by a JVM form, so every row of the
+# table is either compared or refused by name: nothing is skipped by blanket. An L1 default needs the staged JAR in a PySpark 4.2
+# session, so it is one skipped item where there is none.
+def _native_default_rows():
+    if not _NATIVE:
+        return [
+            pytest.param(
+                "",
+                "",
+                marks=pytest.mark.skip(reason=_NATIVE_SKIP),
+                id="native-default-leg",
+            )
+        ]
+    out = []
+    for name, order in sorted(levels.NATIVE_PREFERENCE.items()):
+        fn = manifest.load().functions[name]
+        if order[0] not in ("L0", "L1") or not (
+            fn.takes_geometry or any(p.geometry_fields for p in fn.params)
+        ):
+            continue
+        if not _tables_of(fn):
+            continue
+        marks = [pytest.mark.spatial_types] + (
+            [pytest.mark.integration] if order[0] == "L1" else []
+        )
+        out.append(
+            pytest.param(
+                name, order[0], marks=marks, id=f"{name}-{order[0]}-native-default"
+            )
+        )
+    return out
+
+
+NATIVE_DEFAULT_ROWS = _native_default_rows()
+
+
+@pytest.mark.parametrize("sql_name,default", NATIVE_DEFAULT_ROWS)
+def test_family_oracle_native_default(request, tmp_path, sql_name, default):
+    """A native session with no level forced runs `sql_name` at its native default (`default`, L0 or L1). Rows with native inputs
+    give what the Python level gives in `wkb` mode. Rows that keep a WKB or WKT input are refused at analysis with the GEOMETRY type
+    mismatch by an L0 kernel, and answered as the `wkb` leg answers them by an L1 JVM form, which takes every form.
+    """
+    fn = manifest.load().functions[sql_name]
+    if default == "L0":
+        why = oracle_native.NATIVE_KERNEL_WORKSPACE_ONLY.get(sql_name)
+        if why:
+            pytest.skip(f"{sql_name}: {why}")
+    spark = request.getfixturevalue("jvm_spark" if default == "L1" else "spark")
+    spark.conf.set("spark.sql.geospatial.enabled", "true")
+    arguments = lambda c: oracles.argument_rows(c, str(tmp_path))  # noqa: E731
+    cases = [c for c in _cases(fn, "sql") if not _own_item(c)]
+    typed, forms = oracle_native.default_cases(fn, cases, arguments)
+    assert (
+        typed
+    ), f"{sql_name}: no row has a native input; the default would be judged on nothing"
+    wkb_levels = {sql_name: ("L3", "-")}
+    wkb_tap = oracle_native.Tap(judge=False)
+    native_tap = oracle_native.Tap(judge=False, refusals=True, type_errors=True)
+    try:
+        register(spark, only=[sql_name], _levels=wkb_levels, geometry="wkb")
+        with wkb_tap.installed():
+            ran_wkb = _run(spark, fn, typed, str(tmp_path))
+            # a JVM form takes every form, so the rows that keep their WKB or WKT input are the wkb leg's too
+            ran_wkb += (
+                _run(spark, fn, forms, str(tmp_path))
+                if forms and default == "L1"
+                else []
+            )
+        chosen = register(spark, only=[sql_name], geometry="native")
+        assert chosen[sql_name].level == default, (
+            f"{sql_name}: a native session chose {chosen[sql_name].level}, not its default {default}: "
+            f"{chosen[sql_name].reasons}"
+        )
+        with native_tap.installed():
+            with oracle_native.native_inputs(spark, fn) as native_views:
+                ran_native = _run(spark, fn, typed, str(tmp_path))
+            ran_forms = _run(spark, fn, forms, str(tmp_path)) if forms else []
+    finally:
+        register(spark, only=[sql_name], _levels=wkb_levels, geometry="wkb")
+    red = [("wkb", c.cid, m) for c, m in ran_wkb if m] + [
+        ("native", c.cid, m) for c, m in ran_native + ran_forms if m
+    ]
+    assert not red, "\n".join(f"[{leg}] {m[-500:]}" for leg, _, m in red)
+    assert native_views, f"{sql_name}: no argument view was built native"
+    if default == "L0":
+        # a kernel takes a GEOMETRY alone: a row that kept its WKB or WKT form is refused at analysis, and names the GEOMETRY
+        # type; no other row is
+        assert sorted(native_tap.type_refused) == sorted(
+            c.cid for c in forms
+        ), f"{sql_name}: rows with a WKB or WKT input must be refused with the type mismatch, and no other row may be"
+        for cid, text in native_tap.type_refused.items():
+            assert "GEOMETRY" in text.upper(), (cid, text[-300:])
+        judged = typed
+    else:
+        # a JVM form takes every form: no row is refused for its type, and the rows that kept their WKB or WKT input are judged
+        # against the `wkb` leg like the rest
+        assert (
+            not native_tap.type_refused
+        ), f"{sql_name}: a JVM form takes every form, but refused {sorted(native_tap.type_refused)} for its type"
+        judged = typed + forms
+    differ = []
+    for c in judged:
+        if c.cid in native_tap.refused:
+            continue  # a result the type refuses with its own Fix: judged in the native leg
+        w, n = wkb_tap.records.get(c.cid), native_tap.records.get(c.cid)
+        if w is None or n is None:
+            differ.append(
+                f"{c.cid}: not recorded in the {'wkb' if w is None else 'native'} leg"
+            )
+            continue
+        why = oracle_native.compare(fn, w, n)
+        if why:
+            differ.append(f"{c.cid}: {why}")
+    assert not differ, "\n".join(m[-500:] for m in differ)
+    print(
+        f"NATIVE-DEFAULT {fn.oracle} {sql_name} {default} typed={len(typed)} "
+        f"compared={sum(c.cid in native_tap.records for c in judged)} refused_at_analysis={len(native_tap.type_refused)}"
+    )
 
 
 # A table module opts its scalars in with `L3_CALLABLE = True` (see oracles.l3_opted_in), once its rows pass there.
@@ -669,7 +991,16 @@ def test_every_uc_function_of_the_slice_has_its_uc_rows():
         ]:
             rows = [c for c in oracles.TABLES[t] if c.fn == name and "uc" in c.surfaces]
             kinds = {c.kind for c in rows}
-            assert "null" in kinds or any(c.kind in ("no_rows",) for c in rows), name
+            # The platform refuses a catalog object that reads a FILE's bytes, so no UC row of such a function can run
+            # to a value or a NULL: its rows judge that refusal (the canary), and the refusal is the row.
+            file_refused = any(
+                c.kind == "raises" and c.expect == FILE_ACCESS_REFUSED for c in rows
+            )
+            assert (
+                "null" in kinds
+                or any(c.kind in ("no_rows",) for c in rows)
+                or file_refused
+            ), name
             if any(
                 p.uc == "GEOMETRY" for p in man.functions[name].params
             ) and name.split("_")[1] in ("bng", "h3", "quadbin", "custom"):

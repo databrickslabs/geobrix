@@ -1,0 +1,267 @@
+---
+title: New in 0.6.1
+sidebar_label: New
+description: What GeoBrix 0.6.1 adds — native spatial types mode, tile tables, terrain tiles, tile id functions, a GeoParquet reader, evaluator and writer, the Big Data Formats docs, an H3 resolution fit for a raster, faster H3 covering, many-point raster sampling, crop-data downloaders, the Strata showcase and the Big Data Formats example, the H3 Pixels example series with a yield model, and progress lines for long cells.
+---
+
+# New in 0.6.1
+
+GeoBrix 0.6.1 adds an opt-in native spatial types mode, GeoParquet read, evaluate and write functions, tile tables with tile id functions and terrain tiles. It also adds grid helpers for rasters, crop and climate downloaders and progress lines for long cells. This page lists what is new. [Changes](./changes.mdx) lists the behavior a user notices, and [Breaking changes](./breaking.mdx) lists what to update.
+
+## Native spatial types {#native-types}
+
+- **[`register(spark, geometry="native")`](../../api/native-spatial-types.mdx) returns Databricks `GEOMETRY` from every function that returns a geometry.**
+  - The result is `GEOMETRY(ANY)`. Each value carries the SRID that the function's rule gives, as [the SRID table](../../api/native-spatial-types.mdx#srid) lists.
+  - `*_aswkb` stays `BINARY` and `*_aswkt` stays `STRING`.
+  - The mode is opt-in. The default stays `"wkb"`, and a later release may change it. Defaults change only after a measured comparison, and [Performance](../../api/performance.mdx#native-spatial-types) holds it.
+- **Every function at the Python level that takes a geometry accepts `GEOMETRY` and `GEOGRAPHY`,** besides WKB, EWKB, WKT and EWKT.
+  - In the default mode, a function the JAR serves on dedicated compute takes only the binary and text forms. Pass `st_asewkb(geom)` to it.
+  - A `GEOGRAPHY` is read as a geometry in SRID 4326. `st_geogfromwkb` turns a result back into one.
+- **In native mode, 15 functions changed default to a measured faster form.** [Inputs](../../api/native-spatial-types.mdx#inputs) lists them.
+  - Three SQL kernels, `gbx_st_crs`, `gbx_st_setcrs` and `gbx_st_makevalid`, take a `GEOMETRY` alone. Convert WKB with `st_geomfromwkb`, WKT with `st_geomfromtext` and a `GEOGRAPHY` with `st_geomfromwkb(st_asbinary(g), st_srid(g))`.
+  - A wrong type fails at analysis with Spark's `DATATYPE_MISMATCH.CAST_WITHOUT_SUGGESTION`, which names the type you passed.
+  - The 12 JVM forms take every form: a `GEOMETRY`, a `GEOGRAPHY`, WKB, EWKB, WKT and EWKT. `explode(gbx_bng_polyfill(g, 3))` works on them.
+  - Compute without the JAR runs the JVM-form functions at the Python level, which takes every form. A `"wkb"` session is unchanged.
+- **The vector readers return `GEOMETRY(<srid>)` in native mode,** and `.option("geometry", ...)` sets the mode for one read.
+  - `<geom>_srid` and `<geom>_srid_proj` are not in the schema. A layer with no CRS reads as `GEOMETRY(0)`.
+  - The `*_gbx` vector writers and the GeoParquet writer take a native column, with the SRID of its values.
+- **[`databricks.labs.gbx.vectorx.helpers.fix_srid`](../../api/native-spatial-types.mdx#store) gives a native result the fixed type Delta and Parquet store.** It refuses a column with more than one SRID or with SRID 0, a `GEOMETRY(0)` column included, with a `Fix:`.
+- **[Faster defaults](../../api/native-spatial-types.mdx#force) in native mode.**
+  - SQL kernels run `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_makevalid` and `gbx_h3_cell_bbox` on every compute that creates SQL functions. On Databricks Runtime 17.3, `gbx_st_makevalid` runs at the Python level, because that runtime has no `st_makevalid`.
+  - JVM forms run 15 functions on dedicated compute with the JAR: the BNG and custom-grid functions that take a geometry or a chip, `gbx_st_transformcrs`, `gbx_bng_centroid`, `gbx_custom_centroid` and `gbx_rst_boundingbox`.
+  - Each is at least 1.2x faster than the Python level at 4x or 16x rows, from 1.3x to 33x. [Performance](../../api/performance.mdx#native-spatial-types) lists the measurements.
+  - `register_family(..., level="L3", geometry="native")` puts one function back at the Python level, which takes every form of a geometry.
+  - Native mode costs the same as wkb mode at the boundary, and a native column skips files that a WKB column reads.
+
+## GeoParquet {#geoparquet}
+
+- **[`gbx_geoparquet_read`](../../readers/geoparquet.mdx) reads GeoParquet 1.0, 1.1 and 2.0 into `GEOMETRY` columns.**
+  - It also reads Parquet files with the `GEOMETRY` or `GEOGRAPHY` type, so the `st_*` functions work at once.
+  - It opens files that Spark refuses alone: a PROJJSON, WKT2 or empty CRS.
+  - `to_crs` [transforms on load](../../readers/geoparquet.mdx#transform-on-load). `source_crs` sets the CRS of a file whose own is empty or wrong.
+  - `stream=True` returns an Auto Loader stream. See [GeoParquet folders](../../ingestion/auto-loader.mdx#geoparquet-folders).
+- **[`gbx_geoparquet_evaluate`](../../api/geoparquet-functions.mdx#gbx_geoparquet_evaluate) reports on a folder before you load it.**
+  - It reads footers only. Each finding names a fix, and the last row is a verdict: `NATIVE`, `GEOBRIX` or `FAIL`.
+  - `target="arcgis"` adds the checks for opening the files in ArcGIS.
+  - See [Evaluate before you load](../../readers/geoparquet.mdx#evaluate-before-you-load).
+- **[`gbx_geoparquet_write`](../../writers/geoparquet.mdx) writes a table or a DataFrame as GeoParquet part files.**
+  - The default is GeoParquet 2.0, with the `geo` key and a bbox covering column. `version="1.1"` writes WKB for tools that read only 1.x.
+  - `profile="arcgis"` writes [ArcGIS-compatible files](../../writers/geoparquet.mdx#arcgis-compatible-files).
+  - `version_as_of` and `timestamp_as_of` write an earlier version of a Delta table.
+  - `sort_col` writes [files sorted by a column](../../writers/geoparquet.mdx#files-sorted-by-a-bbox-column), so readers skip more files.
+  - The output path is a Volume or a local folder.
+- **The three functions are in the Python API, with no SQL binding.**
+  - They run at the Python level, so there is no JAR to install.
+  - Serverless environment 6 is the recommended compute. DBR 18 and DBR 19 work too. DBR 17.3 and Serverless environment 5 pass a smoke test of reads and one write; see [per runtime](../../formats/spatial-types-and-parquet.mdx#per-runtime).
+  - See [GeoParquet Function Reference](../../api/geoparquet-functions.mdx).
+
+## Big Data Formats {#big-data-formats}
+
+- **[Big Data Formats](../../formats/overview.mdx) is a new documentation section.**
+  - [Parquet and GeoParquet](../../formats/parquet.mdx) covers files for exchange with tools outside Databricks.
+  - [Delta Lake](../../formats/delta-lake.mdx) and [Iceberg](../../formats/iceberg.mdx) cover tables for serving, joins and time travel.
+- **[Databricks spatial types and Parquet](../../formats/spatial-types-and-parquet.mdx) lists what each runtime reads and writes without GeoBrix.**
+  - It shows where GeoBrix fills the gaps.
+
+## Raster-to-grid {#raster-to-grid}
+
+- **[`gbx_rst_h3_fitresolution`](../../api/raster-functions.mdx#rst_h3_fitresolution) returns the H3 resolution that fits a raster's pixel size.**
+  - See [Choosing a resolution](../../api/grid-raster-tessellation.mdx#choosing-a-resolution).
+- **H3 covering is faster for fine cells.**
+  - `gbx_rst_h3_rastertogrid*` with `assignment => 'covering'` is vectorised when the cells are smaller than the pixels.
+
+## Raster sampling {#raster-sampling}
+
+- **[`gbx_rst_samplepoints`](../../api/raster-functions.mdx#rst_samplepoints) samples one tile at many points in one call.**
+  - It returns one array of band values per point, in order. Each is what `gbx_rst_sample` gives for that point.
+  - The tile opens once, and each block that holds a point is read once. Group the points per tile with `collect_list`.
+  - It runs in a session and on Unity Catalog, where the points are an `ARRAY<GEOMETRY>`.
+
+## VRT mosaics {#vrt-mosaics}
+
+- **[`mint_vrt`](../../api/vrt-mosaic.mdx#mixed-grids) mosaics sources in different CRSs and pixel sizes.**
+  - It builds one mosaic on a target CRS and pixel size that you pass. Without them, it uses the CRS that covers the most area and the finest pixel size.
+  - Each source off that grid is wrapped in a warped VRT. No pixel is read until a window is requested.
+  - `resampling` or `kind` sets the resampling (bilinear for continuous data, nearest for categorical), and `nodata` keeps NoData across sources.
+  - An ambiguous or unsafe case raises with a `Fix:` line. Sources on one CRS and pixel size give the VRT they always did.
+- **[`mint_vrt(bands=[1, 2, 3])`](../../api/vrt-mosaic.mdx#bands) mosaics the source bands you name.**
+  - Four-band scenes become a three-band mosaic, so a read decodes a quarter fewer pixels and no band select follows it.
+  - Each band keeps the data type, NoData and colour interpretation of its source band. The default, every band, gives the VRT it always did.
+
+## Web tiles {#web-tiles}
+
+- **[`gbx_rst_xyzpyramid`](../../api/raster-functions.mdx#rst_xyzpyramid) and [`gbx_rst_terrainpyramid`](../../api/raster-functions.mdx#rst_terrainpyramid) take a root tile, `root_z`, `root_x` and `root_y`, and render only the tiles at or below it.**
+  - A window read with a margin no longer renders the tiles of the margin. The three arguments come last, after the existing ones. One z15 tile and its z16 children, with a margin of one z16 tile, rendered 45 tiles and kept 5.
+  - The tiles are the same bytes as in the whole pyramid, and the tile-count guard counts only the tiles under the root. NULL, the default, renders every tile the raster touches.
+
+## Chains of raster functions {#tile-chain}
+
+- **[`rasterx.helpers.tile_chain`](../../api/raster-functions.mdx#tile_chain) runs a chain of raster functions on each row in one Python call.**
+  - Your function calls the functions by name (`gbx.rst_ndvi(tile, 1, 4)`). Each runs at the Python level, and gives the pixels of the Column calls.
+  - The rows cross to Python once a batch, not once a call. An intermediate tile stays a Python value, and `gbx.materialize` reads a virtual tile's window once.
+  - A table function or an aggregate raises a `Fix:`: call it on the DataFrame that `tile_chain` returns.
+
+## Unity Catalog {#unity-catalog}
+
+- **`gbx.uc.genie_surface` writes Genie-ready table functions over a raster table.**
+  - It refuses a FILE column, which a Unity Catalog function cannot read on Databricks SQL 2026.49 and later: see [Changes](./changes.mdx#unity-catalog).
+  - See [Generate a Genie surface](../../api/uc-functions.mdx#genie-surface).
+
+## Tile tables {#tile-tables}
+
+- **[`gbx_tiles_write`](../../writers/tile-tables.mdx) writes a tile pyramid to a Delta table keyed by PMTiles tile id.**
+  - It takes any frame of `z`, `x`, `y` and tile bytes, such as the output of `gbx_rst_xyzpyramid` or `gbx_st_asmvt_pyramid`.
+  - `mode` is `overwrite`, `append` or `merge`, so a tileset can [refresh in steps](../../writers/tile-tables.mdx#refresh-a-tileset).
+  - `time_col` and `tileset_col` add a date or a tileset to the key.
+  - The table is clustered on the key, and its `gbx.tiles.*` properties describe the tiles.
+  - In a table with a tileset column, each tileset keeps its own name, description, attribution and legend. See [A time key or a tileset column](../../writers/tile-tables.mdx#a-time-key-or-a-tileset-column).
+  - Two writers can write tilesets of one table at the same time. A write that meets the other's commit is run again.
+- **[`gbx_tiles_tilejson`](../../api/tiles-functions.mdx#gbx_tiles_tilejson) returns the TileJSON of a tile table.**
+- **[`gbx_tiles_set_metadata`](../../api/tiles-functions.mdx#gbx_tiles_set_metadata) replaces the metadata of a tile table or of one tileset, with no tile written.**
+- **[`gbx_tiles_to_pmtiles` and `gbx_tiles_from_pmtiles`](../../writers/tile-tables.mdx#to-pmtiles) convert between a tile table and a PMTiles archive.**
+  - A round trip returns every tile byte for byte.
+- **The five functions are in the Python API, with no SQL binding.** See [Tiles Function Reference](../../api/tiles-functions.mdx#python-api).
+
+## Terrain tiles {#terrain-tiles}
+
+- **[`gbx_rst_terrainxyz`](../../api/raster-functions.mdx#rst_terrainxyz) renders one web tile of a DEM as a terrain image.**
+  - Each pixel packs its height in the three colour bytes of a PNG or lossless WebP image. The encodings are `terrain-rgb` and `terrarium`.
+  - Heights are resampled as numbers, with `nodata_height` for a pixel with no height and `vertical_scale` for the units.
+  - A tile with no height gives NULL, not a transparent image.
+- **[`gbx_rst_terrainpyramid`](../../api/raster-functions.mdx#rst_terrainpyramid) renders every tile of a DEM across a zoom range.**
+  - It is a table function with the columns of `gbx_rst_xyzpyramid`.
+- **[`gbx_rst_terraindecode`](../../api/raster-functions.mdx#rst_terraindecode) turns a terrain image back into a tile of heights in metres.**
+  - Use it to analyse the tiles of a table or a PMTiles archive.
+- **[`gbx_tiles_write(encoding=)`](../../writers/terrain-tiles.mdx#from-a-dem-to-a-tile-table-to-pmtiles) records the encoding in a tile table.**
+  - The table property is `gbx.tiles.encoding`. The TileJSON and the PMTiles metadata carry `mapbox` or `terrarium`, the names that map clients use.
+  - `gbx_tiles_from_pmtiles` reads the encoding back.
+- **[Terrain tiles](../../writers/terrain-tiles.mdx) shows the pipeline and the client setup.**
+  - It covers MapLibre, deck.gl, OpenLayers and QGIS. Cesium reads quantized-mesh terrain, not these tiles.
+- **The three functions run in SQL, in Python and as Unity Catalog functions.** They have no JVM form.
+- **[`gbx_rst_hillshade`](../../api/raster-functions.mdx#rst_hillshade) takes a `variant`: `regular` or `multidirectional`.**
+  - `multidirectional` blends four suns, at 225, 270, 315 and 360 degrees, so ridges of every orientation show. It does not use `azimuth`.
+  - The new argument comes last, so existing calls are unchanged.
+
+## Subdividing geometries {#subdivide}
+
+- **[`gbx_st_subdivide`](../../api/vectorx-functions.mdx#st_subdivide) splits a geometry into parts of at most `max_vertices` vertices.**
+  - It has the contract of PostGIS `ST_Subdivide`. The parts do not overlap, and they keep the SRID and Z of the input.
+  - It is a table function with the columns `part` and `geom`. It takes an optional `grid_size` to snap the cuts.
+  - It runs in SQL, in Python and as a Unity Catalog function. It has no JVM form.
+- **[Subdividing geometries](../../api/subdivide-geometries.mdx) shows how to keep each part tied to its source row.**
+  - It shows how to choose a key, and how to fill the parts with H3.
+  - It also shows how to combine per-part raster statistics, and how to rebuild the geometry.
+
+## Tile ids {#tile-ids}
+
+- **[`gbx_tile_id`](../../api/tiles-functions.mdx#tile_id) returns the PMTiles tile id of an XYZ tile.**
+  - The id is a `BIGINT` that matches the PMTiles v3 specification up to zoom 31.
+  - It is NULL for a NULL or out-of-range argument.
+- **[`gbx_tile_zxy`](../../api/tiles-functions.mdx#tile_zxy) returns the zoom, column and row of a tile id.**
+  - Both functions stay exact for ids past 2^53. They run in SQL, in Python and in Unity Catalog.
+
+## Sample-data downloaders {#downloaders}
+
+- **[Crop-data downloaders](../../sample-data/overview.mdx#bring-your-own-aoi-downloaders) fetch these datasets:**
+  - Stage IV precipitation.
+  - The precipitation normals.
+  - nClimGrid.
+  - gridMET.
+  - GRACE-DA.
+  - HLS.
+  - USDA Crop Sequence Boundaries.
+- **`databricks.labs.gbx.sample.fetch_files` fetches plain HTTPS files to a Volume.**
+  - A valid file stays, and a re-run fetches only what is missing or broken.
+  - `raster_valid`, `parquet_valid` and `netcdf_valid` check a file.
+- **[`NaipDownloader.download(..., whole=True)`](../../sample-data/naip-downloader.mdx#whole-cogs) copies the source COGs over an AOI as published.**
+  - Use it for a `file_gbx` table or `mint_vrt` mosaics at scale. `aoi=` takes a GeoJSON polygon, and `year` takes `"all"` or a list.
+  - Each file is signed again when it is fetched. `workers` sets how many are fetched at once.
+- **[`DemDownloader.download_1m`](../../sample-data/dem-downloader.mdx#one-metre) copies 3DEP 1 m tiles over an AOI from the National Map.**
+  - A cell that times out is retried, then cut in four. One tile is kept for each grid square, the newest project.
+  - `discover_1m` lists the tiles first.
+- **[`ArcGisFeatureDownloader`](../../sample-data/arcgis-downloader.mdx) pages any ArcGIS FeatureServer or MapServer layer into one GeoJSON file.**
+  - It keeps the server's own fields. `out_sr=None` reads the layer's CRS from its metadata and keeps it, and the file names that CRS.
+  - A failed run leaves no partial file, and the paged total is checked against the server's count.
+  - `strict_count=False` turns a count mismatch into a warning, for a server whose own count is off.
+
+## Progress lines for long cells {#progress}
+
+- **`databricks.labs.gbx.progress` prints a start line, a heartbeat and an end line.**
+  - The downloaders and the SfM and dense orthomosaic runs use it.
+  - See [Progress lines](../../api/progress.mdx).
+
+## Map styles {#vizx-styles}
+
+- **[`style="light"` and `style="dark"`](../../api/vizx-styles.mdx) give the static and the interactive map one look.**
+  - A style sets the basemap, a validated palette, fills, edges, the legend, a scale bar and the padding of the extent.
+  - `choropleth_layer` shades by a number in quantile classes, and the two maps use the same classes.
+  - `PALETTE_LIGHT`, `PALETTE_DARK`, `SEQUENTIAL_LIGHT` and `SEQUENTIAL_DARK` hold the palettes.
+  - A styled static map fits its figure to the extent, and `inset=` zooms a small area for a highlighted set.
+  - Styles are opt-in. A map without `style=` renders as before.
+
+## Documentation {#documentation}
+
+- **Registration cost and `only=` are documented.**
+  - A full `register(spark)` takes about 9 seconds a call on Serverless. `only=` cuts later calls to under a second.
+  - In a Lakeflow pipeline it paid off: 27 dataset functions went from about 29 to about 5 minutes of setup per update.
+  - See [Register only some functions](../../installation.mdx#register-only-some-functions) and [Register only what the pipeline uses](../../ingestion/lakeflow-sdp.mdx#register-only-what-the-pipeline-uses).
+
+## Examples {#examples}
+
+- **[Strata (Showcase)](../../notebooks/strata) is an end-to-end showcase app and Lakeflow bundle.**
+  - It runs one region of the Permian Basin through the Databricks platform and shows where GeoBrix fills the gaps.
+- **[Big Data Formats](../../notebooks/bigdata-formats) is an example that takes Overture GeoParquet to governed tables.**
+  - It loads the files into Delta and Iceberg tables, queries them with Databricks spatial SQL, and writes GeoParquet out.
+  - It also serves a tile table from a SQL warehouse.
+- **[H3 Pixels (Crop Yield)](../../notebooks/h3-pixels-crop-yield?flavor=notebooks) is an example series.**
+  - It scores field polygons on H3 against six datasets.
+  - The notebooks draw their data. Figures show NDVI, the cloud mask, scene footprints and true colour.
+  - Later figures show the H3 layer, one scored field and the August NDVI of every field.
+- **Notebook 07 of the series scores field polygons on the fly.**
+  - It gives the scores of notebook 05 without the field-cell tables, so a whole state fits.
+  - On the demo fields the gap to notebook 05 is small.
+  - Its 99th percentile is 3e-4 or less for Stage IV, normals, gridMET and GRACE-DA, and 8.7e-4 for the precipitation anomaly and the NDVI mean.
+  - All 270,033 Iowa corn fields of 2023 scored in about 46 minutes on Serverless.
+  - See [Score on the fly](../../notebooks/h3-pixels-crop-yield?flavor=notebooks#score-on-the-fly).
+- **Notebook 08 of the series detects field outlines from Sentinel-2.**
+  - It runs the Fields of The World (FTW) model `prue_efnetb5_ccby`, in ONNX form, on Serverless CPU.
+  - It compares ours with CSB and with FTW's published fields by intersection over union, and scores each set with notebook 07.
+  - On the demo area it detects 15,502 fields in about 5 minutes. All of Iowa gives 1,100,483 fields.
+  - The numbers show agreement between sets, not accuracy: FTW trained on fields outside the United States.
+  - FTW's weights are CC-BY-4.0: Fields of The World, Taylor Geospatial Engine; contains modified Copernicus Sentinel data [2023].
+  - See [Detect fields](../../notebooks/h3-pixels-crop-yield?flavor=notebooks#detect-fields).
+- **Notebook 09 of the series trains a walk-forward county corn-yield forecaster.**
+  - Each season is forecast from the seasons before it. The label is the USDA NASS county yield, for 2022 to 2025.
+  - Four baselines and three models run on the same forecasts. An older season stays only when it clearly improves the RMSE.
+  - The champion is a quantile model on 2 seasons of history. Its walk-forward RMSE is 12.99 bu/acre, against 16.92 for the history mean.
+  - It returns p10, p50 and p90. The interval holds 61% of the counties, against 80% intended.
+  - R² is near zero except for 2024, and the 2 to 3 season step rests on one target year.
+  - The model, the weighting and the history length were chosen on the same forecasts, so the RMSE is somewhat optimistic.
+  - The best model is registered in Unity Catalog as `crop_yield_model@champion`, with MLflow runs in your home folder.
+  - See [Yield model](../../notebooks/h3-pixels-crop-yield?flavor=notebooks#yield-model).
+- **Notebook 10 of the series scores every Iowa field in every season, and forecasts 2026.**
+  - It predicts 1,364,070 of the 1,365,349 field-seasons, with an interval, and draws county maps and a PMTiles map of the fields.
+  - The 2026 state forecast is 206.7 bu/acre for the champion, with p10 198.1 and p90 221.8. It is unscored until NASS publishes county yields in February 2027.
+  - NASS's own November 2026 forecast for Iowa is 219.0. The champion's p50 is 12.3 below it, and the range assumes the counties miss together.
+  - Field values have no labels to check them.
+  - See [The 2026 forecast](../../notebooks/h3-pixels-crop-yield?flavor=notebooks#forecast-2026).
+- **The series adds a season without redoing the others.**
+  - The layer and the scores hold 2022 to 2026. Add a year to `SEASONS` and only that season is fetched, gridded and scored.
+  - Each added season took about 3 hours on Serverless and about 100 GB of Delta. 2026 is forecast-only, on the 2024 corn fields.
+  - `STAGE_FIELD_DETECTION = False` skips the Sentinel-2 and FTW downloads that only notebook 08 reads. Set it for a multi-season run that skips notebook 08.
+  - See [Seasons](../../notebooks/h3-pixels-crop-yield?flavor=notebooks#seasons).
+- **Notebook 01 also stages gridMET heat, and with `FULL_AOI` the NASS county yields and Census county shapes.**
+  - The series now draws on ten public sources.
+- **The crop-yield series ships as a Lakeflow bundle.**
+  - One job lands the inputs. A pipeline builds the H3 layer, the fields, the scores and the features. Then it trains the forecaster, scores every field and writes the PMTiles map.
+  - A run adds only the seasons that are new. A full run over 2022 to 2026 passed all 12 validation checks.
+  - Its layer, scores, fields and features match the tables of the notebook series. The model and the forecasts are identical.
+  - See [Lakeflow bundle](../../notebooks/h3-pixels-crop-yield?flavor=lakeflow#lakeflow).
+- **Raster Genie grows from one fire to all of Texas.**
+  - A Standard tier covers the state. An Enhanced tier covers three focus areas monthly.
+  - The Enhanced run adds wells, block-group population and an index summary.
+  - Notebooks 02 to 06 add the tiers, a coverage map, the Genie surface and agents, and two SQL functions.
+  - The burn mosaic takes the mean where Sentinel-2 tiles overlap.
+  - A Lakeflow bundle runs the flow as a job and seeds both agents.
+  - An evidence check asks each agent the headline questions. It judges the answers against truth values from the COGs.
+  - See [Raster in Genie and SQL warehouses](../../api/raster-in-genie.mdx) and [Raster Genie](../../notebooks/raster-genie?flavor=lakeflow).

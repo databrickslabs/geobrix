@@ -1,0 +1,37 @@
+# Copy to databricks.override.yml (git-ignored) and fill in the workspace values.
+targets:
+  dev:
+    workspace:
+      host: https://<your-workspace-host>
+    variables:
+      warehouse_id: "<sql-warehouse-id>"
+      genie_space_id: "<genie-space-id>"
+      catalog: "<catalog>"
+      schema: "strata"
+      volume: "data"
+      rt_warehouse_id: "<rt-warehouse-id>"
+      lakebase_branch: "projects/<project>/branches/<branch>"
+      lakebase_database: "projects/<project>/branches/<branch>/databases/<database>"
+  # The target the talk runs on: no rehearsal, the volume read only (see databricks.yml).
+  run:
+    workspace:
+      host: https://<your-run-workspace-host>
+    variables:
+      warehouse_id: "<sql-warehouse-id>"
+      genie_space_id: "<genie-space-id>"
+      catalog: "<catalog>"
+      schema: "strata"
+      volume: "data"
+      rt_warehouse_id: "<rt-warehouse-id>"
+      lakebase_branch: "projects/<project>/branches/<branch>"
+      lakebase_database: "projects/<project>/branches/<branch>/databases/<database>"
+
+# An optional private content file (content/private/, which git ignores) is uploaded only where a target lists it here and turns it on, and only
+# on the workspace that may show it. Leave both lines out of every other target, the dev target included:
+#
+#   run:
+#     sync:
+#       include:
+#         - content/private/roadmap.yaml
+#     variables:
+#       private_content: "1"

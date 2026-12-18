@@ -504,3 +504,96 @@ def test_a_file_that_is_a_slice_of_its_object_reads_as_that_file(spark, local_fr
     )
     a, b = _pixels(sliced.asDict()), _pixels(own.asDict())
     assert np.array_equal(a[0], b[0]) and a[1] == b[1]
+
+
+def _real_file_bytes(tmp_path, **kw):
+    import rasterio
+
+    path = tmp_path / "f.tif"
+    data = np.random.default_rng(2).integers(0, 255, (1, 600, 600), dtype="uint8")
+    prof = dict(
+        driver="GTiff",
+        height=600,
+        width=600,
+        count=1,
+        dtype="uint8",
+        tiled=True,
+        blockxsize=256,
+        blockysize=256,
+        compress="deflate",
+    )
+    with rasterio.open(path, "w", **prof, **kw) as d:
+        d.write(data)
+    return path.read_bytes()
+
+
+def test_uc_a_raster_that_cannot_place_a_window_fails_the_call_with_a_fix(tmp_path):
+    """The Python level gives an error tile for such a file; Unity Catalog has no error tile, so it raises the same reason."""
+    poly = sg.box(401500, 3995000, 403000, 3998000)
+    for kw, why in (
+        ({}, "no geotransform"),
+        ({"transform": from_origin(401000, 3999000, 10, 10)}, "no CRS"),
+    ):
+        blob = _real_file_bytes(tmp_path, **kw)
+        with pytest.raises(Exception, match=why) as err:
+            _simulate(blob, poly, srid=32614)
+        assert "Fix:" in str(err.value)
+    from databricks.labs.gbx.pyrx.functions import _fromfile_impl
+
+    p = tmp_path / "no_geotransform.tif"
+    p.write_bytes(_real_file_bytes(tmp_path))
+    row = _fromfile_impl(str(p), "GTiff", True, geom=poly.wkb, clip_crs="EPSG:32614")
+    assert (
+        row["raster"] is None and "no geotransform" in row["metadata"]["last_error"]
+    )  # the levels give the same reason
+
+
+def test_uc_a_corrupt_or_cut_short_file_is_null_as_at_the_python_level(tmp_path):
+    blob = bytearray(
+        _real_file_bytes(
+            tmp_path, crs="EPSG:32614", transform=from_origin(401000, 3999000, 10, 10)
+        )
+    )
+    mid = len(blob) // 2
+    blob[mid : mid + 4096] = b"\xff" * 4096
+    poly = sg.box(401500, 3995000, 403000, 3998000)
+    assert _simulate(bytes(blob), poly, srid=32614) is None
+
+
+def test_uc_the_plan_checks_the_georeference_once_per_header_and_lets_a_defect_surface(
+    tmp_path, monkeypatch
+):
+    from databricks.labs.gbx.pyrx.core import clip_read
+
+    blob = _cog_bytes()
+    poly = sg.box(405000, 3990000, 412000, 3996000)
+    calls = []
+    real = clip_read.check_georeferenced
+
+    def counting(ds, geom_crs=None):
+        calls.append(geom_crs)
+        return real(ds, geom_crs)
+
+    monkeypatch.setattr(clip_read, "check_georeferenced", counting)
+    assert (
+        tier_b.fromfile_plan(
+            blob[: cr.HEAD_BYTES], len(blob), _Geom(poly, 32614), None, None
+        )["empty"]
+        is False
+    )
+    assert len(calls) == 1  # once for the header, not again after the plan
+
+    def broken(ds, geom_crs=None):
+        raise MemoryError("a defect, not a header that cannot be opened")
+
+    monkeypatch.setattr(clip_read, "check_georeferenced", broken)
+    with pytest.raises(MemoryError):
+        tier_b.fromfile_plan(
+            blob[: cr.HEAD_BYTES], len(blob), _Geom(poly, 32614), None, None
+        )
+    # a header this cannot open is still judged by the plan, with its own refusals
+    monkeypatch.undo()
+    with pytest.raises(Exception, match="Fix:"):
+        tier_b.fromfile_plan(
+            b"II*\x00" + bytes(100), 100000, _Geom(poly, 32614), None, None
+        )

@@ -28,12 +28,15 @@ the refusal; a fetch that is refused is not worth a retry.
 
 from __future__ import annotations
 
+import copy
+import functools
 import ipaddress
 import os
+import re
 import socket
 import warnings
 from dataclasses import dataclass
-from typing import Iterable, Optional, Union
+from typing import Iterable, List, Optional, Union
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 MAX_REDIRECTS = 5
@@ -56,6 +59,133 @@ _LISTABLE = {
     ),
     "carrier-grade NAT": (ipaddress.ip_network("100.64.0.0/10"),),
 }
+
+
+_URL_IN_TEXT = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
+# A "?" and what follows it to the end of a token. A token with a "/" before the "?" is a request path with a query,
+# as urllib3's MaxRetryError prints it ("with url: /a/b.tif?sig=..."): it is found by scanning back from each "?",
+# so the work is linear in the text (a regex with the path in front backtracks without end on slash-heavy text).
+_QUERY = re.compile(r"\?(?!<redacted>)[^\s'\"<>)]*")
+_TOKEN_BREAK = frozenset(" \t\r\n'\"<>?")
+# A credential in a query string or a pair that is left outside a URL.
+_SECRET_PAIR = re.compile(
+    r"(?i)\b(sig|signature|token|access_token|sas|apikey|api_key|x-amz-signature|x-amz-credential|"
+    r"x-amz-security-token)=[^\s&'\"<>)]+"
+)
+# An Authorization header or pair, with its scheme word ("Bearer", "Basic", "Token") and the credential after it.
+_AUTH = re.compile(
+    r"(?i)\bauthorization\b\s*[=:]\s*(?:(?:bearer|basic|token)\s+)?[^\s&'\"<>)]+"
+)
+_BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}")
+
+
+def _strip_path_queries(text: str) -> str:
+    out: List[str] = []
+    pos = 0
+    for m in _QUERY.finditer(text):
+        a = m.start()
+        if a < pos:
+            continue
+        i = a
+        while i > pos and text[i - 1] not in _TOKEN_BREAK:
+            i -= 1
+        if "/" in text[i:a]:
+            out.append(text[pos:a])
+            out.append("?<redacted>")
+            pos = m.end()
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def redact_urls(text: object) -> str:
+    """``text`` with what can be a secret stripped from each URL in it: its query string (a signed URL's token), its
+    fragment and its ``user:password@``. It also strips the query from a bare request path, as urllib3 prints it in
+    ``MaxRetryError`` ("with url: /a/b.tif?sig=..."), a ``sig=``, ``token=`` or similar pair left outside a URL, an
+    ``Authorization=`` pair with its scheme word and a ``Bearer <token>``. It never raises, and its work is linear in
+    the text. Use it on any message that is printed, logged, recorded or raised and can carry a URL, for example the
+    text of a failed request."""
+
+    def one(m: "re.Match") -> str:
+        url = m.group(0)
+        tail = ""
+        while (
+            url and url[-1] in ".,;:)]}"
+        ):  # punctuation after a URL in a sentence is not part of it
+            tail, url = url[-1] + tail, url[:-1]
+        try:
+            parts = urlsplit(url)
+            host = parts.netloc.rpartition("@")[2]
+            query = "?<redacted>" if parts.query else ""
+            return f"{parts.scheme}://{host}{parts.path}{query}{tail}"
+        except ValueError:
+            # a URL that does not parse (a stray "[" in the host): drop user:password@, cut at the query or the fragment
+            url = re.sub(r"^(https?://)[^/?#]*@", r"\1", url, flags=re.IGNORECASE)
+            cut = re.split(r"[?#]", url, maxsplit=1)
+            return cut[0] + ("?<redacted>" if len(cut) > 1 else "") + tail
+
+    out = _URL_IN_TEXT.sub(one, str(text))
+    out = _strip_path_queries(out)
+    out = _AUTH.sub("Authorization=<redacted>", out)
+    out = _BEARER.sub(r"\1 <redacted>", out)
+    return _SECRET_PAIR.sub(r"\1=<redacted>", out)
+
+
+def _redacted_errors(fn):
+    """Re-raise an error of ``fn`` with its message redacted and no chained cause: a requests or urllib3 error repeats
+    the URL it fetched, query included, in its own text and in the text of the error it wraps. The error keeps its
+    class, so a caller that catches ``requests.HTTPError`` or reads ``.response`` still works.
+    """
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        raised = None
+        try:
+            return fn(*args, **kwargs)
+        except Exception as exc:
+            text = str(exc)
+            red = redact_urls(text)
+            if red == text and exc.__cause__ is None and exc.__context__ is None:
+                raise
+            raised = _rebuilt(exc, red)
+        # raised outside the except block, so the original (and its URL) is not this error's __context__
+        raise raised from None
+
+    return wrapper
+
+
+def _rebuilt(exc: Exception, text: str) -> Exception:
+    try:
+        new = copy.copy(exc)
+        new.args = (text,)
+        if str(new) != text:  # an OSError with an errno prints its own way
+            new = type(exc)(text)
+    except Exception:  # noqa: BLE001 - a class that cannot be built from a message
+        new = OSError(text)
+    new.__cause__ = None
+    new.__context__ = None
+    new.__suppress_context__ = True
+    if getattr(new, "request", None) is not None:
+        new.request = None  # the prepared request holds the full URL
+    resp = getattr(new, "response", None)
+    if (
+        resp is not None
+    ):  # keep what a caller reads (status, headers); drop the URL it came from
+        try:
+            stub = type(resp)()
+            stub.status_code = resp.status_code
+            stub.headers.update(  # a Location or Content-Location header can hold a signed URL
+                {
+                    k: v
+                    for k, v in resp.headers.items()
+                    if k.lower()
+                    in ("retry-after", "content-length", "content-type", "etag", "date")
+                }
+            )
+            stub.url = redact_urls(getattr(resp, "url", "") or "")
+            new.response = stub
+        except Exception:  # noqa: BLE001
+            new.response = None
+    return new
 
 
 class RefusedHref(ValueError):
@@ -228,6 +358,7 @@ def _target(url: str, allowed_hosts) -> _Target:
     return _Target(prepared, scheme, host, port, tuple(addrs))
 
 
+@_redacted_errors
 def check_href(url: str, allowed_hosts: Union[None, str, Iterable[str]] = None) -> None:
     """``RefusedHref`` unless ``url`` is an http(s) URL whose host may be fetched (see the module docstring)."""
     _target(url, allowed_hosts)
@@ -354,6 +485,7 @@ def etags_match(a: Optional[str], b: Optional[str]) -> bool:
     return _norm_etag(a) == _norm_etag(b)
 
 
+@_redacted_errors
 def download(
     url: str,
     outpath: str,
@@ -426,7 +558,7 @@ def download(
                             "the file. Fix: the file changed since it was probed; run the download again."
                         )
                     warnings.warn(
-                        f"{url!r}: the ETag is {got!r}, the probe saw {expected_etag!r}; the size "
+                        f"{redact_urls(url)!r}: the ETag is {got!r}, the probe saw {expected_etag!r}; the size "
                         f"({written} bytes) matches, so the file is kept.",
                         stacklevel=2,
                     )
@@ -438,13 +570,17 @@ def download(
 @dataclass(frozen=True)
 class RangeProbe:
     """What a one-byte ranged GET learned about an href: whether the server honors ``Range`` (206), the full size of the
-    file, and its ``ETag`` (None when not sent)."""
+    file, and its ``ETag`` and ``Last-Modified`` (None when not sent)."""
 
     supports_range: bool
     size: Optional[int]
     etag: Optional[str]
+    last_modified: Optional[str] = (
+        None  # the Last-Modified header, for a server that sends no ETag
+    )
 
 
+@_redacted_errors
 def probe_range(
     url: str,
     allowed_hosts: Union[None, str, Iterable[str]] = None,
@@ -463,17 +599,24 @@ def probe_range(
         with resp:
             resp.raise_for_status()
             etag = resp.headers.get("ETag")
+            last_modified = resp.headers.get("Last-Modified")
             if resp.status_code == 206:
                 total = (resp.headers.get("Content-Range") or "").rpartition("/")[2]
-                return RangeProbe(True, int(total) if total.isdigit() else None, etag)
+                return RangeProbe(
+                    True, int(total) if total.isdigit() else None, etag, last_modified
+                )
             length = resp.headers.get("Content-Length")
             return RangeProbe(
-                False, int(length) if (length or "").isdigit() else None, etag
+                False,
+                int(length) if (length or "").isdigit() else None,
+                etag,
+                last_modified,
             )
     finally:
         session.close()
 
 
+@_redacted_errors
 def final_url(
     url: str,
     allowed_hosts: Union[None, str, Iterable[str]] = None,

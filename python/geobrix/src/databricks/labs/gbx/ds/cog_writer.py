@@ -2,10 +2,11 @@
 
 DEFAULT (per-partition, ``driverMode=false``):
   Accepts PATH-bearing rows (from file_gbx) and converts each source to ONE
-  master COG via cog_convert_file (rasterio.shutil.copy driver="COG") on the
-  EXECUTOR. GDAL reads the source natively; the COG is written to a worker-local
-  temp then copied bytes-only to the output Volume. Pixels never ride a Spark
-  column (accumulation-proof).
+  master COG via cog_write (rasterio.shutil.copy driver="COG") on the EXECUTOR.
+  The source is read once, in sequence, and GDAL writes the COG, overviews built
+  in the same pass, in memory (a source over the memory budget: a local temp
+  file); the COG is validated, then copied bytes-only, as a whole file, to the
+  output Volume. Pixels never ride a Spark column (accumulation-proof).
   CEILING: a single very large source (~1+ GiB) cannot be converted inside the
   Serverless DS-V2 write task — the worker's tight per-task memory envelope
   (~1 GB per-PySpark-UDF cap) is exhausted by GDAL's overview-build transient
@@ -63,9 +64,8 @@ import logging
 import math
 import os
 import re
-import shutil
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from pyspark.sql.datasource import DataSourceWriter, WriterCommitMessage
 from pyspark.sql.types import StructType
@@ -79,7 +79,6 @@ from databricks.labs.gbx.ds.file_gbx import (
     materialize_decision,
 )
 from databricks.labs.gbx.pyrx._env import open_raster
-from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_file
 from databricks.labs.gbx.pyrx.core.virtual_tile import BAND_METADATA_KEY
 from databricks.labs.gbx.zarr._tiles import is_zarr_tile  # stdlib + numpy only
 
@@ -413,12 +412,80 @@ def _vrt_color_interp(colorinterp, index: int):
     return None if label is None else _VRT_COLOR_INTERP.get(label.name)
 
 
+def _tile_meta(path: str, overviews: bool = False) -> dict:
+    """The header facts of one mosaic member that ``_build_mosaic_vrt`` reads (no pixel is read). ``overviews``: also
+    the overview factors of band 1 (``"overviews"``), for a mosaic that lists the levels every member has.
+    """
+    from databricks.labs.gbx.pyrx.core import _nodata
+
+    with open_raster(
+        path
+    ) as ds:  # the folder's sidecar look-up chosen per file (pyrx._env.readdir_mode)
+        meta = {
+            "path": path,
+            "width": ds.width,
+            "height": ds.height,
+            "transform": ds.transform,
+            "crs": ds.crs,
+            "dtypes": ds.dtypes,  # tuple, one per band
+            "count": ds.count,
+            "nodatavals": ds.nodatavals,  # tuple, one per band (None where unset)
+            "colorinterp": list(ds.colorinterp),
+            "own_mask": _nodata.has_own_mask(ds),
+            "alpha": _nodata.has_alpha(ds),
+        }
+        if overviews:
+            meta["overviews"] = tuple(ds.overviews(1))
+        return meta
+
+
+def _common_overviews(metas: List[dict]) -> Tuple[int, ...]:
+    """The overview factors every member has, ascending; ``()`` when one member has none of the others'.
+
+    A VRT of two or more sources shows GDAL no overview unless it lists the levels (``<OverviewList>``). A level read
+    downsamples each member, and a member decodes at its own overview of that factor, or at full resolution where it
+    has none. So only the factors every member has are listed: the finest common ones.
+    """
+    common = set(metas[0].get("overviews") or ())
+    for m in metas[1:]:
+        if not common:
+            break
+        common &= set(m.get("overviews") or ())
+    return tuple(sorted(common))
+
+
+def _bands_taken(bands, metas, ref) -> List[int]:
+    """The 1-based source bands a mosaic takes: *bands* as ints, or every band of the first tile. A ValueError with a Fix for
+    bands that are not numbers from 1, or that name a band a tile does not have."""
+    if bands is None:
+        return list(range(1, ref["count"] + 1))
+    taken = [int(b) for b in bands]
+    if not taken or min(taken) < 1:
+        raise ValueError(
+            f"_build_mosaic_vrt: bands {list(bands)!r} is not a list of source band numbers from 1. "
+            "Fix: pass bands such as [1, 2, 3]"
+        )
+    few = [m for m in metas if m["count"] < max(taken)]
+    if few:
+        counts = "; ".join(f"{os.path.basename(m['path'])}: {m['count']}" for m in few)
+        raise ValueError(
+            f"_build_mosaic_vrt: bands {taken} name band {max(taken)}, and these tiles have fewer bands: "
+            f"{counts}. Fix: take only bands every tile has"
+        )
+    return taken
+
+
 def _build_mosaic_vrt(
     tile_paths: List[str],
     out_dir: str,
     vrt_paths: str = "relative",
     carry_mask: bool = True,
     windows: Optional[List[Optional[Tuple[int, int, int, int]]]] = None,
+    metas: Optional[List[dict]] = None,
+    nodata: Optional[float] = None,
+    refs: Optional[List[Optional[str]]] = None,
+    overview_factors: Sequence[int] = (),
+    bands: Optional[Sequence[int]] = None,
 ) -> str:
     """Build a GDAL VRT mosaic index at ``<out_dir>/mosaic.vrt``.
 
@@ -473,6 +540,26 @@ def _build_mosaic_vrt(
         One entry per tile: ``None`` for the whole file, else the ``(col_off, row_off, width, height)``
         window of it the mosaic takes (the source rectangle of its ``ComplexSource``; nothing is read
         or copied to cut it). ``None`` (default): every tile whole.
+    metas:
+        The :func:`_tile_meta` of each tile, when the caller has read them already (``mint_vrt`` reads each
+        header once, to decide whether a source needs a warp). ``None`` (default): read them here.
+    nodata:
+        The NoData of every band of the mosaic, where the first tile's own is not the one it should have
+        (a mosaic of warped members fills outside them with it). Each tile still skips its OWN NoData when
+        compositing. The alpha band keeps its own. ``None`` (default): the first tile's, per band.
+    refs:
+        One entry per tile: ``None`` for the tile's path as *vrt_paths* writes it, else the text to write
+        for it, a path relative to the folder of the VRT (``relativeToVRT="1"``). ``None`` (default): every
+        tile as *vrt_paths* says.
+    overview_factors:
+        Overview factors every tile has (``2 4 8``). Non-empty: the VRT lists them in ``<OverviewList>``, so GDAL
+        reports them as the mosaic's overviews and reads a level from each tile's own overview at that factor. GDAL
+        exposes no overview of a VRT of two or more sources otherwise. ``()`` (default): no list, the VRT as before.
+    bands:
+        The 1-based source bands the mosaic takes, in the order it gives them (``[1, 2, 3]`` for the red, green and blue of
+        a four-band scene). Each is a band of the mosaic, with the data type, NoData and colour interpretation of that
+        source band, and every tile must have them. A mosaic mask band is judged over the bands taken. ``None`` (default):
+        every band of the first tile, as before.
 
     Returns
     -------
@@ -489,26 +576,8 @@ def _build_mosaic_vrt(
     vrt_out = os.path.join(out_dir, "mosaic.vrt")
 
     # ── Step 1: collect tile metadata ─────────────────────────────────────
-    metas = []
-    for path in tile_paths:
-        with open_raster(
-            path
-        ) as ds:  # the folder's sidecar look-up chosen per file (pyrx._env.readdir_mode)
-            metas.append(
-                {
-                    "path": path,
-                    "width": ds.width,
-                    "height": ds.height,
-                    "transform": ds.transform,
-                    "crs": ds.crs,
-                    "dtypes": ds.dtypes,  # tuple, one per band
-                    "count": ds.count,
-                    "nodatavals": ds.nodatavals,  # tuple, one per band (None where unset)
-                    "colorinterp": list(ds.colorinterp),
-                    "own_mask": _nodata.has_own_mask(ds),
-                    "alpha": _nodata.has_alpha(ds),
-                }
-            )
+    if metas is None:
+        metas = [_tile_meta(path) for path in tile_paths]
 
     if not metas:
         _logger.warning("_build_mosaic_vrt: no tile paths supplied; VRT not written.")
@@ -541,7 +610,8 @@ def _build_mosaic_vrt(
     # tile with fewer has no band to give: name the counts rather than fail on a band index
     # below. A tile with more is allowed: its extra bands still feed the mask band of the mosaic
     # (a tile without a mask band of its own is valid where any of its bands is).
-    short = [m for m in metas if m["count"] < ref["count"]]
+    taken = _bands_taken(bands, metas, ref)
+    short = [m for m in metas if bands is None and m["count"] < ref["count"]]
     if short:
         counts = "; ".join(
             f"{os.path.basename(m['path'])}: {m['count']}" for m in short
@@ -555,9 +625,17 @@ def _build_mosaic_vrt(
     pixel_x = ref["transform"].a  # positive (east)
     pixel_y = ref["transform"].e  # negative (north-up)
     crs = ref["crs"]
-    count = ref["count"]
     dtypes = ref["dtypes"]
     nodatavals = ref["nodatavals"]
+    alpha_band = _nodata.alpha_index(ref["colorinterp"])  # keeps its own NoData
+
+    def member_ref(idx: int, meta: dict) -> Tuple[str, str]:
+        """(text, relativeToVRT) of the path of member *idx*."""
+        if refs is not None and refs[idx] is not None:
+            return refs[idx], "1"
+        if vrt_paths == "relative":
+            return os.path.basename(meta["path"]), "1"
+        return meta["path"], "0"
 
     mosaic_left = min(m["transform"].c for m in metas)
     mosaic_top = max(m["transform"].f for m in metas)
@@ -594,10 +672,12 @@ def _build_mosaic_vrt(
     ET.SubElement(root, "GeoTransform").text = gt_text
 
     # ── Step 4: per-band VRTRasterBand with one SimpleSource per tile ──────
-    for band_idx in range(1, count + 1):
+    for out_idx, band_idx in enumerate(
+        taken, 1
+    ):  # the mosaic's band out_idx is source band band_idx
         dtype_name = _RASTERIO_TO_GDAL_DTYPE.get(str(dtypes[band_idx - 1]), "Float32")
         band_el = ET.SubElement(
-            root, "VRTRasterBand", {"dataType": dtype_name, "band": str(band_idx)}
+            root, "VRTRasterBand", {"dataType": dtype_name, "band": str(out_idx)}
         )
         # Per-band NoData: rasterio's ``nodatavals`` is a tuple with one entry
         # per band (None where unset), so differing per-band nodata is honored.
@@ -605,7 +685,11 @@ def _build_mosaic_vrt(
         # case. (rasterio's high-level API cannot WRITE differing per-band nodata
         # without osgeo, which the light tier forbids, so only uniform nodata is
         # unit-tested.)
-        band_nodata = nodatavals[band_idx - 1]
+        band_nodata = (
+            nodatavals[band_idx - 1]
+            if nodata is None or band_idx - 1 == alpha_band
+            else nodata
+        )
         if band_nodata is not None:
             ET.SubElement(band_el, "NoDataValue").text = repr(float(band_nodata))
         # Colour interpretation: GDAL labels band 4 of a 4-band uint8 raster alpha when it
@@ -614,7 +698,7 @@ def _build_mosaic_vrt(
         if label is not None:
             ET.SubElement(band_el, "ColorInterp").text = label
 
-        for meta in metas:
+        for idx, meta in enumerate(metas):
             t = meta["transform"]
             tile_w = meta["width"]
             tile_h = meta["height"]
@@ -623,12 +707,7 @@ def _build_mosaic_vrt(
             dst_x = int(round((t.c - mosaic_left) / pixel_x))
             dst_y = int(round((mosaic_top - t.f) / abs(pixel_y)))
 
-            if vrt_paths == "relative":
-                fn_text = os.path.basename(meta["path"])
-                rel_attr = "1"
-            else:
-                fn_text = meta["path"]
-                rel_attr = "0"
+            fn_text, rel_attr = member_ref(idx, meta)
 
             # ComplexSource (not SimpleSource): with a <NODATA> child GDAL SKIPS
             # source pixels equal to nodata when compositing. Hex mini-COGs are
@@ -677,17 +756,14 @@ def _build_mosaic_vrt(
     if carry_mask and any(m["own_mask"] for m in metas):
         mask_el = ET.SubElement(root, "MaskBand")
         mask_band = ET.SubElement(mask_el, "VRTRasterBand", {"dataType": "Byte"})
-        for meta in metas:
+        for idx, meta in enumerate(metas):
             t = meta["transform"]
             src_el = ET.SubElement(mask_band, "ComplexSource")
-            if vrt_paths == "relative":
-                fn_text, rel_attr = os.path.basename(meta["path"]), "1"
-            else:
-                fn_text, rel_attr = meta["path"], "0"
+            fn_text, rel_attr = member_ref(idx, meta)
             ET.SubElement(
                 src_el, "SourceFilename", {"relativeToVRT": rel_attr}
             ).text = fn_text
-            ET.SubElement(src_el, "SourceBand").text = "mask,1"
+            ET.SubElement(src_el, "SourceBand").text = f"mask,{taken[0]}"
             rect = {
                 "xOff": str(meta["src_off"][0]),
                 "yOff": str(meta["src_off"][1]),
@@ -708,10 +784,23 @@ def _build_mosaic_vrt(
             ET.SubElement(src_el, "NODATA").text = "0"
             # a tile with a mask band per band: each of its other bands can make a pixel valid
             if not (meta["own_mask"] or meta["alpha"]):
-                for band in range(2, meta["count"] + 1):
+                others = (
+                    range(2, meta["count"] + 1)
+                    if bands is None
+                    else dict.fromkeys(b for b in taken if b != taken[0])
+                )
+                for band in others:
                     more = copy.deepcopy(src_el)
                     more.find("SourceBand").text = f"mask,{band}"
                     mask_band.append(more)
+
+    # ── Step 4c: the overview levels every tile has ────────────────────────
+    if overview_factors:
+        # nearest: each level is read from the tiles' own overviews at that factor, so it only fills the part of a
+        # pixel by which a tile's overview size and its share of the level differ (1252 vs 1251.5) without blending
+        ET.SubElement(root, "OverviewList", {"resampling": "nearest"}).text = " ".join(
+            str(int(f)) for f in overview_factors
+        )
 
     # ── Step 5: write XML to disk ──────────────────────────────────────────
     tree = ET.ElementTree(root)
@@ -1206,8 +1295,6 @@ class CogGbxWriter(DataSourceWriter):
             paths = [str(row["path"]) for row in iterator]
             return CogCommitMessage(paths=paths)
 
-        from databricks.labs.gbx.pyrx.core.analysis import cog_convert_file
-
         # Use the DRIVER-captured cap (see __init__); NEVER resolve it here — write()
         # runs on a session-less Serverless worker where the connect-aware detection
         # would wrongly return the 256 MiB classic cap.
@@ -1273,26 +1360,10 @@ class CogGbxWriter(DataSourceWriter):
             if self.cog_subdataset:
                 conv_src = f'NETCDF:"{src_volume}":{self.cog_subdataset}'
 
-            # Pass the source path directly to cog_convert_file. GDAL (via
-            # rasterio.shutil.copy driver="COG") reads the source natively
-            # block-by-block — no Python-heap copy of the whole file. Only the
-            # COG output (local temp → copyfile) touches the Python heap.
-            tmp = new_local_temp_file(suffix=f".{self.ext}")
-            try:
-                cog_convert_file(
-                    conv_src,
-                    tmp,
-                    compression=self._resolved_cog_compression(),
-                    blocksize=self.cog_blocksize,
-                    overview_resampling=self.cog_overview_resampling,
-                    bigtiff=self.cog_bigtiff,
-                    compress_level=self.compress_level,
-                    predictor=self.predictor,
-                )
-                shutil.copyfile(tmp, out_path)  # bytes-only → FUSE-safe on /Volumes
-            finally:
-                if os.path.exists(tmp):
-                    os.remove(tmp)
+            # One pass (cog_write): the source is read once, in sequence, then GDAL's COG driver writes
+            # the COG with its overviews from memory (a source over the in-memory budget goes through a
+            # local temp file); the COG is validated before it is published, as a whole file, to out_path.
+            self._cog_write(out_path, src_path=conv_src)
             written.append(out_path)
         return CogCommitMessage(paths=written, pending_paths=pending)
 
@@ -2216,30 +2287,27 @@ class CogGbxWriter(DataSourceWriter):
             return False
         return width == src_w and height == src_h
 
+    def _cog_write(self, out_path: str, *, src_path=None, raster_bytes=None) -> None:
+        """One raster, a file or bytes, as a COG at *out_path* (FUSE-safe): see ``analysis.cog_write``."""
+        from databricks.labs.gbx.pyrx.core.analysis import cog_write
+
+        cog_write(
+            out_path,
+            src_path=src_path,
+            raster_bytes=raster_bytes,
+            compression=self._resolved_cog_compression(),
+            blocksize=self.cog_blocksize,
+            overview_resampling=self.cog_overview_resampling,
+            bigtiff=self.cog_bigtiff,
+            compress_level=self.compress_level,
+            predictor=self.predictor,
+            memory_budget=self._cap,
+            ext=self.ext,
+        )
+
     def _bytes_to_cog(self, raster_bytes: bytes, out_path: str) -> None:
         """Convert in-memory raster bytes to a COG at *out_path* (FUSE-safe)."""
-        from databricks.labs.gbx.pyrx.core.analysis import cog_convert_file
-
-        tmp_src = new_local_temp_file(suffix=f".{self.ext}")
-        tmp_out = new_local_temp_file(suffix=f".{self.ext}")
-        try:
-            with open(tmp_src, "wb") as fh:
-                fh.write(raster_bytes)
-            cog_convert_file(
-                tmp_src,
-                tmp_out,
-                compression=self._resolved_cog_compression(),
-                blocksize=self.cog_blocksize,
-                overview_resampling=self.cog_overview_resampling,
-                bigtiff=self.cog_bigtiff,
-                compress_level=self.compress_level,
-                predictor=self.predictor,
-            )
-            shutil.copyfile(tmp_out, out_path)  # bytes-only → FUSE-safe on /Volumes
-        finally:
-            for t in (tmp_src, tmp_out):
-                if os.path.exists(t):
-                    os.remove(t)
+        self._cog_write(out_path, raster_bytes=raster_bytes)
 
     def _write_tiles(self, iterator: Iterator) -> WriterCommitMessage:
         """DEFAULT-mode conversion for a v2 (source, tile) envelope.
@@ -2250,7 +2318,6 @@ class CogGbxWriter(DataSourceWriter):
         Materialized tile (raster set) → materialize_to_bytes is a no-op; convert
         its bytes.
         """
-        from databricks.labs.gbx.pyrx.core.analysis import cog_convert_file
         from databricks.labs.gbx.pyrx.core.open_tile import (
             _to_virtual_tile,
             materialize_to_bytes,
@@ -2270,22 +2337,7 @@ class CogGbxWriter(DataSourceWriter):
                 # PATH-DIRECT: GDAL reads the source natively block-by-block; no
                 # pixels touch the Python heap (same as the file_gbx path).
                 src_local = _listing.to_local_path(str(vt.path))
-                tmp = new_local_temp_file(suffix=f".{self.ext}")
-                try:
-                    cog_convert_file(
-                        src_local,
-                        tmp,
-                        compression=self._resolved_cog_compression(),
-                        blocksize=self.cog_blocksize,
-                        overview_resampling=self.cog_overview_resampling,
-                        bigtiff=self.cog_bigtiff,
-                        compress_level=self.compress_level,
-                        predictor=self.predictor,
-                    )
-                    shutil.copyfile(tmp, out_path)
-                finally:
-                    if os.path.exists(tmp):
-                        os.remove(tmp)
+                self._cog_write(out_path, src_path=src_local)
             else:
                 # Windowed/clipped virtual → materialize the window/clip; a
                 # materialized tile → materialize_to_bytes is a no-op. Convert
@@ -2344,10 +2396,15 @@ class CogGbxWriter(DataSourceWriter):
                 if isinstance(m, CogCommitMessage):
                     all_tile_paths.extend(m.paths)
             if all_tile_paths:
+                # one header open per tile, as the builder made before; the overview factors come from it, and the
+                # index lists the ones every tile has, as mint_vrt does
+                metas = [_tile_meta(p, overviews=True) for p in all_tile_paths]
                 _build_mosaic_vrt(
                     all_tile_paths,
                     self.out_dir,
                     vrt_paths=self.mosaic_opts.vrt_paths,
+                    metas=metas,
+                    overview_factors=_common_overviews(metas),
                 )
 
         return None

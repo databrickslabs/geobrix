@@ -64,6 +64,11 @@ class Case:
     # exactly (the conforming mode's extra points included). elev_points: `expect` is the (x, y, z) of each
     # `elevation_point` row (a dict may add "srid"), each to 1e-12 relative. mvt_tiles: `expect` is {"tiles": [(z, x, y)], "layer": name,
     # "props": {..}}; every row's `mvt_bytes` decodes to that layer with one feature of those properties.
+    # parts_invariants: the `(part, geom)` rows of a subdivision. `expect` is a dict: "whole" (the WKT the parts must
+    # rebuild, with no overlap), and each optional key "count" or "min_parts", "max_vertices" (every part holds at most
+    # that many), "srid" (every part carries it; 0 for none, the default), "z" (True: every part has Z), "grid" (every part
+    # vertex is a multiple of it, and the parts rebuild the whole snapped to it) and "rel_tol" (the relative tolerance of
+    # the measure checks, 1e-6 by default). The `part` column is always 1..n, each once.
     # The raster generators and vectorizers (see bench/oracle_checks.py): tile_rows (the first band of each row, in
     # order), tessellation (the cells and the pixel sum of each), polygons (value and area per row), isobands and
     # contours (the structs of the array a scalar returns). grid_partial: the array of (band, cellid, count, sum, m2, min,
@@ -72,6 +77,8 @@ class Case:
     # raster-to-grid reducer, each statistic recomputed with numpy over the pixels of the cells (see oracle_checks).
     # The DataFrame helpers' rst_viewshed_towers uses towers (see MVP_H).
     # windows_batch is one task over several tiles: `args` is a tuple of argument rows, as for exact_rows.
+    # The terrain functions: terrain_heights (a terrain image whose heights are a plane's), terrain_decoded (a tile of
+    # decoded heights) and terrain_tiles (the (z, x, y) rows of a terrain pyramid); see `_check_terrain_heights`.
     # wkb_bytes: `expect` is the exact bytes of a geometry output (WKB, no decoding).
     # Aggregates use merged_equals | pixels | pixels_canvas | error_group | null | cellfill | mvt_layer | geom_equals |
     # exact; `args[0]` is the group's rows. pixels_canvas: a canvas the function derives (its canvas arguments NULL):
@@ -225,6 +232,7 @@ VIRTUAL_BUILDS = frozenset(
         "dem_vrt_python",
         "dem_vrt_raw",
         "se_pair_paths",
+        "tile_dem_plane_virtual",
         "tile_virtual",
         "vs_wall_file",
         "vz_columns_virtual",
@@ -1544,6 +1552,34 @@ SPEC_SE: Tuple[Case, ...] = (
         "norm_diff",
         ("session", "uc"),
     ),
+    # An input the expression does not name still makes its NoData pixels NoData: "A" over the pair is A, NoData where A or
+    # B is (B's NoData patch included).
+    Case(
+        "se_ma_unnamed_input_nodata",
+        MALG,
+        (Build("se_pair"), "A"),
+        "ref",
+        "a_alone",
+        ("session", "uc"),
+    ),
+    # A NaN in a band whose NoData is NaN is NoData there too, named or not.
+    Case(
+        "se_ma_unnamed_nan_nodata",
+        MALG,
+        (Build("se_pair_nan"), "A"),
+        "ref",
+        "a_alone",
+        ("session", "uc"),
+    ),
+    # A band with no NoData cannot be NoData: an infinity or a NaN in an unnamed one is data and leaves the pixel as A gives it.
+    Case(
+        "se_ma_unnamed_inf_is_data",
+        MALG,
+        (Build("se_pair_inf"), "A"),
+        "ref",
+        "a_alone",
+        ("session", "uc"),
+    ),
     Case(
         "se_ma_multiband",
         MALG,
@@ -1610,8 +1646,9 @@ SPEC_SE: Tuple[Case, ...] = (
     Case(
         "se_ma_null", MALG, (None, "(A - B) / (A + B)"), "null", None, ("session", "uc")
     ),
-    # Unity Catalog runs the session's engine call: an array of members over the UC cap, or with a virtual member, is
-    # refused with a Fix
+    # Unity Catalog runs the session's engine call. An array with a virtual member is refused with a Fix. An array of
+    # members whose inputs and result are over the UC cap runs streamed, as it does in a session: GDAL evaluates the
+    # expression block by block, so the tile is the in-memory answer.
     Case("uc_ma_null_expression", MALG, (Build("se_one"), None), "null", None, ("uc",)),
     Case(
         "uc_ma_virtual_refused",
@@ -1630,11 +1667,11 @@ SPEC_SE: Tuple[Case, ...] = (
         ("uc",),
     ),
     Case(
-        "uc_ma_over_cap_sum_refused",
+        "uc_ma_over_cap_sum_streams",
         MALG,
         (Build("aa_over_cap_sum"), "A + B"),
-        "uc_refused",
-        None,
+        "ref",
+        "sum_ab",
         ("uc",),
     ),
     Case(
@@ -2171,6 +2208,27 @@ def _se_build(name: str, tmpdir: Optional[str] = None):
         ]
     if name == "se_one":
         return [_tile(_gtiff(a[np.newaxis], "EPSG:3857"))]
+    if (
+        name == "se_pair_nan"
+    ):  # float32 tiles whose NoData is NaN: B holds NaN at its patch
+        an, bn = a.copy(), b.copy()
+        an[an == -9999.0] = np.nan
+        bn[bn == -9999.0] = np.nan
+        return [
+            _tile(_gtiff(an[np.newaxis], "EPSG:3857", nodata=np.nan)),
+            _tile(_gtiff(bn[np.newaxis], "EPSG:3857", nodata=np.nan)),
+        ]
+    if (
+        name == "se_pair_inf"
+    ):  # no NoData on either tile: B holds an infinity and a NaN, which are data there
+        ai, bi = a.copy(), b.copy()
+        ai[ai == -9999.0] = 1.0
+        bi[bi == -9999.0] = 1.0
+        bi[10, 10], bi[20, 20] = np.inf, np.nan
+        return [
+            _tile(_gtiff(ai[np.newaxis], "EPSG:3857", nodata=None)),
+            _tile(_gtiff(bi[np.newaxis], "EPSG:3857", nodata=None)),
+        ]
     if (
         name == "dem_png_bytes"
     ):  # a materialized PNG of a smooth Byte surface (a PNG holds no georeferencing)
@@ -3014,19 +3072,34 @@ def _ref_gdaldem_slope(args, slope_format="degree", compute_edges=False):
 
 
 def _ref_bands(args, pairs):
-    """[(tile index, band)] of the map-algebra inputs as float64 arrays and their union NoData mask."""
+    """[(tile index, band)] of the map-algebra inputs as float64 arrays, and the union NoData mask of every band of every
+    input tile: a pixel is NoData where any input band is, named by the expression or not.
+    """
     import numpy as np
+    from rasterio.io import MemoryFile
 
     bands = [_masked_band(_raster_of(args[0][i]), b) for i, b in pairs]
     mask = np.zeros(bands[0].shape, dtype=bool)
-    for m in bands:
-        mask |= np.ma.getmaskarray(m)
+    for t in args[0]:
+        with MemoryFile(bytes(_raster_of(t))) as mf, mf.open() as ds:
+            for b in range(1, ds.count + 1):
+                mask |= np.ma.getmaskarray(ds.read(b, masked=True))
     return [m.data.astype("float64") for m in bands], mask
+
+
+def _ref_a_alone(args):
+    (a,), mask = _ref_bands(args, ((0, 1),))
+    return a, mask
 
 
 def _ref_norm_diff(args, pairs=((0, 1), (1, 1))):
     (a, b), mask = _ref_bands(args, pairs)
     return (a - b) / (a + b), mask
+
+
+def _ref_sum_ab(args):
+    (a, b), mask = _ref_bands(args, ((0, 1), (1, 1)))
+    return a + b, mask
 
 
 def _ref_times2(args):
@@ -3877,7 +3950,9 @@ _REFS = {
     "chm": _ref_chm,
     "norm_diff": _ref_norm_diff,
     "times2": _ref_times2,
+    "sum_ab": _ref_sum_ab,
     "nd_bands_4_3": lambda args: _ref_norm_diff(args, ((0, 4), (0, 3))),
+    "a_alone": _ref_a_alone,
     "aspect": _ref_terrain("aspect"),
     "hillshade": _ref_terrain("hillshade"),
     "tri": _ref_window("riley_tri"),
@@ -4327,6 +4402,155 @@ def _check_image_meta(case: Case, out) -> Optional[str]:
     return None
 
 
+def _terrain_plane(plane, size: int):
+    """The heights ``(h0, per_col, per_row, n)`` of a plane ``h0 + per_col * col + per_row * row`` over an ``n`` by ``n``
+    source, as a ``size`` by ``size`` tile of it holds them: at each pixel centre, in the source's pixel units.
+    """
+    import numpy as np
+
+    h0, per_col, per_row, n = plane
+    centre = (np.arange(size) + 0.5) * n / size - 0.5
+    return h0 + per_col * centre[np.newaxis, :] + per_row * centre[:, np.newaxis]
+
+
+def _terrain_image(case: Case, out, want) -> Tuple[Optional[str], Any]:
+    """The ``(error, heights)`` of terrain image bytes `out` against the ``driver``, ``size`` and ``encoding`` of `want`:
+    the format by its magic bytes, three bands (no alpha), a square of ``size``, heights decoded with the codec.
+    """
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    if out is None:
+        return f"{case.cid}: got NULL, want a terrain image", None
+    raw = bytes(out)
+    driver = (
+        "PNG"
+        if raw[:8] == b"\x89PNG\r\n\x1a\n"
+        else "WEBP" if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP" else None
+    )
+    if driver != want.get("driver", "PNG"):
+        return (
+            f"{case.cid}: format {driver!r} is not {want.get('driver', 'PNG')!r}",
+            None,
+        )
+    img = terrain.read_image(raw)
+    if img is None or img.shape != (3, want["size"], want["size"]):
+        shape = None if img is None else img.shape
+        return (
+            f"{case.cid}: image shape {shape}, want (3, {want['size']}, {want['size']})",
+            None,
+        )
+    return None, terrain.decode(img, want["encoding"])
+
+
+def _check_terrain_heights(case: Case, out) -> Optional[str]:
+    """`out` is a terrain image (RGB, no alpha) whose heights are those of the plane in `case.expect["plane"]` (see
+    `_terrain_plane`) to one encoding step plus 0.02 m, for the ``encoding`` and ``size`` it names. ``margin`` pixels at
+    each edge are not judged (a bilinear read there is the source's edge). ``fill`` is ``(columns, height)``: the source's
+    first ``columns`` columns have no height, so the output holds ``height`` there, and the columns next to the boundary
+    are not judged.
+    """
+    import numpy as np
+
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    want = case.expect
+    why, got = _terrain_image(case, out, want)
+    if why:
+        return why
+    size = want["size"]
+    expected = _terrain_plane(want["plane"], size)
+    judged = np.ones((size, size), bool)
+    if "fill" in want:
+        cols, height = want["fill"]
+        edge = cols * size / want["plane"][3]  # the boundary, in output pixels
+        left = np.arange(size) + 0.5 < edge
+        expected = np.where(left[np.newaxis, :], height, expected)
+        near = np.abs(np.arange(size) + 0.5 - edge) <= 1.5 * size / want["plane"][3]
+        judged[:, near] = False
+    m = want.get("margin", 0)
+    if m:
+        judged[:m, :] = judged[-m:, :] = False
+        judged[:, :m] = judged[:, -m:] = False
+    tol = terrain.STEP[want["encoding"]] + 0.02
+    worst = float(np.abs(got - expected)[judged].max())
+    if worst > tol:
+        return f"{case.cid}: heights differ from the plane by up to {worst:.4f} m, want within {tol:.4f} m"
+    return None
+
+
+def _check_terrain_decoded(case: Case, out, args) -> Optional[str]:
+    """`out` is a tile whose raster meets ``case.expect["meta"]`` (a `tile_meta` expectation) and whose band 1 holds
+    the plane ``case.expect["plane"]`` to half an encoding step of ``encoding``."""
+    import numpy as np
+
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    want = case.expect
+    why = _check_tile_meta(replace(case, expect=want["meta"]), out, args)
+    if why:
+        return why
+    z, x, y = (int(v) for v in args[1:4])
+    world = 20037508.342789244  # half the width of web mercator, in metres
+    side = 2 * world / 2**z
+    bounds = (
+        -world + x * side,
+        world - (y + 1) * side,
+        -world + (x + 1) * side,
+        world - y * side,
+    )
+    with _open_out(out) as got:
+        heights = got.read(1).astype("float64")
+        if any(abs(a - b) > 1e-4 for a, b in zip(tuple(got.bounds), bounds)):
+            return f"{case.cid}: bounds {tuple(got.bounds)} are not the web tile's {bounds}"
+    expected = _terrain_plane(want["plane"], heights.shape[0])
+    worst = float(np.abs(heights - expected).max())
+    tol = terrain.STEP[want["encoding"]] / 2 + 1e-3
+    return (
+        None
+        if worst <= tol
+        else f"{case.cid}: decoded heights differ from the plane by up to {worst:.5f} m, want within {tol:.5f} m"
+    )
+
+
+def _check_terrain_tiles(case: Case, rows: list, args) -> Optional[str]:
+    """The rows of a terrain pyramid are exactly the (z, x, y) tiles of ``case.expect["tiles"]``, each once, every
+    ``bytes`` a terrain image of ``size`` pixels square. The tile ``plane_at`` (a z, x, y) holds the plane of
+    ``plane`` to the heights check's tolerance; every other tile holds the fill ``nodata`` or a height inside the
+    plane's range."""
+    import numpy as np
+
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    want = case.expect
+    got = [
+        (int(_field(r, "z")), int(_field(r, "x")), int(_field(r, "y"))) for r in rows
+    ]
+    if sorted(got) != sorted(want["tiles"]):
+        return f"{case.cid}: tiles {sorted(got)[:6]}.., {len(got)} rows, want {len(want['tiles'])} tiles {sorted(want['tiles'])[:6]}.."
+    h0, per_col, per_row, n = want["plane"]
+    lo, hi = h0, h0 + per_col * (n - 1) + per_row * (n - 1)
+    tol = terrain.STEP[want["encoding"]] + 0.02
+    for r, zxy in zip(rows, got):
+        if zxy == tuple(want["plane_at"]):
+            why = _check_terrain_heights(
+                replace(case, kind="terrain_heights", expect=want), _field(r, "bytes")
+            )
+        else:
+            why, heights = _terrain_image(case, _field(r, "bytes"), want)
+            if not why:
+                ok = np.isclose(heights, want["nodata"], atol=tol) | (
+                    (heights >= lo - tol) & (heights <= hi + tol)
+                )
+                why = (
+                    None
+                    if ok.all()
+                    else f"{case.cid}: tile {zxy} has heights outside the fill and the plane's range"
+                )
+        if why:
+            return why
+    return None
+
+
 def _check_pmtiles_archive(case: Case, out) -> Optional[str]:
     """`out` is a PMTiles v3 archive holding exactly the tiles of `case.expect["tiles"]` ({(z, x, y): payload}), the
     metadata JSON `expect["metadata"]`, and the header's tile type `expect["tile_type"]` (png, jpeg, webp or mvt),
@@ -4380,6 +4604,7 @@ def _oracle_check(name: str):
 
 _VALUE_CHECKS = {
     "image_meta": _check_image_meta,
+    "terrain_heights": _check_terrain_heights,
     "pmtiles_archive": _check_pmtiles_archive,
     "tile_size": _check_tile_size,
     "geom_equals": _check_geom_equals,
@@ -4395,6 +4620,7 @@ _ARG_CHECKS = {
     "tile_props": _check_tile,
     "warp_masked": _check_warp_masked,
     "tile_meta": _check_tile_meta,
+    "terrain_decoded": _check_terrain_decoded,
     "ref": _check_ref,
     "json_ref": _check_json_ref,
     "fill_mask": _check_fill_mask,
@@ -5667,6 +5893,74 @@ def _orientation(a, b, c) -> int:
     return (d > 0) - (d < 0)
 
 
+def _check_parts(case: Case, rows: list) -> Optional[str]:
+    """Judge the rows of a subdivision (see `Case`, parts_invariants): numbered 1..n, each part non-empty, within the
+    vertex limit, carrying the SRID and Z, and together exactly the whole, without overlap.
+    """
+    import shapely
+    from shapely import wkt as _wkt
+
+    from databricks.labs.gbx._geom import parse_geom
+
+    e = case.expect
+    nums = sorted(int(_field(r, "part")) for r in rows)
+    if nums != list(range(1, len(rows) + 1)):
+        return f"{case.cid}: part numbers {nums}, want 1..{len(rows)}"
+    if "count" in e and len(rows) != e["count"]:
+        return f"{case.cid}: {len(rows)} parts, want {e['count']}"
+    if len(rows) < e.get("min_parts", 1):
+        return f"{case.cid}: {len(rows)} parts, want at least {e['min_parts']}"
+    parts = []
+    for r in rows:
+        g = parse_geom(bytes(_field(r, "geom")))
+        if g is None or g.is_empty:
+            return f"{case.cid}: part {_field(r, 'part')} is empty"
+        if max(int(shapely.get_srid(g)), 0) != e.get("srid", 0):
+            return f"{case.cid}: part {_field(r, 'part')} has SRID {shapely.get_srid(g)}, want {e.get('srid', 0)}"
+        if e.get("z") and not g.has_z:
+            return f"{case.cid}: part {_field(r, 'part')} lost its Z"
+        if "grid" in e:
+            xy = shapely.get_coordinates(g) / e["grid"]
+            if float(abs(xy - xy.round()).max()) > 1e-6:
+                return f"{case.cid}: part {_field(r, 'part')} has a vertex off the {e['grid']} grid"
+        if "max_vertices" in e and shapely.get_num_coordinates(g) > e["max_vertices"]:
+            return f"{case.cid}: part {_field(r, 'part')} holds {shapely.get_num_coordinates(g)} vertices, limit {e['max_vertices']}"
+        parts.append(g)
+    whole = _wkt.loads(e["whole"])
+    if (
+        "grid" in e
+    ):  # the parts rebuild the whole as the grid snaps it, to the default tolerance
+        whole = shapely.set_precision(whole, e["grid"], mode="valid_output")
+    dim = shapely.get_dimensions(whole)
+    if dim == 0:
+        got = sorted(c for g in parts for c in shapely.get_coordinates(g).tolist())
+        want = sorted(shapely.get_coordinates(whole).tolist())
+        return (
+            None
+            if got == want
+            else f"{case.cid}: points {got[:4]}.., want {want[:4]}.."
+        )
+    measure = shapely.area if dim == 2 else shapely.length
+    total = float(measure(whole))
+    tol = 1e-9 * max(1.0, total)
+    # the measure tolerance, floored so a whole of no measure does not get a zero one; a snapped result widens it
+    rel = float(e.get("rel_tol", 1e-6)) * max(1.0, total)
+    got_total = sum(float(measure(g)) for g in parts)
+    if abs(got_total - total) > rel:
+        return f"{case.cid}: the parts measure {got_total}, the whole {total}"
+    union = shapely.union_all(parts)
+    if dim == 2:
+        if float(measure(whole.symmetric_difference(union))) > rel:
+            return f"{case.cid}: the parts do not rebuild the whole"
+    else:
+        reach = max(abs(v) for v in whole.bounds) * 1e-9 + tol
+        if not whole.within(union.buffer(reach)) or not union.within(
+            whole.buffer(reach)
+        ):
+            return f"{case.cid}: the parts do not rebuild the whole"
+    return None
+
+
 def _check_vector_rows(case: Case, rows: list) -> Optional[str]:
     """Judge the rows of a vector fan-out (see `Case`): triangles, elevation points or MVT tiles."""
     from databricks.labs.gbx._geom import parse_geom
@@ -5742,6 +6036,8 @@ _ROW_CHECKS = {
     "triangles_exact": lambda case, rows, args: _check_vector_rows(case, rows),
     "elev_points": lambda case, rows, args: _check_vector_rows(case, rows),
     "mvt_tiles": lambda case, rows, args: _check_vector_rows(case, rows),
+    "parts_invariants": lambda case, rows, args: _check_parts(case, rows),
+    "terrain_tiles": _check_terrain_tiles,
     "tile_rows": _oracle_check("check_tile_rows"),
     "tessellation": _oracle_check("check_tessellation"),
     "polygons": _oracle_check("check_polygons"),
@@ -6633,6 +6929,27 @@ def _struct_rows(value, param):
     return [dict(zip(names, v)) if isinstance(v, tuple) else v for v in value]
 
 
+def _geometry_text_for_binary(arg, param) -> bool:
+    """A geometry given as text (WKT or EWKT) for a parameter that is BINARY on UC and BINARY or STRING in a session: UC
+    is handed the geometry's EWKB bytes (a user passes `st_asewkb(geom)`), never the text.
+    """
+    return (
+        isinstance(arg, str)
+        and param.uc == "BINARY"
+        and "STRING" in tuple(param.session)
+        and "BINARY" in tuple(param.session)
+    )
+
+
+def _ewkb_of_text(text: str) -> bytes:
+    """The EWKB of a WKT or EWKT geometry (the SRID of an EWKT kept, Z kept)."""
+    from shapely import to_wkb
+
+    from databricks.labs.gbx._geom import parse_geom
+
+    return to_wkb(parse_geom(text), include_srid=True)
+
+
 def _uc_value(arg, param, case: Case):
     """A session-shaped oracle argument as the UC function receives it."""
     arg = _struct_rows(arg, param)
@@ -6658,6 +6975,8 @@ def _uc_value(arg, param, case: Case):
         ]
     if param.uc == "STRING" and not isinstance(arg, str):
         return str(arg)  # UC has one STRING type: an INT literal arrives as its digits
+    if _geometry_text_for_binary(arg, param):
+        return _ewkb_of_text(arg)
     return arg
 
 
@@ -6997,6 +7316,8 @@ def _sql_literal(value, param, case: Case) -> str:
             return f"CAST(st_geomfromewkt('{escaped}') AS {UC_GEOMETRY})"
         # integer SRID only (product CRS facts); a UC GEOMETRY(ANY) parameter takes it through a CAST
         return f"CAST(st_geomfromwkt('{value}', {case.geom_srid}) AS {UC_GEOMETRY})"
+    if _geometry_text_for_binary(value, param):
+        value = _ewkb_of_text(value)
     if isinstance(
         value, (bytes, bytearray)
     ):  # a BINARY element or value: a hex literal

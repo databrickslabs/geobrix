@@ -384,3 +384,67 @@ def test_min_area_filters_after_the_seam_merge(painted_tile):
     import shapely.wkb
 
     assert shapely.wkb.loads(bytes(df["geom"][0])).area == 256
+
+
+# --- a segmenter that is not RGB: the chip's bands arrive as read -----------------------
+
+
+def _float_stack(width, height, bands=8, nodata=None):
+    """An open in-memory ``bands``-band float32 GTiff (1 m pixels, EPSG:32633) holding a
+    two-date stack, the way a model that reads reflectance would be fed. Two 6 x 6 patches
+    of value 0.5 on a 0.1 background, separated by a 4-pixel gap."""
+    from rasterio.io import MemoryFile
+    from rasterio.transform import from_origin
+
+    data = np.full((bands, height, width), 0.1, dtype="float32")
+    data[:, 4:10, 4:10] = 0.5
+    data[:, 4:10, 14:20] = 0.5
+    mf = MemoryFile()
+    with mf.open(
+        driver="GTiff",
+        width=width,
+        height=height,
+        count=bands,
+        dtype="float32",
+        crs="EPSG:32633",
+        transform=from_origin(0, height, 1, 1),
+        nodata=nodata,
+    ) as dst:
+        dst.write(data)
+    return mf
+
+
+def test_segmenter_gets_all_bands_as_read_and_needs_no_torch(monkeypatch):
+    # FTW-style input: 8 float32 bands must reach the segmenter as HxWx8 float32 (no
+    # uint8 cast, no 3-band cut), and an int ``gpus`` must never import torch.
+    import sys
+
+    monkeypatch.setitem(sys.modules, "torch", None)  # an import of torch would raise
+    seen = []
+
+    def seg(image):
+        seen.append((image.shape, image.dtype))
+        return (image[..., 0] > 0.3).astype(np.int32)
+
+    with _float_stack(32, 16).open() as ds:
+        df = runner.segment_raster(
+            ds, segmenter=seg, gpus=1, tile_px=32, overlap=0, min_area=1.0
+        )
+    assert seen == [((16, 32, 8), np.dtype("float32"))]
+    assert len(df) == 1  # one label for both patches: one object per chip and label
+
+
+def test_segmenter_labels_decide_the_objects_not_connectivity():
+    # The pieces of one label in a chip are ONE object, so a segmenter that wants one
+    # polygon per field (a field/background mask) labels its connected components.
+    from scipy import ndimage
+
+    def components(image):
+        labels, _ = ndimage.label(image[..., 0] > 0.3)  # 4-connected, ids 1..n
+        return labels.astype(np.int32)
+
+    with _float_stack(32, 16, nodata=float("nan")).open() as ds:
+        df = runner.segment_raster(
+            ds, segmenter=components, gpus=1, tile_px=32, overlap=0, min_area=1.0
+        )
+    assert len(df) == 2

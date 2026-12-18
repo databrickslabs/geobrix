@@ -1,0 +1,16 @@
+{
+  "name": "geobrix",
+  "description": "GeoBrix, the Databricks Labs spatial library: eight skills for raster, grid, vector-tile, file-format, vector, Unity Catalog and Lakeflow work with gbx_* functions. Function tables and recipes are generated from the GeoBrix manifest and tested examples.",
+  "version": "0.1.0",
+  "author": {
+    "name": "GeoBrix maintainers"
+  },
+  "keywords": [
+    "external",
+    "geospatial",
+    "raster",
+    "h3",
+    "bng"
+  ],
+  "skills": "./skills/"
+}

@@ -586,9 +586,9 @@ def test_a_merge_that_may_not_stream_is_refused_when_the_size_of_its_mosaic_is_u
         raise RuntimeError("no size")
 
     monkeypatch.setattr(agg, "_union_decoded_bytes", broken)
-    assert agg._merge_route(hdrs, ref_crs, False, 2, True) == "stream"
+    assert agg._merge_route(hdrs, ref_crs, 2, True) == "stream"
     with pytest.raises(agg.ReadCapRefused, match=r"could not be worked out.*Fix: "):
-        agg._merge_route(hdrs, ref_crs, False, 2, False)
+        agg._merge_route(hdrs, ref_crs, 2, False)
     with pytest.raises(agg.ReadCapRefused, match=r"mint_vrt\("):
         agg.merge_tiles(rasters, stream=False)
 
@@ -638,8 +638,8 @@ def test_a_member_decoded_whole_is_judged_at_its_output_size_against_the_merge_b
     with _gdal_policy.carried(None, 1500):
         with pytest.raises(agg.ReadCapRefused, match="merge_by_key") as err:
             agg._merge_tiles_streaming(sorted([ref, small_source]))
-        # the members are in two CRSs, which the VRT route needs on one first
-        assert "gbx_rst_transform" in str(err.value)
+        # the members are in two CRSs, and the VRT route takes them as they are: no step first
+        assert "gbx_rst_transform" not in str(err.value)
     with _gdal_policy.carried(None, 5000):
         assert agg._merge_tiles_streaming(sorted([ref, small_source]))
 
@@ -2549,3 +2549,46 @@ def test_a_window_of_a_file_with_an_own_mask_takes_the_masks_window_in_the_vrt(
         assert np.array_equal(
             ds.read(1), np.where(window_mask > 0, values[3:7, 2:6], 0)
         )  # masked: not composited
+
+
+def test_a_streamed_merge_builds_its_own_overviews_whatever_the_members_hold(
+    tmp_path,
+):
+    """The merge's VRT lists no member overviews: the COG driver reuses a source's overviews, so a listed 2 would
+    leave the merged COG with level 2 only. The merged COG's pyramid is the one it builds, as for members with none.
+    """
+    import os
+
+    import rasterio
+    from rasterio.enums import Resampling
+
+    from databricks.labs.gbx import _gdal_policy
+
+    def members(folder, levels):
+        os.makedirs(folder)
+        refs = []
+        for i in range(2):
+            path = os.path.join(folder, f"m{i}.tif")
+            prof = dict(driver="GTiff", width=2048, height=2048, count=1, dtype="uint16", crs="EPSG:32633",
+                        transform=from_origin(2048.0 * i, 2048.0, 1.0, 1.0), nodata=0, tiled=True,
+                        blockxsize=256, blockysize=256)  # fmt: skip
+            data = np.random.default_rng(i).integers(
+                1, 60000, (2048, 2048), dtype="uint16"
+            )
+            with open_raster(path, "w", **prof) as dst:
+                dst.write(data, 1)
+                if levels:
+                    dst.build_overviews(list(levels), Resampling.average)
+            refs.append(_ref(path))
+        return refs
+
+    pyramids = []
+    for name, levels in (("plain", ()), ("with_overviews", (2,))):
+        refs = members(str(tmp_path / name), levels)
+        with _gdal_policy.carried(
+            None, 1 << 20
+        ):  # a 1 MiB merge budget: the group streams
+            out = agg.merge_members(refs, to_dir=str(tmp_path / f"{name}_out"))
+        with rasterio.open(out) as ds:
+            pyramids.append(ds.overviews(1))
+    assert pyramids[0] == pyramids[1] and len(pyramids[0]) > 1, pyramids

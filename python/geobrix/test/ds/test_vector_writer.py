@@ -1100,3 +1100,25 @@ def test_two_interleaved_reads_hold_the_sqlite_journal_until_the_last_one_ends()
         assert pyogrio.get_gdal_config_option(key) == "WAL"
     finally:
         pyogrio.set_gdal_config_options({key: None})
+
+
+def test_vector_writer_accepts_projjson_in_srid_proj(spark, tmp_path):
+    # gbx_geoparquet_read puts PROJJSON (not PROJ4) in <g>_srid_proj; the vector writers must take it (R9).
+    import json
+
+    import pyproj
+
+    from databricks.labs.gbx import manager as gbx_manager
+
+    gbx_manager.register_sources(spark)
+    pj = json.dumps(pyproj.CRS.from_epsg(27700).to_json_dict())
+    out = str(tmp_path / "pj.gpkg")
+    rows = [("a", bytearray(to_wkb(Point(530000.0, 180000.0))), "0", pj)]
+    df = spark.createDataFrame(
+        rows,
+        schema="name string, geom_0 binary, geom_0_srid string, geom_0_srid_proj string",
+    )
+    df.write.format("gpkg_gbx").mode("overwrite").save(out)
+    back = spark.read.format("gpkg_gbx").load(out).collect()
+    # the reader names its columns geom / geom_srid; the PROJJSON resolved to EPSG:27700 on the way in
+    assert len(back) == 1 and back[0]["geom_srid"] == "27700"

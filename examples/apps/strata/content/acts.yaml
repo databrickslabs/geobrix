@@ -1,0 +1,950 @@
+# The presenter path: acts, each a sequence of architecture, map and panel steps.
+#   architecture  the whole stage, no map; each reveal counts as a step
+#   map           the map is on; the explainer shrinks to a caption; the camera flies to the view
+#   panel         a data view; over_map puts it over a dimmed map
+# The AOI views (the pad flight, the raster steps, the engine tiles) are centred on the hero AOI in config/hero_aoi.json;
+# a test keeps them framing it with 15% padding (MapLibre zoom: 512 px tiles). A step with aoi_switch has the two-lease switch
+# (the hero, and the Pecos breaks of config/escarpment_aoi.json): the camera centres on the lease chosen (the hero by default), at the
+# step's own zoom (or, with a `fit` box, the box moved to that lease), and the wells layer shows that lease's wells.
+# Each step has seconds: the honest time to land it (what is said, plus any wait the app makes). An act's minutes are derived from its
+# steps, so they are not written here; the build fails if a step has no seconds or an act still writes minutes that disagree.
+# The critical path is every step that is not skim; the full run adds the skim steps. `pnpm timing <recording>` sets a rehearsal's
+# time on screen against these numbers.
+# A step with lease: names the lease it is about (hero or escarpment). Entering the step chooses that lease on the switch, and its
+# view frames it. Lease A (hero) is flat and holds every asset class; the steep ground, and so the slope, the terrain and the
+# viewshed, are Lease B (the Pecos breaks); the change detection and the operators are on Lease A.
+# A step with skim: true is one the presenter can pass over quickly: its footer dots are lighter, and while Skim is on in the
+# presenter menu the arrow keys (and PageUp, PageDown) skip it. A dot click, E and U still reach it.
+# Each step has a label: 1 to 3 words (24 characters at most), unique in its topic. The footer, the caption, the Tailor dialog and the
+# link (#<topic>/<label>, both in link form: lower case, & as "and", other runs of signs one "-") name the step by it; the title stays the
+# heading. A topic's id is the link form of its title. Renaming a label changes its link.
+# drawer entries point at repo files: start and end are text on a line (for example a strata:snippet marker).
+# A drawer entry may name a target (with a label): a component of the step that gets its own marker, and its own entry in the drawer.
+# The target is an architecture diagram node (the node carries data-target="<id>"), a map layer (the layer's id: imagery, hillshade,
+# slope, ...), or a panel figure (an AOI statistic: its metric name). An entry with no target is the step-level view that U opens.
+# Entries with the same target are one component's. No entry for a component, no marker on it.
+# A step with answers: names the figures its card or panel already shows (keys of content/answers.yaml). The Agent dock does not suggest a question that asks only for those.
+
+acts:
+  - id: architecture
+    title: Architecture
+    steps:
+      - id: architecture-scenario
+        kind: panel
+        title: A spatial showcase on Databricks
+        label: "Scenario"
+        seconds: 45
+        functions: [st_intersects, gbx_rst_slope, gbx_st_asmvt_pyramid]
+        explainer: architecture-scenario
+        panel: scenario
+        layout: wide
+      - id: architecture-overview
+        kind: architecture
+        title: The whole architecture
+        label: "Overview"
+        seconds: 110
+        explainer: architecture-overview
+        diagram: architecture-overview
+        reveals: 4
+        # Opens at the second stage: the engines (Lakeflow ingest and ETL, the Lakehouse analytics and Lakebase transactions, with their flows) are on the stage from the first frame.
+        reveal_start: 1
+      - id: architecture-serving
+        kind: architecture
+        title: What the engines serve
+        label: "What's served"
+        seconds: 40
+        skim: true
+        explainer: architecture-serving
+        diagram: serving-schema-short
+        reveals: 1
+        drawer:
+          - &cTiles { target: schema-tiles, tab: "Tiles view", headline: "One view over every tile", sentence: "The tile function and the tile server read it by tileset and tile id: one keyed row each.", side: databricks, icon: table, facts: [{ v: "8", l: "columns" }, { v: "2", l: "key columns" }, { v: "29", l: "tilesets" }], docs: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time, file: examples/apps/strata/content/serving_ddl.sql, start: "snippet [table-tiles]", end: "strata:end", lang: sql }
+          - &cWells { target: schema-wells_h3, tab: "Wells by H3", headline: "Wells, clustered by H3 cell", sentence: "assets_near reads the cells within reach first, then measures the exact distance for the wells inside them.", side: databricks, icon: table, facts: [{ v: "7", l: "columns" }, { v: "1", l: "key column" }, { v: "res 9", l: "H3 cells" }], docs: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time, file: examples/apps/strata/content/serving_ddl.sql, start: "snippet [table-wells_h3]", end: "strata:end", lang: sql }
+          - &cNear { target: schema-fn-assets_near, tab: "assets_near()", headline: "Unity Catalog function, run on Lakehouse//RT", sentence: "Wells within a radius, nearest first: H3 cells narrow the search, and the app calls it in one SELECT.", side: databricks, icon: function, facts: [{ v: "3", l: "parameters" }, { v: "9", l: "result columns" }, { v: "wells_h3", l: "table it reads" }, { v: "83 ms", l: "burst p50", size: "wells" }], docs: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time, file: examples/notebooks/strata/lakeflow/serving/sql/assets_near.sql, start: "CREATE OR REPLACE FUNCTION", end: "<end of file>", inclusive: true, lang: sql }
+          - &cNearCall { target: schema-fn-assets_near, file: examples/apps/strata/server/routes/engines.ts, start: "strata:snippet lookup-sql", end: "strata:end", lang: typescript }
+          - &cScreen { target: schema-scale_screening, tab: "Screening cells", headline: "Every cell, one table", sentence: "Screening scores each lease-sized cell by how many of eight asset classes it holds: one row per cell.", side: databricks, icon: layers, facts: [{ v: "33", l: "columns" }, { v: "0.04 deg", l: "cell size" }], docs: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions, file: examples/apps/strata/content/serving_ddl.sql, start: "snippet [table-scale_screening]", end: "strata:end", lang: sql }
+          - &cScaleAoi { target: schema-scale_aoi, tab: "County outlines", headline: "The seven footprint counties", sentence: "Census TIGERweb supplies the outlines and the scale tier's aoi step writes them; Loving and Ward are the AOI-S.", side: databricks, icon: polygon, facts: [{ v: "7", l: "counties" }, { v: "10", l: "columns" }], docs: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions, file: examples/apps/strata/content/serving_ddl.sql, start: "snippet [table-scale_aoi]", end: "strata:end", lang: sql }
+          - &cScreenFn { target: schema-fn-screen_aoi, tab: "screen_aoi()", headline: "The report, one function", sentence: "Screens a polygon for wells, pipelines, roads, land, watersheds and gauges: a Unity Catalog SQL function the serving task creates.", side: databricks, icon: report, facts: [{ v: "2", l: "parameters" }, { v: "4", l: "result columns" }], docs: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions, file: examples/apps/strata/content/serving_ddl.sql, start: "snippet [function-screen_aoi]", end: "strata:end", lang: sql }
+      - id: architecture-scale
+        kind: panel
+        title: How much data it is
+        label: "Scale"
+        seconds: 40
+        explainer: architecture-scale
+        panel: scale-panel
+        layout: wide
+      - id: architecture-line
+        kind: architecture
+        title: Where the product stops and GeoBrix helps
+        label: "Where GeoBrix helps"
+        seconds: 85
+        explainer: architecture-line
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/tiles/_vector.py, start: "def tile_rows", lang: python }
+        diagram: where-geobrix-helps
+        reveals: 3
+      - id: architecture-new
+        kind: architecture
+        title: What is new
+        label: "What is new"
+        seconds: 45
+        skim: true
+        explainer: architecture-new
+        diagram: whats-new
+        reveals: 2
+      - id: architecture-next
+        kind: architecture
+        title: What would it take for your data?
+        label: "Your data"
+        seconds: 45
+        explainer: architecture-next
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/transformations/_bronze.py, start: "SPECS = [", lang: python }
+        diagram: what-would-it-take
+        reveals: 1
+      - id: architecture-pipeline
+        kind: architecture
+        title: The pipeline, dataset by dataset
+        label: "Pipeline"
+        seconds: 40
+        skim: true
+        explainer: architecture-pipeline
+        diagram: pipeline-graph
+        reveals: 3
+        drawer:
+          - { target: stage-bronze, tab: "Bronze", headline: "Auto Loader finds, GeoBrix reads", sentence: "Auto Loader finds each new or changed file, then the GeoBrix reader turns it into rows, one per feature.", side: geobrix, icon: file, facts: [{ v: "11", l: "tables via declare_ingest" }, { v: "3", l: "GeoBrix readers" }, { v: "6", l: "tables read directly" }], docs: https://databrickslabs.github.io/geobrix/docs/ingestion/auto-loader, file: examples/notebooks/strata/lakeflow/transformations/bronze.py, start: "for _s in landed_specs(", lang: python }
+          - { target: stage-bronze, file: examples/notebooks/strata/lakeflow/transformations/_bronze.py, start: "SPECS = [", lang: python }
+          - { target: stage-ingest, tab: "declare_ingest", headline: "Under the hood: declare_ingest", sentence: "A changed file is delivered again and read again; unchanged content, by hash, writes nothing.", side: databricks, icon: fanout, facts: [{ v: "SHA-256", l: "hash per file" }, { v: "3", l: "change modes" }], docs: https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/, file: python/geobrix/src/databricks/labs/gbx/ds/changes.py, start: "def _files():", lang: python }
+          - { target: stage-ingest, file: python/geobrix/src/databricks/labs/gbx/ds/changes.py, start: "def plan_writes(", lang: python }
+          - { target: stage-silver, tab: "Silver", headline: "Silver checks what bronze read", sentence: "Tables are cleaned to valid geometry in one CRS; scale-tier expectations count the rows that fail and keep them.", side: databricks, icon: table, facts: [{ v: "12", l: "tables" }, { v: "13", l: "expectations" }], docs: https://docs.databricks.com/aws/en/dlt/, file: examples/notebooks/strata/lakeflow/transformations/silver_scale.py, start: "def _expect(rules):", lang: python }
+          - { target: stage-gold, tab: "Registry", headline: "The registry and the parts", sentence: "The registry describes each source, and a complex polygon is cut into parts with GeoBrix.", side: geobrix, icon: polygon, facts: [{ v: "2", l: "registries" }, { v: "4", l: "detail bands" }], docs: https://docs.databricks.com/aws/en/dlt/, file: examples/notebooks/strata/lakeflow/transformations/complex.py, start: "def complex_parts", lang: python }
+          - { target: stage-tiles, tab: "Tiles", headline: "Tiles from the tables", sentence: "The silver geometry and the rasters are cut into web tiles, written to tables and to PMTiles files.", side: geobrix, icon: layers, facts: [{ v: "3", l: "tile tables" }, { v: "z5-15", l: "vector zooms" }], docs: https://docs.databricks.com/aws/en/dlt/, file: examples/notebooks/strata/lakeflow/tiles/_vector.py, start: "def tile_rows", lang: python }
+          - { target: stage-telemetry, tab: "Telemetry", headline: "Readings, checked as they arrive", sentence: "A streaming table reads the Zerobus table, sets bad payloads aside, and keeps the latest of each gauge.", side: databricks, icon: stream, facts: [{ v: "3", l: "datasets" }, { v: "Zerobus", l: "source" }], docs: https://docs.databricks.com/aws/en/dlt/, file: examples/notebooks/strata/lakeflow/transformations/telemetry.py, start: "def telemetry_rejects", lang: python }
+          - { target: pipeline-ui, tab: "As Lakeflow", headline: "The graph, in Lakeflow", sentence: "Lakeflow draws the same datasets as one graph, with each dataset's rows and expectations.", side: databricks, icon: engines, facts: [{ v: "36", l: "datasets" }, { v: "13", l: "expectations" }], docs: https://docs.databricks.com/aws/en/dlt/, image: { src: lakeflow-graph.png, alt: "The Strata pipeline graph in the Lakeflow Declarative Pipelines editor", label: "Lakeflow pipeline graph — product UI screenshot" }, file: examples/notebooks/strata/lakeflow/transformations/registry.py, start: "@dp.materialized_view(name=\"assets\"", lang: python }
+
+  - id: registration
+    title: Registration
+    steps:
+      - id: reg-sources
+        kind: panel
+        title: Where every layer comes from
+        label: "Sources"
+        seconds: 30
+        skim: true
+        explainer: reg-sources
+        panel: sources-panel
+        layout: wide
+      - id: reg-formats
+        kind: architecture
+        title: Formats, pipeline, registry
+        label: "Formats"
+        seconds: 85
+        explainer: reg-formats
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/transformations/_bronze.py, start: "SPECS = [", lang: python }
+        diagram: formats-to-registry
+        reveals: 3
+      - id: reg-registry
+        kind: panel
+        title: The registry table
+        label: "Registry"
+        seconds: 40
+        functions: [st_makevalid]
+        explainer: reg-registry
+        panel: registry-table
+      - id: reg-types
+        kind: architecture
+        title: One spatial type, file to SQL
+        label: "Spatial type"
+        seconds: 110
+        explainer: reg-types
+        diagram: open-spatial-types
+        reveals: 4
+        skim: true
+      - id: reg-complex
+        kind: map
+        title: Click the most complex polygon
+        label: "Complex polygon"
+        seconds: 50
+        explainer: reg-complex
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/transformations/complex.py, start: "def complex_parts", lang: python }
+          - { file: examples/notebooks/strata/lakeflow/transformations/complex.py, start: "def complex_chips", lang: python }
+          - { file: examples/notebooks/strata/lakeflow/transformations/complex.py, start: "def tessellate(self, wkb: Column, resolution: int)", lang: python }
+        # The box of the polygon itself (its extent in the source: all of New Mexico, with the leases of the story low on the Texas line), framed in the room the panel leaves.
+        view: { center: [-106.03, 34.17], zoom: 6, fit: { bounds: [-109.06, 31.32, -103.0, 37.01], maxZoom: 6.6 } }
+        layers: [surface, roads]
+        answers: [largest_polygon_vertices]
+        story: [surface]
+        context: [roads]
+      - id: reg-zoom
+        kind: map
+        title: Basin to pad
+        label: "Basin to pad"
+        seconds: 45
+        functions: [st_simplify, gbx_st_asmvt_pyramid]
+        explainer: reg-zoom
+        view: { center: [-103.84, 32], zoom: 12.93 }
+        layers: [surface, roads, wells]
+        answers: [largest_polygon_vertices]
+        story: [wells]
+        context: [surface, roads]
+        # The notch of the BLM land at the state line is the survey grid of the source, not a rendering fault: outlined once as the step opens.
+        callout: { text: "BLM land follows the survey grid: each notch is a real half-mile section", box: [-103.8433, 32.0, -103.826, 32.006] }
+      - id: reg-lods
+        kind: architecture
+        title: How the levels of detail were made
+        label: "Levels of detail"
+        seconds: 85
+        explainer: reg-lods
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/transformations/complex.py, start: "def simplify(self, g: Column, tolerance: float)", lang: python }
+          - { file: examples/notebooks/strata/lakeflow/transformations/complex.py, start: "def lod_bands", lang: python }
+          - { target: per-dataset, tab: "Per dataset", headline: "Every layer was triaged", sentence: "Only the BLM surface is over 50,000 vertices; every other layer's largest geometry stays whole.", side: databricks, icon: layers, facts: [{ v: "229,791", l: "BLM surface vertices" }, { v: "42,387", l: "largest left whole" }, { v: "27,940", l: "largest watershed" }, { v: "≤ 1,848", l: "7 layers" }], docs: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions, file: examples/notebooks/strata/lakeflow/transformations/complex.py, start: "# Triage, layer by layer", end: "COMPLEX_VERTICES = 50_000", inclusive: true, lang: python }
+          - { target: why-numbers, tab: "Why these numbers", headline: "Fixed settings for this example", sentence: "Fixed for this example: 50,000 vertices sits between 42,387 and 229,791, so only the BLM surface is cut.", side: geobrix, icon: sigma, facts: [{ v: "50,000", l: "triage line" }, { v: "256", l: "subdivide default" }, { v: "0.74 km²", l: "res-8 cell" }, { v: "½ px", l: "band tolerance" }], docs: https://databrickslabs.github.io/geobrix/docs/api/subdivide-geometries, file: examples/notebooks/strata/lakeflow/transformations/complex.py, start: "COMPLEX_VERTICES = 50_000", end: "WGS84 = 4326", inclusive: true, lang: python }
+          - { target: subdivide-gain, tab: "What it bought", headline: "What subdividing bought", sentence: "The 1,028 parts filled with H3 cells in 23.4 s; the whole polygon was cancelled after more than 400 s.", side: geobrix, icon: bolt, facts: [{ v: "113,024", l: "H3 res-8 chips" }, { v: "1,028", l: "parts filled" }, { v: "1 run", l: "cold, indicative" }], docs: https://databrickslabs.github.io/geobrix/docs/api/subdivide-geometries, file: examples/notebooks/strata/lakeflow/transformations/complex.py, start: "def complex_parts", lang: python }
+          - { target: subdivide-gain, file: examples/notebooks/strata/lakeflow/transformations/complex.py, start: "def complex_chips", lang: python }
+        diagram: lod-pyramid
+        reveals: 3
+        skim: true
+
+  - id: raster
+    title: Raster
+    steps:
+      - id: ras-file
+        kind: architecture
+        title: Rasters as governed file references
+        label: "File references"
+        seconds: 60
+        explainer: ras-file
+        drawer:
+          - target: load
+            tab: Load
+            headline: "Tiles cut with overlap"
+            sentence: "gbx_rst_tooverlappingtiles cuts the DEM with overlap so each 3x3 kernel sees its neighbours."
+            side: geobrix
+            icon: fanout
+            facts: [{ v: "1,024 px", l: "tile size" }, { v: "1 %", l: "overlap" }, { v: "64", l: "partitions" }, { v: "gtiff_gbx", l: "writer" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/transformations/raster.py
+            start: "def terrain_tiles"
+            lang: python
+          - target: operate
+            tab: Operate
+            headline: "Slope and hillshade per tile"
+            sentence: "gbx_rst_slope and gbx_rst_hillshade run per tile; gbx_rst_color_relief paints the coral overlay."
+            side: geobrix
+            icon: function
+            facts: [{ v: "Percent", l: "slope grade unit" }, { v: "315 deg", l: "sun azimuth" }, { v: "45 deg", l: "sun altitude" }, { v: "10 %", l: "coral threshold" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/tiles/raster_task.py
+            start: "for name, source, overlap, op in ("
+            lang: python
+          - target: table
+            tab: Table
+            headline: "The rasters registry table"
+            sentence: "One row per raster: kind, CRS, resolution, footprint and a FILE reference."
+            side: databricks
+            icon: table
+            facts: [{ v: "10", l: "columns" }, { v: "4", l: "raster kinds" }, { v: "1", l: "FILE column" }]
+            docs: https://docs.databricks.com/aws/en/volumes/
+            file: examples/notebooks/strata/lakeflow/transformations/raster.py
+            start: "RASTERS_COLUMNS = ["
+            lang: python
+          - target: file
+            tab: FILE
+            headline: "FILE rows point, not copy"
+            sentence: "gbx_file_write registers each COG as an external FILE; no pixels are copied into the table."
+            side: databricks
+            icon: file
+            facts: [{ v: "100 B", l: "per row" }, { v: "EXTERNAL", l: "FILE mode" }, { v: "2,087 MB", l: "slope COG" }, { v: "Beta", l: "FILE type" }]
+            docs: https://docs.databricks.com/aws/en/sql/language-manual/data-types/file-type
+            file: examples/notebooks/strata/lakeflow/tiles/raster_task.py
+            start: "def write_rasters"
+            lang: python
+        diagram: rasters-as-file
+        reveals: 3
+      - id: ras-tiles
+        kind: panel
+        title: Imagery, slope and the lease's stats
+        label: "Imagery & slope"
+        seconds: 75
+        explainer: ras-tiles
+        drawer:
+          - target: imagery
+            tab: Imagery
+            headline: "Aerial tiles from NAIP"
+            sentence: "gbx_rst_xyzpyramid renders the NAIP mosaic into WebP web tiles from zoom 12 to 17."
+            side: geobrix
+            icon: image
+            facts: [{ v: "2", l: "NAIP vintages" }, { v: "0.3-0.6 m", l: "pixel size" }, { v: "z12-17", l: "zoom range" }, { v: "WebP", l: "tile format" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/tiles/_raster.py
+            start: "def pyramid_frame"
+            lang: python
+          - target: slope
+            tab: Slope
+            headline: "Slope, coral from 10%"
+            sentence: "gbx_rst_slope gives percent grade, and a colour table turns grades of 10% or more coral."
+            side: geobrix
+            icon: slope
+            facts: [{ v: "10 %", l: "coral threshold" }, { v: "2,087 MB", l: "slope COG" }, { v: "46 MB", l: "overlay COG" }, { v: "z8-14", l: "zoom range" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/tiles/raster_task.py
+            start: "for name, source, overlap, op in ("
+            lang: python
+          - { target: slope, file: examples/notebooks/strata/lakeflow/transformations/raster.py, start: "def slope_color_table", lang: python }
+          - target: slope_gt_10pct_acres
+            tab: Steep acres
+            headline: "Steep acres from pixels"
+            sentence: "gbx_rst_fromfile reads only the AOI window, and a slope histogram counts pixels at 10% or more."
+            side: geobrix
+            icon: sigma
+            facts: [{ v: "10 %", l: "slope threshold" }, { v: "1 %", l: "histogram bucket" }, { v: "8 M", l: "pixel cap" }, { v: "64 MiB", l: "largest read" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql
+            start: "slope_tile AS ("
+            end: "cover_tile AS ("
+            inclusive: true
+            lang: sql
+          - target: disturbed_acres
+            tab: Disturbed
+            headline: "Disturbed acres from land cover"
+            sentence: "NLCD classes 21 to 24 plus barren land stand in for a cleared pad, summed from a histogram."
+            side: geobrix
+            icon: sigma
+            facts: [{ v: "5", l: "land-cover classes" }, { v: "30 m", l: "land-cover pixel" }, { v: "5 MB", l: "NLCD window" }, { v: "EPSG:5070", l: "NLCD CRS" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql
+            start: "cover_tile AS ("
+            end: "elev_tile AS ("
+            inclusive: true
+            lang: sql
+          - target: mean_slope_pct
+            tab: Mean slope
+            headline: "Mean slope in one pass"
+            sentence: "gbx_rst_stats_partial returns a sum and a count per tile, so the mean combines exactly across tiles."
+            side: geobrix
+            icon: sigma
+            facts: [{ v: "2", l: "values per tile" }, { v: "1", l: "pass over pixels" }, { v: "4.2%", l: "Lease B mean" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql
+            start: "slope_tile AS ("
+            end: "cover_tile AS ("
+            inclusive: true
+            lang: sql
+        panel: aoi-raster-stats
+        over_map: true
+        aoi_switch: true
+        lease: escarpment
+        # Red Bluff Reservoir shows west of the lease, past the dark of the card and its scrim, with the slope country between them and the lease whole, clear of the legend at both stage sizes.
+        # The map fits the box in the room the card and its scrim leave (framePadding); on a stage 1600 px wide or more there is room for the whole of the lake's southern bulb, so `wide` reaches further west.
+        # The box moves with the lease: Lease A is framed the same way (see stepView in aoi.ts). The zoom is the estimate.
+        view: { center: [-103.8375, 31.9], zoom: 12.2, fit: { bounds: [-103.93, 31.85, -103.745, 31.95], maxZoom: 12.6, wide: { minWidth: 1600, bounds: [-103.958, 31.85, -103.745, 31.95] } } }
+        layers: [imagery, hillshade, slope]
+        answers: [slope_gt_10pct_acres, disturbed_acres, mean_slope]
+        # What the legend says each layer is to the step: `story` is the point, `context` the ground it stands on, the rest supports.
+        story: [slope]
+        # The lease's new ground is drawn over the slope and hides it, so it opens switched off (a switch in the legend brings it back).
+        # The NAIP photo opens switched off so the slope reads on its own; its switch in the legend brings it back.
+        off: [change, imagery]
+      - id: ras-terrain
+        kind: map
+        title: The Pecos breaks in 3D
+        label: "3D terrain"
+        seconds: 60
+        explainer: ras-terrain
+        lease: escarpment
+        layers: [imagery, terrain]
+        story: [terrain, isobands, contours]
+        context: [imagery]
+        # The camera stands over Red Bluff Reservoir and looks east-south-east at the lease, low (a pitch of 70 degrees): the lake and its shore in the foreground,
+        # the breaks that climb from it, and the lease beyond, with the sun's shading across the breaks, so the relief reads. The centre is the point looked at, west
+        # of the lease; the camera sits behind it, over the lake, and further back the taller the stage.
+        view: { center: [-103.875, 31.91], zoom: 12.8, pitch: 70, bearing: 108 }
+        # The photo over the lifted ground, alone or with the same heights as lines (every 10 m on the lease) and bands (every 50 m) over it: the choice is the switch.
+        switch:
+          label: Heights
+          options: [{ id: photo, label: "Photo", layer: imagery }, { id: lines, label: "Photo, lines and bands", layer: "imagery,isobands,contours" }]
+          start: { option: photo }
+        drawer:
+          - target: terrain
+            tab: Terrain
+            headline: "Terrain-RGB tiles of the DEM"
+            sentence: "gbx_rst_terrainpyramid packs the DEM's heights into tiles, and the map lifts the ground 5 times taller."
+            side: geobrix
+            icon: mountain
+            facts: [{ v: "604", l: "terrain tiles" }, { v: "z8-14", l: "zoom range" }, { v: "10 m", l: "DEM pixel" }, { v: "5x", l: "height exaggeration" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
+            start: "def terrain_call(dem_path)"
+            lang: python
+          - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def contours_tiles_call()", lang: python }
+          - target: contours
+            tab: Contours
+            headline: "Contour lines from the DEM"
+            sentence: "gbx_rst_contour traces a line at each height step: every 10 m on a lease, every 50 m over the basin."
+            side: geobrix
+            icon: mountain
+            facts: [{ v: "10 m", l: "lease step" }, { v: "50 m", l: "basin step" }, { v: "12,679", l: "line rows" }, { v: "z8-14", l: "zoom range" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
+            start: "def contours_call(dem_path)"
+            lang: python
+          - target: isobands
+            tab: Bands
+            headline: "Elevation bands from the DEM"
+            sentence: "gbx_rst_isoband fills the ground between two heights, in 50 m bands for a lease, 200 m for the basin."
+            side: geobrix
+            icon: layers
+            facts: [{ v: "50 m", l: "lease band" }, { v: "200 m", l: "basin band" }, { v: "2,869", l: "band rows" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
+            start: "def isobands_call(dem_path)"
+            lang: python
+      - id: ras-change
+        kind: map
+        title: New ground on Lease A
+        label: "Change"
+        seconds: 60
+        explainer: ras-change
+        lease: hero
+        layers: [imagery, naip2012, change]
+        answers: [new_disturbance_acres, new_pads, pads_without_well]
+        story: [change, naip2012]
+        context: [imagery]
+        view: { center: [-103.84, 32], zoom: 13.1 }
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/tiles/_change.py, start: "CHANGE_TILES_CALL = (", lang: python }
+          - target: change
+            tab: New ground
+            headline: "Changed ground, found in pixels"
+            sentence: "GeoBrix compares the two flights in 2.4 m blocks, and the product dissolves what changed into polygons."
+            side: geobrix
+            icon: function
+            facts: [{ v: "2.4 m", l: "block size" }, { v: "191,203", l: "change pieces" }, { v: "275", l: "polygons" }, { v: "z10-16", l: "zoom range" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/transformations/change.py
+            start: "def made_by(cal,"
+            end: "# The outputs of a lease and the steps"
+            inclusive: true
+            lang: python
+          - target: naip2012
+            tab: Older flight
+            headline: "The older flight, tiled the same"
+            sentence: "gbx_rst_xyzpyramid renders the older NAIP flight to WebP exactly as the newer one, so the tiles line up."
+            side: geobrix
+            icon: image
+            facts: [{ v: "2,294", l: "older-flight tiles" }, { v: "z12-17", l: "zoom range" }, { v: "WebP", l: "tile format" }, { v: "8 m", l: "low-zoom pixel" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/tiles/_change.py
+            start: "def raster_tiles_call(ts)"
+            lang: python
+      - id: ras-bands
+        kind: map
+        title: Same ground, other bands
+        label: "Bands"
+        seconds: 40
+        skim: true
+        explainer: ras-bands
+        lease: hero
+        layers: [imagery]
+        story: [rgb_2012, rgb_2024, cir_2012, cir_2024, ndvi_2012, ndvi_2024]
+        # The lease's new pads cover the band being compared, so they open switched off (a switch in the legend brings them back).
+        off: [change]
+        view: { center: [-103.84, 32], zoom: 14.2 }
+        switch:
+          label: Bands
+          options: [{ id: rgb, label: "True colour", layer: "rgb_{year}" }, { id: cir, label: "False-colour infrared", layer: "cir_{year}" }, { id: ndvi, label: NDVI, layer: "ndvi_{year}" }]
+          years: [2012, 2024]
+          start: { option: ndvi, year: 2024 }
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/tiles/_relief.py, start: "def ndvi_call", lang: python }
+      - id: ras-micro
+        kind: map
+        title: Lease A, the small shapes
+        label: "Micro-relief"
+        seconds: 50
+        explainer: ras-micro
+        lease: hero
+        layers: [imagery]
+        story: [lrm_naip, lrm]
+        context: [imagery]
+        # The new pads are drawn as outlines here: their fill would hide the relief of the pad, which is what the step shows.
+        outline_only: [change]
+        view: { center: [-103.84, 32], zoom: 15.6 }
+        # The local relief of the 1 m lidar, over the photo or alone: the choice is the switch. Until its tiles are made the legend says it is building and nothing is drawn.
+        switch:
+          label: Relief
+          options: [{ id: blend, label: "Over the photo", layer: lrm_naip }, { id: bare, label: "Bare ground", layer: lrm }]
+          start: { option: blend }
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/tiles/_relief.py, start: "def lrm_call", lang: python }
+      - id: ras-methane
+        kind: map
+        title: Methane from space, matched to the wells
+        label: "Methane"
+        seconds: 60
+        explainer: ras-methane
+        layers: [emit_ch4, emit_plumes, wells_dim, emit_assets]
+        story: [emit_ch4, emit_plumes]
+        context: [wells_dim]
+        view: { center: [-103.8343, 31.8079], zoom: 12.5 }
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/tiles/_emit.py, start: "RASTER_CALL = (", lang: python }
+      - id: ras-scale-change
+        kind: map
+        title: The whole of Loving and Ward, changed
+        label: "Change at scale"
+        seconds: 60
+        explainer: ras-scale-change
+        layers: [relief_basin, relief_aoi_s, slope_aoi_s, scale_change, change_aoi_s]
+        answers: [new_disturbance_acres, new_pads, pads_without_well]
+        story: [change_aoi_s]
+        context: [relief_basin, relief_aoi_s, scale_change]
+        view: { center: [-103.4, 31.65], zoom: 9, fit: { bounds: [-104.05, 31.25, -102.75, 32.05], maxZoom: 9.6 } }
+        # The close views the talk goes to: the densest of the change in Loving, then in Ward. A recorded run's tile window covers each, at any stage size, with a margin.
+        zoom_in:
+          - { center: [-103.5, 31.8], zoom: 11.4 }
+          - { center: [-103.2, 31.5], zoom: 11.4 }
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/tiles/scale_change.py, start: "def derive(spark, c, part, parts):", lang: python }
+          - { file: examples/notebooks/strata/lakeflow/tiles/scale_change.py, start: "def polygons_sql(pieces, wells, out):", lang: python }
+          - target: scale_change
+            tab: Two counties
+            headline: "The same chain, over two counties"
+            sentence: "The change chain runs in parts over the whole NAIP mosaic, and the product joins the parts into polygons."
+            side: geobrix
+            icon: function
+            facts: [{ v: "282", l: "NAIP files" }, { v: "2.4 m", l: "change block" }, { v: "6,836", l: "county polygons" }, { v: "z10-16", l: "zoom range" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/transformations/change.py
+            start: "def made_by(cal,"
+            end: "# The outputs of a lease and the steps"
+            inclusive: true
+            lang: python
+          - target: change_aoi_s
+            tab: New ground
+            headline: "Polygons tiled to z16"
+            sentence: "The polygons are cut to vector tiles and written as one PMTiles archive the map reads from the Volume."
+            side: geobrix
+            icon: layers
+            facts: [{ v: "z10-16", l: "zoom range" }, { v: "PMTiles", l: "archive" }, { v: "gzip", l: "tile compression" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/pmtiles-functions
+            file: examples/notebooks/strata/lakeflow/tiles/_change.py
+            start: "CHANGE_TILES_CALL = ("
+            lang: python
+      - id: ras-viewshed
+        kind: map
+        title: What can see the proposed pad
+        label: "Viewshed"
+        seconds: 60
+        explainer: ras-viewshed
+        lease: escarpment
+        layers: [relief, viewshed]
+        answers: [visible_acres]
+        story: [viewshed, viewshed_pad]
+        context: [relief]
+        view: { center: [-103.84, 31.9], zoom: 10.6, fit: { bounds: [-103.95, 31.81, -103.74, 31.99], maxZoom: 11.5 } }
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def viewshed_tiles_call(viewshed_path)", lang: python }
+          - target: viewshed
+            tab: Viewshed
+            headline: "Viewshed from a proposed pad"
+            sentence: "gbx_rst_viewshed marks the ground a structure on the pad can be seen from, and the result is tiled."
+            side: geobrix
+            icon: mountain
+            facts: [{ v: "10 m", l: "structure height" }, { v: "10 km", l: "search radius" }, { v: "10 m", l: "DEM pixel" }, { v: "z8-14", l: "zoom range" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
+            start: "def viewshed_call(dem_path, pad=None)"
+            lang: python
+          - target: visible_acres
+            tab: Visible acres
+            headline: "Acres from the visible pixels"
+            sentence: "gbx_rst_polygonize traces the visible pixels into regions, and their area is measured on an equal-area projection."
+            side: geobrix
+            icon: sigma
+            facts: [{ v: "965,079", l: "visible pixels" }, { v: "128", l: "visible regions" }, { v: "EPSG:5070", l: "area projection" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
+            start: "def viewshed_area_call(viewshed_path)"
+            lang: python
+      - id: ras-pipeline
+        kind: architecture
+        title: From pixels to the map
+        label: "Raster pipeline"
+        seconds: 70
+        explainer: ras-pipeline
+        diagram: raster-pipeline
+        reveals: 3
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def terrain_call(dem_path)", lang: python }
+          - target: land
+            tab: Land
+            headline: "Rasters read as files"
+            sentence: "mint_vrt joins the flight's files into one source, and the raster readers open windows of it."
+            side: geobrix
+            icon: file
+            facts: [{ v: "2", l: "NAIP flights" }, { v: "0.6 m", l: "NAIP pixel" }, { v: "10 m", l: "DEM pixel" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
+            start: "def naip_product_call(files, lease_wkt"
+            lang: python
+          - target: operate
+            tab: Operate
+            headline: "Change, viewshed and contours"
+            sentence: "GeoBrix functions turn the pixels into change blocks, a viewshed, contour lines and bands, and polygons."
+            side: geobrix
+            icon: function
+            facts: [{ v: "2.4 m", l: "change block" }, { v: "10 km", l: "viewshed radius" }, { v: "10 m", l: "contour step" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/transformations/change.py
+            start: "def made_by(cal,"
+            end: "# The outputs of a lease and the steps"
+            inclusive: true
+            lang: python
+          - target: products
+            tab: Products
+            headline: "Delta tables and COG files"
+            sentence: "The results are plain Delta tables and COG files, so every engine reads the same copy."
+            side: databricks
+            icon: table
+            facts: [{ v: "1,554", l: "change polygons" }, { v: "128", l: "viewshed regions" }, { v: "12,679", l: "contour rows" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
+            start: "def dem_product_call(dem_path, lease_wkt)"
+            lang: python
+          - { target: product-change_polygons, tab: "Change polygons", headline: "New ground, one row per patch", sentence: "Ground that turned bare and bright between the 2012 and 2024 flights: one row per patch, with acres.", side: databricks, icon: polygon, facts: [{ v: "1,554", l: "patches" }, { v: "695", l: "pads, 1-5 acres" }, { v: "4,766", l: "acres in all" }], docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions, file: examples/notebooks/strata/lakeflow/transformations/change.py, start: "def changed_expr(cal):", lang: python }
+          - { target: product-change_polygons, file: examples/notebooks/strata/lakeflow/transformations/change.py, start: "PRODUCT_CALL = (", lang: python }
+          - { target: product-viewshed_area, tab: "Viewshed area", headline: "Ground that sees the pad", sentence: "The ground from which a 10 m structure on the pad can be seen, as one row per region.", side: geobrix, icon: slope, facts: [{ v: "128", l: "regions" }, { v: "10 km", l: "radius" }, { v: "10 m", l: "observer height" }], docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions, file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def viewshed_area_call(viewshed_path)", lang: python }
+          - { target: product-contours, tab: "Contours", headline: "Lines of equal height", sentence: "Lines of equal elevation: every 10 m near each lease, every 50 m over the basin.", side: geobrix, icon: mountain, facts: [{ v: "10 m", l: "lease step" }, { v: "50 m", l: "basin step" }, { v: "12,679", l: "line rows" }], docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions, file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def contours_call(dem_path)", lang: python }
+          - { target: product-dem, tab: "DEM COG", headline: "The 10 m elevation grid", sentence: "The 3DEP 10 m tiles, warped by GeoBrix onto one UTM zone 13N grid with bilinear resampling, as a COG.", side: geobrix, icon: image, facts: [{ v: "10 m", l: "pixel" }, { v: "EPSG:26913", l: "UTM zone 13N" }], docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions, file: examples/notebooks/strata/lakeflow/transformations/raster.py, start: "def warp_call(crs, res, resampling, as_float)", lang: python }
+          - target: tiles
+            tab: Tiles
+            headline: "Pyramids cut to PMTiles"
+            sentence: "gbx_rst_xyzpyramid, gbx_rst_terrainpyramid and gbx_st_asmvt_pyramid cut the tiles the map reads."
+            side: geobrix
+            icon: layers
+            facts: [{ v: "719,013", l: "tiles" }, { v: "z8-17", l: "zoom range" }, { v: "PMTiles", l: "archive" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
+            start: "def contours_tiles_call()"
+            lang: python
+          - target: serve
+            tab: Serve
+            headline: "One copy, three engines"
+            sentence: "The warehouse, Lakehouse//RT and Lakebase read the same governed tables, and the app reads the tiles."
+            side: databricks
+            icon: bolt
+            facts: [{ v: "3", l: "engines" }, { v: "1", l: "governed copy" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/serving/serving_task.py
+            start: "def measure(sql, rt, lb, S, c, runs=5)"
+            lang: python
+
+  - id: telemetry
+    title: Telemetry
+    steps:
+      - id: tel-zerobus
+        kind: architecture
+        title: Zerobus straight into Delta
+        label: "Zerobus"
+        seconds: 85
+        explainer: tel-zerobus
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/verify/probes.py, start: "def check_zerobus", lang: python }
+        diagram: zerobus-to-delta
+        reveals: 3
+      - id: tel-replay
+        kind: map
+        title: Start the replay
+        label: "Replay"
+        seconds: 65
+        functions: [st_x, st_y]
+        explainer: tel-replay
+        view: { center: [-103.6, 31.9], zoom: 8 }
+        layers: [watersheds, gauges]
+        answers: [gauge_freshness]
+        story: [gauges]
+        context: [watersheds]
+        drawer:
+          - { file: examples/apps/strata/server/replay/zerobus.ts, start: "strata:snippet zerobus-send", end: "strata:end", lang: typescript }
+      - id: tel-variant
+        kind: panel
+        title: The VARIANT payload
+        label: "VARIANT payload"
+        seconds: 60
+        functions: [variant_get]
+        explainer: tel-variant
+        panel: variant-inspector
+        drawer:
+          - { file: examples/apps/strata/config/queries/payload_sample.sql, start: "strata:snippet payload-paths", end: "strata:end", lang: sql }
+
+  - id: engines
+    title: Engines
+    steps:
+      - id: eng-one-copy
+        kind: architecture
+        title: One copy, three engines
+        label: "One copy"
+        seconds: 85
+        explainer: eng-one-copy
+        diagram: one-copy-three-engines
+        reveals: 3
+      - id: eng-serving
+        kind: architecture
+        title: The serving schema
+        label: "Serving schema"
+        seconds: 70
+        explainer: eng-serving
+        diagram: serving-schema
+        reveals: 3
+        drawer:
+          - { target: schema-archives, tab: "Archives", headline: "Archives on the volume", sentence: "Each tileset is one PMTiles file; the tiles view holds the same tiles as rows.", side: databricks, icon: image, facts: [{ v: "29", l: "archives" }, { v: "2596 MB", l: "largest file" }, { v: "29", l: "tilesets" }], docs: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time, file: examples/apps/strata/content/serving_ddl.sql, start: "snippet [archives]", end: "strata:end", lang: sql }
+          - *cTiles
+          - *cWells
+          - { target: schema-fn-tile, tab: "tile()", headline: "One web tile by address", sentence: "A SQL function returns one tile from the tiles view in plain SQL, so Lakehouse//RT can run it.", side: databricks, icon: function, facts: [{ v: "4", l: "parameters" }, { v: "BINARY", l: "returns" }], docs: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time, file: examples/apps/strata/content/serving_ddl.sql, start: "snippet [function-tile]", end: "strata:end", lang: sql }
+          - *cNear
+          - *cNearCall
+          - *cScreen
+          - *cScreenFn
+          - { target: schema-fn-scale_screened, tab: "scale_screened()", headline: "The scale tier, as a function", sentence: "Returns the top screened cells of an area, ranked by asset classes held, then active wells, then pipeline km.", side: databricks, icon: function, facts: [{ v: "2", l: "parameters" }, { v: "21", l: "result columns" }], docs: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions, file: examples/apps/strata/content/serving_ddl.sql, start: "snippet [function-scale_screened]", end: "strata:end", lang: sql }
+          - { target: schema-wells_sync, tab: "Synced wells", headline: "Wells as WKB, geometry by view", sentence: "A synced table cannot carry GEOMETRY, so a view and an expression index rebuild the PostGIS geometry.", side: databricks, icon: database, facts: [{ v: "8", l: "source columns" }, { v: "gist", l: "expression index" }, { v: "3", l: "synced tables" }], docs: https://docs.databricks.com/aws/en/oltp/projects/extensions, file: examples/apps/strata/content/serving_ddl.sql, start: "snippet [lakebase-wells_sync]", end: "strata:end", lang: sql }
+          - { target: schema-saved_aoi, tab: "Saved areas", headline: "Saved areas are native rows", sentence: "A saved area is one Postgres row with a geometry column and a spatial index; notes point back to it.", side: databricks, icon: polygon, facts: [{ v: "5", l: "columns" }, { v: "1", l: "key column" }, { v: "gist", l: "geometry index" }], docs: https://docs.databricks.com/aws/en/oltp/projects/extensions, file: examples/apps/strata/content/serving_ddl.sql, start: "snippet [lakebase-saved_aoi]", end: "strata:end", lang: sql }
+      - id: eng-app
+        kind: architecture
+        title: How the app serves the map
+        label: "App serving"
+        seconds: 80
+        explainer: eng-app
+        diagram: how-the-app-serves
+        reveals: 4
+        drawer:
+          - { target: app-resources, tab: "Resources", headline: "Five resources, one identity", sentence: "The bundle names the warehouses, the Volume, Lakebase and Genie; each is a grant to the app's service principal.", side: databricks, icon: database, facts: [{ v: "5", l: "app resources" }, { v: "2", l: "SQL warehouses" }, { v: "Genie", l: "as the user" }], docs: https://docs.databricks.com/aws/en/dev-tools/databricks-apps/resources, file: examples/apps/strata/databricks.yml, start: "      resources:", lang: yaml }
+          - { target: volume-read, tab: "Volume range", headline: "A tile is a byte range", sentence: "The browser's reader asks a range of the file; the server reads it from the Volume through the Files API.", side: databricks, icon: file, facts: [{ v: "144 ms", l: "Volume p50", size: "tile" }, { v: "16 KiB", l: "first read" }, { v: "64 MiB", l: "range cache" }, { v: "12", l: "reads at once" }], docs: https://docs.databricks.com/aws/en/volumes/, file: examples/apps/strata/server/routes/pmtilesRange.ts, start: "app.get(\"/api/pmtiles/:file\"", lang: typescript }
+          - { target: volume-read, file: examples/apps/strata/server/tiles/pmtilesVolume.ts, start: "async getBytes(offset: number, length: number, signal?: AbortSignal): Promise<RangeResponse> {", lang: typescript }
+          - { target: archive, tab: "The archive", headline: "GeoBrix wrote the archive", sentence: "gbx_tiles_to_pmtiles writes the tile table as one PMTiles file on the Volume, its tiles in tile-id order.", side: geobrix, icon: layers, facts: [{ v: "129 MB", l: "basin archive" }, { v: "316,340", l: "tiles" }], docs: https://databrickslabs.github.io/geobrix/docs/writers/tile-tables, file: examples/notebooks/strata/lakeflow/tiles/tiles_task.py, start: "def publish(spark, c, table):", lang: python }
+          - { target: tile-route, tab: "Tile route", headline: "One route, four sources", sentence: "The same z/x/y route reads the Volume, the warehouse, RT or Lakebase, and names its source in a header.", side: databricks, icon: bolt, facts: [{ v: "4", l: "tile sources" }, { v: "off", l: "fallback by default" }], docs: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time-applications, file: examples/apps/strata/server/routes/tiles.ts, start: "app.get(\"/api/tiles/:source/:tileset/:z/:x/:y\"", lang: typescript }
+          - { target: batcher, tab: "Batching", headline: "One statement for a view", sentence: "The tiles of one tileset that arrive within 15 ms are one IN read, and tiles in view go first.", side: databricks, icon: table, facts: [{ v: "64", l: "tiles at most" }, { v: "3", l: "priorities" }], docs: https://docs.databricks.com/aws/en/dev-tools/sql-execution-tutorial, file: examples/apps/strata/server/tiles/batcher.ts, start: "getTile(tileset: string, id: bigint, signal: AbortSignal", lang: typescript }
+          - { target: batcher, file: examples/apps/strata/server/tiles/engines.ts, start: "batchRequest(tileset: string, ids: readonly bigint[])", lang: typescript }
+      - id: eng-compare
+        kind: panel
+        title: The same AOI on three engines
+        label: "Engine compare"
+        seconds: 105
+        functions: [st_intersects]
+        explainer: eng-compare
+        panel: engine-compare
+        layout: wide
+        aoi_switch: true
+        drawer:
+          - target: dbsql
+            tab: Report
+            headline: "One query, 22 metrics"
+            sentence: "screen_aoi joins wells, roads, watersheds and gauges with ST functions, rasters from a table."
+            side: databricks
+            icon: report
+            facts: [{ v: "22", l: "metrics" }, { v: "2.0 s", l: "preset-lease report", size: "screening" }, { v: "15 s", l: "drawn-area report", size: "screening" }]
+            docs: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+            file: examples/apps/strata/server/routes/engines.ts
+            start: "strata:snippet screen-sql"
+            end: "strata:end"
+            lang: typescript
+          - target: rt
+            tab: Lookups
+            headline: "Lookups under load"
+            sentence: "One keyed lookup per click through the Statement Execution API, on Lakehouse//RT (Public Preview)."
+            side: databricks
+            icon: bolt
+            facts: [{ v: "85 ms", l: "lookup p50", size: "wells" }, { v: "83 ms", l: "burst p50", size: "wells" }, { v: "1,000", l: "lookups, 0 errors" }]
+            docs: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
+            file: examples/apps/strata/server/routes/engines.ts
+            start: "strata:snippet lookup-sql"
+            end: "strata:end"
+            lang: typescript
+          - target: lakebase
+            tab: Postgres
+            headline: "Save, then ask PostGIS"
+            sentence: "A saved AOI is one Postgres row, and PostGIS counts the wells inside it from a synced table."
+            side: databricks
+            icon: database
+            facts: [{ v: "5 ms", l: "PostGIS count", size: "wells" }, { v: "3", l: "synced tables" }, { v: "3.5", l: "PostGIS version" }]
+            docs: https://docs.databricks.com/aws/en/oltp/projects/extensions
+            file: examples/apps/strata/server/routes/lakebase.ts
+            start: "strata:snippet save-aoi"
+            end: "strata:end"
+            lang: typescript
+          - { target: lakebase, file: examples/apps/strata/server/routes/lakebase.ts, start: "strata:snippet postgis-count", end: "strata:end", lang: typescript }
+      - id: eng-tiles
+        kind: map
+        title: The map served by an engine
+        label: "Engine tiles"
+        seconds: 65
+        functions: [gbx_tiles_write, gbx_tiles_to_pmtiles]
+        explainer: eng-tiles
+        aoi_switch: true
+        view: { center: [-103.84, 32], zoom: 12 }
+        layers: [surface, wells]
+        story: [wells]
+        context: [surface]
+      - id: eng-screening
+        kind: map
+        title: The whole basin, screened
+        label: "Screening"
+        seconds: 75
+        explainer: eng-screening
+        view: { center: [-103.7, 31.75], zoom: 6.7 }
+        layers: [screening, pipelines, wells]
+        answers: [best_cells, cells_screened]
+        story: [screening]
+        drawer:
+          - target: screening
+            tab: Screening
+            headline: "Every cell, one statement"
+            sentence: "One statement joins nine tables to the grid by arithmetic and ST functions, and counts what each cell holds."
+            side: databricks
+            icon: layers
+            facts: [{ v: "3,485", l: "cells screened" }, { v: "9", l: "input tables" }, { v: "0.04 deg", l: "cell size" }, { v: "8", l: "classes of asset" }]
+            docs: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+            file: examples/notebooks/strata/lakeflow/serving/scale_screening.sql
+            start: "-- points: binned by arithmetic"
+            end: "scored AS ("
+            inclusive: true
+            lang: sql
+          - target: scale_screened
+            tab: Best cells
+            headline: "A table function ranks the cells"
+            sentence: "scale_screened(aoi, n) ranks by classes present, then active wells, then pipeline km; the list shows the first two."
+            side: databricks
+            icon: table
+            facts: [{ v: "10", l: "cells listed" }, { v: "246", l: "cells in AOI-S" }, { v: "3", l: "ranking keys" }, { v: "8", l: "classes in each" }]
+            docs: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-ddl-create-sql-function
+            file: examples/notebooks/strata/lakeflow/serving/scale_screening.py
+            start: "def function_sql(fq):"
+            lang: python
+          - target: reads
+            tab: Three reads
+            headline: "One cell, three engines"
+            sentence: "The warehouse and RT read the Delta table; Lakebase reads its synced copy by key."
+            side: databricks
+            icon: bolt
+            facts: [{ v: "3", l: "engines" }, { v: "1", l: "cell read" }, { v: "cell_id", l: "key" }]
+            docs: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
+            file: examples/apps/strata/server/routes/screening.ts
+            start: "strata:snippet screening-sql"
+            end: "strata:end"
+            lang: typescript
+          - { target: reads, file: examples/apps/strata/server/routes/screening.ts, start: "strata:snippet screening-lakebase", end: "strata:end", lang: typescript }
+
+  - id: agent
+    title: Agent
+    steps:
+      - id: agent-genie
+        kind: map
+        title: Ask across every asset class
+        label: "Genie"
+        seconds: 105
+        functions: [st_intersects, gbx_rst_fromfile, gbx_rst_samplepoints]
+        explainer: agent-genie
+        # The Genie Agent opens here over the basin (on every other map step it waits minimized). Its answer is the point of the step, over a neutral picture of the
+        # basin: its relief (quiet), the two leases, the wells and the pipelines (both dimmed: a hexagon count of the basin is the whole picture at this zoom, and the full-strength wells and
+        # pipelines hide the relief and the answer). No layer is chosen for a question: the Agent turns on what a question names when it is
+        # asked and what its answer carries when it comes (the counties for Q12, say), and + Layers adds any other. The view is the change-at-scale step's.
+        view: { center: [-103.4, 31.65], zoom: 9, fit: { bounds: [-104.05, 31.25, -102.75, 32.05], maxZoom: 9.6 } }
+        layers: [relief_basin, leases, wells_dim, pipelines_dim, answer]
+        story: [answer]
+        context: [relief_basin, leases, wells_dim, pipelines_dim]
+        quiet: [relief_basin]
+        # What Q1 turns on (the gauges, the slope and the new ground) and the close view its 2 km circle round the lowest falling gauge fits: a recorded run holds their tiles there.
+        asks_for: [gauges, slope, change]
+        zoom_in: { center: [-103.006, 31.367], zoom: 13.9 }
+      - id: agent-wiring
+        kind: architecture
+        title: Wire in any agent
+        label: "Agents and tools"
+        seconds: 70
+        explainer: agent-wiring
+        diagram: agent-wiring
+        reveals: 3
+        drawer:
+          - target: genie-agent
+            tab: Genie Agent
+            headline: "The Agent is one plugin"
+            sentence: "The app server reaches the Genie Agent through one AppKit plugin, so the dock never holds a workspace token."
+            side: databricks
+            icon: chat
+            facts: [{ v: "1", l: "AppKit plugin" }, { v: "SSE", l: "answer stream" }, { v: "1", l: "Genie space" }]
+            docs: https://docs.databricks.com/genie-agents/conversation-api
+            file: examples/apps/strata/server/index.ts
+            start: "genie({ spaces: { default: GENIE_SPACE_ID }, timeout: GENIE_TIMEOUT_MS })"
+            lang: typescript
+          - target: gbx-raster
+            tab: Raster functions
+            headline: "Raster reads inside a function"
+            sentence: "aoi_raster_stats is a UC function over GeoBrix raster functions, so the Agent reads pixels in SQL."
+            side: geobrix
+            icon: function
+            facts: [{ v: "5", l: "gbx_rst functions" }, { v: "SQL", l: "warehouse runs it" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql
+            start: "slope_tile AS ("
+            end: "cover_tile AS ("
+            inclusive: true
+            lang: sql
+          - target: mcp-managed
+            tab: Managed MCP
+            headline: "Managed MCP servers"
+            sentence: "Databricks hosts Genie One and Databricks SQL as MCP servers, so any MCP client can reach these governed tables."
+            side: databricks
+            icon: engines
+            facts: [{ v: "Genie One", l: "questions" }, { v: "SQL", l: "queries" }, { v: "checked", l: "SQL server" }]
+            docs: https://docs.databricks.com/agents/mcp-tools/index
+            file: examples/notebooks/strata/lakeflow/verify/probes.py
+            start: "def check_mcp(w, spark, cfg):"
+            lang: python
+          - target: mcp-custom
+            tab: Custom MCP
+            headline: "Strata routes as map tools"
+            sentence: "A custom MCP server on Databricks Apps would offer a route, such as one cell's screening, as a tool."
+            side: databricks
+            icon: bolt
+            facts: [{ v: "Apps", l: "hosts the server" }, { v: "route", l: "becomes a tool" }]
+            docs: https://docs.databricks.com/agents/mcp-tools/index
+            file: examples/apps/strata/server/routes/screening.ts
+            start: "strata:snippet screening-sql"
+            end: "strata:end"
+            lang: typescript
+          - target: agent-orchestrator
+            tab: Your own agent
+            headline: "One agent over several"
+            sentence: "Your own agent would call the Genie Agent as one tool beside others, such as a document assistant over contracts."
+            side: databricks
+            icon: chat
+            facts: [{ v: "1", l: "call per question" }, { v: "SQL", l: "stays visible" }]
+            docs: https://docs.databricks.com/genie-agents/conversation-api
+            file: examples/apps/strata/client/src/queries/genie.ts
+            start: "export async function askGenie"
+            lang: typescript
+          - target: mcp-external
+            tab: External MCP
+            headline: "A hand-off to another tool"
+            sentence: "An external MCP server, added once and shared with your team, would carry a result to a chat tool."
+            side: databricks
+            icon: layers
+            facts: [{ v: "1", l: "server added" }, { v: "UC", l: "permissions apply" }]
+            docs: https://docs.databricks.com/agents/mcp-tools/index
+            file: examples/apps/strata/client/src/agent/genieDockStore.ts
+            start: "async ask(text: string, o: DockAskOptions): Promise<void>"
+            lang: typescript
+          - target: gateway-models
+            tab: Gateway models
+            headline: "Guardrails on the model"
+            sentence: "Unity Gateway would route the model behind your agent and check its requests and responses with guardrails."
+            side: databricks
+            icon: sigma
+            facts: [{ v: "routing", l: "by cost" }, { v: "guardrails", l: "on requests" }]
+            docs: https://docs.databricks.com/unity-gateway/index
+            file: examples/notebooks/strata/lakeflow/genie/_space.py
+            start: "def instructions(s, screening=False, statewide=False, gauges=False):"
+            lang: python

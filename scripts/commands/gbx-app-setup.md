@@ -1,8 +1,8 @@
 # gbx:app:setup
 
-One-time, idempotent setup for the pieces of the Genie Map app the DAB bundle
+One-time, idempotent setup for the pieces of an app from `examples/apps` (default `strata`) that the DAB bundle
 cannot declare. It grants the app's service principal access to the gold
-catalog/schema and checks that the required Unity Catalog secrets exist.
+catalog/schema.
 
 Run **after** `gbx:app:deploy` has created the app.
 
@@ -15,10 +15,11 @@ bash scripts/commands/gbx-app-setup.sh [OPTIONS]
 ## Options
 
 - `--profile <p>` — CLI profile of the app's workspace (required)
-- `--app <name>` — app name (default `genie-map`)
+- `--app <name>` — app folder under `examples/apps` (default `strata`). A name that is not a folder is read as `--name`.
+- `--name <name>` — the deployed app name (default: the folder name, with `-` for `_`)
 - `--warehouse <id>` — SQL warehouse id (default: `DATABRICKS_WAREHOUSE_ID` in `databricks.env`)
 - `--catalog <c>` — gold catalog (default: `VITE_GOLD_CATALOG` in `databricks.env`)
-- `--schema <s>` — gold schema (default: `VITE_GOLD_SCHEMA` in `databricks.env`, else `vapor_eyes_lf`)
+- `--schema <s>` — gold schema (default: `VITE_GOLD_SCHEMA` in `databricks.env`, else the folder name)
 - `--help` — show help and exit
 
 ## Example
@@ -29,8 +30,5 @@ bash scripts/commands/gbx-app-setup.sh --profile <profile>
 
 ## What it does / doesn't
 
-Automates: the app-SP UC grants (`USE CATALOG` / `USE SCHEMA` / `SELECT`) and a
-secret-existence check. Does **not** automate: creating the UC secret values,
-the pipeline run, or the Genie-Space instructions/example SQL (written by
-`gbx:app:seed-genie`, which `gbx:app:deploy` runs after each deploy). Full sequence in
-`examples/apps/genie_map/docs/SETUP.md`.
+Automates: the app-SP UC grants (`USE CATALOG` / `USE SCHEMA` / `SELECT`). Does **not** automate creating
+the pipeline run or any Unity Catalog secret.

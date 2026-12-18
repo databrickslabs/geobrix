@@ -18,6 +18,8 @@ Prerequisites (operator):
 
 - `--cluster-id <id>`: the target cluster. Sets the same env var as `CLUSTER_ID` in the env file, and overrides it.
 - `--purpose "<one line>"`: **required** for a launch on compute (`--explain-only` may leave it out): what the run tests and why. It heads the runner notebook as one short markdown cell. The cell says what is tested and why, and the expected output. It gives the expected time: the median wall of prior comparable runs from the results table, or `no prior run`. It also lists the monitoring: caps, heartbeat path, watchdog ceiling and the cancel command. The run name carries the purpose and the git sha, so the Jobs list says what each run is. A purpose over 80 characters is cut at a word with an ellipsis. The task description keeps the whole purpose. The smoke notebook gets its own header. Without it the launcher exits 2 with the fix.
+- `--dry-run`: checks the arguments, prints the run id, compute, levels set, forms and scales the launch would use, and stops. It makes no workspace call, leases no cluster, uploads nothing and submits nothing.
+- `--explain-only`: not a dry run. It submits a notebook that prints each spark-path function's plan on the compute, times nothing and skips the smoke stage. Use `--dry-run` to see a launch without submitting it.
 - `--mode isolate|explore` (default `isolate`), `--concurrent <n>`, `--part <name>`: how the run is set up, written on every levels row (`run_mode`, `concurrent`, `cluster_id`, `part`). `isolate` is timing-grade: one run on its compute (a pool lease and a job cluster both guarantee it). `explore` is for finding what is slow. Parts may share a cluster, and `--concurrent` says how many run at once (it needs `--mode explore`). Its rows are never compared with isolated ones: `bench:compare` refuses a comparison that mixes modes (exit 2). `--split-by fn` sets `--part` to the function.
 - `--pool <name>`: lease an idle cluster of the pool (`gbx:bench:pool up --name <name>`) instead of making one. There is no cluster start, only one run per cluster at a time, and the smoke and the main run share the cluster. A terminated pool cluster is started; the run's jars are made the cluster's (reinstall and restart on a change). Exclusive with `--new-cluster`, `--serverless` and `--existing-cluster-id`. `--pool-wait-min <n>` (default 30) is how long to wait for a free cluster. See `gbx-bench-pool.md`.
 - `--existing-cluster-id <id>`: attach the run to a warm all-purpose cluster. This skips the 4-8 min job-cluster startup. The Python launcher receives it. It is the same as `CLUSTER_ID` in the env file.
@@ -106,12 +108,18 @@ Each `--benchmark-*` flag adds a leg. Each `--*-only` flag runs only that leg, w
 
 See [`--levels` details](#levels-details) for the metrics.
 
-- `--levels <set>`: add the levels leg for one set of functions. A set is `S`, `G`, `A`, `H`, `SE`, `IO`, `DEM` or a function family of the manifest (`raster-accessor`, `grid-scalar`, `cell-aggregate`, ...). A family set times one or two of its functions at every level it has, beside a floor.
+- `--levels <set>`: add the levels leg for one set of functions. A set is `S`, `G`, `A`, `H`, `SE`, `IO`, `DEM`, `JV`, `NK`, `NB` or a function family of the manifest (`raster-accessor`, `grid-scalar`, `cell-aggregate`, ...). A family set times one or two of its functions at every level it has, beside a floor.
   - `S`: session functions. `G`: generators. `A`: aggregates. `H`: DataFrame helpers.
   - `SE`: the GDAL spec engine's rows (slope, transformcrs, mapalgebra against today's implementations).
   - `DEM`: TRI against its light forms, beside a floor. The warps, `fillnodata`, `summary` and `proximity` have light forms only. Name a function's forms with `--levels-forms gbx_rst_tri:engine-c0@mem,...`. Its probe forms (`gbx_rst_width:nulls-accessors@mat`, `gbx_rst_fromcontent:nulls@mem`) run only when `--levels-forms` names them.
   - `IO`: the raster read and decode forms (its own ladder: 1x, 4x and 10x).
   - `JV`: every function whose JVM level is not yet measured. It times the JVM form (`l1@<tag>`), each light variant and a floor, over one input per function, with a value fingerprint and a NULL report. Pick functions with `--levels-forms <fn>:<variant>,...` (see `bench/levels_jvm.py`).
+  - `NB`: the cost of native mode at the boundary. Per family function it has these forms:
+    - `wkb`, `native` and `wkb-bridge` (wkb mode with `st_asewkb` and `st_geomfromewkb` around it), each again in reverse order (`-rev`);
+    - `native-ab`, which alternates the three inside one run. Give it `--spark-warmup 0 --spark-measured 1`; its medians are the row's fingerprint;
+    - a `floor` pair, for a function with a geometry argument;
+    - one GeoParquet to Delta pipeline in each mode (`wkb-pipeline`, `native-pipeline`, `native-pipeline-ab`). The pipeline input is written once under the corpus folder from the table in `GBX_NB_POLYGONS`. Compare with `gbx:bench:native-storage`, which times the storage side.
+  - `NK`: the SQL kernel (L0) of `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_makevalid` and `gbx_h3_cell_bbox` against their Python level (L3), in a native-geometry session. Each function has an `l3` and an `l0` form of the same SQL over the same input (`native-l0`, `native-l3`; the cell box has `native-centroid-l0` and so on). An L0 form needs a session that can create SQL functions. Its own probe decides; the row's note gives the probe's error when it cannot. An `l1` form (the JVM form, 16 scalars) needs the JAR, so it runs on dedicated compute only. Pick one with `--levels-forms gbx_st_crs:native-l0,gbx_st_crs:native-l3`.
   - The leg times every form of the set at each execution level the compute offers, and at each scale. The default scales are 1x, 4x and 16x the base row count; a set with its own ladder uses that. It writes one row per form and scale in the same results table.
   - The levels are L1 (Catalyst expression), L2 (Java UDF), L3 (light) and L4 (Unity Catalog function).
 - `--levels-only`: run just this leg, without the heavy tests JAR.
@@ -185,6 +193,7 @@ See [Hardening](#hardening) for what each stage does.
 - `--smoke-timeout-min <n>`: the time limit of the smoke run. Default: 15.
 - `--smoke-allow-errors`: a form's error row at the smoke does not stop the real run.
 - `--skip-preflight`: skip the local preflight (logged).
+- `--local-wheel <file>`: the local build the preflight compares the staged wheel with. Default: the wheel of that name under `dist/env<N>/` of the source tree. Use it for a wheel built in another tree, such as one side of an A/B of two builds. Stage that wheel to its own folder and name it with `GBX_BUNDLE_WHEEL_VOLUME_PATH`; `--jar-path` names its JAR.
 - `--timeout-min <n>`: the time limit of the real run. Default: 360.
 - `--form-cap-min <n>`: the watchdog cancels the run when one form runs longer. Default: 15 (smoke: 5).
 - `--form-cap-max-min <n>`: the ceiling on a form's cap after the scale multiply. Default: 60.

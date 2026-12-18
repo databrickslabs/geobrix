@@ -1,6 +1,6 @@
 """Exploratory COG file-preparation core (Spark-free).
 
-Wraps the streaming ``cog_convert_file`` with output-naming, optional NetCDF
+Wraps ``cog_write`` (the streaming ``cog_convert_file``, then a check and a whole-file publish) with output-naming, optional NetCDF
 subdataset URIs, skip-if-exists idempotency, and per-call error isolation.
 Callable directly from the driver (front-door B) and from a scalar UDF
 (front-door A, defined in the throwaway experiment notebook). NON-WIRED: not
@@ -10,7 +10,6 @@ registered as a gbx_* function.
 from __future__ import annotations
 
 import os
-import shutil
 import time
 from typing import Dict, List, Optional, Tuple
 
@@ -19,7 +18,7 @@ from databricks.labs.gbx.ds.file_gbx import _is_fuse_path  # noqa: F401
 from databricks.labs.gbx.ds.file_gbx import _probe_direct_open  # noqa: F401
 from databricks.labs.gbx.ds.file_gbx import _stage_local_if_needed
 from databricks.labs.gbx.pyrx.core.budget import peak_rss_mib
-from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_file, remove_staged
+from databricks.labs.gbx.pyrx.core.local_temp import remove_staged
 
 
 def cog_output_name(source_basename: str) -> str:
@@ -103,7 +102,7 @@ def prepare_cog(
     "deflate" | "lzw" | "none". Deprecated alias: ``compression``. When both
     are set, ``compress`` wins.
     """
-    from databricks.labs.gbx.pyrx.core.analysis import cog_convert_file
+    from databricks.labs.gbx.pyrx.core.analysis import cog_write
 
     effective_compression = _resolve_cog_compression(compress, compression)
 
@@ -117,22 +116,20 @@ def prepare_cog(
     src = _subdataset_uri(path, subdataset)
     try:
         os.makedirs(out_dir, exist_ok=True)
-        tmp = new_local_temp_file(suffix=".cog")
-        try:
-            cog_convert_file(
-                src,
-                tmp,
-                compression=effective_compression,
-                blocksize=blocksize,
-                overview_resampling=resampling,
-                bigtiff=bigtiff,
-                compress_level=compress_level,
-                predictor=predictor,
-            )
-            shutil.copyfile(tmp, out_path)  # bytes-only → FUSE-safe
-        finally:
-            if os.path.exists(tmp):
-                os.remove(tmp)
+        # cog_write: a small source in memory, a larger one by name (the driver may not hold it on the local disk
+        # twice); the COG is validated, then copied whole to out_path
+        cog_write(
+            out_path,
+            src_path=src,
+            compression=effective_compression,
+            blocksize=blocksize,
+            overview_resampling=resampling,
+            bigtiff=bigtiff,
+            compress_level=compress_level,
+            predictor=predictor,
+            ext="cog",
+            stage_local=False,
+        )
         return out_path, "ok"
     except Exception as exc:  # noqa: BLE001 — per-row isolation is the contract
         return None, f"error:{type(exc).__name__}: {exc}"[:300]

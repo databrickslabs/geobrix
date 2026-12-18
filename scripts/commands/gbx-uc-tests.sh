@@ -1,5 +1,8 @@
 #!/bin/bash
 # gbx:uc:tests - Run the Unity Catalog tests on Databricks (smoke, core or full), as a gated run or against an existing install
+# Edit-safe: bash reads a script as it runs, so an edit during a run shifts what it reads next and can start the
+# launcher twice. The body is one block that bash parses whole first; it ends in exit and nothing follows it.
+{
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
@@ -67,7 +70,7 @@ Options:
   --drop-parts SHA12      Drop the schema and the folders kept by an unfinished parted run of commit SHA12
   --keep                  Keep the schema and the Volume folder (gated run)
   --install-into SCHEMA   Install into SCHEMA and keep it, for demos: stage the dist/env6 wheel (any clean build)
-                          and its JAR into <volroot>/uc-install/SCHEMA/, install with procedures, probe the build.
+                          and its JAR into <volroot>/uc-install/SCHEMA/<wheel version>/, install with procedures, probe the build.
                           No warehouse step, no cleanup, no evidence. Then run gbx:examples:uc-sql on SCHEMA
   --install-timeout-min N Time limit of the install job (default 90)
   --dry-run               Print the plan and counts; no build, no workspace call
@@ -88,6 +91,9 @@ Behaviour:
   which must be running (gbx:docker:start).
   Exit code: 0 when the result is pass, 1 on fail or refusal, 2 for bad options.
   Known failures: scripts/ci/uc_integration_known_failures.txt (empty).
+  The evidence records the warehouse's Databricks SQL version (dbsql_version). The slice holds a canary row,
+  uc_fromfile_external_file_canary: a UC function that reads an external FILE. It expects the refusal
+  FILE_ACCESS_IN_CATALOG_OBJECT, which Databricks SQL 2026.49 and later raise, so it fails on an older warehouse.
 
 Examples:
   bash scripts/commands/gbx-uc-tests.sh --profile fevm-geospatial
@@ -126,3 +132,5 @@ gbx_export_cluster_config && CONFIG="$GBX_CLUSTER_CONFIG_ENV"
 gbx_python_with_sdk || exit 1
 "${GBX_SDK_PYTHON[@]}" examples/tests/uc_integration.py "${ARGS[@]}"
 exit $?
+exit $?
+}

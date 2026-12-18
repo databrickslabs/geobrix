@@ -1,0 +1,344 @@
+[
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-1335830",
+  "asset_status": "Permitted",
+  "distance_m": 0,
+  "lon": -103.84402827805168,
+  "lat": 31.797458545493033
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-729636",
+  "asset_status": "Dry Hole",
+  "distance_m": 0,
+  "lon": -103.8350502259113,
+  "lat": 31.80975560079487
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-729640",
+  "asset_status": "Active",
+  "distance_m": 0,
+  "lon": -103.83609578556111,
+  "lat": 31.807076257341066
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-729643",
+  "asset_status": "Dry Hole",
+  "distance_m": 0,
+  "lon": -103.84690996140245,
+  "lat": 31.801781052741312
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-729644",
+  "asset_status": "Dry Hole",
+  "distance_m": 0,
+  "lon": -103.85109607665888,
+  "lat": 31.80158870792835
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-729647",
+  "asset_status": "Plugged",
+  "distance_m": 0,
+  "lon": -103.84231409303086,
+  "lat": 31.798074290917263
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-729651",
+  "asset_status": "Active",
+  "distance_m": 0,
+  "lon": -103.84268403775489,
+  "lat": 31.795911559310937
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-729654",
+  "asset_status": "Cancelled",
+  "distance_m": 0,
+  "lon": -103.83904095156645,
+  "lat": 31.795598311390396
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-729657",
+  "asset_status": "Dry Hole",
+  "distance_m": 0,
+  "lon": -103.83931327061184,
+  "lat": 31.794952704828916
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-729648",
+  "asset_status": "Dry Hole",
+  "distance_m": 44.4,
+  "lon": -103.85617555034794,
+  "lat": 31.797504277232957
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-729652",
+  "asset_status": "Cancelled",
+  "distance_m": 79.9,
+  "lon": -103.85904856666524,
+  "lat": 31.795581165614315
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-729637",
+  "asset_status": "Dry Hole",
+  "distance_m": 135.5,
+  "lon": -103.84238819994962,
+  "lat": 31.809139917004966
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-1328989",
+  "asset_status": "Active",
+  "distance_m": 146.4,
+  "lon": -103.85868794735818,
+  "lat": 31.79649915039838
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-1331545",
+  "asset_status": "Active",
+  "distance_m": 236.9,
+  "lon": -103.84146749737178,
+  "lat": 31.810257330609147
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-1331201",
+  "asset_status": "Active",
+  "distance_m": 309.3,
+  "lon": -103.84364182193656,
+  "lat": 31.810298569224916
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-729631",
+  "asset_status": "Plugged",
+  "distance_m": 324.6,
+  "lon": -103.83930519872902,
+  "lat": 31.811550139816536
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-729641",
+  "asset_status": "Dry Hole",
+  "distance_m": 343.7,
+  "lon": -103.84740008834551,
+  "lat": 31.806001753747523
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-729626",
+  "asset_status": "Plugged",
+  "distance_m": 442.7,
+  "lon": -103.83722309739915,
+  "lat": 31.813843828890665
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-1419895",
+  "asset_status": "Active",
+  "distance_m": 458.9,
+  "lon": -103.8662924511632,
+  "lat": 31.795698043642272
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-1328693",
+  "asset_status": "Active",
+  "distance_m": 460,
+  "lon": -103.84639092476736,
+  "lat": 31.810259030631972
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-729628",
+  "asset_status": "Dry Hole",
+  "distance_m": 523.3,
+  "lon": -103.84227009876565,
+  "lat": 31.81280590732169
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-729659",
+  "asset_status": "Dry Hole",
+  "distance_m": 541.9,
+  "lon": -103.82967228290777,
+  "lat": 31.794612064138537
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-1762382",
+  "asset_status": "Active",
+  "distance_m": 560.4,
+  "lon": -103.86084198599954,
+  "lat": 31.801948539200502
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-729664",
+  "asset_status": "Dry Hole",
+  "distance_m": 623.5,
+  "lon": -103.85234016652264,
+  "lat": 31.783320563002615
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-1419894",
+  "asset_status": "Active",
+  "distance_m": 633,
+  "lon": -103.86826452317644,
+  "lat": 31.795884233406408
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-729635",
+  "asset_status": "Active",
+  "distance_m": 653.1,
+  "lon": -103.8221629515018,
+  "lat": 31.810262342460263
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-729622",
+  "asset_status": "Plugged",
+  "distance_m": 659,
+  "lon": -103.83713054918623,
+  "lat": 31.8159731280897
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-729665",
+  "asset_status": "Dry Hole",
+  "distance_m": 738.1,
+  "lon": -103.8381525491737,
+  "lat": 31.78316788180227
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-729666",
+  "asset_status": "Permitted",
+  "distance_m": 741.3,
+  "lon": -103.84277453344416,
+  "lat": 31.78245265715999
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-729668",
+  "asset_status": "Active",
+  "distance_m": 809.5,
+  "lon": -103.85471593451076,
+  "lat": 31.781297521353604
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-1319794",
+  "asset_status": "Active",
+  "distance_m": 826,
+  "lon": -103.82023154241665,
+  "lat": 31.81036518438202
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-1419842",
+  "asset_status": "Active",
+  "distance_m": 884.1,
+  "lon": -103.87121441894224,
+  "lat": 31.79556157364666
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-1762380",
+  "asset_status": "Active",
+  "distance_m": 892.3,
+  "lon": -103.8682749538144,
+  "lat": 31.799753621717567
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-1335850",
+  "asset_status": "Permitted",
+  "distance_m": 897.6,
+  "lon": -103.85311454998498,
+  "lat": 31.780603933124663
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-1341577",
+  "asset_status": "Active",
+  "distance_m": 925.5,
+  "lon": -103.82120535018787,
+  "lat": 31.799980550327664
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-1783939",
+  "asset_status": "Active",
+  "distance_m": 979.3,
+  "lon": -103.84236103109549,
+  "lat": 31.816930007526977
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-729653",
+  "asset_status": "Active",
+  "distance_m": 982.2,
+  "lon": -103.82445128913612,
+  "lat": 31.796332721274403
+ },
+ {
+  "emit_id": "1438381489_CH4_PlumeComplex-4715",
+  "asset_kind": "well",
+  "asset_id": "TX-729632",
+  "asset_status": "Active",
+  "distance_m": 985.7,
+  "lon": -103.85629486774471,
+  "lat": 31.810296162594458
+ }
+]

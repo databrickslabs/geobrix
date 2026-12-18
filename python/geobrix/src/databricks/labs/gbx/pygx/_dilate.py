@@ -140,7 +140,10 @@ def _boundary_cells(rings, point_to_cell_fn, cell_step):
     for ring in rings:
         coords = list(ring.coords)
         for i in range(len(coords) - 1):
-            (x0, y0), (x1, y1) = coords[i], coords[i + 1]
+            (x0, y0), (x1, y1) = (
+                coords[i][:2],
+                coords[i + 1][:2],
+            )  # a Z or M vertex has more than two values
             seg = LineString([(x0, y0), (x1, y1)])
             n = max(1, int(seg.length / cell_step) + 1)
             for j in range(n + 1):

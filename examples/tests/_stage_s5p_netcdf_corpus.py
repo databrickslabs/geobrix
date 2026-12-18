@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stage the existing S5P granules into a {CORPUS}/netcdf dir the reader-bench reads.
 
-The vapor-eyes lakeflow pipeline already landed 409 real Sentinel-5P L2 CH4 granules
+A Volume already holds 409 real Sentinel-5P L2 CH4 granules
 (~18 GB, anonymous Planetary Computer download, no token) at SRC. The NetCDF reader-bench
 cell reads `{CORPUS}/netcdf`. Rather than re-download, copy the granules server-side (fast,
 intra-Volume) into DEST so `GBX_BENCH_CORPUS`=<parent of DEST/netcdf> resolves. Optionally

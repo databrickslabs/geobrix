@@ -1,0 +1,749 @@
+{
+  "catalog": "geospatial_catalog",
+  "gate_version": 3,
+  "generated": "2026-12-06",
+  "q1": {
+    "method": "direct SQL over the coverage view: the rows of Hutchinson County",
+    "rows": [
+      {
+        "assets": 2,
+        "best_resolution_m": 30.92,
+        "first_date": null,
+        "last_date": null,
+        "product": "dem",
+        "tier": "standard"
+      },
+      {
+        "assets": 2,
+        "best_resolution_m": 9.28,
+        "first_date": "2021-01-01",
+        "last_date": "2021-01-01",
+        "product": "land_cover",
+        "tier": "standard"
+      },
+      {
+        "assets": 1,
+        "best_resolution_m": 92.77,
+        "first_date": "2020-01-01",
+        "last_date": "2020-01-01",
+        "product": "population",
+        "tier": "enhanced"
+      },
+      {
+        "assets": 6,
+        "best_resolution_m": 10.0,
+        "first_date": "2024-01-27",
+        "last_date": "2024-03-12",
+        "product": "s2_l2a",
+        "tier": "enhanced"
+      },
+      {
+        "assets": 24,
+        "best_resolution_m": 20.0,
+        "first_date": "2024-01-10",
+        "last_date": "2024-12-07",
+        "product": "s2_l2a",
+        "tier": "standard"
+      }
+    ],
+    "run_date": "2026-12-06"
+  },
+  "q2": {
+    "assets": [
+      "s2enh_high_plains_13SGS_20230505",
+      "s2enh_high_plains_13SGS_20230614",
+      "s2enh_high_plains_13SGS_20230719",
+      "s2enh_high_plains_13SGS_20230813",
+      "s2enh_high_plains_13SGS_20230927",
+      "s2enh_high_plains_13SGS_20240514",
+      "s2enh_high_plains_13SGS_20240613",
+      "s2enh_high_plains_13SGS_20240728",
+      "s2enh_high_plains_13SGS_20240807",
+      "s2enh_high_plains_13SGS_20240911",
+      "s2enh_high_plains_13SGT_20230505",
+      "s2enh_high_plains_13SGT_20230614",
+      "s2enh_high_plains_13SGT_20230719",
+      "s2enh_high_plains_13SGT_20230813",
+      "s2enh_high_plains_13SGT_20230927",
+      "s2enh_high_plains_13SGT_20240514",
+      "s2enh_high_plains_13SGT_20240603",
+      "s2enh_high_plains_13SGT_20240728",
+      "s2enh_high_plains_13SGT_20240822",
+      "s2enh_high_plains_13SGT_20240926",
+      "s2enh_high_plains_14SKB_20230512",
+      "s2enh_high_plains_14SKB_20230626",
+      "s2enh_high_plains_14SKB_20230731",
+      "s2enh_high_plains_14SKB_20230805",
+      "s2enh_high_plains_14SKB_20230919",
+      "s2enh_high_plains_14SKB_20240506",
+      "s2enh_high_plains_14SKB_20240630",
+      "s2enh_high_plains_14SKB_20240715",
+      "s2enh_high_plains_14SKB_20240819",
+      "s2enh_high_plains_14SKB_20240908",
+      "worldcover_N33W102",
+      "worldcover_N33W105"
+    ],
+    "change": 0.0216,
+    "method": "rasterio and numpy: for each Enhanced Sentinel-2 scene of May to September 2023 and 2024 that meets Lubbock County, NDVI = (B08 - B04) / (B08 + B04) on the 80 m overview inside the county; the scene's mean is over the pixels whose ESA WorldCover class is 40 (cropland) under the pixel centre, the land cover read at the overview an 0.0008 degree request picks (as the agent's example reads it; overviews are average-resampled, so only blocks of pure cropland count) and sampled by nearest neighbour; a season is the mean of its scene means",
+    "native_land_cover": {
+      "change": 0.0217,
+      "ndvi_2023": 0.255,
+      "ndvi_2024": 0.2767,
+      "note": "cross-check: the same with the land cover at its full 10 m resolution (not gated)"
+    },
+    "ndvi_2023": 0.2548,
+    "ndvi_2024": 0.2764,
+    "run_date": "2026-12-06",
+    "scene_means": [
+      {
+        "asset_id": "s2enh_high_plains_13SGS_20230505",
+        "cropland_pixels": 4092,
+        "mean": 0.1905,
+        "native_cropland_pixels": 4080,
+        "native_mean": 0.1906
+      },
+      {
+        "asset_id": "s2enh_high_plains_13SGS_20230614",
+        "cropland_pixels": 4092,
+        "mean": 0.1845,
+        "native_cropland_pixels": 4080,
+        "native_mean": 0.1846
+      },
+      {
+        "asset_id": "s2enh_high_plains_13SGS_20230719",
+        "cropland_pixels": 4092,
+        "mean": 0.2569,
+        "native_cropland_pixels": 4080,
+        "native_mean": 0.2565
+      },
+      {
+        "asset_id": "s2enh_high_plains_13SGS_20230813",
+        "cropland_pixels": 4092,
+        "mean": 0.288,
+        "native_cropland_pixels": 4080,
+        "native_mean": 0.2876
+      },
+      {
+        "asset_id": "s2enh_high_plains_13SGS_20230927",
+        "cropland_pixels": 4092,
+        "mean": 0.3206,
+        "native_cropland_pixels": 4080,
+        "native_mean": 0.3202
+      },
+      {
+        "asset_id": "s2enh_high_plains_13SGS_20240514",
+        "cropland_pixels": 4092,
+        "mean": 0.1738,
+        "native_cropland_pixels": 4080,
+        "native_mean": 0.1737
+      },
+      {
+        "asset_id": "s2enh_high_plains_13SGS_20240613",
+        "cropland_pixels": 4092,
+        "mean": 0.1627,
+        "native_cropland_pixels": 4080,
+        "native_mean": 0.1627
+      },
+      {
+        "asset_id": "s2enh_high_plains_13SGS_20240728",
+        "cropland_pixels": 4092,
+        "mean": 0.3401,
+        "native_cropland_pixels": 4080,
+        "native_mean": 0.3398
+      },
+      {
+        "asset_id": "s2enh_high_plains_13SGS_20240807",
+        "cropland_pixels": 4092,
+        "mean": 0.3266,
+        "native_cropland_pixels": 4080,
+        "native_mean": 0.3265
+      },
+      {
+        "asset_id": "s2enh_high_plains_13SGS_20240911",
+        "cropland_pixels": 4092,
+        "mean": 0.3475,
+        "native_cropland_pixels": 4080,
+        "native_mean": 0.3475
+      },
+      {
+        "asset_id": "s2enh_high_plains_13SGT_20230505",
+        "cropland_pixels": 167449,
+        "mean": 0.1974,
+        "native_cropland_pixels": 165874,
+        "native_mean": 0.1975
+      },
+      {
+        "asset_id": "s2enh_high_plains_13SGT_20230614",
+        "cropland_pixels": 167449,
+        "mean": 0.2191,
+        "native_cropland_pixels": 165874,
+        "native_mean": 0.2189
+      },
+      {
+        "asset_id": "s2enh_high_plains_13SGT_20230719",
+        "cropland_pixels": 167449,
+        "mean": 0.2897,
+        "native_cropland_pixels": 165874,
+        "native_mean": 0.2903
+      },
+      {
+        "asset_id": "s2enh_high_plains_13SGT_20230813",
+        "cropland_pixels": 167449,
+        "mean": 0.3148,
+        "native_cropland_pixels": 165874,
+        "native_mean": 0.3158
+      },
+      {
+        "asset_id": "s2enh_high_plains_13SGT_20230927",
+        "cropland_pixels": 167449,
+        "mean": 0.3356,
+        "native_cropland_pixels": 165874,
+        "native_mean": 0.3362
+      },
+      {
+        "asset_id": "s2enh_high_plains_13SGT_20240514",
+        "cropland_pixels": 167449,
+        "mean": 0.1928,
+        "native_cropland_pixels": 165874,
+        "native_mean": 0.1928
+      },
+      {
+        "asset_id": "s2enh_high_plains_13SGT_20240603",
+        "cropland_pixels": 167449,
+        "mean": 0.1883,
+        "native_cropland_pixels": 165874,
+        "native_mean": 0.1881
+      },
+      {
+        "asset_id": "s2enh_high_plains_13SGT_20240728",
+        "cropland_pixels": 167449,
+        "mean": 0.3575,
+        "native_cropland_pixels": 165874,
+        "native_mean": 0.3586
+      },
+      {
+        "asset_id": "s2enh_high_plains_13SGT_20240822",
+        "cropland_pixels": 167449,
+        "mean": 0.3194,
+        "native_cropland_pixels": 165874,
+        "native_mean": 0.3204
+      },
+      {
+        "asset_id": "s2enh_high_plains_13SGT_20240926",
+        "cropland_pixels": 167449,
+        "mean": 0.3904,
+        "native_cropland_pixels": 165874,
+        "native_mean": 0.3914
+      },
+      {
+        "asset_id": "s2enh_high_plains_14SKB_20230512",
+        "cropland_pixels": 10281,
+        "mean": 0.1845,
+        "native_cropland_pixels": 10145,
+        "native_mean": 0.1844
+      },
+      {
+        "asset_id": "s2enh_high_plains_14SKB_20230626",
+        "cropland_pixels": 10281,
+        "mean": 0.1819,
+        "native_cropland_pixels": 10145,
+        "native_mean": 0.1814
+      },
+      {
+        "asset_id": "s2enh_high_plains_14SKB_20230731",
+        "cropland_pixels": 10281,
+        "mean": 0.278,
+        "native_cropland_pixels": 10145,
+        "native_mean": 0.2787
+      },
+      {
+        "asset_id": "s2enh_high_plains_14SKB_20230805",
+        "cropland_pixels": 10281,
+        "mean": 0.2808,
+        "native_cropland_pixels": 10145,
+        "native_mean": 0.2815
+      },
+      {
+        "asset_id": "s2enh_high_plains_14SKB_20230919",
+        "cropland_pixels": 10281,
+        "mean": 0.2998,
+        "native_cropland_pixels": 10145,
+        "native_mean": 0.3006
+      },
+      {
+        "asset_id": "s2enh_high_plains_14SKB_20240506",
+        "cropland_pixels": 10281,
+        "mean": 0.1932,
+        "native_cropland_pixels": 10145,
+        "native_mean": 0.1928
+      },
+      {
+        "asset_id": "s2enh_high_plains_14SKB_20240630",
+        "cropland_pixels": 10281,
+        "mean": 0.1975,
+        "native_cropland_pixels": 10145,
+        "native_mean": 0.1973
+      },
+      {
+        "asset_id": "s2enh_high_plains_14SKB_20240715",
+        "cropland_pixels": 10281,
+        "mean": 0.2604,
+        "native_cropland_pixels": 10145,
+        "native_mean": 0.2605
+      },
+      {
+        "asset_id": "s2enh_high_plains_14SKB_20240819",
+        "cropland_pixels": 10281,
+        "mean": 0.3309,
+        "native_cropland_pixels": 10145,
+        "native_mean": 0.3319
+      },
+      {
+        "asset_id": "s2enh_high_plains_14SKB_20240908",
+        "cropland_pixels": 10281,
+        "mean": 0.3647,
+        "native_cropland_pixels": 10145,
+        "native_mean": 0.3659
+      }
+    ],
+    "scenes_2023": 15,
+    "scenes_2024": 15
+  },
+  "q3": {
+    "acres": {
+      "High": 47,
+      "Low": 583548,
+      "Moderate-high": 2436,
+      "Moderate-low": 46901,
+      "Unburned": 420822
+    },
+    "assets": [
+      "pop_worldpop_2020_smokehouse_creek",
+      "s2_14SKE_20240224",
+      "s2_14SKE_20240310",
+      "s2_14SLE_20240127",
+      "s2_14SLE_20240312",
+      "s2_14SLF_20240127",
+      "s2_14SLF_20240312",
+      "s2_14SME_20240127",
+      "s2_14SME_20240312"
+    ],
+    "data_acres": 1053754,
+    "difference_from_notebook_01_pct": {
+      "High": 3.24,
+      "Low": -0.0,
+      "Moderate-high": 2.36,
+      "Moderate-low": 0.23,
+      "Unburned": 0.1,
+      "data_acres": 0.05,
+      "low_or_worse": 0.03,
+      "moderate_low_or_worse": 0.34
+    },
+    "low_or_worse": 632933,
+    "method": "rasterio and numpy on the 80 m overview of the master COGs: per tile, dNBR = NBR(pre) - NBR(post) (NBR = (B08 - B12) / (B08 + B12), nodata 0), minus the tile's mean ring dNBR (ring 1000 to 5000 m outside the perimeter, offset 0 under 1000 pixels), the mean of the tiles where they overlap on the first tile's grid (nearest neighbour), pixels whose centre is inside the perimeter, classes at 0.1 / 0.27 / 0.44 / 0.66; people = the sum of the WorldPop pixels inside the perimeter",
+    "moderate_low_or_worse": 49385,
+    "notebook_01_mean_rule": {
+      "High": 46,
+      "Low": 583553,
+      "Moderate-high": 2380,
+      "Moderate-low": 46792,
+      "Unburned": 420417,
+      "data_acres": 1053188,
+      "low_or_worse": 632771,
+      "moderate_low_or_worse": 49218
+    },
+    "people": 3849,
+    "people_pixels": 1115,
+    "perimeter": 1054158,
+    "run_date": "2026-12-06",
+    "tiles": {
+      "14SKE": {
+        "offset": -0.0188,
+        "ring_px": 91195
+      },
+      "14SLE": {
+        "offset": 0.0619,
+        "ring_px": 203081
+      },
+      "14SLF": {
+        "offset": 0.0811,
+        "ring_px": 28333
+      },
+      "14SME": {
+        "offset": 0.0464,
+        "ring_px": 53050
+      }
+    },
+    "warnings": []
+  },
+  "q4": {
+    "assets": [
+      "dem10_permian_n32w102_13",
+      "dem10_permian_n32w103_13",
+      "dem10_permian_n32w104_13",
+      "dem10_permian_n33w102_13",
+      "dem10_permian_n33w103_13",
+      "dem10_permian_n33w104_13",
+      "s2enh_permian_13RFQ_20230729",
+      "s2enh_permian_13RFQ_20240623",
+      "s2enh_permian_13SFR_20230813",
+      "s2enh_permian_13SFR_20240613",
+      "s2enh_permian_13SFS_20230719",
+      "s2enh_permian_13SFS_20240807",
+      "s2enh_permian_13SGS_20230813",
+      "s2enh_permian_13SGS_20240613",
+      "s2enh_permian_14RKV_20230805",
+      "s2enh_permian_14RKV_20240814",
+      "s2enh_permian_14SKA_20230805",
+      "s2enh_permian_14SKA_20240630",
+      "s2enh_permian_14SKB_20230805",
+      "s2enh_permian_14SKB_20240819"
+    ],
+    "boundary": {
+      "spud_date_of_last": "2025-10-15",
+      "wells_spudded_after": 199,
+      "wells_spudded_that_day": 1
+    },
+    "candidates": [
+      "4200349451",
+      "4200349450",
+      "4200349449",
+      "4200349448",
+      "4200349447",
+      "4200349446",
+      "4200349445",
+      "4249535130",
+      "4200349444",
+      "4200349423",
+      "4200349422",
+      "4249535129",
+      "4200349419",
+      "4200349421",
+      "4200349420",
+      "4231747373",
+      "4231745772",
+      "4231745773",
+      "4200349393",
+      "4200349394",
+      "4231745771",
+      "4200349392",
+      "4200349390",
+      "4231745770",
+      "4200349391",
+      "4231747374",
+      "4200349389",
+      "4231747375",
+      "4231745769",
+      "4210337834",
+      "4210337832",
+      "4210337833",
+      "4249535155",
+      "4200349428",
+      "4249535147",
+      "4249535143",
+      "4249535145",
+      "4200349457",
+      "4200349425",
+      "4200349456",
+      "4249535156",
+      "4200349427",
+      "4200349455",
+      "4247539112",
+      "4200349426",
+      "4200349453",
+      "4249535154",
+      "4200349424",
+      "4200349452",
+      "4200349454",
+      "4200349353",
+      "4247539083",
+      "4247539086",
+      "4200349441",
+      "4200349440",
+      "4247539084",
+      "4200349354",
+      "4200349439",
+      "4200349438",
+      "4247539081",
+      "4200349430",
+      "4247539085",
+      "4230137836",
+      "4231747312",
+      "4230137837",
+      "4238342427",
+      "4238342428",
+      "4238342429",
+      "4231747311",
+      "4238342426",
+      "4238342424",
+      "4238342423",
+      "4238342425",
+      "4230137827",
+      "4231747310",
+      "4210337777",
+      "4249535181",
+      "4249535151",
+      "4249535152",
+      "4249535179",
+      "4231747315",
+      "4249535150",
+      "4249535144",
+      "4249535148",
+      "4231747316",
+      "4210337822",
+      "4231747314",
+      "4247539045",
+      "4247539046",
+      "4210337608",
+      "4210337607",
+      "4247539074",
+      "4249535172",
+      "4249535171",
+      "4249535170",
+      "4249535169",
+      "4249535168",
+      "4247539030",
+      "4247539032",
+      "4247539044",
+      "4231745747",
+      "4249535163",
+      "4249535167",
+      "4249535166",
+      "4249535165",
+      "4249535164",
+      "4247539031",
+      "4247539042",
+      "4230137540",
+      "4247539033",
+      "4230137536",
+      "4247539043",
+      "4230137535",
+      "4230137534",
+      "4210337729",
+      "4210337730",
+      "4230137541",
+      "4230137538",
+      "4230137533",
+      "4210337760",
+      "4210337761",
+      "4230137537",
+      "4247539001",
+      "4247539002",
+      "4247539010",
+      "4247539009",
+      "4200349203",
+      "4210337708",
+      "4210337714",
+      "4210337715",
+      "4247539006",
+      "4200349053",
+      "4231747091",
+      "4231747094",
+      "4247539008",
+      "4200349288",
+      "4231747093",
+      "4200349054",
+      "4231747090",
+      "4200349287",
+      "4231747089",
+      "4231747092",
+      "4200349285",
+      "4200349286",
+      "4200349284",
+      "4247539005",
+      "4247539004",
+      "4210337736",
+      "4247539003",
+      "4210337717",
+      "4210337716",
+      "4230137673",
+      "4210337709",
+      "4210337710",
+      "4247539013",
+      "4247539012",
+      "4247538984",
+      "4247538985",
+      "4210337707",
+      "4230137653",
+      "4230137652",
+      "4238342223",
+      "4247538983",
+      "4247539014",
+      "4238342221",
+      "4238342220",
+      "4238342222",
+      "4238342219",
+      "4238342206",
+      "4200349214",
+      "4238342208",
+      "4238342210",
+      "4238342205",
+      "4238342207",
+      "4230137448",
+      "4230137447",
+      "4230137449",
+      "4230137452",
+      "4230137451",
+      "4230137450",
+      "4210337679",
+      "4210337681",
+      "4210337678",
+      "4200349220",
+      "4200349227",
+      "4200349226",
+      "4200349225",
+      "4200349232",
+      "4200349221",
+      "4200349222",
+      "4200349233",
+      "4200349228",
+      "4200349209",
+      "4200349223",
+      "4200349211",
+      "4200349224",
+      "4200349231",
+      "4200349216",
+      "4200349230",
+      "4200349213"
+    ],
+    "dropped_reasons": {
+      "no scene under the well": 50
+    },
+    "dropped_wells": 50,
+    "evaluated_wells": 150,
+    "flag_rate": 0.1133,
+    "flagged_wells": 17,
+    "method": "rasterio and numpy over the 200 most recently spudded wells of the Permian focus area (one row per API number, ties broken by API): the 100 m buffer of each well (EPSG:5070); flag = NDVI of the least cloudy June to August scene of 2023 at or above 0.15 and of 2024 below it, at 80 m on the first tile that holds the well; slope = Horn's slope of the 10 m elevation file read at about 80 m; each mean is over the pixels whose centre is in the buffer; steep is a mean slope over 10 degrees; a well with no pixel in a buffer is dropped",
+    "run_date": "2026-12-06",
+    "steep_flagged_wells": 0,
+    "warnings": [],
+    "wells": [
+      {
+        "api": "4249535129",
+        "mean_slope_deg": 0.8,
+        "new_bare_pct": 100.0,
+        "steep": false
+      },
+      {
+        "api": "4249535130",
+        "mean_slope_deg": 0.8,
+        "new_bare_pct": 100.0,
+        "steep": false
+      },
+      {
+        "api": "4247539012",
+        "mean_slope_deg": 0.5,
+        "new_bare_pct": 75.0,
+        "steep": false
+      },
+      {
+        "api": "4247539013",
+        "mean_slope_deg": 0.5,
+        "new_bare_pct": 75.0,
+        "steep": false
+      },
+      {
+        "api": "4247539014",
+        "mean_slope_deg": 0.5,
+        "new_bare_pct": 75.0,
+        "steep": false
+      },
+      {
+        "api": "4247539009",
+        "mean_slope_deg": 0.1,
+        "new_bare_pct": 75.0,
+        "steep": false
+      },
+      {
+        "api": "4247539010",
+        "mean_slope_deg": 0.1,
+        "new_bare_pct": 75.0,
+        "steep": false
+      },
+      {
+        "api": "4249535168",
+        "mean_slope_deg": 0.6,
+        "new_bare_pct": 25.0,
+        "steep": false
+      },
+      {
+        "api": "4249535169",
+        "mean_slope_deg": 0.6,
+        "new_bare_pct": 25.0,
+        "steep": false
+      },
+      {
+        "api": "4249535170",
+        "mean_slope_deg": 0.6,
+        "new_bare_pct": 25.0,
+        "steep": false
+      },
+      {
+        "api": "4249535171",
+        "mean_slope_deg": 0.6,
+        "new_bare_pct": 25.0,
+        "steep": false
+      },
+      {
+        "api": "4249535172",
+        "mean_slope_deg": 0.6,
+        "new_bare_pct": 25.0,
+        "steep": false
+      },
+      {
+        "api": "4247539046",
+        "mean_slope_deg": 0.3,
+        "new_bare_pct": 25.0,
+        "steep": false
+      },
+      {
+        "api": "4247539045",
+        "mean_slope_deg": 0.2,
+        "new_bare_pct": 25.0,
+        "steep": false
+      },
+      {
+        "api": "4247539001",
+        "mean_slope_deg": 0.3,
+        "new_bare_pct": 20.0,
+        "steep": false
+      },
+      {
+        "api": "4247538983",
+        "mean_slope_deg": 0.6,
+        "new_bare_pct": 16.7,
+        "steep": false
+      },
+      {
+        "api": "4247539002",
+        "mean_slope_deg": 0.3,
+        "new_bare_pct": 16.7,
+        "steep": false
+      }
+    ]
+  },
+  "q5n": {
+    "acres_low_or_worse": 90936,
+    "acres_moderate_low_or_worse": 3391,
+    "assets": [
+      "s2_14SKE_20240224",
+      "s2_14SKE_20240310",
+      "s2_14SLE_20240127",
+      "s2_14SLE_20240312",
+      "s2_14SLF_20240127",
+      "s2_14SLF_20240312"
+    ],
+    "county_acres": 572925,
+    "data_acres": 573347,
+    "mean_dnbr": 0.027,
+    "method": "the same chain as q3 (offsets from the fire's ring, mean where tiles overlap, 80 m), pixels whose centre is inside Hutchinson County; mean_dnbr is the mean of the offset dNBR over those pixels, acres count classes 3 to 5 (moderate-low or worse) and 2 to 5 (low or worse)",
+    "run_date": "2026-12-06",
+    "tiles": [
+      "14SKE",
+      "14SLE",
+      "14SLF"
+    ]
+  },
+  "schema": "raster_genie"
+}
+

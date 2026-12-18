@@ -10,8 +10,10 @@ UC raster function has (``uc.tier_b``):
   otherwise;
 - a ``GEOMETRY`` argument arrives as the sandbox's geometry value and reaches the engine as EWKB, with its SRID;
 - a call holds at most :data:`DECODED_CAP` decoded, each input and the inputs with the estimated output together (the
-  engine's budget on Serverless). Over it the call is refused with a ``Fix:`` before GDAL runs, never truncated. A list
-  of features is judged against the same size as it is read, and refused the moment it passes it;
+  engine's budget on Serverless). Over it the call is refused with a ``Fix:`` before GDAL runs, never truncated, except
+  a warp and band math, which the engine streams as it does in a session (``engine.run._judge_budget``): each input is
+  still held to the cap, and so is the result. A list of features is judged against the same size as it is read, and
+  refused the moment it passes it;
 - a data error (corrupt bytes, a call GDAL fails) is NULL, because a UC function has no error tile. A parameter error
   raises. An error tile goes through a tile-returning function unchanged.
 

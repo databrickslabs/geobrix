@@ -9,6 +9,7 @@ becomes PROJ_DATA (rasterio reads PROJ_DATA as a single path; see _proj_data_dir
 """
 
 import bisect
+import errno
 import hashlib
 import logging
 import os
@@ -564,6 +565,9 @@ def readdir_mode_for(name: str, folder_names) -> str:
 _TOO_LARGE = object()
 _UNLISTABLE = object()
 _UNLISTABLE_LISTING_RETRY_S = 60.0
+# the listings a process runs in threads at once for sidecar look-ups (names_soon), and the look-ups of a folder after which it is listed
+_MAX_LISTING_THREADS = 4
+_LIST_AFTER_ASKS = 2
 # The most names a folder may hold to be listed (a larger one is held as _TOO_LARGE and its
 # files keep TRUE), and the most names held across all listings (the least recently used go
 # first). Measured with tracemalloc on 100,000 names held (set, sorted index and names):
@@ -637,18 +641,28 @@ class _Flight:
     def __init__(self):
         self.done = threading.Event()
         self.result = None
+        self.started = (
+            _now()
+        )  # a call narrows its look-up only with a listing that began at or after the call
 
 
 class _FolderListings:
     """The names in each folder, listed once per process (os.scandir), most recent last.
 
-    A folder is listed once this worker has opened ``list_after_opens`` distinct files of
+    An open lists a folder once this worker has opened ``list_after_opens`` distinct files of
     it (however many names it holds, up to ``max_listed_names``); before that its files are opened with the process TRUE (by-name checks), and a
-    folder the worker opens one file of (however often) is never listed. The listing is
-    not moved to a background thread: on a Volume an open in the folder waits for a listing
-    in progress there anyway (a fresh-file open took the 14.4-15.4 s of a 40,000-file
-    listing running in another thread), and the FUSE mount fetches the whole folder before
-    it returns the first name, so a scan stopped at the cap costs as much as a full one.
+    folder the worker opens one file of (however often) is never listed by an open. An open lists the folder itself, in its own
+    thread, and the open of a second distinct file waits in ``_store`` for a listing already in progress there, as a fresh-file
+    open took the 14.4-15.4 s of a 40,000-file listing running in another thread. The FUSE mount fetches the whole folder
+    before it returns the first name, so a scan stopped at the cap costs as much as a full one.
+
+    The one listing that runs in a daemon thread is ``names_soon``, for the sidecar look-up of a window or whole-file read
+    (``sidecar_files(listed=True)``), which never waits for it: a stat of a name is not held up by a listing in another thread
+    (47 stats in 1.8 s beside a 3 s listing on a Volume), and neither was ``rasterio.open`` of a fresh file in a folder of
+    10,000 names (0.42-0.59 s against 0.45-0.54 s idle; not measured at 40,000). It lists a folder at its
+    ``list_after_asks``-th look-up (look-ups, not distinct files: a staged-copy reader asks twice for one file), never at the
+    first, at most ``max_listing_threads`` at a time; a listing that raises, or a thread that cannot be started, is logged and the call
+    stays by name.
 
     Keyed by the folder's resolved path (resolved once per folder string: a FUSE stat costs
     milliseconds; at most ``4 * max_folders`` folder strings and open records are kept). At
@@ -675,6 +689,8 @@ class _FolderListings:
         max_too_large: int = 1024,
         max_listed_names: int = _MAX_LISTED_NAMES,
         max_total_names: int = _MAX_TOTAL_NAMES,
+        max_listing_threads: int = _MAX_LISTING_THREADS,
+        list_after_asks: int = _LIST_AFTER_ASKS,
     ):
         from collections import OrderedDict
 
@@ -684,6 +700,11 @@ class _FolderListings:
         self.max_too_large = max_too_large
         self.max_listed_names = max_listed_names
         self.max_total_names = max_total_names
+        self.max_listing_threads = max_listing_threads
+        self.list_after_asks = list_after_asks
+        self._threads = threading.BoundedSemaphore(max_listing_threads)
+        # key -> the sidecar look-ups of a folder so far (names_soon), at most 4 * max_folders folders
+        self._asked: "OrderedDict[str, int]" = OrderedDict()
         # key -> (_IndexedNames | _UNLISTABLE, time listed, seconds the listing took)
         self._names: "OrderedDict[str, tuple]" = OrderedDict()
         self._too_large: "OrderedDict[str, None]" = OrderedDict()
@@ -704,6 +725,13 @@ class _FolderListings:
             self._too_large.clear()
             self._resolved.clear()
             self._opened.clear()
+            self._asked.clear()
+
+    def _after_fork(self) -> None:
+        """In a forked child: the lock and the listings in progress belong to threads that are not there."""
+        self._lock = threading.Lock()
+        self._inflight.clear()
+        self._threads = threading.BoundedSemaphore(self.max_listing_threads)
 
     def _list(self, folder: str):
         bound = self.max_listed_names
@@ -713,12 +741,16 @@ class _FolderListings:
                 for entry in it:
                     names.append(entry.name)
                     if len(names) > bound:
-                        self.listings += 1
+                        self._count_listing()
                         return _TOO_LARGE
         except OSError:
             return None
-        self.listings += 1
+        self._count_listing()
         return _IndexedNames(names)
+
+    def _count_listing(self) -> None:
+        with self._lock:
+            self.listings += 1
 
     def _key(self, folder: str) -> str:
         with self._lock:
@@ -771,6 +803,22 @@ class _FolderListings:
                 self._inflight.pop(key, None)
             flight.done.set()
 
+    def _hold_locked(self, key: str, names, listed_at: float, took: float) -> None:
+        """Hold *names* (or ``_UNLISTABLE``) for *key* and trim to ``max_folders`` and ``max_total_names``; ``_lock`` is held."""
+        self._names[key] = (names, listed_at, took)
+        self._names.move_to_end(key)
+        self._dropped.pop(key, None)
+        total = sum(len(v[0]) for v in self._names.values() if v[0] is not _UNLISTABLE)
+        while len(self._names) > self.max_folders or (
+            total > self.max_total_names and len(self._names) > 1
+        ):
+            k, (dropped, at, dropped_took) = self._names.popitem(last=False)
+            self._dropped[k] = (at, dropped_took, dropped is _UNLISTABLE)
+            if dropped is not _UNLISTABLE:
+                total -= len(dropped)
+        while len(self._dropped) > 4 * self.max_folders:
+            self._dropped.popitem(last=False)
+
     def _list_and_hold(self, key: str, folder: str):
         started = _now()
         names = self._list(folder)
@@ -779,25 +827,12 @@ class _FolderListings:
             if names is _TOO_LARGE:
                 self._hold_too_large(key)
                 return _TOO_LARGE
-            self._names[key] = (
+            self._hold_locked(
+                key,
                 _UNLISTABLE if names is None else names,
                 listed_at,
                 listed_at - started,
             )
-            self._names.move_to_end(key)
-            self._dropped.pop(key, None)
-            total = sum(
-                len(v[0]) for v in self._names.values() if v[0] is not _UNLISTABLE
-            )
-            while len(self._names) > self.max_folders or (
-                total > self.max_total_names and len(self._names) > 1
-            ):
-                k, (dropped, at, took) = self._names.popitem(last=False)
-                self._dropped[k] = (at, took, dropped is _UNLISTABLE)
-                if dropped is not _UNLISTABLE:
-                    total -= len(dropped)
-            while len(self._dropped) > 4 * self.max_folders:
-                self._dropped.popitem(last=False)
         return names
 
     def mark_too_large(self, folder: str) -> None:
@@ -816,6 +851,105 @@ class _FolderListings:
         if unlistable:
             return _UNLISTABLE_LISTING_RETRY_S
         return max(self.relist_interval_s, _RELIST_COST_FACTOR * took)
+
+    def _list_soon(self, key: str, folder: str, seen):
+        """Start listing *folder* in a daemon thread and return the ``_Flight`` (``done``, ``result``, ``started``) to poll, or
+        None when nothing is to be listed: a newer listing is held, the folder is held as too large, or ``_MAX_LISTING_THREADS``
+        listings are already running (the call then stays by name). A listing already in progress is returned as it is.
+        """
+        with self._lock:
+            flight = self._inflight.get(key)
+            if flight is not None:
+                return flight
+            held = self._names.get(key)
+            if (held is not None and held is not seen) or key in self._too_large:
+                return None
+            if not self._threads.acquire(blocking=False):
+                return None
+            flight = self._inflight[key] = _Flight()
+
+        def run():
+            try:
+                flight.result = self._list_and_hold(key, folder)
+            except (
+                BaseException
+            ) as exc:  # noqa: BLE001 - a listing that failed is held as one that cannot be listed
+                _log.warning(
+                    "geobrix: listing %s failed (%s: %s); its sidecars are looked up by name for %.0f s",
+                    folder,
+                    type(exc).__name__,
+                    exc,
+                    _UNLISTABLE_LISTING_RETRY_S,
+                )
+                with self._lock:
+                    if key not in self._names:  # never over a listing that was stored
+                        self._hold_locked(key, _UNLISTABLE, _now(), 0.0)
+            finally:
+                # the slot first, then the flight: a caller that sees no flight finds the slot free
+                self._threads.release()
+                with self._lock:
+                    self._inflight.pop(key, None)
+                flight.done.set()
+
+        try:
+            threading.Thread(target=run, daemon=True, name="gbx-folder-listing").start()
+        except (
+            Exception
+        ) as exc:  # noqa: BLE001 - no thread to be had: the call stays by name
+            _log.warning(
+                "geobrix: could not start a listing of %s (%s: %s); its sidecars are looked up by name",
+                folder,
+                type(exc).__name__,
+                exc,
+            )
+            self._threads.release()
+            with self._lock:
+                self._inflight.pop(key, None)
+            flight.done.set()
+            return None
+        return flight
+
+    def names_soon(self, folder: str, must_hold: str):
+        """``(names, flight)`` for a caller that must never wait for a listing (``sidecar_files``): the names held for *folder*
+        (a frozenset), ``_TOO_LARGE``, or None; and the listing now in progress for it, if one is, to poll for ``done``.
+
+        A folder not yet held is listed in a daemon thread, so the first call of a folder costs what its by-name checks cost and
+        no more, however many names it holds (stats are not held up by a listing in another thread, measured on a Volume); the
+        call that finds the listing done uses it. A held listing past its wait (``_wait``) is listed again in the background,
+        and the held names serve until the new ones are stored."""
+        key = self._key(folder)
+        with self._lock:
+            if key in self._too_large:
+                self._too_large.move_to_end(key)
+                return _TOO_LARGE, None
+            held = self._names.get(key)
+            dropped = self._dropped.get(key)
+            if held is not None:
+                self._names.move_to_end(key)
+        if held is None:
+            if dropped is not None:
+                at, took, unlistable = dropped
+                if _now() - at < self._wait(took, unlistable):
+                    return None, None
+            with self._lock:
+                asked = self._asked[key] = self._asked.get(key, 0) + 1
+                self._asked.move_to_end(key)
+                while len(self._asked) > 4 * self.max_folders:
+                    self._asked.popitem(last=False)
+            if asked < self.list_after_asks:
+                return (
+                    None,
+                    None,
+                )  # the first look-up of a folder is by name: a folder asked about once is never listed
+            return None, self._list_soon(key, folder, None)
+        names, listed_at, took = held
+        if names is _UNLISTABLE:
+            if _now() - listed_at < self._wait(took, True):
+                return None, None
+            return None, self._list_soon(key, folder, held)
+        if _now() - listed_at >= self._wait(took, False):
+            return names, self._list_soon(key, folder, held)
+        return names, None
 
     def names(self, folder: str, must_hold: str, now: bool = False):
         """The names held for *folder* (a frozenset), ``_TOO_LARGE``, or None (not listed
@@ -873,6 +1007,8 @@ class _FolderListings:
 
 
 _LISTINGS = _FolderListings()
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=lambda: _LISTINGS._after_fork())
 
 # The tile metadata key the raster_gbx reader stamps on each virtual tile it emits: the
 # number of files it found in the folder of the tile's path when it listed the folder at
@@ -997,13 +1133,25 @@ def sidecar_files(path, listed: bool = False) -> list:
     listed. A file the reader stamped as having none (note_sidecar_free) and a path that is not a local or Volume file
     have none.
 
-    With *listed* the folder's names are taken from its listing (``_FolderListings``, listed at the first call and held
-    for the process, within the listing bound), and only the names in it are looked up: about fifty names are checked
-    one by one otherwise, each a stat that a Volume's FUSE answers in milliseconds, for a caller that asks again at
-    every use of the same file (``raster_source_signature``). A folder held as too large, one that cannot be listed,
-    and a file missing from the names held (written since the listing) are checked by name. The listing is taken again
-    once its wait is over (``relist_interval_s``, 10 s, or ten times what it took), so a sidecar written beside the file
-    is seen within that wait; one changed in place is seen at once (its size and mtime are a stat of a listed name).
+    With *listed* the folder's names are taken from its listing (``_FolderListings``, held for the process, within the
+    listing bound), and only the names in it are looked up: about fifty names are checked one by one otherwise, each a stat
+    that a Volume's FUSE answers in 30 to 40 ms, for a caller that asks again at every use of the same file
+    (``raster_source_signature``, a window read of ``rst_fromfile``).
+
+    The call never waits for a listing, so it is never slower than the by-name checks. The first look-up of a folder is by
+    name and starts no listing (a folder read once, one scene a folder, is never listed). The second starts one in a thread
+    (at most ``_MAX_LISTING_THREADS`` run at once; a call that finds them busy stays by name) while the call states its names,
+    and the names a finished listing does not hold are left out of the rest, when that listing began at or after the call (an
+    older one does not hold a sidecar written since). A folder of a few thousand names ends the call in a few stats; a huge
+    folder is listed in the background and the call ends as it always did. A Volume stat is not held up by a listing in
+    another thread (47 stats took 1.8 s beside a 3 s listing). A listing that raises is logged and the folder is held as one
+    that cannot be listed. A folder held as too large, one that cannot be listed, and a file missing from the names held are
+    checked by name.
+
+    Staleness: a sidecar written beside a listed file is not seen from the held listing until the folder is listed again,
+    which is the next call after ``max(relist_interval_s, ten times the last listing's time)`` (10 s at least; 3 s of
+    listing is 30 s) and then the call after that listing is stored: the relist runs in a thread, and the held names serve
+    until it is. One changed in place is seen at once (its size and mtime are a stat of a listed name).
     """
     try:
         p = os.fspath(path)
@@ -1022,18 +1170,36 @@ def sidecar_files(path, listed: bool = False) -> list:
     for ext in _COMPANION_STEM_EXTS:
         names.update((f"{stem}.{ext}", f"{stem}.{ext.upper()}"))
     names.discard(name)
+    flight = None
+    began = _now()
     if listed:
-        held = _LISTINGS.names(folder, name, now=True)
+        held, flight = _LISTINGS.names_soon(folder, name)
         if isinstance(held, _IndexedNames) and name in held:
             # the folder's own spellings of the names looked for (case-blind: a case-blind folder answers a stat of
             # either spelling), the rest of them known absent
             # (every sidecar name starts with the file's stem and a dot: the candidates of the file). Only the exact
             # names GDAL looks up count, as the by-name stats below find them on a case-sensitive folder
             names = {n for n in held.candidates(stem.lower(), name) if n in names}
+            flight = None
     found, seen = [], set()
-    for n in sorted(
+    queue = sorted(
         names, key=lambda x: (x != x.lower(), x)
-    ):  # a lower-case spelling first
+    )  # a lower-case spelling first
+    pos = 0
+    while pos < len(queue):
+        if flight is not None and flight.done.is_set():
+            # the listing this call started has finished while the names were being looked up: the names it does not hold are
+            # known absent, so the rest are not stated
+            got, fresh, flight = flight.result, flight.started >= began, None
+            # only a listing that began at or after this call may cut the look-up short: one that began earlier does not hold
+            # a sidecar written since, which the by-name look-up would find
+            if fresh and isinstance(got, _IndexedNames) and name in got:
+                keep = {m for m in got.candidates(stem.lower(), name)}
+                queue = queue[:pos] + [m for m in queue[pos:] if m in keep]
+                if pos >= len(queue):
+                    break
+        n = queue[pos]
+        pos += 1
         full = os.path.join(folder, n)
         try:
             st = os.stat(full)
@@ -1109,6 +1275,116 @@ def _retry_miss(fn, path=None):
         return _retry_transient(attempt, path=path)
     except _Unreadable as unreadable:
         raise unreadable.exc from None
+
+
+# The errnos a Volume's FUSE gives for a read of a file that is there and reads on the next try. A missing file is judged apart: it is
+# transient only while it still exists on a second look (the mount has not caught up), else it is the answer.
+_TRANSIENT_READ_ERRNOS = frozenset(
+    {errno.EIO, errno.ETIMEDOUT, errno.EAGAIN, errno.ESTALE, errno.ENOTCONN}
+)
+_TRANSIENT_READ_TEXTS = tuple(t for t in _TRANSIENT_TEXTS if "No such file" not in t)
+# a read of a Volume file is tried at most this many times, with a linear wait (`_retry_transient`: 0.5 s x the try): 14 s in all
+FUSE_READ_ATTEMPTS = 8
+FUSE_READ_BACKOFF_S = 0.5
+_fuse_read_retries = (
+    0  # the retries this process has made, for a diagnosis and the tests
+)
+_fuse_read_logged: set = (
+    set()
+)  # the Spark tasks that have logged their retries (a task logs once)
+
+
+def fuse_read_retries() -> int:
+    """The number of retries of a Volume read this process has made."""
+    return _fuse_read_retries
+
+
+def _is_transient_read_error(exc: OSError, path: str) -> bool:
+    """Whether the failure of a read of the Volume file *path* is one the mount gives for a while: an I/O error, a timeout, a try again, a
+    stale handle, or a missing file that exists on a second look. A file that is not there, one that is no raster, and a corrupt block
+    are not (rasterio's ``RasterioIOError`` carries no errno, so GDAL's own text decides).
+    """
+    from databricks.labs.gbx.core._retry import _is_missing
+
+    if exc.errno in _TRANSIENT_READ_ERRNOS:
+        return True
+    text = str(exc)
+    if _is_missing(exc):
+        return os.path.exists(path)
+    return any(t in text for t in _TRANSIENT_READ_TEXTS)
+
+
+def _log_fuse_retries(path: str, tries: int, gave_up: bool) -> None:
+    """Log, once for each Spark task, that a Volume read was retried and how many times (the first read of the task that was)."""
+    try:
+        from pyspark import TaskContext
+
+        tc = TaskContext.get()
+        task = (tc.stageId(), tc.taskAttemptId()) if tc is not None else None
+    except ImportError:
+        task = None
+    key = task if task is not None else "driver"
+    if key in _fuse_read_logged:
+        return
+    if len(_fuse_read_logged) > 4096:
+        _fuse_read_logged.clear()
+    _fuse_read_logged.add(key)
+    _log.warning(
+        "a read of %s was retried %d time(s) for a transient Volume read error, then %s",
+        path,
+        tries,
+        "gave up" if gave_up else "succeeded",
+    )
+
+
+def retry_fuse_read(fn, path):
+    """``fn()`` for a read of the Volume file *path*, retried when the mount fails it for a while.
+
+    A read of a file on ``/Volumes`` can fail with an I/O error, a timeout, or a missing file that is there on the next try (the
+    mount's eventual consistency, worst for large reads on Serverless workers); the same read then succeeds. Only those are retried
+    (:func:`_is_transient_read_error`), at most ``FUSE_READ_ATTEMPTS`` tries and about 14 s in all, by ``core._retry._retry_transient``,
+    the helper every Volume read uses. A file that is not there, one that is no raster, and a persistent failure raise at once or after
+    the bound, as they did: the caller turns them into NULL. The retries are counted (:func:`fuse_read_retries`) and a task logs them once.
+    Not a Volume path: *fn* runs once.
+    """
+    from databricks.labs.gbx.core._retry import _retry_transient
+    from databricks.labs.gbx.ds.file_gbx import _is_fuse_path
+
+    global _fuse_read_retries
+    path = os.fspath(path)
+    if not _is_fuse_path(path):
+        return fn()
+    tries = 0
+
+    def attempt():
+        nonlocal tries
+        try:
+            return fn()
+        except OSError as exc:
+            if not _is_transient_read_error(exc, path):
+                raise _Unreadable(exc) from None
+            tries += 1
+            raise
+
+    try:
+        out = _retry_transient(
+            attempt, attempts=FUSE_READ_ATTEMPTS, backoff=FUSE_READ_BACKOFF_S, path=path
+        )
+    except _Unreadable as unreadable:  # not transient: the tries before it were retries
+        if tries:
+            _fuse_read_retries += tries
+            _log_fuse_retries(path, tries, gave_up=True)
+        raise unreadable.exc from None
+    except OSError:  # transient to the bound: the last failure was not retried
+        retried = max(tries - 1, 0)
+        _fuse_read_retries += retried
+        if retried:
+            _log_fuse_retries(path, retried, gave_up=True)
+        raise
+    if tries:
+        _fuse_read_retries += tries
+        _log_fuse_retries(path, tries, gave_up=False)
+    return out
 
 
 def sidecars_alter_open(path) -> bool:

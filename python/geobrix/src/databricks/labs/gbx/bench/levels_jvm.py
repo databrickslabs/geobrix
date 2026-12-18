@@ -352,11 +352,14 @@ def _bng_chips(spark, n, corpus, schema):
     """`n` pairs of chips of one 1 km cell: the cell's chip of a rectangle of `bng_polys` and of the rectangle moved 400 m
     east and north (both tessellated at the 1 km resolution with their core geometry, paired by rectangle and cell).
     """
-    from databricks.labs.gbx import register
+    from databricks.labs.gbx import _api, register
     from databricks.labs.gbx.bench import levels_forms as lf
 
     polys = lf.INPUTS["bng_polys"](spark, max(1000, n // 6), corpus, schema)
-    register(spark, only=["gbx_bng_tessellateexplode"])
+    # The chips are stored as BINARY, so they are made in a wkb session: a native one returns GEOMETRY(ANY), which Delta refuses.
+    # The run's mode comes back after the table is written (the form that reads it registers in its own mode).
+    mode = _api.geometry_mode(spark)
+    register(spark, only=["gbx_bng_tessellateexplode"], geometry="wkb")
     _register_shift(spark)
     chip = "named_struct('cellid', t.cellid, 'core', t.core, 'chip', t.chip)"
     sql = (
@@ -368,13 +371,17 @@ def _bng_chips(spark, n, corpus, schema):
         "LATERAL gbx_bng_tessellateexplode(s.wkt, 3, true) t) b "
         f"ON a.k = b.k AND a.cellid = b.cellid LIMIT {int(n)}"
     )
-    return lf._table(
-        spark,
-        schema,
-        f"mvp_in_jv_bng_chips_v{lf.RECIPE_VERSION}_{n}",
-        lambda: spark.sql(sql),
-        rows=n,
-    )
+    try:
+        return lf._table(
+            spark,
+            schema,
+            f"mvp_in_jv_bng_chips_v{lf.RECIPE_VERSION}_{n}",
+            lambda: spark.sql(sql),
+            rows=n,
+        )
+    finally:
+        if mode != "wkb":
+            register(spark, only=["gbx_bng_tessellateexplode"], geometry=mode)
 
 
 def _shift_wkt(wkt):

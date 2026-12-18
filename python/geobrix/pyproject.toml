@@ -126,16 +126,16 @@ test = [
 # wheels declare the other family's names the same way. The version is __version__'s (a guard
 # row checks it); [light-base] is gone: its packages are the base dependencies above.
 # ---------------------------------------------------------------------------
-light_dbr17 = ["geobrix==0.6.0+env5"]
-light_dbr18 = ["geobrix==0.6.0+env5"]
-light_env5 = ["geobrix==0.6.0+env5"]
-light_dbr17_all = ["geobrix==0.6.0+env5"]
-light_dbr18_all = ["geobrix==0.6.0+env5"]
-light_env5_all = ["geobrix==0.6.0+env5"]
-light_dbr19 = ["geobrix==0.6.0+env6"]
-light_env6 = ["geobrix==0.6.0+env6"]
-light_dbr19_all = ["geobrix==0.6.0+env6"]
-light_env6_all = ["geobrix==0.6.0+env6"]
+light_dbr17 = ["geobrix==0.6.1+env5"]
+light_dbr18 = ["geobrix==0.6.1+env5"]
+light_env5 = ["geobrix==0.6.1+env5"]
+light_dbr17_all = ["geobrix==0.6.1+env5"]
+light_dbr18_all = ["geobrix==0.6.1+env5"]
+light_env5_all = ["geobrix==0.6.1+env5"]
+light_dbr19 = ["geobrix==0.6.1+env6"]
+light_env6 = ["geobrix==0.6.1+env6"]
+light_dbr19_all = ["geobrix==0.6.1+env6"]
+light_env6_all = ["geobrix==0.6.1+env6"]
 # ---------------------------------------------------------------------------
 # Zarr transactional stores (gbx.zarr). Canonical body: zarr_dbr19. Alias: zarr_env6. Dev loop
 # only: the dev container installs zarr_dbr19 (ensure_zarr_extra in scripts/commands/common.sh) and
@@ -238,9 +238,9 @@ vizx = [
 #     (the env5 base's CUDA-12 torch pair; OpenCV 4.x, as 5.x aborts in its FIPS self-test on the
 #     GPU node: gbx.models.serving.MODEL_DEPS)
 # ---------------------------------------------------------------------------
-photogrammetry_gpu_env5 = ["geobrix==0.6.0+env6"]
-models_gpu_env5 = ["geobrix==0.6.0+env6"]
-gpu_env5_all = ["geobrix==0.6.0+env6"]
+photogrammetry_gpu_env5 = ["geobrix==0.6.1+env6"]
+models_gpu_env5 = ["geobrix==0.6.1+env6"]
+gpu_env5_all = ["geobrix==0.6.1+env6"]
 
 [tool.coverage.run]
 # Exclude sample-data bundle from coverage total so reported % reflects main library (gridx, rasterx, vectorx)
@@ -264,6 +264,7 @@ markers = [
     "delta: tests that run on the local Spark/Delta session (test/zarr marks them in its conftest.py, other tests mark themselves); -m 'not delta' is the fast, Spark-free inner loop",
     "gdal_policy: a row of the GDAL driver policy; the policy_meta row fails if one skipped where the payload is present",
     "policy_meta: the one meta-row that checks the gdal_policy rows' outcomes (runs after them, see test/conftest.py)",
+    "spatial_types: tests of the native spatial types (GEOMETRY / GEOGRAPHY), which need PySpark 4.2 or later with spark.sql.geospatial.enabled=true; they skip where PySpark lacks the types (the host venv is PySpark 4.0), and gbx:test:pyrx --spatial-types runs them in the PySpark 4.2 venv",
     "connect: tests that use the spark_connect_local fixture (marked in test/conftest.py, not by hand); they cannot share a process with classic-session tests, so gbx:test:pyrx / gbx:test:light run them in a second pytest process and gbx:test:parity leaves them out",
 ]
 filterwarnings = [

@@ -6,6 +6,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from databricks.labs.gbx import progress
 from databricks.labs.gbx.rasterx._native_log import native_log
 from databricks.labs.gbx.rasterx.checkpoint import checkpoint_skip, input_signature
 
@@ -359,7 +360,8 @@ def dense_reconstruct_clusters(
 
     done_plys = {}
     todo = []
-    for cid, model in cluster_models.items():
+    n_clusters = len(cluster_models)
+    for k, (cid, model) in enumerate(cluster_models.items(), start=1):
         sparse_dir = model[0]
         work_dir = f"{work_root}/dense_c{cid}"
         ply_vol = f"{ply_root}/cluster_{cid}/fused.ply" if ply_root else None
@@ -382,7 +384,8 @@ def dense_reconstruct_clusters(
         # Warm cluster: /tmp persists across runs; clear a stale dense workspace
         # or patch_match can hit a resolution/dependency mismatch.
         shutil.rmtree(work_dir, ignore_errors=True)
-        dense_undistort(sparse_dir, image_dir, work_dir, num_src_images=src_images)
+        with progress.step(f"cluster {k} of {n_clusters}: undistorting images"):
+            dense_undistort(sparse_dir, image_dir, work_dir, num_src_images=src_images)
         todo.append(
             {
                 "cluster_id": cid,
@@ -405,10 +408,13 @@ def dense_reconstruct_clusters(
             )
         for spec in todo:
             spec["cache_size_gb"] = alloc.get("cache_size_gb")
-        pool = dense_mvs_pool(todo, allocation=alloc)
+        with progress.step(
+            f"patch_match for {len(todo)} of {n_clusters} clusters (all at once)"
+        ):
+            pool = dense_mvs_pool(todo, allocation=alloc)
 
     plys = dict(done_plys)
-    for spec in todo:
+    for k, spec in enumerate(todo, start=1):
         cid = spec["cluster_id"]
         status = pool.get(cid, {})
         if status.get("status") != "ok":
@@ -417,11 +423,12 @@ def dense_reconstruct_clusters(
                 f"{str(status.get('error', ''))[:160]}"
             )
             continue
-        local_ply = dense_fuse(
-            spec["work_dir"],
-            f'{spec["work_dir"]}/fused.ply',
-            geom_consistency=geom_consistency,
-        )
+        with progress.step(f"cluster {k} of {len(todo)}: fusing the point cloud"):
+            local_ply = dense_fuse(
+                spec["work_dir"],
+                f'{spec["work_dir"]}/fused.ply',
+                geom_consistency=geom_consistency,
+            )
         out_ply = local_ply
         if spec["ply_vol"] and checkpoint is not None:
             Path(spec["ply_vol"]).parent.mkdir(parents=True, exist_ok=True)

@@ -15,7 +15,7 @@ for _p in (REPO_ROOT / "python" / "geobrix" / "src", REPO_ROOT / "python" / "geo
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-FILES = ("cog.tif", "cog_prefixed.tif", "striped.tif", "notiff.bin")
+FILES = ("cog.tif", "cog_prefixed.tif", "striped.tif", "notiff.bin", "nogeo.tif", "nocrs.tif")
 
 
 def striped_bytes() -> bytes:
@@ -37,7 +37,11 @@ def build(out: Path) -> dict:
     """Write the fixture files into `out`; returns {name: size}."""
     from test._cog_fixture import cog_bytes
 
-    from databricks.labs.gbx.bench.oracle_tables.raster_constructor import FIXTURE_PREFIX_BYTES
+    from databricks.labs.gbx.bench.oracle_tables.raster_constructor import (
+        FIXTURE_PREFIX_BYTES,
+        _nocrs_transform,
+        unplaceable_bytes,
+    )
 
     out.mkdir(parents=True, exist_ok=True)
     cog = cog_bytes()
@@ -47,6 +51,8 @@ def build(out: Path) -> dict:
         "cog_prefixed.tif": prefix + cog,
         "striped.tif": striped_bytes(),
         "notiff.bin": b"these bytes are no TIFF\n" * 40,
+        "nogeo.tif": unplaceable_bytes(),
+        "nocrs.tif": unplaceable_bytes(transform=_nocrs_transform()),
     }
     for name, data in files.items():
         (out / name).write_bytes(data)

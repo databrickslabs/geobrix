@@ -95,22 +95,22 @@ SELECT
     'TQ3080' as grid,
     gbx_bng_cellarea('TQ3080') as area_km2;"""
 
-SQL_BNG_POINT_TO_CELL = """-- Convert points to BNG cells (point as WKT; GeoBrix does not accept st_point)
+SQL_BNG_POINT_TO_CELL = """-- Convert points to BNG cells. The point is WKT in EPSG:27700 (easting northing), not lon/lat.
 CREATE OR REPLACE TEMP VIEW uk_points_bng AS
 SELECT
     location_id,
-    latitude,
-    longitude,
-    gbx_bng_pointascell(concat('POINT(', cast(longitude as string), ' ', cast(latitude as string), ')'), 1000) as bng_cell_1km,
-    gbx_bng_pointascell(concat('POINT(', cast(longitude as string), ' ', cast(latitude as string), ')'), 100) as bng_cell_100m
+    easting,
+    northing,
+    gbx_bng_pointascell(concat('POINT(', cast(easting as string), ' ', cast(northing as string), ')'), '1km') as bng_cell_1km,
+    gbx_bng_pointascell(concat('POINT(', cast(easting as string), ' ', cast(northing as string), ')'), '100m') as bng_cell_100m
 FROM uk_locations;
 
 SELECT * FROM uk_points_bng;"""
 
-SQL_BNG_SPATIAL_AGGREGATION = """-- Aggregate by BNG cell (point as WKT; GeoBrix does not accept st_point)
+SQL_BNG_SPATIAL_AGGREGATION = """-- Aggregate by BNG cell (point as WKT in EPSG:27700; GeoBrix does not accept st_point)
 CREATE OR REPLACE TABLE bng_aggregated AS
 SELECT
-    gbx_bng_pointascell(concat('POINT(', cast(longitude as string), ' ', cast(latitude as string), ')'), 1000) as bng_cell,
+    gbx_bng_pointascell(concat('POINT(', cast(easting as string), ' ', cast(northing as string), ')'), '1km') as bng_cell,
     COUNT(*) as point_count,
     AVG(temperature) as avg_temp,
     MAX(temperature) as max_temp,
@@ -121,13 +121,13 @@ GROUP BY bng_cell;
 
 SELECT * FROM bng_aggregated ORDER BY point_count DESC LIMIT 10;"""
 
-SQL_BNG_MULTI_RESOLUTION = """-- Analyze at multiple resolutions (location column must be WKT or WKB)
+SQL_BNG_MULTI_RESOLUTION = """-- Analyze at multiple resolutions (location column must be WKT or WKB in EPSG:27700)
 CREATE OR REPLACE VIEW multi_resolution AS
 SELECT
     location_id,
-    gbx_bng_pointascell(location, 10000) as bng_10km,
-    gbx_bng_pointascell(location, 1000) as bng_1km,
-    gbx_bng_pointascell(location, 100) as bng_100m
+    gbx_bng_pointascell(location, '10km') as bng_10km,
+    gbx_bng_pointascell(location, '1km') as bng_1km,
+    gbx_bng_pointascell(location, '100m') as bng_100m
 FROM locations;
 
 -- Count by resolution
@@ -257,19 +257,19 @@ SQL_BNG_CELL_OPERATIONS_output = """
 """
 
 SQL_BNG_POINT_TO_CELL_output = """
-+-----------+----------+---------+------------+-------------+
-|location_id|latitude  |longitude|bng_cell_1km|bng_cell_100m|
-+-----------+----------+---------+------------+-------------+
-|1          |51.5074   |-0.1278  |TQ 31 SW    |TQ 308 105   |
-|...        |...       |...      |...         |...          |
-+-----------+----------+---------+------------+-------------+
++-----------+--------+--------+------------+-------------+
+|location_id|easting |northing|bng_cell_1km|bng_cell_100m|
++-----------+--------+--------+------------+-------------+
+|1          |530000  |180000  |TQ3080      |TQ300800     |
+|...        |...     |...     |...         |...          |
++-----------+--------+--------+------------+-------------+
 """
 
 SQL_BNG_SPATIAL_AGGREGATION_output = """
 +----------+-----------+---------+---------+---------+----------+
 |bng_cell  |point_count|avg_temp |max_temp |min_temp |...       |
 +----------+-----------+---------+---------+---------+----------+
-|TQ 31 SW  |42        |14.2     |28.1     |0.5      |...        |
+|TQ3080    |42        |14.2     |28.1     |0.5      |...        |
 |...       |...       |...      |...      |...      |...        |
 +----------+-----------+---------+---------+---------+----------+
 """

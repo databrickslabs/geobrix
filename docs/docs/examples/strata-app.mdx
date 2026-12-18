@@ -1,0 +1,174 @@
+---
+sidebar_position: 1
+title: "Strata App: deploy, run and present"
+sidebar_label: Strata App
+description: Deploy the Strata bundle and app, run it live or recorded, and present it by topic.
+---
+
+import { Fact } from '@site/src/components/strata';
+
+# Strata App
+
+The Strata app is one Databricks App that holds both the explainer and the live demo of [Strata](../notebooks/strata). It reads the tables that the Strata Lakeflow bundle prepares. The server is Databricks [AppKit](https://github.com/databricks-solutions/databricks-appkit), and the client is React with MapLibre.
+
+:::tip View on GitHub
+**[examples/apps/strata](https://github.com/databrickslabs/geobrix/tree/main/examples/apps/strata)** holds the client, the server and the README with the keys and the content files. **[examples/notebooks/strata](https://github.com/databrickslabs/geobrix/tree/main/examples/notebooks/strata)** holds the bundle.
+:::
+
+{/* BEGIN GENERATED what-this-shows: edit the notebooks, then run gbx:sage:gen */}
+## What this shows
+
+This example is part of the [Strata: a spatial showcase on Databricks](../notebooks/strata) example.
+
+The app is a showcase of Databricks platform capabilities: Databricks Apps (AppKit), a SQL warehouse, Lakehouse//RT (Public Preview), Lakebase, Genie Agents and Unity Catalog. It reads the tables, tiles and Unity Catalog functions that GeoBrix built in the Strata Lakeflow bundle. Its Genie Agent calls the GeoBrix raster functions through the `raster_values_at_points` Unity Catalog function.
+
+### Compute and products
+
+- Compute: A Databricks App and a SQL warehouse.
+- Products: Databricks Apps, Unity Catalog
+
+### How to run
+
+1. Run the Strata Lakeflow bundle so that its tables exist.
+2. Copy `databricks.env.example` to `databricks.env` and fill in your values.
+3. Build the drawer sources with `pnpm --dir examples/apps/strata install && pnpm --dir examples/apps/strata extract`.
+4. Deploy the app with the bundle in `examples/apps/strata`, or let the Lakeflow bundle's `run` target deploy it.
+{/* END GENERATED what-this-shows */}
+
+## Deploy it
+
+### Prerequisites
+
+- Serverless environment 6, and the GeoBrix env6 wheel staged on a Unity Catalog Volume. The bundle's tasks need no JAR; see [Choose an install path](../installation#choose-an-install-path).
+- Databricks Runtime 17.3 LTS or newer for any task you move to classic compute.
+- `CREATE SCHEMA` on the catalog the bundle uses. The run target keeps the Lakebase synced tables in a schema of that catalog, so it needs no new catalog.
+- A SQL warehouse. The run target's deploy makes one.
+- Lakehouse//RT (Public Preview), Lakebase, Zerobus and Genie, where the workspace offers them. The pre-show check reports any that is missing.
+
+### Bundle targets
+
+The Lakeflow bundle in `examples/notebooks/strata/lakeflow` has two targets:
+
+- `dev` is the default: the workspace you develop on and rehearse in.
+- `run` is the workspace you present from. One deploy and one job run bring the whole showcase up on an empty workspace.
+
+The app has its own bundle in `examples/apps/strata`, with the same two targets. On the workspace you present from, the Lakeflow bundle deploys the app. Deploy one bundle or the other to a workspace, never both, because they manage the same app.
+
+### The override files
+
+Each bundle reads a git-ignored `databricks.override.yml` that you copy from its `databricks.override.yml.example`.
+
+| Bundle | Keys |
+|---|---|
+| `examples/notebooks/strata/lakeflow` | `profile`, `warehouse_id`, `rt_warehouse_id`, `lakebase_project`, `lakebase_branch`, `lakebase_database`, `region`, and on the run target `emit_secret_scope` and `emit_secret_key` for the methane layer |
+| `examples/apps/strata` | `host`, `warehouse_id`, `genie_space_id`, `catalog`, `schema`, `volume`, `rt_warehouse_id`, `lakebase_branch`, `lakebase_database` |
+
+Set `gbx_wheel` in the Lakeflow override too, and `catalog` where it differs from the default. `show_recordings` and `rt_recording` are bundle variables that you set there for the talk; see [Rehearse and record](#rehearse-and-record).
+
+The Lakeflow bundle README has [the full variable table](https://github.com/databrickslabs/geobrix/blob/main/examples/notebooks/strata/lakeflow/README.md#variables).
+
+### Grants
+
+The app runs as its own service principal. The app bundle's resources give it `CAN USE` on both warehouses, `CAN RUN` on the Genie space, the Lakebase connection, and `READ VOLUME` on the data Volume. The dev target gives `WRITE VOLUME` instead, so the app can write recordings. Two grant jobs give the rest:
+
+- `strata_lf_serving_grant` grants `USE CATALOG`, `USE SCHEMA` and `SELECT` on the Strata tables, `SELECT` on the scale tables and `EXECUTE` on the serving functions, then the Lakebase privileges. It also grants `SELECT` on the EMIT plume tables where the methane step made them, and `READ VOLUME` on the wheel's Volume.
+- `strata_lf_telemetry_grant` grants `MODIFY` and `SELECT` on `telemetry_raw`, because the replay writes as the app's service principal. It also grants `SELECT` on `gauges_latest`.
+
+Each grant job fails and names what is missing. The serving grant checks first and grants nothing until everything exists. The telemetry grant grants what exists, then fails. The setup job below runs both.
+
+### A workspace from nothing
+
+```bash
+# once per wheel: stage the env6 wheel on a Volume, and point gbx_wheel at it in the override
+bash scripts/commands/gbx-data-stage-wheel.sh --env 6 --dest /Volumes/<catalog>/geobrix/sample-data/<folder> --profile <profile>
+# once per change of the app's drawer sources, which are built from the repo
+pnpm --dir examples/apps/strata install && pnpm --dir examples/apps/strata extract
+cd examples/notebooks/strata/lakeflow
+databricks bundle deploy -t run
+databricks bundle run strata_lf_setup -t run
+```
+
+The setup job lands the data, runs both pipelines, builds the tiles and the serving tables, and seeds Genie. It then creates and deploys the app with the ids it made. Every step is idempotent, so a second run reuses what is there.
+
+### Pre-show and the warm-up
+
+1. Run `databricks bundle run strata_lf_preshow -t run` about an hour before the talk.
+2. Read each line. It is `GREEN`, `AMBER` or `RED`, and each red line has a `Fix:` line under it.
+3. Open the app and walk the Registration and Raster topics once, so the browser caches their tiles.
+4. Run `databricks bundle run strata_lf_reset -t run` about fifteen minutes before the talk. It returns the app to its opening state.
+
+The pre-show check starts the SQL warehouse and reads tiles through the app's own route to warm each engine. It then empties the app's caches. An engine goes cold after a rest, so run the check again when a long pause falls before the Engines topic. [`PRESENTER.md`](https://github.com/databrickslabs/geobrix/blob/main/examples/notebooks/strata/PRESENTER.md) is the full runbook.
+
+## Ways to run
+
+| | Deployed | Local live | Recorded mode |
+|---|---|---|---|
+| What answers | The app on Databricks Apps, with the workspace's engines | The app server on your machine, against your workspace | What was rehearsed, played back at its recorded pace |
+| Start | Deploy the bundle (above) | `bash scripts/commands/gbx-app-dev.sh --app strata --live --profile <profile>` | Press R in the app, or open it with `?recorded=<name>` |
+| Use it for | The talk and the in-region timings | Checking a change against real data before a deploy | Playing back what was rehearsed, or a fallback when an engine is slow |
+
+Local live is read-only unless you add `--allow-writes`. It runs as you, not as the app's service principal, so it cannot show a missing grant.
+
+Recorded mode plays back what was rehearsed, at its recorded pace. Volume tiles and any read the recording lacks stay live. It never sends a change, and it refuses a Genie question the recording lacks. The footer shows `recorded`. An engine tile the recording lacks comes from the Volume and is marked.
+
+## Presenter controls
+
+The talk has <Fact of="talk.topics" /> topics and <Fact of="talk.steps" /> steps. The critical path takes about <Fact of="talk.critical" />, and the full run about <Fact of="talk.full" />.
+
+- **Topics and labels.** The tabs across the top are the topics. Each step has a short label, and the footer shows the label, its place in the topic and a dot for each step.
+- **Links.** The address follows the step as `#<topic>/<label>`, for example `#raster/3d-terrain` or `#engines/app-serving`, so a link opens that step. The link form is the label in lower case. An "&" becomes "and", apostrophes drop out, and any other run of signs becomes one hyphen.
+- **Keys.** The keys are in this table. A held key fires once.
+
+| Key | Does |
+|---|---|
+| Left, Right (PageUp, PageDown) | The previous and next step |
+| E | The topic's first architecture step, or its first live step |
+| U | Under the hood: the real code of the step |
+| T | Show or hide the timer, which counts against the critical path |
+| R | Live or recorded |
+| Shift+P | The presenter menu |
+
+- **The presenter menu** (Shift+P) holds Skim, the timer, the recording to play and the pace. Skim makes the arrows pass the quick steps, and a click on a dot still reaches them. The pace shows the critical path and the full run. With the timer on, it also shows the time used, the time left and whether you are ahead or behind.
+- **Build diagrams step by step** is a switch in the header's ⋯ menu. On, a diagram builds a part at a time and each part gets a smaller dot. Off, the default, a diagram opens fully built.
+- **Tailor the talk...** in the ⋯ menu hides whole topics or single steps for an audience or a time slot. Each row has a switch, and a topic's row also has an **Only** button. The footer has **Show all**, **Save as preset** and **Copy link**. The ⋯ button shows an "N hidden" badge while a cut is on. The timer and the presenter menu pace against what is shown.
+- **Cut links.** A copied link carries the cut as `?cut=`, for example `?cut=telemetry,raster/micro-relief`. A link to a step the cut hides opens the next shown step, with a note and a **Show it** button. Hiding changes only what is presented, never the data.
+- **Clear cache** in the ⋯ menu empties the server's caches and the page's. It keeps the theme, the presenter's settings, and the Tailor cut and its presets.
+- **Layer switches.** An entry in the map's legend that can be switched off carries a switch. A hidden layer is dimmed, the legend says "N hidden", and **Show all layers** brings every layer back. A new step opens with its own layers, and a step may open with one off. **+ Layers** beside the switches lists every layer the map can draw, and a check adds one for this step.
+
+### The Agent step
+
+The **Genie Agent** is part of the map, as in most map apps. On every step with the map in view it waits minimized at the bottom of the map. It is a bar that reads "Ask Genie Agent about this map…". Press `/` or click it to open it. On the Agent topic's Genie step it opens by itself, over the basin's shaded relief, the two leases, the wells and the pipelines. An open or a minimize lasts until the next step. The question and its answer stay with the dock from step to step.
+
+![The Strata app on the Raster topic's Change step, with the Genie Agent minimized at the bottom of the map](/img/strata/extras/genie-agent-pill.webp)
+
+The open dock shows a row of question chips. One click asks a validated question in a conversation of its own, and the box stays open for a question of your own. The box starts with the question that draws a 2 km circle round the lowest falling gauge. It turns on the gauges, slope and new ground, fits the map to the circle, and needs gauge readings. Without readings it starts with the question about lease-sized cells where the scale tables are built. Otherwise it starts with the question about new ground with no well yet. Three chips read the gauges' telemetry and carry a small "live gauges" tag. They stay off, with a tip, until the workspace has gauge readings: run the telemetry replay first. A slow question carries its time on its chip. A follow-up chip stays off until the question it continues has been asked. The chip for the scale tier shows only where the scale tables are built.
+
+Genie turns on the layers a question needs, and the legend marks them "for Genie's question". An answer goes on the map as it arrives, one answer at a time. Where its rows name features of a layer the step draws (wells, new pads, watersheds), that layer is focused. Those features are marked, the rest of the layer is dimmed, and the layer's legend row says how many it names, with **Clear**. Where they do not, the answer's places are drawn as a layer of their own, **Genie Agent answer**. It has its own switch and × in the legend. That layer stays from step to step until you close it or a new answer replaces it. Over the 3D terrain the places are not drawn; the legend says so, and they show on the flat map. When some of its places lie outside the view, the dock offers **Fly to them**. An answer with no places, such as a count, stays a table, and the dock says so. **Show table** shows or hides the rows. The five questions before the current one stay in the dock, and a click shows that answer again with no new question. In recorded mode a question that is not in the recording is refused, and the dock says it was not sent.
+
+Genie sometimes writes no query. The dock then says "Genie did not write a query for this question", or shows Genie's own words. It offers any questions Genie suggested as chips. When Genie fails, the dock gives the error code and never the error's text. The [runbook](https://github.com/databrickslabs/geobrix/blob/main/examples/notebooks/strata/PRESENTER.md#questions-for-the-agent-topic) lists what each question shows and how long it takes.
+
+Two ✦ buttons beside the chips open lists of ideas. **Suggestions** ranks three to five of the twelve validated questions by how many of their layers the step draws. A header names those layers. The bar offers it too. **Genie recommends** lists questions the Genie space suggested for the map, which the pre-show asked once each. It keeps up to three that return rows, stay under 500 rows, are not zero or mostly empty, and do not repeat a validated question. Each shows the seconds its answer took, and a click asks it. **Fresh ideas** asks Genie now and counts the wait. What comes back is marked "not checked yet". With nothing checked, the list falls back to the Suggestions. Off the Genie step, the chips and Suggestions offer only questions about the layers the map draws, and none for a figure its card shows. When Genie has no new questions, the list says so. In recorded mode a recording offers only the questions it holds. The chips and Suggestions follow the layers on the map: switch one off, or add one with **+ Layers**, and the questions change. When the layers differ from the step's own, the list says the map has changed. Fresh ideas asked for earlier layers are marked "for the earlier map", with a **Refresh** button.
+
+**This map area** (on by default) sends a typed question with the map box in view; checked chips and **All data** ask across everything.
+
+Drag the dock's header to move it; double-click or Home puts it back.
+
+**Reset map** appears beside **Show table** while an answer is on the map, on any map step. It clears the answer, removes the layers added to the step, restores the step's layers and eases the camera back to the step's view. A **Clear answer** chip on the bar and a **Clear map answer** chip in the header do the same.
+
+## Rehearse and record
+
+1. Deploy the app's `dev` target with `bash scripts/commands/gbx-app-deploy.sh --app strata --profile <profile> --target dev`. It turns rehearsal on.
+2. Open the presenter menu (Shift+P), name the rehearsal and select **Start rehearsal**.
+3. Walk the talk. The app records every answer with its time, and each step's dwell, into `recordings/<name>` on the data Volume.
+4. Select **Stop**. The recording is then ready to play with R or `?recorded=<name>`.
+5. Copy the recording to the workspace you present from, because a job cannot read another workspace's Volume:
+
+```bash
+databricks fs cp -r dbfs:/Volumes/<dev catalog>/strata/data/recordings/<name> ./<name> -p <dev profile>
+databricks fs cp -r ./<name> dbfs:/Volumes/<run catalog>/strata/data/recordings/<name> -p <run profile>
+```
+
+6. Name the recording in `show_recordings` in the run target's override. The pre-show check then looks for it.
+7. Set `rt_recording` to the same name where the workspace has no Lakehouse//RT (Public Preview). The app then plays the RT calls from the recording and keeps every other call live.
+
+The [app README](https://github.com/databrickslabs/geobrix/blob/main/examples/apps/strata/README.md) lists every key, the content files, the configuration and how to time the talk against a rehearsal.

@@ -9,18 +9,22 @@ reference algorithm (see `_tin_rows`); their elevation rows keep every point and
 the plane's whatever the triangles. The MVT tiles come from `mercantile`, the layer from `mapbox_vector_tile`.
 """
 
+import math
+
 import mercantile
+import shapely
 from shapely import wkb as _wkb
-from shapely.geometry import Point
+from shapely.geometry import LineString, Point, Polygon
 
 from databricks.labs.gbx.bench.oracle_tables import _tin_rows as R
 from databricks.labs.gbx.bench.oracles import Case
 
-TRI, EBB, EGM, PYR = (
+TRI, EBB, EGM, PYR, SUB = (
     "gbx_st_triangulate",
     "gbx_st_interpolateelevationbbox",
     "gbx_st_interpolateelevationgeom",
     "gbx_st_asmvt_pyramid",
+    "gbx_st_subdivide",
 )
 
 
@@ -63,6 +67,47 @@ SQUARE_BL = ([R.line(R.SQUARE_LINE)], R.points(R.SQUARE))
 PYR_POINT = "POINT (100 45)"
 PYR_TILES = [(z, *tuple(mercantile.tile(100.0, 45.0, z))[:2]) for z in (0, 1)]
 ATTRS = {"name": "a", "id": 7}
+
+# A 2000-vertex polygon (a wavy ring, so no cut lands on a vertex) in British National Grid metres, a 1000-vertex line
+# with Z, and a small square: the shapes of the subdivision rows.
+_N = 2000
+RING = Polygon(
+    [
+        (
+            530000.0 + r * math.cos(2 * math.pi * i / _N),
+            180000.0 + r * math.sin(2 * math.pi * i / _N),
+        )
+        for i in range(_N)
+        for r in [500.0 + 40.0 * ((i % 7) - 3)]
+    ]
+)
+RING_WKT = RING.wkt
+RING_EWKB = _wkb.dumps(shapely.set_srid(RING, 27700), include_srid=True)
+RING_EWKT = "SRID=27700;" + RING_WKT
+_LINE = LineString(
+    [(i * 1.0, 100.0 * ((i % 5) - 2), float(i % 11)) for i in range(1000)]
+)
+LINE_WKT = _LINE.wkt
+SMALL_SQUARE = "POLYGON ((0 0, 10 0, 10 10, 0 10, 0 0))"
+# The same square with a vertex every 2 units: 20 vertices, so a limit of 8 splits it.
+EDGED_SQUARE = (
+    "POLYGON ((0 0, 2 0, 4 0, 6 0, 8 0, 10 0, 10 2, 10 4, 10 6, 10 8, 10 10, 8 10, 6 10, 4 10, 2 10, 0 10, "
+    "0 8, 0 6, 0 4, 0 2, 0 0))"
+)
+
+# The edged square moved 0.004 off the 0.01 grid on both axes: snapping to 0.01 moves a vertex by at most 0.005 on an axis.
+OFFGRID_SQUARE = (
+    "POLYGON (("
+    + ", ".join(
+        f"{x + 0.004:.3f} {y + 0.004:.3f}"
+        for x, y in [(0, 0), (2, 0), (4, 0), (6, 0), (8, 0), (10, 0)]
+        + [(10, 2), (10, 4), (10, 6), (10, 8), (10, 10)]
+        + [(8, 10), (6, 10), (4, 10), (2, 10), (0, 10)]
+        + [(0, 8), (0, 6), (0, 4), (0, 2), (0, 0)]
+    )
+    + "))"
+)
+UNREADABLE = b"\x01\x02\x03 not a geometry"
 
 VECTOR_GENERATOR = (
     # ---------------------------------------------------------------------------------------------- triangulate
@@ -550,6 +595,117 @@ VECTOR_GENERATOR = (
         "upper estimate",
         ("uc",),
     ),
+    # ---------------------------------------------------------------------------------------------- subdivide
+    Case(
+        "sub_edged_square_limit_8",
+        SUB,
+        (EDGED_SQUARE, 8),
+        "parts_invariants",
+        {"whole": EDGED_SQUARE, "min_parts": 2, "max_vertices": 8},
+    ),
+    Case(
+        "sub_ring_default_limit",
+        SUB,
+        (RING_WKT,),
+        "parts_invariants",
+        {"whole": RING_WKT, "min_parts": 8, "max_vertices": 256},
+    ),
+    Case(
+        "sub_ring_limit_100",
+        SUB,
+        (RING_WKT, 100),
+        "parts_invariants",
+        {"whole": RING_WKT, "min_parts": 20, "max_vertices": 100},
+    ),
+    Case(
+        "sub_ring_null_limit_is_256",
+        SUB,
+        (RING_WKT, None, None),
+        "parts_invariants",
+        {"whole": RING_WKT, "min_parts": 8, "max_vertices": 256},
+    ),
+    Case(
+        "sub_ring_ewkb_srid_kept",
+        SUB,
+        (RING_EWKB, 256),
+        "parts_invariants",
+        {"whole": RING_WKT, "min_parts": 8, "max_vertices": 256, "srid": 27700},
+    ),
+    Case(
+        "sub_ring_ewkt_srid_kept",
+        SUB,
+        (RING_EWKT, 256),
+        "parts_invariants",
+        {"whole": RING_WKT, "min_parts": 8, "max_vertices": 256, "srid": 27700},
+    ),
+    Case(
+        "sub_ring_grid_size",
+        SUB,
+        (RING_WKT, 256, 0.0),
+        "parts_invariants",
+        {"whole": RING_WKT, "min_parts": 8, "max_vertices": 256},
+    ),
+    # A positive grid: every part vertex lands on the 0.01 grid, though the input's do not, and the parts rebuild the
+    # whole as the grid snaps it (judged at the default tolerance, so a lost sliver cannot pass).
+    Case(
+        "sub_grid_size_snaps_parts",
+        SUB,
+        (OFFGRID_SQUARE, 8, 0.01),
+        "parts_invariants",
+        {
+            "whole": OFFGRID_SQUARE,
+            "min_parts": 2,
+            "max_vertices": 8,
+            "grid": 0.01,
+        },
+    ),
+    Case(
+        "sub_line_keeps_z",
+        SUB,
+        (LINE_WKT, 100),
+        "parts_invariants",
+        {"whole": LINE_WKT, "min_parts": 10, "max_vertices": 100, "z": True},
+    ),
+    Case(
+        "sub_under_limit_one_part",
+        SUB,
+        (SMALL_SQUARE, 256),
+        "parts_invariants",
+        {"whole": SMALL_SQUARE, "count": 1},
+    ),
+    Case(
+        "sub_point_one_part",
+        SUB,
+        ("POINT (3 4)", 8),
+        "parts_invariants",
+        {"whole": "POINT (3 4)", "count": 1},
+    ),
+    Case("sub_null_geom", SUB, (None, 256), "no_rows"),
+    Case("sub_empty_geom", SUB, ("POLYGON EMPTY", 256), "no_rows"),
+    # an unreadable geometry raises on every level (only a NULL or empty one gives no rows)
+    Case(
+        "sub_unreadable_geom_raises",
+        SUB,
+        (UNREADABLE, 256),
+        "raises",
+        ("WKB", "ParseException", "GEOSException"),  # GEOS words it by version
+    ),
+    Case(
+        "sub_limit_below_five",
+        SUB,
+        (RING_WKT, 4),
+        "raises",
+        "max_vertices",
+    ),
+    Case(
+        "sub_negative_grid_size",
+        SUB,
+        (RING_WKT, 256, -1.0),
+        "raises",
+        "grid_size",
+    ),
+    # a bad literal raises even for a NULL geometry, as for the other generators
+    Case("sub_bad_limit_null_geom", SUB, (None, 4), "raises", "max_vertices"),
     # ---------------------------------------------------------------------------------------------- MVT pyramid
     Case(
         "pyramid_point_z0_1",

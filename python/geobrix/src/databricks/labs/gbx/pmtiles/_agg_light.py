@@ -17,7 +17,6 @@ import io
 import json
 from typing import Optional, Sequence
 
-import mapbox_vector_tile as mvt
 import pandas as pd
 from pmtiles.tile import Compression, TileType, zxy_to_tileid
 from pmtiles.writer import Writer
@@ -28,6 +27,7 @@ from pyspark.sql.types import BinaryType
 
 from databricks.labs.gbx.ds.tiles._header import build_header_info, sniff_tile_type
 from databricks.labs.gbx.ds.tiles.grid import SlippyGrid
+from databricks.labs.gbx.ds.tiles.merge import merge_mvt_blobs
 
 # The 100 MiB accumulation cap of one archive (a group over it raises).
 _MAX_ARCHIVE_BYTES = 100 * 1024 * 1024
@@ -37,38 +37,11 @@ _LIGHT_REGISTERED = False
 
 
 def _merge_mvt_blobs(blobs: list[bytes], extent: int = 4096) -> bytes:
-    """Decode multiple single-feature MVT blobs and union features per layer name.
+    """Merge MVT blobs of one tile id (see ``ds.tiles.merge.merge_mvt_blobs``).
 
-    Geometry stays in tile-local [0, extent] integer space — no reprojection
-    (each blob is already tile-local for the same (z,x,y); decode/encode round-trips
-    the local coords). Attributes are preserved per feature.
-
-    Decode and encode MUST use the SAME y orientation. Tiles are written y-down
-    (``y_coord_down=True``, MVT spec: origin top-left, y increases south). ``mvt.decode``
-    defaults to y-UP, so decoding without ``y_coord_down=True`` and re-encoding with it
-    FLIPS every merged tile's y (latitude mirrored within the tile) — features jump as
-    the tile grid changes per zoom. Decode y-down so the round-trip is identity.
-
-    Returns one merged MVT blob. If the list has a single blob, returns it directly
-    to avoid a decode/encode round-trip for the common single-feature case.
+    A malformed blob is skipped rather than failing the whole group.
     """
-    if len(blobs) == 1:
-        return blobs[0]
-    layers: dict[str, list] = {}
-    for blob in blobs:
-        try:
-            decoded = mvt.decode(blob, default_options={"y_coord_down": True})
-        except Exception:
-            # Malformed blob: skip rather than crashing the whole group.
-            continue
-        for layer_name, layer_data in decoded.items():
-            layers.setdefault(layer_name, []).extend(layer_data.get("features", []))
-    if not layers:
-        return blobs[0]  # nothing decoded cleanly; fall back to first
-    tile_spec = [{"name": name, "features": feats} for name, feats in layers.items()]
-    return mvt.encode(
-        tile_spec, default_options={"extents": extent, "y_coord_down": True}
-    )
+    return merge_mvt_blobs(blobs, extent=extent, strict=False)
 
 
 def _assemble_archive(

@@ -15,20 +15,28 @@
   python/geobrix/src/databricks/labs/gbx/vizx/__init__.py __all__, and is excluded from the total.
 -->
 <!-- BEGIN GENERATED counts -->
-![Functions](https://img.shields.io/badge/functions-258-2e7d32)
-![RasterX](https://img.shields.io/badge/RasterX-166-1565c0)
+![Functions](https://img.shields.io/badge/functions-266-2e7d32)
+![RasterX](https://img.shields.io/badge/RasterX-171-1565c0)
 ![GridX](https://img.shields.io/badge/GridX-66-1565c0)
-![VectorX](https://img.shields.io/badge/VectorX-24-1565c0)
+![VectorX](https://img.shields.io/badge/VectorX-25-1565c0)
 ![PMTiles](https://img.shields.io/badge/PMTiles-1-1565c0)
+![Tiles](https://img.shields.io/badge/Tiles-2-1565c0)
 ![General](https://img.shields.io/badge/General-1-1565c0)
 <!-- END GENERATED counts -->
 ![VizX](https://img.shields.io/badge/VizX-27-6a1b9a)
 
-**GeoBrix** is a high-performance [Databricks Labs](https://www.databricks.com/learn/labs) spatial library that delivers the next generation of *product-augmenting* capabilities — raster, discrete global grids, and vector format I/O — and is built to drive you *deeper* into Databricks-native [`GEOMETRY`/`GEOGRAPHY` and ST/H3 functions](https://databrickslabs.github.io/geobrix/docs/databricks-spatial), not replace them. It is the modern successor to [DBLabs Mosaic](https://databrickslabs.github.io/mosaic/) (now in maintenance).
+**GeoBrix** is a high-performance [Databricks Labs](https://www.databricks.com/learn/labs) spatial library that delivers the next generation of *product-augmenting* capabilities — raster, discrete global grids, and vector format I/O — and is built to drive you *deeper* into Databricks-native [`GEOMETRY`/`GEOGRAPHY` and ST/H3 functions](https://databrickslabs.github.io/geobrix/docs/databricks-spatial), not replace them. It is the modern successor to [DBLabs Mosaic](https://databrickslabs.github.io/mosaic/) (retired).
 
 > **Full docs:** **https://databrickslabs.github.io/geobrix/** — this README is the 2-minute tour.
 
-<img src="resources/images/diagrams/overview/geobrix-on-databricks-light.gif" alt="GeoBrix on Databricks: results land in native GEOMETRY, H3 and FILE columns" width="100%" />
+## Versions
+
+- **Current release: 0.6.x.** `main` holds the latest release, and the [docs site](https://databrickslabs.github.io/geobrix/) describes it.
+- **0.5.2** is the last 0.5 release, for hotfixes only. To move to 0.6, read the [migration guide](https://databrickslabs.github.io/geobrix/docs/migration-0-6).
+- **DBLabs Mosaic** is retired. Its names have no prefix. GeoBrix SQL names start with `gbx_`, and Databricks built-in `st_*` and `h3_*` functions are separate.
+- See [Versions and names](https://databrickslabs.github.io/geobrix/docs/versions). Agents: read the "Using GeoBrix" section of [AGENTS.md](AGENTS.md) and the [llms.txt](https://databrickslabs.github.io/geobrix/llms.txt) index.
+
+<img src="resources/images/diagrams/overview/geobrix-on-databricks-light.gif" alt="GeoBrix on Databricks: results land in GEOMETRY (native mode), H3 and FILE columns" width="100%" />
 
 ## Implementations
 
@@ -36,7 +44,7 @@ GeoBrix has one function set. You call it from SQL, Python, Unity Catalog SQL or
 
 - **Python level (lightweight)** — runs every function in Python on [rasterio](https://rasterio.readthedocs.io/)/[pyogrio](https://pyogrio.readthedocs.io/)/[shapely](https://shapely.readthedocs.io/), **no JAR and no init script**. The env wheel carries its own GDAL, PROJ and GEOS. Runs on **Serverless**, standard (shared), Lakeflow pipelines, and **ARM**.
 - **JVM level (heavyweight)** — Scala + GDAL on dedicated clusters, kept only for functions where it measured at least 1.2x faster. Add the GeoBrix JAR (`gbx.stage_jar` stages it from the env wheel) as a cluster library, or use the GeoBrix [DCS image](https://databrickslabs.github.io/geobrix/docs/installation/dcs) (`mjohns797/geobrix:0.6.0-env6-arm` or `-x86`, DBR 19); see [Choose an install path](https://databrickslabs.github.io/geobrix/docs/installation#choose-an-install-path). **The code does not change** between the two.
-- **Unity Catalog functions** — `gbx.uc.install(catalog, schema, volume_dir)` creates 226 of the 258 functions as `<catalog>.<schema>.gbx_*`, for SQL warehouses, dashboards and Genie. Aggregates and `PARTITION BY` table functions have no Unity Catalog form. See [Unity Catalog functions](https://databrickslabs.github.io/geobrix/docs/api/uc-functions).
+- **Unity Catalog functions** — `gbx.uc.install(catalog, schema, volume_dir)` creates 235 of the 266 functions as `<catalog>.<schema>.gbx_*`, for SQL warehouses, dashboards and Genie. Aggregates and `PARTITION BY` table functions have no Unity Catalog form. See [Unity Catalog functions](https://databrickslabs.github.io/geobrix/docs/api/uc-functions).
 - **Native kernels where measured faster** — GDAL, plus Rust for BNG cell encoding and TIN triangulation, both in the env wheel. We continue to assess where Rust can help further.
 
 ## Packages
@@ -135,7 +143,7 @@ Readers and writers (`*_gbx`) are pure Python and need no JAR. They replace the 
 
 The **sharded GeoJSONL** writer writes one shard per partition, with no driver merge. It is the recommended vector writer at any scale.
 
-The vector readers/writers exchange geometry as **WKB/WKT** with companion `*_srid` columns — convert to/from Databricks `GEOMETRY` with `st_geomfromwkb` / `st_aswkb` (see [Databricks Spatial](https://databrickslabs.github.io/geobrix/docs/databricks-spatial)).
+By default the vector readers and writers exchange geometry as **WKB/WKT** with companion `*_srid` columns; convert with `st_geomfromwkb` / `st_aswkb` (see [Databricks Spatial](https://databrickslabs.github.io/geobrix/docs/databricks-spatial)). With `register(spark, geometry="native")` they read and write native `GEOMETRY` columns instead (see [Native spatial types](https://databrickslabs.github.io/geobrix/docs/api/native-spatial-types)).
 
 ## Examples
 
@@ -147,25 +155,27 @@ End-to-end worked examples live in [`examples/notebooks/`](./examples/notebooks/
 
 | Notebook | Series | What it shows |
 |---|---|---|
+| [`strata`](https://databrickslabs.github.io/geobrix/docs/notebooks/strata) | Showcase: a spatial platform tour | One region of the Permian Basin, end to end on the Databricks platform: landing, Lakeflow pipelines, raster and vector processing, telemetry, serving engines and an agent, with GeoBrix where the product stops. The showcase example. |
+| [`bigdata-formats`](https://databrickslabs.github.io/geobrix/docs/notebooks/bigdata-formats) | Big data formats | Takes Overture Maps for the Washington, DC area from open GeoParquet (`gbx_geoparquet_evaluate`, `gbx_geoparquet_read`) to clustered Delta and Iceberg tables, fast `st_*` queries with measured file pruning, GeoParquet and ArcGIS-compatible files (`gbx_geoparquet_write`), and a tile table (`gbx_tiles_write`) served from a SQL warehouse, on Serverless environment 6. |
 | [`eo-series`](https://databrickslabs.github.io/geobrix/docs/notebooks/eo-series) | Earth Observation (STAC) | A four-notebook Earth Observation series over Sentinel-2 L2A (Alaska), moving from a vector area-of-interest → STAC discovery (Microsoft Planetary Computer) → band download → gridded (H3) raster tables → multi-band stacking and clipping, on Serverless. |
 | [`xview`](https://databrickslabs.github.io/geobrix/docs/notebooks/xview) | Per-object clipping | Loads high-resolution aerial GeoTIFFs from the [xView Detection Challenge](https://challenge.xviewdataset.org/) into Lakehouse tables and clips rasters to labeled GeoJSON objects: raw TGZ → `gtiff` raster table → GeoJSON object table (EWKT + SRID) → per-object clipped tiles written back to a Volume, using RasterX with the built-in Spatial SQL functions. |
 | [`wireless-coverage`](https://databrickslabs.github.io/geobrix/docs/notebooks/wireless-coverage) | 01 → 02a / 02b → 03a → 03b → 04 · LiDAR surfaces → H3 gridding + raster-pixel contrast → tower siting | A six-notebook series over San Francisco. Parts 1 and 2a build the LiDAR surface stack (`lidar_gbx`, `rst_binpoints_agg`, `rst_chm`, `rst_dtmfromgeoms_agg`) — DSM, bare-earth DTM, CHM — as permanent Delta tables; Part 2b is the DSM-raster alternative. Part 3a H3-grids all three surfaces (`rst_isoband`, `gbx_rst_h3_rastertogridmax`, `h3_cellfill`). Part 3b is the raster-pixel counterpoint: native 1 m pixels vs H3 cells, with both a raster viewshed (`rst_viewshed_towers`) and an inline H3 line-of-sight pass run independently — the two engines compared head-to-head on the same towers. Part 4 places one candidate tower per H3 res-9 centroid, rules out ~65% with a cheap coarse quick-pass, then runs an exact H3 line-of-sight viewshed via `h3_los_visible` for each survivor, scoring sites on two independent factors (required mast height and viewshed cell count) and writing per-cell coverage-depth tables. |
 | [`h3-rasterize`](https://databrickslabs.github.io/geobrix/docs/notebooks/h3-rasterize) | DEM extra (Wireless Coverage series) | Downloads a USGS 3DEP **seamless (10 m)** DEM for the San Francisco Bay Area via `DemDownloader()`, tiles it into distributed virtual tiles with the `raster_gbx` reader, clips each tile to a land mask from Overture Maps (`rst_clip`), extracts twelve 60 m elevation bands with `rst_isoband`, indexes them with Databricks product H3 (`h3_try_coverash3`) at resolution 9, assembles a multi-band raster stack, and dissolves per-group polygons on Spark via the product `st_union_agg` in `cells_as_gdf`. |
 | [`helios`](https://databrickslabs.github.io/geobrix/docs/notebooks/helios) | Tiling to PMTiles | A four-notebook solar site-selection series that turns one San Francisco bounding box into self-contained [PMTiles](https://protomaps.com/docs/pmtiles) archives — candidate rooftops (vector), aerial basemap (raster), and terrain slope/aspect/hillshade scoring (elevation) — then reshards a layer into a distributed multi-archive PMTiles mosaic + catalog for web-scale delivery, viewable in a single browser tab with no tile server. |
-| [`vapor-eyes`](https://databrickslabs.github.io/geobrix/docs/notebooks/vapor-eyes) | Methane monitoring | Works a satellite methane signal over the Permian Basin — from a wide-area screen down to the operator whose well pad is leaking — reading Sentinel-5P (TROPOMI) swaths as points with the `netcdf_gbx` reader alongside EMIT plume data. Ships in two flavors: a production-ready Lakeflow pipeline and an interactive notebook series. |
 | [`orthomosaic`](https://databrickslabs.github.io/geobrix/docs/notebooks/orthomosaic) | Photogrammetry | Extracts per-image EXIF/GPS telemetry with `exif_gbx`, computes GSD, and runs distributed sparse SfM with `pycolmap` on Serverless env 5 — with an optional GPU dense MVS pass — to produce a georeferenced orthomosaic; publishes it via color-correction → COG → PMTiles, then (optionally) derives GeoSAM instance-object polygons and an `rst_land_cover` region map, serving the object model behind a Unity Gateway GPU Model Serving endpoint. |
 | [`zarr-weather-features`](https://databrickslabs.github.io/geobrix/docs/notebooks/zarr-weather-features) | Zarr weather features | Registers an ERA5-like weather cube in place as a transactional Zarr store (`gbx_zarr_register`), reads a box as blocks and as a table, samples 100 sites into a features table (`gbx_zarr_sample`), writes a derived wind speed back as a new variable in one transaction (`gbx_zarr_write`), reads the version before it, maps it as raster tiles clipped with `rst_clip`, and tags the version for training (`gbx_zarr_tag`), on Serverless environment 6 or Databricks Runtime 19. A second notebook, [Zarr at Scale](https://databrickslabs.github.io/geobrix/docs/notebooks/zarr-size-ladder), reads and writes stores from 10 MB to 10 GB. |
-| [`raster-genie`](https://databrickslabs.github.io/geobrix/docs/notebooks/raster-genie) | Raster in Genie and SQL warehouses | Master Cloud Optimized GeoTIFFs landed in FILE columns, queried with the `gbx_rst_*` functions in plain SQL, then asked about through a Genie Agent. The first notebook is the 2024 Smokehouse Creek fire: burned area by severity (Sentinel-2 dNBR) and the people inside the perimeter (WorldPop), on Serverless environment 6. |
+| [`raster-genie`](https://databrickslabs.github.io/geobrix/docs/notebooks/raster-genie) | Raster in Genie and SQL warehouses | Master Cloud Optimized GeoTIFFs landed in FILE columns, queried with the `gbx_rst_*` functions in plain SQL, then asked about through a Genie Agent. The first notebook is the 2024 Smokehouse Creek fire: burned area by severity (Sentinel-2 dNBR) and the people inside the perimeter (WorldPop). Later notebooks cover all of Texas in two tiers and set up the Genie Agents, and a Lakeflow bundle runs the flow as a job, on Serverless environment 6. |
+| [`h3-pixels-crop-yield`](https://databrickslabs.github.io/geobrix/docs/notebooks/h3-pixels-crop-yield) | H3 pixels for corn-yield features | A ten-notebook series over Iowa. It puts six public weather, soil and vegetation datasets on H3, each at the resolution `gbx_rst_h3_fitresolution` fits to its pixel, with the crop-data downloaders. USDA field polys become res-13 cells and join to the dataset cells on integer keys, giving a score per field, attribute and date. It compares the result with the centroid-pixel baseline, detects field outlines from Sentinel-2, and trains and applies a county corn-yield model. Ships in two flavors: a Lakeflow job and pipeline (SDP bundle) that adds only the new seasons, and the interactive notebook series. Requires GeoBrix 0.6.1 or newer; see the [series README](./examples/notebooks/h3-pixels-crop-yield/README.md). |
 
 ### Apps
 
 | App | What it does |
 |---|---|
-| [Genie Map](https://databrickslabs.github.io/geobrix/docs/examples/genie-map) | Databricks App (React + kepler.gl) that turns Vapor-Eyes methane gold data into an interactive map you can query by natural language. |
+| [Strata App](https://databrickslabs.github.io/geobrix/docs/examples/strata-app) | Databricks App that presents the Strata showcase by topic: an explainer and a live demo in one. |
 
 ## Known limitations
 
-- Native Databricks `GEOMETRY`/`GEOGRAPHY` are not produced directly yet — geometries are exchanged as **WKB/WKT** (+ `*_srid`); convert with the native ST functions ([Databricks Spatial](https://databrickslabs.github.io/geobrix/docs/databricks-spatial)).
+- Native Databricks `GEOMETRY` is opt-in. By default geometries are exchanged as **WKB/WKT** (+ `*_srid`); register with `geometry="native"` to return `GEOMETRY` ([Native spatial types](https://databrickslabs.github.io/geobrix/docs/api/native-spatial-types)).
 - Spatial KNN is not yet ported.
 - Zarr stores run on DBR 19 and Serverless environment 6 only ([Zarr limits](https://databrickslabs.github.io/geobrix/docs/limitations#zarr-stores)).
 

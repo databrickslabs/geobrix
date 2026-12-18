@@ -465,6 +465,81 @@ def test_the_grid_and_vector_generator_kinds_can_fail():
     assert judge("mvt_tiles", want, [row(1)]) is not None
 
 
+def test_the_parts_invariants_kind_can_fail():
+    import shapely
+    from shapely import wkb
+    from shapely.geometry import LineString, box
+
+    from databricks.labs.gbx.bench import oracles
+
+    def judge(expect, rows):
+        return oracles._check_rows(
+            oracles.Case("probe", "f", (), "parts_invariants", expect), rows, ()
+        )
+
+    def row(part, g, srid=0):
+        return {
+            "part": part,
+            "geom": wkb.dumps(shapely.set_srid(g, srid), include_srid=srid > 0),
+        }
+
+    whole = box(0, 0, 4, 2)
+    left, right = box(0, 0, 2, 2), box(2, 0, 4, 2)
+    want = {"whole": whole.wkt, "count": 2}
+    assert judge(want, [row(1, left), row(2, right)]) is None
+    assert judge(want, [row(2, left), row(1, right)]) is None  # row order aside
+    assert judge(want, [row(1, left), row(3, right)]) is not None  # numbered 1..n
+    assert judge(want, [row(1, left), row(1, right)]) is not None
+    assert judge(want, [row(1, left)]) is not None  # a part missing
+    assert judge({**want, "count": 1}, [row(1, left), row(2, right)]) is not None
+    assert judge({"whole": whole.wkt, "min_parts": 3}, [row(1, left), row(2, right)])
+    # the parts overlap, or leave a hole
+    assert (
+        judge(want, [row(1, left), row(2, box(1, 0, 4, 2))]) is not None
+    )  # overlap: the area adds up to more
+    assert judge(want, [row(1, left), row(2, box(2, 0, 4, 1))]) is not None
+    # the vertex limit, the SRID and the Z
+    assert judge({**want, "max_vertices": 5}, [row(1, left), row(2, right)]) is None
+    assert judge({**want, "max_vertices": 4}, [row(1, left), row(2, right)]) is not None
+    assert judge({**want, "srid": 27700}, [row(1, left), row(2, right)]) is not None
+    assert (
+        judge(
+            {**want, "srid": 27700},
+            [row(1, left, 27700), row(2, right, 27700)],
+        )
+        is None
+    )
+    assert judge(want, [row(1, left, 27700), row(2, right, 27700)]) is not None
+    flat = LineString([(0, 0), (4, 0)])
+    assert judge({"whole": flat.wkt, "z": True}, [row(1, flat)]) is not None
+    # a line is judged by its length and the ground it covers; a point by its coordinates
+    halves = [LineString([(0, 0), (2, 0)]), LineString([(2, 0), (4, 0)])]
+    lines = {"whole": flat.wkt, "count": 2}
+    assert judge(lines, [row(1, halves[0]), row(2, halves[1])]) is None
+    assert judge(lines, [row(1, halves[0]), row(2, halves[0])]) is not None
+    shifted = LineString([(0, 1), (2, 1)])
+    assert judge(lines, [row(1, shifted), row(2, halves[1])]) is not None
+    assert judge({"whole": "POINT (1 2)"}, [row(1, shapely.Point(1, 2))]) is None
+    assert judge({"whole": "POINT (1 2)"}, [row(1, shapely.Point(1, 3))]) is not None
+    assert judge(want, [row(1, shapely.Polygon()), row(2, whole)]) is not None
+    # a snapped result differs from the whole by what the snapping moves: "rel_tol" widens the measure check, "grid"
+    # holds every coordinate to a multiple of the grid
+    thin = box(0, 0, 4.01, 2)  # 0.25 % over the whole
+    assert judge({"whole": whole.wkt, "count": 1}, [row(1, thin)]) is not None
+    assert (
+        judge({"whole": whole.wkt, "count": 1, "rel_tol": 3e-3}, [row(1, thin)]) is None
+    )
+    gl, gr = box(0.004, 0, 2.004, 2), box(2.004, 0, 4.004, 2)  # off the 0.01 grid
+    wide = {**want, "rel_tol": 1e-2}
+    assert judge(wide, [row(1, gl), row(2, gr)]) is None
+    assert judge({**wide, "grid": 0.01}, [row(1, gl), row(2, gr)]) is not None
+    assert judge({**wide, "grid": 0.01}, [row(1, left), row(2, right)]) is None
+    # a whole of no measure has a tolerance floor, not a zero tolerance
+    dot = LineString([(0, 0), (0, 0)])
+    near = LineString([(0, 0), (1e-12, 0)])
+    assert judge({"whole": dot.wkt, "count": 1}, [row(1, near)]) is None
+
+
 def test_the_raster_generator_and_vectorize_kinds_can_fail():
     import numpy as np
     from shapely import wkb
@@ -1410,3 +1485,135 @@ def test_the_overview_fixture_reaches_its_folder_in_one_sequential_write(
     with rasterio.open(path) as ds:
         assert ds.overviews(1) == [2] and ds.width == 64
     assert tile is not None
+
+
+def _terrain_png(h0, per_col, per_row, size=8, encoding="terrain-rgb", fmt="PNG"):
+    """A terrain image of a plane's heights (per column, per row), `size` pixels square."""
+    import numpy as np
+
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    row, col = np.mgrid[0:size, 0:size]
+    rgb, _ = terrain.encode(h0 + per_col * col + per_row * row, encoding)
+    return terrain.write_image(rgb, fmt)
+
+
+def test_terrain_heights_are_judged_against_the_plane_and_the_format():
+    from databricks.labs.gbx.bench import oracles
+
+    expect = {"encoding": "terrain-rgb", "size": 8, "plane": (100.0, 0.5, 0.25, 8)}
+    case = oracles.Case("probe", "gbx_rst_terrainxyz", (), "terrain_heights", expect)
+    assert oracles.check(case, _terrain_png(100.0, 0.5, 0.25), ()) is None
+    assert oracles.check(case, _terrain_png(100.0, 0.5, 0.5), ()) is not None  # slope
+    assert oracles.check(case, _terrain_png(101.0, 0.5, 0.25), ()) is not None  # offset
+    assert oracles.check(case, _terrain_png(100.0, 0.5, 0.25, size=4), ()) is not None
+    assert (  # terrarium bytes read as terrain-rgb: other heights
+        oracles.check(case, _terrain_png(100.0, 0.5, 0.25, encoding="terrarium"), ())
+        is not None
+    )
+    assert oracles.check(case, None, ()) is not None
+    webp = oracles.Case(
+        "probe", "f", (), "terrain_heights", {**expect, "driver": "WEBP"}
+    )
+    assert oracles.check(webp, _terrain_png(100.0, 0.5, 0.25, fmt="WEBP"), ()) is None
+    assert oracles.check(webp, _terrain_png(100.0, 0.5, 0.25), ()) is not None
+
+
+def test_terrain_heights_hold_the_fill_where_the_source_has_none():
+    import numpy as np
+
+    from databricks.labs.gbx.bench import oracles
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    n = 16
+    row, col = np.mgrid[0:n, 0:n]
+    plane = 100.0 + 0.5 * col + 0.25 * row
+    filled = np.where(col < 8, 7.0, plane)
+    png = lambda h: terrain.write_image(  # noqa: E731
+        terrain.encode(h, "terrain-rgb")[0], "PNG"
+    )
+    expect = {
+        "encoding": "terrain-rgb",
+        "size": n,
+        "plane": (100.0, 0.5, 0.25, n),
+        "fill": (8, 7.0),
+    }
+    case = oracles.Case("probe", "f", (), "terrain_heights", expect)
+    assert oracles.check(case, png(filled), ()) is None
+    assert oracles.check(case, png(plane), ()) is not None  # the fill is missing
+    assert oracles.check(case, png(np.where(col < 8, 0.0, plane)), ()) is not None
+
+
+def test_a_terrain_pyramid_is_exactly_its_tiles_and_the_plane_tile_holds_the_plane():
+    from databricks.labs.gbx.bench import oracles
+
+    n = 8
+    plane = (100.0, 0.5, 0.25, n)
+    expect = {
+        "encoding": "terrain-rgb",
+        "size": n,
+        "plane": plane,
+        "tiles": [(2, 1, 1), (3, 2, 2)],
+        "plane_at": (3, 2, 2),
+        "nodata": 0.0,
+    }
+    case = oracles.Case("probe", "f", (), "terrain_tiles", expect)
+    row = lambda z, x, y, b: {"z": z, "x": x, "y": y, "bytes": b}  # noqa: E731
+    exact = _terrain_png(100.0, 0.5, 0.25, n)
+    fill = _terrain_png(0.0, 0.0, 0.0, n)  # the nodata height
+    inside = _terrain_png(102.0, 0.0, 0.0, n)  # a height in the plane's range
+    assert (
+        oracles._check_rows(case, [row(2, 1, 1, inside), row(3, 2, 2, exact)], ())
+        is None
+    )
+    assert (
+        oracles._check_rows(case, [row(2, 1, 1, fill), row(3, 2, 2, exact)], ()) is None
+    )
+    assert (  # the plane's own tile is not the plane
+        oracles._check_rows(case, [row(2, 1, 1, fill), row(3, 2, 2, inside)], ())
+        is not None
+    )
+    assert (  # a height neither the fill nor in range
+        oracles._check_rows(
+            case, [row(2, 1, 1, _terrain_png(900.0, 0, 0, n)), row(3, 2, 2, exact)], ()
+        )
+        is not None
+    )
+    assert oracles._check_rows(case, [row(3, 2, 2, exact)], ()) is not None  # missing
+    assert (
+        oracles._check_rows(
+            case, [row(2, 1, 1, fill), row(3, 2, 2, exact), row(3, 2, 2, exact)], ()
+        )
+        is not None
+    )  # one twice
+
+
+def test_decoded_terrain_is_a_tile_on_the_web_tile_grid_holding_the_plane():
+    import numpy as np
+
+    from databricks.labs.gbx.bench import oracles
+
+    n, (z, x, y) = 8, (10, 511, 340)
+    world = 20037508.342789244
+    side = 2 * world / 2**z
+    west, north = -world + x * side, world - y * side
+    row, col = np.mgrid[0:n, 0:n]
+
+    def tile(heights, origin=(west, north), px=side / n):
+        return oracles._tile(
+            oracles._gtiff(
+                heights[np.newaxis], "EPSG:3857", nodata=-9999.0, origin=origin, px=px
+            )
+        )
+
+    meta = {"crs": "EPSG:3857", "width": n, "height": n, "count": 1, "dtype": "float32"}
+    expect = {"encoding": "terrain-rgb", "plane": (100.0, 0.5, 0.25, n), "meta": meta}
+    case = oracles.Case("probe", "f", ((b"png", z, x, y)), "terrain_decoded", expect)
+    plane = 100.0 + 0.5 * col + 0.25 * row
+    args = (b"png", z, x, y)
+    assert oracles.check(case, tile(plane), args) is None
+    assert oracles.check(case, tile(plane + 1.0), args) is not None  # other heights
+    assert (
+        oracles.check(case, tile(plane, origin=(west + side, north)), args) is not None
+    )
+    assert oracles.check(case, tile(plane[:4], px=side / n), args) is not None  # size

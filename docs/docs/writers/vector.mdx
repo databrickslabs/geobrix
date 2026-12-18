@@ -35,11 +35,11 @@ writers instead:
   [Writers Overview](./overview)).
 - **Single file** — this writer assembles one output file; for sharded output, use the
   [**GeoJSONL** writer](./geojsonl) (`geojsonl_gbx`).
-- **Input geometry** — provide geometry as **WKB** (binary) or **WKT** (text), with the CRS in
-  the companion `*_srid` / `*_srid_proj` columns. **EWKB**, **EWKT**, and GeoJSON-encoded
-  geometry are **not** accepted. Writing from a Databricks `GEOMETRY` / `GEOGRAPHY` column?
-  Export to WKB first with `ST_AsBinary` (or `ST_AsText` for WKT) — see the
-  [Schema](#schema) section below — and avoid `ST_GeomAsEWKB` / `ST_AsEWKT` / `ST_AsGeoJSON`.
+- **Input geometry** — provide a native **`GEOMETRY`** or **`GEOGRAPHY`** column, or geometry as
+  **WKB** (binary) or **WKT** (text) with the CRS in the companion `*_srid` / `*_srid_proj`
+  columns. A native column carries its own SRID, so it needs no companion column; see
+  [(c) below](#c-from-a-databricks-geometry--geography-column). **EWKB**, **EWKT**, and
+  GeoJSON-encoded geometry are **not** accepted as a WKB or WKT column.
 :::
 
 ## Options
@@ -106,20 +106,20 @@ df.select(
 
 ### (c) From a Databricks `GEOMETRY` / `GEOGRAPHY` column
 
-Native spatial types aren't a writer input directly — export to WKB plus an SRID first with
-`ST_AsWKB` and `ST_SRID`. Avoid `ST_GeomAsEWKB` / `ST_AsEWKT` / `ST_AsGeoJSON` — extended and
-GeoJSON encodings are **not** accepted.
+Pass the native column as it is. The writer takes the SRID of each value, so you add no `<geom>_srid` column. This holds in both modes of [`register`](../api/native-spatial-types.mdx).
 
 ```python
-df.selectExpr(
-    "ST_AsWKB(my_geom) AS geom_0",                      # GEOMETRY/GEOGRAPHY -> WKB
-    "CAST(ST_SRID(my_geom) AS STRING) AS geom_0_srid",  # SRID -> string
-    "'' AS geom_0_srid_proj",
-    "name", "population",                               # -> feature attributes
-).write.format("vector_gbx").option("driverName", "GeoJSON").mode("overwrite").save("/Volumes/cat/sch/vol/out")
+(df  # e.g. columns: my_geom (GEOMETRY or GEOGRAPHY), name, population
+ .write.format("vector_gbx").option("driverName", "GeoJSON")
+ .mode("overwrite").save("/Volumes/cat/sch/vol/out"))
 ```
 
-See [Databricks Spatial](/docs/databricks-spatial) for the full ST function reference.
+- A `GEOGRAPHY` is written in SRID 4326.
+- A frame with two native geometry columns, or a native column with `sridCol`, is refused with a `Fix:`.
+- A column with more than one SRID is refused with a `Fix:`, because a layer has one CRS. Run `st_transform` to one SRID first, or write one SRID at a time.
+- Native column or WKB column, the same geometry and SRID write the same layer.
+
+See [Native spatial types](../api/native-spatial-types.mdx) and [Databricks Spatial](/docs/databricks-spatial) for the ST function reference.
 
 The written file round-trips with the matching `*_gbx` reader — reading it back yields
 `(…attributes, geom_0, geom_0_srid, geom_0_srid_proj)`.

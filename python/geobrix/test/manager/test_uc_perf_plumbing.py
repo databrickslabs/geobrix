@@ -14,8 +14,8 @@ from databricks.labs.gbx import manifest, uc
 from databricks.labs.gbx.uc import ddl, sqlbody
 
 RAW = json.loads((Path(manifest.__file__).with_name("functions.json")).read_text())
-WHEEL = "file:///Volumes/c/s/v/geobrix-0.6.0-py3-none-any.whl"
-JAR = "/Volumes/c/s/v/geobrix-0.6.0-jar-with-dependencies.jar"
+WHEEL = "file:///Volumes/c/s/v/geobrix-0.6.1-py3-none-any.whl"
+JAR = "/Volumes/c/s/v/geobrix-0.6.1-jar-with-dependencies.jar"
 
 
 def _row(raw, name):
@@ -374,7 +374,7 @@ def test_the_sql_keys_have_rules_a_load_enforces():
     fails(stub_with_handler, "Fix text alone")
     fails(tvf_with_body, "no sql body of its own")
     assert {"sql", "sql_helpers", "stub"} <= manifest.LEVEL_KEYS["L4"]
-    assert manifest.LEVEL_KEYS["L0"] == {"sql", "sql_helpers"}
+    assert manifest.LEVEL_KEYS["L0"] == {"sql", "sql_helpers", "modes"}
 
 
 def _stub_manifest(monkeypatch):

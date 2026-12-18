@@ -1,0 +1,81 @@
+{
+ "tag": "tel-replay_q1",
+ "prompt": "Which watersheds in the Pecos River basin have stream gauges with falling water levels?",
+ "seconds": 18.5,
+ "status": "COMPLETED",
+ "message": {
+  "attachments": [
+   {
+    "attachment_id": "01f1f9aa307519a3b66aa85c17259059",
+    "query": {
+     "query": "SELECT\n  `w`.`huc` AS `huc12`,\n  `w`.`name` AS `watershed`,\n  COUNT(*) AS `falling_gauges`\nFROM `geospatial_docs`.`strata`.`gauges_latest` AS `g`\nJOIN `geospatial_docs`.`strata`.`silver_watersheds` AS `w`\n  ON ST_Intersects(`w`.`geom`, `g`.`geom`)\n AND `w`.`huc_level` = 12\nWHERE `g`.`trend` = 'falling'\n  AND `w`.`huc` IS NOT NULL\n  AND `w`.`name` IS NOT NULL\nGROUP BY `w`.`huc`, `w`.`name`\nORDER BY `w`.`huc`",
+     "query_result_metadata": {
+      "row_count": 4
+     }
+    },
+    "_result": {
+     "statement_response": {
+      "manifest": {
+       "schema": {
+        "columns": [
+         {
+          "name": "huc12",
+          "type_name": "STRING"
+         },
+         {
+          "name": "watershed",
+          "type_name": "STRING"
+         },
+         {
+          "name": "falling_gauges",
+          "type_name": "LONG"
+         }
+        ]
+       },
+       "total_row_count": 4,
+       "truncated": false
+      },
+      "result": {
+       "data_array": [
+        [
+         "130600111001",
+         "Chalk Bluff Draw-Pecos River",
+         "1"
+        ],
+        [
+         "130600111108",
+         "Jurnigan Draw-Black River",
+         "1"
+        ],
+        [
+         "130600111109",
+         "Outlet Black River",
+         "1"
+        ],
+        [
+         "130700070903",
+         "Hackberry Lake-Pecos River",
+         "1"
+        ]
+       ]
+      }
+     }
+    }
+   },
+   {
+    "suggested_questions": {
+     "questions": [
+      "Which watersheds in the Pecos River basin have wells on slopes over 10% and stream gauges with falling water levels?",
+      "How many stream gauges in the Pecos River basin have falling water levels, and what are their latest readings?",
+      "What is the distribution of stream gauge trends (rising, falling, flat) across the Pecos River basin watersheds?"
+     ]
+    }
+   },
+   {
+    "text": {
+     "content": "There are **4** HUC-12 watersheds in the results with stream gauges showing **falling** water levels, and each has **1** falling gauge.\n\n- **Chalk Bluff Draw-Pecos River** (**130600111001**) \u2014 **1** f"
+    }
+   }
+  ]
+ }
+}

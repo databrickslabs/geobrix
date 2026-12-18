@@ -1,0 +1,43 @@
+/* Data in play (the chip in the top bar), the scale card and panel, and the size words beside a number. */
+.data-chip-wrap { position: relative; flex: none; }
+.data-chip { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; font: inherit; font-size: 13px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--panel-2); color: var(--text-muted); cursor: pointer; }
+.data-chip:hover { color: var(--text); border-color: var(--accent-text); }
+.data-chip b { color: var(--text); font-variant-numeric: tabular-nums; }
+.data-chip .data-chip-label { color: var(--text-faint); }
+.data-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+/* The popover is as wide as its table needs (never narrower than 340 px, never past 560 px or the window), and grows to the left of the chip's right edge: the numbers stay on one line, and the labels and notes wrap. */
+.data-pop { position: absolute; right: 0; top: calc(100% + 8px); z-index: 30; box-sizing: border-box; width: max-content; min-width: 340px; max-width: min(560px, calc(100vw - 32px)); padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border-strong); background: var(--panel); color: var(--text); box-shadow: 0 14px 40px rgba(0, 0, 0, .35); overflow-wrap: anywhere; }
+.data-pop .data-table { width: 100%; font-size: 13px; }
+.data-pop .data-table tbody th { white-space: normal; overflow-wrap: break-word; }
+.data-pop .data-table .num { white-space: nowrap; overflow-wrap: normal; }
+/* A note under the table wraps at the table's width and never widens the box. */
+.data-pop > p { width: 0; min-width: 100%; margin: var(--space-2) 0 0; white-space: normal; }
+
+.scale-body { display: flex; flex-direction: column; gap: var(--space-3); }
+.scale-body .data-table { width: 100%; }
+.scale-body .scale-total th, .scale-body .scale-total td { font-weight: 700; border-top: 1px solid var(--border-strong); }
+.scale-compute { margin: 0; font-size: var(--fs-2); color: var(--text-muted); }
+.scale-compute b { color: var(--text); }
+.scale-why { color: var(--text-faint); }
+.scale-panel { max-width: none; }
+.scale-body.is-wide { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: var(--space-4) var(--space-6); align-items: start; }
+.scale-body.is-wide .scale-compute { grid-column: 1; }
+.scale-body.is-wide .scale-runs { grid-column: 2; grid-row: 1 / span 4; }
+.scale-body.is-wide .scale-unknown { grid-column: 1; }
+.scale-body.is-wide .panel-note { grid-column: 1 / -1; }
+
+/* The words that say how big the thing under a number was. */
+.size { color: var(--text-muted); font-weight: 400; }
+.fact { flex-wrap: wrap; }
+.fact .fact-size { flex-basis: 100%; font-size: 13px; color: var(--text-muted); font-style: normal; white-space: normal; overflow: hidden; text-overflow: ellipsis; }
+
+@media (min-width: 1800px) { .sheet-card.no-code .fact .fact-size { flex-basis: auto; font-size: 18px; } }
+.foot { column-gap: var(--space-3); padding-inline: var(--space-3); }
+.tile-lat { display: inline-flex; flex-direction: column; justify-content: center; line-height: 1.15; }
+.tile-lat .size { margin-left: 0; font-size: 10.5px; white-space: nowrap; }
+
+/* Eleven runs and five classes in a wide panel: tighter rows, so the step fits the stage at 1280 x 720. */
+.scale-body.is-wide .data-table th, .scale-body.is-wide .data-table td { padding-top: 2px; padding-bottom: 2px; font-size: 13px; }
+.scale-body.is-wide { gap: var(--space-2) var(--space-6); }
+/* The biggest run of each step is sixteen rows or so on the dev data: the rows are close, so the panel fits a 720 px stage. */
+.scale-body.is-wide .scale-runs th, .scale-body.is-wide .scale-runs td { padding-top: 0; padding-bottom: 0; line-height: 1.55; }

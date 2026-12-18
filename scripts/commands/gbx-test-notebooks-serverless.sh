@@ -9,6 +9,9 @@
 # (examples/notebooks/helios/0*.ipynb) on the env6 wheel with --extras stac,vizx and
 # --extra-deps rich and the overturemaps CLI.
 
+# Edit-safe: bash reads a script as it runs, so an edit during a run shifts what it reads next and can start the
+# launcher twice. The body is one block that bash parses whole first; it ends in exit and nothing follows it.
+{
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
@@ -30,18 +33,34 @@ show_help() {
     echo -e "  ${GREEN}--dir DIR${NC}             Directory of .ipynb files to run (all *.ipynb, sorted)."
     echo -e "  ${GREEN}--dep-notebook PATH${NC}   Local .ipynb to import but NOT submit (e.g. config_nb.ipynb"
     echo -e "                        referenced via %%run; repeatable)."
-    echo -e "  ${GREEN}--set-var NAME=VALUE${NC}  Inject a Python assignment into the uploaded copy after the"
-    echo -e "                        %%run/config cell so a validation run forces compute the"
-    echo -e "                        committed notebook skips (e.g. --set-var FORCE_REBUILD=True);"
-    echo -e "                        the committed notebook keeps its defaults. Repeatable."
+    echo -e "  ${GREEN}--dep-dir PATH${NC}        Local folder imported as workspace files at the same relative path as PATH has to the"
+    echo -e "                        notebooks' directory (e.g. lakeflow/land, modules a notebook imports). Skips __pycache__,"
+    echo -e "                        *.pyc, hidden files and tests folders. PATH must lie under the first --notebook's"
+    echo -e "                        directory (repeatable)."
+    echo -e "  ${GREEN}--param NAME=VALUE${NC}    Pass NAME=VALUE to each notebook task as the widget NAME (dbutils.widgets.get),"
+    echo -e "                        for a notebook whose widget default derives other names in the same cell, where"
+    echo -e "                        --set-var comes too late. The committed notebook keeps its defaults (repeatable)."
+    echo -e "  ${GREEN}--set-var NAME=VALUE${NC}  Inject a Python assignment into the uploaded copy so a validation run"
+    echo -e "                        forces compute the committed notebook skips (e.g. --set-var FORCE_REBUILD=True);"
+    echo -e "                        the committed notebook keeps its defaults. It goes right after the last cell"
+    echo -e "                        that assigns NAME (or the %%run cell, if later), but BEFORE the first cell that reads"
+    echo -e "                        NAME = globals().get(\"NAME\", ...), because that cell takes an outside value and"
+    echo -e "                        derives other names from it. Also applied to each --dep-notebook copy that"
+    echo -e "                        assigns NAME, by the same rule. A name only read (not assigned) is injected"
+    echo -e "                        after the %%run cell, with a warning. A name no notebook mentions fails"
+    echo -e "                        before any upload. Repeatable."
     echo -e "  ${GREEN}--ws-dir WSPATH${NC}       Workspace folder to import notebooks into."
-    echo -e "                        (default: /Users/<current-user>/jobs/geobrix/serverless-run)"
+    echo -e "                        (default: /Users/<current-user>/jobs/geobrix/serverless-run/<launch id>, a new"
+    echo -e "                        folder for each launch; launches that share a folder overwrite each other's"
+    echo -e "                        same-named notebooks)"
+    echo -e "  ${GREEN}--run-name LABEL${NC}      Label added to each job run's name (gbx-nb:<notebook> [LABEL]), to tell"
+    echo -e "                        overlapping runs of one notebook apart in the Jobs UI."
     echo -e "  ${GREEN}--keep-notebooks${NC}      Do not record the imports for gbx:workspace:sweep. By default each stays 60 min"
     echo -e "                        after its run ends (24 h after a failure), then the sweep removes it."
     echo -e "  ${GREEN}--extras CSV${NC}          Geobrix extras whose deps to install (default: stac,vizx). With an"
     echo -e "                        env wheel, that wheel's extras (envs/env<N>/extra-*.txt); no light_*."
     echo -e "  ${GREEN}--extra-deps CSV${NC}      Additional pip requirements (comma-separated; a specifier keeps"
-    echo -e "                        its own commas, e.g. 'rich,overturemaps>=1.0.2,<2')."
+    echo -e "                        its own commas, e.g. 'rich,overturemaps>=2,<3')."
     echo -e "  ${GREEN}--wheel VOLPATH${NC}       Volume path to the geobrix wheel (default: the versioned staged env wheel,"
     echo -e "                        /Volumes/geospatial_docs/geobrix/sample-data/geobrix/<version>/env<N>/geobrix-<version>+env<N>-py3-none-any.whl:"
     echo -e "                        env6 for --env-version 6 and DBR 19, env5 for --env-version 5 and DBR 17.3/18)."
@@ -72,6 +91,8 @@ show_help() {
     echo -e "  ${GREEN}--poll-secs N${NC}         Polling interval in seconds (default: 20)."
     echo -e "  ${GREEN}--timeout-min N${NC}       Time limit of each run in minutes (default: 60); the Jobs service ends a run that"
     echo -e "                        outlives it. The launcher runs from a snapshot of its files and notebooks."
+    echo -e "  ${GREEN}--no-pip-deps${NC}         Do NOT add the requirements of a notebook's own %%pip lines (GeoBrix excluded) to the"
+    echo -e "                        environment. By default the stripped %%pip cell's packages still install."
     echo -e "  ${GREEN}--no-strip-pip${NC}        Do NOT strip %%pip/%%restart_python cells."
     echo -e "  ${GREEN}--jar-task MAIN${NC}       Run ONE Serverless JAR task with this main class instead of notebooks"
     echo -e "                        (with --jar VOLPATH, the JAR, and --jar-args CSV, its parameters;"
@@ -110,6 +131,10 @@ show_help() {
     echo -e "    ${YELLOW}--wheel /Volumes/geospatial_docs/geobrix/sample-data/geobrix/0.6.0/env6/geobrix-0.6.0+env6-py3-none-any.whl \\${NC}"
     echo -e "    ${YELLOW}--env-version 6 --extras vizx --hardware-accelerator GPU_1xA10 \\${NC}"
     echo -e "    ${YELLOW}--extra-deps 'torch==2.9.0,torchvision==0.24.0,segment-geospatial,opencv-python-headless==4.11.0.86'${NC}"
+    echo -e "  ${YELLOW}bash scripts/commands/gbx-test-notebooks-serverless.sh --profile oauth-fe \\${NC}"
+    echo -e "    ${YELLOW}--notebook examples/notebooks/raster-genie/02_statewide_standard.ipynb \\${NC}"
+    echo -e "    ${YELLOW}--dep-notebook examples/notebooks/raster-genie/config_nb.ipynb \\${NC}"
+    echo -e "    ${YELLOW}--dep-dir examples/notebooks/raster-genie/lakeflow/land${NC}"
     echo -e "  ${YELLOW}bash scripts/commands/gbx-test-notebooks-serverless.sh --profile oauth-fe --harvest-outputs \\${NC}"
     echo -e "    ${YELLOW}--notebook 'examples/notebooks/eo-series/03. Gridded EO Data.ipynb' --cells 1:20 --cells 21:${NC}"
     echo ""
@@ -160,7 +185,7 @@ if [[ "$HAS_NOTEBOOK_OR_DIR" == false ]]; then
     for nb in "$HELIOS_DIR"/0*.ipynb; do
         RUNNER_ARGS+=("--notebook" "$nb")
     done
-    RUNNER_ARGS+=("--extra-deps" "rich,overturemaps>=1.0.2,<2")
+    RUNNER_ARGS+=("--extra-deps" "rich,overturemaps>=2,<3")
 fi
 
 # ---------------------------------------------------------------------------
@@ -194,3 +219,5 @@ fi
 show_separator
 
 exit $EXIT_CODE
+exit $?
+}

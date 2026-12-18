@@ -20,6 +20,14 @@ TILE_SCHEMA = StructType(
 # TIN triangulate output: one 2D-WKB triangle (Polygon) per row.
 TRIANGLE_SCHEMA = StructType([StructField("triangle", BinaryType(), False)])
 
+# Subdivide output: the 1-based number of a part and the part as EWKB (the input SRID kept).
+SUBDIVIDE_SCHEMA = StructType(
+    [
+        StructField("part", IntegerType(), False),
+        StructField("geom", BinaryType(), False),
+    ]
+)
+
 # Elevation/interpolation output: one WKB elevation point per row.
 ELEVATION_SCHEMA = StructType([StructField("elevation_point", BinaryType(), False)])
 

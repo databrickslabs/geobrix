@@ -1,4 +1,4 @@
-"""Registration messages: each reason once per session, the 0.6.0 reminder once per session."""
+"""Registration messages: each reason once per session, the 0.6 reminder once per session."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import weakref
 from typing import Dict, Iterable, List, Set, Tuple
 
 REMINDER = (
-    "geobrix 0.6.0: one wheel per runtime (+env5 / +env6); SQL functions register through "
+    "geobrix 0.6: one wheel per runtime (+env5 / +env6); SQL functions register through "
     "databricks.labs.gbx.register(spark); the Python API is rasterx / gridx / vectorx. "
     "See https://databrickslabs.github.io/geobrix/docs/migration-0-6"
 )

@@ -37,6 +37,7 @@ import warnings
 from datetime import datetime
 from typing import Optional
 
+from databricks.labs.gbx.core._http import redact_urls
 from databricks.labs.gbx.sample.wells import _default_get, _more_pages
 
 WFIGS_URL = (
@@ -119,7 +120,7 @@ class FirePerimeterDownloader:
             gj = self._get(self.service_url, params)
         except Exception as exc:
             warnings.warn(
-                f"Could not read the perimeter count from {self.service_url} ({exc}); "
+                f"Could not read the perimeter count from {self.service_url} ({redact_urls(exc)}); "
                 "the paged total is not cross-checked.",
                 stacklevel=3,
             )

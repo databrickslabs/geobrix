@@ -615,8 +615,9 @@ def st_simplifypreservetopology(
 
     Returns:
         The geometry as WKB (EWKB when the input carried an SRID), or NULL when the
-        geometry or the tolerance is NULL. A negative or non-finite tolerance is an
-        error.
+        geometry or the tolerance is NULL. The result is valid: at a coarse tolerance a
+        shell that would cross a hole is rebuilt as shell minus holes. A negative or
+        non-finite tolerance is an error.
 
     SQL: ``gbx_st_simplifypreservetopology(geom, tolerance)``
     """
@@ -673,6 +674,39 @@ def st_split(
         "gbx_st_split",
         input_geom,
         blade_geom,
+    )
+
+
+def st_subdivide(
+    df: DataFrame,
+    geom: ColLike,
+    max_vertices: ColLike = None,
+    grid_size: ColLike = None,
+) -> DataFrame:
+    """Split a geometry into parts of at most a vertex limit, one row per part, so a large polygon or line joins and indexes faster.
+
+    Args:
+        df: The input DataFrame; each row is joined with the rows generated from it.
+        geom: The geometry to split: WKB, EWKB, WKT or EWKT. A multi-geometry is split
+            as a whole; a collection is split member by member. On Unity Catalog it is
+            BINARY: pass `st_asewkb(geom)`, which keeps the SRID.
+        max_vertices: The most vertices a part may hold, 5 or more. NULL uses 256. A
+            shape that cuts cannot settle may leave a part above it. SQL default: ``256``.
+        grid_size: The grid, 0 or more, that the geometry and every cut vertex snap to.
+            NULL or 0 snaps nothing. SQL default: ``NULL``.
+
+    Returns:
+        One row per part: `part`, numbered from 1, and `geom`, the part as EWKB with the
+        input SRID. A NULL or empty geometry gives no rows. An unreadable one raises.
+
+    SQL: ``gbx_st_subdivide(geom, [max_vertices], [grid_size])``
+    """
+    return _api.table(
+        df,
+        "gbx_st_subdivide",
+        geom,
+        max_vertices,
+        grid_size,
     )
 
 

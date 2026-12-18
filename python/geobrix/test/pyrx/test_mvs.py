@@ -1,3 +1,4 @@
+import re
 import threading
 from pathlib import Path
 
@@ -384,6 +385,30 @@ def test_reconstruct_recomputes_and_persists(tmp_path, monkeypatch):
 
     sig = mvs._dense_sig(0, str(sparse_dir), **_dense_sig_args())
     assert mani.is_done("dense", 0, sig) is True
+
+
+def test_reconstruct_prints_cluster_k_of_n_lines(tmp_path, monkeypatch, capsys):
+    from databricks.labs.gbx.rasterx import mvs
+
+    for i in (0, 1):
+        (tmp_path / f"s{i}").mkdir()
+    monkeypatch.setattr(mvs, "dense_undistort", lambda *a, **k: None)
+    monkeypatch.setattr(
+        mvs, "dense_mvs_pool", lambda specs, **k: {s["cluster_id"]: {} for s in specs}
+    )
+    monkeypatch.setattr(
+        mvs, "recommend_dense_allocation", lambda *a, **k: {"cache_size_gb": 8.0}
+    )
+    mvs.dense_reconstruct_clusters(
+        {i: (str(tmp_path / f"s{i}"), "g.json") for i in (0, 1)},
+        str(tmp_path / "images"),
+        work_root=str(tmp_path / "work"),
+        on_event=lambda *_: None,
+    )
+    out = capsys.readouterr().out
+    assert "... cluster 1 of 2: undistorting images" in out
+    assert "... cluster 2 of 2: undistorting images" in out
+    assert re.search(r"\.\.\. cluster 2 of 2: undistorting images: done in \d+ s", out)
 
 
 @pytest.mark.parametrize("geom_consistency", [True, False])

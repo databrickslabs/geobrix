@@ -179,6 +179,24 @@ def test_dense_orthomosaic_composes(monkeypatch):
     assert p_kwargs["group"] == "grp1"
 
 
+def test_dense_orthomosaic_prints_a_cluster_count_header(monkeypatch, capsys):
+    import databricks.labs.gbx.rasterx.ortho as ortho_mod
+
+    monkeypatch.setattr(ortho_mod, "dense_reconstruct_clusters", lambda *a, **k: {})
+    with pytest.raises(RuntimeError):
+        ortho_mod.dense_orthomosaic(
+            None,
+            {0: ("/s/0", "/g/0"), 1: ("/s/1", "/g/1"), 2: ("/s/2", "/g/2")},
+            "/images",
+            merged_ortho="o",
+            merged_dsm="d",
+            merged_laz="l",
+            cluster_paths={},
+            work_root="/w",
+        )
+    assert "... Dense orthomosaic: 3 cluster(s)" in capsys.readouterr().out
+
+
 def test_dense_orthomosaic_raises_on_empty(monkeypatch):
     import databricks.labs.gbx.rasterx.ortho as ortho_mod
 

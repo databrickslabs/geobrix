@@ -31,10 +31,13 @@ TIN = {
     "gbx_st_interpolateelevationbbox": "gbx__st_interpolateelevationbbox_rows",
     "gbx_st_interpolateelevationgeom": "gbx__st_interpolateelevationgeom_rows",
 }
+SUBDIVIDE = {"gbx_st_subdivide": "gbx__st_subdivide_rows"}
 FAMILY = {
     **{k: v[0] for k, v in TESSELLATE.items()},
     "gbx_rst_xyzpyramid": "gbx__rst_xyzpyramid_tiles",
+    "gbx_rst_terrainpyramid": "gbx__rst_terrainpyramid_tiles",
     **TIN,
+    **SUBDIVIDE,
 }
 
 
@@ -217,6 +220,23 @@ def test_the_pyramid_is_the_sessions_tiles():
     with MemoryFile(bytes(tile["raster"])) as mf, mf.open() as ds:
         want = list(xyz.iter_pyramid(ds, 8, 9, "PNG", 64, "bilinear", "auto"))
     assert [(r["z"], r["x"], r["y"], r["bytes"]) for r in got] == want and want
+
+
+def test_the_pyramid_of_a_source_with_no_statistics_follows_the_session(tmp_path):
+    args = ("PNG", 64, "bilinear", "auto")
+    truncated = oracles._build("tile_dem_truncated", str(tmp_path))
+    assert (
+        forms.rst_xyzpyramid_tiles(truncated, 10, 11, *args) == []
+    )  # nothing readable: no tiles
+    blank = oracles._build("tile_dem_all_nodata", str(tmp_path))
+    got = forms.rst_xyzpyramid_tiles(
+        blank, 10, 11, *args
+    )  # nothing valid: transparent tiles
+    with MemoryFile(bytes(blank["raster"])) as mf, mf.open() as ds:
+        want = xyz.intersecting_tiles(ds, 10, 11)
+    assert [(r["z"], r["x"], r["y"]) for r in got] == want and want
+    with pytest.raises(ValueError, match="rescale"):  # a bad argument still raises
+        forms.rst_xyzpyramid_tiles(blank, 10, 11, "PNG", 64, "bilinear", "bogus")
 
 
 def test_the_pyramid_stops_rendering_at_the_cap(monkeypatch):
@@ -584,3 +604,245 @@ def test_a_null_mode_gives_no_rows():
         )
         is None
     )
+
+
+# --- the subdivision -------------------------------------------------------------------------------------------------
+def _edged_square_ewkb(srid=0):
+    from shapely import from_wkt, set_srid, to_wkb
+
+    from databricks.labs.gbx.bench.oracle_tables.vector_generator import EDGED_SQUARE
+
+    g = from_wkt(EDGED_SQUARE)
+    return to_wkb(set_srid(g, srid) if srid else g, include_srid=bool(srid))
+
+
+def test_the_subdivision_takes_binary_and_returns_binary_on_unity_catalog():
+    """UC refuses a correlated GEOMETRY, so the input is BINARY (st_asewkb(geom)); the parts are EWKB BINARY."""
+    fn = MAN.functions["gbx_st_subdivide"]
+    assert [p.uc for p in fn.params] == ["BINARY", "INT", "DOUBLE"]
+    assert [tuple(c) for c in fn.columns] == [("part", "INT"), ("geom", "BINARY")]
+    text = ddl._table_function_ddl(
+        fn, "`c`.`s`", "gbx_st_subdivide", "gbx__st_subdivide_rows", "0.6.1"
+    )
+    assert (
+        "inline(`c`.`s`.gbx__st_subdivide_rows(geom, max_vertices, grid_size))" in text
+    )
+    assert "geom BINARY" in text and "part INT" in text
+
+
+def test_the_parts_are_the_sessions_parts_numbered_from_one():
+    from shapely import to_wkb
+
+    from databricks.labs.gbx._geom import parse_geom
+    from databricks.labs.gbx.pyvx._subdivide import subdivide
+
+    blob = _edged_square_ewkb()
+    rows = forms.st_subdivide_rows(blob, 8, None)
+    want = [to_wkb(p, include_srid=True) for p in subdivide(parse_geom(blob), 8, None)]
+    assert [r["part"] for r in rows] == list(range(1, len(want) + 1)) and len(want) >= 2
+    assert [bytes(r["geom"]) for r in rows] == want
+
+
+def test_the_parts_keep_the_srid_of_an_ewkb_input():
+    import shapely
+
+    rows = forms.st_subdivide_rows(_edged_square_ewkb(27700), 8, None)
+    assert len(rows) >= 2
+    assert {
+        int(shapely.get_srid(shapely.from_wkb(bytes(r["geom"])))) for r in rows
+    } == {27700}
+
+
+def test_a_wkb_input_without_an_srid_gives_parts_without_one():
+    import shapely
+
+    rows = forms.st_subdivide_rows(_edged_square_ewkb(), 8, None)
+    assert {
+        int(shapely.get_srid(shapely.from_wkb(bytes(r["geom"])))) for r in rows
+    } == {0}
+
+
+def test_the_limit_and_the_grid_arrive_as_the_sessions_arguments(monkeypatch):
+    from databricks.labs.gbx.pyvx import _subdivide
+
+    seen = []
+    real = _subdivide.subdivide
+
+    def spy(g, mv, gs):
+        seen.append((mv, gs))
+        return real(g, mv, gs)
+
+    monkeypatch.setattr(_subdivide, "subdivide", spy)
+    forms.st_subdivide_rows(_edged_square_ewkb(), None, None)
+    forms.st_subdivide_rows(_edged_square_ewkb(), 8, 0.5)
+    assert seen == [(256, None), (8, 0.5)]
+
+
+def test_a_null_or_empty_geometry_gives_no_rows():
+    from shapely import to_wkb
+    from shapely.geometry import Polygon
+
+    assert forms.st_subdivide_rows(None, 256, None) in (None, [])
+    assert forms.st_subdivide_rows(to_wkb(Polygon()), 256, None) in (None, [])
+
+
+def test_a_bad_literal_raises_even_for_a_null_geometry():
+    with pytest.raises(ValueError, match="gbx_st_subdivide: max_vertices"):
+        forms.st_subdivide_rows(None, 4, None)
+    with pytest.raises(ValueError, match="gbx_st_subdivide: grid_size"):
+        forms.st_subdivide_rows(_edged_square_ewkb(), 8, -1.0)
+
+
+def test_an_unreadable_geometry_raises_as_the_session_does():
+    from shapely.errors import ShapelyError
+
+    with pytest.raises(ShapelyError):
+        forms.st_subdivide_rows(b"not a geometry", 256, None)
+
+
+def test_a_non_finite_coordinate_raises_with_a_fix():
+    import shapely
+
+    blob = shapely.to_wkb(shapely.linestrings([[0, 0], [float("inf"), 1], [2, 2]]))
+    with pytest.raises(ValueError, match="gbx_st_subdivide: .*non-finite.*Fix:"):
+        forms.st_subdivide_rows(blob, 8, None)
+
+
+def test_a_readable_invalid_geometry_is_split():
+    from shapely import to_wkb
+    from shapely.geometry import Polygon
+
+    bowtie = Polygon([(0, 0), (10, 10), (10, 0), (0, 10), (0, 0)])
+    assert forms.st_subdivide_rows(to_wkb(bowtie), 256, None)
+
+
+def test_the_parts_are_counted_against_the_cap_as_they_are_made(monkeypatch):
+    rows = forms.st_subdivide_rows(_edged_square_ewkb(), 8, None)
+    one = len(rows[0]["geom"])
+    monkeypatch.setattr(forms, "DECODED_CAP", 2 * one)
+    with pytest.raises(_Refusal, match="gbx_st_subdivide: .*Fix:"):
+        forms.st_subdivide_rows(_edged_square_ewkb(), 8, None)
+
+
+def test_an_input_over_the_cap_is_refused_before_it_is_read(monkeypatch):
+    """The BINARY argument is bounded the way the TIN points are: refused with a Fix, not parsed."""
+    blob = _edged_square_ewkb()
+    monkeypatch.setattr(forms, "DECODED_CAP", len(blob) - 1)
+    with pytest.raises(
+        _Refusal, match="gbx_st_subdivide: the geometry .*over the .*Fix:"
+    ):
+        forms.st_subdivide_rows(blob, 8, None)
+    monkeypatch.setattr(forms, "DECODED_CAP", 10**9)
+    assert forms.st_subdivide_rows(blob, 8, None)
+
+
+def test_the_part_encoding_is_one_helper_shared_by_both_forms():
+    """The session UDTF and the UC form number and encode parts through _subdivide.part_blobs."""
+    import shapely
+
+    from databricks.labs.gbx._geom import parse_geom
+    from databricks.labs.gbx.pyvx import _subdivide
+
+    g = parse_geom(_edged_square_ewkb(27700))
+    got = list(_subdivide.part_blobs(g, 8, None))
+    assert [i for i, _ in got] == list(range(1, len(got) + 1)) and len(got) >= 2
+    assert {int(shapely.get_srid(shapely.from_wkb(b))) for _, b in got} == {27700}
+
+
+# --- the terrain pyramid --------------------------------------------------------------------------------------------
+def _dem(tmp_path, name="tile_dem_plane_3857"):
+    return oracles._build(name, str(tmp_path))
+
+
+def test_the_terrain_pyramid_is_the_sessions_tiles(tmp_path):
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    dem = _dem(tmp_path)
+    got = forms.rst_terrainpyramid_tiles(dem, 9, 10, None, None, 64, None, None, None)
+    with MemoryFile(bytes(dem["raster"])) as mf, mf.open() as ds:
+        args = terrain.terrain_args(None, None, 64, None, None, None)
+        want = list(terrain.iter_terrain_pyramid(ds, 9, 10, *args))
+    assert [(r["z"], r["x"], r["y"], r["bytes"]) for r in got] == want and want
+
+
+def test_the_terrain_pyramid_has_no_rows_for_a_tile_with_nothing_to_render(tmp_path):
+    err = {"cellid": 0, "raster": None, "path": None, "metadata": {"last_error": "x"}}
+    for tile in (None, err, oracles._build("tile_corrupt", str(tmp_path))):
+        assert forms.rst_terrainpyramid_tiles(tile, 9, 10, *([None] * 6)) is None
+    assert (
+        forms.rst_terrainpyramid_tiles(_dem(tmp_path), None, 10, *([None] * 6)) is None
+    )
+
+
+def test_the_terrain_pyramid_skips_the_tiles_of_a_source_that_cannot_be_read(tmp_path):
+    truncated = oracles._build("tile_dem_truncated", str(tmp_path))
+    got = forms.rst_terrainpyramid_tiles(
+        truncated, 10, 12, None, None, 64, None, None, None
+    )
+    # 21 tiles over zooms 10 to 12: the top block rows read, the rest do not
+    assert got and len(got) < 21 and all(r["z"] >= 11 for r in got)
+    assert (
+        forms.rst_terrainpyramid_tiles(
+            truncated, 10, 10, None, None, 64, None, None, None
+        )
+        == []
+    )
+
+
+def test_the_terrain_pyramid_checks_its_words_before_reading_the_tile(tmp_path):
+    for (lo, hi, enc, fmt), want in (
+        ((9, 10, "mapbox", None), "mapbox"),
+        ((9, 10, None, "JPEG"), "lossy"),
+        ((10, 9, None, None), "max_z"),
+    ):
+        for tile in (_dem(tmp_path), None):
+            with pytest.raises(ValueError, match=rf"{want}.*Fix: "):
+                forms.rst_terrainpyramid_tiles(
+                    tile, lo, hi, enc, fmt, None, None, None, None
+                )
+
+
+def test_the_terrain_pyramid_refuses_a_virtual_tile_the_pixel_cap_and_a_size_too_big(
+    tmp_path,
+):
+    nulls = (None,) * 6
+    with pytest.raises(
+        _Refusal,
+        match=r"virtual tiles.*Fix: use the session function gbx_rst_terrainpyramid",
+    ):
+        forms.rst_terrainpyramid_tiles(_dem(tmp_path, "tile_virtual"), 9, 10, *nulls)
+    with pytest.raises(_Refusal, match="decoded, over the 64 MiB"):
+        forms.rst_terrainpyramid_tiles(_dem(tmp_path, "rg_over_cap"), 9, 10, *nulls)
+    with pytest.raises(_Refusal, match=r"Fix: ask for fewer pixels"):
+        forms.rst_terrainpyramid_tiles(
+            _dem(tmp_path), 9, 9, None, None, 4096, None, None, None
+        )
+
+
+def test_the_terrain_pyramid_stops_rendering_at_the_cap(tmp_path, monkeypatch):
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    rendered = []
+    real = terrain.render_terrain_tile
+
+    def spy(*a, **kw):
+        rendered.append(a[1:4])
+        return real(*a, **kw)
+
+    monkeypatch.setattr(terrain, "render_terrain_tile", spy)
+    monkeypatch.setattr(terrain, "_WORKING_SLACK", 0)
+    monkeypatch.setattr(
+        terrain, "_SRC_BYTES_PER_PIXEL", 0
+    )  # the render's own estimate is not under test here
+    monkeypatch.setattr(
+        forms, "_TILE_OVERHEAD", 100_000
+    )  # the 6 small tiles of zoom 9 to 11 add up past the cap
+    dem = _dem(tmp_path)
+    monkeypatch.setattr(
+        forms, "DECODED_CAP", 300_000
+    )  # over the tile's 256 KiB decoded, under the pyramid
+    with pytest.raises(_Refusal, match="Fix:"):
+        forms.rst_terrainpyramid_tiles(dem, 9, 11, None, None, 64, None, None, None)
+    with MemoryFile(bytes(dem["raster"])) as mf, mf.open() as ds:
+        everything = xyz.tile_count(ds, 9, 11)
+    assert 0 < len(rendered) < everything

@@ -3,8 +3,8 @@
 
 Pages (docs/docs/ingestion/): overview, lakeflow-connector, lakeflow-sdp,
 auto-loader and read-paths. Each diagram is a free-form layout built from the
-genie-map primitives (``parrow``) and, through them, the eo-series /
-vapor-eyes card, chip, header and footer helpers, so these sit visually
+diagram_kit primitives (``parrow``) and, through them, the eo-series
+card, chip, header and footer helpers, so these sit visually
 alongside the other GeoBrix diagrams: same palette, fonts, background and
 1480x720 canvas.
 
@@ -49,8 +49,8 @@ def _load(name, filename):
     return mod
 
 
-gm = _load("genie_map_gen", "genie-map.py")
-eo, ve = gm.eo, gm.ve
+gm = ve = _load("diagram_kit", "diagram_kit.py")
+eo = gm.eo
 
 # Shared primitives / constants
 text, chip, esc, top_stripe = eo.text, eo.chip, eo.esc, eo.top_stripe
@@ -800,33 +800,32 @@ def body_sdp():
             ],
         ),
         (
-            "Vapor-Eyes",
-            "methane detection",
+            "H3 Pixels (Crop Yield)",
+            "corn-yield features",
             464,
             122,
             [
                 (
-                    "Five raw sources",
-                    "satellite products and well records",
+                    "Staged datasets",
+                    "weather, soil and vegetation files",
                     None,
                     False,
                 ),
                 (
                     "Bronze inventories",
-                    "one Auto Loader streaming table per source",
+                    "one Auto Loader streaming table per dataset",
                     None,
                     False,
                 ),
                 (
-                    "Detection + attribution",
-                    "materialized views: `read_paths` reads the inventoried satellite "
-                    "files",
+                    "H3 layer",
+                    "run-once flows: `read_paths` reads the inventoried NetCDF files",
                     None,
                     False,
                 ),
                 (
-                    "Map-ready gold",
-                    "tables, PMTiles and an AI/BI dashboard",
+                    "Field scores",
+                    "tables of scores and features per field",
                     None,
                     False,
                 ),

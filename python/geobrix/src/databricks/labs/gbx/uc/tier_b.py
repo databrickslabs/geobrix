@@ -299,6 +299,39 @@ def rst_sample(tile, geom, crs):
 HANDLERS["gbx_rst_sample"] = rst_sample
 
 
+def rst_samplepoints(tile, points_array, crs):
+    """gbx_rst_samplepoints: the value of each band at each POINT of an ARRAY<GEOMETRY> (each in its own SRID; `crs`
+    names the SRID of a point that has none), in the array's order; element i is gbx_rst_sample of point i.
+    """
+    import shapely
+
+    from databricks.labs.gbx.core.crs import parse_uc_crs
+
+    fn = "gbx_rst_samplepoints"
+    if tile is None or points_array is None:
+        return None
+    if len(points_array) == 0:
+        return []  # nothing to read: the tile is not decoded
+    source = None if crs is None else parse_uc_crs(crs, fn=fn).code
+    points = [
+        None if b is None else shapely.from_wkb(b) for b in _wkb_array(points_array)
+    ]
+    for p in points:
+        if p is not None and p.geom_type != "Point":
+            raise _Parameter(
+                f"{fn}: needs POINT geometries; got {p.geom_type.upper()}. "
+                "Fix: pass an array of the points to sample, for example collect_list(st_point(x, y))"
+            )
+    return with_dataset(
+        fn,
+        tile,
+        lambda ds: _kernel("ops", "sample_points")(ds, points, geom_crs=source),
+    )
+
+
+HANDLERS["gbx_rst_samplepoints"] = rst_samplepoints
+
+
 def rst_tryopen(tile):
     """gbx_rst_tryopen: whether the tile's bytes open as a raster. Bytes that do not open, and an error tile, are
     false (the answer, not a missing value); a NULL tile is NULL."""
@@ -1068,7 +1101,6 @@ def rst_merge(tiles):
     agg = _agg()
     hdrs = agg._scan_headers(rasters)
     ref_crs = agg._pick_ref_crs(hdrs)
-    mixed = agg._mixed_grid(hdrs, ref_crs)
     try:
         union = agg._union_decoded_bytes(hdrs, ref_crs)
     except (MemoryError, RecursionError):
@@ -1076,14 +1108,14 @@ def rst_merge(tiles):
     except (
         Exception
     ) as exc:  # noqa: BLE001 - a mosaic of unknown size is not built in the sandbox
-        raise _Refusal(f"{fn}: {agg._merge_size_refusal(len(hdrs), mixed)}") from exc
+        raise _Refusal(f"{fn}: {agg._merge_size_refusal(len(hdrs))}") from exc
     check_array_cap(
         fn,
         hdrs,
         union,
         "retile it first (gbx_rst_retile) so each tile is smaller, or "
-        + agg._vrt_fix(agg._VRT_ROUTE, mixed),
-        agg._vrt_fix(agg._MOSAIC_ROUTE, mixed),
+        + agg._VRT_ROUTE,
+        agg._MOSAIC_ROUTE,
     )
     made = run_array_kernel(fn, lambda: agg.merge_tiles(rasters, stream=False))
     return array_row(fn, made, 0, dropped)
@@ -1613,7 +1645,11 @@ def fromfile_plan(head, size, geom, clip_crs, resolution):
     """
     from databricks.labs.gbx.ds.file_gbx import StageTooLargeError
     from databricks.labs.gbx.pyrx.core import cog_ranges as cr
-    from databricks.labs.gbx.pyrx.core.clip_read import check_window_cap
+    from databricks.labs.gbx.pyrx.core.clip_read import (
+        UngeoreferencedRaster,
+        check_georeferenced,
+        check_window_cap,
+    )
 
     if head is None or size is None:
         return None
@@ -1625,6 +1661,12 @@ def fromfile_plan(head, size, geom, clip_crs, resolution):
     if head[:4] not in _TIFF_MAGIC:
         raise _Refusal(_NOT_TIFF)
     try:
+        if cut is not None:
+            try:
+                with cr.open_ranges(int(size), [(0, head)], None) as hds:
+                    check_georeferenced(hds, cut_crs)
+            except (OSError, cr.HeaderTooLargeError, cr.NotTiledError):
+                pass  # a header this cannot open or read is judged, with its own refusals, by plan_ranges below
         plan = cr.plan_ranges(
             head,
             int(size),
@@ -1641,11 +1683,13 @@ def fromfile_plan(head, size, geom, clip_crs, resolution):
         raise _Refusal(f"{_FROMFILE}: {exc}") from exc
     except StageTooLargeError as exc:
         raise _Refusal(str(exc)) from exc
-    except (MemoryError, RecursionError, ImportError):
-        raise
     except (
-        Exception
-    ):  # noqa: BLE001 - a TIFF that cannot be read is data a UC function cannot read: NULL
+        UngeoreferencedRaster
+    ) as exc:  # the file's defect, with its Fix: UC has no error tile, so it fails the call
+        raise _Refusal(str(exc)) from exc
+    except (
+        OSError
+    ):  # a TIFF that cannot be read is data a UC function cannot read: NULL; any other failure is a defect and raises
         return None
     _check_fetch(_FROMFILE, plan.ranges, int(size))
     offs, lens = [], []
@@ -1666,7 +1710,7 @@ def fromfile_read(head, size, offs, chunks, geom, clip_crs, level, driver):
     """
     from databricks.labs.gbx.ds.file_gbx import StageTooLargeError
     from databricks.labs.gbx.pyrx.core import cog_ranges as cr
-    from databricks.labs.gbx.pyrx.core.clip_read import read_clip
+    from databricks.labs.gbx.pyrx.core.clip_read import UngeoreferencedRaster, read_clip
 
     if head is None or size is None:
         return None
@@ -1700,11 +1744,17 @@ def fromfile_read(head, size, offs, chunks, geom, clip_crs, level, driver):
     except (MemoryError, RecursionError, ImportError, _Refusal, _Parameter):
         raise
     except (
+        UngeoreferencedRaster
+    ) as exc:  # the file's defect, with its Fix: UC has no error tile, so it fails the call
+        raise _Refusal(str(exc)) from exc
+    except (
         Exception
-    ) as exc:  # noqa: BLE001 - unreadable bytes are NULL; a miss is the plan's, so it is refused
+    ) as exc:  # noqa: BLE001 - a miss is the plan's, so it is refused; unreadable bytes are NULL; a defect raises
         if misses:
             raise unfetched from exc
-        return None
+        if isinstance(exc, OSError):
+            return None
+        raise
     if misses:  # GDAL can swallow a failed read and answer with what it has
         raise unfetched
     return tile_row(_FROMFILE, {"cellid": 0}, out, drv)
@@ -1764,6 +1814,109 @@ def rst_tilexyz(tile, z, x, y, format, size, resampling, rescale):
 
 
 HANDLERS["gbx_rst_tilexyz"] = rst_tilexyz
+
+
+# --- the terrain tile functions: a DEM as heights in the colour bytes of an image -------------------------------------
+# As the session: a NULL, error or unreadable tile, a tile outside the raster and a z, x or y outside the grid are NULL
+# (never a filled image, which a map would serve as a real 0 m surface); a bad option raises with a Fix, also for a NULL
+# tile. As rst_tilexyz, a virtual tile is refused, a tile decoded over the cap is refused, and so is a size whose render
+# would not fit.
+def terrain_options(*args):
+    """The terrain options checked by the core (``terrain_args``): defaults for NULLs, a wrong value raises with a Fix."""
+    try:
+        return _kernel("terrain", "terrain_args")(*args)
+    except ValueError as exc:  # the core's text already ends in its Fix
+        raise _Parameter(str(exc)) from exc
+
+
+def rst_terrainxyz(
+    tile, z, x, y, encoding, format, size, resampling, nodata_height, vertical_scale
+):
+    """gbx_rst_terrainxyz: web tile (z, x, y) of a DEM as a terrain image (heights packed into the colour bytes)."""
+    fn = "gbx_rst_terrainxyz"
+    if z is None or x is None or y is None:
+        return None
+    enc, fmt, sz, resamp, nodata, scale = terrain_options(
+        encoding, format, size, resampling, nodata_height, vertical_scale
+    )
+    terrain = importlib.import_module(f"{_CORES}.terrain")
+    if not terrain.in_grid(z, x, y):
+        return None
+    raster = raster_of(fn, tile)
+    if raster is None:
+        return None
+    import contextlib
+
+    from rasterio.io import MemoryFile
+
+    from databricks.labs.gbx._gdal_policy import open_bytes
+
+    with contextlib.ExitStack() as stack:
+        try:
+            ds = stack.enter_context(
+                open_bytes(stack.enter_context(MemoryFile(raster)))
+            )
+        except (MemoryError, RecursionError, ImportError):
+            raise
+        except (
+            Exception
+        ):  # noqa: BLE001 - bytes GDAL cannot open (the session's _UnreadableTile): NULL
+            return None
+        decoded = decoded_bytes(ds)
+        if decoded > DECODED_CAP:
+            raise cap_refusal(fn, decoded, DECODED_CAP)
+        check_made(
+            fn,
+            sz,
+            sz,
+            ["uint8"] * 3,
+            terrain.render_working_bytes(sz, ds.width * ds.height),
+            ask="a smaller size, or retile the DEM first (gbx_rst_retile)",
+        )
+        try:
+            data, _ = terrain.render_terrain_tile(
+                ds, int(z), int(x), int(y), enc, fmt, sz, resamp, nodata, scale
+            )
+        except Exception as exc:  # noqa: BLE001 - only GDAL's read failure is NULL
+            if not terrain.is_unreadable_source(exc):
+                raise
+            # opened but unreadable as its pixels are read (a truncated file): NULL, as the session
+            return None
+        return data
+
+
+HANDLERS["gbx_rst_terrainxyz"] = rst_terrainxyz
+
+
+def rst_terraindecode(
+    bytes, z, x, y, encoding
+):  # noqa: A002 - the manifest's parameter name
+    """gbx_rst_terraindecode: a terrain image as a one-band Float32 tile of heights on the grid of web tile (z, x, y).
+    Bytes that are not a PNG or WebP image, and a NULL or out-of-grid z, x or y, are NULL. An image too big to decode
+    in memory is refused, before its pixels are decoded."""
+    fn = "gbx_rst_terraindecode"
+    enc = terrain_options(encoding, None, None, None, None, None)[0]
+    if bytes is None or z is None or x is None or y is None:
+        return None
+    terrain = importlib.import_module(f"{_CORES}.terrain")
+    if not terrain.in_grid(z, x, y):
+        return None
+    side = terrain.image_size(bytes)
+    if side is None:
+        return None
+    check_made(
+        fn,
+        side[0],
+        side[1],
+        ["float32"],
+        terrain.decode_working_bytes(*side),
+        ask="a smaller image",
+    )
+    raster = terrain.decode_to_gtiff(bytes, int(z), int(x), int(y), enc)
+    return tile_row(fn, {"cellid": 0}, raster, "GTiff")
+
+
+HANDLERS["gbx_rst_terraindecode"] = rst_terraindecode
 
 
 # --- raster to grid: the partial state of every cell ---------------------------------------------------------------
@@ -1852,22 +2005,25 @@ def rst_h3_rastertogrid_partial(tile, resolution, coverage, assignment):
                 "the cells of the tile (an upper estimate)",
                 lower="use a coarser resolution, or retile the raster first (gbx_rst_retile) so each tile covers fewer cells",
             )
-        rows = [
-            {"band": band, "cellid": int(c["cellID"]), **{k: c[k] for k in _FIELDS}}
-            for band, cells in enumerate(
-                gridagg.raster_to_grid_partial(
-                    ds, int(resolution), "h3", coverage, assignment
-                ),
-                start=1,
-            )
-            for c in cells
-        ]
+        bands = gridagg.raster_to_grid_partial_columns(
+            ds, int(resolution), "h3", coverage, assignment
+        )
+        # judged on the number of cells, before a row is built
         _check_bytes(
             fn,
-            len(rows) * _PARTIAL_ROW_BYTES,
+            sum(len(b) for b in bands) * _PARTIAL_ROW_BYTES,
             "the cells of the tile",
             lower="use a coarser resolution, or retile the raster first (gbx_rst_retile) so each tile covers fewer cells",
         )
+        rows = [
+            {
+                "band": band,
+                "cellid": int(c["cellID"]),
+                **dict(zip(_FIELDS, c["measure"])),
+            }
+            for band, cells in enumerate(bands, start=1)
+            for c in cells
+        ]
         return rows
 
     return with_dataset(fn, tile, kernel)
@@ -1875,3 +2031,26 @@ def rst_h3_rastertogrid_partial(tile, resolution, coverage, assignment):
 
 _FIELDS = ("count", "sum", "m2", "min", "max")
 HANDLERS["gbx_rst_h3_rastertogrid_partial"] = rst_h3_rastertogrid_partial
+
+
+def rst_h3_fitresolution(tile, rule=None):
+    """gbx_rst_h3_fitresolution over a materialized tile (core.h3fit.fit_resolution_of), header only."""
+    fn = "gbx_rst_h3_fitresolution"
+    rule = "not_larger" if rule is None else rule
+    try:
+        _kernel("h3fit", "check_rule")(rule)
+    except ValueError as exc:
+        raise _Parameter(
+            f"{fn}: {exc}. Fix: pass 'not_larger' or 'log_nearest'."
+        ) from None
+    if tile is None:
+        return None
+    return with_dataset(
+        fn,
+        tile,
+        lambda ds: _kernel("h3fit", "fit_resolution_of")(ds, rule),
+        header_only=True,
+    )
+
+
+HANDLERS["gbx_rst_h3_fitresolution"] = rst_h3_fitresolution

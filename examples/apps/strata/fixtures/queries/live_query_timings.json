@@ -1,0 +1,24 @@
+{
+  "measured_at": "2026-12-15T05:52:54.754Z",
+  "where": "the deployed app, in the workspace's region: the statement's own time, read from the app's X-Strata-Ms",
+  "timings": [
+    {
+      "query": "payload_sample",
+      "engine": "dbsql",
+      "runs": 30,
+      "rows": 5,
+      "p50_ms": 392,
+      "p95_ms": 460,
+      "min_ms": 369
+    },
+    {
+      "query": "payload_sample",
+      "engine": "rt",
+      "runs": 30,
+      "rows": 5,
+      "p50_ms": 295,
+      "p95_ms": 334,
+      "min_ms": 277
+    }
+  ]
+}

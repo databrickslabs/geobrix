@@ -265,10 +265,12 @@ OPEN_SITES = {
         "the bench harness reads the rasters its own _synth step wrote (GeoBrix's outputs, never user data)",
     ),
     ("engine/run.py", "ds = gdal.OpenEx("): (
-        4,
+        5,
         "each open names allowed_drivers: the virtual tile's VRT header (VRT only, after the remote-path refusal), "
         "the tile properties read, the non-GeoTIFF-to-GeoTIFF conversion (the drivers that read from tile bytes), "
-        "and the engine's own streamed output (GPKG only, the file GDAL wrote in the engine's temporary folder)",
+        "the engine's own streamed output (GPKG only, the file GDAL wrote in the engine's temporary folder), "
+        "and the map-algebra NoData mask's read of each input (GTiff for the engine's own copy under the call's "
+        "prefix, else the drivers a virtual tile allows)",
     ),
     ("engine/run.py", 'out = gdal.Translate(dst, ds, options=["-of", "GTiff"])'): (
         1,
@@ -462,6 +464,33 @@ OPEN_SITES = {
     ("bench/oracles.py", "with MemoryFile(bytes(raster)) as mf, mf.open() as ds:"): (
         1,
         "a bench oracle reads a tile the bench built as its fixture, or the result tile the function under test returned",
+    ),
+    (
+        "bench/oracles.py",
+        "with MemoryFile(bytes(_raster_of(t))) as mf, mf.open() as ds:",
+    ): (
+        1,
+        "a bench oracle reads a tile the bench built as its fixture, or the result tile the function under test returned",
+    ),
+    ("engine/run.py", 'relabelled = gdal.Translate(vrt, ds, format="VRT")'): (
+        1,
+        "the warp's alpha-as-data VRT is made from the dataset object opened just above (_open_geotiff, or _open_source "
+        "with the allowed drivers); no name is opened here",
+    ),
+    (
+        "engine/run.py",
+        'ds = gdal.OpenEx(out, gdal.OF_RASTER | gdal.OF_UPDATE, allowed_drivers=["GTiff"])',
+    ): (
+        1,
+        "the warp re-declares the alpha bands of the engine's own output, the /vsimem GeoTIFF the GDAL run just wrote; "
+        "allowed_drivers names GTiff only",
+    ),
+    (
+        "pyrx/core/analysis.py",
+        'rio_shutil.copy(src, out.name, driver="COG", **creation)',
+    ): (
+        1,
+        "the COG conversion copies from the dataset open_bytes opened a few lines above into a MemoryFile; no name is opened",
     ),
     ("sample/_bundle.py", "gdal.Translate("): (
         1,
@@ -778,10 +807,15 @@ def test_the_gate_guards_flag_a_planted_opt_out_and_a_raw_vector_read():
 # opens a raster in it; a new one is reviewed (and serialized with the heavy tier's GDALManager.withHdfLock rule)
 # before it joins.
 THREADED_MODULES = {
+    "_gdal_policy.py": "the pool stats and reads the first bytes of the files a VRT names (the VRT check); no raster "
+    "is opened in it",
     "bench/cluster.py": "the thread is the JVM benchmark call; it opens no raster",
     "bench/compression_sweep.py": "multiprocessing with spawn: one process per case, not threads",
     "bench/datagen.py": "the pool writes the tile bytes it generates; no raster is opened in it",
     "bench/runner.py": "the thread samples worker memory from /proc",
+    "ds/_mosaic.py": "mint_vrt's header pool opens rasters on its threads (a pure-GeoTIFF scan runs on them); a member "
+    "named for netCDF or HDF is read by one thread (_scan_workers)",
+    "pyrx/_env.py": "the daemon thread lists a folder's file names (the sidecar listing); it opens no raster",
     "rasterx/ortho.py": "the pool decodes JPEG images with PIL; the rasters are opened outside it",
 }
 
@@ -791,11 +825,10 @@ def test_a_module_that_starts_threads_and_opens_rasters_is_one_that_opens_none_i
         r"ThreadPoolExecutor|threading\.Thread\(|ProcessPoolExecutor|multiprocessing"
     )
     opens = re.compile(r"open_data|open_bytes|rasterio|osgeo")
+    # the policy module is scanned too: it is excluded from the open-site scan as the choke point, not from this one
     found = sorted(
         str(py.relative_to(PY_ROOT))
         for py in PY_ROOT.rglob("*.py")
-        if py.name not in EXCLUDED_FILES
-        and starts.search(py.read_text())
-        and opens.search(py.read_text())
+        if starts.search(py.read_text()) and opens.search(py.read_text())
     )
     assert found == sorted(THREADED_MODULES), found

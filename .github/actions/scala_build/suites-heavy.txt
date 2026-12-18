@@ -29,6 +29,7 @@ com.databricks.labs.gbx.rasterx.RegisteredProjGridSpec
 com.databricks.labs.gbx.rasterx.RasterXFunctionsTest
 com.databricks.labs.gbx.rasterx.expressions.RST_AccessorsEvalTest
 com.databricks.labs.gbx.rasterx.expressions.RST_AccessorsExecuteTest
+com.databricks.labs.gbx.rasterx.expressions.RST_BoundingBoxEwkbTest
 com.databricks.labs.gbx.rasterx.expressions.RST_ConstructorsEvalTest
 com.databricks.labs.gbx.rasterx.expressions.RST_CrsOpsTest
 com.databricks.labs.gbx.rasterx.expressions.RST_ErrorHandlingParityTest

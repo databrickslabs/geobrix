@@ -50,12 +50,26 @@ def test_register_snippet_runs(spark):
     assert spark.sql("DESCRIBE FUNCTION gbx_rst_width").count() >= 1
 
 
+def test_register_only_snippet_registers_just_the_names_it_passes(spark):
+    """Installation doc: only= registers the named functions, and register_sources the named readers and writers."""
+    from databricks.labs import gbx
+    from databricks.labs.gbx import manager
+
+    s = verify_installation.REGISTER_ONLY_PYTHON
+    assert s.count("only=") == 2
+    exec(compile(s, "REGISTER_ONLY_PYTHON", "exec"), {"spark": spark})
+    for name in ("gbx_rst_avg", "gbx_bng_cellarea"):
+        assert spark.sql(f"DESCRIBE FUNCTION {name}").count() >= 1
+    assert set(gbx.register(spark, only=["rst_avg", "bng_cellarea"])) == {"gbx_rst_avg", "gbx_bng_cellarea"}
+    assert manager.register_sources(spark, only=["netcdf_gbx", "gpkg_gbx"]) == ["netcdf_gbx", "gpkg_gbx"]
+
+
 def test_stage_jar_snippet_copies_the_jar_and_refuses_a_second(tmp_path, monkeypatch):
     """Installation doc: stage_jar copies the wheel's JAR with a sidecar and refuses another JAR in the folder."""
     from databricks.labs.gbx import _native, stage
 
     assert "gbx.stage_jar(" in verify_installation.STAGE_JAR_PYTHON
-    jar = tmp_path / "geobrix-0.6.0-jar-with-dependencies.jar"
+    jar = tmp_path / "geobrix-0.6.1-jar-with-dependencies.jar"
     jar.write_bytes(b"jar bytes")
     monkeypatch.setattr(_native, "jar_path", lambda: str(jar))
     monkeypatch.setattr(stage, "check_volume_dir", lambda p: p)  # the folder is a local one in this test

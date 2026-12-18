@@ -231,6 +231,20 @@ def call_decoded_budget() -> int:
     return carried
 
 
+# One cell of a raster->grid partial call, as the Arrow struct (band INT, cellid BIGINT, count, sum, m2, min, max DOUBLE).
+PARTIAL_STRUCT_BYTES = 4 + 8 + 5 * 8
+# The cells of one call are held as columns and then as the Arrow array handed back, about the output's size once (see
+# ``_transport._list_of_structs``), on a task that already holds a few hundred MB: the cells of a call may be this many
+# times the decoded bytes a call may hold. 256 MiB on Serverless (about 5 M cells); six GiB on a classic cluster.
+PARTIAL_OUTPUT_FACTOR = 4
+
+
+def partial_output_cap_bytes() -> int:
+    """Worker side: the most bytes the cells of ONE raster->grid partial call may take (``PARTIAL_OUTPUT_FACTOR`` times
+    ``call_decoded_budget``)."""
+    return PARTIAL_OUTPUT_FACTOR * call_decoded_budget()
+
+
 def carried_or(cap: Optional[int]) -> Optional[int]:
     """Worker side: the cap the registration carried (:func:`session_read_cap`) when one is carried, else *cap* (a cap the
     function was built with on the driver). A virtual tile's window is judged by the same read cap as a tile's bytes.
@@ -257,7 +271,7 @@ def read_cap_refusal(decoded: int, cap: int) -> str:
 
 
 class WindowOverReadCap(ValueError):
-    """A window of a virtual tile would be decoded over the read cap (the reason and Fix every level gives)."""
+    """A window of a virtual tile, or a materialized tile, would be decoded over the read cap (the reason and Fix every level gives)."""
 
 
 def refuse_window_over_cap(width: int, height: int, dtypes) -> None:
@@ -269,6 +283,36 @@ def refuse_window_over_cap(width: int, height: int, dtypes) -> None:
     decoded, cap = grid_bytes(width, height, dtypes), tile_read_cap()
     if decoded > cap:
         raise WindowOverReadCap(read_cap_refusal(decoded, cap))
+
+
+# A table function that cuts one tile into pieces (rst_retile, rst_tooverlappingtiles, rst_maketiles) hands every piece of that
+# input back at once: PySpark's Arrow UDTF makes one DataFrame of all the rows one call yields. Pieces with their pixels are about
+# the input's decoded size together; past this the Python worker runs out of memory and dies (a 23 km NAIP window, 5.8 GB, did on
+# Serverless; a 10 km one, 1.2 GB, did not). A virtual input is cut into virtual pieces and holds nothing; this bounds the rest.
+SPLIT_HOLD_MAX_BYTES = 2048 * _MIB
+
+
+def split_hold_ceiling() -> int:
+    """The most decoded bytes one call of a splitting table function may hand back with their pixels (`SPLIT_HOLD_MAX_BYTES`, or
+    the `GBX_SPLIT_HOLD_MAX_BYTES` environment variable)."""
+    v = os.environ.get("GBX_SPLIT_HOLD_MAX_BYTES", "").strip()
+    return int(v) if v.isdigit() and int(v) > 0 else SPLIT_HOLD_MAX_BYTES
+
+
+class SplitOverHold(ValueError):
+    """A tile whose pieces, with their pixels, are over what one call of a splitting table function can hand back."""
+
+
+def refuse_split_over_hold(ds, fn: str) -> None:
+    """Raise :class:`SplitOverHold` when the pieces of ``ds`` (its decoded size) are over :func:`split_hold_ceiling`."""
+    decoded, ceiling = decoded_bytes(ds), split_hold_ceiling()
+    if decoded > ceiling:
+        raise SplitOverHold(
+            f"{fn}: the tile is {size_text(decoded)} decoded, and its pieces come back from one call together, over the "
+            f"{size_text(ceiling)} a call can hold. Fix: read the raster as windows with the raster_gbx reader "
+            "(spark.read.format('raster_gbx').option('tileSize', ...) or option('windows', ...)), one row a window, or give "
+            "this function a tile of a file (gbx_rst_fromfile of its path), whose pieces are cut as windows of the file"
+        )
 
 
 def over_read_cap(ds) -> Optional[str]:
@@ -307,6 +351,23 @@ def block_cache_bytes(
     return block_cache_for(decoded_budget_bytes(s), ceiling=ceiling)
 
 
+# A call that streams its output (a band calculation is bound by this; a warp is not) still holds its inputs' bytes and
+# its output tile: the bytes it may hold are this share of the task's memory, the rest being the Python process, Spark's
+# buffers and GDAL.
+_STREAMED_HOLD_SHARE = 2
+
+
+def streamed_hold_ceiling() -> int:
+    """Worker side: the most bytes a streamed call may hold of its inputs (their encoded bytes, copied into GDAL's
+    memory) and its output tile: ``1 / _STREAMED_HOLD_SHARE`` of the task's memory: half the task's cgroup limit
+    (:func:`_cgroup_task_limit_bytes`) where it is readable, else half the classic decoded budget, the largest one this
+    module holds (768 MiB). Only the band math that streams (``raster calc``) is bound by it; a streamed warp is not.
+    Never RAM-probed (a worker's ``/proc/meminfo`` reports the node).
+    """
+    limit = _cgroup_task_limit_bytes() or _BUDGETS["classic"]
+    return limit // _STREAMED_HOLD_SHARE
+
+
 def streaming_cache_bytes(budget_bytes: int, held_bytes: int) -> int:
     """Size in bytes for GDAL's block cache in a GDAL spec engine call that streams its raster (a file read by its path,
     or a reprojection over its decoded budget): what the call's budget leaves after what it holds (``held_bytes``),
@@ -332,6 +393,67 @@ def block_cache_for(budget_bytes: int, *, ceiling: int = _BLOCK_CACHE_MAX) -> in
     (1 MiB), whatever the budget, unless the ceiling is lower."""
     share = max(_BLOCK_CACHE_MIN, int(budget_bytes) // _BLOCK_CACHE_SHARE)
     return min(int(ceiling), share)
+
+
+# A pass that masks, copies or writes a raster a band of rows at a time (a clip, a window read written as a GeoTIFF)
+# holds one band of this many decoded bytes, and the raster only as the compressed file it writes. Reading a window
+# whole and then copying it through a mask held it three or four times over: a 27 MiB scene band took about 100 MiB.
+STRIP_BYTES = 4 * _MIB
+
+
+def strip_rows(width: int, bands: int, itemsize: int, block_rows: int = 1) -> int:
+    """Rows in one band of a strip pass (:data:`STRIP_BYTES` decoded, at least one block row): a whole number of the
+    source's block rows, so no block is decoded twice by neighbouring bands."""
+    row_bytes = max(1, int(width) * int(bands) * int(itemsize))
+    block_rows = max(1, int(block_rows))
+    rows = max(1, STRIP_BYTES // row_bytes)
+    return max(block_rows, rows // block_rows * block_rows)
+
+
+# A source's blocks are at least this many rows high when a strip pass sizes the cache it reads them through: a VRT declares blocks of
+# 128 rows over sources whose own blocks are 512 rows high, and the cache must hold the source's.
+_SOURCE_BLOCK_ROWS = 512
+
+
+# The share of what a task may hold (streamed_hold_ceiling) a strip read's block cache may take, as a divisor.
+_STRIP_CACHE_SHARE = 4
+
+
+def strip_cache_bytes(
+    width: int, bands: int, itemsize: int, block_rows: int = 1
+) -> int:
+    """Size in bytes for GDAL's block cache while a window is read in strips (``strip_rows``) and written: four rows of source
+    blocks across the window, every band of them (the strip's blocks, the next strip's, and the blocks a seam or an unaligned
+    edge adds). A cache smaller than one row of blocks decodes each block again for each strip that touches it (a 2,647-pixel
+    window of a four-band mosaic of 512-pixel blocks needs 5.4 MiB a row, 22 MiB held; the 4 MiB share read 8 times the bytes
+    the window holds and took three times the cpu). Sources with blocks up to 1,024 rows high fit (the floor is 512 rows, four
+    of them are two block rows of 1,024).
+
+    At most ``_BLOCK_CACHE_MAX`` and at most ``1 / _STRIP_CACHE_SHARE`` of what the task may hold (``streamed_hold_ceiling``: a
+    quarter of half its memory), so a small task never holds a large window's worth of blocks beside the strip and the output;
+    never less than :func:`block_cache_bytes`.
+    :func:`~databricks.labs.gbx.pyrx.core.compression.write_gtiff` caps the cache at the larger of this and
+    :func:`block_cache_bytes`."""
+    rows = max(int(block_rows), _SOURCE_BLOCK_ROWS)
+    need = 4 * int(width) * int(bands) * int(itemsize) * rows
+    ceiling = min(_BLOCK_CACHE_MAX, streamed_hold_ceiling() // _STRIP_CACHE_SHARE)
+    return max(block_cache_bytes(), min(ceiling, need))
+
+
+def row_cache_bytes(ds) -> int:
+    """Size in bytes for GDAL's block cache while windows of *ds* are read left to right, row of windows by row of
+    windows (a retile): one row of its blocks, so a block is decoded once for the windows it spans, never the whole
+    raster. At least :func:`block_cache_bytes`, at most the ceiling the other readers take (``_BLOCK_CACHE_MAX``).
+    """
+    import numpy as np
+
+    block_w, block_h = (int(v) for v in ds.block_shapes[0][::-1])
+    itemsize = max(
+        (_COMPLEX_INT_SIZES.get(n) or np.dtype(n).itemsize) for n in ds.dtypes
+    )
+    across = -(-int(ds.width) // max(1, block_w))
+    row = across * block_w * block_h * itemsize * int(ds.count)
+    return max(block_cache_bytes(), min(_BLOCK_CACHE_MAX, row))
 
 
 @dataclass(frozen=True)
@@ -621,3 +743,23 @@ def _driver_compute_is_classic() -> bool:
     from databricks.labs.gbx.manager import capabilities
 
     return not capabilities.is_serverless() and runtime_kind() == "classic"
+
+
+# One in-memory COG write (``analysis.cog_write``) holds the source bytes, GDAL's decode cache, the COG driver's own
+# work copy and the output bytes at once: it takes this share of the writer's memory cap, so a source of up to
+# ``cap // COG_INMEMORY_SHARE`` bytes is converted in memory and a larger one on the local disk.
+COG_INMEMORY_SHARE = 4
+
+
+def cog_inmemory_limit(cap_bytes: Optional[int] = None) -> int:
+    """The largest source, in bytes, that ``cog_write`` converts in memory: ``cap_bytes // COG_INMEMORY_SHARE``.
+
+    ``cap_bytes`` is the writer's memory cap, the one ``materialize_decision(..., "cog_write")`` takes: the writer
+    captures it on the driver and passes it down. Without it the cap is the one a session-less worker resolves from
+    its runtime (``_lru_sizing``: 64 MiB on Serverless, 256 MiB on classic; ``GBX_STREAM_MAX_BYTES`` overrides).
+    """
+    if cap_bytes is None:
+        from databricks.labs.gbx.ds.file_gbx import _lru_sizing
+
+        cap_bytes = _lru_sizing(runtime_kind() == "serverless")[0]
+    return int(cap_bytes) // COG_INMEMORY_SHARE

@@ -1,0 +1,290 @@
+/* The map and the data views drawn over it. Colours are the Hub tokens. */
+/* MapLibre sets position: relative on its container; the child selector keeps it filling the stage. */
+.map-canvas { position: absolute; inset: 0; }
+.map-canvas > .map-surface { position: absolute; inset: 0; }
+.map-surface .maplibregl-canvas { outline: none; }
+.map-error { position: absolute; left: var(--space-4); top: var(--space-4); margin: 0; padding: var(--space-2) var(--space-3); background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius); font-size: var(--fs-1); color: var(--text-muted); }
+/* One class more than the library's own sheet, which loads later: the group is the theme's panel in dark as well as in light. */
+.map-layer .maplibregl-ctrl-group { background: var(--panel); border: 1px solid var(--border); }
+.maplibregl-ctrl-group button { filter: none; }
+:root[data-theme="dark"] .maplibregl-ctrl-group button .maplibregl-ctrl-icon { filter: invert(1); }
+
+/* The basemap's credit, along the bottom right: the provider's terms ask for the full line. It wraps to at most two lines and
+   stops 480 px short of the left edge, so it clears the caption (bottom left, 440 px wide); the legend sits above it. */
+.map-layer .maplibregl-ctrl-bottom-right { left: 0; right: 0; bottom: 0; display: flex; justify-content: flex-end; pointer-events: none; }
+.map-layer .maplibregl-ctrl-bottom-right .maplibregl-ctrl { float: none; margin: 0; pointer-events: auto; }
+/* MapLibre's own sheet loads with the map, after this one: the extra class keeps these rules ahead of its equal ones. */
+.map-layer .maplibregl-ctrl.maplibregl-ctrl-attrib { background: color-mix(in srgb, var(--panel) 82%, transparent); color: var(--text-muted); font: 10px/16px var(--font); padding: 0 var(--space-2); border-radius: 6px 0 0 0; max-width: calc(100% - 480px); text-align: right; }
+.map-layer .maplibregl-ctrl-attrib a { color: var(--text); text-decoration: underline; }
+.map-layer .maplibregl-ctrl-attrib-inner { display: inline; }
+
+.data-table { border-collapse: collapse; width: 100%; font-size: var(--fs-2); }
+.data-table th, .data-table td { padding: var(--space-2) var(--space-3); text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.data-table thead th { color: var(--text-faint); font-size: var(--fs-1); font-weight: 600; text-transform: uppercase; letter-spacing: .6px; }
+.data-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.data-table tbody th { font-weight: 600; color: var(--text); }
+.data-table td.fixes { max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
+.data-table td.fixes code { display: block; overflow: hidden; text-overflow: ellipsis; }
+.data-table .faint { color: var(--text-faint); }
+.data-table tbody th .table-name { color: var(--text); font-weight: 600; }
+.data-table code { font-family: var(--mono); font-size: var(--fs-1); color: var(--text-muted); }
+.registry { padding: var(--space-3) var(--space-4); }
+.table-wrap { overflow: auto; }
+.registry .is-complex th, .registry .is-complex td { background: color-mix(in srgb, var(--tint-geobrix) 14%, transparent); }
+.registry .data-table th, .registry .data-table td { padding: 3px var(--space-2); }
+.registry .data-table td.fixes { max-width: 150px; }
+@media (min-height: 900px) { .registry .data-table th, .registry .data-table td { padding-top: 7px; padding-bottom: 7px; } .registry .data-table td.fixes { max-width: 260px; } }
+.registry .data-table .from { color: var(--text-muted); font-weight: 400; margin-left: var(--space-2); }
+.registry .data-table .from::before { content: ""; }
+.registry .group-head th, .registry .group-head td { background: var(--panel-2); border-top: 1px solid var(--border-strong); font-weight: 600; color: var(--text); }
+.registry .group-head td:not(.num) { font-weight: 400; color: var(--text-muted); }
+.registry .is-single th, .registry .is-single td { border-top: 1px solid var(--border-strong); }
+.registry .table-group:first-of-type th, .registry .table-group:first-of-type td { border-top: 0; }
+.registry .data-table tbody th.source { padding-left: calc(var(--space-2) + var(--space-5)); font-weight: 400; }
+.registry .data-table tbody th.source code { color: var(--text); font-size: var(--fs-2); }
+.registry .data-table tbody th code.table-name { font-size: var(--fs-2); }
+.stage-panel:has(.registry) .panel-title { max-width: none; font-size: clamp(24px, 2.6vw, 36px); }
+.stage-panel:has(.registry) .panel-lead { max-width: none; }
+.registry .panel-note { color: var(--text-muted); }
+.panel-note { margin: var(--space-3) 0 0; color: var(--text-faint); font-size: var(--fs-1); display: flex; gap: var(--space-2); align-items: center; }
+.chip-recorded { border-style: dashed; }
+
+/* The largest polygon over the map */
+.complex-card { position: absolute; right: var(--space-5); top: var(--space-5); width: min(380px, calc(100% - 48px)); pointer-events: auto; background: color-mix(in srgb, var(--panel) 94%, transparent); display: flex; flex-direction: column; gap: var(--space-2); }
+.complex-title { margin: 0; font-size: var(--fs-4); text-transform: capitalize; }
+.complex-meta { margin: 0; display: flex; gap: var(--space-2); flex-wrap: wrap; }
+.complex-big { margin: 0; font-size: var(--fs-6); font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; color: var(--tint-geobrix); }
+.complex-big span { display: block; font-size: var(--fs-1); font-weight: 500; color: var(--text-faint); }
+.complex-card .bands th { width: 1%; }
+/* The band the map is drawing from at its zoom now: marked on the legend, live. */
+.complex-card .bands tr.is-live th, .complex-card .bands tr.is-live td { background: color-mix(in srgb, var(--tint-geobrix) 16%, transparent); color: var(--text); }
+.complex-card .bands tr.is-live th { box-shadow: inset 3px 0 0 var(--tint-geobrix); }
+.complex-card .bands tr.is-live th { font-weight: 800; }
+.complex-card .bar-cell { width: 100%; padding-left: 0; padding-right: 0; }
+.complex-card .bar { display: block; height: 8px; border-radius: 4px; background: linear-gradient(90deg, var(--tint-geobrix), var(--lava)); }
+.complex-latency { margin: var(--space-2) 0 0; display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); font-size: var(--fs-1); color: var(--text-faint); }
+.complex-latency .lat b { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.complex-latency .lat.is-active b { color: var(--text); }
+.complex-latency .lat.is-active { color: var(--text); }
+
+/* The two preset leases: a pair of buttons, the chosen one marked */
+.aoi-switch { display: inline-flex; gap: var(--space-1); padding: 3px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--panel); width: fit-content; }
+.aoi-opt { font: inherit; font-size: var(--fs-2); font-weight: 600; padding: 5px 14px; border-radius: 7px; border: 1px solid transparent; background: transparent; color: var(--text-muted); cursor: pointer; white-space: nowrap; }
+.aoi-opt:hover { color: var(--text); }
+.aoi-opt[aria-pressed="true"] { background: var(--panel-2); border-color: var(--accent-text); color: var(--text); }
+
+/* Over the map the column is short: the cards sit closer, so a note under the draw buttons still fits at 1280 x 720. */
+.stage-panel.over-map .stat-grid { gap: var(--space-2); }
+.stage-panel.over-map .stat { padding: var(--space-2) var(--space-4); }
+
+/* The draw tool next to the switch: the two buttons, and one line that says what to do or what went wrong */
+.aoi-pick { display: flex; flex-direction: column; gap: var(--space-2); align-items: flex-start; min-width: 0; }
+.aoi-switch { flex-wrap: wrap; max-width: 100%; }
+.aoi-draw { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+/* On the engine panel the switch, the drawn-area buttons and the note share rows: the three engine cards need the height. */
+.aoi-pick.engine-aoi { flex-direction: row; flex-wrap: wrap; align-items: center; column-gap: var(--space-3); row-gap: var(--space-1); }
+.aoi-pick.engine-aoi .aoi-note { max-width: none; }
+.aoi-opt-drawn { border-color: var(--border-strong); background: var(--panel); padding: 4px 12px; }
+.aoi-tool { padding: 4px 12px; white-space: nowrap; }
+.aoi-tool[aria-pressed="true"] { border-color: var(--accent-text); }
+.aoi-note { margin: 0; font-size: var(--fs-1); color: var(--text-muted); max-width: 46ch; }
+.aoi-note.is-error { color: var(--accent-text); }
+.app[data-drawing] .aoi-overlay, .app[data-drawing] .aoi-overlay * { pointer-events: none; }
+.app[data-drawing] .aoi-overlay :is(button, input, select, a, label), .app[data-drawing] .aoi-overlay :is(button, input, select, a, label) * { pointer-events: auto; }
+.aoi-overlay { position: absolute; top: var(--space-5); right: var(--space-5); pointer-events: auto; background: color-mix(in srgb, var(--panel) 94%, transparent); max-width: min(420px, calc(100% - 48px)); }
+
+/* Raster statistics over the map */
+.aoi-stats { display: flex; flex-direction: column; gap: var(--space-3); }
+.stat-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: var(--space-3); max-width: 920px; }
+.stat { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-3) var(--space-4); }
+.stat-label { color: var(--text-faint); font-size: var(--fs-1); text-transform: uppercase; letter-spacing: .6px; font-weight: 600; }
+.stat-value { font-size: var(--fs-5); font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* The footer's tile source: the latency and the fallback badge */
+.tile-lat { font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.badge-fallback { border: 1px solid var(--lava); color: var(--accent-text); border-radius: 999px; padding: 1px var(--space-2); font-size: var(--fs-1); font-weight: 600; }
+.badge-complex { color: var(--tint-geobrix); border-color: var(--tint-geobrix); }
+.complex-meta .chip, .chip-recorded { cursor: default; }
+
+/* The legend: every layer on the step with the symbols the map draws. Bottom left, above the caption card (--caption-h is its height, set by the step). */
+.map-legend { position: absolute; z-index: 2; left: var(--space-5); bottom: calc(var(--space-5) + var(--caption-h, 0px) + var(--space-3)); width: min(300px, calc(100% - 48px)); margin: 0; display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); pointer-events: none; }
+.lg-head { pointer-events: auto; display: inline-flex; align-items: center; gap: var(--space-2); padding: 4px var(--space-3); border-radius: 999px; border: 1px solid var(--border-strong); background: color-mix(in srgb, var(--panel) 94%, transparent); color: var(--text); font: 600 var(--fs-2) var(--font); cursor: pointer; }
+.lg-count { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.lg-list { pointer-events: auto; list-style: none; margin: 0; padding: var(--space-2); width: 100%; max-height: min(460px, calc(100vh - var(--caption-h, 0px) - 330px)); min-height: 72px; overflow: auto; border-radius: 12px; border: 1px solid var(--border-strong); background: color-mix(in srgb, var(--panel) 94%, transparent); display: flex; flex-direction: column; gap: var(--space-2); }
+.legend-chip { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--space-2); padding: 2px 4px; color: var(--text); font-size: var(--fs-2); }
+.legend-chip.is-off .lg-swatches, .legend-chip.is-off .legend-label { opacity: 0.5; }
+.legend-chip.is-off .legend-label { text-decoration: line-through; text-decoration-thickness: 1px; }
+.legend-chip.is-dim .legend-label, .legend-chip.is-dim .lg-swatches { opacity: 0.6; }
+.lg-toggle { display: inline-flex; align-items: center; gap: var(--space-2); padding: 0; border: 0; background: none; color: inherit; font: 600 var(--fs-2) var(--font); cursor: pointer; text-align: left; }
+.lg-toggle:disabled { cursor: default; }
+.lg-eye { width: 14px; text-align: center; color: var(--text-muted); }
+.lg-note { padding: 0 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-muted); font-size: var(--fs-1); line-height: 1.2; }
+.lg-building { border-style: dashed; color: var(--text); }
+.lg-swatches { list-style: none; margin: 0; padding: 0 0 0 22px; flex: 1 0 100%; display: flex; flex-direction: column; gap: 3px; }
+.lg-foot { margin-top: -4px; padding: 0 4px; color: var(--text-muted); font-size: var(--fs-1); line-height: 1.25; }
+.lg-swatches { order: 2; }
+.lg-text { order: 1; flex: 1 0 100%; margin: 2px 0 0; padding-left: 22px; color: var(--text-muted); font-size: var(--fs-1); }
+.lg-swatch-row { display: flex; align-items: center; gap: var(--space-2); color: var(--text-muted); font-size: var(--fs-1); }
+.lg-fill { width: 22px; height: 12px; border-radius: 3px; border-style: solid; box-sizing: border-box; flex: none; }
+.lg-line { width: 22px; height: 0; border-top-style: solid; flex: none; }
+.lg-point { border-radius: 50%; border-style: solid; border-width: 1px; box-sizing: border-box; flex: none; }
+.lg-class { width: 22px; height: 12px; border-radius: 3px; border: 1px solid color-mix(in srgb, var(--text) 35%, transparent); box-sizing: border-box; flex: none; }
+.lg-class[data-clear] { border-style: dashed; }
+.lg-ramp { width: 70px; height: 10px; border-radius: 3px; border: 1px solid color-mix(in srgb, var(--text) 35%, transparent); box-sizing: border-box; flex: none; }
+.lg-image { width: 22px; height: 12px; border-radius: 3px; flex: none; background: linear-gradient(135deg, #5b7a4a, #8a7a55 55%, #55645e); border: 1px solid color-mix(in srgb, var(--text) 35%, transparent); box-sizing: border-box; }
+
+/* While an area is being drawn the map takes the mouse, chips and markers of the layer list included. */
+.app[data-drawing] .map-legend .lg-head, .app[data-drawing] .map-legend .lg-list, .app[data-drawing] .map-legend .lg-list * { pointer-events: none; }
+
+/* The zoom of the map now, under the zoom buttons. */
+.map-layer .maplibregl-ctrl-group.zoom-readout { display: flex; flex-direction: column; align-items: center; justify-content: center; width: 42px; padding: 3px 0 4px; font: 600 12px/1.15 var(--mono); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.zoom-readout b { font-size: 13px; color: var(--text); }
+
+/* What the map says about the thing under the mouse (hover) or pinned by a click. The hub's card, the sheet's type scale: a title and up to three rows. */
+.map-tip { position: absolute; z-index: 6; width: 240px; box-sizing: border-box; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border-strong); background: color-mix(in srgb, var(--panel) 96%, transparent); color: var(--text); box-shadow: 0 10px 30px rgba(0, 0, 0, .3); pointer-events: none; }
+.map-tip .tip-title { margin: 0 0 6px; font-size: var(--fs-3); font-weight: 750; line-height: 1.2; text-transform: capitalize; overflow-wrap: anywhere; }
+.tip-rows { margin: 0; display: grid; gap: 3px; }
+.tip-rows div { display: flex; justify-content: space-between; gap: 12px; font-size: var(--fs-2); }
+.tip-rows dt { color: var(--text-muted); flex: none; }
+.tip-rows dd { margin: 0; color: var(--text); font-variant-numeric: tabular-nums; text-align: right; overflow-wrap: anywhere; }
+.map-popup { pointer-events: auto; padding-top: 14px; }
+.map-popup .map-popup-close { position: absolute; top: 4px; right: 6px; width: 24px; height: 24px; border: 0; background: none; color: var(--text-muted); font-size: 20px; line-height: 1; cursor: pointer; border-radius: 6px; }
+.map-popup .map-popup-close:hover { color: var(--text); background: var(--panel-2); }
+.map-popup .tip-title { padding-right: 22px; }
+.map-popup .hood-mark { top: auto; bottom: 4px; right: 4px; }
+
+/* The change card over the map: three figures of what the newer flight shows that the older one does not */
+.change-card { position: absolute; right: var(--space-5); top: var(--space-5); width: min(340px, calc(100% - 48px)); pointer-events: auto; background: color-mix(in srgb, var(--panel) 94%, transparent); display: flex; flex-direction: column; gap: var(--space-2); }
+.change-card .complex-title { text-transform: none; }
+.change-card .chip-recorded { align-self: flex-start; }
+.change-figs { margin: 0; display: grid; gap: var(--space-2); }
+.change-fig { display: flex; align-items: baseline; gap: var(--space-3); }
+.change-fig dd { order: -1; margin: 0; min-width: 4.2ch; font-size: var(--fs-5); font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; color: var(--tint-geobrix); text-align: right; }
+.change-fig dt { font-size: var(--fs-2); color: var(--text-muted); }
+
+/* The swipe: a second map with the older flight sits over the map and is cut at the handle (see MapStage) */
+.map-canvas .map-surface .map-compare { position: absolute; inset: 0; pointer-events: none; }
+/* The grip and the years sit at the middle of the map, or above the open dock when it reaches that high (GenieDock sets --dock-top on the stage). */
+.swipe { position: absolute; inset: 0; z-index: 2; pointer-events: none; --swipe-y: max(56px, min(50%, calc(var(--dock-top, 100%) - 96px))); }
+.swipe-handle { position: absolute; top: 0; bottom: 0; width: 28px; margin-left: -14px; cursor: ew-resize; pointer-events: auto; touch-action: none; display: flex; align-items: center; justify-content: center; }
+.swipe-handle::before { content: ""; position: absolute; top: 0; bottom: 0; left: 13px; width: 2px; background: var(--text); box-shadow: 0 0 0 1px color-mix(in srgb, var(--bg) 70%, transparent); }
+.swipe-handle:focus-visible { outline: none; }
+.swipe-handle:focus-visible .swipe-grip { outline: 2px solid var(--focus, var(--tint-geobrix)); outline-offset: 2px; }
+.swipe-grip { position: absolute; top: var(--swipe-y); left: 50%; transform: translate(-50%, -50%); display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 38px; border-radius: 50%; border: 2px solid var(--text); background: var(--panel); color: var(--text); font-size: 10px; letter-spacing: -1px; box-shadow: var(--shadow-1, 0 2px 8px rgba(0,0,0,.35)); }
+.swipe-year { position: absolute; top: var(--swipe-y); margin-top: 34px; padding: 2px var(--space-2); border-radius: 999px; border: 1px solid var(--border-strong); background: color-mix(in srgb, var(--panel) 94%, transparent); color: var(--text); font-size: var(--fs-2); font-weight: 700; font-variant-numeric: tabular-nums; }
+.swipe-year.is-old { transform: translateX(calc(-100% - 12px)); }
+.swipe-year.is-new { transform: translateX(12px); }
+
+/* The basin screening over the map: the headline, the ten best cells, and the best cell read three ways */
+.screening-card { position: absolute; right: var(--space-5); top: var(--space-5); width: min(400px, calc(100% - 48px)); max-height: calc(100% - 2 * var(--space-5) - 64px); overflow: hidden; pointer-events: auto; background: color-mix(in srgb, var(--panel) 94%, transparent); display: flex; flex-direction: column; gap: 3px; }
+.screening-headline { margin: 0; font-size: var(--fs-3); line-height: 1.3; font-weight: 700; }
+.screening-top { margin: 0; padding: 0; list-style: none; display: grid; gap: 1px; }
+.screening-top-wrap, .screening-reads { padding-right: 26px; }
+/* The card fits the stage at 1280 x 720: the best ten scroll in their own box when the rest of the card leaves them less room than they need. */
+.screening-top-wrap { min-height: 0; overflow-y: auto; flex: 0 1 auto; }
+.screening-head { margin: 0; display: grid; grid-template-columns: 1.6em 1fr auto auto; gap: var(--space-2); padding: 0 var(--space-2); font-size: var(--fs-1); color: var(--text-faint); text-transform: uppercase; letter-spacing: .6px; }
+.screening-head .rank { text-align: right; }
+.screening-head .wells { min-width: 8ch; text-align: right; }
+.screening-reads-title { margin: 0; font-size: var(--fs-2); font-weight: 600; }
+.screening-reads small { color: var(--text-faint); font-size: 11px; }
+.screening-row { width: 100%; display: grid; grid-template-columns: 1.6em 1fr auto auto; gap: var(--space-2); align-items: baseline; padding: 0 var(--space-2); line-height: 1.18; border: 0; border-radius: 4px; background: transparent; color: var(--text); font: inherit; font-size: var(--fs-2); text-align: left; cursor: pointer; }
+.screening-row:hover, .screening-row:focus-visible { background: color-mix(in srgb, var(--tint-geobrix) 14%, transparent); }
+.screening-row.is-selected { background: color-mix(in srgb, var(--tint-geobrix) 22%, transparent); box-shadow: inset 3px 0 0 var(--tint-geobrix); }
+.screening-row .rank { color: var(--text-faint); font-variant-numeric: tabular-nums; text-align: right; }
+.screening-row .hits { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.screening-row .wells { color: var(--text-muted); font-variant-numeric: tabular-nums; min-width: 8ch; text-align: right; }
+.screening-reads { display: grid; gap: 0; border-top: 1px solid var(--border); padding-top: var(--space-1, 4px); }
+.screening-reads ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 0; }
+.screening-reads li { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-2); font-size: var(--fs-2); }
+.screening-reads .engine-name small { display: block; line-height: 1.1; }
+.screening-reads li b { white-space: nowrap; }
+.screening-reads li b { font-variant-numeric: tabular-nums; }
+.legend-swatch--ramp { width: 38px; }
+
+/* The viewshed card over the map: the area that can see the pad, and the numbers of the look */
+.viewshed-card { position: absolute; right: var(--space-5); top: var(--space-5); width: min(340px, calc(100% - 48px)); pointer-events: auto; background: color-mix(in srgb, var(--panel) 94%, transparent); display: flex; flex-direction: column; gap: var(--space-2); }
+.viewshed-card .complex-title { text-transform: none; }
+.viewshed-facts { margin: 0; display: grid; gap: 2px; }
+.viewshed-facts div { display: flex; justify-content: space-between; font-size: var(--fs-2); }
+.viewshed-facts dt { color: var(--text-muted); }
+.viewshed-facts dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: 600; }
+
+/* The change over Loving and Ward: one headline over the map */
+.scale-change-card { position: absolute; right: var(--space-5); top: var(--space-5); width: min(380px, calc(100% - 48px)); pointer-events: auto; background: color-mix(in srgb, var(--panel) 94%, transparent); display: flex; flex-direction: column; gap: var(--space-2); }
+.scale-change-headline { margin: 0; font-size: var(--fs-4); line-height: 1.3; font-weight: 700; padding-right: 20px; }
+
+/* A recorded run's tiles are a sample window of the archive: said in the corner where the map runs past it */
+.map-window-note { position: absolute; z-index: 2; top: var(--space-3); left: 50%; transform: translateX(-50%); margin: 0; padding: 2px var(--space-3); border-radius: 999px; border: 1px dashed var(--border-strong); background: color-mix(in srgb, var(--panel) 94%, transparent); color: var(--text-muted); font-size: var(--fs-1); pointer-events: none; white-space: nowrap; }
+
+/* A note on the map (a survey-grid notch, say): a small card above the box it is about */
+.map-callout { max-width: 260px; padding: var(--space-2) var(--space-3); border-radius: 10px; border: 1px solid var(--tint-examples, #e8c46a); background: color-mix(in srgb, var(--panel) 96%, transparent); color: var(--text); font-size: var(--fs-2); font-weight: 600; line-height: 1.3; text-align: left; pointer-events: none; box-shadow: 0 4px 14px rgba(0,0,0,.28); }
+
+/* The switch over the map: bottom, beside the caption (which is 440 px at the left), clear of the credit along the bottom right. */
+.map-controls { position: absolute; z-index: 2; left: 480px; right: var(--space-5); bottom: calc(var(--space-5) + 22px); display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); pointer-events: none; }
+.map-switch { pointer-events: auto; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-3); padding: 6px var(--space-3); border-radius: 12px; border: 1px solid var(--border-strong); background: color-mix(in srgb, var(--panel) 94%, transparent); color: var(--text); font-size: var(--fs-2); }
+.ms-label { color: var(--text-muted); font-weight: 600; }
+.ms-row { display: inline-flex; gap: 4px; }
+.ms-btn { padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border-strong); background: transparent; color: var(--text); font: 600 var(--fs-2) var(--font); cursor: pointer; }
+.ms-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--accent, #ff8a73) 28%, transparent); border-color: var(--accent, #ff8a73); }
+.ms-btn[data-building] { border-style: dashed; color: var(--text-muted); }
+.ms-btn small { font-weight: 400; }
+
+/* A panel over the map covers the left of it: the legend moves to the right, above the credit, where it can be read and its markers reached. */
+.app:has(.stage-panel.over-map) .map-legend { left: auto; right: var(--space-5); bottom: calc(var(--space-5) + 26px); }
+
+/* The legend as a list of layers: a heading for what a layer is to the step, a switch for each, a hidden layer dimmed, struck through and marked. */
+.lg-group { list-style: none; margin: var(--space-2) 0 0; padding: 2px 4px 0; border-top: 1px solid var(--border); color: var(--text-muted); font-size: var(--fs-1); font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+.lg-list > .lg-group:first-child { margin-top: 0; border-top: 0; }
+.lg-group[data-role="story"] { color: var(--accent-text); }
+.lg-switch { position: relative; width: 26px; height: 14px; flex: none; border-radius: 999px; border: 1.5px solid var(--text-muted); background: transparent; box-sizing: border-box; }
+.lg-switch i { position: absolute; top: 1.5px; left: 2px; width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); transition: transform 120ms; }
+.lg-switch[data-on="1"] { border-color: var(--accent-text); background: color-mix(in srgb, var(--accent-text) 28%, transparent); }
+.lg-switch[data-on="1"] i { transform: translateX(11px); background: var(--accent-text); }
+.lg-toggle:focus-visible { outline: 2px solid var(--focus, var(--accent-text)); outline-offset: 2px; border-radius: 4px; }
+.lg-hidden { border-style: dashed; color: var(--text); }
+.lg-changed { color: var(--accent-text); }
+.lg-reset { pointer-events: auto; }
+.lg-reset button { font: 600 var(--fs-1) var(--font); color: var(--accent-text); background: color-mix(in srgb, var(--panel) 94%, transparent); border: 1px solid var(--accent-text); border-radius: 999px; padding: 2px 10px; cursor: pointer; }
+.app[data-drawing] .map-legend .lg-reset { pointer-events: none; }
+/* The Genie Agent's answer in the legend: its own group, a × on its layer, and on a focused layer the count and Clear. */
+.lg-group[data-role="agent"] { color: var(--accent-text); }
+.lg-focus { color: var(--accent-text); }
+.lg-clear, .lg-close { pointer-events: auto; font: 600 var(--fs-1) var(--font); color: var(--accent-text); background: transparent; border: 1px solid var(--accent-text); border-radius: 999px; padding: 0 8px; cursor: pointer; }
+.lg-close { margin-left: auto; padding: 0 7px; line-height: 16px; }
+.lg-clear:focus-visible, .lg-close:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.app[data-drawing] .map-legend :is(.lg-clear, .lg-close) { pointer-events: none; }
+@media (prefers-reduced-motion: reduce) { .lg-switch i { transition: none; } }
+
+/* + Layers: the button beside "Show all layers" in the legend's head, and the panel it opens (a popover beside the legend, above the dock). */
+.lg-tools { pointer-events: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.lg-add { pointer-events: auto; font: 600 var(--fs-1) var(--font); color: var(--text); background: color-mix(in srgb, var(--panel) 94%, transparent); border: 1px solid var(--border-strong); border-radius: 999px; padding: 2px 10px; cursor: pointer; }
+.lg-add[aria-expanded="true"] { border-color: var(--accent-text); color: var(--accent-text); }
+.lg-add:focus-visible, .lg-panel-close:focus-visible, .lg-panel-row input:focus-visible + .lg-switch { outline: 2px solid var(--focus, var(--accent-text)); outline-offset: 2px; }
+.app[data-drawing] .map-legend .lg-add { pointer-events: none; }
+.lg-group[data-role="added"] { color: var(--accent-text); }
+.lg-panel { position: absolute; z-index: 7; left: calc(var(--space-5) + 300px + var(--space-3)); bottom: calc(var(--space-5) + var(--caption-h, 0px) + var(--space-3)); width: 300px; max-height: min(520px, calc(100% - 96px)); box-sizing: border-box; display: flex; flex-direction: column; border-radius: 12px; border: 1px solid var(--border-strong); background: var(--panel); color: var(--text); box-shadow: 0 14px 40px rgba(0, 0, 0, .35); pointer-events: auto; }
+/* Over the map the panel sits beside the legend, and the Genie pill is in the middle of the bottom edge: the panel stands clear above the pill (22 px up, 40 px tall). */
+.app:has(.stage-panel.over-map) .lg-panel { left: auto; right: calc(var(--space-5) + 300px + var(--space-3)); bottom: calc(var(--space-5) + 22px + 40px + var(--space-3)); max-height: min(520px, calc(100% - 96px - 76px)); }
+.lg-panel:focus { outline: none; }
+.lg-panel-head { flex: none; display: flex; align-items: center; justify-content: space-between; padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--border); }
+.lg-panel-title { margin: 0; font: 700 var(--fs-2) var(--font); }
+.lg-panel-close { margin-left: 0; }
+.lg-panel-lead { flex: none; margin: 0; padding: var(--space-2) var(--space-3) 0; color: var(--text-muted); font-size: var(--fs-1); line-height: 1.3; }
+.lg-panel-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: var(--space-2) var(--space-3) var(--space-3); }
+.lg-panel-group { margin: var(--space-2) 0 0; padding: 0; border: 0; border-top: 1px solid var(--border); min-width: 0; }
+.lg-panel-group legend { padding: 0 4px 0 0; color: var(--text-muted); font-size: var(--fs-1); font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+.lg-panel-group ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.lg-panel-row { display: flex; flex-direction: column; padding: 1px 0; font-size: var(--fs-2); }
+.lg-panel-row label { position: relative; display: inline-flex; align-items: center; gap: var(--space-2); cursor: pointer; font-weight: 600; }
+/* The switch is the native control, laid over its whole row and left clear, so a click, a tap and Space all reach it. */
+.lg-panel-row input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; z-index: 1; }
+.lg-panel-row input:disabled + .lg-switch, .lg-panel-row input:disabled ~ .lg-panel-label { opacity: 0.5; }
+.lg-panel-row input:disabled, .lg-panel-row label:has(input:disabled) { cursor: default; }
+.lg-panel-note { padding-left: 34px; color: var(--text-muted); font-size: var(--fs-1); line-height: 1.25; }
+.lg-remove { flex: none; }
+.lg-skip { pointer-events: auto; margin: 0; padding: 2px 10px; max-width: 100%; box-sizing: border-box; border-radius: 8px; border: 1px dashed var(--border-strong); background: color-mix(in srgb, var(--panel) 94%, transparent); color: var(--text); font-size: var(--fs-1); line-height: 1.3; }
+.lg-genie { color: var(--accent-text); border-color: var(--accent-text); }
+/* A layer the Genie Agent has just added: its row pulses twice, then rests. Reduced motion keeps no pulse. */
+@keyframes lg-new-pulse { 0%, 50%, 100% { background: transparent; } 25%, 75% { background: color-mix(in srgb, var(--accent-text) 28%, transparent); } }
+.legend-chip.is-new { border-radius: 6px; animation: lg-new-pulse 1.2s ease-in-out 1; }
+@media (prefers-reduced-motion: reduce) { .legend-chip.is-new { animation: none; } }

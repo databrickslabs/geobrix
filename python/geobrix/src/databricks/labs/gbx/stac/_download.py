@@ -13,6 +13,7 @@ import math
 import os
 import shutil
 import time
+import warnings
 from typing import Callable, Optional
 from urllib.parse import urlsplit
 
@@ -60,6 +61,7 @@ def local_source_copy(
     allowed_hosts=None,
     max_bytes: int = MAX_SOURCE_BYTES,
     fetch: Optional[Callable] = None,
+    refresh: bool = False,
 ) -> str:
     """The local copy of an href whose server does not honor byte ranges (``probe``: a ``core._http.RangeProbe``).
 
@@ -68,7 +70,8 @@ def local_source_copy(
     written to a scratch directory beside it and published with ``os.replace``, only after the byte count (and the
     probe's ETag, when it sent one) matched: a cut-short transfer leaves no file. A copy already there with the
     probed size (and, when the server offers an ETag and the copy kept one in its ``<name>.etag`` sidecar, the same
-    ETag) is reused, so a second window downloads nothing; a different ETag downloads again. ``max_bytes`` bounds the
+    ETag) is reused, so a second window downloads nothing; a different ETag downloads again (``refresh``
+    downloads again whatever the copy is). ``max_bytes`` bounds the
     stream even when the server states no size: it is cut off past the cap and nothing is published. ``fetch`` is a
     test seam for ``_http.download``; the href is fetched under ``allowed_hosts`` and the redirect checks like every
     href.
@@ -76,7 +79,7 @@ def local_source_copy(
     from databricks.labs.gbx.ds._scratch import new_scratch_dir, remove_scratch_dir
     from databricks.labs.gbx.pyrx.core.budget import size_text
 
-    name = _sanitize_filename(urlsplit(href).path) or "source.tif"
+    name = _cache_name(href)
     dest = os.path.join(cache_dir, name)
     etag_file = dest + ".etag"
     if probe.size is not None and probe.size > max_bytes:
@@ -84,7 +87,11 @@ def local_source_copy(
             f"{href!r} is {size_text(probe.size)}, over the {size_text(max_bytes)} limit for a source copy. "
             "Fix: raise max_bytes, or use a source that serves byte ranges."
         )
-    if probe.size is not None and _copy_is_current(dest, etag_file, probe):
+    if (
+        not refresh
+        and probe.size is not None
+        and _copy_is_current(dest, etag_file, probe)
+    ):
         return dest
     os.makedirs(cache_dir, exist_ok=True)
     scratch = new_scratch_dir(cache_dir)
@@ -116,6 +123,104 @@ def local_source_copy(
     finally:
         remove_scratch_dir(scratch)
     return dest
+
+
+class SourceUnavailable(OSError):
+    """A source's host cannot be reached (or its download failed) and no cached copy is there to use instead."""
+
+
+def _cache_name(href: str) -> str:
+    return _sanitize_filename(urlsplit(href).path) or "source.tif"
+
+
+def cached_copy(
+    href: str,
+    cache_dir: str,
+    max_bytes: int = MAX_SOURCE_BYTES,
+    validate: Optional[Callable[[str], bool]] = None,
+) -> Optional[str]:
+    """The path of the copy ``local_source_copy`` published for ``href`` in ``cache_dir``, or None.
+
+    Such a copy is whole: it is published with ``os.replace`` only after its byte count (and ETag) matched the server's,
+    so a file under the final name is a finished copy, never a partial one. It must be non-empty, within ``max_bytes``
+    and, when given, pass ``validate`` (for example, a zip's central directory is present). No network call is made.
+    """
+    dest = os.path.join(cache_dir, _cache_name(href))
+    try:
+        size = os.path.getsize(dest)
+    except OSError:
+        return None
+    if size <= 0 or size > max_bytes or (validate is not None and not validate(dest)):
+        return None
+    return dest
+
+
+def source_copy(
+    href: str,
+    cache_dir: str,
+    probe: Callable,
+    allowed_hosts=None,
+    max_bytes: int = MAX_SOURCE_BYTES,
+    fetch: Optional[Callable] = None,
+    trust_cache: bool = True,
+    use_ranges: bool = False,
+    validate: Optional[Callable[[str], bool]] = None,
+    refresh_if: Optional[Callable] = None,
+):
+    """``(path, probe)``: the local copy of ``href`` to read, checking the cache BEFORE the host.
+    ``probe`` is the server's answer, or None when the cache stood in for it (no answer, or a failed download).
+
+    ``probe`` is a function with no argument that asks the server (``core._http.probe_range``). The order is:
+
+    1. A whole copy is in ``cache_dir`` and ``trust_cache``: return it, with no network call (``probe`` is None). Use
+       this for a file that never changes under its name, so a host that is down costs a run nothing it needs.
+    2. Otherwise the server is probed. When it cannot be reached, the cached copy is used with a one-line warning;
+       with no copy, ``SourceUnavailable`` names the host and the error.
+    3. A server that serves ranges and ``use_ranges``: ``path`` is None (the caller reads ``href`` directly).
+    4. Otherwise ``local_source_copy`` keeps a copy that is current (size, ETag) and downloads one that is not;
+       ``refresh_if(probe)`` true downloads whatever the copy is. When the download fails and a copy exists, that copy
+       is used with a one-line warning, else ``SourceUnavailable``.
+
+    A refused href (``ValueError``) is a caller error: it is raised, never answered from the cache.
+    """
+    cached = cached_copy(href, cache_dir, max_bytes, validate)
+    if cached and trust_cache:
+        return cached, None
+    host = urlsplit(href).hostname or href
+    try:
+        info = probe()
+    except OSError as exc:
+        return _use_cache_or_raise(cached, host, href, cache_dir, "probe", exc), None
+    if use_ranges and info.supports_range:
+        return None, info
+    try:
+        path = local_source_copy(
+            href,
+            cache_dir,
+            info,
+            allowed_hosts=allowed_hosts,
+            max_bytes=max_bytes,
+            fetch=fetch,
+            refresh=bool(refresh_if and refresh_if(info)),
+        )
+    except OSError as exc:
+        return _use_cache_or_raise(cached, host, href, cache_dir, "download", exc), None
+    return path, info
+
+
+def _use_cache_or_raise(cached, host, href, cache_dir, what, exc) -> str:
+    err = f"{type(exc).__name__}: {_http.redact_urls(exc)}"
+    if cached:
+        warnings.warn(
+            f"{host}: {what} failed ({err}); using the cached copy {cached}",
+            stacklevel=4,
+        )
+        return cached
+    raise SourceUnavailable(
+        f"{host}: {what} of {_cache_name(href)} failed ({err}) and no cached copy is in {cache_dir}. "
+        f"Fix: check that {host} is reachable from this compute, or place the file at "
+        f"{os.path.join(cache_dir, _cache_name(href))}."
+    ) from None
 
 
 def _forget(path: str) -> None:
@@ -219,7 +324,9 @@ def windowed_download(
         with open_data(href, remote_ok=True) as src:
             win = window_for_bbox(src, bbox, bbox_crs)
             if win is None:
-                raise ValueError(f"bbox {bbox} does not overlap the asset {href!r}")
+                raise ValueError(
+                    f"bbox {bbox} does not overlap the asset {_http.redact_urls(href)!r}"
+                )
 
             # Decimation: compute output shape from max_mpp vs native pixel size.
             native = abs(src.transform.a)  # source pixel size in source-CRS units
@@ -359,13 +466,17 @@ def fetch_validate_publish(
             sleep(min(60, 4 * (2**attempt)))
 
     if isinstance(_last_exc, _http.RefusedHref):
-        _log.warning("fetch_validate_publish: %r refused: %s", filename, _last_exc)
+        _log.warning(
+            "fetch_validate_publish: %r refused: %s",
+            filename,
+            _http.redact_urls(_last_exc),
+        )
     else:
         _log.warning(
             "fetch_validate_publish: all %d attempts exhausted for %r; last error: %r",
             max_tries,
             filename,
-            _last_exc,
+            _http.redact_urls(repr(_last_exc)),
         )
     try:
         if os.path.exists(outpath):

@@ -159,7 +159,7 @@ def test_serverless_zarr_installs_the_wheel_and_extras_through_the_job_environme
 
     (env,) = sdk.submits[0]["environments"]
     deps = env.spec.dependencies
-    assert deps[0].endswith("geobrix-0.6.0+env6-py3-none-any.whl")  # the env wheel
+    assert deps[0].endswith("geobrix-0.6.1+env6-py3-none-any.whl")  # the env wheel
     assert any(d.startswith("zarr") for d in deps) and deps[-1] == "markdown"
     assert not any(d.startswith("geobrix[") for d in deps)  # extras are expanded
     (_, notebook), = sdk.uploads
@@ -342,8 +342,8 @@ def test_resume_needs_the_run_id_it_resumes(launch, sdk):
 # ---- the staged wheel and the profile
 
 
-VERSIONED = "/Volumes/c/s/v/geobrix/0.6.0/env6/geobrix-0.6.0+env6-py3-none-any.whl"
-FLAT = "/Volumes/c/s/v/geobrix-0.6.0+env6-py3-none-any.whl"
+VERSIONED = "/Volumes/c/s/v/geobrix/0.6.1/env6/geobrix-0.6.1+env6-py3-none-any.whl"
+FLAT = "/Volumes/c/s/v/geobrix-0.6.1+env6-py3-none-any.whl"
 
 
 def test_the_launcher_finds_the_versioned_staged_wheel_without_a_path_by_hand(launch, sdk):
@@ -358,7 +358,7 @@ def test_without_a_versioned_wheel_the_launcher_keeps_the_flat_path_and_an_expli
     assert launch("--serverless", "--zarr-only", "--no-wait", "--run-id", "t1") == 0
     assert sdk.submits[0]["environments"][0].spec.dependencies[0] == FLAT
     sdk.staged.add(VERSIONED)
-    mine = "/Volumes/c/s/v/mine/geobrix-0.6.0+env6-py3-none-any.whl"
+    mine = "/Volumes/c/s/v/mine/geobrix-0.6.1+env6-py3-none-any.whl"
     assert launch("--serverless", "--zarr-only", "--no-wait", "--run-id", "t2", GBX_BUNDLE_WHEEL_VOLUME_PATH=mine) == 0
     assert sdk.submits[1]["environments"][0].spec.dependencies[0] == mine
 
@@ -689,6 +689,25 @@ def test_a_launch_on_compute_without_a_purpose_is_refused_with_the_fix(launch, s
     monkeypatch.setattr(sys, "argv", ["x", "--serverless", "--explain-only", "--no-smoke", "--skip-preflight", "--no-wait"])
     mod.main()
     assert "--purpose" not in capsys.readouterr().err
+
+
+def test_a_dry_run_prints_the_launch_and_submits_nothing_where_explain_only_does_submit(launch, sdk, monkeypatch, capsys):
+    """`--dry-run` is the one that stops before the workspace: no client call, no upload, no submit. `--explain-only` runs a plan
+    notebook on the compute, so it submits (and skips the smoke stage)."""
+    import push_and_run_bench_on_cluster as mod
+
+    assert launch("--serverless", "--levels", "IO", "--levels-only", "--purpose", "a dry run", "--run-id", "dry1", "--dry-run") == 0
+    out = capsys.readouterr().out
+    assert "DRY RUN: nothing is leased, uploaded or submitted." in out
+    assert "run id   : dry1" in out and "Serverless environment" in out and "set IO" in out
+    assert not sdk.submits and not sdk.uploads
+    # a dry run still refuses what the launch refuses
+    monkeypatch.setattr(sys, "argv", ["x", "--serverless", "--levels", "IO", "--levels-only", "--dry-run"])
+    assert mod.main() == 2 and not sdk.submits
+    # explain-only submits a job, with no smoke
+    capsys.readouterr()
+    assert launch("--serverless", "--explain-only", "--run-id", "ex1", "--no-wait") == 0
+    assert sdk.submits, "--explain-only submits"
 
 
 def test_concurrent_parts_need_explore_mode_and_the_mode_reaches_the_notebook(launch, sdk):

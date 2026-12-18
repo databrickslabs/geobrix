@@ -130,7 +130,8 @@ def test_the_shards_run_every_light_test_file_exactly_once():
 
 
 def test_the_family_file_runs_every_oracle_table_in_exactly_one_shard():
-    running = [s for s in _shards() if FAMILY in _files_of(s)]
+    # the shard `spatial types` runs the family file's native leg only (its marker), whatever the table: it is no table shard
+    running = [s for s in _shards() if FAMILY in _files_of(s) and not s.get("markers")]
     assert len(running) > 1
     groups = []
     for shard in running:
@@ -208,7 +209,7 @@ def test_the_light_job_cannot_hide_a_shard_or_test_without_the_native_bindings()
     # A job-level condition or continue-on-error would let a failing shard pass.
     assert not {"if", "continue-on-error"} & set(job)
     for shard in _shards():
-        assert set(shard) <= {"name", "paths", "ignore", "part", "oracle_tables", "delta"}, shard
+        assert set(shard) <= {"name", "paths", "ignore", "part", "oracle_tables", "delta", "markers", "lock"}, shard
     (step,) = [s for s in job["steps"] if s.get("uses") == "./.github/actions/pyrx_build"]
     # no `native` or `run_tests` input: a light shard always tests on the payload
     assert step["with"] == {
@@ -217,6 +218,8 @@ def test_the_light_job_cannot_hide_a_shard_or_test_without_the_native_bindings()
         "ignore": "${{ matrix.shard.ignore }}",
         "part": "${{ matrix.shard.part }}",
         "oracle_tables": "${{ matrix.shard.oracle_tables }}",
+        "markers": "${{ matrix.shard.markers }}",
+        "lock": "${{ matrix.shard.lock }}",
         "delta": "${{ matrix.shard.delta || 'false' }}",
     }
     assert not {"if", "continue-on-error"} & set(step)
@@ -243,3 +246,67 @@ def test_engine_runs_as_a_shard_of_its_own():
     assert engine["paths"].split() == ["test/engine"] and not engine.get("ignore")
     (other,) = [s for s in _shards() if s["name"] == "other dirs"]
     assert "test/engine" not in other["paths"].split()
+
+
+SPATIAL_LOCK = "python/geobrix/requirements-light-env6-spatial-ci.txt"
+ENV6_LOCK = "python/geobrix/requirements-light-env6-ci.txt"
+
+
+def _spatial_shard():
+    (shard,) = [s for s in _shards() if s["name"] == "spatial types"]
+    return shard
+
+
+def _requirements(path):
+    """The requirement lines of a `.in` file: no comment, no blank line."""
+    return [
+        ln.strip()
+        for ln in (REPO_ROOT / path).read_text().splitlines()
+        if ln.strip() and not ln.lstrip().startswith("#")
+    ]
+
+
+def _pinned(path):
+    """``{package: version}`` of a compiled lock (`name==version` lines)."""
+    pins = re.findall(r"^([A-Za-z0-9_.\-]+)==(\S+?)(?: \\)?$", (REPO_ROOT / path).read_text(), re.M)
+    return {n.lower(): v for n, v in pins}
+
+
+def test_the_spatial_types_shard_runs_its_dir_and_the_native_leg_of_the_oracle_tables_on_pyspark_42():
+    shard = _spatial_shard()
+    assert shard["paths"].split() == ["test/spatial_types", FAMILY]
+    # the marker is what keeps the family file to its native leg (its wkb legs run in the table shards)
+    assert shard["markers"] == "spatial_types"
+    assert not shard.get("oracle_tables") and not shard.get("part") and not shard.get("ignore")
+    assert shard["lock"] == SPATIAL_LOCK
+    assert "spatial_types" in _light_test_dirs()
+    # every test of the dir carries the marker, else `-m spatial_types` would leave it out unseen
+    for f in _test_files("test/spatial_types"):
+        assert "pytestmark = pytest.mark.spatial_types" in (PKG / f).read_text(), f
+    # no other shard takes a lock or a marker: PySpark 4.2 is this shard's environment only
+    assert [s["name"] for s in _shards() if s.get("lock") or s.get("markers")] == ["spatial types"]
+    assert "spatial_types" in LIGHT_ACTION.read_text().split("pytest test/pyrx", 1)[1]
+
+
+def test_the_spatial_types_lock_is_the_env6_lock_with_one_pyspark_pin():
+    """PySpark 4.2 goes in that shard's environment only: the two sources differ in the pyspark line and nothing else, and the
+    two locks hold the same package at the same version for every package but pyspark, so nothing else floats."""
+    env6, spatial = _requirements("python/geobrix/requirements-light-env6-ci.in"), _requirements(
+        "python/geobrix/requirements-light-env6-spatial-ci.in"
+    )
+    assert [r for r in env6 if r != "pyspark==4.0.0"] == [r for r in spatial if r != "pyspark==4.2.0"]
+    assert "pyspark==4.0.0" in env6 and "pyspark==4.2.0" in spatial
+    a, b = _pinned(ENV6_LOCK), _pinned(SPATIAL_LOCK)
+    assert len(a) > 100 and len(b) == len(a)
+    assert {k: v for k, v in a.items() if k != "pyspark"} == {k: v for k, v in b.items() if k != "pyspark"}
+    assert (a["pyspark"], b["pyspark"]) == ("4.0.0", "4.2.0")
+    # every wheel is hash-pinned: the install uses --require-hashes
+    assert (REPO_ROOT / SPATIAL_LOCK).read_text().count("--hash=") == (REPO_ROOT / ENV6_LOCK).read_text().count("--hash=")
+
+
+def test_the_light_action_installs_the_lock_a_shard_names_and_the_default_is_env6():
+    text = LIGHT_ACTION.read_text()
+    assert text.count("inputs.lock || 'python/geobrix/requirements-light-env6-ci.txt'") == 3
+    assert "pip install --require-hashes -r \"${LOCK}\"" in text
+    # the default job runs unchanged: no marker, no lock
+    assert 'marks="not integration"' in text and "SHARD_MARKERS" in text

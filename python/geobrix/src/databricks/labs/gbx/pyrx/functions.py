@@ -37,7 +37,7 @@ from pyspark.sql.types import (
     StructType,
 )
 
-from databricks.labs.gbx import _gdal_policy
+from databricks.labs.gbx import _gdal_policy, _native_out
 from databricks.labs.gbx._gdal_policy import (
     DriverPolicyError,
     carrying_call,
@@ -50,6 +50,9 @@ from databricks.labs.gbx._transport import (  # noqa: F401  (re-exported)
     _ARRAY_FIX,
     _SCALAR_FIX,
     SessionTileUdf,
+)
+from databricks.labs.gbx._transport import SessionTileUdtf as _SessionTileUdtf
+from databricks.labs.gbx._transport import (  # noqa: F401  (re-exported)
     _exact_member,
     _LossyCellId,
 )
@@ -67,20 +70,22 @@ from databricks.labs.gbx.pyrx.core import agg as agg_core
 from databricks.labs.gbx.pyrx.core import analysis as analysis_core
 from databricks.labs.gbx.pyrx.core import arrays as arrays_core
 from databricks.labs.gbx.pyrx.core import binning
+from databricks.labs.gbx.pyrx.core import budget as budget_mod
 from databricks.labs.gbx.pyrx.core import cellraster as cellraster_core
 from databricks.labs.gbx.pyrx.core import chm as chm_core
 from databricks.labs.gbx.pyrx.core import coords
 from databricks.labs.gbx.pyrx.core import derivedband as derivedband_core
-from databricks.labs.gbx.pyrx.core import edit, features, focal, gridagg
+from databricks.labs.gbx.pyrx.core import edit, features, focal, gridagg, h3fit
 from databricks.labs.gbx.pyrx.core import land_cover as land_cover_core
 from databricks.labs.gbx.pyrx.core import open_tile as ot
 from databricks.labs.gbx.pyrx.core import ops as ops_core
-from databricks.labs.gbx.pyrx.core import stretch
+from databricks.labs.gbx.pyrx.core import stretch, terrain
 from databricks.labs.gbx.pyrx.core import tessellate as tessellate_core
 from databricks.labs.gbx.pyrx.core import tiling
 from databricks.labs.gbx.pyrx.core import tin as tin_core
 from databricks.labs.gbx.pyrx.core import warp, xyz
 from databricks.labs.gbx.pyrx.core._util import check_grid as _check_grid
+from databricks.labs.gbx.pyrx.core.budget import WindowOverReadCap
 from databricks.labs.gbx.pyrx.core.compression import (
     internal_mask_env,
     match_alpha,
@@ -149,6 +154,23 @@ def _open_op(tile, file_ref=None, source=False, header=False):
         ) as exc:  # noqa: BLE001 - what GDAL or the policy says is the tile's reason
             raise _UnreadableTile(str(exc)) from exc
         yield ds
+
+
+def _over_cap(exc, fn):
+    """The error to raise for an :class:`_UnreadableTile` that is a tile decoded over the read cap, else None.
+
+    A tile too big to decode is neither damaged nor outside the raster, so a function that renders web tiles must not
+    take it for an empty one: a pyramid would give no rows and a single tile a transparent image, and the caller would
+    see a blank map instead of the reason. The refusal is the one every level gives (the reason and its Fix), with the
+    way to render a raster that big: cut it into windows first.
+    """
+    cause = exc.__cause__
+    if isinstance(cause, WindowOverReadCap):
+        return WindowOverReadCap(
+            f"{fn}: {cause}, or read a window of the file with "
+            "gbx_rst_fromfile(path, 'GTiff', geom, clip_crs) and render each window"
+        )
+    return None
 
 
 def _tile_op(*required, check=None, tiles=()):
@@ -299,6 +321,8 @@ def _header_accessor_udf(core_fn, return_type):
             _env.configure_gdal_env(extra_proj_dirs=_grid_dirs)
             with ot.open_header(tile) as ds:
                 return core_fn(ds)
+        except _native_out.NativeOutputError:
+            raise  # a native session's refusal (a CRS with no integer SRID) is a Fix for the user, never NULL
         except Exception:  # noqa: BLE001
             return None
 
@@ -352,6 +376,8 @@ def _header_accessor_udf_file(core_fn, return_type):
             _env.configure_gdal_env(extra_proj_dirs=_grid_dirs)
             with ot.open_header(tile, file_ref=file_ref) as ds:
                 return core_fn(ds)
+        except _native_out.NativeOutputError:
+            raise  # a native session's refusal (a CRS with no integer SRID) is a Fix for the user, never NULL
         except Exception:  # noqa: BLE001
             return None
 
@@ -1052,18 +1078,21 @@ def _fromfile_cutline(geom, clip_crs):
     ``clip_crs``."""
     import shapely
 
-    from databricks.labs.gbx._geom import geometry_value_as_ewkb, parse_geom
+    from databricks.labs.gbx._geom import parse_geom
     from databricks.labs.gbx.pyrx.core.crs import resolve_source_crs
 
     try:
-        # a GEOMETRY column arrives as a Geometry value (WKB without the SRID, and the SRID): EWKB keeps both
-        cut = parse_geom(geometry_value_as_ewkb(geom))
+        # a native GEOMETRY / GEOGRAPHY value keeps its SRID through parse_geom, as EWKB and EWKT do
+        cut = parse_geom(geom)
         if cut is not None:
             resolve_source_crs(shapely.get_srid(cut), crs=clip_crs)
     except Exception as exc:  # noqa: BLE001 - the reason is the answer
+        reason = (
+            str(exc).split(" Fix:")[0].rstrip(".")
+        )  # the parser's own Fix is replaced by this one
         raise ValueError(
-            f"gbx_rst_fromfile: the geom cannot be used: {exc}. Fix: pass the polygon as WKB, EWKB, WKT or EWKT, and "
-            "clip_crs as EPSG:<code>, ESRI:<code>, WKT or an integer code."
+            f"gbx_rst_fromfile: the geom cannot be used: {reason}. Fix: pass the polygon as WKB, EWKB, WKT, EWKT or a "
+            "GEOMETRY / GEOGRAPHY value, and clip_crs as EPSG:<code>, ESRI:<code>, WKT or an integer code."
         ) from exc
     return cut
 
@@ -1074,11 +1103,9 @@ def _fromfile_clip_target(target, drv, cutline, clip_crs, resolution, cap_bytes)
 
     A remote target is opened as few times as it can be, and each open is judged: the first (the header, which
     ``pick_overview`` reads) is refused when it is a VRT; the reopen at an overview level is pinned to the driver the
-    first open reported and judged again, so a source that changed between the opens is never read.
+    first open reported and judged again, so a source that changed between the opens is never read. A read in place on a Volume
+    is read again when the mount fails it for a while (:func:`databricks.labs.gbx.pyrx._env.retry_fuse_read`).
     """
-    from databricks.labs.gbx.pyrx.core.clip_read import read_clip
-    from databricks.labs.gbx.pyrx.core.cog_ranges import pick_overview
-
     cap = cap_bytes
     if cap is None:
         from databricks.labs.gbx.ds.file_gbx import (
@@ -1089,6 +1116,42 @@ def _fromfile_clip_target(target, drv, cutline, clip_crs, resolution, cap_bytes)
         # the cap ``materialize_decision`` resolves when it is carried none: the connect-aware stream cap
         cap = _connect_aware_lru_sizing(_resolve_session_for_cap())[0]
     remote = _gdal_policy.remote_location(str(target)) is not None
+    if remote:
+        return _fromfile_clip_read(
+            target, drv, cutline, clip_crs, resolution, cap, remote
+        )
+    from databricks.labs.gbx.pyrx._env import retry_fuse_read
+
+    # a read in place on a Volume that fails for a while (an I/O error, a timeout, a miss of a file that is there) is read again
+    return retry_fuse_read(
+        lambda: _fromfile_clip_read(
+            target, drv, cutline, clip_crs, resolution, cap, remote
+        ),
+        target,
+    )
+
+
+def _decoded_size(path):
+    """The decoded size in bytes of the raster at ``path``, from its header: count x width x height x the type size of band 1."""
+    import numpy as np
+
+    with open_data(path) as src:
+        return (
+            src.count * src.width * src.height * int(np.dtype(src.dtypes[0]).itemsize)
+        )
+
+
+def _file_bytes(path):
+    """The bytes of the file at ``path``, read sequentially."""
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
+def _fromfile_clip_read(target, drv, cutline, clip_crs, resolution, cap, remote):
+    """One read of the window of :func:`_fromfile_clip_target` (the part a Volume read retries)."""
+    from databricks.labs.gbx.pyrx.core.clip_read import read_clip
+    from databricks.labs.gbx.pyrx.core.cog_ranges import pick_overview
+
     with open_data(target) as head:
         if remote:
             _refuse_remote_vrt(head, target)
@@ -1097,10 +1160,18 @@ def _fromfile_clip_target(target, drv, cutline, clip_crs, resolution, cap_bytes)
             out = read_clip(head, cutline, clip_crs, False, cap)
             return None if out is None else _serde.build_tile(out, drv, 0)
         driver = head.driver
+        native = (head.width, head.height)
+    check = None
+    if driver == "VRT":
+        # a level of a VRT can hold no pixel (an <OverviewList> level): its read decodes each source at the source's
+        # own overview, or at full resolution where it has none, so the cap judges what the sources decode
+        from databricks.labs.gbx.pyrx.core.vrt_decode import level_check
+
+        check = level_check(str(target), level, native)
     with open_data(target, driver=driver, overview_level=level) as src:
         if remote:
             _refuse_remote_vrt(src, target)
-        out = read_clip(src, cutline, clip_crs, False, cap)
+        out = read_clip(src, cutline, clip_crs, False, cap, window_check=check)
     return None if out is None else _serde.build_tile(out, drv, 0)
 
 
@@ -1116,6 +1187,7 @@ def _fromfile_clip(path, local, drv, cap_bytes, geom, clip_crs, resolution, span
         _stage_local_if_needed,
     )
     from databricks.labs.gbx.pyrx import _env
+    from databricks.labs.gbx.pyrx.core.clip_read import UngeoreferencedRaster
 
     try:
         cutline = None if geom is None else _fromfile_cutline(geom, clip_crs)
@@ -1137,12 +1209,22 @@ def _fromfile_clip(path, local, drv, cap_bytes, geom, clip_crs, resolution, span
             return _fromfile_clip_target(
                 local, drv, cutline, clip_crs, resolution, cap_bytes
             )
-        sides = _env.copied_sidecar_files(local)
+        # a window read asks for the same file's sidecars at every job of a worker: they come from the folder's listing, held
+        # for the process, not from about fifty stats of names that are not there (1.6 s of a 2 s read on a Serverless Volume)
+        sides = _env.copied_sidecar_files(local, listed=True)
         if sides:
             if (
                 resolution is not None
             ):  # a coarser read needs the external overviews too
-                sides = _env.sidecar_files(local)
+                # by name, never from the listing: an overview file written since the folder was listed would be left out,
+                # and the read would be at full resolution with no error
+                seen = {
+                    os.path.realpath(side) for side in sides
+                }  # one file under both spellings on a case-blind folder
+                for ovr in (local + ".ovr", local + ".OVR"):
+                    if os.path.isfile(ovr) and os.path.realpath(ovr) not in seen:
+                        seen.add(os.path.realpath(ovr))
+                        sides.append(ovr)
             with _sidecar_folder(local, sides) as copied:
                 return _fromfile_clip_target(
                     copied, drv, cutline, clip_crs, resolution, cap_bytes
@@ -1164,11 +1246,12 @@ def _fromfile_clip(path, local, drv, cap_bytes, geom, clip_crs, resolution, span
                 remove_staged(staged)
     except StageTooLargeError:
         raise  # an actionable, user-visible refusal, not a bad path
-    except DriverPolicyError as exc:
+    except (DriverPolicyError, UngeoreferencedRaster) as exc:
         return _serde.build_error_tile(str(exc), 0)
-    except (
-        Exception
-    ):  # noqa: BLE001 - a bad/missing path is NULL, matching the whole-file read
+    except OSError:
+        # a bad or missing path, a file that is no raster, an unreadable block (rasterio's RasterioIOError is an OSError) is
+        # NULL, matching the whole-file read. Any other failure is a defect and raises with its own message: a NULL tile would
+        # look like a raster with nothing in it.
         return None
 
 
@@ -1324,9 +1407,10 @@ def _fromfile_slice(path, local, drv, materialize, cap_bytes, span):
         raise  # an actionable, user-visible refusal, not a bad path
     except DriverPolicyError as exc:
         return _serde.build_error_tile(str(exc), 0)
-    except (
-        Exception
-    ):  # noqa: BLE001 - a bad/missing path is NULL, matching the whole-file read
+    except OSError:
+        # a bad or missing path, a file that is no raster, an unreadable block (rasterio's RasterioIOError is an OSError) is
+        # NULL, matching the whole-file read. Any other failure is a defect and raises with its own message: a NULL tile would
+        # look like a raster with nothing in it.
         return None
 
 
@@ -1417,7 +1501,9 @@ def _fromfile_impl(
                 return _fromfile_read_remote(str(path), drv, cap_bytes)
             # an .ovr holds overviews, not values the full-resolution read needs: it neither changes the pixels nor is
             # worth a copy, so a file with only that takes the plain path
-            sides = _env.copied_sidecar_files(local)
+            sides = _env.copied_sidecar_files(
+                local, listed=True
+            )  # the folder's listing, not about fifty stats
             if sides:
                 # sidecars beside the file (an .aux.xml with its NoData, an ESRI .hdr): the bytes of the one file are
                 # not the raster, so it is opened with them and written as a GeoTIFF that holds their values
@@ -1436,15 +1522,10 @@ def _fromfile_impl(
                 # inside a UDF on a session-less worker, so resolving the cap here
                 # would wrongly use the 256 MiB classic cap. The virtual default
                 # (materialize=False) never reaches this branch.
-                import numpy as _np_cap
-
-                with open_data(staged) as _hsrc:
-                    _decoded_bytes = (
-                        _hsrc.count
-                        * _hsrc.width
-                        * _hsrc.height
-                        * int(_np_cap.dtype(_hsrc.dtypes[0]).itemsize)
-                    )
+                # a Volume read that fails for a while (an I/O error, a timeout, a miss of a file that is there) is read again
+                _decoded_bytes = _env.retry_fuse_read(
+                    lambda: _decoded_size(staged), staged
+                )
                 if (
                     materialize_decision(_decoded_bytes, "ingest", cap_bytes=cap_bytes)
                     == "error"
@@ -1456,8 +1537,7 @@ def _fromfile_impl(
                         f"virtual default is Serverless-safe) or split the source "
                         f"(sizeInMB=)."
                     )
-                with open(staged, "rb") as _fh:
-                    _src_bytes = _fh.read()
+                _src_bytes = _env.retry_fuse_read(lambda: _file_bytes(staged), staged)
             finally:
                 if is_temp:
                     from databricks.labs.gbx.pyrx.core.local_temp import remove_staged
@@ -1479,9 +1559,9 @@ def _fromfile_impl(
         except DriverPolicyError as exc:
             # the policy refused this file's format: the reason (and its Fix) is the answer, never NULL
             return _serde.build_error_tile(str(exc), 0)
-        except (
-            Exception
-        ):  # noqa: BLE001 — a bad/missing path is NULL, matching heavyweight
+        except OSError:
+            # a bad or missing path, a file that is no raster, a block GDAL cannot read is NULL, matching heavyweight; any other
+            # failure is a defect and raises (see _fromfile_clip)
             return None
         return _serde.build_tile(new_bytes, drv, 0)
 
@@ -1499,7 +1579,9 @@ def _fromfile_impl(
     except DriverPolicyError as exc:
         # a refusal by the driver policy is the answer (reason and Fix), never NULL
         return _serde.build_error_tile(str(exc), 0)
-    except Exception:  # noqa: BLE001 — a bad/missing path is NULL, matching heavyweight
+    except (
+        OSError
+    ):  # a bad or missing path, or a file that is no raster, is NULL, matching heavyweight
         return None
     meta = {
         "sourcePath": str(path),
@@ -2820,6 +2902,69 @@ def _sample_udf(tile, geom_wkb, crs=None):
         return ops_core.sample(ds, geom, geom_crs=crs)
 
 
+def _parse_point_array(points, parse_geom):
+    """The geometries of an array of WKB / EWKB or of WKT / EWKT (None for a NULL or empty element), parsed in one shapely call
+    where every element is bytes, text with no ``SRID=`` prefix, or a native GEOMETRY / GEOGRAPHY value; any other array
+    (EWKT, a mix) element by element with ``parse_geom``. The batch call is half the time of a call per element on 200,000
+    points.
+    """
+    import numpy as np
+    import shapely
+
+    from databricks.labs.gbx._geom import native_value
+
+    items = list(points)
+    kinds = {type(p) for p in items if p is not None}
+    if kinds and kinds <= {bytes, bytearray}:
+        arr = np.array(
+            [None if p is None or not len(p) else bytes(p) for p in items], dtype=object
+        )
+        return list(shapely.from_wkb(arr))
+    if kinds and not kinds & {str, bytes, bytearray}:
+        # native GEOMETRY / GEOGRAPHY values ({srid, wkb}): one from_wkb over the WKBs, one set_srid over the SRIDs
+        native = [None if p is None else native_value(p) for p in items]
+        if all(n is not None for n, p in zip(native, items) if p is not None):
+            wkbs = np.array(
+                [None if n is None or n[0] is None else bytes(n[0]) for n in native],
+                dtype=object,
+            )
+            srids = np.array([0 if n is None else int(n[1] or 0) for n in native])
+            geoms = shapely.from_wkb(wkbs)
+            has = srids > 0
+            if has.any():
+                geoms[has] = shapely.set_srid(geoms[has], srids[has])
+            return list(geoms)
+    if kinds == {str} and not any(
+        p.lstrip()[:5].upper() == "SRID=" for p in items if p is not None
+    ):
+        arr = np.array(
+            [None if p is None or not p.strip() else p for p in items], dtype=object
+        )
+        return list(shapely.from_wkt(arr))
+    return [parse_geom(p) for p in items]
+
+
+@_tile_udf(returns=ArrayType(ArrayType(DoubleType())))
+def _samplepoints_udf(tile, points_array, crs=None):
+    # One call for all the points of a tile: the tile is opened once (ot.open_tile_points, as rst_sample) and the
+    # pixels are read once for dense points, else once per block that holds a point (ops_core.sample_points). Element i is what rst_sample gives
+    # for point i. RUST-REVISIT: the per-point Python here is the parse and the list build; the pixel work is GDAL's
+    # decode and numpy indexing (see the register, rst_samplepoints).
+    if tile is None or points_array is None:
+        return None
+    if len(points_array) == 0:
+        return []  # nothing to read: the tile is not opened (as on Unity Catalog)
+    if _tile_is_empty(tile):
+        return None
+    from databricks.labs.gbx._geom import parse_geom
+    from databricks.labs.gbx.pyrx import _env
+
+    _env.configure_gdal_env()
+    geoms = _parse_point_array(points_array, parse_geom)
+    with ot.open_tile_points(tile) as ds:
+        return ops_core.sample_points(ds, geoms, geom_crs=crs)
+
+
 def _proximity_bytes(tile, target_values, distunits, max_distance):
     from databricks.labs.gbx.pyrx import _env
 
@@ -3441,6 +3586,55 @@ def _cut_tile(raster_bytes, cellid, window, whole_input_of=None, band=None):
     )
 
 
+def _window_source(tile, ds, file_ref):
+    """The virtual tile *tile* is when *ds* (its ``open_tile_windows`` view) is nothing but a window of a file: then a piece of
+    it can be a window of that file too, with no pixels in it. None otherwise (a materialized, clipped, reprojected or Zarr
+    tile, a source with its own mask band, or a FILE stream, whose pieces are cut with their pixels).
+    """
+    from databricks.labs.gbx.pyrx.core import open_tile as _ot
+
+    if file_ref is not None or not isinstance(ds, _ot._WindowPointView):
+        return None
+    vt = _ot._to_virtual_tile(tile)
+    return vt if vt.is_virtual() and vt.path else None
+
+
+def _virtual_piece(vt, ds, win, cellid, band=None):
+    """A piece of the window view *ds* of the virtual tile *vt*: the same file, its window moved by *win* (a window of the
+    view), the same pending instructions, no pixels. It reads as the piece cut with its pixels would.
+    """
+    from databricks.labs.gbx.pyrx.core.virtual_tile import VirtualTile
+
+    c, r, w, h = (int(v) for v in win)
+    row0, col0, _ = ds.source_offset
+    meta = dict(vt.metadata or {})
+    if band is not None:
+        meta[BAND_METADATA_KEY] = band
+    return VirtualTile(
+        cellid=int(cellid),
+        path=vt.path,
+        path_mode=vt.path_mode,
+        window=(col0 + c, row0 + r, w, h),
+        crs=vt.crs,
+        metadata=meta,
+    ).to_row()
+
+
+def _split_rows(fn, tile, ds, file_ref, windows, located, cellid, whole, band):
+    """The rows of a splitting table function: virtual pieces of a window of a file (none holds a pixel, whatever the size
+    of the input), else the pieces with their pixels, for an input whose pieces one call can hold
+    (``budget.refuse_split_over_hold`` refuses the rest with a Fix)."""
+    vt = None if whole else _window_source(tile, ds, file_ref)
+    if vt is not None:
+        for win in windows():
+            yield _virtual_piece(vt, ds, win, cellid, band)
+        return
+    if not whole:
+        budget_mod.refuse_split_over_hold(ds, fn)
+    for win, b in located():
+        yield _cut_tile(b, cellid, win, tile if whole else None, band)
+
+
 @_tile_udtf(returnType=V2_TILE_SCHEMA)
 class _RstRetileUDTF:
     """Streaming UDTF: yield one sub-tile struct per non-overlapping window."""
@@ -3457,16 +3651,29 @@ class _RstRetileUDTF:
         _env.configure_gdal_env()
         # NOTE: mid-iteration failure yields already-emitted good rows + one error row.
         try:
-            with ot.open_tile_windows(tile, file_ref=file_ref) as ds:
+            with (
+                ot.open_tile_windows(tile, file_ref=file_ref) as ds,
+                tiling.windows_block_cache(ds),
+            ):
                 cellid = _tile_cellid(
                     tile
                 )  # parent cellid (null -> 0), as heavy stamps
                 band = _serde.band_marker(tile)  # a band of its parent, or None
                 whole = tiling.covers_whole_input(ds, tile_width, tile_height)
-                for win, b in tiling.iter_retile_located(
-                    ds, int(tile_width), int(tile_height)
-                ):
-                    yield _cut_tile(b, cellid, win, tile if whole else None, band)
+                tw, th = int(tile_width), int(tile_height)
+                yield from _split_rows(
+                    "gbx_rst_retile",
+                    tile,
+                    ds,
+                    file_ref,
+                    lambda: tiling.plan_grid_windows(ds.width, ds.height, tw, th),
+                    lambda: tiling.iter_retile_located(ds, tw, th),
+                    cellid,
+                    whole,
+                    band,
+                )
+        except budget_mod.SplitOverHold:
+            raise  # the refusal and its Fix reach the caller, not an error tile in a long list of rows
         except Exception as e:  # noqa: BLE001
             yield _serde.build_error_tile(f"gbx_rst_retile: {e}")
             return
@@ -3487,7 +3694,10 @@ class _RstToOverlappingTilesUDTF:
         _env.configure_gdal_env()
         # NOTE: mid-iteration failure yields already-emitted good rows + one error row.
         try:
-            with ot.open_tile_windows(tile, file_ref=file_ref) as ds:
+            with (
+                ot.open_tile_windows(tile, file_ref=file_ref) as ds,
+                tiling.windows_block_cache(ds),
+            ):
                 cellid = _tile_cellid(
                     tile
                 )  # parent cellid (null -> 0), as heavy stamps
@@ -3495,10 +3705,20 @@ class _RstToOverlappingTilesUDTF:
                 whole = tiling.covers_whole_input(
                     ds, tile_width, tile_height, int(overlap)
                 )
-                for win, b in tiling.iter_to_overlapping_tiles_located(
-                    ds, int(tile_width), int(tile_height), int(overlap)
-                ):
-                    yield _cut_tile(b, cellid, win, tile if whole else None, band)
+                tw, th, ov = int(tile_width), int(tile_height), int(overlap)
+                yield from _split_rows(
+                    "gbx_rst_tooverlappingtiles",
+                    tile,
+                    ds,
+                    file_ref,
+                    lambda: tiling.plan_grid_windows(ds.width, ds.height, tw, th, ov),
+                    lambda: tiling.iter_to_overlapping_tiles_located(ds, tw, th, ov),
+                    cellid,
+                    whole,
+                    band,
+                )
+        except budget_mod.SplitOverHold:
+            raise  # the refusal and its Fix reach the caller, not an error tile in a long list of rows
         except Exception as e:  # noqa: BLE001
             yield _serde.build_error_tile(f"gbx_rst_tooverlappingtiles: {e}")
             return
@@ -3530,7 +3750,10 @@ class _RstMakeTilesUDTF:
             # this divergence is inherent to streaming and expected.
             raster_bytes = tile.raster
             size_bytes = len(raster_bytes) if raster_bytes is not None else None
-            with ot.open_tile_windows(tile, file_ref=file_ref) as ds:
+            with (
+                ot.open_tile_windows(tile, file_ref=file_ref) as ds,
+                tiling.windows_block_cache(ds),
+            ):
                 cellid = _tile_cellid(
                     tile
                 )  # parent cellid (null -> 0), as heavy stamps
@@ -3539,16 +3762,30 @@ class _RstMakeTilesUDTF:
                     ds, float(size_in_mb), size_bytes=size_bytes
                 )
                 whole = tiling.covers_whole_input(ds, tile_x, tile_y)
-                for win, b in tiling.iter_retile_located(ds, tile_x, tile_y):
-                    yield _cut_tile(b, cellid, win, tile if whole else None, band)
+                yield from _split_rows(
+                    "gbx_rst_maketiles",
+                    tile,
+                    ds,
+                    file_ref,
+                    lambda: tiling.plan_grid_windows(
+                        ds.width, ds.height, tile_x, tile_y
+                    ),
+                    lambda: tiling.iter_retile_located(ds, tile_x, tile_y),
+                    cellid,
+                    whole,
+                    band,
+                )
+        except budget_mod.SplitOverHold:
+            raise  # the refusal and its Fix reach the caller, not an error tile in a long list of rows
         except Exception as e:  # noqa: BLE001
             yield _serde.build_error_tile(f"gbx_rst_maketiles: {e}")
             return
 
 
-@_tile_udtf(returnType=V2_TILE_SCHEMA)
-class _RstH3TessellateUDTF:
+class _RstH3TessellateBase:
     """Streaming UDTF: yield one clipped tile struct per overlapping H3 cell."""
+
+    _grid_dirs = None  # the driver's PROJ grid dirs, set by ``_tessellate_udtf``
 
     def eval(self, tile, resolution, assignment=None, coverage=None, file_ref=None):
         if _tile_is_empty(tile) or resolution is None:
@@ -3568,7 +3805,7 @@ class _RstH3TessellateUDTF:
             )
         from databricks.labs.gbx.pyrx import _env
 
-        _env.configure_gdal_env()
+        _env.configure_gdal_env(extra_proj_dirs=self._grid_dirs)
         # NOTE: mid-iteration failure yields already-emitted good rows + one error row.
         try:
             with ot._open(tile, file_ref=file_ref) as ds:
@@ -3609,9 +3846,10 @@ def _light_rst_retile(tile: ColLike, tile_width: ColLike, tile_height: ColLike):
     return _RstRetileUDTF(tc, _col(tile_width), _col(tile_height), file_ref_arg(tc))
 
 
-@_tile_udtf(returnType=V2_TILE_SCHEMA)
-class _RstQuadbinTessellateUDTF:
+class _RstQuadbinTessellateBase:
     """Streaming UDTF: yield one clipped tile struct per overlapping quadbin cell."""
+
+    _grid_dirs = None  # the driver's PROJ grid dirs, set by ``_tessellate_udtf``
 
     def eval(self, tile, resolution, assignment=None, coverage=None, file_ref=None):
         if _tile_is_empty(tile) or resolution is None:
@@ -3631,7 +3869,7 @@ class _RstQuadbinTessellateUDTF:
             )
         from databricks.labs.gbx.pyrx import _env
 
-        _env.configure_gdal_env()
+        _env.configure_gdal_env(extra_proj_dirs=self._grid_dirs)
         # NOTE: mid-iteration failure yields already-emitted good rows + one error row.
         try:
             with ot._open(tile, file_ref=file_ref) as ds:
@@ -3652,8 +3890,7 @@ class _RstQuadbinTessellateUDTF:
             return
 
 
-@_tile_udtf(returnType=V2_TILE_SCHEMA)
-class _RstBngTessellateUDTF:
+class _RstBngTessellateBase:
     """Streaming UDTF: yield one clipped tile struct per overlapping BNG cell.
 
     BNG cell ids are Strings (e.g. ``"TQ38SW"``). The tile struct ``cellid``
@@ -3663,6 +3900,8 @@ class _RstBngTessellateUDTF:
     ``cellid`` struct field (as the other grid tessellates do),
     NOT the metadata map.
     """
+
+    _grid_dirs = None  # the driver's PROJ grid dirs, set by ``_tessellate_udtf``
 
     def eval(self, tile, resolution, assignment=None, coverage=None, file_ref=None):
         if _tile_is_empty(tile) or resolution is None:
@@ -3688,7 +3927,7 @@ class _RstBngTessellateUDTF:
         _bng.get_resolution(
             resolution
         )  # a resolution BNG does not define is a parameter error: it raises
-        _env.configure_gdal_env()
+        _env.configure_gdal_env(extra_proj_dirs=self._grid_dirs)
         # NOTE: mid-iteration failure yields already-emitted good rows + one error row.
         try:
             with ot._open(tile, file_ref=file_ref) as ds:
@@ -3716,9 +3955,10 @@ class _RstBngTessellateUDTF:
 # cellID is LONG (custom cell IDs are signed int64 by construction).
 
 
-@_tile_udtf(returnType=V2_TILE_SCHEMA)
-class _RstCustomTessellateUDTF:
+class _RstCustomTessellateBase:
     """Streaming UDTF: yield one clipped tile struct per overlapping custom-grid cell."""
+
+    _grid_dirs = None  # the driver's PROJ grid dirs, set by ``_tessellate_udtf``
 
     def eval(
         self,
@@ -3752,7 +3992,7 @@ class _RstCustomTessellateUDTF:
         from databricks.labs.gbx.pygx import _custom as _custom_mod
         from databricks.labs.gbx.pyrx import _env
 
-        _env.configure_gdal_env()
+        _env.configure_gdal_env(extra_proj_dirs=self._grid_dirs)
         try:
             conf = _custom_mod.conf_from_row(grid_struct)
             with ot._open(tile, file_ref=file_ref) as ds:
@@ -3772,6 +4012,24 @@ class _RstCustomTessellateUDTF:
         except Exception as e:  # noqa: BLE001
             yield _serde.build_error_tile(f"gbx_rst_custom_tessellate: {e}")
             return
+
+
+def _tessellate_udtf(base):
+    """The SessionTileUdtf of a tessellate table function whose handler class is ``base``. A registration builds it
+    again with the PROJ grid directories of the driver (``with_grid_dirs``), since a worker has no registry; the
+    class it ships is a subclass that holds them."""
+
+    def make(dirs=None):
+        cls = type(base.__name__, (base,), {"_grid_dirs": dirs})
+        return _SessionTileUdtf(cls, V2_TILE_SCHEMA, rebuild=lambda d: make(tuple(d)))
+
+    return make()
+
+
+_RstH3TessellateUDTF = _tessellate_udtf(_RstH3TessellateBase)
+_RstQuadbinTessellateUDTF = _tessellate_udtf(_RstQuadbinTessellateBase)
+_RstBngTessellateUDTF = _tessellate_udtf(_RstBngTessellateBase)
+_RstCustomTessellateUDTF = _tessellate_udtf(_RstCustomTessellateBase)
 
 
 # --- Accessors and statistics ----------------------------------------
@@ -3872,7 +4130,10 @@ def _tilexyz_udf(
             return xyz.render_tile(
                 ds, int(z), int(x), int(y), fmt, sz, resamp, rescale=rsc
             )
-    except _UnreadableTile:
+    except _UnreadableTile as exc:
+        err = _over_cap(exc, "gbx_rst_tilexyz")
+        if err is not None:
+            raise err from exc
         return xyz.transparent_png(sz)
 
 
@@ -3892,13 +4153,23 @@ class _RstXyzPyramidUDTF:
 
     Uses ``xyz.iter_pyramid`` (a lazy generator over the zoom range) — never
     buffers the full pyramid (large-fan-out OOM guard). The zoom / render-arg /
-    tile-count guards fire up front before any tile is rendered or yielded.
+    root / tile-count guards fire up front before any tile is rendered or yielded.
     """
 
     def eval(
-        self, tile, min_z, max_z, format=None, size=None, resampling=None, rescale=None
+        self,
+        tile,
+        min_z,
+        max_z,
+        format=None,
+        size=None,
+        resampling=None,
+        rescale=None,
+        root_z=None,
+        root_x=None,
+        root_y=None,
     ):
-        # Defaults make format/size/resampling/rescale optional in the SQL UDTF call
+        # Defaults make format/size/resampling/rescale/root optional in the SQL UDTF call
         # (gbx_rst_xyzpyramid(tile, min_z, max_z)). None maps to PNG/256/bilinear/auto.
         # A NULL tile, an error tile and a tile that cannot be read have no tiles to render: no rows. A bad argument
         # raises, also for such a tile.
@@ -3910,6 +4181,7 @@ class _RstXyzPyramidUDTF:
         rsc = rescale if rescale is not None else "auto"
         xyz.validate_render_args(fmt, sz, resamp, rsc)
         xyz._validate_zoom_range(min_z, max_z)
+        root = xyz.root_of(root_z, root_x, root_y)
         if _tile_is_empty(tile):
             return
         from databricks.labs.gbx.pyrx import _env
@@ -3918,11 +4190,194 @@ class _RstXyzPyramidUDTF:
         try:
             with _open_op(tile) as ds:
                 for z, x, y, b in xyz.iter_pyramid(
-                    ds, int(min_z), int(max_z), fmt, sz, resamp, rsc
+                    ds, int(min_z), int(max_z), fmt, sz, resamp, rsc, root
                 ):
                     yield (z, x, y, b)
-        except _UnreadableTile:
+        except _UnreadableTile as exc:
+            err = _over_cap(exc, "gbx_rst_xyzpyramid")
+            if err is not None:
+                raise err from exc
             return
+
+
+# --- Tier 1h (terrain): DEM web tiles as heights in the colour bytes ---------
+# Unlike rst_tilexyz, a NULL, an error or an unreadable tile, a tile outside the raster and a z, x or y outside the
+# tile grid are NULL (no row in a pyramid), never a transparent image: a filled image would be served as a real 0 m
+# surface. A bad argument raises, also for such a tile.
+# The functions that have warned that a tile was unreadable, in this Python worker process.
+_TERRAIN_UNREADABLE_WARNED = set()
+# The functions that have warned of a clamp, in this Python worker process.
+_TERRAIN_CLAMP_WARNED = set()
+_TERRAIN_FILL_WARNED = set()
+
+
+def _warn_terrain_unreadable(fn, exc) -> None:
+    """One warning per Python worker process (not per row) that a tile could not be read and gave NULL."""
+    if fn in _TERRAIN_UNREADABLE_WARNED:
+        return
+    _TERRAIN_UNREADABLE_WARNED.add(fn)
+    warnings.warn(
+        f"{fn}: a tile could not be read and gives NULL, not an image: {str(exc).rstrip('.')}. "
+        "Fix: check the tile with gbx_rst_isvalid or read its source again.",
+        UserWarning,
+        stacklevel=2,
+    )
+
+
+def _warn_terrain_filled(fn, filled, pixels, nodata_height) -> None:
+    """One warning per Python worker process (not per row) that pixels had no source height and took nodata_height;
+    nothing when none did."""
+    if not filled or fn in _TERRAIN_FILL_WARNED:
+        return
+    _TERRAIN_FILL_WARNED.add(fn)
+    warnings.warn(
+        terrain.nodata_message(fn, filled, pixels, nodata_height),
+        UserWarning,
+        stacklevel=2,
+    )
+
+
+def _warn_terrain_clamped(fn, encoding, clamped) -> None:
+    """One warning per Python worker process (not per row) that pixels were outside the encoding's range and were
+    clamped; nothing when no pixel was."""
+    if not clamped or fn in _TERRAIN_CLAMP_WARNED:
+        return
+    _TERRAIN_CLAMP_WARNED.add(fn)
+    warnings.warn(
+        f"{fn}: {clamped} pixels were outside the {encoding} height range "
+        f"{terrain.RANGE[encoding][0]} to {terrain.RANGE[encoding][1]} m and were clamped. "
+        "Fix: use the other encoding or a smaller vertical_scale",
+        UserWarning,
+        stacklevel=2,
+    )
+
+
+@_tile_udf(returns=BinaryType())
+def _terrainxyz_udf(
+    tile,
+    z,
+    x,
+    y,
+    encoding="terrain-rgb",
+    format="PNG",
+    size=256,
+    resampling="bilinear",
+    nodata_height=0.0,
+    vertical_scale=1.0,
+):
+    if z is None or x is None or y is None:
+        return None
+    enc, fmt, sz, resamp, nodata, scale = terrain.terrain_args(
+        encoding, format, size, resampling, nodata_height, vertical_scale
+    )
+    if not terrain.in_grid(z, x, y) or _tile_is_empty(tile):
+        return None
+    from databricks.labs.gbx.pyrx import _env
+
+    _env.configure_gdal_env()
+    try:
+        with _open_op(tile) as ds:
+            try:
+                data, clamped, filled = terrain.render_terrain_tile(
+                    ds,
+                    int(z),
+                    int(x),
+                    int(y),
+                    enc,
+                    fmt,
+                    sz,
+                    resamp,
+                    nodata,
+                    scale,
+                    counts=True,
+                )
+            except Exception as exc:  # noqa: BLE001
+                # only GDAL's failure to read the source is the tile's reason: a source that opened but fails as
+                # its pixels are read (a truncated file) is unreadable too
+                if not terrain.is_unreadable_source(exc):
+                    raise
+                raise _UnreadableTile(str(exc)) from exc
+    except _UnreadableTile as exc:
+        err = _over_cap(exc, "gbx_rst_terrainxyz")
+        if err is not None:
+            raise err from exc
+        _warn_terrain_unreadable("gbx_rst_terrainxyz", exc)
+        return None
+    _warn_terrain_clamped("gbx_rst_terrainxyz", enc, clamped)
+    _warn_terrain_filled("gbx_rst_terrainxyz", filled, sz * sz, nodata)
+    return data
+
+
+@_tile_udtf(returnType=_XYZPYRAMID_ROW_SCHEMA)
+class _RstTerrainPyramidUDTF:
+    """Streaming UDTF: yield one (z, x, y, bytes) row per intersecting XYZ tile that holds a height.
+
+    Uses ``terrain.iter_terrain_pyramid`` (a lazy generator over the zoom range): the pyramid is never buffered, the
+    zoom-range and tile-count guards fire before any tile is rendered, and an empty tile is no row.
+    """
+
+    def eval(
+        self,
+        tile,
+        min_z,
+        max_z,
+        encoding=None,
+        format=None,
+        size=None,
+        resampling=None,
+        nodata_height=None,
+        vertical_scale=None,
+        root_z=None,
+        root_x=None,
+        root_y=None,
+    ):
+        # None is the default of each optional argument. A NULL zoom, a NULL tile, an error tile and a tile that
+        # cannot be read have no tiles to render: no rows. A bad argument raises, also for such a tile.
+        args = terrain.terrain_args(
+            encoding, format, size, resampling, nodata_height, vertical_scale
+        )
+        if min_z is None or max_z is None:
+            return
+        xyz._validate_zoom_range(min_z, max_z, fn="gbx_rst_terrainpyramid", fix=True)
+        root = xyz.root_of(root_z, root_x, root_y, fn="gbx_rst_terrainpyramid")
+        if _tile_is_empty(tile):
+            return
+        from databricks.labs.gbx.pyrx import _env
+
+        _env.configure_gdal_env()
+        try:
+            with _open_op(tile) as ds:
+                # a tile whose pixels cannot be read is skipped (one warning per process); the others are rendered
+                for z, x, y, b in terrain.iter_terrain_pyramid(
+                    ds,
+                    int(min_z),
+                    int(max_z),
+                    *args,
+                    on_unreadable=lambda exc: _warn_terrain_unreadable(
+                        "gbx_rst_terrainpyramid", exc
+                    ),
+                    root=root,
+                ):
+                    yield (z, x, y, b)
+        except _UnreadableTile as exc:
+            err = _over_cap(exc, "gbx_rst_terrainpyramid")
+            if err is not None:
+                raise err from exc
+            _warn_terrain_unreadable("gbx_rst_terrainpyramid", exc)
+
+
+@_tile_udf(tiles=())
+def _terraindecode_udf(bytes, z, x, y, encoding="terrain-rgb"):  # noqa: A002
+    enc = terrain.terrain_args(encoding, None, None, None, None, None)[0]
+    if bytes is None or z is None or x is None or y is None:
+        return None
+    if not terrain.in_grid(z, x, y):
+        return None
+    from databricks.labs.gbx.pyrx import _env
+
+    _env.configure_gdal_env()
+    raster = terrain.decode_to_gtiff(bytes, int(z), int(x), int(y), enc)
+    return None if raster is None else _serde.build_tile(raster, "GTiff", 0)
 
 
 # --- Tier 1i: raster->grid aggregation UDTFs (h3 + quadbin) -----------------
@@ -3951,11 +4406,21 @@ _GRID_FLAT_STRING_SCHEMA = _grid_flat_schema(DoubleType(), StringType())
 
 
 def _rastertogrid_rows(
-    tile, resolution, grid, agg, coverage, assignment, cellid_is_str, grid_struct=None
+    tile,
+    resolution,
+    grid,
+    agg,
+    coverage,
+    assignment,
+    cellid_is_str,
+    grid_struct=None,
+    grid_dirs=None,
 ):
     """The (band, cellID, measure) rows of one raster->grid call. A NULL tile, resolution or grid gives no rows. A
     resolution the grid does not define, or a coverage or assignment word that names none, raises naming it, also
-    for a tile that is an error tile or cannot be read. Those tiles give no rows."""
+    for a tile that is an error tile or cannot be read. Those tiles give no rows. *grid_dirs* are the PROJ grid
+    directories the driver registered, carried to this worker (None: this process's own registry).
+    """
     if tile is None or resolution is None or (grid == "custom" and grid_struct is None):
         return
     if grid == "bng":  # a size such as '1km' is its index, as in the grid functions
@@ -3968,7 +4433,7 @@ def _rastertogrid_rows(
         return
     from databricks.labs.gbx.pyrx import _env
 
-    _env.configure_gdal_env()
+    _env.configure_gdal_env(extra_proj_dirs=grid_dirs)
     with _open_or_none(tile) as ds:
         if ds is None:  # bytes GDAL cannot read
             return
@@ -4012,12 +4477,15 @@ _GRID_PARTIAL_SCHEMA = _grid_partial_schema(LongType())
 _GRID_PARTIAL_STRING_SCHEMA = _grid_partial_schema(StringType())
 
 
-def _rastertogrid_partial_cells(
-    tile, resolution, grid, coverage, assignment, grid_struct=None
+def _rastertogrid_partial_columns(
+    tile, resolution, grid, coverage, assignment, grid_struct=None, grid_dirs=None
 ):
-    """The cells of one raster->grid call as partial-state rows (a list of dicts), or None: for a NULL tile or resolution,
-    an error tile and a tile that cannot be read. The arguments are checked first, as :func:`_rastertogrid_rows` checks
-    them, so a wrong word raises also for a tile that has nothing to read."""
+    """The cells of one raster->grid call as partial-state rows held as columns (a ``StructColumns``), or None: for a NULL
+    tile or resolution, an error tile and a tile that cannot be read. The arguments are checked first, as
+    :func:`_rastertogrid_rows` checks them, so a wrong word raises also for a tile that has nothing to read.
+    *grid_dirs*: as in :func:`_rastertogrid_rows`. The Arrow form of the UDF hands the columns over as one Arrow array;
+    every other form takes :func:`_rastertogrid_partial_cells`, the same rows as Python dicts.
+    """
     if tile is None or resolution is None or (grid == "custom" and grid_struct is None):
         return None
     if grid == "bng":  # a size such as '1km' is its index, as in the table functions
@@ -4032,11 +4500,12 @@ def _rastertogrid_partial_cells(
         return None
     from databricks.labs.gbx.pyrx import _env
 
-    _env.configure_gdal_env()
+    _env.configure_gdal_env(extra_proj_dirs=grid_dirs)
     with _open_or_none(tile) as ds:
         if ds is None:
             return None
-        bands = gridagg.raster_to_grid_partial(
+        _refuse_cells_over_budget(ds, resolution, grid, assignment)
+        bands = gridagg.raster_to_grid_partial_columns(
             ds,
             resolution,
             grid,
@@ -4044,60 +4513,198 @@ def _rastertogrid_partial_cells(
             assignment=assignment,
             grid_conf=grid_struct,
         )
-    return [
-        {
-            "band": band,
-            "cellid": c["cellID"] if grid == "bng" else int(c["cellID"]),
-            **{k: c[k] for k in gridagg.PARTIAL_FIELDS},
-        }
-        for band, cells in enumerate(bands, start=1)
-        for c in cells
-    ]
+    return _partial_struct_columns(bands)
 
 
-@_tile_udf(returns=_GRID_PARTIAL_SCHEMA)
-def _h3_rastertogrid_partial_udf(
-    tile, resolution, coverage="complete", assignment="centroid"
-):  # the row's defaults: no SQL wrapper
-    return _rastertogrid_partial_cells(tile, resolution, "h3", coverage, assignment)
+def _refuse_cells_over_budget(ds, resolution, grid, assignment):
+    """Raise, before the call runs, when its cells (``gridagg.partial_structs_estimate``, from the header) would take more
+    than one call may on this compute (``budget.partial_output_cap_bytes``): a many-band tile (a year of daily bands) gives
+    a struct per band and cell, bands x cells of them, and the task is killed with no word of which call or why. The Fix
+    names the size of tile that fits.
+    """
+    import math
 
+    from databricks.labs.gbx.pyrx.core import budget
 
-@_tile_udf(returns=_GRID_PARTIAL_SCHEMA)
-def _quadbin_rastertogrid_partial_udf(
-    tile, resolution, coverage="complete", assignment="centroid"
-):
-    return _rastertogrid_partial_cells(
-        tile, resolution, "quadbin", coverage, assignment
+    est = gridagg.partial_structs_estimate(ds, resolution, grid, assignment)
+    if est is None:
+        return
+    cap = budget.partial_output_cap_bytes()
+    need = est * budget.PARTIAL_STRUCT_BYTES
+    if need <= cap:
+        return
+    per_pixel = est / max(
+        1, ds.width * ds.height
+    )  # cells a pixel position gives, all bands
+    px = max(1, int(0.8 * math.sqrt(cap / budget.PARTIAL_STRUCT_BYTES / per_pixel)))
+    raise ValueError(
+        f"gbx_rst_{grid}_rastertogrid_partial: this tile has {ds.count} bands of {ds.width} x {ds.height} pixels and "
+        f"would give about {est:,} cells ({budget.size_text(need)}), over the {budget.size_text(cap)} one call may take "
+        f"on this compute. Fix: cut the tile first with gbx_rst_retile into tiles of {px} x {px} pixels (the states of "
+        "a cell on a tile edge merge by summing count and sum), or use a compute with more memory"
     )
 
 
-@_tile_udf(returns=_GRID_PARTIAL_STRING_SCHEMA)
-def _bng_rastertogrid_partial_udf(
-    tile, resolution, coverage="complete", assignment="centroid"
-):
-    return _rastertogrid_partial_cells(tile, resolution, "bng", coverage, assignment)
+def _partial_struct_columns(bands):
+    """One ``StructColumns`` of the ``(band, cellid, count, sum, m2, min, max)`` rows of the bands' ``CellStates`` (band
+    numbers from 1): a covered cell that holds no valid pixel has NULL sum, m2, min and max.
 
+    The columns are allocated once and each band is copied in and then released (its entry of *bands* is set to None), so
+    the build holds about the output plus one band, not the bands and a joined copy of them as well.
+    """
+    import numpy as np
 
-@_tile_udf(returns=_GRID_PARTIAL_SCHEMA)
-def _custom_rastertogrid_partial_udf(
-    tile, grid_struct, resolution, coverage="complete", assignment="centroid"
-):
-    return _rastertogrid_partial_cells(
-        tile, resolution, "custom", coverage, assignment, grid_struct
+    from databricks.labs.gbx._transport import (
+        TRIM_EVERY_BYTES,
+        StructColumns,
+        trim_heap,
     )
 
+    held = [i for i, b in enumerate(bands) if len(b)]
+    n = sum(len(bands[i]) for i in held)
+    if not held:
+        none = np.empty(0)
+        return StructColumns(
+            {
+                "band": np.empty(0, np.int32),
+                "cellid": np.empty(0, np.int64),
+                **{k: none for k in gridagg.PARTIAL_FIELDS},
+            }
+        )
+    band = np.empty(n, np.int32)
+    cellid = np.empty(n, bands[held[0]].ids.dtype)
+    fields = {k: np.empty(n) for k in gridagg.PARTIAL_FIELDS}
+    empty = None
+    at = since = 0
+    for i in held:
+        b, m = bands[i], len(bands[i])
+        band[at : at + m] = i + 1
+        cellid[at : at + m] = b.ids
+        for j, k in enumerate(gridagg.PARTIAL_FIELDS):
+            fields[k][at : at + m] = b.state[:, j]
+        if b.empty is not None:
+            if empty is None:
+                empty = np.zeros(n, bool)
+            empty[at : at + m] = b.empty
+        bands[i] = None
+        at += m
+        since += m * 48
+        if since >= TRIM_EVERY_BYTES:
+            trim_heap()
+            since = 0
+    columns = {"band": band, "cellid": cellid, **fields}
+    nulls = (
+        {k: empty for k in ("sum", "m2", "min", "max")}
+        if empty is not None and empty.any()
+        else {}
+    )
+    return StructColumns(columns, nulls)
 
-def _make_rastertogrid_udtf(grid, agg, flat_schema, cellid_is_str=False):
+
+def _rastertogrid_partial_cells(
+    tile, resolution, grid, coverage, assignment, grid_struct=None, grid_dirs=None
+):
+    """The cells of one raster->grid call as partial-state rows (a list of dicts), or None: for a NULL tile or resolution,
+    an error tile and a tile that cannot be read (see :func:`_rastertogrid_partial_columns`, whose rows these are).
+    """
+    cols = _rastertogrid_partial_columns(
+        tile, resolution, grid, coverage, assignment, grid_struct, grid_dirs
+    )
+    return None if cols is None else cols.rows()
+
+
+def _build_rastertogrid_partial_udf(grid, grid_dirs):
+    """The ``gbx_rst_<grid>_rastertogrid_partial`` UDF of a registration: it carries the PROJ grid directories
+    registered on the driver (a worker has no registry), as the accessor UDFs do."""
+    if grid == "custom":
+
+        @_tile_udf(returns=_GRID_PARTIAL_SCHEMA)
+        def _udf(
+            tile, grid_struct, resolution, coverage="complete", assignment="centroid"
+        ):
+            return _rastertogrid_partial_columns(
+                tile,
+                resolution,
+                grid,
+                coverage,
+                assignment,
+                grid_struct,
+                grid_dirs=grid_dirs,
+            )
+
+        return _udf
+
+    schema = _GRID_PARTIAL_STRING_SCHEMA if grid == "bng" else _GRID_PARTIAL_SCHEMA
+
+    @_tile_udf(returns=schema)
+    def _udf(tile, resolution, coverage="complete", assignment="centroid"):
+        return _rastertogrid_partial_columns(
+            tile, resolution, grid, coverage, assignment, grid_dirs=grid_dirs
+        )
+
+    return _udf
+
+
+def _build_h3_rastertogrid_partial_udf(grid_dirs):
+    return _build_rastertogrid_partial_udf("h3", grid_dirs)
+
+
+def _build_quadbin_rastertogrid_partial_udf(grid_dirs):
+    return _build_rastertogrid_partial_udf("quadbin", grid_dirs)
+
+
+def _build_bng_rastertogrid_partial_udf(grid_dirs):
+    return _build_rastertogrid_partial_udf("bng", grid_dirs)
+
+
+def _build_custom_rastertogrid_partial_udf(grid_dirs):
+    return _build_rastertogrid_partial_udf("custom", grid_dirs)
+
+
+def _build_h3_fitresolution_udf(grid_dirs):
+    """``gbx_rst_h3_fitresolution``: the H3 resolution fitted to the centre pixel (header read only). It carries the
+    PROJ grid directories registered on the driver, so a CRS that needs a grid file transforms on a worker.
+    """
+
+    @_tile_udf(returns=IntegerType())
+    def _udf(tile, rule="not_larger"):  # the row's default: no SQL wrapper
+        # a bad rule raises, tile or not
+        rule = h3fit.check_rule(h3fit.DEFAULT_RULE if rule is None else rule)
+        if _tile_is_empty(tile):
+            return None
+        from databricks.labs.gbx.pyrx import _env
+
+        try:
+            _env.configure_gdal_env(extra_proj_dirs=grid_dirs)
+            with ot.open_header(tile) as ds:
+                return h3fit.fit_resolution_of(ds, rule)
+        except Exception:  # noqa: BLE001 - an unreadable or error tile is NULL
+            return None
+
+    return _udf
+
+
+def _make_rastertogrid_udtf(
+    grid, agg, flat_schema, cellid_is_str=False, grid_dirs=None
+):
     """Factory for raster->grid aggregation UDTFs.
 
     For ``grid="custom"`` the UDTF eval signature includes a ``grid`` struct arg
     immediately after ``tile`` (SQL arg order: tile, grid, resolution, [coverage],
     [assignment]) — matching the pinned heavy arg order.  All other grids have
     the standard signature (tile, resolution, [coverage], [assignment]).
+
+    *grid_dirs* are the PROJ grid directories the driver registered; the UDTF a registration uses is built again
+    with them (:meth:`SessionTileUdtf.with_grid_dirs`), since a worker has no registry. None: this process's own.
     """
+
+    def rebuild(dirs):
+        return _make_rastertogrid_udtf(
+            grid, agg, flat_schema, cellid_is_str, grid_dirs=tuple(dirs)
+        )
+
     if grid == "custom":
 
-        @_tile_udtf(returnType=flat_schema)
         class _CustomRasterToGridUDTF:
             def eval(
                 self, tile, grid_struct, resolution, coverage=None, assignment=None
@@ -4111,18 +4718,25 @@ def _make_rastertogrid_udtf(grid, agg, flat_schema, cellid_is_str=False):
                     assignment,
                     cellid_is_str,
                     grid_struct,
+                    grid_dirs=grid_dirs,
                 )
 
-        return _CustomRasterToGridUDTF
+        return _SessionTileUdtf(_CustomRasterToGridUDTF, flat_schema, rebuild=rebuild)
 
-    @_tile_udtf(returnType=flat_schema)
     class _RasterToGridUDTF:
         def eval(self, tile, resolution, coverage=None, assignment=None):
             yield from _rastertogrid_rows(
-                tile, resolution, grid, agg, coverage, assignment, cellid_is_str
+                tile,
+                resolution,
+                grid,
+                agg,
+                coverage,
+                assignment,
+                cellid_is_str,
+                grid_dirs=grid_dirs,
             )
 
-    return _RasterToGridUDTF
+    return _SessionTileUdtf(_RasterToGridUDTF, flat_schema, rebuild=rebuild)
 
 
 _RstH3RasterToGridAvgUDTF = _make_rastertogrid_udtf(
@@ -5142,152 +5756,172 @@ def _rasterize_agg_body(
     )
 
 
-@pandas_udf(BinaryType())
-def _rst_h3_rasterize_agg_udf(
-    cellid: pd.Series,
-    value: pd.Series,
-    srid: pd.Series,
-    pixel_size: pd.Series,
-    xmin: pd.Series,
-    ymin: pd.Series,
-    xmax: pd.Series,
-    ymax: pd.Series,
-    width: pd.Series,
-    height: pd.Series,
-    mode: pd.Series,
-    kring_pad: pd.Series,
-    out_crs: pd.Series = None,
-) -> bytes:
-    from databricks.labs.gbx.pyrx import _env
-    from databricks.labs.gbx.pyrx.core import cellraster as cr
+def _build_rst_h3_rasterize_agg_udf(grid_dirs=None):
+    """The ``gbx_rst_h3_rasterize_agg`` UDF of a registration: it carries the PROJ grid directories registered on
+    the driver (a worker has no registry); the output CRS may need a grid. None: this process's own.
+    """
 
-    _env.configure_gdal_env()
-    # Zip cellid and value TOGETHER first so each value stays paired with its own
-    # cellid, then drop pairs whose cellid is null.  Filtering cellid before zipping
-    # would misalign values when nulls appear in the middle of the series.
-    # pd.notna guards both Python None and float NaN (PySpark delivers a null Long
-    # as float('nan') inside the pandas Series, so `c is not None` is insufficient).
-    pairs = [(c, v) for c, v in zip(cellid, value) if pd.notna(c)]
-    if not pairs:
-        return None
-    # Guard: if cellid arrived as float64 (a null-containing BIGINT column causes
-    # PySpark/Arrow to upcast the Series), any H3 id > 2**53 has already been
-    # silently rounded.  Fail loud instead of burning wrong pixels.  The Python
-    # wrapper (rst_h3_rasterize_agg) casts to STRING before calling this UDF, so
-    # it never triggers this guard.  SQL callers that pass a BIGINT column with
-    # nulls should use CAST(cellid AS STRING).
-    if pd.api.types.is_float_dtype(cellid) and any(
-        abs(float(c)) > 2**53 for c, _ in pairs
-    ):
-        raise ValueError(
-            "rst_h3_rasterize_agg: cellid column contains large H3 ids (> 2**53) "
-            "but arrived as float64 — a null in a BIGINT cellid column caused "
-            "PySpark/Arrow to upcast the Series, silently rounding cell ids.  "
-            "Pass CAST(cellid AS STRING) to the SQL UDF, or use the Python "
-            "rst_h3_rasterize_agg() wrapper which applies this cast automatically."
+    @pandas_udf(BinaryType())
+    def _rst_h3_rasterize_agg_udf(
+        cellid: pd.Series,
+        value: pd.Series,
+        srid: pd.Series,
+        pixel_size: pd.Series,
+        xmin: pd.Series,
+        ymin: pd.Series,
+        xmax: pd.Series,
+        ymax: pd.Series,
+        width: pd.Series,
+        height: pd.Series,
+        mode: pd.Series,
+        kring_pad: pd.Series,
+        out_crs: pd.Series = None,
+    ) -> bytes:
+        from databricks.labs.gbx.pyrx import _env
+        from databricks.labs.gbx.pyrx.core import cellraster as cr
+
+        _env.configure_gdal_env(extra_proj_dirs=grid_dirs)
+        # Zip cellid and value TOGETHER first so each value stays paired with its own
+        # cellid, then drop pairs whose cellid is null.  Filtering cellid before zipping
+        # would misalign values when nulls appear in the middle of the series.
+        # pd.notna guards both Python None and float NaN (PySpark delivers a null Long
+        # as float('nan') inside the pandas Series, so `c is not None` is insufficient).
+        pairs = [(c, v) for c, v in zip(cellid, value) if pd.notna(c)]
+        if not pairs:
+            return None
+        # Guard: if cellid arrived as float64 (a null-containing BIGINT column causes
+        # PySpark/Arrow to upcast the Series), any H3 id > 2**53 has already been
+        # silently rounded.  Fail loud instead of burning wrong pixels.  The Python
+        # wrapper (rst_h3_rasterize_agg) casts to STRING before calling this UDF, so
+        # it never triggers this guard.  SQL callers that pass a BIGINT column with
+        # nulls should use CAST(cellid AS STRING).
+        if pd.api.types.is_float_dtype(cellid) and any(
+            abs(float(c)) > 2**53 for c, _ in pairs
+        ):
+            raise ValueError(
+                "rst_h3_rasterize_agg: cellid column contains large H3 ids (> 2**53) "
+                "but arrived as float64 — a null in a BIGINT cellid column caused "
+                "PySpark/Arrow to upcast the Series, silently rounding cell ids.  "
+                "Pass CAST(cellid AS STRING) to the SQL UDF, or use the Python "
+                "rst_h3_rasterize_agg() wrapper which applies this cast automatically."
+            )
+        cells = [int(c) for c, _ in pairs]
+        # A null value arrives as None or np.nan (a typed Double column); the helper reads
+        # both as null, and resolves a repeated cell by the id the grid stores it under.
+        vals = [None if pd.isna(v) else v for _, v in pairs]
+        cell_values = _max_value_per_cell(
+            cells, vals, cr._adapter("h3").to_key, typed=value.dtype != object
         )
-    cells = [int(c) for c, _ in pairs]
-    # A null value arrives as None or np.nan (a typed Double column); the helper reads
-    # both as null, and resolves a repeated cell by the id the grid stores it under.
-    vals = [None if pd.isna(v) else v for _, v in pairs]
-    cell_values = _max_value_per_cell(
-        cells, vals, cr._adapter("h3").to_key, typed=value.dtype != object
-    )
-    _srid = _cell_out_srid(
-        "gbx_rst_h3_rasterize_agg",
-        None if srid is None else srid.iloc[0],
-        None if out_crs is None else out_crs.iloc[0],
-    )
-    return _rasterize_agg_body(
-        cell_values,
-        cells,
-        cr._adapter("h3"),
-        "h3",
-        _srid,
-        pixel_size,
-        xmin,
-        ymin,
-        xmax,
-        ymax,
-        width,
-        height,
-        mode,
-        kring_pad,
-    )
-
-
-@pandas_udf(BinaryType())
-def _rst_quadbin_rasterize_agg_udf(
-    cellid: pd.Series,
-    value: pd.Series,
-    srid: pd.Series,
-    pixel_size: pd.Series,
-    xmin: pd.Series,
-    ymin: pd.Series,
-    xmax: pd.Series,
-    ymax: pd.Series,
-    width: pd.Series,
-    height: pd.Series,
-    mode: pd.Series,
-    kring_pad: pd.Series,
-    out_crs: pd.Series = None,
-) -> bytes:
-    from databricks.labs.gbx.pyrx import _env
-    from databricks.labs.gbx.pyrx.core import cellraster as cr
-
-    _env.configure_gdal_env()
-    # Zip cellid and value TOGETHER first so each value stays paired with its own
-    # cellid, then drop pairs whose cellid is null.  Filtering cellid before zipping
-    # would misalign values when nulls appear in the middle of the series.
-    # pd.notna guards both Python None and float NaN (PySpark delivers a null Long
-    # as float('nan') inside the pandas Series, so `c is not None` is insufficient).
-    pairs = [(c, v) for c, v in zip(cellid, value) if pd.notna(c)]
-    if not pairs:
-        return None
-    # Guard: if cellid arrived as float64 (a null-containing BIGINT column causes
-    # PySpark/Arrow to upcast the Series), any quadbin id > 2**53 has already been
-    # silently rounded.  Fail loud instead of burning wrong pixels.  The Python
-    # wrapper (rst_quadbin_rasterize_agg) casts to STRING before calling this UDF,
-    # so it never triggers this guard.  SQL callers that pass a BIGINT column with
-    # nulls should use CAST(cellid AS STRING).
-    if pd.api.types.is_float_dtype(cellid) and any(
-        abs(float(c)) > 2**53 for c, _ in pairs
-    ):
-        raise ValueError(
-            "rst_quadbin_rasterize_agg: cellid column contains large quadbin ids "
-            "(> 2**53) but arrived as float64 — a null in a BIGINT cellid column "
-            "caused PySpark/Arrow to upcast the Series, silently rounding cell ids.  "
-            "Pass CAST(cellid AS STRING) to the SQL UDF, or use the Python "
-            "rst_quadbin_rasterize_agg() wrapper which applies this cast automatically."
+        _srid = _cell_out_srid(
+            "gbx_rst_h3_rasterize_agg",
+            None if srid is None else srid.iloc[0],
+            None if out_crs is None else out_crs.iloc[0],
         )
-    cells = [int(c) for c, _ in pairs]
-    # A null value arrives as None or np.nan (a typed Double column); the helper reads
-    # both as null, and resolves a repeated cell by the id the grid stores it under.
-    vals = [None if pd.isna(v) else v for _, v in pairs]
-    cell_values = _max_value_per_cell(
-        cells, vals, cr._adapter("quadbin").to_key, typed=value.dtype != object
-    )
-    _srid = _cell_out_srid(
-        "gbx_rst_quadbin_rasterize_agg",
-        None if srid is None else srid.iloc[0],
-        None if out_crs is None else out_crs.iloc[0],
-    )
-    return _rasterize_agg_body(
-        cell_values,
-        cells,
-        cr._adapter("quadbin"),
-        "quadbin",
-        _srid,
-        pixel_size,
-        xmin,
-        ymin,
-        xmax,
-        ymax,
-        width,
-        height,
-        mode,
-        kring_pad,
-    )
+        return _rasterize_agg_body(
+            cell_values,
+            cells,
+            cr._adapter("h3"),
+            "h3",
+            _srid,
+            pixel_size,
+            xmin,
+            ymin,
+            xmax,
+            ymax,
+            width,
+            height,
+            mode,
+            kring_pad,
+        )
+
+    return _rst_h3_rasterize_agg_udf
+
+
+_rst_h3_rasterize_agg_udf = _build_rst_h3_rasterize_agg_udf()
+
+
+def _build_rst_quadbin_rasterize_agg_udf(grid_dirs=None):
+    """The ``gbx_rst_quadbin_rasterize_agg`` UDF of a registration: it carries the PROJ grid directories registered on
+    the driver (a worker has no registry); the output CRS may need a grid. None: this process's own.
+    """
+
+    @pandas_udf(BinaryType())
+    def _rst_quadbin_rasterize_agg_udf(
+        cellid: pd.Series,
+        value: pd.Series,
+        srid: pd.Series,
+        pixel_size: pd.Series,
+        xmin: pd.Series,
+        ymin: pd.Series,
+        xmax: pd.Series,
+        ymax: pd.Series,
+        width: pd.Series,
+        height: pd.Series,
+        mode: pd.Series,
+        kring_pad: pd.Series,
+        out_crs: pd.Series = None,
+    ) -> bytes:
+        from databricks.labs.gbx.pyrx import _env
+        from databricks.labs.gbx.pyrx.core import cellraster as cr
+
+        _env.configure_gdal_env(extra_proj_dirs=grid_dirs)
+        # Zip cellid and value TOGETHER first so each value stays paired with its own
+        # cellid, then drop pairs whose cellid is null.  Filtering cellid before zipping
+        # would misalign values when nulls appear in the middle of the series.
+        # pd.notna guards both Python None and float NaN (PySpark delivers a null Long
+        # as float('nan') inside the pandas Series, so `c is not None` is insufficient).
+        pairs = [(c, v) for c, v in zip(cellid, value) if pd.notna(c)]
+        if not pairs:
+            return None
+        # Guard: if cellid arrived as float64 (a null-containing BIGINT column causes
+        # PySpark/Arrow to upcast the Series), any quadbin id > 2**53 has already been
+        # silently rounded.  Fail loud instead of burning wrong pixels.  The Python
+        # wrapper (rst_quadbin_rasterize_agg) casts to STRING before calling this UDF,
+        # so it never triggers this guard.  SQL callers that pass a BIGINT column with
+        # nulls should use CAST(cellid AS STRING).
+        if pd.api.types.is_float_dtype(cellid) and any(
+            abs(float(c)) > 2**53 for c, _ in pairs
+        ):
+            raise ValueError(
+                "rst_quadbin_rasterize_agg: cellid column contains large quadbin ids "
+                "(> 2**53) but arrived as float64 — a null in a BIGINT cellid column "
+                "caused PySpark/Arrow to upcast the Series, silently rounding cell ids.  "
+                "Pass CAST(cellid AS STRING) to the SQL UDF, or use the Python "
+                "rst_quadbin_rasterize_agg() wrapper which applies this cast automatically."
+            )
+        cells = [int(c) for c, _ in pairs]
+        # A null value arrives as None or np.nan (a typed Double column); the helper reads
+        # both as null, and resolves a repeated cell by the id the grid stores it under.
+        vals = [None if pd.isna(v) else v for _, v in pairs]
+        cell_values = _max_value_per_cell(
+            cells, vals, cr._adapter("quadbin").to_key, typed=value.dtype != object
+        )
+        _srid = _cell_out_srid(
+            "gbx_rst_quadbin_rasterize_agg",
+            None if srid is None else srid.iloc[0],
+            None if out_crs is None else out_crs.iloc[0],
+        )
+        return _rasterize_agg_body(
+            cell_values,
+            cells,
+            cr._adapter("quadbin"),
+            "quadbin",
+            _srid,
+            pixel_size,
+            xmin,
+            ymin,
+            xmax,
+            ymax,
+            width,
+            height,
+            mode,
+            kring_pad,
+        )
+
+    return _rst_quadbin_rasterize_agg_udf
+
+
+_rst_quadbin_rasterize_agg_udf = _build_rst_quadbin_rasterize_agg_udf()
 
 
 # The refusal of a non-NULL out_crs: the same text on both tiers (the heavy tier's RST_BNG_RasterizeAgg.OutCrsRefusal).
@@ -5297,160 +5931,180 @@ BNG_OUT_CRS_REFUSAL = (
 )
 
 
-@pandas_udf(BinaryType())
-def _rst_bng_rasterize_agg_udf(
-    cellid: pd.Series,
-    value: pd.Series,
-    srid: pd.Series,
-    pixel_size: pd.Series,
-    xmin: pd.Series,
-    ymin: pd.Series,
-    xmax: pd.Series,
-    ymax: pd.Series,
-    width: pd.Series,
-    height: pd.Series,
-    mode: pd.Series,
-    kring_pad: pd.Series,
-    out_crs: pd.Series = None,
-) -> bytes:
-    from databricks.labs.gbx.pyrx import _env
-    from databricks.labs.gbx.pyrx.core import cellraster as cr
+def _build_rst_bng_rasterize_agg_udf(grid_dirs=None):
+    """The ``gbx_rst_bng_rasterize_agg`` UDF of a registration: it carries the PROJ grid directories registered on
+    the driver (a worker has no registry); the output CRS may need a grid. None: this process's own.
+    """
 
-    if out_crs is not None and any(pd.notna(v) for v in out_crs):
-        raise ValueError(BNG_OUT_CRS_REFUSAL)
-    _env.configure_gdal_env()
-    # BNG cell ids are STRING on the public surface (e.g. "TQ3080"); the adapter
-    # parses each to the internal Long via pygx._bng.parse (single source of truth).
-    # Zip cellid and value TOGETHER first so each value stays paired with its own
-    # cellid, then drop pairs whose cellid is null.  Filtering cellid before zipping
-    # would misalign values when nulls appear in the middle of the series.
-    # pd.notna guards both Python None and float NaN consistently across grid types.
-    pairs = [(c, v) for c, v in zip(cellid, value) if pd.notna(c)]
-    if not pairs:
-        return None
-    cells = [str(c) for c, _ in pairs]
-    # A null value arrives as None or np.nan (a typed Double column); the helper reads
-    # both as null, and resolves a repeated cell by the id the grid stores it under.
-    vals = [None if pd.isna(v) else v for _, v in pairs]
-    cell_values = _max_value_per_cell(
-        cells, vals, cr._adapter("bng").to_key, typed=value.dtype != object
-    )
-    # BNG is EPSG:27700-native; the srid arg is a no-op (forced 27700). The sample
-    # points and output raster are both 27700 -- NO WGS84 hop.
-    return _rasterize_agg_body(
-        cell_values,
-        cells,
-        cr._adapter("bng"),
-        "bng",
-        27700,
-        pixel_size,
-        xmin,
-        ymin,
-        xmax,
-        ymax,
-        width,
-        height,
-        mode,
-        kring_pad,
-    )
+    @pandas_udf(BinaryType())
+    def _rst_bng_rasterize_agg_udf(
+        cellid: pd.Series,
+        value: pd.Series,
+        srid: pd.Series,
+        pixel_size: pd.Series,
+        xmin: pd.Series,
+        ymin: pd.Series,
+        xmax: pd.Series,
+        ymax: pd.Series,
+        width: pd.Series,
+        height: pd.Series,
+        mode: pd.Series,
+        kring_pad: pd.Series,
+        out_crs: pd.Series = None,
+    ) -> bytes:
+        from databricks.labs.gbx.pyrx import _env
+        from databricks.labs.gbx.pyrx.core import cellraster as cr
+
+        if out_crs is not None and any(pd.notna(v) for v in out_crs):
+            raise ValueError(BNG_OUT_CRS_REFUSAL)
+        _env.configure_gdal_env(extra_proj_dirs=grid_dirs)
+        # BNG cell ids are STRING on the public surface (e.g. "TQ3080"); the adapter
+        # parses each to the internal Long via pygx._bng.parse (single source of truth).
+        # Zip cellid and value TOGETHER first so each value stays paired with its own
+        # cellid, then drop pairs whose cellid is null.  Filtering cellid before zipping
+        # would misalign values when nulls appear in the middle of the series.
+        # pd.notna guards both Python None and float NaN consistently across grid types.
+        pairs = [(c, v) for c, v in zip(cellid, value) if pd.notna(c)]
+        if not pairs:
+            return None
+        cells = [str(c) for c, _ in pairs]
+        # A null value arrives as None or np.nan (a typed Double column); the helper reads
+        # both as null, and resolves a repeated cell by the id the grid stores it under.
+        vals = [None if pd.isna(v) else v for _, v in pairs]
+        cell_values = _max_value_per_cell(
+            cells, vals, cr._adapter("bng").to_key, typed=value.dtype != object
+        )
+        # BNG is EPSG:27700-native; the srid arg is a no-op (forced 27700). The sample
+        # points and output raster are both 27700 -- NO WGS84 hop.
+        return _rasterize_agg_body(
+            cell_values,
+            cells,
+            cr._adapter("bng"),
+            "bng",
+            27700,
+            pixel_size,
+            xmin,
+            ymin,
+            xmax,
+            ymax,
+            width,
+            height,
+            mode,
+            kring_pad,
+        )
+
+    return _rst_bng_rasterize_agg_udf
+
+
+_rst_bng_rasterize_agg_udf = _build_rst_bng_rasterize_agg_udf()
 
 
 # --- custom rasterize_agg (13-arg: cellid, value, grid struct, then options) ---
 
 
-@pandas_udf(BinaryType())
-def _rst_custom_rasterize_agg_udf(
-    cellid: pd.Series,
-    value: pd.Series,
-    grid: pd.Series,
-    out_srid: pd.Series,
-    pixel_size: pd.Series,
-    xmin: pd.Series,
-    ymin: pd.Series,
-    xmax: pd.Series,
-    ymax: pd.Series,
-    width: pd.Series,
-    height: pd.Series,
-    mode: pd.Series,
-    kring_pad: pd.Series,
-) -> bytes:
-    """Rasterize custom-grid cells onto a regular pixel grid (centroid burn).
-
-    Arg order (pinned, must match heavy RST_Custom_RasterizeAgg):
-        cellid, value, grid, out_srid, pixel_size,
-        xmin, ymin, xmax, ymax, width, height, mode, kring_pad  -- 13 args.
-
-    ``grid`` is a CUSTOM_GRID_SCHEMA struct column (produced by
-    ``gbx_custom_grid(...)``).  All rows in a group carry the same grid conf;
-    only the first row is read.  ``out_srid`` defaults to the grid's ``srid``
-    when null; if both are absent (grid.srid==-1 and out_srid is null),
-    raises ValueError.
+def _build_rst_custom_rasterize_agg_udf(grid_dirs=None):
+    """The ``gbx_rst_custom_rasterize_agg`` UDF of a registration: it carries the PROJ grid directories registered on
+    the driver (a worker has no registry); the output CRS may need a grid. None: this process's own.
     """
-    from databricks.labs.gbx.pygx._custom import conf_from_row
-    from databricks.labs.gbx.pyrx import _env
-    from databricks.labs.gbx.pyrx.core import cellraster as cr
 
-    _env.configure_gdal_env()
-    # Zip cellid and value TOGETHER first so each value stays paired with its own
-    # cellid, then drop pairs whose cellid is null.
-    # pd.notna guards both Python None and float NaN (PySpark delivers a null Long
-    # as float('nan') inside the pandas Series, so `c is not None` is insufficient).
-    pairs = [(c, v) for c, v in zip(cellid, value) if pd.notna(c)]
-    if not pairs:
-        return None
-    # Guard: if cellid arrived as float64 (a null-containing BIGINT column causes
-    # PySpark/Arrow to upcast the Series), any custom id > 2**53 has already been
-    # silently rounded.  The Python wrapper (rst_custom_rasterize_agg) casts to
-    # STRING before calling this UDF, so it never triggers.  SQL callers that pass
-    # a BIGINT column with nulls should use CAST(cellid AS STRING).
-    if pd.api.types.is_float_dtype(cellid) and any(
-        abs(float(c)) > 2**53 for c, _ in pairs
-    ):
-        raise ValueError(
-            "rst_custom_rasterize_agg: cellid column contains large custom ids "
-            "(> 2**53) but arrived as float64 — a null in a BIGINT cellid column "
-            "caused PySpark/Arrow to upcast the Series, silently rounding cell ids.  "
-            "Pass CAST(cellid AS STRING) to the SQL UDF, or use the Python "
-            "rst_custom_rasterize_agg() wrapper which applies this cast automatically."
+    @pandas_udf(BinaryType())
+    def _rst_custom_rasterize_agg_udf(
+        cellid: pd.Series,
+        value: pd.Series,
+        grid: pd.Series,
+        out_srid: pd.Series,
+        pixel_size: pd.Series,
+        xmin: pd.Series,
+        ymin: pd.Series,
+        xmax: pd.Series,
+        ymax: pd.Series,
+        width: pd.Series,
+        height: pd.Series,
+        mode: pd.Series,
+        kring_pad: pd.Series,
+    ) -> bytes:
+        """Rasterize custom-grid cells onto a regular pixel grid (centroid burn).
+
+        Arg order (pinned, must match heavy RST_Custom_RasterizeAgg):
+            cellid, value, grid, out_srid, pixel_size,
+            xmin, ymin, xmax, ymax, width, height, mode, kring_pad  -- 13 args.
+
+        ``grid`` is a CUSTOM_GRID_SCHEMA struct column (produced by
+        ``gbx_custom_grid(...)``).  All rows in a group carry the same grid conf;
+        only the first row is read.  ``out_srid`` defaults to the grid's ``srid``
+        when null; if both are absent (grid.srid==-1 and out_srid is null),
+        raises ValueError.
+        """
+        from databricks.labs.gbx.pygx._custom import conf_from_row
+        from databricks.labs.gbx.pyrx import _env
+        from databricks.labs.gbx.pyrx.core import cellraster as cr
+
+        _env.configure_gdal_env(extra_proj_dirs=grid_dirs)
+        # Zip cellid and value TOGETHER first so each value stays paired with its own
+        # cellid, then drop pairs whose cellid is null.
+        # pd.notna guards both Python None and float NaN (PySpark delivers a null Long
+        # as float('nan') inside the pandas Series, so `c is not None` is insufficient).
+        pairs = [(c, v) for c, v in zip(cellid, value) if pd.notna(c)]
+        if not pairs:
+            return None
+        # Guard: if cellid arrived as float64 (a null-containing BIGINT column causes
+        # PySpark/Arrow to upcast the Series), any custom id > 2**53 has already been
+        # silently rounded.  The Python wrapper (rst_custom_rasterize_agg) casts to
+        # STRING before calling this UDF, so it never triggers.  SQL callers that pass
+        # a BIGINT column with nulls should use CAST(cellid AS STRING).
+        if pd.api.types.is_float_dtype(cellid) and any(
+            abs(float(c)) > 2**53 for c, _ in pairs
+        ):
+            raise ValueError(
+                "rst_custom_rasterize_agg: cellid column contains large custom ids "
+                "(> 2**53) but arrived as float64 — a null in a BIGINT cellid column "
+                "caused PySpark/Arrow to upcast the Series, silently rounding cell ids.  "
+                "Pass CAST(cellid AS STRING) to the SQL UDF, or use the Python "
+                "rst_custom_rasterize_agg() wrapper which applies this cast automatically."
+            )
+        cells = [int(c) for c, _ in pairs]
+        # A null value arrives as None or np.nan (a typed Double column); the helper reads
+        # both as null. Custom ids are stored as the int they arrive as, so no key is needed.
+        vals = [None if pd.isna(v) else v for _, v in pairs]
+        cell_values = _max_value_per_cell(cells, vals, typed=value.dtype != object)
+
+        # Extract the grid conf from the first row (per-group constant).
+        conf = conf_from_row(grid.iloc[0])
+
+        # Resolve output CRS: out_srid arg wins; else grid's srid; else error.
+        if out_srid is not None and out_srid.iloc[0] is not None:
+            _srid = int(out_srid.iloc[0])
+        elif conf.srid != -1:
+            _srid = conf.srid
+        else:
+            raise ValueError(
+                "rst_custom_rasterize_agg: grid has no CRS (srid=-1); "
+                "supply out_srid explicitly."
+            )
+        # Build a per-call custom adapter; fallback_srid makes _reproject a no-op
+        # when the grid has srid==-1 and out_srid was supplied.
+        _ad = cr._CustomAdapter(conf, fallback_srid=_srid)
+        return _rasterize_agg_body(
+            cell_values,
+            cells,
+            _ad,
+            "custom",
+            _srid,
+            pixel_size,
+            xmin,
+            ymin,
+            xmax,
+            ymax,
+            width,
+            height,
+            mode,
+            kring_pad,
         )
-    cells = [int(c) for c, _ in pairs]
-    # A null value arrives as None or np.nan (a typed Double column); the helper reads
-    # both as null. Custom ids are stored as the int they arrive as, so no key is needed.
-    vals = [None if pd.isna(v) else v for _, v in pairs]
-    cell_values = _max_value_per_cell(cells, vals, typed=value.dtype != object)
 
-    # Extract the grid conf from the first row (per-group constant).
-    conf = conf_from_row(grid.iloc[0])
+    return _rst_custom_rasterize_agg_udf
 
-    # Resolve output CRS: out_srid arg wins; else grid's srid; else error.
-    if out_srid is not None and out_srid.iloc[0] is not None:
-        _srid = int(out_srid.iloc[0])
-    elif conf.srid != -1:
-        _srid = conf.srid
-    else:
-        raise ValueError(
-            "rst_custom_rasterize_agg: grid has no CRS (srid=-1); "
-            "supply out_srid explicitly."
-        )
-    # Build a per-call custom adapter; fallback_srid makes _reproject a no-op
-    # when the grid has srid==-1 and out_srid was supplied.
-    _ad = cr._CustomAdapter(conf, fallback_srid=_srid)
-    return _rasterize_agg_body(
-        cell_values,
-        cells,
-        _ad,
-        "custom",
-        _srid,
-        pixel_size,
-        xmin,
-        ymin,
-        xmax,
-        ymax,
-        width,
-        height,
-        mode,
-        kring_pad,
-    )
+
+_rst_custom_rasterize_agg_udf = _build_rst_custom_rasterize_agg_udf()
 
 
 # --- the scalar twins of the cell rasterizers: the group arrives as an array of (cellid, value) structs ------------

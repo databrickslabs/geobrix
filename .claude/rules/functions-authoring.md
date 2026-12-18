@@ -42,7 +42,18 @@ Python-only keywords (the force-output trio) are declared in the row's `python` 
   (private `gbx__<x>` SQL functions, called as `{q}gbx__<x>(...)` in a body). `gbx.uc.install` makes it a
   `LANGUAGE SQL DETERMINISTIC` function ahead of a Scala or Python handler. The row keeps its `handler` as the oracle twin.
 - The session uses the same text as an L0 level (a temporary SQL function): put the body in `levels.L0.sql` and set
-  L4 `sql` to `"L0"`. L0 is never a default: add the name to `manager/levels.py` `PREFERENCE` only after a measurement.
+  L4 `sql` to `"L0"`. L0 is never a default: add the name to `manager/levels.py` `PREFERENCE` only after a measurement. A level that is a default of a `native` session only goes in `NATIVE_PREFERENCE`, and only after the native A/B measured it at least 1.2x faster than the Python level. A kernel default (L0) with a geometry input takes a GEOMETRY alone, so the docs list it as one that needs a convert first. A JVM-form default (L1) takes every geometry form: `jvm.install_l1` installs a builder under the SQL name (`L1Installer.installNative`), never a SQL function, because Spark refuses a SQL function inside `explode`. `native_default_gap` allows a kernel marked for native mode, or a JVM form a builder can wrap, and no array of geometries. The builder (`NativeForm`) binds an argument that is more than a column or a constant once with Catalyst's `With` when the template names it more than once, or when it is not deterministic: one evaluation per row, however many places read it (a copy would parse a geometry once per place, and common subexpression elimination does not reach the Python level's separate node). Spark inlines a `With` that sits inside a user's `coalesce`, `IF` or `CASE`, so there it reads per use again. A template must not name a parameter inside a lambda body: `L1Installer.installNative` refuses it at install, and a JAR with no `installNative` makes the row fall back to the Python level with a plain reason.
+- A session L0 that calls the product's built-in `st_*` / `h3_*` functions takes a native GEOMETRY: give it `modes: ["native"]`.
+  `levels.select` then skips it in a `wkb` session, a forced L0 there is refused with the reason, and the kernel is created with
+  GEOMETRY parameters (and a GEOMETRY result where the row has a `geometry_srid`). Its UC row stays what it is (UC is native
+  already; no L4 `sql`). A kernel that serves only some arguments routes the rest to the row's Python level with `{l3}` in the body:
+  `CASE WHEN <served> THEN <built-in> ELSE {l3}(IF(<served>, NULL, geom), ...) END`. Spark runs a Python UDF of a CASE on every
+  row, so the call gets NULL for the argument of a row the built-in serves. Keep the served test free of a lambda (a helper
+  that reads a computed argument twice binds it in `transform(array(..))`, which neither the optimizer's constant folding nor
+  a column-free literal CRS can fold) and of anything that needs a built-in OSS Spark 4.2 lacks where a local test can do
+  without. The native leg of `test_family_cross_tier.py` runs such a row at the kernel in `native` mode against the Python level
+  in `wkb` mode; the ones that call a built-in 4.2 lacks are `oracle_native.NATIVE_KERNEL_WORKSPACE_ONLY` and are judged in
+  `docs/tests-dbr/` (`gbx:test:python-dbr`). The A/B forms are the `NK` set (`bench/levels_native.py`).
 - A table function over a SQL kernel inlines the body (UC refuses a SQL function inside a generator). A body must not
   use a parameter name as a lambda variable or alias: inlining renames identifiers outside quotes.
 - Inlining puts an argument a helper reads twice or more in once (`transform(array(arg), __gbx<n>_<p> -> body)[0]`),
@@ -71,11 +82,36 @@ Python-only keywords (the force-output trio) are declared in the row's `python` 
 - A body can call Python: L4 `private` lists `uc_private` routines, called as `{q}gbx__<name>(...)`. `install` creates
   them before the function. Use it only with a literal L4 `sql` (not `"L0"`). Spark refuses a Python call anywhere in a
   lambda body, so call one only at the top level or as a helper argument (see `gbx_rst_fromfile`).
+- A catalog object may not read a FILE's contents unless the FILE is FILE MANAGED (Databricks SQL 2026.49:
+  `FILE_ACCESS_IN_CATALOG_OBJECT`, raised when the function runs, never at `CREATE`). A new L4 body that casts a FILE
+  to BINARY needs a canary row like `uc_fromfile_external_file_canary` in the oracle table. Session-scoped forms
+  (a temporary function in a SQL script, a procedure, an ad hoc statement) are not catalog objects. Until a FILE
+  MANAGED whole-file body exists, no UC object reads FILE contents: the ranged cast of `gbx_rst_fromfile` is refused
+  for a managed FILE too.
 - Known limits (documented, not fixed): `install` does not check that a form the caller forces is one the row can be
   (the DDL builder raises instead); a kernel rename of a parameter reaches a helper's body only through inlining, so a
   helper that spells the same name for another purpose is rewritten too; code that reads `functions.json` directly sees
   an L4 `stub` row as a UC function (use `manifest.load()`); and an unforced L0 that fails falls back to L3 only, not
   to L1. Parameter matching in a body is case-sensitive: spell it exactly as declared.
+
+## A function that returns a geometry
+
+A row whose result is a geometry (or holds one in a struct, an array or a table column) carries `geometry_srid`, the rule a
+`geometry="native"` session uses to return `GEOMETRY(ANY)` with the right SRID (`_native_out.py`): `input` (the SRID of the
+input, written by the kernel), `target` (the CRS the call asks for; a result with no integer SRID is refused with a Fix),
+`fixed:<n>` (BNG cells 27700, quadbin 4326), `grid` or `arg:<param>` (the SRID the grid spec, struct, integer or geometry
+argument carries), or `format` (`*_aswkb`, `*_aswkt`: the same in both modes). A struct, array or table result also lists
+`geometry_fields`, the binary fields that hold the geometry. The kernel keeps writing EWKB (or plain WKB where it wrote that
+before): write it with `_geom.write_ewkb`, never a local `_finish`. A raster kernel writes plain WKB in the raster's CRS in
+`wkb` mode and stamps the raster's SRID (EWKB) only while `_native_out.stamping()` is true, which only a native adapter sets.
+`gbx:manifest:gen --check` (`geometry_findings` in `scripts/manifest/check_surfaces.py`) fails a row whose result is or holds
+BINARY and has neither a rule nor an entry in its `NOT_GEOMETRY_RESULT` with the reason.
+
+Its oracle rows (and those of a function that takes a geometry) also run in the native leg of `test_family_cross_tier.py`
+(`bench/oracle_native.py`; `gbx:test:pyrx --spatial-types --path python/geobrix/test/manager/test_family_cross_tier.py`, a
+PySpark 4.2 venv from `gbx:venv:sync --spatial`; `GBX_ORACLE_TABLES=<TABLE>` picks tables; the CI shard `spatial types` runs it).
+Each row runs in `wkb` mode and in `native` mode, and per row the native WKB bytes equal the `wkb` leg's and the SRID is the rule's.
+A new geometry row needs no leg code. A refusal by design (a `target` CRS with no integer SRID) passes there as the refusal.
 
 ## Naming
 

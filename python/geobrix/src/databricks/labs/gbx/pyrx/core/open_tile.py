@@ -37,7 +37,13 @@ from rasterio.transform import TransformMethodsMixin
 from rasterio.vrt import WarpedVRT
 from rasterio.windows import Window
 
-from databricks.labs.gbx._gdal_policy import open_bytes, open_data, refusals_named
+from databricks.labs.gbx._gdal_policy import (
+    dataset_barrier,
+    detach_barrier,
+    open_bytes,
+    open_data,
+    refusals_named,
+)
 from databricks.labs.gbx.ds._listing import to_local_path
 from databricks.labs.gbx.pyrx import _serde
 from databricks.labs.gbx.pyrx._env import note_tile_hints, open_raster
@@ -507,9 +513,14 @@ def open_tile(
 
         # Local-path branch: shared helper handles file_ref degradation
         # (as_local_file → tile.path) and today's plain tile.path read (file_ref=None).
-        local_path = _resolve_local_or_windowed(tile, file_ref, stack)
+        local_path = _resolve_local_or_windowed(
+            tile, file_ref, stack, held_ok=file_ref is None
+        )
 
-        with open_raster(local_path) as src:
+        # a VRT in a Spark worker is the task's held source (_held_vrt): its header and the members GDAL opened stay
+        # open for the next tile of the same mosaic
+        held = _held_vrt(local_path) if file_ref is None else None
+        with held if held is not None else open_raster(local_path) as src:
             # Resolve window=None → full extent, mirroring open_header() semantics.
             if tile.window is None:
                 window = Window(0, 0, src.width, src.height)
@@ -536,7 +547,9 @@ def open_tile(
             yield _open_bytes(stack, clipped)
 
 
-def _resolve_local_or_windowed(tile: VirtualTile, file_ref, stack: ExitStack) -> str:
+def _resolve_local_or_windowed(
+    tile: VirtualTile, file_ref, stack: ExitStack, held_ok: bool = False
+) -> str:
     """Shared local-path resolver for open_tile, _open, and open_header.
 
     Returns a staged local path ready for rasterio.open, registering cleanup on
@@ -550,6 +563,9 @@ def _resolve_local_or_windowed(tile: VirtualTile, file_ref, stack: ExitStack) ->
     read (``open_windowed_via_fileref``) is handled inline by ``open_tile`` before
     this helper is called; if the FILE attempt succeeds, this helper is never
     reached.
+
+    ``held_ok``: the caller opens a VRT through its held source (:func:`_held_vrt`), so a VRT path is returned as it
+    is, without the probe a Volume path gets here.
     """
     raw = None
     # the reader's count of files in the tile's folder: lets open_raster skip listing a
@@ -564,6 +580,10 @@ def _resolve_local_or_windowed(tile: VirtualTile, file_ref, stack: ExitStack) ->
         # the dbfs:/ and file:/ spellings name the local (FUSE) path GDAL opens; the path is data, so the opener
         # (open_raster -> open_data, or the engine's virtual_source) judges it with the remote-path gate
         raw = to_local_path(tile.path)
+    if held_ok and _is_vrt_path(raw) and _holds_vrts():
+        # the caller reads a VRT here through its held source (_held_vrt), whose opener checks it (and stages it
+        # where it must) once: no probe a call
+        return raw
     local_path, is_temp = _stage_local_if_needed(raw)
     if is_temp:
         stack.callback(remove_staged, local_path)
@@ -880,8 +900,13 @@ def open_header(tile, file_ref=None) -> Iterator[DatasetReader]:
             # vt.window below picks the tile's part of it, as for a file
             src = _zarr_tiles.zarr_tile_header_view(vt)
         else:
-            local_path = _resolve_local_or_windowed(vt, file_ref, stack)
-            src = stack.enter_context(open_raster(local_path))
+            local_path = _resolve_local_or_windowed(
+                vt, file_ref, stack, held_ok=file_ref is None
+            )
+            held = _held_vrt(local_path) if file_ref is None else None
+            src = stack.enter_context(
+                held if held is not None else open_raster(local_path)
+            )
 
         # Parse pending instructions to reflect band-select / setsrid / nodata in header.
         bands, pending_crs, pending_nodata = _header_pending(vt.metadata)
@@ -938,28 +963,74 @@ def _task_attempt_id():
     return None if ctx is None else ctx.taskAttemptId()
 
 
+def _in_spark_worker() -> bool:
+    """Whether this process is a PySpark Python worker (``pyspark.worker`` runs its UDFs), not a driver."""
+    import sys
+
+    return "pyspark.worker" in sys.modules
+
+
+def _file_identity(path: str):
+    """``(st_ino, st_size, st_mtime_ns, st_ctime_ns)`` of *path*, or None when it cannot be stat'ed (a URL, a vsi path):
+    a held source is used again only while its file is the same one. The inode catches an atomic replace, and the
+    change time a rewrite that kept the size and set the modification time back (``cp -p``, ``rsync -t``): no user
+    can set it."""
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
 class _TaskSources:
     """The open sources of virtual tiles, shared by the point reads of one Spark task.
 
     A scalar UDF is called once a row, so ``rst_sample`` over N points of one file opens
     the file N times unless something outlives the call. Within one task attempt the opened
     sources are held in an ``OpenResourceLRU`` (``ds.file_gbx``: the per-partition LRU of
-    the grouped ops, with its opener, which probes a FUSE path and stages it when direct
-    reads fail), keyed by path. A new task attempt closes the last one's sources first, so
-    nothing is reused across tasks, where a file may have been rewritten. A staged copy is
-    removed from disk as soon as it is open (``unlink_staged``): the handle may be held
-    until the worker ends, and a PySpark worker ends with ``os._exit``, which runs no
-    ``atexit`` handler. Outside a task (a driver call) each read opens the source and
-    closes it.
+    the grouped ops, with its opener, which opens a FUSE path once and stages it when direct
+    reads fail), keyed by path. A new task attempt closes the last one's sources first. A
+    Python worker that sees no task context holds them for the process instead.
+
+    - **Same file only.** A held source is used again only while its file has the same inode, size, modification time
+      and change time (one ``os.stat`` a call), so a rewritten or replaced file is opened again. A path that cannot be
+      stat'ed is held for a task (the task boundary bounds it) but not for the process: there it is opened per call.
+    - **Bounded.** The identities are kept for the held sources only, so they stay as few as the LRU's entries.
+    - **Staged copies.** A staged copy of a single-handle file (GTiff, COG) is removed from disk as soon as it is open
+      (``unlink_staged``): a PySpark worker ends with ``os._exit``, which runs no ``atexit`` handler, and the operating
+      system then releases the handle. A copy of any other driver (netCDF, HDF) must stay on disk while open, so in
+      the process scope it is not held: it is closed, and its copy removed, at the end of the call. An eviction and a
+      task change close their sources and remove their copies; ``atexit`` does the same at a normal exit.
+    - **Threads.** One re-entrant lock is held for a call, from the lookup to the end of the read, so a thread never
+      reads a source another thread evicts. A PySpark worker calls its UDF on one thread, so the lock is uncontended.
+
+    Outside a worker (a driver call) each read opens the source and closes it.
     """
 
+    _PROCESS = "process"
+
     def __init__(self):
+        import threading
+
         self._task = None
         self._lru = None
+        self._opener = None
+        self._ids = {}
+        self._lock = threading.RLock()
 
     @contextmanager
     def source(self, path: str):
-        """Yield the open source at *path*: from the task's LRU, or opened for this call."""
+        """Yield the open source at *path*: from the held LRU, or opened for this call. A held source outlives the
+        read, so GDAL's network barrier (the scope judged at its open) is this read's (``dataset_barrier``), not one
+        the open held for the source's life (``detach_barrier``)."""
+        with self._lock:
+            with self._source(path) as src:
+                detach_barrier(src)
+                with dataset_barrier(src):
+                    yield src
+
+    @contextmanager
+    def _source(self, path: str):
         from databricks.labs.gbx.ds.file_gbx import (
             OpenResourceLRU,
             _lru_sizing,
@@ -967,9 +1038,12 @@ class _TaskSources:
         )
 
         task = _task_attempt_id()
+        if task is None and _in_spark_worker():
+            task = self._PROCESS
         if task != self._task:
             self.reset()
-        if task is None:
+        ident = _file_identity(path)
+        if task is None or (task == self._PROCESS and ident is None):
             opener = _OpenerContext()
             src = opener.open(path)
             try:
@@ -981,28 +1055,71 @@ class _TaskSources:
             from databricks.labs.gbx.pyrx.core.budget import runtime_kind
 
             # a staged copy comes off the disk once open: the handle outlives the task
-            opener = _OpenerContext(unlink_staged=True)
+            self._opener = _OpenerContext(unlink_staged=True)
             _, max_bytes, max_count = _lru_sizing(runtime_kind() == "serverless")
             self._lru = OpenResourceLRU(
                 max_bytes=max_bytes,
                 max_count=max_count,
-                opener=opener.open,
-                closer=opener.close,
-                weigher=opener.weigh,
+                opener=self._opener.open,
+                closer=self._opener.close,
+                weigher=self._opener.weigh,
             )
             self._task = task
-        yield self._lru.get(path)
+        if path in self._ids and self._ids[path] != ident:
+            self._lru.discard(path)  # the file changed on disk: open it again
+        src = self._lru.get(path)
+        self._ids[path] = ident
+        if len(self._ids) > len(self._lru._store):
+            # the evicted sources' identities go with them
+            self._ids = {k: v for k, v in self._ids.items() if k in self._lru._store}
+        try:
+            yield src
+        finally:
+            if task == self._PROCESS and self._opener.holds_copy_on_disk(src):
+                # a staged netCDF/HDF copy stays on disk while open: no task boundary would release it here
+                self._lru.discard(path)
+                self._ids.pop(path, None)
 
     def reset(self) -> None:
         """Close every held source (a new task, the end of the worker)."""
-        if self._lru is not None:
-            self._lru.close_all()
-        self._lru = None
-        self._task = None
+        with self._lock:
+            if self._lru is not None:
+                self._lru.close_all()
+            self._lru = None
+            self._opener = None
+            self._task = None
+            self._ids = {}
 
 
 _TASK_SOURCES = _TaskSources()
 atexit.register(_TASK_SOURCES.reset)
+
+
+def _is_vrt_path(path) -> bool:
+    return isinstance(path, str) and path.lower().endswith(".vrt")
+
+
+def _holds_vrts() -> bool:
+    """Whether a VRT read here is held (:func:`_held_vrt`): only in a Spark task, whose end bounds the hold. A Python
+    worker with no task context would hold it for its whole life, so it opens the VRT per call instead.
+    """
+    return _task_attempt_id() is not None
+
+
+def _held_vrt(local_path):
+    """The held open source of the VRT at *local_path* (``_TASK_SOURCES.source``), or None to open it per call.
+
+    A mosaic VRT names many files. Opened per call, each tile of it parses the XML again and opens again the members
+    its window reads (their headers and overviews, over FUSE on a Volume): a cost per tile that is not the tile's. A
+    VRT read in a Spark task is held for the task instead, as the point reads hold their sources, so the next tile
+    of the same mosaic reads from the open dataset: the members GDAL opened stay open in its dataset pool. The held source is used again only while the VRT file has the same
+    inode, size, modification time and change time (``_file_identity``); a new task opens it again, so a member
+    rewritten in place during a task is read anew only by the next task. With no task context (a driver call, a
+    worker outside a task) it is None: opened per call.
+    """
+    if not _is_vrt_path(local_path) or not _holds_vrts():
+        return None
+    return _TASK_SOURCES.source(local_path)
 
 
 class _SizeEstimate:
@@ -1050,6 +1167,16 @@ class _WindowPointView(_SizeEstimate, _WindowHeaderView):
         )
         self._bands = list(bands) if bands else list(src.indexes)
         self._refusal_what: Optional[str] = None
+
+    @property
+    def source_offset(self):
+        """``(row_off, col_off, source_width)``: where this view's window starts in the source, and the source's
+        width, so a reader can group pixels by the source's blocks."""
+        return (
+            int(self._window.row_off),
+            int(self._window.col_off),
+            int(self._src.width),
+        )
 
     @property
     def colorinterp(self):
@@ -1111,6 +1238,20 @@ def _point_view(tile: VirtualTile, src) -> Optional[_WindowPointView]:
     return _WindowPointView(src, Window(c, r, w, h), bands, pending_crs, nodata)
 
 
+def _held_window_bytes(vt: VirtualTile, src) -> bytes:
+    """The GTiff bytes of *vt*'s window read from the open *src*, with its pending instructions and warp, as
+    :func:`open_tile`'s local-path branch makes them (a clipped tile does not come here).
+    """
+    pending = _parse_pending(vt.metadata)
+    if vt.window is None:
+        window = Window(0, 0, src.width, src.height)
+    else:
+        c, r, w, h = vt.window
+        window = Window(c, r, w, h)
+    with refusals_named(f"the tile {vt.path}"):
+        return _tile_window_bytes(vt, src, window, pending)
+
+
 @contextmanager
 def open_tile_points(tile) -> Iterator:
     """``open_tile`` for an op that reads the pixels at a few points (``rst_sample``).
@@ -1118,8 +1259,10 @@ def open_tile_points(tile) -> Iterator:
     Yields what ``open_tile`` would, with the same pixel values at every point: for a
     virtual tile of a file (no clip; no pending reprojection), a :class:`_WindowPointView`
     of its window of the source, so a point costs the read of the block holding it, and the
-    source is opened once per Spark task (:class:`_TaskSources`); for any other tile
-    (materialized, Zarr-backed, clipped, reprojected), ``open_tile`` itself.
+    source is opened once per Spark task (:class:`_TaskSources`); for one whose window must be
+    materialised (a pending warp, an own mask band, a window past the source), that window, read
+    from the same held source; for any other tile (materialized, Zarr-backed, clipped),
+    ``open_tile`` itself.
     """
     vt = _to_virtual_tile(tile)
     if (
@@ -1136,8 +1279,10 @@ def open_tile_points(tile) -> Iterator:
         if view is not None:
             yield view
             return
-    with open_tile(vt) as ds:
-        yield ds
+        # a pending warp, an own mask band or a window past the source: the window is materialised as open_tile
+        # does it, from the held source (no second open of the file per call)
+        with ExitStack() as stack:
+            yield _open_bytes(stack, _held_window_bytes(vt, src))
 
 
 def _open_window_source(vt: VirtualTile, file_ref, stack: ExitStack):

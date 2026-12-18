@@ -47,7 +47,7 @@ These facts have been painfully rediscovered by multiple agents. Follow them; do
     step 2 restores the dependencies.)
   - **JOB** (non-interactive, fresh kernel) — a single **plain** install, NO flags.
   - **What the env wheels have no extra for is a separate `%pip` line after the wheel**, with its cost:
-    `"overturemaps>=1.0.2,<2"` (moves click and tqdm, installs PyPI shapely), `"earthaccess>=0.11,<1" "botocore<1.44.0"`
+    `"overturemaps>=2,<3"` (moves click and tqdm, installs PyPI shapely), `"earthaccess>=0.11,<1" "botocore<1.44.0"`
     (moves fsspec), `"pycolmap==4.2.1"` / `"pycolmap-cuda12==4.2.1"`, the GeoSAM GPU pins
     (`torch==2.9.0 torchvision==0.24.0 segment-geospatial opencv-python-headless==4.11.0.86`).
   - **Never `--force-reinstall` WITHOUT `--no-deps`** (serverless hard-fails `violate preinstalled package …`; classic

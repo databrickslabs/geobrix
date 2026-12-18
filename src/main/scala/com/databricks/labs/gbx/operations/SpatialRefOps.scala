@@ -419,10 +419,18 @@ object SpatialRefOps {
         }
     }
 
-    /** True when every (lon, lat) is inside the bbox; straddling the boundary → false. */
+    /** True when every (lon, lat) is inside the bbox; straddling the boundary → false.
+      *
+      * An area of use that crosses the antimeridian lists its west bound east of its east bound (NAD83: 167.65 to
+      * -40.73). A longitude is inside it when it is east of the west bound or west of the east bound. The
+      * lightweight level reads it the same way (`core/crs.py`, `in_target_domain`). */
     def allInBBox(lonLat: Array[(Double, Double)], b: (Double, Double, Double, Double)): Boolean = {
         val (w, s, e, n) = b
-        lonLat.forall { case (lon, lat) => lon >= w && lon <= e && lat >= s && lat <= n }
+        val crosses = w > e
+        lonLat.forall { case (lon, lat) =>
+            val inLon = if (crosses) lon >= w || lon <= e else lon >= w && lon <= e
+            inLon && lat >= s && lat <= n
+        }
     }
 
     /** Builds a SpatialReference from an EPSG code; uses WGS84 if code <= 0. */

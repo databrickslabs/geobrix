@@ -1,0 +1,113 @@
+---
+sidebar_position: 3
+title: Delta Lake
+---
+
+import CodeFromTest from '@site/src/components/CodeFromTest';
+import examples from '!!raw-loader!../../tests-dbr/python/formats/lakehouse_examples.py';
+
+# Delta Lake
+
+A Delta table holds `GEOMETRY` and `GEOGRAPHY` columns. Serve geospatial data from a table. It keeps history,
+statistics and governance, and Databricks compute reads it directly.
+
+## The geospatial table feature
+
+A geometry column turns on the Delta `geospatial` table feature (reader version 3, writer version 7). A reader
+without the feature cannot read the table. To hand data to such a reader, export it with
+[`gbx_geoparquet_write`](../writers/geoparquet).
+
+Delta keeps the minimum and maximum point of a `GEOMETRY` column in each file's statistics, on DBR 18, DBR 19 and
+Serverless environment 6. A `GEOGRAPHY` column gets a null count only. To skip files, cluster by the bbox columns, as below.
+
+### A write error on DBR 19.17 {#dbr-19-17-write-error}
+
+On DBR 19.17 classic compute, a table write can fail in Delta's statistics with `ST_DIFFERENT_SRID_VALUES`. It can
+happen when the `GEOMETRY` column has NULL values, comes from a Parquet file and has a string column after it. A
+[`gbx_geoparquet_read`](../readers/geoparquet) output has that shape: `<g>_srid_proj` follows each geometry column.
+DBR 18 and Serverless write the same table. On DBR 19.17, use one of these:
+
+- Read with `drop_crs_col=True`. The table keeps the SRID in the column type and the CRS text in the field metadata.
+- Put the geometry columns last: `df.select(*[c for c in df.columns if c != "g"], "g")`.
+- Leave out the rows with a NULL geometry: `df.where("g IS NOT NULL")`.
+
+## Optional: cluster by the bbox columns {#cluster-by-the-bbox-columns}
+
+A table layout is optional. A table with no layout works. A layout helps the queries that filter by area.
+
+A geometry column cannot be a `CLUSTER BY`, Z-order or partition column. Clustering directly on a `GEOMETRY` column is
+coming to Databricks. Until then, cluster by the bbox columns. Databricks built-in functions make them, and GeoBrix is
+not needed to make these queries fast.
+
+- Store the extent as four numeric columns: `st_xmin`, `st_ymin`, `st_xmax` and `st_ymax`. They are `DOUBLE`.
+- Cluster by all four: `CLUSTER BY (xmin, ymin, xmax, ymax)`. Delta keeps minimum and maximum statistics for them and
+  skips the files outside your search box.
+- A bbox is more accurate than one cell value. A cell value, such as a geohash, cannot describe a large polygon or a
+  line. A bbox is also more efficient, because Delta compares numbers, not strings.
+- Databricks documents both steps: [liquid clustering](https://docs.databricks.com/aws/en/tables/clustering) and
+  [data skipping](https://docs.databricks.com/aws/en/tables/data-skipping).
+
+The [Big Data Formats example](../notebooks/bigdata-formats) does this with Overture buildings. Clustering cut the files read
+for one area query from 24 to 1 and the data read from 46.7 MB to 2.4 MB. The same page shows the files
+of the clustered and unclustered tables on a map.
+
+The examples take `spark`. `table` below is the name of the serving table, such as `main.geo.roads_serving`.
+
+<CodeFromTest code={examples} language="python" functionName="create_serving_table"
+  source="docs/tests-dbr/python/formats/lakehouse_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_lakehouse_examples.py" />
+
+`DESCRIBE DETAIL` lists the four bbox columns under `clusteringColumns` on DBR 18, DBR 19 and Serverless environment 6.
+`id` stays `NOT NULL`, and `geometry` can be null.
+
+The bbox columns hold the feature's exact extent. `source` is a table with the columns `id`, `name` and
+`geometry GEOMETRY(4326)`. A row with no geometry has no extent, so the example skips it.
+
+<CodeFromTest code={examples} language="python" functionName="load_serving_table"
+  source="docs/tests-dbr/python/formats/lakehouse_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_lakehouse_examples.py" />
+
+Filter on the bbox columns with literal numbers, then test the exact geometry. `bounds` is the search box as
+`(x0, y0, x1, y1)` in EPSG:4326.
+
+<CodeFromTest code={examples} language="python" functionName="query_box"
+  source="docs/tests-dbr/python/formats/lakehouse_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_lakehouse_examples.py" />
+
+Delta keeps statistics for the geometry column too, so `st_intersects` alone also skips files. In the example page, both
+forms read the same 9 files.
+
+## Other keys
+
+Databricks has built-in H3 functions. Use `h3_longlatash3(longitude, latitude, resolution)` when your joins use H3.
+It returns a `BIGINT` and needs no registration.
+
+<CodeFromTest code={examples} language="python" functionName="h3_cell"
+  source="docs/tests-dbr/python/formats/lakehouse_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_lakehouse_examples.py" />
+
+Databricks has no British National Grid function. For BNG data, use
+[`gbx_bng_pointascell(geom, resolution)`](../api/gridx-functions#bng_pointascell). It takes WKB or WKT (or a
+`GEOMETRY`, in [native mode](../api/native-spatial-types.mdx)) in EPSG:27700, not a coordinate pair, and returns a
+`STRING` cell id. Call `databricks.labs.gbx.register(spark)` once per session first. The example transforms the point
+to EPSG:27700 and writes it as WKB.
+
+<CodeFromTest code={examples} language="python" functionName="bng_cell"
+  source="docs/tests-dbr/python/formats/lakehouse_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_lakehouse_examples.py" />
+
+GeoBrix also has quadbin cells, which Databricks lacks. Use them to exchange cell ids with a quadbin-based tool, not
+to make a table query faster.
+
+## Time travel and export
+
+Delta time travel works with `GEOMETRY` columns. `version_as_of` and `timestamp_as_of` pick the version that
+[`gbx_geoparquet_write`](../writers/geoparquet#input) exports. `out` is a Volume folder.
+
+<CodeFromTest code={examples} language="python" functionName="time_travel_export"
+  source="docs/tests-dbr/python/formats/lakehouse_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_lakehouse_examples.py" />
+
+## Lakebase
+
+A Lakebase synced table needs a primary key: use `id`, which is `NOT NULL` in the serving table above. GeoBrix has not tested a `GEOMETRY` column in a synced table.

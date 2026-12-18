@@ -9,7 +9,7 @@
 # "Current version" banners, diagram pills). It then REPORTS every remaining bare occurrence
 # of the old number so a human can judge the historically-scoped ones ("introduced in 0.5.0",
 # "Requires GeoBrix 0.5.0+") that must stay true after the bump. It never rewrites those, and
-# it never touches lock files or the standalone genie_map app version.
+# it never touches lock files.
 #
 # The committed diagram PNGs are NOT regenerated here (that needs a headless-Chrome screenshot
 # of the SVG) — the command prints the exact manual step at the end.
@@ -35,11 +35,12 @@ show_help() {
     echo -e "  - Authoritative: ${YELLOW}pom.xml${NC} <version>, ${YELLOW}__init__.py${NC} __version__, ${YELLOW}docs/package.json${NC}"
     echo -e "  - Artifact filenames: ${YELLOW}geobrix-<VER>-py3-none-any.whl${NC} / ${YELLOW}geobrix-<VER>-jar-with-dependencies.jar${NC} everywhere"
     echo -e "  - Banners: ${YELLOW}Current version: <VER>${NC} (release notes), ${YELLOW}Current version **<VER>**${NC} (CLAUDE.md)"
+    echo -e "  - Agent-facing release line, at a minor bump only: the ${YELLOW}Current${NC} row of the AGENTS.md table, the README Versions block, the intro.mdx line"
     echo -e "  - Diagram pills: ${YELLOW}v<VER>${NC} in resources/images generators + committed .svg"
     echo ""
     echo -e "${CYAN}What it will NOT touch (reports for you to judge):${NC}"
     echo -e "  - Historically-scoped prose ('introduced in <OLD>', 'Requires GeoBrix <OLD>+') — stays true."
-    echo -e "  - Lock files, the genie_map app version, third-party deps that share the number."
+    echo -e "  - Lock files, third-party deps that share the number."
     echo -e "  - The committed diagram PNGs (manual Chrome re-render — printed at the end)."
     echo ""
 }
@@ -151,12 +152,34 @@ apply_sed "Current version \*\*${O_ESC}\*\*" \
     "CLAUDE.md" "claude-md"
 show_separator
 
+echo -e "${CYAN}3b. Agent-facing release line (changes only at a minor bump, ${OLD_VER%.*}.x -> ${NEW_VER%.*}.x)${NC}"
+OLD_S="${OLD_VER%.*}"; NEW_S="${NEW_VER%.*}"
+OS_ESC=$(printf '%s' "$OLD_S" | sed 's/\./\\./g')
+AGENT_FILES=("AGENTS.md" "README.md" "docs/docs/intro.mdx")
+if [ "$OLD_S" = "$NEW_S" ]; then
+    for f in "${AGENT_FILES[@]}"; do
+        echo -e "  ${YELLOW}(release line ${OLD_S}.x unchanged: $f)${NC}"
+    done
+else
+    apply_sed "^\\| ${OS_ESC}\\.x \\| Current \\|" \
+        "s/^\\| ${OS_ESC}\\.x \\| Current \\|/| ${NEW_S}.x | Current |/" \
+        "AGENTS.md" "agents-md-table"
+    apply_sed "^- \\*\\*Current release: ${OS_ESC}\\.x\\.\\*\\*" \
+        "s/^- \\*\\*Current release: ${OS_ESC}\\.x\\.\\*\\*/- **Current release: ${NEW_S}.x.**/" \
+        "README.md" "readme-versions"
+    apply_sed "^These docs describe GeoBrix ${OS_ESC}\\.x\\." \
+        "s/^These docs describe GeoBrix ${OS_ESC}\\.x\\./These docs describe GeoBrix ${NEW_S}.x./" \
+        "docs/docs/intro.mdx" "intro-line"
+    echo -e "  ${BLUE}By hand: add a row for ${OLD_S}.x to the AGENTS.md table, and add the ${NEW_S}.x line to docs/docs/versions.mdx${NC}"
+    echo -e "  ${BLUE}(its sentence, table and release-line list). See RELEASING.md, step 2.${NC}"
+fi
+echo -e "  ${BLUE}Then run: bash scripts/commands/gbx-manifest-gen.sh --write (it rewrites docs/static/llms*.txt from __version__).${NC}"
+show_separator
+
 echo -e "${CYAN}4. Diagram version pills (generators + committed SVG)${NC}"
 PILL_FILES=(
     "resources/images/generators/rasterx-tile-structure.py"
-    "resources/images/generators/vapor-eyes-lakeflow-functions.py"
     "resources/images/diagrams/rasterx/rasterx-tile-structure.svg"
-    "resources/images/diagrams/vapor-eyes/vapor-eyes-lakeflow-functions.svg"
 )
 for f in "${PILL_FILES[@]}"; do
     # Pill string is "v<VER>" — replace only the versioned token to avoid touching prose.
@@ -166,7 +189,7 @@ show_separator
 
 echo -e "${CYAN}5. Residual bare '${OLD_VER}' occurrences — JUDGE each (not auto-changed)${NC}"
 echo -e "  ${BLUE}Historically-scoped prose ('introduced in ${OLD_VER}', 'Requires GeoBrix ${OLD_VER}+')${NC}"
-echo -e "  ${BLUE}stays TRUE after the bump — do NOT change it. Lock files / genie_map app / shared${NC}"
+echo -e "  ${BLUE}stays TRUE after the bump — do NOT change it. Lock files / shared${NC}"
 echo -e "  ${BLUE}third-party pins are false positives.${NC}"
 echo ""
 RESID=$(git grep -nE "(^|[^0-9.])${O_ESC}([^0-9]|$)" -- . \
@@ -194,7 +217,7 @@ echo -e "  2. ${YELLOW}git grep -n \"${OLD_VER}-py3-none-any.whl\\|${OLD_VER}-ja
 echo -e "  3. ${YELLOW}git grep -n \"Current version: ${OLD_VER}\"${NC} returns nothing."
 echo -e "  4. Build sanity: wheel builds as ${GREEN}geobrix-${NEW_VER}-py3-none-any.whl${NC}, JAR as ${GREEN}geobrix-${NEW_VER}-jar-with-dependencies.jar${NC}"
 echo -e "     (the release workflow parses VERSION from the JAR name)."
-echo -e "  5. Run affected tests: the manifest gate (gbx:manifest:gen --check), parity, and any JAR-path-pinned conftest/parity test."
+echo -e "  5. Run affected tests: the manifest gate (gbx:manifest:gen --check), the catalog gate (gbx:sage:gen --check), parity, and any JAR-path-pinned conftest/parity test."
 show_separator
 
 echo -e "${CYAN}Manual step — diagram PNGs (NOT done by this command):${NC}"
@@ -204,8 +227,8 @@ echo -e "  the generator header) so the site shows ${GREEN}v${NEW_VER}${NC}. A v
 show_separator
 
 echo -e "${CYAN}Release flow (after this PR merges to main):${NC}"
-echo -e "  git tag -a v${NEW_VER} <merge-sha> && git push origin v${NEW_VER}"
-echo -e "  gh release create v${NEW_VER} --latest --title \"GeoBrix v${NEW_VER} (Beta)\" --notes \"...\""
+echo -e "  git tag v${NEW_VER} <merge-sha> && git push origin v${NEW_VER}   (a plain tag)"
+echo -e "  gh release create v${NEW_VER} --draft --title \"GeoBrix v${NEW_VER}\" --notes \"...\"   (publish it last; see RELEASING.md)"
 echo -e "  gh workflow run \"package geobrix artifacts\" -f ref=v${NEW_VER} -f attach_to_tag=v${NEW_VER}"
 echo -e "  (attaches the JAR, docs zip and DCS Dockerfile; docs deploy auto-triggers on the docs-touching merge to main)."
 echo -e "  Then build and attach the env wheels (+env5, +env6): see 'Release' in scripts/commands/gbx-build-wheel.md."

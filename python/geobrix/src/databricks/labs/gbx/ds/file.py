@@ -42,7 +42,7 @@ class FileGbxReader(DataSourceReader):
         self.filter_regex = options.get("filterRegex", ".*")
 
     def partitions(self) -> Sequence[InputPartition]:
-        files = _listing.list_files(self.path, self.filter_regex)
+        files = _listing.list_files(self.path, self.filter_regex, skip_hidden=True)
         return [_PathPartition(f) for f in files]
 
     def read(self, partition: "_PathPartition") -> Iterator[Tuple]:

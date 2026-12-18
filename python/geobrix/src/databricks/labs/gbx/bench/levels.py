@@ -52,7 +52,7 @@ _NO_PLAN = {**{k: None for k in attribution.METRICS}, "source": "dataframe-form"
 class Form:
     mvp: str
     fn: str
-    level: str  # L1 | L2 | L3 | L4 | DF | JVM-DF
+    level: str  # L0 | L1 | L2 | L3 | L4 | DF | JVM-DF
     variant: str  # c0|c1|d, or a shape name (udtf, array_inline, count_part, udaf, ...)
     input: str  # key in levels_forms.INPUTS
     # A one-row SELECT over {src} (and {uc} for L4) returning (n, fp, n_out): the output
@@ -895,7 +895,11 @@ def _execute(
         else:
             row, stuck, stale = _supervised(rctx, form, base, requested, rung, tag, bar)
             if stale is None:
+                # the geometry mode and what is registered in it go together: a rung that changed the mode cleared the
+                # registered names, so they are replaced, not merged
+                ctx.registered.clear()
                 ctx.registered.update(rctx.registered)
+                ctx.geometry = rctx.geometry
                 ctx.setups |= rctx.setups
                 ctx.jvm_why = rctx.jvm_why if rctx.jvm_why is not None else ctx.jvm_why
             else:
@@ -1169,6 +1173,9 @@ class _Ctx:
     jvm_why: Optional[str] = (
         None  # why this session has no geobrix JAR ("" = it has one), once probed
     )
+    geometry: str = (
+        "wkb"  # the geometry mode the session was last registered in (a form of variant `native` needs "native")
+    )
     report_tasks: bool = False
     heartbeat: object = None
     rung: Optional["_Rung"] = (
@@ -1187,6 +1194,16 @@ class _Ctx:
 
 
 _JVM_LEVELS = ("L1", "L2", "JVM-DF")  # forms whose body is the geobrix JAR
+# A form of this variant (`native`, or `native-<label>`) times its function in a session registered with `geometry="native"`: its input is a native GEOMETRY
+# column (built in the form's SQL) and its level is the Python level (L3) or the SQL kernel (L0) the manifest marks `modes:
+# ["native"]`. The two forms of one function are the A/B of that kernel: same SQL, same input, only the level differs.
+NATIVE_VARIANT = "native"
+
+
+def is_native_form(form_or_variant) -> bool:
+    """True for a form (or a variant name) of the native A/B: `native`, `native-<label>`, with an `@<input label>` allowed."""
+    v = getattr(form_or_variant, "variant", form_or_variant).split("@")[0]
+    return v == NATIVE_VARIANT or v.startswith(NATIVE_VARIANT + "-")
 
 
 def _no_jar(ctx: "_Ctx") -> str:
@@ -1210,6 +1227,16 @@ def _cannot_run_here(
             return f"no geobrix JAR on this session ({why})"
     if form.level == "L4" and not uc:
         return "no UC schema given (--levels-uc)"
+    if form.level == "L0" and ctx is not None:
+        from databricks.labs.gbx.manager import capabilities
+
+        # the probe itself: `detect(need_jvm=False)` does not run it and always answers False
+        if not capabilities.sql_functions_supported(ctx.spark):
+            why = capabilities.sql_functions_why(ctx.spark)
+            return (
+                "this session cannot create SQL functions, which the SQL kernel level (L0) is"
+                + (f" ({why})" if why else "")
+            )
     if form.level == "L3" and form.variant == "d":
         from databricks.labs.gbx import _rs
 
@@ -1238,8 +1265,20 @@ def _ensure_setup(ctx: _Ctx, form: Form) -> None:
         ctx.registered.update(installs)
 
 
+def _installed_level(ctx: _Ctx, fn: str) -> Optional[str]:
+    """The level the manager says it installed for ``fn`` in this session, or None when it recorded none (a stand-in session)."""
+    from databricks.labs.gbx import _api
+
+    live = _api.chosen(ctx.spark).get(fn)
+    return live[0] if live else None
+
+
 def _register_form(ctx: _Ctx, form: Form) -> None:
-    """Install the function the form times at the level it times it, unless it is installed so already."""
+    """Install the function the form times at the level it times it, unless it is installed so already. What is installed is
+    read from the manager, not from this context's memory of what it asked for: a form that forces a level (the Python level
+    of a function whose default is the JVM) must run at that level, and a later registration of the name at the default must
+    never go unseen. After the call an L3 form checks the level the manager recorded, so it never times the JVM.
+    """
     from databricks.labs.gbx import register
 
     if not form.register:
@@ -1248,10 +1287,25 @@ def _register_form(ctx: _Ctx, form: Form) -> None:
         0
     ]  # "<variant>@<label>": the label only names the input
     want = (form.level, variant if variant in _L3_VARIANTS else "-")
-    if ctx.registered.get(form.fn) != want:
-        forced = {form.fn: want} if form.level in ("L1", "L2", "L3") else None
-        register(ctx.spark, only=[form.fn], _levels=forced)
+    mode = "native" if is_native_form(variant) else "wkb"
+    forces = form.level in ("L0", "L1", "L2", "L3")
+    live = _installed_level(ctx, form.fn)
+    drifted = forces and live is not None and live != form.level
+    if ctx.registered.get(form.fn) != want or ctx.geometry != mode or drifted:
+        forced = {form.fn: want} if forces else None
+        register(ctx.spark, only=[form.fn], _levels=forced, geometry=mode)
+        if ctx.geometry != mode:
+            # a change of mode registers again every name the mode changes, at the manager's default level: what the
+            # context recorded of the others is no longer so
+            ctx.registered.clear()
+            ctx.geometry = mode
         ctx.registered[form.fn] = want
+        got = _installed_level(ctx, form.fn)
+        if form.level == "L3" and got is not None and got != "L3":
+            raise RuntimeError(
+                f"{form.fn}: the form forces {form.level} and the session registered it at {got}; "
+                "timing it would measure another level"
+            )
 
 
 def _iteration(

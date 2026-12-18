@@ -1,0 +1,56 @@
+{
+ "tag": "reg-zoom_q1",
+ "prompt": "How many wells are located on public and trust land near the New Mexico and Texas line in the Permian Basin?",
+ "seconds": 16.6,
+ "status": "COMPLETED",
+ "message": {
+  "attachments": [
+   {
+    "attachment_id": "01f1f9a9ed7c13d2942c9c63ccbdf81f",
+    "query": {
+     "query": "SELECT 'Please specify what area you mean by near the New Mexico and Texas line (for example a distance from the state line, a county, or a polygon).' AS clarification_needed",
+     "query_result_metadata": {
+      "row_count": 1
+     }
+    },
+    "_result": {
+     "statement_response": {
+      "manifest": {
+       "schema": {
+        "columns": [
+         {
+          "name": "clarification_needed",
+          "type_name": "STRING"
+         }
+        ]
+       },
+       "total_row_count": 1,
+       "truncated": false
+      },
+      "result": {
+       "data_array": [
+        [
+         "Please specify what area you mean by near the New Mexico and Texas line (for example a distance from the state line, a county, or a polygon)."
+        ]
+       ]
+      }
+     }
+    }
+   },
+   {
+    "text": {
+     "content": "I can\u2019t give a well count from the current result because the only returned value is **\"Please specify what area you mean by near the New Mexico and Texas line (for example a distance from the state l"
+    }
+   },
+   {
+    "suggested_questions": {
+     "questions": [
+      "How many wells are located on public and trust land within 5 km of the New Mexico and Texas state line in the Permian Basin?",
+      "What is the count of wells on public and trust land in the counties along the New Mexico and Texas border in the Permian Basin?",
+      "How many wells are located on BLM federal land near the New Mexico and Texas line in the Permian Basin?"
+     ]
+    }
+   }
+  ]
+ }
+}

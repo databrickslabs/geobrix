@@ -27,6 +27,11 @@ SHAPES = {
     "point_grid": "POINT(1.234 5.678)",
     "line_west": "LINESTRING(-10 0, 10 0)",
     "bump": "POLYGON((0 0, 0 5, 0.001 8, 0 10, 10 10, 10 0, 0 0))",
+    # valid, but the triangle its shell simplifies to at 30 leaves the hole outside it
+    "hole_cross": (
+        "POLYGON((7.5 1.2, -12.45 -0.2, 1.25 -10.7, 7 -5.75, 7 -5.15, 7.5 1.2), "
+        "(6.85 -5.8, 7 -5.6, 6.65 -6, 6.85 -5.8))"
+    ),
     "line_near": "LINESTRING(0 0.4, 10 0.4)",
     "dateline": "POLYGON((170 -10, 190 -10, 190 10, 170 10, 170 -10))",
     "point_east": "POINT(190 10)",
@@ -346,6 +351,14 @@ VECTOR_SCALAR = (
         "POLYGON((0 0, 0 10, 10 10, 10 0, 0 0))",
         SESSION,
         variants=((e("bump"), 1.0),),
+    ),
+    # at 30 the shell moves across the hole (GEOS: "Hole lies outside shell"); the result is rebuilt as shell minus holes
+    Case(
+        "spt_hole_cross",
+        SPT,
+        (SHAPES["hole_cross"], 30.0),
+        "geom_srid",
+        "POLYGON((7.5 1.2, 1.25 -10.7, -12.45 -0.2, 7.5 1.2))",
     ),
     Case("spt_null_tolerance", SPT, (SHAPES["bump"], None), "null"),
     Case("spt_negative", SPT, (SHAPES["bump"], -1.0), "raises", "-1.0"),

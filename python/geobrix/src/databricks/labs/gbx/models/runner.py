@@ -372,8 +372,11 @@ def segment_raster(
 
     Args:
         tile_or_path: an open rasterio dataset, raw GTiff bytes, or a file path.
-        segmenter: injectable ``(image: HxWx3 uint8) -> mask: HxW int`` callable.
-            Device-agnostic -- every chip, on every GPU device slot, calls the SAME
+        segmenter: injectable ``(image: HxWxB array) -> mask: HxW int`` callable. ``image``
+            holds the chip's data bands as read, in the source dtype: HxWx3 uint8 for an
+            RGB orthomosaic, HxWx8 float32 for an 8-band float stack. The mask's labels
+            are the objects: the pieces of one label in one chip are one polygon, so a
+            field/background mask needs one label per connected component. Device-agnostic -- every chip, on every GPU device slot, calls the SAME
             ``segmenter``. Defaults to a per-device GeoSAM handle (``model="geosam"``,
             the only backend wired up so far) when ``None``. Tests inject a fake.
         weights: optional path to a GeoSAM checkpoint file -- a local path, a

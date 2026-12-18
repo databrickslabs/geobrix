@@ -40,7 +40,6 @@ SERIES = (
     ("h3-rasterize", "h3_rasterize_isobands.ipynb", None),
     ("helios", "03. Analytical Core (COG + STAC).ipynb", "config_nb.ipynb"),
     ("orthomosaic", "03_segment.ipynb", "config_nb.ipynb"),
-    ("vapor-eyes", "02_sentinel2_detection.ipynb", "config_nb.ipynb"),
     ("wireless-coverage", "04_tower_viewsheds.ipynb", "config_nb.ipynb"),
     ("xview", "Clipping - xView.ipynb", None),
     ("zarr-weather-features", "01_zarr_weather_features.ipynb", None),
@@ -90,7 +89,7 @@ class Params:
     # the folder that holds the env 6 wheel alone: "" means <volroot>/t28/<sha12> of the checkout's HEAD
     volume_dir: str = ""
     jar: str = (
-        f"{DEFAULT_VOLROOT}/geobrix/0.6.0/jar/geobrix-0.6.0-jar-with-dependencies.jar"
+        f"{DEFAULT_VOLROOT}/geobrix/0.6.1/jar/geobrix-0.6.1-jar-with-dependencies.jar"
     )
     volroot: str = (
         DEFAULT_VOLROOT  # where the flat env wheels are staged (gbx:data:stage-wheel --env both)

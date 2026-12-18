@@ -694,6 +694,11 @@ EXAMPLES = {
         "gp_agg_idw",
         "SELECT gbx_rst_gridfrompoints_agg(c0, c1, 0.0D, 0.0D, 2.0D, 1.0D, 2, 1, 4326) AS out FROM gbx_example",
     ),
+    "gbx_rst_h3_fitresolution": (
+        "RASTER_TO_GRID",
+        "h3_fit_utm30",
+        "SELECT gbx_rst_h3_fitresolution(c0) AS out FROM gbx_example",
+    ),
     "gbx_rst_h3_rasterize": (
         "RASTER_AGGREGATE",
         "h3rt_dup_max",
@@ -1014,6 +1019,11 @@ EXAMPLES = {
         "sample",
         "SELECT gbx_rst_sample(c0, 'POINT(400015 5759995)') AS out FROM gbx_example",
     ),
+    "gbx_rst_samplepoints": (
+        "RASTER_STAT",
+        "samplepoints",
+        "SELECT gbx_rst_samplepoints(c0, c1) AS out FROM gbx_example",
+    ),
     "gbx_rst_savi": (
         "SPEC_CALC",
         "savi",
@@ -1078,6 +1088,21 @@ EXAMPLES = {
         "SPEC_ANALYSIS",
         "summary",
         "SELECT gbx_rst_summary(c0) AS out FROM gbx_example",
+    ),
+    "gbx_rst_terraindecode": (
+        "WEB_TILES",
+        "terraindecode_rgb",
+        "SELECT gbx_rst_terraindecode(c0, 10, 511, 340) AS out FROM gbx_example",
+    ),
+    "gbx_rst_terrainpyramid": (
+        "WEB_TILES",
+        "terrainpyramid_z9_10",
+        "SELECT gbx_out.* FROM gbx_example, LATERAL gbx_rst_terrainpyramid(c0, 9, 10) AS gbx_out",
+    ),
+    "gbx_rst_terrainxyz": (
+        "WEB_TILES",
+        "terrainxyz_covered",
+        "SELECT gbx_rst_terrainxyz(c0, 10, 511, 340) AS out FROM gbx_example",
     ),
     "gbx_rst_threshold": (
         "SPEC_CALC",
@@ -1279,6 +1304,11 @@ EXAMPLES = {
         "split_dateline",
         "SELECT gbx_st_split('POLYGON((170 -10, 190 -10, 190 10, 170 10, 170 -10))', 'LINESTRING(180 -90, 180 90)') AS out",
     ),
+    "gbx_st_subdivide": (
+        "VECTOR_GENERATOR",
+        "sub_edged_square_limit_8",
+        "SELECT gbx_out.* FROM gbx_example, LATERAL gbx_st_subdivide('POLYGON ((0 0, 2 0, 4 0, 6 0, 8 0, 10 0, 10 2, 10 4, 10 6, 10 8, 10 10, 8 10, 6 10, 4 10, 2 10, 0 10, 0 8, 0 6, 0 4, 0 2, 0 0))', 8) AS gbx_out",
+    ),
     "gbx_st_transformcrs": (
         "VECTOR_SCALAR",
         "tcrs_utm",
@@ -1293,5 +1323,15 @@ EXAMPLES = {
         "VECTOR_SCALAR",
         "wrapx_east",
         "SELECT gbx_st_wrapx('POINT(190 10)', 180.0D, -360.0D) AS out",
+    ),
+    "gbx_tile_id": (
+        "TILE_SCALAR",
+        "tile_id_z14",
+        "SELECT gbx_tile_id(14, 8185, 5449) AS out",
+    ),
+    "gbx_tile_zxy": (
+        "TILE_SCALAR",
+        "tile_zxy_z14",
+        "SELECT gbx_tile_zxy(129743575) AS out",
     ),
 }

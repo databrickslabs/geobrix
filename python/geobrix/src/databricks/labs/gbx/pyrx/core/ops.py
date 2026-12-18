@@ -5,6 +5,7 @@ Faithful ports of the heavyweight ``gbx_rst_tryopen`` / ``gbx_rst_asformat`` /
 ``gbx_rst_buildoverviews`` / ``gbx_rst_sample`` expressions, implemented with
 rasterio's bundled GDAL (no JAR)."""
 
+import math
 import os
 import shutil
 
@@ -318,12 +319,165 @@ def sample(ds, geom, geom_crs=None) -> list:
     values = list(ds.sample([(x, y)]))[0]
     nodata = ds.nodata
     if nodata is not None:
-        return [
-            (
-                None
-                if (v is not None and float(v) == float(nodata))
-                else (float(v) if v is not None else None)
-            )
-            for v in values
-        ]
+        nd = float(nodata)
+        nan_nodata = math.isnan(nd)
+
+        def is_nodata(v) -> bool:
+            # a NaN NoData marks a NaN pixel (NaN == NaN is false, so compare by isnan)
+            return math.isnan(float(v)) if nan_nodata else float(v) == nd
+
+        return [None if (v is None or is_nodata(v)) else float(v) for v in values]
     return [float(v) for v in values]
+
+
+def _points_xy(geoms, dst_crs, geom_crs):
+    """``(x, y)`` arrays of *geoms* (shapely points or None) in the raster CRS *dst_crs*: NaN where there is no point.
+
+    Each point's source CRS is resolved as :func:`sample` resolves it (an embedded SRID wins, then *geom_crs*), one
+    transformer per source CRS for all of its points. A transform that fails leaves those points as they are, as
+    :func:`sample` does. A geometry that is not a POINT raises, as :func:`sample` does.
+    """
+    import numpy as np
+
+    from databricks.labs.gbx.pyrx.core.crs import get_transformer, resolve_source_crs
+
+    arr = np.empty(len(geoms), dtype=object)
+    arr[:] = list(geoms)
+    types = shapely.get_type_id(arr)  # -1 for None
+    bad = (types != -1) & (types != 0)  # 0 = Point
+    if bad.any():
+        kind = arr[np.flatnonzero(bad)[0]].geom_type
+        raise ValueError(f"rst_samplepoints requires POINT geometries; got {kind}")
+    arr[shapely.is_empty(arr)] = (
+        None  # an empty point has no coordinates (GEOS refuses get_x on one)
+    )
+    xs = shapely.get_x(arr).astype("float64")  # NaN for None and an empty point
+    ys = shapely.get_y(arr).astype("float64")
+    srids = shapely.get_srid(arr)
+    if dst_crs is None:
+        return xs, ys
+    live = np.isfinite(xs) & np.isfinite(ys)
+    for srid in np.unique(srids[live]):
+        src_crs = resolve_source_crs(int(srid), crs=geom_crs)
+        if src_crs is None or src_crs == dst_crs:
+            continue
+        m = live & (srids == srid)
+        try:
+            if (
+                m.sum() == 1
+            ):  # one point: pyproj takes scalars (a 1-element array is deprecated there)
+                (k,) = np.flatnonzero(m)
+                tx, ty = get_transformer(src_crs, dst_crs).transform(
+                    float(xs[k]), float(ys[k])
+                )
+            else:
+                tx, ty = get_transformer(src_crs, dst_crs).transform(xs[m], ys[m])
+        except (
+            Exception
+        ):  # noqa: BLE001 - unknown CRS / failed transform: assume aligned (as sample)
+            continue
+        xs[m], ys[m] = tx, ty
+    return xs, ys
+
+
+def _block_shape(ds):
+    """The (rows, cols) of one block of band 1 (the unit GDAL decodes), or 256 x 256 where the dataset does not say."""
+    try:
+        bh, bw = ds.block_shapes[0]
+        return max(1, int(bh)), max(1, int(bw))
+    except Exception:  # noqa: BLE001 - a view or driver without block shapes
+        return 256, 256
+
+
+def sample_points(ds, geoms, geom_crs=None) -> list:
+    """The value of each band at each of many POINTs: one list per point, in the order given.
+
+    Each element is what :func:`sample` gives for that point (nearest pixel, the point moved to the raster CRS, a
+    point outside the raster ``None``, a band on NoData ``None`` in its list), and also ``None`` for a ``None`` or
+    empty point and for one whose coordinates are not finite. A NaN NoData marks a NaN pixel as NoData too. A
+    geometry that is not a POINT raises.
+
+    The pixels are read in one call for the box of the points when they are dense (at least half the blocks of the box
+    hold a point) and the box is under the tile read cap (``budget.tile_read_cap``). Otherwise the points are grouped by
+    block of the source, and each group reads the box of its points (no more than one block). A block over the cap (a
+    striped file whose one strip is the whole raster) is read a pixel at a time for its points: that bounds the array
+    this code holds, not GDAL's own decode, which for a compressed strip decodes the strip, as ``sample`` does.
+
+    RUST-REVISIT: the Python per point is the CRS move setup and the list build; the pixels are GDAL's decode and
+    numpy indexing (see the register row for rst_samplepoints).
+    """
+    import numpy as np
+    from rasterio.transform import rowcol
+    from rasterio.windows import Window
+
+    from databricks.labs.gbx.pyrx.core.budget import grid_bytes, tile_read_cap
+
+    n = len(geoms)
+    out = [None] * n
+    if n == 0:
+        return out
+    xs, ys = _points_xy(geoms, ds.crs, geom_crs)
+    live = np.flatnonzero(np.isfinite(xs) & np.isfinite(ys))
+    if live.size == 0:
+        return out
+    rows, cols = rowcol(ds.transform, xs[live], ys[live])
+    rows = np.asarray(rows, dtype="int64").reshape(-1)
+    cols = np.asarray(cols, dtype="int64").reshape(-1)
+    inside = (rows >= 0) & (rows < ds.height) & (cols >= 0) & (cols < ds.width)
+    idx, rows, cols = live[inside], rows[inside], cols[inside]
+    if idx.size == 0:
+        return out
+
+    # blocks of the SOURCE: a window view's rows and columns start at its offset in the file, so the block grid is
+    # shifted by it (a group is then one source block, not up to four)
+    bh, bw = _block_shape(ds)
+    ro, co, src_w = getattr(ds, "source_offset", (0, 0, ds.width))
+    nbc = -(-src_w // bw)
+    key = ((rows + ro) // bh) * nbc + ((cols + co) // bw)
+    order = np.argsort(key, kind="stable")
+    idx, rows, cols, key = idx[order], rows[order], cols[order], key[order]
+    starts = np.flatnonzero(np.r_[True, key[1:] != key[:-1]])
+    ends = np.r_[starts[1:], key.size]
+
+    bands = list(ds.indexes)
+    dtypes = [ds.dtypes[b - 1] for b in bands]
+    values = np.empty((len(bands), idx.size), dtype="float64")
+    cap = tile_read_cap()
+    # Dense points (at least half the blocks of their box hold one) under the cap: one read of the box. GDAL decodes
+    # the same blocks either way, but one read lets it fetch them together (a Volume or a remote file pays per request).
+    r0, c0 = int(rows.min()), int(cols.min())
+    h, w = int(rows.max()) - r0 + 1, int(cols.max()) - c0 + 1
+    sr0, sc0 = r0 + ro, c0 + co
+    box_blocks = ((sr0 + h - 1) // bh - sr0 // bh + 1) * (
+        (sc0 + w - 1) // bw - sc0 // bw + 1
+    )
+    if 2 * starts.size >= box_blocks and grid_bytes(w, h, dtypes) <= cap:
+        data = ds.read(bands, window=Window(c0, r0, w, h))
+        values[:, :] = data[:, rows - r0, cols - c0]
+        starts = ends = ()
+    for s, e in zip(starts, ends):
+        r, c = rows[s:e], cols[s:e]
+        r0, c0 = int(r.min()), int(c.min())
+        h, w = int(r.max()) - r0 + 1, int(c.max()) - c0 + 1
+        if grid_bytes(w, h, dtypes) <= cap:
+            data = ds.read(bands, window=Window(c0, r0, w, h))
+            values[:, s:e] = data[:, r - r0, c - c0]
+        else:
+            for j in range(s, e):
+                px = ds.read(bands, window=Window(int(cols[j]), int(rows[j]), 1, 1))
+                values[:, j] = px[:, 0, 0]
+
+    nodata = ds.nodata
+    if nodata is not None:
+        nd = float(nodata)
+        missing = np.isnan(values) if nd != nd else values == nd
+    else:
+        missing = np.zeros(values.shape, dtype=bool)
+    vals = values.T.tolist()
+    miss = missing.T
+    for k, i in enumerate(idx.tolist()):
+        row = vals[k]
+        if miss[k].any():
+            row = [None if m else v for v, m in zip(row, miss[k])]
+        out[i] = row
+    return out

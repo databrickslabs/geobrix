@@ -1592,3 +1592,18 @@ def st_legacyaswkb(geom):
     except ValueError as exc:  # a collection, or a type id the form does not define
         raise _parameter(fn, exc) from exc
     return _geom_out(_ewkb(g, int(_legacy._field(geom, "srid", 1) or 0)))
+
+
+def tile_id(z, x, y):
+    """The PMTiles tile id of an XYZ tile, or NULL for a NULL or out-of-range argument."""
+    from databricks.labs.gbx.tiles import _hilbert
+
+    return _hilbert.tile_id(z, x, y)
+
+
+def tile_zxy(tile_id):
+    """The struct ``z, x, y`` of a PMTiles tile id, or NULL for a NULL or out-of-range id."""
+    from databricks.labs.gbx.tiles import _hilbert
+
+    got = _hilbert.tile_zxy(tile_id)
+    return None if got is None else {"z": got[0], "x": got[1], "y": got[2]}

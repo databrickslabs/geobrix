@@ -286,23 +286,48 @@ def _ensure_current_view(spark, target: str, versions: str) -> None:
     versions table may not exist yet (the flows run in parallel); the next batch
     retries."""
     view = _suffixed(target, "_current")
-    replace = False
-    if _table_exists(spark, view):
-        stored = _view_text(spark, view)
-        want = _current_view_query(target, versions)
-        if stored is None or " ".join(stored.split()) == " ".join(want.split()):
-            return
-        replace = True
     try:
+        replace = False
+        if _table_exists(spark, view):
+            stored = _view_text(spark, view)
+            want = _current_view_query(target, versions)
+            if stored is None or " ".join(stored.split()) == " ".join(want.split()):
+                return
+            replace = True
         spark.sql(_current_view_sql(target, versions, replace=replace))
     except Exception as e:  # noqa: BLE001 - narrowed by the message check
-        if "TABLE_OR_VIEW_NOT_FOUND" not in str(e):
+        # the existence check analyses the view, which reads the versions table, so the same read race can hit it
+        if not any(m in str(e) for m in _VIEW_NOT_READY):
             raise
         _LOG.warning(
             "%s_current not created yet (%s not available); will retry",
             target,
             versions,
         )
+
+
+# What `_ensure_current_view` waits out: the versions table is not there yet (the flows run in parallel), or its Delta log is read between its
+# creation and its first commit becoming visible ("Could not find any delta files for version N"). The rows are written either way; the next
+# batch, or the next delivery of the same events (`_repair_current_view`), makes the view.
+_VIEW_NOT_READY = ("TABLE_OR_VIEW_NOT_FOUND", "Could not find any delta files")
+
+
+def _repair_current_view(
+    spark, target: str, mode: str, versions: Optional[str]
+) -> None:
+    """Make `<target>_current` when a batch has nothing new to write: a batch that failed after its rows were written, and is delivered
+    again, finds them stored and must not leave the view missing."""
+    if mode == "scd2" and versions:
+        try:
+            _ensure_current_view(spark, target, versions)
+        except (
+            Exception
+        ) as e:  # noqa: BLE001 - best effort: the rows are stored, and this batch returned 0 before
+            _LOG.warning(
+                "%s_current could not be made for a batch with nothing to write (%s); the next batch retries",
+                target,
+                str(e)[:300],
+            )
 
 
 def _write_rows(
@@ -635,6 +660,7 @@ def write_batch(
         stored = seen
     planned = plan_writes(events, stored, mode)
     if not planned:
+        _repair_current_view(spark, target, mode, versions)
         return 0
     # Stat checks run concurrently: a vanished file costs its FUSE retries, and
     # those must not add up across the batch.
@@ -642,6 +668,7 @@ def write_batch(
         current = list(pool.map(_delivery_is_current, planned))
     todo = [e for e, ok in zip(planned, current) if ok]
     if not todo:
+        _repair_current_view(spark, target, mode, versions)
         return 0
     # mtimes travel as epoch microseconds (no Python datetime round trip), so the
     # join below matches the rows' _source_mtime exactly.

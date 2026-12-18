@@ -132,6 +132,16 @@ def test_rst_sample_python_example(spark):
     assert isinstance(result, list), "rst_sample: result should be an array of values"
 
 
+def test_rst_samplepoints_python_example(spark):
+    """rst_samplepoints gives each well the value rst_sample gives it; a well outside the DEM is NULL."""
+    assert terrain_examples is not None
+    got = terrain_examples.rst_samplepoints_python_example(spark)
+    assert set(got) == {"w1", "w2", "w3"}
+    assert got["w1"] == pytest.approx(302.0061340332031)
+    assert got["w2"] == pytest.approx(51.75143051147461)
+    assert got["w3"] is None
+
+
 def test_rst_gridfrompoints_python_light_example(spark):
     """rst_gridfrompoints returns a materialized tile with populated raster bytes."""
     assert terrain_examples is not None

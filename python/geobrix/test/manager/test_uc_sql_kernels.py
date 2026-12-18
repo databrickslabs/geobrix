@@ -83,7 +83,12 @@ def test_the_sql_kernel_install_is_a_language_sql_function_with_no_python():
 
 def test_every_l0_row_has_one_body_for_the_session_and_uc():
     """Fails when a row's UC text drifts from its session text (an L4 body of its own beside an L0 one)."""
-    rows = [f for f in manifest.load().functions.values() if "L0" in f.levels]
+    # a native-only kernel (`modes`) is the session's alone: Unity Catalog is native already and has its own form
+    rows = [
+        f
+        for f in manifest.load().functions.values()
+        if "L0" in f.levels and sqlbody.l4_source(f) is not None
+    ]
     assert {QUADBIN, CUSTOM} <= {f.sql_name for f in rows}
     for fn in rows:
         uc_text = sqlbody.inlined(*sqlbody.l4_source(fn))

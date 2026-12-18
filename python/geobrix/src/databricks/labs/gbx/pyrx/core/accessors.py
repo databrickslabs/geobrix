@@ -8,10 +8,11 @@ import math
 from typing import Dict, List, Optional
 
 import numpy as np
-from shapely import wkb as _wkb
 from shapely.geometry import box
 
+from databricks.labs.gbx import _native_out
 from databricks.labs.gbx._gdal_policy import open_data
+from databricks.labs.gbx._geom import write_ewkb
 from databricks.labs.gbx.core.crs import authority_srid_of
 from databricks.labs.gbx.pyrx.core._nodata import band_valid_mask, valid_mask
 from databricks.labs.gbx.pyrx.core.compression import write_gtiff
@@ -79,8 +80,22 @@ def upperlefty(ds) -> float:
 
 
 def boundingbox(ds) -> bytes:
-    b = ds.bounds  # (left, bottom, right, top)
-    return _wkb.dumps(box(b.left, b.bottom, b.right, b.top))
+    """The raster's box as WKB: one canonical ring at every level and in every form. The box is the normalized bounds (min and max of
+    the corners, so a south-up or east-west flipped raster gives the box a north-up one does; a rotated or skewed raster gives the
+    box of its footprint's bounds), written from its lower right corner, counter-clockwise: ``shapely.box(minx, miny, maxx, maxy)``.
+    The JVM level writes the same bytes (``RST_BoundingBox``)."""
+    # (left, bottom, right, top); rasterio does not order a raster that is not north-up
+    b = ds.bounds
+    left, right = sorted((b.left, b.right))
+    bottom, top = sorted((b.bottom, b.top))
+    geom = box(left, bottom, right, top)
+    if (
+        _native_out.stamping()
+    ):  # a native session: EWKB with the raster's SRID (a CRS with no integer code is refused with a Fix)
+        return write_ewkb(
+            geom, _native_out.raster_stamp_srid(ds.crs, "gbx_rst_boundingbox")
+        )
+    return write_ewkb(geom, include_srid=False)
 
 
 def metadata(ds) -> Dict[str, str]:

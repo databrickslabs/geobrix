@@ -98,6 +98,15 @@ class RasterProps:
     # (a per-band mask there becomes band 1's per-dataset mask, a PNG's alpha an alpha band): an approximation, as the
     # header is all the budget reads. Not part of the template cache key.
     fill_mask: bool = field(default=False, compare=False)
+    # The input's integer SRID, from the header the engine already opened (``run._srid_of``: EPSG or ESRI code; 0 when its
+    # CRS has none). A features result carries it so that a native session can stamp it on the geometry without opening the
+    # raster again. Not part of the template cache key.
+    srid: int = field(default=0, compare=False)
+    # True when the CRS exists and has no integer SRID (``srid`` is 0 then, as for no CRS): a native session refuses a features result
+    crs_without_code: bool = field(default=False, compare=False)
+    # The 1-based bands the header declares alpha, so a warp opens the input again only when it has one (``run._alpha_as_data``).
+    # Not part of the template cache key.
+    alpha_bands: Tuple[int, ...] = field(default=(), compare=False)
 
 
 @dataclass(frozen=True)
@@ -539,6 +548,37 @@ def _calc_binding(fn, arg, value, inputs: Sequence[RasterProps]) -> _Calc:
         )
     expr = _VAR.sub(lambda m: f"{m.group(1)}[{resolved[m.group(1)][1]}]", s)
     return _Calc(expr, tuple((v, i) for v, (i, _) in sorted(resolved.items())))
+
+
+_REF = re.compile(r"(?<![A-Za-z0-9_])([A-Z])\[([0-9]+)\]")
+
+
+def unnamed_bands(
+    tokens: Sequence[str], names: Sequence[str], bands: Sequence[int]
+) -> Dict[int, List[int]]:
+    """``{input index: [bands]}`` of the bands of a map-algebra call's inputs that its expression does not name.
+
+    GDAL's `raster calc --propagate-nodata` propagates the NoData of the bands the expression names only. The engine masks
+    the output where one of the others is NoData after GDAL has run (``run._mask_unnamed``), so a pixel is NoData where any
+    band of any input is. `tokens` are the call's (``--input=V=<name>``, ``--calc=``), `names` the input names in order,
+    `bands` each input's band count.
+    """
+    var_input: Dict[str, int] = {}
+    expr = ""
+    for t in tokens:
+        if t.startswith("--input="):
+            var, _, name = t[len("--input=") :].partition("=")
+            if name in names:
+                var_input[var] = list(names).index(name)
+        elif t.startswith("--calc="):
+            expr = t[len("--calc=") :]
+    named = {(var_input[v], int(b)) for v, b in _REF.findall(expr) if v in var_input}
+    out: Dict[int, List[int]] = {}
+    for i, n in enumerate(bands):
+        missing = [b for b in range(1, int(n) + 1) if (i, b) not in named]
+        if missing:
+            out[i] = missing
+    return out
 
 
 def _as_list(value) -> Optional[List[float]]:
@@ -1423,6 +1463,16 @@ def _is_null_value(a, v, values: Mapping[str, Any]) -> bool:
     return _is_null(v) or (a.and_ is not None and _is_null(values.get(a.and_)))
 
 
+def _skipped(a, values: Mapping[str, Any]) -> bool:
+    """True when `skip_when` leaves the argument `a` out for these values: a word of another parameter names a variant
+    that GDAL refuses the argument beside (hillshade's azimuth with the multidirectional variant).
+    """
+    return any(
+        not _is_null(values.get(p)) and str(values.get(p)).strip().lower() in words
+        for p, words in a.skip_when.items()
+    )
+
+
 def _null_argument(block, values: Mapping[str, Any]) -> bool:
     """True when an argument whose null rule is ``null_result`` has a NULL value: the result is NULL before any other
     argument is judged (a wrong word beside a NULL is NULL). NaN counts as NULL: an Arrow UDF hands a NULL DOUBLE over
@@ -1437,6 +1487,7 @@ def _null_argument(block, values: Mapping[str, Any]) -> bool:
         and a.type not in _SPECIAL
         and a.type != "observer_xy"
         and not a.type.startswith("calc_")
+        and not _skipped(a, values)
         and _is_null_value(a, values.get(a.source), values)
         for a in block.args
     )
@@ -1505,6 +1556,8 @@ def _template(fn, values, inputs, section) -> Optional[List[str]]:
             continue
         if a.when_empty is not None and _has_items(values.get(a.when_empty)):
             continue  # the fixed values replace this argument (levels over an interval)
+        if _skipped(a, values):
+            continue  # a variant GDAL refuses this argument beside
         if a.type == "observer_xy":
             if observer_of(fn, values) is None:
                 return None

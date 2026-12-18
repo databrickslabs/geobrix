@@ -52,7 +52,7 @@ One call registers all grids: `register(spark)`.
 - **Custom Grids**: Define your own regional or equal-area grid systems (cell math, polyfill, tessellation)
 
 :::note Coordinate reference systems
-GridX functions operate in their grid's fixed native CRS and do not take an explicit CRS parameter for cell operations. **BNG** (`gbx_bng_*`) functions work in EPSG:27700 (OSGB36); output geometries are plain WKB in EPSG:27700 — assign the SRID when reading them back (e.g. `ST_GeomFromWKB(bng_geom, 27700)`). **H3** and **quadbin** functions work in EPSG:4326 (WGS84 lon/lat). Raster-to-grid functions (`gbx_rst_*_rastertogrid*`) auto-reproject the input raster to the grid's native CRS when the raster carries a different CRS. See [Coordinate reference systems](./coordinate-reference-systems) for the full CRS model.
+GridX functions operate in their grid's fixed native CRS and do not take an explicit CRS parameter for cell operations. **BNG** (`gbx_bng_*`) functions work in EPSG:27700 (OSGB36); output geometries are plain WKB in EPSG:27700 in the default mode — assign the SRID when reading them back (e.g. `ST_GeomFromWKB(bng_geom, 27700)`). In [native mode](./native-spatial-types.mdx) they are `GEOMETRY` in SRID 27700. **H3** and **quadbin** functions work in EPSG:4326 (WGS84 lon/lat). Raster-to-grid functions (`gbx_rst_*_rastertogrid*`) auto-reproject the input raster to the grid's native CRS when the raster carries a different CRS. See [Coordinate reference systems](./coordinate-reference-systems) for the full CRS model.
 :::
 
 ## Setup {#setup}
@@ -455,6 +455,9 @@ Powered by the **quadbin** package + **shapely**. Bbox polyfill then per-cell in
 
 **Returns:**
 - `ARRAY<STRUCT<cell: BIGINT, geom: BINARY>>`
+
+**Limits:**
+- In [native mode](./native-spatial-types.mdx#limits) the `geom` field is a `GEOMETRY`, and the runtime cannot order it. Sort by `cell`: `array_sort(chips, (a, b) -> IF(a.cell < b.cell, -1, IF(a.cell > b.cell, 1, 0)))`.
 
 <FunctionExamples
   name="quadbin_tessellate"
@@ -1078,6 +1081,8 @@ Operations combining multiple BNG chip structs.
 `bng_cellintersection` and `bng_cellunion` take **`STRUCT<cellid STRING, core BOOLEAN, chip BINARY>`** chip inputs — the same struct produced by `bng_tessellate` / `bng_tessellateexplode`.  Passing plain `STRING` cell IDs throws `ClassCastException`.  Use `bng_tessellate(geom, resolution)` to produce chip inputs.
 :::
 
+In [native mode](./native-spatial-types.mdx#limits) the `chip` field is a `GEOMETRY`, and the runtime cannot order a struct that holds one. Sort an array of chips by `cellid`, with a comparator.
+
 ### bng_cellintersection
 
 {/* BEGIN GENERATED gbx_bng_cellintersection: edit manifest/functions.json, then run gbx:manifest:gen */}
@@ -1205,7 +1210,7 @@ Runs as a SQL expression that needs no JAR and no Python, and falls back to a nu
 | `resolution` | `INT` or `STRING` | `STRING` |  | BNG resolution: an index (1 to 6, negative for a quadrant) or a size such as `'1km'` or `'100m'`. |
 {/* END GENERATED gbx_bng_pointascell */}
 
-Convert a point geometry to a BNG grid cell. The point must be supplied as **WKT or WKB** (GeoBrix does not accept native Databricks geometry types).
+Convert a point geometry to a BNG grid cell. The point can be **WKT, EWKT, WKB or EWKB**. In [native mode](./native-spatial-types.mdx#jvm-forms) it can also be a `GEOMETRY` or a `GEOGRAPHY`, at the JVM form and at the Python level. In the default mode on dedicated compute with the JAR, pass `st_asewkb(geom)` for a native value.
 
 :::note Implementation
 Powered by the **pure-Python port of `BNG.scala`** + **shapely**. The point coordinates must be **EPSG:27700** eastings/northings (e.g. `POINT(530000 180000)` for London), **not** WGS84 lon/lat. Exact-parity cell IDs with the JVM level.
@@ -1439,6 +1444,9 @@ Powered by the **pure-Python port of `BNG.scala`** + **shapely**. Polyfill plus 
 **Returns:**
 - `ARRAY<STRUCT<cellid STRING, core BOOLEAN, chip BINARY>>`, one struct per cell (chip as WKB in EPSG:27700)
 
+**Limits:**
+- In [native mode](./native-spatial-types.mdx#limits) the `chip` field is a `GEOMETRY`, and the runtime cannot order it. `array_sort(chips)` and `ORDER BY` on the struct fail. Sort by the cell id: `array_sort(chips, (a, b) -> IF(a.cellid < b.cellid, -1, IF(a.cellid > b.cellid, 1, 0)))`.
+
 <FunctionExamples
   name="bng_tessellate"
   sql={gridxFunctionsSqlExamples}        sqlSource="docs/tests/python/api/gridx_functions_sql.py"
@@ -1476,7 +1484,7 @@ Powered by **pure Python** + **shapely**. A grouped aggregate — `groupBy(celli
 :::
 
 :::warning The aggregate returns BINARY
-`gbx_bng_cellintersection_agg` returns **`BINARY`**: the dissolved chip geometry, as WKB in EPSG:27700. It does this in both Python and SQL. A grouped aggregate cannot return a `STRUCT`.
+`gbx_bng_cellintersection_agg` returns **`BINARY`**: the dissolved chip geometry, as WKB in EPSG:27700. It does this in both Python and SQL. In [native mode](./native-spatial-types.mdx) it returns `GEOMETRY(ANY)` in SRID 27700. A grouped aggregate cannot return a `STRUCT`.
 
 The aggregate combines chips from a single cell. The `cellid` is the group key you `GROUP BY`. The `core` flag is recoverable from whether the chip equals the full cell. To rebuild the `(cellid, chip)` pair in SQL, project the group key as `cellid`:
 
@@ -1551,7 +1559,7 @@ Powered by **pure Python** + **shapely**. A grouped aggregate — `groupBy(celli
 :::
 
 :::warning The aggregate returns BINARY
-`gbx_bng_cellunion_agg` returns **`BINARY`**: the dissolved chip geometry, as WKB in EPSG:27700. It does this in both Python and SQL. A grouped aggregate cannot return a `STRUCT`.
+`gbx_bng_cellunion_agg` returns **`BINARY`**: the dissolved chip geometry, as WKB in EPSG:27700. It does this in both Python and SQL. In [native mode](./native-spatial-types.mdx) it returns `GEOMETRY(ANY)` in SRID 27700. A grouped aggregate cannot return a `STRUCT`.
 
 The aggregate combines chips from a single cell. The `cellid` is the group key you `GROUP BY`. The `core` flag is recoverable from whether the chip equals the full cell. To rebuild the `(cellid, chip)` pair in SQL, project the group key as `cellid`:
 
@@ -1870,6 +1878,7 @@ It is powered by the **pure-Python port of `BNG.scala`** + **shapely** as a stre
 
 **Returns:**
 - One row per cell with the columns `cellid` (STRING), `core` (BOOLEAN) and `chip` (BINARY, WKB in EPSG:27700), at every level and for WKB or WKT input
+- In [native mode](./native-spatial-types.mdx), `chip` is a `GEOMETRY` in SRID 27700.
 
 <FunctionExamples
   name="bng_tessellateexplode"

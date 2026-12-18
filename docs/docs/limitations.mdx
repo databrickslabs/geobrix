@@ -13,11 +13,11 @@ GeoBrix has some known limitations that will be addressed in future releases.
 
 ### Current State
 
-GeoBrix does not yet support Databricks Spatial Types directly but is standardized to WKB or WKT where geometries are involved.
+GeoBrix returns WKB or WKT where geometries are involved, unless you register with `geometry="native"`. Native mode returns Databricks `GEOMETRY` and is opt-in in 0.6.1. See [Native spatial types](./api/native-spatial-types.mdx).
 
 ### Workaround
 
-Convert GeoBrix output to Databricks types:
+In the default mode, convert GeoBrix output to Databricks types:
 
 <CodeFromTest
   code={limitationsCode}
@@ -96,6 +96,19 @@ is a useful lever for controlling memory per task in decode-heavy pipelines (eac
 fewer files/rows, so each task decodes less at once). See the Databricks docs on
 [configuring Spark properties for Serverless](https://docs.databricks.com/aws/en/spark/conf) for the
 full allowlist.
+
+## FILE contents in Unity Catalog functions
+
+Databricks SQL 2026.49 and later refuse the windowed read of the UC function `gbx_rst_fromfile`, for a FILE column that is managed or external. The call fails with `FILE_ACCESS_IN_CATALOG_OBJECT`. `CREATE FUNCTION` succeeds, so the error shows at the first call.
+
+No Unity Catalog function reads FILE contents today. The seven functions of `gbx.uc.genie_surface` call `gbx_rst_fromfile`, so they fail too. The generator refuses a FILE column, managed or external, before it creates them.
+
+Session scope is not a catalog object, and the refusal does not apply to it:
+
+- the session function `gbx_rst_fromfile`, in a notebook or a job, for a FILE reference, a path or a window of a file;
+- a statement run directly on a warehouse, such as `CAST(<file column> AS BINARY)` over a whole file.
+
+For a SQL warehouse, a dashboard or a Genie Agent, prepare the answer in a notebook or job. Save it as a table and query the table. A file up to 64 MiB also reads with `read_files` and `gbx_rst_fromcontent`: see [Read a small raster file](./api/uc-functions#read-a-small-raster-file).
 
 ## Zarr Stores
 

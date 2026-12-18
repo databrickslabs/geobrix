@@ -140,11 +140,11 @@ import org.apache.spark.sql.functions._
 val area = spark.sql("SELECT gbx_bng_cellarea('TQ3080') as area_km2")
 area.show()
 
-// Convert points to BNG cells (point as WKT; GeoBrix does not accept st_point)
+// Convert points to BNG cells (point as WKT in EPSG:27700, easting and northing in metres)
 val points = spark.table("uk_locations")
 val bngCells = points.select(
   col("location_id"),
-  expr("gbx_bng_pointascell(concat('POINT(', cast(longitude as string), ' ', cast(latitude as string), ')'), 1000)").alias("bng_cell")
+  expr("gbx_bng_pointascell(concat('POINT(', cast(easting as string), ' ', cast(northing as string), ')'), '1km')").alias("bng_cell")
 )
 
 bngCells.show()

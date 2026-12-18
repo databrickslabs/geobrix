@@ -1,0 +1,1 @@
+{"route": "/api/rehearse/dwell", "params": {"act": "registration", "step": "reg-registry", "entered": 1765000170000, "left": 1765000215000}, "status": 200, "headers": {}, "body": "eyJhY3QiOiJyZWdpc3RyYXRpb24iLCJzdGVwIjoicmVnLXJlZ2lzdHJ5IiwiZW50ZXJlZCI6MTc2NTAwMDE3MDAwMCwibGVmdCI6MTc2NTAwMDIxNTAwMH0=", "ms": 45000}

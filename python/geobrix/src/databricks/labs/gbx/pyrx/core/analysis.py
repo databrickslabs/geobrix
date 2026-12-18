@@ -17,6 +17,9 @@ module holds no copy of them.
 
 import math
 import os
+import shutil
+import threading
+import time
 
 import numpy as np
 from rasterio.io import MemoryFile
@@ -330,6 +333,36 @@ def cog_convert_file(
         predictor:           Optional TIFF predictor tag (1-3). Ignored when
                              compression is "none" or unknown codecs.
     """
+    blocksize, bigtiff_val = _check_cog_file_args(
+        blocksize, compression, overview_resampling, bigtiff
+    )
+
+    import rasterio.shutil as rio_shutil
+
+    # The source is copied from an open_data dataset (the driver policy), not by name: GDAL's copy would open the name
+    # with GDAL's whole driver registry. A streaming copy's block cache is kept small, because the memory of this
+    # copy (and of the streamed merge built on it) grows with it.
+    with open_data(src_path) as _src:
+        creation = _cog_creation(
+            _src,
+            compression,
+            blocksize,
+            overview_resampling,
+            bigtiff_val,
+            compress_level,
+            predictor,
+        )
+    with (
+        open_data(src_path) as _src,
+        capped_block_cache(
+            block_cache_bytes("auto", ceiling=STREAMING_BLOCK_CACHE_MAX)
+        ),
+    ):
+        rio_shutil.copy(_src, dst_path, driver="COG", **creation)
+
+
+def _check_cog_file_args(blocksize, compression, overview_resampling, bigtiff):
+    """The checked ``(blocksize, bigtiff)`` of a COG file conversion; a bad argument raises a ``ValueError``."""
     blocksize = int(blocksize)
     if blocksize <= 0:
         raise ValueError(f"cog_convert_file: blocksize must be > 0; got {blocksize}")
@@ -343,15 +376,24 @@ def cog_convert_file(
             f"cog_convert_file: bigtiff must be one of {sorted(_BIGTIFF_VALUES)}; "
             f"got {bigtiff!r}"
         )
+    return blocksize, bigtiff_val
 
-    import rasterio.shutil as rio_shutil
 
+def _cog_creation(
+    src,
+    compression,
+    blocksize,
+    overview_resampling,
+    bigtiff_val,
+    compress_level,
+    predictor,
+) -> dict:
+    """The COG driver's creation options for a copy of the open dataset ``src``."""
     # Source dtype (predictor) and sample depth: a band tagged NBITS (e.g. 15-bit
     # Sentinel-2 uint16) is carried into the copy, and the authority must account
     # for it when choosing a predictor.
-    with open_data(src_path) as _src:
-        _src_dtype = _src.dtypes[0]
-        _src_nbits = _src.tags(1, ns="IMAGE_STRUCTURE").get("NBITS")
+    _src_dtype = src.dtypes[0]
+    _src_nbits = src.tags(1, ns="IMAGE_STRUCTURE").get("NBITS")
 
     # Route compression through the authority for codec/level/predictor.
     # Map "RAW" -> "none": the authority emits compress=none (the COG driver
@@ -376,17 +418,231 @@ def cog_convert_file(
     )
     # Merge authority options (codec + level + predictor); RAW is compress=none alone.
     creation.update(_comp_opts)
+    return creation
 
-    # The source is copied from an open_data dataset (the driver policy), not by name: GDAL's copy would open the name
-    # with GDAL's whole driver registry. A streaming copy's block cache is kept small, because the memory of this
-    # copy (and of the streamed merge built on it) grows with it.
-    with (
-        open_data(src_path) as _src,
-        capped_block_cache(
-            block_cache_bytes("auto", ceiling=STREAMING_BLOCK_CACHE_MAX)
-        ),
+
+# A source that is one TIFF file by itself: GDAL reads nothing next to it.
+_TIFF_MAGICS = (b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+")
+# What GDAL's GTiff driver reads from beside a file, by name: the file's own (``<name>.tif`` + the suffix) and the
+# stem's (``<name>`` without its extension + the suffix): an overview, a mask, metadata, a world file (``.tfw``,
+# ``.tifw``, ``.wld``, and the first and last letter of the file's extension with ``w``), RPC and IMD files, a tile
+# index. Names are matched without regard to case.
+_SIDECARS = (".msk", ".ovr", ".aux.xml", ".aux")
+_STEM_SIDECARS = (
+    ".tfw",
+    ".tifw",
+    ".tfwx",
+    ".wld",
+    ".rpb",
+    "_rpc.txt",
+    ".imd",
+    ".til",
+)
+
+
+def _sidecar_names(path: str) -> set:
+    """The lower-case names a file beside the TIFF at ``path`` could have, for GDAL to read with it."""
+    base = os.path.basename(path)
+    stem, ext = os.path.splitext(base)
+    names = {(base + e).lower() for e in _SIDECARS}
+    names |= {(stem + e).lower() for e in _STEM_SIDECARS}
+    if len(ext) > 1:
+        # GDAL's world file rule: the first and last letter of the file's own extension and "w" (.tif: .tfw, .cog: .cgw)
+        names.add((stem + "." + ext[1] + ext[-1] + "w").lower())
+    return names
+
+
+# A file's sidecars are found from ONE listing of its folder, kept for a few seconds and shared by the tiles of that
+# folder a task writes: on a Volume's FUSE mount each name looked up by itself costs about 0.1 s (20 names are 2.5 s a tile),
+# and a folder listing costs about one lookup. The listing is stale by at most the time kept.
+_LISTING_KEPT_S = 10.0
+_LISTINGS: dict = {}
+_LISTINGS_LOCK = threading.Lock()
+
+
+def _folder_names(folder: str):
+    """The lower-case names in ``folder``, from a listing kept ``_LISTING_KEPT_S`` seconds; None when it cannot be listed."""
+    now = time.monotonic()
+    with _LISTINGS_LOCK:
+        hit = _LISTINGS.get(folder)
+        if hit is not None and now - hit[0] < _LISTING_KEPT_S:
+            return hit[1]
+    try:
+        names = frozenset(n.lower() for n in os.listdir(folder))
+    except OSError:
+        return None
+    with _LISTINGS_LOCK:
+        if len(_LISTINGS) > 64:
+            _LISTINGS.clear()
+        _LISTINGS[folder] = (time.monotonic(), names)
+    return names
+
+
+def _has_sidecar(path: str) -> bool:
+    """True when a file beside the TIFF at ``path`` is one GDAL would read with it."""
+    wanted = _sidecar_names(path)
+    names = _folder_names(os.path.dirname(os.path.abspath(path)))
+    if names is None:  # the folder cannot be listed: look the names up one by one
+        folder = os.path.dirname(os.path.abspath(path))
+        return any(os.path.exists(os.path.join(folder, n)) for n in wanted)
+    return bool(wanted & names)
+
+
+def _plain_tiff(path: str) -> bool:
+    """True when ``path`` is a TIFF file with no file beside it that GDAL would read with it."""
+    try:
+        with open(path, "rb") as fh:
+            if fh.read(4) not in _TIFF_MAGICS:
+                return False
+    except OSError:
+        return False
+    return not _has_sidecar(path)
+
+
+def cog_write(
+    dst_path: str,
+    *,
+    src_path: str = None,
+    raster_bytes: bytes = None,
+    compression: str = "DEFLATE",
+    blocksize: int = 512,
+    overview_resampling: str = "AVERAGE",
+    bigtiff: str = "YES",
+    compress_level: int = None,
+    predictor: int = None,
+    memory_budget: int = None,
+    ext: str = "tif",
+    stage_local: bool = True,
+) -> dict:
+    """Write one raster, given as a file (``src_path``) or as bytes (``raster_bytes``), as a COG at ``dst_path``.
+
+    One pass, no GeoTIFF intermediate and no re-read of the result from ``dst_path``:
+
+    * The source is read ONCE, in sequence (a Volume's FUSE mount is slow at the many small reads GDAL makes of a file
+      by name), into GDAL's memory; the COG driver reads it there and writes the COG there, overviews in the same
+      pass. The in-memory form is used when the source is a plain TIFF of at most ``budget.cog_inmemory_limit(
+      memory_budget)`` bytes (a share of the writer's memory cap; by default the cap ``materialize_decision`` uses). A
+      larger source is copied (``shutil.copyfile``, in sequence) to a local temp file and converted from and to temp
+      files there; with ``stage_local=False`` (the driver, for a source over the executor cap, which may not fit the
+      local disk twice) it is converted by name instead. A source that is no plain TIFF file (a NetCDF subdataset, a
+      VRT, a TIFF with a sidecar file beside it: overview, mask, metadata, world file, RPC or IMD) is converted by
+      ``cog_convert_file`` by name into a temp file, so GDAL reads the sidecar.
+    * The COG is validated (``cog.validate_cog``: GDAL's COG layout rules on the structure of the whole file and each block's
+      leader and trailer, never its pixels, so a file cut short fails, plus the GeoTIFF checks: ``LAYOUT=COG``, tiled at ``blocksize``, overviews) on its in-memory bytes or its
+      local temp file, before anything is published.
+    * It is published as the writers do: a local scratch file, then a whole-file copy to ``dst_path`` whose size is
+      checked (a partial file is removed and the write fails, so is a copy that raises).
+
+    Returns ``{"mode": "memory" | "disk" | "file", "bytes": <size of the COG>, "overviews": <count>}``.
+    """
+    from databricks.labs.gbx._gdal_policy import open_bytes
+    from databricks.labs.gbx.pyrx.core import cog as _cog
+
+    if (src_path is None) == (raster_bytes is None):
+        raise ValueError("cog_write: pass exactly one of src_path and raster_bytes")
+    blocksize, bigtiff_val = _check_cog_file_args(
+        blocksize, compression, overview_resampling, bigtiff
+    )
+    from databricks.labs.gbx.pyrx.core.budget import cog_inmemory_limit
+
+    limit = cog_inmemory_limit(memory_budget)
+
+    import rasterio.shutil as rio_shutil
+
+    args = (compression, blocksize, overview_resampling, bigtiff_val)
+    knobs = dict(compress_level=compress_level, predictor=predictor)
+    size = len(raster_bytes) if raster_bytes is not None else None
+    if raster_bytes is None:
+        plain = _plain_tiff(src_path)
+        if plain:
+            size = os.path.getsize(src_path)
+    else:
+        plain = True
+    scratch = [new_local_temp_file(suffix=f".{ext}")]
+    try:
+        if plain and size <= limit:
+            if raster_bytes is None:
+                with open(src_path, "rb") as fh:
+                    raster_bytes = fh.read()
+            with (
+                open_bytes(raster_bytes) as src,
+                capped_block_cache(
+                    block_cache_bytes("auto", ceiling=STREAMING_BLOCK_CACHE_MAX)
+                ),
+                MemoryFile() as out,
+            ):
+                creation = _cog_creation(src, *args, **knobs)
+                rio_shutil.copy(src, out.name, driver="COG", **creation)
+                data = out.read()
+            raster_bytes = None
+            info = _cog.validate_cog(data, blocksize=blocksize)
+            with open(scratch[0], "wb") as fh:
+                fh.write(data)
+            mode = "memory"
+        else:
+            if plain and (stage_local or raster_bytes is not None):
+                # over the in-memory budget: copy it to the local disk in one sequential read, convert there
+                local_src = new_local_temp_file(suffix=f".{ext}")
+                scratch.append(local_src)
+                if raster_bytes is None:
+                    shutil.copyfile(src_path, local_src)
+                else:
+                    with open(local_src, "wb") as fh:
+                        fh.write(raster_bytes)
+                    raster_bytes = None
+                from_path = local_src
+                mode = "disk"
+            else:
+                from_path = src_path
+                mode = "file"
+            cog_convert_file(
+                from_path,
+                scratch[0],
+                compression=compression,
+                blocksize=blocksize,
+                overview_resampling=overview_resampling,
+                bigtiff=bigtiff_val,
+                compress_level=compress_level,
+                predictor=predictor,
+            )
+            info = _cog.validate_cog(scratch[0], blocksize=blocksize)
+        publish_whole_file(scratch[0], dst_path)
+        return {
+            "mode": mode,
+            "bytes": os.path.getsize(scratch[0]),
+            "overviews": info.overview_levels,
+        }
+    finally:
+        for t in scratch:
+            if os.path.exists(t):
+                os.remove(t)
+
+
+def publish_whole_file(tmp_path: str, target: str) -> None:
+    """A whole-file copy of the local ``tmp_path`` to ``target`` (content only: a FUSE mount takes no chmod or rename),
+    then a check that the target has the size of the temp file. A copy that raises, or ends short, removes the partial
+    target (a half-written COG is never left behind) and the call raises."""
+
+    def _remove():
+        if os.path.exists(target):
+            try:
+                os.remove(target)
+            except OSError:
+                pass
+
+    try:
+        shutil.copyfile(tmp_path, target)
+    except BaseException:
+        _remove()
+        raise
+    if not os.path.exists(target) or os.path.getsize(target) != os.path.getsize(
+        tmp_path
     ):
-        rio_shutil.copy(_src, dst_path, driver="COG", **creation)
+        _remove()
+        raise ValueError(
+            f"cog_write: {target} is not the size of its COG after the copy; "
+            f"removed. Fix: run the write again."
+        )
 
 
 # ---------------------------------------------------------------------------

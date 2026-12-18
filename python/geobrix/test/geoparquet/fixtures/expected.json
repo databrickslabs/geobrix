@@ -1,0 +1,1218 @@
+{
+ "a_geog_epsg_4267": {
+  "algorithm_intended": "SPHERICAL",
+  "crs_intended": "EPSG:4267",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "wkb_hex": [
+    "0101000000DA1B7C613255C0BFFE43FAEDEBC04940",
+    "010200000002000000DA1B7C613255C0BFFE43FAEDEBC049402575029A081BBEBFE0BE0E9C33C24940",
+    "01030000000100000005000000DA1B7C613255C0BFFE43FAEDEBC049402575029A081BBEBFFE43FAEDEBC049402575029A081BBEBFE0BE0E9C33C24940DA1B7C613255C0BFE0BE0E9C33C24940DA1B7C613255C0BFFE43FAEDEBC04940",
+    null
+   ],
+   "wkt": [
+    "POINT (-0.1276 51.5072)",
+    "LINESTRING (-0.1276 51.5072, -0.1176 51.5172)",
+    "POLYGON ((-0.1276 51.5072, -0.1176 51.5072, -0.1176 51.5172, -0.1276 51.5172, -0.1276 51.5072))",
+    null
+   ]
+  },
+  "family": "geo",
+  "file": "a_geog_epsg_4267.parquet",
+  "id": "a_geog_epsg_4267",
+  "kind": "geography"
+ },
+ "a_geog_ogc_crs27": {
+  "algorithm_intended": "SPHERICAL",
+  "crs_intended": "OGC:CRS27",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "wkb_hex": [
+    "0101000000DA1B7C613255C0BFFE43FAEDEBC04940",
+    "010200000002000000DA1B7C613255C0BFFE43FAEDEBC049402575029A081BBEBFE0BE0E9C33C24940",
+    "01030000000100000005000000DA1B7C613255C0BFFE43FAEDEBC049402575029A081BBEBFFE43FAEDEBC049402575029A081BBEBFE0BE0E9C33C24940DA1B7C613255C0BFE0BE0E9C33C24940DA1B7C613255C0BFFE43FAEDEBC04940",
+    null
+   ],
+   "wkt": [
+    "POINT (-0.1276 51.5072)",
+    "LINESTRING (-0.1276 51.5072, -0.1176 51.5172)",
+    "POLYGON ((-0.1276 51.5072, -0.1176 51.5072, -0.1176 51.5172, -0.1276 51.5172, -0.1276 51.5072))",
+    null
+   ]
+  },
+  "family": "geo",
+  "file": "a_geog_ogc_crs27.parquet",
+  "id": "a_geog_ogc_crs27",
+  "kind": "geography"
+ },
+ "a_geog_ogc_crs83": {
+  "algorithm_intended": "SPHERICAL",
+  "crs_intended": "OGC:CRS83",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "wkb_hex": [
+    "0101000000DA1B7C613255C0BFFE43FAEDEBC04940",
+    "010200000002000000DA1B7C613255C0BFFE43FAEDEBC049402575029A081BBEBFE0BE0E9C33C24940",
+    "01030000000100000005000000DA1B7C613255C0BFFE43FAEDEBC049402575029A081BBEBFFE43FAEDEBC049402575029A081BBEBFE0BE0E9C33C24940DA1B7C613255C0BFE0BE0E9C33C24940DA1B7C613255C0BFFE43FAEDEBC04940",
+    null
+   ],
+   "wkt": [
+    "POINT (-0.1276 51.5072)",
+    "LINESTRING (-0.1276 51.5072, -0.1176 51.5172)",
+    "POLYGON ((-0.1276 51.5072, -0.1176 51.5072, -0.1176 51.5172, -0.1276 51.5172, -0.1276 51.5072))",
+    null
+   ]
+  },
+  "family": "geo",
+  "file": "a_geog_ogc_crs83.parquet",
+  "id": "a_geog_ogc_crs83",
+  "kind": "geography"
+ },
+ "a_geom_epsg_4267": {
+  "algorithm_intended": null,
+  "crs_intended": "EPSG:4267",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "wkb_hex": [
+    "0101000000DA1B7C613255C0BFFE43FAEDEBC04940",
+    "010200000002000000DA1B7C613255C0BFFE43FAEDEBC049402575029A081BBEBFE0BE0E9C33C24940",
+    "01030000000100000005000000DA1B7C613255C0BFFE43FAEDEBC049402575029A081BBEBFFE43FAEDEBC049402575029A081BBEBFE0BE0E9C33C24940DA1B7C613255C0BFE0BE0E9C33C24940DA1B7C613255C0BFFE43FAEDEBC04940",
+    null
+   ],
+   "wkt": [
+    "POINT (-0.1276 51.5072)",
+    "LINESTRING (-0.1276 51.5072, -0.1176 51.5172)",
+    "POLYGON ((-0.1276 51.5072, -0.1176 51.5072, -0.1176 51.5172, -0.1276 51.5172, -0.1276 51.5072))",
+    null
+   ]
+  },
+  "family": "geo",
+  "file": "a_geom_epsg_4267.parquet",
+  "id": "a_geom_epsg_4267",
+  "kind": "geometry"
+ },
+ "a_geom_epsg_4269": {
+  "algorithm_intended": null,
+  "crs_intended": "EPSG:4269",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "wkb_hex": [
+    "0101000000DA1B7C613255C0BFFE43FAEDEBC04940",
+    "010200000002000000DA1B7C613255C0BFFE43FAEDEBC049402575029A081BBEBFE0BE0E9C33C24940",
+    "01030000000100000005000000DA1B7C613255C0BFFE43FAEDEBC049402575029A081BBEBFFE43FAEDEBC049402575029A081BBEBFE0BE0E9C33C24940DA1B7C613255C0BFE0BE0E9C33C24940DA1B7C613255C0BFFE43FAEDEBC04940",
+    null
+   ],
+   "wkt": [
+    "POINT (-0.1276 51.5072)",
+    "LINESTRING (-0.1276 51.5072, -0.1176 51.5172)",
+    "POLYGON ((-0.1276 51.5072, -0.1176 51.5072, -0.1176 51.5172, -0.1276 51.5172, -0.1276 51.5072))",
+    null
+   ]
+  },
+  "family": "geo",
+  "file": "a_geom_epsg_4269.parquet",
+  "id": "a_geom_epsg_4269",
+  "kind": "geometry"
+ },
+ "a_geom_epsg_999999": {
+  "algorithm_intended": null,
+  "crs_intended": "EPSG:999999",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "wkb_hex": [
+    "010100000000000000A02C20410000000000F90541",
+    "01020000000200000000000000A02C20410000000000F9054100000000703420410000000040180641",
+    "0103000000010000000500000000000000A02C20410000000000F9054100000000703420410000000000F905410000000070342041000000004018064100000000A02C2041000000004018064100000000A02C20410000000000F90541",
+    null
+   ],
+   "wkt": [
+    "POINT (530000 180000)",
+    "LINESTRING (530000 180000, 531000 181000)",
+    "POLYGON ((530000 180000, 531000 180000, 531000 181000, 530000 181000, 530000 180000))",
+    null
+   ]
+  },
+  "family": "proj",
+  "file": "a_geom_epsg_999999.parquet",
+  "id": "a_geom_epsg_999999",
+  "kind": "geometry"
+ },
+ "a_geom_esri_102003": {
+  "algorithm_intended": null,
+  "crs_intended": "ESRI:102003",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "wkb_hex": [
+    "010100000000000000A02C20410000000000F90541",
+    "01020000000200000000000000A02C20410000000000F9054100000000703420410000000040180641",
+    "0103000000010000000500000000000000A02C20410000000000F9054100000000703420410000000000F905410000000070342041000000004018064100000000A02C2041000000004018064100000000A02C20410000000000F90541",
+    null
+   ],
+   "wkt": [
+    "POINT (530000 180000)",
+    "LINESTRING (530000 180000, 531000 181000)",
+    "POLYGON ((530000 180000, 531000 180000, 531000 181000, 530000 181000, 530000 180000))",
+    null
+   ]
+  },
+  "family": "proj",
+  "file": "a_geom_esri_102003.parquet",
+  "id": "a_geom_esri_102003",
+  "kind": "geometry"
+ },
+ "a_geom_ignf_lamb93": {
+  "algorithm_intended": null,
+  "crs_intended": "IGNF:LAMB93",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "wkb_hex": [
+    "010100000000000000A02C20410000000000F90541",
+    "01020000000200000000000000A02C20410000000000F9054100000000703420410000000040180641",
+    "0103000000010000000500000000000000A02C20410000000000F9054100000000703420410000000000F905410000000070342041000000004018064100000000A02C2041000000004018064100000000A02C20410000000000F90541",
+    null
+   ],
+   "wkt": [
+    "POINT (530000 180000)",
+    "LINESTRING (530000 180000, 531000 181000)",
+    "POLYGON ((530000 180000, 531000 180000, 531000 181000, 530000 181000, 530000 180000))",
+    null
+   ]
+  },
+  "family": "proj",
+  "file": "a_geom_ignf_lamb93.parquet",
+  "id": "a_geom_ignf_lamb93",
+  "kind": "geometry"
+ },
+ "a_geom_ogc_crs27": {
+  "algorithm_intended": null,
+  "crs_intended": "OGC:CRS27",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "wkb_hex": [
+    "0101000000DA1B7C613255C0BFFE43FAEDEBC04940",
+    "010200000002000000DA1B7C613255C0BFFE43FAEDEBC049402575029A081BBEBFE0BE0E9C33C24940",
+    "01030000000100000005000000DA1B7C613255C0BFFE43FAEDEBC049402575029A081BBEBFFE43FAEDEBC049402575029A081BBEBFE0BE0E9C33C24940DA1B7C613255C0BFE0BE0E9C33C24940DA1B7C613255C0BFFE43FAEDEBC04940",
+    null
+   ],
+   "wkt": [
+    "POINT (-0.1276 51.5072)",
+    "LINESTRING (-0.1276 51.5072, -0.1176 51.5172)",
+    "POLYGON ((-0.1276 51.5072, -0.1176 51.5072, -0.1176 51.5172, -0.1276 51.5172, -0.1276 51.5072))",
+    null
+   ]
+  },
+  "family": "geo",
+  "file": "a_geom_ogc_crs27.parquet",
+  "id": "a_geom_ogc_crs27",
+  "kind": "geometry"
+ },
+ "a_geom_ogc_crs83": {
+  "algorithm_intended": null,
+  "crs_intended": "OGC:CRS83",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "wkb_hex": [
+    "0101000000DA1B7C613255C0BFFE43FAEDEBC04940",
+    "010200000002000000DA1B7C613255C0BFFE43FAEDEBC049402575029A081BBEBFE0BE0E9C33C24940",
+    "01030000000100000005000000DA1B7C613255C0BFFE43FAEDEBC049402575029A081BBEBFFE43FAEDEBC049402575029A081BBEBFE0BE0E9C33C24940DA1B7C613255C0BFE0BE0E9C33C24940DA1B7C613255C0BFFE43FAEDEBC04940",
+    null
+   ],
+   "wkt": [
+    "POINT (-0.1276 51.5072)",
+    "LINESTRING (-0.1276 51.5072, -0.1176 51.5172)",
+    "POLYGON ((-0.1276 51.5072, -0.1176 51.5072, -0.1176 51.5172, -0.1276 51.5172, -0.1276 51.5072))",
+    null
+   ]
+  },
+  "family": "geo",
+  "file": "a_geom_ogc_crs83.parquet",
+  "id": "a_geom_ogc_crs83",
+  "kind": "geometry"
+ },
+ "al_epsg27700_0": {
+  "algorithm_intended": null,
+  "crs_intended": "EPSG:27700",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "wkb_hex": [
+    "010100000000000000A02C20410000000000F90541",
+    "01020000000200000000000000A02C20410000000000F9054100000000703420410000000040180641",
+    "0103000000010000000500000000000000A02C20410000000000F9054100000000703420410000000000F905410000000070342041000000004018064100000000A02C2041000000004018064100000000A02C20410000000000F90541",
+    null
+   ],
+   "wkt": [
+    "POINT (530000 180000)",
+    "LINESTRING (530000 180000, 531000 181000)",
+    "POLYGON ((530000 180000, 531000 180000, 531000 181000, 530000 181000, 530000 180000))",
+    null
+   ]
+  },
+  "family": "proj",
+  "file": "al_epsg27700_0.parquet",
+  "id": "al_epsg27700_0",
+  "kind": "geometry"
+ },
+ "al_epsg27700_1": {
+  "algorithm_intended": null,
+  "crs_intended": "EPSG:27700",
+  "expected": {
+   "ids": [
+    11,
+    12,
+    13,
+    14
+   ],
+   "wkb_hex": [
+    "010100000000000000A02C20410000000000F90541",
+    "01020000000200000000000000A02C20410000000000F9054100000000703420410000000040180641",
+    "0103000000010000000500000000000000A02C20410000000000F9054100000000703420410000000000F905410000000070342041000000004018064100000000A02C2041000000004018064100000000A02C20410000000000F90541",
+    null
+   ],
+   "wkt": [
+    "POINT (530000 180000)",
+    "LINESTRING (530000 180000, 531000 181000)",
+    "POLYGON ((530000 180000, 531000 180000, 531000 181000, 530000 181000, 530000 180000))",
+    null
+   ]
+  },
+  "family": "proj",
+  "file": "al_epsg27700_1.parquet",
+  "id": "al_epsg27700_1",
+  "kind": "geometry"
+ },
+ "al_epsg27700_2": {
+  "algorithm_intended": null,
+  "crs_intended": "EPSG:27700",
+  "expected": {
+   "ids": [
+    21,
+    22,
+    23,
+    24
+   ],
+   "wkb_hex": [
+    "010100000000000000A02C20410000000000F90541",
+    "01020000000200000000000000A02C20410000000000F9054100000000703420410000000040180641",
+    "0103000000010000000500000000000000A02C20410000000000F9054100000000703420410000000000F905410000000070342041000000004018064100000000A02C2041000000004018064100000000A02C20410000000000F90541",
+    null
+   ],
+   "wkt": [
+    "POINT (530000 180000)",
+    "LINESTRING (530000 180000, 531000 181000)",
+    "POLYGON ((530000 180000, 531000 180000, 531000 181000, 530000 181000, 530000 180000))",
+    null
+   ]
+  },
+  "family": "proj",
+  "file": "al_epsg27700_2.parquet",
+  "id": "al_epsg27700_2",
+  "kind": "geometry"
+ },
+ "al_projjson27700_0": {
+  "algorithm_intended": null,
+  "crs_intended": "{\"$schema\":\"https://proj.org/schemas/v0.7/projjson.schema.json\",\"type\":\"ProjectedCRS\",\"name\":\"OSGB36 / British National Grid\",\"base_crs\":{\"type\":\"GeographicCRS\",\"name\":\"OSGB36\",\"datum\":{\"type\":\"GeodeticReferenceFrame\",\"name\":\"Ordnance Survey of Great Britain 1936\",\"ellipsoid\":{\"name\":\"Airy 1830\",\"semi_major_axis\":6377563.396,\"inverse_flattening\":299.3249646}},\"coordinate_system\":{\"subtype\":\"ellipsoidal\",\"axis\":[{\"name\":\"Geodetic latitude\",\"abbreviation\":\"Lat\",\"direction\":\"north\",\"unit\":\"degree\"},{\"name\":\"Geodetic longitude\",\"abbreviation\":\"Lon\",\"direction\":\"east\",\"unit\":\"degree\"}]},\"id\":{\"authority\":\"EPSG\",\"code\":4277}},\"conversion\":{\"name\":\"British National Grid\",\"method\":{\"name\":\"Transverse Mercator\",\"id\":{\"authority\":\"EPSG\",\"code\":9807}},\"parameters\":[{\"name\":\"Latitude of natural origin\",\"value\":49,\"unit\":\"degree\",\"id\":{\"authority\":\"EPSG\",\"code\":8801}},{\"name\":\"Longitude of natural origin\",\"value\":-2,\"unit\":\"degree\",\"id\":{\"authority\":\"EPSG\",\"code\":8802}},{\"name\":\"Scale factor at natural origin\",\"value\":0.9996012717,\"unit\":\"unity\",\"id\":{\"authority\":\"EPSG\",\"code\":8805}},{\"name\":\"False easting\",\"value\":400000,\"unit\":\"metre\",\"id\":{\"authority\":\"EPSG\",\"code\":8806}},{\"name\":\"False northing\",\"value\":-100000,\"unit\":\"metre\",\"id\":{\"authority\":\"EPSG\",\"code\":8807}}]},\"coordinate_system\":{\"subtype\":\"Cartesian\",\"axis\":[{\"name\":\"Easting\",\"abbreviation\":\"E\",\"direction\":\"east\",\"unit\":\"metre\"},{\"name\":\"Northing\",\"abbreviation\":\"N\",\"direction\":\"north\",\"unit\":\"metre\"}]},\"scope\":\"Engineering survey, topographic mapping.\",\"area\":\"United Kingdom (UK) - offshore to boundary of UKCS within 49\\u00b045'N to 61\\u00b0N and 9\\u00b0W to 2\\u00b0E; onshore Great Britain (England, Wales and Scotland). Isle of Man onshore.\",\"bbox\":{\"south_latitude\":49.75,\"west_longitude\":-9.01,\"north_latitude\":61.01,\"east_longitude\":2.01},\"id\":{\"authority\":\"EPSG\",\"code\":27700}}",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "wkb_hex": [
+    "010100000000000000A02C20410000000000F90541",
+    "01020000000200000000000000A02C20410000000000F9054100000000703420410000000040180641",
+    "0103000000010000000500000000000000A02C20410000000000F9054100000000703420410000000000F905410000000070342041000000004018064100000000A02C2041000000004018064100000000A02C20410000000000F90541",
+    null
+   ],
+   "wkt": [
+    "POINT (530000 180000)",
+    "LINESTRING (530000 180000, 531000 181000)",
+    "POLYGON ((530000 180000, 531000 180000, 531000 181000, 530000 181000, 530000 180000))",
+    null
+   ]
+  },
+  "family": "proj",
+  "file": "al_projjson27700_0.parquet",
+  "id": "al_projjson27700_0",
+  "kind": "geometry"
+ },
+ "al_projjson27700_1": {
+  "algorithm_intended": null,
+  "crs_intended": "{\"$schema\":\"https://proj.org/schemas/v0.7/projjson.schema.json\",\"type\":\"ProjectedCRS\",\"name\":\"OSGB36 / British National Grid\",\"base_crs\":{\"type\":\"GeographicCRS\",\"name\":\"OSGB36\",\"datum\":{\"type\":\"GeodeticReferenceFrame\",\"name\":\"Ordnance Survey of Great Britain 1936\",\"ellipsoid\":{\"name\":\"Airy 1830\",\"semi_major_axis\":6377563.396,\"inverse_flattening\":299.3249646}},\"coordinate_system\":{\"subtype\":\"ellipsoidal\",\"axis\":[{\"name\":\"Geodetic latitude\",\"abbreviation\":\"Lat\",\"direction\":\"north\",\"unit\":\"degree\"},{\"name\":\"Geodetic longitude\",\"abbreviation\":\"Lon\",\"direction\":\"east\",\"unit\":\"degree\"}]},\"id\":{\"authority\":\"EPSG\",\"code\":4277}},\"conversion\":{\"name\":\"British National Grid\",\"method\":{\"name\":\"Transverse Mercator\",\"id\":{\"authority\":\"EPSG\",\"code\":9807}},\"parameters\":[{\"name\":\"Latitude of natural origin\",\"value\":49,\"unit\":\"degree\",\"id\":{\"authority\":\"EPSG\",\"code\":8801}},{\"name\":\"Longitude of natural origin\",\"value\":-2,\"unit\":\"degree\",\"id\":{\"authority\":\"EPSG\",\"code\":8802}},{\"name\":\"Scale factor at natural origin\",\"value\":0.9996012717,\"unit\":\"unity\",\"id\":{\"authority\":\"EPSG\",\"code\":8805}},{\"name\":\"False easting\",\"value\":400000,\"unit\":\"metre\",\"id\":{\"authority\":\"EPSG\",\"code\":8806}},{\"name\":\"False northing\",\"value\":-100000,\"unit\":\"metre\",\"id\":{\"authority\":\"EPSG\",\"code\":8807}}]},\"coordinate_system\":{\"subtype\":\"Cartesian\",\"axis\":[{\"name\":\"Easting\",\"abbreviation\":\"E\",\"direction\":\"east\",\"unit\":\"metre\"},{\"name\":\"Northing\",\"abbreviation\":\"N\",\"direction\":\"north\",\"unit\":\"metre\"}]},\"scope\":\"Engineering survey, topographic mapping.\",\"area\":\"United Kingdom (UK) - offshore to boundary of UKCS within 49\\u00b045'N to 61\\u00b0N and 9\\u00b0W to 2\\u00b0E; onshore Great Britain (England, Wales and Scotland). Isle of Man onshore.\",\"bbox\":{\"south_latitude\":49.75,\"west_longitude\":-9.01,\"north_latitude\":61.01,\"east_longitude\":2.01},\"id\":{\"authority\":\"EPSG\",\"code\":27700}}",
+  "expected": {
+   "ids": [
+    11,
+    12,
+    13,
+    14
+   ],
+   "wkb_hex": [
+    "010100000000000000A02C20410000000000F90541",
+    "01020000000200000000000000A02C20410000000000F9054100000000703420410000000040180641",
+    "0103000000010000000500000000000000A02C20410000000000F9054100000000703420410000000000F905410000000070342041000000004018064100000000A02C2041000000004018064100000000A02C20410000000000F90541",
+    null
+   ],
+   "wkt": [
+    "POINT (530000 180000)",
+    "LINESTRING (530000 180000, 531000 181000)",
+    "POLYGON ((530000 180000, 531000 180000, 531000 181000, 530000 181000, 530000 180000))",
+    null
+   ]
+  },
+  "family": "proj",
+  "file": "al_projjson27700_1.parquet",
+  "id": "al_projjson27700_1",
+  "kind": "geometry"
+ },
+ "al_projjson27700_2": {
+  "algorithm_intended": null,
+  "crs_intended": "{\"$schema\":\"https://proj.org/schemas/v0.7/projjson.schema.json\",\"type\":\"ProjectedCRS\",\"name\":\"OSGB36 / British National Grid\",\"base_crs\":{\"type\":\"GeographicCRS\",\"name\":\"OSGB36\",\"datum\":{\"type\":\"GeodeticReferenceFrame\",\"name\":\"Ordnance Survey of Great Britain 1936\",\"ellipsoid\":{\"name\":\"Airy 1830\",\"semi_major_axis\":6377563.396,\"inverse_flattening\":299.3249646}},\"coordinate_system\":{\"subtype\":\"ellipsoidal\",\"axis\":[{\"name\":\"Geodetic latitude\",\"abbreviation\":\"Lat\",\"direction\":\"north\",\"unit\":\"degree\"},{\"name\":\"Geodetic longitude\",\"abbreviation\":\"Lon\",\"direction\":\"east\",\"unit\":\"degree\"}]},\"id\":{\"authority\":\"EPSG\",\"code\":4277}},\"conversion\":{\"name\":\"British National Grid\",\"method\":{\"name\":\"Transverse Mercator\",\"id\":{\"authority\":\"EPSG\",\"code\":9807}},\"parameters\":[{\"name\":\"Latitude of natural origin\",\"value\":49,\"unit\":\"degree\",\"id\":{\"authority\":\"EPSG\",\"code\":8801}},{\"name\":\"Longitude of natural origin\",\"value\":-2,\"unit\":\"degree\",\"id\":{\"authority\":\"EPSG\",\"code\":8802}},{\"name\":\"Scale factor at natural origin\",\"value\":0.9996012717,\"unit\":\"unity\",\"id\":{\"authority\":\"EPSG\",\"code\":8805}},{\"name\":\"False easting\",\"value\":400000,\"unit\":\"metre\",\"id\":{\"authority\":\"EPSG\",\"code\":8806}},{\"name\":\"False northing\",\"value\":-100000,\"unit\":\"metre\",\"id\":{\"authority\":\"EPSG\",\"code\":8807}}]},\"coordinate_system\":{\"subtype\":\"Cartesian\",\"axis\":[{\"name\":\"Easting\",\"abbreviation\":\"E\",\"direction\":\"east\",\"unit\":\"metre\"},{\"name\":\"Northing\",\"abbreviation\":\"N\",\"direction\":\"north\",\"unit\":\"metre\"}]},\"scope\":\"Engineering survey, topographic mapping.\",\"area\":\"United Kingdom (UK) - offshore to boundary of UKCS within 49\\u00b045'N to 61\\u00b0N and 9\\u00b0W to 2\\u00b0E; onshore Great Britain (England, Wales and Scotland). Isle of Man onshore.\",\"bbox\":{\"south_latitude\":49.75,\"west_longitude\":-9.01,\"north_latitude\":61.01,\"east_longitude\":2.01},\"id\":{\"authority\":\"EPSG\",\"code\":27700}}",
+  "expected": {
+   "ids": [
+    21,
+    22,
+    23,
+    24
+   ],
+   "wkb_hex": [
+    "010100000000000000A02C20410000000000F90541",
+    "01020000000200000000000000A02C20410000000000F9054100000000703420410000000040180641",
+    "0103000000010000000500000000000000A02C20410000000000F9054100000000703420410000000000F905410000000070342041000000004018064100000000A02C2041000000004018064100000000A02C20410000000000F90541",
+    null
+   ],
+   "wkt": [
+    "POINT (530000 180000)",
+    "LINESTRING (530000 180000, 531000 181000)",
+    "POLYGON ((530000 180000, 531000 180000, 531000 181000, 530000 181000, 530000 180000))",
+    null
+   ]
+  },
+  "family": "proj",
+  "file": "al_projjson27700_2.parquet",
+  "id": "al_projjson27700_2",
+  "kind": "geometry"
+ },
+ "b_geog_SRID_4326_upper": {
+  "algorithm_intended": "SPHERICAL",
+  "crs_intended": "SRID:4326",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkt": [
+    "POINT (-0.1276 51.5072)",
+    "LINESTRING (-0.1276 51.5072, -0.1176 51.5172)",
+    "POLYGON ((-0.1276 51.5072, -0.1176 51.5072, -0.1176 51.5172, -0.1276 51.5172, -0.1276 51.5072))",
+    null
+   ]
+  },
+  "family": "geog4326",
+  "file": "b_geog_SRID_4326_upper.parquet",
+  "id": "b_geog_SRID_4326_upper",
+  "kind": "geography"
+ },
+ "b_geog_andoyer": {
+  "algorithm_intended": "ANDOYER",
+  "crs_intended": "<absent>",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkt": [
+    "POINT (-0.1276 51.5072)",
+    "LINESTRING (-0.1276 51.5072, -0.1176 51.5172)",
+    "POLYGON ((-0.1276 51.5072, -0.1176 51.5072, -0.1176 51.5172, -0.1276 51.5172, -0.1276 51.5072))",
+    null
+   ]
+  },
+  "family": "geog4326",
+  "file": "b_geog_andoyer.parquet",
+  "id": "b_geog_andoyer",
+  "kind": "geography"
+ },
+ "b_geog_crs_absent_alg_absent": {
+  "algorithm_intended": null,
+  "crs_intended": "<absent>",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkt": [
+    "POINT (-0.1276 51.5072)",
+    "LINESTRING (-0.1276 51.5072, -0.1176 51.5172)",
+    "POLYGON ((-0.1276 51.5072, -0.1176 51.5072, -0.1176 51.5172, -0.1276 51.5172, -0.1276 51.5072))",
+    null
+   ]
+  },
+  "family": "geog4326",
+  "file": "b_geog_crs_absent_alg_absent.parquet",
+  "id": "b_geog_crs_absent_alg_absent",
+  "kind": "geography"
+ },
+ "b_geog_epsg_4269_spherical": {
+  "algorithm_intended": "SPHERICAL",
+  "crs_intended": "EPSG:4269",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkt": [
+    "POINT (-0.1276 51.5072)",
+    "LINESTRING (-0.1276 51.5072, -0.1176 51.5172)",
+    "POLYGON ((-0.1276 51.5072, -0.1176 51.5072, -0.1176 51.5172, -0.1276 51.5172, -0.1276 51.5072))",
+    null
+   ]
+  },
+  "family": "geog4326",
+  "file": "b_geog_epsg_4269_spherical.parquet",
+  "id": "b_geog_epsg_4269_spherical",
+  "kind": "geography"
+ },
+ "b_geog_epsg_4326_spherical": {
+  "algorithm_intended": "SPHERICAL",
+  "crs_intended": "EPSG:4326",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkt": [
+    "POINT (-0.1276 51.5072)",
+    "LINESTRING (-0.1276 51.5072, -0.1176 51.5172)",
+    "POLYGON ((-0.1276 51.5072, -0.1176 51.5072, -0.1176 51.5172, -0.1276 51.5172, -0.1276 51.5072))",
+    null
+   ]
+  },
+  "family": "geog4326",
+  "file": "b_geog_epsg_4326_spherical.parquet",
+  "id": "b_geog_epsg_4326_spherical",
+  "kind": "geography"
+ },
+ "b_geog_karney": {
+  "algorithm_intended": "KARNEY",
+  "crs_intended": "<absent>",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkt": [
+    "POINT (-0.1276 51.5072)",
+    "LINESTRING (-0.1276 51.5072, -0.1176 51.5172)",
+    "POLYGON ((-0.1276 51.5072, -0.1176 51.5072, -0.1176 51.5172, -0.1276 51.5172, -0.1276 51.5072))",
+    null
+   ]
+  },
+  "family": "geog4326",
+  "file": "b_geog_karney.parquet",
+  "id": "b_geog_karney",
+  "kind": "geography"
+ },
+ "b_geog_ogc_crs84_spherical": {
+  "algorithm_intended": "SPHERICAL",
+  "crs_intended": "OGC:CRS84",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkt": [
+    "POINT (-0.1276 51.5072)",
+    "LINESTRING (-0.1276 51.5072, -0.1176 51.5172)",
+    "POLYGON ((-0.1276 51.5072, -0.1176 51.5072, -0.1176 51.5172, -0.1276 51.5172, -0.1276 51.5072))",
+    null
+   ]
+  },
+  "family": "geog4326",
+  "file": "b_geog_ogc_crs84_spherical.parquet",
+  "id": "b_geog_ogc_crs84_spherical",
+  "kind": "geography"
+ },
+ "b_geog_spherical": {
+  "algorithm_intended": "SPHERICAL",
+  "crs_intended": "<absent>",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkt": [
+    "POINT (-0.1276 51.5072)",
+    "LINESTRING (-0.1276 51.5072, -0.1176 51.5172)",
+    "POLYGON ((-0.1276 51.5072, -0.1176 51.5072, -0.1176 51.5172, -0.1276 51.5172, -0.1276 51.5072))",
+    null
+   ]
+  },
+  "family": "geog4326",
+  "file": "b_geog_spherical.parquet",
+  "id": "b_geog_spherical",
+  "kind": "geography"
+ },
+ "b_geog_thomas": {
+  "algorithm_intended": "THOMAS",
+  "crs_intended": "<absent>",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkt": [
+    "POINT (-0.1276 51.5072)",
+    "LINESTRING (-0.1276 51.5072, -0.1176 51.5172)",
+    "POLYGON ((-0.1276 51.5072, -0.1176 51.5072, -0.1176 51.5172, -0.1276 51.5172, -0.1276 51.5072))",
+    null
+   ]
+  },
+  "family": "geog4326",
+  "file": "b_geog_thomas.parquet",
+  "id": "b_geog_thomas",
+  "kind": "geography"
+ },
+ "b_geog_vincenty": {
+  "algorithm_intended": "VINCENTY",
+  "crs_intended": "<absent>",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkb_hex": [
+    "0101000000DA1B7C613255C0BFFE43FAEDEBC04940",
+    "010200000002000000DA1B7C613255C0BFFE43FAEDEBC049402575029A081BBEBFE0BE0E9C33C24940",
+    "01030000000100000005000000DA1B7C613255C0BFFE43FAEDEBC049402575029A081BBEBFFE43FAEDEBC049402575029A081BBEBFE0BE0E9C33C24940DA1B7C613255C0BFE0BE0E9C33C24940DA1B7C613255C0BFFE43FAEDEBC04940",
+    null
+   ],
+   "wkt": [
+    "POINT (-0.1276 51.5072)",
+    "LINESTRING (-0.1276 51.5072, -0.1176 51.5172)",
+    "POLYGON ((-0.1276 51.5072, -0.1176 51.5072, -0.1176 51.5172, -0.1276 51.5172, -0.1276 51.5072))",
+    null
+   ]
+  },
+  "family": "geog4326",
+  "file": "b_geog_vincenty.parquet",
+  "id": "b_geog_vincenty",
+  "kind": "geography"
+ },
+ "b_geom_SRID_0_upper": {
+  "algorithm_intended": null,
+  "crs_intended": "SRID:0",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkt": [
+    "POINT (530000 180000)",
+    "LINESTRING (530000 180000, 531000 181000)",
+    "POLYGON ((530000 180000, 531000 180000, 531000 181000, 530000 181000, 530000 180000))",
+    null
+   ]
+  },
+  "family": "27700",
+  "file": "b_geom_SRID_0_upper.parquet",
+  "id": "b_geom_SRID_0_upper",
+  "kind": "geometry"
+ },
+ "b_geom_SRID_27700_upper": {
+  "algorithm_intended": null,
+  "crs_intended": "SRID:27700",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkt": [
+    "POINT (530000 180000)",
+    "LINESTRING (530000 180000, 531000 181000)",
+    "POLYGON ((530000 180000, 531000 180000, 531000 181000, 530000 181000, 530000 180000))",
+    null
+   ]
+  },
+  "family": "27700",
+  "file": "b_geom_SRID_27700_upper.parquet",
+  "id": "b_geom_SRID_27700_upper",
+  "kind": "geometry"
+ },
+ "b_geom_crs_absent": {
+  "algorithm_intended": null,
+  "crs_intended": "<absent>",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkt": [
+    "POINT (-0.1276 51.5072)",
+    "LINESTRING (-0.1276 51.5072, -0.1176 51.5172)",
+    "POLYGON ((-0.1276 51.5072, -0.1176 51.5072, -0.1176 51.5172, -0.1276 51.5172, -0.1276 51.5072))",
+    null
+   ]
+  },
+  "family": "4326",
+  "file": "b_geom_crs_absent.parquet",
+  "id": "b_geom_crs_absent",
+  "kind": "geometry"
+ },
+ "b_geom_crs_empty": {
+  "algorithm_intended": null,
+  "crs_intended": "",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkb_hex": [
+    "0101000000DA1B7C613255C0BFFE43FAEDEBC04940",
+    "010200000002000000DA1B7C613255C0BFFE43FAEDEBC049402575029A081BBEBFE0BE0E9C33C24940",
+    "01030000000100000005000000DA1B7C613255C0BFFE43FAEDEBC049402575029A081BBEBFFE43FAEDEBC049402575029A081BBEBFE0BE0E9C33C24940DA1B7C613255C0BFE0BE0E9C33C24940DA1B7C613255C0BFFE43FAEDEBC04940",
+    null
+   ],
+   "wkt": [
+    "POINT (-0.1276 51.5072)",
+    "LINESTRING (-0.1276 51.5072, -0.1176 51.5172)",
+    "POLYGON ((-0.1276 51.5072, -0.1176 51.5072, -0.1176 51.5172, -0.1276 51.5172, -0.1276 51.5072))",
+    null
+   ]
+  },
+  "family": "4326",
+  "file": "b_geom_crs_empty.parquet",
+  "id": "b_geom_crs_empty",
+  "kind": "geometry"
+ },
+ "b_geom_epsg_27700": {
+  "algorithm_intended": null,
+  "crs_intended": "EPSG:27700",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkb_hex": [
+    "010100000000000000A02C20410000000000F90541",
+    "01020000000200000000000000A02C20410000000000F9054100000000703420410000000040180641",
+    "0103000000010000000500000000000000A02C20410000000000F9054100000000703420410000000000F905410000000070342041000000004018064100000000A02C2041000000004018064100000000A02C20410000000000F90541",
+    null
+   ],
+   "wkt": [
+    "POINT (530000 180000)",
+    "LINESTRING (530000 180000, 531000 181000)",
+    "POLYGON ((530000 180000, 531000 180000, 531000 181000, 530000 181000, 530000 180000))",
+    null
+   ]
+  },
+  "family": "27700",
+  "file": "b_geom_epsg_27700.parquet",
+  "id": "b_geom_epsg_27700",
+  "kind": "geometry"
+ },
+ "b_geom_epsg_3857": {
+  "algorithm_intended": null,
+  "crs_intended": "EPSG:3857",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkt": [
+    "POINT (-14204 6711500)",
+    "LINESTRING (-14204 6711500, -13204 6712500)",
+    "POLYGON ((-14204 6711500, -13204 6711500, -13204 6712500, -14204 6712500, -14204 6711500))",
+    null
+   ]
+  },
+  "family": "3857",
+  "file": "b_geom_epsg_3857.parquet",
+  "id": "b_geom_epsg_3857",
+  "kind": "geometry"
+ },
+ "b_geom_epsg_4269": {
+  "algorithm_intended": null,
+  "crs_intended": "EPSG:4269",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkt": [
+    "POINT (-0.1276 51.5072)",
+    "LINESTRING (-0.1276 51.5072, -0.1176 51.5172)",
+    "POLYGON ((-0.1276 51.5072, -0.1176 51.5072, -0.1176 51.5172, -0.1276 51.5172, -0.1276 51.5072))",
+    null
+   ]
+  },
+  "family": "4326",
+  "file": "b_geom_epsg_4269.parquet",
+  "id": "b_geom_epsg_4269",
+  "kind": "geometry"
+ },
+ "b_geom_epsg_4326": {
+  "algorithm_intended": null,
+  "crs_intended": "EPSG:4326",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkt": [
+    "POINT (-0.1276 51.5072)",
+    "LINESTRING (-0.1276 51.5072, -0.1176 51.5172)",
+    "POLYGON ((-0.1276 51.5072, -0.1176 51.5072, -0.1176 51.5172, -0.1276 51.5172, -0.1276 51.5072))",
+    null
+   ]
+  },
+  "family": "4326",
+  "file": "b_geom_epsg_4326.parquet",
+  "id": "b_geom_epsg_4326",
+  "kind": "geometry"
+ },
+ "b_geom_epsg_lower_27700": {
+  "algorithm_intended": null,
+  "crs_intended": "epsg:27700",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkt": [
+    "POINT (530000 180000)",
+    "LINESTRING (530000 180000, 531000 181000)",
+    "POLYGON ((530000 180000, 531000 180000, 531000 181000, 530000 181000, 530000 180000))",
+    null
+   ]
+  },
+  "family": "27700",
+  "file": "b_geom_epsg_lower_27700.parquet",
+  "id": "b_geom_epsg_lower_27700",
+  "kind": "geometry"
+ },
+ "b_geom_esri_102100": {
+  "algorithm_intended": null,
+  "crs_intended": "ESRI:102100",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkt": [
+    "POINT (-14204 6711500)",
+    "LINESTRING (-14204 6711500, -13204 6712500)",
+    "POLYGON ((-14204 6711500, -13204 6711500, -13204 6712500, -14204 6712500, -14204 6711500))",
+    null
+   ]
+  },
+  "family": "102100",
+  "file": "b_geom_esri_102100.parquet",
+  "id": "b_geom_esri_102100",
+  "kind": "geometry"
+ },
+ "b_geom_ogc_crs84": {
+  "algorithm_intended": null,
+  "crs_intended": "OGC:CRS84",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkt": [
+    "POINT (-0.1276 51.5072)",
+    "LINESTRING (-0.1276 51.5072, -0.1176 51.5172)",
+    "POLYGON ((-0.1276 51.5072, -0.1176 51.5072, -0.1176 51.5172, -0.1276 51.5172, -0.1276 51.5072))",
+    null
+   ]
+  },
+  "family": "4326",
+  "file": "b_geom_ogc_crs84.parquet",
+  "id": "b_geom_ogc_crs84",
+  "kind": "geometry"
+ },
+ "b_geom_projjson_27700_id": {
+  "algorithm_intended": null,
+  "crs_intended": "{\"$schema\":\"https://proj.org/schemas/v0.7/projjson.schema.json\",\"type\":\"ProjectedCRS\",\"name\":\"OSGB36 / British National Grid\",\"base_crs\":{\"type\":\"GeographicCRS\",\"name\":\"OSGB36\",\"datum\":{\"type\":\"GeodeticReferenceFrame\",\"name\":\"Ordnance Survey of Great Britain 1936\",\"ellipsoid\":{\"name\":\"Airy 1830\",\"semi_major_axis\":6377563.396,\"inverse_flattening\":299.3249646}},\"coordinate_system\":{\"subtype\":\"ellipsoidal\",\"axis\":[{\"name\":\"Geodetic latitude\",\"abbreviation\":\"Lat\",\"direction\":\"north\",\"unit\":\"degree\"},{\"name\":\"Geodetic longitude\",\"abbreviation\":\"Lon\",\"direction\":\"east\",\"unit\":\"degree\"}]},\"id\":{\"authority\":\"EPSG\",\"code\":4277}},\"conversion\":{\"name\":\"British National Grid\",\"method\":{\"name\":\"Transverse Mercator\",\"id\":{\"authority\":\"EPSG\",\"code\":9807}},\"parameters\":[{\"name\":\"Latitude of natural origin\",\"value\":49,\"unit\":\"degree\",\"id\":{\"authority\":\"EPSG\",\"code\":8801}},{\"name\":\"Longitude of natural origin\",\"value\":-2,\"unit\":\"degree\",\"id\":{\"authority\":\"EPSG\",\"code\":8802}},{\"name\":\"Scale factor at natural origin\",\"value\":0.9996012717,\"unit\":\"unity\",\"id\":{\"authority\":\"EPSG\",\"code\":8805}},{\"name\":\"False easting\",\"value\":400000,\"unit\":\"metre\",\"id\":{\"authority\":\"EPSG\",\"code\":8806}},{\"name\":\"False northing\",\"value\":-100000,\"unit\":\"metre\",\"id\":{\"authority\":\"EPSG\",\"code\":8807}}]},\"coordinate_system\":{\"subtype\":\"Cartesian\",\"axis\":[{\"name\":\"Easting\",\"abbreviation\":\"E\",\"direction\":\"east\",\"unit\":\"metre\"},{\"name\":\"Northing\",\"abbreviation\":\"N\",\"direction\":\"north\",\"unit\":\"metre\"}]},\"scope\":\"Engineering survey, topographic mapping.\",\"area\":\"United Kingdom (UK) - offshore to boundary of UKCS within 49\\u00b045'N to 61\\u00b0N and 9\\u00b0W to 2\\u00b0E; onshore Great Britain (England, Wales and Scotland). Isle of Man onshore.\",\"bbox\":{\"south_latitude\":49.75,\"west_longitude\":-9.01,\"north_latitude\":61.01,\"east_longitude\":2.01},\"id\":{\"authority\":\"EPSG\",\"code\":27700}}",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkb_hex": [
+    "010100000000000000A02C20410000000000F90541",
+    "01020000000200000000000000A02C20410000000000F9054100000000703420410000000040180641",
+    "0103000000010000000500000000000000A02C20410000000000F9054100000000703420410000000000F905410000000070342041000000004018064100000000A02C2041000000004018064100000000A02C20410000000000F90541",
+    null
+   ],
+   "wkt": [
+    "POINT (530000 180000)",
+    "LINESTRING (530000 180000, 531000 181000)",
+    "POLYGON ((530000 180000, 531000 180000, 531000 181000, 530000 181000, 530000 180000))",
+    null
+   ]
+  },
+  "family": "27700",
+  "file": "b_geom_projjson_27700_id.parquet",
+  "id": "b_geom_projjson_27700_id",
+  "kind": "geometry"
+ },
+ "b_geom_projjson_27700_noid": {
+  "algorithm_intended": null,
+  "crs_intended": "{\"$schema\":\"https://proj.org/schemas/v0.7/projjson.schema.json\",\"type\":\"ProjectedCRS\",\"name\":\"OSGB36 / British National Grid\",\"base_crs\":{\"type\":\"GeographicCRS\",\"name\":\"OSGB36\",\"datum\":{\"type\":\"GeodeticReferenceFrame\",\"name\":\"Ordnance Survey of Great Britain 1936\",\"ellipsoid\":{\"name\":\"Airy 1830\",\"semi_major_axis\":6377563.396,\"inverse_flattening\":299.3249646}},\"coordinate_system\":{\"subtype\":\"ellipsoidal\",\"axis\":[{\"name\":\"Geodetic latitude\",\"abbreviation\":\"Lat\",\"direction\":\"north\",\"unit\":\"degree\"},{\"name\":\"Geodetic longitude\",\"abbreviation\":\"Lon\",\"direction\":\"east\",\"unit\":\"degree\"}]},\"id\":{\"authority\":\"EPSG\",\"code\":4277}},\"conversion\":{\"name\":\"British National Grid\",\"method\":{\"name\":\"Transverse Mercator\",\"id\":{\"authority\":\"EPSG\",\"code\":9807}},\"parameters\":[{\"name\":\"Latitude of natural origin\",\"value\":49,\"unit\":\"degree\",\"id\":{\"authority\":\"EPSG\",\"code\":8801}},{\"name\":\"Longitude of natural origin\",\"value\":-2,\"unit\":\"degree\",\"id\":{\"authority\":\"EPSG\",\"code\":8802}},{\"name\":\"Scale factor at natural origin\",\"value\":0.9996012717,\"unit\":\"unity\",\"id\":{\"authority\":\"EPSG\",\"code\":8805}},{\"name\":\"False easting\",\"value\":400000,\"unit\":\"metre\",\"id\":{\"authority\":\"EPSG\",\"code\":8806}},{\"name\":\"False northing\",\"value\":-100000,\"unit\":\"metre\",\"id\":{\"authority\":\"EPSG\",\"code\":8807}}]},\"coordinate_system\":{\"subtype\":\"Cartesian\",\"axis\":[{\"name\":\"Easting\",\"abbreviation\":\"E\",\"direction\":\"east\",\"unit\":\"metre\"},{\"name\":\"Northing\",\"abbreviation\":\"N\",\"direction\":\"north\",\"unit\":\"metre\"}]},\"scope\":\"Engineering survey, topographic mapping.\",\"area\":\"United Kingdom (UK) - offshore to boundary of UKCS within 49\\u00b045'N to 61\\u00b0N and 9\\u00b0W to 2\\u00b0E; onshore Great Britain (England, Wales and Scotland). Isle of Man onshore.\",\"bbox\":{\"south_latitude\":49.75,\"west_longitude\":-9.01,\"north_latitude\":61.01,\"east_longitude\":2.01}}",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkb_hex": [
+    "010100000000000000A02C20410000000000F90541",
+    "01020000000200000000000000A02C20410000000000F9054100000000703420410000000040180641",
+    "0103000000010000000500000000000000A02C20410000000000F9054100000000703420410000000000F905410000000070342041000000004018064100000000A02C2041000000004018064100000000A02C20410000000000F90541",
+    null
+   ],
+   "wkt": [
+    "POINT (530000 180000)",
+    "LINESTRING (530000 180000, 531000 181000)",
+    "POLYGON ((530000 180000, 531000 180000, 531000 181000, 530000 181000, 530000 180000))",
+    null
+   ]
+  },
+  "family": "27700",
+  "file": "b_geom_projjson_27700_noid.parquet",
+  "id": "b_geom_projjson_27700_noid",
+  "kind": "geometry"
+ },
+ "b_geom_projjson_crs84": {
+  "algorithm_intended": null,
+  "crs_intended": "{\"$schema\":\"https://proj.org/schemas/v0.7/projjson.schema.json\",\"type\":\"GeographicCRS\",\"name\":\"WGS 84 (CRS84)\",\"datum_ensemble\":{\"name\":\"World Geodetic System 1984 ensemble\",\"members\":[{\"name\":\"World Geodetic System 1984 (Transit)\",\"id\":{\"authority\":\"EPSG\",\"code\":1166}},{\"name\":\"World Geodetic System 1984 (G730)\",\"id\":{\"authority\":\"EPSG\",\"code\":1152}},{\"name\":\"World Geodetic System 1984 (G873)\",\"id\":{\"authority\":\"EPSG\",\"code\":1153}},{\"name\":\"World Geodetic System 1984 (G1150)\",\"id\":{\"authority\":\"EPSG\",\"code\":1154}},{\"name\":\"World Geodetic System 1984 (G1674)\",\"id\":{\"authority\":\"EPSG\",\"code\":1155}},{\"name\":\"World Geodetic System 1984 (G1762)\",\"id\":{\"authority\":\"EPSG\",\"code\":1156}},{\"name\":\"World Geodetic System 1984 (G2139)\",\"id\":{\"authority\":\"EPSG\",\"code\":1309}},{\"name\":\"World Geodetic System 1984 (G2296)\",\"id\":{\"authority\":\"EPSG\",\"code\":1383}}],\"ellipsoid\":{\"name\":\"WGS 84\",\"semi_major_axis\":6378137,\"inverse_flattening\":298.257223563},\"accuracy\":\"2.0\",\"id\":{\"authority\":\"EPSG\",\"code\":6326}},\"coordinate_system\":{\"subtype\":\"ellipsoidal\",\"axis\":[{\"name\":\"Geodetic longitude\",\"abbreviation\":\"Lon\",\"direction\":\"east\",\"unit\":\"degree\"},{\"name\":\"Geodetic latitude\",\"abbreviation\":\"Lat\",\"direction\":\"north\",\"unit\":\"degree\"}]},\"scope\":\"Not known.\",\"area\":\"World.\",\"bbox\":{\"south_latitude\":-90,\"west_longitude\":-180,\"north_latitude\":90,\"east_longitude\":180},\"id\":{\"authority\":\"OGC\",\"code\":\"CRS84\"}}",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkt": [
+    "POINT (-0.1276 51.5072)",
+    "LINESTRING (-0.1276 51.5072, -0.1176 51.5172)",
+    "POLYGON ((-0.1276 51.5072, -0.1176 51.5072, -0.1176 51.5172, -0.1276 51.5172, -0.1276 51.5072))",
+    null
+   ]
+  },
+  "family": "4326",
+  "file": "b_geom_projjson_crs84.parquet",
+  "id": "b_geom_projjson_crs84",
+  "kind": "geometry"
+ },
+ "b_geom_projjson_key_27700": {
+  "algorithm_intended": null,
+  "crs_intended": "projjson:crs_27700",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkb_hex": [
+    "010100000000000000A02C20410000000000F90541",
+    "01020000000200000000000000A02C20410000000000F9054100000000703420410000000040180641",
+    "0103000000010000000500000000000000A02C20410000000000F9054100000000703420410000000000F905410000000070342041000000004018064100000000A02C2041000000004018064100000000A02C20410000000000F90541",
+    null
+   ],
+   "wkt": [
+    "POINT (530000 180000)",
+    "LINESTRING (530000 180000, 531000 181000)",
+    "POLYGON ((530000 180000, 531000 180000, 531000 181000, 530000 181000, 530000 180000))",
+    null
+   ]
+  },
+  "family": "27700",
+  "file": "b_geom_projjson_key_27700.parquet",
+  "id": "b_geom_projjson_key_27700",
+  "kind": "geometry"
+ },
+ "b_geom_srid_0": {
+  "algorithm_intended": null,
+  "crs_intended": "srid:0",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkt": [
+    "POINT (530000 180000)",
+    "LINESTRING (530000 180000, 531000 181000)",
+    "POLYGON ((530000 180000, 531000 180000, 531000 181000, 530000 181000, 530000 180000))",
+    null
+   ]
+  },
+  "family": "27700",
+  "file": "b_geom_srid_0.parquet",
+  "id": "b_geom_srid_0",
+  "kind": "geometry"
+ },
+ "b_geom_srid_27700": {
+  "algorithm_intended": null,
+  "crs_intended": "srid:27700",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkt": [
+    "POINT (530000 180000)",
+    "LINESTRING (530000 180000, 531000 181000)",
+    "POLYGON ((530000 180000, 531000 180000, 531000 181000, 530000 181000, 530000 180000))",
+    null
+   ]
+  },
+  "family": "27700",
+  "file": "b_geom_srid_27700.parquet",
+  "id": "b_geom_srid_27700",
+  "kind": "geometry"
+ },
+ "b_geom_wkt2_27700": {
+  "algorithm_intended": null,
+  "crs_intended": "PROJCRS[\"OSGB36 / British National Grid\",BASEGEOGCRS[\"OSGB36\",DATUM[\"Ordnance Survey of Great Britain 1936\",ELLIPSOID[\"Airy 1830\",6377563.396,299.3249646,LENGTHUNIT[\"metre\",1]]],PRIMEM[\"Greenwich\",0,ANGLEUNIT[\"degree\",0.0174532925199433]],ID[\"EPSG\",4277]],CONVERSION[\"British National Grid\",METHOD[\"Transverse Mercator\",ID[\"EPSG\",9807]],PARAMETER[\"Latitude of natural origin\",49,ANGLEUNIT[\"degree\",0.0174532925199433],ID[\"EPSG\",8801]],PARAMETER[\"Longitude of natural origin\",-2,ANGLEUNIT[\"degree\",0.0174532925199433],ID[\"EPSG\",8802]],PARAMETER[\"Scale factor at natural origin\",0.9996012717,SCALEUNIT[\"unity\",1],ID[\"EPSG\",8805]],PARAMETER[\"False easting\",400000,LENGTHUNIT[\"metre\",1],ID[\"EPSG\",8806]],PARAMETER[\"False northing\",-100000,LENGTHUNIT[\"metre\",1],ID[\"EPSG\",8807]]],CS[Cartesian,2],AXIS[\"(E)\",east,ORDER[1],LENGTHUNIT[\"metre\",1]],AXIS[\"(N)\",north,ORDER[2],LENGTHUNIT[\"metre\",1]],USAGE[SCOPE[\"Engineering survey, topographic mapping.\"],AREA[\"United Kingdom (UK) - offshore to boundary of UKCS within 49\u00b045'N to 61\u00b0N and 9\u00b0W to 2\u00b0E; onshore Great Britain (England, Wales and Scotland). Isle of Man onshore.\"],BBOX[49.75,-9.01,61.01,2.01]],ID[\"EPSG\",27700]]",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkb_hex": [
+    "010100000000000000A02C20410000000000F90541",
+    "01020000000200000000000000A02C20410000000000F9054100000000703420410000000040180641",
+    "0103000000010000000500000000000000A02C20410000000000F9054100000000703420410000000000F905410000000070342041000000004018064100000000A02C2041000000004018064100000000A02C20410000000000F90541",
+    null
+   ],
+   "wkt": [
+    "POINT (530000 180000)",
+    "LINESTRING (530000 180000, 531000 181000)",
+    "POLYGON ((530000 180000, 531000 180000, 531000 181000, 530000 181000, 530000 180000))",
+    null
+   ]
+  },
+  "family": "27700",
+  "file": "b_geom_wkt2_27700.parquet",
+  "id": "b_geom_wkt2_27700",
+  "kind": "geometry"
+ },
+ "b_gpq10_crs_omitted": {
+  "algorithm_intended": null,
+  "crs_intended": "geo:<omitted>",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkt": [
+    "POINT (-0.1276 51.5072)",
+    "LINESTRING (-0.1276 51.5072, -0.1176 51.5172)",
+    "POLYGON ((-0.1276 51.5072, -0.1176 51.5072, -0.1176 51.5172, -0.1276 51.5172, -0.1276 51.5072))",
+    null
+   ]
+  },
+  "family": "4326",
+  "file": "b_gpq10_crs_omitted.parquet",
+  "id": "b_gpq10_crs_omitted",
+  "kind": "geoparquet_1.0.0"
+ },
+ "b_gpq10_projjson_27700": {
+  "algorithm_intended": null,
+  "crs_intended": "geo:PROJJSON",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkt": [
+    "POINT (530000 180000)",
+    "LINESTRING (530000 180000, 531000 181000)",
+    "POLYGON ((530000 180000, 531000 180000, 531000 181000, 530000 181000, 530000 180000))",
+    null
+   ]
+  },
+  "family": "27700",
+  "file": "b_gpq10_projjson_27700.parquet",
+  "id": "b_gpq10_projjson_27700",
+  "kind": "geoparquet_1.0.0"
+ },
+ "b_gpq11_projjson_27700_bbox": {
+  "algorithm_intended": null,
+  "crs_intended": "geo:PROJJSON",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkt": [
+    "POINT (530000 180000)",
+    "LINESTRING (530000 180000, 531000 181000)",
+    "POLYGON ((530000 180000, 531000 180000, 531000 181000, 530000 181000, 530000 180000))",
+    null
+   ]
+  },
+  "family": "27700",
+  "file": "b_gpq11_projjson_27700_bbox.parquet",
+  "id": "b_gpq11_projjson_27700_bbox",
+  "kind": "geoparquet_1.1.0"
+ },
+ "b_gpq20_logical_epsg_27700": {
+  "algorithm_intended": null,
+  "crs_intended": "EPSG:27700",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkt": [
+    "POINT (530000 180000)",
+    "LINESTRING (530000 180000, 531000 181000)",
+    "POLYGON ((530000 180000, 531000 180000, 531000 181000, 530000 181000, 530000 180000))",
+    null
+   ]
+  },
+  "family": "27700",
+  "file": "b_gpq20_logical_epsg_27700.parquet",
+  "id": "b_gpq20_logical_epsg_27700",
+  "kind": "geometry"
+ },
+ "b_gpq20_logical_projjson_27700": {
+  "algorithm_intended": null,
+  "crs_intended": "{\"$schema\":\"https://proj.org/schemas/v0.7/projjson.schema.json\",\"type\":\"ProjectedCRS\",\"name\":\"OSGB36 / British National Grid\",\"base_crs\":{\"type\":\"GeographicCRS\",\"name\":\"OSGB36\",\"datum\":{\"type\":\"GeodeticReferenceFrame\",\"name\":\"Ordnance Survey of Great Britain 1936\",\"ellipsoid\":{\"name\":\"Airy 1830\",\"semi_major_axis\":6377563.396,\"inverse_flattening\":299.3249646}},\"coordinate_system\":{\"subtype\":\"ellipsoidal\",\"axis\":[{\"name\":\"Geodetic latitude\",\"abbreviation\":\"Lat\",\"direction\":\"north\",\"unit\":\"degree\"},{\"name\":\"Geodetic longitude\",\"abbreviation\":\"Lon\",\"direction\":\"east\",\"unit\":\"degree\"}]},\"id\":{\"authority\":\"EPSG\",\"code\":4277}},\"conversion\":{\"name\":\"British National Grid\",\"method\":{\"name\":\"Transverse Mercator\",\"id\":{\"authority\":\"EPSG\",\"code\":9807}},\"parameters\":[{\"name\":\"Latitude of natural origin\",\"value\":49,\"unit\":\"degree\",\"id\":{\"authority\":\"EPSG\",\"code\":8801}},{\"name\":\"Longitude of natural origin\",\"value\":-2,\"unit\":\"degree\",\"id\":{\"authority\":\"EPSG\",\"code\":8802}},{\"name\":\"Scale factor at natural origin\",\"value\":0.9996012717,\"unit\":\"unity\",\"id\":{\"authority\":\"EPSG\",\"code\":8805}},{\"name\":\"False easting\",\"value\":400000,\"unit\":\"metre\",\"id\":{\"authority\":\"EPSG\",\"code\":8806}},{\"name\":\"False northing\",\"value\":-100000,\"unit\":\"metre\",\"id\":{\"authority\":\"EPSG\",\"code\":8807}}]},\"coordinate_system\":{\"subtype\":\"Cartesian\",\"axis\":[{\"name\":\"Easting\",\"abbreviation\":\"E\",\"direction\":\"east\",\"unit\":\"metre\"},{\"name\":\"Northing\",\"abbreviation\":\"N\",\"direction\":\"north\",\"unit\":\"metre\"}]},\"scope\":\"Engineering survey, topographic mapping.\",\"area\":\"United Kingdom (UK) - offshore to boundary of UKCS within 49\\u00b045'N to 61\\u00b0N and 9\\u00b0W to 2\\u00b0E; onshore Great Britain (England, Wales and Scotland). Isle of Man onshore.\",\"bbox\":{\"south_latitude\":49.75,\"west_longitude\":-9.01,\"north_latitude\":61.01,\"east_longitude\":2.01},\"id\":{\"authority\":\"EPSG\",\"code\":27700}}",
+  "expected": {
+   "ids": [
+    1,
+    2,
+    3,
+    8
+   ],
+   "wkt": [
+    "POINT (530000 180000)",
+    "LINESTRING (530000 180000, 531000 181000)",
+    "POLYGON ((530000 180000, 531000 180000, 531000 181000, 530000 181000, 530000 180000))",
+    null
+   ]
+  },
+  "family": "27700",
+  "file": "b_gpq20_logical_projjson_27700.parquet",
+  "id": "b_gpq20_logical_projjson_27700",
+  "kind": "geometry"
+ }
+}

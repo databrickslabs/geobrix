@@ -1368,3 +1368,105 @@ def test_vector_family_with_no_prefix_keeps_the_unrecognized_hint(tmp_path):
     path.write_bytes(bytes(range(256)) * 4)
     with pytest.raises(ValueError, match=r"pts\.gdb\.txt.*does not recognize it as"):
         _source("file_gdb_gbx")({"path": str(path)}).schema()
+
+
+def _zipped_gdb_with_siblings(tmp_path, zip_name):
+    """A zip as a data provider ships a state download: the `.gdb` folder with other files beside it (KMZ copies of
+    each layer, a layer file). GDAL opens such a zip as its first KMZ unless the reader points at the folder.
+    """
+    import zipfile
+
+    _write_layer(str(tmp_path / "pts.gdb"), "OpenFileGDB")
+    out = str(tmp_path / zip_name)
+    with zipfile.ZipFile(out, "w") as z:
+        z.writestr("copy.kmz", _KML)  # sorts before the folder: GDAL detects it first
+        z.writestr("legend.lyrx", "{}")
+        for root, _, files in os.walk(str(tmp_path / "pts.gdb")):
+            for name in files:
+                full = os.path.join(root, name)
+                z.write(
+                    full,
+                    os.path.join(
+                        "pts.gdb", os.path.relpath(full, str(tmp_path / "pts.gdb"))
+                    ),
+                )
+    return out
+
+
+def test_file_gdb_reads_a_zip_with_other_files_beside_the_gdb_folder(tmp_path):
+    """A plain .zip holding one `.gdb` folder is read even when other files sit beside the folder."""
+    path = _zipped_gdb_with_siblings(tmp_path, "state_download.zip")
+    assert _source("file_gdb_gbx")({"path": path}).schema().fields
+    rdr = _source("file_gdb_gbx")({"path": path}).reader(None)
+    assert sum(b.num_rows for b in _read_batches(rdr)) == 3
+
+
+def test_file_gdb_zip_with_two_gdb_folders_is_refused_with_a_fix(tmp_path):
+    """Two `.gdb` folders in one zip name no single source: the error names them and says how to fix it."""
+    import zipfile
+
+    a = _zipped_gdb_with_siblings(tmp_path, "one.zip")
+    out = str(tmp_path / "two.zip")
+    with zipfile.ZipFile(a) as zin, zipfile.ZipFile(out, "w") as zout:
+        for info in zin.infolist():
+            data = zin.read(info.filename)
+            zout.writestr(info.filename, data)
+            if info.filename.startswith("pts.gdb/"):
+                zout.writestr("other" + info.filename[3:], data)
+    with pytest.raises(
+        ValueError,
+        match=r"2 \.gdb folders \(other\.gdb, pts\.gdb\).*Fix: pass a zip with one \.gdb",
+    ):
+        _source("file_gdb_gbx")({"path": out}).schema()
+
+
+def test_gdb_folders_in_zip_lists_the_top_level_folders_only(tmp_path):
+    import zipfile
+
+    from databricks.labs.gbx.ds import vector as vec
+
+    def make(name, members):
+        path = str(tmp_path / name)
+        with zipfile.ZipFile(path, "w") as z:
+            for m in members:
+                z.writestr(m, "x")
+        return path
+
+    assert vec._gdb_folders_in_zip(
+        make("one.zip", ["a.gdb/a0001.gdbtable", "copy.kmz"])
+    ) == ["a.gdb"]
+    assert vec._gdb_folders_in_zip(make("upper.zip", ["A.GDB/a0001.gdbtable"])) == [
+        "A.GDB"
+    ]
+    assert vec._gdb_folders_in_zip(
+        make("two.zip", ["b.gdb/x", "a.gdb/x", "a.gdb/y"])
+    ) == ["a.gdb", "b.gdb"]
+    assert (
+        vec._gdb_folders_in_zip(make("none.zip", ["a0001.gdbtable", "readme.txt"]))
+        == []
+    )  # files at the root
+    assert vec._gdb_folders_in_zip(make("shp.zip", ["roads.shp", "roads.dbf"])) == []
+    assert (
+        vec._gdb_folders_in_zip(make("nested.zip", ["data/a.gdb/a0001.gdbtable"])) == []
+    )  # not at the top
+    assert vec._gdb_folders_in_zip(make("dironly.zip", ["a.gdb/"])) == ["a.gdb"]
+    assert vec._gdb_folders_in_zip(str(tmp_path / "missing.zip")) == []
+    assert vec._gdb_folders_in_zip(str(tmp_path / "x.gdb")) == []  # not a zip
+    bad = tmp_path / "bad.zip"
+    bad.write_bytes(b"not a zip")
+    assert vec._gdb_folders_in_zip(str(bad)) == []
+
+
+def test_file_gdb_zip_folder_lookup_is_made_once_per_file(tmp_path, monkeypatch):
+    from databricks.labs.gbx.ds import vector as vec
+
+    path = _zipped_gdb_with_siblings(tmp_path, "state_download.zip")
+    calls = []
+    real = vec._gdb_folders_in_zip
+    monkeypatch.setattr(
+        vec, "_gdb_folders_in_zip", lambda p: calls.append(p) or real(p)
+    )
+    rdr = _source("file_gdb_gbx")({"path": path}).reader(None)
+    names = {rdr._source_name(path, path) for _ in range(3)}
+    assert names == {f"/vsizip/{path}/pts.gdb"}
+    assert calls == [path]

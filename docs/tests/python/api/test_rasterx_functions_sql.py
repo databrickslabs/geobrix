@@ -275,6 +275,11 @@ def test_rst_height_sql_example(spark, rasters_view):
     assert "height" in result.columns
 
 
+def test_rst_h3_fitresolution_sql_example(spark, rasters_view):
+    rows = spark.sql(rasterx_functions_sql.rst_h3_fitresolution_sql_example()).collect()
+    assert rows and all(r["h3_res"] == 13 and r["h3_res_log_nearest"] == 13 for r in rows)
+
+
 def test_rst_numbands_sql_example(spark, multiband_rasters_view):
     """Test SQL numbands example (uses multiband fixture — 3 bands)."""
     sql = rasterx_functions_sql.rst_numbands_sql_example()
@@ -652,6 +657,19 @@ def test_dem_processing_sql_example(spark, dem_rasters_view, example_attr):
     # The output column varies (slope, aspect, hillshade, tri, tpi, roughness, rgba, contours, vs).
     out_col = [c for c in result[0].asDict().keys()][0]
     assert result[0][out_col] is not None
+
+
+def test_rst_samplepoints_sql_example(spark, dem_rasters_view):
+    """The samplepoints example runs as written: one array per point, in order, NULL for the point outside the DEM,
+    and each element equal to rst_sample of the same point."""
+    sql = rasterx_functions_sql.rst_samplepoints_sql_example()
+    got = spark.sql(sql).collect()[0]["values"]
+    assert len(got) == 4 and got[3] is None
+    assert [v[0] for v in got[:3]] == pytest.approx([302.0061340332031, 51.75143051147461, 268.653076171875])
+    one = spark.sql(
+        "SELECT gbx_rst_sample(tile, 'SRID=32618;POINT(500105 4500505)') AS v FROM dem_rasters"
+    ).first()["v"]
+    assert list(got[1]) == list(one)
 
 
 # ============================================================================
@@ -1110,7 +1128,8 @@ def _generator_examples():
     for name in sorted(dir(rasterx_functions_sql)):
         if name.endswith("_sql_example") and callable(getattr(rasterx_functions_sql, name)):
             sql = getattr(rasterx_functions_sql, name)()
-            if ", LATERAL gbx_" in sql or ",\nLATERAL gbx_" in sql:
+            # the terrain examples read the DEM view: test_rst_terrain_sql_examples runs them
+            if (", LATERAL gbx_" in sql or ",\nLATERAL gbx_" in sql) and "dem_rasters" not in sql:
                 out.append((name, sql))
     return out
 
@@ -1119,6 +1138,26 @@ _GENERATORS = _generator_examples()
 # The table-function examples cheap enough to execute on the doc views (the others are analyzed only: the
 # custom-grid ones read a file that exists on a workspace, not in the test environment).
 _EXECUTE = {"rst_h3_tessellate_sql_example", "rst_xyzpyramid_sql_example"}
+
+
+def test_rst_terrain_sql_examples(spark, dem_rasters_view):
+    """The terrain examples run on the DEM view: images hold the heights, the pyramid has its tiles, decode returns tiles."""
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    xyz = spark.sql(rasterx_functions_sql.rst_terrainxyz_sql_example()).collect()
+    assert len(xyz) == 1
+    img = terrain.read_image(bytes(xyz[0]["terrain_png"]))
+    assert img is not None and img.shape == (3, 256, 256)
+    heights = terrain.decode(img, "terrain-rgb")
+    assert 100.0 < heights.max() <= 311.2 and heights.min() >= 0.0
+
+    pyramid = spark.sql(rasterx_functions_sql.rst_terrainpyramid_sql_example()).collect()
+    assert sorted((r["z"], r["x"], r["y"]) for r in pyramid) == [(12, 1194, 1540), (13, 2389, 3081)]
+
+    decoded = spark.sql(rasterx_functions_sql.rst_terraindecode_sql_example()).collect()
+    assert len(decoded) == 1 and decoded[0]["heights"]["raster"] is not None
+    for name in ("rst_terrainxyz", "rst_terrainpyramid", "rst_terraindecode"):
+        assert hasattr(rasterx_functions_sql, f"{name}_sql_example_output")
 
 
 def test_no_example_uses_the_select_list_generator_form():
@@ -1187,7 +1226,8 @@ def test_prose_array_snippets_run(spark):
     snippets = [b for b in blocks if re.search(r"\b(explode|inline)\(", b) and "rasters" in b]
     assert len(snippets) >= 2, "the stats_partial and rastertogrid_partial snippets"
     spark.sql(
-        "SELECT gbx_rst_rasterize('POLYGON((-0.20 51.40, -0.10 51.40, -0.10 51.50, -0.20 51.50, -0.20 51.40))', "
+        "SELECT '/Volumes/main/geobrix_samples/rasters/a.tif' AS path, "
+        "gbx_rst_rasterize('POLYGON((-0.20 51.40, -0.10 51.40, -0.10 51.50, -0.20 51.50, -0.20 51.40))', "
         "1.0, -0.20, 51.40, -0.10, 51.50, 40, 40, 4326) AS tile"
     ).createOrReplaceTempView("rasters")
     try:

@@ -1,19 +1,18 @@
 #!/bin/bash
-# gbx:app:setup - One-time, idempotent setup for the Genie Map app that the DAB
+# gbx:app:setup - One-time, idempotent setup for an app in examples/apps (default strata) that the DAB
 # bundle can't express: grant the app's service principal access to the gold
-# catalog/schema and verify the required UC secrets exist. Run AFTER `gbx:app:deploy` has created the app.
+# catalog/schema. Run AFTER `gbx:app:deploy` has created the app.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/common.sh"
 
-APP_DIR="$PROJECT_ROOT/examples/apps/genie_map"
+APP="strata"
 
 # --profile is required (no workspace is picked for you). The warehouse, catalog and schema
 # default to the app's own local env file (databricks.env, gitignored), else flags are required.
-ENV_FILE="$APP_DIR/databricks.env"
 PROFILE=""
-APP_NAME="genie-map"
+APP_NAME=""
 WAREHOUSE_ID=""
 CATALOG=""
 SCHEMA=""
@@ -22,24 +21,24 @@ env_value() { [ -f "$ENV_FILE" ] && grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -
 
 show_help() {
   cat <<EOF
-$(print_banner "🛠️  GeoBrix: Genie Map setup")
+$(print_banner "🛠️  GeoBrix: app setup")
 
-Idempotent setup for the parts of Genie Map that the DAB bundle cannot declare:
+Idempotent setup for the part of an app that the DAB bundle cannot declare:
   - grants the app's service principal USE CATALOG / USE SCHEMA / SELECT on the
-    gold schema (without these the viewport queries + Genie return 403/insufficient
+    gold schema (without these the app's queries return 403/insufficient
     privileges)
-  - verifies the Earthdata + Carbon Mapper UC secrets exist (pipeline needs them)
-  - points at gbx:app:seed-genie for the Genie-Space instructions
 
 USAGE:
     bash scripts/commands/gbx-app-setup.sh [OPTIONS]
 
 OPTIONS:
     --profile <p>       CLI profile of the app's workspace (required)
-    --app <name>        App name (default: $APP_NAME)
+    --app <name>        App folder under examples/apps (default: strata). A name that is not a folder
+                        is read as --name, as before.
+    --name <name>       The deployed app name (default: the folder name with - for _)
     --warehouse <id>    SQL warehouse id (default: DATABRICKS_WAREHOUSE_ID in databricks.env)
     --catalog <c>       Gold catalog (default: VITE_GOLD_CATALOG in databricks.env)
-    --schema <s>        Gold schema (default: VITE_GOLD_SCHEMA in databricks.env, else vapor_eyes_lf)
+    --schema <s>        Gold schema (default: VITE_GOLD_SCHEMA in databricks.env, else the folder name)
     --help              Show this help
 
 EXAMPLE:
@@ -52,7 +51,9 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --help|-h) show_help ;;
     --profile) PROFILE="$2"; shift 2 ;;
-    --app) APP_NAME="$2"; shift 2 ;;
+    --app) [ $# -ge 2 ] || { echo "Option --app needs a value" >&2; exit 2; }
+           if [ -d "$PROJECT_ROOT/examples/apps/$2" ]; then APP="$2"; else APP_NAME="$2"; fi; shift 2 ;;
+    --name) APP_NAME="$2"; shift 2 ;;
     --warehouse) WAREHOUSE_ID="$2"; shift 2 ;;
     --catalog) CATALOG="$2"; shift 2 ;;
     --schema) SCHEMA="$2"; shift 2 ;;
@@ -60,10 +61,14 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+APP_DIR="$PROJECT_ROOT/examples/apps/$APP"
+ENV_FILE="$APP_DIR/databricks.env"
+[ -d "$APP_DIR" ] || { echo "❌ examples/apps/$APP does not exist" >&2; exit 2; }
+[ -n "$APP_NAME" ] || APP_NAME="${APP//_/-}"
 [ -n "$WAREHOUSE_ID" ] || WAREHOUSE_ID="$(env_value DATABRICKS_WAREHOUSE_ID)"
 [ -n "$CATALOG" ] || CATALOG="$(env_value VITE_GOLD_CATALOG)"
 [ -n "$SCHEMA" ] || SCHEMA="$(env_value VITE_GOLD_SCHEMA)"
-[ -n "$SCHEMA" ] || SCHEMA="vapor_eyes_lf"
+[ -n "$SCHEMA" ] || SCHEMA="$APP"
 if [ -z "$PROFILE" ]; then
   echo "❌ --profile is required (the CLI profile of the app's workspace). Use --help for usage." >&2
   exit 2
@@ -74,7 +79,7 @@ if [ -z "$WAREHOUSE_ID" ] || [ -z "$CATALOG" ]; then
 fi
 
 set -e
-print_banner "🛠️  Genie Map setup (profile=$PROFILE, ${CATALOG}.${SCHEMA})"
+print_banner "🛠️  $APP setup (profile=$PROFILE, ${CATALOG}.${SCHEMA})"
 
 # --- 1. Resolve the app's service principal ---------------------------------
 echo "→ Resolving app service principal for '$APP_NAME'..."
@@ -97,27 +102,4 @@ run_sql "GRANT USE CATALOG ON CATALOG $CATALOG TO \`$SP\`"
 run_sql "GRANT USE SCHEMA ON SCHEMA $CATALOG.$SCHEMA TO \`$SP\`"
 run_sql "GRANT SELECT ON SCHEMA $CATALOG.$SCHEMA TO \`$SP\`"
 
-# --- 3. Verify the UC secrets exist -----------------------------------------
-echo "→ Checking UC secrets in $CATALOG.$SCHEMA..."
-SECRETS=$(databricks secrets-uc list-secrets --catalog-name "$CATALOG" --schema-name "$SCHEMA" -p "$PROFILE" -o json 2>/dev/null \
-  | python3 -c "import sys,json;
-try:
-  d=json.load(sys.stdin); s=d if isinstance(d,list) else d.get('secrets',[]); print(' '.join(sorted(x.get('name','') for x in s)))
-except: print('')" )
-for want in earthdata_token carbon_mapper_token; do
-  if echo "$SECRETS" | grep -qw "$want"; then echo "   ✓ $want present"; else
-    echo "   ⚠ $want MISSING — create it with:"
-    echo "     databricks secrets-uc create-secret $want $CATALOG $SCHEMA \"<TOKEN>\" -p $PROFILE"
-  fi
-done
-
-set +e
-# --- 4. Point at the Genie-space seeding step ------------------------------
-cat <<EOF
-
-Next: the Genie Space instructions + example SQL are written by
-  bash scripts/commands/gbx-app-seed-genie.sh --profile $PROFILE
-(gbx:app:deploy runs it after every deploy; source: examples/apps/genie_map/docs/GENIE-SPACE.md).
-See docs/SETUP.md for the full runbook.
-EOF
 echo "✅ Setup complete."

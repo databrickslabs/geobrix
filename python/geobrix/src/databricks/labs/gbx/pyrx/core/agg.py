@@ -49,7 +49,7 @@ from databricks.labs.gbx.pyrx.core import compression as _comp
 from databricks.labs.gbx.pyrx.core import derivedband as _derivedband
 from databricks.labs.gbx.pyrx.core import warp as _warp
 from databricks.labs.gbx.pyrx.core._util import snap_bounds
-from databricks.labs.gbx.pyrx.core.analysis import cog_convert_file
+from databricks.labs.gbx.pyrx.core.analysis import cog_convert_file, publish_whole_file
 from databricks.labs.gbx.pyrx.core.budget import WindowOverReadCap, block_cache_for
 from databricks.labs.gbx.pyrx.core.budget import decoded_bytes as _decoded_bytes
 from databricks.labs.gbx.pyrx.core.budget import (
@@ -58,6 +58,7 @@ from databricks.labs.gbx.pyrx.core.budget import (
     size_text,
     tile_read_cap,
 )
+from databricks.labs.gbx.pyrx.core.cog import validate_cog
 from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_dir
 
 _log = logging.getLogger(__name__)
@@ -368,7 +369,7 @@ _VRT_ROUTE = (
 _MOSAIC_ROUTE = (
     "keep the tiles as files on a Volume and build the mosaic over them with "
     'databricks.labs.gbx.rasterx.helpers.mint_vrt(paths, out="/Volumes/...") '
-    "(or the cog_gbx writer with vrtMosaic=true), then read the VRT"
+    "(tiles in any CRS and pixel size; or the cog_gbx writer with vrtMosaic=true), then read the VRT"
 )
 _COMBINE_ROUTE = (
     "combine the tiles per key, outside the aggregate, with "
@@ -381,34 +382,6 @@ _COMBINE_OUT_ROUTE = (
     "not one per key), or combine them per key, outside the aggregate, with "
     "databricks.labs.gbx.rasterx.helpers.combine_by_key(...) where the result fits"
 )
-# A VRT (mint_vrt, merge_by_key(method="vrt")) needs every member on one CRS and pixel size: a mixed group is brought to
-# one grid first, as merge_tiles itself does onto its reference grid.
-_ONE_GRID = (
-    "bring the tiles to one CRS and pixel size first (gbx_rst_transform to one SRID, gbx_rst_resample_to_res to one "
-    "pixel size), then "
-)
-
-
-def _mixed_grid(hdrs, ref_crs) -> bool:
-    """True when the members are not on one CRS and pixel size (what ``merge_tiles`` reprojects onto its reference grid),
-    so a VRT over them cannot be built until they are."""
-    if any(
-        h.crs is not None and ref_crs is not None and h.crs != ref_crs for h in hdrs
-    ):
-        return True
-    sizes = [s for s in (_pixel_size(h) for h in hdrs) if s is not None]
-    return any(
-        not (
-            math.isclose(s[0], sizes[0][0], rel_tol=1e-9)
-            and math.isclose(s[1], sizes[0][1], rel_tol=1e-9)
-        )
-        for s in sizes[1:]
-    )
-
-
-def _vrt_fix(route: str, mixed: bool) -> str:
-    """*route*, led by the step that gives a mixed group the one grid its VRT needs."""
-    return _ONE_GRID + route if mixed else route
 
 
 class _Hdr:
@@ -521,11 +494,10 @@ def _in_ram_bytes(hdrs: List[_Hdr], ref_crs, union: int) -> int:
     return int(total * _IN_RAM_MARGIN)
 
 
-def _merge_refusal(decoded: int, cap: int, mixed: bool = False) -> str:
+def _merge_refusal(decoded: int, cap: int) -> str:
     """A member that must be decoded whole (reprojected, or rewritten with its mask) is over the budget (*decoded* is
-    the size it is decoded at: for a reprojected one, the reprojected tile). *mixed*: the group is not on one CRS and
-    pixel size, which its VRT route needs first."""
-    return f"{read_cap_refusal(decoded, cap)}, or {_vrt_fix(_VRT_ROUTE, mixed)}"
+    the size it is decoded at: for a reprojected one, the reprojected tile)."""
+    return f"{read_cap_refusal(decoded, cap)}, or {_VRT_ROUTE}"
 
 
 def _output_refusal(size: int, cap: int, route: str) -> str:
@@ -679,7 +651,6 @@ def _stream_entries(
     # be reprojected onto the same pixel grid (fixing sub-pixel drift).
     hdrs = [e.hdr for e in entries]
     ref_crs = _pick_ref_crs(hdrs)
-    mixed = _mixed_grid(hdrs, ref_crs)
     tile_crses = [h.crs for h in hdrs]
     ref_tile = _reference_tile(hdrs, ref_crs)
     ref_pixel_res = _pixel_size(ref_tile)
@@ -720,7 +691,7 @@ def _stream_entries(
                 else hdrs[i].decoded
             )
             if whole > budget:
-                raise ReadCapRefused(_merge_refusal(whole, budget, mixed))
+                raise ReadCapRefused(_merge_refusal(whole, budget))
             with _open_member(e) as src:
                 if needs_reproject:
                     # Reproject to ref_crs, snapping to the reference pixel grid via
@@ -767,6 +738,9 @@ def _stream_entries(
     # values), matching method="last" nodata handling in the in-RAM path.
     # The mosaic carries a mask band only where the group had one; a tile with an alpha band was
     # rewritten with its validity as its mask so that it is composited by it, not by that band.
+    # No overview list (``overview_factors``), unlike mint_vrt and the writer's index: this VRT is read once, by the
+    # COG conversion, and GDAL's COG driver reuses a source's overviews, so members sharing only 2 would leave the
+    # merged COG with level 2 alone instead of the pyramid it builds (tested in test_core_agg).
     extra = {"windows": windows} if any(w is not None for w in windows) else {}
     vrt_path = _build_mosaic_vrt(
         tile_paths, scratch, vrt_paths="absolute", carry_mask=group_masked, **extra
@@ -777,15 +751,15 @@ def _stream_entries(
     cog_path = os.path.join(scratch, "mosaic.tif")
     with readdir_option(_sources_readdir_mode(entries)):
         cog_convert_file(vrt_path, cog_path)
+    # checked as a COG (the file stays where it was written: a mosaic may be too large to copy on the local disk)
+    validate_cog(cog_path, blocksize=512)
 
     if to_dir is not None:
         return _publish_cog(cog_path, to_dir, prefix)
     # Read the COG back as bytes and return (a bound on a BINARY aggregate's row is judged before the read).
     if max_out is not None and os.path.getsize(cog_path) > max_out:
         raise OutputOverBudget(
-            _output_refusal(
-                os.path.getsize(cog_path), max_out, _vrt_fix(_MOSAIC_ROUTE, mixed)
-            )
+            _output_refusal(os.path.getsize(cog_path), max_out, _MOSAIC_ROUTE)
         )
     with open(cog_path, "rb") as fh:
         return fh.read()
@@ -795,15 +769,16 @@ def _publish_cog(cog_path: str, to_dir: str, prefix) -> str:
     """Copy the file at *cog_path* into *to_dir* (a Volume directory) as ``[<prefix>_]0_0_0_<w>_<h>_<id>.tif`` and return
     the path: the bytes of the mosaic are never read into Python. The name is the one ``open_tile.shape_output`` gives
     a produced tile of cell 0, plus a random id: two groups with a mosaic of one size would otherwise be written to
-    the same file, the second over the first. The copy is content-only (``copyfile``: a Volume FUSE mount refuses the
-    stat calls of ``copy2``).
+    the same file, the second over the first. The copy is whole-file and content-only (a Volume FUSE mount refuses the
+    stat calls of ``copy2``); its size is checked, and a copy that fails or ends short is removed. A streamed merge was
+    written and checked as a COG (``validate_cog``); a merge built in RAM is a plain GeoTIFF and is copied as it is.
     """
     with open_data(cog_path) as ds:
         w, h = ds.width, ds.height
     name = f"0_0_0_{w}_{h}_{uuid.uuid4().hex[:12]}.tif"
     out = os.path.join(to_dir, f"{prefix}_{name}" if prefix else name)
     os.makedirs(to_dir, exist_ok=True)
-    shutil.copyfile(cog_path, out)
+    publish_whole_file(cog_path, out)
     return out
 
 
@@ -859,16 +834,16 @@ class MosaicTooLarge(ValueError):
     aggregate whose result is bytes raises it."""
 
 
-def _merge_size_refusal(n: int, mixed: bool) -> str:
+def _merge_size_refusal(n: int) -> str:
     """The refusal of a merge that may not stream when the size of its mosaic cannot be worked out."""
     return (
         f"the size of the mosaic of these {n} tiles could not be worked out, so it cannot be held to this "
         f"compute's memory budget for one call. "
-        f"Fix: {_vrt_fix(_MOSAIC_ROUTE, mixed)}"
+        f"Fix: {_MOSAIC_ROUTE}"
     )
 
 
-def _merge_route(hdrs, ref_crs, mixed: bool, n: int, stream: bool) -> str:
+def _merge_route(hdrs, ref_crs, n: int, stream: bool) -> str:
     """How a merge of the members whose headers are *hdrs* is built: ``"stream"`` is the in-RAM merge (the name is the
     COG decision's), ``"driver"`` the streamed one through a VRT and a COG. Raises :class:`MosaicTooLarge` for a mosaic
     past what a merge can stream; with ``stream=False`` a mosaic that would need streaming raises
@@ -885,7 +860,7 @@ def _merge_route(hdrs, ref_crs, mixed: bool, n: int, stream: bool) -> str:
         )
     if union is None:
         if not stream:
-            raise ReadCapRefused(_merge_size_refusal(n, mixed))
+            raise ReadCapRefused(_merge_size_refusal(n))
         return "stream"
     budget = _merge_budget()
     how = "stream"
@@ -902,7 +877,7 @@ def _merge_route(hdrs, ref_crs, mixed: bool, n: int, stream: bool) -> str:
                 f"{_COG_DRIVER_MAX_BYTES / 2**30:.0f} GiB a merge can stream: tiles far apart (or far apart "
                 f"once in one CRS) make an extent that is almost all NoData. Fix: merge the tiles of one "
                 f"place and one CRS together (key the group by them), or retile first; to mosaic the files of "
-                f"one place, {_vrt_fix(_MOSAIC_ROUTE, mixed)}"
+                f"one place, {_MOSAIC_ROUTE}"
             )
     elif union > budget:
         how = "driver"
@@ -911,7 +886,7 @@ def _merge_route(hdrs, ref_crs, mixed: bool, n: int, stream: bool) -> str:
     if how == "driver" and not stream:
         raise ReadCapRefused(
             f"the mosaic of these {n} tiles is over this compute's memory budget "
-            f"({size_text(budget)}) for one call. Fix: {_vrt_fix(_MOSAIC_ROUTE, mixed)}"
+            f"({size_text(budget)}) for one call. Fix: {_MOSAIC_ROUTE}"
         )
     return how
 
@@ -1108,7 +1083,7 @@ class _MemberSpool:
         except (
             WindowOverReadCap
         ) as exc:  # decoded whole to apply its instructions: the merge's Fix names its route
-            raise ReadCapRefused(f"{exc}, or {_vrt_fix(_VRT_ROUTE, False)}") from None
+            raise ReadCapRefused(f"{exc}, or {_VRT_ROUTE}") from None
         e = _Entry("m", _bytes_header(data), order=_ref_order(vt))
         self._keep(e, data)
         self.entries.append(e)
@@ -1177,11 +1152,10 @@ class _MemberSpool:
             single = order[0].read_bytes()
             if to_dir is not None:
                 return self._publish(single, to_dir, prefix)
-            return _bounded(single, max_out, _vrt_fix(_MOSAIC_ROUTE, False))
+            return _bounded(single, max_out, _MOSAIC_ROUTE)
         hdrs = [e.hdr for e in order]
         ref_crs = _pick_ref_crs(hdrs)
-        mixed = _mixed_grid(hdrs, ref_crs)
-        how = _merge_route(hdrs, ref_crs, mixed, n, stream)
+        how = _merge_route(hdrs, ref_crs, n, stream)
 
         def streamed():
             return _stream_entries(
@@ -1196,7 +1170,7 @@ class _MemberSpool:
             rasters.clear()
             return streamed()
 
-        merged = _merge_in_ram(rasters, ref_crs, mixed, max_out, stream, fall_back)
+        merged = _merge_in_ram(rasters, ref_crs, max_out, stream, fall_back)
         return (
             merged
             if to_dir is None or isinstance(merged, str)
@@ -1283,7 +1257,7 @@ def merge_members(
         spool.close()
 
 
-def _merge_in_ram(rasters, ref_crs, mixed, max_out, stream, fall_back):
+def _merge_in_ram(rasters, ref_crs, max_out, stream, fall_back):
     """The in-RAM merge of *rasters* (GTiff bytes in fold order): ``rasterio.merge`` over the open members. A member
     decoded over the read cap that this path would hold whole goes to *fall_back* (the streamed merge) instead.
     """
@@ -1294,9 +1268,7 @@ def _merge_in_ram(rasters, ref_crs, mixed, max_out, stream, fall_back):
             memfiles, datasets = _open_all(rasters)
         except ReadCapRefused as exc:
             if not stream:
-                raise ReadCapRefused(
-                    f"{exc}, or {_vrt_fix(_VRT_ROUTE, mixed)}"
-                ) from exc
+                raise ReadCapRefused(f"{exc}, or {_VRT_ROUTE}") from exc
             # a member decoded over the read cap that the in-RAM path would hold whole: the streaming path copies it as
             # it is (or refuses it with its own Fix if it must be decoded whole there)
             return fall_back()
@@ -1364,7 +1336,7 @@ def _merge_in_ram(rasters, ref_crs, mixed, max_out, stream, fall_back):
                 if own_mask is not None:
                     dst.write_mask(own_mask)
             out = out_mf.read()
-        return _bounded(out, max_out, _vrt_fix(_MOSAIC_ROUTE, mixed))
+        return _bounded(out, max_out, _MOSAIC_ROUTE)
     finally:
         for mf, rds in extra:
             if rds is not None:
@@ -1450,7 +1422,7 @@ def merge_tiles(rasters: List[bytes], max_out=None, stream: bool = True) -> byte
     if not rasters:
         return None
     if len(rasters) == 1:
-        return _bounded(bytes(rasters[0]), max_out, _vrt_fix(_MOSAIC_ROUTE, False))
+        return _bounded(bytes(rasters[0]), max_out, _MOSAIC_ROUTE)
     return merge_members(rasters, max_out=max_out, stream=stream)
 
 

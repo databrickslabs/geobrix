@@ -8,9 +8,55 @@ exactly like StacClient's seam.
 
 from __future__ import annotations
 
-from typing import List, Optional, Tuple
+import time
+from typing import Callable, List, Optional, Tuple, TypeVar
 
 Bbox = Tuple[float, float, float, float]
+_T = TypeVar("_T")
+
+THROTTLE_TRIES = 5  # tries in all, so 4 waits
+THROTTLE_BACKOFF_S = 2.0  # waits 2, 4, 8, 16 s unless the server asks for longer
+THROTTLE_MAX_WAIT_S = 120.0
+_sleep = time.sleep  # a test replaces it to skip the waits
+
+
+def _throttled(exc: BaseException) -> bool:
+    """Whether a catalog read failed with HTTP 429. pystac reads over urllib, whose error carries ``code``; a
+    ``requests``-style error carries ``response.status_code``."""
+    status = getattr(exc, "code", None)
+    if status is None:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+    return status == 429
+
+
+def _retry_after(exc: BaseException) -> float:
+    """The seconds a 429 asked to wait (``Retry-After``, at most 2 minutes), or 0."""
+    headers = getattr(exc, "headers", None) or getattr(
+        getattr(exc, "response", None), "headers", None
+    )
+    try:
+        return min(THROTTLE_MAX_WAIT_S, float(headers.get("Retry-After")))
+    except (AttributeError, TypeError, ValueError):
+        return 0.0
+
+
+def _unthrottled(fn: Callable[[], _T]) -> _T:
+    """Run a catalog read, trying again with a backoff on HTTP 429 (``Retry-After`` honoured), up to
+    ``THROTTLE_TRIES`` in all. Any other error, and a 429 that does not clear, is raised.
+    """
+    for attempt in range(1, THROTTLE_TRIES + 1):
+        try:
+            return fn()
+        except Exception as exc:  # noqa: BLE001
+            if not _throttled(exc) or attempt == THROTTLE_TRIES:
+                raise
+            _sleep(
+                max(
+                    THROTTLE_BACKOFF_S * 2 ** (attempt - 1),
+                    _retry_after(exc),
+                )
+            )
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 def normalize_bbox(bbox) -> Bbox:
@@ -53,7 +99,31 @@ def expand_themes(themes: Optional[List[str]]) -> List[Tuple[str, str]]:
     return pairs
 
 
-def traverse_catalog(opener, bbox, theme_pairs, _item_loader=None):
+def release_child(children, release: Optional[str] = None):
+    """The release catalog to read: `release` by id, else the one flagged `latest`, else the newest id.
+
+    Release ids are dates, so the newest is the greatest. A catalog that flags no release `latest` must not fall back to
+    the first child: that is the oldest release.
+    """
+    children = list(children)
+    if release is not None:
+        for child in children:
+            if getattr(child, "id", None) == release:
+                return child
+        ids = sorted(str(getattr(c, "id", "")) for c in children)
+        raise ValueError(
+            f"Overture release {release!r} is not in the catalog; releases: {ids}"
+        )
+    flagged = next(
+        (c for c in children if (getattr(c, "extra_fields", None) or {}).get("latest")),
+        None,
+    )
+    if flagged is not None:
+        return flagged
+    return max(children, key=lambda c: str(getattr(c, "id", ""))) if children else None
+
+
+def traverse_catalog(opener, bbox, theme_pairs, _item_loader=None, release=None):
     """Walk a nested static STAC catalog and return one dict per intersecting GeoParquet asset.
 
     The real Overture catalog is nested: root → release child (extra_fields={"latest":True})
@@ -71,22 +141,18 @@ def traverse_catalog(opener, bbox, theme_pairs, _item_loader=None):
     aoi = normalize_bbox(bbox)
     wanted = set(theme_pairs)
     rows = []
-    catalog = opener()
+    catalog = _unthrottled(opener)
 
-    # Navigate to the latest release child.
-    children = list(catalog.get_children())
-    release_cat = next(
-        (c for c in children if (getattr(c, "extra_fields", None) or {}).get("latest")),
-        children[0] if children else None,
-    )
+    # Navigate to the release child: the one asked for, else the latest.
+    release_cat = release_child(_unthrottled(catalog.get_children), release)
     if release_cat is None:
         return rows
 
     for theme, type_ in wanted:
-        theme_cat = release_cat.get_child(theme)
+        theme_cat = _unthrottled(lambda: release_cat.get_child(theme))
         if theme_cat is None:
             continue
-        type_cat = theme_cat.get_child(type_)
+        type_cat = _unthrottled(lambda: theme_cat.get_child(type_))
         if type_cat is None:
             continue
         for link in type_cat.links:
@@ -100,8 +166,10 @@ def traverse_catalog(opener, bbox, theme_pairs, _item_loader=None):
             if not item_href:
                 continue
             try:
-                item = _item_loader(item_href)
-            except Exception:  # noqa: BLE001
+                item = _unthrottled(lambda: _item_loader(item_href))
+            except Exception as exc:  # noqa: BLE001
+                if _throttled(exc):
+                    raise  # a catalog that keeps saying 429 must not yield a short list that looks complete
                 continue
             if item.bbox is None:
                 continue
@@ -124,14 +192,8 @@ def resolve_release(opener, release: Optional[str] = None) -> str:
     """release=None -> latest release id from the catalog; an explicit string passes through."""
     if release is not None:
         return release
-    catalog = opener()
-    children = list(catalog.get_children())
-    latest = next(
-        (c for c in children if (getattr(c, "extra_fields", None) or {}).get("latest")),
-        None,
-    )
-    if latest is None and children:
-        latest = children[0]
+    catalog = _unthrottled(opener)
+    latest = release_child(_unthrottled(catalog.get_children))
     if latest is not None and getattr(latest, "id", None) is not None:
         return latest.id
     raise ValueError(

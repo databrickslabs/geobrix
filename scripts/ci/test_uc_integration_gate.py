@@ -320,6 +320,7 @@ def driver(monkeypatch):
     # No workspace call: the warehouse looks fine unless a test says otherwise.
     monkeypatch.setattr(mod, "warehouse_problem", lambda *a, **k: None)
     monkeypatch.setattr(mod, "catalog_problem", lambda *a, **k: None)
+    monkeypatch.setattr(mod, "warehouse_dbsql_version", lambda *a, **k: "2026.49")
     monkeypatch.setattr(mod.Gate, "client", lambda self: object())
     return mod
 
@@ -505,7 +506,7 @@ def test_volume_deps_stage_the_wheel_through_stage_deps_not_the_wheel_script(dri
     monkeypatch.setattr(driver, "run_cmd", fake_run)
     monkeypatch.setattr(driver.Gate, "client", lambda self: SimpleNamespace(files=SimpleNamespace(list_directory_contents=lambda d: [
         SimpleNamespace(name="geobrix-0.6.0+env6-py3-none-any.whl", file_size=10, is_directory=False),
-        SimpleNamespace(name="geobrix-0.6.0-jar-with-dependencies.jar", file_size=5, is_directory=False),
+        SimpleNamespace(name="geobrix-0.6.1-jar-with-dependencies.jar", file_size=5, is_directory=False),
         SimpleNamespace(name="x86_64", file_size=0, is_directory=True)])))
     from databricks.labs.gbx import stage
 
@@ -813,6 +814,7 @@ def test_an_against_run_of_a_part_runs_its_share_and_writes_only_the_adhoc_file(
     assert driver.main(["--profile", "p", "--scope", "full", "--against", "sch", "--warehouse-id", "w", "--run-part", "2/3"]) == 0
     ev = json.loads((tmp_path / "evidence-adhoc.json").read_text())
     assert seen == [(2, 3)] and ev["part"] == "2/3" and ev["result"] == "pass" and ev["examples"] is None
+    assert ev["dbsql_version"] == "2026.49"  # the evidence says which Databricks SQL version the warehouse ran
     assert not (tmp_path / "evidence.json").exists() and not list(tmp_path.glob("*/parts-*.json"))
     bad = {**ok, "passed": 1, "failed": 1, "failed_ids": ["x"]}
     monkeypatch.setattr(driver.Gate, "step_warehouse", lambda self, tables, known, part=(1, 1): (bad, None))
@@ -1003,14 +1005,22 @@ def test_install_into_stages_installs_and_keeps_without_a_warehouse_or_evidence(
     monkeypatch.setattr(driver, "warehouse_problem", lambda *a, **k: pytest.fail("an install looks up no warehouse"))
     seen = {}
     monkeypatch.setattr(driver.Gate, "step_wheel", lambda self: Path("w.whl"))
-    monkeypatch.setattr(driver, "wheel_info", lambda w: {"name": "w.whl", "sha256": "ab" * 32, "git_sha": "c" * 40})
+    monkeypatch.setattr(
+        driver, "wheel_info", lambda w: {"name": "geobrix-0.6.1+env6-py3-none-any.whl", "sha256": "ab" * 32, "git_sha": "c" * 40}
+    )
     monkeypatch.setattr(driver.Gate, "step_stage", lambda self, w, i: seen.setdefault("folder", self.folder) + "/w.whl")
     monkeypatch.setattr(driver.Gate, "step_install", lambda self, w: seen.update(schema=self.schema, wheel=w))
     for step in ("step_warehouse", "cleanup"):
         monkeypatch.setattr(driver.Gate, step, lambda self, *a: pytest.fail("an install runs no warehouse step and keeps everything"))
     assert driver.main(["--profile", "p", "--catalog", "c", "--volroot", "/Volumes/c/s/v", "--install-into", "demo"]) == 0
-    assert seen == {"folder": "/Volumes/c/s/v/uc-install/demo", "schema": "demo", "wheel": "/Volumes/c/s/v/uc-install/demo/w.whl"}
+    # one folder per wheel version: a new version never shares the folder a running install reads its wheel from
+    folder = "/Volumes/c/s/v/uc-install/demo/0.6.1-env6"
+    assert seen == {"folder": folder, "schema": "demo", "wheel": f"{folder}/w.whl"}
     assert not (tmp_path / "evidence.json").exists() and not (tmp_path / "evidence-adhoc.json").exists()
+
+
+def test_wheel_folder_is_the_version_and_env_tag(driver):
+    assert driver.wheel_folder("geobrix-0.6.1+env6-py3-none-any.whl") == "0.6.1-env6"
 
 
 def test_install_into_takes_no_against(driver, capsys):
@@ -1302,7 +1312,7 @@ def test_a_deferred_row_is_judged_in_the_container_with_the_runs_tables(driver, 
 
 def test_the_container_judge_finds_a_narrowed_table_and_fails_a_result_with_no_case(driver, tmp_path):
     inp, out = tmp_path / "in.json", tmp_path / "out.json"
-    inp.write_text(json.dumps({"uc_fromfile_clip": {"value": 700}, "uc_fromfile_resolution": {"value": 7}, "no_such_row": {"value": 1}}))
+    inp.write_text(json.dumps({"uc_fromfile_clip_ranges": {"value": True}, "uc_fromfile_resolution": {"value": 7}, "no_such_row": {"value": 1}}))
     base = ["--judge-uc", str(inp), "--judge-out", str(out), "--scope", "core"]
     assert driver.main(base + ["--tables", "RASTER_CONSTRUCTOR"]) == 0
     failures = json.loads(out.read_text())["failures"]

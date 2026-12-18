@@ -47,6 +47,10 @@ from databricks.labs.gbx.ds.file_gbx import materialize_decision
   `pyrx._env.capped_block_cache`, never to `rasterio.Env(GDAL_CACHEMAX=...)`: rasterio counts
   that value in BYTES and puts the old size back only for an outermost Env.
 
+- `cog_inmemory_limit(cap_bytes=None)` — **largest source `analysis.cog_write` converts in memory**: `cap // COG_INMEMORY_SHARE`
+  (4). `cap_bytes` is the writer's `materialize_decision` cap, passed down from the driver (`CogGbxWriter._cap`); without it the
+  runtime's cap (`_lru_sizing`). A larger source goes through local disk.
+
 ## Patterns the QC check flags (level: FAIL) outside `budget.py` / `file_gbx.py` / `mvs.py`
 
 The `centralized-primitives` QC check (level: **FAIL** — blocking) flags these in any

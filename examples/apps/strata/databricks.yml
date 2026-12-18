@@ -1,0 +1,157 @@
+# Databricks Asset Bundle for the Strata app.
+#
+# Deploy with gbx:app:deploy --app strata --profile <profile>. The bundle sits at the
+# app root so the app source is inside the sync root.
+
+bundle:
+  name: strata
+
+# The platform builds on compute, so only source is uploaded. The generated source
+# snippets and the functions they name are git-ignored but must travel: the build on compute cannot see the repo.
+sync:
+  include:
+    - client/src/generated/sources.json
+    - client/src/generated/functions.json
+    - client/src/generated/breadth.json
+  exclude:
+    - node_modules
+    - dist
+    - client/src/**/__tests__/**
+
+# Workspace-specific values come from a git-ignored databricks.override.yml
+# (see databricks.override.yml.example).
+include:
+  - "*.override.yml"
+
+# Two targets. dev is where the talk is rehearsed: it turns the rehearsal on (STRATA_REHEARSAL=1: capture, the /api/rehearse
+# routes, the presenter menu's rehearsal controls) and lets the app write recordings to the data volume. run is the talk
+# itself: no rehearsal, and the volume is read only.
+targets:
+  dev:
+    default: true
+    variables:
+      volume_permission: WRITE_VOLUME
+      rehearsal: "1"
+  run:
+    variables:
+      volume_permission: READ_VOLUME
+      rehearsal: "0"
+
+resources:
+  apps:
+    strata:
+      name: strata
+      description: "Strata: energy AOI screening on Databricks"
+      source_code_path: .
+      # The app's command and environment. They are here, not in an app.yaml: a bundle config replaces the whole of an
+      # app.yaml's env, so one list per bundle keeps every target complete.
+      config:
+        # Databricks Apps runs `pnpm install` and then the package.json `build` script, which writes dist/. This only starts the server.
+        command:
+          - node
+          - dist/server/index.js
+        env:
+          - name: DATABRICKS_WAREHOUSE_ID
+            value_from: sql-warehouse-id
+          - name: DATABRICKS_GENIE_SPACE_ID
+            value_from: genie-space-id
+          # The same SQL warehouse, by the name the tile route reads.
+          - name: STRATA_WAREHOUSE_ID
+            value_from: sql-warehouse-id
+          # The Lakehouse//RT warehouse the tile route can read tiles from.
+          - name: STRATA_RT_WAREHOUSE_ID
+            value_from: rt-warehouse-id
+          # The data volume. The server takes the catalog, the schema and the tiles folder (<volume>/tiles) from it.
+          # To name them directly, add STRATA_CATALOG, STRATA_SCHEMA or STRATA_TILES_DIR here.
+          - name: STRATA_DATA_VOLUME
+            value_from: data-volume
+          # The Lakebase endpoint of the postgres resource; the platform injects the rest of the connection.
+          - name: LAKEBASE_ENDPOINT
+            value_from: postgres
+          # The rehearsal (capture, the /api/rehearse routes, the presenter menu's rehearsal controls) is on only where the
+          # target sets rehearsal to "1". Playing a recording back (?recorded=<name>, the R key) needs no switch.
+          - name: STRATA_REHEARSAL
+            value: ${var.rehearsal}
+          # An optional private content file adds a step. It is served only where private_content is "1", which a git-ignored
+          # override sets on the one target that may show it; it is off here, in every target of this file.
+          - name: STRATA_PRIVATE_CONTENT
+            value: ${var.private_content}
+          # On a workspace without Lakehouse//RT: the name of a recording made where RT runs. The app then answers the RT calls (the
+          # lookup burst, the RT tiles) from it and runs every other step live. Empty runs RT live on the rt-warehouse-id resource.
+          - name: STRATA_RT_RECORDING
+            value: ${var.rt_recording}
+          # The Postgres schema of saved_aoi, annotation and the synced tables: public under a Lakebase catalog, or the schema the
+          # Lakeflow bundle's lakebase_schema names in a standard catalog.
+          - name: STRATA_LAKEBASE_SCHEMA
+            value: ${var.lakebase_schema}
+          # The Zerobus producer is the app's own service principal (DATABRICKS_CLIENT_ID and DATABRICKS_CLIENT_SECRET are
+          # set by Databricks Apps). The replay reads the newest usgs_*.jsonl of <volume>/replay; STRATA_REPLAY_FILE names
+          # one file instead, and STRATA_ZEROBUS_ENDPOINT names the endpoint when it cannot be asked of the workspace.
+      user_api_scopes:
+        - genie
+        - sql
+      resources:
+        - name: sql-warehouse-id
+          sql_warehouse:
+            id: ${var.warehouse_id}
+            permission: CAN_USE
+        # The Lakehouse//RT warehouse the tile route can read tiles from.
+        - name: rt-warehouse-id
+          sql_warehouse:
+            id: ${var.rt_warehouse_id}
+            permission: CAN_USE
+        # The volume that holds the PMTiles archives (<volume>/tiles/<tileset>.pmtiles). It also
+        # tells the server which catalog and schema to read.
+        - name: data-volume
+          uc_securable:
+            securable_type: VOLUME
+            securable_full_name: ${var.catalog}.${var.schema}.${var.volume}
+            # READ_VOLUME for the tiles and the replay file; dev also writes rehearsal recordings to <volume>/recordings.
+            permission: ${var.volume_permission}
+        # The Lakebase database the app saves AOIs to and runs PostGIS on. The platform injects the connection
+        # (PGHOST, PGDATABASE, and the endpoint as LAKEBASE_ENDPOINT).
+        - name: postgres
+          postgres:
+            branch: ${var.lakebase_branch}
+            database: ${var.lakebase_database}
+            permission: CAN_CONNECT_AND_CREATE
+        - name: genie-space-id
+          genie_space:
+            name: genie-space-id
+            space_id: ${var.genie_space_id}
+            permission: CAN_RUN
+
+variables:
+  private_content:
+    description: "1 serves the optional private content file; 0 (the default) never does. Set only by a git-ignored override, on the target that may"
+    default: "0"
+  lakebase_schema:
+    description: "The Postgres schema of the Lakebase tables: public (a Lakebase catalog) or the bundle's lakebase_schema"
+    default: public
+  rt_recording:
+    description: "A recording that answers the Lakehouse//RT calls where the workspace has no RT warehouse; none (never empty: an app takes no env var without a value) runs RT live"
+    default: none
+  rehearsal:
+    description: "1 turns the rehearsal on (the dev target); 0 leaves it off (the run target)"
+    default: "0"
+  volume_permission:
+    description: "Permission the app has on the data volume: READ_VOLUME, or WRITE_VOLUME where it records rehearsals (the dev target)"
+    default: READ_VOLUME
+  catalog:
+    description: "Unity Catalog catalog of the Strata schema"
+  schema:
+    description: "Schema that holds the Strata tables and the data volume"
+    default: strata
+  volume:
+    description: "Volume in that schema with the PMTiles archives under tiles/"
+    default: data
+  rt_warehouse_id:
+    description: "Lakehouse//RT warehouse id (injected as the rt-warehouse-id app resource)"
+  lakebase_branch:
+    description: "Lakebase branch, as projects/<project>/branches/<branch> (injected as the postgres app resource)"
+  lakebase_database:
+    description: "Lakebase database, as projects/<project>/branches/<branch>/databases/<database>"
+  warehouse_id:
+    description: "SQL warehouse id the app queries (injected as the sql-warehouse-id app resource)"
+  genie_space_id:
+    description: "Genie space id the Agent dock asks (injected as the genie-space-id app resource)"

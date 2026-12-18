@@ -188,6 +188,27 @@ def test_shim_exports_new_helpers():
 # --- in_target_domain and the transformer cache (moved from the pyvx CRS tests: they judge core.crs) ----------------
 
 
+def test_in_target_domain_reads_an_area_of_use_that_crosses_the_antimeridian():
+    """NAD83 (EPSG:4269) lists its area of use as west 167.65, east -40.73: Kansas and Alaska are inside it, Rome is not. A plain
+    west <= lon <= east test put every point outside, so the Python level answered NULL for every reprojection to NAD83.
+    """
+    import numpy as np
+    import pyproj
+
+    from databricks.labs.gbx.core.crs import in_target_domain
+
+    nad83 = pyproj.CRS.from_authority("EPSG", 4269)
+    assert nad83.area_of_use.bounds[0] > nad83.area_of_use.bounds[2]
+    assert in_target_domain(np.array([[-100.0, 40.0], [-150.0, 61.0]]), nad83) is True
+    assert (
+        in_target_domain(np.array([[175.0, 52.0]]), nad83) is True
+    )  # the Aleutians, east of the antimeridian
+    assert in_target_domain(np.array([[11.0, 42.0]]), nad83) is False
+    assert (
+        in_target_domain(np.array([[-100.0, 5.0]]), nad83) is False
+    )  # south of the area
+
+
 def test_in_target_domain_judges_every_point_against_the_area_of_use():
     import numpy as np
 
@@ -266,3 +287,17 @@ def test_crs_equal_of_two_texts_is_kept_for_the_next_call(monkeypatch):
     assert crs_mod.crs_equal(wkt, "EPSG:32632") and crs_mod.crs_equal(wkt, "EPSG:32632")
     assert len(calls) == 2  # both texts, once
     assert not crs_mod.crs_equal(wkt, "EPSG:4326")
+
+
+def test_get_operation_transformer_takes_one_operation_both_ways():
+    """For Great Britain, EPSG:27700 -> EPSG:4326 is an OSGB36 to WGS 84 operation, never the ballpark; the
+    transformer is lon/lat ordered and its inverse is that operation's inverse (a point comes back).
+    """
+    from databricks.labs.gbx.core.crs import get_operation_transformer
+
+    t = get_operation_transformer(27700, 4326, (-8.0, 50.0, 2.0, 60.0))
+    assert "OSGB36 to WGS 84" in t.description and "allpark" not in t.description
+    lon, lat = t.transform(530000.0, 180000.0)
+    assert -0.2 < lon < -0.05 and 51.4 < lat < 51.6
+    e, n = t.transform(lon, lat, direction="INVERSE")
+    assert abs(e - 530000.0) < 1e-3 and abs(n - 180000.0) < 1e-3

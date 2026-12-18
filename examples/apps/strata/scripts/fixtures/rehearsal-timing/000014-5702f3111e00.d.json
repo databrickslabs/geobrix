@@ -1,0 +1,1 @@
+{"route": "/api/rehearse/dwell", "params": {"act": "agent", "step": "agent-genie", "entered": 1765001085000, "left": 1765001230000}, "status": 200, "headers": {}, "body": "eyJhY3QiOiJhZ2VudCIsInN0ZXAiOiJhZ2VudC1nZW5pZSIsImVudGVyZWQiOjE3NjUwMDEwODUwMDAsImxlZnQiOjE3NjUwMDEyMzAwMDB9", "ms": 145000}

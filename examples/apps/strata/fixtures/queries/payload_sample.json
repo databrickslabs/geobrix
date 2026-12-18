@@ -1,0 +1,37 @@
+[
+ {
+  "gauge_id": "USGS-08403500",
+  "ingested_at": "2026-12-10T10:00:00+00:00",
+  "payload": "{\"lat\":32.49039444444445,\"lon\":-104.25272777777778,\"parameter\":\"discharge\",\"site_name\":\"CARLSBAD MAIN CANAL AT HEAD NEAR CARLSBAD, NM\",\"source_ts\":\"2026-12-11T04:30:00Z\",\"unit\":\"ft^3/s\",\"value\":0}",
+  "value": 0.0,
+  "site": "CARLSBAD MAIN CANAL AT HEAD NEAR CARLSBAD, NM"
+ },
+ {
+  "gauge_id": "USGS-08401450",
+  "ingested_at": "2026-12-10T10:01:00+00:00",
+  "payload": "{\"lat\":32.5466666666667,\"lon\":-104.378611111111,\"parameter\":\"reservoir elevation\",\"site_name\":\"BRANTLEY LAKE NEAR CARLSBAD, NM\",\"source_ts\":\"2026-12-11T05:00:00Z\",\"unit\":\"ft\",\"value\":3252.37}",
+  "value": 3252.37,
+  "site": "BRANTLEY LAKE NEAR CARLSBAD, NM"
+ },
+ {
+  "gauge_id": "USGS-08399500",
+  "ingested_at": "2026-12-10T10:02:00+00:00",
+  "payload": "{\"lat\":32.689375,\"lon\":-104.29921944444445,\"parameter\":\"discharge\",\"site_name\":\"PECOS RIVER (KAISER CHANNEL) NEAR LAKEWOOD, NM\",\"source_ts\":\"2026-12-11T04:45:00Z\",\"unit\":\"ft^3/s\",\"value\":123}",
+  "value": 123.0,
+  "site": "PECOS RIVER (KAISER CHANNEL) NEAR LAKEWOOD, NM"
+ },
+ {
+  "gauge_id": "USGS-08401500",
+  "ingested_at": "2026-12-10T10:03:00+00:00",
+  "payload": "{\"lat\":32.5431888888889,\"lon\":-104.3711,\"parameter\":\"discharge\",\"site_name\":\"PECOS RIVER BELOW BRANTLEY DAM NEAR CARLSBAD, NM\",\"source_ts\":\"2026-12-11T05:00:00Z\",\"unit\":\"ft^3/s\",\"value\":307}",
+  "value": 307.0,
+  "site": "PECOS RIVER BELOW BRANTLEY DAM NEAR CARLSBAD, NM"
+ },
+ {
+  "gauge_id": "USGS-08437710",
+  "ingested_at": "2026-12-10T10:04:00+00:00",
+  "payload": "{\"lat\":31.3668055301275,\"lon\":-103.005990815184,\"parameter\":\"discharge\",\"site_name\":\"Pecos Rv at RR 1776 nr Grandfalls, TX\",\"source_ts\":\"2026-12-11T04:45:00Z\",\"unit\":\"ft^3/s\",\"value\":0.23}",
+  "value": 0.23,
+  "site": "Pecos Rv at RR 1776 nr Grandfalls, TX"
+ }
+]

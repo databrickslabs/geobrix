@@ -1,4 +1,7 @@
 #!/bin/bash
+# Edit-safe: bash reads a script as it runs, so an edit during a run shifts what it reads next and can start the
+# launcher twice. The body is one block that bash parses whole first; it ends in exit and nothing follows it.
+{
 {  # the whole command is one block: bash parses it before it runs, so an edit during a run cannot change it
 # gbx:test:databricks - Run GeoBrix's test shards (CI's) on warm Databricks pool clusters, side by side.
 
@@ -121,5 +124,7 @@ else
     gbx_python_with_sdk || exit 1
 fi
 "${GBX_SDK_PYTHON[@]}" "$PROJECT_ROOT/examples/tests/push_and_run_tests_on_cluster.py" "${PASS_ARGS[@]}"
+exit $?
+}
 exit $?
 }

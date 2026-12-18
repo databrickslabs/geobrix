@@ -109,6 +109,11 @@
           "to": "/docs/api/vectorx-functions#st_asmvt_pyramid"
         },
         {
+          "name": "gbx_st_simplifypreservetopology",
+          "side": "geobrix",
+          "to": "/docs/api/vectorx-functions#st_simplifypreservetopology"
+        },
+        {
           "name": "gbx_st_subdivide",
           "side": "geobrix",
           "to": "/docs/api/vectorx-functions#st_subdivide"

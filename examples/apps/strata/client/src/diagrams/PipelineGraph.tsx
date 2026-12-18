@@ -117,7 +117,17 @@ export function PipelineGraph({ reveal }: DiagramProps) {
 
         <g className={at(reveal, 1, "reveal r2")}>
           <Stage x={832} y={TOP} w={184} h={H} color={COL.gold} title="Registry, gold" sub={`${gold} registries · parts`} target="stage-gold">
-            {row(844, 84, [...names("gold", 2), "complex_parts", "lod_*", "rasters (FILE)"], COL.gold)}
+            {row(844, 84, [...names("gold", 2), "complex_parts"], COL.gold)}
+            <g className="node" data-target="stage-lod">
+              <rect x="840" y="127" width="168" height="50" rx="9" fill="#0f1e24" fillOpacity=".55" stroke={COL.gold} strokeOpacity=".55" />
+              <text data-keep="1" x="850" y="146" fontSize="13.5" fill="#dbe3e6" fontFamily={MONO}>
+                <tspan fill={COL.gold}>· </tspan>lod_*
+              </text>
+              <text x="850" y="168" fontSize="13.5" fill="#a7b6ba">
+                four bands of zoom
+              </text>
+            </g>
+            {row(844, 198, ["rasters (FILE)"], COL.gold)}
             {foot(844, ["gbx_st_subdivide,", "gbx_file_write"], true)}
           </Stage>
           <Stage x={1036} y={TOP} w={188} h={H} color={COL.tiles} title="Tiles" sub="PMTiles and tile tables" target="stage-tiles">

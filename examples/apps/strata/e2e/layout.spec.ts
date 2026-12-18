@@ -14,6 +14,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 /** What the audit lets through, and why. Keep it short: a new entry is a decision that something is meant to look like this. */
 const ALLOWED: Allow[] = [
   { kind: "overlap", a: ".map-layer", why: "the map is under every card of a map step: the cards are drawn over it on purpose" },
+  { kind: "overlap", a: ".genie-pill", b: ".genie-pill-actions", why: "the Clear button (and Reset map) sit on the right end of the Genie pill, which leaves room for them" },
   { kind: "overlap", a: ".genie-pill", b: ".genie-pill-ideas", why: "the ideas button sits on the right end of the Genie pill, which leaves room for it" },
   { kind: "overlap", a: ".stage-panel.over-map", own: true, why: "a panel over the map is a scrim over the whole stage: the cards and docks are drawn over it" },
   { kind: "overflow", a: ".lg-list", why: "the legend lists every layer of a step and scrolls inside its own height when there are more than fit" },
@@ -122,6 +123,60 @@ for (const viewport of VIEWPORTS) {
         found.note(`${s.id} layers added`, await audit(page, { scope: ".app", allow: ALLOWED }));
       }
       expect(found.lines(`map-${theme}-${viewport.width}`), "layout findings with the dock open and layers added").toEqual([]);
+      expect(w.errors).toEqual([]);
+    });
+  }
+}
+
+// The Genie Agent after a question: the open dock with its answer (the header's Clear and Reset map), and on another map the pill answering, with its seconds, and with an answer ready.
+for (const viewport of VIEWPORTS) {
+  for (const theme of THEMES) {
+    test(`no overlap or cut-off with an answer in the dock and the pill answering and ready on another map: ${theme} theme at ${viewport.width}x${viewport.height}`, async ({ page }) => {
+      const w = watch(page);
+      await page.setViewportSize(viewport);
+      await page.clock.install();
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((r) => (release = r));
+      await page.route("**/api/genie/default/messages", async (route) => {
+        await gate;
+        await route.continue().catch(() => undefined);
+      });
+      await openApp(page, { theme, hash: hashOf("agent-genie"), query: "e2e=1", stepByStep: false });
+      const found = collector();
+      await page.locator('button[data-question="q12"]').click();
+      await expect(page.locator(".agent")).toHaveAttribute("data-state", "asking");
+      found.note("agent step, asking", await audit(page, { scope: ".app", allow: ALLOWED }));
+      for (const other of ["ras-change", "eng-tiles"]) {
+        await page.evaluate((h) => (window.location.hash = h), hashOf(other));
+        await expect(page.locator(".app")).toHaveAttribute("data-step", other);
+        await ready(page);
+        await expect(page.locator(".genie-pill")).toHaveAttribute("data-pill", "asking");
+        await page.clock.fastForward(75_000);
+        await expect(page.locator(".genie-pill")).toHaveText(/^Genie is answering · \d+ min( \d+ s)?$/);
+        found.note(`${other} pill answering`, await audit(page, { scope: ".app", allow: ALLOWED }));
+        if (other === "ras-change") await page.screenshot({ path: path.resolve(here, `../test-results/pill-answering-${theme}-${viewport.width}.png`) });
+      }
+      release();
+      for (const other of ["eng-tiles", "ras-change"]) {
+        await page.evaluate((h) => (window.location.hash = h), hashOf(other));
+        await expect(page.locator(".app")).toHaveAttribute("data-step", other);
+        await ready(page);
+        await expect(page.locator(".genie-pill")).toHaveAttribute("data-pill", "ready");
+        found.note(`${other} pill ready`, await audit(page, { scope: ".app", allow: ALLOWED }));
+        if (other === "ras-change") await page.screenshot({ path: path.resolve(here, `../test-results/pill-ready-${theme}-${viewport.width}.png`) });
+      }
+      await page.evaluate((h) => (window.location.hash = h), hashOf("agent-genie"));
+      await expect(page.locator(".app")).toHaveAttribute("data-step", "agent-genie");
+      await ready(page);
+      await expect(page.locator(".agent-table tbody tr")).toHaveCount(10);
+      await page.waitForTimeout(1500);
+      found.note("agent step, answered", await audit(page, { scope: ".app", allow: ALLOWED }));
+      // minimized on the Agent step: the pill with Reset map and Clear
+      await page.getByRole("button", { name: "Minimize the Genie Agent" }).click();
+      await expect(page.locator(".genie-dock")).toHaveAttribute("data-state", "min");
+      await page.waitForTimeout(400);
+      found.note("agent step, minimized", await audit(page, { scope: ".app", allow: ALLOWED }));
+      expect(found.lines(`pill-${theme}-${viewport.width}`), "layout findings with an answer and the pill states").toEqual([]);
       expect(w.errors).toEqual([]);
     });
   }

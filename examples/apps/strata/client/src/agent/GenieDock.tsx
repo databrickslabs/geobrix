@@ -7,11 +7,32 @@ import type { Bounds } from "../map/answerPlaces";
 import type { askGenie } from "../queries/genie";
 import type { OnMap } from "./answerOnMap";
 import { clampRect, dockPlace, fromPlace, nudge, toPlace } from "./dockPlace";
-import { dockSlot, dockWidth, openWant, PILL, type Box, type Slot } from "./dockSlot";
-import { GenieConversation } from "./GenieConversation";
-import { genieDock, isOpen } from "./genieDockStore";
+import { dockSlot, dockWidth, openWant, PILL, PILL_STATE, type Box, type Slot } from "./dockSlot";
+import { GenieConversation, useWaited } from "./GenieConversation";
+import { drawsOn, genieDock, isOpen, type DockState } from "./genieDockStore";
 import { prefetchRecommends } from "./recommends";
 import { RESET_TIP } from "../map/mapReset";
+import { fmtElapsed } from "../panels/format";
+
+/** What the Clear button says it does, in the style of the Reset map tip: it empties the conversation in view, and the earlier questions stay. */
+export const CLEAR_TIP = "Clear\nEmpties the question and the answer, and resets the Agent map to how it opens. The earlier questions stay";
+
+/** What the pill says of the question while one is out or answered elsewhere: null where it asks as usual. `away`: the step in view does not draw the answer, so a click goes back to the Agent step. */
+export interface PillState {
+  kind: "asking" | "ready" | "failed";
+  text: string;
+  tip: string;
+  away: boolean;
+}
+export function pillState(s: Pick<DockState, "phase" | "shownOn">, stepId: string, waited: number): PillState | null {
+  const away = !drawsOn(s, stepId);
+  const go = away ? "Back to the Agent step, where the question and the answer are" : "Opens the dock, where the question and the answer are";
+  if (s.phase === "asking") return { kind: "asking", text: `Genie is answering · ${fmtElapsed(waited)}`, tip: `Genie is answering\n${go}`, away };
+  if (!away) return null;
+  if (s.phase === "done") return { kind: "ready", text: "Answer ready · back to Agent", tip: `Answer ready\n${go}`, away };
+  if (s.phase === "error") return { kind: "failed", text: "Genie could not answer · back to Agent", tip: `Genie could not answer\n${go}`, away };
+  return null;
+}
 
 /** What the dock keeps clear of: the caption and cards of a map step, the column of a panel over the map, the legend's parts, and the map's switch. */
 export const OBSTACLES = ".stage-map > :not(h1), .stage-panel.over-map .panel-head, .stage-panel.over-map .panel-body, .map-legend > *, .map-controls > *";
@@ -35,6 +56,8 @@ export interface GenieDockProps {
   /** The figures the step's card shows. */
   answers?: readonly string[];
   ask?: typeof askGenie;
+  /** Goes to the Agent step: what the pill does on a map that does not draw the answer. */
+  onGoAgent?: () => void;
 }
 
 function boxesIn(host: HTMLElement, own: HTMLElement): Box[] {
@@ -48,9 +71,18 @@ function boxesIn(host: HTMLElement, own: HTMLElement): Box[] {
     .filter((b) => b.right > b.left && b.bottom > b.top);
 }
 
-export function GenieDock({ stepId, request, title, visible, onMap = null, outside = 0, onFly, viewBounds, layers, defaultLayers, answers, ask }: GenieDockProps) {
+export function GenieDock({ stepId, request, title, visible, onMap = null, outside = 0, onFly, viewBounds, layers, defaultLayers, answers, ask, onGoAgent }: GenieDockProps) {
   const s = useSyncExternalStore(genieDock.subscribe, genieDock.get);
   const open = isOpen(s, stepId, request);
+  // The seconds a question has waited, counted here too: the pill on another step counts them while the conversation is not drawn.
+  const waited = useWaited(s.phase === "asking" ? s.askedAt : null);
+  const state = pillState(s, stepId, waited);
+  // A conversation to clear: a question out, an answer, or words in the box.
+  const clearable = s.phase !== "idle" || s.draft !== null;
+  // An answer is on the map now (a focus or a layer of its own): the header and the pill say so, and a click on either resets the map.
+  const answerOn = !!onMap && onMap.kind !== "table";
+  // The pill is wider where it holds words of its own or buttons beside them.
+  const roomy = !!state || clearable || answerOn;
   // Where the presenter has moved the open dock (a fraction of the stage), if they have: the pill is always in its default slot.
   const place = useSyncExternalStore(dockPlace.subscribe, dockPlace.get);
   const root = useRef<HTMLElement>(null);
@@ -74,7 +106,7 @@ export function GenieDock({ stepId, request, title, visible, onMap = null, outsi
       const height = Math.min(el.getBoundingClientRect().height || want.height, want.height);
       const at = clampRect({ ...fromPlace(place, stage), width, height }, stage);
       next = { left: at.left, top: at.top, width, bottom: 0, height: want.height };
-    } else next = dockSlot(stage, open ? openWant(stage) : PILL, boxesIn(host, el));
+    } else next = dockSlot(stage, open ? openWant(stage) : roomy ? PILL_STATE : PILL, boxesIn(host, el));
     setSlot((prev) => (prev && prev.left === next.left && prev.width === next.width && prev.bottom === next.bottom && prev.height === next.height && prev.top === next.top ? prev : next));
   };
   const measureRef = useRef(measure);
@@ -187,12 +219,15 @@ export function GenieDock({ stepId, request, title, visible, onMap = null, outsi
     if (to === null) dockPlace.reset();
     else dockPlace.set(toPlace(to, at.stage));
   };
-  // An answer is on the map now (a focus or a layer of its own): the header and the pill say so, and a click on either resets the map.
-  const answerOn = !!onMap && onMap.kind !== "table";
   // An action, not a status: it takes the answer off the map. The pill has little room, so its label is the shorter.
   const resetChip = (cls: string, label: string) => (
     <button type="button" className={`chip genie-answer-chip ${cls}`} data-answer-chip="1" aria-label={`${label}: clear the answer from the map and go back to this step's view`} data-tip={RESET_TIP} onClick={() => genieDock.resetMap()}>
       <span aria-hidden="true">↺</span> {label}
+    </button>
+  );
+  const clearButton = (cls: string) => (
+    <button type="button" className={`chip genie-clear ${cls}`} data-clear="1" aria-label="Clear: empty the question and the answer, and reset the map" data-tip={CLEAR_TIP} onClick={() => genieDock.clear()}>
+      Clear
     </button>
   );
   if (!visible) return null;
@@ -214,7 +249,8 @@ export function GenieDock({ stepId, request, title, visible, onMap = null, outsi
               <p className="genie-name">Genie Agent</p>
               <p className="genie-sub">{title}</p>
             </div>
-            {answerOn && resetChip("genie-head-chip", "Clear map answer")}
+            {answerOn && resetChip("genie-head-chip", "Reset map")}
+            {clearable && clearButton("genie-head-clear")}
             <button type="button" className="btn-icon genie-min" aria-label="Minimize the Genie Agent" data-tip={"Minimize\nThe question and the answer stay"} onClick={minimize}>
               &ndash;
             </button>
@@ -227,17 +263,38 @@ export function GenieDock({ stepId, request, title, visible, onMap = null, outsi
           </div>
         </>
       ) : (
-        <button ref={pill} type="button" className="genie-pill" aria-keyshortcuts="/" data-tip={"Ask the Genie Agent\nPress / to type a question"} onClick={() => genieDock.focusAsk(request)}>
+        <button
+          ref={pill}
+          type="button"
+          className="genie-pill"
+          data-pill={state?.kind}
+          aria-keyshortcuts={state ? undefined : "/"}
+          data-tip={state ? state.tip : "Ask the Genie Agent\nPress / to type a question"}
+          onClick={() => (state?.away && onGoAgent ? onGoAgent() : genieDock.focusAsk(request))}
+        >
           <span className="genie-icon" aria-hidden="true" />
           <span className="genie-pill-text">
-            Ask <strong>Genie Agent</strong> about this map…
+            {state ? (
+              state.text
+            ) : (
+              <>
+                Ask <strong>Genie Agent</strong> about this map…
+              </>
+            )}
           </span>
-          <kbd className="genie-key" aria-hidden="true">
-            /
-          </kbd>
+          {!state && (
+            <kbd className="genie-key" aria-hidden="true">
+              /
+            </kbd>
+          )}
         </button>
       )}
-      {!open && answerOn && resetChip("genie-pill-chip", "Clear answer")}
+      {!open && (clearable || (answerOn && !state)) && (
+        <span className="genie-pill-actions">
+          {answerOn && !state && resetChip("genie-pill-chip", "Reset map")}
+          {clearable && clearButton("genie-pill-clear")}
+        </span>
+      )}
       {!open && (
         <button type="button" className="genie-pill-ideas" aria-label="Suggestions for this map" data-tip={"Suggestions\nQuestions this map is about"} onClick={() => genieDock.openIdeas(request, "suggest")}>
           <span aria-hidden="true">✦</span>

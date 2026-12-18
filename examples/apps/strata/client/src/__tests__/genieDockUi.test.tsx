@@ -177,16 +177,16 @@ describe("the chip that clears the map's answer", () => {
   // The accessible name starts with the visible words (an accessible name must hold the label that is seen).
   const said = "clear the answer from the map and go back to this step's view";
 
-  test("is an action in the pill and the header: a ↺ and Clear answer on the pill, Clear map answer in the header, one aria-label, the Reset map tooltip", async () => {
+  test("is an action in the pill and the header: a ↺ and Reset map on the pill and in the header, one aria-label, the Reset map tooltip", async () => {
     mount(<GenieDock stepId="reg-zoom" request={3} title="T" visible onMap={on} />);
     const pillChip = container.querySelector<HTMLButtonElement>(".genie-pill-chip")!;
-    expect(pillChip.textContent).toBe("↺ Clear answer");
-    expect(pillChip.getAttribute("aria-label")).toBe(`Clear answer: ${said}`);
+    expect(pillChip.textContent).toBe("↺ Reset map");
+    expect(pillChip.getAttribute("aria-label")).toBe(`Reset map: ${said}`);
     expect(pillChip.getAttribute("data-tip")).toBe("Reset map\nClear the answer from the map and go back to this step's view");
     await click(container.querySelector("button.genie-pill"));
     const head = container.querySelector<HTMLButtonElement>(".genie-head-chip")!;
-    expect(head.textContent).toBe("↺ Clear map answer");
-    expect(head.getAttribute("aria-label")).toBe(`Clear map answer: ${said}`);
+    expect(head.textContent).toBe("↺ Reset map");
+    expect(head.getAttribute("aria-label")).toBe(`Reset map: ${said}`);
     expect(head.getAttribute("data-tip")).toBe(pillChip.getAttribute("data-tip"));
     expect(container.textContent).not.toContain("answer on map");
   });

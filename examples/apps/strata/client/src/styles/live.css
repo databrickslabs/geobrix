@@ -196,8 +196,14 @@
 .genie-answer-chip:hover { background: color-mix(in srgb, var(--accent-text) 12%, transparent); }
 .genie-answer-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .genie-head-chip { margin-right: var(--space-2); }
-.genie-pill-chip { position: absolute; right: 44px; top: 50%; transform: translateY(-50%); }
+.genie-pill-actions { position: absolute; right: 44px; top: 50%; transform: translateY(-50%); display: flex; align-items: center; gap: var(--space-2); }
+.genie-dock[data-state="min"]:has(.genie-pill-clear) .genie-pill { padding-right: 118px; }
 .genie-dock[data-state="min"]:has(.genie-pill-chip) .genie-pill { padding-right: 150px; }
+.genie-dock[data-state="min"]:has(.genie-pill-chip):has(.genie-pill-clear) .genie-pill { padding-right: 232px; }
+.genie-clear { flex: none; cursor: pointer; font-size: var(--fs-1); color: var(--text-muted); border-color: var(--border-strong); background: transparent; }
+.genie-clear:hover { color: var(--text); border-color: var(--text-muted); }
+.genie-clear:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.genie-head-clear { margin-right: var(--space-2); }
 
 /* The dock's ideas when the map is not the step's own: the cue over the list, and the mark on ideas asked for an earlier map. */
 .agent-map-changed, .agent-fresh-stale { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; }

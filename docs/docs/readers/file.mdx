@@ -207,15 +207,15 @@ raises `ValueError` with an upgrade message — use
 
 A notebook or job reads a window of a raster in a FILE column with `gbx_rst_fromfile`. A SQL warehouse cannot read FILE contents.
 
-:::warning FILE contents in a UC function
-On Databricks SQL 2026.49 and later, the UC function `gbx_rst_fromfile` fails for a FILE column, managed or external, with `FILE_ACCESS_IN_CATALOG_OBJECT`. Read the window in a notebook or a job. For a warehouse, save the answer as a table in a notebook or job, and query the table. See [Limitations](../limitations#file-contents-in-unity-catalog-functions).
+:::warning gbx_rst_fromfile has no UC function
+A UC function cannot read the contents of a FILE. Read the window in a notebook or a job. For a warehouse or a Genie Agent, save the answer as a table in a notebook or job, and query the table. See [Limitations](../limitations#file-contents-in-unity-catalog-functions).
 :::
 
 1. Write COGs with [`cog_gbx`](../writers/cog). Land them with [`gbx_file_write`](../common-functions), using `file_mode="external"` and `file_col="file"`. See [Prepare a table of raster files](../api/uc-functions#prepare-a-table-of-raster-files).
 2. Select the rows. Join the table to the polygons that you want to cut.
 3. Call `gbx_rst_fromfile` on the FILE column, with a `geom` or a `resolution`.
 
-The table then holds a FILE EXTERNAL column that points at each COG. The query assumes that `rasters` has a `footprint` GEOMETRY column, and that `aois` has a `geom` column. The statement names the UC functions in `main.geobrix` (see [Unity Catalog functions](../api/uc-functions)). Drop the `main.geobrix.` qualifier and run it in a notebook or job.
+The table then holds a FILE EXTERNAL column that points at each COG. The query assumes that `rasters` has a `footprint` GEOMETRY column, and that `aois` has a `geom` column. Run the statement in a notebook or job after `register(spark)`.
 
 <CodeFromTest code={ucExamples} language="sql" functionName="UC_FILE_COLUMN_WINDOW_SQL" source="docs/tests/python/api/uc_functions_examples.py" testFile="docs/tests/python/api/test_uc_functions_examples.py" />
 
@@ -230,7 +230,7 @@ SELECT gbx_rst_fromfile(r.file, 'GTiff', a.geom, 'EPSG:4326', 80.0) AS tile
 FROM rasters r JOIN aois a ON st_intersects(r.footprint, a.geom)
 ```
 
-It reads only the blocks the geometry needs, at the coarsest overview at least that fine. See [Raster in Genie and SQL warehouses](../api/raster-in-genie#fromfile) for the 64 MiB window limit and for asking a Genie Agent about these tables.
+It reads only the blocks the geometry needs, at the coarsest overview at least that fine. See [Raster in Genie and SQL warehouses](../api/raster-in-genie#fromfile) for the window limit and for asking a Genie Agent about these tables.
 
 ## Next steps
 

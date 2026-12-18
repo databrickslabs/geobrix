@@ -106,17 +106,18 @@ def test_install_creates_private_routines_before_the_function(monkeypatch):
 
 
 def test_a_private_shared_by_two_functions_is_created_once(monkeypatch):
-    # a private gbx_rst_fromfile calls, listed on a second SQL row too: still one CREATE in the install
+    # a private listed on two SQL rows: still one CREATE in the install
     raw = copy.deepcopy(RAW)
-    shared = "gbx__fromfile_plan"
-    row = next(r for r in raw["functions"] if r["sql_name"] == FIXTURE_FN)
-    row["levels"]["L4"]["private"] = [shared]
+    for name in (FIXTURE_FN, "gbx_rst_width"):
+        row = next(r for r in raw["functions"] if r["sql_name"] == name)
+        row["levels"]["L4"]["sql"] = "1"
+        row["levels"]["L4"]["private"] = [FIXTURE_PRIVATE]
     both = manifest.parse(raw)
     monkeypatch.setattr(manifest, "load", lambda: both)
     stmts = uc.install(
-        "cat", "sch", VOL, dry_run=True, only=[FIXTURE_FN, "gbx_rst_fromfile"]
+        "cat", "sch", VOL, dry_run=True, only=[FIXTURE_FN, "gbx_rst_width"]
     )
-    assert sum(f"FUNCTION `cat`.`sch`.{shared}(" in s for s in stmts) == 1
+    assert sum(f"FUNCTION `cat`.`sch`.{FIXTURE_PRIVATE}(" in s for s in stmts) == 1
 
 
 def test_private_honours_volume_deps_like_a_tvf_private(monkeypatch):
@@ -139,13 +140,3 @@ def test_a_private_is_not_a_public_function(monkeypatch):
     assert FIXTURE_PRIVATE not in uc._l4_names(None)
     with pytest.raises(ValueError, match="no UC function"):
         uc._l4_names([FIXTURE_PRIVATE])
-
-
-def test_install_dry_run_creates_private_before_function():
-    stmts = uc.install("cat", "sch", VOL, dry_run=True, only=["gbx_rst_fromfile"])
-    text = "\n".join(stmts)
-    i_plan = text.index("FUNCTION `cat`.`sch`.gbx__fromfile_plan")
-    i_read = text.index("FUNCTION `cat`.`sch`.gbx__fromfile_read")
-    i_fn = text.index("FUNCTION `cat`.`sch`.gbx_rst_fromfile(")
-    assert i_plan < i_fn and i_read < i_fn
-    assert text.count("gbx__fromfile_plan(") >= 2  # created once, called in the body

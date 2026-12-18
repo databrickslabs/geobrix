@@ -193,7 +193,7 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 ### A file that cannot be read {#raster-fromfile-window}
 
 - **`gbx_rst_fromfile` gives NULL only for a file it cannot read.**
-  - A missing path, a file that is no raster and a block GDAL cannot read give NULL, at the Python level and on Unity Catalog.
+  - A missing path, a file that is no raster and a block GDAL cannot read give NULL.
   - Before, any other failure gave NULL too, so a defect looked like a raster with nothing in it.
   - Now such a failure raises, with its own message.
 - **A read of a file on a Volume no longer stats about fifty sidecar names on each call.**
@@ -203,10 +203,9 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 - **A window read in strips reads each source block once.**
   - A window written bigger than GDAL's 4 MiB block cache share was read through that cache. So a source whose blocks are 512 pixels high, such as a four-band NAIP mosaic, decoded each block again for each strip. A window of 2,600 by 2,400 pixels read 8 times its bytes and took three times the cpu.
   - The read now asks for the cache it needs. That is four rows of the source's blocks across the window. It is at most 128 MiB and at most a quarter of what the task may hold. The window, the tile and the pixels are the same.
-  - It applies to every function that writes a window or a clip bigger than the share. These are `gbx_rst_fromfile` with a `geom` or a `resolution` (session and Unity Catalog). They also include `gbx_rst_clip` and its grouped form (`rst_clip_grouped`), and the tessellation functions (`gbx_rst_h3_tessellate`, `gbx_rst_quadbin_tessellate`, `gbx_rst_bng_tessellate`, `gbx_rst_custom_tessellate`). Any function that reads a virtual tile cut to a polygon applies too.
+  - It applies to every function that writes a window or a clip bigger than the share. These are `gbx_rst_fromfile` with a `geom` or a `resolution`. They also include `gbx_rst_clip` and its grouped form (`rst_clip_grouped`), and the tessellation functions (`gbx_rst_h3_tessellate`, `gbx_rst_quadbin_tessellate`, `gbx_rst_bng_tessellate`, `gbx_rst_custom_tessellate`). Any function that reads a virtual tile cut to a polygon applies too.
 - **A raster that cannot place a window gives an error tile with a `Fix:`.**
   - That is a raster with no geotransform, or with no CRS when the `geom` has one.
-  - On Unity Catalog, which has no error tile, the call raises the same reason.
   - Before, the Python level gave NULL.
 - **`gbx_rst_fromfile` reads a `/Volumes` file again when the Volume fails the read for a while.**
   - An I/O error, a timeout, or a miss of a file that is there is tried again. The retries run up to 8 times and about 14 seconds in all.
@@ -256,11 +255,11 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 
 ## Unity Catalog {#unity-catalog}
 
-- **[The Unity Catalog function `gbx_rst_fromfile` fails for a FILE column on Databricks SQL 2026.49 and later.](../../limitations.mdx#file-contents-in-unity-catalog-functions)** The call raises `FILE_ACCESS_IN_CATALOG_OBJECT`, for a managed and an external FILE.
+- **[`gbx_rst_fromfile` has no Unity Catalog function.](./breaking.mdx#unity-catalog)** Databricks SQL 2026.49 and later refuse a catalog object that reads the contents of a FILE.
   - Read the file in a notebook or a job, with the session function.
   - A warehouse, a dashboard or a Genie Agent queries tables that a notebook or job prepared.
-  - The 0.6.0 note that `gbx_rst_fromfile` reads windows in SQL warehouses and Unity Catalog holds only for warehouses before 2026.49.
-- **`gbx.uc.genie_surface` refuses a FILE column,** before it creates any function, with a `Fix:`. The seven functions call `gbx_rst_fromfile`, so they fail for a FILE on Databricks SQL 2026.49 and later.
+  - The 0.6.0 note that `gbx_rst_fromfile` reads windows in SQL warehouses and Unity Catalog no longer holds.
+- **`gbx.uc.genie_surface` refuses a FILE column,** before it creates any function, with a `Fix:`. A UC function cannot read a FILE on Databricks SQL 2026.49 and later.
 
 ## Grid functions {#grid}
 

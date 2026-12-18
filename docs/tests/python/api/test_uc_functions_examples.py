@@ -496,7 +496,7 @@ def test_the_routes_table_lists_each_session_function_with_a_stub_text():
     region = text.split("BEGIN GENERATED uc-routes", 1)[1].split("END GENERATED uc-routes", 1)[0]
     listed = set(re.findall(r"^\| `(gbx_\w+)` \|", region, re.M))
     stubs = {n for n, f in manifest.load().functions.items() if f.stub}
-    assert listed == stubs and len(stubs) == 29  # gbx_rst_fromfile has a UC function, not a stub
+    assert listed == stubs and len(stubs) == 30  # gbx_rst_fromfile reads a FILE, which no UC function may: it is a stub
     assert not stubs & _uc_names()
 
 
@@ -504,9 +504,9 @@ _WINDOW_SQL = [ex.UC_FROMFILE_WINDOW_SQL, ex.UC_FILE_COLUMN_WINDOW_SQL]
 
 
 def _calls(sql):
-    """(name, args) of every main.geobrix call in ``sql``, nested calls included."""
+    """(name, args) of every gbx_ call in ``sql``, nested calls included."""
     out = []
-    for m in re.finditer(r"main\.geobrix\.(gbx_\w+)\(", sql):
+    for m in re.finditer(r"\b(gbx_\w+)\(", sql):
         depth, i = 1, m.end()
         while depth:
             depth += {"(": 1, ")": -1}.get(sql[i], 0)
@@ -522,7 +522,9 @@ def test_the_window_reads_pass_the_file_and_geometry_columns_directly(sql):
     assert set(calls) == {"gbx_rst_avg", "gbx_rst_fromfile"}
     for name, args in calls.items():
         fn = man.functions[name]
-        assert name in _uc_names() and fn.min_args <= len(args) <= len(fn.params)
+        assert fn.min_args <= len(args) <= len(fn.params)
+    # a session reads the FILE: gbx_rst_fromfile has no UC function, and the statement names no UC schema
+    assert "gbx_rst_fromfile" not in _uc_names() and "main.geobrix" not in sql
     assert [a.strip() for a in calls["gbx_rst_fromfile"]] == ["r.file", "'GTiff'", "a.geom", "NULL", "20.0"]
     assert "CAST(" not in sql  # a FILE EXTERNAL column refuses CAST(... AS FILE)
 
@@ -682,25 +684,3 @@ def test_the_on_the_fly_read_runs_in_a_session(spark):
         with rasterio.open(r["path"]) as ds:
             want = [ds.read(b, masked=True).mean() for b in range(1, ds.count + 1)]
         assert r["band_means"] is not None and np.allclose(r["band_means"], [float(w) for w in want], rtol=1e-6)
-
-
-@pytest.mark.filterwarnings("ignore::rasterio.errors.NotGeoreferencedWarning")  # the file that cannot place a window is the point
-def test_screening_keeps_a_file_that_cannot_place_a_window_out_of_the_uc_call(spark, tmp_path):
-    import rasterio
-    from shapely.geometry import box
-
-    from databricks.labs.gbx import manager as gbx_manager
-
-    from ._fixtures import single_band_path
-
-    gbx_manager.register_family(spark, ("gbx_rst_",), level="L3")
-    good_path = str(single_band_path())
-    with rasterio.open(good_path) as d:
-        window = box(*d.bounds).buffer(-200).wkt  # inside the raster, in its own CRS
-        crs = str(d.crs)
-    bad = tmp_path / "no_geotransform.tif"
-    with rasterio.open(bad, "w", driver="GTiff", height=50, width=50, count=1, dtype="uint8") as d:
-        d.write(rasterio.open(good_path).read(1)[:50, :50].astype("uint8"), 1)
-    keep, quarantined = ex.screen_files(spark, [good_path, str(bad)], window, crs)
-    assert keep == [good_path]
-    assert list(quarantined) == [str(bad)] and "no geotransform" in quarantined[str(bad)] and "Fix:" in quarantined[str(bad)]

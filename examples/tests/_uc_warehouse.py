@@ -162,7 +162,7 @@ def catalog_problem(w, catalog: str, config: Optional[Path] = None, profile: str
 
 
 # The first Databricks SQL version that refuses a Unity Catalog function or view that reads the contents of an
-# external FILE (FILE_ACCESS_IN_CATALOG_OBJECT). The UC rows of gbx_rst_fromfile judge that refusal.
+# external FILE (FILE_ACCESS_IN_CATALOG_OBJECT). gbx_rst_fromfile has no UC function for that reason.
 FILE_CAST_REFUSED_FROM = "2026.49"
 
 

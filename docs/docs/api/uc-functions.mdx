@@ -68,12 +68,12 @@ The sandbox installs the packages from PyPI. When it cannot reach PyPI, the crea
 
 A table with a FILE column catalogs raster files for session code. The table holds one row for each tiled GeoTIFF, such as a COG, in a Volume folder. Each row holds a FILE reference to the file and the header columns of the file.
 
-:::warning A UC function cannot read FILE contents
-On Databricks SQL 2026.49 and later, the UC function `gbx_rst_fromfile` fails for a FILE column, managed or external. The call raises `FILE_ACCESS_IN_CATALOG_OBJECT`, because the windowed read is refused in a catalog object. `CREATE FUNCTION` still succeeds, so the failure shows at the first call.
+:::warning gbx_rst_fromfile has no UC function
+Databricks SQL 2026.49 and later refuse a catalog object that reads the contents of a FILE. `gbx_rst_fromfile` therefore has no Unity Catalog function.
 
 Read the pixels in a notebook or a job, where the session function `gbx_rst_fromfile` runs.
 
-For a SQL warehouse, a dashboard or a Genie Agent, compute the answer in a notebook or job. Save it as a table, and query the table. See [Limitations](../limitations#file-contents-in-unity-catalog-functions).
+For a SQL warehouse, a dashboard or a Genie Agent, prepare the answer in a notebook or job. Save it as a table, and query the table. See [Limitations](../limitations#file-contents-in-unity-catalog-functions).
 :::
 
 :::tip Write the table once
@@ -115,11 +115,11 @@ The recommended form also reads each header once and keeps the header columns. A
 
 #### From a notebook or job
 
-A query on the `rasters` table starts at `gbx_rst_fromfile` on `r.file`. The join on `footprint` picks the files before any pixel is read.
+A query on the `rasters` table starts at `gbx_rst_fromfile` on `r.file`. The join on `footprint` picks the files before any pixel is read. Run it after `register(spark)`.
 
 <CodeFromTest code={ucExamples} language="sql" functionName="UC_FROMFILE_WINDOW_SQL" source="docs/tests/python/api/uc_functions_examples.py" testFile="docs/tests/python/api/test_uc_functions_examples.py" />
 
-The statement names the UC functions, and they fail on Databricks SQL 2026.49 and later. Drop the `main.geobrix.` qualifier and run the statement in a notebook or job after `register(spark)`. The session function reads only the blocks of the window.
+The session function reads only the blocks of the window.
 
 See [Read a window of a raster file](#read-a-window-of-a-raster-file) for the arguments and the 64 MiB window limit.
 
@@ -253,7 +253,7 @@ The raster functions take the arguments of their session functions and give the 
 **The GDAL functions run the session's GDAL call.** These are the terrain functions, the spectral indices, `gbx_rst_index`, `gbx_rst_threshold`, `gbx_rst_mapalgebra`, the warp and resample functions, `gbx_rst_fillnodata`, `gbx_rst_viewshed`, `gbx_rst_color_relief`, `gbx_rst_summary`, `gbx_rst_contour` and `gbx_rst_polygonize`. Each gives the tile, lines or JSON its session function gives. These rules apply on top:
 
 - The input and the result of one call together must fit 64 MiB decoded. Over that, the call is refused with the session's `Fix:`, before GDAL runs. The warp and resample functions are the exception, and so is band math (`gbx_rst_mapalgebra`, the spectral indices, `gbx_rst_index` and `gbx_rst_threshold`). They stream a call over it, as in a session. They are refused only when one tile or the result is over 64 MiB.
-- A tile with no CRS, given to a function that reprojects, gives `NULL`, as a corrupt tile does. A session gives an error tile for both. `gbx_rst_fromfile` is the exception on Unity Catalog. It raises with a `Fix:` when a raster cannot place the window it was asked for. That means no geotransform, or no CRS when the `geom` has one. A NULL would look like a window that missed. [Screen the files in a session](./raster-functions#on-unity-catalog) to keep one such file from failing a query.
+- A tile with no CRS, given to a function that reprojects, gives `NULL`, as a corrupt tile does. A session gives an error tile for both.
 - The `gbx_rst_viewshed` observer is a `GEOMETRY`. Its SRID wins over `crs`.
 - `gbx_rst_polygonize` is a table function. A result over 64 MiB is refused with a `Fix:`.
 
@@ -295,7 +295,6 @@ A tile function takes a tile column. An array function takes an `ARRAY` of tiles
 | Raster to grid | `gbx_rst_h3_fitresolution`, `gbx_rst_h3_rastertogrid_partial`, `gbx_rst_h3_rastertogridavg`, `gbx_rst_h3_rastertogridcount`, `gbx_rst_h3_rastertogridmax`, `gbx_rst_h3_rastertogridmedian`, `gbx_rst_h3_rastertogridmin`, `gbx_rst_h3_rastertogridstddev`, `gbx_rst_h3_rastertogridsum`, `gbx_rst_h3_rastertogridvariance`, `gbx_rst_quadbin_rastertogrid_partial`, `gbx_rst_quadbin_rastertogridavg`, `gbx_rst_quadbin_rastertogridcount`, `gbx_rst_quadbin_rastertogridmax`, `gbx_rst_quadbin_rastertogridmedian`, `gbx_rst_quadbin_rastertogridmin`, `gbx_rst_quadbin_rastertogridstddev`, `gbx_rst_quadbin_rastertogridsum`, `gbx_rst_quadbin_rastertogridvariance`, `gbx_rst_bng_rastertogrid_partial`, `gbx_rst_bng_rastertogridavg`, `gbx_rst_bng_rastertogridcount`, `gbx_rst_bng_rastertogridmax`, `gbx_rst_bng_rastertogridmedian`, `gbx_rst_bng_rastertogridmin`, `gbx_rst_bng_rastertogridstddev`, `gbx_rst_bng_rastertogridsum`, `gbx_rst_bng_rastertogridvariance`, `gbx_rst_custom_rastertogrid_partial`, `gbx_rst_custom_rastertogridavg`, `gbx_rst_custom_rastertogridcount`, `gbx_rst_custom_rastertogridmax`, `gbx_rst_custom_rastertogridmedian`, `gbx_rst_custom_rastertogridmin`, `gbx_rst_custom_rastertogridstddev`, `gbx_rst_custom_rastertogridsum`, `gbx_rst_custom_rastertogridvariance` |
 | Raster to vector | `gbx_rst_contour`, `gbx_rst_isoband`, `gbx_rst_polygonize` (table function) |
 | From file bytes | `gbx_rst_fromcontent` |
-| From a FILE value, by window | `gbx_rst_fromfile` |
 | Tessellation (table functions) | `gbx_rst_h3_tessellate`, `gbx_rst_quadbin_tessellate`, `gbx_rst_bng_tessellate`, `gbx_rst_custom_tessellate` |
 | Web tiles | `gbx_rst_tilexyz`, `gbx_rst_xyzpyramid` (table function), `gbx_rst_terrainxyz`, `gbx_rst_terrainpyramid` (table function), `gbx_rst_terraindecode` |
 
@@ -494,6 +493,7 @@ Some session functions have no UC function of the same name. The table says what
 | `gbx_rst_derivedband_agg` | aggregate | UC does not run caller-supplied Python. Run the aggregate in a notebook or job session. |
 | `gbx_rst_dtmfromgeoms_agg` | aggregate | GROUP BY the key and call `gbx_rst_dtmfromgeoms` on `collect_list(CAST(geom AS GEOMETRY(ANY)))`. |
 | `gbx_rst_frombands_agg` | aggregate | GROUP BY the key and call `gbx_rst_frombands` on `collect_list(tile)`. |
+| `gbx_rst_fromfile` | scalar | UC functions cannot read the contents of a FILE. Read `gbx_rst_fromfile` in a notebook or a job; warehouses and Genie use tables prepared on session compute. |
 | `gbx_rst_gridfrompoints_agg` | aggregate | GROUP BY the key and call `gbx_rst_gridfrompoints` on the collected points and the collected values. |
 | `gbx_rst_h3_rasterize_agg` | aggregate | GROUP BY the raster key and call `gbx_rst_h3_rasterize` on `collect_list(struct(cellid, value))`. |
 | `gbx_rst_merge_agg` | aggregate | GROUP BY the key and call `gbx_rst_merge` on `collect_list(tile)`. For many tiles, use the `gbx_mosaic_by_key` procedure. |
@@ -568,15 +568,13 @@ To read a window of a large COG in a FILE column, see [Read a window of a raster
 
 ### Read a window of a raster file
 
-`gbx_rst_fromfile` takes a FILE value. Pass the FILE column directly, with no cast. Add a `GEOMETRY` as `geom` to clip, or a `resolution` in the raster's CRS units to read an overview. The file must be a tiled GeoTIFF or a COG. The function refuses a window over 64 MiB decoded and raises a `Fix:` that says to pass a coarser `resolution` or a smaller `geom`.
+`gbx_rst_fromfile` has no UC function. Read a window in a notebook or a job, with the session function. It takes a FILE value or a path.
 
-:::warning Not on Databricks SQL 2026.49 and later
-The UC function fails for a FILE column, managed or external, with `FILE_ACCESS_IN_CATALOG_OBJECT`. The platform refuses the windowed read in a catalog object. Read a window in a notebook or a job with the session function `gbx_rst_fromfile`, which takes a FILE value or a path.
-:::
+Pass the FILE column directly, with no cast. Add a `GEOMETRY` as `geom` to clip, or a `resolution` in the raster's CRS units to read an overview. The file must be a tiled GeoTIFF or a COG. The function refuses a window over its read cap and raises a `Fix:`.
 
 <CodeFromTest code={ucExamples} language="sql" functionName="UC_FROMFILE_WINDOW_SQL" source="docs/tests/python/api/uc_functions_examples.py" testFile="docs/tests/python/api/test_uc_functions_examples.py" />
 
-The query assumes that `rasters` has a `name`, a `file` FILE column and a `footprint` GEOMETRY column. Run it in a session, as above. It assumes that `aois` has a `name` and a `geom` column. [Prepare a table of raster files](#prepare-a-table-of-raster-files) builds `rasters` with these columns.
+The query assumes that `rasters` has a `name`, a `file` FILE column and a `footprint` GEOMETRY column. Run it in a session. It assumes that `aois` has a `name` and a `geom` column. [Prepare a table of raster files](#prepare-a-table-of-raster-files) builds `rasters` with these columns.
 
 See [`rst_fromfile`](./raster-functions#rst_fromfile) for every argument and refusal.
 
@@ -617,7 +615,6 @@ A UC Python function holds about 10 tiles of 512 by 512 pixels, at 4.2 MB each. 
 | A tile cut by `gbx_rst_retile`, `gbx_rst_maketiles` or `gbx_rst_tooverlappingtiles` | 256 MiB decoded, in windows of at most 64 MiB |
 | A tile cut by `gbx_rst_separatebands` | 64 MiB decoded |
 | A tile from `read_files` and `gbx_rst_fromcontent` | a file of 64 MiB |
-| A window from `gbx_rst_fromfile` | 64 MiB decoded |
 | An array argument, or a merged or combined tile | 64 MiB |
 | A tile sent between SQL and a UC function | tested up to 256 MiB |
 
@@ -679,7 +676,7 @@ The vector tile procedure writes tiles to a table. A `.pmtiles` archive is built
 
 `gbx.uc.genie_surface` writes seven table functions over one table of rasters. A Genie Agent calls them to answer raster questions. Run it after `gbx.uc.install`, from an env 6 notebook or job.
 
-The functions read the `file` column with `gbx_rst_fromfile`, which fails for a FILE on Databricks SQL 2026.49 and later. So `genie_surface` refuses a FILE column, managed or external, before it creates a function. The error has a `Fix:`: prepare the statistics in a notebook or job, and save them as a table that the agent queries.
+A UC function cannot read the contents of a FILE. So `genie_surface` refuses a FILE column, managed or external, before it creates a function. The error has a `Fix:`: prepare the statistics in a notebook or job, and save them as a table that the agent queries.
 
 <CodeFromTest code={ucExamples} language="python" functionName="GENIE_SURFACE_PYTHON" source="docs/tests/python/api/uc_functions_examples.py" testFile="docs/tests/python/api/test_uc_functions_examples.py" />
 

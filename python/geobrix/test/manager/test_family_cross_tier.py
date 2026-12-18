@@ -11,9 +11,6 @@ import pytest
 
 from databricks.labs.gbx import _rs, manifest, register
 from databricks.labs.gbx.bench import oracle_native, oracles, product_stand_ins
-from databricks.labs.gbx.bench.oracle_tables.raster_constructor import (
-    FILE_ACCESS_REFUSED,
-)
 from databricks.labs.gbx.ds.file_gbx import READ_CAP_KEY
 from databricks.labs.gbx.engine import run as engine_run
 from databricks.labs.gbx.manager import capabilities, levels
@@ -991,16 +988,7 @@ def test_every_uc_function_of_the_slice_has_its_uc_rows():
         ]:
             rows = [c for c in oracles.TABLES[t] if c.fn == name and "uc" in c.surfaces]
             kinds = {c.kind for c in rows}
-            # The platform refuses a catalog object that reads a FILE's bytes, so no UC row of such a function can run
-            # to a value or a NULL: its rows judge that refusal (the canary), and the refusal is the row.
-            file_refused = any(
-                c.kind == "raises" and c.expect == FILE_ACCESS_REFUSED for c in rows
-            )
-            assert (
-                "null" in kinds
-                or any(c.kind in ("no_rows",) for c in rows)
-                or file_refused
-            ), name
+            assert "null" in kinds or any(c.kind in ("no_rows",) for c in rows), name
             if any(
                 p.uc == "GEOMETRY" for p in man.functions[name].params
             ) and name.split("_")[1] in ("bng", "h3", "quadbin", "custom"):

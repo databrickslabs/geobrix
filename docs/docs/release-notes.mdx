@@ -43,13 +43,13 @@ To migrate from 0.5.x, see the [migration guide](./migration-0-6.mdx). For the 0
 - **[The downloaders retry server errors](./release-notes/0-6-1/changes.mdx#downloaders)** and check disk first.
 - **[A VRT mosaic opens once per Spark task,](./release-notes/0-6-1/changes.mdx#raster-held-vrt)** not once per tile.
 - **[The bundled zlib is 1.4](./release-notes/0-6-1/changes.mdx#security),** which fixes CVE-2026-85091.
-- **[`gbx_rst_fromfile` on Unity Catalog fails for a FILE column on Databricks SQL 2026.49 and later.](./release-notes/0-6-1/changes.mdx#unity-catalog)** Read the file in a notebook or job, and give a warehouse or a Genie Agent a table.
 
 ### Breaking {#v061-breaking}
 
 - **[`netcdf_gbx` vector mode refuses a projected grid with more than one slice.](./release-notes/0-6-1/breaking.mdx#netcdf-slices)** Read it in raster mode.
 - **[`netcdf_gbx` no longer labels a grid EPSG:4326 by guess.](./release-notes/0-6-1/breaking.mdx#netcdf-no-guess)** Add a CF grid mapping variable.
 - **[`gbx_rst_h3_rastertogrid_partial` refuses a call whose estimated output passes four times the decoded budget.](./release-notes/0-6-1/breaking.mdx#partial-cap)** Retile first with `gbx_rst_retile`.
+- **[`gbx_rst_fromfile` has no Unity Catalog function.](./release-notes/0-6-1/breaking.mdx#unity-catalog)** `gbx.uc.install` no longer creates it. Read the file in a notebook or job, and give a warehouse or a Genie Agent a table.
 
 ---
 

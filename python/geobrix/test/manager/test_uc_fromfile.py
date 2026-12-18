@@ -1,12 +1,10 @@
-"""The Unity Catalog form of gbx_rst_fromfile: a SQL body that fetches the head of a FILE, asks a private Python planner
-for the COG block ranges a window needs, fetches them, and asks a private Python reader for the tile.
+"""The private Python routines behind the Unity Catalog form of gbx_rst_fromfile: a planner for the COG block ranges a
+window needs and a reader for the tile, both taking BINARY.
 
-FILE exists only on Databricks, so these host tests stand SQL's ranged FILE casts in with slices of the bytes
-(``_simulate``), and a local Spark runs the body with a FILE stand-in. The workspace rows are in the oracle table.
+gbx_rst_fromfile has no UC function (see test_uc_no_fromfile.py), so `install` creates neither routine. Their handlers
+stay. FILE exists only on Databricks, so these host tests stand ranged reads in with slices of the bytes (``_simulate``).
 """
 
-import base64
-import re
 from test._cog_fixture import cog_bytes as _cog_bytes
 
 import numpy as np
@@ -20,7 +18,7 @@ from rasterio.transform import from_origin
 
 from databricks.labs.gbx import manifest, uc
 from databricks.labs.gbx.pyrx.core import cog_ranges as cr
-from databricks.labs.gbx.uc import sqlbody, tier_b
+from databricks.labs.gbx.uc import tier_b
 
 FN = "gbx_rst_fromfile"
 PRIVATE = ("gbx__fromfile_plan", "gbx__fromfile_read")
@@ -239,271 +237,24 @@ def test_uc_a_range_the_plan_did_not_fetch_is_refused_not_zeros():
         )
 
 
-def test_the_private_routines_are_manifest_rows_with_their_handlers():
+def test_the_private_routines_keep_their_handlers_and_no_function_installs_them():
+    """gbx_rst_fromfile has no UC function (DBSQL 2026.49 refuses a catalog object that reads a FILE), so nothing lists
+    the planner and the reader in an L4 `private`: `install` never creates them. Their handlers stay for a caller that
+    passes bytes in.
+    """
     from databricks.labs.gbx.uc import forms
 
     man = manifest.load()
-    assert tuple(man.functions[FN].levels["L4"]["private"]) == PRIVATE
     for name in PRIVATE:
         assert manifest.resolve_ref(man.private[name].handler) is forms.HANDLERS[name]
-
-
-# ---- the SQL body ------------------------------------------------------------------------------------------------
-
-
-def _install_text():
-    return uc.install("cat", "sch", "/Volumes/cat/sch/vol/uc", dry_run=True, only=[FN])
-
-
-def test_ddl_body_shape():
-    stmts = _install_text()
-    text = "\n".join(stmts)
-    assert (
-        "LANGUAGE SQL" in text
-        and "AS FILE) AS BINARY" in text
-        and "gbx__fromfile_read(" in text
-    )
-    public = stmts[-1]
-    assert public.startswith(f"CREATE OR REPLACE FUNCTION `cat`.`sch`.{FN}(path FILE, ")
-    assert "LANGUAGE SQL\nDETERMINISTIC" in public and "PYTHON" not in public
-    # the head is fetched once, and it is the size the planner reads
-    assert text.count("'size', least(path.size") == 1
-    # a FILE that is a slice of its object (an offset) is read from its own first byte
-    assert text.count("'offset', coalesce(path.offset, CAST(0 AS BIGINT))") == 2
-    assert f"CAST({cr.HEAD_BYTES} AS BIGINT)" in text
-    assert ";" not in text.replace(
-        ";\n", ""
-    )  # no statement separator inside a function's text
-
-
-def _lambda_bodies(text):
-    """The text after ``->`` of each lambda in ``text``, up to the end of the call that holds it."""
-    out = []
-    for m in re.finditer(r"\b(transform|filter|aggregate|exists|forall)\(", text):
-        args, _ = sqlbody._call_end(text, m.end() - 1)
-        out += [a.split("->", 1)[1] for a in args if "->" in a]
-    return out
-
-
-def test_no_python_routine_runs_inside_a_lambda():
-    # Spark refuses a Python UDF anywhere in a lambda body (UNSUPPORTED_FEATURE.LAMBDA_FUNCTION_WITH_PYTHON_UDF), so
-    # the private routines are called only where a SQL function's argument is computed
-    bodies = [b for s in _install_text() for b in _lambda_bodies(s)]
-    assert bodies  # the range fetch is a lambda
-    for b in bodies:
-        assert not any(p in b for p in PRIVATE), b
-
-
-def test_install_order_privates_then_helpers_then_the_function():
-    stmts = _install_text()
-    made = [re.search(r"FUNCTION `cat`.`sch`.(\w+)\(", s).group(1) for s in stmts]
-    assert made[-1] == FN
-    for p in PRIVATE:
-        assert made.count(p) == 1
-    first_helper = min(
-        made.index(h["name"])
-        for h in sqlbody.l4_source(manifest.load().functions[FN])[1]
-    )
-    assert max(made.index(p) for p in PRIVATE) < first_helper
-
-
-# ---- the body on a local Spark, with stand-ins for FILE, GEOMETRY and the Python routines -------------------------
-
-_FILE_T = "STRUCT<uri:STRING, offset:BIGINT, size:BIGINT, content_type:STRING, checksum:STRING>"
-# CAST(CAST(named_struct('uri', U, 'offset', O, 'size', N, ...) AS FILE) AS BINARY): bytes O..O+N of the object
-_CAST = r"CAST\(CAST\(named_struct\('uri', (.+?), 'offset', (.+?), 'size', ({size}), 'content_type', .+?, 'checksum', [^)]+\) AS FILE\) AS BINARY\)"
-_HEAD = re.compile(_CAST.format(size=r"least\(path\.size, CAST\(\d+ AS BIGINT\)\)"))
-_RANGE = re.compile(_CAST.format(size=r".+?"))
-
-
-def _local(text):
-    """``text`` for a local Spark: a FILE is a struct whose uri holds its object's bytes in base64, a range of it is a
-    substring (the head through ``t5_head``, which counts its calls), a GEOMETRY is EWKB.
-    """
-    text = _HEAD.sub(r"t5_head(\1, \2, \3)", text)
-    text = _RANGE.sub(
-        r"substring(unbase64(\1), CAST(\2 AS INT) + 1, CAST(\3 AS INT))", text
-    )
-    return (
-        text.replace("GEOMETRY(ANY)", "BINARY")
-        .replace(" FILE", f" {_FILE_T}")
-        .replace("(FILE", f"({_FILE_T}")
-    )
-
-
-@pytest.fixture
-def local_fromfile(spark, tmp_path):
-    """``(name, calls)``: the body as temporary functions, and a function that counts the head fetches and plan calls."""
-    from databricks.labs.gbx.manifest import TILE_SQL
-    from databricks.labs.gbx.uc.ddl import _params_sig, sql_type
-
-    man = manifest.load()
-    fn = man.functions[FN]
-    body, helpers = sqlbody.l4_source(fn)
-    plan_t = sql_type(man.private["gbx__fromfile_plan"].returns)
-    log = str(tmp_path / "calls.txt")
-
-    # defined here, so the worker gets them by value (the test module is not importable there)
-    def note(what):
-        with open(log, "a") as fh:
-            fh.write(what + "\n")
-
-    def geometry(ewkb):
-        import shapely
-
-        from databricks.labs.gbx.bench.oracles import UcGeometry
-
-        if ewkb is None:
-            return None
-        return UcGeometry(bytes(ewkb), shapely.get_srid(shapely.from_wkb(bytes(ewkb))))
-
-    def head(uri, off, n):
-        import base64
-
-        if uri is None:
-            return None
-        note("head")
-        return base64.b64decode(uri)[off : off + n]
-
-    def plan(h, n, g, c, r):
-        from databricks.labs.gbx.uc import tier_b
-
-        if h is not None:
-            note("plan")
-        return tier_b.fromfile_plan(h, n, geometry(g), c, r)
-
-    def read(h, n, o, ch, g, c, lv, d):
-        from databricks.labs.gbx.uc import tier_b
-
-        return tier_b.fromfile_read(h, n, o, ch, geometry(g), c, lv, d)
-
-    def calls():
-        try:
-            lines = open(log).read().split()
-        except FileNotFoundError:
-            return {"head": 0, "plan": 0}
-        return {k: lines.count(k) for k in ("head", "plan")}
-
-    spark.udf.register("t5_head", head, "BINARY")
-    spark.udf.register("gbx__fromfile_plan", plan, plan_t)
-    spark.udf.register("gbx__fromfile_read", read, TILE_SQL)
-    made = ["t5_head", *PRIVATE]
-    name = "t5_local_fromfile"
-    try:
-        for h in helpers:
-            sig = ", ".join(f"{n} {sql_type(t)}" for n, t in h["params"])
-            spark.sql(
-                _local(
-                    f"CREATE OR REPLACE TEMPORARY FUNCTION {h['name']}({sig}) RETURNS {sql_type(h['returns'])} "
-                    f"RETURN {sqlbody.render(h['sql'], '')}"
-                )
-            )
-            made.append(h["name"])
-        spark.sql(
-            _local(
-                f"CREATE OR REPLACE TEMPORARY FUNCTION {name}({_params_sig(fn)}) "
-                f"RETURNS {sql_type(fn.returns_uc)} RETURN {sqlbody.render(body, '')}"
-            )
+        assert not any(
+            name in f.levels.get("L4", {}).get("private", ()) or name in str(f.levels)
+            for f in man.functions.values()
         )
-        made.append(name)
-        yield name, calls
-    finally:
-        for n in made:
-            spark.sql(f"DROP TEMPORARY FUNCTION IF EXISTS {n}")
-
-
-def _ewkb(g, srid=32614):
-    return shapely.to_wkb(shapely.set_srid(g, srid), include_srid=True)
-
-
-def _run(spark, name, rows, resolution="NULL"):
-    """``name(FILE, 'GTiff', g, NULL, resolution)`` over rows ``(object bytes or None, offset, size, g)``."""
-    data = [
-        (None if b is None else base64.b64encode(b).decode(), off, n, g)
-        for b, off, n, g in rows
-    ]
-    spark.createDataFrame(
-        data, "b STRING, o BIGINT, n BIGINT, g BINARY"
-    ).createOrReplaceTempView("t5_files")
-    return [
-        r["t"]
-        for r in spark.sql(
-            f"SELECT {name}(named_struct('uri', b, 'offset', o, 'size', n, 'content_type', 'image/tiff', "
-            f"'checksum', 'x'), 'GTiff', g, NULL, {resolution}) AS t FROM t5_files"
-        ).collect()
-    ]
-
-
-def test_the_body_runs_on_a_local_spark_with_stand_ins(spark, local_fromfile):
-    name, _ = local_fromfile
-    blob = _cog_bytes(width=1100, height=900, count=1)
-    poly = sg.box(402000, 3993000, 409000, 3998000)
-    clip, whole, none = _run(
-        spark,
-        name,
-        [(blob, None, len(blob), _ewkb(poly)), (blob, None, len(blob), None)]
-        + [(None, None, None, None)],
-    )
-    want = _simulate(blob, poly, srid=32614)
-    assert np.array_equal(_pixels(clip.asDict())[0], _pixels(want)[0])
-    with MemoryFile(blob) as mf, mf.open() as ds:
-        full = ds.read()
-    assert np.array_equal(_pixels(whole.asDict())[0], full)
-    assert none is None
-    (coarse,) = _run(spark, name, [(blob, None, len(blob), None)], resolution="40.0")
-    assert _pixels(coarse.asDict())[0].shape[1:] == (900 // 4, 1100 // 4)
-
-
-def test_the_body_fetches_ranges_past_the_head_on_a_local_spark(
-    spark, local_fromfile, tmp_path
-):
-    name, calls = local_fromfile
-    blob = _cog_bytes(
-        count=1
-    )  # 7 MB: over the head, small enough for the stand-in's base64 FILE
-    assert len(blob) > cr.HEAD_BYTES
-    plan = tier_b.fromfile_plan(
-        blob[: cr.HEAD_BYTES], len(blob), _Geom(POLY, 32614), None, None
-    )
-    assert plan[
-        "offs"
-    ]  # the window's blocks lie past the head: the lambda fetches them
-    clip, outside = _run(
-        spark,
-        name,
-        [
-            (blob, None, len(blob), _ewkb(POLY)),
-            (blob, None, len(blob), _ewkb(sg.box(0, 0, 1, 1))),
-        ],
-    )
-    a = _pixels(clip.asDict())
-    for other in (
-        _simulate(blob, POLY),
-        _python_level(tmp_path, blob, geom=POLY.wkb, clip_crs="EPSG:32614"),
-    ):
-        b = _pixels(other)
-        assert np.array_equal(a[0], b[0]) and a[1] == b[1] and a[2] == b[2]
-    assert outside is None  # a geom that misses the raster: NULL, nothing raised
-    # each row fetches its head once and plans once (Spark binds a SQL function's inputs once)
-    assert calls() == {"head": 2, "plan": 2}
-
-
-def test_a_file_that_is_a_slice_of_its_object_reads_as_that_file(spark, local_fromfile):
-    # larger than the head, so both the head and the planned ranges are read relative to the slice
-    name, _ = local_fromfile
-    blob = _cog_bytes(count=1)
-    before, after = b"\x00" * 12345, b"\xff" * 999
-    obj = before + blob + after
-    sliced, own = _run(
-        spark,
-        name,
-        [
-            (obj, len(before), len(blob), _ewkb(POLY)),
-            (blob, None, len(blob), _ewkb(POLY)),
-        ],
-    )
-    a, b = _pixels(sliced.asDict()), _pixels(own.asDict())
-    assert np.array_equal(a[0], b[0]) and a[1] == b[1]
+        assert not any(
+            name + "(" in s
+            for s in uc.install("cat", "sch", "/Volumes/c/s/v/d", dry_run=True)
+        )
 
 
 def _real_file_bytes(tmp_path, **kw):

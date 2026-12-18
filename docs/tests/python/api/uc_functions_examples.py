@@ -66,15 +66,15 @@ UC_RASTER_TILE_SQL = """SELECT main.geobrix.gbx_rst_ndvi(tile, 3, 4) AS ndvi,
        main.geobrix.gbx_rst_slope(tile, 'percent') AS slope
 FROM rasters"""
 
-# Read a window of a COG in a FILE column: the FILE and GEOMETRY columns pass directly, and only the COG blocks the
-# polygon covers are read, at the overview the resolution picks.
-UC_FROMFILE_WINDOW_SQL = """SELECT r.name, main.geobrix.gbx_rst_avg(main.geobrix.gbx_rst_fromfile(r.file, 'GTiff', a.geom, NULL, 20.0)) AS mean_value
+# Read a window of a COG in a FILE column, in a notebook or a job (gbx_rst_fromfile has no UC function): the FILE and
+# GEOMETRY columns pass directly, and only the COG blocks the polygon covers are read, at the overview the resolution picks.
+UC_FROMFILE_WINDOW_SQL = """SELECT r.name, gbx_rst_avg(gbx_rst_fromfile(r.file, 'GTiff', a.geom, NULL, 20.0)) AS mean_value
 FROM rasters r
 JOIN aois a ON st_intersects(r.footprint, a.geom)
 WHERE a.name = 'Hutchinson'"""
 
-# The same read from a SQL warehouse over every polygon a raster meets (the File Lister page).
-UC_FILE_COLUMN_WINDOW_SQL = """SELECT main.geobrix.gbx_rst_avg(main.geobrix.gbx_rst_fromfile(r.file, 'GTiff', a.geom, NULL, 20.0)) AS mean_value
+# The same read over every polygon a raster meets (the File Lister page).
+UC_FILE_COLUMN_WINDOW_SQL = """SELECT gbx_rst_avg(gbx_rst_fromfile(r.file, 'GTiff', a.geom, NULL, 20.0)) AS mean_value
 FROM rasters r
 JOIN aois a ON st_intersects(r.footprint, a.geom)"""
 
@@ -558,27 +558,3 @@ def read_on_the_fly(spark):
     # gbx_rst_fromfile takes the FILE value of each row directly.
     band_means = files.selectExpr("path", "gbx_rst_avg(gbx_rst_fromfile(file, 'GTiff')) AS band_means")
     return band_means
-
-
-def screen_files(spark, paths, window_wkt, window_crs=None):
-    """Keep one file that cannot place a window from failing a Unity Catalog query.
-
-    A session turns such a file (no geotransform, or no CRS) into an error tile, one row, with its reason in
-    `metadata['last_error']`. Unity Catalog has no error tile and raises. So read each file's window in a session first, keep the paths
-    whose tile has pixels, and give the quarantined ones their reason. Run the Unity Catalog call over the kept paths.
-    """
-    from pyspark.sql import functions as f
-
-    from databricks.labs.gbx.rasterx import functions as rx
-
-    files = spark.createDataFrame([(p,) for p in paths], ["path"])
-    tiles = files.select("path", rx.rst_fromfile(f.col("path"), None, f.lit(window_wkt), window_crs).alias("tile"))
-    good = [r.path for r in tiles.where(f.col("tile.raster").isNotNull()).select("path").collect()]
-    quarantined = {
-        r.path: r.why
-        for r in tiles.where(f.col("tile.raster").isNull())
-        .select("path", f.col("tile.metadata")["last_error"].alias("why"))
-        .where(f.col("why").isNotNull())
-        .collect()
-    }
-    return good, quarantined

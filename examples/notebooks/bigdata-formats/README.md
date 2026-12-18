@@ -24,8 +24,8 @@ This example starts from the published GeoParquet files on purpose, to show the 
 
 ### Capabilities
 
+- [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](https://databrickslabs.github.io/geobrix/docs/api/vizx): 4 Python helpers.
 - [GeoParquet, Databricks spatial types and Delta, Iceberg and Parquet tables](https://databrickslabs.github.io/geobrix/docs/readers/geoparquet): 3 Python helpers.
-- [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](https://databrickslabs.github.io/geobrix/docs/api/vizx): 3 Python helpers.
 - [Vector tiles, PMTiles and tile tables](https://databrickslabs.github.io/geobrix/docs/api/pmtiles-functions): 1 function, 1 Python helper.
 - [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](https://databrickslabs.github.io/geobrix/docs/api/stac): 1 Python helper.
 
@@ -35,7 +35,7 @@ This example starts from the published GeoParquet files on purpose, to show the 
 
 `gbx_st_asmvt_pyramid`
 
-Python helpers: `geoparquet.gbx_geoparquet_evaluate`, `geoparquet.gbx_geoparquet_read`, `geoparquet.gbx_geoparquet_write`, `sample.OvertureClient`, `tiles.functions.gbx_tiles_write`, `vizx.plot_interactive`, `vizx.plot_static`, `vizx.vector_layer`.
+Python helpers: `geoparquet.gbx_geoparquet_evaluate`, `geoparquet.gbx_geoparquet_read`, `geoparquet.gbx_geoparquet_write`, `sample.OvertureClient`, `tiles.functions.gbx_tiles_write`, `vizx.choropleth_layer`, `vizx.plot_interactive`, `vizx.plot_static`, `vizx.vector_layer`.
 
 ### Compute and products
 
@@ -73,7 +73,7 @@ The whole walk-through, in six steps. The committed outputs are from a run on Se
 1. **Find and evaluate.** `OvertureClient.discover` lists 5 part files. Their footers show the buildings file has 256 row groups and 26 meet the box. `gbx_geoparquet_evaluate` returns the verdict `GEOBRIX` for each theme.
 2. **Load native.** `register(spark, geometry="native")` and `gbx_geoparquet_read` load all three themes as `GEOMETRY(4326)`. Converting one column to `GEOGRAPHY` gives the footprints in square metres.
 3. **Govern as tables.** Three Delta tables, optionally clustered by the bbox columns `xmin, ymin, xmax, ymax`, an unsorted copy of the buildings, a managed Iceberg table of the places, and a `VERSION AS OF` read after a delete.
-4. **Fast spatial queries.** `st_contains` counts the places of each neighbourhood. `st_intersects`, `st_area`, `st_distance` and `st_buffer` measure the buildings that touch chosen areas. On a SQL warehouse, an area query reads 1 of 24 files of the clustered table and all 24 files of the unsorted copy.
+4. **Fast spatial queries.** `st_contains` counts the places of each neighbourhood. `st_intersects`, `st_area`, `st_distance` and `st_buffer` measure the buildings that touch chosen areas. On a SQL warehouse, an area query reads 2 of 24 files of the clustered table and all 24 files of the unsorted copy.
 5. **Exchange out.** `gbx_geoparquet_write` writes GeoParquet 1.1 and the ArcGIS-compatible variant, sorted by `xmin`. Both read back with equal row counts and equal geometry for every sampled building.
 6. **Serve tiles.** `gbx_st_asmvt_pyramid` and `gbx_tiles_write` write 258 MVT tiles for zoom 12 to 14 into a Delta tile table. A SQL warehouse serves one tile in about 1 second.
 

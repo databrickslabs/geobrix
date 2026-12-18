@@ -16,7 +16,7 @@
 # tests in DBR.
 pytest==9.2.0
 nbformat==5.11.1
-nbconvert==7.17.2
+nbconvert==7.18.0
 testbook==0.4.2
 
 # --- transitive packages floored at their security-patched releases ---

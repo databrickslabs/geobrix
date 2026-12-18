@@ -3591,6 +3591,62 @@ def test_no_wheel_installs_only_the_extra_deps_and_no_cluster_library(
     assert seen[0]["deps"][0] == runner.DEFAULT_WHEEL
 
 
+def _launch_cells(runner, monkeypatch, tmp_path, sources, *argv):
+    """Launch a notebook whose code cells hold ``sources``; return (exit code, the run_one calls)."""
+    nb = tmp_path / "nbp.ipynb"
+    nb.write_text(
+        json.dumps(
+            {
+                "cells": [
+                    {"cell_type": "code", "metadata": {}, "outputs": [], "source": src.splitlines(True)}
+                    for src in sources
+                ],
+                "metadata": {},
+                "nbformat": 4,
+                "nbformat_minor": 5,
+            }
+        )
+    )
+    seen = []
+    monkeypatch.setattr(runner, "run_one", lambda **kw: seen.append(kw) or True)
+    monkeypatch.setattr(sys, "argv", ["run_notebooks_serverless.py", "--notebook", str(nb), *argv])
+    return runner.main(), seen
+
+
+PIP_CELLS = [
+    '# the wheel\n%pip install --quiet "geobrix[vizx] @ https://example.com/geobrix-0.6.1+env6-py3-none-any.whl"',
+    '%pip install --quiet "overturemaps>=2,<3"',
+    "%pip install -r reqs.txt --index-url https://x/simple tqdm==4.66 rich",
+    "# %pip install commented-out",
+    "%restart_python",
+]
+
+
+def test_the_runner_installs_what_the_notebooks_own_pip_lines_name(runner, monkeypatch, tmp_path, capsys):
+    """The %pip cells are stripped, so `overturemaps` (a separate %pip line) was missing from the run and the
+    download quietly copied whole part files. The runner now reads the notebook's own %pip requirements."""
+    code, seen = _launch_cells(runner, monkeypatch, tmp_path, PIP_CELLS)
+    assert code == 0
+    deps = seen[0]["deps"]
+    assert deps[0] == runner.DEFAULT_WHEEL
+    assert deps[-3:] == ["overturemaps>=2,<3", "tqdm==4.66", "rich"]
+    assert not any("geobrix" in d for d in deps[1:]) and "reqs.txt" not in deps
+    assert "commented-out" not in deps and "--index-url" not in deps and "https://x/simple" not in deps
+    assert "Notebook %pip deps: overturemaps>=2,<3, tqdm==4.66, rich" in capsys.readouterr().out
+
+
+def test_a_pip_requirement_is_added_once_and_no_pip_deps_skips_them(runner, monkeypatch, tmp_path):
+    code, seen = _launch_cells(runner, monkeypatch, tmp_path, PIP_CELLS, "--extra-deps", "overturemaps>=2,<3")
+    assert seen[0]["deps"].count("overturemaps>=2,<3") == 1
+    code, seen = _launch_cells(runner, monkeypatch, tmp_path, PIP_CELLS, "--no-pip-deps")
+    assert "overturemaps>=2,<3" not in seen[0]["deps"] and "tqdm==4.66" not in seen[0]["deps"]
+
+
+def test_a_classic_cluster_keeps_its_pip_cells_and_gets_no_added_requirements(runner, monkeypatch, tmp_path):
+    code, seen = _launch_cells(runner, monkeypatch, tmp_path, PIP_CELLS, "--new-cluster", "19.x-scala2.13")
+    assert code == 0 and "overturemaps>=2,<3" not in seen[0]["deps"]
+
+
 def test_no_wheel_and_wheel_are_exclusive(runner, monkeypatch, tmp_path, capsys):
     with pytest.raises(SystemExit) as exc:
         _launch(runner, monkeypatch, tmp_path, "--no-wheel", "--wheel", ENV6)

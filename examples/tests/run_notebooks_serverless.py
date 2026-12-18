@@ -234,6 +234,63 @@ def _load_extras_deps(extras: list[str]) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
+# A notebook's own %pip requirements
+
+# `%pip install` options that take a value: the value is not a requirement.
+_PIP_VALUE_OPTIONS = {
+    "-r", "--requirement", "-c", "--constraint", "-e", "--editable", "-i", "--index-url",
+    "--extra-index-url", "-f", "--find-links", "--target", "-t", "--prefix", "--root",
+}  # fmt: skip
+
+
+def _notebook_pip_requirements(nb_bytes: bytes) -> list[str]:
+    """The requirements a notebook's own ``%pip install`` lines name, except GeoBrix.
+
+    The runner strips ``%pip`` cells (they fail in a Serverless job), so what they installed must come
+    through the environment spec. The GeoBrix wheel is the runner's own ``--wheel``, so any requirement
+    that names it is left out, and so is every pip option. Commented lines name nothing.
+    """
+    import shlex
+
+    out: list[str] = []
+    for cell in json.loads(nb_bytes).get("cells", []):
+        if cell.get("cell_type") != "code":
+            continue
+        source = cell.get("source", [])
+        for line in (source if isinstance(source, list) else source.splitlines()):
+            line = line.strip()
+            if not line.startswith("%pip"):
+                continue
+            try:
+                tokens = shlex.split(line[len("%pip"):], comments=True)
+            except ValueError:
+                continue
+            if not tokens or tokens[0] != "install":
+                continue
+            skip = False
+            for tok in tokens[1:]:
+                if skip:
+                    skip = False
+                elif tok in _PIP_VALUE_OPTIONS:
+                    skip = True
+                elif not tok.startswith("-") and "geobrix" not in tok.lower() and tok not in out:
+                    out.append(tok)
+    return out
+
+
+def _add_notebook_pip_deps(deps: list[str], notebooks: list[pathlib.Path]) -> list[str]:
+    """``deps`` plus the requirements of the notebooks' own ``%pip`` lines, each once; one line says so."""
+    found: list[str] = []
+    for nb in notebooks:
+        for req in _notebook_pip_requirements(pathlib.Path(nb).read_bytes()):
+            if req not in deps and req not in found:
+                found.append(req)
+    if found:
+        print(f"Notebook %pip deps: {', '.join(found)} (read from the notebooks' own %pip lines; --no-pip-deps skips them)", flush=True)
+    return [*deps, *found]
+
+
+# ---------------------------------------------------------------------------
 # Notebook stripping
 # ---------------------------------------------------------------------------
 
@@ -1429,6 +1486,16 @@ def main() -> int:
         ),
     )
     parser.add_argument(
+        "--no-pip-deps",
+        dest="pip_deps",
+        action="store_false",
+        default=True,
+        help=(
+            "Do NOT add the requirements of a notebook's own %%pip lines to the environment "
+            "(default: add them, except GeoBrix, because the stripped %%pip cell no longer installs them)."
+        ),
+    )
+    parser.add_argument(
         "--no-strip-pip",
         dest="strip_pip",
         action="store_false",
@@ -1769,6 +1836,10 @@ def main() -> int:
         if runtime_env(new_runtime) is not None:
             dep_env = str(runtime_env(new_runtime))
     deps = _build_dep_list(args.wheel, extras, extra_deps, dep_env)
+    # A stripped %pip cell installed something the environment spec must now carry. A classic cluster
+    # keeps its %pip cells and installs them itself.
+    if args.pip_deps and args.strip_pip and not (args.existing_cluster_id or args.new_cluster or args.pool):
+        deps = _add_notebook_pip_deps(deps, notebooks)
 
     if args.harvest_run_id is not None:  # harvest an earlier run; no workspace import, no run
         ctx = _run_context(args, None, new_runtime if args.new_cluster else None)

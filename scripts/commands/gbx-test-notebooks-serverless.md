@@ -59,6 +59,7 @@ bash scripts/commands/gbx-test-notebooks-serverless.sh [OPTIONS]
 - `--profile PROFILE` – Databricks config profile (required; `DATABRICKS_CONFIG_PROFILE` counts as given). No profile is picked for you.
 - `--poll-secs N` – Polling interval in seconds (default: `20`).
 - `--timeout-min N` – Time limit of each run in minutes (default: `60`); the Jobs service ends a run that outlives it. The command runs from a snapshot of its files and copies each notebook at launch. An edit during the run changes nothing (`GBX_NO_SNAPSHOT=1` runs in place).
+- `--no-pip-deps` – Do not add the requirements of a notebook's own `%pip` lines to the environment (see "Notebook `%pip` requirements" below).
 - `--no-strip-pip` – Do NOT strip `%pip`/`%restart_python` cells from uploaded notebooks.
 - `--jar-task MAIN`, `--jar VOLPATH`, `--jar-args CSV` (`--jar` also serves `--new-cluster`, above) – Run ONE Serverless JAR task instead of notebooks. The task is `spark_jar_task(main_class_name=MAIN, parameters=<the CSV>)`. The JAR (a `/Volumes` path) is the environment's `java_dependencies`, which is the Serverless JAR task form (environment version 4 or later; `--env-version`, default `6`). It is submitted once (`max_retries=0`, auto-optimization retries off), and the run's state message and the end of its output are printed. It runs alone: no `--notebook`, `--dir`, `--existing-cluster-id` or `--new-cluster`.
 - `--python-task PY`, `--python-args CSV`, `--extra-jar VOLPATH` – Run ONE `spark_python_task` instead of notebooks. The local `.py` file is imported into `--ws-dir` as a workspace file. It runs on a new job cluster (`--new-cluster` is required; `--python-args` are its parameters). The cluster installs `--wheel`, `--jar` and each `--extra-jar` (repeatable) as libraries before the file runs, so the file can call Scala code on the same session through `spark._jvm`. Pass the env wheel that fits the runtime (`+env5` for DBR 17.3 and 18). The run is submitted once (`max_retries=0`), and the task's stdout, state message and cluster id are printed. It runs alone: no `--notebook`, `--dir`, `--existing-cluster-id` or `--hardware-accelerator`.
@@ -68,6 +69,16 @@ bash scripts/commands/gbx-test-notebooks-serverless.sh [OPTIONS]
 - `--prelude LIST` – With `--cells`: more cells to run before each piece, for example `5` or `5,8:9`.
 - `--log <path>` – Write output to log file (filename → `test-logs/<name>`).
 - `--help` – Help and examples.
+
+## Notebook `%pip` requirements
+
+The runner strips `%pip` cells, so a package such as `overturemaps>=2,<3` would be missing from the run. It reads each notebook's own `%pip install` lines and adds their requirements to the environment.
+
+- The GeoBrix requirement and every pip option are left out, and a requirement already in the list is added once.
+- A commented line names nothing.
+- The run log prints one line: `Notebook %pip deps: ...`.
+- A classic cluster (`--existing-cluster-id`, `--pool`, `--new-cluster`) keeps its `%pip` cells and installs them itself, so nothing is added there.
+- `--no-pip-deps` turns this off. `--extra-deps` still adds packages by hand.
 
 ## Interpreter
 

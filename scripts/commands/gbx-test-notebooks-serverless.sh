@@ -91,6 +91,8 @@ show_help() {
     echo -e "  ${GREEN}--poll-secs N${NC}         Polling interval in seconds (default: 20)."
     echo -e "  ${GREEN}--timeout-min N${NC}       Time limit of each run in minutes (default: 60); the Jobs service ends a run that"
     echo -e "                        outlives it. The launcher runs from a snapshot of its files and notebooks."
+    echo -e "  ${GREEN}--no-pip-deps${NC}         Do NOT add the requirements of a notebook's own %%pip lines (GeoBrix excluded) to the"
+    echo -e "                        environment. By default the stripped %%pip cell's packages still install."
     echo -e "  ${GREEN}--no-strip-pip${NC}        Do NOT strip %%pip/%%restart_python cells."
     echo -e "  ${GREEN}--jar-task MAIN${NC}       Run ONE Serverless JAR task with this main class instead of notebooks"
     echo -e "                        (with --jar VOLPATH, the JAR, and --jar-args CSV, its parameters;"

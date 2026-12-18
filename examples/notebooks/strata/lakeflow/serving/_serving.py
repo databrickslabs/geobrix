@@ -71,6 +71,8 @@ READ_TABLES = [
 # there, skipped with a printed reason when not. Every `config/queries/*.sql` that reads one has a line `-- optional-table: <table>` for it.
 OPTIONAL_TABLES = ["emit_plumes", "emit_plume_assets"]
 FUNCTIONS = ["screen_aoi", "wells_on_slope", "steep_wells_by_watershed", "assets_near", "latest_readings", "tile", "aoi_raster_stats", "raster_values_at_points"]
+# the table `aoi_raster_stats` fills (the raster_tiles task); where that function was skipped (`raster.FROMFILE_FUNCTIONS`) it may not be there
+FROMFILE_TABLES = ("aoi_raster_stats_preset",)
 # `screen_aoi` calls `aoi_raster_stats`, which calls these: the caller needs `EXECUTE` on them too
 # (`gbx_rst_fromfile` has no Unity Catalog function in 0.6.1, so it is not here: see `raster.FROMFILE_FUNCTIONS`)
 GBX_FUNCTIONS = ["gbx_rst_stats_partial", "gbx_rst_histogram", "gbx_rst_pixelwidth", "gbx_rst_pixelheight", "gbx_rst_sample", "gbx_rst_samplepoints"]
@@ -388,7 +390,7 @@ def grant_statements(c, application_id, gbx_schema, skip=()):
 
     Read on the tables and views, `EXECUTE` on the functions, `EXECUTE` on the GeoBrix schema `gbx_schema` (a `catalog.schema`) for
     the functions they call and those functions' helpers, and the `USE` privileges on both schemas, first. `skip` names functions of the
-    Strata schema that were not created (the `gbx_rst_fromfile` limitation): nothing is granted on them.
+    Strata schema (or `FROMFILE_TABLES`) that are not there (the `gbx_rst_fromfile` limitation): nothing is granted on them.
     """
     to = principal(application_id)
     s = schema_fq(c)
@@ -398,7 +400,8 @@ def grant_statements(c, application_id, gbx_schema, skip=()):
         (f"schema {gbx_schema}", f"GRANT USE SCHEMA ON SCHEMA {gbx_schema} TO {to}"),
     ]
     for t in READ_TABLES:
-        out.append((f"table {s}.{t}", f"GRANT SELECT ON TABLE {s}.{t} TO {to}"))
+        if t not in skip:
+            out.append((f"table {s}.{t}", f"GRANT SELECT ON TABLE {s}.{t} TO {to}"))
     for f in FUNCTIONS:
         if f not in skip:
             out.append((f"function {s}.{f}", f"GRANT EXECUTE ON FUNCTION {s}.{f} TO {to}"))
@@ -432,7 +435,7 @@ def securables(c, gbx_schema, skip=()):
     """`{kind: [full names]}` that must exist before a grant: the tables and the functions the grants name."""
     s = schema_fq(c)
     return {
-        "table": [f"{s}.{t}" for t in READ_TABLES],
+        "table": [f"{s}.{t}" for t in READ_TABLES if t not in skip],
         "function": [f"{s}.{f}" for f in FUNCTIONS if f not in skip] + [f"{gbx_schema}.{f}" for f in GBX_FUNCTIONS],
     }
 

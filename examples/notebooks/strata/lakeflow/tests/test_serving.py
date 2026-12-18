@@ -798,7 +798,8 @@ class CheckEngine:
     """Answers the statements of `check` the way the workspace does: text from a classic warehouse, numbers from RT."""
 
     def __init__(self, realtime=False, tile_bytes=522, near=("A", "B"), fed=0.1546, steep=12.5, hero_wells=1990, basin_hucs=("H1",), stored=12.5, preset=3.95,
-                 prox=(100, 100, 100, 100, 100), prox_off=0, corridor_wells=100, overlaps=0, steep_hucs=("H1",), blm_plain=22828):
+                 prox=(100, 100, 100, 100, 100), prox_off=0, corridor_wells=100, overlaps=0, steep_hucs=("H1",), blm_plain=22828, skipped=()):
+        self.skipped = skipped  # the functions of the schema that were not created (the gbx_rst_fromfile limitation)
         self.realtime, self.tile_bytes, self.near, self.fed, self.preset = realtime, tile_bytes, near, fed, preset
         self.steep, self.hero_wells, self.basin_hucs, self.stored = steep, hero_wells, basin_hucs, stored
         self.prox, self.prox_off, self.corridor_wells, self.overlaps, self.steep_hucs, self.blm_plain = prox, prox_off, corridor_wells, overlaps, steep_hucs, blm_plain
@@ -808,6 +809,10 @@ class CheckEngine:
 
     def run(self, statement, params=None, limit_s=0):
         v = self.val
+        if "information_schema.routines" in statement:
+            return [{"n": f} for f in S.FUNCTIONS if f not in self.skipped], 1.0
+        if "information_schema.tables" in statement:
+            return [{"n": t} for t in S.READ_TABLES if not (t in S.FROMFILE_TABLES and "aoi_raster_stats" in self.skipped)], 1.0
         if statement.startswith("SELECT DISTINCT w.huc FROM cat.sch.silver_watersheds"):
             return [{"huc": h} for h in self.steep_hucs], 1.0
         if "FROM cat.sch.wells_proximity" in statement and "count(DISTINCT well_id)" in statement:
@@ -1502,6 +1507,59 @@ def test_the_functions_step_grants_execute_again_from_the_grant_jobs_own_list(mo
     last_create = max(i for i, st in enumerate(sql.statements) if "CREATE OR REPLACE FUNCTION" in st)
     first_grant = min(i for i, st in enumerate(sql.statements) if st.startswith("GRANT"))
     assert first_grant > last_create
+
+
+def test_check_leaves_out_the_checks_of_a_skipped_function_with_one_line_each_and_keeps_the_rest(capsys):
+    skipped = ("screen_aoi", "wells_on_slope", "aoi_raster_stats", "raster_values_at_points")
+
+    class Spy(CheckEngine):
+        def __init__(self, **kw):
+            super().__init__(skipped=skipped, **kw)
+            self.seen = []
+
+        def run(self, statement, params=None, limit_s=0):
+            self.seen.append(statement)
+            return super().run(statement, params, limit_s)
+
+    spy = Spy()
+    T.check(spy, CheckEngine(realtime=True), None, S, C)  # no exception
+    out = capsys.readouterr().out
+    lines = [x for x in out.splitlines() if x.startswith("SKIPPED ")]
+    assert [x.split(":")[0] for x in lines] == ["SKIPPED cat.sch.screen_aoi", "SKIPPED cat.sch.wells_on_slope"]
+    assert all("gbx_rst_fromfile" in x and "2026.48" in x for x in lines)
+    assert not any("screen_aoi(" in st or "wells_on_slope(" in st or "gbx_rst_fromfile(" in st for st in spy.seen)
+    assert "CHECK ok   assets_near finds" in out and "CHECK FAIL" not in out  # the checks that need no skipped function still ran
+    # and they still fail hard
+    with pytest.raises(SystemExit, match="checks failed"):
+        T.check(Spy(near=("A", "B", "C")), CheckEngine(realtime=True, near=("A", "B", "C")), None, S, C)
+
+
+def test_the_rt_call_of_the_preset_table_is_left_out_when_the_table_is_not_there(capsys):
+    class Rt:
+        def __init__(self):
+            self.seen = []
+
+        def run(self, statement, params=None, limit_s=0):
+            self.seen.append(statement)
+            return [{"tile_id": 1, "z": 13, "x": 1, "y": 1}], 1.0
+
+    rt = Rt()
+    T.rt_check(rt, S, C, "wkt", skip=("aoi_raster_stats_preset",))
+    assert not any("aoi_raster_stats_preset" in st for st in rt.seen)
+    assert "SKIPPED cat.sch.aoi_raster_stats_preset" in capsys.readouterr().out
+    rt2 = Rt()
+    T.rt_check(rt2, S, C, "wkt")
+    assert any("aoi_raster_stats_preset" in st for st in rt2.seen)
+
+
+def test_the_grants_skip_the_preset_table_with_the_functions_that_fill_it():
+    n = S.securables(C, "cat.sch_gbx")
+    gone = {"aoi_raster_stats", "raster_values_at_points", "screen_aoi", "wells_on_slope"}
+    sql = FakeSql([t for t in n["table"] if not t.endswith("aoi_raster_stats_preset")], [f for f in n["function"] if f.split(".")[-1] not in gone])
+    said = []
+    T.grants(sql, None, S, C, APP_ID, "cat.sch_gbx", log=said.append)  # no exception
+    assert not any("aoi_raster_stats_preset" in x for x in sql.log if x.startswith("GRANT"))
+    assert any(m.startswith("SKIPPED cat.sch.aoi_raster_stats_preset") for m in said)
 
 
 class _RefusingSql(_FakeSql):

@@ -252,6 +252,22 @@ def existing_functions(sql, schema):
     return {r["n"] for r in rows}
 
 
+def fromfile_skipped(sql, S, c):
+    """The functions of the Strata schema that read a raster through `gbx_rst_fromfile` and are not there (GeoBrix 0.6.1 has no Unity Catalog function for it),
+    and, when any is missing, the tables they fill that are not there either: what the checks, the grants and the RT call leave out."""
+    import raster as R
+
+    schema = S.schema_fq(c)
+    have = existing_functions(sql, schema)
+    skipped = [f for f in R.FROMFILE_FUNCTIONS if f in S.FUNCTIONS and f not in have]
+    if skipped:
+        cat, sch = schema.split(".")
+        rows, _ = sql.run(f"SELECT table_name AS n FROM {cat}.information_schema.tables WHERE table_schema = '{sch}'")
+        tables = {r["n"] for r in rows}
+        skipped += [t for t in S.FROMFILE_TABLES if t not in tables]
+    return skipped
+
+
 def install_gbx(sql, c, wheel, gbx_schema, S, uc_deps="shared"):
     """Make sure the GeoBrix functions the gold functions call are in `gbx_schema` (the raster task installs most of them), and were
     installed from the wheel that is deployed now, in the mode the bundle says (`uc_deps`: variable `gbx_uc_deps`, `shared` or `volume`).
@@ -382,10 +398,16 @@ def a_vector_tile(rt, s):
     return rows[0]
 
 
-def rt_check(rt, S, c, aoi):
+def rt_check(rt, S, c, aoi, skip=()):
+    """Call each lookup on RT. A table of `skip` (the preset rows of a skipped `aoi_raster_stats`) is not read; its call is left out with a line."""
+    import raster as R
+
     s = S.schema_fq(c)
     t = a_vector_tile(rt, s)
     for name, template in RT_CALLS.items():
+        if name == "preset" and "aoi_raster_stats_preset" in skip:
+            say(R.fromfile_skip_line(f"{s}.aoi_raster_stats_preset", "The RT call that reads it is left out."))
+            continue
         statement = template.format(s=s, aoi=aoi, **t)
         rows, ms = rt.run(statement)
         say(f"RT {name}: {len(rows)} rows in {ms:.0f} ms")
@@ -760,41 +782,50 @@ def check(sql, rt, lb, S, c, gbx_schema=None):
         if not ok:
             problems.append(what)
 
-    m, _, ms = screen(sql, s, OUTSIDE)
-    expect(all(v == 0 for v in m.values()), f"an area outside the data is all zero ({len(m)} metrics, {ms / 1000:.1f}s)")
-    m, _, _ = screen(sql, s, BOWTIE)
-    expect("wells_total" in m, "a bowtie is repaired, not raised")
-    m, d, ms = screen(sql, s, CROSS_LINE)
-    expect(m["wells_tx"] > 0 and m["wells_nm"] > 0 and m["wells_total"] == m["wells_tx"] + m["wells_nm"], f"an area across the state line counts both states (TX {m['wells_tx']:.0f}, NM {m['wells_nm']:.0f}, {ms / 1000:.1f}s)")
-    brute, _ = sql.run(
-        f"SELECT count(*) AS n FROM {s}.wells WHERE st_intersects(geom, st_makevalid(st_setsrid(try_to_geometry('{CROSS_LINE}'), 4326)))"
-    )
-    expect(m["wells_total"] == float(brute[0]["n"]), f"wells_total equals a plain st_intersects count ({brute[0]['n']})")
-    brute, _ = sql.run(
-        f"WITH a AS (SELECT st_makevalid(st_setsrid(try_to_geometry('{CROSS_LINE}'), 4326)) g) "
-        f"SELECT 100 * st_area(st_transform(st_union_agg(st_intersection(f.geom, a.g)), 5070)) / (SELECT st_area(st_transform(g, 5070)) FROM a) AS pct "
-        f"FROM {s}.silver_federal_land f, a WHERE st_intersects(f.geom, a.g)"
-    )
-    want = float(brute[0]["pct"] or 0)
-    expect(abs(m["federal_land_pct"] - want) <= max(0.05, 0.01 * want), f"federal_land_pct through the cells ({m['federal_land_pct']:.4f}) equals the area of the dissolved whole-geometry intersection ({want:.4f})")
-    brute, _ = sql.run(
-        f"WITH a AS (SELECT st_makevalid(st_setsrid(try_to_geometry('{CROSS_LINE}'), 4326)) g) "
-        f"SELECT 100 * st_area(st_transform(st_union_agg(st_intersection(f.geom, a.g)), 5070)) / (SELECT st_area(st_transform(g, 5070)) FROM a) AS pct "
-        f"FROM {s}.silver_public_land f, a WHERE f.owner_class <> 'TX PSF minerals (surface sold)' AND st_intersects(f.geom, a.g)"
-    )
-    want_public = float(brute[0]["pct"] or 0)
-    expect(
-        abs(m["public_land_pct"] - want_public) <= max(0.05, 0.01 * want_public) and m["public_land_pct"] >= m["federal_land_pct"] - 1e-9,
-        f"public_land_pct ({m['public_land_pct']:.4f}, {d['public_land_pct']}) equals the dissolved area of the surface rows of silver_public_land ({want_public:.4f}) and is at least the federal share",
-    )
-    hero, hd, ms = screen(sql, s, HERO, "hero")
-    # the preset row the raster_tiles task stored for the hero, not a number written here: it moves with the lease
-    stored, _ = sql.run(f"SELECT value FROM {s}.aoi_raster_stats_preset WHERE aoi_name = 'hero' AND metric = 'slope_gt_10pct_acres'")
-    want = float(stored[0]["value"]) if stored else None
-    expect(
-        want is not None and abs(hero["slope_gt_10pct_acres"] - want) <= 1e-6 * max(1.0, want) and "precomputed" in hd["slope_gt_10pct_acres"],
-        f"the hero area reads its preset raster rows ({hero['slope_gt_10pct_acres']:.2f} acres, stored {want}; {ms / 1000:.1f}s)",
-    )
+    skipped = fromfile_skipped(sql, S, c)
+    if "screen_aoi" in skipped:
+        # the checks of screen_aoi are left out as one; every other check below still fails hard
+        import raster as R
+
+        say(R.fromfile_skip_line(f"{s}.screen_aoi", "Its checks are left out."))
+        hero_wells = int(sql.run(f"SELECT count(*) AS n FROM {s}.wells WHERE st_intersects(geom, st_geomfromwkt('{HERO}', 4326))")[0][0]["n"])
+    else:
+        m, _, ms = screen(sql, s, OUTSIDE)
+        expect(all(v == 0 for v in m.values()), f"an area outside the data is all zero ({len(m)} metrics, {ms / 1000:.1f}s)")
+        m, _, _ = screen(sql, s, BOWTIE)
+        expect("wells_total" in m, "a bowtie is repaired, not raised")
+        m, d, ms = screen(sql, s, CROSS_LINE)
+        expect(m["wells_tx"] > 0 and m["wells_nm"] > 0 and m["wells_total"] == m["wells_tx"] + m["wells_nm"], f"an area across the state line counts both states (TX {m['wells_tx']:.0f}, NM {m['wells_nm']:.0f}, {ms / 1000:.1f}s)")
+        brute, _ = sql.run(
+            f"SELECT count(*) AS n FROM {s}.wells WHERE st_intersects(geom, st_makevalid(st_setsrid(try_to_geometry('{CROSS_LINE}'), 4326)))"
+        )
+        expect(m["wells_total"] == float(brute[0]["n"]), f"wells_total equals a plain st_intersects count ({brute[0]['n']})")
+        brute, _ = sql.run(
+            f"WITH a AS (SELECT st_makevalid(st_setsrid(try_to_geometry('{CROSS_LINE}'), 4326)) g) "
+            f"SELECT 100 * st_area(st_transform(st_union_agg(st_intersection(f.geom, a.g)), 5070)) / (SELECT st_area(st_transform(g, 5070)) FROM a) AS pct "
+            f"FROM {s}.silver_federal_land f, a WHERE st_intersects(f.geom, a.g)"
+        )
+        want = float(brute[0]["pct"] or 0)
+        expect(abs(m["federal_land_pct"] - want) <= max(0.05, 0.01 * want), f"federal_land_pct through the cells ({m['federal_land_pct']:.4f}) equals the area of the dissolved whole-geometry intersection ({want:.4f})")
+        brute, _ = sql.run(
+            f"WITH a AS (SELECT st_makevalid(st_setsrid(try_to_geometry('{CROSS_LINE}'), 4326)) g) "
+            f"SELECT 100 * st_area(st_transform(st_union_agg(st_intersection(f.geom, a.g)), 5070)) / (SELECT st_area(st_transform(g, 5070)) FROM a) AS pct "
+            f"FROM {s}.silver_public_land f, a WHERE f.owner_class <> 'TX PSF minerals (surface sold)' AND st_intersects(f.geom, a.g)"
+        )
+        want_public = float(brute[0]["pct"] or 0)
+        expect(
+            abs(m["public_land_pct"] - want_public) <= max(0.05, 0.01 * want_public) and m["public_land_pct"] >= m["federal_land_pct"] - 1e-9,
+            f"public_land_pct ({m['public_land_pct']:.4f}, {d['public_land_pct']}) equals the dissolved area of the surface rows of silver_public_land ({want_public:.4f}) and is at least the federal share",
+        )
+        hero, hd, ms = screen(sql, s, HERO, "hero")
+        # the preset row the raster_tiles task stored for the hero, not a number written here: it moves with the lease
+        stored, _ = sql.run(f"SELECT value FROM {s}.aoi_raster_stats_preset WHERE aoi_name = 'hero' AND metric = 'slope_gt_10pct_acres'")
+        want = float(stored[0]["value"]) if stored else None
+        expect(
+            want is not None and abs(hero["slope_gt_10pct_acres"] - want) <= 1e-6 * max(1.0, want) and "precomputed" in hd["slope_gt_10pct_acres"],
+            f"the hero area reads its preset raster rows ({hero['slope_gt_10pct_acres']:.2f} acres, stored {want}; {ms / 1000:.1f}s)",
+        )
+        hero_wells = int(hero["wells_total"])
     # the nearest wells of a point against the sphere distance of every well
     near, _ = rt.run(f"SELECT asset_id FROM {s}.assets_near(-103.65, 31.98, 1500) ORDER BY distance_m, asset_id") if rt else sql.run(f"SELECT asset_id FROM {s}.assets_near(-103.65, 31.98, 1500) ORDER BY distance_m, asset_id")
     allw, _ = sql.run(
@@ -807,7 +838,7 @@ def check(sql, rt, lb, S, c, gbx_schema=None):
     b, _ = (rt or sql).run(f"SELECT length({s}.tile('vector_basin', {t['z']}, {t['x']}, {t['y']})) AS n")
     # a classic warehouse answers in JSON (text) and RT in Arrow (numbers)
     expect(bool(a) and bool(b) and int(a[0]["n"]) == int(b[0]["n"]), f"tile(z, x, y) returns the tile the view holds by tile_id ({a[0]['n'] if a else None} bytes)")
-    check_wells_on_slope(sql, s, expect, int(hero["wells_total"]), gbx)
+    check_wells_on_slope(sql, s, expect, hero_wells, gbx, skip_slope="wells_on_slope" in skipped)
     check_proximity(sql, s, expect)
     if lb is not None:
         gone = lb.missing_geometry_objects()
@@ -865,41 +896,48 @@ def check_proximity(sql, s, expect):
     expect(int(ov[0]["n"]) == 0, "no two polygons of pipeline_corridor_1km overlap")
 
 
-def check_wells_on_slope(sql, s, expect, hero_wells, gbx=None):
-    """`wells_on_slope` and `steep_wells_by_watershed` against what a plain query says. Floors and agreements, not exact counts (the data moves)."""
+def check_wells_on_slope(sql, s, expect, hero_wells, gbx=None, skip_slope=False):
+    """`wells_on_slope` and `steep_wells_by_watershed` against what a plain query says. Floors and agreements, not exact counts (the data moves).
+    With `skip_slope` (`wells_on_slope` was skipped: it reads through `gbx_rst_fromfile`) the checks that call it, or that read through that function, are left out with one line."""
     gbx = gbx or s + "_gbx"
-    # the slope table (gbx_rst_samplepoints, one call per cell of wells) against gbx_rst_sample of each well, one call per well, on a
-    # window of the raster at its own 10 m (no resolution: full resolution), so both read the same pixel
-    one, ms = sql.run(
-        f"WITH box AS (SELECT st_setsrid(try_to_geometry('{STEEP_BOX}'), 4326) AS g), "
-        f"t AS (SELECT {gbx}.gbx_rst_fromfile(r.file, 'GTiff', box.g, 'EPSG:4326') AS t "
-        f"FROM (SELECT * FROM {s}.rasters WHERE kind = 'slope' ORDER BY res_m, name LIMIT 1) r CROSS JOIN box) "
-        f"SELECT w.well_id, try_element_at({gbx}.gbx_rst_sample(t.t, w.geom, 'EPSG:4326'), 1) AS live, b.slope_pct AS stored "
-        f"FROM {s}.wells w CROSS JOIN box CROSS JOIN t LEFT JOIN {s}.wells_slope b ON b.well_id = w.well_id WHERE st_intersects(w.geom, box.g)"
-    )
-    # a well in an edge pixel of the window whose centre is outside the box reads NoData there: only the wells the window holds count
-    pairs = [r for r in one if r["live"] is not None]
-    gap = max((abs(float(r["live"]) - float(r["stored"])) for r in pairs if r["stored"] is not None), default=None)
-    expect(
-        len(pairs) >= 100 and gap is not None and gap <= 1e-6 and all(r["stored"] is not None for r in pairs),
-        f"wells_slope equals gbx_rst_sample of each well at the raster's own resolution ({len(pairs)} wells, largest gap {gap}, {ms / 1000:.1f}s)",
-    )
-    # count(DISTINCT ...), not SELECT DISTINCT well_id: the warehouse refuses that bare form of this query (a Python function in a semi join)
-    rows, ms = sql.run(f"SELECT count(DISTINCT well_id) AS n FROM {s}.wells_on_slope('{HERO}', 0)")
-    got = int(rows[0]["n"])
-    expect(got == hero_wells, f"wells_on_slope(hero, 0) gives every well of the hero area ({got} of {hero_wells}, {ms / 1000:.1f}s)")
-    # the slope table is the raster sampled once: it must say what the live read says, well for well
-    live, ms = sql.run(f"SELECT a.well_id, a.slope_pct AS live, b.slope_pct AS stored FROM {s}.wells_on_slope('{STEEP_BOX}', 0) a LEFT JOIN {s}.wells_slope b ON a.well_id = b.well_id")
-    gap = max((abs(float(r["live"]) - float(r["stored"])) for r in live if r["stored"] is not None), default=None)
-    expect(bool(live) and gap is not None and gap < 0.01 and all(r["stored"] is not None for r in live), f"wells_slope holds the slope wells_on_slope reads, well for well ({len(live)} wells, largest gap {gap}, {ms / 1000:.1f}s)")
-    steep_rows, ms = sql.run(f"SELECT well_id, slope_pct, huc12, gauges_falling FROM {s}.wells_on_slope('{STEEP_BOX}', 10)")
-    expect(bool(steep_rows) and all(float(r["slope_pct"]) >= 10.0 for r in steep_rows), f"wells_on_slope finds wells on steep ground, none under the floor ({len(steep_rows)} wells, {ms / 1000:.1f}s)")
-    falling, _ = sql.run(
-        f"SELECT w.huc, count(DISTINCT g.gauge_id) AS n FROM {s}.silver_watersheds w JOIN {s}.gauges_latest g "
-        f"ON st_intersects(w.geom, g.geom) AND g.trend = 'falling' WHERE w.huc_level = 12 GROUP BY w.huc"
-    )
-    by_huc = {r["huc"]: int(r["n"]) for r in falling}
-    expect(all(int(r["gauges_falling"]) == by_huc.get(r["huc12"], 0) for r in steep_rows), "gauges_falling of each well's watershed equals a direct count of the falling gauges in it")
+    steep_rows = []
+    if skip_slope:
+        import raster as R
+
+        say(R.fromfile_skip_line(f"{s}.wells_on_slope", "Its checks are left out."))
+    else:
+        # the slope table (gbx_rst_samplepoints, one call per cell of wells) against gbx_rst_sample of each well, one call per well, on a
+        # window of the raster at its own 10 m (no resolution: full resolution), so both read the same pixel
+        one, ms = sql.run(
+            f"WITH box AS (SELECT st_setsrid(try_to_geometry('{STEEP_BOX}'), 4326) AS g), "
+            f"t AS (SELECT {gbx}.gbx_rst_fromfile(r.file, 'GTiff', box.g, 'EPSG:4326') AS t "
+            f"FROM (SELECT * FROM {s}.rasters WHERE kind = 'slope' ORDER BY res_m, name LIMIT 1) r CROSS JOIN box) "
+            f"SELECT w.well_id, try_element_at({gbx}.gbx_rst_sample(t.t, w.geom, 'EPSG:4326'), 1) AS live, b.slope_pct AS stored "
+            f"FROM {s}.wells w CROSS JOIN box CROSS JOIN t LEFT JOIN {s}.wells_slope b ON b.well_id = w.well_id WHERE st_intersects(w.geom, box.g)"
+        )
+        # a well in an edge pixel of the window whose centre is outside the box reads NoData there: only the wells the window holds count
+        pairs = [r for r in one if r["live"] is not None]
+        gap = max((abs(float(r["live"]) - float(r["stored"])) for r in pairs if r["stored"] is not None), default=None)
+        expect(
+            len(pairs) >= 100 and gap is not None and gap <= 1e-6 and all(r["stored"] is not None for r in pairs),
+            f"wells_slope equals gbx_rst_sample of each well at the raster's own resolution ({len(pairs)} wells, largest gap {gap}, {ms / 1000:.1f}s)",
+        )
+        # count(DISTINCT ...), not SELECT DISTINCT well_id: the warehouse refuses that bare form of this query (a Python function in a semi join)
+        rows, ms = sql.run(f"SELECT count(DISTINCT well_id) AS n FROM {s}.wells_on_slope('{HERO}', 0)")
+        got = int(rows[0]["n"])
+        expect(got == hero_wells, f"wells_on_slope(hero, 0) gives every well of the hero area ({got} of {hero_wells}, {ms / 1000:.1f}s)")
+        # the slope table is the raster sampled once: it must say what the live read says, well for well
+        live, ms = sql.run(f"SELECT a.well_id, a.slope_pct AS live, b.slope_pct AS stored FROM {s}.wells_on_slope('{STEEP_BOX}', 0) a LEFT JOIN {s}.wells_slope b ON a.well_id = b.well_id")
+        gap = max((abs(float(r["live"]) - float(r["stored"])) for r in live if r["stored"] is not None), default=None)
+        expect(bool(live) and gap is not None and gap < 0.01 and all(r["stored"] is not None for r in live), f"wells_slope holds the slope wells_on_slope reads, well for well ({len(live)} wells, largest gap {gap}, {ms / 1000:.1f}s)")
+        steep_rows, ms = sql.run(f"SELECT well_id, slope_pct, huc12, gauges_falling FROM {s}.wells_on_slope('{STEEP_BOX}', 10)")
+        expect(bool(steep_rows) and all(float(r["slope_pct"]) >= 10.0 for r in steep_rows), f"wells_on_slope finds wells on steep ground, none under the floor ({len(steep_rows)} wells, {ms / 1000:.1f}s)")
+        falling, _ = sql.run(
+            f"SELECT w.huc, count(DISTINCT g.gauge_id) AS n FROM {s}.silver_watersheds w JOIN {s}.gauges_latest g "
+            f"ON st_intersects(w.geom, g.geom) AND g.trend = 'falling' WHERE w.huc_level = 12 GROUP BY w.huc"
+        )
+        by_huc = {r["huc"]: int(r["n"]) for r in falling}
+        expect(all(int(r["gauges_falling"]) == by_huc.get(r["huc12"], 0) for r in steep_rows), "gauges_falling of each well's watershed equals a direct count of the falling gauges in it")
     basin, ms = sql.run(f"SELECT huc12, gauges_falling, wells_total, wells_steep, max_slope_pct FROM {s}.steep_wells_by_watershed(10)")
     # the watersheds that have a falling gauge and a well on a slope of 10 or more, from the tables and not from the function
     steep, _ = sql.run(
@@ -914,7 +952,8 @@ def check_wells_on_slope(sql, s, expect, hero_wells, gbx=None):
     )
     own = {r["huc12"] for r in steep_rows if int(r["gauges_falling"]) > 0}
     seen = {r["huc12"] for r in basin}
-    expect(own <= seen, "every watershed with a steep well and a falling gauge in the Chalk Bluff window is among the basin-wide answers")
+    if not skip_slope:
+        expect(own <= seen, "every watershed with a steep well and a falling gauge in the Chalk Bluff window is among the basin-wide answers")
 
 
 # --- 7. measure ---------------------------------------------------------------------------------------------------------
@@ -1066,8 +1105,7 @@ def grants(sql, lb, S, c, application_id, gbx_schema, log=say, gbx_wheel=""):
 
     S.principal(application_id)  # a UUID, or nothing is run
     # a function that reads a raster through gbx_rst_fromfile may not be there (no Unity Catalog function in 0.6.1): say so, and grant the rest
-    have = existing_functions(sql, S.schema_fq(c))
-    skipped = [f for f in R.FROMFILE_FUNCTIONS if f in S.FUNCTIONS and f not in have]
+    skipped = fromfile_skipped(sql, S, c)
     for f in skipped:
         log(R.fromfile_skip_line(f"{S.schema_fq(c)}.{f}"))
     needs = S.securables(c, gbx_schema, skip=skipped)
@@ -1186,7 +1224,7 @@ def main(argv=None):
         comments(sql, S, c)
     if "rt" in steps:
         if rt:
-            rt_check(rt, S, c, HERO)
+            rt_check(rt, S, c, HERO, skip=fromfile_skipped(sql, S, c))
         else:
             say("RT: skipped, no --rt-warehouse-id (the lookup functions run on a SQL warehouse as well)")
     if {"lakebase", "check", "measure", "grants"} & set(steps):

@@ -257,8 +257,8 @@ class FakeClient:
         self.current_user = types.SimpleNamespace(me=lambda: types.SimpleNamespace(user_name="me@example.com"))
         self.made = []
         self.workspace = types.SimpleNamespace(mkdirs=self.made.append)
-        # a hero workspace: no table of the scale tier
-        self.tables = types.SimpleNamespace(exists=lambda name: types.SimpleNamespace(table_exists=False))
+        # a hero workspace: no table of the scale tier (the preset rows of aoi_raster_stats are there)
+        self.tables = types.SimpleNamespace(exists=lambda name: types.SimpleNamespace(table_exists=name.rsplit(".", 1)[1] in SP.RASTER_TABLES))
         self.functions = types.SimpleNamespace(get=lambda name: object())
 
 
@@ -321,7 +321,7 @@ def _seed_with(monkeypatch, tables_there, functions_there=("scale_screened",)):
     monkeypatch.setitem(sys.modules, "databricks.labs.gbx.genie.space", mod)
     ns, c = types.SimpleNamespace(warehouse_id="wh", gbx_uc_schema=""), {"catalog": "cat", "schema": "sch"}
     client = FakeClient({})
-    client.tables = types.SimpleNamespace(exists=lambda name: types.SimpleNamespace(table_exists=name.rsplit(".", 1)[1] in tables_there))
+    client.tables = types.SimpleNamespace(exists=lambda name: types.SimpleNamespace(table_exists=name.rsplit(".", 1)[1] in (*tables_there, *SP.RASTER_TABLES)))
     client.functions = types.SimpleNamespace(get=lambda name: object() if not name.startswith("cat.sch.scale") or name.rsplit(".", 1)[1] in functions_there else (_ for _ in ()).throw(KeyError(name)))
     out = []
     GT.seed(client, ns, c, SP, say=out.append)
@@ -431,3 +431,48 @@ def test_the_gauge_question_is_the_default_question_of_the_app_dock():
     """The text of the example is the chip text of the app's first question (q1 in explainers.yaml), so Genie finds the example for the question that is asked."""
     explainers = (LAKEFLOW.parents[2] / "apps" / "strata" / "content" / "explainers.yaml").read_text()
     assert f"text: {SP.GAUGE_QUESTION}" in explainers
+
+
+def _seed_without(monkeypatch, gone_functions, gone_tables=()):
+    """Seeds a hero space on a workspace where `gone_functions` and `gone_tables` of the Strata schema are not there; returns what was built and what was said."""
+    calls = []
+    mod = types.ModuleType("databricks.labs.gbx.genie.space")
+    mod.build_serialized_space = lambda t, f, x, e: calls.append((t, f, x, e)) or {}
+    mod.apply_space = lambda title, wh, folder, ser, space_id=None, client=None: "sid"
+    monkeypatch.setitem(sys.modules, "databricks.labs.gbx.genie.space", mod)
+    client = FakeClient({})
+    client.tables = types.SimpleNamespace(exists=lambda name: types.SimpleNamespace(table_exists=name.rsplit(".", 1)[1] in SP.RASTER_TABLES and name.rsplit(".", 1)[1] not in gone_tables))
+    client.functions = types.SimpleNamespace(get=lambda name: (_ for _ in ()).throw(KeyError(name)) if name.rsplit(".", 1)[1] in gone_functions else object())
+    out = []
+    GT.seed(client, types.SimpleNamespace(warehouse_id="wh", gbx_uc_schema=""), {"catalog": "cat", "schema": "sch"}, SP, say=out.append)
+    return (*calls[-1], out)
+
+
+def test_the_space_is_built_without_the_raster_functions_that_were_skipped_and_says_so(monkeypatch):
+    gone = SP.RASTER_FUNCTIONS
+    tables, functions, text, examples, out = _seed_without(monkeypatch, gone, gone_tables=SP.RASTER_TABLES)  # no exception
+    assert not any(f.rsplit(".", 1)[1] in gone for f in functions) and "cat.sch.steep_wells_by_watershed" in functions and "cat.sch.assets_near" in functions
+    assert "cat.sch.aoi_raster_stats_preset" not in tables and "cat.sch.rasters" in tables
+    for f in gone:
+        assert f"- cat.sch.{f}(" not in text
+    assert "Raster values at points" not in text and "raster_values_at_points" not in text.replace("aoi_raster_stats_preset", "")
+    # the example that calls a skipped function is out; the others stay, and so does each question the task asks
+    assert not any("screen_aoi(" in sql for _, sql in examples)
+    assert [q for q, _ in examples][:3] == list(SP.QUESTIONS.values())
+    skipped = [x for x in out if x.startswith("SKIPPED ")]
+    assert len([x for x in skipped if "example" not in x.split(":")[0]]) == len(gone) + 1
+    assert any(x.startswith("SKIPPED example 'Screen Lease B") for x in skipped)
+    assert all("2026.48" in x or x.startswith("SKIPPED example") for x in skipped)
+
+
+def test_a_space_with_every_raster_function_is_built_as_before(monkeypatch):
+    tables, functions, text, examples, out = _seed_without(monkeypatch, ())
+    assert "cat.sch.screen_aoi" in functions and "cat.sch.aoi_raster_stats_preset" in tables and "Raster values at points" in text
+    assert not [x for x in out if x.startswith("SKIPPED")]
+
+
+def test_the_raster_names_of_the_space_are_the_ones_the_serving_steps_skip():
+    import raster as R
+
+    assert set(SP.RASTER_FUNCTIONS) == set(R.FROMFILE_FUNCTIONS) <= set(SP.FUNCTIONS)
+    assert set(SP.RASTER_TABLES) == set(SERVING.FROMFILE_TABLES) <= set(SP.TABLES)

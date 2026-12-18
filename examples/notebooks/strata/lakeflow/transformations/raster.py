@@ -546,12 +546,12 @@ def fromfile_missing(exc):
     return ("UNRESOLVED_ROUTINE" in text or "ROUTINE_NOT_FOUND" in text) and ("gbx_rst_fromfile" in text or "aoi_raster_stats" in text)
 
 
-def fromfile_skip_line(function):
-    """The one line a task logs for a function it could not create because of the `gbx_rst_fromfile` limitation."""
+def fromfile_skip_line(name, effect=""):
+    """The one line a task logs for a function, table, check or example it skips because of the `gbx_rst_fromfile` limitation. `effect` says what the task does instead."""
     return (
-        f"SKIPPED {function}: it reads rasters through gbx_rst_fromfile, which has no Unity Catalog function in GeoBrix 0.6.1 "
+        f"SKIPPED {name}: it reads rasters through gbx_rst_fromfile, which has no Unity Catalog function in GeoBrix 0.6.1 "
         "(Databricks SQL 2026.49 and later refuse it). Fix: use a SQL warehouse pinned to Databricks SQL 2026.48 "
-        "(release notes 0.6.1, Known limitations), then run this step again."
+        "(release notes 0.6.1, Known limitations), then run this step again." + (f" {effect}" if effect else "")
     )
 
 

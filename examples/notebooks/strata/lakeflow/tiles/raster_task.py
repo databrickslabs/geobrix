@@ -519,7 +519,14 @@ def check(spark, c, warehouse_id):
     if not warehouse_id:
         raise SystemExit("the check step needs --warehouse-id for the preset table. Fix: pass the SQL warehouse of the bundle (variable warehouse_id).")
     table = f"{c['catalog']}.{c['schema']}.{R.PRESET_TABLE}"
-    rows = on_warehouse(warehouse_id, f"SELECT aoi_name, metric, value FROM {table}")
+    try:
+        rows = on_warehouse(warehouse_id, f"SELECT aoi_name, metric, value FROM {table}")
+    except RuntimeError as exc:
+        # the preset table is filled by aoi_raster_stats, which is skipped where gbx_rst_fromfile has no UC function (0.6.1): its comparison is left out
+        if "TABLE_OR_VIEW_NOT_FOUND" not in str(exc).split(". Statement:", 1)[0]:
+            raise
+        say(R.fromfile_skip_line(table, "Its check against the numpy read is left out."))
+        return
     got = {(n, m): float(v) for n, m, v in rows}
     for name, wkt in (("hero", HERO_AOI_WKT), ("escarpment", ESCARPMENT_AOI_WKT)):
         mine = independent_stats(slope, wkt)

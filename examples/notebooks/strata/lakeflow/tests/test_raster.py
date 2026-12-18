@@ -715,6 +715,25 @@ def test_the_serving_step_skips_the_functions_when_unity_catalog_lacks_gbx_rst_f
         task.install_uc({"catalog": "cat", "schema": "sch"}, "/Volumes/x/geobrix.whl", "wh", gbx_schema="cat.sch_gbx")
 
 
+def test_the_check_step_leaves_out_the_preset_comparison_when_the_table_was_never_made(monkeypatch, capsys):
+    from tiles import raster_task as task
+
+    def missing(warehouse_id, statement, limit_s=900):
+        raise RuntimeError(f"statement failed on warehouse {warehouse_id}: [TABLE_OR_VIEW_NOT_FOUND] The table `cat`.`sch`.`aoi_raster_stats_preset` cannot be found. Statement: {statement[:80]}")
+
+    class Spark:
+        def sql(self, q):
+            row = {f"{w}_{k}": {"count": 100.0, "sum": 500.0} for w in ("prod", "mine") for k in ("slope", "hill")}
+            return SimpleNamespace(collect=lambda: [row])
+
+    monkeypatch.setattr(task, "on_warehouse", missing)
+    task.check(Spark(), {"catalog": "cat", "schema": "sch", "volume": "v"}, "wh")  # no exception
+    assert "SKIPPED cat.sch.aoi_raster_stats_preset" in capsys.readouterr().out
+    monkeypatch.setattr(task, "on_warehouse", lambda w, s, limit_s=900: (_ for _ in ()).throw(RuntimeError("statement failed: [PARSE_SYNTAX_ERROR] x. Statement: y")))
+    with pytest.raises(RuntimeError, match="PARSE_SYNTAX_ERROR"):
+        task.check(Spark(), {"catalog": "cat", "schema": "sch", "volume": "v"}, "wh")
+
+
 def test_the_check_tolerance_is_one_percent_with_a_floor_for_a_few_pixels():
     from tiles import raster_task as task
 

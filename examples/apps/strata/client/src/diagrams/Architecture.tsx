@@ -52,16 +52,16 @@ export function Architecture({ reveal }: DiagramProps) {
         <g className={at(reveal, 3, "reveal r4")}>
           <text data-keep="1" x="14" y="38" fontSize="14" fill="#86999f" letterSpacing="1.2">SPATIAL</text>
           <text data-keep="1" x="14" y="56" fontSize="14" fill="#86999f" letterSpacing="1.2">INTERFACES</text>
-          <g className="node"><rect className="box" x="190" y="14" width="260" height="58" rx="14" fill="url(#tileFill)" stroke="#c8b6e2" strokeOpacity=".7" strokeWidth="1.4" filter="url(#shd)" />
+          <g className="node"><rect className="box" x="190" y="18" width="260" height="54" rx="14" fill="url(#tileFill)" stroke="#c8b6e2" strokeOpacity=".7" strokeWidth="1.4" filter="url(#shd)" />
             <circle cx="220" cy="43" r="11" fill="none" stroke="#c8b6e2" strokeWidth="1.6" /><path d="M209,43h22M220,32c-6,7-6,15,0,22M220,32c6,7,6,15,0,22" stroke="#c8b6e2" strokeWidth="1.2" fill="none" />
             <text data-keep="1" x="246" y="50" fontSize="18" fontWeight="700" fill="#f9f7f4">GIS &amp; Maps</text></g>
-          <g className="node"><rect className="box" x="490" y="14" width="260" height="58" rx="14" fill="url(#tileFill)" stroke="#c8b6e2" strokeOpacity=".7" strokeWidth="1.4" filter="url(#shd)" />
+          <g className="node"><rect className="box" x="490" y="18" width="260" height="54" rx="14" fill="url(#tileFill)" stroke="#c8b6e2" strokeOpacity=".7" strokeWidth="1.4" filter="url(#shd)" />
             <circle cx="520" cy="43" r="10" fill="none" stroke="#c8b6e2" strokeWidth="1.6" /><circle cx="520" cy="43" r="3.5" fill="#c8b6e2" /><path d="M520,28v-4M520,62v-4M505,43h-4M539,43h-4" stroke="#c8b6e2" strokeWidth="1.6" />
             <text data-keep="1" x="546" y="50" fontSize="18" fontWeight="700" fill="#f9f7f4">Genie · agents</text></g>
           <rect x="790" y="8" width="290" height="70" rx="20" fill="none" stroke="#a7b6ba" strokeOpacity=".6" strokeWidth="1.2" strokeDasharray="4 4" />
-          <rect x="1000" y="1" width="86" height="16" rx="8" fill="#0f1e24" stroke="#a7b6ba" strokeOpacity=".6" />
-          <text data-keep="1" x="1043" y="13" fontSize="14" fill="#a7b6ba" textAnchor="middle" letterSpacing="1">OPTIONAL</text>
-          <g className="node"><rect className="box" x="800" y="14" width="270" height="58" rx="14" fill="url(#tileFill)" stroke="#c8b6e2" strokeOpacity=".7" strokeWidth="1.4" filter="url(#shd)" />
+          <rect x="1000" y="0" width="86" height="16" rx="8" fill="#0f1e24" stroke="#a7b6ba" strokeOpacity=".6" />
+          <text data-keep="1" x="1043" y="12.5" fontSize="14" fill="#a7b6ba" textAnchor="middle" letterSpacing="1">OPTIONAL</text>
+          <g className="node"><rect className="box" x="800" y="18" width="270" height="54" rx="14" fill="url(#tileFill)" stroke="#c8b6e2" strokeOpacity=".7" strokeWidth="1.4" filter="url(#shd)" />
             <path d="M816,34h20v20h-20z M840,34h8 M840,44h8 M840,54h8" stroke="#c8b6e2" strokeWidth="1.6" fill="none" />
             <text data-keep="1" x="860" y="50" fontSize="18" fontWeight="700" fill="#f9f7f4">Partner tools</text></g>
         </g>

@@ -141,12 +141,12 @@ The same area query runs on a SQL warehouse, and the query history gives its pro
 
 | Table | Query | Files read | Files pruned | MB read | Milliseconds (median of 3) |
 |---|---|---|---|---|---|
-| Unsorted copy | geometry only | 24 | 0 | 46.7 | 440 |
-| Unsorted copy | bbox columns | 24 | 0 | 54.5 | 361 |
-| Clustered by bbox columns | geometry only | 2 | 22 | 4.3 | 318 |
-| Clustered by bbox columns | bbox columns | 2 | 22 | 5.1 | 369 |
+| Unsorted copy | geometry only | 24 | 0 | 46.7 | 305 |
+| Unsorted copy | bbox columns | 24 | 0 | 54.5 | 349 |
+| Clustered by bbox columns | geometry only | 2 | 22 | 3.6 | 274 |
+| Clustered by bbox columns | bbox columns | 2 | 22 | 4.0 | 295 |
 
-All four queries return the same 3,177 buildings. The layout cuts the files read from 24 to 2, and the data read from 46.7 MB to 4.3 MB for the geometry-only form. The elapsed time falls from about 0.44 to 0.32 seconds on this 2X-Small warehouse. A repeat run can differ by about 0.1 seconds. Delta keeps minimum and maximum statistics for the geometry column too, so the geometry-only form prunes as well as the bbox form.
+All four queries return the same 3,177 buildings. The layout cuts the files read from 24 to 2, and the data read from 46.7 MB to 3.6 MB for the geometry-only form. The elapsed time falls from about 0.31 to 0.27 seconds on this 2X-Small warehouse. A repeat run can differ by about 0.1 seconds. Delta keeps minimum and maximum statistics for the geometry column too, so the geometry-only form prunes as well as the bbox form.
 
 ### 5. Exchange out
 
@@ -159,7 +159,7 @@ All four queries return the same 3,177 buildings. The layout cuts the files read
 
 The ArcGIS-compatible variant keeps within the limits ArcGIS states: one geometry column, a supported compression and no nested column, so it has no `bbox` struct. GeoBrix does not run ArcGIS here, so the notebook checks the file layout and does not claim that ArcGIS opened it. `gbx_geoparquet_evaluate(target="arcgis")` reports one finding for the standard file: its `bbox` column is nested. Both files read back with 411,034 rows, and the geometry equals the table's for all 2,047 sampled buildings.
 
-The standard file has 54 row groups in 8 files. The search box meets 7 of them, so a bbox filter reads 57,273 of the 411,034 rows and skips 47 row groups. One sort column gives bands of longitude, so this suits a box that is narrow in longitude. Delta's layout on all four columns skips more, 22 of 24 files.
+The standard file has 54 row groups in 8 files. The search box meets 7 of them, so a bbox filter reads 56,854 of the 411,034 rows and skips 47 row groups. One sort column gives bands of longitude, so this suits a box that is narrow in longitude. Delta's layout on all four columns skips more, 22 of 24 files.
 
 ![The row groups a bbox filter reads (green) and skips (grey) in the GeoParquet file, with the table sample and the read-back sample on top](../../../resources/images/screenshots/bigdata-formats/05-geoparquet-row-groups.png)
 
@@ -167,7 +167,7 @@ The standard file has 54 row groups in 8 files. The search box meets 7 of them, 
 
 `gbx_st_asmvt_pyramid` cuts the buildings and the places into MVT tiles for zoom 12 to 14, as two layers of the same tiles. `gbx_tiles_write` stores them in a Delta tile table of 258 tiles, clustered by the PMTiles `tile_id`. It records the tile type, zoom range and bounds as table properties. No file is written to a Volume.
 
-A server computes the `tile_id` with `zxy_to_tileid` from the `pmtiles` package and queries by the id. On the SQL warehouse, five lookups of the busiest zoom 14 tiles took 871 to 1,457 milliseconds round trip, with a median of 904. The first lookup is the slowest. The busiest tile holds 1,671 buildings and 11,425 places in 1.1 MB. A lookup by `z`, `x` and `y` took 1,053 milliseconds. The table is one file at this size, so every lookup reads that file.
+A server computes the `tile_id` with `zxy_to_tileid` from the `pmtiles` package and queries by the id. On the SQL warehouse, five lookups of the busiest zoom 14 tiles took 840 to 1,475 milliseconds round trip, with a median of 849. The first lookup is the slowest. The busiest tile holds 1,671 buildings and 11,425 places in 1.1 MB. A lookup by `z`, `x` and `y` took 1,030 milliseconds. The table is one file at this size, so every lookup reads that file.
 
 The tile table is a governed Delta table, so a SQL warehouse, Lakehouse//RT (Public Preview) and Lakebase can all serve it. The notebook creates no Lakehouse//RT or Lakebase resource. [Strata](strata) serves one set of tables from all three. See [Tile tables](../writers/tile-tables) for the table, its properties and its lookups.
 

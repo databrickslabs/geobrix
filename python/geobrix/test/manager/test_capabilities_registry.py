@@ -357,9 +357,43 @@ class SqlSpark(FakeSpark):
 def test_the_file_type_probe_creates_lists_and_drops_a_function_that_mints_a_file():
     ok = SqlSpark()
     assert caps._sql_file_type_probe(ok)[0] is True
-    create, show, drop = ok.statements
+    create, show, agg, drop = ok.statements
     assert "try_to_file(p)" in create and show.startswith("SHOW USER FUNCTIONS LIKE")
+    assert agg.startswith(
+        "SELECT count(gbx__probe_filetype_"
+    )  # an aggregate takes the function
     assert drop.startswith("DROP TEMPORARY FUNCTION IF EXISTS")
+
+
+def test_a_runtime_that_refuses_the_file_wrapper_in_an_aggregate_has_no_sql_file_type(
+    monkeypatch,
+):
+    """DBR 19 dedicated and Serverless environment 6 (Spark 4.2.0): `try_to_file` is non-deterministic, so
+    `count(<function that calls it>(p))` fails with AGGREGATE_FUNCTION_WITH_NONDETERMINISTIC_EXPRESSION, whatever the
+    function declares. The wrappers of the 33 FILE tile functions would then refuse every aggregate: pass NULL instead.
+    """
+    monkeypatch.setitem(
+        caps.REGISTRY,
+        "sql_file_type",
+        dataclasses.replace(
+            caps.REGISTRY["sql_file_type"], probe=caps._sql_file_type_probe
+        ),
+    )
+
+    class NonDeterministic(SqlSpark):
+        def sql(self, text):
+            if text.startswith("SELECT count("):
+                self.statements.append(text)
+                raise RuntimeError(
+                    "[AGGREGATE_FUNCTION_WITH_NONDETERMINISTIC_EXPRESSION] Non-deterministic expression"
+                )
+            return super().sql(text)
+
+    sess = NonDeterministic()
+    r = caps.resolve(sess, "sql_file_type")
+    assert (r.value, r.available, r.source) == (False, False, "probe")
+    assert "AGGREGATE_FUNCTION_WITH_NONDETERMINISTIC_EXPRESSION" in r.detail
+    assert sess.statements[-1].startswith("DROP TEMPORARY FUNCTION")  # cleaned up
 
 
 def test_a_runtime_that_cannot_list_a_function_with_a_file_in_it_has_no_sql_file_type(

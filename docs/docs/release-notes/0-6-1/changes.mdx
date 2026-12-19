@@ -483,21 +483,3 @@ resources:
 ```
 
 Check the pin with `databricks warehouses get <warehouse-id>`: the `channel` shows the version. A pin works only while Databricks offers that version.
-
-### Aggregates over raster functions on Spark 4.2 {#known-aggregates}
-
-On Databricks Runtime 19 and Serverless environment 6 (Spark 4.2), an aggregate over some raster functions fails, for example `count(gbx_rst_avg(tile))` or `sum(gbx_rst_width(tile))`. The error is `AGGREGATE_FUNCTION_WITH_NONDETERMINISTIC_EXPRESSION`. It affects the 33 raster functions that read a tile through a FILE reference, in SQL and in the Python API. Spark 4.2 counts the FILE reference as non-deterministic, and an aggregate refuses that. A plain projection and a `GROUP BY` on the function work.
-
-Until a fixed build is out, turn the FILE reference off before you register. The functions then read the tile's path, as on Databricks Runtime 17.3:
-
-```python
-import os
-
-os.environ["GBX_CAP_SQL_FILE_TYPE"] = "0"
-
-from databricks.labs import gbx
-
-gbx.register(spark)
-```
-
-The setting changes no result, and whole-tile reads measured no slower with it.

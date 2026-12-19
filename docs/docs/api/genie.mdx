@@ -93,9 +93,9 @@ Returns a dict:
 
 ## Example
 
-The example builds a space over a table of tiles and asks it one question.
+The example builds a space over a FILE table and asks it one question.
 
-`gbx_rst_fromfile` has no UC function, so it cannot be attached. Read the rasters in a notebook or job, and attach the tables that result. See [Raster in Genie](./raster-in-genie#prepared).
+The attached `gbx_rst_fromfile` runs at the UC level. On Databricks SQL 2026.49 and later it fails for a FILE column, managed or external, with `FILE_ACCESS_IN_CATALOG_OBJECT`. Attach tables that a notebook or job prepared instead. See [Raster in Genie](./raster-in-genie#prepared).
 
 ```python
 from databricks.labs.gbx.genie import apply_space, ask, build_serialized_space
@@ -104,17 +104,18 @@ T = "main.raster_demo."  # the tables
 G = "main.geobrix_uc."   # the GeoBrix Unity Catalog functions
 
 serialized = build_serialized_space(
-    tables=[f"{T}population_tiles"],
-    functions=[f"{G}gbx_rst_avg", f"{G}gbx_rst_pixelcount"],
+    tables=[f"{T}rasters", f"{T}aois"],
+    functions=[f"{G}gbx_rst_fromfile", f"{G}gbx_rst_avg", f"{G}gbx_rst_pixelcount"],
     text=(
-        f"The tile column of {T}population_tiles holds the population raster of the study area. "
+        f"Read rasters with {G}gbx_rst_fromfile(file, 'GTiff', <geom>, 'EPSG:4326'). "
         f"Always write full names: tables as {T}<table> and functions as {G}gbx_rst_<name>."
     ),
     examples=[
         (
             "How many people live in the study area?",
-            f"SELECT round({G}gbx_rst_avg(tile)[0] * {G}gbx_rst_pixelcount(tile)[0]) AS people "
-            f"FROM {T}population_tiles",
+            f"SELECT round({G}gbx_rst_avg(t)[0] * {G}gbx_rst_pixelcount(t)[0]) AS people "
+            f"FROM (SELECT {G}gbx_rst_fromfile(r.file, 'GTiff', a.geom, 'EPSG:4326') AS t "
+            f"FROM {T}rasters r CROSS JOIN {T}aois a WHERE r.product = 'population')",
         )
     ],
 )

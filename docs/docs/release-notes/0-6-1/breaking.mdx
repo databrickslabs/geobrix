@@ -1,7 +1,7 @@
 ---
 title: Breaking changes in 0.6.1
 sidebar_label: Breaking
-description: The netcdf_gbx reads, the raster calls and the Unity Catalog function that 0.6.1 refuses or removes, each with what to do instead.
+description: The netcdf_gbx reads and the raster calls that 0.6.1 now refuses, each with what to do instead.
 ---
 
 # Breaking changes in 0.6.1
@@ -29,15 +29,6 @@ Each entry says what is different in 0.6.1 and what to do. A refusal carries a m
 - **[`plot_pmtiles`](../../api/vizx-pmtiles.mdx) and `pmtiles_layer` refuse `style=`.**
   - It never changed the map, and it now raises a `ValueError`.
   - To migrate, drop it. To colour a vector archive by a tile property, pass `column`, `cmap`, `vmin` and `vmax`.
-
-## Unity Catalog {#unity-catalog}
-
-- **[`gbx_rst_fromfile` has no Unity Catalog function.](../../limitations.mdx#file-contents-in-unity-catalog-functions)** `gbx.uc.install` no longer creates it, or its helpers `gbx__fromfile_head` and `gbx__fromfile_window`.
-  - Databricks SQL 2026.49 and later refuse a catalog object that reads the contents of a FILE. The create failed, and it stopped the whole install.
-  - The call `SELECT gbx_rst_fromfile(...)` in a warehouse, a dashboard or a Genie Agent is gone. It worked on Databricks SQL 2026.48 and earlier.
-  - To migrate, read the raster in a notebook or a job, with the session function `gbx_rst_fromfile`. Save the result as a table. Warehouses and Genie query that table.
-  - Delete a `gbx_rst_fromfile` function that an earlier install left in your schema.
-  - On a fresh 0.6.1 deploy, Strata's area screening and Engine compare, and the live form of Raster Genie, are not available until a later release. A schema that already has the functions GeoBrix 0.6.0 created keeps working on a warehouse pinned to Databricks SQL 2026.48. See [Known limitations in 0.6.1](./changes.mdx#known-limitations).
 
 ## Raster functions {#raster}
 

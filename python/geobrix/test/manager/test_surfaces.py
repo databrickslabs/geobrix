@@ -235,44 +235,18 @@ def test_availability_renders_reader_and_writer_rows():
 
 
 def test_availability_marks_a_uc_tick_that_has_a_platform_note():
-    import dataclasses
-    import types
-
-    surfaces = _tool("surfaces")
-    man = manifest.load()
-    note = manifest.UcNote(
-        "On Databricks SQL 2026.49 and later, this fails.",
-        "limitations#file-contents-in-unity-catalog-functions",
-    )
-    noted = {
-        **man.functions,
-        "gbx_rst_clip": dataclasses.replace(
-            man.functions["gbx_rst_clip"], uc_note=note
-        ),
-    }
-    out = surfaces.render_availability(
-        types.SimpleNamespace(functions=noted, datasources=man.datasources)
-    )[0]
-    rows = {
-        ln.split("|")[1].strip(): ln for ln in out.splitlines() if ln.startswith("| `")
-    }
-    assert "| ✓ | ✓ † |" in rows["`gbx_rst_clip`"]
-    assert "†" not in rows["`gbx_rst_width`"]
-    assert (
-        "† On Databricks SQL 2026.49 and later" in out
-        and "[Limitations](../limitations#file-contents-in-unity-catalog-functions)"
-        in out
-    )
-
-
-def test_a_function_with_no_uc_function_has_no_uc_tick_and_no_note():
     surfaces = _tool("surfaces")
     out = surfaces.render_availability(manifest.load())[0]
     rows = {
         ln.split("|")[1].strip(): ln for ln in out.splitlines() if ln.startswith("| `")
     }
-    assert rows["`gbx_rst_fromfile`"].startswith("| `gbx_rst_fromfile` | ✓ |  |")
-    assert "†" not in out
+    assert "| ✓ | ✓ † |" in rows["`gbx_rst_fromfile`"]
+    assert "†" not in rows["`gbx_rst_clip`"]
+    assert (
+        "† On Databricks SQL 2026.49 and later" in out
+        and "[Limitations](../limitations#file-contents-in-unity-catalog-functions)"
+        in out
+    )
 
 
 def test_a_uc_note_needs_text_a_page_anchor_and_a_uc_function():
@@ -297,12 +271,7 @@ def test_check_names_a_uc_note_with_a_dead_link():
     import dataclasses
 
     chk = _tool("check_surfaces")
-    fn = dataclasses.replace(
-        manifest.load().functions["gbx_rst_clip"],
-        uc_note=manifest.UcNote(
-            "t", "limitations#file-contents-in-unity-catalog-functions"
-        ),
-    )
+    fn = manifest.load().functions["gbx_rst_fromfile"]
     assert chk.uc_note_findings([fn]) == []
     for see, word in (
         ("nowhere#x", "no docs page"),

@@ -1279,12 +1279,8 @@ def test_the_container_slice_carries_the_tables_and_the_fixture_folder(driver, m
 def test_a_recipe_that_reads_vol_needs_the_fixture_files(driver):
     from databricks.labs.gbx.bench import probes
 
-    from databricks.labs.gbx.bench.oracle_tables._uc_tile import recipe
-
-    reads_vol = recipe("r", "gbx_rst_fromcontent", "SELECT to_file('{vol}/fixtures/a.tif') AS out", "null")
-    assert driver.needs_fixtures([reads_vol])
-    # gbx_rst_fromfile has no UC function, so no shipped row reads a staged FILE
-    assert not driver.needs_fixtures(probes.uc_slice_cases(("RASTER_CONSTRUCTOR",)))
+    cases = probes.uc_slice_cases(("RASTER_CONSTRUCTOR",))
+    assert driver.needs_fixtures(cases)
     assert not driver.needs_fixtures(probes.uc_slice_cases(("GRID_SCALAR",)))
 
 
@@ -1316,12 +1312,12 @@ def test_a_deferred_row_is_judged_in_the_container_with_the_runs_tables(driver, 
 
 def test_the_container_judge_finds_a_narrowed_table_and_fails_a_result_with_no_case(driver, tmp_path):
     inp, out = tmp_path / "in.json", tmp_path / "out.json"
-    inp.write_text(json.dumps({"fromcontent_null_content": {"value": None}, "fromcontent_png": {"value": 7}, "no_such_row": {"value": 1}}))
+    inp.write_text(json.dumps({"uc_fromfile_clip_ranges": {"value": True}, "uc_fromfile_resolution": {"value": 7}, "no_such_row": {"value": 1}}))
     base = ["--judge-uc", str(inp), "--judge-out", str(out), "--scope", "core"]
     assert driver.main(base + ["--tables", "RASTER_CONSTRUCTOR"]) == 0
     failures = json.loads(out.read_text())["failures"]
     assert len(failures) == 2
-    assert any(f.startswith("fromcontent_png:") for f in failures)  # judged, and red
+    assert any(f.startswith("uc_fromfile_resolution:") for f in failures)  # judged, and red
     assert any(f.startswith("no_such_row:") and "no case" in f for f in failures)  # never a silent pass
     # without the run's tables the core slice has no case for the rows: each is a failure, not a pass
     assert driver.main(base) == 0

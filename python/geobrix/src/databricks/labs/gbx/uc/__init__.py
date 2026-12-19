@@ -225,18 +225,48 @@ def _check_deps(
     return ddl.check_volume_dir(wheels_dir or volume_dir) if deps == "volume" else None
 
 
-def _run(spark, stmts: List[str], deps: str, wheels_dir: Optional[str]) -> None:
-    """Send each statement; a CREATE whose sandbox could not install a package raises with a Fix."""
-    for s in stmts:
+# What Databricks SQL 2026.49 and later say to a CREATE of a catalog object that reads the contents of a FILE.
+_FILE_ACCESS_REFUSED = "FILE_ACCESS_IN_CATALOG_OBJECT"
+# The functions whose CREATE that refusal skips (and, with them, their helpers): every other error raises.
+_FILE_READERS = ("gbx_rst_fromfile",)
+
+
+def _run(
+    spark,
+    stmts: List[str],
+    deps: str,
+    wheels_dir: Optional[str],
+    owners: Optional[List[Optional[str]]] = None,
+) -> List[str]:
+    """Send each statement; a CREATE whose sandbox could not install a package raises with a Fix.
+
+    ``owners`` names, for each statement, the function it creates or helps (None for any other). A CREATE of a function
+    in ``_FILE_READERS`` that the warehouse refuses with ``FILE_ACCESS_IN_CATALOG_OBJECT`` skips that function's other
+    statements too and prints one warning; any other error raises. Return the functions skipped.
+    """
+    skipped: List[str] = []
+    for i, s in enumerate(stmts):
+        owner = owners[i] if owners else None
+        if owner in skipped:
+            continue
         try:
             spark.sql(s)
         except (
             Exception
         ) as exc:  # noqa: BLE001 - re-raised, with a Fix when pip failed in the sandbox
+            if owner in _FILE_READERS and _FILE_ACCESS_REFUSED in str(exc):
+                skipped.append(owner)
+                print(
+                    f"geobrix: {owner} skipped: this Databricks SQL version refuses a catalog object that reads a FILE "
+                    f"({_FILE_ACCESS_REFUSED}). Fix: run the statements of gbx.uc.install(..., only=['{owner}'], dry_run=True) on a SQL "
+                    f"warehouse pinned to Databricks SQL 2026.48 to get {owner}; see Known limitations in the 0.6.1 release notes."
+                )
+                continue
             better = _install_failed(exc, deps, wheels_dir)
             if better is None:
                 raise
             raise better from exc
+    return skipped
 
 
 def _full_name(n: str) -> str:
@@ -350,6 +380,9 @@ def install(
             volume_dir
         )  # only a selected function with a Scala handler needs a JAR
     stmts: List[str] = []
+    owners: List[Optional[str]] = (
+        []
+    )  # the function each statement belongs to, parallel to stmts
     made_private = set()
     made_helpers = set()
     for n in names:
@@ -407,6 +440,7 @@ def install(
             helpers=False,
             pip_options=opts,
         )
+        owners += [n] * (len(stmts) - len(owners))
     stmts += [
         ddl.stub_ddl(man.functions[n], catalog, schema, _public_version())
         for n in stub_names
@@ -439,7 +473,16 @@ def install(
             from pyspark.sql import SparkSession
 
             spark = SparkSession.builder.getOrCreate()
-        _run(spark, stmts, deps, wheels_dir)
+        owners += [None] * (len(stmts) - len(owners))
+        skipped = _run(spark, stmts, deps, wheels_dir, owners)
+        if skipped:
+            # the skipped functions and their helpers were not created: verify the rest
+            gone = set(skipped) | {
+                h["name"]
+                for n in skipped
+                for h in (sqlbody.l4_source(man.functions[n]) or (None, ()))[1]
+            }
+            verified = [n for n in verified if n not in gone]
         verify(spark, catalog, schema, verified)
     return stmts
 

@@ -9,8 +9,8 @@ description: Keep master COGs in FILE columns, prepare raster answers as tables,
 
 A Genie Agent or a SQL warehouse can answer raster questions from Cloud Optimized GeoTIFFs (COGs) that stay in a Volume. The files sit in a `FILE` column. A notebook or job reads only the blocks it needs, with `gbx_rst_fromfile`. This page covers the table, the read, the Genie setup and the limits to plan for.
 
-:::warning gbx_rst_fromfile has no UC function
-A warehouse or a Genie Agent cannot read the contents of a FILE. Databricks SQL 2026.49 and later refuse a catalog object that does. `gbx_rst_fromfile` therefore runs in a notebook or a job only.
+:::warning A warehouse or a Genie Agent cannot read FILE contents
+On Databricks SQL 2026.49 and later, the UC function `gbx_rst_fromfile` fails for a FILE column, managed or external. The call raises `FILE_ACCESS_IN_CATALOG_OBJECT`. This page calls `gbx_rst_fromfile` in SQL. Read it as session SQL, run in a notebook or a job.
 
 For a warehouse or a Genie Agent, prepare the raster answers in a notebook or job, save them as tables, and attach the tables. See [Prepare tables for a warehouse or an agent](#prepared).
 :::
@@ -49,7 +49,7 @@ FROM rasters r JOIN aois a ON st_intersects(r.footprint, a.geom)
 | `clip_crs` | The CRS of a `geom` that has no SRID. An SRID in the geometry wins. |
 | `resolution` | A pixel size in the raster's CRS units. The read takes the coarsest overview at least that fine. |
 
-A window over the read cap is refused with a `Fix:` that says to pass a coarser `resolution` or a smaller `geom`. Size the window before the query. Divide the bounding box in the raster's CRS into pixels at the read resolution, then multiply by the bands and bytes per pixel. Step `resolution` up to the next overview until it fits.
+A tile returned from a UC function holds at most 64 MiB. A window over that is refused with a `Fix:` that says to pass a coarser `resolution` or a smaller `geom`. Size the window before the query. Divide the bounding box in the raster's CRS into pixels at the read resolution, then multiply by the bands and bytes per pixel. Step `resolution` up to the next overview until it fits.
 
 See [Read a window of a raster file](./uc-functions#read-a-window-of-a-raster-file) and [`rst_fromfile`](./raster-functions#rst_fromfile) for every argument and refusal.
 
@@ -78,7 +78,7 @@ Each attached function, each example and the text block count against Genie's li
 
 ## The generated surface {#surface}
 
-`gbx.uc.genie_surface` writes seven table functions over one table of rasters with a FILE column. `genie_surface` refuses a FILE column, managed or external, with a `Fix:`, before it creates a function. A UC function cannot read a FILE. The functions give metadata, statistics, index statistics, terrain statistics, a histogram, a change between two date windows and a zonal statistic. Each takes only STRING, INT and DOUBLE parameters, so they work in both modes.
+`gbx.uc.genie_surface` writes seven table functions over one table of rasters with a FILE column. The functions call `gbx_rst_fromfile`, so `genie_surface` refuses a FILE column, managed or external, with a `Fix:`, before it creates a function. They give metadata, statistics, index statistics, terrain statistics, a histogram, a change between two date windows and a zonal statistic. Each takes only STRING, INT and DOUBLE parameters, so they work in both modes.
 
 [Generate a Genie surface](./uc-functions#genie-surface) has the call, the table columns, the filters, `'all'` and the comma lists of statistics. It also gives `reflectance_scale` for scaled imagery, such as Sentinel-2 L2A at 10000.
 
@@ -99,7 +99,7 @@ Plan the query around these limits. The [Unity Catalog functions](./uc-functions
 - **Window size.** A read and its result must fit 64 MiB decoded.
 - **Merge and combine.** One call merges at most eight tiles. It combines at most six. Take the clearest scene of each tile, or work one month at a time.
 - **Overlaps.** `gbx_rst_merge` keeps the value of one tile where tiles overlap. For the mean, merge the tiles to get the union grid. Put each tile on it with `gbx_rst_align_to`. Then take `gbx_rst_combineavg`.
-- **One read for an area.** Read the raster once for the whole area. Cut that tile for each well or block group with `gbx_rst_clip`. A `gbx_rst_fromfile` call for each row opens the file once for each row.
+- **One read for an area.** Read the raster once for the whole area. Cut that tile for each well or block group with `gbx_rst_clip`. A `gbx_rst_fromfile` call for each row costs one UC call for each row.
 - **FILE contents.** A UC function cannot read a FILE, managed or external. Read the files in a notebook or job.
 
 ## Latency {#latency}
@@ -121,7 +121,7 @@ An agent answer takes longer than one call, because the agent runs several state
 
 ## Measured answers {#evidence}
 
-The figures come from runs on warehouses before Databricks SQL 2026.49, when a UC function could still read a FILE. The example asks each question of each agent three times in Agent mode. It re-runs the agent's SQL on the warehouse and judges the rows against values computed straight from the COGs. All 30 runs gave a correct answer. The table shows the median time of each question.
+The figures come from runs on warehouses before Databricks SQL 2026.49. The example asks each question of each agent three times in Agent mode. It re-runs the agent's SQL on the warehouse and judges the rows against values computed straight from the COGs. All 30 runs gave a correct answer. The table shows the median time of each question.
 
 | Question | Live agent | Precomputed agent |
 |---|---|---|

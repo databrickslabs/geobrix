@@ -55,8 +55,10 @@ import check_uc_integration_evidence as gate  # noqa: E402
 from _cluster_config import cluster_config_file  # noqa: E402
 from _job_submit import jobs_root  # noqa: E402
 from _uc_warehouse import (  # noqa: E402
+    FILE_CAST_REFUSED_FROM,
     apply_gate_target,
     catalog_problem,
+    dbsql_version_at_least,
     gate_warehouse,
     publish_evidence,
     target_line,
@@ -1280,6 +1282,11 @@ def main(argv=None) -> int:
         return 1
     g.dbsql_version = g.ev["dbsql_version"] = warehouse_dbsql_version(g.client(), g.warehouse)
     say(f"warehouse {g.warehouse}: Databricks SQL version {g.dbsql_version or 'unknown'}")
+    if not dbsql_version_at_least(g.dbsql_version, FILE_CAST_REFUSED_FROM):
+        say(
+            f"NOTE: this warehouse is not known to be on Databricks SQL {FILE_CAST_REFUSED_FROM} or later. The canary row "
+            "uc_fromfile_external_file_canary and the refusal rows of gbx_rst_fromfile expect FILE_ACCESS_IN_CATALOG_OBJECT and fail here"
+        )
     if a.run_part and not a.against:
         return run_parted(g, a, tables, known)
     sl = ex = None

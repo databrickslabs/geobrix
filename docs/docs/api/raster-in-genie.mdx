@@ -100,7 +100,7 @@ Plan the query around these limits. The [Unity Catalog functions](./uc-functions
 - **Merge and combine.** One call merges at most eight tiles. It combines at most six. Take the clearest scene of each tile, or work one month at a time.
 - **Overlaps.** `gbx_rst_merge` keeps the value of one tile where tiles overlap. For the mean, merge the tiles to get the union grid. Put each tile on it with `gbx_rst_align_to`. Then take `gbx_rst_combineavg`.
 - **One read for an area.** Read the raster once for the whole area. Cut that tile for each well or block group with `gbx_rst_clip`. A `gbx_rst_fromfile` call for each row costs one UC call for each row.
-- **FILE contents.** A UC function cannot read a FILE, managed or external. Read the files in a notebook or job.
+- **FILE contents.** On Databricks SQL 2026.49 and later, a UC function is refused for a FILE, managed or external. Use a SQL warehouse pinned to Databricks SQL 2026.48, or read the files in a notebook or job.
 
 ## Latency {#latency}
 

@@ -332,3 +332,31 @@ def test_file_ref_sql_follows_the_rule_of_file_ref_arg(monkeypatch):
     )
     assert f"CAST(t.metadata['path_file_size'] AS BIGINT) > {cap} THEN NULL" in got
     assert got.endswith("ELSE try_to_file(t.path) END")
+
+
+@pytest.mark.parametrize(
+    "file_ok,aggregate_ok,uses_file_udf",
+    [(True, True, True), (True, False, False), (False, True, False)],
+)
+def test_the_frombands_aggregate_takes_a_file_column_only_where_an_aggregate_accepts_it(
+    monkeypatch, file_ok, aggregate_ok, uses_file_udf
+):
+    """`try_to_file` is non-deterministic on Spark 4.2.0, and its column sits in the arguments of the aggregate UDF: the
+    aggregate takes the FILE form only where FILE works AND the session's aggregates accept the mint (`sql_file_type`).
+    """
+    from databricks.labs.gbx.manager import capabilities
+    from databricks.labs.gbx.pyrx import _file_ref, functions
+
+    monkeypatch.setattr(_file_ref, "file_supported", lambda spark=None: file_ok)
+    monkeypatch.setattr(capabilities, "has", lambda spark, name, *a, **k: aggregate_ok)
+    monkeypatch.setattr(
+        "databricks.labs.gbx.ds.file_gbx._resolve_session_for_cap", lambda: object()
+    )
+    monkeypatch.setattr(_file_ref, "file_ref_arg", lambda c, spark=None: "FILE")
+    monkeypatch.setattr(
+        functions, "_frombands_agg_file_udf", lambda t, f, b: ("file", f)
+    )
+    monkeypatch.setattr(functions, "_frombands_agg_udf", lambda t, b: ("path",))
+    monkeypatch.setattr(functions, "_as_tile_udf", lambda x: x)
+    got = functions._light_rst_frombands_agg("tile", "idx")
+    assert (got[0] == "file") is uses_file_udf

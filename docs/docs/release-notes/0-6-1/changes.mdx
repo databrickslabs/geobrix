@@ -254,6 +254,25 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - `workers=` on the call or `GBX_MINT_VRT_WORKERS` sets the pool. `1` reads one by one. The default is four threads per CPU, up to 32. It is used for sources on a Volume, DBFS or a remote name, or for 256 sources or more. A few local files are read one by one. A call with a netCDF or HDF member reads one by one.
   - A source GDAL cannot read raises an error with a `Fix:` that names it: the first such source in the list.
 
+### Aggregates over raster functions on Spark 4.2 {#raster-aggregates}
+
+- **An aggregate over a raster function works on Databricks Runtime 19 and Serverless environment 6 (Spark 4.2).**
+  - `count(gbx_rst_avg(tile))` and `sum(gbx_rst_width(tile))` failed with `AGGREGATE_FUNCTION_WITH_NONDETERMINISTIC_EXPRESSION`. Spark 4.2 counts a FILE reference as non-deterministic, and an aggregate refuses it.
+  - It hit the 33 raster functions that read a tile through a FILE reference, in SQL and in the Python API. A plain projection and a `GROUP BY` on the function worked.
+  - Registration now checks that an aggregate takes a function that mints a FILE reference. Where it does not, the 33 functions read the tile's path, as on Databricks Runtime 17.3.
+  - The result does not change. A function over windowed tiles, `gbx_rst_avg` over 48 windows of four 64 MB files in a projection, ran in about 1.3 to 1.6 s with the path against 4.7 to 4.8 s with the FILE reference, on Serverless environment 6 and on a dedicated Databricks Runtime 19 cluster (warm medians). Over windows of one 10 GB file the path read took about 5 s for two windows, and the FILE reference read had not finished after 19 min.
+- **The first build of 0.6.1 needs one setting before `register`.** It reads the path and gives the same results:
+
+```python
+import os
+
+os.environ["GBX_CAP_SQL_FILE_TYPE"] = "0"
+
+from databricks.labs import gbx
+
+gbx.register(spark)
+```
+
 ## Unity Catalog {#unity-catalog}
 
 - **[The Unity Catalog function `gbx_rst_fromfile` fails for a FILE column on Databricks SQL 2026.49 and later.](#known-fromfile)** The call raises `FILE_ACCESS_IN_CATALOG_OBJECT`, for a managed and an external FILE.

@@ -24,6 +24,10 @@ INSTRUCTION_LIMIT = 100
 # the tables of the space (all in the Strata schema) and its functions (the gold ones, in the Strata schema)
 TABLES = ["assets", "wells", "wells_proximity", "pipeline_corridor_1km", "wells_public_land", "silver_federal_land", "silver_public_land", "silver_pipelines", "silver_roads", "silver_watersheds", "gauges_latest", "rasters", "aoi_raster_stats_preset", "change_polygons", "change_summary"]
 FUNCTIONS = ["screen_aoi", "wells_on_slope", "steep_wells_by_watershed", "assets_near", "latest_readings", "aoi_raster_stats", "raster_values_at_points"]
+# What reads a raster through `gbx_rst_fromfile`, which needs a SQL warehouse pinned to Databricks SQL 2026.48 (the same names as `raster.FROMFILE_FUNCTIONS`, and the preset
+# table that `aoi_raster_stats` fills): where one is not in the schema or cannot run on the warehouse, the space is built without it (`skip` of `names`, `instructions` and `examples`).
+RASTER_FUNCTIONS = ("screen_aoi", "wells_on_slope", "aoi_raster_stats", "raster_values_at_points")
+RASTER_TABLES = ("aoi_raster_stats_preset",)
 # The GeoBrix Unity Catalog functions `raster_values_at_points` (serving/sql/raster_values_at_points.sql) calls, in the GeoBrix schema of the
 # deployment (`<catalog>.<schema>_gbx`, or the bundle's gbx_uc_schema). They are NOT attached to the space: Genie's chat mode cannot plan with a
 # function that has a FILE or a GEOMETRY parameter, and with one attached it writes no SQL at all (only suggested questions). So the space
@@ -92,10 +96,31 @@ def gauge_instructions(s):
     )
 
 
-def instructions(s, screening=False, statewide=False, gauges=False):
+def instructions(s, screening=False, statewide=False, gauges=False, skip=()):
     """The instruction text of the space. `s` is `catalog.schema` of the Strata tables; `screening` and `statewide` add the text of that part of the scale tier,
-    `gauges` the precomputed ground around each gauge."""
-    return _hero_instructions(s) + (scale_instructions(s, screening, statewide) if screening or statewide else "") + (gauge_instructions(s) if gauges else "")
+    `gauges` the precomputed ground around each gauge. `skip` names functions that are not there: their lines are left out."""
+    hero = _without(_hero_instructions(s), s, skip) if skip else _hero_instructions(s)
+    return hero + (scale_instructions(s, screening, statewide) if screening or statewide else "") + (gauge_instructions(s) if gauges else "")
+
+
+def _without(text, s, skip):
+    """`text` without the line that describes each function of `skip`, and without the rules of `raster_values_at_points` when it is one of them."""
+    heads = tuple(f"- {s}.{f}(" for f in skip if f in FUNCTIONS)
+    out, rules = [], False
+    for line in text.split("\n"):
+        if "raster_values_at_points" in skip and line.startswith("Raster values at points ("):
+            rules = True  # the paragraph and the bullets under it, up to the blank line after them
+            continue
+        if rules:
+            if line.startswith("- ") or line == "":
+                if line == "":
+                    rules = False
+                continue
+            rules = False
+        if line.startswith(heads):
+            continue
+        out.append(line)
+    return "\n".join(out)
 
 
 def _hero_instructions(s):
@@ -145,11 +170,12 @@ def gauge_example(s):
     )
 
 
-def examples(s, screening=False, gauges=False):
+def examples(s, screening=False, gauges=False, skip=()):
     """`[(question, sql)]`: the agent question for each lease and for the whole basin, four more, the scale question with `screening` (it reads the screening only)
-    and the gauge question with `gauges`."""
+    and the gauge question with `gauges`. An example whose SQL calls a function of `skip` is left out."""
     extra = [(SCALE_QUESTION, f"SELECT cell_id, county, classes_hit, wells_active, buildings, storage_tanks, round(pipeline_km, 1) AS pipeline_km FROM {s}.scale_screened('aoi_s', 10)")]
-    return _hero_examples(s) + (extra if screening else []) + ([gauge_example(s)] if gauges else [])
+    out = _hero_examples(s) + (extra if screening else []) + ([gauge_example(s)] if gauges else [])
+    return [(q, sql) for q, sql in out if not any(f"{s}.{f}(" in sql for f in skip)]
 
 
 def _new_pads_sql(s, wkt):
@@ -191,11 +217,13 @@ def _hero_examples(s):
     ]
 
 
-def names(catalog, schema, screening=False, statewide=False, gauges=False):
-    """`(tables, functions)` with their full names, all in the Strata schema; `statewide` and `screening` add that part of the scale tier, `gauges` the gauge table."""
+def names(catalog, schema, screening=False, statewide=False, gauges=False, skip=()):
+    """`(tables, functions)` with their full names, all in the Strata schema; `statewide` and `screening` add that part of the scale tier, `gauges` the gauge table.
+    A table or function named in `skip` is not there, and is left out."""
     s = f"{catalog}.{schema}"
     tables = TABLES + (STATEWIDE_TABLES if statewide else []) + (SCREENING_TABLES if screening else []) + (GAUGE_TABLES if gauges else [])
     functions = FUNCTIONS + (SCREENING_FUNCTIONS if screening else [])
+    tables, functions = [t for t in tables if t not in skip], [f for f in functions if f not in skip]
     return [f"{s}.{t}" for t in tables], [f"{s}.{f}" for f in functions]
 
 

@@ -1,6 +1,7 @@
-// How long a question waits for Genie: a live answer takes 60 to 130 s, so the wait is 300 s, and a Genie that hangs still ends with TIMEOUT.
+// How long a question waits for Genie: a live answer takes 60 to 130 s, so the wait is 180 s (3 min), and a Genie that hangs still ends with TIMEOUT.
 // The clock is faked: nothing here sleeps.
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { resetAgent, genieDock } from "../agent/genieDockStore";
 import { askGenie, errorCodeOf, failureNote, GENIE_WAIT_MS, summarize, waitingNote, type ConnectSse, type GenieEvent } from "../queries/genie";
 
 beforeEach(() => vi.useFakeTimers());
@@ -14,8 +15,8 @@ const untilAborted = (o: Parameters<ConnectSse>[0]) => new Promise<void>((resolv
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe("the wait", () => {
-  test("is 300 s on the panel (the server's own is a little under it: server/__tests__/genieTimeout.test.ts)", () => {
-    expect(GENIE_WAIT_MS).toBe(300_000);
+  test("is 180 s on the panel (the server's own is a little under it: server/__tests__/genieTimeout.test.ts)", () => {
+    expect(GENIE_WAIT_MS).toBe(180_000);
   });
 
   test("an answer that takes 140 s is still an answer, and its status is reported on the way", async () => {
@@ -35,19 +36,55 @@ describe("the wait", () => {
     expect(statuses).toEqual(["ASKING_AI"]);
   });
 
-  test("a Genie that never answers ends at 300 s with TIMEOUT, and not before", async () => {
+  test("a Genie that never answers ends at 180 s with TIMEOUT, and not before", async () => {
     const connect: ConnectSse = async (o) => {
       await send(o, start);
       await untilAborted(o);
     };
     let settled = false;
     const p = askGenie("q", { connect }).then((a) => ((settled = true), a));
-    await vi.advanceTimersByTimeAsync(299_000);
+    await vi.advanceTimersByTimeAsync(179_000);
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(1_000);
     const a = await p;
     expect(a.errorCode).toBe("TIMEOUT");
-    expect(failureNote(a)).toBe("Genie could not answer (TIMEOUT). Ask again, or try another question.");
+    expect(failureNote(a)).toBe("Genie did not answer in 3 min. Ask again, or press R for the recorded answer.");
+  });
+
+  test("a connection that ignores the stop (it never settles) still ends at 180 s with TIMEOUT", async () => {
+    const connect: ConnectSse = async (o) => {
+      await send(o, start);
+      await new Promise<void>(() => {}); // a hung socket: no abort listener, no end
+    };
+    let settled = false;
+    const p = askGenie("q", { connect }).then((a) => ((settled = true), a));
+    await vi.advanceTimersByTimeAsync(179_999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await p).errorCode).toBe("TIMEOUT");
+  });
+
+  test("a failure other than TIMEOUT keeps the plain note", () => {
+    expect(failureNote({ errorCode: "INTERNAL_ERROR" })).toBe("Genie could not answer (INTERNAL_ERROR). Ask again, or try another question.");
+  });
+
+  test("the dock ends in its error phase at 180 s, says so, and keeps the question in the box", async () => {
+    resetAgent();
+    const hung: ConnectSse = async (o) => {
+      await send(o, start);
+      await new Promise<void>(() => {});
+    };
+    const p = genieDock.ask("How many wells are on federal land?", { all: [], stepId: "agent-genie", ask: (q, opts) => askGenie(q, { ...opts, connect: hung }) });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(genieDock.get().phase).toBe("asking");
+    await vi.advanceTimersByTimeAsync(180_000);
+    await p;
+    const s = genieDock.get();
+    expect(s.phase).toBe("error");
+    expect(s.error).toBe("Genie did not answer in 3 min. Ask again, or press R for the recorded answer.");
+    expect(s.draft).toBe("How many wells are on federal land?");
+    expect(s.question).toBe("How many wells are on federal land?");
+    resetAgent();
   });
 
   test("the wait is a setting: a test gives a short one, and the connection is told the same", async () => {

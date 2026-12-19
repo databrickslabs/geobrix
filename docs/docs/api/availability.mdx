@@ -288,7 +288,7 @@ Python names are relative to the `databricks.labs.gbx` package. For example,
 | `gbx_tile_id` | ✓ | ✓ | `tiles.functions.tile_id` |  |
 | `gbx_tile_zxy` | ✓ | ✓ | `tiles.functions.tile_zxy` |  |
 
-† On Databricks SQL 2026.49 and later, the Unity Catalog function fails for a FILE column, managed or external, with `FILE_ACCESS_IN_CATALOG_OBJECT`. Read the pixels in a notebook or a job. See [Limitations](../limitations#file-contents-in-unity-catalog-functions).
+† On Databricks SQL 2026.49 and later, the Unity Catalog function is refused for a FILE column, managed or external, with `FILE_ACCESS_IN_CATALOG_OBJECT`. Use a SQL warehouse pinned to Databricks SQL 2026.48, or read the pixels in a notebook or a job. See [Limitations](../limitations#file-contents-in-unity-catalog-functions).
 {/* END GENERATED functions */}
 
 ## Readers and writers

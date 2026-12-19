@@ -61,8 +61,9 @@ ATTRIBUTION = {
     "hillshade": "USGS 3D Elevation Program",
     "slope": "USGS 3D Elevation Program",
 }
-# the GeoBrix UC functions the two functions of this task call: aoi_raster_stats (fromfile, stats_partial, histogram, pixelwidth, pixelheight) and
-# raster_values_at_points (fromfile, samplepoints); a SQL function is checked when it is made, so each must be in the schema first
+# the GeoBrix UC functions the two functions of this task call: aoi_raster_stats (stats_partial, histogram, pixelwidth, pixelheight) and
+# raster_values_at_points (fromfile, samplepoints); a SQL function is checked when it is made, so each must be in the schema first. A warehouse on
+# Databricks SQL 2026.49 or later refuses the create of gbx_rst_fromfile: `R.run_install` skips it with one line, and what needs it is skipped below
 UC_FUNCTIONS = ["gbx_rst_fromfile", "gbx_rst_stats_partial", "gbx_rst_histogram", "gbx_rst_pixelwidth", "gbx_rst_pixelheight", "gbx_rst_samplepoints"]
 
 
@@ -412,28 +413,47 @@ def install_uc(c, wheel, warehouse_id, gbx_schema=""):
         # a wheel folder with staged wheels (setup/uc_deps.py) installs without PyPI: the sandbox may not reach it
         deps = "volume" if os.path.isfile(os.path.join(os.path.dirname(wheel), "wheels.txt")) else "shared"
         stmts = uc.install(c["catalog"], own, os.path.dirname(wheel), only=UC_FUNCTIONS, dry_run=True, deps=deps)
-        for st in stmts:
-            on_warehouse(warehouse_id, st)
+        R.run_install(stmts, lambda st: on_warehouse(warehouse_id, st), say)
         say(f"UC functions {UC_FUNCTIONS}: {len(stmts)} statements run on warehouse {warehouse_id} in {c['catalog']}.{own}, deps {deps} ({time.time() - t0:.0f}s)")
         gbx_schema = f"{c['catalog']}.{own}"
-    on_warehouse(warehouse_id, R.aoi_function_ddl(c["catalog"], c["schema"], gbx_schema))
-    say(f"FUNCTION {schema}.aoi_raster_stats created")
-    on_warehouse(warehouse_id, R.values_function_ddl(c["catalog"], c["schema"], gbx_schema))
-    say(f"FUNCTION {schema}.raster_values_at_points created")
-    fn = f"{schema}.aoi_raster_stats"
-    for i in range(4):  # the first call after the create starts the Python sandbox; the next three are warm
-        t0 = time.time()
-        rows = on_warehouse(warehouse_id, f"SELECT * FROM {fn}('{HERO_AOI_WKT}')")
-        say(f"AOI-STATS latency {'first' if i == 0 else 'warm'} call {i + 1}: {time.time() - t0:.1f}s")
-    for metric, value, unit in rows:
-        say(f"AOI-STATS hero {metric} = {float(value):.2f} {unit}")
-    # the function the Genie space reads a raster value at points with: two points of the hero AOI, read once at the raster's own pixel size
-    # (the points are one JSON string, the way the function takes them: Genie's chat mode cannot plan with an array of structs)
-    vals = on_warehouse(warehouse_id, f"SELECT id, value, read_pixel_m FROM {schema}.raster_values_at_points('dem', '{VALUES_SMOKE_POINTS}', true) ORDER BY id")
-    if len(vals) != 2 or any(v is None for _, v, _ in vals):
-        raise RuntimeError(f"raster_values_at_points gave {vals} for two points of the hero AOI, which the DEM covers. Fix: read the function's statement in serving/sql/raster_values_at_points.sql.")
-    say(f"VALUES-AT-POINTS hero dem: {[(i, round(float(v), 1), float(px)) for i, v, px in vals]}")
-    presets(c, warehouse_id)
+    # Databricks SQL 2026.49 and later refuse a catalog object that reads a FILE: where gbx_rst_fromfile is not there or cannot be called on this
+    # warehouse, a function that calls it is skipped, with one line, and what needs it (the call, the wrapper's call, the presets) is skipped with it
+    usable = R.fromfile_usable(lambda q: on_warehouse(warehouse_id, q), gbx_schema)
+    made = {}
+    for name, ddl in (("aoi_raster_stats", R.aoi_function_ddl), ("raster_values_at_points", R.values_function_ddl)):
+        if not usable:
+            made[name] = False
+            say(R.fromfile_skip_line(f"{schema}.{name}"))
+            continue
+        try:
+            on_warehouse(warehouse_id, ddl(c["catalog"], c["schema"], gbx_schema))
+        except RuntimeError as exc:
+            if not R.fromfile_missing(exc):
+                raise
+            made[name] = False
+            say(R.fromfile_skip_line(f"{schema}.{name}"))
+        else:
+            made[name] = True
+            say(f"FUNCTION {schema}.{name} created")
+    if made["aoi_raster_stats"]:
+        fn = f"{schema}.aoi_raster_stats"
+        for i in range(4):  # the first call after the create starts the Python sandbox; the next three are warm
+            t0 = time.time()
+            rows = on_warehouse(warehouse_id, f"SELECT * FROM {fn}('{HERO_AOI_WKT}')")
+            say(f"AOI-STATS latency {'first' if i == 0 else 'warm'} call {i + 1}: {time.time() - t0:.1f}s")
+        for metric, value, unit in rows:
+            say(f"AOI-STATS hero {metric} = {float(value):.2f} {unit}")
+    if made["raster_values_at_points"]:
+        # the function the Genie space reads a raster value at points with: two points of the hero AOI, read once at the raster's own pixel size
+        # (the points are one JSON string, the way the function takes them: Genie's chat mode cannot plan with an array of structs)
+        vals = on_warehouse(warehouse_id, f"SELECT id, value, read_pixel_m FROM {schema}.raster_values_at_points('dem', '{VALUES_SMOKE_POINTS}', true) ORDER BY id")
+        if len(vals) != 2 or any(v is None for _, v, _ in vals):
+            raise RuntimeError(f"raster_values_at_points gave {vals} for two points of the hero AOI, which the DEM covers. Fix: read the function's statement in serving/sql/raster_values_at_points.sql.")
+        say(f"VALUES-AT-POINTS hero dem: {[(i, round(float(v), 1), float(px)) for i, v, px in vals]}")
+    if made["aoi_raster_stats"]:
+        presets(c, warehouse_id)
+    else:
+        say(f"SKIPPED {schema}.{R.PRESET_TABLE}: it is computed with aoi_raster_stats, which was not created. A table made on an earlier run is kept.")
 
 
 def presets(c, warehouse_id):
@@ -503,7 +523,14 @@ def check(spark, c, warehouse_id):
     if not warehouse_id:
         raise SystemExit("the check step needs --warehouse-id for the preset table. Fix: pass the SQL warehouse of the bundle (variable warehouse_id).")
     table = f"{c['catalog']}.{c['schema']}.{R.PRESET_TABLE}"
-    rows = on_warehouse(warehouse_id, f"SELECT aoi_name, metric, value FROM {table}")
+    try:
+        rows = on_warehouse(warehouse_id, f"SELECT aoi_name, metric, value FROM {table}")
+    except RuntimeError as exc:
+        # the preset table is filled by aoi_raster_stats, which is skipped where gbx_rst_fromfile cannot run (it needs a warehouse pinned to Databricks SQL 2026.48): its comparison is left out
+        if "TABLE_OR_VIEW_NOT_FOUND" not in str(exc).split(". Statement:", 1)[0]:
+            raise
+        say(R.fromfile_skip_line(table, "Its check against the numpy read is left out."))
+        return
     got = {(n, m): float(v) for n, m, v in rows}
     for name, wkt in (("hero", HERO_AOI_WKT), ("escarpment", ESCARPMENT_AOI_WKT)):
         mine = independent_stats(slope, wkt)

@@ -92,6 +92,33 @@ def gauge_part(client, s, space, say=say):
         return False
 
 
+def _table_exists(client, name):
+    try:
+        return bool(client.tables.exists(name).table_exists)
+    except Exception:  # noqa: BLE001 - when the check cannot run, the table counts as there (the space keeps what it had)
+        return True
+
+
+def _fromfile_usable(client, warehouse_id, gbx):
+    """True when `gbx_rst_fromfile` of the schema `gbx` can be called on the warehouse (Databricks SQL 2026.49 and later refuse it): see `raster.fromfile_usable`."""
+    import time
+
+    import raster as R
+
+    def state(r):
+        return getattr(r.status.state, "value", r.status.state)  # a StatementState of the SDK, or its text
+
+    def run(statement):
+        r = client.statement_execution.execute_statement(statement=statement, warehouse_id=warehouse_id, wait_timeout="50s")
+        while state(r) in ("PENDING", "RUNNING"):
+            time.sleep(3)
+            r = client.statement_execution.get_statement(r.statement_id)
+        if state(r) != "SUCCEEDED":
+            raise RuntimeError(f"statement failed on warehouse {warehouse_id}: {r.status.error}")
+
+    return R.fromfile_usable(run, gbx)
+
+
 def _function_exists(client, name):
     try:
         client.functions.get(name)
@@ -107,15 +134,24 @@ def seed(client, ns, c, space, say=say):
     screening, statewide = scale_parts(client, s, space, say=say)
     gauges = gauge_part(client, s, space, say=say)
     gbx = space.gbx_schema_of(c["catalog"], c["schema"], getattr(ns, "gbx_uc_schema", ""))
-    missing = [f for f in space.GBX_FUNCTIONS if not _function_exists(client, f"{gbx}.{f}")]
+    import raster as R
+
+    usable = _fromfile_usable(client, ns.warehouse_id, gbx)  # Databricks SQL 2026.49 and later refuse gbx_rst_fromfile: then it is not needed
+    missing = [f for f in space.GBX_FUNCTIONS if not (f == "gbx_rst_fromfile" and not usable) and not _function_exists(client, f"{gbx}.{f}")]
     if missing:
         raise RuntimeError(f"the GeoBrix functions {missing} are not in {gbx}. Fix: run the serving task first (it installs them), or set gbx_uc_schema.")
-    wrapper = f"{s}.raster_values_at_points"
-    if not _function_exists(client, wrapper):
-        raise RuntimeError(f"{wrapper} is not there. Fix: run the raster_tiles task (steps serving) first: it creates the function.")
-    tables, functions = space.names(c["catalog"], c["schema"], screening, statewide, gauges)
-    examples = space.examples(s, screening, gauges)
-    serialized = build_serialized_space(tables, functions, space.instructions(s, screening, statewide, gauges), examples)
+    # What reads a raster through gbx_rst_fromfile may not be there, or may not run on this warehouse (Databricks SQL 2026.49 and later refuse it):
+    # the space is built without it, and says so.
+    # The questions the space is asked (`QUESTIONS`) read the change tables, and the gauge question reads gauge_ground_stats: none needs a skipped function.
+    skip = [f for f in space.RASTER_FUNCTIONS if not usable or not _function_exists(client, f"{s}.{f}")]
+    skip += [t for t in space.RASTER_TABLES if not usable or not _table_exists(client, f"{s}.{t}")]
+    for name in skip:
+        say(R.fromfile_skip_line(f"{s}.{name}", "The Genie space is built without it."))
+    tables, functions = space.names(c["catalog"], c["schema"], screening, statewide, gauges, skip=skip)
+    examples = space.examples(s, screening, gauges, skip=skip)
+    for question, _ in [e for e in space.examples(s, screening, gauges) if e not in examples]:
+        say(f"SKIPPED example {question!r}: it calls a function that is not in {s} (it needs a SQL warehouse pinned to Databricks SQL 2026.48); the space is built without it")
+    serialized = build_serialized_space(tables, functions, space.instructions(s, screening, statewide, gauges, skip=skip), examples)
     folder = parent_path(client)
     t = space.title(c["schema"])
     existing = find_space(client, t, folder)

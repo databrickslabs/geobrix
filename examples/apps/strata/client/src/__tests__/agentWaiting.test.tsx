@@ -62,12 +62,12 @@ test("the note counts the seconds from the question, says Genie's status when th
 });
 
 test("a question that ends in TIMEOUT says so, and the count stops", async () => {
-  const ask = () => new Promise<GenieAnswer>((resolve) => setTimeout(() => resolve({ columns: [], rows: [], error: "TIMEOUT", errorCode: "TIMEOUT" }), 300_000));
+  const ask = () => new Promise<GenieAnswer>((resolve) => setTimeout(() => resolve({ columns: [], rows: [], error: "TIMEOUT", errorCode: "TIMEOUT" }), 180_000));
   mount(<GenieConversation stepId="agent-genie" ask={ask as never} />);
   await act(async () => (container.querySelector('button[data-question="q1"]') as HTMLElement).click());
-  await tick(299_000);
-  expect(note()).toBe("Sending the question… 299 s");
+  await tick(179_000);
+  expect(note()).toBe("Sending the question… 179 s");
   await tick(1_000);
   expect(note()).toBeNull();
-  expect(container.querySelector(".engine-error")?.textContent).toBe("Genie could not answer (TIMEOUT). Ask again, or try another question.");
+  expect(container.querySelector(".engine-error")?.textContent).toBe("Genie did not answer in 3 min. Ask again, or press R for the recorded answer.");
 });

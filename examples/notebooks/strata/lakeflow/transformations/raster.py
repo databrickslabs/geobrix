@@ -534,6 +534,62 @@ def read_res_sql(res="r.res_m", area="aoi.area_m2", pixels=None):
     return READ_RES_SQL.format(res=res, area=area, pixels=f"{float(pixels or WINDOW_PIXELS)}")
 
 
+# Databricks SQL 2026.49 and later refuse a Unity Catalog function that reads the contents of a FILE: a create or a call of `gbx_rst_fromfile`
+# (or of a function that calls it) fails with FILE_ACCESS_IN_CATALOG_OBJECT. A SQL warehouse pinned to Databricks SQL 2026.48 runs it. These gold
+# functions read a raster through it, directly or through `aoi_raster_stats`. The tasks that create them skip such a function, with one line
+# that says what to do, and go on with the rest.
+FROMFILE_FUNCTIONS = ("aoi_raster_stats", "raster_values_at_points", "screen_aoi", "wells_on_slope")
+FILE_ACCESS_REFUSED = "FILE_ACCESS_IN_CATALOG_OBJECT"
+
+
+def fromfile_missing(exc):
+    """True when `exc` (a failed statement) is the `gbx_rst_fromfile` limitation: an unresolved `gbx_rst_fromfile` or `aoi_raster_stats` routine
+    (the function is not in the schema), or a refusal to read a FILE in a catalog object (a warehouse on Databricks SQL 2026.49 or later)."""
+    text = str(exc).split(". Statement:", 1)[0]  # the error only: the statement echoed after it names the function it creates
+    if FILE_ACCESS_REFUSED in text:
+        return "fromfile" in text or "aoi_raster_stats" in text
+    return ("UNRESOLVED_ROUTINE" in text or "ROUTINE_NOT_FOUND" in text) and ("gbx_rst_fromfile" in text or "aoi_raster_stats" in text)
+
+
+def fromfile_usable(run, gbx_schema):
+    """True when `gbx_rst_fromfile` of `gbx_schema` (`catalog.schema`) can be called on the warehouse `run` sends statements to.
+
+    One call on a NULL FILE: a warehouse on Databricks SQL 2026.48 gives NULL, one on 2026.49 or later refuses it, and a schema without the
+    function does not resolve it. Those two are the limitation (`fromfile_missing`) and give False; any other error is raised."""
+    quoted = ".".join(f"`{p}`" for p in gbx_schema.split("."))
+    try:
+        run(f"SELECT {quoted}.gbx_rst_fromfile(CAST(NULL AS FILE)) IS NULL AS ok")
+    except RuntimeError as exc:
+        if fromfile_missing(exc):
+            return False
+        raise
+    return True
+
+
+def fromfile_skip_line(name, effect=""):
+    """The one line a task logs for a function, table, check or example it skips because of the `gbx_rst_fromfile` limitation. `effect` says what the task does instead."""
+    return (
+        f"SKIPPED {name}: it reads rasters through gbx_rst_fromfile, which Databricks SQL 2026.49 and later refuse in a Unity Catalog function. "
+        "Fix: run it on a SQL warehouse pinned to Databricks SQL 2026.48 (release notes 0.6.1, Known limitations)." + (f" {effect}" if effect else "")
+    )
+
+
+def run_install(statements, run, say):
+    """Send the statements of `gbx.uc.install(..., dry_run=True)` one by one. A refusal of the `gbx_rst_fromfile` create (Databricks SQL 2026.49
+    and later) skips that function and its helpers with one line; any other error is raised."""
+    skipped = False
+    for st in statements:
+        if skipped and "fromfile" in st.split("(", 1)[0]:
+            continue
+        try:
+            run(st)
+        except RuntimeError as exc:
+            if "fromfile" not in st.split("(", 1)[0] or not fromfile_missing(exc):
+                raise
+            skipped = True
+            say(fromfile_skip_line("gbx_rst_fromfile"))
+
+
 def _fill(sql, values):
     for k, v in values.items():
         sql = sql.replace("{{" + k + "}}", v)

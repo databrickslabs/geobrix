@@ -363,11 +363,24 @@ def test_the_scale_function_and_the_products_volume_are_granted_when_they_exist(
 
 def test_grants_fail_naming_what_is_missing_before_granting_any():
     n = S.securables(C, "cat.sch_gbx")
-    sql = FakeSql([t for t in n["table"] if not t.endswith("gauges_latest")], [f for f in n["function"] if not f.endswith("screen_aoi")])
+    sql = FakeSql([t for t in n["table"] if not t.endswith("gauges_latest")], [f for f in n["function"] if not f.endswith("assets_near")])
     with pytest.raises(RuntimeError) as e:
         T.grants(sql, None, S, C, APP_ID, "cat.sch_gbx", log=lambda m: None)
-    assert "table cat.sch.gauges_latest" in str(e.value) and "function cat.sch.screen_aoi" in str(e.value)
+    assert "table cat.sch.gauges_latest" in str(e.value) and "function cat.sch.assets_near" in str(e.value)
     assert not [s for s in sql.log if s.startswith("GRANT")], "nothing is granted when something is missing"
+
+
+def test_grants_skip_the_functions_that_need_gbx_rst_fromfile_when_they_are_not_there_and_say_so():
+    import raster as R
+
+    n = S.securables(C, "cat.sch_gbx")
+    sql = FakeSql(n["table"], [f for f in n["function"] if f.split(".")[-1] not in R.FROMFILE_FUNCTIONS])
+    said = []
+    T.grants(sql, None, S, C, APP_ID, "cat.sch_gbx", log=said.append)
+    granted = [x for x in sql.log if x.startswith("GRANT EXECUTE ON FUNCTION")]
+    assert granted and not any(f"cat.sch.{f}" in x for x in granted for f in R.FROMFILE_FUNCTIONS)
+    assert len([m for m in said if m.startswith("SKIPPED ")]) == len(R.FROMFILE_FUNCTIONS)
+    assert all("2026.48" in m and "gbx_rst_fromfile" in m and "Known limitations" in m for m in said if m.startswith("SKIPPED "))
 
 
 def test_grants_fail_when_the_principal_does_not_hold_them_afterwards():
@@ -785,7 +798,9 @@ class CheckEngine:
     """Answers the statements of `check` the way the workspace does: text from a classic warehouse, numbers from RT."""
 
     def __init__(self, realtime=False, tile_bytes=522, near=("A", "B"), fed=0.1546, steep=12.5, hero_wells=1990, basin_hucs=("H1",), stored=12.5, preset=3.95,
-                 prox=(100, 100, 100, 100, 100), prox_off=0, corridor_wells=100, overlaps=0, steep_hucs=("H1",), blm_plain=22828):
+                 prox=(100, 100, 100, 100, 100), prox_off=0, corridor_wells=100, overlaps=0, steep_hucs=("H1",), blm_plain=22828, skipped=(), refuse_fromfile=False):
+        self.refuse_fromfile = refuse_fromfile  # a warehouse on Databricks SQL 2026.49 or later: the functions are there, the call is refused
+        self.skipped = skipped  # the functions of the schema that were not created (the gbx_rst_fromfile limitation)
         self.realtime, self.tile_bytes, self.near, self.fed, self.preset = realtime, tile_bytes, near, fed, preset
         self.steep, self.hero_wells, self.basin_hucs, self.stored = steep, hero_wells, basin_hucs, stored
         self.prox, self.prox_off, self.corridor_wells, self.overlaps, self.steep_hucs, self.blm_plain = prox, prox_off, corridor_wells, overlaps, steep_hucs, blm_plain
@@ -795,6 +810,14 @@ class CheckEngine:
 
     def run(self, statement, params=None, limit_s=0):
         v = self.val
+        if "gbx_rst_fromfile(CAST(NULL AS FILE))" in statement:  # the probe: what a warehouse on Databricks SQL 2026.48 answers
+            if self.refuse_fromfile:
+                raise RuntimeError(f"statement failed on wh: [FILE_ACCESS_IN_CATALOG_OBJECT.READ] File access in the view or function `cat`.`sch_gbx`.`gbx_rst_fromfile` is limited to reading BLOBs. Statement: {statement}")
+            return [{"ok": True}], 1.0
+        if "information_schema.routines" in statement:
+            return [{"n": f} for f in S.FUNCTIONS if f not in self.skipped], 1.0
+        if "information_schema.tables" in statement:
+            return [{"n": t} for t in S.READ_TABLES if not (t in S.FROMFILE_TABLES and "aoi_raster_stats" in self.skipped)], 1.0
         if statement.startswith("SELECT DISTINCT w.huc FROM cat.sch.silver_watersheds"):
             return [{"huc": h} for h in self.steep_hucs], 1.0
         if "FROM cat.sch.wells_proximity" in statement and "count(DISTINCT well_id)" in statement:
@@ -1435,20 +1458,20 @@ def test_serving_installs_the_gbx_functions_again_when_they_are_from_another_whe
     wheel = str(folder / "geobrix-0.6.1+env6-py3-none-any.whl")
     installed = []
     monkeypatch.setattr(uc, "install", lambda cat, sch, vol, only=None, dry_run=False, deps="shared", **kw: installed.append((vol, tuple(only), deps)) or ["CREATE OR REPLACE FUNCTION x"])
-    names = S.GBX_FUNCTIONS + ["gbx__fromfile_plan"]
-    shared_now = _FakeSql(names, {"gbx__fromfile_plan": ["geobrix @ file://" + wheel, "h3==4.5.0"]})
+    names = S.GBX_FUNCTIONS + ["gbx__samplepoints_read"]
+    shared_now = _FakeSql(names, {"gbx__samplepoints_read": ["geobrix @ file://" + wheel, "h3==4.5.0"]})
     T.install_gbx(shared_now, C, wheel, "cat.sch_gbx", S, "shared")
-    assert installed == [] and "all 7 are in" in capsys.readouterr().out  # same wheel, same mode: reused
-    other_wheel = _FakeSql(names, {"gbx__fromfile_plan": ["geobrix @ file:///Volumes/old/geobrix-0.6.1+env6-py3-none-any.whl", "h3==4.5.0"]})
+    assert installed == [] and f"all {len(S.GBX_FUNCTIONS)} are in" in capsys.readouterr().out  # same wheel, same mode: reused
+    other_wheel = _FakeSql(names, {"gbx__samplepoints_read": ["geobrix @ file:///Volumes/old/geobrix-0.6.1+env6-py3-none-any.whl", "h3==4.5.0"]})
     T.install_gbx(other_wheel, C, wheel, "cat.sch_gbx", S, "shared")
     assert installed == [(str(folder), tuple(S.GBX_FUNCTIONS), "shared")] and "CREATE OR REPLACE FUNCTION x" in other_wheel.statements
     # the mode comes from the variable, not from what the folder holds: a staged folder with gbx_uc_deps shared still installs shared
     (folder / "wheels.txt").write_text("h3==4.5.0\n")
     installed.clear()
-    T.install_gbx(_FakeSql(names, {"gbx__fromfile_plan": ["geobrix @ file://" + wheel, "h3==4.5.0"]}), C, wheel, "cat.sch_gbx", S, "shared")
+    T.install_gbx(_FakeSql(names, {"gbx__samplepoints_read": ["geobrix @ file://" + wheel, "h3==4.5.0"]}), C, wheel, "cat.sch_gbx", S, "shared")
     assert installed == []
     # volume: functions installed from PyPI are stale and are installed again from the folder
-    T.install_gbx(_FakeSql(names, {"gbx__fromfile_plan": ["geobrix @ file://" + wheel, "h3==4.5.0"]}), C, wheel, "cat.sch_gbx", S, "volume")
+    T.install_gbx(_FakeSql(names, {"gbx__samplepoints_read": ["geobrix @ file://" + wheel, "h3==4.5.0"]}), C, wheel, "cat.sch_gbx", S, "volume")
     assert installed == [(str(folder), tuple(S.GBX_FUNCTIONS), "volume")]
 
 
@@ -1489,6 +1512,152 @@ def test_the_functions_step_grants_execute_again_from_the_grant_jobs_own_list(mo
     last_create = max(i for i, st in enumerate(sql.statements) if "CREATE OR REPLACE FUNCTION" in st)
     first_grant = min(i for i, st in enumerate(sql.statements) if st.startswith("GRANT"))
     assert first_grant > last_create
+
+
+def test_check_leaves_out_the_checks_of_a_skipped_function_with_one_line_each_and_keeps_the_rest(capsys):
+    skipped = ("screen_aoi", "wells_on_slope", "aoi_raster_stats", "raster_values_at_points")
+
+    class Spy(CheckEngine):
+        def __init__(self, **kw):
+            super().__init__(skipped=skipped, **kw)
+            self.seen = []
+
+        def run(self, statement, params=None, limit_s=0):
+            self.seen.append(statement)
+            return super().run(statement, params, limit_s)
+
+    spy = Spy()
+    T.check(spy, CheckEngine(realtime=True), None, S, C)  # no exception
+    out = capsys.readouterr().out
+    lines = [x for x in out.splitlines() if x.startswith("SKIPPED ")]
+    assert [x.split(":")[0] for x in lines] == ["SKIPPED cat.sch.screen_aoi", "SKIPPED cat.sch.wells_on_slope"]
+    assert all("gbx_rst_fromfile" in x and "2026.48" in x and "Known limitations" in x for x in lines)
+    assert not any("screen_aoi(" in st or "wells_on_slope(" in st or "gbx_rst_fromfile(" in st for st in spy.seen)
+    assert "CHECK ok   assets_near finds" in out and "CHECK FAIL" not in out  # the checks that need no skipped function still ran
+    # and they still fail hard
+    with pytest.raises(SystemExit, match="checks failed"):
+        T.check(Spy(near=("A", "B", "C")), CheckEngine(realtime=True, near=("A", "B", "C")), None, S, C)
+
+
+def test_check_leaves_out_the_functions_that_read_a_raster_when_the_warehouse_refuses_gbx_rst_fromfile(capsys):
+    """The functions are in the schema, but the warehouse is on Databricks SQL 2026.49 or later: the call is refused, so their checks are left out."""
+    import raster as R
+
+    class Spy(CheckEngine):
+        def __init__(self, **kw):
+            super().__init__(refuse_fromfile=True, **kw)
+            self.seen = []
+
+        def run(self, statement, params=None, limit_s=0):
+            self.seen.append(statement)
+            return super().run(statement, params, limit_s)
+
+    spy = Spy()
+    T.check(spy, CheckEngine(realtime=True), None, S, C)  # no exception
+    out = capsys.readouterr().out
+    assert any(x.startswith("SKIPPED cat.sch.screen_aoi:") and "2026.48" in x for x in out.splitlines())
+    assert not any("screen_aoi(" in st or "wells_on_slope(" in st for st in spy.seen)
+    assert "CHECK ok   assets_near finds" in out and "CHECK FAIL" not in out
+    assert T.fromfile_skipped(spy, S, C) == [f for f in R.FROMFILE_FUNCTIONS if f in S.FUNCTIONS]
+    # a failure of the probe that is not the limitation stops the check
+    broken = CheckEngine()
+    broken.run = lambda statement, params=None, limit_s=0: (_ for _ in ()).throw(RuntimeError("[PARSE_SYNTAX_ERROR] x")) if "CAST(NULL AS FILE)" in statement else CheckEngine.run(broken, statement, params, limit_s)
+    with pytest.raises(RuntimeError, match="PARSE_SYNTAX_ERROR"):
+        T.fromfile_skipped(broken, S, C)
+
+
+def test_the_rt_call_of_the_preset_table_is_left_out_when_the_table_is_not_there(capsys):
+    class Rt:
+        def __init__(self):
+            self.seen = []
+
+        def run(self, statement, params=None, limit_s=0):
+            self.seen.append(statement)
+            return [{"tile_id": 1, "z": 13, "x": 1, "y": 1}], 1.0
+
+    rt = Rt()
+    T.rt_check(rt, S, C, "wkt", skip=("aoi_raster_stats_preset",))
+    assert not any("aoi_raster_stats_preset" in st for st in rt.seen)
+    assert "SKIPPED cat.sch.aoi_raster_stats_preset" in capsys.readouterr().out
+    rt2 = Rt()
+    T.rt_check(rt2, S, C, "wkt")
+    assert any("aoi_raster_stats_preset" in st for st in rt2.seen)
+
+
+def test_the_grants_skip_the_preset_table_with_the_functions_that_fill_it():
+    n = S.securables(C, "cat.sch_gbx")
+    gone = {"aoi_raster_stats", "raster_values_at_points", "screen_aoi", "wells_on_slope"}
+    sql = FakeSql([t for t in n["table"] if not t.endswith("aoi_raster_stats_preset")], [f for f in n["function"] if f.split(".")[-1] not in gone])
+    said = []
+    T.grants(sql, None, S, C, APP_ID, "cat.sch_gbx", log=said.append)  # no exception
+    assert not any("aoi_raster_stats_preset" in x for x in sql.log if x.startswith("GRANT"))
+    assert any(m.startswith("SKIPPED cat.sch.aoi_raster_stats_preset") for m in said)
+
+
+class _RefusingSql(_FakeSql):
+    """A warehouse where `gbx_rst_fromfile` is not a function: a CREATE that calls it is refused, as Unity Catalog words it."""
+
+    def run(self, statement, params=None, limit_s=900):
+        if "CREATE OR REPLACE FUNCTION" in statement and ("gbx_rst_fromfile(" in statement or "aoi_raster_stats(" in statement):
+            self.statements.append(statement)
+            raise RuntimeError(
+                "statement failed on wh: [UNRESOLVED_ROUTINE] Cannot resolve routine `cat`.`sch_gbx`.`gbx_rst_fromfile` on search path [..]. "
+                f"SQLSTATE: 42883. Statement: {statement[:200]}"
+            )
+        return super().run(statement, params, limit_s)
+
+
+def test_the_functions_step_skips_a_function_that_needs_gbx_rst_fromfile_and_goes_on(monkeypatch, capsys):
+    import _gold as G
+    import raster as R
+
+    monkeypatch.setattr(T, "install_gbx", lambda *a, **k: None)
+    sql = _RefusingSql([], {})
+    T.functions(sql, G, S, C, "cat.sch_gbx", "/Volumes/c/g/s/f/w.whl", "shared", APP_ID)  # no exception
+    out = capsys.readouterr().out
+    skipped = [f for f in G.FUNCTIONS if f in R.FROMFILE_FUNCTIONS]
+    assert skipped  # the gold functions that read a raster
+    for f in skipped:
+        line = next(x for x in out.splitlines() if x.startswith(f"SKIPPED cat.sch.{f}:"))
+        assert "gbx_rst_fromfile" in line and "2026.48" in line and "Known limitations" in line
+    # the others were made, and the grants are for those only
+    made = [x for x in out.splitlines() if x.startswith("FUNCTION cat.sch.")]
+    assert len(made) == len(G.FUNCTIONS) - len(skipped)
+    granted = [st for st in sql.statements if st.startswith("GRANT EXECUTE ON FUNCTION cat.sch.")]
+    assert granted and not any(f"cat.sch.{f} " in st for st in granted for f in skipped)
+
+
+def test_the_functions_step_still_stops_on_an_error_that_is_not_the_limitation(monkeypatch):
+    import _gold as G
+
+    class Broken(_FakeSql):
+        def run(self, statement, params=None, limit_s=900):
+            if "CREATE OR REPLACE FUNCTION" in statement:
+                raise RuntimeError("statement failed on wh: [PARSE_SYNTAX_ERROR] Syntax error. Statement: CREATE OR REPLACE FUNCTION cat.sch.screen_aoi")
+            return super().run(statement, params, limit_s)
+
+    monkeypatch.setattr(T, "install_gbx", lambda *a, **k: None)
+    with pytest.raises(RuntimeError, match="PARSE_SYNTAX_ERROR"):
+        T.functions(Broken([], {}), G, S, C, "cat.sch_gbx", "/Volumes/c/g/s/f/w.whl", "shared", None)
+
+
+def test_the_install_lists_of_the_strata_bundle_are_all_unity_catalog_functions():
+    from databricks.labs.gbx import uc
+
+    from tiles import raster_task
+
+    # gbx_rst_fromfile is in every list, and a grant or a check leaves it out where the functions that call it are skipped (`S.gbx_names`)
+    for names in (S.GBX_FUNCTIONS, S.GENIE_GBX_FUNCTIONS, raster_task.UC_FUNCTIONS):
+        assert "gbx_rst_fromfile" in names
+    assert S.gbx_names(S.GBX_FUNCTIONS, skip=["aoi_raster_stats"]) == [f for f in S.GBX_FUNCTIONS if f != "gbx_rst_fromfile"]
+    assert S.gbx_names(S.GBX_FUNCTIONS) == S.GBX_FUNCTIONS
+    n = S.securables(C, "cat.sch_gbx", skip=["aoi_raster_stats"])["function"]
+    assert "cat.sch_gbx.gbx_rst_fromfile" not in n and "cat.sch_gbx.gbx_rst_fromfile" in S.securables(C, "cat.sch_gbx")["function"]
+    assert not any("gbx_rst_fromfile" in st for _, st in S.grant_statements(C, APP_ID, "cat.sch_gbx", skip=["aoi_raster_stats"]))
+    assert any("gbx_rst_fromfile" in st for _, st in S.grant_statements(C, APP_ID, "cat.sch_gbx"))
+    assert not any("gbx_rst_fromfile" in st for _, st in S.space_user_statements("cat.sch_gbx", ["a@b.c"], skip=["aoi_raster_stats"]))
+    # every name the serving step installs is one `gbx.uc.install(only=...)` accepts
+    uc.install("cat", "sch_gbx", "/Volumes/c/g/s/f", only=list(S.GBX_FUNCTIONS) + raster_task.UC_FUNCTIONS, dry_run=True)
 
 
 def test_the_functions_step_without_an_app_says_that_nothing_was_granted(monkeypatch, capsys):

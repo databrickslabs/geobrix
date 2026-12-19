@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 import { presetAoiWkt } from "../aoi";
-import { dbsqlScreen, makeEngines, percentile, type ScreenEngine } from "../routes/engines";
+import { dbsqlScreen, FROMFILE_UNAVAILABLE, isFromfileMissing, makeEngines, percentile, type ScreenEngine } from "../routes/engines";
 import type { SqlParam, SqlRunner } from "../sql/runner";
 import { fakeRt } from "./helpers";
 
@@ -217,6 +217,51 @@ describe("the screening report", () => {
 
   test("without a warehouse the report says so", async () => {
     await expect(makeEngines({}).screen(AOI)).rejects.toThrow(/warehouse/);
+  });
+});
+
+describe("a screening function that the warehouse does not have or refuses", () => {
+  const MISSING = new Error("statement FAILED: BAD_REQUEST ([UNRESOLVED_ROUTINE] Cannot resolve routine `screen_aoi` on search path [`system`.`builtin`, `c`.`s`].)");
+  const throwing = (e: Error): SqlRunner => ({ run: async () => Promise.reject(e) });
+
+  test("a missing routine is a 501 with one plain sentence, for a drawn area and for a preset", async () => {
+    const e = makeEngines({ dbsql: dbsqlScreen(throwing(MISSING), "c.s") });
+    await expect(e.screen(AOI)).rejects.toMatchObject({ status: 501, message: FROMFILE_UNAVAILABLE });
+    await expect(e.screen(presetAoiWkt("hero"), "hero")).rejects.toMatchObject({ status: 501, message: FROMFILE_UNAVAILABLE });
+    expect(FROMFILE_UNAVAILABLE).toMatch(/2026\.48.*gbx_rst_fromfile.*Known limitations/);
+  });
+
+  test("the routine under screen_aoi (aoi_raster_stats, gbx_rst_fromfile) is the same limitation", async () => {
+    for (const msg of ["[UNRESOLVED_ROUTINE] Cannot resolve routine `aoi_raster_stats`", "[ROUTINE_NOT_FOUND] The routine c.s.gbx_rst_fromfile cannot be found."]) {
+      await expect(makeEngines({ dbsql: dbsqlScreen(throwing(new Error(`statement FAILED: BAD_REQUEST (${msg})`)), "c.s") }).screen(AOI)).rejects.toMatchObject({ status: 501 });
+    }
+  });
+
+  test("a warehouse on Databricks SQL 2026.49 refuses the call: the same 501 sentence", async () => {
+    const REFUSED = new Error(
+      "statement FAILED: BAD_REQUEST ([FILE_ACCESS_IN_CATALOG_OBJECT.READ] File access in the view or function `c`.`s`.`gbx_rst_fromfile` is limited to reading BLOBs. SQLSTATE: 0A000)",
+    );
+    const e = makeEngines({ dbsql: dbsqlScreen(throwing(REFUSED), "c.s") });
+    await expect(e.screen(AOI)).rejects.toMatchObject({ status: 501, message: FROMFILE_UNAVAILABLE });
+    // the refusal names a helper of gbx_rst_fromfile, or a function of the screening
+    for (const name of ["`c`.`s`.`gbx__fromfile_window`", "`c`.`s`.`aoi_raster_stats`"]) {
+      expect(isFromfileMissing(new Error(`[FILE_ACCESS_IN_CATALOG_OBJECT.READ] File access in the view or function ${name} is limited to reading BLOBs.`))).toBe(true);
+    }
+    // a file-access refusal of a function that is not part of the raster screening is not this limitation
+    expect(isFromfileMissing(new Error("[FILE_ACCESS_IN_CATALOG_OBJECT.READ] File access in the view or function `c`.`s`.`other_fn` is limited to reading BLOBs."))).toBe(false);
+  });
+
+  test("any other failure stays loud: it is not turned into the sentence", async () => {
+    for (const msg of [
+      "statement FAILED: BAD_REQUEST ([TABLE_OR_VIEW_NOT_FOUND] The table or view `c`.`s`.`wells` cannot be found.)",
+      "statement FAILED: PERMISSION_DENIED (User does not have EXECUTE on function screen_aoi)",
+      "statement FAILED: BAD_REQUEST ([UNRESOLVED_ROUTINE] Cannot resolve routine `st_area` on search path)",
+      "statement API 503",
+    ]) {
+      const err = new Error(msg);
+      await expect(makeEngines({ dbsql: dbsqlScreen(throwing(err), "c.s") }).screen(AOI)).rejects.toBe(err);
+      expect(isFromfileMissing(err)).toBe(false);
+    }
   });
 });
 

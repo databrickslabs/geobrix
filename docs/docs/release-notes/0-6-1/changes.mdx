@@ -256,8 +256,8 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 
 ## Unity Catalog {#unity-catalog}
 
-- **[The Unity Catalog function `gbx_rst_fromfile` fails for a FILE column on Databricks SQL 2026.49 and later.](../../limitations.mdx#file-contents-in-unity-catalog-functions)** The call raises `FILE_ACCESS_IN_CATALOG_OBJECT`, for a managed and an external FILE.
-  - Read the file in a notebook or a job, with the session function.
+- **[The Unity Catalog function `gbx_rst_fromfile` fails for a FILE column on Databricks SQL 2026.49 and later.](#known-fromfile)** The call raises `FILE_ACCESS_IN_CATALOG_OBJECT`, for a managed and an external FILE.
+  - Call it on a SQL warehouse pinned to Databricks SQL 2026.48, or read the file in a notebook or a job, with the session function.
   - A warehouse, a dashboard or a Genie Agent queries tables that a notebook or job prepared.
   - The 0.6.0 note that `gbx_rst_fromfile` reads windows in SQL warehouses and Unity Catalog holds only for warehouses before 2026.49.
 - **`gbx.uc.genie_surface` refuses a FILE column,** before it creates any function, with a `Fix:`. The seven functions call `gbx_rst_fromfile`, so they fail for a FILE on Databricks SQL 2026.49 and later.
@@ -419,16 +419,16 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 
 ### Unity Catalog FILE reads on Databricks SQL 2026.49 and later {#known-fromfile}
 
-`gbx_rst_fromfile` has no Unity Catalog function in 0.6.1, so a warehouse or a Genie Agent cannot read pixels from a FILE column. Read the pixels in a notebook or a job, and save them as a table. See [Breaking changes](./breaking.mdx#unity-catalog).
+Databricks SQL 2026.49 and later refuse a Unity Catalog function that reads a FILE's contents. So `gbx_rst_fromfile`, and what reads pixels through it, need a SQL warehouse pinned to Databricks SQL 2026.48 until a later release:
 
-- On a fresh 0.6.1 deploy, these are not available:
-  - The [Strata](../../notebooks/strata) area screening: the Lease A and Lease B presets and drawn areas.
-  - The raster half of Strata's Engine compare.
-  - The pixel questions of Strata's Genie space.
-- The rest of Strata runs.
-- [Raster Genie](../../notebooks/raster-genie) answers from its precomputed summary. Its live form, which reads the COGs for each question, does not work.
-- These return in a later release.
-- **Existing deployments:** a schema that already has the functions GeoBrix 0.6.0 created keeps working on a warehouse pinned to Databricks SQL 2026.48. A pin does not bring the function back to a schema that never had it.
+- The [Strata](../../notebooks/strata) area screening: the Lease A and Lease B presets and drawn areas.
+- The raster half of Strata's Engine compare.
+- The pixel questions of Strata's Genie space.
+- The pixel answers of the live form of [Raster Genie](../../notebooks/raster-genie).
+
+In a notebook or a job, the session function `gbx_rst_fromfile` works on any version.
+
+`gbx.uc.install` run from a Spark session on 2026.49 skips `gbx_rst_fromfile` and its helpers with a warning, and installs every other function. To get `gbx_rst_fromfile`, run the statements that `gbx.uc.install(..., only=["gbx_rst_fromfile"], dry_run=True)` returns on the pinned warehouse. The rest of Strata runs without it: a deploy on a warehouse that is not pinned skips the functions that read a raster, with one `SKIPPED` line each.
 
 #### Pin a warehouse to Databricks SQL 2026.48 {#pin-warehouse}
 

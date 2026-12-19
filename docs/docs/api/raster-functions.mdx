@@ -2112,7 +2112,7 @@ The session SQL function `gbx_rst_fromfile` always reads the file's pixels and r
 The Unity Catalog function takes a FILE value as `path`. A path string is not accepted.
 
 :::warning Not on Databricks SQL 2026.49 and later
-The UC function fails for a FILE column, managed or external, with `FILE_ACCESS_IN_CATALOG_OBJECT`, because the platform refuses its windowed read in a catalog object. Read the file in a notebook or a job with the session function. See [Limitations](../limitations#file-contents-in-unity-catalog-functions).
+The UC function fails for a FILE column, managed or external, with `FILE_ACCESS_IN_CATALOG_OBJECT`, because the platform refuses its windowed read in a catalog object. Read the file in a notebook or a job with the session function, or call the UC function on a SQL warehouse pinned to Databricks SQL 2026.48 (see [Known limitations in 0.6.1](../release-notes/0-6-1/changes.mdx#known-fromfile)). See [Limitations](../limitations#file-contents-in-unity-catalog-functions).
 :::
 
 - **Pass the FILE column directly.** Do not write `CAST(<col> AS FILE)`: from a FILE EXTERNAL column it fails with `CAST_TO_FILE_TYPE.FROM_FILE`.

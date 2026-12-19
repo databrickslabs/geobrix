@@ -101,7 +101,7 @@ full allowlist.
 
 Databricks SQL 2026.49 and later refuse the windowed read of the UC function `gbx_rst_fromfile`, for a FILE column that is managed or external. The call fails with `FILE_ACCESS_IN_CATALOG_OBJECT`. `CREATE FUNCTION` succeeds, so the error shows at the first call.
 
-No Unity Catalog function reads FILE contents today. The seven functions of `gbx.uc.genie_surface` call `gbx_rst_fromfile`, so they fail too. The generator refuses a FILE column, managed or external, before it creates them.
+A Unity Catalog function reads FILE contents only on a SQL warehouse pinned to Databricks SQL 2026.48: see [Known limitations in 0.6.1](./release-notes/0-6-1/changes.mdx#known-fromfile). `gbx.uc.install` skips `gbx_rst_fromfile` with a warning where the platform refuses its create. The seven functions of `gbx.uc.genie_surface` call `gbx_rst_fromfile`, so they fail too. The generator refuses a FILE column, managed or external, before it creates them.
 
 Session scope is not a catalog object, and the refusal does not apply to it:
 

@@ -10,7 +10,7 @@ description: Keep master COGs in FILE columns, prepare raster answers as tables,
 A Genie Agent or a SQL warehouse can answer raster questions from Cloud Optimized GeoTIFFs (COGs) that stay in a Volume. The files sit in a `FILE` column. A notebook or job reads only the blocks it needs, with `gbx_rst_fromfile`. This page covers the table, the read, the Genie setup and the limits to plan for.
 
 :::warning A warehouse or a Genie Agent cannot read FILE contents
-On Databricks SQL 2026.49 and later, the UC function `gbx_rst_fromfile` fails for a FILE column, managed or external. The call raises `FILE_ACCESS_IN_CATALOG_OBJECT`. This page calls `gbx_rst_fromfile` in SQL. Read it as session SQL, run in a notebook or a job.
+On Databricks SQL 2026.49 and later, the UC function `gbx_rst_fromfile` fails for a FILE column, managed or external. The call raises `FILE_ACCESS_IN_CATALOG_OBJECT`. This page calls `gbx_rst_fromfile` in SQL. Read it as session SQL, run in a notebook or a job, or run it on a SQL warehouse pinned to Databricks SQL 2026.48 (see [Known limitations in 0.6.1](../release-notes/0-6-1/changes.mdx#known-fromfile)).
 
 For a warehouse or a Genie Agent, prepare the raster answers in a notebook or job, save them as tables, and attach the tables. See [Prepare tables for a warehouse or an agent](#prepared).
 :::

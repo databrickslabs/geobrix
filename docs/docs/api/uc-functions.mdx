@@ -71,7 +71,7 @@ A table with a FILE column catalogs raster files for session code. The table hol
 :::warning A UC function cannot read FILE contents
 On Databricks SQL 2026.49 and later, the UC function `gbx_rst_fromfile` fails for a FILE column, managed or external. The call raises `FILE_ACCESS_IN_CATALOG_OBJECT`, because the windowed read is refused in a catalog object. `CREATE FUNCTION` still succeeds, so the failure shows at the first call.
 
-Read the pixels in a notebook or a job, where the session function `gbx_rst_fromfile` runs.
+Read the pixels in a notebook or a job, where the session function `gbx_rst_fromfile` runs. Or use a SQL warehouse pinned to Databricks SQL 2026.48: see [Known limitations in 0.6.1](../release-notes/0-6-1/changes.mdx#known-fromfile). `gbx.uc.install` skips `gbx_rst_fromfile` with a warning where the platform refuses its create.
 
 For a SQL warehouse, a dashboard or a Genie Agent, compute the answer in a notebook or job. Save it as a table, and query the table. See [Limitations](../limitations#file-contents-in-unity-catalog-functions).
 :::
@@ -119,7 +119,7 @@ A query on the `rasters` table starts at `gbx_rst_fromfile` on `r.file`. The joi
 
 <CodeFromTest code={ucExamples} language="sql" functionName="UC_FROMFILE_WINDOW_SQL" source="docs/tests/python/api/uc_functions_examples.py" testFile="docs/tests/python/api/test_uc_functions_examples.py" />
 
-The statement names the UC functions, and they fail on Databricks SQL 2026.49 and later. Drop the `main.geobrix.` qualifier and run the statement in a notebook or job after `register(spark)`. The session function reads only the blocks of the window.
+The statement names the UC functions, and they fail on Databricks SQL 2026.49 and later. Drop the `main.geobrix.` qualifier and run the statement in a notebook or job after `register(spark)`, or run it on a SQL warehouse pinned to Databricks SQL 2026.48. The session function reads only the blocks of the window.
 
 See [Read a window of a raster file](#read-a-window-of-a-raster-file) for the arguments and the 64 MiB window limit.
 
@@ -571,7 +571,7 @@ To read a window of a large COG in a FILE column, see [Read a window of a raster
 `gbx_rst_fromfile` takes a FILE value. Pass the FILE column directly, with no cast. Add a `GEOMETRY` as `geom` to clip, or a `resolution` in the raster's CRS units to read an overview. The file must be a tiled GeoTIFF or a COG. The function refuses a window over 64 MiB decoded and raises a `Fix:` that says to pass a coarser `resolution` or a smaller `geom`.
 
 :::warning Not on Databricks SQL 2026.49 and later
-The UC function fails for a FILE column, managed or external, with `FILE_ACCESS_IN_CATALOG_OBJECT`. The platform refuses the windowed read in a catalog object. Read a window in a notebook or a job with the session function `gbx_rst_fromfile`, which takes a FILE value or a path.
+The UC function fails for a FILE column, managed or external, with `FILE_ACCESS_IN_CATALOG_OBJECT`. The platform refuses the windowed read in a catalog object. Read a window in a notebook or a job with the session function `gbx_rst_fromfile`, which takes a FILE value or a path, or call the UC function on a SQL warehouse pinned to Databricks SQL 2026.48 (see [Known limitations in 0.6.1](../release-notes/0-6-1/changes.mdx#known-fromfile)).
 :::
 
 <CodeFromTest code={ucExamples} language="sql" functionName="UC_FROMFILE_WINDOW_SQL" source="docs/tests/python/api/uc_functions_examples.py" testFile="docs/tests/python/api/test_uc_functions_examples.py" />
@@ -679,7 +679,7 @@ The vector tile procedure writes tiles to a table. A `.pmtiles` archive is built
 
 `gbx.uc.genie_surface` writes seven table functions over one table of rasters. A Genie Agent calls them to answer raster questions. Run it after `gbx.uc.install`, from an env 6 notebook or job.
 
-The functions read the `file` column with `gbx_rst_fromfile`, which fails for a FILE on Databricks SQL 2026.49 and later. So `genie_surface` refuses a FILE column, managed or external, before it creates a function. The error has a `Fix:`: prepare the statistics in a notebook or job, and save them as a table that the agent queries.
+The functions read the `file` column with `gbx_rst_fromfile`, which fails for a FILE on Databricks SQL 2026.49 and later. So `genie_surface` refuses a FILE column, managed or external, before it creates a function. The error has a `Fix:`: prepare the statistics in a notebook or job, and save them as a table that the agent queries. A SQL warehouse pinned to Databricks SQL 2026.48 reads the FILE: see [Known limitations in 0.6.1](../release-notes/0-6-1/changes.mdx#known-fromfile).
 
 <CodeFromTest code={ucExamples} language="python" functionName="GENIE_SURFACE_PYTHON" source="docs/tests/python/api/uc_functions_examples.py" testFile="docs/tests/python/api/test_uc_functions_examples.py" />
 

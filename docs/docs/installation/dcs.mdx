@@ -34,12 +34,12 @@ targets a dedicated cluster on DBR 19, on a Graviton (arm64) or an x86 (amd64) i
 | DBR 17.3 / 18 | No image; use [cluster libraries](../installation.mdx#env-wheel-and-jar) |
 
 The in-image checks cover the GDAL stack, the JNI link, the plugin link and the locked packages.
-Each 0.6.0 image ran on a dedicated DBR 19 cluster before its release. The check covered the native stack, the Python and SQL self-checks, the Rust kernels and the JVM level.
+Each 0.6.1 image ran on a dedicated DBR 19 cluster before its release. The check covered the native stack, the Python and SQL self-checks, the Rust kernels and the JVM level.
 
-The 0.6.0 release digests:
+The 0.6.1 release digests:
 
-- Graviton (arm64): `mjohns797/geobrix@sha256:73cf436188c88935556a10230621e080d3f9d0558bbc1a53b7efc1deb90507b1`
-- x86 (amd64): `mjohns797/geobrix@sha256:08d808c1c769538ccc89435291db97f84b808e701ee654276c3f5924f7351846`
+- Graviton (arm64): `mjohns797/geobrix@sha256:a26405f246f5f04e1da6ae73854e49a3eb7087d52102b0151f9f1502f534e37c`
+- x86 (amd64): `mjohns797/geobrix@sha256:2906263455bc072b233a50525caa34b69d0ac07a4faba683239578c3ebfeb46d`
 
 There is no DBR 17.3 / 18 image. On that compute, install the env5 wheel and the GeoBrix JAR as
 [cluster libraries](../installation.mdx#env-wheel-and-jar).
@@ -66,7 +66,7 @@ tag that moves to the newest release:
 | Graviton (arm64) | `mjohns797/geobrix:<version>-env6-arm` | `mjohns797/geobrix:env6-arm` |
 | x86 (amd64) | `mjohns797/geobrix:<version>-env6-x86` | `mjohns797/geobrix:env6-x86` |
 
-Use the pinned tag (for example `mjohns797/geobrix:0.6.0-env6-x86`) so the image, wheel and JAR stay
+Use the pinned tag (for example `mjohns797/geobrix:0.6.1-env6-x86`) so the image, wheel and JAR stay
 on the version you tested. The two architectures carry the same contents:
 
 - **Base:** `databricksruntime/environment:v6-standard-arm` for Graviton (arm64) or

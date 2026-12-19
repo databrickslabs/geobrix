@@ -252,7 +252,7 @@ Zerobus writes each reading straight into a Delta table. A SELECT with colon pat
 
 Strata serves the same map from a Volume archive, a SQL warehouse, Lakehouse//RT (Public Preview) or Lakebase, and times each one. All of them read one copy of the governed tables.
 
-<LoopVideo clip="engine-compare" />
+<LoopVideo clip="screening" />
 
 <StepGallery topic="engines">
 <StepCard label="One copy">
@@ -270,7 +270,7 @@ The schema each engine reads: tiles and lookups by key, reports, and synced copi
 The app runs as its own service principal and reads each map tile from a Volume archive or from an engine.
 
 </StepCard>
-<StepCard label="Engine compare">
+<StepCard label="Engine compare" clip="engine-compare">
 
 One area answered on each engine: a full report on the warehouse, lookups on Lakehouse//RT (Public Preview) and a PostGIS count on Lakebase.
 
@@ -282,7 +282,7 @@ The same map served by the Volume archive, the SQL warehouse, Lakehouse//RT (Pub
 </StepCard>
 <StepCard label="Screening" clip="screening">
 
-Every lease-sized square of the basin's counties, scored on each class of asset in one statement on the warehouse.
+Every lease-sized square of the basin's counties, scored on each class of asset in one statement on the warehouse. The best ten are the same whichever engine serves the map: pick Lakehouse//RT (Public Preview) or Lakebase in the footer, then fly to any of the ten.
 
 </StepCard>
 </StepGallery>

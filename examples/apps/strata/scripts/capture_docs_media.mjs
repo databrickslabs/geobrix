@@ -752,20 +752,88 @@ const MOMENTS = {
       return answered - asked > SHOWN_FIRST + SHOWN_LAST + 1 ? { cut: [asked + SHOWN_FIRST, answered - SHOWN_LAST] } : undefined;
     },
   },
-  // The cells are drawn; one of the best ten is hovered and picked, and the camera flies to it.
+  // The map's serving engine is swappable: the best ten are the same whichever engine serves the map, and the footer names it. Lakehouse//RT is chosen and one of the ten is picked, then
+  // Lakebase is chosen and another, some 50 km away, is picked. The setup does both on the page (the engines serve the fixtures' tiles, which the page keeps), then enters the step
+  // again, so no tile is loading on camera.
   screening: {
+    // The recording holds no engine tile (they are not recorded; an engine tile it lacks is read from the Volume and marked "not-recorded"). The tiles of the SQL warehouse, RT and Lakebase are
+    // asked of the fixture server's own engines, which read the same cut of the real archive, as a live-mode page would: the request leaves the recorded mode's header off.
+    // Nothing is sent to a workspace, and a tile is the tile the Volume gives.
+    init: (page) =>
+      page.route(/\/api\/tiles\/(dbsql|rt|lakebase)\//, (route) => {
+        const { "x-strata-recorded": _on, "x-strata-recording": _name, ...headers } = route.request().headers();
+        return route.continue({ headers });
+      }),
+    setup: async (page) => {
+      for (const [source, row] of [["rt", SCREENING_FIRST], ["lakebase", SCREENING_SECOND]]) {
+        await tilesFrom(page, source);
+        await pickRow(page, row);
+        await page.waitForTimeout(600);
+        await still(page);
+      }
+      // Back to the step as it opens: the Volume serves the map, no cell is picked and the camera is on the basin. The page is not opened again, so it holds the tiles it read
+      // (the app's tile cache is the page's); the step is left and entered by its arrow keys, which empties the card's pick.
+      await tilesFrom(page, "volume");
+      await page.keyboard.press("ArrowLeft");
+      await page.waitForFunction(() => document.querySelector(".app")?.getAttribute("data-step") !== "eng-screening");
+      await page.keyboard.press("ArrowRight");
+      await page.locator('.app[data-step="eng-screening"]').waitFor();
+      await still(page);
+      // The pointer rests in the footer's empty middle, off every row and tip.
+      await page.mouse.move(1000, 1062);
+      await page.waitForTimeout(400);
+    },
     act: async (page) => {
-      const row = page.locator(".screening-row").nth(2);
-      await page.waitForTimeout(1800);
-      await row.hover();
-      await page.waitForTimeout(900);
-      await row.click();
-      await page.waitForTimeout(300);
-      await page.waitForFunction(() => !window.__strataMap.isMoving());
-      await page.waitForTimeout(3000);
+      await page.screencast.showActions({ cursor: "pointer", duration: 350, style: { point: "width: 22px; height: 22px; border-radius: 50%; background: rgba(255, 255, 255, 0.55); border: 2px solid #fff", title: "display: none" } });
+      // the basin, screened, served by the Volume
+      await page.waitForTimeout(600);
+      // 1. Lakehouse//RT serves the map; the first cell is picked
+      await tilesFrom(page, "rt", { pointer: true });
+      await tilesIn(page);
+      await page.waitForTimeout(400);
+      await pickRow(page, SCREENING_FIRST, { pointer: true });
+      await page.waitForTimeout(400);
+      // 2. Lakebase serves it; a cell far from the first is picked, and the camera makes the longer flight
+      await tilesFrom(page, "lakebase", { pointer: true });
+      await tilesIn(page);
+      await page.waitForTimeout(400);
+      await pickRow(page, SCREENING_SECOND, { pointer: true });
+      await page.waitForTimeout(1000);
     },
   },
 };
+
+/** The best ten, by rank - 1: the fourth (Loving, the north of the ten) and the eighth (Ward), some 50 km south-east of it. Both frames lie inside the fixtures' vector tiles (the first and the third of the ten, or a pair further apart, reach past them). */
+const SCREENING_FIRST = 3;
+const SCREENING_SECOND = 7;
+
+/** Chooses the engine that serves the map in the footer's Tiles select; with `pointer`, the pointer goes to it first, as a hand would. */
+async function tilesFrom(page, source, { pointer = false } = {}) {
+  const select = page.locator("label.foot-label", { hasText: /^Tiles/ }).locator("select");
+  if (pointer) {
+    const box = await select.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 5 });
+    await page.waitForTimeout(250);
+  }
+  await select.selectOption(source);
+  await page.waitForFunction((s) => document.querySelector(".map-layer")?.getAttribute("data-tile-source") === s, source);
+}
+
+/** The map's tiles are in: none loading (the check of `still`, without its wait for the basemap's own tiles). */
+const tilesIn = (page) => page.waitForFunction(() => !window.__strataMap.isMoving() && window.__strataMap.areTilesLoaded(), undefined, { timeout: 30_000 });
+
+/** Picks one of the best ten (the pointer hovers it first, with `pointer`): the camera flies to its cell, and the flight is over when this returns. */
+async function pickRow(page, k, { pointer = false } = {}) {
+  const row = page.locator(".screening-row").nth(k);
+  if (pointer) {
+    const box = await row.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 5 });
+    await page.waitForTimeout(250);
+  }
+  await row.click();
+  await page.waitForTimeout(300);
+  await page.waitForFunction(() => !window.__strataMap.isMoving(), undefined, { timeout: 30_000 });
+}
 
 async function shots(browser) {
   for (const a of acts) prune(path.join(IMG_DIR, a.id), new Set(all.filter((s) => s.topic === a.id).map((s) => `${slug(s.label)}.webp`)));

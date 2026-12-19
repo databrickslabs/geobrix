@@ -1105,7 +1105,7 @@
       "label": "Screening",
       "src": "/media/strata/screening.webm",
       "poster": "/img/strata/engines/screening.webp",
-      "alt": "The whole basin screened into lease-sized cells, then two of the best ten picked: the map flies to each cell",
+      "alt": "The screened basin, with the map served by the Volume. Lakehouse//RT (Public Preview) is chosen in the footer as the map's serving engine and one of the best ten is picked: the map flies to its cell. Lakebase is chosen next and another of the ten, some 50 km away, is picked: the map flies there, served by Lakebase",
       "width": 1280,
       "height": 720
     }

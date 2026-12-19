@@ -6591,14 +6591,13 @@ def _light_rst_frombands_agg(tile: ColLike, band_index: ColLike) -> Column:
 
     Returns a tile struct (cellid 0).
     """
+    from databricks.labs.gbx.ds.file_gbx import _resolve_session_for_cap
     from databricks.labs.gbx.manager import capabilities
     from databricks.labs.gbx.pyrx._file_ref import file_ref_arg, file_supported
 
     tc = _col(tile)
     # the FILE column sits in the arguments of an aggregate here: where the session refuses a non-deterministic
     # FILE mint in an aggregate (Spark 4.2.0: `sql_file_type` absent) the tiles are read by their path
-    from databricks.labs.gbx.ds.file_gbx import _resolve_session_for_cap
-
     sess = _resolve_session_for_cap()
     if file_supported(sess) and (
         sess is None or capabilities.has(sess, "sql_file_type")

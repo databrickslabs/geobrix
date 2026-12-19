@@ -765,6 +765,8 @@ const MOMENTS = {
         return route.continue({ headers });
       }),
     setup: async (page) => {
+      // The app's tooltip ("Tiles: where the map reads its tiles") shows 350 ms after the pointer settles on the select and would cover the select the clip is about: it is hidden for this clip.
+      await page.addStyleTag({ content: "#strata-tip { display: none !important; }" });
       for (const [source, row] of [["rt", SCREENING_FIRST], ["lakebase", SCREENING_SECOND]]) {
         await tilesFrom(page, source);
         await pickRow(page, row);
@@ -807,15 +809,17 @@ const MOMENTS = {
 const SCREENING_FIRST = 3;
 const SCREENING_SECOND = 7;
 
-/** Chooses the engine that serves the map in the footer's Tiles select; with `pointer`, the pointer goes to it first, as a hand would. */
+/**
+ * Chooses the engine that serves the map in the footer's Tiles select; with `pointer`, the pointer goes to it first, as a hand would, and moves on once the choice is made.
+ */
 async function tilesFrom(page, source, { pointer = false } = {}) {
   const select = page.locator("label.foot-label", { hasText: /^Tiles/ }).locator("select");
   if (pointer) {
     const box = await select.boundingBox();
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 5 });
-    await page.waitForTimeout(250);
   }
   await select.selectOption(source);
+  if (pointer) await page.mouse.move(1000, 1062, { steps: 3 });
   await page.waitForFunction((s) => document.querySelector(".map-layer")?.getAttribute("data-tile-source") === s, source);
 }
 

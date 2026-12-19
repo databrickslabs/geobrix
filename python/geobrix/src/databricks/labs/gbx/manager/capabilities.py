@@ -533,6 +533,12 @@ def _sql_file_type_probe(spark) -> Tuple[bool, str]:
 
     A runtime whose listing fails for another reason (DBR 19 dedicated, Spark 4.2.0: every `SHOW FUNCTIONS` form fails
     with PARSE_SYNTAX_ERROR, FILE or not) says nothing about FILE: the check there is that `DESCRIBE FUNCTION` reads it.
+
+    The last check is an aggregate over the function. Spark 4.2.0 (DBR 19 dedicated and standard, Serverless
+    environment 6) marks `try_to_file` non-deterministic, and a function whose body calls it is refused inside any
+    aggregate (`count`, `sum`, `avg`: AGGREGATE_FUNCTION_WITH_NONDETERMINISTIC_EXPRESSION), `DETERMINISTIC` or not. A
+    wrapper that mints a FILE would make every tile function of the 33 with a FILE path unusable in an aggregate, so
+    there the capability is absent and the wrappers pass NULL (the UDF reads the path).
     """
     import uuid
 
@@ -544,14 +550,17 @@ def _sql_file_type_probe(spark) -> Tuple[bool, str]:
         )
         try:
             spark.sql(f"SHOW USER FUNCTIONS LIKE '{name}'").collect()
-            return True, "created and listed"
+            listed = "created and listed"
         except (
             Exception
         ) as exc:  # noqa: BLE001 - only a FILE refusal means no FILE support
             if "UNSUPPORTED_DATATYPE" in str(exc):
                 raise
-        spark.sql(f"DESCRIBE FUNCTION {name}").collect()
-        return True, "created and described (the runtime cannot list functions)"
+            spark.sql(f"DESCRIBE FUNCTION {name}").collect()
+            listed = "created and described (the runtime cannot list functions)"
+        # an aggregate over it must analyze: a non-deterministic FILE mint is refused there (see above)
+        spark.sql(f"SELECT count({name}(p)) AS n FROM VALUES ('x') AS t(p)").collect()
+        return True, listed + ", and usable in an aggregate"
     finally:
         try:
             spark.sql(f"DROP TEMPORARY FUNCTION IF EXISTS {name}")
@@ -610,8 +619,9 @@ REGISTRY: Dict[str, Capability] = _caps(
     ),
     Capability(
         "sql_file_type",
-        "a SQL function body can carry the FILE type and the session still lists its functions; the SQL tile "
-        "functions pass NULL for the FILE argument (a path read) where it cannot",
+        "a SQL function body can carry the FILE type, the session still lists its functions, and an aggregate "
+        "can take such a function (Spark 4.2: try_to_file is non-deterministic, which an aggregate refuses); the SQL "
+        "tile functions pass NULL for the FILE argument (a path read) where it cannot",
         probe=_sql_file_type_probe,
         default_when_present=True,  # as before: FILE wrappers wherever FILE works
     ),

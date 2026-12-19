@@ -1088,7 +1088,8 @@ def file_ref_sql(tile_sql: str, spark: Optional["SparkSession"] = None) -> str:
         from databricks.labs.gbx.manager import capabilities
 
         # FILE works in a query here, but a SQL function that carries it can break the listing of the session's
-        # functions (DBR 17.3): there the wrapper passes NULL and the UDF reads the path
+        # functions (DBR 17.3), or be refused inside every aggregate because try_to_file is non-deterministic
+        # (Spark 4.2.0: DBR 19, Serverless environment 6): there the wrapper passes NULL and the UDF reads the path
         if not capabilities.has(sess, "sql_file_type"):
             return "NULL"
     path = f"{tile_sql}.path"

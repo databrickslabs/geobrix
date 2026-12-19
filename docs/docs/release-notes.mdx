@@ -42,6 +42,7 @@ To migrate from 0.5.x, see the [migration guide](./migration-0-6.mdx). For the 0
 - **[Registered PROJ grids are found on every worker,](./release-notes/0-6-1/changes.mdx#crs)** and `gbx_st_transformcrs` is faster.
 - **[The downloaders retry server errors](./release-notes/0-6-1/changes.mdx#downloaders)** and check disk first.
 - **[A VRT mosaic opens once per Spark task,](./release-notes/0-6-1/changes.mdx#raster-held-vrt)** not once per tile.
+- **[An aggregate over a raster function works on Spark 4.2](./release-notes/0-6-1/changes.mdx#raster-aggregates)** (Databricks Runtime 19, Serverless environment 6). `count(gbx_rst_avg(tile))` and `sum(gbx_rst_width(tile))` failed there; windowed tiles also read faster.
 - **[The bundled zlib is 1.4](./release-notes/0-6-1/changes.mdx#security),** which fixes CVE-2026-85091.
 - **[`gbx_rst_fromfile` on Unity Catalog needs a SQL warehouse pinned to Databricks SQL 2026.48.](./release-notes/0-6-1/changes.mdx#known-fromfile)** Databricks SQL 2026.49 and later refuse it. In a notebook or job, `rst_fromfile` works on any version.
 

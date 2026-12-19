@@ -252,14 +252,17 @@ def existing_functions(sql, schema):
     return {r["n"] for r in rows}
 
 
-def fromfile_skipped(sql, S, c):
-    """The functions of the Strata schema that read a raster through `gbx_rst_fromfile` and are not there (GeoBrix 0.6.1 has no Unity Catalog function for it),
-    and, when any is missing, the tables they fill that are not there either: what the checks, the grants and the RT call leave out."""
+def fromfile_skipped(sql, S, c, gbx_schema=None):
+    """The functions of the Strata schema that read a raster through `gbx_rst_fromfile` and cannot run: they are not there, or `gbx_rst_fromfile`
+    cannot be called on this warehouse (Databricks SQL 2026.49 and later refuse it). With any of them, the tables they fill that are not there either:
+    what the checks, the grants and the RT call leave out."""
     import raster as R
 
     schema = S.schema_fq(c)
     have = existing_functions(sql, schema)
     skipped = [f for f in R.FROMFILE_FUNCTIONS if f in S.FUNCTIONS and f not in have]
+    if not skipped and not R.fromfile_usable(lambda q: sql.run(q), gbx_schema or f"{c['catalog']}.{c['schema']}_gbx"):
+        skipped = [f for f in R.FROMFILE_FUNCTIONS if f in S.FUNCTIONS]
     if skipped:
         cat, sch = schema.split(".")
         rows, _ = sql.run(f"SELECT table_name AS n FROM {cat}.information_schema.tables WHERE table_schema = '{sch}'")
@@ -299,8 +302,9 @@ def install_gbx(sql, c, wheel, gbx_schema, S, uc_deps="shared"):
         raise SystemExit(f"the GeoBrix functions {need} are not in {gbx_schema}. Fix: pass --gbx-wheel (the Volume path of the env wheel), or run the raster_tiles task first.")
     cat, sch = gbx_schema.split(".")
     sql.run(f"CREATE SCHEMA IF NOT EXISTS `{cat}`.`{sch}`")
-    for statement in uc.install(cat, sch, os.path.dirname(wheel), only=need, dry_run=True, deps=deps):
-        sql.run(statement)
+    import raster as R
+
+    R.run_install(uc.install(cat, sch, os.path.dirname(wheel), only=need, dry_run=True, deps=deps), sql.run, say)
     say(f"GBX functions installed in {gbx_schema}: {need} (deps {deps})")
 
 
@@ -320,14 +324,14 @@ def regrant_functions(sql, S, c, gbx_schema, principal, log=say, skip=()):
 def functions(sql, G, S, c, gbx_schema, wheel, uc_deps="shared", principal=None):
     """Install the GeoBrix functions, create the gold functions, and (with `principal`) grant EXECUTE on them again.
 
-    A gold function that reads a raster through `gbx_rst_fromfile` cannot be created where that function is not in Unity Catalog (0.6.1,
-    Databricks SQL 2026.49 and later): it is skipped, with one line that says why, and the others are created.
+    A gold function that reads a raster through `gbx_rst_fromfile` cannot be created where that function is not in Unity Catalog, or where the
+    warehouse refuses it (Databricks SQL 2026.49 and later): it is skipped, with one line that says why, and the others are created.
     """
     import raster as R
 
     schema = S.schema_fq(c)
     if "aoi_raster_stats" not in existing_functions(sql, schema):
-        say(f"{schema}.aoi_raster_stats is not there: the raster_tiles task has not run, or it skipped the function (gbx_rst_fromfile has no Unity Catalog function in 0.6.1). The functions that call it are skipped.")
+        say(f"{schema}.aoi_raster_stats is not there: the raster_tiles task has not run, or it skipped the function (gbx_rst_fromfile needs a SQL warehouse pinned to Databricks SQL 2026.48). The functions that call it are skipped.")
     install_gbx(sql, c, wheel, gbx_schema, S, uc_deps)
     skipped = []
     for name in G.FUNCTIONS:
@@ -782,7 +786,7 @@ def check(sql, rt, lb, S, c, gbx_schema=None):
         if not ok:
             problems.append(what)
 
-    skipped = fromfile_skipped(sql, S, c)
+    skipped = fromfile_skipped(sql, S, c, gbx)
     if "screen_aoi" in skipped:
         # the checks of screen_aoi are left out as one; every other check below still fails hard
         import raster as R
@@ -1104,8 +1108,8 @@ def grants(sql, lb, S, c, application_id, gbx_schema, log=say, gbx_wheel=""):
     import raster as R
 
     S.principal(application_id)  # a UUID, or nothing is run
-    # a function that reads a raster through gbx_rst_fromfile may not be there (no Unity Catalog function in 0.6.1): say so, and grant the rest
-    skipped = fromfile_skipped(sql, S, c)
+    # a function that reads a raster through gbx_rst_fromfile may not be there, or may not run on this warehouse: say so, and grant the rest
+    skipped = fromfile_skipped(sql, S, c, gbx_schema)
     for f in skipped:
         log(R.fromfile_skip_line(f"{S.schema_fq(c)}.{f}"))
     needs = S.securables(c, gbx_schema, skip=skipped)
@@ -1224,7 +1228,7 @@ def main(argv=None):
         comments(sql, S, c)
     if "rt" in steps:
         if rt:
-            rt_check(rt, S, c, HERO, skip=fromfile_skipped(sql, S, c))
+            rt_check(rt, S, c, HERO, skip=fromfile_skipped(sql, S, c, gbx_schema))
         else:
             say("RT: skipped, no --rt-warehouse-id (the lookup functions run on a SQL warehouse as well)")
     if {"lakebase", "check", "measure", "grants"} & set(steps):
@@ -1244,10 +1248,11 @@ def main(argv=None):
             raise SystemExit("the grants step needs --grant-app <app name> or --grant-to <application id>.")
         grants(sql, lb, S, c, target, gbx_schema, gbx_wheel=ns.gbx_wheel)
         users = [u.strip() for u in ns.grant_space_users.split(",") if u.strip()]
-        for what, statement in S.space_user_statements(gbx_schema, users):
+        off = fromfile_skipped(sql, S, c, gbx_schema) if users else []
+        for what, statement in S.space_user_statements(gbx_schema, users, skip=off):
             sql.run(statement)
         if users:
-            say(f"GRANTS for the Genie space users {users}: EXECUTE on {', '.join(S.GENIE_GBX_FUNCTIONS)} and the helpers of {gbx_schema}")
+            say(f"GRANTS for the Genie space users {users}: EXECUTE on {', '.join(S.gbx_names(S.GENIE_GBX_FUNCTIONS, off))} and the helpers of {gbx_schema}")
     say(f"serving task done in {time.time() - t0:.0f}s: {', '.join(steps)}")
 
 

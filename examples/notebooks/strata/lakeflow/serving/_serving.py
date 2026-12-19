@@ -74,10 +74,17 @@ FUNCTIONS = ["screen_aoi", "wells_on_slope", "steep_wells_by_watershed", "assets
 # the table `aoi_raster_stats` fills (the raster_tiles task); where that function was skipped (`raster.FROMFILE_FUNCTIONS`) it may not be there
 FROMFILE_TABLES = ("aoi_raster_stats_preset",)
 # `screen_aoi` calls `aoi_raster_stats`, which calls these: the caller needs `EXECUTE` on them too
-# (`gbx_rst_fromfile` has no Unity Catalog function in 0.6.1, so it is not here: see `raster.FROMFILE_FUNCTIONS`)
-GBX_FUNCTIONS = ["gbx_rst_stats_partial", "gbx_rst_histogram", "gbx_rst_pixelwidth", "gbx_rst_pixelheight", "gbx_rst_sample", "gbx_rst_samplepoints"]
+# (`gbx_rst_fromfile` is in the schema only where the raster task ran on a warehouse pinned to Databricks SQL 2026.48: a grant or a check leaves it out
+# with the functions that call it, see `raster.FROMFILE_FUNCTIONS` and `gbx_names`)
+GBX_FUNCTIONS = ["gbx_rst_fromfile", "gbx_rst_stats_partial", "gbx_rst_histogram", "gbx_rst_pixelwidth", "gbx_rst_pixelheight", "gbx_rst_sample", "gbx_rst_samplepoints"]
 # the GeoBrix functions `raster_values_at_points` (a function of the Genie space) calls (genie/_space.py GBX_FUNCTIONS): whoever asks the space needs EXECUTE on them, and on the schema's helpers (gbx__*)
-GENIE_GBX_FUNCTIONS = ["gbx_rst_samplepoints"]
+GENIE_GBX_FUNCTIONS = ["gbx_rst_fromfile", "gbx_rst_samplepoints"]
+
+
+def gbx_names(names, skip=()):
+    """`names` of the GeoBrix schema without `gbx_rst_fromfile` when `skip` (the functions of the Strata schema that read a raster and cannot run) is not empty:
+    the GeoBrix function is not there, or the warehouse refuses it, and nothing is granted or checked on it."""
+    return [f for f in names if not (skip and f == "gbx_rst_fromfile")]
 # what Lakehouse//RT reads: no FILE column, no Python function with a Volume dependency
 
 def function_dependencies(description):
@@ -408,7 +415,7 @@ def grant_statements(c, application_id, gbx_schema, skip=()):
     # the GeoBrix schema holds the functions and their private helpers (gbx__*): EXECUTE on the schema covers all of them
     out.append((f"schema-execute {gbx_schema}", f"GRANT EXECUTE ON SCHEMA {gbx_schema} TO {to}"))
     # the ones the Genie space's wrapper calls, named, so the grant survives a schema whose EXECUTE is revoked and a check can read it
-    for f in GENIE_GBX_FUNCTIONS:
+    for f in gbx_names(GENIE_GBX_FUNCTIONS, skip):
         out.append((f"function {gbx_schema}.{f}", f"GRANT EXECUTE ON FUNCTION {gbx_schema}.{f} TO {to}"))
     return out
 
@@ -416,7 +423,7 @@ def grant_statements(c, application_id, gbx_schema, skip=()):
 SPACE_USER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.@+-]*( [A-Za-z0-9_.@+-]+)*")
 
 
-def space_user_statements(gbx_schema, users):
+def space_user_statements(gbx_schema, users, skip=()):
     """`[(securable description, statement)]`: what the people who ask the Genie space (emails, or a group such as `account users`) need to run its
     GeoBrix functions: `USE SCHEMA` on the GeoBrix schema, `EXECUTE` on the functions the space attaches and on the schema's helpers. Their reads of
     the Strata tables are the catalog's own grants; only the GeoBrix schema is the Strata bundle's to open. A name with a backtick or a quote is refused."""
@@ -427,7 +434,7 @@ def space_user_statements(gbx_schema, users):
         to = f"`{u}`"
         out.append((f"schema {gbx_schema} for {u}", f"GRANT USE SCHEMA ON SCHEMA {gbx_schema} TO {to}"))
         out.append((f"schema-execute {gbx_schema} for {u}", f"GRANT EXECUTE ON SCHEMA {gbx_schema} TO {to}"))
-        out += [(f"function {gbx_schema}.{f} for {u}", f"GRANT EXECUTE ON FUNCTION {gbx_schema}.{f} TO {to}") for f in GENIE_GBX_FUNCTIONS]
+        out += [(f"function {gbx_schema}.{f} for {u}", f"GRANT EXECUTE ON FUNCTION {gbx_schema}.{f} TO {to}") for f in gbx_names(GENIE_GBX_FUNCTIONS, skip)]
     return out
 
 
@@ -436,7 +443,7 @@ def securables(c, gbx_schema, skip=()):
     s = schema_fq(c)
     return {
         "table": [f"{s}.{t}" for t in READ_TABLES if t not in skip],
-        "function": [f"{s}.{f}" for f in FUNCTIONS if f not in skip] + [f"{gbx_schema}.{f}" for f in GBX_FUNCTIONS],
+        "function": [f"{s}.{f}" for f in FUNCTIONS if f not in skip] + [f"{gbx_schema}.{f}" for f in gbx_names(GBX_FUNCTIONS, skip)],
     }
 
 

@@ -19,15 +19,16 @@ export interface RtLookup {
   lookup(p: { lon: number; lat: number; radiusM: number }, signal?: AbortSignal): Promise<{ ms: number }>;
 }
 
-// GeoBrix 0.6.1 has no Unity Catalog function `gbx_rst_fromfile`, so a fresh deploy has no `screen_aoi` (nor the `aoi_raster_stats` it calls). The warehouse then
-// answers with a missing-routine error, which is turned into one plain sentence (a 501) the card shows as it is. Only that error is: any other failure stays loud.
+// `screen_aoi` reads rasters through the Unity Catalog function `gbx_rst_fromfile`, which Databricks SQL 2026.49 and later refuse. On such a warehouse the
+// function is missing (a missing-routine error) or its call is refused (FILE_ACCESS_IN_CATALOG_OBJECT). Either is turned into one plain sentence (a 501) the
+// card shows as it is: it needs a warehouse pinned to 2026.48. Only those errors are: any other failure stays loud.
 // The check reads the error's code and the name of the routine it names. The runner keeps the first line of the message only, so the statement is not in it.
-const MISSING_ROUTINE = /UNRESOLVED_ROUTINE|ROUTINE_NOT_FOUND|FUNCTION_NOT_FOUND|\broutines?\b.*\bcannot be found/i;
-const FROMFILE_ROUTINES = /\b(screen_aoi|aoi_raster_stats|raster_values_at_points|wells_on_slope|gbx_rst_fromfile)\b/i;
+const MISSING_ROUTINE = /UNRESOLVED_ROUTINE|ROUTINE_NOT_FOUND|FUNCTION_NOT_FOUND|FILE_ACCESS_IN_CATALOG_OBJECT|\broutines?\b.*\bcannot be found/i;
+const FROMFILE_ROUTINES = /\b(screen_aoi|aoi_raster_stats|raster_values_at_points|wells_on_slope|gbx_rst_fromfile|gbx__fromfile_\w+)\b/i;
 export const FROMFILE_UNAVAILABLE =
-  "Not available in GeoBrix 0.6.1: screen_aoi reads rasters through gbx_rst_fromfile, which has no Unity Catalog function. See Known limitations in the 0.6.1 release notes.";
+  "Needs a SQL warehouse pinned to Databricks SQL 2026.48: screen_aoi reads rasters through gbx_rst_fromfile, which Databricks SQL 2026.49 and later refuse in a Unity Catalog function. See Known limitations in the 0.6.1 release notes.";
 
-/** True when `e` is a warehouse error that a routine of the raster screening (or `gbx_rst_fromfile`) is not there. */
+/** True when `e` is a warehouse error that a routine of the raster screening (or `gbx_rst_fromfile`) is not there, or that its call is refused. */
 export function isFromfileMissing(e: unknown): boolean {
   const text = e instanceof Error ? e.message : String(e);
   return MISSING_ROUTINE.test(text) && FROMFILE_ROUTINES.test(text);

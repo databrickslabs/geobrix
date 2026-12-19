@@ -260,6 +260,15 @@ class FakeClient:
         # a hero workspace: no table of the scale tier (the preset rows of aoi_raster_stats are there)
         self.tables = types.SimpleNamespace(exists=lambda name: types.SimpleNamespace(table_exists=name.rsplit(".", 1)[1] in SP.RASTER_TABLES))
         self.functions = types.SimpleNamespace(get=lambda name: object())
+        # the probe of gbx_rst_fromfile: a warehouse on Databricks SQL 2026.48 answers it, one on 2026.49 or later refuses it (`refuse_fromfile`)
+        self.refuse_fromfile = None
+        self.statement_execution = types.SimpleNamespace(execute_statement=self._execute)
+
+    def _execute(self, statement, warehouse_id, wait_timeout=None):
+        assert "gbx_rst_fromfile(CAST(NULL AS FILE))" in statement
+        if self.refuse_fromfile:
+            return types.SimpleNamespace(status=types.SimpleNamespace(state="FAILED", error=self.refuse_fromfile), statement_id="s")
+        return types.SimpleNamespace(status=types.SimpleNamespace(state="SUCCEEDED", error=None), statement_id="s")
 
 
 def test_find_space_matches_title_and_folder():
@@ -433,7 +442,7 @@ def test_the_gauge_question_is_the_default_question_of_the_app_dock():
     assert f"text: {SP.GAUGE_QUESTION}" in explainers
 
 
-def _seed_without(monkeypatch, gone_functions, gone_tables=()):
+def _seed_without(monkeypatch, gone_functions, gone_tables=(), refuse=None):
     """Seeds a hero space on a workspace where `gone_functions` and `gone_tables` of the Strata schema are not there; returns what was built and what was said."""
     calls = []
     mod = types.ModuleType("databricks.labs.gbx.genie.space")
@@ -441,6 +450,7 @@ def _seed_without(monkeypatch, gone_functions, gone_tables=()):
     mod.apply_space = lambda title, wh, folder, ser, space_id=None, client=None: "sid"
     monkeypatch.setitem(sys.modules, "databricks.labs.gbx.genie.space", mod)
     client = FakeClient({})
+    client.refuse_fromfile = refuse
     client.tables = types.SimpleNamespace(exists=lambda name: types.SimpleNamespace(table_exists=name.rsplit(".", 1)[1] in SP.RASTER_TABLES and name.rsplit(".", 1)[1] not in gone_tables))
     client.functions = types.SimpleNamespace(get=lambda name: (_ for _ in ()).throw(KeyError(name)) if name.rsplit(".", 1)[1] in gone_functions else object())
     out = []
@@ -462,7 +472,19 @@ def test_the_space_is_built_without_the_raster_functions_that_were_skipped_and_s
     skipped = [x for x in out if x.startswith("SKIPPED ")]
     assert len([x for x in skipped if "example" not in x.split(":")[0]]) == len(gone) + 1
     assert any(x.startswith("SKIPPED example 'Screen Lease B") for x in skipped)
-    assert all("Known limitations" in x or x.startswith("SKIPPED example") for x in skipped)
+    assert all("2026.48" in x or x.startswith("SKIPPED example") for x in skipped)
+
+
+def test_a_warehouse_that_refuses_gbx_rst_fromfile_builds_the_space_without_the_raster_functions(monkeypatch):
+    """The functions are in the schema, but a warehouse on Databricks SQL 2026.49 or later refuses the call: the space is built without them."""
+    refusal = "[FILE_ACCESS_IN_CATALOG_OBJECT.READ] File access in the view or function `cat`.`sch_gbx`.`gbx_rst_fromfile` is limited to reading BLOBs."
+    tables, functions, text, examples, out = _seed_without(monkeypatch, (), refuse=refusal)  # no exception
+    assert not any(f.rsplit(".", 1)[1] in SP.RASTER_FUNCTIONS for f in functions) and "cat.sch.aoi_raster_stats_preset" not in tables
+    skipped = [x for x in out if x.startswith("SKIPPED ") and "example" not in x.split(":")[0]]
+    assert len(skipped) == len(SP.RASTER_FUNCTIONS) + len(SP.RASTER_TABLES) and all("gbx_rst_fromfile" in x and "2026.48" in x for x in skipped)
+    # any other failure of the call stops the step
+    with pytest.raises(RuntimeError, match="PARSE_SYNTAX_ERROR"):
+        _seed_without(monkeypatch, (), refuse="[PARSE_SYNTAX_ERROR] x")
 
 
 def test_a_space_with_every_raster_function_is_built_as_before(monkeypatch):

@@ -648,9 +648,7 @@ def test_the_task_installs_every_geobrix_function_its_two_sql_functions_call():
     ddl = R.aoi_function_ddl("cat", "sch", "cat.sch_gbx") + R.values_function_ddl("cat", "sch", "cat.sch_gbx")
     called = {n for n in called if re.search(rf"{n}\(", ddl)}
     assert {"gbx_rst_fromfile", "gbx_rst_samplepoints"} <= called
-    # gbx_rst_fromfile has no UC function in 0.6.1: `gbx.uc.install(only=[...])` refuses it, so the install list holds every other call
-    assert "gbx_rst_fromfile" not in task.UC_FUNCTIONS
-    assert called - {"gbx_rst_fromfile"} <= set(task.UC_FUNCTIONS), sorted(called - set(task.UC_FUNCTIONS))
+    assert called <= set(task.UC_FUNCTIONS), sorted(called - set(task.UC_FUNCTIONS))
 
 
 def test_the_serving_step_makes_both_functions_and_proves_the_wrapper_with_the_points_as_one_json_string(monkeypatch):
@@ -686,7 +684,7 @@ def test_the_serving_step_makes_both_functions_and_proves_the_wrapper_with_the_p
 
 
 def test_the_serving_step_skips_the_functions_when_unity_catalog_lacks_gbx_rst_fromfile_and_does_not_crash(monkeypatch, capsys):
-    """Where `gbx_rst_fromfile` is not a Unity Catalog function (0.6.1, Databricks SQL 2026.49 and later) the two creates are refused. The step
+    """Where `gbx_rst_fromfile` is not in the schema the two creates are refused. The step
     says so once for each function, skips the calls and the presets that need them, and finishes."""
     from tiles import raster_task as task
 
@@ -707,12 +705,42 @@ def test_the_serving_step_skips_the_functions_when_unity_catalog_lacks_gbx_rst_f
     out = capsys.readouterr().out.splitlines()
     skipped = [x for x in out if x.startswith("SKIPPED cat.sch.")]
     assert [x.split(":")[0] for x in skipped[:2]] == ["SKIPPED cat.sch.aoi_raster_stats", "SKIPPED cat.sch.raster_values_at_points"]
-    assert all("gbx_rst_fromfile" in x and "Known limitations" in x and "0.6.1" in x for x in skipped[:2]) and "PRESETS" not in seen
-    assert not any(s.startswith("SELECT") for s in seen)  # no call of a function that is not there
+    assert all("gbx_rst_fromfile" in x and "2026.48" in x and "Known limitations" in x for x in skipped[:2]) and "PRESETS" not in seen
+    assert not any(s.startswith("SELECT") and "gbx_rst_fromfile(CAST(NULL" not in s for s in seen)  # no call of a function that is not there
     # any other refusal still stops the step
     monkeypatch.setattr(task, "on_warehouse", lambda w, s, limit_s=900: (_ for _ in ()).throw(RuntimeError("statement failed: [PARSE_SYNTAX_ERROR] x. Statement: y")))
     with pytest.raises(RuntimeError, match="PARSE_SYNTAX_ERROR"):
         task.install_uc({"catalog": "cat", "schema": "sch"}, "/Volumes/x/geobrix.whl", "wh", gbx_schema="cat.sch_gbx")
+
+
+def test_a_warehouse_on_2026_49_refuses_gbx_rst_fromfile_and_the_step_skips_what_needs_it(monkeypatch, capsys):
+    """Databricks SQL 2026.49 and later refuse the create of `gbx_rst_fromfile`, and a call of it: the install skips it with one line, the probe says it
+    cannot be called, and the step skips both functions, the calls and the presets, and finishes. Any other error of a create still stops it."""
+    from tiles import raster_task as task
+
+    refusal = "[FILE_ACCESS_IN_CATALOG_OBJECT.READ] File access in the view or function `cat`.`sch_gbx`.`gbx__fromfile_window` is limited to reading BLOBs."
+    seen = []
+
+    def on_warehouse(warehouse_id, statement, limit_s=900):
+        seen.append(statement)
+        if "fromfile" in statement.split("(", 1)[0] or "gbx_rst_fromfile(CAST(NULL" in statement:
+            raise RuntimeError(f"statement failed on warehouse {warehouse_id}: {refusal} SQLSTATE: 0A000. Statement: {statement[:200]}")
+        return []
+
+    monkeypatch.setattr(task, "on_warehouse", on_warehouse)
+    monkeypatch.setattr(task, "presets", lambda c, warehouse_id: seen.append("PRESETS"))
+    task.install_uc({"catalog": "cat", "schema": "sch"}, "/Volumes/c/s/v/geobrix.whl", "wh")  # no exception
+    out = capsys.readouterr().out.splitlines()
+    created = [s for s in seen if s.startswith("CREATE OR REPLACE FUNCTION")]
+    assert any("gbx_rst_stats_partial" in s for s in created)  # every other function was installed
+    skipped = [x for x in out if x.startswith("SKIPPED ")]
+    assert [x.split(":")[0] for x in skipped[:3]] == ["SKIPPED gbx_rst_fromfile", "SKIPPED cat.sch.aoi_raster_stats", "SKIPPED cat.sch.raster_values_at_points"]
+    assert all("2026.48" in x and "Known limitations" in x for x in skipped[:3])
+    assert not any(s.startswith("SELECT") and "aoi_raster_stats(" in s for s in seen) and "PRESETS" not in seen
+    # any other error of the install still stops the step
+    monkeypatch.setattr(task, "on_warehouse", lambda w, s, limit_s=900: (_ for _ in ()).throw(RuntimeError("statement failed: [PARSE_SYNTAX_ERROR] x. Statement: y")))
+    with pytest.raises(RuntimeError, match="PARSE_SYNTAX_ERROR"):
+        task.install_uc({"catalog": "cat", "schema": "sch"}, "/Volumes/c/s/v/geobrix.whl", "wh")
 
 
 def test_the_check_step_leaves_out_the_preset_comparison_when_the_table_was_never_made(monkeypatch, capsys):

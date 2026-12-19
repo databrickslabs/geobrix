@@ -220,7 +220,7 @@ describe("the screening report", () => {
   });
 });
 
-describe("a screening function that GeoBrix 0.6.1 does not have", () => {
+describe("a screening function that the warehouse does not have or refuses", () => {
   const MISSING = new Error("statement FAILED: BAD_REQUEST ([UNRESOLVED_ROUTINE] Cannot resolve routine `screen_aoi` on search path [`system`.`builtin`, `c`.`s`].)");
   const throwing = (e: Error): SqlRunner => ({ run: async () => Promise.reject(e) });
 
@@ -228,13 +228,27 @@ describe("a screening function that GeoBrix 0.6.1 does not have", () => {
     const e = makeEngines({ dbsql: dbsqlScreen(throwing(MISSING), "c.s") });
     await expect(e.screen(AOI)).rejects.toMatchObject({ status: 501, message: FROMFILE_UNAVAILABLE });
     await expect(e.screen(presetAoiWkt("hero"), "hero")).rejects.toMatchObject({ status: 501, message: FROMFILE_UNAVAILABLE });
-    expect(FROMFILE_UNAVAILABLE).toMatch(/Not available in GeoBrix 0\.6\.1.*gbx_rst_fromfile.*Known limitations/);
+    expect(FROMFILE_UNAVAILABLE).toMatch(/2026\.48.*gbx_rst_fromfile.*Known limitations/);
   });
 
   test("the routine under screen_aoi (aoi_raster_stats, gbx_rst_fromfile) is the same limitation", async () => {
     for (const msg of ["[UNRESOLVED_ROUTINE] Cannot resolve routine `aoi_raster_stats`", "[ROUTINE_NOT_FOUND] The routine c.s.gbx_rst_fromfile cannot be found."]) {
       await expect(makeEngines({ dbsql: dbsqlScreen(throwing(new Error(`statement FAILED: BAD_REQUEST (${msg})`)), "c.s") }).screen(AOI)).rejects.toMatchObject({ status: 501 });
     }
+  });
+
+  test("a warehouse on Databricks SQL 2026.49 refuses the call: the same 501 sentence", async () => {
+    const REFUSED = new Error(
+      "statement FAILED: BAD_REQUEST ([FILE_ACCESS_IN_CATALOG_OBJECT.READ] File access in the view or function `c`.`s`.`gbx_rst_fromfile` is limited to reading BLOBs. SQLSTATE: 0A000)",
+    );
+    const e = makeEngines({ dbsql: dbsqlScreen(throwing(REFUSED), "c.s") });
+    await expect(e.screen(AOI)).rejects.toMatchObject({ status: 501, message: FROMFILE_UNAVAILABLE });
+    // the refusal names a helper of gbx_rst_fromfile, or a function of the screening
+    for (const name of ["`c`.`s`.`gbx__fromfile_window`", "`c`.`s`.`aoi_raster_stats`"]) {
+      expect(isFromfileMissing(new Error(`[FILE_ACCESS_IN_CATALOG_OBJECT.READ] File access in the view or function ${name} is limited to reading BLOBs.`))).toBe(true);
+    }
+    // a file-access refusal of a function that is not part of the raster screening is not this limitation
+    expect(isFromfileMissing(new Error("[FILE_ACCESS_IN_CATALOG_OBJECT.READ] File access in the view or function `c`.`s`.`other_fn` is limited to reading BLOBs."))).toBe(false);
   });
 
   test("any other failure stays loud: it is not turned into the sentence", async () => {

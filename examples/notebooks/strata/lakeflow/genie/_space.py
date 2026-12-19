@@ -24,16 +24,16 @@ INSTRUCTION_LIMIT = 100
 # the tables of the space (all in the Strata schema) and its functions (the gold ones, in the Strata schema)
 TABLES = ["assets", "wells", "wells_proximity", "pipeline_corridor_1km", "wells_public_land", "silver_federal_land", "silver_public_land", "silver_pipelines", "silver_roads", "silver_watersheds", "gauges_latest", "rasters", "aoi_raster_stats_preset", "change_polygons", "change_summary"]
 FUNCTIONS = ["screen_aoi", "wells_on_slope", "steep_wells_by_watershed", "assets_near", "latest_readings", "aoi_raster_stats", "raster_values_at_points"]
-# What reads a raster through `gbx_rst_fromfile`, which has no Unity Catalog function in 0.6.1 (the same names as `raster.FROMFILE_FUNCTIONS`, and the preset
-# table that `aoi_raster_stats` fills): where one is not in the schema, the space is built without it (`skip` of `names`, `instructions` and `examples`).
+# What reads a raster through `gbx_rst_fromfile`, which needs a SQL warehouse pinned to Databricks SQL 2026.48 (the same names as `raster.FROMFILE_FUNCTIONS`, and the preset
+# table that `aoi_raster_stats` fills): where one is not in the schema or cannot run on the warehouse, the space is built without it (`skip` of `names`, `instructions` and `examples`).
 RASTER_FUNCTIONS = ("screen_aoi", "wells_on_slope", "aoi_raster_stats", "raster_values_at_points")
 RASTER_TABLES = ("aoi_raster_stats_preset",)
-# The GeoBrix Unity Catalog functions `raster_values_at_points` (serving/sql/raster_values_at_points.sql) calls (`gbx_rst_fromfile` too, which has no Unity Catalog function in 0.6.1 and is not listed), in the GeoBrix schema of the
+# The GeoBrix Unity Catalog functions `raster_values_at_points` (serving/sql/raster_values_at_points.sql) calls, in the GeoBrix schema of the
 # deployment (`<catalog>.<schema>_gbx`, or the bundle's gbx_uc_schema). They are NOT attached to the space: Genie's chat mode cannot plan with a
 # function that has a FILE or a GEOMETRY parameter, and with one attached it writes no SQL at all (only suggested questions). So the space
-# attaches the Strata-owned wrapper, whose parameters are plain types, and the identities that ask it still need EXECUTE on these, which the
+# attaches the Strata-owned wrapper, whose parameters are plain types, and the identities that ask it still need EXECUTE on these two, which the
 # wrapper runs (serving/_serving.py `GENIE_GBX_FUNCTIONS` grants it).
-GBX_FUNCTIONS = ["gbx_rst_samplepoints"]
+GBX_FUNCTIONS = ["gbx_rst_fromfile", "gbx_rst_samplepoints"]
 # At a scale tier the space also reads two parts, each added only where its objects are (`genie_task.py` checks them), so a workspace that has one keeps
 # it and a hero workspace keeps the space above:
 # - the screening of the seven-county footprint, made by the scale job's screening task (the two tables and the function come from it together). The

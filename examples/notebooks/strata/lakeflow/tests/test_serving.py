@@ -165,7 +165,7 @@ def test_the_grants_name_every_table_and_function_the_app_uses():
 
 def test_the_genie_gbx_functions_are_granted_by_name_and_to_the_space_users():
     gs = dict(S.grant_statements(C, APP_ID, "cat.sch_gbx"))
-    for f in ("gbx_rst_samplepoints",):
+    for f in ("gbx_rst_fromfile", "gbx_rst_samplepoints"):
         assert gs[f"function cat.sch_gbx.{f}"] == f"GRANT EXECUTE ON FUNCTION cat.sch_gbx.{f} TO `{APP_ID}`"
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "genie"))
     import _space
@@ -178,7 +178,7 @@ def test_the_genie_gbx_functions_are_granted_by_name_and_to_the_space_users():
     sql = [st for _, st in stmts]
     assert "GRANT USE SCHEMA ON SCHEMA cat.sch_gbx TO `me@example.com`" in sql
     assert "GRANT EXECUTE ON SCHEMA cat.sch_gbx TO `account users`" in sql
-    assert "GRANT EXECUTE ON FUNCTION cat.sch_gbx.gbx_rst_samplepoints TO `me@example.com`" in sql and len(stmts) == 2 * 3
+    assert "GRANT EXECUTE ON FUNCTION cat.sch_gbx.gbx_rst_samplepoints TO `me@example.com`" in sql and len(stmts) == 2 * 4
     assert all(re.match(r"GRANT (USE SCHEMA|EXECUTE) ON ", st) for st in sql) and S.space_user_statements("cat.g", []) == []
     for bad in ("", "x`; DROP TABLE t; --", "a'b", "me@example.com\n"):
         with pytest.raises(ValueError):
@@ -380,7 +380,7 @@ def test_grants_skip_the_functions_that_need_gbx_rst_fromfile_when_they_are_not_
     granted = [x for x in sql.log if x.startswith("GRANT EXECUTE ON FUNCTION")]
     assert granted and not any(f"cat.sch.{f}" in x for x in granted for f in R.FROMFILE_FUNCTIONS)
     assert len([m for m in said if m.startswith("SKIPPED ")]) == len(R.FROMFILE_FUNCTIONS)
-    assert all("Known limitations" in m and "gbx_rst_fromfile" in m and "0.6.1" in m for m in said if m.startswith("SKIPPED "))
+    assert all("2026.48" in m and "gbx_rst_fromfile" in m and "Known limitations" in m for m in said if m.startswith("SKIPPED "))
 
 
 def test_grants_fail_when_the_principal_does_not_hold_them_afterwards():
@@ -798,7 +798,8 @@ class CheckEngine:
     """Answers the statements of `check` the way the workspace does: text from a classic warehouse, numbers from RT."""
 
     def __init__(self, realtime=False, tile_bytes=522, near=("A", "B"), fed=0.1546, steep=12.5, hero_wells=1990, basin_hucs=("H1",), stored=12.5, preset=3.95,
-                 prox=(100, 100, 100, 100, 100), prox_off=0, corridor_wells=100, overlaps=0, steep_hucs=("H1",), blm_plain=22828, skipped=()):
+                 prox=(100, 100, 100, 100, 100), prox_off=0, corridor_wells=100, overlaps=0, steep_hucs=("H1",), blm_plain=22828, skipped=(), refuse_fromfile=False):
+        self.refuse_fromfile = refuse_fromfile  # a warehouse on Databricks SQL 2026.49 or later: the functions are there, the call is refused
         self.skipped = skipped  # the functions of the schema that were not created (the gbx_rst_fromfile limitation)
         self.realtime, self.tile_bytes, self.near, self.fed, self.preset = realtime, tile_bytes, near, fed, preset
         self.steep, self.hero_wells, self.basin_hucs, self.stored = steep, hero_wells, basin_hucs, stored
@@ -809,6 +810,10 @@ class CheckEngine:
 
     def run(self, statement, params=None, limit_s=0):
         v = self.val
+        if "gbx_rst_fromfile(CAST(NULL AS FILE))" in statement:  # the probe: what a warehouse on Databricks SQL 2026.48 answers
+            if self.refuse_fromfile:
+                raise RuntimeError(f"statement failed on wh: [FILE_ACCESS_IN_CATALOG_OBJECT.READ] File access in the view or function `cat`.`sch_gbx`.`gbx_rst_fromfile` is limited to reading BLOBs. Statement: {statement}")
+            return [{"ok": True}], 1.0
         if "information_schema.routines" in statement:
             return [{"n": f} for f in S.FUNCTIONS if f not in self.skipped], 1.0
         if "information_schema.tables" in statement:
@@ -1526,12 +1531,39 @@ def test_check_leaves_out_the_checks_of_a_skipped_function_with_one_line_each_an
     out = capsys.readouterr().out
     lines = [x for x in out.splitlines() if x.startswith("SKIPPED ")]
     assert [x.split(":")[0] for x in lines] == ["SKIPPED cat.sch.screen_aoi", "SKIPPED cat.sch.wells_on_slope"]
-    assert all("gbx_rst_fromfile" in x and "Known limitations" in x and "0.6.1" in x for x in lines)
+    assert all("gbx_rst_fromfile" in x and "2026.48" in x and "Known limitations" in x for x in lines)
     assert not any("screen_aoi(" in st or "wells_on_slope(" in st or "gbx_rst_fromfile(" in st for st in spy.seen)
     assert "CHECK ok   assets_near finds" in out and "CHECK FAIL" not in out  # the checks that need no skipped function still ran
     # and they still fail hard
     with pytest.raises(SystemExit, match="checks failed"):
         T.check(Spy(near=("A", "B", "C")), CheckEngine(realtime=True, near=("A", "B", "C")), None, S, C)
+
+
+def test_check_leaves_out_the_functions_that_read_a_raster_when_the_warehouse_refuses_gbx_rst_fromfile(capsys):
+    """The functions are in the schema, but the warehouse is on Databricks SQL 2026.49 or later: the call is refused, so their checks are left out."""
+    import raster as R
+
+    class Spy(CheckEngine):
+        def __init__(self, **kw):
+            super().__init__(refuse_fromfile=True, **kw)
+            self.seen = []
+
+        def run(self, statement, params=None, limit_s=0):
+            self.seen.append(statement)
+            return super().run(statement, params, limit_s)
+
+    spy = Spy()
+    T.check(spy, CheckEngine(realtime=True), None, S, C)  # no exception
+    out = capsys.readouterr().out
+    assert any(x.startswith("SKIPPED cat.sch.screen_aoi:") and "2026.48" in x for x in out.splitlines())
+    assert not any("screen_aoi(" in st or "wells_on_slope(" in st for st in spy.seen)
+    assert "CHECK ok   assets_near finds" in out and "CHECK FAIL" not in out
+    assert T.fromfile_skipped(spy, S, C) == [f for f in R.FROMFILE_FUNCTIONS if f in S.FUNCTIONS]
+    # a failure of the probe that is not the limitation stops the check
+    broken = CheckEngine()
+    broken.run = lambda statement, params=None, limit_s=0: (_ for _ in ()).throw(RuntimeError("[PARSE_SYNTAX_ERROR] x")) if "CAST(NULL AS FILE)" in statement else CheckEngine.run(broken, statement, params, limit_s)
+    with pytest.raises(RuntimeError, match="PARSE_SYNTAX_ERROR"):
+        T.fromfile_skipped(broken, S, C)
 
 
 def test_the_rt_call_of_the_preset_table_is_left_out_when_the_table_is_not_there(capsys):
@@ -1587,7 +1619,7 @@ def test_the_functions_step_skips_a_function_that_needs_gbx_rst_fromfile_and_goe
     assert skipped  # the gold functions that read a raster
     for f in skipped:
         line = next(x for x in out.splitlines() if x.startswith(f"SKIPPED cat.sch.{f}:"))
-        assert "gbx_rst_fromfile" in line and "0.6.1" in line and "Known limitations" in line
+        assert "gbx_rst_fromfile" in line and "2026.48" in line and "Known limitations" in line
     # the others were made, and the grants are for those only
     made = [x for x in out.splitlines() if x.startswith("FUNCTION cat.sch.")]
     assert len(made) == len(G.FUNCTIONS) - len(skipped)
@@ -1609,13 +1641,21 @@ def test_the_functions_step_still_stops_on_an_error_that_is_not_the_limitation(m
         T.functions(Broken([], {}), G, S, C, "cat.sch_gbx", "/Volumes/c/g/s/f/w.whl", "shared", None)
 
 
-def test_the_install_lists_of_the_strata_bundle_name_no_function_that_unity_catalog_lacks():
+def test_the_install_lists_of_the_strata_bundle_are_all_unity_catalog_functions():
     from databricks.labs.gbx import uc
 
     from tiles import raster_task
 
+    # gbx_rst_fromfile is in every list, and a grant or a check leaves it out where the functions that call it are skipped (`S.gbx_names`)
     for names in (S.GBX_FUNCTIONS, S.GENIE_GBX_FUNCTIONS, raster_task.UC_FUNCTIONS):
-        assert "gbx_rst_fromfile" not in names
+        assert "gbx_rst_fromfile" in names
+    assert S.gbx_names(S.GBX_FUNCTIONS, skip=["aoi_raster_stats"]) == [f for f in S.GBX_FUNCTIONS if f != "gbx_rst_fromfile"]
+    assert S.gbx_names(S.GBX_FUNCTIONS) == S.GBX_FUNCTIONS
+    n = S.securables(C, "cat.sch_gbx", skip=["aoi_raster_stats"])["function"]
+    assert "cat.sch_gbx.gbx_rst_fromfile" not in n and "cat.sch_gbx.gbx_rst_fromfile" in S.securables(C, "cat.sch_gbx")["function"]
+    assert not any("gbx_rst_fromfile" in st for _, st in S.grant_statements(C, APP_ID, "cat.sch_gbx", skip=["aoi_raster_stats"]))
+    assert any("gbx_rst_fromfile" in st for _, st in S.grant_statements(C, APP_ID, "cat.sch_gbx"))
+    assert not any("gbx_rst_fromfile" in st for _, st in S.space_user_statements("cat.sch_gbx", ["a@b.c"], skip=["aoi_raster_stats"]))
     # every name the serving step installs is one `gbx.uc.install(only=...)` accepts
     uc.install("cat", "sch_gbx", "/Volumes/c/g/s/f", only=list(S.GBX_FUNCTIONS) + raster_task.UC_FUNCTIONS, dry_run=True)
 

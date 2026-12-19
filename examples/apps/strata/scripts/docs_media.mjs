@@ -31,7 +31,7 @@ export const CLIPS = [
   { id: "overview-build", step: "architecture-overview", alt: "The architecture builds up in stages: the engines first, then the synced tables between Lakehouse and Lakebase, then the maps, agents and tools that read the same governed tables" },
   // Its poster is the map with the answer on it, taken as the moment ends: the step's own screenshot is another question's answer. It tells three beats: the base map with the question in the box and the dock at the right edge, Ask pressed (the Agent turns on the gauges, the slope and the new ground), and the answer.
   { id: "agent-answer", step: "agent-genie", poster: true, alt: "The Genie step opens on the basin's relief, the two leases, the wells and the pipelines, with the dock open at the right edge. Ask is pressed on a question about a gauge: the Agent turns on the gauges, the slope and the new ground, then the answer arrives in the dock and its 2 km circle is drawn on the map" },
-  { id: "screening", step: "eng-screening", alt: "The whole basin screened into lease-sized cells, then two of the best ten picked: the map flies to each cell" },
+  { id: "screening", step: "eng-screening", alt: "The screened basin, with the map served by the Volume. Lakehouse//RT (Public Preview) is chosen in the footer as the map's serving engine and one of the best ten is picked: the map flies to its cell. Lakebase is chosen next and another of the ten, some 50 km away, is picked: the map flies there, served by Lakebase" },
 ];
 /** The step whose screenshot, poster and clip play a measured engine recording that is never committed. */
 export const ENGINE_STEP = "eng-compare";

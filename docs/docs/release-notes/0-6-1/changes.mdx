@@ -260,7 +260,10 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - `count(gbx_rst_avg(tile))` and `sum(gbx_rst_width(tile))` failed with `AGGREGATE_FUNCTION_WITH_NONDETERMINISTIC_EXPRESSION`. Spark 4.2 counts a FILE reference as non-deterministic, and an aggregate refuses it.
   - It hit the 33 raster functions that read a tile through a FILE reference, in SQL and in the Python API. A plain projection and a `GROUP BY` on the function worked.
   - Registration now checks that an aggregate takes a function that mints a FILE reference. Where it does not, the 33 functions read the tile's path, as on Databricks Runtime 17.3.
-  - The result does not change. A function over windowed tiles, `gbx_rst_avg` over 48 windows of four 64 MB files in a projection, ran in about 1.3 to 1.6 s with the path against 4.7 to 4.8 s with the FILE reference, on Serverless environment 6 and on a dedicated Databricks Runtime 19 cluster (warm medians). Over windows of one 10 GB file the path read took about 5 s for two windows, and the FILE reference read had not finished after 19 min.
+  - The result does not change, and windowed tiles read faster.
+    - `gbx_rst_avg` over 48 windows of four 64 MB files, in a projection, took about 1.3 to 1.6 s with the path. With the FILE reference it took 4.7 to 4.8 s.
+    - Both ran on Serverless environment 6 and on a dedicated Databricks Runtime 19 cluster, and the times are warm medians.
+    - On one 10 GB file, the path read took about 5 s for two windows. The FILE reference read had not finished after 19 min.
 - **The first build of 0.6.1 needs one setting before `register`.** It reads the path and gives the same results:
 
 ```python
@@ -483,7 +486,3 @@ resources:
 ```
 
 Check the pin with `databricks warehouses get <warehouse-id>`: the `channel` shows the version. A pin works only while Databricks offers that version.
-
-### Container images {#known-dcs}
-
-Databricks Container Services images for 0.6.1 are coming soon. Until then, [install the 0.6.1 wheel](../../installation.mdx#env-wheel).

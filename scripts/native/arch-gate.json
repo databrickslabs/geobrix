@@ -1,11 +1,11 @@
 {
   "written_by": "bash scripts/commands/gbx-native-verify-arches.sh",
   "checked_by": "python3 scripts/native/native_inputs.py check-stamp (CI: build_main.yml, job arch-gate)",
-  "native_inputs_sha256": "5c74b0dea85c8c304d5caad7cc3cc4c0c9ce388a9e712271920c604bcb1af6cd",
-  "date": "2026-12-10",
+  "native_inputs_sha256": "c8bea3c7a8e34d9bae6004353aa16c5b9f17f78a1f65559c4d6f715978b2fca3",
+  "date": "2026-12-19",
   "gdal_version": "3.13.3",
   "native_revision": "1",
-  "built_from": "0bd05151a70e771f82756b00ed0f52abeb00900d",
+  "built_from": "d94cf287e725f563a351cb1ede20c82e5cfabc70",
   "results": {
     "aarch64": {
       "verify_native": {
@@ -45,10 +45,10 @@
     "python/geobrix/envs/env5/vendor-pure.txt": "e86f3bd58ec4a214e91ad2babeb07e22447be05ee14d6caaf15bb222e138200d",
     "python/geobrix/envs/env6/base.txt": "18c2d331c30b61055d020549af37a6b96d4637c380be924244f583aefdc2b6e7",
     "python/geobrix/envs/env6/core.txt": "7d9c9c3386a4661214dbf44efac4658ae30488c79d54b56fc882fd660a021a75",
-    "python/geobrix/envs/env6/dcs-aarch64.lock": "45a45e26b6563d00645716e18ac6679d2dd0178729feac85457d3709d376e1c9",
+    "python/geobrix/envs/env6/dcs-aarch64.lock": "68437c0d691f641b512bec722b6ea4ac6eaec8e0e665d46a4d71fdbc050f8941",
     "python/geobrix/envs/env6/dcs-base-aarch64.txt": "4d6ed29345ec52fa28429f1ab5b071192b3bb884b922de5846d2171ee6b62ec2",
     "python/geobrix/envs/env6/dcs-base-x86_64.txt": "2a2117e4a8e233686db859cd8006e4ac60046addbc6281d50991646dd3ceef95",
-    "python/geobrix/envs/env6/dcs-x86_64.lock": "ffbce0e555ff9c8a53fd62fe7adbc55f804d4a9d9fc49be0c8363d1994340224",
+    "python/geobrix/envs/env6/dcs-x86_64.lock": "426765aceb911cb407a1ce7816358fec843e21f8a527c978a7d30ce393d62c3a",
     "python/geobrix/envs/env6/dcs.in": "c7acbc76367e04d7724406f96a46d1daaa1095a77550ef14ecc0179a96fc8a9d",
     "python/geobrix/envs/env6/extra-databricks.txt": "17c65b72cb5d715906c1e95487fc9aaa80301816d4f6de07c0e7b5d2dad71309",
     "python/geobrix/envs/env6/extra-stac.txt": "974cdebb039fe0a040130db4effb293fcf496b1afbf6f390ea7f2fd4b91d430a",

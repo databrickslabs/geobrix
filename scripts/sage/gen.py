@@ -1,8 +1,9 @@
 """`gbx:sage:gen`: write or check what is generated from the capability inventory, the examples and the manifest.
 
 - `--write` (the default without `--out`): write the "What this shows" block of every example series and the
-  `functions.md` and `recipes.md` of every skill of the plugin in `skills/geobrix`.
-- `--check`: exit 1 when a block or a skill resource is missing or out of date. With `--out`, also when the listing
+  `functions.md` and `recipes.md` of every skill of the plugin in `skills/geobrix`, and the catalog manifest
+  `resources/catalog/sage/assets.yaml` (the entries of `resources/listings.yaml` marked `managed: true`).
+- `--check`: exit 1 when a block, a skill resource or the catalog manifest is missing or out of date. With `--out`, also when the listing
   files in that folder differ from what would be written.
 - `--out DIR`: write `DIR/listings/<id>.md` and `<id>.json` for each of the 37 listings, and `DIR/README.md`. The folder is
   not part of this repository; with `--check` it is only read.
@@ -18,6 +19,7 @@ from typing import Dict, List, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import blocks  # noqa: E402
+import catalog_manifest  # noqa: E402
 import listings  # noqa: E402
 import skills  # noqa: E402
 
@@ -73,12 +75,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     mode.add_argument(
         "--write",
         action="store_true",
-        help="write the example blocks and the skill resources (the default without --out)",
+        help="write the example blocks, the skill resources and the catalog manifest (the default without --out)",
     )
     mode.add_argument(
         "--check",
         action="store_true",
-        help="exit 1 on drift in the blocks and the skill resources (and in --out, when given)",
+        help="exit 1 on drift in the blocks, the skill resources and the manifest (and in --out, when given)",
     )
     ap.add_argument(
         "--out",
@@ -91,12 +93,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.check:
         findings += blocks.apply(write=False)
         findings += skills.apply(write=False)
+        findings += catalog_manifest.apply(write=False)
         if args.out:
             findings += check_out(args.out, render_files())
     else:
         if args.write or not args.out:
             findings += blocks.apply(write=True)
             findings += skills.apply(write=True)
+            findings += catalog_manifest.apply(write=True)
         if args.out:
             files = render_files()
             write_out(args.out, files)

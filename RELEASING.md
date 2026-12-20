@@ -24,6 +24,7 @@ Agents read these files to learn which release is current. A stale one sends use
 - Run [`gbx:sage:gen --check`](scripts/commands/gbx-sage-gen.md). It must report no drift in the example blocks or the skill resources. Run `--write` first when it does.
 - The capability coverage guard is green. Every function in the manifest belongs to a capability guide in `resources/capabilities.yaml`.
 - Regenerate the catalog listing reports into the catalog repository checkout: `gbx:sage:gen --out <checkout>`.
+- The catalog manifest `resources/catalog/sage/assets.yaml` is written by `gbx:sage:gen --write` from the entries marked `managed: true` in `resources/listings.yaml`; the same `--check` covers it. The catalog syncs it when the change merges to `main`. Only the managed entries are synced: the 37 listing reports are not managed yet.
 - After the examples gate, update each series' `tested_with` in `resources/examples.yaml` from the `geobrix_run` records in the executed notebooks. Then run `gbx:sage:gen --write`.
 
 ## 3. Merge

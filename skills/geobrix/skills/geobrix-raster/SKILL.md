@@ -1,12 +1,22 @@
 ---
 name: geobrix-raster
-description: Use for raster work with GeoBrix gbx_rst_* functions on Databricks, which has no built-in raster support. Covers raster tiles and virtual tiles, large rasters, COG and overviews, clip, resample, reproject, mosaic and map algebra, NDVI and other spectral indices, terrain (slope, hillshade, viewshed), raster statistics and zonal statistics, rasterize, polygonize and contour, rasters onto H3 or BNG grid cells, GeoSAM segmentation, and GDAL or rasterio on tiles.
+description: Use for raster work with GeoBrix gbx_rst_* functions on Databricks, which has no built-in raster support. Covers raster tiles and virtual tiles, large rasters, COG and overviews, clip, resample, reproject, mosaic and map algebra, NDVI and other spectral indices, terrain (slope, hillshade, viewshed), raster statistics and zonal statistics, rasterize, polygonize and contour, rasters onto H3 or BNG grid cells, GeoSAM segmentation, and GDAL or rasterio on tiles. Also for satellite imagery, GeoTIFF or COG, DEM or elevation, land cover and nighttime lights.
 ---
 
 # GeoBrix raster functions
 
 Rasters become a `tile` column. Every `gbx_rst_*` function takes a tile and returns a tile, a value or rows. Install and
 `register` are in the `geobrix` skill. Grid cells themselves are in `geobrix-grids`; file formats are in `geobrix-formats`.
+
+## Before you start
+
+- Use GeoBrix when the work is distributed: many scenes, a scene too big for one node, or a Spark or Unity Catalog
+  pipeline. One small raster that fits on one node needs no GeoBrix: plain rasterio on the driver is fine.
+- If GeoBrix is not installed, say so and ask before you switch to another library. Never swap libraries silently.
+- List the files before you read them: their count and sizes decide whether to retile. NetCDF, GRIB and HDF hold many
+  variables and times per file, so size them by subdataset, not by bytes (see `geobrix-formats`).
+- Check the CRS first with `rst_srid`. If it is 0, ask the user for the EPSG code instead of guessing one.
+- On Serverless, spread the work with `repartition(N, column)`: `repartition(N)` alone does not fan out there.
 
 ## Workflow
 
@@ -15,7 +25,8 @@ Rasters become a `tile` column. Every `gbx_rst_*` function takes a tile and retu
    `gtiff_gbx` and `cog_gbx` are the named readers for GeoTIFF and COG.
 3. Call functions from SQL (`gbx_rst_clip(tile, ...)`) or Python (`from databricks.labs.gbx.rasterx import functions as rx`,
    then `rx.rst_clip("tile", ...)`).
-4. Keep results as tiles, reduce them to values, or write them with a `*_gbx` writer.
+4. Keep results as tiles, reduce them to values, or write them with a `*_gbx` writer. To keep tiles, write the DataFrame to
+   a Delta table (`df.write.saveAsTable(...)`): a virtual tile stores its path and window, not its pixels.
 
 Pick the function in `resources/functions.md`: it lists every raster function with its summary, Python call and release.
 Copy a working call from `resources/recipes.md`.

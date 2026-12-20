@@ -23,8 +23,10 @@ Agents read these files to learn which release is current. A stale one sends use
 - Any catalog or index entries the team keeps that describe GeoBrix name the new release.
 - Run [`gbx:sage:gen --check`](scripts/commands/gbx-sage-gen.md). It must report no drift in the example blocks or the skill resources. Run `--write` first when it does.
 - The capability coverage guard is green. Every function in the manifest belongs to a capability guide in `resources/capabilities.yaml`.
-- Regenerate the catalog listing reports into the catalog repository checkout: `gbx:sage:gen --out <checkout>`.
-- The catalog manifest `resources/catalog/sage/assets.yaml` is written by `gbx:sage:gen --write` from the entries marked `managed: true` in `resources/listings.yaml`; the same `--check` covers it. The catalog syncs it when the change merges to `main`. Only the managed entries are synced: the 37 listing reports are not managed yet.
+- The catalog manifest `resources/catalog/sage/assets.yaml` is written by `gbx:sage:gen --write` from the entries marked `managed: true` in the `assets` section of `resources/listings.yaml`; the same `--check` covers it. The catalog syncs it when the change merges to `main`.
+  - A card's name, description, type, URL and tags come from its entry. Edit them there, not in the catalog: a sync overwrites them.
+  - The catalog keeps what it sets itself, such as a thumbnail, the maintainer, demo resources and relationships. A sync leaves them alone.
+  - After the merge, check the GeoBrix sub-domain in the catalog for the changed cards.
 - After the examples gate, update each series' `tested_with` in `resources/examples.yaml` from the `geobrix_run` records in the executed notebooks. Then run `gbx:sage:gen --write`.
 
 ## 3. Merge

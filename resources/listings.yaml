@@ -21,6 +21,17 @@
 #   terms          the words a person would search for, as plain phrases
 #   products       Databricks products the guide covers (catalog product slugs); the default is [spark]
 #   repo_paths     folders of the repository that belong to the guide (optional)
+# assets[]
+#   Entries the catalog syncs from `resources/catalog/sage/assets.yaml` instead of from a report. They are not part
+#   of the 37 reports. `gbx:sage:gen --write` writes the manifest from the entries with `managed: true`.
+#   external_ref        kebab-case, unique, never renamed
+#   managed             true to list the entry in the manifest; false (the default) keeps it out
+#   name                the asset name
+#   asset_type          docs, presentation, codebase, demo, app, ai-agent, dashboard, video or reference-architecture
+#   resource_url        a public https link: a docs page (never one ending in /overview) or a path of this repository
+#   description         plain text, at least 80 characters
+#   is_customer_facing  true or false
+#   tags                kebab-case words, no duplicates
 
 skills_plugin_published: false
 
@@ -327,3 +338,17 @@ guides:
   geobrix-guide-native-spatial-types:
     tagline: "Return and take Databricks GEOMETRY and GEOGRAPHY from GeoBrix, and store the results"
     terms: [native GEOMETRY, GEOGRAPHY, geometry="native", SRID, fix_srid, GEOMETRY(ANY), spatial types, st_geomfromwkb]
+
+assets:
+  - external_ref: geobrix-skills
+    managed: true
+    name: GeoBrix agent skills
+    asset_type: codebase
+    resource_url: https://github.com/databrickslabs/geobrix/tree/main/skills/geobrix
+    description: >-
+      A plugin of eight agent skills that teach an AI coding assistant to use GeoBrix on Databricks. The entry skill
+      covers install, register, execution levels, function names, Serverless limits, imagery downloads and VizX maps.
+      Seven capability skills cover raster, grids, vector tiles, file formats, vector geometry and CRS, Unity Catalog
+      functions for SQL warehouses and Genie, and Lakeflow pipelines.
+    is_customer_facing: true
+    tags: [geobrix, agent-skills, geospatial, raster, h3, vector-tiles, unity-catalog, lakeflow]

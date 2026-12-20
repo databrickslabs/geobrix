@@ -304,7 +304,7 @@ In Strata, the Genie Agent is part of the map: it waits minimized at the bottom 
 
 <LoopVideo clip="agent-answer" />
 
-Genie answers pixel questions from tables that session compute prepared. A Unity Catalog function cannot read the contents of a FILE. A notebook or job reads the rasters instead, and saves its answer as a table. The space has <Fact of="breadth.genieFunctions" /> functions of the app attached, and a question about terrain or imagery runs in SQL on a warehouse over those tables. In all, <Fact of="breadth.ucFunctions" /> GeoBrix functions install as [Unity Catalog functions](../api/uc-functions), <Fact of="breadth.ucRaster" /> of them raster, and any agent or tool can call them.
+Genie answers pixel questions with the Unity Catalog function `gbx_rst_fromfile`. On Databricks SQL 2026.49 and later a Unity Catalog function cannot read the contents of a FILE, so the space needs a SQL warehouse pinned to Databricks SQL 2026.48: see [Pin a warehouse to Databricks SQL 2026.48](../release-notes/0-6-1/changes.mdx#pin-warehouse). The space has <Fact of="breadth.genieFunctions" /> functions of the app attached, and a question about terrain or imagery runs in SQL on that warehouse. In all, <Fact of="breadth.ucFunctions" /> GeoBrix functions install as [Unity Catalog functions](../api/uc-functions), <Fact of="breadth.ucRaster" /> of them raster, and any agent or tool can call them.
 
 <Diagram name="agent-wiring" />
 

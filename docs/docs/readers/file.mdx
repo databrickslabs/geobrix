@@ -208,7 +208,7 @@ raises `ValueError` with an upgrade message — use
 A notebook or job reads a window of a raster in a FILE column with `gbx_rst_fromfile`. A SQL warehouse cannot read FILE contents.
 
 :::warning FILE contents in a UC function
-On Databricks SQL 2026.49 and later, the UC function `gbx_rst_fromfile` fails for a FILE column, managed or external, with `FILE_ACCESS_IN_CATALOG_OBJECT`. Read the window in a notebook or a job. For a warehouse, save the answer as a table in a notebook or job, and query the table, or use a SQL warehouse pinned to Databricks SQL 2026.48 (see [Known limitations in 0.6.1](../release-notes/0-6-1/changes.mdx#known-fromfile)). See [Limitations](../limitations#file-contents-in-unity-catalog-functions).
+On Databricks SQL 2026.49 and later, the UC function `gbx_rst_fromfile` fails for a FILE column, managed or external, with `FILE_ACCESS_IN_CATALOG_OBJECT`. Use a SQL warehouse pinned to Databricks SQL 2026.48: see [Pin a warehouse to Databricks SQL 2026.48](../release-notes/0-6-1/changes.mdx#pin-warehouse). In a notebook or a job, the session function `gbx_rst_fromfile` works on any version. See [Limitations](../limitations#file-contents-in-unity-catalog-functions).
 :::
 
 1. Write COGs with [`cog_gbx`](../writers/cog). Land them with [`gbx_file_write`](../common-functions), using `file_mode="external"` and `file_col="file"`. See [Prepare a table of raster files](../api/uc-functions#prepare-a-table-of-raster-files).

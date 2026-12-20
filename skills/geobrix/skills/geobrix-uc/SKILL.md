@@ -40,6 +40,9 @@ functions UC has. `resources/recipes.md` has working calls.
 - Rasters: write a table with a `FILE` column once (COGs with 512-pixel blocks and overviews, `gbx_file_write` with
   `file_mode="external"`), then read a window with `gbx_rst_fromfile`. `file_mode="external"` needs Serverless env 6.
   UC refuses a tile over 64 MiB decoded, and has no function that reads a raw file.
+- Databricks SQL 2026.49 and later refuse the UC `gbx_rst_fromfile` (`FILE_ACCESS_IN_CATALOG_OBJECT`), and `gbx.uc.install`
+  skips it with a warning there. It needs a SQL warehouse pinned to Databricks SQL 2026.48 (the warehouse UI cannot pin; use
+  the CLI or API, see Known limitations in the 0.6.1 release notes). In a notebook or job, `rst_fromfile` works on any version.
 - UC functions run on Serverless and pro SQL warehouses, Serverless env 6 notebooks and jobs, and DBR 19 dedicated and standard
   clusters. They do not run on classic SQL warehouses or Databricks Container Service images.
 - A three-level name always runs the UC function. An unqualified `gbx_` name runs the session function when one exists. On a

@@ -1,3 +1,4 @@
+import json
 import os
 from test._cog_fixture import cog_bytes as _cog_bytes
 
@@ -6,7 +7,7 @@ import shapely.geometry as sg
 from rasterio.io import MemoryFile
 from rasterio.transform import from_origin
 
-from databricks.labs.gbx.pyrx.functions import _fromfile_impl
+from databricks.labs.gbx.pyrx.functions import _fromfile_impl, _unwrap_path
 
 
 def _write(tmp_path, blob):
@@ -1527,3 +1528,78 @@ def test_an_overview_file_under_both_spellings_is_taken_once(tmp_path, monkeypat
     monkeypatch.setattr(prx, "_sidecar_folder", spy)
     assert _arr(_fromfile_impl(p, "GTiff", True, resolution=40.0))[1:] == (100, 75)
     assert taken and [f for f in taken[0] if f.lower().endswith(".ovr")] == [p + ".ovr"]
+
+
+def test_envelope_of_a_path_is_the_path(tmp_path):
+    p = _write(tmp_path, _cog_bytes(width=600, height=500))
+    assert _unwrap_path(json.dumps({"p": p})) == p
+    assert _unwrap_path(None) is None
+
+
+def test_envelope_of_a_file_struct_reads_like_the_path(tmp_path):
+    p = _write(tmp_path, _cog_bytes(width=600, height=500))
+    env = json.dumps(
+        {"p": {"uri": "dbfs:" + p, "offset": 0, "size": os.path.getsize(p)}}
+    )
+    a = _fromfile_impl(p, "GTiff", True)
+    b = _fromfile_impl(_unwrap_path(env), "GTiff", True)
+    assert np.array_equal(_arr(a)[0], _arr(b)[0])
+
+
+def test_envelope_slice_reads_the_slice(tmp_path):
+    blob = _cog_bytes(width=600, height=500)
+    prefixed = tmp_path / "prefixed.bin"
+    prefixed.write_bytes(b"x" * 12345 + blob)
+    env = json.dumps(
+        {"p": {"uri": "dbfs:" + str(prefixed), "offset": 12345, "size": len(blob)}}
+    )
+    got = _fromfile_impl(_unwrap_path(env), "GTiff", True)
+    want = _fromfile_impl(_write(tmp_path, blob), "GTiff", True)
+    assert np.array_equal(_arr(got)[0], _arr(want)[0])
+
+
+def test_envelope_of_a_null_file_is_null():
+    for env in ('{"p": null}', "{}"):  # to_json leaves a NULL field out
+        assert _fromfile_impl(_unwrap_path(env), "GTiff", True) is None
+
+
+def test_python_binding_sends_the_envelope(spark, tmp_path):
+    from pyspark.sql import functions as F
+
+    from databricks.labs.gbx.rasterx import functions as rx
+
+    p = _write(tmp_path, _cog_bytes(width=600, height=500))
+    w = (
+        spark.range(1)
+        .select(rx.rst_width(rx.rst_fromfile(F.lit(p))).alias("w"))
+        .first()
+        .w
+    )
+    assert w == 600
+    plan = (
+        spark.range(1)
+        .select(rx.rst_fromfile(F.lit(p)).alias("t"))
+        ._jdf.queryExecution()
+        .analyzed()
+        .toString()
+    )
+    assert "to_json(" in plan
+
+
+def test_python_binding_reads_a_file_shaped_struct_and_a_null(spark, tmp_path):
+    from pyspark.sql import functions as F
+
+    from databricks.labs.gbx.rasterx import functions as rx
+
+    p = _write(tmp_path, _cog_bytes(width=600, height=500))
+    df = spark.createDataFrame(
+        [("dbfs:" + p, 0, os.path.getsize(p)), (None, None, None)],
+        "uri string, offset long, size long",
+    )
+    file = F.when(
+        F.col("uri").isNotNull(), F.struct("uri", "offset", "size")
+    )  # the shape a FILE has in to_json
+    widths = [
+        r.w for r in df.select(rx.rst_width(rx.rst_fromfile(file)).alias("w")).collect()
+    ]
+    assert sorted(widths, key=lambda w: (w is None, w)) == [600, None]

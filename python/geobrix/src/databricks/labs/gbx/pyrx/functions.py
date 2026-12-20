@@ -801,7 +801,9 @@ def _fromfile_extra(path, driver, geom, clip_crs, resolution, materialize):
 
     _cap = _connect_aware_lru_sizing(_resolve_session_for_cap())[0]
     udf = carrying_call(_fromfile_udf, driver_switch())
-    return udf(path, driver, materialize, f.lit(_cap), geom, clip_crs, resolution)
+    col = f.col(path) if isinstance(path, str) else path
+    envelope = f.to_json(f.struct(col.alias("p")))
+    return udf(envelope, driver, materialize, f.lit(_cap), geom, clip_crs, resolution)
 
 
 # rst_fromfile: reference a raster on disk as a tile. LIGHT-TIER DEFAULT is a
@@ -1604,18 +1606,33 @@ def _fromfile_impl(
     ).to_row()
 
 
+def _unwrap_path(value):
+    """The path or FILE value inside the envelope ``rst_fromfile`` sends: JSON text of a struct with one field ``p``.
+
+    A FILE argument reaches a Python UDF as a FileRef, and the platform first copies the whole file to local disk (24 to
+    32 s for a 1.1 GB COG). A FILE inside a struct stays a FileRef, so the envelope is text: ``to_json`` turns the FILE
+    into its fields (uri, offset, size), which ``path_of`` and ``_file_span`` read, and the read stays ranged. A NULL
+    path or FILE leaves the field out (``{}``).
+    """
+    if value is None:
+        return None
+    return json.loads(value).get("p")
+
+
 @_tile_udf(tiles=())
 def _fromfile_udf(
-    path, driver, materialize, cap_bytes, geom=None, clip_crs=None, resolution=None
+    envelope, driver, materialize, cap_bytes, geom=None, clip_crs=None, resolution=None
 ):
-    """Python-binding UDF: (path, driver, materialize, cap_bytes, geom, clip_crs, resolution).
+    """Python-binding UDF: (envelope, driver, materialize, cap_bytes, geom, clip_crs, resolution).
+
+    ``envelope`` is the JSON text of ``struct(p)`` around the path or FILE column (see ``_unwrap_path``).
 
     ``cap_bytes`` is the DRIVER-captured connect-aware materialize cap baked by
     ``rst_fromfile`` as an f.lit — passed through so the worker-side cap guard
     uses the correct 64 MiB Serverless cap instead of re-resolving (session-less
     worker → wrong 256 MiB classic cap)."""
     return _fromfile_impl(
-        path,
+        _unwrap_path(envelope),
         driver,
         bool(materialize),
         cap_bytes=cap_bytes,

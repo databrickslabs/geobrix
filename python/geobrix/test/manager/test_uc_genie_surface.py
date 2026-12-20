@@ -146,6 +146,7 @@ def test_any_file_column_is_refused_before_any_function_is_created(file_type):
     msg = str(e.value)
     assert "FILE_ACCESS_IN_CATALOG_OBJECT" in msg and "managed or external" in msg
     assert "`file`" in msg and "Fix:" in msg
+    assert "pinned to Databricks SQL 2026.48" in msg and "dry_run=True" in msg
     assert "pre-aggregate" in msg and "query that table" in msg
     assert not any(s.startswith("CREATE") for s in spark.statements)
 

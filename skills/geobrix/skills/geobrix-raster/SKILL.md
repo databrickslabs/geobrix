@@ -49,7 +49,7 @@ Copy a working call from `resources/recipes.md`.
 - Geometry arguments (`rst_clip`) take WKT, EWKT, WKB, EWKB or a native `GEOMETRY` or `GEOGRAPHY` in the session, in both modes. In native mode a raster CRS with no EPSG or ESRI code is refused by `rst_boundingbox`, `rst_contour`, `rst_isoband` and `rst_polygonize`, with a Fix to register with `geometry="wkb"`. Unity Catalog differs: see `geobrix-uc`.
 - Generators (`rst_retile`, `rst_tooverlappingtiles`, `rst_h3_rastertogrid*`) are table functions: call them as `FROM t, LATERAL f(...)`.
 - Aggregates (`*_agg`) take a group of tiles: `GROUP BY` first.
-- UC refuses a tile over 64 MiB decoded. Keep big COGs in a `FILE` column and read a window with `rst_fromfile`. On Unity Catalog, `gbx_rst_fromfile` needs a SQL warehouse pinned to Databricks SQL 2026.48: see `geobrix-uc`.
+- UC refuses a tile over 64 MiB decoded. Keep big COGs in a `FILE` column and read a window with `rst_fromfile`. On Unity Catalog, `gbx_rst_fromfile` needs a SQL warehouse pinned to Databricks SQL 2026.48 (see `geobrix-uc`, or https://databrickslabs.github.io/geobrix/docs/release-notes/0-6-1/changes#pin-warehouse). In a notebook or job, `rst_fromfile` works on any version.
 - `gbx_rst_*` names are GeoBrix names. Mosaic's `rst_clip` (no prefix) is a different, retired function.
 
 ## Geo AI and GDAL

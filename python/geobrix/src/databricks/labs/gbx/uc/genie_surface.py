@@ -727,8 +727,9 @@ def _refuse_file_column(spark, source: str, q_src: str, file_col: str) -> None:
                     f"column `{file_col}` of {source} is a FILE column ({kind}). A Unity Catalog function cannot read "
                     "the contents of a FILE, managed or external, on Databricks SQL 2026.49 and later: these functions "
                     "would fail at their first call with FILE_ACCESS_IN_CATALOG_OBJECT. "
-                    "Fix: pre-aggregate the raster statistics into a table on session compute (a notebook or a job) "
-                    "and query that table."
+                    "Fix: create them on a SQL warehouse pinned to Databricks SQL 2026.48, where they work: get the "
+                    "statements with genie_surface(..., dry_run=True) and run them there. Or pre-aggregate the raster "
+                    "statistics into a table on session compute (a notebook or a job) and query that table."
                 )
             return
 

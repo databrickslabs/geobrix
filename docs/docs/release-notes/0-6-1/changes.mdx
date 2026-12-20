@@ -280,9 +280,9 @@ gbx.register(spark)
 
 - **[The Unity Catalog function `gbx_rst_fromfile` fails for a FILE column on Databricks SQL 2026.49 and later.](#known-fromfile)** The call raises `FILE_ACCESS_IN_CATALOG_OBJECT`, for a managed and an external FILE.
   - Call it on a SQL warehouse pinned to Databricks SQL 2026.48, or read the file in a notebook or a job, with the session function.
-  - A warehouse, a dashboard or a Genie Agent queries tables that a notebook or job prepared.
+  - A warehouse, a dashboard or a Genie Agent needs that pinned warehouse. See [Pin a warehouse](#pin-warehouse).
   - The 0.6.0 note that `gbx_rst_fromfile` reads windows in SQL warehouses and Unity Catalog holds only for warehouses before 2026.49.
-- **`gbx.uc.genie_surface` refuses a FILE column,** before it creates any function, with a `Fix:`. The seven functions call `gbx_rst_fromfile`, so they fail for a FILE on Databricks SQL 2026.49 and later.
+- **`gbx.uc.genie_surface` refuses a FILE column,** before it creates any function, with a `Fix:`. The seven functions call `gbx_rst_fromfile`, so they fail for a FILE on Databricks SQL 2026.49 and later. The `Fix:` names the pinned warehouse, where `genie_surface(..., dry_run=True)` gives the statements to run.
 
 ## Grid functions {#grid}
 

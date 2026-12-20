@@ -9,10 +9,8 @@ description: Keep master COGs in FILE columns, prepare raster answers as tables,
 
 A Genie Agent or a SQL warehouse can answer raster questions from Cloud Optimized GeoTIFFs (COGs) that stay in a Volume. The files sit in a `FILE` column. A notebook or job reads only the blocks it needs, with `gbx_rst_fromfile`. This page covers the table, the read, the Genie setup and the limits to plan for.
 
-:::warning A warehouse or a Genie Agent cannot read FILE contents
-On Databricks SQL 2026.49 and later, the UC function `gbx_rst_fromfile` fails for a FILE column, managed or external. The call raises `FILE_ACCESS_IN_CATALOG_OBJECT`. This page calls `gbx_rst_fromfile` in SQL. Read it as session SQL, run in a notebook or a job, or run it on a SQL warehouse pinned to Databricks SQL 2026.48 (see [Known limitations in 0.6.1](../release-notes/0-6-1/changes.mdx#known-fromfile)).
-
-For a warehouse or a Genie Agent, prepare the raster answers in a notebook or job, save them as tables, and attach the tables. See [Prepare tables for a warehouse or an agent](#prepared).
+:::warning FILE contents on Databricks SQL 2026.49 and later
+On Databricks SQL 2026.49 and later, the UC function `gbx_rst_fromfile` fails for a FILE column, managed or external. The call raises `FILE_ACCESS_IN_CATALOG_OBJECT`. This page calls `gbx_rst_fromfile` in SQL. Run it on a SQL warehouse pinned to Databricks SQL 2026.48: see [Pin a warehouse to Databricks SQL 2026.48](../release-notes/0-6-1/changes.mdx#pin-warehouse). In a notebook or a job, the session function `gbx_rst_fromfile` works on any version.
 :::
 
 The [Raster Genie example](../notebooks/raster-genie) runs the whole flow on Sentinel-2 imagery for Texas.
@@ -55,7 +53,7 @@ See [Read a window of a raster file](./uc-functions#read-a-window-of-a-raster-fi
 
 ## Prepare tables for a warehouse or an agent {#prepared}
 
-A warehouse query, a dashboard or a Genie Agent calls catalog objects, and none of them can read an external FILE. Move the raster read into session code, and give the agent its result.
+A prepared table is a design choice. The raster read runs once, in session code, and the agent answers from the rows it saved. No raster is read at question time.
 
 1. Run the read in a notebook or job: `gbx_rst_fromfile` on the `file` column, then the statistics you need.
 2. Save the result as a table, such as a table of statistics for each area and date.
@@ -65,7 +63,7 @@ The agent then answers from rows. A question about an area that no table holds n
 
 ## Attach functions to a Genie Agent {#attach}
 
-[`databricks.labs.gbx.genie`](./genie) builds the space and asks it a question. Genie grants `EXECUTE` only on an attached function, so list every function that the instructions or an example call. A function that reads an external FILE fails for the agent: see the warning at the top of this page.
+[`databricks.labs.gbx.genie`](./genie) builds the space and asks it a question. Genie grants `EXECUTE` only on an attached function, so list every function that the instructions or an example call. A function that reads a FILE fails for the agent on Databricks SQL 2026.49 and later: see the warning at the top of this page.
 
 Genie answers in two modes:
 

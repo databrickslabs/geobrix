@@ -64,9 +64,8 @@ def test_the_manifest_has_the_agreed_header_and_shape(doc):
     assert set(doc) == {"version", "domain", "assets"}
 
 
-def test_the_starting_asset_is_the_skills_plugin(doc):
-    (asset,) = doc["assets"]
-    assert asset["external_ref"] == "geobrix-skills"
+def test_the_skills_plugin_is_a_managed_asset(doc):
+    (asset,) = [a for a in doc["assets"] if a["external_ref"] == "geobrix-skills"]
     assert asset["asset_type"] == "codebase"
     assert (
         asset["resource_url"]
@@ -74,6 +73,15 @@ def test_the_starting_asset_is_the_skills_plugin(doc):
     )
     assert asset["is_customer_facing"] is True
     assert {"geobrix", "agent-skills"} <= set(asset["tags"])
+
+
+def test_every_catalog_entry_carries_the_geobrix_tag(cm):
+    """All GeoBrix entries share one tag, managed or not, so one filter finds them in the catalog."""
+    entries = (
+        yaml.safe_load((cm.REPO / "resources" / "listings.yaml").read_text()) or {}
+    ).get("assets") or []
+    missing = [a["external_ref"] for a in entries if "geobrix" not in a["tags"]]
+    assert missing == []
 
 
 def test_the_manifest_holds_exactly_the_managed_listings(cm, doc):
@@ -207,3 +215,18 @@ def test_the_validator_accepts_a_docs_page(cm, good):
 def test_gen_check_includes_the_manifest(cm):
     gen = _tool("gen")
     assert gen.main(["--check"]) == 0
+
+
+def test_a_docs_section_root_that_redirects_is_a_valid_url(cm, good):
+    """The catalog trims an .../overview link to its section root, which the docs site redirects."""
+    good["assets"][0][
+        "resource_url"
+    ] = "https://databrickslabs.github.io/geobrix/docs/api"
+    assert cm.validate(good) == []
+
+
+def test_an_unknown_docs_path_is_refused(cm, good):
+    good["assets"][0][
+        "resource_url"
+    ] = "https://databrickslabs.github.io/geobrix/docs/no-such-page"
+    assert any("not a docs page or a docs redirect" in f for f in cm.validate(good))

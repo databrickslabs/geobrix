@@ -47,7 +47,8 @@ bash scripts/commands/gbx-sage-gen.sh --check --out <dir>
 - An entry holds `external_ref` (kebab-case, unique, never renamed), `name`, `asset_type`, `resource_url`, `description`, `is_customer_facing` and `tags`. The manifest holds nothing else.
 - `resource_url` is a public https link to a docs page or to a path of this repository. A docs page never ends in `/overview`: the catalog trims that to the parent path.
 - The file is generated. Run `--write` after a change to an entry; `--check` fails on drift. `test_sage_manifest.py` checks the format.
-- The manifest starts with one asset, the GeoBrix agent skills. The 37 listings written by `--out` are not managed yet.
+- Each catalog card has an entry in the `assets` section of `resources/listings.yaml`. Only entries marked `managed: true` reach the manifest, and the catalog owns the rest of a card (thumbnail, maintainer, demo resources, relationships).
+- `--out` writes the listing reports, which are kept for a later catalog listing; the catalog cards do not read them.
 
 ## Limits
 

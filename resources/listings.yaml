@@ -353,7 +353,7 @@ assets:
     is_customer_facing: true
     tags: [geobrix, agent-skills, geospatial, raster, h3, vector-tiles, unity-catalog, lakeflow]
   - external_ref: geobrix-example-bigdata-formats
-    managed: false
+    managed: true
     name: "Big data formats: GeoParquet to governed tables and tiles"
     asset_type: demo
     resource_url: https://databrickslabs.github.io/geobrix/docs/notebooks/bigdata-formats
@@ -366,7 +366,7 @@ assets:
     is_customer_facing: true
     tags: [geoparquet, overture-maps, delta, iceberg, liquid-clustering, spatial-sql, geobrix]
   - external_ref: geobrix-example-crop-yield
-    managed: false
+    managed: true
     name: "H3 Pixels: crop yield features"
     asset_type: demo
     resource_url: https://databrickslabs.github.io/geobrix/docs/notebooks/h3-pixels-crop-yield
@@ -378,7 +378,7 @@ assets:
     is_customer_facing: true
     tags: [crop-yield, agriculture, h3, raster, weather, soil, geobrix]
   - external_ref: geobrix-example-eo-series
-    managed: false
+    managed: true
     name: "EO Series: STAC to gridded rasters"
     asset_type: demo
     resource_url: https://databrickslabs.github.io/geobrix/docs/notebooks/eo-series
@@ -390,7 +390,7 @@ assets:
     is_customer_facing: true
     tags: [stac, sentinel-2, h3, raster, earth-observation, planetary-computer, geobrix]
   - external_ref: geobrix-example-helios
-    managed: false
+    managed: true
     name: "Helios: distributed tiling to PMTiles"
     asset_type: demo
     resource_url: https://databrickslabs.github.io/geobrix/docs/notebooks/helios
@@ -402,7 +402,7 @@ assets:
     is_customer_facing: true
     tags: [pmtiles, solar, terrain, hillshade, overture, naip, geobrix]
   - external_ref: geobrix-example-orthomosaic
-    managed: false
+    managed: true
     name: "Orthomosaic: drone images to a georeferenced mosaic"
     asset_type: demo
     resource_url: https://databrickslabs.github.io/geobrix/docs/notebooks/orthomosaic
@@ -414,7 +414,7 @@ assets:
     is_customer_facing: true
     tags: [drone, orthomosaic, photogrammetry, sfm, geosam, segmentation, raster, geobrix]
   - external_ref: geobrix-example-raster-genie
-    managed: false
+    managed: true
     name: "Raster Genie: raster in Genie and SQL warehouses"
     asset_type: demo
     resource_url: https://databrickslabs.github.io/geobrix/docs/notebooks/raster-genie
@@ -427,7 +427,7 @@ assets:
     is_customer_facing: true
     tags: [genie, raster, sql-warehouse, file-column, sentinel-2, wildfire, geobrix]
   - external_ref: geobrix-example-strata
-    managed: false
+    managed: true
     name: "Strata: a spatial showcase on Databricks"
     asset_type: demo
     resource_url: https://databrickslabs.github.io/geobrix/docs/notebooks/strata
@@ -439,7 +439,7 @@ assets:
     is_customer_facing: true
     tags: [lakeflow, showcase, lakebase, zerobus, genie, unity-catalog, lakehouse-rt, lakehouse, unity-catalog-functions, databricks-apps, raster, geobrix]
   - external_ref: geobrix-example-uc-functions
-    managed: false
+    managed: true
     name: GeoBrix Unity Catalog SQL examples
     asset_type: docs
     resource_url: https://databrickslabs.github.io/geobrix/docs/examples/uc-functions
@@ -451,7 +451,7 @@ assets:
     is_customer_facing: true
     tags: [unity-catalog-functions, sql-warehouse, raster, grids, sql-examples, genie, geobrix]
   - external_ref: geobrix-example-wireless-coverage
-    managed: false
+    managed: true
     name: "Wireless Coverage: LiDAR surface foundations"
     asset_type: demo
     resource_url: https://databrickslabs.github.io/geobrix/docs/notebooks/wireless-coverage
@@ -476,7 +476,7 @@ assets:
     is_customer_facing: true
     tags: [xview, aerial-imagery, clipping, object-detection, geotiff, geojson, raster, geobrix]
   - external_ref: geobrix-example-zarr-weather-features
-    managed: false
+    managed: true
     name: "Zarr weather features: transactional Zarr stores"
     asset_type: demo
     resource_url: https://databrickslabs.github.io/geobrix/docs/notebooks/zarr-weather-features
@@ -488,7 +488,7 @@ assets:
     is_customer_facing: true
     tags: [zarr, weather, era5, data-cube, time-series, features, geobrix]
   - external_ref: geobrix-guide-advanced-raster-gdal
-    managed: false
+    managed: true
     name: "Advanced raster work: run GDAL, rasterio and your own code on tiles"
     asset_type: docs
     resource_url: https://databrickslabs.github.io/geobrix/docs/advanced
@@ -501,7 +501,7 @@ assets:
     is_customer_facing: true
     tags: [geobrix, geospatial, gdal, rasterio, udf, custom]
   - external_ref: geobrix-guide-bng
-    managed: false
+    managed: true
     name: "British National Grid (BNG): cells, k-rings, polyfill and tessellation"
     asset_type: docs
     resource_url: https://databrickslabs.github.io/geobrix/docs/api/gridx-functions
@@ -514,7 +514,7 @@ assets:
     is_customer_facing: true
     tags: [geobrix, geospatial, bng, british-national-grid, osgb, grid]
   - external_ref: geobrix-guide-crs-antimeridian
-    managed: false
+    managed: true
     name: Coordinate reference systems, custom CRS and the antimeridian
     asset_type: docs
     resource_url: https://databrickslabs.github.io/geobrix/docs/api/coordinate-reference-systems
@@ -527,7 +527,7 @@ assets:
     is_customer_facing: true
     tags: [geobrix, geospatial, crs, srid, epsg, projection]
   - external_ref: geobrix-guide-geo-ai-rasters
-    managed: false
+    managed: true
     name: "Geo AI on rasters: GeoSAM segmentation, model serving and orthomosaics"
     asset_type: docs
     resource_url: https://databrickslabs.github.io/geobrix/docs/models
@@ -540,7 +540,7 @@ assets:
     is_customer_facing: true
     tags: [geobrix, geospatial, ai, geosam, segmentation, model-serving]
   - external_ref: geobrix-guide-geometry-validity-cleaning
-    managed: false
+    managed: true
     name: Geometry validity, cleaning and coverage checks
     asset_type: docs
     resource_url: https://databrickslabs.github.io/geobrix/docs/api/geometry-validity
@@ -553,7 +553,7 @@ assets:
     is_customer_facing: true
     tags: [geobrix, geospatial, geometry, validity, makevalid, cleaning]
   - external_ref: geobrix-guide-geoparquet-tables
-    managed: false
+    managed: true
     name: GeoParquet, Databricks spatial types and Delta, Iceberg and Parquet tables
     asset_type: docs
     resource_url: https://databrickslabs.github.io/geobrix/docs/readers/geoparquet
@@ -566,7 +566,7 @@ assets:
     is_customer_facing: true
     tags: [geobrix, geospatial, geoparquet, parquet, delta, iceberg]
   - external_ref: geobrix-guide-get-started
-    managed: false
+    managed: true
     name: Install GeoBrix, run it on Databricks and choose a level
     asset_type: docs
     resource_url: https://databrickslabs.github.io/geobrix/docs/installation
@@ -579,7 +579,7 @@ assets:
     is_customer_facing: true
     tags: [geobrix, geospatial, install, setup, wheel, jar]
   - external_ref: geobrix-guide-imagery-data-sources
-    managed: false
+    managed: true
     name: "Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders"
     asset_type: docs
     resource_url: https://databrickslabs.github.io/geobrix/docs/api/stac
@@ -594,7 +594,7 @@ assets:
     is_customer_facing: true
     tags: [geobrix, geospatial, stac, earthdata, nasa, imagery]
   - external_ref: geobrix-guide-lakeflow-pipelines
-    managed: false
+    managed: true
     name: "Lakeflow pipelines and connectors: SDP, the GeoBrix connector and Auto Loader"
     asset_type: docs
     resource_url: https://databrickslabs.github.io/geobrix/docs/ingestion
@@ -607,7 +607,7 @@ assets:
     is_customer_facing: true
     tags: [geobrix, geospatial, lakeflow, sdp, declarative-pipelines, lakeflow-connect]
   - external_ref: geobrix-guide-native-spatial-types
-    managed: false
+    managed: true
     name: "Native spatial types: GEOMETRY and GEOGRAPHY in and out of GeoBrix"
     asset_type: docs
     resource_url: https://databrickslabs.github.io/geobrix/docs/api/native-spatial-types
@@ -622,7 +622,7 @@ assets:
     is_customer_facing: true
     tags: [geobrix, geospatial, native, geometry, geography, srid]
   - external_ref: geobrix-guide-quadbin-custom-grids
-    managed: false
+    managed: true
     name: Quadbin, custom grids and H3 helpers beside the built-in H3
     asset_type: docs
     resource_url: https://databrickslabs.github.io/geobrix/docs/api/gridx-functions
@@ -635,7 +635,7 @@ assets:
     is_customer_facing: true
     tags: [geobrix, geospatial, quadbin, custom-grid, h3, grid]
   - external_ref: geobrix-guide-raster-formats
-    managed: false
+    managed: true
     name: "Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR"
     asset_type: docs
     resource_url: https://databrickslabs.github.io/geobrix/docs/readers
@@ -648,7 +648,7 @@ assets:
     is_customer_facing: true
     tags: [geobrix, geospatial, geotiff, cog, netcdf, raster]
   - external_ref: geobrix-guide-raster-processing
-    managed: false
+    managed: true
     name: "Process rasters in SQL and Python: clip, resample, reproject, filter and combine"
     asset_type: docs
     resource_url: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
@@ -661,7 +661,7 @@ assets:
     is_customer_facing: true
     tags: [geobrix, geospatial, raster, clip, resample, reproject]
   - external_ref: geobrix-guide-raster-statistics
-    managed: false
+    managed: true
     name: Raster statistics, sampling and zonal statistics
     asset_type: docs
     resource_url: https://databrickslabs.github.io/geobrix/docs/api/raster-sampling
@@ -674,7 +674,7 @@ assets:
     is_customer_facing: true
     tags: [geobrix, geospatial, raster, statistics, histogram, zonal-statistics]
   - external_ref: geobrix-guide-raster-tiles
-    managed: false
+    managed: true
     name: Raster tiles, large rasters, virtual tiles and raster I/O helpers
     asset_type: docs
     resource_url: https://databrickslabs.github.io/geobrix/docs/api/tile-structure
@@ -688,7 +688,7 @@ assets:
     is_customer_facing: true
     tags: [geobrix, geospatial, raster, tile, virtual-tile, large-raster]
   - external_ref: geobrix-guide-raster-vector-conversion
-    managed: false
+    managed: true
     name: Convert rasters to vectors and vectors to rasters (rasterize, polygonize, contour)
     asset_type: docs
     resource_url: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
@@ -701,7 +701,7 @@ assets:
     is_customer_facing: true
     tags: [geobrix, geospatial, rasterize, polygonize, contour, isoband]
   - external_ref: geobrix-guide-raster-web-terrain-tiles
-    managed: false
+    managed: true
     name: Raster web tiles and terrain tiles (Terrain-RGB and Terrarium)
     asset_type: docs
     resource_url: https://databrickslabs.github.io/geobrix/docs/writers/terrain-tiles
@@ -713,7 +713,7 @@ assets:
     is_customer_facing: true
     tags: [geobrix, geospatial, xyz, web-tiles, terrain-rgb, terrarium]
   - external_ref: geobrix-guide-rasters-onto-grids
-    managed: false
+    managed: true
     name: "Rasters onto grids: H3, BNG, Quadbin and custom grid cells"
     asset_type: docs
     resource_url: https://databrickslabs.github.io/geobrix/docs/api/grid-raster-tessellation
@@ -726,7 +726,7 @@ assets:
     is_customer_facing: true
     tags: [geobrix, geospatial, raster, h3, bng, quadbin]
   - external_ref: geobrix-guide-spectral-indices-terrain
-    managed: false
+    managed: true
     name: Spectral indices and terrain analysis from rasters (NDVI, slope, hillshade, viewshed)
     asset_type: docs
     resource_url: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
@@ -739,7 +739,7 @@ assets:
     is_customer_facing: true
     tags: [geobrix, geospatial, ndvi, evi, savi, ndwi]
   - external_ref: geobrix-guide-sql-warehouses-genie
-    managed: false
+    managed: true
     name: "GeoBrix on SQL warehouses and Genie: Unity Catalog functions and raster in Genie"
     asset_type: docs
     resource_url: https://databrickslabs.github.io/geobrix/docs/api/uc-functions
@@ -752,7 +752,7 @@ assets:
     is_customer_facing: true
     tags: [geobrix, geospatial, unity-catalog, uc-functions, sql-warehouse, genie]
   - external_ref: geobrix-guide-surfaces-subdivide-migration
-    managed: false
+    managed: true
     name: Surfaces, subdividing large geometries and legacy geometry migration
     asset_type: docs
     resource_url: https://databrickslabs.github.io/geobrix/docs/api/subdivide-geometries
@@ -765,7 +765,7 @@ assets:
     is_customer_facing: true
     tags: [geobrix, geospatial, tin, triangulation, elevation, interpolation]
   - external_ref: geobrix-guide-vector-formats
-    managed: false
+    managed: true
     name: "Read and write vector file formats: Shapefile, GeoPackage, File GDB and GeoJSON"
     asset_type: docs
     resource_url: https://databrickslabs.github.io/geobrix/docs/readers/vector
@@ -778,7 +778,7 @@ assets:
     is_customer_facing: true
     tags: [geobrix, geospatial, shapefile, geopackage, gpkg, file-gdb]
   - external_ref: geobrix-guide-vector-tiles-pmtiles
-    managed: false
+    managed: true
     name: Vector tiles, PMTiles and tile tables
     asset_type: docs
     resource_url: https://databrickslabs.github.io/geobrix/docs/api/pmtiles-functions
@@ -791,7 +791,7 @@ assets:
     is_customer_facing: true
     tags: [geobrix, geospatial, mvt, vector-tiles, pmtiles, tilejson]
   - external_ref: geobrix-guide-vizx-maps
-    managed: false
+    managed: true
     name: "Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds"
     asset_type: docs
     resource_url: https://databrickslabs.github.io/geobrix/docs/api/vizx
@@ -804,7 +804,7 @@ assets:
     is_customer_facing: true
     tags: [geobrix, geospatial, vizx, map, visualization, notebook]
   - external_ref: geobrix-guide-zarr-data-cubes
-    managed: false
+    managed: true
     name: "Zarr data cubes: read, write, version and maintain Zarr stores"
     asset_type: docs
     resource_url: https://databrickslabs.github.io/geobrix/docs/readers/zarr
@@ -817,7 +817,7 @@ assets:
     is_customer_facing: true
     tags: [geobrix, geospatial, zarr, data-cube, array, netcdf]
   - external_ref: geobrix-library
-    managed: false
+    managed: true
     name: "GeoBrix: raster, grid and vector tools for Databricks"
     asset_type: docs
     resource_url: https://databrickslabs.github.io/geobrix/docs/api

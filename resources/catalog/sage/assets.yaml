@@ -11,6 +11,69 @@ assets:
     description: "A plugin of eight agent skills that teach an AI coding assistant to use GeoBrix on Databricks. The entry skill covers install, register, execution levels, function names, Serverless limits, imagery downloads and VizX maps. Seven capability skills cover raster, grids, vector tiles, file formats, vector geometry and CRS, Unity Catalog functions for SQL warehouses and Genie, and Lakeflow pipelines."
     is_customer_facing: true
     tags: [geobrix, agent-skills, geospatial, raster, h3, vector-tiles, unity-catalog, lakeflow]
+  - external_ref: geobrix-example-bigdata-formats
+    name: "Big data formats: GeoParquet to governed tables and tiles"
+    asset_type: demo
+    resource_url: https://databrickslabs.github.io/geobrix/docs/notebooks/bigdata-formats
+    description: "Take open GeoParquet to governed tables, fast spatial queries and map tiles. A self-contained notebook that takes Overture Maps buildings, places and neighbourhoods for one metro area from open GeoParquet to clustered Delta and Iceberg tables. Databricks' built-in spatial functions query them. It measures how many files clustering lets a SQL warehouse skip, writes GeoParquet and an ArcGIS-compatible variant, and writes the buildings and places as a Delta tile table served from a SQL warehouse."
+    is_customer_facing: true
+    tags: [geoparquet, overture-maps, delta, iceberg, liquid-clustering, spatial-sql, geobrix]
+  - external_ref: geobrix-example-crop-yield
+    name: "H3 Pixels: crop yield features"
+    asset_type: demo
+    resource_url: https://databrickslabs.github.io/geobrix/docs/notebooks/h3-pixels-crop-yield
+    description: "Turn weather, soil and satellite rasters into per-field features for crop yield models. A ten-notebook series that predicts corn yield in Iowa. It puts each weather, soil and vegetation dataset on H3 cells once, at the resolution that fits its pixel, and joins field cells to dataset cells on integer keys. The result is a score per field, per attribute and per date, ready for a model. A Lakeflow bundle runs the same flow as a job."
+    is_customer_facing: true
+    tags: [crop-yield, agriculture, h3, raster, weather, soil, geobrix]
+  - external_ref: geobrix-example-eo-series
+    name: "EO Series: STAC to gridded rasters"
+    asset_type: demo
+    resource_url: https://databrickslabs.github.io/geobrix/docs/notebooks/eo-series
+    description: "Go from a STAC search to gridded satellite rasters on H3 cells in four notebooks. An end-to-end Earth observation series. It moves from a vector area of interest to STAC discovery, band download, gridded H3 raster tables, and multi-band stacking and clipping. It works on Sentinel-2 imagery over Ketchikan County in Alaska, and shows general use of RasterX."
+    is_customer_facing: true
+    tags: [stac, sentinel-2, h3, raster, earth-observation, planetary-computer, geobrix]
+  - external_ref: geobrix-example-helios
+    name: "Helios: distributed tiling to PMTiles"
+    asset_type: demo
+    resource_url: https://databrickslabs.github.io/geobrix/docs/notebooks/helios
+    description: "Turn rooftop, imagery and terrain data into PMTiles maps for solar site selection. A four-notebook series that takes one San Francisco bounding box and turns it into self-contained PMTiles archives, one per data modality: building footprints, aerial imagery and terrain. It scores candidate rooftops by sun exposure from slope, aspect and hillshade, then shards a layer into a multi-archive mosaic for web-scale delivery."
+    is_customer_facing: true
+    tags: [pmtiles, solar, terrain, hillshade, overture, naip, geobrix]
+  - external_ref: geobrix-example-orthomosaic
+    name: "Orthomosaic: drone images to a georeferenced mosaic"
+    asset_type: demo
+    resource_url: https://databrickslabs.github.io/geobrix/docs/notebooks/orthomosaic
+    description: "Turn drone photos into a georeferenced orthomosaic and segmented objects. A series that takes drone imagery to a georeferenced RGB orthomosaic, a Cloud Optimized GeoTIFF and PMTiles, and then to segmented object polygons. Sparse structure from motion runs on Serverless on CPU. An optional dense pass and the GeoSAM segmentation step run on the Serverless GPU AI Runtime."
+    is_customer_facing: true
+    tags: [drone, orthomosaic, photogrammetry, sfm, geosam, segmentation, raster, geobrix]
+  - external_ref: geobrix-example-raster-genie
+    name: "Raster Genie: raster in Genie and SQL warehouses"
+    asset_type: demo
+    resource_url: https://databrickslabs.github.io/geobrix/docs/notebooks/raster-genie
+    description: "Let analysts ask Genie about satellite rasters in plain English, answered by SQL. A notebook series that lands master Cloud Optimized GeoTIFFs in FILE columns, queries them with the raster functions in plain SQL, and then asks a Genie Agent the same questions in plain English. The first notebook is a vertical slice on one event, the 2024 Smokehouse Creek fire in the Texas Panhandle. It answers how much land burned, how severe it was and how many people live there."
+    is_customer_facing: true
+    tags: [genie, raster, sql-warehouse, file-column, sentinel-2, wildfire, geobrix]
+  - external_ref: geobrix-example-strata
+    name: "Strata: a spatial showcase on Databricks"
+    asset_type: demo
+    resource_url: https://databrickslabs.github.io/geobrix/docs/notebooks/strata
+    description: "See what Databricks covers for geospatial work, and where GeoBrix fills the gaps. A showcase of geospatial work on the Databricks platform, built as a Lakeflow bundle and one Databricks App. It prepares one region of the Permian Basin once and serves it from the engine that fits each question. The app presents it by topic: architecture, registration, raster, telemetry, engines and the agent, with the real code under each step."
+    is_customer_facing: true
+    tags: [lakeflow, showcase, lakebase, zerobus, genie, unity-catalog, lakehouse-rt, lakehouse, unity-catalog-functions, databricks-apps, raster, geobrix]
+  - external_ref: geobrix-example-uc-functions
+    name: "GeoBrix Unity Catalog SQL examples"
+    asset_type: docs
+    resource_url: https://databrickslabs.github.io/geobrix/docs/examples/uc-functions
+    description: "Run GeoBrix raster, grid and vector functions from a SQL warehouse with ready queries. Ready-made queries for the GeoBrix Unity Catalog functions. Each file covers one category, and each query uses small inputs and returns rows. They show how SQL users, dashboards and Genie call GeoBrix functions without a notebook or a cluster library."
+    is_customer_facing: true
+    tags: [unity-catalog-functions, sql-warehouse, raster, grids, sql-examples, genie, geobrix]
+  - external_ref: geobrix-example-wireless-coverage
+    name: "Wireless Coverage: LiDAR surface foundations"
+    asset_type: demo
+    resource_url: https://databrickslabs.github.io/geobrix/docs/notebooks/wireless-coverage
+    description: "Build the LiDAR surface models that wireless coverage and antenna siting need. A notebook series that builds the elevation and surface data foundation for wireless coverage analysis from a USGS 3DEP LiDAR point cloud. It makes the canopy height, surface and bare-earth terrain models. A companion notebook, H3 Rasterize, takes a ready-made 10 m elevation model through the raster to H3 pipeline and stacks the bands in one GeoTIFF. A Lakeflow bundle runs the series as a pipeline."
+    is_customer_facing: true
+    tags: [lidar, wireless, telecom, dsm, dtm, canopy-height, raster, h3, geobrix]
   - external_ref: geobrix-example-xview
     name: "xView: per-object raster clipping"
     asset_type: demo
@@ -18,3 +81,192 @@ assets:
     description: "Clip aerial imagery to each labeled object and save the tiles to a Volume. A single notebook that loads high-resolution aerial GeoTIFFs from the xView Detection Challenge dataset into Lakehouse tables, then clips each raster to the labeled objects in the GeoJSON labels. The clipped tiles are written back to a Unity Catalog Volume as individual TIFs."
     is_customer_facing: true
     tags: [xview, aerial-imagery, clipping, object-detection, geotiff, geojson, raster, geobrix]
+  - external_ref: geobrix-example-zarr-weather-features
+    name: "Zarr weather features: transactional Zarr stores"
+    asset_type: demo
+    resource_url: https://databrickslabs.github.io/geobrix/docs/notebooks/zarr-weather-features
+    description: "Keep weather cubes in transactional Zarr stores and build features from them. A self-contained notebook that takes an ERA5-like weather cube, stored as Zarr, through a feature workflow. It registers the cube in place as a Unity Catalog table and samples the hourly series at 100 sites. It writes a derived wind speed back to the store as a new variable in one transaction, reads an earlier version, and tags the version the training features need."
+    is_customer_facing: true
+    tags: [zarr, weather, era5, data-cube, time-series, features, geobrix]
+  - external_ref: geobrix-guide-advanced-raster-gdal
+    name: "Advanced raster work: run GDAL, rasterio and your own code on tiles"
+    asset_type: docs
+    resource_url: https://databrickslabs.github.io/geobrix/docs/advanced
+    description: "Extend GeoBrix with GDAL, rasterio and your own code, run across a cluster. Run GDAL commands on raster tiles with gbx_rst_gdal and the GDAL command line. Use rasterio across the cluster, write custom UDFs and combine GeoBrix with other libraries. Search terms: GDAL, GDAL command line, rasterio, UDF, custom raster code. This is a guide to one area of GeoBrix. It names every function that covers the area, with links to the docs pages that describe them."
+    is_customer_facing: true
+    tags: [geobrix, geospatial, gdal, rasterio, udf, custom]
+  - external_ref: geobrix-guide-bng
+    name: "British National Grid (BNG): cells, k-rings, polyfill and tessellation"
+    asset_type: docs
+    resource_url: https://databrickslabs.github.io/geobrix/docs/api/gridx-functions
+    description: "Analyze UK data on the British National Grid: index, fill and tessellate cells. Convert eastings and northings or points to BNG cells, walk k-rings and k-loops, fill polygons and tessellate geometries. Union, intersect and fill gaps across BNG cells. Search terms: British National Grid, BNG, UK national grid, OSGB, eastings and northings, k-ring, k-loop, polyfill, tessellation. This is a guide to one area of GeoBrix. It names every function and Python package that covers the area, with links to the docs pages that describe them."
+    is_customer_facing: true
+    tags: [geobrix, geospatial, bng, british-national-grid, osgb, grid]
+  - external_ref: geobrix-guide-crs-antimeridian
+    name: "Coordinate reference systems, custom CRS and the antimeridian"
+    asset_type: docs
+    resource_url: https://databrickslabs.github.io/geobrix/docs/api/coordinate-reference-systems
+    description: "Put data in the right coordinate system, with custom CRS and antimeridian fixes. Read, set and transform the CRS of geometries, including authority strings and custom definitions. Shift, wrap and split geometries that cross the antimeridian. Search terms: CRS, SRID, EPSG, custom CRS, projection, transform geometry, antimeridian. This is a guide to one area of GeoBrix. It names every function that covers the area, with links to the docs pages that describe them."
+    is_customer_facing: true
+    tags: [geobrix, geospatial, crs, srid, epsg, projection]
+  - external_ref: geobrix-guide-geo-ai-rasters
+    name: "Geo AI on rasters: GeoSAM segmentation, model serving and orthomosaics"
+    asset_type: docs
+    resource_url: https://databrickslabs.github.io/geobrix/docs/models
+    description: "Find objects in imagery with GeoSAM and build orthomosaics from drone photos. Segment imagery with GeoSAM and serve the model on Databricks. Build orthomosaics from drone photos with structure from motion on Serverless GPU. Search terms: GeoSAM, segmentation, model serving, orthomosaic, structure from motion, drone imagery, Serverless GPU. This is a guide to one area of GeoBrix. It names every Python package that covers the area, with links to the docs pages that describe them."
+    is_customer_facing: true
+    tags: [geobrix, geospatial, ai, geosam, segmentation, model-serving]
+  - external_ref: geobrix-guide-geometry-validity-cleaning
+    name: "Geometry validity, cleaning and coverage checks"
+    asset_type: docs
+    resource_url: https://databrickslabs.github.io/geobrix/docs/api/geometry-validity
+    description: "Fix broken geometries and prove that polygon sets have no gaps or overlaps. Check why a geometry is invalid and repair it, snap, simplify, node and reduce precision. Test that a set of polygons forms a valid coverage with no gaps or overlaps. Search terms: make valid, invalid geometry, snap, simplify, noding, reduce precision, polygon coverage, gaps and overlaps. This is a guide to one area of GeoBrix. It names every function and Python package that covers the area, with links to the docs pages that describe them."
+    is_customer_facing: true
+    tags: [geobrix, geospatial, geometry, validity, makevalid, cleaning]
+  - external_ref: geobrix-guide-geoparquet-tables
+    name: "GeoParquet, Databricks spatial types and Delta, Iceberg and Parquet tables"
+    asset_type: docs
+    resource_url: https://databrickslabs.github.io/geobrix/docs/readers/geoparquet
+    description: "Store and exchange geometry in GeoParquet, Delta, Iceberg and Parquet tables. Read, write and check GeoParquet files, and store geometry in Parquet, Delta and Iceberg tables. Explains how the Databricks spatial types map to Parquet. Search terms: GeoParquet, Parquet, Delta, Iceberg, GEOMETRY, GEOGRAPHY, spatial types. This is a guide to one area of GeoBrix. It names every Python package that covers the area, with links to the docs pages that describe them."
+    is_customer_facing: true
+    tags: [geobrix, geospatial, geoparquet, parquet, delta, iceberg]
+  - external_ref: geobrix-guide-get-started
+    name: "Install GeoBrix, run it on Databricks and choose a level"
+    asset_type: docs
+    resource_url: https://databrickslabs.github.io/geobrix/docs/installation
+    description: "Get GeoBrix running on your Databricks compute and choose how each function runs. Install the environment wheels and optional JAR, call register once, and pick the level each function runs at. Covers Serverless and memory limits, versions, sample data bundles and the GDAL driver list. Search terms: install GeoBrix, wheel, JAR, register, Serverless, sample data, GDAL drivers, versions. This is a guide to one area of GeoBrix. It names every function and Python package that covers the area, with links to the docs pages that describe them."
+    is_customer_facing: true
+    tags: [geobrix, geospatial, install, setup, wheel, jar]
+  - external_ref: geobrix-guide-imagery-data-sources
+    name: "Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders"
+    asset_type: docs
+    resource_url: https://databrickslabs.github.io/geobrix/docs/api/stac
+    description: "Find and download satellite imagery and open datasets from STAC and Earthdata. Search STAC catalogs and download imagery and elevation data, or pull NASA Earthdata products. The sample downloaders fetch open datasets for the examples: Overture buildings, NAIP, 3DEP elevation, LiDAR, Sentinel-5P, EMIT, HLS, WorldPop, gridded weather, Texas wells and any ArcGIS feature layer. The sample data bundles are in the get-started guide. Search terms: STAC, Sentinel-2, NAIP, 3DEP elevation, NASA Earthdata, HLS, EMIT, Overture, WorldPop, LiDAR download. This is a guide to one area of GeoBrix. It names every Python package that covers the area, with links to the docs pages that describe them."
+    is_customer_facing: true
+    tags: [geobrix, geospatial, stac, earthdata, nasa, imagery]
+  - external_ref: geobrix-guide-lakeflow-pipelines
+    name: "Lakeflow pipelines and connectors: SDP, the GeoBrix connector and Auto Loader"
+    asset_type: docs
+    resource_url: https://databrickslabs.github.io/geobrix/docs/ingestion
+    description: "Ingest geospatial files with Lakeflow pipelines, the GeoBrix connector and Auto Loader. Ingest geospatial files with Lakeflow Spark Declarative Pipelines, the Lakeflow Connect GeoBrix connector or Auto Loader. Explains read paths and how to reference the files. Search terms: Lakeflow, Spark Declarative Pipelines, SDP, Lakeflow Connect, connector, Auto Loader, ingestion. This is a guide to one area of GeoBrix. It links the docs pages that describe the area."
+    is_customer_facing: true
+    tags: [geobrix, geospatial, lakeflow, sdp, declarative-pipelines, lakeflow-connect]
+  - external_ref: geobrix-guide-native-spatial-types
+    name: "Native spatial types: GEOMETRY and GEOGRAPHY in and out of GeoBrix"
+    asset_type: docs
+    resource_url: https://databrickslabs.github.io/geobrix/docs/api/native-spatial-types
+    description: "Return and take Databricks GEOMETRY and GEOGRAPHY from GeoBrix, and store the results. Register GeoBrix in native mode so every geometry function returns GEOMETRY. Three SQL kernels (gbx_st_crs, gbx_st_setcrs, gbx_st_makevalid) take a GEOMETRY alone, so convert WKB, WKT and GEOGRAPHY first; every other function takes every form, the 12 JVM forms included. The vector readers and writers use native columns. Use fix_srid to store a result in Delta or Parquet. Search terms: native GEOMETRY, GEOGRAPHY, geometry=\"native\", SRID, fix_srid, GEOMETRY(ANY), spatial types, st_geomfromwkb. This is a guide to one area of GeoBrix. It links the docs pages that describe the area."
+    is_customer_facing: true
+    tags: [geobrix, geospatial, native, geometry, geography, srid]
+  - external_ref: geobrix-guide-quadbin-custom-grids
+    name: "Quadbin, custom grids and H3 helpers beside the built-in H3"
+    asset_type: docs
+    resource_url: https://databrickslabs.github.io/geobrix/docs/api/gridx-functions
+    description: "Index points and shapes on Quadbin and custom grids, and extend the built-in H3. Index points and geometries on Quadbin cells or on a custom grid you define. Adds H3 helpers the built-in H3 functions lack, such as cell fill, geometry k-rings and cell bounding boxes. Search terms: Quadbin, custom grid, H3 helpers, cell fill, k-ring, polyfill, tessellate, grid index. This is a guide to one area of GeoBrix. It names every function that covers the area, with links to the docs pages that describe them."
+    is_customer_facing: true
+    tags: [geobrix, geospatial, quadbin, custom-grid, h3, grid]
+  - external_ref: geobrix-guide-raster-formats
+    name: "Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR"
+    asset_type: docs
+    resource_url: https://databrickslabs.github.io/geobrix/docs/readers
+    description: "Load raster files into Spark tables and write them back: GeoTIFF, COG, NetCDF and more. Read and write GeoTIFF, Cloud Optimized GeoTIFF, NetCDF and any GDAL raster as Spark tables. Also reads file listings, EXIF image metadata and LiDAR point clouds. Search terms: GeoTIFF, COG, NetCDF, EXIF, LiDAR point cloud, raster reader, raster writer, GDAL raster formats. This is a guide to one area of GeoBrix. It names every format that covers the area, with links to the docs pages that describe them."
+    is_customer_facing: true
+    tags: [geobrix, geospatial, geotiff, cog, netcdf, raster]
+  - external_ref: geobrix-guide-raster-processing
+    name: "Process rasters in SQL and Python: clip, resample, reproject, filter and combine"
+    asset_type: docs
+    resource_url: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+    description: "Prepare rasters for analysis: clip, resample, reproject, mosaic and filter in SQL. Clip, resample, reproject, mosaic, filter, fill gaps and run map algebra on raster tiles. Also splits a raster into tiles and merges or combines many rasters into one. Search terms: clip raster, resample, reproject, mosaic, merge, filter, fill gaps, map algebra, retile. This is a guide to one area of GeoBrix. It names every function that covers the area, with links to the docs pages that describe them."
+    is_customer_facing: true
+    tags: [geobrix, geospatial, raster, clip, resample, reproject]
+  - external_ref: geobrix-guide-raster-statistics
+    name: "Raster statistics, sampling and zonal statistics"
+    asset_type: docs
+    resource_url: https://databrickslabs.github.io/geobrix/docs/api/raster-sampling
+    description: "Summarize rasters by area: statistics, histograms and zonal statistics per polygon. Get band statistics, histograms, pixel counts and medians from a raster, and sample values at points. Combine the per-tile results into zonal statistics across many tiles. Search terms: raster statistics, histogram, pixel count, median, zonal statistics, sample raster at points. This is a guide to one area of GeoBrix. It names every function that covers the area, with links to the docs pages that describe them."
+    is_customer_facing: true
+    tags: [geobrix, geospatial, raster, statistics, histogram, zonal-statistics]
+  - external_ref: geobrix-guide-raster-tiles
+    name: "Raster tiles, large rasters, virtual tiles and raster I/O helpers"
+    asset_type: docs
+    resource_url: https://databrickslabs.github.io/geobrix/docs/api/tile-structure
+    description: "Work with rasters of any size, even ones too big for memory, as tiles and COGs. Open rasters as tiles, read their metadata, convert to Cloud Optimized GeoTIFF and build overviews. Explains the tile structure, virtual tiles, VRT mosaics and materialized compression for rasters too big for memory. Search terms: raster tile, virtual tile, large raster, VRT mosaic, Cloud Optimized GeoTIFF, COG, overviews, raster metadata. This is a guide to one area of GeoBrix. It names every function and Python package that covers the area, with links to the docs pages that describe them."
+    is_customer_facing: true
+    tags: [geobrix, geospatial, raster, tile, virtual-tile, large-raster]
+  - external_ref: geobrix-guide-raster-vector-conversion
+    name: "Convert rasters to vectors and vectors to rasters (rasterize, polygonize, contour)"
+    asset_type: docs
+    resource_url: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+    description: "Turn rasters into polygons and contours, or points and polygons into rasters. Rasterize geometries and points to a raster, or build a surface raster from points and geometries. Polygonize a raster or trace contours and isobands from it. Search terms: rasterize, polygonize, contour, isoband, raster to vector, vector to raster, points to raster. This is a guide to one area of GeoBrix. It names every function that covers the area, with links to the docs pages that describe them."
+    is_customer_facing: true
+    tags: [geobrix, geospatial, rasterize, polygonize, contour, isoband]
+  - external_ref: geobrix-guide-raster-web-terrain-tiles
+    name: "Raster web tiles and terrain tiles (Terrain-RGB and Terrarium)"
+    asset_type: docs
+    resource_url: https://databrickslabs.github.io/geobrix/docs/writers/terrain-tiles
+    description: "Serve rasters and elevation to web maps as XYZ, Terrain-RGB and Terrarium tiles. Cut a raster into XYZ web tiles and pyramids for web maps. Encode elevation as Terrain-RGB or Terrarium tiles and decode them back. Search terms: XYZ tiles, web tiles, raster pyramid, Terrain-RGB, Terrarium, elevation tiles. This is a guide to one area of GeoBrix. It names every function that covers the area, with links to the docs pages that describe them."
+    is_customer_facing: true
+    tags: [geobrix, geospatial, xyz, web-tiles, terrain-rgb, terrarium]
+  - external_ref: geobrix-guide-rasters-onto-grids
+    name: "Rasters onto grids: H3, BNG, Quadbin and custom grid cells"
+    asset_type: docs
+    resource_url: https://databrickslabs.github.io/geobrix/docs/api/grid-raster-tessellation
+    description: "Join rasters to vector data by summarizing them per H3, BNG, Quadbin or custom cell. Turn a raster into per-cell statistics on an H3, BNG, Quadbin or custom grid, and tessellate rasters into grid tiles. Rasterize grid cell values back to a raster. Search terms: raster to H3, raster to BNG, Quadbin, custom grid, tessellate raster, per-cell raster statistics. This is a guide to one area of GeoBrix. It names every function that covers the area, with links to the docs pages that describe them."
+    is_customer_facing: true
+    tags: [geobrix, geospatial, raster, h3, bng, quadbin]
+  - external_ref: geobrix-guide-spectral-indices-terrain
+    name: "Spectral indices and terrain analysis from rasters (NDVI, slope, hillshade, viewshed)"
+    asset_type: docs
+    resource_url: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+    description: "Measure vegetation, water and terrain from satellite and elevation rasters. Compute vegetation and water indices such as NDVI and NDWI from multispectral rasters. Derive slope, aspect, hillshade, roughness, canopy height and viewsheds from elevation models. Search terms: NDVI, NDWI, EVI, SAVI, NBR, terrain, slope, aspect, hillshade, viewshed, canopy height, DEM. This is a guide to one area of GeoBrix. It names every function that covers the area, with links to the docs pages that describe them."
+    is_customer_facing: true
+    tags: [geobrix, geospatial, ndvi, evi, savi, ndwi]
+  - external_ref: geobrix-guide-sql-warehouses-genie
+    name: "GeoBrix on SQL warehouses and Genie: Unity Catalog functions and raster in Genie"
+    asset_type: docs
+    resource_url: https://databrickslabs.github.io/geobrix/docs/api/uc-functions
+    description: "Let SQL warehouses, dashboards and Genie call GeoBrix through Unity Catalog functions. Install GeoBrix functions as Unity Catalog functions so SQL warehouses, dashboards and Genie can call them. Keep rasters in FILE columns and add Genie helpers for raster questions. Search terms: Unity Catalog functions, SQL warehouse, Genie, FILE column, dashboards, gbx.uc.install. This is a guide to one area of GeoBrix. It names every Python package that covers the area, with links to the docs pages that describe them."
+    is_customer_facing: true
+    tags: [geobrix, geospatial, unity-catalog, uc-functions, sql-warehouse, genie]
+  - external_ref: geobrix-guide-surfaces-subdivide-migration
+    name: "Surfaces, subdividing large geometries and legacy geometry migration"
+    asset_type: docs
+    resource_url: https://databrickslabs.github.io/geobrix/docs/api/subdivide-geometries
+    description: "Model terrain surfaces, speed up joins on big polygons and migrate legacy geometry. Build a triangulated surface (TIN) from points and interpolate elevations on it. Subdivide large polygons for joins and migrate legacy Mosaic geometry to WKB. Search terms: TIN, triangulated surface, elevation interpolation, subdivide, legacy Mosaic geometry, migration to WKB. This is a guide to one area of GeoBrix. It names every function that covers the area, with links to the docs pages that describe them."
+    is_customer_facing: true
+    tags: [geobrix, geospatial, tin, triangulation, elevation, interpolation]
+  - external_ref: geobrix-guide-vector-formats
+    name: "Read and write vector file formats: Shapefile, GeoPackage, File GDB and GeoJSON"
+    asset_type: docs
+    resource_url: https://databrickslabs.github.io/geobrix/docs/readers/vector
+    description: "Load Shapefile, GeoPackage, File GDB and GeoJSON into Spark tables and write them back. Read and write Shapefile, GeoPackage, File Geodatabase, GeoJSON and GeoJSON Lines as Spark tables. The generic vector reader opens any OGR-supported format. Search terms: Shapefile, GeoPackage, File GDB, GeoJSON, GeoJSON Lines, OGR, vector reader, vector writer. This is a guide to one area of GeoBrix. It names every format that covers the area, with links to the docs pages that describe them."
+    is_customer_facing: true
+    tags: [geobrix, geospatial, shapefile, geopackage, gpkg, file-gdb]
+  - external_ref: geobrix-guide-vector-tiles-pmtiles
+    name: "Vector tiles, PMTiles and tile tables"
+    asset_type: docs
+    resource_url: https://databrickslabs.github.io/geobrix/docs/api/pmtiles-functions
+    description: "Publish vector data to web maps as vector tiles and PMTiles archives. Encode geometries as Mapbox vector tiles, build a tile pyramid and write PMTiles archives or tile tables. Read PMTiles back and look up tile ids and tile coordinates. Search terms: Mapbox vector tiles, MVT, PMTiles, tile pyramid, tile table, TileJSON. This is a guide to one area of GeoBrix. It names every function, format and Python package that covers the area, with links to the docs pages that describe them."
+    is_customer_facing: true
+    tags: [geobrix, geospatial, mvt, vector-tiles, pmtiles, tilejson]
+  - external_ref: geobrix-guide-vizx-maps
+    name: "Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds"
+    asset_type: docs
+    resource_url: https://databrickslabs.github.io/geobrix/docs/api/vizx
+    description: "See rasters, vectors, grids and point clouds on interactive maps in a notebook. Plot rasters, tiles, COGs, vectors and grid cells on interactive maps in a notebook. Stack layers, view PMTiles and explore point clouds in 3D. Search terms: VizX, plot raster, interactive map, PMTiles viewer, point cloud, 3D, GeoPandas. This is a guide to one area of GeoBrix. It names every Python package that covers the area, with links to the docs pages that describe them."
+    is_customer_facing: true
+    tags: [geobrix, geospatial, vizx, map, visualization, notebook]
+  - external_ref: geobrix-guide-zarr-data-cubes
+    name: "Zarr data cubes: read, write, version and maintain Zarr stores"
+    asset_type: docs
+    resource_url: https://databrickslabs.github.io/geobrix/docs/readers/zarr
+    description: "Query and update weather and climate data cubes in Zarr as Unity Catalog tables. Read and write Zarr arrays as tables, register stores in Unity Catalog and write them transactionally. Covers versions, time travel, tags, retention, optimize and performance limits. Search terms: Zarr, data cube, weather and climate data, time travel, version tags, transactional write. This is a guide to one area of GeoBrix. It names every format and Python package that covers the area, with links to the docs pages that describe them."
+    is_customer_facing: true
+    tags: [geobrix, geospatial, zarr, data-cube, array, netcdf]
+  - external_ref: geobrix-library
+    name: "GeoBrix: raster, grid and vector tools for Databricks"
+    asset_type: docs
+    resource_url: https://databrickslabs.github.io/geobrix/docs/api
+    description: "Add raster, grid and vector-tile analysis to Databricks, from SQL, Python and Genie. GeoBrix is a Databricks Labs library that adds raster handling, discrete global grids, vector tiles and spatial file formats to Databricks. It adds to the built-in spatial types and ST and H3 functions and does not replace them. Databricks has no built-in raster support. GeoBrix fills that gap with one set of named functions that runs from SQL, Python, Unity Catalog SQL and Scala. It has 266 functions, 15 reader and writer formats and 15 Python packages, in 25 capability guides."
+    is_customer_facing: true
+    tags: [geobrix, geospatial, raster, grids, vector-tiles, h3]

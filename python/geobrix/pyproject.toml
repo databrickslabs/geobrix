@@ -114,7 +114,7 @@ test = [
     # oracle. Pinned to 2.1.x: 2.2 needs protobuf 6, which DBR 17.3 / 18 and Serverless
     # environment 5 do not have (the env5 wheel vendors 2.1.0).
     # 2.1.0 still has the 2.x native-typed-attribute encode API.
-    "mapbox-vector-tile>=2.1,<2.2",
+    "mapbox-vector-tile>=2.1,<2.4",
 ]
 # ---------------------------------------------------------------------------
 # The 0.5.x runtime extras are TRIPWIRES. On Databricks GeoBrix 0.6.0 installs the env wheel for

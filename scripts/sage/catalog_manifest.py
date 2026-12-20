@@ -92,6 +92,14 @@ def internal_words(text: str) -> List[str]:
     return [m.group(0) for m in INTERNAL.finditer(text)]
 
 
+def _docs_redirects(repo: Path) -> set:
+    """The `from` paths of the docs site's client redirects (`docs/docusaurus.config.js`)."""
+    config = repo / "docs" / "docusaurus.config.js"
+    if not config.is_file():
+        return set()
+    return set(re.findall(r"from:\s*'([^']+)'", config.read_text(encoding="utf-8")))
+
+
 def _url_findings(ref: str, url: str, repo: Path) -> List[str]:
     where = f"{ref}: resource_url"
     if not url.startswith("https://"):
@@ -103,9 +111,13 @@ def _url_findings(ref: str, url: str, repo: Path) -> List[str]:
         ]
     if path.startswith(listings.DOCS):
         page = path[len(listings.DOCS) :]
-        if not (repo / "docs" / "docs" / f"{page}.mdx").is_file():
-            return [f"{where} is not a docs page: {url}"]
-        return []
+        if (repo / "docs" / "docs" / f"{page}.mdx").is_file():
+            return []
+        # A section root such as /docs/advanced is a redirect to its overview page: the catalog trims an
+        # .../overview URL to that root, so the root is the stable form of an overview link.
+        if f"/docs/{page.lstrip('/')}" in _docs_redirects(repo):
+            return []
+        return [f"{where} is not a docs page or a docs redirect: {url}"]
     for kind in ("tree", "blob"):
         prefix = f"{listings.GITHUB}/{kind}/main/"
         if path.startswith(prefix):

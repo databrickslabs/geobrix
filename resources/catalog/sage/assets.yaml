@@ -11,3 +11,10 @@ assets:
     description: "A plugin of eight agent skills that teach an AI coding assistant to use GeoBrix on Databricks. The entry skill covers install, register, execution levels, function names, Serverless limits, imagery downloads and VizX maps. Seven capability skills cover raster, grids, vector tiles, file formats, vector geometry and CRS, Unity Catalog functions for SQL warehouses and Genie, and Lakeflow pipelines."
     is_customer_facing: true
     tags: [geobrix, agent-skills, geospatial, raster, h3, vector-tiles, unity-catalog, lakeflow]
+  - external_ref: geobrix-example-xview
+    name: "xView: per-object raster clipping"
+    asset_type: demo
+    resource_url: https://databrickslabs.github.io/geobrix/docs/notebooks/xview
+    description: "Clip aerial imagery to each labeled object and save the tiles to a Volume. A single notebook that loads high-resolution aerial GeoTIFFs from the xView Detection Challenge dataset into Lakehouse tables, then clips each raster to the labeled objects in the GeoJSON labels. The clipped tiles are written back to a Unity Catalog Volume as individual TIFs."
+    is_customer_facing: true
+    tags: [xview, aerial-imagery, clipping, object-detection, geotiff, geojson, raster, geobrix]

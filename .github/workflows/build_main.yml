@@ -291,6 +291,24 @@ jobs:
           if [ -z "$index" ]; then echo "::error::no index-url in PIP_CONFIG_FILE; uv would fall back to pypi.org"; exit 1; fi
           UV_DEFAULT_INDEX="$index" python -m pytest scripts/ci -v
 
+  # Sage syncs its catalog from main and the docs deploy from main, so nothing about an unreleased version may land there:
+  # a function, format or change newer than __version__ waits for the release PR, which bumps it. Reads two files, builds nothing.
+  release-gate:
+    name: Release gate (main)
+    if: (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on:
+      group: databrickslabs-protected-runner-group
+      labels: linux-ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: checkout code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          persist-credentials: false
+      - name: no function, format or change newer than the package version
+        run: python3 scripts/ci/check_unreleased.py
+
   # CI is x86_64 only; the aarch64 native build is checked by the local two-architecture gate
   # (bash scripts/commands/gbx-native-verify-arches.sh), whose stamp scripts/native/arch-gate.json names the native
   # inputs it checked. This fails when they changed since: run the gate and commit the stamp. Builds nothing.

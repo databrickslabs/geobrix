@@ -36,6 +36,11 @@ SQL binds positionally, so an arity change is a manifest change, and a level who
 honour the signature is not selected (the manager says why). Per-surface names and signatures may differ:
 Python-only keywords (the force-output trio) are declared in the row's `python` block.
 
+A function or data source added in a release carries that release's `since`. A user-visible behaviour change of an
+existing one adds a `changed` entry (`{"in": "<release>", "note": "<one sentence>"}`) and a release-notes line. Both stay
+off `main` until the release PR bumps `__version__`: the `Release gate (main)` CI job (`scripts/ci/check_unreleased.py`)
+refuses them. The docs show `since` from 0.6.1 on and each `changed` note; older rows are "0.6.0 or earlier".
+
 ## SQL kernels, stubs and shared deps (UC forms)
 
 - A function that needs no Python gets a SQL body in the manifest: L4 `sql` (the text after `RETURN`) plus `sql_helpers`

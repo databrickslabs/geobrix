@@ -1,0 +1,230 @@
+"""Build one parent web tile from up to four child tiles: decode, compose 2 x 2, downsample, encode.
+
+The children are ``(x, y, bytes)`` at one zoom; child ``(x, y)`` fills the parent's quadrant ``(x & 1, y & 1)`` (XYZ:
+y grows southward). Imagery (PNG, JPEG, WebP) averages alpha-weighted by default; terrain images (``encoding``)
+average the decoded heights, never the encoded channels. RUST-REVISIT tile-parent kernel: see the register, section 7.
+"""
+
+from __future__ import annotations
+
+import io
+from typing import Optional, Sequence, Tuple
+
+import numpy as np
+
+RESAMPLINGS = ("average", "nearest", "mode")
+_PNG = b"\x89PNG\r\n\x1a\n"
+_GROUP_FIX = "group the children by the parent key (z - 1, x >> 1, y >> 1)"
+
+
+def _refuse(fn: str, what: str, fix: str) -> ValueError:
+    return ValueError(f"{fn}: {what}. Fix: {fix}")
+
+
+def image_format(data) -> Optional[str]:
+    """``PNG``, ``JPEG`` or ``WEBP`` from the magic bytes; None for anything else."""
+    head = bytes(data[:12])
+    if head[:8] == _PNG:
+        return "PNG"
+    if head[:3] == b"\xff\xd8\xff":
+        return "JPEG"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "WEBP"
+    return None
+
+
+def _rgb_of(fn: str, background: Optional[str]) -> Optional[Tuple[int, int, int]]:
+    if background is None:
+        return None
+    text = str(background)
+    if len(text) != 7 or text[0] != "#":
+        raise _refuse(
+            fn,
+            f"background {background!r} is not a #rrggbb colour",
+            "pass a colour such as '#000000'",
+        )
+    try:
+        return tuple(int(text[i : i + 2], 16) for i in (1, 3, 5))
+    except ValueError:
+        raise _refuse(
+            fn,
+            f"background {background!r} is not a #rrggbb colour",
+            "pass a colour such as '#000000'",
+        )
+
+
+def _decode(fn: str, data: bytes, fmt: str) -> np.ndarray:
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(bytes(data))) as img:
+            img = img.convert("RGB" if fmt == "JPEG" else "RGBA")
+            arr = np.asarray(img)
+    except Exception as exc:  # noqa: BLE001 - a broken image is refused with its reason
+        raise _refuse(
+            fn,
+            f"a child {fmt} image cannot be decoded ({exc})",
+            "pass the tiles a pyramid function wrote",
+        )
+    return np.ascontiguousarray(np.moveaxis(arr, -1, 0))
+
+
+def _check(fn: str, children, resampling: str, encoding: Optional[str]):
+    if resampling not in RESAMPLINGS:
+        raise _refuse(
+            fn, f"unknown resampling {resampling!r}", "use average, nearest or mode"
+        )
+    if encoding is not None and resampling == "mode":
+        raise _refuse(
+            fn,
+            "mode resampling is for categorical imagery, not heights",
+            "use average or nearest",
+        )
+    kids = [(int(x), int(y), bytes(b)) for x, y, b in (children or ()) if b is not None]
+    if len(kids) > 4:
+        raise _refuse(fn, f"more than 4 children ({len(kids)})", _GROUP_FIX)
+    seen = set()
+    for x, y, _ in kids:
+        if (x, y) in seen:
+            raise _refuse(
+                fn, f"two children at x={x}, y={y}", "drop the duplicate tile"
+            )
+        seen.add((x, y))
+    if len({(x >> 1, y >> 1) for x, y, _ in kids}) > 1:
+        raise _refuse(fn, "the children do not share one parent", _GROUP_FIX)
+    fmts = set()
+    for _, _, b in kids:
+        f = image_format(b)
+        if f is None:
+            raise _refuse(
+                fn,
+                "a child is not a PNG, JPEG or WebP image",
+                "pass raster tiles (MVT overviews are not built from children)",
+            )
+        fmts.add(f)
+    if len(fmts) > 1:
+        raise _refuse(
+            fn,
+            f"mixed tile types {sorted(fmts)}",
+            "build each tile set from one tile type",
+        )
+    fmt = fmts.pop() if fmts else None
+    if encoding is not None and fmt == "JPEG":
+        raise _refuse(
+            fn,
+            "a terrain encoding cannot be read from a JPEG child",
+            "write terrain tiles as PNG or WebP",
+        )
+    return kids, fmt
+
+
+def _place(canvas: np.ndarray, x: int, y: int, arr: np.ndarray, s: int) -> None:
+    qx, qy = x & 1, y & 1
+    canvas[..., qy * s : (qy + 1) * s, qx * s : (qx + 1) * s] = arr
+
+
+def _blocks(canvas: np.ndarray, s: int) -> np.ndarray:
+    """(..., 2s, 2s) -> (..., s, s, 4): the 4 pixels of each 2 x 2 block, top-left, top-right, bottom-left, bottom-right."""
+    lead = canvas.shape[:-2]
+    b = canvas.reshape(lead + (s, 2, s, 2))
+    b = np.moveaxis(b, -3, -2)  # (..., s, s, 2, 2)
+    return b.reshape(lead + (s, s, 4))
+
+
+def _round_u8(v: np.ndarray) -> np.ndarray:
+    return np.clip(np.floor(v + 0.5), 0, 255).astype(np.uint8)
+
+
+def _imagery(canvas: np.ndarray, s: int, resampling: str) -> np.ndarray:
+    if resampling == "nearest":
+        return np.ascontiguousarray(canvas[:, ::2, ::2])
+    blocks = _blocks(canvas, s)  # (bands, s, s, 4)
+    if resampling == "mode":
+        nb = canvas.shape[0]
+        codes = np.zeros(blocks.shape[1:], dtype=np.uint64)
+        for band in range(nb):
+            codes = (codes << np.uint64(8)) | blocks[band].astype(np.uint64)
+        counts = (codes[..., :, None] == codes[..., None, :]).sum(axis=-1)  # (s, s, 4)
+        pick = np.argmax(counts, axis=-1)  # first max = first in block order on a tie
+        return np.take_along_axis(blocks, pick[None, ..., None], axis=-1)[..., 0]
+    f = blocks.astype(np.float64)
+    if (
+        canvas.shape[0] == 4
+    ):  # alpha-weighted: a transparent pixel does not darken its neighbours
+        a = f[3]
+        wsum = a.sum(axis=-1)
+        rgb = (f[:3] * a).sum(axis=-1) / np.where(wsum > 0, wsum, 1.0)
+        rgb = np.where(wsum > 0, rgb, 0.0)
+        return np.concatenate(
+            [_round_u8(rgb), _round_u8(a.mean(axis=-1))[None]], axis=0
+        )
+    return _round_u8(f.mean(axis=-1))
+
+
+def build_parent(
+    children: Sequence[Tuple[int, int, Optional[bytes]]],
+    *,
+    resampling: str = "average",
+    encoding: Optional[str] = None,
+    nodata_height: Optional[float] = 0.0,
+    background: Optional[str] = None,
+    fn: str = "gbx_rst_tileparent",
+) -> Optional[bytes]:
+    """The parent tile of up to four sibling children ``(x, y, bytes)``; None when no child has bytes."""
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    resampling = "average" if resampling is None else str(resampling).lower()
+    kids, fmt = _check(fn, children, resampling, encoding)
+    if not kids:
+        return None
+    if encoding is not None:
+        terrain._check_encoding(encoding)
+        fill = terrain._finite(nodata_height, "nodata_height", 0.0)
+        heights = []
+        for x, y, b in kids:
+            rgb = terrain.read_image(b)
+            if rgb is None:
+                raise _refuse(
+                    fn,
+                    "a child terrain image cannot be decoded",
+                    "pass terrain tiles as PNG or WebP",
+                )
+            heights.append((x, y, terrain.decode(rgb, encoding)))
+        sizes = {h.shape for _, _, h in heights}
+        if len(sizes) > 1 or any(a != b for a, b in sizes):
+            raise _refuse(
+                fn,
+                f"mixed tile sizes {sorted(sizes)}",
+                "build each tile set from one tile size",
+            )
+        s = heights[0][2].shape[0]
+        canvas = np.full((2 * s, 2 * s), fill, dtype=np.float64)
+        for x, y, h in heights:
+            _place(canvas, x, y, h, s)
+        out = (
+            canvas[::2, ::2]
+            if resampling == "nearest"
+            else _blocks(canvas, s).mean(axis=-1)
+        )
+        rgb, _ = terrain.encode(out, encoding)
+        return terrain.write_image(rgb, fmt)
+    from databricks.labs.gbx.pyrx.core import xyz
+
+    colour = _rgb_of(fn, background)
+    arrays = [(x, y, _decode(fn, b, fmt)) for x, y, b in kids]
+    sizes = {a.shape[1:] for _, _, a in arrays}
+    if len(sizes) > 1 or any(h != w for h, w in sizes):
+        raise _refuse(
+            fn,
+            f"mixed tile sizes {sorted(sizes)}",
+            "build each tile set from one tile size",
+        )
+    nb, s = arrays[0][2].shape[0], arrays[0][2].shape[1]
+    canvas = np.zeros((nb, 2 * s, 2 * s), dtype=np.uint8)
+    if colour is not None:
+        canvas[:3] = np.asarray(colour, dtype=np.uint8)[:, None, None]
+        if nb == 4:
+            canvas[3] = 255
+    for x, y, a in arrays:
+        _place(canvas, x, y, a, s)
+    return xyz._encode(_imagery(canvas, s, resampling), fmt)

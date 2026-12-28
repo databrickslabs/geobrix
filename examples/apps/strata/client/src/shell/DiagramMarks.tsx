@@ -9,6 +9,12 @@ interface Placed {
 }
 
 const MARK = 24;
+/**
+ * The least height a node may have and still get its marker. The marker sits on the node's top right corner and reaches 12 px down, so a node a little
+ * shorter than the marker still shows its whole face; a row of a drawing a laptop scales down (the function lines of the serving schema are 22 px high at
+ * 1280 wide) must not lose the marker that is its way in by keyboard.
+ */
+const MARK_MIN_HEIGHT = 18;
 
 /**
  * The body of an architecture step: the diagram, and over it a marker on the top right corner of each node that has a drawer entry. A node is any element
@@ -42,7 +48,7 @@ export function DiagramMarks({ reveal, built = false, children }: { reveal: numb
       }
       if (el.closest(".gone")) continue;
       const r = el.getBoundingClientRect();
-      if (r.width < MARK || r.height < MARK) continue;
+      if (r.width < MARK || r.height < MARK_MIN_HEIGHT) continue;
       el.setAttribute("data-hood", "1");
       next.push({ id, left: Math.round(r.right - box.left - MARK / 2 - 2), top: Math.round(r.top - box.top - MARK / 2) });
     }

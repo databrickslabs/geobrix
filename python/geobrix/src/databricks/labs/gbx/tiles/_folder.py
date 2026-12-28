@@ -28,9 +28,9 @@ def to_folder(
         frame = frame.where(cond)
     mode = str(options.pop("mode", "append"))
     manager.register_sources(spark, only=["xyz_gbx"])
+    # no ordering: the folder writer is order-free (only PMTiles needs tile-id order)
     writer = (
-        frame.orderBy("z", "x", "y")
-        .select("z", "x", "y", F.col("tile").alias("bytes"))
+        frame.select("z", "x", "y", F.col("tile").alias("bytes"))
         .write.format("xyz_gbx")
         .mode(mode)
     )

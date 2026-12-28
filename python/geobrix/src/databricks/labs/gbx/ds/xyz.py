@@ -9,7 +9,9 @@ Options: ``scheme`` (``xyz``, the default, or ``tms``: the y of the file name is
 (``none``, the default, ``tilejson`` or ``metadata``: a small document next to the tree). Save modes are ``append`` and
 ``overwrite``; Spark refuses a write with no mode (its default, ``errorifexists``, is not supported for a Python data
 source). Both modes refuse a non-empty folder the writer did not make (no marker), so a folder with other files in it is
-never touched. ``append`` refuses a raster tile that already exists; a repeated MVT tile keeps its last write.
+never touched. ``append`` skips a raster tile that already holds the same bytes (a retry or a rerun) and refuses one with other
+bytes; it also refuses a ``scheme`` that differs from the tree's. A repeated MVT tile keeps its last write. The path must
+be local or a ``/Volumes`` path (other schemes are refused).
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ from __future__ import annotations
 import gzip
 import json
 import os
+import re
 import shutil
 import zlib
 from dataclasses import dataclass, field
@@ -38,6 +41,13 @@ def _refuse(what: str, fix: str) -> ValueError:
 
 def _is_gzip(data: bytes) -> bool:
     return data[:2] == b"\x1f\x8b"
+
+
+def _same_bytes(path: str, payload: bytes) -> bool:
+    if os.path.getsize(path) != len(payload):
+        return False
+    with open(path, "rb") as fh:
+        return fh.read() == payload
 
 
 def _tile_type(data: bytes) -> str:
@@ -79,7 +89,13 @@ class XyzGbxDataSource(DataSource):
         path = self.options.get("path")
         if not path:
             raise _refuse("no output path", "call .save(<folder>)")
-        return XyzGbxWriter(to_local_path(path), dict(self.options), overwrite)
+        local = to_local_path(path)
+        if re.match(r"^[A-Za-z][A-Za-z0-9+.\-]*:", local):
+            raise _refuse(
+                f"{path} is not a local or Volume path",
+                "write to a UC Volume path (/Volumes/<catalog>/<schema>/<volume>/<folder>)",
+            )
+        return XyzGbxWriter(local, dict(self.options), overwrite)
 
 
 class XyzGbxWriter(DataSourceWriter):
@@ -107,8 +123,20 @@ class XyzGbxWriter(DataSourceWriter):
             )
         self.previous = None
         if self.append and os.path.isfile(marker):
-            with open(marker) as fh:
-                self.previous = json.load(fh)
+            try:
+                with open(marker) as fh:
+                    self.previous = json.load(fh)
+                previous_scheme = self.previous["scheme"]
+            except (ValueError, KeyError, TypeError) as exc:
+                raise _refuse(
+                    f"{marker} cannot be read ({type(exc).__name__})",
+                    f"delete {marker}, or the folder",
+                ) from exc
+            if previous_scheme != self.scheme:
+                raise _refuse(
+                    f"{self.root} holds a {previous_scheme} tree and scheme={self.scheme} was given",
+                    f"pass scheme={previous_scheme}, or use mode('overwrite')",
+                )
         if overwrite and populated:
             shutil.rmtree(self.root)
         os.makedirs(self.root, exist_ok=True)
@@ -122,6 +150,7 @@ class XyzGbxWriter(DataSourceWriter):
         made: List[str] = (
             []
         )  # directories this task created, so a failure leaves none behind
+        # a pre-existing file (an MVT tile written over) is never in msg.paths, so a failure never deletes it
         try:
             for row in iterator:
                 z, x, y, data = int(row[0]), int(row[1]), int(row[2]), row[3]
@@ -144,24 +173,30 @@ class XyzGbxWriter(DataSourceWriter):
                     )
                 msg.tile_type = kind
                 target = self._file(z, x, y, EXT[kind])
-                if os.path.exists(target) and kind != "mvt":
-                    raise _refuse(
-                        f"{target} already exists",
-                        "write to a new folder, or use mode('overwrite')",
-                    )
-                self._make_dirs(os.path.dirname(target), made)
                 payload = (
                     gzip.compress(data)
                     if self.gzip and kind == "mvt" and not _is_gzip(data)
                     else data
                 )
-                msg.paths.append(target)  # listed first: a failed write is removed too
+                msg.minzoom = z if msg.minzoom is None else min(msg.minzoom, z)
+                msg.maxzoom = z if msg.maxzoom is None else max(msg.maxzoom, z)
+                existed = os.path.exists(target)
+                if existed and kind != "mvt":
+                    if _same_bytes(target, payload):
+                        continue  # a retry or a rerun: the tile is already there
+                    raise _refuse(
+                        f"{target} already exists with different bytes",
+                        "write to a new folder, or use mode('overwrite')",
+                    )
+                self._make_dirs(os.path.dirname(target), made)
+                if not existed:
+                    msg.paths.append(
+                        target
+                    )  # only files this task made are removed when it fails
                 with open(
                     target, "wb"
                 ) as fh:  # one sequential write: no rename on a Volume
                     fh.write(payload)
-                msg.minzoom = z if msg.minzoom is None else min(msg.minzoom, z)
-                msg.maxzoom = z if msg.maxzoom is None else max(msg.maxzoom, z)
         except BaseException:
             for p in msg.paths:
                 if os.path.exists(p):
@@ -200,7 +235,7 @@ class XyzGbxWriter(DataSourceWriter):
         if not msgs:
             return
         zooms = [m.minzoom for m in msgs] + [m.maxzoom for m in msgs]
-        tiles = sum(len(m.paths) for m in msgs)
+        tiles = len({p for m in msgs for p in m.paths})  # distinct files, not rows
         if self.previous:
             zooms += [self.previous["minzoom"], self.previous["maxzoom"]]
             tiles += int(self.previous["tiles"])

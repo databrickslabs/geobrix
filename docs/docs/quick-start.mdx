@@ -83,7 +83,7 @@ Scala registers no SQL. Register from Python or SQL, then call the SQL names fro
 
 ## Reading Data
 
-Paths below assume the [Sample Data](./sample-data/overview) layout (e.g. Essential Bundle). The `*_gbx` readers are pure Python (no GDAL/OGR install) and run on every compute. To keep a table in sync with a landing folder rather than read it once, see [Ingestion Pipelines](./ingestion/overview).
+Paths below assume the [Sample Data](./sample-data/overview) layout (e.g. Essential Bundle). The `*_gbx` readers are pure Python (no GDAL/OGR install) and run on every compute. To keep a table in sync with a landing folder rather than read it once, see [Ingestion Pipelines](./ingestion/overview.mdx).
 
 `gbx.register(spark)` registers the readers. Load by format string (`gtiff_gbx` / `raster_gbx` for rasters; `shapefile_gbx` / `geojson_gbx` / `gpkg_gbx` / `file_gdb_gbx` for vectors).
 
@@ -189,6 +189,6 @@ The `gbx_*` SQL names are the same on every compute. The `*_gbx` readers load th
 ## Next Steps
 
 - [Sample Data](./sample-data/overview) — Download and use sample data in examples
-- [Readers](./readers/overview) — Shapefile, GeoJSON, GeoTIFF, and more
-- [API Reference](./api/overview) — Function reference
+- [Readers](./readers/overview.mdx) — Shapefile, GeoJSON, GeoTIFF, and more
+- [API Reference](./api/overview.mdx) — Function reference
 - [Raster Functions](./api/raster-functions) · [GridX](./api/gridx-functions) · [VectorX](./api/vectorx-functions)

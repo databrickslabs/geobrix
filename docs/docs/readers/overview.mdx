@@ -1,4 +1,5 @@
 ---
+slug: /readers
 sidebar_position: 1
 ---
 
@@ -7,7 +8,7 @@ sidebar_position: 1
 GeoBrix provides Spark readers for geospatial file formats.
 
 :::tip Keeping a table in sync with a landing folder?
-See [Ingestion Pipelines](../ingestion/overview): a Lakeflow connector, Auto Loader pipelines and
+See [Ingestion Pipelines](../ingestion/overview.mdx): a Lakeflow connector, Auto Loader pipelines and
 `read_paths` read only the new and changed files with these readers, and track what changed.
 :::
 
@@ -20,7 +21,7 @@ and stream it in batches of `chunkSize` features (memory follows `chunkSize`, no
 readers split large files by `sizeInMB`. The result is a distributed DataFrame with no driver-side
 `collect`. Raster readers load **virtual tiles** by default — bytes-free `(path, window)` refs that read
 pixels lazily, so a multi-gigabyte raster fans into tiles without OOM (`.option("virtualTiles", "false")`
-for materialized reads). See **[Virtual Tiles](../api/virtual-tiles)**.
+for materialized reads). See **[Virtual Tiles](../api/virtual-tiles.mdx)**.
 :::
 
 :::note Register first
@@ -37,7 +38,7 @@ The call registers all readers and writers. There is no call that registers only
 :::
 
 :::tip Which formats can this runtime read and write?
-Call [`gbx_drivers()`](../api/general-functions#drivers) in SQL, or `drivers()` in Python, to list the drivers of the current environment. Each row says whether the driver reads, writes and is allowed by GeoBrix. It also says if the driver works as shipped, and what it still needs. Use `kind` (`'raster'` or `'vector'`) to keep one kind. The `tested` column marks the drivers that GeoBrix's driver tests cover, and `guidance` points to a built-in reader where one exists. The result reflects the environment as it runs now, so adding or removing packages changes it. See the [drivers in the env wheel](../gdal-drivers) for the shipped list.
+Call [`gbx_drivers()`](../api/general-functions.mdx#drivers) in SQL, or `drivers()` in Python, to list the drivers of the current environment. Each row says whether the driver reads, writes and is allowed by GeoBrix. It also says if the driver works as shipped, and what it still needs. Use `kind` (`'raster'` or `'vector'`) to keep one kind. The `tested` column marks the drivers that GeoBrix's driver tests cover, and `guidance` points to a built-in reader where one exists. The result reflects the environment as it runs now, so adding or removing packages changes it. See the [drivers in the env wheel](../gdal-drivers.mdx) for the shipped list.
 
 ```sql
 SELECT driver, description, requires FROM gbx_drivers() WHERE write AND allowed
@@ -55,34 +56,34 @@ table first, then read from that table rather than the directory directly.
 
 All tile reads are size-gated by a **connect-aware cap**. The cap is 64 MiB on Serverless and 256 MiB on
 classic compute in dedicated and standard access mode; override it with `GBX_STREAM_MAX_BYTES`. Files under the cap stream in full. Files over the cap open
-lazily, so reads never load an unbounded tile into executor memory. See [Serverless & Memory](../serverless-and-memory)
+lazily, so reads never load an unbounded tile into executor memory. See [Serverless & Memory](../serverless-and-memory.mdx)
 for the full guide including write-path safety and caveats.
 
-See the full [capability tiers & read-options matrix](../readers-writers#capability-tiers).
+See the full [capability tiers & read-options matrix](../readers-writers.mdx#capability-tiers).
 :::
 
 ### Available Readers
 
 | Reader | Format Name | Description |
 |--------|-------------|-------------|
-| [Raster Reader](./raster) | `raster_gbx` | Pure-Python catch-all raster reader (no JAR; DataSource V2) |
-| [GeoTIFF Reader](./geotiff) | `gtiff_gbx` | Pure-Python GeoTIFF reader (preset `driver="GTiff"`) |
-| [COG Reader](./cog) | `cog_gbx` | Pure-Python cloud-optimized GeoTIFF reader — windowed/overview-aware reads |
-| [NetCDF Reader](./netcdf) | `netcdf_gbx` | Pure-Python CF NetCDF reader — CF grids (raster) or CF-DSG points (vector) |
-| [File Reader](./file) | `file_gbx` | Pure-Python file lister — enumerates matching paths as rows (read-only) |
-| [Zarr Reader](./zarr) | `zarr_gbx` | Pure-Python reader for Zarr v2 and v3 stores (no JAR): blocks, a table of cells or GeoBrix tiles, by label or position; `gbx_zarr_read` adds versions and sampling |
-| [GeoParquet Reader](./geoparquet) | `gbx_geoparquet_read` (a function, not a DataSource) | Pure-Python GeoParquet 1.0, 1.1 and 2.0 and Parquet `GEOMETRY` and `GEOGRAPHY` reader (no JAR): `GEOMETRY(n)` columns, batch or Auto Loader stream |
-| [PMTiles Reader](./pmtiles) | `pmtiles_gbx` | Pure-Python PMTiles reader — mosaic pyramid from rasters (`source="raster"`) or tiles from an archive (`source="archive"`) |
-| [LiDAR Reader](./lidar) | `lidar_gbx` | Pure-Python LAS/LAZ point-cloud reader (no JAR) |
-| [EXIF/GPS Reader](./exif) | `exif_gbx` | Pure-Python EXIF/GPS telemetry reader for drone/camera images (no JAR) |
-| [Vector Reader](./vector) | `vector_gbx` | Pure-Python catch-all vector reader (pyogrio; same OGR schema) |
-| [Shapefile Reader](./shapefile) | `shapefile_gbx` | Pure-Python Shapefile reader (preset OGR driver) |
-| [GeoJSON Reader](./geojson) | `geojson_gbx` | Pure-Python GeoJSON reader (preset OGR driver) |
-| [GeoJSONL Reader](../writers/geojsonl) | `geojsonl_gbx` | Pure-Python newline-delimited GeoJSONL reader — reads GeoJSONSeq shard directories |
-| [GeoPackage Reader](./geopackage) | `gpkg_gbx` | Pure-Python GeoPackage reader (preset OGR driver) |
-| [GeoDatabase Reader](./filegdb) | `file_gdb_gbx` | Pure-Python File Geodatabase reader (preset OGR driver) |
+| [Raster Reader](./raster.mdx) | `raster_gbx` | Pure-Python catch-all raster reader (no JAR; DataSource V2) |
+| [GeoTIFF Reader](./geotiff.mdx) | `gtiff_gbx` | Pure-Python GeoTIFF reader (preset `driver="GTiff"`) |
+| [COG Reader](./cog.mdx) | `cog_gbx` | Pure-Python cloud-optimized GeoTIFF reader — windowed/overview-aware reads |
+| [NetCDF Reader](./netcdf.mdx) | `netcdf_gbx` | Pure-Python CF NetCDF reader — CF grids (raster) or CF-DSG points (vector) |
+| [File Reader](./file.mdx) | `file_gbx` | Pure-Python file lister — enumerates matching paths as rows (read-only) |
+| [Zarr Reader](./zarr.mdx) | `zarr_gbx` | Pure-Python reader for Zarr v2 and v3 stores (no JAR): blocks, a table of cells or GeoBrix tiles, by label or position; `gbx_zarr_read` adds versions and sampling |
+| [GeoParquet Reader](./geoparquet.mdx) | `gbx_geoparquet_read` (a function, not a DataSource) | Pure-Python GeoParquet 1.0, 1.1 and 2.0 and Parquet `GEOMETRY` and `GEOGRAPHY` reader (no JAR): `GEOMETRY(n)` columns, batch or Auto Loader stream |
+| [PMTiles Reader](./pmtiles.mdx) | `pmtiles_gbx` | Pure-Python PMTiles reader — mosaic pyramid from rasters (`source="raster"`) or tiles from an archive (`source="archive"`) |
+| [LiDAR Reader](./lidar.mdx) | `lidar_gbx` | Pure-Python LAS/LAZ point-cloud reader (no JAR) |
+| [EXIF/GPS Reader](./exif.mdx) | `exif_gbx` | Pure-Python EXIF/GPS telemetry reader for drone/camera images (no JAR) |
+| [Vector Reader](./vector.mdx) | `vector_gbx` | Pure-Python catch-all vector reader (pyogrio; same OGR schema) |
+| [Shapefile Reader](./shapefile.mdx) | `shapefile_gbx` | Pure-Python Shapefile reader (preset OGR driver) |
+| [GeoJSON Reader](./geojson.mdx) | `geojson_gbx` | Pure-Python GeoJSON reader (preset OGR driver) |
+| [GeoJSONL Reader](../writers/geojsonl.mdx) | `geojsonl_gbx` | Pure-Python newline-delimited GeoJSONL reader — reads GeoJSONSeq shard directories |
+| [GeoPackage Reader](./geopackage.mdx) | `gpkg_gbx` | Pure-Python GeoPackage reader (preset OGR driver) |
+| [GeoDatabase Reader](./filegdb.mdx) | `file_gdb_gbx` | Pure-Python File Geodatabase reader (preset OGR driver) |
 
-See the [Raster Reader](./raster) page for full raster usage/options, and the vector
+See the [Raster Reader](./raster.mdx) page for full raster usage/options, and the vector
 reader pages for the OGR `(geom_0, geom_0_srid, geom_0_srid_proj, …attributes)` schema.
 
 :::note `.limit()` and filters are not pushed into the reader — use the function layer for a bounded scan
@@ -102,7 +103,7 @@ When you want the limit (or a filter) honored **during planning**, use the funct
   `gbx_file_read(dir).limit(N).select(..., rst_fromfile("path"))` decodes only the N selected rows and
   reads no pixels until a downstream op forces it.
 
-See **[GBX Common Functions](../common-functions)**.
+See **[GBX Common Functions](../common-functions.mdx)**.
 :::
 
 ### FILE-column-table reads {#file-column-table-reads}
@@ -114,11 +115,11 @@ Both auto-order by the resolved source path by default. The ordering effect diff
 - **Raster (`read_tiles_table`, `manifest`)** — a single GeoTIFF can produce many tile rows.
   Auto-ordering puts those tiles next to each other (in a `manifest` read, in adjacent partitions;
   in `read_tiles_table`, inside each task). A worker therefore opens the source file once for the windows
-  it reads, amortizing the open cost. See [Raster Reader → tile index auto-order](./raster#tiles-table-auto-order).
+  it reads, amortizing the open cost. See [Raster Reader → tile index auto-order](./raster.mdx#tiles-table-auto-order).
 - **Vector (`vector_file_read`)** — one vector file maps to exactly one table row (one FILE
   ref). Every source opens exactly once regardless of row order, so auto-ordering is a
   **deterministic, cross-format-consistent default**, not a throughput lever. See
-  [Vector Reader → Reading from a FILE-column table](./vector#vector-file-table-read).
+  [Vector Reader → Reading from a FILE-column table](./vector.mdx#vector-file-table-read).
 
 Both support an opt-out: `skipOrdering="true"` (raster DataSource option) and
 `skip_ordering=True` (`vector_file_read` kwarg). Use either when the table is already
@@ -127,5 +128,5 @@ redundant sort step.
 
 ## Benchmarks
 
-Per-format timing results are published on the [Benchmarking](../api/benchmarking) page, with the methodology, the
+Per-format timing results are published on the [Benchmarking](../api/benchmarking.mdx) page, with the methodology, the
 raster-function results and the PMTiles writer comparison.

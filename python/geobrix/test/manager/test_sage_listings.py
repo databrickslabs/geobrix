@@ -125,6 +125,13 @@ def _links_of(text):
     return [u.rstrip(".") for u in URL.findall(text)]
 
 
+def _public(page):
+    """A section overview is served at its section root."""
+    root, _, leaf = page.partition("/")
+    roots = ("advanced", "api", "ingestion", "models", "readers")
+    return root if leaf == "overview" and root in roots else page
+
+
 def _resolves(url):
     """A docs page of the site, the site's llms index, the repository, or a path of the repository."""
     if url == SITE.rstrip("/") or url == SITE:
@@ -133,7 +140,9 @@ def _resolves(url):
         return True
     if url.startswith(SITE + "docs/"):
         page = url[len(SITE + "docs/") :].split("#")[0]
-        return (REPO / "docs" / "docs" / f"{page}.mdx").is_file()
+        return (REPO / "docs" / "docs" / f"{page}.mdx").is_file() or (
+            REPO / "docs" / "docs" / page / "overview.mdx"
+        ).is_file()
     if url.startswith(SITE):
         return (REPO / "docs" / "static" / url[len(SITE) :]).is_file()
     for kind in ("tree", "blob"):
@@ -263,7 +272,7 @@ def test_a_guide_report_names_everything_the_guide_covers(built, caps):
         for pkg in g.packages:
             assert f"databricks.labs.gbx.{pkg}" in report, f"{g.id}: {pkg}"
         for page in g.docs + g.also_docs:
-            assert SITE + "docs/" + page in report, f"{g.id}: {page}"
+            assert SITE + "docs/" + _public(page) in report, f"{g.id}: {page}"
         # The plugin is not published yet: no report names a skill.
         assert "skills plugin" not in report and "Skill:" not in report, g.id
 
@@ -287,7 +296,7 @@ def test_the_library_report_maps_the_24_guides(by_id, caps):
     report = by_id["geobrix-library"].report
     for g in caps.guides:
         assert g.title in report
-        assert SITE + "docs/" + (g.docs or g.also_docs)[0] in report
+        assert SITE + "docs/" + _public((g.docs or g.also_docs)[0]) in report
 
 
 def test_an_example_report_names_what_it_calls(by_id, mods):

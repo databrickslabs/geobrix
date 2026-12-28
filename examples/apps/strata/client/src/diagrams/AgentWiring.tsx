@@ -49,10 +49,10 @@ interface Dotted {
 const H = 112;
 const DOTTED: Dotted[] = [
   { target: "mcp-managed", x: 486, y: 108, w: 346, title: "Managed MCP servers", lines: ["Genie One · Databricks SQL", "the same tables, any MCP client"], badge: "checked available" },
-  { target: "mcp-custom", x: 848, y: 108, w: 356, title: "Custom MCP server", lines: ["on Databricks Apps", "Strata routes as map tools"] },
+  { target: "mcp-custom", x: 848, y: 108, w: 338, title: "Custom MCP server", lines: ["on Databricks Apps", "Strata routes as map tools"] },
   { target: "agent-orchestrator", x: 486, y: 234, w: 346, title: "Your own agent", lines: ["orchestrates several agents", "Genie plus a lease-contract assistant"] },
-  { target: "mcp-external", x: 848, y: 234, w: 356, title: "External MCP servers", lines: ["a ticketing or chat tool", "to hand a result off"] },
-  { target: "gateway-models", x: 486, y: 360, w: 718, title: "Unity Gateway models", lines: ["routing and guardrails on the model behind the agent"] },
+  { target: "mcp-external", x: 848, y: 234, w: 338, title: "External MCP servers", lines: ["a ticketing or chat tool", "to hand a result off"] },
+  { target: "gateway-models", x: 486, y: 360, w: 700, title: "Unity Gateway models", lines: ["routing and guardrails on the model behind the agent"] },
 ];
 
 export function AgentWiring({ reveal }: DiagramProps) {
@@ -137,7 +137,7 @@ export function AgentWiring({ reveal }: DiagramProps) {
 
         {/* stage 1: the breadth of GeoBrix as Unity Catalog functions */}
         <g className={at(reveal, 1, "reveal r2")}>
-          <rect x="20" y="498" width="1200" height="40" rx="12" fill="rgba(152,201,184,.08)" stroke={TEAL} strokeOpacity=".7" strokeWidth="1.3" />
+          <rect x="20" y="498" width="1182" height="40" rx="12" fill="rgba(152,201,184,.08)" stroke={TEAL} strokeOpacity=".7" strokeWidth="1.3" />
           <image href={logos.geobrixMark} x="34" y="505" width="26" height="26" role="img" aria-label="GeoBrix mark" />
           <text data-keep="1" x="72" y="523" fontSize="16.5" fill="#f9f7f4" fontWeight="600">
             <tspan fill={TEAL} fontWeight="800">{BREADTH.uc_functions}</tspan>
@@ -152,9 +152,9 @@ export function AgentWiring({ reveal }: DiagramProps) {
           <text data-keep="1" x="470" y="30" fontSize="14" fill="#86999f" letterSpacing="1.4">ON DATABRICKS · NOT WIRED HERE</text>
           <path d="M470,143 H446" stroke={LILAC} strokeOpacity=".8" strokeWidth="2" strokeDasharray="2 6" strokeLinecap="round" markerEnd="url(#ahAw)" fill="none" />
           <path d="M470,244 H446" stroke={LILAC} strokeOpacity=".8" strokeWidth="2" strokeDasharray="2 6" strokeLinecap="round" markerEnd="url(#ahAw)" fill="none" />
-          <rect x="470" y="44" width="750" height="440" rx="18" fill="rgba(200,182,226,.10)" stroke={LILAC} strokeOpacity=".7" strokeWidth="1.5" strokeDasharray="2 7" strokeLinecap="round" />
+          <rect x="470" y="44" width="732" height="440" rx="18" fill="rgba(200,182,226,.10)" stroke={LILAC} strokeOpacity=".7" strokeWidth="1.5" strokeDasharray="2 7" strokeLinecap="round" />
           <text data-keep="1" x="490" y="72" fontSize="17" fontWeight="700" fill="#f9f7f4">UNITY GATEWAY</text>
-          <text data-keep="1" x="1204" y="72" fontSize="14" fill="#d9c7c2" textAnchor="end">UC permissions · guardrails · routing</text>
+          <text data-keep="1" x="1186" y="72" fontSize="14" fill="#d9c7c2" textAnchor="end">UC permissions · guardrails · routing</text>
           <text data-keep="1" x="490" y="92" fontSize="14" fill="#a7b6ba">models · agents · MCP servers · tools · skills</text>
           {DOTTED.map((d) => (
             <g key={d.target} className="node" data-target={d.target}>

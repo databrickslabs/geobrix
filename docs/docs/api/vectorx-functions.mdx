@@ -36,7 +36,7 @@ As of v0.5.0 it covers:
 - **Antimeridian handling** — `gbx_st_shiftlongitude`, `gbx_st_wrapx` and `gbx_st_split` for normalizing geometries that cross the 180° antimeridian
 - **Legacy Mosaic conversion** — `gbx_st_legacyaswkb` for migrating geometries written by DBLabs Mosaic
 
-Vector files are read and written by the `*_gbx` readers and writers. See the [readers overview](../readers/overview).
+Vector files are read and written by the `*_gbx` readers and writers. See the [readers overview](../readers/overview.mdx).
 
 :::note Using these functions
 - **Import paths** — Python: `databricks.labs.gbx.vectorx.functions`. Python-only helpers such as `coverage_simplify`: `databricks.labs.gbx.vectorx.helpers`.
@@ -1293,4 +1293,4 @@ Migrates a legacy DBLabs Mosaic geometry value to standard Well-Known Binary (WK
 - [PMTiles Writer](../writers/pmtiles) — DataSource for streaming large pyramids to a single `.pmtiles` file
 - [Helios notebooks](../notebooks/helios) — worked end-to-end example: `gbx_st_asmvt` + `gbx_st_asmvt_pyramid` encode San Francisco building footprints into a PMTiles archive (NB01).
 - [Benchmarking](./benchmarking) — timing method
-- [API Overview](./overview) — All GeoBrix APIs
+- [API Overview](./overview.mdx) — All GeoBrix APIs

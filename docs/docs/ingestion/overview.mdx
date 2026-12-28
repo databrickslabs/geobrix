@@ -1,4 +1,5 @@
 ---
+slug: /ingestion
 sidebar_label: Overview
 title: Ingestion Pipelines
 ---
@@ -19,9 +20,9 @@ script) and run on Serverless.
 
 | Route | Use it when | Effort |
 |---|---|---|
-| **[Lakeflow connector](./lakeflow-connector)** (`geobrix`) | An admin governs the folder, and appending new files is enough. | Install three wheels and create the connection once; then one entry per table in a pipeline source file. |
-| **[Auto Loader ingestion](./auto-loader)** (`declare_ingest`) | Files get overwritten, you need history or quarantine, or folders are very large. | A few lines of Python in a Lakeflow pipeline source file. |
-| **[`read_paths`](./read-paths)** | Notebooks and jobs where you own the flow. | You write the file listing or stream, and where the rows go. |
+| **[Lakeflow connector](./lakeflow-connector.mdx)** (`geobrix`) | An admin governs the folder, and appending new files is enough. | Install three wheels and create the connection once; then one entry per table in a pipeline source file. |
+| **[Auto Loader ingestion](./auto-loader.mdx)** (`declare_ingest`) | Files get overwritten, you need history or quarantine, or folders are very large. | A few lines of Python in a Lakeflow pipeline source file. |
+| **[`read_paths`](./read-paths.mdx)** | Notebooks and jobs where you own the flow. | You write the file listing or stream, and where the rows go. |
 
 The connector and Auto Loader ingestion differ like this:
 
@@ -35,7 +36,7 @@ The connector and Auto Loader ingestion differ like this:
 | Finding new files | Lists the table's folder at each update | Auto Loader keeps track of delivered files |
 
 :::tip New to pipelines?
-Start with [Lakeflow SDP](./lakeflow-sdp): how GeoBrix runs in a Lakeflow pipeline, which
+Start with [Lakeflow SDP](./lakeflow-sdp.mdx): how GeoBrix runs in a Lakeflow pipeline, which
 GeoBrix extra each pipeline channel needs, and two production pipelines to start from.
 :::
 
@@ -50,17 +51,17 @@ GeoBrix extra each pipeline channel needs, and two production pipelines to start
 
 **Formats:** GeoPackage, GeoJSON, GeoJSONSeq, Shapefile, File Geodatabase, LiDAR (LAS/LAZ), EXIF
 photo metadata, GeoTIFF and COG rasters, NetCDF and PMTiles. See the
-[supported formats](./read-paths#supported-formats) reference.
+[supported formats](./read-paths.mdx#supported-formats) reference.
 
 :::tip Production examples
 Two examples are complete Lakeflow SDP pipelines with an Auto Loader streaming-table bronze
 layer. They list their files with a plain `binaryFile` Auto Loader stream and read the listed
-files in silver with [`read_paths`](./read-paths). Their files never change once landed, so they
+files in silver with [`read_paths`](./read-paths.mdx). Their files never change once landed, so they
 don't use `declare_ingest` or the connector, and they show the pipeline setup around them:
-- **[Wireless Coverage](../notebooks/wireless-coverage?flavor=lakeflow)**: an Auto Loader
+- **[Wireless Coverage](../notebooks/wireless-coverage.mdx?flavor=lakeflow)**: an Auto Loader
   `laz_inventory` streaming table over staged USGS 3DEP LiDAR feeds DSM, DTM and CHM surfaces and
   H3 tower viewsheds (repo folder `examples/notebooks/wireless-coverage/lakeflow`).
-- **[H3 Pixels (Crop Yield)](../notebooks/h3-pixels-crop-yield?flavor=lakeflow)**: a land task
+- **[H3 Pixels (Crop Yield)](../notebooks/h3-pixels-crop-yield.mdx?flavor=lakeflow)**: a land task
   stages the datasets on a Volume, and five Auto Loader streaming tables inventory the files. Then
   come the H3 layer, the field scores and the features (repo folder
   `examples/notebooks/h3-pixels-crop-yield/lakeflow`).
@@ -68,10 +69,10 @@ don't use `declare_ingest` or the connector, and they show the pipeline setup ar
 
 ## Pages in this section
 
-- [Lakeflow connector](./lakeflow-connector): formats, setup, table options and discovery.
-- [Lakeflow SDP](./lakeflow-sdp): the pipeline environment, Serverless notes, the SDP building
+- [Lakeflow connector](./lakeflow-connector.mdx): formats, setup, table options and discovery.
+- [Lakeflow SDP](./lakeflow-sdp.mdx): the pipeline environment, Serverless notes, the SDP building
   blocks GeoBrix uses and Asset Bundles.
-- [Auto Loader ingestion](./auto-loader): `declare_ingest`, `on_change`, querying current and past
+- [Auto Loader ingestion](./auto-loader.mdx): `declare_ingest`, `on_change`, querying current and past
   content, and the bad records it sets aside.
-- [`read_paths` and reference](./read-paths): `read_paths`, and the reference every route shares
+- [`read_paths` and reference](./read-paths.mdx): `read_paths`, and the reference every route shares
   (formats, file patterns, schema, paths, unreadable files, parallelism).

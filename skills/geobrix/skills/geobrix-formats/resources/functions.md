@@ -24,7 +24,7 @@ Python packages: `databricks.labs.gbx.zarr`.
 
 Read and write GeoTIFF, Cloud Optimized GeoTIFF, NetCDF and any GDAL raster as Spark tables. Also reads file listings, EXIF image metadata and LiDAR point clouds.
 
-Read more: [Readers Overview](https://databrickslabs.github.io/geobrix/docs/readers/overview), [Writers Overview](https://databrickslabs.github.io/geobrix/docs/writers/overview), [Readers & Writers](https://databrickslabs.github.io/geobrix/docs/readers-writers), [Choosing a Format](https://databrickslabs.github.io/geobrix/docs/choosing-a-format).
+Read more: [Readers Overview](https://databrickslabs.github.io/geobrix/docs/readers), [Writers Overview](https://databrickslabs.github.io/geobrix/docs/writers/overview), [Readers & Writers](https://databrickslabs.github.io/geobrix/docs/readers-writers), [Choosing a Format](https://databrickslabs.github.io/geobrix/docs/choosing-a-format).
 
 This guide has no SQL function.
 

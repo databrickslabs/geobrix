@@ -91,12 +91,13 @@ const config = {
           // The Vapor-Eyes and Genie Map examples are removed; Strata covers their story.
           { from: '/docs/notebooks/vapor-eyes', to: '/docs/notebooks/strata' },
           { from: '/docs/examples/genie-map', to: '/docs/notebooks/strata' },
-          // The section roots open the section's overview page.
-          { from: '/docs/advanced', to: '/docs/advanced/overview' },
-          { from: '/docs/models', to: '/docs/models/overview' },
-          { from: '/docs/ingestion', to: '/docs/ingestion/overview' },
-          { from: '/docs/readers', to: '/docs/readers/overview' },
-          { from: '/docs/api', to: '/docs/api/overview' },
+          // Each section's overview page is served at the section root; the old /overview URL
+          // redirects there so existing links keep working.
+          { from: '/docs/advanced/overview', to: '/docs/advanced' },
+          { from: '/docs/models/overview', to: '/docs/models' },
+          { from: '/docs/ingestion/overview', to: '/docs/ingestion' },
+          { from: '/docs/readers/overview', to: '/docs/readers' },
+          { from: '/docs/api/overview', to: '/docs/api' },
         ],
       },
     ],
@@ -147,7 +148,7 @@ const config = {
             label: 'Documentation',
           },
           {
-            to: '/docs/api/overview',
+            to: '/docs/api',
             label: 'API Reference',
             position: 'left'
           },

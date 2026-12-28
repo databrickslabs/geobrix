@@ -293,7 +293,7 @@ Notebook 04 prints the `coverage` table, with 901 rows, and draws the map below.
 
 ### Windowed reads and burn severity in SQL {#burn-severity}
 
-`gbx_rst_fromfile(file, 'GTiff', <perimeter>, 'EPSG:4326', <resolution>)` reads only the COG blocks the perimeter needs, at a suitable overview. It does so in session scope, in a notebook or job. The UC function fails for a FILE on Databricks SQL 2026.49 and later, so use a SQL warehouse pinned to Databricks SQL 2026.48 for it ([Known limitations in 0.6.1](../release-notes/0-6-1/changes.mdx#pin-warehouse)). See [Read a window of a raster file](../api/uc-functions#read-a-window-of-a-raster-file).
+`gbx_rst_fromfile(file, 'GTiff', <perimeter>, 'EPSG:4326', <resolution>)` reads only the COG blocks the perimeter needs, at a suitable overview. It does so in session scope, in a notebook or job. The UC function fails for a FILE on Databricks SQL 2026.49 and later. For it, use a SQL warehouse pinned to Databricks SQL 2026.48 ([Known limitations in 0.6.1](../release-notes/0-6-1/changes.mdx#pin-warehouse)). See [Read a window of a raster file](../api/uc-functions#read-a-window-of-a-raster-file).
 
 A Unity Catalog function can return at most 64 MiB. The notebook sizes the perimeter's window first. At 20 m the window is 306.5 MiB. The read steps up through the 40 m overview to the 80 m overview, where each window is 19.2 MiB.
 

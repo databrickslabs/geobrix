@@ -77,7 +77,7 @@ function HomepageFeatures() {
           <Feature
             title="Multi-Language APIs"
             description="Native Scala implementation with Python and SQL bindings for maximum flexibility."
-            link="/docs/api/overview"
+            link="/docs/api"
           />
           <Feature
             title="Databricks Native"

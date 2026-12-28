@@ -33,19 +33,18 @@ runs:
         - name: Set Maven opts for coverage and parallel builds
           shell: bash
           run: echo "MAVEN_OPTS=-Xmx4g -XX:+UseG1GC" >> $GITHUB_ENV
-        # Pre-route pip at db-pypi BEFORE actions/setup-python runs: setup-python's
-        # python-versions installer unconditionally runs `pip install --upgrade pip`,
-        # which on the hardened runner group hits the egress allowlist and fails
-        # SSL-EOF against pypi.org. This step writes netrc + pip.conf so that
-        # internal pip call (and every later one) routes through JFrog instead.
-        - name: Pre-bootstrap pip for JFrog (pre-setup-python)
+        # Pre-route pip at db-pypi BEFORE the interpreter is set up: the hardened runner
+        # group blocks pypi.org egress (SSL-EOF), so no pip call may ever go there. This
+        # step writes netrc + pip.conf so every pip call routes through JFrog instead.
+        # The interpreter is setup-python-exact (uv + python-build-standalone):
+        # actions/setup-python has no 3.12.3 build for the runners' Ubuntu 26.04.
+        - name: Pre-bootstrap pip for JFrog (pre-interpreter)
           uses: ./.github/actions/jfrog-pip-bootstrap
         - name: Configure python interpreter
-          uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405  # v6.2.0
+          uses: ./.github/actions/setup-python-exact
           with:
-            cache: 'pip' # caches dependencies for faster subsequent runs
-            cache-dependency-path: '.ci-pip-cache-key'
-            python-version: ${{ matrix.python }}
+            python_version: ${{ matrix.python }}
+            cache_dependency_path: '.ci-pip-cache-key' # caches pip downloads for faster subsequent runs
         # Route Maven through JFrog (OIDC) per go/hardened-gha policy. Pip was
         # already configured by jfrog-pip-bootstrap above; this re-runs pip's
         # netrc/pip.conf write idempotently with a fresh token, and configures

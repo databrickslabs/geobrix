@@ -32,9 +32,12 @@ wheel==0.46.2
 pyspark==4.0.0
 numpy==2.3.4
 pandas==2.3.3
-pyarrow==21.0.0
-# urllib3 pinned to the Serverless env 6 / DBR 19 base version (the env6 wheel's cap is <2.6).
-urllib3==2.5.0
+# pyarrow and urllib3 sit ABOVE the env6 runtime's versions (pyarrow 21.0.0, urllib3 2.5.0) on purpose: this is a
+# CI-only test lock, and the runtime versions carry published security advisories (urllib3 < 2.8.0, pyarrow < 23.0.1).
+# The env wheel does not vendor either package and the plain wheel's caps/floors admit both
+# (pyarrow>=14.0.1; no urllib3 pin), so CI testing the patched releases changes nothing a user installs.
+pyarrow==23.0.1
+urllib3==2.8.0
 
 # --- lightweight raster stack (rasterio ships bundled GDAL — no native install) ---
 rasterio==1.5.0

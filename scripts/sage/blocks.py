@@ -109,7 +109,10 @@ def credit(
 
 
 def _doc_link(page: str, flavor: str) -> str:
-    return DOCS_URL + page if flavor == "readme" else "../" + page
+    if flavor == "readme":
+        return DOCS_URL + capabilities.public_page(page)
+    # A docs page links a section overview by its file, so the link follows the page's slug.
+    return "../" + (page + ".mdx" if page != capabilities.public_page(page) else page)
 
 
 def _plural(n: int, one: str, many: Optional[str] = None) -> str:

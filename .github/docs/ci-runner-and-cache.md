@@ -59,7 +59,7 @@ Reference: [GitHub Docs – Larger runners](https://docs.github.com/en/actions/r
 ### 1. GitHub Actions cache (10 GB repo limit)
 
 - **Maven:** `setup-java` with `cache: 'maven'` (keyed by `pom.xml`).  
-- **Pip:** `setup-python` with `cache: 'pip'` (keyed by `.ci-pip-cache-key`, which varies with matrix).  
+- **Pip:** `actions/cache` of `~/.cache/pip` inside `.github/actions/setup-python-exact` (keyed by `.ci-pip-cache-key`, which varies with matrix). That action installs the exact CPython through uv (python-build-standalone) instead of `actions/setup-python`, which has no 3.12.3 build for the runners' Ubuntu 26.04.  
 - **Apt:** `actions/cache` for `.cache/apt-archives` (keyed by workflow + hash of action files).
 
 Total cache size for the repo is **capped** (default 10 GB; orgs can change this). When the limit is reached, **least-recently-used entries are evicted**. So over time you don’t get “infinite growth,” but you can get more cache misses if you have many matrix combinations (e.g. many python/numpy/gdal/spark keys), which can **slow** builds rather than “bog down” the runner.

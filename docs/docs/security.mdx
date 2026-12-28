@@ -194,7 +194,7 @@ cluster configuration and only bump deliberately. See the
 GeoBrix wraps GDAL/OGR, which can read a very large number of raster and
 vector formats. When you ingest data from third-party sources, narrow the
 driver list with `GDAL_SKIP` or the per-format options described in the
-[Readers](./readers/overview) and [Writers](./writers/overview) sections.
+[Readers](./readers/overview.mdx) and [Writers](./writers/overview) sections.
 Do not leave every driver enabled by default. The smaller the
 allowlist, the smaller the attack surface from a malicious input file.
 
@@ -563,7 +563,7 @@ run a stored pipeline or read a raw band.
 - [Installation](./installation.mdx) — the env wheel and the JAR as cluster libraries.
 - [Databricks Container Service](./installation/dcs.mdx) — the same native GDAL stack, built
   into a cluster image.
-- [Readers overview](./readers/overview) — configuration knobs for narrowing
+- [Readers overview](./readers/overview.mdx) — configuration knobs for narrowing
   the GDAL driver surface.
 - [SECURITY.md](https://github.com/databrickslabs/geobrix/blob/main/SECURITY.md) —
   vulnerability reporting policy.

@@ -571,7 +571,7 @@ To read a window of a large COG in a FILE column, see [Read a window of a raster
 `gbx_rst_fromfile` takes a FILE value. Pass the FILE column directly, with no cast. Add a `GEOMETRY` as `geom` to clip, or a `resolution` in the raster's CRS units to read an overview. The file must be a tiled GeoTIFF or a COG. The function refuses a window over 64 MiB decoded and raises a `Fix:` that says to pass a coarser `resolution` or a smaller `geom`.
 
 :::warning Not on Databricks SQL 2026.49 and later
-The UC function fails for a FILE column, managed or external, with `FILE_ACCESS_IN_CATALOG_OBJECT`. The platform refuses the windowed read in a catalog object. Read a window in a notebook or a job with the session function `gbx_rst_fromfile`, which takes a FILE value or a path, or call the UC function on a SQL warehouse pinned to Databricks SQL 2026.48 (see [Known limitations in 0.6.1](../release-notes/0-6-1/changes.mdx#pin-warehouse)).
+The UC function fails for a FILE column, managed or external, with `FILE_ACCESS_IN_CATALOG_OBJECT`. The platform refuses the windowed read in a catalog object. In a notebook or a job, read a window with the session function `gbx_rst_fromfile`, which takes a FILE value or a path. Or call the UC function on a SQL warehouse pinned to Databricks SQL 2026.48 (see [Known limitations in 0.6.1](../release-notes/0-6-1/changes.mdx#pin-warehouse)).
 :::
 
 <CodeFromTest code={ucExamples} language="sql" functionName="UC_FROMFILE_WINDOW_SQL" source="docs/tests/python/api/uc_functions_examples.py" testFile="docs/tests/python/api/test_uc_functions_examples.py" />

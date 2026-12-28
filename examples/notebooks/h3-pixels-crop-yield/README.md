@@ -27,9 +27,9 @@ Each weather, soil and vegetation dataset goes onto H3 once, at the resolution t
 - [Raster statistics, sampling and zonal statistics](https://databrickslabs.github.io/geobrix/docs/api/raster-sampling): 2 functions.
 - [Rasters onto grids: H3, BNG, Quadbin and custom grid cells](https://databrickslabs.github.io/geobrix/docs/api/grid-raster-tessellation): 2 functions.
 - [Read and write vector file formats: Shapefile, GeoPackage, File GDB and GeoJSON](https://databrickslabs.github.io/geobrix/docs/readers/vector): 2 formats.
-- [Geo AI on rasters: GeoSAM segmentation, model serving and orthomosaics](https://databrickslabs.github.io/geobrix/docs/models/overview): 1 Python helper.
+- [Geo AI on rasters: GeoSAM segmentation, model serving and orthomosaics](https://databrickslabs.github.io/geobrix/docs/models): 1 Python helper.
 - [Geometry validity, cleaning and coverage checks](https://databrickslabs.github.io/geobrix/docs/api/geometry-validity): 1 function.
-- [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](https://databrickslabs.github.io/geobrix/docs/readers/overview): 1 format.
+- [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](https://databrickslabs.github.io/geobrix/docs/readers): 1 format.
 
 ### Functions called
 

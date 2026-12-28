@@ -120,13 +120,18 @@ export function TipLayer() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") hide();
     };
+    // A scroll takes away a tooltip that is up (it would hang where its control was). One that is still waiting for its delay stays: the scroll event of a list that moved
+    // the control under the pointer arrives after the pointer, and clearing the wait then loses the tooltip for good (no further pointerover comes while the pointer rests).
+    const onScroll = () => {
+      if (described.current) hide();
+    };
     document.addEventListener("pointerover", onOver);
     document.addEventListener("pointerout", onOut);
     document.addEventListener("pointerdown", hide, true);
     document.addEventListener("focusin", onFocusIn);
     document.addEventListener("focusout", hide);
     document.addEventListener("keydown", onKey, true);
-    window.addEventListener("scroll", hide, true);
+    window.addEventListener("scroll", onScroll, true);
     return () => {
       hide();
       document.removeEventListener("pointerover", onOver);
@@ -135,7 +140,7 @@ export function TipLayer() {
       document.removeEventListener("focusin", onFocusIn);
       document.removeEventListener("focusout", hide);
       document.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("scroll", onScroll, true);
     };
   }, []);
 

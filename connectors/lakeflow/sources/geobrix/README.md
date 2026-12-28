@@ -16,7 +16,7 @@ route instead:
 
 The published documentation for this connector is
 [Lakeflow connector](https://databrickslabs.github.io/geobrix/docs/ingestion/lakeflow-connector),
-and [Ingestion Pipelines](https://databrickslabs.github.io/geobrix/docs/ingestion/overview)
+and [Ingestion Pipelines](https://databrickslabs.github.io/geobrix/docs/ingestion)
 compares it with the other ingestion routes.
 
 Files are read by the same code as the GeoBrix `*_gbx` readers, so rows carry the same

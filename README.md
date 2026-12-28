@@ -101,7 +101,7 @@ On a dedicated cluster, the same code also uses the JVM level, where it is faste
 
 ## Readers & writers
 
-Readers and writers (`*_gbx`) are pure Python and need no JAR. They replace the retired Scala `gdal`/`ogr` formats. Full options, output schemas, and examples: [Readers](https://databrickslabs.github.io/geobrix/docs/readers/overview) · [Writers](https://databrickslabs.github.io/geobrix/docs/writers/overview).
+Readers and writers (`*_gbx`) are pure Python and need no JAR. They replace the retired Scala `gdal`/`ogr` formats. Full options, output schemas, and examples: [Readers](https://databrickslabs.github.io/geobrix/docs/readers) · [Writers](https://databrickslabs.github.io/geobrix/docs/writers/overview).
 
 **Readers**
 

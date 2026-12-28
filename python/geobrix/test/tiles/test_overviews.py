@@ -196,3 +196,144 @@ def test_terrain_table_keeps_its_encoding(spark, tmp_path):
         )
     finally:
         spark.sql(f"DROP TABLE IF EXISTS {name}")
+
+
+def _merge_parents_of(spark, table, z):
+    """Merge the parents of level z by hand, as a run that stopped before its record update would have."""
+    from databricks.labs.gbx.tiles import _overviews
+
+    level = spark.table(table).where(f"z = {z}").select("z", "x", "y", "tile")
+    s = _overviews._settings("average", None, 0.0, None)
+    gbx_tiles_write(_overviews._parents(level, [], "tile", s), table, mode="merge")
+
+
+def _set_record(spark, table, **rec):
+    base = {
+        "resampling": "average",
+        "encoding": None,
+        "nodata_height": 0.0,
+        "background": None,
+    }
+    value = json.dumps({**base, **rec}).replace("'", "''")
+    spark.sql(
+        f"ALTER TABLE {table} SET TBLPROPERTIES ('gbx.tiles.overviews' = '{value}')"
+    )
+
+
+def test_resume_after_a_stop_between_a_merge_and_its_record(spark, table):
+    gbx_tiles_build_overviews(spark, table, 3)
+    _merge_parents_of(spark, table, 3)  # z2 committed; the record still says built_to=3
+    _set_record(spark, table, from_z=4, built_to=3, building=2)
+    gbx_tiles_build_overviews(spark, table, 1)
+    assert counts(spark, table) == {4: 16, 3: 4, 2: 1, 1: 1}
+    rec = json.loads(props(spark, table)["gbx.tiles.overviews"])
+    assert (rec["built_to"], "building" in rec) == (1, False)
+
+
+def test_resume_after_a_stop_in_the_first_level(spark, table):
+    _merge_parents_of(
+        spark, table, 4
+    )  # z3 committed; no record was updated past the first one
+    _set_record(spark, table, from_z=4, built_to=4, building=3)
+    gbx_tiles_build_overviews(spark, table, 2)
+    assert counts(spark, table) == {4: 16, 3: 4, 2: 1}
+
+
+def test_a_level_beside_the_one_being_built_is_still_foreign(spark, table):
+    gbx_tiles_write(
+        spark.createDataFrame(level(3, [2], [2]), "z INT, x INT, y INT, bytes BINARY"),
+        table,
+        mode="merge",
+    )
+    _set_record(spark, table, from_z=4, built_to=4, building=2)
+    with pytest.raises(TileTableError, match="replace=True"):
+        gbx_tiles_build_overviews(spark, table, 2)
+
+
+def test_refuses_another_from_z_naming_both(spark, table):
+    gbx_tiles_build_overviews(spark, table, 2)
+    gbx_tiles_write(
+        spark.createDataFrame(level(5, [8], [8]), "z INT, x INT, y INT, bytes BINARY"),
+        table,
+        mode="merge",
+    )
+    with pytest.raises(
+        TileTableError, match=r'"from_z": 4.*"from_z": 5.*Fix: pass from_z=4 to extend'
+    ) as e:
+        gbx_tiles_build_overviews(spark, table, 2)
+    assert "replace=True to rebuild from 5" in str(e.value)
+
+
+def test_refuses_avif_tiles_with_a_raster_fix(spark, table):
+    spark.sql(f"ALTER TABLE {table} SET TBLPROPERTIES ('gbx.tiles.tile_type' = 'avif')")
+    with pytest.raises(
+        TileTableError, match="Fix: write the tiles as PNG, WebP or JPEG"
+    ):
+        gbx_tiles_build_overviews(spark, table, 2)
+
+
+def test_refuses_an_empty_table_and_an_empty_frame(spark, table):
+    spark.sql(f"DELETE FROM {table}")
+    with pytest.raises(TileTableError, match="Fix: write tiles"):
+        gbx_tiles_build_overviews(spark, table, 2)
+    empty = spark.createDataFrame([], "z INT, x INT, y INT, bytes BINARY")
+    with pytest.raises(TileTableError, match="Fix: pass a frame with tiles"):
+        gbx_tiles_build_overviews(spark, empty, 0)
+
+
+@pytest.mark.parametrize("bad", ["not json", "[1]", '{"from_z": 4}'])
+def test_refuses_a_malformed_record(spark, table, bad):
+    spark.sql(
+        f"ALTER TABLE {table} SET TBLPROPERTIES ('gbx.tiles.overviews' = '{bad}')"
+    )
+    with pytest.raises(TileTableError, match="malformed.*Fix: pass replace=True"):
+        gbx_tiles_build_overviews(spark, table, 2)
+
+
+def test_background_case_is_one_setting(spark, table):
+    gbx_tiles_build_overviews(spark, table, 3, background="#FFFFFF")
+    gbx_tiles_build_overviews(spark, table, 2, background="#ffffff")
+    assert (
+        json.loads(props(spark, table)["gbx.tiles.overviews"])["background"]
+        == "#ffffff"
+    )
+
+
+def test_groups_per_time_slice(spark, tmp_path):
+    name = f"tiles_tm_{tmp_path.name[-8:]}".replace("-", "_")
+    rows = [("2024-01-01",) + r for r in level(2, [0, 1], [0, 1])] + [
+        ("2024-02-01",) + r for r in level(2, [2, 3], [2, 3], 50)
+    ]
+    df = spark.createDataFrame(rows, "d STRING, z INT, x INT, y INT, bytes BINARY")
+    gbx_tiles_write(df, name, time_col="d")
+    try:
+        gbx_tiles_build_overviews(spark, name, 1)
+        got = sorted(
+            tuple(r)
+            for r in spark.sql(f"SELECT d, x, y FROM {name} WHERE z = 1").collect()
+        )
+        assert got == [("2024-01-01", 0, 0), ("2024-02-01", 1, 1)]
+    finally:
+        spark.sql(f"DROP TABLE IF EXISTS {name}")
+
+
+def test_overwrite_of_the_same_shape_removes_the_record(spark, table):
+    gbx_tiles_build_overviews(spark, table, 2)
+    assert "gbx.tiles.overviews" in props(spark, table)
+    gbx_tiles_write(
+        spark.createDataFrame(
+            level(4, range(4, 8), range(4, 8)), "z INT, x INT, y INT, bytes BINARY"
+        ),
+        table,
+    )
+    assert "gbx.tiles.overviews" not in props(spark, table)
+    gbx_tiles_build_overviews(spark, table, 2)
+    assert counts(spark, table) == {4: 16, 3: 4, 2: 1}
+
+
+def test_overwrite_with_another_key_shape_leaves_no_record(spark, table):
+    gbx_tiles_build_overviews(spark, table, 2)
+    rows = [("2024-01-01",) + r for r in level(4, range(4, 8), range(4, 8))]
+    df = spark.createDataFrame(rows, "d STRING, z INT, x INT, y INT, bytes BINARY")
+    gbx_tiles_write(df, table, time_col="d")
+    assert "gbx.tiles.overviews" not in props(spark, table)

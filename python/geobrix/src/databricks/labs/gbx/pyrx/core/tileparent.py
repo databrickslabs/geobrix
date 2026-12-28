@@ -36,25 +36,72 @@ def image_format(data) -> Optional[str]:
     return None
 
 
+def _webp_size(data: bytes) -> Tuple[int, int]:
+    """``(width, height)`` of a WebP image from its RIFF container, with no image library: Pillow allocates a WebP's
+    canvas when it opens the file, so the size is read here first. Raises ValueError for any header it cannot read.
+    """
+    if len(data) < 30:
+        raise ValueError("the WebP header is truncated")
+    kind = bytes(data[12:16])
+    if (
+        kind == b"VP8 "
+    ):  # lossy: a 3-byte frame tag, the start code, then two 14-bit sizes
+        if bytes(data[23:26]) != b"\x9d\x01\x2a":
+            raise ValueError("the WebP lossy frame has no start code")
+        return (
+            int.from_bytes(data[26:28], "little") & 0x3FFF,
+            int.from_bytes(data[28:30], "little") & 0x3FFF,
+        )
+    if (
+        kind == b"VP8L"
+    ):  # lossless: the signature 0x2f, then two 14-bit sizes minus one in 4 packed bytes
+        if data[20] != 0x2F:
+            raise ValueError("the WebP lossless frame has no signature")
+        bits = int.from_bytes(data[21:25], "little")
+        return (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
+    if kind == b"VP8X":  # extended: the canvas size minus one, as 24-bit little-endian
+        return (
+            int.from_bytes(data[24:27], "little") + 1,
+            int.from_bytes(data[27:30], "little") + 1,
+        )
+    raise ValueError(f"the WebP chunk {bytes(kind)!r} is not an image")
+
+
 def _side(fn: str, data: bytes, fmt: str) -> int:
     """The side in pixels of a square child tile, read from its header without decoding a pixel: a tile that is not
-    square, or is over ``MAX_TILE_SIZE``, is refused here, before any pixel is allocated.
-    """
+    square, or is over ``MAX_TILE_SIZE``, is refused here, before any pixel is allocated. PNG and JPEG headers are
+    read by Pillow, which allocates nothing for them; a WebP's size is read from its container by hand first, because
+    Pillow allocates a WebP's canvas on open."""
     from PIL import Image
 
-    try:
-        with Image.open(
-            io.BytesIO(bytes(data))
-        ) as img:  # reads the header only: no load()
-            width, height = int(img.size[0]), int(img.size[1])
-    except (
-        Exception
-    ) as exc:  # noqa: BLE001 - a broken header is refused with its reason
-        raise _refuse(
+    raw = bytes(data)
+
+    def unreadable(exc):
+        return _refuse(
             fn,
             f"a child {fmt} image cannot be decoded ({exc})",
             "pass the tiles a pyramid function wrote",
         )
+
+    try:
+        webp = _webp_size(raw) if fmt == "WEBP" else None
+    except ValueError as exc:
+        raise unreadable(exc)
+    if webp is not None:
+        width, height = webp
+        _check_side(fn, width, height)  # before Pillow sees the file
+    try:
+        with Image.open(io.BytesIO(raw)) as img:  # the header only: no load()
+            width, height = int(img.size[0]), int(img.size[1])
+    except (
+        Exception
+    ) as exc:  # noqa: BLE001 - a broken header is refused with its reason
+        raise unreadable(exc)
+    _check_side(fn, width, height)
+    return width
+
+
+def _check_side(fn: str, width: int, height: int) -> None:
     if width != height:
         raise _refuse(
             fn,
@@ -67,7 +114,6 @@ def _side(fn: str, data: bytes, fmt: str) -> int:
             f"a child tile is {width} x {height} pixels, over the {MAX_TILE_SIZE} a parent is built from",
             f"use tiles of {MAX_TILE_SIZE} pixels or fewer",
         )
-    return width
 
 
 def _rgb_of(fn: str, background: Optional[str]) -> Optional[Tuple[int, int, int]]:

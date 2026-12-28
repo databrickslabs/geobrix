@@ -4417,7 +4417,7 @@ def _rst_tileparent_agg_udf(
     kids = [(zz, xx, yy, b) for zz, xx, yy, b in zip(z, x, y, data) if b is not None]
     if any(pd.isna(zz) or pd.isna(xx) or pd.isna(yy) for zz, xx, yy, _ in kids):
         raise ValueError(
-            f"{fn}: a tile has no z, x or y. Fix: give every tile its x and y"
+            f"{fn}: a tile has no z, x or y. Fix: give every tile its z, x and y"
         )
     if len({int(zz) for zz, _, _, _ in kids}) > 1:
         raise ValueError(

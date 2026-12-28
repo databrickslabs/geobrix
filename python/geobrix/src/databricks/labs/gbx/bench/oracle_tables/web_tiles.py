@@ -809,7 +809,7 @@ _SESSION_ROWS = (
         TPA,
         (((5, None, 4, _solid_png(RED)),),),
         "raises",
-        "its x and y",
+        "give every tile its",
         ONLY,
     ),
     Case(

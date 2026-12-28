@@ -1646,7 +1646,7 @@ def st_subdivide_rows(geom, max_vertices, grid_size):
 def rst_tileparent(children, resampling, encoding, nodata_height, background):
     """gbx_rst_tileparent: the same bytes as the aggregate ``gbx_rst_tileparent_agg`` over the same children (an array of
     ``(x, y, bytes)`` structs at one zoom); NULL for an array with no child bytes."""
-    from databricks.labs.gbx.pyrx.core.tileparent import build_parent
+    from databricks.labs.gbx.pyrx.core.tileparent import build_parent, working_bytes
 
     fn, session_fn = "gbx_rst_tileparent", "gbx_rst_tileparent_agg"
     if children is None:
@@ -1656,10 +1656,13 @@ def rst_tileparent(children, resampling, encoding, nodata_height, background):
         for c in children
         if c is not None and _field(c, "bytes") is not None
     ]
-    # a parent decodes each child and composes them on a canvas twice the tile size: refuse what UC cannot hold
-    size = 4 * sum(len(b) for _, _, b in kids) * 8
+    # a parent decodes each child and composes them on a canvas twice the tile size: the size comes from the headers
+    # (a small file may claim a huge image), and a tile UC cannot hold is refused before any pixel is allocated
+    size = working_bytes(kids, fn=fn)
     if size > DECODED_CAP:
-        raise _too_big(fn, "the children", size, session_fn)
+        raise _too_big(
+            fn, "the decoded working set of these children", size, session_fn
+        )
     return build_parent(
         kids,
         resampling=resampling,

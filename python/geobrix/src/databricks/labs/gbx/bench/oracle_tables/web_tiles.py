@@ -805,6 +805,14 @@ _SESSION_ROWS = (
         ONLY,
     ),
     Case(
+        "tileparent_agg_null_position",
+        TPA,
+        (((5, None, 4, _solid_png(RED)),),),
+        "raises",
+        "its x and y",
+        ONLY,
+    ),
+    Case(
         "tileparent_agg_duplicate_position",
         TPA,
         (((5, 2, 4, _solid_png(RED)), (5, 2, 4, _solid_png(GREEN))),),

@@ -29,7 +29,7 @@ Python packages: `databricks.labs.gbx.pmtiles`, `databricks.labs.gbx.tiles`.
 
 ## Raster web tiles and terrain tiles (Terrain-RGB and Terrarium)
 
-Cut a raster into XYZ web tiles and pyramids for web maps. Encode elevation as Terrain-RGB or Terrarium tiles and decode them back.
+Cut a raster into XYZ web tiles and pyramids for web maps. Build each coarser zoom's parent tiles from their children. Encode elevation as Terrain-RGB or Terrarium tiles and decode them back.
 
 Read more: [Terrain Tiles](https://databrickslabs.github.io/geobrix/docs/writers/terrain-tiles), [Tiles Function Reference](https://databrickslabs.github.io/geobrix/docs/api/tiles-functions).
 

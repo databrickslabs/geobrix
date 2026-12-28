@@ -342,8 +342,8 @@ guides:
   - id: geobrix-guide-raster-web-terrain-tiles
     title: "Raster web tiles and terrain tiles (Terrain-RGB and Terrarium)"
     summary: >-
-      Cut a raster into XYZ web tiles and pyramids for web maps. Encode elevation as Terrain-RGB or Terrarium tiles
-      and decode them back.
+      Cut a raster into XYZ web tiles and pyramids for web maps. Build each coarser zoom's parent tiles from their
+      children. Encode elevation as Terrain-RGB or Terrarium tiles and decode them back.
     docs:
       - writers/terrain-tiles
     also_docs:

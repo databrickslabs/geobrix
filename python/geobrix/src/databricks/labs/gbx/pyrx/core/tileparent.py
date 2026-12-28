@@ -15,6 +15,7 @@ from typing import Optional, Sequence, Tuple
 import numpy as np
 
 RESAMPLINGS = ("average", "nearest", "mode")
+MAX_TILE_SIZE = 4096  # the longest side of a child tile: a header may claim far more pixels than its bytes hold
 _PNG = b"\x89PNG\r\n\x1a\n"
 _GROUP_FIX = "group the children by the parent key (z - 1, x >> 1, y >> 1)"
 
@@ -33,6 +34,40 @@ def image_format(data) -> Optional[str]:
     if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
         return "WEBP"
     return None
+
+
+def _side(fn: str, data: bytes, fmt: str) -> int:
+    """The side in pixels of a square child tile, read from its header without decoding a pixel: a tile that is not
+    square, or is over ``MAX_TILE_SIZE``, is refused here, before any pixel is allocated.
+    """
+    from PIL import Image
+
+    try:
+        with Image.open(
+            io.BytesIO(bytes(data))
+        ) as img:  # reads the header only: no load()
+            width, height = int(img.size[0]), int(img.size[1])
+    except (
+        Exception
+    ) as exc:  # noqa: BLE001 - a broken header is refused with its reason
+        raise _refuse(
+            fn,
+            f"a child {fmt} image cannot be decoded ({exc})",
+            "pass the tiles a pyramid function wrote",
+        )
+    if width != height:
+        raise _refuse(
+            fn,
+            f"a child tile is {width} x {height} pixels, not square",
+            "use square tiles, as a pyramid function writes",
+        )
+    if width > MAX_TILE_SIZE:
+        raise _refuse(
+            fn,
+            f"a child tile is {width} x {height} pixels, over the {MAX_TILE_SIZE} a parent is built from",
+            f"use tiles of {MAX_TILE_SIZE} pixels or fewer",
+        )
+    return width
 
 
 def _rgb_of(fn: str, background: Optional[str]) -> Optional[Tuple[int, int, int]]:
@@ -75,7 +110,15 @@ def _check(fn: str, children, resampling: str, encoding: Optional[str]):
             "mode resampling is for categorical imagery, not heights",
             "use average or nearest",
         )
-    kids = [(int(x), int(y), bytes(b)) for x, y, b in (children or ()) if b is not None]
+    kids = []
+    for x, y, b in children or ():
+        if b is None:
+            continue
+        if x is None or y is None:
+            raise _refuse(
+                fn, "a child tile has no x or y", "give every tile its x and y"
+            )
+        kids.append((int(x), int(y), bytes(b)))
     if len(kids) > 4:
         raise _refuse(fn, f"more than 4 children ({len(kids)})", _GROUP_FIX)
     seen = set()
@@ -110,7 +153,38 @@ def _check(fn: str, children, resampling: str, encoding: Optional[str]):
             "a terrain encoding cannot be read from a JPEG child",
             "write terrain tiles as PNG or WebP",
         )
+    sides = {_side(fn, b, fmt) for _, _, b in kids}  # headers only, before any decode
+    if len(sides) > 1:
+        raise _refuse(
+            fn,
+            f"mixed tile sizes {sorted(sides)}",
+            "build each tile set from one tile size",
+        )
     return kids, fmt
+
+
+def working_bytes(
+    children: Sequence[Tuple[int, int, Optional[bytes]]],
+    *,
+    fn: str = "gbx_rst_tileparent",
+) -> int:
+    """The bytes a parent of these children holds while it is built, from their headers alone: the canvas twice the tile
+    size in four bands as float64 (the largest working copy), plus each child decoded to bytes. Refuses a child that
+    is no image, not square or over ``MAX_TILE_SIZE`` as ``build_parent`` does, so nothing is decoded first.
+    """
+    kids = [(x, y, b) for x, y, b in children if b is not None]
+    fmts = set()
+    for _, _, b in kids:
+        f = image_format(b)
+        if f is None:
+            raise _refuse(
+                fn,
+                "a child is not a PNG, JPEG or WebP image",
+                "pass raster tiles (MVT overviews are not built from children)",
+            )
+        fmts.add(f)
+    side = max((_side(fn, b, image_format(b)) for _, _, b in kids), default=0)
+    return 4 * (2 * side) ** 2 * 8 + len(kids) * 4 * side * side
 
 
 def _place(canvas: np.ndarray, x: int, y: int, arr: np.ndarray, s: int) -> None:

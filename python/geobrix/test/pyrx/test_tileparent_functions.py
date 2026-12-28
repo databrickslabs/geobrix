@@ -1,6 +1,8 @@
 """gbx_rst_tileparent_agg and its array twin gbx_rst_tileparent: the same bytes over the same children."""
 
 import io
+import struct
+import zlib
 
 import numpy as np
 import pytest
@@ -16,6 +18,21 @@ def png(rgba, s=4):
         buf, "PNG"
     )
     return buf.getvalue()
+
+
+def header_png(width, height):
+    """A PNG whose header claims width x height pixels but whose bytes hold one row: a decompression bomb in miniature."""
+
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(b"\x00" + b"\x00" * 4 * width))
+        + chunk(b"IEND", b"")
+    )
 
 
 KIDS = [
@@ -140,3 +157,66 @@ def test_uc_form_of_null_and_empty_is_null():
         )
         is None
     )
+
+
+def test_a_header_over_the_tile_maximum_is_refused_before_a_decode(monkeypatch):
+    from databricks.labs.gbx.pyrx.core import tileparent
+
+    def no_decode(*a, **k):  # the pixels are never read
+        raise AssertionError("decoded a tile the header already refused")
+
+    monkeypatch.setattr(tileparent, "_decode", no_decode)
+    bomb = header_png(8192, 8192)
+    assert len(bomb) < 200
+    with pytest.raises(ValueError, match="4096 pixels or fewer") as err:
+        tileparent.build_parent([(0, 0, bomb)])
+    assert "Fix:" in str(err.value) and "8192" in str(err.value)
+
+
+def test_a_header_that_is_not_square_is_refused():
+    from databricks.labs.gbx.pyrx.core import tileparent
+
+    with pytest.raises(ValueError, match="not square"):
+        tileparent.build_parent([(0, 0, header_png(8, 4))])
+
+
+def test_uc_form_refuses_a_header_over_the_maximum_not_by_byte_length():
+    bomb = header_png(8192, 8192)
+    with pytest.raises(ValueError, match="4096 pixels or fewer"):
+        forms.rst_tileparent([{"x": 0, "y": 0, "bytes": bomb}], None, None, None, None)
+
+
+def test_uc_form_refuses_from_the_decoded_size_not_the_byte_length(monkeypatch):
+    big = png((9, 9, 9, 255), s=256)  # a few hundred bytes, 256 x 256 pixels
+    assert len(big) * 32 < 1 << 20  # the old encoded-length estimate would pass
+    monkeypatch.setattr(forms, "DECODED_CAP", 1 << 20)
+    with pytest.raises(Exception, match="gbx_rst_tileparent_agg"):
+        forms.rst_tileparent([{"x": 0, "y": 0, "bytes": big}], None, None, None, None)
+
+
+def test_agg_refuses_a_header_over_the_maximum(registered):
+    rows = [(5, 2, 4, header_png(8192, 8192))]
+    with pytest.raises(Exception, match="4096 pixels or fewer"):
+        frame(registered, rows).groupBy().agg(
+            F.expr("gbx_rst_tileparent_agg(z, x, y, bytes)")
+        ).collect()
+
+
+def test_agg_refuses_a_tile_with_no_position(registered):
+    for rows in ([(5, None, 4, KIDS[0][3])], [(5, 2, None, KIDS[0][3])]):
+        with pytest.raises(Exception, match="give every tile its x and y"):
+            frame(registered, rows).groupBy().agg(
+                F.expr("gbx_rst_tileparent_agg(z, x, y, bytes)")
+            ).collect()
+
+
+def test_array_twin_refuses_a_tile_with_no_position(registered):
+    kid = KIDS[0][3]
+    for child in ({"x": None, "y": 4, "bytes": kid}, {"x": 2, "y": None, "bytes": kid}):
+        with pytest.raises(ValueError, match="give every tile its x and y"):
+            forms.rst_tileparent([child], None, None, None, None)
+    df = registered.createDataFrame([(None, 4, kid)], "x INT, y INT, bytes BINARY")
+    with pytest.raises(Exception, match="give every tile its x and y"):
+        df.groupBy().agg(
+            F.expr("gbx_rst_tileparent(collect_list(struct(x, y, bytes)))")
+        ).collect()

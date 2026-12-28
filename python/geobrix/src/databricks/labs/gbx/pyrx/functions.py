@@ -4413,11 +4413,12 @@ def _rst_tileparent_agg_udf(
     from databricks.labs.gbx.pyrx.core.tileparent import build_parent
 
     fn = "gbx_rst_tileparent_agg"
-    kids = [
-        (zz, xx, yy, b)
-        for zz, xx, yy, b in zip(z, x, y, data)
-        if b is not None and pd.notna(zz) and pd.notna(xx) and pd.notna(yy)
-    ]
+    # a NULL tile is skipped; a tile with a payload and no position is refused (never dropped without a word)
+    kids = [(zz, xx, yy, b) for zz, xx, yy, b in zip(z, x, y, data) if b is not None]
+    if any(pd.isna(zz) or pd.isna(xx) or pd.isna(yy) for zz, xx, yy, _ in kids):
+        raise ValueError(
+            f"{fn}: a tile has no z, x or y. Fix: give every tile its x and y"
+        )
     if len({int(zz) for zz, _, _, _ in kids}) > 1:
         raise ValueError(
             f"{fn}: the children are at more than one zoom. "

@@ -144,6 +144,24 @@ def _png(alpha_value, size=4):
     return oracles._encode(px, "PNG")
 
 
+def _quadrant_png(quadrants, size=4):
+    """A size x size RGBA PNG whose quadrant (column, row) is the flat colour `quadrants` gives (transparent otherwise)."""
+    import numpy as np
+
+    from databricks.labs.gbx.bench import oracles
+
+    px = np.zeros((4, size, size), dtype="uint8")
+    half = size // 2
+    for (qx, qy), rgba in quadrants.items():
+        px[:, qy * half : (qy + 1) * half, qx * half : (qx + 1) * half] = np.asarray(
+            rgba, dtype="uint8"
+        )[:, None, None]
+    return oracles._encode(px, "PNG")
+
+
+_RED, _CLEAR, _BLACK = (255, 0, 0, 255), (0, 0, 0, 0), (0, 0, 0, 255)
+
+
 def _with_overviews(levels):
     """The `_sized(32, 24)` raster with overviews at `levels` (none for an empty list)."""
     from rasterio.io import MemoryFile
@@ -250,6 +268,26 @@ _META_ARGS = {
             _png(255),
         ),
         ("image_meta", {"gray": (100, 104)}, _png(102), _png(50)),
+        (
+            "image_quadrants",
+            {"driver": "PNG", "size": 4, "quadrants": {(0, 0): _RED, (1, 1): _CLEAR}},
+            _quadrant_png({(0, 0): _RED}),
+            _quadrant_png(
+                {(0, 0): _RED, (1, 1): _BLACK}
+            ),  # opaque black, not transparent
+        ),
+        (
+            "image_quadrants",
+            {"driver": "PNG", "size": 4, "quadrants": {(1, 0): _RED}},
+            _quadrant_png({(1, 0): _RED}),
+            _quadrant_png({(0, 0): _RED}),  # the right colour in the wrong quadrant
+        ),
+        (
+            "image_quadrants",
+            {"driver": "PNG", "size": 4, "quadrants": {(0, 0): _RED}},
+            _quadrant_png({(0, 0): _RED}),
+            _quadrant_png({(0, 0): _RED}, size=8),  # the wrong size
+        ),
         (
             "json_subset",
             {"size": [4, 3], "bands": [{"min": 2.0}]},

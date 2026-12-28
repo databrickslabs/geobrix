@@ -8,6 +8,8 @@ average the decoded heights, never the encoded channels. RUST-REVISIT tile-paren
 from __future__ import annotations
 
 import io
+import re
+import warnings
 from typing import Optional, Sequence, Tuple
 
 import numpy as np
@@ -37,20 +39,13 @@ def _rgb_of(fn: str, background: Optional[str]) -> Optional[Tuple[int, int, int]
     if background is None:
         return None
     text = str(background)
-    if len(text) != 7 or text[0] != "#":
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", text):
         raise _refuse(
             fn,
             f"background {background!r} is not a #rrggbb colour",
             "pass a colour such as '#000000'",
         )
-    try:
-        return tuple(int(text[i : i + 2], 16) for i in (1, 3, 5))
-    except ValueError:
-        raise _refuse(
-            fn,
-            f"background {background!r} is not a #rrggbb colour",
-            "pass a colour such as '#000000'",
-        )
+    return tuple(int(text[i : i + 2], 16) for i in (1, 3, 5))
 
 
 def _decode(fn: str, data: bytes, fmt: str) -> np.ndarray:
@@ -148,9 +143,8 @@ def _imagery(canvas: np.ndarray, s: int, resampling: str) -> np.ndarray:
         pick = np.argmax(counts, axis=-1)  # first max = first in block order on a tie
         return np.take_along_axis(blocks, pick[None, ..., None], axis=-1)[..., 0]
     f = blocks.astype(np.float64)
-    if (
-        canvas.shape[0] == 4
-    ):  # alpha-weighted: a transparent pixel does not darken its neighbours
+    # alpha-weighted: a transparent pixel does not darken its neighbours
+    if canvas.shape[0] == 4:
         a = f[3]
         wsum = a.sum(axis=-1)
         rgb = (f[:3] * a).sum(axis=-1) / np.where(wsum > 0, wsum, 1.0)
@@ -174,6 +168,18 @@ def build_parent(
     from databricks.labs.gbx.pyrx.core import terrain
 
     resampling = "average" if resampling is None else str(resampling).lower()
+    if encoding is None and nodata_height not in (None, 0.0):
+        raise _refuse(
+            fn,
+            "nodata_height applies to terrain tiles",
+            "pass encoding='terrain-rgb' or 'terrarium'",
+        )
+    if encoding is not None and background is not None:
+        raise _refuse(
+            fn,
+            "terrain fills a missing quadrant with nodata_height",
+            "leave background unset",
+        )
     kids, fmt = _check(fn, children, resampling, encoding)
     if not kids:
         return None
@@ -227,4 +233,8 @@ def build_parent(
             canvas[3] = 255
     for x, y, a in arrays:
         _place(canvas, x, y, a, s)
-    return xyz._encode(_imagery(canvas, s, resampling), fmt)
+    from rasterio.errors import NotGeoreferencedWarning
+
+    with warnings.catch_warnings():  # _encode stages the pixels in an in-memory GTiff without a georeference
+        warnings.simplefilter("ignore", NotGeoreferencedWarning)
+        return xyz._encode(_imagery(canvas, s, resampling), fmt)

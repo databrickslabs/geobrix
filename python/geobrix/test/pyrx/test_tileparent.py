@@ -25,6 +25,14 @@ def jpeg(rgb):
     return buf.getvalue()
 
 
+def webp(rgba):
+    buf = io.BytesIO()
+    Image.fromarray(np.asarray(rgba, dtype=np.uint8), "RGBA").save(
+        buf, "WEBP", lossless=True
+    )
+    return buf.getvalue()
+
+
 def pixels(data):
     with Image.open(io.BytesIO(data)) as img:
         return np.asarray(
@@ -155,6 +163,33 @@ def test_terrain_average_is_the_mean_of_heights_not_of_rgb():
     assert h[0, 0] == pytest.approx(104.5, abs=1 / 256)
 
 
+def test_nodata_height_zero_or_none_is_fine_without_encoding():
+    kid = [(0, 0, png(solid((1, 2, 3, 255))))]
+    for value in (None, 0.0):
+        assert image_format(build_parent(kid, nodata_height=value)) == "PNG"
+
+
+def test_webp_imagery_parent_is_rgba_webp():
+    # GDAL's WebP is lossy: compare to the child colours within a tolerance, not exactly
+    kids = [
+        (0, 0, webp(solid((250, 10, 10, 255), s=16))),
+        (1, 0, webp(solid((10, 250, 10, 255), s=16))),
+        (0, 1, webp(solid((10, 10, 250, 255), s=16))),
+    ]
+    data = build_parent(kids)
+    assert image_format(data) == "WEBP"
+    out = pixels(data)
+    assert out.shape == (16, 16, 4)
+    for (r, c), want in {
+        (2, 2): (250, 10, 10),
+        (2, 13): (10, 250, 10),
+        (13, 2): (10, 10, 250),
+    }.items():
+        assert np.abs(out[r, c, :3].astype(int) - want).max() <= 12
+        assert out[r, c, 3] == 255
+    assert out[13, 13, 3] == 0  # the missing child is transparent
+
+
 def test_no_children_gives_none():
     assert build_parent([]) is None
     assert build_parent([(0, 0, None)]) is None
@@ -173,10 +208,20 @@ def test_no_children_gives_none():
         ([(0, 0, "P")], {"encoding": "terrain-rgb", "resampling": "mode"}, "mode"),
         ([(0, 0, b"not an image")], {}, "not a PNG, JPEG or WebP"),
         ([(0, 0, "P")], {"background": "red"}, "background"),
+        ([(0, 0, "P")], {"background": "#-10000"}, "background"),
+        ([(0, 0, "P")], {"background": "#12345g"}, "background"),
+        ([(0, 0, "P")], {"nodata_height": -5.0}, "nodata_height applies to terrain"),
+        (
+            [(0, 0, "P")],
+            {"encoding": "terrarium", "background": "#000000"},
+            "leave background unset",
+        ),
+        ([(0, 0, "PNG_TRUNCATED")], {}, "cannot be decoded"),
     ],
 )
 def test_refusals_name_a_fix(kids, kwargs, needle):
     made = {
+        "PNG_TRUNCATED": png(solid((1, 1, 1, 255)))[:40],
         "P": png(solid((1, 1, 1, 255))),
         "P8": png(solid((1, 1, 1, 255), s=8)),
         "J": jpeg(np.zeros((4, 4, 3))),
@@ -187,41 +232,79 @@ def test_refusals_name_a_fix(kids, kwargs, needle):
     assert needle in str(err.value)
 
 
-def test_faithful_to_rendering_from_source():
-    """A parent built from four rendered children is close to the parent rendered from the source."""
-    from rasterio.io import MemoryFile
+# The two faithfulness tests: a DEM or an RGB raster laid exactly over web tile 10/511/340 (512 source pixels), so the four
+# z11 children read it 1:1 and the z10 parent is a 2:1 reduction. Built from the children, the parent matches the parent
+# rendered straight from the source (the measured differences are in the comments at the assertions).
+_HALF = 20037508.342789244
+_STEP = 2 * _HALF / 2**10
+_ZONE = dict(west=-_HALF + 511 * _STEP, north=_HALF - 340 * _STEP)
+
+
+def _open_over_tile(mem, array, dtype):
     from rasterio.transform import from_bounds
 
-    from databricks.labs.gbx.pyrx.core import xyz
-
-    # an 8-bit RGB raster in EPSG:3857 exactly over web tile 10/511/340, with a smooth gradient
-    half = 20037508.342789244
-    step = 2 * half / 2**10
-    west, north = -half + 511 * step, half - 340 * step
-    cols = np.arange(512, dtype=np.float64)
-    band = np.broadcast_to((cols / 2).astype(np.uint8), (512, 512))
+    west, north = _ZONE["west"], _ZONE["north"]
     profile = dict(
         driver="GTiff",
         width=512,
         height=512,
-        count=3,
-        dtype="uint8",
+        count=array.shape[0],
+        dtype=dtype,
         crs="EPSG:3857",
-        transform=from_bounds(west, north - step, west + step, north, 512, 512),
+        transform=from_bounds(west, north - _STEP, west + _STEP, north, 512, 512),
     )
-    with MemoryFile() as mem:
-        with mem.open(**profile) as ds:
-            ds.write(np.stack([band] * 3))
-        with mem.open() as ds:
-            kids = [
-                (x, y, xyz.render_tile(ds, 11, x, y, "PNG", 256))
-                for x in (1022, 1023)
-                for y in (680, 681)
-            ]
-            direct = pixels(xyz.render_tile(ds, 10, 511, 340, "PNG", 256)).astype(float)
+    with mem.open(**profile) as ds:
+        ds.write(array)
+    return mem.open()
+
+
+def test_faithful_to_rendering_from_source():
+    """An RGB parent built from four rendered children is close to the parent rendered from the source."""
+    from rasterio.io import MemoryFile
+
+    from databricks.labs.gbx.pyrx.core import xyz
+
+    rows, cols = np.mgrid[0:512, 0:512].astype(np.float64)
+    # varies in x and y, non-dyadic, wraps; a different offset per band
+    bands = np.stack(
+        [((cols / 2 + rows / 3 + 17 * k) % 256).astype(np.uint8) for k in range(3)]
+    )
+    with MemoryFile() as mem, _open_over_tile(mem, bands, "uint8") as ds:
+        kids = [
+            (x, y, xyz.render_tile(ds, 11, x, y, "PNG", 256))
+            for x in (1022, 1023)
+            for y in (680, 681)
+        ]
+        direct = pixels(xyz.render_tile(ds, 10, 511, 340, "PNG", 256)).astype(float)
     built = pixels(build_parent(kids)).astype(float)
     opaque = (direct[..., 3] == 255) & (built[..., 3] == 255)
-    diff = np.abs(built[..., :3] - direct[..., :3])[opaque].mean()
-    assert (
-        diff <= 0.5
-    ), diff  # measured 0.0 on this gradient; half a level leaves room for a GDAL/rounding change
+    assert opaque.all()
+    per_band = [np.abs(built[..., b] - direct[..., b])[opaque].mean() for b in range(3)]
+    # measured per band (R, G, B): 0.2286, 0.2293, 0.2293 levels; the bound is about twice the largest, floored at 0.5
+    assert max(per_band) <= 0.5, per_band
+
+
+def test_terrain_faithful_to_rendering_from_source():
+    """A terrain parent built from four rendered children has the heights of the parent rendered from the source."""
+    from rasterio.io import MemoryFile
+
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    rows, cols = np.mgrid[0:512, 0:512].astype(np.float64)
+    dem = (
+        100 + 0.5 * cols + 0.25 * rows + 3 * np.sin(cols / 7) * np.cos(rows / 5)
+    ).astype(np.float32)
+
+    def render(ds, z, x, y):
+        out, _ = terrain.render_terrain_tile(
+            ds, z, x, y, "terrain-rgb", "PNG", 256, "bilinear", 0.0, 1.0
+        )
+        return out
+
+    with MemoryFile() as mem, _open_over_tile(mem, dem[None], "float32") as ds:
+        kids = [(x, y, render(ds, 11, x, y)) for x in (1022, 1023) for y in (680, 681)]
+        direct = heights_of(render(ds, 10, 511, 340))
+    built = heights_of(build_parent(kids, encoding="terrain-rgb"))
+    mean_abs = np.abs(built - direct).mean()
+    # measured 0.0252 m (mean absolute) on a 0.5 m/px ramp with a 3 m ripple; the bound is about twice that
+    assert mean_abs <= 0.05, mean_abs

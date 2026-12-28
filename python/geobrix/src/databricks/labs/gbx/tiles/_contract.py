@@ -55,6 +55,7 @@ _OWN_KEYS = (
     "time_col",
     "tileset_col",
     "encoding",
+    "overviews",
 )
 #: Metadata of one tileset of a table with a tileset column: ``gbx.tiles.ts.<tileset>.<key>``. A table holds many tilesets, so a
 #: name, description, attribution or legend written table-wide by one tileset's write would be every other tileset's too.

@@ -180,6 +180,52 @@ def gbx_tiles_tilejson(
     return _pmtiles.slice_tilejson(spark, table, tiles_url, tileset, time)
 
 
+def gbx_tiles_build_overviews(
+    spark: SparkSession,
+    source: Union[str, DataFrame],
+    min_z: int,
+    *,
+    from_z: Optional[int] = None,
+    resampling: str = "average",
+    encoding: Optional[str] = None,
+    nodata_height: float = 0.0,
+    background: Optional[str] = None,
+    replace: bool = False,
+) -> Union[str, DataFrame]:
+    """Build the coarser zoom levels of a raster tile pyramid from their child tiles, down to ``min_z``.
+
+    Each parent tile is built from its four children with ``gbx_rst_tileparent_agg``, so the source is read once, at the
+    finest zoom. Not the internal overviews of a GeoTIFF: these are zoom levels of web tiles.
+
+    Args:
+        spark: The session.
+        source: A tile table written by :func:`gbx_tiles_write` (the levels are merged into it, one level at a time; returns
+            the table name), or a frame of ``z, x, y`` and ``bytes`` (or ``tile``) whose other columns are group keys
+            (returns the frame's rows at ``from_z`` and above plus the new levels, lazily; for small pyramids).
+        min_z: The coarsest zoom to build.
+        from_z: The zoom the build starts from; default the finest zoom of the source (for a frame, one pass over it).
+        resampling: ``average`` (alpha-weighted for imagery), ``nearest`` or ``mode`` (categorical imagery).
+        encoding: ``terrain-rgb`` or ``terrarium`` for a frame of terrain tiles; a table's own encoding is used.
+        nodata_height: The height of a missing quadrant of a terrain tile.
+        background: A ``#rrggbb`` colour for a missing quadrant; default transparent (PNG, WebP) or black (JPEG).
+        replace: Rebuild every level below ``from_z``, deleting what is there.
+
+    A table records its settings in the ``gbx.tiles.overviews`` property. A second call with the same settings continues
+    from the coarsest level built (after a failure, or with a lower ``min_z``); other settings, or levels the build did not
+    write, are refused unless ``replace=True``. The table's bounds stay those of the finest coverage.
+    """
+    from databricks.labs.gbx.tiles import _overviews
+
+    s = _overviews._settings(resampling, encoding, nodata_height, background)
+    if isinstance(source, str):
+        return _overviews.build_table(spark, source, min_z, from_z, s, replace)
+    if replace:
+        raise ValueError(
+            f"{_overviews.FN}: replace applies to a tile table. Fix: leave replace unset for a frame"
+        )
+    return _overviews.build_frame(source, min_z, from_z, s)
+
+
 def gbx_tiles_to_pmtiles(
     spark: SparkSession,
     table: str,

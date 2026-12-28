@@ -206,6 +206,16 @@ describe("the diagram's markers", () => {
     expect(container.querySelector("[data-target=no-entry]")?.hasAttribute("data-hood")).toBe(false);
   });
 
+  test("a row a laptop scales below the marker's height keeps its marker; a sliver does not get one", () => {
+    // The serving schema's function rows are ~22 px high at 1280 wide; the marker is 24 px and must still show there.
+    boxes.load = rect(110, 120, 200, 21);
+    render(<HoodCtx.Provider value={makeHood(step, vi.fn())}><DiagramMarks reveal={0}><Drawing /></DiagramMarks></HoodCtx.Provider>);
+    expect([...container.querySelectorAll(".hood-layer .hood-mark")].map((m) => m.getAttribute("data-target-of"))).toEqual(["load"]);
+    boxes.load = rect(110, 120, 200, 17);
+    render(<HoodCtx.Provider value={makeHood(step, vi.fn())}><DiagramMarks reveal={0}><Drawing /></DiagramMarks></HoodCtx.Provider>);
+    expect(container.querySelectorAll(".hood-layer .hood-mark")).toHaveLength(0);
+  });
+
   test("a click on a node opens its entry; a click on a node with no entry does nothing", () => {
     const open = vi.fn();
     render(<HoodCtx.Provider value={makeHood(step, open)}><DiagramMarks reveal={0}><Drawing /></DiagramMarks></HoodCtx.Provider>);

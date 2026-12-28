@@ -334,7 +334,7 @@ guides:
       - gbx_pmtiles_agg
       - gbx_tile_id
       - gbx_tile_zxy
-    datasources: [pmtiles_gbx]
+    datasources: [pmtiles_gbx, xyz_gbx]
     packages: [pmtiles, tiles]
     tags: [mvt, vector-tiles, pmtiles, tilejson, pyramid, tile-table, web-map, cloud-native]
     skill: geobrix-tiles

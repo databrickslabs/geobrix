@@ -306,4 +306,5 @@ Each line gives the SQL name, a summary, the kind, the release that added the fu
 - [raster_gbx](https://databrickslabs.github.io/geobrix/docs/readers/raster): reader and writer, since 0.4.0
 - [shapefile_gbx](https://databrickslabs.github.io/geobrix/docs/readers/shapefile): reader and writer, since 0.4.0
 - [vector_gbx](https://databrickslabs.github.io/geobrix/docs/readers/vector): reader and writer, since 0.4.0
+- [xyz_gbx](https://databrickslabs.github.io/geobrix/docs/writers/xyz-folder): writer, since 0.6.2
 - [zarr_gbx](https://databrickslabs.github.io/geobrix/docs/readers/zarr): reader, since 0.6.0

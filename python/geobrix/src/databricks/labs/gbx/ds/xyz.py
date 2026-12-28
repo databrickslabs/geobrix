@@ -1,0 +1,248 @@
+"""``xyz_gbx``: write a tile pyramid as ``{z}/{x}/{y}.{ext}`` files (write-only).
+
+Input is exactly ``z, x, y, bytes``, the ``pmtiles_gbx`` contract. Executors write one file per row; the driver writes
+the marker ``.gbx-xyz.json`` (and an optional catalog file) last, so a reader can tell a finished tree from a partial
+one. A failed task removes its own files; an aborted job removes the files of the tasks that finished.
+
+Options: ``scheme`` (``xyz``, the default, or ``tms``: the y of the file name is flipped), ``tileCompression``
+(``none``, the default, or ``gzip``; MVT only, and a payload that is gzip already is written as it is) and ``catalog``
+(``none``, the default, ``tilejson`` or ``metadata``: a small document next to the tree). Save modes are ``append`` and
+``overwrite``; Spark refuses a write with no mode (its default, ``errorifexists``, is not supported for a Python data
+source). Both modes refuse a non-empty folder the writer did not make (no marker), so a folder with other files in it is
+never touched. ``append`` refuses a raster tile that already exists; a repeated MVT tile keeps its last write.
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+import os
+import shutil
+import zlib
+from dataclasses import dataclass, field
+from typing import Dict, Iterator, List, Optional
+
+from pyspark.sql.datasource import DataSource, DataSourceWriter, WriterCommitMessage
+from pyspark.sql.types import StructType
+
+from databricks.labs.gbx.ds._listing import to_local_path
+from databricks.labs.gbx.ds.pmtiles import INPUT_SCHEMA
+
+MARKER = ".gbx-xyz.json"
+EXT = {"png": "png", "jpeg": "jpg", "webp": "webp", "mvt": "pbf", "avif": "avif"}
+
+
+def _refuse(what: str, fix: str) -> ValueError:
+    return ValueError(f"xyz_gbx: {what}. Fix: {fix}")
+
+
+def _is_gzip(data: bytes) -> bool:
+    return data[:2] == b"\x1f\x8b"
+
+
+def _tile_type(data: bytes) -> str:
+    """The tile type name of one payload (``png``, ``jpeg``, ``webp``, ``avif`` or ``mvt``); gzip is looked through."""
+    from databricks.labs.gbx.ds.tiles._header import sniff_tile_type
+
+    head = data
+    if _is_gzip(data):
+        try:
+            head = zlib.decompressobj(31).decompress(data, 32)
+        except zlib.error:
+            head = b""
+    return sniff_tile_type(head).name.lower()
+
+
+@dataclass
+class XyzCommitMessage(WriterCommitMessage):
+    paths: List[str] = field(default_factory=list)
+    tile_type: Optional[str] = None
+    minzoom: Optional[int] = None
+    maxzoom: Optional[int] = None
+
+
+class XyzGbxDataSource(DataSource):
+    @classmethod
+    def name(cls) -> str:
+        return "xyz_gbx"
+
+    def schema(self) -> StructType:
+        return INPUT_SCHEMA
+
+    def writer(self, schema: StructType, overwrite: bool) -> DataSourceWriter:
+        got = [f"{f.name}:{f.dataType.simpleString()}" for f in schema.fields]
+        if got != ["z:int", "x:int", "y:int", "bytes:binary"]:
+            raise _refuse(
+                f"got columns {', '.join(got)}",
+                "select exactly (z:int, x:int, y:int, bytes:binary)",
+            )
+        path = self.options.get("path")
+        if not path:
+            raise _refuse("no output path", "call .save(<folder>)")
+        return XyzGbxWriter(to_local_path(path), dict(self.options), overwrite)
+
+
+class XyzGbxWriter(DataSourceWriter):
+    def __init__(self, root: str, options: Dict[str, str], overwrite: bool):
+        # PySpark lowercases option keys (tileCompression -> tilecompression); normalise once.
+        opts = {k.lower(): v for k, v in options.items()}
+        self.root = root.rstrip("/") or "/"
+        self.scheme = opts.get("scheme", "xyz").lower()
+        if self.scheme not in ("xyz", "tms"):
+            raise _refuse(f"scheme {self.scheme!r}", "use xyz or tms")
+        compression = opts.get("tilecompression", "none").lower()
+        if compression not in ("none", "gzip"):
+            raise _refuse(f"tileCompression {compression!r}", "use none or gzip")
+        self.gzip = compression == "gzip"
+        self.catalog = opts.get("catalog", "none").lower()
+        if self.catalog not in ("tilejson", "metadata", "none"):
+            raise _refuse(f"catalog {self.catalog!r}", "use tilejson, metadata or none")
+        self.append = not overwrite
+        marker = os.path.join(self.root, MARKER)
+        populated = os.path.isdir(self.root) and bool(os.listdir(self.root))
+        if populated and not os.path.isfile(marker):
+            raise _refuse(
+                f"{self.root} is not empty and not a GeoBrix tile folder",
+                "write to an empty or new folder",
+            )
+        self.previous = None
+        if self.append and os.path.isfile(marker):
+            with open(marker) as fh:
+                self.previous = json.load(fh)
+        if overwrite and populated:
+            shutil.rmtree(self.root)
+        os.makedirs(self.root, exist_ok=True)
+
+    def _file(self, z: int, x: int, y: int, ext: str) -> str:
+        row = (2**z - 1 - y) if self.scheme == "tms" else y
+        return os.path.join(self.root, str(z), str(x), f"{row}.{ext}")
+
+    def write(self, iterator: Iterator) -> WriterCommitMessage:
+        msg = XyzCommitMessage()
+        made: List[str] = (
+            []
+        )  # directories this task created, so a failure leaves none behind
+        try:
+            for row in iterator:
+                z, x, y, data = int(row[0]), int(row[1]), int(row[2]), row[3]
+                if data is None:
+                    raise _refuse(
+                        f"tile {z}/{x}/{y} has no bytes",
+                        "filter out NULL tiles before the write",
+                    )
+                if not (0 <= z <= 30 and 0 <= x < 2**z and 0 <= y < 2**z):
+                    raise _refuse(
+                        f"tile {z}/{x}/{y} is outside the grid",
+                        "z is 0 to 30 and x, y are 0 to 2^z - 1",
+                    )
+                data = bytes(data)
+                kind = _tile_type(data)
+                if msg.tile_type is not None and kind != msg.tile_type:
+                    raise _refuse(
+                        f"mixed tile types ({msg.tile_type}, {kind})",
+                        "write one tile type per folder",
+                    )
+                msg.tile_type = kind
+                target = self._file(z, x, y, EXT[kind])
+                if os.path.exists(target) and kind != "mvt":
+                    raise _refuse(
+                        f"{target} already exists",
+                        "write to a new folder, or use mode('overwrite')",
+                    )
+                self._make_dirs(os.path.dirname(target), made)
+                payload = (
+                    gzip.compress(data)
+                    if self.gzip and kind == "mvt" and not _is_gzip(data)
+                    else data
+                )
+                msg.paths.append(target)  # listed first: a failed write is removed too
+                with open(
+                    target, "wb"
+                ) as fh:  # one sequential write: no rename on a Volume
+                    fh.write(payload)
+                msg.minzoom = z if msg.minzoom is None else min(msg.minzoom, z)
+                msg.maxzoom = z if msg.maxzoom is None else max(msg.maxzoom, z)
+        except BaseException:
+            for p in msg.paths:
+                if os.path.exists(p):
+                    os.remove(p)
+            for d in reversed(made):
+                try:
+                    os.rmdir(d)  # only when empty: another task may share it
+                except OSError:
+                    pass
+            raise
+        return msg
+
+    def _make_dirs(self, directory: str, made: List[str]) -> None:
+        missing = []
+        d = directory
+        while d != self.root and not os.path.isdir(d):
+            missing.append(d)
+            d = os.path.dirname(d)
+        for d in reversed(missing):
+            try:
+                os.mkdir(d)
+            except FileExistsError:  # another task made it first
+                continue
+            made.append(d)
+
+    def commit(self, messages: List[Optional[WriterCommitMessage]]) -> None:
+        msgs = [m for m in messages if isinstance(m, XyzCommitMessage) and m.paths]
+        kinds = {m.tile_type for m in msgs} | (
+            {self.previous["tile_type"]} if self.previous else set()
+        )
+        if len(kinds) > 1:
+            self.abort(messages)
+            raise _refuse(
+                f"mixed tile types {sorted(kinds)}", "write one tile type per folder"
+            )
+        if not msgs:
+            return
+        zooms = [m.minzoom for m in msgs] + [m.maxzoom for m in msgs]
+        tiles = sum(len(m.paths) for m in msgs)
+        if self.previous:
+            zooms += [self.previous["minzoom"], self.previous["maxzoom"]]
+            tiles += int(self.previous["tiles"])
+        from databricks.labs.gbx import __version__
+
+        marker = {
+            "writer": "xyz_gbx",
+            "version": __version__,
+            "scheme": self.scheme,
+            "tile_type": kinds.pop(),
+            "minzoom": min(zooms),
+            "maxzoom": max(zooms),
+            "tiles": tiles,
+        }
+        if self.catalog != "none":
+            self._write_catalog(marker)
+        with open(os.path.join(self.root, MARKER), "w") as fh:
+            json.dump(marker, fh)
+
+    def _write_catalog(self, marker: Dict) -> None:
+        # TileJSONCatalog describes PMTiles shards (a shards array), not a {z}/{x}/{y} template, so the document is
+        # built here.
+        name = "tilejson.json" if self.catalog == "tilejson" else "metadata.json"
+        doc = {
+            "tilejson": "3.0.0",
+            "scheme": marker["scheme"],
+            "minzoom": marker["minzoom"],
+            "maxzoom": marker["maxzoom"],
+            "tiles": ["{z}/{x}/{y}." + EXT[marker["tile_type"]]],
+        }
+        with open(os.path.join(self.root, name), "w") as fh:
+            json.dump(doc, fh)
+
+    def abort(self, messages: List[Optional[WriterCommitMessage]]) -> None:
+        for m in messages:
+            if isinstance(m, XyzCommitMessage):
+                for p in m.paths:
+                    if os.path.exists(p):
+                        os.remove(p)
+        self._prune_empty_dirs()
+
+    def _prune_empty_dirs(self) -> None:
+        for dirpath, _, _ in sorted(os.walk(self.root), key=lambda t: -len(t[0])):
+            if dirpath != self.root and not os.listdir(dirpath):
+                os.rmdir(dirpath)

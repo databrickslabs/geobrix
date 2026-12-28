@@ -542,6 +542,14 @@
       "since": "0.4.0"
     },
     {
+      "name": "xyz_gbx",
+      "kind": "writer",
+      "impl": "python",
+      "ref": "databricks.labs.gbx.ds.xyz:XyzGbxDataSource",
+      "page": "writers/xyz-folder",
+      "since": "0.6.2"
+    },
+    {
       "name": "file_gbx",
       "kind": "reader",
       "impl": "python",

@@ -264,6 +264,38 @@ def gbx_tiles_to_pmtiles(
     )
 
 
+def gbx_tiles_to_folder(
+    spark: SparkSession,
+    table: str,
+    path: str,
+    *,
+    time: Any = None,
+    tileset: Any = None,
+    **options: Any,
+) -> str:
+    """Write one slice of a tile table as a ``{z}/{x}/{y}.{ext}`` folder; returns ``path``.
+
+    Any static file host or XYZ client (MapLibre, Leaflet, QGIS) can then use the folder.
+
+    Args:
+        spark: The session.
+        table: A table written by :func:`gbx_tiles_write`.
+        path: The folder to write: a UC Volume path (``/Volumes/c/s/v/roads``), empty or new, or one this writer made.
+        time: The value of the time column to export; required when the table has one (a folder holds one slice).
+        tileset: The value of the tileset column to export; required when the table has one.
+        **options: ``mode`` (``append``, the default, or ``overwrite``; a folder with other files in it is refused in
+            both), and the ``xyz_gbx`` writer options ``scheme`` (``xyz`` or ``tms``), ``tileCompression`` (``none`` or
+            ``gzip``; MVT only) and ``catalog`` (``none``, ``tilejson`` or ``metadata``). A gzip MVT table writes its
+            tiles gzipped once.
+
+    The marker file ``.gbx-xyz.json`` is written last, so a folder without it is not a finished tree. The folder is
+    written from the executors, so ``path`` must be a ``/Volumes`` path (or any path every node sees).
+    """
+    from databricks.labs.gbx.tiles import _folder
+
+    return _folder.to_folder(spark, table, path, time=time, tileset=tileset, **options)
+
+
 def gbx_tiles_from_pmtiles(
     spark: SparkSession,
     path: str,

@@ -1,0 +1,324 @@
+"""xyz_gbx: a pyramid as {z}/{x}/{y}.{ext} files on a Volume."""
+
+import gzip
+import json
+import os
+import shutil
+import uuid
+
+import pytest
+
+from ..zarr.conftest import delta_session
+
+pytestmark = pytest.mark.delta  # gbx_tiles_to_folder reads a Delta tile table
+
+#: A directory under the container's sample-data Volumes, which has FUSE-like file semantics.
+_VOLUME_PARENT = "/Volumes/main/default"
+
+
+@pytest.fixture(scope="module")
+def spark(tmp_path_factory):
+    """Module scope: a Delta session for the tile-table test; it ends with this file."""
+    session = delta_session(tmp_path_factory.mktemp("delta_wh"))
+    yield session
+    session.stop()
+
+
+@pytest.fixture
+def volume_dir():
+    """An empty directory under /Volumes, removed after the test; skips when the Volumes are not mounted."""
+    if not os.path.isdir(_VOLUME_PARENT) or not os.access(_VOLUME_PARENT, os.W_OK):
+        pytest.skip("PRECONDITION MISSING: /Volumes mount; xyz_gbx tests not run")
+    path = f"{_VOLUME_PARENT}/xyz-test-{uuid.uuid4().hex[:12]}"
+    os.makedirs(path)
+    yield path
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def register(spark):
+    from databricks.labs.gbx import manager
+
+    manager.register_sources(spark, only=["xyz_gbx"])
+
+
+def png_tile(v=1):
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.fromarray(np.full((4, 4, 4), v, dtype=np.uint8), "RGBA").save(buf, "PNG")
+    return buf.getvalue()
+
+
+def mvt_tile(name="l"):
+    from databricks.labs.gbx.pyvx._mvt import encode_layer
+
+    return encode_layer([{"geometry": "POINT (10 10)", "properties": {"k": 1}}], name)
+
+
+def frame(spark, rows):
+    return spark.createDataFrame(rows, "z INT, x INT, y INT, bytes BINARY")
+
+
+# --- Step 1: the save modes Spark gives a Python data source ---------------------------------------------------------
+
+
+def _probe_source():
+    """A data source whose ``writer()`` records the ``overwrite`` flag in the file named by the ``record`` option.
+
+    Spark builds the writer in a Python worker, not in the test process, so the flag travels through a file.
+    """
+    from pyspark.sql.datasource import DataSource
+
+    class ModeProbe(DataSource):
+        @classmethod
+        def name(cls):
+            return "mode_probe_gbx"
+
+        def schema(self):
+            return "z INT, x INT, y INT, bytes BINARY"
+
+        def writer(self, schema, overwrite):
+            with open(self.options["record"], "w") as fh:
+                fh.write(str(overwrite))
+            raise RuntimeError("probe stops the write")
+
+    return ModeProbe
+
+
+@pytest.mark.parametrize("mode, expected", [("append", "False"), ("overwrite", "True")])
+def test_modes_spark_passes(spark, tmp_path, mode, expected):
+    """Spark hands a Python writer ``overwrite=False`` for append and ``overwrite=True`` for overwrite."""
+    spark.dataSource.register(_probe_source())
+    record = tmp_path / "overwrite.txt"
+    with pytest.raises(Exception):
+        frame(spark, [(0, 0, 0, b"x")]).write.format("mode_probe_gbx").mode(
+            mode
+        ).option("record", str(record)).save(str(tmp_path / "t"))
+    assert record.read_text() == expected
+
+
+def test_default_mode_is_refused_by_spark(spark, tmp_path):
+    """With no mode Spark's default is ErrorIfExists, and a Python data source cannot take it: the write is refused
+    before the writer is built. xyz_gbx therefore takes append or overwrite only."""
+    spark.dataSource.register(_probe_source())
+    record = tmp_path / "overwrite.txt"
+    with pytest.raises(Exception) as exc:
+        frame(spark, [(0, 0, 0, b"x")]).write.format("mode_probe_gbx").option(
+            "record", str(record)
+        ).save(str(tmp_path / "t"))
+    print("DEFAULT MODE: refused:", str(exc.value).splitlines()[0])
+    assert not record.exists()  # writer() was never reached
+    assert "UNSUPPORTED_DATA_SOURCE_SAVE_MODE" in str(
+        exc.value
+    ) and "ErrorIfExists" in str(exc.value)
+
+
+# --- Step 2: the writer -----------------------------------------------------------------------------------------------
+
+
+def test_writes_xyz_tree_and_marker(spark, volume_dir):
+    register(spark)
+    frame(spark, [(1, 0, 1, png_tile()), (2, 3, 2, png_tile())]).write.format(
+        "xyz_gbx"
+    ).mode("append").save(volume_dir)
+    assert os.path.isfile(f"{volume_dir}/1/0/1.png")
+    assert os.path.isfile(f"{volume_dir}/2/3/2.png")
+    marker = json.load(open(f"{volume_dir}/.gbx-xyz.json"))
+    assert (
+        marker["tile_type"],
+        marker["minzoom"],
+        marker["maxzoom"],
+        marker["tiles"],
+    ) == ("png", 1, 2, 2)
+    assert marker["writer"] == "xyz_gbx" and marker["scheme"] == "xyz"
+
+
+def test_accepts_a_dbfs_prefixed_path(spark, volume_dir):
+    register(spark)
+    frame(spark, [(0, 0, 0, png_tile())]).write.format("xyz_gbx").mode("append").save(
+        f"dbfs:{volume_dir}"
+    )
+    assert os.path.isfile(f"{volume_dir}/0/0/0.png")
+
+
+def test_tms_flips_y(spark, volume_dir):
+    register(spark)
+    frame(spark, [(2, 3, 0, png_tile())]).write.format("xyz_gbx").mode("append").option(
+        "scheme", "tms"
+    ).save(volume_dir)
+    assert os.path.isfile(f"{volume_dir}/2/3/3.png")  # 2^2 - 1 - 0
+    assert json.load(open(f"{volume_dir}/.gbx-xyz.json"))["scheme"] == "tms"
+
+
+def test_mvt_gzip(spark, volume_dir):
+    register(spark)
+    mvt = mvt_tile()
+    frame(spark, [(0, 0, 0, mvt)]).write.format("xyz_gbx").mode("append").option(
+        "tileCompression", "gzip"
+    ).save(volume_dir)
+    assert gzip.decompress(open(f"{volume_dir}/0/0/0.pbf", "rb").read()) == mvt
+
+
+def test_mvt_gzip_option_does_not_compress_twice(spark, volume_dir):
+    register(spark)
+    once = gzip.compress(mvt_tile())
+    frame(spark, [(0, 0, 0, once)]).write.format("xyz_gbx").mode("append").option(
+        "tileCompression", "gzip"
+    ).save(volume_dir)
+    assert open(f"{volume_dir}/0/0/0.pbf", "rb").read() == once
+
+
+def test_catalog_tilejson(spark, volume_dir):
+    register(spark)
+    frame(spark, [(1, 0, 1, png_tile()), (2, 3, 2, png_tile())]).write.format(
+        "xyz_gbx"
+    ).mode("append").option("catalog", "tilejson").save(volume_dir)
+    doc = json.load(open(f"{volume_dir}/tilejson.json"))
+    assert doc["tiles"] == ["{z}/{x}/{y}.png"] and (doc["minzoom"], doc["maxzoom"]) == (
+        1,
+        2,
+    )
+
+
+def test_append_refuses_existing_raster_tile(spark, volume_dir):
+    register(spark)
+    df = frame(spark, [(0, 0, 0, png_tile())])
+    df.write.format("xyz_gbx").mode("append").save(volume_dir)
+    with pytest.raises(Exception, match="already exists"):
+        df.write.format("xyz_gbx").mode("append").save(volume_dir)
+
+
+def test_append_adds_to_a_geobrix_tree(spark, volume_dir):
+    register(spark)
+    frame(spark, [(1, 0, 0, png_tile())]).write.format("xyz_gbx").mode("append").save(
+        volume_dir
+    )
+    frame(spark, [(2, 0, 0, png_tile())]).write.format("xyz_gbx").mode("append").save(
+        volume_dir
+    )
+    marker = json.load(open(f"{volume_dir}/.gbx-xyz.json"))
+    assert (marker["minzoom"], marker["maxzoom"], marker["tiles"]) == (1, 2, 2)
+
+
+def test_append_refuses_foreign_folder(spark, volume_dir):
+    register(spark)
+    open(f"{volume_dir}/mine.txt", "w").write("keep")
+    with pytest.raises(Exception, match="not a GeoBrix tile folder"):
+        frame(spark, [(0, 0, 0, png_tile())]).write.format("xyz_gbx").mode(
+            "append"
+        ).save(volume_dir)
+
+
+def test_overwrite_refuses_foreign_folder(spark, volume_dir):
+    register(spark)
+    open(f"{volume_dir}/mine.txt", "w").write("keep")
+    with pytest.raises(Exception, match="not a GeoBrix tile folder"):
+        frame(spark, [(0, 0, 0, png_tile())]).write.format("xyz_gbx").mode(
+            "overwrite"
+        ).save(volume_dir)
+    assert open(f"{volume_dir}/mine.txt").read() == "keep"
+
+
+def test_overwrite_replaces_a_geobrix_tree(spark, volume_dir):
+    register(spark)
+    frame(spark, [(1, 0, 0, png_tile())]).write.format("xyz_gbx").mode("append").save(
+        volume_dir
+    )
+    frame(spark, [(2, 0, 0, png_tile())]).write.format("xyz_gbx").mode(
+        "overwrite"
+    ).save(volume_dir)
+    assert not os.path.exists(f"{volume_dir}/1")
+    assert os.path.isfile(f"{volume_dir}/2/0/0.png")
+
+
+def test_refuses_mixed_tile_types(spark, volume_dir):
+    register(spark)
+    rows = [(0, 0, 0, png_tile()), (1, 0, 0, b"\xff\xd8\xff\xe0" + b"0" * 20)]
+    with pytest.raises(Exception, match="mixed tile types"):
+        frame(spark, rows).write.format("xyz_gbx").mode("append").save(volume_dir)
+    assert not os.path.exists(f"{volume_dir}/.gbx-xyz.json")
+
+
+def test_failed_task_leaves_no_files(spark, volume_dir):
+    register(spark)
+    rows = [
+        (0, 0, 0, png_tile()),
+        (1, 0, 0, None),
+    ]  # NULL payload fails the task after the first file
+    with pytest.raises(Exception):
+        spark.createDataFrame(rows, "z INT, x INT, y INT, bytes BINARY").coalesce(
+            1
+        ).write.format("xyz_gbx").mode("append").save(volume_dir)
+    assert os.listdir(volume_dir) == []
+
+
+def test_refuses_wrong_schema(spark, volume_dir):
+    register(spark)
+    with pytest.raises(Exception, match="z:int, x:int, y:int, bytes:binary"):
+        spark.createDataFrame(
+            [(0, 0, 0, b"x", 1)], "z INT, x INT, y INT, bytes BINARY, extra INT"
+        ).write.format("xyz_gbx").mode("append").save(volume_dir)
+
+
+def test_refuses_unknown_scheme(spark, volume_dir):
+    register(spark)
+    with pytest.raises(Exception, match="scheme"):
+        frame(spark, [(0, 0, 0, png_tile())]).write.format("xyz_gbx").mode(
+            "append"
+        ).option("scheme", "quad").save(volume_dir)
+
+
+# --- gbx_tiles_to_folder ----------------------------------------------------------------------------------------------
+
+
+def _table_name(tmp_path):
+    return f"tiles_folder_{uuid.uuid4().hex[:8]}"
+
+
+def test_tiles_to_folder_matches_the_writer(spark, volume_dir, tmp_path):
+    from databricks.labs.gbx.tiles.functions import gbx_tiles_to_folder, gbx_tiles_write
+
+    register(spark)
+    df = frame(spark, [(1, 0, 1, png_tile()), (1, 1, 1, png_tile(9))])
+    name = _table_name(tmp_path)
+    gbx_tiles_write(df, name)
+    try:
+        assert gbx_tiles_to_folder(spark, name, volume_dir) == volume_dir
+        assert sorted(os.listdir(f"{volume_dir}/1")) == ["0", "1"]
+        assert open(f"{volume_dir}/1/0/1.png", "rb").read() == png_tile()
+    finally:
+        spark.sql(f"DROP TABLE IF EXISTS {name}")
+
+
+def test_tiles_to_folder_keeps_gzip_payloads_once(spark, volume_dir, tmp_path):
+    """A gzip MVT table stores gzipped payloads; the folder holds each tile gzipped once, byte for byte."""
+    from databricks.labs.gbx.tiles.functions import gbx_tiles_to_folder, gbx_tiles_write
+
+    register(spark)
+    mvt = mvt_tile()
+    name = _table_name(tmp_path)
+    gbx_tiles_write(frame(spark, [(0, 0, 0, gzip.compress(mvt))]), name)
+    try:
+        gbx_tiles_to_folder(spark, name, volume_dir)
+        raw = open(f"{volume_dir}/0/0/0.pbf", "rb").read()
+        assert gzip.decompress(raw) == mvt  # one layer of gzip, not two
+    finally:
+        spark.sql(f"DROP TABLE IF EXISTS {name}")
+
+
+def test_tiles_to_folder_overwrite_option(spark, volume_dir, tmp_path):
+    from databricks.labs.gbx.tiles.functions import gbx_tiles_to_folder, gbx_tiles_write
+
+    register(spark)
+    name = _table_name(tmp_path)
+    gbx_tiles_write(frame(spark, [(1, 0, 0, png_tile())]), name)
+    try:
+        gbx_tiles_to_folder(spark, name, volume_dir)
+        gbx_tiles_to_folder(spark, name, volume_dir, mode="overwrite", scheme="tms")
+        assert os.path.isfile(f"{volume_dir}/1/0/1.png")  # tms flips y=0 at z=1
+        assert json.load(open(f"{volume_dir}/.gbx-xyz.json"))["scheme"] == "tms"
+    finally:
+        spark.sql(f"DROP TABLE IF EXISTS {name}")

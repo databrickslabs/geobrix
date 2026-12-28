@@ -24,6 +24,7 @@ Readers and writers (`spark.read.format(name)`, `df.write.format(name)`):
 | Format | Kind | Since | Docs |
 |---|---|---|---|
 | `pmtiles_gbx` | reader and writer | 0.4.0 | [readers/pmtiles](https://databrickslabs.github.io/geobrix/docs/readers/pmtiles) |
+| `xyz_gbx` | writer | 0.6.2 | [writers/xyz-folder](https://databrickslabs.github.io/geobrix/docs/writers/xyz-folder) |
 
 Python packages: `databricks.labs.gbx.pmtiles`, `databricks.labs.gbx.tiles`.
 

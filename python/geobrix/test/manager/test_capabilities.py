@@ -86,7 +86,7 @@ def test_every_python_datasource_is_in_exactly_one_guide(caps_mod, man):
             assert ds not in owners, f"{ds} is in {owners[ds]} and {g.id}"
             owners[ds] = g.id
     assert set(owners) == {d.name for d in man.datasources if d.impl == "python"}
-    assert len(owners) == 15
+    assert len(owners) == 16
 
 
 def test_every_public_package_is_in_exactly_one_guide(caps_mod):

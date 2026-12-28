@@ -24,7 +24,7 @@ To find a function, read the function index. To use a function, read its package
 - [PMTiles Function Reference](https://databrickslabs.github.io/geobrix/docs/api/pmtiles-functions): 1 PMTiles function.
 - [Tiles Function Reference](https://databrickslabs.github.io/geobrix/docs/api/tiles-functions): 2 Tiles functions.
 - [General Function Reference](https://databrickslabs.github.io/geobrix/docs/api/general-functions): 1 General function.
-- [Functions Overview](https://databrickslabs.github.io/geobrix/docs/api/overview)
+- [Functions Overview](https://databrickslabs.github.io/geobrix/docs/api)
 - [Surfaces & Levels](https://databrickslabs.github.io/geobrix/docs/api/execution-tiers): The surfaces you call from, and the levels that run each function.
 - [Availability by surface](https://databrickslabs.github.io/geobrix/docs/api/availability): Every function by surface and level.
 - [Native spatial types](https://databrickslabs.github.io/geobrix/docs/api/native-spatial-types): Return and take GEOMETRY and GEOGRAPHY: native mode, SRID rules, readers, writers and fix_srid.
@@ -43,9 +43,9 @@ To find a function, read the function index. To use a function, read its package
 
 - [Readers & Writers](https://databrickslabs.github.io/geobrix/docs/readers-writers): Every reader and writer format, with its `*_gbx` name.
 - [Choosing a Format](https://databrickslabs.github.io/geobrix/docs/choosing-a-format)
-- [Readers Overview](https://databrickslabs.github.io/geobrix/docs/readers/overview)
+- [Readers Overview](https://databrickslabs.github.io/geobrix/docs/readers)
 - [Writers Overview](https://databrickslabs.github.io/geobrix/docs/writers/overview)
-- [Ingestion Pipelines](https://databrickslabs.github.io/geobrix/docs/ingestion/overview): Keep tables in sync with landing folders.
+- [Ingestion Pipelines](https://databrickslabs.github.io/geobrix/docs/ingestion): Keep tables in sync with landing folders.
 - [Big Data Formats](https://databrickslabs.github.io/geobrix/docs/formats/overview): Parquet, Delta Lake and Iceberg.
 - [COG Reader](https://databrickslabs.github.io/geobrix/docs/readers/cog)
 - [EXIF/GPS Reader — `exif_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/exif)

@@ -229,7 +229,7 @@ Read more: [Grid Raster Tessellation](https://databrickslabs.github.io/geobrix/d
 
 Segment imagery with GeoSAM and serve the model on Databricks. Build orthomosaics from drone photos with structure from motion on Serverless GPU.
 
-Read more: [Geospatial Models](https://databrickslabs.github.io/geobrix/docs/models/overview), [GeoSAM Segmentation](https://databrickslabs.github.io/geobrix/docs/models/geosam), [Serving GeoSAM](https://databrickslabs.github.io/geobrix/docs/models/serving).
+Read more: [Geospatial Models](https://databrickslabs.github.io/geobrix/docs/models), [GeoSAM Segmentation](https://databrickslabs.github.io/geobrix/docs/models/geosam), [Serving GeoSAM](https://databrickslabs.github.io/geobrix/docs/models/serving).
 
 This guide has no SQL function.
 
@@ -239,7 +239,7 @@ Python packages: `databricks.labs.gbx.models`.
 
 Run GDAL commands on raster tiles with gbx_rst_gdal and the GDAL command line. Use rasterio across the cluster, write custom UDFs and combine GeoBrix with other libraries.
 
-Read more: [Advanced Usage Overview](https://databrickslabs.github.io/geobrix/docs/advanced/overview), [GDAL Command Line Integration](https://databrickslabs.github.io/geobrix/docs/advanced/gdal-cli), [Custom Spark UDFs with GeoBrix](https://databrickslabs.github.io/geobrix/docs/advanced/custom-udfs), [Third-Party Library Integration](https://databrickslabs.github.io/geobrix/docs/advanced/library-integration).
+Read more: [Advanced Usage Overview](https://databrickslabs.github.io/geobrix/docs/advanced), [GDAL Command Line Integration](https://databrickslabs.github.io/geobrix/docs/advanced/gdal-cli), [Custom Spark UDFs with GeoBrix](https://databrickslabs.github.io/geobrix/docs/advanced/custom-udfs), [Third-Party Library Integration](https://databrickslabs.github.io/geobrix/docs/advanced/library-integration).
 
 | SQL name | Summary | Python | Since | Docs |
 |---|---|---|---|---|

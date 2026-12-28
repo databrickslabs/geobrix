@@ -28,7 +28,7 @@ PMTiles archive for interactive map preview. An optional capstone notebook (`03_
 then derives two complementary views of the published COG. The first view is georeferenced **object**
 polygons with GeoSAM (`gbx.models`). GeoSAM runs in-notebook across 1..N GPUs, or behind a served
 Unity Gateway GPU Model Serving endpoint. The second view is a **land-cover** region map with RasterX's
-`rst_land_cover`, entirely on CPU. See [Geospatial Models](../models/overview),
+`rst_land_cover`, entirely on CPU. See [Geospatial Models](../models/overview.mdx),
 [GeoSAM](../models/geosam), and [RasterX functions](../api/raster-functions#rst_land_cover).
 
 :::tip View on GitHub
@@ -71,8 +71,8 @@ needs no GPU. The notebook takes the series' paths from `%run ./config_nb` and c
 
 - [Raster tiles, large rasters, virtual tiles and raster I/O helpers](../api/tile-structure): 3 functions, 9 Python helpers.
 - [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](../api/vizx): 8 Python helpers.
-- [Geo AI on rasters: GeoSAM segmentation, model serving and orthomosaics](../models/overview): 5 Python helpers.
-- [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](../readers/overview): 4 formats.
+- [Geo AI on rasters: GeoSAM segmentation, model serving and orthomosaics](../models/overview.mdx): 5 Python helpers.
+- [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](../readers/overview.mdx): 4 formats.
 - [Process rasters in SQL and Python: clip, resample, reproject, filter and combine](../api/raster-functions): 2 functions.
 - [Convert rasters to vectors and vectors to rasters (rasterize, polygonize, contour)](../api/raster-functions): 1 function.
 - [Raster web tiles and terrain tiles (Terrain-RGB and Terrarium)](../writers/terrain-tiles): 1 function.
@@ -787,7 +787,7 @@ Drone JPEGs (local or Volume)
   [`rst_polygonize`](../api/raster-functions#rst_polygonize) for `03_segment`'s land-cover
   step.
 - **[PMTiles writer](../writers/pmtiles)** — encode the COG output for browser-based delivery.
-- **[Geospatial Models overview](../models/overview)** — the `gbx.models` load → run →
+- **[Geospatial Models overview](../models/overview.mdx)** — the `gbx.models` load → run →
   serve lifecycle behind `03_segment`'s GeoSAM step.
 - **[GeoSAM](../models/geosam)** — `load_geosam` / `segment_raster` parameter reference
   used by `03_segment`.

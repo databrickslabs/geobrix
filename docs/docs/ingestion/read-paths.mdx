@@ -10,7 +10,7 @@ import readPathsExamples from '!!raw-loader!../../tests/python/ingestion/read_pa
 
 _Since:_ **v0.6.0**
 
-`read_paths` is the building block of the [Ingestion Pipelines](./overview). It takes a DataFrame
+`read_paths` is the building block of the [Ingestion Pipelines](./overview.mdx). It takes a DataFrame
 of file paths (a batch listing or an Auto Loader stream) and reads every file with the GeoBrix
 reader you name. Use it directly in notebooks and jobs. [`declare_ingest`](./auto-loader) and the
 [Lakeflow connector](./lakeflow-connector) read files with the same code, so the
@@ -264,7 +264,7 @@ treated as an error. In a stream, Auto Loader counts such a file as processed.
 
 ## See also
 
-- [Ingestion Pipelines](./overview): choosing between the connector, Auto Loader pipelines and
+- [Ingestion Pipelines](./overview.mdx): choosing between the connector, Auto Loader pipelines and
   `read_paths`.
 - The readers `read_paths` drives, and their options: [Vector](../readers/vector),
   [LiDAR](../readers/lidar), [EXIF/GPS](../readers/exif), [Raster](../readers/raster),

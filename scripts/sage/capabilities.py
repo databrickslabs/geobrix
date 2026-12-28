@@ -134,6 +134,19 @@ def _doc_pages() -> List[str]:
     return pages
 
 
+# These five overview pages are served at the section root (their front matter sets the slug), so the public
+# URL is the root: the docs site redirects the old `<section>/overview` URL there.
+SECTION_ROOTS = ("advanced", "api", "ingestion", "models", "readers")
+
+
+def public_page(page: str) -> str:
+    """The URL path of a docs page: a section overview is served at its section root."""
+    for root in SECTION_ROOTS:
+        if page == f"{root}/overview":
+            return root
+    return page
+
+
 def _page_exists(page: str) -> bool:
     return (DOCS_ROOT / f"{page}.mdx").is_file()
 

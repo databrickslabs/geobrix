@@ -72,7 +72,12 @@ def test_every_link_is_absolute_and_resolves_to_a_page_and_heading(llms, name):
         path, _, anchor = link[len(SITE) + 1 :].partition("#")
         if path.startswith("docs/"):
             page = path[len("docs/") :]
-            assert (REPO / "docs/docs" / f"{page}.mdx").exists(), link
+            # A section root (docs/api) is its overview page, which sets that slug.
+            source = REPO / "docs/docs" / f"{page}.mdx"
+            if not source.exists():
+                page = f"{page}/overview"
+                source = REPO / "docs/docs" / f"{page}.mdx"
+            assert source.exists(), link
             if anchor:
                 assert anchor in llms.heading_anchors(page).values(), link
         else:

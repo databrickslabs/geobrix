@@ -126,7 +126,7 @@ def version() -> str:
 
 
 def docs_url(page: str) -> str:
-    return DOCS + page
+    return DOCS + capabilities.public_page(page)
 
 
 def repo_url(path: str) -> str:

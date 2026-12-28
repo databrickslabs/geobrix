@@ -18,11 +18,11 @@ The example is a Lakeflow bundle. It prepares the data once, serves it from the 
 - [Raster statistics, sampling and zonal statistics](https://databrickslabs.github.io/geobrix/docs/api/raster-sampling): 5 functions.
 - [Spectral indices and terrain analysis from rasters (NDVI, slope, hillshade, viewshed)](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 5 functions.
 - [GeoBrix on SQL warehouses and Genie: Unity Catalog functions and raster in Genie](https://databrickslabs.github.io/geobrix/docs/api/uc-functions): 4 Python helpers.
-- [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](https://databrickslabs.github.io/geobrix/docs/readers/overview): 3 formats.
+- [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](https://databrickslabs.github.io/geobrix/docs/readers): 3 formats.
 - [Convert rasters to vectors and vectors to rasters (rasterize, polygonize, contour)](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 3 functions.
 - [Raster web tiles and terrain tiles (Terrain-RGB and Terrarium)](https://databrickslabs.github.io/geobrix/docs/writers/terrain-tiles): 3 functions.
 - [Read and write vector file formats: Shapefile, GeoPackage, File GDB and GeoJSON](https://databrickslabs.github.io/geobrix/docs/readers/vector): 3 formats.
-- [Advanced raster work: run GDAL, rasterio and your own code on tiles](https://databrickslabs.github.io/geobrix/docs/advanced/overview): 1 function.
+- [Advanced raster work: run GDAL, rasterio and your own code on tiles](https://databrickslabs.github.io/geobrix/docs/advanced): 1 function.
 - [Geometry validity, cleaning and coverage checks](https://databrickslabs.github.io/geobrix/docs/api/geometry-validity): 1 function.
 - [GeoParquet, Databricks spatial types and Delta, Iceberg and Parquet tables](https://databrickslabs.github.io/geobrix/docs/readers/geoparquet): 1 Python helper.
 - [Surfaces, subdividing large geometries and legacy geometry migration](https://databrickslabs.github.io/geobrix/docs/api/subdivide-geometries): 1 function.

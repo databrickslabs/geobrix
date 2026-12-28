@@ -113,8 +113,10 @@ def _url_findings(ref: str, url: str, repo: Path) -> List[str]:
         page = path[len(listings.DOCS) :]
         if (repo / "docs" / "docs" / f"{page}.mdx").is_file():
             return []
-        # A section root such as /docs/advanced is a redirect to its overview page: the catalog trims an
-        # .../overview URL to that root, so the root is the stable form of an overview link.
+        # A section root such as /docs/advanced is its overview page (the overview's slug): the catalog trims
+        # an .../overview URL to that root, so the root is the stable form of an overview link.
+        if (repo / "docs" / "docs" / page.lstrip("/") / "overview.mdx").is_file():
+            return []
         if f"/docs/{page.lstrip('/')}" in _docs_redirects(repo):
             return []
         return [f"{where} is not a docs page or a docs redirect: {url}"]

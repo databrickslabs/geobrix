@@ -21,7 +21,7 @@ SELECT driver, description, requires FROM gbx_drivers() WHERE write AND allowed
 
 ## Readers
 
-Load geospatial files into a distributed DataFrame. The raster readers (`raster_gbx`, `gtiff_gbx`, `cog_gbx`) return **[virtual tiles](./api/virtual-tiles)** by default — bytes-free `(path, window)` references; pass `.option("virtualTiles", "false")` to get materialized bytes instead. See the **[Readers Overview](./readers/overview)**
+Load geospatial files into a distributed DataFrame. The raster readers (`raster_gbx`, `gtiff_gbx`, `cog_gbx`) return **[virtual tiles](./api/virtual-tiles)** by default — bytes-free `(path, window)` references; pass `.option("virtualTiles", "false")` to get materialized bytes instead. See the **[Readers Overview](./readers/overview.mdx)**
 for the full list, output schemas, and options.
 
 _Parenthetical `(x.y.z)` is the GeoBrix release each reader/writer first shipped (its "since" version)._
@@ -216,7 +216,7 @@ format fits.
 
 ## Next Steps
 
-- [Readers Overview](./readers/overview) — every reader, tier differences, output schemas, options.
+- [Readers Overview](./readers/overview.mdx) — every reader, tier differences, output schemas, options.
 - [Writers Overview](./writers/overview) — the column contract, single-file vs sharded writers, per-format details.
 - [VRT & Mosaics](./api/vrt-mosaic) — tile a large source into bounded mini-COGs + a portable VRT index; read back with `raster_gbx` or `cog_gbx`.
 - [Serverless & Memory](./serverless-and-memory) — connect-aware caps, materialize-vs-virtual, memory-safe write patterns, and caveats.

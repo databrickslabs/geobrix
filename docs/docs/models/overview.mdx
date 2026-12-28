@@ -1,4 +1,5 @@
 ---
+slug: /models
 sidebar_position: 1
 title: Geospatial Models
 ---
@@ -33,7 +34,7 @@ so the env wheel stays importable with no GPU dependencies installed.
 3. **The served model imports GeoBrix.** When a GeoSAM model is registered for serving,
    its `pip_requirements` include the GeoBrix env wheel alongside `segment-geospatial`.
    The deployed model's runtime environment carries GeoBrix, not just the raw
-   segmentation backend. See [Serving](./serving).
+   segmentation backend. See [Serving](./serving.mdx).
 
 ## The model lifecycle
 
@@ -51,7 +52,7 @@ raw `ImportError` at package-import time.
 `segment_raster(tile_or_path, ...)` is the single call a notebook makes. It chips the
 input into an overlapping grid and runs the segmenter across one or many GPUs. It then vectorizes
 each chip's label mask into georeferenced polygons, with NoData masked out. It merges the
-fragments of an object that a tile seam cut into one polygon per real-world object. A `segmenter` you pass in receives each chip's bands as read, for example `H x W x 8` float32 for an 8-band stack. Each label it returns becomes one polygon per chip. See [GeoSAM](./geosam) for the full
+fragments of an object that a tile seam cut into one polygon per real-world object. A `segmenter` you pass in receives each chip's bands as read, for example `H x W x 8` float32 for an 8-band stack. Each label it returns becomes one polygon per chip. See [GeoSAM](./geosam.mdx) for the full
 parameter reference.
 
 ### Serve
@@ -59,7 +60,7 @@ parameter reference.
 `build_geosam_pyfunc` wraps `segment_raster` in an MLflow `PythonModel`;
 `register_to_unity_gateway` logs and registers it to the Unity Catalog model registry;
 `create_endpoint` stands up a GPU Model Serving endpoint; `query` calls it. See
-[Serving](./serving).
+[Serving](./serving.mdx).
 
 ## Installation
 
@@ -72,10 +73,10 @@ The package is CPU-importable — `import databricks.labs.gbx.models`
 never touches torch. GPU deps load only inside `load_geosam`.
 
 GeoSAM segmentation is the model behind the object-segmentation step in the
-[orthomosaic photogrammetry](../notebooks/orthomosaic) capstone — turning a published
+[orthomosaic photogrammetry](../notebooks/orthomosaic.mdx) capstone — turning a published
 orthomosaic into per-object polygons.
 
 ## Next steps
 
-- **[GeoSAM](./geosam)** — `load_geosam` + `segment_raster`, automatic-mask mode, parameters.
-- **[Serving](./serving)** — register to Unity Catalog, stand up a GPU endpoint, query it.
+- **[GeoSAM](./geosam.mdx)** — `load_geosam` + `segment_raster`, automatic-mask mode, parameters.
+- **[Serving](./serving.mdx)** — register to Unity Catalog, stand up a GPU endpoint, query it.

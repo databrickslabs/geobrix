@@ -88,7 +88,14 @@ def version_series() -> str:
     return f"{m.group(1)}.{m.group(2)}.x"
 
 
+# A section overview is served at its section root; keep in step with `SECTION_ROOTS` in scripts/sage/capabilities.py.
+SECTION_ROOTS = ("advanced", "api", "ingestion", "models", "readers")
+
+
 def url(page_id: str, anchor: str = "") -> str:
+    for root in SECTION_ROOTS:
+        if page_id == f"{root}/overview":
+            page_id = root
     return f"{SITE}/docs/{page_id}" + (f"#{anchor}" if anchor else "")
 
 

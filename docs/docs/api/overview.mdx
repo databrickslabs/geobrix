@@ -1,4 +1,5 @@
 ---
+slug: /api
 sidebar_position: 1
 ---
 
@@ -15,7 +16,7 @@ import onDatabricksDark from '../../../resources/images/diagrams/overview/geobri
 
 # Functions Overview
 
-GeoBrix provides four specialized packages for different spatial processing needs. All packages expose SQL and Python APIs. The GeoBrix JAR is a performance add-on that dedicated compute can load: it speeds up some functions there. See [Functions the JAR speeds up](./jar-functions).
+GeoBrix provides four specialized packages for different spatial processing needs. All packages expose SQL and Python APIs. The GeoBrix JAR is a performance add-on that dedicated compute can load: it speeds up some functions there. See [Functions the JAR speeds up](./jar-functions.mdx).
 
 GeoBrix returns geometry as WKB by default. [Native spatial types](./native-spatial-types.mdx) shows how to return Databricks `GEOMETRY` instead.
 
@@ -42,7 +43,7 @@ Full-spectrum raster processing for Databricks. It is the successor to Mosaic ra
 - COG output, proximity, contour, viewshed
 - Virtual tiles — bytes-free windowed reads for multi-gigabyte rasters; COG-preparation lane (`file_gbx` + `cog_gbx`) and VRT mosaics
 
-[Raster Function Reference →](./raster-functions)
+[Raster Function Reference →](./raster-functions.mdx)
 
 ---
 
@@ -55,7 +56,7 @@ Spatial indexing across multiple discrete-global-grid systems: **BNG** (British 
 - Custom user-defined grids — define a regional or equal-area grid and get cell math, polyfill, and tessellation on it
 - Cell area calculations, k-ring / k-loop neighborhoods, geometry-to-cell tessellation
 
-[GridX Function Reference →](./gridx-functions)
+[GridX Function Reference →](./gridx-functions.mdx)
 
 ---
 
@@ -72,7 +73,7 @@ Augments the product's native `ST_*` functions with vector-tile encoding, TIN su
 - Legacy Mosaic geometry conversion (migrate without installing Mosaic)
 - OGR-based reader data sources (Shapefile, GeoJSON, GeoPackage, FileGDB)
 
-[VectorX Function Reference →](./vectorx-functions)
+[VectorX Function Reference →](./vectorx-functions.mdx)
 
 ---
 
@@ -85,7 +86,7 @@ Tier-agnostic visualization helpers for inspecting GeoBrix outputs in a notebook
 - Multi-layer compositor (`plot_static` / `plot_interactive`) and PMTiles/COG viewers (`plot_pmtiles`, `plot_cog`, `pmtiles_info`)
 - Spark DataFrame → GeoPandas adapters (`as_gdf` / `cells_as_gdf` / `grid_as_gdf`) for `.plot()` / `.explore()` maps
 
-[VizX Reference →](./vizx)
+[VizX Reference →](./vizx.mdx)
 
 ---
 
@@ -104,7 +105,7 @@ Container format for serving raster (PNG / JPEG / WebP) or vector (MVT) tile pyr
 
 Helpers for discovering and loading imagery from **SpatioTemporal Asset Catalog (STAC)** APIs (such as the Microsoft Planetary Computer) directly into GeoBrix raster workflows.
 
-[STAC Reference →](./stac)
+[STAC Reference →](./stac.mdx)
 
 ---
 
@@ -154,7 +155,7 @@ Before using GeoBrix functions in Python or SQL, register them with the Spark se
 
 ### Register selectively
 
-Pass `only=` to register a few functions. GeoBrix still picks the implementation level for each. See [Surfaces & Levels](./execution-tiers).
+Pass `only=` to register a few functions. GeoBrix still picks the implementation level for each. See [Surfaces & Levels](./execution-tiers.mdx).
 
 <CodeFromTest code={packagesExamples} language="python" functionName="register_only_rasterx" testFile="docs/tests/python/packages/test_examples.py" validationLevel="compile" />
 
@@ -166,7 +167,7 @@ Call `gbx.register(spark)` from Python to register the SQL functions. The JAR re
 
 ## API Languages
 
-GeoBrix provides the same functionality in SQL and Python. See [Language Bindings](./language-bindings) for the registration and import patterns each surface uses. See [Surfaces & Levels](./execution-tiers) for how GeoBrix picks the level that runs each function.
+GeoBrix provides the same functionality in SQL and Python. See [Language Bindings](./language-bindings.mdx) for the registration and import patterns each surface uses. See [Surfaces & Levels](./execution-tiers.mdx) for how GeoBrix picks the level that runs each function.
 
 ## Scalar values vs `lit(...)` wrapping
 
@@ -202,13 +203,13 @@ SELECT gbx_bng_pointascell(pt, '1km') FROM ...;
 
 ## Next Steps
 
-- [Raster Function Reference](./raster-functions)
-- [GridX Function Reference](./gridx-functions)
-- [VectorX Function Reference](./vectorx-functions)
-- [VizX Reference](./vizx)
-- [PMTiles Functions](./pmtiles-functions)
-- [Zarr Functions](./zarr-functions)
-- [STAC](./stac)
-- [Language Bindings](./language-bindings)
-- [Performance](./performance) and [Benchmarking](./benchmarking)
-- [Examples](../examples/overview)
+- [Raster Function Reference](./raster-functions.mdx)
+- [GridX Function Reference](./gridx-functions.mdx)
+- [VectorX Function Reference](./vectorx-functions.mdx)
+- [VizX Reference](./vizx.mdx)
+- [PMTiles Functions](./pmtiles-functions.mdx)
+- [Zarr Functions](./zarr-functions.mdx)
+- [STAC](./stac.mdx)
+- [Language Bindings](./language-bindings.mdx)
+- [Performance](./performance.mdx) and [Benchmarking](./benchmarking.mdx)
+- [Examples](../examples/overview.mdx)

@@ -56,15 +56,14 @@ runs:
       with:
         java-version: '17'
         distribution: 'zulu'
-    # Pre-route pip at db-pypi BEFORE actions/setup-python runs (its bundled
-    # "pip install --upgrade pip" otherwise hits the blocked pypi.org egress on
-    # the hardened runner). Same pattern as scala_build / python_build.
-    - name: Pre-bootstrap pip for JFrog (pre-setup-python)
+    # Pre-route pip at db-pypi BEFORE the interpreter is set up (pypi.org egress is
+    # blocked on the hardened runner). Same pattern as scala_build / python_build.
+    - name: Pre-bootstrap pip for JFrog (pre-interpreter)
       uses: ./.github/actions/jfrog-pip-bootstrap
     - name: Configure python interpreter
-      uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405  # v6.2.0
+      uses: ./.github/actions/setup-python-exact
       with:
-        python-version: ${{ inputs.python_version }}
+        python_version: ${{ inputs.python_version }}
     - name: Authenticate for JFrog (pip, Maven via OIDC)
       id: jfrog
       uses: ./.github/actions/jfrog-auth

@@ -11,21 +11,18 @@ inputs:
 runs:
   using: "composite"
   steps:
-    # Pre-route pip at db-pypi BEFORE actions/setup-python runs: setup-python's
-    # python-versions installer unconditionally runs `pip install --upgrade pip`,
-    # which on the hardened runner group hits the egress allowlist and fails
-    # SSL-EOF against pypi.org. This step writes netrc + pip.conf so that
-    # internal pip call (and every later one) routes through JFrog instead.
+    # Pre-route pip at db-pypi BEFORE the interpreter is set up: the hardened runner
+    # group blocks pypi.org egress (SSL-EOF), so no pip call may ever go there. This
+    # step writes netrc + pip.conf so every pip call routes through JFrog instead.
     # Idempotent if scala_build already ran in the same job — the env vars
     # NETRC + PIP_CONFIG_FILE just get re-set to the same paths with a fresh token.
-    - name: Pre-bootstrap pip for JFrog (pre-setup-python)
+    - name: Pre-bootstrap pip for JFrog (pre-interpreter)
       uses: ./.github/actions/jfrog-pip-bootstrap
     - name: Configure python interpreter
-      uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405  # v6.2.0
+      uses: ./.github/actions/setup-python-exact
       with:
-        cache: 'pip'
-        cache-dependency-path: '.ci-pip-cache-key'
-        python-version: ${{ matrix.python }}
+        python_version: ${{ matrix.python }}
+        cache_dependency_path: '.ci-pip-cache-key'
     # Route pip through JFrog (OIDC) per go/hardened-gha policy.
     # Idempotent: jfrog-pip-bootstrap already configured pip; this re-runs the
     # same write with a fresh token. Caller job must declare `permissions: id-token: write`.

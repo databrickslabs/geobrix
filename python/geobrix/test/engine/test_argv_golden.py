@@ -80,7 +80,9 @@ def _flat_raster(crs: str) -> bytes:
 @pytest.mark.parametrize("case", GOLDEN["observer"], ids=lambda c: c["id"])
 def test_the_observer_is_placed_in_the_rasters_crs(case):
     """The point is moved from its own CRS (its SRID, else the `crs` argument) into the raster's, x east and y north, and
-    written as x,y,height: the digits are OSR's, computed once in the container and pinned here.
+    written as x,y,height: the digits are OSR's, computed once in the container and pinned here. They are compared to
+    1 µm, not as a string: the last digit of a reprojected coordinate moves with the platform's libm (5759894.999999999
+    in the container, 5759895 on the Ubuntu 26.04 runners), which no viewshed cell can see.
     """
     from databricks.labs.gbx.engine import run
 
@@ -96,7 +98,16 @@ def test_the_observer_is_placed_in_the_rasters_crs(case):
     }
     res = run.run(fn, [_flat_raster(case["raster_crs"])], values)
     assert res.error is None, res.error
-    assert f"--position={case['position']} " in res.command + " "
+    got = [
+        t.removeprefix("--position=")
+        for t in res.command.split()
+        if t.startswith("--position=")
+    ]
+    assert len(got) == 1, res.command
+    want = [float(v) for v in case["position"].split(",")]
+    assert [float(v) for v in got[0].split(",")] == pytest.approx(
+        want, rel=0, abs=1e-6
+    ), res.command
 
 
 def test_a_byte_hillshade_is_written_striped_not_tiled_and_compressed():

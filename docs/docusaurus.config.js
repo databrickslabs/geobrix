@@ -5,6 +5,7 @@
 // See: https://docusaurus.io/docs/api/docusaurus-config
 
 import {themes as prismThemes} from 'prism-react-renderer';
+import remarkSearchFunctionNames from './src/remark/search-function-names.mjs';
 
 /** @type {import('@docusaurus/types').Config} */
 const config = {
@@ -103,6 +104,35 @@ const config = {
     ],
   ],
 
+  // Local full-text search, built into the site at build time (no external service, so it works
+  // on GitHub Pages). Skipped for the offline static zip (hash router, file:// paths), which
+  // cannot fetch the index.
+  themes: [
+    ...(process.env.DOCS_STATIC_ZIP === '1'
+      ? []
+      : [
+          [
+            '@easyops-cn/docusaurus-search-local',
+            /** @type {import('@easyops-cn/docusaurus-search-local').PluginOptions} */
+            ({
+              hashed: true,
+              language: ['en'],
+              indexDocs: true,
+              indexBlog: false,
+              indexPages: false,
+              docsRouteBasePath: '/docs',
+              highlightSearchTermsOnTargetPage: true,
+              explicitSearchResultPath: true,
+              searchResultLimits: 8,
+              searchResultContextMaxLength: 60,
+              // One index for the whole site (about 3.4 MB gzip, fetched on the first search and then
+              // cached). Search contexts per section were measured and left out: from an API page they
+              // hid the installation, reader, writer and release-notes pages from ordinary queries.
+            }),
+          ],
+        ]),
+  ],
+
   presets: [
     [
       'classic',
@@ -110,6 +140,8 @@ const config = {
       ({
         docs: {
           sidebarPath: './sidebars.js',
+          // Search finds a function by its full SQL name (see the plugin); the static zip has no search.
+          remarkPlugins: process.env.DOCS_STATIC_ZIP === '1' ? [] : [remarkSearchFunctionNames],
           // Please change this to your repo.
           // Remove this to remove the "edit this page" links.
           editUrl:

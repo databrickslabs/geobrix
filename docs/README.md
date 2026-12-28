@@ -145,7 +145,12 @@ npm run docusaurus docs:version 1.0.0
 
 ## Search
 
-Docusaurus comes with built-in search functionality. For production deployments, consider integrating Algolia DocSearch.
+The site has full-text search from `@easyops-cn/docusaurus-search-local`. It builds its index at build time, so it needs no external service and works on GitHub Pages.
+
+- **Production build only.** The index is written by `npm run build`. The dev server (`npm start`) shows the search box but returns no results. Preview search with `gbx:docs:restart`, which builds and serves.
+- **Function names.** `src/remark/search-function-names.mjs` gives each function's reference heading an invisible `gbx_<name>` and spaced form, read from the manifest. Headings and anchors do not change.
+- **Index scope.** One index covers the whole site, about 3.4 MB gzip. The browser fetches it on the first search and caches it. Per-section indexes were measured and left out, because they hid other sections from ordinary queries.
+- **Static zip.** The offline zip has no search (`DOCS_STATIC_ZIP=1` skips the plugin).
 
 ## Contributing
 

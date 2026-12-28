@@ -25,11 +25,16 @@ test("after Q12 the camera has eased to fit every answer cell, clear of the dock
   await openApp(page, { hash: hashOf("agent-genie"), stepByStep: false, query: "e2e=1" });
   await expect(page.locator(".genie-dock")).toHaveAttribute("data-state", "open");
   await watchPulse(page);
+  // the step's own camera has come to rest: the view the fit leaves
+  await expect.poll(async () => (await camera(page)).moving, { timeout: 15000 }).toBe(false);
   const before = await camera(page);
   await page.locator('button[data-question="q12"]').click();
   await expect.poll(() => attr(page, "data-answer-places")).toBe("10");
   const [bw, bs, be, bn] = (await attr(page, "data-answer-bounds")).split(",").map(Number);
-  // the camera comes to rest on a view that holds the cells
+  // the fit starts a moment after the answer lands (the dock settles first), and the step's own view may already hold the cells: a camera at rest that holds them
+  // proves nothing until it has left the view it opened on, so wait for the ease to begin ...
+  await expect.poll(async () => Math.abs((await camera(page)).zoom - before.zoom), { timeout: 15000 }).toBeGreaterThan(0.3);
+  // ... then the camera comes to rest on a view that holds the cells
   await expect.poll(async () => (await camera(page)).moving, { timeout: 15000 }).toBe(false);
   await expect.poll(async () => { const c = await camera(page); return c.w <= bw && c.s <= bs && c.e >= be && c.n >= bn; }, { timeout: 15000 }).toBe(true);
   const after = await camera(page);

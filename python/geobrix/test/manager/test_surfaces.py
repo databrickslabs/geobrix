@@ -230,8 +230,69 @@ def test_availability_renders_reader_and_writer_rows():
     out = surfaces.render_availability(
         dataclasses.replace(man, datasources=(both, reader))
     )[1]
-    assert "| `gtiff_gdal` | ✓ | ✓ | scala | [api/readers](../api/readers) |" in out
-    assert "| `ogr` | ✓ |  | scala |" in out
+    assert (
+        "| `gtiff_gdal` | 0.6.0 or earlier | ✓ | ✓ | scala | [api/readers](../api/readers) |"
+        in out
+    )
+    assert "| `ogr` | 0.6.0 or earlier | ✓ |  | scala |" in out
+
+
+def test_doc_block_says_since_from_the_baseline_and_lists_changes():
+    import dataclasses
+
+    surfaces = _tool("surfaces")
+    fn = manifest.load().functions["gbx_st_makevalid"]
+    new = dataclasses.replace(fn, since="0.6.1")
+    assert surfaces.render_doc_block(new).startswith(
+        "Since GeoBrix 0.6.1.\n\n<Surfaces "
+    )
+    old = dataclasses.replace(fn, since="0.5.0")
+    assert surfaces.render_doc_block(old).startswith("<Surfaces ")
+    chg = dataclasses.replace(
+        fn, since="0.5.0", changed=(manifest.Change("0.6.2", "Rows keep their order."),)
+    )
+    assert surfaces.render_doc_block(chg).startswith(
+        "Changed in GeoBrix 0.6.2: Rows keep their order.\n\n<Surfaces "
+    )
+
+
+def test_availability_has_a_since_column_for_functions_and_formats():
+    import dataclasses
+
+    surfaces = _tool("surfaces")
+    man = manifest.load()
+    fns, ds = surfaces.render_availability(man)
+    rows = {
+        ln.split("|")[1].strip(): ln for ln in fns.splitlines() if ln.startswith("| `")
+    }
+    assert "| Function | Since |" in fns
+    assert rows["`gbx_tile_id`"].split("|")[2].strip() == "0.6.1"
+    assert rows["`gbx_rst_clip`"].split("|")[2].strip() == "0.6.0 or earlier"
+    new = dataclasses.replace(man.datasources[0], since="0.6.2", name="new_gbx")
+    out = surfaces.render_availability(
+        dataclasses.replace(man, datasources=(*man.datasources, new))
+    )[1]
+    assert "| Format | Since |" in out
+    assert "| `new_gbx` | 0.6.2 |" in out
+    assert "| `cog_gbx` | 0.6.0 or earlier |" in out
+
+
+def test_a_changed_entry_needs_a_version_a_note_and_version_order():
+    parse = manifest._parse_changed
+    assert parse("f", None) == ()
+    assert parse("f", [{"in": "0.6.2", "note": "n"}]) == (
+        manifest.Change("0.6.2", "n"),
+    )
+    for bad in (
+        [{"in": "0.6", "note": "n"}],
+        [{"in": "0.6.2", "note": " "}],
+        [{"in": "0.6.2"}],
+        [{"in": "0.6.10", "note": "a"}, {"in": "0.6.9", "note": "b"}],
+        {"in": "0.6.2", "note": "n"},
+    ):
+        with pytest.raises(ValueError, match="changed"):
+            parse("f", bad)
+    assert manifest.version_key("0.6.10") > manifest.version_key("0.6.9")
 
 
 def test_availability_marks_a_uc_tick_that_has_a_platform_note():

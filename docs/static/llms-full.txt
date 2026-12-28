@@ -1,6 +1,6 @@
 # GeoBrix function index
 
-> Every GeoBrix SQL function and every reader and writer, for GeoBrix 0.6.x. 266 functions. The index of the docs is https://databrickslabs.github.io/geobrix/llms.txt.
+> Every GeoBrix SQL function and every reader and writer, for GeoBrix 0.6.x. 268 functions. The index of the docs is https://databrickslabs.github.io/geobrix/llms.txt.
 
 Each line gives the SQL name, a summary, the kind, the release that added the function and its Python call. The link opens the function's section on its package page.
 
@@ -160,6 +160,8 @@ Each line gives the SQL name, a summary, the kind, the release that added the fu
 - [gbx_rst_terrainpyramid](https://databrickslabs.github.io/geobrix/docs/api/raster-functions#rst_terrainpyramid): Render every web-mercator XYZ tile that a DEM touches, across a range of zoom levels, as terrain images. (generator; since 0.6.1; Python `rasterx.functions.rst_terrainpyramid`)
 - [gbx_rst_terrainxyz](https://databrickslabs.github.io/geobrix/docs/api/raster-functions#rst_terrainxyz): Render one web-mercator XYZ tile of a DEM as a terrain image: each pixel's height packed into its three colour bytes. (scalar; since 0.6.1; Python `rasterx.functions.rst_terrainxyz`)
 - [gbx_rst_threshold](https://databrickslabs.github.io/geobrix/docs/api/raster-functions#rst_threshold): Keep the pixels that satisfy the comparison and set the others to NoData. (scalar; since 0.4.0; Python `rasterx.functions.rst_threshold`)
+- [gbx_rst_tileparent](https://databrickslabs.github.io/geobrix/docs/api/raster-functions#rst_tileparent): Build the parent web tile of an array of up to four child tiles. (scalar; since 0.6.2; Python `rasterx.functions.rst_tileparent`)
+- [gbx_rst_tileparent_agg](https://databrickslabs.github.io/geobrix/docs/api/raster-functions#rst_tileparent_agg): Build the parent web tile of a group of up to four child tiles. (aggregate; since 0.6.2; Python `rasterx.functions.rst_tileparent_agg`)
 - [gbx_rst_tilexyz](https://databrickslabs.github.io/geobrix/docs/api/raster-functions#rst_tilexyz): Render one web-mercator XYZ slippy-map tile of the raster as image bytes. (scalar; since 0.4.0; Python `rasterx.functions.rst_tilexyz`)
 - [gbx_rst_to_webmercator](https://databrickslabs.github.io/geobrix/docs/api/raster-functions#rst_to_webmercator): Reproject the tile to EPSG:3857 (web mercator). (scalar; since 0.4.0; Python `rasterx.functions.rst_to_webmercator`)
 - [gbx_rst_tooverlappingtiles](https://databrickslabs.github.io/geobrix/docs/api/raster-functions#rst_tooverlappingtiles): Partition a tile into overlapping tiles of the given pixel size. (generator; since 0.2.0; Python `rasterx.functions.rst_tooverlappingtiles`)

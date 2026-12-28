@@ -500,6 +500,7 @@ Some session functions have no UC function of the same name. The table says what
 | `gbx_rst_merge_tvf` | table function | UC has no partitioned table function for this. Call `gbx_rst_merge` on `collect_list(tile)`, or use the `gbx_mosaic_by_key` procedure. |
 | `gbx_rst_quadbin_rasterize_agg` | aggregate | GROUP BY the raster key and call `gbx_rst_quadbin_rasterize` on `collect_list(struct(cellid, value))`. |
 | `gbx_rst_rasterize_agg` | aggregate | UC has no aggregate that burns a group of geometries. Run it in a notebook or job session, or rasterize grid cells with a grid rasterize function. |
+| `gbx_rst_tileparent_agg` | aggregate | GROUP BY z - 1, x >> 1, y >> 1 and call `gbx_rst_tileparent` on `collect_list(struct(x, y, bytes))`. |
 | `gbx_st_asmvt` | aggregate | GROUP BY the tile key and call `gbx_st_asmvt_array` on `collect_list(struct(st_asbinary(geom) AS geom, to_json(attrs) AS attrs))`. |
 | `gbx_st_coverageinvalidedges` | aggregate | GROUP BY the district and call `gbx_st_coverageinvalidedges_array` on `collect_list(st_asewkb(geom))`. |
 | `gbx_st_coverageisvalid` | aggregate | GROUP BY the district and call `gbx_st_coverageisvalid_array` on `collect_list(st_asewkb(geom))`. |

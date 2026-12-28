@@ -1643,12 +1643,40 @@ def st_subdivide_rows(geom, max_vertices, grid_size):
     return out
 
 
+def rst_tileparent(children, resampling, encoding, nodata_height, background):
+    """gbx_rst_tileparent: the same bytes as the aggregate ``gbx_rst_tileparent_agg`` over the same children (an array of
+    ``(x, y, bytes)`` structs at one zoom); NULL for an array with no child bytes."""
+    from databricks.labs.gbx.pyrx.core.tileparent import build_parent
+
+    fn, session_fn = "gbx_rst_tileparent", "gbx_rst_tileparent_agg"
+    if children is None:
+        return None
+    kids = [
+        (_field(c, "x"), _field(c, "y"), _field(c, "bytes"))
+        for c in children
+        if c is not None and _field(c, "bytes") is not None
+    ]
+    # a parent decodes each child and composes them on a canvas twice the tile size: refuse what UC cannot hold
+    size = 4 * sum(len(b) for _, _, b in kids) * 8
+    if size > DECODED_CAP:
+        raise _too_big(fn, "the children", size, session_fn)
+    return build_parent(
+        kids,
+        resampling=resampling,
+        encoding=encoding,
+        nodata_height=nodata_height,
+        background=background,
+        fn=fn,
+    )
+
+
 HANDLERS = {
     "gbx_st_coverageisvalid_array": st_coverageisvalid_array,
     "gbx_st_coverageinvalidedges_array": st_coverageinvalidedges_array,
     "gbx_st_asmvt_array": st_asmvt_array,
     "gbx__st_asmvt_pyramid_cells": st_asmvt_pyramid_cells,
     "gbx_rst_h3_rasterize": rst_h3_rasterize,
+    "gbx_rst_tileparent": rst_tileparent,
     "gbx_rst_quadbin_rasterize": rst_quadbin_rasterize,
     "gbx_rst_bng_rasterize": rst_bng_rasterize,
     "gbx_rst_custom_rasterize": rst_custom_rasterize,

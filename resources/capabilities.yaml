@@ -354,6 +354,8 @@ guides:
       - gbx_rst_terrainxyz
       - gbx_rst_terrainpyramid
       - gbx_rst_terraindecode
+      - gbx_rst_tileparent_agg
+      - gbx_rst_tileparent
     tags: [xyz, web-tiles, terrain-rgb, terrarium, terrain, elevation, pyramid, web-map]
     skill: geobrix-tiles
 

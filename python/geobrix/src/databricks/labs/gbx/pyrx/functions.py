@@ -4397,6 +4397,57 @@ def _terraindecode_udf(bytes, z, x, y, encoding="terrain-rgb"):  # noqa: A002
     return None if raster is None else _serde.build_tile(raster, "GTiff", 0)
 
 
+@pandas_udf(BinaryType())
+def _rst_tileparent_agg_udf(
+    z: pd.Series,
+    x: pd.Series,
+    y: pd.Series,
+    data: pd.Series,
+    resampling: pd.Series = None,
+    encoding: pd.Series = None,
+    nodata_height: pd.Series = None,
+    background: pd.Series = None,
+) -> bytes:
+    """``gbx_rst_tileparent_agg``: the parent of one group of sibling tiles. The four options are per-group constants
+    (the first row's value; NULL or an omitted argument is the default)."""
+    from databricks.labs.gbx.pyrx.core.tileparent import build_parent
+
+    fn = "gbx_rst_tileparent_agg"
+    kids = [
+        (zz, xx, yy, b)
+        for zz, xx, yy, b in zip(z, x, y, data)
+        if b is not None and pd.notna(zz) and pd.notna(xx) and pd.notna(yy)
+    ]
+    if len({int(zz) for zz, _, _, _ in kids}) > 1:
+        raise ValueError(
+            f"{fn}: the children are at more than one zoom. "
+            "Fix: group by the parent key (z - 1, x >> 1, y >> 1)"
+        )
+
+    def first(s):
+        return None if s is None or len(s) == 0 or pd.isna(s.iloc[0]) else s.iloc[0]
+
+    return build_parent(
+        [(int(xx), int(yy), bytes(b)) for _, xx, yy, b in kids],
+        resampling=first(resampling),
+        encoding=first(encoding),
+        nodata_height=first(nodata_height),
+        background=first(background),
+        fn=fn,
+    )
+
+
+@_tile_udf(returns=BinaryType(), tiles=())
+def _rst_tileparent_udf(
+    children, resampling=None, encoding=None, nodata_height=None, background=None
+):
+    from databricks.labs.gbx.uc import forms
+
+    return forms.rst_tileparent(
+        children, resampling, encoding, nodata_height, background
+    )
+
+
 # --- Tier 1i: raster->grid aggregation UDTFs (h3 + quadbin) -----------------
 # Streaming UDTFs: yield flat (band INT, cellID LONG, measure <T>) rows.
 # band is 1-based (rasterio convention).  measure type matches Scala heavy:

@@ -14,10 +14,17 @@ definition (a bilinear read of a plane is the plane), to one encoding step."""
 
 import math
 
-from databricks.labs.gbx.bench.oracle_tables._uc_tile import edges, share
+from databricks.labs.gbx.bench.oracle_tables._uc_tile import (
+    Adapt,
+    collect_group,
+    edges,
+    share,
+    twin,
+)
 from databricks.labs.gbx.bench.oracles import Build, Case, _gtiff, _tile, builder
 
 TXYZ, PYR, PMA = "gbx_rst_tilexyz", "gbx_rst_xyzpyramid", "gbx_pmtiles_agg"
+TPA, TPU = "gbx_rst_tileparent_agg", "gbx_rst_tileparent"
 TERX, TERP, TERD = (
     "gbx_rst_terrainxyz",
     "gbx_rst_terrainpyramid",
@@ -295,6 +302,36 @@ def _payload(magic: bytes, n: int) -> bytes:
 
 
 PNG, JPEG = b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff"
+
+
+def _solid_png(rgba, size=4):
+    """A `size` x `size` RGBA PNG of one flat colour, written with the PNG spec's chunks (no image library)."""
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    row = b"\x00" + bytes(rgba) * size  # filter type 0 (none), then the row's pixels
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(row * size))
+        + chunk(b"IEND", b"")
+    )
+
+
+# the parent of zoom-5 tiles (2, 4), (3, 4) and (3, 5) is tile 4/1/2; child (x, y) fills quadrant (x & 1, y & 1), and
+# the missing child (2, 5) leaves its quadrant (0, 1) empty
+RED, GREEN, BLUE = (255, 0, 0, 255), (0, 255, 0, 255), (0, 0, 255, 255)
+PARENT_KIDS = (  # the members (z, x, y, bytes) of an aggregate group
+    (5, 2, 4, _solid_png(RED)),
+    (5, 3, 4, _solid_png(GREEN)),
+    (5, 3, 5, _solid_png(BLUE)),
+)
+PARENT_QUADRANTS = {(0, 0): RED, (1, 0): GREEN, (1, 1): BLUE, (0, 1): (0, 0, 0, 0)}
+PARENT_IMAGE = {"driver": "PNG", "size": 4, "quadrants": PARENT_QUADRANTS}
 TILES = (
     (_payload(PNG, 0), 0, 0, 0),
     (_payload(PNG, 1), 1, 0, 0),
@@ -724,6 +761,66 @@ _SESSION_ROWS = (
         "mapbox",
         ONLY,
     ),
+    # --- tileparent_agg: the parent of up to four sibling tiles, each quadrant the flat colour of its child
+    Case(
+        "tileparent_agg_three_children",
+        TPA,
+        (PARENT_KIDS,),
+        "image_quadrants",
+        PARENT_IMAGE,
+        ONLY,
+    ),
+    Case(
+        "tileparent_agg_nearest",
+        TPA,
+        (PARENT_KIDS, "nearest"),
+        "image_quadrants",
+        PARENT_IMAGE,
+        ONLY,
+    ),
+    Case(
+        "tileparent_agg_background",
+        TPA,
+        (PARENT_KIDS, "average", None, 0.0, "#ff00ff"),
+        "image_quadrants",
+        {**PARENT_IMAGE, "quadrants": {**PARENT_QUADRANTS, (0, 1): (255, 0, 255, 255)}},
+        ONLY,
+    ),
+    # a NULL tile is skipped; a group with no tile is NULL
+    Case(
+        "tileparent_agg_null_tile_skipped",
+        TPA,
+        (PARENT_KIDS + ((5, 2, 5, None),),),
+        "image_quadrants",
+        PARENT_IMAGE,
+        ONLY,
+    ),
+    Case("tileparent_agg_empty", TPA, (((5, 2, 4, None),),), "null", None, ONLY),
+    Case(
+        "tileparent_agg_two_parents",
+        TPA,
+        (((5, 2, 4, _solid_png(RED)), (5, 4, 4, _solid_png(GREEN))),),
+        "raises",
+        "do not share one parent",
+        ONLY,
+    ),
+    Case(
+        "tileparent_agg_duplicate_position",
+        TPA,
+        (((5, 2, 4, _solid_png(RED)), (5, 2, 4, _solid_png(GREEN))),),
+        "raises",
+        "two children at",
+        ONLY,
+    ),
+    # the aggregate's own refusal: the array twin has no zoom to compare
+    Case(
+        "tileparent_agg_mixed_zooms",
+        TPA,
+        (((5, 2, 4, _solid_png(RED)), (6, 4, 8, _solid_png(RED))),),
+        "raises",
+        "more than one zoom",
+        ONLY,
+    ),
     # --- pmtiles_agg: one archive per group
     Case(
         "pmtiles_agg_png",
@@ -803,3 +900,18 @@ WEB_TILES = share(
     Case("uc_terrainpyramid_size_over_cap_refused", TERP, (PLANE, 9, 9, "terrain-rgb", "PNG", 4096), "uc_refused", None, ("uc",)),
     Case("uc_terraindecode_image_over_cap_refused", TERD, (PNG_HUGE, *TILE_ZXY), "uc_refused", None, ("uc",)),
 )  # fmt: skip
+
+# gbx_rst_tileparent is the array twin of the aggregate: the group's members become one array of (x, y, bytes) structs, and
+# the same rows hold on UC (the mixed-zoom refusal belongs to the aggregate: the array has no zoom)
+WEB_TILES += twin(
+    _SESSION_ROWS,
+    TPU,
+    Adapt(
+        args=collect_group(lambda m: {"x": m[1], "y": m[2], "bytes": m[3]}),
+    ),
+    *(
+        c.cid
+        for c in _SESSION_ROWS
+        if c.fn == TPA and c.cid != "tileparent_agg_mixed_zooms"
+    ),
+)

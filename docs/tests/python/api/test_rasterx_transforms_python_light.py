@@ -119,6 +119,23 @@ def test_rst_terraindecode_python_light_example(spark):
     assert heights.max() > 100.0 and heights.max() <= 311.2
 
 
+def test_rst_tileparent_agg_python_example(spark):
+    """rst_tileparent_agg gives one PNG parent of zoom 12 for the DEM's zoom-13 tiles."""
+    rows = transforms_examples.rst_tileparent_agg_python_example(spark)
+    assert len(rows) >= 1 and all(r["z"] == 12 for r in rows)
+    assert all(bytes(r["bytes"])[:8] == b"\x89PNG\r\n\x1a\n" for r in rows)
+
+
+def test_rst_tileparent_python_example(spark):
+    """rst_tileparent (the array twin) gives the same parent bytes as the aggregate."""
+    agg = transforms_examples.rst_tileparent_agg_python_example(spark)
+    twin = transforms_examples.rst_tileparent_python_example(spark)
+    key = lambda r: (r["z"], r["x"], r["y"])  # noqa: E731
+    assert {key(r): bytes(r["bytes"]) for r in agg} == {
+        key(r): bytes(r["bytes"]) for r in twin
+    }
+
+
 def test_rst_h3_tessellate_python_light_example(spark):
     """rst_h3_tessellate (UDTF via LATERAL) yields one v2-Tile row per H3 cell."""
     rows = transforms_examples.rst_h3_tessellate_python_example(spark)

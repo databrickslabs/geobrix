@@ -653,7 +653,8 @@ _BYTES_REASONS = {
         "gbx_rst_tooverlappingtiles"
     ),
     "image bytes": (
-        "gbx_rst_terrainpyramid gbx_rst_terrainxyz gbx_rst_tilexyz gbx_rst_xyzpyramid"
+        "gbx_rst_terrainpyramid gbx_rst_terrainxyz gbx_rst_tileparent gbx_rst_tileparent_agg gbx_rst_tilexyz "
+        "gbx_rst_xyzpyramid"
     ),
     "vector-tile (MVT) bytes": "gbx_st_asmvt gbx_st_asmvt_array gbx_st_asmvt_pyramid",
 }

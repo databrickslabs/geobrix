@@ -5609,6 +5609,70 @@ Decode a terrain image back into a tile of heights in metres, placed on the grid
   testFile="docs/tests/python/api/test_rasterx_transforms_python_light.py"
 />
 
+### rst_tileparent_agg
+
+{/* BEGIN GENERATED gbx_rst_tileparent_agg: edit manifest/functions.json, then run gbx:manifest:gen */}
+Since GeoBrix 0.6.2.
+
+<Surfaces session python />
+
+| Surface | Call | Returns |
+|---|---|---|
+| SQL (session) | `gbx_rst_tileparent_agg(z, x, y, bytes, [resampling], [encoding], [nodata_height], [background])` | `BINARY` |
+| Python | `rasterx.functions.rst_tileparent_agg(z, x, y, bytes, resampling=None, encoding=None, nodata_height=None, background=None)` | Column |
+
+| Parameter | SQL type | Default | Description |
+|---|---|---|---|
+| `z` | `INT` |  | The zoom of the child tile. Every child of a group must be at one zoom. |
+| `x` | `INT` |  | The column of the child tile. |
+| `y` | `INT` |  | The row of the child tile (XYZ: 0 at the north). |
+| `bytes` | `BINARY` |  | The child tile: a PNG, JPEG or WebP image. A NULL tile is skipped. |
+| `resampling` | `STRING` | `'average'` | `'average'` (alpha-weighted for imagery), `'nearest'` or `'mode'` (categorical imagery only). |
+| `encoding` | `STRING` | `NULL` | `'terrain-rgb'` or `'terrarium'` for terrain tiles: the heights are decoded, averaged and encoded again. NULL for imagery. |
+| `nodata_height` | `DOUBLE` | `0.0` | The height of a missing quadrant of a terrain tile. |
+| `background` | `STRING` | `NULL` | A `#rrggbb` colour for a missing quadrant. NULL: transparent for PNG and WebP, black for JPEG. |
+{/* END GENERATED gbx_rst_tileparent_agg */}
+
+Build the parent web tile of a group of up to four child tiles: the children are placed in the quadrants of a tile twice their size and scaled down to one, so each coarser zoom of a pyramid is built from the zoom below it without a read of the source raster. Group the children by the key of their parent, `z - 1`, `x >> 1` and `y >> 1`; child `(x, y)` fills the quadrant `(x & 1, y & 1)`, and a missing child is a transparent quadrant (or the `background` colour). Imagery averages alpha-weighted by default; pass `encoding` for a terrain tile so the heights, not the colour bytes, are averaged. A group that holds children at two zooms, two at one position, children of different parents, or tiles of mixed types or sizes raises with a `Fix:`.
+
+<FunctionExamples
+  name="rst_tileparent_agg"
+  sql={rasterxSqlCode}                  sqlSource="docs/tests/python/api/rasterx_functions_sql.py"
+  python={rasterxTransformsLightCode} pythonSource="docs/tests/python/api/rasterx_transforms_python_light.py"
+  testFile="docs/tests/python/api/test_rasterx_transforms_python_light.py"
+/>
+
+### rst_tileparent
+
+{/* BEGIN GENERATED gbx_rst_tileparent: edit manifest/functions.json, then run gbx:manifest:gen */}
+Since GeoBrix 0.6.2.
+
+<Surfaces session uc python />
+
+| Surface | Call | Returns |
+|---|---|---|
+| SQL (session) | `gbx_rst_tileparent(children, [resampling], [encoding], [nodata_height], [background])` | `BINARY` |
+| SQL (Unity Catalog) | `<catalog>.<schema>.gbx_rst_tileparent(children, [resampling], [encoding], [nodata_height], [background])` | `BINARY` |
+| Python | `rasterx.functions.rst_tileparent(children, resampling=None, encoding=None, nodata_height=None, background=None)` | Column |
+
+| Parameter | SQL type | UC type | Default | Description |
+|---|---|---|---|---|
+| `children` | `array<struct<x:int,y:int,bytes:binary>>` | `array<struct<x:int,y:int,bytes:binary>>` |  | The child tiles as structs `(x, y, bytes)`, for example `collect_list(struct(x, y, bytes))` after a `GROUP BY z - 1, x >> 1, y >> 1`. A NULL element or tile is skipped. |
+| `resampling` | `STRING` | `STRING` | `'average'` | As for `gbx_rst_tileparent_agg`. |
+| `encoding` | `STRING` | `STRING` | `NULL` | As for `gbx_rst_tileparent_agg`. |
+| `nodata_height` | `DOUBLE` | `DOUBLE` | `0.0` | As for `gbx_rst_tileparent_agg`. |
+| `background` | `STRING` | `STRING` | `NULL` | As for `gbx_rst_tileparent_agg`. |
+{/* END GENERATED gbx_rst_tileparent */}
+
+The array twin of [`rst_tileparent_agg`](#rst_tileparent_agg): collect the children of a parent first, for example `gbx_rst_tileparent(collect_list(struct(x, y, bytes)))`. The answer is the same bytes as the aggregate gives. It also runs on Unity Catalog, where children over 64 MiB decoded are refused with a `Fix:` that names the aggregate.
+
+<FunctionExamples
+  name="rst_tileparent"
+  sql={rasterxSqlCode}                  sqlSource="docs/tests/python/api/rasterx_functions_sql.py"
+  python={rasterxTransformsLightCode} pythonSource="docs/tests/python/api/rasterx_transforms_python_light.py"
+  testFile="docs/tests/python/api/test_rasterx_transforms_python_light.py"
+/>
+
 ---
 
 ## Vector↔raster bridge {#vector-bridge}

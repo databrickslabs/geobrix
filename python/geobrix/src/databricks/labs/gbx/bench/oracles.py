@@ -77,6 +77,7 @@ class Case:
     # raster-to-grid reducer, each statistic recomputed with numpy over the pixels of the cells (see oracle_checks).
     # The DataFrame helpers' rst_viewshed_towers uses towers (see MVP_H).
     # windows_batch is one task over several tiles: `args` is a tuple of argument rows, as for exact_rows.
+    # image_quadrants: an image of `expect["size"]` pixels whose four quadrants are flat colours (`expect["quadrants"]`).
     # The terrain functions: terrain_heights (a terrain image whose heights are a plane's), terrain_decoded (a tile of
     # decoded heights) and terrain_tiles (the (z, x, y) rows of a terrain pyramid); see `_check_terrain_heights`.
     # wkb_bytes: `expect` is the exact bytes of a geometry output (WKB, no decoding).
@@ -4402,6 +4403,37 @@ def _check_image_meta(case: Case, out) -> Optional[str]:
     return None
 
 
+def _check_image_quadrants(case: Case, out) -> Optional[str]:
+    """`out` is a PNG, JPEG or WebP image of ``expect["size"]`` pixels a side whose four quadrants are each one flat
+    colour: ``expect["quadrants"]`` maps ``(column, row)`` of a quadrant (0, 0 at the top left) to its ``(r, g, b, a)``,
+    or ``(r, g, b)`` for an image with no alpha. ``expect["driver"]`` names the format (PNG by default); a pixel may
+    differ by ``expect["tol"]`` (0 by default: a flat colour averages to itself)."""
+    import numpy as np
+
+    if out is None:
+        return f"{case.cid}: got NULL, want an image"
+    want = dict(case.expect)
+    size, tol = want["size"], want.get("tol", 0)
+    with _quiet_no_georeference(), open_bytes(bytes(out)) as ds:
+        if ds.driver != want.get("driver", "PNG"):
+            return (
+                f"{case.cid}: driver {ds.driver!r} is not {want.get('driver', 'PNG')!r}"
+            )
+        if (ds.width, ds.height) != (size, size):
+            return f"{case.cid}: {ds.width} x {ds.height} pixels, want {size} x {size}"
+        px = ds.read()
+    half = size // 2
+    for (qx, qy), colour in sorted(want["quadrants"].items()):
+        block = px[:, qy * half : (qy + 1) * half, qx * half : (qx + 1) * half]
+        if block.shape[0] != len(colour):
+            return f"{case.cid}: {block.shape[0]} bands, want {len(colour)}"
+        for band, value in enumerate(colour):
+            if np.abs(block[band].astype(int) - int(value)).max() > tol:
+                got = tuple(int(block[b].flat[0]) for b in range(block.shape[0]))
+                return f"{case.cid}: quadrant {(qx, qy)} is {got}, want {tuple(colour)}"
+    return None
+
+
 def _terrain_plane(plane, size: int):
     """The heights ``(h0, per_col, per_row, n)`` of a plane ``h0 + per_col * col + per_row * row`` over an ``n`` by ``n``
     source, as a ``size`` by ``size`` tile of it holds them: at each pixel centre, in the source's pixel units.
@@ -4604,6 +4636,7 @@ def _oracle_check(name: str):
 
 _VALUE_CHECKS = {
     "image_meta": _check_image_meta,
+    "image_quadrants": _check_image_quadrants,
     "terrain_heights": _check_terrain_heights,
     "pmtiles_archive": _check_pmtiles_archive,
     "tile_size": _check_tile_size,
@@ -6314,6 +6347,7 @@ GROUP_WIDTH: Dict[str, int] = {
     "gbx_rst_dtmfromgeoms_agg": 1,
     "gbx_rst_frombands_agg": 2,  # (tile, band_index)
     "gbx_rst_binpoints_agg": 3,  # (x, y, z)
+    "gbx_rst_tileparent_agg": 4,  # (z, x, y, bytes)
 }
 
 

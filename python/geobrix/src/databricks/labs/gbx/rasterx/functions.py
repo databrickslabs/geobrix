@@ -5980,6 +5980,86 @@ def rst_threshold(
     )
 
 
+def rst_tileparent(
+    children: ColLike,
+    resampling: ColLike = None,
+    encoding: ColLike = None,
+    nodata_height: ColLike = None,
+    background: ColLike = None,
+) -> Column:
+    """Build the parent web tile of an array of up to four child tiles.
+
+    Args:
+        children: The child tiles as structs `(x, y, bytes)`, for example
+            `collect_list(struct(x, y, bytes))` after a `GROUP BY z - 1, x >> 1, y >> 1`. A
+            NULL element or tile is skipped.
+        resampling: As for `gbx_rst_tileparent_agg`. SQL default: ``'average'``.
+        encoding: As for `gbx_rst_tileparent_agg`. SQL default: ``NULL``.
+        nodata_height: As for `gbx_rst_tileparent_agg`. SQL default: ``0.0``.
+        background: As for `gbx_rst_tileparent_agg`. SQL default: ``NULL``.
+
+    Returns:
+        The same bytes as the aggregate `gbx_rst_tileparent_agg` over the same children;
+        NULL for an array with no tile.
+
+    SQL: ``gbx_rst_tileparent(children, [resampling], [encoding], [nodata_height], [background])``
+    """
+    return _api.call(
+        "gbx_rst_tileparent",
+        children,
+        resampling,
+        encoding,
+        nodata_height,
+        background,
+    )
+
+
+def rst_tileparent_agg(
+    z: ColLike,
+    x: ColLike,
+    y: ColLike,
+    bytes: ColLike,
+    resampling: ColLike = None,
+    encoding: ColLike = None,
+    nodata_height: ColLike = None,
+    background: ColLike = None,
+) -> Column:
+    """Build the parent web tile of a group of up to four child tiles.
+
+    Args:
+        z: The zoom of the child tile. Every child of a group must be at one zoom.
+        x: The column of the child tile.
+        y: The row of the child tile (XYZ: 0 at the north).
+        bytes: The child tile: a PNG, JPEG or WebP image. A NULL tile is skipped.
+        resampling: `'average'` (alpha-weighted for imagery), `'nearest'` or `'mode'`
+            (categorical imagery only). SQL default: ``'average'``.
+        encoding: `'terrain-rgb'` or `'terrarium'` for terrain tiles: the heights are
+            decoded, averaged and encoded again. NULL for imagery. SQL default: ``NULL``.
+        nodata_height: The height of a missing quadrant of a terrain tile. SQL default:
+            ``0.0``.
+        background: A `#rrggbb` colour for a missing quadrant. NULL: transparent for PNG
+            and WebP, black for JPEG. SQL default: ``NULL``.
+
+    Returns:
+        The parent tile in the children's format and size; NULL for a group with no
+        tile. Refuses more than four children, two at one position, children of
+        different parents, and mixed types or sizes.
+
+    SQL: ``gbx_rst_tileparent_agg(z, x, y, bytes, [resampling], [encoding], [nodata_height], [background])``
+    """
+    return _api.call(
+        "gbx_rst_tileparent_agg",
+        z,
+        x,
+        y,
+        bytes,
+        resampling,
+        encoding,
+        nodata_height,
+        background,
+    )
+
+
 def rst_tilexyz(
     tile: ColLike,
     z: ColLike,

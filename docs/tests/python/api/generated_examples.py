@@ -1109,6 +1109,16 @@ EXAMPLES = {
         "threshold",
         "SELECT gbx_rst_threshold(c0, '>', 12.0D) AS out FROM gbx_example",
     ),
+    "gbx_rst_tileparent": (
+        "WEB_TILES",
+        "tileparent_agg_three_children__rst_tileparent",
+        "SELECT gbx_rst_tileparent(c0) AS out FROM gbx_example",
+    ),
+    "gbx_rst_tileparent_agg": (
+        "WEB_TILES",
+        "tileparent_agg_three_children",
+        "SELECT gbx_rst_tileparent_agg(c0, c1, c2, c3) AS out FROM gbx_example",
+    ),
     "gbx_rst_tilexyz": (
         "WEB_TILES",
         "tilexyz_covered",

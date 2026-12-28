@@ -92,6 +92,23 @@
 .hljs-built_in, .hljs-type, .hljs-class .hljs-title { color: var(--hl-builtin); }
 .hljs-params, .hljs-variable, .hljs-subst, .hljs-punctuation, .hljs-operator { color: var(--hl-params); }
 
+/* A laptop screen (720 to 800 px high): the card has the same parts in less room, and the code is the centre, so the rest gives way to it
+   (a card that shows a long file, like the body of assets_near, otherwise leaves the code two lines). */
+@media (max-width: 1799px) and (max-height: 800px) {
+  .sheet { padding: 20px 28px; }
+  .sheet-top { margin-bottom: 6px; }
+  .hood-list ul { gap: 6px; margin-bottom: 8px; }
+  .hood-item { padding: 2px 12px; min-height: 26px; }
+  .hood-entry-title { font-size: 26px; }
+  .sheet-sentence { font-size: 17px; line-height: 1.4; }
+  .sheet-facts { gap: 6px; }
+  .fact { padding: 6px 12px; }
+  .hood-note { margin-top: 6px; }
+  .sheet-links { padding-top: 4px; }
+  .sheet-code, .code-block { gap: 6px; }
+  .code-block .code { padding: 12px 20px; }
+}
+
 /* A projector at 1920: the sheet is wider and every size steps up one, and the code takes the room that is left, so the sheet is full. */
 @media (min-width: 1800px) {
   .hood-sheet { width: clamp(780px, 44vw, 900px); }

@@ -1,0 +1,57 @@
+name: 'Set up the exact CI Python'
+description: >
+  Put CPython `python_version` (an exact patch version, 3.12.3) on PATH with pip, whatever Ubuntu the runner image is.
+  Replaces actions/setup-python, which serves only the builds actions/python-versions publishes per Ubuntu release: the
+  runner groups' image moved from 24.04 to 26.04 (VM image 1.28.0 -> 1.29.0, still named ubuntu-22-04-crowdstrike-image),
+  and setup-python then fails with "The version '3.12.3' with architecture 'x64' was not found for Ubuntu 26.04".
+  The interpreter is python-build-standalone's, through uv (OS-independent, sha256-verified by uv against its release
+  metadata), in a venv under RUNNER_TEMP: `python`, `python3`, `pip` and `pip3` resolve to it for every later step, the
+  same interpreter as the dev container (Python 3.12.3). uv itself is the pinned, checksum-verified binary the other
+  databrickslabs repos run on this runner group (ucx, lakebridge).
+
+  Call after .github/actions/jfrog-pip-bootstrap when pip must be routed through JFrog: the venv's pip reads the
+  PIP_CONFIG_FILE that action exports. Nothing here calls pip or pypi.org (the venv's pip is the interpreter's bundled
+  ensurepip wheel).
+inputs:
+  python_version:
+    description: 'Exact CPython version, e.g. 3.12.3.'
+    required: true
+  cache_dependency_path:
+    description: >
+      Optional file whose hash keys the cache of pip's download cache (~/.cache/pip), as `cache: pip` +
+      `cache-dependency-path` did on actions/setup-python. Empty: no cache.
+    default: ''
+runs:
+  using: "composite"
+  steps:
+    - name: Install uv (pinned, checksum-verified)
+      uses: astral-sh/setup-uv@5a095e7a2014a4212f075830d4f7277575a9d098  # v7.3.1
+      with:
+        version: "0.13.7"
+        checksum: "c5221ff41b7892bfc223543883600125f6a47fe845093e0f5bdff4f359196d83"
+        enable-cache: false
+    - name: Install the exact Python and put it on PATH
+      shell: bash
+      env:
+        PY: ${{ inputs.python_version }}
+        # Only uv's own python-build-standalone builds: never a system or toolcache interpreter of another patch version.
+        UV_PYTHON_PREFERENCE: only-managed
+      run: |
+        set -euo pipefail
+        case "$PY" in [0-9]*.[0-9]*.[0-9]*) ;; *) echo "::error::python_version must be an exact x.y.z, got '$PY'"; exit 1;; esac
+        uv python install "$PY"
+        base="$(uv python find "$PY")"
+        venv="${RUNNER_TEMP}/gbx-python-${PY}"
+        # A second call in one job (scala_build, then python_build) reuses the venv and what pip put in it.
+        [ -x "$venv/bin/python" ] || "$base" -m venv "$venv"
+        got="$("$venv/bin/python" -c 'import platform; print(platform.python_version())')"
+        [ "$got" = "$PY" ] || { echo "::error::wanted Python $PY, the venv has $got"; exit 1; }
+        echo "$venv/bin" >> "$GITHUB_PATH"
+        echo "VIRTUAL_ENV=$venv" >> "$GITHUB_ENV"
+        echo "Python $got at $venv/bin/python (base interpreter $base)"
+    - name: Restore and save pip's download cache
+      if: inputs.cache_dependency_path != ''
+      uses: actions/cache@cdf6c1fa76f9f475f3d7449005a359c84ca0f306  # v5.0.3
+      with:
+        path: ~/.cache/pip
+        key: pip-${{ runner.os }}-${{ runner.arch }}-py${{ inputs.python_version }}-${{ hashFiles(inputs.cache_dependency_path || 'no-such-file') }}

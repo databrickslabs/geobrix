@@ -1,4 +1,4 @@
-name: 'Bootstrap pip JFrog routing (pre-setup-python)'
+name: 'Bootstrap pip JFrog routing (pre-interpreter)'
 description: |
   Acquire a JFrog OIDC access token and pre-configure pip + netrc so that any
   pip invocation routes through the JFrog db-pypi mirror instead of pypi.org —

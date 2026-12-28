@@ -20,6 +20,18 @@ from typing import Any, Iterable, List, Mapping, Optional, Tuple
 
 SCHEMA_VERSION = 2
 
+# The first release whose functions and formats the docs label with a `Since` version. A row older than this shows
+# no label of its own (the availability tables say "0.6.0 or earlier"). Compare versions with `version_key`.
+VERSION_BASELINE = "0.6.1"
+
+_VERSION = re.compile(r"\d+\.\d+\.\d+")
+
+
+def version_key(version: str) -> Tuple[int, ...]:
+    """A release version as a tuple of ints, so 0.6.10 sorts after 0.6.9 (never compare the strings)."""
+    return tuple(int(p) for p in version.split("."))
+
+
 # The closed vocabulary of keys a function's per-level spec may carry. A mistyped key
 # would be read with `.get` and silently drop a guard, so a contract test rejects any key
 # outside this table; add a key here in the same change that first uses it.
@@ -345,6 +357,38 @@ class TableInput:
 
 
 @dataclass(frozen=True)
+class Change:
+    """A user-visible behaviour change of an existing row: the release that made it and one sentence on what changed."""
+
+    in_: str
+    note: str
+
+
+def _parse_changed(name: str, raw) -> Tuple[Change, ...]:
+    """A row's `changed`: [{"in": "0.6.2", "note": "<one sentence>"}], oldest release first."""
+    if raw is None:
+        return ()
+    shape = f'{name}: changed is [{{"in": "<x.y.z>", "note": "<one sentence>"}}, ...]'
+    if not isinstance(raw, list):
+        raise ValueError(shape)
+    out = []
+    for e in raw:
+        if (
+            not isinstance(e, dict)
+            or set(e) != {"in", "note"}
+            or not isinstance(e["in"], str)
+            or not _VERSION.fullmatch(e["in"])
+            or not isinstance(e["note"], str)
+            or not e["note"].strip()
+        ):
+            raise ValueError(shape)
+        out.append(Change(e["in"], e["note"]))
+    if [version_key(c.in_) for c in out] != sorted(version_key(c.in_) for c in out):
+        raise ValueError(f"{name}: changed entries are sorted by version, oldest first")
+    return tuple(out)
+
+
+@dataclass(frozen=True)
 class DataSource:
     """A reader or writer format: spark.read/write.format(name)."""
 
@@ -355,6 +399,7 @@ class DataSource:
     page: str
     since: str
     status: str = "stable"
+    changed: Tuple[Change, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1186,6 +1231,8 @@ class Function:
     # A platform restriction on the UC level (the availability matrix marks the tick and prints the note); only a row
     # with a UC level has one.
     uc_note: Optional[UcNote] = None
+    # Behaviour changes since the row first shipped, shown in its docs block (`since` says when it first shipped).
+    changed: Tuple[Change, ...] = ()
 
     @property
     def max_args(self) -> int:
@@ -1409,6 +1456,7 @@ def parse(raw: Mapping) -> Manifest:
             r.get("geometry_srid"),
             tuple(r.get("geometry_fields", ())),
             _parse_uc_note(r["sql_name"], r.get("uc_note"), "L4" in levels_raw),
+            _parse_changed(r["sql_name"], r.get("changed")),
         )
         if fns[r["sql_name"]].source and (
             r["kind"] != "generator" or r.get("table_input")
@@ -1433,6 +1481,7 @@ def parse(raw: Mapping) -> Manifest:
                 d["page"],
                 d["since"],
                 d.get("status", "stable"),
+                _parse_changed(d["name"], d.get("changed")),
             )
             for d in raw.get("datasources", [])
         ),

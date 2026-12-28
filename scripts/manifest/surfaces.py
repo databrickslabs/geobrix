@@ -256,6 +256,19 @@ def surfaces_props(fn) -> str:
     return " ".join(props)
 
 
+def _version_lines(fn) -> List[str]:
+    """The lines above `<Surfaces>`: `Since GeoBrix <v>.` for a row from the baseline release on, one `Changed in` line per
+    behaviour change, then a blank line; none for a row older than the baseline with no change.
+    """
+    from databricks.labs.gbx.manifest import VERSION_BASELINE, version_key
+
+    lines = []
+    if fn.since and version_key(fn.since) >= version_key(VERSION_BASELINE):
+        lines.append(f"Since GeoBrix {fn.since}.")
+    lines += [f"Changed in GeoBrix {c.in_}: {c.note}" for c in fn.changed]
+    return lines + [""] if lines else []
+
+
 def render_doc_block(fn) -> str:
     from databricks.labs.gbx.manifest import usage_args
 
@@ -283,7 +296,7 @@ def render_doc_block(fn) -> str:
                 kind,
             )
         )
-    out = [
+    out = _version_lines(fn) + [
         f"<Surfaces {surfaces_props(fn)} />",
         "",
         "| Surface | Call | Returns |",
@@ -591,14 +604,25 @@ def merge_function_info(existing: dict, entries: Dict[str, dict]) -> dict:
     return {"functions": out}
 
 
+def _since_cell(since: str) -> str:
+    from databricks.labs.gbx.manifest import VERSION_BASELINE, version_key
+
+    if since and version_key(since) >= version_key(VERSION_BASELINE):
+        return since
+    # the release before VERSION_BASELINE: change both together
+    return "0.6.0 or earlier"
+
+
 def render_availability(man) -> Tuple[str, str]:
     yes = "✓"
     rows = [
-        "| Function | SQL (session) | SQL (Unity Catalog) | Python | Scala |",
-        "|---|---|---|---|---|",
+        "| Function | Since | SQL (session) | SQL (Unity Catalog) | Python | Scala |",
+        "|---|---|---|---|---|---|",
     ]
     marks = ("†", "‡", "§", "¶")
-    notes: List[Tuple[str, str]] = []  # (mark, text with its link), one per distinct note
+    notes: List[Tuple[str, str]] = (
+        []
+    )  # (mark, text with its link), one per distinct note
     for f in sorted(man.functions.values(), key=lambda f: f.sql_name):
         if f.status != "stable":
             continue
@@ -612,17 +636,22 @@ def render_availability(man) -> Tuple[str, str]:
                 notes.append((mark, body))
             uc = f"{uc} {mark}"
         sc = yes if "scala" in f.surfaces else ""
-        rows.append(f"| `{f.sql_name}` | {yes} | {uc} | {py} | {sc} |")
+        rows.append(
+            f"| `{f.sql_name}` | {_since_cell(f.since)} | {yes} | {uc} | {py} | {sc} |"
+        )
     if notes:
         rows.append("")
         rows.extend(f"{m} {t}" for m, t in notes)
-    ds = ["| Format | Read | Write | Implementation | Page |", "|---|---|---|---|---|"]
+    ds = [
+        "| Format | Since | Read | Write | Implementation | Page |",
+        "|---|---|---|---|---|---|",
+    ]
     for d in sorted(man.datasources, key=lambda d: d.name):
         if d.status == "stable":
             r = yes if d.kind in ("reader", "reader_writer") else ""
             w = yes if d.kind in ("writer", "reader_writer") else ""
             ds.append(
-                f"| `{d.name}` | {r} | {w} | {d.impl} | [{d.page}](../{d.page}) |"
+                f"| `{d.name}` | {_since_cell(d.since)} | {r} | {w} | {d.impl} | [{d.page}](../{d.page}) |"
             )
     return "\n".join(rows) + "\n", "\n".join(ds) + "\n"
 
@@ -755,7 +784,15 @@ def render_counts_md(man) -> str:
         label = BADGE_OF_PREFIX[n.split("_")[1]]
         count[label] = count.get(label, 0) + 1
     lines = []
-    for k in ("Functions", "RasterX", "GridX", "VectorX", "PMTiles", "Tiles", "General"):
+    for k in (
+        "Functions",
+        "RasterX",
+        "GridX",
+        "VectorX",
+        "PMTiles",
+        "Tiles",
+        "General",
+    ):
         if k in count:
             slug, colour = (
                 ("functions", "2e7d32") if k == "Functions" else (k, "1565c0")
@@ -784,7 +821,13 @@ DRIVERS_SNAPSHOT = PKG / "manifest/shipped_drivers.json"
 def _mdx_cell(text) -> str:
     """Text for a table cell in MDX: the characters MDX or the table would read as markup are escaped."""
     out = str(text) if text else ""
-    for a, b in (("|", "\\|"), ("{", "&#123;"), ("}", "&#125;"), ("<", "&lt;"), (">", "&gt;")):
+    for a, b in (
+        ("|", "\\|"),
+        ("{", "&#123;"),
+        ("}", "&#125;"),
+        ("<", "&lt;"),
+        (">", "&gt;"),
+    ):
         out = out.replace(a, b)
     return out
 
@@ -903,9 +946,7 @@ def render_drivers_page(snapshot: dict) -> str:
                 _mdx_cell(f["where"]),
             ]
         )
-    out += _table(
-        ["Format", "GDAL driver", "What GeoBrix uses instead", "Where"], rows
-    )
+    out += _table(["Format", "GDAL driver", "What GeoBrix uses instead", "Where"], rows)
     out += ["", "## Driver tables", ""]
     out += [
         "The drivers of the env wheel's GDAL build are on three pages, by what they handle.",
@@ -921,7 +962,9 @@ def render_drivers_page(snapshot: dict) -> str:
             f"{len(tested)} tested with GeoBrix, {len(rest)} available and not tested, {len(down)} unavailable."
         )
     other = _other_drivers(snapshot)
-    path, title = DRIVER_SUBPAGES["other"]  # always listed: the page also holds the opt-in drivers
+    path, title = DRIVER_SUBPAGES[
+        "other"
+    ]  # always listed: the page also holds the opt-in drivers
     index.append(
         f"- [{title}](./{path}): {len(other)} drivers that handle neither rasters nor vectors, "
         "and the drivers that are off by default."
@@ -933,7 +976,8 @@ def render_drivers_page(snapshot: dict) -> str:
 def render_drivers_subpage(snapshot: dict, kind: str) -> str:
     """The generated body of one driver page (docs/docs/gdal-drivers/<kind>.mdx): the tables of the vector or raster
     drivers in their three groups, or the one table of the other drivers. A driver of both kinds links to its row on
-    the other page. The columns are few so that the table fits the content width: one \"Can\" cell holds read, write and tile bytes."""
+    the other page. The columns are few so that the table fits the content width: one \"Can\" cell holds read, write and tile bytes.
+    """
     out: List[str] = []
     if kind == "other":
         out += ["## Other drivers", ""]
@@ -1000,7 +1044,16 @@ def render_drivers_subpage(snapshot: dict, kind: str) -> str:
     ):
         out.extend([f"## {title}", ""])
         if not group:
-            out.extend([f"No {kind} driver is unavailable in the env wheel." if not intro else "None.", ""])
+            out.extend(
+                [
+                    (
+                        f"No {kind} driver is unavailable in the env wheel."
+                        if not intro
+                        else "None."
+                    ),
+                    "",
+                ]
+            )
             continue
         if intro:
             out.extend([intro, ""])
@@ -1021,7 +1074,8 @@ def render_drivers_subpage(snapshot: dict, kind: str) -> str:
 
 def _opt_in_section(opt_in: list) -> List[str]:
     """The last section of docs/docs/gdal-drivers/other.mdx: the drivers the policy refuses, from the snapshot's
-    ``opt_in`` rows (read from a build with the policy off) and the policy's own reason classes."""
+    ``opt_in`` rows (read from a build with the policy off) and the policy's own reason classes.
+    """
     yes = "✓"
     out = [
         "",
@@ -1067,7 +1121,13 @@ def _opt_in_section(opt_in: list) -> List[str]:
             ]
         )
     out += _table(
-        ["Driver", "Description", "Kind", "Why it is off by default", "In the shipped build"],
+        [
+            "Driver",
+            "Description",
+            "Kind",
+            "Why it is off by default",
+            "In the shipped build",
+        ],
         rows,
     )
     out.append("")

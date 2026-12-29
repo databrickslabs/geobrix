@@ -308,3 +308,49 @@ def test_keeps_both_passes_where_the_session_would_pick_arrow(tmp_path):
         f"RESULT 2026-11-01 06:30:00Z {FALL_SECOND}",
         f"RESULT 2026-11-01 07:30:00Z {FALL_AFTER}",
     ], out.stderr[-1500:]
+
+
+def test_non_finite_numbers_become_null_and_the_tile_is_strict_json():
+    attrs = {"a": float("nan"), "b": float("inf"), "c": float("-inf"), "d": 1.5}
+    (_, _, _, blob), *_ = G.pyramid_tiles("POINT (100 45)", attrs, 0, 0)
+
+    def refuse(token):
+        raise ValueError(
+            f"not JSON: {token}"
+        )  # NaN, Infinity and -Infinity are not RFC 8259
+
+    doc = json.loads(blob, parse_constant=refuse)
+    assert doc["features"][0]["properties"] == {
+        "a": None,
+        "b": None,
+        "c": None,
+        "d": 1.5,
+    }
+
+
+def test_a_polygon_smaller_than_a_pixel_collapses_to_no_row_at_a_low_zoom():
+    tiny = "POLYGON ((10 10, 10.1 10, 10.1 10.1, 10 10.1, 10 10))"  # 0.1 degrees
+    assert list(G.pyramid_tiles(tiny, {}, 0, 0)) == []
+    assert list(G.pyramid_tiles(tiny, {}, 8, 8))  # a pixel at z8 is 0.0055 degrees
+
+
+def test_holes_run_clockwise_and_the_exterior_counter_clockwise():
+    donut = shapely.Polygon(
+        [(0, 0), (0, 40), (40, 40), (40, 0)],  # clockwise input
+        holes=[[(10, 10), (30, 10), (30, 30), (10, 30)]],  # counter-clockwise input
+    )
+    for fc in tiles(donut.wkt, {}, 0, 1).values():
+        for f in fc["features"]:
+            g = shape(f["geometry"])
+            parts = g.geoms if g.geom_type == "MultiPolygon" else [g]
+            for p in parts:
+                assert p.exterior.is_ccw
+                assert all(not r.is_ccw for r in p.interiors)
+    assert any(
+        len(
+            shape(f["geometry"]).interiors if f["geometry"]["type"] == "Polygon" else []
+        )
+        == 1
+        for fc in tiles(donut.wkt, {}, 1, 1).values()
+        for f in fc["features"]
+    )

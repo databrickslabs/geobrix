@@ -412,7 +412,7 @@ Encodes one feature as a GeoJSON tile for every web-mercator tile it touches, ac
 
 A tile that holds several features comes back as several rows. A tile table merges the rows of one `(z, x, y)` into one `FeatureCollection`.
 
-GeoJSON tiles are several times larger than MVT tiles. Write them with `gbx_tiles_to_folder` or the `xyz_gbx` writer, with `tileCompression` set to `gzip` to shrink them. PMTiles has no GeoJSON tile type, so `gbx_tiles_to_pmtiles` and `pmtiles_gbx` refuse GeoJSON tiles. Encode MVT with `gbx_st_asmvt_pyramid` for PMTiles.
+A tile that holds several features comes back as several rows. Write the rows to a tile table with [`gbx_tiles_write`](./tiles-functions#gbx_tiles_write), which merges the rows of one tile. Then export the table with [`gbx_tiles_to_folder`](./tiles-functions#gbx_tiles_to_folder), and set `tileCompression` to `gzip` to compress the tiles. Writing the rows straight with `xyz_gbx` keeps only the last feature of each tile. PMTiles has no GeoJSON tile type, so `gbx_tiles_to_pmtiles` and `pmtiles_gbx` refuse GeoJSON tiles. Encode MVT with `gbx_st_asmvt_pyramid` for PMTiles.
 
 ```sql
 FROM features, LATERAL gbx_st_asgeojson_pyramid(geom_wkb, attrs, 0, 12) t

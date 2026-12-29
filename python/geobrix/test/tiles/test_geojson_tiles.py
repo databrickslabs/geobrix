@@ -139,3 +139,88 @@ def test_single_pmtiles_writer_refuses_geojson(spark, tmp_path):
         df.write.format("pmtiles_gbx").mode("overwrite").save(
             str(tmp_path / "one.pmtiles")
         )
+
+
+def _gz_mvt(k):
+    from databricks.labs.gbx.pyvx import _mvt
+
+    return gzip.compress(
+        next(
+            b
+            for *_, b in _mvt.pyramid_tiles(f"POINT ({k} 10)", {"k": k}, 0, 0, "layer")
+        )
+    )
+
+
+def test_a_frame_that_mixes_gzip_mvt_and_gzip_geojson_is_refused(spark):
+    """The first 64 payloads are all gzip MVT, so the sample alone calls the table MVT: the whole-frame check of the
+    gzip rows finds the GeoJSON one."""
+    name = f"gjmix_{os.getpid()}"
+    rows = [(4, x, y, _gz_mvt(x)) for x in range(8) for y in range(8)]  # 64 MVT rows
+    rows += [(4, 15, 15, gzip.compress(blob(10, 10, 9)))]
+    df = spark.createDataFrame(rows, "z INT, x INT, y INT, tile BINARY").coalesce(1)
+    try:
+        with pytest.raises(
+            Exception, match="more than one tile type.*geojson.*mvt.*Fix:"
+        ):
+            tf.gbx_tiles_write(df, name, mode="overwrite")
+        assert not spark.catalog.tableExists(name)
+    finally:
+        spark.sql(f"DROP TABLE IF EXISTS {name}")
+
+
+def test_gzip_mvt_alone_and_gzip_geojson_alone_are_written(spark):
+    for kind, mk in (
+        ("mvt", _gz_mvt),
+        ("geojson", lambda k: gzip.compress(blob(10, 10, k))),
+    ):
+        name = f"gjone_{kind}_{os.getpid()}"
+        df = spark.createDataFrame(
+            [(7, x, 0, mk(x)) for x in range(70)], "z INT, x INT, y INT, tile BINARY"
+        )
+        try:
+            tf.gbx_tiles_write(df, name, mode="overwrite")
+            props = {
+                r["key"]: r["value"]
+                for r in spark.sql(f"SHOW TBLPROPERTIES {name}").collect()
+            }
+            assert props["gbx.tiles.tile_type"] == kind
+        finally:
+            spark.sql(f"DROP TABLE IF EXISTS {name}")
+
+
+def test_merge_parses_a_foreign_member_after_the_features():
+    foreign = (
+        b'{"type":"FeatureCollection","features":[{"type":"Feature","geometry":null,'
+        b'"properties":{"k":5}}],"bbox":[0,0,1,1]}'
+    )
+    out = json.loads(merge_geojson_blobs([blob(10, 10, 1), foreign]))
+    assert [f["properties"]["k"] for f in out["features"]] == [1, 5]
+    assert "bbox" not in out
+
+
+def test_a_leading_newline_is_still_geojson(spark):
+    name = f"gjnl_{os.getpid()}"
+    df = spark.createDataFrame(
+        [(0, 0, 0, b"\n" + blob(10, 10, 1))], "z INT, x INT, y INT, tile BINARY"
+    )
+    try:
+        tf.gbx_tiles_write(df, name, mode="overwrite")
+        props = {
+            r["key"]: r["value"]
+            for r in spark.sql(f"SHOW TBLPROPERTIES {name}").collect()
+        }
+        assert props["gbx.tiles.tile_type"] == "geojson"
+    finally:
+        spark.sql(f"DROP TABLE IF EXISTS {name}")
+
+
+def test_a_corrupt_gzip_is_not_geojson_and_does_not_raise_zlib_error():
+    from databricks.labs.gbx.ds.pmtiles import _refuse_geojson
+    from databricks.labs.gbx.ds.tiles.merge import is_mvt
+
+    bad = b"\x1f\x8b\x08\x00" + b"\x00" * 6 + b"not deflate data"
+    _refuse_geojson(bad)  # returns: the archive step names the corrupt payload
+    assert is_mvt(bad)
+    with pytest.raises(ValueError, match="not a valid gzip.*Fix:"):
+        merge_geojson_blobs([bad])

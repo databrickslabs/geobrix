@@ -15,7 +15,7 @@ Options: ``scheme`` (``xyz``, the default, or ``tms``: the y of the file name is
 ``overwrite``; Spark refuses a write with no mode (its default, ``errorifexists``, is not supported for a Python data
 source). Both modes refuse a non-empty folder the writer did not make (no marker), so a folder with other files in it is
 never touched. ``append`` skips a raster tile that already holds the same bytes (a retry or a rerun) and refuses one with other
-bytes; it also refuses a ``scheme`` that differs from the tree's. A repeated MVT tile keeps its last write. The path must
+bytes; it also refuses a ``scheme`` that differs from the tree's. A repeated MVT or GeoJSON tile keeps its last write (merge the rows of a tile upstream). The path must
 be local or a ``/Volumes`` path (other schemes are refused).
 """
 

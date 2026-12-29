@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import uuid
+import zlib
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Dict, Iterator, List, Optional
 
@@ -114,6 +115,7 @@ def _refuse_geojson(sample: bytes) -> None:
     except (
         OSError,
         EOFError,
+        zlib.error,
     ):  # a corrupt gzip is not GeoJSON: the archive step names it
         return
     if is_geojson(raw):

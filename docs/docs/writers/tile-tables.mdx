@@ -12,7 +12,7 @@ import xyzEx from '!!raw-loader!../../tests/python/writers/xyz_gbx_examples.py';
 
 _Since:_ `gbx_tiles_write` **v0.6.1**
 
-A tile table is a Delta table with one row per map tile, keyed by the tile's [PMTiles](https://docs.protomaps.com/pmtiles/) id. Raster tiles (PNG, JPEG, WebP) and vector tiles (MVT or GeoJSON) both fit. PMTiles has no GeoJSON type, so an export of a GeoJSON table to PMTiles is refused. Write it as an XYZ folder. So do [terrain tiles](./terrain-tiles), which carry heights.
+A tile table is a Delta table with one row per map tile, keyed by the tile's [PMTiles](https://docs.protomaps.com/pmtiles/) id. Raster tiles (PNG, JPEG, WebP) and vector tiles (MVT or GeoJSON) both fit. So do [terrain tiles](./terrain-tiles), which carry heights. PMTiles has no GeoJSON type, so an export of a GeoJSON table to PMTiles is refused. Write it as an XYZ folder.
 
 Use a tile table to serve tiles from a governed table. It also refreshes a tileset in small steps and holds many tilesets or dates in one place. Export it to a PMTiles archive for clients that read a file.
 

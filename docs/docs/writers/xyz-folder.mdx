@@ -70,6 +70,7 @@ The listing is schematic: it names a few of the files, and the dots stand for th
 | WebP | `.webp` |
 | AVIF | `.avif` |
 | MVT | `.pbf` |
+| GeoJSON | `.geojson` |
 
 ## Options
 
@@ -160,7 +161,7 @@ An `append` into a finished folder also sets the `writing` marker first, so a ki
 
 **A failed write removes the files it made.** A task that fails removes its own files. A job that stops removes the files of the tasks that finished. Files from an earlier write stay.
 
-**Repeated MVT rows of one tile keep the last one written.** The writer does not merge their layers. Merge the layers of each tile before you write. A [tile table](./tile-tables) merges the MVT rows of a tile for you. Write the table with `gbx_tiles_to_folder`.
+**Repeated MVT or GeoJSON rows of one tile keep the last one written.** The writer does not merge their layers or features. Merge the rows of each tile before you write. A [tile table](./tile-tables) merges the MVT and GeoJSON rows of a tile for you. Write the table with `gbx_tiles_to_folder`.
 
 ## From a tile table {#from-a-tile-table}
 

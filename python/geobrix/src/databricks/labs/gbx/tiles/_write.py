@@ -122,7 +122,7 @@ def _sample_class(sample: List[bytes]) -> str:
 def _class_column():
     """A Spark expression: the class of each tile payload by its first 20 bytes, with the rules of ``sniff_tile_type``
     (``ds/tiles/_header.py``): PNG signature; JPEG ``FF D8 FF``; ``RIFF`` at byte 0 and ``WEBP`` at byte 8; ``ftyp`` at
-    byte 4 and ``avif`` anywhere in bytes 8 to 20 (a compatible brand counts); ``{`` (0x7B) is GeoJSON; else MVT. gzip (``1F 8B``) comes first,
+    byte 4 and ``avif`` anywhere in bytes 8 to 20 (a compatible brand counts); ``{`` (0x7B) after any white space is GeoJSON; else MVT. gzip (``1F 8B``) comes first,
     as ``_sniff`` unwraps it before it looks at the type."""
     from pyspark.sql import functions as F
 
@@ -136,7 +136,7 @@ def _class_column():
             "webp",
         )
         .when(head.rlike("^(..){4}66747970(..){0,8}61766966"), "avif")
-        .when(head.startswith("7B"), "geojson")
+        .when(head.rlike("^(09|0A|0B|0C|0D|20)*7B"), "geojson")
         .otherwise("mvt")
     )
 
@@ -160,6 +160,65 @@ def _check_uniform(rows, sample_class: str) -> None:
         "write one tile type per table, all gzip-wrapped or none: filter the frame by type or compress every tile "
         "the same way",
     )
+
+
+def _inner_class(blob) -> Optional[str]:
+    """The tile type of a gzip payload by its first 32 inflated bytes; None for a payload that is not gzip.
+
+    A gzip that cannot be inflated counts as MVT, as :func:`_sniff` reads it.
+    """
+    import zlib
+
+    from databricks.labs.gbx.ds.tiles._header import sniff_tile_type
+    from databricks.labs.gbx.ds.tiles.merge import is_geojson, is_gzip
+
+    if blob is None:
+        return None
+    raw = bytes(blob)
+    if not is_gzip(raw):
+        return None
+    try:
+        head = zlib.decompressobj(31).decompress(raw, 32)
+    except zlib.error:
+        head = b""
+    return "geojson" if is_geojson(head) else sniff_tile_type(head).name.lower()
+
+
+def _check_gzip_inner(staged, rows) -> None:
+    """Refuse a frame whose gzip payloads are of more than one tile type.
+
+    The class column calls every gzip payload ``gzip``, and the sample inflates only its first payloads, so gzip MVT and
+    gzip GeoJSON in one frame would pass as one type. This inflates at most the first 32 bytes of each gzip row, in an
+    Arrow UDF, and runs only when the frame is gzip throughout.
+    """
+    import pandas as pd
+    from pyspark.sql import functions as F
+
+    if not sum(r["cls_gzip"] for r in rows):
+        return
+
+    def classes(tiles):
+        return tiles.map(_inner_class)
+
+    # type hints as objects, not the strings this module's `from __future__ import annotations` would make: the pandas
+    # UDF reads them to pick the Series -> Series form
+    classes.__annotations__ = {"tiles": pd.Series, "return": pd.Series}
+    inner = F.pandas_udf(classes, "string")
+
+    found = (
+        staged.where(F.hex(F.substring(F.col("tile"), 1, 2)) == "1F8B")
+        .select(inner(F.col("tile")).alias("k"), F.col(_ORIG))
+        .groupBy("k")
+        .agg(F.first(_ORIG).alias("ex"))
+        .collect()
+    )
+    if len(found) > 1:
+        kinds = sorted(r["k"] for r in found)
+        ex = next(r["ex"] for r in found if r["k"] == kinds[-1])
+        raise _refuse(
+            f"the gzip payloads hold more than one tile type ({', '.join(kinds)}), for example z/x/y {ex} ({kinds[-1]})",
+            "write one tile type per table: filter the frame by type",
+        )
 
 
 _INT_MIN, _INT_MAX = -(2**31), 2**31 - 1
@@ -1014,7 +1073,10 @@ def write(df, table: str, opts: WriteOptions, keep_state: bool = False) -> str:
             else None
         )
         C.check_encoding_type(opts.encoding, tile_type)
-        _check_uniform(rows, _sample_class(sample))
+        sample_class = _sample_class(sample)
+        _check_uniform(rows, sample_class)
+        if sample_class == "gzip":
+            _check_gzip_inner(staged, rows)
         if existing is not None:
             _check_same_kind(existing, tile_type, compression)
         try:

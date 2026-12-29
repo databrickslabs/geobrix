@@ -33,6 +33,14 @@ def feature_collection(features_json) -> bytes:
     return (_HEAD + ",".join(features_json) + _TAIL).encode("utf-8")
 
 
+def _finite(props: dict) -> dict:
+    """The properties with each NaN or infinite float as None: JSON has no such number, so the tile would not parse."""
+    return {
+        k: None if isinstance(v, float) and not math.isfinite(v) else v
+        for k, v in props.items()
+    }
+
+
 def pyramid_tiles(
     geom: Any, attrs: Any, min_z: int, max_z: int, buffer: int = DEFAULT_BUFFER
 ) -> Iterator[Tuple[int, int, int, bytes]]:
@@ -47,7 +55,10 @@ def pyramid_tiles(
     if shp is None or shp.is_empty:
         return
     props = json.dumps(
-        to_native_props(attrs), separators=(",", ":"), ensure_ascii=False
+        _finite(to_native_props(attrs)),
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
     )
     spans = tile_spans(shp, min_z, max_z)
     for z in range(min_z, max_z + 1):

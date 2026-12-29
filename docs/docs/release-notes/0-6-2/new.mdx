@@ -26,7 +26,7 @@ GeoBrix 0.6.2 builds the coarser zoom levels of a tile pyramid from the finest o
 
 - **[`xyz_gbx`](../../writers/xyz-folder.mdx) writes a tile pyramid as `{z}/{x}/{y}.{ext}` files on a Volume.**
   - Any static file host or XYZ client can serve the folder.
-  - `scheme` writes `xyz` or `tms` rows. `tileCompression` gzips MVT tiles. `catalog` adds a `tilejson.json` or `metadata.json`.
+  - `scheme` writes `xyz` or `tms` rows. `tileCompression` gzips MVT and GeoJSON tiles. `catalog` adds a `tilejson.json` or `metadata.json`.
   - A marker file, `.gbx-xyz.json`, marks the folder before the first tile and is completed after the last. `append` works in a new, empty or GeoBrix folder, and `overwrite` clears only a GeoBrix folder.
   - A rerun skips the raster tiles that are already there. [Rerun, repair and overwrite](../../writers/xyz-folder.mdx#rerun-repair-and-overwrite) covers a stopped run and a failed `overwrite`.
 - **[`gbx_tiles_to_folder`](../../api/tiles-functions.mdx#gbx_tiles_to_folder) writes one slice of a tile table as a folder.** See [Export to an XYZ folder](../../writers/tile-tables.mdx#to-folder).
@@ -35,6 +35,7 @@ GeoBrix 0.6.2 builds the coarser zoom levels of a tile pyramid from the finest o
 
 - **[`gbx_st_asgeojson_pyramid`](../../api/vectorx-functions.mdx#st_asgeojson_pyramid) encodes a feature as GeoJSON tiles, and tile tables, `gbx_tiles_to_folder` and `xyz_gbx` write them as a static `{z}/{x}/{y}.geojson` tree.**
   - Any web map library reads GeoJSON, and a static host serves the tree with no tile server.
+  - A tile table merges the rows of one tile, and `tileCompression` gzips GeoJSON tiles like MVT tiles.
   - Each tile is a `FeatureCollection` of one feature, rounded to the pixel of its zoom. `buffer` sets the pixels kept beyond a tile edge.
   - DATE and TIMESTAMP properties are epoch milliseconds, and both passes of the hour a clock goes back keep their own instant.
   - PMTiles has no GeoJSON tile type, so `gbx_tiles_to_pmtiles` and `pmtiles_gbx` refuse GeoJSON tiles with a `Fix:`.

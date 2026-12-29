@@ -21,8 +21,17 @@ STRUCT = (
 ZONES = ["America/New_York", "+01:00"]
 
 
+def _say(request, line):
+    """Write a line to the run's output (pytest hides print on a pass)."""
+    reporter = request.config.pluginmanager.get_plugin("terminalreporter")
+    if reporter is not None:
+        reporter.write_line(line)
+    else:
+        print(line)
+
+
 @pytest.fixture(scope="module")
-def vt(spark):
+def vt(request, spark):
     """The session with every function registered; the time zone is put back after the module."""
     import os
 
@@ -32,13 +41,11 @@ def vt(spark):
 
     register(spark)
     before = spark.conf.get("spark.sql.session.timeZone")
-    print(
-        "ASMVT-TIME runtime",
-        os.environ.get("DATABRICKS_RUNTIME_VERSION", "serverless/unknown"),
-        "spark",
-        spark.version,
-        "session zone",
-        before,
+    _say(
+        request,
+        "ASMVT-TIME runtime {} spark {} session zone {}".format(
+            os.environ.get("DATABRICKS_RUNTIME_VERSION", "serverless/unknown"), spark.version, before
+        ),
     )
 
     def props(blob):
@@ -114,7 +121,7 @@ def test_the_pyramid_table_function_with_analyze_plans(vt):
     assert df.count() == 1 + 1  # z0: one tile; z1: the tile holding POINT (0 0)
 
 
-def test_the_session_zone_task_property_is_what_the_session_set(vt):
+def test_the_session_zone_task_property_is_what_the_session_set(vt, request):
     """The aggregate takes the session zone from the task's local properties. Record what a worker sees by default,
     then check that a zone the session sets reaches it."""
     import pandas as pd
@@ -131,7 +138,7 @@ def test_the_session_zone_task_property_is_what_the_session_set(vt):
     def seen():
         return vt.spark.range(1).select(zone_seen("id").alias("z")).collect()[0]["z"]
 
-    print("ASMVT-TIME task property by default:", seen())
+    _say(request, "ASMVT-TIME task property by default: {}".format(seen()))
     _zone(vt, "America/New_York")
     assert seen() == "America/New_York"
     _zone(vt, "+01:00")

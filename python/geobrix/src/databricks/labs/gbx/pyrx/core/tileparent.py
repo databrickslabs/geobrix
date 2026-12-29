@@ -284,6 +284,7 @@ def _round_u8(v: np.ndarray) -> np.ndarray:
 
 
 def _imagery(canvas: np.ndarray, s: int, resampling: str) -> np.ndarray:
+    # RUST-REVISIT: compose + average, 45-56% of an imagery parent (bench/tileparent_timing.py); see the register, section 7
     if resampling == "nearest":
         return np.ascontiguousarray(canvas[:, ::2, ::2])
     blocks = _blocks(canvas, s)  # (bands, s, s, 4)
@@ -348,6 +349,7 @@ def build_parent(
         canvas = np.full((2 * s, 2 * s), fill, dtype=np.float64)
         for x, y, h in heights:
             _place(canvas, x, y, h, s)
+        # RUST-REVISIT: terrain compose + average (4-22% of a parent by format; see the register, section 7)
         out = (
             canvas[::2, ::2]
             if resampling == "nearest"

@@ -332,6 +332,7 @@ guides:
       - gbx_st_asmvt
       - gbx_st_asmvt_array
       - gbx_st_asmvt_pyramid
+      - gbx_st_asgeojson_pyramid
       - gbx_pmtiles_agg
       - gbx_tile_id
       - gbx_tile_zxy

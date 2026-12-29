@@ -164,6 +164,14 @@ def test_the_warehouse_statement_differs_only_in_the_function_names():
     assert session == ex.WAREHOUSE_LEVEL_SQL
 
 
+def test_the_warehouse_script_runs_the_warehouse_statement_for_each_level():
+    """The script is the warehouse statement with `WHERE z = lvl`, run while lvl is above 4 (zoom 6 down to 5)."""
+    level = " ".join(ex.WAREHOUSE_LEVEL_SQL.replace("WHERE z = 6", "WHERE z = lvl").split())
+    script = " ".join(ex.WAREHOUSE_ALL_LEVELS_SQL.split())
+    assert level.replace(")  ", ") ").rstrip() + ";" in script
+    assert "DECLARE lvl INT DEFAULT 6" in script and "WHILE lvl > 4 DO" in script and "SET lvl = lvl - 1" in script
+
+
 def test_a_second_insert_adds_the_level_again(spark, rasters, table, monkeypatch):
     """The INSERT does not check the key: run each level once (the page says so)."""
     ex.render_finest_zoom(spark, table)

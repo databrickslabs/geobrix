@@ -256,7 +256,7 @@ You can build a level with one SQL statement. [`gbx_rst_tileparent`](../api/rast
   source="docs/tests/python/writers/tile_overviews_examples.py"
   testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
 
-The statement above builds zoom 5 from zoom 6. To build the next level, run it again with `WHERE z = 5`. Change the zoom each time, from the finest level down.
+The statement above builds zoom 5 from zoom 6. To build the next level, run it again with `WHERE z = 5`. Change the zoom each time, from the finest level down. The `SELECT` sits in a subquery because a SQL warehouse refuses an `INSERT` directly over the grouped call.
 
 The statement gives the same tiles as `gbx_tiles_build_overviews`. It writes rows only, so keep three points in mind:
 
@@ -264,11 +264,13 @@ The statement gives the same tiles as `gbx_tiles_build_overviews`. It writes row
 - It does not record the build settings, so it cannot resume.
 - The zoom range in the table properties stays that of the finest zoom. A TileJSON from the table shows that range until a later write recomputes it.
 
-On a SQL warehouse, call the Unity Catalog functions, written `<catalog>.<schema>.gbx_tile_id` and `<catalog>.<schema>.gbx_rst_tileparent`. See [Unity Catalog functions](../api/uc-functions#install). A warehouse cannot write files, so export the table from a notebook or a job.
+On a SQL warehouse, call the Unity Catalog functions, written `<catalog>.<schema>.gbx_tile_id` and `<catalog>.<schema>.gbx_rst_tileparent`. See [Unity Catalog functions](../api/uc-functions#install). A warehouse cannot write files, and `gbx_tiles_build_overviews` has no Unity Catalog form. Build the tile table with these statements, then export it from a notebook or a job.
 
 <CodeFromTest code={overviewEx} language="sql" functionName="WAREHOUSE_LEVEL_SQL"
   source="docs/tests/python/writers/tile_overviews_examples.py"
   testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
+
+To build every level in one statement, use the SQL script on the [Unity Catalog functions](../api/uc-functions#build-one-zoom-level-of-a-tile-table) page. `WITH RECURSIVE` cannot do it.
 
 For terrain tiles, see [Overviews from children](./terrain-tiles#overviews) on the terrain page.
 

@@ -5991,8 +5991,8 @@ def rst_tileparent(
 
     Args:
         children: The child tiles as structs `(x, y, bytes)`, for example
-            `collect_list(struct(x, y, bytes))` after a `GROUP BY z - 1, x >> 1, y >> 1`. A
-            NULL element or tile is skipped.
+            `collect_list(struct(x, y, bytes))` after a `GROUP BY z - 1, shiftright(x, 1),
+            shiftright(y, 1)`. A NULL element or tile is skipped.
         resampling: As for `gbx_rst_tileparent_agg`. SQL default: ``'average'``.
         encoding: As for `gbx_rst_tileparent_agg`. SQL default: ``NULL``.
         nodata_height: As for `gbx_rst_tileparent_agg`. SQL default: ``0.0``.

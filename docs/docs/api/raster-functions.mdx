@@ -5663,14 +5663,14 @@ Since GeoBrix 0.6.2.
 
 | Parameter | SQL type | UC type | Default | Description |
 |---|---|---|---|---|
-| `children` | `array<struct<x:int,y:int,bytes:binary>>` | `array<struct<x:int,y:int,bytes:binary>>` |  | The child tiles as structs `(x, y, bytes)`, for example `collect_list(struct(x, y, bytes))` after a `GROUP BY z - 1, x >> 1, y >> 1`. A NULL element or tile is skipped. |
+| `children` | `array<struct<x:int,y:int,bytes:binary>>` | `array<struct<x:int,y:int,bytes:binary>>` |  | The child tiles as structs `(x, y, bytes)`, for example `collect_list(struct(x, y, bytes))` after a `GROUP BY z - 1, shiftright(x, 1), shiftright(y, 1)`. A NULL element or tile is skipped. |
 | `resampling` | `STRING` | `STRING` | `'average'` | As for `gbx_rst_tileparent_agg`. |
 | `encoding` | `STRING` | `STRING` | `NULL` | As for `gbx_rst_tileparent_agg`. |
 | `nodata_height` | `DOUBLE` | `DOUBLE` | `0.0` | As for `gbx_rst_tileparent_agg`. |
 | `background` | `STRING` | `STRING` | `NULL` | As for `gbx_rst_tileparent_agg`. |
 {/* END GENERATED gbx_rst_tileparent */}
 
-The array twin of [`rst_tileparent_agg`](#rst_tileparent_agg). Collect the children of a parent first, for example `gbx_rst_tileparent(collect_list(struct(x, y, bytes)))`. The answer is the same bytes as the aggregate gives. It also runs on Unity Catalog. There, children that need over 64 MiB decoded are refused with a `Fix:` that names the aggregate.
+The array twin of [`rst_tileparent_agg`](#rst_tileparent_agg). Collect the children of a parent first, for example `gbx_rst_tileparent(collect_list(struct(x, y, bytes)))`. The answer is the same bytes as the aggregate gives. It also runs on Unity Catalog. There, children with a working set over 256 MiB are refused with a `Fix:` that names the aggregate. Four children of 1024 pixels pass.
 
 To build a whole zoom level in SQL, see [Overviews in SQL](../writers/tile-tables#overviews-in-sql).
 

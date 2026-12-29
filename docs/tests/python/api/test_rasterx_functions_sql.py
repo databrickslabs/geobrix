@@ -900,7 +900,7 @@ def test_rst_tileparent_sql_examples():
     """The tile-parent examples exist, group by the parent key and name their function."""
     for name in ("rst_tileparent_agg", "rst_tileparent"):
         sql = getattr(rasterx_functions_sql, f"{name}_sql_example")()
-        assert f"gbx_{name}(" in sql and "GROUP BY z - 1, x >> 1, y >> 1" in sql
+        assert f"gbx_{name}(" in sql and "GROUP BY z - 1, shiftright(x, 1), shiftright(y, 1)" in sql
         assert hasattr(rasterx_functions_sql, f"{name}_sql_example_output")
 
 

@@ -19,22 +19,45 @@ spark.read.format("gtiff_gbx").load("/Volumes/main/geo/dem").createOrReplaceTemp
 table = "main.geo.terrain_tiles"
 """
 
-# One level of overviews as SQL: group the tiles of zoom 6 by their parent. Change `WHERE z = 6` for each next level
+# One level of overviews as SQL: group the tiles of zoom 6 by their parent. Change `WHERE z = 6` for each next level.
+# The SELECT sits in a subquery: a SQL warehouse refuses an INSERT over a grouped Unity Catalog function call (NESTED_AGGREGATE_FUNCTION)
 LEVEL_SQL = """INSERT INTO main.geo.imagery_tiles (tile_id, z, x, y, tile)
-SELECT gbx_tile_id(z - 1, shiftright(x, 1), shiftright(y, 1)), z - 1, shiftright(x, 1), shiftright(y, 1),
-       gbx_rst_tileparent(collect_list(struct(x, y, tile AS bytes)))
-FROM main.geo.imagery_tiles
-WHERE z = 6
-GROUP BY z, shiftright(x, 1), shiftright(y, 1)
+SELECT * FROM (
+  SELECT gbx_tile_id(z - 1, shiftright(x, 1), shiftright(y, 1)), z - 1, shiftright(x, 1), shiftright(y, 1),
+         gbx_rst_tileparent(collect_list(struct(x, y, tile AS bytes)))
+  FROM main.geo.imagery_tiles
+  WHERE z = 6
+  GROUP BY z, shiftright(x, 1), shiftright(y, 1)
+)
 """
 
 # The same level on a SQL warehouse: the Unity Catalog functions carry the catalog and schema. Change `WHERE z = 6` for each next level
 WAREHOUSE_LEVEL_SQL = """INSERT INTO main.geo.imagery_tiles (tile_id, z, x, y, tile)
-SELECT main.geo.gbx_tile_id(z - 1, shiftright(x, 1), shiftright(y, 1)), z - 1, shiftright(x, 1), shiftright(y, 1),
-       main.geo.gbx_rst_tileparent(collect_list(struct(x, y, tile AS bytes)))
-FROM main.geo.imagery_tiles
-WHERE z = 6
-GROUP BY z, shiftright(x, 1), shiftright(y, 1)
+SELECT * FROM (
+  SELECT main.geo.gbx_tile_id(z - 1, shiftright(x, 1), shiftright(y, 1)), z - 1, shiftright(x, 1), shiftright(y, 1),
+         main.geo.gbx_rst_tileparent(collect_list(struct(x, y, tile AS bytes)))
+  FROM main.geo.imagery_tiles
+  WHERE z = 6
+  GROUP BY z, shiftright(x, 1), shiftright(y, 1)
+)
+"""
+
+# Every level in one statement on a SQL warehouse: a SQL script that runs the level statement once for each zoom.
+# WITH RECURSIVE cannot do this, because it refuses an aggregate over its own rows
+WAREHOUSE_ALL_LEVELS_SQL = """BEGIN
+  DECLARE lvl INT DEFAULT 6;
+  WHILE lvl > 4 DO
+    INSERT INTO main.geo.imagery_tiles (tile_id, z, x, y, tile)
+    SELECT * FROM (
+      SELECT main.geo.gbx_tile_id(z - 1, shiftright(x, 1), shiftright(y, 1)), z - 1, shiftright(x, 1), shiftright(y, 1),
+             main.geo.gbx_rst_tileparent(collect_list(struct(x, y, tile AS bytes)))
+      FROM main.geo.imagery_tiles
+      WHERE z = lvl
+      GROUP BY z, shiftright(x, 1), shiftright(y, 1)
+    );
+    SET lvl = lvl - 1;
+  END WHILE;
+END
 """
 
 # The tiles per zoom after build_overviews: the finest zoom 6, then the levels 5 and 4 built from it

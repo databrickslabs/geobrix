@@ -42,6 +42,7 @@ from databricks.labs.gbx.pyrx.core import (
     stretch,
     terrain,
     tessellate,
+    tileparent,
     tiling,
     tin,
     warp,
@@ -791,6 +792,31 @@ def _lateral_only(*_args, **_kwargs):
     raise NotImplementedError(
         "this function is a table function: call it as FROM t, LATERAL gbx_<fn>(...), not as a Column"
     )
+
+
+_TILEPARENT_CHILDREN: Dict[str, list] = {}
+
+
+def _tileparent_children(ds, a) -> list:
+    """The four child tiles ``(x, y, bytes)`` of the parent web tile ``(z, x, y)``, rendered once per dataset so the
+    bench times the parent build and not the four renders."""
+    key = f"{getattr(ds, 'name', id(ds))}|{a['z']}|{a['x']}|{a['y']}"
+    kids = _TILEPARENT_CHILDREN.get(key)
+    if kids is None:
+        kids = [
+            (
+                2 * a["x"] + dx,
+                2 * a["y"] + dy,
+                xyz.render_tile(
+                    ds, a["z"] + 1, 2 * a["x"] + dx, 2 * a["y"] + dy, "PNG", 256
+                ),
+            )
+            for dx in (0, 1)
+            for dy in (0, 1)
+        ]
+        _TILEPARENT_CHILDREN.clear()
+        _TILEPARENT_CHILDREN[key] = kids
+    return kids
 
 
 REGISTRY: Dict[str, FnSpec] = {
@@ -2399,6 +2425,37 @@ REGISTRY: Dict[str, FnSpec] = {
         core=False,
         fingerprint=False,
         heavy=False,  # no heavyweight level: the JVM expression is deleted
+    ),
+    # rst_tileparent and rst_tileparent_agg build one parent web tile from its four child tiles; the array form and
+    # the aggregate share one kernel (tileparent.build_parent). Like rst_tilexyz the child bytes depend on the render
+    # stack, so both run pure-core-only, timed and never compared. The children are rendered once, outside the timing.
+    "rst_tileparent": FnSpec(
+        "rst_tileparent",
+        "gbx_rst_tileparent",
+        "format",
+        ("pure-core",),
+        {"z": 12, "x": 1205, "y": 1539},
+        core_fn=lambda ds, a: tileparent.build_parent(_tileparent_children(ds, a)),
+        col_fn=_lateral_only,  # takes an array of child tiles, not the corpus tile column: no spark-path leg
+        sources=_XYZ_LIGHT + (_PYRX + "tileparent.py",),
+        core=False,
+        fingerprint=False,
+        heavy=False,
+    ),
+    "rst_tileparent_agg": FnSpec(
+        "rst_tileparent_agg",
+        "gbx_rst_tileparent_agg",
+        "format",
+        ("pure-core",),
+        {"z": 12, "x": 1205, "y": 1539},
+        core_fn=lambda ds, a: tileparent.build_parent(
+            _tileparent_children(ds, a), fn="gbx_rst_tileparent_agg"
+        ),
+        col_fn=_lateral_only,  # an aggregate over child rows, not the corpus tile column: no spark-path leg
+        sources=_XYZ_LIGHT + (_PYRX + "tileparent.py",),
+        core=False,
+        fingerprint=False,
+        heavy=False,
     ),
     # The terrain functions: a DEM tile in, heights packed in an image out. Timing-only like their imagery
     # twins: the bytes depend on the warp and encode stack, so they are timed, never compared. No JVM level.

@@ -128,6 +128,28 @@ def _keep_encoding(opts: Dict[str, Any], encoding: Optional[str]) -> None:
     opts[key] = json.dumps(meta)
 
 
+def _keep_time(opts: Dict[str, Any], block: Optional[Dict[str, Any]]) -> None:
+    """Keep the step's ``gbx:time`` in the archive when the caller's ``metadata`` replaces the default one. A ``gbx:time``
+    the caller wrote that differs from the step's is refused."""
+    key = next((k for k in opts if k.lower() == "metadata"), None)
+    if block is None or key is None:
+        return
+    given = opts[key]
+    try:
+        meta = json.loads(given) if isinstance(given, str) else dict(given)
+    except (TypeError, ValueError):  # the writer reports metadata it cannot read
+        return
+    if not isinstance(meta, dict):
+        return
+    if "gbx:time" in meta and meta["gbx:time"] != block:
+        raise _refuse(
+            f"metadata gbx:time {meta['gbx:time']!r} contradicts the exported step {block!r}",
+            "leave gbx:time out of metadata (the archive gets the step's), or export the step it names",
+        )
+    meta["gbx:time"] = block
+    opts[key] = json.dumps(meta)
+
+
 def to_pmtiles(
     spark, table: str, path: str, *, time: Any = None, tileset: Any = None, **options
 ) -> str:
@@ -179,6 +201,14 @@ def to_pmtiles(
             "leave shardZoom unset (gbx_tiles_to_pmtiles always writes one archive)",
         )
     _keep_encoding(opts, info["encoding"])
+    _keep_time(
+        opts,
+        (
+            _steps.gbx_time(sel.values[0], sel.kind, info)
+            if sel is not None and sel.kind is not None
+            else None
+        ),
+    )
     for key in [k for k in opts if k.lower() == "metadata"]:
         if isinstance(
             opts[key], dict

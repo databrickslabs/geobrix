@@ -162,11 +162,18 @@ def test_selection_forms_and_series_type_rule(spark):
     )
     gbx_tiles_write(df, s, time_col="year")
     sinfo = read_properties(table_properties(spark, s))
-    with pytest.raises(TileTableError, match=r"make_date\(year, 1, 1\)"):
-        _steps.selection(spark, s, sinfo, "all")
-    assert not _steps.selection(
-        spark, s, sinfo, "2024"
-    ).series  # a single slice of a string key still works
+    # a key type with no series keeps today's equality slice, whatever the value says
+    for value in ("2024", "all", "latest"):
+        sel = _steps.selection(spark, s, sinfo, value)
+        assert not sel.series and sel.kind is None and sel.values == [value]
+    assert (
+        spark.table(s).where(_steps.selection(spark, s, sinfo, "all").filter).count()
+        == 0
+    )
+    assert (
+        spark.table(s).where(_steps.selection(spark, s, sinfo, "2024").filter).count()
+        == 1
+    )
     spark.sql(f"DROP TABLE {t}")
     spark.sql(f"DROP TABLE {s}")
 
@@ -309,4 +316,126 @@ def test_series_form_on_one_slice_export_is_refused_for_now(spark, tmp_path):
     gbx_tiles_write(hourly(spark, [0, 1]), t, time_col="t")
     with pytest.raises(TileTableError, match="pass one value"):
         gbx_tiles_to_pmtiles(spark, t, str(tmp_path / "x.pmtiles"), time="all")
+    spark.sql(f"DROP TABLE {t}")
+
+
+def test_string_key_slice_literally_all_exports_as_today(spark, tmp_path):
+    t = "default.tp_string_all"
+    df = spark.createDataFrame(
+        [("all", 0, 0, 0, PNG), ("2024", 0, 0, 0, PNG)],
+        "k STRING, z INT, x INT, y INT, bytes BINARY",
+    )
+    gbx_tiles_write(df, t, time_col="k")
+    path = gbx_tiles_to_pmtiles(spark, t, str(tmp_path / "all.pmtiles"), time="all")
+    with open(path, "rb") as f:
+        assert "gbx:time" not in Reader(MmapSource(f)).metadata()
+    assert "gbx:time" not in gbx_tiles_tilejson(spark, t, time="all")
+    spark.sql(f"DROP TABLE {t}")
+
+
+def test_integer_key_single_slice(spark, tmp_path):
+    t = "default.tp_int_key"
+    df = spark.createDataFrame(
+        [(2023, 0, 0, 0, PNG), (2024, 0, 0, 0, PNG)],
+        "year INT, z INT, x INT, y INT, bytes BINARY",
+    )
+    gbx_tiles_write(df, t, time_col="year")
+    assert "gbx.tiles.time_kind" not in table_properties(spark, t)
+    info = read_properties(table_properties(spark, t))
+    sel = _steps.selection(spark, t, info, 2024)
+    assert not sel.series and sel.kind is None
+    assert spark.table(t).where(sel.filter).count() == 1
+    path = gbx_tiles_to_pmtiles(spark, t, str(tmp_path / "y.pmtiles"), time=2024)
+    with open(path, "rb") as f:
+        assert "gbx:time" not in Reader(MmapSource(f)).metadata()
+    spark.sql(f"DROP TABLE {t}")
+
+
+def test_match_and_export_slice_are_utc_under_new_york_across_the_dst_gap(
+    spark, tmp_path
+):
+    t = "default.tp_new_york_export"
+    start = dt.datetime(2026, 3, 8, tzinfo=UTC)
+    gbx_tiles_write(hourly(spark, [6, 7, 8], start=start), t, time_col="t")
+    before = spark.conf.get("spark.sql.session.timeZone")
+    spark.conf.set("spark.sql.session.timeZone", "America/New_York")
+    try:
+        seven = dt.datetime(2026, 3, 8, 7, tzinfo=UTC)  # 02:00 New York does not exist
+        assert spark.table(t).where(_steps.match("t", "utc", [seven])).count() == 1
+        info = read_properties(table_properties(spark, t))
+        sel = _steps.selection(spark, t, info, "all")
+        assert len(sel.values) == 3
+        span = _steps.range_filter("t", "utc", seven, None)
+        assert spark.table(t).where(span).count() == 2
+        path = gbx_tiles_to_pmtiles(spark, t, str(tmp_path / "ny.pmtiles"), time=seven)
+        with open(path, "rb") as f:
+            meta = Reader(MmapSource(f)).metadata()
+        assert meta["gbx:time"]["value"] == "2026-03-08T07:00:00Z"
+        assert meta["gbx:time"]["token"] == "20260308T07Z"
+    finally:
+        spark.conf.set("spark.sql.session.timeZone", before)
+        spark.sql(f"DROP TABLE IF EXISTS {t}")
+
+
+@pytest.mark.parametrize("mode", ["append", "merge"])
+def test_period_declared_on_a_write_is_checked_against_the_old_rows_before_commit(
+    spark, mode
+):
+    t = f"default.tp_period_old_rows_{mode}"
+    gbx_tiles_write(hourly(spark, [0, 1, 2]), t, time_col="t")
+
+    def gbx_props():
+        return {
+            k: v
+            for k, v in table_properties(spark, t).items()
+            if k.startswith("gbx.tiles.")
+        }
+
+    before_props, before_rows = gbx_props(), spark.table(t).count()
+    # the new row sits on P1D itself; the table's old rows (01:00, 02:00) do not
+    day2 = hourly(spark, [0], start=dt.datetime(2026, 6, 2, tzinfo=UTC))
+    with pytest.raises(TileTableError, match=r"date_trunc\('DAY'"):
+        gbx_tiles_write(day2, t, mode=mode, time_col="t", period="P1D")
+    assert spark.table(t).count() == before_rows
+    assert gbx_props() == before_props
+    spark.sql(f"DROP TABLE {t}")
+
+
+def test_period_on_an_append_to_a_string_key_is_refused_before_commit(spark):
+    t = "default.tp_period_str_append"
+    ddl = "year STRING, z INT, x INT, y INT, bytes BINARY"
+    gbx_tiles_write(
+        spark.createDataFrame([("2024", 0, 0, 0, PNG)], ddl), t, time_col="year"
+    )
+    more = spark.createDataFrame([("2025", 0, 0, 0, PNG)], ddl)
+    with pytest.raises(TileTableError, match="make_date"):
+        gbx_tiles_write(more, t, mode="append", time_col="year", period="P1Y")
+    assert spark.table(t).count() == 1
+    spark.sql(f"DROP TABLE {t}")
+
+
+def test_user_metadata_keeps_gbx_time_in_the_archive(spark, tmp_path):
+    t = "default.tp_meta_keeps_time"
+    gbx_tiles_write(hourly(spark, [0, 1]), t, time_col="t")
+    one = dt.datetime(2026, 6, 1, 1, tzinfo=UTC)
+    path = gbx_tiles_to_pmtiles(
+        spark, t, str(tmp_path / "m.pmtiles"), time=one, metadata={"name": "wind"}
+    )
+    with open(path, "rb") as f:
+        meta = Reader(MmapSource(f)).metadata()
+    assert meta["name"] == "wind"
+    assert meta["gbx:time"] == {
+        "value": "2026-06-01T01:00:00Z",
+        "token": "20260601T01Z",
+        "period": "PT1H",
+    }
+    other = {"value": "2026-06-01T00:00:00Z", "token": "20260601T00Z", "period": "PT1H"}
+    with pytest.raises(TileTableError, match=r"contradicts the exported step"):
+        gbx_tiles_to_pmtiles(
+            spark,
+            t,
+            str(tmp_path / "bad.pmtiles"),
+            time=one,
+            metadata={"gbx:time": other},
+        )
     spark.sql(f"DROP TABLE {t}")

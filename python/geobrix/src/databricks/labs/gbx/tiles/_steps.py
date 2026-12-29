@@ -12,7 +12,6 @@ from typing import Any, Dict, List, Optional
 
 from databricks.labs.gbx.tiles import _contract as C
 from databricks.labs.gbx.tiles import _time as T
-from databricks.labs.gbx.tiles._contract import _refuse
 
 
 def _q(name: str) -> str:
@@ -98,19 +97,20 @@ def gbx_time(value, kind: str, info: Dict[str, Any]) -> Dict[str, Any]:
 
 def selection(spark, table: str, info: Dict[str, Any], time: Any) -> Selection:
     """What ``time=`` picks from the table: one slice (a scalar) or a series (a list, a range tuple, "all", "latest").
+    The series forms exist for a DATE, TIMESTAMP or TIMESTAMP_NTZ time column only; any other key keeps the equality slice.
 
     A period the table recorded is carried as data: only a DECLARED one is checked against the values (an inferred
     period is a fact about the values, so it is never held against them).
     """
     col = info["time_col"]
     kind = column_kind(spark, table, info)
-    if not T.is_series(time):
-        if kind is None:  # a key type with no series: today's equality slice
-            from pyspark.sql import functions as F
+    if kind is None:
+        # a key type with no series (string, integer, ...): an equality slice on whatever was given, exactly as before
+        # series types existed (so a string key whose value is literally "all" is the slice "all")
+        from pyspark.sql import functions as F
 
-            return Selection(
-                False, None, [time], F.col(_q(col)) == F.lit(time), None, None
-            )
+        return Selection(False, None, [time], F.col(_q(col)) == F.lit(time), None, None)
+    if not T.is_series(time):
         value = T.coerce(time, kind)
         return Selection(
             False,
@@ -119,13 +119,6 @@ def selection(spark, table: str, info: Dict[str, Any], time: Any) -> Selection:
             match(col, kind, [value]),
             info.get("time_period"),
             info.get("time_unit"),
-        )
-    if kind is None:
-        dtype = spark.table(table).schema[col].dataType.simpleString()
-        raise _refuse(
-            f"time={time!r} asks for a series, and the time column '{col}' is {dtype}",
-            f"write the table with a DATE, TIMESTAMP or TIMESTAMP_NTZ time column; an integer year: make_date({col}, 1, 1) "
-            "(with P1Y its token is still the year, so the paths keep their names)",
         )
     values = T.select(distinct(spark.table(table), col, kind), time)
     if isinstance(time, str) and time == "all":

@@ -726,6 +726,47 @@ def _materialise(df, cols: Columns, stage: str) -> None:
     _normalise(df, cols).writeTo(stage).using("delta").create()
 
 
+def _period_needs_series(name: str, dtype) -> TileTableError:
+    return _refuse(
+        f"period applies to a DATE, TIMESTAMP or TIMESTAMP_NTZ time column; '{name}' is {dtype.simpleString()}",
+        "cast it first; an integer year: make_date(year, 1, 1) (with P1Y its token is still the year)",
+    )
+
+
+def _check_period_before_commit(
+    spark,
+    table: str,
+    staged,
+    cols: Columns,
+    opts: WriteOptions,
+    existing: Dict[str, Any],
+) -> None:
+    """Refuse, before an append or a merge commits, a value that does not sit on the period the table will hold: a
+    ``period=`` this write declares is held against the table's rows AND the stage's (one distinct over both), the
+    table's own declared period against the stage's. An inferred period is never checked.
+    """
+    if cols.time is None:
+        return
+    dtype = staged.schema[cols.time].dataType
+    kind = C.series_kind(dtype)
+    if kind is None:
+        if opts.period is not None:
+            raise _period_needs_series(cols.time, dtype)
+        return
+    declared = opts.period
+    frame = staged
+    if declared is not None:
+        frame = (
+            spark.table(table)
+            .select(_q(cols.time))
+            .unionByName(staged.select(_q(cols.time)))
+        )
+    elif existing.get("time_period_source") == "declared":
+        declared = existing["time_period"]
+    if declared is not None:
+        T.check_on_period(_steps.distinct(frame, cols.time, kind), declared)
+
+
 def _time_props(
     frame, cols: Columns, opts: WriteOptions, existing: Optional[Dict[str, Any]]
 ) -> Optional[Dict[str, str]]:
@@ -739,11 +780,7 @@ def _time_props(
     kind = C.series_kind(dtype)
     if kind is None:
         if opts.period is not None:
-            raise _refuse(
-                f"period applies to a DATE, TIMESTAMP or TIMESTAMP_NTZ time column; '{cols.time}' is "
-                f"{dtype.simpleString()}",
-                "cast it first; an integer year: make_date(year, 1, 1) (with P1Y its token is still the year)",
-            )
+            raise _period_needs_series(cols.time, dtype)
         return None
     values = _steps.distinct(frame, cols.time, kind)
     declared = opts.period
@@ -795,7 +832,11 @@ def write(df, table: str, opts: WriteOptions) -> str:
         staged = spark.table(stage)
         rows = _per_zoom(staged, keys)
         ext = _check_frame(rows, keys)
-        time_props = _time_props(staged, cols, opts, existing)
+        if existing is None:
+            time_props = _time_props(staged, cols, opts, None)
+        else:  # an append or a merge: its properties come from the whole table in _refresh
+            _check_period_before_commit(spark, table, staged, cols, opts, existing)
+            time_props = None
         sample = [
             bytes(r["tile"]) for r in staged.select("tile").limit(_SAMPLE).collect()
         ]
@@ -913,13 +954,13 @@ def _refresh(spark, table, opts, cols, tile_type, compression, tilesets=None) ->
     """
     ext = _extent(_per_zoom(spark.table(table)))
     assert ext is not None
+    current = table_properties(spark, table)
     if (
         opts.bounds is None
     ):  # an append or a merge that gives no box keeps the one the table was given
-        kept = table_properties(spark, table).get(C.PROP + "bounds_override")
+        kept = current.get(C.PROP + "bounds_override")
         if kept:
             opts = dataclasses.replace(opts, bounds=tuple(json.loads(kept)))
-    current = table_properties(spark, table)
     time_props = _time_props(spark.table(table), cols, opts, C.read_properties(current))
     props = _props(opts, cols, tile_type, compression, ext, tilesets, time_props)
     kv = _kv({k: v for k, v in props.items() if not k.startswith("delta.")})

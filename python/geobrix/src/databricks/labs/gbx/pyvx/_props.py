@@ -141,6 +141,8 @@ def timestamps_as_instants(
                     )
                 items[k] = _instant(v, zone)
             else:
+                # a pickled value is built by ``fromtimestamp``, which sets ``fold`` for the second pass of a repeated
+                # hour, so ``astimezone`` reads both passes exactly and nothing is lost (checked end to end)
                 items[k] = v.astimezone(_dt.timezone.utc)
     return items
 

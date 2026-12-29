@@ -288,3 +288,111 @@ def test_pyramid_time_zones_end_to_end(tmp_path):
     assert forms == [
         f"FORM {k} {{'t': {T_MS}, 'n': {T_MS}}}" for k in ("pickle", "arrow")
     ], out.stderr[-1500:]
+
+
+# --- the fall-back hour: a wall clock a zone shows twice -------------------------------------------------------------
+# New York goes back on 2026-11-01: 05:30Z is 01:30 EDT, 06:30Z is 01:30 EST (the same wall clock), 07:30Z is 02:30 EST.
+FALL_FIRST, FALL_SECOND, FALL_AFTER = 1793511000000, 1793514600000, 1793518200000
+
+
+def _pickled_value(epoch_ms):
+    """A TIMESTAMP as the pickled worker builds it: ``fromInternal`` (``fromtimestamp``) in the worker zone."""
+    from pyspark.sql.types import TimestampType
+
+    return TimestampType().fromInternal(epoch_ms * 1000)
+
+
+def _timestamp_handler():
+    from pyspark.sql.types import StructField, TimestampType
+
+    return _pyramid_handler([StructField("t", TimestampType())])
+
+
+def test_arrow_path_refuses_a_wall_clock_the_zone_shows_twice(worker_zone):
+    import pandas as pd
+
+    worker_zone("America/New_York")
+    handler = _timestamp_handler()
+    with pytest.raises(ValueError) as err:
+        _tile_property(handler, {"t": pd.Timestamp("2026-11-01 01:30:00")}, "t")
+    assert "gbx_st_asmvt_pyramid" in str(err.value)
+    assert "Fix: use a UTC session or pass unix_millis(t)" in str(err.value)
+
+
+def test_arrow_path_reads_the_hour_after_the_repeat_exactly(worker_zone):
+    import pandas as pd
+
+    worker_zone("America/New_York")
+    handler = _timestamp_handler()
+    got = _tile_property(handler, {"t": pd.Timestamp("2026-11-01 02:30:00")}, "t")
+    assert got == FALL_AFTER
+
+
+def test_pickled_path_keeps_both_passes_of_the_repeated_hour(worker_zone):
+    """``fromtimestamp`` sets ``fold`` for the second pass, so the pickled path loses nothing and is read exactly."""
+    worker_zone("America/New_York")
+    handler = _timestamp_handler()
+    first, second = _pickled_value(FALL_FIRST), _pickled_value(FALL_SECOND)
+    assert (first.fold, second.fold) == (0, 1)
+    assert _tile_property(handler, {"t": first}, "t") == FALL_FIRST
+    assert _tile_property(handler, {"t": second}, "t") == FALL_SECOND
+    assert _tile_property(handler, {"t": _pickled_value(FALL_AFTER)}, "t") == FALL_AFTER
+
+
+@pytest.mark.parametrize("path", ["arrow", "pickled"])
+def test_a_fixed_offset_zone_is_never_refused(worker_zone, path):
+    import pandas as pd
+
+    worker_zone("Asia/Kolkata")
+    handler = _timestamp_handler()
+    value = (
+        pd.Timestamp("2026-03-08 12:30:00") if path == "arrow" else _pickled_value(T_MS)
+    )
+    assert _tile_property(handler, {"t": value}, "t") == T_MS
+
+
+def test_fall_back_hour_end_to_end(tmp_path):
+    """A real worker (zone New York, session zone New York): the pickled form reads both passes of the repeated
+    hour exactly; the Arrow form refuses the repeated wall clock and reads the hour after it exactly.
+    """
+    script = tmp_path / "e2e_fall_back.py"
+    script.write_text(textwrap.dedent(f"""
+            import mapbox_vector_tile
+            from pyspark.sql import SparkSession, functions as F
+            from databricks.labs.gbx import manager
+            from databricks.labs.gbx.pyvx.functions import _AsMvtPyramidUDTF
+
+            spark = (
+                SparkSession.builder.master("local[1]").appName("fall-back-e2e")
+                .config("spark.sql.session.timeZone", "America/New_York")
+                .config("spark.sql.shuffle.partitions", "1").getOrCreate()
+            )
+            manager.register(spark)
+            for label in ("pickle", "arrow"):
+                for text in ("2026-11-01 05:30:00Z", "2026-11-01 06:30:00Z", "2026-11-01 07:30:00Z"):
+                    attrs = F.struct(F.expr("TIMESTAMP'" + text + "'").alias("t"))
+                    try:
+                        got = _AsMvtPyramidUDTF.form(label)(
+                            F.expr("X'{POINT_HEX}'"), attrs, F.lit(0), F.lit(0)
+                        ).collect()[0]
+                        layer = next(iter(mapbox_vector_tile.decode(bytes(got["mvt_bytes"])).values()))
+                        print("RESULT", label, text, layer["features"][0]["properties"]["t"])
+                    except Exception as e:
+                        print("RESULT", label, text, "REFUSED" if "Fix: use a UTC session or pass unix_millis(t)" in str(e) else "ERROR " + str(e)[-300:])
+            """))
+    out = subprocess.run(
+        [sys.executable, str(script)],
+        env=dict(os.environ, TZ="America/New_York"),
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    got = [ln for ln in out.stdout.splitlines() if ln.startswith("RESULT")]
+    assert got == [
+        f"RESULT pickle 2026-11-01 05:30:00Z {FALL_FIRST}",
+        f"RESULT pickle 2026-11-01 06:30:00Z {FALL_SECOND}",
+        f"RESULT pickle 2026-11-01 07:30:00Z {FALL_AFTER}",
+        "RESULT arrow 2026-11-01 05:30:00Z REFUSED",
+        "RESULT arrow 2026-11-01 06:30:00Z REFUSED",
+        f"RESULT arrow 2026-11-01 07:30:00Z {FALL_AFTER}",
+    ], out.stderr[-1500:]

@@ -42,17 +42,17 @@ ENCODING = "terrain-rgb"
 
 def make_aoi(src: str, out: str, pixels: int, overviews: bool = True) -> str:
     """Copy the centre ``pixels`` x ``pixels`` window of ``src`` to ``out`` as a tiled GeoTIFF with overviews."""
-    import rasterio
     from rasterio.enums import Resampling
     from rasterio.windows import Window
 
-    from databricks.labs.gbx.pyrx.core.compression import creation_opts
+    from databricks.labs.gbx._gdal_policy import open_data
+    from databricks.labs.gbx.pyrx.core.compression import creation_opts, source_profile
 
-    with rasterio.open(src) as ds:
+    with open_data(src) as ds:
         w = min(pixels, ds.width)
         h = min(pixels, ds.height)
         win = Window((ds.width - w) // 2, (ds.height - h) // 2, w, h)
-        profile = ds.profile.copy()
+        profile = source_profile(ds.profile)
         profile.update(
             driver="GTiff",
             width=w,
@@ -64,7 +64,7 @@ def make_aoi(src: str, out: str, pixels: int, overviews: bool = True) -> str:
             **creation_opts(str(ds.dtypes[0])),
         )
         profile.pop("photometric", None)
-        with rasterio.open(out, "w", **profile) as dst:
+        with open_data(out, "w", **profile) as dst:
             dst.write(ds.read(window=win))
             if overviews:
                 dst.build_overviews([2, 4, 8, 16], Resampling.average)

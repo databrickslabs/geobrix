@@ -75,6 +75,7 @@ LEVEL_KEYS = {
             "engine",
             "file_ref",
             "arrow",
+            "needs_sql_function",
         }
     ),
     "L4": frozenset(
@@ -102,6 +103,9 @@ LEVEL_KEYS = {
 # `scala` (a UC Scala handler, `<class>.<method>` in the JAR) and `jar` go together: `jar: "volume"` says the JAR is read from
 # the Volume folder `gbx.uc.install` is given. The row keeps its Python `handler`, which `install` creates when that
 # folder holds no JAR.
+# `needs_sql_function` (L3) says the light UDF is only right behind the session's SQL wrapper, which types each parameter (a
+# TIMESTAMP_NTZ `value` is cast from a TIMESTAMP by Spark; a bare UDF would read it in the worker's zone). Where SQL
+# functions cannot be created the level is not selected and the manager says why.
 # L0 is a SQL kernel the SESSION installs as a temporary SQL function (no UDF, no JVM, no Python): `sql` is the body
 # (the text after RETURN) and `sql_helpers` the private SQL functions it calls. L4 `sql` is the same kind of body for the
 # Unity Catalog function; the string "L0" says "the L0 body" so one text serves both surfaces (one kernel per function).

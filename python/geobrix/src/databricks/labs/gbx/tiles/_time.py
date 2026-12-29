@@ -10,8 +10,10 @@ A value has one of three kinds, after its column type:
 * ``local``: a TIMESTAMP_NTZ, a naive ``datetime``, taken as it stands. No ``Z``.
 * ``date``: a DATE, taken as it stands.
 
-RUST-REVISIT: no candidate. The work here is per distinct time value (at most tens of thousands per series), never per
-row or per tile; see the "no candidate" row in section 7 of the Rust register.
+RUST-REVISIT: no candidate for the writers: their work is per distinct time value (at most tens of thousands per
+series), never per row or per tile. ``gbx_tiles_time_token`` does touch every row of a table, so it has a measured row
+in section 7 of the Rust register: its SQL kernel (L0, the session default) runs 1.8-2.2x faster than its Python UDF
+(L3), over 1M rows locally. A Rust token would have to beat the SQL kernel, which has no Python boundary: no candidate.
 """
 
 from __future__ import annotations
@@ -46,9 +48,11 @@ UNITS = (
     "microsecond",
 )
 SERIES_WORDS = ("all", "latest")
+# ASCII digits only, at most 7 a number: no real period is longer, and a bound keeps the microsecond sum of the SQL
+# level (`gbx_tiles_time_token`) inside a BIGINT. Both levels refuse the same periods.
 _PERIOD = re.compile(
-    r"^P(?:(\d+)Y)?(?:(\d+)M)?(?:(\d+)W)?(?:(\d+)D)?"
-    r"(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)(?:\.(\d{1,6}))?S)?)?$"
+    r"^P(?:([0-9]{1,7})Y)?(?:([0-9]{1,7})M)?(?:([0-9]{1,7})W)?(?:([0-9]{1,7})D)?"
+    r"(?:T(?:([0-9]{1,7})H)?(?:([0-9]{1,7})M)?(?:([0-9]{1,7})(?:[.]([0-9]{1,6}))?S)?)?$"
 )
 
 Value = Union[dt.date, dt.datetime]
@@ -107,7 +111,7 @@ def parse_period(text: Any) -> Period:
     if m is None or s in ("P", "PT") or s.endswith("T"):
         raise _refuse(
             f"period {text!r} is not an ISO 8601 duration",
-            "pass one such as PT1H, P1D, P1M or P1Y",
+            "pass one such as PT1H, P1D, P1M or P1Y, with numbers of up to 7 digits",
         )
     y, mo, w, d, h, mi, sec, frac = m.groups()
 

@@ -464,13 +464,14 @@ def tiles_time_token(
     """Return the path token of a time step, as the tile series writers name its archive or folder.
 
     Args:
-        value: The step's time as a wall clock. For a TIMESTAMP column pass
+        value: The step's time as a wall clock. For a TIMESTAMP column, pass
             `timestampadd(MICROSECOND, unix_micros(t), TIMESTAMP_NTZ'1970-01-01 00:00:00')`,
-            the UTC wall clock of the instant in any session time zone; a DATE or
+            the UTC wall clock of the instant in any session time zone. Pass a DATE or
             TIMESTAMP_NTZ column as it is. A TIMESTAMP passed directly is cast to a wall
-            clock in the session time zone, as Spark casts it (a session function takes the
-            zone the session had when GeoBrix registered it). In a UTC session that is the
-            UTC wall clock.
+            clock in the time zone fixed when the function was created. That is at
+            `register`, and for the Unity Catalog function at install. Spark keeps the
+            creating session's SQL config on a SQL function. For the zone at the call, write
+            `CAST(t AS TIMESTAMP_NTZ)` at the call site.
         period: The series period (ISO 8601, `PT1H`, `P1D`, `P1M`) or its unit word
             (`hour`, the root's `time.unit`).
         zone: `UTC` (the token ends in `Z` at hour and finer) or `local` (TIMESTAMP_NTZ

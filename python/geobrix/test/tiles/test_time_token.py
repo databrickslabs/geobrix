@@ -4,6 +4,7 @@ tiles._time.token, and the documented call for a TIMESTAMP column is exact in ev
 
 import datetime as dt
 import random
+import re
 
 import pytest
 
@@ -34,6 +35,17 @@ def _sql(spark, level, value, period, zone=None):
     return spark.sql(f"SELECT {NAME}({lit}, '{period}'{z}) AS t").first()["t"]
 
 
+def _refusal(spark, level, value, period, zone=None):
+    """The text of the refusal a call raises: from `gbx_tiles_time_token:` to the end of its `Fix:` sentence."""
+    with pytest.raises(Exception) as err:
+        _sql(spark, level, value, period, zone)
+    found = re.findall(
+        r"gbx_tiles_time_token: [^\n{]*?Fix: [^\n]*?(?= SQLSTATE|\n|$)", str(err.value)
+    )
+    assert found, str(err.value)[:500]
+    return found[0]
+
+
 @pytest.fixture
 def session_zone(spark):
     """``set(zone)`` sets spark.sql.session.timeZone for one test and puts the old one back."""
@@ -48,7 +60,7 @@ def test_levels_agree_with_python(spark, level):
     rng = random.Random(7)
     for _ in range(60):
         v = dt.datetime(rng.randint(1, 2100), rng.randint(1, 12), rng.randint(1, 28), rng.randint(0, 23),
-                        rng.randint(0, 59), rng.randint(0, 59), rng.choice([0, 250000, 123456]))  # fmt: skip
+                        rng.randint(0, 59), rng.randint(0, 59), rng.choice([0, 250000, 123456, 999999, 1000]))  # fmt: skip
         p = rng.choice(PERIODS)
         assert _sql(spark, level, v, p) == T.token(v.replace(tzinfo=UTC), p), (v, p)
         assert _sql(spark, level, v, p, "local") == T.token(v, p), (v, p)
@@ -156,6 +168,25 @@ def test_a_timestamp_passed_directly_is_the_session_wall_clock(
     ]
 
 
+@pytest.mark.parametrize("level", ["L0", "L3"])
+def test_a_timestamp_passed_directly_keeps_the_zone_of_registration(
+    spark, session_zone, level
+):
+    """Spark stores the creating session's SQL config on a SQL function: register in New York, switch to UTC, still New York."""
+    session_zone("America/New_York")
+    _level(spark, level)
+    session_zone("UTC")
+    ts = "TIMESTAMP'2026-06-01 12:00:00Z'"
+    assert spark.sql(f"SELECT {NAME}({ts}, 'PT1H') AS t").first()["t"] == "20260601T08Z"
+    # the call-site cast follows the zone of the call
+    assert (
+        spark.sql(f"SELECT {NAME}(CAST({ts} AS TIMESTAMP_NTZ), 'PT1H') AS t").first()[
+            "t"
+        ]
+        == "20260601T12Z"
+    )
+
+
 def test_the_uc_body_gives_the_oracle_rows(spark, tmp_path):
     """The UC leg on the local session: the L4 body as a temporary function with the UC signature (run_sql_kernels)."""
     from databricks.labs.gbx.bench import oracles
@@ -165,3 +196,105 @@ def test_the_uc_body_gives_the_oracle_rows(spark, tmp_path):
     ran = oracles.run_sql_kernels(spark, cases, tmpdir=str(tmp_path))
     assert len(ran) == len(cases)
     assert [m for _, m in ran if m] == []
+
+
+BAD_CALLS = [
+    ("1H", None),
+    ("hour ", None),
+    ("PT", None),
+    ("P1MT1H", None),
+    ("PT0S", None),
+    ("PT99999999H", None),  # a number of 8 digits
+    ("PT\u0661H", None),  # an Arabic-Indic digit
+    ("PT1H", "Europe/Paris"),
+]
+
+
+@pytest.mark.parametrize("period,zone", BAD_CALLS)
+def test_both_levels_refuse_with_the_same_words(spark, period, zone):
+    """The L0 and L3 refusals are one text, quoting the value the same way, and the writers' own check refuses it too."""
+    v = dt.datetime(2026, 6, 1, 12)
+    l0, l3 = _refusal(spark, "L0", v, period, zone), _refusal(
+        spark, "L3", v, period, zone
+    )
+    assert l0 == l3 and "Fix: " in l0
+    if zone is None:
+        with pytest.raises(ValueError, match="Fix:"):
+            T.parse_period(period)
+
+
+@pytest.mark.parametrize("value", ["+10000-01-01 00:00:00", "-0001-06-01 00:00:00"])
+def test_a_year_outside_1_to_9999_is_refused_at_both_levels(spark, value):
+    """L0 refuses with a Fix. L3 cannot represent the year: Python refuses it before the function runs."""
+    _level(spark, "L0")
+    with pytest.raises(
+        Exception,
+        match=r"out of range\. Fix: pass a time from 0001-01-01 to 9999-12-31",
+    ):
+        spark.sql(f"SELECT {NAME}(TIMESTAMP_NTZ'{value}', 'P1D') AS t").first()
+    _level(spark, "L3")
+    with pytest.raises(Exception, match="out of range"):
+        spark.sql(f"SELECT {NAME}(TIMESTAMP_NTZ'{value}', 'P1D') AS t").first()
+
+
+@pytest.mark.parametrize("period", ["PT1234567H", "P9999999Y"])
+def test_the_largest_numbers_agree(spark, period):
+    v = dt.datetime(2026, 6, 1, 12)
+    want = T.token(v.replace(tzinfo=UTC), period)
+    assert _sql(spark, "L0", v, period) == _sql(spark, "L3", v, period) == want
+
+
+def test_the_python_api_takes_the_period_and_the_zone_as_plain_strings(spark):
+    """`tiles_time_token(col, "PT1H")` reads PT1H as a value, not a column; a Column period still works per row."""
+    from pyspark.sql import functions as F
+
+    from databricks.labs.gbx.tiles import functions as tx
+
+    manager.register(spark, only=[NAME])
+    df = spark.sql(
+        "SELECT * FROM VALUES (TIMESTAMP_NTZ'2026-06-01 12:05:00', 'PT1H'), (TIMESTAMP_NTZ'2026-06-01 12:05:00', 'P1D') AS v(t, p)"
+    )
+    row = (
+        df.limit(1)
+        .select(
+            tx.tiles_time_token("t", "PT1H").alias("utc"),
+            tx.tiles_time_token("t", "PT1H", "local").alias("local"),
+            tx.tiles_time_token("t", "hour", zone="local").alias("word"),
+        )
+        .first()
+    )
+    assert (row["utc"], row["local"], row["word"]) == (
+        "20260601T12Z",
+        "20260601T12",
+        "20260601T12",
+    )
+    per_row = {
+        r["p"]: r["tok"]
+        for r in df.select(
+            "p", tx.tiles_time_token("t", F.col("p")).alias("tok")
+        ).collect()
+    }
+    assert per_row == {"PT1H": "20260601T12Z", "P1D": "20260601"}
+
+
+def test_a_session_without_sql_functions_does_not_select_the_python_level():
+    """A bare UDF would read a TIMESTAMP in the worker's zone: no level serves, and the reason says why."""
+    from databricks.labs.gbx import manifest
+    from databricks.labs.gbx.manager import capabilities as caps_mod
+    from databricks.labs.gbx.manager import levels
+
+    def caps(sql_functions):
+        return caps_mod.Capabilities(
+            connect=False,
+            serverless=False,
+            jar=None,
+            jar_reason="no JAR",
+            gdal_reason="",
+            sql_functions=sql_functions,
+        )
+
+    fn = manifest.load().functions[NAME]
+    assert levels.select(fn, caps(True)).level in ("L0", "L3")
+    assert "SQL functions are unavailable" in levels.available(fn, "L3", caps(False))
+    with pytest.raises(levels.NoLevelAvailable, match="SQL functions are unavailable"):
+        levels.select(fn, caps(False))

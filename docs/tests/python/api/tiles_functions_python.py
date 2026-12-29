@@ -6,9 +6,6 @@ Each `<name>_python_example(spark)` returns the value the docs show next to `<na
 """
 
 
-from pyspark.sql import functions as f  # noqa: E402
-
-
 def tile_id_python_example(spark):
     """The PMTiles tile id of an XYZ tile (a zoom 14 tile over London)."""
     from databricks.labs.gbx.tiles import functions as tx  # noqa: PLC0415
@@ -50,7 +47,7 @@ def tiles_time_token_python_example(spark):
     from databricks.labs.gbx.tiles import functions as tx  # noqa: PLC0415
 
     df = spark.sql("SELECT TIMESTAMP_NTZ'2026-06-01 12:05:00' AS t")
-    result = df.select(tx.tiles_time_token("t", f.lit("PT1H")).alias("token")).first()
+    result = df.select(tx.tiles_time_token("t", "PT1H").alias("token")).first()
     return result["token"]
 
 

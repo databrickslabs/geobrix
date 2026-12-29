@@ -29,6 +29,8 @@ _time_token_rows = (
     Case("time_token_six_hours", TT, (dt.datetime(2026, 6, 1, 18), "PT6H"), "exact", "20260601T18Z"),
     Case("time_token_subsecond", TT, (dt.datetime(2026, 6, 1, 12, 5, 30, 250000), "PT0.25S"), "exact", "20260601T120530.250Z"),
     Case("time_token_unit_word", TT, (dt.datetime(2026, 6, 1, 12, 5), "minute"), "exact", "20260601T1205Z"),
+    Case("time_token_microsecond_edge", TT, (dt.datetime(2026, 6, 1, 12, 5, 30, 999999), "PT0.000001S"), "exact", "20260601T120530.999999Z"),
+    Case("time_token_millisecond_edge", TT, (dt.datetime(2026, 6, 1, 12, 5, 30, 1000), "PT0.001S"), "exact", "20260601T120530.001Z"),
     Case("time_token_null", TT, (None, "PT1H"), "null"),
     Case("time_token_bad_period", TT, (dt.datetime(2026, 6, 1), "1H"), "raises", "ISO 8601"),
     Case("time_token_mixed_period", TT, (dt.datetime(2026, 6, 1), "P1MT1H"), "raises", "mixes"),

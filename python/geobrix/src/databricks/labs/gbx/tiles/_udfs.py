@@ -88,8 +88,10 @@ def _time_token(value, period, zone):
 
     The token rule is ``tiles._time.token``, the one the series writers use; a refusal is its message with this
     function's name in front. ``zone`` has no default here on purpose: a SQL call that leaves it out goes through the
-    session wrapper (``zone`` ``'UTC'``), and that wrapper also types ``value`` as TIMESTAMP_NTZ, so a TIMESTAMP is cast
-    to a wall clock by Spark exactly as at the SQL level (a Python UDF would read it in the worker's own zone).
+    session wrapper (``zone`` ``'UTC'``), and that wrapper also types ``value`` as TIMESTAMP_NTZ, so Spark casts a
+    TIMESTAMP to a wall clock exactly as at the SQL level (a bare UDF would read it in the worker's own zone). The row
+    says so with ``needs_sql_function``: a session that cannot create SQL functions does not select this level.
+    A year outside 1 to 9999 is refused by Python's own conversion of the value before this function runs.
     """
     from databricks.labs.gbx.tiles import _time as T
     from databricks.labs.gbx.tiles.errors import TileTableError
@@ -99,7 +101,7 @@ def _time_token(value, period, zone):
     z = "UTC" if zone is None else zone
     if z not in ("UTC", "local"):
         raise ValueError(
-            f"gbx_tiles_time_token: zone must be UTC or local, not {z!r}. Fix: pass the root's time.zone"
+            f"gbx_tiles_time_token: zone must be UTC or local, not {z!r}. Fix: pass UTC or local, the root's time.zone"
         )
     if isinstance(value, dt.date) and not isinstance(value, dt.datetime):
         value = dt.datetime(value.year, value.month, value.day)

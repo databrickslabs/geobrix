@@ -220,8 +220,9 @@ def test_non_series_time_key_keeps_the_property(spark):
         spark.sql(f"DROP TABLE IF EXISTS {name}")
 
 
-def as_c_built(spark, table):
-    """Turn the table's step records into the one ``gbx.tiles.overviews`` property record C wrote."""
+def as_c_built(spark, table, **settings):
+    """Turn the table's step records into the one ``gbx.tiles.overviews`` property record C wrote (``settings``
+    overrides the recorded build settings)."""
     from databricks.labs.gbx.tiles import _overviews as ov
 
     recs = [json.loads(r) for r in state(spark, table).values()]
@@ -235,7 +236,7 @@ def as_c_built(spark, table):
         built_to=0,
         fingerprint=ov._fingerprint(spark, table, 2, ["t"]),
     )
-    ov._record(spark, table, rec)
+    ov._record(spark, table, dict(rec, **settings))
 
 
 def test_property_record_of_an_older_build_becomes_step_records(spark, table):
@@ -519,3 +520,114 @@ def test_frame_source_refuses_a_time(spark):
     df = spark.createDataFrame([(0, 0, 0, leaf(1))], "z INT, x INT, y INT, tile BINARY")
     with pytest.raises(ValueError, match="Fix: "):
         tf.gbx_tiles_build_overviews(spark, df, 0, time="latest")
+
+
+def rewrite_coarse(spark, table, hour, mode="merge"):
+    """Write the step's one z1 tile again as a SOURCE tile (new bytes), inside the levels its record names."""
+    df = spark.createDataFrame(
+        [(H0 + dt.timedelta(hours=hour), 1, 0, 0, leaf(200))],
+        "t TIMESTAMP, z INT, x INT, y INT, tile BINARY",
+    )
+    tf.gbx_tiles_write(df, table, mode=mode, time_col="t")
+
+
+def tile_of(spark, table, hour, z):
+    rows = (
+        spark.table(table)
+        .where(f"z = {z} AND t = TIMESTAMP'2026-06-01 0{hour}:00:00Z'")
+        .collect()
+    )
+    return [bytes(r["tile"]) for r in rows]
+
+
+def test_source_tiles_rewritten_into_a_built_step_survive_a_build(spark, table):
+    """A step built from z2 loses its leaves and is written again at z1: the new z1 tiles are sources, not overviews."""
+    tf.gbx_tiles_build_overviews(spark, table, 0)
+    drop_leaves(spark, table, 1)
+    rewrite_coarse(spark, table, 1)
+    tf.gbx_tiles_build_overviews(spark, table, 0)  # no replace
+    assert tile_of(spark, table, 1, 1) == [leaf(200)]
+
+
+def test_a_write_forgets_only_the_steps_it_writes(spark, table):
+    tf.gbx_tiles_build_overviews(spark, table, 0)
+    before = state(spark, table)
+    write(spark, table, [2])  # an append of a new step
+    assert state(spark, table) == before
+    rewrite_coarse(spark, table, 1)  # a merge into step 1
+    assert state(spark, table) == {
+        "2026-06-01T00:00:00Z": before["2026-06-01T00:00:00Z"]
+    }
+
+
+def test_a_refused_write_keeps_the_records(spark, table):
+    tf.gbx_tiles_build_overviews(spark, table, 0)
+    before = state(spark, table)
+    with pytest.raises(Exception, match="already exist"):
+        rewrite_coarse(spark, table, 1, mode="append")  # the z1 key is taken
+    assert state(spark, table) == before
+
+
+def test_source_tiles_rewritten_under_a_c_record_survive_a_plain_build(spark, table):
+    tf.gbx_tiles_build_overviews(spark, table, 0)
+    as_c_built(spark, table)
+    drop_leaves(spark, table, 1)
+    rewrite_coarse(spark, table, 1)
+    with pytest.raises(Exception, match="changed or were added.*Fix: "):
+        tf.gbx_tiles_build_overviews(spark, table, 0)  # refused, nothing removed
+    assert tile_of(spark, table, 1, 1) == [leaf(200)]
+
+
+def test_a_step_built_from_another_from_z_whose_leaves_are_gone_is_removed(
+    spark, table, caplog
+):
+    tf.gbx_tiles_build_overviews(spark, table, 0)  # steps 0 and 1 from z2
+    finer = [
+        (H0 + dt.timedelta(hours=3), 3, x, y, leaf(4))
+        for x in range(8)
+        for y in range(8)
+    ]
+    df = spark.createDataFrame(finer, "t TIMESTAMP, z INT, x INT, y INT, tile BINARY")
+    tf.gbx_tiles_write(df, table, mode="append", time_col="t")  # from_z is now 3
+    drop_leaves(spark, table, 1)
+    with caplog.at_level("WARNING"):
+        tf.gbx_tiles_build_overviews(spark, table, 0)
+    assert "removed the overviews of 1 step(s) whose leaf tiles are gone" in caplog.text
+    assert rows_of(spark, table, 1, "z < 3") == 0  # step 1: its recorded levels
+    assert rows_of(spark, table, 0, "z = 2") == 4  # step 0: its leaves are still there
+    assert rows_of(spark, table, 0) == 2
+    assert set(state(spark, table)) == {"2026-06-01T00:00:00Z", "2026-06-01T03:00:00Z"}
+
+
+def test_a_replace_that_stopped_leaves_no_orphan_levels(spark, table, monkeypatch):
+    from databricks.labs.gbx.tiles import _overviews as ov
+
+    tf.gbx_tiles_build_overviews(spark, table, 0)
+
+    def stop(self, cond):
+        raise RuntimeError("stopped")
+
+    with monkeypatch.context() as m:
+        m.setattr(ov._StepFilter, "delete", stop)
+        with pytest.raises(
+            RuntimeError, match="stopped"
+        ):  # after its records, before its DELETE
+            tf.gbx_tiles_build_overviews(
+                spark, table, 0, replace=True, time=[H0 + dt.timedelta(hours=1)]
+            )
+    assert json.loads(state(spark, table)["2026-06-01T01:00:00Z"])["built_to"] == 2
+    drop_leaves(spark, table, 1)
+    tf.gbx_tiles_build_overviews(spark, table, 0)
+    assert rows_of(spark, table, 1) == 0
+    assert set(state(spark, table)) == {"2026-06-01T00:00:00Z"}
+
+
+def test_replace_over_a_c_record_of_other_settings_removes_gone_steps(spark, table):
+    tf.gbx_tiles_build_overviews(spark, table, 0)
+    as_c_built(spark, table, resampling="nearest")
+    drop_leaves(spark, table, 1)
+    tf.gbx_tiles_build_overviews(spark, table, 0, replace=True)
+    assert rows_of(spark, table, 1) == 0
+    assert rows_of(spark, table, 0) == 2
+    assert set(state(spark, table)) == {"2026-06-01T00:00:00Z"}
+    assert "gbx.tiles.overviews" not in props(spark, table)

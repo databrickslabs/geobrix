@@ -555,6 +555,113 @@ def clear_state(spark, table: str) -> None:
         spark.sql(f"DELETE FROM {name}")
 
 
+#: The columns of the sidecar: one record per (kind, tileset, step).
+STATE_SCHEMA = (
+    "kind STRING, tileset STRING, time_us BIGINT, time_text STRING, record STRING"
+)
+_STATE_ON = "t.tileset <=> s.tileset AND t.time_us = s.time_us"
+
+
+def _state_merge(spark, table: str, rows: List[tuple], on: str, then: str) -> None:
+    """ONE MERGE into the sidecar from a frame of ``rows`` (as a temporary view), whatever their number."""
+    name = state_table(table)
+    view = f"__gbx_state_{uuid.uuid4().hex}"
+    spark.createDataFrame(rows, STATE_SCHEMA).createOrReplaceTempView(view)
+    try:
+        retry_conflict(
+            lambda: spark.sql(f"MERGE INTO {name} t USING {view} s ON {on} {then}"),
+            "the overview state",
+        )
+    finally:
+        spark.catalog.dropTempView(view)
+
+
+def merge_records(spark, table: str, rows: List[tuple], insert_only=False) -> None:
+    """ONE MERGE of the records ``rows`` (kind, tileset, time_us, time_text, record) into the sidecar: an upsert, or
+    with ``insert_only`` an insert of the ones it does not hold (a newer record of the same key wins).
+    """
+    if not rows:
+        return
+    then = "WHEN NOT MATCHED THEN INSERT (kind, tileset, time_us, time_text, record) "
+    then += "VALUES (s.kind, s.tileset, s.time_us, s.time_text, s.record)"
+    if not insert_only:
+        then = (
+            "WHEN MATCHED THEN UPDATE SET t.time_text = s.time_text, t.record = s.record "
+            + then
+        )
+    _state_merge(spark, table, rows, f"t.kind = s.kind AND {_STATE_ON}", then)
+
+
+def forget_records(spark, table: str, pairs, kind: Optional[str] = None) -> None:
+    """ONE MERGE that deletes the records of ``pairs`` ((tileset text or None, step micros)) from the sidecar: those of
+    ``kind``, or of every kind."""
+    if not pairs or not spark.catalog.tableExists(state_table(table)):
+        return
+    rows = [(kind or "", p[0], p[1], "", "") for p in pairs]
+    on = _STATE_ON if kind is None else f"t.kind = s.kind AND {_STATE_ON}"
+    _state_merge(spark, table, rows, on, "WHEN MATCHED THEN DELETE")
+
+
+def _restore_records(spark, table: str, rows: List[tuple]) -> None:
+    """Put back the records a failed write forgot (its rows did not change); a failure here never hides the write's."""
+    try:
+        merge_records(spark, table, rows, insert_only=True)
+    except Exception as exc:  # noqa: BLE001 - housekeeping never hides the real outcome
+        _LOG.warning(
+            "gbx_tiles_write: could not restore %d overview record(s): %s",
+            len(rows),
+            exc,
+        )
+
+
+def forget_steps(spark, table: str, frame, cols: Columns) -> List[tuple]:
+    """Forget the sidecar records of the (tileset, step) pairs ``frame`` writes, before an append or a merge changes
+    their rows, and return them (so a write that fails can put them back). A record says which levels of a step
+    ``gbx_tiles_build_overviews`` built from which leaves; once a write changed the step's rows it no longer says so,
+    and a record kept over them could have a later build take a tile this write added for an overview it built. The
+    next build then reads the step as new. One distinct over the frame and one MERGE, whatever the number of steps.
+    """
+    from pyspark.sql import functions as F
+
+    name = state_table(table)
+    if cols.time is None or not spark.catalog.tableExists(name):
+        return []
+    kind = C.series_kind(frame.schema[cols.time].dataType)
+    if kind is None:
+        return []
+    c = F.col(_q(cols.time))
+    by = [(F.unix_micros(c) if kind == "utc" else c).alias("__k")]
+    if cols.tileset:
+        by.append(F.col(_q(cols.tileset)).alias("__ts"))
+    pairs = set()
+    for r in frame.select(*by).distinct().collect():
+        if r["__k"] is None:
+            continue
+        us = int(r["__k"]) if kind == "utc" else T.micros(r["__k"])
+        # the tileset as the build keys it (its text: ``_overviews._text``)
+        pairs.add((str(r["__ts"]) if cols.tileset else None, us))
+    if not pairs:
+        return []
+    keys = spark.createDataFrame(
+        [(p[0], p[1]) for p in pairs], "tileset STRING, time_us BIGINT"
+    )
+    state = spark.table(name)
+    held = [
+        tuple(r)
+        for r in state.join(
+            keys,
+            state["tileset"].eqNullSafe(keys["tileset"])
+            & (state["time_us"] == keys["time_us"]),
+            "left_semi",
+        )
+        .select("kind", "tileset", "time_us", "time_text", "record")
+        .collect()
+    ]
+    if held:
+        forget_records(spark, table, pairs)
+    return held
+
+
 def _overwrite_sql(table: str, names: List[str], view: str) -> str:
     return f"INSERT OVERWRITE {table} SELECT {', '.join(_q(n) for n in names)} FROM {_q(view)}"
 
@@ -830,8 +937,11 @@ def _time_props(
     return out
 
 
-def write(df, table: str, opts: WriteOptions) -> str:
-    """Write ``df`` to the tile table ``table``; see :func:`databricks.labs.gbx.tiles.functions.gbx_tiles_write`."""
+def write(df, table: str, opts: WriteOptions, keep_state: bool = False) -> str:
+    """Write ``df`` to the tile table ``table``; see :func:`databricks.labs.gbx.tiles.functions.gbx_tiles_write`.
+
+    An append or a merge forgets the overview records of the steps it writes (``forget_steps``); ``keep_state`` is for
+    ``gbx_tiles_build_overviews``'s own writes of the levels its records name."""
     opts.validate()
     cols = C.resolve_columns(df.schema, opts)
     parts = _check_table_name(table)
@@ -905,14 +1015,24 @@ def write(df, table: str, opts: WriteOptions) -> str:
                 else:
                     _create(spark, table, view, cols, props, staged.schema)
             if existing is not None:
-                if opts.mode == "append":
-                    retry_conflict(
-                        lambda: _append(spark, table, view, final, keys), "the append"
-                    )
-                else:
-                    retry_conflict(
-                        lambda: _merge(spark, table, view, keys), "the merge"
-                    )
+                # after every check and before the rows change, as clear_state: a write that stops after it leaves a
+                # step with no record (a later build refuses its levels as foreign), never a record over changed rows
+                held = [] if keep_state else forget_steps(spark, table, staged, cols)
+                try:
+                    if opts.mode == "append":
+                        retry_conflict(
+                            lambda: _append(spark, table, view, final, keys),
+                            "the append",
+                        )
+                    else:
+                        retry_conflict(
+                            lambda: _merge(spark, table, view, keys), "the merge"
+                        )
+                except (
+                    Exception
+                ):  # noqa: BLE001 - the rows did not change: their records hold again
+                    _restore_records(spark, table, held)
+                    raise
                 # the extent is worked out again until no other commit came between, so a concurrent writer's tiles are in it
                 _refresh_settled(
                     spark, table, opts, cols, tile_type, compression, tilesets

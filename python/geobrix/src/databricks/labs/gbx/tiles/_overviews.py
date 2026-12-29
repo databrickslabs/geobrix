@@ -16,10 +16,13 @@ from databricks.labs.gbx.tiles import _time as T
 from databricks.labs.gbx.tiles._write import (
     _EXISTS_ALREADY,
     CONFLICT_ATTEMPTS,
+    STATE_SCHEMA,
     _check_table_name,
     _kv,
     _lit,
     _q,
+    forget_records,
+    merge_records,
     retry_conflict,
     state_table,
     table_properties,
@@ -284,13 +287,19 @@ def _check_same(
     )
 
 
-def _record_low(rec: Dict[str, Any]) -> int:
-    """The coarsest level a record names: where it is built to, or where the write it was in the middle of reached."""
-    return min(
+def _record_span(rec: Dict[str, Any]) -> Tuple[int, int]:
+    """``(low, high)``: the levels ``low <= z < high`` a record says this function built or was building. ``high`` is its
+    ``from_z``; ``low`` the coarsest level it names (where it is built to, or where the write it was in the middle of
+    reached). A record that names none (built to its ``from_z``, no write under way) is the one a ``replace`` sets before
+    it deletes every level of the step below ``from_z``: a replace that stopped there may have left any of them, so
+    its span is every level below ``from_z``."""
+    high = int(rec["from_z"])
+    low = min(
         int(rec[k])
         for k in ("built_to", "building", "building_to")
         if rec.get(k) is not None
     )
+    return (0 if low >= high else low), high
 
 
 def _stale(was: Any, fp: Dict[str, Any], from_z: int) -> TileTableError:
@@ -440,9 +449,6 @@ STATE_KIND = "overviews"
 # the table property of the sidecar that names the Delta table its records are about: a table dropped and created again
 # under the same name has another id, and the records of the old one are stale
 STATE_ID = "gbx.tiles.state_table_id"
-_STATE_SCHEMA = (
-    "kind STRING, tileset STRING, time_us BIGINT, time_text STRING, record STRING"
-)
 # (the tileset as text, or None for a table without a tileset column; the step as T.micros)
 Pair = Tuple[Optional[str], int]
 # A selection of up to this many (tileset, step) pairs is a SQL condition of literals on the bare time column (so Delta
@@ -463,7 +469,7 @@ def _open_state(spark, table: str, table_id: str) -> str:
     if not spark.catalog.tableExists(name):
         try:
             spark.sql(
-                f"CREATE TABLE IF NOT EXISTS {name} ({_STATE_SCHEMA}) USING DELTA TBLPROPERTIES "
+                f"CREATE TABLE IF NOT EXISTS {name} ({STATE_SCHEMA}) USING DELTA TBLPROPERTIES "
                 f"({_lit('gbx.tiles.state_of')} = {_lit(table)}, {_lit(STATE_ID)} = {_lit(table_id)})"
             )
         except (
@@ -497,49 +503,9 @@ def _read_states(spark, table: str) -> Dict[Pair, Dict[str, Any]]:
     return out
 
 
-def _merge_records(spark, table: str, rows: List[tuple]) -> None:
-    """ONE MERGE of the records ``rows`` (kind, tileset, time_us, time_text, record) into the sidecar, whatever their
-    number: the source is a frame of them as a temporary view, never a statement a step.
-    """
-    if not rows:
-        return
-    name = state_table(table)
-    view = f"__gbx_overviews_{uuid.uuid4().hex}"
-    spark.createDataFrame(rows, _STATE_SCHEMA).createOrReplaceTempView(view)
-    try:
-        retry_conflict(
-            lambda: spark.sql(
-                f"MERGE INTO {name} t USING {view} s "
-                "ON t.kind = s.kind AND t.tileset <=> s.tileset AND t.time_us = s.time_us "
-                "WHEN MATCHED THEN UPDATE SET t.time_text = s.time_text, t.record = s.record "
-                "WHEN NOT MATCHED THEN INSERT (kind, tileset, time_us, time_text, record) "
-                "VALUES (s.kind, s.tileset, s.time_us, s.time_text, s.record)"
-            ),
-            "the overview state",
-        )
-    finally:
-        spark.catalog.dropTempView(view)
-
-
 def _delete_records(spark, table: str, pairs) -> None:
-    """ONE MERGE that deletes the records of ``pairs`` ((tileset, step) keys) from the sidecar."""
-    name = state_table(table)
-    if not pairs or not spark.catalog.tableExists(name):
-        return
-    view = f"__gbx_overviews_{uuid.uuid4().hex}"
-    rows = [(STATE_KIND, p[0], p[1], "", "") for p in pairs]
-    spark.createDataFrame(rows, _STATE_SCHEMA).createOrReplaceTempView(view)
-    try:
-        retry_conflict(
-            lambda: spark.sql(
-                f"MERGE INTO {name} t USING {view} s "
-                "ON t.kind = s.kind AND t.tileset <=> s.tileset AND t.time_us = s.time_us "
-                "WHEN MATCHED THEN DELETE"
-            ),
-            "the overview state",
-        )
-    finally:
-        spark.catalog.dropTempView(view)
+    """ONE MERGE that deletes the overview records of ``pairs`` ((tileset, step) keys) from the sidecar."""
+    forget_records(spark, table, pairs, STATE_KIND)
 
 
 def _text(ts) -> Optional[str]:
@@ -710,11 +676,13 @@ class _Series:
         self.value_of: Dict[Pair, Any] = {}
         self.at: set = set()  # steps with leaf tiles AT from_z
         self.above: set = set()  # steps with tiles at from_z or finer
+        self.max_z: Dict[Pair, int] = {}  # the finest zoom each step holds
         rows = (
             self.frame.groupBy(*by)
             .agg(
                 F.max((F.col("z") == from_z).cast("int")).alias("__at"),
                 F.max((F.col("z") >= from_z).cast("int")).alias("__above"),
+                F.max("z").alias("__maxz"),
             )
             .collect()
         )
@@ -723,6 +691,7 @@ class _Series:
                 continue
             pair, value = _pair_of(r, info, kind)
             self.value_of[pair] = value
+            self.max_z[pair] = int(r["__maxz"])
             if self.ts_col:
                 self.raw_of[pair[0]] = r["__ts"]
             if r["__at"]:
@@ -737,7 +706,7 @@ class _Series:
         self.maybe_gone = {
             p: v for p, v in self.selected.items() if p not in self.above
         }
-        self.legacy_gone: Dict[Pair, int] = {}
+        self.legacy_gone: Dict[Pair, Tuple[int, int]] = {}
         candidates = {p: v for p, v in self.selected.items() if p in self.at}
         self.fps = (
             _fingerprints(
@@ -843,9 +812,9 @@ class _Series:
         it leaves out are never deleted: a call that leaves any out is refused)."""
         if KEY not in raw:
             return
-        rec = None
+        parsed = rec = None
         try:
-            rec = _read_record(raw)
+            parsed = rec = _read_record(raw)
             _check_same(rec, self.s, self.from_z)
         except TileTableError:
             if not replace:
@@ -855,7 +824,7 @@ class _Series:
         built = None if rec is None else self._legacy_fit(rec, all_fps)
         if built is not None:
             kept = {k: v for k, v in rec.items() if k != "fingerprint"}
-            _merge_records(
+            merge_records(
                 self.spark,
                 self.table,
                 [
@@ -879,13 +848,13 @@ class _Series:
                     f"and {now} now, or other bytes), so the levels below it are stale",
                     'pass replace=True with time="all" to rebuild every step (the property record cannot say which step changed)',
                 )
-            if (
-                rec is not None
-            ):  # the steps C built from this from_z whose leaf tiles are gone
-                low = _record_low(rec)
+            if parsed is not None and int(parsed["from_z"]) == self.from_z:
+                # the steps C built from this from_z whose leaf tiles are gone: only the from_z says where C's levels
+                # are, so this holds whatever settings the record has
+                span = _record_span(parsed)
                 self.legacy_gone = {
-                    p: low
-                    for p in self._pairs_where(F.col("z") == int(rec["built_to"]))
+                    p: span
+                    for p in self._pairs_where(F.col("z") == int(parsed["built_to"]))
                     if p in self.maybe_gone
                 }
             left_out = [
@@ -906,21 +875,23 @@ class _Series:
 
     def drop_gone(self, done: Dict[Pair, Dict[str, Any]]) -> None:
         """Remove the overview levels and the records of the selected steps whose leaf tiles are gone: overviews of
-        deleted leaves are stale by definition. A step counts only when a record says this function built it from this
-        ``from_z`` (a sidecar record with the same ``from_z``, or a fitting C property record with the step at its
-        ``built_to``), and only the levels the record names are deleted (``z`` from its coarsest level up to ``from_z``).
-        A step with no such record, whose tiles are all coarser than ``from_z``, is a source and is left alone.
+        deleted leaves are stale by definition. A step counts only when a record says this function built its levels
+        from leaves it no longer holds: a sidecar record whose ``from_z`` is finer than every tile of the step (this
+        call's ``from_z``, or another one), or a C property record of this ``from_z`` with the step at its
+        ``built_to``. Only the levels the record names are deleted (``_record_span``). A write to a step forgets its
+        record (``_write.forget_steps``), so a tile written since is never taken for one of them. A step with no
+        such record, whose tiles are all coarser than ``from_z``, is a source and is left alone.
         """
         gone = dict(self.legacy_gone)
         for p in self.maybe_gone:
             rec = done.get(p)
-            if rec is not None and rec["from_z"] == self.from_z:
-                gone[p] = _record_low(rec)
+            if rec is not None and self.max_z[p] < int(rec["from_z"]):
+                gone[p] = _record_span(rec)
         if not gone:
             return
-        for low in sorted(set(gone.values())):
-            pairs = [p for p in gone if gone[p] == low]
-            self.filter_of(pairs).delete(f"z >= {low} AND z < {self.from_z}")
+        for low, high in sorted(set(gone.values())):
+            pairs = [p for p in gone if gone[p] == (low, high)]
+            self.filter_of(pairs).delete(f"z >= {low} AND z < {high}")
         _delete_records(self.spark, self.table, gone)
         shown = ", ".join(self.label(p) for p in sorted(gone)[:3])
         _LOG.warning(
@@ -983,7 +954,7 @@ class _Series:
     def build(self, group: List[Pair], z: int, old) -> None:
         """Every level from ``z`` down to ``min_z`` for the steps of ``group``, a pass a level (or one write of the small
         levels) over all of them."""
-        from databricks.labs.gbx.tiles.functions import gbx_tiles_write
+        from databricks.labs.gbx.tiles import _write
 
         spark, table, min_z = self.spark, self.table, self.min_z
         flt = self.filter_of(group)
@@ -1022,17 +993,21 @@ class _Series:
             extra = dict(built_to=z, building=z - 1)
             if low < z - 1:
                 extra["building_to"] = low
-            _merge_records(spark, table, self.records(group, **extra))
-            gbx_tiles_write(
+            merge_records(spark, table, self.records(group, **extra))
+            # the write of the levels these records name keeps them (a user's write forgets a step's record)
+            _write.write(
                 _chain(rows_at(z), self.keys, "tile", self.s, z, low, tiles=n),
                 table,
-                mode="merge",
-                time_col=self.col,
-                tileset_col=self.ts_col,
-                encoding=self.info["encoding"],
+                C.WriteOptions(
+                    mode="merge",
+                    time_col=self.col,
+                    tileset_col=self.ts_col,
+                    encoding=self.info["encoding"],
+                ),
+                keep_state=True,
             )
             z, n = low, None
-        _merge_records(spark, table, self.records(group, built_to=min_z))
+        merge_records(spark, table, self.records(group, built_to=min_z))
 
 
 def _build_series(
@@ -1069,7 +1044,7 @@ def _build_series(
     if replace:
         # the records go first (built to from_z: no level built): a run that stops before the delete leaves levels a
         # call without replace refuses as foreign, as C's does. Only the selected steps' levels are deleted.
-        _merge_records(spark, table, series.records(series.wanted, built_to=from_z))
+        merge_records(spark, table, series.records(series.wanted, built_to=from_z))
         series.filter_of(series.wanted).delete(f"z < {from_z}")
     elif start:
         series.refuse_foreign(start, old)

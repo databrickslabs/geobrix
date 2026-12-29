@@ -107,7 +107,9 @@ def gbx_tiles_write(
     leaves the previous zoom range and bounds until the next write. For a new table or a change of key columns, readers
     see an empty table until the INSERT commits and a failed INSERT leaves it empty (recover with
     ``RESTORE TABLE t TO VERSION AS OF n``). After ``append`` or ``merge`` the zoom range and bounds are refreshed in a
-    second commit; a failure between the two leaves them stale until the next write.
+    second commit; a failure between the two leaves them stale until the next write. On a table with per-step overview
+    records (``<table>__gbx_state``, see :func:`gbx_tiles_build_overviews`), ``append`` and ``merge`` first clear the
+    records of the steps they write (a refused write puts them back), and ``overwrite`` clears them all.
     """
     from databricks.labs.gbx.tiles import _write
     from databricks.labs.gbx.tiles._contract import WriteOptions
@@ -243,10 +245,12 @@ def gbx_tiles_build_overviews(
     (with ``time=`` that step). A table with a ``gbx.tiles.overviews`` record from an earlier build is converted once to
     step records, with nothing rebuilt, when its leaf tiles are unchanged apart from steps added since (those have no
     record and are built); if its leaves changed, only ``replace=True`` with ``time="all"`` rebuilds it. Writing a table
-    with ``mode="overwrite"`` clears its step records. A step the call selects whose leaf tiles were deleted loses the
-    overview levels its record names, and the record (with or without ``replace``; overviews of deleted leaves are
-    stale), and the call logs that it did. That applies only to a step recorded as built from the same ``from_z``: a
-    step or tileset whose tiles are all coarser than ``from_z`` is a source, and is left alone.
+    with ``mode="overwrite"`` clears its step records; ``append`` and ``merge`` clear the records of the steps they write,
+    which are then built as new steps. A step the call selects whose leaf tiles were deleted loses the overview levels
+    its record names, and the record (with or without ``replace``; overviews of deleted leaves are stale), and the call
+    logs that it did. That applies only to a step whose record says it was built from a zoom finer than every tile it
+    now holds: a step or tileset whose tiles are all coarser than ``from_z`` with no such record is a source, and is
+    left alone.
     """
     from databricks.labs.gbx.tiles import _overviews
 

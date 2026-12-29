@@ -5,6 +5,7 @@ sidebar_label: Unity Catalog functions
 
 import CodeFromTest from '@site/src/components/CodeFromTest';
 import ucExamples from '!!raw-loader!../../tests/python/api/uc_functions_examples.py';
+import overviewEx from '!!raw-loader!../../tests/python/writers/tile_overviews_examples.py';
 
 # Unity Catalog functions
 
@@ -546,6 +547,14 @@ The two procedures take any number of tiles for each key. They work in levels, s
 <CodeFromTest code={ucExamples} language="sql" functionName="CALL_MOSAIC_BY_KEY_SQL" source="docs/tests/python/api/uc_functions_examples.py" testFile="docs/tests/python/api/test_uc_functions_examples.py" />
 
 <CodeFromTest code={ucExamples} language="sql" functionName="CALL_COMBINE_BY_KEY_SQL" source="docs/tests/python/api/uc_functions_examples.py" testFile="docs/tests/python/api/test_uc_functions_examples.py" />
+
+### Build one zoom level of a tile table
+
+`gbx_rst_tileparent` builds a parent web tile from an array of up to four child tiles. Group the tiles of a zoom by their parent, then insert the result as the next coarser zoom. Run one statement for each level, finest first.
+
+<CodeFromTest code={overviewEx} language="sql" functionName="WAREHOUSE_LEVEL_SQL" source="docs/tests/python/writers/tile_overviews_examples.py" testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
+
+The statement writes rows only. It does not check the key, so run each level once. A call is refused when its children need over 64 MiB decoded. A warehouse cannot write files, so export the table from a notebook or a job. See [Overviews in SQL](../writers/tile-tables#overviews-in-sql).
 
 ### Statistics of a cell across many tiles
 

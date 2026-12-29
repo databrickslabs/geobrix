@@ -78,6 +78,7 @@ To find a function, read the function index. To use a function, read its package
 - [Terrain Tiles](https://databrickslabs.github.io/geobrix/docs/writers/terrain-tiles)
 - [Tile Tables](https://databrickslabs.github.io/geobrix/docs/writers/tile-tables)
 - [Vector Writer](https://databrickslabs.github.io/geobrix/docs/writers/vector)
+- [XYZ Folder Writer](https://databrickslabs.github.io/geobrix/docs/writers/xyz-folder)
 - [Zarr Writer](https://databrickslabs.github.io/geobrix/docs/writers/zarr)
 
 ## Examples

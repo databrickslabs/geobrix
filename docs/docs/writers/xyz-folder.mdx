@@ -1,0 +1,171 @@
+---
+sidebar_position: 4
+sidebar_label: XYZ folder
+---
+
+import CodeFromTest from '@site/src/components/CodeFromTest';
+import xyzEx from '!!raw-loader!../../tests/python/writers/xyz_gbx_examples.py';
+
+# XYZ Folder Writer
+
+_Since:_ `xyz_gbx` **v0.6.2**
+
+Write a tile pyramid as a folder of `{z}/{x}/{y}.{ext}` files with the `xyz_gbx` writer. Any static file host or XYZ client can then serve the folder. MapLibre, Leaflet and QGIS all read this layout.
+
+The writer is pure Python. It needs no JAR and runs on every compute, Serverless included. To write a tile table as a folder, call [`gbx_tiles_to_folder`](#from-a-tile-table).
+
+The examples use these names, which stand for yours:
+
+<CodeFromTest code={xyzEx} language="python" functionName="SETUP"
+  source="docs/tests/python/writers/xyz_gbx_examples.py"
+  testFile="docs/tests/python/writers/test_xyz_gbx_examples.py" />
+
+## Folder, archive or table
+
+| Output | Choose it when |
+|---|---|
+| XYZ folder | A static host, a CDN or a file share serves the tiles, and the client takes a `{z}/{x}/{y}` URL template with no plugin |
+| [PMTiles archive](./pmtiles) | One file is easier to move or host, and the client reads PMTiles |
+| [Tile table](./tile-tables) | You serve the tiles from a governed table, refresh them in steps, or keep many tile sets together |
+
+A folder holds one file for each tile, so a deep pyramid is many small files. Write only the zoom levels you serve.
+
+## Input
+
+**The input has exactly four columns: `z`, `x`, `y` and `bytes`.** This is the same shape as [`pmtiles_gbx`](./pmtiles#schema). [`gbx_rst_xyzpyramid`](../api/raster-functions#rst_xyzpyramid) returns it.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `z` | `INT` | Zoom level, 0 to 30 |
+| `x` | `INT` | Tile column, 0 to 2^z - 1, from the west |
+| `y` | `INT` | Tile row, 0 to 2^z - 1, from the north |
+| `bytes` | `BINARY` | The encoded tile: PNG, JPEG, WebP, AVIF or MVT |
+
+The writer reads the tile type from the leading bytes. A folder holds one tile type. A NULL `bytes` value, a tile outside the grid, or a second tile type stops the write with a `Fix:`.
+
+The example renders zoom 5 and 6 of a raster, then writes them:
+
+<CodeFromTest code={xyzEx} language="python" functionName="tile_frame"
+  source="docs/tests/python/writers/xyz_gbx_examples.py"
+  testFile="docs/tests/python/writers/test_xyz_gbx_examples.py" />
+
+## Write a folder
+
+<CodeFromTest code={xyzEx} language="python" functionName="write_folder"
+  source="docs/tests/python/writers/xyz_gbx_examples.py"
+  testFile="docs/tests/python/writers/test_xyz_gbx_examples.py" />
+
+The folder then holds one file for each tile, the marker and the catalog:
+
+<CodeFromTest code={xyzEx} language="text" functionName="folder_listing"
+  source="docs/tests/python/writers/xyz_gbx_examples.py"
+  testFile="docs/tests/python/writers/test_xyz_gbx_examples.py" />
+
+The listing is schematic: it names a few of the files, and the dots stand for the rest. A folder holds only the zoom levels you wrote.
+
+| Tile type | File extension |
+|---|---|
+| PNG | `.png` |
+| JPEG | `.jpg` |
+| WebP | `.webp` |
+| AVIF | `.avif` |
+| MVT | `.pbf` |
+
+## Options
+
+| Option | Default | Description |
+|---|---|---|
+| `scheme` | `xyz` | `xyz` counts rows from the north. `tms` counts rows from the south: the row in each file name is `2^z - 1 - y`. |
+| `tileCompression` | `none` | `gzip` compresses MVT tiles. A tile that is already gzipped is written as it is. Raster tiles are never compressed. |
+| `catalog` | `none` | `tilejson` writes `tilejson.json` next to the tiles. `metadata` writes the same document as `metadata.json`. |
+
+The catalog is a small TileJSON document. It holds the scheme, the zoom range and a `{z}/{x}/{y}.{ext}` template. Put your own host in front of that template.
+
+Serve gzipped `.pbf` files with the `Content-Encoding: gzip` header. This example writes MVT tiles gzipped:
+
+<CodeFromTest code={xyzEx} language="python" functionName="mvt_folder"
+  source="docs/tests/python/writers/xyz_gbx_examples.py"
+  testFile="docs/tests/python/writers/test_xyz_gbx_examples.py" />
+
+For a TMS client, write the folder with `scheme` set to `tms`:
+
+<CodeFromTest code={xyzEx} language="python" functionName="write_tms"
+  source="docs/tests/python/writers/xyz_gbx_examples.py"
+  testFile="docs/tests/python/writers/test_xyz_gbx_examples.py" />
+
+## Save modes
+
+**Always pass a mode.** Spark gives a Python data source only `append` and `overwrite`. A write with no mode fails with `UNSUPPORTED_DATA_SOURCE_SAVE_MODE`.
+
+| Mode | What it does |
+|---|---|
+| `append` | Writes into a missing or empty folder, or into a folder this writer made. It refuses any other non-empty folder. |
+| `overwrite` | Clears a folder this writer made, then writes. It refuses any other non-empty folder. |
+
+Both modes refuse a folder that holds other files. So the writer never deletes files it did not make.
+
+In a folder this writer made, `append` also works as follows:
+
+- A raster tile whose file exists with the same bytes is skipped.
+- A raster tile whose file exists with other bytes stops the write.
+- A `scheme` that differs from the folder's stops the write.
+
+## The marker file
+
+The writer adds `.gbx-xyz.json` last, when every tile is written. It holds the writer name and version, the `scheme`, the tile type, the zoom range and the tile count. A folder without the marker is not a finished tree. The marker also tells the writer that the folder is its own.
+
+## Rerun, repair and overwrite
+
+**A rerun is safe.** Run the same write again and the writer skips every tile that is already there.
+
+<CodeFromTest code={xyzEx} language="python" functionName="rerun"
+  source="docs/tests/python/writers/xyz_gbx_examples.py"
+  testFile="docs/tests/python/writers/test_xyz_gbx_examples.py" />
+
+**Use `overwrite` after a stopped run.** A run that a cluster killed part-way can leave a half-written tile. A retry then stops with `already exists with different bytes`. Write the folder again with `overwrite`.
+
+<CodeFromTest code={xyzEx} language="python" functionName="overwrite"
+  source="docs/tests/python/writers/xyz_gbx_examples.py"
+  testFile="docs/tests/python/writers/test_xyz_gbx_examples.py" />
+
+**A failed `overwrite` leaves an empty folder.** The writer clears the old tree before it writes the new one. If the write then fails, nothing is left. Run the `overwrite` again.
+
+**A failed write removes the files it made.** A task that fails removes its own files. A job that stops removes the files of the tasks that finished. Files from an earlier write stay.
+
+**Repeated MVT rows of one tile keep the last one written.** The writer does not merge their layers. Merge the layers of each tile before you write. A [tile table](./tile-tables) merges the MVT rows of a tile for you. Write the table with `gbx_tiles_to_folder`.
+
+## From a tile table {#from-a-tile-table}
+
+`gbx_tiles_to_folder` writes one slice of a [tile table](./tile-tables) with the `xyz_gbx` writer. It returns the folder path.
+
+<CodeFromTest code={xyzEx} language="python" functionName="table_to_folder"
+  source="docs/tests/python/writers/xyz_gbx_examples.py"
+  testFile="docs/tests/python/writers/test_xyz_gbx_examples.py" />
+
+A table with a time or tileset column needs `time=` or `tileset=` to pick the slice. A folder holds one slice. Other keywords are `mode` (`append` by default, or `overwrite`) and the writer options above. A table of gzipped MVT tiles writes each tile gzipped once.
+
+## Paths
+
+The folder must be a `/Volumes` path or a local path that every node sees. The executors write the files. A path with another scheme, such as `s3://`, stops the write with a `Fix:`.
+
+## On a SQL warehouse
+
+A SQL warehouse cannot write files. Build the tile table on the warehouse, then export it from a notebook or a job with `gbx_tiles_to_folder`. See [Tile tables](./tile-tables#on-a-sql-warehouse).
+
+## Refusals
+
+Each refusal raises an error with a `Fix:` sentence.
+
+| The writer refuses | Fix |
+|---|---|
+| A write with no mode | Pass `append` or `overwrite` |
+| Columns other than `z`, `x`, `y`, `bytes` | Select exactly those four, in that order |
+| A NULL `bytes` value | Filter those rows out |
+| A tile outside the grid | Correct or drop the row. `z` is 0 to 30. `x` and `y` are 0 to 2^z - 1 |
+| More than one tile type | Write one tile type to each folder |
+| A non-empty folder this writer did not make | Write to an empty or new folder |
+| A path that is not local or a `/Volumes` path | Write to a UC Volume path |
+| A raster tile that exists with other bytes | Write to a new folder, or use `overwrite` |
+| A `scheme` that differs from the folder's | Pass the folder's scheme, or use `overwrite` |
+| A marker file that cannot be read | Delete the marker, or the folder |
+| A `scheme`, `tileCompression` or `catalog` value outside the lists above | Use one of the listed values |

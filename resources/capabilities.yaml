@@ -324,6 +324,7 @@ guides:
       - api/tiles-functions
       - readers/pmtiles
       - writers/pmtiles
+      - writers/xyz-folder
       - writers/tile-tables
     also_docs:
       - api/vectorx-functions

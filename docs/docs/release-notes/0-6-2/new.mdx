@@ -1,0 +1,31 @@
+---
+title: New in 0.6.2
+sidebar_label: New
+description: What GeoBrix 0.6.2 adds — overviews built from child tiles, the tile-parent functions, the XYZ folder writer and the tile table export to a folder.
+---
+
+# New in 0.6.2
+
+GeoBrix 0.6.2 builds the coarser zoom levels of a tile pyramid from the finest one. It also writes a pyramid as a folder of `{z}/{x}/{y}` files. This page lists what is new.
+
+## Overviews from children {#overviews}
+
+- **[`gbx_tiles_build_overviews`](../../api/tiles-functions.mdx#gbx_tiles_build_overviews) builds the coarser zoom levels of a raster tile table from its finest zoom.**
+  - Render the finest zoom only, write it, then build the levels below it. The source raster is read once.
+  - Each parent comes from its four child tiles. `resampling` is `average`, `nearest` or `mode`.
+  - A table keeps its build settings. A second call continues from the coarsest level built, and `replace=True` builds the levels again.
+  - A DataFrame in place of a table returns the new levels without writing them, ready for `pmtiles_gbx` or `xyz_gbx`.
+  - [Terrain tiles](../../writers/terrain-tiles.mdx#overviews) average heights, not colour bytes.
+  - See [Overviews from children](../../writers/tile-tables.mdx#overviews).
+- **[`gbx_rst_tileparent_agg`](../../api/raster-functions.mdx#rst_tileparent_agg) and [`gbx_rst_tileparent`](../../api/raster-functions.mdx#rst_tileparent) build one parent tile from up to four children.**
+  - The aggregate groups children by `z - 1`, `x >> 1` and `y >> 1`. The array form takes `collect_list(struct(x, y, bytes))` and also runs on Unity Catalog.
+  - [One SQL statement builds a zoom level](../../writers/tile-tables.mdx#overviews-in-sql), on a session or on a SQL warehouse.
+
+## XYZ folder writer {#xyz-folder}
+
+- **[`xyz_gbx`](../../writers/xyz-folder.mdx) writes a tile pyramid as `{z}/{x}/{y}.{ext}` files on a Volume.**
+  - Any static file host or XYZ client can serve the folder.
+  - `scheme` writes `xyz` or `tms` rows. `tileCompression` gzips MVT tiles. `catalog` adds a `tilejson.json` or `metadata.json`.
+  - A marker file, `.gbx-xyz.json`, is written last. `append` works in a new, empty or GeoBrix folder, and `overwrite` clears only a GeoBrix folder.
+  - A rerun skips the tiles that are already there. [Rerun, repair and overwrite](../../writers/xyz-folder.mdx#rerun-repair-and-overwrite) covers a stopped run and a failed `overwrite`.
+- **[`gbx_tiles_to_folder`](../../api/tiles-functions.mdx#gbx_tiles_to_folder) writes one slice of a tile table as a folder.** See [Export to an XYZ folder](../../writers/tile-tables.mdx#to-folder).

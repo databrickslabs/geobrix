@@ -8,9 +8,18 @@ title: Release Notes
 :::info Current version: 0.6.1
 :::
 
-This page lists the key items of each release, in three groups: new, changed and breaking. The detail for 0.6.1 is on three pages: [New](./release-notes/0-6-1/new.mdx), [Changes](./release-notes/0-6-1/changes.mdx) and [Breaking](./release-notes/0-6-1/breaking.mdx). The detail for 0.6.0 is on three more: [New](./release-notes/0-6/new.mdx), [Changes](./release-notes/0-6/changes.mdx) and [Breaking](./release-notes/0-6/breaking.mdx). [Release Notes: 0.5.x and earlier](./release-notes-0-5-and-earlier.mdx) holds the detail for every earlier release.
+This page lists the key items of each release, in three groups: new, changed and breaking. The detail for 0.6.2 is on [New](./release-notes/0-6-2/new.mdx). The detail for 0.6.1 is on three pages: [New](./release-notes/0-6-1/new.mdx), [Changes](./release-notes/0-6-1/changes.mdx) and [Breaking](./release-notes/0-6-1/breaking.mdx). The detail for 0.6.0 is on three more: [New](./release-notes/0-6/new.mdx), [Changes](./release-notes/0-6/changes.mdx) and [Breaking](./release-notes/0-6/breaking.mdx). [Release Notes: 0.5.x and earlier](./release-notes-0-5-and-earlier.mdx) holds the detail for every earlier release.
 
 To migrate from 0.5.x, see the [migration guide](./migration-0-6.mdx). For the 0.2 and 0.3 renames, search for the baseline name in the [rename tables](./release-notes-0-5-and-earlier.mdx#general).
+
+---
+
+## v0.6.2
+
+### New {#v062-new}
+
+- **[Overviews from children](./release-notes/0-6-2/new.mdx#overviews).** `gbx_tiles_build_overviews` builds the coarser zoom levels of a raster tile table from its finest zoom, so the source raster is read once. `gbx_rst_tileparent_agg` and `gbx_rst_tileparent` build one parent tile from up to four children, in SQL as well as Python. Terrain tiles average heights.
+- **[XYZ folder writer](./release-notes/0-6-2/new.mdx#xyz-folder).** `xyz_gbx` writes a tile pyramid as `{z}/{x}/{y}.{ext}` files on a Volume for any static host or XYZ client. `gbx_tiles_to_folder` exports a tile table the same way.
 
 ---
 

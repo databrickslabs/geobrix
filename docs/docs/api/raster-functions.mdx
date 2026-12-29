@@ -5639,6 +5639,8 @@ Group the children by the key of their parent: `z - 1`, `x >> 1` and `y >> 1`. C
 
 A group raises with a `Fix:` when its children are at two zooms or share a position. It also raises when the children have different parents or differ in type or size. A tile with bytes but no `z`, `x` or `y` raises too. A tile over 4096 pixels a side raises before it is decoded.
 
+[`gbx_tiles_build_overviews`](./tiles-functions#gbx_tiles_build_overviews) builds the coarser zooms of a whole tile table with this aggregate. In our tests, a parent differed from one rendered directly from the source by about 0.23 levels of 255 per band for imagery. For heights it was about 0.025 m.
+
 <FunctionExamples
   name="rst_tileparent_agg"
   sql={rasterxSqlCode}                  sqlSource="docs/tests/python/api/rasterx_functions_sql.py"
@@ -5669,6 +5671,8 @@ Since GeoBrix 0.6.2.
 {/* END GENERATED gbx_rst_tileparent */}
 
 The array twin of [`rst_tileparent_agg`](#rst_tileparent_agg). Collect the children of a parent first, for example `gbx_rst_tileparent(collect_list(struct(x, y, bytes)))`. The answer is the same bytes as the aggregate gives. It also runs on Unity Catalog. There, children that need over 64 MiB decoded are refused with a `Fix:` that names the aggregate.
+
+To build a whole zoom level in SQL, see [Overviews in SQL](../writers/tile-tables#overviews-in-sql).
 
 <FunctionExamples
   name="rst_tileparent"

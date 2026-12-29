@@ -7,6 +7,7 @@ import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 import CodeFromTest from '@site/src/components/CodeFromTest';
 import terrainExamples from '!!raw-loader!../../tests-dbr/python/formats/terrain_tiles_examples.py';
+import overviewEx from '!!raw-loader!../../tests/python/writers/tile_overviews_examples.py';
 
 # Terrain Tiles
 
@@ -151,6 +152,47 @@ The tile table records the encoding in the property `gbx.tiles.encoding`, as `te
   testFile="docs/tests-dbr/python/formats/test_terrain_tiles_examples.py" />
 
 The archive metadata carries `encoding`, with the same client name. [`gbx_tiles_from_pmtiles`](./tile-tables#to-pmtiles) reads `mapbox`, `terrain-rgb` or `terrarium`. It records the table's encoding from it. If you pass `encoding=` and the archive says another, the load is refused. An archive with another value is refused unless you pass `encoding=`.
+
+## Overviews from children {#overviews}
+
+_Since:_ `gbx_tiles_build_overviews` **v0.6.2**
+
+Render the finest zoom of the DEM only, then build the coarser zooms from it. [`gbx_tiles_build_overviews`](../api/tiles-functions#gbx_tiles_build_overviews) builds each parent from its four children. The DEM is read once. [Tile tables](./tile-tables#overviews) explains the call, its resume and `replace` behaviour, and the DataFrame form.
+
+These are zoom levels of web tiles. They are not the internal overviews of a GeoTIFF.
+
+The names that the examples use stand for yours:
+
+<CodeFromTest code={overviewEx} language="python" functionName="TERRAIN_SETUP"
+  source="docs/tests/python/writers/tile_overviews_examples.py"
+  testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
+
+Render and write the finest zoom (zoom 8 here):
+
+<CodeFromTest code={overviewEx} language="python" functionName="render_finest_terrain_zoom"
+  source="docs/tests/python/writers/tile_overviews_examples.py"
+  testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
+
+Then build the levels below it:
+
+<CodeFromTest code={overviewEx} language="python" functionName="build_terrain_overviews"
+  source="docs/tests/python/writers/tile_overviews_examples.py"
+  testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
+
+The example builds zoom 7 and 6 only, so the table holds zoom 6 to 8. Set `min_z=0` to build every level.
+
+A terrain parent averages heights. It decodes the four children, averages each 2 by 2 block of heights, and encodes the result again with the table's encoding. It never averages the colour bytes, which would give wrong heights. A parent is within half a step of the average of its children, like any encoded height.
+
+In our test of a smooth hill, a parent differed from one rendered directly from the DEM by about 0.025 m on average.
+
+What differs from imagery:
+
+- For a table, leave `encoding` unset: the table's own is used. For a DataFrame, pass it.
+- `resampling` is `average` (default) or `nearest`. `mode` is for categories and is refused for heights.
+- `nodata_height` sets the height of a missing quadrant, 0 m by default. `background` is refused.
+- Tiles must be PNG or WebP. JPEG is refused: lossy compression corrupts heights.
+
+A missing child quadrant takes `nodata_height`, so a parent at the edge of the DEM can blend toward that height. Pick a value your client treats as sea level or as no data, as for the first render.
 
 ## Decode heights for analysis
 

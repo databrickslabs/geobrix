@@ -5,6 +5,8 @@ title: Tiles Function Reference
 
 import CodeFromTest from '@site/src/components/CodeFromTest';
 import tileExamples from '!!raw-loader!../../tests-dbr/python/formats/tile_tables_examples.py';
+import overviewEx from '!!raw-loader!../../tests/python/writers/tile_overviews_examples.py';
+import xyzEx from '!!raw-loader!../../tests/python/writers/xyz_gbx_examples.py';
 import FunctionExamples from '@site/src/components/FunctionExamples';
 import tilesSqlCode from '!!raw-loader!../../tests/python/api/tiles_functions_sql.py';
 import tilesPythonCode from '!!raw-loader!../../tests/python/api/tiles_functions_python.py';
@@ -90,11 +92,12 @@ Convert a PMTiles tile id to its zoom, column and row. It is the inverse of `gbx
 
 ## Python API {#python-api}
 
-The five tile-table functions are in `databricks.labs.gbx.tiles.functions`. They have no SQL binding. They run at the Python level, so there is no JAR to install. The [Tile Tables](../writers/tile-tables) page explains the table and shows the functions at work.
+The seven tile-table functions are in `databricks.labs.gbx.tiles.functions`. They have no SQL binding. They run at the Python level, so there is no JAR to install. The [Tile Tables](../writers/tile-tables) page explains the table and shows the functions at work.
 
 ```python
 from databricks.labs.gbx.tiles.functions import (
-    gbx_tiles_write, gbx_tiles_tilejson, gbx_tiles_set_metadata, gbx_tiles_to_pmtiles, gbx_tiles_from_pmtiles,
+    gbx_tiles_write, gbx_tiles_tilejson, gbx_tiles_set_metadata, gbx_tiles_build_overviews,
+    gbx_tiles_to_pmtiles, gbx_tiles_to_folder, gbx_tiles_from_pmtiles,
 )
 ```
 
@@ -164,6 +167,38 @@ Returns the TileJSON 3.0.0 document of the table, read from its `gbx.tiles.*` pr
   source="docs/tests-dbr/python/formats/tile_tables_examples.py"
   testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
 
+### gbx_tiles_build_overviews {#gbx_tiles_build_overviews}
+
+_Since:_ **v0.6.2**
+
+```python
+gbx_tiles_build_overviews(spark, source, min_z, *, from_z=None, resampling="average", encoding=None,
+                          nodata_height=0.0, background=None, replace=False) -> str | DataFrame
+```
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `source` | | A tile table written by `gbx_tiles_write`, or a frame of `z`, `x`, `y` and a `bytes` (or `tile`) column |
+| `min_z` | | The coarsest zoom to build. It must be 0 or more, and below `from_z` |
+| `from_z` | the finest zoom | The zoom the build starts from. For a frame with no `from_z`, one pass over it finds the finest zoom |
+| `resampling` | `"average"` | `average` (alpha-weighted for imagery), `nearest` or `mode` (categorical imagery only) |
+| `encoding` | none | `terrain-rgb` or `terrarium` for a frame of terrain tiles. A table uses its own encoding, and a different one is refused |
+| `nodata_height` | `0.0` | The height of a missing quadrant of a terrain tile |
+| `background` | transparent | A `#rrggbb` colour for a missing quadrant. The default is transparent for PNG and WebP, and black for JPEG |
+| `replace` | `False` | For a table: delete every level below `from_z` and build them again. A frame refuses it |
+
+Builds the coarser zoom levels of a raster tile pyramid from their child tiles, down to `min_z`. Each parent comes from its four children with [`gbx_rst_tileparent_agg`](./raster-functions#rst_tileparent_agg), so the source is read once, at the finest zoom. These are zoom levels of web tiles, not the internal overviews of a GeoTIFF.
+
+For a table, the call merges one level at a time and returns the table name. It records its settings in the `gbx.tiles.overviews` property. A second call with the same settings continues from the coarsest level built. Other settings, or levels the build did not write, are refused unless you pass `replace=True`. The table's `bounds` stay those of the finest coverage.
+
+For a frame, the call returns the frame's rows at `from_z` and above plus the new levels. It writes nothing, and Spark builds the levels when you use the result. Use it for small pyramids.
+
+The tiles must be PNG, JPEG or WebP, and square. A table of vector tiles is refused with a `Fix:`. If a first build is refused, rerun it with `replace=True` after you fix the setting. See [Overviews from children](../writers/tile-tables#overviews).
+
+<CodeFromTest code={overviewEx} language="python" functionName="build_overviews" outputConstant="build_overviews_output"
+  source="docs/tests/python/writers/tile_overviews_examples.py"
+  testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
+
 ### gbx_tiles_to_pmtiles {#gbx_tiles_to_pmtiles}
 
 ```python
@@ -184,6 +219,29 @@ Returns the path of the archive. The tiles are written in tile-id order.
 <CodeFromTest code={tileExamples} language="python" functionName="to_pmtiles"
   source="docs/tests-dbr/python/formats/tile_tables_examples.py"
   testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
+
+### gbx_tiles_to_folder {#gbx_tiles_to_folder}
+
+_Since:_ **v0.6.2**
+
+```python
+gbx_tiles_to_folder(spark, table, path, *, time=None, tileset=None, **options) -> str
+```
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `table` | | A table written by `gbx_tiles_write` |
+| `path` | | The folder to write: a Volume path, empty or new, or a folder this writer made |
+| `time` | none | The value of the time column to export. Required when the table has one |
+| `tileset` | none | The value of the tileset column to export. Required when the table has one |
+| `mode` | `"append"` | `append` or `overwrite`. Both refuse a folder that holds other files |
+| `**options` | | [`xyz_gbx`](../writers/xyz-folder) options: `scheme` (`xyz` or `tms`), `tileCompression` (`none` or `gzip`, MVT only) and `catalog` (`none`, `tilejson` or `metadata`) |
+
+Writes one slice of a tile table as a `{z}/{x}/{y}.{ext}` folder and returns the path. Any static file host or XYZ client can use the folder. The marker file `.gbx-xyz.json` is written last. A rerun skips the tiles that are already there. A table of gzipped MVT tiles writes each tile gzipped once.
+
+<CodeFromTest code={xyzEx} language="python" functionName="table_to_folder"
+  source="docs/tests/python/writers/xyz_gbx_examples.py"
+  testFile="docs/tests/python/writers/test_xyz_gbx_examples.py" />
 
 ### gbx_tiles_from_pmtiles {#gbx_tiles_from_pmtiles}
 

@@ -14,6 +14,8 @@ The lead says how GeoBrix relates to the driver:
 - ``own``: GeoBrix has its own reader and writer, not built on the driver. Use it instead.
 - ``unnamed`` (the default): no named reader or writer. The note says what ``raster_gbx`` and ``vector_gbx`` (with
   ``driverName``) were tested to do with the driver: "reads" or "reads and writes", by what a passing test shows.
+- ``via``: no reader or writer is named for the driver, but GeoBrix reads the format through a reader it has (HDF5
+  through ``netcdf_gbx``, which has no HDF5 writer). The note names the reader and says which files it reads.
 - ``redirect``: the product's own reader does the job (CSV).
 - ``none``: GeoBrix has no reader or writer for it (an in-process dataset, a driver of neither kind).
 
@@ -24,7 +26,7 @@ is left out.
 
 Entry keys: ``kind`` (one of the above; ``unnamed`` when absent), ``reader`` and ``what`` (``wrapped``), ``reader_kinds``
 (``wrapped``: the kinds the reader serves, every kind when absent), ``use``
-(``own``), ``caveat`` (a sentence or two, GeoBrix names in backticks) and ``links`` (a list of ``(label, docs page)``
+(``own``, ``via``), ``caveat`` (a sentence or two, GeoBrix names in backticks) and ``links`` (a list of ``(label, docs page)``
 pairs, the pages under ``docs/docs`` without the extension, or an absolute https URL to a page of the Databricks docs).
 """
 
@@ -117,6 +119,34 @@ GUIDANCE: Dict[str, Dict[str, object]] = {
             ("Zarr reader", "readers/zarr"),
             ("Zarr writer", "writers/zarr"),
             ("Zarr functions", "api/zarr-functions"),
+        ),
+    },
+    "HDF5": {
+        "kind": "via",
+        "use": "`netcdf_gbx` or `raster_gbx`",
+        "caveat": (
+            "`netcdf_gbx` reads NetCDF-4 files and HDF5 files that keep latitude and longitude as 1-D datasets. "
+            "Set its `group` option for datasets inside a group. "
+            "A file without coordinates gives it no rows. "
+            "`raster_gbx` cannot choose among several datasets, so convert one with `gdal.Translate`, setting `outputBounds` and `outputSRS`, to a GeoTIFF. "
+            "Or write the dataset to a NetCDF file with latitude and longitude, using xarray."
+        ),
+        "links": (
+            ("NetCDF reader", "readers/netcdf"),
+            ("Raster reader", "readers/raster"),
+        ),
+    },
+    "HDF5Image": {
+        "kind": "via",
+        "use": "`raster_gbx`",
+        "caveat": (
+            "It reads a file with a single 2-D dataset. A plain one comes without a CRS or geotransform. "
+            "To add them, convert it with `gdal.Translate`, setting `outputBounds` and `outputSRS`. "
+            "A file with several datasets, or with coordinates, is covered by the `HDF5` row."
+        ),
+        "links": (
+            ("Raster reader", "readers/raster"),
+            ("NetCDF reader", "readers/netcdf"),
         ),
     },
     "PMTiles": {
@@ -257,6 +287,7 @@ LEADS = {
     "raster": r"`raster_gbx` reads( and writes via `gbx_rst_asformat`)? [^;]+; the format is detected from the file\.",
     "vector": r"`vector_gbx` reads( and writes)? [^.]+ with the `driverName` option\.",
     "untested": r"Not tested (with GeoBrix|as a (raster|vector) driver): ",
+    "via": r"GeoBrix reads this format with [^.]+\. It has no writer for it\.",
     "redirect": r"Do not read CSV through this driver or `vector_gbx`\.",
     "none": r"GeoBrix has no reader or writer for it\.",
     "unavailable": r"GeoBrix does not use this driver: it needs a service, program or plugin this runtime lacks\.",
@@ -301,6 +332,10 @@ def _lead(entry: Dict[str, object], row: Dict[str, object]) -> str:
         return (
             "GeoBrix has its own reader and writer for this format: "
             f"use {entry['use']} instead of this GDAL driver."
+        )
+    if kind == "via":
+        return (
+            f"GeoBrix reads this format with {entry['use']}. It has no writer for it."
         )
     if kind == "redirect":
         return "Do not read CSV through this driver or `vector_gbx`."
@@ -380,7 +415,7 @@ def note(row: Dict[str, object], kind: Optional[str] = None) -> str:
     caveat = entry.get("caveat")
     if caveat:
         parts.append(str(caveat))
-    if kind_of_entry in ("own", "none") and row["driver"] not in TESTED_DRIVERS:
+    if kind_of_entry in ("own", "via", "none") and row["driver"] not in TESTED_DRIVERS:
         parts.append("The GDAL driver itself is not tested with GeoBrix.")
     return " ".join(p for p in parts if p)
 

@@ -203,6 +203,7 @@ def gbx_tiles_build_overviews(
     nodata_height: float = 0.0,
     background: Optional[str] = None,
     replace: bool = False,
+    time: Any = "all",
 ) -> Union[str, DataFrame]:
     """Build the coarser zoom levels of a raster tile pyramid from their child tiles, down to ``min_z``.
 
@@ -221,7 +222,12 @@ def gbx_tiles_build_overviews(
         encoding: ``terrain-rgb`` or ``terrarium`` for a frame of terrain tiles; a table's own encoding is used.
         nodata_height: The height of a missing quadrant of a terrain tile.
         background: A ``#rrggbb`` colour for a missing quadrant; default transparent (PNG, WebP) or black (JPEG).
-        replace: Rebuild every level below ``from_z``, deleting what is there.
+        replace: Rebuild every level below ``from_z``, deleting what is there. On a table keyed by a time column, only
+            the steps ``time`` selects.
+        time: The steps to build on a table keyed by a DATE, TIMESTAMP or TIMESTAMP_NTZ column: one value, a list, a
+            ``(start, end)`` range, ``"latest"`` or ``"all"`` (default). Steps already built and unchanged are skipped; the
+            state of each step is kept in the table ``<table>__gbx_state``. A table with no time column, or a time column
+            that is not a DATE or a timestamp, takes no ``time`` and keeps its one record in ``gbx.tiles.overviews``.
 
     For a table, a level built from more than 20,000 tiles gets its own write; from the first level built from 20,000 or
     fewer, every level down to ``min_z`` shares one write. A table records its settings in the ``gbx.tiles.overviews`` property. A second call with the same settings continues
@@ -229,15 +235,25 @@ def gbx_tiles_build_overviews(
     write, are refused unless ``replace=True``. The record keeps a count and a hash of the tiles at ``from_z``: after
     tiles there are added or changed, a second call is refused, and ``replace=True`` rebuilds the levels from them. The
     table's bounds stay those of the finest coverage.
+
+    On a table keyed by a time column, the record of the table's overviews is one record for each (tileset, step) in the
+    sidecar table ``<table>__gbx_state`` (created by the first build; drop it with the table). A scheduled job builds the
+    steps with no record; a step whose leaf tiles changed since its overviews were built is refused unless ``replace=True``
+    (with ``time=`` that step). A table with a ``gbx.tiles.overviews`` record from an earlier build is converted once, with
+    nothing rebuilt.
     """
     from databricks.labs.gbx.tiles import _overviews
 
     s = _overviews._settings(resampling, encoding, nodata_height, background)
     if isinstance(source, str):
-        return _overviews.build_table(spark, source, min_z, from_z, s, replace)
+        return _overviews.build_table(spark, source, min_z, from_z, s, replace, time)
     if replace:
         raise ValueError(
             f"{_overviews.FN}: replace applies to a tile table. Fix: leave replace unset for a frame"
+        )
+    if not (isinstance(time, str) and time == "all"):
+        raise ValueError(
+            f"{_overviews.FN}: time selects the steps of a tile table. Fix: leave time unset for a frame"
         )
     return _overviews.build_frame(source, min_z, from_z, s)
 

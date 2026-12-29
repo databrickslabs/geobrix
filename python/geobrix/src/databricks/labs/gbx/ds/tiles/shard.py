@@ -28,6 +28,9 @@ class Entry:
     offset: int
     length: int
     bin_path: str
+    step: Optional[int] = (
+        None  # a series step (microseconds since 1970, tiles._time.micros), else None
+    )
 
 
 class ScratchWriter:
@@ -39,12 +42,22 @@ class ScratchWriter:
         self.bin_path = os.path.join(scratch_dir, f"part-{uid}.bin")
         self.idx_path = os.path.join(scratch_dir, f"part-{uid}.idx")
         self._f = open(self.bin_path, "wb")
-        self._entries: List[Tuple[int, int, int, int, int, int]] = []
+        # six fields, or seven with a series step
+        self._entries: List[Tuple[int, ...]] = []
         self._offset = 0
 
-    def add(self, z: int, x: int, y: int, tileid: int, data: bytes) -> None:
+    def add(
+        self,
+        z: int,
+        x: int,
+        y: int,
+        tileid: int,
+        data: bytes,
+        step: Optional[int] = None,
+    ) -> None:
         self._f.write(data)
-        self._entries.append((z, x, y, tileid, self._offset, len(data)))
+        e = (z, x, y, tileid, self._offset, len(data))
+        self._entries.append(e if step is None else e + (step,))
         self._offset += len(data)
 
     def close(self) -> Tuple[str, str]:
@@ -66,34 +79,44 @@ class ScratchWriter:
         driver then sees at most one entry per tile and partition. The merged tiles go to a
         new bin (no rename, as a FUSE Volume does not rename reliably) and the old one goes.
         """
-        by_id: Dict[int, List[int]] = defaultdict(list)
+        by_key: Dict[Tuple[Optional[int], int], List[int]] = defaultdict(list)
         for k, e in enumerate(self._entries):
-            by_id[e[3]].append(k)
-        if len(by_id) == len(self._entries):
-            return  # one row per tile id: nothing to fold
+            by_key[(e[6] if len(e) > 6 else None, e[3])].append(k)
+        if len(by_key) == len(self._entries):
+            return  # one row per tile id (and step): nothing to fold
         from databricks.labs.gbx.ds.tiles.merge import is_mvt, merge_mvt_blobs
 
         old_path = self.bin_path
         self.bin_path = old_path[: -len(".bin")] + "-c.bin"
-        entries: List[Tuple[int, int, int, int, int, int]] = []
+        entries: List[Tuple[int, ...]] = []
         offset = 0
         with open(old_path, "rb") as src, open(self.bin_path, "wb") as dst:
 
             def read(k: int) -> bytes:
-                _z, _x, _y, _t, off, length = self._entries[k]
+                off, length = self._entries[k][4:6]
                 src.seek(off)
                 return src.read(length)
 
-            for tileid, rows in sorted(by_id.items()):
-                data = read(rows[0])
-                if len(rows) > 1:
-                    payloads = [data] + [read(k) for k in rows[1:]]
-                    if all(is_mvt(b) for b in payloads):
-                        data = merge_mvt_blobs(payloads, strict=True)
-                z, x, y = self._entries[rows[0]][:3]
+            def put(k: int, data: bytes, step: Optional[int]) -> None:
+                nonlocal offset
+                z, x, y, tileid = self._entries[k][:4]
                 dst.write(data)
-                entries.append((z, x, y, tileid, offset, len(data)))
+                e = (z, x, y, tileid, offset, len(data))
+                entries.append(e if step is None else e + (step,))
                 offset += len(data)
+
+            for (step, _tileid), rows in sorted(
+                by_key.items(), key=lambda kv: (kv[0][0] or 0, kv[0][1])
+            ):
+                payloads = [read(k) for k in rows]
+                if len(rows) > 1 and all(is_mvt(b) for b in payloads):
+                    put(rows[0], merge_mvt_blobs(payloads, strict=True), step)
+                elif len(rows) > 1 and step is not None:
+                    # a series: raster repeats of one tile and step stay separate entries, so the driver sees them
+                    for k, data in zip(rows, payloads):
+                        put(k, data, step)
+                else:
+                    put(rows[0], payloads[0], step)
         os.remove(old_path)
         self._entries = entries
 
@@ -103,8 +126,7 @@ def read_entries(idx_path: str, scratch_dir: str) -> List[Entry]:
         doc = json.load(fh)
     bin_path = os.path.join(scratch_dir, doc["bin"])
     return [
-        Entry(z, x, y, tid, off, length, bin_path)
-        for (z, x, y, tid, off, length) in doc["entries"]
+        Entry(*e[:6], bin_path, e[6] if len(e) > 6 else None) for e in doc["entries"]
     ]
 
 

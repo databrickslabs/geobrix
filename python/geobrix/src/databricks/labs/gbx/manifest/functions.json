@@ -539,7 +539,13 @@
       "impl": "python",
       "ref": "databricks.labs.gbx.ds.pmtiles:PMTilesGbxDataSource",
       "page": "readers/pmtiles",
-      "since": "0.4.0"
+      "since": "0.4.0",
+      "changed": [
+        {
+          "in": "0.6.2",
+          "note": "The writer takes a time series: timeCol writes one archive per step with period, timeFormat and retain, plus a series.json root."
+        }
+      ]
     },
     {
       "name": "xyz_gbx",

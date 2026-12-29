@@ -26,6 +26,9 @@ from databricks.labs.gbx.tiles._contract import _refuse
 MARKER = ".gbx-series.json"
 ROOT = {"pmtiles": "series.json", "folder": "tilejson.json"}
 PARTIAL = ".partial"
+PROVISIONAL = (
+    "writing"  # the marker status of a first write that has not published its root yet
+)
 _STEP_MARKER = ".gbx-xyz.json"
 _MARKER_READS = 4
 _MARKER_WAIT = 0.05
@@ -102,15 +105,29 @@ def settings_for(
     layout: str,
     values: List[Any],
     *,
+    kind=None,
     period=None,
     time_format=None,
     scheme="xyz",
     ext=None,
 ) -> Settings:
     """The settings of a write into ``root``: the marker's when the root is a series (a mismatch is refused), else new ones
-    from this write's values (the unit is fixed here, once)."""
-    kind = T.kinds(values)
+    from this write's values (the unit is fixed here, once). ``kind`` names the time kind of a writer that has no values
+    yet (the folder writer, which names steps before it sees them); a root marked ``writing`` (a first write that has
+    not published) counts as new, its layout and kind still checked."""
+    kind = kind or T.kinds(values)
     marker = read_marker(root)
+    if marker is not None and marker.get("status") == PROVISIONAL:
+        for name, mine, theirs in (
+            ("layout", layout, marker.get("layout")),
+            ("kind", kind, marker.get("kind")),
+        ):
+            if theirs is not None and mine != theirs:
+                raise _refuse(
+                    f"the unfinished series at {root} has {name} {theirs!r} and this write has {mine!r}",
+                    "write to a new root, or write the same kind of series again",
+                )
+        marker = None
     if marker is None:
         if period is not None:
             unit = T.parse_period(period).unit
@@ -498,6 +515,29 @@ def publish(
     _clean_deleting(root)
     _delete_steps(root, s, dropped)
     return doc, dropped
+
+
+def begin(root: str, layout: str, kind: str) -> None:
+    """Mark ``root`` as a series root before any task writes (a first write only), so a driver killed from here on leaves
+    a root that append and overwrite both accept. The marker is provisional until ``publish`` replaces it.
+    """
+    os.makedirs(root, exist_ok=True)
+    if not os.path.exists(os.path.join(root, MARKER)):
+        write_json(
+            os.path.join(root, MARKER),
+            {"writer": "gbx", "status": PROVISIONAL, "layout": layout, "kind": kind},
+        )
+
+
+def end_unfinished(root: str) -> None:
+    """Take the provisional marker away when it is all the root holds (an aborted first write leaves what it found)."""
+    try:
+        marker = read_marker(root)
+        names = os.listdir(root)
+    except (OSError, ValueError):
+        return
+    if marker is not None and marker.get("status") == PROVISIONAL and names == [MARKER]:
+        os.remove(os.path.join(root, MARKER))
 
 
 def clear_root(root: str) -> None:

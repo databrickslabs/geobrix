@@ -1,0 +1,495 @@
+"""Series mode of pmtiles_gbx and xyz_gbx: steps, the root, append, retain, duplicates, zones, concurrency."""
+
+import datetime as dt
+import json
+import os
+import threading
+
+import pytest
+from pmtiles.reader import MmapSource, Reader
+from pyspark.sql.types import (
+    BinaryType,
+    IntegerType,
+    StructField,
+    StructType,
+    TimestampType,
+)
+
+from databricks.labs.gbx import manager
+from databricks.labs.gbx.tiles import _series as S
+
+pytestmark = pytest.mark.delta
+UTC = dt.timezone.utc
+H0 = dt.datetime(2026, 6, 1, tzinfo=UTC)
+SCHEMA = StructType(
+    [
+        StructField("t", TimestampType()),
+        StructField("z", IntegerType()),
+        StructField("x", IntegerType()),
+        StructField("y", IntegerType()),
+        StructField("bytes", BinaryType()),
+    ]
+)
+
+
+def png(v=1):
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.fromarray(np.full((4, 4, 4), v, dtype=np.uint8), "RGBA").save(buf, "PNG")
+    return buf.getvalue()
+
+
+def mvt(k):
+    from databricks.labs.gbx.pyvx._mvt import encode_layer
+
+    return encode_layer(
+        [{"geometry": f"POINT ({10 + k} 10)", "properties": {"k": k}}], "l"
+    )
+
+
+@pytest.fixture(scope="module", autouse=True)
+def sources(spark):
+    manager.register_sources(spark, only=["pmtiles_gbx", "xyz_gbx"])
+
+
+def frame(spark, rows, ddl="TIMESTAMP"):
+    return spark.createDataFrame(rows, f"t {ddl}, z INT, x INT, y INT, bytes BINARY")
+
+
+def steps(hours, tiles=((0, 0, 0), (1, 1, 0)), payload=png):
+    return [
+        (H0 + dt.timedelta(hours=h), z, x, y, payload(h + 1))
+        for h in hours
+        for z, x, y in tiles
+    ]
+
+
+def pm(df, root, mode="overwrite", **opts):
+    w = df.write.format("pmtiles_gbx").mode(mode).option("timeCol", "t")
+    for k, v in opts.items():
+        w = w.option(k, str(v))
+    w.save(str(root))
+    return json.load(open(os.path.join(root, "series.json")))
+
+
+def xyz(df, root, mode="append", **opts):
+    w = df.write.format("xyz_gbx").mode(mode).option("timeCol", "t")
+    for k, v in {"period": "PT1H", **opts}.items():
+        w = w.option(k, str(v))
+    w.save(str(root))
+    return json.load(open(os.path.join(root, "tilejson.json")))
+
+
+def meta(path):
+    with open(path, "rb") as f:
+        return Reader(MmapSource(f)).metadata()
+
+
+def _time_probe():
+    from pyspark.sql.datasource import DataSource, DataSourceWriter, WriterCommitMessage
+
+    class Rec(DataSourceWriter):
+        def __init__(self, options):
+            self.out = options["record"]
+            self.kind = options["kind"]
+
+        def write(self, iterator):
+            from databricks.labs.gbx.ds._series_rows import row_value
+
+            with open(self.out, "w") as fh:
+                for row in iterator:
+                    fh.write(
+                        f"{type(row[0]).__name__}|{row_value(row[0], self.kind).isoformat()}\n"
+                    )
+            return WriterCommitMessage()
+
+    class TimeProbe(DataSource):
+        @classmethod
+        def name(cls):
+            return "time_probe_gbx"
+
+        def writer(self, schema, overwrite):
+            return Rec(self.options)
+
+    return TimeProbe
+
+
+@pytest.mark.parametrize(
+    "ddl, kind, want",
+    [
+        # 07:00 on the New York wall clock of 2026-03-08 is EDT (daylight time starts at 02:00): the instant is 11:00Z.
+        ("TIMESTAMP", "utc", "datetime|2026-03-08T11:00:00+00:00"),
+        ("TIMESTAMP_NTZ", "local", "datetime|2026-03-08T07:00:00"),
+        ("DATE", "date", "date|2026-03-08"),
+    ],
+)
+def test_writer_rows_carry_the_instant_whatever_the_session_zone(
+    spark, tmp_path, ddl, kind, want
+):
+    """A TIMESTAMP reaches a Python data-source writer as a naive datetime on the PROCESS clock (not the session wall
+    clock), so ``row_value`` recovers the instant; TIMESTAMP_NTZ is its wall clock and DATE a date.
+    """
+    spark.dataSource.register(_time_probe())
+    before = spark.conf.get("spark.sql.session.timeZone")
+    spark.conf.set("spark.sql.session.timeZone", "America/New_York")
+    try:
+        rec = tmp_path / f"{ddl}.txt"
+        df = spark.sql(f"SELECT CAST('2026-03-08 07:00:00' AS {ddl}) AS t").coalesce(1)
+        w = df.write.format("time_probe_gbx").mode("append")
+        w.option("record", str(rec)).option("kind", kind).save(str(tmp_path / "p"))
+        assert rec.read_text().strip() == want
+    finally:
+        spark.conf.set("spark.sql.session.timeZone", before)
+
+
+def test_pmtiles_series_writes_steps_and_root(spark, tmp_path):
+    doc = pm(
+        frame(spark, steps([0, 1, 2])),
+        tmp_path / "s",
+        metadata=json.dumps({"name": "msl"}),
+    )
+    assert doc["time"]["tokens"] == ["20260601T00Z", "20260601T01Z", "20260601T02Z"]
+    assert (
+        doc["time"]["period"] == "PT1H"
+        and doc["name"] == "msl"
+        and (doc["minzoom"], doc["maxzoom"]) == (0, 1)
+    )
+    m = meta(tmp_path / "s" / "20260601T01Z.pmtiles")
+    assert m["gbx:time"] == {
+        "value": "2026-06-01T01:00:00Z",
+        "token": "20260601T01Z",
+        "period": "PT1H",
+    }
+    assert m["name"] == "msl"
+    assert not [p for p in os.listdir(tmp_path / "s") if p.endswith(".partial")]
+    assert "status" not in json.load(
+        open(tmp_path / "s" / S.MARKER)
+    )  # the provisional marker is replaced
+
+
+def test_series_step_token_is_the_file_name(spark, tmp_path):
+    """A step whose recorded token differs from its name is dropped from the root, so a writer must record the name."""
+    pm(frame(spark, steps([0, 1])), tmp_path / "a", timeFormat="%Y%m%dT%H")
+    for name in os.listdir(tmp_path / "a"):
+        if name.endswith(".pmtiles"):
+            assert (
+                meta(tmp_path / "a" / name)["gbx:time"]["token"]
+                == name[: -len(".pmtiles")]
+            )
+    doc = xyz(frame(spark, steps([0, 1])), tmp_path / "f", timeFormat="%Y%m%dT%H")
+    assert doc["time"]["tokens"] == ["20260601T00", "20260601T01"]
+    for tok in doc["time"]["tokens"]:
+        assert (
+            json.load(open(tmp_path / "f" / tok / ".gbx-xyz.json"))["gbx:time"]["token"]
+            == tok
+        )
+
+
+def test_pmtiles_series_append_adds_and_replaces(spark, tmp_path):
+    root = tmp_path / "s"
+    pm(frame(spark, steps([0, 1])), root)
+    doc = pm(
+        frame(spark, steps([1, 2], payload=lambda v: png(v + 50))), root, mode="append"
+    )
+    assert doc["time"]["tokens"] == ["20260601T00Z", "20260601T01Z", "20260601T02Z"]
+    with open(root / "20260601T01Z.pmtiles", "rb") as f:
+        assert Reader(MmapSource(f)).get(0, 0, 0) == png(
+            52
+        )  # the rerun of a step replaced it
+
+
+def test_pmtiles_series_append_other_zone_refused(spark, tmp_path):
+    root = tmp_path / "s"
+    pm(frame(spark, steps([0])), root, period="PT1H")
+    before = (root / "series.json").read_text()
+    ntz = [(dt.datetime(2026, 6, 1, 3), 0, 0, 0, png())]
+    with pytest.raises(Exception, match="zone.*Fix:"):
+        pm(frame(spark, ntz, "TIMESTAMP_NTZ"), root, mode="append")
+    assert (root / "series.json").read_text() == before and not (
+        root / "20260601T03.pmtiles"
+    ).exists()
+
+
+def test_pmtiles_series_first_write_from_one_value_needs_a_period(spark, tmp_path):
+    with pytest.raises(Exception, match="period.*Fix:"):
+        pm(frame(spark, steps([0])), tmp_path / "s")
+    assert not (tmp_path / "s" / "series.json").exists()
+
+
+def test_pmtiles_series_duplicate_raster_refused(spark, tmp_path):
+    rows = steps([0]) + [(H0, 0, 0, 0, png(9))]
+    with pytest.raises(Exception, match="repeated.*Fix: one mosaic per step"):
+        pm(
+            frame(spark, rows).coalesce(1), tmp_path / "s"
+        )  # one partition: the repeat must survive the task's own fold
+    assert not (tmp_path / "s" / "series.json").exists()
+
+
+def test_pmtiles_series_mvt_rows_merge(spark, tmp_path):
+    rows = [(H0, 0, 0, 0, mvt(1)), (H0, 0, 0, 0, mvt(2))]
+    doc = pm(frame(spark, rows).coalesce(1), tmp_path / "s", period="PT1H")
+    from databricks.labs.gbx.ds.tiles.merge import is_mvt
+
+    with open(tmp_path / "s" / f"{doc['time']['default']}.pmtiles", "rb") as f:
+        assert is_mvt(Reader(MmapSource(f)).get(0, 0, 0))
+
+
+def test_pmtiles_series_retain(spark, tmp_path):
+    root = tmp_path / "s"
+    pm(frame(spark, steps(range(5), tiles=((0, 0, 0),))), root, retain="PT2H")
+    assert sorted(p for p in os.listdir(root) if p.endswith(".pmtiles")) == [
+        "20260601T03Z.pmtiles",
+        "20260601T04Z.pmtiles",
+    ]
+    doc = pm(
+        frame(spark, steps([5], tiles=((0, 0, 0),))), root, mode="append"
+    )  # the recorded window holds
+    assert doc["time"]["tokens"] == ["20260601T04Z", "20260601T05Z"]
+
+
+def test_pmtiles_series_killed_write_never_in_root(spark, tmp_path):
+    from pyspark.sql import functions as F
+
+    root = tmp_path / "s"
+    pm(frame(spark, steps([0])), root, period="PT1H")
+    boom = F.udf(
+        lambda b: (
+            (_ for _ in ()).throw(RuntimeError("killed")) if b[-1:] == b"\x07" else b
+        ),
+        "binary",
+    )
+    bad = frame(
+        spark, steps([1]) + [(H0 + dt.timedelta(hours=2), 0, 0, 0, b"\x89PNG\x07")]
+    )
+    with pytest.raises(Exception):
+        pm(bad.withColumn("bytes", boom("bytes")), root, mode="append")
+    assert json.load(open(root / "series.json"))["time"]["tokens"] == ["20260601T00Z"]
+    assert not [
+        p
+        for p in os.listdir(root)
+        if p.endswith(".partial") or p == "20260601T01Z.pmtiles"
+    ]
+
+
+def test_pmtiles_series_tokens_utc_under_new_york_session(spark, tmp_path):
+    before = spark.conf.get("spark.sql.session.timeZone")
+    spark.conf.set("spark.sql.session.timeZone", "America/New_York")
+    try:
+        rows = [
+            (dt.datetime(2026, 3, 8, h, tzinfo=UTC), 0, 0, 0, png()) for h in (6, 7, 8)
+        ]
+        doc = pm(frame(spark, rows), tmp_path / "s")
+    finally:
+        spark.conf.set("spark.sql.session.timeZone", before)
+    assert doc["time"]["tokens"] == ["20260308T06Z", "20260308T07Z", "20260308T08Z"]
+
+
+def test_pmtiles_series_refuses_a_string_time_col_and_shard_zoom(spark, tmp_path):
+    df = spark.createDataFrame(
+        [("2024", 0, 0, 0, png())], "t STRING, z INT, x INT, y INT, bytes BINARY"
+    )
+    with pytest.raises(Exception, match=r"make_date"):
+        pm(df, tmp_path / "a")
+    with pytest.raises(Exception, match="shardZoom.*Fix:"):
+        pm(frame(spark, steps([0])), tmp_path / "b", shardZoom=6)
+
+
+def test_pmtiles_series_overwrite_refuses_a_foreign_folder(spark, tmp_path):
+    (tmp_path / "s").mkdir()
+    (tmp_path / "s" / "keep.txt").write_text("mine")
+    with pytest.raises(Exception, match="not a GeoBrix tile series"):
+        pm(frame(spark, steps([0])), tmp_path / "s")
+    assert (tmp_path / "s" / "keep.txt").exists()
+
+
+def test_pmtiles_series_null_time_refused_with_a_fix(spark, tmp_path):
+    rows = steps([0]) + [(None, 0, 0, 0, png())]
+    with pytest.raises(Exception, match="NULL.*Fix:"):
+        pm(frame(spark, rows), tmp_path / "s", period="PT1H")
+
+
+def test_xyz_series_layout_and_root(spark, tmp_path):
+    doc = xyz(
+        frame(spark, steps([0, 1])),
+        tmp_path / "f",
+        metadata=json.dumps({"name": "msl"}),
+    )
+    assert doc["tiles"] == ["{time}/{z}/{x}/{y}.png"] and doc["time"]["tokens"] == [
+        "20260601T00Z",
+        "20260601T01Z",
+    ]
+    assert doc["name"] == "msl"
+    assert (tmp_path / "f" / "20260601T01Z" / "1" / "1" / "0.png").is_file()
+    marker = json.load(open(tmp_path / "f" / "20260601T01Z" / ".gbx-xyz.json"))
+    assert (
+        marker["status"] == "complete"
+        and marker["gbx:time"]["token"] == "20260601T01Z"
+        and len(marker["bounds"]) == 4
+    )
+    assert "status" not in json.load(open(tmp_path / "f" / S.MARKER))
+
+
+def test_xyz_series_needs_period(spark, tmp_path):
+    with pytest.raises(Exception, match="period.*Fix:"):
+        frame(spark, steps([0])).write.format("xyz_gbx").mode("append").option(
+            "timeCol", "t"
+        ).save(str(tmp_path / "f"))
+
+
+def test_xyz_series_duplicate_refused(spark, tmp_path):
+    rows = steps([0]) + [(H0, 0, 0, 0, png(9))]
+    with pytest.raises(Exception, match="repeated.*Fix: one mosaic per step"):
+        xyz(frame(spark, rows).coalesce(1), tmp_path / "f")
+    assert not (tmp_path / "f" / "tilejson.json").exists()
+
+
+def test_xyz_series_null_time_refused_with_a_fix(spark, tmp_path):
+    rows = steps([0]) + [(None, 0, 0, 0, png())]
+    with pytest.raises(Exception, match="NULL.*Fix:"):
+        xyz(frame(spark, rows), tmp_path / "f")
+    assert not (tmp_path / "f" / "tilejson.json").exists()
+
+
+def test_xyz_series_rerun_is_a_noop_and_new_tiles_in_a_complete_step_refused(
+    spark, tmp_path
+):
+    root = tmp_path / "f"
+    xyz(frame(spark, steps([0, 1])), root)
+    doc = xyz(
+        frame(spark, steps([1, 2])), root
+    )  # step 1 again with the same bytes: skipped; step 2 added
+    assert doc["time"]["tokens"] == ["20260601T00Z", "20260601T01Z", "20260601T02Z"]
+    with pytest.raises(Exception, match="complete.*Fix:"):
+        xyz(frame(spark, [(H0, 2, 3, 3, png(1))]), root)
+
+
+def test_xyz_series_retain_deletes_step_folders(spark, tmp_path):
+    root = tmp_path / "f"
+    doc = xyz(frame(spark, steps(range(4), tiles=((0, 0, 0),))), root, retain=2)
+    assert doc["time"]["tokens"] == ["20260601T02Z", "20260601T03Z"]
+    assert sorted(
+        p for p in os.listdir(root) if not p.startswith(".") and "." not in p
+    ) == [
+        "20260601T02Z",
+        "20260601T03Z",
+    ]
+
+
+def test_xyz_series_counts_files_left_by_a_killed_task(spark, tmp_path):
+    root = tmp_path / "f"
+    rows = steps([0], tiles=tuple((2, x, y) for x in range(4) for y in range(4)))
+    step = root / "20260601T00Z"
+    for _, z, x, y, b in rows[:8]:  # half the tiles, as a killed attempt wrote them
+        (step / str(z) / str(x)).mkdir(parents=True, exist_ok=True)
+        (step / str(z) / str(x) / f"{y}.png").write_bytes(b)
+    (step / ".gbx-xyz.json").write_text(
+        json.dumps({"writer": "xyz_gbx", "scheme": "xyz", "status": "writing"})
+    )
+    S.write_json(str(root / S.MARKER), {"writer": "gbx", "layout": "folder", "kind": "utc", "unit": "hour", "period": "PT1H",
+                                        "time_format": None, "scheme": "xyz", "ext": "png", "retain": None, "metadata": {}, "steps": {}})  # fmt: skip
+    xyz(frame(spark, rows), root)
+    marker = json.load(open(step / ".gbx-xyz.json"))
+    assert marker["status"] == "complete" and marker["tiles"] == 16
+
+
+def test_xyz_series_failed_task_leaves_no_folder_or_marker(spark, tmp_path):
+    from pyspark.sql import functions as F
+
+    root = tmp_path / "f"
+    xyz(frame(spark, steps([0])), root)
+    before = sorted(os.listdir(root))
+    boom = F.udf(
+        lambda b: (
+            (_ for _ in ()).throw(RuntimeError("killed")) if b[-1:] == b"\x07" else b
+        ),
+        "binary",
+    )
+    bad = frame(
+        spark, steps([1]) + [(H0 + dt.timedelta(hours=2), 0, 0, 0, b"\x89PNG\x07")]
+    ).coalesce(1)
+    with pytest.raises(Exception):
+        xyz(bad.withColumn("bytes", boom("bytes")), root)
+    assert (
+        sorted(os.listdir(root)) == before
+    )  # no 01 or 02 folder, no empty z/x directories, no "writing" marker
+    assert json.load(open(root / "tilejson.json"))["time"]["tokens"] == ["20260601T00Z"]
+
+
+def test_two_concurrent_appends_both_in_root(spark, tmp_path):
+    root = tmp_path / "s"
+    pm(frame(spark, steps([0], tiles=((0, 0, 0),))), root, period="PT1H")
+    errors = []
+
+    def append(h):
+        try:
+            pm(frame(spark, steps([h], tiles=((0, 0, 0),))), root, mode="append")
+        except Exception as exc:  # noqa: BLE001 - reported below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=append, args=(h,)) for h in (1, 2)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert not errors
+    assert json.load(open(root / "series.json"))["time"]["tokens"] == [
+        "20260601T00Z",
+        "20260601T01Z",
+        "20260601T02Z",
+    ]
+
+
+@pytest.mark.parametrize("fmt", ["pmtiles_gbx", "xyz_gbx"])
+def test_a_first_write_that_is_killed_leaves_a_root_append_and_overwrite_accept(
+    spark, tmp_path, fmt
+):
+    """The root is marked (provisional) before any task writes: a driver killed from there on leaves it behind."""
+    from databricks.labs.gbx.ds.pmtiles import PMTilesSeriesWriter
+    from databricks.labs.gbx.ds.xyz import XyzSeriesWriter
+
+    def killed(root):
+        opts = {"timeCol": "t", "period": "PT1H"}
+        cls = PMTilesSeriesWriter if fmt == "pmtiles_gbx" else XyzSeriesWriter
+        cls(str(root), opts, False, SCHEMA)  # built, never committed or aborted
+        assert json.load(open(root / S.MARKER))["status"] == S.PROVISIONAL
+
+    write = pm if fmt == "pmtiles_gbx" else xyz
+    one, two = tmp_path / "append", tmp_path / "overwrite"
+    killed(one)
+    doc = write(frame(spark, steps([0, 1])), one, mode="append", period="PT1H")
+    assert doc["time"]["tokens"] == ["20260601T00Z", "20260601T01Z"]
+    killed(two)
+    doc = write(frame(spark, steps([0, 1])), two, mode="overwrite", period="PT1H")
+    assert doc["time"]["tokens"] == ["20260601T00Z", "20260601T01Z"]
+
+
+@pytest.mark.parametrize("fmt", ["pmtiles_gbx", "xyz_gbx"])
+def test_an_aborted_first_write_leaves_what_it_found(spark, tmp_path, fmt):
+    from databricks.labs.gbx.ds.pmtiles import PMTilesSeriesWriter
+    from databricks.labs.gbx.ds.xyz import XyzSeriesWriter
+
+    cls = PMTilesSeriesWriter if fmt == "pmtiles_gbx" else XyzSeriesWriter
+    root = tmp_path / "s"
+    w = cls(str(root), {"timeCol": "t", "period": "PT1H"}, False, SCHEMA)
+    w.abort([])
+    assert not (root / S.MARKER).exists() and not [
+        p for p in os.listdir(root) if not p.startswith(".gbx_scratch")
+    ]
+
+
+@pytest.mark.parametrize("fmt", ["pmtiles_gbx", "xyz_gbx"])
+@pytest.mark.parametrize(
+    "opt, value", [("retain", "2"), ("period", "PT1H"), ("timeFormat", "%Y%m%d")]
+)
+def test_series_options_without_a_time_col_are_refused(
+    spark, tmp_path, fmt, opt, value
+):
+    rows = [(0, 0, 0, png())]
+    df = spark.createDataFrame(rows, "z INT, x INT, y INT, bytes BINARY")
+    with pytest.raises(Exception, match=rf"{opt}.*Fix: pass timeCol"):
+        df.write.format(fmt).mode("overwrite").option(opt, value).save(
+            str(tmp_path / "s")
+        )
+    assert not (tmp_path / "s").exists() or not os.listdir(tmp_path / "s")

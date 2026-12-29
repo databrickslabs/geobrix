@@ -3870,7 +3870,7 @@ def test_register_sources_registers_the_named_formats_and_refuses_an_unknown_one
 _LIGHT_FORMATS = {
     "raster_gbx", "gtiff_gbx", "netcdf_gbx", "pmtiles_gbx", "file_gbx", "cog_gbx", "vector_gbx",
     "shapefile_gbx", "geojson_gbx", "geojsonl_gbx", "gpkg_gbx", "file_gdb_gbx", "lidar_gbx", "exif_gbx",
-    "zarr_gbx",
+    "zarr_gbx", "xyz_gbx",
 }  # fmt: skip
 PY_SOURCES = [d for d in MAN.datasources if d.impl == "python"]
 

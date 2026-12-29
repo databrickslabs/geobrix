@@ -128,9 +128,11 @@ def test_4_xyz_folder_writer_and_table_export(world, orec):
     pngs = sorted(str(p.relative_to(out)) for p in Path(out).rglob("*.png"))
     assert len(pngs) == n and (Path(out) / "tilejson.json").is_file()
     assert json.loads((Path(out) / "tilejson.json").read_text())["tilejson"]
-    # a rerun skips every tile that is already there
+    # a rerun skips every tile that is already there: no new file, and no file written again
+    stamps = {p: (Path(out) / p).stat().st_mtime_ns for p in pngs}
     tiles.write.format("xyz_gbx").mode("append").save(out)
     assert len(list(Path(out).rglob("*.png"))) == n
+    assert {p: (Path(out) / p).stat().st_mtime_ns for p in pngs} == stamps
     # a tile table exports to the same files
     out2 = world.exports + "/xyz_table"
     gbx_tiles_to_folder(spark, world.built, out2)

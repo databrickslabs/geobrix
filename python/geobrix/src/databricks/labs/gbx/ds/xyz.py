@@ -26,6 +26,7 @@ import json
 import os
 import re
 import shutil
+import time
 import zlib
 from dataclasses import dataclass, field
 from typing import Dict, Iterator, List, Optional
@@ -38,6 +39,9 @@ from databricks.labs.gbx.ds.pmtiles import INPUT_SCHEMA
 
 MARKER = ".gbx-xyz.json"
 CATALOG = {"tilejson": "tilejson.json", "metadata": "metadata.json"}
+# Clock skew between the driver, the executors and the Volume: a skipped file newer than the job start minus this
+# margin may have been written by an earlier attempt of this job.
+_CLOCK_SKEW_MARGIN_S = 120
 EXT = {"png": "png", "jpeg": "jpg", "webp": "webp", "mvt": "pbf", "avif": "avif"}
 
 
@@ -100,9 +104,9 @@ def _scan(root: str):
 @dataclass
 class XyzCommitMessage(WriterCommitMessage):
     paths: List[str] = field(default_factory=list)
-    skipped: List[str] = field(
-        default_factory=list
-    )  # files already there with the same bytes: present, but not this task's to remove
+    # identical files that were already there: from an earlier attempt of this job (new) or from an earlier write (old)
+    skipped_new: List[str] = field(default_factory=list)
+    skipped_old: List[str] = field(default_factory=list)
     tile_type: Optional[str] = None
     minzoom: Optional[int] = None
     maxzoom: Optional[int] = None
@@ -159,6 +163,9 @@ class XyzGbxWriter(DataSourceWriter):
                 "write to an empty or new folder",
             )
         self.previous = None
+        self.job_start = (
+            time.time()
+        )  # tasks tell a file of an earlier attempt of this job from an older one
         self.leftover = False  # a provisional marker from a write that did not finish
         if self.append and os.path.isfile(marker):
             try:
@@ -246,7 +253,14 @@ class XyzGbxWriter(DataSourceWriter):
                 existed = os.path.exists(target)
                 if existed and kind != "mvt":
                     if _same_bytes(target, payload):
-                        msg.skipped.append(target)  # counted at commit, never removed
+                        # counted at commit, never removed
+                        if (
+                            os.path.getmtime(target)
+                            >= self.job_start - _CLOCK_SKEW_MARGIN_S
+                        ):
+                            msg.skipped_new.append(target)
+                        else:
+                            msg.skipped_old.append(target)
                         continue  # a retry or a rerun: the tile is already there
                     raise _refuse(
                         f"{target} already exists with different bytes",
@@ -291,12 +305,16 @@ class XyzGbxWriter(DataSourceWriter):
         msgs = [
             m
             for m in messages
-            if isinstance(m, XyzCommitMessage) and (m.paths or m.skipped)
+            if isinstance(m, XyzCommitMessage)
+            and (m.paths or m.skipped_new or m.skipped_old)
         ]
         kinds = {m.tile_type for m in msgs}
-        # A killed first write left a provisional marker, and an append that skipped a tile cannot tell a tile of
-        # this write from one the tree already counted: both read the folder (the earlier tiles and this write's).
-        rescan = bool(self.leftover or (self.previous and any(m.skipped for m in msgs)))
+        # Read the folder after a killed first write (its counts were never written), and for an append into a
+        # complete tree when a task found a file of an earlier attempt of this job (it is not in the earlier count).
+        # A file older than the job is in the earlier count already: an identical rerun needs no scan.
+        rescan = bool(
+            self.leftover or (self.previous and any(m.skipped_new for m in msgs))
+        )
         if rescan:
             tiles, minzoom, maxzoom, found = _scan(self.root)
             kinds |= found
@@ -315,8 +333,18 @@ class XyzGbxWriter(DataSourceWriter):
             zooms = [minzoom, maxzoom]
         else:
             zooms = [m.minzoom for m in msgs] + [m.maxzoom for m in msgs]
-            # distinct files, not rows; a skipped file is a tile of this write
-            tiles = len({p for m in msgs for p in (*m.paths, *m.skipped)})
+            # distinct files, not rows; of an append, a file older than the job is in the earlier count
+            tiles = len(
+                {
+                    p
+                    for m in msgs
+                    for p in (
+                        *m.paths,
+                        *m.skipped_new,
+                        *(() if self.previous else m.skipped_old),
+                    )
+                }
+            )
             if self.previous:
                 zooms += [self.previous["minzoom"], self.previous["maxzoom"]]
                 tiles += int(self.previous["tiles"])

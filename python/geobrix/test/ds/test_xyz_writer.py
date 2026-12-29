@@ -745,14 +745,91 @@ def test_a_retried_task_in_an_append_adds_to_the_earlier_tiles(spark, volume_dir
     assert (marker["tiles"], marker["minzoom"], marker["maxzoom"]) == (3, 1, 3)
 
 
-def test_a_rerun_append_of_the_same_tiles_does_not_double_count(spark, volume_dir):
-    """Tiles an earlier write made are skipped again; they count once."""
+def _age(root, seconds=3600):
+    """Make every tile file look like an earlier write's: older than any job started now."""
+    for d, _, names in os.walk(root):
+        for n in names:
+            if n.endswith(".png"):
+                old = os.path.getmtime(os.path.join(d, n)) - seconds
+                os.utime(os.path.join(d, n), (old, old))
+
+
+def test_an_identical_rerun_append_does_not_scan_and_keeps_the_union(
+    spark, volume_dir, monkeypatch
+):
+    """Files older than the job are in the earlier count: no folder scan, the count stays the union."""
+    from databricks.labs.gbx.ds import xyz
+    from databricks.labs.gbx.ds.xyz import XyzGbxWriter
+
+    register(spark)
+    _complete_tree(spark, volume_dir)  # one tile at z1
+    _age(volume_dir)
+    w = XyzGbxWriter(volume_dir, {}, overwrite=False)
+    rerun = w.write(iter([(1, 0, 0, bytearray(png_tile(1)))]))
+    fresh = w.write(iter([(2, 1, 1, bytearray(png_tile(2)))]))
+    assert (len(rerun.skipped_old), len(rerun.skipped_new)) == (1, 0)
+
+    def no_scan(root):
+        raise AssertionError("commit scanned the folder")
+
+    monkeypatch.setattr(xyz, "_scan", no_scan)
+    w.commit([rerun, fresh])
+    marker = _marker(volume_dir)
+    assert (marker["status"], marker["tiles"]) == ("complete", 2)
+    assert (marker["minzoom"], marker["maxzoom"]) == (1, 2)
+
+    w2 = XyzGbxWriter(volume_dir, {}, overwrite=False)  # nothing but a rerun
+    w2.commit([w2.write(iter([(1, 0, 0, bytearray(png_tile(1)))]))])
+    assert _marker(volume_dir)["tiles"] == 2
+
+
+def test_a_retried_task_file_is_new_and_the_append_scans(
+    spark, volume_dir, monkeypatch
+):
+    from databricks.labs.gbx.ds import xyz
     from databricks.labs.gbx.ds.xyz import XyzGbxWriter
 
     register(spark)
     _complete_tree(spark, volume_dir)
+    _age(volume_dir)
     w = XyzGbxWriter(volume_dir, {}, overwrite=False)
-    msg = w.write(iter([(1, 0, 0, bytearray(png_tile(1)))]))
+    _place(volume_dir, 3, 2, 2, png_tile(3))  # written after the job started
+    msg = w.write(iter([(3, 2, 2, bytearray(png_tile(3)))]))
+    assert (len(msg.skipped_new), len(msg.skipped_old)) == (1, 0)
+    scans = []
+    real = xyz._scan
+    monkeypatch.setattr(xyz, "_scan", lambda r: scans.append(r) or real(r))
     w.commit([msg])
+    assert len(scans) == 1
     marker = _marker(volume_dir)
-    assert (marker["status"], marker["tiles"]) == ("complete", 1)
+    assert (marker["tiles"], marker["minzoom"], marker["maxzoom"]) == (2, 1, 3)
+
+
+def test_an_aborted_append_after_a_skipped_task_restores_the_marker(spark, volume_dir):
+    from databricks.labs.gbx.ds.xyz import XyzGbxWriter
+
+    register(spark)
+    before = _complete_tree(spark, volume_dir)
+    w = XyzGbxWriter(volume_dir, {}, overwrite=False)
+    _place(volume_dir, 3, 2, 2, png_tile(3))
+    skipped = w.write(iter([(3, 2, 2, bytearray(png_tile(3)))]))
+    fresh = w.write(iter([(2, 1, 1, bytearray(png_tile(2)))]))
+    w.abort([skipped, fresh])
+    assert _marker(volume_dir) == before
+    assert not os.path.exists(f"{volume_dir}/2")  # its own file is removed
+    assert os.path.isfile(f"{volume_dir}/3/2/2.png")  # a skipped file is never removed
+
+
+def test_the_scan_path_refuses_mixed_tile_types(spark, volume_dir):
+    from databricks.labs.gbx.ds.xyz import XyzGbxWriter
+
+    register(spark)
+    before = _complete_tree(spark, volume_dir)
+    w = XyzGbxWriter(volume_dir, {}, overwrite=False)
+    _place(volume_dir, 3, 2, 2, png_tile(3))
+    os.makedirs(f"{volume_dir}/4/0")
+    open(f"{volume_dir}/4/0/0.pbf", "wb").write(mvt_tile())  # another type on disk
+    msg = w.write(iter([(3, 2, 2, bytearray(png_tile(3)))]))
+    with pytest.raises(ValueError, match="mixed tile types"):
+        w.commit([msg])
+    assert _marker(volume_dir) == before

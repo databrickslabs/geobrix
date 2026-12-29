@@ -116,7 +116,7 @@ gbx_tiles_write(df, table, *, mode="overwrite", time_col=None, tile_type=None, t
 | `table` | | The target table: one to three name parts, with backticks around a part that has a hyphen |
 | `mode` | `"overwrite"` | `overwrite` replaces the table. `append` adds tiles and refuses a key that exists. `merge` replaces matching tiles and adds the rest |
 | `time_col` | none | A column that is part of the tile key, such as a date |
-| `tile_type` | from the payloads | `mvt`, `png`, `jpeg`, `webp` or `avif` |
+| `tile_type` | from the payloads | `mvt`, `png`, `jpeg`, `webp`, `avif` or `geojson` |
 | `tile_compression` | from the payloads | `none`, `gzip`, `brotli` or `zstd` |
 | `metadata` | none | Extra TileJSON metadata: `name`, `description`, `attribution`, `vector_layers` and other string keys. With `tileset_col`, it is the metadata of each tileset in the frame, and the other tilesets keep theirs |
 | `tileset_col` | none | A column that is part of the tile key, one tileset per value |
@@ -237,7 +237,7 @@ gbx_tiles_to_folder(spark, table, path, *, time=None, tileset=None, **options) -
 | `time` | none | The value of the time column to export. Required when the table has one |
 | `tileset` | none | The value of the tileset column to export. Required when the table has one |
 | `mode` | `"append"` | `append` or `overwrite`. Both refuse a folder that holds other files |
-| `**options` | | [`xyz_gbx`](../writers/xyz-folder) options: `scheme` (`xyz` or `tms`), `tileCompression` (`none` or `gzip`, MVT only) and `catalog` (`none`, `tilejson` or `metadata`) |
+| `**options` | | [`xyz_gbx`](../writers/xyz-folder) options: `scheme` (`xyz` or `tms`), `tileCompression` (`none` or `gzip`, MVT and GeoJSON only) and `catalog` (`none`, `tilejson` or `metadata`) |
 
 Writes one slice of a tile table as a `{z}/{x}/{y}.{ext}` folder and returns the path. Any static file host or XYZ client can use the folder. The marker file `.gbx-xyz.json` is completed after the last tile. A rerun skips the raster tiles that are already there. A table of gzipped MVT tiles writes each tile gzipped once.
 

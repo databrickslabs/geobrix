@@ -2480,6 +2480,17 @@
       "since": "0.4.0"
     },
     "_package_vectorx": "--- vectorx ---",
+    "gbx_st_asgeojson_pyramid": {
+      "examples": "Examples:\n      > WITH feats AS ( SELECT unhex('010100000000000000000000000000000000000000') AS geom_wkb, named_struct('name', 'origin', 'id', 1L) AS attrs ) SELECT t.z, t.x, t.y, t.bytes FROM feats, LATERAL gbx_st_asgeojson_pyramid(geom_wkb, attrs, 0, 2) t;",
+      "usage_args": "geom, attrs, min_z, max_z, [buffer]",
+      "description": "Encode one feature as a GeoJSON FeatureCollection for every web-mercator tile it touches, across a range of zoom levels.",
+      "surfaces": [
+        "session",
+        "uc",
+        "python"
+      ],
+      "since": "0.6.2"
+    },
     "gbx_st_asmvt": {
       "examples": "Examples:\n      > SELECT z, x, y, gbx_st_asmvt(geom_wkb, attrs, 'layer', to_json(attrs)) AS mvt FROM mvt_features GROUP BY z, x, y;",
       "usage_args": "geom, attrs, layer_name, [attrs_json]",

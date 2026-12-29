@@ -56,7 +56,7 @@ def _lit(value: str) -> str:
 def _sniff(blob: bytes) -> Tuple[str, bool]:
     """(tile type name, gzip-wrapped) of one payload."""
     from databricks.labs.gbx.ds.tiles._header import sniff_tile_type
-    from databricks.labs.gbx.ds.tiles.merge import is_gzip
+    from databricks.labs.gbx.ds.tiles.merge import is_geojson, is_gzip
 
     gz = is_gzip(blob)
     raw = blob
@@ -65,6 +65,8 @@ def _sniff(blob: bytes) -> Tuple[str, bool]:
             raw = gzip.decompress(blob)
         except (OSError, EOFError):  # a corrupt gzip is not an image
             raw = b""
+    if is_geojson(raw):
+        return "geojson", gz
     return sniff_tile_type(raw).name.lower(), gz
 
 
@@ -108,7 +110,7 @@ def _detect(sample: List[bytes], opts: WriteOptions) -> Tuple[str, str]:
 
 #: Payload classes by magic prefix: the whole-frame check of the tile type and the gzip wrapping. ``mvt`` is whatever has
 #: no magic of its own (a protobuf), as in the sample sniff.
-_CLASSES = ("png", "jpeg", "webp", "avif", "gzip", "mvt")
+_CLASSES = ("png", "jpeg", "webp", "avif", "gzip", "geojson", "mvt")
 
 
 def _sample_class(sample: List[bytes]) -> str:
@@ -120,7 +122,7 @@ def _sample_class(sample: List[bytes]) -> str:
 def _class_column():
     """A Spark expression: the class of each tile payload by its first 20 bytes, with the rules of ``sniff_tile_type``
     (``ds/tiles/_header.py``): PNG signature; JPEG ``FF D8 FF``; ``RIFF`` at byte 0 and ``WEBP`` at byte 8; ``ftyp`` at
-    byte 4 and ``avif`` anywhere in bytes 8 to 20 (a compatible brand counts); else MVT. gzip (``1F 8B``) comes first,
+    byte 4 and ``avif`` anywhere in bytes 8 to 20 (a compatible brand counts); ``{`` (0x7B) is GeoJSON; else MVT. gzip (``1F 8B``) comes first,
     as ``_sniff`` unwraps it before it looks at the type."""
     from pyspark.sql import functions as F
 
@@ -134,6 +136,7 @@ def _class_column():
             "webp",
         )
         .when(head.rlike("^(..){4}66747970(..){0,8}61766966"), "avif")
+        .when(head.startswith("7B"), "geojson")
         .otherwise("mvt")
     )
 
@@ -342,25 +345,35 @@ def _check_frame(rows, keys: List[str]) -> Dict[str, Any]:
     return ext
 
 
-def _merge_group(pdf):
-    """applyInPandas body: the MVT payloads of one tile key merged into one row."""
-    from databricks.labs.gbx.ds.tiles.merge import merge_mvt_blobs
+def _merge_group_of(tile_type: str):
+    """The applyInPandas body that merges the payloads of one tile key (MVT or GeoJSON) into one row."""
 
-    blobs = sorted(bytes(b) for b in pdf["tile"])
-    out = pdf.iloc[:1].copy()
-    try:
-        merged = merge_mvt_blobs(blobs, strict=True)
-    except ValueError as exc:
-        r = out.iloc[0]
-        raise ValueError(
-            f"{_UNDECODABLE} z/x/y {r['z']}/{r['x']}/{r['y']}: {exc}"
-        ) from exc
-    out["tile"] = [merged]
-    return out
+    def _merge_group(pdf):
+        from databricks.labs.gbx.ds.tiles.merge import (
+            merge_geojson_blobs,
+            merge_mvt_blobs,
+        )
+
+        blobs = sorted(bytes(b) for b in pdf["tile"])
+        out = pdf.iloc[:1].copy()
+        try:
+            if tile_type == "geojson":
+                merged = merge_geojson_blobs(blobs)
+            else:
+                merged = merge_mvt_blobs(blobs, strict=True)
+        except ValueError as exc:
+            r = out.iloc[0]
+            raise ValueError(
+                f"{_UNDECODABLE} z/x/y {r['z']}/{r['x']}/{r['y']}: {exc}"
+            ) from exc
+        out["tile"] = [merged]
+        return out
+
+    return _merge_group
 
 
 def _dedupe(spark, frame, keys: List[str], tile_type: str, merged_stage: str):
-    """The frame with one row per key: refuses duplicate raster tiles, merges duplicate MVT tiles.
+    """The frame with one row per key: refuses duplicate raster tiles, merges duplicate MVT and GeoJSON tiles.
 
     The merged rows are written to ``merged_stage`` here, so an undecodable payload refuses the write BEFORE the target
     table is touched.
@@ -378,7 +391,7 @@ def _dedupe(spark, frame, keys: List[str], tile_type: str, merged_stage: str):
         )
         .filter("n > 1")
     )
-    if tile_type != "mvt":
+    if tile_type not in ("mvt", "geojson"):
         n = dups.count()
         ex = dups.first()
         raise _refuse(
@@ -391,7 +404,7 @@ def _dedupe(spark, frame, keys: List[str], tile_type: str, merged_stage: str):
     merged = (
         frame.join(dupkeys, keys, "left_semi")
         .groupBy(*kc)
-        .applyInPandas(_merge_group, frame.schema)
+        .applyInPandas(_merge_group_of(tile_type), frame.schema)
     )
     merged.writeTo(merged_stage).using("delta").create()
     return singles.unionByName(spark.table(merged_stage))

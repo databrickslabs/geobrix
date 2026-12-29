@@ -29,7 +29,7 @@ from databricks.labs.gbx.tiles.errors import TileTableError
 
 PROP = "gbx.tiles."
 VERSION = "1"
-TILE_TYPES = ("mvt", "png", "jpeg", "webp", "avif")
+TILE_TYPES = ("mvt", "png", "jpeg", "webp", "avif", "geojson")
 COMPRESSIONS = ("none", "gzip", "brotli", "zstd")
 PAYLOAD_NAMES = ("tile", "bytes", "data", "payload")
 #: Terrain encodings of a PNG / WebP tile table, and the client value of each in TileJSON. A local copy of

@@ -39,9 +39,10 @@ STAY_PICKLED = {
 # Row UDTFs over tiles that stay pickled: TABLE(...) PARTITION BY table functions, whose Serverless failure (an
 # IndexError once a task holds two rows) every UDTF form shares; their form stays as it is. A table function that
 # takes a geometry (not a tile) stays pickled too: its manifest row carries no `arrow`. The MVT pyramid is one: Spark's
-# Arrow UDTF loses which pass of the hour a clock goes back a TIMESTAMP in its attrs is.
+# Arrow UDTF loses which pass of the hour a clock goes back a TIMESTAMP in its attrs is. So is the GeoJSON pyramid.
 STAY_PICKLED_UDTF = {
     (pvx, "_AsMvtPyramidUDTF"),
+    (pvx, "_AsGeojsonPyramidUDTF"),
     (prx, "_RstMergeTvf"),
     (prx, "_RstBngRasterizeTvf"),
     (pvx, "_SubdivideUDTF"),

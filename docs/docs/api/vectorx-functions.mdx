@@ -27,7 +27,7 @@ VectorX augments the product's native `ST_*` functions with vector-tile encoding
 
 As of v0.5.0 it covers:
 
-- **Vector tile encoding** — `gbx_st_asmvt` aggregator and `gbx_st_asmvt_pyramid` generator for publishing Mapbox Vector Tile (MVT) layers
+- **Vector tile encoding** — `gbx_st_asmvt` aggregator and `gbx_st_asmvt_pyramid` generator for publishing Mapbox Vector Tile (MVT) layers, and `gbx_st_asgeojson_pyramid` for GeoJSON tiles
 - **TIN surface modeling** — `gbx_st_triangulate`, `gbx_st_interpolateelevationbbox` and `gbx_st_interpolateelevationgeom` for Delaunay triangulation and grid elevation interpolation from Z-valued points, with a `constrained` or `conforming` mode
 - **CRS strings** — `gbx_st_crs`, `gbx_st_setcrs` and `gbx_st_transformcrs` for reading, stamping and reprojecting a geometry's CRS by **CRS string** (ESRI codes, WKT, PROJ4 — not just an EPSG integer)
 - **Geometry validity** — `gbx_st_makevalid` and `gbx_st_explainvalidity` for repairing and diagnosing OGC-invalid geometries
@@ -56,6 +56,7 @@ Every function runs on every compute through its Python level. On a dedicated cl
 |---|---|---|
 | `st_asmvt` | Python | |
 | `st_asmvt_pyramid` | Python | |
+| `st_asgeojson_pyramid` | Python | |
 | `st_triangulate` | Python, JVM | JVM level by default on a dedicated cluster; both modes run on every level |
 | `st_interpolateelevationbbox` | Python, JVM | JVM level by default on a dedicated cluster; both modes run on every level |
 | `st_interpolateelevationgeom` | Python | Both modes run on every level |
@@ -157,7 +158,7 @@ In the default mode, `gbx_st_setcrs` and `gbx_st_transformcrs` return `BINARY` (
 
 ### Generators are table functions
 
-`gbx_st_asmvt_pyramid`, `gbx_st_triangulate`, `gbx_st_interpolateelevationbbox` and `gbx_st_interpolateelevationgeom` return many rows per input. Call them in the `FROM` clause with `LATERAL`, at every implementation level:
+`gbx_st_asmvt_pyramid`, `gbx_st_asgeojson_pyramid`, `gbx_st_triangulate`, `gbx_st_interpolateelevationbbox` and `gbx_st_interpolateelevationgeom` return many rows per input. Call them in the `FROM` clause with `LATERAL`, at every implementation level:
 
 ```python
 spark.sql("SELECT t.* FROM <view>, LATERAL gbx_<fn>(...) t")
@@ -371,6 +372,58 @@ For larger pyramids that exceed the Spark cell limit, use the [PMTiles Writer](.
   sql={vectorxSqlCode}               sqlSource="docs/tests/python/api/vectorx_functions_sql.py"
   python={vectorxLightCode}     pythonSource="docs/tests/python/api/vectorx_functions_python_light.py"
   testFile="docs/tests/python/api/test_vectorx_functions_python_light.py"
+/>
+
+### st_asgeojson_pyramid
+
+{/* BEGIN GENERATED gbx_st_asgeojson_pyramid: edit manifest/functions.json, then run gbx:manifest:gen */}
+Since GeoBrix 0.6.2.
+
+<Surfaces session uc python />
+
+| Surface | Call | Returns |
+|---|---|---|
+| SQL (session) | `gbx_st_asgeojson_pyramid(geom, attrs, min_z, max_z, [buffer])` | rows |
+| SQL (Unity Catalog) | `<catalog>.<schema>.gbx_st_asgeojson_pyramid(geom, attrs, min_z, max_z, [buffer])` | rows |
+| Python | `vectorx.functions.st_asgeojson_pyramid(df, geom, attrs, min_z, max_z, buffer=None)` | DataFrame |
+
+Rows: `z` `INT`, `x` `INT`, `y` `INT`, `bytes` `BINARY`.
+
+| Parameter | SQL type | UC type | Default | Description |
+|---|---|---|---|---|
+| `geom` | `BINARY` or `STRING` | `GEOMETRY` |  | The feature geometry in EPSG:4326: WKB, EWKB, WKT or EWKT. |
+| `attrs` | `STRUCT` | `STRING` |  | The feature's attributes, as a struct; each field becomes a GeoJSON property (DATE and TIMESTAMP as epoch milliseconds). On Unity Catalog it is a JSON object text, for example `to_json(struct(name, id))`. A time inside the JSON stays as written, so pass `unix_millis(t)` for epoch milliseconds. |
+| `min_z` | `INT` | `INT` |  | The first zoom level, from 0. |
+| `max_z` | `INT` | `INT` |  | The last zoom level, at least `min_z` and at most 20. |
+| `buffer` | `INT` | `INT` | `4` | Pixels of a 256-pixel tile each tile keeps beyond its edge, so features crossing a seam join up. |
+{/* END GENERATED gbx_st_asgeojson_pyramid */}
+
+<Impl udtf/>
+
+Encodes one feature as a GeoJSON tile for every web-mercator tile it touches, across a range of zoom levels. It is the GeoJSON twin of `gbx_st_asmvt_pyramid`. Host the tiles as a static `{z}/{x}/{y}.geojson` tree on object storage or a CDN. No tile server is needed, and every web map library reads GeoJSON.
+
+- The input geometry must be in **EPSG:4326** longitude and latitude. `max_z` is at most 20, and a pyramid is capped at 1,000,000 tiles.
+- Each tile is an [RFC 7946](https://www.rfc-editor.org/rfc/rfc7946) `FeatureCollection` of one feature, in longitude and latitude.
+- Each tile keeps `buffer` pixels of a 256-pixel tile beyond its edge, so features that cross a seam join up. The default is 4.
+- Lines and polygons are simplified by half a pixel at the tile's zoom. Coordinates are rounded to the pixel of that zoom. Polygons run counter-clockwise.
+- DATE and TIMESTAMP properties are written as epoch-millisecond numbers. A TIMESTAMP is exact in any session or worker time zone, and both passes of the hour a clock goes back keep their own instant.
+- On Unity Catalog, `attrs` is a JSON object text. A time inside the JSON stays as the JSON holds it, so pass `unix_millis(t)`.
+- A NULL or empty geometry gives no rows.
+
+A tile that holds several features comes back as several rows. A tile table merges the rows of one `(z, x, y)` into one `FeatureCollection`.
+
+GeoJSON tiles are several times larger than MVT tiles. Write them with `gbx_tiles_to_folder` or the `xyz_gbx` writer, with `tileCompression` set to `gzip` to shrink them. PMTiles has no GeoJSON tile type, so `gbx_tiles_to_pmtiles` and `pmtiles_gbx` refuse GeoJSON tiles. Encode MVT with `gbx_st_asmvt_pyramid` for PMTiles.
+
+```sql
+FROM features, LATERAL gbx_st_asgeojson_pyramid(geom_wkb, attrs, 0, 12) t
+-- Output columns: t.z, t.x, t.y, t.bytes
+```
+
+<FunctionExamples
+  name="st_asgeojson_pyramid"
+  sql={vectorxSqlCode}               sqlSource="docs/tests/python/api/vectorx_functions_sql.py"
+  python={vectorxLightCode}     pythonSource="docs/tests/python/api/vectorx_functions_python_light.py"
+  testFile="docs/tests/python/api/test_vectorx_functions_sql.py"
 />
 
 ---

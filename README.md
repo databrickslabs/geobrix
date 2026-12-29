@@ -15,10 +15,10 @@
   python/geobrix/src/databricks/labs/gbx/vizx/__init__.py __all__, and is excluded from the total.
 -->
 <!-- BEGIN GENERATED counts -->
-![Functions](https://img.shields.io/badge/functions-268-2e7d32)
+![Functions](https://img.shields.io/badge/functions-269-2e7d32)
 ![RasterX](https://img.shields.io/badge/RasterX-173-1565c0)
 ![GridX](https://img.shields.io/badge/GridX-66-1565c0)
-![VectorX](https://img.shields.io/badge/VectorX-25-1565c0)
+![VectorX](https://img.shields.io/badge/VectorX-26-1565c0)
 ![PMTiles](https://img.shields.io/badge/PMTiles-1-1565c0)
 ![Tiles](https://img.shields.io/badge/Tiles-2-1565c0)
 ![General](https://img.shields.io/badge/General-1-1565c0)

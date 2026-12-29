@@ -10,7 +10,7 @@ from the folder. A failed task removes its own files; an aborted job removes the
 an aborted append puts the complete marker back). On commit, every catalog file in the folder is refreshed.
 
 Options: ``scheme`` (``xyz``, the default, or ``tms``: the y of the file name is flipped), ``tileCompression``
-(``none``, the default, or ``gzip``; MVT only, and a payload that is gzip already is written as it is) and ``catalog``
+(``none``, the default, or ``gzip``; MVT and GeoJSON only, and a payload that is gzip already is written as it is) and ``catalog``
 (``none``, the default, ``tilejson`` or ``metadata``: a small document next to the tree). Save modes are ``append`` and
 ``overwrite``; Spark refuses a write with no mode (its default, ``errorifexists``, is not supported for a Python data
 source). Both modes refuse a non-empty folder the writer did not make (no marker), so a folder with other files in it is
@@ -43,7 +43,16 @@ CATALOG = {"tilejson": "tilejson.json", "metadata": "metadata.json"}
 # Clock skew between the driver, the executors and the Volume: a skipped file newer than the job start minus this
 # margin may have been written by an earlier attempt of this job.
 _CLOCK_SKEW_MARGIN_S = 300
-EXT = {"png": "png", "jpeg": "jpg", "webp": "webp", "mvt": "pbf", "avif": "avif"}
+EXT = {
+    "png": "png",
+    "jpeg": "jpg",
+    "webp": "webp",
+    "mvt": "pbf",
+    "avif": "avif",
+    "geojson": "geojson",
+}
+#: Vector tile types: rows of one tile are merged upstream, the tile may be gzipped, and a repeated file is overwritten.
+VECTOR_TYPES = ("mvt", "geojson")
 
 
 def _refuse(what: str, fix: str) -> ValueError:
@@ -111,7 +120,9 @@ def _same_bytes(path: str, payload: bytes) -> bool:
 
 
 def _tile_type(data: bytes) -> str:
-    """The tile type name of one payload (``png``, ``jpeg``, ``webp``, ``avif`` or ``mvt``); gzip is looked through."""
+    """The tile type name of one payload (``png``, ``jpeg``, ``webp``, ``avif``, ``mvt`` or ``geojson``); gzip is
+    looked through. A payload whose first byte that is not white space is ``{`` is GeoJSON.
+    """
     from databricks.labs.gbx.ds.tiles._header import sniff_tile_type
 
     head = data
@@ -120,6 +131,8 @@ def _tile_type(data: bytes) -> str:
             head = zlib.decompressobj(31).decompress(data, 32)
         except zlib.error:
             head = b""
+    if head.lstrip()[:1] == b"{":
+        return "geojson"
     return sniff_tile_type(head).name.lower()
 
 
@@ -143,10 +156,10 @@ def _file_row(scheme: str, z: int, y: int) -> int:
 
 
 def _payload(data: bytes, kind: str, gzip_on: bool) -> bytes:
-    """The bytes written for a tile: an MVT payload gzipped when asked, unless it is gzip already."""
+    """The bytes written for a tile: an MVT or GeoJSON payload gzipped when asked, unless it is gzip already."""
     return (
         gzip.compress(data)
-        if gzip_on and kind == "mvt" and not _is_gzip(data)
+        if gzip_on and kind in VECTOR_TYPES and not _is_gzip(data)
         else data
     )
 
@@ -358,7 +371,7 @@ class XyzGbxWriter(DataSourceWriter):
                 msg.minzoom = z if msg.minzoom is None else min(msg.minzoom, z)
                 msg.maxzoom = z if msg.maxzoom is None else max(msg.maxzoom, z)
                 existed = os.path.exists(target)
-                if existed and kind != "mvt":
+                if existed and kind not in VECTOR_TYPES:
                     if _same_bytes(target, payload):
                         # counted at commit, never removed
                         if (
@@ -660,9 +673,8 @@ class XyzSeriesWriter(DataSourceWriter):
                             f"step {tok} is complete and {target} holds other bytes",
                             "write the series again with mode('overwrite'), or delete that step's folder first",
                         )
-                    if kind not in (
-                        "mvt",
-                        "geojson",
+                    if (
+                        kind not in VECTOR_TYPES
                     ):  # vector rows of one tile are merged upstream; the last wins
                         raise _refuse(
                             f"the tile {z}/{x}/{y} is repeated at {T.iso(v)} (or left by a stopped write)",
@@ -753,7 +765,7 @@ class XyzSeriesWriter(DataSourceWriter):
                         T.from_iso(rec["value"]),
                         self.s.time_format,
                     )
-                if rec["tile_type"] not in ("mvt", "geojson"):
+                if rec["tile_type"] not in VECTOR_TYPES:
                     both = into["made"] & set(rec["paths"])
                     if both:
                         raise _refuse(
@@ -777,9 +789,10 @@ class XyzSeriesWriter(DataSourceWriter):
             merged = self._merge(messages)
             types = {r["tile_type"] for r in merged.values()}
             ext = EXT.get(next(iter(types)), next(iter(types))) if types else None
-            if types - set(EXT) - {"geojson"}:
+            if types - set(EXT):
                 raise _refuse(
-                    "an unknown tile type", "write png, jpeg, webp, avif or mvt tiles"
+                    "an unknown tile type",
+                    "write png, jpeg, webp, avif, mvt or geojson tiles",
                 )
             if len(types) > 1:
                 raise _refuse(

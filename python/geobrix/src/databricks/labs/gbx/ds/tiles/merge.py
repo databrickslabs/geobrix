@@ -9,6 +9,7 @@ re-encode. Raster payloads cannot be combined; the first one is kept.
 from __future__ import annotations
 
 import gzip
+import json
 from typing import List
 
 _GZIP_MAGIC = b"\x1f\x8b"
@@ -28,6 +29,40 @@ def is_mvt(blob: bytes) -> bool:
     except (OSError, EOFError):  # a corrupt gzip is not an image: the merge names it
         return True
     return sniff_tile_type(raw).name == "MVT"
+
+
+def is_geojson(blob: bytes) -> bool:
+    """A GeoJSON payload: the first byte that is not white space is ``{`` (0x7B), which never starts an MVT tile."""
+    return blob.lstrip()[:1] == b"{"
+
+
+_GJ_HEAD = b'{"type":"FeatureCollection","features":['
+
+
+def merge_geojson_blobs(blobs) -> bytes:
+    """The features of several FeatureCollections of one tile, in order, as one FeatureCollection.
+
+    A payload that GeoJSON tiles of this package wrote is joined as text. Any other FeatureCollection is parsed.
+    Gzip-wrapped payloads are inflated for the merge, and the result is gzipped again when the first payload was.
+    """
+    blobs = [bytes(b) for b in blobs]
+    gzipped = bool(blobs) and is_gzip(blobs[0])
+    inner = []
+    for b in blobs:
+        if is_gzip(b):
+            b = gzip.decompress(b)
+        if b.startswith(_GJ_HEAD) and b.endswith(b"]}"):
+            body = b[len(_GJ_HEAD) : -2]
+            if body:
+                inner.append(body)
+        else:
+            feats = json.loads(b).get("features", [])
+            inner.extend(
+                json.dumps(f, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+                for f in feats
+            )
+    merged = _GJ_HEAD + b",".join(inner) + b"]}"
+    return gzip.compress(merged) if gzipped else merged
 
 
 def merge_mvt_blobs(

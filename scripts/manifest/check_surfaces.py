@@ -657,6 +657,7 @@ _BYTES_REASONS = {
         "gbx_rst_xyzpyramid"
     ),
     "vector-tile (MVT) bytes": "gbx_st_asmvt gbx_st_asmvt_array gbx_st_asmvt_pyramid",
+    "GeoJSON text, not a geometry encoding": "gbx_st_asgeojson_pyramid",
 }
 NOT_GEOMETRY_RESULT = {
     name: reason for reason, names in _BYTES_REASONS.items() for name in names.split()

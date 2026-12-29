@@ -17,6 +17,16 @@ TILE_SCHEMA = StructType(
     ]
 )
 
+# The GeoJSON pyramid's row: the same tile key, the payload named ``bytes``.
+GEOJSON_TILE_SCHEMA = StructType(
+    [
+        StructField("z", IntegerType(), False),
+        StructField("x", IntegerType(), False),
+        StructField("y", IntegerType(), False),
+        StructField("bytes", BinaryType(), True),
+    ]
+)
+
 # TIN triangulate output: one 2D-WKB triangle (Polygon) per row.
 TRIANGLE_SCHEMA = StructType([StructField("triangle", BinaryType(), False)])
 

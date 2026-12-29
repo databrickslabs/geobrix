@@ -110,6 +110,39 @@ def _to_tile_local(geom, z: int, x: int, y: int, extent: int):
     return transform(_tx, geom)
 
 
+def check_zooms(min_z: int, max_z: int) -> None:
+    """Refuse a zoom range a pyramid cannot take (shared by the MVT and GeoJSON pyramids)."""
+    if min_z < 0:
+        raise ValueError(f"min_z must be >= 0; got {min_z}")
+    if max_z < min_z:
+        raise ValueError(f"max_z ({max_z}) must be >= min_z ({min_z})")
+    if max_z > MAX_ZOOM:
+        raise ValueError(f"max_z {max_z} exceeds MAX_ZOOM {MAX_ZOOM}")
+
+
+def tile_spans(shp, min_z: int, max_z: int) -> Dict[int, Tuple[range, range]]:
+    """The ``(x range, y range)`` of the tiles a feature's bounds touch at each zoom of ``[min_z, max_z]``.
+
+    Counts the tiles first and raises when the pyramid would pass ``MAX_TILES``, before anything is emitted.
+    """
+    minx, miny, maxx, maxy = shp.bounds
+    total = 0
+    spans: Dict[int, Tuple[range, range]] = {}
+    for z in range(min_z, max_z + 1):
+        # Tile y increases southward, so SW corner has higher y than NE corner.
+        x_sw, y_sw = _lonlat_to_tile(minx, miny, z)
+        x_ne, y_ne = _lonlat_to_tile(maxx, maxy, z)
+        xr = range(min(x_sw, x_ne), max(x_sw, x_ne) + 1)
+        yr = range(min(y_ne, y_sw), max(y_ne, y_sw) + 1)
+        spans[z] = (xr, yr)
+        total += len(xr) * len(yr)
+        if total > MAX_TILES:
+            raise ValueError(
+                f"pyramid would emit > {MAX_TILES} tiles; narrow the zoom range"
+            )
+    return spans
+
+
 def pyramid_tiles(
     geom: Any,
     attrs: Any,
@@ -137,12 +170,7 @@ def pyramid_tiles(
             seam-straddling features aren't hard-clipped at tile edges (default 64). Set 0
             to disable (exact-tile clip).
     """
-    if min_z < 0:
-        raise ValueError(f"min_z must be >= 0; got {min_z}")
-    if max_z < min_z:
-        raise ValueError(f"max_z ({max_z}) must be >= min_z ({min_z})")
-    if max_z > MAX_ZOOM:
-        raise ValueError(f"max_z {max_z} exceeds MAX_ZOOM {MAX_ZOOM}")
+    check_zooms(min_z, max_z)
     if isinstance(geom, BaseGeometry):
         shp = geom
     else:
@@ -150,22 +178,7 @@ def pyramid_tiles(
     if shp is None or shp.is_empty:
         return
     props = to_native_props(attrs)
-    minx, miny, maxx, maxy = shp.bounds
-    # Pre-count tiles to enforce the cap before emitting anything.
-    total = 0
-    spans: Dict[int, Tuple[range, range]] = {}
-    for z in range(min_z, max_z + 1):
-        # Tile y increases southward, so SW corner has higher y than NE corner.
-        x_sw, y_sw = _lonlat_to_tile(minx, miny, z)
-        x_ne, y_ne = _lonlat_to_tile(maxx, maxy, z)
-        xr = range(min(x_sw, x_ne), max(x_sw, x_ne) + 1)
-        yr = range(min(y_ne, y_sw), max(y_ne, y_sw) + 1)
-        spans[z] = (xr, yr)
-        total += len(xr) * len(yr)
-        if total > MAX_TILES:
-            raise ValueError(
-                f"pyramid would emit > {MAX_TILES} tiles; narrow the zoom range"
-            )
+    spans = tile_spans(shp, min_z, max_z)
     # RUST-REVISIT: this per-feature, per-tile loop is the Python/GEOS boundary of the pyramid. Measured (Strata vector tiles, z12,
     # per tile feature): GEOS clip about a third, `_to_tile_local` about a quarter to a half, `encode_layer` the rest. See the MVT encode
     # row in section 7 of the Rust register. Batch the three stages for a feature before any Rust.

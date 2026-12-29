@@ -4,6 +4,7 @@ separate overview.pmtiles + a STAC manifest; shardZoom=0 = single archive."""
 
 from __future__ import annotations
 
+import gzip
 import json
 import os
 import shutil
@@ -29,6 +30,7 @@ from databricks.labs.gbx.ds.tiles.catalog import (
     TileJSONCatalog,
 )
 from databricks.labs.gbx.ds.tiles.grid import SlippyGrid
+from databricks.labs.gbx.ds.tiles.merge import is_geojson, is_gzip
 from databricks.labs.gbx.ds.vector import _resolve_single_file_output
 
 if TYPE_CHECKING:
@@ -103,6 +105,22 @@ def _tile_options(opts: Dict[str, str]):
             )
         ],
     )
+
+
+def _refuse_geojson(sample: bytes) -> None:
+    """PMTiles has no GeoJSON tile type: a GeoJSON payload (gzip looked through) is refused with a Fix."""
+    try:
+        raw = gzip.decompress(sample) if is_gzip(sample) else sample
+    except (
+        OSError,
+        EOFError,
+    ):  # a corrupt gzip is not GeoJSON: the archive step names it
+        return
+    if is_geojson(raw):
+        raise ValueError(
+            "pmtiles_gbx: PMTiles has no GeoJSON tile type, and these tiles are GeoJSON. "
+            "Fix: encode MVT for PMTiles (gbx_st_asmvt_pyramid), or write the GeoJSON tiles as a folder (xyz_gbx)"
+        )
 
 
 @dataclass
@@ -273,6 +291,7 @@ class PMTilesGbxWriter(DataSourceWriter):
             _scratch.remove_scratch_dir(self.scratch_dir)
 
     def _tile_type(self, sample: bytes) -> TileType:
+        _refuse_geojson(sample)
         return self.tile_type_override or sniff_tile_type(sample)
 
     def _assemble_single(self, entries: List[_shard.Entry]) -> None:
@@ -476,6 +495,7 @@ class PMTilesSeriesWriter(DataSourceWriter):
             kinds = {}
             for k, entries in by_step.items():
                 sample = next(iter(_shard.stream_sorted(entries[:1])))[1]
+                _refuse_geojson(sample)
                 kinds[k] = self.tile_type_override or sniff_tile_type(sample)
                 if kinds[k] != TileType.MVT:
                     ids = sorted(e.tileid for e in entries)

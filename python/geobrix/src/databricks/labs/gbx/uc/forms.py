@@ -112,20 +112,10 @@ def _extent(fn: str, extent) -> int:
     return whole
 
 
-def st_asmvt_pyramid_cells(geom, attrs, min_z, max_z, layer_name, extent):
-    """gbx__st_asmvt_pyramid_cells: the ``(z, x, y, mvt_bytes)`` of every tile one EPSG:4326 feature touches, as an
-    array. ``gbx_st_asmvt_pyramid`` is the table function over it (``inline`` of the array).
-    """
+def _pyramid_feature(fn: str, geom):
+    """The EPSG:4326 feature of a pyramid call as a geometry with its SRID cleared; None for one that cannot be read."""
     import shapely
 
-    from databricks.labs.gbx.pyvx import _mvt
-
-    fn = "gbx_st_asmvt_pyramid"
-    if geom is None or min_z is None or max_z is None:
-        return None
-    props = _attrs(fn, attrs)
-    layer = "layer" if layer_name is None else str(layer_name)
-    ext = _mvt.DEFAULT_EXTENT if extent is None else int(extent)
     try:
         g = shapely.from_wkb(_geom_bytes(geom))
     except (MemoryError, RecursionError, ImportError):
@@ -138,19 +128,58 @@ def st_asmvt_pyramid_cells(geom, attrs, min_z, max_z, layer_name, extent):
             fn,
             f"the pyramid needs geometry in SRID {WGS84_SRID}; got SRID {srid} (st_transform(geom, {WGS84_SRID}) first)",
         )
+    return shapely.set_srid(g, 0)
+
+
+def _pyramid_array(fn: str, tiles, column: str) -> List[dict]:
+    """The tiles of a pyramid as ``{"z", "x", "y", column}`` dicts, stopped at the cap: the generator yields one tile at
+    a time, so a wide feature never fills the worker."""
     out: List[dict] = []
     size = 0
-    # the generator yields one tile at a time: stop at the cap, so a wide feature never fills the worker
-    for z, x, y, blob in _mvt.pyramid_tiles(
-        shapely.set_srid(g, 0), props, int(min_z), int(max_z), layer, ext
-    ):
+    for z, x, y, blob in tiles:
         size += len(blob) + _TILE_OVERHEAD
         if size > DECODED_CAP:
-            raise _too_big(
-                fn, "the pyramid of this feature", size, "gbx_st_asmvt_pyramid"
-            )
-        out.append({"z": z, "x": x, "y": y, "mvt_bytes": blob})
+            raise _too_big(fn, "the pyramid of this feature", size, fn)
+        out.append({"z": z, "x": x, "y": y, column: blob})
     return out
+
+
+def st_asmvt_pyramid_cells(geom, attrs, min_z, max_z, layer_name, extent):
+    """gbx__st_asmvt_pyramid_cells: the ``(z, x, y, mvt_bytes)`` of every tile one EPSG:4326 feature touches, as an
+    array. ``gbx_st_asmvt_pyramid`` is the table function over it (``inline`` of the array).
+    """
+    from databricks.labs.gbx.pyvx import _mvt
+
+    fn = "gbx_st_asmvt_pyramid"
+    if geom is None or min_z is None or max_z is None:
+        return None
+    props = _attrs(fn, attrs)
+    layer = "layer" if layer_name is None else str(layer_name)
+    ext = _mvt.DEFAULT_EXTENT if extent is None else int(extent)
+    g = _pyramid_feature(fn, geom)
+    if g is None:
+        return None
+    tiles = _mvt.pyramid_tiles(g, props, int(min_z), int(max_z), layer, ext)
+    return _pyramid_array(fn, tiles, "mvt_bytes")
+
+
+def st_asgeojson_pyramid_cells(geom, attrs, min_z, max_z, buffer):
+    """gbx__st_asgeojson_pyramid_cells: the ``(z, x, y, bytes)`` of every tile one EPSG:4326 feature touches, as GeoJSON
+    FeatureCollections in an array. ``gbx_st_asgeojson_pyramid`` is the table function over it. A time inside the JSON
+    attributes stays as the JSON holds it (pass ``unix_millis(t)`` for epoch milliseconds).
+    """
+    from databricks.labs.gbx.pyvx import _geojson
+
+    fn = "gbx_st_asgeojson_pyramid"
+    if geom is None or min_z is None or max_z is None:
+        return None
+    props = _attrs(fn, attrs)
+    buf = _geojson.DEFAULT_BUFFER if buffer is None else int(buffer)
+    g = _pyramid_feature(fn, geom)
+    if g is None:
+        return None
+    tiles = _geojson.pyramid_tiles(g, props, int(min_z), int(max_z), buf)
+    return _pyramid_array(fn, tiles, "bytes")
 
 
 # --- the H3 cell rasterizer: the array twin of the aggregate ---------------------------------------------------------

@@ -12,7 +12,7 @@ import xyzEx from '!!raw-loader!../../tests/python/writers/xyz_gbx_examples.py';
 
 _Since:_ `gbx_tiles_write` **v0.6.1**
 
-A tile table is a Delta table with one row per map tile, keyed by the tile's [PMTiles](https://docs.protomaps.com/pmtiles/) id. Raster tiles (PNG, JPEG, WebP) and vector tiles (MVT) both fit. So do [terrain tiles](./terrain-tiles), which carry heights.
+A tile table is a Delta table with one row per map tile, keyed by the tile's [PMTiles](https://docs.protomaps.com/pmtiles/) id. Raster tiles (PNG, JPEG, WebP) and vector tiles (MVT or GeoJSON) both fit. PMTiles has no GeoJSON type, so an export of a GeoJSON table to PMTiles is refused. Write it as an XYZ folder. So do [terrain tiles](./terrain-tiles), which carry heights.
 
 Use a tile table to serve tiles from a governed table. It also refreshes a tileset in small steps and holds many tilesets or dates in one place. Export it to a PMTiles archive for clients that read a file.
 
@@ -52,7 +52,7 @@ Each write sets table properties that describe the tiles. A server reads them to
 | Property | Value |
 |---|---|
 | `gbx.tiles.version` | The table format version, `1` |
-| `gbx.tiles.tile_type` | `mvt`, `png`, `jpeg`, `webp` or `avif` |
+| `gbx.tiles.tile_type` | `mvt`, `png`, `jpeg`, `webp`, `avif` or `geojson` |
 | `gbx.tiles.tile_compression` | `none`, `gzip`, `brotli` or `zstd`. A server sets `Content-Encoding` from it |
 | `gbx.tiles.minzoom`, `gbx.tiles.maxzoom` | The zoom range. Every write recomputes it |
 | `gbx.tiles.bounds` | `[west, south, east, north]` in degrees. It frames every tile that no finer tile covers, or is the `bounds=` you passed. Every write recomputes it, and keeps a `bounds=` the table was given |

@@ -278,6 +278,11 @@ def to_pmtiles(
 
     _check_table_name(table)
     info = C.read_properties(table_properties(spark, table), tileset)
+    if info["tile_type"] == "geojson":
+        raise _refuse(
+            "PMTiles has no GeoJSON tile type, and this table holds GeoJSON tiles",
+            "encode MVT for PMTiles (gbx_st_asmvt_pyramid), or write the GeoJSON tiles as a folder (gbx_tiles_to_folder)",
+        )
     conds, sel = _slice_filter(spark, table, info, time, tileset)
     if sel is not None and sel.series:
         frame, opts, mode = _series_frame(

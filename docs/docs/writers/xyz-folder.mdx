@@ -76,12 +76,12 @@ The listing is schematic: it names a few of the files, and the dots stand for th
 | Option | Default | Description |
 |---|---|---|
 | `scheme` | `xyz` | `xyz` counts rows from the north. `tms` counts rows from the south: the row in each file name is `2^z - 1 - y`. |
-| `tileCompression` | `none` | `gzip` compresses MVT tiles. A tile that is already gzipped is written as it is. Raster tiles are never compressed. |
+| `tileCompression` | `none` | `gzip` compresses MVT and GeoJSON tiles. A tile that is already gzipped is written as it is. Raster tiles are never compressed. |
 | `catalog` | `none` | `tilejson` writes `tilejson.json` next to the tiles. `metadata` writes the same document as `metadata.json`. |
 
 The catalog is a small TileJSON document. It holds the scheme, the zoom range and a `{z}/{x}/{y}.{ext}` template. Put your own host in front of that template. Each write refreshes every catalog file in the folder, so a later `append` keeps the zoom range right.
 
-Serve gzipped `.pbf` files with the `Content-Encoding: gzip` header. This example writes MVT tiles gzipped:
+GeoJSON tiles (from [`gbx_st_asgeojson_pyramid`](../api/vectorx-functions#st_asgeojson_pyramid)) are written as `.geojson` files. Serve gzipped `.pbf` and `.geojson` files with the `Content-Encoding: gzip` header. This example writes MVT tiles gzipped:
 
 <CodeFromTest code={xyzEx} language="python" functionName="mvt_folder"
   source="docs/tests/python/writers/xyz_gbx_examples.py"

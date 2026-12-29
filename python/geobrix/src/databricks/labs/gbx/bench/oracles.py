@@ -64,6 +64,8 @@ class Case:
     # exactly (the conforming mode's extra points included). elev_points: `expect` is the (x, y, z) of each
     # `elevation_point` row (a dict may add "srid"), each to 1e-12 relative. mvt_tiles: `expect` is {"tiles": [(z, x, y)], "layer": name,
     # "props": {..}}; every row's `mvt_bytes` decodes to that layer with one feature of those properties.
+    # geojson_tiles: `expect` is {"tiles": [(z, x, y)], "props": {..}, "coords": {z: [lon, lat]}}; every row's `bytes` is a
+    # one-feature FeatureCollection with exactly those properties and, for a point, those exact coordinates at its zoom.
     # parts_invariants: the `(part, geom)` rows of a subdivision. `expect` is a dict: "whole" (the WKT the parts must
     # rebuild, with no overlap), and each optional key "count" or "min_parts", "max_vertices" (every part holds at most
     # that many), "srid" (every part carries it; 0 for none, the default), "z" (True: every part has Z), "grid" (every part
@@ -6042,6 +6044,8 @@ def _check_vector_rows(case: Case, rows: list) -> Optional[str]:
             for g, w in zip(got, want)
         )
         return None if ok else f"{case.cid}: {len(got)} points {got}, want {want}"
+    if case.kind == "geojson_tiles":
+        return _check_geojson_rows(case, rows)
     import mapbox_vector_tile as mvt
 
     want = case.expect
@@ -6062,6 +6066,34 @@ def _check_vector_rows(case: Case, rows: list) -> Optional[str]:
     return None
 
 
+def _check_geojson_rows(case, rows):
+    """geojson_tiles: the tile keys, one FeatureCollection feature each, exact properties and point coordinates."""
+    import json
+
+    want = case.expect
+    got = sorted(
+        (int(_field(r, "z")), int(_field(r, "x")), int(_field(r, "y"))) for r in rows
+    )
+    if got != sorted(want["tiles"]):
+        return f"{case.cid}: tiles {got}, want {sorted(want['tiles'])}"
+    for r in rows:
+        where = f"{_field(r, 'z')}/{_field(r, 'x')}/{_field(r, 'y')}"
+        doc = json.loads(bytes(_field(r, "bytes")).decode("utf-8"))
+        feats = (
+            doc.get("features", []) if doc.get("type") == "FeatureCollection" else []
+        )
+        if len(feats) != 1:
+            return f"{case.cid}: tile {where} is not a FeatureCollection of one feature"
+        if feats[0]["properties"] != want["props"]:
+            return (
+                f"{case.cid}: properties {feats[0]['properties']}, want {want['props']}"
+            )
+        xy = want["coords"].get(int(_field(r, "z")))
+        if xy is not None and feats[0]["geometry"]["coordinates"] != xy:
+            return f"{case.cid}: tile {where} coordinates {feats[0]['geometry']['coordinates']}, want {xy}"
+    return None
+
+
 # generator kinds: (case, the rows with a `tile` column unwrapped, the case's arguments)
 _ROW_CHECKS = {
     "cell_rows": lambda case, rows, args: _check_cell_rows(case, rows),
@@ -6069,6 +6101,7 @@ _ROW_CHECKS = {
     "triangles_exact": lambda case, rows, args: _check_vector_rows(case, rows),
     "elev_points": lambda case, rows, args: _check_vector_rows(case, rows),
     "mvt_tiles": lambda case, rows, args: _check_vector_rows(case, rows),
+    "geojson_tiles": lambda case, rows, args: _check_vector_rows(case, rows),
     "parts_invariants": lambda case, rows, args: _check_parts(case, rows),
     "terrain_tiles": _check_terrain_tiles,
     "tile_rows": _oracle_check("check_tile_rows"),

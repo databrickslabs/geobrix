@@ -28,7 +28,7 @@ from pyspark.sql.udtf import AnalyzeResult
 from databricks.labs.gbx._transport import tile_udf as _session_udf
 from databricks.labs.gbx._transport import tile_udtf as _session_udtf
 
-from . import _legacy, _mvt, _tin
+from . import _geojson, _legacy, _mvt, _tin
 
 ColLike = Union[Column, str, bool, int, float, bytes]
 
@@ -176,7 +176,7 @@ def _mvt_tile_return():
 
 
 @dataclass
-class MvtAnalyzeResult(AnalyzeResult):
+class PyramidAnalyzeResult(AnalyzeResult):
     """The tile schema, plus the attrs fields that are TIMESTAMP (a naive wall clock in the worker's zone)."""
 
     timestamp_fields: Tuple[str, ...] = ()
@@ -209,7 +209,7 @@ class _AsMvtPyramidUDTF:
 
     @staticmethod
     def analyze(geom, attrs, min_z, max_z, layer_name=None, extent=None):
-        return MvtAnalyzeResult(
+        return PyramidAnalyzeResult(
             schema=_mvt_tile_return(),
             timestamp_fields=_timestamp_fields(attrs.dataType),
         )
@@ -230,6 +230,47 @@ class _AsMvtPyramidUDTF:
             geom, attrs, int(min_z), int(max_z), ln, ex
         ):
             yield (z, x, y, blob)
+
+
+# --- st_asgeojson_pyramid: Python UDTF ------------------------------------------------------
+# One (z, x, y, bytes) row per tile, the bytes a UTF-8 GeoJSON FeatureCollection. Time properties are read exactly as
+# the MVT pyramid reads them: the same analyze() result, the pickled transport only, the same ``_props`` helper.
+
+
+def _geojson_tile_return():
+    from ._serde import GEOJSON_TILE_SCHEMA
+
+    return GEOJSON_TILE_SCHEMA
+
+
+# the pickled row UDTF with no Arrow form, for the reason ``_AsMvtPyramidUDTF`` has none (the Arrow one loses which
+# pass of a repeated hour a TIMESTAMP was)
+@udtf(returnType=None, useArrow=False)
+class _AsGeojsonPyramidUDTF:
+    """One GeoJSON FeatureCollection row per tile of a feature. ``analyze`` reads the attrs field types, so a TIMESTAMP
+    is read as the wall clock of the worker's zone (``fold`` says which pass of a repeated hour) and a TIMESTAMP_NTZ as
+    UTC, under any session or worker time zone, and each becomes epoch milliseconds.
+    """
+
+    def __init__(self, analyze_result=None):
+        self._ts = frozenset(getattr(analyze_result, "timestamp_fields", ()))
+
+    @staticmethod
+    def analyze(geom, attrs, min_z, max_z, buffer=None):
+        return PyramidAnalyzeResult(
+            schema=_geojson_tile_return(),
+            timestamp_fields=_timestamp_fields(attrs.dataType),
+        )
+
+    def eval(self, geom, attrs, min_z: int, max_z: int, buffer=None):
+        if min_z is None or max_z is None:  # a NULL required argument: no rows
+            return
+        buf = _geojson.DEFAULT_BUFFER if buffer is None else int(buffer)
+        if self._ts:
+            from ._props import timestamps_as_instants
+
+            attrs = timestamps_as_instants(attrs, self._ts)
+        yield from _geojson.pyramid_tiles(geom, attrs, int(min_z), int(max_z), buf)
 
 
 # --- st_triangulate: Delaunay TIN UDTF ------------------------------------------------------

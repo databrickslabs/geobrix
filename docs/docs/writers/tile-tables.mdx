@@ -195,7 +195,7 @@ We timed two routes on Serverless, each as one job. One route renders every zoom
 
 The source was a 10 m scene in a cloud-optimized GeoTIFF on a Volume, with internal overviews. At 2,916 finest tiles, the route that builds was slower. At 46,010, it was about a tenth faster, in one run each. We did not compare a source that is slow to read.
 
-The build writes each level of more than 20,000 tiles in its own write. It writes the smaller levels below it together, in one write.
+A level built from more than 20,000 tiles gets its own write. From the first level built from 20,000 or fewer, every level shares one write. In the 46,010 run, zoom 15 had its own write, and zooms 14 to 8 shared one.
 
 Choose the build for these reasons:
 
@@ -237,12 +237,12 @@ The frame form builds every level in one pass, and keeps nothing until you write
 
 The frame form was the faster of the two at both sizes we timed on Serverless:
 
-| Finest tiles (7 levels built) | Frame: build and write all | Table: write the finest zoom, then build |
+| Finest tiles (7 levels built) | Frame: build, and write every zoom to Parquet | Table: write the finest zoom, then build |
 |---|---|---|
 | 10,000 | about 24 seconds | about 57 seconds |
 | 50,000 | about 84 seconds | about 145 seconds |
 
-The frame read its finest zoom from Parquet, and that read is in its time. The table time includes writing the finest zoom to the table. Choose the table form when you need its resume.
+The frame read its finest zoom from Parquet and wrote its result to Parquet, not to a table. Both are in its time. The table time includes writing the finest zoom to the table. Choose the table form when you need its resume.
 
 ### Overviews in SQL {#overviews-in-sql}
 

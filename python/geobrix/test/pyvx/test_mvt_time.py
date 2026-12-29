@@ -685,3 +685,17 @@ def test_an_offset_zone_pyspark_cannot_convert_fails_loudly_never_shifted(
     else:
         assert typed == {"t": T_MS, "n": T_MS}
         assert pyramid == {"t": T_MS, "n": T_MS}
+
+
+def test_light_st_asmvt_passes_the_json_itself(spark, session_zone):
+    """The grouped-aggregate form the benches and the registry call sends the same ``attrs_json`` as the Python API."""
+    from databricks.labs.gbx.pyvx import functions as pyvx
+
+    session_zone("America/New_York")
+    df = spark.sql(
+        f"SELECT X'{POINT_HEX}' AS geom, named_struct('t', TIMESTAMP'2026-03-08 07:00:00Z', "
+        "'n', TIMESTAMP_NTZ'2026-03-08 07:00:00') AS attrs"
+    )
+    row = df.agg(pyvx._light_st_asmvt("geom", "attrs", "layer").alias("b")).collect()[0]
+    props = mapbox_vector_tile.decode(bytes(row["b"]))["layer"]["features"][0]
+    assert props["properties"] == {"t": T_MS, "n": T_MS}

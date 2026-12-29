@@ -35,7 +35,9 @@ GeoBrix 0.6.2 builds the coarser zoom levels of a tile pyramid from the finest o
 
 - **[`gbx_st_asmvt`](../../api/vectorx-functions.mdx#st_asmvt) and [`gbx_st_asmvt_pyramid`](../../api/vectorx-functions.mdx#st_asmvt_pyramid) write DATE and TIMESTAMP properties as epoch milliseconds.**
   - A client can filter on a number; it cannot filter a range of text.
-  - JSON attribute forms keep what the JSON holds. Pass `unix_millis(t)`.
+  - Two forms take their attributes as JSON text: `gbx_st_asmvt_array` and the Unity Catalog pyramid.
+  - JSON has no time type, so these forms write a time as the JSON holds it. To get epoch milliseconds, pass `unix_millis(t)` for that field.
+  - This is separate from `gbx_st_asmvt`, which takes a struct and the `to_json(attrs)` argument below.
   - `gbx_st_asmvt` takes a new optional fourth argument, `attrs_json`: pass `to_json(attrs)`. It makes a TIMESTAMP exact in any session time zone. The Python API passes it for you.
   - Data in the hour a clock goes back is kept. With `to_json(attrs)`, both passes of that hour get their own epoch milliseconds, so you see the double data you expect. A TIMESTAMP_NTZ is read as UTC.
   - Without `to_json(attrs)`, GeoBrix sees only local clock times and reads them as Spark does: in the session time zone, with the earlier offset for a repeated hour, and a TIMESTAMP_NTZ too. In a UTC session that is exact.

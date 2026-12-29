@@ -429,10 +429,16 @@ def _light_st_asmvt(geom: ColLike, attrs: ColLike, layer_name: ColLike) -> Colum
     geom: per-row geometry (WKB, EWKB, WKT, or EWKT) in tile-local coordinates.
     attrs:    per-row attribute struct (native-typed in the output tile).
     layer_name: constant MVT layer name (plain str -> literal).
+
+    Sends ``to_json(attrs)`` as the UDF's fourth argument, as the Python API does, so a TIMESTAMP is exact.
     """
+    from databricks.labs.gbx._api import _attrs_json
+
     if isinstance(layer_name, str):
         layer_name = f.lit(layer_name)
-    return _asmvt_udf(_col(geom), _col(attrs), _col(layer_name), f.typeof(_col(attrs)))
+    return _asmvt_udf(
+        _col(geom), _col(attrs), _col(layer_name), _attrs_json(_col(attrs))
+    )
 
 
 def _light_st_coverageisvalid(geom: ColLike, gap_width: float = 0.0) -> Column:

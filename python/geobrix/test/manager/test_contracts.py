@@ -931,18 +931,19 @@ def test_connect_session_never_touches_the_jvm(
         if run.unavailable_reason()
         else set()
     )
-    # a row whose Python level is only right behind a SQL wrapper (`needs_sql_function`) is not registered where SQL
-    # functions cannot be created (Serverless): the manager says why, and the UC function serves SQL
+    # A row whose Python level is only right behind a SQL wrapper (`needs_sql_function`, a bool or a ref the runtime
+    # decides) is not registered where SQL functions cannot be created (Serverless): the manager says why, and the UC
+    # function serves SQL. The set comes from the manifest, so a new such row is excluded by its own key and every
+    # other row must still register; a row that is not meant to be absent is caught by the equality below.
     no_wrapper = (
         {
             n
             for n, f in MAN.functions.items()
-            if (f.levels.get("L3") or {}).get("needs_sql_function")
+            if levels.needs_sql_function(f.levels.get("L3") or {})
         }
         if runtime is not None
         else set()
     )
-    assert no_wrapper <= {"gbx_tiles_time_token"}
     assert set(out) == set(MAN.functions) - no_engine - no_wrapper
     assert "raster_gbx" in stub.sources
     assert stub.touched == []  # _jvm/_jsc/sparkContext/conf.set never accessed

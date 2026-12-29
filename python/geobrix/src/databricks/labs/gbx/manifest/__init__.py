@@ -76,6 +76,8 @@ LEVEL_KEYS = {
             "file_ref",
             "arrow",
             "needs_sql_function",
+            "sql_function_fix",
+            "direct",
         }
     ),
     "L4": frozenset(
@@ -105,7 +107,10 @@ LEVEL_KEYS = {
 # folder holds no JAR.
 # `needs_sql_function` (L3) says the light UDF is only right behind the session's SQL wrapper, which types each parameter (a
 # TIMESTAMP_NTZ `value` is cast from a TIMESTAMP by Spark; a bare UDF would read it in the worker's zone). Where SQL
-# functions cannot be created the level is not selected and the manager says why.
+# functions cannot be created the level is not selected and the manager says why. It is a bool, or a ref `pkg.module:ATTR`
+# to a bool the runtime decides (a form that sees the argument types, such as an Arrow UDF, stands without the wrapper).
+# `sql_function_fix` (L3, beside it) is the Fix text of that refusal. `direct` (L3) is a ref to the UDF the Python API calls
+# itself where SQL functions cannot be created: it needs a `wall` parameter, so the UDF is given a TIMESTAMP_NTZ.
 # L0 is a SQL kernel the SESSION installs as a temporary SQL function (no UDF, no JVM, no Python): `sql` is the body
 # (the text after RETURN) and `sql_helpers` the private SQL functions it calls. L4 `sql` is the same kind of body for the
 # Unity Catalog function; the string "L0" says "the L0 body" so one text serves both surfaces (one kernel per function).
@@ -249,8 +254,10 @@ PACKAGE_OF_PREFIX = {
 # How the Python API reads a bare str for a parameter: a column name, or a literal (a CRS, a unit, a mode).
 # `col_null` reads a str as a column too, and sends None as an UNTYPED NULL: where a typed NULL and an untyped one mean
 # different things (the cell rasterizers' `value`: a typed NULL burns NaN, an untyped one is the presence mask).
+# `wall` reads a column as a TIMESTAMP_NTZ wall clock: a TIMESTAMP as the UTC wall clock of its instant (exact in any session
+# time zone), a TIMESTAMP_NTZ or DATE as it stands.
 # `attrs_json` is a trailing argument the Python API fills with `to_json(attrs)` when left out (`gbx_st_asmvt`).
-PY_MODES = frozenset({"col", "lit", "col_null", "attrs_json"})
+PY_MODES = frozenset({"col", "lit", "col_null", "attrs_json", "wall"})
 # Python-only keyword groups a generated entry may carry (per-surface signatures may differ).
 # `materialize` alone is the constructor's keyword: the Python entry always runs the row's `extra_impl` with the value
 # (unset or `False` is a virtual tile of the file; `True` reads the pixels now, as the SQL name does).

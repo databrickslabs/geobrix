@@ -107,12 +107,19 @@ Since GeoBrix 0.6.2.
 
 | Parameter | SQL type | UC type | Default | Description |
 |---|---|---|---|---|
-| `value` | `TIMESTAMP_NTZ` | `TIMESTAMP_NTZ` |  | The step's time as a wall clock. For a TIMESTAMP column, pass `timestampadd(MICROSECOND, unix_micros(t), TIMESTAMP_NTZ'1970-01-01 00:00:00')`, the UTC wall clock of the instant in any session time zone. Pass a DATE or TIMESTAMP_NTZ column as it is. A TIMESTAMP passed directly is cast to a wall clock in the time zone fixed when the function was created. That is at `register`, and for the Unity Catalog function at install. Spark keeps the creating session's SQL config on a SQL function. For the zone at the call, write `CAST(t AS TIMESTAMP_NTZ)` at the call site. |
+| `value` | `TIMESTAMP_NTZ` | `TIMESTAMP_NTZ` |  | The step's time. A DATE or TIMESTAMP_NTZ is taken as it stands. In Python, a TIMESTAMP is read as the UTC wall clock of its instant, in any session time zone. In SQL, pass a TIMESTAMP as `timestampadd(MICROSECOND, unix_micros(t), TIMESTAMP_NTZ'1970-01-01 00:00:00')`, which is exact in any zone. A bare TIMESTAMP in SQL is cast in the time zone set when the function was created. On Serverless a bare TIMESTAMP in SQL is read in UTC. For the zone at the call, write `CAST(t AS TIMESTAMP_NTZ)` at the call site. |
 | `period` | `STRING` | `STRING` |  | The series period (ISO 8601, `PT1H`, `P1D`, `P1M`) or its unit word (`hour`, the root's `time.unit`). |
 | `zone` | `STRING` | `STRING` | `'UTC'` | `UTC` (the token ends in `Z` at hour and finer) or `local` (TIMESTAMP_NTZ and DATE series), as the root's `time.zone`. |
 {/* END GENERATED gbx_tiles_time_token */}
 
 Return the path token of a time step, as the tile series writers name its archive or folder. An app or a SQL warehouse query can then name the same file.
+
+**On Serverless.** Serverless cannot create SQL functions, so each surface runs differently there.
+
+- The Python call runs on every compute. On Serverless it calls the UDF directly, and a TIMESTAMP column is read as its UTC wall clock.
+- The Unity Catalog function serves SQL on Serverless once `gbx.uc.install` has created it. Pass a TIMESTAMP through the `timestampadd` call above.
+- The session name `gbx_tiles_time_token` is registered where the runtime has Arrow UDFs (Spark 4.1 and later). A bare TIMESTAMP is then read in UTC.
+- Elsewhere the session name is not registered, and the line `register` prints names the Python call and the Unity Catalog function.
 
 <FunctionExamples
   name="tiles_time_token"

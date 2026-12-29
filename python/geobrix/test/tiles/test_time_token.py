@@ -277,24 +277,229 @@ def test_the_python_api_takes_the_period_and_the_zone_as_plain_strings(spark):
     assert per_row == {"PT1H": "20260601T12Z", "P1D": "20260601"}
 
 
-def test_a_session_without_sql_functions_does_not_select_the_python_level():
-    """A bare UDF would read a TIMESTAMP in the worker's zone: no level serves, and the reason says why."""
-    from databricks.labs.gbx import manifest
+def _caps(sql_functions):
     from databricks.labs.gbx.manager import capabilities as caps_mod
-    from databricks.labs.gbx.manager import levels
 
-    def caps(sql_functions):
-        return caps_mod.Capabilities(
-            connect=False,
-            serverless=False,
-            jar=None,
-            jar_reason="no JAR",
-            gdal_reason="",
-            sql_functions=sql_functions,
-        )
+    return caps_mod.Capabilities(
+        connect=False,
+        serverless=False,
+        jar=None,
+        jar_reason="no JAR",
+        gdal_reason="",
+        sql_functions=sql_functions,
+    )
+
+
+def test_the_python_level_without_sql_functions_is_the_arrow_form_or_none():
+    """Where no SQL function can stand in front, a UDF that cannot see a TIMESTAMP is no level (PySpark 4.0, no Arrow UDF);
+    the Arrow form is one (PySpark 4.1 and later). The reason names the Python call and the Unity Catalog function.
+    """
+    from databricks.labs.gbx import manifest
+    from databricks.labs.gbx.manager import levels
+    from databricks.labs.gbx.tiles import _udfs
 
     fn = manifest.load().functions[NAME]
-    assert levels.select(fn, caps(True)).level in ("L0", "L3")
-    assert "SQL functions are unavailable" in levels.available(fn, "L3", caps(False))
-    with pytest.raises(levels.NoLevelAvailable, match="SQL functions are unavailable"):
-        levels.select(fn, caps(False))
+    assert levels.select(fn, _caps(True)).level in ("L0", "L3")
+    why = levels.available(fn, "L3", _caps(False))
+    if _udfs.NEEDS_SQL_WRAPPER:
+        assert "SQL functions are unavailable" in why
+        for word in (
+            "tiles.functions.tiles_time_token",
+            "gbx.uc.install",
+            "timestampadd",
+            "Serverless",
+        ):
+            assert word in why, why
+        with pytest.raises(
+            levels.NoLevelAvailable, match="SQL functions are unavailable"
+        ):
+            levels.select(fn, _caps(False))
+    else:
+        assert why is None
+        assert levels.select(fn, _caps(False)).level == "L3"
+
+
+@pytest.fixture
+def no_sql_functions(spark, monkeypatch):
+    """The session as Serverless reports it: it cannot create SQL functions. ``ensure`` must never be reached."""
+    import dataclasses
+
+    from databricks.labs.gbx import _api
+    from databricks.labs.gbx.manager import capabilities
+
+    real = capabilities.detect
+    monkeypatch.setattr(capabilities, "_sql_functions", lambda _s: False)
+    monkeypatch.setattr(
+        capabilities,
+        "detect",
+        lambda s, need_jvm: dataclasses.replace(real(s, need_jvm), sql_functions=False),
+    )
+
+    def refuse(*_a, **_k):
+        raise AssertionError(
+            "the Python API reached ensure on a session with no SQL functions"
+        )
+
+    monkeypatch.setattr(_api, "ensure", refuse)
+    yield spark
+
+
+FALL_BACK_PAIR = ("2026-11-01 05:30:00Z", "2026-11-01 06:30:00Z")
+
+
+def _python_api_tokens(spark, expr, period="PT1H"):
+    from databricks.labs.gbx.tiles import functions as tx
+
+    rows = ", ".join(f"({expr.format(t=repr(x))})" for x in FALL_BACK_PAIR)
+    df = spark.sql(f"SELECT * FROM VALUES {rows} AS v(t)")  # noqa: S608
+    return [
+        r["tok"]
+        for r in df.select(tx.tiles_time_token("t", period).alias("tok")).collect()
+    ]
+
+
+@pytest.mark.parametrize("zone", ["UTC", "America/New_York", "Asia/Kolkata"])
+def test_python_api_without_sql_functions_keeps_the_fall_back_pair_apart(
+    no_sql_functions, session_zone, zone
+):
+    """A TIMESTAMP column through the Python API on a session with no SQL functions: the UTC wall clock of each instant."""
+    session_zone(zone)
+    assert _python_api_tokens(no_sql_functions, "TIMESTAMP{t}") == [
+        "20261101T05Z",
+        "20261101T06Z",
+    ]
+
+
+def test_python_api_without_sql_functions_takes_ntz_date_and_text_as_they_stand(
+    no_sql_functions, session_zone
+):
+    from databricks.labs.gbx.tiles import functions as tx
+
+    session_zone("America/New_York")
+    spark = no_sql_functions
+    row = (
+        spark.sql(
+            "SELECT TIMESTAMP_NTZ'2026-11-01 01:30:00' AS ntz, DATE'2026-11-01' AS d, '2026-11-01 01:30:00' AS s, "
+            "CAST(NULL AS TIMESTAMP) AS n"
+        )
+        .select(
+            tx.tiles_time_token("ntz", "PT1H", "local").alias("ntz"),
+            tx.tiles_time_token("d", "P1D", "local").alias("d"),
+            tx.tiles_time_token("s", "PT1H", "local").alias("s"),
+            tx.tiles_time_token("n", "PT1H").alias("n"),
+        )
+        .first()
+    )
+    assert (row["ntz"], row["d"], row["s"], row["n"]) == (
+        "20261101T01",
+        "20261101",
+        "20261101T01",
+        None,
+    )
+
+
+def test_python_api_on_a_session_with_sql_functions_reads_a_timestamp_in_utc(
+    spark, session_zone
+):
+    """The same call on a session that has SQL functions (the L0 name): the same tokens, in a New York session too."""
+    session_zone("America/New_York")
+    assert _python_api_tokens(spark, "TIMESTAMP{t}") == ["20261101T05Z", "20261101T06Z"]
+
+
+def test_session_name_without_sql_functions_is_exact_or_says_why(
+    no_sql_functions, session_zone
+):
+    """The session name where no SQL function can be created: on PySpark 4.1+ the Arrow form is registered under the name
+    and keeps the pair apart; on 4.0 it is not registered, and the line names the Python call and the UC function.
+    """
+    from databricks.labs.gbx.tiles import _udfs
+
+    spark = no_sql_functions
+    session_zone("America/New_York")
+    spark.sql(
+        f"DROP TEMPORARY FUNCTION IF EXISTS {NAME}"
+    )  # an earlier test's registration is not this session's
+    got = manager.register(spark, only=[NAME])
+    if _udfs.NEEDS_SQL_WRAPPER:
+        assert NAME not in got
+        line = next(ln for ln in got.notes if f"{NAME} not registered" in ln)
+        for word in (
+            "tiles.functions.tiles_time_token",
+            "gbx.uc.install",
+            "timestampadd",
+            "Serverless",
+        ):
+            assert word in line, line
+        with pytest.raises(Exception, match="UNRESOLVED_ROUTINE|cannot be resolved"):
+            spark.sql(
+                f"SELECT {NAME}(TIMESTAMP_NTZ'2026-06-01 12:00:00', 'PT1H')"
+            ).collect()
+    else:
+        assert NAME in got
+        pair = spark.sql(
+            f"SELECT {NAME}(t, 'PT1H') AS tok FROM VALUES (TIMESTAMP'{FALL_BACK_PAIR[0]}'), (TIMESTAMP'{FALL_BACK_PAIR[1]}') AS v(t)"  # noqa: S608
+        ).collect()
+        assert [r["tok"] for r in pair] == ["20261101T05Z", "20261101T06Z"]
+
+
+def _arrow(values, period="PT1H", zone=None, typ=None):
+    import pyarrow as pa
+
+    from databricks.labs.gbx.tiles._udfs import _time_token_arrow
+
+    v = pa.array(values, typ)
+    args = [v, pa.array([period] * len(values))]
+    if zone is not None:
+        args.append(pa.array([zone] * len(values)))
+    return _time_token_arrow(*args).to_pylist()
+
+
+def test_arrow_form_reads_a_timestamp_array_as_its_utc_wall_clock():
+    """Arrow stores the instant: a zone-aware array keeps the pair apart, and with no zone argument UTC is the zone."""
+    import pyarrow as pa
+
+    pair = [
+        dt.datetime(2026, 11, 1, 5, 30, tzinfo=UTC),
+        dt.datetime(2026, 11, 1, 6, 30, tzinfo=UTC),
+    ]
+    typ = pa.timestamp("us", tz="America/New_York")
+    assert _arrow(pair, typ=typ) == ["20261101T05Z", "20261101T06Z"]
+    assert _arrow(pair, zone="UTC", typ=typ) == ["20261101T05Z", "20261101T06Z"]
+
+
+def test_arrow_form_takes_ntz_and_date_arrays_and_nulls_as_they_stand():
+    import pyarrow as pa
+
+    ntz = [dt.datetime(2026, 11, 1, 1, 30), None]
+    assert _arrow(ntz, typ=pa.timestamp("us")) == ["20261101T01Z", None]
+    assert _arrow(ntz, zone="local", typ=pa.timestamp("us")) == ["20261101T01", None]
+    assert _arrow(
+        [dt.date(2026, 11, 1)], period="P1D", zone="local", typ=pa.date32()
+    ) == ["20261101"]
+    with pytest.raises(ValueError, match="zone must be UTC or local.*Fix:"):
+        _arrow(ntz, zone="Europe/Paris", typ=pa.timestamp("us"))
+
+
+@pytest.mark.skipif(
+    not hasattr(__import__("pyspark.sql.functions", fromlist=["x"]), "arrow_udf"),
+    reason="PySpark 4.0 has no Arrow UDF; the name is not registered there (see the test above)",
+)
+def test_arrow_form_end_to_end(no_sql_functions, session_zone):
+    """The Arrow UDF run by Spark: a TIMESTAMP, a TIMESTAMP_NTZ and a DATE in a New York session."""
+    from databricks.labs.gbx.tiles import _udfs
+
+    spark = no_sql_functions
+    session_zone("America/New_York")
+    spark.udf.register("gbx_t_arrow", _udfs.time_token_udf.for_session(spark))
+    row = spark.sql(
+        "SELECT gbx_t_arrow(TIMESTAMP'2026-11-01 05:30:00Z', 'PT1H', 'UTC') AS a, "
+        "gbx_t_arrow(TIMESTAMP'2026-11-01 06:30:00Z', 'PT1H', 'UTC') AS b, "
+        "gbx_t_arrow(TIMESTAMP_NTZ'2026-11-01 01:30:00', 'PT1H', 'local') AS c, "
+        "gbx_t_arrow(DATE'2026-11-01', 'P1D', 'local') AS d"
+    ).first()
+    assert (row["a"], row["b"], row["c"], row["d"]) == (
+        "20261101T05Z",
+        "20261101T06Z",
+        "20261101T01",
+        "20261101",
+    )

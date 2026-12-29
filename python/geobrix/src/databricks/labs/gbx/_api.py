@@ -227,6 +227,23 @@ def _attrs_json(attrs):
     return F.to_json(attrs, _JSON_TIME_FORMATS)
 
 
+def _wall_clock(col):
+    """``col`` as the TIMESTAMP_NTZ a ``wall`` parameter reads: a TIMESTAMP as the UTC wall clock of its instant (the
+    same in every session time zone, the two instants of a repeated hour apart), anything else (TIMESTAMP_NTZ, DATE,
+    text) cast to a TIMESTAMP_NTZ as it stands. The type of ``col`` picks, so the call needs no knowledge of it.
+    """
+    from pyspark.sql import functions as F
+
+    utc_wall = F.timestamp_add(
+        "MICROSECOND",
+        F.unix_micros(col.cast("timestamp")),
+        F.expr("TIMESTAMP_NTZ'1970-01-01 00:00:00'"),
+    )
+    return F.when(
+        F.call_function("typeof", col) == F.lit("timestamp"), utc_wall
+    ).otherwise(col.cast("timestamp_ntz"))
+
+
 def _columns(fn, values, fill_all: bool):
     """Columns for ``values``. A trailing optional left as None is not sent (the SQL default applies); an
     optional left as None before one that is set gets the manifest's SQL default, never a shifted value.
@@ -253,7 +270,8 @@ def _columns(fn, values, fill_all: bool):
             cols.append(F.expr(f"CAST({p.default} AS {sql_type(p.session[0])})"))
         else:
             _check_str_only(fn.sql_name, p, v)
-            cols.append(_arg(v, p))
+            col = _arg(v, p)
+            cols.append(_wall_clock(col) if p.py == "wall" else col)
     return cols
 
 
@@ -261,9 +279,30 @@ def call(sql_name: str, *values):
     """The Column for ``sql_name(values...)``, the name registered in the active session first."""
     from pyspark.sql import functions as F
 
-    cols = _columns(_fn(sql_name), values, fill_all=False)
-    ensure(_active(), sql_name)
+    fn = _fn(sql_name)
+    spark = _active()
+    direct = _direct_udf(spark, fn)
+    if direct is not None:
+        return direct(*_columns(fn, values, fill_all=True))
+    cols = _columns(fn, values, fill_all=False)
+    ensure(spark, sql_name)
     return F.call_function(sql_name, *cols)
+
+
+def _direct_udf(spark, fn):
+    """The UDF a row names as ``direct`` (an L3 key) when ``spark`` cannot create SQL functions, else None.
+
+    A session with no SQL functions (Spark Connect on Serverless) has no name to call, so such a row's Python API calls
+    its UDF itself, every argument passed. The row's ``wall`` parameters are normalised before the call, so the UDF
+    sees a TIMESTAMP_NTZ whatever the column was and the result does not depend on the UDF's own reading of a TIMESTAMP.
+    """
+    ref = (fn.levels.get("L3") or {}).get("direct")
+    if ref is None:
+        return None
+    from databricks.labs.gbx import manifest
+    from databricks.labs.gbx.manager import capabilities
+
+    return None if capabilities._sql_functions(spark) else manifest.resolve_ref(ref)
 
 
 def forced(virtualize_dir, virtualize_prefix, materialize) -> bool:

@@ -297,6 +297,15 @@ Python names are relative to the `databricks.labs.gbx` package. For example,
 † On Databricks SQL 2026.49 and later, the Unity Catalog function is refused for a FILE column, managed or external, with `FILE_ACCESS_IN_CATALOG_OBJECT`. Use a SQL warehouse pinned to Databricks SQL 2026.48, or read the pixels in a notebook or a job. See [Limitations](../limitations#file-contents-in-unity-catalog-functions).
 {/* END GENERATED functions */}
 
+### Serverless exceptions
+
+Serverless cannot create SQL functions, so a function whose Python level needs one has fewer surfaces there. `gbx_tiles_time_token` is the one such function.
+
+- `tiles.functions.tiles_time_token` runs on Serverless.
+- The Unity Catalog function serves SQL on Serverless once `gbx.uc.install` has created it.
+- The session name `gbx_tiles_time_token` is registered where the runtime has Arrow UDFs (Spark 4.1 and later), and reads a bare TIMESTAMP in UTC.
+- Elsewhere the session name is not registered, and `register` says why.
+
 ## Readers and writers
 
 {/* BEGIN GENERATED datasources: edit manifest/functions.json, then run gbx:manifest:gen */}

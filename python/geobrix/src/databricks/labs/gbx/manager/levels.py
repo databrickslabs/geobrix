@@ -401,9 +401,25 @@ NATIVE_JVM_RASTER_REASON = "the JVM level drops the raster's SRID from this geom
 NATIVE_L0_ONLY_REASON = "the SQL kernel calls the built-in spatial functions, which take a native GEOMETRY, and this session is in wkb mode"
 
 
-def no_sql_functions(fn) -> str:
-    """The refusal for a row whose level is a SQL wrapper on a session that cannot create SQL functions."""
-    return f"{fn.sql_name} needs a SQL function wrapper, and SQL functions are unavailable here"
+def no_sql_functions(fn, spec=None) -> str:
+    """The refusal for a row whose level is a SQL wrapper on a session that cannot create SQL functions. A row that
+    says how to run without one (``sql_function_fix``, an L3 key) has that as the Fix.
+    """
+    why = f"{fn.sql_name} needs a SQL function wrapper, and SQL functions are unavailable here"
+    fix = (spec or {}).get("sql_function_fix")
+    return f"{why}. Fix: {fix}" if fix else why
+
+
+def needs_sql_function(spec) -> bool:
+    """True when the L3 spec's light UDF is only right behind the session's SQL wrapper. The key is a bool, or a ref
+    (``pkg.module:ATTR``) to a bool the runtime decides (whether it has the Arrow UDF that stands without a wrapper).
+    """
+    flag = spec.get("needs_sql_function")
+    if isinstance(flag, str):
+        from databricks.labs.gbx.manifest import resolve_ref
+
+        return bool(resolve_ref(flag))
+    return bool(flag)
 
 
 # An L3 spec with one of these keys has a light form of its own; without one the engine is its only light form.
@@ -448,8 +464,8 @@ def available(fn, level: str, caps: Capabilities) -> Optional[str]:
             return engine_unavailable(
                 fn, level, caps
             )  # the engine is this row's only light form
-        if spec.get("needs_sql_function") and not caps.sql_functions:
-            return no_sql_functions(fn)
+        if not caps.sql_functions and needs_sql_function(spec):
+            return no_sql_functions(fn, spec)
         needs = spec.get("needs", ())
         if (
             "osgeo" in needs

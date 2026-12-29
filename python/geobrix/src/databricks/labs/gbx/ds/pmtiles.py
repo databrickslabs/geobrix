@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Dict, Iterator, List, Optional
 
@@ -377,6 +378,9 @@ class PMTilesSeriesWriter(DataSourceWriter):
             )
         self.root = to_local_path(path).rstrip("/")
         self.period = opts.get("period")  # declared by the user; never an inferred one
+        # internal: the token unit of a tile-table export (its regular period when none was declared), see settings_for
+        self.unit = opts.get("timeunit")
+        self.write_id = uuid.uuid4().hex[:12]  # in this write's temporary names
         self.time_format = opts.get("timeformat")
         self.retain = opts.get("retain")
         self.catalog = opts.get("catalog", "none").lower()
@@ -386,7 +390,11 @@ class PMTilesSeriesWriter(DataSourceWriter):
                 "Fix: pass catalog='stac' or leave it unset"
             )
         S.check_options(
-            self.kind, period=self.period, retain=self.retain, catalog=self.catalog
+            self.kind,
+            period=self.period,
+            retain=self.retain,
+            catalog=self.catalog,
+            unit=self.unit,
         )
         self.metadata = metadata_option("pmtiles_gbx", opts)
         self.bounds = (
@@ -483,6 +491,7 @@ class PMTilesSeriesWriter(DataSourceWriter):
                 list(values.values()),
                 period=self.period,
                 time_format=self.time_format,
+                unit=self.unit,
             )
             T.tokens(
                 list(values.values()), s.unit, s.time_format
@@ -519,7 +528,7 @@ class PMTilesSeriesWriter(DataSourceWriter):
                     meta,
                     self.bounds,
                 )
-                partial = S.partial_path(self.root, tok)
+                partial = self._partial(tok)
                 PMTilesBackend().assemble(
                     lambda g=entries: _shard.stream_sorted(g), info, partial
                 )
@@ -549,6 +558,12 @@ class PMTilesSeriesWriter(DataSourceWriter):
             if not published:
                 S.end_unfinished(self.root)
 
+    def _partial(self, token: str) -> str:
+        """This write's temporary name for a step's archive (its own id: a concurrent write of the same step has another)."""
+        from databricks.labs.gbx.tiles import _series as S
+
+        return S.partial_path(self.root, token, self.write_id)
+
     def _clean_partials(self, messages: List[Optional[WriterCommitMessage]]) -> None:
         """Remove the temporary archives this job would have made: one name per step in the messages (never a glob, so
         another writer's archives stay). Works from the messages and the disk."""
@@ -568,8 +583,9 @@ class PMTilesSeriesWriter(DataSourceWriter):
                 values,
                 period=self.period,
                 time_format=self.time_format,
+                unit=self.unit,
             )
-            names = [S.partial_path(self.root, S.step_token(v, s)) for v in values]
+            names = [self._partial(S.step_token(v, s)) for v in values]
         except ValueError:  # no step was named, so no archive was started
             return
         for p in names:

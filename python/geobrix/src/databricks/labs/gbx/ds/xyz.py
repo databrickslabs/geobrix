@@ -513,7 +513,9 @@ class XyzSeriesWriter(DataSourceWriter):
         opts = {k.lower(): v for k, v in options.items()}
         self.time_col = opts["timecol"]
         self.idx, self.kind = series_columns("xyz_gbx", schema, self.time_col)
-        if not opts.get("period"):
+        # internal: the token unit of a tile-table export (its regular period when none was declared)
+        unit = opts.get("timeunit")
+        if not opts.get("period") and not unit:
             raise _refuse(
                 "a folder series needs period: each step's folder is named while the tiles are written",
                 "pass .option('period', 'PT1H') (the step of the time column); gbx_tiles_to_folder passes the table's",
@@ -527,8 +529,13 @@ class XyzSeriesWriter(DataSourceWriter):
                 "pass catalog='stac' or leave it unset",
             )
         self.retain = opts.get("retain")
+        period = opts.get("period")
         S.check_options(
-            self.kind, period=opts["period"], retain=self.retain, catalog=self.catalog
+            self.kind,
+            period=period,
+            retain=self.retain,
+            catalog=self.catalog,
+            unit=unit,
         )
         self.metadata = _metadata_option(opts)
         time_format = opts.get("timeformat")
@@ -539,7 +546,7 @@ class XyzSeriesWriter(DataSourceWriter):
                 self.root,
                 "folder",
                 self.kind,
-                period=opts["period"],
+                period=period,
                 time_format=time_format,
                 scheme=self.scheme,
             )
@@ -549,16 +556,17 @@ class XyzSeriesWriter(DataSourceWriter):
             "folder",
             [],
             kind=self.kind,
-            period=opts["period"],
+            period=period,
             time_format=time_format,
             scheme=self.scheme,
+            unit=unit,
         )
         if marker is None:
             S.begin(
                 self.root,
                 "folder",
                 self.kind,
-                period=opts["period"],
+                period=period,
                 time_format=time_format,
                 scheme=self.scheme,
             )

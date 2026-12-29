@@ -109,6 +109,13 @@ def selection(spark, table: str, info: Dict[str, Any], time: Any) -> Selection:
         # series types existed (so a string key whose value is literally "all" is the slice "all")
         from pyspark.sql import functions as F
 
+        if isinstance(time, (list, tuple)):
+            dtype = spark.table(table).schema[col].dataType.simpleString()
+            raise C._refuse(
+                f"time={time!r} is a list or a range, and the time column '{col}' is {dtype}, which has no series",
+                "cast the time column to DATE, TIMESTAMP or TIMESTAMP_NTZ (an integer year: make_date(year, 1, 1)), "
+                "or pass one value",
+            )
         return Selection(False, None, [time], F.col(_q(col)) == F.lit(time), None, None)
     if not T.is_series(time):
         value = T.coerce(time, kind)

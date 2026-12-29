@@ -311,11 +311,13 @@ def test_single_slice_folder_marker_and_catalog_carry_gbx_time(spark, tmp_path):
     spark.sql(f"DROP TABLE {t}")
 
 
-def test_series_form_on_one_slice_export_is_refused_for_now(spark, tmp_path):
-    t = "default.tp_series_refused"
+def test_series_form_exports_a_series_root_not_an_archive(spark, tmp_path):
+    t = "default.tp_series_export"
     gbx_tiles_write(hourly(spark, [0, 1]), t, time_col="t")
-    with pytest.raises(TileTableError, match="pass one value"):
-        gbx_tiles_to_pmtiles(spark, t, str(tmp_path / "x.pmtiles"), time="all")
+    root = gbx_tiles_to_pmtiles(spark, t, str(tmp_path / "x"), time="all")
+    assert root == str(tmp_path / "x")
+    doc = json.load(open(tmp_path / "x" / "series.json"))
+    assert doc["time"]["tokens"] == ["20260601T00Z", "20260601T01Z"]
     spark.sql(f"DROP TABLE {t}")
 
 

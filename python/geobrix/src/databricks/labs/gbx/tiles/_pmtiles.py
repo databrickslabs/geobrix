@@ -14,6 +14,7 @@ from typing import Any, Dict, Optional
 
 from databricks.labs.gbx.tiles import _contract as C
 from databricks.labs.gbx.tiles import _steps
+from databricks.labs.gbx.tiles import _time as T
 from databricks.labs.gbx.tiles._contract import _refuse
 from databricks.labs.gbx.tiles._write import (
     _check_table_name,
@@ -45,7 +46,8 @@ def _register_writer(spark) -> None:
 def _slice_filter(spark, table: str, info: Dict[str, Any], time: Any, tileset: Any):
     """The filter of one slice of a tile table, and the time selection; refuses a missing or an unexpected ``time=`` /
     ``tileset=``. Returns ``(conds, sel)``: ``sel`` is the :class:`~databricks.labs.gbx.tiles._steps.Selection` of
-    ``time=`` (None when the table has no time column). A series form is refused here until the series export takes it.
+    ``time=`` (None when the table has no time column); a series form is the caller's to export (``sel.series``), its
+    filter None for ``"all"``.
     """
     from pyspark.sql import functions as F
 
@@ -69,13 +71,13 @@ def _slice_filter(spark, table: str, info: Dict[str, Any], time: Any, tileset: A
             continue
         if label == "time":
             sel = _steps.selection(spark, table, info, arg)
-            if sel.series:
-                raise _refuse(
-                    f"time={arg!r} selects a series, and this export writes one slice",
-                    "pass one value of the time column",
-                )
             conds.append(sel.filter)
         else:
+            if isinstance(arg, (list, tuple, set, frozenset)):
+                raise _refuse(
+                    f"tileset={arg!r} names several tilesets, and an export takes one",
+                    "pass one tileset value (with any time form), and export each tileset to its own path",
+                )
             conds.append(F.col(_q(col)) == F.lit(arg))
     return conds, sel
 
@@ -150,15 +152,138 @@ def _keep_time(opts: Dict[str, Any], block: Optional[Dict[str, Any]]) -> None:
     opts[key] = json.dumps(meta)
 
 
+_SERIES_OPTIONS = {"mode", "retain", "catalog", "timeformat", "metadata", "period"}
+_FOLDER_SERIES_OPTIONS = {"scheme", "tilecompression"}
+
+
+def _declared_period(info: Dict[str, Any]) -> Optional[str]:
+    """The period the table was DECLARED with, else None: an inferred period is a fact about the values and is never
+    handed to a writer, which would hold every value to it."""
+    return (
+        info.get("time_period")
+        if info.get("time_period_source") == "declared"
+        else None
+    )
+
+
+def _user_metadata(given: Any) -> Dict[str, Any]:
+    try:
+        meta = json.loads(given) if isinstance(given, str) else dict(given)
+    except (TypeError, ValueError) as exc:
+        raise _refuse(
+            "metadata is not a JSON object or a dict", "pass a dict or a JSON object"
+        ) from exc
+    if not isinstance(meta, dict):
+        raise _refuse(
+            "metadata is not a JSON object or a dict", "pass a dict or a JSON object"
+        )
+    return meta
+
+
+def _series_frame(
+    spark, table: str, info: Dict[str, Any], sel, conds, options, *, layout: str
+):
+    """``(frame, writer options, mode)`` of a series export: every selected step in one frame (one Spark job).
+
+    The writers get the period only when the table DECLARED it (or the caller passes ``period=``). Otherwise they get the
+    table's token unit (``timeUnit``, internal), so a one-step export does not infer a unit from one value, and values
+    that sit off an inferred period's unit (month-ends, noon) are not refused.
+    """
+    from pyspark.sql import functions as F
+
+    allowed = _SERIES_OPTIONS | (
+        _FOLDER_SERIES_OPTIONS if layout == "folder" else set()
+    )
+    unknown = sorted(k for k in options if k.lower() not in allowed)
+    if unknown:
+        raise _refuse(
+            f"option {', '.join(unknown)} does not apply to a series export",
+            "pass mode, retain, catalog, timeFormat, metadata or period"
+            + (
+                " (and scheme, tileCompression for a folder)"
+                if layout == "folder"
+                else ""
+            ),
+        )
+    lowered = {k.lower(): v for k, v in options.items()}
+    mode = str(lowered.pop("mode", "overwrite" if layout == "pmtiles" else "append"))
+    meta = _default_metadata(info, None)
+    for key in ("bounds", "center", "minzoom", "maxzoom", "gbx:time"):
+        meta.pop(key, None)  # the root works these out over its steps
+    if "metadata" in lowered and lowered["metadata"] is not None:
+        given = _user_metadata(lowered.pop("metadata"))
+        if "gbx:time" in given:
+            raise _refuse(
+                "metadata has gbx:time, and every step of a series gets its own",
+                "leave gbx:time out of metadata",
+            )
+        meta.update(given)
+    period = lowered.pop("period", None) or _declared_period(info)
+    if layout == "folder" and period is None and sel.period is None:
+        raise _refuse(
+            "the selected steps are irregular (no period), and a folder series names each step's folder from its period",
+            "pass period= the step to cut to (for example PT1H), or export the series with gbx_tiles_to_pmtiles",
+        )
+    opts: Dict[str, Any] = {"timeCol": info["time_col"], "metadata": json.dumps(meta)}
+    if period is not None:
+        opts["period"] = period
+    else:
+        opts["timeUnit"] = sel.unit
+    if layout == "pmtiles":
+        if info["tile_type"] is not None:
+            opts["tileType"] = info["tile_type"]
+        if info["tile_compression"] is not None:
+            opts["tileCompression"] = info["tile_compression"]
+    _keep_encoding(opts, info["encoding"])
+    for key, out in (
+        ("retain", "retain"),
+        ("catalog", "catalog"),
+        ("timeformat", "timeFormat"),
+        ("scheme", "scheme"),
+        ("tilecompression", "tileCompression"),
+    ):
+        if lowered.get(key) is not None:
+            opts[out] = lowered[key]
+    frame = spark.table(table)
+    for cond in conds:
+        if cond is not None:
+            frame = frame.where(cond)
+    frame = frame.select(
+        "z", "x", "y", F.col("tile").alias("bytes"), F.col(_q(info["time_col"]))
+    )
+    return frame, opts, mode
+
+
+def _write_series(spark, writer_format: str, frame, opts, mode, path: str) -> str:
+    """One write of every selected step; returns the series root ``path``."""
+    from databricks.labs.gbx import manager
+
+    manager.register_sources(spark, only=[writer_format])
+    writer = frame.write.format(writer_format).mode(mode)
+    for key, value in opts.items():
+        writer = writer.option(key, str(value))
+    writer.save(path)
+    return path
+
+
 def to_pmtiles(
     spark, table: str, path: str, *, time: Any = None, tileset: Any = None, **options
 ) -> str:
-    """Write one slice of the tile table ``table`` as a single PMTiles archive; returns the archive file path."""
+    """Write one slice of the tile table ``table`` as a single PMTiles archive; returns the archive file path.
+
+    A series form of ``time`` (a list, a range, ``"all"``, ``"latest"``) writes a PMTiles series instead, in one Spark job,
+    and returns the series root ``path``.
+    """
     from pyspark.sql import functions as F
 
     _check_table_name(table)
     info = C.read_properties(table_properties(spark, table), tileset)
     conds, sel = _slice_filter(spark, table, info, time, tileset)
+    if sel is not None and sel.series:
+        frame, opts, mode = _series_frame(
+            spark, table, info, sel, conds, options, layout="pmtiles"
+        )
+        return _write_series(spark, "pmtiles_gbx", frame, opts, mode, path)
 
     opts: Dict[str, Any] = {}
     if info["tile_type"] is not None:
@@ -354,6 +479,51 @@ def from_pmtiles(
     return gbx_tiles_write(frame, table, **kwargs)
 
 
+def series_tilejson(
+    spark, table: str, tiles_url, tileset: Any = None, time: Any = None
+) -> Dict[str, Any]:
+    """The root TileJSON of a series a client reads from ``tiles_url`` (which holds ``{time}``); reads no files, writes none.
+
+    Its ``time`` block is what the series export would write for the same ``time=``.
+    """
+    if tiles_url is None:
+        raise _refuse(
+            "a series TileJSON needs tiles_url, with a {time} placeholder where the step token goes",
+            "pass tiles_url, for example https://host/msl/{time}/{z}/{x}/{y}.png",
+        )
+    urls = [tiles_url] if isinstance(tiles_url, str) else list(tiles_url)
+    if not urls or not all("{time}" in u for u in urls):
+        raise _refuse(
+            f"tiles_url {urls[0] if urls else None!r} has no {{time}} placeholder, and a series has one path per step",
+            "put {time} where the step token goes, for example https://host/msl/{time}/{z}/{x}/{y}.png",
+        )
+    props = table_properties(spark, table)
+    info = C.read_properties(props, tileset)
+    conds, sel = _slice_filter(spark, table, info, time, tileset)
+    doc = C.tilejson(props, urls[0], tileset)
+    doc["tiles"] = urls
+    frame = spark.table(table)
+    for cond in conds:
+        if cond is not None:
+            frame = frame.where(cond)
+    extent = _extent(_per_zoom(frame))
+    if extent is None:
+        raise _refuse(
+            "the selected steps have no tiles",
+            "check the tileset= value against the table's key column",
+        )
+    doc["minzoom"], doc["maxzoom"] = extent["minzoom"], extent["maxzoom"]
+    doc["bounds"] = [float(b) for b in extent["bounds"]]
+    doc["center"] = list(extent["center"])
+    block = T.time_block(sel.values, _declared_period(info))
+    block["tokens"] = T.tokens(
+        sel.values, sel.unit
+    )  # the table's unit, as the export names its steps
+    block["default"], block["unit"] = block["tokens"][-1], sel.unit
+    doc["time"] = block
+    return doc
+
+
 def slice_tilejson(
     spark, table: str, tiles_url, tileset: Any = None, time: Any = None
 ) -> Dict[str, Any]:
@@ -364,6 +534,10 @@ def slice_tilejson(
     properties (the box of every tileset together, or the ``bounds=`` the table was given).
     """
     props = table_properties(spark, table)
+    if time is not None and T.is_series(time):
+        info = C.read_properties(props, tileset)
+        if info["time_col"] is not None and _steps.column_kind(spark, table, info):
+            return series_tilejson(spark, table, tiles_url, tileset, time)
     doc = C.tilejson(props, tiles_url, tileset)
     if tileset is None and time is None:
         return doc
@@ -385,11 +559,6 @@ def slice_tilejson(
         conds.append(F.col(_q(info["tileset_col"])) == F.lit(tileset))
     if time is not None:
         sel = _steps.selection(spark, table, info, time)
-        if sel.series:
-            raise _refuse(
-                f"time={time!r} selects a series, and this TileJSON describes one slice",
-                "pass one value of the time column",
-            )
         conds.append(sel.filter)
     frame = spark.table(table)
     for cond in conds:

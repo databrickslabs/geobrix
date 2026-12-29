@@ -160,7 +160,7 @@ def gbx_tiles_tilejson(
     spark: SparkSession,
     table: str,
     *,
-    tiles_url: Optional[str] = None,
+    tiles_url: Union[str, Sequence[str], None] = None,
     tileset: Any = None,
     time: Any = None,
 ) -> Dict[str, Any]:
@@ -169,13 +169,20 @@ def gbx_tiles_tilejson(
     Args:
         spark: The session.
         table: A table written by :func:`gbx_tiles_write`.
-        tiles_url: The tile URL template (``https://host/{z}/{x}/{y}.png``) to put in ``tiles``.
+        tiles_url: The tile URL template (``https://host/{z}/{x}/{y}.png``) to put in ``tiles``. With a series ``time``
+            it must hold ``{time}`` where the step token goes (``https://host/msl/{time}/{z}/{x}/{y}.png``); a list of
+            templates is kept as the ``tiles`` list.
         tileset: The value of the tileset column, for the TileJSON of that tileset alone: its zoom range, bounds and centre are
             worked out over its own tiles, and its metadata is the tileset's own, as :func:`gbx_tiles_to_pmtiles` works out its
             archive's. Without it the document is the table's, whose ``bounds`` frame every tileset together and whose
             metadata is the table-wide keys alone, never one tileset's.
         time: The value of the time column, for one slice of a time-keyed table, as ``tileset``. For a DATE, TIMESTAMP
             or TIMESTAMP_NTZ column the document carries the step as ``gbx:time`` (``value``, ``token``, ``period``).
+            A series form (a list, a ``(start, end)`` range with ``None`` for an open end, ``"all"`` or ``"latest"``)
+            gives the root document of a series: ``tiles`` is ``tiles_url``, the zoom range and bounds cover the
+            selected steps, and a ``time`` block lists their ``values``, ``tokens``, ``default`` (the latest), ``period``,
+            ``unit`` and ``zone``. No file is read or written. A list or range on a time column that is not DATE,
+            TIMESTAMP or TIMESTAMP_NTZ is refused with a Fix.
 
     A table of elevation tiles adds ``"encoding": "mapbox"`` (Terrain-RGB) or ``"terrarium"``, the values of the
     ``raster-dem`` source in MapLibre and Mapbox; any other table has no ``encoding`` key.
@@ -244,7 +251,8 @@ def gbx_tiles_to_pmtiles(
     tileset: Any = None,
     **options: Any,
 ) -> str:
-    """Write one slice of a tile table as a single PMTiles archive; returns the archive file path.
+    """Write one slice of a tile table as a single PMTiles archive; returns the archive file path. With a series form of
+    ``time``, write a PMTiles series instead, in one Spark job; returns the series root ``path``.
 
     Any PMTiles reader (MapLibre through the ``pmtiles://`` protocol, ``pmtiles show``) can then use the archive.
 
@@ -256,8 +264,12 @@ def gbx_tiles_to_pmtiles(
         time: The value of the time column to export; required when the table has one (an archive holds one slice). For a
             DATE, TIMESTAMP or TIMESTAMP_NTZ column the archive's metadata carries the step as ``gbx:time``
             (``value``, ``token``, ``period``). A series form (a list, a range, ``"all"``, ``"latest"``) is not an
-            archive's slice.
-        tileset: The value of the tileset column to export; required when the table has one.
+            archive's slice. A series form is a list of steps, a ``(start, end)`` range (``None`` for an open end), ``"all"``
+            or ``"latest"``: it writes ``path/{token}.pmtiles`` per step and ``path/series.json`` (a TileJSON-style root with
+            a ``time`` block), all steps in ONE Spark job, never a loop of exports. ``mode`` is ``overwrite`` (default) or
+            ``append``: an append adds the selected steps to the root and rebuilds it from the complete steps on disk.
+        tileset: The value of the tileset column to export; required when the table has one. A series export takes ONE
+            tileset (a list is refused with a Fix).
         **options: ``pmtiles_gbx`` writer options (``fileName``, ``tileType``, ``tileCompression``, ``bounds``, ``metadata`` as a
             JSON string or a dict). They win over the defaults read from the table: its tile type, compression and
             metadata (name, description, attribution, ``vector_layers``, zoom range, bounds, centre, and the ``encoding``
@@ -265,6 +277,14 @@ def gbx_tiles_to_pmtiles(
             ``metadata`` option replaces the default metadata but keeps the table's ``encoding``, and one that names another
             encoding is refused. ``bounds`` is ``(west, south, east, north)`` in degrees for the header and the metadata, in
             place of the box of the finest coverage (the tiles no finer tile covers). ``shardZoom`` is always 0: one archive.
+            A series export takes ``mode``, ``retain``, ``catalog``, ``timeFormat``, ``metadata`` and ``period`` only.
+            ``retain`` keeps the steps within that window of the latest (a count of steps such as ``24``, or an ISO 8601
+            duration such as ``"PT72H"``; ``"all"`` clears a recorded window) and deletes the rest after the root is
+            rewritten; ``catalog="stac"`` also writes ``collection.json`` and ``items.json`` (one item per step);
+            ``timeFormat`` is a strftime pattern for the step token in place of the default (it must keep every step
+            apart); ``metadata`` (a dict or JSON) is merged over the table's, and every step keeps its own ``gbx:time``;
+            ``period`` is the step the values sit on (default: the period the table was declared with; an inferred period
+            is never held against the values, and the root works one out over its steps).
 
     Tiles are written in tile-id order. The archive is written on the driver's file system (a UC Volume is FUSE-mounted
     on a cluster), so ``path`` must be a local or ``/Volumes`` path.
@@ -285,7 +305,9 @@ def gbx_tiles_to_folder(
     tileset: Any = None,
     **options: Any,
 ) -> str:
-    """Write one slice of a tile table as a ``{z}/{x}/{y}.{ext}`` folder; returns ``path``.
+    """Write one slice of a tile table as a ``{z}/{x}/{y}.{ext}`` folder; returns ``path``. With a series form of
+    ``time``, write a folder series instead, in one Spark job: ``path/{token}/{z}/{x}/{y}.{ext}`` per step (each a folder
+    with its own ``tilejson.json``) and ``path/tilejson.json`` (the root, with a ``time`` block).
 
     Any static file host or XYZ client (MapLibre, Leaflet, QGIS) can then use the folder.
 
@@ -294,12 +316,17 @@ def gbx_tiles_to_folder(
         table: A table written by :func:`gbx_tiles_write`.
         path: The folder to write: a UC Volume path (``/Volumes/c/s/v/roads``), empty or new, or one this writer made.
         time: The value of the time column to export; required when the table has one (a folder holds one slice). For a
-            DATE, TIMESTAMP or TIMESTAMP_NTZ column the marker and the catalog carry the step as ``gbx:time``.
-        tileset: The value of the tileset column to export; required when the table has one.
+            DATE, TIMESTAMP or TIMESTAMP_NTZ column the marker and the catalog carry the step as ``gbx:time``. A series
+            form is a list of steps, a ``(start, end)`` range (``None`` for an open end), ``"all"`` or ``"latest"``.
+        tileset: The value of the tileset column to export; required when the table has one. A series export takes ONE
+            tileset.
         **options: ``mode`` (``append``, the default, or ``overwrite``; a folder with other files in it is refused in
             both), and the ``xyz_gbx`` writer options ``scheme`` (``xyz`` or ``tms``), ``tileCompression`` (``none`` or
             ``gzip``; MVT only) and ``catalog`` (``none``, ``tilejson`` or ``metadata``). A gzip MVT table writes its
-            tiles gzipped once.
+            tiles gzipped once. A series export also takes ``retain``, ``timeFormat``, ``metadata`` and ``period``, as
+            :func:`gbx_tiles_to_pmtiles` does, and its ``catalog`` is ``none`` or ``stac``. A folder names each step from
+            its period, so a series whose steps are irregular (no period) needs ``period=``; a regular series takes the
+            table's. Use PMTiles for a rolling window: ``retain`` deletes a folder step file by file.
 
     The marker file ``.gbx-xyz.json`` is written before the first tile (``"status": "writing"``) and completed after the last
     (``"status": "complete"``), so a folder that holds the first is a write that did not finish. The folder is

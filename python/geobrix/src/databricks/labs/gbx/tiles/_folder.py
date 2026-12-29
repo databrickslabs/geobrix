@@ -7,7 +7,11 @@ from typing import Any
 
 from databricks.labs.gbx.tiles import _contract as C
 from databricks.labs.gbx.tiles import _steps
-from databricks.labs.gbx.tiles._pmtiles import _slice_filter
+from databricks.labs.gbx.tiles._pmtiles import (
+    _series_frame,
+    _slice_filter,
+    _write_series,
+)
 from databricks.labs.gbx.tiles._write import _check_table_name, table_properties
 
 _OPTIONS = (
@@ -22,6 +26,9 @@ def to_folder(
 ) -> str:
     """Write one slice of the tile table ``table`` with the ``xyz_gbx`` writer; returns ``path``.
 
+    A series form of ``time`` (a list, a range, ``"all"``, ``"latest"``) writes a folder series instead, in one Spark job:
+    ``path/{token}/{z}/{x}/{y}.{ext}`` and ``path/tilejson.json``.
+
     A gzip MVT table already stores gzipped payloads, and the writer writes a gzipped payload as it is, so the files hold
     each tile gzipped once whatever ``tileCompression`` says.
     """
@@ -33,6 +40,11 @@ def to_folder(
     info = C.read_properties(table_properties(spark, table), tileset)
     frame = spark.table(table)
     conds, sel = _slice_filter(spark, table, info, time, tileset)
+    if sel is not None and sel.series:
+        frame, opts, mode = _series_frame(
+            spark, table, info, sel, conds, options, layout="folder"
+        )
+        return _write_series(spark, "xyz_gbx", frame, opts, mode, path)
     for cond in conds:
         frame = frame.where(cond)
     mode = str(options.pop("mode", "append"))

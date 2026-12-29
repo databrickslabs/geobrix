@@ -45,6 +45,9 @@ class Settings:
     time_format: Optional[str] = None
     scheme: str = "xyz"
     ext: Optional[str] = None
+    # the unit came from a tile table whose regular period the writer was not given (an inferred one): its values may sit
+    # off the unit by a fixed offset (month-ends, noon, :30), so ``step_token`` does not hold them to the unit
+    off_unit: bool = False
 
     @property
     def zone(self) -> str:
@@ -157,11 +160,16 @@ def settings_for(
     time_format=None,
     scheme="xyz",
     ext=None,
+    unit=None,
 ) -> Settings:
     """The settings of a write into ``root``: the marker's when the root is a series (a mismatch is refused), else new ones
     from this write's values (the unit is fixed here, once). ``kind`` names the time kind of a writer that has no values
     yet (the folder writer, which names steps before it sees them); a root marked ``writing`` (a first write that has
-    not published) counts as new, its layout and kind still checked."""
+    not published) counts as new, its layout and kind still checked.
+
+    ``unit`` (a unit word such as ``hour``) is the token unit of a caller that knows it, a tile-table export: it stands in
+    for a declared ``period`` (the unit is not inferred from the values, so one value is enough), and the values are not
+    held to it. A declared ``period`` wins."""
     kind = kind or T.kinds(values)
     marker = read_marker(root)
     if marker is not None and marker.get("status") == PROVISIONAL:
@@ -171,6 +179,11 @@ def settings_for(
         if period is not None:
             unit = T.parse_period(period).unit
             T.check_on_period(values, period)
+        elif unit is not None:
+            _check_unit(unit)
+            return Settings(
+                layout, kind, unit, None, time_format, scheme, ext, off_unit=True
+            )
         else:
             if len(set(T.micros(v) for v in values)) < 2:
                 raise _refuse(
@@ -192,7 +205,8 @@ def settings_for(
                 "scheme",
                 "ext",
             )
-        }
+        },
+        off_unit=bool(marker.get("off_unit", False)),
     )
     checks = (
         (
@@ -244,7 +258,7 @@ def settings_for(
 
 def step_token(value: Any, s: Settings) -> str:
     """The token of ``value`` in the series: refuses a value finer than the series unit (it would share a token)."""
-    if s.time_format is None and not T.on_period(value, s.unit):
+    if s.time_format is None and not s.off_unit and not T.on_period(value, s.unit):
         raise _refuse(
             f"{T.iso(value)} is finer than the series' {s.unit} steps",
             f"date_trunc('{s.unit.upper()}', <time column>), or write a series of finer steps to a new root",
@@ -256,8 +270,11 @@ def step_path(root: str, s: Settings, token: str) -> str:
     return os.path.join(root, f"{token}.pmtiles" if s.layout == "pmtiles" else token)
 
 
-def partial_path(root: str, token: str) -> str:
-    return os.path.join(root, f".{token}.pmtiles{PARTIAL}")
+def partial_path(root: str, token: str, write_id: str = "") -> str:
+    """The temporary name of a step's archive. ``write_id`` is one write's (a writer makes it once), so two writes of one
+    step share no name and one's abort never removes the other's file."""
+    mid = f".{write_id}" if write_id else ""
+    return os.path.join(root, f".{token}{mid}.pmtiles{PARTIAL}")
 
 
 def pmtiles_step(path: str) -> Optional[Dict[str, Any]]:
@@ -593,10 +610,22 @@ def prepare_root(root: str, overwrite: bool) -> Optional[dict]:
     return read_marker(root)
 
 
-def check_options(kind: str, *, period=None, retain=None, catalog="none") -> None:
+def _check_unit(unit: Any) -> None:
+    if unit not in T.UNITS:
+        raise _refuse(
+            f"the token unit {unit!r} is not a unit",
+            f"pass one of {', '.join(T.UNITS)}",
+        )
+
+
+def check_options(
+    kind: str, *, period=None, retain=None, catalog="none", unit=None
+) -> None:
     """The options of ``publish``, refused on the driver before any task runs (so a refusal never leaves steps with no root)."""
     if period is not None:
         T.parse_period(period)
+    if unit is not None:
+        _check_unit(unit)
     if retain is not None:
         T.retain(
             [T.from_micros(0, kind)], retain

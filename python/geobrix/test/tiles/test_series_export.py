@@ -1,0 +1,423 @@
+"""Series export from a tile table: one job, the root, modes, retain, catalog, refusals."""
+
+import datetime as dt
+import json
+import os
+import pickle
+
+import pytest
+from pmtiles.reader import MmapSource, Reader
+
+from databricks.labs.gbx.tiles import _series as S
+from databricks.labs.gbx.tiles import functions as tf
+from databricks.labs.gbx.tiles.errors import TileTableError
+
+pytestmark = pytest.mark.delta
+UTC = dt.timezone.utc
+H0 = dt.datetime(2026, 6, 1, tzinfo=UTC)
+DDL = "t TIMESTAMP, z INT, x INT, y INT, tile BINARY"
+
+
+def png(v):
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.fromarray(np.full((4, 4, 4), v % 255, dtype=np.uint8), "RGBA").save(
+        buf, "PNG"
+    )
+    return buf.getvalue()
+
+
+def hourly_rows(hours=range(6), start=H0):
+    return [
+        (start + dt.timedelta(hours=h), z, x, y, png(h * 7 + z))
+        for h in hours
+        for z, x, y in ((0, 0, 0), (1, 0, 0), (1, 1, 1))
+    ]
+
+
+_COUNT = [0]
+
+
+def _table(spark, request, rows, ddl=DDL, **write):
+    _COUNT[0] += 1
+    name = f"series_export_{_COUNT[0]}_{os.getpid()}"
+    tf.gbx_tiles_write(
+        spark.createDataFrame(rows, ddl), name, mode="overwrite", **write
+    )
+    request.addfinalizer(lambda: spark.sql(f"DROP TABLE IF EXISTS {name}"))
+    return name
+
+
+@pytest.fixture
+def hourly(spark, request):
+    """Six hourly steps; the period (PT1H) is inferred, never declared."""
+    return _table(spark, request, hourly_rows(), time_col="t", metadata={"name": "msl"})
+
+
+@pytest.fixture
+def hourly_declared(spark, request):
+    return _table(
+        spark,
+        request,
+        hourly_rows(),
+        time_col="t",
+        period="PT1H",
+        metadata={"name": "msl"},
+    )
+
+
+def jobs_of(spark, fn):
+    """How many ``DataFrameWriter.save`` calls ``fn`` made (one per Spark write job). Counts the classic writer class
+    only: a Spark Connect session saves through ``pyspark.sql.connect.readwriter`` and is not counted here.
+    """
+    calls = []
+    import pyspark.sql.readwriter as rw
+
+    real = rw.DataFrameWriter.save
+
+    def counted(self, *a, **k):
+        calls.append(1)
+        return real(self, *a, **k)
+
+    rw.DataFrameWriter.save = counted
+    try:
+        out = fn()
+    finally:
+        rw.DataFrameWriter.save = real
+    return out, len(calls)
+
+
+def series_doc(root):
+    return json.load(open(os.path.join(root, "series.json")))
+
+
+def step_meta(path):
+    with open(path, "rb") as f:
+        return Reader(MmapSource(f)).metadata()
+
+
+def test_all_steps_in_one_write(spark, hourly, tmp_path):
+    root, saves = jobs_of(
+        spark,
+        lambda: tf.gbx_tiles_to_pmtiles(spark, hourly, str(tmp_path / "s"), time="all"),
+    )
+    assert saves == 1 and root == str(tmp_path / "s")
+    doc = series_doc(root)
+    assert (
+        doc["time"]["tokens"] == [f"20260601T0{h}Z" for h in range(6)]
+        and doc["time"]["period"] == "PT1H"
+    )
+    assert doc["name"] == "msl" and (doc["minzoom"], doc["maxzoom"]) == (0, 1)
+
+
+def test_list_range_and_latest(spark, hourly, hourly_declared, tmp_path):
+    two = [H0 + dt.timedelta(hours=1), H0 + dt.timedelta(hours=4)]
+    # an inferred period is a fact about the steps exported, never handed on: two steps three hours apart infer PT3H
+    a = series_doc(
+        tf.gbx_tiles_to_pmtiles(spark, hourly, str(tmp_path / "a"), time=two)
+    )
+    assert a["time"]["tokens"] == ["20260601T01Z", "20260601T04Z"]
+    assert a["time"]["period"] == "PT3H" and a["time"]["unit"] == "hour"
+    # a period the table DECLARED is the series' period whichever steps are exported
+    d = series_doc(
+        tf.gbx_tiles_to_pmtiles(spark, hourly_declared, str(tmp_path / "d"), time=two)
+    )
+    assert d["time"]["tokens"] == a["time"]["tokens"] and d["time"]["period"] == "PT1H"
+    rng = (H0 + dt.timedelta(hours=2), H0 + dt.timedelta(hours=3))
+    b = series_doc(
+        tf.gbx_tiles_to_pmtiles(spark, hourly, str(tmp_path / "b"), time=rng)
+    )
+    assert b["time"]["tokens"] == ["20260601T02Z", "20260601T03Z"]
+    c = series_doc(
+        tf.gbx_tiles_to_pmtiles(spark, hourly, str(tmp_path / "c"), time="latest")
+    )
+    assert c["time"]["tokens"] == ["20260601T05Z"] and c["time"]["unit"] == "hour"
+
+
+def test_latest_append_with_retain_is_the_scheduled_job(spark, hourly, tmp_path):
+    root = str(tmp_path / "s")
+    tf.gbx_tiles_to_pmtiles(spark, hourly, root, time="all")  # 00..05
+    new = spark.createDataFrame(hourly_rows([6]), DDL)
+    tf.gbx_tiles_write(new, hourly, mode="append", time_col="t")
+    tf.gbx_tiles_to_pmtiles(
+        spark, hourly, root, time="latest", mode="append", retain="PT3H"
+    )
+    assert series_doc(root)["time"]["tokens"] == [
+        "20260601T04Z",
+        "20260601T05Z",
+        "20260601T06Z",
+    ]
+    assert sorted(f for f in os.listdir(root) if f.endswith(".pmtiles")) == [
+        "20260601T04Z.pmtiles",
+        "20260601T05Z.pmtiles",
+        "20260601T06Z.pmtiles",
+    ]
+
+
+def test_folder_series_and_stac(spark, hourly, tmp_path):
+    root, saves = jobs_of(
+        spark,
+        lambda: tf.gbx_tiles_to_folder(
+            spark, hourly, str(tmp_path / "f"), time="all", catalog="stac"
+        ),
+    )
+    assert saves == 1 and root == str(tmp_path / "f")
+    doc = json.load(open(tmp_path / "f" / "tilejson.json"))
+    assert (
+        doc["tiles"] == ["{time}/{z}/{x}/{y}.png"] and len(doc["time"]["tokens"]) == 6
+    )
+    assert doc["time"]["period"] == "PT1H" and doc["name"] == "msl"
+    items = json.load(open(tmp_path / "f" / "items.json"))["features"]
+    assert [i["properties"]["datetime"] for i in items][0] == "2026-06-01T00:00:00Z"
+    assert (tmp_path / "f" / "20260601T05Z" / "1" / "1" / "1.png").is_file()
+    assert (tmp_path / "f" / "20260601T05Z" / "tilejson.json").is_file()
+
+
+def test_series_tilejson_has_no_files(spark, hourly):
+    url = "https://cdn.example/msl/{time}/{z}/{x}/{y}.png"
+    doc = tf.gbx_tiles_tilejson(spark, hourly, tiles_url=url, time="all")
+    assert doc["tiles"] == [url] and doc["time"]["default"] == "20260601T05Z"
+    assert doc["name"] == "msl" and (doc["minzoom"], doc["maxzoom"]) == (0, 1)
+    two = tf.gbx_tiles_tilejson(spark, hourly, tiles_url=[url, url], time="all")
+    assert two["tiles"] == [url, url]
+    with pytest.raises(Exception, match=r"\{time\}.*Fix:"):
+        tf.gbx_tiles_tilejson(
+            spark,
+            hourly,
+            tiles_url="https://cdn.example/{z}/{x}/{y}.png",
+            time="all",
+        )
+    with pytest.raises(Exception, match=r"tiles_url.*\{time\}.*Fix:"):
+        tf.gbx_tiles_tilejson(spark, hourly, tiles_url=None, time="all")
+
+
+def test_single_value_still_exports_one_archive(spark, hourly, tmp_path):
+    out = tf.gbx_tiles_to_pmtiles(spark, hourly, str(tmp_path / "one.pmtiles"), time=H0)
+    assert out.endswith("one.pmtiles") and os.path.isfile(out)
+
+
+def test_series_refusals(spark, hourly, tmp_path):
+    with pytest.raises(Exception, match="option.*Fix:"):
+        tf.gbx_tiles_to_pmtiles(
+            spark, hourly, str(tmp_path / "a"), time="all", shardZoom=4
+        )
+    with pytest.raises(Exception, match="no step.*Fix:"):
+        tf.gbx_tiles_to_pmtiles(
+            spark,
+            hourly,
+            str(tmp_path / "b"),
+            time=(H0 + dt.timedelta(days=9), H0 + dt.timedelta(days=10)),
+        )
+
+
+def test_irregular_folder_series_needs_period(spark, request, tmp_path):
+    name = _table(
+        spark,
+        request,
+        [(H0 + dt.timedelta(hours=h), 0, 0, 0, png(h)) for h in (0, 2, 5)],
+        time_col="t",
+    )
+    with pytest.raises(Exception, match="irregular.*Fix:"):
+        tf.gbx_tiles_to_folder(spark, name, str(tmp_path / "f"), time="all")
+    tf.gbx_tiles_to_folder(spark, name, str(tmp_path / "g"), time="all", period="PT1H")
+    root = tf.gbx_tiles_to_pmtiles(spark, name, str(tmp_path / "p"), time="all")
+    assert series_doc(root)["time"]["period"] is None  # PMTiles needs none
+
+
+def test_one_step_export_of_an_irregular_table_is_tokened_at_the_table_unit(
+    spark, request, tmp_path
+):
+    """The table's token unit travels to the writer, so one value (midnight) is not tokened at the day."""
+    name = _table(
+        spark,
+        request,
+        [(H0 + dt.timedelta(hours=h), 0, 0, 0, png(h)) for h in (0, 2, 5)],
+        time_col="t",
+    )
+    doc = series_doc(
+        tf.gbx_tiles_to_pmtiles(spark, name, str(tmp_path / "a"), time=[H0])
+    )
+    assert doc["time"]["tokens"] == ["20260601T00Z"] and doc["time"]["unit"] == "hour"
+    latest = series_doc(
+        tf.gbx_tiles_to_pmtiles(spark, name, str(tmp_path / "b"), time="latest")
+    )
+    assert latest["time"]["tokens"] == ["20260601T05Z"]
+    root = tf.gbx_tiles_to_folder(
+        spark, name, str(tmp_path / "c"), time=[H0], period="PT1H"
+    )
+    assert (tmp_path / "c" / "20260601T00Z").is_dir() and root == str(tmp_path / "c")
+
+
+def test_regular_series_off_the_unit_is_not_refused_when_no_period_is_declared(
+    spark, request, tmp_path
+):
+    """Month-end DATEs (P1M), a daily series at noon (P1D) and an hourly one at :30 infer a period their values do
+    not sit on; an inferred period is never held against them, in either layout."""
+    month_end = _table(
+        spark,
+        request,
+        [
+            (dt.date(2026, m, d), 0, 0, 0, png(m))
+            for m, d in ((1, 31), (2, 28), (3, 31))
+        ],
+        ddl="t DATE, z INT, x INT, y INT, tile BINARY",
+        time_col="t",
+    )
+    noon = _table(
+        spark,
+        request,
+        hourly_rows([0, 24, 48], start=dt.datetime(2026, 6, 1, 12, tzinfo=UTC)),
+        time_col="t",
+    )
+    half = _table(
+        spark,
+        request,
+        hourly_rows([0, 1, 2], start=dt.datetime(2026, 6, 1, 0, 30, tzinfo=UTC)),
+        time_col="t",
+    )
+    want = {
+        month_end: (["202601", "202602", "202603"], "P1M", "month"),
+        noon: (["20260601", "20260602", "20260603"], "P1D", "day"),
+        half: (["20260601T00Z", "20260601T01Z", "20260601T02Z"], "PT1H", "hour"),
+    }
+    for i, (table, (tokens, period, unit)) in enumerate(want.items()):
+        p = series_doc(
+            tf.gbx_tiles_to_pmtiles(spark, table, str(tmp_path / f"p{i}"), time="all")
+        )
+        assert p["time"]["tokens"] == tokens and p["time"]["period"] == period
+        assert p["time"]["unit"] == unit
+        f = tf.gbx_tiles_to_folder(spark, table, str(tmp_path / f"f{i}"), time="all")
+        doc = json.load(open(os.path.join(f, "tilejson.json")))
+        assert doc["time"]["tokens"] == tokens and doc["time"]["period"] == period
+        assert all((tmp_path / f"f{i}" / t).is_dir() for t in tokens)
+
+
+def test_a_declared_period_is_still_held_against_the_values(spark, request, tmp_path):
+    t = _table(
+        spark,
+        request,
+        hourly_rows([0, 1, 2], start=dt.datetime(2026, 6, 1, 0, 30, tzinfo=UTC)),
+        time_col="t",
+    )
+    with pytest.raises(Exception, match=r"does not sit on the period PT1H.*Fix:"):
+        tf.gbx_tiles_to_pmtiles(
+            spark, t, str(tmp_path / "s"), time="all", period="PT1H"
+        )
+
+
+def test_a_list_time_on_a_string_key_is_refused_with_a_fix(spark, request, tmp_path):
+    t = _table(
+        spark,
+        request,
+        [("2024", 0, 0, 0, png(1)), ("2025", 0, 0, 0, png(2))],
+        ddl="year STRING, z INT, x INT, y INT, tile BINARY",
+        time_col="year",
+    )
+    for form in (["2024", "2025"], ("2024", "2025")):
+        with pytest.raises(
+            TileTableError, match=r"string.*make_date.*Fix:|Fix:.*make_date"
+        ):
+            tf.gbx_tiles_to_pmtiles(spark, t, str(tmp_path / "p"), time=form)
+        with pytest.raises(TileTableError, match="Fix:"):
+            tf.gbx_tiles_to_folder(spark, t, str(tmp_path / "f"), time=form)
+        with pytest.raises(TileTableError, match="Fix:"):
+            tf.gbx_tiles_tilejson(spark, t, tiles_url="u/{z}/{x}/{y}.png", time=form)
+    # a scalar slice of a string key is exactly what it was
+    out = tf.gbx_tiles_to_pmtiles(spark, t, str(tmp_path / "one.pmtiles"), time="2024")
+    assert os.path.isfile(out)
+
+
+def test_series_of_many_tilesets_is_refused(spark, request, tmp_path):
+    rows = [
+        (s, H0 + dt.timedelta(hours=h), 0, 0, 0, png(h)) for s in "ab" for h in (0, 1)
+    ]
+    t = _table(
+        spark,
+        request,
+        rows,
+        ddl="ts STRING, t TIMESTAMP, z INT, x INT, y INT, tile BINARY",
+        time_col="t",
+        tileset_col="ts",
+    )
+    with pytest.raises(TileTableError, match=r"several tilesets.*Fix:"):
+        tf.gbx_tiles_to_pmtiles(
+            spark, t, str(tmp_path / "x"), time="all", tileset=["a", "b"]
+        )
+    doc = series_doc(
+        tf.gbx_tiles_to_pmtiles(spark, t, str(tmp_path / "y"), time="all", tileset="a")
+    )
+    assert doc["time"]["tokens"] == ["20260601T00Z", "20260601T01Z"]
+
+
+def test_user_metadata_is_merged_and_each_step_keeps_gbx_time(spark, hourly, tmp_path):
+    root = tf.gbx_tiles_to_pmtiles(
+        spark,
+        hourly,
+        str(tmp_path / "s"),
+        time="all",
+        metadata={"name": "wind", "attribution": "me"},
+    )
+    doc = series_doc(root)
+    assert doc["name"] == "wind" and doc["attribution"] == "me"
+    meta = step_meta(os.path.join(root, "20260601T02Z.pmtiles"))
+    assert meta["name"] == "wind"
+    assert meta["gbx:time"] == {
+        "value": "2026-06-01T02:00:00Z",
+        "token": "20260601T02Z",
+        "period": "PT1H",
+    }
+    with pytest.raises(TileTableError, match=r"gbx:time.*Fix:"):
+        tf.gbx_tiles_to_pmtiles(
+            spark,
+            hourly,
+            str(tmp_path / "bad"),
+            time="all",
+            metadata={"gbx:time": {"value": "x"}},
+        )
+
+
+def test_the_same_step_written_twice_at_once_has_two_partial_names(tmp_path):
+    """Two writers of one step share no temporary name; abort removes only its own."""
+    from pyspark.sql.types import (
+        BinaryType,
+        IntegerType,
+        StructField,
+        StructType,
+        TimestampType,
+    )
+
+    from databricks.labs.gbx.ds.pmtiles import PMTilesSeriesWriter
+
+    schema = StructType(
+        [
+            StructField("t", TimestampType()),
+            StructField("z", IntegerType()),
+            StructField("x", IntegerType()),
+            StructField("y", IntegerType()),
+            StructField("bytes", BinaryType()),
+        ]
+    )
+    opts = {"timeCol": "t", "period": "PT1H"}
+    a = PMTilesSeriesWriter(str(tmp_path / "s"), opts, False, schema)
+    b = PMTilesSeriesWriter(str(tmp_path / "s"), opts, False, schema)
+    tok = "20260601T00Z"
+    assert a.write_id != b.write_id and len(a.write_id) == 12
+    assert a._partial(tok) != b._partial(tok)
+    assert pickle.loads(pickle.dumps(a))._partial(tok) == a._partial(tok)
+    for w in (a, b):
+        open(w._partial(tok), "wb").write(b"x")
+    # a's step is in the message: abort names a's partial only
+    msgs = [a.write(iter([(H0, 0, 0, 0, png(1))]))]
+    pickle.loads(pickle.dumps(a)).abort(msgs)
+    assert not os.path.exists(a._partial(tok)) and os.path.exists(b._partial(tok))
+
+
+def test_settings_take_a_unit_when_there_is_no_period(tmp_path):
+    s = S.settings_for(str(tmp_path / "r"), "pmtiles", [H0], unit="hour")
+    assert (s.unit, s.period) == ("hour", None)
+    with pytest.raises(TileTableError, match=r"unit.*Fix:"):
+        S.settings_for(str(tmp_path / "r"), "pmtiles", [H0], unit="hr")

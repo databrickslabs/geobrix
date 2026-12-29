@@ -560,9 +560,9 @@ def test_pmtiles_abort_removes_this_jobs_partials_from_the_disk(tmp_path):
     root = tmp_path / "s"
     w = _pm_writer(root, period="PT1H")
     msgs = [w.write(iter(steps([0, 1])))]
-    mine = [S.partial_path(str(root), t) for t in ("20260601T00Z", "20260601T01Z")]
+    mine = [w._partial(t) for t in ("20260601T00Z", "20260601T01Z")]
     other = S.partial_path(
-        str(root), "20260601T09Z"
+        str(root), "20260601T09Z", "someoneelse1"
     )  # another writer's archive: not this job's name
     for p in (*mine, other):
         open(p, "wb").write(b"x")

@@ -313,20 +313,30 @@ def test_background_case_is_one_setting(spark, table):
     )
 
 
-def test_groups_per_time_slice(spark, tmp_path):
+@pytest.mark.parametrize("kind", ["STRING", "DATE", "TIMESTAMP"])
+def test_groups_per_time_slice(spark, tmp_path, kind):
+    """The time key goes through the pandas stage and back with its type and value."""
     name = f"tiles_tm_{tmp_path.name[-8:]}".replace("-", "_")
     rows = [("2024-01-01",) + r for r in level(2, [0, 1], [0, 1])] + [
         ("2024-02-01",) + r for r in level(2, [2, 3], [2, 3], 50)
     ]
     df = spark.createDataFrame(rows, "d STRING, z INT, x INT, y INT, bytes BINARY")
+    df = df.withColumn("d", df["d"].cast(kind))
     gbx_tiles_write(df, name, time_col="d")
     try:
-        gbx_tiles_build_overviews(spark, name, 1)
+        gbx_tiles_build_overviews(spark, name, 0)
+        assert dict(spark.table(name).dtypes)["d"] == kind.lower()
         got = sorted(
             tuple(r)
-            for r in spark.sql(f"SELECT d, x, y FROM {name} WHERE z = 1").collect()
+            for r in spark.sql(
+                f"SELECT CAST(d AS STRING) d, z, x, y FROM {name} WHERE z < 2"
+            ).collect()
         )
-        assert got == [("2024-01-01", 0, 0), ("2024-02-01", 1, 1)]
+        want = [("2024-01-01", 0, 0, 0), ("2024-01-01", 1, 0, 0)]
+        want += [("2024-02-01", 0, 0, 0), ("2024-02-01", 1, 1, 1)]
+        if kind == "TIMESTAMP":
+            want = [(w[0] + " 00:00:00",) + w[1:] for w in want]
+        assert got == sorted(want)
     finally:
         spark.sql(f"DROP TABLE IF EXISTS {name}")
 
@@ -637,7 +647,7 @@ def test_a_level_below_a_stopped_write_is_still_foreign(spark, table):
 
 @pytest.mark.parametrize("stage_levels", [1, 4])
 def test_each_level_of_a_pass_is_one_stage_of_one_line(
-    spark, table, monkeypatch, stage_levels
+    spark, table, monkeypatch, capsys, stage_levels
 ):
     """A pass is a line of grouped stages, each read once: one stage per STAGE_LEVELS levels, and no level twice."""
     from databricks.labs.gbx.tiles import _overviews
@@ -647,7 +657,8 @@ def test_each_level_of_a_pass_is_one_stage_of_one_line(
     lvl = spark.table(table).select("z", "x", "y", "tile")
     frame = _overviews._chain(lvl, [], "tile", s, 4, 0, tiles=16)
     frame.write.format("noop").mode("overwrite").save()
-    plan = frame._jdf.queryExecution().executedPlan().toString()
+    frame.explain()  # the physical plan, printed by classic and Connect sessions alike
+    plan = capsys.readouterr().out
     assert plan.count("FlatMapGroupsInPandas") == -(-4 // stage_levels), plan
     assert sorted((r.z, r.x, r.y) for r in frame.collect()) == sorted(
         (r.z, r.x, r.y) for r in _expected_keys(4, 0)
@@ -728,3 +739,119 @@ def test_a_resume_writes_a_stopped_multi_level_write_again_in_one_write(
     restore()
     gbx_tiles_build_overviews(spark, table, 0)
     assert _rows(spark, table) == _rows(spark, twin)
+
+
+# --- bounds of a stage group, and more stop points ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("stage_levels", [1, 4])
+def test_a_stage_group_holds_at_most_four_to_the_stage_levels_tiles(
+    spark, monkeypatch, stage_levels
+):
+    """At a stage's top zoom and at a zoom that only passes through alike, so no Python call holds more."""
+    from pyspark.sql import functions as F
+
+    from databricks.labs.gbx.tiles import _overviews
+
+    monkeypatch.setattr(_overviews, "STAGE_LEVELS", stage_levels)
+    side = 64  # 4,096 tiles a zoom, at z6 and z5 (as a stage of top 5 sees the z6 rows it passes through)
+    frame = (
+        spark.range(side * side)
+        .select(
+            F.lit("a").alias("ts"),
+            (F.col("id") % side).cast("int").alias("x"),
+            (F.col("id") / side).cast("int").alias("y"),
+        )
+        .crossJoin(spark.createDataFrame([(5,), (6,)], "z INT"))
+    )
+    staged, by = _overviews._stage_groups(frame, ["ts"])
+    sizes = [r[0] for r in staged.groupBy(*by).count().select("count").collect()]
+    assert max(sizes) == 4**stage_levels
+    assert sum(sizes) == 2 * side * side
+
+    calls = []
+    real = _overviews._stage_groups
+
+    def counted(*args):
+        calls.append(1)
+        return real(*args)
+
+    monkeypatch.setattr(_overviews, "_stage_groups", counted)
+    s = _overviews._settings("average", None, 0.0, None)
+    lvl = spark.createDataFrame(
+        level(4, range(4, 8), range(4, 8)), "z INT, x INT, y INT, tile BINARY"
+    )
+    _overviews._chain(lvl, [], "tile", s, 4, 0, tiles=16)
+    assert len(calls) == -(-4 // stage_levels)  # every stage groups its rows this way
+
+
+def test_a_replace_that_stops_before_its_delete_is_refused_without_replace(
+    spark, table, monkeypatch
+):
+    """The record goes before the delete: the levels left are not taken as built by a call without replace."""
+    gbx_tiles_build_overviews(spark, table, 2)
+    real = spark.sql
+
+    def sql(query, *args, **kwargs):
+        if query.startswith(f"DELETE FROM {table}"):
+            raise _Stop()
+        return real(query, *args, **kwargs)
+
+    monkeypatch.setattr(spark, "sql", sql)
+    with pytest.raises(_Stop):
+        gbx_tiles_build_overviews(spark, table, 2, replace=True)
+    monkeypatch.setattr(spark, "sql", real)
+    assert "gbx.tiles.overviews" not in props(spark, table)
+    assert counts(spark, table) == {4: 16, 3: 4, 2: 1}
+    with pytest.raises(TileTableError, match=r"zoom levels \[2, 3\]"):
+        gbx_tiles_build_overviews(spark, table, 2)
+    gbx_tiles_build_overviews(spark, table, 2, replace=True)
+    assert counts(spark, table) == {4: 16, 3: 4, 2: 1}
+
+
+def test_a_stop_after_the_stale_delete_and_before_the_record_resumes(
+    spark, table, twin, monkeypatch
+):
+    """A stopped write of z3 to z0, then a call to min_z 2 that stops after it drops z1 and z0."""
+    from databricks.labs.gbx.tiles import _overviews
+
+    _varied(spark, table)
+    _varied(spark, twin)
+    gbx_tiles_build_overviews(spark, twin, 2)
+    restore = _stop_write(monkeypatch, after_commit=True)
+    with pytest.raises(_Stop):
+        gbx_tiles_build_overviews(spark, table, 0)
+    restore()
+    real = _overviews._record
+
+    def record(*args):
+        raise _Stop()
+
+    monkeypatch.setattr(_overviews, "_record", record)
+    with pytest.raises(_Stop):
+        gbx_tiles_build_overviews(spark, table, 2)
+    monkeypatch.setattr(_overviews, "_record", real)
+    assert counts(spark, table) == {4: 16, 3: 4, 2: 1}
+    rec = _record_of(spark, table)
+    assert (rec["built_to"], rec["building"], rec["building_to"]) == (4, 3, 0)
+    gbx_tiles_build_overviews(spark, table, 2)
+    assert _rows(spark, table) == _rows(spark, twin)
+    assert _record_of(spark, table)["built_to"] == 2
+
+
+@pytest.mark.parametrize("after_commit", [False, True])
+def test_a_resume_to_a_lower_min_z_after_a_stopped_write_of_small_levels(
+    spark, table, twin, monkeypatch, after_commit
+):
+    _varied(spark, table)
+    _varied(spark, twin)
+    gbx_tiles_build_overviews(spark, twin, 0)
+    restore = _stop_write(monkeypatch, after_commit)
+    with pytest.raises(_Stop):
+        gbx_tiles_build_overviews(spark, table, 2)
+    restore()
+    rec = _record_of(spark, table)
+    assert (rec["built_to"], rec["building"], rec["building_to"]) == (4, 3, 2)
+    gbx_tiles_build_overviews(spark, table, 0)
+    assert _rows(spark, table) == _rows(spark, twin)
+    assert _record_of(spark, table)["built_to"] == 0

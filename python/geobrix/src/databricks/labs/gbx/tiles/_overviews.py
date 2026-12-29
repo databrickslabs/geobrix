@@ -17,10 +17,12 @@ from databricks.labs.gbx.tiles.errors import TileTableError
 FN = "gbx_tiles_build_overviews"
 KEY = C.PROP + "overviews"
 RASTER_TYPES = {"png", "jpeg", "webp"}
-# A level of at most this many tiles is built with every coarser level below it in ONE write. Each write to the table
-# has a fixed cost (about 16 s a level on Serverless, whatever its size); one pass over the small levels pays it once.
-# The frame form, one pass for every level, was faster than one write a level up to about 30,000 finest tiles
-# (estimated on Serverless): 20,000 leaves a margin. A larger level keeps its own write, so no pass grows unbounded.
+# The threshold is on the level a write READS. A level of more than this many tiles is read to build the next level
+# alone, in its own write. A level of at most this many is read to build every coarser level down to min_z in ONE
+# write. Each write to the table has a fixed cost (about 16 s on Serverless, whatever its size), so one write over the
+# small levels pays it once. A level read alone keeps each pass bounded, however large the pyramid. 20,000 is a
+# judgement: on Serverless one write of every level beat one write a level at 10,000 and 50,000 finest tiles alike,
+# and a larger threshold is unmeasured.
 TAIL_TILES = 20_000
 
 
@@ -112,6 +114,25 @@ def _stage_fn(
     return run
 
 
+def _stage_groups(frame, keys: List[str]):
+    """``frame`` with the group columns of a stage, and their names. Every row is grouped by its tile ``STAGE_LEVELS``
+    levels up, at its own zoom: at a stage's top level that ancestor holds whole subtrees down to the stage's lowest
+    level, and a row of any other zoom only passes through. Either way a group holds at most ``4 ** STAGE_LEVELS``
+    tiles, so no Python call holds more than that, whatever the input."""
+    from pyspark.sql import functions as F
+
+    def ancestor(c):
+        return F.shiftrightunsigned(F.col(c), STAGE_LEVELS)
+
+    staged = frame.select(
+        *frame.columns,
+        F.col("z").alias("_gz"),
+        ancestor("x").alias("_gx"),
+        ancestor("y").alias("_gy"),
+    )
+    return staged, [*keys, "_gz", "_gx", "_gy"]
+
+
 def _chain(
     level,
     keys: List[str],
@@ -124,36 +145,18 @@ def _chain(
     """Every level from ``from_z - 1`` down to ``min_z``, built from ``level`` (the rows at ``from_z``), as one frame.
 
     Each parent is built once. A stage groups the tiles of its top level by their ancestor ``STAGE_LEVELS`` levels up
-    and builds its levels (at most ``STAGE_LEVELS``) in one call per group. The next stage reads that output: its own top level is grouped the
-    same way, and every other row passes through in groups of nearby tiles. So the plan is one line of stages, and no
+    and builds its levels (at most ``STAGE_LEVELS``) in one call per group. The next stage reads that output: its own
+    top level is grouped the same way, and every other row passes through in groups of the same size (``_stage_groups``). So the plan is one line of stages, and no
     stage is read twice. A union of one frame per level, as this was, is read once per level below it where Spark does
     not share the exchange: on Serverless a 7-level pass of 2,916 tiles took 48 s against 4 s for its first level.
     ``tiles`` (the tiles at ``from_z``, when known) sets each stage's partitions.
     """
-    from pyspark.sql import functions as F
-
     cols = [*keys, "z", "x", "y", payload]
     cur, top, first = level.select(*cols), from_z, True
     schema = cur.schema
     while top > min_z:
         low = max(min_z, top - STAGE_LEVELS)
-        here = F.col("z") == top
-
-        def ancestor(
-            c,
-        ):  # the tile STAGE_LEVELS up holds whole subtrees down to low, whatever low is
-            return F.when(here, F.shiftrightunsigned(c, STAGE_LEVELS)).otherwise(
-                F.shiftrightunsigned(c, 8)
-            )
-
-        group = [
-            *[F.col(k) for k in keys],
-            F.col("z").alias("_gz"),
-            ancestor("x").alias("_gx"),
-            ancestor("y").alias("_gy"),
-        ]
-        staged = cur.select(*cols, *group[len(keys) :])
-        by = [*keys, "_gz", "_gx", "_gy"]
+        staged, by = _stage_groups(cur, keys)
         if tiles is not None:
             groups = max(1, tiles >> (2 * (from_z - top + STAGE_LEVELS)))
             staged = staged.repartition(min(MAX_STAGE_PARTITIONS, groups), *by)
@@ -265,8 +268,10 @@ def build_table(
     rec = _read_record(raw)
     redo = None  # the lowest level of a stopped run's one write of several levels, written again in one write
     if replace:
-        spark.sql(f"DELETE FROM {table} WHERE z < {from_z}")
+        # the record goes first: a run that stops before the delete leaves levels with no record, which a call without
+        # replace refuses as foreign; with the record kept, that call would skip them as built
         spark.sql(f"ALTER TABLE {table} UNSET TBLPROPERTIES IF EXISTS ({_lit(KEY)})")
+        spark.sql(f"DELETE FROM {table} WHERE z < {from_z}")
         start = from_z
     elif rec is None:
         start = from_z

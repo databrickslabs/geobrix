@@ -1,6 +1,7 @@
 """MVT property coercion (no pyspark): shared by the Spark-free MVT encoder and the Spark schemas."""
 
 import datetime as _dt
+import functools
 from typing import Any, Dict, Tuple
 
 # Python native types that map to a native MVT Value; everything else -> str().
@@ -79,31 +80,61 @@ def _instant(naive: _dt.datetime, zone: Any) -> _dt.datetime:
     return aware.astimezone(_dt.timezone.utc)
 
 
-def timestamp_field_names(attr_types: Any) -> Any:
-    """The top-level TIMESTAMP (not TIMESTAMP_NTZ) fields of a ``typeof(attrs)`` string such as
-    ``struct<t:timestamp,n:timestamp_ntz,s:string>``; None when the text is not a struct type.
+def timestamp_field_names(attr_types: Any, keys: Any, fn: str = "gbx_st_asmvt") -> Any:
+    """The top-level TIMESTAMP (not TIMESTAMP_NTZ) fields of a ``typeof(attrs)`` string, read against the field names
+    *keys* of the data (in field order); None when the text is not a struct type of those fields.
+
+    Spark prints a name as it is, unquoted: ``struct<a:b:timestamp,c,d:int>`` is a field ``a:b`` and a field ``c,d``.
+    The text alone cannot be split, so it is matched against the known names: each field starts at ``,<name>:``. Every
+    way the names fit the text is tried. When two fits disagree on which fields are TIMESTAMP the names are
+    ambiguous and the call is refused, never guessed.
     """
     if not isinstance(attr_types, str):
         return None
-    text = attr_types.strip()
+    return _fit_names(attr_types.strip(), tuple(str(k) for k in keys), fn)
+
+
+@functools.lru_cache(maxsize=256)
+def _fit_names(text: str, names: Tuple[str, ...], fn: str) -> Any:
     if not (text.lower().startswith("struct<") and text.endswith(">")):
         return None
-    body, depth, start, parts = text[7:-1], 0, 0, []
-    for i, ch in enumerate(body):
-        if ch in "<(":
-            depth += 1
-        elif ch in ">)":
-            depth -= 1
-        elif ch == "," and depth == 0:
-            parts.append(body[start:i])
-            start = i + 1
-    parts.append(body[start:])
-    names = []
-    for part in parts:
-        name, _, kind = part.partition(":")
-        if kind.strip().lower() == "timestamp":
-            names.append(name.strip())
-    return tuple(names)
+    body = text[7:-1]
+    if not names:
+        return ()
+
+    @functools.lru_cache(maxsize=None)
+    def fits(i: int, pos: int) -> frozenset:
+        head = names[i] + ":"
+        if not body.startswith(head, pos):
+            return frozenset()
+        start = pos + len(head)
+        mine = (names[i],)
+        if i == len(names) - 1:
+            kind = body[start:]
+            return (
+                frozenset({mine if kind.lower() == "timestamp" else ()})
+                if kind
+                else frozenset()
+            )
+        sep = "," + names[i + 1] + ":"
+        out = set()
+        j = body.find(sep, start + 1)
+        while j != -1:
+            own = mine if body[start:j].lower() == "timestamp" else ()
+            out.update(own + rest for rest in fits(i + 1, j + 1))
+            j = body.find(sep, j + 1)
+        return frozenset(out)
+
+    found = fits(0, 0)
+    if not found:
+        return None
+    if len(found) > 1:
+        raise ValueError(
+            f"{fn}: the type of attrs ({text}) fits its field names in more than one way, because a name holds "
+            "':' or ',' or repeats a nested name, so a TIMESTAMP cannot be told from the text. "
+            "Fix: rename the field, or pass unix_millis(t) in the struct"
+        )
+    return next(iter(found))
 
 
 def timestamps_as_instants(
@@ -157,7 +188,7 @@ def aggregate_times(attrs: Any, attr_types: Any, fn: str = "gbx_st_asmvt") -> An
     if attrs is None:
         return attrs
     items = attrs.asDict() if hasattr(attrs, "asDict") else dict(attrs)
-    names = timestamp_field_names(attr_types)
+    names = timestamp_field_names(attr_types, items.keys(), fn)
     if names is not None:
         return timestamps_as_instants(items, names, fn)
     zone = None

@@ -396,3 +396,55 @@ def test_fall_back_hour_end_to_end(tmp_path):
         "RESULT arrow 2026-11-01 06:30:00Z REFUSED",
         f"RESULT arrow 2026-11-01 07:30:00Z {FALL_AFTER}",
     ], out.stderr[-1500:]
+
+
+# --- typeof(attrs) with names that hold ':' ',' ' ' '<' '>' ----------------------------------------------------------
+ODD_TYPE = (
+    "struct<a:b:timestamp,c,d:timestamp_ntz,e f:int,g<h>:string,"
+    "n:struct<x:y:timestamp,z:int>,q:ts:string>"
+)
+ODD_KEYS = ("a:b", "c,d", "e f", "g<h>", "n", "q:ts")
+
+
+def test_type_text_is_read_against_the_field_names():
+    from databricks.labs.gbx.pyvx._props import timestamp_field_names
+
+    assert timestamp_field_names(ODD_TYPE, ODD_KEYS) == ("a:b",)
+    # a nested struct's own TIMESTAMP is not a top-level field
+    assert timestamp_field_names("struct<n:struct<t:timestamp>>", ("n",)) == ()
+    assert timestamp_field_names("struct<t:timestamp,u:timestamp_ntz>", ("t", "u")) == (
+        "t",
+    )
+    assert timestamp_field_names("struct<d:decimal(10,2),t:timestamp>", ("d", "t")) == (
+        "t",
+    )
+    assert timestamp_field_names("int", ("t",)) is None
+    assert timestamp_field_names(None, ("t",)) is None
+
+
+def test_type_text_that_fits_two_ways_is_refused():
+    """A nested struct that repeats the outer names in order: the text reads as TIMESTAMP ``b`` or as none."""
+    from databricks.labs.gbx.pyvx._props import timestamp_field_names
+
+    text = "struct<a:struct<q:int,b:timestamp,c:int>,b:int,c:string>"
+    with pytest.raises(ValueError) as err:
+        timestamp_field_names(text, ("a", "b", "c"))
+    assert "gbx_st_asmvt" in str(err.value)
+    assert "Fix: rename the field, or pass unix_millis(t) in the struct" in str(
+        err.value
+    )
+
+
+def test_aggregate_reads_odd_field_names_exactly(spark, session_zone):
+    session_zone("America/New_York")
+    got = _agg_props(
+        spark,
+        "named_struct('a:b', TIMESTAMP'2026-03-08 07:00:00Z', "
+        "'c,d', TIMESTAMP_NTZ'2026-03-08 07:00:00', 'e f', 1, 'g<h>', 'x', "
+        "'n', named_struct('x:y', TIMESTAMP'2026-03-08 07:00:00Z', 'z', 2), 'q:ts', 'timestamp,x')",
+        ", typeof(attrs)",
+    )
+    assert got["a:b"] == T_MS
+    assert got["c,d"] == T_MS
+    assert (got["e f"], got["g<h>"], got["q:ts"]) == (1, "x", "timestamp,x")
+    assert "n" in got  # a nested struct is written as text, as before

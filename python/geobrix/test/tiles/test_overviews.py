@@ -396,3 +396,263 @@ def test_the_frame_form_refuses_a_bad_setting_up_front(spark, table, kwargs, mes
     with pytest.raises(TileTableError, match=message) as refused:
         gbx_tiles_build_overviews(spark, frame, 2, **kwargs)
     assert "Fix:" in str(refused.value)
+
+
+# --- one write for the small levels, one record a write ---------------------------------------------------------------
+
+
+def _rows(spark, table):
+    return sorted(
+        (r.z, r.x, r.y, bytes(r.tile))
+        for r in spark.table(table).select("z", "x", "y", "tile").collect()
+    )
+
+
+def _versions(spark, table):
+    return spark.sql(f"DESCRIBE HISTORY {table} LIMIT 1").first().version
+
+
+def _record_of(spark, table):
+    return json.loads(props(spark, table)["gbx.tiles.overviews"])
+
+
+@pytest.fixture
+def per_level(monkeypatch):
+    """Every level its own write, as for levels larger than TAIL_TILES."""
+    from databricks.labs.gbx.tiles import _overviews
+
+    monkeypatch.setattr(_overviews, "TAIL_TILES", 0)
+
+
+@pytest.fixture
+def twin(spark, tmp_path):
+    """A second table holding the same finest level as ``table``."""
+    name = f"tiles_tw_{tmp_path.name[-8:]}".replace("-", "_")
+    rows = level(4, range(4, 8), range(4, 8))
+    gbx_tiles_write(
+        spark.createDataFrame(rows, "z INT, x INT, y INT, bytes BINARY"), name
+    )
+    yield name
+    spark.sql(f"DROP TABLE IF EXISTS {name}")
+
+
+def _varied(spark, name):
+    """16 tiles at z4 with different values, so a parent built from the wrong children shows in its bytes."""
+    rows = [
+        (4, x, y, png(10 + 13 * x + 7 * y)) for x in range(4, 8) for y in range(4, 8)
+    ]
+    gbx_tiles_write(
+        spark.createDataFrame(rows, "z INT, x INT, y INT, bytes BINARY"),
+        name,
+        mode="overwrite",
+    )
+
+
+@pytest.mark.parametrize("tail", [1, 4, 20_000])
+def test_one_write_for_small_levels_gives_the_rows_of_one_write_a_level(
+    spark, table, twin, monkeypatch, tail
+):
+    """tail 1: z4 and z3 alone, then z2 builds z1 and z0 in one write; 4: z3 builds the rest; 20,000: z4 builds all."""
+    from databricks.labs.gbx.tiles import _overviews
+
+    _varied(spark, table)
+    _varied(spark, twin)
+    monkeypatch.setattr(_overviews, "TAIL_TILES", 0)
+    gbx_tiles_build_overviews(spark, table, 0)
+    monkeypatch.setattr(_overviews, "TAIL_TILES", tail)
+    gbx_tiles_build_overviews(spark, twin, 0)
+    assert _rows(spark, twin) == _rows(spark, table)
+    assert counts(spark, twin) == {4: 16, 3: 4, 2: 1, 1: 1, 0: 1}
+    assert _record_of(spark, twin) == _record_of(spark, table)
+    assert props(spark, twin)["gbx.tiles.minzoom"] == "0"
+
+
+def test_one_write_a_level_and_one_record_a_write(spark, table, per_level):
+    """Three levels one write each: one record before each write, one at the end (it was two records a level)."""
+    before = _versions(spark, table)
+    gbx_tiles_build_overviews(spark, table, 1)
+    assert counts(spark, table) == {4: 16, 3: 4, 2: 1, 1: 1}
+    # a write is two commits (the merge, then the zoom range and bounds); a record is one
+    assert _versions(spark, table) - before <= 3 * 3 + 1
+
+
+def test_small_levels_take_one_write_and_two_records(spark, table):
+    before = _versions(spark, table)
+    gbx_tiles_build_overviews(spark, table, 1)
+    assert counts(spark, table) == {4: 16, 3: 4, 2: 1, 1: 1}
+    assert _versions(spark, table) - before <= 4
+
+
+class _Stop(Exception):
+    pass
+
+
+def _stop_write(monkeypatch, after_commit: bool, on_call: int = 1):
+    """Stop the ``on_call``-th write of a build, before it commits or just after."""
+    from databricks.labs.gbx.tiles import functions
+
+    real, calls = functions.gbx_tiles_write, []
+
+    def write(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == on_call:
+            if after_commit:
+                real(*args, **kwargs)
+            raise _Stop()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(functions, "gbx_tiles_write", write)
+    return lambda: monkeypatch.setattr(functions, "gbx_tiles_write", real)
+
+
+@pytest.mark.parametrize("after_commit", [False, True])
+def test_a_stop_in_the_one_write_of_small_levels_resumes(
+    spark, table, twin, monkeypatch, after_commit
+):
+    _varied(spark, table)
+    _varied(spark, twin)
+    gbx_tiles_build_overviews(spark, twin, 0)
+    restore = _stop_write(monkeypatch, after_commit)
+    with pytest.raises(_Stop):
+        gbx_tiles_build_overviews(spark, table, 0)
+    rec = _record_of(spark, table)
+    assert (rec["built_to"], rec["building"], rec["building_to"]) == (4, 3, 0)
+    assert counts(spark, table) == (
+        {4: 16, 3: 4, 2: 1, 1: 1, 0: 1} if after_commit else {4: 16}
+    )
+    restore()
+    gbx_tiles_build_overviews(spark, table, 0)
+    assert _rows(spark, table) == _rows(spark, twin)
+    rec = _record_of(spark, table)
+    assert (rec["built_to"], "building" in rec, "building_to" in rec) == (
+        0,
+        False,
+        False,
+    )
+    version = _versions(spark, table)
+    gbx_tiles_build_overviews(spark, table, 0)  # and a rerun is a no-op
+    assert _versions(spark, table) == version
+
+
+def test_a_resume_to_a_higher_min_z_drops_the_stopped_writes_lower_levels(
+    spark, table, monkeypatch
+):
+    restore = _stop_write(monkeypatch, after_commit=True)
+    with pytest.raises(_Stop):
+        gbx_tiles_build_overviews(spark, table, 0)
+    restore()
+    gbx_tiles_build_overviews(spark, table, 2)
+    assert counts(spark, table) == {4: 16, 3: 4, 2: 1}
+    assert _record_of(spark, table)["built_to"] == 2
+    gbx_tiles_build_overviews(
+        spark, table, 0
+    )  # the dropped levels are not foreign to a later call
+    assert counts(spark, table) == {4: 16, 3: 4, 2: 1, 1: 1, 0: 1}
+
+
+@pytest.mark.parametrize(
+    "on_call, after_commit, recorded",
+    [
+        (2, False, (3, 2)),  # stopped in the second write, before it committed
+        (
+            2,
+            True,
+            (3, 2),
+        ),  # stopped after the second write committed, before the next record
+        (
+            3,
+            True,
+            (2, 1),
+        ),  # stopped after the last write committed, before the final record
+    ],
+)
+def test_a_stop_between_records_of_one_write_a_level_resumes(
+    spark, table, twin, monkeypatch, per_level, on_call, after_commit, recorded
+):
+    _varied(spark, table)
+    _varied(spark, twin)
+    gbx_tiles_build_overviews(spark, twin, 1)
+    restore = _stop_write(monkeypatch, after_commit, on_call)
+    with pytest.raises(_Stop):
+        gbx_tiles_build_overviews(spark, table, 1)
+    rec = _record_of(spark, table)
+    assert (rec["built_to"], rec["building"], "building_to" in rec) == (
+        *recorded,
+        False,
+    )
+    restore()
+    gbx_tiles_build_overviews(spark, table, 1)
+    assert _rows(spark, table) == _rows(spark, twin)
+    assert "building" not in _record_of(spark, table)
+
+
+def test_a_stop_at_a_record_resumes(spark, table, twin, monkeypatch, per_level):
+    """The record before the second write fails: the first write committed, the record still names it."""
+    from databricks.labs.gbx.tiles import _overviews
+
+    _varied(spark, table)
+    _varied(spark, twin)
+    gbx_tiles_build_overviews(spark, twin, 1)
+    real, calls = _overviews._record, []
+
+    def record(*args):
+        calls.append(1)
+        if len(calls) == 2:
+            raise _Stop()
+        return real(*args)
+
+    monkeypatch.setattr(_overviews, "_record", record)
+    with pytest.raises(_Stop):
+        gbx_tiles_build_overviews(spark, table, 1)
+    monkeypatch.setattr(_overviews, "_record", real)
+    assert (_record_of(spark, table)["built_to"], counts(spark, table)[3]) == (4, 4)
+    gbx_tiles_build_overviews(spark, table, 1)
+    assert _rows(spark, table) == _rows(spark, twin)
+
+
+def test_a_level_below_a_stopped_write_is_still_foreign(spark, table):
+    gbx_tiles_write(
+        spark.createDataFrame(level(1, [0], [0]), "z INT, x INT, y INT, bytes BINARY"),
+        table,
+        mode="merge",
+    )
+    _set_record(spark, table, from_z=4, built_to=4, building=3, building_to=2)
+    with pytest.raises(TileTableError, match=r"zoom levels \[1\]"):
+        gbx_tiles_build_overviews(spark, table, 0)
+
+
+def test_each_parent_of_one_write_is_built_once(spark, table):
+    """The levels of one pass read each level through one shared exchange: one aggregation a level in the plan."""
+    from databricks.labs.gbx.tiles import _overviews
+
+    s = _overviews._settings("average", None, 0.0, None)
+    lvl = spark.table(table).select("z", "x", "y", "tile")
+    frame = _overviews._chain(lvl, [], "tile", s, 4, 0)
+    frame.write.format("noop").mode("overwrite").save()
+    plan = frame._jdf.queryExecution().executedPlan().toString()
+    aggs = sum(plan.count(n) for n in ("ArrowAggregatePython", "AggregateInPandas"))
+    assert aggs == 4, plan
+
+
+def test_a_resume_writes_a_stopped_multi_level_write_again_in_one_write(
+    spark, table, twin, monkeypatch
+):
+    """Even when the threshold would now write one level at a time, so no level of it is left out of the record."""
+    from databricks.labs.gbx.tiles import _overviews
+
+    _varied(spark, table)
+    _varied(spark, twin)
+    gbx_tiles_build_overviews(spark, twin, 0)
+    restore = _stop_write(monkeypatch, after_commit=True)
+    with pytest.raises(_Stop):
+        gbx_tiles_build_overviews(spark, table, 0)
+    restore()
+    monkeypatch.setattr(_overviews, "TAIL_TILES", 0)
+    restore = _stop_write(monkeypatch, after_commit=True)
+    with pytest.raises(_Stop):
+        gbx_tiles_build_overviews(spark, table, 0)
+    rec = _record_of(spark, table)
+    assert (rec["built_to"], rec["building"], rec["building_to"]) == (4, 3, 0)
+    restore()
+    gbx_tiles_build_overviews(spark, table, 0)
+    assert _rows(spark, table) == _rows(spark, twin)

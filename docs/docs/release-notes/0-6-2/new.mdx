@@ -44,6 +44,12 @@ GeoBrix 0.6.2 builds the coarser zoom levels of a tile pyramid from the finest o
 
 - **[`netcdf_gbx`](../../readers/netcdf.mdx#time-dim) takes a `timeDim` option that adds a `time` TIMESTAMP column, one UTC instant per tile.** It makes one tile per step. [Changes](./changes.mdx#netcdf) lists the new `sliceCoord_<dim>` text.
 
+## ERA5 cut on a Volume {#arco-era5}
+
+- **`ArcoEra5Downloader` stages a time and area cut of the public ARCO-ERA5 weather store on a Volume.**
+  - It reads the store anonymously and copies only the variables, hours and box you ask for, as a consolidated Zarr store that `zarr_gbx` reads. The cut's longitude is -180 to 180.
+  - The cut streams a batch of hours at a time, so a season-long cut stays small in memory. A rerun of the same request copies nothing.
+
 ## Changed {#changed}
 
 - **[`gbx_st_asmvt`](../../api/vectorx-functions.mdx#st_asmvt) and [`gbx_st_asmvt_pyramid`](../../api/vectorx-functions.mdx#st_asmvt_pyramid) write DATE and TIMESTAMP properties as epoch milliseconds.**

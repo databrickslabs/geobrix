@@ -15,6 +15,7 @@ from databricks.labs.gbx.sample._bundle import (
     run_essential_bundle,
 )
 from databricks.labs.gbx.sample.arcgis import ArcGisFeatureDownloader
+from databricks.labs.gbx.sample.arco_era5 import ArcoEra5Downloader, download_arco_era5
 from databricks.labs.gbx.sample.csb import CsbDownloader, download_csb_state
 from databricks.labs.gbx.sample.dem import DemDownloader, download_dem_aoi
 from databricks.labs.gbx.sample.emit import EmitDownloader, download_emit_aoi
@@ -51,6 +52,7 @@ from databricks.labs.gbx.sample.worldpop import (
 
 __all__ = [
     "ArcGisFeatureDownloader",
+    "ArcoEra5Downloader",
     "CsbDownloader",
     "DemDownloader",
     "EmitDownloader",
@@ -69,6 +71,7 @@ __all__ = [
     "VolumeWriteError",
     "WellsDownloader",
     "WorldPopDownloader",
+    "download_arco_era5",
     "download_csb_state",
     "download_dem_aoi",
     "download_emit_aoi",

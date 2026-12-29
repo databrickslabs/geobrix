@@ -35,7 +35,8 @@ from pyspark.sql.datasource import DataSource, DataSourceWriter, WriterCommitMes
 from pyspark.sql.types import StructType
 
 from databricks.labs.gbx.ds._listing import to_local_path
-from databricks.labs.gbx.ds.pmtiles import INPUT_SCHEMA, series_options_given
+from databricks.labs.gbx.ds._series_rows import series_options_given
+from databricks.labs.gbx.ds.pmtiles import INPUT_SCHEMA
 
 MARKER = ".gbx-xyz.json"
 CATALOG = {"tilejson": "tilejson.json", "metadata": "metadata.json"}
@@ -51,14 +52,50 @@ def _refuse(what: str, fix: str) -> ValueError:
 
 def _metadata_option(opts: Dict[str, str]) -> Dict:
     """The ``metadata`` option (JSON object: ``name``, ``description``, ``attribution``, ``vector_layers``...)."""
-    try:
-        doc = json.loads(opts["metadata"]) if opts.get("metadata") else {}
-    except ValueError as exc:
-        raise _refuse(
-            f"metadata is not JSON ({type(exc).__name__})", "pass a JSON object"
-        ) from exc
-    if not isinstance(doc, dict):
-        raise _refuse("metadata is not a JSON object", "pass a JSON object")
+    from databricks.labs.gbx.ds._series_rows import metadata_option
+
+    return metadata_option("xyz_gbx", opts)
+
+
+def _scheme_and_compression(opts: Dict[str, str]):
+    """``(scheme, gzip)`` of the lower-cased options of either writer."""
+    scheme = opts.get("scheme", "xyz").lower()
+    if scheme not in ("xyz", "tms"):
+        raise _refuse(f"scheme {scheme!r}", "use xyz or tms")
+    compression = opts.get("tilecompression", "none").lower()
+    if compression not in ("none", "gzip"):
+        raise _refuse(f"tileCompression {compression!r}", "use none or gzip")
+    return scheme, compression == "gzip"
+
+
+def _grow(rect: List[int], x0: int, x1: int, y0: int, y1: int) -> None:
+    """Widen ``rect`` ([xmin, xmax, ymin, ymax]) to hold the given x and y range."""
+    rect[0], rect[1] = min(rect[0], x0), max(rect[1], x1)
+    rect[2], rect[3] = min(rect[2], y0), max(rect[3], y1)
+
+
+def _prune_empty_dirs(top: str) -> None:
+    """Remove the empty directories below ``top`` (not ``top`` itself)."""
+    for dirpath, _, _ in sorted(os.walk(top), key=lambda t: -len(t[0])):
+        if dirpath != top and not os.listdir(dirpath):
+            os.rmdir(dirpath)
+
+
+def _tilejson_doc(marker: Dict, metadata: Dict) -> Dict:
+    """A TileJSON 3.0 document for one ``{z}/{x}/{y}`` tree, from its marker. TileJSONCatalog describes PMTiles shards (a
+    shards array), not a template, so the document is built here."""
+    doc = {
+        "tilejson": "3.0.0",
+        "scheme": marker["scheme"],
+        "minzoom": marker["minzoom"],
+        "maxzoom": marker["maxzoom"],
+        "tiles": ["{z}/{x}/{y}." + EXT[marker["tile_type"]]],
+    }
+    if "bounds" in marker:
+        doc["bounds"] = marker["bounds"]
+    if "gbx:time" in marker:
+        doc["gbx:time"] = marker["gbx:time"]
+    doc.update({k: v for k, v in metadata.items() if k not in doc})
     return doc
 
 
@@ -87,6 +124,9 @@ def _tile_type(data: bytes) -> str:
 
 
 _EXT_KIND = {ext: kind for kind, ext in EXT.items()}
+
+
+REPEAT_FIX = "one mosaic per step: combine the step's rasters (mint_vrt or a VRT per step) before the pyramid"
 
 
 def _check_in_grid(z: int, x: int, y: int) -> None:
@@ -215,13 +255,7 @@ class XyzGbxWriter(DataSourceWriter):
         # PySpark lowercases option keys (tileCompression -> tilecompression); normalise once.
         opts = {k.lower(): v for k, v in options.items()}
         self.root = root.rstrip("/") or "/"
-        self.scheme = opts.get("scheme", "xyz").lower()
-        if self.scheme not in ("xyz", "tms"):
-            raise _refuse(f"scheme {self.scheme!r}", "use xyz or tms")
-        compression = opts.get("tilecompression", "none").lower()
-        if compression not in ("none", "gzip"):
-            raise _refuse(f"tileCompression {compression!r}", "use none or gzip")
-        self.gzip = compression == "gzip"
+        self.scheme, self.gzip = _scheme_and_compression(opts)
         self.catalog = opts.get("catalog", "none").lower()
         if self.catalog not in ("tilejson", "metadata", "none"):
             raise _refuse(f"catalog {self.catalog!r}", "use tilejson, metadata or none")
@@ -423,20 +457,8 @@ class XyzGbxWriter(DataSourceWriter):
         self._write_marker(marker)
 
     def _write_catalog(self, name: str, marker: Dict) -> None:
-        # TileJSONCatalog describes PMTiles shards (a shards array), not a {z}/{x}/{y} template, so the document is
-        # built here.
-        doc = {
-            "tilejson": "3.0.0",
-            "scheme": marker["scheme"],
-            "minzoom": marker["minzoom"],
-            "maxzoom": marker["maxzoom"],
-            "tiles": ["{z}/{x}/{y}." + EXT[marker["tile_type"]]],
-        }
-        if "gbx:time" in marker:
-            doc["gbx:time"] = marker["gbx:time"]
-        doc.update({k: v for k, v in self.metadata.items() if k not in doc})
         with open(os.path.join(self.root, name), "w") as fh:
-            json.dump(doc, fh)
+            json.dump(_tilejson_doc(marker, self.metadata), fh)
 
     def abort(self, messages: List[Optional[WriterCommitMessage]]) -> None:
         for m in messages:
@@ -464,9 +486,7 @@ class XyzGbxWriter(DataSourceWriter):
             os.remove(marker)
 
     def _prune_empty_dirs(self) -> None:
-        for dirpath, _, _ in sorted(os.walk(self.root), key=lambda t: -len(t[0])):
-            if dirpath != self.root and not os.listdir(dirpath):
-                os.rmdir(dirpath)
+        _prune_empty_dirs(self.root)
 
 
 @dataclass
@@ -477,9 +497,12 @@ class XyzSeriesCommit(WriterCommitMessage):
 
 class XyzSeriesWriter(DataSourceWriter):
     """``root/{token}/{z}/{x}/{y}.{ext}`` per step plus ``root/tilejson.json``. Each step folder is a C folder with its own
-    ``.gbx-xyz.json`` (``writing`` from its first tile, ``complete`` at commit). An executor names a step's folder before the
-    driver has seen every value, so ``period`` is required. A first write marks the root (provisional) before any task
-    writes, so a killed driver leaves a root that append and overwrite accept."""
+    ``.gbx-xyz.json`` (``writing`` from its first tile, ``complete`` at commit) and its own ``tilejson.json`` (written
+    with the complete marker). An executor names a step's folder before the driver has seen every value, so ``period`` is
+    required. A first write marks the root (provisional) before any task writes, so a killed driver leaves a root that
+    append and overwrite accept. Every option is checked in ``__init__``, before a tile is written. ``commit`` and
+    ``abort`` run on separate copies of the writer, so ``abort`` decides from the disk (a step whose marker says complete
+    is kept), never from state ``commit`` set."""
 
     def __init__(
         self, root: str, options: Dict[str, str], overwrite: bool, schema: StructType
@@ -496,13 +519,7 @@ class XyzSeriesWriter(DataSourceWriter):
                 "pass .option('period', 'PT1H') (the step of the time column); gbx_tiles_to_folder passes the table's",
             )
         self.root = root.rstrip("/") or "/"
-        self.scheme = opts.get("scheme", "xyz").lower()
-        if self.scheme not in ("xyz", "tms"):
-            raise _refuse(f"scheme {self.scheme!r}", "use xyz or tms")
-        compression = opts.get("tilecompression", "none").lower()
-        if compression not in ("none", "gzip"):
-            raise _refuse(f"tileCompression {compression!r}", "use none or gzip")
-        self.gzip = compression == "gzip"
+        self.scheme, self.gzip = _scheme_and_compression(opts)
         self.catalog = opts.get("catalog", "none").lower()
         if self.catalog not in ("none", "stac"):
             raise _refuse(
@@ -510,35 +527,41 @@ class XyzSeriesWriter(DataSourceWriter):
                 "pass catalog='stac' or leave it unset",
             )
         self.retain = opts.get("retain")
+        S.check_options(
+            self.kind, period=opts["period"], retain=self.retain, catalog=self.catalog
+        )
         self.metadata = _metadata_option(opts)
-        if overwrite:
-            S.clear_root(self.root)
-        elif (
-            os.path.isdir(self.root)
-            and os.listdir(self.root)
-            and S.read_marker(self.root) is None
-        ):
-            raise _refuse(
-                f"{self.root} is not empty and not a GeoBrix tile series",
-                "write to an empty or new folder",
+        time_format = opts.get("timeformat")
+        if (
+            not overwrite
+        ):  # an existing series is checked before anything is cleared or written
+            S.check_existing(
+                self.root,
+                "folder",
+                self.kind,
+                period=opts["period"],
+                time_format=time_format,
+                scheme=self.scheme,
             )
-        os.makedirs(self.root, exist_ok=True)
-        marker = S.read_marker(self.root)
-        # an existing series' marker is checked here (zone, scheme, period, timeFormat), before any task runs
+        marker = S.prepare_root(self.root, overwrite)
         self.s = S.settings_for(
             self.root,
             "folder",
             [],
             kind=self.kind,
             period=opts["period"],
-            time_format=opts.get("timeformat"),
+            time_format=time_format,
             scheme=self.scheme,
         )
         if marker is None:
-            S.begin(self.root, "folder", self.kind)
-        self._committed: set = (
-            set()
-        )  # tokens whose step is marked complete: abort never touches them
+            S.begin(
+                self.root,
+                "folder",
+                self.kind,
+                period=opts["period"],
+                time_format=time_format,
+                scheme=self.scheme,
+            )
 
     def write(self, iterator: Iterator) -> WriterCommitMessage:
         from databricks.labs.gbx.ds._series_rows import row_value
@@ -586,19 +609,19 @@ class XyzSeriesWriter(DataSourceWriter):
                         "rects": {},
                     },
                 )
+                if rec["value"] != T.iso(
+                    v
+                ):  # two steps, one token (a timeFormat that is too coarse)
+                    raise T.same_token_error(
+                        tok, T.from_iso(rec["value"]), v, self.s.time_format
+                    )
                 if rec["tile_type"] != kind:
                     raise _refuse(
                         f"mixed tile types in step {tok} ({rec['tile_type']}, {kind})",
                         "write one tile type per series",
                     )
                 # a skipped (already written) tile still counts in the extent
-                r = rec["rects"].setdefault(z, [x, x, y, y])
-                r[0], r[1], r[2], r[3] = (
-                    min(r[0], x),
-                    max(r[1], x),
-                    min(r[2], y),
-                    max(r[3], y),
-                )
+                _grow(rec["rects"].setdefault(z, [x, x, y, y]), x, x, y, y)
                 target = os.path.join(
                     step_dir,
                     str(z),
@@ -623,7 +646,7 @@ class XyzSeriesWriter(DataSourceWriter):
                     ):  # vector rows of one tile are merged upstream; the last wins
                         raise _refuse(
                             f"the tile {z}/{x}/{y} is repeated at {T.iso(v)} (or left by a stopped write)",
-                            "one mosaic per step: combine the step's rasters (mint_vrt or a VRT per step) before the pyramid",
+                            REPEAT_FIX,
                         )
                 elif complete[tok]:
                     raise _refuse(
@@ -681,10 +704,11 @@ class XyzSeriesWriter(DataSourceWriter):
         except (OSError, ValueError, AttributeError):
             pass
 
-    def commit(self, messages: List[Optional[WriterCommitMessage]]) -> None:
-        from databricks.labs.gbx import __version__
-        from databricks.labs.gbx.tiles import _contract as C
-        from databricks.labs.gbx.tiles import _series as S
+    def _merge(self, messages: List[Optional[WriterCommitMessage]]) -> Dict[str, dict]:
+        """The steps of every task message, merged by token; refuses a token two values share and a tile two tasks both
+        made (each claims it created the file: a repeat, which the check-then-write in ``write`` cannot see across tasks).
+        """
+        from databricks.labs.gbx.tiles import _time as T
 
         merged: Dict[str, dict] = {}
         for m in messages:
@@ -696,51 +720,73 @@ class XyzSeriesWriter(DataSourceWriter):
                     {
                         "value": rec["value"],
                         "complete": rec["complete"],
+                        "made": set(),
                         "paths": set(),
                         "tile_type": rec["tile_type"],
                         "rects": {},
                     },
                 )
+                if into["value"] != rec["value"]:
+                    raise T.same_token_error(
+                        tok,
+                        T.from_iso(into["value"]),
+                        T.from_iso(rec["value"]),
+                        self.s.time_format,
+                    )
+                if rec["tile_type"] not in ("mvt", "geojson"):
+                    both = into["made"] & set(rec["paths"])
+                    if both:
+                        raise _refuse(
+                            f"the tile {sorted(both)[0]} is repeated at {rec['value']}",
+                            REPEAT_FIX,
+                        )
+                into["made"] |= set(rec["paths"])
                 into["paths"] |= set(rec["paths"]) | set(
                     rec["skipped"]
                 )  # a killed task's files, kept by its retry, count
                 for z, r in rec["rects"].items():
-                    q = into["rects"].setdefault(int(z), list(r))
-                    q[0], q[1], q[2], q[3] = (
-                        min(q[0], r[0]),
-                        max(q[1], r[1]),
-                        min(q[2], r[2]),
-                        max(q[3], r[3]),
-                    )
-        types = {r["tile_type"] for r in merged.values()}
-        problem = None
-        if types - set(EXT) - {"geojson"}:
-            problem = _refuse(
-                "an unknown tile type", "write png, jpeg, webp, avif or mvt tiles"
-            )
-        elif len(types) > 1:
-            problem = _refuse(
-                f"mixed tile types {sorted(types)} across steps",
-                "write one tile type per series",
-            )
-        elif types and self.s.ext not in (
-            None,
-            EXT.get(next(iter(types)), next(iter(types))),
-        ):
-            problem = _refuse(
-                f"the series at {self.root} holds .{self.s.ext} tiles and this write has {next(iter(types))}",
-                "write one tile type per series",
-            )
-        if problem is not None:
+                    _grow(into["rects"].setdefault(int(z), list(r)), *r)
+        return merged
+
+    def commit(self, messages: List[Optional[WriterCommitMessage]]) -> None:
+        from databricks.labs.gbx import __version__
+        from databricks.labs.gbx.tiles import _contract as C
+        from databricks.labs.gbx.tiles import _series as S
+
+        try:
+            merged = self._merge(messages)
+            types = {r["tile_type"] for r in merged.values()}
+            ext = EXT.get(next(iter(types)), next(iter(types))) if types else None
+            if types - set(EXT) - {"geojson"}:
+                raise _refuse(
+                    "an unknown tile type", "write png, jpeg, webp, avif or mvt tiles"
+                )
+            if len(types) > 1:
+                raise _refuse(
+                    f"mixed tile types {sorted(types)} across steps",
+                    "write one tile type per series",
+                )
+            if ext is not None and self.s.ext not in (None, ext):
+                raise _refuse(
+                    f"the series at {self.root} holds .{self.s.ext} tiles and this write has {next(iter(types))}",
+                    "write one tile type per series",
+                )
+        except ValueError:
             self.abort(messages)
-            raise problem
+            raise
         if not merged:
             S.end_unfinished(self.root)
             return
-        self.s.ext = self.s.ext or EXT.get(next(iter(types)), next(iter(types)))
+        self.s.ext = self.s.ext or ext
         touched = {}
         for tok, rec in merged.items():
-            if rec["complete"] or not rec["paths"]:
+            step_dir = os.path.join(self.root, tok)
+            # re-read: a concurrent writer may have completed this step since a task looked
+            if (
+                rec["complete"]
+                or not rec["paths"]
+                or S.folder_step(step_dir) is not None
+            ):
                 continue
             rows = [
                 {"z": z, "xmin": r[0], "xmax": r[1], "ymin": r[2], "ymax": r[3]}
@@ -752,10 +798,12 @@ class XyzSeriesWriter(DataSourceWriter):
                 "tiles": len(rec["paths"]), "bounds": list(C.leaf_bounds(rows)),
                 "gbx:time": {"value": rec["value"], "token": tok, "period": self.s.period},
             }  # fmt: skip
-            with open(os.path.join(self.root, tok, MARKER), "w") as fh:
+            # the step's own TileJSON first, the marker last: the marker is the commit point of the step
+            with open(os.path.join(step_dir, "tilejson.json"), "w") as fh:
+                json.dump(_tilejson_doc(marker, self.metadata), fh)
+            with open(os.path.join(step_dir, MARKER), "w") as fh:
                 json.dump(marker, fh)
-            self._committed.add(tok)
-            touched[tok] = S.folder_step(os.path.join(self.root, tok))
+            touched[tok] = S.folder_step(step_dir)
         # always rebuilt: a rerun after a kill between the step markers and the root finds the root missing
         S.publish(
             self.root,
@@ -767,21 +815,19 @@ class XyzSeriesWriter(DataSourceWriter):
         )
 
     def abort(self, messages: List[Optional[WriterCommitMessage]]) -> None:
+        """Remove this write's leftovers from steps that are not complete on the disk; a complete step (this job's own
+        commit marked it, or an earlier write did) is kept whole."""
         from databricks.labs.gbx.tiles import _series as S
 
         for m in messages:
             if isinstance(m, XyzSeriesCommit):
                 for tok, rec in m.steps.items():
-                    if tok in self._committed:
+                    step_dir = os.path.join(self.root, tok)
+                    if S.folder_step(step_dir) is not None:
                         continue
                     for p in rec["paths"]:
                         if os.path.exists(p):
                             os.remove(p)
-                    step_dir = os.path.join(self.root, tok)
-                    for dirpath, _, _ in sorted(
-                        os.walk(step_dir), key=lambda t: -len(t[0])
-                    ):
-                        if dirpath != step_dir and not os.listdir(dirpath):
-                            os.rmdir(dirpath)
+                    _prune_empty_dirs(step_dir)
                     self._drop_empty_step(step_dir)
         S.end_unfinished(self.root)

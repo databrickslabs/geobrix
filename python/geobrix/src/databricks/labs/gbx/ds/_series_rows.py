@@ -49,3 +49,41 @@ def series_columns(writer: str, schema, time_col: str):
             f"Fix: cast it; an integer year: make_date({time_col}, 1, 1)"
         )
     return idx, kind
+
+
+SERIES_OPTIONS = {"period": "period", "timeformat": "timeFormat", "retain": "retain"}
+
+
+def series_options_given(options) -> list:
+    """The series-only options (``period``, ``timeFormat``, ``retain``) in ``options``; both writers refuse them without
+    ``timeCol``."""
+    return sorted(
+        {SERIES_OPTIONS[k.lower()] for k in options if k.lower() in SERIES_OPTIONS}
+    )
+
+
+def metadata_option(writer: str, opts) -> dict:
+    """The ``metadata`` option (a JSON object: ``name``, ``description``, ``attribution``, ``vector_layers``...)."""
+    import json
+
+    try:
+        doc = json.loads(opts["metadata"]) if opts.get("metadata") else {}
+    except ValueError as exc:
+        raise ValueError(
+            f"{writer}: metadata is not JSON ({type(exc).__name__}). Fix: pass a JSON object"
+        ) from exc
+    if not isinstance(doc, dict):
+        raise ValueError(
+            f"{writer}: metadata is not a JSON object. Fix: pass a JSON object"
+        )
+    return doc
+
+
+def choice(writer: str, option: str, value: str, allowed) -> str:
+    """``value`` lower-cased when it is one of ``allowed``; else a refusal naming the accepted values."""
+    v = str(value).lower()
+    if v not in allowed:
+        raise ValueError(
+            f"{writer}: {option} {value!r} is not supported. Fix: use one of {', '.join(sorted(allowed))}"
+        )
+    return v

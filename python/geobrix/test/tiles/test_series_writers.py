@@ -493,3 +493,237 @@ def test_series_options_without_a_time_col_are_refused(
             str(tmp_path / "s")
         )
     assert not (tmp_path / "s").exists() or not os.listdir(tmp_path / "s")
+
+
+# ---- fix round 1 ----
+
+
+def _xyz_writer(root, **opts):
+    from databricks.labs.gbx.ds.xyz import XyzSeriesWriter
+
+    return XyzSeriesWriter(
+        str(root), {"timeCol": "t", "period": "PT1H", **opts}, False, SCHEMA
+    )
+
+
+def _pm_writer(root, **opts):
+    from databricks.labs.gbx.ds.pmtiles import PMTilesSeriesWriter
+
+    return PMTilesSeriesWriter(str(root), {"timeCol": "t", **opts}, False, SCHEMA)
+
+
+def test_xyz_abort_after_a_failed_publish_keeps_the_committed_steps(
+    tmp_path, monkeypatch
+):
+    """PySpark runs commit and abort on separate unpickled copies of the writer: abort decides from the disk."""
+    import pickle
+
+    root = tmp_path / "f"
+    w = _xyz_writer(root)
+    for_abort = pickle.loads(
+        pickle.dumps(w)
+    )  # the copy abort gets: it never saw commit run
+    msgs = [w.write(iter(steps([0, 1])))]
+
+    def boom(*a, **k):
+        raise RuntimeError("publish failed")
+
+    monkeypatch.setattr(S, "publish", boom)
+    with pytest.raises(RuntimeError, match="publish failed"):
+        w.commit(msgs)
+    for_abort.abort(msgs)
+    for h in ("00", "01"):
+        step = root / f"20260601T{h}Z"
+        assert json.load(open(step / ".gbx-xyz.json"))["status"] == "complete"
+        assert (step / "0" / "0" / "0.png").is_file() and (
+            step / "1" / "1" / "0.png"
+        ).is_file()
+        assert (
+            json.load(open(step / "tilejson.json"))["gbx:time"]["token"]
+            == f"20260601T{h}Z"
+        )
+
+
+def test_xyz_abort_removes_the_leftovers_of_an_incomplete_step(tmp_path):
+    import pickle
+
+    root = tmp_path / "f"
+    w = _xyz_writer(root)
+    msgs = [w.write(iter(steps([0])))]
+    pickle.loads(pickle.dumps(w)).abort(msgs)
+    assert not [p for p in os.listdir(root)]  # no step folder, no provisional marker
+
+
+def test_pmtiles_abort_removes_this_jobs_partials_from_the_disk(tmp_path):
+    import pickle
+
+    root = tmp_path / "s"
+    w = _pm_writer(root, period="PT1H")
+    msgs = [w.write(iter(steps([0, 1])))]
+    mine = [S.partial_path(str(root), t) for t in ("20260601T00Z", "20260601T01Z")]
+    other = S.partial_path(
+        str(root), "20260601T09Z"
+    )  # another writer's archive: not this job's name
+    for p in (*mine, other):
+        open(p, "wb").write(b"x")
+    pickle.loads(pickle.dumps(w)).abort(msgs)
+    assert not any(os.path.exists(p) for p in mine) and os.path.exists(other)
+
+
+@pytest.mark.parametrize("write", ["pmtiles_gbx", "xyz_gbx"])
+@pytest.mark.parametrize("coalesce", [True, False])
+def test_a_time_format_that_gives_two_steps_one_token_is_refused(
+    spark, tmp_path, write, coalesce
+):
+    df = frame(spark, steps([0, 1], tiles=((0, 0, 0),)))
+    df = df.coalesce(1) if coalesce else df.repartition(2, "bytes")
+    fn = pm if write == "pmtiles_gbx" else xyz
+    with pytest.raises(
+        Exception,
+        match=r"timeFormat '%Y%m%d' gives the token '20260601' to both.*Fix: use a timeFormat",
+    ):
+        fn(df, tmp_path / "s", timeFormat="%Y%m%d", period="PT1H")
+    root = tmp_path / "s"
+    assert not (root / "series.json").exists() and not (root / "tilejson.json").exists()
+
+
+def test_xyz_step_has_its_own_tilejson(spark, tmp_path):
+    xyz(
+        frame(spark, steps([0, 1])),
+        tmp_path / "f",
+        metadata=json.dumps({"name": "msl"}),
+    )
+    doc = json.load(open(tmp_path / "f" / "20260601T01Z" / "tilejson.json"))
+    marker = json.load(open(tmp_path / "f" / "20260601T01Z" / ".gbx-xyz.json"))
+    assert (
+        doc["tilejson"] == "3.0.0"
+        and doc["tiles"] == ["{z}/{x}/{y}.png"]
+        and doc["scheme"] == "xyz"
+    )
+    assert doc["gbx:time"] == {
+        "value": "2026-06-01T01:00:00Z",
+        "token": "20260601T01Z",
+        "period": "PT1H",
+    }
+    assert (doc["minzoom"], doc["maxzoom"], doc["bounds"], doc["name"]) == (
+        0,
+        1,
+        marker["bounds"],
+        "msl",
+    )
+
+
+@pytest.mark.parametrize("fmt", ["pmtiles_gbx", "xyz_gbx"])
+@pytest.mark.parametrize(
+    "opts, text",
+    [
+        ({"retain": "0"}, "retain.*Fix"),
+        ({"retain": "soon"}, "period.*Fix"),
+        ({"catalog": "stac"}, "STAC.*Fix"),
+    ],
+)
+def test_publish_options_are_refused_before_anything_is_written(
+    spark, tmp_path, fmt, opts, text
+):
+    ntz = [(dt.datetime(2026, 6, 1, h), 0, 0, 0, png()) for h in (0, 1)]
+    df = frame(
+        spark,
+        ntz if "catalog" in opts else steps([0, 1]),
+        "TIMESTAMP_NTZ" if "catalog" in opts else "TIMESTAMP",
+    )
+    fn = pm if fmt == "pmtiles_gbx" else xyz
+    with pytest.raises(Exception, match=text):
+        fn(df, tmp_path / "s", period="PT1H", **opts)
+    assert (
+        not (tmp_path / "s").exists() or os.listdir(tmp_path / "s") == []
+    )  # no marker, no step
+
+
+def test_pmtiles_series_bad_period_refused_before_anything_is_written(spark, tmp_path):
+    with pytest.raises(Exception, match="ISO 8601.*Fix"):
+        pm(frame(spark, steps([0, 1])), tmp_path / "s", period="hourly")
+    assert not (tmp_path / "s").exists() or os.listdir(tmp_path / "s") == []
+
+
+def test_xyz_two_tasks_that_both_made_a_tile_are_a_repeat(tmp_path):
+    import copy
+
+    w = _xyz_writer(tmp_path / "f")
+    first = w.write(iter(steps([0])))
+    second = copy.deepcopy(
+        first
+    )  # a racing task: it saw no file, wrote one, and claims it made it
+    with pytest.raises(Exception, match="repeated.*Fix: one mosaic per step"):
+        w.commit([first, second])
+    assert not (tmp_path / "f" / "tilejson.json").exists()
+
+
+def test_pmtiles_series_repeat_across_partitions_refused(spark, tmp_path):
+    rows = steps([0]) + [(H0, 0, 0, 0, png(9))]
+    with pytest.raises(Exception, match="repeated.*Fix: one mosaic per step"):
+        pm(
+            frame(spark, rows).repartitionByRange(2, "bytes"),
+            tmp_path / "s",
+            period="PT1H",
+        )
+
+
+def test_xyz_commit_keeps_a_step_another_writer_completed_meanwhile(tmp_path):
+    root = tmp_path / "f"
+    w = _xyz_writer(root)
+    msgs = [w.write(iter(steps([0])))]
+    step = root / "20260601T00Z"
+    done = {"writer": "xyz_gbx", "scheme": "xyz", "status": "complete", "tile_type": "png", "minzoom": 0, "maxzoom": 1,
+            "tiles": 99, "bounds": [0, 0, 1, 1], "gbx:time": {"value": "2026-06-01T00:00:00Z", "token": "20260601T00Z", "period": "PT1H"}}  # fmt: skip
+    json.dump(
+        done, open(step / ".gbx-xyz.json", "w")
+    )  # a concurrent writer completes the step
+    w.commit(msgs)
+    assert json.load(open(step / ".gbx-xyz.json"))["tiles"] == 99
+
+
+@pytest.mark.parametrize(
+    "opts, text",
+    [
+        ({"tileType": "gif"}, "tileType.*Fix: use one of"),
+        ({"tileCompression": "lz4"}, "tileCompression.*Fix: use one of"),
+        ({"metadata": "[1]"}, "metadata.*Fix"),
+    ],
+)
+def test_pmtiles_series_option_refusals_have_a_fix(spark, tmp_path, opts, text):
+    with pytest.raises(Exception, match=text):
+        pm(frame(spark, steps([0, 1])), tmp_path / "s", **opts)
+
+
+def test_pmtiles_series_null_bytes_refused_with_a_fix(spark, tmp_path):
+    rows = steps([0]) + [(H0, 0, 0, 1, None)]
+    with pytest.raises(Exception, match="no bytes.*Fix"):
+        pm(frame(spark, rows), tmp_path / "s", period="PT1H")
+
+
+@pytest.mark.parametrize("fmt", ["pmtiles_gbx", "xyz_gbx"])
+def test_a_provisional_root_holds_a_later_write_to_the_first_one(spark, tmp_path, fmt):
+    """A killed first write may have moved steps named by its timeFormat and period: a later write must agree."""
+    make = _pm_writer if fmt == "pmtiles_gbx" else _xyz_writer
+    fn = pm if fmt == "pmtiles_gbx" else xyz
+    make(
+        tmp_path / "s", timeFormat="%Y%m%dT%H", period="PT1H"
+    )  # killed: built, never committed
+    with pytest.raises(Exception, match="timeFormat.*Fix"):
+        fn(frame(spark, steps([0, 1])), tmp_path / "s", mode="append", period="PT1H")
+    with pytest.raises(Exception, match="period.*Fix"):
+        fn(
+            frame(spark, steps([0, 1])),
+            tmp_path / "s",
+            mode="append",
+            timeFormat="%Y%m%dT%H",
+            period="PT2H",
+        )
+    doc = fn(
+        frame(spark, steps([0, 1])),
+        tmp_path / "s",
+        mode="append",
+        timeFormat="%Y%m%dT%H",
+        period="PT1H",
+    )
+    assert doc["time"]["tokens"] == ["20260601T00", "20260601T01"]

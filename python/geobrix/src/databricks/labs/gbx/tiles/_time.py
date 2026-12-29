@@ -255,6 +255,22 @@ def _series_unit(values: Sequence[Value], period: Any) -> str:
     return max((_finest(v) for v in values), key=UNITS.index, default="year")
 
 
+def same_token_error(
+    tok: str, a: Value, b: Value, fmt: Optional[str]
+) -> TileTableError:
+    """The refusal for two steps that cut to one token (the writers share it with :func:`tokens`)."""
+    if fmt is not None:
+        return _refuse(
+            f"timeFormat {fmt!r} gives the token {tok!r} to both {iso(a)} and {iso(b)}",
+            "use a timeFormat that keeps every step apart, for example %Y%m%dT%H",
+        )
+    return _refuse(
+        f"{iso(a)} and {iso(b)} cut to the same token {tok!r}",
+        "one mosaic per step: date_trunc the time column to the period, then combine each step's tiles "
+        "(mint_vrt or one VRT per step) before the pyramid",
+    )
+
+
 def tokens(
     values: Iterable[Value], period: Any = None, fmt: Optional[str] = None
 ) -> List[str]:
@@ -266,16 +282,7 @@ def tokens(
     seen: dict = {}
     for v, t in zip(vals, out):
         if t in seen and micros(seen[t]) != micros(v):
-            if fmt is not None:
-                raise _refuse(
-                    f"timeFormat {fmt!r} gives the token {t!r} to both {iso(seen[t])} and {iso(v)}",
-                    "use a timeFormat that keeps every step apart, for example %Y%m%dT%H",
-                )
-            raise _refuse(
-                f"{iso(seen[t])} and {iso(v)} cut to the same token {t!r}",
-                "one mosaic per step: date_trunc the time column to the period, then combine each step's tiles "
-                "(mint_vrt or one VRT per step) before the pyramid",
-            )
+            raise same_token_error(t, seen[t], v, fmt)
         seen[t] = v
     return out
 

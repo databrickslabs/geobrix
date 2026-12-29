@@ -100,6 +100,53 @@ def _zone_label(kind: str) -> str:
     return "date (no zone)" if kind == "date" else T.zone_of(kind)
 
 
+def _check_provisional(root, marker, layout, kind, period, time_format, scheme) -> None:
+    """A write meets a root a first write marked and never published: it must agree with what that write recorded."""
+    for name, mine, theirs in (
+        ("layout", layout, marker.get("layout")),
+        ("kind", kind, marker.get("kind")),
+        ("timeFormat", time_format, marker.get("time_format")),
+        ("scheme", scheme, marker.get("scheme", scheme)),
+    ):
+        if mine != theirs and (theirs is not None or name == "timeFormat"):
+            raise _refuse(
+                f"the unfinished series at {root} has {name} {theirs!r} and this write has {mine!r}",
+                "write to a new root, or write the same kind of series again",
+            )
+    if (
+        period is not None
+        and marker.get("period") is not None
+        and T.parse_period(period) != T.parse_period(marker["period"])
+    ):
+        raise _refuse(
+            f"the unfinished series at {root} has period {marker['period']} and this write declares {period}",
+            f"pass period={marker['period']!r}, or write to a new root",
+        )
+
+
+def check_existing(
+    root, layout, kind, *, period=None, time_format=None, scheme="xyz"
+) -> None:
+    """Refuse, before any task runs, a write that disagrees with the series already at ``root`` (a complete marker's zone,
+    timeFormat, scheme and period; a provisional marker's recorded ones). A root with no marker passes.
+    """
+    marker = read_marker(root)
+    if marker is None:
+        return
+    if marker.get("status") == PROVISIONAL:
+        _check_provisional(root, marker, layout, kind, period, time_format, scheme)
+    else:
+        settings_for(
+            root,
+            layout,
+            [],
+            kind=kind,
+            period=period,
+            time_format=time_format,
+            scheme=scheme,
+        )
+
+
 def settings_for(
     root: str,
     layout: str,
@@ -118,15 +165,7 @@ def settings_for(
     kind = kind or T.kinds(values)
     marker = read_marker(root)
     if marker is not None and marker.get("status") == PROVISIONAL:
-        for name, mine, theirs in (
-            ("layout", layout, marker.get("layout")),
-            ("kind", kind, marker.get("kind")),
-        ):
-            if theirs is not None and mine != theirs:
-                raise _refuse(
-                    f"the unfinished series at {root} has {name} {theirs!r} and this write has {mine!r}",
-                    "write to a new root, or write the same kind of series again",
-                )
+        _check_provisional(root, marker, layout, kind, period, time_format, scheme)
         marker = None
     if marker is None:
         if period is not None:
@@ -517,16 +556,53 @@ def publish(
     return doc, dropped
 
 
-def begin(root: str, layout: str, kind: str) -> None:
+def begin(
+    root: str,
+    layout: str,
+    kind: str,
+    *,
+    period=None,
+    time_format=None,
+    scheme="xyz",
+) -> None:
     """Mark ``root`` as a series root before any task writes (a first write only), so a driver killed from here on leaves
-    a root that append and overwrite both accept. The marker is provisional until ``publish`` replaces it.
-    """
+    a root that append and overwrite both accept. The marker is provisional until ``publish`` replaces it; it records what
+    a later write must agree with (layout, kind, period, timeFormat, scheme)."""
     os.makedirs(root, exist_ok=True)
     if not os.path.exists(os.path.join(root, MARKER)):
         write_json(
             os.path.join(root, MARKER),
-            {"writer": "gbx", "status": PROVISIONAL, "layout": layout, "kind": kind},
+            {
+                "writer": "gbx", "status": PROVISIONAL, "layout": layout, "kind": kind,
+                "period": period, "time_format": time_format, "scheme": scheme,
+            },
+        )  # fmt: skip
+
+
+def prepare_root(root: str, overwrite: bool) -> Optional[dict]:
+    """The root of a series write, ready for tasks: an overwrite clears a series root; a folder that is not a series root
+    is refused; the folder exists. Returns the marker (None for a new root)."""
+    if overwrite:
+        clear_root(root)
+    elif os.path.isdir(root) and os.listdir(root) and read_marker(root) is None:
+        raise _refuse(
+            f"{root} is not empty and not a GeoBrix tile series",
+            "write to an empty or new folder",
         )
+    os.makedirs(root, exist_ok=True)
+    return read_marker(root)
+
+
+def check_options(kind: str, *, period=None, retain=None, catalog="none") -> None:
+    """The options of ``publish``, refused on the driver before any task runs (so a refusal never leaves steps with no root)."""
+    if period is not None:
+        T.parse_period(period)
+    if retain is not None:
+        T.retain(
+            [T.from_micros(0, kind)], retain
+        )  # a count below 1, a bad duration, a float
+    if catalog == "stac" and kind == "local":
+        _stac_datetime("", Settings("", kind, ""))
 
 
 def end_unfinished(root: str) -> None:

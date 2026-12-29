@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Dict, Iterator, List, Optional
 
 from pyspark.sql.datasource import (
@@ -83,14 +83,24 @@ def _compression_names() -> Dict[str, "Compression"]:
     }
 
 
-SERIES_OPTIONS = {"period": "period", "timeformat": "timeFormat", "retain": "retain"}
+def _tile_options(opts: Dict[str, str]):
+    """``(tileType override or None, compression)`` of the lower-cased options; an unknown name is refused with the
+    accepted ones."""
+    from databricks.labs.gbx.ds._series_rows import choice
 
-
-def series_options_given(options) -> List[str]:
-    """The series-only options (``period``, ``timeFormat``, ``retain``) in ``options``; both writers refuse them without
-    ``timeCol``."""
-    return sorted(
-        {SERIES_OPTIONS[k.lower()] for k in options if k.lower() in SERIES_OPTIONS}
+    types, compressions = _tiletype_names(), _compression_names()
+    tt = opts.get("tiletype")
+    override = types[choice("pmtiles_gbx", "tileType", tt, types)] if tt else None
+    return (
+        override,
+        compressions[
+            choice(
+                "pmtiles_gbx",
+                "tileCompression",
+                opts.get("tilecompression", "none"),
+                compressions,
+            )
+        ],
     )
 
 
@@ -132,6 +142,8 @@ class PMTilesGbxDataSource(DataSource):
                     "pmtiles_gbx writer requires an output path (.save(path))."
                 )
             return PMTilesSeriesWriter(path, dict(self.options), overwrite, schema)
+        from databricks.labs.gbx.ds._series_rows import series_options_given
+
         found = series_options_given(self.options)
         if found:
             raise ValueError(
@@ -152,8 +164,6 @@ class PMTilesGbxWriter(DataSourceWriter):
         # even on raster-only paths that register the data sources (e.g. a bench run that
         # never writes PMTiles). The import is cheap after the first call (cached by
         # the Python module system) and only runs when a PMTiles write is initiated.
-        _compression_map = _compression_names()
-        _tiletype_map = _tiletype_names()
         # PySpark DataSource V2 lowercases all option keys (e.g. shardZoom → shardzoom).
         # Normalise once so the rest of the class uses consistent names.
         from databricks.labs.gbx.ds._listing import to_local_path
@@ -169,11 +179,7 @@ class PMTilesGbxWriter(DataSourceWriter):
         self.catalog_kind = opts.get("catalog", "stac").lower()
         if self.catalog_kind not in _CATALOGS and self.catalog_kind != "none":
             raise ValueError(f"unknown catalog {self.catalog_kind!r}")
-        tt = opts.get("tiletype")
-        self.tile_type_override = _tiletype_map[tt.lower()] if tt else None
-        self.tile_compression = _compression_map[
-            opts.get("tilecompression", "none").lower()
-        ]
+        self.tile_type_override, self.tile_compression = _tile_options(opts)
         self.metadata = json.loads(opts["metadata"]) if opts.get("metadata") else {}
         self.bounds = (
             tuple(float(v) for v in json.loads(opts["bounds"]))
@@ -337,13 +343,19 @@ class PMTilesGbxWriter(DataSourceWriter):
 class PMTilesSeriesCommit(WriterCommitMessage):
     bin_path: str
     idx_path: str
+    steps: List[int] = field(
+        default_factory=list
+    )  # the steps this task holds (tiles._time.micros)
 
 
 class PMTilesSeriesWriter(DataSourceWriter):
     """``root/{token}.pmtiles`` per step plus ``root/series.json`` (``tiles._series``). Executors stream tiles to one
     scratch bin per task, each entry tagged with its step; the driver assembles each step's archive (a temporary name, then
     a move), checks repeated tiles, and publishes the root. A first write marks the root (provisional) before any task
-    writes, so a killed driver leaves a root that append and overwrite accept."""
+    writes, so a killed driver leaves a root that append and overwrite accept. Every option is checked in ``__init__``,
+    before a tile is written: a refusal in ``publish`` would leave steps with no root. ``commit`` and ``abort`` run on
+    separate copies of the writer, so ``abort`` works from the messages and the disk, never from state ``commit`` set.
+    """
 
     def __init__(
         self,
@@ -353,7 +365,7 @@ class PMTilesSeriesWriter(DataSourceWriter):
         schema: StructType,
     ):
         from databricks.labs.gbx.ds._listing import to_local_path
-        from databricks.labs.gbx.ds._series_rows import series_columns
+        from databricks.labs.gbx.ds._series_rows import metadata_option, series_columns
         from databricks.labs.gbx.tiles import _series as S
 
         opts = {k.lower(): v for k, v in options.items()}
@@ -373,41 +385,32 @@ class PMTilesSeriesWriter(DataSourceWriter):
                 f"pmtiles_gbx: a series catalog is none or stac, not {self.catalog!r}. "
                 "Fix: pass catalog='stac' or leave it unset"
             )
-        self.metadata = json.loads(opts["metadata"]) if opts.get("metadata") else {}
+        S.check_options(
+            self.kind, period=self.period, retain=self.retain, catalog=self.catalog
+        )
+        self.metadata = metadata_option("pmtiles_gbx", opts)
         self.bounds = (
             tuple(float(v) for v in json.loads(opts["bounds"]))
             if opts.get("bounds")
             else None
         )
-        tt = opts.get("tiletype")
-        self.tile_type_override = _tiletype_names()[tt.lower()] if tt else None
-        self.compression = _compression_names()[
-            opts.get("tilecompression", "none").lower()
-        ]
+        self.tile_type_override, self.compression = _tile_options(opts)
         self.grid = SlippyGrid()
-        self._partials: List[str] = []
-        if overwrite:
-            S.clear_root(self.root)
-        elif (
-            os.path.isdir(self.root)
-            and os.listdir(self.root)
-            and S.read_marker(self.root) is None
-        ):
-            raise ValueError(
-                f"pmtiles_gbx: {self.root} is not empty and not a GeoBrix tile series. "
-                "Fix: write to an empty or new folder"
-            )
-        os.makedirs(self.root, exist_ok=True)
-        marker = S.read_marker(self.root)
-        if marker is None:
-            S.begin(self.root, "pmtiles", self.kind)
-        elif marker.get("status") != S.PROVISIONAL:
-            # an existing series: its zone, timeFormat and period are checked before any task runs
-            S.settings_for(
+        if (
+            not overwrite
+        ):  # an existing series is checked before anything is cleared or written
+            S.check_existing(
                 self.root,
                 "pmtiles",
-                [],
-                kind=self.kind,
+                self.kind,
+                period=self.period,
+                time_format=self.time_format,
+            )
+        if S.prepare_root(self.root, overwrite) is None:
+            S.begin(
+                self.root,
+                "pmtiles",
+                self.kind,
                 period=self.period,
                 time_format=self.time_format,
             )
@@ -422,6 +425,7 @@ class PMTilesSeriesWriter(DataSourceWriter):
 
         iz, ix, iy, ib, it = self.idx
         writer = _shard.ScratchWriter(self.scratch_dir)
+        steps = set()
         for row in iterator:
             v = row_value(row[it], self.kind)
             if v is None:
@@ -429,11 +433,17 @@ class PMTilesSeriesWriter(DataSourceWriter):
                     f"pmtiles_gbx: a row has a NULL {self.time_col}. Fix: filter rows without a time"
                 )
             z, x, y = int(row[iz]), int(row[ix]), int(row[iy])
-            writer.add(
-                z, x, y, zxy_to_tileid(z, x, y), bytes(row[ib]), step=T.micros(v)
-            )
+            if row[ib] is None:
+                raise ValueError(
+                    f"pmtiles_gbx: tile {z}/{x}/{y} has no bytes. Fix: filter out NULL tiles before the write"
+                )
+            step = T.micros(v)
+            steps.add(step)
+            writer.add(z, x, y, zxy_to_tileid(z, x, y), bytes(row[ib]), step=step)
         bin_path, idx_path = writer.close()
-        return PMTilesSeriesCommit(bin_path=bin_path, idx_path=idx_path)
+        return PMTilesSeriesCommit(
+            bin_path=bin_path, idx_path=idx_path, steps=sorted(steps)
+        )
 
     def commit(self, messages: List[Optional[WriterCommitMessage]]) -> None:
         from collections import defaultdict
@@ -510,7 +520,6 @@ class PMTilesSeriesWriter(DataSourceWriter):
                     self.bounds,
                 )
                 partial = S.partial_path(self.root, tok)
-                self._partials.append(partial)
                 PMTilesBackend().assemble(
                     lambda g=entries: _shard.stream_sorted(g), info, partial
                 )
@@ -533,15 +542,37 @@ class PMTilesSeriesWriter(DataSourceWriter):
             )
             published = True
         except BaseException:
-            self._clean_partials()
+            self._clean_partials(messages)
             raise
         finally:
             _scratch.remove_scratch_dir(self.scratch_dir)
             if not published:
                 S.end_unfinished(self.root)
 
-    def _clean_partials(self) -> None:
-        for p in self._partials:
+    def _clean_partials(self, messages: List[Optional[WriterCommitMessage]]) -> None:
+        """Remove the temporary archives this job would have made: one name per step in the messages (never a glob, so
+        another writer's archives stay). Works from the messages and the disk."""
+        from databricks.labs.gbx.tiles import _series as S
+        from databricks.labs.gbx.tiles import _time as T
+
+        found = sorted(
+            {k for m in messages if isinstance(m, PMTilesSeriesCommit) for k in m.steps}
+        )
+        if not found:
+            return
+        values = [T.from_micros(k, self.kind) for k in found]
+        try:
+            s = S.settings_for(
+                self.root,
+                "pmtiles",
+                values,
+                period=self.period,
+                time_format=self.time_format,
+            )
+            names = [S.partial_path(self.root, S.step_token(v, s)) for v in values]
+        except ValueError:  # no step was named, so no archive was started
+            return
+        for p in names:
             if os.path.exists(p):
                 os.remove(p)
 
@@ -549,5 +580,5 @@ class PMTilesSeriesWriter(DataSourceWriter):
         from databricks.labs.gbx.tiles import _series as S
 
         _scratch.remove_scratch_dir(self.scratch_dir)
-        self._clean_partials()
+        self._clean_partials(messages)
         S.end_unfinished(self.root)

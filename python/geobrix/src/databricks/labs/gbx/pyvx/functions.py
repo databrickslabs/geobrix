@@ -14,13 +14,15 @@ from databricks.labs.gbx import _pyspark  # noqa: F401
 
 # isort: split
 
-from typing import Union
+from dataclasses import dataclass
+from typing import Tuple, Union
 
 import pandas as pd
 from pyspark.sql import Column
 from pyspark.sql import functions as f
 from pyspark.sql.functions import pandas_udf, udtf
 from pyspark.sql.types import BinaryType, BooleanType
+from pyspark.sql.udtf import AnalyzeResult
 
 # an array of geometries (a whole coverage, the features of an MVT layer) crosses as Arrow batches on Spark 4.1+
 from databricks.labs.gbx._transport import tile_udf as _session_udf
@@ -158,8 +160,39 @@ def _mvt_tile_return():
     return TILE_SCHEMA
 
 
-@_session_udtf(returnType=_mvt_tile_return())
+@dataclass
+class MvtAnalyzeResult(AnalyzeResult):
+    """The tile schema, plus the attrs fields that are TIMESTAMP (a naive wall clock in the worker's zone)."""
+
+    timestamp_fields: Tuple[str, ...] = ()
+
+
+def _timestamp_fields(attrs_type) -> Tuple[str, ...]:
+    from pyspark.sql.types import StructType, TimestampType
+
+    if not isinstance(attrs_type, StructType):
+        return ()
+    return tuple(
+        fld.name for fld in attrs_type.fields if isinstance(fld.dataType, TimestampType)
+    )
+
+
+@_session_udtf(returnType=None)
 class _AsMvtPyramidUDTF:
+    """One row per tile of a feature. ``analyze`` reads the attrs field types (the engine hands a TIMESTAMP and a
+    TIMESTAMP_NTZ over as the same naive datetime), so a TIMESTAMP is read as the worker's local wall clock and a
+    TIMESTAMP_NTZ as UTC, under any session or worker time zone."""
+
+    def __init__(self, analyze_result=None):
+        self._ts = frozenset(getattr(analyze_result, "timestamp_fields", ()))
+
+    @staticmethod
+    def analyze(geom, attrs, min_z, max_z, layer_name=None, extent=None):
+        return MvtAnalyzeResult(
+            schema=_mvt_tile_return(),
+            timestamp_fields=_timestamp_fields(attrs.dataType),
+        )
+
     def eval(self, geom, attrs, min_z: int, max_z: int, layer_name=None, extent=None):
         if (
             min_z is None or max_z is None
@@ -167,6 +200,10 @@ class _AsMvtPyramidUDTF:
             return
         ln = "layer" if layer_name is None else str(layer_name)
         ex = _mvt.DEFAULT_EXTENT if extent is None else int(extent)
+        if self._ts:
+            from ._props import timestamps_as_instants
+
+            attrs = timestamps_as_instants(attrs, self._ts)
         # Yield incrementally — never build the full list (fan-out OOM guard).
         for z, x, y, blob in _mvt.pyramid_tiles(
             geom, attrs, int(min_z), int(max_z), ln, ex

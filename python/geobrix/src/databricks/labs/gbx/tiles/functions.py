@@ -202,6 +202,7 @@ def gbx_tiles_build_overviews(
         source: A tile table written by :func:`gbx_tiles_write` (the levels are merged into it; returns the table name),
             or a frame of ``z, x, y`` and ``bytes`` (or ``tile``) whose other columns are group keys (returns the frame's
             rows at ``from_z`` and above plus the new levels, lazily, in one pass; nothing is kept until it is written).
+            A ``tile_id`` column (``spark.table`` of a tile table) is no key: every output row gets its tile's id.
         min_z: The coarsest zoom to build.
         from_z: The zoom the build starts from; default the finest zoom of the source (for a frame, one pass over it).
         resampling: ``average`` (alpha-weighted for imagery), ``nearest`` or ``mode`` (categorical imagery).
@@ -213,7 +214,9 @@ def gbx_tiles_build_overviews(
     For a table, a level built from more than 20,000 tiles gets its own write; from the first level built from 20,000 or
     fewer, every level down to ``min_z`` shares one write. A table records its settings in the ``gbx.tiles.overviews`` property. A second call with the same settings continues
     from the coarsest level built (after a failure, or with a lower ``min_z``); other settings, or levels the build did not
-    write, are refused unless ``replace=True``. The table's bounds stay those of the finest coverage.
+    write, are refused unless ``replace=True``. The record keeps a count and a hash of the tiles at ``from_z``: after
+    tiles there are added or changed, a second call is refused, and ``replace=True`` rebuilds the levels from them. The
+    table's bounds stay those of the finest coverage.
     """
     from databricks.labs.gbx.tiles import _overviews
 

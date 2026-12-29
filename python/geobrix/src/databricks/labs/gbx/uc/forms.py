@@ -9,11 +9,13 @@ handler first runs. Each handler is a thin function over the pure core of the li
   ``gbx_rst_<grid>_rasterize`` array twins of the cell rasterize aggregates (``pyrx.core.cellraster``, the kernel of the
   session twins);
 - ``h3_cellfill_cells`` and ``st_asmvt_features`` are private (``gbx__h3_cellfill_cells``, ``gbx__st_asmvt_features``):
-  the array twins of ``gbx_h3_cellfill`` and ``gbx_st_asmvt``, called by the procedures only.
+  the array twins of ``gbx_h3_cellfill`` and ``gbx_st_asmvt``, called by the procedures only;
+- ``rst_tileparent`` is ``gbx_rst_tileparent``, the array twin of ``gbx_rst_tileparent_agg`` (``pyrx.core.tileparent``).
 
 An array row is bounded: the transport carries 256 MiB, but a kernel is only measured up to
 :data:`~databricks.labs.gbx.uc.tier_b.DECODED_CAP` decoded, so an input or a result over it is refused with a ``Fix:``
-that names the session function, never truncated. NULL in is NULL out; a wrong argument raises; resource exhaustion
+that names the session function, never truncated. ``rst_tileparent`` and the window readers are held to
+:data:`~databricks.labs.gbx.uc.tier_b.WINDOWED_DECODED_CAP` (256 MiB) instead, the size measured on a SQL warehouse. NULL in is NULL out; a wrong argument raises; resource exhaustion
 and a missing dependency are never data.
 """
 
@@ -1661,8 +1663,8 @@ def rst_tileparent(children, resampling, encoding, nodata_height, background):
     ]
     # a parent decodes each child and composes them on a canvas twice the tile size: the size comes from the headers
     # (a small file may claim a huge image), and a tile UC cannot hold is refused before any pixel is allocated
-    # held to WINDOWED_DECODED_CAP, not DECODED_CAP: the estimate is an upper bound of the peak (float64 canvas; the
-    # measured peak is 0.5-0.8 of it), and a SQL warehouse built four children of 1024 and of 2048 pixels (RSS peak
+    # held to WINDOWED_DECODED_CAP, not DECODED_CAP: the estimate is an upper bound of the peak (it counts a float64
+    # canvas of four bands; the measured peak is 0.5-0.8 of it), and a SQL warehouse built four children of 1024 and of 2048 pixels (RSS peak
     # 442 and 670 MB) and ran out of memory at 4096, so the 64 MiB of a whole-tile function would refuse a tile it builds
     size = working_bytes(kids, fn=fn)
     if size > WINDOWED_DECODED_CAP:

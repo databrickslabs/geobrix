@@ -855,3 +855,85 @@ def test_a_resume_to_a_lower_min_z_after_a_stopped_write_of_small_levels(
     gbx_tiles_build_overviews(spark, table, 0)
     assert _rows(spark, table) == _rows(spark, twin)
     assert _record_of(spark, table)["built_to"] == 0
+
+
+# --- a changed from_z level, a malformed record under replace, a tile table as the frame -------------------------------
+
+
+def _merge(spark, table, rows):
+    gbx_tiles_write(
+        spark.createDataFrame(rows, "z INT, x INT, y INT, bytes BINARY"),
+        table,
+        mode="merge",
+    )
+
+
+STALE = "changed after the overviews were built.*Fix: pass replace=True to rebuild from the changed level"
+
+
+def test_a_rerun_after_tiles_are_added_at_from_z_is_refused(spark, table):
+    gbx_tiles_build_overviews(spark, table, 2)
+    _merge(spark, table, level(4, [8], [8]))
+    with pytest.raises(TileTableError, match=STALE):
+        gbx_tiles_build_overviews(spark, table, 2)
+    gbx_tiles_build_overviews(spark, table, 2, replace=True)
+    assert counts(spark, table) == {4: 17, 3: 5, 2: 2}
+    version = _versions(spark, table)
+    gbx_tiles_build_overviews(
+        spark, table, 2
+    )  # the rebuilt record matches: a no-op again
+    assert _versions(spark, table) == version
+
+
+def test_a_rerun_after_tiles_change_in_place_at_from_z_is_refused(spark, table):
+    gbx_tiles_build_overviews(spark, table, 2)
+    _merge(spark, table, [(4, 4, 4, png(200))])  # same key, other bytes
+    with pytest.raises(TileTableError, match=STALE):
+        gbx_tiles_build_overviews(spark, table, 2)
+
+
+def test_an_unchanged_rerun_records_a_fingerprint_and_stays_a_noop(spark, table):
+    gbx_tiles_build_overviews(spark, table, 2)
+    fp = _record_of(spark, table)["fingerprint"]
+    assert fp["tiles"] == 16 and fp["hash"].lstrip("-").isdigit()
+    version = _versions(spark, table)
+    gbx_tiles_build_overviews(spark, table, 2)
+    assert _versions(spark, table) == version
+
+
+def test_a_record_with_no_fingerprint_is_not_checked(spark, table):
+    """A record of an earlier build has no fingerprint: the rerun is not refused (a changed level is unknown)."""
+    gbx_tiles_build_overviews(spark, table, 2)
+    _set_record(spark, table, from_z=4, built_to=2)
+    _merge(spark, table, level(4, [8], [8]))
+    version = _versions(spark, table)
+    gbx_tiles_build_overviews(spark, table, 2)
+    assert _versions(spark, table) == version
+    gbx_tiles_build_overviews(
+        spark, table, 1
+    )  # a resume writes the fingerprint with its records
+    assert _record_of(spark, table)["fingerprint"]["tiles"] == 17
+
+
+@pytest.mark.parametrize("bad", ["not json", "[1]", '{"from_z": 4}'])
+def test_replace_rebuilds_over_a_malformed_record(spark, table, bad):
+    spark.sql(
+        f"ALTER TABLE {table} SET TBLPROPERTIES ('gbx.tiles.overviews' = '{bad}')"
+    )
+    gbx_tiles_build_overviews(spark, table, 2, replace=True)
+    assert counts(spark, table) == {4: 16, 3: 4, 2: 1}
+    assert _record_of(spark, table)["built_to"] == 2
+
+
+def test_the_frame_form_of_a_tile_table_equals_the_table_form(spark, table, twin):
+    """``spark.table(t)`` has tile_id: it is no group key, and each output row gets the tile_id of its z, x and y."""
+    _varied(spark, table)
+    _varied(spark, twin)
+    out = gbx_tiles_build_overviews(spark, spark.table(twin), 2)
+    gbx_tiles_build_overviews(spark, table, 2)
+    assert out.columns == spark.table(table).columns
+    a = sorted((r.tile_id, r.z, r.x, r.y, bytes(r.tile)) for r in out.collect())
+    b = sorted(
+        (r.tile_id, r.z, r.x, r.y, bytes(r.tile)) for r in spark.table(table).collect()
+    )
+    assert a == b

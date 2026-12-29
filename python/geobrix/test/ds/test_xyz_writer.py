@@ -575,3 +575,106 @@ def test_tiles_to_folder_twice_into_one_folder(spark, volume_dir):
         assert _tree(volume_dir) == before
     finally:
         spark.sql(f"DROP TABLE IF EXISTS {name}")
+
+
+# --- an append into a complete tree -----------------------------------------------------------------------------------
+
+
+def _complete_tree(spark, root, **options):
+    w = frame(spark, [(1, 0, 0, png_tile(1))]).write.format("xyz_gbx").mode("append")
+    for k, v in options.items():
+        w = w.option(k, v)
+    w.save(root)
+    return json.load(open(f"{root}/.gbx-xyz.json"))
+
+
+def test_an_append_into_a_complete_tree_marks_it_writing_first(spark, volume_dir):
+    """Building the writer of an append, before any task, marks the tree partial and keeps its counts."""
+    from databricks.labs.gbx.ds.xyz import XyzGbxWriter
+
+    register(spark)
+    before = _complete_tree(spark, volume_dir)
+    XyzGbxWriter(volume_dir, {}, overwrite=False)
+    marker = json.load(open(f"{volume_dir}/.gbx-xyz.json"))
+    assert marker["status"] == "writing"
+    assert (marker["tiles"], marker["minzoom"], marker["maxzoom"]) == (
+        before["tiles"],
+        before["minzoom"],
+        before["maxzoom"],
+    )
+
+
+def test_a_rerun_of_a_killed_append_into_a_complete_tree_counts_the_folder(
+    spark, volume_dir
+):
+    """The killed append wrote z2 and z3 and no marker; the rerun skips them as identical and still counts them."""
+    from databricks.labs.gbx.ds.xyz import XyzGbxWriter
+
+    register(spark)
+    _complete_tree(spark, volume_dir, catalog="tilejson")
+    XyzGbxWriter(volume_dir, {}, overwrite=False)  # the driver of the killed append
+    for z, x, y, v in ((2, 1, 1, 2), (3, 2, 2, 3)):  # the files its tasks wrote
+        os.makedirs(f"{volume_dir}/{z}/{x}", exist_ok=True)
+        open(f"{volume_dir}/{z}/{x}/{y}.png", "wb").write(png_tile(v))
+    assert json.load(open(f"{volume_dir}/.gbx-xyz.json"))["status"] == "writing"
+    rows = [(2, 1, 1, png_tile(2)), (3, 2, 2, png_tile(3)), (3, 3, 3, png_tile(4))]
+    frame(spark, rows).write.format("xyz_gbx").mode("append").save(volume_dir)
+    marker = json.load(open(f"{volume_dir}/.gbx-xyz.json"))
+    assert (
+        marker["status"],
+        marker["tiles"],
+        marker["minzoom"],
+        marker["maxzoom"],
+    ) == (
+        "complete",
+        4,
+        1,
+        3,
+    )
+    doc = json.load(
+        open(f"{volume_dir}/tilejson.json")
+    )  # the earlier catalog is refreshed too
+    assert (doc["minzoom"], doc["maxzoom"]) == (1, 3)
+
+
+def test_an_aborted_append_keeps_the_complete_marker(spark, volume_dir):
+    register(spark)
+    before = _complete_tree(spark, volume_dir)
+    rows = [
+        (2, 0, 0, png_tile(2)),
+        (2, 1, 0, None),
+    ]  # NULL payload fails the task after its first file
+    with pytest.raises(Exception):
+        spark.createDataFrame(rows, "z INT, x INT, y INT, bytes BINARY").coalesce(
+            1
+        ).write.format("xyz_gbx").mode("append").save(volume_dir)
+    assert json.load(open(f"{volume_dir}/.gbx-xyz.json")) == before
+    assert not os.path.exists(f"{volume_dir}/2")
+
+
+def test_an_append_refreshes_an_earlier_catalog(spark, volume_dir):
+    register(spark)
+    _complete_tree(spark, volume_dir, catalog="metadata")
+    frame(spark, [(4, 0, 0, png_tile(2))]).write.format("xyz_gbx").mode("append").save(
+        volume_dir
+    )
+    doc = json.load(open(f"{volume_dir}/metadata.json"))
+    assert (doc["minzoom"], doc["maxzoom"]) == (1, 4)
+    assert not os.path.exists(f"{volume_dir}/tilejson.json")
+
+
+def test_tiles_to_folder_refuses_an_unknown_option(spark, volume_dir):
+    from databricks.labs.gbx.tiles.functions import gbx_tiles_to_folder, gbx_tiles_write
+
+    register(spark)
+    name = _table_name()
+    gbx_tiles_write(frame(spark, [(1, 0, 0, png_tile())]), name)
+    try:
+        with pytest.raises(
+            ValueError, match="unknown option tilecompresion.*Fix: pass"
+        ):
+            gbx_tiles_to_folder(spark, name, volume_dir, tilecompresion="gzip")
+        assert os.listdir(volume_dir) == []
+        gbx_tiles_to_folder(spark, name, volume_dir, tileCompression="none")
+    finally:
+        spark.sql(f"DROP TABLE IF EXISTS {name}")

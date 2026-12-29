@@ -198,6 +198,22 @@ def _read_record(raw: Dict[str, str]) -> Optional[Dict[str, Any]]:
         ) from exc
 
 
+def _fingerprint(spark, table: str, z: int, keys: List[str]) -> Dict[str, Any]:
+    """The tiles at zoom ``z`` as one value: their count and the sum of a hash of each tile's keys and bytes, in one
+    aggregate. A tile added, removed or rewritten at ``z`` changes it, so a rerun can tell its levels are stale. The hash
+    sum is a DECIMAL, so it never overflows (an ANSI sum of BIGINT would)."""
+    from pyspark.sql import functions as F
+
+    h = F.xxhash64(*[F.col(c) for c in keys], "x", "y", "tile").cast("decimal(38,0)")
+    row = (
+        spark.table(table)
+        .where(F.col("z") == z)
+        .agg(F.count(F.lit(1)), F.sum(h))
+        .first()
+    )
+    return {"tiles": int(row[0]), "hash": str(row[1] if row[1] is not None else 0)}
+
+
 def _refuse_foreign(
     present: List[int],
     min_z: int,
@@ -265,7 +281,8 @@ def build_table(
         )
     _check_range(min_z, from_z)
     min_z = int(min_z)
-    rec = _read_record(raw)
+    keys = [k for k in (info["tileset_col"], info["time_col"]) if k]
+    fp = _fingerprint(spark, table, from_z, keys)
     redo = None  # the lowest level of a stopped run's one write of several levels, written again in one write
     if replace:
         # the record goes first: a run that stops before the delete leaves levels with no record, which a call without
@@ -273,7 +290,9 @@ def build_table(
         spark.sql(f"ALTER TABLE {table} UNSET TBLPROPERTIES IF EXISTS ({_lit(KEY)})")
         spark.sql(f"DELETE FROM {table} WHERE z < {from_z}")
         start = from_z
-    elif rec is None:
+    elif (
+        rec := _read_record(raw)
+    ) is None:  # read here, so replace=True works over a malformed record
         start = from_z
         _refuse_foreign(present, min_z, start, None)
     else:
@@ -291,6 +310,15 @@ def build_table(
                     else "pass the same settings and from_z, or replace=True to rebuild every level below from_z"
                 ),
             )
+        # A record of an older build has no fingerprint: its levels are taken as built, as before.
+        if rec.get("fingerprint") is not None and rec["fingerprint"] != fp:
+            was = rec["fingerprint"]
+            then = was.get("tiles") if isinstance(was, dict) else None
+            raise _refuse(
+                f"the tiles at from_z={from_z} changed after the overviews were built ({then} tiles then and "
+                f"{fp['tiles']} now, or other bytes), so the levels below it are stale",
+                "pass replace=True to rebuild from the changed level",
+            )
         # The levels the last run was writing when it stopped are rebuilt, not foreign: the merge is idempotent.
         start = int(rec["built_to"])
         building, low = rec.get("building"), rec.get("building_to")
@@ -302,7 +330,6 @@ def build_table(
             if stale:
                 spark.sql(f"DELETE FROM {table} WHERE z >= {int(low)} AND z < {min_z}")
             redo = max(min_z, int(low))
-    keys = [k for k in (info["tileset_col"], info["time_col"]) if k]
 
     def rows_at(z: int):
         return (
@@ -324,7 +351,7 @@ def build_table(
         # ONE record a write, set before it: it names the levels being written (building .. building_to) and the level
         # they are built from (built_to), so it also says the write before it finished. A run that stops anywhere
         # resumes from built_to and writes those levels again; the merge makes that idempotent.
-        rec = dict(s, from_z=from_z, built_to=z, building=z - 1)
+        rec = dict(s, from_z=from_z, fingerprint=fp, built_to=z, building=z - 1)
         if low < z - 1:
             rec["building_to"] = low
         _record(spark, table, rec)
@@ -338,7 +365,7 @@ def build_table(
         )
         z, n = low, None
     if start > min_z:
-        _record(spark, table, dict(s, from_z=from_z, built_to=min_z))
+        _record(spark, table, dict(s, from_z=from_z, fingerprint=fp, built_to=min_z))
     return table
 
 
@@ -353,7 +380,9 @@ def build_frame(df, min_z: int, from_z: Optional[int], s: Dict[str, Any]):
             f"the frame has columns {names}",
             "pass z, x, y and a bytes (or tile) column",
         )
-    keys = [c for c in names if c not in ("z", "x", "y", payload)]
+    # tile_id is derived from z, x and y (a tile table's column), never a key: as a key, each child would be its own group
+    tid = "tile_id" in names
+    keys = [c for c in names if c not in ("z", "x", "y", "tile_id", payload)]
     if from_z is None:
         from_z = df.agg(F.max("z")).first()[0]
         if from_z is None:
@@ -361,6 +390,19 @@ def build_frame(df, min_z: int, from_z: Optional[int], s: Dict[str, Any]):
     from_z = int(from_z)
     _check_range(min_z, from_z)
     cols = [*keys, "z", "x", "y", payload]
-    out = df.where(F.col("z") >= from_z).select(*cols)
     level = df.where(F.col("z") == from_z).select(*cols)
-    return out.unionByName(_chain(level, keys, payload, s, from_z, int(min_z)))
+    built = _chain(level, keys, payload, s, from_z, int(min_z))
+    if not tid:
+        return df.where(F.col("z") >= from_z).select(*cols).unionByName(built)
+    from databricks.labs.gbx.tiles._udfs import tile_id_udf
+
+    # every output row gets the tile_id gbx_tiles_write gives it, in a tile table's column order
+    rows = df.where(F.col("z") >= from_z).select(*cols).unionByName(built)
+    return rows.select(
+        *keys,
+        tile_id_udf(F.col("z"), F.col("x"), F.col("y")).alias("tile_id"),
+        "z",
+        "x",
+        "y",
+        payload,
+    )

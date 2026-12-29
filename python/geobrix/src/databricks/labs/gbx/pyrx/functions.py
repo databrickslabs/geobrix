@@ -4422,7 +4422,7 @@ def _rst_tileparent_agg_udf(
     if len({int(zz) for zz, _, _, _ in kids}) > 1:
         raise ValueError(
             f"{fn}: the children are at more than one zoom. "
-            "Fix: group by the parent key (z - 1, x >> 1, y >> 1)"
+            "Fix: group by the parent key (z - 1, shiftright(x, 1), shiftright(y, 1))"
         )
 
     def first(s):

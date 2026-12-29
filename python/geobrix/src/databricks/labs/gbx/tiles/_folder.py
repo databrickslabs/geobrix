@@ -8,6 +8,12 @@ from databricks.labs.gbx.tiles import _contract as C
 from databricks.labs.gbx.tiles._pmtiles import _slice_filter
 from databricks.labs.gbx.tiles._write import _check_table_name, table_properties
 
+_OPTIONS = (
+    "scheme",
+    "tilecompression",
+    "catalog",
+)  # the xyz_gbx writer options, lower-cased as Spark passes them
+
 
 def to_folder(
     spark, table: str, path: str, *, time: Any = None, tileset: Any = None, **options
@@ -27,6 +33,12 @@ def to_folder(
     for cond in _slice_filter(info, time, tileset):
         frame = frame.where(cond)
     mode = str(options.pop("mode", "append"))
+    unknown = sorted(k for k in options if k.lower() not in _OPTIONS)
+    if unknown:
+        raise ValueError(
+            f"gbx_tiles_to_folder: unknown option {', '.join(unknown)}. "
+            "Fix: pass mode, time, tileset, scheme, tileCompression or catalog"
+        )
     manager.register_sources(spark, only=["xyz_gbx"])
     # no ordering: the folder writer is order-free (only PMTiles needs tile-id order)
     writer = (

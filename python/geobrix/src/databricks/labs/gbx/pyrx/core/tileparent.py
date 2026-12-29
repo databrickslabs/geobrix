@@ -17,7 +17,9 @@ import numpy as np
 RESAMPLINGS = ("average", "nearest", "mode")
 MAX_TILE_SIZE = 4096  # the longest side of a child tile: a header may claim far more pixels than its bytes hold
 _PNG = b"\x89PNG\r\n\x1a\n"
-_GROUP_FIX = "group the children by the parent key (z - 1, x >> 1, y >> 1)"
+_GROUP_FIX = (
+    "group the children by the parent key (z - 1, shiftright(x, 1), shiftright(y, 1))"
+)
 
 
 def _refuse(fn: str, what: str, fix: str) -> ValueError:
@@ -247,21 +249,19 @@ def working_bytes(
     *,
     fn: str = "gbx_rst_tileparent",
 ) -> int:
-    """The bytes a parent of these children holds while it is built, from their headers alone: the canvas twice the tile
-    size in four bands as float64 (the largest working copy), plus each child decoded to bytes. Refuses a child that
-    is no image, not square or over ``MAX_TILE_SIZE`` as ``build_parent`` does, so nothing is decoded first.
+    """An upper bound of the bytes a parent of these children holds while it is built, from their headers alone: a
+    canvas twice the tile size of four float64 bands, plus each child decoded to four bytes a pixel. The canvas is
+    smaller in fact (four uint8 bands for imagery, one float64 band for terrain), so the bound is conservative. Refuses
+    a child that is no image, not square or over ``MAX_TILE_SIZE`` as ``build_parent`` does, so nothing is decoded first.
     """
     kids = [(x, y, b) for x, y, b in children if b is not None]
-    fmts = set()
     for _, _, b in kids:
-        f = image_format(b)
-        if f is None:
+        if image_format(b) is None:
             raise _refuse(
                 fn,
                 "a child is not a PNG, JPEG or WebP image",
                 "pass raster tiles (MVT overviews are not built from children)",
             )
-        fmts.add(f)
     side = max((_side(fn, b, image_format(b)) for _, _, b in kids), default=0)
     return 4 * (2 * side) ** 2 * 8 + len(kids) * 4 * side * side
 

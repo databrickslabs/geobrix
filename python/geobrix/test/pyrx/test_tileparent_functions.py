@@ -204,10 +204,14 @@ def test_uc_form_admits_four_children_of_1024_and_refuses_2048():
     """Measured on a SQL warehouse: four 1024 px children build (peak 442 MB) and four 2048 px ones too (670 MB), while
     4096 px runs out of memory. The bound holds 1024 and refuses 2048 before any pixel is read.
     """
-    try:  # past the bound the one-row image may decode or not: only the bound's own refusal would fail the test
-        forms.rst_tileparent(children_of(1024), None, None, None, None)
-    except Exception as e:  # noqa: BLE001
-        assert "Unity Catalog function holds" not in str(e)
+    from databricks.labs.gbx.pyrx.core import tileparent
+
+    assert (
+        tileparent.working_bytes(
+            [(c["x"], c["y"], c["bytes"]) for c in children_of(1024)]
+        )
+        <= forms.WINDOWED_DECODED_CAP
+    )
     with pytest.raises(
         Exception, match="over the 256 MiB a Unity Catalog function holds"
     ) as no:

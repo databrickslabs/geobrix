@@ -4,7 +4,10 @@ Input is exactly ``z, x, y, bytes``, the ``pmtiles_gbx`` contract. Executors wri
 the marker ``.gbx-xyz.json`` (and an optional catalog file) last, so a reader can tell a finished tree from a partial
 one. The marker is first written before any task runs, with ``"status": "writing"``: a first write that is killed leaves
 that marker, and both modes accept such a folder (``append`` skips tiles that are there, ``overwrite`` clears it). The
-commit replaces it with the final marker, ``"status": "complete"``. A failed task removes its own files; an aborted job removes the files of the tasks that finished.
+commit replaces it with the final marker, ``"status": "complete"``. An ``append`` into a complete tree also sets
+``"writing"`` first, so a killed append shows as partial; a commit after a ``"writing"`` marker counts the tiles and zooms
+from the folder. A failed task removes its own files; an aborted job removes the files of the tasks that finished (and
+an aborted append puts the complete marker back). On commit, every catalog file in the folder is refreshed.
 
 Options: ``scheme`` (``xyz``, the default, or ``tms``: the y of the file name is flipped), ``tileCompression``
 (``none``, the default, or ``gzip``; MVT only, and a payload that is gzip already is written as it is) and ``catalog``
@@ -34,6 +37,7 @@ from databricks.labs.gbx.ds._listing import to_local_path
 from databricks.labs.gbx.ds.pmtiles import INPUT_SCHEMA
 
 MARKER = ".gbx-xyz.json"
+CATALOG = {"tilejson": "tilejson.json", "metadata": "metadata.json"}
 EXT = {"png": "png", "jpeg": "jpg", "webp": "webp", "mvt": "pbf", "avif": "avif"}
 
 
@@ -172,9 +176,18 @@ class XyzGbxWriter(DataSourceWriter):
         if overwrite and populated:
             shutil.rmtree(self.root)
         os.makedirs(self.root, exist_ok=True)
+        # Before any task writes: a write that is killed from here on leaves a folder both modes accept, marked partial.
         if not os.path.isfile(marker):
-            # Before any task writes: a write that is killed from here on leaves a folder both modes accept.
             self._write_marker({"status": "writing"})
+        elif self.previous is not None and not self.leftover:
+            # An append into a complete tree: a killed append leaves "writing", so its rerun reads the folder (commit).
+            # An aborted one puts the complete marker back (abort).
+            kept = {
+                k: v
+                for k, v in self.previous.items()
+                if k not in ("writer", "version", "scheme")
+            }
+            self._write_marker({**kept, "status": "writing"})
 
     def _write_marker(self, fields: Dict) -> None:
         from databricks.labs.gbx import __version__
@@ -302,14 +315,18 @@ class XyzGbxWriter(DataSourceWriter):
             "tiles": tiles,
             "status": "complete",
         }
-        if self.catalog != "none":
-            self._write_catalog({"scheme": self.scheme, **marker})
+        # The catalog asked for, and any catalog an earlier write left, so none keeps an old zoom range.
+        names = {CATALOG[c] for c in CATALOG if c == self.catalog}
+        names |= {
+            n for n in CATALOG.values() if os.path.isfile(os.path.join(self.root, n))
+        }
+        for name in sorted(names):
+            self._write_catalog(name, {"scheme": self.scheme, **marker})
         self._write_marker(marker)
 
-    def _write_catalog(self, marker: Dict) -> None:
+    def _write_catalog(self, name: str, marker: Dict) -> None:
         # TileJSONCatalog describes PMTiles shards (a shards array), not a {z}/{x}/{y} template, so the document is
         # built here.
-        name = "tilejson.json" if self.catalog == "tilejson" else "metadata.json"
         doc = {
             "tilejson": "3.0.0",
             "scheme": marker["scheme"],
@@ -327,7 +344,12 @@ class XyzGbxWriter(DataSourceWriter):
                     if os.path.exists(p):
                         os.remove(p)
         self._prune_empty_dirs()
-        self._drop_provisional_marker()
+        if self.previous is not None and not self.leftover:
+            # an append into a complete tree: its files are gone, so the tree is the complete one it was
+            with open(os.path.join(self.root, MARKER), "w") as fh:
+                json.dump(self.previous, fh)
+        else:
+            self._drop_provisional_marker()
 
     def _drop_provisional_marker(self) -> None:
         """Remove the provisional marker when it is all the folder holds, as the folder was before the write."""

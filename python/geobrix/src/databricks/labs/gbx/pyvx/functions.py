@@ -219,7 +219,12 @@ class _AsMvtPyramidUDTF:
         if self._ts:
             from ._props import timestamps_as_instants
 
-            attrs = timestamps_as_instants(attrs, self._ts, "gbx_st_asmvt_pyramid")
+            attrs = timestamps_as_instants(
+                attrs,
+                self._ts,
+                "gbx_st_asmvt_pyramid",
+                fold_kept=getattr(type(self), "_gbx_transport", "pickle") != "arrow",
+            )
         # Yield incrementally — never build the full list (fan-out OOM guard).
         for z, x, y, blob in _mvt.pyramid_tiles(
             geom, attrs, int(min_z), int(max_z), ln, ex

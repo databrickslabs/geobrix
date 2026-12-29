@@ -80,6 +80,14 @@ def _instant(naive: _dt.datetime, zone: Any) -> _dt.datetime:
     return aware.astimezone(_dt.timezone.utc)
 
 
+def _twice(fn: str, k: str, v: _dt.datetime, zone: Any) -> str:
+    return (
+        f"{fn}: the TIMESTAMP {k!r} is {v.isoformat(sep=' ')}, a wall clock that {_zone_name(zone)} shows "
+        "twice, so its instant is lost on this path. "
+        "Fix: use a UTC session or pass unix_millis(t)"
+    )
+
+
 def timestamp_field_names(attr_types: Any, keys: Any, fn: str = "gbx_st_asmvt") -> Any:
     """The top-level TIMESTAMP (not TIMESTAMP_NTZ) fields of a ``typeof(attrs)`` string, read against the field names
     *keys* of the data (in field order); None when the text is not a struct type of those fields.
@@ -138,14 +146,16 @@ def _fit_names(text: str, names: Tuple[str, ...], fn: str) -> Any:
 
 
 def timestamps_as_instants(
-    attrs: Any, names: Any, fn: str = "gbx_st_asmvt_pyramid"
+    attrs: Any, names: Any, fn: str = "gbx_st_asmvt_pyramid", fold_kept: bool = True
 ) -> Dict[str, Any]:
     """*attrs* as a dict whose TIMESTAMP fields *names* are aware datetimes.
 
     A TIMESTAMP reaches a Python worker as a naive wall clock, in one of two zones by transport. The pickled UDTF
     hands a ``datetime`` in the worker process's own zone (``fromtimestamp``, which also sets ``fold``). The Arrow
-    (pandas) transport hands a pandas ``Timestamp`` in the session time zone, with the instant lost where the zone
-    shows a wall clock twice (the fall-back hour): that is refused. TIMESTAMP_NTZ and DATE fields are left as they are.
+    transport hands a pandas ``Timestamp`` in the session time zone (Spark 4.0, or 4.1+ with the legacy pandas
+    conversion), or a plain ``datetime`` in the worker zone with ``fold`` always 0 (Spark 4.2); *fold_kept* is False
+    there. Where the instant is lost, that is, a wall clock the zone shows twice (the fall-back hour), the value is
+    refused. TIMESTAMP_NTZ and DATE fields are left as they are.
     """
     if attrs is None:
         return {}
@@ -165,15 +175,13 @@ def timestamps_as_instants(
                     zone, looked = _session_zone(), True
                 _, twice = _offset(v, zone)
                 if twice:
-                    raise ValueError(
-                        f"{fn}: the TIMESTAMP {k!r} is {v.isoformat(sep=' ')}, a wall clock that {_zone_name(zone)} shows "
-                        "twice, so its instant is lost on this path. "
-                        "Fix: use a UTC session or pass unix_millis(t)"
-                    )
+                    raise ValueError(_twice(fn, k, v, zone))
                 items[k] = _instant(v, zone)
             else:
                 # a pickled value is built by ``fromtimestamp``, which sets ``fold`` for the second pass of a repeated
                 # hour, so ``astimezone`` reads both passes exactly and nothing is lost (checked end to end)
+                if not fold_kept and _offset(v, None)[1]:
+                    raise ValueError(_twice(fn, k, v, None))
                 items[k] = v.astimezone(_dt.timezone.utc)
     return items
 

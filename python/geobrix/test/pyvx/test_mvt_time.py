@@ -187,14 +187,15 @@ def worker_zone():
     time.tzset()
 
 
-def _pyramid_handler(fields):
+def _pyramid_handler(fields, transport="pickle"):
     """The pyramid UDTF handler as the engine builds it: analyze() over the attrs struct, then __init__(result)."""
     from pyspark.sql.types import BinaryType, StructType
     from pyspark.sql.udtf import AnalyzeArgument
 
     from databricks.labs.gbx.pyvx.functions import _AsMvtPyramidUDTF
 
-    cls = _AsMvtPyramidUDTF._cls
+    # the Arrow form builds its own handler class (it knows the transport loses ``fold``)
+    cls = _AsMvtPyramidUDTF.form(transport).func
 
     def arg(dtype):
         return AnalyzeArgument(dtype, None, False, False)
@@ -302,10 +303,10 @@ def _pickled_value(epoch_ms):
     return TimestampType().fromInternal(epoch_ms * 1000)
 
 
-def _timestamp_handler():
+def _timestamp_handler(transport="pickle"):
     from pyspark.sql.types import StructField, TimestampType
 
-    return _pyramid_handler([StructField("t", TimestampType())])
+    return _pyramid_handler([StructField("t", TimestampType())], transport)
 
 
 def test_arrow_path_refuses_a_wall_clock_the_zone_shows_twice(worker_zone):
@@ -448,3 +449,17 @@ def test_aggregate_reads_odd_field_names_exactly(spark, session_zone):
     assert got["c,d"] == T_MS
     assert (got["e f"], got["g<h>"], got["q:ts"]) == (1, "x", "timestamp,x")
     assert "n" in got  # a nested struct is written as text, as before
+
+
+def test_arrow_transport_refuses_a_naive_datetime_in_the_repeated_hour(worker_zone):
+    """Spark 4.2's Arrow UDTF hands a plain naive datetime with ``fold`` always 0, so the second pass is not told
+    from the first: refused. The same value on the pickled transport (``fold`` kept) is read as it stands.
+    """
+    worker_zone("America/New_York")
+    wall = dt.datetime(2026, 11, 1, 1, 30)
+    with pytest.raises(ValueError) as err:
+        _tile_property(_timestamp_handler("arrow"), {"t": wall}, "t")
+    assert "Fix: use a UTC session or pass unix_millis(t)" in str(err.value)
+    assert _tile_property(_timestamp_handler("pickle"), {"t": wall}, "t") == FALL_FIRST
+    later = dt.datetime(2026, 11, 1, 2, 30)
+    assert _tile_property(_timestamp_handler("arrow"), {"t": later}, "t") == FALL_AFTER

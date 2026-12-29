@@ -284,6 +284,15 @@ def _check_same(
     )
 
 
+def _record_low(rec: Dict[str, Any]) -> int:
+    """The coarsest level a record names: where it is built to, or where the write it was in the middle of reached."""
+    return min(
+        int(rec[k])
+        for k in ("built_to", "building", "building_to")
+        if rec.get(k) is not None
+    )
+
+
 def _stale(was: Any, fp: Dict[str, Any], from_z: int) -> TileTableError:
     then = was.get("tiles") if isinstance(was, dict) else None
     return _refuse(
@@ -723,7 +732,12 @@ class _Series:
         # what ``time`` selects, before the leaf filter: the steps whose leaf tiles are gone (only overview rows are left)
         # are selected too, to have those rows removed
         self.selected = self._pick(time)
-        self.gone = {p: v for p, v in self.selected.items() if p not in self.above}
+        # selected steps with no tile at or above from_z: their overview rows are removed only when a record says this
+        # function built them from this from_z (see drop_gone); a step with none is a source coarser than from_z, skipped
+        self.maybe_gone = {
+            p: v for p, v in self.selected.items() if p not in self.above
+        }
+        self.legacy_gone: Dict[Pair, int] = {}
         candidates = {p: v for p, v in self.selected.items() if p in self.at}
         self.fps = (
             _fingerprints(
@@ -865,6 +879,15 @@ class _Series:
                     f"and {now} now, or other bytes), so the levels below it are stale",
                     'pass replace=True with time="all" to rebuild every step (the property record cannot say which step changed)',
                 )
+            if (
+                rec is not None
+            ):  # the steps C built from this from_z whose leaf tiles are gone
+                low = _record_low(rec)
+                self.legacy_gone = {
+                    p: low
+                    for p in self._pairs_where(F.col("z") == int(rec["built_to"]))
+                    if p in self.maybe_gone
+                }
             left_out = [
                 p
                 for p in self._pairs_where(F.col("z") < self.from_z)
@@ -881,21 +904,31 @@ class _Series:
             f"ALTER TABLE {self.table} UNSET TBLPROPERTIES IF EXISTS ({_lit(KEY)})"
         )
 
-    def drop_gone(self) -> None:
+    def drop_gone(self, done: Dict[Pair, Dict[str, Any]]) -> None:
         """Remove the overview levels and the records of the selected steps whose leaf tiles are gone: overviews of
-        deleted leaves are stale by definition, so any build that selects the steps removes them.
+        deleted leaves are stale by definition. A step counts only when a record says this function built it from this
+        ``from_z`` (a sidecar record with the same ``from_z``, or a fitting C property record with the step at its
+        ``built_to``), and only the levels the record names are deleted (``z`` from its coarsest level up to ``from_z``).
+        A step with no such record, whose tiles are all coarser than ``from_z``, is a source and is left alone.
         """
-        if not self.gone:
+        gone = dict(self.legacy_gone)
+        for p in self.maybe_gone:
+            rec = done.get(p)
+            if rec is not None and rec["from_z"] == self.from_z:
+                gone[p] = _record_low(rec)
+        if not gone:
             return
-        self.filter_of(self.gone).delete(f"z < {self.from_z}")
-        _delete_records(self.spark, self.table, self.gone)
-        shown = ", ".join(self.label(p) for p in sorted(self.gone)[:3])
+        for low in sorted(set(gone.values())):
+            pairs = [p for p in gone if gone[p] == low]
+            self.filter_of(pairs).delete(f"z >= {low} AND z < {self.from_z}")
+        _delete_records(self.spark, self.table, gone)
+        shown = ", ".join(self.label(p) for p in sorted(gone)[:3])
         _LOG.warning(
             "%s: removed the overviews of %d step(s) whose leaf tiles are gone (%s%s)",
             FN,
-            len(self.gone),
+            len(gone),
             shown,
-            ", ..." if len(self.gone) > 3 else "",
+            ", ..." if len(gone) > 3 else "",
         )
 
     def classify(self, done, replace: bool):
@@ -1022,12 +1055,12 @@ def _build_series(
     unless ``replace``. Every level of every step to build is ONE pass (the time column is a group key of the parent
     aggregation, as the tileset is) and ONE MERGE of records."""
     series = _Series(spark, table, info, kind, s, from_z, min_z, time)
-    if not series.wanted and not series.gone:
+    if not series.wanted and not series.maybe_gone:
         return table
     _open_state(spark, table, _table_id(spark, table))
     series.migrate(raw, replace)
-    series.drop_gone()
-    start, old, changed = series.classify(_read_states(spark, table), replace)
+    done = _read_states(spark, table)
+    start, old, changed = series.classify(done, replace)
     if changed:
         raise _refuse(
             f"the leaf tiles of {', '.join(series.label(p) for p in changed)} changed since their overviews were built",
@@ -1040,6 +1073,7 @@ def _build_series(
         series.filter_of(series.wanted).delete(f"z < {from_z}")
     elif start:
         series.refuse_foreign(start, old)
+    series.drop_gone(done)  # after every refusal: a refused call removes nothing
     for z in sorted(set(start.values()), reverse=True):
         series.build([p for p in start if start[p] == z], z, old)
     return table

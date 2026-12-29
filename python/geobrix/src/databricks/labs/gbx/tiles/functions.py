@@ -243,9 +243,10 @@ def gbx_tiles_build_overviews(
     (with ``time=`` that step). A table with a ``gbx.tiles.overviews`` record from an earlier build is converted once to
     step records, with nothing rebuilt, when its leaf tiles are unchanged apart from steps added since (those have no
     record and are built); if its leaves changed, only ``replace=True`` with ``time="all"`` rebuilds it. Writing a table
-    with ``mode="overwrite"`` clears its step records. A step the call selects whose leaf tiles were deleted loses its
-    overview levels and its record (with or without ``replace``; overviews of deleted leaves are stale), and the call
-    logs that it did.
+    with ``mode="overwrite"`` clears its step records. A step the call selects whose leaf tiles were deleted loses the
+    overview levels its record names, and the record (with or without ``replace``; overviews of deleted leaves are
+    stale), and the call logs that it did. That applies only to a step recorded as built from the same ``from_z``: a
+    step or tileset whose tiles are all coarser than ``from_z`` is a source, and is left alone.
     """
     from databricks.labs.gbx.tiles import _overviews
 

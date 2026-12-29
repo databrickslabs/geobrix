@@ -462,6 +462,59 @@ def test_latest_is_the_latest_step_with_leaf_tiles(spark, table):
     assert rows_of(spark, table, 1) == 0
 
 
+def test_a_tileset_with_coarser_leaves_is_left_alone(spark):
+    """Tilesets of different finest zooms: a plain build must not read the coarser one's leaf tiles as stale overviews."""
+    name = f"ovr_mixed_{os.getpid()}"
+    rows = [("a", H0, 2, x, y, leaf(1)) for x in range(4) for y in range(4)] + [
+        ("b", H0, 3, x, y, leaf(2)) for x in range(8) for y in range(8)
+    ]
+    df = spark.createDataFrame(
+        rows, "ts STRING, t TIMESTAMP, z INT, x INT, y INT, tile BINARY"
+    )
+    tf.gbx_tiles_write(df, name, mode="overwrite", time_col="t", tileset_col="ts")
+    try:
+        tf.gbx_tiles_build_overviews(spark, name, 0)
+        per = {
+            (r["ts"], r["z"]): r["n"]
+            for r in spark.sql(
+                f"SELECT ts, z, count(*) n FROM {name} GROUP BY ts, z"
+            ).collect()
+        }
+        assert per[("a", 2)] == 16 and not [k for k in per if k[0] == "a" and k[1] != 2]
+        assert per[("b", 3)] == 64 and per[("b", 0)] == 1
+    finally:
+        spark.sql(f"DROP TABLE IF EXISTS {name}")
+        spark.sql(f"DROP TABLE IF EXISTS {name}__gbx_state")
+
+
+def test_a_step_coarser_than_from_z_keeps_its_tiles(spark, table):
+    write(spark, table, [2])  # steps 0, 1, 2 at z2
+    finer = [
+        (H0 + dt.timedelta(hours=3), 3, x, y, leaf(4))
+        for x in range(8)
+        for y in range(8)
+    ]
+    df = spark.createDataFrame(finer, "t TIMESTAMP, z INT, x INT, y INT, tile BINARY")
+    tf.gbx_tiles_write(df, table, mode="append", time_col="t")
+    tf.gbx_tiles_build_overviews(spark, table, 0, from_z=3)
+    for hour in (0, 1, 2):
+        assert rows_of(spark, table, hour, "z = 2") == 4  # leaf tiles untouched
+        assert rows_of(spark, table, hour) == 0
+    assert set(state(spark, table)) == {"2026-06-01T03:00:00Z"}
+
+
+def test_a_refused_build_removes_nothing(spark, table):
+    tf.gbx_tiles_build_overviews(spark, table, 0)
+    drop_leaves(spark, table, 1)  # step 1: recorded, leaves gone
+    spark.sql(
+        f"DELETE FROM {table} WHERE z = 2 AND x = 0 AND y = 0 AND t = TIMESTAMP'2026-06-01 00:00:00Z'"
+    )  # step 0: leaves changed
+    with pytest.raises(Exception, match="2026-06-01T00:00:00Z.*Fix: .*replace=True"):
+        tf.gbx_tiles_build_overviews(spark, table, 0)
+    assert rows_of(spark, table, 1) > 0
+    assert set(state(spark, table)) == {"2026-06-01T00:00:00Z", "2026-06-01T01:00:00Z"}
+
+
 def test_frame_source_refuses_a_time(spark):
     df = spark.createDataFrame([(0, 0, 0, leaf(1))], "z INT, x INT, y INT, tile BINARY")
     with pytest.raises(ValueError, match="Fix: "):

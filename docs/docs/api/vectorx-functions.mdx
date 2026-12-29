@@ -209,6 +209,8 @@ This means downstream clients (MapLibre GL JS, Mapbox GL JS, deck.gl) receive nu
 ### st_asmvt
 
 {/* BEGIN GENERATED gbx_st_asmvt: edit manifest/functions.json, then run gbx:manifest:gen */}
+Changed in GeoBrix 0.6.2: DATE and TIMESTAMP properties are written as epoch-millisecond numbers, not text.
+
 <Surfaces session python />
 
 | Surface | Call | Returns |
@@ -265,7 +267,7 @@ multiple `(z, x, y)` tiles into a single PMTiles file.
 
 | Parameter | SQL type | UC type | Default | Description |
 |---|---|---|---|---|
-| `features` | `array<struct<geom:binary,attrs:string>>` | `array<struct<geom:binary,attrs:string>>` |  | The tile's features as an array of structs `(geom, attrs)`, for example `collect_list(struct(geom, to_json(attrs)))` after a `GROUP BY` of the tile key. `geom` is WKB or EWKB in tile coordinates; `attrs` is a JSON object text, or NULL for none. A NULL element, or one with a NULL or empty geometry, is skipped. |
+| `features` | `array<struct<geom:binary,attrs:string>>` | `array<struct<geom:binary,attrs:string>>` |  | The tile's features as an array of structs `(geom, attrs)`, for example `collect_list(struct(geom, to_json(attrs)))` after a `GROUP BY` of the tile key. `geom` is WKB or EWKB in tile coordinates; `attrs` is a JSON object text, or NULL for none. A time inside the JSON stays as written, so pass `unix_millis(t)` for epoch milliseconds. A NULL element, or one with a NULL or empty geometry, is skipped. |
 | `layer_name` | `STRING` | `STRING` |  | The name of the layer. |
 | `extent` | `INT` | `INT` | `4096` | The tile coordinate extent. |
 {/* END GENERATED gbx_st_asmvt_array */}
@@ -286,6 +288,8 @@ Encode one tile's features from an array of `(geom, attrs)` structs, for example
 ### st_asmvt_pyramid
 
 {/* BEGIN GENERATED gbx_st_asmvt_pyramid: edit manifest/functions.json, then run gbx:manifest:gen */}
+Changed in GeoBrix 0.6.2: DATE and TIMESTAMP properties are written as epoch-millisecond numbers, not text.
+
 <Surfaces session uc python />
 
 | Surface | Call | Returns |
@@ -299,7 +303,7 @@ Rows: `z` `INT`, `x` `INT`, `y` `INT`, `mvt_bytes` `BINARY`.
 | Parameter | SQL type | UC type | Default | Description |
 |---|---|---|---|---|
 | `geom` | `BINARY` or `STRING` | `GEOMETRY` |  | The feature geometry in EPSG:4326: WKB, EWKB, WKT or EWKT. |
-| `attrs` | `STRUCT` | `STRING` |  | The feature's attributes, as a struct; each field becomes an MVT property. On Unity Catalog it is a JSON object text, for example `to_json(struct(name, id))`. |
+| `attrs` | `STRUCT` | `STRING` |  | The feature's attributes, as a struct; each field becomes an MVT property. On Unity Catalog it is a JSON object text, for example `to_json(struct(name, id))`. A time inside the JSON stays as written, so pass `unix_millis(t)` for epoch milliseconds. |
 | `min_z` | `INT` | `INT` |  | The first zoom level, from 0. |
 | `max_z` | `INT` | `INT` |  | The last zoom level, at least `min_z` and at most 20. |
 | `layer_name` | `STRING` | `STRING` | `'layer'` | The layer name written into each tile. |

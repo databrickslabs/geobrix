@@ -30,3 +30,9 @@ GeoBrix 0.6.2 builds the coarser zoom levels of a tile pyramid from the finest o
   - A marker file, `.gbx-xyz.json`, marks the folder before the first tile and is completed after the last. `append` works in a new, empty or GeoBrix folder, and `overwrite` clears only a GeoBrix folder.
   - A rerun skips the raster tiles that are already there. [Rerun, repair and overwrite](../../writers/xyz-folder.mdx#rerun-repair-and-overwrite) covers a stopped run and a failed `overwrite`.
 - **[`gbx_tiles_to_folder`](../../api/tiles-functions.mdx#gbx_tiles_to_folder) writes one slice of a tile table as a folder.** See [Export to an XYZ folder](../../writers/tile-tables.mdx#to-folder).
+
+## Changed {#changed}
+
+- **[`gbx_st_asmvt`](../../api/vectorx-functions.mdx#st_asmvt) and [`gbx_st_asmvt_pyramid`](../../api/vectorx-functions.mdx#st_asmvt_pyramid) write DATE and TIMESTAMP properties as epoch milliseconds.**
+  - A client can filter on a number; it cannot filter a range of text.
+  - JSON attribute forms keep what the JSON holds. Pass `unix_millis(t)`.

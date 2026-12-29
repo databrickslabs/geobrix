@@ -104,8 +104,9 @@ def st_asmvt_array(
         features: The tile's features as an array of structs `(geom, attrs)`, for
             example `collect_list(struct(geom, to_json(attrs)))` after a `GROUP BY` of the
             tile key. `geom` is WKB or EWKB in tile coordinates; `attrs` is a JSON object
-            text, or NULL for none. A NULL element, or one with a NULL or empty geometry, is
-            skipped.
+            text, or NULL for none. A time inside the JSON stays as written, so pass
+            `unix_millis(t)` for epoch milliseconds. A NULL element, or one with a NULL or
+            empty geometry, is skipped.
         layer_name: The name of the layer.
         extent: The tile coordinate extent. SQL default: ``4096``.
 
@@ -141,7 +142,8 @@ def st_asmvt_pyramid(
         geom: The feature geometry in EPSG:4326: WKB, EWKB, WKT or EWKT.
         attrs: The feature's attributes, as a struct; each field becomes an MVT
             property. On Unity Catalog it is a JSON object text, for example
-            `to_json(struct(name, id))`.
+            `to_json(struct(name, id))`. A time inside the JSON stays as written, so pass
+            `unix_millis(t)` for epoch milliseconds.
         min_z: The first zoom level, from 0.
         max_z: The last zoom level, at least `min_z` and at most 20.
         layer_name: The layer name written into each tile. SQL default: ``'layer'``.

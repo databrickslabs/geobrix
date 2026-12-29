@@ -99,8 +99,11 @@ Register the `*_gbx` DataSources once per session:
 
 The output is the standard `(source, tile)` schema — see
 [Tile Structure](../api/tile-structure). Only regular lat/lon or projected
-(CF `grid_mapping`) grids are accepted in raster mode; a curvilinear/swath
-variable raises an error steering you to `mode=vector`.
+(CF `grid_mapping`) grids are accepted in raster mode. A grid with no CRS raises an error that says how to add one.
+
+A file, group or variable with no regular grid gives no rows in raster mode, and the reader logs nothing about it. This covers a curvilinear/swath variable: read it with `mode=vector`. A variable is a grid when it sits on 1-D latitude and longitude (or projected x and y) coordinates.
+A folder of mixed files therefore reads without error: the files with no grid are skipped.
+For an HDF5 file, set `group` to the group that holds the dataset. A plain HDF5 file with no coordinates gives no rows until you add them, for example with xarray (see the [HDF5 driver row](../gdal-drivers/raster#raster-hdf5)).
 
 The tile is the standard tile, so every `gbx_rst_*` function takes it directly. Its `raster` holds the GeoTIFF bytes; `path` and `window` are `NULL`.
 

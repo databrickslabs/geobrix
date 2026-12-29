@@ -338,3 +338,31 @@ def test_a_dataset_of_a_file_with_several_converts_to_a_georeferenced_geotiff(
     assert arr.shape == (6, 8) and float(arr.sum()) == _EXPECTED_SUM
     assert crs.to_epsg() == 4326
     assert transform.c == pytest.approx(10.0) and transform.f == pytest.approx(50.0)
+
+
+@pytest.mark.parametrize("options", [{}, {"sizeInMB": "1"}, {"tileSize": "4,4"}])
+def test_raster_gbx_refuses_a_file_of_subdatasets_with_a_fix(spark, tmp_path, options):
+    path = _write(tmp_path, "several.h5", _SEVERAL)
+    df = (
+        _spark(spark)
+        .read.format("raster_gbx")
+        .option("virtualTiles", "false")
+        .options(**options)
+        .load(path)
+    )
+    with pytest.raises(Exception) as err:
+        df.collect()
+    text = str(err.value)
+    assert "has no bands" in text and "2 subdatasets" in text
+    assert "Fix: read it with netcdf_gbx" in text and "gdal.Translate" in text
+    assert "tuple index out of range" not in text
+
+
+def test_a_file_with_no_bands_and_no_subdatasets_is_not_refused_as_a_container():
+    from databricks.labs.gbx.ds.raster import _refuse_subdatasets_only
+
+    class Empty:
+        count = 0
+        subdatasets: list = []
+
+    _refuse_subdatasets_only(Empty(), "/x")  # no subdatasets: left to the later reads

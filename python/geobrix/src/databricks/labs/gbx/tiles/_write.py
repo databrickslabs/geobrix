@@ -20,6 +20,8 @@ import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 from databricks.labs.gbx.tiles import _contract as C
+from databricks.labs.gbx.tiles import _steps
+from databricks.labs.gbx.tiles import _time as T
 from databricks.labs.gbx.tiles._contract import (
     PROP,
     Columns,
@@ -724,6 +726,52 @@ def _materialise(df, cols: Columns, stage: str) -> None:
     _normalise(df, cols).writeTo(stage).using("delta").create()
 
 
+def _time_props(
+    frame, cols: Columns, opts: WriteOptions, existing: Optional[Dict[str, Any]]
+) -> Optional[Dict[str, str]]:
+    """The ``gbx.tiles.time_*`` properties of ``frame`` (one distinct over the time column), or None for no time column
+    or a key type with no series. A DECLARED period (this write's, else the table's declared one) is checked on every
+    value, on the stage before the target is touched; an inferred period is recorded as data and never checked.
+    """
+    if cols.time is None:
+        return None
+    dtype = frame.schema[cols.time].dataType
+    kind = C.series_kind(dtype)
+    if kind is None:
+        if opts.period is not None:
+            raise _refuse(
+                f"period applies to a DATE, TIMESTAMP or TIMESTAMP_NTZ time column; '{cols.time}' is "
+                f"{dtype.simpleString()}",
+                "cast it first; an integer year: make_date(year, 1, 1) (with P1Y its token is still the year)",
+            )
+        return None
+    values = _steps.distinct(frame, cols.time, kind)
+    declared = opts.period
+    if (
+        declared is None
+        and existing is not None
+        and existing.get("time_period_source") == "declared"
+    ):
+        declared = existing["time_period"]
+    if declared is not None:
+        block = T.time_block(values, declared)  # checks every value sits on it
+        source = "declared"
+    else:
+        block = T.time_block(values)  # the period is inferred: recorded, not checked
+        source = "inferred"
+    out = {
+        "time_kind": kind,
+        "time_period_source": source,
+        "time_unit": block["unit"],
+        "time_min": block["values"][0],
+        "time_max": block["values"][-1],
+        "time_steps": str(len(values)),
+    }
+    if block["period"] is not None:
+        out["time_period"] = block["period"]
+    return out
+
+
 def write(df, table: str, opts: WriteOptions) -> str:
     """Write ``df`` to the tile table ``table``; see :func:`databricks.labs.gbx.tiles.functions.gbx_tiles_write`."""
     opts.validate()
@@ -747,6 +795,7 @@ def write(df, table: str, opts: WriteOptions) -> str:
         staged = spark.table(stage)
         rows = _per_zoom(staged, keys)
         ext = _check_frame(rows, keys)
+        time_props = _time_props(staged, cols, opts, existing)
         sample = [
             bytes(r["tile"]) for r in staged.select("tile").limit(_SAMPLE).collect()
         ]
@@ -772,7 +821,9 @@ def write(df, table: str, opts: WriteOptions) -> str:
             if existing is None and existing_props is None and opts.mode != "overwrite":
                 # an append or a merge that creates the table: another writer may create it first, and then this write
                 # joins that table as the append or merge it asked for
-                props = _props(opts, cols, tile_type, compression, ext, tilesets)
+                props = _props(
+                    opts, cols, tile_type, compression, ext, tilesets, time_props
+                )
                 if not _create(
                     spark, table, view, cols, props, staged.schema, replace=False
                 ):
@@ -781,7 +832,9 @@ def write(df, table: str, opts: WriteOptions) -> str:
                     _check_same_encoding(existing, opts.encoding)
                     _check_same_kind(existing, tile_type, compression)
             elif existing is None:
-                props = _props(opts, cols, tile_type, compression, ext, tilesets)
+                props = _props(
+                    opts, cols, tile_type, compression, ext, tilesets, time_props
+                )
                 if existing_props is not None and _same_shape(
                     spark, table, existing_props, cols, staged.schema
                 ):
@@ -818,7 +871,9 @@ def write(df, table: str, opts: WriteOptions) -> str:
     return table
 
 
-def _props(opts, cols, tile_type, compression, ext, tilesets=None) -> Dict[str, str]:
+def _props(
+    opts, cols, tile_type, compression, ext, tilesets=None, time=None
+) -> Dict[str, str]:
     override = None
     if (
         opts.bounds is not None
@@ -846,6 +901,7 @@ def _props(opts, cols, tile_type, compression, ext, tilesets=None) -> Dict[str, 
         encoding=opts.encoding,
         bounds_override=override,
         metadata_tilesets=tilesets,
+        time=time,
     )
 
 
@@ -863,9 +919,19 @@ def _refresh(spark, table, opts, cols, tile_type, compression, tilesets=None) ->
         kept = table_properties(spark, table).get(C.PROP + "bounds_override")
         if kept:
             opts = dataclasses.replace(opts, bounds=tuple(json.loads(kept)))
-    props = _props(opts, cols, tile_type, compression, ext, tilesets)
+    current = table_properties(spark, table)
+    time_props = _time_props(spark.table(table), cols, opts, C.read_properties(current))
+    props = _props(opts, cols, tile_type, compression, ext, tilesets, time_props)
     kv = _kv({k: v for k, v in props.items() if not k.startswith("delta.")})
     spark.sql(f"ALTER TABLE {table} SET TBLPROPERTIES ({kv})")
+    # a time key this table no longer has (a series that turned irregular has no period) must not keep its old value
+    stale = [
+        PROP + k for k in C._TIME_KEYS if PROP + k in current and PROP + k not in props
+    ]
+    if stale:
+        spark.sql(
+            f"ALTER TABLE {table} UNSET TBLPROPERTIES IF EXISTS ({', '.join(_lit(k) for k in stale)})"
+        )
 
 
 def _created_by_another(

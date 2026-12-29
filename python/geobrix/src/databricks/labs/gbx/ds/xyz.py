@@ -154,6 +154,14 @@ class XyzGbxWriter(DataSourceWriter):
         self.catalog = opts.get("catalog", "none").lower()
         if self.catalog not in ("tilejson", "metadata", "none"):
             raise _refuse(f"catalog {self.catalog!r}", "use tilejson, metadata or none")
+        # internal (the tiles export sets it): the ``gbx:time`` block of the one time step the folder holds
+        step_time = opts.get("steptime")
+        try:
+            self.step_time = json.loads(step_time) if step_time else None
+        except ValueError as exc:
+            raise _refuse(
+                f"stepTime is not JSON ({type(exc).__name__})", "leave stepTime unset"
+            ) from exc
         self.append = not overwrite
         marker = os.path.join(self.root, MARKER)
         populated = os.path.isdir(self.root) and bool(os.listdir(self.root))
@@ -355,6 +363,8 @@ class XyzGbxWriter(DataSourceWriter):
             "tiles": tiles,
             "status": "complete",
         }
+        if self.step_time is not None:
+            marker["gbx:time"] = self.step_time
         # The catalog asked for, and any catalog an earlier write left, so none keeps an old zoom range.
         names = {CATALOG[c] for c in CATALOG if c == self.catalog}
         names |= {
@@ -374,6 +384,8 @@ class XyzGbxWriter(DataSourceWriter):
             "maxzoom": marker["maxzoom"],
             "tiles": ["{z}/{x}/{y}." + EXT[marker["tile_type"]]],
         }
+        if "gbx:time" in marker:
+            doc["gbx:time"] = marker["gbx:time"]
         with open(os.path.join(self.root, name), "w") as fh:
             json.dump(doc, fh)
 

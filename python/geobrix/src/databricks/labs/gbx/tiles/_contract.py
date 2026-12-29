@@ -14,13 +14,17 @@ from pyspark.sql.types import (
     ArrayType,
     BinaryType,
     ByteType,
+    DateType,
     IntegerType,
     LongType,
     MapType,
     ShortType,
     StructType,
+    TimestampNTZType,
+    TimestampType,
 )
 
+from databricks.labs.gbx.tiles import _time
 from databricks.labs.gbx.tiles.errors import TileTableError
 
 PROP = "gbx.tiles."
@@ -42,6 +46,17 @@ RESERVED = ("tile_id", "z", "x", "y", "tile")
 _INTEGRAL = (IntegerType, LongType, ShortType, ByteType)
 #: Column types that cannot be part of a key (no stable equality, or no cheap one).
 _NOT_KEYABLE = (BinaryType, StructType, MapType, ArrayType)
+#: The time properties of a table keyed on a DATE, TIMESTAMP or TIMESTAMP_NTZ time column (``time_period`` is absent for an
+#: irregular series).
+_TIME_KEYS = (
+    "time_kind",
+    "time_period",
+    "time_period_source",
+    "time_unit",
+    "time_min",
+    "time_max",
+    "time_steps",
+)
 #: Property names the contract itself writes under ``gbx.tiles.``; table metadata may not reuse them.
 _OWN_KEYS = (
     "version",
@@ -56,7 +71,7 @@ _OWN_KEYS = (
     "tileset_col",
     "encoding",
     "overviews",
-)
+) + _TIME_KEYS
 #: Metadata of one tileset of a table with a tileset column: ``gbx.tiles.ts.<tileset>.<key>``. A table holds many tilesets, so a
 #: name, description, attribution or legend written table-wide by one tileset's write would be every other tileset's too.
 TS = "ts."
@@ -75,6 +90,17 @@ def tileset_prefix(tileset: Any) -> str:
 
 def _refuse(what: str, fix: str) -> TileTableError:
     return TileTableError(f"{what}. Fix: {fix}")
+
+
+def series_kind(dtype) -> Optional[str]:
+    """The series kind of a time column type: DATE, TIMESTAMP (UTC) or TIMESTAMP_NTZ (local); None for any other key."""
+    if isinstance(dtype, TimestampNTZType):
+        return "local"
+    if isinstance(dtype, TimestampType):
+        return "utc"
+    if isinstance(dtype, DateType):
+        return "date"
+    return None
 
 
 def _one_of(name: str, value: str, allowed: Tuple[str, ...]) -> None:
@@ -116,9 +142,12 @@ class WriteOptions:
     payload_col: Optional[str] = None
     encoding: Optional[str] = None
     bounds: Optional[Tuple[float, float, float, float]] = None
+    period: Optional[str] = None
 
     def validate(self) -> "WriteOptions":
         _one_of("mode", self.mode, MODES)
+        if self.period is not None:
+            _time.parse_period(self.period)
         if self.bounds is not None:
             check_bounds(self.bounds)
         if self.encoding is not None:
@@ -295,12 +324,14 @@ def properties(
     encoding: Optional[str] = None,
     bounds_override: Optional[Tuple[float, float, float, float]] = None,
     metadata_tilesets: Optional[List[Any]] = None,
+    time: Optional[Mapping[str, str]] = None,
 ) -> Dict[str, str]:
     """The table properties of a tile table; every value is a string.
 
     ``bounds_override`` is the box the caller gave (``bounds=``): it is the table's bounds and is kept under its own property,
     so an ``append`` or ``merge`` that gives no ``bounds`` keeps it. ``metadata_tilesets``, the tilesets a write holds (a table
     with a tileset column), puts ``metadata`` under each one's prefix (:func:`tileset_prefix`) instead of table-wide.
+    ``time`` holds the ``time_*`` properties of a series table (see :data:`_TIME_KEYS`), written as they stand.
     """
     _check_metadata_keys(metadata)
     out: Dict[str, str] = {
@@ -325,6 +356,8 @@ def properties(
     if encoding is not None:
         _one_of("encoding", encoding, ENCODINGS)
         out[PROP + "encoding"] = encoding
+    for key, value in (time or {}).items():
+        out[PROP + key] = value
     prefixes = (
         [tileset_prefix(t) for t in metadata_tilesets] if metadata_tilesets else [PROP]
     )
@@ -438,6 +471,7 @@ def read_properties(props: Mapping[str, str], tileset: Any = None) -> Dict[str, 
         "time_col": get("time_col"),
         "tileset_col": get("tileset_col"),
         "encoding": encoding,
+        **{k: get(k) for k in _TIME_KEYS},
         "metadata": metadata,
     }
 

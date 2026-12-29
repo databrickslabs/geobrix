@@ -62,6 +62,7 @@ def gbx_tiles_write(
     payload_col: Optional[str] = None,
     encoding: Optional[str] = None,
     bounds: Optional[Sequence[float]] = None,
+    period: Optional[str] = None,
 ) -> str:
     """Write a frame of ``z, x, y`` and tile bytes to a Delta tile table; returns ``table``.
 
@@ -93,6 +94,8 @@ def gbx_tiles_write(
             the bounds worked out from the tiles. Those are the tiles no finer tile covers: for a pyramid whose zooms cover
             the same data, the top zoom's box; where a coarse zoom reaches ground the finer ones do not, that ground as well.
             ``append`` and ``merge`` work the bounds out again over the whole table, so pass ``bounds`` on each of them to keep it.
+        period: The ISO 8601 duration of one step (``PT1H``, ``P1D``, ``P1M``) of a DATE, TIMESTAMP or TIMESTAMP_NTZ
+            ``time_col``; every value must sit on it. Unset, it is inferred on each write (none for an irregular series).
 
     The frame is evaluated once, into a scratch table next to the target that is dropped when the call ends (a stage
     a killed job left behind is dropped by the next write after 24 hours). Duplicate tiles of one key are merged for MVT
@@ -119,6 +122,7 @@ def gbx_tiles_write(
         payload_col=payload_col,
         encoding=encoding,
         bounds=tuple(bounds) if bounds is not None else None,
+        period=period,
     )
     return _write.write(df, table, opts)
 
@@ -170,7 +174,8 @@ def gbx_tiles_tilejson(
             worked out over its own tiles, and its metadata is the tileset's own, as :func:`gbx_tiles_to_pmtiles` works out its
             archive's. Without it the document is the table's, whose ``bounds`` frame every tileset together and whose
             metadata is the table-wide keys alone, never one tileset's.
-        time: The value of the time column, for one slice of a time-keyed table, as ``tileset``.
+        time: The value of the time column, for one slice of a time-keyed table, as ``tileset``. For a DATE, TIMESTAMP
+            or TIMESTAMP_NTZ column the document carries the step as ``gbx:time`` (``value``, ``token``, ``period``).
 
     A table of elevation tiles adds ``"encoding": "mapbox"`` (Terrain-RGB) or ``"terrarium"``, the values of the
     ``raster-dem`` source in MapLibre and Mapbox; any other table has no ``encoding`` key.
@@ -248,7 +253,10 @@ def gbx_tiles_to_pmtiles(
         table: A table written by :func:`gbx_tiles_write`.
         path: Where to write: a ``.pmtiles`` file (``/Volumes/c/s/v/roads.pmtiles``), a directory (the archive is named
             after it, or after ``fileName``) or a stem (``.pmtiles`` is appended).
-        time: The value of the time column to export; required when the table has one (an archive holds one slice).
+        time: The value of the time column to export; required when the table has one (an archive holds one slice). For a
+            DATE, TIMESTAMP or TIMESTAMP_NTZ column the archive's metadata carries the step as ``gbx:time``
+            (``value``, ``token``, ``period``). A series form (a list, a range, ``"all"``, ``"latest"``) is not an
+            archive's slice.
         tileset: The value of the tileset column to export; required when the table has one.
         **options: ``pmtiles_gbx`` writer options (``fileName``, ``tileType``, ``tileCompression``, ``bounds``, ``metadata`` as a
             JSON string or a dict). They win over the defaults read from the table: its tile type, compression and
@@ -285,7 +293,8 @@ def gbx_tiles_to_folder(
         spark: The session.
         table: A table written by :func:`gbx_tiles_write`.
         path: The folder to write: a UC Volume path (``/Volumes/c/s/v/roads``), empty or new, or one this writer made.
-        time: The value of the time column to export; required when the table has one (a folder holds one slice).
+        time: The value of the time column to export; required when the table has one (a folder holds one slice). For a
+            DATE, TIMESTAMP or TIMESTAMP_NTZ column the marker and the catalog carry the step as ``gbx:time``.
         tileset: The value of the tileset column to export; required when the table has one.
         **options: ``mode`` (``append``, the default, or ``overwrite``; a folder with other files in it is refused in
             both), and the ``xyz_gbx`` writer options ``scheme`` (``xyz`` or ``tms``), ``tileCompression`` (``none`` or

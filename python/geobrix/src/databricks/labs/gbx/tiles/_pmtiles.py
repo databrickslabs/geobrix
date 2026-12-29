@@ -13,6 +13,7 @@ import os
 from typing import Any, Dict, Optional
 
 from databricks.labs.gbx.tiles import _contract as C
+from databricks.labs.gbx.tiles import _steps
 from databricks.labs.gbx.tiles._contract import _refuse
 from databricks.labs.gbx.tiles._write import (
     _check_table_name,
@@ -24,7 +25,7 @@ from databricks.labs.gbx.tiles._write import (
 
 _SUFFIX = ".pmtiles"
 #: Archive metadata keys the contract writes itself, so they never travel back into a tile table as metadata.
-_DERIVED = ("bounds", "center", "minzoom", "maxzoom")
+_DERIVED = ("bounds", "center", "minzoom", "maxzoom", "gbx:time")
 #: The archive's ``encoding`` is the client value (``mapbox`` / ``terrarium``), as in the TileJSON; the GeoBrix value
 #: ``terrain-rgb`` is read too (an archive written before the client values were used).
 _ARCHIVE_ENCODING = {
@@ -41,11 +42,15 @@ def _register_writer(spark) -> None:
     manager.register_sources(spark, only=["pmtiles_gbx"])
 
 
-def _slice_filter(info: Dict[str, Any], time: Any, tileset: Any):
-    """The filter of one slice of a tile table; refuses a missing or an unexpected ``time=`` / ``tileset=``."""
+def _slice_filter(spark, table: str, info: Dict[str, Any], time: Any, tileset: Any):
+    """The filter of one slice of a tile table, and the time selection; refuses a missing or an unexpected ``time=`` /
+    ``tileset=``. Returns ``(conds, sel)``: ``sel`` is the :class:`~databricks.labs.gbx.tiles._steps.Selection` of
+    ``time=`` (None when the table has no time column). A series form is refused here until the series export takes it.
+    """
     from pyspark.sql import functions as F
 
     conds = []
+    sel = None
     for arg, label, col in (
         (tileset, "tileset", info["tileset_col"]),
         (time, "time", info["time_col"]),
@@ -60,9 +65,19 @@ def _slice_filter(info: Dict[str, Any], time: Any, tileset: Any):
                 f"{label}= was given but the table has no {label} column",
                 f"leave {label} unset",
             )
-        if col is not None:
+        if col is None:
+            continue
+        if label == "time":
+            sel = _steps.selection(spark, table, info, arg)
+            if sel.series:
+                raise _refuse(
+                    f"time={arg!r} selects a series, and this export writes one slice",
+                    "pass one value of the time column",
+                )
+            conds.append(sel.filter)
+        else:
             conds.append(F.col(_q(col)) == F.lit(arg))
-    return conds
+    return conds, sel
 
 
 def _target(path: str, file_name: Optional[str]) -> str:
@@ -121,7 +136,7 @@ def to_pmtiles(
 
     _check_table_name(table)
     info = C.read_properties(table_properties(spark, table), tileset)
-    conds = _slice_filter(info, time, tileset)
+    conds, sel = _slice_filter(spark, table, info, time, tileset)
 
     opts: Dict[str, Any] = {}
     if info["tile_type"] is not None:
@@ -142,6 +157,8 @@ def to_pmtiles(
         opts["bounds"] = json.dumps(list(override))
     extent = _extent(_per_zoom(frame)) if conds else None
     meta = _default_metadata(info, extent)
+    if sel is not None and sel.kind is not None:
+        meta["gbx:time"] = _steps.gbx_time(sel.values[0], sel.kind, info)
     if override is not None:
         meta["bounds"] = list(override)
         meta["center"] = [
@@ -331,11 +348,19 @@ def slice_tilejson(
                 f"leave {label} unset",
             )
     conds = []
+    sel = None
     from pyspark.sql import functions as F
 
-    for arg, col in ((tileset, info["tileset_col"]), (time, info["time_col"])):
-        if arg is not None:
-            conds.append(F.col(_q(col)) == F.lit(arg))
+    if tileset is not None:
+        conds.append(F.col(_q(info["tileset_col"])) == F.lit(tileset))
+    if time is not None:
+        sel = _steps.selection(spark, table, info, time)
+        if sel.series:
+            raise _refuse(
+                f"time={time!r} selects a series, and this TileJSON describes one slice",
+                "pass one value of the time column",
+            )
+        conds.append(sel.filter)
     frame = spark.table(table)
     for cond in conds:
         frame = frame.where(cond)
@@ -348,4 +373,6 @@ def slice_tilejson(
     doc["minzoom"], doc["maxzoom"] = extent["minzoom"], extent["maxzoom"]
     doc["bounds"] = [float(b) for b in extent["bounds"]]
     doc["center"] = list(extent["center"])
+    if sel is not None and sel.kind is not None:
+        doc["gbx:time"] = _steps.gbx_time(sel.values[0], sel.kind, info)
     return doc

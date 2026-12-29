@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from databricks.labs.gbx.tiles import _contract as C
+from databricks.labs.gbx.tiles import _steps
 from databricks.labs.gbx.tiles._pmtiles import _slice_filter
 from databricks.labs.gbx.tiles._write import _check_table_name, table_properties
 
@@ -30,7 +32,8 @@ def to_folder(
     _check_table_name(table)
     info = C.read_properties(table_properties(spark, table), tileset)
     frame = spark.table(table)
-    for cond in _slice_filter(info, time, tileset):
+    conds, sel = _slice_filter(spark, table, info, time, tileset)
+    for cond in conds:
         frame = frame.where(cond)
     mode = str(options.pop("mode", "append"))
     unknown = sorted(k for k in options if k.lower() not in _OPTIONS)
@@ -48,5 +51,10 @@ def to_folder(
     )
     for key, value in options.items():
         writer = writer.option(key, str(value))
+    if sel is not None and sel.kind is not None:
+        # internal: the writer copies this block into the marker and the catalog
+        writer = writer.option(
+            "stepTime", json.dumps(_steps.gbx_time(sel.values[0], sel.kind, info))
+        )
     writer.save(path)
     return path

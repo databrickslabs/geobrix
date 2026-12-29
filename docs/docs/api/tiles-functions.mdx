@@ -191,7 +191,7 @@ Builds the coarser zoom levels of a raster tile pyramid from their child tiles, 
 
 For a table, the call merges one level at a time and returns the table name. It records its settings in the `gbx.tiles.overviews` property. A second call with the same settings continues from the coarsest level built. Other settings, or levels the build did not write, are refused unless you pass `replace=True`. The table's `bounds` stay those of the finest coverage.
 
-For a frame, the call returns the frame's rows at `from_z` and above plus the new levels. It writes nothing, and Spark builds the levels when you use the result. Use it for small pyramids.
+For a frame, the call returns the frame's rows at `from_z` and above plus the new levels. It writes nothing, and Spark builds the levels when you use the result. Use it for small pyramids: on Serverless it was faster than a table up to about 30,000 tiles at the finest zoom.
 
 The tiles must be PNG, JPEG or WebP, and square. A table of vector tiles is refused with a `Fix:`. A bad setting is refused with a `Fix:` before anything is written, so the corrected call needs no `replace=True`. See [Overviews from children](../writers/tile-tables#overviews).
 

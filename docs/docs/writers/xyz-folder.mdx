@@ -93,6 +93,21 @@ For a TMS client, write the folder with `scheme` set to `tms`:
   source="docs/tests/python/writers/xyz_gbx_examples.py"
   testFile="docs/tests/python/writers/test_xyz_gbx_examples.py" />
 
+## Speed {#speed}
+
+The writer creates one file for each tile. Creating a file on a Volume is slow, so the number of partitions sets the speed. Each partition writes its tiles one after another.
+
+We wrote tiles of about 6 KB to a Volume from one Serverless job:
+
+| Tiles | Partitions | Write time | Tiles a second |
+|---|---|---|---|
+| 1,000 | 1 | about 160 seconds | about 6 |
+| 1,000 | 16 | about 40 seconds | about 24 |
+| 10,000 | 32 | about 3 minutes | about 50 |
+| 100,000 | 64 | about 13 minutes | about 125 |
+
+Repartition the frame before the write to use more tasks, for example `tiles.repartition(64)`. A rerun that skips every tile took about a third of the first write.
+
 ## Save modes
 
 **Always pass a mode.** Spark gives a Python data source only `append` and `overwrite`. A write with no mode fails with `UNSUPPORTED_DATA_SOURCE_SAVE_MODE`.

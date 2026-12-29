@@ -80,7 +80,7 @@ readers is not part of this release.
 | `dimIndex` | — | Raster mode: pin one or more leading (non-spatial) dimensions to a specific integer index. Format: `"dim=index"` or `"dim1=i1,dim2=i2"`. Example: `"time=2,level=1"`. Absent dims fall back to index 0 (with a warning when the dim has more than one slice). An out-of-range index raises `ValueError`. |
 | `fanout` | — | Raster mode: expand one or more leading dimensions across all their indices. Format: `"dim"` or `"dim1,dim2"`. Each index combination becomes a separate `(source, tile)` row. A variable that lacks any of the named dims emits a single row (no expansion). Dims not listed are pinned by `dimIndex` or default to index 0. A dim that appears in both `dimIndex` and `fanout` raises `ValueError`. |
 | `bandDim` | — | Raster mode: stack one leading dimension's slices as bands in a single multi-band tile. Format: `"dim"` (one dim only). `bandDim="time"` on a variable with `(time=3, lat, lon)` produces one 3-band tile. Composes with `dimIndex` (pins other dims) and `fanout` (one multi-band tile per fanout combination). A dim named in `bandDim` cannot also appear in `dimIndex` or `fanout` — this raises `ValueError`. Estimated decoded bytes > ~256 MiB emits a `UserWarning` and suggests `fanout` instead. |
-| `timeDim` | — | Raster mode: the name of the time dimension. Adds a `time` TIMESTAMP column, one value per tile, and makes one tile per step unless `dimIndex` pins the dimension. The coordinate must hold dates. A numeric coordinate, a `noleap`, `all_leap`, `360_day` or `julian` calendar, a variable without the dimension, or the same name as `bandDim` is refused with a `Fix:`. Raster mode only. |
+| `timeDim` | — | Raster mode: the name of the time dimension. Adds a `time` TIMESTAMP column, one value per tile, and makes one tile per step unless `dimIndex` pins the dimension. The coordinate must hold dates. A numeric coordinate, a `noleap`, `all_leap` or `360_day` calendar, a variable without the dimension, or the same name as `bandDim` is refused with a `Fix:`. Raster mode only. |
 | `bbox` | — | Raster mode: cut each grid to this area on read, `"minx,miny,maxx,maxy"`. The cut snaps outward to whole pixels. A variable whose grid misses the area gives no row. Vector mode refuses it. |
 | `bboxCrs` | the grid's CRS | The CRS of `bbox`, for example `"EPSG:4326"`. |
 | `filterRegex` | `".*"` | When loading a directory, keep files whose full path matches. |
@@ -171,21 +171,22 @@ value as a string. A date coordinate is ISO 8601 UTC text, such as
 ### Time as a column (`timeDim`) {#time-dim}
 
 `timeDim` names the time dimension and adds a `time` TIMESTAMP column. Each tile holds one step, so its `time` is that step's instant in UTC.
-The column is the same in any session time zone. A dimension of dates, such as ERA5 hours, needs no other option:
+The column is the same in any session time zone. The time coordinate must hold dates, so it needs CF units such as `hours since 2026-06-01`:
 
 ```python
-# One tile per hour, with the hour as a TIMESTAMP column: source, tile, time.
+# One tile per time step, with the step as a TIMESTAMP column: source, tile, time.
 df = (
     spark.read.format("netcdf_gbx")
-    .option("variable", "msl")
+    .option("variable", "temp")
     .option("timeDim", "time")
-    .load("/Volumes/main/geobrix_samples/netcdf/era5_hourly.nc")
+    .load("/Volumes/main/geobrix_samples/netcdf/era5_sample.nc")
 )
 df.select("time", "tile.metadata.sliceDims").show()
 ```
 
-`dimIndex` pins `timeDim` to one step (one row). A model calendar with no real instant (`noleap`, `360_day`) cannot give a TIMESTAMP.
-Read it without `timeDim`: `sliceCoord_<dim>` keeps the model date as text.
+`dimIndex` pins `timeDim` to one step (one row). The `standard`, `gregorian`, `proleptic_gregorian` and `julian` calendars convert to the UTC instant, and `sliceCoord_<dim>` holds that instant.
+A model calendar with no real instant (`noleap`, `all_leap`, `360_day`) cannot give a TIMESTAMP.
+Read it without `timeDim`: `sliceCoord_<dim>` keeps the model date as text with no `Z`, because it is not an instant.
 
 ### Multi-band stacking (`bandDim`)
 

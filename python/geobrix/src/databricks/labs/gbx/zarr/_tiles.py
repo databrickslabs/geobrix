@@ -490,11 +490,14 @@ def _label(value) -> str:
     the same instant in any session time zone.
     """
     if isinstance(value, np.datetime64):
-        if np.isnat(value):
-            return str(value)
         from databricks.labs.gbx.ds._netcdf import utc_iso_text
 
-        return utc_iso_text(value)
+        try:
+            return utc_iso_text(value)
+        except (
+            ValueError
+        ):  # NaT, or a year outside 1-9999: no instant to write, keep numpy's own text
+            return str(value)
     if isinstance(value, np.generic):
         value = value.item()
     return str(float(value)) if isinstance(value, float) else str(value)

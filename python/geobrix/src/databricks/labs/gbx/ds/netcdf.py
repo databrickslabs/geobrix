@@ -148,9 +148,15 @@ def _refuse_raster_only_options(options) -> None:
         )
 
 
-# cftime calendars whose dates are real instants; every other one (noleap, all_leap, 360_day, julian) is a model
-# or historical calendar that maps to no instant on the UTC time line.
-_REAL_CALENDARS = frozenset({"standard", "gregorian", "proleptic_gregorian"})
+# cftime calendars whose dates are real instants, each with the date in it that is 1970-01-01 (the epoch) in
+# the Gregorian calendar. Every other one (noleap, all_leap, 360_day) is a model calendar with no instant.
+# cftime counts elapsed time in the date's own calendar, so a Julian-era date lands on the right instant.
+_REAL_CALENDAR_EPOCH = {
+    "standard": (1970, 1, 1),
+    "gregorian": (1970, 1, 1),
+    "proleptic_gregorian": (1970, 1, 1),
+    "julian": (1969, 12, 19),
+}
 _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
 
 
@@ -168,17 +174,45 @@ def _is_cftime(value) -> bool:
     return hasattr(value, "calendar") and hasattr(value, "year")
 
 
+def _cftime_instant(value, dim: str) -> dt.datetime:
+    """The UTC instant of a cftime date in a real calendar; ValueError, with a Fix, when it has none."""
+    import cftime
+
+    calendar = str(value.calendar)
+    epoch_date = _REAL_CALENDAR_EPOCH.get(calendar)
+    if epoch_date is None:
+        raise ValueError(
+            f"netcdf_gbx: timeDim {dim!r} uses the {calendar!r} calendar, which has no real instant. "
+            f"Fix: drop timeDim; tile.metadata['sliceCoord_{dim}'] keeps the model date as text"
+        )
+    epoch = cftime.datetime(
+        *epoch_date, calendar=calendar, has_year_zero=value.has_year_zero
+    )
+    try:
+        return _EPOCH + (value - epoch)
+    except OverflowError as exc:
+        raise ValueError(
+            f"netcdf_gbx: timeDim {dim!r} has a date outside the years 1-9999 ({exc}). "
+            f"Fix: drop timeDim; tile.metadata['sliceCoord_{dim}'] keeps the date as text"
+        ) from exc
+
+
 def _coord_text(value) -> Optional[str]:
-    """A coordinate value as metadata text: ISO 8601 UTC for a datetime, the number for a numeric, else None."""
+    """A coordinate value as metadata text, or None.
+
+    - A date is ISO 8601 UTC text with a ``Z``, the same instant as the ``time`` column: a ``datetime64``, or a
+      cftime date in a real calendar (converted to its UTC instant).
+    - A model date (noleap, all_leap, 360_day, or a date outside the years 1-9999) is its own ISO text with no
+      ``Z``: it is not an instant, and a cast to TIMESTAMP must not read it as one.
+    - A number is the number.
+    """
     if _is_datetime64(value):
         return _netcdf.utc_iso_text(value)
-    if _is_cftime(value):  # a model date: kept as written, in any calendar
-        return (
-            f"{value.year:04d}-{value.month:02d}-{value.day:02d}T"
-            f"{value.hour:02d}:{value.minute:02d}:{value.second:02d}"
-            + (f".{value.microsecond:06d}" if value.microsecond else "")
-            + "Z"
-        )
+    if _is_cftime(value):
+        try:
+            return _netcdf.datetime_iso_text(_cftime_instant(value, ""))
+        except ValueError:
+            return value.isoformat()
     try:
         return str(float(value))
     except (TypeError, ValueError):
@@ -189,7 +223,7 @@ def _coord_instant(value, dim: str) -> dt.datetime:
     """The UTC instant of a time coordinate value, as an aware datetime.
 
     Raises ValueError, with a Fix, for a value that is not a real instant: a number (CF decoding is off
-    or failed), a cftime date in a calendar with no real instant, or a missing value.
+    or failed), a cftime date in a calendar with no real instant, a missing value, or a year outside 1-9999.
     """
     import numpy as np
 
@@ -199,34 +233,12 @@ def _coord_instant(value, dim: str) -> dt.datetime:
                 f"netcdf_gbx: timeDim {dim!r} has a missing (NaT) value in a slice. "
                 f"Fix: drop timeDim, or read only the steps that have a time with dimIndex"
             )
-        us = int(np.datetime64(value, "us").astype("int64"))
-        return _EPOCH + dt.timedelta(microseconds=us)
-    if _is_cftime(value):
-        calendar = str(value.calendar)
-        if calendar not in _REAL_CALENDARS:
-            why = (
-                "which GeoBrix does not convert to an instant"
-                if calendar == "julian"
-                else "which has no real instant"
-            )
-            raise ValueError(
-                f"netcdf_gbx: timeDim {dim!r} uses the {calendar!r} calendar, {why}. "
-                f"Fix: drop timeDim; tile.metadata['sliceCoord_{dim}'] keeps the model date as text"
-            )
-        # The elapsed time since the epoch, counted in the date's own calendar (Julian before 1582-10-15 in
-        # 'standard'), is the instant: the epoch is after the switch, so it means the same day in every real one.
-        import cftime
-
-        epoch = cftime.datetime(
-            1970, 1, 1, calendar=calendar, has_year_zero=value.has_year_zero
-        )
         try:
-            return _EPOCH + (value - epoch)
-        except OverflowError as exc:
-            raise ValueError(
-                f"netcdf_gbx: timeDim {dim!r} has a date outside the range of a TIMESTAMP ({exc}). "
-                f"Fix: drop timeDim; tile.metadata['sliceCoord_{dim}'] keeps the date as text"
-            ) from exc
+            return _netcdf.utc_datetime(value)
+        except ValueError as exc:
+            raise ValueError(f"netcdf_gbx: timeDim {dim!r}: {exc}") from exc
+    if _is_cftime(value):
+        return _cftime_instant(value, dim)
     raise ValueError(
         f"netcdf_gbx: timeDim {dim!r} is numeric ({value!r}), not a date. "
         f"Fix: give the coordinate CF units such as 'hours since 2026-06-01' so it decodes to dates, "

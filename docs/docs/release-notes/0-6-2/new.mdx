@@ -40,6 +40,10 @@ GeoBrix 0.6.2 builds the coarser zoom levels of a tile pyramid from the finest o
   - DATE and TIMESTAMP properties are epoch milliseconds, and both passes of the hour a clock goes back keep their own instant.
   - PMTiles has no GeoJSON tile type, so `gbx_tiles_to_pmtiles` and `pmtiles_gbx` refuse GeoJSON tiles with a `Fix:`.
 
+## NetCDF time column {#netcdf-time}
+
+- **[`netcdf_gbx`](../../readers/netcdf.mdx#time-dim) takes a `timeDim` option that adds a `time` TIMESTAMP column, one UTC instant per tile.** It makes one tile per step. [Changes](./changes.mdx#netcdf) lists the new `sliceCoord_<dim>` text.
+
 ## Changed {#changed}
 
 - **[`gbx_st_asmvt`](../../api/vectorx-functions.mdx#st_asmvt) and [`gbx_st_asmvt_pyramid`](../../api/vectorx-functions.mdx#st_asmvt_pyramid) write DATE and TIMESTAMP properties as epoch milliseconds.**

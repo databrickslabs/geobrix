@@ -651,7 +651,7 @@
       "changed": [
         {
           "in": "0.6.2",
-          "note": "The sliceCoord_<dim> label of a time in a tile is ISO 8601 UTC text with a Z, such as 2023-01-01T00:00:00Z, where it had no zone and nine fraction digits."
+          "note": "The sliceCoord_<dim> label of a time in a tile is ISO 8601 UTC text with a Z, such as 2023-01-01T00:00:00Z, where it had no zone and nine fraction digits, and so do the bandCoords and bandDescriptions of a band_dim stack on a time."
         }
       ]
     }

@@ -28,3 +28,22 @@ def test_zarr_table_and_tile_time(spark_delta, era5_v2):
     finally:
         spark_delta.conf.set("spark.sql.session.timeZone", before)
     assert min(r["us"] for r in rows) == want
+
+
+def test_label_of_a_time_is_utc_text_and_never_raises_for_a_far_one():
+    import numpy as np
+
+    from databricks.labs.gbx.zarr._tiles import _label
+
+    assert (
+        _label(np.datetime64("2021-08-29T00:00:00.000000000")) == "2021-08-29T00:00:00Z"
+    )
+    assert (
+        _label(np.datetime64("2021-08-29T01:02:03.250", "ms"))
+        == "2021-08-29T01:02:03.250000Z"
+    )
+    far = np.datetime64(
+        "12345-06-01", "s"
+    )  # outside the years 1-9999: no TIMESTAMP, so numpy's own text
+    assert _label(far) == str(far)
+    assert _label(np.datetime64("NaT")) == "NaT"

@@ -12,14 +12,17 @@ This page lists the behavior that differs from 0.6.1, grouped by area. [New in 0
 
 - **[`netcdf_gbx`](../../readers/netcdf.mdx#time-dim) writes the `sliceCoord_<dim>` of a date coordinate as ISO 8601 UTC text.**
   - An example is `2026-06-01T12:00:00Z`. A fraction of a second adds `.ffffff` before the `Z`.
+  - A date in the `standard`, `gregorian`, `proleptic_gregorian` or `julian` calendar is written as its UTC instant.
+  - A model date in the `noleap`, `all_leap` or `360_day` calendar is written as its own ISO text with no `Z`, because it is not an instant.
   - Before, the value was a float, or the key was missing for a calendar that has no float.
   - A numeric coordinate is still its number as text.
 - **The new `timeDim` option adds a `time` TIMESTAMP column to the NetCDF tiles.**
   - Each tile holds one step, and `time` is its instant in UTC in any session time zone.
-  - A numeric coordinate, a `noleap`, `all_leap`, `360_day` or `julian` calendar, and a `timeDim` that is also the `bandDim` are refused with a `Fix:`.
+  - A numeric coordinate, a `noleap`, `all_leap` or `360_day` calendar, and a `timeDim` that is also the `bandDim` are refused with a `Fix:`.
 
 ## Zarr reader {#zarr}
 
 - **A Zarr tile writes the `sliceCoord_<dim>` of a time as ISO 8601 UTC text with a `Z`.**
   - An example is `2023-01-01T00:00:00Z`. Before, the text had no zone and nine fraction digits.
   - A cast to TIMESTAMP now gives the same instant in any session time zone.
+  - The band labels of a `band_dim` stack on a time, `bandCoords` and `bandDescriptions`, use the same text.

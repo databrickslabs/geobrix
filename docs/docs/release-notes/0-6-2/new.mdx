@@ -48,7 +48,9 @@ GeoBrix 0.6.2 builds the coarser zoom levels of a tile pyramid from the finest o
 
 - **`ArcoEra5Downloader` stages a time and area cut of the public ARCO-ERA5 weather store on a Volume.**
   - It reads the store anonymously and copies only the variables, hours and box you ask for, as a consolidated Zarr store that `zarr_gbx` reads. The cut's longitude is -180 to 180.
-  - The cut streams a batch of hours at a time, so a season-long cut stays small in memory. A rerun of the same request copies nothing.
+  - `start` and `end` are UTC, inclusive at both ends and at the resolution of the text, so `end="2024-10-08"` takes the whole day. Text with a zone, such as `...Z`, is converted to UTC.
+  - The cut streams a batch of hours at a time, so a season-long cut stays small in memory. A rerun of the same request copies nothing. A folder of the same name that the helper did not write is refused.
+  - It needs the `zarr` extra, which is on DBR 19 and Serverless environment 6 only.
 
 ## Changed {#changed}
 

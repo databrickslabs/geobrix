@@ -29,6 +29,9 @@ from databricks.labs.gbx.sample._volume_io import publish_file
 BUCKET = "gcp-public-data-arco-era5"
 STORE = "ar/full_37-1h-0p25deg-chunk-1.zarr-v3"
 STAMP = "_gbx_cut.json"
+#: Written before the first data file and removed after the stamp: a folder holding the stamp or this marker is this
+#: helper's own output (a finished cut, or a stopped copy), and the only kind it ever replaces.
+PARTIAL = "_gbx_cut.partial"
 
 #: The most of the cut one batch of hours holds in memory (the chunk being decoded comes on top).
 _BATCH_BYTES = 256 * 1024 * 1024
@@ -78,6 +81,15 @@ class ArcoEra5Downloader:
         ``bbox`` is ``(west, south, east, north)`` in degrees, west and east in -180..180. The cut's ``longitude`` is
         -180..180 and its ``latitude`` runs as the source's does (north to south); ``time`` keeps the source's hours.
         A cut whose ``_gbx_cut.json`` records the same request is not copied again.
+
+        ``start`` and ``end`` are ISO text in UTC, inclusive at both ends and at the resolution of the text, so
+        ``end="2024-10-08"`` takes the whole day. Text with a zone (``...Z``, ``+05:00``) is converted to UTC first.
+        The longitude 180 is stored as -180 in the cut, as the source does, so a box takes that meridian only when
+        it starts at -180.
+
+        A folder of the same name left by this helper (another request, or a stopped copy) is replaced; any other
+        folder of that name is refused and left alone. One writer per name at a time: two runs under one name can
+        interleave their files.
         """
         variables = list(variables)
         request = {
@@ -97,6 +109,7 @@ class ArcoEra5Downloader:
             with open(stamp) as fh:
                 if json.load(fh).get("request") == request:
                     return out
+        _check_target(out)
         if bbox is not None:
             _check_bbox(bbox)
         ds = self._dataset()
@@ -106,7 +119,7 @@ class ArcoEra5Downloader:
                 f"{', '.join(missing)} is not in the store. Fix: pass ARCO-ERA5 variable names, for example "
                 "mean_sea_level_pressure, 10m_u_component_of_wind, 2m_temperature"
             )
-        hours = ds.get_index("time").slice_indexer(start, end)
+        hours = ds.get_index("time").slice_indexer(_utc_text(start), _utc_text(end))
         n_hours = len(range(*hours.indices(ds.sizes["time"])))
         if n_hours == 0:
             raise ValueError(
@@ -169,7 +182,10 @@ class ArcoEra5Downloader:
                         append_dim="time",
                     )
                 del batch
-            _clear_stale_cut(out)
+            marker = os.path.join(local, PARTIAL)
+            with open(marker, "w") as fh:
+                fh.write("copy in progress\n")
+            _claim_target(out, marker)
             for dirpath, _, files in os.walk(tree):
                 for f in files:
                     path = os.path.join(dirpath, f)
@@ -182,6 +198,12 @@ class ArcoEra5Downloader:
             publish_file(
                 stamp_src, os.path.join(out, STAMP)
             )  # last: a stopped copy has no stamp and is copied again
+            try:
+                os.remove(
+                    os.path.join(out, PARTIAL)
+                )  # the stamp now says the cut is whole
+            except OSError:
+                pass  # harmless: the folder is this helper's either way
         finally:
             shutil.rmtree(local, ignore_errors=True)
         return out
@@ -217,13 +239,62 @@ def _box_indexers(ds, bbox):
     return lat_keep, lon_keep, lon[lon_keep]
 
 
-def _clear_stale_cut(out: str) -> None:
-    """A folder of this name left by another request or a stopped copy is ours to replace (it is a Zarr store:
-    ``.zgroup`` or the stamp is in it); anything else is left alone and the copy refuses in ``publish_file``.
+def _is_ours(out: str) -> bool:
+    return any(os.path.isfile(os.path.join(out, f)) for f in (STAMP, PARTIAL))
+
+
+def _check_target(out: str) -> None:
+    """Refuse a folder of this name that this helper did not write (a Zarr store of the user's own has a ``.zgroup``
+    too, so only the stamp or the partial marker says it is ours). An empty folder is fine.
     """
-    ours = any(os.path.isfile(os.path.join(out, f)) for f in (STAMP, ".zgroup"))
-    if out.endswith(".zarr") and os.path.isdir(out) and ours:
-        shutil.rmtree(out, ignore_errors=True)
+    if (
+        os.path.exists(out)
+        and not _is_ours(out)
+        and (not os.path.isdir(out) or os.listdir(out))
+    ):
+        raise ValueError(
+            f"{out} exists and was not written by ArcoEra5Downloader. "
+            "Fix: pass another name, or remove it yourself"
+        )  # fmt: skip
+
+
+def _remove_tree(path: str) -> None:
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    else:
+        os.remove(path)
+
+
+def _claim_target(out: str, marker: str) -> None:
+    """Mark ``out`` as a copy in progress and clear what an earlier run left in it. Order matters: the stamp is
+    unlinked first (an error raises), so a delete that stops half way never leaves a stamp over a damaged tree;
+    the partial marker is in place before anything else goes, so what is left is still known to be ours.
+    """
+    _check_target(out)
+    os.makedirs(out, exist_ok=True)
+    publish_file(marker, os.path.join(out, PARTIAL))
+    stamp = os.path.join(out, STAMP)
+    if os.path.lexists(stamp):
+        os.remove(stamp)
+    for entry in os.listdir(out):
+        if entry != PARTIAL:
+            _remove_tree(os.path.join(out, entry))
+
+
+def _utc_text(text: str) -> str:
+    """Text with a zone (``...Z``, ``+05:00``) as naive UTC text; text without one is returned as it is, so its
+    resolution still sets how much it takes."""
+    import pandas as pd
+
+    try:
+        ts = pd.Timestamp(text)
+    except (ValueError, TypeError) as exc:
+        raise ValueError(
+            f"{text!r} is not a time. Fix: pass ISO text such as 2024-10-08T00:00 (UTC)"
+        ) from exc
+    if ts.tzinfo is None:
+        return text
+    return ts.tz_convert("UTC").tz_localize(None).strftime("%Y-%m-%dT%H:%M:%S")
 
 
 def download_arco_era5(out_dir: str, **kw) -> str:

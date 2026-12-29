@@ -239,6 +239,7 @@ PACKAGE_OF_PREFIX = {
     "st": "vectorx",
     "pmtiles": "pmtiles",
     "tile": "tiles",
+    "tiles": "tiles",
     "drivers": "drivers",
 }
 # How the Python API reads a bare str for a parameter: a column name, or a literal (a CRS, a unit, a mode).

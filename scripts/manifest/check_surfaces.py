@@ -131,6 +131,7 @@ _MODULE_OF_PREFIX = {
     "st": "vectorx",
     "pmtiles": "pmtiles",
     "tile": "tiles",
+    "tiles": "tiles",
     "drivers": "drivers",
 }
 

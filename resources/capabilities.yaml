@@ -335,6 +335,7 @@ guides:
       - gbx_pmtiles_agg
       - gbx_tile_id
       - gbx_tile_zxy
+      - gbx_tiles_time_token
     datasources: [pmtiles_gbx, xyz_gbx]
     packages: [pmtiles, tiles]
     tags: [mvt, vector-tiles, pmtiles, tilejson, pyramid, tile-table, web-map, cloud-native]

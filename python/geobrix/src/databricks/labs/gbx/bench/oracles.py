@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import datetime as _dt
 import functools
 import json
 import math
@@ -5174,6 +5175,7 @@ _SQL = {
     "STRING": "string",
     "BINARY": "binary",
     "BOOLEAN": "boolean",
+    "TIMESTAMP_NTZ": "timestamp_ntz",
     "ARRAY<INT>": "array<int>",
     "ARRAY<BIGINT>": "array<bigint>",
     "ARRAY<DOUBLE>": "array<double>",
@@ -7314,6 +7316,15 @@ def _sql_literal(value, param, case: Case) -> str:
             for v in value
         )
         return f"array({items})" if value else f"CAST(array() AS {sql_type(param.uc)})"
+    if isinstance(value, _dt.datetime):
+        text = value.isoformat(sep=" ", timespec="microseconds")
+        return (
+            f"TIMESTAMP'{text}'"
+            if value.tzinfo is not None
+            else f"TIMESTAMP_NTZ'{text}'"
+        )
+    if isinstance(value, _dt.date):
+        return f"DATE'{value.isoformat()}'"
     if tuple(param.session) == ("STRUCT",) and param.uc == "STRING":
         return (
             "'" + json.dumps(value).replace("'", "''") + "'"

@@ -1349,4 +1349,9 @@ EXAMPLES = {
         "tile_zxy_z14",
         "SELECT gbx_tile_zxy(129743575) AS out",
     ),
+    "gbx_tiles_time_token": (
+        "TILE_SCALAR",
+        "time_token_hour_utc",
+        "SELECT gbx_tiles_time_token(c0, 'PT1H') AS out FROM gbx_example",
+    ),
 }

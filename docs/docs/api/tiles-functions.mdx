@@ -90,6 +90,39 @@ Convert a PMTiles tile id to its zoom, column and row. It is the inverse of `gbx
 
 ---
 
+## Time steps
+
+### tiles_time_token
+
+{/* BEGIN GENERATED gbx_tiles_time_token: edit manifest/functions.json, then run gbx:manifest:gen */}
+Since GeoBrix 0.6.2.
+
+<Surfaces session uc python />
+
+| Surface | Call | Returns |
+|---|---|---|
+| SQL (session) | `gbx_tiles_time_token(value, period, [zone])` | `STRING` |
+| SQL (Unity Catalog) | `<catalog>.<schema>.gbx_tiles_time_token(value, period, [zone])` | `STRING` |
+| Python | `tiles.functions.tiles_time_token(value, period, zone=None)` | Column |
+
+| Parameter | SQL type | UC type | Default | Description |
+|---|---|---|---|---|
+| `value` | `TIMESTAMP_NTZ` | `TIMESTAMP_NTZ` |  | The step's time as a wall clock. For a TIMESTAMP column pass `timestampadd(MICROSECOND, unix_micros(t), TIMESTAMP_NTZ'1970-01-01 00:00:00')`, the UTC wall clock of the instant in any session time zone; a DATE or TIMESTAMP_NTZ column as it is. A TIMESTAMP passed directly is cast to a wall clock in the session time zone, as Spark casts it (a session function takes the zone the session had when GeoBrix registered it). In a UTC session that is the UTC wall clock. |
+| `period` | `STRING` | `STRING` |  | The series period (ISO 8601, `PT1H`, `P1D`, `P1M`) or its unit word (`hour`, the root's `time.unit`). |
+| `zone` | `STRING` | `STRING` | `'UTC'` | `UTC` (the token ends in `Z` at hour and finer) or `local` (TIMESTAMP_NTZ and DATE series), as the root's `time.zone`. |
+{/* END GENERATED gbx_tiles_time_token */}
+
+Return the path token of a time step, as the tile series writers name its archive or folder. An app or a SQL warehouse query can then name the same file.
+
+<FunctionExamples
+  name="tiles_time_token"
+  sql={tilesSqlCode}        sqlSource="docs/tests/python/api/tiles_functions_sql.py"
+  python={tilesPythonCode}  pythonSource="docs/tests/python/api/tiles_functions_python.py"
+  testFile="docs/tests/python/api/test_tiles_functions.py"
+/>
+
+---
+
 ## Python API {#python-api}
 
 The seven tile-table functions are in `databricks.labs.gbx.tiles.functions`. They have no SQL binding. They run at the Python level, so there is no JAR to install. The [Tile Tables](../writers/tile-tables) page explains the table and shows the functions at work.

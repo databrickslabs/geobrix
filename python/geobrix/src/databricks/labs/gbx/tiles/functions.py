@@ -456,4 +456,38 @@ def tile_zxy(
     )
 
 
+def tiles_time_token(
+    value: ColLike,
+    period: ColLike,
+    zone: ColLike = None,
+) -> Column:
+    """Return the path token of a time step, as the tile series writers name its archive or folder.
+
+    Args:
+        value: The step's time as a wall clock. For a TIMESTAMP column pass
+            `timestampadd(MICROSECOND, unix_micros(t), TIMESTAMP_NTZ'1970-01-01 00:00:00')`,
+            the UTC wall clock of the instant in any session time zone; a DATE or
+            TIMESTAMP_NTZ column as it is. A TIMESTAMP passed directly is cast to a wall
+            clock in the session time zone, as Spark casts it (a session function takes the
+            zone the session had when GeoBrix registered it). In a UTC session that is the
+            UTC wall clock.
+        period: The series period (ISO 8601, `PT1H`, `P1D`, `P1M`) or its unit word
+            (`hour`, the root's `time.unit`).
+        zone: `UTC` (the token ends in `Z` at hour and finer) or `local` (TIMESTAMP_NTZ
+            and DATE series), as the root's `time.zone`. SQL default: ``'UTC'``.
+
+    Returns:
+        The token (`20260601T12Z`, `202606`, `2026`), or NULL when `value` or `period`
+        is NULL.
+
+    SQL: ``gbx_tiles_time_token(value, period, [zone])``
+    """
+    return _api.call(
+        "gbx_tiles_time_token",
+        value,
+        period,
+        zone,
+    )
+
+
 # END GENERATED

@@ -1,19 +1,39 @@
-"""Oracle rows for the tile-id scalar functions (`gbx_tile_id`, `gbx_tile_zxy`): inputs -> expected, run at every level
-by test_family_cross_tier.py. The ids come from the PMTiles library, never from the function under test.
+"""Oracle rows for the tile scalar functions (`gbx_tile_id`, `gbx_tile_zxy`, `gbx_tiles_time_token`): inputs -> expected,
+run at every level by test_family_cross_tier.py. The ids come from the PMTiles library, never from the function under
+test; the tokens are written out by hand from the ISO 8601 basic format.
 """
+
+import datetime as dt
 
 from databricks.labs.gbx.bench.oracles import Case
 
-TID, TZXY = "gbx_tile_id", "gbx_tile_zxy"
+TID, TZXY, TT = "gbx_tile_id", "gbx_tile_zxy", "gbx_tiles_time_token"
 Z14 = (14, 8185, 5449)  # a z14 tile over London
 Z14_ID = (
     129743575  # pmtiles.tile.zxy_to_tileid(14, 8185, 5449), measured with pmtiles 3.7.0
 )
 
-TILE_SCALAR = (
+_tile_id_rows = (
     Case("tile_id_z14", TID, Z14, "exact", Z14_ID),
     Case("tile_id_null", TID, (None, 0, 0), "null"),
     Case("tile_id_out_of_range", TID, (3, 8, 0), "null"),
     Case("tile_zxy_z14", TZXY, (Z14_ID,), "exact", Z14),
     Case("tile_zxy_null", TZXY, (None,), "null"),
 )
+
+_time_token_rows = (
+    Case("time_token_hour_utc", TT, (dt.datetime(2026, 6, 1, 12, 5), "PT1H"), "exact", "20260601T12Z"),
+    Case("time_token_day_local", TT, (dt.datetime(2026, 6, 1, 12), "P1D", "local"), "exact", "20260601"),
+    Case("time_token_month_end", TT, (dt.datetime(2026, 1, 31), "P1M", "local"), "exact", "202601"),
+    Case("time_token_year_padded", TT, (dt.datetime(999, 1, 1), "P1Y"), "exact", "0999"),
+    Case("time_token_six_hours", TT, (dt.datetime(2026, 6, 1, 18), "PT6H"), "exact", "20260601T18Z"),
+    Case("time_token_subsecond", TT, (dt.datetime(2026, 6, 1, 12, 5, 30, 250000), "PT0.25S"), "exact", "20260601T120530.250Z"),
+    Case("time_token_unit_word", TT, (dt.datetime(2026, 6, 1, 12, 5), "minute"), "exact", "20260601T1205Z"),
+    Case("time_token_null", TT, (None, "PT1H"), "null"),
+    Case("time_token_bad_period", TT, (dt.datetime(2026, 6, 1), "1H"), "raises", "ISO 8601"),
+    Case("time_token_mixed_period", TT, (dt.datetime(2026, 6, 1), "P1MT1H"), "raises", "mixes"),
+    Case("time_token_bad_zone", TT, (dt.datetime(2026, 6, 1), "PT1H", "Europe/Paris"), "raises", "zone"),
+)  # fmt: skip
+
+# one table: the discovery reads every upper-case tuple of cases, so the two groups are lower-case
+TILE_SCALAR = (*_tile_id_rows, *_time_token_rows)

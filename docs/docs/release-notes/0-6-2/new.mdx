@@ -52,6 +52,10 @@ GeoBrix 0.6.2 builds the coarser zoom levels of a tile pyramid from the finest o
   - The cut streams a batch of hours at a time, so a season-long cut stays small in memory. A rerun of the same request copies nothing. A folder of the same name that the helper did not write is refused.
   - It needs the `zarr` extra, which is on DBR 19 and Serverless environment 6 only.
 
+## Time step tokens in SQL {#time-token}
+
+- **[`gbx_tiles_time_token`](../../api/tiles-functions.mdx#tiles_time_token) returns the path token of a time step in SQL, as the tile series writers name its archive or folder.**
+
 ## Changed {#changed}
 
 - **[`gbx_st_asmvt`](../../api/vectorx-functions.mdx#st_asmvt) and [`gbx_st_asmvt_pyramid`](../../api/vectorx-functions.mdx#st_asmvt_pyramid) write DATE and TIMESTAMP properties as epoch milliseconds.**

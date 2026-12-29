@@ -1,6 +1,6 @@
 # GeoBrix function index
 
-> Every GeoBrix SQL function and every reader and writer, for GeoBrix 0.6.x. 269 functions. The index of the docs is https://databrickslabs.github.io/geobrix/llms.txt.
+> Every GeoBrix SQL function and every reader and writer, for GeoBrix 0.6.x. 270 functions. The index of the docs is https://databrickslabs.github.io/geobrix/llms.txt.
 
 Each line gives the SQL name, a summary, the kind, the release that added the function and its Python call. The link opens the function's section on its package page.
 
@@ -286,6 +286,7 @@ Each line gives the SQL name, a summary, the kind, the release that added the fu
 
 - [gbx_tile_id](https://databrickslabs.github.io/geobrix/docs/api/tiles-functions#tile_id): Return the PMTiles tile id of an XYZ tile. (scalar; since 0.6.1; Python `tiles.functions.tile_id`)
 - [gbx_tile_zxy](https://databrickslabs.github.io/geobrix/docs/api/tiles-functions#tile_zxy): Return the zoom, column and row of a PMTiles tile id. (scalar; since 0.6.1; Python `tiles.functions.tile_zxy`)
+- [gbx_tiles_time_token](https://databrickslabs.github.io/geobrix/docs/api/tiles-functions#tiles_time_token): Return the path token of a time step, as the tile series writers name its archive or folder. (scalar; since 0.6.2; Python `tiles.functions.tiles_time_token`)
 
 ## General
 

@@ -1,4 +1,4 @@
-"""L3 UDFs for gbx_tile_id / gbx_tile_zxy.
+"""L3 UDFs for gbx_tile_id / gbx_tile_zxy / gbx_tiles_time_token.
 
 int64 stays exact: pyarrow in and out (``arrow_udf``, PySpark 4.1+), else an exact row UDF. Never a pandas UDF: pandas
 turns a BIGINT column with a NULL into float64, so ids past 2**53 round.
@@ -12,11 +12,13 @@ from databricks.labs.gbx import _pyspark  # noqa: F401
 
 # isort: split
 
+import datetime as dt
+
 import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 from pyspark.sql import functions as F
-from pyspark.sql.types import IntegerType, LongType, StructField, StructType
+from pyspark.sql.types import IntegerType, LongType, StringType, StructField, StructType
 
 from databricks.labs.gbx.tiles import _hilbert as H
 
@@ -79,3 +81,34 @@ def _build():
 
 
 tile_id_udf, tile_zxy_udf = _build()
+
+
+def _time_token(value, period, zone):
+    """L3 of gbx_tiles_time_token: a TIMESTAMP_NTZ value (naive wall clock) cut to the period's unit.
+
+    The token rule is ``tiles._time.token``, the one the series writers use; a refusal is its message with this
+    function's name in front. ``zone`` has no default here on purpose: a SQL call that leaves it out goes through the
+    session wrapper (``zone`` ``'UTC'``), and that wrapper also types ``value`` as TIMESTAMP_NTZ, so a TIMESTAMP is cast
+    to a wall clock by Spark exactly as at the SQL level (a Python UDF would read it in the worker's own zone).
+    """
+    from databricks.labs.gbx.tiles import _time as T
+    from databricks.labs.gbx.tiles.errors import TileTableError
+
+    if value is None or period is None:
+        return None
+    z = "UTC" if zone is None else zone
+    if z not in ("UTC", "local"):
+        raise ValueError(
+            f"gbx_tiles_time_token: zone must be UTC or local, not {z!r}. Fix: pass the root's time.zone"
+        )
+    if isinstance(value, dt.date) and not isinstance(value, dt.datetime):
+        value = dt.datetime(value.year, value.month, value.day)
+    try:
+        return T.token(
+            value.replace(tzinfo=dt.timezone.utc) if z == "UTC" else value, period
+        )
+    except TileTableError as exc:
+        raise ValueError(f"gbx_tiles_time_token: {exc}") from None
+
+
+time_token_udf = F.udf(_time_token, StringType(), useArrow=False)

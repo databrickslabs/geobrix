@@ -56,6 +56,7 @@ SECTION_OF_PREFIX = {
     "st": "vectorx",
     "pmtiles": "pmtiles",
     "tile": "tiles",
+    "tiles": "tiles",
     "drivers": "other",
 }
 BADGE_OF_PREFIX = {
@@ -67,6 +68,7 @@ BADGE_OF_PREFIX = {
     "st": "VectorX",
     "pmtiles": "PMTiles",
     "tile": "Tiles",
+    "tiles": "Tiles",
     "drivers": "General",
 }
 

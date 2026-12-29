@@ -222,8 +222,9 @@ def gbx_tiles_build_overviews(
         encoding: ``terrain-rgb`` or ``terrarium`` for a frame of terrain tiles; a table's own encoding is used.
         nodata_height: The height of a missing quadrant of a terrain tile.
         background: A ``#rrggbb`` colour for a missing quadrant; default transparent (PNG, WebP) or black (JPEG).
-        replace: Rebuild every level below ``from_z``, deleting what is there. On a table keyed by a time column, only
-            the steps ``time`` selects.
+        replace: Rebuild every level below ``from_z``, deleting what is there. On a table keyed by a DATE, TIMESTAMP or
+            TIMESTAMP_NTZ column, only the levels of the steps ``time`` selects are deleted and rebuilt; the other steps
+            keep theirs.
         time: The steps to build on a table keyed by a DATE, TIMESTAMP or TIMESTAMP_NTZ column: one value, a list, a
             ``(start, end)`` range, ``"latest"`` or ``"all"`` (default). Steps already built and unchanged are skipped; the
             state of each step is kept in the table ``<table>__gbx_state``. A table with no time column, or a time column
@@ -239,8 +240,10 @@ def gbx_tiles_build_overviews(
     On a table keyed by a time column, the record of the table's overviews is one record for each (tileset, step) in the
     sidecar table ``<table>__gbx_state`` (created by the first build; drop it with the table). A scheduled job builds the
     steps with no record; a step whose leaf tiles changed since its overviews were built is refused unless ``replace=True``
-    (with ``time=`` that step). A table with a ``gbx.tiles.overviews`` record from an earlier build is converted once, with
-    nothing rebuilt.
+    (with ``time=`` that step). A table with a ``gbx.tiles.overviews`` record from an earlier build is converted once to
+    step records, with nothing rebuilt, when its leaf tiles are unchanged apart from steps added since (those have no
+    record and are built); if its leaves changed, only ``replace=True`` with ``time="all"`` rebuilds it. Writing a table
+    with ``mode="overwrite"`` clears its step records.
     """
     from databricks.labs.gbx.tiles import _overviews
 

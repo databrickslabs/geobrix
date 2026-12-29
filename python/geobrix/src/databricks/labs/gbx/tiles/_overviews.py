@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from time import sleep as _sleep
 from typing import Any, Dict, List, Optional, Tuple
 
 from pyspark.sql import functions as F
@@ -12,11 +13,14 @@ from databricks.labs.gbx.tiles import _contract as C
 from databricks.labs.gbx.tiles import _steps
 from databricks.labs.gbx.tiles import _time as T
 from databricks.labs.gbx.tiles._write import (
+    _EXISTS_ALREADY,
+    CONFLICT_ATTEMPTS,
     _check_table_name,
     _kv,
     _lit,
     _q,
     retry_conflict,
+    state_table,
     table_properties,
 )
 from databricks.labs.gbx.tiles.errors import TileTableError
@@ -347,7 +351,8 @@ def build_table(
                 if col
                 else "the table has no time column"
             ),
-            "leave time unset: the overviews of every value are built together",
+            "leave time unset (the overviews of every value are built together), or cast the time column to DATE, "
+            "TIMESTAMP or TIMESTAMP_NTZ (an integer year: make_date(year, 1, 1))",
         )
     keys = [k for k in (info["tileset_col"], info["time_col"]) if k]
     fp = _fingerprint(spark, table, from_z, keys)
@@ -420,38 +425,57 @@ def build_table(
 
 # ---- the state of a series: one record per (tileset, step), in a sidecar Delta table ------------------------------
 
-STATE_SUFFIX = "__gbx_state"
 STATE_KIND = "overviews"
+# the table property of the sidecar that names the Delta table its records are about: a table dropped and created again
+# under the same name has another id, and the records of the old one are stale
+STATE_ID = "gbx.tiles.state_table_id"
 _STATE_SCHEMA = (
     "kind STRING, tileset STRING, time_us BIGINT, time_text STRING, record STRING"
 )
 # (the tileset as text, or None for a table without a tileset column; the step as T.micros)
 Pair = Tuple[Optional[str], int]
+# A selection of up to this many (tileset, step) pairs is a SQL condition of literals on the bare time column (so Delta
+# data skipping applies); a larger one is a broadcast semi-join to a frame of the pairs, which no SQL parser sees. At
+# 1,000 pairs the condition is ~33 KB of SQL (about 33 characters a pair; see the measurements in the task report).
+LITERAL_MAX = 1000
 
 
-def _state_table(table: str) -> str:
-    return (
-        f"{table}{STATE_SUFFIX}"
-        if not table.endswith("`")
-        else f"{table[:-1]}{STATE_SUFFIX}`"
-    )
+def _table_id(spark, table: str) -> str:
+    return str(spark.sql(f"DESCRIBE DETAIL {table}").first()["id"])
 
 
-def _ensure_state(spark, table: str) -> str:
-    """The sidecar of ``table``, created on the first series build (and only then)."""
-    name = _state_table(table)
-    spark.sql(
-        f"CREATE TABLE IF NOT EXISTS {name} ({_STATE_SCHEMA}) USING DELTA "
-        f"TBLPROPERTIES ({_lit('gbx.tiles.state_of')} = {_lit(table)})"
-    )
+def _open_state(spark, table: str, table_id: str) -> str:
+    """The sidecar of ``table``: created by the first series build (two builds that race both succeed), and emptied when
+    it belongs to another Delta table of the same name (the table was dropped and created again).
+    """
+    name = state_table(table)
+    if not spark.catalog.tableExists(name):
+        try:
+            spark.sql(
+                f"CREATE TABLE IF NOT EXISTS {name} ({_STATE_SCHEMA}) USING DELTA TBLPROPERTIES "
+                f"({_lit('gbx.tiles.state_of')} = {_lit(table)}, {_lit(STATE_ID)} = {_lit(table_id)})"
+            )
+        except (
+            Exception
+        ) as exc:  # noqa: BLE001 - only another build's table is a reason to join it
+            if not any(m in str(exc) for m in _EXISTS_ALREADY):
+                raise
+            for k in range(CONFLICT_ATTEMPTS):
+                if spark.catalog.tableExists(name):
+                    break
+                _sleep(min(8.0, 0.5 * 2**k))
+        return name
+    owner = table_properties(spark, name).get(STATE_ID)
+    if owner != table_id:
+        if owner is not None:  # records about another table's rows
+            spark.sql(f"DELETE FROM {name}")
+        spark.sql(f"ALTER TABLE {name} SET TBLPROPERTIES ({_kv({STATE_ID: table_id})})")
     return name
 
 
 def _read_states(spark, table: str) -> Dict[Pair, Dict[str, Any]]:
-    """Every overview record of the sidecar, by (tileset, step); empty before the first series build."""
-    name = _state_table(table)
-    if not spark.catalog.tableExists(name):
-        return {}
+    """Every overview record of the sidecar, by (tileset, step)."""
+    name = state_table(table)
     out = {}
     for r in spark.table(name).where(F.col("kind") == STATE_KIND).collect():
         out[(r["tileset"], int(r["time_us"]))] = _parse_record(
@@ -468,7 +492,7 @@ def _merge_records(spark, table: str, rows: List[tuple]) -> None:
     """
     if not rows:
         return
-    name = _ensure_state(spark, table)
+    name = state_table(table)
     view = f"__gbx_overviews_{uuid.uuid4().hex}"
     spark.createDataFrame(rows, _STATE_SCHEMA).createOrReplaceTempView(view)
     try:
@@ -490,109 +514,153 @@ def _text(ts) -> Optional[str]:
     return None if ts is None else str(ts)
 
 
+def _step_key(info: Dict[str, Any], kind: str):
+    """The group key of a step: a TIMESTAMP groups by ``unix_micros`` (no session time zone); TIMESTAMP_NTZ and DATE group
+    by the value itself and convert on the driver, so no cast ever reads the session time zone.
+    """
+    c = F.col(_q(info["time_col"]))
+    return F.unix_micros(c) if kind == "utc" else c
+
+
+def _pair_of(r, info: Dict[str, Any], kind: str) -> Tuple[Pair, Any]:
+    """((tileset text, step micros), step value) of a row of ``__ts`` and ``__k``."""
+    if kind == "utc":
+        value = T.from_micros(int(r["__k"]), "utc")
+    else:
+        value = r["__k"]
+    ts = _text(r["__ts"]) if info["tileset_col"] else None
+    return (ts, T.micros(value)), value
+
+
 def _fingerprints(
     frame, info: Dict[str, Any], kind: str, from_z: int
 ) -> Dict[Pair, dict]:
     """One grouped aggregate: the fingerprint of each step's leaf rows (at ``from_z``), keyed by (tileset, step).
 
-    A TIMESTAMP groups by ``unix_micros`` (no session time zone); TIMESTAMP_NTZ and DATE group by the value itself and
-    convert on the driver, so no cast ever reads the session time zone. The tileset column is hashed with the tile; the
-    time column is the group key."""
-    col, ts_col = info["time_col"], info["tileset_col"]
-    c = F.col(_q(col))
-    by = [(F.unix_micros(c) if kind == "utc" else c).alias("__k")]
+    Each step is hashed with C's keys, the tileset and the time column, so the fingerprints of the steps of a table
+    add up to the fingerprint of the whole table that C recorded."""
+    ts_col = info["tileset_col"]
+    by = [_step_key(info, kind).alias("__k")]
     if ts_col:
         by.append(F.col(_q(ts_col)).alias("__ts"))
-    rows = (
-        frame.where(F.col("z") == from_z)
-        .groupBy(*by)
-        .agg(*_fp_aggs([ts_col] if ts_col else []))
-        .collect()
-    )
+    keys = [k for k in (ts_col, info["time_col"]) if k]
+    rows = frame.where(F.col("z") == from_z).groupBy(*by).agg(*_fp_aggs(keys)).collect()
     out = {}
     for r in rows:
         if r["__k"] is None or (ts_col and r["__ts"] is None):
             continue
-        us = int(r["__k"]) if kind == "utc" else T.micros(r["__k"])
-        out[(_text(r["__ts"]) if ts_col else None, us)] = _fp_value(
-            r["tiles"], r["hash"]
-        )
+        out[_pair_of(r, info, kind)[0]] = _fp_value(r["tiles"], r["hash"])
     return out
 
 
-def _time_sql(col: str, kind: str, values: List[Any]) -> str:
-    """The SQL of "the time column is one of ``values``" (no session time zone is read)."""
-    if kind == "utc":
-        return (
-            f"unix_micros({_q(col)}) IN ({', '.join(str(T.micros(v)) for v in values)})"
-        )
-    typ = "DATE" if kind == "date" else "TIMESTAMP_NTZ"
-    lits = ", ".join(typ + _lit(T.iso(v).replace("T", " ")) for v in values)
-    return f"{_q(col)} IN ({lits})"
+def _literal(kind: str, value) -> str:
+    """A foldable literal of a step (a TIMESTAMP carries its zone, so no session time zone is read)."""
+    text = T.iso(value).replace("T", " ")
+    return {"utc": "TIMESTAMP", "local": "TIMESTAMP_NTZ", "date": "DATE"}[kind] + _lit(
+        text
+    )
 
 
-def _ts_sql(col: str, tilesets: List[Any]) -> str:
-    lits = ", ".join(_lit(v) if isinstance(v, str) else str(v) for v in tilesets)
-    return f"{_q(col)} IN ({lits})"
+class _StepFilter:
+    """The rows of a set of (tileset, step) pairs of a series table, as one of three forms: no filter when the set is
+    every step of the table; a condition of literals on the BARE time column (a ``>=`` / ``<=`` span for data skipping,
+    and an ``IN`` for exactness) up to ``LITERAL_MAX`` pairs; a broadcast semi-join to a frame of the pairs beyond it.
+    """
 
+    def __init__(self, series: "_Series", pairs):
+        self.series = series
+        self.pairs = sorted(pairs, key=lambda p: (p[0] or "", p[1]))
+        self.full = len(self.pairs) == len(series.value_of)
 
-def _cond(info: Dict[str, Any], kind: str, steps: Dict[Any, List[Any]]) -> str:
-    """The SQL condition of the rows of ``steps`` (a tileset, or None, to its step values): tilesets with the same steps
-    share one clause."""
-    groups: Dict[tuple, List[Any]] = {}
-    for ts, vals in steps.items():
-        if vals:
+    def sql(self) -> str:
+        s = self.series
+        col = _q(s.col)
+        by_ts: Dict[Optional[str], List[Any]] = {}
+        for p in self.pairs:
+            by_ts.setdefault(p[0], []).append(s.value_of[p])
+        groups: Dict[tuple, List[Optional[str]]] = {}
+        for ts, vals in by_ts.items():
             groups.setdefault(tuple(sorted(T.micros(v) for v in vals)), []).append(ts)
-    parts = []
-    for tss in groups.values():
-        clause = _time_sql(info["time_col"], kind, steps[tss[0]])
-        if info["tileset_col"]:
-            clause = f"{_ts_sql(info['tileset_col'], tss)} AND {clause}"
-        parts.append(f"({clause})")
-    return " OR ".join(parts) or "false"
+        parts = []
+        for tss in groups.values():
+            clause = (
+                f"{col} IN ({', '.join(_literal(s.kind, v) for v in by_ts[tss[0]])})"
+            )
+            if s.ts_col:
+                raws = [s.raw_of[ts] for ts in tss]
+                lits = ", ".join(
+                    _lit(r) if isinstance(r, str) else str(r) for r in raws
+                )
+                clause = f"{_q(s.ts_col)} IN ({lits}) AND {clause}"
+            parts.append(f"({clause})")
+        return f"{self._span()} AND ({' OR '.join(parts)})" if parts else "false"
 
+    def _span(self) -> str:
+        """The span of the steps, on the bare column: what lets Delta skip the files of the other steps."""
+        s = self.series
+        vals = sorted((s.value_of[p] for p in self.pairs), key=T.micros)
+        col = _q(s.col)
+        return f"{col} >= {_literal(s.kind, vals[0])} AND {col} <= {_literal(s.kind, vals[-1])}"
 
-def _migrate_property(spark, table, info, kind, raw, from_z, s, replace, frame) -> None:
-    """A table whose overviews C built has ONE record in the ``gbx.tiles.overviews`` property. When it fits this call
-    (settings, ``from_z``, and the fingerprint of every leaf tile together), it becomes one record per step, with each
-    step's own fingerprint, and the property is removed: an upgrade rebuilds nothing. When it does not fit, a call
-    without ``replace`` is refused as C refuses it, and ``replace=True`` drops the property and every overview level
-    of the table (no per-step record says which steps they belong to)."""
-    if KEY not in raw:
-        return
-    fix = None
-    try:
-        rec = _read_record(raw)
-        _check_same(rec, s, from_z)
-        keys = [k for k in (info["tileset_col"], info["time_col"]) if k]
-        fp = _fingerprint(spark, table, from_z, keys)
-        if rec.get("fingerprint") is not None and rec["fingerprint"] != fp:
-            raise _stale(rec["fingerprint"], fp, from_z)
-    except TileTableError as exc:
-        if not replace:
-            raise
-        fix = exc
-    if fix is not None:
-        spark.sql(f"ALTER TABLE {table} UNSET TBLPROPERTIES IF EXISTS ({_lit(KEY)})")
-        spark.sql(f"DELETE FROM {table} WHERE z < {from_z}")
-        return
-    built = {k: v for k, v in rec.items() if k != "fingerprint"}
-    rows = [
-        (
-            STATE_KIND,
-            ts,
-            us,
-            T.iso(T.from_micros(us, kind)),
-            json.dumps(dict(built, fingerprint=f)),
+    def _frame(self):
+        """The pairs as a frame ``__ts``, ``__t`` of the table's own column types (an aware datetime is an instant, a
+        naive one a wall time: no session time zone is read)."""
+        from pyspark.sql.types import StructField, StructType
+
+        s = self.series
+        schema = s.frame.schema
+        fields = [StructField("__t", schema[s.col].dataType)]
+        if s.ts_col:
+            fields.insert(0, StructField("__ts", schema[s.ts_col].dataType))
+        rows = [
+            ((s.raw_of[p[0]], s.value_of[p]) if s.ts_col else (s.value_of[p],))
+            for p in self.pairs
+        ]
+        return s.spark.createDataFrame(rows, StructType(fields))
+
+    def where(self, frame):
+        """``frame`` (of the table) restricted to the pairs."""
+        if self.full or not self.pairs:
+            return frame if self.full else frame.where(F.lit(False))
+        if len(self.pairs) <= LITERAL_MAX:
+            return frame.where(F.expr(self.sql()))
+        s = self.series
+        on = F.col(_q(s.col)) == F.col("__t")
+        if s.ts_col:
+            on = on & (F.col(_q(s.ts_col)) == F.col("__ts"))
+        return frame.where(F.expr(self._span())).join(
+            F.broadcast(self._frame()), on, "left_semi"
         )
-        for (ts, us), f in _fingerprints(frame, info, kind, from_z).items()
-    ]
-    _merge_records(spark, table, rows)
-    spark.sql(f"ALTER TABLE {table} UNSET TBLPROPERTIES IF EXISTS ({_lit(KEY)})")
+
+    def delete(self, cond: str) -> None:
+        """Delete the rows of the pairs where ``cond`` (SQL on the table's columns) holds: a ``DELETE`` of the condition
+        of literals, or a ``MERGE ... WHEN MATCHED THEN DELETE`` from the frame of pairs beyond ``LITERAL_MAX``.
+        """
+        s = self.series
+        if self.full:
+            s.spark.sql(f"DELETE FROM {s.table} WHERE {cond}")
+        elif len(self.pairs) <= LITERAL_MAX:
+            s.spark.sql(f"DELETE FROM {s.table} WHERE ({cond}) AND ({self.sql()})")
+        else:
+            view = f"__gbx_overviews_{uuid.uuid4().hex}"
+            self._frame().createOrReplaceTempView(view)
+            on = f"t.{_q(s.col)} = s.`__t`"
+            if s.ts_col:
+                on += f" AND t.{_q(s.ts_col)} = s.`__ts`"
+            try:
+                retry_conflict(
+                    lambda: s.spark.sql(
+                        f"MERGE INTO {s.table} t USING {view} s ON {on} "
+                        f"WHEN MATCHED AND ({cond}) THEN DELETE"
+                    ),
+                    "the delete of overview levels",
+                )
+            finally:
+                s.spark.catalog.dropTempView(view)
 
 
 class _Series:
-    """The steps of one series build: the (tileset, step) pairs wanted, their leaf fingerprints, and the conditions,
+    """The steps of one series build: the (tileset, step) pairs wanted, their leaf fingerprints, and the filters,
     record rows and levels that follow from them."""
 
     def __init__(self, spark, table, info, kind, s, from_z, min_z, time):
@@ -602,57 +670,166 @@ class _Series:
         self.keys = [k for k in (self.ts_col, self.col) if k]
         self.frame = spark.table(table)
         self.raw_of: Dict[Optional[str], Any] = {None: None}
+        # every (tileset, step) of the table: ONE grouped distinct, whatever the number of tilesets
+        by = [_step_key(info, kind).alias("__k")]
         if self.ts_col:
-            self.raw_of = {
-                str(r[0]): r[0]
-                for r in self.frame.select(_q(self.ts_col)).distinct().collect()
-                if r[0] is not None
-            }
-        # each tileset's own steps for ``time`` (a series form picks from that tileset's steps alone)
-        picked: Dict[Any, List[Any]] = {}
-        self.wanted: Dict[Pair, Any] = {}
-        for text in sorted(self.raw_of, key=lambda k: (k is None, k)):
-            ts = self.raw_of[text]
-            where = (
-                () if self.ts_col is None else (F.col(_q(self.ts_col)) == F.lit(ts),)
-            )
-            picked[ts] = _steps.selection(spark, table, info, time, where).values
-            for v in picked[ts]:
-                self.wanted[(text, T.micros(v))] = v
-        leaves = self.frame.where(F.expr(_cond(info, kind, picked)))
-        self.fps = _fingerprints(leaves, info, kind, from_z)
+            by.append(F.col(_q(self.ts_col)).alias("__ts"))
+        self.value_of: Dict[Pair, Any] = {}
+        for r in self.frame.select(*by).distinct().collect():
+            if r["__k"] is None or (self.ts_col and r["__ts"] is None):
+                continue
+            pair, value = _pair_of(r, info, kind)
+            self.value_of[pair] = value
+            if self.ts_col:
+                self.raw_of[pair[0]] = r["__ts"]
+        self.wanted = self._pick(time)
+        self.fps = _fingerprints(
+            _StepFilter(self, self.wanted).where(self.frame), info, kind, from_z
+        )
         # a step with leaves at from_z
         self.wanted = {p: v for p, v in self.wanted.items() if p in self.fps}
 
-    def sql(self, pairs) -> str:
-        steps: Dict[Any, List[Any]] = {}
-        for p in pairs:
-            steps.setdefault(self.raw_of[p[0]], []).append(self.wanted[p])
-        return _cond(self.info, self.kind, steps)
+    def _pick(self, time) -> Dict[Pair, Any]:
+        """What ``time`` picks of each tileset's steps. A list or a range is resolved against the steps of every tileset
+        together: it is refused only for a step no tileset has, and each tileset builds the steps it holds. ``"latest"``
+        is each tileset's own latest."""
+        by_ts: Dict[Optional[str], List[Any]] = {}
+        for p, v in self.value_of.items():
+            by_ts.setdefault(p[0], []).append(v)
+        union = sorted(
+            {T.micros(v): v for vs in by_ts.values() for v in vs}.values(), key=T.micros
+        )
+        chosen = T.select(union, time)
+        if self.info.get("time_period_source") == "declared":
+            T.time_block(
+                chosen, self.info["time_period"]
+            )  # only a declared period is held against the steps
+        latest = isinstance(time, str) and time == "latest"
+        allowed = {T.micros(v) for v in chosen}
+        out = {}
+        for ts, vals in by_ts.items():
+            for v in T.select(vals, "latest") if latest else vals:
+                if T.micros(v) in allowed or latest:
+                    out[(ts, T.micros(v))] = v
+        return out
+
+    def filter_of(self, pairs) -> _StepFilter:
+        return _StepFilter(self, pairs)
 
     def label(self, pair: Pair) -> str:
-        return T.iso(self.wanted[pair]) + (
+        return T.iso(self.value_of[pair]) + (
             f" (tileset {pair[0]})" if pair[0] is not None else ""
         )
 
-    def records(self, pairs, **extra) -> List[tuple]:
+    def records(self, pairs, fps=None, **extra) -> List[tuple]:
+        fps = self.fps if fps is None else fps
         return [
             (
                 STATE_KIND,
                 p[0],
                 p[1],
-                T.iso(self.wanted[p]),
+                T.iso(self.value_of[p]),
                 json.dumps(
                     dict(
                         self.s,
                         from_z=self.from_z,
-                        fingerprint=self.fps[p],
+                        fingerprint=fps[p],
                         **extra,
                     )
                 ),
             )
             for p in pairs
         ]
+
+    def _pairs_where(self, cond) -> List[Pair]:
+        """The steps with rows where ``cond`` (a Column on the table) holds."""
+        by = [_step_key(self.info, self.kind).alias("__k")]
+        if self.ts_col:
+            by.append(F.col(_q(self.ts_col)).alias("__ts"))
+        rows = self.frame.where(cond).select(*by).distinct().collect()
+        return [_pair_of(r, self.info, self.kind)[0] for r in rows]
+
+    def _legacy_fit(self, rec: Dict[str, Any], all_fps) -> Optional[List[Pair]]:
+        """The steps C built (those with rows at its ``built_to``) when its one fingerprint is the sum of theirs, else
+        None. C hashed every row with ``[tileset, time]``, as each step is hashed, so the sums are the same numbers.
+        """
+        built = self._pairs_where(F.col("z") == int(rec["built_to"]))
+        if any(p not in all_fps for p in built):
+            return None
+        was = rec.get("fingerprint")
+        if (
+            was is None
+        ):  # a record of an older build has no fingerprint: its levels are taken as built
+            return built
+        tiles = sum(all_fps[p]["tiles"] for p in built)
+        total = sum(int(all_fps[p]["hash"]) for p in built)
+        if isinstance(was, dict) and (was.get("tiles"), str(was.get("hash"))) == (
+            tiles,
+            str(total),
+        ):
+            return built
+        return None
+
+    def migrate(self, raw: Dict[str, str], replace: bool) -> None:
+        """A table whose overviews C built has ONE record in the ``gbx.tiles.overviews`` property. When it still fits (the
+        same settings and ``from_z``, and its fingerprint is the sum of those of the steps that held overviews), it
+        becomes one record per step and the property is removed: nothing is rebuilt, and a step added since is simply a
+        step with no record. When it does not fit, a call without ``replace`` is refused as C refuses it; with
+        ``replace`` the property is dropped, and only the steps ``time`` selects are rebuilt (steps with overviews that
+        it leaves out are never deleted: a call that leaves any out is refused)."""
+        if KEY not in raw:
+            return
+        rec = None
+        try:
+            rec = _read_record(raw)
+            _check_same(rec, self.s, self.from_z)
+        except TileTableError:
+            if not replace:
+                raise
+            rec = None
+        all_fps = _fingerprints(self.frame, self.info, self.kind, self.from_z)
+        built = None if rec is None else self._legacy_fit(rec, all_fps)
+        if built is not None:
+            kept = {k: v for k, v in rec.items() if k != "fingerprint"}
+            _merge_records(
+                self.spark,
+                self.table,
+                [
+                    (
+                        STATE_KIND,
+                        p[0],
+                        p[1],
+                        T.iso(self.value_of[p]),
+                        json.dumps(dict(kept, fingerprint=all_fps[p])),
+                    )
+                    for p in built
+                ],
+            )
+        else:
+            if not replace:
+                was = (rec or {}).get("fingerprint")
+                then = was.get("tiles") if isinstance(was, dict) else None
+                now = sum(f["tiles"] for f in all_fps.values())
+                raise _refuse(
+                    f"the tiles at from_z={self.from_z} changed after the overviews were built ({then} tiles then "
+                    f"and {now} now, or other bytes), so the levels below it are stale",
+                    'pass replace=True with time="all" to rebuild every step (the property record cannot say which step changed)',
+                )
+            left_out = [
+                p
+                for p in self._pairs_where(F.col("z") < self.from_z)
+                if p not in self.wanted
+            ]
+            if left_out:
+                raise _refuse(
+                    f"the overview record in the {KEY} property no longer fits the table, and {len(left_out)} step(s) "
+                    f"with overviews are not in time= (for example {self.label(left_out[0])})",
+                    'pass time="all" with replace=True to rebuild every step, or restore the leaf tiles',
+                )
+        spark = self.spark
+        spark.sql(
+            f"ALTER TABLE {self.table} UNSET TBLPROPERTIES IF EXISTS ({_lit(KEY)})"
+        )
 
     def classify(self, done, replace: bool):
         """(start, old, changed): the level each step to build is built from, the record of each step to continue, and the
@@ -676,25 +853,22 @@ class _Series:
 
     def refuse_foreign(self, start: Dict[Pair, int], old) -> None:
         """Refuse levels of a step to build that no record of it explains (one distinct over their zooms)."""
-        c = F.col(_q(self.col))
-        by = [F.col("z"), (F.unix_micros(c) if self.kind == "utc" else c).alias("__k")]
+        by = [F.col("z"), _step_key(self.info, self.kind).alias("__k")]
         if self.ts_col:
             by.append(F.col(_q(self.ts_col)).alias("__ts"))
         levels: Dict[Pair, List[int]] = {}
         rows = (
-            self.frame.where(
-                (F.col("z") >= self.min_z)
-                & (F.col("z") < self.from_z)
-                & F.expr(self.sql(start))
-            )
+            self.filter_of(start)
+            .where(self.frame)
+            .where((F.col("z") >= self.min_z) & (F.col("z") < self.from_z))
             .select(*by)
             .distinct()
             .collect()
         )
         for r in rows:
-            us = int(r["__k"]) if self.kind == "utc" else T.micros(r["__k"])
-            key = (_text(r["__ts"]) if self.ts_col else None, us)
-            levels.setdefault(key, []).append(int(r["z"]))
+            levels.setdefault(_pair_of(r, self.info, self.kind)[0], []).append(
+                int(r["z"])
+            )
         for p, z0 in start.items():
             rec = old.get(p) or {}
             _refuse_foreign(
@@ -712,7 +886,7 @@ class _Series:
         from databricks.labs.gbx.tiles.functions import gbx_tiles_write
 
         spark, table, min_z = self.spark, self.table, self.min_z
-        cond = self.sql(group)
+        flt = self.filter_of(group)
         redo = None  # the lowest level of a stopped run's one write of several levels, written again in one write
         lows = [
             int(old[p]["building_to"])
@@ -725,16 +899,13 @@ class _Series:
             # a stopped run's one write of several levels went below this call's min_z: those levels go, so the table
             # holds the levels this call builds and each record names them all
             if min(lows) < min_z:
-                spark.sql(
-                    f"DELETE FROM {table} WHERE z >= {min(lows)} AND z < {min_z} AND ({cond})"
-                )
+                flt.delete(f"z >= {min(lows)} AND z < {min_z}")
             redo = max(min_z, min(lows))
 
         def rows_at(zoom: int):
             return (
-                spark.table(table)
+                flt.where(spark.table(table))
                 .where(F.col("z") == zoom)
-                .where(F.expr(cond))
                 .select(*self.keys, "z", "x", "y", "tile")
             )
 
@@ -786,7 +957,8 @@ def _build_series(
     series = _Series(spark, table, info, kind, s, from_z, min_z, time)
     if not series.wanted:
         return table
-    _migrate_property(spark, table, info, kind, raw, from_z, s, replace, series.frame)
+    _open_state(spark, table, _table_id(spark, table))
+    series.migrate(raw, replace)
     start, old, changed = series.classify(_read_states(spark, table), replace)
     if changed:
         raise _refuse(
@@ -795,11 +967,9 @@ def _build_series(
         )
     if replace:
         # the records go first (built to from_z: no level built): a run that stops before the delete leaves levels a
-        # call without replace refuses as foreign, as C's does
+        # call without replace refuses as foreign, as C's does. Only the selected steps' levels are deleted.
         _merge_records(spark, table, series.records(series.wanted, built_to=from_z))
-        spark.sql(
-            f"DELETE FROM {table} WHERE z < {from_z} AND ({series.sql(series.wanted)})"
-        )
+        series.filter_of(series.wanted).delete(f"z < {from_z}")
     elif start:
         series.refuse_foreign(start, old)
     for z in sorted(set(start.values()), reverse=True):

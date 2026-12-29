@@ -214,16 +214,16 @@ def test_non_series_time_key_keeps_the_property(spark):
         tf.gbx_tiles_build_overviews(spark, name, 0)
         assert "gbx.tiles.overviews" in props(spark, name)
         assert not spark.catalog.tableExists(f"{name}__gbx_state")
-        with pytest.raises(Exception, match="yr.*Fix: "):
+        with pytest.raises(Exception, match="yr.*Fix: .*make_date"):
             tf.gbx_tiles_build_overviews(spark, name, 0, time="latest")
     finally:
         spark.sql(f"DROP TABLE IF EXISTS {name}")
 
 
-def test_property_record_of_an_older_build_becomes_step_records(spark, table):
+def as_c_built(spark, table):
+    """Turn the table's step records into the one ``gbx.tiles.overviews`` property record C wrote."""
     from databricks.labs.gbx.tiles import _overviews as ov
 
-    tf.gbx_tiles_build_overviews(spark, table, 0)
     recs = [json.loads(r) for r in state(spark, table).values()]
     spark.sql(f"DROP TABLE {table}__gbx_state")
     rec = dict(
@@ -236,6 +236,11 @@ def test_property_record_of_an_older_build_becomes_step_records(spark, table):
         fingerprint=ov._fingerprint(spark, table, 2, ["t"]),
     )
     ov._record(spark, table, rec)
+
+
+def test_property_record_of_an_older_build_becomes_step_records(spark, table):
+    tf.gbx_tiles_build_overviews(spark, table, 0)
+    as_c_built(spark, table)
     version = spark.sql(f"DESCRIBE HISTORY {table} LIMIT 1").first()["version"]
     tf.gbx_tiles_build_overviews(spark, table, 0)  # nothing to rebuild
     assert len(state(spark, table)) == 2
@@ -245,6 +250,160 @@ def test_property_record_of_an_older_build_becomes_step_records(spark, table):
         r for r in after if r["version"] > version and r["operation"] == "MERGE"
     ]
     assert count_z(spark, table, 0) == 2
+
+
+def test_a_step_added_after_a_c_build_is_built_and_the_others_kept(spark, table):
+    tf.gbx_tiles_build_overviews(spark, table, 0)
+    as_c_built(spark, table)
+    write(spark, table, [2])
+    tf.gbx_tiles_build_overviews(spark, table, 0, time="latest")  # not refused
+    assert set(state(spark, table)) == {
+        "2026-06-01T00:00:00Z",
+        "2026-06-01T01:00:00Z",
+        "2026-06-01T02:00:00Z",
+    }
+    assert count_z(spark, table, 0) == 3 and count_z(spark, table, 1) == 3
+    assert "gbx.tiles.overviews" not in props(spark, table)
+
+
+def test_replace_of_one_step_keeps_the_levels_of_the_others(spark, table):
+    tf.gbx_tiles_build_overviews(spark, table, 0)
+    as_c_built(spark, table)
+    write(spark, table, [2])
+    tf.gbx_tiles_build_overviews(
+        spark, table, 0, replace=True, time=[H0 + dt.timedelta(hours=2)]
+    )
+    assert count_z(spark, table, 0) == 3 and count_z(spark, table, 1) == 3
+
+
+def test_changed_leaves_under_a_c_record_need_every_step_replaced(spark, table):
+    tf.gbx_tiles_build_overviews(spark, table, 0)
+    as_c_built(spark, table)
+    spark.sql(
+        f"DELETE FROM {table} WHERE z = 2 AND x = 0 AND y = 0 AND t = TIMESTAMP'2026-06-01 01:00:00Z'"
+    )
+    with pytest.raises(Exception, match="stale.*Fix: .*time=.all"):
+        tf.gbx_tiles_build_overviews(spark, table, 0)
+    one = [H0 + dt.timedelta(hours=1)]
+    with pytest.raises(Exception, match="not in time=.*Fix: .*time=.all"):
+        tf.gbx_tiles_build_overviews(spark, table, 0, replace=True, time=one)
+    assert count_z(spark, table, 0) == 2  # nothing was deleted
+    tf.gbx_tiles_build_overviews(spark, table, 0, replace=True)
+    assert count_z(spark, table, 0) == 2
+    assert "gbx.tiles.overviews" not in props(spark, table)
+
+
+def test_overwrite_with_the_same_rows_rebuilds_the_overviews(spark, table):
+    tf.gbx_tiles_build_overviews(spark, table, 0)
+    write(spark, table, [0, 1], mode="overwrite")
+    assert count_z(spark, table, 0) == 0
+    assert state(spark, table) == {}
+    tf.gbx_tiles_build_overviews(spark, table, 0)
+    assert count_z(spark, table, 0) == 2
+
+
+def test_a_table_created_again_under_the_name_rebuilds_the_overviews(spark, table):
+    tf.gbx_tiles_build_overviews(spark, table, 0)
+    spark.sql(f"DROP TABLE {table}")  # the sidecar stays: it belonged to the old table
+    write(
+        spark, table, [0, 1], mode="append"
+    )  # creates it: no overwrite to clear the records
+    assert len(state(spark, table)) == 2  # stale records of the table that was dropped
+    tf.gbx_tiles_build_overviews(spark, table, 0)
+    assert count_z(spark, table, 0) == 2
+
+
+def two_tilesets(spark, name):
+    rows = [
+        (ts, H0 + dt.timedelta(hours=h), 2, x, y, leaf(20 + h))
+        for ts, hours in (("a", [0, 1]), ("b", [1, 2]))
+        for h in hours
+        for x in (0, 1)
+        for y in (0, 1)
+    ]
+    df = spark.createDataFrame(
+        rows, "ts STRING, t TIMESTAMP, z INT, x INT, y INT, tile BINARY"
+    )
+    tf.gbx_tiles_write(df, name, mode="overwrite", time_col="t", tileset_col="ts")
+
+
+def built_steps(spark, name):
+    return {
+        (r["ts"], r["t"].astimezone(UTC))
+        for r in spark.table(name).where("z = 0").collect()
+    }
+
+
+@pytest.mark.parametrize(
+    "time,want",
+    [
+        ([H0 + dt.timedelta(hours=2)], {("b", 2)}),  # a list naming a step only b has
+        ((H0 + dt.timedelta(hours=2), None), {("b", 2)}),  # a range only b reaches
+        ([H0, H0 + dt.timedelta(hours=1)], {("a", 0), ("a", 1), ("b", 1)}),
+        ((None, H0 + dt.timedelta(hours=1)), {("a", 0), ("a", 1), ("b", 1)}),
+    ],
+)
+def test_lists_and_ranges_name_steps_of_any_tileset(spark, time, want):
+    name = f"ovr_ts2_{os.getpid()}"
+    two_tilesets(spark, name)
+    try:
+        tf.gbx_tiles_build_overviews(spark, name, 0, time=time)
+        assert built_steps(spark, name) == {
+            (ts, H0 + dt.timedelta(hours=h)) for ts, h in want
+        }
+    finally:
+        spark.sql(f"DROP TABLE IF EXISTS {name}")
+        spark.sql(f"DROP TABLE IF EXISTS {name}__gbx_state")
+
+
+def test_a_step_no_tileset_has_is_refused(spark):
+    name = f"ovr_ts3_{os.getpid()}"
+    two_tilesets(spark, name)
+    try:
+        with pytest.raises(Exception, match="no step.*Fix: "):
+            tf.gbx_tiles_build_overviews(
+                spark, name, 0, time=[H0 + dt.timedelta(hours=5)]
+            )
+    finally:
+        spark.sql(f"DROP TABLE IF EXISTS {name}")
+        spark.sql(f"DROP TABLE IF EXISTS {name}__gbx_state")
+
+
+def test_a_large_selection_uses_a_semi_join_and_a_merge_delete(
+    spark, table, monkeypatch
+):
+    from databricks.labs.gbx.tiles import _overviews as ov
+
+    monkeypatch.setattr(ov, "LITERAL_MAX", 1)  # two steps is "large"
+    h = [H0, H0 + dt.timedelta(hours=1)]
+    write(spark, table, [2])
+    tf.gbx_tiles_build_overviews(spark, table, 0, time=h)
+    assert set(state(spark, table)) == {"2026-06-01T00:00:00Z", "2026-06-01T01:00:00Z"}
+    assert count_z(spark, table, 0) == 2
+    tf.gbx_tiles_build_overviews(
+        spark, table, 0, time=h, replace=True
+    )  # MERGE ... DELETE
+    assert count_z(spark, table, 0) == 2 and count_z(spark, table, 2) == 12
+
+
+def test_two_first_builds_both_create_the_sidecar():
+    from databricks.labs.gbx.tiles import _overviews as ov
+
+    class Spark:
+        """A session where another build created the sidecar between the existence check and the CREATE."""
+
+        def __init__(self):
+            self.made = False
+            self.catalog = self
+
+        def tableExists(self, name):
+            seen, self.made = self.made, True
+            return seen
+
+        def sql(self, text):
+            raise RuntimeError("[TABLE_OR_VIEW_ALREADY_EXISTS] already exists")
+
+    assert ov._open_state(Spark(), "t", "id") == "t__gbx_state"
 
 
 def test_frame_source_refuses_a_time(spark):

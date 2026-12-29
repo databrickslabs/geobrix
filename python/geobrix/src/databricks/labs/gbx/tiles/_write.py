@@ -534,6 +534,27 @@ def _same_shape(
     )
 
 
+#: The sidecar table that holds the per-step overview records of a tile table keyed by a time series.
+STATE_SUFFIX = "__gbx_state"
+
+
+def state_table(table: str) -> str:
+    """The sidecar table of ``table`` (the last name part gets the suffix; a backticked one keeps its quotes)."""
+    if table.endswith("`"):
+        return f"{table[:-1]}{STATE_SUFFIX}`"
+    return f"{table}{STATE_SUFFIX}"
+
+
+def clear_state(spark, table: str) -> None:
+    """Forget the overview records of ``table`` before its rows are replaced, as the overwrite unsets the
+    ``gbx.tiles.overviews`` property: a record kept over new rows would skip a step whose levels are gone. The sidecar
+    stays (it is created by the first series build and dropped with the table by the user); a table with none has
+    nothing to clear."""
+    name = state_table(table)
+    if spark.catalog.tableExists(name):
+        spark.sql(f"DELETE FROM {name}")
+
+
 def _overwrite_sql(table: str, names: List[str], view: str) -> str:
     return f"INSERT OVERWRITE {table} SELECT {', '.join(_q(n) for n in names)} FROM {_q(view)}"
 
@@ -876,6 +897,7 @@ def write(df, table: str, opts: WriteOptions) -> str:
                 props = _props(
                     opts, cols, tile_type, compression, ext, tilesets, time_props
                 )
+                clear_state(spark, table)  # before the rows change: see clear_state
                 if existing_props is not None and _same_shape(
                     spark, table, existing_props, cols, staged.schema
                 ):

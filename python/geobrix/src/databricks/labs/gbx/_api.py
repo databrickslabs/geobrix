@@ -196,7 +196,7 @@ def _arg(value: Any, param):
             return F.lit(None)
         return F.lit(None).cast(sql_type(param.session[0]))
     if isinstance(value, str):
-        return F.lit(value) if param.py == "lit" else F.col(value)
+        return F.lit(value) if param.py in ("lit", "typeof_attrs") else F.col(value)
     return F.lit(value)
 
 
@@ -226,11 +226,15 @@ def _columns(fn, values, fill_all: bool):
         )
     vals = list(values) + [None] * (fn.max_args - len(values))
     set_at = [i for i, v in enumerate(vals) if v is not None]
-    last = fn.max_args - 1 if fill_all else max(set_at + [fn.min_args - 1])
+    typed = [i for i, p in enumerate(fn.params) if p.py == "typeof_attrs"]
+    last = fn.max_args - 1 if fill_all else max(set_at + typed + [fn.min_args - 1])
     cols = []
     for i in range(last + 1):
         p, v = fn.params[i], vals[i]
-        if v is None and i >= fn.min_args:
+        if v is None and p.py == "typeof_attrs":
+            # the Python API knows the column, so it sends the type that makes a TIMESTAMP exact
+            cols.append(F.typeof(cols[[q.name for q in fn.params].index("attrs")]))
+        elif v is None and i >= fn.min_args:
             cols.append(F.expr(f"CAST({p.default} AS {sql_type(p.session[0])})"))
         else:
             _check_str_only(fn.sql_name, p, v)

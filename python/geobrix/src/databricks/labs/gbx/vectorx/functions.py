@@ -71,6 +71,7 @@ def st_asmvt(
     geom: ColLike,
     attrs: ColLike,
     layer_name: ColLike,
+    attrs_type: ColLike = None,
 ) -> Column:
     """Encode a group of features into one Mapbox Vector Tile layer.
 
@@ -79,17 +80,22 @@ def st_asmvt(
             or empty geometry is skipped.
         attrs: The feature's attributes, a struct of any fields.
         layer_name: The name of the layer.
+        attrs_type: The type of `attrs`, as `typeof(attrs)` gives it. It tells a
+            TIMESTAMP from a TIMESTAMP_NTZ, so a time is exact in any session time zone. The
+            Python API passes it for you. Leave it out in a UTC session. SQL default:
+            ``NULL``.
 
     Returns:
         The MVT protobuf of one layer holding the group's features.
 
-    SQL: ``gbx_st_asmvt(geom, attrs, layer_name)``
+    SQL: ``gbx_st_asmvt(geom, attrs, layer_name, [attrs_type])``
     """
     return _api.call(
         "gbx_st_asmvt",
         geom,
         attrs,
         layer_name,
+        attrs_type,
     )
 
 

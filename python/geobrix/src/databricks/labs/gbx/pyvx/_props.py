@@ -1,7 +1,7 @@
 """MVT property coercion (no pyspark): shared by the Spark-free MVT encoder and the Spark schemas."""
 
 import datetime as _dt
-from typing import Any, Dict
+from typing import Any, Dict, Tuple
 
 # Python native types that map to a native MVT Value; everything else -> str().
 _NATIVE = (bool, int, float, str)
@@ -55,13 +55,66 @@ def _session_zone() -> Any:
     return None
 
 
-def timestamps_as_instants(attrs: Any, names: Any) -> Dict[str, Any]:
+def _zone_name(zone: Any) -> str:
+    return "the worker's own zone" if zone is None else getattr(zone, "key", str(zone))
+
+
+def _offset(naive: _dt.datetime, zone: Any) -> Tuple[Any, bool]:
+    """``(the UTC offset of the wall clock *naive* in *zone*, whether that wall clock is shown twice)``.
+
+    *zone* None is the worker's own zone. A wall clock that falls in a spring-forward gap cannot come from a real
+    instant (the engine made it by converting one), so it is not checked.
+    """
+    if zone is None:
+        a = naive.replace(fold=0).astimezone().utcoffset()
+        b = naive.replace(fold=1).astimezone().utcoffset()
+    else:
+        a = naive.replace(tzinfo=zone, fold=0).utcoffset()
+        b = naive.replace(tzinfo=zone, fold=1).utcoffset()
+    return a, a != b
+
+
+def _instant(naive: _dt.datetime, zone: Any) -> _dt.datetime:
+    aware = naive.replace(tzinfo=zone) if zone is not None else naive.astimezone()
+    return aware.astimezone(_dt.timezone.utc)
+
+
+def timestamp_field_names(attr_types: Any) -> Any:
+    """The top-level TIMESTAMP (not TIMESTAMP_NTZ) fields of a ``typeof(attrs)`` string such as
+    ``struct<t:timestamp,n:timestamp_ntz,s:string>``; None when the text is not a struct type.
+    """
+    if not isinstance(attr_types, str):
+        return None
+    text = attr_types.strip()
+    if not (text.lower().startswith("struct<") and text.endswith(">")):
+        return None
+    body, depth, start, parts = text[7:-1], 0, 0, []
+    for i, ch in enumerate(body):
+        if ch in "<(":
+            depth += 1
+        elif ch in ">)":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(body[start:i])
+            start = i + 1
+    parts.append(body[start:])
+    names = []
+    for part in parts:
+        name, _, kind = part.partition(":")
+        if kind.strip().lower() == "timestamp":
+            names.append(name.strip())
+    return tuple(names)
+
+
+def timestamps_as_instants(
+    attrs: Any, names: Any, fn: str = "gbx_st_asmvt_pyramid"
+) -> Dict[str, Any]:
     """*attrs* as a dict whose TIMESTAMP fields *names* are aware datetimes.
 
     A TIMESTAMP reaches a Python worker as a naive wall clock, in one of two zones by transport. The pickled UDTF
-    hands a ``datetime`` in the worker process's own zone (``fromtimestamp``). The Arrow (pandas) transport hands a
-    pandas ``Timestamp`` in the session time zone. The instant is that wall clock read in that zone. TIMESTAMP_NTZ
-    and DATE fields are left as they are.
+    hands a ``datetime`` in the worker process's own zone (``fromtimestamp``, which also sets ``fold``). The Arrow
+    (pandas) transport hands a pandas ``Timestamp`` in the session time zone, with the instant lost where the zone
+    shows a wall clock twice (the fall-back hour): that is refused. TIMESTAMP_NTZ and DATE fields are left as they are.
     """
     if attrs is None:
         return {}
@@ -79,7 +132,47 @@ def timestamps_as_instants(attrs: Any, names: Any) -> Dict[str, Any]:
             if from_pandas:
                 if not looked:
                     zone, looked = _session_zone(), True
-                if zone is not None:
-                    v = v.replace(tzinfo=zone)
-            items[k] = v.astimezone(_dt.timezone.utc)
+                _, twice = _offset(v, zone)
+                if twice:
+                    raise ValueError(
+                        f"{fn}: the TIMESTAMP {k!r} is {v.isoformat(sep=' ')}, a wall clock that {_zone_name(zone)} shows "
+                        "twice, so its instant is lost on this path. "
+                        "Fix: use a UTC session or pass unix_millis(t)"
+                    )
+                items[k] = _instant(v, zone)
+            else:
+                items[k] = v.astimezone(_dt.timezone.utc)
+    return items
+
+
+def aggregate_times(attrs: Any, attr_types: Any, fn: str = "gbx_st_asmvt") -> Any:
+    """The attrs of one ``gbx_st_asmvt`` feature with its times read exactly (an aggregate's pandas path).
+
+    With *attr_types* (``typeof(attrs)``), a TIMESTAMP field is the session-zone wall clock read as an instant, a
+    TIMESTAMP_NTZ one is a UTC wall clock. Without it the two cannot be told apart: a naive time whose wall clock
+    is UTC in the session zone is the same instant either way, and any other is refused.
+    """
+    if attrs is None:
+        return attrs
+    items = attrs.asDict() if hasattr(attrs, "asDict") else dict(attrs)
+    names = timestamp_field_names(attr_types)
+    if names is not None:
+        return timestamps_as_instants(items, names, fn)
+    zone = None
+    looked = False
+    for k, v in items.items():
+        if not (hasattr(v, "to_pydatetime") or isinstance(v, _dt.datetime)):
+            continue
+        if getattr(v, "tzinfo", None) is not None:
+            continue
+        naive = v.to_pydatetime() if hasattr(v, "to_pydatetime") else v
+        if not looked:
+            zone, looked = _session_zone(), True
+        offset, twice = _offset(naive, zone)
+        if twice or offset.total_seconds() != 0:
+            raise ValueError(
+                f"{fn}: the time property {k!r} arrived without its type, and the session time zone "
+                f"({_zone_name(zone)}) is not UTC, so a TIMESTAMP and a TIMESTAMP_NTZ cannot be told apart. "
+                "Fix: pass typeof(attrs) as the 4th argument (the Python API does it for you), or use a UTC session"
+            )
     return items

@@ -95,6 +95,15 @@ VECTOR_AGGREGATE = (
         {"layer": "roads", "features": TWO["features"]},
         ONLY,
     ),
+    # the optional fourth argument: the attrs' type, as typeof(attrs) gives it
+    Case(
+        "asmvt_attrs_type",
+        MVT,
+        (Build("mvt_two_wkb"), "lyr", "struct<name:string,n:bigint>"),
+        "mvt_layer",
+        TWO,
+        ONLY,
+    ),
     Case(
         "asmvt_no_feature",
         MVT,

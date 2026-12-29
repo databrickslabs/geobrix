@@ -95,18 +95,79 @@ def test_aggregate_epoch_ms_in_utc_session(spark, session_zone):
     assert _decoded_t(blob) == T_MS
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="OPEN GAP: gbx_st_asmvt (grouped-agg pandas UDF) reads a TIMESTAMP as a naive wall clock in the session "
-    "zone; the UDF sees no field types, so TIMESTAMP and TIMESTAMP_NTZ cannot be told apart. See the task 7 report, "
-    "Aggregate options.",
-)
-def test_aggregate_epoch_ms_in_non_utc_session(spark, session_zone):
+def _agg_props(spark, struct, args=""):
+    """The properties of the one feature of ``gbx_st_asmvt(geom, struct, 'layer'<args>)``."""
+    row = spark.sql(
+        f"SELECT gbx_st_asmvt(geom, attrs, 'layer'{args}) AS b FROM "
+        f"(SELECT X'{POINT_HEX}' AS geom, {struct} AS attrs)"
+    ).collect()[0]
+    layer = mapbox_vector_tile.decode(bytes(row["b"]))["layer"]
+    return layer["features"][0]["properties"]
+
+
+def test_aggregate_with_attrs_type_is_exact_in_a_non_utc_session(spark, session_zone):
     session_zone("America/New_York")
-    blob = spark.sql(
-        f"SELECT gbx_st_asmvt(X'{POINT_HEX}', {STRUCT_T}, 'layer') AS b"
-    ).collect()[0]["b"]
-    assert _decoded_t(blob) == T_MS
+    got = _agg_props(
+        spark,
+        "named_struct('t', TIMESTAMP'2026-03-08 07:00:00Z', "
+        "'n', TIMESTAMP_NTZ'2026-03-08 07:00:00', 'd', DATE'2026-03-08', 's', 'x')",
+        ", typeof(attrs)",
+    )
+    assert got == {"t": T_MS, "n": T_MS, "d": 1772928000000, "s": "x"}
+
+
+def test_aggregate_python_api_passes_the_type_itself(spark, session_zone):
+    from databricks.labs.gbx.vectorx import functions as vx
+
+    session_zone("America/New_York")
+    df = spark.sql(
+        f"SELECT X'{POINT_HEX}' AS geom, named_struct('t', TIMESTAMP'2026-03-08 07:00:00Z', "
+        "'n', TIMESTAMP_NTZ'2026-03-08 07:00:00') AS attrs"
+    )
+    row = df.agg(vx.st_asmvt("geom", "attrs", "layer").alias("b")).collect()[0]
+    props = mapbox_vector_tile.decode(bytes(row["b"]))["layer"]["features"][0]
+    assert props["properties"] == {"t": T_MS, "n": T_MS}
+
+
+def test_aggregate_without_attrs_type_refuses_a_time_in_a_non_utc_session(
+    spark, session_zone
+):
+    session_zone("America/New_York")
+    for value in (
+        "TIMESTAMP'2026-03-08 07:00:00Z'",
+        "TIMESTAMP_NTZ'2026-03-08 07:00:00'",
+    ):
+        with pytest.raises(Exception) as err:
+            _agg_props(spark, f"named_struct('t', {value})")
+        text = str(err.value)
+        assert "gbx_st_asmvt" in text
+        assert "Fix: pass typeof(attrs) as the 4th argument" in text
+        assert "the Python API does it for you" in text
+        assert "use a UTC session" in text
+
+
+def test_aggregate_without_attrs_type_is_exact_with_a_date_in_a_non_utc_session(
+    spark, session_zone
+):
+    session_zone("America/New_York")
+    assert _agg_props(spark, "named_struct('d', DATE'2026-03-08', 'i', 3)") == {
+        "d": 1772928000000,
+        "i": 3,
+    }
+
+
+def test_aggregate_ambiguous_wall_clock_is_refused(spark, session_zone):
+    """2026-11-01 05:30Z is 01:30 EDT, a wall clock New York shows twice: the pandas path lost which one."""
+    session_zone("America/New_York")
+    with pytest.raises(Exception) as err:
+        _agg_props(
+            spark,
+            "named_struct('t', TIMESTAMP'2026-11-01 05:30:00Z')",
+            ", typeof(attrs)",
+        )
+    text = str(err.value)
+    assert "gbx_st_asmvt" in text
+    assert "Fix: use a UTC session or pass unix_millis(t)" in text
 
 
 @pytest.fixture

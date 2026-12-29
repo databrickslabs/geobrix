@@ -209,20 +209,21 @@ This means downstream clients (MapLibre GL JS, Mapbox GL JS, deck.gl) receive nu
 ### st_asmvt
 
 {/* BEGIN GENERATED gbx_st_asmvt: edit manifest/functions.json, then run gbx:manifest:gen */}
-Changed in GeoBrix 0.6.2: DATE and TIMESTAMP properties are written as epoch-millisecond numbers, not text.
+Changed in GeoBrix 0.6.2: DATE and TIMESTAMP properties are written as epoch-millisecond numbers, not text. The new optional attrs_type argument makes a TIMESTAMP exact in any session time zone.
 
 <Surfaces session python />
 
 | Surface | Call | Returns |
 |---|---|---|
-| SQL (session) | `gbx_st_asmvt(geom, attrs, layer_name)` | `BINARY` |
-| Python | `vectorx.functions.st_asmvt(geom, attrs, layer_name)` | Column |
+| SQL (session) | `gbx_st_asmvt(geom, attrs, layer_name, [attrs_type])` | `BINARY` |
+| Python | `vectorx.functions.st_asmvt(geom, attrs, layer_name, attrs_type=None)` | Column |
 
 | Parameter | SQL type | Default | Description |
 |---|---|---|---|
 | `geom` | `BINARY` or `STRING` |  | The feature geometry in tile coordinates: WKB, EWKB, WKT or EWKT. A NULL or empty geometry is skipped. |
 | `attrs` | `STRUCT` |  | The feature's attributes, a struct of any fields. |
 | `layer_name` | `STRING` |  | The name of the layer. |
+| `attrs_type` | `STRING` | `NULL` | The type of `attrs`, as `typeof(attrs)` gives it. It tells a TIMESTAMP from a TIMESTAMP_NTZ, so a time is exact in any session time zone. The Python API passes it for you. Leave it out in a UTC session. |
 {/* END GENERATED gbx_st_asmvt */}
 
 <Impl groupedAgg/>

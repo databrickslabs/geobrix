@@ -2482,7 +2482,7 @@
     "_package_vectorx": "--- vectorx ---",
     "gbx_st_asmvt": {
       "examples": "Examples:\n      > SELECT z, x, y, gbx_st_asmvt(geom_wkb, attrs, 'layer') AS mvt FROM mvt_features GROUP BY z, x, y;",
-      "usage_args": "geom, attrs, layer_name",
+      "usage_args": "geom, attrs, layer_name, [attrs_type]",
       "description": "Encode a group of features into one Mapbox Vector Tile layer.",
       "surfaces": [
         "session",

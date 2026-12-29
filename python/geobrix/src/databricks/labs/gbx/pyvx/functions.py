@@ -45,16 +45,32 @@ def _col(x: ColLike) -> Union[Column, str]:
 
 
 @pandas_udf(BinaryType())
-def _asmvt_udf(geom: pd.Series, attrs: pd.Series, layer: pd.Series) -> bytes:
-    """Grouped-agg: encode one group's features into a single MVT layer blob."""
+def _asmvt_udf(
+    geom: pd.Series,
+    attrs: pd.Series,
+    layer: pd.Series,
+    attrs_type: pd.Series = None,
+) -> bytes:
+    """Grouped-agg: encode one group's features into a single MVT layer blob.
+
+    ``attrs_type`` is ``typeof(attrs)`` (the Python API sends it): it tells a TIMESTAMP from a TIMESTAMP_NTZ, which
+    reach this UDF as the same naive pandas ``Timestamp``, so a time is exact in any session time zone.
+    """
     layer_name = "layer"
     if layer is not None and len(layer) > 0 and layer.iloc[0] is not None:
         layer_name = str(layer.iloc[0])
     # Pass each geom (WKB/EWKB bytes or WKT/EWKT str) through untouched; encode_layer
     # routes it through the shared _geom.parse_geom contract. Empty/None geoms are
     # dropped there (parse_geom -> None / is_empty), so no per-encoding length check here.
+    from ._props import aggregate_times
+
+    types = None
+    if attrs_type is not None and len(attrs_type) > 0:
+        types = attrs_type.iloc[0]
     feats = [
-        {"geometry": g, "properties": a} for g, a in zip(geom, attrs) if g is not None
+        {"geometry": g, "properties": aggregate_times(a, types)}
+        for g, a in zip(geom, attrs)
+        if g is not None
     ]
     return _mvt.encode_layer(feats, layer_name=layer_name)
 
@@ -203,7 +219,7 @@ class _AsMvtPyramidUDTF:
         if self._ts:
             from ._props import timestamps_as_instants
 
-            attrs = timestamps_as_instants(attrs, self._ts)
+            attrs = timestamps_as_instants(attrs, self._ts, "gbx_st_asmvt_pyramid")
         # Yield incrementally — never build the full list (fan-out OOM guard).
         for z, x, y, blob in _mvt.pyramid_tiles(
             geom, attrs, int(min_z), int(max_z), ln, ex
@@ -411,7 +427,7 @@ def _light_st_asmvt(geom: ColLike, attrs: ColLike, layer_name: ColLike) -> Colum
     """
     if isinstance(layer_name, str):
         layer_name = f.lit(layer_name)
-    return _asmvt_udf(_col(geom), _col(attrs), _col(layer_name))
+    return _asmvt_udf(_col(geom), _col(attrs), _col(layer_name), f.typeof(_col(attrs)))
 
 
 def _light_st_coverageisvalid(geom: ColLike, gap_width: float = 0.0) -> Column:

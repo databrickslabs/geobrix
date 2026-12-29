@@ -111,13 +111,15 @@ def test_other_settings_are_refused_until_replace(spark, rasters, table):
     assert '"resampling": "nearest"' in props(spark, table)["gbx.tiles.overviews"]
 
 
-def test_a_refused_first_build_is_rerun_with_replace(spark, rasters, table):
+def test_a_bad_setting_is_refused_before_anything_is_written(spark, rasters, table):
+    """The page: the driver refuses it, stores no record and builds no level, so the corrected call needs no replace."""
     ex.render_finest_zoom(spark, table)
-    with pytest.raises(Exception, match="Fix: pass a colour"):
-        gbx_tiles_build_overviews(spark, table, min_z=4, background="red")  # not a #rrggbb colour
-    with pytest.raises(TileTableError, match="Fix:.*replace=True"):  # the settings are recorded: a rerun is refused
-        gbx_tiles_build_overviews(spark, table, min_z=4, background="#ffffff")
-    gbx_tiles_build_overviews(spark, table, min_z=4, background="#ffffff", replace=True)
+    for kwargs in ({"background": "red"}, {"resampling": "cubic"}):
+        with pytest.raises(TileTableError, match="Fix:"):
+            gbx_tiles_build_overviews(spark, table, min_z=4, **kwargs)
+    assert per_zoom(spark, table) == {6: 6}
+    assert "gbx.tiles.overviews" not in props(spark, table)
+    gbx_tiles_build_overviews(spark, table, min_z=4, background="#ffffff")  # no replace=True
     assert sorted(per_zoom(spark, table)) == [4, 5, 6]
 
 
@@ -196,6 +198,17 @@ def test_terrain_overviews_average_heights(spark, dem, table):
         h = [heights(k) for k in kids]
         canvas = np.block([[h[0], h[1]], [h[2], h[3]]])
         mean = canvas.reshape(256, 2, 256, 2).mean(axis=(1, 3))
-        assert np.abs(heights(parent) - mean).max() <= 0.1  # one step of terrain-rgb
+        assert np.abs(heights(parent) - mean).max() <= 0.05 + 1e-6  # half a step of terrain-rgb (0.1 m)
         return
     pytest.fail("no zoom 7 tile had four children")
+
+
+def test_the_sql_runs_once_for_each_level_with_the_zoom_changed(spark, rasters, table, monkeypatch):
+    """The page: change `WHERE z = 6` to the next zoom and run it again, from the finest level down."""
+    ex.render_finest_zoom(spark, table)
+    register_sql = ex.LEVEL_SQL.replace("main.geo.imagery_tiles", table)
+    assert "WHERE z = 6" in register_sql
+    for z in (6, 5):
+        monkeypatch.setattr(ex, "LEVEL_SQL", register_sql.replace("WHERE z = 6", f"WHERE z = {z}"))
+        ex.overviews_in_sql(spark, table)
+    assert per_zoom(spark, table) == {6: 6, 5: 2, 4: 1}

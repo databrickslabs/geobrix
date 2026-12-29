@@ -145,17 +145,50 @@ def _decode(fn: str, data: bytes, fmt: str) -> np.ndarray:
     return np.ascontiguousarray(np.moveaxis(arr, -1, 0))
 
 
-def _check(fn: str, children, resampling: str, encoding: Optional[str]):
+def check_settings(
+    resampling: Optional[str],
+    encoding: Optional[str],
+    nodata_height: Optional[float],
+    background: Optional[str],
+    *,
+    fn: str = "gbx_rst_tileparent",
+):
+    """The one check of a parent's settings, run by ``build_parent`` for every call and by ``gbx_tiles_build_overviews``
+    on the driver before it writes anything. Returns ``(resampling, colour, fill)``: the lower-cased resampling, the
+    ``background`` as an RGB tuple (None when unset) and the terrain fill height; raises ValueError with a ``Fix:``.
+    """
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    resampling = "average" if resampling is None else str(resampling).lower()
     if resampling not in RESAMPLINGS:
         raise _refuse(
             fn, f"unknown resampling {resampling!r}", "use average, nearest or mode"
         )
-    if encoding is not None and resampling == "mode":
+    if encoding is None and nodata_height not in (None, 0.0):
         raise _refuse(
             fn,
-            "mode resampling is for categorical imagery, not heights",
-            "use average or nearest",
+            "nodata_height applies to terrain tiles",
+            "pass encoding='terrain-rgb' or 'terrarium'",
         )
+    if encoding is not None:
+        terrain._check_encoding(encoding)
+        if resampling == "mode":
+            raise _refuse(
+                fn,
+                "mode resampling is for categorical imagery, not heights",
+                "use average or nearest",
+            )
+        if background is not None:
+            raise _refuse(
+                fn,
+                "terrain fills a missing quadrant with nodata_height",
+                "leave background unset",
+            )
+    fill = terrain._finite(nodata_height, "nodata_height", 0.0)
+    return resampling, _rgb_of(fn, background), fill
+
+
+def _check(fn: str, children, encoding: Optional[str]):
     kids = []
     for x, y, b in children or ():
         if b is None:
@@ -287,25 +320,13 @@ def build_parent(
     """The parent tile of up to four sibling children ``(x, y, bytes)``; None when no child has bytes."""
     from databricks.labs.gbx.pyrx.core import terrain
 
-    resampling = "average" if resampling is None else str(resampling).lower()
-    if encoding is None and nodata_height not in (None, 0.0):
-        raise _refuse(
-            fn,
-            "nodata_height applies to terrain tiles",
-            "pass encoding='terrain-rgb' or 'terrarium'",
-        )
-    if encoding is not None and background is not None:
-        raise _refuse(
-            fn,
-            "terrain fills a missing quadrant with nodata_height",
-            "leave background unset",
-        )
-    kids, fmt = _check(fn, children, resampling, encoding)
+    resampling, colour, fill = check_settings(
+        resampling, encoding, nodata_height, background, fn=fn
+    )
+    kids, fmt = _check(fn, children, encoding)
     if not kids:
         return None
     if encoding is not None:
-        terrain._check_encoding(encoding)
-        fill = terrain._finite(nodata_height, "nodata_height", 0.0)
         heights = []
         for x, y, b in kids:
             rgb = terrain.read_image(b)
@@ -336,7 +357,6 @@ def build_parent(
         return terrain.write_image(rgb, fmt)
     from databricks.labs.gbx.pyrx.core import xyz
 
-    colour = _rgb_of(fn, background)
     arrays = [(x, y, _decode(fn, b, fmt)) for x, y, b in kids]
     sizes = {a.shape[1:] for _, _, a in arrays}
     if len(sizes) > 1 or any(h != w for h, w in sizes):

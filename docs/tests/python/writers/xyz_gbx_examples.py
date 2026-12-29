@@ -64,7 +64,7 @@ def rerun(spark, tiles, folder):
     from databricks.labs.gbx import register
 
     register(spark)
-    # The same write again is safe: a tile with the same bytes is skipped
+    # The same write again is safe: a raster tile with the same bytes is skipped
     tiles.write.format("xyz_gbx").mode("append").save(folder)
     return folder
 

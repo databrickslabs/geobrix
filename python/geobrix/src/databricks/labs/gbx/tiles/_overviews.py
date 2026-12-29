@@ -32,6 +32,19 @@ def _settings(resampling, encoding, nodata_height, background) -> Dict[str, Any]
     }
 
 
+def _validate(s: Dict[str, Any]) -> None:
+    """Refuse a bad setting on the driver, before any record or row is written: the check ``build_parent`` runs on each
+    group, so a setting the workers would refuse never reaches them."""
+    from databricks.labs.gbx.pyrx.core import tileparent
+
+    try:
+        tileparent.check_settings(
+            s["resampling"], s["encoding"], s["nodata_height"], s["background"], fn=FN
+        )
+    except ValueError as exc:
+        raise TileTableError(str(exc)) from exc
+
+
 def _parents(frame, keys: List[str], payload: str, s: Dict[str, Any]):
     from pyspark.sql import functions as F
 
@@ -119,6 +132,7 @@ def build_table(
             "leave encoding unset",
         )
     s = dict(s, encoding=info["encoding"])
+    _validate(s)
     present = sorted(r[0] for r in spark.table(table).select("z").distinct().collect())
     if not present:
         raise _refuse(
@@ -182,6 +196,7 @@ def build_table(
 def build_frame(df, min_z: int, from_z: Optional[int], s: Dict[str, Any]):
     from pyspark.sql import functions as F
 
+    _validate(s)
     names = df.columns
     payload = "bytes" if "bytes" in names else "tile" if "tile" in names else None
     if payload is None or not {"z", "x", "y"} <= set(names):

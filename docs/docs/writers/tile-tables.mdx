@@ -202,7 +202,7 @@ A call with other settings is refused with a `Fix:`. So is a table that holds le
   source="docs/tests/python/writers/tile_overviews_examples.py"
   testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
 
-**If the first build of a table is refused, rerun it with `replace=True`.** This happens, for example, when a setting is wrong. The failed call has already recorded its settings. A rerun with the corrected setting is refused until you pass `replace=True`.
+**A bad setting is refused before anything is written.** The check runs on the driver. It covers an unknown `resampling`, a `background` that is not `#rrggbb`, and settings that do not fit the tiles, such as `mode` for terrain. The call stores no record and builds no level. Fix the setting and call again. `replace=True` is for changing the settings or `from_z` of a build that exists.
 
 ### Overviews of a DataFrame
 
@@ -227,6 +227,8 @@ You can build a level with one SQL statement. [`gbx_rst_tileparent`](../api/rast
 <CodeFromTest code={overviewEx} language="python" functionName="overviews_in_sql"
   source="docs/tests/python/writers/tile_overviews_examples.py"
   testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
+
+The statement above builds zoom 5 from zoom 6. To build the next level, run it again with `WHERE z = 5`. Change the zoom each time, from the finest level down.
 
 The statement gives the same tiles as `gbx_tiles_build_overviews`. It writes rows only, so keep three points in mind:
 
@@ -352,7 +354,7 @@ _Since:_ `gbx_tiles_to_folder` **v0.6.2**
   source="docs/tests/python/writers/xyz_gbx_examples.py"
   testFile="docs/tests/python/writers/test_xyz_gbx_examples.py" />
 
-A folder holds one slice, so pass `time=` or `tileset=` for a table that has those columns. The default `mode` is `append`: a rerun skips the tiles that are already there. See [Rerun, repair and overwrite](./xyz-folder#rerun-repair-and-overwrite).
+A folder holds one slice, so pass `time=` or `tileset=` for a table that has those columns. The default `mode` is `append`: a rerun skips the raster tiles that are already there. See [Rerun, repair and overwrite](./xyz-folder#rerun-repair-and-overwrite).
 
 ## Refusals
 

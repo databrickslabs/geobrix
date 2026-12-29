@@ -337,3 +337,62 @@ def test_overwrite_with_another_key_shape_leaves_no_record(spark, table):
     df = spark.createDataFrame(rows, "d STRING, z INT, x INT, y INT, bytes BINARY")
     gbx_tiles_write(df, table, time_col="d")
     assert "gbx.tiles.overviews" not in props(spark, table)
+
+
+BAD_SETTINGS = [
+    ({"background": "red"}, "not a #rrggbb colour"),
+    ({"background": "#12345g"}, "not a #rrggbb colour"),
+    ({"resampling": "cubic"}, "unknown resampling"),
+    ({"nodata_height": -5.0}, "nodata_height applies to terrain"),
+]
+
+
+@pytest.mark.parametrize("kwargs, message", BAD_SETTINGS)
+def test_a_bad_setting_is_refused_before_anything_is_written(
+    spark, table, kwargs, message
+):
+    """The driver refuses it: no record, no new row and no new table version, so nothing needs replace=True."""
+    version = spark.sql(f"DESCRIBE HISTORY {table} LIMIT 1").first().version
+    with pytest.raises(TileTableError, match=message) as refused:
+        gbx_tiles_build_overviews(spark, table, 2, **kwargs)
+    assert "Fix:" in str(refused.value)
+    assert "gbx.tiles.overviews" not in props(spark, table)
+    assert counts(spark, table) == {4: 16}
+    assert spark.sql(f"DESCRIBE HISTORY {table} LIMIT 1").first().version == version
+    gbx_tiles_build_overviews(
+        spark, table, 2
+    )  # the corrected call runs, with no replace
+    assert counts(spark, table) == {4: 16, 3: 4, 2: 1}
+
+
+def test_a_terrain_table_refuses_mode_and_background_up_front(spark, tmp_path):
+    import databricks.labs.gbx as gbx
+
+    gbx.register(spark)
+    name = f"tiles_dem_bad_{tmp_path.name[-8:]}".replace("-", "_")
+    rows = [(2, x, y, png(1)) for x in (0, 1) for y in (0, 1)]
+    gbx_tiles_write(
+        spark.createDataFrame(rows, "z INT, x INT, y INT, bytes BINARY"),
+        name,
+        encoding="terrain-rgb",
+    )
+    try:
+        for kwargs, message in [
+            ({"resampling": "mode"}, "mode resampling is for categorical"),
+            ({"background": "#000000"}, "leave background unset"),
+        ]:
+            with pytest.raises(TileTableError, match=message) as refused:
+                gbx_tiles_build_overviews(spark, name, 1, **kwargs)
+            assert "Fix:" in str(refused.value)
+        assert "gbx.tiles.overviews" not in props(spark, name)
+        assert counts(spark, name) == {2: 4}
+    finally:
+        spark.sql(f"DROP TABLE IF EXISTS {name}")
+
+
+@pytest.mark.parametrize("kwargs, message", BAD_SETTINGS[:3])
+def test_the_frame_form_refuses_a_bad_setting_up_front(spark, table, kwargs, message):
+    frame = spark.table(table).selectExpr("z", "x", "y", "tile AS bytes")
+    with pytest.raises(TileTableError, match=message) as refused:
+        gbx_tiles_build_overviews(spark, frame, 2, **kwargs)
+    assert "Fix:" in str(refused.value)

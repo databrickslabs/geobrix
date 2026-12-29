@@ -325,6 +325,111 @@ def test_overwrite_replaces_a_geobrix_tree(spark, volume_dir):
     assert os.path.isfile(f"{volume_dir}/2/0/0.png")
 
 
+def _killed_first_write(root, scheme="xyz", tiles=((1, 0, 0, 1),), partial=()):
+    """A folder as a first write killed part-way leaves it: the provisional marker and some tile files."""
+    json.dump(
+        {"writer": "xyz_gbx", "version": "0", "scheme": scheme, "status": "writing"},
+        open(f"{root}/.gbx-xyz.json", "w"),
+    )
+    for z, x, y, v in tiles:
+        os.makedirs(f"{root}/{z}/{x}", exist_ok=True)
+        open(f"{root}/{z}/{x}/{y}.png", "wb").write(png_tile(v))
+    for z, x, y in partial:  # a tile the kill cut short
+        os.makedirs(f"{root}/{z}/{x}", exist_ok=True)
+        open(f"{root}/{z}/{x}/{y}.png", "wb").write(png_tile(7)[:20])
+
+
+def test_a_finished_write_has_a_complete_marker(spark, volume_dir):
+    register(spark)
+    frame(spark, [(1, 0, 0, png_tile())]).write.format("xyz_gbx").mode("append").save(
+        volume_dir
+    )
+    assert json.load(open(f"{volume_dir}/.gbx-xyz.json"))["status"] == "complete"
+
+
+def test_the_writer_marks_the_folder_before_any_task_runs(volume_dir):
+    """Building the writer (on the driver, before the tasks) leaves the provisional marker a kill would leave."""
+    from databricks.labs.gbx.ds.xyz import XyzGbxWriter
+
+    XyzGbxWriter(volume_dir, {"scheme": "tms"}, overwrite=False)
+    marker = json.load(open(f"{volume_dir}/.gbx-xyz.json"))
+    assert (marker["status"], marker["scheme"], marker["writer"]) == (
+        "writing",
+        "tms",
+        "xyz_gbx",
+    )
+    assert os.listdir(volume_dir) == [".gbx-xyz.json"]
+
+
+def test_append_finishes_a_killed_first_write(spark, volume_dir):
+    """The leftover has a provisional marker and some tiles: append skips those, writes the rest, and completes."""
+    register(spark)
+    _killed_first_write(volume_dir, tiles=((1, 0, 0, 1),))
+    rows = [(1, 0, 0, png_tile(1)), (1, 1, 0, png_tile(2)), (2, 3, 2, png_tile(3))]
+    frame(spark, rows).write.format("xyz_gbx").mode("append").save(volume_dir)
+    marker = json.load(open(f"{volume_dir}/.gbx-xyz.json"))
+    assert marker["status"] == "complete"
+    assert (
+        marker["tile_type"],
+        marker["minzoom"],
+        marker["maxzoom"],
+        marker["tiles"],
+    ) == ("png", 1, 2, 3)
+    assert sorted(
+        os.path.relpath(os.path.join(d, n), volume_dir)
+        for d, _, names in os.walk(volume_dir)
+        for n in names
+        if n.endswith(".png")
+    ) == ["1/0/0.png", "1/1/0.png", "2/3/2.png"]
+
+
+def test_append_refuses_other_bytes_in_a_killed_first_write(spark, volume_dir):
+    register(spark)
+    _killed_first_write(volume_dir, tiles=(), partial=((1, 0, 0),))
+    with pytest.raises(Exception, match="already exists with different bytes"):
+        frame(spark, [(1, 0, 0, png_tile(1))]).write.format("xyz_gbx").mode(
+            "append"
+        ).save(volume_dir)
+
+
+def test_overwrite_clears_a_killed_first_write(spark, volume_dir):
+    register(spark)
+    _killed_first_write(volume_dir, tiles=((1, 0, 0, 1),), partial=((1, 1, 0),))
+    frame(spark, [(2, 0, 0, png_tile())]).write.format("xyz_gbx").mode(
+        "overwrite"
+    ).save(volume_dir)
+    assert not os.path.exists(f"{volume_dir}/1")
+    assert os.path.isfile(f"{volume_dir}/2/0/0.png")
+    marker = json.load(open(f"{volume_dir}/.gbx-xyz.json"))
+    assert (marker["status"], marker["tiles"]) == ("complete", 1)
+
+
+def test_a_provisional_marker_still_refuses_a_different_scheme(spark, volume_dir):
+    register(spark)
+    _killed_first_write(volume_dir, scheme="tms")
+    before = _tree(volume_dir)
+    with pytest.raises(Exception, match=r"pass scheme=tms, or use mode\('overwrite'\)"):
+        frame(spark, [(1, 1, 0, png_tile())]).write.format("xyz_gbx").mode(
+            "append"
+        ).save(volume_dir)
+    assert _tree(volume_dir) == before
+
+
+def test_a_killed_first_write_of_mixed_types_is_refused(spark, volume_dir):
+    register(spark)
+    _killed_first_write(volume_dir, tiles=((1, 0, 0, 1),))
+    with pytest.raises(Exception, match="mixed tile types"):
+        frame(spark, [(1, 1, 0, mvt_tile())]).write.format("xyz_gbx").mode(
+            "append"
+        ).save(volume_dir)
+
+
+def test_an_empty_write_leaves_no_marker(spark, volume_dir):
+    register(spark)
+    frame(spark, []).write.format("xyz_gbx").mode("append").save(volume_dir)
+    assert os.listdir(volume_dir) == []
+
+
 def test_refuses_mixed_tile_types(spark, volume_dir):
     register(spark)
     rows = [(0, 0, 0, png_tile()), (1, 0, 0, b"\xff\xd8\xff\xe0" + b"0" * 20)]

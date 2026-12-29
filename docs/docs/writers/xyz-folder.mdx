@@ -102,7 +102,7 @@ For a TMS client, write the folder with `scheme` set to `tms`:
 | `append` | Writes into a missing or empty folder, or into a folder this writer made. It refuses any other non-empty folder. |
 | `overwrite` | Clears a folder this writer made, then writes. It refuses any other non-empty folder. |
 
-Both modes refuse a folder that holds other files. So the writer never deletes files it did not make.
+Both modes refuse a non-empty folder with no marker. So the writer never deletes files it did not make.
 
 In a folder this writer made, `append` also works as follows:
 
@@ -112,23 +112,30 @@ In a folder this writer made, `append` also works as follows:
 
 ## The marker file
 
-The writer adds `.gbx-xyz.json` last, when every tile is written. It holds the writer name and version, the `scheme`, the tile type, the zoom range and the tile count. A folder without the marker is not a finished tree. The marker also tells the writer that the folder is its own.
+The writer marks the folder as its own with `.gbx-xyz.json`. It writes the marker twice:
+
+- **Before any tile**, with `"status": "writing"`. It holds the writer name and version and the `scheme`.
+- **After the last tile**, with `"status": "complete"`. It also holds the tile type, the zoom range and the tile count.
+
+A folder with a `writing` marker is a write that did not finish. A folder with no marker is not a finished tree, and the writer did not make it. Both modes accept a folder with either marker.
 
 ## Rerun, repair and overwrite
 
-**A rerun is safe.** Run the same write again and the writer skips every tile that is already there.
+**A rerun is safe for raster tiles.** Run the same write again and the writer skips every PNG, JPEG, WebP or AVIF tile that is already there. An existing MVT tile is written again, and the last write wins.
 
 <CodeFromTest code={xyzEx} language="python" functionName="rerun"
   source="docs/tests/python/writers/xyz_gbx_examples.py"
   testFile="docs/tests/python/writers/test_xyz_gbx_examples.py" />
 
-**Use `overwrite` after a stopped run.** A run that a cluster killed part-way can leave a half-written tile. A retry then stops with `already exists with different bytes`. Write the folder again with `overwrite`.
+**Run the write again after a killed run.** A run that a cluster killed part-way leaves the `writing` marker and some tiles. `append` accepts the folder, skips the tiles that are complete and writes the rest. It then replaces the marker with the `complete` one.
+
+**Use `overwrite` when a tile is half written.** A kill can cut a tile file short. A rerun with `append` then stops with `already exists with different bytes`. Write the folder again with `overwrite`. It clears the folder first, so it also repairs a folder you want to start over.
 
 <CodeFromTest code={xyzEx} language="python" functionName="overwrite"
   source="docs/tests/python/writers/xyz_gbx_examples.py"
   testFile="docs/tests/python/writers/test_xyz_gbx_examples.py" />
 
-**A failed `overwrite` leaves an empty folder.** The writer clears the old tree before it writes the new one. If the write then fails, nothing is left. Run the `overwrite` again.
+**A failed `overwrite` leaves an empty folder.** The writer clears the old tree before it writes the new one. If the job then fails, nothing is left. Run the `overwrite` again. If a cluster kills the job instead, the folder holds the `writing` marker and the tiles written so far. Run the `overwrite` again, or run `append` to keep them.
 
 **A failed write removes the files it made.** A task that fails removes its own files. A job that stops removes the files of the tasks that finished. Files from an earlier write stay.
 
@@ -154,7 +161,7 @@ A SQL warehouse cannot write files. Build the tile table on the warehouse, then 
 
 ## Refusals
 
-Each refusal raises an error with a `Fix:` sentence.
+Each refusal raises an error with a `Fix:` sentence. The one exception is a write with no mode: Spark refuses it with `UNSUPPORTED_DATA_SOURCE_SAVE_MODE`, and the table row says what to pass.
 
 | The writer refuses | Fix |
 |---|---|

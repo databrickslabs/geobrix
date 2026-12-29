@@ -19,7 +19,7 @@ spark.read.format("gtiff_gbx").load("/Volumes/main/geo/dem").createOrReplaceTemp
 table = "main.geo.terrain_tiles"
 """
 
-# One level of overviews as SQL, from the tiles of zoom 6: group the children by their parent
+# One level of overviews as SQL: group the tiles of zoom 6 by their parent. Change `WHERE z = 6` for each next level
 LEVEL_SQL = """INSERT INTO main.geo.imagery_tiles (tile_id, z, x, y, tile)
 SELECT gbx_tile_id(z - 1, shiftright(x, 1), shiftright(y, 1)), z - 1, shiftright(x, 1), shiftright(y, 1),
        gbx_rst_tileparent(collect_list(struct(x, y, tile AS bytes)))
@@ -28,7 +28,7 @@ WHERE z = 6
 GROUP BY z, shiftright(x, 1), shiftright(y, 1)
 """
 
-# The same level on a SQL warehouse: the Unity Catalog functions carry the catalog and schema
+# The same level on a SQL warehouse: the Unity Catalog functions carry the catalog and schema. Change `WHERE z = 6` for each next level
 WAREHOUSE_LEVEL_SQL = """INSERT INTO main.geo.imagery_tiles (tile_id, z, x, y, tile)
 SELECT main.geo.gbx_tile_id(z - 1, shiftright(x, 1), shiftright(y, 1)), z - 1, shiftright(x, 1), shiftright(y, 1),
        main.geo.gbx_rst_tileparent(collect_list(struct(x, y, tile AS bytes)))

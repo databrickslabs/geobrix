@@ -288,7 +288,8 @@ def gbx_tiles_to_folder(
             ``gzip``; MVT only) and ``catalog`` (``none``, ``tilejson`` or ``metadata``). A gzip MVT table writes its
             tiles gzipped once.
 
-    The marker file ``.gbx-xyz.json`` is written last, so a folder without it is not a finished tree. The folder is
+    The marker file ``.gbx-xyz.json`` is written before the first tile (``"status": "writing"``) and completed after the last
+    (``"status": "complete"``), so a folder that holds the first is a write that did not finish. The folder is
     written from the executors, so ``path`` must be a ``/Volumes`` path (or any path every node sees).
     """
     from databricks.labs.gbx.tiles import _folder

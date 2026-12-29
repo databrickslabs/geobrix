@@ -2,7 +2,9 @@
 
 Input is exactly ``z, x, y, bytes``, the ``pmtiles_gbx`` contract. Executors write one file per row; the driver writes
 the marker ``.gbx-xyz.json`` (and an optional catalog file) last, so a reader can tell a finished tree from a partial
-one. A failed task removes its own files; an aborted job removes the files of the tasks that finished.
+one. The marker is first written before any task runs, with ``"status": "writing"``: a first write that is killed leaves
+that marker, and both modes accept such a folder (``append`` skips tiles that are there, ``overwrite`` clears it). The
+commit replaces it with the final marker, ``"status": "complete"``. A failed task removes its own files; an aborted job removes the files of the tasks that finished.
 
 Options: ``scheme`` (``xyz``, the default, or ``tms``: the y of the file name is flipped), ``tileCompression``
 (``none``, the default, or ``gzip``; MVT only, and a payload that is gzip already is written as it is) and ``catalog``
@@ -61,6 +63,34 @@ def _tile_type(data: bytes) -> str:
         except zlib.error:
             head = b""
     return sniff_tile_type(head).name.lower()
+
+
+_EXT_KIND = {ext: kind for kind, ext in EXT.items()}
+
+
+def _scan(root: str):
+    """``(tiles, minzoom, maxzoom, kinds)`` of the ``{z}/{x}/{y}.{ext}`` files under ``root``, read from the folder."""
+    tiles, zooms, kinds = 0, [], set()
+    for z in os.listdir(root):
+        zdir = os.path.join(root, z)
+        if not (z.isdigit() and os.path.isdir(zdir)):
+            continue
+        for x in os.listdir(zdir):
+            xdir = os.path.join(zdir, x)
+            if not (x.isdigit() and os.path.isdir(xdir)):
+                continue
+            for name in os.listdir(xdir):
+                stem, _, ext = name.rpartition(".")
+                if stem.isdigit() and ext in _EXT_KIND:
+                    tiles += 1
+                    zooms.append(int(z))
+                    kinds.add(_EXT_KIND[ext])
+    return (
+        tiles,
+        (min(zooms) if zooms else None),
+        (max(zooms) if zooms else None),
+        kinds,
+    )
 
 
 @dataclass
@@ -122,6 +152,7 @@ class XyzGbxWriter(DataSourceWriter):
                 "write to an empty or new folder",
             )
         self.previous = None
+        self.leftover = False  # a provisional marker from a write that did not finish
         if self.append and os.path.isfile(marker):
             try:
                 with open(marker) as fh:
@@ -132,6 +163,7 @@ class XyzGbxWriter(DataSourceWriter):
                     f"{marker} cannot be read ({type(exc).__name__})",
                     f"delete {marker}, or the folder",
                 ) from exc
+            self.leftover = self.previous.get("status", "complete") == "writing"
             if previous_scheme != self.scheme:
                 raise _refuse(
                     f"{self.root} holds a {previous_scheme} tree and scheme={self.scheme} was given",
@@ -140,6 +172,21 @@ class XyzGbxWriter(DataSourceWriter):
         if overwrite and populated:
             shutil.rmtree(self.root)
         os.makedirs(self.root, exist_ok=True)
+        if not os.path.isfile(marker):
+            # Before any task writes: a write that is killed from here on leaves a folder both modes accept.
+            self._write_marker({"status": "writing"})
+
+    def _write_marker(self, fields: Dict) -> None:
+        from databricks.labs.gbx import __version__
+
+        doc = {
+            "writer": "xyz_gbx",
+            "version": __version__,
+            "scheme": self.scheme,
+            **fields,
+        }
+        with open(os.path.join(self.root, MARKER), "w") as fh:
+            json.dump(doc, fh)
 
     def _file(self, z: int, x: int, y: int, ext: str) -> str:
         row = (2**z - 1 - y) if self.scheme == "tms" else y
@@ -224,36 +271,40 @@ class XyzGbxWriter(DataSourceWriter):
 
     def commit(self, messages: List[Optional[WriterCommitMessage]]) -> None:
         msgs = [m for m in messages if isinstance(m, XyzCommitMessage) and m.paths]
-        kinds = {m.tile_type for m in msgs} | (
-            {self.previous["tile_type"]} if self.previous else set()
-        )
+        kinds = {m.tile_type for m in msgs}
+        if self.leftover:
+            # A killed first write left a provisional marker: its counts were never written, so read the folder.
+            tiles, minzoom, maxzoom, found = _scan(self.root)
+            kinds |= found
+        elif self.previous:
+            kinds.add(self.previous["tile_type"])
+        kinds.discard(None)
         if len(kinds) > 1:
             self.abort(messages)
             raise _refuse(
                 f"mixed tile types {sorted(kinds)}", "write one tile type per folder"
             )
-        if not msgs:
+        if not kinds:
+            self._drop_provisional_marker()
             return
-        zooms = [m.minzoom for m in msgs] + [m.maxzoom for m in msgs]
-        tiles = len({p for m in msgs for p in m.paths})  # distinct files, not rows
-        if self.previous:
-            zooms += [self.previous["minzoom"], self.previous["maxzoom"]]
-            tiles += int(self.previous["tiles"])
-        from databricks.labs.gbx import __version__
-
+        if self.leftover:
+            zooms = [minzoom, maxzoom]
+        else:
+            zooms = [m.minzoom for m in msgs] + [m.maxzoom for m in msgs]
+            tiles = len({p for m in msgs for p in m.paths})  # distinct files, not rows
+            if self.previous:
+                zooms += [self.previous["minzoom"], self.previous["maxzoom"]]
+                tiles += int(self.previous["tiles"])
         marker = {
-            "writer": "xyz_gbx",
-            "version": __version__,
-            "scheme": self.scheme,
             "tile_type": kinds.pop(),
             "minzoom": min(zooms),
             "maxzoom": max(zooms),
             "tiles": tiles,
+            "status": "complete",
         }
         if self.catalog != "none":
-            self._write_catalog(marker)
-        with open(os.path.join(self.root, MARKER), "w") as fh:
-            json.dump(marker, fh)
+            self._write_catalog({"scheme": self.scheme, **marker})
+        self._write_marker(marker)
 
     def _write_catalog(self, marker: Dict) -> None:
         # TileJSONCatalog describes PMTiles shards (a shards array), not a {z}/{x}/{y} template, so the document is
@@ -276,6 +327,18 @@ class XyzGbxWriter(DataSourceWriter):
                     if os.path.exists(p):
                         os.remove(p)
         self._prune_empty_dirs()
+        self._drop_provisional_marker()
+
+    def _drop_provisional_marker(self) -> None:
+        """Remove the provisional marker when it is all the folder holds, as the folder was before the write."""
+        marker = os.path.join(self.root, MARKER)
+        try:
+            with open(marker) as fh:
+                status = json.load(fh).get("status", "complete")
+        except (OSError, ValueError, AttributeError):
+            return
+        if status == "writing" and os.listdir(self.root) == [MARKER]:
+            os.remove(marker)
 
     def _prune_empty_dirs(self) -> None:
         for dirpath, _, _ in sorted(os.walk(self.root), key=lambda t: -len(t[0])):

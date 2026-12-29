@@ -193,7 +193,7 @@ For a table, the call merges one level at a time and returns the table name. It 
 
 For a frame, the call returns the frame's rows at `from_z` and above plus the new levels. It writes nothing, and Spark builds the levels when you use the result. Use it for small pyramids.
 
-The tiles must be PNG, JPEG or WebP, and square. A table of vector tiles is refused with a `Fix:`. If a first build is refused, rerun it with `replace=True` after you fix the setting. See [Overviews from children](../writers/tile-tables#overviews).
+The tiles must be PNG, JPEG or WebP, and square. A table of vector tiles is refused with a `Fix:`. A bad setting is refused with a `Fix:` before anything is written, so the corrected call needs no `replace=True`. See [Overviews from children](../writers/tile-tables#overviews).
 
 <CodeFromTest code={overviewEx} language="python" functionName="build_overviews" outputConstant="build_overviews_output"
   source="docs/tests/python/writers/tile_overviews_examples.py"
@@ -237,7 +237,7 @@ gbx_tiles_to_folder(spark, table, path, *, time=None, tileset=None, **options) -
 | `mode` | `"append"` | `append` or `overwrite`. Both refuse a folder that holds other files |
 | `**options` | | [`xyz_gbx`](../writers/xyz-folder) options: `scheme` (`xyz` or `tms`), `tileCompression` (`none` or `gzip`, MVT only) and `catalog` (`none`, `tilejson` or `metadata`) |
 
-Writes one slice of a tile table as a `{z}/{x}/{y}.{ext}` folder and returns the path. Any static file host or XYZ client can use the folder. The marker file `.gbx-xyz.json` is written last. A rerun skips the tiles that are already there. A table of gzipped MVT tiles writes each tile gzipped once.
+Writes one slice of a tile table as a `{z}/{x}/{y}.{ext}` folder and returns the path. Any static file host or XYZ client can use the folder. The marker file `.gbx-xyz.json` is completed after the last tile. A rerun skips the raster tiles that are already there. A table of gzipped MVT tiles writes each tile gzipped once.
 
 <CodeFromTest code={xyzEx} language="python" functionName="table_to_folder"
   source="docs/tests/python/writers/xyz_gbx_examples.py"

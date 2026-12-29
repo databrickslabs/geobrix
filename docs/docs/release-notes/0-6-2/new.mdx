@@ -13,7 +13,8 @@ GeoBrix 0.6.2 builds the coarser zoom levels of a tile pyramid from the finest o
 - **[`gbx_tiles_build_overviews`](../../api/tiles-functions.mdx#gbx_tiles_build_overviews) builds the coarser zoom levels of a raster tile table from its finest zoom.**
   - Render the finest zoom only, write it, then build the levels below it. The source raster is read once.
   - Each parent comes from its four child tiles. `resampling` is `average`, `nearest` or `mode`.
-  - A table keeps its build settings. A second call continues from the coarsest level built, and `replace=True` builds the levels again.
+  - A table keeps its build settings. A second call continues from the coarsest level built, and `replace=True` builds the levels again with other settings.
+  - A bad setting is refused with a `Fix:` before anything is written.
   - A DataFrame in place of a table returns the new levels without writing them, ready for `pmtiles_gbx` or `xyz_gbx`.
   - [Terrain tiles](../../writers/terrain-tiles.mdx#overviews) average heights, not colour bytes.
   - See [Overviews from children](../../writers/tile-tables.mdx#overviews).
@@ -26,6 +27,6 @@ GeoBrix 0.6.2 builds the coarser zoom levels of a tile pyramid from the finest o
 - **[`xyz_gbx`](../../writers/xyz-folder.mdx) writes a tile pyramid as `{z}/{x}/{y}.{ext}` files on a Volume.**
   - Any static file host or XYZ client can serve the folder.
   - `scheme` writes `xyz` or `tms` rows. `tileCompression` gzips MVT tiles. `catalog` adds a `tilejson.json` or `metadata.json`.
-  - A marker file, `.gbx-xyz.json`, is written last. `append` works in a new, empty or GeoBrix folder, and `overwrite` clears only a GeoBrix folder.
-  - A rerun skips the tiles that are already there. [Rerun, repair and overwrite](../../writers/xyz-folder.mdx#rerun-repair-and-overwrite) covers a stopped run and a failed `overwrite`.
+  - A marker file, `.gbx-xyz.json`, marks the folder before the first tile and is completed after the last. `append` works in a new, empty or GeoBrix folder, and `overwrite` clears only a GeoBrix folder.
+  - A rerun skips the raster tiles that are already there. [Rerun, repair and overwrite](../../writers/xyz-folder.mdx#rerun-repair-and-overwrite) covers a stopped run and a failed `overwrite`.
 - **[`gbx_tiles_to_folder`](../../api/tiles-functions.mdx#gbx_tiles_to_folder) writes one slice of a tile table as a folder.** See [Export to an XYZ folder](../../writers/tile-tables.mdx#to-folder).

@@ -308,3 +308,42 @@ def test_terrain_faithful_to_rendering_from_source():
     mean_abs = np.abs(built - direct).mean()
     # measured 0.0252 m (mean absolute) on a 0.5 m/px ramp with a 3 m ripple; the bound is about twice that
     assert mean_abs <= 0.05, mean_abs
+
+
+@pytest.mark.parametrize(
+    "kwargs, message",
+    [
+        ({"resampling": "cubic"}, "unknown resampling"),
+        ({"resampling": "mode", "encoding": "terrarium"}, "mode resampling"),
+        ({"nodata_height": -5.0}, "nodata_height applies to terrain"),
+        ({"encoding": "terrarium", "background": "#000000"}, "leave background unset"),
+        ({"background": "#12345g"}, "not a #rrggbb colour"),
+        ({"encoding": "height-map"}, "unknown terrain encoding"),
+    ],
+)
+def test_check_settings_is_the_check_build_parent_runs(kwargs, message):
+    """One check: a bad setting is refused by it, and by build_parent even when the group has no child."""
+    from databricks.labs.gbx.pyrx.core.tileparent import check_settings
+
+    args = {
+        "resampling": None,
+        "encoding": None,
+        "nodata_height": 0.0,
+        "background": None,
+        **kwargs,
+    }
+    with pytest.raises(ValueError, match=message) as one:
+        check_settings(**args)
+    with pytest.raises(ValueError, match=message) as two:
+        build_parent([], **kwargs)
+    assert "Fix:" in str(one.value) and "Fix:" in str(two.value)
+
+
+def test_check_settings_returns_what_build_parent_uses():
+    from databricks.labs.gbx.pyrx.core.tileparent import check_settings
+
+    assert check_settings("NEAREST", None, None, "#FF0000") == (
+        "nearest",
+        (255, 0, 0),
+        0.0,
+    )

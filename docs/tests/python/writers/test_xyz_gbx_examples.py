@@ -193,3 +193,46 @@ def test_table_to_folder(spark, rasters, table, tmp_path):
     # the files hold the table's bytes
     row = spark.table(table).where("z = 6 AND x = 32 AND y = 22").first()
     assert open(os.path.join(folder, "6", "32", "22.png"), "rb").read() == bytes(row.tile)
+
+
+def test_a_rerun_finishes_a_killed_first_write(spark, rasters, tmp_path):
+    """The page: a kill leaves the writing marker and some tiles; append accepts it and completes the marker."""
+    folder = tmp_path / "killed"
+    tiles = ex.tile_frame(spark)
+    ex.write_folder(spark, tiles, str(folder))
+    done = tiles.count()
+    # make it look as a first write killed after some tiles: the writing marker, and only a few of the files
+    kept = sorted(f for f in files(str(folder)) if f.endswith(".png"))[:3]
+    for f in files(str(folder)):
+        if f not in kept:
+            os.remove(folder / f)
+    for d, _, _ in os.walk(folder, topdown=False):
+        if d != str(folder) and not os.listdir(d):
+            os.rmdir(d)
+    json.dump(
+        {"writer": "xyz_gbx", "version": "0", "scheme": "xyz", "status": "writing"},
+        open(folder / ".gbx-xyz.json", "w"),
+    )
+    ex.rerun(spark, tiles, str(folder))
+    m = marker(str(folder))
+    assert (m["status"], m["tiles"]) == ("complete", done) and len(files(str(folder))) == done + 1
+
+
+def test_the_marker_is_complete_after_a_write(spark, rasters, tmp_path):
+    folder = str(tmp_path / "status")
+    ex.write_folder(spark, ex.tile_frame(spark), folder)
+    assert marker(folder)["status"] == "complete"
+
+
+def test_a_rerun_writes_an_existing_mvt_tile_again(spark, tmp_path):
+    """The page: only raster tiles are skipped; an existing MVT tile is written again and the last write wins."""
+    from databricks.labs.gbx import register
+
+    register(spark)
+    folder = str(tmp_path / "mvt_again")
+    first = bytes([0x1A, 0x03, 0x0A, 0x01, ord("a")])
+    second = bytes([0x1A, 0x03, 0x0A, 0x01, ord("b")])
+    for payload in (first, second):
+        df = spark.createDataFrame([(1, 0, 0, bytearray(payload))], "z int, x int, y int, bytes binary")
+        ex.rerun(spark, df, folder)
+    assert open(os.path.join(folder, "1", "0", "0.pbf"), "rb").read() == second

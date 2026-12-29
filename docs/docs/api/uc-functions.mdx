@@ -550,7 +550,7 @@ The two procedures take any number of tiles for each key. They work in levels, s
 
 ### Build one zoom level of a tile table
 
-`gbx_rst_tileparent` builds a parent web tile from an array of up to four child tiles. Group the tiles of a zoom by their parent, then insert the result as the next coarser zoom. Run one statement for each level, finest first.
+`gbx_rst_tileparent` builds a parent web tile from an array of up to four child tiles. Group the tiles of a zoom by their parent, then insert the result as the next coarser zoom. Run the statement once for each level, from the finest down, and change `WHERE z = 6` to the zoom you are reading.
 
 <CodeFromTest code={overviewEx} language="sql" functionName="WAREHOUSE_LEVEL_SQL" source="docs/tests/python/writers/tile_overviews_examples.py" testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
 

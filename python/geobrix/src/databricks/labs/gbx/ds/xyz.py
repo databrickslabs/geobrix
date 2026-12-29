@@ -42,7 +42,7 @@ MARKER = ".gbx-xyz.json"
 CATALOG = {"tilejson": "tilejson.json", "metadata": "metadata.json"}
 # Clock skew between the driver, the executors and the Volume: a skipped file newer than the job start minus this
 # margin may have been written by an earlier attempt of this job.
-_CLOCK_SKEW_MARGIN_S = 120
+_CLOCK_SKEW_MARGIN_S = 300
 EXT = {"png": "png", "jpeg": "jpg", "webp": "webp", "mvt": "pbf", "avif": "avif"}
 
 

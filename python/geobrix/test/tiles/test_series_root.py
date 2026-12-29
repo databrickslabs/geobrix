@@ -1,0 +1,295 @@
+"""tiles/_series.py: the series root is derived from complete steps; retain, STAC, concurrency (no Spark)."""
+
+import datetime as dt
+import json
+import os
+
+import pytest
+from pmtiles.tile import Compression, TileType, zxy_to_tileid
+
+from databricks.labs.gbx.ds.tiles._header import build_header_info
+from databricks.labs.gbx.ds.tiles.backend import PMTilesBackend
+from databricks.labs.gbx.ds.tiles.grid import SlippyGrid
+from databricks.labs.gbx.tiles import _series as S
+from databricks.labs.gbx.tiles import _time as T
+from databricks.labs.gbx.tiles.errors import TileTableError
+
+UTC = dt.timezone.utc
+PNG = b"\x89PNG\r\n\x1a\n" + bytes(16)
+H = [dt.datetime(2026, 6, 1, tzinfo=UTC) + dt.timedelta(hours=h) for h in range(10)]
+BASE = {"name": "pressure", "attribution": "ERA5"}
+
+
+def settings(**kw):
+    return S.Settings(layout="pmtiles", kind="utc", unit="hour", **kw)
+
+
+def archive(root, value, s, tiles=((0, 0, 0),)):
+    tok = S.step_token(value, s)
+    meta = {"gbx:time": {"value": T.iso(value), "token": tok, "period": "PT1H"}}
+    info = build_header_info(
+        list(tiles), SlippyGrid(), TileType.PNG, Compression.NONE, meta
+    )
+    path = S.step_path(str(root), s, tok)
+    PMTilesBackend().assemble(
+        lambda: iter(sorted((zxy_to_tileid(*t), PNG) for t in tiles)), info, path
+    )
+    return tok, S.pmtiles_step(path)
+
+
+def folder(root, value, s):
+    tok = S.step_token(value, s)
+    d = os.path.join(root, tok)
+    os.makedirs(os.path.join(d, "0", "0"))
+    open(os.path.join(d, "0", "0", "0.png"), "wb").write(PNG)
+    marker = {"writer": "xyz_gbx", "scheme": "xyz", "status": "complete", "tile_type": "png", "minzoom": 0,
+              "maxzoom": 0, "tiles": 1, "bounds": [-180, -85.05, 180, 85.05],
+              "gbx:time": {"value": T.iso(value), "token": tok, "period": "PT1H"}}  # fmt: skip
+    json.dump(marker, open(os.path.join(d, ".gbx-xyz.json"), "w"))
+    return tok, S.folder_step(d)
+
+
+def publish(root, s, touched, **kw):
+    return S.publish(str(root), s, base=BASE, touched=touched, **kw)
+
+
+def test_root_lists_complete_steps_only(tmp_path):
+    s = settings()
+    touched = dict(archive(tmp_path, v, s) for v in H[:3])
+    short = S.step_path(str(tmp_path), s, S.step_token(H[3], s))
+    archive(tmp_path, H[3], s)
+    with open(short, "r+b") as f:  # a killed write: the archive is cut short
+        f.truncate(os.path.getsize(short) - 4)
+    open(S.partial_path(str(tmp_path), S.step_token(H[4], s)), "wb").write(b"partial")
+    doc, dropped = publish(tmp_path, s, touched)
+    assert (
+        doc["time"]["tokens"] == ["20260601T00Z", "20260601T01Z", "20260601T02Z"]
+        and dropped == []
+    )
+    assert json.load(open(tmp_path / "series.json")) == doc
+
+
+def test_root_document(tmp_path):
+    s = settings()
+    touched = dict(archive(tmp_path, v, s, tiles=((0, 0, 0), (1, 1, 0))) for v in H[:3])
+    doc, _ = publish(tmp_path, s, touched)
+    assert (
+        doc["tilejson"] == "3.0.0"
+        and doc["pmtiles"] == "{time}.pmtiles"
+        and "tiles" not in doc
+    )
+    assert (doc["name"], doc["minzoom"], doc["maxzoom"]) == ("pressure", 0, 1)
+    assert doc["time"] == {
+        "values": [T.iso(v) for v in H[:3]],
+        "tokens": ["20260601T00Z", "20260601T01Z", "20260601T02Z"],
+        "default": "20260601T02Z",
+        "period": "PT1H",
+        "unit": "hour",
+        "zone": "UTC",
+    }
+    assert len(doc["bounds"]) == 4
+
+
+def test_folder_root_has_a_time_template(tmp_path):
+    s = S.Settings(layout="folder", kind="utc", unit="hour", ext="png", period="PT1H")
+    touched = dict(folder(str(tmp_path), v, s) for v in H[:2])
+    doc, _ = publish(tmp_path, s, touched)
+    assert doc["tiles"] == ["{time}/{z}/{x}/{y}.png"] and doc["scheme"] == "xyz"
+    assert (
+        json.load(open(tmp_path / "tilejson.json"))["time"]["default"] == "20260601T01Z"
+    )
+
+
+def test_publish_refuses_other_zone(tmp_path):
+    s = settings()
+    publish(tmp_path, s, dict([archive(tmp_path, H[0], s)]))
+    before = (tmp_path / "series.json").read_text()
+    with pytest.raises(TileTableError, match="zone.*Fix:"):
+        S.settings_for(str(tmp_path), "pmtiles", [dt.datetime(2026, 6, 1, 3)])
+    assert (tmp_path / "series.json").read_text() == before
+
+
+def test_settings_mismatch_refused(tmp_path):
+    s = settings(time_format="%Y%m%d%H")
+    publish(tmp_path, s, dict([archive(tmp_path, H[0], s)]))
+    with pytest.raises(TileTableError, match="timeFormat.*Fix:"):
+        S.settings_for(str(tmp_path), "pmtiles", [H[1]], time_format="%Y%m%dT%H")
+    with pytest.raises(TileTableError, match="layout.*Fix:"):
+        S.settings_for(str(tmp_path), "folder", [H[1]], time_format="%Y%m%d%H")
+
+
+def test_a_new_root_from_one_value_needs_a_period(tmp_path):
+    with pytest.raises(TileTableError, match="period.*Fix:.*pass period"):
+        S.settings_for(str(tmp_path / "new"), "pmtiles", [H[0]])
+    s = S.settings_for(str(tmp_path / "new"), "pmtiles", [H[0]], period="PT1H")
+    assert (s.unit, s.period) == ("hour", "PT1H")
+
+
+def test_read_marker(tmp_path):
+    assert S.read_marker(str(tmp_path)) is None
+    (tmp_path / S.MARKER).write_text("{not json")
+    with pytest.raises(TileTableError, match="marker.*Fix:"):
+        S.read_marker(str(tmp_path))
+    s = settings()
+    (tmp_path / S.MARKER).unlink()
+    publish(tmp_path, s, dict([archive(tmp_path, H[0], s)]))
+    assert S.read_marker(str(tmp_path))["unit"] == "hour"
+
+
+def test_settings_for_a_new_root_takes_the_unit_once(tmp_path):
+    s = S.settings_for(str(tmp_path / "new"), "pmtiles", H[:3])
+    assert (s.unit, s.kind, s.zone, s.period) == ("hour", "utc", "UTC", None)
+    with pytest.raises(TileTableError, match=r"date_trunc\('HOUR'"):
+        S.step_token(H[0] + dt.timedelta(minutes=30), s)
+
+
+def test_retain_drops_oldest_and_deletes_after_the_root(tmp_path):
+    s = settings()
+    touched = dict(archive(tmp_path, v, s) for v in H[:5])
+    doc, dropped = publish(tmp_path, s, touched, retain=2)
+    assert doc["time"]["tokens"] == ["20260601T03Z", "20260601T04Z"]
+    assert dropped == ["20260601T00Z", "20260601T01Z", "20260601T02Z"]
+    assert sorted(p.name for p in tmp_path.glob("*.pmtiles")) == [
+        "20260601T03Z.pmtiles",
+        "20260601T04Z.pmtiles",
+    ]
+
+
+def test_killed_retain_never_resurrects(tmp_path, monkeypatch):
+    s = settings()
+    touched = dict(archive(tmp_path, v, s) for v in H[:5])
+
+    def killed(*a, **k):
+        raise KeyboardInterrupt("killed after the root was written")
+
+    monkeypatch.setattr(S, "_delete_steps", killed)
+    with pytest.raises(KeyboardInterrupt):
+        publish(tmp_path, s, touched, retain=2)
+    assert json.load(open(tmp_path / "series.json"))["time"]["tokens"] == [
+        "20260601T03Z",
+        "20260601T04Z",
+    ]
+    monkeypatch.undo()
+    doc, dropped = publish(
+        tmp_path, s, dict([archive(tmp_path, H[5], s)])
+    )  # no retain given: the recorded one holds
+    assert doc["time"]["tokens"] == ["20260601T04Z", "20260601T05Z"]
+    assert (
+        "20260601T00Z" in dropped and not (tmp_path / "20260601T00Z.pmtiles").exists()
+    )
+
+
+def test_retain_all_clears_the_window(tmp_path):
+    s = settings()
+    publish(tmp_path, s, dict(archive(tmp_path, v, s) for v in H[:3]), retain=1)
+    doc, _ = publish(
+        tmp_path, s, dict(archive(tmp_path, v, s) for v in H[3:5]), retain="all"
+    )
+    assert doc["time"]["tokens"] == [
+        "20260601T02Z",
+        "20260601T03Z",
+        "20260601T04Z",
+    ]  # 0 and 1 went under the old window
+    assert json.load(open(tmp_path / S.MARKER))["retain"] is None
+
+
+def test_rebuild_opens_only_new_steps(tmp_path, monkeypatch):
+    s = settings()
+    many = [
+        dt.datetime(2026, 1, 1, tzinfo=UTC) + dt.timedelta(hours=h) for h in range(60)
+    ]
+    publish(tmp_path, s, dict(archive(tmp_path, v, s) for v in many))
+    new = dt.datetime(2026, 1, 3, 12, tzinfo=UTC)
+    touched = dict([archive(tmp_path, new, s)])
+    opened = []
+    real = S.pmtiles_step
+    monkeypatch.setattr(S, "pmtiles_step", lambda p: opened.append(p) or real(p))
+    doc, _ = publish(tmp_path, s, touched)
+    assert (
+        len(doc["time"]["tokens"]) == 61 and opened == []
+    )  # the new step came in through `touched`
+
+
+def test_concurrent_publish_loses_no_step(tmp_path, monkeypatch):
+    s = settings()
+    publish(tmp_path, s, dict([archive(tmp_path, H[0], s)]))
+    a = dict([archive(tmp_path, H[1], s)])
+    real = S.write_json
+    state = {"armed": True}
+
+    def interleaved(path, doc):
+        # B completes its step and publishes in full between A's listing and A's root write
+        if state["armed"] and path.endswith("series.json"):
+            state["armed"] = False
+            S.publish(
+                str(tmp_path), s, base=BASE, touched=dict([archive(tmp_path, H[2], s)])
+            )
+        real(path, doc)
+
+    monkeypatch.setattr(S, "write_json", interleaved)
+    publish(tmp_path, s, a)
+    assert json.load(open(tmp_path / "series.json"))["time"]["tokens"] == [
+        "20260601T00Z", "20260601T01Z", "20260601T02Z",
+    ]  # fmt: skip
+
+
+def test_root_written_in_place_when_replace_fails(tmp_path, monkeypatch):
+    s = settings()
+
+    def no_rename(*a, **k):
+        raise OSError("rename is not supported")
+
+    touched = dict(
+        [archive(tmp_path, H[0], s)]
+    )  # before the patch: the archive itself is written normally
+    monkeypatch.setattr(S.os, "replace", no_rename)
+    doc, _ = publish(tmp_path, s, touched)
+    assert json.load(open(tmp_path / "series.json")) == doc
+    assert not [p for p in os.listdir(tmp_path) if ".tmp-" in p]
+
+
+def test_stac_collection_and_items(tmp_path):
+    s = settings()
+    doc, _ = publish(
+        tmp_path, s, dict(archive(tmp_path, v, s) for v in H[:3]), catalog="stac"
+    )
+    col = json.load(open(tmp_path / "collection.json"))
+    items = json.load(open(tmp_path / "items.json"))
+    assert col["type"] == "Collection" and col["stac_version"] == "1.0.0"
+    assert col["extent"]["temporal"]["interval"] == [
+        ["2026-06-01T00:00:00Z", "2026-06-01T02:00:00Z"]
+    ]
+    assert items["type"] == "FeatureCollection" and len(items["features"]) == 3
+    first = items["features"][0]
+    assert (
+        first["properties"]["datetime"] == "2026-06-01T00:00:00Z"
+        and first["id"] == "20260601T00Z"
+    )
+    assert first["assets"]["tiles"]["href"] == "20260601T00Z.pmtiles"
+
+
+def test_stac_refused_for_a_local_series(tmp_path):
+    s = S.Settings(layout="pmtiles", kind="local", unit="hour")
+    v = dt.datetime(2026, 6, 1, 0)
+    tok = S.step_token(v, s)
+    meta = {"gbx:time": {"value": T.iso(v), "token": tok, "period": None}}
+    info = build_header_info(
+        [(0, 0, 0)], SlippyGrid(), TileType.PNG, Compression.NONE, meta
+    )
+    PMTilesBackend().assemble(
+        lambda: iter([(0, PNG)]), info, S.step_path(str(tmp_path), s, tok)
+    )
+    with pytest.raises(TileTableError, match="STAC.*Fix:"):
+        publish(
+            tmp_path,
+            s,
+            {tok: S.pmtiles_step(S.step_path(str(tmp_path), s, tok))},
+            catalog="stac",
+        )
+
+
+def test_clear_root_refuses_a_foreign_folder(tmp_path):
+    (tmp_path / "mine.txt").write_text("not a series")
+    with pytest.raises(TileTableError, match="Fix:"):
+        S.clear_root(str(tmp_path))
+    assert (tmp_path / "mine.txt").exists()

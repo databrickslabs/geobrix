@@ -1,0 +1,449 @@
+"""The layout of a tile series on disk: complete steps, the root document, retain, STAC (pure file system).
+
+PMTiles: ``root/{token}.pmtiles`` + ``root/series.json``. Folder: ``root/{token}/{z}/{x}/{y}.{ext}`` (each step a C
+folder with its ``.gbx-xyz.json`` marker) + ``root/tilejson.json``. ``root/.gbx-series.json`` marks a root the writers
+made and holds its settings, its rolling window and a cache of each step's extent.
+
+The root is derived, never accumulated: a rebuild lists the complete steps. A writer marks its own steps complete, lists,
+writes the root, lists again, and rewrites until two listings agree, so a step that completed before another writer's
+last listing is in that writer's root. A step the previous root names is trusted while its file still exists (one
+directory listing); only new or touched steps are opened.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import uuid
+from dataclasses import asdict, dataclass
+from typing import Any, Dict, List, Optional, Tuple
+
+from databricks.labs.gbx.tiles import _time as T
+from databricks.labs.gbx.tiles._contract import _refuse
+
+MARKER = ".gbx-series.json"
+ROOT = {"pmtiles": "series.json", "folder": "tilejson.json"}
+PARTIAL = ".partial"
+_STEP_MARKER = ".gbx-xyz.json"
+_OWN_FILES = set(ROOT.values()) | {MARKER, "collection.json", "items.json"}
+
+
+@dataclass
+class Settings:
+    layout: str
+    kind: str
+    unit: str
+    period: Optional[str] = None
+    time_format: Optional[str] = None
+    scheme: str = "xyz"
+    ext: Optional[str] = None
+
+    @property
+    def zone(self) -> str:
+        return T.zone_of(self.kind)
+
+
+def write_json(path: str, doc: Any) -> None:
+    """Write ``doc`` whole: a temporary name moved over ``path``, or ``path`` in place where the file system has no rename."""
+    text = json.dumps(doc, separators=(",", ":"))
+    tmp = f"{path}.tmp-{uuid.uuid4().hex}"
+    try:
+        with open(tmp, "w") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    except OSError:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        with open(path, "w") as fh:
+            fh.write(text)
+
+
+def _read_json(path: str) -> Optional[dict]:
+    try:
+        with open(path) as fh:
+            doc = json.load(fh)
+        return doc if isinstance(doc, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def read_marker(root: str) -> Optional[dict]:
+    """The settings marker of a series root, or None for a root without one; a corrupt marker is refused."""
+    path = os.path.join(root, MARKER)
+    if not os.path.exists(path):
+        return None
+    doc = _read_json(path)
+    if doc is None:
+        raise _refuse(
+            f"{path} is not a readable series marker",
+            "remove the marker and write again to a new root, or restore it from a copy",
+        )
+    return doc
+
+
+def settings_for(
+    root: str,
+    layout: str,
+    values: List[Any],
+    *,
+    period=None,
+    time_format=None,
+    scheme="xyz",
+    ext=None,
+) -> Settings:
+    """The settings of a write into ``root``: the marker's when the root is a series (a mismatch is refused), else new ones
+    from this write's values (the unit is fixed here, once)."""
+    kind = T.kinds(values)
+    marker = read_marker(root)
+    if marker is None:
+        if period is not None:
+            unit = T.parse_period(period).unit
+            T.check_on_period(values, period)
+        else:
+            if len(set(T.micros(v) for v in values)) < 2:
+                raise _refuse(
+                    f"the new series at {root} has fewer than two time values and no period, so its step unit cannot be known",
+                    "pass period (for example period='PT1H')",
+                )
+            p = T.infer_period(values)
+            unit = p.unit if p is not None else T.time_block(values)["unit"]
+        return Settings(layout, kind, unit, period, time_format, scheme, ext)
+    s = Settings(
+        **{
+            k: marker[k]
+            for k in (
+                "layout",
+                "kind",
+                "unit",
+                "period",
+                "time_format",
+                "scheme",
+                "ext",
+            )
+        }
+    )
+    checks = (
+        (
+            "layout",
+            layout,
+            s.layout,
+            "write a PMTiles series and a folder series to different roots",
+        ),
+        (
+            "zone",
+            T.zone_of(kind),
+            s.zone,
+            "cast the time column to the series' type (TIMESTAMP is UTC, TIMESTAMP_NTZ local)",
+        ),
+        (
+            "timeFormat",
+            time_format,
+            s.time_format,
+            f"pass timeFormat={s.time_format!r}, or write to a new root",
+        ),
+        (
+            "scheme",
+            scheme,
+            s.scheme,
+            f"pass scheme={s.scheme!r}, or write to a new root",
+        ),
+    )
+    for name, mine, theirs, fix in checks:
+        if mine != theirs:
+            raise _refuse(
+                f"the series at {root} has {name} {theirs!r} and this write has {mine!r}",
+                fix,
+            )
+    if (
+        period is not None
+        and s.period is not None
+        and T.parse_period(period) != T.parse_period(s.period)
+    ):
+        raise _refuse(
+            f"the series at {root} has period {s.period} and this write declares {period}",
+            f"pass period={s.period!r}",
+        )
+    if ext is not None and s.ext is not None and ext != s.ext:
+        raise _refuse(
+            f"the series at {root} holds .{s.ext} tiles and this write has .{ext}",
+            "write one tile type per series",
+        )
+    return s
+
+
+def step_token(value: Any, s: Settings) -> str:
+    """The token of ``value`` in the series: refuses a value finer than the series unit (it would share a token)."""
+    if s.time_format is None and not T.on_period(value, s.unit):
+        raise _refuse(
+            f"{T.iso(value)} is finer than the series' {s.unit} steps",
+            f"date_trunc('{s.unit.upper()}', <time column>), or write a series of finer steps to a new root",
+        )
+    return T.token(value, None, s.time_format, unit=s.unit)
+
+
+def step_path(root: str, s: Settings, token: str) -> str:
+    return os.path.join(root, f"{token}.pmtiles" if s.layout == "pmtiles" else token)
+
+
+def partial_path(root: str, token: str) -> str:
+    return os.path.join(root, f".{token}.pmtiles{PARTIAL}")
+
+
+def pmtiles_step(path: str) -> Optional[Dict[str, Any]]:
+    """A complete PMTiles step: the header parses and the file ends where its last section ends; else None."""
+    from pmtiles.reader import MmapSource, Reader
+
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            reader = Reader(MmapSource(fh))
+            h = reader.header()
+            ends = max(
+                h["root_offset"] + h["root_length"],
+                h["metadata_offset"] + h["metadata_length"],
+                h["leaf_directory_offset"] + h["leaf_directory_length"],
+                h["tile_data_offset"] + h["tile_data_length"],
+            )
+            if size != ends:
+                return None
+            meta = reader.metadata()
+    except Exception:  # noqa: BLE001 - a short or foreign file is not a complete step
+        return None
+    t = meta.get("gbx:time") if isinstance(meta, dict) else None
+    if not isinstance(t, dict) or "value" not in t:
+        return None
+    return {
+        "value": t["value"],
+        "token": t.get("token"),
+        "minzoom": h["min_zoom"],
+        "maxzoom": h["max_zoom"],
+        "bounds": [
+            h["min_lon_e7"] / 1e7,
+            h["min_lat_e7"] / 1e7,
+            h["max_lon_e7"] / 1e7,
+            h["max_lat_e7"] / 1e7,
+        ],
+    }
+
+
+def folder_step(path: str) -> Optional[Dict[str, Any]]:
+    """A complete folder step: its ``.gbx-xyz.json`` says complete and carries ``gbx:time``; else None."""
+    m = _read_json(os.path.join(path, _STEP_MARKER))
+    if (
+        m is None
+        or m.get("status") != "complete"
+        or not isinstance(m.get("gbx:time"), dict)
+    ):
+        return None
+    return {
+        "value": m["gbx:time"]["value"],
+        "token": m["gbx:time"].get("token"),
+        "minzoom": m["minzoom"],
+        "maxzoom": m["maxzoom"],
+        "bounds": m.get("bounds"),
+    }
+
+
+def list_steps(root: str, s: Settings, cache: Dict[str, dict]) -> Dict[str, dict]:
+    """The complete steps under ``root`` by token. One directory listing; a step in ``cache`` (the previous root's, or one
+    this write just completed) is trusted while its name exists, and only other names are opened.
+    """
+    out: Dict[str, dict] = {}
+    try:
+        entries = list(os.scandir(root))
+    except FileNotFoundError:
+        return out
+    for e in entries:
+        if e.name.startswith(".") or e.name in _OWN_FILES:
+            continue
+        if s.layout == "pmtiles":
+            if not e.name.endswith(".pmtiles"):
+                continue
+            tok = e.name[: -len(".pmtiles")]
+        else:
+            if not e.is_dir():
+                continue
+            tok = e.name
+        if tok in cache:
+            out[tok] = cache[tok]
+            continue
+        info = pmtiles_step(e.path) if s.layout == "pmtiles" else folder_step(e.path)
+        if info is not None:
+            out[tok] = info
+    return out
+
+
+def _root_doc(
+    s: Settings, steps: Dict[str, dict], base: Dict[str, Any]
+) -> Dict[str, Any]:
+    order = sorted(steps, key=lambda t: T.micros(T.from_iso(steps[t]["value"])))
+    values = [T.from_iso(steps[t]["value"]) for t in order]
+    period = s.period
+    if period is None:
+        p = T.infer_period(values)
+        period = p.iso() if p is not None else None
+    doc: Dict[str, Any] = {
+        "tilejson": "3.0.0",
+        **{k: v for k, v in base.items() if k not in ("tiles", "pmtiles")},
+    }
+    if s.layout == "pmtiles":
+        doc["pmtiles"] = "{time}.pmtiles"
+    else:
+        doc["tiles"] = ["{time}/{z}/{x}/{y}." + (s.ext or "png")]
+        doc["scheme"] = s.scheme
+    if order:
+        bounds = [b for b in (steps[t]["bounds"] for t in order) if b]
+        doc["minzoom"] = min(steps[t]["minzoom"] for t in order)
+        doc["maxzoom"] = max(steps[t]["maxzoom"] for t in order)
+        if bounds:
+            doc["bounds"] = [
+                min(b[0] for b in bounds),
+                min(b[1] for b in bounds),
+                max(b[2] for b in bounds),
+                max(b[3] for b in bounds),
+            ]
+    doc["time"] = {
+        "values": [T.iso(v) for v in values],
+        "tokens": order,
+        "default": order[-1] if order else None,
+        "period": period,
+        "unit": s.unit,
+        "zone": s.zone,
+    }
+    return doc
+
+
+def _stac_datetime(value: str, s: Settings) -> str:
+    if s.kind == "local":
+        raise _refuse(
+            "a STAC item needs a UTC datetime, and this series is TIMESTAMP_NTZ (local)",
+            "cast the time column to TIMESTAMP, or leave catalog unset",
+        )
+    return value if s.kind == "utc" else f"{value}T00:00:00Z"
+
+
+_MEDIA = {
+    "pbf": "application/vnd.mapbox-vector-tile",
+    "geojson": "application/geo+json",
+    "jpg": "image/jpeg",
+}
+
+
+def _write_stac(
+    root: str, s: Settings, doc: Dict[str, Any], steps: Dict[str, dict]
+) -> None:
+    from databricks.labs.gbx.ds.tiles.catalog import _bbox_polygon
+
+    times = [_stac_datetime(v, s) for v in doc["time"]["values"]]
+    world = [-180.0, -85.0511, 180.0, 85.0511]
+    items = []
+    for tok, when in zip(doc["time"]["tokens"], times):
+        bbox = steps[tok]["bounds"] or world
+        href = (
+            f"{tok}.pmtiles"
+            if s.layout == "pmtiles"
+            else f"{tok}/{{z}}/{{x}}/{{y}}.{s.ext}"
+        )
+        media = (
+            "application/vnd.pmtiles"
+            if s.layout == "pmtiles"
+            else _MEDIA.get(s.ext, f"image/{s.ext}")
+        )
+        items.append({
+            "type": "Feature", "stac_version": "1.0.0", "id": tok, "bbox": list(bbox),
+            "geometry": _bbox_polygon(tuple(bbox)), "properties": {"datetime": when},
+            "assets": {"tiles": {"href": href, "type": media, "roles": ["data"]}},
+            "links": [{"rel": "collection", "href": "collection.json"}],
+        })  # fmt: skip
+    collection = {
+        "type": "Collection", "stac_version": "1.0.0", "id": doc.get("name") or os.path.basename(root.rstrip("/")),
+        "description": doc.get("description") or "A GeoBrix tile series", "license": "other",
+        "extent": {"spatial": {"bbox": [doc.get("bounds", world)]}, "temporal": {"interval": [[times[0], times[-1]]]}},
+        "links": [{"rel": "items", "href": "items.json", "type": "application/geo+json"},
+                  {"rel": "alternate", "href": ROOT[s.layout], "type": "application/json"}],
+    }  # fmt: skip
+    write_json(
+        os.path.join(root, "items.json"),
+        {"type": "FeatureCollection", "features": items},
+    )
+    write_json(os.path.join(root, "collection.json"), collection)
+
+
+def _delete_steps(root: str, s: Settings, tokens: List[str]) -> None:
+    for tok in tokens:
+        p = step_path(root, s, tok)
+        if s.layout == "pmtiles":
+            if os.path.exists(p):
+                os.remove(p)
+        else:
+            shutil.rmtree(p, ignore_errors=True)
+
+
+def publish(
+    root: str,
+    s: Settings,
+    *,
+    base: Dict[str, Any],
+    touched: Dict[str, dict],
+    retain: Any = None,
+    catalog: str = "none",
+    attempts: int = 8,
+) -> Tuple[Dict[str, Any], List[str]]:
+    """Rebuild the root from the complete steps; apply the rolling window (this write's, else the recorded one); write
+    the marker, the root (and the STAC files), then delete the expired steps. Returns ``(root document, dropped tokens)``.
+    """
+    if catalog == "stac" and s.kind == "local":
+        _stac_datetime("", s)  # refused before anything is written
+    os.makedirs(root, exist_ok=True)
+    marker = read_marker(root) or {}
+    window = (
+        marker.get("retain")
+        if retain is None
+        else (None if retain == "all" else retain)
+    )
+    cache = {
+        **marker.get("steps", {}),
+        **touched,
+    }  # touched last: a step this write replaced has its new extent
+    doc: Dict[str, Any] = {}
+    dropped: List[str] = []
+    for _ in range(attempts):
+        steps = list_steps(root, s, cache)
+        by_value = {T.micros(T.from_iso(i["value"])): t for t, i in steps.items()}
+        keep_v, drop_v = T.retain(
+            [T.from_iso(steps[t]["value"]) for t in steps], window
+        )
+        keep = {by_value[T.micros(v)]: steps[by_value[T.micros(v)]] for v in keep_v}
+        dropped = sorted(by_value[T.micros(v)] for v in drop_v)
+        doc = _root_doc(s, keep, base)
+        write_json(os.path.join(root, MARKER), {
+            "writer": "gbx", "version": _version(), **asdict(s), "retain": window,
+            "metadata": base, "steps": keep,
+        })  # fmt: skip
+        write_json(os.path.join(root, ROOT[s.layout]), doc)
+        if catalog == "stac" and keep:
+            _write_stac(root, s, doc, keep)
+        cache = {**cache, **steps}
+        if set(list_steps(root, s, cache)) == set(steps):
+            break
+    _delete_steps(root, s, dropped)
+    return doc, dropped
+
+
+def clear_root(root: str) -> None:
+    """Empty a series root for an overwrite; refuses a non-empty folder that is not a series root."""
+    if not os.path.isdir(root) or not os.listdir(root):
+        return
+    if not os.path.isfile(os.path.join(root, MARKER)):
+        raise _refuse(
+            f"{root} is not empty and not a GeoBrix tile series",
+            "write to an empty or new folder",
+        )
+    shutil.rmtree(root)
+
+
+def _version() -> str:
+    from databricks.labs.gbx import __version__
+
+    return __version__

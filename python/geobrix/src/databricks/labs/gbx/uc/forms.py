@@ -47,9 +47,12 @@ _CELL_BYTES = 40  # a cell of an array: the id, the value and the row's overhead
 _TILE_OVERHEAD = 32
 
 
-def _too_big(fn: str, what: str, size: int, session_fn: str) -> _Refusal:
+def _too_big(
+    fn: str, what: str, size: int, session_fn: str, cap: Optional[int] = None
+) -> _Refusal:
+    cap = DECODED_CAP if cap is None else cap
     return _Refusal(
-        f"{fn}: {what} is {size_text(size)}, over the {size_text(DECODED_CAP)} a Unity Catalog function holds. "
+        f"{fn}: {what} is {size_text(size)}, over the {size_text(cap)} a Unity Catalog function holds. "
         f"Fix: run {session_fn} in a notebook or job session, or split the input into smaller groups"
     )
 
@@ -1658,10 +1661,17 @@ def rst_tileparent(children, resampling, encoding, nodata_height, background):
     ]
     # a parent decodes each child and composes them on a canvas twice the tile size: the size comes from the headers
     # (a small file may claim a huge image), and a tile UC cannot hold is refused before any pixel is allocated
+    # held to WINDOWED_DECODED_CAP, not DECODED_CAP: the estimate is an upper bound of the peak (float64 canvas; the
+    # measured peak is 0.5-0.8 of it), and a SQL warehouse built four children of 1024 and of 2048 pixels (RSS peak
+    # 442 and 670 MB) and ran out of memory at 4096, so the 64 MiB of a whole-tile function would refuse a tile it builds
     size = working_bytes(kids, fn=fn)
-    if size > DECODED_CAP:
+    if size > WINDOWED_DECODED_CAP:
         raise _too_big(
-            fn, "the decoded working set of these children", size, session_fn
+            fn,
+            "the decoded working set of these children",
+            size,
+            session_fn,
+            WINDOWED_DECODED_CAP,
         )
     return build_parent(
         kids,

@@ -142,7 +142,7 @@ def test_agg_refuses_mixed_zooms(registered):
 
 
 def test_uc_form_refuses_over_the_cap(monkeypatch):
-    monkeypatch.setattr(forms, "DECODED_CAP", 10)
+    monkeypatch.setattr(forms, "WINDOWED_DECODED_CAP", 10)
     with pytest.raises(Exception, match="gbx_rst_tileparent_agg"):
         forms.rst_tileparent(
             [{"x": 0, "y": 0, "bytes": png((1, 1, 1, 255))}], None, None, None, None
@@ -189,9 +189,30 @@ def test_uc_form_refuses_a_header_over_the_maximum_not_by_byte_length():
 def test_uc_form_refuses_from_the_decoded_size_not_the_byte_length(monkeypatch):
     big = png((9, 9, 9, 255), s=256)  # a few hundred bytes, 256 x 256 pixels
     assert len(big) * 32 < 1 << 20  # the old encoded-length estimate would pass
-    monkeypatch.setattr(forms, "DECODED_CAP", 1 << 20)
+    monkeypatch.setattr(forms, "WINDOWED_DECODED_CAP", 1 << 20)
     with pytest.raises(Exception, match="gbx_rst_tileparent_agg"):
         forms.rst_tileparent([{"x": 0, "y": 0, "bytes": big}], None, None, None, None)
+
+
+def children_of(size, n=4):
+    return [
+        {"x": i & 1, "y": i >> 1, "bytes": header_png(size, size)} for i in range(n)
+    ]
+
+
+def test_uc_form_admits_four_children_of_1024_and_refuses_2048():
+    """Measured on a SQL warehouse: four 1024 px children build (peak 442 MB) and four 2048 px ones too (670 MB), while
+    4096 px runs out of memory. The bound holds 1024 and refuses 2048 before any pixel is read.
+    """
+    try:  # past the bound the one-row image may decode or not: only the bound's own refusal would fail the test
+        forms.rst_tileparent(children_of(1024), None, None, None, None)
+    except Exception as e:  # noqa: BLE001
+        assert "Unity Catalog function holds" not in str(e)
+    with pytest.raises(
+        Exception, match="over the 256 MiB a Unity Catalog function holds"
+    ) as no:
+        forms.rst_tileparent(children_of(2048), None, None, None, None)
+    assert "gbx_rst_tileparent_agg" in str(no.value) and "Fix:" in str(no.value)
 
 
 def test_agg_refuses_a_header_over_the_maximum(registered):

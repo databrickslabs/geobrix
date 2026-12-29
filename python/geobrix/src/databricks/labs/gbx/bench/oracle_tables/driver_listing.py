@@ -7,8 +7,20 @@ held to rasterio's own registry (see `oracle_checks.check_drivers`).
 """
 
 from databricks.labs.gbx.bench.oracles import Case
+from databricks.labs.gbx.drivers import _guidance
 
 D = "gbx_drivers"
+
+
+def _guided(driver, **row):
+    """The guidance and docs links the listing shows for *driver*, read from the one source (`drivers/_guidance.py`)
+    where a note's words are written, so editing a note does not leave this table behind.
+    """
+    return {
+        "guidance": _guidance.guidance({"driver": driver, **row}),
+        "docs": _guidance.docs(driver),
+    }
+
 
 _RASTER = {
     "AAIGrid": {
@@ -48,12 +60,11 @@ _RASTER = {
             "https://databrickslabs.github.io/geobrix/docs/writers/geotiff",
         ],
     },
-    # registered, never tried with GeoBrix
+    # registered, never tried as a GDAL driver; GeoBrix reads the format through netcdf_gbx and raster_gbx
     "HDF5": {
         "tested": False,
         "tested_with": None,
-        "guidance": "Not tested with GeoBrix: raster_gbx may read it; plain GDAL may suit it better.",
-        "docs": [],
+        **_guided("HDF5", raster=True, vector=False, allowed=True, available=True),
     },
     # an in-process dataset: no files, and no tile bytes; no test lists it
     "MEM": {

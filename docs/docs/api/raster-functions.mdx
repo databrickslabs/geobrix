@@ -62,7 +62,7 @@ Many RasterX functions accept CRS parameters. Use `srid` / `out_srid` (integer E
 
 ## Function Categories
 
-RasterX exposes 171 SQL functions (registered as `gbx_rst_*`; available in Python as `rst_*`), organized into the following categories:
+RasterX exposes 173 SQL functions (registered as `gbx_rst_*`; available in Python as `rst_*`), organized into the following categories:
 
 <ThemedImage
   alt="The RasterX functions in their categories, each card listing its function names. Call them from SQL after register(spark), from the rasterx Python API, or from Unity Catalog SQL."
@@ -5604,6 +5604,78 @@ Decode a terrain image back into a tile of heights in metres, placed on the grid
 
 <FunctionExamples
   name="rst_terraindecode"
+  sql={rasterxSqlCode}                  sqlSource="docs/tests/python/api/rasterx_functions_sql.py"
+  python={rasterxTransformsLightCode} pythonSource="docs/tests/python/api/rasterx_transforms_python_light.py"
+  testFile="docs/tests/python/api/test_rasterx_transforms_python_light.py"
+/>
+
+### rst_tileparent_agg
+
+{/* BEGIN GENERATED gbx_rst_tileparent_agg: edit manifest/functions.json, then run gbx:manifest:gen */}
+Since GeoBrix 0.6.2.
+
+<Surfaces session python />
+
+| Surface | Call | Returns |
+|---|---|---|
+| SQL (session) | `gbx_rst_tileparent_agg(z, x, y, bytes, [resampling], [encoding], [nodata_height], [background])` | `BINARY` |
+| Python | `rasterx.functions.rst_tileparent_agg(z, x, y, bytes, resampling=None, encoding=None, nodata_height=None, background=None)` | Column |
+
+| Parameter | SQL type | Default | Description |
+|---|---|---|---|
+| `z` | `INT` |  | The zoom of the child tile. Every child of a group must be at one zoom. |
+| `x` | `INT` |  | The column of the child tile. |
+| `y` | `INT` |  | The row of the child tile (XYZ: 0 at the north). |
+| `bytes` | `BINARY` |  | The child tile: a PNG, JPEG or WebP image. A NULL tile is skipped. |
+| `resampling` | `STRING` | `'average'` | `'average'` (alpha-weighted for imagery), `'nearest'` or `'mode'` (categorical imagery only). |
+| `encoding` | `STRING` | `NULL` | `'terrain-rgb'` or `'terrarium'` for terrain tiles: the heights are decoded, averaged and encoded again. NULL for imagery. |
+| `nodata_height` | `DOUBLE` | `0.0` | The height of a missing quadrant of a terrain tile. |
+| `background` | `STRING` | `NULL` | A `#rrggbb` colour for a missing quadrant. NULL: transparent for PNG and WebP, black for JPEG. |
+{/* END GENERATED gbx_rst_tileparent_agg */}
+
+Build the parent web tile of up to four child tiles. Build each coarser zoom of a pyramid from the zoom below it, with no read of the source raster.
+
+Group the children by the key of their parent: `z - 1`, `shiftright(x, 1)` and `shiftright(y, 1)`. Child `(x, y)` fills the quadrant `(x & 1, y & 1)`. A missing child leaves a transparent quadrant, or the `background` colour. Imagery averages alpha-weighted by default. Pass `encoding` for a terrain tile, so the heights are averaged and not the colour bytes.
+
+A group raises with a `Fix:` when its children are at two zooms or share a position. It also raises when the children have different parents or differ in type or size. A tile with bytes but no `z`, `x` or `y` raises too. A tile over 4096 pixels a side raises before it is decoded.
+
+[`gbx_tiles_build_overviews`](./tiles-functions#gbx_tiles_build_overviews) builds the coarser zooms of a whole tile table with this aggregate. In our tests, a parent differed from one rendered directly from the source by about 0.23 levels of 255 per band for imagery. For heights it was about 0.025 m.
+
+<FunctionExamples
+  name="rst_tileparent_agg"
+  sql={rasterxSqlCode}                  sqlSource="docs/tests/python/api/rasterx_functions_sql.py"
+  python={rasterxTransformsLightCode} pythonSource="docs/tests/python/api/rasterx_transforms_python_light.py"
+  testFile="docs/tests/python/api/test_rasterx_transforms_python_light.py"
+/>
+
+### rst_tileparent
+
+{/* BEGIN GENERATED gbx_rst_tileparent: edit manifest/functions.json, then run gbx:manifest:gen */}
+Since GeoBrix 0.6.2.
+
+<Surfaces session uc python />
+
+| Surface | Call | Returns |
+|---|---|---|
+| SQL (session) | `gbx_rst_tileparent(children, [resampling], [encoding], [nodata_height], [background])` | `BINARY` |
+| SQL (Unity Catalog) | `<catalog>.<schema>.gbx_rst_tileparent(children, [resampling], [encoding], [nodata_height], [background])` | `BINARY` |
+| Python | `rasterx.functions.rst_tileparent(children, resampling=None, encoding=None, nodata_height=None, background=None)` | Column |
+
+| Parameter | SQL type | UC type | Default | Description |
+|---|---|---|---|---|
+| `children` | `array<struct<x:int,y:int,bytes:binary>>` | `array<struct<x:int,y:int,bytes:binary>>` |  | The child tiles as structs `(x, y, bytes)`, for example `collect_list(struct(x, y, bytes))` after a `GROUP BY z - 1, shiftright(x, 1), shiftright(y, 1)`. A NULL element or tile is skipped. |
+| `resampling` | `STRING` | `STRING` | `'average'` | As for `gbx_rst_tileparent_agg`. |
+| `encoding` | `STRING` | `STRING` | `NULL` | As for `gbx_rst_tileparent_agg`. |
+| `nodata_height` | `DOUBLE` | `DOUBLE` | `0.0` | As for `gbx_rst_tileparent_agg`. |
+| `background` | `STRING` | `STRING` | `NULL` | As for `gbx_rst_tileparent_agg`. |
+{/* END GENERATED gbx_rst_tileparent */}
+
+The array twin of [`rst_tileparent_agg`](#rst_tileparent_agg). Collect the children of a parent first, for example `gbx_rst_tileparent(collect_list(struct(x, y, bytes)))`. The answer is the same bytes as the aggregate gives. It also runs on Unity Catalog. In a session and on Unity Catalog alike, children with a working set over 256 MiB are refused with a `Fix:` that names the aggregate. Four children of 1024 pixels pass.
+
+To build a whole zoom level in SQL, see [Overviews in SQL](../writers/tile-tables#overviews-in-sql).
+
+<FunctionExamples
+  name="rst_tileparent"
   sql={rasterxSqlCode}                  sqlSource="docs/tests/python/api/rasterx_functions_sql.py"
   python={rasterxTransformsLightCode} pythonSource="docs/tests/python/api/rasterx_transforms_python_light.py"
   testFile="docs/tests/python/api/test_rasterx_transforms_python_light.py"

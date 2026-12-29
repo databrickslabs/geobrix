@@ -9,11 +9,13 @@ handler first runs. Each handler is a thin function over the pure core of the li
   ``gbx_rst_<grid>_rasterize`` array twins of the cell rasterize aggregates (``pyrx.core.cellraster``, the kernel of the
   session twins);
 - ``h3_cellfill_cells`` and ``st_asmvt_features`` are private (``gbx__h3_cellfill_cells``, ``gbx__st_asmvt_features``):
-  the array twins of ``gbx_h3_cellfill`` and ``gbx_st_asmvt``, called by the procedures only.
+  the array twins of ``gbx_h3_cellfill`` and ``gbx_st_asmvt``, called by the procedures only;
+- ``rst_tileparent`` is ``gbx_rst_tileparent``, the array twin of ``gbx_rst_tileparent_agg`` (``pyrx.core.tileparent``).
 
 An array row is bounded: the transport carries 256 MiB, but a kernel is only measured up to
 :data:`~databricks.labs.gbx.uc.tier_b.DECODED_CAP` decoded, so an input or a result over it is refused with a ``Fix:``
-that names the session function, never truncated. NULL in is NULL out; a wrong argument raises; resource exhaustion
+that names the session function, never truncated. ``rst_tileparent`` and the window readers are held to
+:data:`~databricks.labs.gbx.uc.tier_b.WINDOWED_DECODED_CAP` (256 MiB) instead, the size measured on a SQL warehouse. NULL in is NULL out; a wrong argument raises; resource exhaustion
 and a missing dependency are never data.
 """
 
@@ -47,9 +49,12 @@ _CELL_BYTES = 40  # a cell of an array: the id, the value and the row's overhead
 _TILE_OVERHEAD = 32
 
 
-def _too_big(fn: str, what: str, size: int, session_fn: str) -> _Refusal:
+def _too_big(
+    fn: str, what: str, size: int, session_fn: str, cap: Optional[int] = None
+) -> _Refusal:
+    cap = DECODED_CAP if cap is None else cap
     return _Refusal(
-        f"{fn}: {what} is {size_text(size)}, over the {size_text(DECODED_CAP)} a Unity Catalog function holds. "
+        f"{fn}: {what} is {size_text(size)}, over the {size_text(cap)} a Unity Catalog function holds. "
         f"Fix: run {session_fn} in a notebook or job session, or split the input into smaller groups"
     )
 
@@ -1643,12 +1648,50 @@ def st_subdivide_rows(geom, max_vertices, grid_size):
     return out
 
 
+def rst_tileparent(children, resampling, encoding, nodata_height, background):
+    """gbx_rst_tileparent: the same bytes as the aggregate ``gbx_rst_tileparent_agg`` over the same children (an array of
+    ``(x, y, bytes)`` structs at one zoom); NULL for an array with no child bytes."""
+    from databricks.labs.gbx.pyrx.core.tileparent import build_parent, working_bytes
+
+    fn, session_fn = "gbx_rst_tileparent", "gbx_rst_tileparent_agg"
+    if children is None:
+        return None
+    kids = [
+        (_field(c, "x"), _field(c, "y"), _field(c, "bytes"))
+        for c in children
+        if c is not None and _field(c, "bytes") is not None
+    ]
+    # a parent decodes each child and composes them on a canvas twice the tile size: the size comes from the headers
+    # (a small file may claim a huge image), and a tile UC cannot hold is refused before any pixel is allocated
+    # held to WINDOWED_DECODED_CAP, not DECODED_CAP: the estimate is an upper bound of the peak (it counts a float64
+    # canvas of four bands; the measured peak is 0.5-0.8 of it), and a SQL warehouse built four children of 1024 and of 2048 pixels (RSS peak
+    # 442 and 670 MB) and ran out of memory at 4096, so the 64 MiB of a whole-tile function would refuse a tile it builds
+    size = working_bytes(kids, fn=fn)
+    if size > WINDOWED_DECODED_CAP:
+        raise _too_big(
+            fn,
+            "the decoded working set of these children",
+            size,
+            session_fn,
+            WINDOWED_DECODED_CAP,
+        )
+    return build_parent(
+        kids,
+        resampling=resampling,
+        encoding=encoding,
+        nodata_height=nodata_height,
+        background=background,
+        fn=fn,
+    )
+
+
 HANDLERS = {
     "gbx_st_coverageisvalid_array": st_coverageisvalid_array,
     "gbx_st_coverageinvalidedges_array": st_coverageinvalidedges_array,
     "gbx_st_asmvt_array": st_asmvt_array,
     "gbx__st_asmvt_pyramid_cells": st_asmvt_pyramid_cells,
     "gbx_rst_h3_rasterize": rst_h3_rasterize,
+    "gbx_rst_tileparent": rst_tileparent,
     "gbx_rst_quadbin_rasterize": rst_quadbin_rasterize,
     "gbx_rst_bng_rasterize": rst_bng_rasterize,
     "gbx_rst_custom_rasterize": rst_custom_rasterize,

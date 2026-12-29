@@ -5,6 +5,7 @@ sidebar_label: Unity Catalog functions
 
 import CodeFromTest from '@site/src/components/CodeFromTest';
 import ucExamples from '!!raw-loader!../../tests/python/api/uc_functions_examples.py';
+import overviewEx from '!!raw-loader!../../tests/python/writers/tile_overviews_examples.py';
 
 # Unity Catalog functions
 
@@ -500,6 +501,7 @@ Some session functions have no UC function of the same name. The table says what
 | `gbx_rst_merge_tvf` | table function | UC has no partitioned table function for this. Call `gbx_rst_merge` on `collect_list(tile)`, or use the `gbx_mosaic_by_key` procedure. |
 | `gbx_rst_quadbin_rasterize_agg` | aggregate | GROUP BY the raster key and call `gbx_rst_quadbin_rasterize` on `collect_list(struct(cellid, value))`. |
 | `gbx_rst_rasterize_agg` | aggregate | UC has no aggregate that burns a group of geometries. Run it in a notebook or job session, or rasterize grid cells with a grid rasterize function. |
+| `gbx_rst_tileparent_agg` | aggregate | GROUP BY z - 1, shiftright(x, 1), shiftright(y, 1) and call `gbx_rst_tileparent` on `collect_list(struct(x, y, bytes))`. Put the SELECT in a subquery when you INSERT its result. |
 | `gbx_st_asmvt` | aggregate | GROUP BY the tile key and call `gbx_st_asmvt_array` on `collect_list(struct(st_asbinary(geom) AS geom, to_json(attrs) AS attrs))`. |
 | `gbx_st_coverageinvalidedges` | aggregate | GROUP BY the district and call `gbx_st_coverageinvalidedges_array` on `collect_list(st_asewkb(geom))`. |
 | `gbx_st_coverageisvalid` | aggregate | GROUP BY the district and call `gbx_st_coverageisvalid_array` on `collect_list(st_asewkb(geom))`. |
@@ -545,6 +547,32 @@ The two procedures take any number of tiles for each key. They work in levels, s
 <CodeFromTest code={ucExamples} language="sql" functionName="CALL_MOSAIC_BY_KEY_SQL" source="docs/tests/python/api/uc_functions_examples.py" testFile="docs/tests/python/api/test_uc_functions_examples.py" />
 
 <CodeFromTest code={ucExamples} language="sql" functionName="CALL_COMBINE_BY_KEY_SQL" source="docs/tests/python/api/uc_functions_examples.py" testFile="docs/tests/python/api/test_uc_functions_examples.py" />
+
+### Build one zoom level of a tile table
+
+`gbx_rst_tileparent` builds a parent web tile from an array of up to four child tiles. Group the tiles of a zoom by their parent, then insert the result as the next coarser zoom. Run the statement once for each level, from the finest down, and change `WHERE z = 6` to the zoom you are reading.
+
+<CodeFromTest code={overviewEx} language="sql" functionName="WAREHOUSE_LEVEL_SQL" source="docs/tests/python/writers/tile_overviews_examples.py" testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
+
+The statement writes rows only. It does not check the key, so run each level once. Three rules come from the warehouse:
+
+- **Put the `SELECT` in a subquery.** An `INSERT` directly over the grouped call fails with `NESTED_AGGREGATE_FUNCTION`.
+- **Write the shift as `shiftright(x, 1)`.** A statement that calls a Unity Catalog Python function refuses `x >> 1` with `PARSE_SYNTAX_ERROR`.
+- **Use a SQL script to build every level in one statement.** `WITH RECURSIVE` refuses an aggregate over its own rows, with `INVALID_RECURSIVE_REFERENCE.PLACE`.
+
+**A terrain table must pass its encoding.** SQL does not read it from the table. Without it, each parent averages colour bytes into wrong heights, with no error:
+
+<CodeFromTest code={overviewEx} language="sql" functionName="WAREHOUSE_TERRAIN_LEVEL_SQL" source="docs/tests/python/writers/tile_overviews_examples.py" testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
+
+The script runs the level statement once for each zoom, from zoom 6 down to zoom 4:
+
+<CodeFromTest code={overviewEx} language="sql" functionName="WAREHOUSE_ALL_LEVELS_SQL" source="docs/tests/python/writers/tile_overviews_examples.py" testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
+
+Four children of 256, 512 and 1024 pixels build on a warehouse. Their bytes equal those of `gbx_rst_tileparent_agg`. A call is refused when the working set of its children is over 256 MiB, in a session too. Four children of 1024 pixels pass. Four of 2048 pixels are refused, with a `Fix:` that names the aggregate.
+
+We measured this on a Pro 2X-Small warehouse (Databricks SQL 2026.49), one run each. A level of six tiles of 256 pixels took about 9 seconds, and the script for two levels took about 10 seconds. At these sizes, each statement that called the function took about 8 seconds. The first call after the warehouse sat idle took 24 to 44 seconds.
+
+A warehouse cannot write files, and `gbx_tiles_build_overviews` has no Unity Catalog form. Build the tile table on the warehouse, then export it from a notebook or a job. See [Overviews in SQL](../writers/tile-tables#overviews-in-sql).
 
 ### Statistics of a cell across many tiles
 

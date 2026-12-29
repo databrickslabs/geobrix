@@ -2190,6 +2190,47 @@ rst_terraindecode_sql_example_output = """
 """
 
 
+def rst_tileparent_agg_sql_example():
+    """Build each coarser zoom of a web-tile pyramid from its children"""
+    return """
+-- Zoom 12 from zoom 13: group the child tiles by the key of their parent (z - 1, shiftright(x, 1), shiftright(y, 1)).
+-- A parent covers up to four children; a missing child is a transparent quadrant.
+SELECT z - 1 AS z, shiftright(x, 1) AS x, shiftright(y, 1) AS y,
+       gbx_rst_tileparent_agg(z, x, y, bytes) AS bytes
+FROM pyramid_tiles
+GROUP BY z - 1, shiftright(x, 1), shiftright(y, 1);
+"""
+
+
+rst_tileparent_agg_sql_example_output = """
++--+----+----+--------+
+|z |x   |y   |bytes   |
++--+----+----+--------+
+|12|1194|1540|[BINARY]|
++--+----+----+--------+
+"""
+
+
+def rst_tileparent_sql_example():
+    """Build the parent of an array of child tiles (also runs on Unity Catalog)"""
+    return """
+-- The array form of gbx_rst_tileparent_agg: collect the children of a parent, then build it.
+SELECT z - 1 AS z, shiftright(x, 1) AS x, shiftright(y, 1) AS y,
+       gbx_rst_tileparent(collect_list(struct(x, y, bytes))) AS bytes
+FROM pyramid_tiles
+GROUP BY z - 1, shiftright(x, 1), shiftright(y, 1);
+"""
+
+
+rst_tileparent_sql_example_output = """
++--+----+----+--------+
+|z |x   |y   |bytes   |
++--+----+----+--------+
+|12|1194|1540|[BINARY]|
++--+----+----+--------+
+"""
+
+
 # ============================================================================
 # Vector<->Raster Bridge Functions
 # ============================================================================

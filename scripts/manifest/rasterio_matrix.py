@@ -77,6 +77,7 @@ GROUPS: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
     ("XYZ tiles", "tilexyz xyzpyramid", ("rio-tiler", "morecantile")),
     ("Terrain tiles", "terrainxyz terrainpyramid", ("rio-tiler", "morecantile", "Pillow", "NumPy")),
     ("Terrain tile decode", "terraindecode", ("Pillow", "NumPy")),
+    ("Tile parent", "tileparent tileparent_agg", ("Pillow", "NumPy", "morecantile")),
     ("H3 grid", _grid("h3"), ("shapely", "h3")),
     ("H3 rasterize", _rasterize("h3"), ("h3",)),
     ("H3 resolution fit", "h3_fitresolution", ("shapely", "pyproj")),

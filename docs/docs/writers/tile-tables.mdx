@@ -5,6 +5,8 @@ sidebar_label: Tile tables
 
 import CodeFromTest from '@site/src/components/CodeFromTest';
 import tileExamples from '!!raw-loader!../../tests-dbr/python/formats/tile_tables_examples.py';
+import overviewEx from '!!raw-loader!../../tests/python/writers/tile_overviews_examples.py';
+import xyzEx from '!!raw-loader!../../tests/python/writers/xyz_gbx_examples.py';
 
 # Tile Tables
 
@@ -21,9 +23,11 @@ Use a tile table to serve tiles from a governed table. It also refreshes a tiles
 | [`gbx_tiles_set_metadata`](../api/tiles-functions#gbx_tiles_set_metadata) | Replace the metadata of a tile table or of one tileset, with no tile written |
 | [`gbx_tiles_to_pmtiles`](../api/tiles-functions#gbx_tiles_to_pmtiles) | Export one slice of a tile table as a PMTiles archive |
 | [`gbx_tiles_from_pmtiles`](../api/tiles-functions#gbx_tiles_from_pmtiles) | Load a PMTiles archive into a tile table |
+| [`gbx_tiles_build_overviews`](../api/tiles-functions#gbx_tiles_build_overviews) | Build the coarser zoom levels of a raster tile table from its finest zoom |
+| [`gbx_tiles_to_folder`](../api/tiles-functions#gbx_tiles_to_folder) | Export one slice of a tile table as a `{z}/{x}/{y}` folder |
 | [`gbx_tile_id`](../api/tiles-functions#tile_id), [`gbx_tile_zxy`](../api/tiles-functions#tile_zxy) | Convert between `z`, `x`, `y` and the tile id (SQL and Python) |
 
-The five `gbx_tiles_*` functions are in the Python API, with no SQL binding. All of them run at the Python level, so there is no JAR to install.
+The seven `gbx_tiles_*` functions are in the Python API, with no SQL binding. All of them run at the Python level, so there is no JAR to install.
 
 The examples use these names, which stand for yours:
 
@@ -129,6 +133,151 @@ In a table with a tileset column, each tileset keeps its own `metadata`: its nam
 
 Two writers can write tilesets of one table at the same time, for example two tasks of a job, with `mode="append"` or `mode="merge"`. That holds for the first writes too. An append or a merge onto a table that does not exist creates it. One that finds the other writer created it first joins that table. When a write meets the other writer's commit (a Delta concurrent-update conflict), it is run again. It is run up to 8 times with a growing wait. The zoom range and bounds are worked out again until no other commit came between. Any other error is raised at once. `mode="overwrite"` replaces the table, so it is for one writer at a time.
 
+## Overviews from children {#overviews}
+
+_Since:_ `gbx_tiles_build_overviews` **v0.6.2**
+
+Render only the finest zoom of a raster, then build each coarser zoom from the zoom below it. [`gbx_tiles_build_overviews`](../api/tiles-functions#gbx_tiles_build_overviews) does the second step. It builds each parent tile from its four child tiles. The source raster is read once.
+
+The pipeline has four steps:
+
+1. Render the finest zoom only, for example with [`gbx_rst_xyzpyramid`](../api/raster-functions#rst_xyzpyramid).
+2. Write the tiles with `gbx_tiles_write`.
+3. Build the coarser zooms with `gbx_tiles_build_overviews`.
+4. Export the table to [PMTiles](#to-pmtiles) or an [XYZ folder](./xyz-folder).
+
+These are zoom levels of web tiles. They are not the internal overviews of a GeoTIFF.
+
+The names that the examples use stand for yours:
+
+<CodeFromTest code={overviewEx} language="python" functionName="SETUP"
+  source="docs/tests/python/writers/tile_overviews_examples.py"
+  testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
+
+Render the finest zoom (zoom 6 here) and write it:
+
+<CodeFromTest code={overviewEx} language="python" functionName="render_finest_zoom"
+  source="docs/tests/python/writers/tile_overviews_examples.py"
+  testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
+
+Build the levels below it. The call merges them into the table:
+
+<CodeFromTest code={overviewEx} language="python" functionName="build_overviews" outputConstant="build_overviews_output"
+  source="docs/tests/python/writers/tile_overviews_examples.py"
+  testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
+
+The example builds zoom 5 and 4 only. The table then holds zoom 4 to 6, not a pyramid down to zoom 0. Set `min_z=0` to build every level.
+
+The table's zoom range follows the new levels. Its `bounds` stay those of the finest coverage.
+
+### Resampling and missing children
+
+Each parent covers four children. `resampling` sets how the four pixels of a block become one:
+
+| `resampling` | Result | Use it for |
+|---|---|---|
+| `average` (default) | The mean of the block, weighted by alpha, so a transparent pixel does not darken its neighbours | Photos and rendered maps |
+| `nearest` | The upper-left pixel of the block | Imagery that must keep only colours that exist in the source |
+| `mode` | The most common colour of the block | Categorical imagery, such as a class map |
+
+A parent at the edge of the data can have fewer than four children. A missing quadrant is transparent for PNG and WebP, and black for JPEG. Pass `background="#rrggbb"` to fill it with a colour.
+
+The tiles must be PNG, JPEG or WebP, square, and 4096 pixels a side or fewer. A table of vector tiles is refused with a `Fix:`: render each zoom with [`gbx_st_asmvt_pyramid`](../api/vectorx-functions#st_asmvt_pyramid).
+
+### When the build pays {#overviews-speed}
+
+We timed two routes on Serverless, each as one job. One route renders every zoom from the source. The other renders the finest zoom and builds the rest. Both routes write their tiles with `gbx_tiles_write`, and both wrote the same number of tiles at every zoom.
+
+| Pyramid | Render every zoom | Render the finest zoom, then build | Of which, the build |
+|---|---|---|---|
+| Zoom 8 to 15, 2,916 tiles at zoom 15 | about 98 seconds | about 117 seconds | about 31 seconds |
+| Zoom 8 to 16, 46,010 tiles at zoom 16 | about 886 seconds | about 792 seconds | about 122 seconds |
+
+The source was a 10 m scene in a cloud-optimized GeoTIFF on a Volume, with internal overviews. At 2,916 finest tiles, the route that builds was slower. At 46,010, it was about a tenth faster, in one run each. We did not compare a source that is slow to read.
+
+A level built from more than 20,000 tiles gets its own write. From the first level built from 20,000 or fewer, every level shares one write. In the 46,010 run, zoom 15 had its own write, and zooms 14 to 8 shared one.
+
+Choose the build for these reasons:
+
+- A parent is a true downsample of the tiles below it, not a second render.
+- The source is read once, at the finest zoom. That can help a source that is slow to read, such as a remote file or a mosaic of many files.
+- You can add coarser levels to a table in steps. New tiles at the finest zoom need `replace=True`.
+
+### How close a parent is to a rendered one
+
+A parent built from its children is not the same as a parent rendered from the source raster. The children are already resampled, so the parent resamples again. In our test of imagery, the two differed by about 0.23 levels of 255 per band, on average.
+
+### Resume and replace
+
+The table records its build settings in the `gbx.tiles.overviews` property. A second call with the same settings continues from the coarsest level built. Use it after a failure, or with a lower `min_z`:
+
+<CodeFromTest code={overviewEx} language="python" functionName="extend_overviews" outputConstant="extend_overviews_output"
+  source="docs/tests/python/writers/tile_overviews_examples.py"
+  testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
+
+A call with other settings is refused with a `Fix:`. So is a table that holds levels the build did not write. Pass `replace=True` to delete every level below the finest zoom and build them again:
+
+<CodeFromTest code={overviewEx} language="python" functionName="rebuild_overviews"
+  source="docs/tests/python/writers/tile_overviews_examples.py"
+  testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
+
+**After you add or change tiles at the finest zoom, rebuild with `replace=True`.** The record keeps a count and a hash of the tiles at `from_z`. A second call that finds them changed is refused with a `Fix:`. So the coarser levels never go stale without a word.
+
+**A bad setting is refused before anything is written.** The check runs on the driver. It covers an unknown `resampling`, a `background` that is not `#rrggbb`, and settings that do not fit the tiles, such as `mode` for terrain. The call stores no record and builds no level. Fix the setting and call again. `replace=True` is for changing the settings or `from_z` of a build that exists.
+
+### Overviews of a DataFrame
+
+Pass a frame in place of a table name to build the levels without a table. The frame holds `z`, `x`, `y` and a `bytes` (or `tile`) column. The call returns the frame's rows at the finest zoom and above, plus the new levels. It writes nothing. Spark builds the levels when you use the result.
+
+The result has the shape that [`pmtiles_gbx`](./pmtiles) and [`xyz_gbx`](./xyz-folder) take:
+
+<CodeFromTest code={overviewEx} language="python" functionName="overviews_of_a_frame"
+  source="docs/tests/python/writers/tile_overviews_examples.py"
+  testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
+
+A tile table read with `spark.table` works as the frame too. Its `tile_id` is no group key, and every row of the result gets the `tile_id` of its tile.
+
+The frame form builds every level in one pass, and keeps nothing until you write the result. The table form keeps each write it makes, and it can resume. `replace` applies to a table only.
+
+The frame form was the faster of the two at both sizes we timed on Serverless:
+
+| Finest tiles (7 levels built) | Frame: build, and write every zoom to Parquet | Table: write the finest zoom, then build |
+|---|---|---|
+| 10,000 | about 24 seconds | about 57 seconds |
+| 50,000 | about 84 seconds | about 145 seconds |
+
+The frame read its finest zoom from Parquet and wrote its result to Parquet, not to a table. Both are in its time. The table time includes writing the finest zoom to the table. Choose the table form when you need its resume.
+
+### Overviews in SQL {#overviews-in-sql}
+
+You can build a level with one SQL statement. [`gbx_rst_tileparent`](../api/raster-functions#rst_tileparent) takes the children of one parent as an array. Group the tiles of the zoom below by their parent, then insert the result. Run one statement for each level, finest first:
+
+<CodeFromTest code={overviewEx} language="sql" functionName="LEVEL_SQL"
+  source="docs/tests/python/writers/tile_overviews_examples.py"
+  testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
+
+<CodeFromTest code={overviewEx} language="python" functionName="overviews_in_sql"
+  source="docs/tests/python/writers/tile_overviews_examples.py"
+  testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
+
+The statement above builds zoom 5 from zoom 6. To build the next level, run it again with `WHERE z = 5`. Change the zoom each time, from the finest level down. The `SELECT` sits in a subquery because a SQL warehouse refuses an `INSERT` directly over the grouped call.
+
+The statement gives the same tiles as `gbx_tiles_build_overviews`. It writes rows only, so keep three points in mind:
+
+- It does not check the key. Run each level once. A second run adds the level again.
+- It does not record the build settings, so it cannot resume.
+- The zoom range in the table properties stays that of the finest zoom. A TileJSON from the table shows that range until a later write recomputes it.
+
+On a SQL warehouse, call the Unity Catalog functions, written `<catalog>.<schema>.gbx_tile_id` and `<catalog>.<schema>.gbx_rst_tileparent`. See [Unity Catalog functions](../api/uc-functions#install). A warehouse cannot write files, and `gbx_tiles_build_overviews` has no Unity Catalog form. Build the tile table with these statements, then export it from a notebook or a job.
+
+<CodeFromTest code={overviewEx} language="sql" functionName="WAREHOUSE_LEVEL_SQL"
+  source="docs/tests/python/writers/tile_overviews_examples.py"
+  testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
+
+To build every level in one statement, use the SQL script on the [Unity Catalog functions](../api/uc-functions#build-one-zoom-level-of-a-tile-table) page. `WITH RECURSIVE` cannot do it.
+
+**A terrain table must pass its encoding.** SQL does not read it from the table. Pass it as the third argument, `gbx_rst_tileparent(collect_list(...), 'average', 'terrain-rgb')`. Without it, each parent averages colour bytes into wrong heights, with no error. See [Overviews from children](./terrain-tiles#overviews) on the terrain page.
+
 ## Look up a tile
 
 A lookup reads one row by `tile_id`. A missing row means an empty tile. A server answers with `204 No Content` or a transparent image.
@@ -228,6 +377,18 @@ An archive holds one slice, so its rows carry no time or tileset value. To load 
   testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
 
 A tile table and its archive hold the same tile bytes. A round trip returns every tile byte for byte.
+
+## Export to an XYZ folder {#to-folder}
+
+_Since:_ `gbx_tiles_to_folder` **v0.6.2**
+
+`gbx_tiles_to_folder` writes one slice of a table as a folder of `{z}/{x}/{y}` files, with the [`xyz_gbx` writer](./xyz-folder). Any static file host or XYZ client can use the folder. The path must be a Volume path.
+
+<CodeFromTest code={xyzEx} language="python" functionName="table_to_folder"
+  source="docs/tests/python/writers/xyz_gbx_examples.py"
+  testFile="docs/tests/python/writers/test_xyz_gbx_examples.py" />
+
+A folder holds one slice, so pass `time=` or `tileset=` for a table that has those columns. The default `mode` is `append`: a rerun skips the raster tiles that are already there. See [Rerun, repair and overwrite](./xyz-folder#rerun-repair-and-overwrite).
 
 ## Refusals
 

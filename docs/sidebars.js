@@ -38,8 +38,14 @@ const sidebars = {
       items: [
         {
           type: 'category',
-          label: '0.6.1',
+          label: '0.6.2',
           collapsed: false,
+          items: ['release-notes/0-6-2/new'],
+        },
+        {
+          type: 'category',
+          label: '0.6.1',
+          collapsed: true,
           items: [
             'release-notes/0-6-1/new',
             'release-notes/0-6-1/changes',
@@ -169,7 +175,7 @@ const sidebars = {
           items: [
             'writers/overview',
             { type: 'category', label: 'General', collapsed: true, items: ['writers/raster', 'writers/vector'] },
-            { type: 'category', label: 'Named', collapsed: true, items: ['writers/geotiff', 'writers/cog', 'writers/netcdf', 'writers/zarr', 'writers/geoparquet', 'writers/lidar', 'writers/pmtiles', 'writers/tile-tables', 'writers/terrain-tiles', 'writers/shapefile', 'writers/geojson', 'writers/geojsonl', 'writers/geopackage', 'writers/filegdb'] },
+            { type: 'category', label: 'Named', collapsed: true, items: ['writers/geotiff', 'writers/cog', 'writers/netcdf', 'writers/zarr', 'writers/geoparquet', 'writers/lidar', 'writers/pmtiles', 'writers/xyz-folder', 'writers/tile-tables', 'writers/terrain-tiles', 'writers/shapefile', 'writers/geojson', 'writers/geojsonl', 'writers/geopackage', 'writers/filegdb'] },
             'writers/file',
           ],
         },

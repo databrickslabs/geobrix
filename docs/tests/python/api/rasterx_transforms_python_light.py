@@ -329,6 +329,78 @@ rst_terraindecode_python_example_output = """
 """
 
 
+def _pyramid_children(spark):
+    """The zoom-13 web tiles of the DEM: one row per tile, with z, x, y and the PNG bytes."""
+    dem_tile_df(spark).createOrReplaceTempView("dems")
+    return spark.sql(
+        "SELECT t.* FROM dems, LATERAL gbx_rst_xyzpyramid(tile, 13, 13) t"
+    )
+
+
+def rst_tileparent_agg_python_example(spark):
+    """Build the zoom-12 parent tiles from the zoom-13 tiles of a DEM (an aggregate)."""
+    from databricks.labs import gbx
+    from databricks.labs.gbx.rasterx import functions as rx_api
+    from pyspark.sql import functions as f
+
+    gbx.register(spark)
+    children = _pyramid_children(spark)
+    # Group the children by the key of their parent; each group holds up to four tiles.
+    return (
+        children.groupBy(
+            (f.col("z") - 1).alias("z"),
+            f.shiftright("x", 1).alias("x"),
+            f.shiftright("y", 1).alias("y"),
+        )
+        .agg(rx_api.rst_tileparent_agg("z", "x", "y", "bytes").alias("bytes"))
+        .collect()
+    )
+
+
+rst_tileparent_agg_python_example_output = """
++---+----+----+--------+
+|z  |x   |y   |bytes   |
++---+----+----+--------+
+|12 |1194|1540|[BINARY]|
++---+----+----+--------+
+(one PNG parent tile per group of children, in the children's format and size)
+"""
+
+
+def rst_tileparent_python_example(spark):
+    """Build the zoom-12 parent tiles from arrays of child tiles (the array twin of the aggregate)."""
+    from databricks.labs import gbx
+    from databricks.labs.gbx.rasterx import functions as rx_api
+    from pyspark.sql import functions as f
+
+    gbx.register(spark)
+    children = _pyramid_children(spark)
+    # Collect the children of each parent into one array of (x, y, bytes) structs.
+    return (
+        children.groupBy(
+            (f.col("z") - 1).alias("z"),
+            f.shiftright("x", 1).alias("x"),
+            f.shiftright("y", 1).alias("y"),
+        )
+        .agg(
+            rx_api.rst_tileparent(
+                f.collect_list(f.struct("x", "y", "bytes"))
+            ).alias("bytes")
+        )
+        .collect()
+    )
+
+
+rst_tileparent_python_example_output = """
++---+----+----+--------+
+|z  |x   |y   |bytes   |
++---+----+----+--------+
+|12 |1194|1540|[BINARY]|
++---+----+----+--------+
+(the same bytes as rst_tileparent_agg over the same children)
+"""
+
+
 # ============================================================================
 # Grid Tessellation
 # ============================================================================

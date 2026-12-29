@@ -324,6 +324,7 @@ guides:
       - api/tiles-functions
       - readers/pmtiles
       - writers/pmtiles
+      - writers/xyz-folder
       - writers/tile-tables
     also_docs:
       - api/vectorx-functions
@@ -334,7 +335,7 @@ guides:
       - gbx_pmtiles_agg
       - gbx_tile_id
       - gbx_tile_zxy
-    datasources: [pmtiles_gbx]
+    datasources: [pmtiles_gbx, xyz_gbx]
     packages: [pmtiles, tiles]
     tags: [mvt, vector-tiles, pmtiles, tilejson, pyramid, tile-table, web-map, cloud-native]
     skill: geobrix-tiles
@@ -342,8 +343,8 @@ guides:
   - id: geobrix-guide-raster-web-terrain-tiles
     title: "Raster web tiles and terrain tiles (Terrain-RGB and Terrarium)"
     summary: >-
-      Cut a raster into XYZ web tiles and pyramids for web maps. Encode elevation as Terrain-RGB or Terrarium tiles
-      and decode them back.
+      Cut a raster into XYZ web tiles and pyramids for web maps. Build each coarser zoom's parent tiles from their
+      children. Encode elevation as Terrain-RGB or Terrarium tiles and decode them back.
     docs:
       - writers/terrain-tiles
     also_docs:
@@ -354,6 +355,8 @@ guides:
       - gbx_rst_terrainxyz
       - gbx_rst_terrainpyramid
       - gbx_rst_terraindecode
+      - gbx_rst_tileparent_agg
+      - gbx_rst_tileparent
     tags: [xyz, web-tiles, terrain-rgb, terrarium, terrain, elevation, pyramid, web-map]
     skill: geobrix-tiles
 

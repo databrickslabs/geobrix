@@ -1674,6 +1674,27 @@
       ],
       "since": "0.4.0"
     },
+    "gbx_rst_tileparent": {
+      "examples": "Examples:\n      > SELECT z - 1 AS z, shiftright(x, 1) AS x, shiftright(y, 1) AS y, gbx_rst_tileparent(collect_list(struct(x, y, bytes))) AS bytes FROM pyramid_tiles GROUP BY z - 1, shiftright(x, 1), shiftright(y, 1);",
+      "usage_args": "children, [resampling], [encoding], [nodata_height], [background]",
+      "description": "Build the parent web tile of an array of up to four child tiles.",
+      "surfaces": [
+        "session",
+        "uc",
+        "python"
+      ],
+      "since": "0.6.2"
+    },
+    "gbx_rst_tileparent_agg": {
+      "examples": "Examples:\n      > SELECT z - 1 AS z, shiftright(x, 1) AS x, shiftright(y, 1) AS y, gbx_rst_tileparent_agg(z, x, y, bytes) AS bytes FROM pyramid_tiles GROUP BY z - 1, shiftright(x, 1), shiftright(y, 1);",
+      "usage_args": "z, x, y, bytes, [resampling], [encoding], [nodata_height], [background]",
+      "description": "Build the parent web tile of a group of up to four child tiles.",
+      "surfaces": [
+        "session",
+        "python"
+      ],
+      "since": "0.6.2"
+    },
     "gbx_rst_tilexyz": {
       "examples": "Examples:\n      > SELECT path, gbx_rst_tilexyz(tile, 10, 512, 512, 'PNG', 256, 'bilinear', 'auto') as tile_png FROM rasters;",
       "usage_args": "tile, z, x, y, [format], [size], [resampling], [rescale]",

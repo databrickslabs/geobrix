@@ -37,4 +37,5 @@ GeoBrix 0.6.2 builds the coarser zoom levels of a tile pyramid from the finest o
   - A client can filter on a number; it cannot filter a range of text.
   - JSON attribute forms keep what the JSON holds. Pass `unix_millis(t)`.
   - `gbx_st_asmvt` takes a new optional fourth argument, `attrs_type`: pass `typeof(attrs)`. It makes a TIMESTAMP exact in any session time zone. The Python API passes it for you.
+  - A TIMESTAMP in the hour a clock goes back is refused with a `Fix:`: use a UTC session or pass `unix_millis(t)`. `gbx_st_asmvt_pyramid` does the same where its engine cannot tell the two passes apart.
   - Without it, a time in a session that is not UTC is refused with a `Fix:`. The pyramid function needs no argument.

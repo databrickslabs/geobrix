@@ -209,7 +209,7 @@ This means downstream clients (MapLibre GL JS, Mapbox GL JS, deck.gl) receive nu
 ### st_asmvt
 
 {/* BEGIN GENERATED gbx_st_asmvt: edit manifest/functions.json, then run gbx:manifest:gen */}
-Changed in GeoBrix 0.6.2: DATE and TIMESTAMP properties are written as epoch-millisecond numbers, not text. The new optional attrs_type argument makes a TIMESTAMP exact in any session time zone.
+Changed in GeoBrix 0.6.2: DATE and TIMESTAMP properties are written as epoch-millisecond numbers, not text. The new optional `attrs_type` argument makes a TIMESTAMP exact in any session time zone. A time in the hour a clock goes back is refused with a `Fix:`.
 
 <Surfaces session python />
 
@@ -223,7 +223,7 @@ Changed in GeoBrix 0.6.2: DATE and TIMESTAMP properties are written as epoch-mil
 | `geom` | `BINARY` or `STRING` |  | The feature geometry in tile coordinates: WKB, EWKB, WKT or EWKT. A NULL or empty geometry is skipped. |
 | `attrs` | `STRUCT` |  | The feature's attributes, a struct of any fields. |
 | `layer_name` | `STRING` |  | The name of the layer. |
-| `attrs_type` | `STRING` | `NULL` | The type of `attrs`, as `typeof(attrs)` gives it. It tells a TIMESTAMP from a TIMESTAMP_NTZ, so a time is exact in any session time zone. The Python API passes it for you. Leave it out in a UTC session. |
+| `attrs_type` | `STRING` | `NULL` | The type of `attrs`, as `typeof(attrs)` gives it. It tells a TIMESTAMP from a TIMESTAMP_NTZ, so a time is exact in any session time zone. The Python API passes it for you. Leave it out in a UTC session. A time in the hour a clock goes back is refused with a `Fix:`: use a UTC session or pass `unix_millis(t)`. |
 {/* END GENERATED gbx_st_asmvt */}
 
 <Impl groupedAgg/>
@@ -289,7 +289,7 @@ Encode one tile's features from an array of `(geom, attrs)` structs, for example
 ### st_asmvt_pyramid
 
 {/* BEGIN GENERATED gbx_st_asmvt_pyramid: edit manifest/functions.json, then run gbx:manifest:gen */}
-Changed in GeoBrix 0.6.2: DATE and TIMESTAMP properties are written as epoch-millisecond numbers, not text.
+Changed in GeoBrix 0.6.2: DATE and TIMESTAMP properties are written as epoch-millisecond numbers, not text. Where the engine cannot tell which pass of the hour a clock goes back a TIMESTAMP belongs to, it is refused with a `Fix:`.
 
 <Surfaces session uc python />
 

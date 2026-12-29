@@ -178,7 +178,9 @@ def _mvt_tile_return():
 
 @dataclass
 class MvtAnalyzeResult(AnalyzeResult):
-    """The tile schema, plus the attrs fields that are TIMESTAMP (a naive wall clock in the worker's zone)."""
+    """The tile schema, plus the attrs fields that are TIMESTAMP (a naive wall clock: in the worker's zone on the
+    pickled transport and on Spark 4.2's Arrow one, in the session zone on the pandas one).
+    """
 
     timestamp_fields: Tuple[str, ...] = ()
 
@@ -196,8 +198,10 @@ def _timestamp_fields(attrs_type) -> Tuple[str, ...]:
 @_session_udtf(returnType=None)
 class _AsMvtPyramidUDTF:
     """One row per tile of a feature. ``analyze`` reads the attrs field types (the engine hands a TIMESTAMP and a
-    TIMESTAMP_NTZ over as the same naive datetime), so a TIMESTAMP is read as the worker's local wall clock and a
-    TIMESTAMP_NTZ as UTC, under any session or worker time zone."""
+    TIMESTAMP_NTZ over as the same naive datetime), so a TIMESTAMP is read as the wall clock of its transport (the
+    worker's zone when pickled, the session zone on the pandas Arrow one) and a TIMESTAMP_NTZ as UTC, under any
+    session or worker time zone. A wall clock a zone shows twice is refused where the transport loses which pass.
+    """
 
     def __init__(self, analyze_result=None):
         self._ts = frozenset(getattr(analyze_result, "timestamp_fields", ()))

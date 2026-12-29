@@ -379,7 +379,7 @@ def test_fall_back_hour_end_to_end(tmp_path):
                         layer = next(iter(mapbox_vector_tile.decode(bytes(got["mvt_bytes"])).values()))
                         print("RESULT", label, text, layer["features"][0]["properties"]["t"])
                     except Exception as e:
-                        print("RESULT", label, text, "REFUSED" if "Fix: use a UTC session or pass unix_millis(t)" in str(e) else "ERROR " + str(e)[-300:])
+                        print("RESULT", label, text, "REFUSED" if "shows twice" in str(e) and "unix_millis(t)" in str(e) else "ERROR " + str(e)[-300:])
             """))
     out = subprocess.run(
         [sys.executable, str(script)],
@@ -459,7 +459,141 @@ def test_arrow_transport_refuses_a_naive_datetime_in_the_repeated_hour(worker_zo
     wall = dt.datetime(2026, 11, 1, 1, 30)
     with pytest.raises(ValueError) as err:
         _tile_property(_timestamp_handler("arrow"), {"t": wall}, "t")
-    assert "Fix: use a UTC session or pass unix_millis(t)" in str(err.value)
+    # the worker's own zone cannot be set to UTC from a session, so only unix_millis(t) is offered
+    assert "Fix: pass unix_millis(t)" in str(err.value)
+    assert "UTC session" not in str(err.value)
     assert _tile_property(_timestamp_handler("pickle"), {"t": wall}, "t") == FALL_FIRST
     later = dt.datetime(2026, 11, 1, 2, 30)
     assert _tile_property(_timestamp_handler("arrow"), {"t": later}, "t") == FALL_AFTER
+
+
+# --- session time zones given as an offset ------------------------------------------------------------------------
+# Every form Spark 4.0 took as `spark.sql.session.timeZone` in a probe, with its offset in seconds.
+ZONE_IDS = {
+    "Z": 0,
+    "UTC": 0,
+    "GMT": 0,
+    "UT": 0,
+    "+01:00": 3600,
+    "-08": -28800,
+    "+5": 18000,
+    "+05:30": 19800,
+    "+0530": 19800,
+    "+01:00:30": 3630,
+    "+010030": 3630,
+    "+1:00": 3600,
+    "-8:30": -30600,
+    "+01:5": 3900,
+    "+0": 0,
+    "-0": 0,
+    "+18:00": 64800,
+    "UTC+01:00": 3600,
+    "UTC-08:00": -28800,
+    "GMT+1": 3600,
+    "GMT-0800": -28800,
+    "UT+0100": 3600,
+    "UTC+1:30": 5400,
+    "EST": -18000,
+    "Etc/GMT+8": -28800,
+    "Asia/Kolkata": 19800,
+}
+
+
+@pytest.mark.parametrize("name", sorted(ZONE_IDS))
+def test_every_zone_id_spark_accepts_is_read(name):
+    from databricks.labs.gbx.pyvx._props import zone_from_id
+
+    zone = zone_from_id(name)
+    when = dt.datetime(2026, 1, 15, 12)  # a winter day: no daylight saving in the way
+    assert zone.utcoffset(when).total_seconds() == ZONE_IDS[name]
+
+
+def test_short_zone_ids_name_the_regions_java_gives_them():
+    from databricks.labs.gbx.pyvx._props import zone_from_id
+
+    winter, summer = dt.datetime(2026, 1, 15, 12), dt.datetime(2026, 7, 15, 12)
+    assert zone_from_id("PST").utcoffset(winter).total_seconds() == -28800
+    assert zone_from_id("PST").utcoffset(summer).total_seconds() == -25200
+    assert zone_from_id("IST").utcoffset(summer).total_seconds() == 19800
+
+
+@pytest.mark.parametrize("name", ["+19:00", "Mars/Base", "+01:00:00:00", "UTC+"])
+def test_a_zone_id_that_cannot_be_read_is_refused(name):
+    from databricks.labs.gbx.pyvx._props import zone_from_id
+
+    with pytest.raises(ValueError) as err:
+        zone_from_id(name)
+    assert "Fix: set spark.sql.session.timeZone" in str(err.value)
+    assert "unix_millis(t)" in str(err.value)
+
+
+def test_a_session_zone_that_is_set_but_unreadable_is_never_replaced_by_the_worker_zone(
+    monkeypatch,
+):
+    import pandas as pd
+    from pyspark import TaskContext
+
+    from databricks.labs.gbx.pyvx._props import aggregate_times
+
+    class Context:
+        def getLocalProperty(self, key):
+            return "Mars/Base"
+
+    monkeypatch.setattr(TaskContext, "get", classmethod(lambda cls: Context()))
+    for types in ("struct<t:timestamp>", None):
+        with pytest.raises(ValueError) as err:
+            aggregate_times({"t": pd.Timestamp("2026-03-08 07:00:00")}, types)
+        assert "Fix: set spark.sql.session.timeZone" in str(err.value)
+
+
+def _both_functions_in(spark, zone):
+    """``(aggregate props with the type, the 3-argument error text, pyramid props on the Arrow form)``."""
+    from pyspark.sql import functions as F
+
+    from databricks.labs.gbx.pyvx.functions import _AsMvtPyramidUDTF
+
+    spark.conf.set("spark.sql.session.timeZone", zone)
+    # the aggregate, with the type
+    typed = _agg_props(
+        spark,
+        "named_struct('t', TIMESTAMP'2026-03-08 07:00:00Z', 'n', TIMESTAMP_NTZ'2026-03-08 07:00:00')",
+        ", typeof(attrs)",
+    )
+    # the aggregate without the type: a non-UTC offset is refused, not shifted
+    with pytest.raises(Exception) as err:
+        _agg_props(spark, "named_struct('t', TIMESTAMP'2026-03-08 07:00:00Z')")
+    # the pyramid on the Arrow form, which reads the session zone
+    attrs = F.struct(
+        F.expr("TIMESTAMP'2026-03-08 07:00:00Z'").alias("t"),
+        F.expr("TIMESTAMP_NTZ'2026-03-08 07:00:00'").alias("n"),
+    )
+    row = _AsMvtPyramidUDTF.form("arrow")(
+        F.expr(f"X'{POINT_HEX}'"), attrs, F.lit(0), F.lit(0)
+    ).collect()[0]
+    layer = next(iter(mapbox_vector_tile.decode(bytes(row["mvt_bytes"])).values()))
+    return typed, str(err.value), layer["features"][0]["properties"]
+
+
+@pytest.mark.parametrize("zone", ["+01:00", "-08:00", "+05:30"])
+def test_an_offset_session_zone_is_exact_on_both_functions(spark, session_zone, zone):
+    session_zone(zone)
+    typed, refusal, pyramid = _both_functions_in(spark, zone)
+    assert typed == {"t": T_MS, "n": T_MS}
+    assert "Fix: pass typeof(attrs) as the 4th argument" in refusal
+    assert pyramid == {"t": T_MS, "n": T_MS}
+
+
+@pytest.mark.parametrize("zone", ["-08", "GMT-8", "UTC+05:30"])
+def test_an_offset_zone_pyspark_cannot_convert_fails_loudly_never_shifted(
+    spark, session_zone, zone
+):
+    """Spark accepts these IDs, but PySpark's own Arrow-to-pandas conversion (pytz) does not know them on 4.0: the
+    call fails before this code runs. Where it does not fail, the answer is exact."""
+    session_zone(zone)
+    try:
+        typed, _, pyramid = _both_functions_in(spark, zone)
+    except Exception as err:  # noqa: BLE001
+        assert "UnknownTimeZoneError" in str(err) or "Fix:" in str(err)
+    else:
+        assert typed == {"t": T_MS, "n": T_MS}
+        assert pyramid == {"t": T_MS, "n": T_MS}

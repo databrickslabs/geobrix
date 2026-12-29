@@ -36,8 +36,8 @@ def encode_layer(
     contract so every geom-accepting pyvx function accepts the same encodings.
     Callers are responsible for projecting to tile-local pixel coordinates [0, extent]
     before calling (e.g. via ``_to_tile_local``).
-    Property values keep their native Python type (bool/int/float/str);
-    non-native types are str()-ified via ``to_native_props``.
+    Property values keep their native Python type (bool/int/float/str); a date or datetime is
+    written as epoch milliseconds; other types are str()-ified via ``to_native_props``.
 
     Uses ``y_coord_down=True`` so the caller's y-axis (0 = top) is preserved
     as-is without an additional flip.

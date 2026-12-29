@@ -2,6 +2,7 @@
 
 import datetime as _dt
 import functools
+import re
 from typing import Any, Dict, Tuple
 
 # Python native types that map to a native MVT Value; everything else -> str().
@@ -38,22 +39,89 @@ def to_native_props(attrs: Any) -> Dict[str, Any]:
     return out
 
 
-def _session_zone() -> Any:
-    """The session time zone a worker task carries (``TaskContext`` local property), or None off a task or unset."""
-    try:
-        from pyspark import TaskContext
+# Java's ``ZoneId.SHORT_IDS``, which Spark's ``DateTimeUtils.getZoneId`` passes to ``ZoneId.of``: three are fixed offsets.
+_SHORT_IDS = {
+    "ACT": "Australia/Darwin",
+    "AET": "Australia/Sydney",
+    "AGT": "America/Argentina/Buenos_Aires",
+    "ART": "Africa/Cairo",
+    "AST": "America/Anchorage",
+    "BET": "America/Sao_Paulo",
+    "BST": "Asia/Dhaka",
+    "CAT": "Africa/Harare",
+    "CNT": "America/St_Johns",
+    "CST": "America/Chicago",
+    "CTT": "Asia/Shanghai",
+    "EAT": "Africa/Addis_Ababa",
+    "ECT": "Europe/Paris",
+    "IET": "America/Indiana/Indianapolis",
+    "IST": "Asia/Kolkata",
+    "JST": "Asia/Tokyo",
+    "MIT": "Pacific/Apia",
+    "NET": "Asia/Yerevan",
+    "NST": "Pacific/Auckland",
+    "PLT": "Asia/Karachi",
+    "PNT": "America/Phoenix",
+    "PRT": "America/Puerto_Rico",
+    "PST": "America/Los_Angeles",
+    "SST": "Pacific/Guadalcanal",
+    "VST": "Asia/Ho_Chi_Minh",
+    "EST": "-05:00",
+    "MST": "-07:00",
+    "HST": "-10:00",
+}
+# An offset zone ID as Spark takes it (probed on Spark 4.0): ``Z``; ``(+|-)H``, ``HH``, ``H:mm``, ``HH:mm``,
+# ``HH:mm:ss`` (a one-digit minute too, as ``+01:5``); ``(+|-)HHmm``, ``HHmmss``; each with an optional ``UTC``, ``GMT``
+# or ``UT`` prefix; the bare prefix; at most 18 hours.
+_OFFSET_ID = re.compile(
+    r"^(?:UTC|GMT|UT)?(?:(?P<z>Z)?|(?P<sign>[+-])(?:(?P<h>\d{1,2})(?::(?P<m>\d{1,2})(?::(?P<s>\d{1,2}))?)?"
+    r"|(?P<ch>\d{2})(?P<cm>\d{2})(?P<cs>\d{2})?))$"
+)
 
-        tc = TaskContext.get()
-        name = None if tc is None else tc.getLocalProperty("spark.sql.session.timeZone")
-        if name:
+
+def zone_from_id(name: str) -> Any:
+    """The ``tzinfo`` of the session time zone ID *name*, in every form Spark accepts: a region (``America/New_York``),
+    a short ID (``PST``), an offset (``+01:00``, ``-08``, ``UTC+01:00``, ``GMT+1``) or ``Z``/``UTC``/``GMT``/``UT``.
+    Raises ``ValueError`` (with a Fix) for an ID this reader cannot place.
+    """
+    short = _SHORT_IDS.get(name, name)
+    m = _OFFSET_ID.match(short)
+    if m:
+        if m.group("sign") is None:
+            return _dt.timezone.utc
+        hh, mm, ss = (
+            m.group("h") or m.group("ch"),
+            m.group("m") or m.group("cm"),
+            m.group("s") or m.group("cs"),
+        )
+        secs = int(hh) * 3600 + int(mm or 0) * 60 + int(ss or 0)
+        if secs <= 18 * 3600:
+            sign = -1 if m.group("sign") == "-" else 1
+            return _dt.timezone(_dt.timedelta(seconds=sign * secs))
+    else:
+        try:
             import zoneinfo
 
-            return zoneinfo.ZoneInfo(name)
-    except (
-        Exception
-    ):  # noqa: BLE001 - an unknown zone name or no pyspark: read the worker's own zone
-        pass
-    return None
+            return zoneinfo.ZoneInfo(short)
+        except (zoneinfo.ZoneInfoNotFoundError, ValueError, OSError):
+            pass
+    raise ValueError(
+        f"cannot read the session time zone {name!r}, so a TIMESTAMP cannot be placed on the timeline. "
+        "Fix: set spark.sql.session.timeZone to a region such as America/New_York or an offset such as +01:00, "
+        "or pass unix_millis(t)"
+    )
+
+
+def _session_zone() -> Any:
+    """The session time zone a worker task carries (``TaskContext`` local property) as a ``tzinfo``; None off a task
+    or when the session sets none (the zone is then the JVM's default, read as the worker's own zone).
+    A zone that is set but cannot be read raises, it is never replaced by the worker zone.
+    """
+    from pyspark import TaskContext
+
+    tc = TaskContext.get()
+    name = None if tc is None else tc.getLocalProperty("spark.sql.session.timeZone")
+    return zone_from_id(name) if name else None
 
 
 def _zone_name(zone: Any) -> str:
@@ -63,8 +131,9 @@ def _zone_name(zone: Any) -> str:
 def _offset(naive: _dt.datetime, zone: Any) -> Tuple[Any, bool]:
     """``(the UTC offset of the wall clock *naive* in *zone*, whether that wall clock is shown twice)``.
 
-    *zone* None is the worker's own zone. A wall clock that falls in a spring-forward gap cannot come from a real
-    instant (the engine made it by converting one), so it is not checked.
+    *zone* None is the worker's own zone. ``fold=0`` and ``fold=1`` give different offsets for a wall clock the zone
+    shows twice (the fall-back hour) and also for one it skips (the spring-forward gap), which is reported as twice
+    too. No TIMESTAMP is in a gap, because the engine made its wall clock from a real instant.
     """
     if zone is None:
         a = naive.replace(fold=0).astimezone().utcoffset()
@@ -80,11 +149,15 @@ def _instant(naive: _dt.datetime, zone: Any) -> _dt.datetime:
     return aware.astimezone(_dt.timezone.utc)
 
 
-def _twice(fn: str, k: str, v: _dt.datetime, zone: Any) -> str:
+def _twice(fn: str, k: str, v: _dt.datetime, zone: Any, session: bool) -> str:
+    """The refusal of a wall clock its zone shows twice. A session zone can be changed to UTC; the worker's own zone
+    cannot, so only ``unix_millis(t)`` helps there."""
+    fix = (
+        "use a UTC session or pass unix_millis(t)" if session else "pass unix_millis(t)"
+    )
     return (
         f"{fn}: the TIMESTAMP {k!r} is {v.isoformat(sep=' ')}, a wall clock that {_zone_name(zone)} shows "
-        "twice, so its instant is lost on this path. "
-        "Fix: use a UTC session or pass unix_millis(t)"
+        f"twice, so its instant is lost on this path. Fix: {fix}"
     )
 
 
@@ -175,13 +248,13 @@ def timestamps_as_instants(
                     zone, looked = _session_zone(), True
                 _, twice = _offset(v, zone)
                 if twice:
-                    raise ValueError(_twice(fn, k, v, zone))
+                    raise ValueError(_twice(fn, k, v, zone, True))
                 items[k] = _instant(v, zone)
             else:
                 # a pickled value is built by ``fromtimestamp``, which sets ``fold`` for the second pass of a repeated
                 # hour, so ``astimezone`` reads both passes exactly and nothing is lost (checked end to end)
                 if not fold_kept and _offset(v, None)[1]:
-                    raise ValueError(_twice(fn, k, v, None))
+                    raise ValueError(_twice(fn, k, v, None, False))
                 items[k] = v.astimezone(_dt.timezone.utc)
     return items
 
@@ -211,9 +284,14 @@ def aggregate_times(attrs: Any, attr_types: Any, fn: str = "gbx_st_asmvt") -> An
             zone, looked = _session_zone(), True
         offset, twice = _offset(naive, zone)
         if twice or offset.total_seconds() != 0:
+            where = (
+                "the worker's own time zone"
+                if zone is None
+                else f"the session time zone ({_zone_name(zone)})"
+            )
             raise ValueError(
-                f"{fn}: the time property {k!r} arrived without its type, and the session time zone "
-                f"({_zone_name(zone)}) is not UTC, so a TIMESTAMP and a TIMESTAMP_NTZ cannot be told apart. "
+                f"{fn}: the time property {k!r} arrived without its type, and {where} is not UTC, so a TIMESTAMP "
+                "and a TIMESTAMP_NTZ cannot be told apart. "
                 "Fix: pass typeof(attrs) as the 4th argument (the Python API does it for you), or use a UTC session"
             )
     return items

@@ -82,8 +82,9 @@ def st_asmvt(
         layer_name: The name of the layer.
         attrs_type: The type of `attrs`, as `typeof(attrs)` gives it. It tells a
             TIMESTAMP from a TIMESTAMP_NTZ, so a time is exact in any session time zone. The
-            Python API passes it for you. Leave it out in a UTC session. SQL default:
-            ``NULL``.
+            Python API passes it for you. Leave it out in a UTC session. A time in the hour
+            a clock goes back is refused with a `Fix:`: use a UTC session or pass
+            `unix_millis(t)`. SQL default: ``NULL``.
 
     Returns:
         The MVT protobuf of one layer holding the group's features.

@@ -198,13 +198,27 @@ def test_terrain_table_keeps_its_encoding(spark, tmp_path):
         spark.sql(f"DROP TABLE IF EXISTS {name}")
 
 
+def _agg_parents(frame, keys=(), payload="tile", resampling="average"):
+    """One parent level of ``frame`` with the SQL aggregate ``gbx_rst_tileparent_agg``: the reference the build matches."""
+    from pyspark.sql import functions as F
+
+    from databricks.labs.gbx.rasterx import functions as rx
+
+    keys = list(keys)
+    return frame.groupBy(
+        *keys,
+        (F.col("z") - 1).alias("pz"),
+        F.shiftrightunsigned("x", 1).alias("px"),
+        F.shiftrightunsigned("y", 1).alias("py"),
+    ).agg(
+        rx.rst_tileparent_agg("z", "x", "y", payload, F.lit(resampling)).alias("p")
+    ).select(*keys, F.col("pz").alias("z"), F.col("px").alias("x"), F.col("py").alias("y"), F.col("p").alias(payload))  # fmt: skip
+
+
 def _merge_parents_of(spark, table, z):
     """Merge the parents of level z by hand, as a run that stopped before its record update would have."""
-    from databricks.labs.gbx.tiles import _overviews
-
     level = spark.table(table).where(f"z = {z}").select("z", "x", "y", "tile")
-    s = _overviews._settings("average", None, 0.0, None)
-    gbx_tiles_write(_overviews._parents(level, [], "tile", s), table, mode="merge")
+    gbx_tiles_write(_agg_parents(level), table, mode="merge")
 
 
 def _set_record(spark, table, **rec):
@@ -621,17 +635,75 @@ def test_a_level_below_a_stopped_write_is_still_foreign(spark, table):
         gbx_tiles_build_overviews(spark, table, 0)
 
 
-def test_each_parent_of_one_write_is_built_once(spark, table):
-    """The levels of one pass read each level through one shared exchange: one aggregation a level in the plan."""
+@pytest.mark.parametrize("stage_levels", [1, 4])
+def test_each_level_of_a_pass_is_one_stage_of_one_line(
+    spark, table, monkeypatch, stage_levels
+):
+    """A pass is a line of grouped stages, each read once: one stage per STAGE_LEVELS levels, and no level twice."""
     from databricks.labs.gbx.tiles import _overviews
 
+    monkeypatch.setattr(_overviews, "STAGE_LEVELS", stage_levels)
     s = _overviews._settings("average", None, 0.0, None)
     lvl = spark.table(table).select("z", "x", "y", "tile")
-    frame = _overviews._chain(lvl, [], "tile", s, 4, 0)
+    frame = _overviews._chain(lvl, [], "tile", s, 4, 0, tiles=16)
     frame.write.format("noop").mode("overwrite").save()
     plan = frame._jdf.queryExecution().executedPlan().toString()
-    aggs = sum(plan.count(n) for n in ("ArrowAggregatePython", "AggregateInPandas"))
-    assert aggs == 4, plan
+    assert plan.count("FlatMapGroupsInPandas") == -(-4 // stage_levels), plan
+    assert sorted((r.z, r.x, r.y) for r in frame.collect()) == sorted(
+        (r.z, r.x, r.y) for r in _expected_keys(4, 0)
+    )
+
+
+def _expected_keys(top, low):
+    from types import SimpleNamespace
+
+    keys, cur = [], {(x, y) for x in range(4, 8) for y in range(4, 8)}
+    for z in range(top, low, -1):
+        cur = {(x >> 1, y >> 1) for x, y in cur}
+        keys += [SimpleNamespace(z=z - 1, x=x, y=y) for x, y in cur]
+    return keys
+
+
+@pytest.mark.parametrize(
+    "stage_levels, tail", [(1, 20_000), (2, 20_000), (4, 0), (4, 20_000)]
+)
+def test_the_build_gives_the_bytes_of_the_sql_aggregate(
+    spark, tmp_path, monkeypatch, stage_levels, tail
+):
+    """Every level, of two tilesets, against gbx_rst_tileparent_agg applied one level at a time."""
+    from databricks.labs.gbx.tiles import _overviews
+
+    name = f"tiles_ag_{tmp_path.name[-8:]}".replace("-", "_")
+    rows = [
+        ("a", 5, x, y, png(10 + 13 * x + 7 * y))
+        for x in range(8, 16)
+        for y in range(8, 16)
+        if (x + y) % 5
+    ]
+    rows += [
+        ("b", 5, x, y, png(200 - 9 * x)) for x in range(20, 24) for y in range(20, 24)
+    ]
+    df = spark.createDataFrame(rows, "ts STRING, z INT, x INT, y INT, bytes BINARY")
+    gbx_tiles_write(df, name, tileset_col="ts")
+    try:
+        monkeypatch.setattr(_overviews, "STAGE_LEVELS", stage_levels)
+        monkeypatch.setattr(_overviews, "TAIL_TILES", tail)
+        gbx_tiles_build_overviews(spark, name, 0)
+        got = sorted(
+            (r.ts, r.z, r.x, r.y, bytes(r.tile))
+            for r in spark.table(name).where("z < 5").collect()
+        )
+        cur, want = (
+            spark.table(name).where("z = 5").select("ts", "z", "x", "y", "tile"),
+            [],
+        )
+        for _ in range(5):
+            cur = _agg_parents(cur, ["ts"])
+            want += [(r.ts, r.z, r.x, r.y, bytes(r.tile)) for r in cur.collect()]
+            cur = spark.createDataFrame(cur.collect(), cur.schema)
+        assert got == sorted(want)
+    finally:
+        spark.sql(f"DROP TABLE IF EXISTS {name}")
 
 
 def test_a_resume_writes_a_stopped_multi_level_write_again_in_one_write(

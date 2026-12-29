@@ -50,48 +50,118 @@ def _validate(s: Dict[str, Any]) -> None:
         raise TileTableError(str(exc)) from exc
 
 
-def _parents(frame, keys: List[str], payload: str, s: Dict[str, Any]):
-    from pyspark.sql import functions as F
+# One group of a stage holds the tiles under one tile this many levels up (at most 4 ** 4 = 256 tiles), and builds
+# those levels in one Python call. A pass of more levels runs one such stage after another.
+STAGE_LEVELS = 4
+# A stage of a table build asks for one partition a group, up to this many. A shuffle of a hash on explicit columns
+# with an explicit count keeps its partitions on Serverless, which merges a small shuffle into one task otherwise.
+MAX_STAGE_PARTITIONS = 512
 
-    from databricks.labs.gbx.rasterx import functions as rx
 
-    return frame.groupBy(
-        *[F.col(k) for k in keys],
-        (F.col("z") - 1).alias("pz"),
-        F.shiftrightunsigned("x", 1).alias("px"),
-        F.shiftrightunsigned("y", 1).alias("py"),
-    ).agg(
-        rx.rst_tileparent_agg(
-            "z", "x", "y", payload,
-            F.lit(s["resampling"]), F.lit(s["encoding"]), F.lit(s["nodata_height"]), F.lit(s["background"]),
-        ).alias(payload)
-    ).select(*keys, F.col("pz").alias("z"), F.col("px").alias("x"), F.col("py").alias("y"), payload)  # fmt: skip
+def _subpyramid(children, top: int, low: int, s: Dict[str, Any]):
+    """The tiles of levels ``top - 1`` down to ``low`` built from ``children`` (``(x, y, bytes)`` at ``top``), as
+    ``(z, x, y, bytes)``. Each parent is ``build_parent`` of its children with a payload, as ``gbx_rst_tileparent_agg``
+    builds it: a NULL child is skipped, and a parent of no payload is NULL."""
+    from databricks.labs.gbx.pyrx.core.tileparent import build_parent
+
+    out, cur = [], list(children)
+    for z in range(top, low, -1):
+        groups: Dict[Any, list] = {}
+        for x, y, b in cur:
+            groups.setdefault((x >> 1, y >> 1), []).append((x, y, b))
+        cur = []
+        for (px, py), kids in sorted(groups.items()):
+            tile = build_parent(
+                [k for k in kids if k[2] is not None],
+                resampling=s["resampling"],
+                encoding=s["encoding"],
+                nodata_height=s["nodata_height"],
+                background=s["background"],
+                fn="gbx_rst_tileparent_agg",
+            )
+            cur.append((px, py, tile))
+            out.append((z - 1, px, py, tile))
+    return out
+
+
+def _stage_fn(
+    keys: List[str], payload: str, s: Dict[str, Any], top: int, low: int, keep: bool
+):
+    """The ``applyInPandas`` body of one stage. A group at ``top`` builds its levels down to ``low`` (and returns its
+    children too when ``keep``); a group of any other level passes through as it is."""
+    names = [*keys, "z", "x", "y", payload]
+
+    def run(pdf):
+        import pandas as pd
+
+        pdf = pdf[names]
+        if len(pdf) == 0 or int(pdf["z"].iloc[0]) != top:
+            return pdf
+        first = {k: pdf[k].iloc[0] for k in keys}
+        kids = [
+            (int(x), int(y), None if b is None else bytes(b))
+            for x, y, b in zip(pdf["x"], pdf["y"], pdf[payload])
+        ]
+        rows = [
+            {**first, "z": z, "x": x, "y": y, payload: b}
+            for z, x, y, b in _subpyramid(kids, top, low, s)
+        ]
+        built = pd.DataFrame(rows, columns=names)
+        return pd.concat([pdf, built], ignore_index=True) if keep else built
+
+    return run
 
 
 def _chain(
-    level, keys: List[str], payload: str, s: Dict[str, Any], from_z: int, min_z: int
+    level,
+    keys: List[str],
+    payload: str,
+    s: Dict[str, Any],
+    from_z: int,
+    min_z: int,
+    tiles: Optional[int] = None,
 ):
     """Every level from ``from_z - 1`` down to ``min_z``, built from ``level`` (the rows at ``from_z``), as one frame.
 
-    A level that feeds the next is partitioned by the next level's group keys. Its rows then sit behind one exchange,
-    which the union and the next level share (Spark reuses it), so each parent is built once. Without it each level
-    was built twice: once for the union and once for the level below (counted: 1,991 kernel calls for 996 parents).
-    The keys are the ones the next group-by needs, so this adds no shuffle.
+    Each parent is built once. A stage groups the tiles of its top level by their ancestor ``STAGE_LEVELS`` levels up
+    and builds its levels (at most ``STAGE_LEVELS``) in one call per group. The next stage reads that output: its own top level is grouped the
+    same way, and every other row passes through in groups of nearby tiles. So the plan is one line of stages, and no
+    stage is read twice. A union of one frame per level, as this was, is read once per level below it where Spark does
+    not share the exchange: on Serverless a 7-level pass of 2,916 tiles took 48 s against 4 s for its first level.
+    ``tiles`` (the tiles at ``from_z``, when known) sets each stage's partitions.
     """
     from pyspark.sql import functions as F
 
-    out, cur = None, level
-    for z in range(from_z, min_z, -1):
-        cur = _parents(cur, keys, payload, s)
-        if z - 1 > min_z:
-            cur = cur.repartition(
-                *[F.col(k) for k in keys],
-                F.col("z") - 1,
-                F.shiftrightunsigned("x", 1),
-                F.shiftrightunsigned("y", 1),
+    cols = [*keys, "z", "x", "y", payload]
+    cur, top, first = level.select(*cols), from_z, True
+    schema = cur.schema
+    while top > min_z:
+        low = max(min_z, top - STAGE_LEVELS)
+        here = F.col("z") == top
+
+        def ancestor(
+            c,
+        ):  # the tile STAGE_LEVELS up holds whole subtrees down to low, whatever low is
+            return F.when(here, F.shiftrightunsigned(c, STAGE_LEVELS)).otherwise(
+                F.shiftrightunsigned(c, 8)
             )
-        out = cur if out is None else out.unionByName(cur)
-    return out
+
+        group = [
+            *[F.col(k) for k in keys],
+            F.col("z").alias("_gz"),
+            ancestor("x").alias("_gx"),
+            ancestor("y").alias("_gy"),
+        ]
+        staged = cur.select(*cols, *group[len(keys) :])
+        by = [*keys, "_gz", "_gx", "_gy"]
+        if tiles is not None:
+            groups = max(1, tiles >> (2 * (from_z - top + STAGE_LEVELS)))
+            staged = staged.repartition(min(MAX_STAGE_PARTITIONS, groups), *by)
+        cur = staged.groupBy(*by).applyInPandas(
+            _stage_fn(keys, payload, s, top, low, keep=not first), schema
+        )
+        top, first = low, False
+    return cur
 
 
 def _check_range(min_z, from_z) -> None:
@@ -254,7 +324,7 @@ def build_table(
             rec["building_to"] = low
         _record(spark, table, rec)
         gbx_tiles_write(
-            _chain(rows_at(z), keys, "tile", s, z, low),
+            _chain(rows_at(z), keys, "tile", s, z, low, tiles=n),
             table,
             mode="merge",
             time_col=info["time_col"],

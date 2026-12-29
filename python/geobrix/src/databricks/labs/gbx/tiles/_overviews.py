@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from time import sleep as _sleep
 from typing import Any, Dict, List, Optional, Tuple
@@ -25,6 +26,7 @@ from databricks.labs.gbx.tiles._write import (
 )
 from databricks.labs.gbx.tiles.errors import TileTableError
 
+_LOG = logging.getLogger(__name__)
 FN = "gbx_tiles_build_overviews"
 KEY = C.PROP + "overviews"
 RASTER_TYPES = {"png", "jpeg", "webp"}
@@ -510,6 +512,27 @@ def _merge_records(spark, table: str, rows: List[tuple]) -> None:
         spark.catalog.dropTempView(view)
 
 
+def _delete_records(spark, table: str, pairs) -> None:
+    """ONE MERGE that deletes the records of ``pairs`` ((tileset, step) keys) from the sidecar."""
+    name = state_table(table)
+    if not pairs or not spark.catalog.tableExists(name):
+        return
+    view = f"__gbx_overviews_{uuid.uuid4().hex}"
+    rows = [(STATE_KIND, p[0], p[1], "", "") for p in pairs]
+    spark.createDataFrame(rows, _STATE_SCHEMA).createOrReplaceTempView(view)
+    try:
+        retry_conflict(
+            lambda: spark.sql(
+                f"MERGE INTO {name} t USING {view} s "
+                "ON t.kind = s.kind AND t.tileset <=> s.tileset AND t.time_us = s.time_us "
+                "WHEN MATCHED THEN DELETE"
+            ),
+            "the overview state",
+        )
+    finally:
+        spark.catalog.dropTempView(view)
+
+
 def _text(ts) -> Optional[str]:
     return None if ts is None else str(ts)
 
@@ -670,32 +693,60 @@ class _Series:
         self.keys = [k for k in (self.ts_col, self.col) if k]
         self.frame = spark.table(table)
         self.raw_of: Dict[Optional[str], Any] = {None: None}
-        # every (tileset, step) of the table: ONE grouped distinct, whatever the number of tilesets
+        # every (tileset, step) of the table, with what it holds at ``from_z``: ONE grouped aggregate, whatever the number
+        # of tilesets
         by = [_step_key(info, kind).alias("__k")]
         if self.ts_col:
             by.append(F.col(_q(self.ts_col)).alias("__ts"))
         self.value_of: Dict[Pair, Any] = {}
-        for r in self.frame.select(*by).distinct().collect():
+        self.at: set = set()  # steps with leaf tiles AT from_z
+        self.above: set = set()  # steps with tiles at from_z or finer
+        rows = (
+            self.frame.groupBy(*by)
+            .agg(
+                F.max((F.col("z") == from_z).cast("int")).alias("__at"),
+                F.max((F.col("z") >= from_z).cast("int")).alias("__above"),
+            )
+            .collect()
+        )
+        for r in rows:
             if r["__k"] is None or (self.ts_col and r["__ts"] is None):
                 continue
             pair, value = _pair_of(r, info, kind)
             self.value_of[pair] = value
             if self.ts_col:
                 self.raw_of[pair[0]] = r["__ts"]
-        self.wanted = self._pick(time)
-        self.fps = _fingerprints(
-            _StepFilter(self, self.wanted).where(self.frame), info, kind, from_z
+            if r["__at"]:
+                self.at.add(pair)
+            if r["__above"]:
+                self.above.add(pair)
+        # what ``time`` selects, before the leaf filter: the steps whose leaf tiles are gone (only overview rows are left)
+        # are selected too, to have those rows removed
+        self.selected = self._pick(time)
+        self.gone = {p: v for p, v in self.selected.items() if p not in self.above}
+        candidates = {p: v for p, v in self.selected.items() if p in self.at}
+        self.fps = (
+            _fingerprints(
+                _StepFilter(self, candidates).where(self.frame), info, kind, from_z
+            )
+            if candidates
+            else {}
         )
         # a step with leaves at from_z
-        self.wanted = {p: v for p, v in self.wanted.items() if p in self.fps}
+        self.wanted = {p: v for p, v in candidates.items() if p in self.fps}
 
     def _pick(self, time) -> Dict[Pair, Any]:
         """What ``time`` picks of each tileset's steps. A list or a range is resolved against the steps of every tileset
         together: it is refused only for a step no tileset has, and each tileset builds the steps it holds. ``"latest"``
-        is each tileset's own latest."""
+        is each tileset's own latest step that has leaf tiles (not one that only has overview rows).
+        """
+        latest = isinstance(time, str) and time == "latest"
+        pool = self.at if latest else set(self.value_of)
         by_ts: Dict[Optional[str], List[Any]] = {}
-        for p, v in self.value_of.items():
-            by_ts.setdefault(p[0], []).append(v)
+        for p in pool:
+            by_ts.setdefault(p[0], []).append(self.value_of[p])
+        if not pool:
+            return {}
         union = sorted(
             {T.micros(v): v for vs in by_ts.values() for v in vs}.values(), key=T.micros
         )
@@ -704,12 +755,11 @@ class _Series:
             T.time_block(
                 chosen, self.info["time_period"]
             )  # only a declared period is held against the steps
-        latest = isinstance(time, str) and time == "latest"
         allowed = {T.micros(v) for v in chosen}
         out = {}
         for ts, vals in by_ts.items():
             for v in T.select(vals, "latest") if latest else vals:
-                if T.micros(v) in allowed or latest:
+                if latest or T.micros(v) in allowed:
                     out[(ts, T.micros(v))] = v
         return out
 
@@ -811,14 +861,14 @@ class _Series:
                 then = was.get("tiles") if isinstance(was, dict) else None
                 now = sum(f["tiles"] for f in all_fps.values())
                 raise _refuse(
-                    f"the tiles at from_z={self.from_z} changed after the overviews were built ({then} tiles then "
+                    f"the tiles at from_z={self.from_z} changed or were added after the overviews were built ({then} tiles then "
                     f"and {now} now, or other bytes), so the levels below it are stale",
                     'pass replace=True with time="all" to rebuild every step (the property record cannot say which step changed)',
                 )
             left_out = [
                 p
                 for p in self._pairs_where(F.col("z") < self.from_z)
-                if p not in self.wanted
+                if p not in self.selected
             ]
             if left_out:
                 raise _refuse(
@@ -829,6 +879,23 @@ class _Series:
         spark = self.spark
         spark.sql(
             f"ALTER TABLE {self.table} UNSET TBLPROPERTIES IF EXISTS ({_lit(KEY)})"
+        )
+
+    def drop_gone(self) -> None:
+        """Remove the overview levels and the records of the selected steps whose leaf tiles are gone: overviews of
+        deleted leaves are stale by definition, so any build that selects the steps removes them.
+        """
+        if not self.gone:
+            return
+        self.filter_of(self.gone).delete(f"z < {self.from_z}")
+        _delete_records(self.spark, self.table, self.gone)
+        shown = ", ".join(self.label(p) for p in sorted(self.gone)[:3])
+        _LOG.warning(
+            "%s: removed the overviews of %d step(s) whose leaf tiles are gone (%s%s)",
+            FN,
+            len(self.gone),
+            shown,
+            ", ..." if len(self.gone) > 3 else "",
         )
 
     def classify(self, done, replace: bool):
@@ -955,10 +1022,11 @@ def _build_series(
     unless ``replace``. Every level of every step to build is ONE pass (the time column is a group key of the parent
     aggregation, as the tileset is) and ONE MERGE of records."""
     series = _Series(spark, table, info, kind, s, from_z, min_z, time)
-    if not series.wanted:
+    if not series.wanted and not series.gone:
         return table
     _open_state(spark, table, _table_id(spark, table))
     series.migrate(raw, replace)
+    series.drop_gone()
     start, old, changed = series.classify(_read_states(spark, table), replace)
     if changed:
         raise _refuse(

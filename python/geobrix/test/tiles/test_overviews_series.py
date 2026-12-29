@@ -406,6 +406,62 @@ def test_two_first_builds_both_create_the_sidecar():
     assert ov._open_state(Spark(), "t", "id") == "t__gbx_state"
 
 
+def drop_leaves(spark, table, hour):
+    """Delete the leaf tiles of one step, keeping its overview rows."""
+    spark.sql(
+        f"DELETE FROM {table} WHERE z = 2 AND t = TIMESTAMP'2026-06-01 0{hour}:00:00Z'"
+    )
+
+
+def rows_of(spark, table, hour, where="z < 2"):
+    return (
+        spark.table(table)
+        .where(f"{where} AND t = TIMESTAMP'2026-06-01 0{hour}:00:00Z'")
+        .count()
+    )
+
+
+def test_a_step_whose_leaves_are_gone_loses_its_overviews_under_a_c_record(
+    spark, table
+):
+    tf.gbx_tiles_build_overviews(spark, table, 0)
+    as_c_built(spark, table)
+    drop_leaves(spark, table, 1)
+    with pytest.raises(Exception, match="changed or were added.*Fix: .*time=.all"):
+        tf.gbx_tiles_build_overviews(spark, table, 0)
+    tf.gbx_tiles_build_overviews(
+        spark, table, 0, replace=True
+    )  # no loop back to itself
+    assert rows_of(spark, table, 1) == 0
+    assert rows_of(spark, table, 0) > 0 and count_z(spark, table, 0) == 1
+    assert set(state(spark, table)) == {"2026-06-01T00:00:00Z"}
+    assert "gbx.tiles.overviews" not in props(spark, table)
+
+
+def test_a_step_whose_leaves_are_gone_loses_overviews_and_record(spark, table, caplog):
+    tf.gbx_tiles_build_overviews(spark, table, 0)
+    drop_leaves(spark, table, 1)
+    with caplog.at_level("WARNING"):
+        tf.gbx_tiles_build_overviews(spark, table, 0)  # no replace needed
+    assert "removed the overviews of 1 step(s) whose leaf tiles are gone" in caplog.text
+    assert rows_of(spark, table, 1) == 0 and rows_of(spark, table, 0) > 0
+    assert set(state(spark, table)) == {"2026-06-01T00:00:00Z"}
+
+
+def test_latest_is_the_latest_step_with_leaf_tiles(spark, table):
+    tf.gbx_tiles_build_overviews(spark, table, 0)
+    drop_leaves(spark, table, 1)  # step 1 has overview rows only
+    tf.gbx_tiles_build_overviews(
+        spark, table, 0, time="latest"
+    )  # step 0: built, nothing to do
+    assert rows_of(spark, table, 1) > 0
+    assert set(state(spark, table)) == {"2026-06-01T00:00:00Z", "2026-06-01T01:00:00Z"}
+    tf.gbx_tiles_build_overviews(
+        spark, table, 0
+    )  # a series form that selects it removes them
+    assert rows_of(spark, table, 1) == 0
+
+
 def test_frame_source_refuses_a_time(spark):
     df = spark.createDataFrame([(0, 0, 0, leaf(1))], "z INT, x INT, y INT, tile BINARY")
     with pytest.raises(ValueError, match="Fix: "):

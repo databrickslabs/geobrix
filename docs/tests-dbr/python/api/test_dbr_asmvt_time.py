@@ -21,6 +21,40 @@ STRUCT = (
 ZONES = ["America/New_York", "+01:00"]
 
 
+_INSTANTS = [1768435200, 1784073600]  # 2026-01-15 and 2026-07-15, UTC
+
+
+def _offset_s(zone, ts):
+    """The UTC offset of a zone at an instant, in seconds."""
+    import datetime
+
+    return int(datetime.datetime.fromtimestamp(ts, zone).utcoffset().total_seconds())
+
+
+def _default_zone_seen(spark, session_zone):
+    """What one worker task sees BEFORE any test sets the conf: the task property, the zone name and the UTC offsets
+    of the worker's own clock."""
+    import pandas as pd
+    from pyspark.sql.functions import pandas_udf
+
+    @pandas_udf("string")
+    def seen(x: pd.Series) -> pd.Series:
+        import datetime
+        import json
+        import time
+
+        from pyspark import TaskContext
+
+        tc = TaskContext.get()
+        prop = None if tc is None else tc.getLocalProperty("spark.sql.session.timeZone")
+        offs = [int(datetime.datetime.fromtimestamp(t).astimezone().utcoffset().total_seconds()) for t in (1768435200, 1784073600)]
+        return pd.Series([json.dumps({"property": prop, "tzname": list(time.tzname), "offsets": offs})] * len(x))
+
+    import json
+
+    return json.loads(spark.range(1).select(seen("id").alias("z")).collect()[0]["z"])
+
+
 def _say(request, line):
     """Write a line to the run's output (pytest hides print on a pass)."""
     reporter = request.config.pluginmanager.get_plugin("terminalreporter")
@@ -41,12 +75,27 @@ def vt(request, spark):
 
     register(spark)
     before = spark.conf.get("spark.sql.session.timeZone")
+    seen = _default_zone_seen(spark, before)
     _say(
         request,
         "ASMVT-TIME runtime {} spark {} session zone {}".format(
             os.environ.get("DATABRICKS_RUNTIME_VERSION", "serverless/unknown"), spark.version, before
         ),
     )
+    _say(
+        request,
+        "ASMVT-TIME default zone: session {!r}, task property {!r}, worker tzname {!r}, "
+        "worker offsets (Jan, Jul) {}".format(before, seen["property"], seen["tzname"], seen["offsets"]),
+    )
+    # What the code needs. With the property present it is the session zone. With it absent the code falls back to the
+    # worker's own zone, which must then be the session's default zone: the same UTC offset at both instants.
+    from databricks.labs.gbx.pyvx._props import zone_from_id
+
+    want = [_offset_s(zone_from_id(before), t) for t in _INSTANTS]
+    if seen["property"] is None:
+        assert seen["offsets"] == want, "no task property and the worker zone is not the session's default: " + repr(seen)
+    else:
+        assert [_offset_s(zone_from_id(seen["property"]), t) for t in _INSTANTS] == want, repr(seen)
 
     def props(blob):
         layer = next(iter(mapbox_vector_tile.decode(bytes(blob)).values()))
@@ -121,9 +170,9 @@ def test_the_pyramid_table_function_with_analyze_plans(vt):
     assert df.count() == 1 + 1  # z0: one tile; z1: the tile holding POINT (0 0)
 
 
-def test_the_session_zone_task_property_is_what_the_session_set(vt, request):
-    """The aggregate takes the session zone from the task's local properties. Record what a worker sees by default,
-    then check that a zone the session sets reaches it."""
+def test_the_session_zone_task_property_is_what_the_session_set(vt):
+    """The aggregate takes the session zone from the task's local properties: a zone the session sets reaches it.
+    (What a worker sees before anything is set is checked in the module fixture.)"""
     import pandas as pd
     from pyspark.sql.functions import pandas_udf
 
@@ -138,7 +187,6 @@ def test_the_session_zone_task_property_is_what_the_session_set(vt, request):
     def seen():
         return vt.spark.range(1).select(zone_seen("id").alias("z")).collect()[0]["z"]
 
-    _say(request, "ASMVT-TIME task property by default: {}".format(seen()))
     _zone(vt, "America/New_York")
     assert seen() == "America/New_York"
     _zone(vt, "+01:00")

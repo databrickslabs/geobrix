@@ -37,7 +37,7 @@ def st_asmvt_sql_example():
     the aggregator which tile's blob to build.
     """
     return """
-SELECT z, x, y, gbx_st_asmvt(geom_wkb, attrs, 'layer') AS mvt
+SELECT z, x, y, gbx_st_asmvt(geom_wkb, attrs, 'layer', to_json(attrs)) AS mvt
 FROM mvt_features
 GROUP BY z, x, y;
 """

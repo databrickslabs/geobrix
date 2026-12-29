@@ -95,11 +95,11 @@ VECTOR_AGGREGATE = (
         {"layer": "roads", "features": TWO["features"]},
         ONLY,
     ),
-    # the optional fourth argument: the attrs' type, as typeof(attrs) gives it
+    # the optional fourth argument: the attrs as JSON text (read only for a time field; these attrs hold none)
     Case(
-        "asmvt_attrs_type",
+        "asmvt_attrs_json",
         MVT,
-        (Build("mvt_two_wkb"), "lyr", "struct<name:string,n:bigint>"),
+        (Build("mvt_two_wkb"), "lyr", '{"name":"a","n":1}'),
         "mvt_layer",
         TWO,
         ONLY,

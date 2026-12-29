@@ -71,7 +71,7 @@ def st_asmvt(
     geom: ColLike,
     attrs: ColLike,
     layer_name: ColLike,
-    attrs_type: ColLike = None,
+    attrs_json: ColLike = None,
 ) -> Column:
     """Encode a group of features into one Mapbox Vector Tile layer.
 
@@ -80,23 +80,24 @@ def st_asmvt(
             or empty geometry is skipped.
         attrs: The feature's attributes, a struct of any fields.
         layer_name: The name of the layer.
-        attrs_type: The type of `attrs`, as `typeof(attrs)` gives it. It tells a
-            TIMESTAMP from a TIMESTAMP_NTZ, so a time is exact in any session time zone. The
-            Python API passes it for you. Leave it out in a UTC session. A time in the hour
-            a clock goes back is refused with a `Fix:`: use a UTC session or pass
-            `unix_millis(t)`. SQL default: ``NULL``.
+        attrs_json: The attributes as JSON text: pass `to_json(attrs)`. It makes a
+            TIMESTAMP exact in any session time zone, and both passes of the hour a clock
+            goes back keep their own instant. A TIMESTAMP_NTZ is read as UTC. The Python API
+            passes it for you. Without it, GeoBrix sees only local clock times and reads
+            them as Spark does: in the session time zone, with the earlier offset for a
+            repeated hour. SQL default: ``NULL``.
 
     Returns:
         The MVT protobuf of one layer holding the group's features.
 
-    SQL: ``gbx_st_asmvt(geom, attrs, layer_name, [attrs_type])``
+    SQL: ``gbx_st_asmvt(geom, attrs, layer_name, [attrs_json])``
     """
     return _api.call(
         "gbx_st_asmvt",
         geom,
         attrs,
         layer_name,
-        attrs_type,
+        attrs_json,
     )
 
 

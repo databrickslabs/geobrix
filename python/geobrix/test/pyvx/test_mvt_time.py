@@ -105,18 +105,18 @@ def _agg_props(spark, struct, args=""):
     return layer["features"][0]["properties"]
 
 
-def test_aggregate_with_attrs_type_is_exact_in_a_non_utc_session(spark, session_zone):
+def test_aggregate_with_attrs_json_is_exact_in_a_non_utc_session(spark, session_zone):
     session_zone("America/New_York")
     got = _agg_props(
         spark,
         "named_struct('t', TIMESTAMP'2026-03-08 07:00:00Z', "
         "'n', TIMESTAMP_NTZ'2026-03-08 07:00:00', 'd', DATE'2026-03-08', 's', 'x')",
-        ", typeof(attrs)",
+        ", to_json(attrs)",
     )
     assert got == {"t": T_MS, "n": T_MS, "d": 1772928000000, "s": "x"}
 
 
-def test_aggregate_python_api_passes_the_type_itself(spark, session_zone):
+def test_aggregate_python_api_passes_the_json_itself(spark, session_zone):
     from databricks.labs.gbx.vectorx import functions as vx
 
     session_zone("America/New_York")
@@ -129,24 +129,76 @@ def test_aggregate_python_api_passes_the_type_itself(spark, session_zone):
     assert props["properties"] == {"t": T_MS, "n": T_MS}
 
 
-def test_aggregate_without_attrs_type_refuses_a_time_in_a_non_utc_session(
+# Without ``attrs_json`` a TIMESTAMP and a TIMESTAMP_NTZ both arrive as a local wall clock. They are read in the session
+# zone as Spark reads a local time: the earlier offset of a repeated hour, forward over a skipped one; nothing is refused.
+NY_NTZ_0307 = 1772967600000  # TIMESTAMP_NTZ 2026-03-08 07:00 read as a New York wall clock: 07:00 EDT = 11:00Z
+
+
+def test_aggregate_without_attrs_json_reads_a_timestamp_in_the_session_zone(
     spark, session_zone
 ):
     session_zone("America/New_York")
-    for value in (
-        "TIMESTAMP'2026-03-08 07:00:00Z'",
-        "TIMESTAMP_NTZ'2026-03-08 07:00:00'",
-    ):
-        with pytest.raises(Exception) as err:
-            _agg_props(spark, f"named_struct('t', {value})")
-        text = str(err.value)
-        assert "gbx_st_asmvt" in text
-        assert "Fix: pass typeof(attrs) as the 4th argument" in text
-        assert "the Python API does it for you" in text
-        assert "use a UTC session" in text
+    assert _agg_props(spark, f"named_struct('t', TIMESTAMP'2026-03-08 07:00:00Z')") == {
+        "t": T_MS
+    }
 
 
-def test_aggregate_without_attrs_type_is_exact_with_a_date_in_a_non_utc_session(
+def test_aggregate_without_attrs_json_never_refuses_the_repeated_hour(
+    spark, session_zone
+):
+    """Both 01:30 wall clocks read with the earlier offset, as ``CAST('2026-11-01 01:30:00' AS TIMESTAMP)`` does."""
+    session_zone("America/New_York")
+    for text in ("2026-11-01 05:30:00Z", "2026-11-01 06:30:00Z"):
+        got = _agg_props(spark, f"named_struct('t', TIMESTAMP'{text}')")
+        assert got == {"t": FALL_FIRST}, text
+    assert _agg_props(spark, "named_struct('t', TIMESTAMP'2026-11-01 07:30:00Z')") == {
+        "t": FALL_AFTER
+    }
+
+
+def test_aggregate_without_attrs_json_reads_a_timestamp_ntz_in_the_session_zone(
+    spark, session_zone
+):
+    """As ``CAST(ntz AS TIMESTAMP)`` does: a wall clock of the session zone, not of UTC."""
+    session_zone("America/New_York")
+    assert _agg_props(
+        spark, "named_struct('n', TIMESTAMP_NTZ'2026-03-08 07:00:00')"
+    ) == {"n": NY_NTZ_0307}
+    assert _agg_props(
+        spark, "named_struct('n', TIMESTAMP_NTZ'2026-11-01 01:30:00')"
+    ) == {"n": FALL_FIRST}
+    # a skipped wall clock moves forward by the gap: 02:30 does not exist on 2026-03-08, it reads as 03:30 EDT
+    assert _agg_props(
+        spark, "named_struct('n', TIMESTAMP_NTZ'2026-03-08 02:30:00')"
+    ) == {"n": 1772955000000}
+
+
+def test_aggregate_without_attrs_json_is_exact_in_a_utc_session(spark, session_zone):
+    session_zone("UTC")
+    got = _agg_props(
+        spark,
+        "named_struct('t', TIMESTAMP'2026-11-01 06:30:00Z', 'n', TIMESTAMP_NTZ'2026-03-08 07:00:00')",
+    )
+    assert got == {"t": FALL_SECOND, "n": T_MS}
+
+
+def test_aggregate_with_attrs_json_keeps_what_the_three_argument_call_cannot(
+    spark, session_zone
+):
+    """The same repeated hour with ``to_json(attrs)``: the second pass keeps its own instant, and a TIMESTAMP_NTZ is
+    a UTC wall clock."""
+    session_zone("America/New_York")
+    assert _agg_props(
+        spark, "named_struct('t', TIMESTAMP'2026-11-01 06:30:00Z')", ", to_json(attrs)"
+    ) == {"t": FALL_SECOND}
+    assert _agg_props(
+        spark,
+        "named_struct('n', TIMESTAMP_NTZ'2026-03-08 07:00:00')",
+        ", to_json(attrs)",
+    ) == {"n": T_MS}
+
+
+def test_aggregate_without_attrs_json_is_exact_with_a_date_in_a_non_utc_session(
     spark, session_zone
 ):
     session_zone("America/New_York")
@@ -154,20 +206,6 @@ def test_aggregate_without_attrs_type_is_exact_with_a_date_in_a_non_utc_session(
         "d": 1772928000000,
         "i": 3,
     }
-
-
-def test_aggregate_ambiguous_wall_clock_is_refused(spark, session_zone):
-    """2026-11-01 05:30Z is 01:30 EDT, a wall clock New York shows twice: the pandas path lost which one."""
-    session_zone("America/New_York")
-    with pytest.raises(Exception) as err:
-        _agg_props(
-            spark,
-            "named_struct('t', TIMESTAMP'2026-11-01 05:30:00Z')",
-            ", typeof(attrs)",
-        )
-    text = str(err.value)
-    assert "gbx_st_asmvt" in text
-    assert "Fix: use a UTC session or pass unix_millis(t)" in text
 
 
 @pytest.fixture
@@ -187,15 +225,14 @@ def worker_zone():
     time.tzset()
 
 
-def _pyramid_handler(fields, transport="pickle"):
+def _pyramid_handler(fields):
     """The pyramid UDTF handler as the engine builds it: analyze() over the attrs struct, then __init__(result)."""
     from pyspark.sql.types import BinaryType, StructType
     from pyspark.sql.udtf import AnalyzeArgument
 
     from databricks.labs.gbx.pyvx.functions import _AsMvtPyramidUDTF
 
-    # the Arrow form builds its own handler class (it knows the transport loses ``fold``)
-    cls = _AsMvtPyramidUDTF.form(transport).func
+    cls = _AsMvtPyramidUDTF.func
 
     def arg(dtype):
         return AnalyzeArgument(dtype, None, False, False)
@@ -262,15 +299,13 @@ def test_pyramid_time_zones_end_to_end(tmp_path):
 
             from databricks.labs.gbx.pyvx.functions import _AsMvtPyramidUDTF
 
-            for label in ("pickle", "arrow"):
-                attrs = F.struct(
-                    F.expr("TIMESTAMP'2026-03-08 07:00:00Z'").alias("t"),
-                    F.expr("TIMESTAMP_NTZ'2026-03-08 07:00:00'").alias("n"),
-                )
-                form = _AsMvtPyramidUDTF.form(label)
-                got = form(F.expr("X'{POINT_HEX}'"), attrs, F.lit(0), F.lit(0)).collect()[0]
-                layer = next(iter(mapbox_vector_tile.decode(bytes(got["mvt_bytes"])).values()))
-                print("FORM", label, layer["features"][0]["properties"])
+            attrs = F.struct(
+                F.expr("TIMESTAMP'2026-03-08 07:00:00Z'").alias("t"),
+                F.expr("TIMESTAMP_NTZ'2026-03-08 07:00:00'").alias("n"),
+            )
+            got = _AsMvtPyramidUDTF(F.expr("X'{POINT_HEX}'"), attrs, F.lit(0), F.lit(0)).collect()[0]
+            layer = next(iter(mapbox_vector_tile.decode(bytes(got["mvt_bytes"])).values()))
+            print("FORM", layer["features"][0]["properties"])
             """))
     env = dict(os.environ, TZ="Asia/Kolkata")
     out = subprocess.run(
@@ -286,9 +321,7 @@ def test_pyramid_time_zones_end_to_end(tmp_path):
     )
     assert line == f"PROPS {{'t': {T_MS}, 'n': {T_MS}, 'd': 1772928000000}}"
     forms = [ln for ln in out.stdout.splitlines() if ln.startswith("FORM")]
-    assert forms == [
-        f"FORM {k} {{'t': {T_MS}, 'n': {T_MS}}}" for k in ("pickle", "arrow")
-    ], out.stderr[-1500:]
+    assert forms == [f"FORM {{'t': {T_MS}, 'n': {T_MS}}}"], out.stderr[-1500:]
 
 
 # --- the fall-back hour: a wall clock a zone shows twice -------------------------------------------------------------
@@ -303,33 +336,13 @@ def _pickled_value(epoch_ms):
     return TimestampType().fromInternal(epoch_ms * 1000)
 
 
-def _timestamp_handler(transport="pickle"):
+def _timestamp_handler():
     from pyspark.sql.types import StructField, TimestampType
 
-    return _pyramid_handler([StructField("t", TimestampType())], transport)
+    return _pyramid_handler([StructField("t", TimestampType())])
 
 
-def test_arrow_path_refuses_a_wall_clock_the_zone_shows_twice(worker_zone):
-    import pandas as pd
-
-    worker_zone("America/New_York")
-    handler = _timestamp_handler()
-    with pytest.raises(ValueError) as err:
-        _tile_property(handler, {"t": pd.Timestamp("2026-11-01 01:30:00")}, "t")
-    assert "gbx_st_asmvt_pyramid" in str(err.value)
-    assert "Fix: use a UTC session or pass unix_millis(t)" in str(err.value)
-
-
-def test_arrow_path_reads_the_hour_after_the_repeat_exactly(worker_zone):
-    import pandas as pd
-
-    worker_zone("America/New_York")
-    handler = _timestamp_handler()
-    got = _tile_property(handler, {"t": pd.Timestamp("2026-11-01 02:30:00")}, "t")
-    assert got == FALL_AFTER
-
-
-def test_pickled_path_keeps_both_passes_of_the_repeated_hour(worker_zone):
+def test_pyramid_keeps_both_passes_of_the_repeated_hour(worker_zone):
     """``fromtimestamp`` sets ``fold`` for the second pass, so the pickled path loses nothing and is read exactly."""
     worker_zone("America/New_York")
     handler = _timestamp_handler()
@@ -340,46 +353,102 @@ def test_pickled_path_keeps_both_passes_of_the_repeated_hour(worker_zone):
     assert _tile_property(handler, {"t": _pickled_value(FALL_AFTER)}, "t") == FALL_AFTER
 
 
-@pytest.mark.parametrize("path", ["arrow", "pickled"])
-def test_a_fixed_offset_zone_is_never_refused(worker_zone, path):
-    import pandas as pd
-
+def test_a_fixed_offset_worker_zone_is_read_exactly(worker_zone):
     worker_zone("Asia/Kolkata")
-    handler = _timestamp_handler()
-    value = (
-        pd.Timestamp("2026-03-08 12:30:00") if path == "arrow" else _pickled_value(T_MS)
+    assert (
+        _tile_property(_timestamp_handler(), {"t": _pickled_value(T_MS)}, "t") == T_MS
     )
-    assert _tile_property(handler, {"t": value}, "t") == T_MS
 
 
-def test_fall_back_hour_end_to_end(tmp_path):
-    """A real worker (zone New York, session zone New York): the pickled form reads both passes of the repeated
-    hour exactly; the Arrow form refuses the repeated wall clock and reads the hour after it exactly.
+def test_the_pyramid_has_no_arrow_form():
+    """Spark's Arrow UDTF hands a naive datetime that has lost which pass of a repeated hour it was, so the pyramid
+    is the pickled UDTF only (a geometry row, not a tile)."""
+    from pyspark.util import PythonEvalType
+
+    from databricks.labs.gbx.pyvx.functions import _AsMvtPyramidUDTF
+
+    assert not hasattr(_AsMvtPyramidUDTF, "form")
+    assert _AsMvtPyramidUDTF.evalType == PythonEvalType.SQL_TABLE_UDF
+
+
+# --- the fall-back hour keeps both occurrences ------------------------------------------------------------------------
+# Data in the repeated hour is real: a customer expects both rows (an hour of double data), never a refused tile build.
+_FALL_ROWS = (
+    "(SELECT X'{hex}' AS geom, named_struct('t', TIMESTAMP'2026-11-01 05:30:00Z', 'i', 1) AS attrs UNION ALL "
+    "SELECT X'{hex}', named_struct('t', TIMESTAMP'2026-11-01 06:30:00Z', 'i', 2) UNION ALL "
+    "SELECT X'{hex}', named_struct('t', TIMESTAMP'2026-11-01 07:30:00Z', 'i', 3))"
+).format(hex=POINT_HEX)
+
+
+def _times_by_id(blob):
+    layer = next(iter(mapbox_vector_tile.decode(bytes(blob)).values()))
+    return {f["properties"]["i"]: f["properties"]["t"] for f in layer["features"]}
+
+
+def test_aggregate_keeps_both_passes_of_the_repeated_hour_in_sql(spark, session_zone):
+    """``to_json(attrs)`` as the 4th argument: both 01:30 wall clocks of New York are exact, nothing is refused."""
+    session_zone("America/New_York")
+    row = spark.sql(
+        f"SELECT gbx_st_asmvt(geom, attrs, 'layer', to_json(attrs)) AS b FROM {_FALL_ROWS}"
+    ).collect()[0]
+    assert _times_by_id(row["b"]) == {1: FALL_FIRST, 2: FALL_SECOND, 3: FALL_AFTER}
+
+
+def test_aggregate_keeps_both_passes_of_the_repeated_hour_in_python(
+    spark, session_zone
+):
+    from databricks.labs.gbx.vectorx import functions as vx
+
+    session_zone("America/New_York")
+    row = (
+        spark.sql(f"SELECT * FROM {_FALL_ROWS}")
+        .agg(vx.st_asmvt("geom", "attrs", "layer").alias("b"))
+        .collect()[0]
+    )
+    assert _times_by_id(row["b"]) == {1: FALL_FIRST, 2: FALL_SECOND, 3: FALL_AFTER}
+
+
+def test_pyramid_keeps_both_passes_of_the_repeated_hour_in_sql(spark, session_zone):
+    session_zone("America/New_York")
+    rows = spark.sql(
+        f"SELECT attrs.i AS i, p.mvt_bytes AS b FROM {_FALL_ROWS} AS f, "
+        "LATERAL gbx_st_asmvt_pyramid(f.geom, f.attrs, 0, 0) AS p"
+    ).collect()
+    got = {r["i"]: _decoded_t(r["b"]) for r in rows}
+    assert got == {1: FALL_FIRST, 2: FALL_SECOND, 3: FALL_AFTER}
+
+
+def test_pyramid_keeps_both_passes_where_the_session_would_pick_arrow(tmp_path):
+    """A worker whose own zone is New York (a DST zone) and a registry that picks Arrow for tile table functions:
+    Spark 4.2's Arrow UDTF hands a naive datetime with ``fold`` 0 there, so the repeated hour could not be read.
+    The pyramid takes the pickled transport on every session, so both passes are exact.
     """
-    script = tmp_path / "e2e_fall_back.py"
+    script = tmp_path / "e2e_fall_back_registered.py"
     script.write_text(textwrap.dedent(f"""
             import mapbox_vector_tile
-            from pyspark.sql import SparkSession, functions as F
+            from pyspark.sql import SparkSession
+            from databricks.labs.gbx.manager import capabilities
+
+            _path = capabilities.path
+            capabilities.path = lambda sp, op: "tile_udtf:arrow" if op == "tile_udtf" else _path(sp, op)
             from databricks.labs.gbx import manager
-            from databricks.labs.gbx.pyvx.functions import _AsMvtPyramidUDTF
 
             spark = (
-                SparkSession.builder.master("local[1]").appName("fall-back-e2e")
+                SparkSession.builder.master("local[1]").appName("fall-back-registered")
                 .config("spark.sql.session.timeZone", "America/New_York")
                 .config("spark.sql.shuffle.partitions", "1").getOrCreate()
             )
             manager.register(spark)
-            for label in ("pickle", "arrow"):
-                for text in ("2026-11-01 05:30:00Z", "2026-11-01 06:30:00Z", "2026-11-01 07:30:00Z"):
-                    attrs = F.struct(F.expr("TIMESTAMP'" + text + "'").alias("t"))
-                    try:
-                        got = _AsMvtPyramidUDTF.form(label)(
-                            F.expr("X'{POINT_HEX}'"), attrs, F.lit(0), F.lit(0)
-                        ).collect()[0]
-                        layer = next(iter(mapbox_vector_tile.decode(bytes(got["mvt_bytes"])).values()))
-                        print("RESULT", label, text, layer["features"][0]["properties"]["t"])
-                    except Exception as e:
-                        print("RESULT", label, text, "REFUSED" if "shows twice" in str(e) and "unix_millis(t)" in str(e) else "ERROR " + str(e)[-300:])
+            for text in ("2026-11-01 05:30:00Z", "2026-11-01 06:30:00Z", "2026-11-01 07:30:00Z"):
+                try:
+                    got = spark.sql(
+                        "SELECT mvt_bytes FROM gbx_st_asmvt_pyramid(X'{POINT_HEX}', "
+                        "named_struct('t', TIMESTAMP'" + text + "'), 0, 0)"
+                    ).collect()[0]
+                    layer = next(iter(mapbox_vector_tile.decode(bytes(got["mvt_bytes"])).values()))
+                    print("RESULT", text, layer["features"][0]["properties"]["t"])
+                except Exception as e:
+                    print("RESULT", text, "ERROR", str(e)[-200:].replace(chr(10), " "))
             """))
     out = subprocess.run(
         [sys.executable, str(script)],
@@ -390,52 +459,13 @@ def test_fall_back_hour_end_to_end(tmp_path):
     )
     got = [ln for ln in out.stdout.splitlines() if ln.startswith("RESULT")]
     assert got == [
-        f"RESULT pickle 2026-11-01 05:30:00Z {FALL_FIRST}",
-        f"RESULT pickle 2026-11-01 06:30:00Z {FALL_SECOND}",
-        f"RESULT pickle 2026-11-01 07:30:00Z {FALL_AFTER}",
-        "RESULT arrow 2026-11-01 05:30:00Z REFUSED",
-        "RESULT arrow 2026-11-01 06:30:00Z REFUSED",
-        f"RESULT arrow 2026-11-01 07:30:00Z {FALL_AFTER}",
+        f"RESULT 2026-11-01 05:30:00Z {FALL_FIRST}",
+        f"RESULT 2026-11-01 06:30:00Z {FALL_SECOND}",
+        f"RESULT 2026-11-01 07:30:00Z {FALL_AFTER}",
     ], out.stderr[-1500:]
 
 
-# --- typeof(attrs) with names that hold ':' ',' ' ' '<' '>' ----------------------------------------------------------
-ODD_TYPE = (
-    "struct<a:b:timestamp,c,d:timestamp_ntz,e f:int,g<h>:string,"
-    "n:struct<x:y:timestamp,z:int>,q:ts:string>"
-)
-ODD_KEYS = ("a:b", "c,d", "e f", "g<h>", "n", "q:ts")
-
-
-def test_type_text_is_read_against_the_field_names():
-    from databricks.labs.gbx.pyvx._props import timestamp_field_names
-
-    assert timestamp_field_names(ODD_TYPE, ODD_KEYS) == ("a:b",)
-    # a nested struct's own TIMESTAMP is not a top-level field
-    assert timestamp_field_names("struct<n:struct<t:timestamp>>", ("n",)) == ()
-    assert timestamp_field_names("struct<t:timestamp,u:timestamp_ntz>", ("t", "u")) == (
-        "t",
-    )
-    assert timestamp_field_names("struct<d:decimal(10,2),t:timestamp>", ("d", "t")) == (
-        "t",
-    )
-    assert timestamp_field_names("int", ("t",)) is None
-    assert timestamp_field_names(None, ("t",)) is None
-
-
-def test_type_text_that_fits_two_ways_is_refused():
-    """A nested struct that repeats the outer names in order: the text reads as TIMESTAMP ``b`` or as none."""
-    from databricks.labs.gbx.pyvx._props import timestamp_field_names
-
-    text = "struct<a:struct<q:int,b:timestamp,c:int>,b:int,c:string>"
-    with pytest.raises(ValueError) as err:
-        timestamp_field_names(text, ("a", "b", "c"))
-    assert "gbx_st_asmvt" in str(err.value)
-    assert "Fix: rename the field, or pass unix_millis(t) in the struct" in str(
-        err.value
-    )
-
-
+# --- attrs_json: field names with odd characters, and the JSON time forms ----------------------------------------------
 def test_aggregate_reads_odd_field_names_exactly(spark, session_zone):
     session_zone("America/New_York")
     got = _agg_props(
@@ -443,7 +473,7 @@ def test_aggregate_reads_odd_field_names_exactly(spark, session_zone):
         "named_struct('a:b', TIMESTAMP'2026-03-08 07:00:00Z', "
         "'c,d', TIMESTAMP_NTZ'2026-03-08 07:00:00', 'e f', 1, 'g<h>', 'x', "
         "'n', named_struct('x:y', TIMESTAMP'2026-03-08 07:00:00Z', 'z', 2), 'q:ts', 'timestamp,x')",
-        ", typeof(attrs)",
+        ", to_json(attrs)",
     )
     assert got["a:b"] == T_MS
     assert got["c,d"] == T_MS
@@ -451,20 +481,77 @@ def test_aggregate_reads_odd_field_names_exactly(spark, session_zone):
     assert "n" in got  # a nested struct is written as text, as before
 
 
-def test_arrow_transport_refuses_a_naive_datetime_in_the_repeated_hour(worker_zone):
-    """Spark 4.2's Arrow UDTF hands a plain naive datetime with ``fold`` always 0, so the second pass is not told
-    from the first: refused. The same value on the pickled transport (``fold`` kept) is read as it stands.
-    """
-    worker_zone("America/New_York")
-    wall = dt.datetime(2026, 11, 1, 1, 30)
+JSON_TIMES = {
+    # Spark's default ``to_json`` formats (milliseconds, ``[XXX]``): a TIMESTAMP ends in its offset, an NTZ has none
+    '{"t":"2026-03-08T02:00:00.000-05:00"}': T_MS,
+    '{"t":"2026-03-08T07:00:00.000Z"}': T_MS,
+    '{"t":"2026-03-08T07:00:00.000"}': T_MS,
+    '{"t":"2026-03-08T07:00:00"}': T_MS,
+    # the formats the Python API pins: microseconds, the offset with seconds where a zone has them
+    '{"t":"2026-03-08T07:00:00.123456Z"}': T_MS + 123,
+    '{"t":"2026-11-01T01:30:00.000000-04:00"}': FALL_FIRST,
+    '{"t":"2026-11-01T01:30:00.000000-05:00"}': FALL_SECOND,
+    '{"t":"1883-11-18T07:00:00.000000-04:56:02"}': -2717669038000,
+    # before 1970 the epoch is negative and rounds down, as ``epoch_ms`` does
+    '{"t":"1969-12-31T23:59:59.999500Z"}': -1,
+    '{"t":"1969-12-31T23:59:59.999Z"}': -1,
+}
+
+
+@pytest.mark.parametrize("doc", sorted(JSON_TIMES))
+def test_a_json_time_is_read_as_the_exact_epoch_ms(doc):
+    import pandas as pd
+
+    from databricks.labs.gbx.pyvx._props import aggregate_times
+
+    got = aggregate_times({"t": pd.Timestamp("2000-01-01")}, doc)
+    assert got == {"t": JSON_TIMES[doc]}
+
+
+def test_a_json_time_matches_epoch_ms_of_the_same_value():
+    from databricks.labs.gbx.pyvx._props import aggregate_times
+    from databricks.labs.gbx.tiles._time import epoch_ms
+
+    for text in (
+        "2026-03-08T07:00:00.123456Z",
+        "1969-12-31T23:59:59.999999Z",
+        "1900-01-01T00:00:00.000001Z",
+    ):
+        value = dt.datetime.fromisoformat(text)
+        assert aggregate_times({"t": dt.datetime(2000, 1, 1)}, '{"t":"%s"}' % text) == {
+            "t": epoch_ms(value)
+        }
+
+
+def test_a_null_time_has_no_property():
+    import pandas as pd
+
+    from databricks.labs.gbx.pyvx._props import aggregate_times
+
+    assert to_native_props(aggregate_times({"t": pd.NaT, "i": 1}, '{"i":1}')) == {
+        "i": 1
+    }
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        '{"t":"yesterday"}',
+        '{"t":1772953200000}',
+        '{"u":"2026-03-08T07:00:00Z"}',
+        "[1]",
+        "not json",
+    ],
+)
+def test_a_time_json_cannot_read_is_refused(doc):
+    import pandas as pd
+
+    from databricks.labs.gbx.pyvx._props import aggregate_times
+
     with pytest.raises(ValueError) as err:
-        _tile_property(_timestamp_handler("arrow"), {"t": wall}, "t")
-    # the worker's own zone cannot be set to UTC from a session, so only unix_millis(t) is offered
-    assert "Fix: pass unix_millis(t)" in str(err.value)
-    assert "UTC session" not in str(err.value)
-    assert _tile_property(_timestamp_handler("pickle"), {"t": wall}, "t") == FALL_FIRST
-    later = dt.datetime(2026, 11, 1, 2, 30)
-    assert _tile_property(_timestamp_handler("arrow"), {"t": later}, "t") == FALL_AFTER
+        aggregate_times({"t": pd.Timestamp("2000-01-01")}, doc)
+    assert "gbx_st_asmvt" in str(err.value)
+    assert "Fix: pass to_json(attrs) as the 4th argument" in str(err.value)
 
 
 # --- session time zones given as an offset ------------------------------------------------------------------------
@@ -540,14 +627,15 @@ def test_a_session_zone_that_is_set_but_unreadable_is_never_replaced_by_the_work
             return "Mars/Base"
 
     monkeypatch.setattr(TaskContext, "get", classmethod(lambda cls: Context()))
-    for types in ("struct<t:timestamp>", None):
-        with pytest.raises(ValueError) as err:
-            aggregate_times({"t": pd.Timestamp("2026-03-08 07:00:00")}, types)
-        assert "Fix: set spark.sql.session.timeZone" in str(err.value)
+    # the JSON carries each instant, so only a call without it reads the session zone: an unreadable one is refused,
+    # never replaced by the worker zone
+    with pytest.raises(ValueError) as err:
+        aggregate_times({"t": pd.Timestamp("2026-03-08 07:00:00")})
+    assert "Fix: set spark.sql.session.timeZone" in str(err.value)
 
 
 def _both_functions_in(spark, zone):
-    """``(aggregate props with the type, the 3-argument error text, pyramid props on the Arrow form)``."""
+    """``(aggregate props with the JSON, aggregate props without it, pyramid props)``."""
     from pyspark.sql import functions as F
 
     from databricks.labs.gbx.pyvx.functions import _AsMvtPyramidUDTF
@@ -557,29 +645,28 @@ def _both_functions_in(spark, zone):
     typed = _agg_props(
         spark,
         "named_struct('t', TIMESTAMP'2026-03-08 07:00:00Z', 'n', TIMESTAMP_NTZ'2026-03-08 07:00:00')",
-        ", typeof(attrs)",
+        ", to_json(attrs)",
     )
-    # the aggregate without the type: a non-UTC offset is refused, not shifted
-    with pytest.raises(Exception) as err:
-        _agg_props(spark, "named_struct('t', TIMESTAMP'2026-03-08 07:00:00Z')")
-    # the pyramid on the Arrow form, which reads the session zone
+    # the aggregate without the JSON: a TIMESTAMP is read in the session zone, which is its instant
+    untyped = _agg_props(spark, "named_struct('t', TIMESTAMP'2026-03-08 07:00:00Z')")
+    # the pyramid
     attrs = F.struct(
         F.expr("TIMESTAMP'2026-03-08 07:00:00Z'").alias("t"),
         F.expr("TIMESTAMP_NTZ'2026-03-08 07:00:00'").alias("n"),
     )
-    row = _AsMvtPyramidUDTF.form("arrow")(
+    row = _AsMvtPyramidUDTF(
         F.expr(f"X'{POINT_HEX}'"), attrs, F.lit(0), F.lit(0)
     ).collect()[0]
     layer = next(iter(mapbox_vector_tile.decode(bytes(row["mvt_bytes"])).values()))
-    return typed, str(err.value), layer["features"][0]["properties"]
+    return typed, untyped, layer["features"][0]["properties"]
 
 
 @pytest.mark.parametrize("zone", ["+01:00", "-08:00", "+05:30"])
 def test_an_offset_session_zone_is_exact_on_both_functions(spark, session_zone, zone):
     session_zone(zone)
-    typed, refusal, pyramid = _both_functions_in(spark, zone)
+    typed, untyped, pyramid = _both_functions_in(spark, zone)
     assert typed == {"t": T_MS, "n": T_MS}
-    assert "Fix: pass typeof(attrs) as the 4th argument" in refusal
+    assert untyped == {"t": T_MS}
     assert pyramid == {"t": T_MS, "n": T_MS}
 
 
@@ -588,7 +675,8 @@ def test_an_offset_zone_pyspark_cannot_convert_fails_loudly_never_shifted(
     spark, session_zone, zone
 ):
     """Spark accepts these IDs, but PySpark's own Arrow-to-pandas conversion (pytz) does not know them on 4.0: the
-    call fails before this code runs. Where it does not fail, the answer is exact."""
+    aggregate fails before this code runs. Where it does not fail, the answer is exact.
+    """
     session_zone(zone)
     try:
         typed, _, pyramid = _both_functions_in(spark, zone)

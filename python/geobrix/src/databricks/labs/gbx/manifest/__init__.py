@@ -244,8 +244,8 @@ PACKAGE_OF_PREFIX = {
 # How the Python API reads a bare str for a parameter: a column name, or a literal (a CRS, a unit, a mode).
 # `col_null` reads a str as a column too, and sends None as an UNTYPED NULL: where a typed NULL and an untyped one mean
 # different things (the cell rasterizers' `value`: a typed NULL burns NaN, an untyped one is the presence mask).
-# `typeof_attrs` is a trailing argument the Python API fills with `typeof(attrs)` when left out (`gbx_st_asmvt`).
-PY_MODES = frozenset({"col", "lit", "col_null", "typeof_attrs"})
+# `attrs_json` is a trailing argument the Python API fills with `to_json(attrs)` when left out (`gbx_st_asmvt`).
+PY_MODES = frozenset({"col", "lit", "col_null", "attrs_json"})
 # Python-only keyword groups a generated entry may carry (per-surface signatures may differ).
 # `materialize` alone is the constructor's keyword: the Python entry always runs the row's `extra_impl` with the value
 # (unset or `False` is a virtual tile of the file; `True` reads the pixels now, as the SQL name does).

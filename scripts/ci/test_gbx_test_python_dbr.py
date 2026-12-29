@@ -113,6 +113,29 @@ def test_a_jar_without_a_new_cluster_is_refused():
         assert r.returncode == 1 and "--jar goes with --new-cluster" in r.stdout + r.stderr, target
 
 
+def test_a_spark_conf_is_passed_to_a_new_cluster_run_and_may_repeat():
+    line = _args(
+        _run(
+            "--new-cluster",
+            "19.x-scala2.13",
+            "--profile",
+            "oauth-fe",
+            "--spark-conf",
+            "spark.sql.session.timeZone=America/New_York",
+            "--spark-conf",
+            "spark.x.y=a=b",
+            "--dry-run",
+        )
+    )
+    assert "--spark-conf spark.sql.session.timeZone=America/New_York --spark-conf spark.x.y=a=b" in line
+
+
+def test_a_spark_conf_without_a_new_cluster_is_refused():
+    for target in (["--serverless"], ["--cluster-id", "0101-abc"]):
+        r = _run(*target, "--profile", "oauth-fe", "--spark-conf", "spark.x=1", "--dry-run")
+        assert r.returncode == 1 and "--spark-conf goes with --new-cluster" in r.stdout + r.stderr, target
+
+
 def test_the_notebook_packs_the_tests_and_the_doc_test_twin():
     r = _run("--serverless", "--profile", "oauth-fe", "--dry-run")
     assert r.returncode == 0, r.stdout + r.stderr

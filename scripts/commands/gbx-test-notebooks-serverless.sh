@@ -84,6 +84,7 @@ show_help() {
     echo -e "                        terminated when it ends (%%pip cells kept; prints its id)."
     echo -e "  ${GREEN}--jar VOLPATH${NC}         --new-cluster library: the JAR, for heavyweight notebooks (also the --jar-task JAR)."
     echo -e "  ${GREEN}--access-mode MODE${NC}    --new-cluster access: dedicated (default) or standard."
+    echo -e "  ${GREEN}--spark-conf K=V${NC}      --new-cluster Spark config, set before the first session (repeatable)."
     echo -e "  ${GREEN}--spark-version VER${NC}   --new-cluster runtime (default: 19.x-scala2.13)."
     echo -e "  ${GREEN}--node-type TYPE${NC}      --new-cluster node type (default: m5d.xlarge)."
     echo -e "  ${GREEN}--num-workers N${NC}       --new-cluster workers (default: 1)."

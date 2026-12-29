@@ -1,9 +1,8 @@
 """MVT property coercion (no pyspark): shared by the Spark-free MVT encoder and the Spark schemas."""
 
 import datetime as _dt
-import functools
 import re
-from typing import Any, Dict, Tuple
+from typing import Any, Dict
 
 # Python native types that map to a native MVT Value; everything else -> str().
 _NATIVE = (bool, int, float, str)
@@ -124,174 +123,122 @@ def _session_zone() -> Any:
     return zone_from_id(name) if name else None
 
 
-def _zone_name(zone: Any) -> str:
-    return "the worker's own zone" if zone is None else getattr(zone, "key", str(zone))
+def timestamps_as_instants(attrs: Any, names: Any) -> Dict[str, Any]:
+    """*attrs* as a dict whose TIMESTAMP fields *names* are aware datetimes (the pickled UDTF's rows).
 
-
-def _offset(naive: _dt.datetime, zone: Any) -> Tuple[Any, bool]:
-    """``(the UTC offset of the wall clock *naive* in *zone*, whether that wall clock is shown twice)``.
-
-    *zone* None is the worker's own zone. ``fold=0`` and ``fold=1`` give different offsets for a wall clock the zone
-    shows twice (the fall-back hour) and also for one it skips (the spring-forward gap), which is reported as twice
-    too. No TIMESTAMP is in a gap, because the engine made its wall clock from a real instant.
-    """
-    if zone is None:
-        a = naive.replace(fold=0).astimezone().utcoffset()
-        b = naive.replace(fold=1).astimezone().utcoffset()
-    else:
-        a = naive.replace(tzinfo=zone, fold=0).utcoffset()
-        b = naive.replace(tzinfo=zone, fold=1).utcoffset()
-    return a, a != b
-
-
-def _instant(naive: _dt.datetime, zone: Any) -> _dt.datetime:
-    aware = naive.replace(tzinfo=zone) if zone is not None else naive.astimezone()
-    return aware.astimezone(_dt.timezone.utc)
-
-
-def _twice(fn: str, k: str, v: _dt.datetime, zone: Any, session: bool) -> str:
-    """The refusal of a wall clock its zone shows twice. A session zone can be changed to UTC; the worker's own zone
-    cannot, so only ``unix_millis(t)`` helps there."""
-    fix = (
-        "use a UTC session or pass unix_millis(t)" if session else "pass unix_millis(t)"
-    )
-    return (
-        f"{fn}: the TIMESTAMP {k!r} is {v.isoformat(sep=' ')}, a wall clock that {_zone_name(zone)} shows "
-        f"twice, so its instant is lost on this path. Fix: {fix}"
-    )
-
-
-def timestamp_field_names(attr_types: Any, keys: Any, fn: str = "gbx_st_asmvt") -> Any:
-    """The top-level TIMESTAMP (not TIMESTAMP_NTZ) fields of a ``typeof(attrs)`` string, read against the field names
-    *keys* of the data (in field order); None when the text is not a struct type of those fields.
-
-    Spark prints a name as it is, unquoted: ``struct<a:b:timestamp,c,d:int>`` is a field ``a:b`` and a field ``c,d``.
-    The text alone cannot be split, so it is matched against the known names: each field starts at ``,<name>:``. Every
-    way the names fit the text is tried. When two fits disagree on which fields are TIMESTAMP the names are
-    ambiguous and the call is refused, never guessed.
-    """
-    if not isinstance(attr_types, str):
-        return None
-    return _fit_names(attr_types.strip(), tuple(str(k) for k in keys), fn)
-
-
-@functools.lru_cache(maxsize=256)
-def _fit_names(text: str, names: Tuple[str, ...], fn: str) -> Any:
-    if not (text.lower().startswith("struct<") and text.endswith(">")):
-        return None
-    body = text[7:-1]
-    if not names:
-        return ()
-
-    @functools.lru_cache(maxsize=None)
-    def fits(i: int, pos: int) -> frozenset:
-        head = names[i] + ":"
-        if not body.startswith(head, pos):
-            return frozenset()
-        start = pos + len(head)
-        mine = (names[i],)
-        if i == len(names) - 1:
-            kind = body[start:]
-            return (
-                frozenset({mine if kind.lower() == "timestamp" else ()})
-                if kind
-                else frozenset()
-            )
-        sep = "," + names[i + 1] + ":"
-        out = set()
-        j = body.find(sep, start + 1)
-        while j != -1:
-            own = mine if body[start:j].lower() == "timestamp" else ()
-            out.update(own + rest for rest in fits(i + 1, j + 1))
-            j = body.find(sep, j + 1)
-        return frozenset(out)
-
-    found = fits(0, 0)
-    if not found:
-        return None
-    if len(found) > 1:
-        raise ValueError(
-            f"{fn}: the type of attrs ({text}) fits its field names in more than one way, because a name holds "
-            "':' or ',' or repeats a nested name, so a TIMESTAMP cannot be told from the text. "
-            "Fix: rename the field, or pass unix_millis(t) in the struct"
-        )
-    return next(iter(found))
-
-
-def timestamps_as_instants(
-    attrs: Any, names: Any, fn: str = "gbx_st_asmvt_pyramid", fold_kept: bool = True
-) -> Dict[str, Any]:
-    """*attrs* as a dict whose TIMESTAMP fields *names* are aware datetimes.
-
-    A TIMESTAMP reaches a Python worker as a naive wall clock, in one of two zones by transport. The pickled UDTF
-    hands a ``datetime`` in the worker process's own zone (``fromtimestamp``, which also sets ``fold``). The Arrow
-    transport hands a pandas ``Timestamp`` in the session time zone (Spark 4.0, or 4.1+ with the legacy pandas
-    conversion), or a plain ``datetime`` in the worker zone with ``fold`` always 0 (Spark 4.2); *fold_kept* is False
-    there. Where the instant is lost, that is, a wall clock the zone shows twice (the fall-back hour), the value is
-    refused. TIMESTAMP_NTZ and DATE fields are left as they are.
+    A TIMESTAMP reaches a pickled Python worker as a naive ``datetime`` in the worker process's own zone, built by
+    ``fromtimestamp``, which also sets ``fold`` for the second pass of a repeated hour. So the instant is exact, in any
+    zone and for both passes of the hour a clock goes back. TIMESTAMP_NTZ and DATE fields are left as they are.
     """
     if attrs is None:
         return {}
     items = attrs.asDict() if hasattr(attrs, "asDict") else dict(attrs)
-    zone = None
-    looked = False
     for k in names:
         v = items.get(k)
-        if v is None:
-            continue
-        from_pandas = hasattr(v, "to_pydatetime")
-        if from_pandas:
-            v = v.to_pydatetime()
         if isinstance(v, _dt.datetime) and v.tzinfo is None:
-            if from_pandas:
-                if not looked:
-                    zone, looked = _session_zone(), True
-                _, twice = _offset(v, zone)
-                if twice:
-                    raise ValueError(_twice(fn, k, v, zone, True))
-                items[k] = _instant(v, zone)
-            else:
-                # a pickled value is built by ``fromtimestamp``, which sets ``fold`` for the second pass of a repeated
-                # hour, so ``astimezone`` reads both passes exactly and nothing is lost (checked end to end)
-                if not fold_kept and _offset(v, None)[1]:
-                    raise ValueError(_twice(fn, k, v, None, False))
-                items[k] = v.astimezone(_dt.timezone.utc)
+            items[k] = v.astimezone(_dt.timezone.utc)
     return items
 
 
-def aggregate_times(attrs: Any, attr_types: Any, fn: str = "gbx_st_asmvt") -> Any:
-    """The attrs of one ``gbx_st_asmvt`` feature with its times read exactly (an aggregate's pandas path).
+def _is_time(v: Any) -> bool:
+    """A DATE-TIME value of a pandas row: a ``Timestamp`` or a ``datetime`` (a plain ``date`` is a DATE)."""
+    return hasattr(v, "to_pydatetime") or isinstance(v, _dt.datetime)
 
-    With *attr_types* (``typeof(attrs)``), a TIMESTAMP field is the session-zone wall clock read as an instant, a
-    TIMESTAMP_NTZ one is a UTC wall clock. Without it the two cannot be told apart: a naive time whose wall clock
-    is UTC in the session zone is the same instant either way, and any other is refused.
+
+def _json_time(text: Any) -> Any:
+    """The time a ``to_json`` string holds, or None when it is not an ISO 8601 time.
+
+    ``2026-11-01T01:30:00.000000-04:00`` (a TIMESTAMP: an offset ends it, ``Z`` for none) is an aware datetime, the
+    exact instant; ``2026-03-08T07:00:00.000000`` (a TIMESTAMP_NTZ) is a naive one, read as a UTC wall clock.
+    """
+    if not isinstance(text, str):
+        return None
+    try:
+        return _dt.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def _times_from_json(
+    items: Dict[str, Any], keys: Any, attrs_json: Any, fn: str
+) -> None:
+    """Replace the time values *keys* of *items* with epoch milliseconds read from *attrs_json* (``to_json(attrs)``).
+
+    The pandas row holds a naive wall clock, which does not say which instant it was (a TIMESTAMP is shown in the
+    session zone, which shows the hour a clock goes back twice, and a TIMESTAMP_NTZ looks the same). The JSON text
+    carries it: a TIMESTAMP ends in its offset, a TIMESTAMP_NTZ has none.
+    """
+    import json
+
+    from databricks.labs.gbx.tiles._time import epoch_ms
+
+    try:
+        doc = json.loads(attrs_json)
+    except (TypeError, ValueError):
+        doc = None
+    if not isinstance(doc, dict):
+        raise ValueError(
+            f"{fn}: attrs_json is not the JSON object of attrs. "
+            "Fix: pass to_json(attrs) as the 4th argument (the Python API does it for you)"
+        )
+    for k in keys:
+        v = items[k]
+        if v != v:  # a pandas NaT: a NULL time, no property
+            items[k] = None
+            continue
+        when = _json_time(doc.get(k))
+        if when is None:
+            raise ValueError(
+                f"{fn}: the time property {k!r} is {doc.get(k)!r} in attrs_json, not an ISO 8601 time. "
+                "Fix: pass to_json(attrs) as the 4th argument, with the default time formats, or pass unix_millis(t)"
+            )
+        items[k] = epoch_ms(when)
+
+
+def _local_time(naive: _dt.datetime, zone: Any) -> int:
+    """The epoch milliseconds of the wall clock *naive* read in *zone* (None: the worker's own zone), as Spark reads a
+    local time: a wall clock the zone shows twice (the fall-back hour) takes the EARLIER offset, one it skips (the
+    spring-forward gap) moves forward by the gap. Nothing is refused."""
+    from databricks.labs.gbx.tiles._time import epoch_ms
+
+    aware = (
+        naive.replace(tzinfo=zone, fold=0)
+        if zone is not None
+        else naive.replace(fold=0).astimezone()
+    )
+    return epoch_ms(aware)
+
+
+def aggregate_times(
+    attrs: Any, attrs_json: Any = None, fn: str = "gbx_st_asmvt"
+) -> Any:
+    """The attrs of one ``gbx_st_asmvt`` feature with its times read as epoch milliseconds (an aggregate's pandas path).
+
+    With *attrs_json* (``to_json(attrs)``) a time is the exact value the JSON holds, in any session zone and in the
+    hour a clock goes back: a TIMESTAMP is its instant, a TIMESTAMP_NTZ a UTC wall clock.
+
+    Without it a TIMESTAMP and a TIMESTAMP_NTZ both arrive as a naive wall clock, and which pass of a repeated hour a
+    wall clock was is lost. Every such time is read in the session time zone as Spark reads a local time (the earlier
+    offset of a repeated hour, a TIMESTAMP_NTZ in the session zone too, as ``CAST(ntz AS TIMESTAMP)`` does). In a UTC
+    session that is exact. The session zone is a task property; where a session sets none, the worker's own zone is
+    the JVM default, which is the same zone.
     """
     if attrs is None:
         return attrs
     items = attrs.asDict() if hasattr(attrs, "asDict") else dict(attrs)
-    names = timestamp_field_names(attr_types, items.keys(), fn)
-    if names is not None:
-        return timestamps_as_instants(items, names, fn)
-    zone = None
-    looked = False
-    for k, v in items.items():
-        if not (hasattr(v, "to_pydatetime") or isinstance(v, _dt.datetime)):
-            continue
-        if getattr(v, "tzinfo", None) is not None:
-            continue
-        naive = v.to_pydatetime() if hasattr(v, "to_pydatetime") else v
-        if not looked:
-            zone, looked = _session_zone(), True
-        offset, twice = _offset(naive, zone)
-        if twice or offset.total_seconds() != 0:
-            where = (
-                "the worker's own time zone"
-                if zone is None
-                else f"the session time zone ({_zone_name(zone)})"
-            )
-            raise ValueError(
-                f"{fn}: the time property {k!r} arrived without its type, and {where} is not UTC, so a TIMESTAMP "
-                "and a TIMESTAMP_NTZ cannot be told apart. "
-                "Fix: pass typeof(attrs) as the 4th argument (the Python API does it for you), or use a UTC session"
+    keys = [k for k, v in items.items() if _is_time(v)]
+    if not keys:
+        return items
+    if isinstance(attrs_json, str):
+        _times_from_json(items, keys, attrs_json, fn)
+        return items
+    zone = _session_zone()
+    for k in keys:
+        v = items[k]
+        if v != v:  # a pandas NaT: a NULL time, no property
+            items[k] = None
+        elif getattr(v, "tzinfo", None) is None:
+            items[k] = _local_time(
+                v.to_pydatetime() if hasattr(v, "to_pydatetime") else v, zone
             )
     return items

@@ -196,7 +196,7 @@ def _arg(value: Any, param):
             return F.lit(None)
         return F.lit(None).cast(sql_type(param.session[0]))
     if isinstance(value, str):
-        return F.lit(value) if param.py in ("lit", "typeof_attrs") else F.col(value)
+        return F.lit(value) if param.py in ("lit", "attrs_json") else F.col(value)
     return F.lit(value)
 
 
@@ -210,6 +210,21 @@ def _check_str_only(sql_name: str, param, value: Any) -> None:
             f"{sql_name}: {param.name} must be a Python str, not a Column. "
             f"Fix: pass the function's source as a Python string, not a column."
         )
+
+
+# ``to_json`` options that pin the time formats: microseconds kept, the offset (or none) written out. The offset form
+# ``XXXXX`` also writes the seconds of an old zone offset, which ``XXX`` would drop.
+_JSON_TIME_FORMATS = {
+    "timestampFormat": "yyyy-MM-dd'T'HH:mm:ss.SSSSSSXXXXX",
+    "timestampNTZFormat": "yyyy-MM-dd'T'HH:mm:ss.SSSSSS",
+}
+
+
+def _attrs_json(attrs):
+    """``to_json(attrs)`` with the time formats pinned (what an ``attrs_json`` argument carries)."""
+    from pyspark.sql import functions as F
+
+    return F.to_json(attrs, _JSON_TIME_FORMATS)
 
 
 def _columns(fn, values, fill_all: bool):
@@ -226,14 +241,14 @@ def _columns(fn, values, fill_all: bool):
         )
     vals = list(values) + [None] * (fn.max_args - len(values))
     set_at = [i for i, v in enumerate(vals) if v is not None]
-    typed = [i for i, p in enumerate(fn.params) if p.py == "typeof_attrs"]
+    typed = [i for i, p in enumerate(fn.params) if p.py == "attrs_json"]
     last = fn.max_args - 1 if fill_all else max(set_at + typed + [fn.min_args - 1])
     cols = []
     for i in range(last + 1):
         p, v = fn.params[i], vals[i]
-        if v is None and p.py == "typeof_attrs":
-            # the Python API knows the column, so it sends the type that makes a TIMESTAMP exact
-            cols.append(F.typeof(cols[[q.name for q in fn.params].index("attrs")]))
+        if v is None and p.py == "attrs_json":
+            # the Python API knows the column, so it sends the JSON text that makes a TIMESTAMP exact
+            cols.append(_attrs_json(cols[[q.name for q in fn.params].index("attrs")]))
         elif v is None and i >= fn.min_args:
             cols.append(F.expr(f"CAST({p.default} AS {sql_type(p.session[0])})"))
         else:

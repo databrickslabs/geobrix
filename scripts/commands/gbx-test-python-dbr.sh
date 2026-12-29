@@ -35,6 +35,7 @@ SERVERLESS=false
 ENV_VERSION=6
 WHEEL=""
 JAR=""
+SPARK_CONFS=()
 WS_DIR=""
 RUN_NAME=""
 DRY_RUN=false
@@ -65,6 +66,8 @@ ${BOLD}OPTIONS:${NC}
     --env-version N      Serverless environment version (default 6).
     --wheel VOLPATH      The geobrix env wheel on a Volume (for --new-cluster and --serverless).
     --jar VOLPATH        With --new-cluster: the GeoBrix JAR on a Volume, installed as a cluster library (the JVM level).
+    --spark-conf K=V     With --new-cluster: a Spark config set on the cluster before its first session (repeatable),
+                         for example spark.sql.session.timeZone=America/New_York.
     --ws-dir WSPATH      Workspace folder of the generated notebook (one per run when runs overlap).
     --run-name LABEL     Label added to the job run's name (gbx-nb:gbx_dbr_docs_tests [LABEL]), to tell runs apart.
     --profile NAME       Databricks CLI profile for a Databricks run (required with it; never chosen for you)
@@ -159,6 +162,10 @@ while [[ $# -gt 0 ]]; do
             JAR="$2"
             shift 2
             ;;
+        --spark-conf)
+            SPARK_CONFS+=("$2")
+            shift 2
+            ;;
         --ws-dir)
             WS_DIR="$2"
             shift 2
@@ -206,6 +213,10 @@ if [ "$TARGETS" -gt 1 ]; then
 fi
 if [ -n "$JAR" ] && [ -z "$NEW_CLUSTER" ]; then
     echo -e "${RED}❌ --jar goes with --new-cluster (a running cluster has its libraries; Serverless takes no JAR)${NC}"
+    exit 1
+fi
+if [ "${#SPARK_CONFS[@]}" -gt 0 ] && [ -z "$NEW_CLUSTER" ]; then
+    echo -e "${RED}❌ --spark-conf goes with --new-cluster (a running cluster and Serverless have their own config)${NC}"
     exit 1
 fi
 if [ "$TARGETS" -eq 0 ] && [ "$DRY_RUN" = true ]; then
@@ -285,6 +296,7 @@ PY
     fi
     [ -n "$WHEEL" ] && RUN_ARGS+=(--wheel "$WHEEL")
     [ -n "$JAR" ] && RUN_ARGS+=(--jar "$JAR")
+    for kv in ${SPARK_CONFS[@]+"${SPARK_CONFS[@]}"}; do RUN_ARGS+=(--spark-conf "$kv"); done
     [ -n "$WS_DIR" ] && RUN_ARGS+=(--ws-dir "$WS_DIR")
     [ -n "$RUN_NAME" ] && RUN_ARGS+=(--run-name "$RUN_NAME")
     RUN_ARGS+=(--notebook "$NOTEBOOK" --profile "$PROFILE" --timeout-min "$TIMEOUT_MIN")

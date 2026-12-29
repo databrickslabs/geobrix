@@ -600,19 +600,8 @@ class SessionTileUdtf:
                     )
                 from pyspark.sql.functions import udtf
 
-                # a handler can read which transport hands it its rows (``_gbx_transport``): the Arrow form loses
-                # what the pickled one keeps (a datetime's ``fold``)
-                cls = type(
-                    self._cls.__name__,
-                    (self._cls,),
-                    {
-                        "_gbx_transport": "arrow",
-                        "__module__": self._cls.__module__,
-                        "__doc__": self._cls.__doc__,
-                    },
-                )
                 self._forms[label] = udtf(
-                    cls, returnType=self._return_type, useArrow=True
+                    self._cls, returnType=self._return_type, useArrow=True
                 )
             return self._forms[label]
 

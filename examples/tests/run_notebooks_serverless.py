@@ -574,6 +574,8 @@ class JobCluster:
     extra_jars: tuple = ()  # more /Volumes JARs installed as libraries (--python-task, --extra-jar)
     # a Databricks Container Service image URL (--docker-image): the cluster starts from it, with UC Volumes on
     docker_image: Optional[str] = None
+    # cluster-level Spark config, ``(key, value)`` pairs (--spark-conf): set before the first session starts
+    spark_conf: tuple = ()
 
 
 def _cluster_spec(cluster: JobCluster):
@@ -625,7 +627,20 @@ def _spark_conf(cluster: JobCluster):
         conf.update({"spark.databricks.cluster.profile": "singleNode", "spark.master": "local[*, 4]"})
     if cluster.docker_image:
         conf["spark.databricks.unityCatalog.volumes.enabled"] = "true"
+    conf.update(dict(cluster.spark_conf))
     return conf or None
+
+
+def _spark_conf_pairs(items) -> tuple:
+    """``KEY=VALUE`` strings as ``(key, value)`` pairs: the value is everything after the first ``=``. A string with no
+    ``=`` or an empty key is refused."""
+    pairs = []
+    for item in items or ():
+        key, sep, value = str(item).partition("=")
+        if not sep or not key.strip():
+            raise SystemExit(f"--spark-conf takes KEY=VALUE, got {item!r}. Fix: write it as spark.sql.x.y=value")
+        pairs.append((key.strip(), value))
+    return tuple(pairs)
 
 
 def _cluster_libraries(cluster: JobCluster) -> list:
@@ -1437,6 +1452,16 @@ def main() -> int:
         ),
     )
     parser.add_argument(
+        "--spark-conf",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help=(
+            "--new-cluster Spark config, set on the cluster before its first session (repeatable), "
+            "for example spark.sql.session.timeZone=America/New_York."
+        ),
+    )
+    parser.add_argument(
         "--spark-version",
         default=DEFAULT_SPARK_VERSION,
         help=f"--new-cluster runtime (default: {DEFAULT_SPARK_VERSION!r}).",
@@ -1749,6 +1774,7 @@ def main() -> int:
             wheel=None if args.docker_image else args.wheel,  # the image carries the wheel, as on the notebook path
             extra_jars=tuple(args.extra_jars),
             docker_image=args.docker_image,
+            spark_conf=_spark_conf_pairs(args.spark_conf),
         )
         params = [a.strip() for a in args.python_args.split(",") if a.strip()]
         ok = run_python_task(
@@ -1767,6 +1793,11 @@ def main() -> int:
 
     if args.pool and (args.new_cluster or args.existing_cluster_id or args.hardware_accelerator):
         parser.error("--pool is exclusive with --new-cluster, --existing-cluster-id and --hardware-accelerator")
+
+    if args.spark_conf:
+        if not args.new_cluster:
+            parser.error("--spark-conf goes with --new-cluster (a running cluster and Serverless have their own config)")
+        _spark_conf_pairs(args.spark_conf)  # a malformed KEY=VALUE stops here, before any workspace call
 
     if args.jar and not args.new_cluster and not args.pool:
         parser.error("--jar goes with --jar-task, --new-cluster or --pool (it is not used on Serverless or a warm cluster)")
@@ -1896,6 +1927,7 @@ def main() -> int:
             # image carries the wheel and the JAR, and a second copy would be a second geobrix on the cluster
             wheel=None if args.docker_image else args.wheel,
             docker_image=args.docker_image,
+            spark_conf=_spark_conf_pairs(args.spark_conf),
         )
 
     # Resolve default ws-dir using the current user

@@ -36,6 +36,7 @@ GeoBrix 0.6.2 builds the coarser zoom levels of a tile pyramid from the finest o
 - **[`gbx_st_asmvt`](../../api/vectorx-functions.mdx#st_asmvt) and [`gbx_st_asmvt_pyramid`](../../api/vectorx-functions.mdx#st_asmvt_pyramid) write DATE and TIMESTAMP properties as epoch milliseconds.**
   - A client can filter on a number; it cannot filter a range of text.
   - JSON attribute forms keep what the JSON holds. Pass `unix_millis(t)`.
-  - `gbx_st_asmvt` takes a new optional fourth argument, `attrs_type`: pass `typeof(attrs)`. It makes a TIMESTAMP exact in any session time zone. The Python API passes it for you.
-  - Without `attrs_type`, `gbx_st_asmvt` refuses a TIMESTAMP in a session that is not UTC, with a `Fix:`. `gbx_st_asmvt_pyramid` needs no extra argument.
-  - A TIMESTAMP in the hour a clock goes back is refused with a `Fix:`: use a UTC session or pass `unix_millis(t)`. `gbx_st_asmvt_pyramid` does the same where its engine cannot tell the two passes apart.
+  - `gbx_st_asmvt` takes a new optional fourth argument, `attrs_json`: pass `to_json(attrs)`. It makes a TIMESTAMP exact in any session time zone. The Python API passes it for you.
+  - Data in the hour a clock goes back is kept. With `to_json(attrs)`, both passes of that hour get their own epoch milliseconds, so you see the double data you expect. A TIMESTAMP_NTZ is read as UTC.
+  - Without `to_json(attrs)`, GeoBrix sees only local clock times and reads them as Spark does: in the session time zone, with the earlier offset for a repeated hour, and a TIMESTAMP_NTZ too. In a UTC session that is exact.
+  - `gbx_st_asmvt_pyramid` needs no extra argument.

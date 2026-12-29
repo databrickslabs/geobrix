@@ -49,12 +49,13 @@ def _asmvt_udf(
     geom: pd.Series,
     attrs: pd.Series,
     layer: pd.Series,
-    attrs_type: pd.Series = None,
+    attrs_json: pd.Series = None,
 ) -> bytes:
     """Grouped-agg: encode one group's features into a single MVT layer blob.
 
-    ``attrs_type`` is ``typeof(attrs)`` (the Python API sends it): it tells a TIMESTAMP from a TIMESTAMP_NTZ, which
-    reach this UDF as the same naive pandas ``Timestamp``, so a time is exact in any session time zone.
+    ``attrs_json`` is ``to_json(attrs)`` (the Python API sends it). A TIMESTAMP and a TIMESTAMP_NTZ reach this UDF as the
+    same naive pandas ``Timestamp``, in the session zone, which shows the hour a clock goes back twice; the JSON text
+    carries each time's exact instant, so a time is exact in any session time zone.
     """
     layer_name = "layer"
     if layer is not None and len(layer) > 0 and layer.iloc[0] is not None:
@@ -64,12 +65,10 @@ def _asmvt_udf(
     # dropped there (parse_geom -> None / is_empty), so no per-encoding length check here.
     from ._props import aggregate_times
 
-    types = None
-    if attrs_type is not None and len(attrs_type) > 0:
-        types = attrs_type.iloc[0]
+    jsons = [None] * len(geom) if attrs_json is None else list(attrs_json)
     feats = [
-        {"geometry": g, "properties": aggregate_times(a, types)}
-        for g, a in zip(geom, attrs)
+        {"geometry": g, "properties": aggregate_times(a, j)}
+        for g, a, j in zip(geom, attrs, jsons)
         if g is not None
     ]
     return _mvt.encode_layer(feats, layer_name=layer_name)
@@ -178,29 +177,31 @@ def _mvt_tile_return():
 
 @dataclass
 class MvtAnalyzeResult(AnalyzeResult):
-    """The tile schema, plus the attrs fields that are TIMESTAMP (a naive wall clock: in the worker's zone on the
-    pickled transport and on Spark 4.2's Arrow one, in the session zone on the pandas one).
-    """
+    """The tile schema, plus the attrs fields that are TIMESTAMP (a naive wall clock in the worker's zone)."""
 
     timestamp_fields: Tuple[str, ...] = ()
 
 
-def _timestamp_fields(attrs_type) -> Tuple[str, ...]:
+def _timestamp_fields(attrs_struct) -> Tuple[str, ...]:
     from pyspark.sql.types import StructType, TimestampType
 
-    if not isinstance(attrs_type, StructType):
+    if not isinstance(attrs_struct, StructType):
         return ()
     return tuple(
-        fld.name for fld in attrs_type.fields if isinstance(fld.dataType, TimestampType)
+        fld.name
+        for fld in attrs_struct.fields
+        if isinstance(fld.dataType, TimestampType)
     )
 
 
-@_session_udtf(returnType=None)
+# the pickled row UDTF (``useArrow=False``: a newer Spark turns Arrow on by default), with no Arrow form: the Arrow one hands a TIMESTAMP over as a naive datetime that has lost which
+# pass of the hour a clock goes back it was (Spark 4.2: ``fold`` is always 0; Spark 4.0: the session-zone wall clock)
+@udtf(returnType=None, useArrow=False)
 class _AsMvtPyramidUDTF:
     """One row per tile of a feature. ``analyze`` reads the attrs field types (the engine hands a TIMESTAMP and a
-    TIMESTAMP_NTZ over as the same naive datetime), so a TIMESTAMP is read as the wall clock of its transport (the
-    worker's zone when pickled, the session zone on the pandas Arrow one) and a TIMESTAMP_NTZ as UTC, under any
-    session or worker time zone. A wall clock a zone shows twice is refused where the transport loses which pass.
+    TIMESTAMP_NTZ over as the same naive datetime), so a TIMESTAMP is read as the wall clock of the worker's zone
+    (``fold`` says which pass of a repeated hour) and a TIMESTAMP_NTZ as UTC, under any session or worker time zone.
+    Both passes of the hour a clock goes back are kept.
     """
 
     def __init__(self, analyze_result=None):
@@ -223,12 +224,7 @@ class _AsMvtPyramidUDTF:
         if self._ts:
             from ._props import timestamps_as_instants
 
-            attrs = timestamps_as_instants(
-                attrs,
-                self._ts,
-                "gbx_st_asmvt_pyramid",
-                fold_kept=getattr(type(self), "_gbx_transport", "pickle") != "arrow",
-            )
+            attrs = timestamps_as_instants(attrs, self._ts)
         # Yield incrementally — never build the full list (fan-out OOM guard).
         for z, x, y, blob in _mvt.pyramid_tiles(
             geom, attrs, int(min_z), int(max_z), ln, ex

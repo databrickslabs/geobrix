@@ -95,12 +95,16 @@ def gbx_time(value, kind: str, info: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def selection(spark, table: str, info: Dict[str, Any], time: Any) -> Selection:
+def selection(
+    spark, table: str, info: Dict[str, Any], time: Any, where=()
+) -> Selection:
     """What ``time=`` picks from the table: one slice (a scalar) or a series (a list, a range tuple, "all", "latest").
     The series forms exist for a DATE, TIMESTAMP or TIMESTAMP_NTZ time column only; any other key keeps the equality slice.
 
     A period the table recorded is carried as data: only a DECLARED one is checked against the values (an inferred
     period is a fact about the values, so it is never held against them).
+
+    ``where`` is a tuple of filters (a tileset's) the series steps are listed under: a tileset's own steps.
     """
     col = info["time_col"]
     kind = column_kind(spark, table, info)
@@ -127,7 +131,10 @@ def selection(spark, table: str, info: Dict[str, Any], time: Any) -> Selection:
             info.get("time_period"),
             info.get("time_unit"),
         )
-    values = T.select(distinct(spark.table(table), col, kind), time)
+    frame = spark.table(table)
+    for cond in where:  # the tileset's rows only: its own steps
+        frame = frame.where(cond)
+    values = T.select(distinct(frame, col, kind), time)
     if isinstance(time, str) and time == "all":
         flt = None
     elif isinstance(time, tuple):

@@ -159,10 +159,12 @@ def test_pmtiles_series_writes_steps_and_root(spark, tmp_path):
         and (doc["minzoom"], doc["maxzoom"]) == (0, 1)
     )
     m = meta(tmp_path / "s" / "20260601T01Z.pmtiles")
-    assert m["gbx:time"] == {
+    assert m[
+        "gbx:time"
+    ] == {  # no period declared: a step's own period is null (the root infers)
         "value": "2026-06-01T01:00:00Z",
         "token": "20260601T01Z",
-        "period": "PT1H",
+        "period": None,
     }
     assert m["name"] == "msl"
     assert not [p for p in os.listdir(tmp_path / "s") if p.endswith(".partial")]

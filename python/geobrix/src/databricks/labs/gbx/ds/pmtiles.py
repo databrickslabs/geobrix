@@ -413,6 +413,7 @@ class PMTilesSeriesWriter(DataSourceWriter):
                 self.kind,
                 period=self.period,
                 time_format=self.time_format,
+                unit=self.unit,
             )
         if S.prepare_root(self.root, overwrite) is None:
             S.begin(
@@ -499,16 +500,15 @@ class PMTilesSeriesWriter(DataSourceWriter):
             toks = {
                 k: S.step_token(v, s) for k, v in values.items()
             }  # a value finer than the unit: refused
-            known = [
-                T.from_iso(i["value"])
-                for i in (S.read_marker(self.root) or {}).get("steps", {}).values()
-            ]
-            p = (
-                T.parse_period(s.period)
-                if s.period
-                else T.infer_period(known + list(values.values()))
-            )
-            period = p.iso() if p is not None else None
+            for k, tok in toks.items():  # one token, one value, across writes too
+                have = S.pmtiles_step(S.step_path(self.root, s, tok))
+                if have is not None and T.micros(T.from_iso(have["value"])) != T.micros(
+                    values[k]
+                ):
+                    raise T.same_token_error(
+                        tok, T.from_iso(have["value"]), values[k], s.time_format
+                    )
+            period = s.period  # a step's own period is the declared one, else none
             touched = {}
             for k, entries in by_step.items():
                 tok = toks[k]

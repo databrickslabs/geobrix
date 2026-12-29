@@ -70,7 +70,7 @@ def _slice_filter(spark, table: str, info: Dict[str, Any], time: Any, tileset: A
         if col is None:
             continue
         if label == "time":
-            sel = _steps.selection(spark, table, info, arg)
+            sel = _steps.selection(spark, table, info, arg, tuple(conds))
             conds.append(sel.filter)
         else:
             if isinstance(arg, (list, tuple, set, frozenset)):

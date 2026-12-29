@@ -296,7 +296,9 @@ def test_regular_series_off_the_unit_is_not_refused_when_no_period_is_declared(
         assert all((tmp_path / f"f{i}" / t).is_dir() for t in tokens)
 
 
-def test_a_declared_period_is_still_held_against_the_values(spark, request, tmp_path):
+def test_a_period_the_caller_passes_is_held_against_the_values(
+    spark, request, tmp_path
+):
     t = _table(
         spark,
         request,
@@ -353,10 +355,12 @@ def test_series_of_many_tilesets_is_refused(spark, request, tmp_path):
     assert doc["time"]["tokens"] == ["20260601T00Z", "20260601T01Z"]
 
 
-def test_user_metadata_is_merged_and_each_step_keeps_gbx_time(spark, hourly, tmp_path):
+def test_user_metadata_is_merged_and_each_step_keeps_gbx_time(
+    spark, hourly_declared, tmp_path
+):
     root = tf.gbx_tiles_to_pmtiles(
         spark,
-        hourly,
+        hourly_declared,
         str(tmp_path / "s"),
         time="all",
         metadata={"name": "wind", "attribution": "me"},
@@ -373,7 +377,7 @@ def test_user_metadata_is_merged_and_each_step_keeps_gbx_time(spark, hourly, tmp
     with pytest.raises(TileTableError, match=r"gbx:time.*Fix:"):
         tf.gbx_tiles_to_pmtiles(
             spark,
-            hourly,
+            hourly_declared,
             str(tmp_path / "bad"),
             time="all",
             metadata={"gbx:time": {"value": "x"}},
@@ -421,3 +425,136 @@ def test_settings_take_a_unit_when_there_is_no_period(tmp_path):
     assert (s.unit, s.period) == ("hour", None)
     with pytest.raises(TileTableError, match=r"unit.*Fix:"):
         S.settings_for(str(tmp_path / "r"), "pmtiles", [H0], unit="hr")
+
+
+# --- the step's own period, the stale-partial sweep, series_tilejson gaps -----------------------------------------
+
+
+def test_a_steps_own_period_is_the_declared_one_in_both_layouts(
+    spark, hourly, hourly_declared, tmp_path
+):
+    """No declaration: null in a PMTiles step and in a folder step (the root infers its own). Declared: the period."""
+    for table, want in ((hourly, None), (hourly_declared, "PT1H")):
+        name = "declared" if want else "inferred"
+        root = tf.gbx_tiles_to_pmtiles(
+            spark, table, str(tmp_path / f"p-{name}"), time="all"
+        )
+        assert step_meta(os.path.join(root, "20260601T02Z.pmtiles"))["gbx:time"] == {
+            "value": "2026-06-01T02:00:00Z",
+            "token": "20260601T02Z",
+            "period": want,
+        }
+        assert series_doc(root)["time"]["period"] == "PT1H"
+        f = tf.gbx_tiles_to_folder(
+            spark, table, str(tmp_path / f"f-{name}"), time="all"
+        )
+        step = json.load(open(os.path.join(f, "20260601T02Z", "tilejson.json")))
+        assert step["gbx:time"]["period"] == want
+
+
+def test_a_stale_partial_is_swept_and_a_young_one_is_kept(spark, hourly, tmp_path):
+    import time
+
+    root = str(tmp_path / "s")
+    tf.gbx_tiles_to_pmtiles(spark, hourly, root, time=[H0, H0 + dt.timedelta(hours=1)])
+    old = os.path.join(root, ".20260601T09Z.deadbeef0000.pmtiles.partial")
+    young = os.path.join(root, ".20260601T08Z.cafe00000000.pmtiles.partial")
+    for p in (old, young):
+        open(p, "wb").write(b"x")
+    long_ago = time.time() - 48 * 3600
+    os.utime(old, (long_ago, long_ago))
+    tf.gbx_tiles_to_pmtiles(
+        spark, hourly, root, time="latest", mode="append"
+    )  # any write that publishes
+    assert not os.path.exists(old) and os.path.exists(young)
+
+
+def test_series_tilejson_on_a_declared_table_and_with_a_tileset(
+    spark, request, hourly, hourly_declared
+):
+    url = "https://cdn.example/{time}/{z}/{x}/{y}.png"
+    two = [H0 + dt.timedelta(hours=1), H0 + dt.timedelta(hours=4)]
+    d = tf.gbx_tiles_tilejson(spark, hourly_declared, tiles_url=url, time=two)
+    u = tf.gbx_tiles_tilejson(spark, hourly, tiles_url=url, time=two)
+    assert d["time"]["period"] == "PT1H" and u["time"]["period"] == "PT3H"
+    assert d["time"]["tokens"] == ["20260601T01Z", "20260601T04Z"]
+    rows = [
+        (s, H0 + dt.timedelta(hours=h), 0, 0, 0, png(h))
+        for s in "ab"
+        for h in ((0, 1) if s == "a" else (5, 6))
+    ]
+    t = _table(
+        spark,
+        request,
+        rows,
+        ddl="ts STRING, t TIMESTAMP, z INT, x INT, y INT, tile BINARY",
+        time_col="t",
+        tileset_col="ts",
+    )
+    doc = tf.gbx_tiles_tilejson(spark, t, tiles_url=url, time="all", tileset="b")
+    assert doc["time"]["tokens"] == ["20260601T05Z", "20260601T06Z"]
+    assert doc["time"]["default"] == "20260601T06Z" and doc["tiles"] == [url]
+
+
+# --- one token, one value, across writes (a writer call straight on the sources) ----------------------------------
+
+
+@pytest.fixture
+def sources(spark):
+    from databricks.labs.gbx import manager
+
+    manager.register_sources(spark, only=["pmtiles_gbx", "xyz_gbx"])
+
+
+def at(*minutes):
+    return [(H0 + dt.timedelta(minutes=m), 0, 0, 0, png(1)) for m in minutes]
+
+
+def raw(spark, rows, fmt, root, mode="append", **opts):
+    df = spark.createDataFrame(rows, "t TIMESTAMP, z INT, x INT, y INT, bytes BINARY")
+    w = df.write.format(fmt).mode(mode).option("timeCol", "t")
+    for k, v in opts.items():
+        w = w.option(k, str(v))
+    w.save(str(root))
+
+
+def root_tokens(root, fmt):
+    name = "series.json" if fmt == "pmtiles_gbx" else "tilejson.json"
+    return json.load(open(os.path.join(root, name)))["time"]
+
+
+@pytest.mark.parametrize("fmt", ["pmtiles_gbx", "xyz_gbx"])
+def test_a_second_value_on_a_taken_token_is_refused_across_writes(
+    spark, sources, tmp_path, fmt
+):
+    """Probe A: a 06:45 append into an hourly off-unit root must not replace the 06:30 step."""
+    root = tmp_path / "r"
+    raw(spark, at(270, 330, 390), fmt, root, timeUnit="hour")  # 04:30, 05:30, 06:30
+    before = root_tokens(root, fmt)
+    more = {} if fmt == "pmtiles_gbx" else {"timeUnit": "hour"}  # a folder needs one
+    with pytest.raises(Exception, match=r"cut to the same token.*Fix:"):
+        raw(spark, at(405), fmt, root, **more)  # 06:45
+    assert root_tokens(root, fmt) == before
+    raw(spark, at(390), fmt, root, **more)  # the same value again: an idempotent rerun
+    assert root_tokens(root, fmt)["values"] == before["values"]
+
+
+@pytest.mark.parametrize("fmt", ["pmtiles_gbx", "xyz_gbx"])
+def test_a_time_unit_coarser_than_the_data_cannot_replace_a_step(
+    spark, sources, tmp_path, fmt
+):
+    """Probe B: timeUnit=day on hourly data must refuse 02:00 after 01:00, not replace it."""
+    root = tmp_path / "r"
+    raw(spark, at(60), fmt, root, timeUnit="day")
+    with pytest.raises(Exception, match=r"cut to the same token.*Fix:"):
+        raw(spark, at(120), fmt, root, timeUnit="day")
+    assert root_tokens(root, fmt)["values"] == ["2026-06-01T01:00:00Z"]
+    raw(spark, at(60), fmt, root, timeUnit="day")  # the same value again
+
+
+@pytest.mark.parametrize("fmt", ["pmtiles_gbx", "xyz_gbx"])
+def test_a_unit_that_differs_from_the_roots_is_refused(spark, sources, tmp_path, fmt):
+    root = tmp_path / "r"
+    raw(spark, at(0, 60), fmt, root, timeUnit="hour")
+    with pytest.raises(Exception, match=r"hour steps and this write has minute.*Fix:"):
+        raw(spark, at(90), fmt, root, timeUnit="minute")

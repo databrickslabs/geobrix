@@ -128,7 +128,7 @@ def _check_provisional(root, marker, layout, kind, period, time_format, scheme) 
 
 
 def check_existing(
-    root, layout, kind, *, period=None, time_format=None, scheme="xyz"
+    root, layout, kind, *, period=None, time_format=None, scheme="xyz", unit=None
 ) -> None:
     """Refuse, before any task runs, a write that disagrees with the series already at ``root`` (a complete marker's zone,
     timeFormat, scheme and period; a provisional marker's recorded ones). A root with no marker passes.
@@ -147,6 +147,7 @@ def check_existing(
             period=period,
             time_format=time_format,
             scheme=scheme,
+            unit=unit,
         )
 
 
@@ -208,6 +209,11 @@ def settings_for(
         },
         off_unit=bool(marker.get("off_unit", False)),
     )
+    if unit is not None and unit != s.unit:
+        raise _refuse(
+            f"the series at {root} has {s.unit} steps and this write has {unit}",
+            "write to a new root, or overwrite the series",
+        )
     checks = (
         (
             "layout",
@@ -494,6 +500,27 @@ def _delete_steps(root: str, s: Settings, tokens: List[str]) -> None:
         shutil.rmtree(dead, ignore_errors=True)
 
 
+def _clean_stale_partials(root: str) -> None:
+    """Remove the temporary archives a killed driver left (``.{token}.{write_id}.pmtiles.partial``). Only one untouched for
+    the stale age goes: a live write keeps its partial's modification time moving, and a younger one may be another
+    writer's."""
+    from databricks.labs.gbx.pyrx.core.local_temp import DEFAULT_STALE_TTL_SECONDS
+
+    try:
+        names = os.listdir(root)
+    except FileNotFoundError:
+        return
+    cutoff = time.time() - DEFAULT_STALE_TTL_SECONDS
+    for name in names:
+        if name.startswith(".") and name.endswith(f".pmtiles{PARTIAL}"):
+            path = os.path.join(root, name)
+            try:
+                if os.path.getmtime(path) < cutoff:
+                    os.remove(path)
+            except OSError:  # another writer finished or removed it first
+                pass
+
+
 def _clean_deleting(root: str) -> None:
     """Finish deletes a killed writer left: the dot-named folders of expired folder steps."""
     try:
@@ -569,6 +596,7 @@ def publish(
                 if os.path.exists(os.path.join(root, name)):
                     os.remove(os.path.join(root, name))
     _clean_deleting(root)
+    _clean_stale_partials(root)
     _delete_steps(root, s, dropped)
     return doc, dropped
 

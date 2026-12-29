@@ -549,6 +549,7 @@ class XyzSeriesWriter(DataSourceWriter):
                 period=period,
                 time_format=time_format,
                 scheme=self.scheme,
+                unit=unit,
             )
         marker = S.prepare_root(self.root, overwrite)
         self.s = S.settings_for(
@@ -605,12 +606,23 @@ class XyzSeriesWriter(DataSourceWriter):
                 data = bytes(data)
                 kind = _tile_type(data)
                 if tok not in complete:
-                    complete[tok] = S.folder_step(step_dir) is not None
+                    complete[tok] = S.folder_step(step_dir)  # None, or the step
+                    if complete[tok] is not None and T.micros(
+                        T.from_iso(complete[tok]["value"])
+                    ) != T.micros(
+                        v
+                    ):  # one token, one value, across writes too
+                        raise T.same_token_error(
+                            tok,
+                            T.from_iso(complete[tok]["value"]),
+                            v,
+                            self.s.time_format,
+                        )
                 rec = msg.steps.setdefault(
                     tok,
                     {
                         "value": T.iso(v),
-                        "complete": complete[tok],
+                        "complete": complete[tok] is not None,
                         "paths": [],
                         "skipped": [],
                         "tile_type": kind,

@@ -3,6 +3,7 @@
 import datetime as dt
 import json
 import os
+import shutil
 
 import pytest
 from pmtiles.tile import Compression, TileType, zxy_to_tileid
@@ -219,7 +220,7 @@ def test_concurrent_publish_loses_no_step(tmp_path, monkeypatch):
 
     def interleaved(path, doc):
         # B completes its step and publishes in full between A's listing and A's root write
-        if state["armed"] and path.endswith("series.json"):
+        if state["armed"] and path.endswith(os.sep + "series.json"):
             state["armed"] = False
             S.publish(
                 str(tmp_path), s, base=BASE, touched=dict([archive(tmp_path, H[2], s)])
@@ -293,3 +294,179 @@ def test_clear_root_refuses_a_foreign_folder(tmp_path):
     with pytest.raises(TileTableError, match="Fix:"):
         S.clear_root(str(tmp_path))
     assert (tmp_path / "mine.txt").exists()
+
+
+def test_settle_loop_exhaustion_raises_and_keeps_every_step(tmp_path, monkeypatch):
+    s = settings()
+    touched = dict([archive(tmp_path, H[0], s)])
+    real = S.list_steps
+    later = iter(
+        dt.datetime(2026, 7, 1, tzinfo=UTC) + dt.timedelta(hours=h) for h in range(100)
+    )
+
+    def busy(
+        root, st, cache
+    ):  # another writer completes a step between every two listings
+        out = real(root, st, cache)
+        archive(tmp_path, next(later), s)
+        return out
+
+    monkeypatch.setattr(S, "list_steps", busy)
+    with pytest.raises(TileTableError, match="Fix: rerun the write"):
+        publish(tmp_path, s, touched, attempts=3)
+    monkeypatch.undo()
+    assert len(list(tmp_path.glob("*.pmtiles"))) == 1 + 6  # nothing was deleted
+    doc, _ = publish(tmp_path, s, {})  # the rerun lists every step
+    assert len(doc["time"]["tokens"]) == 7
+
+
+@pytest.mark.parametrize("rename_works", [True, False])
+def test_killed_folder_delete_never_resurrects(tmp_path, monkeypatch, rename_works):
+    s = S.Settings(layout="folder", kind="utc", unit="hour", ext="png", period="PT1H")
+    publish(tmp_path, s, dict(folder(str(tmp_path), v, s) for v in H[:3]))
+    if not rename_works:
+
+        def no_rename(*a, **k):
+            raise OSError("rename is not supported")
+
+        monkeypatch.setattr(S.os, "rename", no_rename)
+    real_rmtree = shutil.rmtree
+    seen = {}
+
+    def killed(path, *a, **k):
+        seen["marker"] = os.path.exists(os.path.join(path, ".gbx-xyz.json"))
+        seen["path"] = str(path)
+        real_rmtree(os.path.join(path, "0"))  # half the folder is gone, then the kill
+        raise KeyboardInterrupt("killed during the delete")
+
+    monkeypatch.setattr(S.shutil, "rmtree", killed)
+    with pytest.raises(KeyboardInterrupt):
+        publish(tmp_path, s, {}, retain=1)
+    monkeypatch.undo()
+    first = str(tmp_path / "20260601T00Z")
+    if rename_works:  # the step name is already gone: only a dot name remains
+        assert seen["path"].endswith(".20260601T00Z.deleting") and not os.path.exists(
+            first
+        )
+    else:  # no rename: the marker went before the tree
+        assert seen["path"] == first and seen["marker"] is False
+    doc, _ = publish(
+        tmp_path, s, {}, retain="all"
+    )  # a wider window must not bring the broken step back
+    assert doc["time"]["tokens"] == ["20260601T01Z", "20260601T02Z"]
+    assert not [n for n in os.listdir(tmp_path) if n.endswith(".deleting")]
+
+
+def test_a_replaced_step_that_is_cut_short_is_not_named(tmp_path):
+    s = settings()
+    publish(tmp_path, s, dict(archive(tmp_path, v, s) for v in H[:3]))
+    short = S.step_path(str(tmp_path), s, "20260601T01Z")
+    with open(
+        short, "r+b"
+    ) as f:  # a killed copy-emulated replace of a step the root names
+        f.truncate(os.path.getsize(short) - 4)
+    doc, _ = publish(tmp_path, s, {})
+    assert doc["time"]["tokens"] == ["20260601T00Z", "20260601T02Z"]
+
+
+def test_a_retain_set_meanwhile_is_not_overwritten(tmp_path, monkeypatch):
+    s = settings()
+    publish(tmp_path, s, dict(archive(tmp_path, v, s) for v in H[:5]))
+    a = dict([archive(tmp_path, H[5], s)])
+    real = S.write_json
+    state = {"armed": True}
+
+    def interleaved(path, doc):
+        if state["armed"] and path.endswith(os.sep + "series.json"):
+            state["armed"] = False
+            S.publish(
+                str(tmp_path), s, base=BASE, touched={}, retain=2
+            )  # B sets the window
+        real(path, doc)
+
+    monkeypatch.setattr(S, "write_json", interleaved)
+    doc, _ = publish(tmp_path, s, a)  # A names no window: it keeps B's
+    assert doc["time"]["tokens"] == ["20260601T04Z", "20260601T05Z"]
+    assert json.load(open(tmp_path / S.MARKER))["retain"] == 2
+    assert (
+        json.load(open(tmp_path / "series.json"))["time"]["tokens"]
+        == doc["time"]["tokens"]
+    )
+
+
+def test_stac_is_written_once_after_the_root_settles(tmp_path, monkeypatch):
+    s = settings()
+    publish(tmp_path, s, dict([archive(tmp_path, H[0], s)]), catalog="stac")
+    a = dict([archive(tmp_path, H[1], s)])
+    real = S.write_json
+    state = {"armed": True}
+    calls = []
+
+    def interleaved(path, doc):
+        if state["armed"] and path.endswith(os.sep + "series.json"):
+            state["armed"] = False
+            S.publish(
+                str(tmp_path), s, base=BASE, touched=dict([archive(tmp_path, H[2], s)])
+            )
+        real(path, doc)
+
+    real_stac = S._write_stac
+    monkeypatch.setattr(S, "write_json", interleaved)
+    monkeypatch.setattr(S, "_write_stac", lambda *x: calls.append(1) or real_stac(*x))
+    publish(tmp_path, s, a, catalog="stac")  # two rounds: the second sees B's step
+    assert len(calls) == 1
+    assert len(json.load(open(tmp_path / "items.json"))["features"]) == 3
+
+
+def test_stac_with_no_steps_left_removes_the_stale_catalog(tmp_path):
+    s = settings()
+    publish(tmp_path, s, dict([archive(tmp_path, H[0], s)]), catalog="stac")
+    os.remove(S.step_path(str(tmp_path), s, "20260601T00Z"))
+    doc, _ = publish(tmp_path, s, {}, catalog="stac")
+    assert doc["time"]["tokens"] == []
+    assert (
+        not (tmp_path / "items.json").exists()
+        and not (tmp_path / "collection.json").exists()
+    )
+
+
+def test_a_date_does_not_join_a_local_series(tmp_path):
+    s = S.Settings(layout="pmtiles", kind="local", unit="hour", period="PT1H")
+    publish(tmp_path, s, dict([archive(tmp_path, dt.datetime(2026, 6, 1, 0), s)]))
+    with pytest.raises(TileTableError, match="zone.*Fix:"):
+        S.settings_for(str(tmp_path), "pmtiles", [dt.date(2026, 6, 1)])
+
+
+def test_a_folder_step_still_writing_is_not_listed(tmp_path):
+    s = S.Settings(layout="folder", kind="utc", unit="hour", ext="png", period="PT1H")
+    touched = dict(folder(str(tmp_path), v, s) for v in H[:2])
+    tok, _ = folder(str(tmp_path), H[2], s)
+    marker = tmp_path / tok / ".gbx-xyz.json"
+    doc = json.load(open(marker))
+    doc["status"] = "writing"
+    json.dump(doc, open(marker, "w"))
+    assert S.folder_step(str(tmp_path / tok)) is None
+    out, _ = publish(tmp_path, s, touched)
+    assert out["time"]["tokens"] == ["20260601T00Z", "20260601T01Z"]
+
+
+def test_a_copy_under_another_name_is_not_a_step(tmp_path):
+    s = settings()
+    touched = dict(archive(tmp_path, v, s) for v in H[:2])
+    shutil.copy(
+        tmp_path / "20260601T00Z.pmtiles", tmp_path / "stray.pmtiles"
+    )  # same value, other name
+    doc, dropped = publish(tmp_path, s, touched)
+    assert doc["time"]["tokens"] == ["20260601T00Z", "20260601T01Z"] and dropped == []
+    cold, _ = publish(
+        tmp_path, s, {}
+    )  # and a listing that opens every file says the same
+    assert cold["time"]["tokens"] == doc["time"]["tokens"]
+
+
+def test_read_marker_retries_a_half_written_marker(tmp_path, monkeypatch):
+    (tmp_path / S.MARKER).write_text("{}")
+    answers = iter([None, None, {"retain": 1}])
+    monkeypatch.setattr(S, "_read_json", lambda p: next(answers))
+    monkeypatch.setattr(S.time, "sleep", lambda t: None)
+    assert S.read_marker(str(tmp_path)) == {"retain": 1}

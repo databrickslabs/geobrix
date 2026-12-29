@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import time
 import uuid
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Optional, Tuple
@@ -26,6 +27,9 @@ MARKER = ".gbx-series.json"
 ROOT = {"pmtiles": "series.json", "folder": "tilejson.json"}
 PARTIAL = ".partial"
 _STEP_MARKER = ".gbx-xyz.json"
+_MARKER_READS = 4
+_MARKER_WAIT = 0.05
+_DELETING = ".deleting"
 _OWN_FILES = set(ROOT.values()) | {MARKER, "collection.json", "items.json"}
 
 
@@ -74,12 +78,23 @@ def read_marker(root: str) -> Optional[dict]:
     if not os.path.exists(path):
         return None
     doc = _read_json(path)
+    for _ in range(_MARKER_READS - 1):
+        if doc is not None:
+            break
+        time.sleep(
+            _MARKER_WAIT
+        )  # a writer without rename rewrites the marker in place: let it finish
+        doc = _read_json(path)
     if doc is None:
         raise _refuse(
             f"{path} is not a readable series marker",
             "remove the marker and write again to a new root, or restore it from a copy",
         )
     return doc
+
+
+def _zone_label(kind: str) -> str:
+    return "date (no zone)" if kind == "date" else T.zone_of(kind)
 
 
 def settings_for(
@@ -131,12 +146,6 @@ def settings_for(
             "write a PMTiles series and a folder series to different roots",
         ),
         (
-            "zone",
-            T.zone_of(kind),
-            s.zone,
-            "cast the time column to the series' type (TIMESTAMP is UTC, TIMESTAMP_NTZ local)",
-        ),
-        (
             "timeFormat",
             time_format,
             s.time_format,
@@ -149,6 +158,11 @@ def settings_for(
             f"pass scheme={s.scheme!r}, or write to a new root",
         ),
     )
+    if kind != s.kind:  # DATE and TIMESTAMP_NTZ share a zone name but do not mix
+        raise _refuse(
+            f"the series at {root} has zone {_zone_label(s.kind)!r} and this write has {_zone_label(kind)!r}",
+            "cast the time column to the series' type (TIMESTAMP is UTC, TIMESTAMP_NTZ local, DATE a date)",
+        )
     for name, mine, theirs, fix in checks:
         if mine != theirs:
             raise _refuse(
@@ -247,7 +261,8 @@ def folder_step(path: str) -> Optional[Dict[str, Any]]:
 
 def list_steps(root: str, s: Settings, cache: Dict[str, dict]) -> Dict[str, dict]:
     """The complete steps under ``root`` by token. One directory listing; a step in ``cache`` (the previous root's, or one
-    this write just completed) is trusted while its name exists, and only other names are opened.
+    this write just completed) is trusted while its name exists and its size and modification time are the cached ones
+    (the ``sig`` the listing records from the directory entry); any other name or changed step is opened again.
     """
     out: Dict[str, dict] = {}
     try:
@@ -265,12 +280,21 @@ def list_steps(root: str, s: Settings, cache: Dict[str, dict]) -> Dict[str, dict
             if not e.is_dir():
                 continue
             tok = e.name
-        if tok in cache:
-            out[tok] = cache[tok]
+        try:
+            st = e.stat()
+        except OSError:  # removed between the listing and the stat
+            continue
+        sig = [st.st_size, st.st_mtime_ns]
+        cached = cache.get(tok)
+        if cached is not None and cached.get("sig") in (None, sig):
+            out[tok] = {**cached, "sig": sig}
             continue
         info = pmtiles_step(e.path) if s.layout == "pmtiles" else folder_step(e.path)
-        if info is not None:
-            out[tok] = info
+        if info is not None and info.get("token") in (None, tok):
+            out[tok] = {
+                **info,
+                "sig": sig,
+            }  # a copy under another name is not this step
     return out
 
 
@@ -371,13 +395,41 @@ def _write_stac(
 
 
 def _delete_steps(root: str, s: Settings, tokens: List[str]) -> None:
+    """Delete expired steps. A folder step is renamed to a dot name first (listings skip dot names), so a kill part way
+    through the delete leaves nothing a wider window can bring back; with no rename its marker goes first.
+    """
     for tok in tokens:
         p = step_path(root, s, tok)
         if s.layout == "pmtiles":
             if os.path.exists(p):
                 os.remove(p)
-        else:
+            continue
+        if not os.path.isdir(p):
+            continue
+        dead = os.path.join(root, f".{tok}{_DELETING}")
+        try:
+            if os.path.exists(dead):
+                shutil.rmtree(dead, ignore_errors=True)
+            os.rename(p, dead)
+        except OSError:
+            try:
+                os.remove(os.path.join(p, _STEP_MARKER))
+            except FileNotFoundError:
+                pass
             shutil.rmtree(p, ignore_errors=True)
+            continue
+        shutil.rmtree(dead, ignore_errors=True)
+
+
+def _clean_deleting(root: str) -> None:
+    """Finish deletes a killed writer left: the dot-named folders of expired folder steps."""
+    try:
+        names = os.listdir(root)
+    except FileNotFoundError:
+        return
+    for name in names:
+        if name.startswith(".") and name.endswith(_DELETING):
+            shutil.rmtree(os.path.join(root, name), ignore_errors=True)
 
 
 def publish(
@@ -392,27 +444,33 @@ def publish(
 ) -> Tuple[Dict[str, Any], List[str]]:
     """Rebuild the root from the complete steps; apply the rolling window (this write's, else the recorded one); write
     the marker, the root (and the STAC files), then delete the expired steps. Returns ``(root document, dropped tokens)``.
+
+    A write that sets ``retain`` records it in every round's marker; one that does not re-reads the recorded window each
+    round, so a window another writer sets meanwhile is kept. If the listings never agree (other writers keep adding
+    steps), it raises: every step written so far is on disk and a rerun lists it.
     """
     if catalog == "stac" and s.kind == "local":
         _stac_datetime("", s)  # refused before anything is written
     os.makedirs(root, exist_ok=True)
     marker = read_marker(root) or {}
-    window = (
-        marker.get("retain")
-        if retain is None
-        else (None if retain == "all" else retain)
-    )
+    explicit = retain is not None
+    window = None if retain == "all" else retain
     cache = {
         **marker.get("steps", {}),
         **touched,
     }  # touched last: a step this write replaced has its new extent
     doc: Dict[str, Any] = {}
     dropped: List[str] = []
+    keep: Dict[str, dict] = {}
     for _ in range(attempts):
         steps = list_steps(root, s, cache)
-        by_value = {T.micros(T.from_iso(i["value"])): t for t, i in steps.items()}
+        if not explicit:  # after the (slow) listing, just before the marker is written
+            window = (read_marker(root) or {}).get("retain")
+        by_value: Dict[int, str] = {}
+        for t in sorted(steps):
+            by_value.setdefault(T.micros(T.from_iso(steps[t]["value"])), t)
         keep_v, drop_v = T.retain(
-            [T.from_iso(steps[t]["value"]) for t in steps], window
+            [T.from_iso(steps[t]["value"]) for t in by_value.values()], window
         )
         keep = {by_value[T.micros(v)]: steps[by_value[T.micros(v)]] for v in keep_v}
         dropped = sorted(by_value[T.micros(v)] for v in drop_v)
@@ -422,11 +480,22 @@ def publish(
             "metadata": base, "steps": keep,
         })  # fmt: skip
         write_json(os.path.join(root, ROOT[s.layout]), doc)
-        if catalog == "stac" and keep:
-            _write_stac(root, s, doc, keep)
         cache = {**cache, **steps}
         if set(list_steps(root, s, cache)) == set(steps):
             break
+    else:
+        raise _refuse(
+            f"the series at {root} kept changing: another writer added steps in each of {attempts} rounds, so the root may miss one",
+            "rerun the write (another writer kept changing the series); every step written so far is on disk and the rerun lists it",
+        )
+    if catalog == "stac":
+        if keep:
+            _write_stac(root, s, doc, keep)
+        else:  # no step is left: a catalog of the old ones would name steps that are gone
+            for name in ("collection.json", "items.json"):
+                if os.path.exists(os.path.join(root, name)):
+                    os.remove(os.path.join(root, name))
+    _clean_deleting(root)
     _delete_steps(root, s, dropped)
     return doc, dropped
 

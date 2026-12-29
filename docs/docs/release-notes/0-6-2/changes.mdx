@@ -1,0 +1,25 @@
+---
+title: Changes in 0.6.2
+sidebar_label: Changes
+description: Behavior in GeoBrix 0.6.2 that differs from 0.6.1 — the time coordinate of the NetCDF reader and the time label of Zarr tiles.
+---
+
+# Changes in 0.6.2
+
+This page lists the behavior that differs from 0.6.1, grouped by area. [New in 0.6.2](./new.mdx) lists the new capabilities.
+
+## NetCDF reader {#netcdf}
+
+- **[`netcdf_gbx`](../../readers/netcdf.mdx#time-dim) writes the `sliceCoord_<dim>` of a date coordinate as ISO 8601 UTC text.**
+  - An example is `2026-06-01T12:00:00Z`. A fraction of a second adds `.ffffff` before the `Z`.
+  - Before, the value was a float, or the key was missing for a calendar that has no float.
+  - A numeric coordinate is still its number as text.
+- **The new `timeDim` option adds a `time` TIMESTAMP column to the NetCDF tiles.**
+  - Each tile holds one step, and `time` is its instant in UTC in any session time zone.
+  - A numeric coordinate, a `noleap`, `all_leap`, `360_day` or `julian` calendar, and a `timeDim` that is also the `bandDim` are refused with a `Fix:`.
+
+## Zarr reader {#zarr}
+
+- **A Zarr tile writes the `sliceCoord_<dim>` of a time as ISO 8601 UTC text with a `Z`.**
+  - An example is `2023-01-01T00:00:00Z`. Before, the text had no zone and nine fraction digits.
+  - A cast to TIMESTAMP now gives the same instant in any session time zone.

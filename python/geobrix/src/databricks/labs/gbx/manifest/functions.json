@@ -531,7 +531,13 @@
       "impl": "python",
       "ref": "databricks.labs.gbx.ds.netcdf:NetcdfGbxDataSource",
       "page": "readers/netcdf",
-      "since": "0.4.1"
+      "since": "0.4.1",
+      "changed": [
+        {
+          "in": "0.6.2",
+          "note": "The timeDim option (new in 0.6.2) adds a time TIMESTAMP column, and sliceCoord_<dim> of a date coordinate is ISO 8601 UTC text, where it was a float or dropped."
+        }
+      ]
     },
     {
       "name": "pmtiles_gbx",
@@ -641,7 +647,13 @@
       "impl": "python",
       "ref": "databricks.labs.gbx.zarr.datasource:ZarrGbxDataSource",
       "page": "readers/zarr",
-      "since": "0.6.0"
+      "since": "0.6.0",
+      "changed": [
+        {
+          "in": "0.6.2",
+          "note": "The sliceCoord_<dim> label of a time in a tile is ISO 8601 UTC text with a Z, such as 2023-01-01T00:00:00Z, where it had no zone and nine fraction digits."
+        }
+      ]
     }
   ],
   "uc_private": [

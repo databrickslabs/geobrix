@@ -82,6 +82,22 @@ def classic_truncation(path: str) -> Optional[str]:
     return None
 
 
+def utc_iso_text(value) -> str:
+    """A ``numpy.datetime64`` as ISO 8601 UTC text, the form tile metadata keeps a time in.
+
+    Whole seconds, plus ``.ffffff`` when there is a fraction (at most microseconds), then ``Z``:
+    ``2026-06-01T12:00:00Z``. It casts to the same instant in any session time zone.
+    """
+    import datetime as dt
+
+    import numpy as np
+
+    us = int(np.datetime64(value, "us").astype("int64"))
+    when = dt.datetime(1970, 1, 1) + dt.timedelta(microseconds=us)
+    text = when.strftime("%Y-%m-%dT%H:%M:%S")
+    return text + (f".{when.microsecond:06d}" if when.microsecond else "") + "Z"
+
+
 @contextmanager
 def open_dataset(path: str, group: Optional[str]) -> Iterator["object"]:
     """Open a NetCDF file as an xarray.Dataset (netcdf4 engine), optional HDF5 group."""

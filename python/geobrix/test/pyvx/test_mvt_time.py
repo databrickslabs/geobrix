@@ -138,7 +138,7 @@ def test_aggregate_without_attrs_json_reads_a_timestamp_in_the_session_zone(
     spark, session_zone
 ):
     session_zone("America/New_York")
-    assert _agg_props(spark, f"named_struct('t', TIMESTAMP'2026-03-08 07:00:00Z')") == {
+    assert _agg_props(spark, "named_struct('t', TIMESTAMP'2026-03-08 07:00:00Z')") == {
         "t": T_MS
     }
 

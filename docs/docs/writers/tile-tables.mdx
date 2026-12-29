@@ -160,7 +160,7 @@ Render the finest zoom (zoom 6 here) and write it:
   source="docs/tests/python/writers/tile_overviews_examples.py"
   testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
 
-Build the levels below it. The call merges one level at a time into the table:
+Build the levels below it. The call merges them into the table:
 
 <CodeFromTest code={overviewEx} language="python" functionName="build_overviews" outputConstant="build_overviews_output"
   source="docs/tests/python/writers/tile_overviews_examples.py"
@@ -186,16 +186,21 @@ The tiles must be PNG, JPEG or WebP, square, and 4096 pixels a side or fewer. A 
 
 ### When the build pays {#overviews-speed}
 
-The build is not a speed-up. It was slower than rendering every zoom from the source in our tests on Serverless.
+We timed two routes on Serverless, each as one job. One route renders every zoom from the source. The other renders the finest zoom and builds the rest. Both routes write their tiles with `gbx_tiles_write`, and both wrote the same number of tiles at every zoom.
 
-We built zoom 8 to 14 of a 10 m scene with 2,916 tiles at zoom 15. One `gbx_rst_xyzpyramid` call for zoom 8 to 15 took about 100 seconds. Rendering zoom 15, writing it and building zoom 8 to 14 took about 200 seconds. Both routes wrote the same tiles at every zoom. A raster with no internal overviews gave the same result.
+| Pyramid | Render every zoom | Render the finest zoom, then build | Of which, the build |
+|---|---|---|---|
+| Zoom 8 to 15, 2,916 tiles at zoom 15 | about 98 seconds | about 117 seconds | about 31 seconds |
+| Zoom 8 to 16, 46,010 tiles at zoom 16 | about 886 seconds | about 792 seconds | about 122 seconds |
 
-For a few thousand tiles, each level cost about 15 to 20 seconds. The tile work was about a seventh of that. The rest is table overhead for each level.
+The source was a 10 m scene in a cloud-optimized GeoTIFF on a Volume, with internal overviews. At 2,916 finest tiles, the route that builds was slower. At 46,010, it was about a tenth faster, in one run each. We did not compare a source that is slow to read.
+
+The build writes each level of more than 20,000 tiles in its own write. It writes the smaller levels below it together, in one write.
 
 Choose the build for these reasons:
 
 - A parent is a true downsample of the tiles below it, not a second render.
-- The source is read once. This pays when the source is slow to read.
+- The source is read once, at the finest zoom. That can help a source that is slow to read, such as a remote file or a mosaic of many files.
 - You can add levels to a table that you built in steps.
 
 ### How close a parent is to a rendered one
@@ -228,9 +233,16 @@ The result has the shape that [`pmtiles_gbx`](./pmtiles) and [`xyz_gbx`](./xyz-f
   source="docs/tests/python/writers/tile_overviews_examples.py"
   testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
 
-The frame form is for small pyramids. For a larger one, write the finest zoom to a table first. The table form keeps each level it builds, and it can resume. `replace` applies to a table only.
+The frame form builds every level in one pass, and keeps nothing until you write the result. The table form keeps each write it makes, and it can resume. `replace` applies to a table only.
 
-The frame form is faster up to about 30,000 tiles at the finest zoom. On Serverless, 7 levels from 10,000 finest tiles took about 110 seconds as a frame and 175 seconds as a table. From 50,000 tiles it took about 320 seconds as a frame and 255 seconds as a table. The table time includes writing the finest zoom.
+The frame form was the faster of the two at both sizes we timed on Serverless:
+
+| Finest tiles (7 levels built) | Frame: build and write all | Table: write the finest zoom, then build |
+|---|---|---|
+| 10,000 | about 24 seconds | about 57 seconds |
+| 50,000 | about 84 seconds | about 145 seconds |
+
+The frame read its finest zoom from Parquet, and that read is in its time. The table time includes writing the finest zoom to the table. Choose the table form when you need its resume.
 
 ### Overviews in SQL {#overviews-in-sql}
 

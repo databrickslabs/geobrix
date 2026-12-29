@@ -157,7 +157,7 @@ The archive metadata carries `encoding`, with the same client name. [`gbx_tiles_
 
 _Since:_ `gbx_tiles_build_overviews` **v0.6.2**
 
-Render the finest zoom of the DEM only, then build the coarser zooms from it. [`gbx_tiles_build_overviews`](../api/tiles-functions#gbx_tiles_build_overviews) builds each parent from its four children. The DEM is read once. [Tile tables](./tile-tables#overviews) explains the call, its resume and `replace` behaviour, and the DataFrame form. It also says [when the build pays](./tile-tables#overviews-speed): it is not faster than a render from the source.
+Render the finest zoom of the DEM only, then build the coarser zooms from it. [`gbx_tiles_build_overviews`](../api/tiles-functions#gbx_tiles_build_overviews) builds each parent from its four children. The DEM is read once. [Tile tables](./tile-tables#overviews) explains the call, its resume and `replace` behaviour, and the DataFrame form. It also gives [our timings](./tile-tables#overviews-speed) against a render from the source. We timed imagery tiles, not terrain tiles.
 
 These are zoom levels of web tiles. They are not the internal overviews of a GeoTIFF.
 

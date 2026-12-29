@@ -106,7 +106,7 @@ We wrote tiles of about 6 KB to a Volume from one Serverless job:
 | 10,000 | 32 | about 3 minutes | about 50 |
 | 100,000 | 64 | about 13 minutes | about 125 |
 
-Repartition the frame before the write to use more tasks, for example `tiles.repartition(64)`. A rerun that skips every tile took about a third of the first write.
+Repartition the frame before the write to use more tasks, for example `tiles.repartition(64)`. A rerun that skips every tile took a quarter to a half of the time of the first write.
 
 ## Save modes
 

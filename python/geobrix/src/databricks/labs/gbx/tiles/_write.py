@@ -614,13 +614,23 @@ def _restore_records(spark, table: str, rows: List[tuple]) -> None:
         )
 
 
+def _record_from_z(text: str) -> Optional[int]:
+    """The ``from_z`` of a sidecar record, or None when the record does not say (it is then forgotten, to be safe)."""
+    try:
+        return int(json.loads(text)["from_z"])
+    except (ValueError, TypeError, KeyError):
+        return None
+
+
 def forget_steps(spark, table: str, frame, cols: Columns) -> List[tuple]:
-    """Forget the sidecar records of the (tileset, step) pairs ``frame`` writes, before an append or a merge changes
-    their rows, and return them (so a write that fails can put them back). A record says which levels of a step
-    ``gbx_tiles_build_overviews`` built from which leaves; once a write changed the step's rows it no longer says so,
-    and a record kept over them could have a later build take a tile this write added for an overview it built. The
-    next build then reads the step as new. One distinct over the frame and one MERGE, whatever the number of steps.
-    """
+    """Forget the sidecar records of the (tileset, step) pairs ``frame`` writes BELOW the zoom their record was built
+    from, before an append or a merge changes their rows, and return them (so a write that fails can put them back).
+
+    A record says ``gbx_tiles_build_overviews`` built the levels of a step below its ``from_z``; a tile written there
+    since is a source the record does not know of, and a later build could take it for one of those levels. A write at
+    or above ``from_z`` keeps the record: the leaf fingerprint then decides (the same bytes are skipped, other bytes
+    refused as changed, naming the step). One grouped distinct over the frame and one MERGE, whatever the number of
+    steps."""
     from pyspark.sql import functions as F
 
     name = state_table(table)
@@ -633,17 +643,19 @@ def forget_steps(spark, table: str, frame, cols: Columns) -> List[tuple]:
     by = [(F.unix_micros(c) if kind == "utc" else c).alias("__k")]
     if cols.tileset:
         by.append(F.col(_q(cols.tileset)).alias("__ts"))
-    pairs = set()
-    for r in frame.select(*by).distinct().collect():
+    low: Dict[Tuple[Optional[str], int], int] = (
+        {}
+    )  # the coarsest zoom the write touches per pair
+    for r in frame.groupBy(*by).agg(F.min("z").alias("__z")).collect():
         if r["__k"] is None:
             continue
         us = int(r["__k"]) if kind == "utc" else T.micros(r["__k"])
         # the tileset as the build keys it (its text: ``_overviews._text``)
-        pairs.add((str(r["__ts"]) if cols.tileset else None, us))
-    if not pairs:
+        low[(str(r["__ts"]) if cols.tileset else None, us)] = int(r["__z"])
+    if not low:
         return []
     keys = spark.createDataFrame(
-        [(p[0], p[1]) for p in pairs], "tileset STRING, time_us BIGINT"
+        [(p[0], p[1]) for p in low], "tileset STRING, time_us BIGINT"
     )
     state = spark.table(name)
     held = [
@@ -657,9 +669,20 @@ def forget_steps(spark, table: str, frame, cols: Columns) -> List[tuple]:
         .select("kind", "tileset", "time_us", "time_text", "record")
         .collect()
     ]
-    if held:
-        forget_records(spark, table, pairs)
-    return held
+    gone = []
+    for r in held:
+        top = _record_from_z(r[4])
+        if top is None or low[(r[1], int(r[2]))] < top:
+            gone.append(r)
+    if gone:
+        _state_merge(
+            spark,
+            table,
+            gone,
+            f"t.kind = s.kind AND {_STATE_ON}",
+            "WHEN MATCHED THEN DELETE",
+        )
+    return gone
 
 
 def _overwrite_sql(table: str, names: List[str], view: str) -> str:

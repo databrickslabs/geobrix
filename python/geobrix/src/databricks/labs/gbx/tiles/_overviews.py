@@ -250,6 +250,7 @@ def _refuse_foreign(
     building: Optional[int],
     building_to: Optional[int] = None,
     scope: str = "",
+    fix: str = "pass replace=True to rebuild them from their children",
 ) -> None:
     low = building if building_to is None else building_to
     foreign = [
@@ -260,7 +261,7 @@ def _refuse_foreign(
     if foreign:
         raise _refuse(
             f"the table already holds zoom levels {foreign}{scope} that {FN} did not build",
-            "pass replace=True to rebuild them from their children",
+            fix,
         )
 
 
@@ -949,6 +950,9 @@ class _Series:
                 rec.get("building"),
                 rec.get("building_to"),
                 f" for {self.label(p)}",
+                # replace=True alone is time="all": every step rebuilt
+                f"pass replace=True with time= that step ({T.iso(self.value_of[p])}) to rebuild them from their "
+                "children",
             )
 
     def build(self, group: List[Pair], z: int, old) -> None:

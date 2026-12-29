@@ -109,7 +109,8 @@ def gbx_tiles_write(
     ``RESTORE TABLE t TO VERSION AS OF n``). After ``append`` or ``merge`` the zoom range and bounds are refreshed in a
     second commit; a failure between the two leaves them stale until the next write. On a table with per-step overview
     records (``<table>__gbx_state``, see :func:`gbx_tiles_build_overviews`), ``append`` and ``merge`` first clear the
-    records of the steps they write (a refused write puts them back), and ``overwrite`` clears them all.
+    record of a step they write at a zoom coarser than the one its overviews were built from (a refused write puts it
+    back), and ``overwrite`` clears them all.
     """
     from databricks.labs.gbx.tiles import _write
     from databricks.labs.gbx.tiles._contract import WriteOptions
@@ -226,7 +227,9 @@ def gbx_tiles_build_overviews(
         background: A ``#rrggbb`` colour for a missing quadrant; default transparent (PNG, WebP) or black (JPEG).
         replace: Rebuild every level below ``from_z``, deleting what is there. On a table keyed by a DATE, TIMESTAMP or
             TIMESTAMP_NTZ column, only the levels of the steps ``time`` selects are deleted and rebuilt; the other steps
-            keep theirs.
+            keep theirs. A selected step whose leaf tiles are gone loses the levels its record names, a tile written
+            inside them since included (under a ``gbx.tiles.overviews`` record from an earlier build, which says nothing
+            per step, every level below ``from_z`` of such a step).
         time: The steps to build on a table keyed by a DATE, TIMESTAMP or TIMESTAMP_NTZ column: one value, a list, a
             ``(start, end)`` range, ``"latest"`` or ``"all"`` (default). Steps already built and unchanged are skipped; the
             state of each step is kept in the table ``<table>__gbx_state``. A table with no time column, or a time column
@@ -245,8 +248,9 @@ def gbx_tiles_build_overviews(
     (with ``time=`` that step). A table with a ``gbx.tiles.overviews`` record from an earlier build is converted once to
     step records, with nothing rebuilt, when its leaf tiles are unchanged apart from steps added since (those have no
     record and are built); if its leaves changed, only ``replace=True`` with ``time="all"`` rebuilds it. Writing a table
-    with ``mode="overwrite"`` clears its step records; ``append`` and ``merge`` clear the records of the steps they write,
-    which are then built as new steps. A step the call selects whose leaf tiles were deleted loses the overview levels
+    with ``mode="overwrite"`` clears its step records. ``append`` and ``merge`` keep a step's record when they write at or
+    above the zoom it was built from (the leaf fingerprint then decides: the same tiles are skipped, other tiles refused
+    as changed), and clear it when they write a coarser zoom, so the step builds as new. A step the call selects whose leaf tiles were deleted loses the overview levels
     its record names, and the record (with or without ``replace``; overviews of deleted leaves are stale), and the call
     logs that it did. That applies only to a step whose record says it was built from a zoom finer than every tile it
     now holds: a step or tileset whose tiles are all coarser than ``from_z`` with no such record is a source, and is

@@ -631,3 +631,53 @@ def test_replace_over_a_c_record_of_other_settings_removes_gone_steps(spark, tab
     assert rows_of(spark, table, 0) == 2
     assert set(state(spark, table)) == {"2026-06-01T00:00:00Z"}
     assert "gbx.tiles.overviews" not in props(spark, table)
+
+
+def version_of(spark, table):
+    return spark.sql(f"DESCRIBE HISTORY {table} LIMIT 1").first()["version"]
+
+
+def test_a_merge_rerun_with_the_same_leaves_is_skipped(spark, table):
+    tf.gbx_tiles_build_overviews(spark, table, 0)
+    before = state(spark, table)
+    write(
+        spark, table, [1], mode="merge"
+    )  # the same bytes again: a re-run of the ingest
+    assert state(spark, table) == before  # a write at the leaf zoom keeps the record
+    version = version_of(spark, table)
+    tf.gbx_tiles_build_overviews(
+        spark, table, 0
+    )  # the fingerprint matches: nothing to do
+    assert version_of(spark, table) == version
+
+
+def test_a_corrected_leaf_is_refused_as_changed_and_a_new_step_still_builds(
+    spark, table
+):
+    tf.gbx_tiles_build_overviews(spark, table, 0)
+    write(spark, table, [1], mode="merge", v=50)  # corrected leaf tiles of step 1
+    write(spark, table, [2])  # a new step
+    with pytest.raises(Exception) as err:
+        tf.gbx_tiles_build_overviews(spark, table, 0)
+    what = str(err.value).split("Fix:")[0]
+    assert "leaf tiles of 2026-06-01T01:00:00Z changed" in what
+    assert "00:00:00Z" not in what.replace("01:00:00Z", "")
+    assert "02:00:00Z" not in what
+    assert "time=" in str(err.value).split("Fix:")[1]
+    tf.gbx_tiles_build_overviews(spark, table, 0, time=[H0 + dt.timedelta(hours=2)])
+    assert rows_of(spark, table, 2) == 2  # the new step: z1 and z0
+    tf.gbx_tiles_build_overviews(
+        spark, table, 0, replace=True, time=[H0 + dt.timedelta(hours=1)]
+    )
+    assert count_z(spark, table, 0) == 3
+
+
+def test_the_foreign_refusal_of_a_step_names_its_time(spark, table):
+    tf.gbx_tiles_build_overviews(spark, table, 0)
+    spark.sql(
+        f"DELETE FROM {table}__gbx_state WHERE time_text = '2026-06-01T01:00:00Z'"
+    )
+    with pytest.raises(Exception, match="did not build") as err:
+        tf.gbx_tiles_build_overviews(spark, table, 0)
+    fix = str(err.value).split("Fix:")[1]
+    assert "replace=True" in fix and "time=" in fix and "2026-06-01T01:00:00Z" in fix

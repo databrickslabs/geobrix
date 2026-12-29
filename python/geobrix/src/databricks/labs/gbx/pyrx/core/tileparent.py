@@ -279,16 +279,41 @@ def _blocks(canvas: np.ndarray, s: int) -> np.ndarray:
     return b.reshape(lead + (s, s, 4))
 
 
-def _round_u8(v: np.ndarray) -> np.ndarray:
-    return np.clip(np.floor(v + 0.5), 0, 255).astype(np.uint8)
+def _average(canvas: np.ndarray) -> np.ndarray:
+    """The 2 x 2 average of a uint8 canvas on integer sums, rounding half up as ``floor(v + 0.5)`` did on float64.
+
+    RGBA is alpha-weighted (a transparent pixel does not darken its neighbours): colour is ``sum(c * a) / sum(a)`` and
+    alpha is ``sum(a) / 4``; a block with no alpha is black. ``floor(n / d + 0.5) == (2n + d) // (2d)`` for integers,
+    and a quotient of sums under 1020 is never within float error of a half, so the bytes equal the float64 form's.
+    """
+    quarters = [canvas[:, i::2, j::2] for i in (0, 1) for j in (0, 1)]  # TL, TR, BL, BR
+    out = np.empty(quarters[0].shape, dtype=np.uint8)
+    if canvas.shape[0] != 4:
+        total = quarters[0].astype(np.uint32)
+        for q in quarters[1:]:
+            total += q
+        out[:] = (total + 2) // 4
+        return out
+    alpha = [q[3].astype(np.uint32) for q in quarters]
+    wsum = alpha[0] + alpha[1] + alpha[2] + alpha[3]
+    den = np.maximum(
+        wsum, 1
+    )  # wsum 0 has numerator 0, so the quotient is 0: black, as before
+    for band in range(3):
+        num = quarters[0][band] * alpha[0]
+        for q, a in zip(quarters[1:], alpha[1:]):
+            num += q[band] * a
+        out[band] = (2 * num + den) // (2 * den)
+    out[3] = (wsum + 2) // 4
+    return out
 
 
 def _imagery(canvas: np.ndarray, s: int, resampling: str) -> np.ndarray:
-    # RUST-REVISIT: compose + average, 45-56% of an imagery parent (bench/tileparent_timing.py); see the register, section 7
+    # RUST-REVISIT: compose + average (see the register, section 7): the average is a numpy integer-sum compose now
     if resampling == "nearest":
         return np.ascontiguousarray(canvas[:, ::2, ::2])
-    blocks = _blocks(canvas, s)  # (bands, s, s, 4)
     if resampling == "mode":
+        blocks = _blocks(canvas, s)  # (bands, s, s, 4)
         nb = canvas.shape[0]
         codes = np.zeros(blocks.shape[1:], dtype=np.uint64)
         for band in range(nb):
@@ -296,17 +321,7 @@ def _imagery(canvas: np.ndarray, s: int, resampling: str) -> np.ndarray:
         counts = (codes[..., :, None] == codes[..., None, :]).sum(axis=-1)  # (s, s, 4)
         pick = np.argmax(counts, axis=-1)  # first max = first in block order on a tie
         return np.take_along_axis(blocks, pick[None, ..., None], axis=-1)[..., 0]
-    f = blocks.astype(np.float64)
-    # alpha-weighted: a transparent pixel does not darken its neighbours
-    if canvas.shape[0] == 4:
-        a = f[3]
-        wsum = a.sum(axis=-1)
-        rgb = (f[:3] * a).sum(axis=-1) / np.where(wsum > 0, wsum, 1.0)
-        rgb = np.where(wsum > 0, rgb, 0.0)
-        return np.concatenate(
-            [_round_u8(rgb), _round_u8(a.mean(axis=-1))[None]], axis=0
-        )
-    return _round_u8(f.mean(axis=-1))
+    return _average(canvas)
 
 
 def build_parent(

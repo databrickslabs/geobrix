@@ -11,7 +11,7 @@ function runs at the Python level):
   form (``gbx_tiles_build_overviews(spark, table, ..)``, the finest level written first) or the DataFrame form
   (``gbx_tiles_build_overviews(spark, frame, ..)`` written to Parquet), to find where the table form wins.
 
-# RUST-REVISIT: not a kernel; the parent kernel's own split is ``tileparent_timing``.
+This module times the build and write around the parent kernel; the kernel's own split is ``tileparent_timing``.
 
 Usage::
 
@@ -155,7 +155,7 @@ def real(a) -> Dict[str, object]:
         )
     out["total_s"] = round(sum(v for k, v in out.items() if k.endswith("_s")), 3)
     out["tiles_per_zoom"] = _per_zoom(spark, table)
-    # keep the tiles for --compare: the zoom, x, y and a hash of the bytes
+    # keep the tiles for --compare: the zoom, x, y and the tile bytes
     spark.sql(f"SELECT z, x, y, tile FROM {table} WHERE z < {a.from_z}").write.mode(
         "overwrite"
     ).parquet(str(work / f"out_{a.route}"))

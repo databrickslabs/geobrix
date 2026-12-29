@@ -347,3 +347,260 @@ def test_check_settings_returns_what_build_parent_uses():
         (255, 0, 0),
         0.0,
     )
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Byte identity of the imagery compose. `_reference_imagery` is the float64 compose and average as it stood before the
+# integer-sum rewrite (copied here, not kept in the product); every test asserts the product gives the same BYTES.
+# ---------------------------------------------------------------------------------------------------------------------
+def _same_bytes(got, want, what=""):
+    """Assert two byte strings or arrays are identical, reporting only the count of differing bytes (a plain ``assert a == b``
+    makes pytest render the whole diff of a megabyte, which takes minutes)."""
+    g = got.tobytes() if isinstance(got, np.ndarray) else bytes(got)
+    w = want.tobytes() if isinstance(want, np.ndarray) else bytes(want)
+    if g == w:
+        return
+    n = min(len(g), len(w))
+    differing = int(
+        (np.frombuffer(g[:n], np.uint8) != np.frombuffer(w[:n], np.uint8)).sum()
+    )
+    raise AssertionError(
+        f"{what} bytes differ: {differing} of {n} (lengths {len(g)} and {len(w)})"
+    )
+
+
+def _reference_round_u8(v):
+    return np.clip(np.floor(v + 0.5), 0, 255).astype(np.uint8)
+
+
+def _reference_imagery(canvas, s, resampling):
+    from databricks.labs.gbx.pyrx.core.tileparent import _blocks
+
+    if resampling == "nearest":
+        return np.ascontiguousarray(canvas[:, ::2, ::2])
+    blocks = _blocks(canvas, s)
+    if resampling == "mode":
+        codes = np.zeros(blocks.shape[1:], dtype=np.uint64)
+        for band in range(canvas.shape[0]):
+            codes = (codes << np.uint64(8)) | blocks[band].astype(np.uint64)
+        counts = (codes[..., :, None] == codes[..., None, :]).sum(axis=-1)
+        pick = np.argmax(counts, axis=-1)
+        return np.take_along_axis(blocks, pick[None, ..., None], axis=-1)[..., 0]
+    f = blocks.astype(np.float64)
+    if canvas.shape[0] == 4:
+        a = f[3]
+        wsum = a.sum(axis=-1)
+        rgb = (f[:3] * a).sum(axis=-1) / np.where(wsum > 0, wsum, 1.0)
+        rgb = np.where(wsum > 0, rgb, 0.0)
+        return np.concatenate(
+            [_reference_round_u8(rgb), _reference_round_u8(a.mean(axis=-1))[None]],
+            axis=0,
+        )
+    return _reference_round_u8(f.mean(axis=-1))
+
+
+def _reference_build_parent(kids, resampling="average", background=None):
+    """build_parent for imagery as it was: the same checks and decode, the reference compose, the same encode."""
+    import warnings
+
+    from databricks.labs.gbx.pyrx.core import tileparent as tp
+    from databricks.labs.gbx.pyrx.core import xyz
+
+    resampling, colour, _ = tp.check_settings(resampling, None, None, background)
+    checked, fmt = tp._check("ref", kids, None)
+    arrays = [(x, y, tp._decode("ref", b, fmt)) for x, y, b in checked]
+    nb, s = arrays[0][2].shape[0], arrays[0][2].shape[1]
+    canvas = np.zeros((nb, 2 * s, 2 * s), dtype=np.uint8)
+    if colour is not None:
+        canvas[:3] = np.asarray(colour, dtype=np.uint8)[:, None, None]
+        if nb == 4:
+            canvas[3] = 255
+    for x, y, a in arrays:
+        tp._place(canvas, x, y, a, s)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return xyz._encode(_reference_imagery(canvas, s, resampling), fmt)
+
+
+def _edge_tile(rng, s, opaque_share=0.3, clear_share=0.3):
+    """RGBA noise whose alpha is a mix of fully transparent, fully opaque and partial pixels, so transparent pixels sit
+    beside opaque ones and the alpha-weighted average has edges to get wrong."""
+    tile = rng.integers(0, 256, (s, s, 4), dtype=np.uint8)
+    pick = rng.random((s, s))
+    tile[..., 3] = np.where(
+        pick < clear_share,
+        0,
+        np.where(pick < clear_share + opaque_share, 255, tile[..., 3]),
+    )
+    return tile
+
+
+def _random_canvas(rng, nb, s, kind):
+    canvas = rng.integers(0, 256, (nb, 2 * s, 2 * s), dtype=np.uint8)
+    if kind == "edges" and nb == 4:
+        pick = rng.random((2 * s, 2 * s))
+        canvas[3] = np.where(
+            pick < 0.3, 0, np.where(pick < 0.6, 255, canvas[3])
+        ).astype(np.uint8)
+    elif kind == "few":  # a handful of colours, so mode has ties and repeats
+        canvas = (canvas % 3).astype(np.uint8)
+    elif (
+        kind == "clear" and nb == 4
+    ):  # whole blocks and a missing quadrant fully transparent
+        canvas[3, : 2 * s : 1, :s] = 0
+        canvas[:3, :, :s] = rng.integers(0, 256, (3, 2 * s, s), dtype=np.uint8)
+    return canvas
+
+
+@pytest.mark.parametrize("resampling", ["average", "nearest", "mode"])
+@pytest.mark.parametrize("nb", [4, 3])
+@pytest.mark.parametrize("kind", ["noise", "edges", "few", "clear"])
+@pytest.mark.parametrize("s", [8, 256])
+def test_imagery_compose_is_byte_identical_to_the_reference(resampling, nb, kind, s):
+    from databricks.labs.gbx.pyrx.core.tileparent import _imagery
+
+    rng = np.random.default_rng(1000 * nb + s + len(kind))
+    canvas = _random_canvas(rng, nb, s, kind)
+    got = _imagery(canvas, s, resampling)
+    want = _reference_imagery(canvas, s, resampling)
+    assert got.dtype == np.uint8 and got.shape == want.shape
+    _same_bytes(got, want, f"{resampling} {nb} bands {kind} s={s}")
+
+
+def test_average_is_byte_identical_over_every_edge_value_and_alpha():
+    """Every 2 x 2 block of 7 edge colour values x 8 edge alphas (9.8 M blocks, all rounding ties among them)."""
+    import itertools
+
+    from databricks.labs.gbx.pyrx.core.tileparent import _imagery
+
+    values = np.array([0, 1, 85, 127, 128, 254, 255], dtype=np.uint8)
+    alphas = np.array([0, 1, 2, 3, 127, 128, 254, 255], dtype=np.uint8)
+    v4 = np.array(
+        list(itertools.product(values, repeat=4)), dtype=np.uint8
+    )  # (2401, 4)
+    a4 = np.array(
+        list(itertools.product(alphas, repeat=4)), dtype=np.uint8
+    )  # (4096, 4)
+    rng = np.random.default_rng(7)
+    side = 784  # 256 alpha combinations x 2401 value combinations = 784 ** 2 blocks per chunk
+    for start in range(0, len(a4), 256):
+        a = np.repeat(a4[start : start + 256], len(v4), axis=0)  # (N, 4)
+        r = np.tile(v4, (256, 1))
+        g = r[rng.permutation(len(r))]
+        b = r[rng.permutation(len(r))]
+        blocks = np.stack([r, g, b, a])  # (4 bands, N, 4 pixels)
+        canvas = (
+            blocks.reshape(4, side, side, 2, 2)
+            .transpose(0, 1, 3, 2, 4)
+            .reshape(4, 2 * side, 2 * side)
+        )
+        got = _imagery(np.ascontiguousarray(canvas), side, "average")
+        want = _reference_imagery(canvas, side, "average")
+        _same_bytes(got, want, f"chunk at alpha combination {start}")
+
+
+def test_transparent_neighbours_do_not_darken_an_edge():
+    from databricks.labs.gbx.pyrx.core.tileparent import _imagery
+
+    canvas = np.zeros((4, 4, 4), dtype=np.uint8)
+    canvas[:, 0, 0] = (
+        200,
+        100,
+        50,
+        255,
+    )  # one opaque pixel, three fully transparent black ones
+    out = _imagery(canvas, 2, "average")
+    assert tuple(out[:, 0, 0]) == (
+        200,
+        100,
+        50,
+        64,
+    )  # the colour is kept, alpha 255/4 = 63.75 rounds up
+    assert tuple(out[:, 1, 1]) == (
+        0,
+        0,
+        0,
+        0,
+    )  # a block with no alpha is black, not NaN
+
+
+def test_average_rounds_half_up():
+    from databricks.labs.gbx.pyrx.core.tileparent import _imagery
+
+    canvas = np.zeros((3, 2, 2), dtype=np.uint8)
+    canvas[0] = [[0, 1], [0, 1]]  # sum 2 -> 0.5 -> 1
+    canvas[1] = [[1, 1], [1, 0]]  # sum 3 -> 0.75 -> 1
+    canvas[2] = [[0, 0], [0, 1]]  # sum 1 -> 0.25 -> 0
+    assert tuple(_imagery(canvas, 1, "average")[:, 0, 0]) == (1, 1, 0)
+
+
+def test_mode_tie_goes_to_the_first_pixel_in_reading_order():
+    from databricks.labs.gbx.pyrx.core.tileparent import _imagery
+
+    def block(
+        *pixels,
+    ):  # four RGBA pixels in the order TL, TR, BL, BR as one 2 x 2 canvas
+        c = np.zeros((4, 2, 2), dtype=np.uint8)
+        for i, p in enumerate(pixels):
+            c[:, i // 2, i % 2] = p
+        return c
+
+    a, b, c, d = (1, 0, 0, 255), (0, 2, 0, 255), (0, 0, 3, 255), (4, 4, 4, 255)
+    cases = [
+        ((a, b, c, d), a),  # all distinct: top-left
+        ((a, b, b, a), a),  # 2-2: the first value in the order wins
+        ((b, a, a, b), b),
+        ((a, b, c, c), c),  # the most common wins over the first
+        ((d, a, b, a), a),
+    ]
+    for pixels, want in cases:
+        got = _imagery(block(*pixels), 1, "mode")
+        assert tuple(got[:, 0, 0]) == want
+        _same_bytes(got, _reference_imagery(block(*pixels), 1, "mode"), "mode")
+
+
+@pytest.mark.parametrize("resampling", ["average", "nearest", "mode"])
+@pytest.mark.parametrize("s", [256, 512])
+@pytest.mark.parametrize("have", [4, 3, 2, 1])
+def test_build_parent_png_bytes_match_the_reference(resampling, s, have):
+    """The parent PNG, end to end from child bytes: 4 children, 3 (a transparent quadrant), 2 and 1."""
+    rng = np.random.default_rng(have * 31 + s)
+    quadrants = [(0, 0), (1, 0), (0, 1), (1, 1)]
+    kids = [(x, y, png(_edge_tile(rng, s))) for x, y in quadrants[-have:]]
+    got = build_parent(kids, resampling=resampling)
+    want = _reference_build_parent(kids, resampling=resampling)
+    _same_bytes(got, want, f"png {resampling} s={s} have={have}")
+
+
+@pytest.mark.parametrize("s", [256, 512])
+def test_build_parent_png_background_bytes_match_the_reference(s):
+    rng = np.random.default_rng(s)
+    kids = [(x, y, png(_edge_tile(rng, s))) for x, y in [(0, 0), (1, 1)]]
+    for resampling in ("average", "nearest", "mode"):
+        got = build_parent(kids, resampling=resampling, background="#336699")
+        want = _reference_build_parent(
+            kids, resampling=resampling, background="#336699"
+        )
+        _same_bytes(got, want, f"png bg {resampling} s={s}")
+
+
+@pytest.mark.parametrize("resampling", ["average", "nearest", "mode"])
+@pytest.mark.parametrize("s", [256, 512])
+@pytest.mark.parametrize("background", [None, "#336699"])
+def test_build_parent_jpeg_bytes_match_the_reference(resampling, s, background):
+    rng = np.random.default_rng(s + 5)
+    kids = [
+        (x, y, jpeg(rng.integers(0, 256, (s, s, 3), dtype=np.uint8)))
+        for x, y in [(0, 0), (1, 0), (1, 1)]
+    ]
+    got = build_parent(kids, resampling=resampling, background=background)
+    want = _reference_build_parent(kids, resampling=resampling, background=background)
+    _same_bytes(got, want, f"jpeg {resampling} s={s} bg={background}")
+
+
+@pytest.mark.parametrize("resampling", ["average", "nearest"])
+def test_build_parent_webp_bytes_match_the_reference(resampling):
+    rng = np.random.default_rng(3)
+    kids = [(x, y, webp(_edge_tile(rng, 256))) for x, y in [(0, 0), (1, 0), (0, 1)]]
+    got = build_parent(kids, resampling=resampling)
+    _same_bytes(got, _reference_build_parent(kids, resampling=resampling), "webp")

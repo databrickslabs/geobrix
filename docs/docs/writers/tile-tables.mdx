@@ -201,7 +201,7 @@ Choose the build for these reasons:
 
 - A parent is a true downsample of the tiles below it, not a second render.
 - The source is read once, at the finest zoom. That can help a source that is slow to read, such as a remote file or a mosaic of many files.
-- You can add levels to a table that you built in steps.
+- You can add coarser levels to a table in steps. New tiles at the finest zoom need `replace=True`.
 
 ### How close a parent is to a rendered one
 
@@ -221,6 +221,8 @@ A call with other settings is refused with a `Fix:`. So is a table that holds le
   source="docs/tests/python/writers/tile_overviews_examples.py"
   testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
 
+**After you add or change tiles at the finest zoom, rebuild with `replace=True`.** The record keeps a count and a hash of the tiles at `from_z`. A second call that finds them changed is refused with a `Fix:`. So the coarser levels never go stale without a word.
+
 **A bad setting is refused before anything is written.** The check runs on the driver. It covers an unknown `resampling`, a `background` that is not `#rrggbb`, and settings that do not fit the tiles, such as `mode` for terrain. The call stores no record and builds no level. Fix the setting and call again. `replace=True` is for changing the settings or `from_z` of a build that exists.
 
 ### Overviews of a DataFrame
@@ -232,6 +234,8 @@ The result has the shape that [`pmtiles_gbx`](./pmtiles) and [`xyz_gbx`](./xyz-f
 <CodeFromTest code={overviewEx} language="python" functionName="overviews_of_a_frame"
   source="docs/tests/python/writers/tile_overviews_examples.py"
   testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
+
+A tile table read with `spark.table` works as the frame too. Its `tile_id` is no group key, and every row of the result gets the `tile_id` of its tile.
 
 The frame form builds every level in one pass, and keeps nothing until you write the result. The table form keeps each write it makes, and it can resume. `replace` applies to a table only.
 
@@ -272,7 +276,7 @@ On a SQL warehouse, call the Unity Catalog functions, written `<catalog>.<schema
 
 To build every level in one statement, use the SQL script on the [Unity Catalog functions](../api/uc-functions#build-one-zoom-level-of-a-tile-table) page. `WITH RECURSIVE` cannot do it.
 
-For terrain tiles, see [Overviews from children](./terrain-tiles#overviews) on the terrain page.
+**A terrain table must pass its encoding.** SQL does not read it from the table. Pass it as the third argument, `gbx_rst_tileparent(collect_list(...), 'average', 'terrain-rgb')`. Without it, each parent averages colour bytes into wrong heights, with no error. See [Overviews from children](./terrain-tiles#overviews) on the terrain page.
 
 ## Look up a tile
 

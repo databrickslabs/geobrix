@@ -560,13 +560,17 @@ The statement writes rows only. It does not check the key, so run each level onc
 - **Write the shift as `shiftright(x, 1)`.** A statement that calls a Unity Catalog Python function refuses `x >> 1` with `PARSE_SYNTAX_ERROR`.
 - **Use a SQL script to build every level in one statement.** `WITH RECURSIVE` refuses an aggregate over its own rows, with `INVALID_RECURSIVE_REFERENCE.PLACE`.
 
+**A terrain table must pass its encoding.** SQL does not read it from the table. Without it, each parent averages colour bytes into wrong heights, with no error:
+
+<CodeFromTest code={overviewEx} language="sql" functionName="WAREHOUSE_TERRAIN_LEVEL_SQL" source="docs/tests/python/writers/tile_overviews_examples.py" testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
+
 The script runs the level statement once for each zoom, from zoom 6 down to zoom 4:
 
 <CodeFromTest code={overviewEx} language="sql" functionName="WAREHOUSE_ALL_LEVELS_SQL" source="docs/tests/python/writers/tile_overviews_examples.py" testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
 
-Four children of 256, 512 and 1024 pixels build on a warehouse. Their bytes equal those of `gbx_rst_tileparent_agg`. A call is refused when the working set of its children is over 256 MiB. Four children of 1024 pixels pass. Four of 2048 pixels are refused, with a `Fix:` that names the aggregate.
+Four children of 256, 512 and 1024 pixels build on a warehouse. Their bytes equal those of `gbx_rst_tileparent_agg`. A call is refused when the working set of its children is over 256 MiB, in a session too. Four children of 1024 pixels pass. Four of 2048 pixels are refused, with a `Fix:` that names the aggregate.
 
-We measured this on a Pro 2X-Small warehouse (Databricks SQL 2026.49). A level of six tiles of 256 pixels took about 9 seconds, and the script for two levels took about 10 seconds. A statement that calls the function costs about 8 seconds, whatever it computes.
+We measured this on a Pro 2X-Small warehouse (Databricks SQL 2026.49), one run each. A level of six tiles of 256 pixels took about 9 seconds, and the script for two levels took about 10 seconds. At these sizes, each statement that called the function took about 8 seconds. The first call after the warehouse sat idle took 24 to 44 seconds.
 
 A warehouse cannot write files, and `gbx_tiles_build_overviews` has no Unity Catalog form. Build the tile table on the warehouse, then export it from a notebook or a job. See [Overviews in SQL](../writers/tile-tables#overviews-in-sql).
 

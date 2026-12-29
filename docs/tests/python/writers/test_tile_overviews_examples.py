@@ -220,3 +220,34 @@ def test_the_sql_runs_once_for_each_level_with_the_zoom_changed(spark, rasters, 
         monkeypatch.setattr(ex, "LEVEL_SQL", register_sql.replace("WHERE z = 6", f"WHERE z = {z}"))
         ex.overviews_in_sql(spark, table)
     assert per_zoom(spark, table) == {6: 6, 5: 2, 4: 1}
+
+
+def test_the_terrain_sql_level_passes_the_encoding_and_equals_the_function_level(spark, dem, table, monkeypatch):
+    """The terrain statement gives the bytes of gbx_tiles_build_overviews; without the encoding the bytes differ."""
+    ex.render_finest_terrain_zoom(spark, table)
+    reference = f"{table}_ref"
+    try:
+        ex.render_finest_terrain_zoom(spark, reference)
+        gbx_tiles_build_overviews(spark, reference, min_z=7)
+        statement = ex.TERRAIN_LEVEL_SQL.replace("main.geo.terrain_tiles", table)
+        assert "'average', 'terrain-rgb')" in statement
+        monkeypatch.setattr(ex, "TERRAIN_LEVEL_SQL", statement)
+        assert ex.terrain_overviews_in_sql(spark, table) == table
+        mine = {(r.x, r.y): (r.tile_id, bytes(r.tile)) for r in spark.table(table).where("z = 7").collect()}
+        theirs = {(r.x, r.y): (r.tile_id, bytes(r.tile)) for r in spark.table(reference).where("z = 7").collect()}
+        assert mine == theirs and mine
+        # the same statement with no encoding averages the colour bytes: other tiles, and no error
+        spark.sql(f"DELETE FROM {table} WHERE z = 7")
+        monkeypatch.setattr(ex, "TERRAIN_LEVEL_SQL", statement.replace(", 'average', 'terrain-rgb')", ")"))
+        ex.terrain_overviews_in_sql(spark, table)
+        rgb = {(r.x, r.y): bytes(r.tile) for r in spark.table(table).where("z = 7").collect()}
+        assert rgb.keys() == theirs.keys() and any(rgb[k] != theirs[k][1] for k in rgb)
+    finally:
+        spark.sql(f"DROP TABLE IF EXISTS {reference}")
+
+
+def test_the_warehouse_terrain_statement_differs_only_in_the_function_names():
+    session = ex.TERRAIN_LEVEL_SQL.replace("gbx_tile_id", "main.geo.gbx_tile_id").replace(
+        "gbx_rst_tileparent", "main.geo.gbx_rst_tileparent"
+    )
+    assert session == ex.WAREHOUSE_TERRAIN_LEVEL_SQL

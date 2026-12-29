@@ -188,11 +188,20 @@ In our test of a smooth hill, a parent differed from one rendered directly from 
 What differs from imagery:
 
 - For a table, leave `encoding` unset: the table's own is used. For a DataFrame, pass it.
+- In SQL, pass the encoding to `gbx_rst_tileparent`. SQL does not read it from the table.
 - `resampling` is `average` (default) or `nearest`. `mode` is for categories and is refused for heights.
 - `nodata_height` sets the height of a missing quadrant, 0 m by default. `background` is refused.
 - Tiles must be PNG or WebP. JPEG is refused: lossy compression corrupts heights.
 
 A missing child quadrant takes `nodata_height`, so a parent at the edge of the DEM can blend toward that height. Pick a value your client treats as sea level or as no data, as for the first render.
+
+**A terrain table must pass its encoding in SQL.** Pass it as the third argument of `gbx_rst_tileparent`, after the resampling. Without it, each parent averages the colour bytes into wrong heights, with no error:
+
+<CodeFromTest code={overviewEx} language="sql" functionName="TERRAIN_LEVEL_SQL"
+  source="docs/tests/python/writers/tile_overviews_examples.py"
+  testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
+
+On a SQL warehouse, add the catalog and schema to each function name, as in [Overviews in SQL](./tile-tables#overviews-in-sql).
 
 ## Decode heights for analysis
 

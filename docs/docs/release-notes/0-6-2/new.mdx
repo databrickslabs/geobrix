@@ -19,7 +19,7 @@ GeoBrix 0.6.2 builds the coarser zoom levels of a tile pyramid from the finest o
   - [Terrain tiles](../../writers/terrain-tiles.mdx#overviews) average heights, not colour bytes.
   - See [Overviews from children](../../writers/tile-tables.mdx#overviews).
 - **[`gbx_rst_tileparent_agg`](../../api/raster-functions.mdx#rst_tileparent_agg) and [`gbx_rst_tileparent`](../../api/raster-functions.mdx#rst_tileparent) build one parent tile from up to four children.**
-  - The aggregate groups children by `z - 1`, `x >> 1` and `y >> 1`. The array form takes `collect_list(struct(x, y, bytes))` and also runs on Unity Catalog.
+  - The aggregate groups children by `z - 1`, `shiftright(x, 1)` and `shiftright(y, 1)`. The array form takes `collect_list(struct(x, y, bytes))` and also runs on Unity Catalog.
   - [One SQL statement builds a zoom level](../../writers/tile-tables.mdx#overviews-in-sql), on a session or on a SQL warehouse.
 
 ## XYZ folder writer {#xyz-folder}

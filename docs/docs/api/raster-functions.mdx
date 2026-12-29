@@ -5635,7 +5635,7 @@ Since GeoBrix 0.6.2.
 
 Build the parent web tile of up to four child tiles. Build each coarser zoom of a pyramid from the zoom below it, with no read of the source raster.
 
-Group the children by the key of their parent: `z - 1`, `x >> 1` and `y >> 1`. Child `(x, y)` fills the quadrant `(x & 1, y & 1)`. A missing child leaves a transparent quadrant, or the `background` colour. Imagery averages alpha-weighted by default. Pass `encoding` for a terrain tile, so the heights are averaged and not the colour bytes.
+Group the children by the key of their parent: `z - 1`, `shiftright(x, 1)` and `shiftright(y, 1)`. Child `(x, y)` fills the quadrant `(x & 1, y & 1)`. A missing child leaves a transparent quadrant, or the `background` colour. Imagery averages alpha-weighted by default. Pass `encoding` for a terrain tile, so the heights are averaged and not the colour bytes.
 
 A group raises with a `Fix:` when its children are at two zooms or share a position. It also raises when the children have different parents or differ in type or size. A tile with bytes but no `z`, `x` or `y` raises too. A tile over 4096 pixels a side raises before it is decoded.
 
@@ -5670,7 +5670,7 @@ Since GeoBrix 0.6.2.
 | `background` | `STRING` | `STRING` | `NULL` | As for `gbx_rst_tileparent_agg`. |
 {/* END GENERATED gbx_rst_tileparent */}
 
-The array twin of [`rst_tileparent_agg`](#rst_tileparent_agg). Collect the children of a parent first, for example `gbx_rst_tileparent(collect_list(struct(x, y, bytes)))`. The answer is the same bytes as the aggregate gives. It also runs on Unity Catalog. There, children with a working set over 256 MiB are refused with a `Fix:` that names the aggregate. Four children of 1024 pixels pass.
+The array twin of [`rst_tileparent_agg`](#rst_tileparent_agg). Collect the children of a parent first, for example `gbx_rst_tileparent(collect_list(struct(x, y, bytes)))`. The answer is the same bytes as the aggregate gives. It also runs on Unity Catalog. In a session and on Unity Catalog alike, children with a working set over 256 MiB are refused with a `Fix:` that names the aggregate. Four children of 1024 pixels pass.
 
 To build a whole zoom level in SQL, see [Overviews in SQL](../writers/tile-tables#overviews-in-sql).
 

@@ -79,7 +79,7 @@ The listing is schematic: it names a few of the files, and the dots stand for th
 | `tileCompression` | `none` | `gzip` compresses MVT tiles. A tile that is already gzipped is written as it is. Raster tiles are never compressed. |
 | `catalog` | `none` | `tilejson` writes `tilejson.json` next to the tiles. `metadata` writes the same document as `metadata.json`. |
 
-The catalog is a small TileJSON document. It holds the scheme, the zoom range and a `{z}/{x}/{y}.{ext}` template. Put your own host in front of that template.
+The catalog is a small TileJSON document. It holds the scheme, the zoom range and a `{z}/{x}/{y}.{ext}` template. Put your own host in front of that template. Each write refreshes every catalog file in the folder, so a later `append` keeps the zoom range right.
 
 Serve gzipped `.pbf` files with the `Content-Encoding: gzip` header. This example writes MVT tiles gzipped:
 
@@ -108,6 +108,8 @@ We wrote tiles of about 6 KB to a Volume from one Serverless job:
 
 Repartition the frame before the write to use more tasks, for example `tiles.repartition(64)`. A rerun that skips every tile took a quarter to a half of the time of the first write.
 
+**Deleting is slow on a Volume too.** `overwrite` deletes the old tree file by file on the driver, before any task runs. Deleting 100,000 tiles took about 45 minutes, against 13 minutes for their write. For a large tree, write to a new folder instead of using `overwrite`.
+
 ## Save modes
 
 **Always pass a mode.** Spark gives a Python data source only `append` and `overwrite`. A write with no mode fails with `UNSUPPORTED_DATA_SOURCE_SAVE_MODE`.
@@ -132,7 +134,9 @@ The writer marks the folder as its own with `.gbx-xyz.json`. It writes the marke
 - **Before any tile**, with `"status": "writing"`. It holds the writer name and version and the `scheme`.
 - **After the last tile**, with `"status": "complete"`. It also holds the tile type, the zoom range and the tile count.
 
-A folder with a `writing` marker is a write that did not finish. A folder with no marker is not a finished tree, and the writer did not make it. Both modes accept a folder with either marker.
+A folder with a `writing` marker is a write that did not finish. A folder with no marker is not a finished tree, and the writer did not make it. Both modes accept a folder with a `writing` or a `complete` marker.
+
+An `append` into a finished folder also sets the `writing` marker first, so a killed append shows as partial. If the append fails, the writer removes its files and puts back the `complete` marker.
 
 ## Rerun, repair and overwrite
 
@@ -142,7 +146,7 @@ A folder with a `writing` marker is a write that did not finish. A folder with n
   source="docs/tests/python/writers/xyz_gbx_examples.py"
   testFile="docs/tests/python/writers/test_xyz_gbx_examples.py" />
 
-**Run the write again after a killed run.** A run that a cluster killed part-way leaves the `writing` marker and some tiles. `append` accepts the folder, skips the tiles that are complete and writes the rest. It then replaces the marker with the `complete` one.
+**Run the write again after a killed run.** A run that a cluster killed part-way leaves the `writing` marker and some tiles. `append` accepts the folder, skips the tiles that are complete and writes the rest. It then counts the tiles and zooms in the folder, and writes the `complete` marker.
 
 **Use `overwrite` when a tile is half written.** A kill can cut a tile file short. A rerun with `append` then stops with `already exists with different bytes`. Write the folder again with `overwrite`. It clears the folder first, so it also repairs a folder you want to start over.
 

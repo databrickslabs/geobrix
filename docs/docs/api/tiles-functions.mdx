@@ -191,7 +191,9 @@ Builds the coarser zoom levels of a raster tile pyramid from their child tiles, 
 
 For a table, the call merges the new levels and returns the table name. A level built from more than 20,000 tiles gets its own write. From the first level built from 20,000 or fewer, every level shares one write. It records its settings in the `gbx.tiles.overviews` property. A second call with the same settings continues from the coarsest level built. Other settings, or levels the build did not write, are refused unless you pass `replace=True`. The table's `bounds` stay those of the finest coverage.
 
-For a frame, the call returns the frame's rows at `from_z` and above plus the new levels. It writes nothing, and Spark builds the levels when you use the result. On Serverless it was faster than a table at 10,000 and 50,000 finest tiles. See [the timings](../writers/tile-tables#overviews-of-a-dataframe).
+After you add or change tiles at `from_z`, rebuild with `replace=True`. The record keeps a count and a hash of that level. A second call that finds them changed is refused with a `Fix:`.
+
+For a frame, the call returns the frame's rows at `from_z` and above plus the new levels. A `tile_id` column is no group key: each row of the result gets the `tile_id` of its tile. It writes nothing, and Spark builds the levels when you use the result. On Serverless it was faster than a table at 10,000 and 50,000 finest tiles. See [the timings](../writers/tile-tables#overviews-of-a-dataframe).
 
 The tiles must be PNG, JPEG or WebP, and square. A table of vector tiles is refused with a `Fix:`. A bad setting is refused with a `Fix:` before anything is written, so the corrected call needs no `replace=True`. See [Overviews from children](../writers/tile-tables#overviews).
 

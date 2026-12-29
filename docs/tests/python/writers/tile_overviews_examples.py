@@ -60,6 +60,28 @@ WAREHOUSE_ALL_LEVELS_SQL = """BEGIN
 END
 """
 
+# One level of a terrain table as SQL: pass the table's encoding, or each parent averages colour bytes into wrong heights
+TERRAIN_LEVEL_SQL = """INSERT INTO main.geo.terrain_tiles (tile_id, z, x, y, tile)
+SELECT * FROM (
+  SELECT gbx_tile_id(z - 1, shiftright(x, 1), shiftright(y, 1)), z - 1, shiftright(x, 1), shiftright(y, 1),
+         gbx_rst_tileparent(collect_list(struct(x, y, tile AS bytes)), 'average', 'terrain-rgb')
+  FROM main.geo.terrain_tiles
+  WHERE z = 8
+  GROUP BY z, shiftright(x, 1), shiftright(y, 1)
+)
+"""
+
+# The same terrain level on a SQL warehouse: the Unity Catalog functions carry the catalog and schema
+WAREHOUSE_TERRAIN_LEVEL_SQL = """INSERT INTO main.geo.terrain_tiles (tile_id, z, x, y, tile)
+SELECT * FROM (
+  SELECT main.geo.gbx_tile_id(z - 1, shiftright(x, 1), shiftright(y, 1)), z - 1, shiftright(x, 1), shiftright(y, 1),
+         main.geo.gbx_rst_tileparent(collect_list(struct(x, y, tile AS bytes)), 'average', 'terrain-rgb')
+  FROM main.geo.terrain_tiles
+  WHERE z = 8
+  GROUP BY z, shiftright(x, 1), shiftright(y, 1)
+)
+"""
+
 # The tiles per zoom after build_overviews: the finest zoom 6, then the levels 5 and 4 built from it
 build_overviews_output = """
 +---+-----+
@@ -167,4 +189,13 @@ def build_terrain_overviews(spark, table):
     # The table's encoding is used, so each parent averages heights, not colour bytes.
     # A missing quadrant of a parent takes nodata_height (0 m by default).
     gbx_tiles_build_overviews(spark, table, min_z=6)
+    return table
+
+
+def terrain_overviews_in_sql(spark, table):
+    from databricks.labs.gbx import register
+
+    register(spark, only=["gbx_tile_id", "gbx_rst_tileparent"])
+    # The encoding is the third argument: SQL does not read it from the table
+    spark.sql(TERRAIN_LEVEL_SQL)
     return table

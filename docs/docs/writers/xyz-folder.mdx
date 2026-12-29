@@ -134,6 +134,8 @@ The writer marks the folder as its own with `.gbx-xyz.json`. It writes the marke
 - **Before any tile**, with `"status": "writing"`. It holds the writer name and version and the `scheme`.
 - **After the last tile**, with `"status": "complete"`. It also holds the tile type, the zoom range and the tile count.
 
+The tile count and zoom range cover every tile of the tree, including a tile that a retried task found already written. After an `append` they cover the earlier tiles and the new ones.
+
 A folder with a `writing` marker is a write that did not finish. A folder with no marker is not a finished tree, and the writer did not make it. Both modes accept a folder with a `writing` or a `complete` marker.
 
 An `append` into a finished folder also sets the `writing` marker first, so a killed append shows as partial. If the append fails, the writer removes its files and puts back the `complete` marker.

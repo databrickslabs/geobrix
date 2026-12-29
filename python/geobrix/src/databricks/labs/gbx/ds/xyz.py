@@ -100,6 +100,9 @@ def _scan(root: str):
 @dataclass
 class XyzCommitMessage(WriterCommitMessage):
     paths: List[str] = field(default_factory=list)
+    skipped: List[str] = field(
+        default_factory=list
+    )  # files already there with the same bytes: present, but not this task's to remove
     tile_type: Optional[str] = None
     minzoom: Optional[int] = None
     maxzoom: Optional[int] = None
@@ -243,6 +246,7 @@ class XyzGbxWriter(DataSourceWriter):
                 existed = os.path.exists(target)
                 if existed and kind != "mvt":
                     if _same_bytes(target, payload):
+                        msg.skipped.append(target)  # counted at commit, never removed
                         continue  # a retry or a rerun: the tile is already there
                     raise _refuse(
                         f"{target} already exists with different bytes",
@@ -283,13 +287,20 @@ class XyzGbxWriter(DataSourceWriter):
             made.append(d)
 
     def commit(self, messages: List[Optional[WriterCommitMessage]]) -> None:
-        msgs = [m for m in messages if isinstance(m, XyzCommitMessage) and m.paths]
+        # A task that skipped every tile (a retry of a killed task) still counts: its files are on disk.
+        msgs = [
+            m
+            for m in messages
+            if isinstance(m, XyzCommitMessage) and (m.paths or m.skipped)
+        ]
         kinds = {m.tile_type for m in msgs}
-        if self.leftover:
-            # A killed first write left a provisional marker: its counts were never written, so read the folder.
+        # A killed first write left a provisional marker, and an append that skipped a tile cannot tell a tile of
+        # this write from one the tree already counted: both read the folder (the earlier tiles and this write's).
+        rescan = bool(self.leftover or (self.previous and any(m.skipped for m in msgs)))
+        if rescan:
             tiles, minzoom, maxzoom, found = _scan(self.root)
             kinds |= found
-        elif self.previous:
+        if not rescan and self.previous:
             kinds.add(self.previous["tile_type"])
         kinds.discard(None)
         if len(kinds) > 1:
@@ -300,11 +311,12 @@ class XyzGbxWriter(DataSourceWriter):
         if not kinds:
             self._drop_provisional_marker()
             return
-        if self.leftover:
+        if rescan:
             zooms = [minzoom, maxzoom]
         else:
             zooms = [m.minzoom for m in msgs] + [m.maxzoom for m in msgs]
-            tiles = len({p for m in msgs for p in m.paths})  # distinct files, not rows
+            # distinct files, not rows; a skipped file is a tile of this write
+            tiles = len({p for m in msgs for p in (*m.paths, *m.skipped)})
             if self.previous:
                 zooms += [self.previous["minzoom"], self.previous["maxzoom"]]
                 tiles += int(self.previous["tiles"])

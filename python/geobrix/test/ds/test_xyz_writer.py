@@ -678,3 +678,81 @@ def test_tiles_to_folder_refuses_an_unknown_option(spark, volume_dir):
         gbx_tiles_to_folder(spark, name, volume_dir, tileCompression="none")
     finally:
         spark.sql(f"DROP TABLE IF EXISTS {name}")
+
+
+# --- a task retried by Spark finds its own earlier files -------------------------------------------------------------
+
+
+def _place(root, z, x, y, payload):
+    """A tile file an earlier attempt of a task wrote before it was killed."""
+    os.makedirs(f"{root}/{z}/{x}", exist_ok=True)
+    with open(f"{root}/{z}/{x}/{y}.png", "wb") as fh:
+        fh.write(payload)
+
+
+def _marker(root):
+    return json.load(open(f"{root}/.gbx-xyz.json"))
+
+
+def test_a_retried_task_that_skips_every_tile_still_counts_them(volume_dir):
+    """The retry skips its own files as identical; the marker and catalog still count them and their zooms."""
+    from databricks.labs.gbx.ds.xyz import XyzGbxWriter
+
+    w = XyzGbxWriter(volume_dir, {"catalog": "tilejson"}, overwrite=False)
+    _place(volume_dir, 3, 2, 2, png_tile(3))  # task B was killed after it wrote this
+    _place(volume_dir, 4, 5, 5, png_tile(4))
+    task_a = w.write(iter([(1, 0, 0, bytearray(png_tile(1)))]))
+    task_b = w.write(  # the retry: every tile is already there
+        iter([(3, 2, 2, bytearray(png_tile(3))), (4, 5, 5, bytearray(png_tile(4)))])
+    )
+    assert task_b.paths == []  # skipped: nothing for an abort to remove
+    w.commit([task_a, task_b])
+    marker = _marker(volume_dir)
+    assert (marker["status"], marker["tiles"]) == ("complete", 3)
+    assert (marker["minzoom"], marker["maxzoom"]) == (1, 4)
+    doc = json.load(open(f"{volume_dir}/tilejson.json"))
+    assert (doc["minzoom"], doc["maxzoom"]) == (1, 4)
+
+
+def test_a_write_whose_only_task_was_retried_is_complete(volume_dir):
+    from databricks.labs.gbx.ds.xyz import XyzGbxWriter
+
+    w = XyzGbxWriter(volume_dir, {}, overwrite=True)
+    _place(volume_dir, 2, 1, 1, png_tile(2))
+    msg = w.write(iter([(2, 1, 1, bytearray(png_tile(2)))]))
+    w.commit([msg])
+    marker = _marker(volume_dir)
+    assert (marker["status"], marker["tiles"], marker["tile_type"]) == (
+        "complete",
+        1,
+        "png",
+    )
+    assert (marker["minzoom"], marker["maxzoom"]) == (2, 2)
+
+
+def test_a_retried_task_in_an_append_adds_to_the_earlier_tiles(spark, volume_dir):
+    """An append counts the tree it makes: the earlier tiles plus this write's, a retried task's included."""
+    from databricks.labs.gbx.ds.xyz import XyzGbxWriter
+
+    register(spark)
+    _complete_tree(spark, volume_dir)  # one tile at z1
+    w = XyzGbxWriter(volume_dir, {}, overwrite=False)
+    _place(volume_dir, 3, 2, 2, png_tile(3))
+    retried = w.write(iter([(3, 2, 2, bytearray(png_tile(3)))]))
+    fresh = w.write(iter([(2, 1, 1, bytearray(png_tile(2)))]))
+    w.commit([retried, fresh])
+    marker = _marker(volume_dir)
+    assert (marker["tiles"], marker["minzoom"], marker["maxzoom"]) == (3, 1, 3)
+
+
+def test_a_rerun_append_of_the_same_tiles_does_not_double_count(spark, volume_dir):
+    """Tiles an earlier write made are skipped again; they count once."""
+    from databricks.labs.gbx.ds.xyz import XyzGbxWriter
+
+    register(spark)
+    _complete_tree(spark, volume_dir)
+    w = XyzGbxWriter(volume_dir, {}, overwrite=False)
+    msg = w.write(iter([(1, 0, 0, bytearray(png_tile(1)))]))
+    w.commit([msg])
+    marker = _marker(volume_dir)
+    assert (marker["status"], marker["tiles"]) == ("complete", 1)

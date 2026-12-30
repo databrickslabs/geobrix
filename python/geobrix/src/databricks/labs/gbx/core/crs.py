@@ -7,22 +7,43 @@ else raise (a code in neither registry is invalid). The code sets come from PROJ
 ``proj.db`` via ``pyproj.database.get_codes`` and are built once + cached.
 """
 
+from __future__ import annotations
+
 import re
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Optional, Tuple, Union
+from typing import TYPE_CHECKING, Optional, Tuple, Union
 
 import numpy as np
-from rasterio.crs import CRS
 
 from databricks.labs.gbx.pyrx._env import configure_gdal_env
+
+if TYPE_CHECKING:
+    from rasterio.crs import CRS
 
 # Every light CRS lookup comes through this module, on the driver as in the tasks, so make
 # PROJ's data findable before the first one: a runtime can export a PROJ_DATA this process
 # cannot read (DBR 19 standard access), and rasterio took it as its search path at import.
 configure_gdal_env()
+
+
+def _rio_crs():
+    """rasterio's ``CRS`` class, imported at the first lookup that builds one: a process that imports this module and
+    builds no rasterio CRS (a ``zarr_gbx`` read task that resolves no CRS) does not load rasterio and its GDAL (about
+    1 s on Serverless). PROJ's data is findable first (``configure_gdal_env`` above runs at import).
+    """
+    from rasterio.crs import CRS
+
+    return CRS
+
+
+def __getattr__(name: str):
+    if name == "CRS":  # ``core.crs.CRS``, the name this module had at import
+        return _rio_crs()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 # 120 WGS84 UTM zones (EPSG 326xx N + 327xx S) + 4326/27700/3857 + headroom.
 # A workload touching every UTM zone plus the common CRSes never evicts.
@@ -224,28 +245,28 @@ def resolve_crs(value: Union[int, str]) -> CRS:
     if _is_intlike(value):
         n = str(int(str(value).strip()))
         if n in _epsg_codes():
-            return CRS.from_epsg(int(n))
+            return _rio_crs().from_epsg(int(n))
         if n in _esri_codes():
-            return CRS.from_authority("ESRI", int(n))
+            return _rio_crs().from_authority("ESRI", int(n))
         raise ValueError(f"resolve_crs: {n} is not a valid EPSG or ESRI code")
-    if isinstance(value, CRS):
+    if isinstance(value, _rio_crs()):
         return value
     if not isinstance(value, str):
         if isinstance(value, dict):  # PROJ parameters as a mapping
             crs_text_kind(" ".join(f"+{k}={v}" for k, v in value.items()))
-        return CRS.from_user_input(value)
+        return _rio_crs().from_user_input(value)
     kind = crs_text_kind(value)
     v = value.strip()
     if kind == "auth":
         _authority_known(v)
         auth, _, code = v.partition(":")
-        return CRS.from_authority(auth.upper(), code.lstrip(":"))
+        return _rio_crs().from_authority(auth.upper(), code.lstrip(":"))
     if kind == "wkt":
-        return CRS.from_wkt(v)
+        return _rio_crs().from_wkt(v)
     if kind == "proj":
-        return CRS.from_proj4(v)
+        return _rio_crs().from_proj4(v)
     # PROJJSON, an OGC URN or a named CRS: GDAL parses these before it would try a file.
-    return CRS.from_user_input(v)
+    return _rio_crs().from_user_input(v)
 
 
 def authority_srid_of(crs: Optional[CRS]) -> Optional[int]:
@@ -435,7 +456,7 @@ def crs_to_wkt2(src) -> str:
     or a rasterio CRS. The authority is kept (``to_pyproj_crs`` matches it at full confidence).
     """
     try:
-        crs = src if isinstance(src, CRS) else resolve_crs(src)
+        crs = src if isinstance(src, _rio_crs()) else resolve_crs(src)
     except Exception as e:  # noqa: BLE001 - whatever the resolver raises is one refusal
         raise ValueError(
             f"crs_to_wkt2: cannot read the CRS {src!r} ({e}). {CRS_FIX}"
@@ -471,7 +492,7 @@ def _pyproj_crs_of_wkt(wkt: str):
     if hit is not None:
         cache.move_to_end(wkt)
         return hit
-    rio = CRS.from_wkt(wkt)
+    rio = _rio_crs().from_wkt(wkt)
     _auth = rio.to_authority(confidence_threshold=100)
     out = _pyproj.CRS.from_authority(*_auth) if _auth else _pyproj.CRS.from_wkt(wkt)
     cache[wkt] = out
@@ -509,7 +530,7 @@ def crs_from_cf(attrs: dict) -> str:
             f"crs_from_cf: cannot build a CRS from the CF grid mapping {attrs.get('grid_mapping_name')!r}: {exc}. "
             "Fix: set crs_wkt on the grid mapping variable, or read the file with raster_gbx."
         ) from exc
-    crs = CRS.from_wkt(built.to_wkt())
+    crs = _rio_crs().from_wkt(built.to_wkt())
     auth = crs.to_authority(confidence_threshold=100)
     return f"{auth[0]}:{auth[1]}" if auth else crs.to_wkt()
 
@@ -647,7 +668,7 @@ def _transformer_key(crs: CRS) -> str:
 @lru_cache(maxsize=256)
 def _wkt_transformer_key(wkt: str) -> str:
     """:func:`_transformer_key` of the CRS whose WKT is ``wkt``."""
-    auth = CRS.from_wkt(wkt).to_authority(confidence_threshold=100)
+    auth = _rio_crs().from_wkt(wkt).to_authority(confidence_threshold=100)
     if auth:
         return f"{auth[0]}:{auth[1]}"
     return wkt
@@ -674,7 +695,7 @@ def _transformer_cache() -> "OrderedDict":
 
 def _as_crs(value) -> CRS:
     """A CRS object passes through; anything else is resolved via resolve_crs."""
-    return value if isinstance(value, CRS) else resolve_crs(value)
+    return value if isinstance(value, _rio_crs()) else resolve_crs(value)
 
 
 def get_transformer(src, dst):

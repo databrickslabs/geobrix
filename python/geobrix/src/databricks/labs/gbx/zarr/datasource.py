@@ -186,8 +186,12 @@ def parse_options(options: Mapping[str, str]) -> ZarrGbxOptions:
     Raises ``ValueError`` (its message ends with ``Fix:``) for an option that is not valid
     or that does not go with another, and ``ZarrAccessUnavailable`` for ``access="direct"``.
     """
-    from databricks.labs.gbx.ds.netcdf import _option, _parse_dim_index, _parse_fanout
-    from databricks.labs.gbx.ds.raster import _as_tile_size
+    from databricks.labs.gbx.ds._options import (
+        _as_tile_size,
+        _option,
+        _parse_dim_index,
+        _parse_fanout,
+    )
 
     def get(name: str, default: str | None = None) -> str | None:
         value = _option(options, name, None)

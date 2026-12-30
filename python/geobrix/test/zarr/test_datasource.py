@@ -1089,6 +1089,34 @@ def test_planning_a_tiles_read_loads_no_zarr_python_xarray_or_pandas(era5_v2):
     assert done.returncode == 0, done.stderr
 
 
+@pytest.mark.parametrize("engine", ["auto", "zarr", "tensorstore"])
+def test_a_blocks_read_task_loads_no_gdal_rasterio_pyproj_or_netcdf_reader(
+    era5_v2, engine
+):
+    """A blocks read task (options, plan and read) resolves no CRS: it imports none of GDAL, rasterio, pyproj
+    or the netcdf/raster readers (``ds.netcdf`` imports rasterio through ``core.crs``: about 1 s per Serverless
+    read task, each a fresh Python process)."""
+    if engine == "tensorstore":
+        pytest.importorskip("tensorstore")
+    import subprocess
+    import sys
+
+    code = (
+        "import sys\n"
+        "from databricks.labs.gbx.zarr import datasource\n"
+        f"r = datasource.ZarrGbxReader({{'path': {str(era5_v2)!r}, 'output': 'blocks', 'engine': {engine!r}}})\n"
+        "parts = r.partitions()\n"
+        "assert sum(b.num_rows for b in r.read(parts[0])) > 0\n"
+        "bad = [m for m in ('osgeo', 'rasterio', 'pyproj', 'databricks.labs.gbx.ds.netcdf',\n"
+        "                   'databricks.labs.gbx.ds.raster', 'databricks.labs.gbx.core.crs') if m in sys.modules]\n"
+        "assert not bad, bad\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stderr
+
+
 REQUESTS_PER_PLAN = 18  # era5_v2: 15 opens, 2 listings of the root and 1 stat (24 with the 6 format probes of 3 coordinates)
 
 

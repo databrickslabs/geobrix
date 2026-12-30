@@ -23,6 +23,11 @@ from pyspark.sql.types import StructField, StructType, TimestampType
 from databricks.labs.gbx._gdal_policy import open_bytes
 from databricks.labs.gbx.core.crs import crs_to_exact_canonical
 from databricks.labs.gbx.ds import _encode, _listing, _netcdf, _quarantine
+from databricks.labs.gbx.ds._options import (  # noqa: F401  (re-exported)
+    _option,
+    _parse_dim_index,
+    _parse_fanout,
+)
 from databricks.labs.gbx.ds.raster import (
     RasterGbxReader,
     _FilePartition,
@@ -37,66 +42,6 @@ _logger = logging.getLogger(__name__)
 # materialize cap (the Connect per-tile cap is 64 MiB via _connect_aware_lru_sizing).
 # This constant is module-level so tests can lower it via monkeypatch.
 _BANDDIM_WARN_BYTES: int = 256 * 1024 * 1024
-
-
-def _option(options: "object", name: str, default: str = "") -> str:
-    """Option ``name`` of a reader, whatever the case of the key.
-
-    Spark hands a Python reader its options case-insensitively: ``dict(options)`` of
-    them has lowercase keys (``dimindex``), while the option names here are camel case
-    (``dimIndex``). A plain dict (a test, a direct call) keeps the case it was given.
-    """
-    want = name.lower()
-    for key, value in dict(options).items():
-        if str(key).lower() == want:
-            return value
-    return default
-
-
-def _parse_dim_index(raw: str) -> Dict[str, int]:
-    """Parse the ``dimIndex`` option string (e.g. ``"time=2,level=1"``) into a
-    mapping of dim name → integer index.
-
-    Emits a ``UserWarning`` for duplicate dim names (last value wins).
-
-    Raises:
-        ValueError: if any entry is malformed or the index is not a valid integer.
-    """
-    result: Dict[str, int] = {}
-    seen: set = set()
-    for part in raw.split(","):
-        part = part.strip()
-        if not part:
-            continue
-        if "=" not in part:
-            raise ValueError(
-                f"netcdf_gbx: dimIndex entry {part!r} is invalid; expected 'dim=index'."
-            )
-        k, _, v = part.partition("=")
-        k, v = k.strip(), v.strip()
-        try:
-            idx = int(v)
-        except ValueError:
-            raise ValueError(
-                f"netcdf_gbx: dimIndex dim {k!r}: {v!r} is not a valid integer index."
-            )
-        if k in seen:
-            warnings.warn(
-                f"netcdf_gbx: dimIndex has duplicate dim {k!r}; "
-                f"using the last value ({idx}).",
-                UserWarning,
-                stacklevel=2,
-            )
-        seen.add(k)
-        result[k] = idx
-    return result
-
-
-def _parse_fanout(raw: str) -> List[str]:
-    """Parse the ``fanout`` option string (e.g. ``"time,level"``) into a list of
-    dim names.
-    """
-    return [s.strip() for s in raw.split(",") if s.strip()]
 
 
 def _parse_bbox(raw: str) -> Optional[Tuple[float, float, float, float]]:

@@ -83,6 +83,7 @@ from databricks.labs.gbx._gdal_policy import (
     open_bytes,
 )
 from databricks.labs.gbx.ds import _encode, _listing
+from databricks.labs.gbx.ds._options import _as_tile_size  # noqa: F401  (re-exported)
 from databricks.labs.gbx.pyrx import _env, _serde
 from databricks.labs.gbx.pyrx._env import open_raster
 from databricks.labs.gbx.pyrx.core import budget
@@ -780,27 +781,6 @@ def _as_geom_list(val) -> list:
             return [val]  # bare WKT/EWKT (not JSON) -> single geometry
         return list(parsed) if isinstance(parsed, list) else [val]
     return list(val)  # already a sequence of geometry inputs (programmatic)
-
-
-def _as_tile_size(val):
-    """Parse a tileSize option ("w,h" or bare "n" -> (n,n)) to (w,h) or None."""
-    if val is None or val == "":
-        return None
-    if isinstance(val, (tuple, list)) and len(val) == 2:
-        w, h = int(val[0]), int(val[1])
-    else:
-        parts = [p for p in str(val).split(",") if p.strip() != ""]
-        if len(parts) == 1:
-            w = h = int(parts[0])
-        elif len(parts) == 2:
-            w, h = int(parts[0]), int(parts[1])
-        else:
-            raise ValueError(
-                f"raster_gbx: 'tileSize' must be 'w,h' or a single int; got {val!r}"
-            )
-    if w <= 0 or h <= 0:
-        raise ValueError(f"raster_gbx: 'tileSize' must be positive; got {val!r}")
-    return (w, h)
 
 
 def _as_window_list(val) -> list:

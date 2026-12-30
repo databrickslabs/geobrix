@@ -30,14 +30,50 @@ def _hash(seed, key):
     return int(hashlib.sha256(f"{seed}:{key}".encode()).hexdigest()[:15], 16)
 
 
-def stratified_audit(scores_pdf, n=200, n_cal=140, seed=SEED, n_relabel=20, score_col="score", key_col="pair_key"):
+def record_split(record_id, frac=0.7, seed=SEED):
+    """`calibration` for about `frac` of the records and `held_out` for the rest, by a seeded hash of the id.
+
+    Splitting by record, not by pair, keeps a record out of both sets: a pair is only drawn when both of its records
+    fall on the same side, so no held-out pair shares a record with a calibration pair.
+    """
+    return "calibration" if _hash(seed, f"record:{record_id}") % 1000 < int(frac * 1000) else "held_out"
+
+
+def pair_split(pair_key, frac=0.7, seed=SEED):
+    """The split of a pair `a_id|b_id`: the split both records share, or None when they fall on different sides."""
+    if "|" not in str(pair_key):
+        raise ValueError(
+            f"pair key {pair_key!r} is not 'a_id|b_id'. Fix: build pair keys with concat(a_id, '|', b_id)."
+        )
+    a, b = str(pair_key).split("|", 1)
+    sa, sb = record_split(a, frac, seed), record_split(b, frac, seed)
+    return sa if sa == sb else None
+
+
+def stratified_audit(
+    scores_pdf,
+    n=200,
+    n_cal=140,
+    seed=SEED,
+    n_relabel=20,
+    score_col="score",
+    key_col="pair_key",
+    d_col="d_m",
+    gate_m=None,
+):
     """The pairs to label: `n` pairs, the same number from each fifth of the scores, in two splits.
 
-    `scores_pdf` has one row per candidate pair: `key_col` and `score_col`. The pairs are ordered by score (ties by a
-    hash of the key and the seed) and cut into five strata of equal size. In each stratum the `n / 5` pairs with the
-    smallest hash are the sample; the first `n_cal / 5` by hash calibrate and the rest are held out. `n_relabel` pairs
-    of the calibration part (the same number from each stratum) are marked to be shown again later, to measure how
-    often the labeller agrees with themselves.
+    `scores_pdf` has one row per candidate pair: `key_col` (`a_id|b_id`) and `score_col`, and `d_col`, the distance of
+    the pair in metres, when `gate_m` is given. With `gate_m` only the pairs at most that far apart are in the pool:
+    the candidates of a blocking rule that pairs every record with its nearest neighbours are mostly pairs tens or
+    hundreds of kilometres apart, which nobody needs to label.
+
+    Each pair belongs to a split by its records (`pair_split`): both records on the calibration side, both on the
+    held-out side, or neither (the pair is not in the pool). The pool is ordered by score (ties by a hash of the key
+    and the seed) and cut into five strata of equal size. In each stratum the `n_cal / 5` calibration pairs and the
+    `(n - n_cal) / 5` held-out pairs with the smallest hash are the sample. `n_relabel` pairs of the calibration part
+    (the same number from each stratum) are marked to be shown again later, to measure how often the labeller agrees
+    with themselves.
 
     Returns `pair_key`, `score`, `stratum` (1 is the lowest scores), `split` (`calibration` or `held_out`), `relabel`.
     """
@@ -47,20 +83,31 @@ def stratified_audit(scores_pdf, n=200, n_cal=140, seed=SEED, n_relabel=20, scor
     if per_re > per_cal or per_cal > per:
         raise ValueError("need n_relabel <= n_cal <= n.")
     df = pd.DataFrame({"pair_key": scores_pdf[key_col].to_numpy(), "score": scores_pdf[score_col].to_numpy()})
+    if gate_m is not None:
+        df = df[(scores_pdf[d_col].to_numpy() <= gate_m)].reset_index(drop=True)
     if len(df) < n * 5 or df["pair_key"].duplicated().any():
         raise ValueError(
-            f"{len(df)} candidate pairs: the audit needs at least {n * 5} distinct pairs so each of the five strata "
-            f"has more than {per} to choose from. Fix: block more widely or lower n."
+            f"{len(df)} candidate pairs{'' if gate_m is None else f' within {gate_m:g} m'}: the audit needs at least "
+            f"{n * 5} distinct pairs so each of the five strata has more than {per} to choose from. "
+            f"Fix: block more widely, widen the gate or lower n."
         )
     df["h"] = [_hash(seed, k) for k in df["pair_key"]]
+    df["split"] = [pair_split(k, n_cal / n, seed) for k in df["pair_key"]]
+    df = df[df["split"].notna()]
     df = df.sort_values(["score", "h"], kind="mergesort").reset_index(drop=True)
     df["stratum"] = (np.arange(len(df)) * 5 // len(df)) + 1
     picked = []
-    for _, g in df.groupby("stratum"):
-        g = g.sort_values("h").head(per).reset_index(drop=True)
-        g["split"] = np.where(np.arange(len(g)) < per_cal, "calibration", "held_out")
-        g["relabel"] = np.arange(len(g)) < per_re
-        picked.append(g)
+    for st, g in df.groupby("stratum"):
+        cal = g[g["split"] == "calibration"].sort_values("h").head(per_cal).reset_index(drop=True)
+        held = g[g["split"] == "held_out"].sort_values("h").head(per - per_cal).reset_index(drop=True)
+        if len(cal) < per_cal or len(held) < per - per_cal:
+            raise ValueError(
+                f"stratum {st} has {len(cal)} calibration and {len(held)} held-out pairs, and needs {per_cal} and "
+                f"{per - per_cal}. Fix: block more widely, widen the gate or lower n."
+            )
+        cal["relabel"] = np.arange(len(cal)) < per_re
+        held["relabel"] = False
+        picked += [cal, held]
     out = pd.concat(picked, ignore_index=True)
     return out[["pair_key", "score", "stratum", "split", "relabel"]].sort_values("pair_key").reset_index(drop=True)
 
@@ -89,6 +136,28 @@ def thresholds(labelled_pdf, score_col, p_hi=0.95, r_lo=0.05, label_col="label")
             t_lo = float(v)
             break
     return t_hi, min(t_lo, t_hi)
+
+
+def calibrated(labelled_pdf, score_col, p_hi=0.95, r_lo=0.05, label_col="label"):
+    """`thresholds` for the calibration pairs, or a ValueError that says what to do when they cannot calibrate.
+
+    Without a match among the labelled pairs, or when no score reaches a precision of `p_hi`, there is no `t_hi` and
+    nothing can be linked.
+    """
+    d = labelled_pdf[labelled_pdf[label_col].isin([POSITIVE, NEGATIVE])]
+    n_match = int((d[label_col] == POSITIVE).sum())
+    if n_match == 0:
+        raise ValueError(
+            f"none of the {len(d)} calibration pairs is a match, so there is no score to calibrate on. "
+            f"Fix: label more pairs, and check that the audit queue holds pairs close enough to be matches."
+        )
+    t_hi, t_lo = thresholds(d, score_col, p_hi=p_hi, r_lo=r_lo, label_col=label_col)
+    if not math.isfinite(t_hi):
+        raise ValueError(
+            f"no score reaches a precision of {p_hi} among the {len(d)} calibration pairs ({n_match} matches). "
+            f"Fix: label more pairs, or lower p_hi."
+        )
+    return t_hi, t_lo
 
 
 def mutual_best_sql(table, score_col):

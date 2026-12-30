@@ -55,6 +55,53 @@ def test_stratified_audit_refuses_too_few_pairs_and_odd_sizes():
         resolve.stratified_audit(_scores(), n=201)
 
 
+def _mostly_far(n=100000, seed=2):
+    """98 percent of the pairs are far apart with low scores; the rest are near and score by distance."""
+    rng = np.random.default_rng(seed)
+    near = rng.random(n) < 0.02
+    d = np.where(near, rng.random(n) * 900, 20000 + rng.random(n) * 300000)
+    score = np.where(near, np.clip(1 - d / 1000 + rng.normal(0, 0.15, n), 0, 1), rng.random(n) * 0.3)
+    keys = [f"{i % 3000}|{3000 + i}" for i in range(n)]
+    return pd.DataFrame({"pair_key": keys, "score": score, "d_m": d}).drop_duplicates("pair_key")
+
+
+def test_a_gated_audit_draws_from_the_near_pairs_only():
+    pool = _mostly_far()
+    audit = resolve.stratified_audit(pool, gate_m=1000).merge(pool, on="pair_key", suffixes=("", "_p"))
+    assert len(audit) == 200 and (audit["d_m"] <= 1000).all()
+    # without the gate the queue is almost all far pairs; with it every pair is near and the top fifth scores high
+    ungated = resolve.stratified_audit(pool).merge(pool, on="pair_key", suffixes=("", "_p"))
+    assert (ungated["d_m"] <= 1000).mean() < 0.2
+    top = audit[audit["stratum"] == 5]
+    assert (top["score"] > 0.5).mean() > 0.9
+    assert audit.groupby("stratum")["score"].mean().is_monotonic_increasing
+
+
+def test_an_audit_never_puts_a_record_in_both_splits():
+    pool = _mostly_far()
+    audit = resolve.stratified_audit(pool, gate_m=1000)
+    recs = {sp: set() for sp in ("calibration", "held_out")}
+    for k, sp in zip(audit["pair_key"], audit["split"]):
+        recs[sp].update(k.split("|"))
+    assert recs["calibration"].isdisjoint(recs["held_out"])
+    assert audit["split"].value_counts().to_dict() == {"calibration": 140, "held_out": 60}
+
+
+def test_pair_split_is_stable_and_needs_both_records_on_one_side():
+    a = resolve.pair_split("1|2")
+    assert a == resolve.pair_split("1|2")
+    splits = [resolve.pair_split(f"{i}|{i + 1}") for i in range(500)]
+    assert set(splits) == {"calibration", "held_out", None}
+    with pytest.raises(ValueError, match="Fix"):
+        resolve.pair_split("12")
+
+
+def test_a_gate_that_leaves_too_few_pairs_says_what_to_do():
+    pool = _mostly_far(2000)
+    with pytest.raises(ValueError, match="Fix: block more widely, widen the gate"):
+        resolve.stratified_audit(pool, gate_m=1000)
+
+
 # ---- thresholds ---------------------------------------------------------------------------------------------------
 
 
@@ -270,3 +317,13 @@ def test_silver_labels_sql_positives_from_the_keys_and_negatives_from_the_gate_a
     assert got["5|6"] == ("match", "store_number")
     assert got["7|8"][0] == "non_match" and got["9|10"][0] == "non_match"
     assert "11|12" not in got and "1|10" not in got
+
+
+def test_calibrated_says_what_to_do_when_there_is_no_match_or_no_precision():
+    none = pd.DataFrame({"score": [0.1, 0.2, 0.3], "label": ["non_match"] * 3})
+    with pytest.raises(ValueError, match="Fix: label more pairs"):
+        resolve.calibrated(none, "score")
+    low = pd.DataFrame({"score": [0.1, 0.9, 0.95, 0.99], "label": ["match", "non_match", "non_match", "non_match"]})
+    with pytest.raises(ValueError, match="precision of 0.95.*Fix"):
+        resolve.calibrated(low, "score")
+    assert resolve.calibrated(_labelled(), "score") == resolve.thresholds(_labelled(), "score")

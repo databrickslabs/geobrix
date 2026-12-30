@@ -10,6 +10,8 @@ import pytest
 
 from chicago import labeller
 
+AWKWARD = ["a,b", 'say "hi"', "two\nlines"]
+
 PAIRS = [
     {
         "pair_key": "11|22",
@@ -150,6 +152,70 @@ def test_pair_rows_keep_the_latest_label_of_a_pair_in_a_round(tmp_path):
     rows = labeller.pair_rows(str(tmp_path))
     got = {(r[0], r[2]): r[1] for r in rows}
     assert got == {("1|2", "r1"): "non_match", ("1|2", "r2"): "match"}
+
+
+def test_point_rows_take_a_chip_and_round_from_the_latest_file(tmp_path):
+    early, late = "2026-12-29T10:00:00Z", "2026-12-29T11:00:00Z"
+    _write(
+        tmp_path / "labels_point_r1.csv",
+        labeller.POINT_COLUMNS,
+        [
+            ["c01", "r1", "1", "2", "car", early],
+            ["c01", "r1", "3", "4", "truck", early],
+            ["c02", "r1", "5", "6", "car", early],
+        ],
+    )
+    _write(tmp_path / "labels_point_r1 (1).csv", labeller.POINT_COLUMNS, [["c01", "r1", "9", "9", "truck", late]])
+    _write(tmp_path / "labels_point_r2.csv", labeller.POINT_COLUMNS, [["c01", "r2", "7", "8", "car", early]])
+    rows = labeller.point_rows(str(tmp_path))
+    got = sorted((r[0], r[1], r[2], r[3], r[4]) for r in rows)
+    assert got == [("c01", "r1", 9.0, 9.0, "truck"), ("c01", "r2", 7.0, 8.0, "car"), ("c02", "r1", 5.0, 6.0, "car")]
+
+
+def test_the_points_page_escapes_the_chip_id_and_the_class_names():
+    page = labeller.points_html(
+        [{"chip_id": "<img src=x onerror=alert(1)>", "image": "data:image/png;base64,AAAA", "width": 8, "height": 8}],
+        "r1",
+        classes=("car", "a<b"),
+    )
+    js = _script(page)
+    assert "innerHTML='<b>'+c.chip_id" not in js
+    assert "textContent=c.chip_id" in js
+    assert "escHtml(c.replace" in js
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_the_csv_the_page_script_writes_is_read_back_whole(tmp_path):
+    """Run the page's own `csvText` on awkward values (comma, quote, newline) and read the file with the reader."""
+    rows = [
+        ["1|2", "match", "r1", "2026-12-29T22:40:11.123Z"],
+        ["3|4", "non_match", "r1", "2026-12-29T22:40:12.000Z"],
+    ]
+    script = (
+        labeller._COMMON_JS
+        + "var HEADER="
+        + json.dumps(list(labeller.PAIR_COLUMNS))
+        + "; var ROWS="
+        + json.dumps(rows)
+        + "; process.stdout.write(csvText(HEADER, ROWS));"
+        + "var T="
+        + json.dumps(AWKWARD)
+        + ";"
+        + "require('fs').writeFileSync(process.argv[2], csvText(['x'], T.map(function(v){return [v];})));"
+    )
+    js = tmp_path / "round_trip.js"
+    js.write_text(script, encoding="utf-8")
+    awkward = tmp_path / "awkward.csv"
+    out = subprocess.run(["node", str(js), str(awkward)], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    (tmp_path / "labels_pair_r1.csv").write_text(out.stdout, encoding="utf-8")
+    got = labeller.read_pair_csv(tmp_path / "labels_pair_r1.csv")
+    assert [(r["pair_key"], r["label"], r["round_id"]) for r in got] == [
+        ("1|2", "match", "r1"),
+        ("3|4", "non_match", "r1"),
+    ]
+    with open(awkward, newline="", encoding="utf-8") as f:
+        assert [r[0] for r in list(csv.reader(f))[1:]] == AWKWARD
 
 
 def test_ingest_writes_the_table_and_a_second_ingest_changes_nothing(spark, tmp_path):

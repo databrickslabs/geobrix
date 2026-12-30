@@ -82,6 +82,7 @@ canvas{border:1px solid #8aa;cursor:crosshair;max-width:100%}
 # The helpers both pages share: the clock, the CSV text, the download, and the fallback that shows the text.
 _COMMON_JS = """
 function nowIso(){return new Date().toISOString();}
+function escHtml(s){return String(s===null||s===undefined?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 function csvText(header, rows){
   var out=[header.join(',')];
   rows.forEach(function(r){out.push(r.map(function(v){
@@ -258,7 +259,7 @@ var COLORS=['#ff3621','#1b6ef3','#2ca02c','#9467bd','#e377c2','#ff7f0e'];
 var points={}; var empty={}; var current=0; var views=[]; var stamp={};
 function updateClasses(){
   var h=''; CLASSES.forEach(function(c,i){
-    h+="<button class='"+(i==current?'on':'')+"' data-i='"+i+"' style='border-color:"+COLORS[i%COLORS.length]+"'>"+(i+1)+' '+c.replace(/_/g,' ')+"</button> ";});
+    h+="<button class='"+(i==current?'on':'')+"' data-i='"+i+"' style='border-color:"+COLORS[i%COLORS.length]+"'>"+(i+1)+' '+escHtml(c.replace(/_/g,' '))+"</button> ";});
   var el=document.getElementById('classes'); el.innerHTML=h;
   Array.prototype.forEach.call(el.querySelectorAll('button'),function(b){b.onclick=function(){current=Number(b.getAttribute('data-i'));updateClasses();};});
 }
@@ -282,7 +283,7 @@ function build(){
   var root=document.getElementById('chips');
   CHIPS.forEach(function(c,i){
     var div=document.createElement('div'); div.className='card';
-    var t=document.createElement('div'); t.className='bar'; t.innerHTML='<b>'+c.chip_id+'</b>';
+    var t=document.createElement('div'); t.className='bar'; var nm=document.createElement('b'); nm.textContent=c.chip_id; t.appendChild(nm);
     var count=document.createElement('span'); count.className='muted'; t.appendChild(count);
     var nb=document.createElement('button'); nb.textContent='Nothing here'; t.appendChild(nb);
     var cv=document.createElement('canvas');
@@ -423,9 +424,11 @@ def point_rows(labels_dir):
             continue
         rows = read_point_csv(os.path.join(labels_dir, name))
         files[name] = rows
+        stamps = {}
         for r in rows:
             key = (r["chip_id"], r["round_id"])
-            stamp = max((_when(x["labelled_at"]) or datetime.min) for x in rows if (x["chip_id"], x["round_id"]) == key)
+            stamps[key] = max(stamps.get(key, datetime.min), _when(r["labelled_at"]) or datetime.min)
+        for key, stamp in stamps.items():
             if key not in latest or stamp >= latest[key][0]:
                 latest[key] = (stamp, name)
     out = []

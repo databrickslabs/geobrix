@@ -411,6 +411,30 @@ def test_the_root_attribution_reaches_every_step_source(tmp_path, root, monkeypa
     assert "ERA5 (Copernicus C3S), via ARCO-ERA5 (Google)" in html
 
 
+def test_the_legend_rises_over_a_long_credit_line_that_wraps(root, monkeypatch):
+    """A credit line can wrap to two lines on a narrow map (rendered at 500 px): the legend leaves room for them."""
+    import re
+
+    plain = _html(
+        pmtiles_series_layer(str(root), max_steps=2, legend_stops=STOPS), monkeypatch
+    )
+    doc = json.loads((root / "series.json").read_text())
+    doc["attribution"] = "ERA5 (Copernicus C3S), via ARCO-ERA5 (Google)"
+    (root / "series.json").write_text(json.dumps(doc))
+    credited = _html(
+        pmtiles_series_layer(str(root), max_steps=2, legend_stops=STOPS), monkeypatch
+    )
+
+    def bottom(html):
+        return int(
+            re.search(
+                r"position:absolute;bottom:(\d+)px;[^\"]*z-index:2;background", html
+            ).group(1)
+        )
+
+    assert bottom(plain) == 44 and bottom(credited) >= 66
+
+
 def test_a_root_without_attribution_adds_none(root):
     from databricks.labs.gbx.vizx._maplibre import layer_to_sources_layers
 

@@ -537,7 +537,8 @@ def build_html(
         load_view_js = f"map.jumpTo({{ center: {_json_for_script(eff_center)}, zoom: {eff_zoom} }});"
 
     container = f"gbx-map-{uid}"
-    legend_html = _legend_html(legends, style)
+    credit = any(sdef.get("attribution") for sdef in sources.values())
+    legend_html = _legend_html(legends, style, credit=credit)
     series_html, series_js = _series_slider(series_list, uid)
     # The scale bar (bottom-left) shares the bottom edge with the attribution (bottom-right),
     # which opens to a pill about 270 px wide: a fixed 120 px bar runs under it on a map near
@@ -1622,12 +1623,13 @@ def _legend_for(values, cmap_name, label, scale="linear", classes=None):
     return lg
 
 
-def _legend_html(legends, style=None):
+def _legend_html(legends, style=None, credit=False):
     """An absolute-positioned legend overlay for the layers of a map (or "").
 
     Without ``style`` the box keeps its original light look. With a style it takes the
     style's surface and ink, so a dark map gets a dark legend. Flat labelled layers
-    arrive as ``{"flat": True, "items": [...]}`` entries and share one list.
+    arrive as ``{"flat": True, "items": [...]}`` entries and share one list. ``credit`` marks a map whose sources carry
+    an attribution: the credit line can wrap to two lines on a narrow map, so the legend sits higher.
     """
     if not legends:
         return ""
@@ -1748,10 +1750,10 @@ def _legend_html(legends, style=None):
             f"background:{_html.escape(bg)};opacity:0.96;padding:9px 12px;border-radius:8px;"
             f"border:1px solid {_html.escape(rim)}55;box-shadow:0 1px 6px rgba(0,0,0,0.25)"
         )
-        pos = "bottom:44px;right:12px"
+        pos = f"bottom:{66 if credit else 44}px;right:12px"
     else:
         box = "background:rgba(255,255,255,0.92);padding:8px 10px;border-radius:6px;box-shadow:0 1px 4px rgba(0,0,0,0.3)"
-        pos = "bottom:44px;right:14px"
+        pos = f"bottom:{66 if credit else 44}px;right:14px"
     return (
         f'<div style="position:absolute;{pos};z-index:2;{box}">'
         + "".join(entries)

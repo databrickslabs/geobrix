@@ -1,9 +1,9 @@
-"""Layer model for the unified VizX viewers (vector / raster / grid / pmtiles)."""
+"""Layer model for the unified VizX viewers (vector / raster / grid / pmtiles / pmtiles_series)."""
 
 from dataclasses import dataclass
 from typing import Any, Optional
 
-_VALID = {"vector", "raster", "grid", "pmtiles", "point_cloud"}
+_VALID = {"vector", "raster", "grid", "pmtiles", "pmtiles_series", "point_cloud"}
 
 
 @dataclass
@@ -228,6 +228,127 @@ def pmtiles_layer(
         vmin=vmin,
         vmax=vmax,
         simplify=simplify,
+        label=label,
+        opacity=opacity,
+        color=color,
+    )
+
+
+def pmtiles_series_layer(
+    root,
+    *,
+    steps=None,
+    max_steps=24,
+    column=None,
+    cmap="viridis",
+    vmin=None,
+    vmax=None,
+    opacity=None,
+    color=None,
+    label=None,
+):
+    """A tile series (``series.json`` or ``tilejson.json`` with a ``time`` block) with a time slider.
+
+    ``steps`` picks tokens or ISO values; unset, the latest ``max_steps`` steps. Each step is
+    embedded like a ``pmtiles_layer``; the embed budget may show fewer, and the audit line says
+    how many. ``plot_interactive`` draws one map with a slider, a play button and a step label
+    (plain HTML, no widget library). The colour options are those of ``pmtiles_layer``; with
+    ``column`` and no ``vmin`` / ``vmax``, one colour range covers every shown step.
+    """
+    import json
+    import os
+
+    from databricks.labs.gbx.ds._listing import to_local_path
+
+    if column is None:
+        if vmin is not None or vmax is not None:
+            raise ValueError(
+                "pmtiles_series_layer: vmin= / vmax= set the range of a property colour ramp. "
+                "Fix: pass column= (the tile property to colour by), or drop them."
+            )
+    else:
+        if color is not None:
+            raise ValueError(
+                "pmtiles_series_layer: column= and color= both set the fill. Fix: pass one."
+            )
+        if vmin is not None and vmax is not None and not vmin < vmax:
+            raise ValueError(
+                f"pmtiles_series_layer: vmin must be below vmax; got vmin={vmin!r}, "
+                f"vmax={vmax!r}. Fix: pass a vmin that is lower than vmax."
+            )
+    if steps is None and not (isinstance(max_steps, int) and max_steps >= 1):
+        raise ValueError(
+            f"pmtiles_series_layer: max_steps must be a whole number of at least 1; got {max_steps!r}. "
+            "Fix: pass max_steps=24, or pick steps= by token."
+        )
+    base = to_local_path(str(root)).rstrip("/")
+    doc_path = next(
+        (
+            os.path.join(base, n)
+            for n in ("series.json", "tilejson.json")
+            if os.path.isfile(os.path.join(base, n))
+        ),
+        None,
+    )
+    if doc_path is None:
+        raise ValueError(
+            f"pmtiles_series_layer: {base} has no series.json or tilejson.json. "
+            "Fix: pass the root a series writer made"
+        )
+    with open(doc_path) as fh:
+        doc = json.load(fh)
+    t = doc.get("time") or {}
+    pairs = list(zip(t.get("tokens", []), t.get("values", [])))
+    if not pairs:
+        raise ValueError(
+            f"pmtiles_series_layer: {doc_path} has no time steps. "
+            "Fix: write at least one step first"
+        )
+    if steps is None:
+        chosen = pairs[-max_steps:]
+    else:
+        by = {
+            **{tok: (tok, v) for tok, v in pairs},
+            **{v: (tok, v) for tok, v in pairs},
+        }
+        missing = [s for s in steps if str(s) not in by]
+        if missing:
+            raise ValueError(
+                f"pmtiles_series_layer: {', '.join(map(str, missing))} is not a step of {base}. "
+                "Fix: pass tokens or values from the root's time block"
+            )
+        picked = {by[str(s)][0] for s in steps}
+        chosen = [p for p in pairs if p[0] in picked]  # slider order is time order
+    folder = os.path.basename(doc_path) == "tilejson.json"
+    paths = [
+        (
+            tok,
+            os.path.join(base, tok) if folder else os.path.join(base, f"{tok}.pmtiles"),
+        )
+        for tok, _ in chosen
+    ]
+    gone = [
+        p for _, p in paths if not (os.path.isdir(p) if folder else os.path.isfile(p))
+    ]
+    if gone:
+        raise ValueError(
+            f"pmtiles_series_layer: step {gone[0]} is listed in the root but missing. "
+            "Fix: rewrite the series root, or pass steps= that exist"
+        )
+    data = {
+        "root": base,
+        "folder": folder,
+        "doc": doc,
+        "steps": paths,
+        "values": dict(chosen),
+    }
+    return Layer(
+        "pmtiles_series",
+        data,
+        column=column,
+        cmap=cmap,
+        vmin=vmin,
+        vmax=vmax,
         label=label,
         opacity=opacity,
         color=color,

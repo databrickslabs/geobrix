@@ -242,6 +242,7 @@ def layer_to_sources_layers(
     *,
     raster_max_px: int = _DEFAULT_RASTER_MAX_PX,
     emphasis: str = "blend",
+    embed_budget_bytes: int | None = None,
 ) -> tuple[dict, list[dict], int]:
     """Convert *layer* to MapLibre GL ``(sources, layers, embed_bytes)``.
 
@@ -255,12 +256,16 @@ def layer_to_sources_layers(
                       Each built layer records which emphasis-controlled paint
                       keys the user did NOT set via a ``_gbx_emphasis`` sidecar;
                       :func:`build_html` fills those per its own ``emphasis``.
+        embed_budget_bytes: Rendered-size budget a ``pmtiles_series`` layer holds its
+                      shown steps to (default ``DEFAULT_MAX_EMBED_MB``). Other kinds ignore it.
 
     Returns:
         ``(sources, layers, embed_bytes)`` where *sources* is a dict of MapLibre
         source entries, *layers* is a list of MapLibre layer dicts, and
         *embed_bytes* reports the driver-side payload (GeoJSON bytes for vector/grid,
         PNG bytes for raster, archive bytes for pmtiles embed mode, 0 for url mode).
+        A ``pmtiles_series`` layer returns a fourth item, ``{"series": {...}}``, naming its
+        layer ids and step values (for the slider) and how many steps it shows of how many.
     """
     _validate_emphasis(emphasis)
     kind = getattr(layer, "kind", None)
@@ -270,6 +275,8 @@ def layer_to_sources_layers(
         return _raster(layer, idx, raster_max_px=raster_max_px)
     if kind == "pmtiles":
         return _pmtiles(layer, idx)
+    if kind == "pmtiles_series":
+        return _pmtiles_series(layer, idx, embed_budget_bytes)
     raise ValueError(f"layer_to_sources_layers: unknown layer.kind={kind!r}")
 
 
@@ -421,7 +428,10 @@ def build_html(
     pm_pairs: list[tuple[str, dict]] = []
 
     legends: list[dict] = []
+    series_list: list[dict] = []
     for s, ls, *_rest in prepared:
+        if _rest and isinstance(_rest[-1], dict) and "series" in _rest[-1]:
+            series_list.append(_rest[-1]["series"])
         for sid, sdef in s.items():
             # Collect a data-driven colormap legend (vector/grid), then strip the sidecar
             # from every source copy below — MapLibre rejects unknown source keys.
@@ -528,6 +538,7 @@ def build_html(
 
     container = f"gbx-map-{uid}"
     legend_html = _legend_html(legends, style)
+    series_html, series_js = _series_slider(series_list, uid)
     controls_js = (
         "map.addControl(new maplibregl.NavigationControl({showCompass: false}), 'top-right');\n"
         "  map.addControl(new maplibregl.ScaleControl({maxWidth: 120, unit: 'metric'}), 'bottom-left');"
@@ -538,6 +549,7 @@ def build_html(
 <div style="position:relative">
 <div id="{container}" style="height:720px"></div>
 {legend_html}
+{series_html}
 </div>
 <link href="{_MAPLIBRE_CSS}" rel="stylesheet" integrity="{_MAPLIBRE_CSS_SRI}" crossorigin="anonymous"/>
 <script src="{_MAPLIBRE_JS}" integrity="{_MAPLIBRE_JS_SRI}" crossorigin="anonymous"></script>
@@ -586,6 +598,7 @@ def build_html(
     }}
     _gbxApplyView();
   }});
+  {series_js}
   if (typeof ResizeObserver !== 'undefined') {{
     new ResizeObserver(_gbxApplyView).observe(map.getContainer());
   }}
@@ -851,6 +864,30 @@ def _decode_pmtiles_for_static(layer) -> "Layer":
         )
 
 
+def _decode_series_for_static(layer, warn_msgs: list) -> "Layer":
+    """The static fallback of a time series: its newest step, decoded like a ``pmtiles`` layer."""
+    from databricks.labs.gbx.vizx._layers import pmtiles_layer
+
+    tok, path = layer.data["steps"][-1]
+    msg = (
+        f"prepare_layers: the time series does not fit the embed budget; the static "
+        f"fallback shows its newest step ({tok}) only."
+    )
+    warn_msgs.append(msg)
+    _warnings.warn(msg, stacklevel=2)
+    step = pmtiles_layer(
+        _series_step_bytes(layer.data, path),
+        column=layer.column,
+        cmap=layer.cmap,
+        vmin=layer.vmin,
+        vmax=layer.vmax,
+        opacity=layer.opacity,
+        color=layer.color,
+        label=layer.label,
+    )
+    return _decode_pmtiles_for_static(step)
+
+
 def _pmtiles_raw_bytes(layer):
     """Return the raw archive bytes for an embedded pmtiles layer, or None for url mode."""
     data = getattr(layer, "data", None)
@@ -968,13 +1005,34 @@ def _build_audit(
         else:
             verdict = "static"
 
-    return {
+    audit = {
         "layers": audit_layers_list,
         "total_embed_bytes": total_embed_bytes,
         "max_embed_bytes": max_embed_bytes,
         "fits": fits,
         "verdict": verdict,
     }
+    # A time series shows the steps the embed budget holds: say how many of how many.
+    series = [
+        e[3]["series"]
+        for e in prepared
+        if e is not None and len(e) > 3 and isinstance(e[3], dict) and "series" in e[3]
+    ]
+    if series:
+        audit["series_shown"] = sum(x["shown"] for x in series)
+        audit["series_total"] = sum(x["total"] for x in series)
+    return audit
+
+
+def _series_budget_bytes(layers, budget_bytes: int) -> int:
+    """The budget a ``pmtiles_series`` layer holds its steps to: the whole budget less the
+    embedded plain archives it shares the page with."""
+    other = sum(
+        _skipped_embed_estimate(lyr)
+        for lyr in layers
+        if getattr(lyr, "kind", None) == "pmtiles" and not _pmtiles_is_url(lyr)
+    )
+    return max(budget_bytes - other, 0)
 
 
 def audit_layers(
@@ -1050,7 +1108,12 @@ def audit_layers(
                 prepared.append(None)
                 continue
         try:
-            entry = layer_to_sources_layers(layer, idx, emphasis=emphasis)
+            entry = layer_to_sources_layers(
+                layer,
+                idx,
+                emphasis=emphasis,
+                embed_budget_bytes=_series_budget_bytes(lyrs, max_embed_bytes),
+            )
             prepared.append(entry)
         except Exception:
             prepared.append(None)
@@ -1110,6 +1173,29 @@ def _warn_static_fallback(max_embed_mb, text, warn_msgs) -> None:
         return
     warn_msgs.append(text)
     _warnings.warn(text, stacklevel=3)
+
+
+def _static_layer_list(layers, warn_msgs: list) -> list:
+    """The layers of the static fallback: each pmtiles layer decoded to a raster or vector layer
+    (a time series to its newest step), the rest as they are."""
+    static_layers = []
+    for idx, layer in enumerate(layers):
+        kind = getattr(layer, "kind", None)
+        if kind == "pmtiles":
+            try:
+                static_layers.append(_decode_pmtiles_for_static(layer))
+            except Exception as e:
+                msg = (
+                    f"prepare_layers: could not decode pmtiles {_layer_label(layer, idx)} "
+                    f"for static fallback: {e}"
+                )
+                warn_msgs.append(msg)
+                _warnings.warn(msg, stacklevel=2)
+        elif kind == "pmtiles_series":
+            static_layers.append(_decode_series_for_static(layer, warn_msgs))
+        else:
+            static_layers.append(layer)
+    return static_layers
 
 
 def prepare_layers(
@@ -1260,7 +1346,12 @@ def prepare_layers(
         # ------------------------------------------------------------------ #
         # Rung 2 (normal) -- prepare via layer_to_sources_layers.            #
         # ------------------------------------------------------------------ #
-        entry = layer_to_sources_layers(layer, idx, emphasis=emphasis)
+        entry = layer_to_sources_layers(
+            layer,
+            idx,
+            emphasis=emphasis,
+            embed_budget_bytes=_series_budget_bytes(layers, budget_bytes),
+        )
         prepared.append(entry)
 
     # ------------------------------------------------------------------ #
@@ -1341,21 +1432,7 @@ def prepare_layers(
     )
 
     # Build static-path layer list: decode pmtiles -> raster/vector for plot_static.
-    static_layers = []
-    for idx, layer in enumerate(layers):
-        if getattr(layer, "kind", None) == "pmtiles":
-            try:
-                decoded = _decode_pmtiles_for_static(layer)
-                static_layers.append(decoded)
-            except Exception as e:
-                msg = (
-                    f"prepare_layers: could not decode pmtiles {_layer_label(layer, idx)} "
-                    f"for static fallback: {e}"
-                )
-                warn_msgs.append(msg)
-                _warnings.warn(msg, stacklevel=2)
-        else:
-            static_layers.append(layer)
+    static_layers = _static_layer_list(layers, warn_msgs)
 
     # Build audit for the static-fallback path. total_bytes (computed above) is the
     # SAME rendered measure as the mode decision, so the audit verdict matches mode.
@@ -2454,3 +2531,263 @@ def _pmtiles(layer, idx: int) -> tuple[dict, list[dict], int]:
 
     embed_bytes = len(info["bytes"]) if info["mode"] == "embed" else 0
     return src, layers, embed_bytes
+
+
+# ---------------------------------------------------------------------------
+# pmtiles_series: one embedded archive per shown step + a slider
+# ---------------------------------------------------------------------------
+
+# What a shown step costs besides its archive: the source, its layers and the register
+# call in the page. The page itself (the map, its scripts) is reserved once.
+_SERIES_STEP_OVERHEAD = 1536
+_SERIES_PAGE_RESERVE = 16_384
+
+_FOLDER_TILE_TYPES = {
+    "png": "PNG",
+    "jpeg": "JPEG",
+    "webp": "WEBP",
+    "avif": "AVIF",
+    "mvt": "MVT",
+}
+_FOLDER_EXT = {
+    "png": "png",
+    "jpeg": "jpg",
+    "webp": "webp",
+    "avif": "avif",
+    "mvt": "pbf",
+}
+
+
+def _pack_folder(step_dir: str) -> bytes:
+    """Pack one ``{z}/{x}/{y}.{ext}`` step folder into an in-memory PMTiles archive.
+
+    The tiles are written sorted by tile id through ``pmtiles.writer.Writer``; the header's
+    tile type comes from the step marker (``.gbx-xyz.json``), else from the file extension.
+    A ``tms`` folder is read with its y flipped, so the archive is always XYZ.
+    """
+    import gzip
+    import io
+    import json
+    import os
+
+    from pmtiles.tile import Compression, TileType, zxy_to_tileid
+    from pmtiles.writer import Writer
+
+    from databricks.labs.gbx.ds.tiles._header import build_header_info
+    from databricks.labs.gbx.ds.tiles.grid import SlippyGrid
+
+    marker: dict = {}
+    mp = os.path.join(step_dir, ".gbx-xyz.json")
+    if os.path.isfile(mp):
+        with open(mp) as fh:
+            marker = json.load(fh)
+    tj: dict = {}
+    tp = os.path.join(step_dir, "tilejson.json")
+    if os.path.isfile(tp):
+        with open(tp) as fh:
+            tj = json.load(fh)
+    by_ext = {e: t for t, e in _FOLDER_EXT.items()}
+    tms = str(marker.get("scheme", tj.get("scheme", "xyz"))).lower() == "tms"
+    tiles: list = []
+    kinds: set = set()
+    for zname in os.listdir(step_dir):
+        zdir = os.path.join(step_dir, zname)
+        if not (zname.isdigit() and os.path.isdir(zdir)):
+            continue
+        z = int(zname)
+        for xname in os.listdir(zdir):
+            xdir = os.path.join(zdir, xname)
+            if not (xname.isdigit() and os.path.isdir(xdir)):
+                continue
+            for fname in os.listdir(xdir):
+                stem, _, ext = fname.rpartition(".")
+                if not stem.isdigit():
+                    continue
+                if ext == "jpeg":
+                    ext = "jpg"
+                if ext not in by_ext:
+                    raise ValueError(
+                        f"pmtiles_series_layer: {os.path.join(xdir, fname)} is not a tile the slider can draw. "
+                        "Fix: write the series as png, jpeg, webp, avif or mvt tiles"
+                    )
+                kinds.add(by_ext[ext])
+                y = int(stem)
+                if tms:
+                    y = (1 << z) - 1 - y
+                tiles.append(
+                    (
+                        zxy_to_tileid(z, int(xname), y),
+                        z,
+                        int(xname),
+                        y,
+                        os.path.join(xdir, fname),
+                    )
+                )
+    if not tiles:
+        raise ValueError(
+            f"pmtiles_series_layer: {step_dir} holds no tiles. Fix: pass a series whose steps have tiles"
+        )
+    kind = marker.get("tile_type") or (kinds.pop() if len(kinds) == 1 else None)
+    if kind not in _FOLDER_TILE_TYPES:
+        raise ValueError(
+            f"pmtiles_series_layer: {step_dir} has tile type {kind!r}, which the slider cannot draw. "
+            "Fix: write the series as png, jpeg, webp, avif or mvt tiles"
+        )
+    tiles.sort()
+    gz = False
+    payloads = []
+    for _, _, _, _, path in tiles:
+        with open(path, "rb") as fh:
+            data = fh.read()
+        gz = gz or data[:2] == b"\x1f\x8b"
+        payloads.append(data)
+    if gz and kind == "mvt":
+        payloads = [d if d[:2] == b"\x1f\x8b" else gzip.compress(d) for d in payloads]
+    metadata = {
+        k: v
+        for k, v in tj.items()
+        if k in ("name", "description", "attribution", "vector_layers")
+    }
+    info = build_header_info(
+        [(z, x, y) for _, z, x, y, _ in tiles],
+        SlippyGrid(),
+        getattr(TileType, _FOLDER_TILE_TYPES[kind]),
+        Compression.GZIP if (gz and kind == "mvt") else Compression.NONE,
+        metadata,
+        bounds=tuple(marker["bounds"]) if marker.get("bounds") else None,
+    )
+    buf = io.BytesIO()
+    writer = Writer(buf)
+    for (tid, *_), data in zip(tiles, payloads):
+        writer.write_tile(tid, data)
+    writer.finalize(info.header_dict(), info.metadata)
+    return buf.getvalue()
+
+
+def _series_step_bytes(data: dict, path: str) -> bytes:
+    """The PMTiles archive bytes of one step: the file, or a packed folder."""
+    if data.get("folder"):
+        return _pack_folder(path)
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
+def _series_range(raws, column, vmin, vmax):
+    """One ``(vmin, vmax)`` colour range over the steps of a vector series (None, None for raster)."""
+    from databricks.labs.gbx.pmtiles import pmtiles_info
+    from databricks.labs.gbx.vizx._pmtiles import _column_range, _decode_column
+
+    if vmin is not None and vmax is not None:
+        return vmin, vmax
+    if _is_raster_tile_type(pmtiles_info(raws[0])["tile_type"]):
+        return vmin, vmax  # _pmtiles refuses column= on a raster archive, with a Fix:
+    values: list = []
+    for raw in raws:
+        values.extend(_decode_column(raw, column)[1])
+    return _column_range(values, vmin, vmax)
+
+
+def _pmtiles_series(layer, idx, embed_budget_bytes) -> tuple:
+    """A time series as one embedded source + layers per shown step; the slider block rides on a 4th item.
+
+    Steps are taken from the newest back while their rendered size (base64) fits the budget; at least
+    one is kept. A folder step is packed into an archive first. Every shown step hides but the last.
+    """
+    from databricks.labs.gbx.vizx._layers import pmtiles_layer
+
+    data = layer.data
+    budget = (
+        int(DEFAULT_MAX_EMBED_MB * 1_048_576)
+        if embed_budget_bytes is None
+        else int(embed_budget_bytes)
+    )
+    room = budget - _SERIES_PAGE_RESERVE
+    kept: list = []  # (token, raw) newest first
+    used = 0
+    for tok, path in reversed(data["steps"]):
+        raw = _series_step_bytes(data, path)
+        cost = len(raw) * _BASE64_INFLATION + _SERIES_STEP_OVERHEAD
+        if kept and used + cost > room:
+            break
+        kept.append((tok, raw))
+        used += cost
+    kept.reverse()  # time order
+    vmin, vmax = layer.vmin, layer.vmax
+    if layer.column is not None:
+        vmin, vmax = _series_range([r for _, r in kept], layer.column, vmin, vmax)
+    sources: dict = {}
+    layers: list = []
+    ids: list = []
+    total = 0
+    last = len(kept) - 1
+    for k, (tok, raw) in enumerate(kept):
+        step_layer = pmtiles_layer(
+            raw,
+            column=layer.column,
+            cmap=layer.cmap,
+            vmin=vmin,
+            vmax=vmax,
+            opacity=layer.opacity,
+            color=layer.color,
+            label=layer.label,
+        )
+        src, lys, eb = _pmtiles(step_layer, f"{idx}_s{k}")
+        if k < last:
+            for sdef in src.values():
+                sdef.pop("_gbx_legend", None)  # one legend: the shown step's
+        for ly in lys:
+            ly["layout"] = {"visibility": "visible" if k == last else "none"}
+        sources.update(src)
+        layers.extend(lys)
+        ids.append([ly["id"] for ly in lys])
+        total += eb
+    meta = {
+        "series": {
+            "ids": ids,
+            "values": [data["values"][tok] for tok, _ in kept],
+            "shown": len(kept),
+            "total": len(data["steps"]),
+        }
+    }
+    return sources, layers, total, meta
+
+
+def _series_slider(series_list, uid: str) -> tuple[str, str]:
+    """The slider block (HTML, then JS) of every series on the map: range input, play button, step label.
+
+    Plain HTML and script, no widget library. The JS runs inside the map's scope (``map`` is its map).
+    """
+    import html as _html
+
+    blocks, scripts = [], []
+    for j, ser in enumerate(series_list):
+        n = len(ser["ids"])
+        if n == 0:
+            continue
+        key = f"{uid}_{j}"
+        blocks.append(
+            f'<div class="gbx-series" style="position:absolute;bottom:{28 + 40 * j}px;left:10px;z-index:2;'
+            'background:rgba(255,255,255,.9);padding:6px 8px;font:12px sans-serif;border-radius:4px">\n'
+            f'  <button id="{key}_play" type="button">&#9654;</button>\n'
+            f'  <input type="range" id="{key}_t" min="0" max="{n - 1}" value="{n - 1}" step="1" '
+            'style="width:220px;vertical-align:middle">\n'
+            f'  <span id="{key}_lbl">{_html.escape(str(ser["values"][-1]))}</span>\n'
+            "</div>"
+        )
+        scripts.append(f"""(function () {{
+    const ids = {_json_for_script(ser["ids"])}, vals = {_json_for_script(ser["values"])};
+    const slider = document.getElementById("{key}_t"), lbl = document.getElementById("{key}_lbl");
+    function show(i) {{
+      ids.forEach((group, k) => group.forEach((id) => {{
+        if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", k === i ? "visible" : "none");
+      }}));
+      lbl.textContent = vals[i];
+    }}
+    slider.addEventListener("input", () => show(+slider.value));
+    let timer = null;
+    document.getElementById("{key}_play").addEventListener("click", () => {{
+      if (timer) {{ clearInterval(timer); timer = null; return; }}
+      timer = setInterval(() => {{ slider.value = (+slider.value + 1) % ids.length; show(+slider.value); }}, 700);
+    }});
+  }})();""")
+    return "\n".join(blocks), "\n  ".join(scripts)

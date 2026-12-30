@@ -361,6 +361,52 @@ def _per_zoom(frame, checks: Optional[List[str]] = None):
     return frame.groupBy("z").agg(*aggs).collect()
 
 
+def _scan_table(frame, cols: Columns):
+    """One job over the whole table for ``_refresh``: the per-zoom extent rows and the distinct time values (None when
+    the table has no series time column). The job groups by zoom and step, so the extent and the steps need one scan.
+    """
+    from pyspark.sql import functions as F
+
+    kind = C.series_kind(frame.schema[cols.time].dataType) if cols.time else None
+    if kind is None:
+        return _per_zoom(frame), None
+    c = F.col(_q(cols.time))
+    valid = F.col("tile_id").isNotNull()
+    rows = (
+        frame.groupBy("z", (F.unix_micros(c) if kind == "utc" else c).alias("__k"))
+        .agg(
+            F.count(F.when(valid, 1)).alias("ok"),
+            F.min(F.when(valid, F.col("x"))).alias("xmin"),
+            F.max(F.when(valid, F.col("x"))).alias("xmax"),
+            F.min(F.when(valid, F.col("y"))).alias("ymin"),
+            F.max(F.when(valid, F.col("y"))).alias("ymax"),
+        )
+        .collect()
+    )
+    by_zoom: Dict[Any, Dict[str, Any]] = {}
+    for r in rows:
+        z = by_zoom.setdefault(
+            r["z"],
+            {
+                "z": r["z"],
+                "ok": 0,
+                "xmin": None,
+                "xmax": None,
+                "ymin": None,
+                "ymax": None,
+            },
+        )
+        z["ok"] += r["ok"]
+        for k, pick in (("xmin", min), ("xmax", max), ("ymin", min), ("ymax", max)):
+            if r[k] is not None:
+                z[k] = r[k] if z[k] is None else pick(z[k], r[k])
+    keys = {r["__k"] for r in rows if r["__k"] is not None}
+    values = (
+        sorted(T.from_micros(k, "utc") for k in keys) if kind == "utc" else sorted(keys)
+    )
+    return list(by_zoom.values()), values
+
+
 def _check_frame(rows, keys: List[str]) -> Dict[str, Any]:
     """Refuse a frame with NULL, out-of-range, empty or NULL-keyed tiles; returns the extent and the duplicate count."""
     if not rows:
@@ -991,7 +1037,11 @@ def _check_period_before_commit(
 
 
 def _time_props(
-    frame, cols: Columns, opts: WriteOptions, existing: Optional[Dict[str, Any]]
+    frame,
+    cols: Columns,
+    opts: WriteOptions,
+    existing: Optional[Dict[str, Any]],
+    values: Optional[List[Any]] = None,
 ) -> Optional[Dict[str, str]]:
     """The ``gbx.tiles.time_*`` properties of ``frame`` (one distinct over the time column), or None for no time column
     or a key type with no series. A DECLARED period (this write's, else the table's declared one) is checked on every
@@ -1005,7 +1055,8 @@ def _time_props(
         if opts.period is not None:
             raise _period_needs_series(cols.time, dtype)
         return None
-    values = _steps.distinct(frame, cols.time, kind)
+    if values is None:
+        values = _steps.distinct(frame, cols.time, kind)
     declared = opts.period
     if (
         declared is None
@@ -1053,6 +1104,7 @@ def write(df, table: str, opts: WriteOptions, keep_state: bool = False) -> str:
     stage = _stage_name(parts)
     merged_stage = stage + "_m"
     view = f"__gbx_tiles_{uuid.uuid4().hex}"
+    merged_made = False
     try:
         _materialise(df, cols, stage)
         staged = spark.table(stage)
@@ -1080,11 +1132,11 @@ def write(df, table: str, opts: WriteOptions, keep_state: bool = False) -> str:
         if existing is not None:
             _check_same_kind(existing, tile_type, compression)
         try:
-            final = (
-                _dedupe(spark, staged, keys, tile_type, merged_stage)
-                if ext["duplicates"]
-                else staged
-            )
+            if ext["duplicates"]:
+                merged_made = True  # the stage the next finally drops exists from here
+                final = _dedupe(spark, staged, keys, tile_type, merged_stage)
+            else:
+                final = staged
             final.select(*[_q(n) for n in out_columns(cols)]).createOrReplaceTempView(
                 view
             )
@@ -1147,7 +1199,8 @@ def write(df, table: str, opts: WriteOptions, keep_state: bool = False) -> str:
             raise
     finally:
         _drop(spark, view, view=True)
-        _drop(spark, merged_stage)
+        if merged_made:  # only a write with repeated keys makes this stage
+            _drop(spark, merged_stage)
         _drop(spark, stage)
     return table
 
@@ -1192,7 +1245,8 @@ def _refresh(spark, table, opts, cols, tile_type, compression, tilesets=None) ->
     This is a second commit: a failure between the write and this ALTER leaves the zoom range and bounds stale until
     the next write to the table.
     """
-    ext = _extent(_per_zoom(spark.table(table)))
+    zoom_rows, steps = _scan_table(spark.table(table), cols)
+    ext = _extent(zoom_rows)
     assert ext is not None
     current = table_properties(spark, table)
     if (
@@ -1201,7 +1255,9 @@ def _refresh(spark, table, opts, cols, tile_type, compression, tilesets=None) ->
         kept = current.get(C.PROP + "bounds_override")
         if kept:
             opts = dataclasses.replace(opts, bounds=tuple(json.loads(kept)))
-    time_props = _time_props(spark.table(table), cols, opts, C.read_properties(current))
+    time_props = _time_props(
+        spark.table(table), cols, opts, C.read_properties(current), steps
+    )
     props = _props(opts, cols, tile_type, compression, ext, tilesets, time_props)
     kv = _kv({k: v for k, v in props.items() if not k.startswith("delta.")})
     spark.sql(f"ALTER TABLE {table} SET TBLPROPERTIES ({kv})")

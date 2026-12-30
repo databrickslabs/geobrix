@@ -7,6 +7,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from databricks.labs.gbx.zarr.errors import ZarrUnsupported
+
 TMS_IDS = ("WebMercatorQuad", "WorldCRS84Quad", "native")
 TILE = 256
 URIS = {t: f"http://www.opengis.net/def/tilematrixset/OGC/1.0/{t}" for t in TMS_IDS[:2]}
@@ -44,26 +46,69 @@ def tms_of(tms: str):
     return morecantile.tms.get(tms)
 
 
+def _check_grid(transform, shape) -> None:
+    """Refuse a grid the level math cannot honour: empty, degenerate or rotated."""
+    a, b, _, d, e, _ = transform
+    ny, nx = shape
+    if ny < 1 or nx < 1:
+        raise ValueError(
+            f"shape {tuple(shape)} has no cells. Fix: pass a (rows, columns) shape of at least (1, 1)."
+        )
+    if a == 0 or e == 0:
+        raise ValueError(
+            f"transform {tuple(transform)} has a zero cell size. Fix: pass a transform with non-zero cells."
+        )
+    if abs(b) > _EPS * abs(a) or abs(d) > _EPS * abs(e):
+        raise ValueError(
+            f"transform {tuple(transform)} is rotated or skewed, and pyramid levels are axis-aligned. "
+            "Fix: pass an axis-aligned grid, or resample first."
+        )
+
+
 def _bounds(transform, shape):
+    _check_grid(transform, shape)
     a, _, c, _, e, f = transform
     ny, nx = shape
     xs, ys = sorted((c, c + a * nx)), sorted((f, f + e * ny))
     return xs[0], ys[0], xs[1], ys[1]
 
 
+def _outside_mercator(tms: str) -> ZarrUnsupported:
+    return ZarrUnsupported(
+        f"The source lies wholly beyond latitude {_MERCATOR_LAT}, which {tms} does not cover.",
+        fix="use tms='WorldCRS84Quad' or tms='native' for a polar source.",
+    )
+
+
 def source_zoom(tms: str, src_crs: str, transform, shape) -> int:
-    """The smallest zoom whose cell is no larger than the source cell after the warp (GDAL's suggested resolution)."""
+    """The first zoom whose cell is no coarser than the source resolution after the warp (GDAL's suggested resolution).
+
+    A geographic source is clipped to the latitudes WebMercatorQuad covers first, so a global grid's poles do not
+    inflate the resolution. Longitude beyond +-180 (one cell of overhang is allowed) is refused.
+    """
     from rasterio.warp import calculate_default_transform
 
     from databricks.labs.gbx.core.crs import resolve_crs
 
     t = tms_of(tms)
+    src = resolve_crs(src_crs)
+    left, bottom, right, top = _bounds(transform, shape)
+    height, width = shape
+    if src.is_geographic:
+        slack = abs(transform[0])
+        if right > 180.0 + slack or left < -180.0 - slack:
+            raise ZarrUnsupported(
+                f"The source spans longitudes {left:g} to {right:g}, beyond +-180, so its tiles would wrap around the map edge.",
+                fix="pass wrap_longitude.",
+            )
+        if tms == "WebMercatorQuad":
+            lo, hi = max(bottom, -_MERCATOR_LAT), min(top, _MERCATOR_LAT)
+            if lo >= hi:
+                raise _outside_mercator(tms)
+            height = max(1, round(height * (hi - lo) / (top - bottom)))
+            bottom, top = lo, hi
     dst, _, _ = calculate_default_transform(
-        resolve_crs(src_crs),
-        t.rasterio_crs,
-        shape[1],
-        shape[0],
-        *_bounds(transform, shape),
+        src, t.rasterio_crs, width, height, left, bottom, right, top
     )
     res = abs(dst.a)
     for z in range(t.minzoom, t.maxzoom + 1):
@@ -74,7 +119,6 @@ def source_zoom(tms: str, src_crs: str, transform, shape) -> int:
 
 def _lonlat_bounds(tms: str, src_crs: str, transform, shape):
     from databricks.labs.gbx.core.crs import get_transformer
-    from databricks.labs.gbx.zarr.errors import ZarrUnsupported
 
     w, s, e, n = get_transformer(src_crs, "EPSG:4326").transform_bounds(
         *_bounds(transform, shape), densify_pts=21
@@ -84,8 +128,11 @@ def _lonlat_bounds(tms: str, src_crs: str, transform, shape):
             "The source crosses the antimeridian, so its tiles wrap around the map edge.",
             fix="pass wrap_longitude.",
         )
+    w, e = max(w, -180.0), min(e, 180.0)
     if tms == "WebMercatorQuad":
         s, n = max(s, -_MERCATOR_LAT), min(n, _MERCATOR_LAT)
+        if s >= n:
+            raise _outside_mercator(tms)
     return w, s, e, n
 
 
@@ -110,7 +157,8 @@ def tile_levels(
     elif max_zoom > zmax:
         raise ValueError(
             f"max_zoom={max_zoom} is finer than the data. "
-            f"Fix: leave max_zoom unset, or pass at most {zmax}, the zoom of the source resolution."
+            f"Fix: leave max_zoom unset, or pass at most {zmax}, the first zoom whose cell is no coarser than "
+            "the source resolution."
         )
     if min_zoom > max_zoom:
         raise ValueError(
@@ -127,6 +175,11 @@ def tile_levels(
     out = []
     for z in range(max_zoom, min_zoom - 1, -1):
         tiles = list(t.tiles(w, s, e, n, [z], truncate=True))
+        if not tiles:
+            raise ZarrUnsupported(
+                f"No {tms} tile covers the source at zoom {z}.",
+                fix="check the source CRS and transform.",
+            )
         x0, x1 = min(k.x for k in tiles), max(k.x for k in tiles)
         y0, y1 = min(k.y for k in tiles), max(k.y for k in tiles)
         ul = t.xy_bounds(morecantile.Tile(x0, y0, z))
@@ -151,6 +204,11 @@ def native_levels(src_crs: str, transform, shape, *, levels: int | None = None):
     """Levels in the source CRS, each half the one before, until one chunk covers it (or ``levels`` of them)."""
     from databricks.labs.gbx.core.crs import crs_to_canonical, resolve_crs
 
+    _check_grid(transform, shape)
+    if levels is not None and levels < 1:
+        raise ValueError(
+            f"levels={levels} asks for no levels. Fix: pass levels >= 1, or leave it unset."
+        )
     a, _, c, _, e, f = transform
     ny, nx = shape
     crs = crs_to_canonical(resolve_crs(src_crs))
@@ -201,4 +259,9 @@ def level_coords(level: Level) -> tuple[np.ndarray, np.ndarray]:
 
 def chunk_tile(level: Level, r: int, c: int) -> tuple[int, int, int]:
     """The web-map tile ``(z, x, y)`` for chunk row ``r`` and column ``c`` of a tile-aligned level."""
+    if level.z is None:
+        raise ValueError(
+            f"level {level.name!r} is a native level and has no web-map tile. "
+            "Fix: use chunk_tile only on a WebMercatorQuad or WorldCRS84Quad level."
+        )
     return (level.z, level.x0 + c, level.y0 + r)

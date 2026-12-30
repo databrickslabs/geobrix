@@ -6,6 +6,7 @@ import pytest
 morecantile = pytest.importorskip("morecantile")
 
 from databricks.labs.gbx.zarr import _tms  # noqa: E402
+from databricks.labs.gbx.zarr.errors import ZarrUnsupported  # noqa: E402
 
 ERA5 = (
     0.25,
@@ -51,7 +52,8 @@ def test_min_and_max_zoom():
     )
     assert [lv.name for lv in levels] == ["2"]
     with pytest.raises(
-        ValueError, match="at most 3, the zoom of the source resolution"
+        ValueError,
+        match="at most 3, the first zoom whose cell is no coarser than the source resolution",
     ):
         _tms.tile_levels("WebMercatorQuad", "EPSG:4326", ERA5, (80, 100), max_zoom=4)
 
@@ -97,3 +99,143 @@ def test_unknown_tms_is_refused():
         ValueError, match="'GoogleMapsCompatible'.*Fix:.*WebMercatorQuad"
     ):
         _tms.tms_of("GoogleMapsCompatible")
+
+
+GLOBAL_ERA5 = (
+    0.25,
+    0.0,
+    -180.125,
+    0.0,
+    -0.25,
+    90.125,
+)  # cell-centred 721 x 1440, edges half a cell past the poles
+
+
+def test_global_era5_poles_do_not_collapse_the_zoom():
+    assert (
+        _tms.source_zoom("WebMercatorQuad", "EPSG:4326", GLOBAL_ERA5, (721, 1440)) == 3
+    )
+    assert (
+        _tms.source_zoom(
+            "WebMercatorQuad",
+            "EPSG:4326",
+            (0.25, 0.0, -180.0, 0.0, -0.25, 90.0),
+            (720, 1440),
+        )
+        == 3
+    )
+    assert (
+        _tms.source_zoom(
+            "WebMercatorQuad",
+            "EPSG:4326",
+            (0.25, 0.0, -180.0, 0.0, -0.25, 89.75),
+            (719, 1440),
+        )
+        == 3
+    )
+    # CRS84 has no pole clip, so it is unaffected
+    assert (
+        _tms.source_zoom("WorldCRS84Quad", "EPSG:4326", GLOBAL_ERA5, (721, 1440)) == 2
+    )
+    levels = _tms.tile_levels("WebMercatorQuad", "EPSG:4326", GLOBAL_ERA5, (721, 1440))
+    assert [lv.name for lv in levels] == ["3", "2", "1", "0"]
+    assert (levels[0].x0, levels[0].x1, levels[0].y0, levels[0].y1) == (0, 7, 0, 7)
+
+
+@pytest.mark.parametrize("x0, nx", [(0.0, 1440), (170.0, 100)])
+def test_longitude_beyond_180_is_refused_not_truncated(x0, nx):
+    t = (0.25, 0.0, x0, 0.0, -0.25, 35.0)
+    for fn in (_tms.source_zoom, _tms.tile_levels):
+        with pytest.raises(ZarrUnsupported, match="Fix: pass wrap_longitude"):
+            fn("WebMercatorQuad", "EPSG:4326", t, (80, nx))
+    with pytest.raises(ZarrUnsupported, match="Fix: pass wrap_longitude"):
+        _tms.tile_levels("WorldCRS84Quad", "EPSG:4326", t, (80, nx))
+    with pytest.raises(ZarrUnsupported, match="Fix: pass wrap_longitude"):
+        _tms.tile_levels(
+            "WebMercatorQuad",
+            "EPSG:4326",
+            (0.25, 0.0, -200.0, 0.0, -0.25, 35.0),
+            (80, 100),
+        )
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [(0.25, 0.05, -100.0, 0.0, -0.25, 35.0), (0.25, 0.0, -100.0, 0.05, -0.25, 35.0)],
+)
+def test_rotated_or_skewed_transform_is_refused(bad):
+    for call in (
+        lambda: _tms.source_zoom("WebMercatorQuad", "EPSG:4326", bad, (80, 100)),
+        lambda: _tms.tile_levels("WebMercatorQuad", "EPSG:4326", bad, (80, 100)),
+        lambda: _tms.native_levels("EPSG:4326", bad, (80, 100)),
+    ):
+        with pytest.raises(
+            ValueError,
+            match="axis-aligned.*Fix: pass an axis-aligned grid, or resample first",
+        ):
+            call()
+
+
+def test_polar_source_outside_mercator_is_refused():
+    polar = (0.25, 0.0, -100.0, 0.0, -0.25, 90.0)
+    for call in (
+        lambda: _tms.source_zoom("WebMercatorQuad", "EPSG:4326", polar, (4, 100)),
+        lambda: _tms.tile_levels("WebMercatorQuad", "EPSG:4326", polar, (4, 100)),
+    ):
+        with pytest.raises(ZarrUnsupported, match="Fix: .*WorldCRS84Quad"):
+            call()
+    # the same source is fine in CRS84
+    assert [
+        lv.name
+        for lv in _tms.tile_levels("WorldCRS84Quad", "EPSG:4326", polar, (4, 100))
+    ][-1] == "0"
+
+
+def test_south_up_source_gives_the_same_levels_as_north_up():
+    south_up = (0.25, 0.0, -100.0, 0.0, 0.25, 15.0)
+    north_up = _tms.tile_levels("WebMercatorQuad", "EPSG:4326", ERA5, (80, 100))
+    assert (
+        _tms.tile_levels("WebMercatorQuad", "EPSG:4326", south_up, (80, 100))
+        == north_up
+    )
+
+
+def test_single_cell_source_gives_one_tile_per_level():
+    levels = _tms.tile_levels(
+        "WebMercatorQuad", "EPSG:4326", (0.25, 0.0, -100.0, 0.0, -0.25, 35.0), (1, 1)
+    )
+    assert all(lv.shape == (256, 256) for lv in levels) and levels[-1].name == "0"
+    native = _tms.native_levels("EPSG:4326", ERA5, (1, 1))
+    assert [lv.shape for lv in native] == [(1, 1)]
+
+
+def test_native_levels_odd_shapes_round_up():
+    assert [lv.shape for lv in _tms.native_levels("EPSG:4326", ERA5, (257, 257))] == [
+        (257, 257),
+        (129, 129),
+    ]
+    assert [lv.shape for lv in _tms.native_levels("EPSG:4326", ERA5, (513, 3))] == [
+        (513, 3),
+        (257, 2),
+        (129, 1),
+    ]
+
+
+def test_chunk_tile_on_a_native_level_is_refused():
+    lv = _tms.native_levels("EPSG:4326", ERA5, (721, 1440))[0]
+    with pytest.raises(ValueError, match="native.*Fix:"):
+        _tms.chunk_tile(lv, 0, 0)
+
+
+@pytest.mark.parametrize("levels", [0, -1])
+def test_native_levels_count_must_be_positive(levels):
+    with pytest.raises(ValueError, match="levels.*Fix:"):
+        _tms.native_levels("EPSG:4326", ERA5, (721, 1440), levels=levels)
+
+
+@pytest.mark.parametrize("shape", [(0, 0), (0, 5), (5, 0)])
+def test_zero_size_shape_is_refused(shape):
+    with pytest.raises(ValueError, match="shape.*Fix:"):
+        _tms.native_levels("EPSG:4326", ERA5, shape)
+    with pytest.raises(ValueError, match="shape.*Fix:"):
+        _tms.tile_levels("WebMercatorQuad", "EPSG:4326", ERA5, shape)

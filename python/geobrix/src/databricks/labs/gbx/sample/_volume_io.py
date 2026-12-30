@@ -143,7 +143,13 @@ def wait_for_space(
 
 
 def space_needed(size: Optional[int]) -> int:
-    return int((size if size else UNKNOWN_SIZE_BYTES) * 1.1) + LOCAL_MARGIN_BYTES
+    """Free bytes a download of ``size`` needs on the local temp disk: the file, a tenth over, and a margin for the other
+    writers. The margin is ``LOCAL_MARGIN_BYTES``, or an eighth of the disk where that is less: a 1 GiB /tmp (a
+    Serverless worker) could never keep 512 MiB free beside a 500 MB quad."""
+    from databricks.labs.gbx.pyrx.core.local_temp import local_temp_root
+
+    margin = min(LOCAL_MARGIN_BYTES, shutil.disk_usage(local_temp_root()).total // 8)
+    return int((size if size else UNKNOWN_SIZE_BYTES) * 1.1) + margin
 
 
 # ---------------------------------------------------------------------------

@@ -7,19 +7,22 @@ a depot, who has a charger at home are **parameters** (`DEFAULT_SHARES`), never 
 
 | segment | who | source |
 |---|---|---|
-| T1 | local truck, rests at its depot | CMAP local truck trips (B-plate, light, medium, heavy), by origin zone |
+| T1 | local truck, rests at its depot | CMAP local medium and heavy truck trips, origin to destination zone |
 | T2 | local truck, staged at a customer | the rest of the same trips |
 | T3 | regional truck, one end local | CMAP truck points of entry to a local zone |
 | T4 | through truck | CMAP truck point of entry to point of entry |
 | E1 | resident EV with a home charger | ACS vehicles by tract, split by dwelling type |
 | E2 | resident EV without a home charger | the rest of the same vehicles |
-| E3 | ride-hail EV | Chicago ride-hail trips by pickup tract and hour |
+| E3 | ride-hail EV | Chicago ride-hail trips by pickup tract and hour, to the dropoff tract |
 | E4 | inbound commuter EV | LEHD LODES workers who live outside the core and work in it |
-| E5 | visitor EV | CMAP visitor and airport auto trips |
+| E5 | visitor EV | CMAP visitor and airport auto trips, origin to destination zone |
 | E6 | through EV | CMAP auto point of entry to point of entry |
 
 `tod` is one of `TOD1` to `TOD8` (CMAP's eight periods) or `daily` where the source states a daily count only.
 """
+
+from typing import NamedTuple
+
 import numpy as np
 import pandas as pd
 
@@ -38,7 +41,10 @@ TOD_HOURS = {
     "TOD8": "6-8pm",
 }
 COLUMNS = ["segment", "origin_h3_r9", "dest_h3_r9", "dest_site_id", "tod", "trips"]
-TRUCK_CLASSES = ("B-plate truck", "Light truck", "Medium truck", "Heavy truck")
+# Trucks that seek truck parking: medium and heavy. B-plate vans and pickups and light trucks are not truck agents.
+TRUCK_CLASSES = ("Medium truck", "Heavy truck")
+EXCLUDED_CLASSES = ("B-plate truck", "Light truck")
+UNIT = 1.0  # a sampled row is whole trips: a trip matrix with 13 million cells is drawn, one trip at a time
 
 # Scenario parameters (sweep these; none is an observation).
 DEFAULT_SHARES = {
@@ -56,7 +62,15 @@ def tod_of_hour(hour):
     h = int(hour)
     if h >= 20 or h < 6:
         return "TOD1"
-    return "TOD2" if h == 6 else "TOD3" if h < 9 else "TOD4" if h == 9 else "TOD5" if h < 14 else "TOD6" if h < 16 else "TOD7" if h < 18 else "TOD8"
+    return (
+        "TOD2"
+        if h == 6
+        else (
+            "TOD3"
+            if h < 9
+            else "TOD4" if h == 9 else "TOD5" if h < 14 else "TOD6" if h < 16 else "TOD7" if h < 18 else "TOD8"
+        )
+    )
 
 
 def origin_totals(mat, zones):
@@ -136,6 +150,91 @@ def _daily(segment, df, o, d=None, scale=1.0):
     )
 
 
+class OD(NamedTuple):
+    """A dense origin-destination matrix: `m` has a row per origin cell `o` and a column per destination cell `d`."""
+
+    m: np.ndarray
+    o: np.ndarray
+    d: np.ndarray
+
+
+def _whole(x, rng):
+    """`x` (expected trips) as whole numbers with the same mean: the floor, plus one with the fractional chance."""
+    x = np.asarray(x, dtype=float)
+    base = np.floor(x)
+    return (base + (rng.random(x.shape) < (x - base))).astype(np.int64)
+
+
+def _frame(o, d, tod, n, unit):
+    n_rows = len(o)
+    return pd.DataFrame(
+        {
+            "o_cell": np.asarray(o, dtype="int64") if n_rows else np.array([], dtype="int64"),
+            "d_cell": np.asarray(d, dtype="int64") if n_rows else np.array([], dtype="int64"),
+            "tod": np.asarray(tod, dtype=object),
+            "trips": np.asarray(n, dtype=float) * unit,
+        }
+    )
+
+
+def sample_od(od, factors, scale, rng, unit=UNIT):
+    """Draw the trips of a dense origin-destination matrix as rows `o_cell, d_cell, tod, trips`.
+
+    A matrix of 3,632 zones has 13 million cells, most of them a fraction of one trip: every cell as a row would be 100
+    million rows. Instead each origin's volume (`row sum * scale * factor` for each of the eight periods) is turned into
+    whole trips of `unit` (the fraction is kept by chance, so a volume of 0.3 trips is one trip 30% of the time) and each
+    trip's destination is drawn from the origin's row. A row of the result is the count of trips with the same origin,
+    destination and period. The mean of every origin and period is exact; `rng` makes it reproducible.
+    """
+    f = np.asarray(factors, dtype=float)
+    rows = od.m.sum(axis=1)
+    o_out, d_out, t_out, n_out = [], [], [], []
+    for i in np.nonzero(rows > 0)[0]:
+        p = od.m[i] / rows[i]
+        k = _whole(rows[i] * scale * f / unit, rng)
+        for j in np.nonzero(k)[0]:
+            c = rng.multinomial(int(k[j]), p)
+            nz = np.nonzero(c)[0]
+            o_out.append(np.full(len(nz), od.o[i]))
+            d_out.append(od.d[nz])
+            t_out.append(np.full(len(nz), TODS[j], dtype=object))
+            n_out.append(c[nz])
+    if not o_out:
+        return _frame([], [], [], [], unit)
+    return _frame(np.concatenate(o_out), np.concatenate(d_out), np.concatenate(t_out), np.concatenate(n_out), unit)
+
+
+def _sample_dests(volume, dests, rng, unit=UNIT):
+    """Rows `o_cell, d_cell, tod, trips` from `volume` (`o_cell, tod, trips`) with each origin's destinations from `dests`
+    (`{o_cell: (d_cells, probabilities)}`). An origin with no destination data keeps its volume as one origin-only row.
+    """
+    o_out, d_out, t_out, n_out, exact = [], [], [], [], []
+    for r in volume.itertuples(index=False):
+        if r.o_cell not in dests:
+            exact.append((r.o_cell, r.tod, r.trips))
+            continue
+        d, p = dests[r.o_cell]
+        k = int(_whole(r.trips / unit, rng))
+        if k == 0:
+            continue
+        c = rng.multinomial(k, p)
+        nz = np.nonzero(c)[0]
+        o_out.append(np.full(len(nz), r.o_cell))
+        d_out.append(d[nz])
+        t_out.append(np.full(len(nz), r.tod, dtype=object))
+        n_out.append(c[nz])
+    out = (
+        _frame(np.concatenate(o_out), np.concatenate(d_out), np.concatenate(t_out), np.concatenate(n_out), unit)
+        if o_out
+        else _frame([], [], [], [], unit)
+    )
+    if exact:
+        e = pd.DataFrame(exact, columns=["o_cell", "tod", "trips"])
+        e["d_cell"] = pd.array([None] * len(e), dtype="Int64")
+        out = pd.concat([out.astype({"d_cell": "Int64"}), e[["o_cell", "d_cell", "tod", "trips"]]], ignore_index=True)
+    return out
+
+
 def faf_regional(faf_od, zones=(171, 181), year=2024, mode=1, payload_t=16.0):
     """Truck freight of the FAF zones in `zones` (the Chicago area's Illinois and Indiana parts) in `year`.
 
@@ -157,30 +256,42 @@ def faf_regional(faf_od, zones=(171, 181), year=2024, mode=1, payload_t=16.0):
     )
 
 
-def segments(cmap_trips, faf_od, lodes, acs, ridehail, shares=None):
+def _drawn(segment, df):
+    """Sampled rows (`o_cell, d_cell, tod, trips`) as segment rows; an origin-only row keeps a missing destination."""
+    if len(df) == 0:
+        return _empty()
+    return _rows(
+        segment, df["o_cell"].to_numpy(), pd.array(df["d_cell"], dtype="Int64"), df["tod"], df["trips"].to_numpy()
+    )
+
+
+def segments(cmap_trips, faf_od, lodes, acs, ridehail, shares=None, ridehail_od=None, seed=0):
     """The `demand_segments` rows from the sources, each already keyed to H3 resolution 9 cells.
 
-    * `cmap_trips`: a dict. `local`: `o_cell, cls, trips` (CMAP truck class `cls`, daily trips of that class from a zone to
-      zones of the region); `t3`, `t4`: `o_cell, d_cell, trips` (truck point of entry to a zone, and to another point of
-      entry); `visitors`: `o_cell, [d_cell], trips` (visitor and airport auto trips); `e6`: `o_cell, d_cell, trips` (auto
-      point of entry to point of entry); `tod`: CMAP's `{class: 8 period shares}`.
+    * `cmap_trips`: a dict. `local`: `{"Medium truck": OD, "Heavy truck": OD}`, the origin-destination matrices of CMAP's
+      local truck trips in cells (B-plate and light trucks are not truck agents and are not given); `t3`, `t4`: `o_cell,
+      d_cell, trips` (truck point of entry to a zone, and to another point of entry); `visitors`: one `OD` (visitor and
+      airport auto trips); `e6`: `o_cell, d_cell, trips` (auto point of entry to point of entry); `tod`: CMAP's `{class: 8
+      period shares}`.
     * `faf_od`: the FAF5 origin-destination table; its Chicago-zone truck volume is returned in `attrs["faf"]` as a check.
     * `lodes`: `home_cell, work_cell, jobs` of the commuters of E4. `acs`: `cell, vehicles, sf_share` by tract.
-    * `ridehail`: `o_cell, hour, trips_per_day` by pickup tract and clock hour.
-    * `shares`: the parameters of `DEFAULT_SHARES` (any missing key takes its default).
+    * `ridehail`: `o_cell, hour, trips_per_day` by pickup tract and clock hour; `ridehail_od`: `o_cell, d_cell, trips`, the
+      pickup tract's dropoff tracts (an origin without rows keeps an origin-only row).
+    * `shares`: the parameters of `DEFAULT_SHARES` (any missing key takes its default). `seed` fixes the draws of the
+      segments built from a dense matrix (T1, T2, E3, E5).
 
-    Returns `COLUMNS`; a trip's volume is vehicles of that segment, so `E1 + E2` is `ev_fleet * trips_per_vehicle * vehicles`
-    and `T1 / (T1 + T2)` is `t1_of_local`.
+    Returns `COLUMNS`. E1 and E2 are the only segments with no destination, and they are exact (`ev_fleet *
+    trips_per_vehicle * vehicles`); the drawn segments hold their mean (see `sample_od`).
     """
     sh = {**DEFAULT_SHARES, **(shares or {})}
+    rng = np.random.default_rng(seed)
     tod = cmap_trips["tod"]
     parts = []
 
-    local = cmap_trips["local"]
     for cls in TRUCK_CLASSES:
-        sub = local[local["cls"] == cls].groupby("o_cell", as_index=False)["trips"].sum()
-        parts.append(_by_tod("T1", sub, tod[cls], scale=sh["t1_of_local"]))
-        parts.append(_by_tod("T2", sub, tod[cls], scale=1.0 - sh["t1_of_local"]))
+        od = cmap_trips["local"][cls]
+        parts.append(_drawn("T1", sample_od(od, tod[cls], sh["t1_of_local"], rng)))
+        parts.append(_drawn("T2", sample_od(od, tod[cls], 1.0 - sh["t1_of_local"], rng)))
     parts.append(_by_tod("T3", cmap_trips["t3"], tod["Truck point-of-entry"]))
     parts.append(_by_tod("T4", cmap_trips["t4"], tod["Truck point-of-entry"]))
 
@@ -192,17 +303,25 @@ def segments(cmap_trips, faf_od, lodes, acs, ridehail, shares=None):
 
     rh = ridehail.assign(tod=ridehail["hour"].map(tod_of_hour))
     rh = rh.groupby(["o_cell", "tod"], as_index=False)["trips_per_day"].sum()
-    parts.append(_rows("E3", rh["o_cell"].to_numpy(), None, rh["tod"], rh["trips_per_day"].to_numpy() * sh["ev_ridehail"]))
+    rh = rh.assign(trips=rh["trips_per_day"] * sh["ev_ridehail"])[["o_cell", "tod", "trips"]]
+    dests = {}
+    if ridehail_od is not None and len(ridehail_od):
+        for o, g in ridehail_od.groupby("o_cell"):
+            dests[o] = (g["d_cell"].to_numpy(), (g["trips"] / g["trips"].sum()).to_numpy())
+    parts.append(_drawn("E3", _sample_dests(rh, dests, rng)))
 
     parts.append(_daily("E4", lodes.rename(columns={"jobs": "trips"}), "home_cell", "work_cell", scale=sh["ev_fleet"]))
-    vis = cmap_trips["visitors"]
-    parts.append(_by_tod("E5", vis, tod["Airport auto point-of-entry"], scale=sh["ev_fleet"]))
+    parts.append(
+        _drawn("E5", sample_od(cmap_trips["visitors"], tod["Airport auto point-of-entry"], sh["ev_fleet"], rng))
+    )
     parts.append(_by_tod("E6", cmap_trips["e6"], tod["Auto point-of-entry"], scale=sh["ev_fleet"]))
 
     parts = [p for p in parts if len(p)]
     out = pd.concat(parts, ignore_index=True) if parts else _empty()
     out = (
-        out.groupby(["segment", "origin_h3_r9", "dest_h3_r9", "dest_site_id", "tod"], dropna=False, as_index=False)["trips"]
+        out.groupby(["segment", "origin_h3_r9", "dest_h3_r9", "dest_site_id", "tod"], dropna=False, as_index=False)[
+            "trips"
+        ]
         .sum()
         .astype({"origin_h3_r9": "Int64", "dest_h3_r9": "Int64", "dest_site_id": "Int64"})
     )

@@ -1,4 +1,5 @@
 """The TPIMS availability model: hour-of-week cells, censored LOW readings, the mixed-model fit, bands, the shape prior."""
+
 import math
 from datetime import datetime, timedelta, timezone
 
@@ -310,6 +311,66 @@ def test_the_predicted_wave_follows_the_fitted_wave():
     assert peak_h in (11, 12)
 
 
+def test_predict_refuses_a_level_the_fit_never_saw_and_says_how_to_fix_it():
+    cells = synthetic_cells(n_sites=24)
+    fit = tm.fit(cells[cells["cap_class"] != "81+"])
+    with pytest.raises(ValueError, match="Fix:") as e:
+        tm.predict(fit, _pred_sites(["BIG"], cap=200), n_draws=20, seed=0)
+    assert "81+" in str(e.value)
+    fit2 = tm.fit(cells[cells["site_type"] != "private"])
+    with pytest.raises(ValueError, match="Fix:"):
+        tm.predict(fit2, _pred_sites(["T"], site_type="toll_plaza"), n_draws=20, seed=0)
+
+
+def test_the_private_offset_applies_only_to_private_sites_and_only_when_the_fit_has_no_private_level():
+    cells = synthetic_cells(n_sites=30)
+    public = cells[cells["site_type"] == "public"]
+    fit = tm.fit(public)
+    sites = pd.concat([_pred_sites(["PUB"], site_type="public"), _pred_sites(["PRV"], site_type="private")])
+    base = tm.predict(fit, sites, n_draws=100, seed=2)
+    up = tm.predict(fit, sites, n_draws=100, seed=2, private_offset=1.0)
+    m = lambda d, s: d[d["site_id"] == s]["p_mean"].to_numpy()  # noqa: E731
+    np.testing.assert_allclose(m(base, "PUB"), m(up, "PUB"))
+    # a private site with no private level in the fit is the public site at the baseline, then shifted up
+    np.testing.assert_allclose(m(base, "PRV"), m(base, "PUB"), atol=0.15)
+    assert (m(up, "PRV") > m(base, "PRV")).all()
+    # a fit that has private sites in it takes its own private coefficient: the offset is ignored
+    fit_all = tm.fit(cells)
+    a = tm.predict(fit_all, sites, n_draws=50, seed=2)
+    b = tm.predict(fit_all, sites, n_draws=50, seed=2, private_offset=1.0)
+    pd.testing.assert_frame_equal(a, b)
+
+
+def _support_sites(rows):
+    return pd.DataFrame(rows, columns=["site_id", "capacity", "aadt_per_space"])
+
+
+def test_in_support_is_true_inside_the_sample_range_of_capacity_and_aadt_and_nan_aadt_counts_as_inside():
+    cells = synthetic_cells(n_sites=24)
+    caps = cells.drop_duplicates("site_id")["capacity"]
+    aadt = cells.drop_duplicates("site_id")["aadt_per_space"]
+    sites = _support_sites(
+        [
+            ("in", 60, float(aadt.median())),
+            ("cap_hi", int(caps.max()) + 1, float(aadt.median())),
+            ("cap_lo", int(caps.min()) - 1, float(aadt.median())),
+            ("aadt_hi", 60, float(aadt.max()) * 2),
+            ("aadt_lo", 60, float(aadt.min()) / 2),
+            ("nan", 60, np.nan),
+        ]
+    )
+    ok = tm.in_support(sites, cells)
+    assert dict(zip(sites["site_id"], ok)) == dict(
+        {"in": True, "cap_hi": False, "cap_lo": False, "aadt_hi": False, "aadt_lo": False, "nan": True}
+    )
+
+
+def test_observed_how_lists_the_hours_of_the_week_the_sample_saw():
+    cells = synthetic_cells(n_sites=8, days=2)
+    seen = tm.observed_how(cells)
+    assert seen == sorted(set(cells["how"])) and len(seen) == 48
+
+
 # ---- leave one state out ----------------------------------------------------------------------------------
 
 
@@ -321,6 +382,18 @@ def test_loso_returns_one_row_per_state_with_a_coverage_near_the_target():
     assert out["n_cells"].sum() == len(cells)
     # the bands are honest for synthetic data from the same process: not far from 80%
     assert 0.55 <= float(out["coverage_80"].mean()) <= 0.99
+
+
+def test_loso_leaves_out_a_held_out_site_whose_class_the_other_states_never_had():
+    cells = synthetic_cells(n_sites=40, days=4)
+    cells = cells[(cells["state"] == "IL") | (cells["cap_class"] != "81+")]  # only Illinois has 81+ sites
+    out = tm.loso(cells).set_index("state")
+    assert out.loc["IL", "n_sites_left_out"] > 0
+    assert (
+        out.loc["IL", "n_sites"] + out.loc["IL", "n_sites_left_out"]
+        == cells[cells["state"] == "IL"]["site_id"].nunique()
+    )
+    assert out.loc["IN", "n_sites_left_out"] == 0 and out.loc["IN", "coverage_80"] > 0
 
 
 def test_cap_state_share_thins_a_state_to_its_share_and_keeps_the_rest():

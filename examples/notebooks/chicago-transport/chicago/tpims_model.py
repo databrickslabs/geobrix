@@ -10,11 +10,15 @@ The pieces, in the order a notebook calls them:
   Censored cells are filled with their expected value above the cut, and the model is refitted a few times (EM).
   With `shape_prior` the shape is a fixed offset and only the level and the site effects are fitted.
 * `predict` gives, for each site and each hour of the week, the mean occupancy and an 80% band from draws of the
-  coefficients, the state and site effects and the day-to-day noise; `p90` is the occupancy a site reaches one day in ten.
+  coefficients, the state and site effects and the day-to-day noise; `p90` is the occupancy a site reaches one day in ten
+  at the fitted coefficients (the day-to-day spread only, so it carries no coefficient uncertainty).
+* `in_support` says which sites have a capacity and an AADT per space inside the range the fitted sample sites span, and
+  `observed_how` lists the hours of the week the sample saw.
 * `loso` fits without one state and scores the 80% band on that state's cells.
 
 Hour of week: `how = 24 * weekday + local hour`, Monday 00:00 is 0, Sunday 23:00 is 167.
 """
+
 import math
 import warnings
 from datetime import date
@@ -485,7 +489,8 @@ def shape_coefficients(fit):
     identified = weekend is not None
     hours = np.arange(24)
     curve = sum(
-        daily[f"sin{j}"] * np.sin(2 * np.pi * j * (hours + 0.5) / 24) + daily[f"cos{j}"] * np.cos(2 * np.pi * j * (hours + 0.5) / 24)
+        daily[f"sin{j}"] * np.sin(2 * np.pi * j * (hours + 0.5) / 24)
+        + daily[f"cos{j}"] * np.cos(2 * np.pi * j * (hours + 0.5) / 24)
         for j in range(1, fit["meta"]["k"] + 1)
     )
     return dict(
@@ -518,16 +523,43 @@ def _expit(x):
     return 1.0 / (1.0 + np.exp(-x))
 
 
-def predict(fit, sites_pdf, n_draws=200, seed=0, regime="normal", chunk=60):
+def unseen_levels(fit, sites_pdf):
+    """The capacity classes and site types of `sites_pdf` the fit has no coefficient for, as `{"cap_class": [...], ...}`.
+
+    A `private` site type is not listed when the fit has no private level: `predict` takes it as the baseline type and
+    applies `private_offset` to it.
+    """
+    meta = fit["meta"]
+    caps = sorted(set(sites_pdf["cap_class"].astype(str)) - set(meta["cap_levels"]))
+    types = sorted(set(sites_pdf["site_type"].astype(str)) - set(meta["type_levels"]) - {"private"})
+    return {k: v for k, v in (("cap_class", caps), ("site_type", types)) if v}
+
+
+def predict(fit, sites_pdf, n_draws=200, seed=0, regime="normal", chunk=60, private_offset=0.0):
     """Occupancy by hour of week for each site of `sites_pdf`: `site_id, how, regime, p_mean, p_lo, p_hi, p90`.
 
     `sites_pdf` has `site_id`, `state`, `cap_class`, `site_type` and `aadt_per_space` (missing values take the fitted
     median). `p_mean` and the 80% band `p_lo`, `p_hi` come from `n_draws` draws of the coefficients, the state and site
     effects (the fitted effect and its spread for a site or state the model saw, a new draw for one it did not) and the cell
-    noise. `p90` is the occupancy reached one day in ten at the fitted coefficients (the day-to-day spread only).
+    noise. `p90` is the 90th percentile of the day-to-day occupancy: draws of the site and state effects plus the cell noise
+    at the fitted coefficients, with no coefficient uncertainty, so it sits close to the top of the band and saturates
+    near 0.99 where the level is high.
+
+    A capacity class or site type the fit has no level for raises a `ValueError`: the design would silently treat it as
+    the baseline. The exception is `private` when the fit has no private level (a sample of public rest areas): those sites
+    take the baseline type plus `private_offset` on the logit scale (0.0 adds nothing). A fit that has a private level uses
+    its own coefficient and ignores `private_offset`.
     """
+    bad = unseen_levels(fit, sites_pdf)
+    if bad:
+        raise ValueError(
+            f"predict: the fit has no level for {bad}; it was fitted on cap_class {fit['meta']['cap_levels']} and "
+            f"site_type {fit['meta']['type_levels']}. Fix: predict only sites whose class and type the sample has "
+            "(see unseen_levels), or fit on a sample that covers them."
+        )
     rng = np.random.default_rng(seed)
     meta = fit["meta"]
+    private_unfitted = "private" not in meta["type_levels"]
     cols = fit["cols"]
     beta = np.array([fit["params"][c] for c in cols])
     cov = np.array(fit["cov"])
@@ -557,6 +589,8 @@ def predict(fit, sites_pdf, n_draws=200, seed=0, regime="normal", chunk=60):
         eta_b = Xm @ draws.T  # (n_s * 168, n_draws)
         eta_0 = Xm @ beta  # at the fitted coefficients
         off = np.tile(off168, n_s)
+        if private_unfitted and private_offset:
+            off = off + private_offset * (rep["site_type"].astype(str).to_numpy() == "private")
         u_site = np.empty((n_s, n_draws))
         u_state = np.empty((n_s, n_draws))
         for i, (sid, st) in enumerate(zip(part["site_id"].astype(str), part["state"].astype(str))):
@@ -590,9 +624,33 @@ def predict(fit, sites_pdf, n_draws=200, seed=0, regime="normal", chunk=60):
                 )
             )
         )
-    return pd.concat(out, ignore_index=True) if out else pd.DataFrame(
-        columns=["site_id", "how", "regime", "p_mean", "p_lo", "p_hi", "p90"]
+    return (
+        pd.concat(out, ignore_index=True)
+        if out
+        else pd.DataFrame(columns=["site_id", "how", "regime", "p_mean", "p_lo", "p_hi", "p90"])
     )
+
+
+def in_support(sites_pdf, cells_pdf):
+    """For each row of `sites_pdf`, whether it lies inside what the fitted sample sites span.
+
+    A site is in support when its `capacity` and its `aadt_per_space` are each within [min, max] of the sample sites in
+    `cells_pdf`. A missing AADT counts as inside (the model uses the fitted median for it); a missing capacity does not.
+    Returns a boolean array in the order of `sites_pdf`.
+    """
+    sample = cells_pdf.drop_duplicates("site_id")
+    cap = pd.to_numeric(sites_pdf["capacity"], errors="coerce").to_numpy(dtype=float)
+    aad = pd.to_numeric(sites_pdf["aadt_per_space"], errors="coerce").to_numpy(dtype=float)
+    c_s = pd.to_numeric(sample["capacity"], errors="coerce").to_numpy(dtype=float)
+    a_s = pd.to_numeric(sample["aadt_per_space"], errors="coerce").to_numpy(dtype=float)
+    ok_cap = (cap >= np.nanmin(c_s)) & (cap <= np.nanmax(c_s))
+    ok_aadt = np.isnan(aad) | ((aad >= np.nanmin(a_s)) & (aad <= np.nanmax(a_s))) if np.isfinite(a_s).any() else True
+    return np.asarray(ok_cap & ok_aadt, dtype=bool)
+
+
+def observed_how(cells_pdf):
+    """The hours of the week (`how`) the sample has at least one cell for, sorted."""
+    return sorted(int(h) for h in set(cells_pdf["how"]))
 
 
 # ---- leave one state out --------------------------------------------------------------------------------
@@ -606,7 +664,10 @@ def loso(cells_pdf, n_draws=200, seed=0, **fit_kw):
     """Leave-one-state-out: fit on the other states, then score the 80% band on the held-out state's cells.
 
     One row per state: `n_sites`, `n_cells`, `coverage_80` (the share of cells inside the band; a censored cell counts when
-    the band's top reaches its cut), `mae` (mean absolute error of `p_mean`, uncensored cells), `mean_width` and `bias`.
+    the band's top reaches its cut, a one-sided test), `mae` (mean absolute error of `p_mean`, uncensored cells),
+    `mean_width` and `bias`.
+    A held-out site whose capacity class or site type the other states have no level for cannot be predicted: it is left
+    out of the score and counted in `n_sites_left_out`.
     """
     cells = cells_pdf.reset_index(drop=True)
     rows = []
@@ -619,8 +680,21 @@ def loso(cells_pdf, n_draws=200, seed=0, **fit_kw):
         f = fit(train, **fit_kw)
         parts = []
         sites = _site_table(test)
+        # a site whose class or type the other states never had cannot be predicted: it is left out of the score
+        bad = (~sites["cap_class"].astype(str).isin(f["meta"]["cap_levels"])) | (
+            ~sites["site_type"].astype(str).isin(f["meta"]["type_levels"] + ["private"])
+        )
+        left_out = set(sites.loc[bad, "site_id"])
+        sites = sites[~bad]
+        test = test[~test["site_id"].isin(left_out)]
+        row.update(n_sites=int(test["site_id"].nunique()), n_cells=int(len(test)), n_sites_left_out=len(left_out))
+        if test.empty:
+            rows.append(dict(row, coverage_80=np.nan, mae=np.nan, mean_width=np.nan, bias=np.nan))
+            continue
         for reg in sorted(test["regime"].unique()):
-            pred = predict(f, sites, n_draws=n_draws, seed=seed + i, regime=reg if f["meta"]["has_holiday"] else "normal")
+            pred = predict(
+                f, sites, n_draws=n_draws, seed=seed + i, regime=reg if f["meta"]["has_holiday"] else "normal"
+            )
             pred["regime"] = reg
             parts.append(pred)
         m = test.merge(pd.concat(parts), on=["site_id", "how", "regime"], how="left")

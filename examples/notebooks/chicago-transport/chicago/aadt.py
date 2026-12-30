@@ -7,6 +7,7 @@ point can be in for the sections within `radius_m` metres and returns the busies
 """
 
 import json
+import time
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlencode
 
@@ -66,26 +67,63 @@ def busiest(features):
     return best
 
 
-def combination_near(lat, lon, radius_m=500, year=YEAR, _get=None):
+ATTEMPTS = 3  # tries of one service request: a transient failure (5xx, network) waits 1 s, then 2 s, then gives up
+BACKOFF_S = 1.0
+
+_FIX = (
+    "Fix: check that geo.dot.gov answers (open the service URL), that the HPMS year {year} service still exists "
+    "(`aadt.YEAR`), then run the cell again."
+)
+
+
+def _ask(url, year, _get, _sleep):
+    """One service answer (parsed JSON), or None when the body is not JSON. A 5xx or a network failure is retried with
+    a growing wait; after the last try, and at once for a 4xx, `HttpError` or `NetworkError` is raised with the step to take.
+    """
+    for attempt in range(ATTEMPTS):
+        try:
+            raw = _get(url)
+            break
+        except _http.HttpError as e:
+            if e.code < 500 or attempt == ATTEMPTS - 1:
+                raise _http.HttpError(e.code, f"{e.reason}. {_FIX.format(year=year)}", e.body, e.url or url) from None
+        except _http.NetworkError as e:
+            if attempt == ATTEMPTS - 1:
+                raise _http.NetworkError(f"{e} {_FIX.format(year=year)}") from None
+        _sleep(BACKOFF_S * 2**attempt)
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return None  # not a JSON answer: no section
+    if isinstance(body, dict) and body.get("error"):
+        err = body["error"]
+        code = err.get("code", 400) if isinstance(err, dict) else 400
+        msg = err.get("message", err) if isinstance(err, dict) else err
+        raise _http.HttpError(int(code), f"{msg}. {_FIX.format(year=year)}", "", url)
+    return body
+
+
+def combination_near(lat, lon, radius_m=500, year=YEAR, _get=None, _sleep=time.sleep):
     """The busiest HPMS section within `radius_m` of the point, across the states the point can be in; None when none.
 
-    A service that fails is skipped (and the point stays None only if every candidate fails or has no section).
+    A service that fails is retried (see `_ask`) and then raises: a point is `None` only when no state has a section
+    near it, or a state answers with a body that is not JSON.
     """
     _get = _get or _http.get
     best = None
     for st in candidate_states(lat, lon):
-        try:
-            body = json.loads(_get(query_url(st, lat, lon, radius_m, year)))
-        except (_http.HttpError, _http.NetworkError, ValueError):
-            continue
-        hit = busiest(body.get("features"))
+        body = _ask(query_url(st, lat, lon, radius_m, year), year, _get, _sleep)
+        hit = busiest((body or {}).get("features"))
         if hit and (best is None or hit["aadt_combination"] > best["aadt_combination"]):
             best = dict(hit, state=st)
     return best
 
 
-def for_points(points, radius_m=500, year=YEAR, threads=12, _get=None):
-    """`points` is a list of `(key, lat, lon)`; returns `{key: result or None}` from `combination_near`, in parallel."""
+def for_points(points, radius_m=500, year=YEAR, threads=12, _get=None, _sleep=time.sleep):
+    """`points` is a list of `(key, lat, lon)`; returns `{key: result or None}` from `combination_near`, in parallel.
+
+    A failing service raises (the first failure of any point); a `None` is a point with no section near it.
+    """
     with ThreadPoolExecutor(max_workers=threads) as ex:
-        res = list(ex.map(lambda p: combination_near(p[1], p[2], radius_m, year, _get=_get), points))
+        res = list(ex.map(lambda p: combination_near(p[1], p[2], radius_m, year, _get=_get, _sleep=_sleep), points))
     return {p[0]: r for p, r in zip(points, res)}

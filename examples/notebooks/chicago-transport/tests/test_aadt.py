@@ -3,6 +3,8 @@
 import json
 from urllib.parse import parse_qs, urlparse
 
+import pytest
+
 from chicago import _http, aadt
 
 
@@ -35,14 +37,71 @@ def test_busiest_takes_the_largest_combination_count_and_ignores_sections_withou
     assert aadt.busiest([]) is None and aadt.busiest(None) is None
 
 
-def test_combination_near_takes_the_best_of_the_states_and_skips_a_failing_one():
+def test_combination_near_takes_the_best_of_the_states():
     def _get(url, **kw):
         if "HPMS_FULL_IL_" in url:
-            raise _http.NetworkError("down")
+            return _answer([dict(aadt_combination=900, aadt=9000, f_system=3, route_id="il-1")])
         return _answer([dict(aadt_combination=4000, aadt=30000, f_system=1, route_id="in-1")])
 
     hit = aadt.combination_near(41.65, -87.2, _get=_get)  # IL and IN both can hold it
     assert hit["state"] == "IN" and hit["aadt_combination"] == 4000
+
+
+def test_a_transient_failure_is_retried_with_a_growing_wait_and_then_succeeds():
+    calls, waits = [], []
+
+    def _get(url, **kw):
+        calls.append(url)
+        if len(calls) < 3:
+            raise _http.HttpError(503, "Service Unavailable", "", url)
+        return _answer([dict(aadt_combination=700, aadt=8000, f_system=2, route_id="r")])
+
+    hit = aadt.combination_near(41.5, -88.5, _get=_get, _sleep=waits.append)  # IL only
+    assert hit["aadt_combination"] == 700 and len(calls) == 3 and waits == [1.0, 2.0]
+
+
+def test_a_service_that_keeps_failing_raises_with_the_step_to_take():
+    def _get(url, **kw):
+        raise _http.NetworkError("timed out")
+
+    with pytest.raises(_http.NetworkError, match="Fix:"):
+        aadt.combination_near(41.5, -88.5, _get=_get, _sleep=lambda s: None)
+
+    def _get5(url, **kw):
+        raise _http.HttpError(502, "Bad Gateway", "", url)
+
+    with pytest.raises(_http.HttpError, match="Fix:"):
+        aadt.combination_near(41.5, -88.5, _get=_get5, _sleep=lambda s: None)
+
+
+def test_a_client_error_is_final_and_not_retried():
+    calls = []
+
+    def _get(url, **kw):
+        calls.append(1)
+        raise _http.HttpError(404, "Not Found", "", url)
+
+    with pytest.raises(_http.HttpError, match="Fix:"):
+        aadt.combination_near(41.5, -88.5, _get=_get, _sleep=lambda s: None)
+    assert len(calls) == 1
+
+
+def test_an_arcgis_error_answer_raises_and_an_unreadable_answer_is_no_section():
+    err = json.dumps({"error": {"code": 400, "message": "Invalid or missing input parameters."}}).encode()
+    with pytest.raises(_http.HttpError, match="Fix:"):
+        aadt.combination_near(41.5, -88.5, _get=lambda url, **kw: err, _sleep=lambda s: None)
+    assert (
+        aadt.combination_near(41.5, -88.5, _get=lambda url, **kw: b"<html>no road</html>", _sleep=lambda s: None)
+        is None
+    )
+
+
+def test_for_points_raises_when_the_service_is_down_for_every_point():
+    def _get(url, **kw):
+        raise _http.NetworkError("down")
+
+    with pytest.raises(_http.NetworkError, match="Fix:"):
+        aadt.for_points([("a", 41.5, -88.5), ("b", 41.6, -88.4)], _get=_get, _sleep=lambda s: None)
 
 
 def test_for_points_returns_one_entry_per_key_and_none_when_nothing_is_near():
@@ -52,5 +111,5 @@ def test_for_points_returns_one_entry_per_key_and_none_when_nothing_is_near():
         calls.append(url)
         return _answer([])
 
-    out = aadt.for_points([("a", 40.0, -88.8), ("b", 39.0, -86.0)], _get=_get)
+    out = aadt.for_points([("a", 40.0, -88.8), ("b", 39.0, -86.0)], _get=_get, _sleep=lambda s: None)
     assert out == {"a": None, "b": None} and calls

@@ -12,7 +12,9 @@ its name key, search text and 1,024-dimension embedding), the same family and pr
 * `postgres_hybrid_sql`: the same query on the stock extensions: PostGIS, pgvector and `pg_trgm` (no BM25).
 * `pgvector_sql`: pgvector alone, with an HNSW index, on a Lakebase branch.
 * `approx_nearest_sql`: SQL only, `APPROX NEAREST ... BY SIMILARITY` with the targets narrowed to the block's family and
-  provider, cut to the radius after.
+  provider, cut to the radius after (without a vector index this is an exact scan).
+* `approx_nearest_indexed_sql`: the same join over the whole table, in the one shape that reads the Delta vector index
+  (`enable_vector_index_sql`, `vector_index_state`, `index_use`): overfetch, then the block's filters after.
 * `ai_search_query`: AI Search through the SDK (a hybrid query with an H3 filter, optionally reranked).
 * `judge_sql`: the language-model judge for the pairs either side of the threshold, at temperature 0, with its verdicts
   kept by pair (`judge_todo_sql`, `judge_cached_sql`).
@@ -477,11 +479,14 @@ def approx_nearest_sql(units, k=K, overfetch=2000, radius_m=RADIUS_M, table="poi
     """
     if not units:
         raise ValueError("units is empty. Fix: pass the (family, provider) pairs of poi_serve (`approx_units_sql`).")
-    calls = [f"""  SELECT q.poi_id AS query_id, d.poi_id AS cand_id, vector_cosine_similarity(q.emb, d.emb) AS score,
+    calls = [
+        f"""  SELECT q.poi_id AS query_id, d.poi_id AS cand_id, vector_cosine_similarity(q.emb, d.emb) AS score,
          st_distancesphere(st_point(q.lon, q.lat, 4326), st_point(d.lon, d.lat, 4326)) AS d_m
   FROM (SELECT * FROM {queries} WHERE category_family = {_lit(f)} AND provider <> {_lit(p)}) q
   INNER JOIN (SELECT * FROM {table} WHERE category_family = {_lit(f)} AND provider = {_lit(p)}) d
-       APPROX NEAREST {int(overfetch)} BY SIMILARITY vector_cosine_similarity(q.emb, d.emb)""" for f, p in units]
+       APPROX NEAREST {int(overfetch)} BY SIMILARITY vector_cosine_similarity(q.emb, d.emb)"""
+        for f, p in units
+    ]
     union = "\n  UNION ALL\n".join(calls)
     return f"""SELECT query_id, cand_id, rank, score
 FROM (SELECT query_id, cand_id, score, row_number() OVER (PARTITION BY query_id ORDER BY score DESC, cand_id) AS rank
@@ -523,19 +528,205 @@ FROM (SELECT query_id, cand_id, score, row_number() OVER (PARTITION BY query_id 
 WHERE rank <= {k}"""
 
 
-def ann_overlap_sql(n=100, table="poi_serve", queries="poi_query"):
-    """The error of the approximate search alone: the share of each query's exact `n` nearest (cosine, over all of
-    `table`, the query record itself included) that `APPROX NEAREST n` returns. No filter is applied to either, so
-    nothing is lost to a post-filter. Returns `n_queries` and `overlap`."""
-    return f"""WITH a AS (SELECT q.poi_id AS qid, d.poi_id AS cid FROM {queries} q INNER JOIN {table} d
-                APPROX NEAREST {int(n)} BY SIMILARITY vector_cosine_similarity(q.emb, d.emb)),
-e AS (SELECT qid, cid FROM (SELECT q.poi_id AS qid, d.poi_id AS cid,
-                                   row_number() OVER (PARTITION BY q.poi_id
-                                                      ORDER BY vector_cosine_similarity(q.emb, d.emb) DESC,
-                                                               d.poi_id) AS rn
-                            FROM {queries} q CROSS JOIN {table} d) WHERE rn <= {int(n)})
-SELECT count(DISTINCT e.qid) AS n_queries, sum(CASE WHEN a.cid IS NOT NULL THEN 1 ELSE 0 END) / count(*) AS overlap
-FROM e LEFT JOIN a ON a.qid = e.qid AND a.cid = e.cid"""
+def ann_nearest_sql(n=100, table="poi_serve", queries="poi_query"):
+    """What `APPROX NEAREST n` returns, with nothing filtered: the `n` nearest of all of `table` to each query record
+    (the record itself included), as `qid`, `cid` and `s`, the cosine similarity. A bare join, so a vector index on
+    `table` is read when there is one."""
+    return f"""SELECT q.poi_id AS qid, d.poi_id AS cid, vector_cosine_similarity(q.emb, d.emb) AS s
+FROM {queries} q INNER JOIN {table} d
+     APPROX NEAREST {int(n)} BY SIMILARITY vector_cosine_similarity(q.emb, d.emb)"""
+
+
+def exact_nearest_sql(n=100, table="poi_serve", queries="poi_query"):
+    """The exact `n` nearest of all of `table` to each query record by cosine (ties by id), as `qid`, `cid` and `s`."""
+    return f"""SELECT qid, cid, s FROM (
+  SELECT q.poi_id AS qid, d.poi_id AS cid, vector_cosine_similarity(q.emb, d.emb) AS s,
+         row_number() OVER (PARTITION BY q.poi_id ORDER BY vector_cosine_similarity(q.emb, d.emb) DESC, d.poi_id) AS rn
+  FROM {queries} q CROSS JOIN {table} d) WHERE rn <= {int(n)}"""
+
+
+def ann_overlap(approx, exact, n=100, tol=1e-6):
+    """How far an approximate top `n` is from the exact one (frames of `qid`, `cid`, `s`, one query's rows each):
+    `overlap_ids` is the share of the exact `n` ids that the approximate rows include, `overlap_ties` the share of the
+    `n` that score at least as high as the exact `n`-th (records with one embedding share a score, so their order at
+    the cut is arbitrary and the ids differ without the search being wrong). Without a vector index the search is an
+    exact scan, so `overlap_ties` is 1 and `overlap_ids` is below it by the ties alone; with the index the gap between
+    the two shares is the index's error."""
+    cut = exact.groupby("qid")["s"].min().rename("s_n")
+    by_id = exact.merge(approx[["qid", "cid"]], on=["qid", "cid"]).groupby("qid").size()
+    kept = approx.join(cut, on="qid")
+    by_tie = kept[kept["s"] >= kept["s_n"] - tol].groupby("qid").size().clip(upper=n)
+    nq = len(cut)
+    return {
+        "n_queries": nq,
+        "overlap_ids": float(by_id.reindex(cut.index, fill_value=0).sum()) / (nq * n),
+        "overlap_ties": float(by_tie.reindex(cut.index, fill_value=0).sum()) / (nq * n),
+    }
+
+
+def duplicate_embeddings_sql(table="poi_serve"):
+    """The records that share an embedding with another record: `n_records` of them in `n_groups` groups."""
+    return (
+        f"SELECT coalesce(sum(n), 0) AS n_records, count(*) AS n_groups "
+        f"FROM (SELECT count(*) AS n FROM {table} GROUP BY emb HAVING count(*) > 1)"
+    )
+
+
+# ---- the Delta vector index --------------------------------------------------------------------------------------
+# `ALTER TABLE ... ENABLE VECTOR OPTIMIZATION` (a preview: SQL Vector Index Optimization) makes Predictive
+# Optimization build and keep a vector index on a column; `APPROX NEAREST` uses it when the indexed table is the right
+# side of the join and nothing filters that query block. No endpoint is made.
+
+INDEX_JOIN_LIMIT = (
+    1_000_000_000  # a LIMIT no query reaches: it closes the join's query block so the filters stay outside
+)
+
+
+def enable_vector_index_sql(table="poi_serve", column="emb", metric="vector_cosine_similarity"):
+    """The statement that makes Predictive Optimization build a vector index on `table.column` (a second call is a no-op).
+    `metric` is the function a query must also name, or the index is not used."""
+    return f"ALTER TABLE {table} ALTER COLUMN {column} ENABLE VECTOR OPTIMIZATION USING {metric}"
+
+
+def approx_nearest_indexed_sql(k=K, overfetch=2000, radius_m=RADIUS_M, table="poi_serve", queries="poi_query"):
+    """`APPROX NEAREST` the way the vector index is used: one join of every query record with the whole indexed
+    `table` (no filter on the right, so the index can be read), the `overfetch` nearest of the table for each record,
+    then the block's filters (another provider, the same family, the radius) outside the join and the best `k` of what is
+    left. A `LIMIT` closes the join's query block: without it the filters are pushed into the join and the plan falls
+    back to a scan of the table. The nearest of a whole table are mostly of other families and far away, so a query
+    may get fewer than `k` candidates and recall falls with the overfetch; `queries` is a view with the `poi_serve`
+    columns."""
+    return f"""SELECT query_id, cand_id, rank, score
+FROM (SELECT query_id, cand_id, score, row_number() OVER (PARTITION BY query_id ORDER BY score DESC, cand_id) AS rank
+      FROM (SELECT * FROM (
+              SELECT q.poi_id AS query_id, d.poi_id AS cand_id, vector_cosine_similarity(q.emb, d.emb) AS score,
+                     q.provider AS q_provider, d.provider AS c_provider,
+                     q.category_family AS q_family, d.category_family AS c_family,
+                     st_distancesphere(st_point(q.lon, q.lat, 4326), st_point(d.lon, d.lat, 4326)) AS d_m
+              FROM {queries} q INNER JOIN {table} d
+                   APPROX NEAREST {int(overfetch)} BY SIMILARITY vector_cosine_similarity(q.emb, d.emb)
+              LIMIT {INDEX_JOIN_LIMIT})
+            WHERE q_provider <> c_provider AND q_family = c_family AND d_m <= {radius_m}))
+WHERE rank <= {k}"""
+
+
+def vector_index_name(rows, column="emb"):
+    """`(name, qualified name)` of the vector index on `column` from the rows of `DESCRIBE EXTENDED <table>` (its
+    `# Indexes` section), or None. `DESCRIBE INDEX` needs the qualified, quoted name: the generated one has hyphens."""
+    in_section = False
+    for r in rows or []:
+        first = str(r[0] or "")
+        if first.startswith("# "):
+            in_section = first.strip() == "# Indexes"
+            continue
+        if in_section and first and str(r[2] or "").startswith("VECTOR") and f"[{column}]" in str(r[2]):
+            return first, str(r[1])
+    return None
+
+
+def _absent():
+    return {"state": "absent", "staleness_pct": None, "size": None, "version": None, "built_once": False, "name": None}
+
+
+def index_state(rows):
+    """The state of a vector index from the rows `(property, value)` of `DESCRIBE INDEX`: `absent` (no rows),
+    `built` (staleness 0) or `stale` (the table has changed since, or the first build has not finished: staleness
+    100 and version -1; `built_once` tells the two apart). The rows carry no build time (`Last Refreshed` is the time of
+    the table version indexed, not of the build): `index_build_seconds` times it."""
+    if not rows:
+        return _absent()
+    props = {str(r[0]): str(r[1]) for r in rows}
+    staleness = float(props.get("Staleness Percentage", "100"))
+    version = int(props.get("Latest table version indexed", "-1"))
+    return {
+        "state": "built" if staleness == 0 else "stale",
+        "staleness_pct": staleness,
+        "size": props.get("Size"),
+        "version": version,
+        "built_once": version >= 0,
+        "name": props.get("Name"),
+    }
+
+
+def vector_index_state(sql, table="poi_serve", column="emb"):
+    """The state of the vector index on `table.column` (see `index_state`); `sql(text)` returns the rows of a statement."""
+    found = vector_index_name(sql(f"DESCRIBE EXTENDED {table}"), column)
+    if found is None:
+        return _absent()
+    try:
+        state = index_state(sql(f"DESCRIBE INDEX {found[1]}"))
+    except Exception:  # the index is not visible yet
+        return _absent()
+    state["name"] = state["name"] or found[0]
+    return state
+
+
+def ensure_vector_index(sql, table="poi_serve", column="emb"):
+    """The state of the vector index on `table.column`, enabling it first when the table has none: the state, with
+    `enabled_now`. Enabling twice is harmless, but this asks first, so a re-run changes nothing."""
+    state = vector_index_state(sql, table, column)
+    if state["state"] != "absent":
+        return {**state, "enabled_now": False}
+    sql(enable_vector_index_sql(table, column))
+    return {**vector_index_state(sql, table, column), "enabled_now": True}
+
+
+def wait_for_vector_index(sql, table="poi_serve", max_wait_s=180, poll_s=15, column="emb", sleep=time.sleep):
+    """The state of the index once it is built, or after `max_wait_s` seconds of polling every `poll_s`: it returns
+    what it saw last, so a caller says when the index was not ready. An absent index is not waited for."""
+    state, waited = vector_index_state(sql, table, column), 0
+    while state["state"] == "stale" and waited < max_wait_s:
+        sleep(poll_s)
+        waited += poll_s
+        state = vector_index_state(sql, table, column)
+    return state
+
+
+def index_summary(state):
+    """One line for a printed log: the state, the staleness and the size of the index."""
+    if state["state"] == "absent":
+        return "none on the table"
+    if state["state"] == "built":
+        return f"built, {state['staleness_pct']:g}% stale, {state['size']}"
+    return f"{'refreshing' if state['built_once'] else 'not built yet'}, {state['staleness_pct']:g}% stale, {state['size']}"
+
+
+def index_build_seconds(
+    sql, table="poi_serve", started=None, max_wait_s=3600, poll_s=15, column="emb", clock=time.time, sleep=time.sleep
+):
+    """Seconds from `started` (a `clock()` reading, the moment the index was enabled) to the first poll that finds it
+    built, to within `poll_s`; None when it is not built within `max_wait_s` or the polls fail. It blocks, so a
+    notebook runs it in a thread while the later sections run."""
+    started = clock() if started is None else started
+    try:
+        while clock() - started < max_wait_s:
+            if vector_index_state(sql, table, column)["state"] == "built":
+                return clock() - started
+            sleep(poll_s)
+    except Exception:
+        return None
+    return None
+
+
+def plan_uses_vector_index(plan_text):
+    """True when a plan (`EXPLAIN FORMATTED` text) scans the internal table of a vector index."""
+    return "__databricks_internal_index_table" in str(plan_text)
+
+
+def index_use(state, plan_uses):
+    """`(used, note)`: whether a run read the vector index, and how to say so. The plan decides, not the table: a
+    built index that the join does not read is not an indexed run, and an index that is still building is not read."""
+    if plan_uses:
+        return (
+            (True, "indexed") if state["state"] == "built" else (True, f"indexed, stale ({state['staleness_pct']:g}%)")
+        )
+    if state["state"] == "absent":
+        why = "none on the table"
+    elif not state["built_once"]:
+        why = f"still building (staleness {state['staleness_pct']:g}%)"
+    else:
+        why = "the plan does not read it"
+    return False, f"no index: {why}, so an exact scan"
 
 
 # ---- the judge ---------------------------------------------------------------------------------------------------

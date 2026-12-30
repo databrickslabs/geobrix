@@ -256,16 +256,291 @@ def test_exact_cosine_is_the_same_block_ranked_by_cosine_with_no_index():
     assert "d_m <= 3000" in sql and "rank <= 10" in sql
 
 
-def test_ann_overlap_compares_the_global_approximate_and_the_exact_nearest():
-    sql = engines.ann_overlap_sql(100)
-    assert "APPROX NEAREST 100 BY SIMILARITY" in sql and "CROSS JOIN" in sql and "rn <= 100" in sql
-    assert "overlap" in sql
+def test_the_approximate_and_the_exact_nearest_are_bare_joins_of_all_the_table():
+    ann, exact = engines.ann_nearest_sql(100, "t", "q"), engines.exact_nearest_sql(100, "t", "q")
+    assert (
+        "FROM q q INNER JOIN t d" in ann
+        and "APPROX NEAREST 100 BY SIMILARITY vector_cosine_similarity(q.emb, d.emb)" in ann
+    )
+    assert "WHERE" not in ann and "LIMIT" not in ann  # nothing filters it: a vector index on t can be read
+    assert "CROSS JOIN t d" in exact and "rn <= 100" in exact and "APPROX" not in exact
+
+
+def scored(rows):
+    return pd.DataFrame(rows, columns=["qid", "cid", "s"])
+
+
+def test_an_approximate_top_that_returns_every_exact_id_overlaps_fully():
+    exact = scored([(1, 10, 0.9), (1, 11, 0.8), (1, 12, 0.7)])
+    r = engines.ann_overlap(scored([(1, 12, 0.7), (1, 10, 0.9), (1, 11, 0.8)]), exact, n=3)
+    assert r == {"n_queries": 1, "overlap_ids": 1.0, "overlap_ties": 1.0}
+
+
+def test_a_result_that_ties_the_exact_nth_counts_by_score_and_not_by_id():
+    exact = scored(
+        [(1, 10, 0.9), (1, 11, 0.8), (1, 12, 0.8)]
+    )  # 11 and 12 share a score: either can take the third place
+    r = engines.ann_overlap(scored([(1, 10, 0.9), (1, 11, 0.8), (1, 13, 0.8)]), exact, n=3)
+    assert r["overlap_ids"] == pytest.approx(2 / 3) and r["overlap_ties"] == 1.0
+
+
+def test_a_result_below_the_exact_nth_is_a_miss_by_score_too():
+    exact = scored([(1, 10, 0.9), (1, 11, 0.8)])
+    r = engines.ann_overlap(scored([(1, 10, 0.9), (1, 99, 0.5)]), exact, n=2)
+    assert r["overlap_ids"] == 0.5 and r["overlap_ties"] == 0.5
+
+
+def test_the_overlap_averages_over_the_queries_and_counts_one_the_approximate_search_missed_as_zero():
+    exact = scored([(1, 10, 0.9), (1, 11, 0.8), (2, 20, 0.9), (2, 21, 0.8)])
+    approx = scored([(1, 10, 0.9), (1, 11, 0.8)])  # nothing for query 2
+    r = engines.ann_overlap(approx, exact, n=2)
+    assert r["n_queries"] == 2 and r["overlap_ids"] == 0.5 and r["overlap_ties"] == 0.5
 
 
 def test_the_unrestricted_join_cuts_to_the_block_after_the_nearest_are_taken():
     sql = engines.approx_nearest_global_sql(k=10, overfetch=100, radius_m=3000)
     assert "APPROX NEAREST 100 BY SIMILARITY vector_cosine_similarity(q.emb, d.emb)" in sql
     assert "q_provider <> c_provider AND q_family = c_family AND d_m <= 3000" in sql and "rank <= 10" in sql
+
+
+# ---- the Delta vector index ---------------------------------------------------------------------------------------
+
+DESCRIBE_EXTENDED = [
+    ("poi_id", "bigint", ""),
+    ("emb", "array<float>", ""),
+    ("", "", ""),
+    ("# Detailed Table Information", "", ""),
+    ("Table", "poi_serve", ""),
+    ("", "", ""),
+    ("# Indexes", "", ""),
+    (
+        "table_c7cf16bc-1254_vector_index_cosine_similarity_emb",
+        "geospatial_catalog.chicago_transport.`table_c7cf16bc-1254_vector_index_cosine_similarity_emb`",
+        "VECTOR; scoring metric: cosine_similarity; columns: [emb]",
+    ),
+]
+
+
+def describe_index(staleness="0", version="0", size="140.9 MiB"):
+    return [
+        ("Created At", "2026-12-30 18:06:42 UTC"),
+        ("Name", "table_c7cf16bc-1254_vector_index_cosine_similarity_emb"),
+        ("Latest table version indexed", version),
+        ("Columns", "emb"),
+        ("Size", size),
+        ("Last Refreshed", "2026-12-30 18:06:36 UTC"),
+        ("Staleness Percentage", staleness),
+        ("Scoring Metric", "cosine_similarity"),
+    ]
+
+
+def test_the_statement_that_enables_the_vector_index_names_the_column_and_the_function_the_query_uses():
+    assert engines.enable_vector_index_sql("poi_serve") == (
+        "ALTER TABLE poi_serve ALTER COLUMN emb ENABLE VECTOR OPTIMIZATION USING vector_cosine_similarity"
+    )
+    assert "ALTER COLUMN vec ENABLE" in engines.enable_vector_index_sql("t", column="vec")
+
+
+def test_the_indexed_join_has_the_bare_indexed_table_on_its_right_and_cuts_to_the_block_after_a_limit():
+    sql = engines.approx_nearest_indexed_sql(k=10, overfetch=2000, radius_m=3000)
+    join = sql.index("INNER JOIN poi_serve d")
+    assert sql[join:].startswith("INNER JOIN poi_serve d\n")  # the table itself, no subquery and no filter on the right
+    assert "APPROX NEAREST 2000 BY SIMILARITY vector_cosine_similarity(q.emb, d.emb)" in sql
+    barrier = sql.index("LIMIT 1000000000")
+    assert sql.index("APPROX NEAREST") < barrier  # the limit closes the join's query block ...
+    cut = sql.index("q_provider <> c_provider AND q_family = c_family AND d_m <= 3000")
+    assert barrier < cut  # ... so the family, provider and radius filters are applied after it, outside the join
+    assert "WHERE" not in sql[:barrier]  # nothing filters the join's own block
+    assert "rank <= 10" in sql and "ORDER BY score DESC, cand_id" in sql
+
+
+def test_the_indexed_join_uses_the_function_of_the_index_and_the_given_tables():
+    sql = engines.approx_nearest_indexed_sql(table="serve_t", queries="qv")
+    assert "FROM qv q INNER JOIN serve_t d" in sql and sql.count("vector_cosine_similarity") == 2
+
+
+def test_the_index_name_is_read_from_the_indexes_of_the_table():
+    name, ident = engines.vector_index_name(DESCRIBE_EXTENDED, "emb")
+    assert name == "table_c7cf16bc-1254_vector_index_cosine_similarity_emb"
+    assert ident == "geospatial_catalog.chicago_transport.`table_c7cf16bc-1254_vector_index_cosine_similarity_emb`"
+
+
+def test_a_table_with_no_index_or_an_index_on_another_column_has_no_index_name():
+    assert engines.vector_index_name(DESCRIBE_EXTENDED[:6], "emb") is None
+    assert engines.vector_index_name(DESCRIBE_EXTENDED, "other") is None
+    assert engines.vector_index_name([], "emb") is None
+
+
+def test_an_index_with_no_staleness_is_built_and_reports_its_size():
+    s = engines.index_state(describe_index())
+    assert s["state"] == "built" and s["staleness_pct"] == 0.0 and s["size"] == "140.9 MiB" and s["built_once"] is True
+
+
+def test_an_index_with_staleness_is_stale_and_one_never_built_says_so():
+    s = engines.index_state(describe_index(staleness="4.249"))
+    assert s["state"] == "stale" and s["staleness_pct"] == pytest.approx(4.249) and s["built_once"] is True
+    fresh = engines.index_state(describe_index(staleness="100", version="-1", size="0.0 B"))
+    assert fresh["state"] == "stale" and fresh["built_once"] is False and fresh["staleness_pct"] == 100.0
+
+
+def test_no_rows_is_an_absent_index():
+    assert engines.index_state(None)["state"] == "absent"
+    assert engines.index_state([])["state"] == "absent"
+
+
+def test_the_plan_names_the_index_table_when_the_join_reads_it():
+    assert engines.plan_uses_vector_index(
+        "PhotonScan __databricks_internal_index_table_abc_vector_index_cosine_similarity_emb_1"
+    )
+    assert not engines.plan_uses_vector_index(
+        "PhotonFusedNearestByPartial\nPhotonScan geospatial_catalog.chicago_transport.poi_serve"
+    )
+
+
+def test_a_run_is_called_indexed_only_when_the_plan_reads_the_index():
+    built, stale = engines.index_state(describe_index()), engines.index_state(describe_index(staleness="4.2"))
+    building = engines.index_state(describe_index(staleness="100", version="-1", size="0.0 B"))
+    assert engines.index_use(built, True)[0] is True and engines.index_use(built, True)[1] == "indexed"
+    assert engines.index_use(stale, True)[0] is True and "stale" in engines.index_use(stale, True)[1]
+    used, why = engines.index_use(building, False)
+    assert used is False and why.startswith("no index") and "still building" in why
+    assert engines.index_use(engines.index_state(None), False) == (
+        False,
+        "no index: none on the table, so an exact scan",
+    )
+    used, why = engines.index_use(built, False)
+    assert used is False and "plan does not read it" in why  # built, but the join did not use it: still not indexed
+
+
+class FakeSql:
+    """`sql(text) -> rows` over a table that may or may not have the index; records every statement."""
+
+    def __init__(self, indexed=False, state=None):
+        self.indexed, self.state, self.log = indexed, state or describe_index(), []
+
+    def __call__(self, text):
+        self.log.append(text)
+        if text.startswith("DESCRIBE EXTENDED"):
+            return DESCRIBE_EXTENDED if self.indexed else DESCRIBE_EXTENDED[:6]
+        if text.startswith("ALTER TABLE"):
+            self.indexed = True
+            return []
+        if text.startswith("DESCRIBE INDEX"):
+            if not self.indexed:
+                raise RuntimeError("INDEX_NOT_FOUND_IN_SCHEMA")
+            return self.state
+        raise AssertionError(text)
+
+
+def test_enabling_the_index_is_done_once_and_a_second_call_only_reads_its_state():
+    sql = FakeSql(indexed=False, state=describe_index(staleness="100", version="-1", size="0.0 B"))
+    first = engines.ensure_vector_index(sql, "poi_serve")
+    assert first["enabled_now"] is True and first["state"] == "stale"
+    assert sum(t.startswith("ALTER TABLE") for t in sql.log) == 1
+    second = engines.ensure_vector_index(sql, "poi_serve")
+    assert second["enabled_now"] is False and sum(t.startswith("ALTER TABLE") for t in sql.log) == 1
+
+
+def test_the_state_of_a_table_without_the_index_is_absent_and_asks_nothing_of_the_index():
+    sql = FakeSql(indexed=False)
+    s = engines.vector_index_state(sql, "poi_serve")
+    assert s["state"] == "absent" and not any(t.startswith("DESCRIBE INDEX") for t in sql.log)
+
+
+def test_a_describe_index_that_fails_reads_as_absent():
+    sql = FakeSql(indexed=True)
+
+    def sql_fail(t):
+        if t.startswith("DESCRIBE INDEX"):
+            raise RuntimeError("INDEX_NOT_FOUND_IN_SCHEMA")
+        return sql(t)
+
+    assert engines.vector_index_state(sql_fail, "poi_serve")["state"] == "absent"
+
+
+def never_built(text):
+    return (
+        DESCRIBE_EXTENDED
+        if text.startswith("DESCRIBE EXTENDED")
+        else describe_index(staleness="100", version="-1", size="0.0 B")
+    )
+
+
+def test_the_wait_for_the_index_is_bounded_and_stops_when_it_is_built():
+    states = iter(
+        [
+            describe_index(staleness="100", version="-1", size="0.0 B"),
+            describe_index(staleness="100", version="-1", size="0.0 B"),
+            describe_index(),
+        ]
+    )
+
+    def sql(text):
+        return DESCRIBE_EXTENDED if text.startswith("DESCRIBE EXTENDED") else next(states)
+
+    clock = {"t": 0.0}
+    waited = engines.wait_for_vector_index(
+        sql, "poi_serve", max_wait_s=60, poll_s=10, sleep=lambda s: clock.__setitem__("t", clock["t"] + s)
+    )
+    assert waited["state"] == "built" and clock["t"] == 20.0
+    never = never_built
+    clock["t"] = 0.0
+    out = engines.wait_for_vector_index(
+        never, "poi_serve", max_wait_s=30, poll_s=10, sleep=lambda s: clock.__setitem__("t", clock["t"] + s)
+    )
+    assert out["state"] == "stale" and clock["t"] == 30.0  # gives up at the bound and returns what it saw
+
+
+def test_the_index_summary_reads_as_one_log_line():
+    assert engines.index_summary(engines.index_state(describe_index())) == "built, 0% stale, 140.9 MiB"
+    assert (
+        engines.index_summary(engines.index_state(describe_index(staleness="100", version="-1", size="0.0 B")))
+        == "not built yet, 100% stale, 0.0 B"
+    )
+    assert (
+        engines.index_summary(engines.index_state(describe_index(staleness="4.249")))
+        == "refreshing, 4.249% stale, 140.9 MiB"
+    )
+    assert engines.index_summary(engines.index_state(None)) == "none on the table"
+
+
+def test_the_build_is_timed_from_when_the_index_was_enabled_to_the_first_poll_that_finds_it_built():
+    states = iter([describe_index(staleness="100", version="-1", size="0.0 B")] * 3 + [describe_index()])
+    clock = {"t": 1000.0}
+
+    def sql(text):
+        return DESCRIBE_EXTENDED if text.startswith("DESCRIBE EXTENDED") else next(states)
+
+    def sleep(s):
+        clock["t"] += s
+
+    took = engines.index_build_seconds(
+        sql, "poi_serve", started=1000.0, poll_s=15, clock=lambda: clock["t"], sleep=sleep
+    )
+    assert took == 45.0  # three polls found it stale, the fourth, 45 s after the start, built
+
+
+def test_a_build_that_is_not_done_in_time_or_whose_polls_fail_has_no_time():
+    clock = {"t": 0.0}
+    stale = never_built
+
+    def sleep(s):
+        clock["t"] += s
+
+    assert (
+        engines.index_build_seconds(stale, started=0.0, max_wait_s=60, poll_s=20, clock=lambda: clock["t"], sleep=sleep)
+        is None
+    )
+
+    def broken(text):
+        raise RuntimeError("warehouse gone")
+
+    assert engines.index_build_seconds(broken, started=0.0, clock=lambda: 0.0, sleep=lambda s: None) is None
+
+
+def test_the_duplicate_embeddings_are_counted_by_group():
+    sql = engines.duplicate_embeddings_sql("poi_serve")
+    assert "GROUP BY emb" in sql and "HAVING count(*) > 1" in sql
 
 
 # ---- AI Search ----------------------------------------------------------------------------------------------------

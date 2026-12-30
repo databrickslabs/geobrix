@@ -372,6 +372,19 @@ def crs_to_canonical(crs: Optional[CRS]) -> Optional[str]:
     return crs.to_wkt()
 
 
+def crs_to_wkt2(src) -> str:
+    """WKT2 (2019) of ``src``: the form GeoZarr's ``proj:wkt2`` takes. ``src`` is anything ``resolve_crs`` reads,
+    or a rasterio CRS. The authority is kept (``to_pyproj_crs`` matches it at full confidence).
+    """
+    try:
+        crs = src if isinstance(src, CRS) else resolve_crs(src)
+    except Exception as e:  # noqa: BLE001 - whatever the resolver raises is one refusal
+        raise ValueError(
+            f"crs_to_wkt2: cannot read the CRS {src!r} ({e}). {CRS_FIX}"
+        ) from None
+    return to_pyproj_crs(crs).to_wkt(version="WKT2_2019")
+
+
 def to_pyproj_crs(crs) -> "pyproj.CRS":  # noqa: F821
     """Bridge rasterio CRS / authority string / WKT / int to a **pyproj** CRS.
 

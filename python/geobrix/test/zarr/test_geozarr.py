@@ -1,0 +1,132 @@
+"""GeoZarr 1.0 proj: and spatial: attributes (pure): the pin, the transform, merges, the schemas."""
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from databricks.labs.gbx.zarr import _geozarr as G
+
+FIX = Path(__file__).parent / "fixtures" / "geozarr"
+LAT = 90.0 - 0.25 * np.arange(721)
+LON = 0.25 * np.arange(1440)
+
+
+def test_the_convention_pin():
+    assert G.CONVENTION_TAG == "v0.1"
+    p = G.convention("proj")
+    assert p["uuid"] == "f17cb550-5864-4468-aeb7-f3180cfb622f" and p["name"] == "proj"
+    assert (
+        p["schema_url"]
+        == "https://raw.githubusercontent.com/zarr-conventions/proj/refs/tags/v0.1/schema.json"
+    )
+    assert (
+        p["spec_url"] == "https://github.com/zarr-conventions/proj/blob/v0.1/README.md"
+    )
+    assert G.convention("spatial")["name"] == "spatial"
+    assert G.convention("multiscales")["name"] == "multiscales"
+    assert (
+        G.convention("multiscales")["description"]
+        == "Multiscale layout of zarr datasets"
+    )
+    assert G.convention("multiscales")["uuid"] == "d35379db-88df-4056-af3a-620245f8e347"
+
+
+def test_era5_global_grid_is_the_spec_example():
+    a = G.array_attributes(LAT, LON, ("latitude", "longitude"), "EPSG:4326")
+    assert a["proj:code"] == "EPSG:4326" and a["proj:wkt2"].startswith("GEOGCRS[")
+    assert a["spatial:dimensions"] == ["latitude", "longitude"]
+    assert a["spatial:transform_type"] == "affine"
+    assert a["spatial:transform"] == pytest.approx(
+        [0.25, 0.0, -0.125, 0.0, -0.25, 90.125]
+    )
+    assert a["spatial:shape"] == [721, 1440]
+    assert a["spatial:bbox"] == pytest.approx(
+        [-0.125, -90.125, 359.875, 90.125]
+    )  # 0..360 keeps its numbers
+    assert a["spatial:registration"] == "pixel"
+    assert [c["uuid"] for c in a["zarr_conventions"]] == [
+        G.UUIDS["proj"],
+        G.UUIDS["spatial"],
+    ]
+
+
+def test_ascending_latitude_gives_a_positive_e():
+    t = G.spatial_transform(np.arange(-89.5, 90.0, 1.0), np.arange(-179.5, 180.0, 1.0))
+    assert t == pytest.approx([1.0, 0.0, -180.0, 0.0, 1.0, -90.0])
+
+
+def test_projected_grid():
+    y = 2_000_000.0 - 1000.0 * np.arange(5) - 500.0
+    x = 100_000.0 + 1000.0 * np.arange(4) + 500.0
+    a = G.array_attributes(y, x, ("y", "x"), "EPSG:5070")
+    assert a["proj:code"] == "EPSG:5070" and a["proj:wkt2"].startswith("PROJCRS[")
+    assert a["spatial:transform"] == pytest.approx(
+        [1000.0, 0.0, 100_000.0, 0.0, -1000.0, 2_000_000.0]
+    )
+    assert a["spatial:bbox"] == pytest.approx(
+        [100_000.0, 1_995_000.0, 104_000.0, 2_000_000.0]
+    )
+
+
+def test_authority_less_crs_writes_wkt2_without_a_code():
+    hrrr = "+proj=lcc +lat_1=38.5 +lat_2=38.5 +lat_0=38.5 +lon_0=-97.5 +a=6371229 +b=6371229 +units=m +no_defs"
+    a = G.array_attributes(
+        np.arange(3.0)[::-1] * 3000, np.arange(3.0) * 3000, ("y", "x"), hrrr
+    )
+    assert "proj:code" not in a and "proj:wkt2" in a
+
+
+def test_unknown_crs_writes_spatial_only():
+    a = G.array_attributes(LAT, LON, ("latitude", "longitude"), None)
+    assert not [k for k in a if k.startswith("proj:")]
+    assert [c["name"] for c in a["zarr_conventions"]] == ["spatial"]
+
+
+@pytest.mark.parametrize(
+    "y, x",
+    [
+        (np.array([0.0, 1.0, 2.5, 3.0]), np.arange(4.0)),  # irregular
+        (np.array([5.0]), np.arange(4.0)),  # one cell has no size
+    ],
+)
+def test_irregular_or_single_cell_grids_get_none(y, x):
+    assert G.array_attributes(y, x, ("y", "x"), "EPSG:4326") is None
+
+
+def test_merge_by_uuid_keeps_others_and_replaces_ours():
+    gdal_proj = {**G.convention("proj"), "schema_url": "https://example/v1/schema.json"}
+    ms = G.convention("multiscales")
+    attrs = {
+        "zarr_conventions": [ms, gdal_proj],
+        "proj:code": "EPSG:3857",
+        "proj:projjson": {"k": 1},
+        "units": "K",
+    }
+    geo = G.array_attributes(LAT, LON, ("latitude", "longitude"), "EPSG:4326")
+    out = G.merge_attributes(attrs, geo)
+    assert [c["uuid"] for c in out["zarr_conventions"]] == [
+        ms["uuid"],
+        G.UUIDS["proj"],
+        G.UUIDS["spatial"],
+    ]
+    assert out["zarr_conventions"][1]["schema_url"].endswith("/v0.1/schema.json")
+    assert out["proj:code"] == "EPSG:4326"  # GeoBrix computed it, so it replaces
+    assert (
+        out["proj:projjson"] == {"k": 1} and out["units"] == "K"
+    )  # not ours to compute: kept
+    assert attrs["proj:code"] == "EPSG:3857"  # the input is not changed
+
+
+@pytest.mark.parametrize("key", ["proj", "spatial"])
+def test_attributes_validate_against_the_vendored_schema(key):
+    jsonschema = pytest.importorskip(
+        "jsonschema"
+    )  # preinstalled on DBR and in the dev container
+    schema = json.loads((FIX / f"{key}.schema.json").read_text())
+    attrs = G.array_attributes(LAT, LON, ("latitude", "longitude"), "EPSG:4326")
+    # the v0.1 schemas validate a whole node document, and their convention entries are exact (additionalProperties: false)
+    jsonschema.validate(
+        {"zarr_format": 3, "node_type": "array", "attributes": attrs}, schema
+    )

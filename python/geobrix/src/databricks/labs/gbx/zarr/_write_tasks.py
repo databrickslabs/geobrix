@@ -39,7 +39,12 @@ import numpy as np
 import pyarrow as pa
 
 from databricks.labs.gbx.zarr._keys import shard_of
-from databricks.labs.gbx.zarr._meta import ArrayMeta, cf_encode, is_time_coord
+from databricks.labs.gbx.zarr._meta import (
+    ArrayMeta,
+    cf_encode,
+    is_duration_coord,
+    is_time_coord,
+)
 from databricks.labs.gbx.zarr._pack import (
     PackWriter,
     crc32c_hex,
@@ -175,7 +180,7 @@ def block_is_stored(attrs_text, meta: ArrayMeta) -> bool:
     if not isinstance(attrs, dict):
         return False
     keys = [k for k in _CF_ATTRS if k in meta.attrs]
-    if is_time_coord(meta):
+    if is_time_coord(meta) or is_duration_coord(meta):
         keys += [k for k in _TIME_ATTRS if k in meta.attrs]
     return any(k in attrs for k in keys)
 

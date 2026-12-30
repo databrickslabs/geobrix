@@ -488,7 +488,7 @@ def _label(value) -> str:
     """A coordinate value as tile metadata spells it (as the NetCDF reader does).
 
     A time is ISO 8601 UTC text with a ``Z`` (``2021-08-29T00:00:00Z``), so a cast to TIMESTAMP gives
-    the same instant in any session time zone.
+    the same instant in any session time zone. A duration is ISO 8601 text too (``PT6H``).
     """
     if isinstance(value, np.datetime64):
         from databricks.labs.gbx.ds._netcdf import utc_iso_text
@@ -499,6 +499,12 @@ def _label(value) -> str:
             ValueError
         ):  # NaT, or a year outside 1-9999: no instant to write, keep numpy's own text
             return str(value)
+    if isinstance(value, np.timedelta64):
+        if np.isnat(value):  # no duration to write, keep numpy's own text
+            return str(value)
+        from databricks.labs.gbx.tiles._time import duration_iso
+
+        return duration_iso(int(value.astype("timedelta64[us]").astype("int64")))
     if isinstance(value, np.generic):
         value = value.item()
     return str(float(value)) if isinstance(value, float) else str(value)

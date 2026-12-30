@@ -968,11 +968,14 @@ class _Plan:
 
 
 def _as_numbers(values):
-    """``(numbers, missing, exact)``: times as int64 nanoseconds and integers as int64
+    """``(numbers, missing, exact)``: times and durations as int64 nanoseconds and integers as int64
     (exact), anything else as float64."""
     a = np.asarray(values)
     if a.dtype.kind == "M":
         ns = a.astype("datetime64[ns]")
+        return ns.astype("int64"), np.isnat(ns), True
+    if a.dtype.kind == "m":
+        ns = a.astype("timedelta64[ns]")
         return ns.astype("int64"), np.isnat(ns), True
     if a.dtype.kind in "iub":
         return a.astype("int64"), np.zeros(a.shape, dtype=bool), True

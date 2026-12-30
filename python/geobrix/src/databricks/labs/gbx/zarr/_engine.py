@@ -548,11 +548,14 @@ def open_plain_array(
 
 
 def _tensorstore_importable() -> bool:
+    """Whether tensorstore is installed, without importing it: a planner that only decides the engine does not pay
+    its import (27 MB, measured locally); the task that opens the array imports it."""
+    import importlib.util
+
     try:
-        import tensorstore  # noqa: F401
-    except ImportError:
+        return importlib.util.find_spec("tensorstore") is not None
+    except (ImportError, ValueError):
         return False
-    return True
 
 
 def _missing(path: str, array: str) -> ZarrError:

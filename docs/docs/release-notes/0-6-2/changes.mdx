@@ -30,6 +30,11 @@ This page lists the behavior that differs from 0.6.1, grouped by area. [New in 0
   - The default `engine="auto"` meant zarr-python in 0.6.1. It now means tensorstore, which read a fresh Serverless task faster.
   - An array whose codecs or filters tensorstore does not decode is read with zarr-python, as before. Examples are a Zarr v2 filter, `lz4` or `lzma`, or a `numcodecs.*` codec in Zarr v3.
   - `engine="zarr"` keeps zarr-python for every array. `engine="tensorstore"` on an array it does not decode raises `ZarrUnsupported` with a `Fix:`.
+- **A [`zarr_gbx`](../../readers/zarr.mdx#the-zarr_gbx-datasource) read of a store with many small arrays runs in fewer tasks.**
+  - Up to 16 small arrays share a task and are read eight at a time. A store of large arrays keeps one task for each unit.
+  - A `blocks` task checks only its own arrays, their coordinates and the group for changes since the plan.
+  - Read tasks use the plan the driver made, and do not read the store's metadata again.
+  - On Serverless, counting the blocks of a 270-array store took 12 to 20 s. It took 108 s the 0.6.1 way, in the same session.
 
 ## CRS names {#crs-names}
 

@@ -9,18 +9,21 @@ The reader plans where ``gbx_zarr_read`` plans and decodes where it decodes (``_
 ``partitions()`` opens the store on its bare path and returns one ``InputPartition`` per
 work unit (chunk indices, no rows and no bytes); ``read(partition)`` decodes one unit into
 Arrow batches. What every task shares with the planner (the arrays, the selection, the
-labels) is not carried in the partitions, which would copy it once per unit. Spark pickles
-the reader before ``partitions()`` runs, so it cannot carry what ``partitions()`` computes:
-each Python worker derives it again from the options, once per read (``_task_state``, keyed
-by a nonce the reader makes and every partition carries, because Spark reuses Python
-workers and a later read of a changed store must not meet an earlier read's plan). Each
-partition also carries a fingerprint of the planner's state: a worker that derives something
+labels) is not carried in the partitions, which would copy it once per unit. It rides in the reader
+instead (since 0.6.2): Spark pickles the reader before ``partitions()`` runs, so the reader plans when it
+is pickled (``__getstate__``), carries that state, and ``partitions()`` cuts its units from the same plan.
+A task then reads from the planner's state and does not walk the store again: on Serverless, a fresh task
+of a 270-array store took 9.3 s and about 190 MB to derive the plan, against a stat of what the plan read.
+A state over ``_CARRY_MAX`` pickled bytes is not carried, and each Python worker derives it again from the
+options, once per read (``_task_state``, keyed by a nonce the reader makes and every partition carries,
+because Spark reuses Python workers and a later read of a changed store must not meet an earlier read's
+plan). Each partition also carries a fingerprint of the planner's state: a worker that derives something
 else, because the store changed since the plan, raises ``ZarrError`` rather than read cells
 the plan did not count. A plain store has no snapshot; it is read as it is, and a worker that
-serves a task from its cached plan first takes again what the plan's decisions depend on (since 0.6.2): a
-stat of each metadata document it looked at (found or not) and of each coordinate chunk file it read, and,
-for a plan of every variable, a listing of each group (``_register.ReadRecord``). A store rewritten after
-the worker's first task is derived again, or refused, and never read stale.
+serves a task from a carried or cached plan first takes again what the plan's decisions depend on (since
+0.6.2): a stat of each metadata document it looked at (found or not) and of each coordinate chunk file it
+read, and, for a plan of every variable, a listing of each group (``_register.ReadRecord``). A store
+rewritten after the plan is derived again, or refused, and never read stale.
 
 This module must not import ``databricks.labs.gbx.ds`` at module level: importing any ds
 module runs ``ds/__init__``, and a worker unpickling the reader imports this module first
@@ -440,6 +443,14 @@ def _derive_state(key: tuple, cap: int | None) -> _State:
     return _State(shared, _fingerprint(shared), record.root, record.identity())
 
 
+# The largest pickled state a reader carries to its tasks (``ZarrGbxReader.__getstate__``). A 270-array v2
+# store's blocks plan pickles to about 300 KB; a larger one is derived by each worker instead.
+_CARRY_MAX = 8 * 1024**2
+
+# A carried state, handed to ``_task_state`` for the one call that fills its cache entry (``_current_state``).
+_CARRIED: dict = {}
+
+
 @functools.lru_cache(maxsize=4)
 def _task_state(nonce: str, key: tuple, cap: int | None) -> _State:
     """What a task shares, derived from the options and cached per Python worker, so a
@@ -452,25 +463,78 @@ def _task_state(nonce: str, key: tuple, cap: int | None) -> _State:
 
     The state also keeps the identity of the documents it was derived from, so a later task on
     the same worker can tell that the store has been rewritten since (``_current_state``).
+    A state the reader carried (``_CARRIED``) fills the entry without a walk of the store.
     """
-    return _derive_state(key, cap)
+    carried = _CARRIED.pop((nonce, key, cap), None)
+    return carried if carried is not None else _derive_state(key, cap)
 
 
-def _current_state(nonce: str, key: tuple, cap: int | None) -> _State:
+def _array_paths(rel: str):
+    """The paths a store entry could belong to as an array: each of its parent paths (``g/v/.zarray`` is under
+    ``g`` and ``g/v``), and itself (a listing of ``g/v``)."""
+    parts = rel.split("/")
+    return ["/".join(parts[:i]) for i in range(1, len(parts) + 1)]
+
+
+def _scoped_identity(state: _State, reads) -> tuple:
+    """The entries of ``state.identity`` a blocks task reading the arrays ``reads`` depends on: all of them but
+    those under another variable the plan reads, which is not a coordinate of ``reads`` or named in their
+    attributes (a ``grid_mapping``, ``coordinates`` or ``bounds``). A block holds the cells and attributes of its
+    own array and the labels of its coordinates, so another variable's documents and chunks decide nothing in
+    it. The group documents and listings, the coordinates, and anything not under a variable are kept: a
+    variable added or removed, a relabelled axis, a rewritten group still reach every task. ``None`` (a tiles
+    or table read, whose every task reads every variable) keeps every entry."""
+    cfg = state.shared
+    if reads is None or getattr(cfg, "output", None) != "blocks":
+        return state.identity
+    keep = set(reads)
+    for name in reads:
+        keep.update(c for c in cfg.dim_coords.get(name, ()) if c)
+        meta = cfg.arrays.get(name)
+        for value in (meta.attrs.values() if meta is not None else ()):
+            if isinstance(value, str):
+                keep.update(value.replace(",", " ").split())
+    others = set(cfg.variables) - keep
+    if not others:
+        return state.identity
+    return tuple(
+        e for e in state.identity if not any(p in others for p in _array_paths(e[1]))
+    )
+
+
+def _current_state(
+    nonce: str,
+    key: tuple,
+    cap: int | None,
+    carried: _State | None = None,
+    reads=None,
+) -> _State:
     """``_task_state``, checked once per task: a state served from the worker's cache is only as
     old as the worker's first task of this read, which can be the length of the job. What it was
     derived from is taken again (a stat per document, path found absent or chunk file, a listing per
     group, issued together: ``_register.current_identity``); if anything differs, the state is
     derived again from the store as it is now, and the caller compares its fingerprint with the
     planner's, so a store that changed in a way the plan sees raises the guard error and one that
-    was only touched reads on. A state derived by this call is fresh and is not checked.
+    was only touched reads on. A state derived by this call is fresh and is not checked. ``carried``, the
+    planner's state the reader brought, fills an empty cache entry in place of a derivation, and is checked
+    like a cached one: it is as old as the plan. ``reads``, the arrays a blocks task reads, limits the check to
+    what they depend on (``_scoped_identity``): a 270-array store's plan has 554 entries, and a task of 16 of
+    its arrays depends on about 50 of them.
     """
     misses = _task_state.cache_info().misses
-    state = _task_state(nonce, key, cap)
-    if _task_state.cache_info().misses == misses and state.identity:
+    slot = (nonce, key, cap)
+    if carried is not None:
+        _CARRIED[slot] = carried
+    try:
+        state = _task_state(nonce, key, cap)
+    finally:
+        _CARRIED.pop(slot, None)
+    derived = _task_state.cache_info().misses != misses and state is not carried
+    if not derived and state.identity:
         from databricks.labs.gbx.zarr._register import current_identity
 
-        if current_identity(state.root, state.identity) != state.identity:
+        identity = _scoped_identity(state, reads)
+        if current_identity(state.root, identity) != identity:
             _task_state.cache_clear()
             state = _task_state(nonce, key, cap)
     return state
@@ -490,11 +554,71 @@ class _Partition(InputPartition):
 
 
 class _UnitPartition(_Partition):
-    """One work unit: chunks of one array (``zarr._plan.Unit``)."""
+    """Work units read in turn, each the chunks of one array (``zarr._plan.Unit``): small units share a
+    partition (``_pack_units``, since 0.6.2)."""
 
-    def __init__(self, unit, nonce: str, fingerprint: str):
-        super().__init__(unit, nonce, fingerprint)
-        self.unit = unit
+    def __init__(self, units, nonce: str, fingerprint: str):
+        units = tuple(units)
+        super().__init__(units, nonce, fingerprint)
+        self.units = units
+
+
+# The most units one partition reads (``_pack_units``). Each task pays a fixed cost before it reads: the check
+# of the plan's identity (a stat per document the plan read, 554 for a 270-array store) and the task itself.
+# Measured on Serverless env6, a 270-array store of one-unit arrays read as 270 tasks spent 14.7 s of a task's
+# 16.7 s in that check, the tasks of a node contending for its stats.
+_UNITS_PER_TASK = 16
+
+
+# Units of one partition read at once (``_read_units``). Measured on Serverless env6, a unit of a small array
+# spent about 0.55 s opening it and 0.25 s a chunk, waiting on the Volume: in turn, 16 of them took 17 s.
+_UNIT_THREADS = 8
+
+
+def _read_units(cfg, units, engine: str):
+    """The batches of ``units`` in order, up to ``_UNIT_THREADS`` read at once. A partition holds more than one
+    unit only when together they fit one unit's bytes (``_pack_units``), so holding their batches until their
+    turn holds no more than one unit would."""
+    from databricks.labs.gbx.zarr import _read
+
+    if len(units) == 1:
+        yield from _read._run_unit(cfg, units[0], engine)
+        return
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=min(_UNIT_THREADS, len(units))) as pool:
+        for batches in pool.map(lambda u: list(_read._run_unit(cfg, u, engine)), units):
+            yield from batches
+
+
+def _unit_bytes(cfg, unit) -> int:
+    """The decoded bytes ``unit`` reads: its chunks' cells inside the array, times the variables of a table."""
+    from databricks.labs.gbx.zarr._plan import chunk_bytes
+
+    meta = cfg.arrays[unit.array]
+    one = sum(max(1, chunk_bytes(meta, c)) for c in unit.chunks)
+    return one * (len(cfg.variables) if cfg.output == "table" else 1)
+
+
+def _pack_units(units, cfg, most: int = _UNITS_PER_TASK) -> list[tuple]:
+    """``units`` in groups, one per partition: neighbours in plan order, at most ``most`` of them and no more
+    decoded bytes than one unit may hold (``read_unit_bytes``, as ``plan_units`` cut them). A unit that fills
+    a partition alone stays alone, so a read of big arrays keeps one task per unit."""
+    from databricks.labs.gbx.pyrx.core.budget import read_unit_bytes
+    from databricks.labs.gbx.zarr import _read
+
+    sizes = [_unit_bytes(cfg, u) for u in units]
+    cap = read_unit_bytes(_read._budget_bytes(), sum(sizes), _read._task_slots(None))
+    groups, group, held = [], [], 0
+    for unit, size in zip(units, sizes):
+        if group and (len(group) >= most or held + size > cap):
+            groups.append(tuple(group))
+            group, held = [], 0
+        group.append(unit)
+        held += size
+    if group:
+        groups.append(tuple(group))
+    return groups
 
 
 class _TilePartition(_Partition):
@@ -507,15 +631,26 @@ class _TilePartition(_Partition):
 
 
 class ZarrGbxReader(DataSourceReader):
+    _units_per_task = _UNITS_PER_TASK  # see ``_pack_units``
+
     def __init__(self, options: Mapping[str, str]):
         self._key = tuple(
             sorted((str(k).lower(), str(v)) for k, v in dict(options).items())
         )
         self._opts = parse_options(dict(self._key))
         self._nonce = uuid.uuid4().hex  # one per read: Spark makes a reader for each
+        self._carried = None  # the planner's state, in a task's copy of the reader (``__getstate__``)
+        self._planned = None  # the planner's (partitions, state), on the planner only
 
-    def partitions(self) -> Sequence[InputPartition]:
-        opts, nonce = self._opts, self._nonce
+    def _plan(self):
+        """``(partitions, state)`` of this read, planned once: the walk of the store, the selection and
+        labels, and the identity of what they were read from (``_register.ReadRecord``).
+        """
+        if self._planned is not None:
+            return self._planned
+        from databricks.labs.gbx.zarr._register import ReadRecord
+
+        opts, nonce, record = self._opts, self._nonce, ReadRecord()
         if opts.output == "tiles":
             from databricks.labs.gbx.ds.file_gbx import session_free_stream_cap
             from databricks.labs.gbx.zarr import _read
@@ -524,21 +659,59 @@ class ZarrGbxReader(DataSourceReader):
             # where the runtime cannot be told (a standard-access planner reads as Serverless)
             carried = getattr(self, "_gbx_read_cap", None)
             cap = carried if carried is not None else session_free_stream_cap()
-            plans = _tile_plans(opts, cap)
-            fingerprint = _fingerprint(plans)
-            total = sum(p.n_tiles for p in plans)
+            shared = _tile_plans(opts, cap, record)
+            fingerprint = _fingerprint(shared)
+            total = sum(p.n_tiles for p in shared)
             per_task = (
                 _read._TILES_PER_TASK
                 if opts.virtual_tiles
                 else _read._MATERIALIZED_PER_TASK
             )
-            return [
+            parts = [
                 _TilePartition(lo, min(lo + per_task, total), nonce, fingerprint, cap)
                 for lo in range(0, total, per_task)
             ]
-        units, cfg = _unit_plan(opts, units=True)
-        fingerprint = _fingerprint(cfg)
-        return [_UnitPartition(u, nonce, fingerprint) for u in units]
+        else:
+            units, shared = _unit_plan(opts, units=True, record=record)
+            fingerprint = _fingerprint(shared)
+            parts = [
+                _UnitPartition(g, nonce, fingerprint)
+                for g in _pack_units(units, shared, self._units_per_task)
+            ]
+        self._planned = (
+            parts,
+            _State(shared, fingerprint, record.root, record.identity()),
+        )
+        return self._planned
+
+    def __getstate__(self) -> dict:
+        """What a task's copy of the reader holds: the options, the nonce, and the planner's state when it
+        pickles to at most ``_CARRY_MAX`` bytes. Spark pickles the reader before ``partitions()``, so the plan
+        is made here and ``partitions()`` reuses it. A plan that fails is not carried; ``partitions()`` raises
+        its error on the planner, where it reads as the user's."""
+        import pickle
+
+        state = dict(self.__dict__)
+        state["_planned"] = None
+        state["_carried"] = None
+        try:
+            planned = self._plan()[1]
+        except Exception:  # noqa: BLE001 - partitions() plans again and raises it
+            return state
+        try:
+            if (
+                len(pickle.dumps(planned, protocol=pickle.HIGHEST_PROTOCOL))
+                <= _CARRY_MAX
+            ):
+                state["_carried"] = planned
+        except (
+            Exception
+        ):  # noqa: BLE001 - an unpicklable state is derived by each worker
+            pass
+        return state
+
+    def partitions(self) -> Sequence[InputPartition]:
+        return self._plan()[0]
 
     def read(self, partition) -> Iterator:
         from databricks.labs.gbx.ds import _listing
@@ -549,7 +722,15 @@ class ZarrGbxReader(DataSourceReader):
             return
         from databricks.labs.gbx.zarr import _read
 
-        state = _current_state(partition.nonce, self._key, partition.cap)
+        carried = getattr(self, "_carried", None)
+        reads = (
+            tuple(dict.fromkeys(u.array for u in partition.units))
+            if isinstance(partition, _UnitPartition)
+            else None
+        )
+        state = _current_state(
+            partition.nonce, self._key, partition.cap, carried, reads
+        )
         if state.fingerprint != partition.fingerprint:
             raise ZarrError(
                 f"the Zarr store at {self._opts.path} changed between planning this read "
@@ -567,7 +748,7 @@ class ZarrGbxReader(DataSourceReader):
         else:
             # ``auto`` is tensorstore where it decodes the array's codecs (``open_plain_array``): measured on Serverless,
             # a fresh read task read a 16 MiB unit of 1 to 4096 chunks in less time with it than with zarr-python
-            yield from _read._run_unit(state.shared, partition.unit, self._opts.engine)
+            yield from _read_units(state.shared, partition.units, self._opts.engine)
 
 
 class ZarrGbxDataSource(DataSource):

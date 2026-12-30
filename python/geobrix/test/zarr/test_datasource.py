@@ -1330,3 +1330,293 @@ def test_engine_auto_keeps_tensorstore_for_the_codecs_it_reads(tmp_path):
         a[:] = np.arange(24, dtype="f4").reshape(4, 6)
         meta = _engine.open_plain_array(str(tmp_path), f"{case}.zarr", engine="auto")
         assert type(meta).__name__ == "_TensorstorePlainArray", case
+
+
+# --- the reader carries the planner's state to its tasks ------------------------------------
+
+
+def _wide_v2(path, n=12):
+    """A Zarr v2 store of ``n`` gridded variables with coordinates, unconsolidated (each node is read)."""
+    import zarr as _zarr
+
+    g = _zarr.open_group(str(path), mode="w", zarr_format=2)
+    for name, values in _COORDS:
+        a = g.create_array(
+            name,
+            shape=values.shape,
+            dtype="float64",
+            attributes={"_ARRAY_DIMENSIONS": [name]},
+        )
+        a[:] = values
+    for i in range(n):
+        a = g.create_array(
+            f"v{i:02d}",
+            shape=(4, 4, 6),
+            chunks=(2, 4, 6),
+            dtype="float32",
+            attributes={"_ARRAY_DIMENSIONS": ["time", "latitude", "longitude"]},
+        )
+        a[:] = 1.0
+    return g
+
+
+def _shipped(reader):
+    """The reader as a task gets it: pickled after planning, as Spark does, then unpickled."""
+    from pyspark import cloudpickle
+
+    return cloudpickle.loads(cloudpickle.dumps(reader))
+
+
+@pytest.mark.parametrize("output", ["blocks", "table", "tiles"])
+def test_a_task_reads_from_the_plan_the_reader_carried(tmp_path, monkeypatch, output):
+    """Spark pickles the reader before partitions(): the reader plans then, carries the state, and a task
+    reads from it without walking the store again. partitions() cuts its units from that same plan.
+    """
+    path = tmp_path / "w.zarr"
+    _wide_v2(path)
+    options = {"path": str(path), "output": output}
+    want_reader = ZarrGbxReader(options)
+    want = [b for p in want_reader.partitions() for b in want_reader.read(p)]
+
+    reader = ZarrGbxReader(options)
+    walks = []
+    real = datasource._unit_plan if output != "tiles" else datasource._tile_plans
+    name = "_unit_plan" if output != "tiles" else "_tile_plans"
+    monkeypatch.setattr(
+        datasource, name, lambda *a, **k: walks.append(1) or real(*a, **k)
+    )
+    task = _shipped(reader)
+    partitions = reader.partitions()
+    assert len(walks) == 1  # one plan for the pickle and for partitions()
+    assert (
+        task._carried is not None
+        and task._carried.fingerprint == partitions[0].fingerprint
+    )
+
+    datasource._task_state.cache_clear()  # a fresh worker
+    monkeypatch.setattr(
+        datasource, "_derive_state", lambda *a: pytest.fail("a task walked the store")
+    )
+    got = [b for p in partitions for b in task.read(p)]
+    assert [b.to_pylist() for b in got] == [b.to_pylist() for b in want]
+
+
+def test_a_store_changed_after_the_carried_plan_raises_in_a_task(tmp_path):
+    """The carried state is as old as the plan: a fresh worker takes again what it was derived from, and a
+    store rewritten since raises the changed-store error rather than read the plan's cells.
+    """
+    path = tmp_path / "s.zarr"
+    _growing(path)
+    reader = ZarrGbxReader({"path": str(path), "variables": "v"})
+    task = _shipped(reader)
+    partitions = reader.partitions()
+    _grow(path, 2)
+    datasource._task_state.cache_clear()
+    with pytest.raises(
+        ZarrError, match="changed between planning this read and reading it"
+    ):
+        list(task.read(partitions[0]))
+
+
+def test_a_touched_store_reads_on_from_the_carried_plan(tmp_path):
+    """A document rewritten with the same content changes its stat, so the task derives again; the plan it
+    derives is the planner's, and the task reads on."""
+    import os
+    import time as _time
+
+    path = tmp_path / "w.zarr"
+    _wide_v2(path, n=2)
+    reader = ZarrGbxReader({"path": str(path)})
+    task = _shipped(reader)
+    partitions = reader.partitions()
+    doc = path / "v00" / ".zattrs"
+    raw = doc.read_bytes()
+    _time.sleep(0.01)
+    doc.write_bytes(raw)
+    os.utime(doc, ns=(_time.time_ns(), _time.time_ns()))
+    datasource._task_state.cache_clear()
+    assert sum(b.num_rows for p in partitions for b in task.read(p)) > 0
+
+
+def test_a_plan_over_the_carry_limit_is_derived_by_each_worker(tmp_path, monkeypatch):
+    path = tmp_path / "w.zarr"
+    _wide_v2(path, n=2)
+    monkeypatch.setattr(datasource, "_CARRY_MAX", 0)
+    reader = ZarrGbxReader({"path": str(path)})
+    task = _shipped(reader)
+    partitions = reader.partitions()
+    assert task._carried is None
+    datasource._task_state.cache_clear()
+    assert sum(b.num_rows for p in partitions for b in task.read(p)) > 0
+
+
+def test_a_plan_that_fails_raises_from_partitions_not_the_pickle(tmp_path):
+    from databricks.labs.gbx.zarr.errors import ZarrUnsupported
+
+    reader = ZarrGbxReader({"path": str(tmp_path / "missing.zarr")})
+    task = _shipped(reader)  # pickling never raises the plan's error
+    assert task._carried is None
+    with pytest.raises((ZarrError, ZarrUnsupported)):
+        reader.partitions()
+
+
+def test_a_blocks_task_from_a_carried_plan_imports_no_xarray(tmp_path):
+    """A fresh task given the planner's state walks nothing and decodes no coordinate. Its blocks' fill (a v2
+    fill_value of 0, which CF masking turns missing) and its cells are masked with numpy, so the task does not
+    import xarray (with pandas, 1.0 to 1.7 s and about 90 MB per fresh Serverless task). pandas itself comes
+    in through pyarrow (``pa.array`` of a list asks whether it is a pandas object), as in any Arrow task.
+    """
+    import subprocess
+    import sys
+
+    from pyspark import cloudpickle
+
+    path = tmp_path / "w.zarr"
+    _wide_v2(path, n=3)
+    reader = ZarrGbxReader({"path": str(path), "output": "blocks"})
+    blob = tmp_path / "r.pkl"
+    blob.write_bytes(cloudpickle.dumps(reader))
+    part = tmp_path / "p.pkl"
+    part.write_bytes(cloudpickle.dumps(reader.partitions()[0]))
+    want = [b.to_pylist() for b in reader.read(reader.partitions()[0])]
+    assert want and want[0][0]["fill_value"] == "NaN"
+    code = (
+        "import sys, json\n"
+        "from pyspark import cloudpickle\n"
+        f"r = cloudpickle.loads(open({str(blob)!r}, 'rb').read())\n"
+        f"p = cloudpickle.loads(open({str(part)!r}, 'rb').read())\n"
+        "rows = [b.to_pylist() for b in r.read(p)]\n"
+        "assert 'xarray' not in sys.modules\n"
+        "print(json.dumps(rows, default=str))\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == json.loads(json.dumps(want, default=str))
+
+
+def test_small_units_share_a_partition_and_read_the_same(tmp_path, monkeypatch):
+    """A store of many small arrays is one unit per array; a partition reads up to ``_UNITS_PER_TASK`` of them
+    in turn, so a task's fixed costs (the identity check, the task itself) are paid once per partition, not per
+    array. What is read is the same as one unit per partition."""
+    path = tmp_path / "w.zarr"
+    _wide_v2(path, n=40)
+    options = {"path": str(path), "output": "blocks"}
+
+    packed = ZarrGbxReader(options)
+    parts = packed.partitions()
+    units = [u for p in parts for u in p.units]
+    assert len(units) == 40 and len(parts) == 3
+    assert all(len(p.units) <= datasource._UNITS_PER_TASK for p in parts)
+
+    single = ZarrGbxReader(options)
+    single._units_per_task = 1
+    one = single.partitions()
+    assert len(one) == 40 and [p.units[0] for p in one] == units
+
+    def rows(reader, partitions):
+        return sorted(
+            (r["variable"], tuple(r["start"]), r["data"])
+            for p in partitions
+            for b in reader.read(p)
+            for r in b.to_pylist()
+        )
+
+    assert rows(packed, parts) == rows(single, one)
+
+
+def test_a_unit_that_fills_a_partition_stays_alone(tmp_path, monkeypatch):
+    """Packing never puts more decoded bytes in a partition than one unit may hold: units at the unit size
+    each keep their own partition."""
+    from databricks.labs.gbx.pyrx.core import budget
+
+    path = tmp_path / "w.zarr"
+    _wide_v2(path, n=4)
+    monkeypatch.setattr(
+        budget, "read_unit_bytes", lambda *a, **k: 1
+    )  # every unit is a full one
+    parts = ZarrGbxReader({"path": str(path), "output": "blocks"}).partitions()
+    # the planner cuts each array's two chunks into units of one at this size too: eight units, eight partitions
+    assert [len(p.units) for p in parts] == [1] * 8
+
+
+def _one_per_partition(path):
+    reader = ZarrGbxReader({"path": str(path), "output": "blocks"})
+    reader._units_per_task = 1
+    return reader, {p.units[0].array: p for p in reader.partitions()}
+
+
+def _rewrite_doc(doc):
+    import os
+    import time as _time
+
+    raw = json.loads(doc.read_text())
+    raw["note"] = "rewritten"
+    doc.write_text(json.dumps(raw))
+    os.utime(doc, ns=(_time.time_ns(), _time.time_ns()))
+
+
+def test_a_blocks_task_checks_what_its_arrays_depend_on(tmp_path):
+    """A blocks task's check covers its own arrays, their coordinates and every shared entry (the group's
+    documents and listings), not the documents of the other variables: 554 entries for a 270-array plan, about
+    50 for a task of 16 arrays. Another variable rewritten after the plan leaves this task's cells as planned,
+    so it reads on; a task of the rewritten variable raises."""
+    path = tmp_path / "w.zarr"
+    _wide_v2(path, n=6)
+    reader, by_array = _one_per_partition(path)
+    state = reader._plan()[1]
+    scoped = datasource._scoped_identity(state, ("v00",))
+    assert {e[1] for e in scoped} >= {
+        "v00/.zarray",
+        "v00/.zattrs",
+        "time/.zarray",
+        ".zgroup",
+        "",
+    }
+    assert not any(e[1].startswith("v01/") for e in scoped)
+    assert len(scoped) < len(state.identity)
+
+    datasource._task_state.cache_clear()
+    list(reader.read(by_array["v00"]))  # derives and caches the plan
+    _rewrite_doc(path / "v03" / ".zattrs")
+    assert sum(b.num_rows for b in reader.read(by_array["v00"])) > 0
+    with pytest.raises(ZarrError, match="changed between planning this read"):
+        list(reader.read(by_array["v03"]))
+
+
+def test_a_variable_added_after_the_plan_reaches_every_blocks_task(tmp_path):
+    """The group's listing is shared: a variable added after the plan raises in a task of any variable."""
+    import zarr as _zarr
+
+    path = tmp_path / "w.zarr"
+    _wide_v2(path, n=3)
+    reader, by_array = _one_per_partition(path)
+    datasource._task_state.cache_clear()
+    list(reader.read(by_array["v00"]))
+    g = _zarr.open_group(str(path), mode="r+")
+    a = g.create_array(
+        "v99",
+        shape=(4, 4, 6),
+        chunks=(2, 4, 6),
+        dtype="float32",
+        attributes={"_ARRAY_DIMENSIONS": ["time", "latitude", "longitude"]},
+    )
+    a[:] = 2.0
+    with pytest.raises(ZarrError, match="changed between planning this read"):
+        list(reader.read(by_array["v00"]))
+
+
+def test_a_coordinate_rewritten_after_the_plan_reaches_every_blocks_task(tmp_path):
+    path = tmp_path / "w.zarr"
+    _wide_v2(path, n=3)
+    reader, by_array = _one_per_partition(path)
+    datasource._task_state.cache_clear()
+    list(reader.read(by_array["v01"]))
+    import zarr as _zarr
+
+    _zarr.open_group(str(path), mode="r+")["latitude"][:] = np.array(
+        [9.5, 8.5, 7.5, 6.5]
+    )
+    with pytest.raises(ZarrError, match="changed between planning this read"):
+        list(reader.read(by_array["v01"]))

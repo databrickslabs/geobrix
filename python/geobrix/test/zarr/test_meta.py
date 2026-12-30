@@ -1416,3 +1416,41 @@ def test_fills_and_reinterpretation_decode_as_xarray_does(
     _same(got, want, (attrs, dtype, flag, "small"))
     if not {"scale_factor", "add_offset"} & set(attrs):
         assert fast, (attrs, dtype)
+
+
+# A block's fill is one cell holding the array's fill_value. Where CF masking alone turns that cell missing, the
+# read says NaN without importing xarray and pandas (``fill_decodes_missing``); it must be what xarray says.
+@pytest.mark.filterwarnings("ignore:variable .v. has:Warning")
+@pytest.mark.parametrize("dtype,fill", _CF_DTYPE_FILLS)
+@pytest.mark.parametrize("flag", [None, True, False])
+def test_a_fill_that_decodes_missing_is_what_xarray_decodes(era5_v2, dtype, fill, flag):
+    import math
+
+    from databricks.labs.gbx.zarr import _read
+    from databricks.labs.gbx.zarr._meta import _cf_decode_xarray, fill_decodes_missing
+
+    for attrs in [*_CF_ATTRS, {"_FillValue": 0}, {"_FillValue": 0.0, "units": "K"}]:
+        meta = _array_meta(era5_v2, dtype, fill, dict(attrs))
+        if not fill_decodes_missing(meta, flag):
+            continue
+        probe = np.full((1,), meta.fill_value, dtype=np.dtype(meta.dtype))
+        want = _cf_decode_xarray(probe, meta, use_zarr_fill_value_as_mask=flag)[0]
+        assert np.isnan(want), (dtype, fill, flag, attrs, want)
+        assert _read._fill_text(math.nan) == _read._fill_text(want)
+
+
+def test_a_v2_numeric_fill_with_no_other_cf_attribute_decodes_missing(era5_v2):
+    from databricks.labs.gbx.zarr._meta import fill_decodes_missing
+
+    assert fill_decodes_missing(_array_meta(era5_v2, "<f4", 0, {}), None)
+    assert fill_decodes_missing(_array_meta(era5_v2, "<i2", -999, {"units": "K"}), None)
+    assert not fill_decodes_missing(
+        _array_meta(era5_v2, "<f4", 0, {}), False
+    )  # no mask
+    assert not fill_decodes_missing(_array_meta(era5_v2, "<f4", "NaN", {}), None)
+    assert not fill_decodes_missing(
+        _array_meta(era5_v2, "<f4", 0, {"scale_factor": 0.5}), None
+    )
+    assert not fill_decodes_missing(
+        _array_meta(era5_v2, "<f4", 0, {"_FillValue": -1.0}), False
+    )

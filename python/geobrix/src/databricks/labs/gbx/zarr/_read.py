@@ -59,6 +59,7 @@ from databricks.labs.gbx.zarr._meta import (
     cf_unpack,
     decode_coord,
     dimension_roles,
+    fill_decodes_missing,
     is_duration_coord,
     is_text_coord,
     is_text_document,
@@ -1901,6 +1902,12 @@ def _block_fill(cfg: _TaskConfig, meta: ArrayMeta) -> str | None:
     if fill is None:
         return None
     if cfg.decode:
+        if not (
+            is_time_coord(meta) or is_duration_coord(meta)
+        ) and fill_decodes_missing(meta, cfg.flag):
+            return _fill_text(
+                math.nan
+            )  # what xarray decodes the probe below to, without importing it
         probe = np.full((1,) * len(meta.shape), fill, dtype=np.dtype(meta.dtype))
         fill = _decode_values(probe, meta, True, cfg.flag).reshape(-1)[0]
     return _fill_text(fill)

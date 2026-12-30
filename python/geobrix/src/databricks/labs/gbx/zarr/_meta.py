@@ -654,6 +654,48 @@ def _cf_has_nothing_to_decode(values: np.ndarray, attrs: dict) -> bool:
     return values.dtype.kind == "f" and isinstance(fill, float) and math.isnan(fill)
 
 
+def _cf_mask_only(values: np.ndarray, attrs: dict) -> np.ndarray | None:
+    """xarray's CF decoding of a float array whose only CF attribute is a number ``_FillValue`` (a Zarr v2
+    store's ``fill_value`` of 0, say): the cells equal to it become NaN, in the array's own float type. ``None``
+    for anything else, which xarray decodes. ``test_cf_decode_equals_xarrays_for_every_attribute_set`` pins it.
+    """
+    if values.dtype.kind != "f" or any(k in attrs for k in _CF_DECODING_ATTRS):
+        return None
+    fill = attrs.get("_FillValue")
+    if isinstance(fill, bool) or not isinstance(fill, (int, float)) or math.isnan(fill):
+        return None
+    return np.where(values == fill, values.dtype.type(np.nan), values)
+
+
+def fill_decodes_missing(meta: ArrayMeta, use_zarr_fill_value_as_mask=None) -> bool:
+    """True when a cell holding the array's ``fill_value`` decodes to a missing cell (NaN) by CF masking alone:
+    a number array whose only CF decoding is a ``_FillValue`` equal to that ``fill_value``. xarray's mask coder
+    makes such a cell NaN (an integer array becomes floats), so a caller that only needs that one cell (a block's
+    fill) need not import xarray and pandas, which cost a fresh Serverless task 1.0 to 1.7 s and about 90 MB.
+    Anything else is xarray's to decode (``cf_decode``)."""
+    fill = meta.fill_value
+    if np.dtype(meta.dtype).kind not in "iuf" or isinstance(fill, bool):
+        return False
+    if not isinstance(fill, (int, float)) or (
+        isinstance(fill, float) and math.isnan(fill)
+    ):
+        return False
+    attrs = _cf_attrs(meta, use_zarr_fill_value_as_mask)
+    if any(k in attrs for k in _CF_DECODING_ATTRS):
+        return False
+    masked = attrs.get("_FillValue")
+    if isinstance(masked, bool) or not isinstance(masked, (int, float)):
+        return False
+    try:
+        stored = np.full((), fill, dtype=np.dtype(meta.dtype))
+    except (
+        OverflowError,
+        ValueError,
+    ):  # a fill the type cannot hold: the caller's own probe says so
+        return False
+    return bool(stored == masked)
+
+
 def cf_decode(
     values: np.ndarray, meta: ArrayMeta, *, use_zarr_fill_value_as_mask=None
 ) -> np.ndarray:
@@ -666,11 +708,16 @@ def cf_decode(
     An array with nothing to decode (since 0.6.2: the latitude of a plain ERA5 store) is returned as it is,
     without importing xarray and pandas, which cost a fresh Serverless task 1.0 to 1.7 s. It is
     the same object that comes in (xarray returned its input too when it had nothing to do), so a
-    caller must not write into the result.
+    caller must not write into the result. A float array whose only CF attribute is a number ``_FillValue``
+    is masked with numpy, as xarray masks it (``_cf_mask_only``).
     """
     stored = _native_values(values)
-    if _cf_has_nothing_to_decode(stored, _cf_attrs(meta, use_zarr_fill_value_as_mask)):
+    attrs = _cf_attrs(meta, use_zarr_fill_value_as_mask)
+    if _cf_has_nothing_to_decode(stored, attrs):
         return stored
+    masked = _cf_mask_only(stored, attrs)
+    if masked is not None:
+        return masked
     return _cf_decode_xarray(
         stored, meta, use_zarr_fill_value_as_mask=use_zarr_fill_value_as_mask
     )

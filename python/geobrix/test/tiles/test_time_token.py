@@ -344,7 +344,7 @@ def test_the_python_api_takes_the_period_and_the_zone_as_plain_strings(spark):
     assert per_row == {"PT1H": "20260601T12Z", "P1D": "20260601"}
 
 
-def _caps(sql_functions):
+def _caps(sql_functions, arrow=False):
     from databricks.labs.gbx.manager import capabilities as caps_mod
 
     return caps_mod.Capabilities(
@@ -354,12 +354,20 @@ def _caps(sql_functions):
         jar_reason="no JAR",
         gdal_reason="",
         sql_functions=sql_functions,
+        arrow_scalar_udf=arrow,
     )
 
 
+def _assert_refused_with_the_fix(why):
+    assert "SQL functions are unavailable" in why
+    for word in ("tiles.functions.tiles_time_token", "gbx.uc.install", "Serverless"):
+        assert word in why, why
+
+
 def test_the_python_level_without_sql_functions_is_the_arrow_form_or_none():
-    """Where no SQL function can stand in front, a UDF that cannot see a TIMESTAMP is no level (PySpark 4.0, no Arrow UDF);
-    the Arrow form is one (PySpark 4.1 and later). The reason names the Python call and the Unity Catalog function.
+    """Where no SQL function can stand in front, a UDF that cannot see a TIMESTAMP is no level: the client has no Arrow UDF
+    (PySpark 4.0), or the server does not run one (before Spark 4.1, or the capability off). The Arrow form is one where
+    both have it. The reason names the Python call and the Unity Catalog function.
     """
     from databricks.labs.gbx import manifest
     from databricks.labs.gbx.manager import levels
@@ -367,22 +375,85 @@ def test_the_python_level_without_sql_functions_is_the_arrow_form_or_none():
 
     fn = manifest.load().functions[NAME]
     assert levels.select(fn, _caps(True)).level in ("L0", "L3")
-    why = levels.available(fn, "L3", _caps(False))
+    _assert_refused_with_the_fix(levels.available(fn, "L3", _caps(False, arrow=False)))
+    with pytest.raises(levels.NoLevelAvailable, match="SQL functions are unavailable"):
+        levels.select(fn, _caps(False, arrow=False))
+    why = levels.available(fn, "L3", _caps(False, arrow=True))
     if _udfs.NEEDS_SQL_WRAPPER:
-        assert "SQL functions are unavailable" in why
-        for word in (
-            "tiles.functions.tiles_time_token",
-            "gbx.uc.install",
-            "Serverless",
-        ):
-            assert word in why, why
-        with pytest.raises(
-            levels.NoLevelAvailable, match="SQL functions are unavailable"
-        ):
-            levels.select(fn, _caps(False))
+        _assert_refused_with_the_fix(why)
     else:
         assert why is None
-        assert levels.select(fn, _caps(False)).level == "L3"
+        assert levels.select(fn, _caps(False, arrow=True)).level == "L3"
+
+
+@pytest.mark.parametrize(
+    "server,switch",
+    [("4.0.0", None), ("4.2.0", "0")],
+    ids=["older-server", "capability-off"],
+)
+def test_a_client_with_arrow_udfs_and_a_server_without_them_skips_only_this_name(
+    monkeypatch, capsys, server, switch
+):
+    """Serverless, with a client that has the Arrow UDF (PySpark 4.1+) and a session that does not run it: the name is
+    refused before selection, with the manager line naming the Fix, and every other function still registers.
+    """
+    from databricks.labs.gbx.manager import capabilities
+    from databricks.labs.gbx.tiles import _udfs
+
+    from ..manager.connect_stub import ConnectStub
+
+    monkeypatch.setenv("DATABRICKS_RUNTIME_VERSION", "client.6.0")
+    if switch is None:
+        monkeypatch.delenv("GBX_CAP_ARROW_SCALAR_UDF", raising=False)
+    else:
+        monkeypatch.setenv("GBX_CAP_ARROW_SCALAR_UDF", switch)
+    monkeypatch.setattr(
+        _udfs, "NEEDS_SQL_WRAPPER", False
+    )  # the client says it has arrow_udf
+    monkeypatch.setattr(capabilities, "_sql_functions", lambda _s: False)
+    stub = ConnectStub()
+    stub.version = server
+    out = manager.register(stub)  # completes: nothing raises at install
+    assert capabilities.detect(stub, True).arrow_scalar_udf is False
+    assert NAME not in out
+    line = next(ln for ln in out.notes if f"{NAME} not registered" in ln)
+    for word in ("tiles.functions.tiles_time_token", "gbx.uc.install"):
+        assert word in line, line
+    assert {"gbx_tile_zxy", "gbx_tile_id", "gbx_pmtiles_agg"} <= set(out)
+    assert NAME not in stub.registered
+
+
+@pytest.fixture
+def ansi(spark):
+    key = "spark.sql.ansi.enabled"
+    before = spark.conf.get(key)
+    spark.conf.set(key, "true")
+    yield spark
+    spark.conf.set(key, before)
+
+
+@pytest.mark.parametrize("sql_functions", [True, False], ids=["sql-functions", "none"])
+def test_a_text_literal_in_an_ansi_session_is_read_as_a_wall_clock(
+    request, ansi, sql_functions
+):
+    """A constant text through the Python API, ANSI on: the TIMESTAMP-only branch is never what refuses it. A good text is
+    its wall clock; a bad one gets the TIMESTAMP_NTZ cast's own refusal.
+    """
+    from pyspark.sql import functions as F
+
+    from databricks.labs.gbx.tiles import functions as tx
+
+    spark = ansi if sql_functions else request.getfixturevalue("no_sql_functions")
+    good = spark.range(1).select(
+        tx.tiles_time_token(F.lit("2026-11-01 01:30:00"), "PT1H", "local").alias("t")
+    )
+    assert good.first()["t"] == "20261101T01"
+    bad = spark.range(1).select(
+        tx.tiles_time_token(F.lit("not a time"), "PT1H", "local").alias("t")
+    )
+    with pytest.raises(Exception, match="TIMESTAMP_NTZ") as err:
+        bad.collect()
+    assert '"TIMESTAMP"' not in str(err.value).split("\n")[0]
 
 
 @pytest.fixture

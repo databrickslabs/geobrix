@@ -230,13 +230,15 @@ def _attrs_json(attrs):
 def _wall_clock(col):
     """``col`` as the TIMESTAMP_NTZ a ``wall`` parameter reads: a TIMESTAMP as the UTC wall clock of its instant (the
     same in every session time zone, the two instants of a repeated hour apart), anything else (TIMESTAMP_NTZ, DATE,
-    text) cast to a TIMESTAMP_NTZ as it stands. The type of ``col`` picks, so the call needs no knowledge of it.
+    text) cast to a TIMESTAMP_NTZ as it stands. The type of ``col`` picks, so the call needs no knowledge of it. The
+    TIMESTAMP branch uses ``try_cast`` (the identity on a TIMESTAMP), so for any other type it can never raise, even
+    under ANSI on a constant text the optimizer folds; the TIMESTAMP_NTZ cast gives the refusal of a bad text.
     """
     from pyspark.sql import functions as F
 
     utc_wall = F.timestamp_add(
         "MICROSECOND",
-        F.unix_micros(col.cast("timestamp")),
+        F.unix_micros(col.try_cast("timestamp")),
         F.expr("TIMESTAMP_NTZ'1970-01-01 00:00:00'"),
     )
     return F.when(

@@ -108,7 +108,8 @@ LEVEL_KEYS = {
 # `needs_sql_function` (L3) says the light UDF is only right behind the session's SQL wrapper, which types each parameter (a
 # TIMESTAMP_NTZ `value` is cast from a TIMESTAMP by Spark; a bare UDF would read it in the worker's zone). Where SQL
 # functions cannot be created the level is not selected and the manager says why. It is a bool, or a ref `pkg.module:ATTR`
-# to a bool the runtime decides (a form that sees the argument types, such as an Arrow UDF, stands without the wrapper).
+# to a function of the session's `Capabilities` that decides (a form that sees the argument types, such as an Arrow UDF
+# the client and the server both have, stands without the wrapper).
 # `sql_function_fix` (L3, beside it) is the Fix text of that refusal. `direct` (L3) is a ref to the UDF the Python API calls
 # itself where SQL functions cannot be created: it needs a `wall` parameter, so the UDF is given a TIMESTAMP_NTZ.
 # L0 is a SQL kernel the SESSION installs as a temporary SQL function (no UDF, no JVM, no Python): `sql` is the body

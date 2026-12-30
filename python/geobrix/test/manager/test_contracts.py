@@ -931,19 +931,18 @@ def test_connect_session_never_touches_the_jvm(
         if run.unavailable_reason()
         else set()
     )
-    # A row whose Python level is only right behind a SQL wrapper (`needs_sql_function`, a bool or a ref the runtime
-    # decides) is not registered where SQL functions cannot be created (Serverless): the manager says why, and the UC
-    # function serves SQL. The set comes from the manifest, so a new such row is excluded by its own key and every
-    # other row must still register; a row that is not meant to be absent is caught by the equality below.
-    no_wrapper = (
-        {
-            n
-            for n, f in MAN.functions.items()
-            if levels.needs_sql_function(f.levels.get("L3") or {})
-        }
-        if runtime is not None
-        else set()
-    )
+    # A row whose Python level is only right behind a SQL wrapper (`needs_sql_function`, a bool or a ref decided on the
+    # session's capabilities) is not registered where SQL functions cannot be created (Serverless): the manager says
+    # why, and the UC function serves SQL. The set is read from each row's own key on this session's capabilities, not
+    # listed here, so the equality holds only if exactly those rows are left out and every other row registers (a
+    # refusal raised at install instead, which aborts `register`, fails it too).
+    caps = caps_mod.detect(stub, True)
+    no_wrapper = {
+        n
+        for n, f in MAN.functions.items()
+        if not caps.sql_functions
+        and levels.needs_sql_function(f.levels.get("L3") or {}, caps)
+    }
     assert set(out) == set(MAN.functions) - no_engine - no_wrapper
     assert "raster_gbx" in stub.sources
     assert stub.touched == []  # _jvm/_jsc/sparkContext/conf.set never accessed

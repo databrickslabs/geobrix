@@ -410,15 +410,16 @@ def no_sql_functions(fn, spec=None) -> str:
     return f"{why}. Fix: {fix}" if fix else why
 
 
-def needs_sql_function(spec) -> bool:
-    """True when the L3 spec's light UDF is only right behind the session's SQL wrapper. The key is a bool, or a ref
-    (``pkg.module:ATTR``) to a bool the runtime decides (whether it has the Arrow UDF that stands without a wrapper).
+def needs_sql_function(spec, caps: Capabilities) -> bool:
+    """True when the L3 spec's light UDF is only right behind the session's SQL wrapper here. The key is a bool, or a
+    ref (``pkg.module:ATTR``) to a function of ``caps`` that decides (whether the client and the server both have the
+    Arrow UDF that stands without a wrapper), so the level is refused before it is selected, never at install.
     """
     flag = spec.get("needs_sql_function")
     if isinstance(flag, str):
         from databricks.labs.gbx.manifest import resolve_ref
 
-        return bool(resolve_ref(flag))
+        return bool(resolve_ref(flag)(caps))
     return bool(flag)
 
 
@@ -464,7 +465,7 @@ def available(fn, level: str, caps: Capabilities) -> Optional[str]:
             return engine_unavailable(
                 fn, level, caps
             )  # the engine is this row's only light form
-        if not caps.sql_functions and needs_sql_function(spec):
+        if not caps.sql_functions and needs_sql_function(spec, caps):
             return no_sql_functions(fn, spec)
         needs = spec.get("needs", ())
         if (

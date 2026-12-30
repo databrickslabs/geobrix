@@ -91,7 +91,7 @@ def _time_token(value, period, zone):
     session wrapper (``zone`` ``'UTC'``), and that wrapper also types ``value`` as TIMESTAMP_NTZ, so Spark casts a
     TIMESTAMP to a wall clock exactly as at the SQL level. A bare row UDF cannot tell a TIMESTAMP from a TIMESTAMP_NTZ
     (PySpark 4.0 hands both over as a naive datetime), so a session with no SQL functions has no name for it
-    (``NEEDS_SQL_WRAPPER``). A year outside 1 to 9999 is refused by Python's own conversion before this function runs.
+    (``needs_sql_wrapper``). A year outside 1 to 9999 is refused by Python's own conversion before this function runs.
     """
     from databricks.labs.gbx.tiles import _time as T
     from databricks.labs.gbx.tiles.errors import TileTableError
@@ -141,7 +141,7 @@ class _TimeTokenUdf:
     Where SQL functions cannot be created (Spark Connect on Serverless) the UDF stands under the SQL name alone, so it
     must see the type of ``value``: PySpark 4.1 and later hand an Arrow UDF a TIMESTAMP with its zone, which the row
     form cannot (PySpark 4.0 gives it a naive datetime for both). There ``for_session`` is the Arrow form when the
-    runtime has it, and ``NEEDS_SQL_WRAPPER`` says when it does not.
+    client and the server have it, and ``needs_sql_wrapper`` says when they do not.
     """
 
     def __init__(self):
@@ -178,5 +178,14 @@ class _TimeTokenUdf:
 
 
 time_token_udf = _TimeTokenUdf()
-#: True when the runtime has no Arrow UDF (PySpark 4.0): the row form is right only behind the SQL wrapper that types its argument.
+#: True when the client has no Arrow UDF (PySpark 4.0): the row form is right only behind the SQL wrapper that types its argument.
 NEEDS_SQL_WRAPPER = time_token_udf._arrow is None
+
+
+def needs_sql_wrapper(caps) -> bool:
+    """The manifest's ``needs_sql_function`` for gbx_tiles_time_token: True unless the client has the Arrow UDF and the
+    session runs it (``Capabilities.arrow_scalar_udf``: a server of Spark 4.1 or later, with the capability on). Where it
+    is True and no SQL function can be created the name is not registered, and the manager line says why and names the
+    Fix; :meth:`_TimeTokenUdf.for_session` makes the same check.
+    """
+    return NEEDS_SQL_WRAPPER or not caps.arrow_scalar_udf

@@ -17,7 +17,8 @@ from databricks.labs.gbx.uc.sqlbody import ZONE_RESTORE as RESTORE
 from databricks.labs.gbx.uc.sqlbody import set_zone_statement as set_statement
 
 ZONE_KEY = "spark.sql.session.timeZone"
-_LOCK = threading.Lock()
+# re-entrant: a `creating` nested in the same thread finds the zone already set and changes nothing
+_LOCK = threading.RLock()
 
 
 def zone_of(fn) -> Optional[str]:

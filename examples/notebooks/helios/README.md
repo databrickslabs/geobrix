@@ -1,12 +1,12 @@
 # Helios — Distributed Tiling to PMTiles
 
-A four-notebook series that takes one San Francisco bounding box and turns it into self-contained [PMTiles](https://protomaps.com/docs/pmtiles) archives — one per data modality — then shards a layer into a multi-archive mosaic for web-scale delivery, using [GeoBrix](https://databrickslabs.github.io/geobrix/) on Databricks.
+A five-notebook series that takes one San Francisco bounding box and turns it into self-contained [PMTiles](https://protomaps.com/docs/pmtiles) archives — one per data modality — then shards a layer into a multi-archive mosaic for web-scale delivery, using [GeoBrix](https://databrickslabs.github.io/geobrix/) on Databricks. A last notebook keeps aerial imagery in a tile table, from a park to nine counties.
 
-The notebooks follow a solar site-selection narrative: identify candidate rooftops (vector, NB01), overlay an aerial basemap for visual validation (raster, NB02), and layer terrain-derived slope, aspect, and hillshade to score each candidate by sun exposure (elevation, NB03). A final notebook re-publishes the vector layer as a distributed, sharded PMTiles mosaic — many archives plus a catalog and manifest — for web-scale delivery (NB04). The single-archive outputs feed a single `plot_pmtiles` / `plot_cog` viewer at the end.
+The notebooks follow a solar site-selection narrative: identify candidate rooftops (vector, NB01), overlay an aerial basemap for visual validation (raster, NB02), and layer terrain-derived slope, aspect, and hillshade to score each candidate by sun exposure (elevation, NB03). NB04 re-publishes the vector layer as a distributed, sharded PMTiles mosaic — many archives plus a catalog and manifest — for web-scale delivery. The single-archive outputs feed a single `plot_pmtiles` / `plot_cog` viewer at the end. NB05 steps up in scale. It keeps 0.6 m NAIP imagery in a Delta tile table and builds its overviews. It publishes the table as an XYZ folder and one PMTiles archive. It checks a parent tile on a SQL warehouse.
 
 > **Runs on Serverless by default.** The series uses the `rasterx` and `vectorx` Python API plus the `geobrix[stac,vizx]` env6 wheel (with the Overture CLI as a separate step) installed by `config_nb` — so it runs on Serverless with no JAR. STAC discovery and download are handled by `StacClient` from `databricks.labs.gbx.stac` (see [STAC Client](https://databrickslabs.github.io/geobrix/docs/api/stac)); building footprints are fetched via `OvertureClient` from `databricks.labs.gbx.sample.overture`; visualization helpers come from `databricks.labs.gbx.vizx`. The same code runs on a dedicated cluster; add the GeoBrix JAR beside the env wheel as a cluster library, or use the GeoBrix [DCS image](https://databrickslabs.github.io/geobrix/docs/installation/dcs). See [Choose an install path](https://databrickslabs.github.io/geobrix/docs/installation#choose-an-install-path). See [Surfaces and levels](https://databrickslabs.github.io/geobrix/docs/api/execution-tiers).
 
-> **Data sources.** Building footprints are fetched from [Overture Maps](https://overturemaps.org/) via `OvertureClient.discover/download/read` — no manual download required. NAIP aerial imagery (NB02, via `NaipDownloader`) and USGS 3DEP 10-m DEMs (NB03, via `DemDownloader`) are retrieved from the Microsoft Planetary Computer STAC API; both are staged idempotently to the Volume so a re-run skips already-valid files. All three downloaders live in `databricks.labs.gbx.sample`; NAIP/3DEP are online-only (no offline fallback).
+> **Data sources.** Building footprints are fetched from [Overture Maps](https://overturemaps.org/) via `OvertureClient.discover/download/read` — no manual download required. NAIP aerial imagery (NB02 and NB05, via `NaipDownloader`) and USGS 3DEP 10-m DEMs (NB03, via `DemDownloader`) are retrieved from the Microsoft Planetary Computer STAC API; both are staged idempotently to the Volume so a re-run skips already-valid files. All three downloaders live in `databricks.labs.gbx.sample`; NAIP/3DEP are online-only (no offline fallback).
 
 ---
 
@@ -15,23 +15,24 @@ The notebooks follow a solar site-selection narrative: identify candidate roofto
 
 ### Capabilities
 
+- [Vector tiles, PMTiles and tile tables](https://databrickslabs.github.io/geobrix/docs/api/pmtiles-functions): 2 functions, 1 format, 5 Python helpers.
 - [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](https://databrickslabs.github.io/geobrix/docs/api/vizx): 8 Python helpers.
 - [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](https://databrickslabs.github.io/geobrix/docs/api/stac): 4 Python helpers.
-- [Vector tiles, PMTiles and tile tables](https://databrickslabs.github.io/geobrix/docs/api/pmtiles-functions): 2 functions, 1 format, 1 Python helper.
 - [Raster tiles, large rasters, virtual tiles and raster I/O helpers](https://databrickslabs.github.io/geobrix/docs/api/tile-structure): 3 functions.
 - [Spectral indices and terrain analysis from rasters (NDVI, slope, hillshade, viewshed)](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 3 functions.
 - [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](https://databrickslabs.github.io/geobrix/docs/readers): 2 formats.
 - [Process rasters in SQL and Python: clip, resample, reproject, filter and combine](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 2 functions.
-- [Raster web tiles and terrain tiles (Terrain-RGB and Terrarium)](https://databrickslabs.github.io/geobrix/docs/writers/terrain-tiles): 1 function.
+- [Raster web tiles and terrain tiles (Terrain-RGB and Terrarium)](https://databrickslabs.github.io/geobrix/docs/writers/terrain-tiles): 2 functions.
 - [Rasters onto grids: H3, BNG, Quadbin and custom grid cells](https://databrickslabs.github.io/geobrix/docs/api/grid-raster-tessellation): 1 function.
+- [GeoBrix on SQL warehouses and Genie: Unity Catalog functions and raster in Genie](https://databrickslabs.github.io/geobrix/docs/api/uc-functions): 1 Python helper.
 
 ### Functions called
 
-12 functions, by SQL name. The Python API drops the `gbx_` prefix.
+13 functions, by SQL name. The Python API drops the `gbx_` prefix.
 
-`gbx_pmtiles_agg`, `gbx_rst_aspect`, `gbx_rst_boundingbox`, `gbx_rst_cog_convert`, `gbx_rst_h3_rastertogridavg`, `gbx_rst_hillshade`, `gbx_rst_slope`, `gbx_rst_srid`, `gbx_rst_to_webmercator`, `gbx_rst_transform`, `gbx_rst_xyzpyramid`, `gbx_st_asmvt_pyramid`
+`gbx_pmtiles_agg`, `gbx_rst_aspect`, `gbx_rst_boundingbox`, `gbx_rst_cog_convert`, `gbx_rst_h3_rastertogridavg`, `gbx_rst_hillshade`, `gbx_rst_slope`, `gbx_rst_srid`, `gbx_rst_tileparent`, `gbx_rst_to_webmercator`, `gbx_rst_transform`, `gbx_rst_xyzpyramid`, `gbx_st_asmvt_pyramid`
 
-Python helpers: `pmtiles.pmtiles_info`, `sample.download_dem_aoi`, `sample.download_naip_aoi`, `sample.overture.OvertureClient`, `stac.StacClient`, `vizx.grid_layer`, `vizx.plot_cog`, `vizx.plot_file`, `vizx.plot_interactive`, `vizx.plot_pmtiles`, `vizx.plot_static`, `vizx.pmtiles_layer`, `vizx.simplify_tiles_from_source`.
+Python helpers: `pmtiles.pmtiles_info`, `sample.download_dem_aoi`, `sample.download_naip_aoi`, `sample.overture.OvertureClient`, `stac.StacClient`, `tiles.functions.gbx_tiles_build_overviews`, `tiles.functions.gbx_tiles_to_folder`, `tiles.functions.gbx_tiles_to_pmtiles`, `tiles.functions.gbx_tiles_write`, `uc.install`, `vizx.grid_layer`, `vizx.plot_cog`, `vizx.plot_file`, `vizx.plot_interactive`, `vizx.plot_pmtiles`, `vizx.plot_static`, `vizx.pmtiles_layer`, `vizx.simplify_tiles_from_source`.
 
 ### Formats
 
@@ -46,9 +47,9 @@ Python helpers: `pmtiles.pmtiles_info`, `sample.download_dem_aoi`, `sample.downl
 
 1. Import the notebooks into a Databricks workspace.
 2. Set `catalog_name` and `schema_name` in `config_nb`, and check that the Volume `data` exists.
-3. Run notebooks 01 to 04 in numeric order.
+3. Run notebooks 01 to 05 in numeric order.
 
-Tested with GeoBrix 0.6.0.
+Tested with GeoBrix 0.6.1.
 <!-- END GENERATED what-this-shows -->
 
 ## Notebooks at a glance
@@ -85,6 +86,15 @@ Tested with GeoBrix 0.6.0.
 - **Shard catalog + mosaic manifest** — a `sf_building_shards` Delta table maps each shard key to its archive path and bounds (`pmtiles_info`), and a `mosaic.json` manifest lets a client discover and assemble the shards with no tile server.
 - **Web-scale delivery pattern** — buffering the source query while keeping output tiles non-overlapping across shards keeps boundaries clean and avoids double-rendering; the mosaic pattern scales a single AOI into the per-file size range that object stores and CDNs serve efficiently.
 
+### 05 — Tile Tables at County Scale
+
+![Notebook 05 — NAIP aerial → z18 tile table → overviews → XYZ folder and PMTiles → parent tile on a SQL warehouse](../../../resources/images/diagrams/helios/helios-05.png)
+
+- **A tile table of real imagery** — the `pmtiles_gbx` raster reader renders 0.6 m NAIP into WebP tiles at z18. That is the finest zoom the pixels support. `gbx_tiles_write` keeps them as rows of one Delta table. `SIZE` picks the area: a 3 km box, the north of San Francisco or nine Bay Area counties.
+- **Overviews and a skip** — `gbx_tiles_build_overviews` builds z17 down to z10 from the z18 tiles, so the imagery is read once. A second call checks the z18 tiles and writes nothing.
+- **Two exports** — `gbx_tiles_to_folder` writes a `{z}/{x}/{y}.webp` folder for any static host. `gbx_tiles_to_pmtiles` writes one archive. Both read the same table.
+- **A parent tile on a SQL warehouse** — the Unity Catalog function `gbx_rst_tileparent` builds a z17 tile from its four z18 children on a warehouse. The notebook compares the result with the stored tile.
+
 ---
 
 ## Files
@@ -96,22 +106,23 @@ Tested with GeoBrix 0.6.0.
 | `02. Visual Basemap (XYZ).ipynb` | Downloads NAIP aerial imagery for the SF AOI via `NaipDownloader`, reprojects to Web Mercator with `gbx_rst_to_webmercator`, generates an XYZ tile pyramid with `gbx_rst_xyzpyramid`, and writes `sf_naip.pmtiles` with `gbx_pmtiles_agg`. |
 | `03. Analytical Core (COG + STAC).ipynb` | Downloads a 3DEP DEM via `DemDownloader`, converts it to a COG with `gbx_rst_cog_convert`, builds a STAC Delta catalog, derives slope/aspect/hillshade, packages `sf_hillshade.pmtiles`, and computes a per-H3-cell `solar_score` with `gbx_rst_h3_rastertogridavg` + native Databricks SQL. |
 | `04. Distributed Sharding & Mosaic.ipynb` | Re-publishes the SF buildings vector layer as a **multi-archive** PMTiles mosaic: assigns each pyramid tile to a coarse parent shard (z11), packs one `.pmtiles` per shard with `groupBy(shard).agg(gbx_pmtiles_agg)`, and writes a `sf_building_shards` Delta catalog + `mosaic.json` manifest (bounds via `pmtiles_info`) for client-side mosaic assembly. |
+| `05. Tile Tables at County Scale.ipynb` | Stages 0.6 m NAIP imagery for a box or for each county with `NaipDownloader`, renders the z18 tiles with the `pmtiles_gbx` raster reader into a tile table with `gbx_tiles_write`, builds z17 to z10 with `gbx_tiles_build_overviews`, exports an XYZ folder (`gbx_tiles_to_folder`) and a PMTiles archive (`gbx_tiles_to_pmtiles`), and checks a parent tile built by the Unity Catalog function `gbx_rst_tileparent` on a SQL warehouse. |
 
 ---
 
 ## Prerequisites
 
 - **Databricks Runtime 17.3 LTS / 18 LTS, or Serverless** (Scala 2.13 / Spark 4 / Python 3.12). The default runs at the Python level on Serverless (set Environment to version 6). The JVM level needs a dedicated cluster. Install the env wheel and the GeoBrix JAR as cluster libraries, or use the GeoBrix DCS image on DBR 19.
-- **GeoBrix 0.6.0.** `config_nb.ipynb` `%pip`-installs `geobrix[stac,vizx]` (the env6 wheel, with the Overture CLI as a separate step) from the v0.6.0 GitHub release (other installs: [Installation](https://databrickslabs.github.io/geobrix/docs/installation)). To use the JVM engine too, run on a dedicated cluster with the JAR installed (see [Choose an install path](https://databrickslabs.github.io/geobrix/docs/installation#choose-an-install-path)).
+- **GeoBrix 0.6.2.** `config_nb.ipynb` `%pip`-installs `geobrix[stac,vizx]` (the env6 wheel, with the Overture CLI as a separate step) from the v0.6.2 GitHub release (other installs: [Installation](https://databrickslabs.github.io/geobrix/docs/installation)). To use the JVM engine too, run on a dedicated cluster with the JAR installed (see [Choose an install path](https://databrickslabs.github.io/geobrix/docs/installation#choose-an-install-path)).
 - **Unity Catalog.** Edit `config_nb.ipynb` to set `catalog_name` and `schema_name`. A Volume named `data` must already exist under `<catalog>/<schema>` — the notebooks create sub-directories inside it but will not create the Volume itself.
-- **Network access.** NB01 reads Overture Maps via `OvertureClient`; NB02 fetches NAIP via `NaipDownloader` and NB03 fetches 3DEP via `DemDownloader`, both from Planetary Computer STAC (online-only — no offline fallback). Classic cluster outbound internet is sufficient; Serverless has it by default.
+- **Network access.** NB01 reads Overture Maps via `OvertureClient`. NB02 and NB05 fetch NAIP via `NaipDownloader`. NB03 fetches 3DEP via `DemDownloader`. Both read Planetary Computer STAC, online-only. Classic cluster outbound internet is sufficient; Serverless has it by default.
 
 ---
 
 ## Run order
 
 1. Open `config_nb.ipynb`, set `catalog_name` / `schema_name`, and verify the Volume exists.
-2. Run notebooks in numeric order: **01 → 02 → 03 → 04**. Each notebook starts with `%run ./config_nb` so the shared state is re-established every time. NB04 reuses NB01's building footprints (if `overture_buildings_meta` is absent, it re-fetches them from Overture).
+2. Run notebooks in numeric order: **01 → 02 → 03 → 04 → 05**. Each notebook starts with `%run ./config_nb` so the shared state is re-established every time. NB04 reuses NB01's building footprints (if `overture_buildings_meta` is absent, it re-fetches them from Overture). NB05 stands alone: it stages its own 0.6 m imagery and needs no other notebook.
 
 Each notebook is safe to re-run — outputs are written with skip-guards so already-built files are not re-downloaded or re-tiled. Set `FORCE_REBUILD = True` in a cell right after `%run ./config_nb` to force a full rebuild of that notebook's outputs.
 
@@ -141,6 +152,24 @@ sf_buildings.pmtiles   sf_naip.pmtiles              sf_hillshade.pmtiles
                             → solar site-selection view
 ```
 
+NB05 starts from NAIP again and keeps it as a tile table:
+
+```
+NAIP aerial, 0.6 m (NaipDownloader, one box or one box per county)
+        │
+        ▼ pmtiles_gbx raster reader + gbx_tiles_write
+z18 tile table (Delta)
+        │
+        ▼ gbx_tiles_build_overviews (z17 → z10, then a skip)
+tile table, z10 to z18
+        │
+  ┌─────┴────────────────────────┬──────────────────────────────┐
+  ▼                              ▼                              ▼
+gbx_tiles_to_folder       gbx_tiles_to_pmtiles          gbx_rst_tileparent
+{z}/{x}/{y}.webp           one .pmtiles archive          (Unity Catalog function,
+                                                          SQL warehouse) → z17 check
+```
+
 ---
 
 ## Serverless execution strategy
@@ -157,6 +186,7 @@ This series runs on **Serverless** — set the notebook **Environment to version
 
 - **GeoBrix VectorX** (`vectorx` / SQL): `gbx_st_asmvt`, `gbx_st_asmvt_pyramid`, `gbx_pmtiles_agg` (single-archive, and grouped `groupBy(shard).agg(gbx_pmtiles_agg)` for a sharded mosaic in NB04).
 - **GeoBrix RasterX** (`rasterx` / SQL): `gbx_rst_to_webmercator`, `gbx_rst_xyzpyramid`, `gbx_rst_cog_convert`, `gbx_rst_slope`, `gbx_rst_aspect`, `gbx_rst_hillshade`, `gbx_rst_h3_rastertogridavg`.
+- **GeoBrix tile tables** (`tiles`): `gbx_tiles_write`, `gbx_tiles_build_overviews`, `gbx_tiles_to_folder`, `gbx_tiles_to_pmtiles` — a Delta table of map tiles, its overviews and its two exports (NB05). `gbx_rst_tileparent` is the parent of four tiles, as a Unity Catalog function on a SQL warehouse (NB05).
 - **GeoBrix sample downloaders**: `OvertureClient.discover` / `download` / `read` (buildings, NB01); `NaipDownloader` (NAIP, NB02) and `DemDownloader` (3DEP, NB03), both wrapping `StacClient` (distributed STAC search / download / repair).
 - **GeoBrix VizX**: `plot_pmtiles`, `plot_cog`, `pmtiles_info`, `show_pmtiles`.
 - **Databricks built-in ST / H3** (on-ramp to native): `st_geomfromwkb`, `st_area`, `st_centroid` (roof metrics, NB01); `h3_longlatash3` (roof density, NB01); `h3_centeraswkb` (H3 solar-suitability cell geometry, NB03).
@@ -170,7 +200,7 @@ This series runs on **Serverless** — set the notebook **Environment to version
 - **NAIP and 3DEP network reachability.** Both require outbound internet access via Planetary Computer and have no offline fallback — NB02 (`NaipDownloader`) and NB03 (`DemDownloader`) skip or error if the endpoint is unreachable.
 - **`plot_pmtiles` base64 size guard.** The inline embed is bounded by the notebook cell-output cap (~10 MB default, 20 MB max), and `displayHTML` inflates the payload ~2–3× — so an archive over **~4–5 MB** falls back to a static thumbnail. Scope the AOI/zoom range, use `interactive_fit="downzoom"`, or stream from an `https://` URL if the archive exceeds the ceiling.
 - **Repartition by column on Serverless.** A number-only `repartition(N)` is AQE-coalesced on Serverless. Always repartition by a data column (e.g., `repartition(N, "tile_x")`) before distributed UDF calls. See [Serverless execution strategy](#serverless-execution-strategy) above.
-- **Wheel install is one line.** `config_nb` installs `geobrix[stac,vizx]` (the env6 wheel, with the Overture CLI as a separate step) from the v0.6.0 GitHub release. Without the extras, the STAC and plotting imports fail with `ModuleNotFoundError`. For a staged Volume wheel, see [Installation](https://databrickslabs.github.io/geobrix/docs/installation).
+- **Wheel install is one line.** `config_nb` installs `geobrix[stac,vizx]` (the env6 wheel, with the Overture CLI as a separate step) from the v0.6.2 GitHub release. Without the extras, the STAC and plotting imports fail with `ModuleNotFoundError`. For a staged Volume wheel, see [Installation](https://databrickslabs.github.io/geobrix/docs/installation).
 
 ---
 

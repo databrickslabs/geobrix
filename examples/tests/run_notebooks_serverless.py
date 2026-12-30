@@ -10,7 +10,7 @@ wheel's (python/geobrix/envs/env<N>/extra-<name>.txt) and its environment versio
 the wheel's; for the plain wheel they are read from pyproject.toml.
 
 Usage examples:
-  # Run the four Helios notebooks with defaults (the env6 wheel, extras=stac,vizx):
+  # Run the five Helios notebooks with defaults (the env6 wheel, extras=stac,vizx):
   python run_notebooks_serverless.py \\
     --dir examples/notebooks/helios \\
     --extra-deps rich

@@ -154,19 +154,20 @@ examples:
     tagline: "Turn rooftop, imagery and terrain data into PMTiles maps for solar site selection"
     what:
       - >-
-        A four-notebook series that takes one San Francisco bounding box and turns it into self-contained PMTiles archives,
+        A five-notebook series that takes one San Francisco bounding box and turns it into self-contained PMTiles archives,
         one per data modality: building footprints, aerial imagery and terrain.
       - >-
         It scores candidate rooftops by sun exposure from slope, aspect and hillshade, then shards a layer into a
-        multi-archive mosaic for web-scale delivery.
+        multi-archive mosaic for web-scale delivery. A last notebook keeps aerial imagery in a tile table, from a park to nine counties.
     reuse: needs adaptation
     reuse_note: Change the bounding box to build the same maps elsewhere.
     business_user: No. A data engineer runs the notebooks.
     prerequisites:
       - Serverless (set Environment to version 6), or Databricks Runtime 17.3 LTS or 18 LTS. The default runs at the Python level.
-      - GeoBrix 0.6.0. `config_nb` installs the `geobrix[stac,vizx]` environment 6 wheel and, in a separate step, the Overture CLI.
+      - GeoBrix 0.6.2. `config_nb` installs the `geobrix[stac,vizx]` environment 6 wheel and, in a separate step, the Overture CLI.
       - A Unity Catalog catalog and schema set in `config_nb`, and a Volume named `data` that already exists under the schema.
       - Network access over HTTPS to Overture Maps and to Planetary Computer for NAIP and 3DEP. There is no offline fallback.
+      - For notebook 05, a SQL warehouse and the right to create functions in one schema.
     tags: [pmtiles, solar, terrain, hillshade, overture, naip, tiling, web-maps]
   orthomosaic:
     tagline: "Turn drone photos into a georeferenced orthomosaic and segmented objects"
@@ -414,10 +415,11 @@ assets:
     asset_type: demo
     resource_url: https://databrickslabs.github.io/geobrix/docs/notebooks/helios
     description: >-
-      Turn rooftop, imagery and terrain data into PMTiles maps for solar site selection. A four-notebook series that
+      Turn rooftop, imagery and terrain data into PMTiles maps for solar site selection. A five-notebook series that
       takes one San Francisco bounding box and turns it into self-contained PMTiles archives, one per data modality:
       building footprints, aerial imagery and terrain. It scores candidate rooftops by sun exposure from slope, aspect
-      and hillshade, then shards a layer into a multi-archive mosaic for web-scale delivery.
+      and hillshade, then shards a layer into a multi-archive mosaic for web-scale delivery. A last notebook keeps
+      aerial imagery in a tile table, from a park to nine counties.
     is_customer_facing: true
     tags: [pmtiles, solar, terrain, hillshade, overture, naip, geobrix]
   - external_ref: geobrix-example-orthomosaic

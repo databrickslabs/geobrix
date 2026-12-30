@@ -194,10 +194,10 @@ series:
     run:
       - Import the notebooks into a Databricks workspace.
       - Set `catalog_name` and `schema_name` in `config_nb`, and check that the Volume `data` exists.
-      - Run notebooks 01 to 04 in numeric order.
+      - Run notebooks 01 to 05 in numeric order.
     compute: Serverless environment 6, with no JAR.
     tier: bronze
-    tested_with: "0.6.0"
+    tested_with: "0.6.1"
     screenshot: resources/images/screenshots/helios_solar_score.png
     links: [installation, api/stac]
 

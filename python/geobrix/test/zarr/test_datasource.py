@@ -522,22 +522,47 @@ def test_a_variable_added_after_a_workers_first_task_is_not_read_stale(
     _guard_after_first_task({"path": str(path), "output": output}, rewrite)
 
 
+@pytest.mark.parametrize("how", ["array", "values only"])
 @pytest.mark.parametrize("output", ["blocks", "tiles"])
 @pytest.mark.parametrize("fmt", [2, 3])
 def test_a_level_not_read_rewritten_after_a_workers_first_task_is_not_read_stale(
-    tmp_path, fmt, output
+    tmp_path, fmt, output, how
 ):
     """A multiscale read picks its level from every level's longitude (``_level_cell``): level ``1`` rewritten
-    finer than ``0`` makes ``1`` the level to read, though the plan read none of ``1``'s data.
+    finer than ``0`` makes ``1`` the level to read, though the plan read none of ``1``'s data. Rewritten as a
+    new array (its document too) or its values only (the chunk file alone changes).
     """
     path = tmp_path / "s.zarr"
     g = _pyramid(path, fmt)
+    finer = 0.5 * (np.arange(4) + 0.5)
 
     def rewrite():
-        _array(g["1"], "longitude", 0.5 * (np.arange(4) + 0.5), ("longitude",), fmt)
+        if how == "array":
+            _array(g["1"], "longitude", finer, ("longitude",), fmt)
+        else:
+            g["1"]["longitude"][:] = finer
 
     _guard_after_first_task(
         {"path": str(path), "variables": "t2m", "output": output}, rewrite
+    )
+
+
+@pytest.mark.parametrize("output", ["blocks", "tiles"])
+@pytest.mark.parametrize("fmt", [2, 3])
+def test_coordinate_values_rewritten_after_a_workers_first_task_are_not_read_stale(
+    tmp_path, fmt, output
+):
+    """The plan's labels, cell steps and bounds come from the coordinates' chunk files: rewriting the values
+    alone (``arr[:] = ...``, no document changes) must not leave a cached worker on the old labels.
+    """
+    path = tmp_path / "s.zarr"
+    g = _small_store(path, fmt)
+
+    def rewrite():
+        g["longitude"][:] = np.arange(6.0) * 0.5 + 10.25
+
+    _guard_after_first_task(
+        {"path": str(path), "variables": "v", "output": output}, rewrite
     )
 
 
@@ -579,17 +604,32 @@ def test_a_zattrs_created_after_a_workers_first_task_is_not_read_stale(
     )
 
 
-@pytest.mark.parametrize("change", ["touched", "stray directory", "array not read"])
+@pytest.mark.parametrize(
+    "change, variables, derived",
+    [
+        ("touched", "v", True),
+        ("stray directory", "v", False),
+        ("array not read", "v", False),
+        ("stray directory", None, True),
+    ],
+)
 @pytest.mark.parametrize("fmt", [2, 3])
-def test_a_touched_but_unchanged_store_is_read_on(tmp_path, fmt, change):
-    """A difference the check sees but the plan does not (a document only touched, a directory or an array the
-    plan does not read added) derives the plan again, finds the planner's fingerprint, and the task reads.
+def test_a_touched_but_unchanged_store_is_read_on(
+    tmp_path, fmt, change, variables, derived
+):
+    """A difference the plan does not depend on never refuses a read. A document only touched is a difference
+    the check sees: the plan is derived again, finds the planner's fingerprint, and the task reads. A directory
+    or an array a plan of named ``variables`` never looked at is not in its identity: the cached plan serves
+    the task. A plan of every variable lists the store, so a new directory derives it again, and it reads on.
     """
     import os
 
     path = tmp_path / "s.zarr"
     g = _small_store(path, fmt)
-    reader = ZarrGbxReader({"path": str(path), "variables": "v", "output": "blocks"})
+    options = {"path": str(path), "output": "blocks"}
+    if variables:
+        options["variables"] = variables
+    reader = ZarrGbxReader(options)
     partitions = reader.partitions()
     first = _cells(reader, partitions)
     part = partitions[0]
@@ -601,26 +641,64 @@ def test_a_touched_but_unchanged_store_is_read_on(tmp_path, fmt, change):
     elif change == "stray directory":
         (path / "notes").mkdir()
     else:
-        _array(
-            g,
-            "w",
-            np.zeros((4, 4, 6), "float32"),
-            ("time", "latitude", "longitude"),
-            fmt,
-        )
+        dims = ("time", "latitude", "longitude")
+        _array(g, "w", np.zeros((4, 4, 6), "float32"), dims, fmt)
     assert _cells(reader, partitions) == first
     after = datasource._task_state(part.nonce, reader._key, part.cap)
-    assert after is not before  # derived again, from the store as it is
-    assert after.fingerprint == before.fingerprint and after.identity != before.identity
+    assert (after is not before) is derived
+    assert after.fingerprint == before.fingerprint
+
+
+@pytest.mark.parametrize("fmt", [2, 3])
+def test_a_named_plans_identity_is_what_its_decisions_looked_at(tmp_path, fmt):
+    """With named ``variables`` the identity is the entries of the nodes the plan looked up (the variable, each
+    coordinate candidate from its group up to the root, the grid-mapping candidates, the groups above them),
+    found or not, and the chunk files of the coordinates it read; never an array it did not look at, and no
+    listing. So it is the same with 40 unrelated arrays in the store as with none."""
+    path = tmp_path / "s.zarr"
+    g = _small_store(path, fmt, group="a/b", grid_mapping="EPSG:4326")
+    # a tiles plan: its CRS is the grid mapping's (a blocks plan never looks the grid mapping up)
+    key = tuple(
+        sorted({"path": str(path), "variables": "a/b/v", "output": "tiles"}.items())
+    )
+
+    def identity():
+        datasource._task_state.cache_clear()
+        return datasource._task_state("n", key, None).identity
+
+    lean = identity()
+    dims = ("time", "latitude", "longitude")
+    for i in range(40):
+        _array(g, f"u{i:02d}", np.zeros((4, 4, 6), "float32"), dims, fmt)
+    wide = identity()
+    assert [e[:2] for e in wide] == [e[:2] for e in lean]
+    nodes = {rel.rpartition("/")[0] for kind, rel, _ in wide if kind == "doc"}
+    assert not any(n.startswith("u") for n in nodes)
+    assert {"", "a", "a/b", "a/b/v", "time", "latitude", "longitude", "crs"} <= nodes
+    absent = {
+        rel.rpartition("/")[0] for kind, rel, v in wide if kind == "doc" and v is None
+    }
+    assert {"a/b/time", "a/time", "a/b/crs"} <= absent  # looked up, not there
+    chunks = sorted(rel for kind, rel, _ in wide if kind == "chunk")
+    assert [c.split("/")[0] for c in chunks] == ["latitude", "longitude", "time"]
+    assert not [e for e in wide if e[0] == "dir"]
+    assert len(wide) == NAMED_IDENTITY[fmt], wide
+
+
+NAMED_IDENTITY = {
+    3: 20,
+    2: 37,
+}  # entries of test_a_named_plans_identity_is_what_its_decisions_looked_at
 
 
 @pytest.mark.parametrize(
     "store", ["era5_v2", "era5_v3_sharded", "pyramid_v2", "pyramid_v3", "nested_v2"]
 )
 def test_the_identity_is_every_document_the_plan_read(tmp_path, request, store):
-    """By construction: the identity is what the metadata walk read (each document, each path it found
-    absent, each group listing), recorded as it read it. Every document the plan holds is in it but
-    ``.zmetadata``, which only hints the walk (the plan's documents are each node's own).
+    """By construction: a plan of every variable walks the whole store, so its identity is what the metadata
+    walk read (each document, each path it found absent, each group listing), recorded as it read it. Every
+    document the plan holds is in it but ``.zmetadata``, which only hints the walk (the plan's documents are
+    each node's own).
     """
     if store.startswith("pyramid"):
         path = tmp_path / "p.zarr"
@@ -673,12 +751,15 @@ def _probe_store(path):
     (path / "_gbx_cut.json").write_text("{}")
 
 
-PER_TASK_REQUESTS = 13  # probe store: 12 stats (4 root paths, 2 per array x 4) and 1 listing of the root
+# probe store, per cached task: 12 document stats (4 root paths, 2 per array x 4), 3 coordinate chunk stats,
+# and for a plan of every variable 1 listing of the root
+PER_TASK_REQUESTS = {"named": 15, "every": 16}
 
 
+@pytest.mark.parametrize("plan", ["named", "every"])
 @pytest.mark.parametrize("output", ["blocks", "tiles"])
 def test_the_per_task_identity_check_asks_for_stats_and_listings_only(
-    tmp_path, monkeypatch, output
+    tmp_path, monkeypatch, output, plan
 ):
     """A task served from the worker's cache stats each document the plan read (and each path it found absent)
     and lists each group it listed: one request each, issued together, nothing opened. The count on the probe
@@ -688,9 +769,10 @@ def test_the_per_task_identity_check_asks_for_stats_and_listings_only(
 
     path = tmp_path / "ida.zarr"
     _probe_store(path)
-    reader = ZarrGbxReader(
-        {"path": str(path), "variables": "mean_sea_level_pressure", "output": output}
-    )
+    options = {"path": str(path), "output": output}
+    if plan == "named":
+        options["variables"] = "mean_sea_level_pressure"
+    reader = ZarrGbxReader(options)
     partitions = reader.partitions()
     list(reader.read(partitions[0]))  # derive and cache
     seen = []
@@ -716,11 +798,11 @@ def test_the_per_task_identity_check_asks_for_stats_and_listings_only(
     )
     monkeypatch.undo()
     kinds = sorted({k for k, _ in seen})
-    assert kinds == ["listdir", "stat"], seen
-    assert 10 <= len(seen) <= PER_TASK_REQUESTS, (len(seen), seen)
+    assert kinds == (["listdir", "stat"] if plan == "every" else ["stat"]), seen
+    assert 10 <= len(seen) <= PER_TASK_REQUESTS[plan], (len(seen), seen)
     asked = sorted(os.path.relpath(p, path) for _, p in seen)
     assert asked == sorted(rel or "." for _, rel, _ in state.identity)  # each once
-    assert sum(1 for k, _ in seen if k == "listdir") == 1  # the root, the only group
+    assert sum(1 for k, _ in seen if k == "stat") == 15  # 12 documents, 3 chunk files
 
 
 def test_the_tile_cap_follows_the_runtime(tmp_path, monkeypatch):

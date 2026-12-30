@@ -51,6 +51,7 @@ from databricks.labs.gbx.zarr._access import (
     resolve_access,
 )
 from databricks.labs.gbx.zarr._meta import (
+    NODE_DOCS,
     ArrayMeta,
     _check_mask_flag,
     byte_probe,
@@ -351,6 +352,69 @@ def parse_documents(
 # --- the source ----------------------------------------------------------------------
 
 
+class _Watched(dict):
+    """A map of a plain store's walk (arrays, unsupported arrays, or documents by store key) that tells a
+    ``_register.ReadRecord`` which nodes a plan looks at (since 0.6.2): a key looked up, found or not, is a
+    node used; anything that walks the whole map depends on every node; ``children`` scans one group.
+    It reads like the dict it is."""
+
+    def __init__(self, data, record, docs: bool = False):
+        super().__init__(data)
+        self._record = record
+        self._docs = docs  # keys are store keys (``t2m/zarr.json``): the node is the key's parent
+
+    def _use(self, key) -> None:
+        if isinstance(key, str):
+            self._record.use(key.rpartition("/")[0] if self._docs else key)
+
+    def __getitem__(self, key):
+        self._use(key)
+        return dict.__getitem__(self, key)
+
+    def get(self, key, default=None):
+        self._use(key)
+        return dict.get(self, key, default)
+
+    def __contains__(self, key) -> bool:
+        self._use(key)
+        return dict.__contains__(self, key)
+
+    def __iter__(self):
+        self._record.use_all()
+        return dict.__iter__(self)
+
+    def __len__(self) -> int:
+        self._record.use_all()
+        return dict.__len__(self)
+
+    def keys(self):
+        self._record.use_all()
+        return dict.keys(self)
+
+    def values(self):
+        self._record.use_all()
+        return dict.values(self)
+
+    def items(self):
+        self._record.use_all()
+        return dict.items(self)
+
+    def children(self, group: str) -> dict:
+        """The entries whose node is a child of ``group``: the group's listing and each of them are used."""
+        self._record.use_children(group)
+        out = {k: v for k, v in dict.items(self) if k.rpartition("/")[0] == group}
+        for k in out:
+            self._use(k)
+        return out
+
+
+def _children(arrays: dict, group: str) -> dict:
+    """The arrays of ``arrays`` directly in ``group``."""
+    if isinstance(arrays, _Watched):
+        return arrays.children(group)
+    return {k: v for k, v in arrays.items() if k.rpartition("/")[0] == group}
+
+
 @dataclass
 class _Source:
     """What the driver knows about a store: documents, arrays, and how to read its rows."""
@@ -366,6 +430,9 @@ class _Source:
     snap: object = None
     pinned: bool = (
         False  # a version_as_of/timestamp_as_of read: a sync cannot change what it reads
+    )
+    record: object = (
+        None  # a plain store's _register.ReadRecord, when the caller keeps one
     )
 
     def rows(self, meta: ArrayMeta, keys: list[str] | None) -> dict[str, list[dict]]:
@@ -418,7 +485,17 @@ def _open_source(
         metas, arrays, unsupported = read_base_metadata(
             root, tolerant=True, record=record
         )
-    return _Source("plain", root, None, metas, arrays, unsupported)
+    if record is None:
+        return _Source("plain", root, None, metas, arrays, unsupported)
+    return _Source(
+        "plain",
+        root,
+        None,
+        _Watched(metas, record, docs=True),
+        _Watched(arrays, record),
+        _Watched(unsupported, record),
+        record=record,
+    )
 
 
 def _open_table(spark, table, version_as_of, timestamp_as_of) -> _Source:
@@ -562,11 +639,10 @@ def _level_cell(src: _Source, asset: str) -> float:
     """
     from databricks.labs.gbx.zarr._tiles import _is_lon_like
 
-    for path, meta in sorted(src.arrays.items()):
+    for path, meta in sorted(_children(src.arrays, asset).items()):
         name = path.rpartition("/")[2]
         if (
-            path.rpartition("/")[0] == asset
-            and meta.dims == (name,)
+            meta.dims == (name,)
             and len(meta.shape) == 1
             and meta.shape[0] > 1
             and _is_lon_like(name, meta.attrs)
@@ -766,9 +842,10 @@ def _read_coordinates(src: _Source, paths) -> dict[str, np.ndarray]:
     out = {}
     if src.kind == "plain":
         for path in paths:
-            arr = open_plain_array(
-                src.root, path, engine="auto", documents=src.arrays.get(path)
-            )
+            meta = src.arrays.get(path)
+            if src.record is not None and meta is not None:
+                src.record.chunks(path, meta)  # before the values are read
+            arr = open_plain_array(src.root, path, engine="auto", documents=meta)
             out[path] = read_box(arr, (slice(None),))
     else:
         from databricks.labs.gbx.zarr._store import ManifestStore
@@ -824,6 +901,9 @@ def _read_text_coordinates(src: _Source, paths) -> dict[str, np.ndarray]:
                 store = ManifestStore(src.metas, rows, src.reader(), {path: probe})
                 values = zarr.open_array(store=store, path=path, mode="r")[:]
             else:
+                probe = byte_probe(src.metas, path) if src.record is not None else None
+                if probe is not None:
+                    src.record.chunks(path, probe)  # before the values are read
                 values = zarr.open_array(store=src.root, path=path, mode="r")[:]
         except ZarrStoreDrift as e:
             raise ZarrStoreDrift(
@@ -1538,8 +1618,10 @@ def _resolve_axes(src: _Source, variables, sel, isel, decode, flag):
     for v in variables:
         dim_coords[v] = tuple(_coordinate_of(d, v, src) for d in arrays[v].dims)
     wanted = {c for cs in dim_coords.values() for c in cs if c}
-    text = {c for c in wanted & set(src.unsupported) if is_text_document(src.metas, c)}
-    stored = _read_coordinates(src, wanted - set(src.unsupported))
+    # looked up one by one: a plain store's plan depends on the arrays it looks at (_Watched)
+    undecodable = {c for c in wanted if c in src.unsupported}
+    text = {c for c in undecodable if is_text_document(src.metas, c)}
+    stored = _read_coordinates(src, wanted - undecodable)
     coords = {p: _coord_values(v, arrays[p], decode, flag) for p, v in stored.items()}
     for p, labels in _read_text_coordinates(
         src, text
@@ -1656,7 +1738,12 @@ def _plan(
         output=output,
         root=src.root,
         base_root=src.base_root,
-        docs={k: raw for k, raw in src.metas.items() if k.rpartition("/")[0] in read},
+        docs={
+            k: src.metas[k]
+            for v in read
+            for k in (f"{v}/{d}" for d in (*NODE_DOCS, ".zattrs"))
+            if k in src.metas
+        },
         arrays=read,
         axes={v: tuple(a) for v, a in axes.items()},
         coords=(

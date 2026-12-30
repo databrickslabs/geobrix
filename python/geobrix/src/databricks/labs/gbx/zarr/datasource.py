@@ -17,9 +17,10 @@ workers and a later read of a changed store must not meet an earlier read's plan
 partition also carries a fingerprint of the planner's state: a worker that derives something
 else, because the store changed since the plan, raises ``ZarrError`` rather than read cells
 the plan did not count. A plain store has no snapshot; it is read as it is, and a worker that
-serves a task from its cached plan first takes again what the plan read (since 0.6.2): a stat of each
-metadata document, and of each path found absent, and a listing of each group the walk listed. A store
-rewritten after the worker's first task is derived again, or refused, and never read stale.
+serves a task from its cached plan first takes again what the plan's decisions depend on (since 0.6.2): a
+stat of each metadata document it looked at (found or not) and of each coordinate chunk file it read, and,
+for a plan of every variable, a listing of each group (``_register.ReadRecord``). A store rewritten after
+the worker's first task is derived again, or refused, and never read stale.
 
 This module must not import ``databricks.labs.gbx.ds`` at module level: importing any ds
 module runs ``ds/__init__``, and a worker unpickling the reader imports this module first
@@ -413,9 +414,10 @@ class _State:
 
 
 def _derive_state(key: tuple, cap: int | None) -> _State:
-    """The plan of a read, and the identity of what it was made from: everything the metadata walk read
-    (``_register.ReadRecord``), recorded as it was read, so no rewrite can fall between a read and its baseline,
-    and no metadata the plan took is left out of it."""
+    """The plan of a read, and the identity of what it was made from (``_register.ReadRecord``): what the
+    metadata walk and the coordinate reads took from the store, recorded as it was read (so no rewrite can fall
+    between a read and its baseline), narrowed to the nodes the plan's decisions looked at.
+    """
     from databricks.labs.gbx.zarr._register import ReadRecord
 
     opts = parse_options(dict(key))
@@ -447,7 +449,7 @@ def _task_state(nonce: str, key: tuple, cap: int | None) -> _State:
 def _current_state(nonce: str, key: tuple, cap: int | None) -> _State:
     """``_task_state``, checked once per task: a state served from the worker's cache is only as
     old as the worker's first task of this read, which can be the length of the job. What it was
-    derived from is taken again (a stat per document and per path found absent, a listing per
+    derived from is taken again (a stat per document, path found absent or chunk file, a listing per
     group, issued together: ``_register.current_identity``); if anything differs, the state is
     derived again from the store as it is now, and the caller compares its fingerprint with the
     planner's, so a store that changed in a way the plan sees raises the guard error and one that

@@ -1019,16 +1019,26 @@ def _list_entries(path: str) -> tuple[list[str], list[str]]:
 
 
 class ReadRecord:
-    """What a metadata walk of a plain store read, as it read it (since 0.6.2): each document with the
-    ``(size, mtime_ns)`` it had when opened, each path it probed and found absent (``None``), and each group
-    it listed with the names the listing held.
+    """What a plan of a plain store read from it, as it read it (since 0.6.2), and which of that the plan's
+    decisions looked at.
 
-    ``read_base_metadata`` fills it at the one place documents are read (``_Reader``), so a plan made from the
-    walk depends on no metadata the record lacks (coordinate values are chunk data, which it does not cover):
-    ``zarr_gbx`` keeps the record's ``identity()`` with a worker's
-    cached plan and takes it again (``current_identity``) before serving a later task from it. A listing is
-    kept as its names, not the directory's mtime: on a Volume a directory is a key prefix of the object
-    store, whose mtime need not move when a child is added.
+    Read: each metadata document with the ``(size, mtime_ns)`` it had when opened, each path the walk probed
+    and found absent (``None``), each group it listed with the names the listing held, and each chunk file of
+    a coordinate the plan read (``chunks``). ``read_base_metadata`` fills the first three at the one place
+    documents are read (``_Reader``); ``_read._read_coordinates`` the last, before it reads the values.
+
+    Looked at: a plan of a plain store reads the walk's results through ``_read._Watched`` maps, which note each
+    node (array, group or document path) a decision looks up, present or not (``use``), each group whose
+    children it scans (``use_children``), and anything that walks the whole store (``use_all``): the default
+    choice of variables does. ``identity()`` is the read entries of the nodes looked at (and of the groups
+    above them), so an array a plan with named ``variables`` never looked at is not in it, and everything the
+    walk read when the plan walked the whole store. A node looked up and not found has the documents that
+    would make it a node in the identity as absent, so its arrival is a difference.
+
+    ``zarr_gbx`` keeps the ``identity()`` with a worker's cached plan and takes it again
+    (``current_identity``) before serving a later task from it. A listing is kept as its names, not the
+    directory's mtime: on a Volume a directory is a key prefix of the object store, whose mtime need not
+    move when a child is added.
 
     ``.zmetadata`` is left out: it only hints the walk (more child names to probe, read with fewer retries,
     a disagreement logged), and the plan's documents are each node's own, which are recorded. A Zarr v3
@@ -1039,20 +1049,78 @@ class ReadRecord:
 
     def __init__(self) -> None:
         self.root = ""  # the store's local root, set by read_base_metadata
+        self.fmt = 0  # its Zarr format, set by read_base_metadata
         self._seen: dict[tuple[str, str], object] = {}
+        self._node: dict[tuple[str, str], str] = {}  # each entry's node
+        self._used: set[str] = set()
+        self._scanned: set[str] = set()
+        self._all = False
+
+    def _put(self, kind: str, rel: str, node: str, state) -> None:
+        self._seen[(kind, rel)] = state
+        self._node[(kind, rel)] = node
 
     def document(self, key: str, seen: tuple[int, int] | None) -> None:
         if key not in self._HINTS:
-            self._seen[("doc", key)] = seen
+            self._put("doc", key, key.rpartition("/")[0], seen)
 
     def listing(self, group: str, names) -> None:
-        self._seen[("dir", group)] = tuple(sorted(names))
+        self._put("dir", group, group, tuple(sorted(names)))
+
+    def chunks(self, node: str, meta) -> None:
+        """Each object (chunk or shard file) of the array ``meta`` at ``node``, stat-ed before the plan reads
+        its values: absent ones too (they read as the fill value)."""
+        import itertools
+        import math
+
+        grid = meta.shards or meta.chunks
+        counts = [math.ceil(n / g) if g else 0 for n, g in zip(meta.shape, grid)]
+        keys = [
+            meta.key_encoding.chunk_key(c)
+            for c in itertools.product(*(range(n) for n in counts))
+        ]
+        rels = [f"{node}/{k}" if node else k for k in keys]
+        for rel, state in zip(rels, _states_now(self.root, "chunk", rels)):
+            self._put("chunk", rel, node, state)
+
+    def use(self, node) -> None:
+        if isinstance(node, str):
+            self._used.add(node)
+
+    def use_children(self, group: str) -> None:
+        self._scanned.add(group)
+
+    def use_all(self) -> None:
+        self._all = True
 
     def identity(self) -> tuple:
-        """``(kind, store path, state)`` of everything the walk read: ``kind`` is ``"doc"`` (state
-        ``(size, mtime_ns)`` or ``None``) or ``"dir"`` (state the sorted names), sorted.
-        """
-        return tuple(sorted((kind, rel, v) for (kind, rel), v in self._seen.items()))
+        """``(kind, store path, state)`` of what the plan's decisions depend on: ``kind`` is ``"doc"``
+        (state ``(size, mtime_ns)`` or ``None``), ``"chunk"`` (the same) or ``"dir"`` (the sorted names),
+        sorted."""
+        if self._all:
+            return tuple(sorted((k, r, v) for (k, r), v in self._seen.items()))
+        nodes = set()
+        for node in self._used | self._scanned:
+            parts = node.split("/") if node else []
+            nodes.update("/".join(parts[:i]) for i in range(len(parts) + 1))
+        out = {
+            (k, r): v
+            for (k, r), v in self._seen.items()
+            if (k == "dir" and r in self._scanned)
+            or (k != "dir" and self._node[(k, r)] in nodes)
+        }
+        have = {self._node[e] for e in out if e[0] == "doc"}
+        names = ("zarr.json",) if self.fmt == 3 else (".zarray", ".zgroup")
+        missing = [
+            f"{n}/{d}" if n else d for n in sorted(self._used - have) for d in names
+        ]
+        out.update(
+            zip((("doc", r) for r in missing), _states_now(self.root, "doc", missing))
+        )
+        return tuple(sorted((k, r, v) for (k, r), v in out.items()))
+
+
+_CHECK_THREADS = 512  # a check of a wide store's default plan (~550 entries for 270 v2 arrays) in ~2 round trips
 
 
 def _state_now(root: str, kind: str, rel: str):
@@ -1071,9 +1139,19 @@ def _state_now(root: str, kind: str, rel: str):
     return None if stat.S_ISDIR(st.st_mode) else (st.st_size, st.st_mtime_ns)
 
 
+def _states_now(root: str, kind: str, rels) -> list:
+    """``_state_now`` of each of ``rels``, issued together."""
+    rels = list(rels)
+    if len(rels) <= 2:
+        return [_state_now(root, kind, r) for r in rels]
+    with ThreadPoolExecutor(max_workers=min(_CHECK_THREADS, len(rels))) as pool:
+        return list(pool.map(lambda r: _state_now(root, kind, r), rels))
+
+
 def current_identity(root: str, identity: tuple) -> tuple:
     """``identity`` (a ``ReadRecord.identity()`` of the store at ``root``) taken again now: one ``stat`` per
-    document and one listing per group, issued together (on a Volume each is a request of 40 to 50 ms).
+    document or chunk and one listing per group, issued together (on a Volume each is a request of 40 to 50 ms,
+    up to ``_CHECK_THREADS`` at a time).
     """
 
     def one(entry):
@@ -1082,7 +1160,7 @@ def current_identity(root: str, identity: tuple) -> tuple:
 
     if len(identity) <= 2:
         return tuple(one(e) for e in identity)
-    with ThreadPoolExecutor(max_workers=min(16, len(identity))) as pool:
+    with ThreadPoolExecutor(max_workers=min(_CHECK_THREADS, len(identity))) as pool:
         return tuple(pool.map(one, identity))
 
 
@@ -1532,6 +1610,8 @@ def read_base_metadata(
     if record is not None:
         record.root = root
     fmt, found = _root_info(root, record)
+    if record is not None:
+        record.fmt = fmt
     named: set[str] = set()
     hinted: set[str] = set()
     inner, problem = None, None

@@ -397,6 +397,69 @@ def _archive_bound(entries) -> int:
     return sum(e.length for e in entries) + 32 * len(entries) + (32 << 10)
 
 
+def _task_hold_cap() -> int:
+    """Worker side: the bytes of tiles a task keeps in memory before it spools them to a scratch bin: half of the decoded
+    bytes a task may hold (``decoded_budget_bytes``), the rest being for the archives it assembles.
+    """
+    from databricks.labs.gbx.pyrx.core.budget import decoded_budget_bytes
+
+    return decoded_budget_bytes("auto") // 2
+
+
+class _TaskTiles:
+    """The tiles a task that writes its own steps holds, by step. They stay in memory up to ``cap`` bytes (a step is then
+    assembled with no read of a scratch bin, and a FUSE Volume answers a read in tens of milliseconds), and go to a
+    scratch bin on the Volume past it, as a driver-assembled write's always do."""
+
+    def __init__(self, cap: int, scratch_dir: str):
+        self._cap = cap
+        self._scratch_dir = scratch_dir
+        self._held: List[_shard.Entry] = []
+        self._bytes = 0
+        self._writer: Optional[_shard.ScratchWriter] = None
+
+    def add(self, z, x, y, tileid, data: bytes, step: int) -> None:
+        if self._writer is not None:
+            self._writer.add(z, x, y, tileid, data, step=step)
+            return
+        self._held.append(
+            _shard.Entry(z, x, y, tileid, 0, len(data), "", step, blob=data)
+        )
+        self._bytes += len(data)
+        if (
+            self._bytes > self._cap
+        ):  # over the budget: everything so far goes to the bin
+            self._writer = _shard.ScratchWriter(self._scratch_dir)
+            for e in self._held:
+                self._writer.add(e.z, e.x, e.y, e.tileid, e.blob, step=e.step)
+            self._held = []
+
+    def entries(self) -> List[_shard.Entry]:
+        """Every tile as an entry: in memory, or read from the scratch bin (which is then removed with its index)."""
+        if self._writer is None:
+            return self._held
+        bin_path, idx_path = self._writer.close()
+        got = _shard.read_entries(idx_path, self._scratch_dir)
+        self._removable = (bin_path, idx_path)
+        return got
+
+    def release(self) -> None:
+        for path in getattr(self, "_removable", ()):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        self._held = []
+
+
+def _signed(got: dict, path: str) -> dict:
+    """The archive info ``got`` with the size and modification time of the file just put at ``path``, as ``S.list_steps``
+    keeps them: publish then trusts the step by name, and needs no stat for it on the driver.
+    """
+    st = os.stat(path)
+    return {**got, "sig": [st.st_size, st.st_mtime_ns]}
+
+
 class _LocalStage:
     """The local disk a series write holds at once. A step whose archive is a quarter of the budget or less is assembled
     here, many at a time up to the budget (a thread waits for room); a bigger one is assembled on the Volume, so the local
@@ -542,7 +605,8 @@ class PMTilesSeriesWriter(DataSourceWriter):
         from databricks.labs.gbx.tiles import _time as T
 
         iz, ix, iy, ib, it = self.idx
-        writer = _shard.ScratchWriter(self.scratch_dir)
+        held = _TaskTiles(_task_hold_cap(), self.scratch_dir) if self.whole else None
+        writer = None if self.whole else _shard.ScratchWriter(self.scratch_dir)
         steps = set()
         for row in iterator:
             v = row_value(row[it], self.kind)
@@ -557,17 +621,18 @@ class PMTilesSeriesWriter(DataSourceWriter):
                 )
             step = T.micros(v)
             steps.add(step)
-            writer.add(z, x, y, zxy_to_tileid(z, x, y), bytes(row[ib]), step=step)
+            sink = held if held is not None else writer
+            sink.add(z, x, y, zxy_to_tileid(z, x, y), bytes(row[ib]), step=step)
+        if held is not None:
+            if not steps:  # a task with no row writes nothing
+                return PMTilesSeriesCommit(bin_path="", idx_path="", steps=[])
+            return self._write_steps(held, sorted(steps))
         bin_path, idx_path = writer.close()
-        if self.whole and steps:
-            return self._write_steps(bin_path, idx_path, sorted(steps))
         return PMTilesSeriesCommit(
             bin_path=bin_path, idx_path=idx_path, steps=sorted(steps)
         )
 
-    def _write_steps(
-        self, bin_path: str, idx_path: str, steps: List[int]
-    ) -> WriterCommitMessage:
+    def _write_steps(self, held: "_TaskTiles", steps: List[int]) -> WriterCommitMessage:
         """A task that holds whole steps writes their archives, on the node that holds the tiles, so the Volume's writes
         are spread over the cluster and not queued on the driver."""
         from collections import defaultdict
@@ -576,7 +641,7 @@ class PMTilesSeriesWriter(DataSourceWriter):
         from databricks.labs.gbx.tiles import _time as T
 
         by_step: Dict[int, List[_shard.Entry]] = defaultdict(list)
-        for e in _shard.read_entries(idx_path, self.scratch_dir):
+        for e in held.entries():
             by_step[e.step].append(e)
         values = {k: T.from_micros(k, self.kind) for k in sorted(by_step)}
         kinds = self._check_steps(by_step, values)
@@ -600,11 +665,7 @@ class PMTilesSeriesWriter(DataSourceWriter):
             )
         finally:
             stage.close()
-        for path in (bin_path, idx_path):  # the tiles are in their archives now
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+            held.release()  # the tiles are in their archives now
         return PMTilesSeriesCommit(
             bin_path="",
             idx_path="",
@@ -792,7 +853,7 @@ class PMTilesSeriesWriter(DataSourceWriter):
                     finally:
                         if os.path.exists(local):
                             os.remove(local)
-                return tok, got
+                return tok, _signed(got, final)
             # a step too big for the local disk is assembled on the Volume, under a temporary name, then moved
             partial = self._partial(tok, tag)
             try:
@@ -802,7 +863,7 @@ class PMTilesSeriesWriter(DataSourceWriter):
             finally:
                 if os.path.exists(partial):
                     os.remove(partial)
-            return tok, got
+            return tok, _signed(got, final)
 
         return dict(S.pmap(build, sorted(by_step.items())))
 

@@ -704,7 +704,8 @@ def publish(
     the marker, the root (and the STAC files), then delete the expired steps. Returns ``(root document, dropped tokens)``.
 
     The cost of a write that names its steps (``touched``) does not grow with the steps already on disk: it lists the
-    directory, checks the steps it wrote (one ``stat`` each) and trusts the others by name from the recorded root. A call
+    directory, checks the steps it wrote that carry no ``sig`` (one ``stat`` each) and trusts the others by name from the
+    recorded root and from the writer. A call
     that names no step rebuilds the root from the disk and checks every step.
 
     A write that sets ``retain`` records it in every round's marker; one that does not re-reads the recorded window each
@@ -727,7 +728,9 @@ def publish(
     doc: Dict[str, Any] = {}
     dropped: List[str] = []
     keep: Dict[str, dict] = {}
-    check = set(touched) if touched else None
+    # a step this write made comes with the size and time its writer saw (``sig``): it is trusted by name like the others,
+    # and a step with none (a folder step) is stat-ed, as is a replaced one (its guard puts it in the check)
+    check = {t for t, v in touched.items() if not v.get("sig")} if touched else None
     guards: Dict[str, List[str]] = {}
     for _ in range(attempts):
         steps = list_steps(root, s, cache, check, guards)

@@ -1201,3 +1201,90 @@ def test_a_big_step_of_a_task_is_assembled_on_the_volume_only(tmp_path, monkeypa
     w.commit([w.write(iter(steps(range(3))))])
     assert not made
     assert len(json.load(open(root / "series.json"))["time"]["tokens"]) == 3
+
+
+def test_publish_trusts_the_steps_a_writer_stat_ed_when_it_made_them(
+    tmp_path, monkeypatch
+):
+    seen = []
+    real = S.list_steps
+
+    def spy(root, s, cache, check=None, guards=None):
+        seen.append(None if check is None else set(check))
+        return real(root, s, cache, check, guards)
+
+    monkeypatch.setattr(S, "list_steps", spy)
+    root = tmp_path / "s"
+    w = _pm_writer(root, period="PT1H")
+    msg = w.write(iter(steps(range(5))))
+    w.commit([msg])
+    assert (
+        seen[0] == set()
+    )  # each step came with its size and time: no stat on the driver
+    marker = json.load(open(root / S.MARKER))["steps"]
+    path = root / "20260601T03Z.pmtiles"
+    assert marker["20260601T03Z"]["sig"] == [
+        path.stat().st_size,
+        path.stat().st_mtime_ns,
+    ]
+
+
+def test_publish_stats_a_step_that_came_without_a_signature(tmp_path, monkeypatch):
+    seen = []
+    real = S.list_steps
+
+    def spy(root, s, cache, check=None, guards=None):
+        seen.append(None if check is None else set(check))
+        return real(root, s, cache, check, guards)
+
+    root = tmp_path / "s"
+    w = _pm_writer(root, period="PT1H")
+    w.commit([w.write(iter(steps(range(3))))])
+    got = S.pmtiles_step(str(root / "20260601T01Z.pmtiles"))  # no sig, as a folder step
+    monkeypatch.setattr(S, "list_steps", spy)
+    s = S.settings_for(str(root), "pmtiles", [], kind="utc", period="PT1H")
+    S.publish(str(root), s, base={}, touched={"20260601T01Z": got})
+    assert seen[0] == {"20260601T01Z"}
+
+
+# ---- a task that writes its steps keeps its tiles in memory when they fit ----
+
+
+def _dups(h):  # two feature rows of one tile, as gbx_st_asmvt_pyramid emits
+    return [(H0 + dt.timedelta(hours=h), 1, 0, 0, mvt(k)) for k in (1, 2)] + [
+        (H0 + dt.timedelta(hours=h), 1, 1, 1, mvt(3))
+    ]
+
+
+def _whole_archives(tmp_path, name, monkeypatch, cap):
+    from databricks.labs.gbx.ds import pmtiles as pm_mod
+
+    monkeypatch.setattr(pm_mod, "_task_hold_cap", lambda: cap)
+    spilled = []
+    real = pm_mod._shard.ScratchWriter.__init__
+
+    def spy(self, d):
+        spilled.append(d)
+        real(self, d)
+
+    monkeypatch.setattr(pm_mod._shard.ScratchWriter, "__init__", spy)
+    root = tmp_path / name
+    w = _pm_writer(root, timeUnit="hour", stepsWhole="true")
+    rows = [r for h in range(4) for r in _dups(h)]
+    w.commit([w.write(iter(rows))])
+    got = {
+        n: (root / n).read_bytes()
+        for n in sorted(os.listdir(root))
+        if n.endswith(".pmtiles")
+    }
+    return got, list(spilled)  # a copy: a later call's spy shares the list
+
+
+def test_a_task_holds_its_tiles_in_memory_and_makes_the_same_archives(
+    tmp_path, monkeypatch
+):
+    held, spilled_a = _whole_archives(tmp_path, "mem", monkeypatch, cap=1 << 30)
+    spilled, spilled_b = _whole_archives(tmp_path, "spill", monkeypatch, cap=1)
+    assert spilled_a == []  # nothing went to a scratch bin
+    assert len(spilled_b) == 1  # over the budget: the tiles went to the Volume
+    assert len(held) == 4 and held == spilled  # byte for byte, repeats merged alike

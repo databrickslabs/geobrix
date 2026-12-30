@@ -31,6 +31,9 @@ class Entry:
     step: Optional[int] = (
         None  # a series step (microseconds since 1970, tiles._time.micros), else None
     )
+    blob: Optional[bytes] = (
+        None  # the tile itself, for a task that holds its tiles in memory (no bin to read)
+    )
 
 
 class ScratchWriter:
@@ -198,6 +201,8 @@ def stream_sorted(entries: List[Entry]) -> Iterator[Tuple[int, bytes]]:
     handles: Dict[str, object] = {}
 
     def read(e: Entry) -> bytes:
+        if e.blob is not None:
+            return e.blob
         fh = handles.get(e.bin_path)
         if fh is None:
             fh = handles[e.bin_path] = open(e.bin_path, "rb")

@@ -96,6 +96,40 @@ def test_an_arcgis_error_answer_raises_and_an_unreadable_answer_is_no_section():
     )
 
 
+def test_an_arcgis_error_body_with_a_5xx_code_in_an_http_200_is_retried_then_raises():
+    err = json.dumps({"error": {"code": 500, "message": "Error performing query operation"}}).encode()
+    ok = json.dumps({"features": [{"attributes": {"aadt_combination": 900.0}}]}).encode()
+    answers, waits = [err, ok], []
+
+    def _get(url, **kw):
+        return answers.pop(0) if len(answers) > 1 or answers[0] is ok else err
+
+    hit = aadt.combination_near(41.5, -88.5, _get=_get, _sleep=waits.append)
+    assert hit["aadt_combination"] == 900.0 and waits == [1.0]
+    calls = []
+
+    def _always(url, **kw):
+        calls.append(1)
+        return err
+
+    with pytest.raises(_http.HttpError, match="Fix:") as e:
+        aadt.combination_near(41.5, -88.5, _get=_always, _sleep=lambda s: None)
+    assert e.value.code == 500 and len(calls) == aadt.ATTEMPTS
+
+
+def test_an_arcgis_error_body_with_a_4xx_code_is_not_retried():
+    err = json.dumps({"error": {"code": 400, "message": "Invalid"}}).encode()
+    calls = []
+
+    def _get(url, **kw):
+        calls.append(1)
+        return err
+
+    with pytest.raises(_http.HttpError):
+        aadt.combination_near(41.5, -88.5, _get=_get, _sleep=lambda s: None)
+    assert len(calls) == 1
+
+
 def test_for_points_raises_when_the_service_is_down_for_every_point():
     def _get(url, **kw):
         raise _http.NetworkError("down")

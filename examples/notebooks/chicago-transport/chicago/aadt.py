@@ -77,30 +77,32 @@ _FIX = (
 
 
 def _ask(url, year, _get, _sleep):
-    """One service answer (parsed JSON), or None when the body is not JSON. A 5xx or a network failure is retried with
-    a growing wait; after the last try, and at once for a 4xx, `HttpError` or `NetworkError` is raised with the step to take.
+    """One service answer (parsed JSON), or None when the body is not JSON.
+
+    A 5xx, a network failure and an ArcGIS error body with a 5xx code inside an HTTP 200 are retried with a growing wait;
+    after the last try, and at once for a 4xx, `HttpError` or `NetworkError` is raised with the step to take.
     """
     for attempt in range(ATTEMPTS):
+        last = attempt == ATTEMPTS - 1
         try:
             raw = _get(url)
-            break
+            try:
+                body = json.loads(raw)
+            except ValueError:
+                return None  # not a JSON answer: no section
+            if isinstance(body, dict) and body.get("error"):
+                err = body["error"]
+                code = int(err.get("code", 400)) if isinstance(err, dict) else 400
+                msg = err.get("message", err) if isinstance(err, dict) else err
+                raise _http.HttpError(code, str(msg), "", url)
+            return body
         except _http.HttpError as e:
-            if e.code < 500 or attempt == ATTEMPTS - 1:
+            if e.code < 500 or last:
                 raise _http.HttpError(e.code, f"{e.reason}. {_FIX.format(year=year)}", e.body, e.url or url) from None
         except _http.NetworkError as e:
-            if attempt == ATTEMPTS - 1:
+            if last:
                 raise _http.NetworkError(f"{e} {_FIX.format(year=year)}") from None
         _sleep(BACKOFF_S * 2**attempt)
-    try:
-        body = json.loads(raw)
-    except ValueError:
-        return None  # not a JSON answer: no section
-    if isinstance(body, dict) and body.get("error"):
-        err = body["error"]
-        code = err.get("code", 400) if isinstance(err, dict) else 400
-        msg = err.get("message", err) if isinstance(err, dict) else err
-        raise _http.HttpError(int(code), f"{msg}. {_FIX.format(year=year)}", "", url)
-    return body
 
 
 def combination_near(lat, lon, radius_m=500, year=YEAR, _get=None, _sleep=time.sleep):

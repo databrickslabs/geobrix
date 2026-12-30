@@ -365,6 +365,14 @@ def test_in_support_is_true_inside_the_sample_range_of_capacity_and_aadt_and_nan
     )
 
 
+def test_a_site_whose_capacity_is_a_class_median_is_not_in_support():
+    cells = synthetic_cells(n_sites=24)
+    aadt = float(cells.drop_duplicates("site_id")["aadt_per_space"].median())
+    sites = _support_sites([("known", 60, aadt), ("guess", 60, aadt)])
+    sites["capacity_imputed"] = [False, True]
+    assert list(tm.in_support(sites, cells)) == [True, False]
+
+
 def test_observed_how_lists_the_hours_of_the_week_the_sample_saw():
     cells = synthetic_cells(n_sites=8, days=2)
     seen = tm.observed_how(cells)
@@ -394,6 +402,7 @@ def test_loso_leaves_out_a_held_out_site_whose_class_the_other_states_never_had(
         == cells[cells["state"] == "IL"]["site_id"].nunique()
     )
     assert out.loc["IN", "n_sites_left_out"] == 0 and out.loc["IN", "coverage_80"] > 0
+    assert out.loc["IL", "left_out_levels"] == "81+" and out.loc["IN", "left_out_levels"] == ""
 
 
 def test_cap_state_share_thins_a_state_to_its_share_and_keeps_the_rest():

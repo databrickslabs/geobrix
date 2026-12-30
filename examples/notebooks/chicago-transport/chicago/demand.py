@@ -11,7 +11,7 @@ a depot, who has a charger at home are **parameters** (`DEFAULT_SHARES`), never 
 | T2 | local truck, staged at a customer | the rest of the same trips |
 | T3 | regional truck, one end local | CMAP truck points of entry to a local zone |
 | T4 | through truck | CMAP truck point of entry to point of entry |
-| E1 | resident EV with a home charger | ACS vehicles by tract, split by dwelling type |
+| E1 | resident EV with a home charger | ACS vehicles by tract, split by dwelling type; CMAP home-based trips |
 | E2 | resident EV without a home charger | the rest of the same vehicles |
 | E3 | ride-hail EV | Chicago ride-hail trips by pickup tract and hour, to the dropoff tract |
 | E4 | inbound commuter EV | LEHD LODES workers who live outside the core and work in it |
@@ -265,7 +265,7 @@ def _drawn(segment, df):
     )
 
 
-def segments(cmap_trips, faf_od, lodes, acs, ridehail, shares=None, ridehail_od=None, seed=0):
+def segments(cmap_trips, faf_od, lodes, acs, ridehail, shares=None, ridehail_od=None, resident_dests=None, seed=0):
     """The `demand_segments` rows from the sources, each already keyed to H3 resolution 9 cells.
 
     * `cmap_trips`: a dict. `local`: `{"Medium truck": OD, "Heavy truck": OD}`, the origin-destination matrices of CMAP's
@@ -277,11 +277,14 @@ def segments(cmap_trips, faf_od, lodes, acs, ridehail, shares=None, ridehail_od=
     * `lodes`: `home_cell, work_cell, jobs` of the commuters of E4. `acs`: `cell, vehicles, sf_share` by tract.
     * `ridehail`: `o_cell, hour, trips_per_day` by pickup tract and clock hour; `ridehail_od`: `o_cell, d_cell, trips`, the
       pickup tract's dropoff tracts (an origin without rows keeps an origin-only row).
+    * `resident_dests`: `{o_cell: (d_cells, probabilities)}`, where the residents of a tract's cell go (E1, E2): the
+      destination mix of the home-based auto trips that start in the tract's CMAP zone. A cell not in it keeps an exact
+      origin-only row.
     * `shares`: the parameters of `DEFAULT_SHARES` (any missing key takes its default). `seed` fixes the draws of the
       segments built from a dense matrix (T1, T2, E3, E5).
 
-    Returns `COLUMNS`. E1 and E2 are the only segments with no destination, and they are exact (`ev_fleet *
-    trips_per_vehicle * vehicles`); the drawn segments hold their mean (see `sample_od`).
+    Returns `COLUMNS`. E1 and E2 hold `ev_fleet * trips_per_vehicle * vehicles` in whole trips; every drawn segment holds
+    its mean (see `sample_od`). A row has no destination only where its source gave none for that origin.
     """
     sh = {**DEFAULT_SHARES, **(shares or {})}
     rng = np.random.default_rng(seed)
@@ -298,8 +301,9 @@ def segments(cmap_trips, faf_od, lodes, acs, ridehail, shares=None, ridehail_od=
     p_home = acs["sf_share"] * sh["home_charger_sf"] + (1 - acs["sf_share"]) * sh["home_charger_mf"]
     ev_trips = acs["vehicles"] * sh["ev_fleet"] * sh["trips_per_vehicle"]
     res = pd.DataFrame({"o_cell": acs["cell"], "e1": ev_trips * p_home, "e2": ev_trips * (1 - p_home)})
-    parts.append(_daily("E1", res.rename(columns={"e1": "trips"}), "o_cell"))
-    parts.append(_daily("E2", res.rename(columns={"e2": "trips"}), "o_cell"))
+    for seg, col in (("E1", "e1"), ("E2", "e2")):
+        vol = pd.DataFrame({"o_cell": res["o_cell"], "tod": DAILY, "trips": res[col]})
+        parts.append(_drawn(seg, _sample_dests(vol, resident_dests or {}, rng)))
 
     rh = ridehail.assign(tod=ridehail["hour"].map(tod_of_hour))
     rh = rh.groupby(["o_cell", "tod"], as_index=False)["trips_per_day"].sum()

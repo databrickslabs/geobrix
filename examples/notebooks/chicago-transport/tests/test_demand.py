@@ -48,9 +48,23 @@ def _inputs(local_scale=1.0):
     return cmap_trips, faf, lodes, acs, ridehail, ridehail_od
 
 
-def _seg(shares=None, seed=0):
+# where the residents of cells 1 and 2 go: the destination mix of the home-based trips of their zone
+RESIDENT_DESTS = {1: (np.array([20, 21]), np.array([0.75, 0.25])), 2: (np.array([22]), np.array([1.0]))}
+
+
+def _seg(shares=None, seed=0, resident_dests=RESIDENT_DESTS):
     cmap_trips, faf, lodes, acs, ridehail, ridehail_od = _inputs()
-    return demand.segments(cmap_trips, faf, lodes, acs, ridehail, shares=shares, ridehail_od=ridehail_od, seed=seed)
+    return demand.segments(
+        cmap_trips,
+        faf,
+        lodes,
+        acs,
+        ridehail,
+        shares=shares,
+        ridehail_od=ridehail_od,
+        resident_dests=resident_dests,
+        seed=seed,
+    )
 
 
 def test_all_ten_segments_and_the_columns():
@@ -74,14 +88,16 @@ def test_segment_shares_are_kept_as_given_within_the_sampling_noise():
     # local trucks: 20,000 medium and heavy trips in all, split t1_of_local : 1 - t1_of_local
     assert tot["T1"] + tot["T2"] == pytest.approx(20000.0, rel=0.02)
     assert tot["T1"] / (tot["T1"] + tot["T2"]) == pytest.approx(0.3, abs=0.02)
-    # residents are exact: vehicles * ev_fleet * trips_per_vehicle; cell 1 is single-family (0.9), cell 2 multifamily (0.1)
+    # residents: vehicles * ev_fleet * trips_per_vehicle in whole trips; cell 1 is single-family, cell 2 multifamily
     ev = (1000 + 500) * 0.10 * sh["trips_per_vehicle"]
-    assert tot["E1"] + tot["E2"] == pytest.approx(ev)
-    assert tot["E1"] == pytest.approx(1000 * 0.1 * 3.5 * 0.9 + 500 * 0.1 * 3.5 * 0.1)
+    assert tot["E1"] + tot["E2"] == pytest.approx(ev, abs=2)
+    assert tot["E1"] == pytest.approx(1000 * 0.1 * 3.5 * 0.9 + 500 * 0.1 * 3.5 * 0.1, abs=2)
     # the electric share scales E1, E2, E4, E5 and E6 and no truck segment
     base = _seg(dict(sh, ev_fleet=0.05)).groupby("segment")["trips"].sum()
-    for s in ("E1", "E2", "E4", "E6"):
+    for s in ("E4", "E6"):
         assert tot[s] == pytest.approx(2 * base[s])
+    for s in ("E1", "E2"):
+        assert tot[s] == pytest.approx(2 * base[s], rel=0.05)
     assert tot["E5"] == pytest.approx(2 * base["E5"], rel=0.05)
     for s in ("T3", "T4", "E3"):
         assert tot[s] == pytest.approx(base[s], rel=0.05)
@@ -160,10 +176,20 @@ def test_commuters_visitors_and_through_evs():
     }
 
 
-def test_residents_have_no_destination_in_any_source():
-    out = _seg()
+def test_residents_go_where_the_home_based_trips_of_their_zone_go():
+    out = _seg(dict(demand.DEFAULT_SHARES, ev_fleet=0.5))  # many trips, so the draws sit near the mix
     for s in ("E1", "E2"):
-        assert out[out["segment"] == s]["dest_h3_r9"].isna().all()
+        r = out[out["segment"] == s]
+        assert r["dest_h3_r9"].notna().all() and set(r["tod"]) == {demand.DAILY}
+    e1 = out[(out["segment"] == "E1") & (out["origin_h3_r9"] == 1)].groupby("dest_h3_r9")["trips"].sum()
+    assert set(e1.index) == {20, 21} and e1[20] / e1.sum() == pytest.approx(0.75, abs=0.05)
+    assert set(out[(out["segment"].isin(["E1", "E2"])) & (out["origin_h3_r9"] == 2)]["dest_h3_r9"]) == {22}
+
+
+def test_a_resident_cell_with_no_zone_row_keeps_an_exact_origin_only_row():
+    out = _seg(resident_dests={1: RESIDENT_DESTS[1]})
+    r = out[(out["segment"].isin(["E1", "E2"])) & (out["origin_h3_r9"] == 2)]
+    assert r["dest_h3_r9"].isna().all() and r["trips"].sum() == pytest.approx(500 * 0.05 * 3.5)
 
 
 def test_the_faf_check_is_attached_and_counts_chicago_zone_trucks():

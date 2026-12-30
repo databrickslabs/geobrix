@@ -635,8 +635,10 @@ def in_support(sites_pdf, cells_pdf):
     """For each row of `sites_pdf`, whether it lies inside what the fitted sample sites span.
 
     A site is in support when its `capacity` and its `aadt_per_space` are each within [min, max] of the sample sites in
-    `cells_pdf`. A missing AADT counts as inside (the model uses the fitted median for it); a missing capacity does not.
-    Returns a boolean array in the order of `sites_pdf`.
+    `cells_pdf`. A missing AADT counts as inside (the model uses the fitted median for it); a missing capacity does not,
+    and neither does a capacity that is a guess: a boolean column `capacity_imputed` (the class median stands in for a
+    count nobody gave) marks the site outside, since there is no capacity to test. Returns a boolean array in the order
+    of `sites_pdf`.
     """
     sample = cells_pdf.drop_duplicates("site_id")
     cap = pd.to_numeric(sites_pdf["capacity"], errors="coerce").to_numpy(dtype=float)
@@ -645,7 +647,10 @@ def in_support(sites_pdf, cells_pdf):
     a_s = pd.to_numeric(sample["aadt_per_space"], errors="coerce").to_numpy(dtype=float)
     ok_cap = (cap >= np.nanmin(c_s)) & (cap <= np.nanmax(c_s))
     ok_aadt = np.isnan(aad) | ((aad >= np.nanmin(a_s)) & (aad <= np.nanmax(a_s))) if np.isfinite(a_s).any() else True
-    return np.asarray(ok_cap & ok_aadt, dtype=bool)
+    ok = np.asarray(ok_cap & ok_aadt, dtype=bool)
+    if "capacity_imputed" in sites_pdf:
+        ok &= ~sites_pdf["capacity_imputed"].fillna(False).to_numpy(dtype=bool)
+    return ok
 
 
 def observed_how(cells_pdf):
@@ -685,9 +690,18 @@ def loso(cells_pdf, n_draws=200, seed=0, **fit_kw):
             ~sites["site_type"].astype(str).isin(f["meta"]["type_levels"] + ["private"])
         )
         left_out = set(sites.loc[bad, "site_id"])
+        missing = sorted(
+            set(sites.loc[bad, "cap_class"].astype(str)) - set(f["meta"]["cap_levels"])
+            | set(sites.loc[bad, "site_type"].astype(str)) - set(f["meta"]["type_levels"] + ["private"])
+        )
         sites = sites[~bad]
         test = test[~test["site_id"].isin(left_out)]
-        row.update(n_sites=int(test["site_id"].nunique()), n_cells=int(len(test)), n_sites_left_out=len(left_out))
+        row.update(
+            n_sites=int(test["site_id"].nunique()),
+            n_cells=int(len(test)),
+            n_sites_left_out=len(left_out),
+            left_out_levels=", ".join(missing),
+        )
         if test.empty:
             rows.append(dict(row, coverage_80=np.nan, mae=np.nan, mean_width=np.nan, bias=np.nan))
             continue

@@ -576,3 +576,19 @@ WHERE key IS NOT NULL
    OR (a_brand IS NOT NULL AND b_brand IS NOT NULL AND a_brand <> '' AND b_brand <> ''
        AND levenshtein(a_brand, b_brand) > 0.5 * greatest(length(a_brand), length(b_brand)))
 """
+
+
+def silver_to_labelled(silver, scores, cal_share=0.7, neg_per_pos=3, seed=SEED):
+    """The silver-labelled pairs with their split and scores: `silver` (`pair_key`, `label`, `silver_key`) joined to
+    `scores` (`pair_key`, `a_id`, `score`, `score_no_emb`, `family_group`).
+
+    A pair belongs to the calibration or the held-out side by `pair_split` (None when its two records are on
+    different sides, and then it is dropped). Every match is kept; non-matches are cut to `neg_per_pos` for each match,
+    the same ones on every run (by a hash of the pair key).
+    """
+    s = silver.copy()
+    s["split"] = s["pair_key"].map(lambda k: pair_split(k, cal_share, seed))
+    s = s[s["split"].notna()].assign(h=lambda d: d["pair_key"].map(lambda k: _hash(seed, k)))
+    pos = s[s["label"] == POSITIVE]
+    neg = s[s["label"] == NEGATIVE].sort_values("h").head(neg_per_pos * max(len(pos), 1))
+    return pd.concat([pos, neg]).merge(scores, on="pair_key")

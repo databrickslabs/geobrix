@@ -520,7 +520,10 @@ def _with_product_functions(spark):
 
 
 def _std(spark, rows):
-    cols = "poi_id long, provider string, category_family string, name_norm string, brand_norm string, house_number string, lon double, lat double, emb array<float>"
+    cols = (
+        "poi_id long, provider string, category_family string, name_norm string, brand_norm string, "
+        "house_number string, lon double, lat double, emb array<float>"
+    )
     spark.createDataFrame(rows, cols).createOrReplaceTempView("poi_std_t")
 
 
@@ -570,3 +573,22 @@ def test_the_exhaustive_pair_query_joins_neighbouring_cells_within_the_distance(
     sql = resolve.exhaustive_pairs_sql(3000)
     assert "h3_kring(h3_toparent(h3_r9, 6), 1)" in sql and "<= 3000" in sql and "a.provider < b.provider" in sql
     assert "a.category_family = b.category_family" in sql
+
+
+def test_silver_to_labelled_keeps_matches_cuts_non_matches_and_drops_split_pairs():
+    ids = list(range(1, 60))
+    same = [(a, b) for a in ids for b in ids if a < b and resolve.pair_split(f"{a}|{b}") is not None][:40]
+    keys = [f"{a}|{b}" for a, b in same]
+    labels = ["match"] * 4 + ["non_match"] * 36
+    silver = pd.DataFrame({"pair_key": keys, "label": labels, "silver_key": ["k"] * 40})
+    split_key = next(f"{a}|{b}" for a in ids for b in ids if a < b and resolve.pair_split(f"{a}|{b}") is None)
+    silver = pd.concat([silver, pd.DataFrame({"pair_key": [split_key], "label": ["match"], "silver_key": ["k"]})])
+    scores = pd.DataFrame(
+        {"pair_key": list(silver["pair_key"]), "a_id": 1, "score": 0.5, "score_no_emb": 0.5, "family_group": "other"}
+    )
+    out = resolve.silver_to_labelled(silver, scores, neg_per_pos=2)
+    assert split_key not in set(out["pair_key"])
+    assert (out["label"] == "match").sum() == 4 and (out["label"] == "non_match").sum() == 8
+    assert set(out["split"]) <= {"calibration", "held_out"} and "score" in out.columns
+    again = resolve.silver_to_labelled(silver, scores, neg_per_pos=2)
+    assert sorted(out["pair_key"]) == sorted(again["pair_key"])

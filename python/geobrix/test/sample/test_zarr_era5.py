@@ -295,6 +295,13 @@ def test_minimal_bundle_script_cuts_a_real_forecast_into_the_bundle_layout(tmp_p
     with netCDF4.Dataset(out) as cut, netCDF4.Dataset(mod.FORECAST_SRC) as src:
         assert {"t2m", "u100", "v100"} <= set(cut.variables)
         assert cut.dimensions["time"].size == 9 and cut.Conventions == src.Conventions
+        # the file carries its licence, source and the cut
+        assert cut.license == "CC-BY-4.0" and "ECMWF" in cut.institution
+        assert "IFS open data" in cut.source
+        assert (
+            cut.history.startswith(src.history)
+            and "cut to 0-10E, 45-55N" in cut.history
+        )
         assert (
             cut["time"].units == src["time"].units
             and cut["time"].calendar == src["time"].calendar
@@ -310,3 +317,10 @@ def test_minimal_bundle_script_cuts_a_real_forecast_into_the_bundle_layout(tmp_p
         x0 = int((lon[0] - src["longitude"][0]) / 0.25)
         y0 = int((src["latitude"][0] - lat[0]) / 0.25)
         assert (cut["t2m"][:][0, 0, 0] == src["t2m"][:][0, y0, x0]).all()
+
+
+def test_minimal_bundle_script_refuses_both_only_flags(tmp_path, capsys):
+    mod = _bundle_script()
+    assert mod.main(["--forecast-only", "--zarr-only", "--out", str(tmp_path)]) == 2
+    assert "--forecast-only and --zarr-only" in capsys.readouterr().err
+    assert not any(tmp_path.iterdir())

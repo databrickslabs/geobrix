@@ -21,7 +21,7 @@ show_help() {
     echo -e "  ${GREEN}--bbox-size <float>${NC}  Half-width/height of bbox in degrees (default: 0.02)"
     echo -e "  ${GREEN}--max-rows <int>${NC}   Max vector features per layer (default: 10)"
     echo -e "  ${GREEN}--zarr-only${NC}        Write only the synthetic Zarr ERA5-like cube (needs no source bundle)"
-    echo -e "  ${GREEN}--forecast-only${NC}    Write only the ECMWF forecast cut, a small real NetCDF (needs no source bundle)"
+    echo -e "  ${GREEN}--forecast-only${NC}    Write only the ECMWF forecast cut, a small real NetCDF (needs no source bundle; not with --zarr-only)"
     echo -e "  ${GREEN}--log <path>${NC}       Write output to log file"
     echo -e "  ${GREEN}--help${NC}             Show this help"
     echo ""
@@ -34,6 +34,7 @@ show_help() {
     echo -e "  ${YELLOW}gbx:data:generate-minimal-bundle${NC}"
     echo -e "  ${YELLOW}gbx:data:generate-minimal-bundle --bbox-size 0.03 --max-rows 20${NC}"
     echo -e "  ${YELLOW}gbx:data:generate-minimal-bundle --zarr-only${NC}"
+    echo -e "  ${YELLOW}gbx:data:generate-minimal-bundle --forecast-only${NC}"
     echo ""
 }
 

@@ -586,7 +586,8 @@ def run_forecast_cut(out_root: Path) -> bool:
     window, every variable and all nine steps. The values stay as stored (packed integers, scale and offset), the CF
     time axis and the attributes are copied as they are.
 
-    ECMWF forecast data (open data, CC-BY-4.0), as converted by grib_to_netcdf.
+    ECMWF IFS open data (CC-BY-4.0), as converted by grib_to_netcdf. The file carries that licence, its source and the
+    cut in its global attributes (``license``, ``institution``, ``source``, ``history``).
     """
     try:
         import netCDF4
@@ -609,7 +610,22 @@ def run_forecast_cut(out_root: Path) -> bool:
         sizes = {"longitude": len(xi), "latitude": len(yi), "time": src.dimensions["time"].size}
         for name, n in sizes.items():
             dst.createDimension(name, n)
-        dst.setncatts({k: src.getncattr(k) for k in src.ncattrs()})
+        attrs = {k: src.getncattr(k) for k in src.ncattrs()}
+        window = (
+            f"{FORECAST_LON[0]:g}-{FORECAST_LON[1]:g}E, {FORECAST_LAT[0]:g}-{FORECAST_LAT[1]:g}N"
+        )
+        history = attrs.get("history", "")
+        attrs.update(
+            {
+                "institution": "European Centre for Medium-Range Weather Forecasts (ECMWF)",
+                "source": f"ECMWF IFS open data forecast, cut to {window}",
+                "license": "CC-BY-4.0",
+                # no date here: two runs write the same bytes
+                "history": (history + "\n" if history else "")
+                + f"cut to {window} by gbx:data:generate-minimal-bundle",
+            }
+        )
+        dst.setncatts(attrs)
         for name, var in src.variables.items():
             fill = var.getncattr("_FillValue") if "_FillValue" in var.ncattrs() else None
             out_var = dst.createVariable(name, var.dtype, var.dimensions, zlib=True, complevel=6, fill_value=fill)
@@ -652,6 +668,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="Write only the ECMWF forecast cut (needs no source bundle)")
     args = ap.parse_args(argv)
 
+    if args.forecast_only and args.zarr_only:
+        print("--forecast-only and --zarr-only cannot be combined. Fix: pass one, or neither for the full bundle.", file=sys.stderr)
+        return 2
     if args.forecast_only:
         args.out.mkdir(parents=True, exist_ok=True)
         return 0 if run_forecast_cut(args.out) else 1

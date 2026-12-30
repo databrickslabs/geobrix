@@ -539,11 +539,17 @@ def build_html(
     container = f"gbx-map-{uid}"
     legend_html = _legend_html(legends, style)
     series_html, series_js = _series_slider(series_list, uid)
+    # The scale bar (bottom-left) shares the bottom edge with the attribution (bottom-right),
+    # which opens to a pill about 270 px wide: a fixed 120 px bar runs under it on a map near
+    # 400 px. The bar's width follows the container (120 px from about 800 px down to 50 px),
+    # and the resize pass below re-reads it once the iframe is measured.
     controls_js = (
-        "map.addControl(new maplibregl.NavigationControl({showCompass: false}), 'top-right');\n"
-        "  map.addControl(new maplibregl.ScaleControl({maxWidth: 120, unit: 'metric'}), 'bottom-left');"
+        "const _gbxScaleWidth = () => Math.min(120, Math.max(50, Math.round(map.getContainer().clientWidth * 0.15)));\n"
+        "  map.addControl(new maplibregl.NavigationControl({showCompass: false}), 'top-right');\n"
+        "  const _gbxScale = new maplibregl.ScaleControl({maxWidth: _gbxScaleWidth(), unit: 'metric'});\n"
+        "  map.addControl(_gbxScale, 'bottom-left');"
         if style is not None
-        else ""
+        else "const _gbxScale = null;"
     )
     return f"""\
 <div style="position:relative">
@@ -581,6 +587,7 @@ def build_html(
   let _gbxFramed = false;
   const _gbxApplyView = () => {{
     const c = map.getContainer();
+    if (_gbxScale) _gbxScale.options.maxWidth = _gbxScaleWidth();
     if (_gbxFramed || !c || c.clientWidth === 0 || c.clientHeight === 0) {{
       map.resize();
       return;

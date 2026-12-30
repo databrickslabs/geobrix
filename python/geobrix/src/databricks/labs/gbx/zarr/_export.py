@@ -58,10 +58,17 @@ from databricks.labs.gbx.zarr._access import (
     resolve_access,
 )
 from databricks.labs.gbx.zarr._filemode import require_geobrix_files
+from databricks.labs.gbx.zarr._geozarr import (
+    check_geozarr_arg,
+    coordinate_paths,
+    geo_for,
+    require_all,
+)
 from databricks.labs.gbx.zarr._maint import _STREAM_WINDOW, _require_files, _stream
 from databricks.labs.gbx.zarr._meta import xarray_fill_form
 from databricks.labs.gbx.zarr._read import (
     _open_table,
+    _read_coordinates,
     _work_frame,
     check_access,
     classify_source,
@@ -99,7 +106,8 @@ _AFTER_OBJECTS = None
 # --- arguments --------------------------------------------------------------------------
 
 
-def _check_arguments(source, to, method, version_as_of, access) -> None:
+def _check_arguments(source, to, method, version_as_of, access, geozarr=None) -> None:
+    check_geozarr_arg(geozarr)
     if method not in _METHODS:
         raise ValueError(
             f"method must be one of {_METHODS}, got {method!r}. "
@@ -109,6 +117,11 @@ def _check_arguments(source, to, method, version_as_of, access) -> None:
         raise ValueError(
             f"source must be the manifest table of a store, not the path {source!r}. "
             "Fix: register the store with gbx_zarr_register and export its table."
+        )
+    if geozarr is True and method in ("reference", "publish"):
+        raise ValueError(
+            "geozarr=True applies to copies. Fix: use method='copy' or method='zip' for a "
+            "GeoZarr store; a reference and a publish keep the store's own documents."
         )
     check_access(access)
     if method != "reference" and access != "auto":
@@ -491,14 +504,24 @@ def _consolidated(docs: dict[str, bytes]) -> dict[str, bytes]:
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def _documents(metas: dict[str, bytes]) -> dict[str, bytes]:
+def _documents(metas: dict[str, bytes], geo: dict | None = None) -> dict[str, bytes]:
     """The metadata documents an export carries: the store's per-node documents (without any
     consolidated copy; ``store_documents`` already dropped them), float ``_FillValue``
-    attributes in xarray's form, and the consolidated metadata made again from those."""
+    attributes in xarray's form, and the consolidated metadata made again from those.
+    ``geo`` maps an array path to its GeoZarr attributes (``_geozarr.geo_for``); they are
+    merged into that array's document before the consolidated metadata is made, so it carries
+    them."""
+    from databricks.labs.gbx.zarr._geozarr import merge_attributes
+
     docs = {
         key: _fill_form(raw) if key.rpartition("/")[2] == "zarr.json" else raw
         for key, raw in metas.items()
     }
+    for path, attrs in (geo or {}).items():
+        key = f"{path}/zarr.json"
+        doc = json.loads(docs[key])
+        doc["attributes"] = merge_attributes(doc.get("attributes") or {}, attrs)
+        docs[key] = json.dumps(doc).encode()
     docs.update(_consolidated(docs))
     return docs
 
@@ -606,6 +629,25 @@ def _reference(
     _atomic_write(to_path, [payload.encode()], write_id)
 
 
+def _geozarr_attributes(src, geozarr) -> dict[str, dict]:
+    """The GeoZarr attributes of each gridded array of the Zarr v3 store ``src`` (path -> attributes), from the
+    coordinate values it holds (small 1-D reads). A Zarr v2 store has none (``geozarr=True`` refuses it).
+    """
+    if geozarr is False:
+        return {}
+    if ".zgroup" in src.metas or any(k.endswith("/.zarray") for k in src.metas):
+        if geozarr is True:
+            raise ValueError(
+                "geozarr=True but the store is Zarr v2. Fix: GeoZarr needs Zarr v3; leave "
+                "geozarr unset to copy the v2 store as it is."
+            )
+        return {}
+    paths = [p for p in coordinate_paths(src.metas) if p in src.arrays]
+    geo, skipped = geo_for(src.metas, _read_coordinates(src, paths))
+    require_all(geozarr, skipped)
+    return geo
+
+
 @overload
 def gbx_zarr_export(
     spark,
@@ -615,6 +657,7 @@ def gbx_zarr_export(
     method: Literal["copy", "reference"] = "copy",
     version_as_of=None,
     access: str = "auto",
+    geozarr: bool | None = None,
 ) -> str: ...
 
 
@@ -627,6 +670,7 @@ def gbx_zarr_export(
     method: Literal["publish"],
     version_as_of: None = None,
     access: str = "auto",
+    geozarr: bool | None = None,
 ) -> int: ...
 
 
@@ -638,6 +682,7 @@ def gbx_zarr_export(
     method: str = "copy",
     version_as_of=None,
     access: str = "auto",
+    geozarr: bool | None = None,
 ) -> str | int:
     """Export a version of the store whose manifest table is ``source``.
 
@@ -688,8 +733,17 @@ def gbx_zarr_export(
     ``version_as_of`` (an int or ``"tag:<name>"``) pins the version exported (default: the
     latest). A version that vacuum removed, or whose files are gone, raises
     ``ZarrVersionUnavailable`` before anything is written.
+
+    **GeoZarr (since 0.6.2).** A ``method="copy"`` of a Zarr v3 store carries GeoZarr 1.0
+    ``proj:`` and ``spatial:`` attributes on each gridded array (two spatial dimensions on a
+    regular grid), merged into the copy's array documents and its consolidated metadata, so
+    GDAL 3.13, QGIS and the GeoZarr web clients find the CRS and the grid. The store's own
+    documents are not changed. ``geozarr=None`` (the default) writes them where they apply and
+    logs an array that gets none at INFO; ``True`` raises ``ValueError`` where they cannot
+    apply (a Zarr v2 store, an irregular grid, ``method="reference"`` or ``"publish"``);
+    ``False`` writes none. A copy of a Zarr v2 store stays v2 and gets none.
     """
-    _check_arguments(source, to, method, version_as_of, access)
+    _check_arguments(source, to, method, version_as_of, access, geozarr)
     if method == "publish":
         return publish(spark, source)
     path = to_local_path(to)
@@ -719,7 +773,8 @@ def gbx_zarr_export(
         rows.select(["file", "origin", "identity"]), props, source, label, verb="export"
     )
     units = _units(rows)
-    docs = _documents(src.metas)
+    geo = _geozarr_attributes(src, geozarr) if method == "copy" else {}
+    docs = _documents(src.metas, geo)
     write_id = uuid.uuid4().hex  # the temp-name token of the files this export writes
     if method == "reference":
         _reference(source, src, units, docs, path, write_id, reach)

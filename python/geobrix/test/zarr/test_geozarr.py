@@ -78,6 +78,36 @@ def test_authority_less_crs_writes_wkt2_without_a_code():
     assert "proj:code" not in a and "proj:wkt2" in a
 
 
+def test_a_near_match_authority_gets_no_proj_code():
+    # A custom CRS that PROJ matches to an EPSG code at 70% confidence only: the WKT2 is exact, a code beside it
+    # would name another CRS. Any WGS 84 / UTM 33N with a shifted false easting is one.
+    near = "+proj=utm +zone=33 +datum=WGS84 +x_0=500100 +units=m +no_defs"
+    a = G.array_attributes(
+        2_000_000.0 - 1000.0 * np.arange(4),
+        400_000.0 + 1000.0 * np.arange(4),
+        ("y", "x"),
+        near,
+    )
+    assert "proj:code" not in a and a["proj:wkt2"].startswith("PROJCRS[")
+    assert [c["name"] for c in a["zarr_conventions"]] == ["proj", "spatial"]
+
+
+def test_a_crs_naming_a_grid_file_skips_the_code_and_the_write_goes_on():
+    # resolve_crs passes a rasterio CRS through unread; its WKT names a grid by path, which crs_text_kind refuses
+    CRS = pytest.importorskip("rasterio.crs").CRS
+    crs = CRS.from_string(
+        "+proj=longlat +ellps=GRS80 +nadgrids=/tmp/ntv2_0.gsb +no_defs"
+    )
+    from databricks.labs.gbx.core.crs import crs_text_kind
+
+    with pytest.raises(
+        ValueError
+    ):  # the precondition: the canonical text of this CRS is one the checker refuses
+        crs_text_kind(crs.to_wkt())
+    a = G.array_attributes(LAT, LON, ("latitude", "longitude"), crs)
+    assert "proj:code" not in a and "proj:wkt2" in a
+
+
 def test_unknown_crs_writes_spatial_only():
     a = G.array_attributes(LAT, LON, ("latitude", "longitude"), None)
     assert not [k for k in a if k.startswith("proj:")]

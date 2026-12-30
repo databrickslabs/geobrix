@@ -408,14 +408,18 @@ def open_plain_array(root: str, meta: ArrayMeta):
 # --- the documents ----------------------------------------------------------------------
 
 
-def write_documents(root: str, metas: dict[str, bytes], write_id: str) -> None:
+def write_documents(
+    root: str, metas: dict[str, bytes], write_id: str, geo: dict | None = None
+) -> None:
     """The store's metadata documents, consolidated metadata made again from them, each
     through a temp name and a rename. The arrays' go first, the root's after them, and the
     document that makes the root a group last: a reader that finds it finds the objects.
-    This is the one step that makes a store of the files a plain write put down."""
+    This is the one step that makes a store of the files a plain write put down. ``geo`` maps an
+    array path to its GeoZarr attributes (``_geozarr.geo_for``), merged into that array's
+    document before the consolidated metadata is made."""
     from databricks.labs.gbx.zarr._export import _documents, _write_documents
 
-    _write_documents(root, _documents(metas), write_id)
+    _write_documents(root, _documents(metas, geo), write_id)
 
 
 def discard(root: str, arrays, *, remove_root: bool) -> None:

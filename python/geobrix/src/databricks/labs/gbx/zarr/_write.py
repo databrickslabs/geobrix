@@ -3187,6 +3187,33 @@ def _plain_documents(plan: _Plan) -> dict[str, bytes]:
     return docs
 
 
+def _plain_geozarr(plan: _Plan, docs: dict[str, bytes], root: str, geozarr) -> dict:
+    """The GeoZarr attributes of each gridded array of the plain store ``docs`` describe. The
+    coordinate values are the ones this write puts (its patches, when they cover the whole
+    array); the others are read from the store as it still is, since its documents are
+    replaced after this."""
+    from databricks.labs.gbx.zarr import _read
+    from databricks.labs.gbx.zarr._geozarr import coordinate_paths, geo_for, require_all
+
+    paths = coordinate_paths(docs)
+    coords = {
+        p.name: p.values
+        for p in plan.patches
+        if p.name in paths
+        and p.start == 0
+        and len(p.values) == plan.arrays[p.name].shape[0]
+    }
+    patched = {p.name for p in plan.patches}
+    old = plan.docs.arrays if plan.docs else {}
+    rest = [p for p in paths if p not in patched and p in old]
+    if rest:
+        source = _read._open_source(None, root, "path", None, None)
+        coords.update(_read._read_coordinates(source, rest))
+    geo, skipped = geo_for(docs, coords)
+    require_all(geozarr, skipped)
+    return geo
+
+
 _PLAIN_MODES = ("create", "append")
 
 
@@ -3270,6 +3297,7 @@ def _plain_write(
     chunks=None,
     shards=None,
     codecs=None,
+    geozarr=None,
     spark=None,
 ) -> dict:
     """``gbx_zarr_write(transactional=False)``: the planning and the task write path of a
@@ -3327,7 +3355,8 @@ def _plain_write(
         sink = PlainSink(root, merge=mode == "append")
         _plain_coordinates(plan, sink)
         docs = _plain_documents(plan)
-        write_documents(root, docs, write_id)  # last: now it is a store
+        geo = {} if geozarr is False else _plain_geozarr(plan, docs, root, geozarr)
+        write_documents(root, docs, write_id, geo)  # last: now it is a store
     except BaseException:
         if mode == "create":
             discard(root, _written_arrays(plan), remove_root=not existed)
@@ -3509,6 +3538,7 @@ def gbx_zarr_write(
     access: str = "auto",
     optimize: bool = False,
     transactional: bool = True,
+    geozarr: bool | None = None,
     spark=None,
 ) -> int | dict:
     """Write ``data`` to the Zarr store whose manifest table is ``target``; returns the
@@ -3640,6 +3670,17 @@ def gbx_zarr_write(
     ``{"path", "mode", "arrays", "chunks", "bytes"}``: the store's local path, the mode, the
     arrays it holds, and the chunks and bytes this call wrote.
 
+    **GeoZarr (since 0.6.2).** A plain write puts GeoZarr 1.0 ``proj:`` and ``spatial:``
+    attributes on each gridded array (two spatial dimensions on a regular grid): the CRS (a
+    ``proj:code`` where an authority code names it exactly, always ``proj:wkt2``), the affine
+    transform, the shape and the bounding box, so GDAL 3.13, QGIS and the GeoZarr web clients
+    read the grid without GeoBrix. An ``append`` writes them too, so it adds them to a store
+    made before 0.6.2. ``geozarr=None`` (the default) writes them where they apply and logs an
+    array that gets none (an irregular grid) at INFO; ``True`` raises ``ValueError`` where
+    they cannot apply; ``False`` writes none. ``geozarr=True`` with ``transactional=True`` is
+    refused: a manifest store's own documents stay as written, and ``gbx_zarr_export`` adds
+    the attributes to a copy.
+
     Direct access sends short-lived (at most one hour), Volume-scoped credentials to the
     executors. Under memory pressure Spark may write task data, those credentials included,
     to the local disk of the executors and of the driver: turn on local-disk encryption on
@@ -3652,6 +3693,7 @@ def gbx_zarr_write(
     incomplete multipart uploads (``AbortIncompleteMultipartUpload``) to the bucket of the
     Volume.
     """
+    from databricks.labs.gbx.zarr._geozarr import check_geozarr_arg
     from databricks.labs.gbx.zarr._register import (
         _discard,
         _local_root,
@@ -3661,6 +3703,13 @@ def gbx_zarr_write(
         release_root,
     )
 
+    check_geozarr_arg(geozarr)
+    if transactional and geozarr is True:
+        raise ValueError(
+            "geozarr=True applies to plain writes (transactional=False). Fix: drop "
+            "geozarr; a managed store's own documents stay as written, and "
+            "gbx_zarr_export(method='copy') adds the attributes to a copy."
+        )
     if not transactional:
         _plain_arguments(
             target,
@@ -3689,6 +3738,7 @@ def gbx_zarr_write(
             chunks=chunks,
             shards=shards,
             codecs=codecs,
+            geozarr=geozarr,
             spark=spark,
         )
     if mode not in _MODES:

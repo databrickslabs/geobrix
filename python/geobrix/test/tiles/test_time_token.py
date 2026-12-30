@@ -254,6 +254,19 @@ def test_every_level_gives_the_same_tokens_for_each_input_type(
     assert _parity_tokens(spark, how, request) == [c[4] for c in PARITY_CASES]
 
 
+def test_no_body_of_the_uc_function_has_a_lambda():
+    """Spark 4.1 and later refuse a SQL function whose argument holds a lambda, or a call to one inside a lambda
+    (UNSUPPORTED_FEATURE.LAMBDA_FUNCTION_WITH_SQL_UDF). The UC function calls its helpers as functions of their own, so
+    no body or helper of this row may use one; the 4.0 the CI runs does not raise it, so the text is checked here.
+    """
+    from databricks.labs.gbx import manifest
+    from databricks.labs.gbx.uc import sqlbody
+
+    body, helpers = sqlbody.l4_source(manifest.load().functions[NAME])
+    for name, text in [(NAME, body)] + [(h["name"], h["sql"]) for h in helpers]:
+        assert "->" not in text, name
+
+
 def test_the_uc_body_gives_the_oracle_rows(spark, tmp_path):
     """The UC leg on the local session: the L4 body as a temporary function with the UC signature (run_sql_kernels)."""
     from databricks.labs.gbx.bench import oracles

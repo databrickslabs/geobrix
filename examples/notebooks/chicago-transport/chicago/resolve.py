@@ -60,6 +60,8 @@ def stratified_audit(
     key_col="pair_key",
     d_col="d_m",
     gate_m=None,
+    family_col=None,
+    min_per_family=0,
 ):
     """The pairs to label: `n` pairs, the same number from each fifth of the scores, in two splits.
 
@@ -75,6 +77,12 @@ def stratified_audit(
     (the same number from each stratum) are marked to be shown again later, to measure how often the labeller agrees
     with themselves.
 
+    With `family_col` and `min_per_family`, a family of the pool that the sample holds fewer than `min_per_family`
+    times is topped up: pairs of that family (smallest hash first, spread over the strata and the two splits) take
+    the place of pairs of the family with the most pairs in the same stratum and split, so the sizes of the strata,
+    of the splits and of the re-label part do not change. Thin families stay in the queue; the sample is otherwise
+    uniform over the pool.
+
     Returns `pair_key`, `score`, `stratum` (1 is the lowest scores), `split` (`calibration` or `held_out`), `relabel`.
     """
     if n % 5 or n_cal % 5 or n_relabel % 5:
@@ -83,7 +91,13 @@ def stratified_audit(
     if per_re > per_cal or per_cal > per:
         raise ValueError("need n_relabel <= n_cal <= n.")
     df = pd.DataFrame({"pair_key": scores_pdf[key_col].to_numpy(), "score": scores_pdf[score_col].to_numpy()})
+    if family_col is not None:
+        df["family"] = scores_pdf[family_col].to_numpy()
     if gate_m is not None:
+        if d_col not in scores_pdf.columns:
+            raise ValueError(
+                f"`gate_m` needs the distance column {d_col!r} in the scores. Fix: pass d_col or add the column."
+            )
         df = df[(scores_pdf[d_col].to_numpy() <= gate_m)].reset_index(drop=True)
     if len(df) < n * 5 or df["pair_key"].duplicated().any():
         raise ValueError(
@@ -109,7 +123,61 @@ def stratified_audit(
         held["relabel"] = False
         picked += [cal, held]
     out = pd.concat(picked, ignore_index=True)
+    if family_col is not None and min_per_family:
+        out = _top_up_families(out, df, min_per_family)
     return out[["pair_key", "score", "stratum", "split", "relabel"]].sort_values("pair_key").reset_index(drop=True)
+
+
+def _top_up_families(out, pool, min_per_family):
+    """Swap pairs of the biggest family for pairs of each family that `out` holds fewer than `min_per_family` times."""
+    out = out.copy()
+    slots = [(st, sp) for st in (5, 4, 3, 2, 1) for sp in ("calibration", "held_out")]
+    for fam in sorted(pool["family"].unique()):
+        have = int((out["family"] == fam).sum())
+        free = pool[(pool["family"] == fam) & ~pool["pair_key"].isin(out["pair_key"])]
+        for i in range(max(0, min(min_per_family, int((pool["family"] == fam).sum())) - have)):
+            r = (i * 2) % len(slots)
+            for st, sp in slots[r:] + slots[:r]:
+                cand = free[(free["stratum"] == st) & (free["split"] == sp)].sort_values("h")
+                cell = out[(out["stratum"] == st) & (out["split"] == sp)]
+                counts = cell["family"].value_counts()
+                if cand.empty or counts.empty or counts.index[0] == fam or counts.iloc[0] <= min_per_family:
+                    continue
+                victim = cell[cell["family"] == counts.index[0]].sort_values("h").index[-1]
+                new = cand.iloc[0]
+                for col in ("pair_key", "score", "family", "h"):
+                    out.loc[victim, col] = new[col]
+                free = free[free["pair_key"] != new["pair_key"]]
+                break
+    return out
+
+
+def check_labels_in_queue(label_keys, queue_keys):
+    """Stop with a `Fix:` message when a labelled pair is not in the audit queue; never drop a label silently."""
+    missing = sorted(set(label_keys) - set(queue_keys))
+    if missing:
+        raise ValueError(
+            f"{len(missing)} labelled pairs are not in audit_queue (first: {missing[0]}), "
+            f"and their labels would be dropped. "
+            f"Fix: restore the audit_queue rows the labels were made for (the queue is frozen once labels exist), "
+            f"or move the labels files out of the labels folder to start over."
+        )
+
+
+def frozen_queue(new_queue, existing_queue, label_keys):
+    """The queue to use: `new_queue`, unless a label exists, then `existing_queue` as it is.
+
+    A queue is frozen as soon as any pair has a label: a re-run keeps its rows (a rebuilt queue could differ and the
+    labels would no longer match). `existing_queue` is the audit_queue table as a DataFrame, or None. A labelled pair
+    that the existing queue does not hold is an error with a `Fix:` message.
+    """
+    label_keys = set(label_keys)
+    if not label_keys:
+        return new_queue
+    if existing_queue is None:
+        check_labels_in_queue(label_keys, [])
+    check_labels_in_queue(label_keys, existing_queue["pair_key"])
+    return existing_queue[list(new_queue.columns)].reset_index(drop=True)
 
 
 def thresholds(labelled_pdf, score_col, p_hi=0.95, r_lo=0.05, label_col="label"):

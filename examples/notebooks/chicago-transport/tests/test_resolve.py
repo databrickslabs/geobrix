@@ -102,6 +102,66 @@ def test_a_gate_that_leaves_too_few_pairs_says_what_to_do():
         resolve.stratified_audit(pool, gate_m=1000)
 
 
+def _queue(keys):
+    return pd.DataFrame({"pair_key": keys, "split": "calibration", "stratum": 1, "shown_round": 1, "relabel": False})
+
+
+def test_a_queue_with_no_label_is_the_new_queue():
+    new, old = _queue(["1|2", "3|4"]), _queue(["5|6"])
+    assert resolve.frozen_queue(new, old, []).equals(new)
+    assert resolve.frozen_queue(new, None, set()).equals(new)
+
+
+def test_a_queue_with_a_label_is_kept_as_it_is_even_when_a_rebuild_differs():
+    new, old = _queue(["1|2", "3|4"]), _queue(["5|6", "7|8"])
+    kept = resolve.frozen_queue(new, old, {"5|6"})
+    assert kept["pair_key"].tolist() == ["5|6", "7|8"] and list(kept.columns) == list(new.columns)
+
+
+def test_a_labelled_pair_missing_from_the_queue_is_an_error_not_a_dropped_label():
+    old = _queue(["5|6"])
+    with pytest.raises(ValueError, match="not in audit_queue.*Fix"):
+        resolve.frozen_queue(_queue(["1|2"]), old, {"5|6", "9|9"})
+    with pytest.raises(ValueError, match="Fix"):
+        resolve.frozen_queue(_queue(["1|2"]), None, {"5|6"})
+    with pytest.raises(ValueError, match="1 labelled pairs.*Fix"):
+        resolve.check_labels_in_queue(["5|6", "9|9"], ["5|6"])
+    resolve.check_labels_in_queue(["5|6"], ["5|6", "7|8"])
+
+
+def test_a_gate_without_a_distance_column_says_what_to_do():
+    with pytest.raises(ValueError, match="d_m.*Fix"):
+        resolve.stratified_audit(_scores(), gate_m=1000)
+
+
+def _with_families(n=100000):
+    pool = _mostly_far(n)
+    rng = np.random.default_rng(5)
+    fam = np.where(
+        rng.random(len(pool)) < 0.01, "rest_area", np.where(rng.random(len(pool)) < 0.9, "ev_charging", "fuel")
+    )
+    return pool.assign(family=fam)
+
+
+def test_a_family_the_sample_leaves_out_is_topped_up_without_changing_the_sizes():
+    pool = _with_families()
+    plain = resolve.stratified_audit(pool, gate_m=1000).merge(pool[["pair_key", "family"]], on="pair_key")
+    assert (plain["family"] == "rest_area").sum() < 4  # the thin family is missing or nearly so
+    audit = resolve.stratified_audit(pool, gate_m=1000, family_col="family", min_per_family=4)
+    fams = audit.merge(pool[["pair_key", "family"]], on="pair_key")["family"].value_counts()
+    assert fams["rest_area"] >= 4
+    assert len(audit) == 200 and audit["pair_key"].is_unique
+    assert audit["split"].value_counts().to_dict() == {"calibration": 140, "held_out": 60}
+    assert audit.groupby(["stratum", "split"]).size().unique().tolist() in ([28, 12], [12, 28])
+    assert audit["relabel"].sum() == 20
+    recs = {sp: set() for sp in ("calibration", "held_out")}
+    for k, sp in zip(audit["pair_key"], audit["split"]):
+        recs[sp].update(k.split("|"))
+    assert recs["calibration"].isdisjoint(recs["held_out"])
+    again = resolve.stratified_audit(pool, gate_m=1000, family_col="family", min_per_family=4)
+    assert audit.equals(again)
+
+
 # ---- thresholds ---------------------------------------------------------------------------------------------------
 
 

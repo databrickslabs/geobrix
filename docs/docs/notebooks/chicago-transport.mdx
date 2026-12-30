@@ -6,7 +6,7 @@ sidebar_label: Chicago Transport
 
 # Chicago Transport — Truck Parking and EV Charging Sites
 
-A notebook series on where trucks park and electric vehicles charge in Chicago and a 250-mile ring around it, using [GeoBrix](https://databrickslabs.github.io/geobrix/) with the Databricks built-in H3, ST, vector search and Lakebase features. It builds one inventory of truck stops, truck parking, rest areas, charging sites, fuel and warehouses from public sources that you fetch yourself. It resolves the same site seen by several providers into one, first by brute force and then with the search engines Databricks ships, and measures each engine against the exact search. It then profiles the charging sites, looks at 50 DC fast-charging sites in aerial imagery, and puts measured numbers on four inputs of a simulation: truck parking occupancy by hour of the week, charger queues, trip demand and storm weather.
+A notebook series on where trucks park and electric vehicles charge in Chicago and a 250-mile ring around it. It uses [GeoBrix](https://databrickslabs.github.io/geobrix/) with the Databricks built-in H3, ST, vector search and Lakebase features. It builds one inventory of truck stops, truck parking, rest areas, charging sites, fuel and warehouses from public sources that you fetch yourself. It resolves the same site seen by several providers into one. It does this first by brute force, then with the search engines Databricks ships, and measures each engine against the exact search. It then profiles the charging sites and looks at 50 DC fast-charging sites in aerial imagery. Last, it measures four inputs of a simulation: truck parking occupancy by hour of the week, charger queues, trip demand and storm weather.
 
 ![Chicago Transport overview: config_nb, notebooks 01 to 03 resolve the sites with the search engines and Lakebase, notebooks 06 and 07 read the sites.](../../../resources/images/diagrams/chicago-transport/chicago-transport-overview.png)
 
@@ -71,7 +71,7 @@ Every source is public, and you fetch it yourself into your own Unity Catalog sc
 - **NTAD Truck Stop Parking**, from the U.S. Department of Transportation, has no use restriction.
 - **State TPIMS truck parking feeds** (Illinois, Indiana, Kentucky and Minnesota) state no licence. The series cites them and does not republish them.
 - **AFDC**, the Department of Energy's Alternative Fuels Data Center, allows any purpose; the series credits it.
-- **City of Chicago** business licences, height and weight limits and ride-hail trips come with the City's terms and a disclaimer that the series prints where the data appears.
+- **City of Chicago** business licences, height and weight limits and ride-hail trips come with the City's terms and a disclaimer. The series prints the disclaimer where the data appears.
 - **CMAP**, the Chicago Metropolitan Agency for Planning, publishes its travel demand model. You download the 3.2 GB archive yourself and credit CMAP. Its truck and visitor tables derive from data that CMAP bought, so the series never republishes them.
 - **FAF5**, **LODES**, the **American Community Survey** and **HPMS** are federal data. See each provider's terms.
 - **NAIP** imagery is public domain, with credit to the USDA Farm Service Agency.
@@ -88,9 +88,9 @@ Each notebook says what it needs from the one before. `config_nb` holds the shar
 
 ![Notebook 01 — provider files → bronze tables → poi_std](../../../resources/images/diagrams/chicago-transport/chicago-transport-01.png)
 
-- **Seven providers, one Volume.** Overture places, All the Places, OpenStreetMap, NTAD, the four state TPIMS feeds, AFDC and the City's business licences each land in a `poi_bronze_<provider>` table, and `provider_fetches` records every file. A re-run reads what exists and fetches nothing; `FORCE_REBUILD = True` fetches and rebuilds everything.
-- **Fetched sizes.** Overture is 2,810,086 places (588.9 MB) of which 35,106 map to a family. The notebook also lands 264,254 Overture parking areas, 8,946 AFDC stations, 288 NTAD sites and the City's 1,808 height and weight limits (`chicago_height_limits`, kept for the road network).
-- **One standard table.** `poi_std` holds 45,067 records inside the ring, each with a `category_family`, name, brand and address keys, a point, H3 cells at resolutions 9 and 15, a ring zone, a stated capacity where the source carries one, and a unit-length embedding of 1,024 dimensions.
+- **Seven providers, one Volume.** Overture places, All the Places, OpenStreetMap, NTAD, the four state TPIMS feeds, AFDC and the City's business licences each land in a `poi_bronze_<provider>` table. `provider_fetches` records every file. A re-run reads what exists and fetches nothing; `FORCE_REBUILD = True` fetches and rebuilds everything.
+- **Fetched sizes.** Overture is 2,810,086 places (588.9 MB) of which 35,106 map to a family. The notebook also lands 264,254 Overture parking areas, 8,946 AFDC stations and 288 NTAD sites. It keeps the City's 1,808 height and weight limits (`chicago_height_limits`) for the road network.
+- **One standard table.** `poi_std` holds 45,067 records inside the ring. Each has a `category_family`, name, brand and address keys, a point and H3 cells at resolutions 9 and 15. Each also has a ring zone, a stated capacity where the source carries one, and a unit-length embedding of 1,024 dimensions.
 - **Records by provider.** Overture 28,169, OpenStreetMap 6,583, AFDC 6,643, All the Places 2,510, the City's licences 852, NTAD 240 and TPIMS 70.
 - **Stated capacity.** NTAD states 7,203 spaces at 240 sites, TPIMS 2,617 at 51, and AFDC 20,041 ports at 6,643 stations.
 - **A ring map and the credit lines.** The map draws every record by provider, with the credit of each source and the City's disclaimer under it.
@@ -110,7 +110,7 @@ Each notebook says what it needs from the one before. `config_nb` holds the shar
 ![Notebook 03 — poi_std → poi_serve → search engines → judge → sites](../../../resources/images/diagrams/chicago-transport/chicago-transport-03.png)
 
 - **Same job for every engine.** Each engine returns the ten best partners of a record, and the rule of notebook 02 decides. The engines run on one fixed sample of 1,650 records, and the exact search runs all 45,067.
-- **Engines measured.** Recall at 10 against the exact search is 0.82 for `APPROX NEAREST` with one join per family and provider, 0.57 for `APPROX NEAREST` on the Delta vector index, 0.89 for pgvector and 0.88 for Postgres with PostGIS, `pg_trgm` and pgvector in one query. The exact search takes 7 s for 45,067 queries. Lakebase Search and AI Search are in the notebook and run when the workspace has them on.
+- **Engines measured.** Recall at 10 against the exact search is 0.82 for `APPROX NEAREST` with one join per family and provider. It is 0.57 for `APPROX NEAREST` on the Delta vector index, 0.89 for pgvector, and 0.88 for Postgres with PostGIS, `pg_trgm` and pgvector in one query. The exact search takes 7 s for 45,067 queries. Lakebase Search and AI Search are in the notebook and run when the workspace has them on.
 - **What the vector index bought.** The index took 463 s to build in the background. The same global join takes 42 s with it and 106 s without it.
 - **The interactive engine.** Postgres hybrid answers one record in a p50 of 2.6 ms and a p95 of 4.9 ms, over 300 queries.
 - **The judge.** `ai_query` asked a Foundation Model endpoint about 500 pairs in 114 s (228 ms a call), with no failed calls. The 20 pairs asked again gave the same verdict. The judge lifted 9 pairs to links and rejected 148 of the rule's 6,028, which leaves 5,924 links.
@@ -133,11 +133,11 @@ Each notebook says what it needs from the one before. `config_nb` holds the shar
 
 ![Notebook 07 — TPIMS feeds → hour-of-week occupancy; AFDC → charger queues; CMAP, FAF5, LODES, ACS, ride-hail → demand segments; HRRR → weather](../../../resources/images/diagrams/chicago-transport/chicago-transport-07.png)
 
-- **Truck parking by the hour of the week.** A mixed model fits the occupancy of 50 TPIMS sites (844 cells of four states) and extrapolates it to the truck stops and public parking sites of notebook 03. Leave-one-state-out coverage of the 80% band runs from 62% (Kentucky) to 99% (Illinois), where 80% is aimed for. The profile has 93,408 rows, and 276 of the 1,405 sites are inside the range of the sample sites and get a site row.
+- **Truck parking by the hour of the week.** A mixed model fits the occupancy of 50 TPIMS sites (844 cells of four states). It extrapolates that to the truck stops and public parking sites of notebook 03. Leave-one-state-out coverage of the 80% band runs from 62% (Kentucky) to 99% (Illinois), where 80% is aimed for. The profile has 93,408 rows, and 276 of the 1,405 sites are inside the range of the sample sites and get a site row.
 - **A short sample.** The readings come from a short grab of the feeds and a poll of 23,058 readings from 2026-12-29 to 2026-12-30, the holiday week. They reach 19 of the 168 hours of the week and no weekend. The profile marks which hours are measured (`in_sample`) and which come from the fixed daily shape.
 - **Charger queues.** The Erlang C wait of each of 6,529 open sites comes from its ports and rated power. The median wait at the peak is 1.3 minutes, and 25.3% of the sites wait more than 5 minutes. The utilisation and session length are parameters of `evq.site_params`, not measurements of this region.
-- **Demand.** Ten segments (four of trucks, six of electric cars) make 1,883,271 rows of trips a day from an H3 resolution 9 cell to a destination cell, by period of the day. The CMAP travel demand model (a 3.22 GB archive), FAF5, LODES, the American Community Survey and the City's ride-hail trips feed them. CMAP's truck trips across the edge of the region are 2.7 times the FAF5 figure inbound (51,317 against 18,949 a day) and 2.6 times outbound (51,317 against 19,589); the two count different things, and the notebook rescales neither.
-- **Weather.** 48 hourly HRRR files (474 MB) of the 2026-01-30 to 01-31 winter storm go to H3 cells of resolution 7: 6,050,160 rows over 126,045 cells, written in 4 min 17 s. A figure sets the 3 km snow depth beside the same field averaged to a 0.25° grid.
+- **Demand.** Ten segments (four of trucks, six of electric cars) make 1,883,271 rows of daily trips. Each row runs from an H3 resolution 9 cell to a destination cell, by period of the day. The CMAP travel demand model (a 3.22 GB archive), FAF5, LODES, the American Community Survey and the City's ride-hail trips feed them. Inbound, CMAP's truck trips across the edge of the region are 2.7 times the FAF5 figure (51,317 against 18,949 a day). Outbound they are 2.6 times (51,317 against 19,589). The two count different things, and the notebook rescales neither.
+- **Weather.** 48 hourly HRRR files (474 MB) of the 2026-01-30 to 01-31 winter storm go to H3 cells of resolution 7. That makes 6,050,160 rows over 126,045 cells, written in 4 min 17 s. A figure sets the 3 km snow depth beside the same field averaged to a 0.25° grid.
 
 ## Labelling
 
@@ -147,7 +147,7 @@ The audit is 200 pairs: 140 calibrate the thresholds and 60 are held out. Twenty
 
 ## A longer TPIMS poll
 
-`jobs/tpims_poll.py` is a Serverless Python-file task that polls the public truck parking feeds every five minutes into `tpims_snapshots`, `tpims_fetches` and `tpims_sites` of a catalog and schema you give it (`--catalog`, `--schema`, and `--package-dir` when the `chicago/` folder is not beside `jobs/`). A longer history refits the daily shape of notebook 07. Export the snapshots and sites as parquet to the folder `TPIMS_HISTORY_DIR` of `config_nb`, and notebook 07 reads them next time it runs.
+`jobs/tpims_poll.py` is a Serverless Python-file task that polls the public truck parking feeds every five minutes. It writes `tpims_snapshots`, `tpims_fetches` and `tpims_sites` in a catalog and schema you give it. Pass `--catalog` and `--schema`, and `--package-dir` when the `chicago/` folder is not beside `jobs/`. A longer history refits the daily shape of notebook 07. Export the snapshots and sites as parquet to the folder `TPIMS_HISTORY_DIR` of `config_nb`, and notebook 07 reads them next time it runs.
 
 ## Terms notes
 

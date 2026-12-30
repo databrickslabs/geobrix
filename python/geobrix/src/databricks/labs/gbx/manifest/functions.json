@@ -707,7 +707,11 @@
         },
         {
           "in": "0.6.2",
-          "note": "engine='auto' (the default) opens the arrays of a blocks or table read with tensorstore, which read them faster on Serverless, where it was zarr-python. An array whose codecs or filters tensorstore does not decode (a v2 filter, lz4, lzma, or a numcodecs codec in Zarr v3) is read with zarr-python, as before; engine='zarr' keeps zarr-python for every array."
+          "note": "engine='auto' (the default) opens the arrays of a blocks or table read with tensorstore, which read them faster on Serverless, where it was zarr-python. An array whose codecs or filters tensorstore does not decode (a v2 filter, lz4, lzma, or a numcodecs codec in Zarr v3) is read with zarr-python, as before, as is every array where tensorstore is not installed or fails to import; engine='zarr' keeps zarr-python for every array."
+        },
+        {
+          "in": "0.6.2",
+          "note": "Small arrays share a read task: a partition reads up to 16 units, eight at a time, within one unit's bytes, so a store of many small arrays reads in fewer tasks (a store of large arrays keeps one task per unit). Planning reads the metadata of up to 64 arrays at once. Read tasks use the driver's plan, and a blocks task checks for store changes only in its own arrays, their coordinates and the group."
         }
       ]
     }

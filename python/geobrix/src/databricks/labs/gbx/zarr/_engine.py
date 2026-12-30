@@ -526,6 +526,13 @@ def open_plain_array(
             and _tensorstore_importable()
         )
         engine = "tensorstore" if use_ts else "zarr"
+    if engine == "tensorstore" and auto:
+        try:
+            import tensorstore  # noqa: F401
+        except (
+            Exception
+        ):  # noqa: BLE001 - installed but broken on import: read around it, as when it is absent
+            engine = "zarr"
     if engine == "tensorstore":
         try:
             return _open_tensorstore(root, path, array, documents)

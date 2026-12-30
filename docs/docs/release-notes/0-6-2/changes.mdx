@@ -34,7 +34,8 @@ This page lists the behavior that differs from 0.6.1, grouped by area. [New in 0
   - Up to 16 small arrays share a task and are read eight at a time. A store of large arrays keeps one task for each unit.
   - A `blocks` task checks only its own arrays, their coordinates and the group for changes since the plan.
   - Read tasks use the plan the driver made, and do not read the store's metadata again.
-  - On Serverless, counting the blocks of a 270-array store took 12 to 20 s. It took 108 s the 0.6.1 way, in the same session.
+  - Planning reads the metadata of up to 64 arrays at once, which took about 4 s off planning a 270-array store.
+  - On Serverless, a warm count of the blocks of a 270-array store took 9 s. In an earlier session, the 0.6.1 way took 108 s against 12 s.
 
 ## CRS names {#crs-names}
 

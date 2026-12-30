@@ -112,7 +112,9 @@ _PLAIN_NAME = re.compile(r"[a-z0-9_]+")
 # the scale factor), and for one the consolidated metadata names.
 _PROBE_ATTEMPTS = 3
 _HINTED_ATTEMPTS = 6
-_WORKERS = 16
+# Nodes the metadata walk reads at once. Each is a Volume request of 40 to 50 ms, so a wide store
+# is read in rounds of this size: 64 planned a 270-array store about 2 s sooner on Serverless than 16.
+_WORKERS = 64
 
 _ROW_SCHEMA = pa.schema(
     [

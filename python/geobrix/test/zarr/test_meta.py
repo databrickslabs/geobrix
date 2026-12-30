@@ -1224,7 +1224,21 @@ _CF_DTYPE_FILLS = [
     for dtype in ["<f4", "<f8", ">f4", "<i2", "<i4", "|u1", "<u2"]
     for fill in [None, "NaN", 0, -999]
     if np.dtype(dtype).kind == "f" or fill != "NaN"  # an integer array has no NaN fill
+] + [
+    # fills a float32 cannot hold exactly: xarray compares the cells with the fill in float64, so a cell of
+    # float32(-999.9) is not the fill -999.9 and stays as it is
+    (dtype, fill)
+    for dtype in ["<f4", ">f4"]
+    for fill in [-999.9, 0.1, 1e30]
 ]
+
+
+def _with_fill_cell(raw, fill):
+    """``raw`` with one cell holding ``fill`` as the array's type stores it (float32(-999.9) for -999.9)."""
+    if raw.dtype.kind == "f" and isinstance(fill, (int, float)):
+        raw = raw.copy()
+        raw[4] = fill
+    return raw
 
 
 # xarray warns about the attribute sets that are in the comparison on purpose (several fills, a NaN
@@ -1239,7 +1253,11 @@ def test_cf_decode_equals_xarrays_for_every_attribute_set(era5_v2, dtype, fill, 
     raw = np.array([0, 1, 5, 120, 7, 3]).astype(np.dtype(dtype))
     if kind == "f":
         raw[2] = np.nan
-    for attrs in _CF_ATTRS:
+    raw = _with_fill_cell(raw, fill)
+    for attrs in [
+        *_CF_ATTRS,
+        *([{"_FillValue": fill}] if isinstance(fill, float) else []),
+    ]:
         meta = _array_meta(era5_v2, dtype, fill, dict(attrs))
 
         def run(fn):
@@ -1429,7 +1447,13 @@ def test_a_fill_that_decodes_missing_is_what_xarray_decodes(era5_v2, dtype, fill
     from databricks.labs.gbx.zarr import _read
     from databricks.labs.gbx.zarr._meta import _cf_decode_xarray, fill_decodes_missing
 
-    for attrs in [*_CF_ATTRS, {"_FillValue": 0}, {"_FillValue": 0.0, "units": "K"}]:
+    extra = [{"_FillValue": fill}] if isinstance(fill, float) else []
+    for attrs in [
+        *_CF_ATTRS,
+        {"_FillValue": 0},
+        {"_FillValue": 0.0, "units": "K"},
+        *extra,
+    ]:
         meta = _array_meta(era5_v2, dtype, fill, dict(attrs))
         if not fill_decodes_missing(meta, flag):
             continue

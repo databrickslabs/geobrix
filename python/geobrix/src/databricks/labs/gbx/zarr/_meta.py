@@ -656,15 +656,18 @@ def _cf_has_nothing_to_decode(values: np.ndarray, attrs: dict) -> bool:
 
 def _cf_mask_only(values: np.ndarray, attrs: dict) -> np.ndarray | None:
     """xarray's CF decoding of a float array whose only CF attribute is a number ``_FillValue`` (a Zarr v2
-    store's ``fill_value`` of 0, say): the cells equal to it become NaN, in the array's own float type. ``None``
-    for anything else, which xarray decodes. ``test_cf_decode_equals_xarrays_for_every_attribute_set`` pins it.
+    store's ``fill_value`` of 0, say): the cells equal to it become NaN, in the array's own float type. The
+    cells are compared with the fill in float64, as xarray compares them, so a float32 cell of -999.9 (which is
+    -999.900024) is not the fill -999.9 and stays. ``None`` for anything else, which xarray decodes.
+    ``test_cf_decode_equals_xarrays_for_every_attribute_set`` compares the two, fills a float32 cannot hold
+    included.
     """
     if values.dtype.kind != "f" or any(k in attrs for k in _CF_DECODING_ATTRS):
         return None
     fill = attrs.get("_FillValue")
     if isinstance(fill, bool) or not isinstance(fill, (int, float)) or math.isnan(fill):
         return None
-    return np.where(values == fill, values.dtype.type(np.nan), values)
+    return np.where(values == np.float64(fill), values.dtype.type(np.nan), values)
 
 
 def fill_decodes_missing(meta: ArrayMeta, use_zarr_fill_value_as_mask=None) -> bool:
@@ -672,7 +675,9 @@ def fill_decodes_missing(meta: ArrayMeta, use_zarr_fill_value_as_mask=None) -> b
     a number array whose only CF decoding is a ``_FillValue`` equal to that ``fill_value``. xarray's mask coder
     makes such a cell NaN (an integer array becomes floats), so a caller that only needs that one cell (a block's
     fill) need not import xarray and pandas, which cost a fresh Serverless task 1.0 to 1.7 s and about 90 MB.
-    Anything else is xarray's to decode (``cf_decode``)."""
+    The cell is compared with the fill in float64, as xarray compares it. Anything else is xarray's to decode
+    (``cf_decode``); ``test_a_fill_that_decodes_missing_is_what_xarray_decodes`` compares the two.
+    """
     fill = meta.fill_value
     if np.dtype(meta.dtype).kind not in "iuf" or isinstance(fill, bool):
         return False
@@ -693,7 +698,8 @@ def fill_decodes_missing(meta: ArrayMeta, use_zarr_fill_value_as_mask=None) -> b
         ValueError,
     ):  # a fill the type cannot hold: the caller's own probe says so
         return False
-    return bool(stored == masked)
+    # in float64, as xarray compares: the stored float32(-999.9) is not the fill -999.9 (``_cf_mask_only``)
+    return bool(stored == np.float64(masked))
 
 
 def cf_decode(

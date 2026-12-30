@@ -73,8 +73,9 @@ On a wide store, one with hundreds of arrays, small arrays share a read task. A 
 eight at a time. A store of large arrays keeps one task for each unit. Each read task checks that the store has not
 changed since the read was planned. A `blocks` task checks its own arrays, their coordinates and the group, not
 the other variables. A `table` or `tiles` task checks every array the plan looked at, so name the variables you
-read. On Serverless, counting the 540 blocks of a store of 270 small arrays took 12 to 20 s in 17 tasks. With one
-array to a task, as before 0.6.2, it took 108 s in 270 tasks in the same session.
+read. Planning reads the metadata of up to 64 arrays at once. On Serverless, counting the 540 blocks of a store of
+270 small arrays took 8.7 to 9.4 s in 17 tasks, once warm. The first read in that session took 33 s. In an earlier
+session, one array to a task, as before 0.6.2, took 108 s in 270 tasks, and shared tasks took 12 s.
 
 `sel` selects by **label** and `isel` by **position**. Each is a dict of dimension to a value:
 
@@ -325,7 +326,7 @@ Register the `*_gbx` DataSources once per session. Options are strings, like the
 | `bandDim` | — | `output=tiles` only. One dimension to stack as the bands of each tile. |
 | `tileSize` | one inner chunk | `output=tiles` only. `w,h` (or one `n`) in cells. |
 | `access` | `auto` | `auto` or `fuse`: the store is read through its path. `direct` raises `ZarrAccessUnavailable`, because direct access needs credentials that Unity Catalog issues to a session, and this reader has none. |
-| `engine` | `auto` | `auto`, `zarr` or `tensorstore`: how a task opens the arrays of a `blocks` or `table` read. Not for tiles. `auto` is tensorstore, and zarr-python for an array whose codecs tensorstore does not decode (a v2 filter, `lz4`, `lzma`, a `numcodecs.*` codec in Zarr v3) or where tensorstore is not installed. On Serverless, a fresh read task read one 16 MiB unit of 1 to 4096 chunks faster with tensorstore. In a reused task process the two were within noise at 1 to 64 chunks. |
+| `engine` | `auto` | `auto`, `zarr` or `tensorstore`: how a task opens the arrays of a `blocks` or `table` read. Not for tiles. `auto` is tensorstore. It is zarr-python where tensorstore is not installed or does not decode an array's codecs. Examples are a v2 filter, `lz4`, `lzma` and a `numcodecs.*` codec in Zarr v3. On Serverless, a fresh read task read one 16 MiB unit of 1 to 4096 chunks faster with tensorstore. In a reused task process the two were within noise at 1 to 64 chunks. |
 
 `fanout`, `dimIndex` and `bandDim` follow `netcdf_gbx`: give any of them and every other
 non-spatial dimension that is not pinned, selected or stacked is read at index 0. Give none and

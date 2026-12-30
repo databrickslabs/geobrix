@@ -1620,3 +1620,66 @@ def test_a_coordinate_rewritten_after_the_plan_reaches_every_blocks_task(tmp_pat
     )
     with pytest.raises(ZarrError, match="changed between planning this read"):
         list(reader.read(by_array["v01"]))
+
+
+def test_engine_auto_reads_with_zarr_python_where_tensorstore_fails_to_import(
+    tmp_path, monkeypatch
+):
+    """A tensorstore that is installed but fails on import (a binary built for another numpy, say) is read
+    around in auto mode, as a missing one is: zarr-python opens the arrays and the rows are the same.
+    """
+    import sys
+
+    from databricks.labs.gbx.zarr import _engine
+
+    path = tmp_path / "w.zarr"
+    _wide_v2(path, n=2)
+    want = _rows(path, variables="v00", engine="zarr")
+    datasource._task_state.cache_clear()
+    monkeypatch.setattr(_engine, "_tensorstore_importable", lambda: True)
+    monkeypatch.setitem(
+        sys.modules, "tensorstore", None
+    )  # ``import tensorstore`` raises ImportError
+    assert _rows(path, variables="v00") == want
+
+
+def test_a_failing_unit_in_a_packed_partition_raises_its_own_error(
+    tmp_path, monkeypatch
+):
+    """Units of one partition are read at once; one that fails surfaces its own error, type and message, and
+    the read neither hangs nor goes on with the other units' rows."""
+    import threading
+
+    from databricks.labs.gbx.zarr import _read
+    from databricks.labs.gbx.zarr.errors import ZarrUnsupported
+
+    path = tmp_path / "w.zarr"
+    _wide_v2(path, n=12)
+    reader = ZarrGbxReader({"path": str(path), "output": "blocks"})
+    parts = reader.partitions()
+    assert len(parts[0].units) > 1
+    bad = parts[0].units[3].array
+    real = _read._run_unit
+
+    def run(cfg, unit, engine="zarr"):
+        if unit.array == bad:
+            raise ZarrUnsupported(
+                f"cannot decode {unit.array}", fix="read it another way"
+            )
+        return real(cfg, unit, engine)
+
+    monkeypatch.setattr(_read, "_run_unit", run)
+    out = {}
+
+    def go():
+        try:
+            list(reader.read(parts[0]))
+        except Exception as e:  # noqa: BLE001 - the test inspects it
+            out["error"] = e
+
+    t = threading.Thread(target=go, daemon=True)
+    t.start()
+    t.join(60)
+    assert not t.is_alive(), "the read hung"
+    assert isinstance(out.get("error"), ZarrUnsupported)
+    assert f"cannot decode {bad}" in str(out["error"]) and "Fix:" in str(out["error"])

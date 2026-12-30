@@ -123,3 +123,39 @@ def test_the_zarrs_pool_really_has_more_threads_with_the_hint(era5_v3_sharded):
     assert plain_size == "None" and int(hinted_size) > (os.cpu_count() or 1) - 1
     assert hinted - plain >= max(1, int(hinted_size) - (os.cpu_count() or 1)) - 1
     assert restored == "None"  # put back after the open
+
+
+def test_the_metadata_walk_reads_many_nodes_of_a_wide_store_at_once(
+    tmp_path, monkeypatch
+):
+    """Each node's document is a Volume request of 40 to 50 ms. A wide store's walk issues
+    them in rounds of the pool's size, so a pool of 16 took about 2 s longer to plan a
+    270-array store on Serverless than a pool of 64."""
+    import threading
+    import time
+
+    import zarr
+
+    from databricks.labs.gbx.zarr import _register
+
+    g = zarr.open_group(str(tmp_path / "wide.zarr"), mode="w", zarr_format=2)
+    for i in range(80):
+        g.create_array(f"v{i:03d}", shape=(2,), chunks=(2,), dtype="i4", fill_value=0)
+    lock, now, peak = threading.Lock(), [0], [0]
+    probe = _register._Reader.probe
+
+    def slow_probe(self, path, names):
+        with lock:
+            now[0] += 1
+            peak[0] = max(peak[0], now[0])
+        try:
+            time.sleep(0.05)
+            return probe(self, path, names)
+        finally:
+            with lock:
+                now[0] -= 1
+
+    monkeypatch.setattr(_register._Reader, "probe", slow_probe)
+    arrays = _register.read_base_metadata(str(tmp_path / "wide.zarr"))[1]
+    assert len(arrays) == 80
+    assert peak[0] >= 64

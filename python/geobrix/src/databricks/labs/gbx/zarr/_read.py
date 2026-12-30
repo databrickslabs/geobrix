@@ -1044,24 +1044,20 @@ def _check_bbox(bbox) -> tuple[float, float, float, float]:
 
 
 def _moved_bbox(
-    box, bbox_crs, grid, x, geographic
+    box, bbox_crs, grid, steps, geographic
 ) -> tuple[float, float, float, float]:
     """``box`` (west, south, east, north in ``bbox_crs``) as the envelope in the grid's CRS ``grid``.
 
     The edges are densified first (``densify_pts``), so a projected grid gets the true envelope. A box across
     the seam (west > east, a longitude/latitude ``bbox_crs`` only) is cut at the seam, each side moved and the
     two joined: on a longitude/latitude grid the result keeps west > east for ``_select`` to wrap; on a
-    projected grid the sides must meet (a grid that spans the seam, such as a Pacific-centred Mercator), or
-    the projection cuts the seam through the grid and it is refused.
+    projected grid the projection must be continuous across the seam (a Pacific-centred Mercator, a LAEA on
+    180), which is checked along the whole seam line within the grid's cell steps ``steps`` (x, y); else the
+    projection cuts the seam through the grid and it is refused.
     """
-    from databricks.labs.gbx.core.crs import get_transformer, to_pyproj_crs
+    from databricks.labs.gbx.core.crs import get_transformer
 
     w, s, e, n = box
-    if w > e and not to_pyproj_crs(bbox_crs).is_geographic:
-        raise ValueError(
-            "bbox has west greater than east, which only a longitude can cross the antimeridian with, "
-            f"and bbox_crs={bbox_crs!r} is projected. Fix: pass west < east."
-        )
     parts = [(w, s, e, n)] if w <= e else [(w, s, 180.0, n), (-180.0, s, e, n)]
     moved = []
     try:
@@ -1084,8 +1080,13 @@ def _moved_bbox(
     (aw, _, ae, _), (bw, _, be, _) = moved
     if geographic:
         return aw, south, be, north
-    gap = max(aw, bw) - min(ae, be)  # the sides meet where the grid spans the seam
-    if gap > max(x.step, 1e-6 * (max(ae, be) - min(aw, bw))):
+    # a join is right only where the seam line (lon +180 and -180) is one line in the grid: the sides meeting at
+    # a point, such as a pole, is not enough
+    lats = np.linspace(max(s, -90.0), min(n, 90.0), 5)
+    east = np.array(tr.transform(np.full(5, 180.0), lats))
+    west = np.array(tr.transform(np.full(5, -180.0), lats))
+    together = np.all(np.abs(east - west) <= np.array(steps, dtype=float)[:, None])
+    if not together:  # NaN (outside the projection) counts as apart
         raise ValueError(
             "bbox crosses the antimeridian, and the projection of the grid cuts the seam through the grid, "
             "so the two sides of the box are not neighbours there. "
@@ -1104,7 +1105,7 @@ def _bbox_sel(src: _Source, name: str, bbox, bbox_crs, grid_crs) -> dict:
     descends). On a grid whose longitude wraps the box may have west > east (across the antimeridian) and any
     longitude spelling (-180..180 or 0..360) selects the same cells; ``_select`` does the wrapping.
     """
-    from databricks.labs.gbx.core.crs import crs_equal, resolve_crs
+    from databricks.labs.gbx.core.crs import crs_equal, resolve_crs, to_pyproj_crs
     from databricks.labs.gbx.zarr._tiles import _grid_crs, _is_geographic, _spatial_dims
 
     w, s, e, n = _check_bbox(bbox)
@@ -1152,14 +1153,16 @@ def _bbox_sel(src: _Source, name: str, bbox, bbox_crs, grid_crs) -> dict:
                 fix="select the area with sel or isel",
             )
     x = axes[xdim]
+    if w > e and not to_pyproj_crs(bbox_crs).is_geographic:
+        raise ValueError(
+            "bbox has west greater than east, which only a longitude can cross the antimeridian with, "
+            f"and bbox_crs={bbox_crs!r} is projected. Fix: pass west < east."
+        )
     if not crs_equal(bbox_crs, grid, ignore_axis_order=True):
-        w, s, e, n = _moved_bbox((w, s, e, n), bbox_crs, grid, x, geographic)
+        w, s, e, n = _moved_bbox(
+            (w, s, e, n), bbox_crs, grid, (x.step, axes[ydim].step), geographic
+        )
     if w > e and x.period is None:
-        if not geographic:
-            raise ValueError(
-                "bbox has west greater than east, which only a longitude can cross the antimeridian with, "
-                "and this grid is projected. Fix: pass west < east."
-            )
         e += 360.0  # a regional grid across the seam: the box runs on east of 180
     if geographic and x.period is None:
         # a regional longitude axis, stored -180..180 or 0..360: the box in the other spelling is a turn away

@@ -340,11 +340,61 @@ def test_seam_bbox_on_a_projected_grid_that_spans_the_seam(tmp_path):
     )
 
 
-def test_seam_bbox_is_refused_where_the_grid_projection_cuts_the_seam(tmp_path):
-    """Web Mercator puts the seam at its edge: the two halves of the box are not neighbours there."""
-    path = str(H.projected_store(tmp_path / "p.zarr", mapping="EPSG:3857"))
+CUTS_THE_SEAM = [
+    ("EPSG:3857", (170.0, -10.0, -170.0, 10.0)),
+    (
+        "+proj=lcc +lat_1=33 +lat_2=45 +lat_0=39 +lon_0=0 +R=6371007 +units=m +no_defs",
+        (170.0, 30.0, -170.0, 50.0),
+    ),
+    # both halves touch x = 0 at the pole, but the seam itself is two lines apart: a join would add the whole strip between
+    ("+proj=sinu +lon_0=0 +R=6371007 +units=m +no_defs", (100.0, 60.0, -100.0, 89.9)),
+]
+SPANS_THE_SEAM = [
+    (
+        "laea",
+        "+proj=laea +lat_0=0 +lon_0=180 +R=6371007 +units=m +no_defs",
+        (170.0, -10.0, -170.0, 10.0),
+    ),
+    (
+        "cea",
+        "+proj=cea +lon_0=180 +R=6371007 +units=m +no_defs",
+        (170.0, -10.0, -170.0, 10.0),
+    ),
+    (
+        "polar",
+        "+proj=stere +lat_0=90 +lon_0=0 +R=6371007 +units=m +no_defs",
+        (170.0, 60.0, -170.0, 80.0),
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "mapping, bbox", CUTS_THE_SEAM, ids=["mercator", "lcc", "sinusoidal-pole"]
+)
+def test_seam_bbox_is_refused_where_the_grid_projection_cuts_the_seam(
+    tmp_path, mapping, bbox
+):
+    """The two halves of the box must meet along the whole seam line, not at a point: else they are not neighbours."""
+    path = str(
+        _pacific(tmp_path / "p.zarr", mapping)
+    )  # 100 km cells: wider than the 38 km the halves overlap by
     with pytest.raises(ValueError, match="seam.*Fix:"):
-        H.plan(path, bbox=(170.0, -10.0, -170.0, 10.0))
+        H.plan(path, bbox=bbox)
+
+
+@pytest.mark.parametrize(
+    "mapping, bbox", [m[1:] for m in SPANS_THE_SEAM], ids=[m[0] for m in SPANS_THE_SEAM]
+)
+def test_seam_bbox_is_joined_where_the_projection_is_continuous_across_it(
+    tmp_path, mapping, bbox
+):
+    from databricks.labs.gbx.zarr import _read
+
+    src = _read._open_source(
+        None, str(_pacific(tmp_path / "p.zarr", mapping)), "path", None, None
+    )
+    sel = _read._bbox_sel(src, "t", bbox, "EPSG:4326", None)
+    assert set(sel) == {"y", "x"} and sel["x"].start < sel["x"].stop
 
 
 def test_bbox_west_greater_than_east_in_the_grid_crs_of_a_projected_grid_is_refused(

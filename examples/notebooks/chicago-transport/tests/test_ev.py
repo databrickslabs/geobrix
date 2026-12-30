@@ -308,6 +308,34 @@ def test_ev_sites_columns_hold_what_the_later_notebooks_read():
         assert col in ev.EV_SITES_COLUMNS
 
 
+# ---- the reconciliation of ev_sites with the AFDC table ---------------------------------------------------------
+
+
+def test_reconcile_sql_counts_each_status_against_the_ring_and_ev_sites():
+    sql = ev.reconcile_sql("cat", "sch")
+    assert "cat.sch.poi_bronze_afdc" in sql and "cat.sch.poi_std" in sql and "cat.sch.ev_sites" in sql
+    for col in ("status", "stations", "in_ring", "in_ev_sites"):
+        assert f"AS {col}" in sql
+
+
+def test_unreconciled_is_empty_when_every_station_in_the_ring_is_in_ev_sites():
+    pdf = pd.DataFrame(
+        {
+            "status": ["E", "P", "T"],
+            "stations": [100, 5, 10],
+            "in_ring": [80, 0, 9],
+            "in_ev_sites": [80, 0, 9],
+        }
+    )
+    assert len(ev.unreconciled(pdf)) == 0
+
+
+def test_unreconciled_names_a_status_whose_ring_stations_are_missing_from_ev_sites():
+    pdf = pd.DataFrame({"status": ["E", "T"], "stations": [100, 10], "in_ring": [80, 9], "in_ev_sites": [79, 9]})
+    out = ev.unreconciled(pdf)
+    assert list(out["status"]) == ["E"]
+
+
 # ---- chip boxes -------------------------------------------------------------------------------------------------
 
 

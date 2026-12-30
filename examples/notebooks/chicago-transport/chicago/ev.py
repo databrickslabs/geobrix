@@ -114,6 +114,31 @@ FROM afdc_members m JOIN {cat}.{sch}.poi_bronze_afdc a ON a.id = m.afdc_key
 """.strip()
 
 
+def reconcile_sql(cat, sch):
+    """SQL that counts the AFDC stations by `status`: all, those in the study ring (`poi_std`), those in `ev_sites`.
+
+    `poi_std` leaves out planned stations and stations outside the ring, so for every status the last two counts must be
+    equal; `unreconciled` names the statuses where they are not.
+    """
+    return f"""
+SELECT coalesce(a.status_code, '(none)') AS status,
+       count(*) AS stations,
+       count_if(p.provider_id IS NOT NULL) AS in_ring,
+       count_if(e.afdc_id IS NOT NULL) AS in_ev_sites
+FROM {cat}.{sch}.poi_bronze_afdc a
+LEFT JOIN (SELECT DISTINCT provider_id FROM {cat}.{sch}.poi_std WHERE provider = 'afdc') p
+       ON p.provider_id = CAST(a.id AS STRING)
+LEFT JOIN {cat}.{sch}.ev_sites e ON e.afdc_id = CAST(a.id AS STRING)
+GROUP BY 1
+ORDER BY 1
+""".strip()
+
+
+def unreconciled(pdf):
+    """The rows of the `reconcile_sql` result whose ring stations and `ev_sites` stations differ in number."""
+    return pdf[pdf["in_ring"] != pdf["in_ev_sites"]].reset_index(drop=True)
+
+
 def _flag(series):
     """A boolean column where a missing value counts as False."""
     return series.astype("boolean").fillna(False).astype(bool)

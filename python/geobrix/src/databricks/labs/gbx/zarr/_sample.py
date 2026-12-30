@@ -74,10 +74,16 @@ from databricks.labs.gbx.zarr._read import (
     check_version_args,
     classify_source,
     plain_direct_error,
+    resolve_level,
     source_access,
 )
 from databricks.labs.gbx.zarr._select import AxisSel, _axis_of, touched_chunks
-from databricks.labs.gbx.zarr._tiles import _grid_crs, _is_geographic, _spatial_dims
+from databricks.labs.gbx.zarr._tiles import (
+    _grid_crs,
+    _is_geographic,
+    _spatial_dims,
+    check_grid_crs,
+)
 from databricks.labs.gbx.zarr.errors import ZarrError, ZarrGridMismatch, ZarrUnsupported
 
 __all__ = ["gbx_zarr_sample"]
@@ -318,7 +324,9 @@ class _SampleConfig:
         return pa.schema([(n, _TABLE_ARROW[k]) for n, k in self.columns])
 
 
-def _plan_sample(src: _Source, names, sel, crs, flag) -> _SampleConfig:
+def _plan_sample(
+    src: _Source, names, sel, crs, flag, grid_crs=None, level=None
+) -> _SampleConfig:
     arrays = src.arrays
     ref = arrays[names[0]]
     if any((arrays[v].dims, arrays[v].shape) != (ref.dims, ref.shape) for v in names):
@@ -362,13 +370,14 @@ def _plan_sample(src: _Source, names, sel, crs, flag) -> _SampleConfig:
             mapping,
             _is_geographic(ydim, attrs.get(ydim))
             and _is_geographic(xdim, attrs.get(xdim)),
+            override=grid_crs,
         ),
         (ref.chunks[ypos], ref.chunks[xpos]),
         -(-ref.shape[xpos] // ref.chunks[xpos]),
     )
 
     typed = _typed_coordinates(stored, arrays, True, flag)
-    columns = _table_columns(names, arrays, dim_coords, typed, True, flag)
+    columns = _table_columns(names, arrays, dim_coords, typed, True, flag, level)
     other = tuple(p for p in range(len(ref.dims)) if p not in (ypos, xpos))
     ndim = len(ref.dims)
     positions = [
@@ -825,6 +834,9 @@ def gbx_zarr_sample(
     timestamp_as_of=None,
     access: str = "auto",
     use_zarr_fill_value_as_mask: bool | None = None,
+    level=None,
+    resolution=None,
+    grid_crs=None,
 ):
     """Sample a Zarr store at the points of a DataFrame.
 
@@ -845,6 +857,10 @@ def gbx_zarr_sample(
     last cell), a missing or empty geometry, and a cell equal to the array's fill value or
     ``_FillValue`` / ``missing_value`` (where ``use_zarr_fill_value_as_mask`` applies, as in
     ``gbx_zarr_read``) all give ``NULL``. A point that is not a POINT raises ``ValueError``.
+
+    ``level``, ``resolution`` and ``grid_crs`` (since 0.6.2) are as in ``gbx_zarr_read``: a store
+    with GeoZarr multiscales is sampled at its finest level unless one is named, and ``grid_crs``
+    gives the CRS of a grid whose store has no ``grid_mapping``.
 
     ``method`` is ``"nearest"``; ``"bilinear"`` is planned and raises ``ZarrUnsupported``.
     ``access`` is ``"auto"``, ``"fuse"`` or ``"direct"``, as in ``gbx_zarr_read`` (direct
@@ -892,11 +908,15 @@ def gbx_zarr_sample(
         )
     if crs is not None:
         _resolve(None, crs)
+    grid_crs = check_grid_crs(grid_crs)
 
     kind = classify_source(source)
     src = _open_source(spark, source, kind, version_as_of, timestamp_as_of)
-    names = _choose_variables(variables, src)
-    cfg = _plan_sample(src, names, sel, crs, use_zarr_fill_value_as_mask)
+    chosen = resolve_level(src, level, resolution)
+    names = _choose_variables(variables, src, level=chosen)
+    cfg = _plan_sample(
+        src, names, sel, crs, use_zarr_fill_value_as_mask, grid_crs, chosen
+    )
     cfg = dataclasses.replace(
         cfg,
         read=dataclasses.replace(cfg.read, access=source_access(spark, src, access)),

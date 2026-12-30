@@ -231,31 +231,74 @@ def _mapping_crs(attrs: dict) -> str | None:
     return None
 
 
-def _grid_crs(meta, mapping: dict | None, geographic: bool) -> str:
-    """The CRS of the grid, as its exact identity (``crs_to_exact_canonical``: an authority string only where PROJ
-    matches it at 100%, else its WKT): its ``grid_mapping``, else EPSG:4326 for a regular latitude/longitude grid.
-    """
-    from databricks.labs.gbx.core.crs import crs_to_exact_canonical, resolve_crs
+def check_grid_crs(grid_crs):
+    """``grid_crs`` as given, or ``None``; a value GeoBrix cannot resolve is a ``ValueError`` (a bad argument)."""
+    if grid_crs is None:
+        return None
+    from databricks.labs.gbx.core.crs import resolve_crs
 
+    try:
+        resolve_crs(grid_crs)
+    except (
+        Exception
+    ) as e:  # noqa: BLE001 - whatever the resolver raises is the same refusal
+        raise ValueError(
+            f"grid_crs={grid_crs!r} is not a CRS GeoBrix can read ({type(e).__name__}: {e}). "
+            "Fix: pass an authority code such as 'EPSG:5070', or WKT."
+        ) from None
+    return grid_crs
+
+
+def _grid_crs(meta, mapping: dict | None, geographic: bool, override=None) -> str:
+    """The CRS of the grid, as its exact identity (``crs_to_exact_canonical``: an authority string only where PROJ
+    matches it at 100%, else its WKT): its ``grid_mapping``, else ``override`` (``grid_crs``, since 0.6.2), else
+    EPSG:4326 for a regular latitude/longitude grid.
+
+    ``override`` fills a gap and never contradicts the store: next to a ``grid_mapping`` it must be the same CRS
+    (``crs_equal``, axis order aside, as a longitude/latitude grid has either) or it is refused. Both sides take the
+    same exact identity, so a near-match is never named by its neighbour's code.
+    """
+    from databricks.labs.gbx.core.crs import (
+        crs_equal,
+        crs_to_exact_canonical,
+        resolve_crs,
+    )
+
+    given = None
+    if override is not None:
+        try:
+            given = resolve_crs(override)
+        except (
+            Exception
+        ) as e:  # noqa: BLE001 - whatever the resolver raises is the same refusal
+            raise ValueError(
+                f"grid_crs={override!r} is not a CRS GeoBrix can read ({type(e).__name__}: {e}). "
+                "Fix: pass an authority code such as 'EPSG:5070', or WKT."
+            ) from None
     if mapping is not None:
         text = _mapping_crs(mapping)
         if text is None:
-            raise ZarrUnsupported(
-                f"the grid_mapping of array {meta.name!r} names no CRS GeoBrix can read "
-                "(it has no crs_wkt, spatial_ref or epsg_code)",
-                fix='add a crs_wkt or an epsg_code attribute to it, or use output="blocks"',
-            )
+            if given is None:
+                raise ZarrUnsupported(
+                    f"the grid_mapping of array {meta.name!r} names no CRS GeoBrix can read "
+                    "(it has no crs_wkt, spatial_ref or epsg_code)",
+                    fix='add a crs_wkt or an epsg_code attribute to it, give grid_crs, or use output="blocks"',
+                )
+            text = None  # the store names none, so grid_crs fills the gap
+    elif given is not None:
+        text = None
     elif geographic:
         text = "EPSG:4326"
     else:
         raise ZarrUnsupported(
             f"array {meta.name!r} has projected x/y axes and no grid_mapping, so its tiles "
             "would have no CRS",
-            fix="add a grid_mapping variable with a crs_wkt or an epsg_code, or use "
+            fix="add a grid_mapping variable with a crs_wkt or an epsg_code, pass grid_crs, or use "
             'output="blocks"',
         )
     try:
-        return crs_to_exact_canonical(resolve_crs(text))
+        stored = None if text is None else resolve_crs(text)
+        named = crs_to_exact_canonical(stored if stored is not None else given)
     except (
         Exception
     ) as e:  # noqa: BLE001 - whatever the resolver raises is the same refusal
@@ -263,6 +306,16 @@ def _grid_crs(meta, mapping: dict | None, geographic: bool) -> str:
             f"the CRS of array {meta.name!r} cannot be resolved ({type(e).__name__}: {e})",
             fix='correct its grid_mapping, or use output="blocks"',
         ) from None
+    if (
+        stored is not None
+        and given is not None
+        and not crs_equal(given, stored, ignore_axis_order=True)
+    ):
+        raise ValueError(
+            f"grid_crs={override!r} differs from the store. "
+            f"Fix: drop grid_crs; the store's grid_mapping says {named}."
+        )
+    return named
 
 
 # --- the array spec: what a task needs to decode ----------------------------------------
@@ -560,6 +613,7 @@ def plan_tiles(
     decode=True,
     flag=None,
     cap_bytes=None,
+    grid_crs=None,
 ) -> TilePlan:
     """The plan of the tiles of one variable.
 
@@ -628,6 +682,7 @@ def plan_tiles(
         grid_mapping,
         _is_geographic(ydim, coord_attrs.get(ydim))
         and _is_geographic(xdim, coord_attrs.get(xdim)),
+        override=grid_crs,
     )
 
     band = None

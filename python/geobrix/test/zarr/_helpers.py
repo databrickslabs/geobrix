@@ -28,9 +28,13 @@ def plan(
     decode=True,
     flag=None,
     access=None,
+    level=None,
+    resolution=None,
 ):
     """``(src, names, units, cfg)`` of a read of ``source``: a path (a plain store) or a
-    ``registered_source``. ``access`` is the ``AccessConfig`` its tasks read with."""
+    ``registered_source``. ``access`` is the ``AccessConfig`` its tasks read with. ``level``
+    and ``resolution`` pick a level of a multiscale store, as ``gbx_zarr_read`` does (the
+    finest by default)."""
     from databricks.labs.gbx.zarr import _read
 
     src = (
@@ -38,8 +42,11 @@ def plan(
         if isinstance(source, (str, bytes)) or hasattr(source, "__fspath__")
         else source
     )
-    names = _read._choose_variables(variables, src)
-    units, cfg = _read._plan(None, src, names, sel, isel, output, decode, flag)
+    chosen = _read.resolve_level(src, level, resolution)
+    names = _read._choose_variables(variables, src, level=chosen)
+    units, cfg = _read._plan(
+        None, src, names, sel, isel, output, decode, flag, level=chosen
+    )
     return src, names, units, dataclasses.replace(cfg, access=access)
 
 
@@ -558,3 +565,118 @@ class Tripwire:
 
     def __reduce__(self):
         return (open, (self.marker, "w"))
+
+
+def multiscale_store(path, with_multiscales=True):
+    """A two-level GeoZarr pyramid: 0/ (16 x 32 cells of 1 degree) and 1/ (8 x 16 of 2 degrees), 3 hours each."""
+    import zarr
+
+    from databricks.labs.gbx.zarr import _geozarr
+
+    g = zarr.open_group(str(path), mode="w", zarr_format=3)
+    t = np.array(
+        ["2024-01-01T00", "2024-01-01T01", "2024-01-01T02"], dtype="datetime64[h]"
+    ).astype("int64")
+    layout = []
+    for name, step, ny, nx in (("0", 1.0, 16, 32), ("1", 2.0, 8, 16)):
+        lvl = g.require_group(name)
+        tt = lvl.create_array(
+            "time",
+            shape=(3,),
+            chunks=(3,),
+            dtype="i8",
+            dimension_names=("time",),
+            attributes={"units": "hours since 1970-01-01", "calendar": "standard"},
+        )
+        tt[:] = t
+        lat = lvl.create_array(
+            "latitude",
+            shape=(ny,),
+            chunks=(ny,),
+            dtype="f8",
+            dimension_names=("latitude",),
+            attributes={"units": "degrees_north"},
+        )
+        lat[:] = 16.0 - step * (np.arange(ny) + 0.5)
+        lon = lvl.create_array(
+            "longitude",
+            shape=(nx,),
+            chunks=(nx,),
+            dtype="f8",
+            dimension_names=("longitude",),
+            attributes={"units": "degrees_east"},
+        )
+        lon[:] = step * (np.arange(nx) + 0.5)
+        v = lvl.create_array(
+            "t2m",
+            shape=(3, ny, nx),
+            chunks=(1, ny, nx),
+            dtype="f4",
+            dimension_names=("time", "latitude", "longitude"),
+        )
+        v[:] = np.full((3, ny, nx), float(name), dtype="f4")
+        item = {
+            "asset": name,
+            "spatial:transform": [step, 0.0, 0.0, 0.0, -step, 16.0],
+            "spatial:shape": [ny, nx],
+        }
+        if name == "1":
+            item.update(
+                {
+                    "derived_from": "0",
+                    "transform": {"scale": [2.0, 2.0]},
+                    "resampling_method": "average",
+                }
+            )
+        layout.append(item)
+    if with_multiscales:
+        g.attrs.update(
+            {
+                "zarr_conventions": [_geozarr.convention("multiscales")],
+                "multiscales": {"layout": layout},
+            }
+        )
+    zarr.consolidate_metadata(str(path), zarr_format=3)
+    return path
+
+
+def projected_store(path, mapping=None):
+    """t over (y, x) in metres, EPSG:5070-like numbers, with a grid_mapping only when ``mapping`` is given."""
+    import zarr
+
+    g = zarr.open_group(str(path), mode="w", zarr_format=3)
+    y = g.create_array(
+        "y",
+        shape=(4,),
+        chunks=(4,),
+        dtype="f8",
+        dimension_names=("y",),
+        attributes={"standard_name": "projection_y_coordinate", "units": "m"},
+    )
+    y[:] = 2_000_000.0 - 1000.0 * (np.arange(4) + 0.5)
+    x = g.create_array(
+        "x",
+        shape=(4,),
+        chunks=(4,),
+        dtype="f8",
+        dimension_names=("x",),
+        attributes={"standard_name": "projection_x_coordinate", "units": "m"},
+    )
+    x[:] = 100_000.0 + 1000.0 * (np.arange(4) + 0.5)
+    attrs = {}
+    if mapping is not None:
+        m = g.create_array(
+            "spatial_ref", shape=(), dtype="i4", attributes={"crs_wkt": mapping}
+        )
+        m[...] = 0
+        attrs["grid_mapping"] = "spatial_ref"
+    v = g.create_array(
+        "t",
+        shape=(4, 4),
+        chunks=(4, 4),
+        dtype="f4",
+        dimension_names=("y", "x"),
+        attributes=attrs,
+    )
+    v[:] = np.arange(16, dtype="f4").reshape(4, 4)
+    return path

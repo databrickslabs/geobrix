@@ -700,6 +700,10 @@
         {
           "in": "0.6.2",
           "note": "A dimension's coordinate is found in the nearest ancestor group, not only the array's own group and the root."
+        },
+        {
+          "in": "0.6.2",
+          "note": "A store with GeoZarr multiscales reads its finest level by default; pass level= or name the arrays by path for another."
         }
       ]
     }

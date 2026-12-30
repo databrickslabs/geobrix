@@ -322,10 +322,12 @@ def _open(opts: ZarrGbxOptions):
     from databricks.labs.gbx.zarr import _read
 
     src = _read._open_source(None, opts.path, "path", None, None)
+    # a store with GeoZarr multiscales reads its finest level (since 0.6.2); a path in ``variables`` names another
+    level = _read.resolve_level(src, None, None)
     names = _read._choose_variables(
-        list(opts.variables) if opts.variables else None, src
+        list(opts.variables) if opts.variables else None, src, level=level
     )
-    return src, names, *_cut(opts, src, names)
+    return src, names, *_cut(opts, src, names), level
 
 
 def _unit_plan(opts: ZarrGbxOptions, *, units: bool):
@@ -333,9 +335,9 @@ def _unit_plan(opts: ZarrGbxOptions, *, units: bool):
     from databricks.labs.gbx.zarr import _read
     from databricks.labs.gbx.zarr._access import FUSE
 
-    src, names, sel, isel = _open(opts)
+    src, names, sel, isel, level = _open(opts)
     planned, cfg = _read._plan(
-        None, src, names, sel, isel, opts.output, True, None, units=units
+        None, src, names, sel, isel, opts.output, True, None, units=units, level=level
     )
     return planned, dataclasses.replace(cfg, access=FUSE)
 
@@ -349,7 +351,7 @@ def _tile_plans(opts: ZarrGbxOptions, cap: int):
     """
     from databricks.labs.gbx.zarr import _read
 
-    src, names, sel, isel = _open(opts)
+    src, names, sel, isel, _ = _open(opts)
     return tuple(
         _read._plan_tile_set(
             None,

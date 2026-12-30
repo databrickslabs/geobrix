@@ -518,7 +518,110 @@ def _auxiliary(arrays: dict[str, ArrayMeta]) -> set[str]:
     return out
 
 
-def _choose_variables(variables, src: _Source) -> list[str]:
+@dataclass(frozen=True)
+class Multiscales:
+    """The levels of a GeoZarr multiscale store (since 0.6.2)."""
+
+    levels: tuple[
+        str, ...
+    ]  # the layout's assets, finest first as the layout lists them
+    cells: dict[str, float]  # each level's cell size, in the CRS units
+
+
+def _root_attrs(src: _Source) -> dict:
+    """The attributes of the store's root group, from the documents the source holds (the pinned snapshot for
+    a registered store, never the live files)."""
+    raw = src.metas.get("zarr.json")
+    try:
+        if raw is not None:
+            return dict(json.loads(raw).get("attributes") or {})
+        raw = src.metas.get(".zattrs")
+        return dict(json.loads(raw)) if raw is not None else {}
+    except (ValueError, TypeError, AttributeError):
+        return {}
+
+
+def _level_cell(src: _Source, asset: str) -> float:
+    """The cell size of level ``asset`` from its longitude/x coordinate (its first step), or ``inf`` when
+    the level has no readable one (it then never wins a ``resolution`` pick, and still reads by name).
+    """
+    from databricks.labs.gbx.zarr._tiles import _is_lon_like
+
+    for path, meta in sorted(src.arrays.items()):
+        name = path.rpartition("/")[2]
+        if (
+            path.rpartition("/")[0] == asset
+            and meta.dims == (name,)
+            and len(meta.shape) == 1
+            and meta.shape[0] > 1
+            and _is_lon_like(name, meta.attrs)
+        ):
+            values = _read_coordinates(src, [path])[path]
+            return abs(float(values[1]) - float(values[0]))
+    return math.inf
+
+
+def multiscales_of(src: _Source) -> Multiscales | None:
+    """The GeoZarr multiscales of a store, found by the convention's UUID, else ``None`` (since 0.6.2)."""
+    from databricks.labs.gbx.zarr._geozarr import UUIDS
+
+    attrs = _root_attrs(src)
+    if not any(
+        isinstance(c, dict) and c.get("uuid") == UUIDS["multiscales"]
+        for c in attrs.get("zarr_conventions") or []
+    ):
+        return None
+    layout = (attrs.get("multiscales") or {}).get("layout")
+    if not isinstance(layout, list) or not layout:
+        return None
+    levels = tuple(str(item["asset"]) for item in layout)
+    cells = {}
+    for item in layout:
+        asset = str(item["asset"])
+        t = item.get("spatial:transform")
+        cells[asset] = abs(float(t[0])) if t else _level_cell(src, asset)
+    return Multiscales(levels, cells)
+
+
+def resolve_level(src: _Source, level, resolution) -> str | None:
+    """The asset to read: ``level`` by name or number, or the coarsest level whose cell is no larger than
+    ``resolution``, else the finest. ``None`` for a store with one resolution (since 0.6.2).
+    """
+    if level is not None and resolution is not None:
+        raise ValueError("pass level or resolution, not both. Fix: drop one of them.")
+    ms = multiscales_of(src)
+    if ms is None:
+        if level is not None or resolution is not None:
+            raise ValueError(
+                "the store has no GeoZarr multiscales. "
+                "Fix: drop level; the store has one resolution."
+            )
+        return None
+    if level is not None:
+        name = str(level)
+        if name not in ms.levels:
+            raise ValueError(
+                f"level {name!r} is not a level of the store; it has {list(ms.levels)}. "
+                "Fix: pass one of them."
+            )
+        return name
+    if resolution is not None:
+        ok = [n for n in ms.levels if ms.cells[n] <= float(resolution)]
+        if not ok:
+            _LOG.info(
+                "resolution %s is finer than the finest level (%s); reading the finest",
+                resolution,
+                ms.cells[ms.levels[0]],
+            )
+            return ms.levels[0]
+        return max(ok, key=ms.cells.get)
+    return ms.levels[0]
+
+
+def _choose_variables(variables, src: _Source, level: str | None = None) -> list[str]:
+    """The arrays to read. With ``level`` (a level of a multiscale store, from ``resolve_level``) the default
+    is that level's own gridded arrays, and a name with no ``/`` means ``<level>/<name>``; a name with a ``/``
+    is a path and is kept as given."""
     arrays, unsupported = src.arrays, src.unsupported
     if variables is None:
         coordinates = {
@@ -528,7 +631,13 @@ def _choose_variables(variables, src: _Source) -> list[str]:
             if (c := _coordinate_of(d, name, src))
         }
         skip = coordinates | _auxiliary(arrays)
-        chosen = [n for n in sorted(arrays) if n not in skip and arrays[n].shape != ()]
+        chosen = [
+            n
+            for n in sorted(arrays)
+            if n not in skip
+            and arrays[n].shape != ()
+            and (level is None or n.rpartition("/")[0] == level)
+        ]
         # a text coordinate is read for its labels (_read_text_coordinates): it is not "left out"
         left_out = sorted(
             n
@@ -555,6 +664,8 @@ def _choose_variables(variables, src: _Source) -> list[str]:
             "variables must be a variable name or a non-empty list of names. "
             "Fix: pass variables=['t2m'] or leave it None for every variable."
         )
+    if level is not None:
+        names = [n if "/" in n else f"{level}/{n}" for n in names]
     names = list(dict.fromkeys(names))
     for n in names:
         if n in unsupported:
@@ -896,8 +1007,11 @@ def _column_kind(name: str, dtype: np.dtype) -> str:
     return kind
 
 
-def _table_columns(variables, arrays, dim_coords, typed, decode, flag):
+def _table_columns(variables, arrays, dim_coords, typed, decode, flag, level=None):
     """``(name, kind)`` per table column: the dimensions, then the variables.
+
+    A variable read through ``level`` of a multiscale store is named without the level (``t2m``, not
+    ``1/t2m``), so a table reads the same at every level.
 
     A column keeps the type of its values (``_KINDS``): integers stay integers, booleans
     booleans, float32 and float16 FLOAT, float64 DOUBLE, times TIMESTAMP, durations INTERVAL DAY TO SECOND. A dimension with
@@ -912,15 +1026,20 @@ def _table_columns(variables, arrays, dim_coords, typed, decode, flag):
             columns.append((dim, _column_kind(dim, typed[cpath][0].dtype)))
     names = {c for c, _ in columns}
     for v in variables:
-        if v in names:
+        shown = v[len(level) + 1 :] if level and v.startswith(f"{level}/") else v
+        if shown in names:
             raise ValueError(
-                f"variable {v!r} has the name of a dimension, so a table cannot hold both. "
+                f"variable {v!r} has the name of a dimension or of another column, so a table cannot hold both. "
                 "Fix: leave the coordinate out of variables, or read it as blocks."
             )
+        names.add(shown)
         meta = arrays[v]
         probe = np.zeros((1,) * len(meta.shape), dtype=np.dtype(meta.dtype))
         columns.append(
-            (v, _column_kind(v, _table_values(probe, meta, decode, flag)[0].dtype))
+            (
+                shown,
+                _column_kind(v, _table_values(probe, meta, decode, flag)[0].dtype),
+            )
         )
     return tuple(columns)
 
@@ -1013,12 +1132,24 @@ def _resolve_axes(src: _Source, variables, sel, isel, decode, flag):
 
 
 def _plan(
-    spark, src: _Source, variables, sel, isel, output, decode, flag, *, units=True
+    spark,
+    src: _Source,
+    variables,
+    sel,
+    isel,
+    output,
+    decode,
+    flag,
+    *,
+    units=True,
+    level=None,
 ):
     """``(units, config)`` for reading ``variables``, or ``([], config)`` for nothing.
 
     ``units=False`` returns the config alone (``[]`` for the units): a task that is handed
-    its unit still needs the config, and has no use for the units it was not handed.
+    its unit still needs the config, and has no use for the units it was not handed. ``level`` is
+    the level of a multiscale store being read (``resolve_level``): a table names its variables
+    without it.
     """
     arrays = src.arrays
     with span("axes"):
@@ -1042,7 +1173,9 @@ def _plan(
                     fix="read it as blocks, or select the variables by position",
                 )
         typed = _typed_coordinates(stored, arrays, decode, flag)
-        columns = _table_columns(variables, arrays, dim_coords, typed, decode, flag)
+        columns = _table_columns(
+            variables, arrays, dim_coords, typed, decode, flag, level
+        )
 
     budget = _budget_bytes()
     with span("slots"):
@@ -1428,6 +1561,9 @@ def gbx_zarr_read(
     band_dim=None,
     tile_size=None,
     use_zarr_fill_value_as_mask: bool | None = None,
+    level=None,
+    resolution=None,
+    grid_crs=None,
 ):
     """Read a Zarr store, or a selection of it, into a DataFrame.
 
@@ -1471,6 +1607,19 @@ def gbx_zarr_read(
 
     ``use_zarr_fill_value_as_mask`` is xarray's option of that name: ``None`` masks on the
     array ``fill_value`` for Zarr v2 only, ``False`` keeps an integer v2 array's zeros.
+
+    ``level`` and ``resolution`` (since 0.6.2) read one level of a store with GeoZarr
+    multiscales (found by the convention's UUID, so a GeoBrix pyramid and another tool's
+    both qualify). ``level`` is a level's asset name, ``3`` or ``"3"``; then ``variables=["t2m"]``
+    means ``"3/t2m"``, and a name with a ``/`` is read as the path it is. ``resolution`` is a cell
+    size in the CRS units: it picks the coarsest level whose cell is no larger, and the finest
+    level (logged at INFO) when every level is coarser. Neither of them, on a multiscale store,
+    reads the finest level, and ``variables=None`` takes that level's gridded variables only.
+    ``level`` and ``resolution`` together, or either on a store with one resolution, raise
+    ``ValueError``. ``grid_crs`` (since 0.6.2) is the CRS of the grid for a store that has no
+    ``grid_mapping``, for ``output="tiles"`` (``"EPSG:5070"`` or WKT, kept as its exact
+    identity). It fills a gap only: a store whose ``grid_mapping`` names another CRS raises
+    ``ValueError``.
 
     ``output="tiles"`` returns GeoBrix tiles, a ``(source, tile)`` DataFrame like the other
     raster readers, so every ``rst_*`` function applies to Zarr data without converting the
@@ -1537,6 +1686,9 @@ def gbx_zarr_read(
                     f"Fix: drop {name}."
                 )
     _check_mask_flag(use_zarr_fill_value_as_mask)
+    from databricks.labs.gbx.zarr._tiles import check_grid_crs
+
+    grid_crs = check_grid_crs(grid_crs)
     kind = classify_source(source, source_type)
     if kind == "path" and access == "direct":
         raise plain_direct_error(source)
@@ -1561,7 +1713,8 @@ def gbx_zarr_read(
 
     with span("open"):
         src = _open_source(spark, source, kind, version_as_of, timestamp_as_of)
-    names = _choose_variables(variables, src)
+    chosen = resolve_level(src, level, resolution)
+    names = _choose_variables(variables, src, level=chosen)
     if output == "tiles":
         with span("tile_plans"):
             plans = _plan_tile_set(
@@ -1575,6 +1728,7 @@ def gbx_zarr_read(
                 use_zarr_fill_value_as_mask,
                 band_dim,
                 tile_size,
+                grid_crs=grid_crs,
             )
         # a virtual tile reads nothing now, and is opened later over the mount
         with span("access"):
@@ -1582,7 +1736,15 @@ def gbx_zarr_read(
         with span("frame"):
             return _tiles_frame(spark, plans, virtual_tiles, reach)
     units, cfg = _plan(
-        spark, src, names, sel, isel, output, decode, use_zarr_fill_value_as_mask
+        spark,
+        src,
+        names,
+        sel,
+        isel,
+        output,
+        decode,
+        use_zarr_fill_value_as_mask,
+        level=chosen,
     )
     with span("access"):
         reach = source_access(spark, src, access)
@@ -1657,13 +1819,15 @@ def _plan_tile_set(
     band_dim,
     tile_size,
     cap_bytes=None,
+    grid_crs=None,
 ):
     """The ``TilePlan`` of each of ``names`` that can be tiled (a regular 2-D grid, real values).
 
     A variable named in ``variables`` (``explicit``) that cannot be tiled raises; one picked
     by default is left out with a warning, as a variable GeoBrix cannot decode is.
     ``cap_bytes`` is the largest tile a task may hold, for a caller that has no session to
-    measure it with; by default it is measured from ``spark``.
+    measure it with; by default it is measured from ``spark``. ``grid_crs`` is the CRS of a
+    grid whose store names none (see ``gbx_zarr_read``).
     """
     from databricks.labs.gbx.ds.file_gbx import _connect_aware_lru_sizing
     from databricks.labs.gbx.zarr._tiles import plan_tiles
@@ -1697,6 +1861,7 @@ def _plan_tile_set(
             decode=decode,
             flag=flag,
             cap_bytes=cap,
+            grid_crs=grid_crs,
         )
         by_dim = {d: coords[c] for d, c in zip(meta.dims, dim_coords[v]) if c in coords}
         try:  # decide before fetching any manifest rows

@@ -241,16 +241,20 @@ def run_once(
     return state, None, cell, _type_of(cols[0])
 
 
-def run_once_zoned(w, statement: str, warehouse_id: str, catalog: Optional[str], schema: Optional[str], zone: str):
+def run_once_zoned(
+    w, statement: str, warehouse_id: str, catalog: Optional[str], schema: Optional[str], zone: str, info: Optional[dict] = None
+):
     """Run one statement in a session whose time zone is `zone`; return (state, error message, first cell, its type).
 
     The Statement API takes no session zone, so this goes through the SQL connector (`session_configuration`), with
     the credentials of the SDK client `w`. The first cell comes back as text (None stays None), as the API gives it.
+    With `info` (--record-rows) it gets the row count and the first row, as `run_once` fills it. A missing connector
+    fails this case alone, with the fix named.
     """
-    from databricks import sql as dbsql
-
     cfg = w.config
     try:
+        from databricks import sql as dbsql
+
         with dbsql.connect(
             server_hostname=cfg.host.replace("https://", "").rstrip("/"),
             http_path=f"/sql/1.0/warehouses/{warehouse_id}",
@@ -260,10 +264,17 @@ def run_once_zoned(w, statement: str, warehouse_id: str, catalog: Optional[str],
             schema=schema,
         ) as conn, conn.cursor() as cur:
             cur.execute(statement)
-            row = cur.fetchone()
+            rows = cur.fetchall() if info is not None else [cur.fetchone()]
+            rows = [r for r in rows if r is not None]
             cols = cur.description or []
+    except ImportError as exc:
+        return None, f"the session-zone case needs databricks-sql-connector ({exc}); run it through gbx:uc:sql", None, None
     except Exception as exc:  # noqa: BLE001 - a SQL error is the case's answer, as for the API
         return None, f"{type(exc).__name__}: {exc}", None, None
+    row = rows[0] if rows else None
+    if info is not None:
+        info["rows"] = len(rows)
+        info["first_row"] = None if row is None else [None if c is None else str(c) for c in row]
     if not cols:
         return None, None, None, None
     cell = row[0] if row else None
@@ -354,7 +365,7 @@ def run_single(w, cid: str, statement: str, args) -> dict:
         try:
             zone = oracles.session_zone_of(statement)
             if zone is not None:  # the statement asks for a session time zone: the connector sets it
-                state, error, cell, type_name = run_once_zoned(w, statement, args.warehouse_id, args.catalog, args.schema, zone)
+                state, error, cell, type_name = run_once_zoned(w, statement, args.warehouse_id, args.catalog, args.schema, zone, info)
             else:
                 state, error, cell, type_name = run_once(
                     w, statement, args.warehouse_id, args.catalog, args.schema, args.timeout_s, info

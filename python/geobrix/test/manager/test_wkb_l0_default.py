@@ -77,7 +77,9 @@ def test_the_first_use_runs_no_jvm_probe(fresh, monkeypatch):
     """The SQL-function probe is the session's own statements: neither the JAR identity nor the GDAL probe runs."""
 
     def boom(*_a, **_k):
-        raise AssertionError("a JVM probe ran on the first use of a name with no JVM row")
+        raise AssertionError(
+            "a JVM probe ran on the first use of a name with no JVM row"
+        )
 
     monkeypatch.setattr(capabilities, "_identity", boom)
     monkeypatch.setattr(capabilities, "_gdal", boom)

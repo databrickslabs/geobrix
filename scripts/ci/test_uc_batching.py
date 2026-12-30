@@ -390,7 +390,7 @@ def test_a_recipe_with_a_session_zone_is_a_statement_of_its_own_and_runs_through
     assert "`cat`.`sch`.gbx_tiles_time_token(" in stmt and "{q}" not in stmt
     seen = {}
 
-    def zoned(w, statement, warehouse_id, catalog, schema, zone):
+    def zoned(w, statement, warehouse_id, catalog, schema, zone, info=None):
         seen["zone"] = zone
         return None, None, "America/Chicago|20260601T12Z|20260601T12Z|20260601T07Z", "STRING"
 
@@ -407,3 +407,52 @@ def test_a_recipe_with_a_session_zone_is_a_statement_of_its_own_and_runs_through
     wrong = {cid: {"value": "UTC|20260601T12Z|20260601T12Z|20260601T12Z"}}  # a session that never took the zone
     with tempfile.TemporaryDirectory() as d:
         assert len(oracles.check_uc_results([case], wrong, d)) == 1
+
+
+def test_the_zoned_path_fills_record_rows_and_names_a_missing_connector(uc_sql, monkeypatch):
+    """--record-rows gets the row count and first row on the zoned path too; a missing databricks-sql-connector fails
+    that case alone (an error entry naming the fix), not the whole run."""
+    import sys
+    import types
+
+    class Cur:
+        description = [("out", "string", None, None, None, None, None)]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def execute(self, stmt):
+            pass
+
+        def fetchall(self):
+            return [("a|b",)]
+
+        def fetchone(self):
+            return ("a|b",)
+
+    class Conn(Cur):
+        def cursor(self):
+            return Cur()
+
+    seen = {}
+
+    def connect(**kw):
+        seen.update(kw)
+        return Conn()
+
+    w = types.SimpleNamespace(config=types.SimpleNamespace(host="https://h.example", authenticate=lambda: {}))
+    monkeypatch.setitem(sys.modules, "databricks.sql", types.SimpleNamespace(connect=connect))
+    import databricks
+
+    monkeypatch.setattr(databricks, "sql", sys.modules["databricks.sql"], raising=False)
+    info = {}
+    out = uc_sql.run_once_zoned(w, "SELECT 1", "wid", "c", "s", "America/Chicago", info)
+    assert out[2] == "a|b" and info == {"rows": 1, "first_row": ["a|b"]}
+    assert seen["session_configuration"] == {"timezone": "America/Chicago"}
+    monkeypatch.setitem(sys.modules, "databricks.sql", None)  # an import of it now raises ImportError
+    monkeypatch.delattr(databricks, "sql", raising=False)
+    err = uc_sql.run_once_zoned(w, "SELECT 1", "wid", "c", "s", "UTC")
+    assert err[1] is not None and "databricks-sql-connector" in err[1] and err[2] is None

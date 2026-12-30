@@ -1,0 +1,325 @@
+---
+sidebar_position: 5
+sidebar_label: Tile series
+---
+
+import CodeFromTest from '@site/src/components/CodeFromTest';
+import seriesEx from '!!raw-loader!../../tests/python/formats/tile_series_examples.py';
+
+# Tile Series
+
+_Since:_ tile series **v0.6.2**
+
+A tile series is a set of tile pyramids that differ by time, such as one map of sea-level pressure for each hour. GeoBrix writes every step as its own PMTiles archive or XYZ folder. It adds one root document that lists the steps. A client reads the root, then loads the step the user picks.
+
+Use a series for weather frames, daily imagery, hourly counts on a grid, or any pyramid that changes over time. A series also keeps a rolling window: add the newest step, and drop the old ones.
+
+Three routes make a series:
+
+| Route | Use it when |
+|---|---|
+| [`gbx_tiles_to_pmtiles`](../api/tiles-functions#gbx_tiles_to_pmtiles) or [`gbx_tiles_to_folder`](../api/tiles-functions#gbx_tiles_to_folder) with `time=` | The tiles are in a [tile table](./tile-tables) that has a time column. This is the usual route |
+| The [`pmtiles_gbx`](./pmtiles) and [`xyz_gbx`](./xyz-folder) writers with `timeCol` | The tiles are a frame, and you want no table |
+| [`gbx_tiles_time_token`](../api/tiles-functions#tiles_time_token) | An app or a SQL warehouse needs the name of a step's file |
+
+The examples use these names, which stand for yours:
+
+<CodeFromTest code={seriesEx} language="python" functionName="SETUP"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+
+## What a tile series is {#layout}
+
+A PMTiles series holds one archive for each step, and `series.json` beside them:
+
+<CodeFromTest code={seriesEx} language="text" functionName="pmtiles_layout"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+
+A folder series holds one `{z}/{x}/{y}` folder for each step, and `tilejson.json` beside them. Each step folder has its own `tilejson.json` and marker:
+
+<CodeFromTest code={seriesEx} language="text" functionName="folder_layout"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+
+The root document is a TileJSON 3.0 document with one extra block, `time`. A client that ignores `time` still reads a valid TileJSON. A PMTiles root has `"pmtiles": "{time}.pmtiles"` where a folder root has `"tiles": ["{time}/{z}/{x}/{y}.png"]`. The zoom range and `bounds` cover every step.
+
+| `time` field | Meaning |
+|---|---|
+| `values` | The steps, oldest first, as ISO 8601 text. A TIMESTAMP ends in `Z` |
+| `tokens` | The path token of each step, in the same order |
+| `default` | The token of the latest step |
+| `period` | The ISO 8601 step, such as `PT1H`. It is `null` when the steps are irregular |
+| `unit` | The unit of the tokens: `year`, `month`, `day`, `hour`, `minute`, `second` or a finer one |
+| `zone` | `UTC` for a TIMESTAMP, `local` for a TIMESTAMP_NTZ |
+
+Each step also carries its own time. The PMTiles metadata and the step's `tilejson.json` hold `"gbx:time": {"value", "token", "period"}`, so a step that you copy out still says what it is.
+
+The writer finishes a step before it lists it. A killed write never shows in the root. Two appends at the same time cannot lose a step, because the last root rewrite lists both.
+
+## Tokens {#tokens}
+
+A token names a step's archive or folder. It is the time in ISO 8601 basic form, cut to the period:
+
+| Period | Token |
+|---|---|
+| `P1Y` | `2026` |
+| `P1M` | `202606` |
+| `P1D` | `20260601` |
+| `PT1H` | `20260601T12Z` |
+| `PT1M` | `20260601T1205Z` |
+| `PT1S` | `20260601T120530Z` |
+| `PT0.25S` | `20260601T120530.250Z` |
+
+A TIMESTAMP is cut in UTC and its token ends in `Z`, at hour and finer. A TIMESTAMP_NTZ and a DATE are cut as they stand, with no `Z`. Pass `timeFormat`, a Python `strftime` pattern, to name the files another way. A pattern that gives two steps one name is refused.
+
+The period is an ISO 8601 duration. Pass `period=` to declare it. Without it, GeoBrix infers it from the gaps between steps. Steps of 28 to 31 days infer `P1M`, and 365 or 366 days infer `P1Y`. A series with uneven gaps has no period. A declared period holds every value to it: 12:05 does not sit on `P1D`.
+
+The time column of a series is a DATE, TIMESTAMP or TIMESTAMP_NTZ. Cast any other type first. For an integer year, use `make_date(year, 1, 1)` with `P1Y`. The token is still `2024`.
+
+## Write a series {#write}
+
+### From a tile table
+
+Write every step into one tile table with a time column. `gbx_tiles_write` records the steps in table properties, as the example prints:
+
+<CodeFromTest code={seriesEx} language="python" functionName="write_hourly_table" outputConstant="write_hourly_table_output"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+
+Export every step with `time="all"`. One Spark job writes all the archives, and the call returns the root folder:
+
+<CodeFromTest code={seriesEx} language="python" functionName="export_series_pmtiles" outputConstant="export_series_pmtiles_output"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+
+`time=` takes these forms on `gbx_tiles_to_pmtiles`, `gbx_tiles_to_folder` and `gbx_tiles_tilejson`:
+
+| `time=` | Steps exported |
+|---|---|
+| One value | One slice, with no series. The metadata carries its `gbx:time` |
+| A list | Those steps |
+| `(start, end)` | The steps from `start` to `end`, both included. `None` leaves an end open |
+| `"all"` | Every step of the table |
+| `"latest"` | The newest step |
+
+A folder series takes the same forms. Add `catalog="stac"` to either layout, and the root folder also holds `collection.json` and `items.json`, one item for each step:
+
+<CodeFromTest code={seriesEx} language="python" functionName="export_series_folder_stac"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+
+A naive `datetime` that you pass as `time=` for a TIMESTAMP column is read as UTC. A `datetime` with a time zone keeps it.
+
+**Write a backfill in one call.** One write of 120 hourly steps took 9.4 s on Serverless. Twenty-four separate appends took 291 s. Put every step in the frame, and write it once.
+
+### With no table
+
+The `pmtiles_gbx` and `xyz_gbx` writers take a frame of `z`, `x`, `y`, `bytes` and one time column. Name the column with `timeCol`:
+
+<CodeFromTest code={seriesEx} language="python" functionName="writer_series_direct"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+
+| Option | Meaning |
+|---|---|
+| `timeCol` | The time column. It makes the write a series |
+| `period` | The ISO 8601 step. A folder series needs it, because each executor names its step folder before the driver sees every value |
+| `timeFormat` | A `strftime` pattern for the token |
+| `retain` | The window to keep: a duration such as `P3D`, or a count such as `72` |
+| `catalog` | `stac` writes `collection.json` and `items.json`. The default is `none` |
+| `metadata` | A JSON object: `name`, `description`, `attribution`, `vector_layers` |
+
+A PMTiles series is one archive for each step, so `shardZoom` must be 0. `mode` is `append` or `overwrite`. A repeated `(time, z, x, y)` of a raster tile is refused with a `Fix:`. Make one mosaic for each step, for example with `mint_vrt`.
+
+### One pyramid for each step in SQL
+
+A time-limited pyramid is a `LATERAL` call plus a `WHERE` on the source. The generator has no time argument:
+
+<CodeFromTest code={seriesEx} language="python" functionName="pyramid_per_step"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+
+## Keep a series current {#append}
+
+A scheduled job adds the newest step and leaves the others as they are. Write the new rows to the table, then export `time="latest"` with `mode="append"`. Add `retain` to drop old steps:
+
+<CodeFromTest code={seriesEx} language="python" functionName="append_latest_with_retain"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+
+An append writes only the new step, then rebuilds the root from the complete steps on disk. A scheduled one-step append took about 12 s in our tests, so an hourly feed fits.
+
+`retain` is a duration or a count. A duration keeps the steps strictly after `latest - duration`. A count keeps the last N steps. The window is measured from the latest step, never from the clock, so a rerun drops the same steps. The call rewrites the root first, so clients stop seeing expired steps, then it deletes their files. The value `"all"` clears a window that an earlier call recorded.
+
+<CodeFromTest code={seriesEx} language="python" functionName="retain_a_short_window"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+
+A PMTiles step is one file. A folder step is many files, and deleting 100,000 files took about 45 minutes on a Volume. Use PMTiles for a rolling window.
+
+### Declare the period of a scheduled series {#declare-period}
+
+Declare the period on the table when a job exports on a schedule. Without it, GeoBrix infers the step from the values the table holds. A first export that holds one value at midnight gives a month or day unit. The next hourly step is then refused with a `Fix:`, because the series has month steps and the write has hour steps.
+
+<CodeFromTest code={seriesEx} language="python" functionName="declare_the_period"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+
+A declared period names the steps by hour from the first export. If a series already has the wrong unit, write it to a new root, or export it again with `mode="overwrite"`.
+
+## Overviews for each step {#overviews}
+
+[`gbx_tiles_build_overviews`](../api/tiles-functions#gbx_tiles_build_overviews) takes `time=` on a table with a time column. It builds the coarser zoom levels of the steps you pick. The default is `"all"`. A step that is built and unchanged is skipped, so a job that adds a day builds only that day.
+
+<CodeFromTest code={seriesEx} language="python" functionName="overviews_per_step"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+
+The build keeps one record for each step in the table `<table>__gbx_state`, in the schema of the tile table. It is created by the first build. Drop it when you drop the tile table. A table with no time column keeps its one record in the `gbx.tiles.overviews` property.
+
+**After `RESTORE TABLE`, or after you delete overview levels by hand, rebuild.** The state table can still say that the levels exist. Run the build again with `time="all"` and `replace=True`:
+
+<CodeFromTest code={seriesEx} language="python" functionName="rebuild_after_a_restore"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+
+A step whose tiles changed since its levels were built is refused with a `Fix:`, until you pass `replace=True` with `time=` for that step.
+
+## Read a series in a client {#clients}
+
+A client reads the root, lists `time.tokens`, and swaps the source when the user picks a step.
+
+### MapLibre, from a PMTiles series
+
+The `pmtiles` protocol reads an archive by URL. Build the URL from the root's `pmtiles` template and a token:
+
+<CodeFromTest code={seriesEx} language="javascript" functionName="MAPLIBRE_PMTILES_SERIES"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+
+### OpenLayers, from a folder series
+
+A folder series is an XYZ source. Set the URL for the step you want:
+
+<CodeFromTest code={seriesEx} language="javascript" functionName="OPENLAYERS_FOLDER_SERIES"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+
+### A token in SQL
+
+[`gbx_tiles_time_token`](../api/tiles-functions#tiles_time_token) returns the token of a time. An app or a warehouse query then names the same file the writer did. It reads a TIMESTAMP as its UTC wall clock in any session time zone. A TIMESTAMP_NTZ and a DATE are read as they stand. To cut a local wall clock, pass `CAST(t AS TIMESTAMP_NTZ)`.
+
+<CodeFromTest code={seriesEx} language="python" functionName="time_token_sql" outputConstant="time_token_sql_output"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+
+List every step of a table with its token in one query:
+
+<CodeFromTest code={seriesEx} language="sql" functionName="LIST_STEPS_SQL"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+
+A SQL warehouse calls the Unity Catalog function, written `<catalog>.<schema>.gbx_tiles_time_token`. Install it with `gbx.uc.install`. See [Unity Catalog functions](../api/uc-functions#install). A warehouse cannot write files, so write the series from a notebook or a job.
+
+### A slider in a notebook
+
+[`pmtiles_series_layer`](../api/vizx-pmtiles#pmtiles_series_layer) draws a series on one map, with a slider and a play button:
+
+<CodeFromTest code={seriesEx} language="python" functionName="series_slider"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+
+## GeoJSON tile trees {#geojson}
+
+A GeoJSON tree is a static `{z}/{x}/{y}.geojson` folder, or `{time}/{z}/{x}/{y}.geojson` for a series. Object storage or a static site behind a CDN can host it with no tile server, and every web library parses GeoJSON.
+
+[`gbx_st_asgeojson_pyramid`](../api/vectorx-functions#st_asgeojson_pyramid) makes the tiles. Write them to a tile table, then export the table as a folder. The table merges the features of one tile:
+
+<CodeFromTest code={seriesEx} language="python" functionName="geojson_tiles_folder"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+
+GeoJSON tiles are several times larger than MVT tiles. They have no quantization and no delta encoding. For dense data, write fewer zoom levels or use MVT.
+
+OpenLayers loads these tiles as they are:
+
+<CodeFromTest code={seriesEx} language="javascript" functionName="OPENLAYERS_GEOJSON"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+
+Leaflet and MapLibre have no GeoJSON tile layer, so they need a small snippet. Leaflet draws each tile in a grid layer, and removes it when the tile unloads:
+
+<CodeFromTest code={seriesEx} language="javascript" functionName="LEAFLET_GEOJSON"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+
+MapLibre fetches the tiles in view when the map stops moving, merges their features and sets one GeoJSON source:
+
+<CodeFromTest code={seriesEx} language="javascript" functionName="MAPLIBRE_GEOJSON"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+
+### Time inside the features {#vector-time}
+
+A vector tile can hold the time of each feature as a property. `gbx_st_asmvt`, `gbx_st_asmvt_pyramid` and `gbx_st_asgeojson_pyramid` write a DATE or TIMESTAMP as epoch milliseconds, a number. A client filters on a number.
+
+Pass `to_json(attrs)` as the fourth argument of `gbx_st_asmvt` to keep a TIMESTAMP exact in any session time zone. The Python API passes it for you. A call with JSON attributes, such as `gbx_st_asmvt_array`, takes `unix_millis(t)` for the field.
+
+<CodeFromTest code={seriesEx} language="python" functionName="mvt_time_attributes"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+
+Filter the layer on the number:
+
+<CodeFromTest code={seriesEx} language="javascript" functionName="MAPLIBRE_TIME_FILTER"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+
+GeoBrix does not generate `vector_layers`, and TileJSON 3.0 requires it for a vector source. Declare it in the `metadata` of the table or the writer, and type each time field `Number`:
+
+<CodeFromTest code={seriesEx} language="json" functionName="VECTOR_LAYERS"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+
+## From a data cube {#cubes}
+
+A NetCDF file or a Zarr store holds one array for every time step. Read the time as a column, render each step, and write a series:
+
+1. Read the cube with [`netcdf_gbx`](../readers/netcdf#time-dim) and `timeDim`, or with [`zarr_gbx`](../readers/zarr#output-geobrix-tiles). The `time` column holds each step's instant.
+2. Render one pyramid for each step with `gbx_rst_xyzpyramid`, as in [One pyramid for each step in SQL](#write).
+3. Write the frame to a tile table with `time_col`, then export the series.
+
+[Data cubes](../data-cubes) shows where the series sits in the cube story. To stage a cut of the public ERA5 weather store for this recipe, see the [ERA5 downloader](../sample-data/arco-era5-downloader).
+
+## Tile tables and managed files {#managed-file}
+
+A tile table holds the tile bytes in a `BINARY` column, so a row and its tile cannot drift apart. A `DELETE`, an `UPDATE` or a `DROP TABLE` changes the tiles with the table.
+
+An exported series is a set of files outside the table. A change to the table does not change them. Rerun the export to refresh a step, and use `retain` to drop old ones.
+
+A `FILE MANAGED` column is the Databricks option that keeps files in sync with the rows of a table. Then a `DELETE` or a `DROP TABLE` removes the files too. A tile table does not use it, for two reasons:
+
+- A tile lookup reads one row by its id. A bytes column serves it with no file to open.
+- A static host needs the paths `{token}/{z}/{x}/{y}.png`. A managed file has a name that the platform chooses, so it cannot give those paths.
+
+Use a `FILE MANAGED` column for a table of whole files that you want governed with the table, such as source rasters. See the [File writer](./file).
+
+## Limits and refusals {#limits}
+
+Every refusal ends with a `Fix:` sentence.
+
+| GeoBrix refuses | Fix |
+|---|---|
+| A series call on a time column that is not DATE, TIMESTAMP or TIMESTAMP_NTZ | Cast the column. For a year, use `make_date(year, 1, 1)` |
+| A value that does not sit on the period | Cut the time with `date_trunc('<unit>', t)` |
+| Two values that cut to one token, or a `timeFormat` that makes two steps one name | Choose a finer `timeFormat`, or cut the values |
+| A repeated `(time, z, x, y)` of a raster tile | Make one mosaic for each step |
+| A TIMESTAMP and a TIMESTAMP_NTZ in one series | Cast the column to one type |
+| `period`, `timeFormat` or `retain` on a write with no `timeCol` | Pass `timeCol` |
+| A `retain` that is a float, or a count below 1 | Pass a duration such as `P3D`, or a count of 1 or more |
+| A write whose unit differs from the root's | Write to a new root or overwrite the series. Declare the period on the table of a scheduled job |
+| A folder series written with `xyz_gbx` and no `period` | Pass `period` |
+| `shardZoom` other than 0 in a PMTiles series | Leave `shardZoom` unset |
+| `catalog="stac"` on a TIMESTAMP_NTZ series | Cast the column to TIMESTAMP. STAC needs a UTC time. A DATE is read as midnight UTC |
+| `gbx_tiles_to_pmtiles` or `pmtiles_gbx` on GeoJSON tiles | Encode MVT for PMTiles, or write a folder |

@@ -112,7 +112,9 @@ Since GeoBrix 0.6.2.
 | `zone` | `STRING` | `STRING` | `'UTC'` | `UTC` (the token ends in `Z` at hour and finer) or `local` (TIMESTAMP_NTZ and DATE series), as the root's `time.zone`. |
 {/* END GENERATED gbx_tiles_time_token */}
 
-Return the path token of a time step, as the tile series writers name its archive or folder. An app or a SQL warehouse query can then name the same file.
+Return the path token of a time step, as the [tile series](../writers/tile-series#tokens) writers name its archive or folder. An app or a SQL warehouse query can then name the same file.
+
+A TIMESTAMP is read as its UTC wall clock at every level, in any session time zone. A TIMESTAMP_NTZ or a DATE is taken as it stands. To name a step by a local wall clock, pass `CAST(t AS TIMESTAMP_NTZ)`.
 
 **On Serverless.** Serverless cannot create SQL functions, so each surface runs differently there.
 
@@ -147,7 +149,8 @@ A wrong argument or frame raises `TileTableError`. Each message ends with a `Fix
 
 ```python
 gbx_tiles_write(df, table, *, mode="overwrite", time_col=None, tile_type=None, tile_compression=None,
-                metadata=None, tileset_col=None, payload_col=None, encoding=None, bounds=None) -> str
+                metadata=None, tileset_col=None, payload_col=None, encoding=None, bounds=None,
+                period=None) -> str
 ```
 
 | Parameter | Default | Meaning |
@@ -155,7 +158,8 @@ gbx_tiles_write(df, table, *, mode="overwrite", time_col=None, tile_type=None, t
 | `df` | | A frame with integral `z`, `x` and `y` columns and one `BINARY` column of tile bytes |
 | `table` | | The target table: one to three name parts, with backticks around a part that has a hyphen |
 | `mode` | `"overwrite"` | `overwrite` replaces the table. `append` adds tiles and refuses a key that exists. `merge` replaces matching tiles and adds the rest |
-| `time_col` | none | A column that is part of the tile key, such as a date |
+| `time_col` | none | A column that is part of the tile key, such as a date. A DATE, TIMESTAMP or TIMESTAMP_NTZ column makes the table a [time series](../writers/tile-series) |
+| `period` | inferred | The ISO 8601 duration of one step of the time column (`PT1H`, `P1D`, `P1M`). Every value must sit on it. Set it once on a table a scheduled job appends to. Unset, the write infers it, and an irregular series has none |
 | `tile_type` | from the payloads | `mvt`, `png`, `jpeg`, `webp`, `avif` or `geojson` |
 | `tile_compression` | from the payloads | `none`, `gzip`, `brotli` or `zstd` |
 | `metadata` | none | Extra TileJSON metadata: `name`, `description`, `attribution`, `vector_layers` and other string keys. With `tileset_col`, it is the metadata of each tileset in the frame, and the other tilesets keep theirs |
@@ -199,7 +203,7 @@ gbx_tiles_tilejson(spark, table, *, tiles_url=None, tileset=None, time=None) -> 
 | `table` | | A table written by `gbx_tiles_write` |
 | `tiles_url` | none | The URL template to put in `tiles`, such as `https://host/{z}/{x}/{y}.pbf` |
 | `tileset` | none | The value of the tileset column. The document is then that tileset's alone: its zoom range, `bounds` and `center` are worked out over its own tiles, as `gbx_tiles_to_pmtiles` works out its archive's |
-| `time` | none | The value of the time column, for one slice of a time-keyed table, as `tileset` |
+| `time` | none | The value of the time column, for one slice of a time-keyed table, as `tileset`. A list, a `(start, end)` range, `"all"` or `"latest"` gives the box of those steps |
 
 Returns the TileJSON 3.0.0 document of the table, read from its `gbx.tiles.*` properties. Its `bounds` frame every tileset of the table together, and its metadata is the table-wide keys alone, never one tileset's. Pass `tileset` for a tileset's own name, legend and other keys. Pass `tileset` or `time` for the box of one slice. For a table of terrain tiles it holds `encoding`, as `mapbox` or `terrarium`.
 
@@ -213,7 +217,7 @@ _Since:_ **v0.6.2**
 
 ```python
 gbx_tiles_build_overviews(spark, source, min_z, *, from_z=None, resampling="average", encoding=None,
-                          nodata_height=0.0, background=None, replace=False) -> str | DataFrame
+                          nodata_height=0.0, background=None, replace=False, time="all") -> str | DataFrame
 ```
 
 | Parameter | Default | Meaning |
@@ -225,7 +229,8 @@ gbx_tiles_build_overviews(spark, source, min_z, *, from_z=None, resampling="aver
 | `encoding` | none | `terrain-rgb` or `terrarium` for a frame of terrain tiles. A table uses its own encoding, and a different one is refused |
 | `nodata_height` | `0.0` | The height of a missing quadrant of a terrain tile |
 | `background` | transparent | A `#rrggbb` colour for a missing quadrant. The default is transparent for PNG and WebP, and black for JPEG |
-| `replace` | `False` | For a table: delete every level below `from_z` and build them again. A frame refuses it |
+| `replace` | `False` | For a table: delete every level below `from_z` and build them again. On a time-keyed table, only the steps `time` selects. A frame refuses it |
+| `time` | `"all"` | For a table keyed by a DATE, TIMESTAMP or TIMESTAMP_NTZ column: one value, a list, a `(start, end)` range, `"latest"` or `"all"`. Steps built and unchanged are skipped |
 
 Builds the coarser zoom levels of a raster tile pyramid from their child tiles, down to `min_z`. Each parent comes from its four children, with the bytes that [`gbx_rst_tileparent_agg`](./raster-functions#rst_tileparent_agg) gives. The source is read once, at the finest zoom. These are zoom levels of web tiles, not the internal overviews of a GeoTIFF.
 
@@ -234,6 +239,8 @@ For a table, the call merges the new levels and returns the table name. A level 
 After you add or change tiles at `from_z`, rebuild with `replace=True`. The record keeps a count and a hash of that level. A second call that finds them changed is refused with a `Fix:`.
 
 For a frame, the call returns the frame's rows at `from_z` and above plus the new levels. A `tile_id` column is no group key: each row of the result gets the `tile_id` of its tile. It writes nothing, and Spark builds the levels when you use the result. On Serverless it was faster than a table at 10,000 and 50,000 finest tiles. See [the timings](../writers/tile-tables#overviews-of-a-dataframe).
+
+A time-keyed table builds the levels of each step. It keeps one record for each step in the table `<table>__gbx_state`. A scheduled job builds only the steps with no record. After a RESTORE or a hand DELETE, rebuild with `time="all", replace=True`. See [Overviews of each step](../writers/tile-series#overviews).
 
 The tiles must be PNG, JPEG or WebP, and square. A table of vector tiles is refused with a `Fix:`. A bad setting is refused with a `Fix:` before anything is written, so the corrected call needs no `replace=True`. See [Overviews from children](../writers/tile-tables#overviews).
 
@@ -251,12 +258,23 @@ gbx_tiles_to_pmtiles(spark, table, path, *, time=None, tileset=None, **options) 
 |---|---|---|
 | `table` | | A table written by `gbx_tiles_write` |
 | `path` | | A `.pmtiles` file, a folder, or a stem to which `.pmtiles` is added. It must be a Volume or a local path |
-| `time` | none | The value of the time column to export. Required when the table has one |
-| `tileset` | none | The value of the tileset column to export. Required when the table has one |
-| `**options` | | [PMTiles writer](../writers/pmtiles) options, such as `fileName`, `tileType`, `tileCompression` and `metadata`. They win over the table's values. `shardZoom` is always 0 |
+| `time` | none | The value of the time column to export. Required when the table has one. A list, a `(start, end)` range (`None` for an open end), `"all"` or `"latest"` writes a [series](../writers/tile-series) of archives |
+| `tileset` | none | The value of the tileset column to export. Required when the table has one. A series takes one tileset |
+| `**options` | | [PMTiles writer](../writers/pmtiles) options, such as `fileName`, `tileType`, `tileCompression` and `metadata`. They win over the table's values. `shardZoom` is always 0. A series takes only `mode`, `retain`, `catalog`, `timeFormat`, `metadata` and `period` |
 | `bounds` | the finest coverage | `(west, south, east, north)` in degrees for the header and the metadata, in place of the box that frames every tile no finer tile covers |
 
 Returns the path of the archive. The tiles are written in tile-id order.
+
+A series form of `time` writes `path/{token}.pmtiles` for each step and `path/series.json`, all in one write job. The series options:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `mode` | `"overwrite"` | `append` adds the selected steps and rebuilds `series.json` from every complete step on disk |
+| `retain` | none | Keep the steps within that window of the latest. A count (`24`) keeps the last 24 steps. An ISO 8601 duration (`"PT72H"`) keeps the steps after the latest minus that duration. `"all"` clears a recorded window |
+| `catalog` | `"none"` | `"stac"` also writes `collection.json` and `items.json`, one item for each step |
+| `timeFormat` | by period | A strftime pattern for the token. It must keep every step apart |
+| `metadata` | the table's | A dict or JSON merged over the table's metadata |
+| `period` | the table's | The step the values sit on |
 
 <CodeFromTest code={tileExamples} language="python" functionName="to_pmtiles"
   source="docs/tests-dbr/python/formats/tile_tables_examples.py"
@@ -274,12 +292,14 @@ gbx_tiles_to_folder(spark, table, path, *, time=None, tileset=None, **options) -
 |---|---|---|
 | `table` | | A table written by `gbx_tiles_write` |
 | `path` | | The folder to write: a Volume path, empty or new, or a folder this writer made |
-| `time` | none | The value of the time column to export. Required when the table has one |
-| `tileset` | none | The value of the tileset column to export. Required when the table has one |
+| `time` | none | The value of the time column to export. Required when the table has one. A list, a `(start, end)` range, `"all"` or `"latest"` writes a [series](../writers/tile-series) of folders |
+| `tileset` | none | The value of the tileset column to export. Required when the table has one. A series takes one tileset |
 | `mode` | `"append"` | `append` or `overwrite`. Both refuse a folder that holds other files |
-| `**options` | | [`xyz_gbx`](../writers/xyz-folder) options: `scheme` (`xyz` or `tms`), `tileCompression` (`none` or `gzip`, MVT and GeoJSON only) and `catalog` (`none`, `tilejson` or `metadata`) |
+| `**options` | | [`xyz_gbx`](../writers/xyz-folder) options: `scheme` (`xyz` or `tms`), `tileCompression` (`none` or `gzip`, MVT and GeoJSON only) and `catalog` (`none`, `tilejson` or `metadata`). A series also takes `retain`, `timeFormat`, `metadata` and `period`, and its `catalog` is `none` or `stac` |
 
 Writes one slice of a tile table as a `{z}/{x}/{y}.{ext}` folder and returns the path. Any static file host or XYZ client can use the folder. The marker file `.gbx-xyz.json` is completed after the last tile. A rerun skips the raster tiles that are already there. A table of gzipped MVT tiles writes each tile gzipped once.
+
+A series form of `time` writes `path/{token}/{z}/{x}/{y}.{ext}` for each step and a root `tilejson.json` with a `time` block, in one write job. A folder names each step from its period, so a series with irregular steps needs `period=`. A rolling window with `retain` deletes a folder step file by file, so use PMTiles for one.
 
 <CodeFromTest code={xyzEx} language="python" functionName="table_to_folder"
   source="docs/tests/python/writers/xyz_gbx_examples.py"

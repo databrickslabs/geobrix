@@ -27,6 +27,40 @@ df = (spark.read.format("netcdf_gbx")
 # The tile is the standard tile: the gbx_rst_* functions take it as it is.
 df.selectExpr("gbx_rst_width(tile) AS w", "gbx_rst_height(tile) AS h").show()"""
 
+# A file with a time dimension: a real forecast, nine steps three hours apart, as t2m, u100 and v100 on a global grid
+MULTI_DIM_SETUP = """# A CF NetCDF file with a time dimension: t2m has the dimensions (time, latitude, longitude)
+path = "/Volumes/main/geobrix_samples/netcdf/forecast.nc"
+"""
+
+READ_DIM_INDEX = """# Read the slice at time index 2: one row.
+df = (
+    spark.read.format("netcdf_gbx")
+    .option("variable", "t2m")
+    .option("dimIndex", "time=2")
+    .load(path)
+)
+df.select("source", "tile.metadata.sliceDims").show(truncate=False)"""
+
+READ_FANOUT = """# Emit one row per time step: nine steps, nine rows.
+df = (
+    spark.read.format("netcdf_gbx")
+    .option("variable", "t2m")
+    .option("fanout", "time")
+    .load(path)
+)
+df.count()"""
+
+READ_BAND_DIM = """# Stack the nine time steps as the bands of one tile, over an area of interest.
+df = (
+    spark.read.format("netcdf_gbx")
+    .option("variable", "t2m")
+    .option("bandDim", "time")
+    .option("bbox", "0,40,20,60")
+    .option("bboxCrs", "EPSG:4326")
+    .load(path)
+)
+df.selectExpr("gbx_rst_numbands(tile) AS bands").show()"""
+
 READ_VECTOR = """# Vector mode: swath / point NetCDF -> one point per cell (lossless,
 # no regridding). e.g. Sentinel-5P TROPOMI CH4 (netCDF-4 swath); the quality
 # flag rides along as its own column so you filter downstream.

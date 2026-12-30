@@ -1,12 +1,12 @@
 ---
 title: New in 0.6.2
 sidebar_label: New
-description: What GeoBrix 0.6.2 adds — overviews built from child tiles, the tile-parent functions, the XYZ folder writer and the tile table export to a folder.
+description: What GeoBrix 0.6.2 adds — time series of tiles, overviews built from child tiles, the XYZ folder writer, GeoJSON tiles and a time column for cubes.
 ---
 
 # New in 0.6.2
 
-GeoBrix 0.6.2 builds the coarser zoom levels of a tile pyramid from the finest one. It also writes a pyramid as a folder of `{z}/{x}/{y}` files. This page lists what is new.
+GeoBrix 0.6.2 writes a time series of tiles for a web map. It builds the coarser zoom levels of a tile pyramid from the finest one, and writes a pyramid as a folder of `{z}/{x}/{y}` files. This page lists what is new.
 
 ## Overviews from children {#overviews}
 
@@ -21,6 +21,19 @@ GeoBrix 0.6.2 builds the coarser zoom levels of a tile pyramid from the finest o
 - **[`gbx_rst_tileparent_agg`](../../api/raster-functions.mdx#rst_tileparent_agg) and [`gbx_rst_tileparent`](../../api/raster-functions.mdx#rst_tileparent) build one parent tile from up to four children.**
   - The aggregate groups children by `z - 1`, `shiftright(x, 1)` and `shiftright(y, 1)`. The array form takes `collect_list(struct(x, y, bytes))` and also runs on Unity Catalog.
   - [One SQL statement builds a zoom level](../../writers/tile-tables.mdx#overviews-in-sql), on a session or on a SQL warehouse.
+
+## Tile series {#tile-series}
+
+- **A tile table keyed by a time column exports one archive or one folder for each step, in one write job.**
+  - `gbx_tiles_to_pmtiles` and `gbx_tiles_to_folder` take a series form of `time`: a list, a `(start, end)` range, `"all"` or `"latest"`. The result is `{token}.pmtiles` files and a `series.json`, or `{token}/{z}/{x}/{y}` folders and a root `tilejson.json`. Both carry a `time` block that lists the steps.
+  - `pmtiles_gbx` and `xyz_gbx` write a series from a frame with the `timeCol` option.
+  - `gbx_tiles_write` takes `period=` for the step of the time column. A step token is ISO 8601 text cut to the period, such as `20260601T12Z`.
+  - A scheduled job appends the latest step with `mode="append"`. `retain` keeps a count of steps or a duration, and deletes the rest. A PMTiles series is the one to use for a rolling window.
+  - `catalog="stac"` adds a STAC collection and one item for each step.
+  - See [Tile series](../../writers/tile-series.mdx).
+- **`gbx_tiles_build_overviews` builds the levels of each step with `time=`.** A scheduled job builds only the steps with no record. After a RESTORE or a hand DELETE, rebuild with `time="all", replace=True`. See [Overviews of each step](../../writers/tile-series.mdx#overviews).
+- **[`pmtiles_series_layer`](../../api/vizx-pmtiles.mdx#pmtiles_series_layer) draws a series on one notebook map with a slider and a play button.** The embed budget keeps the newest steps and the audit line says how many are shown.
+- **[Data cubes](../../data-cubes.mdx) is a new landing page.** It ties Zarr and NetCDF cubes to time as a column and to the series on a web map.
 
 ## XYZ folder writer {#xyz-folder}
 
@@ -43,6 +56,7 @@ GeoBrix 0.6.2 builds the coarser zoom levels of a tile pyramid from the finest o
 ## NetCDF time column {#netcdf-time}
 
 - **[`netcdf_gbx`](../../readers/netcdf.mdx#time-dim) takes a `timeDim` option that adds a `time` TIMESTAMP column, one UTC instant per tile.** It makes one tile per step. [Changes](./changes.mdx#netcdf) lists the new `sliceCoord_<dim>` text.
+- **A Zarr tile's time label casts to a TIMESTAMP.** The label is ISO 8601 UTC text, so the cast is the same instant in any session time zone. See [Time as a column](../../readers/zarr.mdx#time-as-a-column).
 
 ## ERA5 cut on a Volume {#arco-era5}
 
@@ -51,10 +65,13 @@ GeoBrix 0.6.2 builds the coarser zoom levels of a tile pyramid from the finest o
   - `start` and `end` are UTC, inclusive at both ends and at the resolution of the text, so `end="2024-10-08"` takes the whole day. Text with a zone, such as `...Z`, is converted to UTC.
   - The cut streams a batch of hours at a time, so a season-long cut stays small in memory. A rerun of the same request copies nothing. A folder of the same name that the helper did not write is refused.
   - It needs the `zarr` extra, which is on DBR 19 and Serverless environment 6 only.
+  - See [ERA5 Downloader](../../sample-data/arco-era5-downloader.mdx).
 
 ## Time step tokens in SQL {#time-token}
 
 - **[`gbx_tiles_time_token`](../../api/tiles-functions.mdx#tiles_time_token) returns the path token of a time step in SQL, as the tile series writers name its archive or folder.**
+  - A TIMESTAMP is read as its UTC wall clock in any session time zone. A TIMESTAMP_NTZ or DATE is taken as it stands.
+  - The Python call and the Unity Catalog function run on every compute, Serverless included. The session SQL name needs Spark 4.1 or later (environment 6).
 
 ## Changed {#changed}
 

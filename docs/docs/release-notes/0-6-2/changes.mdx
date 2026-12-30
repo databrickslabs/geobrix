@@ -1,7 +1,7 @@
 ---
 title: Changes in 0.6.2
 sidebar_label: Changes
-description: Behavior in GeoBrix 0.6.2 that differs from 0.6.1 — the time coordinate of the NetCDF reader and the time label of Zarr tiles.
+description: Behavior in GeoBrix 0.6.2 that differs from 0.6.1 — the time coordinate of the NetCDF reader, the time label of Zarr tiles and the time of a tile table.
 ---
 
 # Changes in 0.6.2
@@ -26,3 +26,10 @@ This page lists the behavior that differs from 0.6.1, grouped by area. [New in 0
   - An example is `2023-01-01T00:00:00Z`. Before, the text had no zone and nine fraction digits.
   - A cast to TIMESTAMP now gives the same instant in any session time zone.
   - The band labels of a `band_dim` stack on a time, `bandCoords` and `bandDescriptions`, use the same text.
+
+## Tile tables {#tile-tables}
+
+- **A `datetime` with no zone, passed as `time=` on a TIMESTAMP tile table, is read as UTC.**
+  - Before, it was read in the session time zone, so the same call picked a different step on a cluster with another zone.
+  - A `datetime` with a zone, and a DATE or TIMESTAMP_NTZ table, are as before.
+  - To pick a local wall clock, use a TIMESTAMP_NTZ time column.

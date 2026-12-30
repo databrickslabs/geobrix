@@ -32,7 +32,7 @@ A folder holds one file for each tile, so a deep pyramid is many small files. Wr
 
 ## Input
 
-**The input has exactly four columns: `z`, `x`, `y` and `bytes`.** This is the same shape as [`pmtiles_gbx`](./pmtiles#schema). [`gbx_rst_xyzpyramid`](../api/raster-functions#rst_xyzpyramid) returns it.
+**The input has exactly four columns: `z`, `x`, `y` and `bytes`.** A [series](#series) adds one time column. This is the same shape as [`pmtiles_gbx`](./pmtiles#schema). [`gbx_rst_xyzpyramid`](../api/raster-functions#rst_xyzpyramid) returns it.
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -93,6 +93,24 @@ For a TMS client, write the folder with `scheme` set to `tms`:
 <CodeFromTest code={xyzEx} language="python" functionName="write_tms"
   source="docs/tests/python/writers/xyz_gbx_examples.py"
   testFile="docs/tests/python/writers/test_xyz_gbx_examples.py" />
+
+## A series of folders {#series}
+
+_Since:_ `timeCol` **v0.6.2**
+
+Add the option `timeCol` and the writer makes a [tile series](./tile-series): one `{token}/{z}/{x}/{y}.{ext}` folder for each time step, and a root `tilejson.json` with a `time` block. The input then has five columns: `z`, `x`, `y`, `bytes` and the time column, a DATE, TIMESTAMP or TIMESTAMP_NTZ.
+
+| Option | Description |
+|---|---|
+| `timeCol` | The time column. It makes the write a series |
+| `period` | **Required.** The ISO 8601 step, such as `PT1H`. Each executor names its step folder before the driver sees every value |
+| `timeFormat` | A `strftime` pattern for the folder name, in place of the token |
+| `retain` | A duration such as `P3D`, or a count such as `72`. The write drops the older steps |
+| `catalog` | `none` (default) or `stac`. A series takes no `tilejson` or `metadata` value, because each step folder has its own `tilejson.json` |
+
+Each step folder is a folder of this writer, with its own marker, and its own `tilejson.json`. The root lists only the steps that are complete. `scheme` and `tileCompression` work as above. A repeated `(time, z, x, y)` of a raster tile is refused. A repeated vector tile keeps the last one written, so merge the rows of a tile first. A tile table does it for you.
+
+`retain` deletes a step folder file by file, and that is slow on a Volume. Use a [PMTiles series](./pmtiles#series) for a rolling window.
 
 ## Speed {#speed}
 
@@ -171,7 +189,7 @@ An `append` into a finished folder also sets the `writing` marker first, so a ki
   source="docs/tests/python/writers/xyz_gbx_examples.py"
   testFile="docs/tests/python/writers/test_xyz_gbx_examples.py" />
 
-A table with a time or tileset column needs `time=` or `tileset=` to pick the slice. A folder holds one slice. Other keywords are `mode` (`append` by default, or `overwrite`) and the writer options above. A table of gzipped MVT tiles writes each tile gzipped once.
+A table with a time or tileset column needs `time=` or `tileset=` to pick the slice. A folder holds one slice. A series form of `time=` (a list, a range, `"all"` or `"latest"`) writes a [tile series](./tile-series). Other keywords are `mode` (`append` by default, or `overwrite`) and the writer options above. A table of gzipped MVT tiles writes each tile gzipped once.
 
 ## Paths
 
@@ -198,3 +216,6 @@ Each refusal raises an error with a `Fix:` sentence. The one exception is a writ
 | A `scheme` that differs from the folder's | Pass the folder's scheme, or use `overwrite` |
 | A marker file that cannot be read | Delete the marker, or the folder |
 | A `scheme`, `tileCompression` or `catalog` value outside the lists above | Use one of the listed values |
+| A series write with no `period` | Pass `period`. `gbx_tiles_to_folder` passes the table's |
+| `period`, `timeFormat` or `retain` with no `timeCol` | Pass `timeCol` |
+| A series `catalog` other than `none` or `stac` | Pass one of the two |

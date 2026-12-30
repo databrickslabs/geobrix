@@ -135,13 +135,13 @@ FROM feats, LATERAL gbx_st_asgeojson_pyramid(geom_wkb, attrs, 0, 2) t;
 
 
 st_asgeojson_pyramid_sql_example_output = """
-+-+-+-+---------+
-|z|x|y|bytes    |
-+-+-+-+---------+
-|0|0|0|[binary] |
-|1|1|1|[binary] |
-|2|2|2|[binary] |
-+-+-+-+---------+
++-+-+-+--------+
+|z|x|y|bytes   |
++-+-+-+--------+
+|0|0|0|[binary]|
+|1|1|1|[binary]|
+|2|2|2|[binary]|
++-+-+-+--------+
 ... (GeoJSON text — one FeatureCollection per intersecting tile across zoom levels 0-2)
 """
 

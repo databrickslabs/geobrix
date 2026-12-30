@@ -5,6 +5,7 @@ sidebar_label: NetCDF
 
 import CodeFromTest from '@site/src/components/CodeFromTest';
 import netcdfExamples from '!!raw-loader!../../tests/python/readers/netcdf_gbx_read_examples.py';
+import seriesEx from '!!raw-loader!../../tests/python/formats/tile_series_examples.py';
 
 # NetCDF Reader
 
@@ -131,32 +132,24 @@ Climate reanalysis, forecast, and model-output files commonly have a
 variable and takes the first (index 0) slice of every non-spatial leading
 dimension. It logs a warning for any dimension with more than one slice.
 
-**`dimIndex`** selects a specific slice without expanding the result set:
+The examples below read a real forecast file with nine time steps, three hours apart. `t2m` has the dimensions `(time, latitude, longitude)`. The name `path` stands for your file:
 
-```python
-# Read the slice at time index 2 and level index 1 (one row).
-df = (
-    spark.read.format("netcdf_gbx")
-    .option("variable", "temp")
-    .option("dimIndex", "time=2,level=1")
-    .load("/Volumes/main/geobrix_samples/netcdf/era5_sample.nc")
-)
-df.show()
-```
+<CodeFromTest code={netcdfExamples} language="python" functionName="MULTI_DIM_SETUP"
+  source="docs/tests/python/readers/netcdf_gbx_read_examples.py"
+  testFile="docs/tests/python/readers/test_netcdf_gbx_read_examples.py" />
+
+**`dimIndex`** selects a specific slice without expanding the result set. Pin several dimensions with `"time=2,level=1"`:
+
+<CodeFromTest code={netcdfExamples} language="python" functionName="READ_DIM_INDEX"
+  source="docs/tests/python/readers/netcdf_gbx_read_examples.py"
+  testFile="docs/tests/python/readers/test_netcdf_gbx_read_examples.py" />
 
 **`fanout`** expands one or more dimensions across all their indices, emitting
-one `(source, tile)` row per combination:
+one `(source, tile)` row per combination. Name several dimensions with `"time,level"`: a file with 3 times and 4 levels gives 12 rows.
 
-```python
-# Emit one row per (time, level) combination — 3 times × 4 levels = 12 rows.
-df = (
-    spark.read.format("netcdf_gbx")
-    .option("variable", "temp")
-    .option("fanout", "time,level")
-    .load("/Volumes/main/geobrix_samples/netcdf/era5_sample.nc")
-)
-df.show()
-```
+<CodeFromTest code={netcdfExamples} language="python" functionName="READ_FANOUT"
+  source="docs/tests/python/readers/netcdf_gbx_read_examples.py"
+  testFile="docs/tests/python/readers/test_netcdf_gbx_read_examples.py" />
 
 Both options can be combined: `fanout` expands the listed dims while `dimIndex`
 pins any remaining leading dims. A dim in both options raises a `ValueError`.
@@ -170,53 +163,33 @@ value as a string. A date coordinate is ISO 8601 UTC text, such as
 
 ### Time as a column (`timeDim`) {#time-dim}
 
-`timeDim` names the time dimension and adds a `time` TIMESTAMP column. Each tile holds one step, so its `time` is that step's instant in UTC.
-The column is the same in any session time zone. The time coordinate must hold dates, so it needs CF units such as `hours since 2026-06-01`:
+_Since:_ `timeDim` **v0.6.2**
 
-```python
-# One tile per time step, with the step as a TIMESTAMP column: source, tile, time.
-df = (
-    spark.read.format("netcdf_gbx")
-    .option("variable", "temp")
-    .option("timeDim", "time")
-    .load("/Volumes/main/geobrix_samples/netcdf/era5_sample.nc")
-)
-df.select("time", "tile.metadata.sliceDims").show()
-```
+`timeDim` names the time dimension and adds a `time` TIMESTAMP column. Each tile holds one step, so its `time` is that step's instant in UTC.
+The column is the same in any session time zone. The time coordinate must hold dates, so it needs CF units such as `hours since 2026-06-01`.
+The example reads the forecast file above. Its time steps are the nine rows:
+
+<CodeFromTest code={seriesEx} language="python" functionName="netcdf_time_dim" outputConstant="netcdf_time_dim_output"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
 
 `dimIndex` pins `timeDim` to one step (one row). The `standard`, `gregorian`, `proleptic_gregorian` and `julian` calendars convert to the UTC instant, and `sliceCoord_<dim>` holds that instant.
 A model calendar with no real instant (`noleap`, `all_leap`, `360_day`) cannot give a TIMESTAMP.
 Read it without `timeDim`: `sliceCoord_<dim>` keeps the model date as text with no `Z`, because it is not an instant.
 
+The `time` column feeds `time_col` of a [tile table](../writers/tile-tables) directly. Render each step, write the frame, and export a [tile series](../writers/tile-series#cubes).
+
 ### Multi-band stacking (`bandDim`)
 
 `bandDim` stacks a leading dimension's slices as bands in one tile. Use it for
 per-pixel cross-slice math (e.g. anomaly detection, temporal differencing)
-that needs all time steps in a single raster.
+that needs all time steps in a single raster. The example stacks the nine steps over an area:
 
-```python
-# Stack all 3 time slices as bands in one tile.
-df = (
-    spark.read.format("netcdf_gbx")
-    .option("variable", "temp")
-    .option("bandDim", "time")
-    .load("/Volumes/main/geobrix_samples/netcdf/era5_sample.nc")
-)
-df.show()
-```
+<CodeFromTest code={netcdfExamples} language="python" functionName="READ_BAND_DIM"
+  source="docs/tests/python/readers/netcdf_gbx_read_examples.py"
+  testFile="docs/tests/python/readers/test_netcdf_gbx_read_examples.py" />
 
-`bandDim` composes with `dimIndex` and `fanout` on **distinct** dimensions:
-
-```python
-# One 3-band tile per level (time stacked as bands, level fanned out).
-df = (
-    spark.read.format("netcdf_gbx")
-    .option("variable", "temp")
-    .option("bandDim", "time")
-    .option("fanout", "level")
-    .load("/Volumes/main/geobrix_samples/netcdf/era5_sample.nc")
-)
-```
+`bandDim` composes with `dimIndex` and `fanout` on **distinct** dimensions. For a file with `time` and `level`, `bandDim="time"` with `fanout="level"` gives one multi-band tile per level.
 
 **Band provenance** is recorded in the tile metadata: `bandDim` (the stacked
 dimension name), `bandCoords` (comma-separated coordinate values for each

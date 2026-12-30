@@ -1,0 +1,64 @@
+---
+sidebar_position: 22
+title: ERA5 Downloader
+---
+
+import CodeFromTest from '@site/src/components/CodeFromTest';
+import seriesEx from '!!raw-loader!../../tests/python/formats/tile_series_examples.py';
+
+## ERA5 Downloader
+
+`ArcoEra5Downloader` stages a time and area cut of **ERA5** hourly weather as a Zarr store on a Unity Catalog Volume. The source is the public ARCO-ERA5 copy of ERA5, in the Google Cloud bucket `gcp-public-data-arco-era5`. ERA5 comes from the Copernicus Climate Change Service and is released under CC-BY-4.0.
+
+The source holds the whole globe, 37 pressure levels and surface variables, hourly from 1940. One chunk is one hour of the globe at 0.25°. The helper copies only the hours and the box you ask for, so the cut is small.
+
+:::note Prerequisites
+- The env6 wheel with the `zarr` extra (DBR 19 or Serverless environment 6). See [Installation](../installation#env-wheel).
+- A Unity Catalog Volume to hold the cut.
+- No authentication: the bucket is public and read anonymously.
+:::
+
+---
+
+## Call it
+
+<CodeFromTest code={seriesEx} language="python" functionName="ARCO_ERA5_CUT"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+
+Read the cut with [`zarr_gbx`](../readers/zarr). Its `time` label becomes a TIMESTAMP, which is the key of a [tile series](../writers/tile-series#cubes).
+
+---
+
+## API Reference
+
+```python
+from databricks.labs.gbx.sample import ArcoEra5Downloader
+
+ArcoEra5Downloader().download(out_dir, *, variables, start, end, bbox=None, name=None) -> str
+```
+
+`download_arco_era5(out_dir, **kw)` is a shorthand that makes the downloader and calls `download`.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `out_dir` | `str` | The Volume folder that receives the store. |
+| `variables` | `list[str]` | ARCO-ERA5 variable names, such as `mean_sea_level_pressure`, `10m_u_component_of_wind` or `2m_temperature`. An unknown name raises with a `Fix:`. |
+| `start`, `end` | `str` | ISO 8601 text in UTC. Both ends are inclusive, at the resolution of the text, so `end="2024-10-08"` takes the whole day. Text with a zone (`...Z` or `+05:00`) is converted to UTC first. |
+| `bbox` | `tuple` or `None` | `(west, south, east, north)` in degrees, with west and east in -180 to 180. `None` takes the globe. A box smaller than one 0.25° cell raises with a `Fix:`. |
+| `name` | `str` or `None` | The store name. Default: `era5_` and a hash of the request. |
+
+Returns the path `<out_dir>/<name>.zarr`.
+
+---
+
+## How It Works
+
+- The store is Zarr v2, consolidated. Its `longitude` runs -180 to 180, and its `latitude` runs as the source does, north to south. Its `time` keeps the source hours.
+- The longitude 180 is stored as -180, as in the source. A box takes that meridian only when it starts at -180.
+- The cut streams. It reads and writes a batch of hours at a time, so memory holds one batch and never the whole time range.
+- A rerun of the same request copies nothing.
+- A folder of the same name that this helper wrote is replaced when the request differs, or when a copy stopped. Any other folder of that name is refused and left alone.
+- Run one writer for each name at a time.
+
+Serverless-safe: driver-side reads, with no runtime Spark-config mutation or JVM-bridge access.

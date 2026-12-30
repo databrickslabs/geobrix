@@ -5,6 +5,7 @@ sidebar_label: PMTiles
 
 import CodeFromTest from '@site/src/components/CodeFromTest';
 import pmtilesEx from '!!raw-loader!../../tests/python/writers/pmtiles_gbx_examples.py';
+import seriesEx from '!!raw-loader!../../tests/python/formats/tile_series_examples.py';
 
 # PMTiles Writer
 
@@ -87,7 +88,7 @@ tiles.write.format("pmtiles_gbx").mode("overwrite").save("/Volumes/cat/sch/vol/o
 
 ## Options
 
-The writer is write-only and requires `.mode("overwrite")` — a finalized archive cannot be appended to.
+The writer is write-only and requires `.mode("overwrite")` — a finalized archive cannot be appended to. A [series](#series) is the exception: it takes `append`, because each step is its own archive.
 
 | Option | Default | Description |
 |--------|---------|-------------|
@@ -144,6 +145,26 @@ OUT_DIR/tileset/catalog.json          # STAC/GeoJSON manifest
 <CodeFromTest code={pmtilesEx} language="python" functionName="WRITE_PMTILES_SINGLE"
   source="docs/tests/python/writers/pmtiles_gbx_examples.py"
   testFile="docs/tests/python/writers/test_pmtiles_gbx_examples.py" />
+
+## A series of archives {#series}
+
+_Since:_ `timeCol` **v0.6.2**
+
+Add the option `timeCol` and the writer makes a [tile series](./tile-series): one `{token}.pmtiles` archive for each time step, and a `series.json` root with a `time` block. The input has five columns: `z`, `x`, `y`, `bytes` and the time column, a DATE, TIMESTAMP or TIMESTAMP_NTZ.
+
+<CodeFromTest code={seriesEx} language="python" functionName="writer_series_direct"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `timeCol` | _unset_ | The time column. It makes the write a series. |
+| `period` | inferred | The ISO 8601 step, such as `PT1H`. A declared period holds every value to it. Without it, the root infers the period from the steps. |
+| `timeFormat` | the token | A `strftime` pattern for the archive name. A pattern that gives two steps one name is refused. |
+| `retain` | _unset_ | A duration such as `P3D`, or a count such as `72`. The write rewrites the root, then deletes the older archives. |
+| `catalog` | `none` | `stac` also writes `collection.json` and `items.json`. A series takes `none` or `stac` only. |
+
+`shardZoom` must be 0 in a series, because each step is one archive. A series takes `mode("overwrite")` and `mode("append")`: an append adds steps and rebuilds the root from the complete archives. Each step is written under a temporary name and renamed, so a killed write never shows in the root. A repeated `(time, z, x, y)` of a raster tile is refused. A repeated MVT tile merges its layers.
 
 ## Spatial sharding
 

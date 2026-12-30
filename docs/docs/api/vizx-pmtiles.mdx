@@ -5,6 +5,7 @@ title: PMTiles Viewers
 
 import CodeFromTest from '@site/src/components/CodeFromTest';
 import vizxViewers from '!!raw-loader!../../tests/python/api/vizx_viewers.py';
+import seriesEx from '!!raw-loader!../../tests/python/formats/tile_series_examples.py';
 
 # PMTiles Viewers
 
@@ -117,6 +118,45 @@ plot_interactive([pmtiles_layer("https://example.com/big.pmtiles")])
 - **A property that is not in the archive** raises a `ValueError` that lists the properties it has.
 - **A raster archive** refuses `column`.
 - **`column` and `color`** cannot be combined.
+
+## `pmtiles_series_layer` {#pmtiles_series_layer}
+
+_Since:_ **v0.6.2**
+
+```python
+from databricks.labs.gbx.vizx import pmtiles_series_layer
+pmtiles_series_layer(
+    root, *, steps=None, max_steps=24, column=None, cmap="viridis",
+    vmin=None, vmax=None, opacity=None, color=None, label=None
+)
+```
+
+Draw a [tile series](../writers/tile-series) on one map with a time slider. `root` is the folder a series writer made. It holds a `series.json` (a PMTiles series) or a `tilejson.json` (a folder series). Pass the layer to `plot_interactive`.
+
+`plot_interactive` draws one map with a slider, a play button and a step label. The page is plain HTML and script, with no widget library. Each shown step is embedded like a `pmtiles_layer`. A folder step is packed into an archive first.
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `root` | `str` | | The series root. A folder with neither `series.json` nor `tilejson.json` raises a `ValueError` with a `Fix:`. |
+| `steps` | list or `None` | `None` | Steps to show, as tokens or as ISO values from the root's `time` block. Unset shows the latest `max_steps`. An empty list or an unknown step raises. The slider runs in time order. |
+| `max_steps` | `int` | `24` | The number of latest steps to show when `steps` is unset. A whole number of at least 1. |
+| `column` | `str` or `None` | `None` | A numeric tile property of a vector series. The fill follows it through `cmap`. With no `vmin` and `vmax`, one colour range covers every shown step, so colours compare across steps. |
+| `cmap` | `str` | `"viridis"` | The matplotlib colormap of `column`. |
+| `vmin` / `vmax` | `float` or `None` | `None` | The range of the colour ramp. They need `column`. `vmin` must be below `vmax`. |
+| `opacity` | `float` or `None` | `None` | The layer opacity. |
+| `color` | `str` or `None` | `None` | One fill colour. `column` and `color` together raise. |
+| `label` | `str` or `None` | `None` | The legend title. Default: `column`. |
+
+**Embed budget.** Every shown step goes into the page, so the page holds the steps that fit `max_embed_mb`. The layer keeps the newest steps and drops the oldest first. It always keeps one step. When some steps do not fit, the audit line says how many were shown, for example `(showing 6 of 24 steps, embed budget)`. A static render shows the newest step only, with a warning.
+
+<CodeFromTest
+  code={seriesEx}
+  language="python"
+  title="A time slider over a series"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py"
+  functionName="series_slider"
+/>
 
 ## `plot_cog`
 

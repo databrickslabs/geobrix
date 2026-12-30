@@ -1260,6 +1260,8 @@ class _Reader:
         self.hinted = set(hinted)
         self.complete = complete
         self.record = record  # every read and listing goes in it, when given
+        # a listing already taken (the root's, by ``_root_info``): ``dirs`` uses it instead of listing again
+        self.listed: dict[str, tuple[list[str], list[str]]] = {}
 
     def _attempts(self, key: str) -> int:
         """Reads of a document that is neither named nor hinted."""
@@ -1342,7 +1344,7 @@ class _Reader:
     def dirs(self, group: str) -> list[str]:
         path = os.path.join(self.root, group) if group else self.root
         try:
-            names, dirs = _retry_transient(
+            names, dirs = self.listed.pop(group, None) or _retry_transient(
                 lambda: _list_entries(path), attempts=_PROBE_ATTEMPTS
             )
         except OSError as e:
@@ -1356,10 +1358,12 @@ class _Reader:
         return dirs
 
 
-def _root_info(root: str, record: ReadRecord | None = None):
+def _root_info(root: str, record: ReadRecord | None = None, listed=None):
     """The format of the store at ``root`` (2 or 3) and its root documents.
 
-    Raises for anything that is not a group-rooted Zarr store, before any listing.
+    Raises for anything that is not a group-rooted Zarr store, before any listing. A listing of the root it
+    takes (a v2 store whose ``.zmetadata`` was not found) goes into ``listed`` (a dict, under ``""``), so that the
+    walk does not list the root again.
     """
     if not os.path.isdir(root):
         raise ZarrError(
@@ -1397,10 +1401,12 @@ def _root_info(root: str, record: ReadRecord | None = None):
         # the directory shows one, it is read again (a listing is one call; a blind retry
         # would cost every store without consolidated metadata the full backoff)
         try:
-            listed = _ZMETADATA in os.listdir(root)
+            entries = _list_entries(root)
         except OSError:
-            listed = False
-        if listed:
+            entries = None
+        if entries is not None and listed is not None:
+            listed[""] = entries
+        if entries is not None and _ZMETADATA in entries[0]:
             found[_ZMETADATA] = reader._read(_ZMETADATA, _HINTED_ATTEMPTS)
     if found["zarr.json"] is not None:
         doc = _json(found["zarr.json"], "zarr.json")
@@ -1656,7 +1662,8 @@ def read_base_metadata(
     root = _local_root(path)
     if record is not None:
         record.root = root
-    fmt, found = _root_info(root, record)
+    listed: dict = {}
+    fmt, found = _root_info(root, record, listed)
     if record is not None:
         record.fmt = fmt
     named: set[str] = set()
@@ -1672,6 +1679,7 @@ def read_base_metadata(
     reader = _Reader(
         root, named, hinted, complete=fmt == 3 and listing is not None, record=record
     )
+    reader.listed.update(listed)
 
     with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
         metas, arrays, unsupported = _walk(fmt, reader, pool, tolerant)

@@ -1117,7 +1117,7 @@ def test_a_blocks_read_task_loads_no_gdal_rasterio_pyproj_or_netcdf_reader(
     assert done.returncode == 0, done.stderr
 
 
-REQUESTS_PER_PLAN = 18  # era5_v2: 15 opens, 2 listings of the root and 1 stat (24 with the 6 format probes of 3 coordinates)
+REQUESTS_PER_PLAN = 17  # era5_v2: 15 opens, 1 listing of the root and 1 stat (23 with the 6 format probes of 3 coordinates)
 
 
 def test_the_plan_of_a_store_asks_for_each_document_once(era5_v2, monkeypatch):
@@ -1157,11 +1157,13 @@ def test_the_plan_of_a_store_asks_for_each_document_once(era5_v2, monkeypatch):
         datasource._tile_plans(opts, 64 * 1024**2)
     finally:
         live["on"] = False
-    # an open and a stat of one document are a repeat; the root is listed twice by a store with no
-    # .zmetadata (once to look for it, once for the arrays), which is not a document
+    # an open and a stat of one document are a repeat, and so are two listings of one directory: a store
+    # with no .zmetadata lists its root once, to look for it and for the arrays
     paths = [p for e, p in seen if e in ("open", "stat")]
     again = sorted({p for p in paths if paths.count(p) > 1})
     assert not again, [p.replace(root, "") for p in again]
+    lists = [p for e, p in seen if e in ("os.listdir", "os.scandir")]
+    assert len(lists) == len(set(lists)), sorted(lists)
     assert 10 <= len(seen) <= REQUESTS_PER_PLAN, len(seen)
 
 

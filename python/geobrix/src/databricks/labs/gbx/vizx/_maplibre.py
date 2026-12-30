@@ -686,6 +686,23 @@ _WEB_MERCATOR_HALF = 20037508.342789244
 
 
 def _decode_pmtiles_for_static(layer) -> "Layer":
+    """The static layer of a pmtiles layer, with the archive's credit line (``attribution``) on it."""
+    import dataclasses
+
+    from databricks.labs.gbx.pmtiles import pmtiles_info
+
+    out = _decode_pmtiles_layer(layer)
+    data = layer.data
+    if isinstance(data, str):
+        credit = pmtiles_info(data)["metadata"].get("attribution")
+    elif isinstance(data, (bytes, bytearray)):
+        credit = pmtiles_info(bytes(data))["metadata"].get("attribution")
+    else:
+        credit = None
+    return dataclasses.replace(out, attribution=str(credit)) if credit else out
+
+
+def _decode_pmtiles_layer(layer) -> "Layer":
     """Convert a pmtiles Layer into a raster_layer or vector_layer for plot_static.
 
     Reads the raw archive bytes, calls the appropriate static fallback renderer

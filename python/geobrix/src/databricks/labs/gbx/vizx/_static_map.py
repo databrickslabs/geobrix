@@ -1192,6 +1192,37 @@ def _style_colorbars(ax, st):
             sp.set_visible(False)
 
 
+def _add_layer_credits(ax, lyrs, st):
+    """Credit the data a map draws: each layer's ``attribution`` (a PMTiles archive's), bottom-left.
+
+    The basemap credit sits bottom-right, so the two never overlap.
+    """
+    notes = []
+    for lyr in lyrs:
+        note = getattr(lyr, "attribution", None)
+        if note and note not in notes:
+            notes.append(note)
+    if not notes:
+        return
+    import matplotlib.patheffects as pe
+
+    ink, surface = (
+        (st.ink_muted, st.surface) if st is not None else ("#52514e", "#ffffff")
+    )
+    t = ax.text(
+        0.005,
+        0.006,
+        "; ".join(notes),
+        transform=ax.transAxes,
+        ha="left",
+        va="bottom",
+        fontsize=5.5,
+        color=ink,
+        zorder=9,
+    )
+    t.set_path_effects([pe.withStroke(linewidth=1.8, foreground=surface, alpha=0.85)])
+
+
 def _add_plain_basemap(ax, basemap_source, crs="EPSG:3857", classic=False):
     """The basemap of an unstyled map; a failure only warns.
 
@@ -1454,6 +1485,8 @@ def _plot_layers(
             )
     elif basemap:
         _add_plain_basemap(ax, basemap_source, "EPSG:3857", classic)
+    if not overlay:
+        _add_layer_credits(ax, lyrs, st)
     if st is not None and inset is not None:
         _add_inset(
             ax,

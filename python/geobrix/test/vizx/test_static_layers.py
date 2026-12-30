@@ -295,3 +295,18 @@ def test_vector_layer_renders_above_raster(tmp_path):
     a = np.asarray(Image.open(png_path).convert("RGB")).astype(int)
     red = int(((a[:, :, 0] > 150) & (a[:, :, 1] < 90) & (a[:, :, 2] < 90)).sum())
     assert red > 50, f"vector occluded by raster (red px={red}); must draw above raster"
+
+
+def test_a_layer_credit_is_drawn_on_the_static_map():
+    """A layer that names its data source (a PMTiles archive's attribution) is credited on the map it is drawn in."""
+    import dataclasses
+
+    import numpy as np
+
+    img = raster_layer(np.full((8, 8, 4), 200, dtype=np.uint8))
+    img.extent = (-13637000.0, -13636000.0, 4547000.0, 4548000.0)
+    credited = dataclasses.replace(img, attribution="Imagery: NAIP, USDA")
+    ax = plot_static(credited, basemap=False)
+    assert "Imagery: NAIP, USDA" in [t.get_text() for t in ax.texts]
+    ax = plot_static(img, basemap=False)
+    assert not [t for t in ax.texts if "NAIP" in t.get_text()]

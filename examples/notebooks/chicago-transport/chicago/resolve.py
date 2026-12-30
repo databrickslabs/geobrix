@@ -336,6 +336,65 @@ def calibrated(labelled_pdf, score_col, p_hi=0.95, r_lo=0.05, label_col="label")
     return t_hi, t_lo
 
 
+# ---- the score ---------------------------------------------------------------------------------------------------
+
+# The weights of the two scoring rules (each sums to 1). The second leaves the embedding out, to show what it adds.
+PROX_M = 500  # a pair this far apart or more scores 0 on distance
+W_FULL = dict(name=0.30, cos=0.30, prox=0.25, brand=0.10, house=0.05)
+W_NO_EMB = dict(name=0.45, cos=0.0, prox=0.35, brand=0.12, house=0.08)
+RULES = {"score": W_FULL, "score_no_emb": W_NO_EMB}
+
+
+def weighted_sql(w, prox_m=PROX_M):
+    """The weighted sum of the five pair measures `w` names, over the columns `name_sim`, `cos_sim`, `d_m` ..."""
+    return (
+        f"{w['name']} * name_sim + {w['cos']} * greatest(cos_sim, 0) + {w['prox']} * greatest(0, 1 - d_m / {prox_m}) "
+        f"+ {w['brand']} * brand_eq + {w['house']} * house_eq"
+    )
+
+
+def score_pairs_sql(view="pairs_in", std="poi_std"):
+    """SQL that scores the pairs of the view `view` (columns `a_id`, `b_id`) from their records in `std`.
+
+    One row per pair: `pair_key` (`a_id|b_id`), the ids, the two providers, `family`, `d_m` (metres), `name_sim`,
+    `cos_sim`, `brand_eq`, `house_eq`, `family_group`, `score` and `score_no_emb`. The brute-force baseline of the
+    series scores its candidate pairs with this query, and the engines' candidates are scored with the same one.
+    """
+    return f"""
+        WITH j AS (
+            SELECT p.a_id, p.b_id, a.provider AS a_provider, b.provider AS b_provider, a.category_family AS family,
+                   st_distancesphere(st_point(a.lon, a.lat, 4326), st_point(b.lon, b.lat, 4326)) AS d_m,
+                   CASE WHEN a.name_norm IS NULL OR b.name_norm IS NULL THEN 0.0
+                        ELSE 1.0 - levenshtein(a.name_norm, b.name_norm)
+                                   / greatest(length(a.name_norm), length(b.name_norm), 1)
+                   END AS name_sim,
+                   CAST(vector_cosine_similarity(a.emb, b.emb) AS DOUBLE) AS cos_sim,
+                   CASE WHEN a.brand_norm IS NOT NULL AND a.brand_norm = b.brand_norm THEN 1.0 ELSE 0.0 END AS brand_eq,
+                   CASE WHEN a.house_number IS NOT NULL AND a.house_number = b.house_number THEN 1.0 ELSE 0.0 END
+                        AS house_eq
+            FROM {view} p JOIN {std} a ON a.poi_id = p.a_id JOIN {std} b ON b.poi_id = p.b_id),
+        s AS (SELECT *, {group_sql('family')} AS family_group, {weighted_sql(W_FULL)} AS score,
+                      {weighted_sql(W_NO_EMB)} AS score_no_emb FROM j)
+        SELECT concat(a_id, '|', b_id) AS pair_key, * FROM s"""
+
+
+def exhaustive_pairs_sql(max_m, std="poi_std"):
+    """SQL for every pair of records of two providers in one family at most `max_m` metres apart: `a_id`, `b_id`.
+
+    The records are joined on the H3 resolution 6 cells around each one (cells about 36 km across, so `max_m` of a
+    few km never leaves the ring of cells), then cut by distance: nothing near is missed. `a` is the provider that
+    sorts first, as in the candidate pairs.
+    """
+    return f"""
+        SELECT DISTINCT a.poi_id AS a_id, b.poi_id AS b_id
+        FROM (SELECT poi_id, provider, category_family, lon, lat,
+                     explode(h3_kring(h3_toparent(h3_r9, 6), 1)) AS cell6 FROM {std}) a
+        JOIN (SELECT poi_id, provider, category_family, lon, lat, h3_toparent(h3_r9, 6) AS cell6 FROM {std}) b
+          ON a.cell6 = b.cell6 AND a.category_family = b.category_family
+        WHERE a.provider < b.provider
+          AND st_distancesphere(st_point(a.lon, a.lat, 4326), st_point(b.lon, b.lat, 4326)) <= {max_m}"""
+
+
 def mutual_best_sql(table, score_col):
     """SQL for the pairs of `table` that are each other's best match within their provider pair.
 
@@ -460,8 +519,9 @@ def silver_labels_sql(cat, sch):
     * `store_number`: the two names start with the same word and carry the same store number (`#352` in the Overture
       name or `/locations/352` in its website, against the store's `ref`).
 
-    No key pairs Overture with OpenStreetMap: the `sources` of Overture places name no OpenStreetMap record, so a
-    family that All the Places does not carry (charging stations in this series) gets no silver match.
+    No key pairs Overture with OpenStreetMap: the `sources` of Overture places name no OpenStreetMap record, so only
+    the families that All the Places carries get a silver match: the truck stops, fuel, and the charging networks that
+    Overture takes from All the Places (an AFDC or OpenStreetMap charging station gets none).
 
     Non-matches: a pair outside the spatial gate (`SILVER_GATE_M` metres), or two records near each other whose brands
     are both known and differ. A pair with no key and neither reason has no silver label.

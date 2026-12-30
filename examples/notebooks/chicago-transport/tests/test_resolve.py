@@ -489,3 +489,84 @@ def test_calibrated_says_what_to_do_when_there_is_no_match_or_no_precision():
     with pytest.raises(ValueError, match="precision of 0.95.*Fix"):
         resolve.calibrated(low, "score")
     assert resolve.calibrated(_labelled(), "score") == resolve.thresholds(_labelled(), "score")
+
+
+# ---- the shared pair score ----------------------------------------------------------------------------------------
+
+
+def _with_product_functions(spark):
+    """Stand-ins for the three product functions the score query calls, so its arithmetic runs on a local Spark."""
+    import math
+
+    from pyspark.sql import types as T
+
+    def point(lon, lat, srid):
+        return (lon, lat)
+
+    def dist(a, b):  # haversine, metres
+        r = 6371008.8
+        p1, p2 = math.radians(a[1]), math.radians(b[1])
+        h = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(math.radians(b[0] - a[0]) / 2) ** 2
+        return 2 * r * math.asin(math.sqrt(h))
+
+    def cosine(u, v):
+        dot = sum(x * y for x, y in zip(u, v))
+        return dot / (math.sqrt(sum(x * x for x in u)) * math.sqrt(sum(y * y for y in v)))
+
+    pt = T.StructType([T.StructField("lon", T.DoubleType()), T.StructField("lat", T.DoubleType())])
+    spark.udf.register("st_point", point, pt)
+    spark.udf.register("st_distancesphere", dist, T.DoubleType())
+    spark.udf.register("vector_cosine_similarity", cosine, T.DoubleType())
+
+
+def _std(spark, rows):
+    cols = "poi_id long, provider string, category_family string, name_norm string, brand_norm string, house_number string, lon double, lat double, emb array<float>"
+    spark.createDataFrame(rows, cols).createOrReplaceTempView("poi_std_t")
+
+
+def test_the_weights_of_both_rules_sum_to_one_and_the_second_leaves_the_embedding_out():
+    assert all(abs(sum(w.values()) - 1) < 1e-9 for w in resolve.RULES.values())
+    assert resolve.W_NO_EMB["cos"] == 0.0 and resolve.W_FULL["cos"] > 0
+
+
+def test_a_pair_with_everything_the_same_scores_one_and_a_far_pair_scores_only_what_text_gives(spark):
+    _with_product_functions(spark)
+    e = [1.0, 0.0]
+    _std(
+        spark,
+        [
+            (1, "overture", "fuel", "pilot travel center", "pilot", "100", -87.60, 41.90, e),
+            (2, "atp", "fuel", "pilot travel center", "pilot", "100", -87.60, 41.90, e),
+            (3, "osm", "fuel", "shell", "shell", None, -86.60, 41.90, [0.0, 1.0]),
+        ],
+    )
+    spark.createDataFrame([(1, 2), (1, 3)], "a_id long, b_id long").createOrReplaceTempView("pairs_t")
+    rows = {r["pair_key"]: r for r in spark.sql(resolve.score_pairs_sql("pairs_t", "poi_std_t")).collect()}
+    same, far = rows["1|2"], rows["1|3"]
+    assert same["score"] == pytest.approx(1.0) and same["score_no_emb"] == pytest.approx(1.0)
+    assert same["family"] == "fuel" and same["family_group"] == "other" and same["d_m"] == pytest.approx(0, abs=1e-6)
+    # 80 km apart: no distance credit; the embeddings are orthogonal (cos 0); brand and house differ
+    assert far["d_m"] > 70000 and far["cos_sim"] == pytest.approx(0.0)
+    assert far["score"] == pytest.approx(resolve.W_FULL["name"] * far["name_sim"])
+    assert far["score_no_emb"] == pytest.approx(resolve.W_NO_EMB["name"] * far["name_sim"])
+
+
+def test_a_pair_halfway_across_the_distance_scale_gets_half_the_distance_weight(spark):
+    _with_product_functions(spark)
+    _std(
+        spark,
+        [
+            (1, "overture", "ev_charging", None, None, None, -87.6000, 41.9000, [1.0, 0.0]),
+            (2, "afdc", "ev_charging", None, None, None, -87.6000, 41.9 + 250 / 111195.0, [1.0, 0.0]),
+        ],
+    )
+    spark.createDataFrame([(1, 2)], "a_id long, b_id long").createOrReplaceTempView("pairs_t")
+    r = spark.sql(resolve.score_pairs_sql("pairs_t", "poi_std_t")).first()
+    assert r["d_m"] == pytest.approx(250, abs=1) and r["name_sim"] == 0.0 and r["family_group"] == "ev"
+    assert r["score"] == pytest.approx(resolve.W_FULL["cos"] * 1.0 + resolve.W_FULL["prox"] * 0.5, abs=2e-3)
+
+
+def test_the_exhaustive_pair_query_joins_neighbouring_cells_within_the_distance():
+    sql = resolve.exhaustive_pairs_sql(3000)
+    assert "h3_kring(h3_toparent(h3_r9, 6), 1)" in sql and "<= 3000" in sql and "a.provider < b.provider" in sql
+    assert "a.category_family = b.category_family" in sql

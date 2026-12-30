@@ -72,6 +72,20 @@ ATP_FAMILY = {
     "travelcenters_of_america_us": "truck_stop",
     "road_ranger_us": "truck_stop",
     "kwik_trip": "fuel",
+    # the charging networks Overture cites (`chicago.atp.CHARGING_SPIDERS`)
+    "blink": "ev_charging",
+    "red_e": "ev_charging",
+    "electrify_america_us": "ev_charging",
+    "shell_recharge": "ev_charging",
+    "flo_ca_us": "ev_charging",
+}
+# A charging spider's files often carry no brand (Electrify America) or no name; the network fills the brand.
+ATP_BRAND = {
+    "blink": "Blink",
+    "red_e": "Red E",
+    "electrify_america_us": "Electrify America",
+    "shell_recharge": "Shell Recharge",
+    "flo_ca_us": "FLO",
 }
 
 # OSM car lots: a stated capacity of at least this many spaces.
@@ -159,9 +173,11 @@ def family(provider, record):
     if provider == "osm":
         return _osm(record)
     if provider == "atp":
-        if re.search(NOT_STOP_RX, _plain(record.get("name"))):  # a Speedco service centre sits on the Love's spider
+        fam = ATP_FAMILY.get(record.get("spider"))
+        # a Speedco service centre sits on the Love's spider; a charging network's own name says "EV" and is kept
+        if fam != "ev_charging" and re.search(NOT_STOP_RX, _plain(record.get("name"))):
             return None
-        return ATP_FAMILY.get(record.get("spider"))
+        return fam
     if provider == "chicago_licences":
         return LICENCE_FAMILY.get(record.get("license_description"))
     if provider in ("ntad", "tpims"):
@@ -207,7 +223,21 @@ def family_sql_atp(spider="spider", name="name"):
     """The All the Places rule of `family` as one SQL CASE: the spider's family, unless the name is a service bay."""
     whens = " ".join(f"WHEN '{k}' THEN '{v}'" for k, v in ATP_FAMILY.items())
     not_stop = f"{_sql_plain(name)} RLIKE '{NOT_STOP_RX}'"
-    return f"CASE WHEN {not_stop} THEN CAST(NULL AS STRING) ELSE CASE {spider} {whens} END END"
+    return (
+        f"CASE WHEN {spider} IN ({', '.join(repr(k) for k, v in ATP_FAMILY.items() if v == 'ev_charging')}) "
+        f"THEN 'ev_charging' WHEN {not_stop} THEN CAST(NULL AS STRING) ELSE CASE {spider} {whens} END END"
+    )
+
+
+def atp_brand(spider, brand):
+    """The brand of an All the Places record: its own, or the network of a charging spider when the file has none."""
+    return (brand or "").strip(" ") or ATP_BRAND.get(spider)
+
+
+def atp_brand_sql(spider="spider", brand="brand"):
+    """The SQL form of `atp_brand`."""
+    whens = " ".join(f"WHEN '{k}' THEN '{v}'" for k, v in ATP_BRAND.items())
+    return f"coalesce(nullif(trim({brand}), ''), CASE {spider} {whens} END)"
 
 
 # ---- normalisers ----------------------------------------------------------------------------------------------

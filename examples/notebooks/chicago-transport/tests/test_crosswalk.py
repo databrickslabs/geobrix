@@ -1,5 +1,6 @@
 import pytest
 
+from chicago import atp
 from chicago import crosswalk as cw
 
 # ---- families -------------------------------------------------------------------------------------------------
@@ -186,6 +187,31 @@ def test_atp_spiders_and_the_fixed_providers():
     assert cw.family("afdc", {}) == "ev_charging"
 
 
+def test_atp_charging_spiders_are_ev_charging_and_keep_their_names():
+    # a charging network's own name carries "EV" or "charging"; that must not turn it into a not-a-stop record
+    for sp in ("blink", "red_e", "electrify_america_us", "shell_recharge", "flo_ca_us"):
+        assert cw.family("atp", {"spider": sp}) == "ev_charging", sp
+    assert cw.family("atp", {"spider": "blink", "name": "Blink EV charging"}) == "ev_charging"
+    assert cw.family("atp", {"spider": "electrify_america_us", "name": "Electrify America Charging Station"}) == (
+        "ev_charging"
+    )
+    # a charger on a truck-stop spider is still not a stop
+    assert cw.family("atp", {"spider": "loves_us", "name": "Love's EV Charging"}) is None
+
+
+def test_atp_charging_spiders_are_the_spiders_the_fetch_reads():
+    assert set(atp.CHARGING_SPIDERS) == {"blink", "red_e", "electrify_america_us", "shell_recharge", "flo_ca_us"}
+    assert set(atp.SPIDERS) == set(atp.TRUCK_SPIDERS) | set(atp.CHARGING_SPIDERS)
+    assert set(atp.SPIDERS) == set(cw.ATP_FAMILY)  # every spider the fetch reads has a family, and no other has
+
+
+def test_atp_brand_of_a_charging_spider_fills_a_missing_brand_only():
+    assert cw.atp_brand("electrify_america_us", None) == "Electrify America"
+    assert cw.atp_brand("red_e", "  ") == "Red E"
+    assert cw.atp_brand("blink", "Blink Charging") == "Blink Charging"
+    assert cw.atp_brand("loves_us", None) is None  # a truck-stop spider keeps what its file says
+
+
 def test_chicago_licences_by_licence_type():
     assert cw.family("chicago_licences", {"license_description": "Filling Station"}) == "fuel"
     assert cw.family("chicago_licences", {"license_description": "Wholesale Food Establishment"}) == "warehouse"
@@ -266,12 +292,29 @@ def test_family_sql_atp_agrees_with_family(spark):
         ("loves_us", None),
         ("kwik_trip", "Kwik Trip #1"),
         ("pilot_flying_j", "Pilot Travel Center"),
+        ("blink", "Blink EV charging"),
+        ("electrify_america_us", None),
+        ("loves_us", "Love's EV Charging"),
         ("nope", "x"),
     ]
     df = spark.createDataFrame([(i, sp, n) for i, (sp, n) in enumerate(cases)], "i int, spider string, name string")
     out = {r["i"]: r["fam"] for r in df.selectExpr("i", f"{cw.family_sql_atp('spider', 'name')} AS fam").collect()}
     for i, (sp, n) in enumerate(cases):
         assert out[i] == cw.family("atp", {"spider": sp, "name": n}), (sp, n)
+
+
+def test_atp_brand_sql_agrees_with_atp_brand(spark):
+    cases = [
+        ("electrify_america_us", None),
+        ("red_e", "  "),
+        ("blink", "Blink Charging"),
+        ("loves_us", None),
+        ("nope", ""),
+    ]
+    df = spark.createDataFrame([(i, sp, b) for i, (sp, b) in enumerate(cases)], "i int, spider string, brand string")
+    out = {r["i"]: r["b"] for r in df.selectExpr("i", f"{cw.atp_brand_sql('spider', 'brand')} AS b").collect()}
+    for i, (sp, b) in enumerate(cases):
+        assert out[i] == cw.atp_brand(sp, b), (sp, b)
 
 
 def test_family_sql_overture_default_columns_are_overture_places_fields():

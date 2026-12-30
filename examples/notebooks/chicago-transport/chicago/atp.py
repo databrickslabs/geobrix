@@ -3,6 +3,7 @@
 All the Places (https://www.alltheplaces.xyz) scrapes store locators into GeoJSON; the output is released as CC0.
 `RUN_URL` redirects to the latest run, no key. Brand names and locations only: parking counts are not in these files
 (`tapetro` and `loves` read the counts from the brands' own pages).
+The charging spiders add the stations of the networks that Overture cites as their source.
 """
 
 import os
@@ -11,8 +12,13 @@ from . import _http
 
 RUN_URL = "https://data.alltheplaces.xyz/runs/latest/output/{spider}.geojson"
 
-# The truck-stop and travel-centre spiders the series reads (Pilot / Flying J, Love's, TA / Petro, Road Ranger, Kwik Trip).
-SPIDERS = ("pilot_flying_j", "loves_us", "travelcenters_of_america_us", "road_ranger_us", "kwik_trip")
+# The truck-stop and travel-centre spiders the series reads (Pilot / Flying J, Love's, TA / Petro, Road Ranger,
+# Kwik Trip).
+TRUCK_SPIDERS = ("pilot_flying_j", "loves_us", "travelcenters_of_america_us", "road_ranger_us", "kwik_trip")
+# The charging-network spiders that Overture cites as the source of its charging places (Blink, Red E, Electrify
+# America, Shell Recharge, FLO). Charging stations of the other networks come from the AFDC station list.
+CHARGING_SPIDERS = ("blink", "red_e", "electrify_america_us", "shell_recharge", "flo_ca_us")
+SPIDERS = TRUCK_SPIDERS + CHARGING_SPIDERS
 
 
 def fetch(spiders, out_dir, _get=None):

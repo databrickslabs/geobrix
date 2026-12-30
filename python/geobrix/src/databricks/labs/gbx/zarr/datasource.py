@@ -431,15 +431,16 @@ def _derive_state(key: tuple, cap: int | None) -> _State:
     metadata walk and the coordinate reads took from the store, recorded as it was read (so no rewrite can fall
     between a read and its baseline), narrowed to the nodes the plan's decisions looked at.
     """
-    from databricks.labs.gbx.zarr._register import ReadRecord
+    from databricks.labs.gbx.zarr._register import ReadRecord, task_walk
 
     opts = parse_options(dict(key))
     record = ReadRecord()
-    shared = (
-        _tile_plans(opts, cap, record)
-        if opts.output == "tiles"
-        else _unit_plan(opts, units=False, record=record)[1]
-    )
+    with task_walk():  # several tasks of a node may derive at once: walk narrower than the planner
+        shared = (
+            _tile_plans(opts, cap, record)
+            if opts.output == "tiles"
+            else _unit_plan(opts, units=False, record=record)[1]
+        )
     return _State(shared, _fingerprint(shared), record.root, record.identity())
 
 

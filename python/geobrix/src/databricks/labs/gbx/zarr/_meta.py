@@ -827,7 +827,12 @@ def cf_reinterpret(
 
 
 def _mask_of(values: np.ndarray, attrs: dict) -> np.ndarray | None:
-    """Cells of ``values`` that equal a fill value in ``attrs``; ``None`` for no mask."""
+    """Cells of ``values`` that equal a fill value in ``attrs``; ``None`` for no mask.
+
+    A floating-point array is compared with each fill in float64, as xarray compares, so a fill
+    the array's type cannot hold (-999.9 in a float32 array) masks nothing. An integer array is
+    compared exactly. The parity test checks the cells against xarray's, those fills included.
+    """
     if values.dtype.kind == "b":
         return None
     fills = []
@@ -843,8 +848,12 @@ def _mask_of(values: np.ndarray, attrs: dict) -> np.ndarray | None:
             continue
         if isinstance(fill, float) and math.isnan(fill):
             hit = np.isnan(values) if values.dtype.kind in "fc" else None
+        elif values.dtype.kind in "fc":
+            # in float64, as xarray compares (its fills are NumPy scalars, from np.ravel): a cell of
+            # float32(-999.9) is not the fill -999.9. A Python number would compare at float32 under NumPy 2.
+            hit = values == np.float64(fill)
         else:
-            hit = values == fill
+            hit = values == fill  # integers: exact at any size
         if hit is not None:
             mask = hit if mask is None else mask | hit
     return mask

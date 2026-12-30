@@ -125,37 +125,70 @@ def test_the_zarrs_pool_really_has_more_threads_with_the_hint(era5_v3_sharded):
     assert restored == "None"  # put back after the open
 
 
-def test_the_metadata_walk_reads_many_nodes_of_a_wide_store_at_once(
-    tmp_path, monkeypatch
-):
-    """Each node's document is a Volume request of 40 to 50 ms. A wide store's walk issues
-    them in rounds of the pool's size, so a pool of 16 took about 2 s longer to plan a
-    270-array store on Serverless than a pool of 64."""
-    import threading
-    import time
-
+def _wide_store(path, n=80):
     import zarr
+
+    g = zarr.open_group(str(path), mode="w", zarr_format=2)
+    for i in range(n):
+        g.create_array(f"v{i:03d}", shape=(2,), chunks=(2,), dtype="i4", fill_value=0)
+    return path
+
+
+def _held_probes(monkeypatch, hold: int):
+    """Patches the walk's node probe to wait (10 s at most) until ``hold`` probes are in flight at once.
+    Returns ``(reached, peak)``: an event set when they were, and a one-item list of the most seen at once.
+    Probes past a timed-out wait do not wait again, so a walk narrower than ``hold`` only costs the one wait.
+    """
+    import threading
 
     from databricks.labs.gbx.zarr import _register
 
-    g = zarr.open_group(str(tmp_path / "wide.zarr"), mode="w", zarr_format=2)
-    for i in range(80):
-        g.create_array(f"v{i:03d}", shape=(2,), chunks=(2,), dtype="i4", fill_value=0)
     lock, now, peak = threading.Lock(), [0], [0]
+    reached, gave_up = threading.Event(), threading.Event()
     probe = _register._Reader.probe
 
-    def slow_probe(self, path, names):
+    def held(self, path, names):
         with lock:
             now[0] += 1
             peak[0] = max(peak[0], now[0])
+            if now[0] >= hold:
+                reached.set()
         try:
-            time.sleep(0.05)
+            if not gave_up.is_set() and not reached.wait(10):
+                gave_up.set()
             return probe(self, path, names)
         finally:
             with lock:
                 now[0] -= 1
 
-    monkeypatch.setattr(_register._Reader, "probe", slow_probe)
-    arrays = _register.read_base_metadata(str(tmp_path / "wide.zarr"))[1]
+    monkeypatch.setattr(_register._Reader, "probe", held)
+    return reached, peak
+
+
+def test_the_metadata_walk_reads_many_nodes_of_a_wide_store_at_once(
+    tmp_path, monkeypatch
+):
+    """Each node's document is a Volume request of 40 to 50 ms. A wide store's walk issues
+    them in rounds of the pool's size, so a pool of 16 took about 4 s longer to plan a
+    270-array store on Serverless than a pool of 64."""
+    from databricks.labs.gbx.zarr import _register
+
+    store = _wide_store(tmp_path / "wide.zarr")
+    reached, peak = _held_probes(monkeypatch, 64)
+    arrays = _register.read_base_metadata(str(store))[1]
     assert len(arrays) == 80
-    assert peak[0] >= 64
+    assert reached.is_set(), peak[0]
+
+
+def test_a_read_task_walks_the_store_no_wider_than_its_bound(tmp_path, monkeypatch):
+    """A task that derives its plan walks at ``_TASK_WORKERS``: several tasks of a node can derive at
+    once, and a Volume serves about 800 to 1,100 stats a second per node."""
+    from databricks.labs.gbx.zarr import _register
+    from databricks.labs.gbx.zarr import datasource as ds
+
+    store = _wide_store(tmp_path / "wide.zarr")
+    reached, peak = _held_probes(monkeypatch, _register._TASK_WORKERS)
+    key = tuple(sorted({"path": str(store), "output": "blocks"}.items()))
+    state = ds._derive_state(key, None)
+    assert len(state.shared.arrays) == 80
+    assert reached.is_set() and peak[0] == _register._TASK_WORKERS, peak[0]

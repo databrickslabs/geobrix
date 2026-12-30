@@ -1275,6 +1275,43 @@ def test_cf_decode_equals_xarrays_for_every_attribute_set(era5_v2, dtype, fill, 
             assert got.tobytes() == want.tobytes(), (dtype, fill, flag, attrs)
 
 
+# The cells missing_mask and cf_unpack call missing must be the cells xarray decodes to NaN (bar a NaN
+# that is data: xarray keeps it NaN, the mask leaves it unmasked), including fills a float32 cannot hold.
+@pytest.mark.filterwarnings("ignore:variable .v. has:Warning")
+@pytest.mark.parametrize("dtype,fill", _CF_DTYPE_FILLS)
+@pytest.mark.parametrize("flag", [None, True, False])
+def test_the_missing_cells_are_the_cells_xarray_masks(era5_v2, dtype, fill, flag):
+    from databricks.labs.gbx.zarr._meta import (
+        _cf_decode_xarray,
+        cf_unpack,
+        missing_mask,
+    )
+
+    raw = np.array([0, 1, 5, 120, 7, 3]).astype(np.dtype(dtype))
+    if raw.dtype.kind == "f":
+        raw[2] = np.nan
+    raw = _with_fill_cell(raw, fill)
+    data = ~np.isnan(raw) if raw.dtype.kind == "f" else np.ones(raw.shape, bool)
+    for attrs in [
+        *_CF_ATTRS,
+        *([{"_FillValue": fill}] if isinstance(fill, float) else []),
+    ]:
+        meta = _array_meta(era5_v2, dtype, fill, dict(attrs))
+        try:
+            want = _cf_decode_xarray(raw.copy(), meta, use_zarr_fill_value_as_mask=flag)
+        except (
+            Exception
+        ):  # noqa: BLE001 - an array xarray refuses has no mask to compare
+            continue
+        want = np.isnan(want) if want.dtype.kind == "f" else np.zeros(raw.shape, bool)
+        for got in (
+            missing_mask(raw.copy(), meta, use_zarr_fill_value_as_mask=flag),
+            cf_unpack(raw.copy(), meta, use_zarr_fill_value_as_mask=flag)[1],
+        ):
+            got = np.zeros(raw.shape, bool) if got is None else np.asarray(got)
+            assert list(got[data]) == list(want[data]), (dtype, fill, flag, attrs)
+
+
 def test_a_coordinate_with_only_units_and_a_nan_fill_decodes_without_xarray(era5_v2):
     meta = _array_meta(era5_v2, "<f4", "NaN", {"units": "degrees_east"})
     code = (

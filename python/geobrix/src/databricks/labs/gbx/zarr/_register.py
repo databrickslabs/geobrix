@@ -27,6 +27,7 @@ the truth; consolidated metadata is compared against them and a disagreement is 
 
 from __future__ import annotations
 
+import contextvars
 import errno
 import json
 import logging
@@ -36,6 +37,7 @@ import stat
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import numpy as np
@@ -115,6 +117,22 @@ _HINTED_ATTEMPTS = 6
 # Nodes the metadata walk reads at once. Each is a Volume request of 40 to 50 ms, so a wide store
 # is read in rounds of this size: 64 planned a 270-array store about 2 s sooner on Serverless than 16.
 _WORKERS = 64
+# The walk's width in a read task that derives its plan (a plan too big to carry, a store changed since it
+# was planned). Several tasks of a node can do so at once, and a Volume serves about 800 to 1,100 stats a
+# second per node: eight tasks at 64 would queue 512 requests, at 16 they queue 128, as before 0.6.2.
+_TASK_WORKERS = 16
+_in_task = contextvars.ContextVar("gbx_zarr_walk_in_task", default=False)
+
+
+@contextmanager
+def task_walk():
+    """Walks started inside run at ``_TASK_WORKERS``: a read task's derivation of its plan."""
+    token = _in_task.set(True)
+    try:
+        yield
+    finally:
+        _in_task.reset(token)
+
 
 _ROW_SCHEMA = pa.schema(
     [
@@ -1683,7 +1701,8 @@ def read_base_metadata(
     )
     reader.listed.update(listed)
 
-    with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
+    width = _TASK_WORKERS if _in_task.get() else _WORKERS
+    with ThreadPoolExecutor(max_workers=width) as pool:
         metas, arrays, unsupported = _walk(fmt, reader, pool, tolerant)
     if fmt == 3:
         metas["zarr.json"] = found["zarr.json"]

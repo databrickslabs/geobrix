@@ -99,10 +99,24 @@ gbx_require_owned_container() {
     exit 1
 }
 
+# gbx_common_git_dir <root>: the absolute common git dir of a LINKED worktree (<main>/.git); nothing, and rc 1,
+# for a main checkout (its .git is a directory inside the checkout, already part of the /root/geobrix mount).
+# A linked worktree's .git is a FILE (gitdir: <main>/.git/worktrees/<name>), a path outside the checkout.
+gbx_common_git_dir() {
+    gbx_is_linked_worktree "$1" || return 1
+    git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null
+}
+
 gbx_dev_run_args() {
-    local m e
+    local m e common
     GBX_DEV_RUN_ARGS=(--name "$GBX_DEV_CONTAINER" -p "$GBX_DEV_PORT_JDWP:5005" -p "$GBX_DEV_PORT_JUPYTER:8888"
         -p "$GBX_DEV_PORT_SPARK_UI:4040" -v "$1:/root/geobrix")
+    # A linked worktree's container also mounts the common git dir at the SAME absolute path, so the .git file's
+    # pointer resolves and git works in the container. Read-write: git's index (worktrees/<name>/index), HEAD and
+    # lock files live there, so status refreshes, add and commit in the container need to write it.
+    if common="$(gbx_common_git_dir "$1")" && [ -n "$common" ]; then
+        GBX_DEV_RUN_ARGS+=(-v "$common:$common")
+    fi
     if [ "${2:-}" != "--no-volumes" ]; then
         GBX_DEV_RUN_ARGS+=(-v "$GBX_DEV_VOLUMES_DIR:/Volumes")
         for m in $GBX_DEV_EXTRA_MOUNTS; do GBX_DEV_RUN_ARGS+=(-v "$m"); done

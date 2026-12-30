@@ -76,6 +76,8 @@ NOTES:
 VOLUME MOUNTS:
     - sample-data/Volumes → /Volumes (Unity Catalog volumes)
     - Project root → /root/geobrix
+    - Linked worktree only: the common git dir (<main>/.git) at the same absolute path, read-write,
+      so the worktree's .git file resolves and git works in the container
     - scripts/docker/m2 → /root/geobrix/scripts/docker/m2 (Maven cache)
 
 EOF
@@ -314,6 +316,9 @@ else
         echo -e "${CYAN}📁 Volume mounts:${NC}"
         echo -e "   sample-data/Volumes → /Volumes${NC}"
         echo -e "   . → /root/geobrix${NC}"
+        if GBX_COMMON_GIT="$(gbx_common_git_dir "$PROJECT_ROOT")"; then
+            echo -e "   $GBX_COMMON_GIT → $GBX_COMMON_GIT (linked worktree: git)${NC}"
+        fi
         echo -e "   scripts/docker/m2 → /root/geobrix/scripts/docker/m2${NC}"
         print_separator
         

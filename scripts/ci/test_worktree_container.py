@@ -369,6 +369,53 @@ def test_a_linked_worktree_uses_the_container_that_mounts_it(tmp_path):
     assert [c[1] for c in sb.of("exec")] == ["gbx-dev-wt"]
 
 
+# --- git works in a linked worktree's container: its .git file points into the main checkout's .git ------
+
+
+@pytest.mark.parametrize("script", ["start_docker_with_volumes.sh", "start_docker.sh"])
+def test_a_linked_worktree_mounts_the_common_git_dir_at_the_same_path(
+    tmp_path, script
+):
+    """A linked worktree's .git is a file (gitdir: <main>/.git/worktrees/<name>), a path outside the
+    worktree: without that directory in the container, `git rev-parse` fails there. It is mounted
+    read-write (the index lives under worktrees/<name>) at its own absolute path."""
+    sb = Sandbox(tmp_path, "arm64")
+    wt = linked_checkout(sb, tmp_path, "gbx-dev-wt", mount=None)
+    sb.state["container"] = None  # no container yet: the script creates one
+    common = Path(
+        git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
+    ).resolve()
+    assert common != wt.resolve() / ".git"  # it is the main checkout's, not the worktree's
+
+    res = sb.run(wt / "scripts" / "docker" / script)
+
+    assert res.returncode == 0, res.output
+    (run,) = sb.of("run")
+    mounts = [run[i + 1] for i, a in enumerate(run) if a == "-v"]
+    assert f"{common}:{common}" in mounts
+    assert any(m.endswith(":/root/geobrix") for m in mounts)
+
+
+@pytest.mark.parametrize("script", ["start_docker_with_volumes.sh", "start_docker.sh"])
+def test_the_main_checkout_mounts_no_git_dir(tmp_path, script):
+    """A main checkout's .git is a directory inside the checkout, already part of /root/geobrix."""
+    sb = Sandbox(tmp_path, "arm64")
+    main = init_repo(tmp_path)
+    shutil.copytree(sb.repo / "scripts", main / "scripts")
+    shutil.copytree(sb.repo / "python", main / "python")
+    commit_all(main)
+    sb.image(f"{RUN_TAG}-arm64", "arm64")
+    sb.image(f"{BASE_TAG}-arm64", "arm64")
+
+    res = sb.run(main / "scripts" / "docker" / script)
+
+    assert res.returncode == 0, res.output
+    (run,) = sb.of("run")
+    mounts = [run[i + 1] for i, a in enumerate(run) if a == "-v"]
+    assert not any(m.endswith("/.git") or ".git:" in m for m in mounts), mounts
+    assert any(m.endswith(":/root/geobrix") for m in mounts)
+
+
 # --- one directory, two spellings: Docker reports a mount as given (macOS: /tmp/<x>), the scripts' root
 # is the physical path git and pwd give (/private/tmp/<x>, since /tmp is a symlink there) -----------------
 

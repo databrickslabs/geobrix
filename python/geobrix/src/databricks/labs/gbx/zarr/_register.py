@@ -32,6 +32,7 @@ import json
 import logging
 import os
 import re
+import stat
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -1001,9 +1002,88 @@ def _read_file(path: str) -> bytes:
         return f.read()
 
 
-def _list_dirs(path: str) -> list[str]:
+def _read_file_seen(path: str) -> tuple[bytes, tuple[int, int]]:
+    """The bytes of a document and its ``(size, mtime_ns)``, taken from the open file before it is read: a
+    rewrite during the read leaves the recorded state older than the bytes, which the next check sees as a
+    difference, never a baseline that hides the rewrite."""
+    with open(path, "rb") as f:
+        st = os.fstat(f.fileno())
+        return f.read(), (st.st_size, st.st_mtime_ns)
+
+
+def _list_entries(path: str) -> tuple[list[str], list[str]]:
+    """``(every name, the directories)`` of one listing."""
     with os.scandir(path) as it:
-        return sorted(e.name for e in it if e.is_dir())
+        entries = list(it)
+    return [e.name for e in entries], sorted(e.name for e in entries if e.is_dir())
+
+
+class ReadRecord:
+    """What a metadata walk of a plain store read, as it read it (since 0.6.2): each document with the
+    ``(size, mtime_ns)`` it had when opened, each path it probed and found absent (``None``), and each group
+    it listed with the names the listing held.
+
+    ``read_base_metadata`` fills it at the one place documents are read (``_Reader``), so a plan made from the
+    walk depends on no metadata the record lacks (coordinate values are chunk data, which it does not cover):
+    ``zarr_gbx`` keeps the record's ``identity()`` with a worker's
+    cached plan and takes it again (``current_identity``) before serving a later task from it. A listing is
+    kept as its names, not the directory's mtime: on a Volume a directory is a key prefix of the object
+    store, whose mtime need not move when a child is added.
+
+    ``.zmetadata`` is left out: it only hints the walk (more child names to probe, read with fewer retries,
+    a disagreement logged), and the plan's documents are each node's own, which are recorded. A Zarr v3
+    store's ``consolidated_metadata`` is in its root ``zarr.json``, which is recorded.
+    """
+
+    _HINTS = frozenset({_ZMETADATA})
+
+    def __init__(self) -> None:
+        self.root = ""  # the store's local root, set by read_base_metadata
+        self._seen: dict[tuple[str, str], object] = {}
+
+    def document(self, key: str, seen: tuple[int, int] | None) -> None:
+        if key not in self._HINTS:
+            self._seen[("doc", key)] = seen
+
+    def listing(self, group: str, names) -> None:
+        self._seen[("dir", group)] = tuple(sorted(names))
+
+    def identity(self) -> tuple:
+        """``(kind, store path, state)`` of everything the walk read: ``kind`` is ``"doc"`` (state
+        ``(size, mtime_ns)`` or ``None``) or ``"dir"`` (state the sorted names), sorted.
+        """
+        return tuple(sorted((kind, rel, v) for (kind, rel), v in self._seen.items()))
+
+
+def _state_now(root: str, kind: str, rel: str):
+    """The state of one ``ReadRecord`` entry as the store is now: one request."""
+    path = os.path.join(root, rel) if rel else root
+    if kind == "dir":
+        try:
+            return tuple(sorted(os.listdir(path)))
+        except OSError:
+            return None
+    try:
+        st = os.stat(path)
+    # gone, or a transient error: either way a difference, and the plan is derived again
+    except OSError:
+        return None
+    return None if stat.S_ISDIR(st.st_mode) else (st.st_size, st.st_mtime_ns)
+
+
+def current_identity(root: str, identity: tuple) -> tuple:
+    """``identity`` (a ``ReadRecord.identity()`` of the store at ``root``) taken again now: one ``stat`` per
+    document and one listing per group, issued together (on a Volume each is a request of 40 to 50 ms).
+    """
+
+    def one(entry):
+        kind, rel, _ = entry
+        return (kind, rel, _state_now(root, kind, rel))
+
+    if len(identity) <= 2:
+        return tuple(one(e) for e in identity)
+    with ThreadPoolExecutor(max_workers=min(16, len(identity))) as pool:
+        return tuple(pool.map(one, identity))
 
 
 def _json(raw: bytes, key: str) -> dict:
@@ -1042,11 +1122,19 @@ class _Reader:
     starts with ``.`` or ``_``), and a store with no listing.
     """
 
-    def __init__(self, root: str, named=(), hinted=(), complete: bool = False):
+    def __init__(
+        self,
+        root: str,
+        named=(),
+        hinted=(),
+        complete: bool = False,
+        record: ReadRecord | None = None,
+    ):
         self.root = root
         self.named = set(named)
         self.hinted = set(hinted)
         self.complete = complete
+        self.record = record  # every read and listing goes in it, when given
 
     def _attempts(self, key: str) -> int:
         """Reads of a document that is neither named nor hinted."""
@@ -1054,11 +1142,18 @@ class _Reader:
 
     def _read(self, key: str, attempts: int) -> bytes | None:
         path = os.path.join(self.root, key)
+        record = self.record
 
         def attempt() -> bytes | None:
             try:
-                return _read_file(path)  # a miss raises and is retried
+                if record is None:
+                    return _read_file(path)  # a miss raises and is retried
+                raw, seen = _read_file_seen(path)
+                record.document(key, seen)
+                return raw
             except (IsADirectoryError, NotADirectoryError):
+                if record is not None:
+                    record.document(key, None)
                 return None
             except PermissionError as e:  # waiting will not help
                 raise ZarrError(
@@ -1069,6 +1164,8 @@ class _Reader:
         try:
             return _retry_transient(attempt, attempts=attempts)
         except FileNotFoundError:
+            if record is not None:
+                record.document(key, None)
             return None
 
     def doc(self, key: str) -> bytes | None:
@@ -1120,16 +1217,21 @@ class _Reader:
     def dirs(self, group: str) -> list[str]:
         path = os.path.join(self.root, group) if group else self.root
         try:
-            return _retry_transient(lambda: _list_dirs(path), attempts=_PROBE_ATTEMPTS)
+            names, dirs = _retry_transient(
+                lambda: _list_entries(path), attempts=_PROBE_ATTEMPTS
+            )
         except OSError as e:
             raise ZarrError(
                 f"cannot list {path} ({e}).",
                 fix="check that the Volume is mounted and readable, then register the "
                 "store again",
             ) from e
+        if self.record is not None:
+            self.record.listing(group, names)
+        return dirs
 
 
-def _root_info(root: str):
+def _root_info(root: str, record: ReadRecord | None = None):
     """The format of the store at ``root`` (2 or 3) and its root documents.
 
     Raises for anything that is not a group-rooted Zarr store, before any listing.
@@ -1139,7 +1241,7 @@ def _root_info(root: str):
             f"{root} is not a directory.",
             fix="pass the path of a Zarr store directory on a Volume",
         )
-    reader = _Reader(root)
+    reader = _Reader(root, record=record)
     names = ("zarr.json", ".zgroup", _ZMETADATA, ".zarray")
     seen: dict[str, bytes | None] = {}
 
@@ -1388,7 +1490,11 @@ def _disagreements_v3(metas, root_doc) -> list[str]:
 
 
 def read_base_metadata(
-    path: str, *, listing: pa.Table | None = None, tolerant: bool = False
+    path: str,
+    *,
+    listing: pa.Table | None = None,
+    tolerant: bool = False,
+    record: ReadRecord | None = None,
 ) -> tuple[dict[str, bytes], dict[str, ArrayMeta], dict[str, str]]:
     """The metadata documents of the store at ``path``, its arrays, and the ones it cannot decode.
 
@@ -1419,9 +1525,13 @@ def read_base_metadata(
     missing key, a ``node_type`` that is neither group nor array) is listed in
     ``unsupported`` too, instead of failing the whole walk. Registering leaves it off, and
     refuses such a store: a structure that cannot be read at all should not be registered.
+
+    ``record``, when given, receives everything the walk read, as it read it (``ReadRecord``).
     """
     root = _local_root(path)
-    fmt, found = _root_info(root)
+    if record is not None:
+        record.root = root
+    fmt, found = _root_info(root, record)
     named: set[str] = set()
     hinted: set[str] = set()
     inner, problem = None, None
@@ -1432,7 +1542,9 @@ def read_base_metadata(
     if fmt == 2 and found[_ZMETADATA] is not None:
         inner, problem = _consolidated_v2(found[_ZMETADATA])
         hinted = set(inner or ())
-    reader = _Reader(root, named, hinted, complete=fmt == 3 and listing is not None)
+    reader = _Reader(
+        root, named, hinted, complete=fmt == 3 and listing is not None, record=record
+    )
 
     with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
         metas, arrays, unsupported = _walk(fmt, reader, pool, tolerant)

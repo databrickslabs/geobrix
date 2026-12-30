@@ -390,45 +390,322 @@ def test_a_rewrite_after_a_workers_first_task_is_not_read_stale(tmp_path, output
         list(reader.read(partitions[0]))
 
 
-def test_a_touched_but_unchanged_store_is_read_on(tmp_path):
-    """The check is the documents' size and mtime; a document that was only touched re-derives the plan, finds
-    the planner's fingerprint, and the task reads."""
+# no label is 0, the fill value a Zarr v2 array is written with (a label equal to it reads as missing)
+_COORDS = (
+    ("time", np.arange(4.0) + 1),
+    ("latitude", np.array([1.5, 0.5, -0.5, -1.5])),
+    ("longitude", np.arange(6.0) * 0.5 + 0.25),
+)
+
+
+def _array(group, name, values, dims, fmt, chunks=None, attrs=None):
+    """An array of ``values`` over ``dims`` in Zarr v``fmt`` (v2 names its dimensions in ``_ARRAY_DIMENSIONS``)."""
+    values = np.asarray(values)
+    attributes = dict(attrs or {})
+    kw = {"dimension_names": dims} if fmt == 3 else {}
+    if fmt == 2:
+        attributes["_ARRAY_DIMENSIONS"] = list(dims)
+    if values.ndim:
+        kw["chunks"] = chunks or values.shape
+    a = group.create_array(
+        name,
+        shape=values.shape,
+        dtype=values.dtype,
+        attributes=attributes,
+        overwrite=True,
+        **kw,
+    )
+    a[...] = values
+    return a
+
+
+def _small_store(path, fmt, *, group="", grid_mapping=None):
+    """A (time=4, latitude=4, longitude=6) store in Zarr v``fmt``: a coordinate per dimension at the root and
+    ``v`` in ``group``; with ``grid_mapping`` (an EPSG code) ``v`` names a CF grid-mapping array ``crs``.
+    """
+    g = zarr.open_group(str(path), mode="w", zarr_format=fmt)
+    for name, values in _COORDS:
+        _array(g, name, values, (name,), fmt)
+    attrs = {}
+    if grid_mapping is not None:
+        _array(g, "crs", np.int32(0), (), fmt, attrs={"epsg_code": grid_mapping})
+        attrs["grid_mapping"] = "crs"
+    parent = g.require_group(group) if group else g
+    _array(
+        parent,
+        "v",
+        np.ones((4, 4, 6), "float32"),
+        ("time", "latitude", "longitude"),
+        fmt,
+        chunks=(2, 4, 6),
+        attrs=attrs,
+    )
+    return g
+
+
+def _pyramid(path, fmt):
+    """A GeoZarr multiscale store with no ``spatial:transform``: each level's cell is read from its longitude
+    (``_level_cell``). Level ``0`` (1 degree) is the finest, ``1`` has 2 degree cells.
+    """
+    from databricks.labs.gbx.zarr import _geozarr
+
+    g = zarr.open_group(str(path), mode="w", zarr_format=fmt)
+    for name, step, ny, nx in (("0", 1.0, 4, 8), ("1", 2.0, 2, 4)):
+        lvl = g.require_group(name)
+        _array(lvl, "time", np.arange(3.0) + 1, ("time",), fmt)
+        _array(lvl, "latitude", 4.0 - step * (np.arange(ny) + 0.5), ("latitude",), fmt)
+        _array(lvl, "longitude", step * (np.arange(nx) + 0.5), ("longitude",), fmt)
+        _array(
+            lvl,
+            "t2m",
+            np.full((3, ny, nx), float(name), "float32"),
+            ("time", "latitude", "longitude"),
+            fmt,
+            chunks=(1, ny, nx),
+        )
+    g.attrs.update(
+        {
+            "zarr_conventions": [_geozarr.convention("multiscales")],
+            "multiscales": {"layout": [{"asset": "0"}, {"asset": "1"}]},
+        }
+    )
+    return g
+
+
+def _guard_after_first_task(options, rewrite):
+    """A worker's first task derives the plan, a second is served from its cache; ``rewrite`` changes the
+    store; the worker's next task must raise the changed-store error, and a fresh worker raises it too (so
+    the rewrite is one the plan sees, and the cached worker agrees with a fresh one)."""
+    reader = ZarrGbxReader(options)
+    partitions = reader.partitions()
+    list(reader.read(partitions[0]))  # derives and caches the plan
+    list(reader.read(partitions[0]))  # served from the cache, store unchanged
+    rewrite()
+    with pytest.raises(ZarrError, match="changed between planning this read"):
+        list(reader.read(partitions[0]))
+    datasource._task_state.cache_clear()  # a fresh worker
+    with pytest.raises(ZarrError, match="changed between planning this read"):
+        list(reader.read(partitions[0]))
+
+
+@pytest.mark.parametrize("fmt", [2, 3])
+def test_a_grid_mapping_rewritten_after_a_workers_first_task_is_not_read_stale(
+    tmp_path, fmt
+):
+    """The CF grid-mapping array is neither a variable read nor a coordinate, yet the tiles' CRS comes from it:
+    a cached worker must not stamp the old CRS on tiles of the store as it is now."""
+    path = tmp_path / "s.zarr"
+    _small_store(path, fmt, grid_mapping="EPSG:4326")
+
+    def rewrite():
+        zarr.open_group(str(path), mode="r+")["crs"].attrs["epsg_code"] = "EPSG:4269"
+
+    _guard_after_first_task(
+        {"path": str(path), "variables": "v", "output": "tiles"}, rewrite
+    )
+
+
+@pytest.mark.parametrize("output", ["blocks", "tiles"])
+@pytest.mark.parametrize("fmt", [2, 3])
+def test_a_variable_added_after_a_workers_first_task_is_not_read_stale(
+    tmp_path, fmt, output
+):
+    """With no ``variables`` option the plan is every gridded variable of the store: one added after the
+    worker's first task is a store the plan did not count."""
+    path = tmp_path / "s.zarr"
+    g = _small_store(path, fmt)
+
+    def rewrite():
+        dims = ("time", "latitude", "longitude")
+        _array(g, "w", np.zeros((4, 4, 6), "float32"), dims, fmt, chunks=(2, 4, 6))
+
+    _guard_after_first_task({"path": str(path), "output": output}, rewrite)
+
+
+@pytest.mark.parametrize("output", ["blocks", "tiles"])
+@pytest.mark.parametrize("fmt", [2, 3])
+def test_a_level_not_read_rewritten_after_a_workers_first_task_is_not_read_stale(
+    tmp_path, fmt, output
+):
+    """A multiscale read picks its level from every level's longitude (``_level_cell``): level ``1`` rewritten
+    finer than ``0`` makes ``1`` the level to read, though the plan read none of ``1``'s data.
+    """
+    path = tmp_path / "s.zarr"
+    g = _pyramid(path, fmt)
+
+    def rewrite():
+        _array(g["1"], "longitude", 0.5 * (np.arange(4) + 0.5), ("longitude",), fmt)
+
+    _guard_after_first_task(
+        {"path": str(path), "variables": "t2m", "output": output}, rewrite
+    )
+
+
+@pytest.mark.parametrize("output", ["blocks", "tiles"])
+@pytest.mark.parametrize("fmt", [2, 3])
+def test_a_nearer_coordinate_added_after_a_workers_first_task_is_not_read_stale(
+    tmp_path, fmt, output
+):
+    """A document that was not there when the plan was made: a coordinate added in the variable's own group is
+    nearer than the root's (``_coordinate_of``), so the labels change."""
+    path = tmp_path / "s.zarr"
+    g = _small_store(path, fmt, group="g")
+
+    def rewrite():
+        _array(g["g"], "time", np.arange(4.0) + 100, ("time",), fmt)
+
+    _guard_after_first_task(
+        {"path": str(path), "variables": "g/v", "output": output}, rewrite
+    )
+
+
+@pytest.mark.parametrize("output", ["blocks", "tiles"])
+def test_a_zattrs_created_after_a_workers_first_task_is_not_read_stale(
+    tmp_path, output
+):
+    """Zarr v2: an array with no ``.zattrs`` has unnamed dimensions, so ``time`` is no coordinate of ``v``;
+    the ``.zattrs`` written later names its dimension, and ``time`` labels ``v``'s time axis.
+    """
+    path = tmp_path / "s.zarr"
+    _small_store(path, 2)
+    zattrs = path / "time" / ".zattrs"
+    zattrs.unlink()
+
+    def rewrite():
+        zattrs.write_text(json.dumps({"_ARRAY_DIMENSIONS": ["time"]}))
+
+    _guard_after_first_task(
+        {"path": str(path), "variables": "v", "output": output}, rewrite
+    )
+
+
+@pytest.mark.parametrize("change", ["touched", "stray directory", "array not read"])
+@pytest.mark.parametrize("fmt", [2, 3])
+def test_a_touched_but_unchanged_store_is_read_on(tmp_path, fmt, change):
+    """A difference the check sees but the plan does not (a document only touched, a directory or an array the
+    plan does not read added) derives the plan again, finds the planner's fingerprint, and the task reads.
+    """
     import os
 
     path = tmp_path / "s.zarr"
-    _growing(path)
+    g = _small_store(path, fmt)
     reader = ZarrGbxReader({"path": str(path), "variables": "v", "output": "blocks"})
     partitions = reader.partitions()
     first = _cells(reader, partitions)
     part = partitions[0]
     before = datasource._task_state(part.nonce, reader._key, part.cap)
-    doc = path / "v" / "zarr.json"
-    st = doc.stat()
-    os.utime(doc, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+    if change == "touched":
+        doc = path / "v" / ("zarr.json" if fmt == 3 else ".zarray")
+        st = doc.stat()
+        os.utime(doc, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+    elif change == "stray directory":
+        (path / "notes").mkdir()
+    else:
+        _array(
+            g,
+            "w",
+            np.zeros((4, 4, 6), "float32"),
+            ("time", "latitude", "longitude"),
+            fmt,
+        )
     assert _cells(reader, partitions) == first
     after = datasource._task_state(part.nonce, reader._key, part.cap)
     assert after is not before  # derived again, from the store as it is
     assert after.fingerprint == before.fingerprint and after.identity != before.identity
 
 
-def test_the_per_task_identity_check_asks_for_stats_only(tmp_path, monkeypatch):
-    """A task served from the worker's cache stats the documents the plan used and opens nothing:
-    one request per document (here the root group, ``v`` and its three coordinates)."""
+@pytest.mark.parametrize(
+    "store", ["era5_v2", "era5_v3_sharded", "pyramid_v2", "pyramid_v3", "nested_v2"]
+)
+def test_the_identity_is_every_document_the_plan_read(tmp_path, request, store):
+    """By construction: the identity is what the metadata walk read (each document, each path it found
+    absent, each group listing), recorded as it read it. Every document the plan holds is in it but
+    ``.zmetadata``, which only hints the walk (the plan's documents are each node's own).
+    """
+    if store.startswith("pyramid"):
+        path = tmp_path / "p.zarr"
+        _pyramid(path, int(store[-1]))
+    elif store == "nested_v2":
+        path = tmp_path / "n.zarr"
+        _small_store(path, 2, group="a/b", grid_mapping="EPSG:4326")
+        zarr.consolidate_metadata(str(path), zarr_format=2)
+    else:
+        path = request.getfixturevalue(store)
+    opts = datasource.parse_options({"path": str(path), "output": "blocks"})
+    src = datasource._open(opts)[0]
+    datasource._task_state.cache_clear()
+    state = datasource._task_state(
+        "n", tuple(sorted({"path": str(path)}.items())), None
+    )
+    docs = {rel for kind, rel, _ in state.identity if kind == "doc"}
+    dirs = {rel for kind, rel, _ in state.identity if kind == "dir"}
+    assert set(src.metas) - {".zmetadata"} <= docs
+    assert ".zmetadata" not in docs
+    groups = {""}
+    for key, raw in src.metas.items():
+        node, _, doc = key.rpartition("/")
+        if doc == ".zgroup" or (
+            doc == "zarr.json" and json.loads(raw).get("node_type") == "group"
+        ):
+            groups.add(node)
+    assert groups <= dirs  # every group was listed
+    # documents probed and found absent are in it too (``None``): the root of either format has one
+    assert any(v is None for kind, _, v in state.identity if kind == "doc")
+
+
+def _probe_store(path):
+    """The layout of the probe store (``ida_msl_default.zarr``, ERA5 mean sea-level pressure): Zarr v2 with
+    ``.zmetadata``, root ``.zattrs``, three coordinates, one variable, and a file that is no document.
+    """
+    g = zarr.open_group(str(path), mode="w", zarr_format=2)
+    g.attrs["Conventions"] = "CF-1.6"
+    for name, values in _COORDS:
+        _array(g, name, values, (name,), 2)
+    _array(
+        g,
+        "mean_sea_level_pressure",
+        np.ones((4, 4, 6), "float32"),
+        ("time", "latitude", "longitude"),
+        2,
+        chunks=(1, 4, 6),
+    )
+    zarr.consolidate_metadata(str(path), zarr_format=2)
+    (path / "_gbx_cut.json").write_text("{}")
+
+
+PER_TASK_REQUESTS = 13  # probe store: 12 stats (4 root paths, 2 per array x 4) and 1 listing of the root
+
+
+@pytest.mark.parametrize("output", ["blocks", "tiles"])
+def test_the_per_task_identity_check_asks_for_stats_and_listings_only(
+    tmp_path, monkeypatch, output
+):
+    """A task served from the worker's cache stats each document the plan read (and each path it found absent)
+    and lists each group it listed: one request each, issued together, nothing opened. The count on the probe
+    store's layout is pinned from both sides."""
     import builtins
     import os
 
-    path = tmp_path / "s.zarr"
-    _growing(path)
-    reader = ZarrGbxReader({"path": str(path), "variables": "v", "output": "blocks"})
+    path = tmp_path / "ida.zarr"
+    _probe_store(path)
+    reader = ZarrGbxReader(
+        {"path": str(path), "variables": "mean_sea_level_pressure", "output": output}
+    )
     partitions = reader.partitions()
     list(reader.read(partitions[0]))  # derive and cache
     seen = []
-    real_stat, real_open = os.stat, builtins.open
-    monkeypatch.setattr(
-        os,
-        "stat",
-        lambda p, *a, **k: (seen.append(("stat", str(p))), real_stat(p, *a, **k))[1],
-    )
+    real = {"stat": os.stat, "listdir": os.listdir, "scandir": os.scandir}
+    real_open = builtins.open
+
+    def counting(name):
+        def call(p, *a, **k):
+            seen.append((name, os.fspath(p)))
+            return real[name](p, *a, **k)
+
+        return call
+
+    for name in real:
+        monkeypatch.setattr(os, name, counting(name))
     monkeypatch.setattr(
         builtins,
         "open",
@@ -437,18 +714,13 @@ def test_the_per_task_identity_check_asks_for_stats_only(tmp_path, monkeypatch):
     state = datasource._current_state(
         partitions[0].nonce, reader._key, partitions[0].cap
     )
-    docs = [d for d, _, _ in state.identity]
-    assert docs == sorted(
-        [
-            "zarr.json",
-            "v/zarr.json",
-            "time/zarr.json",
-            "latitude/zarr.json",
-            "longitude/zarr.json",
-        ]
-    )
-    assert [k for k, _ in seen] == ["stat"] * len(docs), seen
-    assert sorted(p.replace(str(path) + "/", "") for _, p in seen) == docs
+    monkeypatch.undo()
+    kinds = sorted({k for k, _ in seen})
+    assert kinds == ["listdir", "stat"], seen
+    assert 10 <= len(seen) <= PER_TASK_REQUESTS, (len(seen), seen)
+    asked = sorted(os.path.relpath(p, path) for _, p in seen)
+    assert asked == sorted(rel or "." for _, rel, _ in state.identity)  # each once
+    assert sum(1 for k, _ in seen if k == "listdir") == 1  # the root, the only group
 
 
 def test_the_tile_cap_follows_the_runtime(tmp_path, monkeypatch):

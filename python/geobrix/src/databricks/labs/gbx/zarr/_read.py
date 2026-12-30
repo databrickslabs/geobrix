@@ -398,7 +398,10 @@ class _Source:
         return FuseRangeReader(self.root, base_root=self.base_root)
 
 
-def _open_source(spark, source, kind, version_as_of, timestamp_as_of) -> _Source:
+def _open_source(
+    spark, source, kind, version_as_of, timestamp_as_of, record=None
+) -> _Source:
+    """``record`` (a ``_register.ReadRecord``, plain stores only) receives what the metadata walk read."""
     if kind == "table":
         return _open_table(spark, source, version_as_of, timestamp_as_of)
     if version_as_of is not None or timestamp_as_of is not None:
@@ -412,7 +415,9 @@ def _open_source(spark, source, kind, version_as_of, timestamp_as_of) -> _Source
 
     root = _local_root(source)
     with span("metadata"):
-        metas, arrays, unsupported = read_base_metadata(root, tolerant=True)
+        metas, arrays, unsupported = read_base_metadata(
+            root, tolerant=True, record=record
+        )
     return _Source("plain", root, None, metas, arrays, unsupported)
 
 

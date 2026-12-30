@@ -1653,17 +1653,17 @@ def test_a_stale_consolidated_entry_is_tried_once_over(era5_v2, tmp_path, monkey
 def test_a_directory_the_listing_omits_is_found_through_the_scan(
     era5_v3_sharded, monkeypatch
 ):
-    real = _register._list_dirs
+    real = _register._list_entries
     omitted = []
 
-    def list_dirs(path):
-        names = real(path)
+    def list_entries(path):
+        names, dirs = real(path)
         if path == str(era5_v3_sharded) and not omitted:
             omitted.append("t2m")
-            return [n for n in names if n != "t2m"]
-        return names
+            return [n for n in names if n != "t2m"], [n for n in dirs if n != "t2m"]
+        return names, dirs
 
-    monkeypatch.setattr(_register, "_list_dirs", list_dirs)
+    monkeypatch.setattr(_register, "_list_entries", list_entries)
     _, arrays, _ = read_base_metadata(
         str(era5_v3_sharded), listing=_listing(era5_v3_sharded)
     )
@@ -1995,7 +1995,7 @@ def test_a_directory_that_cannot_be_listed_is_an_error_after_the_retries(
         calls.append(path)
         raise OSError(5, "Input/output error")
 
-    monkeypatch.setattr(_register, "_list_dirs", broken)
+    monkeypatch.setattr(_register, "_list_entries", broken)
     with pytest.raises(ZarrError, match="cannot list") as ei:
         _register._Reader(str(tmp_path)).dirs("grp")
     assert str(tmp_path / "grp") in str(ei.value) and "Fix:" in str(ei.value)

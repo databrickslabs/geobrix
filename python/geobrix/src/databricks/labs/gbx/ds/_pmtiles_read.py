@@ -29,6 +29,7 @@ from databricks.labs.gbx.pyrx.core.local_temp import (
     StageCache,
     copy_source_sequential,
     retried_source_signature,
+    stage_cap_for,
 )
 
 _LOG = logging.getLogger(__name__)
@@ -58,6 +59,43 @@ def _stage_render_source(source_path: str, local_path: str) -> List[str]:
     return [] if rgb == local_path else [rgb]
 
 
+_WINDOW_KEY = "#win="
+
+
+def _window_key(source: str, window, max_z: int) -> str:
+    """The name of one window of a source in the window cache: ``<source>#win=<w>,<s>,<e>,<n>,<zoom>.tif``."""
+    box = ",".join(f"{v:.9f}" for v in window)
+    return f"{source}{_WINDOW_KEY}{box},{int(max_z)}.tif"
+
+
+def _stage_window_source(key: str, local_path: str) -> List[str]:
+    """Stage the window a key names (``_window_key``): the part of the source its tiles read, as a small RGB GeoTIFF read
+    from the source in place (a COG's blocks are range reads), not a copy of a quad that a worker's disk may not hold.
+    """
+    source, spec = key.rsplit(_WINDOW_KEY, 1)
+    *box, zoom = spec[: -len(".tif")].split(",")
+    try:
+        _listing._retry_transient(
+            lambda: _xyz_mosaic.stage_window(
+                source, local_path, tuple(float(v) for v in box), int(zoom)
+            )
+        )
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(local_path)
+        raise
+    return []
+
+
+def _window_signature(key: str):
+    return retried_source_signature(key.split(_WINDOW_KEY, 1)[0])
+
+
+# A source is staged whole when the cache can hold it four times over; a bigger one (a 440 MB quad on a 1 GiB /tmp) is
+# staged as the windows its partitions read, so the footprint is what the tiles use and not what the sources weigh.
+_WHOLE_FRACTION = 4
+
+
 def _render_path(local_path: str) -> str:
     """The raster to render from for a staged source: its RGB view when it has one."""
     view = local_path + ".rgb.vrt"
@@ -72,6 +110,7 @@ _ARCHIVE_STAGE = StageCache(
 _RENDER_STAGE = StageCache(
     "gbx_pmtiles_rst_", _stage_render_source, retried_source_signature
 )
+_WINDOW_STAGE = StageCache("gbx_pmtiles_win_", _stage_window_source, _window_signature)
 
 
 # ---------------------------------------------------------------------------
@@ -159,10 +198,12 @@ class _TilesPartition(InputPartition):
         tiles: List[Tuple[int, int, int]],
         sources: List[str],
         bounds: Optional[List[Tuple[float, float, float, float]]] = None,
+        window: Optional[Tuple[float, float, float, float]] = None,
     ):
         self.tiles = tiles
         self.sources = sources
         self.bounds = bounds
+        self.window = window  # the WGS84 box of the tiles: the part of a big source this partition reads
 
 
 def _chunk(seq, n):
@@ -235,7 +276,12 @@ class PMtilesRasterReader(DataSourceReader):
             if not needed:  # open water: nothing to render, nothing to stage
                 continue
             parts.append(
-                _TilesPartition(chunk, [p for p, _ in needed], [b for _, b in needed])
+                _TilesPartition(
+                    chunk,
+                    [p for p, _ in needed],
+                    [b for _, b in needed],
+                    (cw, cs, ce, cn),
+                )
             )
         return parts
 
@@ -258,6 +304,7 @@ class PMtilesRasterReader(DataSourceReader):
         import morecantile
 
         tms = _xyz_mosaic._tms()
+        stage = {src: self._stage_of(partition, src) for src in partition.sources}
         pinned: Dict[str, Tuple[object, str]] = {}  # source -> (its pin, local path)
         try:
             for z, x, y in partition.tiles:
@@ -266,7 +313,8 @@ class PMtilesRasterReader(DataSourceReader):
                     pinned.pop(src)[0].__exit__(None, None, None)
                 for src in need:
                     if src not in pinned:
-                        pin = _RENDER_STAGE.use(src)
+                        cache, key = stage[src]
+                        pin = cache.use(key)
                         pinned[src] = (pin, _render_path(pin.__enter__()))
                 png = _xyz_mosaic.render_tile(
                     z, x, y, [pinned[k][1] for k in need], tile_format=self.tile_format
@@ -276,6 +324,22 @@ class PMtilesRasterReader(DataSourceReader):
         finally:
             for pin, _local in pinned.values():
                 pin.__exit__(None, None, None)
+
+    @staticmethod
+    def _stage_of(partition, source: str):
+        """``(cache, key)`` to stage *source* for this partition: the whole file, or when the cache cannot hold it
+        comfortably (a quad on a small disk) the window its tiles read."""
+        if partition.window is not None:
+            try:
+                size = os.path.getsize(source)
+            except (
+                OSError
+            ):  # a Volume that lags: stage whole, as a source of unknown size
+                size = 0
+            if size > stage_cap_for(_RENDER_STAGE._prefix) // _WHOLE_FRACTION:
+                max_z = max(z for z, _x, _y in partition.tiles)
+                return _WINDOW_STAGE, _window_key(source, partition.window, max_z)
+        return _RENDER_STAGE, source
 
     @staticmethod
     def _sources_of_tile(partition, tms, morecantile, z, x, y) -> List[str]:

@@ -483,14 +483,22 @@ def _write_rgba(path, w, s, e, n, px=1024, val=200):
         ]
 
 
+@pytest.mark.parametrize(
+    "whole_fraction, tiles_per_partition",
+    [(1, "1000"), (4, "20")],
+    ids=["whole sources", "windows of big sources"],
+)
 def test_raster_reader_staging_stays_within_the_budget_over_many_sources(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, whole_fraction, tiles_per_partition
 ):
     """One partition over many sources stages the few a tile touches at a time, as a
     view (no second copy of a source), so the bytes on the worker's disk stay within the
-    stage budget however many sources the partition spans; the tiles are the ones
-    rendered straight from the sources."""
+    stage budget however many sources the partition spans; a source the cache cannot hold
+    comfortably is staged as the window its tiles read. The tiles are the ones rendered
+    straight from the sources."""
     from databricks.labs.gbx.ds import _pmtiles_read, _xyz_mosaic
+
+    monkeypatch.setattr(_pmtiles_read, "_WHOLE_FRACTION", whole_fraction)
 
     src = tmp_path / "src"
     src.mkdir()
@@ -507,26 +515,31 @@ def test_raster_reader_staging_stays_within_the_budget_over_many_sources(
     cap_mb = 9  # two quads and their views fit; four do not
     monkeypatch.setenv("GBX_STAGE_CACHE_MB", str(cap_mb))
     _pmtiles_read._RENDER_STAGE._cleanup()
+    _pmtiles_read._WINDOW_STAGE._cleanup()
     reader = PMtilesRasterReader(
         {
             "path": str(src),
             "bbox": "-122.50,37.74,-122.30,37.79",
             "minZoom": "14",
             "maxZoom": "14",
-            "tilesPerPartition": "1000",
+            "tilesPerPartition": tiles_per_partition,
         }
     )
     parts = reader.partitions()
-    assert len(parts) == 1 and len(parts[0].sources) == 4
+    assert (len(parts) == 1) == (tiles_per_partition == "1000")
+    assert (max(len(p.sources) for p in parts) == 4) == (len(parts) == 1)
 
     peak = {"bytes": 0}
     real_render = _xyz_mosaic.render_tile
 
     def spy(z, x, y, paths, tile_format="PNG"):
-        cache_dir = _pmtiles_read._RENDER_STAGE._dir
-        used = sum(
-            os.path.getsize(os.path.join(cache_dir, f)) for f in os.listdir(cache_dir)
-        )
+        used = 0
+        for cache in (_pmtiles_read._RENDER_STAGE, _pmtiles_read._WINDOW_STAGE):
+            if cache._dir:
+                used += sum(
+                    os.path.getsize(os.path.join(cache._dir, f))
+                    for f in os.listdir(cache._dir)
+                )
         peak["bytes"] = max(peak["bytes"], used)
         return real_render(z, x, y, paths, tile_format=tile_format)
 
@@ -536,6 +549,7 @@ def test_raster_reader_staging_stays_within_the_budget_over_many_sources(
     finally:
         monkeypatch.undo()
         _pmtiles_read._RENDER_STAGE._cleanup()
+        _pmtiles_read._WINDOW_STAGE._cleanup()
     assert got
     assert 0 < peak["bytes"] <= cap_mb * 1024 * 1024, peak
     assert all(
@@ -648,6 +662,60 @@ def test_raster_reader_renders_a_red_green_blue_infrared_source_as_webp(tmp_path
         assert im.format == "WEBP"
         a = np.asarray(im.convert("RGBA"))
         assert float(np.mean(a[:, :, 3] == 255)) > 0.5  # the infrared is not the alpha
+
+
+@pytest.mark.parametrize("zoom", ["14", "16"])
+def test_raster_reader_renders_the_same_tiles_from_windows_as_from_whole_sources(
+    tmp_path, monkeypatch, zoom
+):
+    """A source too big for the cache is staged as windows (decimated for a coarse zoom): the tiles
+    match the ones rendered from the whole source, and the window cache is what was used.
+    """
+    from test.ds.test_xyz_mosaic import _utm_scene
+
+    from databricks.labs.gbx.ds import _pmtiles_read
+
+    src = tmp_path / "src"
+    src.mkdir()
+    _utm_scene(
+        str(src / "a.tif"), (-122.50, 37.70, -122.40, 37.80), overviews=(2, 4, 8)
+    )
+    opts = {
+        "path": str(src),
+        "bbox": "-122.47,37.72,-122.43,37.78",
+        "minZoom": zoom,
+        "maxZoom": zoom,
+        "tilesPerPartition": "6",
+        "tileFormat": "webp",
+    }
+
+    def rows(fraction, cap_mb):
+        monkeypatch.setenv("GBX_STAGE_CACHE_MB", str(cap_mb))
+        monkeypatch.setattr(_pmtiles_read, "_WHOLE_FRACTION", fraction)
+        used = []
+        real = type(_pmtiles_read._WINDOW_STAGE).use
+
+        def spy(key):
+            used.append(key)
+            return real(_pmtiles_read._WINDOW_STAGE, key)
+
+        monkeypatch.setattr(_pmtiles_read._WINDOW_STAGE, "use", spy)
+        reader = PMtilesRasterReader(opts)
+        got = {
+            (r[0], r[1], r[2]): r[3]
+            for part in reader.partitions()
+            for r in reader.read(part)
+        }
+        return got, list(used)
+
+    whole, used_whole = rows(1, 4000)
+    window, used_window = rows(4, 4)
+    assert whole and not used_whole and used_window
+    assert set(whole) == set(window)
+    for k in whole:
+        a = np.asarray(Image.open(io.BytesIO(whole[k])).convert("RGB"), dtype=int)
+        b = np.asarray(Image.open(io.BytesIO(window[k])).convert("RGB"), dtype=int)
+        assert float(np.abs(a - b).mean()) < 2.0, k
 
 
 def test_pmtiles_range_reads_stop_at_the_end_of_the_file(tmp_path):

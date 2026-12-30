@@ -79,6 +79,28 @@ def render_tile(
     return bytes(img.render(img_format=tile_format))
 
 
+def _has_alpha_band(src) -> bool:
+    from rasterio.enums import ColorInterp
+
+    return ColorInterp.alpha in src.colorinterp
+
+
+def picture_bands(src) -> Optional[List[int]]:
+    """``[1, 2, 3]`` for a scene of more than three bands whose picture is its red, green and blue (it has an alpha band, or
+    its first three bands are the colour bands and the rest, such as near-infrared, are not part of the picture); else None:
+    take the bands as they are."""
+    from rasterio.enums import ColorInterp
+
+    if src.count < 4:
+        return None
+    colour = list(src.colorinterp[:3]) == [
+        ColorInterp.red,
+        ColorInterp.green,
+        ColorInterp.blue,
+    ]
+    return [1, 2, 3] if (_has_alpha_band(src) or colour) else None
+
+
 def to_render_rgb(path: str) -> str:
     """Return a render-ready RGB raster path: a 3-band view of the picture bands, else passthrough.
 
@@ -107,19 +129,11 @@ def to_render_rgb(path: str) -> str:
     import shutil
     import tempfile
 
-    from rasterio.enums import ColorInterp
-
     with open_data(path) as src:
-        if src.count < 4:
+        picture = picture_bands(src)
+        if picture is None:
             return path
-        has_alpha = ColorInterp.alpha in src.colorinterp
-        colour = list(src.colorinterp[:3]) == [
-            ColorInterp.red,
-            ColorInterp.green,
-            ColorInterp.blue,
-        ]
-        if not (has_alpha or colour):
-            return path
+        has_alpha = _has_alpha_band(src)
 
     from databricks.labs.gbx.ds.cog_writer import _build_mosaic_vrt, _tile_meta
 
@@ -129,10 +143,126 @@ def to_render_rgb(path: str) -> str:
     work = tempfile.mkdtemp(prefix=".rgb_", dir=os.path.dirname(path) or ".")
     try:
         built = _build_mosaic_vrt(
-            [path], work, vrt_paths="absolute", metas=[meta], bands=[1, 2, 3]
+            [path], work, vrt_paths="absolute", metas=[meta], bands=picture
         )
         out = path + ".rgb.vrt"
         os.replace(built, out)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     return out
+
+
+_WINDOW_PAD_PX = 16  # source pixels kept round a window: a resampling kernel reads past the tile it renders
+_STRIP_BYTES = 16 * 1024 * 1024  # decoded bytes of one strip of a window copy
+
+
+def stage_window(source: str, local: str, bbox: BBox, max_z: int) -> str:
+    """Write the part of *source* that tiles inside *bbox* (EPSG:4326, up to zoom *max_z*) read, as a small GeoTIFF at *local*.
+
+    A quad of imagery is hundreds of MB and a worker's disk may hold one: the render needs the few MB under its tiles.
+    The copy is the window the box covers with a margin of pixels, the picture bands of the scene (:func:`picture_bands`),
+    the source's CRS, georeferencing, NoData (not for an alpha scene, whose footprint is its mask) and own mask band.
+    A tile of a zoom coarser than the source's pixel is read from the source's own overview, so the copy is decimated by
+    the power of two that stays finer than the tile's pixel (the file's overviews make that read cheap), and a window the
+    size of a county costs a few MB too. Strips of at most ``_STRIP_BYTES`` are read and written at a time, whatever the box.
+
+    Returns *local*.
+    """
+    import math
+
+    from rasterio.enums import ColorInterp, Resampling
+    from rasterio.transform import Affine
+    from rasterio.warp import transform_bounds
+    from rasterio.windows import Window, from_bounds
+
+    from databricks.labs.gbx.pyrx.core import _nodata
+    from databricks.labs.gbx.pyrx.core import compression as _comp
+
+    with open_data(source) as src:
+        win = from_bounds(
+            *transform_bounds("EPSG:4326", src.crs, *bbox, densify_pts=21),
+            transform=src.transform,
+        )
+        col0 = max(0, int(math.floor(win.col_off)) - _WINDOW_PAD_PX)
+        row0 = max(0, int(math.floor(win.row_off)) - _WINDOW_PAD_PX)
+        col1 = min(src.width, int(math.ceil(win.col_off + win.width)) + _WINDOW_PAD_PX)
+        row1 = min(
+            src.height, int(math.ceil(win.row_off + win.height)) + _WINDOW_PAD_PX
+        )
+        # a box that only touches the source (its bounds met the tiles' on an edge) keeps one pixel: it renders nothing
+        col0 = min(col0, src.width - 1)
+        row0 = min(row0, src.height - 1)
+        col1 = max(col1, col0 + 1)
+        row1 = max(row1, row0 + 1)
+        # source pixels in one pixel of a tile of the finest zoom (the box's extent over its pixels)
+        tile_px_deg = 360.0 / (2 ** int(max_z)) / 256.0
+        src_px_deg = (bbox[2] - bbox[0]) / max(win.width, 1.0)
+        ratio = tile_px_deg / src_px_deg if src_px_deg > 0 else 1.0
+        f = 1 << int(math.floor(math.log2(ratio))) if ratio >= 1 else 1
+        col0, row0 = (col0 // f) * f, (
+            row0 // f
+        ) * f  # the copy's grid is the overview's
+        out_w, out_h = -(-(col1 - col0) // f), -(-(row1 - row0) // f)
+        bands = picture_bands(src) or list(range(1, src.count + 1))
+        own_mask = _nodata.has_own_mask(src)
+        item = np_itemsize(src.dtypes[0])
+        profile = _comp.source_profile(src.profile)
+        for key in ("blockxsize", "blockysize", "tiled"):
+            profile.pop(key, None)
+        if _has_alpha_band(src):
+            profile.pop("nodata", None)  # the footprint is the mask
+        if bands == [1, 2, 3]:
+            profile["photometric"] = "RGB"
+        profile.update(
+            count=len(bands),
+            width=out_w,
+            height=out_h,
+            transform=src.transform * Affine.translation(col0, row0) * Affine.scale(f),
+        )
+        profile.update(
+            _comp.creation_opts(
+                src.dtypes[0],
+                decoded_bytes=out_w * out_h * len(bands) * item,
+                compress="auto",
+            )
+        )
+        rows = max(1, _STRIP_BYTES // (out_w * len(bands) * item))
+        extent = Window(0, 0, src.width, src.height)
+        with _comp.internal_mask_env(True if own_mask else None), open_data(
+            local, "w", **profile
+        ) as dst:
+            for r in range(0, out_h, rows):
+                n = min(rows, out_h - r)
+                read = Window(col0, row0 + r * f, out_w * f, n * f).intersection(extent)
+                out = Window(0, r, out_w, n)
+                dst.write(
+                    src.read(
+                        bands,
+                        window=read,
+                        out_shape=(len(bands), n, out_w),
+                        resampling=Resampling.nearest,
+                    ),
+                    window=out,
+                )
+                if own_mask:
+                    dst.write_mask(
+                        src.read_masks(
+                            1,
+                            window=read,
+                            out_shape=(n, out_w),
+                            resampling=Resampling.nearest,
+                        ),
+                        window=out,
+                    )
+            dst.colorinterp = (
+                [ColorInterp.red, ColorInterp.green, ColorInterp.blue]
+                if bands == [1, 2, 3]
+                else [src.colorinterp[b - 1] for b in bands]
+            )
+    return local
+
+
+def np_itemsize(dtype) -> int:
+    import numpy as np
+
+    return np.dtype(dtype).itemsize

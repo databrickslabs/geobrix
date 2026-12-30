@@ -281,3 +281,113 @@ def test_to_render_rgb_keeps_the_sources_own_mask_when_it_strips_the_alpha_band(
         os.unlink(src)
         if out and out != src and os.path.exists(out):
             os.unlink(out)
+
+
+def _utm_scene(path, bbox, px=2.0, bands=4, alpha=False, own_mask=False, overviews=()):
+    """A scene in UTM zone 10 (EPSG:32610) over a WGS84 box: a smooth gradient, 4 bands as published (R, G, B, infrared)."""
+    from rasterio.transform import from_origin
+    from rasterio.warp import transform_bounds
+
+    w, s, e, n = transform_bounds("EPSG:4326", "EPSG:32610", *bbox)
+    width, height = int((e - w) / px), int((n - s) / px)
+    yy, xx = np.mgrid[0:height, 0:width]
+    base = ((xx * 255.0 / width + yy * 255.0 / height) / 2).astype("uint8")
+    data = np.stack([base, 255 - base, base // 2 + 40, np.full_like(base, 9)])[:bands]
+    kw = dict(photometric="RGB", alpha="YES" if alpha else "UNSPECIFIED")
+    with open_raster(
+        path,
+        "w",
+        driver="GTiff",
+        width=width,
+        height=height,
+        count=bands,
+        dtype="uint8",
+        crs="EPSG:32610",
+        transform=from_origin(w, n, px, px),
+        tiled=True,
+        blockxsize=256,
+        blockysize=256,
+        **kw,
+    ) as ds:
+        ds.write(data)
+        if overviews:
+            ds.build_overviews(list(overviews))
+    return path
+
+
+def test_stage_window_copies_only_the_pixels_under_the_tiles(tmp_path):
+    """The window is a small RGB file with the source's georeferencing: the pixel at its origin is the source pixel
+    at the window's offset, and the infrared band is not carried."""
+    from databricks.labs.gbx.ds._xyz_mosaic import stage_window
+
+    box = (-122.50, 37.70, -122.40, 37.80)
+    src = _utm_scene(str(tmp_path / "quad.tif"), box)
+    out = str(tmp_path / "win.tif")
+    inner = (-122.46, 37.74, -122.45, 37.75)
+    assert stage_window(src, out, inner, 18) == out
+    assert os.path.getsize(out) < os.path.getsize(src) / 20
+    with rasterio.open(src) as a, rasterio.open(out) as b:
+        assert b.count == 3 and b.crs == a.crs
+        assert b.transform.a == a.transform.a and b.transform.e == a.transform.e
+        col = round((b.transform.c - a.transform.c) / a.transform.a)
+        row = round((b.transform.f - a.transform.f) / a.transform.e)
+        got = b.read()
+        want = a.read([1, 2, 3], window=((row, row + b.height), (col, col + b.width)))
+        assert np.array_equal(got, want)
+        assert [c.name for c in b.colorinterp] == ["red", "green", "blue"]
+        # the window holds the box with a margin, not the scene
+        assert b.width < a.width / 5 and b.height < a.height / 5
+
+
+def test_stage_window_is_decimated_for_a_coarse_zoom(tmp_path):
+    """A tile of z14 is 7.5 m a pixel at this latitude: a 2 m source is copied at 4 m, from its overview."""
+    from databricks.labs.gbx.ds._xyz_mosaic import stage_window
+
+    src = _utm_scene(
+        str(tmp_path / "quad.tif"),
+        (-122.50, 37.70, -122.40, 37.80),
+        overviews=(2, 4, 8),
+    )
+    full, coarse = str(tmp_path / "full.tif"), str(tmp_path / "coarse.tif")
+    box = (-122.48, 37.72, -122.42, 37.78)
+    stage_window(src, full, box, 18)
+    stage_window(src, coarse, box, 14)
+    with rasterio.open(full) as a, rasterio.open(coarse) as b:
+        assert a.transform.a == 2.0 and b.transform.a == 2.0 * 2
+        assert abs(b.width - a.width / 2) <= 1 and abs(b.height - a.height / 2) <= 1
+
+
+def test_stage_window_keeps_the_own_mask_and_nodata_by_scene_kind(tmp_path):
+    """An alpha scene drops its NoData with the alpha band (its footprint is the mask); colour bands keep theirs."""
+    from databricks.labs.gbx.ds._xyz_mosaic import stage_window
+
+    box = (-122.50, 37.70, -122.40, 37.80)
+    nir = _utm_scene(str(tmp_path / "nir.tif"), box)
+    with rasterio.open(nir, "r+") as ds:
+        ds.nodata = 0
+    out = str(tmp_path / "w.tif")
+    stage_window(nir, out, (-122.46, 37.74, -122.45, 37.75), 18)
+    with rasterio.open(out) as ds:
+        assert ds.nodatavals == (0.0, 0.0, 0.0)
+    rgba = _utm_scene(str(tmp_path / "rgba.tif"), box, alpha=True)
+    with rasterio.open(rgba, "r+") as ds:
+        ds.nodata = 0
+    out2 = str(tmp_path / "w2.tif")
+    stage_window(rgba, out2, (-122.46, 37.74, -122.45, 37.75), 18)
+    with rasterio.open(out2) as ds:
+        assert ds.count == 3 and ds.nodata is None
+
+
+def test_stage_window_streams_a_big_box_in_strips(tmp_path, monkeypatch):
+    """A box whose window is bigger than a strip is written strip by strip: the file equals the one-strip copy."""
+    from databricks.labs.gbx.ds import _xyz_mosaic
+
+    src = _utm_scene(str(tmp_path / "quad.tif"), (-122.50, 37.70, -122.40, 37.80))
+    box = (-122.49, 37.71, -122.41, 37.79)
+    one, many = str(tmp_path / "one.tif"), str(tmp_path / "many.tif")
+    _xyz_mosaic.stage_window(src, one, box, 18)
+    monkeypatch.setattr(_xyz_mosaic, "_STRIP_BYTES", 64 * 1024)
+    _xyz_mosaic.stage_window(src, many, box, 18)
+    with rasterio.open(one) as a, rasterio.open(many) as b:
+        assert (a.width, a.height) == (b.width, b.height)
+        assert np.array_equal(a.read(), b.read())

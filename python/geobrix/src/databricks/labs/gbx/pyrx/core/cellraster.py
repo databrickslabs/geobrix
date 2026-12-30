@@ -501,7 +501,7 @@ def cells_to_raster(
 
     data = out.reshape(height, width)
     decoded_bytes = data.nbytes
-    from databricks.labs.gbx.pyrx.core.crs import crs_to_canonical
+    from databricks.labs.gbx.core.crs import crs_to_exact_canonical
 
     profile = dict(
         driver="GTiff",
@@ -509,7 +509,7 @@ def cells_to_raster(
         height=height,
         count=1,
         dtype="float64",
-        crs=crs_to_canonical(_norm_out_crs(srid)),  # canonical (EPSG/ESRI/WKT)
+        crs=crs_to_exact_canonical(_norm_out_crs(srid)),  # canonical (EPSG/ESRI/WKT)
         transform=transform,
         nodata=_NODATA,
     )

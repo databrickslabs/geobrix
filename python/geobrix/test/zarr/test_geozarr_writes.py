@@ -288,6 +288,48 @@ def test_a_near_match_grid_mapping_is_written_as_itself_through_a_write(
     )  # EPSG:32633 is a different CRS, 100 m away
 
 
+# Dutch RD with a null datum shift: PROJ's default match names it EPSG:28992, 177 m away, and a GeoTIFF keeps it.
+NEAR_RD = (
+    "+proj=sterea +lat_0=52.15616055555555 +lon_0=5.38763888888889 +k=0.9999079 +x_0=155000 +y_0=463000 "
+    "+ellps=bessel +towgs84=0,0,0,0,0,0,0 +units=m +no_defs"
+)
+
+
+def _tile_stack_write(spark_delta, tmp_path, crs):
+    from test.zarr.test_write_tiles import hourly, tiles_df
+
+    p = tmp_path / "p.zarr"
+    rows = hourly(2, crs=crs, origin=(155000.0, 463000.0), cell=30.0)
+    gbx_zarr_write(
+        tiles_df(spark_delta, rows),
+        str(p),
+        transactional=False,
+        spark=spark_delta,
+        dim_cols={"time": "acq_time"},
+    )
+    return p
+
+
+def test_a_tile_stack_of_a_near_match_crs_is_written_as_that_crs(
+    spark_delta, tmp_path, no_hooks
+):
+    from databricks.labs.gbx.core.crs import crs_equal
+
+    p = _tile_stack_write(spark_delta, tmp_path, NEAR_RD)
+    ref = json.loads((p / "spatial_ref" / "zarr.json").read_text())["attributes"]
+    assert crs_equal(ref["crs_wkt"], NEAR_RD)
+    assert not crs_equal(ref["crs_wkt"], "EPSG:28992")  # the neighbour, 177 m away
+    a = _attrs(p, "data")
+    assert "proj:code" not in a and crs_equal(a["proj:wkt2"], NEAR_RD)
+
+
+def test_a_tile_stack_of_an_epsg_crs_is_written_by_its_code(
+    spark_delta, tmp_path, no_hooks
+):
+    p = _tile_stack_write(spark_delta, tmp_path, "EPSG:28992")
+    assert _attrs(p, "data")["proj:code"] == "EPSG:28992"
+
+
 def _v2_plain(tmp_path, ds):
     p = tmp_path / "v2.zarr"
     ds.to_zarr(str(p), zarr_format=2, consolidated=False)
@@ -358,7 +400,20 @@ def test_export_geozarr_true_refuses_an_irregular_grid_and_none_logs_it(
 
 
 def test_export_of_a_pinned_version_carries_them(spark_delta, drop, tmp_path):
-    table, _, version = _managed(spark_delta, drop, tmp_path)
-    copy = tmp_path / "copy.zarr"
-    gbx_zarr_export(spark_delta, table, str(copy), version_as_of=version)
-    assert _attrs(copy, "t2m")["proj:code"] == "EPSG:4326"
+    # Two versions with different grids: longitude 0..11, then 12..23 appended. A pinned export carries the grid of the
+    # version it copies (12 columns), a latest export that of the table now (24), so the two are told apart.
+    west = _dataset(hours=24)
+    east = _dataset(hours=24).assign_coords(longitude=[12.0 + i for i in range(12)])
+    table, _, first = _managed(spark_delta, drop, tmp_path, ds=west)
+    second = gbx_zarr_write(
+        east, table, mode="append", append_dim="longitude", spark=spark_delta
+    )
+    assert second > first
+    pinned, latest = tmp_path / "pinned.zarr", tmp_path / "latest.zarr"
+    gbx_zarr_export(spark_delta, table, str(pinned), version_as_of=first)
+    gbx_zarr_export(spark_delta, table, str(latest))
+    a, b = _attrs(pinned, "t2m"), _attrs(latest, "t2m")
+    assert a["proj:code"] == "EPSG:4326" and b["proj:code"] == "EPSG:4326"
+    assert a["spatial:shape"] == [10, 12] and b["spatial:shape"] == [10, 24]
+    assert a["spatial:bbox"] == pytest.approx([-0.5, 35.5, 11.5, 45.5])
+    assert b["spatial:bbox"] == pytest.approx([-0.5, 35.5, 23.5, 45.5])

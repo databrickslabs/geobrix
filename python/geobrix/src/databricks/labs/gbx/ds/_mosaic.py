@@ -670,12 +670,12 @@ def _warp_members(
 
     folder = ""
     if folder_stem is not None:
-        from databricks.labs.gbx.core.crs import crs_to_canonical
+        from databricks.labs.gbx.core.crs import crs_to_exact_canonical
 
         key = repr(
             (
                 abs_paths,
-                crs_to_canonical(target),
+                crs_to_exact_canonical(target),
                 res,
                 name,
                 fill,

@@ -36,7 +36,7 @@ from pyspark.sql.types import (
     TimestampNTZType,
 )
 
-from databricks.labs.gbx.core.crs import crs_to_canonical, resolve_crs
+from databricks.labs.gbx.core.crs import crs_to_exact_canonical, resolve_crs
 from databricks.labs.gbx.ds import _listing, _quarantine
 from databricks.labs.gbx.ds.file_gbx import list_local_files
 
@@ -350,7 +350,7 @@ class LidarGbxReader(DataSourceReader):
             try:
                 crs_obj = h.parse_crs()
                 crs = (
-                    crs_to_canonical(resolve_crs(crs_obj.to_wkt()))
+                    crs_to_exact_canonical(resolve_crs(crs_obj.to_wkt()))
                     if crs_obj is not None
                     else None
                 )

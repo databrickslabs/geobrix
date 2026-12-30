@@ -30,7 +30,7 @@ from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_file
 def _crs_canonical_str(rasterio_crs) -> Optional[str]:
     """Return the canonical CRS string for a rasterio CRS object.
 
-    Uses crs_to_canonical (authority-else-WKT) so non-EPSG CRS (ESRI:54008,
+    Uses crs_to_exact_canonical (an equivalent authority, else WKT) so non-EPSG CRS (ESRI:54008,
     WKT, PROJ4) produce a storable CF crs_wkt/crs_canonical attribute rather
     than being silently dropped when to_epsg() returns None.
 
@@ -38,9 +38,9 @@ def _crs_canonical_str(rasterio_crs) -> Optional[str]:
     """
     if rasterio_crs is None:
         return None
-    from databricks.labs.gbx.pyrx.core.crs import crs_to_canonical
+    from databricks.labs.gbx.core.crs import crs_to_exact_canonical
 
-    return crs_to_canonical(rasterio_crs)
+    return crs_to_exact_canonical(rasterio_crs)
 
 
 def _write_crs_var(nc, crs_canonical: Optional[str]) -> None:

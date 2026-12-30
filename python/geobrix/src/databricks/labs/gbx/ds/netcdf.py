@@ -21,7 +21,7 @@ from pyspark.sql.datasource import DataSource, DataSourceReader
 from pyspark.sql.types import StructField, StructType, TimestampType
 
 from databricks.labs.gbx._gdal_policy import open_bytes
-from databricks.labs.gbx.core.crs import crs_to_canonical
+from databricks.labs.gbx.core.crs import crs_to_exact_canonical
 from databricks.labs.gbx.ds import _encode, _listing, _netcdf, _quarantine
 from databricks.labs.gbx.ds.raster import (
     RasterGbxReader,
@@ -371,7 +371,7 @@ def _encode_single_band_tile(
                 all_parents="",
                 tile_format="gtiff",
             )
-            tile_crs = crs_to_canonical(rds.crs)
+            tile_crs = crs_to_exact_canonical(rds.crs)
 
     if sel:
         _apply_slice_metadata(ds, sel, meta)
@@ -475,7 +475,7 @@ def _encode_multiband_tile(
                 all_parents="",
                 tile_format="gtiff",
             )
-            tile_crs = crs_to_canonical(rds.crs)
+            tile_crs = crs_to_exact_canonical(rds.crs)
 
     meta["bandDim"] = band_dim
     meta["bandCoords"] = ",".join(str(c) for c in band_coords)

@@ -32,3 +32,19 @@ def test_resolve_plot_crs_override_for_crsless():
 def test_resolve_plot_crs_absent_no_override_is_none():
     # CRS-less raster, no override -> None (basemap-less plot; never errors).
     assert _resolve_plot_crs(None, None) is None
+
+
+def test_resolve_plot_crs_of_a_near_match_is_that_crs_not_its_neighbour():
+    # Dutch RD with a null datum shift: PROJ's default match names it EPSG:28992, 177 m away; the basemap warp must
+    # use the CRS the raster has.
+    from databricks.labs.gbx.core.crs import crs_equal, resolve_crs
+
+    near = (
+        "+proj=sterea +lat_0=52.15616055555555 +lon_0=5.38763888888889 +k=0.9999079 +x_0=155000 +y_0=463000 "
+        "+ellps=bessel +towgs84=0,0,0,0,0,0,0 +units=m +no_defs"
+    )
+    for plot in (
+        _resolve_plot_crs(resolve_crs(near), None),
+        _resolve_plot_crs(None, near),
+    ):
+        assert crs_equal(plot, near) and not crs_equal(plot, "EPSG:28992")

@@ -1,7 +1,7 @@
 ---
 title: Changes in 0.6.2
 sidebar_label: Changes
-description: Behavior in GeoBrix 0.6.2 that differs from 0.6.1 — the time coordinate of the NetCDF reader, the time label of Zarr tiles, the time of a tile table and the first call of a Python function.
+description: Behavior in GeoBrix 0.6.2 that differs from 0.6.1 — the time coordinate of the NetCDF reader, the time label of Zarr tiles, the time of a tile table, the name of a CRS and the first call of a Python function.
 ---
 
 # Changes in 0.6.2
@@ -26,6 +26,14 @@ This page lists the behavior that differs from 0.6.1, grouped by area. [New in 0
   - An example is `2023-01-01T00:00:00Z`. Before, the text had no zone and nine fraction digits.
   - A cast to TIMESTAMP now gives the same instant in any session time zone.
   - The band labels of a `band_dim` stack on a time, `bandCoords` and `bandDescriptions`, use the same text.
+
+## CRS names {#crs-names}
+
+- **A CRS that only resembles an EPSG code is named as itself, not by that code.**
+  - Before, a CRS close to a registry CRS got the code of the CRS it resembles. A UTM zone with a shifted false easting got the code of the plain zone.
+  - Now a code is named only where that code is the same CRS. Otherwise the CRS is given as WKT.
+  - This covers a tile `crs`, `rst_crs`, `rst_setcrs`, and the CRS of a raster or file written.
+  - A CRS that is a code under another spelling, such as `+proj=longlat +datum=WGS84 +no_defs`, keeps the code `EPSG:4326`.
 
 ## Tile tables {#tile-tables}
 

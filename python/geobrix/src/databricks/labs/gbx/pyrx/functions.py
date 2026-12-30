@@ -2636,12 +2636,12 @@ def _check_crs(*, crs_value, **_):
 def _setcrs_row(tile, crs_value, file_ref=None):
     """The ``rst_setcrs`` result: a virtual tile records a pending instruction and stays virtual; a
     materialized one is stamped now."""
-    from databricks.labs.gbx.pyrx.core.crs import crs_to_canonical, resolve_crs
+    from databricks.labs.gbx.core.crs import crs_to_exact_canonical, resolve_crs
 
     vt = ot._to_virtual_tile(tile)
     if vt.is_virtual():
         md = dict(vt.metadata or {})
-        md[ot.PENDING_CRS] = crs_to_canonical(resolve_crs(str(crs_value)))
+        md[ot.PENDING_CRS] = crs_to_exact_canonical(resolve_crs(str(crs_value)))
         # Remove any stale pending_srid so the canonical CRS string is sole authority.
         md.pop(ot.PENDING_SRID, None)
         vt.metadata = md

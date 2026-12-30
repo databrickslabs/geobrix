@@ -20,9 +20,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent / "writers"))
+sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import tile_pyramid_fixtures as fx  # noqa: E402
 import tile_series_examples as ex  # noqa: E402
+from forecast_data import forecast_path  # noqa: E402
 
 # runs after the tests that use the shared session
 pytestmark = pytest.mark.delta_session
@@ -154,7 +156,7 @@ def test_a_scheduled_job_declares_its_period(spark, names, tmp_path):
     gbx_tiles_to_pmtiles(spark, plain, root, time="all")
     assert series_doc(root)["time"]["tokens"] == ["202606"]
     gbx_tiles_write(make_frames(spark, hours=[1, 2]), plain, mode="append", time_col="t")
-    with pytest.raises(Exception, match=r"month steps and this write has hour.*Fix:.*period='PT1H' on gbx_tiles_write"):
+    with pytest.raises(Exception, match=r"month steps and this write has hour.*Fix:.*period='PT1H'; on a table, pass it to gbx_tiles_write"):
         gbx_tiles_to_pmtiles(spark, plain, root, time="all", mode="append")
 
     # with the period declared the same hours export one after the other
@@ -197,8 +199,9 @@ def test_writer_series_direct(spark, frames, tmp_path):
 def test_the_sql_token_equals_the_writers(spark, frames, names, tmp_path, capsys):
     from databricks.labs.gbx import manager
 
-    # the session SQL name needs Spark 4.1 or later; this run (Spark 4.0) registers the Python level, as the API examples do
-    manager.register_family(spark, ("gbx_tiles_time_token",), level="L3")
+    # register(spark), as the page's setup shows: the manager picks the SQL kernel (L0) for the token
+    chosen = manager.register(spark)
+    assert chosen["gbx_tiles_time_token"].level == "L0", chosen["gbx_tiles_time_token"]
     table, root = names(), str(tmp_path / "r")
     ex.write_hourly_table(spark, frames, table)
     ex.export_series_pmtiles(spark, table, root)
@@ -297,17 +300,13 @@ def test_mvt_time_attributes_are_epoch_milliseconds(spark):
 
 # --- readers ------------------------------------------------------------------------------------------------------
 
-FORECAST = REPO / "src/test/resources/binary/netcdf-ECMWF/forecast.nc"
-
-
-@pytest.mark.skipif(not FORECAST.exists(), reason="the ECMWF forecast file is not in the checkout")
 def test_netcdf_time_dim_on_a_real_forecast(spark, capsys):
     import netCDF4
 
     assert spark.conf.get("spark.sql.session.timeZone") in ("UTC", "Etc/UTC")
-    df = ex.netcdf_time_dim(spark, str(FORECAST))
+    df = ex.netcdf_time_dim(spark, forecast_path())
     got = [r["time"] for r in df.select("time").orderBy("time").collect()]
-    with netCDF4.Dataset(str(FORECAST)) as ds:
+    with netCDF4.Dataset(forecast_path()) as ds:
         v = ds.variables["time"]
         want = [
             dt.datetime(*w.timetuple()[:6])
@@ -315,13 +314,6 @@ def test_netcdf_time_dim_on_a_real_forecast(spark, capsys):
         ]
     assert len(got) == 9 and got == want  # one tile per step, each with its own UTC instant
     assert shown(capsys) == ex.netcdf_time_dim_output.strip()
-
-
-def test_zarr_tile_time_is_a_timestamp(spark, cube):
-    df = ex.zarr_tile_time(spark, cube)
-    got = [r["time"] for r in df.select("time").distinct().orderBy("time").collect()]
-    assert dict(df.dtypes)["time"] == "timestamp"
-    assert got == [dt.datetime(2023, 1, 1, h) for h in (0, 2)]
 
 
 def test_the_arco_era5_block_names_real_options():

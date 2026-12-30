@@ -10,7 +10,7 @@ tiles of every step: ``t``, ``z``, ``x``, ``y`` and ``tile``), ``next_hour`` (th
 SETUP = """# The tiles of every step: one row per tile, with the step's time in the column `t`
 # frames: t TIMESTAMP, z INT, x INT, y INT, tile BINARY
 table = "main.geo.msl_hourly"
-# The session SQL functions, once per session (Spark 4.1 or later; Serverless: use the Unity Catalog function)
+# The session SQL functions, once per session (on Serverless, use the Unity Catalog function or Spark 4.1 or later)
 from databricks.labs.gbx import register
 register(spark)
 # Where a PMTiles series and a folder series are written: folders on a Volume
@@ -274,7 +274,7 @@ VECTOR_LAYERS = """{
 }"""
 
 NETCDF_SETUP = """# A NetCDF file with a CF time dimension, for example a forecast: nine steps, three hours apart
-path = "/Volumes/main/geo/weather/forecast.nc"
+path = "/Volumes/main/geobrix_samples/geobrix-examples/global/ecmwf-forecast/forecast_cut.nc"
 """
 
 
@@ -289,7 +289,7 @@ def netcdf_time_dim(spark, path):
         spark.read.format("netcdf_gbx")
         .option("variable", "t2m")
         .option("timeDim", "time")
-        .option("bbox", "0,40,20,60")  # cut the grid to an area on read (this grid is 0-360)
+        .option("bbox", "2,47,8,53")  # cut the grid to an area on read
         .option("bboxCrs", "EPSG:4326")
         .load(path)
     )
@@ -297,25 +297,6 @@ def netcdf_time_dim(spark, path):
         "time"
     ).show(truncate=False)
     return df
-
-
-def zarr_tile_time(spark, cube):
-    from pyspark.sql import functions as F
-
-    from databricks.labs.gbx.zarr import gbx_zarr_read
-
-    # A Zarr tile keeps its time label as ISO 8601 UTC text. Cast it to get a TIMESTAMP column.
-    tiles = gbx_zarr_read(
-        spark,
-        cube,
-        variables=["t2m"],
-        sel={"time": ["2023-01-01T00:00", "2023-01-01T02:00"]},
-        output="tiles",
-    )
-    return tiles.select(
-        F.col("tile.metadata")["sliceCoord_time"].cast("timestamp").alias("time"),
-        "tile",
-    )
 
 
 netcdf_time_dim_output = """+-------------------+------+

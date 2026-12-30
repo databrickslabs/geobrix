@@ -111,7 +111,7 @@ A folder series takes the same forms. Add `catalog="stac"` to either layout, and
 
 A naive `datetime` that you pass as `time=` for a TIMESTAMP column is read as UTC. A `datetime` with a time zone keeps it.
 
-**Write a backfill in one call.** One write of 120 hourly steps took 9.4 s on Serverless. Twenty-four separate appends took 291 s. Put every step in the frame, and write it once.
+**Write a backfill in one call.** One write of 24 hourly steps took 19.1 s on Serverless. Twenty-four separate appends took 291 s, about 15 times as long. One write of 120 steps took 9.4 s. Put every step in the frame, and write it once.
 
 ### With no table
 
@@ -287,7 +287,7 @@ GeoBrix does not generate `vector_layers`, and TileJSON 3.0 requires it for a ve
 A NetCDF file or a Zarr store holds one array for every time step. Read the time as a column, render each step, and write a series:
 
 1. Read the cube with [`netcdf_gbx`](../readers/netcdf#time-dim) and `timeDim`, or with [`zarr_gbx`](../readers/zarr#output-geobrix-tiles). The `time` column holds each step's instant.
-2. Render one pyramid for each step with `gbx_rst_xyzpyramid`, as in [One pyramid for each step in SQL](#write).
+2. Render one pyramid for each step with `gbx_rst_xyzpyramid`, as in [One pyramid for each step in SQL](#one-pyramid-for-each-step-in-sql).
 3. Write the frame to a tile table with `time_col`, then export the series.
 
 [Data cubes](../data-cubes) shows where the series sits in the cube story. To stage a cut of the public ERA5 weather store for this recipe, see the [ERA5 downloader](../sample-data/arco-era5-downloader).

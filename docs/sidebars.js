@@ -165,7 +165,7 @@ const sidebars = {
           items: [
             'readers/overview',
             { type: 'category', label: 'General', collapsed: true, items: ['readers/raster', 'readers/vector'] },
-            { type: 'category', label: 'Named', collapsed: true, items: ['readers/geotiff', 'readers/cog', 'readers/netcdf', 'readers/zarr', 'readers/geoparquet', 'readers/pmtiles', 'readers/shapefile', 'readers/geojson', 'readers/geopackage', 'readers/filegdb', 'readers/lidar', 'readers/exif'] },
+            { type: 'category', label: 'Named', collapsed: true, items: ['readers/geotiff', 'readers/cog', 'readers/netcdf', 'readers/geoparquet', 'readers/pmtiles', 'readers/shapefile', 'readers/geojson', 'readers/geopackage', 'readers/filegdb', 'readers/lidar', 'readers/exif'] },
             'readers/file',
           ],
         },
@@ -176,7 +176,7 @@ const sidebars = {
           items: [
             'writers/overview',
             { type: 'category', label: 'General', collapsed: true, items: ['writers/raster', 'writers/vector'] },
-            { type: 'category', label: 'Named', collapsed: true, items: ['writers/geotiff', 'writers/cog', 'writers/netcdf', 'writers/zarr', 'writers/geoparquet', 'writers/lidar', 'writers/pmtiles', 'writers/xyz-folder', 'writers/tile-series', 'writers/tile-tables', 'writers/terrain-tiles', 'writers/shapefile', 'writers/geojson', 'writers/geojsonl', 'writers/geopackage', 'writers/filegdb'] },
+            { type: 'category', label: 'Named', collapsed: true, items: ['writers/geotiff', 'writers/cog', 'writers/netcdf', 'writers/geoparquet', 'writers/lidar', 'writers/pmtiles', 'writers/xyz-folder', 'writers/tile-series', 'writers/tile-tables', 'writers/terrain-tiles', 'writers/shapefile', 'writers/geojson', 'writers/geojsonl', 'writers/geopackage', 'writers/filegdb'] },
             'writers/file',
           ],
         },
@@ -188,8 +188,8 @@ const sidebars = {
       collapsed: true,
       link: { type: 'doc', id: 'data-cubes' },
       items: [
-        { type: 'ref', id: 'readers/zarr', label: 'Zarr reader' },
-        { type: 'ref', id: 'writers/zarr', label: 'Zarr writer' },
+        'readers/zarr',
+        'writers/zarr',
         { type: 'ref', id: 'readers/netcdf', label: 'NetCDF reader' },
         { type: 'ref', id: 'writers/tile-series', label: 'Tile series' },
         {

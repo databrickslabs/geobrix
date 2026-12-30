@@ -6,6 +6,7 @@ on a local Delta session and assert what the page says it does. The manifest of 
 registered store is a Delta table, so the session is the Delta one from ``zarr_delta.py``.
 """
 
+import datetime as dt
 import os
 import sys
 import uuid
@@ -278,6 +279,13 @@ def test_tiles_are_virtual_and_name_their_window(spark, cube, capsys):
     assert shown(capsys) == ex.READ_TILES_output.strip()
     row = tiles.first()["tile"]
     assert row["raster"] is None  # no pixels until a function opens the tile
+
+
+def test_zarr_tile_time_is_a_timestamp(spark, cube):
+    df = ex.zarr_tile_time(spark, cube)
+    got = [r["time"] for r in df.select("time").distinct().orderBy("time").collect()]
+    assert dict(df.dtypes)["time"] == "timestamp"
+    assert got == [dt.datetime(2023, 1, 1, h) for h in (0, 2)]
 
 
 def test_every_rst_function_works_on_the_tiles(spark, cube, truth, capsys):

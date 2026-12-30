@@ -8,7 +8,6 @@ import Link from '@docusaurus/Link';
 import CodeFromTest from '@site/src/components/CodeFromTest';
 import ZarrNav from '@site/src/components/ZarrNav';
 import zarrRead from '!!raw-loader!../../tests/python/readers/zarr_read_examples.py';
-import seriesEx from '!!raw-loader!../../tests/python/formats/tile_series_examples.py';
 
 # Zarr Reader
 
@@ -229,9 +228,9 @@ tile. The tile's metadata says which: `zarr_array`, `sliceDims` (such as `time=0
 
 The time label is ISO 8601 UTC text with a `Z`. Cast it to get a TIMESTAMP column that means the same instant in any session time zone. That column is the `time_col` of a [tile table](../writers/tile-tables) and the step of a [tile series](../writers/tile-series#cubes):
 
-<CodeFromTest code={seriesEx} language="python" functionName="zarr_tile_time"
-  source="docs/tests/python/formats/tile_series_examples.py"
-  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+<CodeFromTest code={zarrRead} language="python" functionName="zarr_tile_time"
+  source="docs/tests/python/readers/zarr_read_examples.py"
+  testFile="docs/tests/python/readers/test_zarr_read_examples.py" />
 
 To get a real weather store to read, stage a time and area cut of the public ERA5 data with the [`ArcoEra5Downloader`](../sample-data/arco-era5-downloader).
 

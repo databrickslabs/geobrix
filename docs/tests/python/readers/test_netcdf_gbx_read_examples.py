@@ -76,7 +76,9 @@ def test_read_vector_trajectory(spark):
     )
 
 
-_FORECAST = _FIXTURES / "netcdf-ECMWF" / "forecast.nc"
+from forecast_data import forecast_path  # noqa: E402
+
+_FORECAST = forecast_path()
 
 
 def _run(block, spark):
@@ -104,7 +106,7 @@ def test_band_dim_stacks_the_steps(spark, capsys):
     assert ns["df"].selectExpr("gbx_rst_numbands(tile) AS bands").first()["bands"] == 9
     assert "bands" in capsys.readouterr().out
     meta = spark.read.format("netcdf_gbx").option("variable", "t2m").option("bandDim", "time") \
-        .option("bbox", "0,40,20,60").option("bboxCrs", "EPSG:4326").load(str(_FORECAST)) \
+        .option("bbox", "2,47,8,53").option("bboxCrs", "EPSG:4326").load(str(_FORECAST)) \
         .select("tile.metadata").first()[0]
     assert meta["bandDim"] == "time" and len(meta["bandCoords"].split(",")) == 9
     assert meta["bandDescriptions"].startswith("time=")

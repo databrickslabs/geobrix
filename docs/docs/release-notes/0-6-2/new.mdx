@@ -71,7 +71,7 @@ GeoBrix 0.6.2 writes a time series of tiles for a web map. It builds the coarser
 
 - **[`gbx_tiles_time_token`](../../api/tiles-functions.mdx#tiles_time_token) returns the path token of a time step in SQL, as the tile series writers name its archive or folder.**
   - A TIMESTAMP is read as its UTC wall clock in any session time zone. A TIMESTAMP_NTZ or DATE is taken as it stands.
-  - The Python call and the Unity Catalog function run on every compute, Serverless included. The session SQL name needs Spark 4.1 or later (environment 6).
+  - The Python call and the Unity Catalog function run on every compute, Serverless included. The session SQL name works on every compute that can create SQL functions. On Serverless it needs Spark 4.1 or later (environment 6).
 
 ## Changed {#changed}
 

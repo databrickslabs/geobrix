@@ -27,9 +27,9 @@ df = (spark.read.format("netcdf_gbx")
 # The tile is the standard tile: the gbx_rst_* functions take it as it is.
 df.selectExpr("gbx_rst_width(tile) AS w", "gbx_rst_height(tile) AS h").show()"""
 
-# A file with a time dimension: a real forecast, nine steps three hours apart, as t2m, u100 and v100 on a global grid
+# A file with a time dimension: a real forecast, nine steps three hours apart, as t2m, u100 and v100 over 0 to 10 degrees east and 45 to 55 degrees north
 MULTI_DIM_SETUP = """# A CF NetCDF file with a time dimension: t2m has the dimensions (time, latitude, longitude)
-path = "/Volumes/main/geobrix_samples/netcdf/forecast.nc"
+path = "/Volumes/main/geobrix_samples/geobrix-examples/global/ecmwf-forecast/forecast_cut.nc"
 """
 
 READ_DIM_INDEX = """# Read the slice at time index 2: one row.
@@ -55,7 +55,7 @@ df = (
     spark.read.format("netcdf_gbx")
     .option("variable", "t2m")
     .option("bandDim", "time")
-    .option("bbox", "0,40,20,60")
+    .option("bbox", "2,47,8,53")
     .option("bboxCrs", "EPSG:4326")
     .load(path)
 )

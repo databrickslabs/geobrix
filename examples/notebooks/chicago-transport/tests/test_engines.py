@@ -580,3 +580,102 @@ def test_utm_area_sql_has_one_branch_for_each_zone():
     sql = engines.utm_area_sql("g", "lon", {16, 15, 17})
     assert [int(m) for m in re.findall(r"st_transform\(g, (\d+)\)", sql)] == [32615, 32616, 32617]
     assert "WHEN 16 THEN" in sql and "floor((lon + 180) / 6) + 1" in sql
+
+
+# ---- the fixed sample, the judge's decisions, what they changed ----------------------------------------------------
+
+
+def test_the_fixed_sample_is_every_mod_th_record_and_the_records_of_the_held_out_pairs():
+    ids = list(range(-100, 100))
+    got = engines.fixed_sample(ids, [7, 13, 5000], 45)
+    assert got == sorted({-90, -45, 0, 45, 90, 7, 13})  # 5000 is not a record, so it is not asked for
+    assert got == engines.fixed_sample(reversed(ids), {13, 7}, 45)  # the same sample whatever the order of the inputs
+
+
+def verdict_frame(rows):
+    return pd.DataFrame(rows, columns=["pair_key", "purpose", "match", "confidence", "error"])
+
+
+def test_the_judge_lifts_what_was_below_and_drops_what_was_above_when_it_is_sure():
+    v = verdict_frame(
+        [
+            ("g1", "grey", True, 0.9, None),  # lifted
+            ("b1", "band", True, 0.7, None),  # lifted: exactly as sure as asked
+            ("g2", "grey", True, 0.6, None),  # not sure enough
+            ("g3", "grey", False, 0.95, None),  # below and different: stays below, nothing to do
+            ("a1", "above", False, 0.9, None),  # dropped
+            ("a2", "above", False, 0.5, None),  # not sure enough to drop
+            ("a3", "above", True, 0.99, None),  # above and the same place: stays
+            ("h1", "heldout", True, 0.99, None),  # judged to measure the judge, decides nothing
+            ("h2", "heldout", False, 0.99, None),
+            ("e1", "grey", True, 0.99, "timeout"),  # a failed call decides nothing
+            ("n1", "above", None, 0.99, None),  # no verdict
+        ]
+    )
+    lifted, dropped = engines.judge_decisions(v, 0.7)
+    assert lifted == {"g1", "b1"} and dropped == {"a1"}
+
+
+def test_the_lift_report_counts_what_the_judge_changed_and_what_of_that_is_held_out():
+    before = {"p1", "p2", "p3", "h_stay", "h_drop"}
+    after = {"p1", "p2", "p3", "h_stay", "x_lift", "h_lift", "x_promoted"}
+    r = engines.lift_report(
+        before,
+        after,
+        by_judge={"x_lift", "h_lift"},
+        rejected={"h_drop", "not_a_link"},
+        held={"h_stay", "h_drop", "h_lift", "h_far"},
+        reach={"h_drop", "h_lift", "x_lift", "p9"},
+    )
+    assert r == {
+        "lifted": 3,  # x_lift, h_lift, x_promoted
+        "dropped": 1,  # h_drop
+        "by_judge": 2,
+        "rejected_links": 1,  # h_drop was a link, not_a_link was not
+        "promoted": 1,  # x_promoted became a link without a verdict of its own
+        "held_in_reach": 2,  # h_drop, h_lift
+        "held_lifted": 1,
+        "held_dropped": 1,
+    }
+
+
+def test_nothing_in_reach_means_the_judge_cannot_move_the_held_out_f1():
+    r = engines.lift_report({"a", "b"}, {"a", "b", "c"}, {"c"}, set(), {"a", "b"}, {"c", "d"})
+    assert r["held_in_reach"] == 0 and r["held_lifted"] == 0 and r["held_dropped"] == 0 and r["lifted"] == 1
+
+
+def test_the_judge_costs_what_its_calls_cost_at_the_measured_rate():
+    assert engines.judge_cost_s(0.1, 1200) == pytest.approx(120.0)
+    assert engines.judge_cost_s(0.1, 0) == 0.0  # a run that asks nothing is charged nothing at this rate
+
+
+def test_the_plan_line_names_no_generated_key_and_no_partition():
+    plan = [
+        "Limit  (cost=1.00..2.00 rows=10 width=8)",
+        '  ->  Index Scan using "__db_tmp_poi_serve-pk-9f3" on poi_serve_partition_23687 p  (cost=0.4..5 rows=1)',
+        "        ->  CTE Scan on q  (cost=0.0..0.1 rows=1)",
+        "  ->  Subquery Scan on x  (cost=0.0..0.1 rows=1)",
+        "  ->  Bitmap Heap Scan on partition_23687 p2  (cost=0.0..0.1 rows=1)",
+        "  ->  Index Scan using partition_23687_st_setsrid_idx on poi_serve_partition_23687 p4  (cost=0.0..0.1 rows=1)",
+        "  ->  Parallel Seq Scan on poi_serve p3  (cost=0.0..0.1 rows=1)",
+    ]
+    out = engines.plan_scan_nodes(plan)
+    assert (
+        "__db_tmp" not in out
+        and "23687" not in out
+        and "partition" not in out
+        and "CTE" not in out
+        and "Subquery" not in out
+    )
+    assert "Index Scan using st_setsrid_idx on the table p4" in out
+    assert (
+        "the primary key index" in out
+        and "Parallel Seq Scan on poi_serve" in out
+        and "Bitmap Heap Scan on the table" in out
+    )
+
+
+def test_a_later_hybrid_run_can_drop_the_index_that_lakebase_search_adds():
+    add = [d for d in engines.serve_indexes("chicago_serve.poi_serve", vector_index="lakebase_ann", spatial=False)]
+    name = re.search(r"INDEX IF NOT EXISTS (\w+) ON", add[0]).group(1)
+    assert engines.lakebase_ann_drop_ddl("chicago_serve.poi_serve") == f"DROP INDEX IF EXISTS chicago_serve.{name}"

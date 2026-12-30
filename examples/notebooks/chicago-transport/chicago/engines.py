@@ -16,11 +16,14 @@ its name key, search text and 1,024-dimension embedding), the same family and pr
 * `ai_search_query`: AI Search through the SDK (a hybrid query with an H3 filter, optionally reranked).
 * `judge_sql`: the language-model judge for the pairs either side of the threshold, at temperature 0, with its verdicts
   kept by pair (`judge_todo_sql`, `judge_cached_sql`).
+* `fixed_sample`, `judge_decisions`, `lift_report`, `judge_cost_s`, `plan_scan_nodes`: the sample every engine is
+  compared on, what the judge decided, what its verdicts changed, what it costs and the readable form of a plan.
 * `site_point_sql`, `prior_value_sql`, `utm_area_sql`: the resolved site's point, and its footprint prior.
 """
 
 import hashlib
 import math
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -225,6 +228,17 @@ def serve_indexes(table="serve.poi_serve", vector_index="hnsw", spatial=True):
     elif vector_index == "lakebase_ann":
         ddl.append(f"CREATE INDEX IF NOT EXISTS poi_emb_ann ON {table} USING lakebase_ann (emb vector_cosine_ops)")
     return ddl
+
+
+def lakebase_ann_drop_ddl(table="serve.poi_serve"):
+    """DDL that removes the `lakebase_ann` index that `serve_indexes(vector_index="lakebase_ann")` makes.
+
+    `postgres_hybrid` is measured on the stock extensions. Once Lakebase Search is on, its engine adds `lakebase_ann` to
+    the production table, where the planner could use it for the vector ranking of `postgres_hybrid`; running this first
+    keeps a later run of `postgres_hybrid` comparable with the first.
+    """
+    schema = table.split(".")[0] if "." in table else "public"
+    return f"DROP INDEX IF EXISTS {schema}.poi_emb_ann"
 
 
 def bm25_index_ddl(table="serve.poi_serve", name="poi_serve_bm25", tsv=None):
@@ -715,3 +729,84 @@ def utm_area_sql(geom, lon, zones):
 def to_frame(rows, columns):
     """A DataFrame from query rows (a helper so notebooks and tests build candidate frames the same way)."""
     return pd.DataFrame(rows, columns=columns)
+
+
+# ---- the fixed sample, the judge's decisions and what they changed ---------------------------------------------------
+
+
+def fixed_sample(ids, held_ids, mod):
+    """The query records every engine is compared on, as a sorted list of ids.
+
+    Every record whose id is a multiple of `mod` (a systematic sample, about one record in `mod`, from every provider
+    and family), plus every record of a held-out pair of Part 2 that is in `ids`, so each such pair can be retrieved.
+    """
+    known = {int(i) for i in ids}
+    return sorted({i for i in known if i % mod == 0} | ({int(i) for i in held_ids} & known))
+
+
+def judge_decisions(verdicts, min_conf):
+    """The pair keys the judge lifts and the pair keys it drops, as two sets.
+
+    `verdicts` has `pair_key`, `purpose`, `match`, `confidence` and `error`. A pair that was below the threshold
+    (`grey` or `band`) is lifted by a "same place" verdict that is at least `min_conf` sure; a pair that was above it
+    (`above`) is dropped by a "different places" verdict that is at least that sure. A failed call (`error` set)
+    decides nothing, and neither does a held-out pair judged only to measure the judge (`heldout`).
+    """
+    ok = verdicts[verdicts["error"].isna() & verdicts["match"].notna() & (verdicts["confidence"] >= min_conf)]
+    match = ok["match"].astype(bool)
+    lifted = ok[match & ok["purpose"].isin(["grey", "band"])]["pair_key"]
+    dropped = ok[~match & (ok["purpose"] == "above")]["pair_key"]
+    return set(lifted), set(dropped)
+
+
+def lift_report(before, after, by_judge, rejected, held, reach):
+    """What the judge's verdicts changed in the links, and how much of that touches the held-out pairs.
+
+    `before` and `after` are the sets of linked pair keys without and with the judge, `by_judge` the links the judge
+    decided (lifted to the threshold), `rejected` the pairs it dropped, `held` the held-out pair keys and `reach` the
+    candidate pair keys the judge was asked about as part of the rule's own decision (not the held-out extras).
+    """
+    lifted, dropped = after - before, before - after
+    held, reach = set(held), set(reach)
+    return {
+        "lifted": len(lifted),
+        "dropped": len(dropped),
+        "by_judge": len(by_judge),
+        "rejected_links": len(before & set(rejected)),
+        "promoted": len(lifted) - len(by_judge),  # pairs that won the mutual-best test once a rival was dropped
+        "held_in_reach": len(held & reach),
+        "held_lifted": len(lifted & held),
+        "held_dropped": len(dropped & held),
+    }
+
+
+def judge_cost_s(seconds_per_call, n_pairs):
+    """What asking `n_pairs` pairs costs, at the rate measured when the verdicts were asked (a cached run asks none)."""
+    return float(seconds_per_call) * int(n_pairs)
+
+
+_PLAN_NOISE = (
+    (re.compile(r'"?__db_tmp_[\w-]+"?'), "the primary key index"),
+    (
+        re.compile(r"\b[a-z_]*partition_\d+_"),
+        "",
+    ),  # the name of an index made on a partition: keep what it is an index of
+    (re.compile(r"\b[a-z_]*partition_\d+\b"), "the table"),
+)
+
+
+def plan_scan_nodes(plan_lines):
+    """The scan nodes of an `EXPLAIN` plan on one line, without the generated names of a synced table.
+
+    CTE and subquery scans are dropped (they only repeat a query's own structure); the generated name of the key index
+    and the name of a partition of the synced table are replaced by words.
+    """
+    nodes = [
+        line.strip().lstrip("->").strip().split("  (")[0]
+        for line in plan_lines
+        if "Scan" in line and "CTE Scan" not in line and "Subquery Scan" not in line
+    ]
+    out = " | ".join(nodes)
+    for rx, repl in _PLAN_NOISE:
+        out = rx.sub(repl, out)
+    return out

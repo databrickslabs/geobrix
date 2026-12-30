@@ -625,3 +625,10 @@ def test_silver_to_labelled_is_the_logic_part_two_used_before_it_called_the_modu
     got = resolve.silver_to_labelled(silver, scores, cal_share=n_cal / n_audit, neg_per_pos=neg_per_pos)
     assert len(got) > 20 and (got["label"] == "match").sum() > 3
     pd.testing.assert_frame_equal(got.reset_index(drop=True), inline.reset_index(drop=True))
+
+
+def test_the_exact_search_of_one_record_breaks_ties_the_way_the_batch_search_does():
+    sql = " ".join(resolve.exact_query_sql(42, 3000, k=10).split())
+    # the batch search orders by score, distance and the other record's id; one at a time must give the same ten
+    assert "ORDER BY score DESC, d_m, CASE WHEN a_id = 42 THEN b_id ELSE a_id END LIMIT 10" in sql
+    assert "<= 3000" in sql and "FROM poi_serve WHERE poi_id = 42" in sql

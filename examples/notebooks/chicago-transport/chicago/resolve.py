@@ -378,6 +378,22 @@ def score_pairs_sql(view="pairs_in", std="poi_std"):
         SELECT concat(a_id, '|', b_id) AS pair_key, * FROM s"""
 
 
+def exact_query_sql(qid, radius_m, k=10, serve="poi_serve", std="poi_std"):
+    """The exact search for one record: its block scored with the Part 2 score, the best `k`.
+
+    The order is the one of the batch search (score, then distance, then the other record's id), so a tie of scores
+    gives the same ten records one at a time as it does for all records at once.
+    """
+    return f"""
+        WITH q AS (SELECT * FROM {serve} WHERE poi_id = {int(qid)}),
+        pq AS (SELECT CASE WHEN q.provider < c.provider THEN q.poi_id ELSE c.poi_id END AS a_id,
+                      CASE WHEN q.provider < c.provider THEN c.poi_id ELSE q.poi_id END AS b_id
+               FROM q JOIN {serve} c ON c.category_family = q.category_family AND c.provider <> q.provider
+               WHERE st_distancesphere(st_point(q.lon, q.lat, 4326), st_point(c.lon, c.lat, 4326)) <= {radius_m})
+        SELECT * FROM ({score_pairs_sql("pq", std)})
+        ORDER BY score DESC, d_m, CASE WHEN a_id = {int(qid)} THEN b_id ELSE a_id END LIMIT {k}"""
+
+
 def exhaustive_pairs_sql(max_m, std="poi_std"):
     """SQL for every pair of records of two providers in one family at most `max_m` metres apart: `a_id`, `b_id`.
 

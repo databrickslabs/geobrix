@@ -1,0 +1,94 @@
+---
+sidebar_position: 12
+title: Tile Series from Real Weather Frames
+sidebar_label: Tile Series
+---
+
+# Tile Series from Real Weather Frames: Hurricane Ida in ERA5 Pressure
+
+An end-to-end example that turns six days of real weather into a [tile series](../writers/tile-series). The data is ERA5 mean sea level pressure around Hurricane Ida. The result is one tile table, one PMTiles series and a map with a time slider.
+
+The notebook copies a time and area cut of the public ARCO-ERA5 store to a Volume. The default cut has 144 hourly steps over the Gulf of Mexico, on a 0.25 degree grid.
+
+It takes the cut through seven steps:
+
+1. **Stage** the cut as Zarr on a Volume with `ArcoEra5Downloader`.
+2. **Read** each hour as a raster tile with the `zarr_gbx` reader.
+3. **Colour** each hour with `gbx_rst_color_relief` and cut a z0 to z3 pyramid with `gbx_rst_xyzpyramid`.
+4. **Write** all hours to one Unity Catalog tile table with `gbx_tiles_write`, one time step per hour.
+5. **Export** the table as a PMTiles series in one call with `gbx_tiles_to_pmtiles`.
+6. **Map** the series with a time slider and a legend: `pmtiles_series_layer` and `plot_interactive`.
+7. **Keep it current.** Append one more hour, export only that hour and let a three-day window drop the oldest steps.
+
+![The pressure low of Hurricane Ida over the Gulf of Mexico](../../../resources/images/tile-series/era5-ida-landfall.png)
+
+:::tip View on GitHub
+**[examples/notebooks/tile-series](https://github.com/databrickslabs/geobrix/tree/main/examples/notebooks/tile-series)** — download `01_raster_frames_era5.ipynb` and `config_nb.ipynb`, and import both into your Databricks workspace to run.
+:::
+
+:::info Runs on Serverless (`geobrix[zarr,vizx]`, env6 wheel)
+The notebook needs no JAR. It targets **Serverless environment 6** with the env6 wheel and `geobrix[zarr,vizx]`. The committed outputs are from a run on Serverless environment 6. See [Installation](../installation) and [Surfaces & Levels](../api/execution-tiers).
+:::
+
+---
+
+{/* BEGIN GENERATED what-this-shows: edit the notebooks, then run gbx:sage:gen */}
+## What this shows
+
+### Capabilities
+
+- [Vector tiles, PMTiles and tile tables](../api/pmtiles-functions): 1 function, 2 Python helpers.
+- [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](../api/vizx): 2 Python helpers.
+- [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](../api/stac): 1 Python helper.
+- [Raster web tiles and terrain tiles (Terrain-RGB and Terrarium)](../writers/terrain-tiles): 1 function.
+- [Spectral indices and terrain analysis from rasters (NDVI, slope, hillshade, viewshed)](../api/raster-functions): 1 function.
+- [Zarr data cubes: read, write, version and maintain Zarr stores](../readers/zarr): 1 format.
+
+### Functions called
+
+3 functions, by SQL name. The Python API drops the `gbx_` prefix.
+
+`gbx_rst_color_relief`, `gbx_rst_xyzpyramid`, `gbx_tiles_time_token`
+
+Python helpers: `sample.ArcoEra5Downloader`, `tiles.functions.gbx_tiles_to_pmtiles`, `tiles.functions.gbx_tiles_write`, `vizx.plot_interactive`, `vizx.pmtiles_series_layer`.
+
+### Formats
+
+[`zarr_gbx`](../readers/zarr)
+
+### Compute and products
+
+- Compute: Serverless environment 6, with no JAR.
+- Products: Unity Catalog
+
+### How to run
+
+1. Import the notebooks into a Databricks workspace.
+2. Set `catalog_name` and `schema_name` in `config_nb`. The Volume `data` must exist in that schema.
+3. Run all cells of the notebook from top to bottom.
+
+Tested with GeoBrix 0.6.1.
+{/* END GENERATED what-this-shows */}
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `01_raster_frames_era5.ipynb` | The walk-through: stage, read, colour, write, export, map, append. |
+| `config_nb.ipynb` | The install, the Unity Catalog location and the function registration. The notebook runs it with `%run`. |
+| `README.md` | Setup instructions, the `SIZE` settings and what the notebook writes. |
+
+## Data
+
+The notebook uses ERA5 from the Copernicus Climate Change Service, under CC-BY-4.0. The map shows the credit line from the series metadata.
+
+## Sizes
+
+`SIZE` in the notebook sets how many steps it stages. The box is the same for every size.
+
+| `SIZE` | Steps |
+|---|---|
+| `default` | 144 hourly steps, 2021-08-26 to 2021-08-31 |
+| `month` | 744 hourly steps, 2021-08 |
+| `year` | 8,760 hourly steps, 2021 |
+| `globe` | 144 hourly steps over the whole globe |

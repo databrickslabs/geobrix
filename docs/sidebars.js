@@ -87,6 +87,7 @@ const sidebars = {
             'notebooks/orthomosaic',
             'notebooks/zarr-weather-features',
             'notebooks/zarr-size-ladder',
+            'notebooks/tile-series',
             'notebooks/raster-genie',
             'notebooks/h3-pixels-crop-yield',
           ],

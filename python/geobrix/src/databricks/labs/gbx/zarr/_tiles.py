@@ -231,14 +231,15 @@ def _mapping_crs(attrs: dict) -> str | None:
     return None
 
 
-def check_grid_crs(grid_crs):
-    """``grid_crs`` as given, or ``None``; a value GeoBrix cannot resolve is a ``ValueError`` (a bad argument)."""
+def resolve_grid_crs(grid_crs):
+    """``grid_crs`` as a CRS, or ``None`` for ``None``: the one place the argument is resolved. A value GeoBrix
+    cannot resolve is a ``ValueError`` (a bad argument)."""
     if grid_crs is None:
         return None
     from databricks.labs.gbx.core.crs import resolve_crs
 
     try:
-        resolve_crs(grid_crs)
+        return resolve_crs(grid_crs)
     except (
         Exception
     ) as e:  # noqa: BLE001 - whatever the resolver raises is the same refusal
@@ -246,7 +247,51 @@ def check_grid_crs(grid_crs):
             f"grid_crs={grid_crs!r} is not a CRS GeoBrix can read ({type(e).__name__}: {e}). "
             "Fix: pass an authority code such as 'EPSG:5070', or WKT."
         ) from None
+
+
+def check_grid_crs(grid_crs):
+    """``grid_crs`` as given, or ``None``; a value GeoBrix cannot resolve is a ``ValueError`` (a bad argument)."""
+    resolve_grid_crs(grid_crs)
     return grid_crs
+
+
+def _refuse_contradiction(override, given, stored) -> None:
+    """The one check that ``grid_crs`` never contradicts the store (since 0.6.2): given next to the CRS its
+    ``grid_mapping`` names it must be the same CRS (``crs_equal``, axis order aside, as a longitude/latitude grid
+    has either), or it is a ``ValueError``. Both sides are named by their exact identity, so a near-match is never
+    called by its neighbour's code."""
+    from databricks.labs.gbx.core.crs import crs_equal, crs_to_exact_canonical
+
+    if (
+        given is None
+        or stored is None
+        or crs_equal(given, stored, ignore_axis_order=True)
+    ):
+        return
+    raise ValueError(
+        f"grid_crs={override!r} differs from the store. "
+        f"Fix: drop grid_crs; the store's grid_mapping says {crs_to_exact_canonical(stored)}."
+    )
+
+
+def check_grid_crs_against(grid_crs, mapping: dict | None) -> None:
+    """Refuse a ``grid_crs`` that contradicts the CRS of the store's ``grid_mapping`` (since 0.6.2); it is
+    checked for every output, as it is the store's CRS the caller means to fill in. A store with no
+    ``grid_mapping`` (or one that names no CRS GeoBrix can read) has nothing to contradict.
+    """
+    from databricks.labs.gbx.core.crs import resolve_crs
+
+    given = resolve_grid_crs(grid_crs)
+    text = None if given is None or mapping is None else _mapping_crs(mapping)
+    if text is None:
+        return
+    try:
+        stored = resolve_crs(text)
+    except (
+        Exception
+    ):  # noqa: BLE001 - an unreadable mapping is reported where a CRS is needed
+        return
+    _refuse_contradiction(grid_crs, given, stored)
 
 
 def _grid_crs(meta, mapping: dict | None, geographic: bool, override=None) -> str:
@@ -254,27 +299,11 @@ def _grid_crs(meta, mapping: dict | None, geographic: bool, override=None) -> st
     matches it at 100%, else its WKT): its ``grid_mapping``, else ``override`` (``grid_crs``, since 0.6.2), else
     EPSG:4326 for a regular latitude/longitude grid.
 
-    ``override`` fills a gap and never contradicts the store: next to a ``grid_mapping`` it must be the same CRS
-    (``crs_equal``, axis order aside, as a longitude/latitude grid has either) or it is refused. Both sides take the
-    same exact identity, so a near-match is never named by its neighbour's code.
+    ``override`` fills a gap and never contradicts the store (``_refuse_contradiction``).
     """
-    from databricks.labs.gbx.core.crs import (
-        crs_equal,
-        crs_to_exact_canonical,
-        resolve_crs,
-    )
+    from databricks.labs.gbx.core.crs import crs_to_exact_canonical, resolve_crs
 
-    given = None
-    if override is not None:
-        try:
-            given = resolve_crs(override)
-        except (
-            Exception
-        ) as e:  # noqa: BLE001 - whatever the resolver raises is the same refusal
-            raise ValueError(
-                f"grid_crs={override!r} is not a CRS GeoBrix can read ({type(e).__name__}: {e}). "
-                "Fix: pass an authority code such as 'EPSG:5070', or WKT."
-            ) from None
+    given = resolve_grid_crs(override)
     if mapping is not None:
         text = _mapping_crs(mapping)
         if text is None:
@@ -306,15 +335,7 @@ def _grid_crs(meta, mapping: dict | None, geographic: bool, override=None) -> st
             f"the CRS of array {meta.name!r} cannot be resolved ({type(e).__name__}: {e})",
             fix='correct its grid_mapping, or use output="blocks"',
         ) from None
-    if (
-        stored is not None
-        and given is not None
-        and not crs_equal(given, stored, ignore_axis_order=True)
-    ):
-        raise ValueError(
-            f"grid_crs={override!r} differs from the store. "
-            f"Fix: drop grid_crs; the store's grid_mapping says {named}."
-        )
+    _refuse_contradiction(override, given, stored)
     return named
 
 

@@ -53,10 +53,13 @@ from databricks.labs.gbx.zarr._read import (
     _BATCH_SHARE,
     _READ_THREADS,
     _TABLE_ARROW,
+    ValidTime,
     _arrow_column,
     _budget_bytes,
+    _check_valid_name,
     _choose_variables,
     _coordinate_of,
+    _cube_selection,
     _grid_mapping_attrs,
     _label_spans,
     _open_source,
@@ -70,6 +73,7 @@ from databricks.labs.gbx.zarr._read import (
     _TaskConfig,
     _typed_coordinates,
     _UnitReader,
+    _valid_us,
     check_access,
     check_version_args,
     classify_source,
@@ -298,6 +302,10 @@ class _SampleConfig:
     )
     # (first, last + 1) columns of ``steps`` each time slab of a chunk reads; () is one slab, all
     slabs: tuple[tuple[int, int], ...] = ()
+    # the valid_time column: its place among dim_columns, and the positions among ``other`` of the init and
+    # lead dimensions that make it (``None``: no column)
+    valid_at: int | None = None
+    valid_pos: tuple[int, int] | None = None
 
     @property
     def n_slabs(self) -> int:
@@ -325,7 +333,15 @@ class _SampleConfig:
 
 
 def _plan_sample(
-    src: _Source, names, sel, crs, flag, grid_crs=None, level=None
+    src: _Source,
+    names,
+    sel,
+    crs,
+    flag,
+    grid_crs=None,
+    level=None,
+    isel=None,
+    valid: ValidTime | None = None,
 ) -> _SampleConfig:
     arrays = src.arrays
     ref = arrays[names[0]]
@@ -350,7 +366,7 @@ def _plan_sample(
             "choose. Fix: select only the other dimensions (time, level) with sel."
         )
 
-    dim_coords, stored, coords, axes = _resolve_axes(src, names, sel, None, True, flag)
+    dim_coords, stored, coords, axes = _resolve_axes(src, names, sel, isel, True, flag)
     labels = {}
     for pos, dim in ((ypos, ydim), (xpos, xdim)):
         path = dim_coords[names[0]][pos]
@@ -379,6 +395,16 @@ def _plan_sample(
     typed = _typed_coordinates(stored, arrays, True, flag)
     columns = _table_columns(names, arrays, dim_coords, typed, True, flag, level)
     other = tuple(p for p in range(len(ref.dims)) if p not in (ypos, xpos))
+    valid_pos = None
+    if valid is not None:
+        if any(ref.dims.index(d) not in other for d in (valid.init, valid.lead)):
+            raise ValueError(
+                f"valid_time needs init and lead to be dimensions the points leave in, but {valid.init!r} or "
+                f"{valid.lead!r} is a latitude/longitude dimension. Fix: drop valid_time."
+            )
+        valid_pos = tuple(
+            other.index(ref.dims.index(d)) for d in (valid.init, valid.lead)
+        )
     ndim = len(ref.dims)
     positions = [
         np.concatenate([np.arange(a, b) for a, b in axes[names[0]][p].ranges] or [[]])
@@ -389,8 +415,25 @@ def _plan_sample(
         if other
         else np.zeros((0, 1), dtype=np.int64)
     ).astype(np.int64)
+    if valid is not None and valid.lo is not None:
+        # a valid time picked by sel is a property of the step, not the point: drop the other steps here
+        us, gone = _valid_us(
+            *(coords[dim_coords[names[0]][other[k]]][steps[k]] for k in valid_pos)
+        )
+        steps = steps[:, ~gone & (us >= valid.lo) & (us <= valid.hi)]
     spans = _label_spans(typed, names, dim_coords, axes)
     dim_paths = tuple(dim_coords[names[0]][p] for p in other)
+    dim_columns = tuple(columns[p] for p in other)
+    valid_at = None
+    if valid is not None and valid.column:
+        # the table read's name check, and its place: right after the later of init and lead
+        _check_valid_name(columns)
+        valid_at = max(valid_pos) + 1
+        dim_columns = (
+            *dim_columns[:valid_at],
+            ("valid_time", "timestamp"),
+            *dim_columns[valid_at:],
+        )
 
     read_arrays = {v: arrays[v] for v in names}
     budget = _budget_bytes()
@@ -422,13 +465,15 @@ def _plan_sample(
         xpos=xpos,
         other=other,
         steps=steps,
-        dim_columns=tuple(columns[p] for p in other),
+        dim_columns=dim_columns,
         dim_paths=dim_paths,
         spans={p: spans[p] for p in dim_paths if p in spans},
         var_columns=tuple(columns[ndim:]),
         batch_cells=max(1, read.batch_bytes // _CELL_BYTES),
         crs=crs,
         box_bytes=max(1, budget // _BOX_SHARE),
+        valid_at=valid_at,
+        valid_pos=valid_pos if valid_at is not None else None,
     )
 
 
@@ -563,13 +608,26 @@ def _positions(cfg: _SampleConfig, n_points: int, k: int) -> np.ndarray:
 
 def _dimension_columns(cfg: _SampleConfig, n_points: int) -> list[pa.Array]:
     out = []
-    for k, ((_, kind), path) in enumerate(zip(cfg.dim_columns, cfg.dim_paths)):
+    k = 0  # the other dimension this column is
+    for j, (_, kind) in enumerate(cfg.dim_columns):
+        if j == cfg.valid_at:  # init + lead, the valid time of the step
+            ki, kl = cfg.valid_pos
+            us, gone = _valid_us(
+                *(
+                    cfg.spans[cfg.dim_paths[q]].at(_positions(cfg, n_points, q))
+                    for q in (ki, kl)
+                )
+            )
+            out.append(pa.array(us, type=_TABLE_ARROW["timestamp"], mask=gone))
+            continue
+        path = cfg.dim_paths[k]
         pos, span = _positions(cfg, n_points, k), cfg.spans.get(path)
         out.append(
             _arrow_column(pos, kind)
             if span is None
             else _arrow_column(span.at(pos), kind, span.missing(pos))
         )
+        k += 1
     return out
 
 
@@ -837,6 +895,7 @@ def gbx_zarr_sample(
     level=None,
     resolution=None,
     grid_crs=None,
+    valid_time=False,
 ):
     """Sample a Zarr store at the points of a DataFrame.
 
@@ -860,7 +919,12 @@ def gbx_zarr_sample(
 
     ``level``, ``resolution`` and ``grid_crs`` (since 0.6.2) are as in ``gbx_zarr_read``: a store
     with GeoZarr multiscales is sampled at its finest level unless one is named, and ``grid_crs``
-    gives the CRS of a grid whose store has no ``grid_mapping``.
+    gives the CRS of a grid whose store has no ``grid_mapping`` (a store whose ``grid_mapping`` names
+    another CRS raises ``ValueError``).
+
+    ``valid_time`` (since 0.6.2) adds a ``valid_time`` column (``TIMESTAMP``: init + lead) of a forecast
+    cube, beside its init and lead columns, and ``sel={"valid_time": ...}`` keeps the steps whose valid
+    time is the nearest to a time, or in an inclusive slice of times: both as in ``gbx_zarr_read``.
 
     ``method`` is ``"nearest"``; ``"bilinear"`` is planned and raises ``ZarrUnsupported``.
     ``access`` is ``"auto"``, ``"fuse"`` or ``"direct"``, as in ``gbx_zarr_read`` (direct
@@ -914,8 +978,27 @@ def gbx_zarr_sample(
     src = _open_source(spark, source, kind, version_as_of, timestamp_as_of)
     chosen = resolve_level(src, level, resolution)
     names = _choose_variables(variables, src, level=chosen)
+    sel, isel, valid = _cube_selection(
+        src,
+        names,
+        sel,
+        None,
+        "table",
+        True,
+        use_zarr_fill_value_as_mask,
+        grid_crs=grid_crs,
+        valid_time=valid_time,
+    )
     cfg = _plan_sample(
-        src, names, sel, crs, use_zarr_fill_value_as_mask, grid_crs, chosen
+        src,
+        names,
+        sel,
+        crs,
+        use_zarr_fill_value_as_mask,
+        grid_crs,
+        chosen,
+        isel=isel,
+        valid=valid,
     )
     cfg = dataclasses.replace(
         cfg,

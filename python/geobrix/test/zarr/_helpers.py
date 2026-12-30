@@ -30,11 +30,16 @@ def plan(
     access=None,
     level=None,
     resolution=None,
+    bbox=None,
+    bbox_crs="EPSG:4326",
+    valid_time=False,
+    grid_crs=None,
 ):
     """``(src, names, units, cfg)`` of a read of ``source``: a path (a plain store) or a
     ``registered_source``. ``access`` is the ``AccessConfig`` its tasks read with. ``level``
     and ``resolution`` pick a level of a multiscale store, as ``gbx_zarr_read`` does (the
-    finest by default)."""
+    finest by default). ``bbox``, ``bbox_crs``, ``valid_time`` and ``grid_crs`` are
+    ``gbx_zarr_read``'s, resolved by the same ``_cube_selection``."""
     from databricks.labs.gbx.zarr import _read
 
     src = (
@@ -44,8 +49,21 @@ def plan(
     )
     chosen = _read.resolve_level(src, level, resolution)
     names = _read._choose_variables(variables, src, level=chosen)
+    sel, isel, valid = _read._cube_selection(
+        src,
+        names,
+        sel,
+        isel,
+        output,
+        decode,
+        flag,
+        bbox=bbox,
+        bbox_crs=bbox_crs,
+        grid_crs=grid_crs,
+        valid_time=valid_time,
+    )
     units, cfg = _read._plan(
-        None, src, names, sel, isel, output, decode, flag, level=chosen
+        None, src, names, sel, isel, output, decode, flag, level=chosen, valid=valid
     )
     return src, names, units, dataclasses.replace(cfg, access=access)
 
@@ -341,6 +359,7 @@ def sample_table(
     access=None,
     batch_cells=None,
     box_bytes=None,
+    valid_time=False,
 ):
     """``(cfg, pa.Table)`` of ``gbx_zarr_sample`` at the geometries ``points``, without Spark.
 
@@ -356,7 +375,10 @@ def sample_table(
         else source
     )
     names = _read._choose_variables(variables, src)
-    cfg = _sample._plan_sample(src, names, sel, crs, flag)
+    sel, isel, valid = _read._cube_selection(
+        src, names, sel, None, "table", True, flag, valid_time=valid_time
+    )
+    cfg = _sample._plan_sample(src, names, sel, crs, flag, isel=isel, valid=valid)
     cfg.read = dataclasses.replace(cfg.read, access=access)
     if batch_cells is not None:  # small batches: one unit read over many of them
         cfg = dataclasses.replace(cfg, batch_cells=batch_cells)
@@ -567,8 +589,11 @@ class Tripwire:
         return (open, (self.marker, "w"))
 
 
-def multiscale_store(path, with_multiscales=True):
-    """A two-level GeoZarr pyramid: 0/ (16 x 32 cells of 1 degree) and 1/ (8 x 16 of 2 degrees), 3 hours each."""
+def multiscale_store(path, with_multiscales=True, coarse_first=False):
+    """A two-level GeoZarr pyramid: 0/ (16 x 32 cells of 1 degree) and 1/ (8 x 16 of 2 degrees), 3 hours each.
+
+    ``coarse_first`` lists the layout coarse level first (a GeoZarr pyramid another tool wrote may).
+    """
     import zarr
 
     from databricks.labs.gbx.zarr import _geozarr
@@ -633,7 +658,7 @@ def multiscale_store(path, with_multiscales=True):
         g.attrs.update(
             {
                 "zarr_conventions": [_geozarr.convention("multiscales")],
-                "multiscales": {"layout": layout},
+                "multiscales": {"layout": layout[::-1] if coarse_first else layout},
             }
         )
     zarr.consolidate_metadata(str(path), zarr_format=3)
@@ -679,4 +704,36 @@ def projected_store(path, mapping=None):
         attributes=attrs,
     )
     v[:] = np.arange(16, dtype="f4").reshape(4, 4)
+    return path
+
+
+def forecast_store(path):
+    """t2m over (init_time, lead_time, latitude, longitude): runs 2024-09-24T00Z and 25T00Z, leads 0-24 h every 6 h."""
+    import zarr
+
+    g = zarr.open_group(str(path), mode="w", zarr_format=3)
+    i = g.create_array("init_time", shape=(2,), chunks=(2,), dtype="i8", dimension_names=("init_time",),
+                       attributes={"units": "hours since 2024-09-24T00:00:00", "standard_name": "forecast_reference_time"})  # fmt: skip
+    i[:] = [0, 24]
+    ld = g.create_array("lead_time", shape=(5,), chunks=(5,), dtype="i8", dimension_names=("lead_time",),
+                        attributes={"units": "hours", "standard_name": "forecast_period"})  # fmt: skip
+    ld[:] = [0, 6, 12, 18, 24]
+    for name, vals, units in (
+        ("latitude", [1.0, 0.0], "degrees_north"),
+        ("longitude", [0.0, 1.0], "degrees_east"),
+    ):
+        a = g.create_array(
+            name,
+            shape=(2,),
+            chunks=(2,),
+            dtype="f8",
+            dimension_names=(name,),
+            attributes={"units": units},
+        )
+        a[:] = vals
+    v = g.create_array("t2m", shape=(2, 5, 2, 2), chunks=(1, 5, 2, 2), dtype="f4",
+                       dimension_names=("init_time", "lead_time", "latitude", "longitude"))  # fmt: skip
+    v[:] = np.arange(10, dtype="f4").reshape(2, 5)[:, :, None, None] * np.ones(
+        (1, 1, 2, 2), "f4"
+    )
     return path

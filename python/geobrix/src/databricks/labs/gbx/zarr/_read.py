@@ -57,6 +57,7 @@ from databricks.labs.gbx.zarr._meta import (
     cf_decode,
     cf_unpack,
     decode_coord,
+    dimension_roles,
     is_duration_coord,
     is_text_coord,
     is_text_document,
@@ -76,7 +77,13 @@ from databricks.labs.gbx.zarr._plan import (
     rows_for_boxes,
     unit_key,
 )
-from databricks.labs.gbx.zarr._select import AxisSel, resolve, touched_chunks
+from databricks.labs.gbx.zarr._select import (
+    AxisSel,
+    _axis_of,
+    _parse_iso,
+    resolve,
+    touched_chunks,
+)
 from databricks.labs.gbx.zarr._spans import span
 from databricks.labs.gbx.zarr.errors import (
     ZarrAccessUnavailable,
@@ -522,10 +529,13 @@ def _auxiliary(arrays: dict[str, ArrayMeta]) -> set[str]:
 class Multiscales:
     """The levels of a GeoZarr multiscale store (since 0.6.2)."""
 
-    levels: tuple[
-        str, ...
-    ]  # the layout's assets, finest first as the layout lists them
+    levels: tuple[str, ...]  # the layout's assets, in the order the layout lists them
     cells: dict[str, float]  # each level's cell size, in the CRS units
+
+    @property
+    def finest(self) -> str:
+        """The level with the smallest cell, whatever order the layout lists them in (the first of equals)."""
+        return min(self.levels, key=lambda n: self.cells[n])
 
 
 def _root_attrs(src: _Source) -> dict:
@@ -611,11 +621,11 @@ def resolve_level(src: _Source, level, resolution) -> str | None:
             _LOG.info(
                 "resolution %s is finer than the finest level (%s); reading the finest",
                 resolution,
-                ms.cells[ms.levels[0]],
+                ms.cells[ms.finest],
             )
-            return ms.levels[0]
+            return ms.finest
         return max(ok, key=ms.cells.get)
-    return ms.levels[0]
+    return ms.finest
 
 
 def _choose_variables(variables, src: _Source, level: str | None = None) -> list[str]:
@@ -857,6 +867,360 @@ def _mismatch(variables, arrays) -> ZarrGridMismatch:
     )
 
 
+# --- bbox and valid time (since 0.6.2) -------------------------------------------------
+
+VALID_TIME = "valid_time"
+_US_MIN, _US_MAX = (
+    np.iinfo(np.int64).min,
+    np.iinfo(np.int64).max,
+)  # open ends; NaT is _US_MIN
+_BBOX_DENSIFY = 21  # points per edge when a bbox is moved to the grid's CRS
+
+
+@dataclass(frozen=True)
+class ValidTime:
+    """The valid time (init + lead) of a forecast cube in a table read: the dimensions that make it, the
+    inclusive ``[lo, hi]`` microseconds a row's valid time must fall in (``None``: every row stays), and whether
+    the table gets a ``valid_time`` column."""
+
+    init: str
+    lead: str
+    lo: int | None
+    hi: int | None
+    column: bool
+
+
+def _valid_us(init, lead) -> tuple[np.ndarray, np.ndarray]:
+    """``(valid time in microseconds, missing)`` of ``init + lead`` (``datetime64`` and ``timedelta64`` values):
+    a missing time or lead (``NaT``) makes a missing valid time."""
+    i = np.asarray(init).astype("datetime64[us]")
+    d = np.asarray(lead).astype("timedelta64[us]")
+    return i.astype(np.int64) + d.astype(np.int64), np.isnat(i) | np.isnat(d)
+
+
+def _bound_us(value, role: str) -> int:
+    """A valid time ``value`` (an ISO string, ``numpy.datetime64`` or ``datetime``) in microseconds. A string
+    names a period (``"2024-09-25T06"`` an hour): ``role`` ``"stop"`` is the last microsecond of it, else its
+    start."""
+    import datetime as _dt
+
+    try:
+        if isinstance(value, str):
+            start, end = _parse_iso(value)
+            exact = end if role == "stop" else start
+            us = int(exact.astype("datetime64[us]").astype(np.int64))
+            return us - 1 if role == "stop" else us
+        if isinstance(value, np.datetime64) and not np.isnat(value):
+            return int(value.astype("datetime64[us]").astype(np.int64))
+        if isinstance(value, _dt.datetime):
+            if value.tzinfo is not None:
+                value = value.astimezone(_dt.timezone.utc).replace(tzinfo=None)
+            return int(np.datetime64(value, "us").astype(np.int64))
+        if isinstance(value, _dt.date):
+            return int(np.datetime64(value, "us").astype(np.int64))
+    except (TypeError, ValueError, OverflowError):
+        pass
+    raise ValueError(
+        f"cannot use {value!r} as a valid time. "
+        "Fix: pass an ISO string such as '2024-09-25T00:00Z', or a datetime or numpy datetime64."
+    )
+
+
+def _valid_pairs(init_us, lead_us, value) -> tuple[list[int], list[int], int, int]:
+    """``(init positions, lead positions, lo, hi)`` of the (init, lead) pairs whose valid time (``init + lead``)
+    matches ``value``; ``lo`` and ``hi`` are the inclusive microseconds of the match.
+
+    ``value`` is a scalar (the nearest valid time, so every pair that makes that time) or a ``slice`` of
+    inclusive bounds as ``sel`` reads them (an hour string covers its hour; an open end is open). The positions
+    are those of every init and every lead that holds a matching pair; the pairs themselves are not a box, so a
+    read filters its rows to ``[lo, hi]``. ``init_us`` and ``lead_us`` are microsecond arrays, ``NaT`` the
+    smallest integer.
+    """
+    init_us = np.asarray(init_us, dtype=np.int64)
+    lead_us = np.asarray(lead_us, dtype=np.int64)
+    gone = (init_us == _US_MIN)[:, None] | (lead_us == _US_MIN)[None, :]
+    sums = init_us[:, None] + lead_us[None, :]
+    if isinstance(value, slice):
+        if value.step is not None:
+            raise ValueError(
+                "sel slice for valid_time has a step; label slices take only start and stop. "
+                "Fix: drop the step."
+            )
+        lo = _US_MIN if value.start is None else _bound_us(value.start, "start")
+        hi = _US_MAX if value.stop is None else _bound_us(value.stop, "stop")
+    elif gone.all():
+        lo = hi = 0
+    else:
+        target = _bound_us(value, "start")
+        distance = np.where(gone, _US_MAX, np.abs(sums - target))
+        lo = hi = int(sums.flat[int(np.argmin(distance))])
+    hit = ~gone & (sums >= lo) & (sums <= hi)
+    if not hit.any():
+        have = sums[~gone]
+        span = (
+            f"{np.datetime64(int(have.min()), 'us')}..{np.datetime64(int(have.max()), 'us')}"
+            if have.size
+            else "(no pair has a valid time)"
+        )
+        raise ValueError(
+            f"no (init, lead) pair has a valid time in {value!r}. "
+            f"Fix: pick a valid time inside {span}."
+        )
+    return (
+        np.flatnonzero(hit.any(axis=1)).tolist(),
+        np.flatnonzero(hit.any(axis=0)).tolist(),
+        lo,
+        hi,
+    )
+
+
+def _init_lead(src: _Source, name: str) -> tuple[str, str, dict]:
+    """``(init dim, lead dim, coordinate path per dim)`` of array ``name``, from the roles of its dimensions
+    (CF ``forecast_reference_time`` and ``forecast_period``)."""
+    meta = src.arrays[name]
+    paths = {d: _coordinate_of(d, name, src) for d in meta.dims}
+    roles = dimension_roles(meta.dims, {d: src.arrays.get(p) for d, p in paths.items()})
+    inits = [d for d, r in roles.items() if r == "init"]
+    leads = [d for d, r in roles.items() if r == "lead"]
+    if len(inits) != 1 or len(leads) != 1:
+        raise ValueError(
+            "valid_time needs an init and a lead dimension (forecast_reference_time and forecast_period). "
+            "Fix: drop valid_time, or pass roles= in gbx_zarr_pyramid; for a read, give the coordinates "
+            "those standard names."
+        )
+    return inits[0], leads[0], paths
+
+
+def _decoded(src: _Source, path: str, flag) -> np.ndarray:
+    """The decoded values of coordinate array ``path``, read whole from the source (the pinned snapshot for a
+    table)."""
+    return _coord_values(
+        _read_coordinates(src, [path])[path], src.arrays[path], True, flag
+    )
+
+
+def _check_bbox(bbox) -> tuple[float, float, float, float]:
+    try:
+        values = [float(v) for v in bbox]
+    except (TypeError, ValueError):
+        values = []
+    if len(values) != 4 or not all(math.isfinite(v) for v in values):
+        raise ValueError(
+            "bbox is four numbers (west, south, east, north). Fix: pass bbox=(w, s, e, n)."
+        )
+    w, s, e, n = values
+    if w == e:
+        raise ValueError(
+            "bbox has west equal to east, which has no width. "
+            "Fix: pass west < east (west > east is a box across the antimeridian)."
+        )
+    if s > n:
+        raise ValueError(
+            "bbox has south above north. Fix: pass bbox=(w, s, e, n) with s <= n."
+        )
+    return w, s, e, n
+
+
+def _bbox_sel(src: _Source, name: str, bbox, bbox_crs, grid_crs) -> dict:
+    """The label slices (``sel``) on the two spatial dimensions of array ``name`` that cut ``bbox`` (west,
+    south, east, north in ``bbox_crs``) from its grid (since 0.6.2).
+
+    The box is moved to the grid's CRS (the store's ``grid_mapping``, ``grid_crs`` where it has none, else
+    EPSG:4326 for a latitude/longitude grid) with its edges densified, so a projected grid gets the true
+    envelope and not just the four corners. A slice follows each axis's own direction (latitude usually
+    descends). On a grid whose longitude wraps the box may have west > east (across the antimeridian) and any
+    longitude spelling (-180..180 or 0..360) selects the same cells; ``_select`` does the wrapping.
+    """
+    from databricks.labs.gbx.core.crs import crs_equal, get_transformer, resolve_crs
+    from databricks.labs.gbx.zarr._tiles import _grid_crs, _is_geographic, _spatial_dims
+
+    w, s, e, n = _check_bbox(bbox)
+    try:
+        resolve_crs(bbox_crs)
+    except (
+        Exception
+    ) as err:  # noqa: BLE001 - whatever the resolver raises is the same refusal
+        raise ValueError(
+            f"bbox_crs={bbox_crs!r} is not a CRS GeoBrix can read ({type(err).__name__}: {err}). "
+            "Fix: use an EPSG code such as 'EPSG:4326'."
+        ) from None
+    meta = src.arrays[name]
+    paths = [_coordinate_of(d, name, src) for d in meta.dims]
+    attrs = {
+        d: src.arrays[c].attrs for d, c in zip(meta.dims, paths) if c in src.arrays
+    }
+    try:
+        ypos, xpos = _spatial_dims(meta, attrs)
+    except ZarrUnsupported as err:
+        raise ZarrUnsupported(
+            err.message,
+            fix="select the area with sel, or name the dimensions latitude/longitude or y/x",
+        ) from None
+    ydim, xdim = meta.dims[ypos], meta.dims[xpos]
+    for dim, path in ((ydim, paths[ypos]), (xdim, paths[xpos])):
+        if path not in src.arrays:
+            raise ZarrUnsupported(
+                f"dimension {dim!r} of array {name!r} has no coordinate array that GeoBrix can read, "
+                "so a bbox has no cells to cut",
+                fix="select the area by position with isel",
+            )
+    grid = _grid_crs(
+        meta,
+        _grid_mapping_attrs(src, meta),
+        _is_geographic(ydim, attrs.get(ydim)) and _is_geographic(xdim, attrs.get(xdim)),
+        override=grid_crs,
+    )
+    axes = {}
+    for dim, path in ((ydim, paths[ypos]), (xdim, paths[xpos])):
+        axes[dim] = _axis_of(dim, _decoded(src, path, None), attrs.get(dim))
+        if axes[dim].kind not in "fi" or axes[dim].direction == 0:
+            raise ZarrUnsupported(
+                f"the {dim!r} coordinate of array {name!r} is not a monotonic number, so a bbox cannot cut it",
+                fix="select the area with sel or isel",
+            )
+    if not crs_equal(bbox_crs, grid, ignore_axis_order=True):
+        if w > e:
+            raise ValueError(
+                "bbox crosses the antimeridian (west > east) and is not in the grid's CRS, "
+                "so its edges cannot be moved. "
+                "Fix: pass the bbox in the grid's CRS (bbox_crs=...), or read the two sides with two bboxes."
+            )
+        try:
+            w, s, e, n = get_transformer(bbox_crs, grid).transform_bounds(
+                w, s, e, n, densify_pts=_BBOX_DENSIFY
+            )
+        except Exception as err:  # noqa: BLE001 - pyproj raises its own error type
+            raise ValueError(
+                f"bbox cannot be moved from {bbox_crs!r} to the grid's CRS ({type(err).__name__}: {err}). "
+                "Fix: pass a bbox inside the area the grid's CRS covers."
+            ) from None
+        if not all(math.isfinite(v) for v in (w, s, e, n)):
+            raise ValueError(
+                "bbox lies outside the area the grid's CRS covers, so it has no extent there. "
+                "Fix: pass a bbox inside the area the grid's CRS covers."
+            )
+    x = axes[xdim]
+    if w > e and x.period is None:
+        raise ValueError(
+            "bbox has west east of east (a box across the antimeridian), and the longitude of this grid "
+            "does not wrap. Fix: pass west < east, or read the two sides with two bboxes."
+        )
+    return {
+        ydim: slice(s, n) if axes[ydim].direction > 0 else slice(n, s),
+        xdim: slice(w, e) if (x.direction > 0 or x.period is not None) else slice(e, w),
+    }
+
+
+def _cube_selection(
+    src: _Source,
+    names,
+    sel,
+    isel,
+    output: str,
+    decode: bool,
+    flag,
+    *,
+    bbox=None,
+    bbox_crs="EPSG:4326",
+    grid_crs=None,
+    valid_time=False,
+) -> tuple[dict, dict, ValidTime | None]:
+    """``(sel, isel, valid)`` of a read of ``names``: the ``sel`` and ``isel`` the caller gave, with ``bbox`` cut
+    into label slices and ``sel["valid_time"]`` into the init and lead positions that make it, and the
+    ``ValidTime`` a table read filters and labels rows by (``None`` for neither). The checks that belong to
+    every read live here: ``grid_crs`` never contradicts the store's ``grid_mapping`` (all outputs, since 0.6.2).
+
+    ``sel["valid_time"]`` is the valid time of a forecast cube (init + lead) unless the array has a dimension
+    of that name. It picks pairs, which are not a box, so it applies to ``output="table"`` only; so does the
+    ``valid_time`` column.
+    """
+    from databricks.labs.gbx.zarr._tiles import check_grid_crs_against
+
+    sel, isel = dict(sel or {}), dict(isel or {})
+    for n in names:
+        check_grid_crs_against(grid_crs, _grid_mapping_attrs(src, src.arrays[n]))
+    if bbox is not None:
+        area = _bbox_sel(src, names[0], bbox, bbox_crs, grid_crs)
+        for dim in area:
+            for which, chosen in (("sel", sel), ("isel", isel)):
+                if dim in chosen:
+                    raise ValueError(
+                        f"bbox and {which} both select {dim}. Fix: select the area with bbox only."
+                    )
+        sel.update(area)
+    if not isinstance(valid_time, bool):
+        raise ValueError(
+            f"valid_time must be True or False, got {valid_time!r}. "
+            "Fix: pass valid_time=True for a valid_time column."
+        )
+    dims = src.arrays[names[0]].dims
+    picks = VALID_TIME in sel and VALID_TIME not in dims
+    if not valid_time and not picks:
+        return sel, isel, None
+    if valid_time and VALID_TIME in dims:
+        raise ValueError(
+            f"the store has a dimension named {VALID_TIME!r} already. "
+            "Fix: drop valid_time=True; that dimension is the valid time."
+        )
+    if picks and output != "table":
+        raise ValueError(
+            "sel on valid_time picks (init, lead) pairs, which are not a box of blocks or tiles. "
+            "Fix: select init and lead, or use output='table'."
+        )
+    if valid_time and output != "table":
+        raise ValueError(
+            f"valid_time adds a column to output='table', and this read is output={output!r}. "
+            "Fix: drop valid_time, or use output='table'."
+        )
+    if not decode:
+        raise ValueError(
+            "valid_time needs decoded times, and this read has decode=False. "
+            "Fix: drop decode=False."
+        )
+    init, lead, paths = _init_lead(src, names[0])
+    lo = hi = None
+    if picks:
+        for dim in (init, lead):
+            if dim in sel or dim in isel:
+                raise ValueError(
+                    f"sel on valid_time and a selection of {dim} both pick {dim}. "
+                    "Fix: select the valid time only, or select init and lead and drop valid_time."
+                )
+        times = {}
+        for dim, kind in ((init, "M"), (lead, "m")):
+            values = _decoded(src, paths[dim], flag)
+            if values.dtype.kind != kind:
+                raise ValueError(
+                    f"the {dim!r} coordinate does not decode to "
+                    f"{'times' if kind == 'M' else 'durations'}, so valid_time cannot add them. "
+                    "Fix: give it CF time units (init) or forecast_period units (lead)."
+                )
+            times[dim] = values
+        ii, ll, lo, hi = _valid_pairs(
+            times[init].astype("datetime64[us]").astype(np.int64),
+            times[lead].astype("timedelta64[us]").astype(np.int64),
+            sel.pop(VALID_TIME),
+        )
+        isel[init], isel[lead] = ii, ll
+    return sel, isel, ValidTime(init, lead, lo, hi, valid_time)
+
+
+def _check_valid_name(columns) -> None:
+    """Refuse a ``valid_time`` column beside a column of that name."""
+    if any(n == VALID_TIME for n, _ in columns):
+        raise ValueError(
+            f"the table already has a column named {VALID_TIME!r}, so the valid time cannot be added. "
+            "Fix: drop valid_time, or leave that variable out of variables."
+        )
+
+
+def _with_valid_column(columns, dims, valid: ValidTime):
+    """``columns`` with the ``valid_time`` column right after the later of the init and lead dimension columns."""
+    _check_valid_name(columns)
+    at = max(dims.index(valid.init), dims.index(valid.lead)) + 1
+    return (*columns[:at], (VALID_TIME, "timestamp"), *columns[at:])
+
+
 # --- the plan ------------------------------------------------------------------------
 
 
@@ -909,6 +1273,7 @@ class _TaskConfig:
     access: AccessConfig | None = (
         None  # how the files are reached; holds the credentials
     )
+    valid: "ValidTime | None" = None  # table: the valid time of a forecast cube
 
 
 # table column kinds by (numpy kind, itemsize): the Spark type each one is, and Arrow's
@@ -1143,13 +1508,15 @@ def _plan(
     *,
     units=True,
     level=None,
+    valid=None,
 ):
     """``(units, config)`` for reading ``variables``, or ``([], config)`` for nothing.
 
     ``units=False`` returns the config alone (``[]`` for the units): a task that is handed
     its unit still needs the config, and has no use for the units it was not handed. ``level`` is
     the level of a multiscale store being read (``resolve_level``): a table names its variables
-    without it.
+    without it. ``valid`` (a ``ValidTime`` from ``_cube_selection``) makes a table read keep the
+    rows whose init + lead is in its range, and add the ``valid_time`` column it asks for.
     """
     arrays = src.arrays
     with span("axes"):
@@ -1176,6 +1543,8 @@ def _plan(
         columns = _table_columns(
             variables, arrays, dim_coords, typed, decode, flag, level
         )
+        if valid is not None and valid.column:
+            columns = _with_valid_column(columns, ref.dims, valid)
 
     budget = _budget_bytes()
     with span("slots"):
@@ -1214,6 +1583,7 @@ def _plan(
         flag=flag,
         batch_bytes=max(1, budget // _BATCH_SHARE),
         columns=columns,
+        valid=valid if output == "table" else None,
     )
     return planned, cfg
 
@@ -1472,6 +1842,16 @@ def _table_batches(cfg, unit, reader) -> Iterator[pa.RecordBatch]:
     row_bytes = max(1, sum(_ARROW_WIDTH[kind] for _, kind in cfg.columns))
     step = max(1, min(_TABLE_BATCH_ROWS, cfg.batch_bytes // row_bytes))
     boxes = _unit_boxes(cfg, unit)
+    # the valid time (init + lead) is made apart from the cells' own columns, which are the dimensions, then
+    # the variables; it is a column when asked for and a row filter when sel picked a valid time
+    vt = cfg.valid
+    at_valid = (
+        [n for n, _ in cfg.columns].index(VALID_TIME)
+        if vt is not None and vt.column
+        else None
+    )
+    own = [c for i, c in enumerate(cfg.columns) if i != at_valid]
+    pi, pl = (ref.dims.index(vt.init), ref.dims.index(vt.lead)) if vt else (0, 0)
     with ThreadPoolExecutor(
         max_workers=max(1, min(_READ_THREADS, len(cfg.variables)))
     ) as pool:
@@ -1489,7 +1869,7 @@ def _table_batches(cfg, unit, reader) -> Iterator[pa.RecordBatch]:
                 at = np.unravel_index(np.arange(lo, hi), shape) if ndim else ()
                 cols = []
                 for d in range(ndim):
-                    kind = cfg.columns[d][1]
+                    kind = own[d][1]
                     pos = box[d][0] + at[d]
                     if spans[d] is None:
                         cols.append(_arrow_column(pos, kind))
@@ -1497,11 +1877,28 @@ def _table_batches(cfg, unit, reader) -> Iterator[pa.RecordBatch]:
                         cols.append(
                             _arrow_column(spans[d].at(pos), kind, spans[d].missing(pos))
                         )
-                for (name, kind), v, m in zip(cfg.columns[ndim:], values, masks):
+                for (name, kind), v, m in zip(own[ndim:], values, masks):
                     cols.append(
                         _arrow_column(v[lo:hi], kind, None if m is None else m[lo:hi])
                     )
-                yield pa.RecordBatch.from_arrays(cols, schema=schema)
+                keep = None
+                if vt is not None:
+                    us, gone = _valid_us(
+                        spans[pi].at(box[pi][0] + at[pi]),
+                        spans[pl].at(box[pl][0] + at[pl]),
+                    )
+                    if at_valid is not None:
+                        cols.insert(
+                            at_valid,
+                            pa.array(us, type=_TABLE_ARROW["timestamp"], mask=gone),
+                        )
+                    if vt.lo is not None:
+                        keep = ~gone & (us >= vt.lo) & (us <= vt.hi)
+                batch = pa.RecordBatch.from_arrays(cols, schema=schema)
+                if keep is not None and not keep.all():
+                    batch = batch.filter(pa.array(keep))
+                if batch.num_rows:
+                    yield batch
             del values, masks
 
 
@@ -1564,6 +1961,9 @@ def gbx_zarr_read(
     level=None,
     resolution=None,
     grid_crs=None,
+    bbox=None,
+    bbox_crs="EPSG:4326",
+    valid_time=False,
 ):
     """Read a Zarr store, or a selection of it, into a DataFrame.
 
@@ -1617,9 +2017,25 @@ def gbx_zarr_read(
     reads the finest level, and ``variables=None`` takes that level's gridded variables only.
     ``level`` and ``resolution`` together, or either on a store with one resolution, raise
     ``ValueError``. ``grid_crs`` (since 0.6.2) is the CRS of the grid for a store that has no
-    ``grid_mapping``, for ``output="tiles"`` (``"EPSG:5070"`` or WKT, kept as its exact
-    identity). It fills a gap only: a store whose ``grid_mapping`` names another CRS raises
-    ``ValueError``.
+    ``grid_mapping`` (``"EPSG:5070"`` or WKT, kept as its exact identity) that tiles are placed in
+    and a ``bbox`` is moved to. It fills a gap only: for every output, a store whose
+    ``grid_mapping`` names another CRS raises ``ValueError`` (the same CRS in another spelling, or
+    in the other axis order of a longitude/latitude grid, is accepted).
+
+    ``bbox`` (since 0.6.2) is ``(west, south, east, north)`` in ``bbox_crs`` (default
+    ``"EPSG:4326"``): it cuts the two spatial dimensions of the first variable, whatever the grid's
+    CRS (the edges are densified before they are moved, so a projected grid gets the true
+    envelope) and whichever way its axes run. West greater than east is a box across the
+    antimeridian, which a longitude axis that wraps takes (a 0..360 axis reads the same cells as
+    a -180..180 one); a bbox that crosses it in another CRS than the grid's raises
+    ``ValueError``. A spatial dimension in both ``bbox`` and ``sel`` or ``isel`` raises
+    ``ValueError``. ``valid_time`` (since 0.6.2) adds a ``valid_time`` column (``TIMESTAMP``: init
+    + lead) to ``output="table"``, beside the init and lead columns; and ``sel={"valid_time": ...}``
+    (a time, or an inclusive slice of times, as ``sel`` takes them) keeps the rows whose valid time
+    is the nearest to it, or in the slice. A cube with an init and a lead dimension (CF
+    ``forecast_reference_time`` and ``forecast_period``) has both; a store with a dimension named
+    ``valid_time`` uses that one instead. The (init, lead) pairs are not a box, so blocks and tiles
+    read init and lead by ``sel`` and refuse these.
 
     ``output="tiles"`` returns GeoBrix tiles, a ``(source, tile)`` DataFrame like the other
     raster readers, so every ``rst_*`` function applies to Zarr data without converting the
@@ -1715,6 +2131,19 @@ def gbx_zarr_read(
         src = _open_source(spark, source, kind, version_as_of, timestamp_as_of)
     chosen = resolve_level(src, level, resolution)
     names = _choose_variables(variables, src, level=chosen)
+    sel, isel, valid = _cube_selection(
+        src,
+        names,
+        sel,
+        isel,
+        output,
+        decode,
+        use_zarr_fill_value_as_mask,
+        bbox=bbox,
+        bbox_crs=bbox_crs,
+        grid_crs=grid_crs,
+        valid_time=valid_time,
+    )
     if output == "tiles":
         with span("tile_plans"):
             plans = _plan_tile_set(
@@ -1745,6 +2174,7 @@ def gbx_zarr_read(
         decode,
         use_zarr_fill_value_as_mask,
         level=chosen,
+        valid=valid,
     )
     with span("access"):
         reach = source_access(spark, src, access)

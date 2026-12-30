@@ -1264,3 +1264,76 @@ def _reference_problem(units: str) -> str | None:
     except (ValueError, TypeError, OverflowError):
         return reference
     return None
+
+
+# --- dimension roles (since 0.6.2) ---------------------------------------------------
+
+ROLES = (
+    "time",
+    "init",
+    "lead",
+    "member",
+    "scenario",
+    "percentile",
+    "return_period",
+    "level",
+    "dimension",
+)
+_MEMBER_NAMES = {"number", "member", "ensemble", "ensemble_member"}
+
+
+def dimension_roles(dims, coords, roles=None) -> dict:
+    """The role of each of ``dims`` (since 0.6.2): from the CF ``standard_name`` and units of its coordinate
+    (``forecast_reference_time`` is ``init``, ``forecast_period`` or a duration ``lead``, a time unit ``time``,
+    ``realization`` or a name such as ``number`` ``member``), else ``dimension``; ``roles`` (dimension to role)
+    overrides what the attributes say.
+
+    ``coords`` maps a dimension to the ``ArrayMeta`` of its coordinate, or ``None`` when it has none.
+    """
+    dims = tuple(dims)
+    roles = dict(roles or {})
+    unknown = [d for d in roles if d not in dims]
+    if unknown:
+        raise ValueError(
+            f"roles names {unknown!r}, which are not dimensions here ({list(dims)}). "
+            "Fix: name only these dimensions."
+        )
+    bad = {d: r for d, r in roles.items() if r not in ROLES}
+    if bad:
+        d, r = next(iter(bad.items()))
+        raise ValueError(
+            f"role {r!r} of {d!r} is not a role. Fix: use one of {', '.join(ROLES)}."
+        )
+    out = {}
+    for d in dims:
+        meta = coords.get(d)
+        sn = meta.attrs.get("standard_name") if meta is not None else None
+        if d in roles:
+            out[d] = roles[d]
+        elif sn == "forecast_reference_time":
+            out[d] = "init"
+        elif sn == "forecast_period" or (
+            meta is not None
+            and (is_duration_coord(meta) or np.dtype(meta.dtype).kind == "m")
+        ):
+            out[d] = "lead"
+        elif meta is not None and is_time_coord(meta) and len(meta.shape) == 1:
+            out[d] = "time"
+        elif sn == "realization" or d.lower() in _MEMBER_NAMES:
+            out[d] = "member"
+        else:
+            out[d] = "dimension"
+    return out
+
+
+def time_role_dim(roles) -> str | None:
+    """The dimension that is the cube's time axis: the ``init`` one if any, else the ``time`` one, else ``None``."""
+    inits = [d for d, r in roles.items() if r == "init"]
+    times = [d for d, r in roles.items() if r == "time"]
+    pick = inits or times
+    if len(pick) > 1:
+        raise ValueError(
+            f"{pick} could each be the time axis, and no roles= says which. "
+            "Fix: pass roles= so only one has the role 'time' or 'init'."
+        )
+    return pick[0] if pick else None

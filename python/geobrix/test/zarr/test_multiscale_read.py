@@ -92,6 +92,19 @@ def test_a_resolution_finer_than_the_finest_reads_the_finest_and_says_so(
     assert any("finest" in r.getMessage() for r in caplog.records)
 
 
+def test_the_finest_level_is_the_smallest_cell_not_the_first_listed(tmp_path, caplog):
+    """A pyramid another tool wrote may list its coarse level first."""
+    path = H.multiscale_store(tmp_path / "m.zarr", coarse_first=True)
+    src = _src(path)
+    assert _read.multiscales_of(src).levels == ("1", "0")
+    assert _read.resolve_level(src, None, None) == "0"
+    _, t = H.read_table(str(path))
+    assert t.num_rows == 3 * 16 * 32 and set(t.column("t2m").to_pylist()) == {0.0}
+    with caplog.at_level(logging.INFO, logger=_read.__name__):
+        assert _read.resolve_level(src, None, 0.5) == "0"
+    assert any("finest" in r.getMessage() for r in caplog.records)
+
+
 def test_level_refusals(tmp_path):
     src = _src(H.multiscale_store(tmp_path / "m.zarr"))
     with pytest.raises(ValueError, match="'5'.*Fix:"):
@@ -198,6 +211,36 @@ def test_grid_crs_keeps_the_exact_identity_of_a_near_match(tmp_path):
     ):
         _grid_crs(stored.arrays["t"], mapping, False, override="EPSG:28992")
     assert crs_equal(_grid_crs(stored.arrays["t"], mapping, False, override=NEAR), NEAR)
+
+
+@pytest.mark.parametrize("output", ["table", "blocks"])
+def test_a_contradicting_grid_crs_is_refused_for_every_output(tmp_path, output):
+    path = str(H.projected_store(tmp_path / "p.zarr", mapping="EPSG:5070"))
+    with pytest.raises(
+        ValueError, match="drop grid_crs; the store's grid_mapping says EPSG:5070"
+    ):
+        H.plan(path, output=output, grid_crs="EPSG:3857")
+
+
+@pytest.mark.parametrize("output", ["table", "blocks"])
+def test_an_equivalent_grid_crs_spelling_is_accepted(tmp_path, output):
+    from databricks.labs.gbx.core.crs import crs_to_wkt2
+
+    path = str(H.projected_store(tmp_path / "p.zarr", mapping="EPSG:5070"))
+    for spelling in ("EPSG:5070", 5070, crs_to_wkt2("EPSG:5070")):
+        _, _, units, _ = H.plan(path, output=output, grid_crs=spelling)
+        assert units
+
+
+def test_a_grid_crs_with_the_other_axis_order_is_the_same_geographic_crs():
+    from databricks.labs.gbx.zarr._tiles import check_grid_crs_against
+
+    check_grid_crs_against(
+        "+proj=longlat +datum=WGS84 +no_defs", {"crs_wkt": "EPSG:4326"}
+    )  # no raise
+    check_grid_crs_against("EPSG:3857", None)  # no mapping: nothing to contradict
+    with pytest.raises(ValueError, match="drop grid_crs"):
+        check_grid_crs_against("EPSG:3857", {"crs_wkt": "EPSG:4326"})
 
 
 def test_grid_crs_reaches_a_tiles_read_and_a_sample(spark_delta, tmp_path):

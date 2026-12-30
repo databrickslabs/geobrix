@@ -367,6 +367,8 @@ def _register_names(
     # created after the others and alone: no other function is created while the zone is set.
     free = [i for i in items if zone.zone_of(i[0]) is None]
     fixed = [i for i in items if zone.zone_of(i[0]) is not None]
+    if len(free) > 1:
+        _warm_install_imports()  # the installs run while the items' modules import: none imports what an install uses
     done_free = iter(
         _each(spark, free, install_item, prepare=lambda item: _warm_imports(item[0]))
     )
@@ -426,21 +428,24 @@ def _workers(spark, items: int) -> int:
 def _each(spark, items: list, work, prepare=None) -> list:
     """``[work(item) for item in items]``, the calls overlapped when the session is remote (see ``_workers``). The
     results come back in the order of ``items``; when several calls fail, the first failure in that order is raised
-    after every call has finished, as the one-after-the-other loop would have raised it. ``prepare(item)`` runs for
-    each item first, one after the other, only when the calls overlap (the imports they would make, so that threads
-    never meet in an import).
+    after every call has finished, as the one-after-the-other loop would have raised it. ``prepare(item)`` runs on
+    the calling thread, only when the calls overlap, for one item after the other (the imports its call would make,
+    so that no worker thread imports a module an item needs): each call starts once its own item is prepared, while
+    the next items are prepared (the imports of a full registration take about 3 s on a cold Serverless driver, its
+    round trips about 18 s).
     """
     workers = _workers(spark, len(items))
     if workers <= 1 or len(items) <= 1:
         return [work(i) for i in items]
-    if prepare is not None:
-        for i in items:
-            prepare(i)
     work = _carrying_thread_context(spark, work)
     with ThreadPoolExecutor(
         max_workers=workers, thread_name_prefix="gbx-register"
     ) as pool:
-        futures = [pool.submit(work, i) for i in items]
+        futures = []
+        for i in items:
+            if prepare is not None:
+                prepare(i)
+            futures.append(pool.submit(work, i))
         results, first = [], None
         for f in futures:
             try:
@@ -482,12 +487,32 @@ def _warm_imports(fn) -> None:
     spec = fn.levels.get("L3") or {}
     refs = [spec.get(k) for k in ("callable", "factory", "udtf", "file_ref")]
     refs += list((spec.get("variants") or {}).values())
+    if spec.get("engine"):  # its install may register the GDAL spec engine's UDF
+        refs.append("databricks.labs.gbx.engine.l3:c0")
     for ref in refs:
         if isinstance(ref, str) and ":" in ref:
             try:
                 importlib.import_module(ref.partition(":")[0])
             except Exception:  # noqa: BLE001
                 pass
+
+
+# The modules an install imports (``_install``, ``l3``, ``jvm``, ``sqlwrap``): imported before the installs overlap the
+# imports of the items' own modules (``_each``). The GDAL spec engine's module is the items' (``_warm_imports``).
+_INSTALL_MODULES = (
+    "databricks.labs.gbx.manager.jvm",
+    "databricks.labs.gbx.manager.l3",
+    "databricks.labs.gbx.manager.sqlwrap",
+    "databricks.labs.gbx._native_out",
+    "databricks.labs.gbx._transport",
+    "databricks.labs.gbx._gdal_policy",
+    "databricks.labs.gbx.ds.file_gbx",
+)
+
+
+def _warm_install_imports() -> None:
+    for name in _INSTALL_MODULES:
+        importlib.import_module(name)
 
 
 def _install_one(spark, caps, fn, choice: Choice, forced: bool):

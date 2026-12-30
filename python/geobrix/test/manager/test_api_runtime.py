@@ -462,6 +462,37 @@ def test_the_first_failure_in_manifest_order_is_the_one_raised(monkeypatch):
     ]
 
 
+def test_an_install_starts_once_its_own_imports_are_done(monkeypatch):
+    """The imports of a full registration take about 3 s on a cold Serverless driver: the installs do not wait for
+    all of them. Each install still starts after its own item's imports, and every import runs on the calling thread.
+    """
+    import threading
+
+    from databricks.labs.gbx.manager import _each
+
+    _serverless(monkeypatch)
+    caller = threading.current_thread()
+    prepared, started_before_last = set(), []
+
+    def prepare(i):
+        assert threading.current_thread() is caller
+        if i == 7:
+            done.wait(5)  # the last item's imports wait for the first install
+        prepared.add(i)
+
+    done = threading.Event()
+
+    def work(i):
+        assert i in prepared, f"item {i} installed before its imports"
+        if 7 not in prepared:
+            started_before_last.append(i)
+        done.set()
+        return i
+
+    assert _each(ConnectStub(), list(range(8)), work, prepare=prepare) == list(range(8))
+    assert started_before_last, "every install waited for the last item's imports"
+
+
 def test_register_family_at_a_level_names_the_functions_that_have_none():
     # an unknown name (a typo) raises before any session is touched, so a leg pinned to a level never falls back
     with pytest.raises(ValueError) as err:

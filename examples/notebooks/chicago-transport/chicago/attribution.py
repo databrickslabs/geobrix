@@ -14,7 +14,11 @@ _KEYS = {"OSM": OSM, "CMAP": CMAP, "NAIP": NAIP, "USGS_3DEP": USGS_3DEP, "NOAA_H
 
 
 def credit(*keys):
-    """One credit line for the given source keys (for example `credit("OSM", "CMAP")`), in the order given."""
+    """One credit line for the given source keys (for example `credit("OSM", "CMAP")`), in the order given.
+
+    A repeated source is named once. A map of Overture roads or places that come from OpenStreetMap passes
+    `("OVERTURE", "OSM")`, so the OpenStreetMap line is always on it.
+    """
     unknown = [k for k in keys if k not in _KEYS]
     if unknown:
         raise KeyError(f"unknown source key(s) {unknown}; known: {sorted(_KEYS)}")

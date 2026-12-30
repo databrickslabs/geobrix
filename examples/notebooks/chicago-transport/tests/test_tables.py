@@ -56,3 +56,61 @@ def test_with_twins_leaves_a_string_column_alone(df):
 def test_with_twins_is_idempotent(df):
     once = with_twins(df, to_string=_hex)
     assert with_twins(once, to_string=_hex).columns == once.columns
+
+
+# ---- persist: create, skip when it exists, force and rewrite, columns changed ----------------------------------------
+# The default twin function is the product's h3_h3tostring, which the Spark of the dev container does not have, so these
+# tests swap it for a local stand-in; the product function itself first runs on Databricks.
+
+
+@pytest.fixture
+def local_twin(monkeypatch):
+    from chicago import tables
+
+    monkeypatch.setattr(tables, "_product_h3_to_string", _hex)
+
+
+def _frame(spark, rows):
+    schema = StructType([StructField("site_id", StringType()), StructField("site_h3_cellid", LongType())])
+    return spark.createDataFrame(rows, schema)
+
+
+def test_persist_creates_the_table_with_twins(spark, local_twin):
+    from chicago.tables import persist
+
+    name = "persist_create"
+    spark.sql(f"DROP TABLE IF EXISTS {name}")
+    out = persist(spark, _frame(spark, [("a", 255), ("b", 4095)]), name)
+    assert out.columns == ["site_id", "site_h3_cellid", "site_h3"]
+    assert sorted(r["site_h3"] for r in spark.table(name).collect()) == ["ff", "fff"]
+
+
+def test_persist_skips_a_table_that_exists_and_force_writes_it_again(spark, local_twin, capsys):
+    from chicago.tables import persist
+
+    name = "persist_skip"
+    spark.sql(f"DROP TABLE IF EXISTS {name}")
+    persist(spark, _frame(spark, [("a", 1)]), name)
+    again = persist(spark, _frame(spark, [("a", 1), ("b", 2)]), name)
+    assert again.count() == 1  # the table that exists is read back, not rewritten
+    assert "exists (skip" in capsys.readouterr().out
+    forced = persist(spark, _frame(spark, [("a", 1), ("b", 2)]), name, force=True)
+    assert forced.count() == 2
+
+
+def test_persist_rewrite_and_changed_columns_write_again(spark, local_twin, capsys):
+    from chicago.tables import persist
+
+    name = "persist_rewrite"
+    spark.sql(f"DROP TABLE IF EXISTS {name}")
+    persist(spark, _frame(spark, [("a", 1)]), name)
+    assert persist(spark, _frame(spark, [("a", 1), ("b", 2)]), name, rewrite=True).count() == 2
+    changed = persist(spark, _frame(spark, [("c", 3)]).withColumn("extra", F.lit(1)), name)
+    assert "columns changed" in capsys.readouterr().out
+    assert changed.columns == ["site_id", "site_h3_cellid", "site_h3", "extra"] and changed.count() == 1
+
+
+def test_default_twin_function_is_the_product_h3_to_string():
+    from chicago.tables import _product_h3_to_string
+
+    assert "h3_h3tostring(`site_h3_cellid`)" in str(_product_h3_to_string("site_h3_cellid"))

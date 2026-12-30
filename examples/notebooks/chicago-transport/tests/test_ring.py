@@ -45,12 +45,6 @@ def test_ring_zone(miles, zone):
     assert ring_zone(miles) == zone
 
 
-def test_ring_zone_sql_matches_python():
-    sql = ring_zone_sql("d")
-    assert "CASE" in sql and "'core'" in sql and "'outside'" in sql
-    assert "40" in sql and "100" in sql and "250" in sql
-
-
 def test_ring_zone_sql_runs_in_spark(spark):
     rows = spark.sql(
         f"SELECT d, {ring_zone_sql('d')} AS z FROM VALUES (CAST(39.9 AS DOUBLE)), (40.1), (100.0), (250.0), (250.1), "

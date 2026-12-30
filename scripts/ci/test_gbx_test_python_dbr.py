@@ -33,6 +33,27 @@ def test_serverless():
     assert "--existing-cluster-id" not in line and "--new-cluster" not in line and "--notebook " in line
 
 
+def test_serverless_extras_and_extra_deps_append_to_pytest():
+    line = _args(
+        _run(
+            "--serverless",
+            "--profile",
+            "oauth-fe",
+            "--extras",
+            "zarr,vizx",
+            "--extra-deps",
+            "obstore>=0.11,<0.13",
+            "--dry-run",
+        )
+    )
+    assert "--extra-deps pytest,obstore>=0.11,<0.13" in line and "--extras zarr,vizx" in line
+
+
+def test_extras_without_serverless_are_refused():
+    r = _run("--new-cluster", "--profile", "oauth-fe", "--extras", "zarr", "--dry-run")
+    assert r.returncode == 1 and "--serverless" in r.stdout
+
+
 def test_serverless_env_version_is_passed_on():
     line = _args(_run("--serverless", "--env-version", "5", "--profile", "oauth-fe", "--dry-run"))
     assert "--env-version 5" in line

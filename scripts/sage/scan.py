@@ -8,7 +8,8 @@ A series is a folder (or one file). The scan reads its notebooks (`.ipynb`, code
   the cell, so a notebook that never writes a SQL string still names what it calls;
 - `*_gbx` formats (`.format("gtiff_gbx")`, `USING geojson_gbx`).
 
-Markdown cells, comments and docstrings are ignored, and so are test folders and build output.
+Markdown cells, comments and docstrings are ignored, and so are test folders and build output. A series in a git
+repository is read through its tracked files only, so an ignored scratch folder never changes what a series calls.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+import subprocess
 import sys
 from dataclasses import dataclass, replace
 from functools import lru_cache
@@ -448,14 +450,41 @@ def _units(
             yield "python", f.read_text(), is_offered
 
 
+def _tracked(path: Path) -> Optional[Set[str]]:
+    """The git-tracked files under `path`, as POSIX paths relative to it; None when git cannot say.
+
+    A scratch folder that git ignores (a probe folder in `.git/info/exclude`, say) must never change a generated block,
+    and the block must read the same on a clean checkout (CI). So a series that sits in a git repository is read
+    through `git ls-files`. None (no git, or not a repository, or no tracked file there) falls back to the folder walk.
+    """
+    try:
+        out = subprocess.run(
+            ["git", "ls-files", "-z", "--", "."],
+            cwd=path,
+            capture_output=True,
+            check=True,
+            timeout=30,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    names = {n for n in out.decode("utf-8", "replace").split("\0") if n}
+    return names or None
+
+
 def _files(path: Path) -> Iterator[Path]:
     if path.is_file():
         yield path
         return
+    tracked = _tracked(path)
     for p in sorted(path.rglob("*")):
         rel = p.relative_to(path)
         if any(part in EXCLUDED_DIRS for part in rel.parts[:-1]):
             continue
+        if tracked is not None:
+            if rel.as_posix() not in tracked:
+                continue
+        elif any(part.startswith(("_", ".")) for part in rel.parts[:-1]):
+            continue  # without git, a folder that starts with `_` or `.` is scratch, as it is in every committed series
         if p.is_file() and p.suffix in SCANNED_SUFFIXES:
             yield p
 

@@ -68,7 +68,7 @@ NOTEBOOKS = {
                        Stage(title="Calibrate and link", subtitle="t_hi and t_lo from labelled pairs; mutual best matches above t_hi become links, and linked records become entities", chip_text="links_bf · entities_bf", glyph=_table("links_bf"))],
                chips=["h3_kring", "APPROX NEAREST", "st_distancesphere", "levenshtein", "vector_cosine_similarity"],
                note="databrickslabs/geobrix  ·  silver labels until you label pairs  ·  Serverless environment 6"),
-    "03": dict(title="Resolve sites with the search engines", subtitle="Each engine finds the ten best partners of a record; the Part 2 rule and a language model decide; one row per site comes out",
+    "03": dict(title="Resolve sites with the search engines", subtitle="Each engine finds the ten best partners of a record; the rule of notebook 02 and a language model decide; one row per site comes out",
                stages=[Stage(title="Serve the records", subtitle="poi_serve with a Delta vector index, synced to a Lakebase project", chip_text="poi_serve", glyph=_table("poi_serve")),
                        Stage(title="Search engines", subtitle="APPROX NEAREST, pgvector and Postgres hybrid, each measured against the exact search", chip_text="engine_metrics", glyph=eo.g_dense_hex_grid),
                        Stage(title="Judge the grey zone", subtitle="A language model rules on the pairs the threshold leaves open", chip_text="judge_verdicts", glyph=_table("judge_verdicts")),

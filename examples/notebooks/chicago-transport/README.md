@@ -8,7 +8,7 @@ The series builds one inventory of truck stops, truck parking, rest areas, charg
 
 > **Requires GeoBrix 0.6.2 or newer.** `config_nb` installs the environment 6 wheel from the v0.6.2 GitHub release. To install it another way, see the [installation page](https://databrickslabs.github.io/geobrix/docs/installation).
 
-> **Data sources.** Every source is public, and you fetch it yourself into your own Unity Catalog schema and Volume. Nothing in this folder holds third-party data.
+> **Data sources.** Every source is public, and you fetch it yourself into your own Unity Catalog schema and Volume. The folder holds no data files. Notebook outputs show small samples and aggregates, each with its credit line.
 >
 > - **Overture Maps** places and parking areas are CDLA-Permissive-2.0, Apache-2.0 or CC0 by source dataset. The parking areas come from OpenStreetMap.
 > - **OpenStreetMap**, through Overpass, is ODbL, credit "© OpenStreetMap contributors". Anything derived from OpenStreetMap data stays in your schema.
@@ -21,6 +21,7 @@ The series builds one inventory of truck stops, truck parking, rest areas, charg
 > - **FAF5**, **LODES**, the **American Community Survey** and **HPMS** are federal data. See each provider's terms.
 > - **NAIP** imagery is public domain, with credit to the USDA Farm Service Agency.
 > - **HRRR** weather is NOAA open data, with credit to NOAA.
+> - **Esri World Gray Canvas** is the basemap of the static maps. Each map prints the credit that the tile provider supplies, "Tiles (C) Esri -- Esri, DeLorme, NAVTEQ".
 >
 > `config_nb` carries the credit line each source needs, and every map and figure prints the lines of the sources it shows.
 
@@ -74,7 +75,7 @@ Each notebook says what it needs from the one before. `config_nb` holds the shar
 ![Notebook 01 — provider files → bronze tables → poi_std](https://raw.githubusercontent.com/databrickslabs/geobrix/main/resources/images/diagrams/chicago-transport/chicago-transport-01.png)
 
 - **Seven providers, one Volume.** Overture places, All the Places, OpenStreetMap, NTAD, the four state TPIMS feeds, AFDC and the City's business licences each land in a `poi_bronze_<provider>` table, and `provider_fetches` records every file. A re-run reads what exists and fetches nothing; `FORCE_REBUILD = True` fetches and rebuilds everything.
-- **Fetched sizes.** Overture is 2,810,086 places (588.9 MB) of which 35,106 map to a family. The notebook also lands 264,254 Overture parking areas, 8,946 AFDC stations and 288 NTAD sites.
+- **Fetched sizes.** Overture is 2,810,086 places (588.9 MB) of which 35,106 map to a family. The notebook also lands 264,254 Overture parking areas, 8,946 AFDC stations, 288 NTAD sites and the City's 1,808 height and weight limits (`chicago_height_limits`, kept for the road network).
 - **One standard table.** `poi_std` holds 45,067 records inside the ring, each with a `category_family`, name, brand and address keys, a point, H3 cells at resolutions 9 and 15, a ring zone, a stated capacity where the source carries one, and a unit-length embedding of 1,024 dimensions.
 - **Records by provider.** Overture 28,169, OpenStreetMap 6,583, AFDC 6,643, All the Places 2,510, the City's licences 852, NTAD 240 and TPIMS 70.
 - **Stated capacity.** NTAD states 7,203 spaces at 240 sites, TPIMS 2,617 at 51, and AFDC 20,041 ports at 6,643 stations.
@@ -88,7 +89,7 @@ Each notebook says what it needs from the one before. `config_nb` holds the shar
 - **Score.** Each pair gets a distance, name, embedding, brand and house-number score and a weighted sum. Scoring all the pairs takes 18 s.
 - **Calibrate on labelled pairs.** `t_hi` and `t_lo` come from labelled pairs and are measured on pairs the thresholds never saw, with bootstrap intervals. Until you label the 200 audit pairs, the notebook uses silver labels (keys two sources share). It prints which set it used. **On silver labels every quality number checks that the pipeline runs end to end; none of it is a result.**
 - **Silver run.** 2,624 labelled pairs, 6,054 links, and 40,504 entities for 45,067 records. The held-out F1 of the links is 0.929.
-- **Did blocking lose matches?** The exhaustive search finds 17,774 pairs within 3 km that score at least `t_hi`. The two rules keep 90.8% of them and skip 98.6% of the 73,520,377 possible pairs.
+- **Did blocking lose matches?** The exhaustive search finds 17,774 pairs within 3 km that score at least `t_hi`. The two rules keep about 91% of them and skip about 98.6% of the 73,520,377 possible pairs.
 
 ### 03 — Resolve sites with the search engines
 
@@ -121,7 +122,7 @@ Each notebook says what it needs from the one before. `config_nb` holds the shar
 - **Truck parking by the hour of the week.** A mixed model fits the occupancy of 50 TPIMS sites (844 cells of four states) and extrapolates it to the truck stops and public parking sites of notebook 03. Leave-one-state-out coverage of the 80% band runs from 62% (Kentucky) to 99% (Illinois), where 80% is aimed for. The profile has 93,408 rows, and 276 of the 1,405 sites are inside the range of the sample sites and get a site row.
 - **A short sample.** The readings come from a short grab of the feeds and a poll of 23,058 readings from 2026-12-29 to 2026-12-30, the holiday week. They reach 19 of the 168 hours of the week and no weekend. The profile marks which hours are measured (`in_sample`) and which come from the fixed daily shape.
 - **Charger queues.** The Erlang C wait of each of 6,529 open sites comes from its ports and rated power. The median wait at the peak is 1.3 minutes, and 25.3% of the sites wait more than 5 minutes. The utilisation and session length are parameters of `evq.site_params`, not measurements of this region.
-- **Demand.** Ten segments (four of trucks, six of electric cars) make 1,883,271 rows of trips a day from an H3 resolution 9 cell to a destination cell, by period of the day. The CMAP travel demand model (a 3.22 GB archive), FAF5, LODES, the American Community Survey and the City's ride-hail trips feed them. CMAP's truck trips across the edge of the region are 2.7 times the FAF5 figure; the two count different things, and the notebook rescales neither.
+- **Demand.** Ten segments (four of trucks, six of electric cars) make 1,883,271 rows of trips a day from an H3 resolution 9 cell to a destination cell, by period of the day. The CMAP travel demand model (a 3.22 GB archive), FAF5, LODES, the American Community Survey and the City's ride-hail trips feed them. CMAP's truck trips across the edge of the region are 2.7 times the FAF5 figure inbound (51,317 against 18,949 a day) and 2.6 times outbound (51,317 against 19,589); the two count different things, and the notebook rescales neither.
 - **Weather.** 48 hourly HRRR files (474 MB) of the 2026-01-30 to 01-31 winter storm go to H3 cells of resolution 7: 6,050,160 rows over 126,045 cells, written in 4 min 17 s. A figure sets the 3 km snow depth beside the same field averaged to a 0.25° grid.
 
 ---

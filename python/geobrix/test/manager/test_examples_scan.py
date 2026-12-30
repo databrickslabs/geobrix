@@ -205,6 +205,40 @@ def test_the_committed_series_name_no_constant_or_unknown_helper(scan):
                 assert scan.is_public_callable(h.split(".")), (series.name, h)
 
 
+def _write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def test_the_scan_reads_only_tracked_files_of_a_git_repository(scan, tmp_path):
+    """A git-ignored scratch folder, or an untracked file, never changes what a series calls."""
+    import subprocess
+
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    repo = tmp_path / "repo"
+    series = repo / "series"
+    _write(series / "run.sql", "SELECT gbx_rst_clip(tile, g) FROM t;\n")
+    _write(series / "_probes" / "probe.sql", "SELECT gbx_rst_width(tile) FROM t;\n")
+    _write(series / "scratch.sql", "SELECT gbx_rst_height(tile) FROM t;\n")
+    _write(repo / ".gitignore", "_probes/\n")
+    git = ["git", "-C", str(repo)]
+    subprocess.run(git + ["init", "-q"], check=True)
+    subprocess.run(git + ["add", ".gitignore", "series/run.sql"], check=True)
+    # tracked: run.sql; ignored: _probes; untracked and not ignored: scratch.sql
+    assert scan.scan_series(series).functions == ("gbx_rst_clip",)
+    subprocess.run(git + ["add", "series/scratch.sql"], check=True)
+    assert scan.scan_series(series).functions == ("gbx_rst_clip", "gbx_rst_height")
+
+
+def test_without_git_the_scan_skips_folders_that_start_with_an_underscore(
+    scan, tmp_path
+):
+    _write(tmp_path / "run.sql", "SELECT gbx_rst_clip(tile, g) FROM t;\n")
+    _write(tmp_path / "_probes" / "probe.sql", "SELECT gbx_rst_width(tile) FROM t;\n")
+    assert scan.scan_series(tmp_path).functions == ("gbx_rst_clip",)
+
+
 def test_functions_only_in_agent_text_are_offered_not_called(scan, tmp_path):
     (tmp_path / "genie").mkdir()
     spec = tmp_path / "genie" / "agent_spec.py"

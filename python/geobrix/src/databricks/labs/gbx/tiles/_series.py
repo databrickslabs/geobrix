@@ -18,7 +18,7 @@ import shutil
 import time
 import uuid
 from dataclasses import asdict, dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from databricks.labs.gbx.tiles import _time as T
 from databricks.labs.gbx.tiles._contract import _refuse
@@ -353,10 +353,14 @@ def folder_step(path: str) -> Optional[Dict[str, Any]]:
     }
 
 
-def list_steps(root: str, s: Settings, cache: Dict[str, dict]) -> Dict[str, dict]:
-    """The complete steps under ``root`` by token. One directory listing; a step in ``cache`` (the previous root's, or one
-    this write just completed) is trusted while its name exists and its size and modification time are the cached ones
-    (the ``sig`` the listing records from the directory entry); any other name or changed step is opened again.
+def list_steps(
+    root: str, s: Settings, cache: Dict[str, dict], check: Optional[Set[str]] = None
+) -> Dict[str, dict]:
+    """The complete steps under ``root`` by token. One directory listing. A step in ``cache`` (the previous root's, or one
+    this write just completed) is trusted while its name exists; the listing then checks its size and modification time
+    against the cached ``sig`` (one ``stat`` per step) and opens the step again when they differ. ``check`` limits that
+    ``stat`` to the tokens it names: a cached step outside it is trusted by its name, so the cost of an append does not
+    grow with the steps on disk. A name not in the cache is always opened. ``check=None`` checks every step.
     """
     out: Dict[str, dict] = {}
     try:
@@ -374,12 +378,15 @@ def list_steps(root: str, s: Settings, cache: Dict[str, dict]) -> Dict[str, dict
             if not e.is_dir():
                 continue
             tok = e.name
+        cached = cache.get(tok)
+        if cached is not None and check is not None and tok not in check:
+            out[tok] = cached  # trusted by name: no stat
+            continue
         try:
             st = e.stat()
         except OSError:  # removed between the listing and the stat
             continue
         sig = [st.st_size, st.st_mtime_ns]
-        cached = cache.get(tok)
         if cached is not None and cached.get("sig") in (None, sig):
             out[tok] = {**cached, "sig": sig}
             continue
@@ -389,6 +396,20 @@ def list_steps(root: str, s: Settings, cache: Dict[str, dict]) -> Dict[str, dict
                 **info,
                 "sig": sig,
             }  # a copy under another name is not this step
+    return out
+
+
+def step_names(names: List[str], s: Settings) -> Set[str]:
+    """The step tokens a directory's entry names suggest, with no ``stat`` and no open (a name may be an incomplete step)."""
+    out: Set[str] = set()
+    for n in names:
+        if n.startswith(".") or n in _OWN_FILES:
+            continue
+        if s.layout == "pmtiles":
+            if n.endswith(".pmtiles"):
+                out.add(n[: -len(".pmtiles")])
+        else:
+            out.add(n)
     return out
 
 
@@ -515,16 +536,17 @@ def _delete_steps(root: str, s: Settings, tokens: List[str]) -> None:
         shutil.rmtree(dead, ignore_errors=True)
 
 
-def _clean_stale_partials(root: str) -> None:
+def _clean_stale_partials(root: str, names: Optional[List[str]] = None) -> None:
     """Remove the temporary archives a killed driver left (``.{token}.{write_id}.pmtiles.partial``). Only one untouched for
     the stale age goes: a live write keeps its partial's modification time moving, and a younger one may be another
     writer's."""
     from databricks.labs.gbx.pyrx.core.local_temp import DEFAULT_STALE_TTL_SECONDS
 
-    try:
-        names = os.listdir(root)
-    except FileNotFoundError:
-        return
+    if names is None:
+        try:
+            names = os.listdir(root)
+        except FileNotFoundError:
+            return
     cutoff = time.time() - DEFAULT_STALE_TTL_SECONDS
     for name in names:
         if name.startswith(".") and name.endswith(f".pmtiles{PARTIAL}"):
@@ -536,12 +558,13 @@ def _clean_stale_partials(root: str) -> None:
                 pass
 
 
-def _clean_deleting(root: str) -> None:
+def _clean_deleting(root: str, names: Optional[List[str]] = None) -> None:
     """Finish deletes a killed writer left: the dot-named folders of expired folder steps."""
-    try:
-        names = os.listdir(root)
-    except FileNotFoundError:
-        return
+    if names is None:
+        try:
+            names = os.listdir(root)
+        except FileNotFoundError:
+            return
     for name in names:
         if name.startswith(".") and name.endswith(_DELETING):
             shutil.rmtree(os.path.join(root, name), ignore_errors=True)
@@ -560,6 +583,10 @@ def publish(
     """Rebuild the root from the complete steps; apply the rolling window (this write's, else the recorded one); write
     the marker, the root (and the STAC files), then delete the expired steps. Returns ``(root document, dropped tokens)``.
 
+    The cost of a write that names its steps (``touched``) does not grow with the steps already on disk: it lists the
+    directory, checks the steps it wrote (one ``stat`` each) and trusts the others by name from the recorded root. A call
+    that names no step rebuilds the root from the disk and checks every step.
+
     A write that sets ``retain`` records it in every round's marker; one that does not re-reads the recorded window each
     round, so a window another writer sets meanwhile is kept. If the listings never agree (other writers keep adding
     steps), it raises: every step written so far is on disk and a rerun lists it.
@@ -577,8 +604,9 @@ def publish(
     doc: Dict[str, Any] = {}
     dropped: List[str] = []
     keep: Dict[str, dict] = {}
+    check = set(touched) if touched else None
     for _ in range(attempts):
-        steps = list_steps(root, s, cache)
+        steps = list_steps(root, s, cache, check)
         if not explicit:  # after the (slow) listing, just before the marker is written
             window = (read_marker(root) or {}).get("retain")
         by_value: Dict[int, str] = {}
@@ -596,7 +624,14 @@ def publish(
         })  # fmt: skip
         write_json(os.path.join(root, ROOT[s.layout]), doc)
         cache = {**cache, **steps}
-        if set(list_steps(root, s, cache)) == set(steps):
+        names = os.listdir(
+            root
+        )  # the settle check lists the names only: no stat, no open
+        if step_names(names, s) == set(steps) or set(
+            list_steps(
+                root, s, steps, set()
+            )  # a name this write has not seen is opened
+        ) == set(steps):
             break
     else:
         raise _refuse(
@@ -610,8 +645,8 @@ def publish(
             for name in ("collection.json", "items.json"):
                 if os.path.exists(os.path.join(root, name)):
                     os.remove(os.path.join(root, name))
-    _clean_deleting(root)
-    _clean_stale_partials(root)
+    _clean_deleting(root, names)
+    _clean_stale_partials(root, names)
     _delete_steps(root, s, dropped)
     return doc, dropped
 

@@ -305,9 +305,9 @@ def test_settle_loop_exhaustion_raises_and_keeps_every_step(tmp_path, monkeypatc
     )
 
     def busy(
-        root, st, cache
+        root, st, cache, check=None
     ):  # another writer completes a step between every two listings
-        out = real(root, st, cache)
+        out = real(root, st, cache, check)
         archive(tmp_path, next(later), s)
         return out
 
@@ -470,3 +470,76 @@ def test_read_marker_retries_a_half_written_marker(tmp_path, monkeypatch):
     monkeypatch.setattr(S, "_read_json", lambda p: next(answers))
     monkeypatch.setattr(S.time, "sleep", lambda t: None)
     assert S.read_marker(str(tmp_path)) == {"retain": 1}
+
+
+def test_an_append_costs_the_same_however_many_steps_are_on_disk(tmp_path, monkeypatch):
+    """One more step: one listing of the names, one stat for the step it wrote, no archive opened.
+
+    On a Volume every stat is a round trip, so the append used to cost two per step on disk (14 s at 145 steps, 57 s at 745).
+    """
+
+    def append_cost(root, n):
+        s = settings(period="PT1H")
+        root.mkdir()
+        publish(
+            root,
+            s,
+            dict(archive(root, H[0] + dt.timedelta(hours=h), s) for h in range(n)),
+        )
+        new = dict([archive(root, H[0] + dt.timedelta(hours=n), s)])
+        calls = {"stat": 0, "open": 0, "scan": 0}
+        real_scandir, real_step = S.os.scandir, S.pmtiles_step
+
+        class Entry:
+            def __init__(self, e):
+                self._e = e
+                self.name, self.path = e.name, e.path
+
+            def stat(self):
+                calls["stat"] += 1
+                return self._e.stat()
+
+            def is_dir(self):
+                return self._e.is_dir()
+
+        def scandir(p):
+            calls["scan"] += 1
+            return [Entry(e) for e in real_scandir(p)]
+
+        def opened(path):
+            calls["open"] += 1
+            return real_step(path)
+
+        monkeypatch.setattr(S.os, "scandir", scandir)
+        monkeypatch.setattr(S, "pmtiles_step", opened)
+        doc, _ = publish(root, s, new)
+        monkeypatch.undo()
+        assert len(doc["time"]["tokens"]) == n + 1
+        return calls
+
+    small = append_cost(tmp_path / "a", 5)
+    large = append_cost(tmp_path / "b", 60)
+    assert small == large
+    assert large["stat"] == 1 and large["open"] == 0
+
+
+def test_a_call_that_names_no_step_checks_every_step(tmp_path, monkeypatch):
+    s = settings(period="PT1H")
+    publish(tmp_path, s, dict(archive(tmp_path, v, s) for v in H[:6]))
+    stats = []
+    real = S.os.scandir
+
+    class Entry:
+        def __init__(self, e):
+            self._e, self.name, self.path = e, e.name, e.path
+
+        def stat(self):
+            stats.append(self.name)
+            return self._e.stat()
+
+        def is_dir(self):
+            return self._e.is_dir()
+
+    monkeypatch.setattr(S.os, "scandir", lambda p: [Entry(e) for e in real(p)])
+    publish(tmp_path, s, {})
+    assert len(stats) == 6

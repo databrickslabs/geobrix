@@ -2767,7 +2767,7 @@ def _series_slider(series_list, uid: str) -> tuple[str, str]:
             continue
         key = f"{uid}_{j}"
         blocks.append(
-            f'<div class="gbx-series" style="position:absolute;bottom:{28 + 40 * j}px;left:10px;z-index:2;'
+            f'<div class="gbx-series" style="position:absolute;top:{10 + 40 * j}px;left:10px;z-index:2;'
             'background:rgba(255,255,255,.9);padding:6px 8px;font:12px sans-serif;border-radius:4px">\n'
             f'  <button id="{key}_play" type="button">&#9654;</button>\n'
             f'  <input type="range" id="{key}_t" min="0" max="{n - 1}" value="{n - 1}" step="1" '

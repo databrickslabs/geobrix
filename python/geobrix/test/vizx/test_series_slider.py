@@ -136,6 +136,18 @@ def test_slider_block_is_plain_html_over_the_map(root, monkeypatch):
     assert 'value="3"' in html and 'max="3"' in html
 
 
+def test_slider_sits_in_a_corner_the_legend_and_controls_leave_free(root, monkeypatch):
+    """The legend is bottom-right, the scale bar bottom-left and the zoom control top-right: a map 500 px wide put the
+    bottom-left slider (about 400 px) over the legend (rendered in a browser), so the slider takes the top-left.
+    """
+    import re
+
+    html = _html(pmtiles_series_layer(str(root), max_steps=4, column=None), monkeypatch)
+    style = re.search(r'class="gbx-series" style="([^"]*)"', html).group(1)
+    assert "top:" in style and "left:" in style
+    assert "bottom:" not in style and "right:" not in style
+
+
 def test_budget_thins_steps_and_says_so(root, capsys):
     out = plot_interactive(
         pmtiles_series_layer(str(root), max_steps=30), dry_run=True, max_embed_mb=0.03

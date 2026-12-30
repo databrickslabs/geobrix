@@ -152,12 +152,14 @@ def stratified_audit(
     held-out side, or neither (the pair is not in the pool). With `family_col` the pairs are in the groups of
     `family_group` and `shares` (default `GROUP_SHARES`) says how many of the `n` pairs each group gets; without it
     all pairs are one group. In each group the pool is ordered by score (ties by a hash of the key and the seed) and
-    cut into five strata of equal size, and each stratum gives the same number of pairs (smallest hash first) to each
-    split. A group whose pool is short gives what it has and `allocate_audit` hands the rest to the others, so the
-    function never fails on a short pool; the shortfall is in `result.attrs["short"]`. `n_relabel` calibration pairs
-    (in proportion to the groups, the same number from each stratum) are marked to be shown again later, to measure
-    how often the labeller agrees with themselves. A family of a group that the sample leaves out is topped up to
-    `min_per_family` pairs, swapped in for pairs of the family with the most in the same group, stratum and split.
+    cut into five strata of equal size, and each stratum gives the same number of pairs, give or take one (smallest
+    hash first), to each split. A group whose pool is short gives what it has and `allocate_audit` hands the rest to
+    the others, so the function never fails on a short pool; the shortfall is in `result.attrs["short"]` and the plan
+    of `allocate_audit`, pairs per (group, split), in `result.attrs["take"]` (the result holds exactly that many).
+    `n_relabel` calibration pairs (in proportion to the groups, the same number from each stratum) are marked to be
+    shown again later, to measure how often the labeller agrees with themselves. A family of a group that the sample
+    leaves out is topped up to `min_per_family` pairs, swapped in for pairs of the family with the most in the same
+    group, stratum and split.
 
     Returns `pair_key`, `score`, `stratum` (1 is the lowest scores of its group), `split` (`calibration` or
     `held_out`), `relabel`, `family_group` (`all` without `family_col`).
@@ -205,6 +207,7 @@ def stratified_audit(
     out = out[["pair_key", "score", "stratum", "split", "relabel", "family_group"]]
     out = out.sort_values("pair_key").reset_index(drop=True)
     out.attrs["short"] = short
+    out.attrs["take"] = dict(take)
     return out
 
 
@@ -275,6 +278,13 @@ def frozen_queue(new_queue, existing_queue, label_keys):
     if existing_queue is None:
         check_labels_in_queue(label_keys, [])
     check_labels_in_queue(label_keys, existing_queue["pair_key"])
+    lacking = [c for c in new_queue.columns if c not in existing_queue.columns]
+    if lacking:
+        raise ValueError(
+            f"audit_queue has labels but lacks the column(s) {', '.join(lacking)}, which this notebook needs. "
+            f"Fix: add {', '.join(lacking)} to audit_queue (family_group is resolve.group_sql over the pair's "
+            f"family), or start a new round: move the labels files out of the labels folder and run again."
+        )
     return existing_queue[list(new_queue.columns)].reset_index(drop=True)
 
 
@@ -449,6 +459,9 @@ def silver_labels_sql(cat, sch):
     * `store_page`: the two give the same store page, a website with a path (not a chain's home page);
     * `store_number`: the two names start with the same word and carry the same store number (`#352` in the Overture
       name or `/locations/352` in its website, against the store's `ref`).
+
+    No key pairs Overture with OpenStreetMap: the `sources` of Overture places name no OpenStreetMap record, so a
+    family that All the Places does not carry (charging stations in this series) gets no silver match.
 
     Non-matches: a pair outside the spatial gate (`SILVER_GATE_M` metres), or two records near each other whose brands
     are both known and differ. A pair with no key and neither reason has no silver label.

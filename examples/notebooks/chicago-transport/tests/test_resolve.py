@@ -190,6 +190,24 @@ def test_a_pool_short_of_truck_pairs_gives_them_all_and_the_rest_goes_to_the_oth
     assert audit["split"].value_counts().to_dict() == {"calibration": 140, "held_out": 60}
 
 
+def test_the_audit_holds_the_pairs_the_allocator_planned_when_one_split_is_short():
+    # calibration pairs are scarce and held-out pairs plenty: held-out spares cannot make up calibration, so the queue
+    # is smaller than min(n, pairs in the pool), and the plan the allocator returns says by how much
+    pool = _with_families()
+    cal = pool["pair_key"].map(lambda k: resolve.pair_split(k, 0.7) == "calibration")
+    near_cal = cal & (pool["d_m"] <= 1000)
+    keep = ~near_cal | (near_cal.cumsum() <= 100)
+    pool = pool[keep]
+    audit = resolve.stratified_audit(pool, gate_m=1000, family_col="family")
+    plan = audit.attrs["take"]
+    n_sides = int(pool.loc[pool["d_m"] <= 1000, "pair_key"].map(lambda k: resolve.pair_split(k, 0.7) is not None).sum())
+    assert n_sides >= 200 and sum(plan.values()) < 200
+    assert len(audit) == sum(plan.values())
+    assert audit["split"].value_counts().to_dict() == {
+        sp: sum(v for (g, s), v in plan.items() if s == sp) for sp in resolve.SPLITS
+    }
+
+
 def test_a_family_of_a_group_that_the_sample_leaves_out_is_topped_up():
     pool = _with_families(truck_share=0.02)
     plain = resolve.stratified_audit(pool, gate_m=1000, family_col="family", min_per_family=0)
@@ -197,6 +215,53 @@ def test_a_family_of_a_group_that_the_sample_leaves_out_is_topped_up():
     fams = lambda a: set(a.merge(pool[["pair_key", "family"]], on="pair_key")["family"])  # noqa: E731
     assert fams(audit) >= fams(plain) and "rest_area" in fams(audit)
     assert len(audit) == 200 and _by_group(audit) == _by_group(plain)
+
+
+# ---- the frozen queue -----------------------------------------------------------------------------------------------
+
+
+def _queue(keys, group="truck"):
+    return pd.DataFrame(
+        {
+            "pair_key": keys,
+            "split": "calibration",
+            "stratum": 1,
+            "shown_round": 1,
+            "relabel": False,
+            "family_group": group,
+        }
+    )
+
+
+def test_a_queue_with_no_label_is_the_new_queue():
+    new, old = _queue(["1|2", "3|4"]), _queue(["5|6"])
+    assert resolve.frozen_queue(new, old, []).equals(new)
+    assert resolve.frozen_queue(new, None, set()).equals(new)
+
+
+def test_a_queue_with_a_label_is_kept_as_it_is_even_when_a_rebuild_differs():
+    new, old = _queue(["1|2", "3|4"], group="ev"), _queue(["5|6", "7|8"], group="other")
+    kept = resolve.frozen_queue(new, old, {"5|6"})
+    assert kept["pair_key"].tolist() == ["5|6", "7|8"] and list(kept.columns) == list(new.columns)
+    assert kept["family_group"].tolist() == ["other", "other"]  # the existing rows, not the rebuilt ones
+
+
+def test_a_labelled_pair_missing_from_the_queue_is_an_error_not_a_dropped_label():
+    old = _queue(["5|6"])
+    with pytest.raises(ValueError, match="not in audit_queue.*Fix"):
+        resolve.frozen_queue(_queue(["1|2"]), old, {"5|6", "9|9"})
+    with pytest.raises(ValueError, match="Fix"):
+        resolve.frozen_queue(_queue(["1|2"]), None, {"5|6"})
+    with pytest.raises(ValueError, match="1 labelled pairs.*Fix"):
+        resolve.check_labels_in_queue(["5|6", "9|9"], ["5|6"])
+    resolve.check_labels_in_queue(["5|6"], ["5|6", "7|8"])
+
+
+def test_a_labelled_queue_without_the_family_group_says_to_add_it_or_start_a_new_round():
+    old = _queue(["5|6"]).drop(columns="family_group")
+    with pytest.raises(ValueError, match="family_group.*Fix: add.*or start a new round"):
+        resolve.frozen_queue(_queue(["1|2"]), old, {"5|6"})
+    assert resolve.frozen_queue(_queue(["1|2"]), old, set())["pair_key"].tolist() == ["1|2"]  # no label: rebuilt
 
 
 # ---- thresholds ---------------------------------------------------------------------------------------------------

@@ -846,21 +846,23 @@ class XyzSeriesWriter(DataSourceWriter):
                 json.dump(marker, fh)
             return tok, S.folder_step(step_dir)
 
-        # each step is a few small files on a FUSE Volume: a pool, not a loop
-        touched = dict(r for r in S.pmap(complete, merged.items()) if r is not None)
-        from databricks.labs.gbx import progress
+        try:
+            # each step is a few small files on a FUSE Volume: a pool, not a loop
+            touched = dict(r for r in S.pmap(complete, merged.items()) if r is not None)
+            from databricks.labs.gbx import progress
 
-        progress.export_phase(self.root, "writing the root")
-        # always rebuilt: a rerun after a kill between the step markers and the root finds the root missing
-        S.publish(
-            self.root,
-            self.s,
-            base=self.metadata,
-            touched=touched,
-            retain=self.retain,
-            catalog=self.catalog,
-        )
-        self._end_progress()
+            progress.export_phase(self.root, "writing the root")
+            # always rebuilt: a rerun after a kill between the step markers and the root finds the root missing
+            S.publish(
+                self.root,
+                self.s,
+                base=self.metadata,
+                touched=touched,
+                retain=self.retain,
+                catalog=self.catalog,
+            )
+        finally:
+            self._end_progress()
 
     def _end_progress(self) -> None:
         from databricks.labs.gbx import progress

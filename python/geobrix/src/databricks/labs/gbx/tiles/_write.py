@@ -477,11 +477,29 @@ def _merge_group_of(tile_type: str):
     return _merge_group
 
 
-def _dedupe(spark, frame, keys: List[str], tile_type: str, merged_stage: str):
+# Merging the MVT of one key costs about 2 ms for each repeated row of it (measured: 193 s for the 92,000 repeats of notebook
+# 02's default size in one task), so a task is given about this many repeats, and no more tasks than the cluster spreads over.
+_MERGE_ROWS_PER_TASK = 2000
+
+
+def _merge_partitions(spark, duplicates: int) -> int:
+    """The tasks that merge ``duplicates`` repeated rows: enough to spread them, and at least one."""
+    return max(1, min(C.spread_cap(spark), -(-int(duplicates) // _MERGE_ROWS_PER_TASK)))
+
+
+def _dedupe(
+    spark,
+    frame,
+    keys: List[str],
+    tile_type: str,
+    merged_stage: str,
+    duplicates: int = 0,
+):
     """The frame with one row per key: refuses duplicate raster tiles, merges duplicate MVT and GeoJSON tiles.
 
     The merged rows are written to ``merged_stage`` here, so an undecodable payload refuses the write BEFORE the target
-    table is touched.
+    table is touched. ``duplicates`` is the count of repeated rows: the merge runs in as many tasks as it needs, cut by
+    key (a few small files would otherwise be merged in one task).
     """
     from pyspark.sql import functions as F
 
@@ -508,6 +526,7 @@ def _dedupe(spark, frame, keys: List[str], tile_type: str, merged_stage: str):
     singles = frame.join(dupkeys, keys, "left_anti")
     merged = (
         frame.join(dupkeys, keys, "left_semi")
+        .repartition(_merge_partitions(spark, duplicates), *kc)
         .groupBy(*kc)
         .applyInPandas(_merge_group_of(tile_type), frame.schema)
     )
@@ -1134,7 +1153,9 @@ def write(df, table: str, opts: WriteOptions, keep_state: bool = False) -> str:
         try:
             if ext["duplicates"]:
                 merged_made = True  # the stage the next finally drops exists from here
-                final = _dedupe(spark, staged, keys, tile_type, merged_stage)
+                final = _dedupe(
+                    spark, staged, keys, tile_type, merged_stage, ext["duplicates"]
+                )
             else:
                 final = staged
             final.select(*[_q(n) for n in out_columns(cols)]).createOrReplaceTempView(

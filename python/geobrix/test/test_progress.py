@@ -319,9 +319,9 @@ def test_series_status_counts_new_archives_with_rate_and_eta(tmp_path, monkeypat
         os.utime(p, (started + 1 + i, started + 1 + i))
     (tmp_path / "series.json").write_text("{}")  # not a step
     (tmp_path / ".x.pmtiles.partial").write_bytes(b"x")  # not a step
-    status = P.series_status(root, now=lambda: started + 21)
-    # 20 steps in the 20 s since the first archive: 80 left at 1 step/s = 80 s
-    assert status() == "20 of 100 steps written, 20.0 KB, ~1 min left"
+    status = P.series_status(root, now=lambda: started + 24)
+    # 20 steps in the 23 s since the first archive: 80 left at 0.87 step/s = 92 s
+    assert status() == "20 of 100 steps written, 20.0 KB, ~2 min left"
 
 
 def test_series_status_before_the_first_archive(tmp_path):
@@ -365,7 +365,7 @@ def test_series_status_counts_folder_steps(tmp_path):
         d.mkdir()
         os.utime(d, (started + 1, started + 1))
     (tmp_path / ".hidden").mkdir()
-    assert P.series_status(root)() == "2 of 4 steps written"
+    assert P.series_status(root, now=lambda: started + 10)() == "2 of 4 steps written"
 
 
 # ---- live Spark progress from a Spark Connect session's progress handler ----
@@ -517,3 +517,35 @@ def test_a_report_from_long_ago_shows_its_age(clock):
     assert live.text().endswith(
         ", no task finished in the last 5 min (last report 5 min 0 s ago)"
     )
+
+
+def test_a_malformed_spark_report_does_not_stop_the_heartbeat(capsys):
+    fake = FakeConnect()
+    with P.step("Export", beat=0.02, spark=fake):
+        fake.handlers[0](
+            [object()], 1, "op", False
+        )  # a report with none of the stage fields
+        time.sleep(0.2)
+    beats = [x for x in lines(capsys) if "still running" in x]
+    assert len(beats) >= 3  # the thread kept beating after the bad report
+
+
+def test_series_status_counts_a_step_once_its_file_has_settled(tmp_path):
+    import os
+
+    root = str(tmp_path)
+    P.export_started(root, 10, "pmtiles")
+    now = P.read_export(root)["started"] + 100
+    done = tmp_path / "a.pmtiles"
+    done.write_bytes(b"x" * 100)
+    os.utime(done, (now - 20, now - 20))
+    writing = tmp_path / "b.pmtiles"  # created a second ago: still being written
+    writing.write_bytes(b"x" * 10)
+    os.utime(writing, (now - 1, now - 1))
+    clock = [now]
+    status = P.series_status(root, now=lambda: clock[0])
+    assert status() == "1 of 10 steps written, 100 B"
+    writing.write_bytes(b"x" * 500)  # it grew, and is done a few seconds later
+    os.utime(writing, (now + 2, now + 2))
+    clock[0] = now + 10
+    assert status() == "2 of 10 steps written, 600 B"

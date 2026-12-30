@@ -177,6 +177,9 @@ class _StatusCall:
 
 
 STALL_AFTER = 300.0  # seconds with no finished task before a beat says so
+SETTLE_AFTER = (
+    3.0  # seconds a step file must be unchanged before a status counts it as written
+)
 STALE_AFTER = 60.0  # seconds without a report from the session before a beat shows the report's age
 
 
@@ -215,10 +218,12 @@ class _SparkProgress:
     def _handler(self, stages, inflight_tasks, operation_id, done) -> None:
         try:
             stages = list(stages)
+            finished = sum(
+                s.num_completed_tasks for s in stages
+            )  # before the store: a report that fails here is dropped
             with self._lock:
                 self._ops[operation_id] = (stages, inflight_tasks, bool(done))
                 self._heard = _clock()
-                finished = sum(s.num_completed_tasks for s in stages)
                 if finished != self._finished:
                     self._finished = finished
                     self._moved = _clock()
@@ -235,6 +240,14 @@ class _SparkProgress:
 
     def text(self) -> str:
         """``Spark: stage 41, 212 of 864 tasks, 8 running, 3.2 GB read`` for the latest running operation, or ''."""
+        try:
+            return self._text()
+        except (
+            Exception
+        ):  # noqa: BLE001 - a report this version cannot read must not end the heartbeat
+            return ""
+
+    def _text(self) -> str:
         with self._lock:
             ops = [(s, i) for s, i, d in self._ops.values() if not d and s]
             moved, heard = self._moved, self._heard
@@ -439,10 +452,13 @@ def each(items: Iterable, label: str, expected_each: Optional[str] = None) -> It
 EXPORT_FILE = ".gbx-export-progress.json"  # a dot name: a series listing skips it
 
 
-def export_started(root: str, total: int, layout: str) -> None:
+def export_started(
+    root: str, total: int, layout: str, phase: Optional[str] = None
+) -> None:
     """Record, under the series ``root``, that an export of ``total`` steps (``layout`` ``"pmtiles"`` or ``"folder"``)
     began now, and which steps the root held already. The series exporters call this before the write and
-    :func:`export_finished` after it; :func:`export_phase` marks the stages in between.
+    :func:`export_finished` after it; :func:`export_phase` marks the stages in between. ``phase`` names the stage the
+    export begins in (gathering tiles when not given).
     """
     os.makedirs(root, exist_ok=True)
     held = sorted(n for n in os.listdir(root) if not n.startswith("."))
@@ -452,7 +468,7 @@ def export_started(root: str, total: int, layout: str) -> None:
         "layout": layout,
         "started": now,
         "held": held,
-        "phases": [[PHASE_GATHERING, now]],
+        "phases": [[phase or PHASE_GATHERING, now]],
     }
     _write_export(root, doc)
 
@@ -503,8 +519,9 @@ def series_status(root: str, now: Callable[[], float] = time.time) -> Callable[[
     Each call reads the export's record and lists the folder, and returns for example
     ``"1,204 of 8,760 steps written, 3.1 GB, ~14 min left"``. It counts the steps this export has created (names the root did not hold when it began), so a step an
     append replaces is not counted. The rate and the time left come from the steps done over the time since the first
-    one appeared (the time the tiles took to gather is not in them). No Spark call; each call stats only the names it
-    has not seen before.
+    one appeared (the time the tiles took to gather is not in them). A step counts once its file has not changed for
+    a few seconds, so one still being written is not counted. No Spark call; each call stats the names it has not
+    counted yet.
     """
     seen: dict = {}  # name -> (size, mtime) of a step counted
     held: Optional[set] = None
@@ -518,45 +535,52 @@ def series_status(root: str, now: Callable[[], float] = time.time) -> Callable[[
         if held is None:
             held = set(rec.get("held", ()))
         pm = rec.get("layout") == "pmtiles"
+        phases = rec.get("phases") or [[PHASE_GATHERING, 0]]
+        phase = phases[-1][0]
         try:
-            entries = list(os.scandir(root))
+            names = [e.name for e in os.scandir(root) if pm or e.is_dir()]
         except OSError:
             return ""
-        new = []
-        for e in entries:
-            if e.name.startswith(".") or e.name in seen or e.name in held:
-                continue
-            if pm and not e.name.endswith(".pmtiles"):
-                continue
-            if not pm and not e.is_dir():
-                continue
-            new.append(e)
+        look = [
+            n
+            for n in names
+            if not n.startswith(".")
+            and n not in seen
+            and n not in held
+            and (not pm or n.endswith(".pmtiles"))
+        ]
 
-        def stat_of(e):
+        def stat_of(name):
             try:
-                st = e.stat()
-                return e.name, (st.st_size, st.st_mtime)
+                st = os.stat(os.path.join(root, name))
+                return name, (st.st_size, st.st_mtime)
             except OSError:
                 return None
 
         # a stat on a Volume takes tens of milliseconds, and a beat may find thousands of new steps: a few at a time
-        if len(new) > 16:
+        if len(look) > 16:
             from concurrent.futures import ThreadPoolExecutor
 
             with ThreadPoolExecutor(8) as pool:
-                found = list(pool.map(stat_of, new))
+                found = list(pool.map(stat_of, look))
         else:
-            found = [stat_of(e) for e in new]
-        seen.update(f for f in found if f is not None)
+            found = [stat_of(n) for n in look]
+        clock = now()
+        for f in found:
+            if f is None:
+                continue
+            name, (size, mtime) = f
+            # a file is a step once it has not changed for a few seconds (or the root is being written: no archive is
+            # still being written then); until then it is looked at again, so its bytes are the final ones
+            if phase == PHASE_ROOT or (size > 0 and clock - mtime >= SETTLE_AFTER):
+                seen[name] = (size, mtime)
         done = len(seen)
-        phases = rec.get("phases") or [[PHASE_GATHERING, 0]]
-        phase = phases[-1][0]
         if done == 0:
             return f"0 of {total:,} steps written yet ({phase})"
         text = f"{done:,} of {total:,} steps written"
         if pm:
             text += f", {_size(sum(v[0] for v in seen.values()))}"
-        window = now() - min(v[1] for v in seen.values())
+        window = clock - min(v[1] for v in seen.values())
         if done >= 5 and window > 0 and done < total:
             text += f", ~{_approx((total - done) * window / done)} left"
         if phase == PHASE_ROOT:

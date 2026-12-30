@@ -153,8 +153,12 @@ def _keep_time(opts: Dict[str, Any], block: Optional[Dict[str, Any]]) -> None:
 
 
 _SERIES_OPTIONS = {"mode", "retain", "catalog", "timeformat", "metadata", "period"}
-_SERIES_PARTITIONS = 32  # a few-file table reads in one task; a year of hourly steps took 5.5 min in one, see _series_frame
 _FOLDER_SERIES_OPTIONS = {"scheme", "tilecompression"}
+
+
+def _series_fan_out(spark, n_steps: int) -> int:
+    """How many partitions the frame of a series export is cut into: one for each step up to ``C.spread_cap``."""
+    return max(1, min(n_steps, C.spread_cap(spark)))
 
 
 def _declared_period(info: Dict[str, Any]) -> Optional[str]:
@@ -256,11 +260,13 @@ def _series_frame(
         "z", "x", "y", F.col("tile").alias("bytes"), F.col(_q(info["time_col"]))
     )
     if layout == "pmtiles" and len(sel.values) > 1:
-        # a table of a few files is one read task, and the writer's task loop is per row: fan out by step, so a step's
-        # tiles stay in one task (it folds the repeats of a tile there) and the steps spread over the cluster
+        # cut by step: all the tiles of a step are in one task, which folds the repeats of a tile there and writes the
+        # step's archive on its own node (stepsWhole), so the steps spread over the cluster and not over the driver's
+        # Volume writes. This shuffle is not skipped for a table of many files: the archives need whole steps.
         frame = frame.repartition(
-            min(_SERIES_PARTITIONS, len(sel.values)), F.col(_q(info["time_col"]))
+            _series_fan_out(spark, len(sel.values)), F.col(_q(info["time_col"]))
         )
+        opts["stepsWhole"] = "true"  # internal
     return frame, opts, mode
 
 

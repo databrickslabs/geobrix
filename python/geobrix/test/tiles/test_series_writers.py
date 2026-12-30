@@ -982,21 +982,222 @@ def test_the_local_assembly_folder_is_removed_after_a_commit(tmp_path):
     assert set(glob.glob(os.path.join(local_temp_root(), "gbx_series_*"))) == before
 
 
-def test_a_cold_listing_opens_many_steps_on_the_pool(spark, tmp_path):
+def test_a_cold_listing_opens_many_steps_on_the_pool(spark, tmp_path, monkeypatch):
     root = tmp_path / "s"
     pm(frame(spark, steps(range(40))), root)
     marker = json.load(open(root / S.MARKER))
     settings = S.Settings(
         **{k: marker[k] for k in S.Settings.__dataclass_fields__ if k in marker}
     )
+    gate = threading.Barrier(4, timeout=20)  # four opens must be under way together
     opened = []
     real = S.pmtiles_step
-    S.pmtiles_step = lambda p: (opened.append(p), real(p))[1]
-    try:
-        got = S.list_steps(
-            str(root), settings, {}, None
-        )  # no record: every archive is opened
-    finally:
-        S.pmtiles_step = real
+
+    def open_step(path):
+        opened.append(path)
+        gate.wait() if len(opened) <= 4 else None
+        return real(path)
+
+    monkeypatch.setattr(S, "pmtiles_step", open_step)
+    got = S.list_steps(
+        str(root), settings, {}, None
+    )  # no record: every archive is opened
     assert len(got) == 40 and len(opened) == 40
     assert all(v["token"] == k for k, v in got.items())
+
+
+# ---- a step is staged on the local disk only within what the disk can hold ----
+
+
+def _spy_assemble(monkeypatch, pause=0.0):
+    """Record where each archive is assembled and how many local archives exist at that moment."""
+    from databricks.labs.gbx.ds.tiles.backend import PMTilesBackend
+
+    seen = []
+    real = PMTilesBackend.assemble
+
+    def spy(self, tiles, info, out):
+        real(self, tiles, info, out)
+        here = os.path.dirname(out)
+        seen.append((out, len([n for n in os.listdir(here) if n.endswith(".pmtiles")])))
+        time.sleep(pause)  # the archive is held for a moment, so that threads overlap
+
+    monkeypatch.setattr(PMTilesBackend, "assemble", spy)
+    return seen
+
+
+def test_a_step_above_the_local_budget_is_assembled_on_the_volume_only(
+    tmp_path, monkeypatch
+):
+    from databricks.labs.gbx.ds import pmtiles as pm_mod
+
+    monkeypatch.setattr(pm_mod, "local_stage_budget", lambda *a, **k: 1000)
+    made = []
+    real_dir = pm_mod.new_local_temp_dir
+    monkeypatch.setattr(
+        pm_mod, "new_local_temp_dir", lambda p: (made.append(p), real_dir(p))[1]
+    )
+    seen = _spy_assemble(monkeypatch)
+    root = tmp_path / "s"
+    w = _pm_writer(root, period="PT1H")
+    w.commit([w.write(iter(steps(range(6))))])
+    assert len(seen) == 6 and all(o.startswith(str(root)) for o, _ in seen)
+    assert not made  # no local folder was made at all
+    assert len(json.load(open(root / "series.json"))["time"]["tokens"]) == 6
+    assert not [n for n in os.listdir(root) if n.endswith(".partial")]
+
+
+def test_the_steps_staged_locally_at_once_stay_within_the_budget(tmp_path, monkeypatch):
+    from databricks.labs.gbx.ds import pmtiles as pm_mod
+
+    monkeypatch.setattr(pm_mod, "_archive_bound", lambda entries: 1000)
+    monkeypatch.setattr(pm_mod, "local_stage_budget", lambda *a, **k: 4500)
+    seen = _spy_assemble(monkeypatch, pause=0.05)
+    root = tmp_path / "s"
+    w = _pm_writer(root, period="PT1H")
+    w.commit([w.write(iter(steps(range(24))))])
+    assert len(seen) == 24 and not any(o.startswith(str(root)) for o, _ in seen)
+    assert (
+        2 <= max(n for _, n in seen) <= 4
+    )  # 4 x 1000 bytes fit in 4500, a 5th does not
+    assert len(json.load(open(root / "series.json"))["time"]["tokens"]) == 24
+
+
+def test_the_local_budget_is_half_the_free_disk_unless_set(monkeypatch):
+    import shutil
+
+    from databricks.labs.gbx.ds import pmtiles as pm_mod
+
+    monkeypatch.delenv("GBX_SERIES_LOCAL_MB", raising=False)
+    monkeypatch.setattr(
+        shutil, "disk_usage", lambda p: shutil._ntuple_diskusage(100, 40, 60)
+    )
+    assert pm_mod.local_stage_budget() == 30
+    assert pm_mod.local_stage_budget(tasks=3) == 10  # tasks that share one node's disk
+    monkeypatch.setenv("GBX_SERIES_LOCAL_MB", "2")
+    assert pm_mod.local_stage_budget() == 2 << 20
+
+
+def test_a_failed_write_of_a_new_step_leaves_no_file_under_its_name(
+    tmp_path, monkeypatch
+):
+
+    from databricks.labs.gbx.ds import pmtiles as pm_mod
+
+    root = tmp_path / "s"
+    w = _pm_writer(root, period="PT1H")
+    msg = w.write(iter(steps([0, 1])))
+
+    def cut(src, dst, length=0):
+        dst.write(src.read(50))
+        raise OSError("the Volume went away")
+
+    monkeypatch.setattr(pm_mod.shutil, "copyfileobj", cut)
+    with pytest.raises(OSError, match="went away"):
+        w.commit([msg])
+    monkeypatch.undo()
+    assert not [n for n in os.listdir(root) if n.endswith(".pmtiles")]
+
+
+def test_a_step_another_writer_made_meanwhile_is_checked_before_it_is_replaced(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "s"
+
+    def minute(m):
+        return [(H0 + dt.timedelta(minutes=m), 0, 0, 0, png(1))]
+
+    w = _pm_writer(root, timeUnit="hour")
+    w.commit([w.write(iter(minute(390)))])  # 06:30
+    path = root / "20260601T06Z.pmtiles"
+    before = path.read_bytes()
+    real = os.listdir
+    # the listing the second commit takes at its start does not show the step: another writer made it after
+    monkeypatch.setattr(
+        os, "listdir", lambda p=".": [] if str(p) == str(root) else real(p)
+    )
+    w2 = _pm_writer(root, timeUnit="hour")
+    with pytest.raises(Exception, match=r"cut to the same token.*Fix:"):
+        w2.commit([w2.write(iter(minute(405)))])  # 06:45
+    monkeypatch.undo()
+    assert path.read_bytes() == before
+
+
+def test_xyz_commit_removes_the_progress_record_when_it_fails(tmp_path, monkeypatch):
+    from databricks.labs.gbx import progress
+
+    root = str(tmp_path / "s")
+    from databricks.labs.gbx.ds.xyz import XyzSeriesWriter
+
+    w = XyzSeriesWriter(
+        root, {"timeCol": "t", "period": "PT1H", "stepTotal": "2"}, True, SCHEMA
+    )
+    assert progress.read_export(root) is not None
+    msg = w.write(iter(steps([0, 1])))
+
+    def refuse(*a, **k):
+        raise OSError("the root cannot be written")
+
+    monkeypatch.setattr(S, "publish", refuse)
+    with pytest.raises(OSError, match="root cannot"):
+        w.commit([msg])
+    assert progress.read_export(root) is None
+
+
+# ---- a task that holds whole steps writes their archives (stepsWhole) ----
+
+
+def test_a_task_that_holds_whole_steps_writes_their_archives_itself(tmp_path):
+    root = tmp_path / "s"
+    w = _pm_writer(root, timeUnit="hour", stepsWhole="true")
+    msg = w.write(iter(steps(range(6))))
+    on_disk = sorted(n for n in os.listdir(root) if n.endswith(".pmtiles"))
+    assert on_disk == [f"2026060{1}T0{h}Z.pmtiles" for h in range(6)]  # before commit
+    assert [tok for _, tok, _ in msg.done] == [n[:-8] for n in on_disk]
+    assert all(got["token"] == tok for _, tok, got in msg.done)
+    assert not os.path.exists(
+        msg.bin_path or "/nonexistent"
+    )  # the tiles are in the archives
+    w.commit([msg])
+    doc = json.load(open(root / "series.json"))
+    assert doc["time"]["tokens"] == [n[:-8] for n in on_disk]
+    assert not [n for n in os.listdir(root) if n.endswith(".partial")]
+
+
+def test_each_task_of_a_write_that_cut_by_step_writes_its_own_steps(spark, tmp_path):
+    root = tmp_path / "s"
+    df = frame(spark, steps(range(12))).repartition(4, "t")
+    doc = pm(df, root, timeUnit="hour", stepsWhole="true", stepTotal=12)
+    assert len(doc["time"]["tokens"]) == 12
+    assert meta(root / "20260601T07Z.pmtiles")["gbx:time"]["token"] == "20260601T07Z"
+    assert not [n for n in os.listdir(root) if n.endswith(".partial") or "export" in n]
+
+
+def test_a_step_that_reached_two_tasks_is_refused_with_a_fix(tmp_path):
+    root = tmp_path / "s"
+    w = _pm_writer(root, timeUnit="hour", stepsWhole="true")
+    one = w.write(iter(steps([0, 1])))
+    two = w.write(iter(steps([1, 2])))
+    with pytest.raises(ValueError, match=r"reached two tasks.*Fix:"):
+        w.commit([one, two])
+
+
+def test_a_write_by_whole_steps_needs_the_unit(tmp_path):
+    with pytest.raises(ValueError, match=r"series unit.*Fix:"):
+        _pm_writer(tmp_path / "s", stepsWhole="true")
+
+
+def test_a_big_step_of_a_task_is_assembled_on_the_volume_only(tmp_path, monkeypatch):
+    from databricks.labs.gbx.ds import pmtiles as pm_mod
+
+    monkeypatch.setattr(pm_mod, "local_stage_budget", lambda *a, **k: 1000)
+    made = []
+    real_dir = pm_mod.new_local_temp_dir
+    monkeypatch.setattr(
+        pm_mod, "new_local_temp_dir", lambda p: (made.append(p), real_dir(p))[1]
+    )
+    root = tmp_path / "s"
+    w = _pm_writer(root, timeUnit="hour", stepsWhole="true")
+    w.commit([w.write(iter(steps(range(3))))])
+    assert not made
+    assert len(json.load(open(root / "series.json"))["time"]["tokens"]) == 3

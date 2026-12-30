@@ -585,10 +585,34 @@ def test_a_series_export_frame_fans_out_by_step(spark, request):
     frame, opts, _ = PM._series_frame(
         spark, table, info, sel, conds, {}, layout="pmtiles"
     )
-    assert frame.rdd.getNumPartitions() == 32
-    assert opts["stepTotal"] == 50
+    assert frame.rdd.getNumPartitions() == min(
+        50, int(spark.conf.get("spark.sql.shuffle.partitions"))
+    )
+    assert opts["stepsWhole"] == "true" and opts["stepTotal"] == 50
     conds, sel = PM._slice_filter(spark, table, info, "latest", None)
     frame, opts, _ = PM._series_frame(
         spark, table, info, sel, conds, {}, layout="pmtiles"
     )
-    assert opts["stepTotal"] == 1
+    assert opts["stepTotal"] == 1 and "stepsWhole" not in opts  # one step: no fan-out
+
+
+def test_the_fan_out_follows_the_sessions_shuffle_partitions_when_numeric():
+    from databricks.labs.gbx.tiles import _pmtiles as PM
+
+    class Conf:
+        def __init__(self, value):
+            self.value = value
+
+        def get(self, key):
+            if isinstance(self.value, Exception):
+                raise self.value
+            return self.value
+
+    class Session:
+        def __init__(self, value):
+            self.conf = Conf(value)
+
+    assert PM._series_fan_out(Session("8"), 50) == 8
+    assert PM._series_fan_out(Session("8"), 3) == 3  # never more partitions than steps
+    assert PM._series_fan_out(Session("auto"), 8760) == 32
+    assert PM._series_fan_out(Session(RuntimeError("no")), 8760) == 32

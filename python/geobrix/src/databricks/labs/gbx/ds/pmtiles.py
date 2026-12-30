@@ -8,8 +8,10 @@ import gzip
 import json
 import os
 import shutil
+import threading
 import uuid
 import zlib
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Dict, Iterator, List, Optional
 
@@ -33,7 +35,7 @@ from databricks.labs.gbx.ds.tiles.catalog import (
 from databricks.labs.gbx.ds.tiles.grid import SlippyGrid
 from databricks.labs.gbx.ds.tiles.merge import is_geojson, is_gzip
 from databricks.labs.gbx.ds.vector import _resolve_single_file_output
-from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_dir
+from databricks.labs.gbx.pyrx.core.local_temp import local_temp_root, new_local_temp_dir
 
 if TYPE_CHECKING:
     # Runtime uses of TileType are function-local (pmtiles is optional); this import
@@ -369,12 +371,79 @@ class PMTilesSeriesCommit(WriterCommitMessage):
     steps: List[int] = field(
         default_factory=list
     )  # the steps this task holds (tiles._time.micros)
+    #: a task that wrote its steps' archives itself (``stepsWhole``): for each step its micros, token and archive info
+    done: List[tuple] = field(default_factory=list)
+
+
+# A thread pool gains nothing past about this many writes at once on a FUSE Volume (measured: 4, 8 and 16 workers took
+# the same time), so a step is staged on the local disk only when this many steps of its size fit in the budget.
+_STAGE_SHARE = 4
+
+
+def local_stage_budget(tasks: int = 1) -> int:
+    """Bytes of local disk a series write may hold in staged archives at once: half of what the disk has free, shared by
+    ``tasks`` tasks that run on one node. ``GBX_SERIES_LOCAL_MB`` sets it (per process, as set).
+    """
+    given = os.environ.get("GBX_SERIES_LOCAL_MB", "").strip()
+    if given:
+        return int(float(given) * 1024 * 1024)
+    free = shutil.disk_usage(local_temp_root()).free
+    return free // 2 // max(1, tasks)
+
+
+def _archive_bound(entries) -> int:
+    """An upper bound of the archive of ``entries`` (the tiles, their directory entries, the header, root and metadata),
+    known before the archive is made: the entries carry their lengths."""
+    return sum(e.length for e in entries) + 32 * len(entries) + (32 << 10)
+
+
+class _LocalStage:
+    """The local disk a series write holds at once. A step whose archive is a quarter of the budget or less is assembled
+    here, many at a time up to the budget (a thread waits for room); a bigger one is assembled on the Volume, so the local
+    disk never limits the size of a step. The folder is made when the first step needs it.
+    """
+
+    def __init__(self, budget: int):
+        self.budget = budget
+        self._held = 0
+        self._dir: Optional[str] = None
+        self._cv = threading.Condition()
+
+    def small(self, bound: int) -> bool:
+        return bound <= self.budget // _STAGE_SHARE
+
+    def path(self, name: str) -> str:
+        with self._cv:
+            if self._dir is None:
+                self._dir = new_local_temp_dir("gbx_series_")
+        return os.path.join(self._dir, name)
+
+    @contextmanager
+    def hold(self, bound: int):
+        with self._cv:
+            self._cv.wait_for(
+                lambda: self._held == 0 or self._held + bound <= self.budget
+            )
+            self._held += bound
+        try:
+            yield
+        finally:
+            with self._cv:
+                self._held -= bound
+                self._cv.notify_all()
+
+    def close(self) -> None:
+        if self._dir is not None:
+            shutil.rmtree(self._dir, ignore_errors=True)
+            self._dir = None
 
 
 class PMTilesSeriesWriter(DataSourceWriter):
     """``root/{token}.pmtiles`` per step plus ``root/series.json`` (``tiles._series``). Executors stream tiles to one
-    scratch bin per task, each entry tagged with its step; the driver assembles each step's archive (a temporary name, then
-    a move), checks repeated tiles, and publishes the root. A first write marks the root (provisional) before any task
+    scratch bin per task, each entry tagged with its step; the driver assembles each step's archive (on the local disk
+    when it is small, else on the Volume under a temporary name, then a move), checks repeated tiles, and publishes the
+    root. A tile-table export cuts its frame by step (``stepsWhole``, internal): each task then holds whole steps and
+    writes their archives itself, and the driver only publishes the root. A first write marks the root (provisional) before any task
     writes, so a killed driver leaves a root that append and overwrite accept. Every option is checked in ``__init__``,
     before a tile is written: a refusal in ``publish`` would leave steps with no root. ``commit`` and ``abort`` run on
     separate copies of the writer, so ``abort`` works from the messages and the disk, never from state ``commit`` set.
@@ -447,12 +516,24 @@ class PMTilesSeriesWriter(DataSourceWriter):
             )
         self.scratch_dir = _scratch.new_scratch_dir(self.root)
         _scratch.gc_stale_scratch(self.root)
+        # internal: the export cut its frame by step, so each task holds all the tiles of the steps it holds and writes
+        # their archives itself; the driver only publishes the root
+        self.whole = str(opts.get("stepswhole", "")).lower() == "true"
+        if self.whole and self.period is None and self.unit is None:
+            raise ValueError(
+                "pmtiles_gbx: a task cannot name a step it holds alone without the series unit. Fix: pass period or timeUnit"
+            )
         # internal: how many steps a tile-table export writes, for the status line of a long export
         total = opts.get("steptotal")
         if total and str(total).isdigit():
             from databricks.labs.gbx import progress
 
-            progress.export_started(self.root, int(total), "pmtiles")
+            progress.export_started(
+                self.root,
+                int(total),
+                "pmtiles",
+                progress.PHASE_ARCHIVES if self.whole else progress.PHASE_GATHERING,
+            )
 
     def write(self, iterator: Iterator) -> WriterCommitMessage:
         from pmtiles.tile import zxy_to_tileid
@@ -478,117 +559,99 @@ class PMTilesSeriesWriter(DataSourceWriter):
             steps.add(step)
             writer.add(z, x, y, zxy_to_tileid(z, x, y), bytes(row[ib]), step=step)
         bin_path, idx_path = writer.close()
+        if self.whole and steps:
+            return self._write_steps(bin_path, idx_path, sorted(steps))
         return PMTilesSeriesCommit(
             bin_path=bin_path, idx_path=idx_path, steps=sorted(steps)
         )
 
-    def commit(self, messages: List[Optional[WriterCommitMessage]]) -> None:
+    def _write_steps(
+        self, bin_path: str, idx_path: str, steps: List[int]
+    ) -> WriterCommitMessage:
+        """A task that holds whole steps writes their archives, on the node that holds the tiles, so the Volume's writes
+        are spread over the cluster and not queued on the driver."""
         from collections import defaultdict
 
-        from pmtiles.tile import TileType
+        from databricks.labs.gbx.tiles import _series as S
+        from databricks.labs.gbx.tiles import _time as T
+
+        by_step: Dict[int, List[_shard.Entry]] = defaultdict(list)
+        for e in _shard.read_entries(idx_path, self.scratch_dir):
+            by_step[e.step].append(e)
+        values = {k: T.from_micros(k, self.kind) for k in sorted(by_step)}
+        kinds = self._check_steps(by_step, values)
+        s = S.settings_for(
+            self.root,
+            "pmtiles",
+            list(values.values()),
+            kind=self.kind,
+            period=self.period,
+            time_format=self.time_format,
+            unit=self.unit,
+        )
+        T.tokens(
+            list(values.values()), s.unit, s.time_format
+        )  # two steps, one token: refused
+        toks = {k: S.step_token(v, s) for k, v in values.items()}
+        stage = _LocalStage(local_stage_budget(tasks=os.cpu_count() or 1))
+        try:
+            got = self._build_steps(
+                by_step, values, toks, kinds, s, stage, tag=uuid.uuid4().hex[:8]
+            )
+        finally:
+            stage.close()
+        for path in (bin_path, idx_path):  # the tiles are in their archives now
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        return PMTilesSeriesCommit(
+            bin_path="",
+            idx_path="",
+            steps=steps,
+            done=[(k, toks[k], got[toks[k]]) for k in sorted(by_step)],
+        )
+
+    def commit(self, messages: List[Optional[WriterCommitMessage]]) -> None:
+        from collections import defaultdict
 
         from databricks.labs.gbx.tiles import _series as S
         from databricks.labs.gbx.tiles import _time as T
 
         published = False
         try:
-            by_step: Dict[int, List[_shard.Entry]] = defaultdict(list)
-            for msg in messages:
-                if isinstance(msg, PMTilesSeriesCommit):
-                    for e in _shard.read_entries(msg.idx_path, self.scratch_dir):
-                        by_step[e.step].append(e)
-            if not by_step:
-                return
-            self._phase("writing archives")
-            values = {k: T.from_micros(k, self.kind) for k in sorted(by_step)}
-            # every step's repeats are checked before any archive is written
-
-            def check(item):
-                k, entries = item
-                sample = next(iter(_shard.stream_sorted(entries[:1])))[1]
-                _refuse_geojson(sample)
-                kind = self.tile_type_override or sniff_tile_type(sample)
-                if kind != TileType.MVT:
-                    ids = sorted(e.tileid for e in entries)
-                    dup = next((a for a, b in zip(ids, ids[1:]) if a == b), None)
-                    if dup is not None:
-                        e = next(e for e in entries if e.tileid == dup)
-                        raise ValueError(
-                            f"pmtiles_gbx: the tile {e.z}/{e.x}/{e.y} is repeated at {T.iso(values[k])}. "
-                            "Fix: one mosaic per step: combine the step's rasters (mint_vrt or a VRT per step) before the pyramid"
-                        )
-                return k, kind
-
-            # the steps are independent files and each costs a few file system round trips: a pool, not a loop
-            kinds = dict(S.pmap(check, sorted(by_step.items())))
-            s = S.settings_for(
-                self.root,
-                "pmtiles",
-                list(values.values()),
-                period=self.period,
-                time_format=self.time_format,
-                unit=self.unit,
-            )
-            T.tokens(
-                list(values.values()), s.unit, s.time_format
-            )  # two steps, one token: refused
-            toks = {
-                k: S.step_token(v, s) for k, v in values.items()
-            }  # a value finer than the unit: refused
-
-            on_disk = set(
-                os.listdir(self.root)
-            )  # one listing, not a stat for each step
-
-            def same_token(k):  # one token, one value, across writes too
-                if f"{toks[k]}.pmtiles" not in on_disk:
+            if any(isinstance(m, PMTilesSeriesCommit) and m.done for m in messages):
+                touched, s = self._merge_done(messages)
+            else:
+                by_step: Dict[int, List[_shard.Entry]] = defaultdict(list)
+                for msg in messages:
+                    if isinstance(msg, PMTilesSeriesCommit):
+                        for e in _shard.read_entries(msg.idx_path, self.scratch_dir):
+                            by_step[e.step].append(e)
+                if not by_step:
                     return
-                have = S.pmtiles_step(S.step_path(self.root, s, toks[k]))
-                if have is not None and T.micros(T.from_iso(have["value"])) != T.micros(
-                    values[k]
-                ):
-                    raise T.same_token_error(
-                        toks[k], T.from_iso(have["value"]), values[k], s.time_format
-                    )
-
-            S.pmap(same_token, sorted(by_step))
-            period = s.period  # a step's own period is the declared one, else none
-
-            def build(item):
-                k, entries = item
-                tok = toks[k]
-                meta = {
-                    **self.metadata,
-                    "gbx:time": {
-                        "value": T.iso(values[k]),
-                        "token": tok,
-                        "period": period,
-                    },
-                }
-                info = build_header_info(
-                    [(e.z, e.x, e.y) for e in entries],
-                    self.grid,
-                    kinds[k],
-                    self.compression,
-                    meta,
-                    self.bounds,
+                self._phase("writing archives")
+                values = {k: T.from_micros(k, self.kind) for k in sorted(by_step)}
+                kinds = self._check_steps(by_step, values)
+                s = S.settings_for(
+                    self.root,
+                    "pmtiles",
+                    list(values.values()),
+                    period=self.period,
+                    time_format=self.time_format,
+                    unit=self.unit,
                 )
-                # assembled on the local disk (many small writes), then put on the Volume in one write: a FUSE Volume
-                # makes a file in about 70 ms and a rename in about 150 ms, whatever the thread count
-                local = os.path.join(local_dir, f"{tok}.pmtiles")
-                PMTilesBackend().assemble(
-                    lambda g=entries: _shard.stream_sorted(g), info, local
-                )
-                got = S.pmtiles_step(local)
-                self._put_step(local, S.step_path(self.root, s, tok), tok)
-                os.remove(local)
-                return tok, got
-
-            local_dir = new_local_temp_dir("gbx_series_")
-            try:
-                touched = dict(S.pmap(build, sorted(by_step.items())))
-            finally:
-                shutil.rmtree(local_dir, ignore_errors=True)
+                T.tokens(
+                    list(values.values()), s.unit, s.time_format
+                )  # two steps, one token: refused
+                toks = {
+                    k: S.step_token(v, s) for k, v in values.items()
+                }  # a value finer than the unit: refused
+                stage = _LocalStage(local_stage_budget())
+                try:
+                    touched = self._build_steps(by_step, values, toks, kinds, s, stage)
+                finally:
+                    stage.close()
             self._phase("writing the root")
             S.publish(
                 self.root,
@@ -609,27 +672,183 @@ class PMTilesSeriesWriter(DataSourceWriter):
             if not published:
                 S.end_unfinished(self.root)
 
-    def _put_step(self, local: str, final: str, tok: str) -> None:
+    def _merge_done(self, messages: List[Optional[WriterCommitMessage]]):
+        """The steps the tasks wrote: ``({token: archive info}, settings)``. A step two tasks wrote, or two values cut to
+        one token, is refused."""
+        from databricks.labs.gbx.tiles import _series as S
+        from databricks.labs.gbx.tiles import _time as T
+
+        done = [
+            d for m in messages if isinstance(m, PMTilesSeriesCommit) for d in m.done
+        ]
+        seen: Dict[int, str] = {}
+        for k, tok, _ in done:
+            if k in seen:
+                raise ValueError(
+                    f"pmtiles_gbx: the tiles of the step {T.iso(T.from_micros(k, self.kind))} reached two tasks. "
+                    "Fix: cut the frame by the time column before the write (repartition(n, time_col))"
+                )
+            seen[k] = tok
+        values = [T.from_micros(k, self.kind) for k in sorted(seen)]
+        s = S.settings_for(
+            self.root,
+            "pmtiles",
+            values,
+            kind=self.kind,
+            period=self.period,
+            time_format=self.time_format,
+            unit=self.unit,
+        )
+        T.tokens(
+            values, s.unit, s.time_format
+        )  # two steps in two tasks, one token: refused
+        return {tok: got for _, tok, got in done}, s
+
+    def _check_steps(self, by_step, values) -> Dict[int, "TileType"]:
+        """The tile type of each step of ``by_step`` (``{micros: entries}``), after checking that no step holds a GeoJSON
+        tile or a repeated raster tile: every step is checked before any archive is written.
+        """
+        from pmtiles.tile import TileType
+
+        from databricks.labs.gbx.tiles import _series as S
+        from databricks.labs.gbx.tiles import _time as T
+
+        def check(item):
+            k, entries = item
+            sample = next(iter(_shard.stream_sorted(entries[:1])))[1]
+            _refuse_geojson(sample)
+            kind = self.tile_type_override or sniff_tile_type(sample)
+            if kind != TileType.MVT:
+                ids = sorted(e.tileid for e in entries)
+                dup = next((a for a, b in zip(ids, ids[1:]) if a == b), None)
+                if dup is not None:
+                    e = next(e for e in entries if e.tileid == dup)
+                    raise ValueError(
+                        f"pmtiles_gbx: the tile {e.z}/{e.x}/{e.y} is repeated at {T.iso(values[k])}. "
+                        "Fix: one mosaic per step: combine the step's rasters (mint_vrt or a VRT per step) before the pyramid"
+                    )
+            return k, kind
+
+        # the steps are independent files and each costs a few file system round trips: a pool, not a loop
+        return dict(S.pmap(check, sorted(by_step.items())))
+
+    def _build_steps(
+        self, by_step, values, toks, kinds, s, stage: _LocalStage, tag: str = ""
+    ):
+        """Assemble and put the archive of each step of ``by_step`` (``{micros: entries}``) on a pool; returns
+        ``{token: archive info}``. A step another write made with another value is refused, before it is replaced.
+        """
+        from databricks.labs.gbx.tiles import _series as S
+        from databricks.labs.gbx.tiles import _time as T
+
+        on_disk = set(os.listdir(self.root))  # one listing, not a stat for each step
+
+        def same_token(k, listed=True):  # one token, one value, across writes too
+            if listed and f"{toks[k]}.pmtiles" not in on_disk:
+                return
+            have = S.pmtiles_step(S.step_path(self.root, s, toks[k]))
+            if have is not None and T.micros(T.from_iso(have["value"])) != T.micros(
+                values[k]
+            ):
+                raise T.same_token_error(
+                    toks[k], T.from_iso(have["value"]), values[k], s.time_format
+                )
+
+        S.pmap(same_token, sorted(by_step))
+        period = s.period  # a step's own period is the declared one, else none
+
+        def build(item):
+            k, entries = item
+            tok = toks[k]
+            meta = {
+                **self.metadata,
+                "gbx:time": {
+                    "value": T.iso(values[k]),
+                    "token": tok,
+                    "period": period,
+                },
+            }
+            info = build_header_info(
+                [(e.z, e.x, e.y) for e in entries],
+                self.grid,
+                kinds[k],
+                self.compression,
+                meta,
+                self.bounds,
+            )
+            final = S.step_path(self.root, s, tok)
+            stream = lambda g=entries: _shard.stream_sorted(g)  # noqa: E731
+            recheck = lambda: same_token(k, listed=False)  # noqa: E731
+            bound = _archive_bound(entries)
+            if stage.small(bound):
+                # assembled on the local disk (many small writes), then put on the Volume in one write: a FUSE Volume
+                # makes a file in about 70 ms and a rename in about 150 ms, whatever the thread count
+                with stage.hold(bound):
+                    local = stage.path(f"{tok}.pmtiles")
+                    try:
+                        PMTilesBackend().assemble(stream, info, local)
+                        got = S.pmtiles_step(local)
+                        self._put_step(local, final, tok, recheck, tag)
+                    finally:
+                        if os.path.exists(local):
+                            os.remove(local)
+                return tok, got
+            # a step too big for the local disk is assembled on the Volume, under a temporary name, then moved
+            partial = self._partial(tok, tag)
+            try:
+                PMTilesBackend().assemble(stream, info, partial)
+                got = S.pmtiles_step(partial)
+                self._replace_step(partial, final, tok, recheck)
+            finally:
+                if os.path.exists(partial):
+                    os.remove(partial)
+            return tok, got
+
+        return dict(S.pmap(build, sorted(by_step.items())))
+
+    def _put_step(
+        self, local: str, final: str, tok: str, recheck=None, tag: str = ""
+    ) -> None:
         """Put the assembled archive ``local`` at ``final``. A new step is created under its final name in one exclusive
         write: it is no step until the file is whole (``S.pmtiles_step`` checks where it ends), so a kill leaves nothing
-        a listing takes, and no rename is needed. A step that exists is replaced the careful way: a guard, a copy under
-        a temporary name, then a move."""
-        from databricks.labs.gbx.tiles import _series as S
-
+        a listing takes, and no rename is needed. A write that fails part way removes the file it made. A step that exists
+        is replaced the careful way (``_replace_step``)."""
         size = os.path.getsize(local)
         try:
-            with open(local, "rb") as src, open(final, "xb") as out:
+            out = open(final, "xb")
+        except FileExistsError:
+            partial = self._partial(tok, tag)
+            try:
+                with open(local, "rb") as src, open(partial, "wb") as dst:
+                    shutil.copyfileobj(src, dst, 8 << 20)
+                self._replace_step(partial, final, tok, recheck)
+            finally:
+                if os.path.exists(partial):
+                    os.remove(partial)
+            return
+        try:
+            with out, open(local, "rb") as src:
                 shutil.copyfileobj(src, out, 8 << 20)
                 if out.tell() != size:
                     raise OSError(f"{final}: wrote {out.tell()} of {size} bytes")
-            return
-        except FileExistsError:
-            pass
-        partial = self._partial(tok)
-        with open(local, "rb") as src, open(partial, "wb") as out:
-            shutil.copyfileobj(src, out, 8 << 20)
-        # a guard while a step the root may name is replaced: it stays until publish has checked the step, so a kill or a
-        # failure before then leaves it and the next publish checks that step
+        except BaseException:
+            try:
+                os.remove(
+                    final
+                )  # only this write made it: the exclusive create succeeded
+            except OSError:
+                pass
+            raise
+
+    def _replace_step(self, partial: str, final: str, tok: str, recheck=None) -> None:
+        """Move the whole archive ``partial`` over ``final``. A guard stays while a step the root may name is replaced,
+        until publish has checked the step, so a kill or a failure before then leaves it and the next publish checks that
+        step. The step's token is checked once more first: another writer may have made it since the listing.
+        """
+        from databricks.labs.gbx.tiles import _series as S
+
+        if recheck is not None:
+            recheck()
         S.begin_replace(self.root, tok, self.write_id)
         try:
             os.replace(partial, final)
@@ -649,11 +868,13 @@ class PMTilesSeriesWriter(DataSourceWriter):
 
         progress.export_finished(self.root)
 
-    def _partial(self, token: str) -> str:
-        """This write's temporary name for a step's archive (its own id: a concurrent write of the same step has another)."""
+    def _partial(self, token: str, tag: str = "") -> str:
+        """This write's temporary name for a step's archive (its own id: a concurrent write of the same step has another;
+        ``tag`` tells apart the tasks of one write that hold the same step, as a retry does).
+        """
         from databricks.labs.gbx.tiles import _series as S
 
-        return S.partial_path(self.root, token, self.write_id)
+        return S.partial_path(self.root, token, f"{self.write_id}{tag}")
 
     def _clean_partials(self, messages: List[Optional[WriterCommitMessage]]) -> None:
         """Remove the temporary archives this job would have made: one name per step in the messages (never a glob, so

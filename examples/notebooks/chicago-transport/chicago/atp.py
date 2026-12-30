@@ -1,8 +1,8 @@
 """Brand locations from All the Places: one GeoJSON file per chain, from the project's latest weekly run.
 
 All the Places (https://www.alltheplaces.xyz) scrapes store locators into GeoJSON; the output is released as CC0.
-`RUN_URL` redirects to the latest run, no key. Brand names and locations only: parking counts are not in these files
-(`tapetro` and `loves` read the counts from the brands' own pages).
+`RUN_URL` redirects to the latest run, no key. Brand names and locations only: parking counts are not in these files;
+the spot counts come from the historic floor, LiDAR and the imagery count.
 The charging spiders add the stations of the networks that Overture cites as their source.
 """
 

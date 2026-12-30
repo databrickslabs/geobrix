@@ -89,6 +89,7 @@ const sidebars = {
             'notebooks/zarr-size-ladder',
             'notebooks/raster-genie',
             'notebooks/h3-pixels-crop-yield',
+            'notebooks/chicago-transport',
           ],
         },
         {

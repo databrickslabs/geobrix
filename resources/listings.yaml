@@ -76,6 +76,27 @@ examples:
       - Network access over HTTPS for the downloaders.
       - "Size and time, as the README measures them: all Iowa corn for 2023 (270,033 fields) scored in about 46 minutes on Serverless environment 6. Each added season took about 3 hours and about 100 GB of Delta, and the HLS files total 140 GB over five seasons."
     tags: [crop-yield, agriculture, h3, raster, weather, soil, feature-engineering, lakeflow]
+  chicago-transport:
+    tagline: "Resolve truck stops and EV chargers from public sources, then ground a plan for Chicago"
+    what:
+      - >-
+        A notebook series that builds one inventory of truck stops, truck parking, rest areas and charging sites for Chicago
+        and a 250-mile ring around it. It lands seven public providers, resolves the same site seen by several of them, and
+        compares the search engines Databricks ships against an exact search.
+      - >-
+        It then profiles the charging sites in aerial imagery and puts measured numbers on truck-parking occupancy, charger
+        queues, trip demand and storm weather, the inputs of a simulation.
+    reuse: needs adaptation
+    reuse_note: The series is built for Chicago; the resolution and grounding patterns carry to another metro area.
+    business_user: No. A data engineer imports and runs the notebooks.
+    prerequisites:
+      - Serverless environment 6. The series runs at the Python level, with no JAR.
+      - GeoBrix 0.6.2 or newer. `config_nb` installs the environment 6 wheel from the release.
+      - A Unity Catalog catalog and schema set in `config_nb`, and a Volume named `data` that already exists under the schema.
+      - A workspace with `ai_query` and an embedding endpoint, and a Lakebase project for notebook 03 (the notebook creates one when it is missing).
+      - Network access over HTTPS. Every source is public and is fetched by the notebooks; the data stays in your own schema and Volume.
+      - "Size and time, as the README measures them: 45,067 records from seven providers resolve to 40,575 sites; the exact search over every record takes 7 seconds and the weather table of the storm takes 4 minutes to write."
+    tags: [transportation, trucking, ev-charging, entity-resolution, h3, lakebase, vector-search, embeddings]
   wireless-coverage:
     tagline: "Build the LiDAR surface models that wireless coverage and antenna siting need"
     what:

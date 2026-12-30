@@ -1,0 +1,170 @@
+---
+sidebar_position: 12
+title: Chicago Transport
+sidebar_label: Chicago Transport
+---
+
+# Chicago Transport — Truck Parking and EV Charging Sites
+
+A notebook series on where trucks park and electric vehicles charge in Chicago and a 250-mile ring around it, using [GeoBrix](https://databrickslabs.github.io/geobrix/) with the Databricks built-in H3, ST, vector search and Lakebase features. It builds one inventory of truck stops, truck parking, rest areas, charging sites, fuel and warehouses from public sources that you fetch yourself. It resolves the same site seen by several providers into one, first by brute force and then with the search engines Databricks ships, and measures each engine against the exact search. It then profiles the charging sites, looks at 50 DC fast-charging sites in aerial imagery, and puts measured numbers on four inputs of a simulation: truck parking occupancy by hour of the week, charger queues, trip demand and storm weather.
+
+![Chicago Transport overview: config_nb, notebooks 01 to 03 resolve the sites with the search engines and Lakebase, notebooks 06 and 07 read the sites.](../../../resources/images/diagrams/chicago-transport/chicago-transport-overview.png)
+
+All the records of seven providers inside the ring, drawn by provider (notebook 01):
+
+![The 45,067 records of seven providers within 250 miles of the Loop, coloured by provider, with the credit line of each source under the map.](../../../resources/images/screenshots/chicago-transport/chicago-nb01-ring-map.png)
+
+:::tip View on GitHub
+**[examples/notebooks/chicago-transport](https://github.com/databrickslabs/geobrix/tree/main/examples/notebooks/chicago-transport)**: the notebooks, the `chicago/` package they import, the TPIMS poll job and the README. Import the whole folder.
+:::
+
+:::note Minimum GeoBrix version
+GeoBrix 0.6.2 or newer. `config_nb` installs the environment 6 wheel from the v0.6.2 GitHub release. To install it another way, see the [installation page](../installation).
+:::
+
+{/* BEGIN GENERATED what-this-shows: edit the notebooks, then run gbx:sage:gen */}
+## What this shows
+
+### Capabilities
+
+- [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](../api/vizx): 5 Python helpers.
+- [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](../api/stac): 3 Python helpers.
+- [Raster tiles, large rasters, virtual tiles and raster I/O helpers](../api/tile-structure): 3 functions.
+- [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](../readers/overview.mdx): 1 format.
+- [Process rasters in SQL and Python: clip, resample, reproject, filter and combine](../api/raster-functions): 1 function.
+- [Rasters onto grids: H3, BNG, Quadbin and custom grid cells](../api/grid-raster-tessellation): 1 function.
+
+### Functions called
+
+5 functions, by SQL name. The Python API drops the `gbx_` prefix.
+
+`gbx_rst_clip`, `gbx_rst_fromfile`, `gbx_rst_h3_rastertogridavg`, `gbx_rst_height`, `gbx_rst_width`
+
+Python helpers: `sample.ArcGisFeatureDownloader`, `sample.NaipDownloader`, `sample.OvertureClient`, `vizx.cells_as_gdf`, `vizx.grid_layer`, `vizx.plot_interactive`, `vizx.plot_tile`, `vizx.vector_layer`.
+
+### Formats
+
+[`raster_gbx`](../readers/raster)
+
+### Compute and products
+
+- Compute: Serverless environment 6, with no JAR. Notebook 03 also uses a Lakebase project.
+- Products: Unity Catalog, Lakebase, Model Serving
+
+### How to run
+
+1. Import the whole folder into a Databricks workspace; the notebooks import the `chicago/` package beside them.
+2. Set `catalog_name` and `schema_name` in `config_nb`, and check that the Volume `data` exists.
+3. Run the notebooks in numeric order. Each starts with `%run ./config_nb`.
+4. Label the audit pairs of notebook 02 with the labeller, or go on with the silver labels.
+
+Tested with GeoBrix 0.6.1.
+{/* END GENERATED what-this-shows */}
+
+## Data sources
+
+Every source is public, and you fetch it yourself into your own Unity Catalog schema and Volume. Nothing in the series folder holds third-party data.
+
+- **Overture Maps** places and parking areas are CDLA-Permissive-2.0, Apache-2.0 or CC0 by source dataset. The parking areas come from OpenStreetMap.
+- **OpenStreetMap**, through Overpass, is ODbL, credit "© OpenStreetMap contributors". Anything derived from OpenStreetMap data stays in your schema.
+- **All the Places** store locations are CC0.
+- **NTAD Truck Stop Parking**, from the U.S. Department of Transportation, has no use restriction.
+- **State TPIMS truck parking feeds** (Illinois, Indiana, Kentucky and Minnesota) state no licence. The series cites them and does not republish them.
+- **AFDC**, the Department of Energy's Alternative Fuels Data Center, allows any purpose; the series credits it.
+- **City of Chicago** business licences, height and weight limits and ride-hail trips come with the City's terms and a disclaimer that the series prints where the data appears.
+- **CMAP**, the Chicago Metropolitan Agency for Planning, publishes its travel demand model. You download the 3.2 GB archive yourself and credit CMAP. Its truck and visitor tables derive from data that CMAP bought, so the series never republishes them.
+- **FAF5**, **LODES**, the **American Community Survey** and **HPMS** are federal data. See each provider's terms.
+- **NAIP** imagery is public domain, with credit to the USDA Farm Service Agency.
+- **HRRR** weather is NOAA open data, with credit to NOAA.
+
+`config_nb` carries the credit line each source needs, and every map and figure prints the lines of the sources it shows.
+
+## The notebooks
+
+Each notebook says what it needs from the one before. `config_nb` holds the shared settings and helpers; every notebook pulls it in with `%run`, and you do not run it on its own.
+
+### 01 — Land the providers
+
+![Notebook 01 — provider files → bronze tables → poi_std](../../../resources/images/diagrams/chicago-transport/chicago-transport-01.png)
+
+- **Seven providers, one Volume.** Overture places, All the Places, OpenStreetMap, NTAD, the four state TPIMS feeds, AFDC and the City's business licences each land in a `poi_bronze_<provider>` table, and `provider_fetches` records every file. A re-run reads what exists and fetches nothing; `FORCE_REBUILD = True` fetches and rebuilds everything.
+- **Fetched sizes.** Overture is 2,810,086 places (588.9 MB) of which 35,106 map to a family. The notebook also lands 264,254 Overture parking areas, 8,946 AFDC stations and 288 NTAD sites.
+- **One standard table.** `poi_std` holds 45,067 records inside the ring, each with a `category_family`, name, brand and address keys, a point, H3 cells at resolutions 9 and 15, a ring zone, a stated capacity where the source carries one, and a unit-length embedding of 1,024 dimensions.
+- **Records by provider.** Overture 28,169, OpenStreetMap 6,583, AFDC 6,643, All the Places 2,510, the City's licences 852, NTAD 240 and TPIMS 70.
+- **Stated capacity.** NTAD states 7,203 spaces at 240 sites, TPIMS 2,617 at 51, and AFDC 20,041 ports at 6,643 stations.
+- **A ring map and the credit lines.** The map draws every record by provider, with the credit of each source and the City's disclaimer under it.
+
+### 02 — Brute-force resolution
+
+![Notebook 02 — poi_std → candidate pairs → scores → audit → links and entities](../../../resources/images/diagrams/chicago-transport/chicago-transport-02.png)
+
+- **Block.** Two rules pair records of two providers in one family: H3 neighbours and the ten nearest records of every other provider (the product's `APPROX NEAREST` join). The result is 1,062,322 candidate pairs, 34 s for the nearest-neighbour join.
+- **Score.** Each pair gets a distance, name, embedding, brand and house-number score and a weighted sum. Scoring all the pairs takes 18 s.
+- **Calibrate on labelled pairs.** `t_hi` and `t_lo` come from labelled pairs and are measured on pairs the thresholds never saw, with bootstrap intervals. Until you label the 200 audit pairs, the notebook uses silver labels (keys two sources share). It prints which set it used. **On silver labels every quality number checks that the pipeline runs end to end; none of it is a result.**
+- **Silver run.** 2,624 labelled pairs, 6,054 links, and 40,504 entities for 45,067 records. The held-out F1 of the links is 0.929.
+- **Did blocking lose matches?** The exhaustive search finds 17,774 pairs within 3 km that score at least `t_hi`. The two rules keep 90.8% of them and skip 98.6% of the 73,520,377 possible pairs.
+
+### 03 — Resolve sites with the search engines
+
+![Notebook 03 — poi_std → poi_serve → search engines → judge → sites](../../../resources/images/diagrams/chicago-transport/chicago-transport-03.png)
+
+- **Same job for every engine.** Each engine returns the ten best partners of a record, and the rule of notebook 02 decides. The engines run on one fixed sample of 1,650 records, and the exact search runs all 45,067.
+- **Engines measured.** Recall at 10 against the exact search is 0.82 for `APPROX NEAREST` with one join per family and provider, 0.57 for `APPROX NEAREST` on the Delta vector index, 0.89 for pgvector and 0.88 for Postgres with PostGIS, `pg_trgm` and pgvector in one query. The exact search takes 7 s for 45,067 queries. Lakebase Search and AI Search are in the notebook and run when the workspace has them on.
+- **What the vector index bought.** The index took 463 s to build in the background. The same global join takes 42 s with it and 106 s without it.
+- **The interactive engine.** Postgres hybrid answers one record in a p50 of 2.6 ms and a p95 of 4.9 ms, over 300 queries.
+- **The judge.** `ai_query` asked a Foundation Model endpoint about 500 pairs in 114 s (228 ms a call), with no failed calls. The 20 pairs asked again gave the same verdict. The judge lifted 9 pairs to links and rejected 148 of the rule's 6,028, which leaves 5,924 links.
+- **Sites.** `sites_resolved` has 40,575 sites for 45,067 records, 8,713 of them with a lot polygon. The point is the anchor's for 31,862 sites, the members' centroid for 8,628 and the centre of a lot cell for 85.
+- **Capacity.** `site_capacity_l0` holds the capacity the providers state (10,903 rows). `site_footprint_prior` holds the count a lot of that area would hold, for 6,382 sites.
+- **Silver labels again.** The F1 values of every engine tie on silver labels, so they do not rank the engines. Recall at 10 and the link counts are the numbers to read first.
+
+### 06 — The electric charging sites
+
+![Notebook 06 — sites_resolved + AFDC → ev_sites → growth, freshness, coverage → 50 DC sites on NAIP](../../../resources/images/diagrams/chicago-transport/chicago-transport-06.png)
+
+- **One row per charging site.** `ev_sites` holds 6,643 AFDC stations (1,822 with DC ports) with their ports at each level, rated power, network, status, dates and flags for OpenStreetMap and Overture. 6,529 are open.
+- **Open DC stations.** 1,774 open DC stations hold 7,286 DC ports. 796 of them (45%) have one or two DC ports, and those hold 15% of the DC ports. 1,773 state a rated power and 988 rate 150 kW or more.
+- **Growth.** 5,715 of the 6,529 open stations (88%) opened from 2020 on, carrying 6,446 DC ports.
+- **What the other sources see.** OpenStreetMap lists 17.0% of the open stations, 47.0% of the open DC stations and 69.4% of their DC ports. Overture lists 13.8%, 22.7% and 24.3%. The shares are lower bounds that depend on the resolution of notebook 03.
+- **Leads.** 1,339 resolved charging sites are listed by other sources and not by AFDC. 663 lie within 50 m of an AFDC station, so many are probably the same station.
+- **50 DC sites in aerial imagery.** The rule picks the largest open site of each network and deals out the rest, from 39 networks. Each gets a NAIP chip around its AFDC point at 0.60 m (2024 and 2025 images), cut with `gbx_rst_clip`.
+
+### 07 — Grounding the simulation
+
+![Notebook 07 — TPIMS feeds → hour-of-week occupancy; AFDC → charger queues; CMAP, FAF5, LODES, ACS, ride-hail → demand segments; HRRR → weather](../../../resources/images/diagrams/chicago-transport/chicago-transport-07.png)
+
+- **Truck parking by the hour of the week.** A mixed model fits the occupancy of 50 TPIMS sites (844 cells of four states) and extrapolates it to the truck stops and public parking sites of notebook 03. Leave-one-state-out coverage of the 80% band runs from 62% (Kentucky) to 99% (Illinois), where 80% is aimed for. The profile has 93,408 rows, and 276 of the 1,405 sites are inside the range of the sample sites and get a site row.
+- **A short sample.** The readings come from a short grab of the feeds and a poll of 23,058 readings from 2026-12-29 to 2026-12-30, the holiday week. They reach 19 of the 168 hours of the week and no weekend. The profile marks which hours are measured (`in_sample`) and which come from the fixed daily shape.
+- **Charger queues.** The Erlang C wait of each of 6,529 open sites comes from its ports and rated power. The median wait at the peak is 1.3 minutes, and 25.3% of the sites wait more than 5 minutes. The utilisation and session length are parameters of `evq.site_params`, not measurements of this region.
+- **Demand.** Ten segments (four of trucks, six of electric cars) make 1,883,271 rows of trips a day from an H3 resolution 9 cell to a destination cell, by period of the day. The CMAP travel demand model (a 3.22 GB archive), FAF5, LODES, the American Community Survey and the City's ride-hail trips feed them. CMAP's truck trips across the edge of the region are 2.7 times the FAF5 figure; the two count different things, and the notebook rescales neither.
+- **Weather.** 48 hourly HRRR files (474 MB) of the 2026-01-30 to 01-31 winter storm go to H3 cells of resolution 7: 6,050,160 rows over 126,045 cells, written in 4 min 17 s. A figure sets the 3 km snow depth beside the same field averaged to a 0.25° grid.
+
+## Labelling
+
+You label the resolution audit yourself, and a customer labels their own with the same tool. `chicago.labeller` writes a self-contained labeller page to your Volume (set `LABEL_UI = True` to show it in the notebook). It shows one pair at a time (match, not a match or unsure), and **Download CSV** saves your labels in your browser. Upload the CSV to the `labels` folder of the Volume with the Catalog Explorer upload, and run notebook 02 again. It ingests every file of the folder into `audit_labels`.
+
+The audit is 200 pairs: 140 calibrate the thresholds and 60 are held out. Twenty pairs are shown again in a second round, without their first label, to measure how often you agree with yourself. Labels are not part of this repository.
+
+## A longer TPIMS poll
+
+`jobs/tpims_poll.py` is a Serverless Python-file task that polls the public truck parking feeds every five minutes into `tpims_snapshots`, `tpims_fetches` and `tpims_sites` of a catalog and schema you give it (`--catalog`, `--schema`, and `--package-dir` when the `chicago/` folder is not beside `jobs/`). A longer history refits the daily shape of notebook 07. Export the snapshots and sites as parquet to the folder `TPIMS_HISTORY_DIR` of `config_nb`, and notebook 07 reads them next time it runs.
+
+## Terms notes
+
+- Fetch only what the provider's terms allow, and read them first. The data stays in your own schema and Volume; do not publish it.
+- OpenStreetMap data and anything derived from it (the Overture parking areas, edges, turns) is ODbL. Keep derived tables in your schema, and credit "© OpenStreetMap contributors" wherever you show them.
+- Pilot appears only as a brand in the Overture and All the Places data. The series does not call Pilot's own API.
+- The City of Chicago asks that anything built on its data shows this disclaimer: *This site provides applications using data that has been modified for use from its original source, www.cityofchicago.org, the official website of the City of Chicago. The City of Chicago makes no claims as to the content, accuracy, timeliness, or completeness of any of the data provided at this site. The data provided at this site is subject to change at any time. It is understood that the data provided at this site is being used at one's own risk.*
+
+## Prerequisites
+
+- Serverless environment 6. The series runs at the Python level, with no JAR.
+- A Unity Catalog catalog and schema set in `config_nb`, and a Volume named `data` that already exists under the schema.
+- A workspace with `ai_query` and an embedding endpoint (`EMBED_MODEL` in `config_nb`). Notebook 03 also uses a Lakebase project, and creates one when it is missing.
+- Network access over HTTPS for the downloads. AFDC uses one call with the free `DEMO_KEY`, and the notebook names a fallback if the call is refused.
+
+## Run order
+
+1. Open `config_nb.ipynb`. Set `catalog_name` and `schema_name`, and check that the Volume exists.
+2. Run the numbered notebooks in order. Each starts with `%run ./config_nb`.
+3. Every table is written once and a re-run reads it. Set `FORCE_REBUILD = True` after `%run ./config_nb` to rebuild.
+4. The notebooks ship with `INTERACTIVE_PLOTS = False`, so GitHub shows static maps.

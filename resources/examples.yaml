@@ -12,7 +12,7 @@
 #   docs_block_before the line of the docs page the block goes before (optional); the default is above the first heading or tabs
 #   shows             a short note printed under "What this shows", after the "part of" line (optional); for a series whose code calls no GeoBrix function
 #   type              notebook-series, notebook, app or sql-examples
-#   industry          one industry id: agriculture, oil-and-gas-upstream, telecom, energy-utilities or horizontals
+#   industry          one industry id: agriculture, oil-and-gas-upstream, telecom, energy-utilities, transportation or horizontals
 #   other_industries  further industry ids
 #   products          the Databricks products the series uses
 #   run               how to run it: short imperative steps, in order
@@ -106,6 +106,25 @@ series:
     tier: silver
     tested_with: "0.6.1"
     screenshot: resources/images/screenshots/h3-pixels-crop-yield/crop-nb10-county-maps.png
+    links: [installation, api/execution-tiers]
+
+  - id: chicago-transport
+    title: "Chicago Transport: truck parking and EV charging sites"
+    path: examples/notebooks/chicago-transport
+    docs_page: notebooks/chicago-transport
+    type: notebook-series
+    industry: transportation
+    other_industries: [energy-utilities]
+    products: [Unity Catalog, Lakebase, Model Serving]
+    run:
+      - Import the whole folder into a Databricks workspace; the notebooks import the `chicago/` package beside them.
+      - Set `catalog_name` and `schema_name` in `config_nb`, and check that the Volume `data` exists.
+      - Run the notebooks in numeric order. Each starts with `%run ./config_nb`.
+      - Label the audit pairs of notebook 02 with the labeller, or go on with the silver labels.
+    compute: Serverless environment 6, with no JAR. Notebook 03 also uses a Lakebase project.
+    tier: bronze
+    tested_with: "0.6.1"
+    screenshot: resources/images/screenshots/chicago-transport/chicago-nb01-ring-map.png
     links: [installation, api/execution-tiers]
 
   - id: wireless-coverage

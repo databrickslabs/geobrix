@@ -592,3 +592,36 @@ def test_silver_to_labelled_keeps_matches_cuts_non_matches_and_drops_split_pairs
     assert set(out["split"]) <= {"calibration", "held_out"} and "score" in out.columns
     again = resolve.silver_to_labelled(silver, scores, neg_per_pos=2)
     assert sorted(out["pair_key"]) == sorted(again["pair_key"])
+
+
+def test_silver_to_labelled_is_the_logic_part_two_used_before_it_called_the_module():
+    """Part 2 once held this code inline; the module must give the same pairs, splits and order for the same inputs."""
+    ids = list(range(1, 80))
+    keys = [f"{a}|{b}" for a in ids for b in ids if a < b and (a * 7 + b) % 13 == 0][:300]
+    silver = pd.DataFrame(
+        {
+            "pair_key": keys,
+            "label": ["match" if i % 9 == 0 else "non_match" for i in range(len(keys))],
+            "silver_key": "k",
+        }
+    )
+    scores = pd.DataFrame(
+        {
+            "pair_key": keys,
+            "a_id": [int(k.split("|")[0]) for k in keys],
+            "score": 0.5,
+            "score_no_emb": 0.4,
+            "family_group": "other",
+        }
+    )
+    n_cal, n_audit, neg_per_pos = 140, 200, 3
+    # the inline version, verbatim
+    s = silver.copy()
+    s["split"] = s["pair_key"].map(lambda k: resolve.pair_split(k, n_cal / n_audit))
+    s = s[s["split"].notna()].assign(h=lambda d: d["pair_key"].map(lambda k: resolve._hash(resolve.SEED, k)))
+    pos = s[s["label"] == "match"]
+    neg = s[s["label"] == "non_match"].sort_values("h").head(neg_per_pos * max(len(pos), 1))
+    inline = pd.concat([pos, neg]).merge(scores, on="pair_key")
+    got = resolve.silver_to_labelled(silver, scores, cal_share=n_cal / n_audit, neg_per_pos=neg_per_pos)
+    assert len(got) > 20 and (got["label"] == "match").sum() > 3
+    pd.testing.assert_frame_equal(got.reset_index(drop=True), inline.reset_index(drop=True))

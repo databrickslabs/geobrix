@@ -138,7 +138,8 @@ def test_lakebase_search_fuses_four_scores_by_reciprocal_rank():
         assert term in sql
     assert "<@>" in sql and "to_bm25query" in sql and "poi_serve_bm25" in sql
     assert sql.count("RANK() OVER") == 3  # vector, trigram and keyword rankings
-    assert f"1.0 / ({engines.RRF_K} + k.rank)" in sql
+    assert "to_tsvector('poi_cfg', p.search_text)" in sql and "to_tsvector('poi_cfg', %(txt)s)" in sql
+    assert f"1.0 / ({engines.RRF_K} + rank)" in sql
     assert "ST_DWithin" in sql and "3000" in sql and "LIMIT 10" in sql
     assert named_params(sql) <= set(engines.PARAMS)
 
@@ -146,8 +147,30 @@ def test_lakebase_search_fuses_four_scores_by_reciprocal_rank():
 def test_postgres_hybrid_is_the_same_query_without_the_keyword_ranking():
     sql = engines.postgres_hybrid_sql(k=5)
     assert "bm25" not in sql and "<@>" not in sql
-    assert sql.count("RANK() OVER") == 2 and "similarity(name_norm" in sql and "LIMIT 5" in sql
+    assert sql.count("RANK() OVER") == 2 and "similarity(" in sql and "LIMIT 5" in sql
     assert "rrf_score" in sql and named_params(sql) <= set(engines.PARAMS)
+
+
+def cte_names(sql):
+    return re.findall(r"(?:WITH|,)\s*(\w+) AS (?:NOT MATERIALIZED |MATERIALIZED )?\(", sql)
+
+
+def test_each_ranking_reads_the_table_itself_so_its_index_can_serve_the_order():
+    """The block is not a CTE shared by the rankings: a CTE used more than once is computed once, whole, and the
+    vector sort over it cannot use the table's index. Each ranking carries the block's filters in its own WHERE."""
+    for sql, legs in ((engines.lakebase_search_sql(by_id=True), 3), (engines.postgres_hybrid_sql(by_id=True), 2)):
+        assert "blk" not in sql
+        assert sql.count("ST_DWithin") == legs and sql.count("p.provider <> ") == legs
+        assert cte_names(sql) == ["q"]  # the one-row query record; the block is no CTE
+    vec = engines.lakebase_search_sql(by_id=True)
+    assert "ORDER BY p.emb <=> (SELECT emb FROM q)::vector LIMIT" in vec  # the ordered scan sits on the base table
+
+
+def test_a_keyword_ranking_on_a_derived_table_reads_the_tsvector_column():
+    sql = engines.lakebase_search_sql(keyword_table="chicago_serve.poi_search", by_id=True)
+    assert "FROM chicago_serve.poi_search p" in sql and "p.search_tsv <@> to_bm25query" in sql
+    assert "to_tsvector('poi_cfg', p.search_text) <@>" not in sql
+    assert sql.count("ST_DWithin") == 3  # the derived table carries the block's columns
 
 
 def test_by_id_queries_read_the_record_from_the_table_and_take_one_parameter():
@@ -195,17 +218,54 @@ def test_indexes_for_each_vector_index_kind():
 # ---- SQL only -----------------------------------------------------------------------------------------------------
 
 
-def test_approx_nearest_overfetches_then_cuts_to_the_block():
-    sql = engines.approx_nearest_sql(k=10, overfetch=100, radius_m=3000)
+UNITS = [("fuel", "atp"), ("fuel", "osm"), ("rest_area", "osm")]
+
+
+def test_approx_nearest_asks_one_call_for_each_family_and_target_provider():
+    sql = engines.approx_nearest_sql(UNITS, k=10, overfetch=2000, radius_m=3000)
+    assert sql.count("APPROX NEAREST 2000 BY SIMILARITY vector_cosine_similarity(q.emb, d.emb)") == len(UNITS)
+    assert "WHERE category_family = 'fuel' AND provider <> 'atp'" in sql  # the queries: same family, other providers
+    assert "WHERE category_family = 'fuel' AND provider = 'atp'" in sql  # the targets: one family, one provider
+    assert "WHERE category_family = 'rest_area' AND provider = 'osm'" in sql
+    assert "d_m <= 3000" in sql and "rank <= 10" in sql
+    assert "q_provider" not in sql  # no post-filter on family or provider: the targets are already that block
+
+
+def test_approx_nearest_never_lets_the_query_record_take_a_slot_of_its_own_overfetch():
+    sql = engines.approx_nearest_sql([("fuel", "atp")], overfetch=100)
+    assert "provider <> 'atp'" in sql and "provider = 'atp'" in sql  # a record is never among the targets of its query
+
+
+def test_approx_nearest_quotes_the_names_it_is_given():
+    sql = engines.approx_nearest_sql([("o'brien", "x")])
+    assert "'o''brien'" in sql
+    with pytest.raises(ValueError):
+        engines.approx_nearest_sql([])
+
+
+def test_approx_units_are_the_families_and_providers_of_the_table():
+    assert engines.approx_units_sql("poi_serve") == (
+        "SELECT DISTINCT category_family, provider FROM poi_serve ORDER BY category_family, provider"
+    )
+
+
+def test_exact_cosine_is_the_same_block_ranked_by_cosine_with_no_index():
+    sql = engines.exact_cosine_sql(k=10, radius_m=3000)
+    assert "APPROX" not in sql and "vector_cosine_similarity(q.emb, d.emb)" in sql
+    assert "d.category_family = q.category_family AND d.provider <> q.provider" in sql
+    assert "d_m <= 3000" in sql and "rank <= 10" in sql
+
+
+def test_ann_overlap_compares_the_global_approximate_and_the_exact_nearest():
+    sql = engines.ann_overlap_sql(100)
+    assert "APPROX NEAREST 100 BY SIMILARITY" in sql and "CROSS JOIN" in sql and "rn <= 100" in sql
+    assert "overlap" in sql
+
+
+def test_the_unrestricted_join_cuts_to_the_block_after_the_nearest_are_taken():
+    sql = engines.approx_nearest_global_sql(k=10, overfetch=100, radius_m=3000)
     assert "APPROX NEAREST 100 BY SIMILARITY vector_cosine_similarity(q.emb, d.emb)" in sql
-    assert "q_provider <> c_provider" in sql and "q_family = c_family" in sql and "d_m <= 3000" in sql
-    assert "rank <= 10" in sql
-
-
-def test_vector_search_sql_filters_with_the_h3_ring_after_the_call():
-    sql = engines.vector_search_sql("main.s.idx", k=100)
-    assert "vector_search(index => 'main.s.idx'" in sql and "num_results => 100" in sql
-    assert "h3_kring(q.h3_r9, 1)" in sql and "s.provider <> q.provider" in sql
+    assert "q_provider <> c_provider AND q_family = c_family AND d_m <= 3000" in sql and "rank <= 10" in sql
 
 
 # ---- AI Search ----------------------------------------------------------------------------------------------------
@@ -248,6 +308,120 @@ def test_ai_search_query_returns_nothing_for_an_empty_result():
     assert engines.ai_search_query(Empty(), "x", [0.0], [1]) == []
 
 
+def test_ai_search_reranks_with_the_reranker_of_the_installed_package():
+    """The reranker is imported where the package that is installed (databricks-vectorsearch) keeps it."""
+    pytest.importorskip("databricks.vector_search.reranker")
+    from databricks.vector_search.reranker import DatabricksReranker
+
+    idx = FakeIndex()
+    engines.ai_search_query(idx, "shell fuel", [0.1], [1], k=5, rerank_columns=["search_text"])
+    kw = idx.kwargs
+    assert isinstance(kw["reranker"], DatabricksReranker) and kw["reranker"].columns_to_rerank == ["search_text"]
+    assert "search_text" in kw["columns"]  # the reranker reads the column, so the index must return it
+
+
+# ---- Lakebase Search setup ----------------------------------------------------------------------------------------
+
+
+def test_the_search_setup_makes_the_poi_text_configuration_with_its_synonyms_and_stop_words():
+    stmts = engines.lakebase_search_setup()
+    text = "\n".join(stmts)
+    for ext in ("lakebase_vector", "lakebase_text", "lakebase_tokenizer"):
+        assert f"CREATE EXTENSION IF NOT EXISTS {ext}" in text
+    assert "tokenizer_ext.lakebase_tokenizer_synonyms" in text and "'poi_synonyms'" in text
+    assert "('poi_synonyms', 'ctr', 'center')" in text and "('poi_synonyms', 'hwy', 'highway')" in text
+    assert "('poi_stop', 'inc')" in text
+    assert "CREATE TEXT SEARCH DICTIONARY poi_dict" in text and "Synonyms = 'poi_synonyms'" in text
+    assert "CREATE TEXT SEARCH CONFIGURATION poi_cfg" in text and "ALTER MAPPING FOR" in text
+    # every statement can run twice: rows are inserted where missing and the objects made only when absent
+    assert all("NOT EXISTS" in x or "IF NOT EXISTS" in x for x in stmts if x.startswith(("INSERT", "DO")))
+    assert "pg_ts_dict" in text and "pg_ts_config" in text
+
+
+def test_the_tokenizer_schema_can_be_the_one_the_extension_already_lives_in():
+    text = "\n".join(engines.lakebase_search_setup(schema="public"))
+    assert "public.lakebase_tokenizer_synonyms" in text and "tokenizer_wholeword" in text
+
+
+def test_the_synonyms_are_one_word_to_one_word():
+    assert all(" " not in a and " " not in b for a, b in engines.POI_SYNONYMS)
+    assert len({a for a, _ in engines.POI_SYNONYMS}) == len(engines.POI_SYNONYMS)  # one replacement for a source word
+
+
+class Rec:
+    """A connection that records its statements and raises on those whose text has `bad`."""
+
+    def __init__(self, log, bad=()):
+        self.log, self.bad = log, bad
+
+    def execute(self, sql, *a):
+        self.log.append(sql)
+        if any(b in sql for b in self.bad):
+            raise RuntimeError("a lakebase_bm25 index cannot be built on an expression")
+
+    def close(self):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.close()
+
+
+def test_the_keyword_index_is_built_on_the_expression_when_that_works():
+    log = []
+    got = engines.ensure_bm25(lambda: Rec(log), "s.poi_serve", "s.poi_search", "s")
+    assert got == {"mode": "expression", "table": None, "index": "s.poi_serve_bm25"}
+    assert len(log) == 1 and "USING lakebase_bm25 ((to_tsvector('poi_cfg', search_text)))" in log[0]
+
+
+def test_a_refused_expression_index_falls_back_to_a_derived_table_with_its_own_index():
+    log = []
+    notes = []
+    got = engines.ensure_bm25(
+        lambda: Rec(log, bad=("((to_tsvector",)), "s.poi_serve", "s.poi_search", "s", log=notes.append
+    )
+    assert got == {"mode": "derived", "table": "s.poi_search", "index": "s.poi_search_bm25"}
+    joined = "\n".join(log)
+    assert "CREATE TABLE s.poi_search AS" in joined and "to_tsvector('poi_cfg', search_text) AS search_tsv" in joined
+    assert "USING lakebase_bm25 (search_tsv)" in joined
+    assert "category_family" in joined and "lon" in joined  # the derived table carries the block's columns
+    assert any("expression" in n for n in notes)
+
+
+def test_both_keyword_index_routes_failing_is_an_error_with_a_fix():
+    with pytest.raises(RuntimeError, match="Fix:"):
+        engines.ensure_bm25(lambda: Rec([], bad=("lakebase_bm25",)), "s.poi_serve", "s.poi_search", "s")
+
+
+# ---- what an engine's stored candidates were made from ------------------------------------------------------------
+
+
+def test_the_serve_fingerprint_changes_with_the_records(spark):
+    spark.createDataFrame(
+        [(1, "osm", "fuel", 1.0, 2.0, "a", "a st", [0.1, 0.2])],
+        "poi_id long, provider string, category_family string, lon double, lat double, name_norm string, "
+        "search_text string, emb array<float>",
+    ).createOrReplaceTempView("serve_a")
+    spark.createDataFrame(
+        [(1, "osm", "fuel", 1.0, 2.0, "a", "a st", [0.1, 0.3])],
+        "poi_id long, provider string, category_family string, lon double, lat double, name_norm string, "
+        "search_text string, emb array<float>",
+    ).createOrReplaceTempView("serve_b")
+    fa = tuple(spark.sql(engines.serve_fingerprint_sql("serve_a")).first())
+    assert fa == tuple(spark.sql(engines.serve_fingerprint_sql("serve_a")).first())
+    assert fa != tuple(spark.sql(engines.serve_fingerprint_sql("serve_b")).first())
+
+
+def test_the_engine_fingerprint_follows_the_records_and_the_query():
+    a = engines.engine_fingerprint((3, 99), "SELECT 1")
+    assert a == engines.engine_fingerprint((3, 99), "SELECT 1")
+    assert a != engines.engine_fingerprint((3, 100), "SELECT 1") and a != engines.engine_fingerprint(
+        (3, 99), "SELECT 2"
+    )
+
+
 # ---- the judge ----------------------------------------------------------------------------------------------------
 
 
@@ -259,6 +433,85 @@ def test_judge_sql_asks_for_a_typed_verdict_and_never_raises():
     assert set(schema["properties"]) == {"match", "confidence", "reason"}
     assert schema["properties"]["match"] == {"type": "boolean"}
     assert "'" not in engines.JUDGE_SCHEMA  # it sits inside a SQL string literal
+
+
+def test_the_judge_samples_at_temperature_zero():
+    sql = engines.judge_sql("databricks-claude-haiku-4-5")
+    assert "modelParameters => named_struct('temperature', 0.0)" in sql
+    assert engines.JUDGE_VERSION in engines.judge_version()
+
+
+PAIRS = [
+    ("1|2", "a one", "b one", 10.4, 0.61),
+    ("1|3", "a two", "b two", 20.0, 0.50),
+    ("4|5", "a three", "b three", 5.0, 0.70),
+    ("6|7", "a four", "b four", 1.0, 0.65),
+]
+CACHE_SCHEMA = (
+    "pair_key string, input_hash bigint, endpoint string, prompt_version string, match boolean, confidence double, "
+    "reason string, error string"
+)
+
+
+def judge_frames(spark, cache_rows):
+    spark.createDataFrame(
+        PAIRS, "pair_key string, a_text string, b_text string, d_m double, score double"
+    ).createOrReplaceTempView("judge_pairs")
+    spark.sql(engines.judge_inputs_sql("judge_pairs")).createOrReplaceTempView("judge_inputs")
+    spark.createDataFrame(cache_rows, CACHE_SCHEMA).createOrReplaceTempView("verdict_cache")
+
+
+def hash_of(spark, key):
+    return spark.sql(f"SELECT input_hash FROM judge_inputs WHERE pair_key = '{key}'").first()[0]
+
+
+def test_only_pairs_with_no_verdict_in_the_cache_are_sent_to_the_judge(spark):
+    judge_frames(spark, [])
+    ver = engines.judge_version()
+    ep = "e"
+    judge_frames(
+        spark,
+        [
+            ("1|2", hash_of(spark, "1|2"), ep, ver, True, 0.9, "same", None),  # cached: reused
+            ("1|3", hash_of(spark, "1|3"), ep, ver, None, None, None, "timeout"),  # a failed call: asked again
+            ("4|5", hash_of(spark, "4|5") + 1, ep, ver, True, 0.9, "same", None),  # the texts changed: asked again
+            ("6|7", hash_of(spark, "6|7"), "other", ver, True, 0.9, "same", None),  # another endpoint: asked again
+        ],
+    )
+    todo = engines.judge_todo_sql("judge_inputs", "verdict_cache", ep)
+    assert sorted(r.pair_key for r in spark.sql(todo).collect()) == ["1|3", "4|5", "6|7"]
+    judge_frames(spark, [(k, hash_of(spark, k), ep, ver, True, 0.9, "same", None) for k, *_ in PAIRS])
+    assert spark.sql(engines.judge_todo_sql("judge_inputs", "verdict_cache", ep)).count() == 0
+
+
+def test_a_new_prompt_version_asks_every_pair_again(spark):
+    judge_frames(spark, [])
+    judge_frames(spark, [(k, hash_of(spark, k), "e", "an-older-version", True, 0.9, "x", None) for k, *_ in PAIRS])
+    assert spark.sql(engines.judge_todo_sql("judge_inputs", "verdict_cache", "e")).count() == len(PAIRS)
+
+
+def test_the_verdicts_of_this_run_are_the_cached_ones_for_the_current_pairs(spark):
+    judge_frames(spark, [])
+    ver = engines.judge_version()
+    rows = [(k, hash_of(spark, k), "e", ver, k != "1|3", 0.9, "r", None) for k, *_ in PAIRS[:3]]
+    rows.append(("9|9", 7, "e", ver, True, 0.9, "not a pair of this run", None))
+    judge_frames(spark, rows)
+    got = {
+        r.pair_key: r.match for r in spark.sql(engines.judge_cached_sql("judge_inputs", "verdict_cache", "e")).collect()
+    }
+    assert got == {"1|2": True, "1|3": False, "4|5": True}
+
+
+def test_the_hash_follows_the_prompt_and_nothing_else(spark):
+    judge_frames(spark, [])
+    h = hash_of(spark, "1|2")
+    spark.createDataFrame(
+        [("1|2", "a one", "b one", 10.4, 0.612), ("1|3", "a two", "b two", 20.0, 0.51)],
+        "pair_key string, a_text string, b_text string, d_m double, score double",
+    ).createOrReplaceTempView("judge_pairs2")
+    h2 = {r.pair_key: r.input_hash for r in spark.sql(engines.judge_inputs_sql("judge_pairs2")).collect()}
+    assert h2["1|2"] == h  # a score that rounds to the same two places is the same prompt
+    assert h2["1|3"] != hash_of(spark, "1|3")
 
 
 # ---- sites --------------------------------------------------------------------------------------------------------

@@ -6,15 +6,20 @@ notebook (`chicago.resolve`) decides. The same inputs go to each engine: the `po
 its name key, search text and 1,024-dimension embedding), the same family and provider filter, the same radius and k.
 
 * `lakebase_search_sql`: Lakebase Search, one Postgres query: a PostGIS block, BM25 keyword rank, vector rank
-  (`lakebase_ann`), trigram similarity and reciprocal rank fusion.
+  (`lakebase_ann`), trigram similarity and reciprocal rank fusion (written and tested against fakes; it needs the
+  project setting that is off here, see its docstring), with `lakebase_search_setup` and `ensure_bm25` for the
+  extensions, the text search configuration and the keyword index.
 * `postgres_hybrid_sql`: the same query on the stock extensions: PostGIS, pgvector and `pg_trgm` (no BM25).
 * `pgvector_sql`: pgvector alone, with an HNSW index, on a Lakebase branch.
-* `approx_nearest_sql`: SQL only, `APPROX NEAREST ... BY SIMILARITY` over the whole table, cut to the block after.
-* `ai_search_query`, `vector_search_sql`: AI Search through the SDK and through the `vector_search()` SQL function.
-* `judge_sql`: the language-model judge for the grey zone.
-* `site_point_sql`, `site_capacity_sql`: the resolved site's point, and its stated capacity and footprint prior.
+* `approx_nearest_sql`: SQL only, `APPROX NEAREST ... BY SIMILARITY` with the targets narrowed to the block's family and
+  provider, cut to the radius after.
+* `ai_search_query`: AI Search through the SDK (a hybrid query with an H3 filter, optionally reranked).
+* `judge_sql`: the language-model judge for the pairs either side of the threshold, at temperature 0, with its verdicts
+  kept by pair (`judge_todo_sql`, `judge_cached_sql`).
+* `site_point_sql`, `prior_value_sql`, `utm_area_sql`: the resolved site's point, and its footprint prior.
 """
 
+import hashlib
 import math
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -73,18 +78,17 @@ def _refs(by_id):
 
 
 def _q_cte(table, by_id):
-    return f"q AS (SELECT * FROM {table} WHERE poi_id = %(id)s),\n" if by_id else ""
+    return f"WITH q AS (SELECT * FROM {table} WHERE poi_id = %(id)s)\n" if by_id else ""
 
 
-def _block(table, radius_m, r):
-    """The block CTE: the records of the family from another provider within the radius, by the PostGIS index."""
-    return f"""blk AS (
-  SELECT p.poi_id, p.name_norm, p.emb
-  FROM {table} p
-  WHERE p.category_family = {r['fam']} AND p.provider <> {r['prov']}
-    AND ST_DWithin(ST_SetSRID(ST_MakePoint(p.lon, p.lat), 4326)::geography,
-                   ST_SetSRID(ST_MakePoint({r['lon']}, {r['lat']}), 4326)::geography, {radius_m})
-)"""
+def _block(r, radius_m, alias="p"):
+    """The block's filters on the table `alias`: the family, another provider, within `radius_m` (PostGIS)."""
+    return f"""{alias}.category_family = {r['fam']} AND {alias}.provider <> {r['prov']}
+      AND ST_DWithin(ST_SetSRID(ST_MakePoint({alias}.lon, {alias}.lat), 4326)::geography,
+                     ST_SetSRID(ST_MakePoint({r['lon']}, {r['lat']}), 4326)::geography, {radius_m})"""
+
+
+TEXT_CONFIG = "poi_cfg"  # the text search configuration of the keyword ranking (see `lakebase_search_setup`)
 
 
 def hybrid_sql(
@@ -92,63 +96,90 @@ def hybrid_sql(
     radius_m=RADIUS_M,
     table="serve.poi_serve",
     bm25_index=None,
-    tsv="to_tsvector('simple', search_text)",
+    keyword_table=None,
     by_id=False,
 ):
-    """One query for a record: the block, a vector ranking, a trigram ranking, optionally a BM25 ranking, and RRF.
+    """One query for a record: a vector ranking, a trigram ranking, optionally a BM25 ranking, and RRF.
 
-    Each ranking keeps its best `POOL` records and its rank; the fused score of a record is the sum over the rankings
-    of 1 / (`RRF_K` + rank). The query returns `poi_id`, the raw scores (`name_cos`, `name_trgm`, `bm25` with a BM25
-    index) and `rrf_score`, the best `k` first. With `bm25_index` (the name of a `lakebase_bm25` index on the
-    expression `tsv`) the keyword ranking joins the fusion.
+    Each ranking reads the table itself, with the block's filters (family, another provider, within the radius) in its
+    own WHERE, and keeps its best `POOL` records and their rank; the fused score of a record is the sum over the
+    rankings of 1 / (`RRF_K` + rank). The block is not a CTE the rankings share: a CTE that is read more than once is
+    computed once and whole, and the sort by vector distance over it could not use the table's index. The query
+    returns `poi_id`, the raw scores (`name_cos`, `name_trgm`, `bm25` with a BM25 index) and `rrf_score`, the best
+    `k` first.
+
+    With `bm25_index` (a `lakebase_bm25` index on the expression `to_tsvector('poi_cfg', search_text)` of `table`) the
+    keyword ranking joins the fusion; with `keyword_table` too it reads the `search_tsv` column of that derived table,
+    which carries the block's columns, instead of the expression.
     """
     r = _refs(by_id)
-    kw = ""
-    terms = [f"COALESCE(1.0 / ({RRF_K} + v.rank), 0)", f"COALESCE(1.0 / ({RRF_K} + t.rank), 0)"]
-    cols = ["1 - v.cos_dist AS name_cos", "t.trgm AS name_trgm"]
-    joins = ["LEFT JOIN vector_ranked v ON v.poi_id = b.poi_id", "LEFT JOIN trigram_ranked t ON t.poi_id = b.poi_id"]
-    where = ["v.poi_id IS NOT NULL", "t.poi_id IS NOT NULL"]
+    nulls = "NULL::double precision"
+
+    def leg(sel, rank_by, inner):
+        return f"SELECT poi_id, {sel}, RANK() OVER (ORDER BY {rank_by}) AS rank\n  FROM ({inner}) x"
+
+    legs = [
+        leg(
+            f"1 - cos_dist AS name_cos, {nulls} AS name_trgm" + (f", {nulls} AS bm25" if bm25_index else ""),
+            "cos_dist",
+            f"SELECT p.poi_id, p.emb <=> {r['vec']}::vector AS cos_dist FROM {table} p\n  WHERE {_block(r, radius_m)}\n"
+            f"  ORDER BY p.emb <=> {r['vec']}::vector LIMIT {POOL}",
+        ),
+        leg(
+            f"{nulls} AS name_cos, trgm AS name_trgm" + (f", {nulls} AS bm25" if bm25_index else ""),
+            "trgm DESC",
+            f"SELECT p.poi_id, similarity(p.name_norm, {r['nm']}) AS trgm FROM {table} p\n"
+            f"  WHERE {_block(r, radius_m)}\n"
+            f"  ORDER BY p.name_norm <-> {r['nm']} LIMIT {POOL}",
+        ),
+    ]
+    cols = ["max(name_cos) AS name_cos", "max(name_trgm) AS name_trgm"]
     if bm25_index:
-        kw = f""",
-keyword_ranked AS (
-  SELECT poi_id, bm25, RANK() OVER (ORDER BY bm25) AS rank
-  FROM (SELECT s.poi_id,
-               {tsv.replace('search_text', 's.search_text')}
-                 <@> to_bm25query(to_tsvector('simple', {r['txt']}), '{bm25_index}') AS bm25
-        FROM {table} s WHERE s.poi_id IN (SELECT poi_id FROM blk)
-        ORDER BY bm25 LIMIT {POOL}) k
-)"""
-        terms.append(f"COALESCE(1.0 / ({RRF_K} + k.rank), 0)")
-        cols.append("k.bm25 AS bm25")
-        joins.append("LEFT JOIN keyword_ranked k ON k.poi_id = b.poi_id")
-        where.append("k.poi_id IS NOT NULL")
-    return f"""WITH {_q_cte(table, by_id)}{_block(table, radius_m, r)},
-vector_ranked AS (
-  SELECT poi_id, cos_dist, RANK() OVER (ORDER BY cos_dist) AS rank
-  FROM (SELECT poi_id, emb <=> {r['vec']}::vector AS cos_dist FROM blk ORDER BY cos_dist LIMIT {POOL}) v
-),
-trigram_ranked AS (
-  SELECT poi_id, trgm, RANK() OVER (ORDER BY trgm DESC) AS rank
-  FROM (SELECT poi_id, similarity(name_norm, {r['nm']}) AS trgm FROM blk ORDER BY trgm DESC LIMIT {POOL}) t
-){kw}
-SELECT b.poi_id, {', '.join(cols)},
-       {' + '.join(terms)} AS rrf_score
-FROM blk b
-{chr(10).join(joins)}
-WHERE {' OR '.join(where)}
-ORDER BY rrf_score DESC, b.poi_id
+        tbl, tsv = (
+            (keyword_table, "p.search_tsv")
+            if keyword_table
+            else (table, f"to_tsvector('{TEXT_CONFIG}', p.search_text)")
+        )
+        score = f"{tsv} <@> to_bm25query(to_tsvector('{TEXT_CONFIG}', {r['txt']}), '{bm25_index}')"
+        legs.append(
+            leg(
+                f"{nulls} AS name_cos, {nulls} AS name_trgm, bm25",
+                "bm25",
+                f"SELECT p.poi_id, {score} AS bm25 FROM {tbl} p\n  WHERE {_block(r, radius_m)}\n"
+                f"  ORDER BY {score} LIMIT {POOL}",
+            )
+        )
+        cols.append("max(bm25) AS bm25")
+    union = "\nUNION ALL\n".join(legs)
+    return f"""{_q_cte(table, by_id)}SELECT poi_id, {', '.join(cols)},
+       sum(1.0 / ({RRF_K} + rank)) AS rrf_score
+FROM (
+{union}
+) u
+GROUP BY poi_id
+ORDER BY rrf_score DESC, poi_id
 LIMIT {k}"""
 
 
 def lakebase_search_sql(
-    k=K, radius_m=RADIUS_M, table="serve.poi_serve", bm25_index="serve.poi_serve_bm25", by_id=False
+    k=K,
+    radius_m=RADIUS_M,
+    table="serve.poi_serve",
+    bm25_index="serve.poi_serve_bm25",
+    keyword_table=None,
+    by_id=False,
 ):
     """Lakebase Search: PostGIS block, BM25 `<@>`, vector (`lakebase_ann`), `pg_trgm` similarity and RRF in one query.
 
-    The BM25 index is on the expression `to_tsvector('simple', search_text)` of the synced table (or on a derived
-    table, see `chicago.lakebase`). Run `LAKEBASE_SEARCH_SETTINGS` first so both indexes filter inside the index.
+    Not yet run against a project with Lakebase Search on (the setting is off where the series was built): the shape
+    is tested against fakes, and the live checks that remain are that the BM25 index is accepted (`ensure_bm25`
+    says which route it took), that the planner uses the base table's indexes for each ranking, and the recall.
+
+    The BM25 index is on the expression `to_tsvector('poi_cfg', search_text)` of the synced table, or, when Lakebase
+    refuses an index on an expression, on the `search_tsv` column of a derived table (`keyword_table`, see
+    `ensure_bm25`). Run `LAKEBASE_SEARCH_SETTINGS` first so both indexes filter inside the index.
     """
-    return hybrid_sql(k, radius_m, table, bm25_index=bm25_index, by_id=by_id)
+    return hybrid_sql(k, radius_m, table, bm25_index=bm25_index, keyword_table=keyword_table, by_id=by_id)
 
 
 def postgres_hybrid_sql(k=K, radius_m=RADIUS_M, table="serve.poi_serve", by_id=False):
@@ -163,8 +194,7 @@ def pgvector_sql(k=K, radius_m=RADIUS_M, table="serve.poi_serve", by_id=False):
     its output. Run `PGVECTOR_SETTINGS` first: with `hnsw.iterative_scan` the index keeps scanning until `k` rows pass.
     """
     r = _refs(by_id)
-    head = f"WITH q AS (SELECT * FROM {table} WHERE poi_id = %(id)s)\n" if by_id else ""
-    return f"""{head}SELECT p.poi_id, 1 - (p.emb <=> {r['vec']}::vector) AS name_cos
+    return f"""{_q_cte(table, by_id)}SELECT p.poi_id, 1 - (p.emb <=> {r['vec']}::vector) AS name_cos
 FROM {table} p
 WHERE p.category_family = {r['fam']} AND p.provider <> {r['prov']}
   AND ST_DWithin(ST_SetSRID(ST_MakePoint(p.lon, p.lat), 4326)::geography,
@@ -197,9 +227,110 @@ def serve_indexes(table="serve.poi_serve", vector_index="hnsw", spatial=True):
     return ddl
 
 
-def bm25_index_ddl(table="serve.poi_serve", name="poi_serve_bm25", tsv="to_tsvector('simple', search_text)"):
+def bm25_index_ddl(table="serve.poi_serve", name="poi_serve_bm25", tsv=None):
     """The BM25 index on an expression of the synced table (a synced table cannot gain a `tsvector` column)."""
+    tsv = tsv or f"to_tsvector('{TEXT_CONFIG}', search_text)"
     return f"CREATE INDEX IF NOT EXISTS {name.split('.')[-1]} ON {table} USING lakebase_bm25 (({tsv})) WITH (b = 0.3)"
+
+
+def bm25_derived_ddl(table="serve.poi_serve", search_table="serve.poi_search", name="poi_search_bm25"):
+    """DDL of the derived table for a keyword index that Lakebase will not build on an expression.
+
+    `search_table` holds, for each record of `table`, the `search_tsv` column and the columns of the block (family,
+    provider, point), so the keyword ranking filters the block on it. It is a plain table, so it must be built again
+    after a sync that changes `table`.
+    """
+    return [
+        f"DROP TABLE IF EXISTS {search_table}",
+        f"CREATE TABLE {search_table} AS SELECT poi_id, provider, category_family, lon, lat, "
+        f"to_tsvector('{TEXT_CONFIG}', search_text) AS search_tsv FROM {table}",
+        f"ALTER TABLE {search_table} ADD PRIMARY KEY (poi_id)",
+        f"CREATE INDEX IF NOT EXISTS {name.split('.')[-1]}_family ON {search_table} (category_family, provider)",
+        f"CREATE INDEX IF NOT EXISTS {name.split('.')[-1]}_geog ON {search_table} "
+        f"USING gist ((ST_SetSRID(ST_MakePoint(lon, lat), 4326)::geography))",
+        f"CREATE INDEX IF NOT EXISTS {name.split('.')[-1]} ON {search_table} USING lakebase_bm25 (search_tsv) "
+        f"WITH (b = 0.3)",
+    ]
+
+
+def ensure_bm25(connect, table, search_table, schema, name="poi_serve_bm25", log=print):
+    """Build the keyword index on the expression of `table`; if Lakebase refuses, on a derived table.
+
+    `connect()` opens a connection (used as a context manager; one per attempt, so a failed statement leaves no
+    aborted transaction behind). Returns `{"mode": "expression" | "derived", "table": None | the derived table,
+    "index": the schema-qualified index}`, the arguments of `lakebase_search_sql`.
+    """
+    try:
+        with connect() as conn:
+            conn.execute(bm25_index_ddl(table, name))
+        return {"mode": "expression", "table": None, "index": f"{schema}.{name}"}
+    except Exception as exc:  # noqa: BLE001 - any refusal sends the index to the derived table
+        first = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
+        log(f"... the keyword index on the expression was refused ({first}); building it on a derived table")
+    d_name = search_table.split(".")[-1] + "_bm25"
+    try:
+        with connect() as conn:
+            for ddl in bm25_derived_ddl(table, search_table, d_name):
+                conn.execute(ddl)
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(
+            f"the keyword index could not be built on the expression or on a derived table ({exc}). Fix: check that "
+            "Lakebase Search is turned on for the project and that the extension lakebase_text is installed."
+        ) from exc
+    return {"mode": "derived", "table": search_table, "index": f"{schema}.{d_name}"}
+
+
+# the text search configuration of the keyword ranking: abbreviations of street and place words and the brand
+# abbreviation of the truck-stop chain, each replaced by one word (a source word has one replacement)
+POI_SYNONYMS = (
+    ("ctr", "center"),
+    ("centre", "center"),
+    ("trvl", "travel"),
+    ("ta", "travelcenters"),
+    ("pkwy", "parkway"),
+    ("hwy", "highway"),
+    ("blvd", "boulevard"),
+    ("ave", "avenue"),
+    ("st", "street"),
+    ("rd", "road"),
+    ("dr", "drive"),
+)
+POI_STOPWORDS = ("inc", "llc", "the")
+
+
+def lakebase_search_setup(schema="tokenizer_ext", synonyms=POI_SYNONYMS, stopwords=POI_STOPWORDS):
+    """Statements that make the extensions and the text search configuration `poi_cfg` of Lakebase Search.
+
+    The configuration is the whole-word tokenizer of `lakebase_tokenizer` with lower-casing, accent stripping, the
+    English stemmer, the stop words and the synonym set above. Every statement can run twice. `schema` is where the
+    extension `lakebase_tokenizer` is (or will be) installed.
+    """
+
+    def rows(name, pairs):
+        return ", ".join("(" + ", ".join(f"'{x}'" for x in (name, *p)) + ")" for p in pairs)
+
+    syn = f"{schema}.lakebase_tokenizer_synonyms"
+    stop = f"{schema}.lakebase_tokenizer_stopwords"
+    return [
+        "CREATE EXTENSION IF NOT EXISTS lakebase_vector CASCADE",
+        "CREATE EXTENSION IF NOT EXISTS lakebase_text",
+        f"CREATE SCHEMA IF NOT EXISTS {schema}",
+        f"CREATE EXTENSION IF NOT EXISTS lakebase_tokenizer WITH SCHEMA {schema}",
+        f"INSERT INTO {syn} (name, word, synonym) SELECT v.name, v.word, v.synonym FROM (VALUES "
+        f"{rows('poi_synonyms', synonyms)}) AS v(name, word, synonym) "
+        f"WHERE NOT EXISTS (SELECT 1 FROM {syn} t WHERE t.name = v.name AND t.word = v.word)",
+        f"INSERT INTO {stop} (name, word) SELECT v.name, v.word "
+        f"FROM (VALUES {rows('poi_stop', [(w,) for w in stopwords])}) "
+        f"AS v(name, word) WHERE NOT EXISTS (SELECT 1 FROM {stop} t WHERE t.name = v.name AND t.word = v.word)",
+        "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_ts_dict WHERE dictname = 'poi_dict') THEN "
+        f"CREATE TEXT SEARCH DICTIONARY poi_dict (TEMPLATE = {schema}.tokenizer_wholeword, Lowercase = 'true', "
+        "StripAccents = 'true', Stemmer = 'english', Stopwords = 'poi_stop', Synonyms = 'poi_synonyms'); "
+        "END IF; END $$",
+        f"DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_ts_config WHERE cfgname = '{TEXT_CONFIG}') THEN "
+        f"CREATE TEXT SEARCH CONFIGURATION {TEXT_CONFIG} (COPY = pg_catalog.simple); "
+        f"ALTER TEXT SEARCH CONFIGURATION {TEXT_CONFIG} ALTER MAPPING FOR asciiword, word, numword, hword_numpart, "
+        "hword_part, hword_asciipart WITH poi_dict; END IF; END $$",
+    ]
 
 
 def query_params(row):
@@ -276,7 +407,7 @@ def recall_at_k(cands_pdf, oracle_pdf, k=K):
     return out
 
 
-# ---- AI Search and the vector_search() SQL function ---------------------------------------------------------------
+# ---- AI Search ---------------------------------------------------------------
 
 
 def ai_search_query(index, text, vector, h3_ring, k=K, rerank_columns=None):
@@ -287,14 +418,17 @@ def ai_search_query(index, text, vector, h3_ring, k=K, rerank_columns=None):
     the best first: the requested columns and `score`.
     """
     kwargs = {}
+    columns = ["poi_id", "provider", "category_family", "h3_r9"]
     if rerank_columns:
-        from databricks.ai_search.reranker import DatabricksReranker
+        # the package that is installed is `databricks-vectorsearch`, whose module is `databricks.vector_search`
+        from databricks.vector_search.reranker import DatabricksReranker
 
         kwargs["reranker"] = DatabricksReranker(columns_to_rerank=list(rerank_columns))
+        columns += [c for c in rerank_columns if c not in columns]  # the reranker reads these columns of the hits
     res = index.similarity_search(
         query_text=text,
         query_vector=[float(x) for x in vector],
-        columns=["poi_id", "provider", "category_family", "h3_r9"],
+        columns=columns,
         filters={"h3_r9": [int(c) for c in h3_ring]},
         num_results=int(k),
         query_type="hybrid",
@@ -305,29 +439,49 @@ def ai_search_query(index, text, vector, h3_ring, k=K, rerank_columns=None):
     return [dict(zip(cols, r)) for r in rows]
 
 
-def vector_search_sql(index, k=100):
-    """The `vector_search()` SQL function over a table of query records: overfetch `k`, keep the block after.
-
-    The function takes no filter, so each query record gets its `k` nearest of the whole index and the H3 ring cuts
-    them afterwards. `poi_query` has `poi_id`, `search_text`, `emb`, `h3_r9`, `provider`.
-    """
-    return f"""SELECT q.poi_id AS query_id, s.poi_id AS cand_id,
-       row_number() OVER (PARTITION BY q.poi_id ORDER BY s.score DESC) AS rank, s.score
-FROM poi_query q,
-LATERAL (SELECT * FROM vector_search(index => '{index}', query_text => q.search_text, query_vector => q.emb,
-                                     query_type => 'HYBRID', num_results => {int(k)})) AS s
-WHERE array_contains(h3_kring(q.h3_r9, 1), s.h3_r9) AND s.provider <> q.provider AND s.poi_id <> q.poi_id"""
-
-
 # ---- SQL only ----------------------------------------------------------------------------------------------------
 
 
-def approx_nearest_sql(k=K, overfetch=100, radius_m=RADIUS_M, table="poi_serve", queries="poi_query"):
-    """`APPROX NEAREST ... BY SIMILARITY`: each query record's `overfetch` nearest by cosine over the whole table.
+def _lit(x):
+    return "'" + str(x).replace("'", "''") + "'"
 
-    The join takes no filter, so the family, the other provider and the radius are applied after, and the best `k` of
-    what is left are the candidates (a query may get fewer). `queries` is a view with the `poi_serve` columns.
+
+def approx_units_sql(table="poi_serve"):
+    """The families and providers of `table`: one `APPROX NEAREST` call is made for each (the targets of the call)."""
+    return f"SELECT DISTINCT category_family, provider FROM {table} ORDER BY category_family, provider"
+
+
+def approx_nearest_sql(units, k=K, overfetch=2000, radius_m=RADIUS_M, table="poi_serve", queries="poi_query"):
+    """`APPROX NEAREST ... BY SIMILARITY`: each query record's `overfetch` nearest by cosine, in the block's family.
+
+    `units` is a list of `(family, provider)`: one join for each, whose targets are the records of that family from
+    that provider and whose queries are the records of that family from every other provider. The join takes no
+    other filter, so the targets are narrowed to the block's family and provider before the nearest are taken (a
+    query record is never among its own targets, so it takes no slot of the overfetch), and the radius is applied
+    after; the best `k` of what is left are the candidates (a query may get fewer). `queries` is a view with the
+    `poi_serve` columns.
     """
+    if not units:
+        raise ValueError("units is empty. Fix: pass the (family, provider) pairs of poi_serve (`approx_units_sql`).")
+    calls = [f"""  SELECT q.poi_id AS query_id, d.poi_id AS cand_id, vector_cosine_similarity(q.emb, d.emb) AS score,
+         st_distancesphere(st_point(q.lon, q.lat, 4326), st_point(d.lon, d.lat, 4326)) AS d_m
+  FROM (SELECT * FROM {queries} WHERE category_family = {_lit(f)} AND provider <> {_lit(p)}) q
+  INNER JOIN (SELECT * FROM {table} WHERE category_family = {_lit(f)} AND provider = {_lit(p)}) d
+       APPROX NEAREST {int(overfetch)} BY SIMILARITY vector_cosine_similarity(q.emb, d.emb)""" for f, p in units]
+    union = "\n  UNION ALL\n".join(calls)
+    return f"""SELECT query_id, cand_id, rank, score
+FROM (SELECT query_id, cand_id, score, row_number() OVER (PARTITION BY query_id ORDER BY score DESC, cand_id) AS rank
+      FROM (
+{union}
+      ) c
+      WHERE d_m <= {radius_m})
+WHERE rank <= {k}"""
+
+
+def approx_nearest_global_sql(k=K, overfetch=100, radius_m=RADIUS_M, table="poi_serve", queries="poi_query"):
+    """The join with no restriction: each query record's `overfetch` nearest in all of `table`, then the family, the
+    other provider and the radius cut them to the block. Kept to measure what the restriction of `approx_nearest_sql`
+    buys: the nearest of a whole table are mostly of other families and far away, so little is left after the cut."""
     return f"""WITH c AS (
   SELECT q.poi_id AS query_id, d.poi_id AS cand_id, vector_cosine_similarity(q.emb, d.emb) AS score,
          q.provider AS q_provider, d.provider AS c_provider,
@@ -335,12 +489,39 @@ def approx_nearest_sql(k=K, overfetch=100, radius_m=RADIUS_M, table="poi_serve",
          st_distancesphere(st_point(q.lon, q.lat, 4326), st_point(d.lon, d.lat, 4326)) AS d_m
   FROM {queries} q INNER JOIN {table} d
        APPROX NEAREST {int(overfetch)} BY SIMILARITY vector_cosine_similarity(q.emb, d.emb)
-),
-f AS (SELECT * FROM c WHERE q_provider <> c_provider AND q_family = c_family AND d_m <= {radius_m})
+)
 SELECT query_id, cand_id, rank, score
 FROM (SELECT query_id, cand_id, score, row_number() OVER (PARTITION BY query_id ORDER BY score DESC, cand_id) AS rank
-      FROM f)
+      FROM c WHERE q_provider <> c_provider AND q_family = c_family AND d_m <= {radius_m})
 WHERE rank <= {k}"""
+
+
+def exact_cosine_sql(k=K, radius_m=RADIUS_M, table="poi_serve", queries="poi_query"):
+    """The block's exact `k` nearest by cosine, no index: the best an ordering by cosine can do (the ceiling of any
+    engine that ranks by the vector alone). `queries` is a view with the `poi_serve` columns."""
+    return f"""SELECT query_id, cand_id, rank, score
+FROM (SELECT query_id, cand_id, score, row_number() OVER (PARTITION BY query_id ORDER BY score DESC, cand_id) AS rank
+      FROM (SELECT q.poi_id AS query_id, d.poi_id AS cand_id, vector_cosine_similarity(q.emb, d.emb) AS score,
+                   st_distancesphere(st_point(q.lon, q.lat, 4326), st_point(d.lon, d.lat, 4326)) AS d_m
+            FROM {queries} q JOIN {table} d
+              ON d.category_family = q.category_family AND d.provider <> q.provider) c
+      WHERE d_m <= {radius_m})
+WHERE rank <= {k}"""
+
+
+def ann_overlap_sql(n=100, table="poi_serve", queries="poi_query"):
+    """The error of the approximate search alone: the share of each query's exact `n` nearest (cosine, over all of
+    `table`, the query record itself included) that `APPROX NEAREST n` returns. No filter is applied to either, so
+    nothing is lost to a post-filter. Returns `n_queries` and `overlap`."""
+    return f"""WITH a AS (SELECT q.poi_id AS qid, d.poi_id AS cid FROM {queries} q INNER JOIN {table} d
+                APPROX NEAREST {int(n)} BY SIMILARITY vector_cosine_similarity(q.emb, d.emb)),
+e AS (SELECT qid, cid FROM (SELECT q.poi_id AS qid, d.poi_id AS cid,
+                                   row_number() OVER (PARTITION BY q.poi_id
+                                                      ORDER BY vector_cosine_similarity(q.emb, d.emb) DESC,
+                                                               d.poi_id) AS rn
+                            FROM {queries} q CROSS JOIN {table} d) WHERE rn <= {int(n)})
+SELECT count(DISTINCT e.qid) AS n_queries, sum(CASE WHEN a.cid IS NOT NULL THEN 1 ELSE 0 END) / count(*) AS overlap
+FROM e LEFT JOIN a ON a.qid = e.qid AND a.cid = e.cid"""
 
 
 # ---- the judge ---------------------------------------------------------------------------------------------------
@@ -350,27 +531,86 @@ JUDGE_SCHEMA = (
     '{"match": {"type": "boolean"}, "confidence": {"type": "number"}, "reason": {"type": "string"}}, '
     '"required": ["match", "confidence", "reason"]}, "strict": true}}'
 )
+JUDGE_VERSION = "v2"  # change it with the prompt or the schema: every cached verdict of another version is asked again
+JUDGE_TEMPERATURE = 0.0
+JUDGE_CACHE_SCHEMA = (
+    "pair_key string, input_hash bigint, endpoint string, prompt_version string, match boolean, confidence double, "
+    "reason string, error string, judged_at timestamp"
+)
+_JUDGE_PROMPT = (
+    "'Do these two records describe the same physical place (the same stop, the same station)? "
+    "Records of one chain at different addresses are different places. Record A: ', a_text, "
+    "' Record B: ', b_text, ' Distance between their points in metres: ', CAST(round(d_m) AS STRING), "
+    "' Name and embedding similarity score of the matcher (0 to 1): ', CAST(round(score, 2) AS STRING)"
+)
 
 
-def judge_sql(endpoint, view="judge_pairs"):
+def judge_version():
+    """What a cached verdict was made with: the prompt version and the temperature (`v2-t0`)."""
+    return f"{JUDGE_VERSION}-t{JUDGE_TEMPERATURE:g}"
+
+
+def judge_inputs_sql(view="judge_pairs"):
+    """`view` (`pair_key`, `a_text`, `b_text`, `d_m`, `score`: each record's name, brand and address) with `input_hash`,
+    the hash of the prompt the pair gets. A verdict is the same verdict only for the same prompt."""
+    return f"SELECT *, xxhash64(concat({_JUDGE_PROMPT})) AS input_hash FROM {view}"
+
+
+def _judge_key(cache, endpoint):
+    return (
+        f"{cache}.pair_key = p.pair_key AND {cache}.input_hash = p.input_hash AND {cache}.endpoint = {_lit(endpoint)} "
+        f"AND {cache}.prompt_version = {_lit(judge_version())}"
+    )
+
+
+def judge_todo_sql(inputs="judge_inputs", cache="verdict_cache", endpoint=""):
+    """The pairs of `inputs` (`judge_inputs_sql`) that have no verdict in `cache` for this endpoint, prompt version and
+    prompt. A call that failed has a cached row with an `error` and is asked again."""
+    return f"""SELECT p.* FROM {inputs} p
+LEFT ANTI JOIN {cache} c ON {_judge_key('c', endpoint)} AND c.error IS NULL"""
+
+
+def judge_cached_sql(inputs="judge_inputs", cache="verdict_cache", endpoint=""):
+    """The cached verdict of every pair of `inputs`: `pair_key` and the cache's columns, for this endpoint, prompt
+    version and prompt (a pair with no verdict is absent)."""
+    return f"""SELECT p.pair_key, c.input_hash, c.endpoint, c.prompt_version, c.match, c.confidence, c.reason, c.error
+FROM {inputs} p JOIN {cache} c ON {_judge_key('c', endpoint)}"""
+
+
+def judge_sql(endpoint, view="judge_inputs"):
     """SQL that asks a language model whether the two records of each pair of `view` are the same place.
 
-    `view` has `pair_key`, `a_text`, `b_text` (each record's name, brand and address), `d_m` and `score`. The answer is
-    a JSON object `{match: boolean, confidence: number, reason: string}`; a call that fails comes back as
-    `error` and not as an exception (`failOnError => false`).
+    `view` is `judge_inputs_sql` of the pairs: `pair_key`, `input_hash`, `a_text`, `b_text` (each record's name, brand
+    and address), `d_m` and `score`. The model samples at temperature 0 (`modelParameters`), so a pair gets the same
+    answer when it is asked again, and the verdicts are kept by `pair_key` in a cache (`judge_todo_sql`). The answer is
+    a JSON object `{match: boolean, confidence: number, reason: string}`; a call that fails comes back as `error` and
+    not as an exception (`failOnError => false`).
     """
-    prompt = (
-        "'Do these two records describe the same physical place (the same stop, the same station)? "
-        "Records of one chain at different addresses are different places. Record A: ', a_text, "
-        "' Record B: ', b_text, ' Distance between their points in metres: ', CAST(round(d_m) AS STRING), "
-        "' Name and embedding similarity score of the matcher (0 to 1): ', CAST(round(score, 2) AS STRING)"
-    )
-    return f"""SELECT pair_key, r.errorMessage AS error,
+    return f"""SELECT pair_key, input_hash, r.errorMessage AS error,
        from_json(r.result, 'match boolean, confidence double, reason string') AS v
-FROM (SELECT pair_key,
-             ai_query('{endpoint}', concat({prompt}),
-                      responseFormat => '{JUDGE_SCHEMA}', failOnError => false) AS r
+FROM (SELECT pair_key, input_hash,
+             ai_query({_lit(endpoint)}, concat({_JUDGE_PROMPT}),
+                      responseFormat => '{JUDGE_SCHEMA}',
+                      modelParameters => named_struct('temperature', {JUDGE_TEMPERATURE}),
+                      failOnError => false) AS r
       FROM {view})"""
+
+
+# ---- what an engine's stored candidates were made from ------------------------------------------------------------
+
+
+def serve_fingerprint_sql(table="poi_serve"):
+    """SQL for what the engines read of `table`: the number of records and a checksum of what they carry."""
+    return (
+        "SELECT count(*) AS n, CAST(sum(CAST(xxhash64(poi_id, provider, category_family, lon, lat, name_norm, "
+        f"search_text, emb) AS DECIMAL(38, 0))) AS STRING) AS h FROM {table}"
+    )
+
+
+def engine_fingerprint(serve_fp, sql):
+    """A short hash of the records an engine ran over (`serve_fingerprint_sql`'s row) and the query it ran. Stored
+    candidates are reused only when it is unchanged."""
+    return hashlib.sha1(f"{tuple(serve_fp)}|{sql}".encode()).hexdigest()[:16]
 
 
 # ---- sites -------------------------------------------------------------------------------------------------------

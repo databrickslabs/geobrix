@@ -615,6 +615,41 @@ def test_raster_reader_plans_nothing_for_tiles_no_source_covers(tmp_path, monkey
     assert list(water.read(None)) == [] and _listing.is_empty_plan(None)
 
 
+def test_raster_reader_renders_a_red_green_blue_infrared_source_as_webp(tmp_path):
+    """NAIP as published (band 4 near-infrared, no alpha) renders to WebP tiles of its colour bands."""
+    data = np.random.default_rng(3).integers(1, 255, (4, 256, 256), dtype="uint8")
+    with open_raster(
+        str(tmp_path / "naip.tif"),
+        "w",
+        driver="GTiff",
+        width=256,
+        height=256,
+        count=4,
+        dtype="uint8",
+        crs="EPSG:4326",
+        photometric="RGB",
+        alpha="UNSPECIFIED",
+        transform=from_bounds(-122.50, 37.74, -122.40, 37.80, 256, 256),
+    ) as ds:
+        ds.write(data)
+    reader = PMtilesRasterReader(
+        {
+            "path": str(tmp_path),
+            "bbox": "-122.48,37.76,-122.42,37.78",
+            "minZoom": "14",
+            "maxZoom": "14",
+            "tileFormat": "webp",
+        }
+    )
+    rows = [row for part in reader.partitions() for row in reader.read(part)]
+    assert rows
+    for r in rows:
+        im = Image.open(io.BytesIO(r[3]))
+        assert im.format == "WEBP"
+        a = np.asarray(im.convert("RGBA"))
+        assert float(np.mean(a[:, :, 3] == 255)) > 0.5  # the infrared is not the alpha
+
+
 def test_pmtiles_range_reads_stop_at_the_end_of_the_file(tmp_path):
     """A garbled header or directory entry can hold any length: the read is cut
     at the end of the file instead of allocating it."""

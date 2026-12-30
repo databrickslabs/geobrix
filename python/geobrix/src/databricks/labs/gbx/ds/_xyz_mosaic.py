@@ -80,20 +80,25 @@ def render_tile(
 
 
 def to_render_rgb(path: str) -> str:
-    """Return a render-ready RGB raster path: a 3-band view without a masking alpha band, else passthrough.
+    """Return a render-ready RGB raster path: a 3-band view of the picture bands, else passthrough.
 
-    NAIP "image" assets are 4-band RGBA. After a windowed/decimated download the alpha
-    band can read ~0 even though the RGB is fully valid; rio-tiler then treats that alpha
-    as the tile mask and renders the imagery TRANSPARENT (the "only-NE / blank basemap"
-    bug). For an imagery pyramid we want the tile mask to come from the read FOOTPRINT,
-    not a per-pixel alpha, so when the source is RGBA this writes ``<path>.rgb.vrt``, a VRT
-    of its bands 1-3 with no NoData, and returns its path. The VRT only points at ``path``:
-    no pixel is read or copied, so a 170 MB quad costs a few KB more on the disk, not another
-    170 MB. Non-alpha sources (1/3-band, or a 4th band that isn't tagged alpha) are returned
-    unchanged.
+    Imagery with more than three bands is a picture of its first three plus bands that are not
+    part of it. This writes ``<path>.rgb.vrt``, a VRT of bands 1-3, and returns its path, for:
 
-    The alpha band is the only thing dropped on purpose: a source's own (per-dataset) mask
-    band is a real mask, so the view carries it and its masked pixels stay invalid.
+    - **an alpha band** (NAIP cut to a window is RGBA). After a windowed/decimated download the
+      alpha band can read ~0 even though the RGB is fully valid; rio-tiler then treats that alpha
+      as the tile mask and renders the imagery TRANSPARENT (the "only-NE / blank basemap" bug).
+      The tile mask should come from the read FOOTPRINT, so the view drops the alpha band and
+      the NoData with it.
+    - **a fourth band that is no alpha** under red, green and blue bands (NAIP as published is
+      red, green, blue and near-infrared). A tile of four bands is not an image a web client
+      shows (WebP and JPEG refuse it, and PNG would take the infrared as its alpha), so the view
+      is the three colour bands, with the source's own NoData.
+
+    The VRT only points at ``path``: no pixel is read or copied, so a 440 MB quad costs a few KB
+    more on the disk, not another 440 MB. A source with no more than three bands, or with more and
+    no colour bands to take, is returned unchanged. A source's own (per-dataset) mask band is a real
+    mask, so the view carries it and its masked pixels stay invalid.
 
     ``path`` is a LOCAL path (a VRT names its source by path, and rasterio does random-access
     reads): callers stage Volume bytes to local disk SEQUENTIALLY first (FUSE-safe), then call
@@ -105,13 +110,22 @@ def to_render_rgb(path: str) -> str:
     from rasterio.enums import ColorInterp
 
     with open_data(path) as src:
-        if src.count < 4 or ColorInterp.alpha not in src.colorinterp:
+        if src.count < 4:
+            return path
+        has_alpha = ColorInterp.alpha in src.colorinterp
+        colour = list(src.colorinterp[:3]) == [
+            ColorInterp.red,
+            ColorInterp.green,
+            ColorInterp.blue,
+        ]
+        if not (has_alpha or colour):
             return path
 
     from databricks.labs.gbx.ds.cog_writer import _build_mosaic_vrt, _tile_meta
 
     meta = _tile_meta(path)
-    meta["nodatavals"] = (None,) * meta["count"]  # the footprint is the mask
+    if has_alpha:
+        meta["nodatavals"] = (None,) * meta["count"]  # the footprint is the mask
     work = tempfile.mkdtemp(prefix=".rgb_", dir=os.path.dirname(path) or ".")
     try:
         built = _build_mosaic_vrt(

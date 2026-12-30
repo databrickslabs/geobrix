@@ -179,6 +179,76 @@ def test_to_render_rgb_is_a_view_not_a_copy_of_the_source():
             os.unlink(out)
 
 
+def _naip_tmp(w, s, e, n, px=256, nodata=None):
+    """A NAIP quad as published: red, green, blue and a near-infrared band no colour names."""
+    rng = np.random.default_rng(7)
+    data = rng.integers(1, 255, (4, px, px), dtype="uint8")
+    fd, p = tempfile.mkstemp(suffix=".tif")
+    os.close(fd)
+    with open_raster(
+        p,
+        "w",
+        driver="GTiff",
+        width=px,
+        height=px,
+        count=4,
+        dtype="uint8",
+        crs="EPSG:4326",
+        nodata=nodata,
+        photometric="RGB",
+        alpha="UNSPECIFIED",  # GDAL would call a fourth uint8 band alpha
+        transform=from_bounds(w, s, e, n, px, px),
+    ) as ds:
+        ds.write(data)
+    return p
+
+
+def test_to_render_rgb_takes_the_colour_bands_of_a_four_band_scene_with_no_alpha():
+    """NAIP as published has near-infrared as band 4: its tile is the three colour bands, so it
+    encodes as WebP (four bands do not) and the infrared is not read as an alpha."""
+    nir = _naip_tmp(-122.50, 37.74, -122.40, 37.80)
+    out = None
+    try:
+        with rasterio.open(nir) as ds:
+            assert ds.colorinterp[3].name == "undefined"
+        out = to_render_rgb(nir)
+        assert out == nir + ".rgb.vrt"
+        with rasterio.open(out) as ds:
+            assert ds.count == 3
+            assert [c.name for c in ds.colorinterp] == ["red", "green", "blue"]
+        import morecantile
+
+        t = next(
+            iter(
+                morecantile.tms.get("WebMercatorQuad").tiles(
+                    -122.47, 37.76, -122.46, 37.77, [15]
+                )
+            )
+        )
+        webp = render_tile(t.z, t.x, t.y, [out], tile_format="WEBP")
+        assert webp is not None
+        a = np.asarray(Image.open(io.BytesIO(webp)).convert("RGBA"))
+        assert float(np.mean(a[:, :, 3] == 255)) > 0.99
+    finally:
+        os.unlink(nir)
+        if out and os.path.exists(out):
+            os.unlink(out)
+
+
+def test_to_render_rgb_keeps_the_nodata_of_colour_bands_it_takes():
+    """Only an alpha source gives up its NoData (the footprint is its mask); colour bands keep theirs."""
+    nir = _naip_tmp(-122.50, 37.74, -122.40, 37.80, nodata=0)
+    out = None
+    try:
+        out = to_render_rgb(nir)
+        with rasterio.open(out) as ds:
+            assert ds.nodatavals == (0.0, 0.0, 0.0)
+    finally:
+        os.unlink(nir)
+        if out and os.path.exists(out):
+            os.unlink(out)
+
+
 def test_to_render_rgb_passthrough_for_three_band():
     # A 3-band RGB raster has no alpha to strip -> returned unchanged.
     rgb = _tmp(_cog_bytes(-122.50, 37.74, -122.45, 37.79))

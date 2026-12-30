@@ -572,3 +572,23 @@ def test_every_token_unit_has_an_example_period_for_the_fix_text():
             _time.time_block([_time.dt.datetime(2026, 1, 1)], period=period)["unit"]
             == unit
         )
+
+
+def test_a_series_export_frame_fans_out_by_step(spark, request):
+    """A table of one file is one read task: the export frame is cut into partitions by step, up to a cap."""
+    from databricks.labs.gbx.tiles import _contract as C
+    from databricks.labs.gbx.tiles import _pmtiles as PM
+
+    table = _table(spark, request, hourly_rows(range(50)), time_col="t", period="PT1H")
+    info = C.read_properties(PM.table_properties(spark, table), None)
+    conds, sel = PM._slice_filter(spark, table, info, "all", None)
+    frame, opts, _ = PM._series_frame(
+        spark, table, info, sel, conds, {}, layout="pmtiles"
+    )
+    assert frame.rdd.getNumPartitions() == 32
+    assert opts["stepTotal"] == 50
+    conds, sel = PM._slice_filter(spark, table, info, "latest", None)
+    frame, opts, _ = PM._series_frame(
+        spark, table, info, sel, conds, {}, layout="pmtiles"
+    )
+    assert opts["stepTotal"] == 1

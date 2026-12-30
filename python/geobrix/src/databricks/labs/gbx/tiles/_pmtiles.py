@@ -153,6 +153,7 @@ def _keep_time(opts: Dict[str, Any], block: Optional[Dict[str, Any]]) -> None:
 
 
 _SERIES_OPTIONS = {"mode", "retain", "catalog", "timeformat", "metadata", "period"}
+_SERIES_PARTITIONS = 32  # a few-file table reads in one task; a year of hourly steps took 5.5 min in one, see _series_frame
 _FOLDER_SERIES_OPTIONS = {"scheme", "tilecompression"}
 
 
@@ -254,6 +255,12 @@ def _series_frame(
     frame = frame.select(
         "z", "x", "y", F.col("tile").alias("bytes"), F.col(_q(info["time_col"]))
     )
+    if layout == "pmtiles" and len(sel.values) > 1:
+        # a table of a few files is one read task, and the writer's task loop is per row: fan out by step, so a step's
+        # tiles stay in one task (it folds the repeats of a tile there) and the steps spread over the cluster
+        frame = frame.repartition(
+            min(_SERIES_PARTITIONS, len(sel.values)), F.col(_q(info["time_col"]))
+        )
     return frame, opts, mode
 
 

@@ -1,6 +1,7 @@
 """Tests for the notebook progress helper (pure Python; a fake clock keeps them deterministic)."""
 
 import re
+import threading
 import time
 
 import pytest
@@ -226,7 +227,7 @@ def test_heartbeat_survives_a_raising_status(capsys):
     assert beats and all(" - " not in b for b in beats)
 
 
-def test_heartbeat_skips_a_slow_status(capsys):
+def test_heartbeat_never_waits_for_a_slow_status(capsys):
     calls = []
 
     def slow():
@@ -241,6 +242,40 @@ def test_heartbeat_skips_a_slow_status(capsys):
     beats = [x for x in lines(capsys) if "still running" in x]
     assert beats and all("late" not in b for b in beats)
     assert len(calls) == 1  # no second call while the first still runs
+
+
+def test_a_slow_status_shows_its_latest_finished_text_with_the_age(clock):
+    release = threading.Event()
+    state = {"n": 0}
+
+    def fn():
+        state["n"] += 1
+        if state["n"] == 1:
+            return "100 of 800 steps written"
+        release.wait(5)  # the second call is stuck
+        return "never shown"
+
+    call = P._StatusCall(fn, 0.05)
+    assert call.text() == "100 of 800 steps written"
+    clock.tick(30)
+    # the second call starts and is stuck: the beat shows the text it has, 30 s old, and does not wait
+    assert call.text() == "100 of 800 steps written (as of 30 s ago)"
+    release.set()
+
+
+def test_a_status_error_keeps_the_last_text(clock):
+    state = {"n": 0}
+
+    def fn():
+        state["n"] += 1
+        if state["n"] > 1:
+            raise RuntimeError("listing failed")
+        return "5 of 9 steps written"
+
+    call = P._StatusCall(fn, 0.5)
+    assert call.text() == "5 of 9 steps written"
+    time.sleep(0.05)
+    assert call.text() == "5 of 9 steps written"
 
 
 def test_handle_status_text_is_used_when_no_callable(capsys):
@@ -440,3 +475,36 @@ def test_no_handler_when_beat_is_off():
     with P.step("Quiet", beat=None, spark=fake):
         pass
     assert fake.handlers == []
+
+
+def test_export_phase_is_recorded_with_its_time(tmp_path):
+    root = str(tmp_path)
+    P.export_started(root, 10, "pmtiles")
+    P.export_phase(root, "writing archives")
+    P.export_phase(root, "writing the root")
+    names = [n for n, _ in P.read_export(root)["phases"]]
+    assert names == ["gathering tiles", "writing archives", "writing the root"]
+
+
+def test_export_phase_without_a_record_is_a_noop(tmp_path):
+    P.export_phase(str(tmp_path), "writing archives")
+    assert P.read_export(str(tmp_path)) is None
+
+
+def test_series_status_names_the_phase_when_no_step_is_written_yet(tmp_path):
+    root = str(tmp_path)
+    P.export_started(root, 100, "pmtiles")
+    assert P.series_status(root)().endswith("(gathering tiles)")
+    P.export_phase(root, "writing archives")
+    assert P.series_status(root)() == "0 of 100 steps written yet (writing archives)"
+
+
+def test_series_status_says_when_the_root_is_being_written(tmp_path):
+    import os
+
+    root = str(tmp_path)
+    P.export_started(root, 2, "pmtiles")
+    for i in range(2):
+        (tmp_path / f"s{i}.pmtiles").write_bytes(b"x" * 1000)
+    P.export_phase(root, "writing the root")
+    assert P.series_status(root)() == "2 of 2 steps written, 2.0 KB, writing the root"

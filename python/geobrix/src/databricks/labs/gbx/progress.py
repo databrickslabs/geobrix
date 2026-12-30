@@ -45,6 +45,7 @@ __all__ = [
     "expected_upper",
     "series_status",
     "export_started",
+    "export_phase",
     "export_finished",
 ]
 
@@ -136,36 +137,43 @@ def _beat_line(
 
 
 class _StatusCall:
-    """Runs a status function for a heartbeat: never raises, gives up after ``timeout`` seconds, and starts no second
-    call while an earlier one is still running (a status that lists a slow folder must not pile up threads).
+    """Runs a status function for a heartbeat: never raises, and never makes a beat wait more than ``timeout`` seconds.
+
+    A status that lists a slow folder can take longer than a beat. It keeps running on its own thread, and a beat shows
+    the latest text that finished, with its age once that is more than a beat or two old, rather than nothing. No second
+    call starts while one is still running (calls must not pile up).
     """
 
     def __init__(self, fn: Callable[[], str], timeout: float) -> None:
         self._fn = fn
         self._timeout = timeout
-        self._pending: Optional[threading.Thread] = None
+        self._thread: Optional[threading.Thread] = None
+        self._last = ""
+        self._at = _clock()
+        self._lock = threading.Lock()
+
+    def _run(self) -> None:
+        try:
+            text = str(self._fn() or "")
+        except (
+            Exception
+        ):  # noqa: BLE001 - a status must never stop the work it describes
+            return
+        with self._lock:
+            self._last, self._at = text, _clock()
 
     def text(self) -> str:
-        if self._pending is not None and self._pending.is_alive():
-            return ""
-        out: list = []
-
-        def run() -> None:
-            try:
-                out.append(str(self._fn() or ""))
-            except (
-                Exception
-            ):  # noqa: BLE001 - a status must never stop the work it describes
-                pass
-
-        t = threading.Thread(target=run, name="gbx-progress-status", daemon=True)
-        t.start()
-        t.join(self._timeout)
-        if t.is_alive():
-            self._pending = t
-            return ""
-        self._pending = None
-        return out[0] if out else ""
+        if self._thread is None or not self._thread.is_alive():
+            self._thread = threading.Thread(
+                target=self._run, name="gbx-progress-status", daemon=True
+            )
+            self._thread.start()
+        self._thread.join(self._timeout)
+        with self._lock:
+            text, age = self._last, _clock() - self._at
+        if text and age > 2 * self._timeout + 1:
+            return f"{text} (as of {format_elapsed(age)} ago)"
+        return text
 
 
 STALL_AFTER = 300.0  # seconds with no finished task before a beat says so
@@ -420,17 +428,46 @@ def each(items: Iterable, label: str, expected_each: Optional[str] = None) -> It
 # ---- the counts of a series export: the writer records how many steps it will write, a status reads the folder ----
 
 EXPORT_FILE = ".gbx-export-progress.json"  # a dot name: a series listing skips it
-_CLOCK_SLACK = 2.0  # seconds a file system's clock may differ from this one's
 
 
 def export_started(root: str, total: int, layout: str) -> None:
     """Record, under the series ``root``, that an export of ``total`` steps (``layout`` ``"pmtiles"`` or ``"folder"``)
-    began now. The series exporters call this before the write and :func:`export_finished` after it.
+    began now, and which steps the root held already. The series exporters call this before the write and
+    :func:`export_finished` after it; :func:`export_phase` marks the stages in between.
     """
     os.makedirs(root, exist_ok=True)
-    doc = {"total": int(total), "layout": layout, "started": time.time()}
-    with open(os.path.join(root, EXPORT_FILE), "w") as fh:
+    held = sorted(n for n in os.listdir(root) if not n.startswith("."))
+    now = time.time()
+    doc = {
+        "total": int(total),
+        "layout": layout,
+        "started": now,
+        "held": held,
+        "phases": [[PHASE_GATHERING, now]],
+    }
+    _write_export(root, doc)
+
+
+PHASE_GATHERING = "gathering tiles"
+PHASE_ARCHIVES = "writing archives"
+PHASE_ROOT = "writing the root"
+
+
+def _write_export(root: str, doc: dict) -> None:
+    path = os.path.join(root, EXPORT_FILE)
+    with open(path, "w") as fh:
         json.dump(doc, fh)
+
+
+def export_phase(root: str, name: str) -> None:
+    """Mark that the export under ``root`` has reached the stage ``name`` (for example ``"writing archives"``). The
+    status line names it, and the record keeps when each stage began. No error when no export is recorded.
+    """
+    doc = read_export(root)
+    if doc is None:
+        return
+    doc.setdefault("phases", []).append([name, time.time()])
+    _write_export(root, doc)
 
 
 def export_finished(root: str) -> None:
@@ -455,25 +492,29 @@ def series_status(root: str, now: Callable[[], float] = time.time) -> Callable[[
     ``gbx_tiles_to_folder``) into ``root``.
 
     Each call reads the export's record and lists the folder, and returns for example
-    ``"1,204 of 8,760 steps written, 3.1 GB, ~14 min left"``. It counts the steps this export has created, so a step an
+    ``"1,204 of 8,760 steps written, 3.1 GB, ~14 min left"``. It counts the steps this export has created (names the root did not hold when it began), so a step an
     append replaces is not counted. The rate and the time left come from the steps done over the time since the first
     one appeared (the time the tiles took to gather is not in them). No Spark call; each call stats only the names it
     has not seen before.
     """
     seen: dict = {}  # name -> (size, mtime) of a step counted
+    held: Optional[set] = None
 
     def status() -> str:
+        nonlocal held
         rec = read_export(root)
         if rec is None:
             return ""
-        total, started = int(rec["total"]), float(rec["started"]) - _CLOCK_SLACK
+        total = int(rec["total"])
+        if held is None:
+            held = set(rec.get("held", ()))
         pm = rec.get("layout") == "pmtiles"
         try:
             entries = list(os.scandir(root))
         except OSError:
             return ""
         for e in entries:
-            if e.name.startswith(".") or e.name in seen:
+            if e.name.startswith(".") or e.name in seen or e.name in held:
                 continue
             if pm and not e.name.endswith(".pmtiles"):
                 continue
@@ -483,17 +524,20 @@ def series_status(root: str, now: Callable[[], float] = time.time) -> Callable[[
                 st = e.stat()
             except OSError:
                 continue
-            if st.st_mtime >= started:
-                seen[e.name] = (st.st_size, st.st_mtime)
+            seen[e.name] = (st.st_size, st.st_mtime)
         done = len(seen)
+        phases = rec.get("phases") or [[PHASE_GATHERING, 0]]
+        phase = phases[-1][0]
         if done == 0:
-            return f"0 of {total:,} steps written yet (gathering tiles)"
+            return f"0 of {total:,} steps written yet ({phase})"
         text = f"{done:,} of {total:,} steps written"
         if pm:
             text += f", {_size(sum(v[0] for v in seen.values()))}"
         window = now() - min(v[1] for v in seen.values())
         if done >= 5 and window > 0 and done < total:
             text += f", ~{_approx((total - done) * window / done)} left"
+        if phase == PHASE_ROOT:
+            text += f", {phase}"
         return text
 
     return status

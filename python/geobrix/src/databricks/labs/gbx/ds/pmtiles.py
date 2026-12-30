@@ -499,6 +499,7 @@ class PMTilesSeriesWriter(DataSourceWriter):
                         by_step[e.step].append(e)
             if not by_step:
                 return
+            self._phase("writing archives")
             values = {k: T.from_micros(k, self.kind) for k in sorted(by_step)}
             # every step's repeats are checked before any archive is written
 
@@ -588,6 +589,7 @@ class PMTilesSeriesWriter(DataSourceWriter):
                 touched = dict(S.pmap(build, sorted(by_step.items())))
             finally:
                 shutil.rmtree(local_dir, ignore_errors=True)
+            self._phase("writing the root")
             S.publish(
                 self.root,
                 s,
@@ -636,6 +638,11 @@ class PMTilesSeriesWriter(DataSourceWriter):
         ):  # a file system with no rename: copy, then drop the temporary file
             shutil.copyfile(partial, final)
             os.remove(partial)
+
+    def _phase(self, name: str) -> None:
+        from databricks.labs.gbx import progress
+
+        progress.export_phase(self.root, name)
 
     def _end_progress(self) -> None:
         from databricks.labs.gbx import progress

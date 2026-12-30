@@ -108,3 +108,24 @@ def test_link_modes_say_which_trucks_are_allowed():
     assert cmap.heavy_truck_ok("ASHThmlb") and cmap.heavy_truck_ok("AThmlb")
     assert not cmap.heavy_truck_ok("ASHTlb") and not cmap.heavy_truck_ok("ASH") and not cmap.heavy_truck_ok(None)
     assert cmap.truck_classes("ASHTmlb") == frozenset("blm") and cmap.truck_classes("ASH") == frozenset()
+
+
+def test_poe_locations_take_the_connector_end_at_the_external_zone():
+    import geopandas as gpd
+    from shapely.geometry import LineString
+
+    links = gpd.GeoDataFrame(
+        {
+            "INODE": [3634, 100, 3640],
+            "JNODE": [15000, 3640, 15001],
+            "geometry": [
+                LineString([(700000, 1900000), (700100, 1900000)]),  # starts at the external zone
+                LineString([(710100, 1800000), (710000, 1800000)]),  # ends at the external zone
+                LineString([(710000, 1800000), (710100, 1800000)]),  # a second connector of the same zone
+            ],
+        },
+        crs="EPSG:26771",
+    )
+    out = cmap.poe_locations(links)
+    assert out["zone"].tolist() == [3634, 3640] and list(out.columns) == ["zone", "lon", "lat"]
+    assert out["lon"].between(-90, -86).all() and out["lat"].between(40, 44).all()

@@ -54,10 +54,21 @@ def fetch(url, out_path, _get=None, _head=None):
     return bulk.fetch(url, out_path, _get=_get, _head=_head, chunk_bytes=64 * 1024 * 1024)
 
 
+def _zipfile():
+    """The zip module to use: `zipfile_deflate64` when installed (the guide and a few CSVs of the CMAP zip are Deflate64), else the standard one."""
+    try:
+        import zipfile_deflate64
+
+        return zipfile_deflate64
+    except ImportError:
+        return zipfile
+
+
 def _nested(zip_path, nested_name):
     """The member zip `nested_name` of the outer zip, opened in place (a stored member is read without copying it)."""
-    outer = zipfile.ZipFile(zip_path)
-    return outer, zipfile.ZipFile(outer.open(nested_name))
+    zf = _zipfile()
+    outer = zf.ZipFile(zip_path)
+    return outer, zf.ZipFile(outer.open(nested_name))
 
 
 def nested_names(zip_path):
@@ -104,8 +115,14 @@ def tod_factors(zip_path):
 
     The classes are `TOD_CLASSES`. Each list has eight shares that sum to about 1.
     """
-    with zipfile.ZipFile(zip_path) as z:
-        guide = z.read("data_user_guide.html").decode("utf-8", "replace")
+    with _zipfile().ZipFile(zip_path) as z:
+        try:
+            guide = z.read("data_user_guide.html").decode("utf-8", "replace")
+        except NotImplementedError:
+            raise NotImplementedError(
+                "the data user guide is stored with Deflate64, which Python's zipfile cannot read. "
+                "Fix: pip install zipfile-deflate64, then run this again."
+            ) from None
     text = html.unescape(re.sub(r"<[^>]+>", " ", re.sub(r"(?is)<(script|style).*?</\1>", "", guide)))
     text = re.sub(r"\s+", " ", text)
     start = text.lower().find("time-of-day conversion")
@@ -147,3 +164,22 @@ def heavy_truck_ok(modes):
 def truck_classes(modes):
     """The truck classes a link's `MODES` allows, from `b` (B-plate), `l` (light), `m` (medium), `h` (heavy)."""
     return frozenset(c for c in "blmh" if c in (modes or ""))
+
+
+def poe_locations(links, first=3633, last=3649):
+    """The points of entry (the external zones `first` to `last`) as `(zone, lon, lat)` rows from the daily links (a GeoDataFrame).
+
+    An external zone has no polygon; it exists as the end of a centroid connector. The connector's `INODE` (or `JNODE`) is
+    the zone id and the line's end at that node is the zone's position. The links are in NAD27 / Illinois East; the result is lon/lat.
+    """
+    import geopandas as gpd
+    import pandas as pd
+
+    rows = []
+    for r in links[links["INODE"].between(first, last) | links["JNODE"].between(first, last)].itertuples():
+        start = first <= r.INODE <= last
+        x, y = list(r.geometry.coords)[0 if start else -1][:2]
+        rows.append((int(r.INODE if start else r.JNODE), x, y))
+    pts = pd.DataFrame(rows, columns=["zone", "x", "y"]).drop_duplicates("zone")
+    g = gpd.GeoDataFrame(pts, geometry=gpd.points_from_xy(pts.x, pts.y), crs=links.crs).to_crs(4326)
+    return pd.DataFrame({"zone": g["zone"].to_numpy(), "lon": g.geometry.x.to_numpy(), "lat": g.geometry.y.to_numpy()}).sort_values("zone").reset_index(drop=True)

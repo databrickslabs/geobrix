@@ -82,5 +82,5 @@ GeoBrix 0.6.2 writes a time series of tiles for a web map. It builds the coarser
   - This is separate from `gbx_st_asmvt`, which takes a struct and the `to_json(attrs)` argument below.
   - `gbx_st_asmvt` takes a new optional fourth argument, `attrs_json`: pass `to_json(attrs)`. It makes a TIMESTAMP exact in any session time zone. The Python API passes it for you.
   - Data in the hour a clock goes back is kept. With `to_json(attrs)`, both passes of that hour get their own epoch milliseconds, so you see the double data you expect. A TIMESTAMP_NTZ is read as UTC.
-  - Without `to_json(attrs)`, GeoBrix sees only local clock times and reads them as Spark does: in the session time zone, with the earlier offset for a repeated hour, and a TIMESTAMP_NTZ too. In a UTC session that is exact.
+  - Without `to_json(attrs)`, GeoBrix sees only local clock times and reads them as Spark does. That means the session time zone, the earlier offset for a repeated hour, and a TIMESTAMP_NTZ too. In a UTC session that is exact.
   - `gbx_st_asmvt_pyramid` needs no extra argument.

@@ -407,3 +407,22 @@ def test_build_html_does_not_mutate_the_prepared_layers():
     # A fresh fixed-length per-map uid is used each call, so the outputs differ but keep
     # the same length: what prepare_layers' size measurement relies on.
     assert len(h1) == len(h2) and "pmtiles.FileSource" in h2
+
+
+@pytest.mark.parametrize("styled", [False, True])
+def test_the_legend_sits_above_the_attribution_corner(styled):
+    """MapLibre's attribution (the text and the (i) button) lives in the bottom-right corner, about 40 px tall once
+    compact: a legend there hides the map credits, so it floats above that strip at every map width.
+    """
+    import re
+
+    from databricks.labs.gbx.vizx._maplibre import _legend_html
+    from databricks.labs.gbx.vizx._style import get_style
+
+    style = get_style("dark") if styled else None
+    html = _legend_html(
+        [{"flat": True, "items": [{"color": "#f00", "label": "a"}]}], style
+    )
+    pos = re.search(r"position:absolute;([^;\"]*);([^;\"]*);", html)
+    bottom = int(re.search(r"bottom:(\d+)px", pos.group(0)).group(1))
+    assert bottom >= 44, pos.group(0)

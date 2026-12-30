@@ -1720,10 +1720,10 @@ def _legend_html(legends, style=None):
             f"background:{_html.escape(bg)};opacity:0.96;padding:9px 12px;border-radius:8px;"
             f"border:1px solid {_html.escape(rim)}55;box-shadow:0 1px 6px rgba(0,0,0,0.25)"
         )
-        pos = "bottom:30px;right:12px"
+        pos = "bottom:44px;right:12px"
     else:
         box = "background:rgba(255,255,255,0.92);padding:8px 10px;border-radius:6px;box-shadow:0 1px 4px rgba(0,0,0,0.3)"
-        pos = "bottom:14px;right:14px"
+        pos = "bottom:44px;right:14px"
     return (
         f'<div style="position:absolute;{pos};z-index:2;{box}">'
         + "".join(entries)
@@ -2768,11 +2768,12 @@ def _series_slider(series_list, uid: str) -> tuple[str, str]:
         key = f"{uid}_{j}"
         blocks.append(
             f'<div class="gbx-series" style="position:absolute;top:{10 + 40 * j}px;left:10px;z-index:2;'
+            "max-width:calc(100% - 70px);box-sizing:border-box;display:flex;align-items:center;gap:6px;"
             'background:rgba(255,255,255,.9);padding:6px 8px;font:12px sans-serif;border-radius:4px">\n'
             f'  <button id="{key}_play" type="button">&#9654;</button>\n'
             f'  <input type="range" id="{key}_t" min="0" max="{n - 1}" value="{n - 1}" step="1" '
-            'style="width:220px;vertical-align:middle">\n'
-            f'  <span id="{key}_lbl">{_html.escape(str(ser["values"][-1]))}</span>\n'
+            'style="width:220px;flex:1 1 60px;min-width:60px;vertical-align:middle">\n'
+            f'  <span id="{key}_lbl" style="white-space:nowrap">{_html.escape(str(ser["values"][-1]))}</span>\n'
             "</div>"
         )
         scripts.append(f"""(function () {{

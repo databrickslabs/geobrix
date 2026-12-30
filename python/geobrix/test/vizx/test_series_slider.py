@@ -335,3 +335,16 @@ def test_a_vector_series_shares_one_colour_range_and_one_legend(tmp_path):
     ] == pytest.approx(hi)
     fills = [ly["paint"]["fill-color"] for ly in layers if ly["type"] == "fill"]
     assert len(fills) == 3 and all(f == fills[0] for f in fills)
+
+
+def test_slider_gives_way_to_the_zoom_control_on_a_narrow_map(root, monkeypatch):
+    """The zoom control is top-right: on a map about 400 px wide a 400 px slider met it (rendered in a browser). The
+    block is capped to the map's width less the control, and the range input shrinks to fit.
+    """
+    import re
+
+    html = _html(pmtiles_series_layer(str(root), max_steps=4, column=None), monkeypatch)
+    style = re.search(r'class="gbx-series" style="([^"]*)"', html).group(1)
+    assert "max-width:calc(100% - 70px)" in style
+    rng = re.search(r'<input type="range"[^>]*style="([^"]*)"', html).group(1)
+    assert "min-width" in rng and "flex" in rng

@@ -16,6 +16,7 @@ import copy
 import dataclasses
 import json
 import math
+import re
 import struct
 import warnings
 from dataclasses import dataclass
@@ -624,6 +625,30 @@ def _require_scalar_fill(meta: ArrayMeta, fill) -> None:
         )
 
 
+# Attributes whose presence sends an array through xarray's CF decoding: a mask, a scale, an offset,
+# an integer reinterpretation, a boolean reading. With none of them (and no fill that masks) there
+# is nothing for xarray to do.
+_CF_DECODING_ATTRS = (
+    "missing_value",
+    "scale_factor",
+    "add_offset",
+    "_Unsigned",
+    "dtype",
+)
+
+
+def _cf_has_nothing_to_decode(values: np.ndarray, attrs: dict) -> bool:
+    """True when xarray's CF decoding would return ``values`` unchanged: a number array with no
+    ``missing_value``, scale, offset, ``_Unsigned`` or ``dtype`` attribute, and either no ``_FillValue``
+    or, for floats, a NaN one (a NaN stays NaN). Anything else is xarray's to decode."""
+    if values.dtype.kind not in "iuf" or any(k in attrs for k in _CF_DECODING_ATTRS):
+        return False
+    if "_FillValue" not in attrs:
+        return True
+    fill = attrs["_FillValue"]
+    return values.dtype.kind == "f" and isinstance(fill, float) and math.isnan(fill)
+
+
 def cf_decode(
     values: np.ndarray, meta: ArrayMeta, *, use_zarr_fill_value_as_mask=None
 ) -> np.ndarray:
@@ -632,7 +657,22 @@ def cf_decode(
     Times are not decoded here; see ``decode_coord``. ``values`` may be any block of the array.
     ``use_zarr_fill_value_as_mask`` is xarray's option of that name: ``None`` masks on the
     array ``fill_value`` for Zarr v2 only (see ``_cf_attrs``).
+
+    An array with nothing to decode (since 0.6.2: the latitude of a plain ERA5 store) is returned as it is,
+    without importing xarray and pandas, which cost a fresh Serverless task 1.0 to 1.7 s.
     """
+    stored = _native_values(values)
+    if _cf_has_nothing_to_decode(stored, _cf_attrs(meta, use_zarr_fill_value_as_mask)):
+        return stored
+    return _cf_decode_xarray(
+        stored, meta, use_zarr_fill_value_as_mask=use_zarr_fill_value_as_mask
+    )
+
+
+def _cf_decode_xarray(
+    values: np.ndarray, meta: ArrayMeta, *, use_zarr_fill_value_as_mask=None
+) -> np.ndarray:
+    """``cf_decode`` by xarray's own CF coders."""
     from xarray import Variable
     from xarray.conventions import decode_cf_variable
 
@@ -1196,9 +1236,6 @@ def decode_coord(
             f"calendar {calendar!r} of coordinate {meta.name!r} is not supported",
             fix="pass decode=False to read the raw time numbers",
         )
-    from pandas.errors import OutOfBoundsDatetime, OutOfBoundsTimedelta
-    from xarray.coding.times import decode_cf_datetime
-
     fix = "pass decode=False to read the raw time numbers"
     # The stored integers are reinterpreted first (_Unsigned), as xarray does. Missing times
     # are then found on them and put back as NaT afterwards, so an integer coordinate
@@ -1217,6 +1254,12 @@ def decode_coord(
         mask = _mask_of(values, attrs)
         if mask is not None and mask.any():
             values = np.where(mask, np.zeros((), dtype=values.dtype), values)
+    decoded = _decode_integer_times(values, units)
+    if decoded is not None:
+        return _put_back_nat(decoded, mask)
+    from pandas.errors import OutOfBoundsDatetime, OutOfBoundsTimedelta
+    from xarray.coding.times import decode_cf_datetime
+
     try:
         decoded = decode_cf_datetime(values, units, calendar, use_cftime=False)
     except KeyError as e:  # xarray looks the unit up by name
@@ -1240,10 +1283,64 @@ def decode_coord(
             "datetime64[ns], the years 1678 to 2262",
             fix=fix,
         ) from None
-    decoded = np.array(decoded).astype("datetime64[ns]")
+    return _put_back_nat(np.array(decoded).astype("datetime64[ns]"), mask)
+
+
+def _put_back_nat(decoded: np.ndarray, mask) -> np.ndarray:
     if mask is not None:
         decoded[mask] = np.datetime64("NaT")
     return decoded
+
+
+# The CF time units an integer coordinate decodes by with numpy alone, in nanoseconds.
+_TIME_STEP_NS = {
+    "days": 86_400_000_000_000,
+    "hours": 3_600_000_000_000,
+    "minutes": 60_000_000_000,
+    "seconds": 1_000_000_000,
+    "milliseconds": 1_000_000,
+    "microseconds": 1_000,
+    "nanoseconds": 1,
+}
+_PLAIN_TIME_UNITS = re.compile(
+    r"(days|hours|minutes|seconds|milliseconds|microseconds|nanoseconds) since "
+    r"(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?))?"
+)
+_INT64_LIMIT = 2**63
+
+
+def _decode_integer_times(values: np.ndarray, units: str) -> np.ndarray | None:
+    """``values`` as ``datetime64[ns]`` when they are integers and ``units`` is a plain
+    ``<unit> since <date>[ <time>]``, computed exactly in int64 without importing xarray and pandas
+    (since 0.6.2); ``None`` for anything else, and for any time that does not fit ``datetime64[ns]``,
+    which xarray then decodes or refuses as before. A Serverless read task is a new Python process,
+    so those two imports cost it 1.0 to 1.7 s each time.
+    """
+    if values.dtype.kind not in "iu" or values.size == 0:
+        return None
+    plain = _PLAIN_TIME_UNITS.fullmatch(units)
+    if plain is None:
+        return None
+    unit, date, clock = plain.groups()
+    if (
+        not 1679 <= int(date[:4]) <= 2261
+    ):  # datetime64[ns] holds 1678 to 2262: xarray decides the edges
+        return None
+    try:
+        reference = np.datetime64(f"{date}T{clock or '00:00:00'}", "ns")
+    except (ValueError, OverflowError):
+        return None
+    if np.isnat(reference):
+        return None
+    step, origin = _TIME_STEP_NS[unit], int(reference.astype("int64"))
+    low, high = int(values.min()) * step, int(values.max()) * step
+    if not (-_INT64_LIMIT < low <= high < _INT64_LIMIT):
+        return None
+    if not (-_INT64_LIMIT < origin + low and origin + high < _INT64_LIMIT):
+        return None
+    return (
+        (values.astype("int64") * step + origin).astype("int64").view("datetime64[ns]")
+    )
 
 
 def _reference_problem(units: str) -> str | None:

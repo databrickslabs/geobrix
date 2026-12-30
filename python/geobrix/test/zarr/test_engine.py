@@ -562,6 +562,36 @@ def test_a_missing_array_is_a_zarr_error_with_a_fix(era5_v2):
         assert "no_such_array" in str(ei.value) and "Fix:" in str(ei.value)
 
 
+def test_importing_the_engines_does_not_load_zarr_python():
+    code = (
+        "import sys\n"
+        "import databricks.labs.gbx.zarr._engine as e\n"
+        "assert 'zarr' not in sys.modules, 'zarr-python loaded at import'\n"
+        "assert not e._is_zarr_array(object())\n"
+        "assert 'zarr' not in sys.modules\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stderr
+
+
+def test_a_tensorstore_read_of_a_plain_array_never_loads_zarr_python(era5_v2):
+    pytest.importorskip("tensorstore")
+    code = (
+        "import sys\n"
+        "from databricks.labs.gbx.zarr._engine import open_plain_array, read_box\n"
+        f"arr = open_plain_array({str(era5_v2)!r}, 'time', engine='auto')\n"
+        "assert arr.engine == 'tensorstore'\n"
+        "assert len(read_box(arr, (slice(None),))) > 0\n"
+        "assert 'zarr' not in sys.modules, 'zarr-python loaded'\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stderr
+
+
 def test_importing_the_engines_does_not_load_tensorstore():
     code = (
         "import sys\n"

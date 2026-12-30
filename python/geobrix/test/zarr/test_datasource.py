@@ -431,3 +431,62 @@ def test_register_lists_zarr_gbx(spark, era5_v3_sharded):
         spark, only=["zarr_gbx"]
     )  # the bare name works too: "zarr"
     assert _load(spark, era5_v3_sharded, variables="t2m", isel={"time": [0, 1]}).count()
+
+
+# --- what a read task loads and asks the store ------------------------------------------
+#
+# A Serverless read task is a fresh Python process that plans again (the guard above), so each import
+# and each request of a plan is paid by every task. Measured (Task P, warm read task of 7.0 s): zarr-python
+# 1.5 s (2.3 to 3.0 s cold), xarray with pandas 1.6 s, tensorstore 0.7 s.
+
+
+def test_planning_a_tiles_read_loads_no_zarr_python_xarray_or_pandas(era5_v2):
+    """The plan reads the coordinates through tensorstore and decodes them with numpy: no zarr-python,
+    numcodecs, xarray or pandas is imported (tensorstore is the env6 ``[zarr]`` extra's reader).
+    """
+    pytest.importorskip("tensorstore")
+    import subprocess
+    import sys
+
+    code = (
+        "import sys\n"
+        "from databricks.labs.gbx.zarr import datasource\n"
+        f"opts = datasource.parse_options({{'path': {str(era5_v2)!r}, 'output': 'tiles'}})\n"
+        "plans = datasource._tile_plans(opts, 64 * 1024**2)\n"
+        "assert plans and plans[0].n_tiles > 0\n"
+        "bad = [m for m in ('zarr', 'numcodecs', 'xarray', 'pandas') if m in sys.modules]\n"
+        "assert not bad, bad\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stderr
+
+
+def test_the_plan_of_a_store_asks_for_each_document_once(era5_v2, monkeypatch):
+    """Requests per plan: no document is opened and nothing is stat-ed twice (the planner and each task
+    plan again on purpose, the guard above; within one plan there is no repeat)."""
+    import builtins
+    import os
+
+    seen: list[tuple[str, str]] = []
+    root = str(era5_v2)
+    real_open, real_stat = builtins.open, os.stat
+
+    def counting_open(file, *a, **k):
+        if isinstance(file, str) and file.startswith(root):
+            seen.append(("open", file))
+        return real_open(file, *a, **k)
+
+    def counting_stat(path, *a, **k):
+        if isinstance(path, str) and path.startswith(root):
+            seen.append(("stat", path))
+        return real_stat(path, *a, **k)
+
+    monkeypatch.setattr(builtins, "open", counting_open)
+    monkeypatch.setattr(os, "stat", counting_stat)
+    opts = datasource.parse_options({"path": root, "output": "tiles"})
+    datasource._tile_plans(opts, 64 * 1024**2)
+    again = [r for r in set(seen) if seen.count(r) > 1]
+    assert not again, again
+    assert len(seen) <= 22, len(seen)

@@ -1074,3 +1074,195 @@ def test_cf_encode_refuses_time_units_xarray_cannot_read(tmp_path, units):
     with pytest.raises(ZarrUnsupported, match="not CF time units") as e:
         cf_encode(np.array(["2023-01-01T01", "2023-01-01T02"], "datetime64[ns]"), meta)
     assert "Fix:" in str(e.value)
+
+
+# --- integer times decode without importing xarray and pandas (since 0.6.2) ---------------
+#
+# A Serverless read task is a fresh Python process: importing xarray (with pandas) to decode one
+# integer time coordinate cost 1.0 to 1.7 s of a 3 to 4 s task (measured, Task P). Integer times
+# with a plain ISO reference decode with numpy alone; every other case still goes to xarray.
+
+_FAST_UNITS = [
+    "hours since 1900-01-01",
+    "hours since 1900-01-01 00:00:00",
+    "days since 1970-01-01T06:30:15",
+    "minutes since 1950-06-15 12:00:00",
+    "seconds since 2000-01-01 00:00:00.250",
+    "milliseconds since 2000-01-01",
+    "microseconds since 2000-01-01 00:00:00.5",
+    "nanoseconds since 1970-01-01",
+    "hours since 2021-08-26 00:00:00",
+]
+_INT_DTYPES = ["<i1", "<i2", "<i4", "<i8", "<u1", "<u2", "<u4", ">i4", ">i8"]
+
+
+def _xarray_times(values, units):
+    """What xarray makes of ``values``: the array, or the exception type it raises."""
+    from xarray.coding.times import decode_cf_datetime
+
+    try:
+        return np.array(
+            decode_cf_datetime(values, units, "standard", use_cftime=False)
+        ).astype("datetime64[ns]")
+    except Exception as e:  # noqa: BLE001 - any refusal is the comparison
+        return type(e)
+
+
+@pytest.mark.parametrize("units", _FAST_UNITS)
+@pytest.mark.parametrize("dtype", _INT_DTYPES)
+def test_integer_times_decode_as_xarray_decodes_them(era5_v3_sharded, units, dtype):
+    info = np.iinfo(np.dtype(dtype))
+    probes = [
+        [0, 1, 2, 7, 100],
+        [info.max],
+        [info.min],
+        [info.max // 2, 3, 0],
+        [-1, 5, 17] if info.min < 0 else [5, 17, 3],
+    ]
+    meta = _time_meta(era5_v3_sharded, units=units)
+    for raw in probes:
+        values = np.array([v for v in raw if info.min <= v <= info.max], dtype=dtype)
+        want = _xarray_times(values.astype(values.dtype.newbyteorder("=")), units)
+        if isinstance(want, type):
+            with pytest.raises(ZarrUnsupported):
+                decode_coord(values, meta)
+        else:
+            got = decode_coord(values, meta)
+            assert got.dtype == want.dtype == np.dtype("datetime64[ns]")
+            np.testing.assert_array_equal(got.view("i8"), want.view("i8"))
+
+
+def test_integer_times_with_a_fill_value_keep_their_nat(era5_v3_sharded):
+    meta = _time_meta(era5_v3_sharded, units="hours since 2021-08-26", _FillValue=-1)
+    values = np.array([0, -1, 5], dtype="<i8")
+    out = decode_coord(values, meta)
+    assert np.isnat(out[1]) and not np.isnat(out[[0, 2]]).any()
+    assert out[2] - out[0] == np.timedelta64(5, "h")
+
+
+def _no_xarray(code: str) -> None:
+    import subprocess
+    import sys
+
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stderr
+
+
+def test_decoding_integer_times_loads_neither_xarray_nor_pandas(era5_v3_sharded):
+    meta = _time_meta(era5_v3_sharded, units="hours since 2021-08-26 00:00:00")
+    code = (
+        "import sys\n"
+        "import numpy as np\n"
+        "from databricks.labs.gbx.zarr._meta import decode_coord, parse_v3\n"
+        "import json\n"
+        f"doc = json.loads({json.dumps(_doc(era5_v3_sharded, 'time'))!r})\n"
+        f"meta = parse_v3('time', doc)\n"
+        f"meta = meta.__class__(**{{**meta.__dict__, 'attrs': {meta.attrs!r}}})\n"
+        "out = decode_coord(np.arange(5, dtype='<i8'), meta)\n"
+        "assert out.dtype == np.dtype('datetime64[ns]')\n"
+        "bad = [m for m in ('xarray', 'pandas') if m in sys.modules]\n"
+        "assert not bad, bad\n"
+    )
+    _no_xarray(code)
+
+
+@pytest.mark.parametrize(
+    "values,units,fast",
+    [
+        (np.arange(3, dtype="<i8"), "hours since 1900-01-01", True),
+        (np.arange(3, dtype="<u2"), "days since 1970-01-01 12:00:00.5", True),
+        (np.arange(3.0), "hours since 1900-01-01", False),  # floats: xarray rounds them
+        (np.arange(3, dtype="<i8"), "hours since 1900-1-1", False),  # not plain ISO
+        (np.arange(3, dtype="<i8"), "hours since 1900-01-01 00:00:00 UTC", False),
+        (np.arange(3, dtype="<i8"), "days since 1000-01-01", False),  # before 1678
+        (np.array([10**9], dtype="<i8"), "days since 1900-01-01", False),  # overflow
+        (np.array([], dtype="<i8"), "hours since 1900-01-01", False),
+        (np.arange(3, dtype="<i8"), "hours since 2000-13-45", False),  # not a date
+    ],
+)
+def test_only_plain_integer_times_take_the_numpy_path(values, units, fast):
+    from databricks.labs.gbx.zarr._meta import _decode_integer_times
+
+    assert (_decode_integer_times(values, units) is not None) is fast
+
+
+# --- CF decoding with nothing to decode skips xarray (since 0.6.2) ------------------------
+#
+# The latitude and longitude of a plain ERA5 store carry units and a NaN fill and nothing else: CF
+# decoding returns them as they are. That still imported xarray (1.0 to 1.7 s of a fresh Serverless task),
+# so an array with no mask, scale, offset or reinterpretation to apply is returned as it is, and every
+# other array still goes through xarray.
+
+_CF_ATTRS = [
+    {},
+    {"units": "degrees_north", "long_name": "latitude"},
+    {"_FillValue": float("nan")},
+    {"_FillValue": -999},
+    {"_FillValue": -999.0},
+    {"missing_value": -999.0},
+    {"missing_value": float("nan")},
+    {"scale_factor": 0.5},
+    {"add_offset": 273.15},
+    {"scale_factor": 0.5, "add_offset": 1.0, "_FillValue": -1},
+    {"_Unsigned": "true"},
+    {"dtype": "bool"},
+    {"_FillValue": "nope"},
+    {"valid_range": [0, 10], "coordinates": "x y"},
+]
+
+
+def _array_meta(era5_v2, dtype, fill, attrs):
+    za = json.loads((era5_v2 / "t2m" / ".zarray").read_text())
+    za.update(dtype=dtype, fill_value=fill, shape=[6], chunks=[6])
+    return parse_v2("v", za, attrs)
+
+
+@pytest.mark.parametrize("dtype", ["<f4", "<f8", ">f4", "<i2", "<i4", "|u1", "<u2"])
+@pytest.mark.parametrize("fill", [None, "NaN", 0, -999])
+@pytest.mark.parametrize("flag", [None, True, False])
+def test_cf_decode_equals_xarrays_for_every_attribute_set(era5_v2, dtype, fill, flag):
+    from databricks.labs.gbx.zarr._meta import _cf_decode_xarray
+
+    kind = np.dtype(dtype).kind
+    if kind != "f" and fill == "NaN":
+        pytest.skip("an integer array has no NaN fill")
+    raw = np.array([0, 1, 5, 120, 7, 3]).astype(np.dtype(dtype))
+    if kind == "f":
+        raw[2] = np.nan
+    for attrs in _CF_ATTRS:
+        meta = _array_meta(era5_v2, dtype, fill, dict(attrs))
+
+        def run(fn):
+            try:
+                return fn(raw.copy(), meta, use_zarr_fill_value_as_mask=flag)
+            except Exception as e:  # noqa: BLE001 - a refusal is part of the comparison
+                return type(e), str(e)
+
+        got, want = run(cf_decode), run(_cf_decode_xarray)
+        if isinstance(want, tuple):
+            assert got == want, (dtype, fill, flag, attrs)
+        else:
+            assert isinstance(got, np.ndarray), (dtype, fill, flag, attrs, got)
+            assert got.dtype == want.dtype, (dtype, fill, flag, attrs)
+            assert got.tobytes() == want.tobytes(), (dtype, fill, flag, attrs)
+
+
+def test_a_coordinate_with_only_units_and_a_nan_fill_decodes_without_xarray(era5_v2):
+    meta = _array_meta(era5_v2, "<f4", "NaN", {"units": "degrees_east"})
+    code = (
+        "import sys, json\n"
+        "import numpy as np\n"
+        "from databricks.labs.gbx.zarr._meta import cf_decode, parse_v2\n"
+        f"za = json.loads({json.dumps(json.loads((era5_v2 / 't2m' / '.zarray').read_text()))!r})\n"
+        "za.update(dtype='<f4', fill_value='NaN', shape=[6], chunks=[6])\n"
+        "meta = parse_v2('v', za, {'units': 'degrees_east'})\n"
+        "raw = np.array([1, 2, np.nan, 4, 5, 6], dtype='<f4')\n"
+        "out = cf_decode(raw, meta)\n"
+        "assert out.dtype == raw.dtype and out.tobytes() == raw.tobytes()\n"
+        "bad = [m for m in ('xarray', 'pandas') if m in sys.modules]\n"
+        "assert not bad, bad\n"
+    )
+    assert meta.attrs == {"units": "degrees_east"}
+    _no_xarray(code)

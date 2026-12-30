@@ -28,19 +28,27 @@ zarrs pipeline only ever decodes plain stores on a local path, which is where
 many times slower than tensorstore on the same shards, because it opens a file per
 chunk; the native engine is the answer.)
 
-``tensorstore`` is imported only when it is used, so importing this module stays light.
+``tensorstore`` and ``zarr`` are imported only when they are used, so importing this module stays
+light: a task that only reads the coordinates of a plain store through tensorstore never loads
+zarr-python (since 0.6.2: 1.5 s of a fresh Serverless task, 2.3 to 3 s the first time).
 """
 
 from __future__ import annotations
 
 import os
+import sys
 import threading
 from contextlib import contextmanager
+from typing import TYPE_CHECKING
 
 import numpy as np
-import zarr
 
 from databricks.labs.gbx.zarr.errors import ZarrError, ZarrUnsupported
+
+if (
+    TYPE_CHECKING
+):  # zarr-python is imported where an array is opened, not here (see the module docstring)
+    import zarr
 
 __all__ = ["open_manifest_array", "open_plain_array", "read_box", "read_points"]
 
@@ -159,6 +167,8 @@ _CONFIG_GATE = _ConfigGate()
 
 @contextmanager
 def _zarrs_scope():
+    import zarr
+
     with _CONFIG_GATE.exclusive(), zarr.config.set({_PIPELINE_KEY: _ZARRS_PIPELINE}):
         yield
 
@@ -232,6 +242,8 @@ def _open_array(*args, **kwargs) -> zarr.Array:
     zarrs; holding the gate keeps the scopes and the plain opens apart, while plain opens
     still run alongside each other.
     """
+    import zarr
+
     with _CONFIG_GATE.shared():
         return zarr.open_array(*args, **kwargs)
 
@@ -319,6 +331,8 @@ def _open_native(store, array: str):
 
 
 def _open_in_store(store, array: str) -> zarr.Array:
+    import zarr
+
     try:
         return _open_array(store=store, path=array, mode="r")
     except (FileNotFoundError, KeyError, zarr.errors.NodeNotFoundError) as e:
@@ -552,6 +566,8 @@ def _open_zarr(
             fix=_INSTALL_FIX + ", or use pipeline='default'",
         )
     use_zarrs = pipeline == "zarrs" or (pipeline == "auto" and _zarrs_importable())
+    import zarr
+
     try:
         if use_zarrs:
             with _zarrs_scope(), _zarrs_pool(threads):
@@ -596,6 +612,12 @@ def _box(shape: tuple[int, ...], slices) -> list[tuple[int, int]]:
     return box
 
 
+def _is_zarr_array(arr) -> bool:
+    """Whether ``arr`` is a ``zarr.Array``. An object cannot be one before zarr-python is imported."""
+    module = sys.modules.get("zarr")
+    return module is not None and isinstance(arr, module.Array)
+
+
 def read_box(arr, slices) -> np.ndarray:
     """The box ``slices`` of ``arr`` (an array from either opener) as a ``numpy`` array.
 
@@ -604,7 +626,7 @@ def read_box(arr, slices) -> np.ndarray:
     """
     if isinstance(arr, PlainArray):
         return arr.read(slices)
-    if isinstance(arr, zarr.Array):
+    if _is_zarr_array(arr):
         box = _box(tuple(arr.shape), slices)
         return _native_order(np.asarray(arr[tuple(slice(a, b) for a, b in box)]))
     raise TypeError(
@@ -623,7 +645,7 @@ def read_points(arr, coords) -> np.ndarray:
     """
     if isinstance(arr, PlainArray):
         return arr.read_points(coords)
-    if isinstance(arr, zarr.Array):
+    if _is_zarr_array(arr):
         cells = _point_coords(tuple(arr.shape), coords)
         return _native_order(np.asarray(arr.vindex[tuple(cells)]))
     raise TypeError(

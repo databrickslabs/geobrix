@@ -177,6 +177,7 @@ class _StatusCall:
 
 
 STALL_AFTER = 300.0  # seconds with no finished task before a beat says so
+STALE_AFTER = 60.0  # seconds without a report from the session before a beat shows the report's age
 
 
 class _SparkProgress:
@@ -199,6 +200,7 @@ class _SparkProgress:
             0  # tasks finished across the operations seen, at the last change
         )
         self._moved = _clock()  # when that count last rose
+        self._heard = _clock()  # when the session last reported
         self.active = False
         reg = getattr(spark, "registerProgressHandler", None)
         if callable(reg):
@@ -215,6 +217,7 @@ class _SparkProgress:
             stages = list(stages)
             with self._lock:
                 self._ops[operation_id] = (stages, inflight_tasks, bool(done))
+                self._heard = _clock()
                 finished = sum(s.num_completed_tasks for s in stages)
                 if finished != self._finished:
                     self._finished = finished
@@ -234,11 +237,17 @@ class _SparkProgress:
         """``Spark: stage 41, 212 of 864 tasks, 8 running, 3.2 GB read`` for the latest running operation, or ''."""
         with self._lock:
             ops = [(s, i) for s, i, d in self._ops.values() if not d and s]
-            moved = self._moved
+            moved, heard = self._moved, self._heard
         if not ops:
             return ""
         stages, inflight = ops[-1]
-        return _spark_text(stages, inflight, _clock() - moved, self._stall)
+        text = _spark_text(stages, inflight, _clock() - moved, self._stall)
+        silent = _clock() - heard
+        if (
+            silent >= STALE_AFTER
+        ):  # the session reports while its stages run; after that the report is old
+            text += f" (last report {format_elapsed(silent)} ago)"
+        return text
 
 
 def _spark_text(stages, inflight, quiet: float, stall_after: float) -> str:
@@ -513,6 +522,7 @@ def series_status(root: str, now: Callable[[], float] = time.time) -> Callable[[
             entries = list(os.scandir(root))
         except OSError:
             return ""
+        new = []
         for e in entries:
             if e.name.startswith(".") or e.name in seen or e.name in held:
                 continue
@@ -520,11 +530,24 @@ def series_status(root: str, now: Callable[[], float] = time.time) -> Callable[[
                 continue
             if not pm and not e.is_dir():
                 continue
+            new.append(e)
+
+        def stat_of(e):
             try:
                 st = e.stat()
+                return e.name, (st.st_size, st.st_mtime)
             except OSError:
-                continue
-            seen[e.name] = (st.st_size, st.st_mtime)
+                return None
+
+        # a stat on a Volume takes tens of milliseconds, and a beat may find thousands of new steps: a few at a time
+        if len(new) > 16:
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(8) as pool:
+                found = list(pool.map(stat_of, new))
+        else:
+            found = [stat_of(e) for e in new]
+        seen.update(f for f in found if f is not None)
         done = len(seen)
         phases = rec.get("phases") or [[PHASE_GATHERING, 0]]
         phase = phases[-1][0]

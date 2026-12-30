@@ -508,3 +508,14 @@ def test_series_status_says_when_the_root_is_being_written(tmp_path):
         (tmp_path / f"s{i}.pmtiles").write_bytes(b"x" * 1000)
     P.export_phase(root, "writing the root")
     assert P.series_status(root)() == "2 of 2 steps written, 2.0 KB, writing the root"
+
+
+def test_a_report_from_long_ago_shows_its_age(clock):
+    fake = FakeConnect()
+    live = P._SparkProgress(fake)
+    fake.handlers[0]([Stage(145, 1, 0, 66_000_000)], 1, "op", False)
+    assert live.text() == "Spark: stage 145, 0 of 1 tasks, 1 running, 66.0 MB read"
+    clock.tick(300)
+    assert live.text().endswith(
+        ", no task finished in the last 5 min (last report 5 min 0 s ago)"
+    )

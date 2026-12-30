@@ -203,6 +203,26 @@ def _naip_tmp(w, s, e, n, px=256, nodata=None):
     return p
 
 
+def test_to_render_rgb_leaves_no_scratch_directory_when_the_view_fails(
+    tmp_path, monkeypatch
+):
+    """The VRT is built in a scratch directory; a failed build removes it."""
+    from databricks.labs.gbx.ds import _xyz_mosaic, cog_writer
+    from databricks.labs.gbx.pyrx.core.local_temp import local_temp_root
+
+    src = _utm_scene(str(tmp_path / "quad.tif"), (-122.50, 37.70, -122.49, 37.71))
+
+    def boom(*a, **k):
+        raise RuntimeError("no vrt")
+
+    monkeypatch.setattr(cog_writer, "_build_mosaic_vrt", boom)
+    before = {d for d in os.listdir(local_temp_root()) if d.startswith("gbx_rgb_")}
+    with pytest.raises(RuntimeError, match="no vrt"):
+        _xyz_mosaic.to_render_rgb(src)
+    after = {d for d in os.listdir(local_temp_root()) if d.startswith("gbx_rgb_")}
+    assert after == before
+
+
 def test_to_render_rgb_takes_the_colour_bands_of_a_four_band_scene_with_no_alpha():
     """NAIP as published has near-infrared as band 4: its tile is the three colour bands, so it
     encodes as WebP (four bands do not) and the infrared is not read as an alpha."""
@@ -378,6 +398,37 @@ def test_stage_window_keeps_the_own_mask_and_nodata_by_scene_kind(tmp_path):
         assert ds.count == 3 and ds.nodata is None
 
 
+def test_stage_window_stays_inside_a_source_that_is_not_a_multiple_of_the_decimation(
+    tmp_path,
+):
+    """A window decimated by f that runs to the far edge of a source whose size is not a multiple of f ends at the
+    source's edge: no last pixel is stretched over ground the source does not have."""
+    from databricks.labs.gbx.ds._xyz_mosaic import stage_window
+
+    for k in range(8):
+        src = _utm_scene(
+            str(tmp_path / f"quad{k}.tif"),
+            (-122.50, 37.70, -122.40 - k * 0.0003, 37.80 - k * 0.0003),
+            overviews=(2, 4, 8),
+        )
+        with rasterio.open(src) as a:
+            if a.width % 4 and a.height % 4:
+                break
+    else:
+        raise AssertionError("no scene with a size that is not a multiple of 4")
+    out = str(tmp_path / "edge.tif")
+    stage_window(
+        src, out, (-122.46, 37.72, -122.35, 37.85), 13
+    )  # past the east and south edges
+    with rasterio.open(src) as a, rasterio.open(out) as b:
+        assert b.transform.a == 2.0 * 4  # decimated by four
+        assert b.bounds.right <= a.bounds.right + 1e-6
+        assert b.bounds.bottom >= a.bounds.bottom - 1e-6
+        assert (
+            b.bounds.right > a.bounds.right - 2.0 * 4
+        )  # and it reaches the edge, to within a decimated pixel
+
+
 def test_stage_window_streams_a_big_box_in_strips(tmp_path, monkeypatch):
     """A box whose window is bigger than a strip is written strip by strip: the file equals the one-strip copy."""
     from databricks.labs.gbx.ds import _xyz_mosaic
@@ -386,7 +437,9 @@ def test_stage_window_streams_a_big_box_in_strips(tmp_path, monkeypatch):
     box = (-122.49, 37.71, -122.41, 37.79)
     one, many = str(tmp_path / "one.tif"), str(tmp_path / "many.tif")
     _xyz_mosaic.stage_window(src, one, box, 18)
-    monkeypatch.setattr(_xyz_mosaic, "_STRIP_BYTES", 64 * 1024)
+    from databricks.labs.gbx.pyrx.core import budget
+
+    monkeypatch.setattr(budget, "STRIP_BYTES", 64 * 1024)
     _xyz_mosaic.stage_window(src, many, box, 18)
     with rasterio.open(one) as a, rasterio.open(many) as b:
         assert (a.width, a.height) == (b.width, b.height)

@@ -8,7 +8,6 @@ per tile and the work distributes one (z,x,y) at a time.
 
 from __future__ import annotations
 
-import os
 from typing import List, Optional, Sequence, Tuple
 
 from databricks.labs.gbx._gdal_policy import open_data
@@ -127,7 +126,8 @@ def to_render_rgb(path: str) -> str:
     this, and keep the VRT beside the source it names.
     """
     import shutil
-    import tempfile
+
+    from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_dir
 
     with open_data(path) as src:
         picture = picture_bands(src)
@@ -140,20 +140,19 @@ def to_render_rgb(path: str) -> str:
     meta = _tile_meta(path)
     if has_alpha:
         meta["nodatavals"] = (None,) * meta["count"]  # the footprint is the mask
-    work = tempfile.mkdtemp(prefix=".rgb_", dir=os.path.dirname(path) or ".")
+    work = new_local_temp_dir("gbx_rgb_")
     try:
         built = _build_mosaic_vrt(
             [path], work, vrt_paths="absolute", metas=[meta], bands=picture
         )
         out = path + ".rgb.vrt"
-        os.replace(built, out)
+        shutil.move(built, out)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     return out
 
 
 _WINDOW_PAD_PX = 16  # source pixels kept round a window: a resampling kernel reads past the tile it renders
-_STRIP_BYTES = 16 * 1024 * 1024  # decoded bytes of one strip of a window copy
 
 
 def stage_window(source: str, local: str, bbox: BBox, max_z: int) -> str:
@@ -164,19 +163,22 @@ def stage_window(source: str, local: str, bbox: BBox, max_z: int) -> str:
     the source's CRS, georeferencing, NoData (not for an alpha scene, whose footprint is its mask) and own mask band.
     A tile of a zoom coarser than the source's pixel is read from the source's own overview, so the copy is decimated by
     the power of two that stays finer than the tile's pixel (the file's overviews make that read cheap), and a window the
-    size of a county costs a few MB too. Strips of at most ``_STRIP_BYTES`` are read and written at a time, whatever the box.
+    size of a county costs a few MB too. Strips of at most ``budget.STRIP_BYTES`` are read and written at a time, whatever the box.
 
     Returns *local*.
     """
     import math
 
+    import numpy as np
     from rasterio.enums import ColorInterp, Resampling
     from rasterio.transform import Affine
     from rasterio.warp import transform_bounds
     from rasterio.windows import Window, from_bounds
 
+    from databricks.labs.gbx.pyrx._env import capped_block_cache
     from databricks.labs.gbx.pyrx.core import _nodata
     from databricks.labs.gbx.pyrx.core import compression as _comp
+    from databricks.labs.gbx.pyrx.core.budget import strip_cache_bytes, strip_rows
 
     with open_data(source) as src:
         win = from_bounds(
@@ -202,10 +204,12 @@ def stage_window(source: str, local: str, bbox: BBox, max_z: int) -> str:
         col0, row0 = (col0 // f) * f, (
             row0 // f
         ) * f  # the copy's grid is the overview's
-        out_w, out_h = -(-(col1 - col0) // f), -(-(row1 - row0) // f)
+        # whole decimated pixels that stay inside the source: a read window cut at the source's edge would be stretched
+        out_w = max(1, min(-(-(col1 - col0) // f), (src.width - col0) // f))
+        out_h = max(1, min(-(-(row1 - row0) // f), (src.height - row0) // f))
         bands = picture_bands(src) or list(range(1, src.count + 1))
         own_mask = _nodata.has_own_mask(src)
-        item = np_itemsize(src.dtypes[0])
+        item = np.dtype(src.dtypes[0]).itemsize
         profile = _comp.source_profile(src.profile)
         for key in ("blockxsize", "blockysize", "tiled"):
             profile.pop(key, None)
@@ -226,11 +230,11 @@ def stage_window(source: str, local: str, bbox: BBox, max_z: int) -> str:
                 compress="auto",
             )
         )
-        rows = max(1, _STRIP_BYTES // (out_w * len(bands) * item))
+        rows = strip_rows(out_w, len(bands), item)
         extent = Window(0, 0, src.width, src.height)
-        with _comp.internal_mask_env(True if own_mask else None), open_data(
-            local, "w", **profile
-        ) as dst:
+        with _comp.internal_mask_env(True if own_mask else None), capped_block_cache(
+            strip_cache_bytes(col1 - col0, len(bands), item, src.block_shapes[0][0])
+        ), open_data(local, "w", **profile) as dst:
             for r in range(0, out_h, rows):
                 n = min(rows, out_h - r)
                 read = Window(col0, row0 + r * f, out_w * f, n * f).intersection(extent)
@@ -260,9 +264,3 @@ def stage_window(source: str, local: str, bbox: BBox, max_z: int) -> str:
                 else [src.colorinterp[b - 1] for b in bands]
             )
     return local
-
-
-def np_itemsize(dtype) -> int:
-    import numpy as np
-
-    return np.dtype(dtype).itemsize

@@ -8,6 +8,7 @@ per tile and the work distributes one (z,x,y) at a time.
 
 from __future__ import annotations
 
+import os
 from typing import List, Optional, Sequence, Tuple
 
 from databricks.labs.gbx._gdal_policy import open_data
@@ -79,43 +80,45 @@ def render_tile(
 
 
 def to_render_rgb(path: str) -> str:
-    """Return a render-ready RGB raster path: strip a masking alpha band, else passthrough.
+    """Return a render-ready RGB raster path: a 3-band view without a masking alpha band, else passthrough.
 
     NAIP "image" assets are 4-band RGBA. After a windowed/decimated download the alpha
     band can read ~0 even though the RGB is fully valid; rio-tiler then treats that alpha
     as the tile mask and renders the imagery TRANSPARENT (the "only-NE / blank basemap"
     bug). For an imagery pyramid we want the tile mask to come from the read FOOTPRINT,
-    not a per-pixel alpha — so when the source is RGBA we write a sibling 3-band RGB
-    GeoTIFF (dropping the alpha) and return its path. Non-alpha sources (1/3-band, or a
-    4th band that isn't tagged alpha) are returned unchanged.
+    not a per-pixel alpha, so when the source is RGBA this writes ``<path>.rgb.vrt``, a VRT
+    of its bands 1-3 with no NoData, and returns its path. The VRT only points at ``path``:
+    no pixel is read or copied, so a 170 MB quad costs a few KB more on the disk, not another
+    170 MB. Non-alpha sources (1/3-band, or a 4th band that isn't tagged alpha) are returned
+    unchanged.
 
     The alpha band is the only thing dropped on purpose: a source's own (per-dataset) mask
-    band is a real mask, so the sibling carries it and its masked pixels stay invalid.
+    band is a real mask, so the view carries it and its masked pixels stay invalid.
 
-    Operates on a LOCAL path (rasterio does random-access reads) — callers must stage
-    Volume bytes to local disk SEQUENTIALLY first (FUSE-safe), then call this.
+    ``path`` is a LOCAL path (a VRT names its source by path, and rasterio does random-access
+    reads): callers stage Volume bytes to local disk SEQUENTIALLY first (FUSE-safe), then call
+    this, and keep the VRT beside the source it names.
     """
-    from rasterio.enums import ColorInterp
+    import shutil
+    import tempfile
 
-    from databricks.labs.gbx.pyrx.core import _nodata
-    from databricks.labs.gbx.pyrx.core import compression as _comp
+    from rasterio.enums import ColorInterp
 
     with open_data(path) as src:
         if src.count < 4 or ColorInterp.alpha not in src.colorinterp:
             return path
-        out_dtype = src.dtypes[0]
-        data = src.read([1, 2, 3])
-        mask = src.read_masks(1) if _nodata.has_own_mask(src) else None
-        profile = _comp.source_profile(src.profile)
-        profile.update(count=3)
-        profile.pop("nodata", None)
-        profile.update(
-            _comp.creation_opts(out_dtype, decoded_bytes=data.nbytes, compress="auto")
+
+    from databricks.labs.gbx.ds.cog_writer import _build_mosaic_vrt, _tile_meta
+
+    meta = _tile_meta(path)
+    meta["nodatavals"] = (None,) * meta["count"]  # the footprint is the mask
+    work = tempfile.mkdtemp(prefix=".rgb_", dir=os.path.dirname(path) or ".")
+    try:
+        built = _build_mosaic_vrt(
+            [path], work, vrt_paths="absolute", metas=[meta], bands=[1, 2, 3]
         )
-    out = path + ".rgb.tif"
-    with _comp.internal_mask_env(mask), open_data(out, "w", **profile) as dst:
-        dst.write(data)
-        dst.colorinterp = [ColorInterp.red, ColorInterp.green, ColorInterp.blue]
-        if mask is not None:
-            dst.write_mask(mask)
+        out = path + ".rgb.vrt"
+        os.replace(built, out)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
     return out

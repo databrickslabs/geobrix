@@ -145,12 +145,38 @@ def test_to_render_rgb_strips_alpha_so_tile_is_opaque():
         assert float(np.mean(a0[:, :, 3] == 255)) < 0.01  # alpha=0 masks it (the bug)
 
         rgb_path = to_render_rgb(rgba)
-        assert rgb_path != rgba  # a new RGB sibling was written
+        assert rgb_path != rgba  # a new RGB view was written
         fixed = render_tile(t.z, t.x, t.y, [rgb_path])
         a1 = np.asarray(Image.open(io.BytesIO(fixed)).convert("RGBA"))
         assert float(np.mean(a1[:, :, 3] == 255)) > 0.99  # fully opaque after strip
     finally:
         os.unlink(rgba)
+
+
+def test_to_render_rgb_is_a_view_not_a_copy_of_the_source():
+    """The RGB form is a 3-band VRT over the source: no second raster is written, so a
+    quad of 170 MB costs a few KB more on the worker's disk, not another 170 MB."""
+    rgba = _rgba_tmp(-122.50, 37.74, -122.40, 37.80, px=1024, rgb=200, alpha=0)
+    out = None
+    try:
+        out = to_render_rgb(rgba)
+        assert out == rgba + ".rgb.vrt"
+        assert not os.path.exists(rgba + ".rgb.tif")
+        assert os.path.getsize(out) < 16 * 1024 < os.path.getsize(rgba)
+        with rasterio.open(out) as ds:
+            assert ds.count == 3 and ds.nodata is None
+            assert [c.name for c in ds.colorinterp] == ["red", "green", "blue"]
+            assert ds.read(1).mean() == 200
+        leftovers = [
+            f
+            for f in os.listdir(os.path.dirname(rgba))
+            if f.startswith(os.path.basename(rgba)) and f != os.path.basename(rgba)
+        ]
+        assert leftovers == [os.path.basename(out)]
+    finally:
+        os.unlink(rgba)
+        if out and os.path.exists(out):
+            os.unlink(out)
 
 
 def test_to_render_rgb_passthrough_for_three_band():
@@ -164,7 +190,7 @@ def test_to_render_rgb_passthrough_for_three_band():
 
 def test_to_render_rgb_keeps_the_sources_own_mask_when_it_strips_the_alpha_band():
     """The alpha band is dropped on purpose (its zeros mask valid imagery), but a source's own
-    (per-dataset) mask band is real: the RGB sibling carries it, so masked rows stay invalid
+    (per-dataset) mask band is real: the RGB view carries it, so masked rows stay invalid
     while the rows the alpha band called transparent are rendered."""
     from ..pyrx import _alpha_layouts as al
 

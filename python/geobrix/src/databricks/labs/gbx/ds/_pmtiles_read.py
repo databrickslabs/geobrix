@@ -42,20 +42,26 @@ _DIR_CACHE = 8  # deserialized directories kept per partition read
 # ---------------------------------------------------------------------------
 
 
-def _stage_render_source(source_path: str, local_path: str) -> None:
-    """Stage a source raster render-ready: copy it, then (RGBA imagery) replace
-    the copy with its RGB form so tile masks come from the footprint, not an
-    alpha band that reads ~0 after decimation (see ``to_render_rgb``)."""
+def _stage_render_source(source_path: str, local_path: str) -> List[str]:
+    """Stage a source raster render-ready: copy it, then (RGBA imagery) add its RGB view,
+    a VRT beside the copy, so tile masks come from the footprint, not an alpha band that
+    reads ~0 after decimation (see ``to_render_rgb``). Returns the files staged with the copy,
+    which the cache sizes and removes with it. No second copy of the source is made."""
     copy_source_sequential(source_path, local_path)
     try:
         rgb = _xyz_mosaic.to_render_rgb(local_path)
-        if rgb != local_path:
-            os.replace(rgb, local_path)
     except BaseException:
-        for leftover in (local_path, local_path + ".rgb.tif"):
+        for leftover in (local_path, local_path + ".rgb.vrt"):
             with contextlib.suppress(OSError):
                 os.remove(leftover)
         raise
+    return [] if rgb == local_path else [rgb]
+
+
+def _render_path(local_path: str) -> str:
+    """The raster to render from for a staged source: its RGB view when it has one."""
+    view = local_path + ".rgb.vrt"
+    return view if os.path.exists(view) else local_path
 
 
 # Each archive / source raster is copied to local disk once per worker process
@@ -145,9 +151,18 @@ class _TileLookup:
 
 
 class _TilesPartition(InputPartition):
-    def __init__(self, tiles: List[Tuple[int, int, int]], sources: List[str]):
+    """Tiles to read and the sources they come from. ``bounds`` (one WGS84 box per
+    source) lets a raster read stage, per tile, only the sources that tile touches."""
+
+    def __init__(
+        self,
+        tiles: List[Tuple[int, int, int]],
+        sources: List[str],
+        bounds: Optional[List[Tuple[float, float, float, float]]] = None,
+    ):
         self.tiles = tiles
         self.sources = sources
+        self.bounds = bounds
 
 
 def _chunk(seq, n):
@@ -213,11 +228,15 @@ class PMtilesRasterReader(DataSourceReader):
             ce = max(b.right for b in cb)
             cn = max(b.top for b in cb)
             needed = [
-                p
+                (p, (w, s, e, n))
                 for p, (w, s, e, n) in src_bounds
                 if not (e < cw or w > ce or n < cs or s > cn)
             ]
-            parts.append(_TilesPartition(chunk, needed or sources))
+            if not needed:  # open water: nothing to render, nothing to stage
+                continue
+            parts.append(
+                _TilesPartition(chunk, [p for p, _ in needed], [b for _, b in needed])
+            )
         return parts
 
     def read(self, partition: "_TilesPartition") -> Iterator[Tuple]:
@@ -233,16 +252,42 @@ class PMtilesRasterReader(DataSourceReader):
         # datasets): on rasterio 1.5.0 / rio-tiler 9.0.6, passing open in-memory
         # MemoryFile datasets to mosaic_reader corrupts a sibling dataset's vsimem
         # bytes (TIFFReadDirectory failure).
-        with contextlib.ExitStack() as staged:
-            local_paths = [
-                staged.enter_context(_RENDER_STAGE.use(p)) for p in partition.sources
-            ]
+        #
+        # A tile pins only the sources it touches (a partition can span many): the rest stay
+        # unpinned, so the cache can evict them and the bytes on disk stay within its budget.
+        import morecantile
+
+        tms = _xyz_mosaic._tms()
+        pinned: Dict[str, Tuple[object, str]] = {}  # source -> (its pin, local path)
+        try:
             for z, x, y in partition.tiles:
+                need = self._sources_of_tile(partition, tms, morecantile, z, x, y)
+                for src in [k for k in pinned if k not in need]:
+                    pinned.pop(src)[0].__exit__(None, None, None)
+                for src in need:
+                    if src not in pinned:
+                        pin = _RENDER_STAGE.use(src)
+                        pinned[src] = (pin, _render_path(pin.__enter__()))
                 png = _xyz_mosaic.render_tile(
-                    z, x, y, local_paths, tile_format=self.tile_format
+                    z, x, y, [pinned[k][1] for k in need], tile_format=self.tile_format
                 )
                 if png is not None:
                     yield (z, x, y, png)
+        finally:
+            for pin, _local in pinned.values():
+                pin.__exit__(None, None, None)
+
+    @staticmethod
+    def _sources_of_tile(partition, tms, morecantile, z, x, y) -> List[str]:
+        """The partition's sources whose bounds reach tile (z, x, y), in partition order."""
+        if not partition.bounds:
+            return list(partition.sources)
+        b = tms.bounds(morecantile.Tile(x, y, z))
+        return [
+            p
+            for p, (w, s, e, n) in zip(partition.sources, partition.bounds)
+            if not (e < b.left or w > b.right or n < b.bottom or s > b.top)
+        ]
 
 
 class PMtilesArchiveReader(DataSourceReader):

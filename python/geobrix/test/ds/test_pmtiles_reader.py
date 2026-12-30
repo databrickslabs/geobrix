@@ -456,6 +456,165 @@ def test_raster_reader_renders_rgba_source_from_rgb(tmp_path):
     assert max(float(np.mean(a == 255)) for a in alpha) > 0.99
 
 
+def _write_rgba(path, w, s, e, n, px=1024, val=200):
+    """A 4-band RGBA source (NAIP-like): about px*px*4 bytes on disk."""
+    from rasterio.enums import ColorInterp
+
+    # noise, so the file is as big as its pixels (imagery does not compress away)
+    data = np.random.default_rng(val).integers(0, 255, (4, px, px), dtype="uint8")
+    data[3] = 255
+    with open_raster(
+        path,
+        "w",
+        driver="GTiff",
+        width=px,
+        height=px,
+        count=4,
+        dtype="uint8",
+        crs="EPSG:4326",
+        transform=from_bounds(w, s, e, n, px, px),
+    ) as ds:
+        ds.write(data)
+        ds.colorinterp = [
+            ColorInterp.red,
+            ColorInterp.green,
+            ColorInterp.blue,
+            ColorInterp.alpha,
+        ]
+
+
+def test_raster_reader_staging_stays_within_the_budget_over_many_sources(
+    tmp_path, monkeypatch
+):
+    """One partition over many sources stages the few a tile touches at a time, as a
+    view (no second copy of a source), so the bytes on the worker's disk stay within the
+    stage budget however many sources the partition spans; the tiles are the ones
+    rendered straight from the sources."""
+    from databricks.labs.gbx.ds import _pmtiles_read, _xyz_mosaic
+
+    src = tmp_path / "src"
+    src.mkdir()
+    for i in range(4):  # four ~4 MB quads side by side
+        _write_rgba(
+            str(src / f"q{i}.tif"),
+            -122.50 + 0.05 * i,
+            37.74,
+            -122.45 + 0.05 * i,
+            37.79,
+            val=60 * (i + 1),
+        )
+    sources = sorted(str(f) for f in src.iterdir())
+    cap_mb = 9  # two quads and their views fit; four do not
+    monkeypatch.setenv("GBX_STAGE_CACHE_MB", str(cap_mb))
+    _pmtiles_read._RENDER_STAGE._cleanup()
+    reader = PMtilesRasterReader(
+        {
+            "path": str(src),
+            "bbox": "-122.50,37.74,-122.30,37.79",
+            "minZoom": "14",
+            "maxZoom": "14",
+            "tilesPerPartition": "1000",
+        }
+    )
+    parts = reader.partitions()
+    assert len(parts) == 1 and len(parts[0].sources) == 4
+
+    peak = {"bytes": 0}
+    real_render = _xyz_mosaic.render_tile
+
+    def spy(z, x, y, paths, tile_format="PNG"):
+        cache_dir = _pmtiles_read._RENDER_STAGE._dir
+        used = sum(
+            os.path.getsize(os.path.join(cache_dir, f)) for f in os.listdir(cache_dir)
+        )
+        peak["bytes"] = max(peak["bytes"], used)
+        return real_render(z, x, y, paths, tile_format=tile_format)
+
+    monkeypatch.setattr(_xyz_mosaic, "render_tile", spy)
+    try:
+        got = [row for part in parts for row in reader.read(part)]
+    finally:
+        monkeypatch.undo()
+        _pmtiles_read._RENDER_STAGE._cleanup()
+    assert got
+    assert 0 < peak["bytes"] <= cap_mb * 1024 * 1024, peak
+    assert all(
+        not f.endswith(".rgb.tif") for f in os.listdir(str(src))
+    )  # nothing written beside the sources
+    expected = []
+    for part in parts:
+        for z, x, y in part.tiles:
+            png = _xyz_mosaic.render_tile(
+                z, x, y, _xyz_mosaic_rgb_views(sources)
+            )  # the views of all four
+            if png is not None:
+                expected.append((z, x, y, png))
+    assert [(r[0], r[1], r[2]) for r in got] == [(e[0], e[1], e[2]) for e in expected]
+    for r, e in zip(got, expected):
+        a = np.asarray(Image.open(io.BytesIO(r[3])).convert("RGB"), dtype=int)
+        b = np.asarray(Image.open(io.BytesIO(e[3])).convert("RGB"), dtype=int)
+        assert np.array_equal(a, b)
+
+
+def _xyz_mosaic_rgb_views(sources):
+    from databricks.labs.gbx.ds import _xyz_mosaic
+
+    return [_xyz_mosaic.to_render_rgb(s) for s in sources]
+
+
+def test_raster_reader_plans_nothing_for_tiles_no_source_covers(tmp_path, monkeypatch):
+    """A chunk of tiles over open water (no source reaches it) is not a partition: no
+    source is staged for it. Sources that do reach a chunk are the only ones it lists.
+    """
+    from databricks.labs.gbx.ds import _listing, _pmtiles_read
+
+    src = tmp_path / "src"
+    src.mkdir()
+    _write_cog(str(src / "west.tif"), -122.50, 37.74, -122.48, 37.76)
+    _write_cog(str(src / "east.tif"), -122.30, 37.74, -122.28, 37.76)
+    reader = PMtilesRasterReader(
+        {
+            "path": str(src),
+            "bbox": "-122.50,37.74,-122.28,37.76",
+            "minZoom": "14",
+            "maxZoom": "14",
+            "tilesPerPartition": "2",
+        }
+    )
+    parts = reader.partitions()
+    assert parts
+    assert all(p.sources for p in parts)
+    assert all(
+        len(p.sources) < 2 or p.sources == sorted(p.sources) for p in parts
+    )  # listed, not all
+    assert sum(len(p.tiles) for p in parts) < 2 * len(
+        {t for p in parts for t in p.tiles}
+    )
+    used = []
+    real_use = _pmtiles_read._RENDER_STAGE.use
+
+    def spy_use(path):
+        used.append(os.path.basename(path))
+        return real_use(path)
+
+    monkeypatch.setattr(_pmtiles_read._RENDER_STAGE, "use", spy_use)
+    rows = [row for part in parts for row in reader.read(part)]
+    assert rows
+    assert sorted(set(used)) == ["east.tif", "west.tif"]
+
+    # a box no source reaches plans nothing, and reads as an empty plan
+    water = PMtilesRasterReader(
+        {
+            "path": str(src),
+            "bbox": "-122.20,37.74,-122.18,37.76",
+            "minZoom": "14",
+            "maxZoom": "14",
+        }
+    )
+    assert water.partitions() == []
+    assert list(water.read(None)) == [] and _listing.is_empty_plan(None)
+
+
 def test_pmtiles_range_reads_stop_at_the_end_of_the_file(tmp_path):
     """A garbled header or directory entry can hold any length: the read is cut
     at the end of the file instead of allocating it."""

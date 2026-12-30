@@ -443,30 +443,38 @@ def _small_store(path, fmt, *, group="", grid_mapping=None):
     return g
 
 
-def _pyramid(path, fmt):
+def _level(g, name, step, fmt):
+    """Level ``name`` of a ``_pyramid``: ``step`` degree cells over 4 x 8 degrees."""
+    ny, nx = int(4 / step), int(8 / step)
+    lvl = g.require_group(name)
+    _array(lvl, "time", np.arange(3.0) + 1, ("time",), fmt)
+    _array(lvl, "latitude", 4.0 - step * (np.arange(ny) + 0.5), ("latitude",), fmt)
+    _array(lvl, "longitude", step * (np.arange(nx) + 0.5), ("longitude",), fmt)
+    _array(
+        lvl,
+        "t2m",
+        np.full((3, ny, nx), float(name), "float32"),
+        ("time", "latitude", "longitude"),
+        fmt,
+        chunks=(1, ny, nx),
+    )
+    return lvl
+
+
+def _pyramid(path, fmt, layout=("0", "1")):
     """A GeoZarr multiscale store with no ``spatial:transform``: each level's cell is read from its longitude
-    (``_level_cell``). Level ``0`` (1 degree) is the finest, ``1`` has 2 degree cells.
+    (``_level_cell``). Level ``0`` (1 degree) is the finest, ``1`` has 2 degree cells. ``layout`` may name
+    assets the store does not hold.
     """
     from databricks.labs.gbx.zarr import _geozarr
 
     g = zarr.open_group(str(path), mode="w", zarr_format=fmt)
-    for name, step, ny, nx in (("0", 1.0, 4, 8), ("1", 2.0, 2, 4)):
-        lvl = g.require_group(name)
-        _array(lvl, "time", np.arange(3.0) + 1, ("time",), fmt)
-        _array(lvl, "latitude", 4.0 - step * (np.arange(ny) + 0.5), ("latitude",), fmt)
-        _array(lvl, "longitude", step * (np.arange(nx) + 0.5), ("longitude",), fmt)
-        _array(
-            lvl,
-            "t2m",
-            np.full((3, ny, nx), float(name), "float32"),
-            ("time", "latitude", "longitude"),
-            fmt,
-            chunks=(1, ny, nx),
-        )
+    for name, step in (("0", 1.0), ("1", 2.0)):
+        _level(g, name, step, fmt)
     g.attrs.update(
         {
             "zarr_conventions": [_geozarr.convention("multiscales")],
-            "multiscales": {"layout": [{"asset": "0"}, {"asset": "1"}]},
+            "multiscales": {"layout": [{"asset": a} for a in layout]},
         }
     )
     return g
@@ -602,6 +610,182 @@ def test_a_zattrs_created_after_a_workers_first_task_is_not_read_stale(
     _guard_after_first_task(
         {"path": str(path), "variables": "v", "output": output}, rewrite
     )
+
+
+@pytest.mark.parametrize("output", ["blocks", "tiles"])
+@pytest.mark.parametrize("fmt", [2, 3])
+def test_a_layout_level_built_after_a_workers_first_task_is_not_read_stale(
+    tmp_path, fmt, output
+):
+    """The layout names a level the store does not hold yet: the plan scans its (absent) group for a
+    longitude and finds none. Built later, finer than ``0``, it is the level a fresh plan reads; a cached
+    worker must see it arrive."""
+    path = tmp_path / "p.zarr"
+    g = _pyramid(path, fmt, layout=("0", "1", "2"))
+    assert not (path / "2").exists()
+
+    def rewrite():
+        _level(g, "2", 0.5, fmt)
+
+    _guard_after_first_task(
+        {"path": str(path), "variables": "t2m", "output": output}, rewrite
+    )
+
+
+@pytest.mark.parametrize("output", ["blocks", "tiles"])
+@pytest.mark.parametrize("fmt", [2, 3])
+def test_a_coordinate_added_while_a_worker_derives_its_plan_is_seen(
+    tmp_path, monkeypatch, fmt, output
+):
+    """A coordinate looked up and not found is absent as of the lookup: one that arrives later in the same
+    derivation (here, while the plan reads its coordinates) is a difference at the worker's next task.
+    """
+    from databricks.labs.gbx.zarr import _read
+
+    path = tmp_path / "s.zarr"
+    g = _small_store(path, fmt, group="g")
+    options = {"path": str(path), "variables": "g/v", "output": output}
+    reader = ZarrGbxReader(options)
+    partitions = reader.partitions()
+    real = _read._read_coordinates
+    done = []
+
+    def reading(src, paths):
+        if (
+            src.record is not None and not done
+        ):  # a worker's derivation, after its lookups
+            done.append(1)
+            _array(g["g"], "time", np.arange(4.0) + 100, ("time",), fmt)
+        return real(src, paths)
+
+    monkeypatch.setattr(_read, "_read_coordinates", reading)
+    list(reader.read(partitions[0]))  # derives: the store it looked at is the planner's
+    assert done
+    with pytest.raises(ZarrError, match="changed between planning this read"):
+        list(reader.read(partitions[0]))
+    datasource._task_state.cache_clear()  # a fresh worker
+    with pytest.raises(ZarrError, match="changed between planning this read"):
+        list(reader.read(partitions[0]))
+
+
+def _agree_after_first_task(options, rewrite) -> bool:
+    """Whether a cached worker and a fresh one agree on the store after ``rewrite`` (both read, or both refuse
+    with the changed-store error); returns whether they refused."""
+
+    def refused(reader, part) -> bool:
+        try:
+            list(reader.read(part))
+        except ZarrError as e:
+            assert "changed between planning this read" in str(e)
+            return True
+        return False
+
+    reader = ZarrGbxReader(options)
+    partitions = reader.partitions()
+    list(reader.read(partitions[0]))  # derives and caches
+    list(reader.read(partitions[0]))  # cached
+    rewrite()
+    cached = refused(reader, partitions[0])
+    datasource._task_state.cache_clear()
+    fresh = refused(reader, partitions[0])
+    assert (
+        cached == fresh
+    ), f"cached worker refused={cached}, fresh worker refused={fresh}"
+    return fresh
+
+
+def _text_store(path, fmt, layout="plain"):
+    """v over (scenario, latitude, longitude) whose scenario coordinate is text. ``layout="sharded+crc32c"``
+    (Zarr v3) stores it in shards with a checksum after ``sharding_indexed``: zarr-python reads it, GeoBrix
+    does not parse that layout as bytes (``_meta.byte_probe``)."""
+    g = zarr.open_group(str(path), mode="w", zarr_format=fmt)
+    kw = (
+        {"dimension_names": ("scenario",)}
+        if fmt == 3
+        else {"attributes": {"_ARRAY_DIMENSIONS": ["scenario"]}}
+    )
+    if layout == "sharded+crc32c":
+        from zarr.codecs import Crc32cCodec, ShardingCodec, VLenUTF8Codec
+
+        kw["serializer"] = ShardingCodec(chunk_shape=(1,), codecs=[VLenUTF8Codec()])
+        kw["compressors"] = [Crc32cCodec()]
+    s = g.create_array("scenario", shape=(3,), chunks=(3,), dtype=str, **kw)
+    s[:] = np.array(["ssp126", "ssp245", "ssp585"], dtype=object)
+    for name, values in _COORDS[1:]:
+        _array(g, name, values, (name,), fmt)
+    _array(
+        g,
+        "v",
+        np.ones((3, 4, 6), "float32"),
+        ("scenario", "latitude", "longitude"),
+        fmt,
+        chunks=(1, 4, 6),
+    )
+    return g
+
+
+@pytest.mark.parametrize(
+    "fmt, layout",
+    [(2, "plain"), (3, "plain"), (3, "sharded+crc32c")],
+    ids=["v2", "v3", "v3-sharded+crc32c"],
+)
+@pytest.mark.parametrize("output", ["blocks", "tiles"])
+def test_text_labels_rewritten_after_a_workers_first_task_are_not_read_stale(
+    tmp_path, fmt, layout, output
+):
+    """A text coordinate's labels are chunk data the plan reads with zarr-python: rewritten in place (no
+    document changes), a cached worker must refuse as a fresh one does, whether or not GeoBrix parses the
+    array's layout."""
+    from databricks.labs.gbx.zarr._meta import byte_probe
+
+    path = tmp_path / "t.zarr"
+    _text_store(path, fmt, layout)
+    metas = {
+        f"scenario/{n}": (path / "scenario" / n).read_bytes()
+        for n in ("zarr.json", ".zarray", ".zattrs")
+        if (path / "scenario" / n).exists()
+    }
+    assert (byte_probe(metas, "scenario") is None) is (layout != "plain")
+
+    def rewrite():
+        zarr.open_group(str(path), mode="r+")["scenario"][:] = np.array(
+            ["a", "b", "c"], dtype=object
+        )
+
+    assert _agree_after_first_task(
+        {"path": str(path), "variables": "v", "output": output}, rewrite
+    )
+
+
+@pytest.mark.parametrize("output", ["blocks", "tiles"])
+@pytest.mark.parametrize("fmt", [2, 3])
+def test_a_level_under_a_corrupt_group_document_gaining_children_agrees(
+    tmp_path, fmt, output
+):
+    """A layout level whose group document is not JSON: arrays written under it later (its document left as
+    it is) leave a cached worker where a fresh one is."""
+    path = tmp_path / "p.zarr"
+    g = _pyramid(path, fmt, layout=("0", "1", "2"))
+    (path / "2").mkdir()
+    (path / "2" / ("zarr.json" if fmt == 3 else ".zgroup")).write_text("not json")
+
+    def rewrite():  # a finer level's arrays, moved in under the corrupt document
+        import shutil
+
+        _level(
+            zarr.open_group(str(tmp_path / "x"), mode="w", zarr_format=fmt),
+            "2",
+            0.5,
+            fmt,
+        )
+        for child in (tmp_path / "x" / "2").iterdir():
+            if child.is_dir():
+                shutil.move(str(child), str(path / "2" / child.name))
+
+    _agree_after_first_task(
+        {"path": str(path), "variables": "t2m", "output": output}, rewrite
+    )
+    del g
 
 
 @pytest.mark.parametrize(

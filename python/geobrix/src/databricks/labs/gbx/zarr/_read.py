@@ -901,9 +901,12 @@ def _read_text_coordinates(src: _Source, paths) -> dict[str, np.ndarray]:
                 store = ManifestStore(src.metas, rows, src.reader(), {path: probe})
                 values = zarr.open_array(store=store, path=path, mode="r")[:]
             else:
-                probe = byte_probe(src.metas, path) if src.record is not None else None
-                if probe is not None:
-                    src.record.chunks(path, probe)  # before the values are read
+                if src.record is not None:  # before the values are read
+                    probe = byte_probe(src.metas, path)
+                    if probe is not None:
+                        src.record.chunks(path, probe)
+                    else:  # a layout zarr-python reads and GeoBrix does not parse
+                        src.record.files(path)
                 values = zarr.open_array(store=src.root, path=path, mode="r")[:]
         except ZarrStoreDrift as e:
             raise ZarrStoreDrift(

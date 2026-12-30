@@ -1032,8 +1032,10 @@ class ReadRecord:
     children it scans (``use_children``), and anything that walks the whole store (``use_all``): the default
     choice of variables does. ``identity()`` is the read entries of the nodes looked at (and of the groups
     above them), so an array a plan with named ``variables`` never looked at is not in it, and everything the
-    walk read when the plan walked the whole store. A node looked up and not found has the documents that
-    would make it a node in the identity as absent, so its arrival is a difference.
+    walk read when the plan walked the whole store. A node looked up and not found, and a group scanned that the
+    walk did not list (a layout level the store does not hold yet), have the documents that would make them a
+    node in the identity, stat-ed when first looked at (so one that arrives later in the derivation is a
+    difference too), so their arrival is a difference.
 
     ``zarr_gbx`` keeps the ``identity()`` with a worker's cached plan and takes it again
     (``current_identity``) before serving a later task from it. A listing is kept as its names, not the
@@ -1055,10 +1057,25 @@ class ReadRecord:
         self._used: set[str] = set()
         self._scanned: set[str] = set()
         self._all = False
+        self._docs_of: set[str] = set()  # the nodes with a document entry
+        # the would-be documents of each node looked at that the walk read none of, as of the first look
+        self._absent: dict[str, list[tuple[str, object]]] = {}
 
     def _put(self, kind: str, rel: str, node: str, state) -> None:
         self._seen[(kind, rel)] = state
         self._node[(kind, rel)] = node
+        if kind == "doc":
+            self._docs_of.add(node)
+
+    def _look(self, node: str) -> None:
+        """Take the would-be documents of ``node`` now, the first time it is looked at with no document entry:
+        the baseline is the store as the decision saw it, not as it is at the end of the derivation.
+        """
+        if node in self._docs_of or node in self._absent:
+            return
+        names = ("zarr.json",) if self.fmt == 3 else (".zarray", ".zgroup")
+        rels = [f"{node}/{d}" if node else d for d in names]
+        self._absent[node] = list(zip(rels, _states_now(self.root, "doc", rels)))
 
     def document(self, key: str, seen: tuple[int, int] | None) -> None:
         if key not in self._HINTS:
@@ -1083,20 +1100,50 @@ class ReadRecord:
         for rel, state in zip(rels, _states_now(self.root, "chunk", rels)):
             self._put("chunk", rel, node, state)
 
+    def files(self, node: str) -> None:
+        """Each file under the array at ``node`` (but its own documents, recorded by the walk) and the listing
+        of each directory there, before the plan reads its values: for a text coordinate whose layout GeoBrix
+        does not parse (``_meta.byte_probe``) though zarr-python reads it, so ``chunks`` cannot name its
+        objects. A chunk rewritten, added or removed is a difference."""
+        own = {*NODE_DOCS, ".zattrs"}
+        files, stack = [], [node]
+        while stack:
+            rel = stack.pop()
+            try:
+                names, dirs = _list_entries(os.path.join(self.root, rel))
+            except OSError:
+                names, dirs = None, []
+            self._put(
+                "list", rel, node, None if names is None else tuple(sorted(names))
+            )
+            for name in names or ():
+                child = f"{rel}/{name}"
+                if name in dirs:
+                    stack.append(child)
+                elif rel != node or name not in own:
+                    files.append(child)
+        for rel, state in zip(files, _states_now(self.root, "chunk", files)):
+            self._put("chunk", rel, node, state)
+
     def use(self, node) -> None:
-        if isinstance(node, str):
+        if isinstance(node, str) and node not in self._used:
             self._used.add(node)
+            self._look(node)
 
     def use_children(self, group: str) -> None:
-        self._scanned.add(group)
+        if group not in self._scanned:
+            self._scanned.add(group)
+            if ("dir", group) not in self._seen:  # not a group the walk listed
+                self._look(group)
 
     def use_all(self) -> None:
         self._all = True
 
     def identity(self) -> tuple:
         """``(kind, store path, state)`` of what the plan's decisions depend on: ``kind`` is ``"doc"``
-        (state ``(size, mtime_ns)`` or ``None``), ``"chunk"`` (the same) or ``"dir"`` (the sorted names),
-        sorted."""
+        (state ``(size, mtime_ns)`` or ``None``), ``"chunk"`` (the same), ``"dir"`` (a group's sorted names)
+        or ``"list"`` (the sorted names of a directory inside an array, ``files``), sorted.
+        """
         if self._all:
             return tuple(sorted((k, r, v) for (k, r), v in self._seen.items()))
         nodes = set()
@@ -1110,13 +1157,9 @@ class ReadRecord:
             or (k != "dir" and self._node[(k, r)] in nodes)
         }
         have = {self._node[e] for e in out if e[0] == "doc"}
-        names = ("zarr.json",) if self.fmt == 3 else (".zarray", ".zgroup")
-        missing = [
-            f"{n}/{d}" if n else d for n in sorted(self._used - have) for d in names
-        ]
-        out.update(
-            zip((("doc", r) for r in missing), _states_now(self.root, "doc", missing))
-        )
+        for node, docs in self._absent.items():
+            if node not in have:
+                out.update((("doc", r), v) for r, v in docs)
         return tuple(sorted((k, r, v) for (k, r), v in out.items()))
 
 
@@ -1130,7 +1173,7 @@ _CHECK_THREADS = 256
 def _state_now(root: str, kind: str, rel: str):
     """The state of one ``ReadRecord`` entry as the store is now: one request."""
     path = os.path.join(root, rel) if rel else root
-    if kind == "dir":
+    if kind in ("dir", "list"):
         try:
             return tuple(sorted(os.listdir(path)))
         except OSError:
@@ -1146,7 +1189,7 @@ def _state_now(root: str, kind: str, rel: str):
 def _states_now(root: str, kind: str, rels) -> list:
     """``_state_now`` of each of ``rels``, issued together."""
     rels = list(rels)
-    if len(rels) <= 2:
+    if len(rels) <= 1:
         return [_state_now(root, kind, r) for r in rels]
     with ThreadPoolExecutor(max_workers=min(_CHECK_THREADS, len(rels))) as pool:
         return list(pool.map(lambda r: _state_now(root, kind, r), rels))

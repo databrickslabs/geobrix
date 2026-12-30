@@ -396,7 +396,12 @@ def _fingerprint(state) -> str:
         for spans in (state.coords, state.labels):
             for path, span in sorted(spans.items()):
                 put(path, span.offset, span.values.dtype.str)
-                h.update(span.values.tobytes())
+                if (
+                    span.values.dtype.kind == "O"
+                ):  # text labels: the bytes would be pointers
+                    put(span.values.tolist())
+                else:
+                    h.update(span.values.tobytes())
                 if span.mask is not None:
                     h.update(span.mask.tobytes())
     return h.hexdigest()[:16]

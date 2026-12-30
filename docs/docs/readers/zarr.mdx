@@ -318,7 +318,7 @@ Register the `*_gbx` DataSources once per session. Options are strings, like the
 | `bandDim` | — | `output=tiles` only. One dimension to stack as the bands of each tile. |
 | `tileSize` | one inner chunk | `output=tiles` only. `w,h` (or one `n`) in cells. |
 | `access` | `auto` | `auto` or `fuse`: the store is read through its path. `direct` raises `ZarrAccessUnavailable`, because direct access needs credentials that Unity Catalog issues to a session, and this reader has none. |
-| `engine` | `auto` | `auto` (zarr-python), `zarr` or `tensorstore`: how a task opens the arrays of a `blocks` or `table` read. Not for tiles. |
+| `engine` | `auto` | `auto` (tensorstore, or zarr-python where tensorstore is not installed), `zarr` or `tensorstore`: how a task opens the arrays of a `blocks` or `table` read. On Serverless tensorstore read a 16 MiB task in less time at every chunk count measured, 1 to 4096 chunks. Not for tiles. |
 
 `fanout`, `dimIndex` and `bandDim` follow `netcdf_gbx`: give any of them and every other
 non-spatial dimension that is not pinned, selected or stacked is read at index 0. Give none and

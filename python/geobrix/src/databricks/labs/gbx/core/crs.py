@@ -373,16 +373,25 @@ def crs_to_canonical(crs: Optional[CRS]) -> Optional[str]:
 
 
 def crs_to_exact_canonical(crs: Optional[CRS]) -> Optional[str]:
-    """The identity of ``crs`` for data and metadata: its authority string (``'EPSG:4326'``) only where PROJ matches it
-    at 100% confidence, else its WKT. None-safe.
+    """The identity of ``crs`` for data and metadata: PROJ's authority string (``'EPSG:4326'``) where that authority's
+    CRS is EQUIVALENT to ``crs``, else its WKT. None-safe.
 
     :func:`crs_to_canonical` names a CRS at PROJ's default 70% confidence, which is right for a display name and wrong
     for anything written into data: ``+proj=utm +zone=33 +datum=WGS84 +x_0=500100`` comes back as ``EPSG:32633``, a
-    different CRS 100 m away. The same rule keys the transformer cache (:func:`_transformer_key`).
+    different CRS 100 m away. A 100% match is too strict the other way: ``+proj=longlat +datum=WGS84 +no_defs`` is
+    EPSG:4326 under another spelling and keeps that code here. So the default candidate is taken and kept only if
+    :func:`crs_equal` holds against it, ignoring geographic axis order: raster and vector data are x = longitude,
+    y = latitude whichever order the CRS definition lists, and GDAL's ``IsSame`` ignores it the same way.
     """
     if crs is None:
         return None
-    return _transformer_key(crs)
+    wkt = crs.to_wkt()
+    auth = crs.to_authority()  # PROJ's default (70%) candidate, or None
+    if auth:
+        code = f"{auth[0]}:{auth[1]}"
+        if crs_equal(wkt, code, ignore_axis_order=True):
+            return code
+    return wkt
 
 
 def crs_to_wkt2(src) -> str:
@@ -511,8 +520,12 @@ def area_m2(geom, crs) -> float:
     return geom.area * (factor**2)
 
 
-def crs_equal(a, b) -> bool:
+def crs_equal(a, b, ignore_axis_order: bool = False) -> bool:
     """Semantic CRS equality: normalize both via :func:`to_pyproj_crs`, compare with pyproj ``.equals()``.
+
+    Axis order COUNTS by default: ``+proj=longlat +datum=WGS84`` (lon/lat) is not equal to ``EPSG:4326`` (lat/lon).
+    ``ignore_axis_order=True`` ignores it for geographic CRSes only (pyproj's ``EQUIVALENT_EXCEPT_AXIS_ORDER_GEOGCRS``,
+    GDAL's ``IsSame`` default); a projected CRS with another axis order is still different.
 
     None-safe: two ``None`` values are equal; ``None`` vs any CRS is ``False``.
     Replaces the inline ``_ProjCRS.from_user_input(a).equals(b)`` pattern
@@ -523,22 +536,24 @@ def crs_equal(a, b) -> bool:
     if a is None or b is None:
         return False
     if isinstance(a, str) and isinstance(b, str):
-        return _crs_text_equal(a, b)
-    return _crs_equal(a, b)
+        return _crs_text_equal(a, b, ignore_axis_order)
+    return _crs_equal(a, b, ignore_axis_order)
 
 
-def _crs_equal(a, b) -> bool:
+def _crs_equal(a, b, ignore_axis_order: bool = False) -> bool:
     try:
-        return to_pyproj_crs(a).equals(to_pyproj_crs(b))
+        return to_pyproj_crs(a).equals(
+            to_pyproj_crs(b), ignore_axis_order=ignore_axis_order
+        )
     except Exception:
         return str(a) == str(b)
 
 
 @lru_cache(maxsize=256)
-def _crs_text_equal(a: str, b: str) -> bool:
+def _crs_text_equal(a: str, b: str, ignore_axis_order: bool = False) -> bool:
     """:func:`crs_equal` of two CRS texts, kept: a per-row caller (the engine's ``same_crs`` check of each tile) asks the
     same pair again and again, and each answer parses both texts (about 0.4 ms)."""
-    return _crs_equal(a, b)
+    return _crs_equal(a, b, ignore_axis_order)
 
 
 def crs_to_proj4(crs: Optional[CRS]) -> Optional[str]:

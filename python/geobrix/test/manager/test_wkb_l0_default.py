@@ -62,3 +62,41 @@ def test_a_session_that_creates_no_sql_functions_still_falls_back(fresh, monkeyp
     monkeypatch.setattr(capabilities, "_sql_functions", lambda spark: False)
     choices = manager.register(fresh, only=[TOKEN])
     assert TOKEN not in choices or _level(choices, TOKEN) != "L0"
+
+
+def test_quadbin_kring_falls_back_to_python_with_a_reason(fresh, monkeypatch, capsys):
+    """Where SQL functions are unavailable the first call of a name that defaults to L0 lands on L3 and says why."""
+    monkeypatch.setattr(capabilities, "_sql_functions", lambda spark: False)
+    choices = manager.register(fresh, only=["gbx_quadbin_kring"])
+    assert _level(choices, "gbx_quadbin_kring") == "L3"
+    out = capsys.readouterr().out
+    assert "gbx_quadbin_kring" in out and "SQL functions" in out, out
+
+
+def test_the_first_use_runs_no_jvm_probe(fresh, monkeypatch):
+    """The SQL-function probe is the session's own statements: neither the JAR identity nor the GDAL probe runs."""
+
+    def boom(*_a, **_k):
+        raise AssertionError("a JVM probe ran on the first use of a name with no JVM row")
+
+    monkeypatch.setattr(capabilities, "_identity", boom)
+    monkeypatch.setattr(capabilities, "_gdal", boom)
+    capabilities.forget(fresh)
+    choices = manager.register(fresh, only=["gbx_quadbin_kring"])
+    assert _level(choices, "gbx_quadbin_kring") == "L0"
+
+
+def test_a_serverless_session_runs_no_sql_probe(fresh, monkeypatch):
+    """Serverless reports no SQL functions to the other levels and never runs the SQL probe for a name with no JVM row."""
+    probed = []
+    monkeypatch.setattr(capabilities, "is_connect", lambda spark: True)
+    monkeypatch.setattr(capabilities, "is_serverless", lambda: True)
+    monkeypatch.setattr(
+        capabilities,
+        "_sql_functions",
+        lambda spark: probed.append(1) or True,
+    )
+    capabilities.forget(fresh)
+    choices = manager.register(fresh, only=["gbx_quadbin_kring"])
+    assert probed == []
+    assert _level(choices, "gbx_quadbin_kring") != "L0"

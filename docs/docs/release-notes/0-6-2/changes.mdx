@@ -33,3 +33,9 @@ This page lists the behavior that differs from 0.6.1, grouped by area. [New in 0
   - Before, it was read in the session time zone, so the same call picked a different step on a cluster with another zone.
   - A `datetime` with a zone, and a DATE or TIMESTAMP_NTZ table, are as before.
   - To pick a local wall clock, use a TIMESTAMP_NTZ time column.
+
+## First call of a Python function {#first-use-kernel}
+
+- **Where SQL functions exist, the first Python call of `gbx_bng_eastnorthasbng`, `gbx_quadbin_distance`, `gbx_quadbin_kloop` and `gbx_quadbin_kring` registers the faster SQL kernel.**
+  - Before, the first call ran at the Python level.
+  - Serverless creates no SQL functions, so it keeps the Python level.

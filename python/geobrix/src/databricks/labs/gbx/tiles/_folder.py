@@ -14,6 +14,7 @@ from databricks.labs.gbx.tiles._pmtiles import (
 )
 from databricks.labs.gbx.tiles._write import _check_table_name, table_properties
 
+_FOLDER_PARTITIONS = 64  # 1,002 tiles: 2 partitions 116 s, 16 partitions 26 s, 64 partitions 25 s (Serverless)
 _OPTIONS = (
     "scheme",
     "tilecompression",
@@ -55,9 +56,11 @@ def to_folder(
             "Fix: pass mode, time, tileset, scheme, tileCompression or catalog"
         )
     manager.register_sources(spark, only=["xyz_gbx"])
-    # no ordering: the folder writer is order-free (only PMTiles needs tile-id order)
+    # No ordering: the folder writer is order-free (only PMTiles needs tile-id order). It writes one file per tile in one
+    # loop per partition, so a plain scan (a few partitions) writes a county one tile at a time: fan out by tile.
     writer = (
         frame.select("z", "x", "y", F.col("tile").alias("bytes"))
+        .repartition(_FOLDER_PARTITIONS, "z", "x", "y")
         .write.format("xyz_gbx")
         .mode(mode)
     )

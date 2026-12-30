@@ -224,7 +224,7 @@ examples:
       - The sample cube, generated with `write_era5_cube` into a Volume of yours (about 3.6 MB).
     tags: [zarr, weather, era5, data-cube, time-series, features, versioning, unity-catalog]
   tile-series:
-    tagline: "Turn real weather frames into a tile series with a time slider"
+    tagline: "Turn real weather frames and hourly taxi counts into tile series with a time slider"
     what:
       - >-
         A self-contained notebook that copies six days of real ERA5 mean sea level pressure around Hurricane Ida from
@@ -233,15 +233,20 @@ examples:
       - >-
         It exports the table as a PMTiles series in one call, draws it as a map with a time slider and a legend, and
         appends one more hour with a rolling three-day window.
+      - >-
+        A second notebook counts the New York taxi pickups of 2015 in each H3 cell for each hour and cuts a vector tile
+        pyramid for every hour. It writes the January hours, 744 steps, or the whole year, 8,760 steps, to one tile
+        table and exports a PMTiles series in one call. A map shows one day with a time slider.
     reuse: needs adaptation
-    reuse_note: Change the variable, the dates and the box in the settings cell, or point the first steps at your own Zarr cube.
+    reuse_note: Change the variable, the dates and the box in the settings cell, or point the first steps at your own Zarr cube or your own point counts.
     business_user: No. A data engineer or analyst runs the notebook.
     prerequisites:
       - Serverless environment 6 on Python 3.12, with no JAR. The install cell adds the `zarr` and `vizx` extras of the environment 6 wheel.
       - GeoBrix 0.6.2. The install cell takes the wheel from the GitHub release.
       - A schema and a Volume named `data` that you can write to. The notebook writes one Unity Catalog table and the series files.
       - Network access to the public ARCO-ERA5 store on Google Cloud Storage. The copy is about 3 MB at the default size.
-    tags: [era5, weather, time-series, pmtiles, tile-tables, raster-tiles, map-slider, unity-catalog]
+      - A SQL warehouse that you can use, for the last step of the taxi notebook. It reads the public trip files in `/databricks-datasets`.
+    tags: [era5, weather, time-series, pmtiles, tile-tables, raster-tiles, vector-tiles, mvt, h3, taxi, map-slider, unity-catalog]
   bigdata-formats:
     tagline: "Take open GeoParquet to governed tables, fast spatial queries and map tiles"
     what:

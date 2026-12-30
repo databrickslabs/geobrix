@@ -463,30 +463,49 @@ def test_planning_a_tiles_read_loads_no_zarr_python_xarray_or_pandas(era5_v2):
     assert done.returncode == 0, done.stderr
 
 
+REQUESTS_PER_PLAN = 18  # era5_v2: 15 opens, 2 listings of the root and 1 stat (24 with the 6 format probes of 3 coordinates)
+
+
 def test_the_plan_of_a_store_asks_for_each_document_once(era5_v2, monkeypatch):
-    """Requests per plan: no document is opened and nothing is stat-ed twice (the planner and each task
-    plan again on purpose, the guard above; within one plan there is no repeat)."""
-    import builtins
+    """Requests per plan, as Python sees them (open, listdir, scandir, stat): no path is asked for twice,
+    and the count is pinned from both sides. The planner and each task plan again on purpose (the guard
+    above); within one plan there is no repeat. Tensorstore's own C++ reads are not counted: it is handed
+    the documents the plan has read, so a store with them removed still opens (test_engine).
+    """
     import os
+    import sys
 
-    seen: list[tuple[str, str]] = []
     root = str(era5_v2)
-    real_open, real_stat = builtins.open, os.stat
+    seen: list[tuple[str, str]] = []
+    live = {"on": False}
 
-    def counting_open(file, *a, **k):
-        if isinstance(file, str) and file.startswith(root):
-            seen.append(("open", file))
-        return real_open(file, *a, **k)
+    def hook(event, args):
+        if live["on"] and event in ("open", "os.listdir", "os.scandir") and args:
+            target = args[0]
+            if isinstance(target, (str, os.PathLike)) and os.fspath(target).startswith(
+                root
+            ):
+                seen.append((event, os.fspath(target)))
+
+    real_stat = os.stat
 
     def counting_stat(path, *a, **k):
-        if isinstance(path, str) and path.startswith(root):
-            seen.append(("stat", path))
+        if live["on"] and isinstance(path, (str, os.PathLike)):
+            if os.fspath(path).startswith(root):
+                seen.append(("stat", os.fspath(path)))
         return real_stat(path, *a, **k)
 
-    monkeypatch.setattr(builtins, "open", counting_open)
+    sys.addaudithook(hook)  # a hook cannot be removed: ``live`` switches it off
     monkeypatch.setattr(os, "stat", counting_stat)
     opts = datasource.parse_options({"path": root, "output": "tiles"})
-    datasource._tile_plans(opts, 64 * 1024**2)
-    again = [r for r in set(seen) if seen.count(r) > 1]
-    assert not again, again
-    assert len(seen) <= 22, len(seen)
+    live["on"] = True
+    try:
+        datasource._tile_plans(opts, 64 * 1024**2)
+    finally:
+        live["on"] = False
+    # an open and a stat of one document are a repeat; the root is listed twice by a store with no
+    # .zmetadata (once to look for it, once for the arrays), which is not a document
+    paths = [p for e, p in seen if e in ("open", "stat")]
+    again = sorted({p for p in paths if paths.count(p) > 1})
+    assert not again, [p.replace(root, "") for p in again]
+    assert 10 <= len(seen) <= REQUESTS_PER_PLAN, len(seen)

@@ -6,7 +6,12 @@ shard shape when the array is sharded, dimension names, attributes and the chunk
 encoding. ``ArrayMeta.doc`` keeps the raw document (``zarr.json`` for v3; ``.zarray`` and
 ``.zattrs`` for v2), and that is what ``doc_bytes`` writes back.
 
-CF decoding (scale/offset, missing values, time units) is delegated to xarray.
+CF decoding is numpy-only where it can be: integer times in a plain ``<unit> since <ISO date>``
+form decode with numpy (``_decode_integer_times``), and an array with no mask, scale, offset or
+reinterpretation to apply is returned as stored (``cf_decode``), so a fresh task that reads only
+those does not import xarray and pandas. Everything else (scale/offset, missing values, other
+time units and calendars) is delegated to xarray, and a differential test pins the two paths
+to the same result.
 """
 
 from __future__ import annotations
@@ -659,7 +664,9 @@ def cf_decode(
     array ``fill_value`` for Zarr v2 only (see ``_cf_attrs``).
 
     An array with nothing to decode (since 0.6.2: the latitude of a plain ERA5 store) is returned as it is,
-    without importing xarray and pandas, which cost a fresh Serverless task 1.0 to 1.7 s.
+    without importing xarray and pandas, which cost a fresh Serverless task 1.0 to 1.7 s. It is
+    the same object that comes in (xarray returned its input too when it had nothing to do), so a
+    caller must not write into the result.
     """
     stored = _native_values(values)
     if _cf_has_nothing_to_decode(stored, _cf_attrs(meta, use_zarr_fill_value_as_mask)):
@@ -1322,9 +1329,8 @@ def _decode_integer_times(values: np.ndarray, units: str) -> np.ndarray | None:
     if plain is None:
         return None
     unit, date, clock = plain.groups()
-    if (
-        not 1679 <= int(date[:4]) <= 2261
-    ):  # datetime64[ns] holds 1678 to 2262: xarray decides the edges
+    # datetime64[ns] holds 1678 to 2262: xarray decides the edges
+    if not 1679 <= int(date[:4]) <= 2261:
         return None
     try:
         reference = np.datetime64(f"{date}T{clock or '00:00:00'}", "ns")

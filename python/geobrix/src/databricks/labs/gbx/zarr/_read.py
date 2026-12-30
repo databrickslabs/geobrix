@@ -761,7 +761,9 @@ def _read_coordinates(src: _Source, paths) -> dict[str, np.ndarray]:
     out = {}
     if src.kind == "plain":
         for path in paths:
-            arr = open_plain_array(src.root, path, engine="auto")
+            arr = open_plain_array(
+                src.root, path, engine="auto", meta=src.arrays.get(path)
+            )
             out[path] = read_box(arr, (slice(None),))
     else:
         from databricks.labs.gbx.zarr._store import ManifestStore
@@ -795,9 +797,8 @@ def _read_text_coordinates(src: _Source, paths) -> dict[str, np.ndarray]:
     and their recorded identity is checked, so a file changed outside GeoBrix raises ``ZarrStoreDrift``
     (the array has no ``ArrayMeta``, so its layout is the one parsed as bytes, ``byte_probe``).
     """
-    if (
-        not paths
-    ):  # most reads have no text coordinate: do not import zarr-python for none (1.5 s per fresh task)
+    # most reads have no text coordinate: do not import zarr-python for none (1.5 s per fresh task)
+    if not paths:
         return {}
     import zarr
 

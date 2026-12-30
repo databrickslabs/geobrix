@@ -1219,15 +1219,23 @@ def _array_meta(era5_v2, dtype, fill, attrs):
     return parse_v2("v", za, attrs)
 
 
-@pytest.mark.parametrize("dtype", ["<f4", "<f8", ">f4", "<i2", "<i4", "|u1", "<u2"])
-@pytest.mark.parametrize("fill", [None, "NaN", 0, -999])
+_CF_DTYPE_FILLS = [
+    (dtype, fill)
+    for dtype in ["<f4", "<f8", ">f4", "<i2", "<i4", "|u1", "<u2"]
+    for fill in [None, "NaN", 0, -999]
+    if np.dtype(dtype).kind == "f" or fill != "NaN"  # an integer array has no NaN fill
+]
+
+
+# xarray warns about the attribute sets that are in the comparison on purpose (several fills, a NaN
+# missing_value, _Unsigned on a float): both paths are asked, the warnings are expected
+@pytest.mark.filterwarnings("ignore:variable .v. has:Warning")
+@pytest.mark.parametrize("dtype,fill", _CF_DTYPE_FILLS)
 @pytest.mark.parametrize("flag", [None, True, False])
 def test_cf_decode_equals_xarrays_for_every_attribute_set(era5_v2, dtype, fill, flag):
     from databricks.labs.gbx.zarr._meta import _cf_decode_xarray
 
     kind = np.dtype(dtype).kind
-    if kind != "f" and fill == "NaN":
-        pytest.skip("an integer array has no NaN fill")
     raw = np.array([0, 1, 5, 120, 7, 3]).astype(np.dtype(dtype))
     if kind == "f":
         raw[2] = np.nan
@@ -1266,3 +1274,114 @@ def test_a_coordinate_with_only_units_and_a_nan_fill_decodes_without_xarray(era5
     )
     assert meta.attrs == {"units": "degrees_east"}
     _no_xarray(code)
+
+
+# --- the numpy time path against xarray, at its edges (since 0.6.2) -------------------------
+#
+# The fast path must give what xarray gives, or leave the array to xarray: each case below runs
+# decode_coord as shipped and again with the fast path switched off, and the two must agree
+# (the values, or the refusal).
+
+
+def _both_ways(monkeypatch, values, meta, flag=None):
+    from databricks.labs.gbx.zarr import _meta
+
+    def run():
+        try:
+            return decode_coord(values, meta, use_zarr_fill_value_as_mask=flag)
+        except Exception as e:  # noqa: BLE001 - a refusal is part of the comparison
+            return type(e), str(e)
+
+    got = run()
+    monkeypatch.setattr(_meta, "_decode_integer_times", lambda v, u: None)
+    return got, run()
+
+
+def _same(got, want, case):
+    if isinstance(want, tuple):
+        assert got == want, case
+    else:
+        assert isinstance(got, np.ndarray) and got.dtype == want.dtype, case
+        np.testing.assert_array_equal(got.view("i8"), want.view("i8"), err_msg=case)
+
+
+@pytest.mark.parametrize(
+    "units",
+    [
+        "days since 1679-01-01",  # the first reference year the numpy path takes
+        "days since 1678-12-31",  # just before it: xarray
+        "seconds since 2261-12-31 23:59:59.999999999",  # the last, with nine fraction digits
+        "days since 2262-01-01",
+        "days since 1000-01-01",
+        "hours since 2000-01-01 00:00:0.0",  # not zero-padded
+        "days since 2000-1-1",
+        "hours since 2000-01-01T00:00:00Z",
+        "hours since 2000-01-01 00:00:00+05:00",
+        "hours since 2000-01-01 00:00:00 UTC",
+        "months since 2000-01-01",
+        "years since 2000-01-01",
+        "Hours since 2000-01-01",
+        "hour since 2000-01-01",
+        " hours since 2000-01-01",
+        "hours since 2001-02-29",  # not a date
+    ],
+)
+@pytest.mark.parametrize("dtype", ["<i8", "<u8", "<i4"])
+def test_edge_units_decode_as_xarray_decodes_them(
+    era5_v3_sharded, monkeypatch, units, dtype
+):
+    meta = _time_meta(era5_v3_sharded, units=units)
+    info = np.iinfo(np.dtype(dtype))
+    for raw in ([0, 1, 365], [info.max], [info.max // 2, 3]):
+        values = np.array(raw, dtype=dtype)
+        got, want = _both_ways(monkeypatch, values, meta)
+        _same(got, want, (units, dtype, raw))
+
+
+@pytest.mark.parametrize(
+    "calendar", ["standard", "Standard", "gregorian", "proleptic_gregorian"]
+)
+def test_the_standard_calendars_decode_as_xarray_does(
+    era5_v3_sharded, monkeypatch, calendar
+):
+    meta = _time_meta(era5_v3_sharded, calendar=calendar)
+    got, want = _both_ways(monkeypatch, np.arange(5, dtype="<i8"), meta)
+    _same(got, want, calendar)
+
+
+@pytest.mark.parametrize(
+    "calendar", ["noleap", "360_day", "julian", "all_leap", "none"]
+)
+def test_other_calendars_still_refuse(era5_v3_sharded, calendar):
+    meta = _time_meta(era5_v3_sharded, calendar=calendar)
+    with pytest.raises(ZarrUnsupported, match="calendar"):
+        decode_coord(np.arange(5, dtype="<i8"), meta)
+
+
+@pytest.mark.filterwarnings("ignore:variable .v. has:Warning")
+@pytest.mark.parametrize(
+    "attrs",
+    [
+        {"_FillValue": -1},
+        {"_FillValue": 0},
+        {"missing_value": -1},
+        {"missing_value": [-1, 99]},
+        {"_FillValue": -1, "missing_value": 99},
+        {"_Unsigned": "true"},
+        {"_Unsigned": "true", "_FillValue": -1},
+        {"_Unsigned": "false"},
+        {"scale_factor": 2},
+        {"add_offset": 10},
+    ],
+)
+@pytest.mark.parametrize("dtype", ["<i1", "<u1", "<i8", "<u8"])
+@pytest.mark.parametrize("flag", [None, True, False])
+def test_fills_and_reinterpretation_decode_as_xarray_does(
+    era5_v3_sharded, monkeypatch, attrs, dtype, flag
+):
+    meta = _time_meta(era5_v3_sharded, units="hours since 2021-08-26", **attrs)
+    info = np.iinfo(np.dtype(dtype))
+    raw = [v for v in (0, 1, 5, 99, info.max, info.min) if info.min <= v <= info.max]
+    values = np.array(raw, dtype=dtype)
+    got, want = _both_ways(monkeypatch, values, meta, flag)
+    _same(got, want, (attrs, dtype, flag))

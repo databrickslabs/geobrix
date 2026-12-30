@@ -45,9 +45,8 @@ import numpy as np
 
 from databricks.labs.gbx.zarr.errors import ZarrError, ZarrUnsupported
 
-if (
-    TYPE_CHECKING
-):  # zarr-python is imported where an array is opened, not here (see the module docstring)
+# zarr-python is imported where an array is opened, not here (see the module docstring)
+if TYPE_CHECKING:
     import zarr
 
 __all__ = ["open_manifest_array", "open_plain_array", "read_box", "read_points"]
@@ -495,7 +494,9 @@ def open_plain_array(
 
     ``meta`` (the ``ArrayMeta``) and ``budget`` (decoded bytes a task may hold) let the
     first zarrs open of a process size its thread pool for reads that wait on a Volume
-    (``plain_io_threads``); without them the pool keeps zarrs' own size.
+    (``plain_io_threads``); without them the pool keeps zarrs' own size. The tensorstore
+    engine uses ``meta`` for another purpose: the array's documents the caller has read,
+    so the open does not read them again.
     """
     if engine not in _PLAIN_ENGINES:
         raise ValueError(f"engine must be one of {_PLAIN_ENGINES}, got {engine!r}")
@@ -512,7 +513,7 @@ def open_plain_array(
         use_ts = pipeline == "auto" and _tensorstore_importable()
         engine = "tensorstore" if use_ts else "zarr"
     if engine == "tensorstore":
-        return _open_tensorstore(root, path, array)
+        return _open_tensorstore(root, path, array, meta)
     threads = (
         None
         if meta is None or budget is None
@@ -536,7 +537,15 @@ def _missing(path: str, array: str) -> ZarrError:
     )
 
 
-def _open_tensorstore(root: str, path: str, array: str) -> PlainArray:
+def _open_tensorstore(root: str, path: str, array: str, meta=None) -> PlainArray:
+    """The array at ``root`` through tensorstore.
+
+    With ``meta`` (the ``ArrayMeta`` the caller parsed from this array's own documents) the format is
+    known and tensorstore is handed the documents as they were read (``assume_metadata``), so the
+    open asks the store for no ``zarr.json`` / ``.zarray`` again: on a Volume each is a 40-50 ms
+    request, per coordinate, in every task's plan. Without ``meta`` the store is asked which format
+    it is, and for its documents. A spec tensorstore does not take falls back to that path.
+    """
     try:
         import tensorstore as ts
     except ImportError:
@@ -544,17 +553,45 @@ def _open_tensorstore(root: str, path: str, array: str) -> PlainArray:
             "the tensorstore engine needs the tensorstore package, which is not installed",
             fix=_INSTALL_FIX + ", or use engine='zarr'",
         ) from None
+    context = ts.Context({"file_io_concurrency": {"limit": _TENSORSTORE_FILE_IO}})
+    kvstore = {"driver": "file", "path": root + "/"}
+    known = _known_metadata(meta)
+    if known is not None:
+        driver, document = known
+        spec = {
+            "driver": driver,
+            "kvstore": kvstore,
+            "assume_metadata": True,
+            "metadata": document,
+        }
+        try:
+            return _TensorstorePlainArray(
+                ts.open(spec, context=context, read=True, write=False).result()
+            )
+        except ValueError:
+            pass  # a document tensorstore will not take as given: let it read the store's own
     if os.path.exists(os.path.join(root, "zarr.json")):
         driver = "zarr3"
     elif os.path.exists(os.path.join(root, ".zarray")):
         driver = "zarr"
     else:
         raise _missing(path, array)
-    spec = {"driver": driver, "kvstore": {"driver": "file", "path": root + "/"}}
-    context = ts.Context({"file_io_concurrency": {"limit": _TENSORSTORE_FILE_IO}})
+    spec = {"driver": driver, "kvstore": kvstore}
     return _TensorstorePlainArray(
         ts.open(spec, context=context, read=True, write=False).result()
     )
+
+
+def _known_metadata(meta) -> tuple[str, dict] | None:
+    """``(driver, metadata document)`` of an ``ArrayMeta`` parsed from the array's own documents, or
+    ``None`` when there is none to hand over."""
+    doc = getattr(meta, "doc", None)
+    if not isinstance(doc, dict):
+        return None
+    if meta.zarr_format == 3:
+        return "zarr3", dict(doc)
+    zarray = doc.get(".zarray")
+    return ("zarr", dict(zarray)) if isinstance(zarray, dict) else None
 
 
 def _open_zarr(

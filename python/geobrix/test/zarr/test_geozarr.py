@@ -248,6 +248,32 @@ def test_a_near_match_grid_mapping_is_written_as_itself(where):
     assert "500100" in a["proj:wkt2"]
 
 
+def test_a_grid_of_another_spelling_of_a_code_gets_that_code():
+    # +proj=longlat +datum=WGS84 is EPSG:4326 (as x = lon, y = lat): the code is kept beside the exact WKT2
+    metas, coords, path = _projected_store("+proj=longlat +datum=WGS84 +no_defs")
+    geo, _ = G.geo_for(metas, coords)
+    assert geo[path]["proj:code"] == "EPSG:4326"
+
+
+def test_an_array_that_cannot_be_read_is_skipped_for_its_real_reason(caplog):
+    metas, coords, path = _projected_store(crs_to_wkt2("EPSG:5070"))
+    metas["names/zarr.json"] = _v3((4, 5), ("y", "x"), dtype="string")
+    odd = json.loads(_v3((4, 5), ("y", "x")))
+    odd["chunk_grid"] = {"name": "rectilinear", "configuration": {}}
+    metas["odd/zarr.json"] = json.dumps(odd).encode()
+    with caplog.at_level("INFO", logger=G._LOG.name):
+        geo, skipped = G.geo_for(metas, coords)
+    assert path in geo and set(skipped) == {"names", "odd"}
+    assert "data type 'string' of array 'names' is not supported" in skipped["names"]
+    assert "chunk grid 'rectilinear' of array 'odd' is not supported" in skipped["odd"]
+    assert (
+        "Fix:" not in skipped["odd"]
+    )  # the reason, not the repair nested inside another message
+    assert "not written for odd: chunk grid 'rectilinear'" in caplog.text
+    with pytest.raises(ValueError, match="rectilinear.*Fix: leave geozarr unset"):
+        G.require_all(True, skipped)
+
+
 def test_an_exact_grid_mapping_gets_its_code():
     metas, coords, path = _projected_store(crs_to_wkt2("EPSG:5070"), group="grp")
     geo, _ = G.geo_for(metas, coords)

@@ -76,20 +76,18 @@ def spatial_transform(y, x) -> list[float] | None:
 def _exact_code(crs) -> str | None:
     """The authority code of the resolved ``crs`` when it names this CRS exactly, else None.
 
-    ``crs_to_canonical`` takes the first PROJ match at 70% confidence, so a custom CRS can come back as the code of a
-    near neighbour (a UTM zone with a shifted false easting is "EPSG:32633"). A code beside an exact ``proj:wkt2``
-    that names another CRS is worse than none, so the code is kept only where it round-trips to an equal CRS. A CRS
-    whose text ``crs_text_kind`` refuses (a grid file named by path) has no code either; the write goes on.
+    ``crs_to_exact_canonical`` keeps PROJ's candidate code only where that code's CRS is equivalent to ``crs``, so a
+    custom CRS that is the code of a near neighbour (a UTM zone with a shifted false easting is "EPSG:32633" at 70%)
+    gets none: a code beside an exact ``proj:wkt2`` that names another CRS is worse than none. A CRS whose text
+    ``crs_text_kind`` refuses (a grid file named by path) has no code either; the write goes on.
     """
-    from databricks.labs.gbx.core.crs import crs_equal, crs_text_kind, crs_to_canonical
+    from databricks.labs.gbx.core.crs import crs_text_kind, crs_to_exact_canonical
 
-    code = crs_to_canonical(crs)
+    code = crs_to_exact_canonical(crs)
     try:
-        if crs_text_kind(code) != "auth":
-            return None
+        return code if crs_text_kind(code) == "auth" else None
     except ValueError:
         return None
-    return code if crs_equal(code, crs) else None
 
 
 def array_attributes(y, x, dims, crs) -> dict | None:
@@ -194,8 +192,10 @@ def _spatial_axes(metas) -> tuple[dict[str, tuple], dict[str, str]]:
             continue
         try:
             meta = parse_v3(path, doc)
-        except ZarrUnsupported:
-            skipped[path] = "unsupported data type"
+        except ZarrUnsupported as e:
+            skipped[path] = (
+                e.message
+            )  # the real reason (its data type, its chunk grid, ...), without the nested Fix:
             continue
         parent = path.rpartition("/")[0]
 

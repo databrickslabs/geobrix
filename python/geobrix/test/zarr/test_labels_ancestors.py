@@ -291,3 +291,211 @@ def test_sampling_a_text_dimension_returns_its_labels(spark_delta, tmp_path, sto
     ).collect()
     got = {r["scenario"]: r["v"] for r in rows}
     assert got == {"ssp245": 7.0, "ssp585": 11.0}  # (lat 0, lon 1) of v[scenario]
+
+
+# --- a text array is read only through a codec that cannot run code ------------------------------------
+
+
+@pytest.mark.parametrize("source", ["path", "registered"])
+def test_a_v2_text_coordinate_reads(tmp_path, monkeypatch, source):
+    path = H.v2_text_store(tmp_path / "t.zarr")
+    src = (
+        str(path)
+        if source == "path"
+        else H.registered_source(monkeypatch, path, overlay=tmp_path / "ov")
+    )
+    _, t = H.read_table(src)
+    assert sorted(zip(t.column("station").to_pylist(), t.column("v").to_pylist())) == [
+        ("a", 1.0),
+        ("bb", 2.0),
+        ("ccc", 3.0),
+    ]
+    assert H.read_table(src, sel={"station": "bb"})[1].column("v").to_pylist() == [2.0]
+
+
+@pytest.mark.parametrize("source", ["path", "registered"])
+def test_a_pickled_text_coordinate_is_never_unpickled(
+    tmp_path, monkeypatch, caplog, source
+):
+    import logging
+    import pickle
+
+    marker = tmp_path / "ran"
+    chunk = pickle.dumps(np.array([H.Tripwire(marker), "bb", "ccc"], dtype=object))
+    pickle.loads(chunk)  # the control: unpickling does run it
+    assert marker.exists()
+    marker.unlink()
+    path = H.v2_text_store(tmp_path / "t.zarr", filters=[{"id": "pickle"}], chunk=chunk)
+    src = (
+        str(path)
+        if source == "path"
+        else H.registered_source(monkeypatch, path, overlay=tmp_path / "ov")
+    )
+    with caplog.at_level(logging.WARNING, logger=_read.__name__):
+        rows = H.read_blocks(src)  # the rest reads; the axis has no labels
+    assert rows[0]["coord_start"] == [None]
+    assert any(
+        "station" in r.getMessage() and "pickle" in r.getMessage()
+        for r in caplog.records
+    )
+    with pytest.raises(
+        ZarrUnsupported, match="pickle"
+    ) as e:  # labels asked for: refused, with a fix
+        H.plan(src, sel={"station": "a"})
+    assert "Fix:" in str(e.value)
+    with pytest.raises(
+        ZarrUnsupported, match="pickle"
+    ):  # a table cannot be labelled without them
+        H.plan(src, output="table")
+    assert not marker.exists()
+
+
+def _v2_doc(dtype, filters=None, compressor=None):
+    import json
+
+    zarray = {
+        "shape": [3],
+        "chunks": [3],
+        "dtype": dtype,
+        "fill_value": "",
+        "order": "C",
+        "filters": filters,
+        "compressor": compressor,
+    }
+    return {"t/.zarray": json.dumps(zarray).encode(), "t/.zattrs": b"{}"}
+
+
+def _v3_doc(codecs, data_type="string"):
+    import json
+
+    doc = {"zarr_format": 3, "node_type": "array", "shape": [3], "data_type": data_type, "codecs": codecs,
+           "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [3]}}, "fill_value": ""}  # fmt: skip
+    return {"t/zarr.json": json.dumps(doc).encode()}
+
+
+@pytest.mark.parametrize(
+    "metas, ok",
+    [
+        (_v2_doc("|O", [{"id": "vlen-utf8"}]), True),
+        (_v2_doc("|O", [{"id": "vlen-bytes"}]), True),
+        (_v2_doc("<U4"), True),
+        (_v2_doc("|O", [{"id": "pickle"}]), False),
+        (_v2_doc("|O", [{"id": "msgpack2"}]), False),
+        (_v2_doc("|O", [{"id": "json2"}]), False),
+        (_v2_doc("|O", [{"id": "vlen-array", "dtype": "<i4"}]), False),
+        (_v2_doc("|O", [{"id": "vlen-utf8"}, {"id": "pickle"}]), False),
+        (_v2_doc("|O", None, {"id": "pickle"}), False),
+        (_v2_doc("|O"), False),  # no object codec named: not a codec that is known safe
+        (_v3_doc([{"name": "vlen-utf8"}, {"name": "zstd"}]), True),
+        (
+            _v3_doc(
+                [
+                    {
+                        "name": "sharding_indexed",
+                        "configuration": {
+                            "chunk_shape": [3],
+                            "codecs": [{"name": "vlen-utf8"}],
+                        },
+                    }
+                ]
+            ),
+            True,
+        ),
+        (_v3_doc([{"name": "bytes"}]), False),
+        (_v3_doc([{"name": "pickle"}]), False),
+        (_v3_doc([{"name": "vlen-utf8"}], data_type="float32"), False),
+    ],
+)
+def test_only_a_text_array_with_a_safe_codec_is_read_as_text(metas, ok):
+    from databricks.labs.gbx.zarr import _meta
+
+    assert _meta.is_text_document(metas, "t") is ok
+    refusal = _meta.text_codec_refusal(
+        metas, "t"
+    )  # text by dtype but refused for its codec: the reason names it
+    text_by_dtype = b"float32" not in b"".join(metas.values())
+    assert (refusal is not None) is (text_by_dtype and not ok)
+    if refusal and b"pickle" in b"".join(metas.values()):
+        assert "pickle" in refusal
+
+
+# --- a registered store's text coordinate is read as the manifest recorded it -------------------------
+
+
+def _rewrite_same_length(path, labels):
+    """Overwrite the station chunk with other labels of the same total length, and move its mtime."""
+    import os
+
+    import zarr
+
+    chunk = path / "station" / "c" / "0"
+    before = chunk.stat().st_size
+    zarr.open_array(str(path), path="station", mode="r+")[:] = np.array(
+        labels, dtype=object
+    )
+    assert chunk.stat().st_size == before
+    later = chunk.stat().st_mtime + 5
+    os.utime(chunk, (later, later))
+
+
+def test_a_text_coordinate_changed_outside_geobrix_is_drift(tmp_path, monkeypatch):
+    from databricks.labs.gbx.zarr.errors import ZarrStoreDrift
+
+    path = H.store_with_a_string_coordinate(tmp_path / "st.zarr", compressors=None)
+    src = H.registered_source(monkeypatch, path, overlay=tmp_path / "ov")
+    assert H.read_table(src)[1].column("station").to_pylist() == [
+        "a",
+        "bb",
+        "ccc",
+    ]  # as registered
+    _rewrite_same_length(path, ["x", "yy", "zzz"])
+    with pytest.raises(ZarrStoreDrift, match="changed outside GeoBrix"):
+        H.read_table(src)
+
+
+def test_a_pinned_read_of_a_text_coordinate_honours_the_version(spark_delta, tmp_path):
+    import uuid
+
+    from databricks.labs.gbx.zarr import gbx_zarr_register, gbx_zarr_sync
+    from databricks.labs.gbx.zarr.errors import ZarrStoreDrift
+
+    path = H.store_with_a_string_coordinate(tmp_path / "st.zarr", compressors=None)
+    table = f"gbx_zarr_txtpin_{uuid.uuid4().hex[:8]}"
+    try:
+        v0 = gbx_zarr_register(spark_delta, str(path), table)
+        _rewrite_same_length(path, ["x", "yy", "zzz"])
+        src0 = _read._open_source(spark_delta, table, "table", v0, None)
+        with pytest.raises(ZarrStoreDrift) as e:  # version 0 recorded the old file
+            H.read_table(src0)
+        assert "gbx_zarr_sync" not in e.value.fix and "version_as_of" in e.value.fix
+        with pytest.raises(
+            ZarrStoreDrift
+        ):  # and so does the latest, until the change is recorded
+            H.read_table(_read._open_source(spark_delta, table, "table", None, None))
+        gbx_zarr_sync(spark_delta, table).collect()
+        latest = _read._open_source(spark_delta, table, "table", None, None)
+        assert H.read_table(latest)[1].column("station").to_pylist() == [
+            "x",
+            "yy",
+            "zzz",
+        ]
+        with pytest.raises(
+            ZarrStoreDrift
+        ):  # the pin still means the file version 0 recorded
+            H.read_table(_read._open_source(spark_delta, table, "table", v0, None))
+    finally:
+        spark_delta.sql(f"DROP TABLE IF EXISTS {table}")
+
+
+def test_as_numbers_still_converts_an_object_array_of_numbers():
+    from decimal import Decimal
+
+    from databricks.labs.gbx.zarr import _write
+
+    numbers, missing, exact = _write._as_numbers(np.array([1.5, None, 3], dtype=object))
+    assert numbers[0] == 1.5 and numbers[2] == 3.0 and not exact
+    assert list(missing) == [False, True, False]
+    numbers, _, _ = _write._as_numbers(
+        np.array([Decimal("2.5"), Decimal("4")], dtype=object)
+    )
+    assert list(numbers) == [2.5, 4.0]

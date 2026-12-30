@@ -264,6 +264,26 @@ def parse_v2(name: str, zarray: dict, zattrs: dict) -> ArrayMeta:
     )
 
 
+def byte_probe(metas: dict, path: str) -> ArrayMeta | None:
+    """The array at ``path`` parsed as bytes, whatever its dtype, or ``None`` when its grid, key encoding
+    or shard spec do not parse.
+
+    The grid, the key encoding and the shard spec do not depend on the dtype, so an array GeoBrix cannot
+    decode (text, say) has its layout, and a ``ManifestStore`` can route its chunk rows.
+    """
+    try:
+        if f"{path}/zarr.json" in metas:
+            doc = json.loads(metas[f"{path}/zarr.json"])
+            return parse_v3(path, {**doc, "data_type": "uint8", "fill_value": 0})
+        zarray = json.loads(metas[f"{path}/.zarray"])
+        zattrs = json.loads(metas.get(f"{path}/.zattrs", b"{}"))
+        return parse_v2(
+            path, {**zarray, "dtype": "|u1", "order": "C", "fill_value": 0}, zattrs
+        )
+    except (ZarrUnsupported, KeyError, TypeError, ValueError, IndexError):
+        return None
+
+
 def with_shape(meta: ArrayMeta, shape: tuple[int, ...]) -> ArrayMeta:
     """``meta`` with a new array shape, in both the model and its metadata document."""
     shape = tuple(int(s) for s in shape)
@@ -1014,25 +1034,95 @@ def _decode_duration(
 _V3_TEXT_TYPES = ("string", "str")
 
 
-def is_text_document(metas: dict, path: str) -> bool:
-    """Whether the documents of the array at ``path`` (``metas``, keyed by store key) say its values are text.
+# Object codecs a text array may name: they decode to str/bytes and run nothing else. Every other object
+# codec is refused before zarr-python opens the array: numcodecs' Pickle (and msgpack2, json2,
+# vlen-array) decode with whatever the store's bytes say, so reading an untrusted store could run code.
+_SAFE_TEXT_CODECS = ("vlen-utf8", "vlen-bytes")
+_UNSAFE_OBJECT_CODECS = ("pickle", "msgpack2", "json2", "vlen-array")
 
-    Decided from the documents alone, so it holds for an array GeoBrix cannot decode: a v3
-    ``string`` data type, or a v2 unicode (``<U``) or object (``|O``, which zarr-python 3 reads
-    as text through a ``vlen-utf8`` filter) dtype.
+
+def _v3_codec_names(codecs) -> list[str]:
+    """Every codec name of a v3 chain, looking inside ``sharding_indexed``."""
+    names = []
+    for c in codecs if isinstance(codecs, (list, tuple)) else ():
+        if not isinstance(c, dict):
+            continue
+        names.append(str(c.get("name")))
+        if c.get("name") == "sharding_indexed":
+            names += _v3_codec_names((c.get("configuration") or {}).get("codecs"))
+    return names
+
+
+def _text_codecs(metas: dict, path: str) -> list[str] | None:
+    """The codec ids of the text array at ``path`` (``None`` when its documents do not say it is text).
+
+    v3: every codec name of the chain. v2: the ids of ``filters`` then the ``compressor``; for a
+    ``<U`` array that holds no object codec, for ``|O`` the object codec is among the filters.
     """
     try:
         if f"{path}/zarr.json" in metas:
             doc = json.loads(metas[f"{path}/zarr.json"])
-            return (
-                doc.get("node_type") == "array"
-                and doc.get("data_type") in _V3_TEXT_TYPES
-            )
+            if (
+                doc.get("node_type") != "array"
+                or doc.get("data_type") not in _V3_TEXT_TYPES
+            ):
+                return None
+            return _v3_codec_names(doc.get("codecs"))
         if f"{path}/.zarray" in metas:
-            return np.dtype(json.loads(metas[f"{path}/.zarray"])["dtype"]).kind in "OU"
+            zarray = json.loads(metas[f"{path}/.zarray"])
+            if np.dtype(zarray["dtype"]).kind not in "OU":
+                return None
+            chain = [*(zarray.get("filters") or ()), zarray.get("compressor")]
+            return [str(c.get("id")) for c in chain if isinstance(c, dict)]
     except (KeyError, TypeError, ValueError, AttributeError):
         pass
-    return False
+    return None
+
+
+def text_codec_refusal(metas: dict, path: str) -> str | None:
+    """Why a text array (by its dtype) is not read, or ``None`` when it is not text or its codec is safe.
+
+    Only ``vlen-utf8`` and ``vlen-bytes`` decode text with no code from the store: an array that names
+    ``pickle``, ``msgpack2``, ``json2``, ``vlen-array`` or any other object codec is refused here, before
+    anything opens it.
+    """
+    codecs = _text_codecs(metas, path)
+    if codecs is None:
+        return None
+    bad = [c for c in codecs if c in _UNSAFE_OBJECT_CODECS]
+    if bad:
+        return (
+            f"its codec {bad[0]!r} can run code from the store; GeoBrix reads text only through "
+            f"{' or '.join(_SAFE_TEXT_CODECS)}"
+        )
+    is_v2 = f"{path}/.zarray" in metas
+    if is_v2 and np.dtype(json.loads(metas[f"{path}/.zarray"])["dtype"]).kind == "U":
+        return None  # fixed-width unicode: no object codec
+    if not any(c in _SAFE_TEXT_CODECS for c in codecs):
+        return "it names no vlen-utf8 or vlen-bytes codec, the only ones GeoBrix reads text through"
+    if is_v2:
+        other = [
+            f["id"]
+            for f in (json.loads(metas[f"{path}/.zarray"]).get("filters") or ())
+            if isinstance(f, dict) and f.get("id") not in _SAFE_TEXT_CODECS
+        ]
+        if other:
+            return f"its filter {other[0]!r} is not one GeoBrix runs on text"
+    return None
+
+
+def is_text_document(metas: dict, path: str) -> bool:
+    """Whether the documents of the array at ``path`` (``metas``, keyed by store key) say its values are
+    text that GeoBrix reads.
+
+    Decided from the documents alone, so it holds for an array GeoBrix cannot decode as numbers: a v3
+    ``string`` data type, or a v2 unicode (``<U``) or object (``|O``) dtype, and in both its codec is
+    one that runs no code from the store (``text_codec_refusal``).
+    """
+    return (
+        _text_codecs(metas, path) is not None
+        and text_codec_refusal(metas, path) is None
+    )
 
 
 def is_text_coord(meta: ArrayMeta) -> bool:

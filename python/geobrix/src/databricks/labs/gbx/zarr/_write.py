@@ -971,7 +971,12 @@ def _as_numbers(values):
     """``(numbers, missing, exact)``: times and durations as int64 nanoseconds and integers as int64
     (exact), anything else as float64."""
     a = np.asarray(values)
-    if a.dtype.kind in "OUST":  # text labels have no order or step to place by
+    text = a.dtype.kind in "UST"
+    if (
+        a.dtype.kind == "O"
+    ):  # an object array of numbers (None, Decimal) is still numbers
+        text = any(isinstance(x, (str, bytes)) for x in a.reshape(-1).tolist())
+    if text:  # text labels have no order or step to place by
         first = a.reshape(-1)[0] if a.size else ""
         raise ZarrGridMismatch(
             f"text labels ({first!r} ...) cannot be placed on the store's numeric coordinate",

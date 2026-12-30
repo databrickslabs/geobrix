@@ -428,8 +428,11 @@ def packed_store(path, zarr_format=3):
     return path
 
 
-def store_with_a_string_coordinate(path):
-    """A float variable ``v`` over ``station``, whose coordinate is strings (undecodable)."""
+def store_with_a_string_coordinate(path, **create):
+    """A float variable ``v`` over ``station``, whose coordinate is strings (undecodable).
+
+    ``create`` goes to the coordinate's ``create_array`` (``compressors=None`` for a fixed byte size).
+    """
     import zarr
 
     g = zarr.open_group(str(path), mode="w", zarr_format=3)
@@ -438,7 +441,12 @@ def store_with_a_string_coordinate(path):
     )
     v[:] = np.array([1, 2, 3], dtype="f4")
     s = g.create_array(
-        "station", shape=(3,), chunks=(2,), dtype=str, dimension_names=("station",)
+        "station",
+        shape=(3,),
+        chunks=(2,),
+        dtype=str,
+        dimension_names=("station",),
+        **create,
     )
     s[:] = np.array(["a", "bb", "ccc"], dtype=object)
     return path
@@ -513,3 +521,40 @@ def nested_store(path, root_copy=False):
         "TMP", shape=(3, 4), chunks=(3, 4), dtype="f2", dimension_names=("projection_y_coordinate", "projection_x_coordinate"))  # fmt: skip
     data[:] = np.arange(12, dtype="f2").reshape(3, 4)
     return path
+
+
+def v2_text_store(path, filters=None, chunk=None):
+    """A Zarr v2 store: ``v`` over ``station``, whose coordinate is a ``|O`` text array.
+
+    By default zarr-python writes it with the ``vlen-utf8`` object codec. ``filters`` replaces
+    the codec list in its ``.zarray`` and ``chunk`` (bytes) the chunk file, for a store that
+    names another object codec (``pickle``) around bytes of the test's own making."""
+    import json
+    from pathlib import Path
+
+    import zarr
+
+    g = zarr.open_group(str(path), mode="w", zarr_format=2)
+    attrs = {"_ARRAY_DIMENSIONS": ["station"]}
+    s = g.create_array("station", shape=(3,), chunks=(3,), dtype=str, attributes=attrs)
+    s[:] = np.array(["a", "bb", "ccc"], dtype=object)
+    v = g.create_array("v", shape=(3,), chunks=(3,), dtype="f4", attributes=attrs)
+    v[:] = np.array([1, 2, 3], dtype="f4")
+    if filters is not None:
+        doc = Path(path) / "station" / ".zarray"
+        zarray = json.loads(doc.read_text())
+        zarray["filters"], zarray["compressor"] = filters, None
+        doc.write_text(json.dumps(zarray))
+    if chunk is not None:
+        (Path(path) / "station" / "0").write_bytes(chunk)
+    return path
+
+
+class Tripwire:
+    """Pickles to a call that creates ``marker``: unpickling it is visible, and nothing else runs."""
+
+    def __init__(self, marker):
+        self.marker = str(marker)
+
+    def __reduce__(self):
+        return (open, (self.marker, "w"))

@@ -64,6 +64,7 @@ from databricks.labs.gbx.zarr._manifest import (
 from databricks.labs.gbx.zarr._meta import (
     NODE_DOCS,
     ArrayMeta,
+    byte_probe,
     isolate_unreadable_groups,
     parse_v2,
     parse_v3,
@@ -1484,19 +1485,8 @@ def _layout_of_unsupported(path: str, metas: dict[str, bytes]) -> _Layout | None
     """The layout of an array GeoBrix cannot decode, if its grid, key encoding and shard
     spec parse. They do not depend on the dtype, so the array is parsed again as bytes.
     """
-    try:
-        if f"{path}/zarr.json" in metas:
-            doc = json.loads(metas[f"{path}/zarr.json"])
-            probe = parse_v3(path, {**doc, "data_type": "uint8", "fill_value": 0})
-        else:
-            zarray = json.loads(metas[f"{path}/.zarray"])
-            zattrs = json.loads(metas.get(f"{path}/.zattrs", b"{}"))
-            probe = parse_v2(
-                path, {**zarray, "dtype": "|u1", "order": "C", "fill_value": 0}, zattrs
-            )
-    except (ZarrUnsupported, KeyError, TypeError, ValueError, IndexError):
-        return None
-    return _layout_of(probe)
+    probe = byte_probe(metas, path)
+    return None if probe is None else _layout_of(probe)
 
 
 def _metadata_rows(metas: dict[str, bytes], array_names, write_id: str) -> pa.Table:

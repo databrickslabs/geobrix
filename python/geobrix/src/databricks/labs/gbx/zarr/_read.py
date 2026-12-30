@@ -53,6 +53,7 @@ from databricks.labs.gbx.zarr._access import (
 from databricks.labs.gbx.zarr._meta import (
     ArrayMeta,
     _check_mask_flag,
+    byte_probe,
     cf_decode,
     cf_unpack,
     decode_coord,
@@ -63,6 +64,7 @@ from databricks.labs.gbx.zarr._meta import (
     isolate_unreadable_groups,
     parse_v2,
     parse_v3,
+    text_codec_refusal,
     text_labels,
 )
 from databricks.labs.gbx.zarr._plan import (
@@ -80,6 +82,7 @@ from databricks.labs.gbx.zarr.errors import (
     ZarrAccessUnavailable,
     ZarrError,
     ZarrGridMismatch,
+    ZarrStoreDrift,
     ZarrUnsupported,
     ZarrVersionUnavailable,
 )
@@ -354,6 +357,9 @@ class _Source:
     spark: object = None
     table: str | None = None
     snap: object = None
+    pinned: bool = (
+        False  # a version_as_of/timestamp_as_of read: a sync cannot change what it reads
+    )
 
     def rows(self, meta: ArrayMeta, keys: list[str] | None) -> dict[str, list[dict]]:
         """The shard and chunk rows of ``meta``'s array, grouped by ``unit_key``; only the
@@ -440,6 +446,7 @@ def _open_table(spark, table, version_as_of, timestamp_as_of) -> _Source:
         spark,
         table,
         snap,
+        version_as_of is not None or timestamp_as_of is not None,
     )
 
 
@@ -491,6 +498,11 @@ def _coordinate_of(dim, array, src: _Source) -> str | None:
     return None
 
 
+def _why(src: _Source, path: str) -> str:
+    """Why the array at ``path`` is not read: its codec when it is a text array refused for it."""
+    return text_codec_refusal(src.metas, path) or src.unsupported[path]
+
+
 def _auxiliary(arrays: dict[str, ArrayMeta]) -> set[str]:
     """Arrays other arrays name as coordinates or bounds (CF ``coordinates``/``bounds``)."""
     out = set()
@@ -529,7 +541,7 @@ def _choose_variables(variables, src: _Source) -> list[str]:
                 "%s",
                 src.table or src.root,
                 len(left_out),
-                ", ".join(f"{a} ({unsupported[a]})" for a in left_out),
+                ", ".join(f"{a} ({_why(src, a)})" for a in left_out),
             )
         if not chosen:
             raise ValueError(
@@ -656,17 +668,44 @@ def _read_text_coordinates(src: _Source, paths) -> dict[str, np.ndarray]:
     """The labels of each text coordinate array of ``paths`` (arrays GeoBrix cannot decode as numbers), read
     whole with zarr-python on the driver: an object array of ``str`` per path.
 
-    A registered store's own files are read in place (``base_root``): GeoBrix never rewrites an
-    array it cannot decode, so they are the store's labels. A manifest read cannot serve these arrays
-    (it has no ``ArrayMeta`` for them).
+    ``paths`` are text arrays whose codec runs no code from the store (``is_text_document``).
+    A plain store is read as it is. A table is read through a ``ManifestStore`` over the array's
+    manifest rows, which is the same read a numeric coordinate gets: the pinned version decides the files
+    and their recorded identity is checked, so a file changed outside GeoBrix raises ``ZarrStoreDrift``
+    (the array has no ``ArrayMeta``, so its layout is the one parsed as bytes, ``byte_probe``).
     """
     import zarr
 
     out = {}
-    root = src.base_root or src.root
     for path in sorted(paths):
+        store = None
         try:
-            values = zarr.open_array(store=root, path=path, mode="r")[:]
+            if src.kind == "table":
+                from databricks.labs.gbx.zarr._store import ManifestStore
+
+                probe = byte_probe(src.metas, path)
+                if probe is None:
+                    raise ZarrUnsupported(
+                        f"the layout of text coordinate {path!r} cannot be read",
+                        fix="rewrite the array with a regular chunk grid",
+                    )
+                rows = [r for group in src.rows(probe, None).values() for r in group]
+                store = ManifestStore(src.metas, rows, src.reader(), {path: probe})
+                values = zarr.open_array(store=store, path=path, mode="r")[:]
+            else:
+                values = zarr.open_array(store=src.root, path=path, mode="r")[:]
+        except ZarrStoreDrift as e:
+            raise ZarrStoreDrift(
+                e.message,
+                fix=(
+                    "read the latest version (leave out version_as_of and timestamp_as_of), or "
+                    "restore the file as it was when that version was recorded"
+                    if src.pinned
+                    else e.fix
+                ),
+            ) from None
+        except ZarrError:
+            raise
         except (
             Exception
         ) as e:  # noqa: BLE001 - zarr raises many types for a store it cannot read
@@ -674,6 +713,9 @@ def _read_text_coordinates(src: _Source, paths) -> dict[str, np.ndarray]:
                 f"text coordinate {path!r} cannot be read: {type(e).__name__}: {e}",
                 fix="read it by position with isel, or rewrite it as an integer index with a gbx:labels attribute",
             ) from None
+        finally:
+            if store is not None:
+                store.close()
         out[path] = text_labels(values)
     return out
 
@@ -936,7 +978,11 @@ def _resolve_axes(src: _Source, variables, sel, isel, decode, flag):
                     f"coordinate {cpath!r} has {coords[cpath].shape[0]} labels but "
                     f"{v!r} has {size} cells along {dim!r}",
                     fix="correct the store's metadata"
-                    + (", or run gbx_zarr_sync" if src.kind == "table" else ""),
+                    + (
+                        ", or run gbx_zarr_sync"
+                        if src.kind == "table" and not src.pinned
+                        else ""
+                    ),
                 )
 
     axes: dict[str, list[AxisSel]] = {}
@@ -948,7 +994,7 @@ def _resolve_axes(src: _Source, variables, sel, isel, decode, flag):
             if d in mine_sel and cpath in src.unsupported and cpath not in coords:
                 raise ZarrUnsupported(
                     f"array {cpath!r} cannot be decoded, so sel has no labels for "
-                    f"{d!r}: {src.unsupported[cpath]}",
+                    f"{d!r}: {_why(src, cpath)}",
                     fix=f"select {d!r} by position with isel",
                 )
         axes[v] = resolve(
@@ -992,7 +1038,7 @@ def _plan(
             if cpath in src.unsupported and cpath not in stored:
                 raise ZarrUnsupported(
                     f"array {cpath!r} cannot be decoded, so the table has no labels for "
-                    f"{dim!r}: {src.unsupported[cpath]}",
+                    f"{dim!r}: {_why(src, cpath)}",
                     fix="read it as blocks, or select the variables by position",
                 )
         typed = _typed_coordinates(stored, arrays, decode, flag)

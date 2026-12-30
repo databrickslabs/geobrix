@@ -132,7 +132,9 @@ Climate reanalysis, forecast, and model-output files commonly have a
 variable and takes the first (index 0) slice of every non-spatial leading
 dimension. It logs a warning for any dimension with more than one slice.
 
-The examples below read a small real forecast from the sample data bundle, `global/ecmwf-forecast/forecast_cut.nc`. It holds nine time steps, three hours apart, over 0 to 10 degrees east and 45 to 55 degrees north. The data is ECMWF forecast data under CC-BY-4.0. In a GeoBrix checkout, `gbx:data:generate-minimal-bundle --forecast-only` writes the file. `t2m` has the dimensions `(time, latitude, longitude)`:
+The examples below read a small real forecast from the sample data bundle, `global/ecmwf-forecast/forecast_cut.nc`. It holds nine time steps, three hours apart, over 0 to 10 degrees east and 45 to 55 degrees north. With your own file, pass its path in place of `path`. `t2m` has the dimensions `(time, latitude, longitude)`.
+
+Source: ECMWF open data, licensed under CC BY 4.0. The file carries this licence in its `license` attribute.
 
 <CodeFromTest code={netcdfExamples} language="python" functionName="MULTI_DIM_SETUP"
   source="docs/tests/python/readers/netcdf_gbx_read_examples.py"

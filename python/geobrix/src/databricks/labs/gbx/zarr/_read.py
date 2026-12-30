@@ -926,7 +926,9 @@ def _bound_us(value, role: str) -> int:
     )
 
 
-def _valid_pairs(init_us, lead_us, value) -> tuple[list[int], list[int], int, int]:
+def _valid_pairs(
+    init_us, lead_us, value, allowed=None
+) -> tuple[list[int], list[int], int, int]:
     """``(init positions, lead positions, lo, hi)`` of the (init, lead) pairs whose valid time (``init + lead``)
     matches ``value``; ``lo`` and ``hi`` are the inclusive microseconds of the match.
 
@@ -934,7 +936,9 @@ def _valid_pairs(init_us, lead_us, value) -> tuple[list[int], list[int], int, in
     inclusive bounds as ``sel`` reads them (an hour string covers its hour; an open end is open). The positions
     are those of every init and every lead that holds a matching pair; the pairs themselves are not a box, so a
     read filters its rows to ``[lo, hi]``. ``init_us`` and ``lead_us`` are microsecond arrays, ``NaT`` the
-    smallest integer.
+    smallest integer. ``allowed`` is ``(init mask, lead mask)``, the positions a selection of init and lead keeps:
+    the match (and the nearest time of a scalar) is found over every pair, then cut to those, so a valid time
+    the selection does not hold is an empty answer, never a nearer time.
     """
     init_us = np.asarray(init_us, dtype=np.int64)
     lead_us = np.asarray(lead_us, dtype=np.int64)
@@ -966,6 +970,8 @@ def _valid_pairs(init_us, lead_us, value) -> tuple[list[int], list[int], int, in
             f"no (init, lead) pair has a valid time in {value!r}. "
             f"Fix: pick a valid time inside {span}."
         )
+    if allowed is not None:
+        hit = hit & allowed[0][:, None] & allowed[1][None, :]
     return (
         np.flatnonzero(hit.any(axis=1)).tolist(),
         np.flatnonzero(hit.any(axis=0)).tolist(),
@@ -988,6 +994,22 @@ def _init_lead(src: _Source, name: str) -> tuple[str, str, dict]:
             "Fix: drop valid_time, or pass roles= in gbx_zarr_pyramid; for a read, give the coordinates "
             "those standard names."
         )
+    for dim, role, ok in (
+        (inits[0], "init", lambda m: is_time_coord(m) or np.dtype(m.dtype).kind == "M"),
+        (
+            leads[0],
+            "lead",
+            lambda m: is_duration_coord(m) or np.dtype(m.dtype).kind == "m",
+        ),
+    ):
+        if not ok(src.arrays[paths[dim]]):
+            raise ValueError(
+                f"valid_time needs {dim!r} (the {role} dimension) to decode to "
+                f"{'times' if role == 'init' else 'durations'}, but its coordinate has no CF "
+                f"{'time units such as hours since 2024-01-01' if role == 'init' else 'duration units such as hours'}"
+                " (units), so init + lead would add plain numbers. "
+                f"Fix: give the {dim!r} coordinate its units, or drop valid_time."
+            )
     return inits[0], leads[0], paths
 
 
@@ -1021,6 +1043,57 @@ def _check_bbox(bbox) -> tuple[float, float, float, float]:
     return w, s, e, n
 
 
+def _moved_bbox(
+    box, bbox_crs, grid, x, geographic
+) -> tuple[float, float, float, float]:
+    """``box`` (west, south, east, north in ``bbox_crs``) as the envelope in the grid's CRS ``grid``.
+
+    The edges are densified first (``densify_pts``), so a projected grid gets the true envelope. A box across
+    the seam (west > east, a longitude/latitude ``bbox_crs`` only) is cut at the seam, each side moved and the
+    two joined: on a longitude/latitude grid the result keeps west > east for ``_select`` to wrap; on a
+    projected grid the sides must meet (a grid that spans the seam, such as a Pacific-centred Mercator), or
+    the projection cuts the seam through the grid and it is refused.
+    """
+    from databricks.labs.gbx.core.crs import get_transformer, to_pyproj_crs
+
+    w, s, e, n = box
+    if w > e and not to_pyproj_crs(bbox_crs).is_geographic:
+        raise ValueError(
+            "bbox has west greater than east, which only a longitude can cross the antimeridian with, "
+            f"and bbox_crs={bbox_crs!r} is projected. Fix: pass west < east."
+        )
+    parts = [(w, s, e, n)] if w <= e else [(w, s, 180.0, n), (-180.0, s, e, n)]
+    moved = []
+    try:
+        tr = get_transformer(bbox_crs, grid)
+        for part in parts:
+            moved.append(tr.transform_bounds(*part, densify_pts=_BBOX_DENSIFY))
+    except Exception as err:  # noqa: BLE001 - pyproj raises its own error type
+        raise ValueError(
+            f"bbox cannot be moved from {bbox_crs!r} to the grid's CRS ({type(err).__name__}: {err}). "
+            "Fix: pass a bbox inside the area the grid's CRS covers."
+        ) from None
+    if not all(math.isfinite(v) for part in moved for v in part):
+        raise ValueError(
+            "bbox lies outside the area the grid's CRS covers, so it has no extent there. "
+            "Fix: pass a bbox inside the area the grid's CRS covers."
+        )
+    south, north = min(m[1] for m in moved), max(m[3] for m in moved)
+    if len(moved) == 1:
+        return moved[0][0], south, moved[0][2], north
+    (aw, _, ae, _), (bw, _, be, _) = moved
+    if geographic:
+        return aw, south, be, north
+    gap = max(aw, bw) - min(ae, be)  # the sides meet where the grid spans the seam
+    if gap > max(x.step, 1e-6 * (max(ae, be) - min(aw, bw))):
+        raise ValueError(
+            "bbox crosses the antimeridian, and the projection of the grid cuts the seam through the grid, "
+            "so the two sides of the box are not neighbours there. "
+            "Fix: read the two sides with two bboxes (west..180 and -180..east)."
+        )
+    return min(aw, bw), south, max(ae, be), north
+
+
 def _bbox_sel(src: _Source, name: str, bbox, bbox_crs, grid_crs) -> dict:
     """The label slices (``sel``) on the two spatial dimensions of array ``name`` that cut ``bbox`` (west,
     south, east, north in ``bbox_crs``) from its grid (since 0.6.2).
@@ -1031,7 +1104,7 @@ def _bbox_sel(src: _Source, name: str, bbox, bbox_crs, grid_crs) -> dict:
     descends). On a grid whose longitude wraps the box may have west > east (across the antimeridian) and any
     longitude spelling (-180..180 or 0..360) selects the same cells; ``_select`` does the wrapping.
     """
-    from databricks.labs.gbx.core.crs import crs_equal, get_transformer, resolve_crs
+    from databricks.labs.gbx.core.crs import crs_equal, resolve_crs
     from databricks.labs.gbx.zarr._tiles import _grid_crs, _is_geographic, _spatial_dims
 
     w, s, e, n = _check_bbox(bbox)
@@ -1064,11 +1137,11 @@ def _bbox_sel(src: _Source, name: str, bbox, bbox_crs, grid_crs) -> dict:
                 "so a bbox has no cells to cut",
                 fix="select the area by position with isel",
             )
+    geographic = _is_geographic(ydim, attrs.get(ydim)) and _is_geographic(
+        xdim, attrs.get(xdim)
+    )
     grid = _grid_crs(
-        meta,
-        _grid_mapping_attrs(src, meta),
-        _is_geographic(ydim, attrs.get(ydim)) and _is_geographic(xdim, attrs.get(xdim)),
-        override=grid_crs,
+        meta, _grid_mapping_attrs(src, meta), geographic, override=grid_crs
     )
     axes = {}
     for dim, path in ((ydim, paths[ypos]), (xdim, paths[xpos])):
@@ -1078,33 +1151,23 @@ def _bbox_sel(src: _Source, name: str, bbox, bbox_crs, grid_crs) -> dict:
                 f"the {dim!r} coordinate of array {name!r} is not a monotonic number, so a bbox cannot cut it",
                 fix="select the area with sel or isel",
             )
-    if not crs_equal(bbox_crs, grid, ignore_axis_order=True):
-        if w > e:
-            raise ValueError(
-                "bbox crosses the antimeridian (west > east) and is not in the grid's CRS, "
-                "so its edges cannot be moved. "
-                "Fix: pass the bbox in the grid's CRS (bbox_crs=...), or read the two sides with two bboxes."
-            )
-        try:
-            w, s, e, n = get_transformer(bbox_crs, grid).transform_bounds(
-                w, s, e, n, densify_pts=_BBOX_DENSIFY
-            )
-        except Exception as err:  # noqa: BLE001 - pyproj raises its own error type
-            raise ValueError(
-                f"bbox cannot be moved from {bbox_crs!r} to the grid's CRS ({type(err).__name__}: {err}). "
-                "Fix: pass a bbox inside the area the grid's CRS covers."
-            ) from None
-        if not all(math.isfinite(v) for v in (w, s, e, n)):
-            raise ValueError(
-                "bbox lies outside the area the grid's CRS covers, so it has no extent there. "
-                "Fix: pass a bbox inside the area the grid's CRS covers."
-            )
     x = axes[xdim]
+    if not crs_equal(bbox_crs, grid, ignore_axis_order=True):
+        w, s, e, n = _moved_bbox((w, s, e, n), bbox_crs, grid, x, geographic)
     if w > e and x.period is None:
-        raise ValueError(
-            "bbox has west east of east (a box across the antimeridian), and the longitude of this grid "
-            "does not wrap. Fix: pass west < east, or read the two sides with two bboxes."
-        )
+        if not geographic:
+            raise ValueError(
+                "bbox has west greater than east, which only a longitude can cross the antimeridian with, "
+                "and this grid is projected. Fix: pass west < east."
+            )
+        e += 360.0  # a regional grid across the seam: the box runs on east of 180
+    if geographic and x.period is None:
+        # a regional longitude axis, stored -180..180 or 0..360: the box in the other spelling is a turn away
+        lo, hi = float(x.num.min()), float(x.num.max())
+        for turn in (0.0, 360.0, -360.0):
+            if w + turn <= hi and e + turn >= lo:
+                w, e = w + turn, e + turn
+                break
     return {
         ydim: slice(s, n) if axes[ydim].direction > 0 else slice(n, s),
         xdim: slice(w, e) if (x.direction > 0 or x.period is not None) else slice(e, w),
@@ -1180,13 +1243,7 @@ def _cube_selection(
     init, lead, paths = _init_lead(src, names[0])
     lo = hi = None
     if picks:
-        for dim in (init, lead):
-            if dim in sel or dim in isel:
-                raise ValueError(
-                    f"sel on valid_time and a selection of {dim} both pick {dim}. "
-                    "Fix: select the valid time only, or select init and lead and drop valid_time."
-                )
-        times = {}
+        times, allowed = {}, []
         for dim, kind in ((init, "M"), (lead, "m")):
             values = _decoded(src, paths[dim], flag)
             if values.dtype.kind != kind:
@@ -1196,10 +1253,30 @@ def _cube_selection(
                     "Fix: give it CF time units (init) or forecast_period units (lead)."
                 )
             times[dim] = values
+            # a selection of this dimension too: the valid time is looked for inside it
+            mine = {k: v for k, v in sel.items() if k == dim}
+            mine_isel = {k: v for k, v in isel.items() if k == dim}
+            keep = np.ones(values.shape[0], dtype=bool)
+            if mine or mine_isel:
+                (axis,) = resolve(
+                    (dim,),
+                    values.shape,
+                    {dim: values},
+                    mine,
+                    mine_isel,
+                    coord_attrs={dim: src.arrays[paths[dim]].attrs},
+                )
+                keep[:] = False
+                for a, b in axis.ranges:
+                    keep[a:b] = True
+                sel.pop(dim, None)
+                isel.pop(dim, None)
+            allowed.append(keep)
         ii, ll, lo, hi = _valid_pairs(
             times[init].astype("datetime64[us]").astype(np.int64),
             times[lead].astype("timedelta64[us]").astype(np.int64),
             sel.pop(VALID_TIME),
+            allowed=allowed,
         )
         isel[init], isel[lead] = ii, ll
     return sel, isel, ValidTime(init, lead, lo, hi, valid_time)
@@ -2026,9 +2103,10 @@ def gbx_zarr_read(
     ``"EPSG:4326"``): it cuts the two spatial dimensions of the first variable, whatever the grid's
     CRS (the edges are densified before they are moved, so a projected grid gets the true
     envelope) and whichever way its axes run. West greater than east is a box across the
-    antimeridian, which a longitude axis that wraps takes (a 0..360 axis reads the same cells as
-    a -180..180 one); a bbox that crosses it in another CRS than the grid's raises
-    ``ValueError``. A spatial dimension in both ``bbox`` and ``sel`` or ``isel`` raises
+    antimeridian: it is cut at the seam and moved to the grid's CRS, which a longitude axis that
+    wraps, a regional longitude axis (the box is read in whichever of -180..180 and 0..360 the axis
+    uses) and a projected grid that spans the seam all take. A projection that cuts the seam
+    through the grid (Web Mercator) refuses it with a Fix. A spatial dimension in both ``bbox`` and ``sel`` or ``isel`` raises
     ``ValueError``. ``valid_time`` (since 0.6.2) adds a ``valid_time`` column (``TIMESTAMP``: init
     + lead) to ``output="table"``, beside the init and lead columns; and ``sel={"valid_time": ...}``
     (a time, or an inclusive slice of times, as ``sel`` takes them) keeps the rows whose valid time

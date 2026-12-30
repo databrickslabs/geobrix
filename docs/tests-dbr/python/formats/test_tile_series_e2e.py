@@ -201,6 +201,21 @@ def test_5_folder_layout_retain_renames_step_directories(series, trec):
     assert ok, (doc["time"]["tokens"], left, dots)
 
 
+def _fresh_registration(spark, name):
+    """A session in which `name` is not registered and no probe is cached: a new session where the platform makes one,
+    else (Serverless cannot copy its Connect session) the same session with the name's registration state dropped."""
+    from databricks.labs.gbx import _api
+    from databricks.labs.gbx.manager import capabilities
+
+    try:
+        return spark.newSession()
+    except Exception:  # noqa: BLE001 - Serverless: the channel of the session cannot be copied
+        _api._done(spark).discard(name)
+        _api.chosen(spark).pop(name, None)
+        capabilities.forget(spark)
+        return spark
+
+
 def test_6_first_use_picks_the_level_in_a_fresh_registration(series, trec):
     """The first call of a Python API function registers one name (`register(only=[name])`), not the whole library:
     the path that skipped the SQL-function probe before d6bee3074. A SQL function runner (a classic cluster) takes the SQL
@@ -214,7 +229,7 @@ def test_6_first_use_picks_the_level_in_a_fresh_registration(series, trec):
     expected = "L3" if serverless else "L0"
     full = series.registered.get(name)
     assert full is not None and full.level == expected, (expected, full)  # the full registration of the fixture
-    fresh = series.spark.newSession()
+    fresh = _fresh_registration(series.spark, name)
     choices = manager.register(fresh, only=[name])
     choice = choices[name]
     first = {"level": choice.level, "variant": choice.variant, "reasons": list(choice.reasons)}

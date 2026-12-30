@@ -221,6 +221,22 @@ def test_stage_cap_is_shared_with_the_sibling_processes_on_the_disk(
     assert lt._stage_cap_bytes(str(mine), 100) == 1000 // 3
 
 
+def test_stage_cap_for_is_the_share_a_new_cache_would_get(monkeypatch, tmp_path):
+    """Before a process has staged anything (it has no folder yet) the cap it would get counts it among the live caches."""
+    from databricks.labs.gbx.pyrx.core import local_temp as lt
+
+    monkeypatch.delenv("GBX_STAGE_CACHE_MB", raising=False)
+    monkeypatch.setenv("GBX_LOCAL_TEMP_DIR", str(tmp_path))
+    monkeypatch.setattr(
+        lt.shutil, "disk_usage", lambda d: shutil._ntuple_diskusage(1000, 0, 900)
+    )
+    assert lt.stage_cap_for("gbx_x_") == 900 // 2
+    (tmp_path / f"gbx_x_{os.getppid()}_aaa").mkdir()  # one live cache already
+    assert lt.stage_cap_for("gbx_x_") == 900 // 3
+    monkeypatch.setenv("GBX_STAGE_CACHE_MB", "2")
+    assert lt.stage_cap_for("gbx_x_") == 2 * 1024 * 1024
+
+
 def test_stage_cache_sizes_the_local_copy_not_the_source(monkeypatch, tmp_path):
     """Only copy_fn touches the source (readers wrap it in their transient-retry):
     the cache measures the staged local copy, never the remote source path."""

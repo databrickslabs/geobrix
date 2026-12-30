@@ -442,6 +442,9 @@ def list_steps(
     # a stat is a file system round trip (about 15 ms on a FUSE Volume): many at once, so a write of thousands of steps
     # does not wait on them one by one
     stats = pmap(stat_of, todo) if len(todo) > 32 else [stat_of(i) for i in todo]
+    to_open = (
+        []
+    )  # (token, entry, sig) of the steps no record vouches for: each is opened
     for (tok, e), st in zip(todo, stats):
         if st is None:
             continue
@@ -450,7 +453,17 @@ def list_steps(
         if cached is not None and cached.get("sig") in (None, sig):
             out[tok] = {**cached, "sig": sig}
             continue
-        info = pmtiles_step(e.path) if s.layout == "pmtiles" else folder_step(e.path)
+        to_open.append((tok, e, sig))
+
+    def open_of(item):
+        e = item[1]
+        return pmtiles_step(e.path) if s.layout == "pmtiles" else folder_step(e.path)
+
+    # an open reads a header (about 45 ms on a FUSE Volume): the cold rebuild of a root with thousands of steps pools them
+    infos = (
+        pmap(open_of, to_open) if len(to_open) > 32 else [open_of(i) for i in to_open]
+    )
+    for (tok, e, sig), info in zip(to_open, infos):
         if info is not None and info.get("token") in (None, tok):
             out[tok] = {
                 **info,

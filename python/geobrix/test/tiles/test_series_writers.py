@@ -980,3 +980,23 @@ def test_the_local_assembly_folder_is_removed_after_a_commit(tmp_path):
     w = _pm_writer(root, period="PT1H")
     w.commit([w.write(iter(steps([0, 1])))])
     assert set(glob.glob(os.path.join(local_temp_root(), "gbx_series_*"))) == before
+
+
+def test_a_cold_listing_opens_many_steps_on_the_pool(spark, tmp_path):
+    root = tmp_path / "s"
+    pm(frame(spark, steps(range(40))), root)
+    marker = json.load(open(root / S.MARKER))
+    settings = S.Settings(
+        **{k: marker[k] for k in S.Settings.__dataclass_fields__ if k in marker}
+    )
+    opened = []
+    real = S.pmtiles_step
+    S.pmtiles_step = lambda p: (opened.append(p), real(p))[1]
+    try:
+        got = S.list_steps(
+            str(root), settings, {}, None
+        )  # no record: every archive is opened
+    finally:
+        S.pmtiles_step = real
+    assert len(got) == 40 and len(opened) == 40
+    assert all(v["token"] == k for k, v in got.items())

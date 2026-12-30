@@ -12,7 +12,7 @@ from databricks.labs.gbx.tiles._pmtiles import (
     _slice_filter,
     _write_series,
 )
-from databricks.labs.gbx.tiles._write import _check_table_name, table_properties
+from databricks.labs.gbx.tiles._write import _check_table_name, _q, table_properties
 
 _FOLDER_PARTITIONS = 64  # 1,002 tiles: 2 partitions 116 s, 16 partitions 26 s, 64 partitions 25 s (Serverless)
 _OPTIONS = (
@@ -44,6 +44,10 @@ def to_folder(
     if sel is not None and sel.series:
         frame, opts, mode = _series_frame(
             spark, table, info, sel, conds, options, layout="folder"
+        )
+        # as the plain write below: one file per tile in one loop per partition, so fan out by step and tile
+        frame = frame.repartition(
+            _FOLDER_PARTITIONS, F.col(_q(info["time_col"])), "z", "x", "y"
         )
         return _write_series(spark, "xyz_gbx", frame, opts, mode, path)
     for cond in conds:

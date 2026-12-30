@@ -207,7 +207,7 @@ def test_a_kernel_that_calls_the_python_level_needs_one_and_is_not_a_uc_body():
 
 
 def test_the_l0_keys_are_the_documented_ones():
-    assert manifest.LEVEL_KEYS["L0"] == {"sql", "sql_helpers", "modes"}
+    assert manifest.LEVEL_KEYS["L0"] == {"sql", "sql_helpers", "modes", "session_zone"}
 
 
 # ----------------------------------------------------------------------------------------------- the kernel text

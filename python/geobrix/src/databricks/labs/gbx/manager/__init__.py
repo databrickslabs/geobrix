@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, Iterable, List, Optional, Tuple
 
 from databricks.labs.gbx import _api, manifest
-from databricks.labs.gbx.manager import capabilities, levels, messages
+from databricks.labs.gbx.manager import capabilities, levels, messages, zone
 from databricks.labs.gbx.manager.levels import Choice
 
 
@@ -341,14 +341,24 @@ def _register_names(
             lines.append((n, f"geobrix: {n} not registered ({why})"))
             continue
         chosen.append((n, fn, choice))
-    installed = _each(
-        spark,
-        [(fn, choice, n in overrides) for n, fn, choice in chosen],
-        lambda item: _install_one(
+
+    def install_item(item):
+        return _install_one(
             spark, kernel_caps if item[0].sql_name in kernel_names else caps, *item
-        ),
-        prepare=lambda item: _warm_imports(item[0]),
+        )
+
+    items = [(fn, choice, n in overrides) for n, fn, choice in chosen]
+    # A row created under a fixed time zone (`session_zone`) changes the session's zone for the moment of its CREATE, so it is
+    # created after the others and alone: no other function is created while the zone is set.
+    free = [i for i in items if zone.zone_of(i[0]) is None]
+    fixed = [i for i in items if zone.zone_of(i[0]) is not None]
+    done_free = iter(
+        _each(spark, free, install_item, prepare=lambda item: _warm_imports(item[0]))
     )
+    done_fixed = iter([install_item(i) for i in fixed])
+    installed = [
+        next(done_fixed if zone.zone_of(i[0]) is not None else done_free) for i in items
+    ]
     for (n, _fn, _choice), (done, said) in zip(chosen, installed):
         out[n] = done
         lines.extend(said)
@@ -721,9 +731,12 @@ def _install(spark, fn, choice: Choice, caps, forced: bool, lines) -> Choice:
 
                     with _light_deps(fn):
                         jvm._install_light_side(spark, fn)
-                spark.sql(
-                    sqlwrap.sql_kernel(fn, native="wkb" not in levels.l0_modes(fn))
-                )
+                with zone.creating(
+                    spark, fn
+                ):  # a row with a `session_zone` is created under it
+                    spark.sql(
+                        sqlwrap.sql_kernel(fn, native="wkb" not in levels.l0_modes(fn))
+                    )
             except (
                 Exception
             ) as exc:  # noqa: BLE001 - the engine's refusal is the reason a lower level serves

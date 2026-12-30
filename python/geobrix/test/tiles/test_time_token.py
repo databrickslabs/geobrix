@@ -147,44 +147,111 @@ def test_the_fall_back_hour_and_the_spring_forward_hour_in_a_new_york_session(
 
 
 @pytest.mark.parametrize("level", ["L0", "L3"])
-def test_a_timestamp_passed_directly_is_the_session_wall_clock(
-    spark, session_zone, level
+@pytest.mark.parametrize("zone", ["UTC", "America/New_York", "Asia/Kolkata"])
+def test_a_timestamp_passed_directly_is_its_utc_wall_clock(
+    spark, session_zone, level, zone
 ):
-    """As Spark casts a TIMESTAMP to TIMESTAMP_NTZ: the session zone's wall clock (UTC in a UTC session). A session
-    function takes the zone in force when GeoBrix registered it, so each zone is set before the level is registered.
+    """A bare TIMESTAMP is its UTC wall clock whatever the zone the function was registered in or is called in. The two
+    instants of New York's repeated hour stay apart, and registering leaves the session's own zone as it was.
     """
+    session_zone(zone)
+    _level(spark, level)
+    assert (
+        spark.conf.get("spark.sql.session.timeZone") == zone
+    )  # restored after the CREATE
     ts = "TIMESTAMP'2026-06-01 12:00:00Z'"
-    session_zone("UTC")
-    _level(spark, level)
     assert spark.sql(f"SELECT {NAME}({ts}, 'PT1H') AS t").first()["t"] == "20260601T12Z"
-    session_zone("America/New_York")
-    _level(spark, level)
-    assert spark.sql(f"SELECT {NAME}({ts}, 'PT1H') AS t").first()["t"] == "20260601T08Z"
-    # and the two instants of the repeated hour then collapse, which is why the documented call is not this one
     pair = "SELECT {n}(t, 'PT1H') AS t FROM VALUES (timestamp_millis(1793511000000)), (timestamp_millis(1793514600000)) AS v(t)"
     assert [r["t"] for r in spark.sql(pair.format(n=NAME)).collect()] == [
-        "20261101T01Z",
-        "20261101T01Z",
+        "20261101T05Z",
+        "20261101T06Z",
     ]
 
 
 @pytest.mark.parametrize("level", ["L0", "L3"])
-def test_a_timestamp_passed_directly_keeps_the_zone_of_registration(
+def test_registering_in_new_york_and_calling_in_utc_reads_utc(
     spark, session_zone, level
 ):
-    """Spark stores the creating session's SQL config on a SQL function: register in New York, switch to UTC, still New York."""
+    """Register in New York, call in UTC (and back): the registration zone does not enter. A call-site cast to a
+    TIMESTAMP_NTZ is the way to a local wall clock, and it follows the zone of the call.
+    """
     session_zone("America/New_York")
     _level(spark, level)
-    session_zone("UTC")
+    assert spark.conf.get("spark.sql.session.timeZone") == "America/New_York"
     ts = "TIMESTAMP'2026-06-01 12:00:00Z'"
-    assert spark.sql(f"SELECT {NAME}({ts}, 'PT1H') AS t").first()["t"] == "20260601T08Z"
-    # the call-site cast follows the zone of the call
-    assert (
-        spark.sql(f"SELECT {NAME}(CAST({ts} AS TIMESTAMP_NTZ), 'PT1H') AS t").first()[
-            "t"
-        ]
-        == "20260601T12Z"
-    )
+    session_zone("UTC")
+    assert spark.sql(f"SELECT {NAME}({ts}, 'PT1H') AS t").first()["t"] == "20260601T12Z"
+    local = f"SELECT {NAME}(CAST({ts} AS TIMESTAMP_NTZ), 'PT1H', 'local') AS t"
+    assert spark.sql(local).first()["t"] == "20260601T12"
+    session_zone("America/New_York")
+    assert spark.sql(f"SELECT {NAME}({ts}, 'PT1H') AS t").first()["t"] == "20260601T12Z"
+    assert spark.sql(local).first()["t"] == "20260601T08"
+
+
+#: (kind, the column's SQL, the period, the zone argument, the tokens): what every level must give for each input type.
+PARITY_CASES = [
+    ("timestamp", "TIMESTAMP'2026-11-01 05:30:00Z'", "PT1H", "UTC", "20261101T05Z"),
+    ("timestamp", "TIMESTAMP'2026-11-01 06:30:00Z'", "PT1H", "UTC", "20261101T06Z"),
+    ("timestamp", "TIMESTAMP'2026-03-08 06:59:59Z'", "PT1H", "UTC", "20260308T06Z"),
+    ("timestamp_ntz", "TIMESTAMP_NTZ'2026-11-01 01:30:00'", "PT1H", "local", "20261101T01"),
+    ("timestamp_ntz", "TIMESTAMP_NTZ'2026-11-01 01:30:00'", "PT1H", "UTC", "20261101T01Z"),
+    ("date", "DATE'2026-11-01'", "P1D", "local", "20261101"),
+    ("null", "CAST(NULL AS TIMESTAMP)", "PT1H", "UTC", None),
+]  # fmt: skip
+
+
+def _has_arrow_udf():
+    import pyspark.sql.functions as F
+
+    return hasattr(F, "arrow_udf")
+
+
+def _parity_tokens(spark, how, request):
+    """The tokens of PARITY_CASES as ``how`` gives them: the SQL name at L0 or at L3 (behind its wrapper), the Python
+    API, the Python API with no SQL functions, or the Arrow form registered with none.
+    """
+    from databricks.labs.gbx.tiles import functions as tx
+
+    got = []
+    if how in ("L0", "L3"):
+        _level(spark, how)
+    elif how == "api":
+        manager.register(spark, only=[NAME])
+    elif how in ("api-direct", "arrow"):
+        request.getfixturevalue("no_sql_functions")
+        if how == "arrow":
+            from databricks.labs.gbx.tiles import _udfs
+
+            spark.udf.register("gbx_t_parity", _udfs.time_token_udf.for_session(spark))
+    for _kind, col, period, zone, _want in PARITY_CASES:
+        df = spark.sql(f"SELECT {col} AS c")
+        if how in ("L0", "L3"):
+            q = f"SELECT {NAME}(c, '{period}', '{zone}') AS tok FROM (SELECT {col} AS c)"  # noqa: S608
+            got.append(spark.sql(q).first()["tok"])
+        elif how == "arrow":
+            q = f"SELECT gbx_t_parity(c, '{period}', '{zone}') AS tok FROM (SELECT {col} AS c)"  # noqa: S608
+            got.append(spark.sql(q).first()["tok"])
+        else:
+            got.append(
+                df.select(tx.tiles_time_token("c", period, zone).alias("tok")).first()[
+                    "tok"
+                ]
+            )
+    return got
+
+
+@pytest.mark.parametrize("zone", ["UTC", "America/New_York", "Asia/Kolkata"])
+@pytest.mark.parametrize("how", ["L0", "L3", "api", "api-direct", "arrow"])
+def test_every_level_gives_the_same_tokens_for_each_input_type(
+    spark, session_zone, request, how, zone
+):
+    """The parity table: a TIMESTAMP is its UTC wall clock, a TIMESTAMP_NTZ and a DATE are taken as they stand, a NULL is
+    NULL, in every session zone, at every level the Python API and the session name can run.
+    """
+    if how == "arrow" and not _has_arrow_udf():
+        pytest.skip("PySpark 4.0 has no Arrow UDF")
+    session_zone(zone)
+    assert _parity_tokens(spark, how, request) == [c[4] for c in PARITY_CASES]
 
 
 def test_the_uc_body_gives_the_oracle_rows(spark, tmp_path):
@@ -306,7 +373,6 @@ def test_the_python_level_without_sql_functions_is_the_arrow_form_or_none():
         for word in (
             "tiles.functions.tiles_time_token",
             "gbx.uc.install",
-            "timestampadd",
             "Serverless",
         ):
             assert word in why, why
@@ -426,7 +492,6 @@ def test_session_name_without_sql_functions_is_exact_or_says_why(
         for word in (
             "tiles.functions.tiles_time_token",
             "gbx.uc.install",
-            "timestampadd",
             "Serverless",
         ):
             assert word in line, line
@@ -503,3 +568,91 @@ def test_arrow_form_end_to_end(no_sql_functions, session_zone):
         "20261101T01",
         "20261101",
     )
+
+
+class _ZoneSpark:
+    """A session stand-in that records the statements it is sent and holds a time zone like ``SET TIME ZONE`` does."""
+
+    def __init__(self, zone, fail_on=None):
+        self.zone, self.sent, self.fail_on = zone, [], fail_on
+        self.conf = self
+
+    def get(self, key, default=None):
+        assert key == "spark.sql.session.timeZone"
+        return self.zone
+
+    def sql(self, text):
+        self.sent.append((text, self.zone))
+        if self.fail_on and text.startswith(self.fail_on):
+            raise RuntimeError("refused")
+        if text.startswith("SET TIME ZONE "):
+            self.zone = text.split("'")[1]
+
+
+def test_the_session_create_sets_utc_and_puts_the_session_zone_back():
+    from databricks.labs.gbx import manifest
+    from databricks.labs.gbx.manager import zone
+
+    fn = manifest.load().functions[NAME]
+    assert zone.zone_of(fn) == "UTC"
+    spark = _ZoneSpark("America/New_York")
+    with zone.creating(spark, fn):
+        spark.sql("CREATE ...")
+    assert [t for t, _ in spark.sent] == [
+        "SET TIME ZONE 'UTC'", "CREATE ...", "SET TIME ZONE 'America/New_York'",
+    ]  # fmt: skip
+    assert spark.sent[1][1] == "UTC" and spark.zone == "America/New_York"
+    # a failed CREATE still puts the zone back
+    spark = _ZoneSpark("Asia/Kolkata", fail_on="CREATE")
+    with pytest.raises(RuntimeError):
+        with zone.creating(spark, fn):
+            spark.sql("CREATE ...")
+    assert spark.zone == "Asia/Kolkata"
+    # a session already in UTC is not touched, and a row without a zone never is
+    spark = _ZoneSpark("UTC")
+    with zone.creating(spark, fn):
+        pass
+    other = manifest.load().functions["gbx_tile_id"]
+    assert zone.zone_of(other) is None
+    with zone.creating(_ZoneSpark("Asia/Kolkata"), other):
+        pass
+    assert spark.sent == []
+
+
+def test_the_uc_function_is_created_between_set_time_zone_and_its_restore():
+    """gbx.uc.install emits the pair around this function's CREATE, and `_run` restores the session's own zone. Live
+    verification on a warehouse is a Task 14 item."""
+    from databricks.labs.gbx import manifest, uc
+    from databricks.labs.gbx.uc import ddl
+
+    man = manifest.load()
+    stmts = ddl.function_ddl(
+        man.functions[NAME],
+        "c",
+        "s",
+        "file:///w.whl",
+        man.uc_dependencies,
+        "0.6",
+        helpers=False,
+    )
+    assert [stmts[0], stmts[2]] == ["SET TIME ZONE 'UTC'", "SET TIME ZONE LOCAL"], stmts
+    assert stmts[1].startswith(
+        "CREATE OR REPLACE FUNCTION `c`.`s`.gbx_tiles_time_token("
+    )
+    # a function with no zone has no pair
+    (plain,) = ddl.function_ddl(man.functions["gbx_tile_id"], "c", "s", "file:///w.whl", man.uc_dependencies, "0.6", helpers=False)  # fmt: skip
+    assert plain.startswith("CREATE OR REPLACE FUNCTION")
+    # the run: the zone is UTC for the CREATE and the session's own zone is back after it, with the owner's statements
+    spark = _ZoneSpark("America/New_York")
+    uc._run(spark, stmts, "", None, [NAME] * len(stmts))
+    assert [t for t, _ in spark.sent] == [
+        stmts[0],
+        stmts[1],
+        "SET TIME ZONE 'America/New_York'",
+    ]
+    assert spark.sent[1][1] == "UTC" and spark.zone == "America/New_York"
+    # a refused CREATE still restores it
+    spark = _ZoneSpark("Asia/Kolkata", fail_on="CREATE")
+    with pytest.raises(RuntimeError):
+        uc._run(spark, stmts, "", None, [NAME] * len(stmts))
+    assert spark.zone == "Asia/Kolkata"

@@ -50,7 +50,7 @@ def version_key(version: str) -> Tuple[int, ...]:
 # `engine` marks a light (L3) level that runs the row's `gdal` block on the GDAL spec engine where that engine can
 # serve, and its own implementation (the other keys) elsewhere. The engine has no JVM level (L1).
 LEVEL_KEYS = {
-    "L0": frozenset({"sql", "sql_helpers", "modes"}),
+    "L0": frozenset({"sql", "sql_helpers", "modes", "session_zone"}),
     "L1": frozenset(
         {
             "companion",
@@ -121,6 +121,10 @@ LEVEL_KEYS = {
 # `modes` (L0) lists the geometry modes (`GEOMETRY_MODES`: "wkb", "native") the kernel serves; absent, it serves both. A kernel
 # that calls the built-in `st_*` functions takes a native GEOMETRY, so it says `["native"]`: the manager skips it in
 # `wkb` mode, and it is created with GEOMETRY parameters (and a GEOMETRY result where the row returns a geometry).
+# `session_zone` (L0) is a time zone the function is CREATED under: Spark keeps the creating session's SQL config on a SQL function, so
+# a TIMESTAMP cast to a TIMESTAMP_NTZ inside the body reads the wall clock in that zone. The session registers the function with
+# `SET TIME ZONE` set to it and the session's own zone restored in a `finally`; `gbx.uc.install` emits the same pair around the
+# CREATE (the L4 body "L0" shares the key). A row without it keeps the zone of the creating session.
 # `{l3}` (L0 body) is the session's private Python function of the same row (`gbx__l3_<x>`, registered with the kernel): the
 # kernel's route for the arguments it cannot serve (`CASE WHEN <served> THEN <built-in> ELSE {l3}(IF(<served>, NULL, g), ...)`;
 # the NULL keeps the Python function from working a row the built-in served: Spark runs a Python UDF of a CASE on every row).

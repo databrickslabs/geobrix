@@ -464,13 +464,9 @@ def tiles_time_token(
     """Return the path token of a time step, as the tile series writers name its archive or folder.
 
     Args:
-        value: The step's time. A DATE or TIMESTAMP_NTZ is taken as it stands. In
-            Python, a TIMESTAMP is read as the UTC wall clock of its instant, in any session
-            time zone. In SQL, pass a TIMESTAMP as `timestampadd(MICROSECOND,
-            unix_micros(t), TIMESTAMP_NTZ'1970-01-01 00:00:00')`, which is exact in any
-            zone. A bare TIMESTAMP in SQL is cast in the time zone set when the function was
-            created. On Serverless a bare TIMESTAMP in SQL is read in UTC. For the zone at
-            the call, write `CAST(t AS TIMESTAMP_NTZ)` at the call site.
+        value: The step's time. A TIMESTAMP is read as its UTC wall clock, in any
+            session time zone. A TIMESTAMP_NTZ or DATE is taken as it stands. For a local
+            wall clock, pass `CAST(t AS TIMESTAMP_NTZ)`.
         period: The series period (ISO 8601, `PT1H`, `P1D`, `P1M`) or its unit word
             (`hour`, the root's `time.unit`).
         zone: `UTC` (the token ends in `Z` at hour and finer) or `local` (TIMESTAMP_NTZ

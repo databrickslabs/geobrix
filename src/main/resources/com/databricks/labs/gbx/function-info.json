@@ -2984,7 +2984,7 @@
       "since": "0.6.1"
     },
     "gbx_tiles_time_token": {
-      "examples": "Examples:\n      > SELECT gbx_tiles_time_token(TIMESTAMP_NTZ'2026-06-01 12:05:00', 'PT1H') AS token UNION ALL SELECT gbx_tiles_time_token( timestampadd(MICROSECOND, unix_micros(t), TIMESTAMP_NTZ'1970-01-01 00:00:00'), 'PT1H') FROM VALUES (TIMESTAMP'2026-06-01 12:05:00Z') AS v(t);",
+      "examples": "Examples:\n      > SELECT gbx_tiles_time_token(TIMESTAMP_NTZ'2026-06-01 12:05:00', 'PT1H') AS token UNION ALL SELECT gbx_tiles_time_token(t, 'PT1H') FROM VALUES (TIMESTAMP'2026-06-01 12:05:00Z') AS v(t);",
       "usage_args": "value, period, [zone]",
       "description": "Return the path token of a time step, as the tile series writers name its archive or folder.",
       "surfaces": [

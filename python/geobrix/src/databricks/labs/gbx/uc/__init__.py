@@ -245,27 +245,41 @@ def _run(
     statements too and prints one warning; any other error raises. Return the functions skipped.
     """
     skipped: List[str] = []
-    for i, s in enumerate(stmts):
-        owner = owners[i] if owners else None
-        if owner in skipped:
-            continue
-        try:
-            spark.sql(s)
-        except (
-            Exception
-        ) as exc:  # noqa: BLE001 - re-raised, with a Fix when pip failed in the sandbox
-            if owner in _FILE_READERS and _FILE_ACCESS_REFUSED in str(exc):
-                skipped.append(owner)
-                print(
-                    f"geobrix: {owner} skipped: this Databricks SQL version refuses a catalog object that reads a FILE "
-                    f"({_FILE_ACCESS_REFUSED}). Fix: run the statements of gbx.uc.install(..., only=['{owner}'], dry_run=True) on a SQL "
-                    f"warehouse pinned to Databricks SQL 2026.48 to get {owner}; see Known limitations in the 0.6.1 release notes."
-                )
+    zone_before: Optional[str] = (
+        None  # the session's zone while a fixed-zone CREATE is in flight
+    )
+    try:
+        for i, s in enumerate(stmts):
+            owner = owners[i] if owners else None
+            if s == sqlbody.ZONE_RESTORE and zone_before is not None:
+                # the end of the pair around a function created under a fixed time zone: put back the session's own zone
+                s, zone_before = sqlbody.set_zone_statement(zone_before), None
+            elif owner in skipped:
                 continue
-            better = _install_failed(exc, deps, wheels_dir)
-            if better is None:
-                raise
-            raise better from exc
+            elif s.startswith(sqlbody.SET_ZONE_PREFIX):
+                zone_before = spark.conf.get("spark.sql.session.timeZone")
+            try:
+                spark.sql(s)
+            except (
+                Exception
+            ) as exc:  # noqa: BLE001 - re-raised, with a Fix when pip failed in the sandbox
+                if owner in _FILE_READERS and _FILE_ACCESS_REFUSED in str(exc):
+                    skipped.append(owner)
+                    print(
+                        f"geobrix: {owner} skipped: this Databricks SQL version refuses a catalog object that reads a FILE "
+                        f"({_FILE_ACCESS_REFUSED}). Fix: run the statements of gbx.uc.install(..., only=['{owner}'], dry_run=True) on a SQL "
+                        f"warehouse pinned to Databricks SQL 2026.48 to get {owner}; see Known limitations in the 0.6.1 release notes."
+                    )
+                    continue
+                better = _install_failed(exc, deps, wheels_dir)
+                if better is None:
+                    raise
+                raise better from exc
+    finally:
+        if (
+            zone_before is not None
+        ):  # a statement failed between the pair: the session keeps its own zone
+            spark.sql(sqlbody.set_zone_statement(zone_before))
     return skipped
 
 

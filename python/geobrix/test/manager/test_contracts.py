@@ -1023,6 +1023,10 @@ def test_uc_ddl_contract(fn):
         MAN.uc_dependencies,
         "0.6.1",
     )
+    # a function created under a fixed time zone (L0 `session_zone`) has SET TIME ZONE and its restore around its CREATE
+    pair = [s for s in stmts if s.startswith("SET TIME ZONE")]
+    assert len(pair) == (2 if sqlbody.creation_zone(fn) else 0), stmts
+    stmts = [s for s in stmts if not s.startswith("SET TIME ZONE")]
     impl = stmts[0]
     assert all("`cat`.`sch`." in s for s in stmts)  # 3-level names only
     if fn in UC_SQL_FNS:
@@ -1400,6 +1404,7 @@ class _UcSpark:
 
     def __init__(self, routines=None, stored_schema="sch"):
         self.stmts, self.routines, self.stored_schema = [], routines, stored_schema
+        self.conf = type("Conf", (), {"get": lambda _s, _k, _d=None: "UTC"})()
 
     def sql(self, query):
         self.stmts.append(query)
@@ -1412,6 +1417,11 @@ class _UcSpark:
                     for n, c in (self.routines or {}).items()
                 ]
         return type("R", (), {"collect": lambda _s, r=rows: r})()
+
+
+def _as_run(stmts):
+    """The statements as `_UcSpark` receives them: a dry run's zone restore is the zone the session held, UTC for the stub."""
+    return ["SET TIME ZONE 'UTC'" if s == sqlbody.ZONE_RESTORE else s for s in stmts]
 
 
 ENV6_WHEEL = "geobrix-0.6.1+env6-py3-none-any.whl"
@@ -1495,7 +1505,7 @@ def test_uc_install_deploys_one_env6_wheel_and_verifies(
         assert not spark.stmts  # nothing is created from the wrong wheel
         return
     stmts = uc.install("cat", "sch", VOLUME_DIR, spark=spark)
-    assert spark.stmts[: len(stmts)] == stmts  # every statement ran, in order
+    assert spark.stmts[: len(stmts)] == _as_run(stmts)  # every statement ran, in order
     assert f"geobrix @ file://{VOLUME_DIR}/{wheel}" in stmts[0]
     assert (
         "information_schema.routines" in spark.stmts[-1]
@@ -1524,7 +1534,7 @@ def test_uc_install_creates_the_scala_functions_when_the_folder_holds_the_jar(
     assert sum("LANGUAGE PYTHON" in s for s in stmts) == len(python) - len(
         UC_SCALA_FNS
     ) + len(PRIV_TVF) + len(PRIV_SQL)
-    assert spark.stmts[: len(stmts)] == stmts
+    assert spark.stmts[: len(stmts)] == _as_run(stmts)
 
 
 def test_uc_install_takes_the_exact_jar_beside_other_geobrix_jars(volume, monkeypatch):
@@ -1604,7 +1614,9 @@ def test_uc_install_dry_run_emits_the_ddl_without_a_session_or_a_wheel(monkeypat
             else 2 if any(p.default for p in f.params) else 1
         )
         for f in UC_FNS
-    ) + len(PRIV_TVF) + len(PRIV_SQL) + len(SQL_HELPERS)
+    ) + len(PRIV_TVF) + len(PRIV_SQL) + len(SQL_HELPERS) + 2 * sum(
+        1 for f in UC_FNS if sqlbody.creation_zone(f)
+    )  # each function created under a fixed time zone has its SET TIME ZONE and restore
     assert all(ENV6_WHEEL in s for s in everything if "LANGUAGE PYTHON" in s)
     only = uc.install(
         "cat", "sch", VOLUME_DIR, only=["gbx_bng_eastnorthasbng"], dry_run=True

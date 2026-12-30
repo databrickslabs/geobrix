@@ -27,9 +27,8 @@ def tiles_time_token_sql_example():
 -- A TIMESTAMP_NTZ value, cut to the hour (UTC token): the archive or folder name of that step
 SELECT gbx_tiles_time_token(TIMESTAMP_NTZ'2026-06-01 12:05:00', 'PT1H') AS token
 UNION ALL
--- A TIMESTAMP column: pass its UTC wall clock, which holds in any session time zone
-SELECT gbx_tiles_time_token(
-  timestampadd(MICROSECOND, unix_micros(t), TIMESTAMP_NTZ'1970-01-01 00:00:00'), 'PT1H')
+-- A TIMESTAMP column is read as its UTC wall clock, in any session time zone
+SELECT gbx_tiles_time_token(t, 'PT1H')
 FROM VALUES (TIMESTAMP'2026-06-01 12:05:00Z') AS v(t);
 """
 

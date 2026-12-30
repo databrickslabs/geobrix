@@ -303,12 +303,17 @@ def _sql_function_ddl(
     Its helper functions come first when ``helpers``."""
     body, hs = src
     stmts = [helper_ddl(h, fn, catalog, schema, version) for h in hs] if helpers else []
+    zone = sqlbody.creation_zone(fn)
+    if zone is not None:
+        stmts.append(sqlbody.set_zone_statement(zone))
     stmts.append(
         f"CREATE OR REPLACE FUNCTION {q}.{sql_name}({_params_sig(fn)})\n"
         f"RETURNS {sql_type(fn.returns_uc)}\n"
         f"LANGUAGE SQL\nDETERMINISTIC\nCOMMENT {comment_text(fn, version)}\n"
         f"RETURN {sqlbody.render(body, q + '.')}"
     )
+    if zone is not None:
+        stmts.append(sqlbody.ZONE_RESTORE)
     return stmts
 
 

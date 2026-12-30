@@ -374,7 +374,7 @@ def test_the_sql_keys_have_rules_a_load_enforces():
     fails(stub_with_handler, "Fix text alone")
     fails(tvf_with_body, "no sql body of its own")
     assert {"sql", "sql_helpers", "stub"} <= manifest.LEVEL_KEYS["L4"]
-    assert manifest.LEVEL_KEYS["L0"] == {"sql", "sql_helpers", "modes"}
+    assert manifest.LEVEL_KEYS["L0"] == {"sql", "sql_helpers", "modes", "session_zone"}
 
 
 def _stub_manifest(monkeypatch):
@@ -542,6 +542,8 @@ def test_the_default_install_is_unchanged_for_every_function_without_a_sql_kerne
     )
     got = {}
     for s in uc.install("c", "s", "/Volumes/c/s/v", dry_run=True, procedures=True):
+        if s.startswith("SET TIME ZONE"):
+            continue  # the pair around a function created under a fixed zone (`session_zone`)
         name = re.match(
             r"CREATE OR REPLACE (?:FUNCTION|PROCEDURE) `c`\.`s`\.(\w+)", s
         ).group(1)

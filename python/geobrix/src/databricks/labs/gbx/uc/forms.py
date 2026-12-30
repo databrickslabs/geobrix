@@ -1719,6 +1719,7 @@ HANDLERS = {
     "gbx_st_coverageinvalidedges_array": st_coverageinvalidedges_array,
     "gbx_st_asmvt_array": st_asmvt_array,
     "gbx__st_asmvt_pyramid_cells": st_asmvt_pyramid_cells,
+    "gbx__st_asgeojson_pyramid_cells": st_asgeojson_pyramid_cells,
     "gbx_rst_h3_rasterize": rst_h3_rasterize,
     "gbx_rst_tileparent": rst_tileparent,
     "gbx_rst_quadbin_rasterize": rst_quadbin_rasterize,

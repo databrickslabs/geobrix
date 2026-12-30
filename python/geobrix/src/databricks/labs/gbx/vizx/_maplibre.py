@@ -864,7 +864,7 @@ def _decode_pmtiles_for_static(layer) -> "Layer":
         )
 
 
-def _decode_series_for_static(layer, warn_msgs: list) -> "Layer":
+def _decode_series_for_static(layer, warn_msgs: list, max_embed_mb) -> "Layer":
     """The static fallback of a time series: its newest step, decoded like a ``pmtiles`` layer."""
     from databricks.labs.gbx.vizx._layers import pmtiles_layer
 
@@ -873,8 +873,7 @@ def _decode_series_for_static(layer, warn_msgs: list) -> "Layer":
         f"prepare_layers: the time series does not fit the embed budget; the static "
         f"fallback shows its newest step ({tok}) only."
     )
-    warn_msgs.append(msg)
-    _warnings.warn(msg, stacklevel=2)
+    _warn_static_fallback(max_embed_mb, msg, warn_msgs)
     step = pmtiles_layer(
         _series_step_bytes(layer.data, path),
         column=layer.column,
@@ -1175,7 +1174,7 @@ def _warn_static_fallback(max_embed_mb, text, warn_msgs) -> None:
     _warnings.warn(text, stacklevel=3)
 
 
-def _static_layer_list(layers, warn_msgs: list) -> list:
+def _static_layer_list(layers, warn_msgs: list, max_embed_mb) -> list:
     """The layers of the static fallback: each pmtiles layer decoded to a raster or vector layer
     (a time series to its newest step), the rest as they are."""
     static_layers = []
@@ -1192,7 +1191,9 @@ def _static_layer_list(layers, warn_msgs: list) -> list:
                 warn_msgs.append(msg)
                 _warnings.warn(msg, stacklevel=2)
         elif kind == "pmtiles_series":
-            static_layers.append(_decode_series_for_static(layer, warn_msgs))
+            static_layers.append(
+                _decode_series_for_static(layer, warn_msgs, max_embed_mb)
+            )
         else:
             static_layers.append(layer)
     return static_layers
@@ -1432,7 +1433,7 @@ def prepare_layers(
     )
 
     # Build static-path layer list: decode pmtiles -> raster/vector for plot_static.
-    static_layers = _static_layer_list(layers, warn_msgs)
+    static_layers = _static_layer_list(layers, warn_msgs, max_embed_mb)
 
     # Build audit for the static-fallback path. total_bytes (computed above) is the
     # SAME rendered measure as the mode decision, so the audit verdict matches mode.

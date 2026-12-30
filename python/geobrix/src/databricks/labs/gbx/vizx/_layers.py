@@ -276,6 +276,11 @@ def pmtiles_series_layer(
                 f"pmtiles_series_layer: vmin must be below vmax; got vmin={vmin!r}, "
                 f"vmax={vmax!r}. Fix: pass a vmin that is lower than vmax."
             )
+    if steps is not None and len(steps) == 0:
+        raise ValueError(
+            "pmtiles_series_layer: steps= is empty, so there is nothing to show. "
+            "Fix: pass at least one token or value, or leave steps unset for the latest max_steps."
+        )
     if steps is None and not (isinstance(max_steps, int) and max_steps >= 1):
         raise ValueError(
             f"pmtiles_series_layer: max_steps must be a whole number of at least 1; got {max_steps!r}. "

@@ -2,6 +2,7 @@
 
 import builtins
 import datetime as dt
+import io
 import json
 import os
 
@@ -86,6 +87,8 @@ def test_chosen_steps_and_unknown_refused(root):
     assert [t for t, _ in by_value.data["steps"]] == ["20260601T12Z"]
     with pytest.raises(ValueError, match="20990101T00Z.*Fix:"):
         pmtiles_series_layer(str(root), steps=["20990101T00Z"])
+    with pytest.raises(ValueError, match="steps= is empty.*Fix:"):
+        pmtiles_series_layer(str(root), steps=[])
 
 
 def test_chosen_steps_keep_time_order(root):
@@ -139,7 +142,7 @@ def test_budget_thins_steps_and_says_so(root, capsys):
     )
     assert 0 < out["series_shown"] < 30 and out["series_total"] == 30
     assert (
-        f"showing {out['series_shown']} of 30 steps (embed budget)"
+        f"showing {out['series_shown']} of 30 steps, embed budget"
         in capsys.readouterr().out
     )
 
@@ -151,7 +154,7 @@ def test_roomy_budget_shows_every_step(root, capsys):
     assert (
         out["series_shown"] == out["series_total"] == 30 and out["verdict"] == "embed"
     )
-    assert "steps (embed budget)" not in capsys.readouterr().out
+    assert "embed budget" not in capsys.readouterr().out
 
 
 def test_audit_layers_reports_series_shown(root):
@@ -226,3 +229,97 @@ def test_a_geojson_folder_is_refused_with_a_fix(tmp_path):
     (step / "0" / "0" / "0.geojson").write_text("{}")
     with pytest.raises(ValueError, match="geojson.*Fix:"):
         _pack_folder(str(step))
+
+
+def test_a_zero_budget_asks_for_static_without_a_warning(root, monkeypatch):
+    """max_embed_mb=0 is the caller choosing static: the series fallback stays quiet, like other layers."""
+    import warnings
+
+    from databricks.labs.gbx.vizx import _maplibre as ml
+    from databricks.labs.gbx.vizx._layers import vector_layer
+
+    monkeypatch.setattr(
+        ml, "_decode_pmtiles_for_static", lambda layer: vector_layer(None)
+    )
+    res = ml.prepare_layers(
+        [pmtiles_series_layer(str(root), max_steps=3)], max_embed_mb=0
+    )
+    assert res["mode"] == "static" and res["warnings"] == []
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        ml.prepare_layers(
+            [pmtiles_series_layer(str(root), max_steps=3)], max_embed_mb=0
+        )
+
+
+def test_a_vector_series_shares_one_colour_range_and_one_legend(tmp_path):
+    """A column-coloured MVT series: one range over every shown step, the legend drawn once."""
+    import mapbox_vector_tile as mvt
+    import numpy as np
+    import shapely
+    from pmtiles.tile import Compression, TileType, zxy_to_tileid
+    from pmtiles.writer import Writer
+
+    from databricks.labs.gbx.vizx._maplibre import layer_to_sources_layers
+
+    steps = {
+        "20260601T00Z": [1.0, 2.0, 3.0],
+        "20260601T01Z": [10.0, 20.0, 30.0],
+        "20260601T02Z": [100.0, 200.0, 300.0],
+    }
+    for tok, values in steps.items():
+        feats = [
+            {
+                "geometry": shapely.box(100 + 200 * i, 1000, 250 + 200 * i, 1150),
+                "properties": {"score": v},
+            }
+            for i, v in enumerate(values)
+        ]
+        tile = mvt.encode(
+            {"name": "fields", "features": feats},
+            default_options={"extents": 4096, "y_coord_down": True},
+        )
+        buf = io.BytesIO()
+        w = Writer(buf)
+        w.write_tile(zxy_to_tileid(0, 0, 0), tile)
+        w.finalize(
+            {
+                "tile_type": TileType.MVT,
+                "tile_compression": Compression.NONE,
+                "internal_compression": Compression.GZIP,
+                "min_zoom": 0,
+                "max_zoom": 0,
+                "min_lon_e7": int(-100 * 1e7),
+                "min_lat_e7": int(30 * 1e7),
+                "max_lon_e7": int(-90 * 1e7),
+                "max_lat_e7": int(40 * 1e7),
+                "center_zoom": 0,
+                "center_lon_e7": int(-95 * 1e7),
+                "center_lat_e7": int(35 * 1e7),
+            },
+            {"name": "demo", "vector_layers": [{"id": "fields"}]},
+        )
+        (tmp_path / f"{tok}.pmtiles").write_bytes(buf.getvalue())
+    toks = list(steps)
+    (tmp_path / "series.json").write_text(
+        json.dumps(
+            {
+                "tilejson": "3.0.0",
+                "time": {
+                    "tokens": toks,
+                    "values": [f"2026-06-01T0{h}:00:00Z" for h in range(len(toks))],
+                },
+            }
+        )
+    )
+    layer = pmtiles_series_layer(str(tmp_path), column="score")
+    sources, layers, _eb, meta = layer_to_sources_layers(layer, 0)
+    assert meta["series"]["shown"] == 3
+    legends = [s["_gbx_legend"] for s in sources.values() if "_gbx_legend" in s]
+    assert len(legends) == 1
+    lo, hi = np.percentile([v for vs in steps.values() for v in vs], [2, 98])
+    assert legends[0]["vmin"] == pytest.approx(lo) and legends[0][
+        "vmax"
+    ] == pytest.approx(hi)
+    fills = [ly["paint"]["fill-color"] for ly in layers if ly["type"] == "fill"]
+    assert len(fills) == 3 and all(f == fills[0] for f in fills)

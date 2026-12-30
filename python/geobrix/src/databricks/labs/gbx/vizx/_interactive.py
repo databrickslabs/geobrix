@@ -116,7 +116,7 @@ def _format_audit_line(audit: dict, max_embed_mb: float) -> str:
     )
     shown, n_steps = audit.get("series_shown"), audit.get("series_total")
     if shown is not None and n_steps is not None and shown < n_steps:
-        line += f" (showing {shown} of {n_steps} steps (embed budget))"
+        line += f" (showing {shown} of {n_steps} steps, embed budget)"
     return line
 
 

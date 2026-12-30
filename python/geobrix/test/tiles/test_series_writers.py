@@ -729,3 +729,80 @@ def test_a_provisional_root_holds_a_later_write_to_the_first_one(spark, tmp_path
         period="PT1H",
     )
     assert doc["time"]["tokens"] == ["20260601T00", "20260601T01"]
+
+
+def _kill_the_replace(monkeypatch, whole):
+    """A file system with no rename, and a driver killed during the copy over a step the root names."""
+    import shutil
+
+    from databricks.labs.gbx.ds import pmtiles as pm_mod
+
+    real_replace = os.replace
+
+    def no_rename(src, dst, *a, **k):
+        if str(dst).endswith(".pmtiles"):
+            raise OSError("rename is not supported")
+        return real_replace(src, dst, *a, **k)
+
+    def killed(src, dst, *a, **k):
+        data = open(src, "rb").read()
+        open(dst, "wb").write(data if whole else data[: len(data) // 2])
+        raise KeyboardInterrupt("killed during the copy")
+
+    monkeypatch.setattr(os, "replace", no_rename)
+    monkeypatch.setattr(pm_mod.shutil, "copyfile", killed)
+    return shutil
+
+
+def test_a_killed_replace_of_a_recorded_step_is_not_published_by_the_next_append(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "s"
+    w = _pm_writer(root, period="PT1H")
+    w.commit([w.write(iter(steps([0, 1, 2])))])
+    w2 = _pm_writer(root, period="PT1H")
+    msgs = [w2.write(iter(steps([0], payload=lambda h: png(9))))]
+    _kill_the_replace(monkeypatch, whole=False)
+    with pytest.raises(KeyboardInterrupt):
+        w2.commit(msgs)
+    monkeypatch.undo()
+    assert (
+        S.pmtiles_step(str(root / "20260601T00Z.pmtiles")) is None
+    )  # cut short on the disk
+    w3 = _pm_writer(root, period="PT1H")
+    w3.commit([w3.write(iter(steps([3])))])  # a later append that names another step
+    doc = json.load(open(root / "series.json"))
+    assert doc["time"]["tokens"] == ["20260601T01Z", "20260601T02Z", "20260601T03Z"]
+    assert not [n for n in os.listdir(root) if n.endswith(".replacing")]
+
+
+def test_a_replace_killed_after_the_copy_is_in_the_next_roots_extent(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "s"
+    w = _pm_writer(root, period="PT1H")
+    w.commit(
+        [
+            w.write(iter(steps([0, 1]))),
+        ]
+    )
+    assert json.load(open(root / "series.json"))["maxzoom"] == 1
+    w2 = _pm_writer(root, period="PT1H")
+    deeper = steps([0], tiles=((0, 0, 0), (1, 1, 0), (2, 2, 0)))
+    msgs = [w2.write(iter(deeper))]
+    _kill_the_replace(monkeypatch, whole=True)
+    with pytest.raises(KeyboardInterrupt):
+        w2.commit(msgs)
+    monkeypatch.undo()
+    w3 = _pm_writer(root, period="PT1H")
+    w3.commit([w3.write(iter(steps([2])))])
+    assert json.load(open(root / "series.json"))["maxzoom"] == 2
+
+
+def test_a_replace_that_finishes_leaves_no_guard_behind(tmp_path):
+    root = tmp_path / "s"
+    w = _pm_writer(root, period="PT1H")
+    w.commit([w.write(iter(steps([0, 1])))])
+    w2 = _pm_writer(root, period="PT1H")
+    w2.commit([w2.write(iter(steps([1], payload=lambda h: png(7))))])
+    assert not [n for n in os.listdir(root) if "replacing" in n]

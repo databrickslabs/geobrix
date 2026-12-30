@@ -33,6 +33,7 @@ _STEP_MARKER = ".gbx-xyz.json"
 _MARKER_READS = 4
 _MARKER_WAIT = 0.05
 _DELETING = ".deleting"
+_REPLACING = ".replacing"
 _OWN_FILES = set(ROOT.values()) | {MARKER, "collection.json", "items.json"}
 
 
@@ -354,7 +355,11 @@ def folder_step(path: str) -> Optional[Dict[str, Any]]:
 
 
 def list_steps(
-    root: str, s: Settings, cache: Dict[str, dict], check: Optional[Set[str]] = None
+    root: str,
+    s: Settings,
+    cache: Dict[str, dict],
+    check: Optional[Set[str]] = None,
+    guards: Optional[Dict[str, List[str]]] = None,
 ) -> Dict[str, dict]:
     """The complete steps under ``root`` by token. One directory listing. A step in ``cache`` (the previous root's, or one
     this write just completed) is trusted while its name exists; the listing then checks its size and modification time
@@ -367,6 +372,13 @@ def list_steps(
         entries = list(os.scandir(root))
     except FileNotFoundError:
         return out
+    held = _guards(e.name for e in entries)
+    if guards is not None:
+        guards.update(
+            {t: [os.path.join(root, n) for n in ns] for t, ns in held.items()}
+        )
+    if check is not None:
+        check = check | set(held)
     for e in entries:
         if e.name.startswith(".") or e.name in _OWN_FILES:
             continue
@@ -397,6 +409,38 @@ def list_steps(
                 "sig": sig,
             }  # a copy under another name is not this step
     return out
+
+
+def _guards(names) -> Dict[str, List[str]]:
+    """Guard file names (``.{token}.{write id}.replacing``) by token."""
+    out: Dict[str, List[str]] = {}
+    for n in names:
+        if n.startswith(".") and n.endswith(_REPLACING):
+            tok = n[1 : -len(_REPLACING)].rsplit(".", 1)[0]
+            out.setdefault(tok, []).append(n)
+    return out
+
+
+def begin_replace(root: str, token: str, write_id: str) -> Optional[str]:
+    """Mark that this write is about to replace the archive of a step the root may name; returns the guard's path, or
+    None where the step does not exist yet (a new step is opened from its name, so it needs no guard). The guard is a
+    dot-named empty file, written before the replace and removed by ``end_replace`` after it: a kill or a failure in
+    between leaves it, and the next ``publish`` checks that step whatever it names.
+    """
+    if not os.path.exists(os.path.join(root, f"{token}.pmtiles")):
+        return None
+    path = os.path.join(root, f".{token}.{write_id}{_REPLACING}")
+    open(path, "w").close()
+    return path
+
+
+def end_replace(path: Optional[str]) -> None:
+    """Remove the guard ``begin_replace`` made, once the replace has finished."""
+    if path:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
 
 
 def step_names(names: List[str], s: Settings) -> Set[str]:
@@ -605,8 +649,9 @@ def publish(
     dropped: List[str] = []
     keep: Dict[str, dict] = {}
     check = set(touched) if touched else None
+    guards: Dict[str, List[str]] = {}
     for _ in range(attempts):
-        steps = list_steps(root, s, cache, check)
+        steps = list_steps(root, s, cache, check, guards)
         if not explicit:  # after the (slow) listing, just before the marker is written
             window = (read_marker(root) or {}).get("retain")
         by_value: Dict[int, str] = {}
@@ -645,6 +690,9 @@ def publish(
             for name in ("collection.json", "items.json"):
                 if os.path.exists(os.path.join(root, name)):
                     os.remove(os.path.join(root, name))
+    for paths in guards.values():  # every guarded step was checked above
+        for g in paths:
+            end_replace(g)
     _clean_deleting(root, names)
     _clean_stale_partials(root, names)
     _delete_steps(root, s, dropped)

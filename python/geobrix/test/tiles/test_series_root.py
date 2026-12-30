@@ -305,9 +305,9 @@ def test_settle_loop_exhaustion_raises_and_keeps_every_step(tmp_path, monkeypatc
     )
 
     def busy(
-        root, st, cache, check=None
+        root, st, cache, check=None, guards=None
     ):  # another writer completes a step between every two listings
-        out = real(root, st, cache, check)
+        out = real(root, st, cache, check, guards)
         archive(tmp_path, next(later), s)
         return out
 
@@ -358,15 +358,63 @@ def test_killed_folder_delete_never_resurrects(tmp_path, monkeypatch, rename_wor
 
 
 def test_a_replaced_step_that_is_cut_short_is_not_named(tmp_path):
+    """The real path: a writer names its own step, and an earlier killed replace is on the disk with its guard."""
+    s = settings()
+    publish(tmp_path, s, dict(archive(tmp_path, v, s) for v in H[:3]))
+    short = S.step_path(str(tmp_path), s, "20260601T01Z")
+    S.begin_replace(str(tmp_path), "20260601T01Z", "dead")  # the writer that was killed
+    with open(
+        short, "r+b"
+    ) as f:  # a killed copy-emulated replace of a step the root names
+        f.truncate(os.path.getsize(short) - 4)
+    new = dict([archive(tmp_path, H[3], s)])  # a later append names another step
+    doc, _ = publish(tmp_path, s, new)
+    assert doc["time"]["tokens"] == ["20260601T00Z", "20260601T02Z", "20260601T03Z"]
+    assert not [n for n in os.listdir(tmp_path) if n.endswith(".replacing")]
+
+
+def test_a_cut_short_step_is_not_named_when_no_step_is_touched_either(tmp_path):
     s = settings()
     publish(tmp_path, s, dict(archive(tmp_path, v, s) for v in H[:3]))
     short = S.step_path(str(tmp_path), s, "20260601T01Z")
     with open(
         short, "r+b"
-    ) as f:  # a killed copy-emulated replace of a step the root names
+    ) as f:  # no guard: a call that names no step checks every step
         f.truncate(os.path.getsize(short) - 4)
     doc, _ = publish(tmp_path, s, {})
     assert doc["time"]["tokens"] == ["20260601T00Z", "20260601T02Z"]
+
+
+def test_a_replace_killed_after_its_copy_updates_the_step_on_the_next_append(
+    tmp_path,
+):
+    s = settings()
+    publish(tmp_path, s, dict(archive(tmp_path, v, s) for v in H[:3]))
+    S.begin_replace(str(tmp_path), "20260601T01Z", "dead")
+    archive(
+        tmp_path, H[1], s, tiles=((0, 0, 0), (1, 0, 0))
+    )  # complete, deeper, never published
+    doc, _ = publish(tmp_path, s, dict([archive(tmp_path, H[3], s)]))
+    recorded = json.load(open(tmp_path / S.MARKER))["steps"]["20260601T01Z"]
+    assert recorded["bounds"] == [
+        -180.0,
+        0.0,
+        0.0,
+        85.0511288,
+    ]  # the new archive's, not the old one's
+    assert len(doc["time"]["tokens"]) == 4
+
+
+def test_a_replace_that_finished_leaves_no_guard(tmp_path):
+    s = settings()
+    publish(tmp_path, s, dict([archive(tmp_path, H[0], s)]))
+    guard = S.begin_replace(str(tmp_path), "20260601T00Z", "w1")
+    assert guard and os.path.exists(guard) and os.path.basename(guard).startswith(".")
+    S.end_replace(guard)
+    assert not os.path.exists(guard)
+    assert (
+        S.begin_replace(str(tmp_path), "20260601T09Z", "w1") is None
+    )  # a new step has nothing to protect
 
 
 def test_a_retain_set_meanwhile_is_not_overwritten(tmp_path, monkeypatch):
@@ -543,3 +591,31 @@ def test_a_call_that_names_no_step_checks_every_step(tmp_path, monkeypatch):
     monkeypatch.setattr(S.os, "scandir", lambda p: [Entry(e) for e in real(p)])
     publish(tmp_path, s, {})
     assert len(stats) == 6
+
+
+def test_a_replace_in_flight_adds_one_stat_for_its_step_only(tmp_path, monkeypatch):
+    s = settings(period="PT1H")
+    publish(
+        tmp_path,
+        s,
+        dict(archive(tmp_path, H[0] + dt.timedelta(hours=h), s) for h in range(40)),
+    )
+    S.begin_replace(str(tmp_path), "20260601T05Z", "dead")
+    new = dict([archive(tmp_path, H[0] + dt.timedelta(hours=40), s)])
+    stats = []
+    real = S.os.scandir
+
+    class Entry:
+        def __init__(self, e):
+            self._e, self.name, self.path = e, e.name, e.path
+
+        def stat(self):
+            stats.append(self.name)
+            return self._e.stat()
+
+        def is_dir(self):
+            return self._e.is_dir()
+
+    monkeypatch.setattr(S.os, "scandir", lambda p: [Entry(e) for e in real(p)])
+    publish(tmp_path, s, new)
+    assert sorted(stats) == ["20260601T05Z.pmtiles", "20260602T16Z.pmtiles"]

@@ -28,3 +28,7 @@ def test_chicago_credit_and_the_disclaimer_the_city_asks_for():
     assert "City of Chicago" in attribution.credit("CHICAGO")
     assert "makes no claims as to the content, accuracy, timeliness, or completeness" in attribution.CHICAGO_DISCLAIMER
     assert attribution.CHICAGO_DISCLAIMER.startswith("This site provides applications using data")
+
+
+def test_ntad_credit_names_the_bureau_of_transportation_statistics():
+    assert "Bureau of Transportation Statistics" in attribution.credit("NTAD")

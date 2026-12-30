@@ -10,6 +10,7 @@ HPMS = "Truck traffic: Federal Highway Administration, Highway Performance Monit
 TPIMS = "Truck parking availability: state department of transportation TPIMS feeds"
 CHICAGO = "Business licences: City of Chicago data portal (www.cityofchicago.org)"
 CHICAGO_RIDEHAIL = "Ride-hail trips: City of Chicago data portal (www.cityofchicago.org)"
+NTAD = "Bridges and freight network: U.S. DOT Bureau of Transportation Statistics, National Transportation Atlas Database (NTAD)"
 OVERTURE = "Places and transportation: Overture Maps Foundation (\u00a9 OpenStreetMap contributors where OSM-derived)"
 
 # The City of Chicago asks that anything built on its data shows this disclaimer where the data is used.
@@ -30,6 +31,7 @@ _KEYS = {
     "AFDC": AFDC,
     "TPIMS": TPIMS,
     "HPMS": HPMS,
+    "NTAD": NTAD,
     "OVERTURE": OVERTURE,
     "CHICAGO": CHICAGO,
     "CHICAGO_RIDEHAIL": CHICAGO_RIDEHAIL,

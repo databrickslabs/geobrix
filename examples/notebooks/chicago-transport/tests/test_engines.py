@@ -447,15 +447,42 @@ def test_the_state_of_a_table_without_the_index_is_absent_and_asks_nothing_of_th
     assert s["state"] == "absent" and not any(t.startswith("DESCRIBE INDEX") for t in sql.log)
 
 
-def test_a_describe_index_that_fails_reads_as_absent():
-    sql = FakeSql(indexed=True)
-
+def failing_describe_index(sql):
     def sql_fail(t):
         if t.startswith("DESCRIBE INDEX"):
-            raise RuntimeError("INDEX_NOT_FOUND_IN_SCHEMA")
+            raise RuntimeError("TEMPORARILY_UNAVAILABLE")
         return sql(t)
 
-    assert engines.vector_index_state(sql_fail, "poi_serve")["state"] == "absent"
+    return sql_fail
+
+
+def test_an_index_the_table_lists_but_whose_describe_fails_is_unreadable_not_absent():
+    sql = FakeSql(indexed=True)
+    assert engines.vector_index_state(failing_describe_index(sql), "poi_serve")["state"] == "unreadable"
+
+
+def test_a_flaky_describe_never_makes_the_notebook_enable_the_index_again():
+    sql = FakeSql(indexed=True)
+    got = engines.ensure_vector_index(failing_describe_index(sql), "poi_serve")
+    assert got["state"] == "unreadable" and got["enabled_now"] is False
+    assert not any(t.startswith("ALTER TABLE") for t in sql.log)
+
+
+def test_a_plan_that_reads_an_index_whose_state_could_not_be_read_is_still_indexed_and_says_so():
+    for state in (engines.index_state(None), {"state": "unreadable", "staleness_pct": None, "built_once": False}):
+        used, note = engines.index_use(state, True)
+        assert used is True and note == "indexed (its state could not be read)"
+    used, note = engines.index_use({"state": "unreadable", "staleness_pct": None, "built_once": False}, False)
+    assert (
+        used is False
+        and note == "no index: its state could not be read and the plan does not read it, so an exact scan"
+    )
+
+
+def test_the_summary_of_an_unreadable_index_does_not_format_a_missing_number():
+    assert engines.index_summary({"state": "unreadable", "staleness_pct": None, "size": None, "built_once": False}) == (
+        "its state could not be read"
+    )
 
 
 def never_built(text):

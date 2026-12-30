@@ -583,8 +583,9 @@ INDEX_JOIN_LIMIT = (
 
 
 def enable_vector_index_sql(table="poi_serve", column="emb", metric="vector_cosine_similarity"):
-    """The statement that makes Predictive Optimization build a vector index on `table.column` (a second call is a no-op).
-    `metric` is the function a query must also name, or the index is not used."""
+    """The statement that makes Predictive Optimization build a vector index on `table.column` (`ensure_vector_index`
+    sends it only when the table has no index). `metric` is the function a query must also name, or the index is not used.
+    """
     return f"ALTER TABLE {table} ALTER COLUMN {column} ENABLE VECTOR OPTIMIZATION USING {metric}"
 
 
@@ -624,14 +625,15 @@ def vector_index_name(rows, column="emb"):
     return None
 
 
-def _absent():
-    return {"state": "absent", "staleness_pct": None, "size": None, "version": None, "built_once": False, "name": None}
+def _absent(state="absent"):
+    return {"state": state, "staleness_pct": None, "size": None, "version": None, "built_once": False, "name": None}
 
 
 def index_state(rows):
     """The state of a vector index from the rows `(property, value)` of `DESCRIBE INDEX`: `absent` (no rows),
     `built` (staleness 0) or `stale` (the table has changed since, or the first build has not finished: staleness
-    100 and version -1; `built_once` tells the two apart). The rows carry no build time (`Last Refreshed` is the time of
+    100 and version -1; `built_once` tells the two apart). `vector_index_state` adds `unreadable`: the table lists an
+    index and `DESCRIBE INDEX` gives nothing. The rows carry no build time (`Last Refreshed` is the time of
     the table version indexed, not of the build): `index_build_seconds` times it."""
     if not rows:
         return _absent()
@@ -655,15 +657,18 @@ def vector_index_state(sql, table="poi_serve", column="emb"):
         return _absent()
     try:
         state = index_state(sql(f"DESCRIBE INDEX {found[1]}"))
-    except Exception:  # the index is not visible yet
-        return _absent()
+    except Exception:  # the table lists the index, but its description is not readable now
+        state = _absent("unreadable")
+    if state["state"] == "absent":  # no rows for an index the table lists
+        state = _absent("unreadable")
     state["name"] = state["name"] or found[0]
     return state
 
 
 def ensure_vector_index(sql, table="poi_serve", column="emb"):
     """The state of the vector index on `table.column`, enabling it first when the table has none: the state, with
-    `enabled_now`. Enabling twice is harmless, but this asks first, so a re-run changes nothing."""
+    `enabled_now`. It enables only when the table lists no index: an index whose description cannot be read (state
+    `unreadable`) is not enabled again."""
     state = vector_index_state(sql, table, column)
     if state["state"] != "absent":
         return {**state, "enabled_now": False}
@@ -673,9 +678,10 @@ def ensure_vector_index(sql, table="poi_serve", column="emb"):
 
 def wait_for_vector_index(sql, table="poi_serve", max_wait_s=180, poll_s=15, column="emb", sleep=time.sleep):
     """The state of the index once it is built, or after `max_wait_s` seconds of polling every `poll_s`: it returns
-    what it saw last, so a caller says when the index was not ready. An absent index is not waited for."""
+    what it saw last, so a caller says when the index was not ready. An absent index is not waited for; a stale or
+    unreadable one is."""
     state, waited = vector_index_state(sql, table, column), 0
-    while state["state"] == "stale" and waited < max_wait_s:
+    while state["state"] in ("stale", "unreadable") and waited < max_wait_s:
         sleep(poll_s)
         waited += poll_s
         state = vector_index_state(sql, table, column)
@@ -686,6 +692,8 @@ def index_summary(state):
     """One line for a printed log: the state, the staleness and the size of the index."""
     if state["state"] == "absent":
         return "none on the table"
+    if state["state"] == "unreadable":
+        return "its state could not be read"
     if state["state"] == "built":
         return f"built, {state['staleness_pct']:g}% stale, {state['size']}"
     return f"{'refreshing' if state['built_once'] else 'not built yet'}, {state['staleness_pct']:g}% stale, {state['size']}"
@@ -717,11 +725,15 @@ def index_use(state, plan_uses):
     """`(used, note)`: whether a run read the vector index, and how to say so. The plan decides, not the table: a
     built index that the join does not read is not an indexed run, and an index that is still building is not read."""
     if plan_uses:
-        return (
-            (True, "indexed") if state["state"] == "built" else (True, f"indexed, stale ({state['staleness_pct']:g}%)")
-        )
+        if state["state"] == "built":
+            return True, "indexed"
+        if state["staleness_pct"] is None:  # absent or unreadable: the plan read an index whose state is not known
+            return True, "indexed (its state could not be read)"
+        return True, f"indexed, stale ({state['staleness_pct']:g}%)"
     if state["state"] == "absent":
         why = "none on the table"
+    elif state["state"] == "unreadable":
+        why = "its state could not be read and the plan does not read it"
     elif not state["built_once"]:
         why = f"still building (staleness {state['staleness_pct']:g}%)"
     else:

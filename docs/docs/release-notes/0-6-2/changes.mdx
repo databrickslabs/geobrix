@@ -1,7 +1,7 @@
 ---
 title: Changes in 0.6.2
 sidebar_label: Changes
-description: Behavior in GeoBrix 0.6.2 that differs from 0.6.1 — the time coordinate of the NetCDF reader, the time label of Zarr tiles and the time of a tile table.
+description: Behavior in GeoBrix 0.6.2 that differs from 0.6.1 — the time coordinate of the NetCDF reader, the time label of Zarr tiles, the time of a tile table and the first call of a Python function.
 ---
 
 # Changes in 0.6.2
@@ -36,6 +36,6 @@ This page lists the behavior that differs from 0.6.1, grouped by area. [New in 0
 
 ## First call of a Python function {#first-use-kernel}
 
-- **Where SQL functions exist, the first Python call of `gbx_bng_eastnorthasbng`, `gbx_quadbin_distance`, `gbx_quadbin_kloop` and `gbx_quadbin_kring` registers the faster SQL kernel.**
+- **Where SQL functions exist, the first Python call of `gbx_bng_eastnorthasbng`, `gbx_quadbin_distance`, `gbx_quadbin_kloop` and `gbx_quadbin_kring` registers the faster SQL expression level.**
   - Before, the first call ran at the Python level.
   - Serverless creates no SQL functions, so it keeps the Python level.

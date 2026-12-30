@@ -637,7 +637,9 @@ def test_a_tensorstore_open_with_known_metadata_reads_no_document(
         for p in docs:
             p.unlink()
         try:
-            arr = open_plain_array(str(copy), name, engine="tensorstore", meta=meta)
+            arr = open_plain_array(
+                str(copy), name, engine="tensorstore", documents=meta
+            )
             got = np.asarray(arr.read((slice(None),) * len(meta.shape)))
         finally:
             for p, raw in saved.items():
@@ -667,8 +669,116 @@ def test_a_document_tensorstore_will_not_take_as_given_falls_back_to_the_store(
         meta, doc={**meta.doc, "codecs": [{"name": "no_such_codec"}]}
     )
     arr = open_plain_array(
-        str(era5_v3_unsharded), "time", engine="tensorstore", meta=bad
+        str(era5_v3_unsharded), "time", engine="tensorstore", documents=bad
     )
     np.testing.assert_array_equal(
         arr.read((slice(None),)), _direct(era5_v3_unsharded, "time")
     )
+
+
+# --- a meta that sizes threads never stands for the store's documents ------------------
+
+
+def test_a_meta_alone_is_not_taken_for_the_documents_a_store_holds(era5_v2, tmp_path):
+    """``meta`` sizes the zarr pipeline's threads and may be as old as a job: it is not handed to
+    tensorstore. With the documents gone and only ``meta`` given, the open finds no array.
+    """
+    pytest.importorskip("tensorstore")
+    import shutil
+
+    copy = tmp_path / "store"
+    shutil.copytree(era5_v2, copy)
+    meta = _known(copy, "t2m")
+    (copy / "t2m" / ".zarray").unlink()
+    with pytest.raises(ZarrError, match="has no array"):
+        open_plain_array(str(copy), "t2m", engine="tensorstore", meta=meta)
+
+
+def _rewrite_t2m(copy, fmt, *, chunks, dtype, values):
+    """The array ``t2m`` of ``copy`` made again in place: another chunk grid and dtype, new values."""
+    import shutil
+
+    meta = _known(copy, "t2m")
+    shutil.rmtree(copy / "t2m")
+    kw = {"zarr_format": fmt}
+    if fmt == 3:
+        kw["dimension_names"] = list(meta.dims)
+    arr = zarr.create_array(
+        str(copy / "t2m"),
+        shape=meta.shape,
+        chunks=chunks,
+        dtype=dtype,
+        fill_value=0,
+        **kw,
+    )
+    if fmt == 2:
+        arr.attrs["_ARRAY_DIMENSIONS"] = list(meta.dims)
+    arr[:] = values
+    return meta
+
+
+@pytest.mark.parametrize("fixture", ["era5_v2", "era5_v3_unsharded"])
+@pytest.mark.parametrize("dtype", ["<f4", "<i4"])
+def test_a_stale_meta_reads_what_the_store_holds_now(fixture, dtype, request, tmp_path):
+    """A rewritten chunk grid or dtype under a ``meta`` parsed earlier (the one a task keeps for a whole job)
+    reads the store's current values: tensorstore reads the store's own documents."""
+    pytest.importorskip("tensorstore")
+    import shutil
+
+    src = request.getfixturevalue(fixture)
+    copy = tmp_path / "store"
+    shutil.copytree(src, copy)
+    fmt = 3 if fixture.startswith("era5_v3") else 2
+    old = _known(copy, "t2m")
+    new = (np.arange(np.prod(old.shape)) % 251 + 1).reshape(old.shape).astype(dtype)
+    _rewrite_t2m(copy, fmt, chunks=(24, 73, 36), dtype=dtype, values=new)
+    arr = open_plain_array(str(copy), "t2m", engine="tensorstore", meta=old)
+    np.testing.assert_array_equal(arr.read((slice(None),) * 3), new)
+
+
+@pytest.mark.parametrize("fixture", ["era5_v2", "era5_v3_unsharded"])
+def test_a_blocks_task_with_a_stale_config_reads_the_current_chunk_grid(
+    fixture, request, tmp_path
+):
+    """The blocks path (``_UnitReader``) with ``engine="tensorstore"`` and a config planned before the
+    chunk grid was rewritten gives the same cells as a fresh plan read by zarr-python.
+    """
+    pytest.importorskip("tensorstore")
+    import shutil
+
+    from databricks.labs.gbx.zarr import _read, datasource
+
+    src = request.getfixturevalue(fixture)
+    copy = tmp_path / "store"
+    shutil.copytree(src, copy)
+    fmt = 3 if fixture.startswith("era5_v3") else 2
+
+    def plan(engine):
+        opts = datasource.parse_options(
+            {
+                "path": str(copy),
+                "output": "blocks",
+                "variables": "t2m",
+                "engine": engine,
+            }
+        )
+        return datasource._unit_plan(opts, units=True)
+
+    def cells(units, cfg, engine):
+        out = [
+            np.frombuffer(row["data"], dtype=row["dtype"])
+            for unit in units
+            for batch in _read._run_unit(cfg, unit, engine)
+            for row in batch.to_pylist()
+            if row["variable"] == "t2m"
+        ]
+        return np.sort(np.concatenate(out))
+
+    stale_units, stale_cfg = plan("tensorstore")
+    old = _known(copy, "t2m")
+    new = (np.arange(np.prod(old.shape)) % 251 + 1).reshape(old.shape).astype("<f4")
+    _rewrite_t2m(copy, fmt, chunks=(24, 73, 36), dtype="<f4", values=new)
+    got = cells(stale_units, stale_cfg, "tensorstore")
+    want = cells(*plan("zarr"), "zarr")
+    np.testing.assert_array_equal(got, want)
+    np.testing.assert_array_equal(got, np.sort(new.reshape(-1)))

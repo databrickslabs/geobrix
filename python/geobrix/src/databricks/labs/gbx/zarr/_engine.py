@@ -478,6 +478,7 @@ def open_plain_array(
     pipeline: str = "auto",
     meta=None,
     budget: int | None = None,
+    documents=None,
 ) -> PlainArray:
     """The array ``array`` of the plain Zarr store at ``path`` (a local or FUSE path).
 
@@ -494,9 +495,14 @@ def open_plain_array(
 
     ``meta`` (the ``ArrayMeta``) and ``budget`` (decoded bytes a task may hold) let the
     first zarrs open of a process size its thread pool for reads that wait on a Volume
-    (``plain_io_threads``); without them the pool keeps zarrs' own size. The tensorstore
-    engine uses ``meta`` for another purpose: the array's documents the caller has read,
-    so the open does not read them again.
+    (``plain_io_threads``); without them the pool keeps zarrs' own size. They size only: a
+    ``meta`` may be as old as a job, so it is never taken for what the store holds.
+
+    ``documents`` (an ``ArrayMeta``) is the other opt-in: with ``engine="tensorstore"``, the array's own
+    documents as the caller has just read them, which the open then does not read again (a Volume
+    request is 40-50 ms). Pass it only where those documents are milliseconds old (the coordinates a
+    plan has just parsed): a rewritten chunk grid or dtype under a stale one reads wrong values with
+    no error.
     """
     if engine not in _PLAIN_ENGINES:
         raise ValueError(f"engine must be one of {_PLAIN_ENGINES}, got {engine!r}")
@@ -513,7 +519,7 @@ def open_plain_array(
         use_ts = pipeline == "auto" and _tensorstore_importable()
         engine = "tensorstore" if use_ts else "zarr"
     if engine == "tensorstore":
-        return _open_tensorstore(root, path, array, meta)
+        return _open_tensorstore(root, path, array, documents)
     threads = (
         None
         if meta is None or budget is None
@@ -537,13 +543,13 @@ def _missing(path: str, array: str) -> ZarrError:
     )
 
 
-def _open_tensorstore(root: str, path: str, array: str, meta=None) -> PlainArray:
+def _open_tensorstore(root: str, path: str, array: str, documents=None) -> PlainArray:
     """The array at ``root`` through tensorstore.
 
-    With ``meta`` (the ``ArrayMeta`` the caller parsed from this array's own documents) the format is
+    With ``documents`` (the ``ArrayMeta`` the caller has just parsed from this array's own documents) the format is
     known and tensorstore is handed the documents as they were read (``assume_metadata``), so the
     open asks the store for no ``zarr.json`` / ``.zarray`` again: on a Volume each is a 40-50 ms
-    request, per coordinate, in every task's plan. Without ``meta`` the store is asked which format
+    request, per coordinate, in every task's plan. Without ``documents`` the store is asked which format
     it is, and for its documents. A spec tensorstore does not take falls back to that path.
     """
     try:
@@ -555,7 +561,7 @@ def _open_tensorstore(root: str, path: str, array: str, meta=None) -> PlainArray
         ) from None
     context = ts.Context({"file_io_concurrency": {"limit": _TENSORSTORE_FILE_IO}})
     kvstore = {"driver": "file", "path": root + "/"}
-    known = _known_metadata(meta)
+    known = _known_metadata(documents)
     if known is not None:
         driver, document = known
         spec = {

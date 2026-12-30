@@ -762,7 +762,7 @@ def _read_coordinates(src: _Source, paths) -> dict[str, np.ndarray]:
     if src.kind == "plain":
         for path in paths:
             arr = open_plain_array(
-                src.root, path, engine="auto", meta=src.arrays.get(path)
+                src.root, path, engine="auto", documents=src.arrays.get(path)
             )
             out[path] = read_box(arr, (slice(None),))
     else:

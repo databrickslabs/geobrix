@@ -1283,7 +1283,13 @@ def test_a_coordinate_with_only_units_and_a_nan_fill_decodes_without_xarray(era5
 # (the values, or the refusal).
 
 
+from databricks.labs.gbx.zarr._meta import (  # noqa: E402 - the shipped function, before any test patches it
+    _decode_integer_times as _REAL_DECODE_INTEGER_TIMES,
+)
+
+
 def _both_ways(monkeypatch, values, meta, flag=None):
+    """``(as shipped, by xarray, whether the numpy path decoded it)`` for ``decode_coord``."""
     from databricks.labs.gbx.zarr import _meta
 
     def run():
@@ -1292,9 +1298,17 @@ def _both_ways(monkeypatch, values, meta, flag=None):
         except Exception as e:  # noqa: BLE001 - a refusal is part of the comparison
             return type(e), str(e)
 
+    real, took = _REAL_DECODE_INTEGER_TIMES, []
+
+    def spy(v, u):
+        out = real(v, u)
+        took.append(out is not None)
+        return out
+
+    monkeypatch.setattr(_meta, "_decode_integer_times", spy)
     got = run()
     monkeypatch.setattr(_meta, "_decode_integer_times", lambda v, u: None)
-    return got, run()
+    return got, run(), any(took)
 
 
 def _same(got, want, case):
@@ -1303,6 +1317,13 @@ def _same(got, want, case):
     else:
         assert isinstance(got, np.ndarray) and got.dtype == want.dtype, case
         np.testing.assert_array_equal(got.view("i8"), want.view("i8"), err_msg=case)
+
+
+# the unit strings of the cases below that the numpy path decodes; xarray decodes the rest
+_NUMPY_UNITS = {
+    "days since 1679-01-01",
+    "seconds since 2261-12-31 23:59:59.999999999",
+}
 
 
 @pytest.mark.parametrize(
@@ -1334,8 +1355,10 @@ def test_edge_units_decode_as_xarray_decodes_them(
     info = np.iinfo(np.dtype(dtype))
     for raw in ([0, 1, 365], [info.max], [info.max // 2, 3]):
         values = np.array(raw, dtype=dtype)
-        got, want = _both_ways(monkeypatch, values, meta)
+        got, want, fast = _both_ways(monkeypatch, values, meta)
         _same(got, want, (units, dtype, raw))
+        if raw == [0, 1, 365]:  # small values: only the unit's form decides the path
+            assert fast is (units in _NUMPY_UNITS), (units, dtype)
 
 
 @pytest.mark.parametrize(
@@ -1345,8 +1368,9 @@ def test_the_standard_calendars_decode_as_xarray_does(
     era5_v3_sharded, monkeypatch, calendar
 ):
     meta = _time_meta(era5_v3_sharded, calendar=calendar)
-    got, want = _both_ways(monkeypatch, np.arange(5, dtype="<i8"), meta)
+    got, want, fast = _both_ways(monkeypatch, np.arange(5, dtype="<i8"), meta)
     _same(got, want, calendar)
+    assert fast, calendar
 
 
 @pytest.mark.parametrize(
@@ -1383,5 +1407,12 @@ def test_fills_and_reinterpretation_decode_as_xarray_does(
     info = np.iinfo(np.dtype(dtype))
     raw = [v for v in (0, 1, 5, 99, info.max, info.min) if info.min <= v <= info.max]
     values = np.array(raw, dtype=dtype)
-    got, want = _both_ways(monkeypatch, values, meta, flag)
+    got, want, _ = _both_ways(monkeypatch, values, meta, flag)
     _same(got, want, (attrs, dtype, flag))
+    # small values with the same attributes: the numpy path takes them (a scale or offset goes through
+    # cf_decode first, and whether that leaves integers is xarray's: only the result is compared)
+    small = np.array([0, 1, 5, 99], dtype=dtype)
+    got, want, fast = _both_ways(monkeypatch, small, meta, flag)
+    _same(got, want, (attrs, dtype, flag, "small"))
+    if not {"scale_factor", "add_offset"} & set(attrs):
+        assert fast, (attrs, dtype)

@@ -556,5 +556,8 @@ def test_a_time_unit_coarser_than_the_data_cannot_replace_a_step(
 def test_a_unit_that_differs_from_the_roots_is_refused(spark, sources, tmp_path, fmt):
     root = tmp_path / "r"
     raw(spark, at(0, 60), fmt, root, timeUnit="hour")
-    with pytest.raises(Exception, match=r"hour steps and this write has minute.*Fix:"):
+    with pytest.raises(
+        Exception,
+        match=r"hour steps and this write has minute.*Fix:.*period='PT1M' on gbx_tiles_write",
+    ):
         raw(spark, at(90), fmt, root, timeUnit="minute")

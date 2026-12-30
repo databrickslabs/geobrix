@@ -36,6 +36,17 @@ _DELETING = ".deleting"
 _OWN_FILES = set(ROOT.values()) | {MARKER, "collection.json", "items.json"}
 
 
+# an example ISO 8601 period for each token unit, for the Fix text of a unit mismatch
+_UNIT_PERIOD = {
+    "year": "P1Y",
+    "month": "P1M",
+    "day": "P1D",
+    "hour": "PT1H",
+    "minute": "PT1M",
+    "second": "PT1S",
+}
+
+
 @dataclass
 class Settings:
     layout: str
@@ -212,7 +223,9 @@ def settings_for(
     if unit is not None and unit != s.unit:
         raise _refuse(
             f"the series at {root} has {s.unit} steps and this write has {unit}",
-            "write to a new root, or overwrite the series",
+            "write to a new root, or overwrite the series. For a scheduled job, declare the period of "
+            f"the table (for {unit} steps, period='{_UNIT_PERIOD.get(unit, 'PT1H')}' on gbx_tiles_write) "
+            "before the first export, so that the series names its steps by that unit",
         )
     checks = (
         (

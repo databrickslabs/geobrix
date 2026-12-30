@@ -55,6 +55,27 @@ def tiles(bbox, step_deg=1.0):
     return out
 
 
+# The server answers 429 (every worker busy) or 504 when it is at capacity and asks for exponential backoff.
+BUSY_CODES = (429, 504)
+BUSY_WAITS_S = (30, 60, 120, 240)
+
+
+def _post_when_free(_get, q, _sleep):
+    """POST the query; a busy server is asked again after each of `BUSY_WAITS_S`, then its error is raised."""
+    for wait in (*BUSY_WAITS_S, None):
+        try:
+            return _get(
+                OVERPASS_URL,
+                data=("data=" + quote(q)).encode(),
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            )
+        except _http.HttpError as e:
+            if e.code not in BUSY_CODES or wait is None:
+                raise
+            print(f"Overpass is busy (HTTP {e.code}); waiting {wait} s")
+            _sleep(wait)
+
+
 def fetch(bbox, kinds, out_dir, _get=None, pause_s=5.0, step_deg=1.0, _sleep=time.sleep):
     """One query per tile and kind, each saved as `{kind}_{i:03d}.json` in `out_dir`; a file already there is kept when it was made by the same query.
 
@@ -68,11 +89,7 @@ def fetch(bbox, kinds, out_dir, _get=None, pause_s=5.0, step_deg=1.0, _sleep=tim
             path = os.path.join(out_dir, f"{kind}_{i:03d}.json")
             q = query(tile, [kind])
             if not _cache.valid(path, _cache.key(query=q)):
-                body = _get(
-                    OVERPASS_URL,
-                    data=("data=" + quote(q)).encode(),
-                    headers={"Content-Type": "application/x-www-form-urlencoded"},
-                )
+                body = _post_when_free(_get, q, _sleep)
                 with open(path + ".part", "wb") as f:
                     f.write(body)
                 os.replace(path + ".part", path)

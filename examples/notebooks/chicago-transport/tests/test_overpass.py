@@ -5,7 +5,7 @@ from urllib.parse import unquote
 
 import pytest
 
-from chicago import overpass
+from chicago import _http, overpass
 
 BBOX = (-88.0, 41.0, -87.0, 42.0)
 
@@ -121,3 +121,46 @@ def test_a_different_query_in_the_same_folder_is_fetched_again(tmp_path):
     assert len(calls) == 1
     overpass.fetch((-88.0, 41.0, -87.5, 41.5), ["rest_area"], str(tmp_path), **kw)  # another box, same file name
     assert len(calls) == 2
+
+
+def _busy(code):
+    return _http.HttpError(code, "Too Many Requests", "", "https://overpass-api.de/api/interpreter")
+
+
+def test_a_busy_server_is_asked_again_after_growing_waits(tmp_path):
+    answers = [
+        _busy(429),
+        _busy(504),
+        json.dumps({"elements": [{"type": "node", "id": 1, "lat": 1, "lon": 2}]}).encode(),
+    ]
+    sleeps = []
+
+    def _get(url, *, headers=None, data=None):
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+
+    paths = overpass.fetch(BBOX, ["rest_area"], str(tmp_path), _get=_get, _sleep=sleeps.append)
+    assert len(paths) == 1 and not answers
+    assert sleeps == [30, 60, 5.0]  # two waits for the busy server, then the usual pause after the request
+
+
+def test_a_server_that_stays_busy_raises_its_error_and_another_error_is_not_waited_on(tmp_path):
+    sleeps = []
+
+    def _busy_get(url, *, headers=None, data=None):
+        raise _busy(429)
+
+    with pytest.raises(_http.HttpError, match="429"):
+        overpass.fetch(BBOX, ["rest_area"], str(tmp_path), _get=_busy_get, _sleep=sleeps.append)
+    assert sleeps == list(overpass.BUSY_WAITS_S)
+
+    sleeps.clear()
+
+    def _bad_get(url, *, headers=None, data=None):
+        raise _http.HttpError(400, "Bad Request", "", "https://overpass-api.de/api/interpreter")
+
+    with pytest.raises(_http.HttpError, match="400"):
+        overpass.fetch(BBOX, ["rest_area"], str(tmp_path / "b"), _get=_bad_get, _sleep=sleeps.append)
+    assert sleeps == []

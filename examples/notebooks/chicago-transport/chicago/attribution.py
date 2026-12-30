@@ -7,10 +7,29 @@ USGS_3DEP = "Elevation: USGS 3D Elevation Program (3DEP)"
 NOAA_HRRR = "Weather: NOAA High-Resolution Rapid Refresh (HRRR)"
 AFDC = "Charging stations: U.S. Department of Energy, Alternative Fuels Data Center"
 TPIMS = "Truck parking availability: state department of transportation TPIMS feeds"
+CHICAGO = "Business licences: City of Chicago data portal (www.cityofchicago.org)"
 OVERTURE = "Places and transportation: Overture Maps Foundation (\u00a9 OpenStreetMap contributors where OSM-derived)"
 
-_KEYS = {"OSM": OSM, "CMAP": CMAP, "NAIP": NAIP, "USGS_3DEP": USGS_3DEP, "NOAA_HRRR": NOAA_HRRR, "AFDC": AFDC,
-         "TPIMS": TPIMS, "OVERTURE": OVERTURE}
+# The City of Chicago asks that anything built on its data shows this disclaimer where the data is used.
+CHICAGO_DISCLAIMER = (
+    "This site provides applications using data that has been modified for use from its original source, "
+    "www.cityofchicago.org, the official website of the City of Chicago. The City of Chicago makes no claims as to the "
+    "content, accuracy, timeliness, or completeness of any of the data provided at this site. The data provided at "
+    "this site is subject to change at any time. It is understood that the data provided at this site is being used "
+    "at one's own risk."
+)
+
+_KEYS = {
+    "OSM": OSM,
+    "CMAP": CMAP,
+    "NAIP": NAIP,
+    "USGS_3DEP": USGS_3DEP,
+    "NOAA_HRRR": NOAA_HRRR,
+    "AFDC": AFDC,
+    "TPIMS": TPIMS,
+    "OVERTURE": OVERTURE,
+    "CHICAGO": CHICAGO,
+}
 
 
 def credit(*keys):

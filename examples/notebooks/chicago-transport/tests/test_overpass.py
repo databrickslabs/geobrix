@@ -16,6 +16,7 @@ BBOX = (-88.0, 41.0, -87.0, 42.0)
         ("rest_area", ['"highway"="rest_area"']),
         ("hgv_parking", ['"amenity"="parking"]["hgv"~"^(yes|designated)$"', '"capacity:hgv"']),
         ("parking_lot", ['nwr["amenity"="parking"](']),
+        ("car_parking", ['"amenity"="parking"]["capacity"~"^[0-9]{2,}$"']),
         ("charging", ['"amenity"="charging_station"']),
         ("fuel_hgv", ['"highway"="services"]["hgv"]', '"fuel:HGV_diesel"="yes"']),
     ],

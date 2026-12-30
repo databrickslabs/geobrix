@@ -22,3 +22,9 @@ def test_credit_texts_match_the_source_terms():
 def test_credit_refuses_an_unknown_key():
     with pytest.raises(KeyError):
         attribution.credit("NOPE")
+
+
+def test_chicago_credit_and_the_disclaimer_the_city_asks_for():
+    assert "City of Chicago" in attribution.credit("CHICAGO")
+    assert "makes no claims as to the content, accuracy, timeliness, or completeness" in attribution.CHICAGO_DISCLAIMER
+    assert attribution.CHICAGO_DISCLAIMER.startswith("This site provides applications using data")

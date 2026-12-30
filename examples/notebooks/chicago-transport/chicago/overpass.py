@@ -19,6 +19,8 @@ KINDS = {
     "rest_area": ['["highway"="rest_area"]'],
     "hgv_parking": ['["amenity"="parking"]["hgv"~"^(yes|designated)$"]', '["amenity"="parking"]["capacity:hgv"]'],
     "parking_lot": ['["amenity"="parking"]'],
+    # parking that states a capacity of ten or more spaces; the crosswalk keeps a lot of 20 or more that is not for trucks
+    "car_parking": ['["amenity"="parking"]["capacity"~"^[0-9]{2,}$"]'],
     "charging": ['["amenity"="charging_station"]'],
     "fuel_hgv": [
         '["highway"="services"]["hgv"]',

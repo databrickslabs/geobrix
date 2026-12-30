@@ -180,3 +180,9 @@ def test_a_cache_made_for_other_states_is_fetched_again_but_your_own_download_is
     mine.write_text(json.dumps(PAYLOAD))
     afdc.fetch_stations(["WI"], str(mine), _get=_get)
     assert len(calls) == 2  # no sidecar: a file you saved yourself is trusted
+
+
+def test_redacted_request_url_hides_the_key_and_keeps_the_rest():
+    url = afdc.redacted_request_url(["IL", "IN"], api_key="SECRET123")
+    assert "SECRET123" not in url and "api_key=***" in url
+    assert "state=IL%2CIN" in url or "state=IL,IN" in url

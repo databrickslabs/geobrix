@@ -20,20 +20,33 @@ notebooks use: the same stop written two ways has one key.
 import re
 import unicodedata
 
-FAMILIES = ("truck_stop", "truck_parking", "rest_area", "ev_charging", "fuel", "warehouse")
+FAMILIES = ("truck_stop", "truck_parking", "rest_area", "ev_charging", "fuel", "warehouse", "car_parking")
 
 # ---- the shared rules ------------------------------------------------------------------------------------------
 # Regular expressions run on lower-case text with apostrophes removed (`_plain`). They use no backslash, so the same
 # text is a Python pattern and a SQL string.
 
-# Truck-stop chains. A name or brand that matches, in a fuel or travel category, is a truck stop whatever the category.
+# Truck-stop chains. The brand or the name of a fuel, convenience or travel place has to name the chain in the way a
+# truck stop is named: a bare `petro` is also "Petro Mart" and `petro-canada`, a bare `loves` is also a country store.
 TRUCK_BRAND_RX = (
-    "(^|[^a-z])(loves|pilot|flying j|petro|road ranger|sapp bros|one9|travelcenters|travel centers of america)"
-    "([^a-z]|$)|^ta([^a-z]|$)|(^|[^a-z])ta (petro|travel|express)"
+    "(^|[^a-z])(loves (travel|truck stop|truckstop|truck-stop|#?[0-9])|pilot (pilot|travel|flying|truck|fuel|gas)|"
+    "flying j|road ranger|sapp bros|one9|travelcenters|travel centers of america|petro (stopping|travel))"
+    "|^pilot$|^loves$|^petro [a-z ]*#[0-9]|^ta([^a-z]|$)|(^|[^a-z])ta (petro|travel|express)"
+)
+# A chain's name that is not a stop: a charger, a service bay, a CNG island, a mart (a card-lock) or a Speedco.
+NOT_STOP_RX = (
+    "charging|electric vehicle|(^|[^a-z])ev([^a-z]|$)|truck care|truck service|tire service|repair|service center|"
+    "alternative energy|(^|[^a-z])cng([^a-z]|$)|rv stop|speedco|(^|[^a-z])mart([^a-z]|$)"
 )
 REST_AREA_RX = "rest area|rest stop|welcome center|service plaza|oasis"
 TRUCK_PARKING_RX = "(^|[^a-z])(truck|trucks|trucker|truckers|trailer|trailers|semi|hgv|tractor)([^a-z]|$)"
 SCALE_RX = "(^|[^a-z])scales?([^a-z]|$)"
+# A freight business (a carrier, a courier, a broker) is an office and a yard; it is a warehouse only when the name
+# says it is a facility.
+FACILITY_RX = (
+    "warehouse|warehousing|distribution|fulfillment|cross dock|crossdock|terminal|depot|cartage|storage|"
+    "logistics (center|centre|park|hub|campus)|(^|[^a-z])(dc|hub|yard)([^a-z]|$)"
+)
 
 # Overture `taxonomy.primary` values (the taxonomy replaced `categories`).
 BRAND_GATE = (
@@ -43,18 +56,14 @@ BRAND_GATE = (
     "convenience_store",
     "truck_stop",
     "travel_service",
-    "truck_repair",
 )
 REST_GATE = ("parking", "parking_lot", "travel_service", "visitor_center")
 PARKING = ("parking", "parking_lot")
 FUEL = ("gas_station", "fueling_station", "truck_gas_station")
-WAREHOUSE = (
-    "warehouse",
-    "distribution_service",
-    "motor_freight_trucking",
-    "freight_and_cargo_service",
-    "freight_forwarding_agency",
-)
+# Sites where goods sit: always a warehouse.
+WAREHOUSE = ("warehouse", "distribution_service")
+# Businesses that move freight: a warehouse only with a facility word (`FACILITY_RX`).
+FREIGHT = ("motor_freight_trucking", "freight_and_cargo_service", "freight_forwarding_agency")
 
 # The spiders of All the Places the series reads (see `chicago.atp.SPIDERS`): each one is one chain.
 ATP_FAMILY = {
@@ -65,21 +74,32 @@ ATP_FAMILY = {
     "kwik_trip": "fuel",
 }
 
+# OSM car lots: a stated capacity of at least this many spaces.
+CAR_LOT_MIN_CAPACITY = 20
+
 # City of Chicago business licences: the types that are stops. A garage or a valet licence says nothing about trucks.
 LICENCE_FAMILY = {"Filling Station": "fuel", "Wholesale Food Establishment": "warehouse"}
 
 
 def _plain(*parts):
-    """Lower-case text of the non-empty parts with apostrophes removed, so Love's and Loves are one word."""
-    text = " ".join(p for p in parts if p)
+    """Lower-case text of the non-empty parts with apostrophes removed, so Love's and Loves are one word.
+
+    A part that is empty or only spaces is left out, as the SQL form does with `nullif(trim(part), '')`.
+    """
+    text = " ".join(p.strip(" ") for p in parts if p and p.strip(" "))
     return text.lower().replace("'", "").replace("\u2019", "")
+
+
+def _is_stop_name(plain):
+    """True when the text names a truck-stop chain and is not a charger, service bay or mart of it."""
+    return bool(re.search(TRUCK_BRAND_RX, plain)) and not re.search(NOT_STOP_RX, plain)
 
 
 def _overture(taxonomy, brand, name):
     plain = _plain(brand, name)
     if taxonomy == "truck_stop":
         return "truck_stop"
-    if taxonomy in BRAND_GATE and re.search(TRUCK_BRAND_RX, plain):
+    if taxonomy in BRAND_GATE and _is_stop_name(plain):
         return "truck_stop"
     if taxonomy == "truck_gas_station" and re.search(SCALE_RX, plain):
         return None
@@ -87,28 +107,48 @@ def _overture(taxonomy, brand, name):
         return "rest_area"
     if taxonomy in PARKING and re.search(TRUCK_PARKING_RX, plain):
         return "truck_parking"
+    if taxonomy in PARKING:
+        return "car_parking"
     if taxonomy == "ev_charging_station":
         return "ev_charging"
     if taxonomy in FUEL:
         return "fuel"
     if taxonomy in WAREHOUSE:
         return "warehouse"
+    if taxonomy in FREIGHT and re.search(FACILITY_RX, plain):
+        return "warehouse"
     return None
+
+
+def _capacity(value):
+    """The whole number an OSM `capacity` tag states, else None (`many`, `20-30` and `` are not counts)."""
+    m = re.fullmatch(r"\s*(\d+)\s*", str(value)) if value is not None else None
+    return int(m.group(1)) if m else None
+
+
+def _osm_parking(tags):
+    """Truck parking, a car lot or nothing for an `amenity=parking` element."""
+    hgv = tags.get("hgv")
+    if hgv == "designated" or "capacity:hgv" in tags:
+        return "truck_parking"
+    if hgv == "yes":  # heavy vehicles may enter; it is truck parking only when the element says it is for them
+        return "truck_parking" if re.search(TRUCK_PARKING_RX, _plain(tags.get("name"), tags.get("operator"))) else None
+    capacity = _capacity(tags.get("capacity"))
+    return "car_parking" if capacity is not None and capacity >= CAR_LOT_MIN_CAPACITY else None
 
 
 def _osm(tags):
     plain = _plain(tags.get("brand"), tags.get("name"), tags.get("operator"))
-    hgv = tags.get("hgv") in ("yes", "designated") or "capacity:hgv" in tags
     if tags.get("amenity") == "charging_station":
         return "ev_charging"
     if tags.get("highway") == "rest_area":
         return "rest_area"
     if tags.get("highway") == "services" or tags.get("amenity") == "fuel":
-        if re.search(TRUCK_BRAND_RX, plain):
+        if _is_stop_name(plain):
             return "truck_stop"
         return "rest_area" if tags.get("highway") == "services" else "fuel"
-    if tags.get("amenity") == "parking" and hgv:
-        return "truck_parking"
+    if tags.get("amenity") == "parking":
+        return _osm_parking(tags)
     return None
 
 
@@ -119,6 +159,8 @@ def family(provider, record):
     if provider == "osm":
         return _osm(record)
     if provider == "atp":
+        if re.search(NOT_STOP_RX, _plain(record.get("name"))):  # a Speedco service centre sits on the Love's spider
+            return None
         return ATP_FAMILY.get(record.get("spider"))
     if provider == "chicago_licences":
         return LICENCE_FAMILY.get(record.get("license_description"))
@@ -135,21 +177,37 @@ def _in(col, values):
     return f"{col} IN ({', '.join(repr(v) for v in values)})"
 
 
+def _sql_plain(*parts):
+    """The SQL form of `_plain`: the non-empty parts, lower case, apostrophes removed."""
+    cleaned = ", ".join(f"nullif(trim({p}), '')" for p in parts)
+    return f"translate(lower(concat_ws(' ', {cleaned})), concat(chr(39), '\u2019'), '')"
+
+
 def family_sql_overture(taxonomy="taxonomy.primary", brand="brand.names.primary", name="names.primary"):
     """The Overture rule of `family` as one SQL CASE over the Overture places columns (the defaults are their paths)."""
-    plain = f"translate(lower(concat_ws(' ', {brand}, {name})), concat(chr(39), '\u2019'), '')"
+    plain = _sql_plain(brand, name)
     return (
         "CASE "
         f"WHEN {taxonomy} = 'truck_stop' THEN 'truck_stop' "
-        f"WHEN {_in(taxonomy, BRAND_GATE)} AND {plain} RLIKE '{TRUCK_BRAND_RX}' THEN 'truck_stop' "
+        f"WHEN {_in(taxonomy, BRAND_GATE)} AND {plain} RLIKE '{TRUCK_BRAND_RX}' "
+        f"AND NOT {plain} RLIKE '{NOT_STOP_RX}' THEN 'truck_stop' "
         f"WHEN {taxonomy} = 'truck_gas_station' AND {plain} RLIKE '{SCALE_RX}' THEN CAST(NULL AS STRING) "
         f"WHEN {_in(taxonomy, REST_GATE)} AND {plain} RLIKE '{REST_AREA_RX}' THEN 'rest_area' "
         f"WHEN {_in(taxonomy, PARKING)} AND {plain} RLIKE '{TRUCK_PARKING_RX}' THEN 'truck_parking' "
+        f"WHEN {_in(taxonomy, PARKING)} THEN 'car_parking' "
         f"WHEN {taxonomy} = 'ev_charging_station' THEN 'ev_charging' "
         f"WHEN {_in(taxonomy, FUEL)} THEN 'fuel' "
         f"WHEN {_in(taxonomy, WAREHOUSE)} THEN 'warehouse' "
+        f"WHEN {_in(taxonomy, FREIGHT)} AND {plain} RLIKE '{FACILITY_RX}' THEN 'warehouse' "
         "END"
     )
+
+
+def family_sql_atp(spider="spider", name="name"):
+    """The All the Places rule of `family` as one SQL CASE: the spider's family, unless the name is a service bay."""
+    whens = " ".join(f"WHEN '{k}' THEN '{v}'" for k, v in ATP_FAMILY.items())
+    not_stop = f"{_sql_plain(name)} RLIKE '{NOT_STOP_RX}'"
+    return f"CASE WHEN {not_stop} THEN CAST(NULL AS STRING) ELSE CASE {spider} {whens} END END"
 
 
 # ---- normalisers ----------------------------------------------------------------------------------------------

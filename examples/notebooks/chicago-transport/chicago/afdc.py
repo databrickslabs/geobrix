@@ -37,6 +37,11 @@ def request_url(states, api_key="DEMO_KEY"):
     return f"{AFDC_URL}?{urlencode(q, safe=',')}"
 
 
+def redacted_request_url(states, api_key="DEMO_KEY"):
+    """`request_url` with the key replaced by `***`: the form to record or print."""
+    return _http.redact(request_url(states, api_key))
+
+
 def _read_cached(out_path, request_key):
     if not _cache.valid(out_path, request_key):
         return None

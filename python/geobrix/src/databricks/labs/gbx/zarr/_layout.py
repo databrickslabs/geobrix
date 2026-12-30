@@ -11,6 +11,8 @@ The last two dimensions are the spatial ones; any before them are leading dimens
 - ``maps``: one leading step, large spatial tiles (a map at a time).
 - ``series``: 32 x 32 spatial tiles, long runs of leading steps (point time series).
 - ``balanced`` (the default): 24 leading steps, spatial tiles sized to fill the rest.
+- ``web``: 256 x 256 spatial tiles and one step per chunk on every leading dimension (a
+  store a web map reads; one chunk is one tile of a web tile matrix set).
 
 Only the first leading dimension takes the preset's leading size; any other leading
 dimension has chunks of 1. A one-dimensional array has a single chunk dimension of about
@@ -28,6 +30,7 @@ __all__ = [
     "SHARD_CAP_BYTES",
     "SHARD_MAX_CHUNKS",
     "PRESETS",
+    "WEB_TILE",
     "check_shard",
     "chunk_layout",
     "coordinate_chunks",
@@ -41,7 +44,8 @@ SHARD_CAP_BYTES = 128 << 20
 # inner chunk from a shard's chunk rows costs about 3 us per inner chunk of the shard,
 # 13 ms at 4,096 (a third of one Volume object open) and 0.3 s at 93,312.
 SHARD_MAX_CHUNKS = 4096
-PRESETS = ("maps", "series", "balanced")
+PRESETS = ("maps", "series", "balanced", "web")
+WEB_TILE = 256
 _SERIES_TILE = 32
 _BALANCED_LEAD = 24
 _MIN_SPATIAL = 8
@@ -72,6 +76,9 @@ def _preset_chunks(
                 1, TARGET_CHUNK_BYTES // (_SERIES_TILE * _SERIES_TILE * itemsize)
             )
             lead[0] = _clip(steps, lead_dims[0])
+    elif preset == "web":
+        # one chunk is one 256 x 256 tile of a tile matrix set, one step per leading chunk
+        spatial = (_clip(WEB_TILE, ny), _clip(WEB_TILE, nx))
     else:  # balanced
         if lead:
             lead[0] = _clip(_BALANCED_LEAD, lead_dims[0])

@@ -3,8 +3,8 @@
 The baseline of the series scores every candidate pair of records from two providers, decides with two thresholds
 calibrated on labelled pairs, and measures itself on labelled pairs it never tuned on.
 
-* `stratified_audit` picks the pairs the user labels: the same number from each fifth of the score range, a calibration
-  part and a held-out part, chosen by a seeded hash so a re-run gives the same pairs.
+* `stratified_audit` picks the pairs the user labels: by family group and score fifth, within a spatial gate, a
+  calibration part and a held-out part split by record, chosen by a seeded hash so a re-run gives the same pairs.
 * `thresholds` gives the score above which a pair is a match (`t_hi`) and the score below which it is not (`t_lo`).
 * `mutual_best_sql`, `anchor_star` and `entity_ids` turn scored pairs into links and entities.
 * `silver_labels_sql` labels pairs from deterministic keys when the user has not labelled enough yet.
@@ -50,6 +50,83 @@ def pair_split(pair_key, frac=0.7, seed=SEED):
     return sa if sa == sb else None
 
 
+TRUCK_FAMILIES = ("truck_stop", "truck_parking", "rest_area")
+# The 200 audit pairs by family group: the series is about truck stops and charging stations, so the queue leans
+# toward them.
+GROUP_SHARES = {"truck": 80, "ev": 60, "other": 60}
+SPLITS = ("calibration", "held_out")
+
+
+def family_group(family):
+    """`truck` for the truck families, `ev` for charging stations, `other` for every other family."""
+    if family in TRUCK_FAMILIES:
+        return "truck"
+    return "ev" if family == "ev_charging" else "other"
+
+
+def group_sql(col="family"):
+    """The SQL expression of `family_group` for the column `col`."""
+    trucks = ", ".join(f"'{f}'" for f in TRUCK_FAMILIES)
+    return f"CASE WHEN {col} IN ({trucks}) THEN 'truck' WHEN {col} = 'ev_charging' THEN 'ev' ELSE 'other' END"
+
+
+def _apportion(total, weights, caps=None):
+    """Split the integer `total` over the keys of `weights` in proportion (largest remainder), at most `caps` each."""
+    keys = list(weights)
+    caps = caps or {}
+    out = {k: 0 for k in keys}
+    live = [k for k in keys if weights[k] > 0 and caps.get(k, total) > 0]
+    left = total
+    while left > 0 and live:
+        w = sum(weights[k] for k in live)
+        raw = {k: left * weights[k] / w for k in live}
+        give = {k: min(int(raw[k]), caps.get(k, left) - out[k]) for k in live}
+        rest = left - sum(give.values())
+        for k in sorted(live, key=lambda k: (-(raw[k] - int(raw[k])), k)):
+            if rest > 0 and give[k] < caps.get(k, left) - out[k]:
+                give[k] += 1
+                rest -= 1
+        for k in live:
+            out[k] += give[k]
+        left = total - sum(out.values())
+        live = [k for k in live if out[k] < caps.get(k, total)]
+        if sum(give.values()) == 0:
+            break
+    return out
+
+
+def _spread(total, k=5):
+    """`total` over `k` strata as evenly as it goes, the remainder to the highest strata."""
+    base, extra = divmod(int(total), k)
+    return [base + (1 if i >= k - extra else 0) for i in range(k)]
+
+
+def allocate_audit(avail, shares, n, n_cal):
+    """How many pairs to take from each (group, split): the share of the group, or all it has when it is short.
+
+    `avail` maps (group, split) to the number of pairs the pool holds. The shares fix `n` pairs over the groups and
+    `n_cal` of them to calibration; a group that cannot fill its part gives the rest to the others, in proportion to
+    their shares and up to what they hold. Never fails: when the whole pool is smaller than `n`, everything is taken.
+    Returns `(take, short)`: pairs per (group, split), and per group the pairs it was short of.
+    """
+    groups = list(shares)
+    n_g = _apportion(n, shares)
+    cal_g = _apportion(n_cal, n_g)
+    target = {}
+    for g in groups:
+        target[(g, "calibration")] = cal_g[g]
+        target[(g, "held_out")] = n_g[g] - cal_g[g]
+    take = {k: min(target[k], avail.get(k, 0)) for k in target}
+    short = {g: sum(target[(g, sp)] - take[(g, sp)] for sp in SPLITS) for g in groups}
+    for sp in SPLITS:
+        deficit = sum(target[(g, sp)] - take[(g, sp)] for g in groups)
+        spare = {g: avail.get((g, sp), 0) - take[(g, sp)] for g in groups}
+        extra = _apportion(deficit, {g: shares[g] for g in groups}, caps={g: spare[g] for g in groups})
+        for g in groups:
+            take[(g, sp)] += extra[g]
+    return take, {g: v for g, v in short.items() if v > 0}
+
+
 def stratified_audit(
     scores_pdf,
     n=200,
@@ -61,85 +138,106 @@ def stratified_audit(
     d_col="d_m",
     gate_m=None,
     family_col=None,
-    min_per_family=0,
+    shares=None,
+    min_per_family=1,
 ):
-    """The pairs to label: `n` pairs, the same number from each fifth of the scores, in two splits.
+    """The pairs to label: `n` pairs by family group and score fifth, in two splits.
 
-    `scores_pdf` has one row per candidate pair: `key_col` (`a_id|b_id`) and `score_col`, and `d_col`, the distance of
-    the pair in metres, when `gate_m` is given. With `gate_m` only the pairs at most that far apart are in the pool:
-    the candidates of a blocking rule that pairs every record with its nearest neighbours are mostly pairs tens or
-    hundreds of kilometres apart, which nobody needs to label.
+    `scores_pdf` has one row per candidate pair: `key_col` (`a_id|b_id`) and `score_col`, `d_col`, the distance of the
+    pair in metres, when `gate_m` is given, and `family_col`. With `gate_m` only the pairs at most that far apart are
+    in the pool: the candidates of a blocking rule that pairs every record with its nearest neighbours are mostly
+    pairs tens to hundreds of kilometres apart, which nobody needs to label.
 
     Each pair belongs to a split by its records (`pair_split`): both records on the calibration side, both on the
-    held-out side, or neither (the pair is not in the pool). The pool is ordered by score (ties by a hash of the key
-    and the seed) and cut into five strata of equal size. In each stratum the `n_cal / 5` calibration pairs and the
-    `(n - n_cal) / 5` held-out pairs with the smallest hash are the sample. `n_relabel` pairs of the calibration part
-    (the same number from each stratum) are marked to be shown again later, to measure how often the labeller agrees
-    with themselves.
+    held-out side, or neither (the pair is not in the pool). With `family_col` the pairs are in the groups of
+    `family_group` and `shares` (default `GROUP_SHARES`) says how many of the `n` pairs each group gets; without it
+    all pairs are one group. In each group the pool is ordered by score (ties by a hash of the key and the seed) and
+    cut into five strata of equal size, and each stratum gives the same number of pairs (smallest hash first) to each
+    split. A group whose pool is short gives what it has and `allocate_audit` hands the rest to the others, so the
+    function never fails on a short pool; the shortfall is in `result.attrs["short"]`. `n_relabel` calibration pairs
+    (in proportion to the groups, the same number from each stratum) are marked to be shown again later, to measure
+    how often the labeller agrees with themselves. A family of a group that the sample leaves out is topped up to
+    `min_per_family` pairs, swapped in for pairs of the family with the most in the same group, stratum and split.
 
-    With `family_col` and `min_per_family`, a family of the pool that the sample holds fewer than `min_per_family`
-    times is topped up: pairs of that family (smallest hash first, spread over the strata and the two splits) take
-    the place of pairs of the family with the most pairs in the same stratum and split, so the sizes of the strata,
-    of the splits and of the re-label part do not change. Thin families stay in the queue; the sample is otherwise
-    uniform over the pool.
-
-    Returns `pair_key`, `score`, `stratum` (1 is the lowest scores), `split` (`calibration` or `held_out`), `relabel`.
+    Returns `pair_key`, `score`, `stratum` (1 is the lowest scores of its group), `split` (`calibration` or
+    `held_out`), `relabel`, `family_group` (`all` without `family_col`).
     """
-    if n % 5 or n_cal % 5 or n_relabel % 5:
-        raise ValueError(f"n={n}, n_cal={n_cal} and n_relabel={n_relabel} must each be a multiple of 5 (five strata).")
-    per, per_cal, per_re = n // 5, n_cal // 5, n_relabel // 5
-    if per_re > per_cal or per_cal > per:
-        raise ValueError("need n_relabel <= n_cal <= n.")
     df = pd.DataFrame({"pair_key": scores_pdf[key_col].to_numpy(), "score": scores_pdf[score_col].to_numpy()})
     if family_col is not None:
         df["family"] = scores_pdf[family_col].to_numpy()
+        df["family_group"] = [family_group(f) for f in df["family"]]
+        shares = shares or GROUP_SHARES
+    else:
+        df["family_group"] = "all"
+        shares = {"all": n}
     if gate_m is not None:
         if d_col not in scores_pdf.columns:
             raise ValueError(
                 f"`gate_m` needs the distance column {d_col!r} in the scores. Fix: pass d_col or add the column."
             )
         df = df[(scores_pdf[d_col].to_numpy() <= gate_m)].reset_index(drop=True)
-    if len(df) < n * 5 or df["pair_key"].duplicated().any():
-        raise ValueError(
-            f"{len(df)} candidate pairs{'' if gate_m is None else f' within {gate_m:g} m'}: the audit needs at least "
-            f"{n * 5} distinct pairs so each of the five strata has more than {per} to choose from. "
-            f"Fix: block more widely, widen the gate or lower n."
-        )
+    if df["pair_key"].duplicated().any():
+        raise ValueError("a pair key is twice in the scores. Fix: score each candidate pair once.")
     df["h"] = [_hash(seed, k) for k in df["pair_key"]]
     df["split"] = [pair_split(k, n_cal / n, seed) for k in df["pair_key"]]
     df = df[df["split"].notna()]
-    df = df.sort_values(["score", "h"], kind="mergesort").reset_index(drop=True)
-    df["stratum"] = (np.arange(len(df)) * 5 // len(df)) + 1
+    avail = {(g, sp): int(((df["family_group"] == g) & (df["split"] == sp)).sum()) for g in shares for sp in SPLITS}
+    take, short = allocate_audit(avail, shares, n, n_cal)
+    df = df.sort_values(["family_group", "score", "h"], kind="mergesort").reset_index(drop=True)
+    df["stratum"] = 0
+    for g, idx in df.groupby("family_group").groups.items():
+        df.loc[idx, "stratum"] = (np.arange(len(idx)) * 5 // len(idx)) + 1
     picked = []
-    for st, g in df.groupby("stratum"):
-        cal = g[g["split"] == "calibration"].sort_values("h").head(per_cal).reset_index(drop=True)
-        held = g[g["split"] == "held_out"].sort_values("h").head(per - per_cal).reset_index(drop=True)
-        if len(cal) < per_cal or len(held) < per - per_cal:
-            raise ValueError(
-                f"stratum {st} has {len(cal)} calibration and {len(held)} held-out pairs, and needs {per_cal} and "
-                f"{per - per_cal}. Fix: block more widely, widen the gate or lower n."
-            )
-        cal["relabel"] = np.arange(len(cal)) < per_re
-        held["relabel"] = False
-        picked += [cal, held]
-    out = pd.concat(picked, ignore_index=True)
+    for (g, sp), t in take.items():
+        pool = df[(df["family_group"] == g) & (df["split"] == sp)]
+        chosen = []
+        for st, want in zip(range(1, 6), _spread(t)):
+            chosen.append(pool[pool["stratum"] == st].sort_values("h").head(want))
+        got = pd.concat(chosen) if chosen else pool.head(0)
+        if len(got) < t:  # a stratum was short: fill from the others of the group and split
+            rest = pool[~pool["pair_key"].isin(got["pair_key"])].sort_values("h").head(t - len(got))
+            got = pd.concat([got, rest])
+        picked.append(got.assign(relabel=False))
+    out = pd.concat(picked, ignore_index=True) if picked else df.head(0).assign(relabel=False)
+    out = _mark_relabel(out, n_relabel)
     if family_col is not None and min_per_family:
         out = _top_up_families(out, df, min_per_family)
-    return out[["pair_key", "score", "stratum", "split", "relabel"]].sort_values("pair_key").reset_index(drop=True)
+    out = out[["pair_key", "score", "stratum", "split", "relabel", "family_group"]]
+    out = out.sort_values("pair_key").reset_index(drop=True)
+    out.attrs["short"] = short
+    return out
+
+
+def _mark_relabel(out, n_relabel):
+    """Mark `n_relabel` calibration pairs, in proportion to the groups and the same number from each stratum."""
+    out = out.copy()
+    cal = out[out["split"] == "calibration"]
+    sizes = {g: int((cal["family_group"] == g).sum()) for g in out["family_group"].unique()}
+    per_group = _apportion(min(n_relabel, len(cal)), sizes, caps=sizes)
+    for g, k in per_group.items():
+        mine = cal[cal["family_group"] == g]
+        marked = []
+        for st, want in zip(range(1, 6), _spread(k)):
+            marked += mine[mine["stratum"] == st].sort_values("h").head(want).index.tolist()
+        if len(marked) < k:
+            marked += mine.drop(index=marked).sort_values("h").head(k - len(marked)).index.tolist()
+        out.loc[marked, "relabel"] = True
+    return out
 
 
 def _top_up_families(out, pool, min_per_family):
-    """Swap pairs of the biggest family for pairs of each family that `out` holds fewer than `min_per_family` times."""
+    """Swap pairs of the biggest family of a group for pairs of each family that `out` holds too few times."""
     out = out.copy()
     slots = [(st, sp) for st in (5, 4, 3, 2, 1) for sp in ("calibration", "held_out")]
     for fam in sorted(pool["family"].unique()):
+        grp = family_group(fam)
         have = int((out["family"] == fam).sum())
         free = pool[(pool["family"] == fam) & ~pool["pair_key"].isin(out["pair_key"])]
-        for i in range(max(0, min(min_per_family, int((pool["family"] == fam).sum())) - have)):
+        for i in range(max(0, min(min_per_family, have + len(free)) - have)):
             r = (i * 2) % len(slots)
             for st, sp in slots[r:] + slots[:r]:
                 cand = free[(free["stratum"] == st) & (free["split"] == sp)].sort_values("h")
-                cell = out[(out["stratum"] == st) & (out["split"] == sp)]
+                cell = out[(out["family_group"] == grp) & (out["stratum"] == st) & (out["split"] == sp)]
                 counts = cell["family"].value_counts()
                 if cand.empty or counts.empty or counts.index[0] == fam or counts.iloc[0] <= min_per_family:
                     continue

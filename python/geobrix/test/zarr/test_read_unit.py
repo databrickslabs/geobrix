@@ -761,14 +761,25 @@ def test_parse_documents_keeps_a_corrupt_group_out_of_the_arrays():
 
 def test_an_undecodable_array_is_a_coordinate_only_if_it_is_one_dimensional(tmp_path):
     names = np.array(["a", "bb"], dtype=object)
-    # a string array of the dimension's own name and dims: labels that cannot be read
+    # a string array of the dimension's own name and dims: its text is the dimension's labels
     one_d = _group(
         tmp_path / "one.zarr",
         v=((2,), ("x",), "f4", 1),
         x=((2,), ("x",), str, names),
     )
+    cfg, table = _table(one_d, variables=["v"])
+    assert dict(cfg.columns) == {"x": "string", "v": "float"}
+    assert sorted(table.column("x").to_pylist()) == ["a", "bb"]
+    # one of another unreadable type has labels nobody can read
+    other = _group(
+        tmp_path / "other.zarr",
+        v=((2,), ("x",), "f4", 1),
+        x=((2,), ("x",), str, names),
+    )
+    doc = other / "x" / "zarr.json"
+    doc.write_text(doc.read_text().replace('"string"', '"r16"'))
     with pytest.raises(ZarrUnsupported, match="no labels for 'x'"):
-        _plan(one_d, output="table")
+        _plan(other, output="table")
     # the same name on a 2-D array is not a coordinate of x: x is labelled by position
     two_d = _group(
         tmp_path / "two.zarr",
@@ -1330,7 +1341,7 @@ def test_stale_consolidated_metadata_is_never_served(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("source", ["path", "registered"])
-def test_an_undecodable_array_raises_only_when_it_is_decoded(
+def test_a_text_coordinate_labels_and_a_text_variable_is_refused(
     tmp_path, monkeypatch, caplog, source
 ):
     path = H.store_with_a_string_coordinate(tmp_path / "st.zarr")
@@ -1343,21 +1354,44 @@ def test_an_undecodable_array_raises_only_when_it_is_decoded(
         rows = H.read_blocks(src)  # the rest reads
     got, seen = H.assemble(rows, "v", (3,))
     assert seen.all() and list(got) == [1, 2, 3]
-    assert rows[0]["coord_start"] == [None]  # no label for a string coordinate
-    assert any("station" in r.getMessage() for r in caplog.records)
-    # asking for the array, or for labels from it, names it
+    assert rows[0]["coord_start"] == ["a"]  # the text coordinate labels the blocks
+    # the coordinate decodes, so it is not reported as left out
+    assert not any("station" in r.getMessage() for r in caplog.records)
+    # asking for the array as a variable names it
     with pytest.raises(ZarrUnsupported) as e:
         H.plan(src, variables=["station"])
     assert "'station'" in str(e.value) and "Fix:" in str(e.value)
-    with pytest.raises(ZarrUnsupported) as e:
-        H.plan(src, sel={"station": "a"})
-    assert "'station'" in str(e.value)
-    with pytest.raises(ZarrUnsupported) as e:
-        H.plan(src, output="table")
-    assert "'station'" in str(e.value)
+    assert H.read_table(src, sel={"station": "a"})[1].column("v").to_pylist() == [1.0]
+    _, table = H.read_table(src)
+    assert table.column("station").to_pylist() == ["a", "bb", "ccc"]
     by_position = H.read_blocks(src, isel={"station": [0, 2]})
     _, seen = H.assemble(by_position, "v", (3,))
     assert list(seen) == [True, False, True]
+
+
+@pytest.mark.parametrize("source", ["path", "registered"])
+def test_an_undecodable_array_that_is_not_text_is_left_out_and_named(
+    tmp_path, monkeypatch, caplog, source
+):
+    """A coordinate of another unreadable dtype still raises when its labels are asked for, and is warned about."""
+    import zarr
+
+    path = H.store_with_a_string_coordinate(tmp_path / "st.zarr")
+    zarr.open_group(str(path), mode="a", zarr_format=3).create_array(
+        "flag", shape=(3,), chunks=(2,), dtype="c8", dimension_names=("flag",)
+    )
+    (path / "flag" / "zarr.json").write_text(
+        (path / "flag" / "zarr.json").read_text().replace("complex64", "r16")
+    )
+    src = (
+        str(path)
+        if source == "path"
+        else H.registered_source(monkeypatch, path, overlay=tmp_path / "ov")
+    )
+    with caplog.at_level(logging.WARNING, logger=_read.__name__):
+        H.plan(src)
+    assert any("flag" in r.getMessage() for r in caplog.records)
+    assert not any("station" in r.getMessage() for r in caplog.records)
 
 
 @pytest.mark.parametrize("layout", ["era5_v3_unsharded", "era5_v2"])

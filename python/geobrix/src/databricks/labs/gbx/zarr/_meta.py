@@ -1011,6 +1011,75 @@ def _decode_duration(
     return out
 
 
+_V3_TEXT_TYPES = ("string", "str")
+
+
+def is_text_document(metas: dict, path: str) -> bool:
+    """Whether the documents of the array at ``path`` (``metas``, keyed by store key) say its values are text.
+
+    Decided from the documents alone, so it holds for an array GeoBrix cannot decode: a v3
+    ``string`` data type, or a v2 unicode (``<U``) or object (``|O``, which zarr-python 3 reads
+    as text through a ``vlen-utf8`` filter) dtype.
+    """
+    try:
+        if f"{path}/zarr.json" in metas:
+            doc = json.loads(metas[f"{path}/zarr.json"])
+            return (
+                doc.get("node_type") == "array"
+                and doc.get("data_type") in _V3_TEXT_TYPES
+            )
+        if f"{path}/.zarray" in metas:
+            return np.dtype(json.loads(metas[f"{path}/.zarray"])["dtype"]).kind in "OU"
+    except (KeyError, TypeError, ValueError, AttributeError):
+        pass
+    return False
+
+
+def is_text_coord(meta: ArrayMeta) -> bool:
+    """Whether a coordinate's labels are text: a string array, or an integer index with a ``gbx:labels`` list.
+
+    A string array has no ``ArrayMeta`` (GeoBrix cannot decode it as numbers: it is read by
+    ``is_text_document`` and zarr-python); the index is a normal integer array whose
+    ``gbx:labels`` attribute names each of its values.
+    """
+    return np.dtype(meta.dtype).kind in "iu" and isinstance(
+        meta.attrs.get("gbx:labels"), list
+    )
+
+
+def text_labels(values: np.ndarray, meta: ArrayMeta | None = None) -> np.ndarray:
+    """The labels of a text coordinate as an object array of ``str``.
+
+    An integer index with ``gbx:labels`` maps each value to the label at that position; a value
+    outside the list raises ``ZarrUnsupported``. Text values are decoded to ``str``.
+    """
+    values = np.asarray(values)
+    labels = None if meta is None else meta.attrs.get("gbx:labels")
+    if labels is not None and values.dtype.kind in "iu":
+        names = np.asarray([str(x) for x in labels], dtype=object)
+        bad = (values < 0) | (values >= len(names))
+        if bad.any():
+            raise ZarrUnsupported(
+                f"index {int(values[bad].flat[0])} of coordinate "
+                f"{meta.name if meta else ''!r} has no label: gbx:labels lists "
+                f"{len(names)}",
+                fix="correct the gbx:labels attribute, or the index values",
+            )
+        out = np.empty(values.shape, dtype=object)
+        out[...] = names[values]
+        return out
+    out = np.empty(values.shape, dtype=object)
+    flat = out.reshape(-1)
+    for i, x in enumerate(values.reshape(-1).tolist()):
+        if not isinstance(x, (str, bytes)):
+            raise ZarrUnsupported(
+                f"coordinate {meta.name if meta else ''!r} holds {type(x).__name__} values, not text",
+                fix="read the other arrays, or rewrite this one with a string dtype",
+            )
+        flat[i] = x.decode() if isinstance(x, bytes) else x
+    return out
+
+
 def decode_coord(
     values: np.ndarray, meta: ArrayMeta, *, use_zarr_fill_value_as_mask=None
 ) -> np.ndarray:

@@ -692,6 +692,14 @@
         {
           "in": "0.6.2",
           "note": "A CF forecast_period coordinate reads as INTERVAL DAY TO SECOND instead of its stored number."
+        },
+        {
+          "in": "0.6.2",
+          "note": "A dimension labelled by text reads as a STRING column with its labels, and sel takes the labels."
+        },
+        {
+          "in": "0.6.2",
+          "note": "A dimension's coordinate is found in the nearest ancestor group, not only the array's own group and the root."
         }
       ]
     }

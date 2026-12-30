@@ -442,3 +442,74 @@ def store_with_a_string_coordinate(path):
     )
     s[:] = np.array(["a", "bb", "ccc"], dtype=object)
     return path
+
+
+def labelled_store(path):
+    """v over (scenario, latitude, longitude); scenario is an int index with gbx:labels."""
+    import zarr
+
+    g = zarr.open_group(str(path), mode="w", zarr_format=3)
+    s = g.create_array("scenario", shape=(3,), chunks=(3,), dtype="i4", dimension_names=("scenario",),
+                       attributes={"gbx:labels": ["ssp126", "ssp245", "ssp585"]})  # fmt: skip
+    s[:] = [0, 1, 2]
+    for name, vals, units in (
+        ("latitude", [1.0, 0.0], "degrees_north"),
+        ("longitude", [0.0, 1.0], "degrees_east"),
+    ):
+        a = g.create_array(
+            name,
+            shape=(2,),
+            chunks=(2,),
+            dtype="f8",
+            dimension_names=(name,),
+            attributes={"units": units},
+        )
+        a[:] = vals
+    v = g.create_array(
+        "v",
+        shape=(3, 2, 2),
+        chunks=(3, 2, 2),
+        dtype="f4",
+        dimension_names=("scenario", "latitude", "longitude"),
+    )
+    v[:] = np.arange(12, dtype="f4").reshape(3, 2, 2)
+    return path
+
+
+def nested_store(path, root_copy=False):
+    """The public HRRR Zarr layout: the data array two groups below its projection coordinates."""
+    import zarr
+
+    g = zarr.open_group(str(path), mode="w", zarr_format=3)
+    top = g.require_group("2m_above_ground").require_group("TMP")
+    y = top.create_array(
+        "projection_y_coordinate",
+        shape=(3,),
+        chunks=(3,),
+        dtype="f8",
+        dimension_names=("projection_y_coordinate",),
+    )
+    y[:] = [6000.0, 3000.0, 0.0]
+    x = top.create_array(
+        "projection_x_coordinate",
+        shape=(4,),
+        chunks=(4,),
+        dtype="f8",
+        dimension_names=("projection_x_coordinate",),
+    )
+    x[:] = [0.0, 3000.0, 6000.0, 9000.0]
+    if (
+        root_copy
+    ):  # a same-named coordinate further up, with other values: the nearest one must win
+        r = g.create_array(
+            "projection_x_coordinate",
+            shape=(4,),
+            chunks=(4,),
+            dtype="f8",
+            dimension_names=("projection_x_coordinate",),
+        )
+        r[:] = [-1.0, -2.0, -3.0, -4.0]
+    data = top.require_group("2m_above_ground").create_array(
+        "TMP", shape=(3, 4), chunks=(3, 4), dtype="f2", dimension_names=("projection_y_coordinate", "projection_x_coordinate"))  # fmt: skip
+    data[:] = np.arange(12, dtype="f2").reshape(3, 4)
+    return path

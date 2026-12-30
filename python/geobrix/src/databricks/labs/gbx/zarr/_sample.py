@@ -68,6 +68,7 @@ from databricks.labs.gbx.zarr._read import (
     _table_values,
     _task_slots,
     _TaskConfig,
+    _typed_coordinates,
     _UnitReader,
     check_access,
     check_version_args,
@@ -366,7 +367,7 @@ def _plan_sample(src: _Source, names, sel, crs, flag) -> _SampleConfig:
         -(-ref.shape[xpos] // ref.chunks[xpos]),
     )
 
-    typed = {p: _table_values(v, arrays[p], True, flag) for p, v in stored.items()}
+    typed = _typed_coordinates(stored, arrays, True, flag)
     columns = _table_columns(names, arrays, dim_coords, typed, True, flag)
     other = tuple(p for p in range(len(ref.dims)) if p not in (ypos, xpos))
     ndim = len(ref.dims)

@@ -318,7 +318,7 @@ class _Axis:
     num: (
         np.ndarray
     )  # float64, or int64 ticks (datetimes and durations in the coordinate's own unit)
-    kind: str  # "f" float, "i" integer, "M" datetime, "m" duration
+    kind: str  # "f" float, "i" integer, "M" datetime, "m" duration, "U" text
     tick: int  # attoseconds per tick for "M"/"m", else 0
     step: float  # median |difference| between neighbouring labels, in ticks (0 for fewer than two)
     lon_like: bool
@@ -390,6 +390,8 @@ def _sel_axis(dim: str, n: int, coord, v, attrs: dict | None) -> AxisSel:
             f"coordinate {dim} has shape {coord.shape} but the dimension has size {n}. Fix: pass a 1-D coordinate of matching length."
         )
     ax = _axis_of(dim, coord, attrs)
+    if ax.kind == "U":
+        return _text_sel(ax, v)
     if isinstance(v, slice):
         if v.step is not None:
             raise ValueError(
@@ -407,9 +409,53 @@ def _sel_axis(dim: str, n: int, coord, v, attrs: dict | None) -> AxisSel:
     return AxisSel(dim, ((i, i + 1),), True)
 
 
+_SHOWN_LABELS = 8
+
+
+def _text_sel(ax: _Axis, v) -> AxisSel:
+    """Selection on a text coordinate: a label, or a list of labels. Exact matches only (text has no order)."""
+    if isinstance(v, slice):
+        raise ValueError(
+            f"{ax.dim} has text labels, which have no order to slice. Fix: pass a list of labels."
+        )
+    labels = ax.coord
+
+    def find(item) -> list[int]:
+        if not isinstance(item, str):
+            raise ValueError(
+                f"{item!r} is not a text label for {ax.dim}. Fix: pass one of its labels as a string."
+            )
+        hit = np.flatnonzero(labels == item).tolist()
+        if not hit:
+            shown = ", ".join(repr(x) for x in labels[:_SHOWN_LABELS].tolist())
+            more = ", ..." if labels.size > _SHOWN_LABELS else ""
+            raise ValueError(
+                f"{ax.dim} has no label {item!r}; it has {shown}{more}. Fix: pass one of its labels."
+            )
+        return hit
+
+    if isinstance(v, (list, tuple, np.ndarray)):
+        if isinstance(v, np.ndarray) and v.ndim != 1:
+            raise ValueError(
+                f"sel list for {ax.dim} must be one-dimensional. Fix: pass a flat list of labels."
+            )
+        return AxisSel(
+            ax.dim, _runs(sorted({i for item in v for i in find(item)})), False
+        )
+    hit = find(v)
+    if len(hit) > 1:
+        raise ValueError(
+            f"{ax.dim} has {len(hit)} cells labelled {v!r}, so one label cannot pick a single cell. "
+            "Fix: pass a list of labels, or use isel."
+        )
+    return AxisSel(ax.dim, ((hit[0], hit[0] + 1),), True)
+
+
 def _axis_of(dim: str, coord: np.ndarray, attrs: dict | None) -> _Axis:
     kind = coord.dtype.kind
     tick = 0
+    if kind in "OUT":  # text: exact labels, no order
+        return _Axis(dim, coord, np.arange(coord.size), "U", 0, 0.0, False)
     if kind in "Mm":
         unit, _ = np.datetime_data(coord.dtype)
         if unit in (

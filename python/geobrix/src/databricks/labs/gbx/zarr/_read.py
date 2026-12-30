@@ -57,10 +57,13 @@ from databricks.labs.gbx.zarr._meta import (
     cf_unpack,
     decode_coord,
     is_duration_coord,
+    is_text_coord,
+    is_text_document,
     is_time_coord,
     isolate_unreadable_groups,
     parse_v2,
     parse_v3,
+    text_labels,
 )
 from databricks.labs.gbx.zarr._plan import (
     Unit,
@@ -465,13 +468,18 @@ def _coordinate_of(dim, array, src: _Source) -> str | None:
     """The path of the array that holds the labels of ``dim`` for ``array``, if any.
 
     A dimension coordinate is a one-dimensional array named like the dimension, in the
-    array's own group or the root. An array GeoBrix cannot decode counts when its documents
-    say it is one: the dimension does have labels, they just cannot be read. One that is
+    array's own group or any ancestor group up to the root, nearest first (the public HRRR
+    archive keeps its projection coordinates two groups above the data). An array GeoBrix
+    cannot decode counts when its documents say it is one: the dimension does have labels, they
+    just cannot be read here (text is read separately, ``_read_text_coordinates``). One that is
     not (a 2-D array that happens to share the name) labels nothing, and neither does one
     whose documents cannot be read at all, which is given the benefit of the doubt.
     """
-    parent = array.rpartition("/")[0]
-    for path in ([f"{parent}/{dim}"] if parent else []) + [dim]:
+    parts = array.split("/")[:-1]
+    groups = [
+        "/".join(parts[:k]) for k in range(len(parts), 0, -1)
+    ]  # own group first, then each ancestor
+    for path in [f"{g}/{dim}" for g in groups] + [dim]:
         if path in src.unsupported:
             grid = _raw_grid(src.metas, path)
             if grid is None or (len(grid[0]) == 1 and grid[1] == (dim,)):
@@ -509,7 +517,12 @@ def _choose_variables(variables, src: _Source) -> list[str]:
         }
         skip = coordinates | _auxiliary(arrays)
         chosen = [n for n in sorted(arrays) if n not in skip and arrays[n].shape != ()]
-        left_out = sorted(unsupported)
+        # a text coordinate is read for its labels (_read_text_coordinates): it is not "left out"
+        left_out = sorted(
+            n
+            for n in unsupported
+            if not (n in coordinates and is_text_document(src.metas, n))
+        )
         if left_out:
             _LOG.warning(
                 "%s: %d array(s) cannot be decoded and are left out (or have no labels): "
@@ -563,6 +576,23 @@ def _decode_values(values: np.ndarray, meta: ArrayMeta, decode: bool, flag):
         else:
             values = cf_decode(values, meta, use_zarr_fill_value_as_mask=flag)
     return _native(values)
+
+
+def _coord_values(values, meta: ArrayMeta, decode: bool, flag):
+    """``_decode_values`` for a coordinate: an integer index with ``gbx:labels`` reads as its labels."""
+    if decode and is_text_coord(meta):
+        return text_labels(values, meta)
+    return _decode_values(values, meta, decode, flag)
+
+
+def _coord_table(values, meta: ArrayMeta | None, decode: bool, flag):
+    """``_table_values`` for a coordinate: text labels (an array GeoBrix reads as text, which has no
+    ``meta``, or an index with ``gbx:labels``) are an object array with no mask."""
+    if meta is None:
+        return np.asarray(values, dtype=object), None
+    if decode and is_text_coord(meta):
+        return text_labels(values, meta), None
+    return _table_values(values, meta, decode, flag)
 
 
 def _table_values(values, meta: ArrayMeta, decode: bool, flag):
@@ -619,6 +649,32 @@ def _read_coordinates(src: _Source, paths) -> dict[str, np.ndarray]:
                 out[path] = read_box(open_manifest_array(store, path), (slice(None),))
         finally:
             store.close()
+    return out
+
+
+def _read_text_coordinates(src: _Source, paths) -> dict[str, np.ndarray]:
+    """The labels of each text coordinate array of ``paths`` (arrays GeoBrix cannot decode as numbers), read
+    whole with zarr-python on the driver: an object array of ``str`` per path.
+
+    A registered store's own files are read in place (``base_root``): GeoBrix never rewrites an
+    array it cannot decode, so they are the store's labels. A manifest read cannot serve these arrays
+    (it has no ``ArrayMeta`` for them).
+    """
+    import zarr
+
+    out = {}
+    root = src.base_root or src.root
+    for path in sorted(paths):
+        try:
+            values = zarr.open_array(store=root, path=path, mode="r")[:]
+        except (
+            Exception
+        ) as e:  # noqa: BLE001 - zarr raises many types for a store it cannot read
+            raise ZarrUnsupported(
+                f"text coordinate {path!r} cannot be read: {type(e).__name__}: {e}",
+                fix="read it by position with isel, or rewrite it as an integer index with a gbx:labels attribute",
+            ) from None
+        out[path] = text_labels(values)
     return out
 
 
@@ -718,6 +774,7 @@ _KINDS = {
     ("f", 8): "double",
     ("M", 8): "timestamp",
     ("m", 8): "duration",
+    ("O", 8): "string",  # text labels (an object array of str)
 }
 # A duration coordinate (a forecast lead) reads as INTERVAL DAY TO SECOND; the probe of Databricks runtimes that
 # decided this (the docs-test formats/test_zarr_interval_probe.py) passed on DBR 19 and Serverless environment 6.
@@ -733,6 +790,7 @@ _TABLE_ARROW = {
     "double": pa.float64(),
     "timestamp": pa.timestamp("us", tz="UTC"),
     "duration": pa.duration("us"),
+    "string": pa.string(),
 }
 _ARROW_NUMPY = {
     "byte": "int8",
@@ -753,6 +811,7 @@ _ARROW_WIDTH = {
     "double": 8,
     "timestamp": 8,
     "duration": 8,
+    "string": 16,  # an estimate, for batch sizing
 }
 
 
@@ -770,6 +829,7 @@ def _spark_type(kind: str):
         "double": T.DoubleType(),
         "timestamp": T.TimestampType(),
         "duration": T.DayTimeIntervalType(),
+        "string": T.StringType(),
     }[kind]
 
 
@@ -823,6 +883,11 @@ def _table_columns(variables, arrays, dim_coords, typed, decode, flag):
     return tuple(columns)
 
 
+def _typed_coordinates(stored, arrays, decode, flag) -> dict:
+    """``(values, mask)`` per coordinate array of ``stored``, as a table column holds it (text has no ``ArrayMeta``)."""
+    return {p: _coord_table(v, arrays.get(p), decode, flag) for p, v in stored.items()}
+
+
 def _label_spans(values_by_path, variables, dim_coords, axes):
     """A ``_Span`` per coordinate: the labels over the indices the selection touches."""
     extent: dict[str, list[int]] = {}
@@ -856,9 +921,14 @@ def _resolve_axes(src: _Source, variables, sel, isel, decode, flag):
     dim_coords: dict[str, tuple[str | None, ...]] = {}
     for v in variables:
         dim_coords[v] = tuple(_coordinate_of(d, v, src) for d in arrays[v].dims)
-    need = {c for cs in dim_coords.values() for c in cs if c} - set(src.unsupported)
-    stored = _read_coordinates(src, need)
-    coords = {p: _decode_values(v, arrays[p], decode, flag) for p, v in stored.items()}
+    wanted = {c for cs in dim_coords.values() for c in cs if c}
+    text = {c for c in wanted & set(src.unsupported) if is_text_document(src.metas, c)}
+    stored = _read_coordinates(src, wanted - set(src.unsupported))
+    coords = {p: _coord_values(v, arrays[p], decode, flag) for p, v in stored.items()}
+    for p, labels in _read_text_coordinates(
+        src, text
+    ).items():  # text: read as it is, in both outputs
+        stored[p] = coords[p] = labels
     for v in variables:
         for dim, size, cpath in zip(arrays[v].dims, arrays[v].shape, dim_coords[v]):
             if cpath in coords and coords[cpath].shape != (size,):
@@ -875,7 +945,7 @@ def _resolve_axes(src: _Source, variables, sel, isel, decode, flag):
         mine_sel = {d: x for d, x in sel.items() if d in meta.dims}
         mine_isel = {d: x for d, x in isel.items() if d in meta.dims}
         for d, cpath in zip(meta.dims, dim_coords[v]):
-            if d in mine_sel and cpath in src.unsupported:
+            if d in mine_sel and cpath in src.unsupported and cpath not in coords:
                 raise ZarrUnsupported(
                     f"array {cpath!r} cannot be decoded, so sel has no labels for "
                     f"{d!r}: {src.unsupported[cpath]}",
@@ -919,15 +989,13 @@ def _plan(
         ):
             raise _mismatch(variables, arrays)
         for dim, cpath in zip(ref.dims, dim_coords[variables[0]]):
-            if cpath in src.unsupported:
+            if cpath in src.unsupported and cpath not in stored:
                 raise ZarrUnsupported(
                     f"array {cpath!r} cannot be decoded, so the table has no labels for "
                     f"{dim!r}: {src.unsupported[cpath]}",
                     fix="read it as blocks, or select the variables by position",
                 )
-        typed = {
-            p: _table_values(v, arrays[p], decode, flag) for p, v in stored.items()
-        }
+        typed = _typed_coordinates(stored, arrays, decode, flag)
         columns = _table_columns(variables, arrays, dim_coords, typed, decode, flag)
 
     budget = _budget_bytes()
@@ -1201,6 +1269,8 @@ def _arrow_column(values, kind: str, mask=None) -> pa.Array:
             type=_TABLE_ARROW["duration"],
             mask=gone if mask is None else gone | mask,
         )
+    if kind == "string":
+        return pa.array(values.astype(object), type=pa.string(), mask=mask)
     if kind == "decimal":  # uint64: DECIMAL(20,0) holds all of it
         ints = pa.array(
             values.astype("uint64", copy=False), type=pa.uint64(), mask=mask

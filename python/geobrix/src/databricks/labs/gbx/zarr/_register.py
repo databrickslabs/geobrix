@@ -1120,7 +1120,11 @@ class ReadRecord:
         return tuple(sorted((k, r, v) for (k, r), v in out.items()))
 
 
-_CHECK_THREADS = 512  # a check of a wide store's default plan (~550 entries for 270 v2 arrays) in ~2 round trips
+# Stats of one check issued at a time. Measured on Serverless env6 (/Volumes, 270-array default plans, 554 v2 / 280
+# v3 entries, medians of 8 per run, two runs): 64 threads 2.2-2.8 s / 1.4-3.1 s, 256 threads 2.0-3.1 s / 1.1-1.3 s,
+# 512 threads 12.8-17.6 s / 1.4-3.7 s. The Volume serves a few hundred stats a second whatever the pool, so more
+# threads past 256 only queue; a plan of named variables has ~15 entries and is one round trip.
+_CHECK_THREADS = 256
 
 
 def _state_now(root: str, kind: str, rel: str):

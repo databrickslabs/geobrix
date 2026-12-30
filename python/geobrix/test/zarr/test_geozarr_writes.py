@@ -3,6 +3,7 @@
 import json
 import logging
 
+import numpy as np
 import pytest
 
 xr = pytest.importorskip("xarray")
@@ -194,3 +195,170 @@ def test_export_refuses_geozarr_true_for_reference_and_publish(
     to = str(tmp_path / "r.json") if method == "reference" else None
     with pytest.raises(ValueError, match="method='copy' or method='zip'"):
         gbx_zarr_export(spark_delta, table, to, method=method, geozarr=True)
+
+
+def test_an_append_refreshes_the_transform_shape_and_bbox(
+    spark_delta, tmp_path, no_hooks
+):
+    p = tmp_path / "p.zarr"
+    ds = _dataset(hours=48)
+    gbx_zarr_write(
+        ds.isel(time=slice(0, 24)),
+        str(p),
+        transactional=False,
+        spark=spark_delta,
+        chunks=CHUNKS,
+    )
+    gbx_zarr_write(
+        ds.isel(time=slice(24, 48)),
+        str(p),
+        mode="append",
+        append_dim="time",
+        transactional=False,
+        spark=spark_delta,
+    )
+    a = _attrs(p, "t2m")
+    assert a["proj:code"] == "EPSG:4326" and a["spatial:bbox"] == pytest.approx(
+        [-0.5, 35.5, 11.5, 45.5]
+    )
+    assert a["spatial:transform"] == pytest.approx([1.0, 0.0, -0.5, 0.0, -1.0, 45.5])
+
+
+def test_an_append_along_a_spatial_dimension_recomputes_the_grid(
+    spark_delta, tmp_path, no_hooks
+):
+    p = tmp_path / "p.zarr"
+    west = _dataset(hours=24)  # longitude 0..11
+    east = _dataset(hours=24).assign_coords(
+        longitude=[12.0 + i for i in range(12)]
+    )  # 12..23
+    gbx_zarr_write(west, str(p), transactional=False, spark=spark_delta, chunks=CHUNKS)
+    gbx_zarr_write(
+        east,
+        str(p),
+        mode="append",
+        append_dim="longitude",
+        transactional=False,
+        spark=spark_delta,
+    )
+    a = _attrs(p, "t2m")
+    assert a["spatial:shape"] == [10, 24] and a["spatial:bbox"] == pytest.approx(
+        [-0.5, 35.5, 23.5, 45.5]
+    )
+    assert a["spatial:transform"] == pytest.approx([1.0, 0.0, -0.5, 0.0, -1.0, 45.5])
+
+
+def test_a_near_match_grid_mapping_is_written_as_itself_through_a_write(
+    spark_delta, tmp_path, no_hooks
+):
+    from test.zarr.test_geozarr import NEAR
+    from test.zarr.test_write_tiles import hourly, tiles_df
+
+    p = tmp_path / "p.zarr"
+    rows = hourly(2, crs="EPSG:32633", origin=(500000.0, 5000000.0), cell=30.0)
+    gbx_zarr_write(
+        tiles_df(spark_delta, rows[:1]),
+        str(p),
+        transactional=False,
+        spark=spark_delta,
+        dim_cols={"time": "acq_time"},
+    )
+    a = _attrs(p, "data")  # a projected grid and its spatial_ref grid-mapping array
+    assert a["proj:code"] == "EPSG:32633" and a["spatial:dimensions"] == ["y", "x"]
+    ref = p / "spatial_ref" / "zarr.json"
+    doc = json.loads(ref.read_text())
+    doc["attributes"].update(
+        {"crs_wkt": NEAR, "spatial_ref": NEAR}
+    )  # another tool's CRS: near EPSG:32633, not it
+    ref.write_text(json.dumps(doc))
+    old = xr.open_zarr(str(p), consolidated=False)
+    later = old.isel(time=slice(0, 1)).drop_vars("spatial_ref").load()
+    later = later.assign_coords(time=later.time.values + np.timedelta64(1, "D"))
+    gbx_zarr_write(
+        later,
+        str(p),
+        mode="append",
+        append_dim="time",
+        transactional=False,
+        spark=spark_delta,
+    )
+    a = _attrs(p, "data")
+    assert (
+        "proj:code" not in a and "500100" in a["proj:wkt2"]
+    )  # EPSG:32633 is a different CRS, 100 m away
+
+
+def _v2_plain(tmp_path, ds):
+    p = tmp_path / "v2.zarr"
+    ds.to_zarr(str(p), zarr_format=2, consolidated=False)
+    return p
+
+
+def test_a_v2_plain_append_writes_none_and_refuses_true_before_writing(
+    spark_delta, tmp_path, no_hooks
+):
+    ds = _dataset(hours=48)
+    p = _v2_plain(tmp_path, ds.isel(time=slice(0, 24)))
+    later = ds.isel(time=slice(24, 48))
+    with pytest.raises(ValueError, match="needs Zarr v3.*Fix:"):
+        gbx_zarr_write(
+            later,
+            str(p),
+            mode="append",
+            append_dim="time",
+            transactional=False,
+            spark=spark_delta,
+            geozarr=True,
+        )
+    assert (
+        xr.open_zarr(str(p), consolidated=False).sizes["time"] == 24
+    )  # nothing was written
+    gbx_zarr_write(
+        later,
+        str(p),
+        mode="append",
+        append_dim="time",
+        transactional=False,
+        spark=spark_delta,
+    )
+    assert "zarr_conventions" not in json.loads((p / "t2m" / ".zattrs").read_text())
+
+
+def _irregular_cube():
+    from test.zarr.test_export import _cube
+
+    ds = _cube()
+    lon = ds.longitude.values.copy()
+    lon[3] += 0.01
+    return ds.assign_coords(longitude=lon)
+
+
+def test_export_geozarr_false_copies_the_documents_as_they_are(
+    spark_delta, drop, tmp_path
+):
+    table, _, _ = _managed(spark_delta, drop, tmp_path)
+    copy = tmp_path / "copy.zarr"
+    gbx_zarr_export(spark_delta, table, str(copy), geozarr=False)
+    assert "zarr_conventions" not in _attrs(copy, "t2m")
+
+
+def test_export_geozarr_true_refuses_an_irregular_grid_and_none_logs_it(
+    spark_delta, drop, tmp_path, caplog
+):
+    table, _, _ = _managed(spark_delta, drop, tmp_path, ds=_irregular_cube())
+    with pytest.raises(ValueError, match="irregular grid.*Fix:"):
+        gbx_zarr_export(spark_delta, table, str(tmp_path / "a.zarr"), geozarr=True)
+    with caplog.at_level(logging.INFO, logger="databricks.labs.gbx.zarr._geozarr"):
+        gbx_zarr_export(spark_delta, table, str(tmp_path / "b.zarr"))
+    assert "zarr_conventions" not in _attrs(tmp_path / "b.zarr", "t2m")
+    assert any(
+        "t2m" in r.getMessage() and "irregular" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+def test_export_of_a_pinned_version_carries_them(spark_delta, drop, tmp_path):
+    table, _, version = _managed(spark_delta, drop, tmp_path)
+    copy = tmp_path / "copy.zarr"
+    gbx_zarr_export(spark_delta, table, str(copy), version_as_of=version)
+    assert _attrs(copy, "t2m")["proj:code"] == "EPSG:4326"

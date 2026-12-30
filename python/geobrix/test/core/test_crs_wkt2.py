@@ -2,7 +2,13 @@
 
 import pytest
 
-from databricks.labs.gbx.core.crs import crs_to_wkt2, resolve_crs
+from databricks.labs.gbx.core.crs import (
+    crs_equal,
+    crs_to_canonical,
+    crs_to_exact_canonical,
+    crs_to_wkt2,
+    resolve_crs,
+)
 
 
 @pytest.mark.parametrize("src", [4326, "EPSG:4326", resolve_crs("EPSG:4326")])
@@ -25,3 +31,16 @@ def test_authority_less_lambert_is_wkt2():
 def test_garbage_raises_with_fix():
     with pytest.raises(ValueError, match="Fix:"):
         crs_to_wkt2("not a crs")
+
+
+NEAR = "+proj=utm +zone=33 +datum=WGS84 +x_0=500100 +units=m +no_defs"
+
+
+def test_exact_canonical_names_only_an_exact_authority():
+    assert crs_to_exact_canonical(None) is None
+    assert crs_to_exact_canonical(resolve_crs("EPSG:5070")) == "EPSG:5070"
+    # crs_to_canonical (a 70% match) names a UTM zone with a shifted false easting EPSG:32633; that is another CRS
+    assert crs_to_canonical(resolve_crs(NEAR)) == "EPSG:32633"
+    exact = crs_to_exact_canonical(resolve_crs(NEAR))
+    assert exact.startswith("PROJCS[") or exact.startswith("PROJCRS[")
+    assert crs_equal(exact, NEAR) and not crs_equal(exact, "EPSG:32633")

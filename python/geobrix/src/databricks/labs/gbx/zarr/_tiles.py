@@ -232,9 +232,10 @@ def _mapping_crs(attrs: dict) -> str | None:
 
 
 def _grid_crs(meta, mapping: dict | None, geographic: bool) -> str:
-    """The canonical CRS of the grid: its ``grid_mapping``, else EPSG:4326 for a regular
-    latitude/longitude grid."""
-    from databricks.labs.gbx.core.crs import crs_to_canonical, resolve_crs
+    """The CRS of the grid, as its exact identity (``crs_to_exact_canonical``: an authority string only where PROJ
+    matches it at 100%, else its WKT): its ``grid_mapping``, else EPSG:4326 for a regular latitude/longitude grid.
+    """
+    from databricks.labs.gbx.core.crs import crs_to_exact_canonical, resolve_crs
 
     if mapping is not None:
         text = _mapping_crs(mapping)
@@ -254,7 +255,7 @@ def _grid_crs(meta, mapping: dict | None, geographic: bool) -> str:
             'output="blocks"',
         )
     try:
-        return crs_to_canonical(resolve_crs(text))
+        return crs_to_exact_canonical(resolve_crs(text))
     except (
         Exception
     ) as e:  # noqa: BLE001 - whatever the resolver raises is the same refusal

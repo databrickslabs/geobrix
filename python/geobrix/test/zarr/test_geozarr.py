@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from databricks.labs.gbx.core.crs import crs_to_wkt2
 from databricks.labs.gbx.zarr import _geozarr as G
 
 FIX = Path(__file__).parent / "fixtures" / "geozarr"
@@ -144,8 +145,8 @@ def test_merge_by_uuid_keeps_others_and_replaces_ours():
     assert out["zarr_conventions"][1]["schema_url"].endswith("/v0.1/schema.json")
     assert out["proj:code"] == "EPSG:4326"  # GeoBrix computed it, so it replaces
     assert (
-        out["proj:projjson"] == {"k": 1} and out["units"] == "K"
-    )  # not ours to compute: kept
+        "proj:projjson" not in out and out["units"] == "K"
+    )  # a foreign description of another CRS goes; the other keys stay
     assert attrs["proj:code"] == "EPSG:3857"  # the input is not changed
 
 
@@ -160,3 +161,101 @@ def test_attributes_validate_against_the_vendored_schema(key):
     jsonschema.validate(
         {"zarr_format": 3, "node_type": "array", "attributes": attrs}, schema
     )
+
+
+def _geo_without_a_code(crs):
+    return {
+        "zarr_conventions": [G.convention("proj"), G.convention("spatial")],
+        "proj:wkt2": crs_to_wkt2(crs),
+    }
+
+
+def test_a_foreign_code_that_describes_the_same_crs_is_kept_and_another_is_dropped():
+    geo = _geo_without_a_code("EPSG:5070")
+    kept = G.merge_attributes({"proj:code": "EPSG:5070", "units": "K"}, geo)
+    assert kept["proj:code"] == "EPSG:5070" and kept["units"] == "K"
+    dropped = G.merge_attributes({"proj:code": "EPSG:3857", "units": "K"}, geo)
+    assert "proj:code" not in dropped and dropped["units"] == "K"
+
+
+def test_a_foreign_projjson_is_judged_the_same_way():
+    from databricks.labs.gbx.core.crs import crs_to_projjson
+
+    geo = _geo_without_a_code("EPSG:5070")
+    same = G.merge_attributes({"proj:projjson": crs_to_projjson("EPSG:5070")}, geo)
+    other = G.merge_attributes({"proj:projjson": crs_to_projjson("EPSG:3857")}, geo)
+    assert "proj:projjson" in same and "proj:projjson" not in other
+
+
+def test_a_write_with_no_crs_leaves_foreign_proj_attributes_alone():
+    geo = G.array_attributes(LAT, LON, ("latitude", "longitude"), None)
+    out = G.merge_attributes({"proj:code": "EPSG:3857", "units": "K"}, geo)
+    assert out["proj:code"] == "EPSG:3857" and out["units"] == "K"
+
+
+# --- geo_for: the CRS comes from the grid_mapping array as it is, not as its nearest EPSG code ---------
+
+NEAR = "+proj=utm +zone=33 +datum=WGS84 +x_0=500100 +units=m +no_defs"
+
+
+def _v3(shape, dims, attrs=None, dtype="float64"):
+    return json.dumps(
+        {
+            "zarr_format": 3,
+            "node_type": "array",
+            "shape": list(shape),
+            "data_type": dtype,
+            "chunk_grid": {
+                "name": "regular",
+                "configuration": {"chunk_shape": list(shape) or [1]},
+            },
+            "chunk_key_encoding": {
+                "name": "default",
+                "configuration": {"separator": "/"},
+            },
+            "fill_value": 0,
+            "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+            "dimension_names": list(dims),
+            "attributes": attrs or {},
+        }
+    ).encode()
+
+
+def _projected_store(crs_text, group="", mapping_in_root=False):
+    g = f"{group}/" if group else ""
+    m = "spatial_ref" if mapping_in_root else f"{g}spatial_ref"
+    metas = {
+        f"{g}t2m": _v3((4, 5), ("y", "x"), {"grid_mapping": "spatial_ref"}),
+        f"{g}y": _v3((4,), ("y",), {"units": "m"}),
+        f"{g}x": _v3((5,), ("x",), {"units": "m"}),
+        m: _v3((), (), {"crs_wkt": crs_text}),
+    }
+    coords = {
+        f"{g}y": 2_000_000.0 - 1000.0 * np.arange(4) - 500.0,
+        f"{g}x": 400_000.0 + 1000.0 * np.arange(5) + 500.0,
+    }
+    return {f"{k}/zarr.json": v for k, v in metas.items()}, coords, f"{g}t2m"
+
+
+@pytest.mark.parametrize("where", ["", "grp", "grp-root-mapping"])
+def test_a_near_match_grid_mapping_is_written_as_itself(where):
+    metas, coords, path = _projected_store(
+        NEAR, group=where.split("-")[0], mapping_in_root=where.endswith("root-mapping")
+    )
+    geo, skipped = G.geo_for(metas, coords)
+    a = geo[path]
+    assert not skipped and "proj:code" not in a  # EPSG:32633 is another CRS: 100 m off
+    assert "500100" in a["proj:wkt2"]
+
+
+def test_an_exact_grid_mapping_gets_its_code():
+    metas, coords, path = _projected_store(crs_to_wkt2("EPSG:5070"), group="grp")
+    geo, _ = G.geo_for(metas, coords)
+    assert geo[path]["proj:code"] == "EPSG:5070"
+
+
+def test_only_the_spatial_coordinates_are_asked_for():
+    metas, _, _ = _projected_store(NEAR)
+    metas["time/zarr.json"] = _v3((3,), ("time",), {"units": "hours since 2020-01-01"})
+    metas["cube/zarr.json"] = _v3((3, 4, 5), ("time", "y", "x"))
+    assert G.coordinate_paths(metas) == ["x", "y"]

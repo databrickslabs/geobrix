@@ -125,8 +125,22 @@ def array_attributes(y, x, dims, crs) -> dict | None:
     return {"zarr_conventions": merge_conventions(None, keys), **out}
 
 
+def _describes(value, wkt2: str) -> bool:
+    """Whether a foreign ``proj:code`` or ``proj:projjson`` ``value`` names the CRS ``wkt2`` does; anything unreadable
+    does not."""
+    from databricks.labs.gbx.core.crs import crs_equal
+
+    try:
+        text = value if isinstance(value, str) else json.dumps(value)
+        return crs_equal(text, wkt2)
+    except Exception:  # noqa: BLE001 - an unreadable description is not the same CRS
+        return False
+
+
 def merge_attributes(attrs: dict, geo: dict) -> dict:
-    """``attrs`` with ``geo`` merged: conventions by UUID, every key GeoBrix computed replaced, the rest kept."""
+    """``attrs`` with ``geo`` merged: conventions by UUID, every key GeoBrix computed replaced, the rest kept.
+    Where ``geo`` sets ``proj:wkt2`` GeoBrix owns the CRS description: a foreign ``proj:code`` or ``proj:projjson``
+    that does not describe that CRS is dropped, one that does is kept."""
     out = dict(attrs)
     keys = [
         k
@@ -134,6 +148,10 @@ def merge_attributes(attrs: dict, geo: dict) -> dict:
         if u in {c["uuid"] for c in geo.get("zarr_conventions", [])}
     ]
     out["zarr_conventions"] = merge_conventions(attrs.get("zarr_conventions"), keys)
+    if "proj:wkt2" in geo:
+        for k in ("proj:code", "proj:projjson"):
+            if k in out and k not in geo and not _describes(out[k], geo["proj:wkt2"]):
+                del out[k]
     out.update({k: v for k, v in geo.items() if k != "zarr_conventions"})
     return out
 
@@ -159,21 +177,56 @@ def _array_docs(metas) -> dict[str, dict]:
     return out
 
 
-def coordinate_paths(metas) -> list[str]:
-    """The 1-D arrays of ``metas`` that label a dimension of an array of rank 2 or more: the ones ``geo_for`` reads."""
+def _spatial_axes(metas) -> tuple[dict[str, tuple], dict[str, str]]:
+    """``(axes, skipped)`` for the arrays of rank 2 or more in ``metas``: ``axes`` maps an array path to
+    ``(meta, ydim, xdim, ypath, xpath)``, the paths of the 1-D coordinate arrays labelling its spatial dimensions (None
+    where the store has none); ``skipped`` maps a path to why it has no spatial dimensions.
+    """
+    from databricks.labs.gbx.zarr._meta import parse_v3
+    from databricks.labs.gbx.zarr._tiles import _spatial_dims
+    from databricks.labs.gbx.zarr.errors import ZarrUnsupported
+
     docs = _array_docs(metas)
-    dims = {
-        d
-        for doc in docs.values()
-        if len(doc.get("shape", ())) >= 2
-        for d in doc.get("dimension_names") or ()
-        if d
-    }
-    return sorted(
-        p
-        for p, doc in docs.items()
-        if len(doc.get("shape", ())) == 1 and p.rpartition("/")[2] in dims
-    )
+    ones = {p for p, d in docs.items() if len(d.get("shape", ())) == 1}
+    axes, skipped = {}, {}
+    for path, doc in docs.items():
+        if len(doc.get("shape", ())) < 2:
+            continue
+        try:
+            meta = parse_v3(path, doc)
+        except ZarrUnsupported:
+            skipped[path] = "unsupported data type"
+            continue
+        parent = path.rpartition("/")[0]
+
+        def coord(dim, parent=parent):
+            return next(
+                (
+                    p
+                    for p in ([f"{parent}/{dim}"] if parent else []) + [dim]
+                    if p in ones
+                ),
+                None,
+            )
+
+        cattrs = {
+            d: docs[coord(d)].get("attributes") or {} for d in meta.dims if coord(d)
+        }
+        try:
+            yp, xp = _spatial_dims(meta, cattrs)
+        except ZarrUnsupported:
+            skipped[path] = "no spatial dimensions"
+            continue
+        ydim, xdim = meta.dims[yp], meta.dims[xp]
+        axes[path] = (meta, ydim, xdim, coord(ydim), coord(xdim), cattrs)
+    return axes, skipped
+
+
+def coordinate_paths(metas) -> list[str]:
+    """The 1-D arrays of ``metas`` that label the two spatial dimensions of a gridded array: the ones ``geo_for``
+    reads (an export reads no other coordinate)."""
+    axes, _ = _spatial_axes(metas)
+    return sorted({p for a in axes.values() for p in a[3:5] if p})
 
 
 def _mapping_of(metas, path, attrs):
@@ -193,37 +246,16 @@ def geo_for(metas, coords) -> tuple[dict[str, dict], dict[str, str]]:
     """``(geo, skipped)``: the GeoZarr attributes of each gridded Zarr v3 array of ``metas``, from the 1-D coordinate
     values in ``coords`` (path -> array); and the reason each other array of rank 2 or more has none. A Zarr v2
     store has no ``zarr.json`` array documents, so it gives ``({}, {})``; the callers refuse ``geozarr=True`` on it.
-    Each skipped array is logged once at INFO, naming the array and why.
+    The CRS is the array's own (its grid_mapping as written, or EPSG:4326 for a latitude/longitude grid), never a
+    nearest EPSG code. Each skipped array is logged once at INFO, naming the array and why.
     """
-    from databricks.labs.gbx.zarr._meta import parse_v3
-    from databricks.labs.gbx.zarr._tiles import _grid_crs, _is_geographic, _spatial_dims
+    from databricks.labs.gbx.zarr._tiles import _grid_crs, _is_geographic
     from databricks.labs.gbx.zarr.errors import ZarrUnsupported
 
-    geo, skipped = {}, {}
-    for path, doc in _array_docs(metas).items():
-        if len(doc.get("shape", ())) < 2:
-            continue
-        meta = parse_v3(path, doc)
-        parent = path.rpartition("/")[0]
-
-        def coord(dim, parent=parent):
-            for p in ([f"{parent}/{dim}"] if parent else []) + [dim]:
-                if p in coords:
-                    return p
-            return None
-
-        cattrs = {
-            d: json.loads(metas[f"{coord(d)}/zarr.json"]).get("attributes") or {}
-            for d in meta.dims
-            if coord(d) and f"{coord(d)}/zarr.json" in metas
-        }
-        try:
-            yp, xp = _spatial_dims(meta, cattrs)
-        except ZarrUnsupported:
-            skipped[path] = "no spatial dimensions"
-            continue
-        ydim, xdim = meta.dims[yp], meta.dims[xp]
-        if coord(ydim) is None or coord(xdim) is None:
+    axes, skipped = _spatial_axes(metas)
+    geo = {}
+    for path, (meta, ydim, xdim, ypath, xpath, cattrs) in axes.items():
+        if ypath not in coords or xpath not in coords:
             skipped[path] = "no coordinate arrays for its spatial dimensions"
             continue
         try:
@@ -235,9 +267,7 @@ def geo_for(metas, coords) -> tuple[dict[str, dict], dict[str, str]]:
             )
         except ZarrUnsupported:
             crs = None  # unknown CRS: spatial: only
-        a = array_attributes(
-            coords[coord(ydim)], coords[coord(xdim)], (ydim, xdim), crs
-        )
+        a = array_attributes(coords[ypath], coords[xpath], (ydim, xdim), crs)
         if a is None:
             skipped[path] = "irregular grid"
         else:

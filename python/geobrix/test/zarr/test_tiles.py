@@ -835,3 +835,27 @@ def test_rst_clip_and_transform_on_zarr_tiles(spark_delta, era5_v3_sharded):
     )
     assert grouped.select(rx.rst_width("clipped")).first()[0] == row.w_clip
     assert df.select(rx.rst_width(tile)).count() == 4
+
+
+def test_grid_crs_keeps_the_identity_of_a_near_match():
+    """A grid_mapping CRS PROJ matches to an EPSG code at 70% only (a UTM zone with a shifted false easting) stays
+    itself: the tile's CRS names the authority only at 100%, else the CRS text, so the data does not move 100 m.
+    """
+    import json as _json
+    from test.zarr.test_geozarr import NEAR, _v3
+
+    from databricks.labs.gbx.core.crs import crs_equal, crs_to_wkt2
+    from databricks.labs.gbx.zarr._meta import parse_v3
+
+    meta = parse_v3("t2m", _json.loads(_v3((4, 5), ("y", "x"))))
+    near = _tiles._grid_crs(meta, {"crs_wkt": NEAR}, False)
+    assert (
+        near != "EPSG:32633"
+        and crs_equal(near, NEAR)
+        and not crs_equal(near, "EPSG:32633")
+    )
+    assert (
+        _tiles._grid_crs(meta, {"crs_wkt": crs_to_wkt2("EPSG:5070")}, False)
+        == "EPSG:5070"
+    )
+    assert _tiles._grid_crs(meta, None, True) == "EPSG:4326"

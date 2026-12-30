@@ -3189,26 +3189,33 @@ def _plain_documents(plan: _Plan) -> dict[str, bytes]:
 
 def _plain_geozarr(plan: _Plan, docs: dict[str, bytes], root: str, geozarr) -> dict:
     """The GeoZarr attributes of each gridded array of the plain store ``docs`` describe. The
-    coordinate values are the ones this write puts (its patches, when they cover the whole
-    array); the others are read from the store as it still is, since its documents are
-    replaced after this."""
+    spatial coordinate values are this write's patches where they cover the whole array;
+    otherwise the store's own values (read before its documents are replaced) with this
+    write's patches laid over them, so an append along a spatial dimension gets the attributes
+    of the grid it makes (the write itself keeps a regular axis on its step)."""
     from databricks.labs.gbx.zarr import _read
     from databricks.labs.gbx.zarr._geozarr import coordinate_paths, geo_for, require_all
 
     paths = coordinate_paths(docs)
-    coords = {
+    whole = {
         p.name: p.values
         for p in plan.patches
         if p.name in paths
         and p.start == 0
         and len(p.values) == plan.arrays[p.name].shape[0]
     }
-    patched = {p.name for p in plan.patches}
     old = plan.docs.arrays if plan.docs else {}
-    rest = [p for p in paths if p not in patched and p in old]
+    rest = [p for p in paths if p not in whole and p in old]
+    coords = dict(whole)
     if rest:
         source = _read._open_source(None, root, "path", None, None)
-        coords.update(_read._read_coordinates(source, rest))
+        for name, held in _read._read_coordinates(source, rest).items():
+            values = np.full(plan.arrays[name].shape[0], np.nan)
+            values[: len(held)] = held[: len(values)]
+            for p in plan.patches:
+                if p.name == name:
+                    values[p.start : p.start + len(p.values)] = p.values
+            coords[name] = values
     geo, skipped = geo_for(docs, coords)
     require_all(geozarr, skipped)
     return geo
@@ -3346,6 +3353,11 @@ def _plain_write(
             plain=read_plain_docs(root),
             cells=cells,
         )
+        if geozarr is True and plan.fmt == 2:
+            raise ValueError(
+                f"geozarr=True but the store at {root} is Zarr v2, and GeoZarr needs Zarr v3. "
+                "Fix: leave geozarr unset to append to the v2 store as it is."
+            )
     try:
         rows = _write_files(spark, plan)
         if _BEFORE_COMMIT is not None:

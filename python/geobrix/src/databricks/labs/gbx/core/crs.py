@@ -372,6 +372,19 @@ def crs_to_canonical(crs: Optional[CRS]) -> Optional[str]:
     return crs.to_wkt()
 
 
+def crs_to_exact_canonical(crs: Optional[CRS]) -> Optional[str]:
+    """The identity of ``crs`` for data and metadata: its authority string (``'EPSG:4326'``) only where PROJ matches it
+    at 100% confidence, else its WKT. None-safe.
+
+    :func:`crs_to_canonical` names a CRS at PROJ's default 70% confidence, which is right for a display name and wrong
+    for anything written into data: ``+proj=utm +zone=33 +datum=WGS84 +x_0=500100`` comes back as ``EPSG:32633``, a
+    different CRS 100 m away. The same rule keys the transformer cache (:func:`_transformer_key`).
+    """
+    if crs is None:
+        return None
+    return _transformer_key(crs)
+
+
 def crs_to_wkt2(src) -> str:
     """WKT2 (2019) of ``src``: the form GeoZarr's ``proj:wkt2`` takes. ``src`` is anything ``resolve_crs`` reads,
     or a rasterio CRS. The authority is kept (``to_pyproj_crs`` matches it at full confidence).

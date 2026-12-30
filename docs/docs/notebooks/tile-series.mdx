@@ -75,21 +75,60 @@ The notebook needs no JAR. It targets **Serverless environment 6** with the env6
 
 ---
 
+## Notebook 02: New York taxi pickups on an H3 grid
+
+The second notebook builds a series from counts. The data is the New York City yellow taxi trips of 2015, a public dataset in every workspace. The notebook counts the pickups in each H3 cell for each hour, so the default has 744 steps and the year has 8,760. It is the case that shows why one job writes every step.
+
+It takes the counts through seven steps:
+
+1. **Count** the pickups for each H3 cell and hour with the built-in `h3_longlatash3`, in New York local time.
+2. **Cut** each hour into a z9 to z13 pyramid with `gbx_st_asmvt_pyramid`, spread over 32 tasks.
+3. **Write** all hours to one Unity Catalog tile table with `gbx_tiles_write`.
+4. **Export** the table as a PMTiles series in one call with `gbx_tiles_to_pmtiles`. The heartbeat shows the steps written, the bytes and the time left.
+5. **Map** one day, the blizzard of 2015-01-26, with a time slider.
+6. **Keep it current.** Add the next hour with one write and one export.
+7. **Name the steps on a SQL warehouse** with `gbx_tiles_time_token`, so a query finds the archive of an hour.
+
+![Taxi pickups per H3 cell at 08:00 on 2015-01-26](../../../resources/images/tile-series/taxi-h3-0800.png)
+
+The pickups of that Monday peak at 22,764 an hour at 08:00 and fall to 295 at 23:00, when the city closed its roads. Each hexagon is one H3 cell of about 0.7 km², so the map shows counts per cell and not single trips.
+
+![Taxi pickups per H3 cell at 23:00 on 2015-01-26](../../../resources/images/tile-series/taxi-h3-2300.png)
+
+On Serverless environment 6, the default run takes about 12 minutes and the year about 38. The year writes 754,657 tiles in 14 minutes and exports 8,760 archives in 13 minutes. An hour added later takes 11 seconds to export at 744 steps and 27 seconds at 8,760, most of it Spark reading the table.
+
+:::tip View on GitHub
+**[examples/notebooks/tile-series](https://github.com/databrickslabs/geobrix/tree/main/examples/notebooks/tile-series)** — download `02_taxi_h3_hourly.ipynb` and `config_nb.ipynb`, and import both into your Databricks workspace to run.
+:::
+
+:::info Runs on Serverless (`geobrix[zarr,vizx]`, env6 wheel) and a SQL warehouse
+The notebook needs no JAR. It targets **Serverless environment 6** with the env6 wheel and `geobrix[zarr,vizx]`. The last section needs a SQL warehouse you can use. The committed outputs are from a run on Serverless environment 6.
+:::
+
+---
+
 ## Files
 
 | File | Purpose |
 |---|---|
 | `01_raster_frames_era5.ipynb` | The walk-through: stage, read, colour, write, export, map, append. |
+| `02_taxi_h3_hourly.ipynb` | The walk-through: count, cut, write, export, map, append, name the steps on a warehouse. |
 | `config_nb.ipynb` | The install, the Unity Catalog location and the function registration. The notebook runs it with `%run`. |
 | `README.md` | Setup instructions, the `SIZE` settings and what the notebook writes. |
 
 ## Data
 
-The notebook uses ERA5 from the Copernicus Climate Change Service, under CC-BY-4.0. The map shows the credit line from the series metadata.
+Notebook 01 uses ERA5 from the Copernicus Climate Change Service, under CC-BY-4.0. The map shows the credit line from the series metadata.
+
+Notebook 02 uses the New York City yellow taxi trip records of the Taxi and Limousine Commission, which every workspace holds under `/databricks-datasets/nyctaxi`. The series metadata carries the credit line.
 
 ## Sizes
 
-`SIZE` in the notebook sets how many steps it stages. The box is the same for every size.
+`SIZE` in a notebook sets how many steps it handles. Replace the right-hand side of the `SIZE` line, for example `SIZE = "year"`.
+
+### Notebook 01
+
+The box is the same for every size.
 
 | `SIZE` | Steps |
 |---|---|
@@ -97,3 +136,10 @@ The notebook uses ERA5 from the Copernicus Climate Change Service, under CC-BY-4
 | `month` | 744 hourly steps, 2021-08 |
 | `year` | 8,760 hourly steps, 2021 |
 | `globe` | 144 hourly steps over the whole globe |
+
+### Notebook 02
+
+| `SIZE` | Steps |
+|---|---|
+| `default` | 744 hourly steps, 2015-01 |
+| `year` | 8,760 hourly steps, 2015 |

@@ -500,8 +500,6 @@ def test_series_status_names_the_phase_when_no_step_is_written_yet(tmp_path):
 
 
 def test_series_status_says_when_the_root_is_being_written(tmp_path):
-    import os
-
     root = str(tmp_path)
     P.export_started(root, 2, "pmtiles")
     for i in range(2):

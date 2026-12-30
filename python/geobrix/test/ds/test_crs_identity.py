@@ -96,6 +96,33 @@ def test_a_window_tile_of_an_epsg_crs_is_unchanged(tmp_path):
     assert set(_reader_crs(p, tileSize="4", virtualTiles="false")) == {NEIGHBOUR}
 
 
+def _planned_crs(path, **plan):
+    """The tile crs of each partition ``_plan_partitions_for_file`` plans for ``path``, read by the reader."""
+    from databricks.labs.gbx.ds.raster import RasterGbxReader, _plan_partitions_for_file
+
+    reader = RasterGbxReader({"path": path})
+    parts = _plan_partitions_for_file(path, **plan)
+    return parts, [tile[7] for part in parts for _, tile in reader.read(part)]
+
+
+def test_a_passthrough_tile_names_a_near_match_crs_as_itself_and_an_exact_one_by_code(
+    tmp_path,
+):
+    near, exact = _tif(tmp_path / "n.tif", NEAR), _tif(tmp_path / "e.tif", NEIGHBOUR)
+    parts, crs = _planned_crs(near, budget_bytes=0)
+    assert [p.is_passthrough for p in parts] == [True]
+    assert crs and all(_is_near(c) for c in crs)
+    parts, crs = _planned_crs(exact, budget_bytes=0)
+    assert parts[0].is_passthrough and crs == [NEIGHBOUR]
+
+
+def test_a_reader_tile_clipped_to_a_polygon_of_an_epsg_crs_is_unchanged(tmp_path):
+    p = _tif(tmp_path / "exact.tif", NEIGHBOUR)
+    wkt = "POLYGON ((155010 462990, 155060 462990, 155060 462930, 155010 462930, 155010 462990))"
+    crs = _reader_crs(p, clipPolygons=wkt, clipCrs=NEIGHBOUR, virtualTiles="false")
+    assert crs and set(crs) == {NEIGHBOUR}
+
+
 def test_a_reader_tile_clipped_to_a_polygon_keeps_a_near_match_crs(tmp_path):
     p = _tif(tmp_path / "near.tif", NEAR)
     wkt = "POLYGON ((155010 462990, 155060 462990, 155060 462930, 155010 462930, 155010 462990))"
@@ -106,7 +133,7 @@ def test_a_reader_tile_clipped_to_a_polygon_keeps_a_near_match_crs(tmp_path):
 # ── NetCDF: reader tile crs and the CF attribute the writer writes ────────────
 
 
-def _write_projected_nc(path, crs_wkt):
+def _write_projected_nc(path, crs_wkt, x0=155000.0, y0=462900.0):
     with Dataset(path, "w") as ds:
         ds.createDimension("y", 3)
         ds.createDimension("x", 4)
@@ -117,14 +144,31 @@ def _write_projected_nc(path, crs_wkt):
             "projection_y_coordinate",
         )
         x.units = y.units = "m"
-        x[:] = 155000.0 + 10.0 * np.arange(4)
-        y[:] = 462900.0 + 10.0 * np.arange(3)
+        x[:] = x0 + 10.0 * np.arange(4)
+        y[:] = y0 + 10.0 * np.arange(3)
         g = ds.createVariable("crs", "i4")
         g.crs_wkt = crs_wkt
         v = ds.createVariable("v", "f4", ("y", "x"), fill_value=-9999.0)
         v.grid_mapping = "crs"
         v[:] = np.ones((3, 4), dtype="f4")
     return str(path)
+
+
+def _esri_wkt(code):
+    from pyproj import CRS as PyCRS
+
+    return PyCRS.from_epsg(code).to_wkt("WKT1_ESRI")
+
+
+def test_a_netcdf_crs_wkt_of_an_epsg_crs_in_esri_spelling_keeps_its_code(tmp_path):
+    # 0.6.1 gave EPSG:3035 for this file; PROJ identifies the ESRI WKT of EPSG:3035 at 100%
+    p = _write_projected_nc(
+        tmp_path / "laea.nc", _esri_wkt(3035), x0=4321000.0, y0=3210000.0
+    )
+    assert _read_nc(p) == ["EPSG:3035"]
+    from databricks.labs.gbx.ds.raster import _whole_file_header
+
+    assert _whole_file_header(p)[1] == "EPSG:3035"
 
 
 def _read_nc(path):

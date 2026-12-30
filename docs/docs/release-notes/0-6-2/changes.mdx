@@ -30,10 +30,10 @@ This page lists the behavior that differs from 0.6.1, grouped by area. [New in 0
 ## CRS names {#crs-names}
 
 - **A CRS that only resembles an EPSG code is named as itself, not by that code.**
-  - Before, a CRS close to a registry CRS got the code of the CRS it resembles. A UTM zone with a shifted false easting got the code of the plain zone.
+  - Before, a CRS close to a registry CRS got the code of the CRS it resembles. Dutch RD with a null datum shift got `EPSG:28992`, which places points about 180 m away.
   - Now a code is named only where that code is the same CRS. Otherwise the CRS is given as WKT.
   - This covers a tile `crs`, `rst_crs`, `rst_setcrs`, and the CRS of a raster or file written.
-  - A CRS that is a code under another spelling, such as `+proj=longlat +datum=WGS84 +no_defs`, keeps the code `EPSG:4326`.
+  - A CRS that is a code under another spelling keeps the code. Examples are `+proj=longlat +datum=WGS84 +no_defs` and an ESRI WKT of `EPSG:3035`.
 
 ## Tile tables {#tile-tables}
 

@@ -76,8 +76,8 @@ def spatial_transform(y, x) -> list[float] | None:
 def _exact_code(crs) -> str | None:
     """The authority code of the resolved ``crs`` when it names this CRS exactly, else None.
 
-    ``crs_to_exact_canonical`` keeps PROJ's candidate code only where that code's CRS is equivalent to ``crs``, so a
-    custom CRS that is the code of a near neighbour (a UTM zone with a shifted false easting is "EPSG:32633" at 70%)
+    ``crs_to_exact_canonical`` keeps PROJ's candidate code only where that code's CRS is equivalent to ``crs`` (or PROJ identifies ``crs`` at 100%), so a
+    custom CRS that is the code of a near neighbour (Dutch RD with a null datum shift is "EPSG:28992" at 70%)
     gets none: a code beside an exact ``proj:wkt2`` that names another CRS is worse than none. A CRS whose text
     ``crs_text_kind`` refuses (a grid file named by path) has no code either; the write goes on.
     """

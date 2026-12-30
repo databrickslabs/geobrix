@@ -182,9 +182,9 @@ def _clip_geom_from_source(src_path):
         crs = ds.crs
         crs_str = None
         if crs is not None:
-            from databricks.labs.gbx.core.crs import crs_to_canonical
+            from databricks.labs.gbx.core.crs import crs_to_exact_canonical
 
-            crs_str = crs_to_canonical(crs)
+            crs_str = crs_to_exact_canonical(crs)
     poly = box(b.left, b.bottom, b.right, b.top)
     return poly.wkb, crs_str
 

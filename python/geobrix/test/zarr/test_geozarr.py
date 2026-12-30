@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from databricks.labs.gbx.core.crs import crs_to_wkt2
+from databricks.labs.gbx.core.crs import crs_equal, crs_to_wkt2
 from databricks.labs.gbx.zarr import _geozarr as G
 
 FIX = Path(__file__).parent / "fixtures" / "geozarr"
@@ -81,15 +81,15 @@ def test_authority_less_crs_writes_wkt2_without_a_code():
 
 def test_a_near_match_authority_gets_no_proj_code():
     # A custom CRS that PROJ matches to an EPSG code at 70% confidence only: the WKT2 is exact, a code beside it
-    # would name another CRS. Any WGS 84 / UTM 33N with a shifted false easting is one.
-    near = "+proj=utm +zone=33 +datum=WGS84 +x_0=500100 +units=m +no_defs"
+    # would name another CRS. Dutch RD with a null datum shift is one: EPSG:28992 at 70%, about 180 m away.
+    near = NEAR
     a = G.array_attributes(
         2_000_000.0 - 1000.0 * np.arange(4),
         400_000.0 + 1000.0 * np.arange(4),
         ("y", "x"),
         near,
     )
-    assert "proj:code" not in a and a["proj:wkt2"].startswith("PROJCRS[")
+    assert "proj:code" not in a and a["proj:wkt2"].startswith(("PROJCRS[", "BOUNDCRS["))
     assert [c["name"] for c in a["zarr_conventions"]] == ["proj", "spatial"]
 
 
@@ -195,7 +195,12 @@ def test_a_write_with_no_crs_leaves_foreign_proj_attributes_alone():
 
 # --- geo_for: the CRS comes from the grid_mapping array as it is, not as its nearest EPSG code ---------
 
-NEAR = "+proj=utm +zone=33 +datum=WGS84 +x_0=500100 +units=m +no_defs"
+# Dutch RD with a null datum shift: PROJ's default match names it EPSG:28992, which is another CRS. (A UTM string with
+# a shifted +x_0 is not a near match: PROJ ignores +x_0 under +proj=utm.)
+NEAR = (
+    "+proj=sterea +lat_0=52.15616055555555 +lon_0=5.38763888888889 +k=0.9999079 +x_0=155000 +y_0=463000 "
+    "+ellps=bessel +towgs84=0,0,0,0,0,0,0 +units=m +no_defs"
+)
 
 
 def _v3(shape, dims, attrs=None, dtype="float64"):
@@ -244,8 +249,12 @@ def test_a_near_match_grid_mapping_is_written_as_itself(where):
     )
     geo, skipped = G.geo_for(metas, coords)
     a = geo[path]
-    assert not skipped and "proj:code" not in a  # EPSG:32633 is another CRS: 100 m off
-    assert "500100" in a["proj:wkt2"]
+    assert (
+        not skipped and "proj:code" not in a
+    )  # EPSG:28992 is another CRS: about 180 m off
+    assert crs_equal(a["proj:wkt2"], NEAR) and not crs_equal(
+        a["proj:wkt2"], "EPSG:28992"
+    )
 
 
 def test_a_grid_of_another_spelling_of_a_code_gets_that_code():

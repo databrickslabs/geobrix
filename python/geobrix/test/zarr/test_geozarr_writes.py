@@ -269,7 +269,7 @@ def test_a_near_match_grid_mapping_is_written_as_itself_through_a_write(
     doc = json.loads(ref.read_text())
     doc["attributes"].update(
         {"crs_wkt": NEAR, "spatial_ref": NEAR}
-    )  # another tool's CRS: near EPSG:32633, not it
+    )  # another tool's CRS: near EPSG:28992, not it
     ref.write_text(json.dumps(doc))
     old = xr.open_zarr(str(p), consolidated=False)
     later = old.isel(time=slice(0, 1)).drop_vars("spatial_ref").load()
@@ -282,10 +282,13 @@ def test_a_near_match_grid_mapping_is_written_as_itself_through_a_write(
         transactional=False,
         spark=spark_delta,
     )
+    from databricks.labs.gbx.core.crs import crs_equal
+
     a = _attrs(p, "data")
-    assert (
-        "proj:code" not in a and "500100" in a["proj:wkt2"]
-    )  # EPSG:32633 is a different CRS, 100 m away
+    assert "proj:code" not in a and crs_equal(a["proj:wkt2"], NEAR)
+    assert not crs_equal(
+        a["proj:wkt2"], "EPSG:28992"
+    )  # a different CRS, about 180 m away
 
 
 # Dutch RD with a null datum shift: PROJ's default match names it EPSG:28992, 177 m away, and a GeoTIFF keeps it.

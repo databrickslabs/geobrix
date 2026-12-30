@@ -373,15 +373,23 @@ def crs_to_canonical(crs: Optional[CRS]) -> Optional[str]:
 
 
 def crs_to_exact_canonical(crs: Optional[CRS]) -> Optional[str]:
-    """The identity of ``crs`` for data and metadata: PROJ's authority string (``'EPSG:4326'``) where that authority's
-    CRS is EQUIVALENT to ``crs``, else its WKT. None-safe.
+    """The identity of ``crs`` for data and metadata: an authority string (``'EPSG:4326'``) where it names this CRS,
+    else its WKT. None-safe.
 
     :func:`crs_to_canonical` names a CRS at PROJ's default 70% confidence, which is right for a display name and wrong
-    for anything written into data: ``+proj=utm +zone=33 +datum=WGS84 +x_0=500100`` comes back as ``EPSG:32633``, a
-    different CRS 100 m away. A 100% match is too strict the other way: ``+proj=longlat +datum=WGS84 +no_defs`` is
-    EPSG:4326 under another spelling and keeps that code here. So the default candidate is taken and kept only if
-    :func:`crs_equal` holds against it, ignoring geographic axis order: raster and vector data are x = longitude,
-    y = latitude whichever order the CRS definition lists, and GDAL's ``IsSame`` ignores it the same way.
+    for anything written into data: Dutch RD with a null datum shift (``+proj=sterea ... +towgs84=0,0,0,0,0,0,0``) comes
+    back as ``EPSG:28992``, a different CRS about 180 m away. A 100% match alone is too strict the other way:
+    ``+proj=longlat +datum=WGS84 +no_defs`` is EPSG:4326 under another spelling. So PROJ's default candidate is kept
+    where any of three tests holds:
+
+    - the candidate's CRS is equivalent to ``crs`` by :func:`crs_equal`, ignoring geographic axis order (data is
+      x = longitude, y = latitude whichever order the definition lists, and GDAL's ``IsSame`` ignores it too);
+    - PROJ identifies ``crs`` itself at 100% confidence. That covers an EPSG CRS written as ESRI or authority-less WKT
+      (EPSG:3035, 2193, 31467), whose datum is a plain datum there, so the first test says "different". The test is on
+      the object given: a WKT round trip loses what the 100% match needs;
+    - both are the same CRS once written as WKT1, the spelling those files use (a datum ensemble and the authority's
+      northing-first axes do not exist there). It holds a CRS read from a NetCDF ``crs_wkt`` to the same rule, which
+      PROJ identifies only at 70%. A projected ``crs`` must list its east axis first, so ``+axis=neu`` stays itself.
     """
     if crs is None:
         return None
@@ -391,7 +399,35 @@ def crs_to_exact_canonical(crs: Optional[CRS]) -> Optional[str]:
         code = f"{auth[0]}:{auth[1]}"
         if crs_equal(wkt, code, ignore_axis_order=True):
             return code
+        exact = crs.to_authority(confidence_threshold=100)
+        if exact:
+            return f"{exact[0]}:{exact[1]}"
+        if _same_as_wkt1(wkt, code):
+            return code
     return wkt
+
+
+@lru_cache(maxsize=256)
+def _same_as_wkt1(wkt: str, code: str) -> bool:
+    """Whether the CRS written as ``wkt`` and the authority CRS ``code`` are the same CRS once both are WKT1."""
+    import pyproj as _pyproj
+
+    try:
+        have = _pyproj.CRS.from_wkt(wkt)
+        if (
+            have.is_projected
+            and have.axis_info
+            and have.axis_info[0].direction != "east"
+        ):
+            return False
+        want = _pyproj.CRS.from_user_input(code)
+        return _pyproj.CRS.from_wkt(have.to_wkt("WKT1_GDAL")).equals(
+            _pyproj.CRS.from_wkt(want.to_wkt("WKT1_GDAL"))
+        )
+    except (
+        Exception
+    ):  # noqa: BLE001 - a CRS WKT1 cannot hold (3D, compound) is not the same by this test
+        return False
 
 
 def crs_to_wkt2(src) -> str:

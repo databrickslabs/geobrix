@@ -9,6 +9,7 @@ scratch in `ds/_scratch.py` (which stages under a UC Volume). See
 import atexit
 import hashlib
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -178,13 +179,45 @@ def gc_stale_local_temp(
 _STAGE_CAP_ENV = "GBX_STAGE_CACHE_MB"
 
 
+_CACHE_DIR_NAME = re.compile(r"^(?P<prefix>.*?_)\d+_")  # <prefix><pid>_<random>
+
+
+def _live_caches(cache_dir: str) -> int:
+    """How many staging caches of this kind (``<prefix><pid>_...`` under the same folder) have a live
+    owner process, this one included: the worker processes of a node, which share its disk.
+    """
+    base = os.path.basename(cache_dir.rstrip("/"))
+    found = _CACHE_DIR_NAME.match(base)
+    if not found:
+        return 1
+    prefix = found.group("prefix")
+    try:
+        names = os.listdir(os.path.dirname(cache_dir.rstrip("/")) or ".")
+    except OSError:
+        return 1
+    live = 0
+    for name in names:
+        if name == base:
+            live += 1
+        elif name.startswith(prefix):
+            owner = name[len(prefix) :].split("_", 1)[0]
+            if owner.isdigit() and _pid_alive(int(owner)):
+                live += 1
+    return max(live, 1)
+
+
 def _stage_cap_bytes(cache_dir: str, cached_bytes: int) -> int:
-    """Byte cap for one process's staging cache: ``GBX_STAGE_CACHE_MB`` if set,
-    else half the disk space available to the cache (free + already cached)."""
+    """Byte cap for one process's staging cache: ``GBX_STAGE_CACHE_MB`` if set (per process, as
+    set), else this process's share of the disk space available to the cache (free + already
+    cached): half of it alone, ``1/(n + 1)`` of it with ``n`` live caches on the disk. Each
+    process sees the free space the others have left, but only counts its own cache, so without
+    the share ``n`` processes each take half of what is left and together fill the disk.
+    """
     raw = os.environ.get(_STAGE_CAP_ENV, "").strip()
     if raw:
         return int(float(raw) * 1024 * 1024)
-    return (shutil.disk_usage(cache_dir).free + cached_bytes) // 2
+    share = _live_caches(cache_dir) + 1
+    return (shutil.disk_usage(cache_dir).free + cached_bytes) // share
 
 
 def _pid_alive(pid: int) -> bool:

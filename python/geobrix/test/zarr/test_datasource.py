@@ -1197,3 +1197,136 @@ def test_engine_auto_reads_a_blocks_task_with_tensorstore_where_it_is_installed(
     parts = r.partitions()
     assert sum(b.num_rows for b in r.read(parts[0])) > 0
     assert set(opened) == {"tensorstore" if installed else "zarr"}
+
+
+def _codec_store(path, case):
+    """v over (time, latitude, longitude) written with a codec or filter tensorstore's zarr driver lacks, its
+    coordinates too (``time`` carries the same codec)."""
+    import numcodecs
+    import zarr.codecs as zc
+
+    fmt, kw = {
+        "v2-delta": (2, {"filters": [numcodecs.Delta(dtype="f8")]}),
+        "v2-fixedscaleoffset": (
+            2,
+            {
+                "filters": [
+                    numcodecs.FixedScaleOffset(
+                        offset=0, scale=100, dtype="f8", astype="i4"
+                    )
+                ]
+            },
+        ),
+        "v2-lz4": (2, {"compressors": numcodecs.LZ4()}),
+        "v3-numcodecs-delta": (3, {"filters": [zc.Delta(dtype="f8")]}),
+        "v3-numcodecs-lz4": (3, {"compressors": [zc.LZ4()]}),
+    }[case]
+    g = zarr.open_group(str(path), mode="w", zarr_format=fmt)
+    for name, values in _COORDS:
+        dims = {"dimension_names": (name,)} if fmt == 3 else {}
+        attrs = {} if fmt == 3 else {"_ARRAY_DIMENSIONS": [name]}
+        a = g.create_array(
+            name,
+            shape=values.shape,
+            chunks=values.shape,
+            dtype="f8",
+            attributes=attrs,
+            **dims,
+            **kw,
+        )
+        a[:] = values
+    dims = {"dimension_names": ("time", "latitude", "longitude")} if fmt == 3 else {}
+    attrs = {} if fmt == 3 else {"_ARRAY_DIMENSIONS": ["time", "latitude", "longitude"]}
+    v = g.create_array(
+        "v",
+        shape=(4, 4, 6),
+        chunks=(2, 4, 6),
+        dtype="f8",
+        attributes=attrs,
+        **dims,
+        **kw,
+    )
+    v[:] = np.arange(96, dtype="f8").reshape(4, 4, 6) / 4
+    return g
+
+
+_CODEC_CASES = [
+    "v2-delta",
+    "v2-fixedscaleoffset",
+    "v2-lz4",
+    "v3-numcodecs-delta",
+    "v3-numcodecs-lz4",
+]
+
+
+def _rows(path, **options):
+    r = datasource.ZarrGbxReader({"path": str(path), "variables": "v", **options})
+    return sorted(
+        (
+            tuple(row)
+            for p in r.partitions()
+            for b in r.read(p)
+            for row in b.to_pylist()
+        ),
+        key=repr,
+    )
+
+
+@pytest.mark.parametrize("case", _CODEC_CASES)
+@pytest.mark.parametrize("output", ["blocks", "table"])
+def test_engine_auto_reads_with_zarr_python_what_tensorstore_does_not_decode(
+    tmp_path, case, output
+):
+    """``auto`` prefers tensorstore, never at the cost of a read: an array whose codecs or filters tensorstore's
+    zarr driver lacks is read by zarr-python, as ``engine="zarr"`` reads it. ``engine="tensorstore"`` refuses it
+    with a ``Fix:``."""
+    pytest.importorskip("tensorstore")
+    from databricks.labs.gbx.zarr import _engine
+    from databricks.labs.gbx.zarr.errors import ZarrUnsupported
+
+    _codec_store(tmp_path / "s.zarr", case)
+    path = tmp_path / "s.zarr"
+    assert datasource.parse_options({"path": str(path)}).engine == "auto"
+    want = _rows(path, output=output, engine="zarr")
+    assert want and _rows(path, output=output) == want
+    with pytest.raises(ZarrUnsupported) as err:
+        _rows(path, output=output, engine="tensorstore")
+    assert "Fix:" in str(err.value) and "engine='zarr'" in str(err.value)
+    assert not _engine.tensorstore_reads(
+        _register_meta(path, "v")
+    ), "the codec check should send this array to zarr-python without a failed open"
+
+
+def _register_meta(path, name):
+    from databricks.labs.gbx.zarr import _register
+
+    return _register.read_base_metadata(str(path))[1][name]
+
+
+def test_engine_auto_keeps_tensorstore_for_the_codecs_it_reads(tmp_path):
+    """Blosc, zstd, zlib, gzip, bz2, crc32c, transpose and sharding: tensorstore reads them, and ``auto`` keeps it."""
+    pytest.importorskip("tensorstore")
+    import numcodecs
+    import zarr.codecs as zc
+
+    from databricks.labs.gbx.zarr import _engine
+
+    cases = {
+        "v2-blosc": (2, {"compressors": numcodecs.Blosc()}),
+        "v2-zstd": (2, {"compressors": numcodecs.Zstd()}),
+        "v2-zlib": (2, {"compressors": numcodecs.Zlib()}),
+        "v2-bz2": (2, {"compressors": numcodecs.BZ2()}),
+        "v2-none": (2, {"compressors": None}),
+        "v3-blosc": (3, {"compressors": [zc.BloscCodec()]}),
+        "v3-zstd-crc32c": (3, {"compressors": [zc.ZstdCodec(), zc.Crc32cCodec()]}),
+        "v3-sharded": (3, {"shards": (4, 6), "compressors": [zc.ZstdCodec()]}),
+        "v3-transpose": (3, {"filters": [zc.TransposeCodec(order=(1, 0))]}),
+    }
+    for case, (fmt, kw) in cases.items():
+        path = tmp_path / f"{case}.zarr"
+        a = zarr.create_array(
+            str(path), shape=(4, 6), chunks=(2, 6), dtype="f4", zarr_format=fmt, **kw
+        )
+        a[:] = np.arange(24, dtype="f4").reshape(4, 6)
+        meta = _engine.open_plain_array(str(tmp_path), f"{case}.zarr", engine="auto")
+        assert type(meta).__name__ == "_TensorstorePlainArray", case

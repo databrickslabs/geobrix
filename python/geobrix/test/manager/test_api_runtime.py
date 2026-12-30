@@ -657,3 +657,33 @@ def test_only_the_derivedband_sources_are_str_only():
         ("gbx_rst_derivedband", "python_func"),
         ("gbx_rst_derivedband_agg", "python_func"),
     }
+
+
+def test_no_install_thread_imports_a_geobrix_module():
+    """The installs of a full registration overlap the imports of the items' modules (``_each``): every GeoBrix
+    module an install uses is imported on the calling thread first (``_INSTALL_MODULES``), so no install thread
+    imports one. A fresh interpreter, so that nothing is imported already."""
+    import subprocess
+    import sys
+
+    code = (
+        "import os, sys, threading\n"
+        "os.environ['DATABRICKS_RUNTIME_VERSION'] = 'client.4.0'\n"
+        "seen = []\n"
+        "def hook(event, args):\n"
+        "    if event == 'import' and threading.current_thread() is not threading.main_thread():\n"
+        "        if args[0].startswith('databricks.labs.gbx') and args[0] not in sys.modules:\n"
+        "            seen.append(args[0])\n"
+        "sys.addaudithook(hook)\n"
+        "from databricks.labs.gbx import manager\n"
+        "from test.manager.connect_stub import ConnectStub\n"
+        "assert len(manager.register(ConnectStub())) > 200\n"
+        "assert not seen, sorted(set(seen))\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        cwd=str(__import__("pathlib").Path(__file__).resolve().parents[2]),
+    )
+    assert done.returncode == 0, done.stderr[-2000:]

@@ -50,8 +50,9 @@ Options (camelCase, like the other ``*_gbx`` readers); every value is a string:
 ``access``     ``auto`` (default) or ``fuse``: the store is read through its path. ``direct``
                raises ``ZarrAccessUnavailable``: it needs credentials Unity Catalog vends to
                a session, and this reader has none.
-``engine``     ``auto`` (default: tensorstore, or zarr-python where it is not installed), ``zarr``
-               or ``tensorstore``: how a task opens the arrays of a ``blocks`` or ``table`` read.
+``engine``     ``auto`` (default: tensorstore, or zarr-python for an array whose codecs tensorstore
+               does not decode or where it is not installed), ``zarr`` or ``tensorstore``: how a
+               task opens the arrays of a ``blocks`` or ``table`` read.
 
 It defines no ``pushFilters``: on Serverless env 6 a reader that merely defines it fails
 with ``DATA_SOURCE_PUSHDOWN_DISABLED``. Pruning is option-based (``sel``, ``isel``,
@@ -564,8 +565,8 @@ class ZarrGbxReader(DataSourceReader):
             task = _read._tile_task(state.shared, self._opts.virtual_tiles, FUSE)
             yield from task([pa.record_batch({"id": ids})])
         else:
-            # ``auto`` is tensorstore where it is installed (``open_plain_array``): measured on Serverless, it read a
-            # 16 MiB unit of 1 to 4096 chunks in less time than zarr-python at every count, in a fresh read task and again
+            # ``auto`` is tensorstore where it decodes the array's codecs (``open_plain_array``): measured on Serverless,
+            # a fresh read task read a 16 MiB unit of 1 to 4096 chunks in less time with it than with zarr-python
             yield from _read._run_unit(state.shared, partition.unit, self._opts.engine)
 
 

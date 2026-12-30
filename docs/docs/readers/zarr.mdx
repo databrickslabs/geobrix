@@ -70,10 +70,10 @@ decode (a string coordinate, say) does not fail the read. It is left out and nam
 for it, select by its labels, or need its labels for a table.
 
 On a wide store, one with hundreds of arrays, name the variables you read. Each read task checks that the store
-has not changed since the read was planned, and the check covers the arrays the plan looked at: the default looks
-at every array. On Serverless, with a store of 270 arrays, the check took 0.07 to 0.3 s per task with the variables
-named and 1.1 to 3.1 s with the default. With eight read tasks checking at once on one node, it took 0.16 to 0.4 s
-named and 2.9 to 5.8 s with the default.
+has not changed since the read was planned. The check covers the arrays the plan looked at, and the default looks
+at every array. On Serverless, a store of 270 arrays was checked in 0.07 to 0.3 s per task with the variables
+named. With the default it took 1.1 to 3.1 s. With eight read tasks checking at once on one node, it took 0.16 to
+0.4 s named and 2.9 to 5.8 s with the default.
 
 `sel` selects by **label** and `isel` by **position**. Each is a dict of dimension to a value:
 
@@ -324,7 +324,7 @@ Register the `*_gbx` DataSources once per session. Options are strings, like the
 | `bandDim` | — | `output=tiles` only. One dimension to stack as the bands of each tile. |
 | `tileSize` | one inner chunk | `output=tiles` only. `w,h` (or one `n`) in cells. |
 | `access` | `auto` | `auto` or `fuse`: the store is read through its path. `direct` raises `ZarrAccessUnavailable`, because direct access needs credentials that Unity Catalog issues to a session, and this reader has none. |
-| `engine` | `auto` | `auto` (tensorstore, or zarr-python where tensorstore is not installed), `zarr` or `tensorstore`: how a task opens the arrays of a `blocks` or `table` read. On Serverless tensorstore read a 16 MiB task in less time at every chunk count measured, 1 to 4096 chunks. Not for tiles. |
+| `engine` | `auto` | `auto`, `zarr` or `tensorstore`: how a task opens the arrays of a `blocks` or `table` read. Not for tiles. `auto` is tensorstore, and zarr-python for an array whose codecs tensorstore does not decode (a v2 filter, `lz4`, `lzma`, a `numcodecs.*` codec in Zarr v3) or where tensorstore is not installed. On Serverless, a fresh read task read one 16 MiB unit of 1 to 4096 chunks faster with tensorstore. In a reused task process the two were within noise at 1 to 64 chunks. |
 
 `fanout`, `dimIndex` and `bandDim` follow `netcdf_gbx`: give any of them and every other
 non-spatial dimension that is not pinned, selected or stacked is read at index 0. Give none and

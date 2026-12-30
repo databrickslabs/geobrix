@@ -20,11 +20,12 @@ from typing import Tuple, Union
 import pandas as pd
 from pyspark.sql import Column
 from pyspark.sql import functions as f
-from pyspark.sql.functions import pandas_udf, udtf
+from pyspark.sql.functions import pandas_udf
 from pyspark.sql.types import BinaryType, BooleanType
 from pyspark.sql.udtf import AnalyzeResult
 
 # an array of geometries (a whole coverage, the features of an MVT layer) crosses as Arrow batches on Spark 4.1+
+from databricks.labs.gbx._arrow_default import udtf
 from databricks.labs.gbx._transport import tile_udf as _session_udf
 from databricks.labs.gbx._transport import tile_udtf as _session_udtf
 

@@ -367,11 +367,17 @@ def _register_names(
     # created after the others and alone: no other function is created while the zone is set.
     free = [i for i in items if zone.zone_of(i[0]) is None]
     fixed = [i for i in items if zone.zone_of(i[0]) is not None]
-    if len(free) > 1:
-        _warm_install_imports()  # the installs run while the items' modules import: none imports what an install uses
-    done_free = iter(
-        _each(spark, free, install_item, prepare=lambda item: _warm_imports(item[0]))
-    )
+    from databricks.labs.gbx import _arrow_default
+
+    # the modules' ~30 UDFs made at import share one read of each Arrow default (a round trip each on Connect)
+    with _arrow_default.one_read_per_conf(spark):
+        if len(free) > 1:
+            _warm_install_imports()  # the installs run while the items' modules import: none imports what one uses
+        done_free = iter(
+            _each(
+                spark, free, install_item, prepare=lambda item: _warm_imports(item[0])
+            )
+        )
     done_fixed = iter([install_item(i) for i in fixed])
     installed = [
         next(done_fixed if zone.zone_of(i[0]) is not None else done_free) for i in items
@@ -487,18 +493,19 @@ def _warm_imports(fn) -> None:
     spec = fn.levels.get("L3") or {}
     refs = [spec.get(k) for k in ("callable", "factory", "udtf", "file_ref")]
     refs += list((spec.get("variants") or {}).values())
+    modules = [r.partition(":")[0] for r in refs if isinstance(r, str) and ":" in r]
     if spec.get("engine"):  # its install may register the GDAL spec engine's UDF
-        refs.append("databricks.labs.gbx.engine.l3:c0")
-    for ref in refs:
-        if isinstance(ref, str) and ":" in ref:
-            try:
-                importlib.import_module(ref.partition(":")[0])
-            except Exception:  # noqa: BLE001
-                pass
+        modules.append("databricks.labs.gbx.engine.l3")
+    for name in modules:
+        try:
+            importlib.import_module(name)
+        except Exception:  # noqa: BLE001
+            pass
 
 
-# The modules an install imports (``_install``, ``l3``, ``jvm``, ``sqlwrap``): imported before the installs overlap the
-# imports of the items' own modules (``_each``). The GDAL spec engine's module is the items' (``_warm_imports``).
+# The modules an install imports (``_install``, ``l3``, ``jvm``, ``sqlwrap``, ``_transport``, ``_native_out``): imported
+# before the installs overlap the imports of the items' own modules (``_each``). The GDAL spec engine's module is the
+# items' (``_warm_imports``). ``test_no_install_thread_imports_a_geobrix_module`` checks the list on a full registration.
 _INSTALL_MODULES = (
     "databricks.labs.gbx.manager.jvm",
     "databricks.labs.gbx.manager.l3",
@@ -506,13 +513,24 @@ _INSTALL_MODULES = (
     "databricks.labs.gbx._native_out",
     "databricks.labs.gbx._transport",
     "databricks.labs.gbx._gdal_policy",
+    "databricks.labs.gbx._geom",
+    "databricks.labs.gbx._rs",
     "databricks.labs.gbx.ds.file_gbx",
+    "databricks.labs.gbx.engine._tile",
+    "databricks.labs.gbx.pygx._serde",
+    "databricks.labs.gbx.pyrx._serde",
+    "pyspark.sql.conversion",
 )
 
 
 def _warm_install_imports() -> None:
     for name in _INSTALL_MODULES:
-        importlib.import_module(name)
+        try:
+            importlib.import_module(name)
+        except (
+            ImportError
+        ):  # a module this runtime lacks: the install that needs it reports it
+            pass
 
 
 def _install_one(spark, caps, fn, choice: Choice, forced: bool):

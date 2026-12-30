@@ -29,14 +29,21 @@ if TYPE_CHECKING:
 configure_gdal_env()
 
 
+_RIO_CRS = None  # rasterio's CRS class, once imported
+
+
 def _rio_crs():
     """rasterio's ``CRS`` class, imported at the first lookup that builds one: a process that imports this module and
-    builds no rasterio CRS (a ``zarr_gbx`` read task that resolves no CRS) does not load rasterio and its GDAL (about
-    1 s on Serverless). PROJ's data is findable first (``configure_gdal_env`` above runs at import).
+    builds no rasterio CRS (a ``zarr_gbx`` blocks read task) does not load rasterio and its GDAL. PROJ's data is
+    findable first (``configure_gdal_env`` above runs at import). Kept in a module global after that: the
+    transformer cache and ``resolve_crs`` call this per geometry.
     """
-    from rasterio.crs import CRS
+    global _RIO_CRS
+    if _RIO_CRS is None:
+        from rasterio.crs import CRS
 
-    return CRS
+        _RIO_CRS = CRS
+    return _RIO_CRS
 
 
 def __getattr__(name: str):

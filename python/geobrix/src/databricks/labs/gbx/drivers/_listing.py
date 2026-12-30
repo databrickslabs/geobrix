@@ -16,9 +16,8 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from pyspark.sql.functions import udtf
-
 from databricks.labs.gbx import _gdal_policy, _osgeo
+from databricks.labs.gbx._arrow_default import udtf
 from databricks.labs.gbx.drivers import _guidance, _tested
 
 KINDS = ("raster", "vector")

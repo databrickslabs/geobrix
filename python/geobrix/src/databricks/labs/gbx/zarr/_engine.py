@@ -482,10 +482,12 @@ def open_plain_array(
 ) -> PlainArray:
     """The array ``array`` of the plain Zarr store at ``path`` (a local or FUSE path).
 
-    ``engine`` is ``"tensorstore"``, ``"zarr"`` (zarr-python) or ``"auto"`` (tensorstore,
-    falling back to zarr when it is not installed). Tensorstore was the fastest reader of
-    a whole array on a Volume, but regressed on the small per-task tile reads of a Spark
-    job (spike read results): those pass ``engine="zarr"``.
+    ``engine`` is ``"tensorstore"``, ``"zarr"`` (zarr-python) or ``"auto"``: tensorstore, and zarr-python
+    where tensorstore is not installed or does not read the array's codecs (``tensorstore_reads``, from
+    ``meta`` or ``documents`` when given; an open tensorstore refuses falls back too). The ``zarr_gbx`` blocks
+    and table tasks pass ``"auto"``: on Serverless tensorstore read a fresh task's 16 MiB unit in less time at
+    every chunk count measured (1 to 4096). The tile tasks pass ``"zarr"`` (a spike found tensorstore slower
+    on their small reads). ``engine="tensorstore"`` on an array it does not read raises ``ZarrUnsupported``.
 
     ``pipeline`` is how the zarr engine decodes: ``"zarrs"``, ``"default"`` (zarr's own)
     or ``"auto"`` (zarrs when it is installed). Naming one makes the automatic engine
@@ -515,11 +517,28 @@ def open_plain_array(
             f"pipeline={pipeline!r} applies to the zarr engine, not engine='tensorstore'"
         )
     root = os.path.join(path, array)
-    if engine == "auto":
-        use_ts = pipeline == "auto" and _tensorstore_importable()
+    auto = engine == "auto"
+    if auto:
+        known = documents if documents is not None else meta
+        use_ts = (
+            pipeline == "auto"
+            and (known is None or tensorstore_reads(known))
+            and _tensorstore_importable()
+        )
         engine = "tensorstore" if use_ts else "zarr"
     if engine == "tensorstore":
-        return _open_tensorstore(root, path, array, documents)
+        try:
+            return _open_tensorstore(root, path, array, documents)
+        except (
+            ValueError
+        ) as e:  # a spec tensorstore refuses (a codec or filter it lacks)
+            if not auto:
+                raise ZarrUnsupported(
+                    f"tensorstore cannot open the array {array!r} of {path} "
+                    f"({str(e).splitlines()[0][:200]})",
+                    fix="read it with engine='auto' or engine='zarr'",
+                ) from None
+            engine = "zarr"
     threads = (
         None
         if meta is None or budget is None
@@ -585,6 +604,53 @@ def _open_tensorstore(root: str, path: str, array: str, documents=None) -> Plain
     spec = {"driver": driver, "kvstore": kvstore}
     return _TensorstorePlainArray(
         ts.open(spec, context=context, read=True, write=False).result()
+    )
+
+
+# What tensorstore's zarr drivers decode (checked against tensorstore: a v2 ``filters`` list, and the v2 ``lz4``,
+# ``lzma`` and ``shuffle`` and v3 ``numcodecs.*`` codecs, are refused at open with FAILED_PRECONDITION).
+_TS_V2_COMPRESSORS = frozenset({"blosc", "zlib", "gzip", "bz2", "zstd"})
+_TS_V3_CODECS = frozenset(
+    {"bytes", "transpose", "blosc", "gzip", "zstd", "crc32c", "sharding_indexed"}
+)
+
+
+def _v3_codecs_read(codecs) -> bool:
+    for c in codecs or ():
+        if not isinstance(c, dict) or c.get("name") not in _TS_V3_CODECS:
+            return False
+        cfg = c.get("configuration") or {}
+        if c["name"] == "sharding_indexed" and not (
+            _v3_codecs_read(cfg.get("codecs"))
+            and _v3_codecs_read(cfg.get("index_codecs"))
+        ):
+            return False
+    return True
+
+
+def tensorstore_reads(meta) -> bool:
+    """Whether tensorstore's zarr driver decodes the array an ``ArrayMeta`` describes: a numeric or boolean
+    dtype, and only the codecs it implements (``_TS_V2_COMPRESSORS`` with no v2 ``filters``, ``_TS_V3_CODECS``
+    for v3). Read from the parsed documents, so choosing costs no request; a document without them is
+    taken as readable and the open itself is the check."""
+    try:
+        if np.dtype(meta.dtype).kind not in "biufc":
+            return False
+    except TypeError:
+        return False
+    doc = getattr(meta, "doc", None)
+    if not isinstance(doc, dict):
+        return True
+    if meta.zarr_format == 3:
+        return _v3_codecs_read(doc.get("codecs"))
+    zarray = doc.get(".zarray")
+    if not isinstance(zarray, dict):
+        return True
+    if zarray.get("filters"):
+        return False
+    comp = zarray.get("compressor")
+    return comp is None or (
+        isinstance(comp, dict) and comp.get("id") in _TS_V2_COMPRESSORS
     )
 
 

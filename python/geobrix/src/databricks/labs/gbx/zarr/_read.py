@@ -1827,7 +1827,7 @@ class _UnitReader:
         if arr is None:
             if self.store is not None:
                 arr = open_manifest_array(self.store, name)
-            else:  # tensorstore regresses inside tasks (spike), so tasks pass "zarr"
+            else:  # the reader's engine: "auto" is tensorstore where it reads the array's codecs
                 arr = open_plain_array(
                     self.cfg.root,
                     name,

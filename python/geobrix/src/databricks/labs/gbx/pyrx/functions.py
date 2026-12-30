@@ -23,7 +23,7 @@ from typing import Optional
 import pandas as pd
 from pyspark.sql import Column
 from pyspark.sql import functions as f
-from pyspark.sql.functions import pandas_udf, udtf
+from pyspark.sql.functions import pandas_udf
 from pyspark.sql.types import (
     ArrayType,
     BinaryType,
@@ -38,6 +38,7 @@ from pyspark.sql.types import (
 )
 
 from databricks.labs.gbx import _gdal_policy, _native_out
+from databricks.labs.gbx._arrow_default import udf, udtf
 from databricks.labs.gbx._gdal_policy import (
     DriverPolicyError,
     carrying_call,
@@ -3447,7 +3448,7 @@ def _binpoints_udf(
     return _serde.build_tile(b, "GTiff", 0)
 
 
-@f.udf(
+@udf(
     StructType(
         [
             StructField("col", IntegerType(), True),
@@ -7122,7 +7123,7 @@ def _light_rst_custom_rasterize_agg(
 # ---------------------------------------------------------------------------
 
 
-@f.udf(_BBOX_SCHEMA)
+@udf(_BBOX_SCHEMA)
 def _h3_cell_bbox_udf(cellid, srid=4326, mode="centroids", kring_pad=0, out_crs=None):
     """Return STRUCT<xmin,ymin,xmax,ymax> for one H3 cell in the output CRS.
 

@@ -704,6 +704,10 @@
         {
           "in": "0.6.2",
           "note": "A store with GeoZarr multiscales reads its finest level by default; pass level= or name the arrays by path for another."
+        },
+        {
+          "in": "0.6.2",
+          "note": "engine='auto' (the default) opens the arrays of a blocks or table read with tensorstore, which read them faster on Serverless, where it was zarr-python. An array whose codecs or filters tensorstore does not decode (a v2 filter, lz4, lzma, or a numcodecs codec in Zarr v3) is read with zarr-python, as before; engine='zarr' keeps zarr-python for every array."
         }
       ]
     }

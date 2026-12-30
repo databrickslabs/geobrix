@@ -10,7 +10,7 @@ down as about 9 MB and one as under 1 MB. Credit "NOAA" (`attribution.NOAA_HRRR`
 
 import os
 
-from . import _http
+from . import _cache, _http
 
 BASE = "https://noaa-hrrr-bdp-pds.s3.amazonaws.com"
 
@@ -64,12 +64,13 @@ def _valid_grib(path):
 def fetch_fields(t, wanted, out_dir, fxx=0, _get=None):
     """Download the `wanted` fields of one HRRR file by byte range into one GRIB2 file. Returns its path.
 
-    The file is `out_dir/hrrr_<YYYYMMDDHH>_f<fxx>.grib2`; one already there that is a whole GRIB file is reused.
+    The file is `out_dir/hrrr_<YYYYMMDDHH>_f<fxx>.grib2`; one already there that is a whole GRIB file is reused when it holds the same fields.
     """
     _get = _get or _http.get
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, f"hrrr_{t:%Y%m%d%H}_f{fxx:02d}.grib2")
-    if _valid_grib(path):
+    request_key = _cache.key(fields=sorted(wanted))
+    if _valid_grib(path) and _cache.valid(path, request_key):
         return path
     url = grib_url(t, fxx)
     ranges = idx_ranges(_get(url + ".idx").decode(), wanted)
@@ -80,5 +81,6 @@ def fetch_fields(t, wanted, out_dir, fxx=0, _get=None):
     if not _valid_grib(path + ".part"):
         raise IOError(f"{url}: the joined byte ranges are not a GRIB2 file")
     os.replace(path + ".part", path)
+    _cache.stamp(path, request_key)
     print(f"HRRR {t:%Y-%m-%d %H}Z f{fxx:02d}: {len(ranges)} fields, {os.path.getsize(path):,} bytes")
     return path

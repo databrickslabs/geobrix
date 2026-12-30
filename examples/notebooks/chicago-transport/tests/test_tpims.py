@@ -232,8 +232,11 @@ def test_network_exception_is_recorded():
 def test_fetch_all_skips_static_on_request():
     n_all, n_dynamic = [], []
     assert len(tpims.fetch_all(stub_get(n_all))) == 8
+    assert sorted(n_all) == sorted(u for items in tpims.FEEDS.values() for _, u in items)
     fetches = tpims.fetch_all(stub_get(n_dynamic), include_static=False)
     assert len(fetches) == 5 and "static" not in {f["kind"] for f in fetches}
+    static_urls = {u for items in tpims.FEEDS.values() for k, u in items if k == "static"}
+    assert len(n_dynamic) == 5 and not static_urls & set(n_dynamic)  # no static file was requested
 
 
 def test_schemas_match_the_poller_tables():
@@ -323,3 +326,51 @@ def test_job_without_the_package_says_what_to_do(monkeypatch, tmp_path):
     with pytest.raises(SystemExit) as e:
         job._tpims(str(tmp_path))
     assert "--package-dir" in str(e.value)
+
+
+def test_parsing_does_not_change_the_fetch_records():
+    import copy
+
+    fetches = tpims.fetch_all(stub_get())
+    before = copy.deepcopy(fetches)
+    tpims.parse_fetches(fetches)
+    tpims.parse_sites(fetches)
+    tpims.parse_snapshots(fetches, [], "r", datetime.now(timezone.utc))
+    tpims.fetch_rows(fetches, "r", datetime.now(timezone.utc))
+    assert fetches == before
+    bad = tpims.fetch("IL", "dynamic", "http://x", _get=lambda url, **kw: b'{"not": "a list"}')
+    tpims.parse_snapshots([bad], [], "r", datetime.now(timezone.utc))
+    assert bad["error"] is None  # the parse failure is in the result, not written into the record
+
+
+def test_a_poll_parses_each_feed_once(spark, monkeypatch):
+    seen = []
+    real = tpims._parse_one
+    monkeypatch.setattr(tpims, "_parse_one", lambda f: seen.append(f["url"]) or real(f))
+    now = datetime(2026, 12, 29, 12, 30, tzinfo=timezone.utc)
+    tpims.poll_once(spark, "once_snaps", "once_sites", "once_fetches", _get=stub_get(), now=now, run_id="a")
+    assert len(seen) == 8 and len(set(seen)) == 8
+
+
+def test_this_runs_fresh_static_rows_win_over_the_sites_table(spark):
+    now = datetime(2026, 12, 29, 12, 2, tzinfo=timezone.utc)  # a static refresh
+    tpims.poll_once(spark, "fresh_snaps", "fresh_sites", _get=stub_get(), now=now, run_id="a")
+    old = spark.table("fresh_sites").where("site_id = 'IL-001'").first()
+    assert old.name == "Test Rest Area EB"
+    moved = [
+        (
+            dict(r, location={"latitude": 41.6, "longitude": -87.9, "city": "Joliet"}, name="Renamed EB")
+            if r["siteId"] == "IL-001"
+            else r
+        )
+        for r in IL_STATIC
+    ]
+    answers = stub_get()
+
+    def _get(url, **kw):
+        return json.dumps(moved).encode() if url == dict(tpims.FEEDS["IL"])["static"] else answers(url, **kw)
+
+    tpims.poll_once(spark, "fresh_snaps", "fresh_sites", _get=_get, now=now, run_id="b")
+    row = spark.table("fresh_snaps").where("fetch_id = 'b-IL-dynamic' AND site_id = 'IL-001'").first()
+    assert (row.name, row.lat, row.lon) == ("Renamed EB", 41.6, -87.9)  # not the old table row
+    assert spark.table("fresh_sites").where("site_id = 'IL-001'").first().name == "Renamed EB"

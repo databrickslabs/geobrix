@@ -9,12 +9,13 @@ The shape (`number`, `preferredName`, latitude and longitude, and the `customFie
 names and tolerates the list or the dict form of the custom fields.
 """
 
+import hashlib
 import json
 import os
 import re
 import time
 
-from . import _http
+from . import _cache, _http
 
 SEARCH_URL = "https://www.loves.com/api/search_stores"
 
@@ -100,16 +101,23 @@ def parse_store(rec):
     )
 
 
+def _store_key(store):
+    """The store number, or (for a record without one) a hash of the record, so it is still deduplicated."""
+    n = store.get("number", store.get("storeNumber"))
+    return str(n) if n not in (None, "") else hashlib.sha256(json.dumps(store, sort_keys=True).encode()).hexdigest()
+
+
 def fetch_stores(
     points, out_path, page_size=100, _get=None, accept_terms=False, max_pages=12, pause_s=1.0, _sleep=time.sleep
 ):
     """Pages through the store search from each `(lat, lon)` in `points` and writes the distinct stores to `out_path`.
 
-    Returns the number of stores. A file already at `out_path` that parses is reused (nothing is requested). The search
+    Returns the number of stores. A file already at `out_path` that parses is reused (nothing is requested) unless its sidecar shows other points. The search
     sorts by distance from the point, so a page shorter than `page_size` ends that point. `accept_terms=True` is
     required: see `TERMS_NOTE`.
     """
-    if os.path.exists(out_path):
+    request_key = _cache.key(points=[list(pt) for pt in points], page_size=page_size)
+    if _cache.valid(out_path, request_key):
         try:
             with open(out_path, encoding="utf-8") as f:
                 return len(json.load(f))
@@ -125,7 +133,7 @@ def fetch_stores(
             raw = _get(SEARCH_URL, headers={"Content-Type": "application/json"}, data=json.dumps(body).encode())
             batch = json.loads(raw).get("stores", [])
             for s in batch:
-                stores.setdefault(s.get("number", id(s)), s)
+                stores.setdefault(_store_key(s), s)
             print(f"Love's: point ({lat:.3f}, {lon:.3f}) page {page + 1}: {len(batch)} stores, {len(stores)} distinct")
             if len(batch) < page_size:
                 break
@@ -133,4 +141,5 @@ def fetch_stores(
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(list(stores.values()), f)
+    _cache.stamp(out_path, request_key)
     return len(stores)

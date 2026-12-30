@@ -13,12 +13,12 @@ import json
 import os
 from urllib.parse import urlencode
 
-from . import _http
+from . import _cache, _http
 
 AFDC_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1.json"
 
 FALLBACK = (
-    "AFDC refused the call (a DEMO_KEY allows few requests per hour per address). Wait for the limit to reset, pass "
+    "No second call is made (a DEMO_KEY allows few requests per hour per address). Wait for the limit to reset, pass "
     "your own free key as api_key=, or download the stations from https://afdc.energy.gov/data_download (JSON, "
     "electric, your states) and save the file at out_path."
 )
@@ -37,7 +37,9 @@ def request_url(states, api_key="DEMO_KEY"):
     return f"{AFDC_URL}?{urlencode(q, safe=',')}"
 
 
-def _read_cached(out_path):
+def _read_cached(out_path, request_key):
+    if not _cache.valid(out_path, request_key):
+        return None
     try:
         with open(out_path, encoding="utf-8") as f:
             payload = json.load(f)
@@ -49,27 +51,31 @@ def _read_cached(out_path):
 def fetch_stations(states, out_path, api_key="DEMO_KEY", _get=None):
     """The AFDC payload for `states` (a list such as `["IL", "IN", "WI"]`), from `out_path` when it is already there.
 
-    A file at `out_path` that parses and holds `fuel_stations` is reused and nothing is requested. Otherwise one
-    `limit=all` call is made and its JSON is written to `out_path` once. Returns the parsed payload.
+    A file at `out_path` that parses and holds `fuel_stations` is reused and nothing is requested, unless a sidecar
+    shows it was fetched for other states. A file you downloaded yourself (no sidecar) is reused. Otherwise exactly one
+    `limit=all` call is made (a 120 s timeout, no retry: a retry would spend a second call of the key's few per hour) and
+    its JSON is written to `out_path` once. Any failure, a timeout or HTTP error or an answer that is not the station
+    JSON, raises with the download-form fallback in the message. Returns the parsed payload.
     """
-    cached = _read_cached(out_path)
+    request_key = _cache.key(states=sorted(s.upper() for s in states), fuel_type="ELEC")
+    cached = _read_cached(out_path, request_key)
     if cached is not None:
         print(f"AFDC: reusing {out_path} ({len(cached['fuel_stations'])} stations)")
         return cached
+    get = _get or (lambda url, **kw: _http.get(url, timeout=120, retries=0, **kw))
     try:
-        body = (_get or _http.get)(request_url(states, api_key))
-    except _http.HttpError as e:
-        if e.code in (403, 429):
-            raise RuntimeError(f"{e}. {FALLBACK}") from None
-        raise
-    payload = json.loads(body)
-    if "fuel_stations" not in payload:
-        raise RuntimeError(f"AFDC answered without fuel_stations: {str(payload)[:200]}. {FALLBACK}")
+        body = get(request_url(states, api_key))
+        payload = json.loads(body)
+        if not isinstance(payload, dict) or "fuel_stations" not in payload:
+            raise ValueError(f"the answer has no fuel_stations: {str(payload)[:200]}")
+    except Exception as e:  # noqa: BLE001 - every failure gets the fallback text
+        raise RuntimeError(f"AFDC call failed ({type(e).__name__}: {_http.redact(e)}). {FALLBACK}") from None
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     tmp = f"{out_path}.part"
     with open(tmp, "wb") as f:
         f.write(body)
     os.replace(tmp, out_path)
+    _cache.stamp(out_path, request_key)
     print(f"AFDC: {len(payload['fuel_stations'])} stations written to {out_path}")
     return payload
 

@@ -96,3 +96,33 @@ def test_an_existing_file_is_reused_without_the_gate(tmp_path):
         raise AssertionError("no request when the file is there")
 
     assert loves.fetch_stores([(41.0, -87.0)], str(out), _get=never) == 2
+
+
+def test_a_store_without_a_number_is_still_deduplicated(tmp_path):
+    rec = {"preferredName": "No number", "customFields": []}
+
+    def _get(url, *, headers=None, data=None):
+        return json.dumps({"stores": [rec, dict(rec)]}).encode()
+
+    n = loves.fetch_stores(
+        [(41.0, -87.0), (40.0, -88.0)],
+        str(tmp_path / "s.json"),
+        page_size=100,
+        _get=_get,
+        accept_terms=True,
+        _sleep=lambda s: None,
+    )
+    assert n == 1
+
+
+def test_other_points_are_not_served_from_the_old_file(tmp_path):
+    out = str(tmp_path / "s.json")
+    calls = []
+    kw = dict(page_size=3, accept_terms=True, _sleep=lambda s: None)
+    loves.fetch_stores([(41.0, -87.0)], out, _get=_pages(0, 2, 3, calls), **kw)
+    loves.fetch_stores([(41.0, -87.0)], out, _get=_pages(0, 2, 3, calls), **kw)
+    assert len(calls) == 1
+    loves.fetch_stores([(40.0, -88.0)], out, _get=_pages(0, 2, 3, calls), **kw)
+    assert len(calls) == 2
+    with pytest.raises(PermissionError):  # stale needs the gate again
+        loves.fetch_stores([(39.0, -88.0)], out, _get=_pages(0, 2, 3, calls), page_size=3)

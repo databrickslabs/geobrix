@@ -121,3 +121,62 @@ def test_parse_stations():
     assert a["ports_dc"] == 4 and a["ports_l2"] == 2 and a["connector_types"] == ["J1772COMBO", "J1772"]
     b = rows[1002]
     assert b["ports_total"] is None and b["max_kw"] is None and b["nevi"] is False and b["funding_sources"] == []
+
+
+def test_a_timeout_makes_exactly_one_call_and_names_the_fallback(tmp_path, monkeypatch):
+    calls = []
+
+    def once(url, headers, data, timeout, method=None):
+        calls.append((url, timeout))
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(_http, "_once", once)
+    with pytest.raises(RuntimeError) as e:
+        afdc.fetch_stations(["IL"], str(tmp_path / "s.json"))
+    assert len(calls) == 1 and calls[0][1] == 120  # no retry, a 120 s timeout
+    msg = str(e.value)
+    assert "afdc.energy.gov/data_download" in msg and "TimeoutError" in msg
+    assert "DEMO_KEY" in msg and "api_key=DEMO_KEY" not in msg  # the key never appears as a URL parameter
+    assert not (tmp_path / "s.json").exists()
+
+
+def test_a_5xx_is_one_call_too(tmp_path, monkeypatch):
+    calls = []
+
+    def once(url, headers, data, timeout, method=None):
+        calls.append(url)
+        raise _http.HttpError(503, "Service Unavailable", url=url)
+
+    monkeypatch.setattr(_http, "_once", once)
+    with pytest.raises(RuntimeError) as e:
+        afdc.fetch_stations(["IL"], str(tmp_path / "s.json"), api_key="SECRET")
+    assert len(calls) == 1 and "SECRET" not in str(e.value) and "afdc.energy.gov/data_download" in str(e.value)
+
+
+def test_a_non_json_body_names_the_fallback(tmp_path):
+    with pytest.raises(RuntimeError) as e:
+        afdc.fetch_stations(["IL"], str(tmp_path / "s.json"), _get=lambda url, **kw: b"<html>maintenance</html>")
+    assert "afdc.energy.gov/data_download" in str(e.value)
+    assert not (tmp_path / "s.json").exists()
+    with pytest.raises(RuntimeError) as e:
+        afdc.fetch_stations(["IL"], str(tmp_path / "s.json"), _get=lambda url, **kw: b'{"errors": ["API_KEY_INVALID"]}')
+    assert "fuel_stations" in str(e.value) and "afdc.energy.gov/data_download" in str(e.value)
+
+
+def test_a_cache_made_for_other_states_is_fetched_again_but_your_own_download_is_kept(tmp_path):
+    out = tmp_path / "s.json"
+    calls = []
+
+    def _get(url, **kw):
+        calls.append(url)
+        return json.dumps(PAYLOAD).encode()
+
+    afdc.fetch_stations(["IL"], str(out), _get=_get)
+    afdc.fetch_stations(["il"], str(out), _get=_get)
+    assert len(calls) == 1  # same states: reused
+    afdc.fetch_stations(["IL", "IN"], str(out), _get=_get)
+    assert len(calls) == 2 and "state=IL,IN" in calls[1]  # other states: not served stale
+    mine = tmp_path / "mine.json"
+    mine.write_text(json.dumps(PAYLOAD))
+    afdc.fetch_stations(["WI"], str(mine), _get=_get)
+    assert len(calls) == 2  # no sidecar: a file you saved yourself is trusted

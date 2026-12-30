@@ -11,8 +11,14 @@ API). Layer sizes on that day are in the comments, so a changed count is a chang
 _NTAD = "https://services.arcgis.com/xOi1kZaI0eWDREZv/arcgis/rest/services"
 
 # U.S. DOT Bureau of Transportation Statistics, National Transportation Atlas Database (US government work)
-NTAD_TRUCK_STOP_PARKING = (f"{_NTAD}/NTAD_Truck_Stop_Parking/FeatureServer", 0)  # 1,915 sites; item fff36e0c...
-NTAD_NBI = (f"{_NTAD}/NTAD_National_Bridge_Inventory/FeatureServer", 0)  # 624,193 bridges; item bd1b6ee9...
+NTAD_TRUCK_STOP_PARKING = (
+    f"{_NTAD}/NTAD_Truck_Stop_Parking/FeatureServer",
+    0,
+)  # 1,915 sites; item fff36e0c37c748a5a1773b5784d4d9a5
+NTAD_NBI = (
+    f"{_NTAD}/NTAD_National_Bridge_Inventory/FeatureServer",
+    0,
+)  # 624,193 bridges; item bd1b6ee967134ea68fac351cef461b5e
 NTAD_FAF5_LINKS = (f"{_NTAD}/NTAD_Freight_Analysis_Framework_Network_Links/FeatureServer", 0)  # 487,394 links
 
 # USGS 3D Elevation Program index: layer 8 is "Lidar Point Cloud" (workunits, flight dates, quality level, EPT links)

@@ -80,3 +80,39 @@ def test_find_reads_the_catalog_api():
     assert r == [
         dict(id="nc38-56x2", name="Height and Weight Limits", type="dataset", updated="2026-10-09", link="https://x/y")
     ]
+
+
+def test_a_grouped_query_sends_no_default_order(tmp_path):
+    calls = []
+    socrata.fetch(
+        "d.org",
+        "aaaa-bbbb",
+        str(tmp_path / "g.jsonl"),
+        select="a, count(*) as n",
+        group="a",
+        limit=50,
+        _get=_server(3, calls),
+    )
+    assert "$order" not in calls[0][1] and calls[0][1]["$group"] == "a"
+    calls.clear()
+    socrata.fetch(
+        "d.org",
+        "aaaa-bbbb",
+        str(tmp_path / "g2.jsonl"),
+        select="a",
+        group="a",
+        order="a",
+        limit=50,
+        _get=_server(3, calls),
+    )
+    assert calls[0][1]["$order"] == "a"
+
+
+def test_a_changed_query_is_not_served_from_the_old_file(tmp_path):
+    out = str(tmp_path / "r.jsonl")
+    calls = []
+    socrata.fetch("d.org", "aaaa-bbbb", out, where="x > 1", limit=50, _get=_server(3, calls))
+    socrata.fetch("d.org", "aaaa-bbbb", out, where="x > 1", limit=50, _get=_server(3, calls))
+    assert len(calls) == 1  # same query: kept
+    socrata.fetch("d.org", "aaaa-bbbb", out, where="x > 2", limit=50, _get=_server(5, calls))
+    assert len(calls) == 2 and sum(1 for _ in open(out)) == 5

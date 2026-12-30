@@ -106,3 +106,18 @@ def test_to_features_ways_nodes_and_relations():
     assert (
         fs["relation/5"]["geometry"]["type"] == "MultiPolygon" and len(fs["relation/5"]["geometry"]["coordinates"]) == 1
     )
+
+
+def test_a_different_query_in_the_same_folder_is_fetched_again(tmp_path):
+    calls = []
+
+    def _get(url, *, headers=None, data=None):
+        calls.append(data)
+        return json.dumps({"elements": []}).encode()
+
+    kw = dict(_get=_get, _sleep=lambda s: None)
+    overpass.fetch(BBOX, ["rest_area"], str(tmp_path), **kw)
+    overpass.fetch(BBOX, ["rest_area"], str(tmp_path), **kw)
+    assert len(calls) == 1
+    overpass.fetch((-88.0, 41.0, -87.5, 41.5), ["rest_area"], str(tmp_path), **kw)  # another box, same file name
+    assert len(calls) == 2

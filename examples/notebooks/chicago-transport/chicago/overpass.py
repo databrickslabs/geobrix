@@ -10,7 +10,7 @@ import os
 import time
 from urllib.parse import quote
 
-from . import _http
+from . import _cache, _http
 
 OVERPASS_URL = "https://overpass-api.de/api/interpreter"
 
@@ -56,7 +56,7 @@ def tiles(bbox, step_deg=1.0):
 
 
 def fetch(bbox, kinds, out_dir, _get=None, pause_s=5.0, step_deg=1.0, _sleep=time.sleep):
-    """One query per tile and kind, each saved as `{kind}_{i:03d}.json` in `out_dir`; a file already there is kept.
+    """One query per tile and kind, each saved as `{kind}_{i:03d}.json` in `out_dir`; a file already there is kept when it was made by the same query.
 
     Returns the paths in order. `pause_s` is the wait after each request that was made.
     """
@@ -66,15 +66,17 @@ def fetch(bbox, kinds, out_dir, _get=None, pause_s=5.0, step_deg=1.0, _sleep=tim
     for kind in kinds:
         for i, tile in enumerate(tiles(bbox, step_deg)):
             path = os.path.join(out_dir, f"{kind}_{i:03d}.json")
-            if not (os.path.exists(path) and os.path.getsize(path) > 0):
+            q = query(tile, [kind])
+            if not _cache.valid(path, _cache.key(query=q)):
                 body = _get(
                     OVERPASS_URL,
-                    data=("data=" + quote(query(tile, [kind]))).encode(),
+                    data=("data=" + quote(q)).encode(),
                     headers={"Content-Type": "application/x-www-form-urlencoded"},
                 )
                 with open(path + ".part", "wb") as f:
                     f.write(body)
                 os.replace(path + ".part", path)
+                _cache.stamp(path, _cache.key(query=q))
                 print(f"Overpass {kind} tile {i}: {len(json.loads(body).get('elements', []))} elements")
                 _sleep(pause_s)
             paths.append(path)

@@ -102,7 +102,9 @@ def fetch(feed, kind, url, _get=None):
         status = 200
     except _http.HttpError as e:
         status, err = e.code, f"HTTPError {e.code}: {e.reason}"
-    except Exception as e:  # noqa: BLE001 - any network failure becomes an error row
+    except _http.NetworkError as e:
+        err = str(e)[:500]
+    except Exception as e:  # noqa: BLE001 - any other failure becomes an error row
         err = f"{type(e).__name__}: {e}"[:500]
     data = None
     if body is not None:
@@ -270,66 +272,75 @@ def coord_flag(state, lat, lon):
     return None
 
 
-def _parse_fetch(f):
-    """(snapshot rows, site rows) of one fetch record. A parse failure sets `f["error"]` and returns two empty lists."""
-    f["n_rows"] = 0
+def _parse_one(f):
+    """One fetch record parsed: `dict(fetch, snaps, sites, n_rows, error)`. The record itself is not changed.
+
+    `error` is the fetch's own error, or the parse failure's (the feed then gives no rows).
+    """
+    out = dict(fetch=f, snaps=[], sites=[], n_rows=0, error=f["error"])
     if f["data"] is None:
-        return [], []
+        return out
     kind = f["kind"]
     try:
         if kind == "dynamic":
-            snaps, sites = dyn_rows_maasto(f), []
+            out["snaps"] = dyn_rows_maasto(f)
         elif kind == "static":
-            snaps, sites = [], static_rows_maasto(f)
+            out["sites"] = static_rows_maasto(f)
         elif kind == "restarea":
-            snaps, sites = restarea_rows(f)
+            out["snaps"], out["sites"] = restarea_rows(f)
         else:
-            snaps, sites = signs_rows(f), []
+            out["snaps"] = signs_rows(f)
     except Exception as e:  # noqa: BLE001 - a parse bug in one feed must not lose the others
-        f["error"] = f"parse error: {type(e).__name__}: {e}"[:500]
-        return [], []
-    f["n_rows"] = len(f["data"]) if kind == "static" else len(snaps)
-    return snaps, sites
+        out.update(snaps=[], sites=[], error=f"parse error: {type(e).__name__}: {e}"[:500])
+        return out
+    out["n_rows"] = len(f["data"]) if kind == "static" else len(out["snaps"])
+    return out
 
 
-def parse_sites(fetches):
+def parse_fetches(fetches):
+    """Parse every fetch record once. Pass the result as `parsed=` to the three functions below to avoid re-parsing."""
+    return [_parse_one(f) for f in fetches]
+
+
+def parse_sites(fetches, parsed=None):
     """The static site rows of the fetch records (MAASTO static files and Indiana's rest areas), one per `site_id`.
 
     A row has the `SITE_SCHEMA` columns (`first_seen`, `last_seen` are filled when the table is written) and
     `coord_flag`: None, or why the coordinates are doubtful. Coordinates are kept as published.
     """
     sites = {}
-    for f in fetches:
+    for p in parsed or parse_fetches(fetches):
+        f = p["fetch"]
         feed = f["feed"]
         state = STATE_OF.get(feed, feed)
-        for r in _parse_fetch(f)[1]:
+        for r in p["sites"]:
             sites[r["site_id"]] = dict(
                 r, feed=feed, state=state, url=f["url"], coord_flag=coord_flag(state, r.get("lat"), r.get("lon"))
             )
     return list(sites.values())
 
 
-def parse_snapshots(fetches, sites, fetch_id, fetch_ts):
+def parse_snapshots(fetches, sites, fetch_id, fetch_ts, parsed=None):
     """The snapshot rows of the fetch records: one per site, plus one error row per failed non-static fetch.
 
-    `sites` (rows from `parse_sites`, or the site table's rows) fill the name and coordinates of the MAASTO
-    dynamic rows, which carry none. A parse failure sets the record's `error` and gives an error row.
+    `sites` (rows from `parse_sites`, or the site table's rows; where a site is listed twice the later row wins) fill
+    the name and coordinates of the MAASTO dynamic rows, which carry none. A parse failure gives an error row.
     """
     known = {s["site_id"]: (s.get("lat"), s.get("lon"), s.get("name")) for s in sites}
     out = []
-    for f in fetches:
+    for p in parsed or parse_fetches(fetches):
+        f = p["fetch"]
         feed, kind = f["feed"], f["kind"]
         state = STATE_OF.get(feed, feed)
         fid = f"{fetch_id}-{feed}-{kind}"
-        snaps, _ = _parse_fetch(f)
-        for r in snaps:
+        for r in p["snaps"]:
             row = dict(
                 r, fetch_id=fid, fetch_ts=fetch_ts, feed=feed, state=state, http_status=f["http_status"], error=None
             )
             if row["site_id"] and row["lat"] is None and row["site_id"] in known:
                 row["lat"], row["lon"], row["name"] = known[row["site_id"]]
             out.append(row)
-        if f["error"] and kind != "static":
+        if p["error"] and kind != "static":
             out.append(
                 dict(
                     fetch_id=fid,
@@ -349,17 +360,17 @@ def parse_snapshots(fetches, sites, fetch_id, fetch_ts):
                     source_ts_raw=None,
                     source_ts=None,
                     http_status=f["http_status"],
-                    error=f["error"],
+                    error=p["error"],
                 )
             )
     return out
 
 
-def fetch_rows(fetches, fetch_id, fetch_ts):
+def fetch_rows(fetches, fetch_id, fetch_ts, parsed=None):
     """One row per feed fetch for the `tpims_fetches` table (the raw payload as STRING, status, timing, error)."""
     out = []
-    for f in fetches:
-        _parse_fetch(f)  # sets n_rows and a parse error
+    for p in parsed or parse_fetches(fetches):
+        f = p["fetch"]
         out.append(
             dict(
                 fetch_id=f"{fetch_id}-{f['feed']}-{f['kind']}",
@@ -371,8 +382,8 @@ def fetch_rows(fetches, fetch_id, fetch_ts):
                 http_status=f["http_status"],
                 elapsed_ms=f["elapsed_ms"],
                 bytes=f["bytes"],
-                n_rows=f["n_rows"],
-                error=f["error"],
+                n_rows=p["n_rows"],
+                error=p["error"],
                 raw_payload=f["raw"],
             )
         )
@@ -469,12 +480,15 @@ def poll_once(
     have_sites = _exists(spark, sites_table) and not spark.table(sites_table).limit(1).isEmpty()
     do_static = force_static or now.minute < 5 or not have_sites
     fetches = fetch_all(_get, include_static=do_static)
-    new_sites = parse_sites(fetches)
+    parsed = parse_fetches(fetches)
+    new_sites = parse_sites(fetches, parsed)
     known = [r.asDict() for r in spark.table(sites_table).collect()] if have_sites else []
-    snaps = parse_snapshots(fetches, new_sites + known, run_id, now)
+    snaps = parse_snapshots(fetches, known + new_sites, run_id, now, parsed)  # this run's static rows win
     _frame(spark, snaps, SNAPSHOT_SCHEMA).write.mode("append").saveAsTable(snapshots_table)
     if fetches_table:
-        _frame(spark, fetch_rows(fetches, run_id, now), FETCH_SCHEMA).write.mode("append").saveAsTable(fetches_table)
+        _frame(spark, fetch_rows(fetches, run_id, now, parsed), FETCH_SCHEMA).write.mode("append").saveAsTable(
+            fetches_table
+        )
     if new_sites:
         merged = {s["site_id"]: s for s in known}
         for s in new_sites:
@@ -482,13 +496,14 @@ def poll_once(
             merged[s["site_id"]] = dict(s, first_seen=old.get("first_seen") or now, last_seen=now)
         # the table is read (collected) above, so overwriting it here is safe
         _frame(spark, list(merged.values()), SITE_SCHEMA).write.mode("overwrite").saveAsTable(sites_table)
-    ok = sum(1 for f in fetches if not f["error"])
+    ok = sum(1 for p in parsed if not p["error"])
     print(
         f"tpims poll {run_id}: {ok}/{len(fetches)} fetches ok, {len(snaps)} snapshot rows, {len(new_sites)} static sites"
     )
-    for f in fetches:
+    for p in parsed:
+        f = p["fetch"]
         print(
-            f"  {f['feed']:9s} {f['kind']:8s} http={f['http_status']} rows={f['n_rows']} {f['elapsed_ms']}ms err={f['error']}"
+            f"  {f['feed']:9s} {f['kind']:8s} http={f['http_status']} rows={p['n_rows']} {f['elapsed_ms']}ms err={p['error']}"
         )
     return len(snaps)
 

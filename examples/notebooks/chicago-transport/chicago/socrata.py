@@ -9,7 +9,7 @@ import json
 import os
 from urllib.parse import urlencode
 
-from . import _http
+from . import _cache, _http
 
 
 def fetch(
@@ -18,10 +18,14 @@ def fetch(
     """Page `https://<domain>/resource/<dataset_id>.json` into `out_path` (one JSON object per line). Returns the row count.
 
     `where`, `select`, `group` and `order` are SoQL clauses (`where="license_description like '%Truck%'"`). `limit` is the
-    page size. Without `order` the rows are ordered by `:id`. `max_rows` stops early. A file already at `out_path` is
-    not fetched again; its lines are counted.
+    page size. Without `order` the rows are ordered by `:id` (not with `group`: SoQL rejects ordering an aggregate by
+    `:id`, so a grouped query has no default order; give `order` for stable pages). `max_rows` stops early. A file
+    already at `out_path` is not fetched again unless its sidecar shows a different query; its lines are counted.
     """
-    if os.path.exists(out_path) and os.path.getsize(out_path) > 0:
+    request_key = _cache.key(
+        domain=domain, dataset=dataset_id, where=where, select=select, group=group, order=order, max_rows=max_rows
+    )
+    if _cache.valid(out_path, request_key):
         with open(out_path, encoding="utf-8") as f:
             return sum(1 for _ in f)
     _get = _get or _http.get
@@ -33,7 +37,9 @@ def fetch(
             take = limit if max_rows is None else min(limit, max_rows - n)
             if take <= 0:
                 break
-            q = {"$limit": take, "$offset": offset, "$order": order or ":id"}
+            q = {"$limit": take, "$offset": offset}
+            if order or not group:
+                q["$order"] = order or ":id"
             for k, v in (("$where", where), ("$select", select), ("$group", group)):
                 if v:
                     q[k] = v
@@ -46,6 +52,7 @@ def fetch(
             if len(rows) < take:
                 break
     os.replace(tmp, out_path)
+    _cache.stamp(out_path, request_key)
     return n
 
 

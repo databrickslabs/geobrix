@@ -76,3 +76,22 @@ def test_a_joined_file_that_is_not_grib_is_refused(tmp_path):
     with pytest.raises(IOError):
         hrrr.fetch_fields(T, ("GUST:surface",), str(tmp_path), _get=_get)
     assert not list(tmp_path.glob("*.grib2"))
+
+
+def test_other_fields_are_not_served_from_the_old_file(tmp_path):
+    full = _file()
+    asked = []
+
+    def _get(url, *, headers=None, data=None):
+        asked.append(url)
+        if url.endswith(".idx"):
+            return IDX.encode()
+        a, b = headers["Range"].split("=")[1].split("-")
+        return full[int(a) : (int(b) + 1 if b else len(full))]
+
+    hrrr.fetch_fields(T, ("GUST:surface",), str(tmp_path), _get=_get)
+    n = len(asked)
+    hrrr.fetch_fields(T, ("GUST:surface",), str(tmp_path), _get=_get)
+    assert len(asked) == n
+    hrrr.fetch_fields(T, ("GUST:surface", "TMP:2 m above ground"), str(tmp_path), _get=_get)
+    assert len(asked) > n

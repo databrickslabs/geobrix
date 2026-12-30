@@ -4,6 +4,7 @@ import datetime as dt
 import json
 import os
 import threading
+import time
 
 import pytest
 from pmtiles.reader import MmapSource, Reader
@@ -773,7 +774,15 @@ def test_a_killed_replace_of_a_recorded_step_is_not_published_by_the_next_append
     w3.commit([w3.write(iter(steps([3])))])  # a later append that names another step
     doc = json.load(open(root / "series.json"))
     assert doc["time"]["tokens"] == ["20260601T01Z", "20260601T02Z", "20260601T03Z"]
+    (guard,) = [n for n in os.listdir(root) if n.endswith(".replacing")]
+    old = (
+        time.time() - 2 * 3600
+    )  # the killed writer's guard is removed once it is stale
+    os.utime(root / guard, (old, old))
+    w4 = _pm_writer(root, period="PT1H")
+    w4.commit([w4.write(iter(steps([4])))])
     assert not [n for n in os.listdir(root) if n.endswith(".replacing")]
+    assert "20260601T00Z" not in json.load(open(root / "series.json"))["time"]["tokens"]
 
 
 def test_a_replace_killed_after_the_copy_is_in_the_next_roots_extent(
@@ -797,6 +806,77 @@ def test_a_replace_killed_after_the_copy_is_in_the_next_roots_extent(
     w3 = _pm_writer(root, period="PT1H")
     w3.commit([w3.write(iter(steps([2])))])
     assert json.load(open(root / "series.json"))["maxzoom"] == 2
+
+
+def _marker_bounds(root, token):
+    return json.load(open(root / S.MARKER))["steps"][token]["bounds"]
+
+
+def test_a_replace_killed_before_the_root_is_written_is_checked_by_the_next_append(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "s"
+    w = _pm_writer(root, period="PT1H")
+    w.commit([w.write(iter(steps([0, 1])))])
+    old = _marker_bounds(root, "20260601T00Z")
+    w2 = _pm_writer(root, period="PT1H")
+    deeper = steps([0], tiles=((0, 0, 0), (1, 1, 0), (2, 2, 0)))
+    msgs = [w2.write(iter(deeper))]
+
+    def killed(*a, **k):
+        raise KeyboardInterrupt("killed after the copy, before the root")
+
+    monkeypatch.setattr(S, "publish", killed)
+    with pytest.raises(KeyboardInterrupt):
+        w2.commit(msgs)
+    monkeypatch.undo()
+    assert [n for n in os.listdir(root) if n.endswith(".replacing")]  # the guard stays
+    w3 = _pm_writer(root, period="PT1H")
+    w3.commit([w3.write(iter(steps([2])))])  # names another step only
+    doc = json.load(open(root / "series.json"))
+    assert doc["maxzoom"] == 2
+    assert _marker_bounds(root, "20260601T00Z") != old
+
+
+def test_a_replace_followed_by_a_failing_step_is_checked_by_the_next_append(
+    tmp_path, monkeypatch
+):
+    from databricks.labs.gbx.ds import pmtiles as pm_mod
+
+    root = tmp_path / "s"
+    w = _pm_writer(root, period="PT1H")
+    w.commit([w.write(iter(steps([0, 1])))])
+    w2 = _pm_writer(root, period="PT1H")
+    deeper = steps([0, 3], tiles=((0, 0, 0), (1, 1, 0), (2, 2, 0)))
+    msgs = [w2.write(iter(deeper))]
+    real = pm_mod.PMTilesBackend.assemble
+    calls = []
+
+    def second_fails(self, *a, **k):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("the second step fails")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(pm_mod.PMTilesBackend, "assemble", second_fails)
+    with pytest.raises(RuntimeError, match="second step fails"):
+        w2.commit(msgs)
+    monkeypatch.undo()
+    w3 = _pm_writer(root, period="PT1H")
+    w3.commit([w3.write(iter(steps([2])))])
+    assert json.load(open(root / "series.json"))["maxzoom"] == 2
+
+
+def test_a_publish_leaves_another_live_writers_guard_in_place(tmp_path):
+    root = tmp_path / "s"
+    w = _pm_writer(root, period="PT1H")
+    w.commit([w.write(iter(steps([0, 1])))])
+    other = S.begin_replace(str(root), "20260601T01Z", "otherwriter1")
+    assert other and os.path.exists(other)
+    w2 = _pm_writer(root, period="PT1H")
+    w2.commit([w2.write(iter(steps([2])))])  # writer A publishes
+    assert os.path.exists(other)  # writer B is still replacing: its guard stays
+    S.end_replace(other)
 
 
 def test_a_replace_that_finishes_leaves_no_guard_behind(tmp_path):

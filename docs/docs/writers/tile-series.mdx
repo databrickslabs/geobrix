@@ -148,7 +148,7 @@ A scheduled job adds the newest step and leaves the others as they are. Write th
   source="docs/tests/python/formats/tile_series_examples.py"
   testFile="docs/tests/python/formats/test_tile_series_examples.py" />
 
-An append writes only the new step, then rebuilds the root. The rebuild checks the step it wrote and trusts the recorded root for the others, so its cost does not grow with the series. On a Volume it took 0.8 s for 745 steps. A scheduled one-step append of a 145-step series took about 12 s in our tests, so an hourly feed fits. A write that replaces a step the root already names leaves a small guard file until the replace finishes. If a kill leaves it, the next write checks that step again.
+An append writes only the new step, then rebuilds the root. The rebuild checks the step it wrote and trusts the recorded root for the others, so its cost does not grow with the series. On a Volume it took 0.8 s for 745 steps. A scheduled one-step append of a 145-step series took about 12 s in our tests, so an hourly feed fits. A write that replaces a step the root already names leaves a small guard file until the root is written. If a kill leaves it, the next write checks that step again.
 
 `retain` is a duration or a count. A duration keeps the steps strictly after `latest - duration`. A count keeps the last N steps. The window is measured from the latest step, never from the clock, so a rerun drops the same steps. The call rewrites the root first, so clients stop seeing expired steps, then it deletes their files. The value `"all"` clears a window that an earlier call recorded.
 

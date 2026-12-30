@@ -424,8 +424,8 @@ def _guards(names) -> Dict[str, List[str]]:
 def begin_replace(root: str, token: str, write_id: str) -> Optional[str]:
     """Mark that this write is about to replace the archive of a step the root may name; returns the guard's path, or
     None where the step does not exist yet (a new step is opened from its name, so it needs no guard). The guard is a
-    dot-named empty file, written before the replace and removed by ``end_replace`` after it: a kill or a failure in
-    between leaves it, and the next ``publish`` checks that step whatever it names.
+    dot-named empty file, written before the replace and removed by the ``publish`` of the same write, which checks the
+    step first. A kill or a failure before that leaves it, and the next ``publish`` checks that step whatever it names.
     """
     if not os.path.exists(os.path.join(root, f"{token}.pmtiles")):
         return None
@@ -434,8 +434,22 @@ def begin_replace(root: str, token: str, write_id: str) -> Optional[str]:
     return path
 
 
+def _own_or_stale(path: str, write_id: Optional[str]) -> bool:
+    """Whether ``publish`` may remove a guard: it carries the publisher's own write id, or it is older than the stale age
+    (its writer is gone). A fresh guard of another write is a live replace and stays."""
+    from databricks.labs.gbx.pyrx.core.local_temp import DEFAULT_STALE_TTL_SECONDS
+
+    name = os.path.basename(path)
+    if write_id and name[1 : -len(_REPLACING)].rsplit(".", 1)[-1] == write_id:
+        return True
+    try:
+        return os.path.getmtime(path) < time.time() - DEFAULT_STALE_TTL_SECONDS
+    except OSError:
+        return False
+
+
 def end_replace(path: Optional[str]) -> None:
-    """Remove the guard ``begin_replace`` made, once the replace has finished."""
+    """Remove a guard: ``publish`` does it once it has checked the step the guard names."""
     if path:
         try:
             os.remove(path)
@@ -623,6 +637,7 @@ def publish(
     retain: Any = None,
     catalog: str = "none",
     attempts: int = 8,
+    write_id: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], List[str]]:
     """Rebuild the root from the complete steps; apply the rolling window (this write's, else the recorded one); write
     the marker, the root (and the STAC files), then delete the expired steps. Returns ``(root document, dropped tokens)``.
@@ -634,6 +649,9 @@ def publish(
     A write that sets ``retain`` records it in every round's marker; one that does not re-reads the recorded window each
     round, so a window another writer sets meanwhile is kept. If the listings never agree (other writers keep adding
     steps), it raises: every step written so far is on disk and a rerun lists it.
+
+    A step this write replaced is guarded (``begin_replace``) until here: ``write_id`` names the guards this call may
+    remove once it has checked them. A guard of another write stays while it is fresh.
     """
     if catalog == "stac" and s.kind == "local":
         _stac_datetime("", s)  # refused before anything is written
@@ -692,7 +710,8 @@ def publish(
                     os.remove(os.path.join(root, name))
     for paths in guards.values():  # every guarded step was checked above
         for g in paths:
-            end_replace(g)
+            if _own_or_stale(g, write_id):
+                end_replace(g)
     _clean_deleting(root, names)
     _clean_stale_partials(root, names)
     _delete_steps(root, s, dropped)

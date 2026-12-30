@@ -555,9 +555,9 @@ class PMTilesSeriesWriter(DataSourceWriter):
                     lambda g=entries: _shard.stream_sorted(g), info, partial
                 )
                 final = S.step_path(self.root, s, tok)
-                # a guard while a step the root may name is replaced: a kill or a failure mid-copy leaves it, and the
-                # next publish checks that step even though it is not among the steps that write names
-                guard = S.begin_replace(self.root, tok, self.write_id)
+                # a guard while a step the root may name is replaced: it stays until publish has checked the step, so a
+                # kill or a failure before then leaves it and the next publish checks that step
+                S.begin_replace(self.root, tok, self.write_id)
                 try:
                     os.replace(partial, final)
                 except (
@@ -565,7 +565,6 @@ class PMTilesSeriesWriter(DataSourceWriter):
                 ):  # a file system with no rename: copy, then drop the temporary file
                     shutil.copyfile(partial, final)
                     os.remove(partial)
-                S.end_replace(guard)
                 touched[tok] = S.pmtiles_step(final)
             S.publish(
                 self.root,
@@ -574,6 +573,7 @@ class PMTilesSeriesWriter(DataSourceWriter):
                 touched=touched,
                 retain=self.retain,
                 catalog=self.catalog,
+                write_id=self.write_id,
             )
             published = True
         except BaseException:

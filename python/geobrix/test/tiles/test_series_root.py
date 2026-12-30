@@ -4,6 +4,7 @@ import datetime as dt
 import json
 import os
 import shutil
+import time
 
 import pytest
 from pmtiles.tile import Compression, TileType, zxy_to_tileid
@@ -362,7 +363,9 @@ def test_a_replaced_step_that_is_cut_short_is_not_named(tmp_path):
     s = settings()
     publish(tmp_path, s, dict(archive(tmp_path, v, s) for v in H[:3]))
     short = S.step_path(str(tmp_path), s, "20260601T01Z")
-    S.begin_replace(str(tmp_path), "20260601T01Z", "dead")  # the writer that was killed
+    guard = S.begin_replace(
+        str(tmp_path), "20260601T01Z", "dead"
+    )  # the writer that was killed
     with open(
         short, "r+b"
     ) as f:  # a killed copy-emulated replace of a step the root names
@@ -370,7 +373,23 @@ def test_a_replaced_step_that_is_cut_short_is_not_named(tmp_path):
     new = dict([archive(tmp_path, H[3], s)])  # a later append names another step
     doc, _ = publish(tmp_path, s, new)
     assert doc["time"]["tokens"] == ["20260601T00Z", "20260601T02Z", "20260601T03Z"]
+    assert os.path.exists(guard)  # fresh and not this write's: it may be a live replace
+    old = time.time() - 2 * 3600
+    os.utime(
+        guard, (old, old)
+    )  # its writer is gone once it is older than the stale age
+    publish(tmp_path, s, dict([archive(tmp_path, H[4], s)]))
     assert not [n for n in os.listdir(tmp_path) if n.endswith(".replacing")]
+
+
+def test_a_publish_removes_the_guards_of_its_own_write_and_no_others(tmp_path):
+    s = settings()
+    publish(tmp_path, s, dict(archive(tmp_path, v, s) for v in H[:3]))
+    mine = S.begin_replace(str(tmp_path), "20260601T00Z", "mine")
+    live = S.begin_replace(str(tmp_path), "20260601T01Z", "theirs")
+    publish(tmp_path, s, dict([archive(tmp_path, H[3], s)]), write_id="mine")
+    assert not os.path.exists(mine)
+    assert os.path.exists(live)
 
 
 def test_a_cut_short_step_is_not_named_when_no_step_is_touched_either(tmp_path):
@@ -390,7 +409,7 @@ def test_a_replace_killed_after_its_copy_updates_the_step_on_the_next_append(
 ):
     s = settings()
     publish(tmp_path, s, dict(archive(tmp_path, v, s) for v in H[:3]))
-    S.begin_replace(str(tmp_path), "20260601T01Z", "dead")
+    S.begin_replace(str(tmp_path), "20260601T01Z", "dead")  # still fresh: re-checked
     archive(
         tmp_path, H[1], s, tiles=((0, 0, 0), (1, 0, 0))
     )  # complete, deeper, never published

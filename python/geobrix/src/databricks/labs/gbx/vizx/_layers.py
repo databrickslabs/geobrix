@@ -38,6 +38,9 @@ class Layer:
     theme: Any = None
     # Edge colour of a styled polygon layer; None = the style's.
     edgecolor: Optional[str] = None
+    # A pmtiles_series_layer's raster legend ({"label", "marks": [{"pos", "text", "color"}]}) and credit line.
+    legend: Optional[dict] = None
+    attribution: Optional[str] = None
 
     def __post_init__(self):
         if self.kind not in _VALID:
@@ -246,6 +249,8 @@ def pmtiles_series_layer(
     opacity=None,
     color=None,
     label=None,
+    legend_title=None,
+    legend_stops=None,
 ):
     """A tile series (``series.json`` or ``tilejson.json`` with a ``time`` block) with a time slider.
 
@@ -254,6 +259,12 @@ def pmtiles_series_layer(
     how many. ``plot_interactive`` draws one map with a slider, a play button and a step label
     (plain HTML, no widget library). The colour options are those of ``pmtiles_layer``; with
     ``column`` and no ``vmin`` / ``vmax``, one colour range covers every shown step.
+
+    A raster series has no property to colour a legend from, so ``legend_stops`` draws one. It is a list
+    of ``(value, "#hex")`` or ``(value, "#hex", "text")`` stops in ascending value order; the bar blends the
+    colours, and each stop is labelled with its value (or its text) at the place that value falls on the bar.
+    ``legend_title`` (default ``label``) names the quantity and its unit. The map shows one legend, whatever
+    the number of steps. The root's ``attribution`` is the map's credit line. Since 0.6.2.
     """
     import json
     import os
@@ -276,6 +287,12 @@ def pmtiles_series_layer(
                 f"pmtiles_series_layer: vmin must be below vmax; got vmin={vmin!r}, "
                 f"vmax={vmax!r}. Fix: pass a vmin that is lower than vmax."
             )
+    if legend_title is not None and legend_stops is None:
+        raise ValueError(
+            "pmtiles_series_layer: legend_title= names the legend that legend_stops= draws. "
+            "Fix: pass legend_stops= as well, or drop legend_title="
+        )
+    legend = _series_legend(legend_title or label, legend_stops, column)
     if steps is not None and len(steps) == 0:
         raise ValueError(
             "pmtiles_series_layer: steps= is empty, so there is nothing to show. "
@@ -357,7 +374,49 @@ def pmtiles_series_layer(
         label=label,
         opacity=opacity,
         color=color,
+        legend=legend,
+        attribution=(str(doc["attribution"]) if doc.get("attribution") else None),
     )
+
+
+def _series_legend(title, stops, column):
+    """The legend descriptor of ``legend_stops`` (marks placed by value), or None; refuses a malformed set."""
+    if stops is None:
+        return None
+    if column is not None:
+        raise ValueError(
+            "pmtiles_series_layer: legend_stops= draws a legend for a raster series, and column= already draws "
+            "one for a vector series. Fix: drop legend_stops=, or drop column="
+        )
+    stops = list(stops)
+    if len(stops) < 2:
+        raise ValueError(
+            "pmtiles_series_layer: legend_stops= needs at least two stops. "
+            'Fix: pass [(low, "#hex"), (high, "#hex")] or more'
+        )
+    try:
+        vals = [float(st[0]) for st in stops]
+        colors = [str(st[1]) for st in stops]
+        texts = [str(st[2]) if len(st) > 2 else f"{float(st[0]):g}" for st in stops]
+    except (TypeError, ValueError, IndexError):
+        raise ValueError(
+            "pmtiles_series_layer: each legend stop is (value, color) or (value, color, text), "
+            "with a number as value. "
+            'Fix: pass stops like (1000, "#4678dc")'
+        ) from None
+    if any(b <= a for a, b in zip(vals, vals[1:])):
+        raise ValueError(
+            "pmtiles_series_layer: legend_stops= must run in ascending value order. "
+            "Fix: sort the stops by value, without repeats"
+        )
+    lo, span = vals[0], vals[-1] - vals[0]
+    return {
+        "label": str(title) if title else "",
+        "marks": [
+            {"pos": (v - lo) / span, "text": t, "color": c}
+            for v, t, c in zip(vals, texts, colors)
+        ],
+    }
 
 
 def choropleth_layer(

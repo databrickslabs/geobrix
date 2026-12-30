@@ -337,6 +337,89 @@ def test_a_vector_series_shares_one_colour_range_and_one_legend(tmp_path):
     assert len(fills) == 3 and all(f == fills[0] for f in fills)
 
 
+STOPS = [(950, "#5a0f82"), (980, "#b428a0"), (1000, "#4678dc"), (1020, "#e6f0fa")]
+
+
+def test_a_raster_series_draws_one_legend_with_value_labels(root, monkeypatch):
+    """Colour stops with value labels and a title: one legend on the map, whatever the number of steps (0.6.2)."""
+    html = _html(
+        pmtiles_series_layer(
+            str(root),
+            max_steps=4,
+            legend_title="Mean sea level pressure (hPa)",
+            legend_stops=STOPS,
+        ),
+        monkeypatch,
+    )
+    assert html.count("Mean sea level pressure (hPa)") == 1
+    for text in ("950", "980", "1000", "1020"):
+        assert f">{text}</span>" in html
+    assert "#5a0f82" in html and "linear-gradient" in html
+
+
+def test_the_legend_labels_sit_where_their_values_fall_on_the_bar(root, monkeypatch):
+    from databricks.labs.gbx.vizx._maplibre import _legend_html
+
+    html = _legend_html(
+        [
+            {
+                "label": "hPa",
+                "marks": [
+                    {"pos": 0.0, "text": "950", "color": "#000000"},
+                    {"pos": 30 / 70, "text": "980", "color": "#808080"},
+                    {"pos": 1.0, "text": "1020", "color": "#ffffff"},
+                ],
+            }
+        ]
+    )
+    assert "left:42.9%" in html and "#808080 42.9%" in html
+    assert html.count("hPa") == 1
+
+
+def test_a_legend_stop_may_carry_its_own_text(root):
+    layer = pmtiles_series_layer(
+        str(root),
+        max_steps=2,
+        legend_stops=[(0, "#000000", "low"), (1, "#ffffff", "high")],
+    )
+    assert [m["text"] for m in layer.legend["marks"]] == ["low", "high"]
+
+
+def test_legend_refusals_carry_a_fix(root):
+    with pytest.raises(ValueError, match="at least two.*Fix:"):
+        pmtiles_series_layer(str(root), legend_stops=[(1, "#000000")])
+    with pytest.raises(ValueError, match="ascending.*Fix:"):
+        pmtiles_series_layer(str(root), legend_stops=[(2, "#000000"), (1, "#ffffff")])
+    with pytest.raises(ValueError, match="legend_title.*legend_stops.*Fix:"):
+        pmtiles_series_layer(str(root), legend_title="hPa")
+
+
+def test_the_root_attribution_reaches_every_step_source(tmp_path, root, monkeypatch):
+    """The credit in the root's metadata is the map's attribution (a data licence can require it)."""
+    from databricks.labs.gbx.vizx._maplibre import layer_to_sources_layers
+
+    doc = json.loads((root / "series.json").read_text())
+    doc["attribution"] = "ERA5 (Copernicus C3S), via ARCO-ERA5 (Google)"
+    (root / "series.json").write_text(json.dumps(doc))
+    layer = pmtiles_series_layer(str(root), max_steps=3)
+    sources, *_ = layer_to_sources_layers(layer, 0)
+    assert len(sources) == 3 and all(
+        s["attribution"] == "ERA5 (Copernicus C3S), via ARCO-ERA5 (Google)"
+        for s in sources.values()
+    )
+    html = _html(layer, monkeypatch)
+    assert "ERA5 (Copernicus C3S), via ARCO-ERA5 (Google)" in html
+
+
+def test_a_root_without_attribution_adds_none(root):
+    from databricks.labs.gbx.vizx._maplibre import layer_to_sources_layers
+
+    sources, *_ = layer_to_sources_layers(
+        pmtiles_series_layer(str(root), max_steps=2), 0
+    )
+    assert all("attribution" not in s for s in sources.values())
+
+
 def test_slider_gives_way_to_the_zoom_control_on_a_narrow_map(root, monkeypatch):
     """The zoom control is top-right: on a map about 400 px wide a 400 px slider met it (rendered in a browser). The
     block is capped to the map's width less the control, and the range input shrinks to fit.

@@ -1690,6 +1690,27 @@ def _legend_html(legends, style=None):
             f'<div style="font:600 11px {font};color:{ink};margin-bottom:3px">'
             f'{_html.escape(lg["label"])}</div>'
         )
+        if lg.get(
+            "marks"
+        ):  # colour stops: a blended bar, each value labelled where it falls
+            marks = lg["marks"]
+            grad = ", ".join(
+                f'{_html.escape(m["color"])} {100 * m["pos"]:.1f}%' for m in marks
+            )
+            labels = []
+            for m in marks:
+                at = f'left:{100 * m["pos"]:.1f}%;transform:translateX(-{100 * m["pos"]:.0f}%)'
+                labels.append(
+                    f'<span style="position:absolute;top:0;{at}">{_html.escape(m["text"])}</span>'
+                )
+            entries.append(
+                f'<div style="margin:3px 0 5px">{title if lg["label"] else ""}'
+                f'<div style="width:210px;height:10px;border:1px solid {rim};'
+                f'background:linear-gradient(to right,{grad})"></div>'
+                f'<div style="position:relative;width:210px;height:13px;'
+                f'font:10px {font};color:{muted};margin-top:2px">{"".join(labels)}</div></div>'
+            )
+            continue
         if lg.get("edges"):  # classed ramp: one block per class, a tick at each edge
             blocks = "".join(
                 f'<span style="flex:1;height:10px;background:{_html.escape(c)}"></span>'
@@ -2740,9 +2761,13 @@ def _pmtiles_series(layer, idx, embed_budget_bytes) -> tuple:
             label=layer.label,
         )
         src, lys, eb = _pmtiles(step_layer, f"{idx}_s{k}")
-        if k < last:
-            for sdef in src.values():
+        for sdef in src.values():
+            if layer.attribution:
+                sdef["attribution"] = layer.attribution  # the root's credit line
+            if k < last:
                 sdef.pop("_gbx_legend", None)  # one legend: the shown step's
+            elif layer.legend:
+                sdef["_gbx_legend"] = layer.legend
         for ly in lys:
             ly["layout"] = {"visibility": "visible" if k == last else "none"}
         sources.update(src)

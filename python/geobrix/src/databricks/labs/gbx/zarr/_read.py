@@ -56,6 +56,7 @@ from databricks.labs.gbx.zarr._meta import (
     cf_decode,
     cf_unpack,
     decode_coord,
+    is_duration_coord,
     is_time_coord,
     isolate_unreadable_groups,
     parse_v2,
@@ -557,7 +558,7 @@ def _decode_values(values: np.ndarray, meta: ArrayMeta, decode: bool, flag):
     """``values`` as the caller sees them: CF-decoded (times become ``datetime64[ns]``), or
     as stored for ``decode=False``; always in native byte order."""
     if decode:
-        if is_time_coord(meta):
+        if is_time_coord(meta) or is_duration_coord(meta):
             values = decode_coord(values, meta, use_zarr_fill_value_as_mask=flag)
         else:
             values = cf_decode(values, meta, use_zarr_fill_value_as_mask=flag)
@@ -574,7 +575,7 @@ def _table_values(values, meta: ArrayMeta, decode: bool, flag):
     values = _native(values)
     if not decode:
         return values, None
-    if is_time_coord(meta):
+    if is_time_coord(meta) or is_duration_coord(meta):
         return (
             _native(decode_coord(values, meta, use_zarr_fill_value_as_mask=flag)),
             None,
@@ -716,7 +717,11 @@ _KINDS = {
     ("f", 4): "float",
     ("f", 8): "double",
     ("M", 8): "timestamp",
+    ("m", 8): "duration",
 }
+# A duration coordinate (a forecast lead) reads as INTERVAL DAY TO SECOND; the probe of Databricks runtimes that
+# decided this (the docs-test formats/test_zarr_interval_probe.py) passed on DBR 19 and Serverless environment 6.
+DURATION_COLUMN = "interval"
 _TABLE_ARROW = {
     "byte": pa.int8(),
     "short": pa.int16(),
@@ -727,6 +732,7 @@ _TABLE_ARROW = {
     "float": pa.float32(),
     "double": pa.float64(),
     "timestamp": pa.timestamp("us", tz="UTC"),
+    "duration": pa.duration("us"),
 }
 _ARROW_NUMPY = {
     "byte": "int8",
@@ -746,6 +752,7 @@ _ARROW_WIDTH = {
     "float": 4,
     "double": 8,
     "timestamp": 8,
+    "duration": 8,
 }
 
 
@@ -762,6 +769,7 @@ def _spark_type(kind: str):
         "float": T.FloatType(),
         "double": T.DoubleType(),
         "timestamp": T.TimestampType(),
+        "duration": T.DayTimeIntervalType(),
     }[kind]
 
 
@@ -790,7 +798,7 @@ def _table_columns(variables, arrays, dim_coords, typed, decode, flag):
     """``(name, kind)`` per table column: the dimensions, then the variables.
 
     A column keeps the type of its values (``_KINDS``): integers stay integers, booleans
-    booleans, float32 and float16 FLOAT, float64 DOUBLE, times TIMESTAMP. A dimension with
+    booleans, float32 and float16 FLOAT, float64 DOUBLE, times TIMESTAMP, durations INTERVAL DAY TO SECOND. A dimension with
     no coordinate array is labelled by position (BIGINT).
     """
     ref = arrays[variables[0]]
@@ -1105,7 +1113,9 @@ def _block_attrs(cfg: _TaskConfig, meta: ArrayMeta) -> str:
     attrs = dict(meta.attrs)
     if cfg.decode:  # the decoding has consumed these
         drop = set(_PACKING_ATTRS) | (
-            set(_TIME_ATTRS) if is_time_coord(meta) else set()
+            set(_TIME_ATTRS)
+            if is_time_coord(meta) or is_duration_coord(meta)
+            else set()
         )
         attrs = {k: v for k, v in attrs.items() if k not in drop}
     return json.dumps(attrs, sort_keys=True, default=str)
@@ -1181,6 +1191,14 @@ def _arrow_column(values, kind: str, mask=None) -> pa.Array:
         return pa.array(
             us.astype("int64"),
             type=_TABLE_ARROW["timestamp"],
+            mask=gone if mask is None else gone | mask,
+        )
+    if kind == "duration":
+        us = values.astype("timedelta64[us]")
+        gone = np.isnat(us)
+        return pa.array(
+            us.astype("int64"),
+            type=_TABLE_ARROW["duration"],
             mask=gone if mask is None else gone | mask,
         )
     if kind == "decimal":  # uint64: DECIMAL(20,0) holds all of it

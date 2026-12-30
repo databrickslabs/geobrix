@@ -338,3 +338,56 @@ def test_time_block():
         "20260601T00",
         "20260601T03",
     ]
+
+
+# --- durations (a forecast lead: zero allowed, no calendar months) ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "us, text",
+    [
+        (0, "PT0S"),
+        (6 * 3_600_000_000, "PT6H"),
+        (24 * 3_600_000_000, "P1D"),
+        (90 * 60_000_000, "PT1H30M"),
+        (1_500_000, "PT1.5S"),
+    ],
+)
+def test_duration_iso_round_trips(us, text):
+    assert T.duration_iso(us) == text and T.parse_duration(text) == us
+
+
+@pytest.mark.parametrize(
+    "value, us",
+    [
+        ("PT0H", 0),
+        ("PT24H", 86_400_000_000),
+        (dt.timedelta(hours=6), 21_600_000_000),
+        (T.Period(micros=60_000_000), 60_000_000),
+    ],
+)
+def test_parse_duration_forms(value, us):
+    assert T.parse_duration(value) == us
+
+
+@pytest.mark.parametrize(
+    "value", ["P1M", "P1Y", "6h", "", None, T.Period(months=1), dt.timedelta(hours=-1)]
+)
+def test_parse_duration_refuses(value):
+    with pytest.raises(TileTableError, match="Fix:"):
+        T.parse_duration(value)
+
+
+def test_duration_iso_refuses_negative():
+    with pytest.raises(TileTableError, match="Fix:"):
+        T.duration_iso(-1)
+
+
+def test_parse_period_keeps_refusing_zero_and_parse_duration_shares_its_grammar():
+    with pytest.raises(TileTableError, match="is zero"):
+        T.parse_period("PT0S")
+    for text in ("P1DT", "P1.5D", "PT1.1234567S", "daily"):
+        with pytest.raises(TileTableError, match="ISO 8601 duration"):
+            T.parse_duration(text)
+        with pytest.raises(TileTableError, match="ISO 8601 duration"):
+            T.parse_period(text)

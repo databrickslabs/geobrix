@@ -25,6 +25,9 @@ from functools import cached_property
 
 import numpy as np
 
+from databricks.labs.gbx.tiles._time import parse_duration
+from databricks.labs.gbx.tiles.errors import TileTableError
+
 _LON_NAMES = frozenset({"lon", "longitude", "x"})
 # CF spellings of the longitude unit, lower-cased
 _LON_UNITS = frozenset(
@@ -521,7 +524,9 @@ def _time_label(ax: _Axis, v) -> tuple[int, int | None]:
     """``(start, end)`` of a time label in attoseconds; ``end`` is ``None`` for an exact instant."""
     try:
         if ax.kind == "m":
-            if not isinstance(v, np.timedelta64) or np.isnat(v):
+            if isinstance(v, (str, _dt.timedelta)):
+                v = np.timedelta64(parse_duration(v), "us")
+            elif not isinstance(v, np.timedelta64) or np.isnat(v):
                 raise ValueError("not a duration")
             return _atto(v), None
         if isinstance(v, str):
@@ -542,12 +547,13 @@ def _time_label(ax: _Axis, v) -> tuple[int, int | None]:
         return _atto(exact), None
     except (TypeError, ValueError, OverflowError) as e:
         hint = (
-            "a numpy timedelta64"
+            "an ISO 8601 duration such as 'PT6H', a datetime.timedelta or a numpy timedelta64"
             if ax.kind == "m"
             else "an ISO string such as '2023-01-01T05:00' or a numpy datetime64"
         )
+        why = str(e).split(". Fix:")[0] if isinstance(e, TileTableError) else e
         raise ValueError(
-            f"cannot use {v!r} as a label for {ax.dim} ({ax.coord.dtype}): {e}. Fix: pass {hint}."
+            f"cannot use {v!r} as a label for {ax.dim} ({ax.coord.dtype}): {why}. Fix: pass {hint}."
         ) from e
 
 

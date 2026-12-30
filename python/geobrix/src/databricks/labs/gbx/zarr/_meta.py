@@ -943,10 +943,79 @@ def is_time_coord(meta: ArrayMeta) -> bool:
     return isinstance(units, str) and " since " in units
 
 
+_DURATION_UNITS = {
+    "days": 86_400_000_000,
+    "hours": 3_600_000_000,
+    "minutes": 60_000_000,
+    "seconds": 1_000_000,
+}
+
+
+def _duration_unit(meta: ArrayMeta) -> int | None:
+    """Microseconds in the array's CF duration unit (days, hours, minutes or seconds, as written or singular), else ``None``."""
+    units = meta.attrs.get("units")
+    if not isinstance(units, str) or " since " in units:
+        return None
+    unit = units.strip().lower()
+    return _DURATION_UNITS.get(unit if unit.endswith("s") else unit + "s")
+
+
+def is_duration_coord(meta: ArrayMeta) -> bool:
+    """A CF duration: a time unit with no ``since``, and ``standard_name`` ``forecast_period`` or xarray's timedelta marker.
+
+    The unit alone is not enough: ``hours`` on a plain integer array is a count of hours, and stays a number.
+    """
+    if _duration_unit(meta) is None:
+        return False
+    return meta.attrs.get("standard_name") == "forecast_period" or str(
+        meta.attrs.get("dtype", "")
+    ).startswith("timedelta64")
+
+
+def _decode_duration(
+    values: np.ndarray, meta: ArrayMeta, use_zarr_fill_value_as_mask
+) -> np.ndarray:
+    """``timedelta64[ns]`` of a CF duration coordinate; a missing value is ``NaT``."""
+    stored = np.asarray(values)
+    values, attrs = cf_reinterpret(
+        stored, meta, use_zarr_fill_value_as_mask=use_zarr_fill_value_as_mask
+    )
+    mask = None
+    if "scale_factor" in attrs or "add_offset" in attrs:
+        values = cf_decode(
+            stored, meta, use_zarr_fill_value_as_mask=use_zarr_fill_value_as_mask
+        )
+        mask = np.isnan(values) if values.dtype.kind == "f" else None
+    else:
+        mask = _mask_of(values, attrs)
+    if values.dtype.kind == "f":
+        nan = np.isnan(values)
+        mask = nan if mask is None else mask | nan
+    if mask is not None and mask.any():
+        values = np.where(mask, np.zeros((), dtype=values.dtype), values)
+    factor = _duration_unit(meta)
+    # timedelta64[ns] spans about 292 years (9.2e15 microseconds)
+    if values.size and np.abs(values.astype(np.float64) * factor).max() >= 9.2e15:
+        raise ZarrUnsupported(
+            f"durations of coordinate {meta.name!r} ({meta.attrs.get('units')}) fall outside "
+            "the range of timedelta64[ns], about 292 years",
+            fix="pass decode=False to read the raw numbers",
+        )
+    if values.dtype.kind == "f":
+        micros = np.rint(values * factor).astype(np.int64)
+    else:
+        micros = values.astype(np.int64) * factor
+    out = micros.astype("timedelta64[us]").astype("timedelta64[ns]")
+    if mask is not None:
+        out[mask] = np.timedelta64("NaT")
+    return out
+
+
 def decode_coord(
     values: np.ndarray, meta: ArrayMeta, *, use_zarr_fill_value_as_mask=None
 ) -> np.ndarray:
-    """Decode a coordinate: CF time units become ``datetime64[ns]``, anything else is returned as is.
+    """Decode a coordinate: CF time units become ``datetime64[ns]``, a CF duration (``forecast_period``)
+    ``timedelta64[ns]``, anything else is returned as is.
 
     A missing value (a ``_FillValue`` or ``missing_value``, a NaN, or the array ``fill_value``
     where ``use_zarr_fill_value_as_mask`` applies) decodes to ``NaT``, as in xarray. Integer
@@ -955,6 +1024,10 @@ def decode_coord(
     ones, a unit that is not a CF time unit, a reference date that is not a date, and times
     outside what ``datetime64[ns]`` holds (the years 1678 to 2262).
     """
+    if is_duration_coord(meta):
+        return _decode_duration(values, meta, use_zarr_fill_value_as_mask)
+    if np.asarray(values).dtype.kind == "m":  # stored as time differences already
+        return np.asarray(values).astype("timedelta64[ns]")
     if not is_time_coord(meta):
         return values
     units = meta.attrs["units"]

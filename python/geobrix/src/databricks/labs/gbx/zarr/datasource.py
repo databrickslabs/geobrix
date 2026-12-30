@@ -16,7 +16,9 @@ by a nonce the reader makes and every partition carries, because Spark reuses Py
 workers and a later read of a changed store must not meet an earlier read's plan). Each
 partition also carries a fingerprint of the planner's state: a worker that derives something
 else, because the store changed since the plan, raises ``ZarrError`` rather than read cells
-the plan did not count. A plain store has no snapshot; it is read as it is.
+the plan did not count. A plain store has no snapshot; it is read as it is, and a worker that
+serves a task from its cached plan first stats the documents the plan used (since 0.6.2), so a store
+rewritten after the worker's first task is derived again, or refused, and never read stale.
 
 This module must not import ``databricks.labs.gbx.ds`` at module level: importing any ds
 module runs ``ds/__init__``, and a worker unpickling the reader imports this module first
@@ -330,28 +332,35 @@ def _open(opts: ZarrGbxOptions):
     return src, names, *_cut(opts, src, names), level
 
 
-def _unit_plan(opts: ZarrGbxOptions, *, units: bool):
-    """``(units, config)`` of a blocks or table read, as ``gbx_zarr_read`` plans it."""
+def _unit_plan(opts: ZarrGbxOptions, *, units: bool, opened: list | None = None):
+    """``(units, config)`` of a blocks or table read, as ``gbx_zarr_read`` plans it.
+
+    ``opened``, when given, receives ``(source, array names)``: what the plan was made from.
+    """
     from databricks.labs.gbx.zarr import _read
     from databricks.labs.gbx.zarr._access import FUSE
 
     src, names, sel, isel, level = _open(opts)
+    if opened is not None:
+        opened.append((src, names))
     planned, cfg = _read._plan(
         None, src, names, sel, isel, opts.output, True, None, units=units, level=level
     )
     return planned, dataclasses.replace(cfg, access=FUSE)
 
 
-def _tile_plans(opts: ZarrGbxOptions, cap: int):
+def _tile_plans(opts: ZarrGbxOptions, cap: int, opened: list | None = None):
     """The ``TilePlan`` of each variable, as ``gbx_zarr_read`` plans a tiles read.
 
     ``cap`` is the largest tile a task may hold, decided once by the planner (the driver's cap the
     registration carried, else ``session_free_stream_cap``) and handed to the workers with the partitions: it is baked
-    into every tile, and a worker's own probe must not decide it.
+    into every tile, and a worker's own probe must not decide it. ``opened`` is as in ``_unit_plan``.
     """
     from databricks.labs.gbx.zarr import _read
 
     src, names, sel, isel, _ = _open(opts)
+    if opened is not None:
+        opened.append((src, names))
     return tuple(
         _read._plan_tile_set(
             None,
@@ -401,6 +410,66 @@ class _State:
         object  # the _TaskConfig of a blocks or table read, or the tuple of TilePlans
     )
     fingerprint: str
+    root: str = ""  # the plain store the plan was made from
+    identity: tuple = ()  # (document, size, mtime_ns) of the documents the plan used
+
+
+def _documents_of(src, names) -> list[str]:
+    """The documents (store-relative) a plan of ``names`` took from a plain store: each array's own,
+    those of its dimension coordinates, and those of every group above them."""
+    from databricks.labs.gbx.zarr import _read
+
+    used = set(names)
+    for v in names:
+        for d in src.arrays[v].dims:
+            c = _read._coordinate_of(d, v, src)
+            if c:
+                used.add(c)
+    paths = {""}
+    for a in used:
+        parts = a.split("/")
+        paths.update("/".join(parts[:i]) for i in range(len(parts)))
+        paths.add(a)
+    wanted = ("zarr.json", ".zarray", ".zgroup", ".zattrs")
+    return sorted(
+        f"{p}/{w}" if p else w
+        for p in paths
+        for w in wanted
+        if (f"{p}/{w}" if p else w) in src.metas
+    )
+
+
+def _identity_of(root: str, documents) -> tuple:
+    """``(document, size, mtime_ns)`` of each document, ``None`` for one that is not there: one
+    ``stat`` each, issued together (on a Volume a stat is a request of 40 to 50 ms)."""
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(rel):
+        try:
+            st = os.stat(os.path.join(root, rel))
+        except OSError:
+            return (rel, None, None)
+        return (rel, st.st_size, st.st_mtime_ns)
+
+    documents = list(documents)
+    if len(documents) <= 2:
+        return tuple(one(d) for d in documents)
+    with ThreadPoolExecutor(max_workers=min(16, len(documents))) as pool:
+        return tuple(pool.map(one, documents))
+
+
+def _derive_state(key: tuple, cap: int | None) -> _State:
+    opts = parse_options(dict(key))
+    opened: list = []
+    shared = (
+        _tile_plans(opts, cap, opened)
+        if opts.output == "tiles"
+        else _unit_plan(opts, units=False, opened=opened)[1]
+    )
+    src, names = opened[0]
+    identity = _identity_of(src.root, _documents_of(src, names))
+    return _State(shared, _fingerprint(shared), src.root, identity)
 
 
 @functools.lru_cache(maxsize=4)
@@ -412,14 +481,31 @@ def _task_state(nonce: str, key: tuple, cap: int | None) -> _State:
     read of the same path and options (of a store that has since changed) must not be served
     this read's plan. It is not used in the body. ``key`` is the options as sorted
     ``(name, value)`` pairs; ``cap`` is the planner's tile cap (tiles reads).
+
+    The state also keeps the identity of the documents it was derived from, so a later task on
+    the same worker can tell that the store has been rewritten since (``_current_state``).
     """
-    opts = parse_options(dict(key))
-    shared = (
-        _tile_plans(opts, cap)
-        if opts.output == "tiles"
-        else _unit_plan(opts, units=False)[1]
-    )
-    return _State(shared, _fingerprint(shared))
+    return _derive_state(key, cap)
+
+
+def _current_state(nonce: str, key: tuple, cap: int | None) -> _State:
+    """``_task_state``, checked once per task: a state served from the worker's cache is only as
+    old as the worker's first task of this read, which can be the length of the job. The documents
+    it was derived from are stat-ed (one request each, issued together); if any differs, the
+    state is derived again from the store as it is now, and the caller compares its fingerprint
+    with the planner's, so a store that changed in a way the plan sees raises the guard error
+    and one that was only touched reads on. A state derived by this call is fresh and is not
+    checked."""
+    misses = _task_state.cache_info().misses
+    state = _task_state(nonce, key, cap)
+    if _task_state.cache_info().misses == misses and state.identity:
+        if (
+            _identity_of(state.root, [d for d, _, _ in state.identity])
+            != state.identity
+        ):
+            _task_state.cache_clear()
+            state = _task_state(nonce, key, cap)
+    return state
 
 
 # --- the source ----------------------------------------------------------------------
@@ -495,7 +581,7 @@ class ZarrGbxReader(DataSourceReader):
             return
         from databricks.labs.gbx.zarr import _read
 
-        state = _task_state(partition.nonce, self._key, partition.cap)
+        state = _current_state(partition.nonce, self._key, partition.cap)
         if state.fingerprint != partition.fingerprint:
             raise ZarrError(
                 f"the Zarr store at {self._opts.path} changed between planning this read "

@@ -363,6 +363,94 @@ def test_a_reread_of_a_changed_store_plans_for_the_store_it_reads(tmp_path):
         _cells(reader, partitions)
 
 
+@pytest.mark.parametrize("output", ["blocks", "tiles"])
+def test_a_rewrite_after_a_workers_first_task_is_not_read_stale(tmp_path, output):
+    """A worker derives the plan once and serves it to its later tasks from a cache; a rewrite after
+    that first task must raise the changed-store error in the next task (never read the old plan's
+    cells). A fresh worker raises it too, so the two agree."""
+    path = tmp_path / "s.zarr"
+    _growing(path)
+    reader = ZarrGbxReader({"path": str(path), "variables": "v", "output": output})
+    partitions = reader.partitions()
+    list(
+        reader.read(partitions[0])
+    )  # this worker's first task: it derives and caches the plan
+    assert (
+        list(reader.read(partitions[0])) is not None
+    )  # a later task: the cache, store unchanged
+    _grow(path, 2)  # rewritten after the worker's first task
+    with pytest.raises(
+        ZarrError, match="changed between planning this read and reading it"
+    ):
+        list(reader.read(partitions[0]))
+    datasource._task_state.cache_clear()  # a fresh worker says the same
+    with pytest.raises(
+        ZarrError, match="changed between planning this read and reading it"
+    ):
+        list(reader.read(partitions[0]))
+
+
+def test_a_touched_but_unchanged_store_is_read_on(tmp_path):
+    """The check is the documents' size and mtime; a document that was only touched re-derives the plan, finds
+    the planner's fingerprint, and the task reads."""
+    import os
+
+    path = tmp_path / "s.zarr"
+    _growing(path)
+    reader = ZarrGbxReader({"path": str(path), "variables": "v", "output": "blocks"})
+    partitions = reader.partitions()
+    first = _cells(reader, partitions)
+    part = partitions[0]
+    before = datasource._task_state(part.nonce, reader._key, part.cap)
+    doc = path / "v" / "zarr.json"
+    st = doc.stat()
+    os.utime(doc, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+    assert _cells(reader, partitions) == first
+    after = datasource._task_state(part.nonce, reader._key, part.cap)
+    assert after is not before  # derived again, from the store as it is
+    assert after.fingerprint == before.fingerprint and after.identity != before.identity
+
+
+def test_the_per_task_identity_check_asks_for_stats_only(tmp_path, monkeypatch):
+    """A task served from the worker's cache stats the documents the plan used and opens nothing:
+    one request per document (here the root group, ``v`` and its three coordinates)."""
+    import builtins
+    import os
+
+    path = tmp_path / "s.zarr"
+    _growing(path)
+    reader = ZarrGbxReader({"path": str(path), "variables": "v", "output": "blocks"})
+    partitions = reader.partitions()
+    list(reader.read(partitions[0]))  # derive and cache
+    seen = []
+    real_stat, real_open = os.stat, builtins.open
+    monkeypatch.setattr(
+        os,
+        "stat",
+        lambda p, *a, **k: (seen.append(("stat", str(p))), real_stat(p, *a, **k))[1],
+    )
+    monkeypatch.setattr(
+        builtins,
+        "open",
+        lambda f, *a, **k: (seen.append(("open", str(f))), real_open(f, *a, **k))[1],
+    )
+    state = datasource._current_state(
+        partitions[0].nonce, reader._key, partitions[0].cap
+    )
+    docs = [d for d, _, _ in state.identity]
+    assert docs == sorted(
+        [
+            "zarr.json",
+            "v/zarr.json",
+            "time/zarr.json",
+            "latitude/zarr.json",
+            "longitude/zarr.json",
+        ]
+    )
+    assert [k for k, _ in seen] == ["stat"] * len(docs), seen
+    assert sorted(p.replace(str(path) + "/", "") for _, p in seen) == docs
+
+
 def test_the_tile_cap_follows_the_runtime(tmp_path, monkeypatch):
     """A session-free reader takes the largest tile a task may hold from the runtime probe
     (as raster_gbx sizes its tiles): 64 MiB on Serverless, 256 MiB on classic, and

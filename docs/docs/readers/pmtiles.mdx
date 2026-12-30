@@ -81,11 +81,11 @@ into a `.pmtiles` archive is a direct hand-off:
 
 ### Large sources and small disks
 
-The renderer needs random access, so each task copies its sources to the worker's local disk. A Serverless worker has about 1 GiB of it, shared by its Python processes. A NAIP quad is about 440 MB, and a tile on a seam needs up to four.
+The renderer needs random access, so each task copies its sources to the worker's local disk. A Serverless worker has about 1 GiB of it, shared by its Python processes. A NAIP quad is 400 to 500 MB, and a tile on a seam needs up to four.
 
-A source bigger than a quarter of what the worker's stage cache may hold is therefore copied as a window. The window is the part the partition's tiles read, with a margin of pixels. A scene with more than three bands is cut to its red, green and blue bands, so an alpha or near-infrared band is dropped. For a zoom coarser than the source's pixel, the window is read from the source's own overviews. A smaller source is copied whole, once for each worker process, and shared by its partitions.
+A source bigger than a quarter of what the worker's stage cache may hold is therefore copied as a window. The window is the part the partition's tiles read, with a margin of pixels. A scene of more than three bands that has an alpha band, or whose first three bands are red, green and blue, is cut to those three, so an alpha or near-infrared band is dropped. Any other multiband scene keeps its bands. For a zoom coarser than the source's pixel, the window is read from the source's own overviews. A smaller source is copied whole, once for each worker process, and shared by its partitions.
 
-A tile pins only the sources it touches, so a partition that spans many sources does not hold them all at once. A group of tiles that no source reaches is not a partition: no source is copied for it.
+A tile pins only the sources it touches, so a partition that spans many sources does not hold them all at once. A group of tiles that no source reaches is not a partition: no source is copied for it. A high `tilesPerPartition` makes each window as large as its partition's box, so keep the default on a small disk.
 
 An AOI (or `bbox`) that intersects zero tiles for the requested zoom range logs a
 warning. The result is an **empty** DataFrame with the standard schema, not an error.

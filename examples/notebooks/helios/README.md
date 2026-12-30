@@ -90,7 +90,7 @@ Tested with GeoBrix 0.6.1.
 
 ![Notebook 05 — NAIP aerial → z18 tile table → overviews → XYZ folder and PMTiles → parent tile on a SQL warehouse](../../../resources/images/diagrams/helios/helios-05.png)
 
-- **A tile table of real imagery** — the `pmtiles_gbx` raster reader renders 0.6 m NAIP into WebP tiles at z18. That is the finest zoom the pixels support. `gbx_tiles_write` keeps them as rows of one Delta table. `SIZE` picks the area: a 3 km box, San Francisco County (about 13,000 z18 tiles) or a larger box of about 43,000 tiles around the Golden Gate.
+- **A tile table of real imagery** — the `pmtiles_gbx` raster reader renders 0.6 m NAIP into WebP tiles at z18. That is the finest zoom the pixels support. `gbx_tiles_write` keeps them as rows of one Delta table. `SIZE` picks the area: a 3 km box, San Francisco County (about 13,000 z18 tiles) or three boxes around the Golden Gate (about 42,600 tiles).
 - **Overviews and a skip** — `gbx_tiles_build_overviews` builds z17 down to z10 from the z18 tiles, so the imagery is read once. A second call checks the z18 tiles and writes nothing.
 - **Two exports** — `gbx_tiles_to_folder` writes a `{z}/{x}/{y}.webp` folder for any static host. `gbx_tiles_to_pmtiles` writes one archive. Both read the same table.
 - **A parent tile on a SQL warehouse** — the Unity Catalog function `gbx_rst_tileparent` builds a z17 tile from its four z18 children on a warehouse. The notebook compares the result with the stored tile.

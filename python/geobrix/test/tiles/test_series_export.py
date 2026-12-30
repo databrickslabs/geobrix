@@ -558,6 +558,17 @@ def test_a_unit_that_differs_from_the_roots_is_refused(spark, sources, tmp_path,
     raw(spark, at(0, 60), fmt, root, timeUnit="hour")
     with pytest.raises(
         Exception,
-        match=r"hour steps and this write has minute.*Fix:.*period='PT1M' on gbx_tiles_write",
+        match=r"hour steps and this write has minute.*Fix:.*period='PT1M'; on a table, pass it to gbx_tiles_write",
     ):
         raw(spark, at(90), fmt, root, timeUnit="minute")
+
+
+def test_every_token_unit_has_an_example_period_for_the_fix_text():
+    from databricks.labs.gbx.tiles import _series, _time
+
+    assert set(_series._UNIT_PERIOD) == set(_time.UNITS)
+    for unit, period in _series._UNIT_PERIOD.items():
+        assert (
+            _time.time_block([_time.dt.datetime(2026, 1, 1)], period=period)["unit"]
+            == unit
+        )

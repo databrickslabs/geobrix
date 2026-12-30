@@ -279,9 +279,11 @@ def main() -> int:
     mvn_cmd = (
         'unset JAVA_TOOL_OPTIONS && export JUPYTER_PLATFORM_DIRS=1 && '
         'export MAVEN_OPTS="-Xmx4G -XX:+UseG1GC" && '
-        'cd /root/geobrix && mvn clean package -DskipTests'
+        'cd /root/geobrix && mvn -q validate && mvn clean package -DskipTests'
     )
-    print(f"Running in {container}: mvn clean package -DskipTests ...")
+    # `mvn validate` runs the enforcer (the Maven and Java floors) and touches nothing, so a container whose
+    # Maven is too old stops here, with the previous target/ and its JAR still in place. `clean` runs only after.
+    print(f"Running in {container}: mvn validate, then mvn clean package -DskipTests ...")
     # `clean` wipes target/, so this must never overlap a test run: the command
     # (gbx-data-stage-jar.sh / gbx-data-stage-wheel.sh) holds the container run lock, and the
     # Maven process holds the work lock via gbx-lock.sh, so a killed host script cannot free it.

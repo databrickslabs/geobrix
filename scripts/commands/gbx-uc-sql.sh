@@ -79,6 +79,6 @@ fi
 
 # The launcher needs databricks-sdk and Python >= 3.11, and imports the bench package from this
 # checkout: see gbx_python_with_sdk in common.sh. Chosen after --help, so help works anywhere.
-gbx_python_with_sdk || exit 1
+gbx_python_with_sdk databricks-sql-connector || exit 1
 "${GBX_SDK_PYTHON[@]}" examples/tests/uc_sql.py "${ARGS[@]}"
 exit $?

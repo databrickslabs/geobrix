@@ -271,7 +271,9 @@ def test_the_uc_body_gives_the_oracle_rows(spark, tmp_path):
     """The UC leg on the local session: the L4 body as a temporary function with the UC signature (run_sql_kernels)."""
     from databricks.labs.gbx.bench import oracles
 
-    cases = [c for c in oracles.TABLES["TILE_SCALAR"] if c.fn == NAME]
+    cases = [
+        c for c in oracles.TABLES["TILE_SCALAR"] if c.fn == NAME and c.sql is None
+    ]  # a recipe needs a warehouse session
     assert len(cases) >= 10
     ran = oracles.run_sql_kernels(spark, cases, tmpdir=str(tmp_path))
     assert len(ran) == len(cases)

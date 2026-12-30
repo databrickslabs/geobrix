@@ -7494,6 +7494,17 @@ def uc_batchable(cases) -> set:
     }
 
 
+# A recipe that must run under a session time zone starts with this comment. The Statement API takes no session zone, so
+# the runner (`examples/tests/uc_sql.py`) runs such a statement through the SQL connector's `session_configuration`.
+_SESSION_ZONE = re.compile(r"\A\s*/\*\s*gbx:session-zone\s+([A-Za-z0-9_/+\-]+)\s*\*/")
+
+
+def session_zone_of(stmt: str) -> Optional[str]:
+    """The session time zone a statement asks for (its leading `/* gbx:session-zone <zone> */`), else None."""
+    m = _SESSION_ZONE.match(stmt)
+    return m.group(1) if m else None
+
+
 def uc_batch_item(stmt: str) -> Optional[str]:
     """The one-value expression of a `uc_sql` statement, or None when it has no such form.
 

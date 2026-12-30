@@ -35,6 +35,19 @@ _time_token_rows = (
     Case("time_token_bad_period", TT, (dt.datetime(2026, 6, 1), "1H"), "raises", "ISO 8601"),
     Case("time_token_mixed_period", TT, (dt.datetime(2026, 6, 1), "P1MT1H"), "raises", "mixes"),
     Case("time_token_bad_zone", TT, (dt.datetime(2026, 6, 1), "PT1H", "Europe/Paris"), "raises", "zone"),
+    # A UC function keeps the zone it was created under: a TIMESTAMP gives the UTC token under any session zone (the
+    # runner sets the zone: see oracles.session_zone_of), a TIMESTAMP_NTZ is taken as it stands, and the cast of a
+    # TIMESTAMP to TIMESTAMP_NTZ is the session's own wall clock (12:05 UTC is 07:05 in Chicago in June).
+    Case(
+        "uc_time_token_session_zone_chicago", TT, (), "exact",
+        "America/Chicago|20260601T12Z|20260601T12Z|20260601T07Z", ("uc",),
+        sql=(
+            "/* gbx:session-zone America/Chicago */ SELECT concat_ws('|', current_timezone(), "
+            "{q}gbx_tiles_time_token(TIMESTAMP'2026-06-01 12:05:00+00:00', 'PT1H'), "
+            "{q}gbx_tiles_time_token(TIMESTAMP_NTZ'2026-06-01 12:05:00', 'PT1H'), "
+            "{q}gbx_tiles_time_token(CAST(TIMESTAMP'2026-06-01 12:05:00+00:00' AS TIMESTAMP_NTZ), 'PT1H')) AS out"
+        ),
+    ),
 )  # fmt: skip
 
 # one table: the discovery reads every upper-case tuple of cases, so the two groups are lower-case

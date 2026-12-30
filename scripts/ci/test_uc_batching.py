@@ -374,3 +374,36 @@ def test_example_files_run_side_by_side_after_the_setup_file(uc_sql, monkeypatch
     assert peak[0] >= 2  # the three files after the setup overlapped
     started.clear(), finished.clear(), peak.__setitem__(0, 0)
     assert ex.main(argv) == 0 and peak[0] == 1  # default: one file at a time
+
+
+def test_a_recipe_with_a_session_zone_is_a_statement_of_its_own_and_runs_through_the_zoned_path(uc_sql, oracles, monkeypatch):
+    """The Statement API takes no session zone: a recipe that opens with `/* gbx:session-zone Z */` is never batched and
+    reaches the runner's connector path with Z; the row judged is the token one (12Z for a TIMESTAMP, 07Z for the cast)."""
+    from argparse import Namespace
+
+    from databricks.labs.gbx.bench import probes
+
+    case = next(c for c in probes.uc_slice_cases(["TILE_SCALAR"]) if c.cid == "uc_time_token_session_zone_chicago")
+    ((cid, stmt),) = oracles.uc_sql([case], "cat", "sch", "/tmp")
+    assert oracles.session_zone_of(stmt) == "America/Chicago" and oracles.session_zone_of("SELECT 1 AS out") is None
+    assert cid not in oracles.uc_batchable([case]) and oracles.uc_batch_item(stmt) is None
+    assert "`cat`.`sch`.gbx_tiles_time_token(" in stmt and "{q}" not in stmt
+    seen = {}
+
+    def zoned(w, statement, warehouse_id, catalog, schema, zone):
+        seen["zone"] = zone
+        return None, None, "America/Chicago|20260601T12Z|20260601T12Z|20260601T07Z", "STRING"
+
+    def api(*a, **k):
+        raise AssertionError("a zoned statement must not go through the Statement API")
+
+    monkeypatch.setattr(uc_sql, "run_once_zoned", zoned)
+    monkeypatch.setattr(uc_sql, "run_once", api)
+    args = Namespace(warehouse_id="w", catalog=None, schema=None, repeat=1, timeout_s=5.0, decode_binary=True, out=None, batch=25, concurrency=1, batchable=set())
+    results = uc_sql.run_statements(None, [(cid, stmt)], args)
+    assert seen["zone"] == "America/Chicago"
+    with tempfile.TemporaryDirectory() as d:
+        assert oracles.check_uc_results([case], results, d) == []
+    wrong = {cid: {"value": "UTC|20260601T12Z|20260601T12Z|20260601T12Z"}}  # a session that never took the zone
+    with tempfile.TemporaryDirectory() as d:
+        assert len(oracles.check_uc_results([case], wrong, d)) == 1

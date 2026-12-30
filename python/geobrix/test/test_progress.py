@@ -160,3 +160,283 @@ def test_heartbeat_shortens_a_long_step_name(capsys):
         time.sleep(0.1)
     beat = next(x for x in lines(capsys) if "still running" in x)
     assert beat.startswith("...     still running (" + "A" * 37 + "...): ")
+
+
+# ---- a heartbeat that says more: expected bound, status text, a series export's counts ----
+
+
+@pytest.mark.parametrize(
+    "text,seconds",
+    [
+        ("about 5 min", 300),
+        ("1 to 15 min", 900),
+        ("25-85 s each", 85),
+        ("2 to 3 h", 10800),
+        ("up to 20 min", 1200),
+        ("45 s", 45),
+        ("1.5 min", 90),
+        ("a while", None),
+        (None, None),
+    ],
+)
+def test_expected_upper_bound_in_seconds(text, seconds):
+    assert P.expected_upper(text) == seconds
+
+
+def test_beat_line_plain():
+    assert (
+        P._beat_line("Slow", 75, None, "") == "...     still running (Slow): 1 min 15 s"
+    )
+
+
+def test_beat_line_adds_status_after_a_dash():
+    got = P._beat_line(
+        "Export", 360, None, "1,204 of 8,760 steps written, ~14 min left"
+    )
+    assert got == (
+        "...     still running (Export): 6 min 0 s"
+        " - 1,204 of 8,760 steps written, ~14 min left"
+    )
+
+
+def test_beat_line_says_when_past_the_expected_bound():
+    got = P._beat_line("Export", 1000, ("1 to 15 min", 900), "")
+    assert (
+        got
+        == "...     still running (Export): 16 min 40 s (past the expected 1 to 15 min)"
+    )
+    got = P._beat_line("Export", 800, ("1 to 15 min", 900), "")
+    assert "past" not in got
+
+
+def test_heartbeat_appends_the_status_callable(capsys):
+    with P.step("Export", beat=0.02, status=lambda: "3 of 9 steps written"):
+        time.sleep(0.1)
+    beat = next(x for x in lines(capsys) if "still running" in x)
+    assert beat.endswith(" - 3 of 9 steps written")
+
+
+def test_heartbeat_survives_a_raising_status(capsys):
+    def bad():
+        raise RuntimeError("no")
+
+    with P.step("Export", beat=0.02, status=bad):
+        time.sleep(0.1)
+    beats = [x for x in lines(capsys) if "still running" in x]
+    assert beats and all(" - " not in b for b in beats)
+
+
+def test_heartbeat_skips_a_slow_status(capsys):
+    calls = []
+
+    def slow():
+        calls.append(1)
+        time.sleep(0.5)
+        return "late"
+
+    t0 = time.monotonic()
+    with P.step("Export", beat=0.02, status=slow, status_timeout=0.05):
+        time.sleep(0.3)
+    assert time.monotonic() - t0 < 1.0
+    beats = [x for x in lines(capsys) if "still running" in x]
+    assert beats and all("late" not in b for b in beats)
+    assert len(calls) == 1  # no second call while the first still runs
+
+
+def test_handle_status_text_is_used_when_no_callable(capsys):
+    with P.step("Loop", beat=0.02) as s:
+        s.status("file 4 of 10")
+        time.sleep(0.1)
+    beat = next(x for x in lines(capsys) if "still running" in x)
+    assert beat.endswith(" - file 4 of 10")
+
+
+def test_heartbeat_past_expected_uses_expected_s(capsys):
+    with P.step("Slow", expected="about 1 min", expected_s=0.01, beat=0.02):
+        time.sleep(0.1)
+    beat = next(x for x in lines(capsys) if "still running" in x)
+    assert beat.endswith("(past the expected about 1 min)")
+
+
+@pytest.mark.parametrize(
+    "n,text",
+    [
+        (0, "0 B"),
+        (900, "900 B"),
+        (34_583_880, "34.6 MB"),
+        (3_100_000_000, "3.1 GB"),
+        (1500, "1.5 KB"),
+    ],
+)
+def test_size_text(n, text):
+    assert P._size(n) == text
+
+
+def test_series_status_counts_new_archives_with_rate_and_eta(tmp_path, monkeypatch):
+    import os
+
+    root = str(tmp_path)
+    P.export_started(root, 100, "pmtiles")
+    started = P.read_export(root)["started"]
+    for i in range(20):
+        p = tmp_path / f"2015{i:04d}.pmtiles"
+        p.write_bytes(b"x" * 1000)
+        os.utime(p, (started + 1 + i, started + 1 + i))
+    (tmp_path / "series.json").write_text("{}")  # not a step
+    (tmp_path / ".x.pmtiles.partial").write_bytes(b"x")  # not a step
+    status = P.series_status(root, now=lambda: started + 21)
+    # 20 steps in the 20 s since the first archive: 80 left at 1 step/s = 80 s
+    assert status() == "20 of 100 steps written, 20.0 KB, ~1 min left"
+
+
+def test_series_status_before_the_first_archive(tmp_path):
+    root = str(tmp_path)
+    P.export_started(root, 8760, "pmtiles")
+    assert P.series_status(root)() == "0 of 8,760 steps written yet (gathering tiles)"
+
+
+def test_series_status_without_a_progress_file_is_empty(tmp_path):
+    assert P.series_status(str(tmp_path))() == ""
+
+
+def test_series_status_ignores_archives_older_than_the_export(tmp_path):
+    import os
+
+    root = str(tmp_path)
+    old = tmp_path / "20140101.pmtiles"
+    old.write_bytes(b"x")
+    os.utime(old, (1000, 1000))
+    P.export_started(root, 5, "pmtiles")
+    assert P.series_status(root)().startswith("0 of 5 steps")
+
+
+def test_export_finished_removes_the_progress_file(tmp_path):
+    root = str(tmp_path)
+    P.export_started(root, 3, "pmtiles")
+    assert P.read_export(root) is not None
+    P.export_finished(root)
+    assert P.read_export(root) is None
+    P.export_finished(root)  # idempotent
+
+
+def test_series_status_counts_folder_steps(tmp_path):
+    import os
+
+    root = str(tmp_path)
+    P.export_started(root, 4, "folder")
+    started = P.read_export(root)["started"]
+    for i in range(2):
+        d = tmp_path / f"2015010{i}"
+        d.mkdir()
+        os.utime(d, (started + 1, started + 1))
+    (tmp_path / ".hidden").mkdir()
+    assert P.series_status(root)() == "2 of 4 steps written"
+
+
+# ---- live Spark progress from a Spark Connect session's progress handler ----
+
+
+class Stage:
+    def __init__(self, stage_id, num_tasks, done_tasks, bytes_read, done=False):
+        self.stage_id = stage_id
+        self.num_tasks = num_tasks
+        self.num_completed_tasks = done_tasks
+        self.num_bytes_read = bytes_read
+        self.done = done
+
+
+class FakeConnect:
+    def __init__(self):
+        self.handlers = []
+        self.removed = []
+
+    def registerProgressHandler(self, h):
+        self.handlers.append(h)
+
+    def removeProgressHandler(self, h):
+        self.removed.append(h)
+
+
+def test_spark_text_for_a_running_stage():
+    stages = [
+        Stage(40, 10, 10, 1_000_000, done=True),
+        Stage(41, 864, 212, 3_200_000_000),
+    ]
+    assert (
+        P._spark_text(stages, 8, 5, 300)
+        == "Spark: stage 41, 212 of 864 tasks, 8 running, 3.2 GB read"
+    )
+
+
+def test_spark_text_says_when_no_task_finished_for_a_long_time():
+    stages = [Stage(41, 864, 212, 0)]
+    got = P._spark_text(stages, 8, 310, 300)
+    assert (
+        got
+        == "Spark: stage 41, 212 of 864 tasks, 8 running, no task finished in the last 5 min"
+    )
+
+
+def test_step_registers_and_removes_the_progress_handler(capsys):
+    fake = FakeConnect()
+    with P.step("Export", beat=0.02, spark=fake):
+        assert len(fake.handlers) == 1
+        fake.handlers[0]([Stage(7, 100, 25, 5_000_000)], 4, "op1", False)
+        time.sleep(0.1)
+    assert fake.removed == fake.handlers
+    beat = next(x for x in lines(capsys) if "still running" in x)
+    assert beat.endswith(" - Spark: stage 7, 25 of 100 tasks, 4 running, 5.0 MB read")
+
+
+def test_spark_part_comes_before_the_status_text(capsys):
+    fake = FakeConnect()
+    with P.step("Export", beat=0.02, spark=fake, status=lambda: "3 of 9 steps written"):
+        fake.handlers[0]([Stage(7, 100, 25, 0)], 4, "op1", False)
+        time.sleep(0.1)
+    beat = next(x for x in lines(capsys) if "still running" in x and "stage" in x)
+    assert beat.endswith(
+        " - Spark: stage 7, 25 of 100 tasks, 4 running; 3 of 9 steps written"
+    )
+
+
+def test_a_finished_operation_shows_no_spark_part(capsys):
+    fake = FakeConnect()
+    with P.step("Export", beat=0.02, spark=fake):
+        fake.handlers[0]([Stage(7, 100, 100, 0, done=True)], 0, "op1", True)
+        time.sleep(0.1)
+    assert all(" - " not in b for b in lines(capsys) if "still running" in b)
+
+
+def test_classic_session_has_no_spark_part_and_no_error(capsys):
+    class Classic:
+        pass
+
+    with P.step("Export", beat=0.02, spark=Classic()):
+        time.sleep(0.1)
+    beats = [x for x in lines(capsys) if "still running" in x]
+    assert beats and all(" - " not in b for b in beats)
+
+
+def test_handler_registration_error_is_ignored(capsys):
+    class Bad:
+        def registerProgressHandler(self, h):
+            raise RuntimeError("no")
+
+    with P.step("Export", beat=0.02, spark=Bad()):
+        time.sleep(0.05)
+    assert any("done in" in x for x in lines(capsys))
+
+
+def test_handler_removed_when_the_block_raises():
+    fake = FakeConnect()
+    with pytest.raises(ValueError):
+        with P.step("Export", beat=0.02, spark=fake):
+            raise ValueError("x")
+    assert fake.removed == fake.handlers
+
+
+def test_no_handler_when_beat_is_off():
+    fake = FakeConnect()
+    with P.step("Quiet", beat=None, spark=fake):
+        pass
+    assert fake.handlers == []

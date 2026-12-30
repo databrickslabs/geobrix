@@ -886,3 +886,97 @@ def test_a_replace_that_finishes_leaves_no_guard_behind(tmp_path):
     w2 = _pm_writer(root, period="PT1H")
     w2.commit([w2.write(iter(steps([1], payload=lambda h: png(7))))])
     assert not [n for n in os.listdir(root) if "replacing" in n]
+
+
+def test_pmtiles_series_with_many_steps_commits_each_on_the_pool(spark, tmp_path):
+    hours = list(range(40))
+    doc = pm(frame(spark, steps(hours)), tmp_path / "s")
+    assert len(doc["time"]["tokens"]) == 40
+    got = sorted(p for p in os.listdir(tmp_path / "s") if p.endswith(".pmtiles"))
+    assert got == [f"{t}.pmtiles" for t in doc["time"]["tokens"]]
+    m = meta(tmp_path / "s" / "20260601T17Z.pmtiles")
+    assert m["gbx:time"]["token"] == "20260601T17Z"
+    assert not [p for p in os.listdir(tmp_path / "s") if p.endswith(".partial")]
+
+
+def test_a_single_worker_writes_the_same_series(spark, tmp_path, monkeypatch):
+    monkeypatch.setenv("GBX_SERIES_WORKERS", "1")
+    doc = pm(frame(spark, steps(range(6))), tmp_path / "s")
+    assert len(doc["time"]["tokens"]) == 6
+
+
+@pytest.mark.parametrize("fmt", ["pmtiles", "xyz"])
+def test_the_export_progress_record_is_written_then_removed(spark, tmp_path, fmt):
+    from databricks.labs.gbx import progress
+
+    root = tmp_path / "s"
+    df = frame(spark, steps(range(3)))
+    if fmt == "pmtiles":
+        pm(df, root, stepTotal=3)
+    else:
+        xyz(df, root, stepTotal=3)
+    assert progress.read_export(str(root)) is None
+    assert progress.series_status(str(root))() == ""
+
+
+def test_the_progress_record_exists_while_the_writer_is_live(tmp_path):
+    from databricks.labs.gbx import progress
+    from databricks.labs.gbx.ds.pmtiles import PMTilesSeriesWriter
+
+    root = str(tmp_path / "s")
+    w = PMTilesSeriesWriter(root, {"timeCol": "t", "stepTotal": "8760"}, True, SCHEMA)
+    rec = progress.read_export(root)
+    assert rec["total"] == 8760 and rec["layout"] == "pmtiles"
+    assert (
+        progress.series_status(root)()
+        == "0 of 8,760 steps written yet (gathering tiles)"
+    )
+    w.abort([])
+    assert progress.read_export(root) is None
+
+
+def test_a_new_step_is_created_under_its_final_name_without_a_rename(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "s"
+
+    real_replace = os.replace
+
+    def no_rename(src, dst, *a, **k):
+        if str(dst).endswith(".pmtiles"):
+            raise AssertionError("a new step needs no rename")
+        return real_replace(src, dst, *a, **k)
+
+    monkeypatch.setattr(os, "replace", no_rename)
+    w = _pm_writer(root, period="PT1H")
+    w.commit([w.write(iter(steps([0, 1, 2, 3])))])
+    monkeypatch.undo()
+    assert len(json.load(open(root / "series.json"))["time"]["tokens"]) == 4
+    assert not [n for n in os.listdir(root) if n.endswith(".partial")]
+
+
+def test_a_cut_short_file_under_a_steps_name_is_replaced_by_the_next_write(tmp_path):
+    root = tmp_path / "s"
+    w = _pm_writer(root, period="PT1H")
+    w.commit([w.write(iter(steps([0, 1])))])
+    path = root / "20260601T01Z.pmtiles"
+    data = path.read_bytes()
+    path.write_bytes(data[: len(data) // 2])  # a copy that was killed half way
+    assert S.pmtiles_step(str(path)) is None
+    w2 = _pm_writer(root, period="PT1H")
+    w2.commit([w2.write(iter(steps([1, 2])))])
+    assert S.pmtiles_step(str(path)) is not None
+    doc = json.load(open(root / "series.json"))
+    assert doc["time"]["tokens"] == ["20260601T00Z", "20260601T01Z", "20260601T02Z"]
+
+
+def test_the_local_assembly_folder_is_removed_after_a_commit(tmp_path):
+    import glob
+
+    from databricks.labs.gbx.pyrx.core.local_temp import local_temp_root
+
+    before = set(glob.glob(os.path.join(local_temp_root(), "gbx_series_*")))
+    root = tmp_path / "s"
+    w = _pm_writer(root, period="PT1H")
+    w.commit([w.write(iter(steps([0, 1])))])
+    assert set(glob.glob(os.path.join(local_temp_root(), "gbx_series_*"))) == before

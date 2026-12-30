@@ -11,6 +11,26 @@ def step_example():
     return rows
 
 
+def step_status_example():
+    """A heartbeat that shows how far a series export has got: N of M steps, the bytes and the time left."""
+    import json
+    import os
+    import tempfile
+
+    from databricks.labs.gbx.progress import export_started, series_status, step
+
+    root = tempfile.mkdtemp()
+    export_started(root, 8, "pmtiles")  # what gbx_tiles_to_pmtiles records before it writes
+    for token in ("20260601T00Z", "20260601T01Z"):  # the archives it has written so far
+        with open(os.path.join(root, f"{token}.pmtiles"), "wb") as fh:
+            fh.write(b"x" * 1000)
+    with step("Exporting the series", expected="1 to 15 min", beat=0.05, status=series_status(root)):
+        import time
+
+        time.sleep(0.2)  # stand-in for gbx_tiles_to_pmtiles(spark, table, root, time="all")
+    return json.load(open(os.path.join(root, ".gbx-export-progress.json")))["total"]
+
+
 def step_failure_example():
     """A step that fails prints how long it ran, then the error goes on up."""
     from databricks.labs.gbx.progress import step

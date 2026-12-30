@@ -33,6 +33,7 @@ from databricks.labs.gbx.ds.tiles.catalog import (
 from databricks.labs.gbx.ds.tiles.grid import SlippyGrid
 from databricks.labs.gbx.ds.tiles.merge import is_geojson, is_gzip
 from databricks.labs.gbx.ds.vector import _resolve_single_file_output
+from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_dir
 
 if TYPE_CHECKING:
     # Runtime uses of TileType are function-local (pmtiles is optional); this import
@@ -446,6 +447,12 @@ class PMTilesSeriesWriter(DataSourceWriter):
             )
         self.scratch_dir = _scratch.new_scratch_dir(self.root)
         _scratch.gc_stale_scratch(self.root)
+        # internal: how many steps a tile-table export writes, for the status line of a long export
+        total = opts.get("steptotal")
+        if total and str(total).isdigit():
+            from databricks.labs.gbx import progress
+
+            progress.export_started(self.root, int(total), "pmtiles")
 
     def write(self, iterator: Iterator) -> WriterCommitMessage:
         from pmtiles.tile import zxy_to_tileid
@@ -494,12 +501,13 @@ class PMTilesSeriesWriter(DataSourceWriter):
                 return
             values = {k: T.from_micros(k, self.kind) for k in sorted(by_step)}
             # every step's repeats are checked before any archive is written
-            kinds = {}
-            for k, entries in by_step.items():
+
+            def check(item):
+                k, entries = item
                 sample = next(iter(_shard.stream_sorted(entries[:1])))[1]
                 _refuse_geojson(sample)
-                kinds[k] = self.tile_type_override or sniff_tile_type(sample)
-                if kinds[k] != TileType.MVT:
+                kind = self.tile_type_override or sniff_tile_type(sample)
+                if kind != TileType.MVT:
                     ids = sorted(e.tileid for e in entries)
                     dup = next((a for a, b in zip(ids, ids[1:]) if a == b), None)
                     if dup is not None:
@@ -508,6 +516,10 @@ class PMTilesSeriesWriter(DataSourceWriter):
                             f"pmtiles_gbx: the tile {e.z}/{e.x}/{e.y} is repeated at {T.iso(values[k])}. "
                             "Fix: one mosaic per step: combine the step's rasters (mint_vrt or a VRT per step) before the pyramid"
                         )
+                return k, kind
+
+            # the steps are independent files and each costs a few file system round trips: a pool, not a loop
+            kinds = dict(S.pmap(check, sorted(by_step.items())))
             s = S.settings_for(
                 self.root,
                 "pmtiles",
@@ -522,17 +534,27 @@ class PMTilesSeriesWriter(DataSourceWriter):
             toks = {
                 k: S.step_token(v, s) for k, v in values.items()
             }  # a value finer than the unit: refused
-            for k, tok in toks.items():  # one token, one value, across writes too
-                have = S.pmtiles_step(S.step_path(self.root, s, tok))
+
+            on_disk = set(
+                os.listdir(self.root)
+            )  # one listing, not a stat for each step
+
+            def same_token(k):  # one token, one value, across writes too
+                if f"{toks[k]}.pmtiles" not in on_disk:
+                    return
+                have = S.pmtiles_step(S.step_path(self.root, s, toks[k]))
                 if have is not None and T.micros(T.from_iso(have["value"])) != T.micros(
                     values[k]
                 ):
                     raise T.same_token_error(
-                        tok, T.from_iso(have["value"]), values[k], s.time_format
+                        toks[k], T.from_iso(have["value"]), values[k], s.time_format
                     )
+
+            S.pmap(same_token, sorted(by_step))
             period = s.period  # a step's own period is the declared one, else none
-            touched = {}
-            for k, entries in by_step.items():
+
+            def build(item):
+                k, entries = item
                 tok = toks[k]
                 meta = {
                     **self.metadata,
@@ -550,22 +572,22 @@ class PMTilesSeriesWriter(DataSourceWriter):
                     meta,
                     self.bounds,
                 )
-                partial = self._partial(tok)
+                # assembled on the local disk (many small writes), then put on the Volume in one write: a FUSE Volume
+                # makes a file in about 70 ms and a rename in about 150 ms, whatever the thread count
+                local = os.path.join(local_dir, f"{tok}.pmtiles")
                 PMTilesBackend().assemble(
-                    lambda g=entries: _shard.stream_sorted(g), info, partial
+                    lambda g=entries: _shard.stream_sorted(g), info, local
                 )
-                final = S.step_path(self.root, s, tok)
-                # a guard while a step the root may name is replaced: it stays until publish has checked the step, so a
-                # kill or a failure before then leaves it and the next publish checks that step
-                S.begin_replace(self.root, tok, self.write_id)
-                try:
-                    os.replace(partial, final)
-                except (
-                    OSError
-                ):  # a file system with no rename: copy, then drop the temporary file
-                    shutil.copyfile(partial, final)
-                    os.remove(partial)
-                touched[tok] = S.pmtiles_step(final)
+                got = S.pmtiles_step(local)
+                self._put_step(local, S.step_path(self.root, s, tok), tok)
+                os.remove(local)
+                return tok, got
+
+            local_dir = new_local_temp_dir("gbx_series_")
+            try:
+                touched = dict(S.pmap(build, sorted(by_step.items())))
+            finally:
+                shutil.rmtree(local_dir, ignore_errors=True)
             S.publish(
                 self.root,
                 s,
@@ -581,8 +603,44 @@ class PMTilesSeriesWriter(DataSourceWriter):
             raise
         finally:
             _scratch.remove_scratch_dir(self.scratch_dir)
+            self._end_progress()
             if not published:
                 S.end_unfinished(self.root)
+
+    def _put_step(self, local: str, final: str, tok: str) -> None:
+        """Put the assembled archive ``local`` at ``final``. A new step is created under its final name in one exclusive
+        write: it is no step until the file is whole (``S.pmtiles_step`` checks where it ends), so a kill leaves nothing
+        a listing takes, and no rename is needed. A step that exists is replaced the careful way: a guard, a copy under
+        a temporary name, then a move."""
+        from databricks.labs.gbx.tiles import _series as S
+
+        size = os.path.getsize(local)
+        try:
+            with open(local, "rb") as src, open(final, "xb") as out:
+                shutil.copyfileobj(src, out, 8 << 20)
+                if out.tell() != size:
+                    raise OSError(f"{final}: wrote {out.tell()} of {size} bytes")
+            return
+        except FileExistsError:
+            pass
+        partial = self._partial(tok)
+        with open(local, "rb") as src, open(partial, "wb") as out:
+            shutil.copyfileobj(src, out, 8 << 20)
+        # a guard while a step the root may name is replaced: it stays until publish has checked the step, so a kill or a
+        # failure before then leaves it and the next publish checks that step
+        S.begin_replace(self.root, tok, self.write_id)
+        try:
+            os.replace(partial, final)
+        except (
+            OSError
+        ):  # a file system with no rename: copy, then drop the temporary file
+            shutil.copyfile(partial, final)
+            os.remove(partial)
+
+    def _end_progress(self) -> None:
+        from databricks.labs.gbx import progress
+
+        progress.export_finished(self.root)
 
     def _partial(self, token: str) -> str:
         """This write's temporary name for a step's archive (its own id: a concurrent write of the same step has another)."""
@@ -622,5 +680,6 @@ class PMTilesSeriesWriter(DataSourceWriter):
         from databricks.labs.gbx.tiles import _series as S
 
         _scratch.remove_scratch_dir(self.scratch_dir)
+        self._end_progress()
         self._clean_partials(messages)
         S.end_unfinished(self.root)

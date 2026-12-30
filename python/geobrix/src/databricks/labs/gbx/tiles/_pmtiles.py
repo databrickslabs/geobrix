@@ -225,6 +225,9 @@ def _series_frame(
             "pass period= the step to cut to (for example PT1H), or export the series with gbx_tiles_to_pmtiles",
         )
     opts: Dict[str, Any] = {"timeCol": info["time_col"], "metadata": json.dumps(meta)}
+    opts["stepTotal"] = len(
+        sel.values
+    )  # internal: the status line of a long export counts toward it
     if period is not None:
         opts["period"] = period
     else:

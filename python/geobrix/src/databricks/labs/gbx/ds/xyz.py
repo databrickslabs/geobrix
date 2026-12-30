@@ -584,6 +584,12 @@ class XyzSeriesWriter(DataSourceWriter):
                 time_format=time_format,
                 scheme=self.scheme,
             )
+        # internal: how many steps a tile-table export writes, for the status line of a long export
+        total = opts.get("steptotal")
+        if total and str(total).isdigit():
+            from databricks.labs.gbx import progress
+
+            progress.export_started(self.root, int(total), "folder")
 
     def write(self, iterator: Iterator) -> WriterCommitMessage:
         from databricks.labs.gbx.ds._series_rows import row_value
@@ -808,11 +814,13 @@ class XyzSeriesWriter(DataSourceWriter):
             self.abort(messages)
             raise
         if not merged:
+            self._end_progress()
             S.end_unfinished(self.root)
             return
         self.s.ext = self.s.ext or ext
-        touched = {}
-        for tok, rec in merged.items():
+
+        def complete(item):
+            tok, rec = item
             step_dir = os.path.join(self.root, tok)
             # re-read: a concurrent writer may have completed this step since a task looked
             if (
@@ -820,7 +828,7 @@ class XyzSeriesWriter(DataSourceWriter):
                 or not rec["paths"]
                 or S.folder_step(step_dir) is not None
             ):
-                continue
+                return None
             rows = [
                 {"z": z, "xmin": r[0], "xmax": r[1], "ymin": r[2], "ymax": r[3]}
                 for z, r in rec["rects"].items()
@@ -836,7 +844,11 @@ class XyzSeriesWriter(DataSourceWriter):
                 json.dump(_tilejson_doc(marker, self.metadata), fh)
             with open(os.path.join(step_dir, MARKER), "w") as fh:
                 json.dump(marker, fh)
-            touched[tok] = S.folder_step(step_dir)
+            return tok, S.folder_step(step_dir)
+
+        # each step is a few small files on a FUSE Volume: a pool, not a loop
+        touched = dict(r for r in S.pmap(complete, merged.items()) if r is not None)
+        self._end_progress()
         # always rebuilt: a rerun after a kill between the step markers and the root finds the root missing
         S.publish(
             self.root,
@@ -847,10 +859,17 @@ class XyzSeriesWriter(DataSourceWriter):
             catalog=self.catalog,
         )
 
+    def _end_progress(self) -> None:
+        from databricks.labs.gbx import progress
+
+        progress.export_finished(self.root)
+
     def abort(self, messages: List[Optional[WriterCommitMessage]]) -> None:
         """Remove this write's leftovers from steps that are not complete on the disk; a complete step (this job's own
         commit marked it, or an earlier write did) is kept whole."""
         from databricks.labs.gbx.tiles import _series as S
+
+        self._end_progress()
 
         for m in messages:
             if isinstance(m, XyzSeriesCommit):

@@ -37,6 +37,42 @@ _REPLACING = ".replacing"
 _OWN_FILES = set(ROOT.values()) | {MARKER, "collection.json", "items.json"}
 
 
+def step_workers(n_steps: int) -> int:
+    """Threads for the per-step work of a series commit: the steps are independent files, and each costs a few file
+    system round trips on a FUSE Volume, so a driver gains from many more threads than cores. ``GBX_SERIES_WORKERS``
+    sets it (1 runs the steps one at a time)."""
+    given = os.environ.get("GBX_SERIES_WORKERS")
+    n = (
+        int(given)
+        if given and given.isdigit()
+        else min(16, max(4, 2 * (os.cpu_count() or 2)))
+    )
+    return max(1, min(n, n_steps))
+
+
+def pmap(fn, items, workers: Optional[int] = None) -> list:
+    """``[fn(i) for i in items]`` on a thread pool, in order. A failure stops the steps not yet started, waits for the
+    ones running, and raises the first failure in item order."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    items = list(items)
+    n = (
+        step_workers(len(items))
+        if workers is None
+        else max(1, min(workers, len(items)))
+    )
+    if n <= 1:
+        return [fn(i) for i in items]
+    with ThreadPoolExecutor(n, thread_name_prefix="gbx-step") as pool:
+        futures = [pool.submit(fn, i) for i in items]
+        try:
+            return [f.result() for f in futures]
+        except BaseException:
+            for f in futures:
+                f.cancel()
+            raise
+
+
 # an example ISO 8601 period for each token unit, for the Fix text of a unit mismatch
 _UNIT_PERIOD = {
     "year": "P1Y",
@@ -379,6 +415,7 @@ def list_steps(
         )
     if check is not None:
         check = check | set(held)
+    todo = []  # (token, entry) of the steps that need a stat
     for e in entries:
         if e.name.startswith(".") or e.name in _OWN_FILES:
             continue
@@ -394,10 +431,21 @@ def list_steps(
         if cached is not None and check is not None and tok not in check:
             out[tok] = cached  # trusted by name: no stat
             continue
+        todo.append((tok, e))
+
+    def stat_of(item):
         try:
-            st = e.stat()
+            return item[1].stat()
         except OSError:  # removed between the listing and the stat
+            return None
+
+    # a stat is a file system round trip (about 15 ms on a FUSE Volume): many at once, so a write of thousands of steps
+    # does not wait on them one by one
+    stats = pmap(stat_of, todo) if len(todo) > 32 else [stat_of(i) for i in todo]
+    for (tok, e), st in zip(todo, stats):
+        if st is None:
             continue
+        cached = cache.get(tok)
         sig = [st.st_size, st.st_mtime_ns]
         if cached is not None and cached.get("sig") in (None, sig):
             out[tok] = {**cached, "sig": sig}

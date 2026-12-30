@@ -638,3 +638,52 @@ def test_a_replace_in_flight_adds_one_stat_for_its_step_only(tmp_path, monkeypat
     monkeypatch.setattr(S.os, "scandir", lambda p: [Entry(e) for e in real(p)])
     publish(tmp_path, s, new)
     assert sorted(stats) == ["20260601T05Z.pmtiles", "20260602T16Z.pmtiles"]
+
+
+def test_pmap_keeps_item_order_and_runs_steps_at_once():
+    import threading
+
+    from databricks.labs.gbx.tiles import _series as S
+
+    gate = threading.Barrier(4, timeout=5)  # four steps must be in flight together
+
+    def work(i):
+        gate.wait()
+        return i * 2
+
+    assert S.pmap(work, range(4), workers=4) == [0, 2, 4, 6]
+
+
+def test_pmap_one_worker_is_a_plain_loop_and_empty_is_empty():
+    from databricks.labs.gbx.tiles import _series as S
+
+    assert S.pmap(lambda i: i + 1, [1, 2], workers=1) == [2, 3]
+    assert S.pmap(lambda i: i, []) == []
+
+
+def test_pmap_failure_stops_unstarted_steps_and_raises_the_first_in_order():
+    from databricks.labs.gbx.tiles import _series as S
+
+    started = []
+
+    def work(i):
+        started.append(i)
+        if i == 2:
+            raise ValueError(f"step {i}")
+        return i
+
+    with pytest.raises(ValueError, match="step 2"):
+        S.pmap(work, range(100), workers=2)
+    assert len(started) < 100  # the steps behind the failure never started
+
+
+def test_step_workers_env_override(monkeypatch):
+    from databricks.labs.gbx.tiles import _series as S
+
+    monkeypatch.setenv("GBX_SERIES_WORKERS", "1")
+    assert S.step_workers(50) == 1
+    monkeypatch.setenv("GBX_SERIES_WORKERS", "7")
+    assert S.step_workers(50) == 7
+    assert S.step_workers(3) == 3  # never more threads than steps
+    monkeypatch.delenv("GBX_SERIES_WORKERS")
+    assert 1 <= S.step_workers(1000) <= 16

@@ -13,17 +13,40 @@ it may still take. Every line starts with ``...`` and goes to standard output.
 A daemon thread prints a ``still running`` line every ``beat`` seconds. The thread makes no Spark
 calls and only prints, so it works on Serverless and on Spark Connect. The helper never counts rows
 itself: pass in a number you already have.
+
+A heartbeat says more than the time. On a Spark Connect session (Serverless, and notebooks on
+DBR 17.3 and later) it also shows the live stage, tasks and bytes read, which the session reports to
+a callback the helper registers for the block. Pass ``status=`` a function that returns text and each
+beat appends it too; the function must not call Spark (listing a folder is fine). A beat also says
+when the step has run past the upper bound of ``expected``:
+
+>>> with step("Exporting the series", expected="1 to 15 min", status=series_status(root)):
+...     gbx_tiles_to_pmtiles(spark, table, root, time="all")
+... Exporting the series (expect 1 to 15 min)
+...     still running (Exporting the series): 6 min 0 s - Spark: stage 41, 212 of 864 tasks, 8 running, 3.2 GB read; 1,204 of 8,760 steps written, 3.1 GB, ~14 min left
+...     still running (Exporting the series): 16 min 0 s (past the expected 1 to 15 min) - 8,100 of 8,760 steps written, 9.6 GB, ~1 min left
 """
 
 from __future__ import annotations
 
+import json
+import os
+import re
 import sys
 import threading
 import time
 from contextlib import contextmanager
-from typing import Iterable, Iterator, Optional, Tuple
+from typing import Any, Callable, Iterable, Iterator, Optional, Tuple
 
-__all__ = ["step", "each", "format_elapsed"]
+__all__ = [
+    "step",
+    "each",
+    "format_elapsed",
+    "expected_upper",
+    "series_status",
+    "export_started",
+    "export_finished",
+]
 
 _clock = time.monotonic  # replaced in tests
 _print_lock = threading.Lock()
@@ -51,6 +74,182 @@ def _approx(seconds: float) -> str:
     return format_elapsed(total - total % 60)
 
 
+_UNIT_SECONDS = {
+    "s": 1,
+    "sec": 1,
+    "secs": 1,
+    "second": 1,
+    "seconds": 1,
+    "min": 60,
+    "mins": 60,
+    "minute": 60,
+    "minutes": 60,
+    "h": 3600,
+    "hr": 3600,
+    "hrs": 3600,
+    "hour": 3600,
+    "hours": 3600,
+}
+_EXPECTED = re.compile(
+    r"(\d+(?:\.\d+)?)(?:\s*(?:to|-|\u2013)\s*(\d+(?:\.\d+)?))?\s*([a-z]+)\b",
+    re.IGNORECASE,
+)
+
+
+def expected_upper(text: Optional[str]) -> Optional[float]:
+    """The upper bound, in seconds, that an ``expected`` text states: ``"1 to 15 min"`` is 900, ``"about 5 min"`` is
+    300, ``"25-85 s each"`` is 85. None when the text has no number and unit."""
+    if not text:
+        return None
+    for m in _EXPECTED.finditer(text):
+        unit = _UNIT_SECONDS.get(m.group(3).lower())
+        if unit is not None:
+            return float(m.group(2) or m.group(1)) * unit
+    return None
+
+
+def _size(n: float) -> str:
+    """Bytes as ``900 B``, ``20.0 KB``, ``34.6 MB`` or ``3.1 GB`` (powers of 1000)."""
+    n = max(0, n)
+    if n < 1000:
+        return f"{int(n)} B"
+    for unit in ("KB", "MB", "GB"):
+        n /= 1000.0
+        if n < 1000:
+            return f"{n:.1f} {unit}"
+    return f"{n / 1000.0:.1f} TB"
+
+
+def _beat_line(
+    short: str,
+    elapsed: float,
+    expected: Optional[Tuple[str, Optional[float]]],
+    status: str,
+) -> str:
+    """One heartbeat line: the time, a note once past the expected upper bound, then the step's own status text."""
+    line = f"...     still running ({short}): {format_elapsed(elapsed)}"
+    if expected is not None and expected[1] is not None and elapsed > expected[1]:
+        line += f" (past the expected {expected[0]})"
+    if status:
+        line += f" - {status}"
+    return line
+
+
+class _StatusCall:
+    """Runs a status function for a heartbeat: never raises, gives up after ``timeout`` seconds, and starts no second
+    call while an earlier one is still running (a status that lists a slow folder must not pile up threads).
+    """
+
+    def __init__(self, fn: Callable[[], str], timeout: float) -> None:
+        self._fn = fn
+        self._timeout = timeout
+        self._pending: Optional[threading.Thread] = None
+
+    def text(self) -> str:
+        if self._pending is not None and self._pending.is_alive():
+            return ""
+        out: list = []
+
+        def run() -> None:
+            try:
+                out.append(str(self._fn() or ""))
+            except (
+                Exception
+            ):  # noqa: BLE001 - a status must never stop the work it describes
+                pass
+
+        t = threading.Thread(target=run, name="gbx-progress-status", daemon=True)
+        t.start()
+        t.join(self._timeout)
+        if t.is_alive():
+            self._pending = t
+            return ""
+        self._pending = None
+        return out[0] if out else ""
+
+
+STALL_AFTER = 300.0  # seconds with no finished task before a beat says so
+
+
+class _SparkProgress:
+    """The live Spark progress of a block, from the callback a Spark Connect session offers.
+
+    ``spark.registerProgressHandler(handler)`` (pyspark 4.0, Spark Connect only) calls ``handler(stages, inflight_tasks,
+    operation_id, done)`` on the client as the server reports. The handler only stores the latest snapshot, so a beat
+    reads memory and makes no Spark call. A classic session has no such method: ``active`` is False and the Spark part
+    of a beat is left out.
+    """
+
+    def __init__(self, spark: Any, stall_after: float = STALL_AFTER) -> None:
+        self._spark = spark
+        self._stall = stall_after
+        self._lock = threading.Lock()
+        self._ops: dict = (
+            {}
+        )  # operation id -> (stages, inflight, done) of its latest report
+        self._finished = (
+            0  # tasks finished across the operations seen, at the last change
+        )
+        self._moved = _clock()  # when that count last rose
+        self.active = False
+        reg = getattr(spark, "registerProgressHandler", None)
+        if callable(reg):
+            try:
+                reg(self._handler)
+                self.active = True
+            except (
+                Exception
+            ):  # noqa: BLE001 - progress is a courtesy; never stop the work
+                self.active = False
+
+    def _handler(self, stages, inflight_tasks, operation_id, done) -> None:
+        try:
+            stages = list(stages)
+            with self._lock:
+                self._ops[operation_id] = (stages, inflight_tasks, bool(done))
+                finished = sum(s.num_completed_tasks for s in stages)
+                if finished != self._finished:
+                    self._finished = finished
+                    self._moved = _clock()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def close(self) -> None:
+        if self.active:
+            try:
+                self._spark.removeProgressHandler(self._handler)
+            except Exception:  # noqa: BLE001
+                pass
+            self.active = False
+
+    def text(self) -> str:
+        """``Spark: stage 41, 212 of 864 tasks, 8 running, 3.2 GB read`` for the latest running operation, or ''."""
+        with self._lock:
+            ops = [(s, i) for s, i, d in self._ops.values() if not d and s]
+            moved = self._moved
+        if not ops:
+            return ""
+        stages, inflight = ops[-1]
+        return _spark_text(stages, inflight, _clock() - moved, self._stall)
+
+
+def _spark_text(stages, inflight, quiet: float, stall_after: float) -> str:
+    """The Spark part of a beat from one report. ``quiet`` is the seconds since a task last finished."""
+    live = [s for s in stages if not s.done] or list(stages)
+    s = max(live, key=lambda x: x.stage_id)
+    text = (
+        f"Spark: stage {s.stage_id}, {s.num_completed_tasks:,} of {s.num_tasks:,} tasks"
+    )
+    if inflight:
+        text += f", {int(inflight):,} running"
+    read = sum(x.num_bytes_read for x in stages)
+    if read:
+        text += f", {_size(read)} read"
+    if inflight and quiet >= stall_after:
+        text += f", no task finished in the last {_approx(quiet)}"
+    return text
+
+
 def _say(text: str) -> None:
     with _print_lock:
         print(text, file=sys.stdout, flush=True)
@@ -62,6 +261,7 @@ class _Step:
     def __init__(self) -> None:
         self._rows: Optional[int] = None
         self._note: Optional[str] = None
+        self._text: str = ""
 
     def rows(self, n: int) -> None:
         """Show ``n`` rows on the end line. Pass a count you already computed."""
@@ -70,6 +270,12 @@ class _Step:
     def note(self, text: str) -> None:
         """Show ``text`` after the row count on the end line."""
         self._note = str(text)
+
+    def status(self, text: str) -> None:
+        """Set the text each heartbeat shows after the time, for a loop in the block that knows its own progress, for
+        example ``"file 4 of 10"``. A ``status=`` function passed to :func:`step` wins when it returns text.
+        """
+        self._text = str(text)
 
     def _tail(self, named: bool = False) -> str:
         parts = []
@@ -82,19 +288,41 @@ class _Step:
         return (", " if named else ": ") + ", ".join(parts)
 
 
+def _active_session() -> Any:
+    """The session the cell runs in, or None (no pyspark, or no active session). Spark Connect and classic alike."""
+    try:
+        from pyspark.sql import SparkSession
+
+        return SparkSession.getActiveSession()
+    except Exception:  # noqa: BLE001
+        return None
+
+
 @contextmanager
 def step(
     name: str,
     expected: Optional[str] = None,
     of: Optional[Tuple[int, int]] = None,
     beat: Optional[float] = 60,
+    status: Optional[Callable[[], str]] = None,
+    expected_s: Optional[float] = None,
+    status_timeout: float = 3.0,
+    spark: Any = None,
 ):
     """Print a start line, a heartbeat while the block runs and an end line.
 
     ``expected`` is free text shown as given, for example ``"about 5 min"``. ``of=(3, 9)`` adds
     ``[3/9]``. ``beat`` is the seconds between ``still running`` lines; ``None`` turns them off.
-    The block can call ``.rows(n)`` and ``.note(text)`` on the yielded object. When the block
-    raises, the end line says ``failed after ...`` and the error goes on up.
+    The block can call ``.rows(n)``, ``.note(text)`` and ``.status(text)`` on the yielded object.
+    When the block raises, the end line says ``failed after ...`` and the error goes on up.
+
+    Each beat shows the live Spark stage, tasks and bytes read when the session is Spark Connect
+    (the session in use, or ``spark``); a classic session shows nothing of Spark. ``status`` is a
+    function that returns text, appended after that; it runs on the heartbeat thread, so it must not
+    call Spark. An error in it is ignored, and one that takes longer than ``status_timeout`` seconds
+    is skipped for that beat. Once the block has run past the upper bound of ``expected`` (read from
+    the text, for example ``"1 to 15 min"``, or ``expected_s`` in seconds), each beat says
+    ``(past the expected ...)``.
     """
     tag = f"[{of[0]}/{of[1]}] " if of else ""
     ender = tag or f"{name}: "  # an end line names its step when no [k/n] does
@@ -107,12 +335,30 @@ def step(
     short = (
         name if len(name) <= 40 else name[:37] + "..."
     )  # names the step in a heartbeat
+    bound = (
+        (expected, expected_s if expected_s is not None else expected_upper(expected))
+        if expected
+        else None
+    )
+    call = _StatusCall(status, status_timeout) if status is not None else None
+    live: Optional[_SparkProgress] = None
     if beat:
+        sess = spark if spark is not None else _active_session()
+        if sess is not None:
+            live = _SparkProgress(sess)
+            if not live.active:
+                live = None
 
         def _beat() -> None:
             while not stop.wait(beat):
+                parts = [
+                    live.text() if live is not None else "",
+                    (call.text() if call is not None else "") or handle._text,
+                ]
                 _say(
-                    f"...     still running ({short}): {format_elapsed(_clock() - t0)}"
+                    _beat_line(
+                        short, _clock() - t0, bound, "; ".join(p for p in parts if p)
+                    )
                 )
 
         thread = threading.Thread(target=_beat, name="gbx-progress", daemon=True)
@@ -120,19 +366,25 @@ def step(
     try:
         yield handle
     except BaseException:
-        _finish(stop, thread)
+        _finish(stop, thread, live)
         _say(f"... {ender}failed after {format_elapsed(_clock() - t0)}")
         raise
-    _finish(stop, thread)
+    _finish(stop, thread, live)
     _say(
         f"... {ender}done in {format_elapsed(_clock() - t0)}{handle._tail(named=not tag)}"
     )
 
 
-def _finish(stop: threading.Event, thread: Optional[threading.Thread]) -> None:
+def _finish(
+    stop: threading.Event,
+    thread: Optional[threading.Thread],
+    live: Optional[_SparkProgress] = None,
+) -> None:
     stop.set()
     if thread is not None:
         thread.join()
+    if live is not None:
+        live.close()
 
 
 def each(items: Iterable, label: str, expected_each: Optional[str] = None) -> Iterator:
@@ -163,3 +415,85 @@ def each(items: Iterable, label: str, expected_each: Optional[str] = None) -> It
         done += 1
     plural = label if done == 1 else f"{label}s"
     _say(f"... {done} {plural} done in {format_elapsed(_clock() - t_start)}")
+
+
+# ---- the counts of a series export: the writer records how many steps it will write, a status reads the folder ----
+
+EXPORT_FILE = ".gbx-export-progress.json"  # a dot name: a series listing skips it
+_CLOCK_SLACK = 2.0  # seconds a file system's clock may differ from this one's
+
+
+def export_started(root: str, total: int, layout: str) -> None:
+    """Record, under the series ``root``, that an export of ``total`` steps (``layout`` ``"pmtiles"`` or ``"folder"``)
+    began now. The series exporters call this before the write and :func:`export_finished` after it.
+    """
+    os.makedirs(root, exist_ok=True)
+    doc = {"total": int(total), "layout": layout, "started": time.time()}
+    with open(os.path.join(root, EXPORT_FILE), "w") as fh:
+        json.dump(doc, fh)
+
+
+def export_finished(root: str) -> None:
+    """Remove the record :func:`export_started` wrote (no error when it is not there)."""
+    try:
+        os.remove(os.path.join(root, EXPORT_FILE))
+    except FileNotFoundError:
+        pass
+
+
+def read_export(root: str) -> Optional[dict]:
+    """The record of a running export under ``root``, or None."""
+    try:
+        with open(os.path.join(root, EXPORT_FILE)) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def series_status(root: str, now: Callable[[], float] = time.time) -> Callable[[], str]:
+    """A ``status=`` function for :func:`step` around a series export (``gbx_tiles_to_pmtiles`` or
+    ``gbx_tiles_to_folder``) into ``root``.
+
+    Each call reads the export's record and lists the folder, and returns for example
+    ``"1,204 of 8,760 steps written, 3.1 GB, ~14 min left"``. It counts the steps this export has created, so a step an
+    append replaces is not counted. The rate and the time left come from the steps done over the time since the first
+    one appeared (the time the tiles took to gather is not in them). No Spark call; each call stats only the names it
+    has not seen before.
+    """
+    seen: dict = {}  # name -> (size, mtime) of a step counted
+
+    def status() -> str:
+        rec = read_export(root)
+        if rec is None:
+            return ""
+        total, started = int(rec["total"]), float(rec["started"]) - _CLOCK_SLACK
+        pm = rec.get("layout") == "pmtiles"
+        try:
+            entries = list(os.scandir(root))
+        except OSError:
+            return ""
+        for e in entries:
+            if e.name.startswith(".") or e.name in seen:
+                continue
+            if pm and not e.name.endswith(".pmtiles"):
+                continue
+            if not pm and not e.is_dir():
+                continue
+            try:
+                st = e.stat()
+            except OSError:
+                continue
+            if st.st_mtime >= started:
+                seen[e.name] = (st.st_size, st.st_mtime)
+        done = len(seen)
+        if done == 0:
+            return f"0 of {total:,} steps written yet (gathering tiles)"
+        text = f"{done:,} of {total:,} steps written"
+        if pm:
+            text += f", {_size(sum(v[0] for v in seen.values()))}"
+        window = now() - min(v[1] for v in seen.values())
+        if done >= 5 and window > 0 and done < total:
+            text += f", ~{_approx((total - done) * window / done)} left"
+        return text
+
+    return status

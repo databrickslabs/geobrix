@@ -1,6 +1,6 @@
 # Helios — Distributed Tiling to PMTiles
 
-A five-notebook series that takes one San Francisco bounding box and turns it into self-contained [PMTiles](https://protomaps.com/docs/pmtiles) archives — one per data modality — then shards a layer into a multi-archive mosaic for web-scale delivery, using [GeoBrix](https://databrickslabs.github.io/geobrix/) on Databricks. A last notebook keeps aerial imagery in a tile table, from a park to nine counties.
+A five-notebook series that takes one San Francisco bounding box and turns it into self-contained [PMTiles](https://protomaps.com/docs/pmtiles) archives — one per data modality — then shards a layer into a multi-archive mosaic for web-scale delivery, using [GeoBrix](https://databrickslabs.github.io/geobrix/) on Databricks. A last notebook keeps aerial imagery in a tile table, from a park to a whole county.
 
 The notebooks follow a solar site-selection narrative: identify candidate rooftops (vector, NB01), overlay an aerial basemap for visual validation (raster, NB02), and layer terrain-derived slope, aspect, and hillshade to score each candidate by sun exposure (elevation, NB03). NB04 re-publishes the vector layer as a distributed, sharded PMTiles mosaic — many archives plus a catalog and manifest — for web-scale delivery. The single-archive outputs feed a single `plot_pmtiles` / `plot_cog` viewer at the end. NB05 steps up in scale. It keeps 0.6 m NAIP imagery in a Delta tile table and builds its overviews. It publishes the table as an XYZ folder and one PMTiles archive. It checks a parent tile on a SQL warehouse.
 
@@ -17,7 +17,7 @@ The notebooks follow a solar site-selection narrative: identify candidate roofto
 
 - [Vector tiles, PMTiles and tile tables](https://databrickslabs.github.io/geobrix/docs/api/pmtiles-functions): 2 functions, 1 format, 5 Python helpers.
 - [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](https://databrickslabs.github.io/geobrix/docs/api/vizx): 8 Python helpers.
-- [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](https://databrickslabs.github.io/geobrix/docs/api/stac): 4 Python helpers.
+- [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](https://databrickslabs.github.io/geobrix/docs/api/stac): 5 Python helpers.
 - [Raster tiles, large rasters, virtual tiles and raster I/O helpers](https://databrickslabs.github.io/geobrix/docs/api/tile-structure): 3 functions.
 - [Spectral indices and terrain analysis from rasters (NDVI, slope, hillshade, viewshed)](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 3 functions.
 - [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](https://databrickslabs.github.io/geobrix/docs/readers): 2 formats.
@@ -32,7 +32,7 @@ The notebooks follow a solar site-selection narrative: identify candidate roofto
 
 `gbx_pmtiles_agg`, `gbx_rst_aspect`, `gbx_rst_boundingbox`, `gbx_rst_cog_convert`, `gbx_rst_h3_rastertogridavg`, `gbx_rst_hillshade`, `gbx_rst_slope`, `gbx_rst_srid`, `gbx_rst_tileparent`, `gbx_rst_to_webmercator`, `gbx_rst_transform`, `gbx_rst_xyzpyramid`, `gbx_st_asmvt_pyramid`
 
-Python helpers: `pmtiles.pmtiles_info`, `sample.download_dem_aoi`, `sample.download_naip_aoi`, `sample.overture.OvertureClient`, `stac.StacClient`, `tiles.functions.gbx_tiles_build_overviews`, `tiles.functions.gbx_tiles_to_folder`, `tiles.functions.gbx_tiles_to_pmtiles`, `tiles.functions.gbx_tiles_write`, `uc.install`, `vizx.grid_layer`, `vizx.plot_cog`, `vizx.plot_file`, `vizx.plot_interactive`, `vizx.plot_pmtiles`, `vizx.plot_static`, `vizx.pmtiles_layer`, `vizx.simplify_tiles_from_source`.
+Python helpers: `pmtiles.pmtiles_info`, `sample.NaipDownloader`, `sample.download_dem_aoi`, `sample.download_naip_aoi`, `sample.overture.OvertureClient`, `stac.StacClient`, `tiles.functions.gbx_tiles_build_overviews`, `tiles.functions.gbx_tiles_to_folder`, `tiles.functions.gbx_tiles_to_pmtiles`, `tiles.functions.gbx_tiles_write`, `uc.install`, `vizx.grid_layer`, `vizx.plot_cog`, `vizx.plot_file`, `vizx.plot_interactive`, `vizx.plot_pmtiles`, `vizx.plot_static`, `vizx.pmtiles_layer`, `vizx.simplify_tiles_from_source`.
 
 ### Formats
 
@@ -90,7 +90,7 @@ Tested with GeoBrix 0.6.1.
 
 ![Notebook 05 — NAIP aerial → z18 tile table → overviews → XYZ folder and PMTiles → parent tile on a SQL warehouse](../../../resources/images/diagrams/helios/helios-05.png)
 
-- **A tile table of real imagery** — the `pmtiles_gbx` raster reader renders 0.6 m NAIP into WebP tiles at z18. That is the finest zoom the pixels support. `gbx_tiles_write` keeps them as rows of one Delta table. `SIZE` picks the area: a 3 km box, the north of San Francisco or nine Bay Area counties.
+- **A tile table of real imagery** — the `pmtiles_gbx` raster reader renders 0.6 m NAIP into WebP tiles at z18. That is the finest zoom the pixels support. `gbx_tiles_write` keeps them as rows of one Delta table. `SIZE` picks the area: a 3 km box, San Francisco County (about 13,000 z18 tiles) or a larger box of about 43,000 tiles around the Golden Gate.
 - **Overviews and a skip** — `gbx_tiles_build_overviews` builds z17 down to z10 from the z18 tiles, so the imagery is read once. A second call checks the z18 tiles and writes nothing.
 - **Two exports** — `gbx_tiles_to_folder` writes a `{z}/{x}/{y}.webp` folder for any static host. `gbx_tiles_to_pmtiles` writes one archive. Both read the same table.
 - **A parent tile on a SQL warehouse** — the Unity Catalog function `gbx_rst_tileparent` builds a z17 tile from its four z18 children on a warehouse. The notebook compares the result with the stored tile.
@@ -106,7 +106,7 @@ Tested with GeoBrix 0.6.1.
 | `02. Visual Basemap (XYZ).ipynb` | Downloads NAIP aerial imagery for the SF AOI via `NaipDownloader`, reprojects to Web Mercator with `gbx_rst_to_webmercator`, generates an XYZ tile pyramid with `gbx_rst_xyzpyramid`, and writes `sf_naip.pmtiles` with `gbx_pmtiles_agg`. |
 | `03. Analytical Core (COG + STAC).ipynb` | Downloads a 3DEP DEM via `DemDownloader`, converts it to a COG with `gbx_rst_cog_convert`, builds a STAC Delta catalog, derives slope/aspect/hillshade, packages `sf_hillshade.pmtiles`, and computes a per-H3-cell `solar_score` with `gbx_rst_h3_rastertogridavg` + native Databricks SQL. |
 | `04. Distributed Sharding & Mosaic.ipynb` | Re-publishes the SF buildings vector layer as a **multi-archive** PMTiles mosaic: assigns each pyramid tile to a coarse parent shard (z11), packs one `.pmtiles` per shard with `groupBy(shard).agg(gbx_pmtiles_agg)`, and writes a `sf_building_shards` Delta catalog + `mosaic.json` manifest (bounds via `pmtiles_info`) for client-side mosaic assembly. |
-| `05. Tile Tables at County Scale.ipynb` | Stages 0.6 m NAIP imagery for a box or for each county with `NaipDownloader`, renders the z18 tiles with the `pmtiles_gbx` raster reader into a tile table with `gbx_tiles_write`, builds z17 to z10 with `gbx_tiles_build_overviews`, exports an XYZ folder (`gbx_tiles_to_folder`) and a PMTiles archive (`gbx_tiles_to_pmtiles`), and checks a parent tile built by the Unity Catalog function `gbx_rst_tileparent` on a SQL warehouse. |
+| `05. Tile Tables at County Scale.ipynb` | Stages 0.6 m NAIP quads over a box with `NaipDownloader.download_whole`, renders the z18 tiles with the `pmtiles_gbx` raster reader into a tile table with `gbx_tiles_write`, builds z17 to z10 with `gbx_tiles_build_overviews`, exports an XYZ folder (`gbx_tiles_to_folder`) and a PMTiles archive (`gbx_tiles_to_pmtiles`), and checks a parent tile built by the Unity Catalog function `gbx_rst_tileparent` on a SQL warehouse. |
 
 ---
 

@@ -158,7 +158,7 @@ examples:
         one per data modality: building footprints, aerial imagery and terrain.
       - >-
         It scores candidate rooftops by sun exposure from slope, aspect and hillshade, then shards a layer into a
-        multi-archive mosaic for web-scale delivery. A last notebook keeps aerial imagery in a tile table, from a park to nine counties.
+        multi-archive mosaic for web-scale delivery. A last notebook keeps aerial imagery in a tile table, from a park to a whole county.
     reuse: needs adaptation
     reuse_note: Change the bounding box to build the same maps elsewhere.
     business_user: No. A data engineer runs the notebooks.
@@ -419,7 +419,7 @@ assets:
       takes one San Francisco bounding box and turns it into self-contained PMTiles archives, one per data modality:
       building footprints, aerial imagery and terrain. It scores candidate rooftops by sun exposure from slope, aspect
       and hillshade, then shards a layer into a multi-archive mosaic for web-scale delivery. A last notebook keeps
-      aerial imagery in a tile table, from a park to nine counties.
+      aerial imagery in a tile table, from a park to a whole county.
     is_customer_facing: true
     tags: [pmtiles, solar, terrain, hillshade, overture, naip, geobrix]
   - external_ref: geobrix-example-orthomosaic

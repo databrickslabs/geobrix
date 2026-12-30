@@ -36,7 +36,7 @@ assets:
     name: "Helios: distributed tiling to PMTiles"
     asset_type: demo
     resource_url: https://databrickslabs.github.io/geobrix/docs/notebooks/helios
-    description: "Turn rooftop, imagery and terrain data into PMTiles maps for solar site selection. A five-notebook series that takes one San Francisco bounding box and turns it into self-contained PMTiles archives, one per data modality: building footprints, aerial imagery and terrain. It scores candidate rooftops by sun exposure from slope, aspect and hillshade, then shards a layer into a multi-archive mosaic for web-scale delivery. A last notebook keeps aerial imagery in a tile table, from a park to nine counties."
+    description: "Turn rooftop, imagery and terrain data into PMTiles maps for solar site selection. A five-notebook series that takes one San Francisco bounding box and turns it into self-contained PMTiles archives, one per data modality: building footprints, aerial imagery and terrain. It scores candidate rooftops by sun exposure from slope, aspect and hillshade, then shards a layer into a multi-archive mosaic for web-scale delivery. A last notebook keeps aerial imagery in a tile table, from a park to a whole county."
     is_customer_facing: true
     tags: [pmtiles, solar, terrain, hillshade, overture, naip, geobrix]
   - external_ref: geobrix-example-orthomosaic

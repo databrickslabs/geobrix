@@ -466,6 +466,15 @@ class _Source:
         return FuseRangeReader(self.root, base_root=self.base_root)
 
 
+def store_version(src: "_Source") -> int | None:
+    """The snapshot version of a table source (the Delta version of its manifest that ``src`` reads: the latest, or the
+    one ``version_as_of`` / ``timestamp_as_of`` pinned), or ``None`` for a plain path, which has no versions.
+    """
+    if src.kind != "table" or src.snap is None:
+        return None
+    return int(src.snap.version)
+
+
 def _open_source(
     spark, source, kind, version_as_of, timestamp_as_of, record=None
 ) -> _Source:

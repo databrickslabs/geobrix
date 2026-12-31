@@ -1,0 +1,668 @@
+"""Each row read at its own label: nearest, previous, linear, exact, tolerance; against a per-row loop.
+
+The first half is Spark-free: ``_at.positions`` against hand-computed cases for every method, and ``_at.check_at``'s
+refusals. The second half runs ``gbx_zarr_sample(at_cols=...)`` end to end, against numpy.
+"""
+
+import datetime as dt
+
+import numpy as np
+import pytest
+
+pytest.importorskip("zarr")
+
+from test.zarr import _helpers as H  # noqa: E402
+
+from databricks.labs.gbx.zarr import _at, _sample, gbx_zarr_sample  # noqa: E402
+from databricks.labs.gbx.zarr.errors import ZarrError  # noqa: E402
+
+T0 = dt.datetime(2021, 8, 26, 0, 0)
+
+# --- _at.positions, by hand -------------------------------------------------------------------------------------------
+
+LABELS = np.array([0, 10, 20, 30], dtype=np.int64)
+
+
+def _pos(method, wanted, tolerance=None, labels=LABELS):
+    i0, i1, w1, ok = _at.positions(
+        labels, np.asarray(wanted, dtype=labels.dtype), method, tolerance
+    )
+    return i0.tolist(), i1.tolist(), np.round(w1, 12).tolist(), ok.tolist()
+
+
+def test_the_methods_are_the_four_the_spec_names():
+    assert _at.AT_METHODS == ("nearest", "previous", "linear", "exact")
+
+
+def test_nearest_on_a_label_between_labels_and_beyond_both_ends():
+    # 10 is a label; 14 and 16 fall either side of the middle of 10..20; 15 is the middle; -5 and 99 lie outside
+    i0, i1, w1, ok = _pos("nearest", [10, 14, 16, 15, -5, 99])
+    assert i0 == [
+        1,
+        1,
+        2,
+        1,
+        0,
+        3,
+    ]  # the tie at 15 goes to the earlier label (10, position 1)
+    assert (
+        i1 == i0 and w1 == [0.0] * 6 and ok == [True] * 6
+    )  # beyond the ends: the end label, no tolerance
+
+
+def test_nearest_beyond_the_tolerance_is_not_ok_and_not_an_error():
+    ok = _pos("nearest", [12, 14, -5, 33, 30], tolerance=3)[3]
+    assert ok == [
+        True,
+        False,
+        False,
+        True,
+        True,
+    ]  # gaps 2, 4, 5, 3 (a gap equal to the tolerance is inside), 0
+
+
+def test_previous_is_the_last_label_at_or_before_and_an_exact_label_wins():
+    i0, _, _, ok = _pos("previous", [10, 19, 20, 29, -1, 99])
+    assert i0[:4] == [1, 1, 2, 2] and ok == [True, True, True, True, False, True]
+    assert i0[5] == 3  # after the last label: the last one
+    # the label at 20 wins for a time of exactly 20, not the one before it: "at or before"
+    assert _pos("previous", [20])[0] == [2]
+
+
+def test_previous_tolerance_measures_the_gap_back_to_that_label():
+    ok = _pos("previous", [19, 99, 10], tolerance=5)[3]
+    assert ok == [False, False, True]  # 9 back from 19, 69 from 99, 0 at 10
+
+
+def test_exact_needs_an_equal_label():
+    i0, _, w1, ok = _pos("exact", [10, 11, -1, 99, 30])
+    assert (
+        ok == [True, False, False, False, True]
+        and i0[0] == 1
+        and i0[4] == 3
+        and w1 == [0.0] * 5
+    )
+
+
+def test_linear_on_a_label_between_labels_and_at_the_ends():
+    i0, i1, w1, ok = _pos("linear", [10, 12, 0, 30, 25])
+    assert ok == [True] * 5
+    assert i0 == [1, 1, 0, 3, 2] and i1 == [1, 2, 0, 3, 3]
+    assert w1 == [
+        0.0,
+        0.2,
+        0.0,
+        0.0,
+        0.5,
+    ]  # 12 is 2/10 of the way from 10 to 20; 25 is halfway from 20 to 30
+
+
+def test_linear_outside_the_labels_is_not_ok():
+    assert _pos("linear", [-1, 31])[3] == [False, False]
+
+
+def test_linear_tolerance_is_the_gap_to_the_nearer_bracketing_label():
+    # 12 is 2 from 10 and 8 from 20: a tolerance of 1 refuses it, 2 allows it
+    assert _pos("linear", [12], tolerance=1)[3] == [False]
+    assert _pos("linear", [12], tolerance=2)[3] == [True]
+
+
+def test_a_missing_wanted_label_is_not_ok_for_every_method():
+    wanted = np.array([10.0, np.nan])
+    for method in _at.AT_METHODS:
+        ok = _at.positions(np.array([0.0, 10.0, 20.0]), wanted, method, None)[3]
+        assert ok.tolist() == [True, False], method
+    valid = np.array([True, False])
+    ok = _at.positions(LABELS, np.array([10, 10]), "nearest", None, valid=valid)[3]
+    assert ok.tolist() == [True, False]
+
+
+@pytest.mark.parametrize("method", ["nearest", "previous", "linear", "exact"])
+def test_a_descending_axis_gives_the_stored_positions(method):
+    labels = np.array(
+        [30, 20, 10, 0], dtype=np.int64
+    )  # stored high to low: position 0 holds 30
+    i0, i1, w1, ok = _pos(method, [12, 20, 25], labels=labels)
+    if method == "nearest":
+        assert (
+            i0 == [2, 1, 1] and ok == [True] * 3
+        )  # 10 is position 2; 20 position 1; 25 is the tie: the earlier label, 20
+    elif method == "previous":
+        assert (
+            i0 == [2, 1, 1] and ok == [True] * 3
+        )  # last label at or before: 10, 20, 20
+    elif method == "exact":
+        assert ok == [False, True, False] and i0[1] == 1
+    else:
+        assert i0 == [2, 1, 1] and i1 == [1, 1, 0] and ok == [True] * 3
+        assert w1 == [0.2, 0.0, 0.5]
+
+
+def test_an_unsorted_axis_maps_back_to_its_own_positions():
+    labels = np.array([20, 0, 30, 10], dtype=np.int64)
+    i0, i1, w1, ok = _pos("linear", [12], labels=labels)
+    assert (i0, i1, w1, ok) == (
+        [3],
+        [0],
+        [0.2],
+        [True],
+    )  # 10 is stored at 3 and 20 at 0
+
+
+def test_float_labels_and_a_float_tolerance_for_a_numeric_dimension():
+    levels = np.array(
+        [1000.0, 850.0, 700.0, 500.0]
+    )  # pressure levels, hPa, stored high to low
+    i0, i1, w1, ok = _at.positions(
+        levels, np.array([925.0, 500.0, 1013.0, 400.0]), "linear", None
+    )
+    assert ok.tolist() == [True, True, False, False]
+    assert (i0[0], i1[0]) == (1, 0) and w1[0] == pytest.approx(
+        75.0 / 150.0
+    )  # 925 is halfway from 850 to 1000
+    assert (i0[1], i1[1], w1[1]) == (3, 3, 0.0)
+    near = _at.positions(levels, np.array([860.0, 900.0]), "nearest", 20.0)
+    assert near[0].tolist() == [1, 1] and near[3].tolist() == [True, False]
+
+
+def test_repeated_labels_are_refused_with_a_fix():
+    with pytest.raises(ZarrError, match="repeated labels.*Fix:"):
+        _at.positions(np.array([0, 10, 10, 20]), np.array([5]), "nearest", None)
+    with pytest.raises(ZarrError, match="missing labels.*Fix:"):
+        _at.positions(np.array([0.0, np.nan, 20.0]), np.array([5.0]), "nearest", None)
+
+
+def test_no_labels_means_nothing_is_ok():
+    assert _at.positions(np.array([], dtype=np.int64), np.array([1]), "nearest", None)[
+        3
+    ].tolist() == [False]
+
+
+def test_a_unit_step_agrees_with_numpy_interp_for_random_labels():
+    rng = np.random.default_rng(3)
+    labels = np.sort(rng.choice(1000, 40, replace=False)).astype(np.float64)
+    values = rng.normal(size=40)
+    want = rng.uniform(labels[0], labels[-1], 500)
+    i0, i1, w1, ok = _at.positions(labels, want, "linear", None)
+    assert ok.all()
+    blended = (1 - w1) * values[i0] + w1 * values[i1]
+    np.testing.assert_allclose(
+        blended, np.interp(want, labels, values), rtol=1e-12, atol=1e-12
+    )
+
+
+# --- gbx_zarr_sample(at_cols=...), end to end --------------------------------------------------------------------------
+
+VAR = "mean_sea_level_pressure"
+
+
+def _track(spark, rows):
+    return spark.createDataFrame(rows, "id INT, geom STRING, obs_time TIMESTAMP_NTZ")
+
+
+def _wkt(i, j):
+    """The centre of cell (row i, column j) of ``era5_box_store``."""
+    return f"POINT ({-100.0 + 0.125 + 0.25 * j} {34.875 - 0.25 * i})"
+
+
+def _cell(src, hour, i, j):
+    import zarr
+
+    return float(zarr.open_array(f"{src}/{VAR}", mode="r")[hour, i, j])
+
+
+def _sample_at(spark, src, rows, **kw):
+    kw.setdefault("at_cols", {"time": "obs_time"})
+    return gbx_zarr_sample(spark, _track(spark, rows), str(src), **kw)
+
+
+def _by_id(df):
+    return {r["id"]: r for r in df.collect()}
+
+
+@pytest.fixture
+def box(tmp_path):
+    return H.era5_box_store(tmp_path / "s.zarr", hours=6, nan_box=False)
+
+
+def _h(hours, minutes=0):
+    return T0 + dt.timedelta(hours=hours, minutes=minutes)
+
+
+def test_nearest_reads_each_row_at_its_own_time_and_does_not_repeat_it(
+    spark_delta, box
+):
+    rows = [(0, _wkt(20, 39), _h(2, 10)), (1, _wkt(21, 40), _h(2, 40))]
+    df = _sample_at(spark_delta, box, rows)
+    assert df.columns == ["id", "geom", "obs_time", "time", VAR]
+    out = _by_id(df)
+    assert df.count() == 2  # a row is not expanded along the time dimension
+    assert out[0]["time"] == _h(2) and out[1]["time"] == _h(3)
+    # the loop: each row on its own
+    assert out[0][VAR] == _cell(box, 2, 20, 39)
+    assert out[1][VAR] == _cell(box, 3, 21, 40)
+    assert out[0]["obs_time"] == _h(2, 10)  # the row keeps its own column
+
+
+def test_previous_reads_the_label_at_or_before(spark_delta, box):
+    rows = [(0, _wkt(20, 39), _h(2, 40)), (1, _wkt(20, 39), _h(3))]
+    out = _by_id(_sample_at(spark_delta, box, rows, at_method="previous"))
+    assert out[0]["time"] == _h(2) and out[0][VAR] == _cell(box, 2, 20, 39)
+    assert out[1]["time"] == _h(3) and out[1][VAR] == _cell(
+        box, 3, 20, 39
+    )  # an exact label wins
+
+
+def test_linear_blends_the_two_hours_and_labels_the_row_with_its_own_time(
+    spark_delta, box
+):
+    rows = [(0, _wkt(20, 39), _h(2, 37)), (1, _wkt(20, 39), _h(4))]
+    out = _by_id(_sample_at(spark_delta, box, rows, at_method="linear"))
+    w = 37 / 60
+    want = (1 - w) * _cell(box, 2, 20, 39) + w * _cell(box, 3, 20, 39)
+    assert out[0][VAR] == pytest.approx(want, rel=1e-9)
+    assert out[0]["time"] == _h(2, 37)  # linear: the row's own label
+    assert out[1][VAR] == pytest.approx(
+        _cell(box, 4, 20, 39), rel=1e-12
+    )  # on a step: that step
+
+
+def test_a_tolerance_gives_null_values_and_a_null_label(spark_delta, box):
+    rows = [
+        (0, _wkt(20, 39), _h(5, 50)),
+        (1, _wkt(20, 39), _h(0) + dt.timedelta(days=1)),
+        (2, _wkt(20, 39), None),
+    ]
+    out = _by_id(_sample_at(spark_delta, box, rows, at_tolerance={"time": "PT1H"}))
+    assert out[0]["time"] == _h(5) and out[0][VAR] == _cell(box, 5, 20, 39)
+    assert out[1]["time"] is None and out[1][VAR] is None
+    assert out[2]["time"] is None and out[2][VAR] is None
+    # without a tolerance the nearest label is the end label
+    far = _by_id(_sample_at(spark_delta, box, rows[1:2]))
+    assert far[1]["time"] == _h(5)
+
+
+def test_exact_reads_a_label_and_nothing_between(spark_delta, box):
+    rows = [(0, _wkt(20, 39), _h(3)), (1, _wkt(20, 39), _h(3, 30))]
+    out = _by_id(_sample_at(spark_delta, box, rows, at_method="exact"))
+    assert out[0]["time"] == _h(3) and out[0][VAR] == _cell(box, 3, 20, 39)
+    assert out[1]["time"] is None and out[1][VAR] is None
+
+
+def test_each_hourly_chunk_is_read_once_for_all_its_rows(spark_delta, box, monkeypatch):
+    from databricks.labs.gbx.zarr import _read
+
+    readers, real = set(), _read._UnitReader.array
+
+    def spy(self, name):
+        readers.add(id(self))
+        return real(self, name)
+
+    monkeypatch.setattr(_read._UnitReader, "array", spy)
+    rows = [
+        (i, _wkt(20 + i % 5, 39 + i % 7), _h(i % 6, (7 * i) % 60)) for i in range(50)
+    ]
+    out = _sample_at(spark_delta, box, rows)
+    assert out.count() == 50
+    assert (
+        1 <= len(readers) <= 6
+    )  # one reader per (spatial chunk, hour), not one per row
+
+
+def test_bilinear_in_space_and_linear_in_time_is_the_weighted_average_of_two_hours(
+    spark_delta, box
+):
+    import scipy.interpolate as si
+    import zarr
+
+    lat = zarr.open_array(f"{box}/latitude", mode="r")[:]
+    lon = zarr.open_array(f"{box}/longitude", mode="r")[:]
+
+    def field(h):
+        a = zarr.open_array(f"{box}/{VAR}", mode="r")[h].astype("f8")
+        return si.RegularGridInterpolator((lat[::-1], lon), a[::-1], method="linear")
+
+    x, y, minutes = -90.07, 29.93, 25
+    rows = [(0, f"POINT ({x} {y})", _h(2, minutes))]
+    out = _by_id(
+        _sample_at(spark_delta, box, rows, method="bilinear", at_method="linear")
+    )
+    w = minutes / 60
+    want = (1 - w) * float(field(2)([y, x])[0]) + w * float(field(3)([y, x])[0])
+    assert out[0][VAR] == pytest.approx(want, rel=1e-10)
+    # the plain average of the two hours, at the half hour
+    half = _by_id(_sample_at(spark_delta, box, [(0, f"POINT ({x} {y})", _h(2, 30))], method="bilinear", at_method="linear"))  # fmt: skip
+    avg = 0.5 * (float(field(2)([y, x])[0]) + float(field(3)([y, x])[0]))
+    assert half[0][VAR] == pytest.approx(avg, rel=1e-10)
+
+
+def test_nearest_and_exact_agree_with_a_plain_sel_read(spark_delta, box):
+    t = _h(4)
+    got = _sample_at(
+        spark_delta, box, [(0, _wkt(22, 41), t)], at_method="exact"
+    ).collect()[0]
+    plain = gbx_zarr_sample(
+        spark_delta,
+        spark_delta.createDataFrame([(0, _wkt(22, 41))], "id INT, geom STRING"),
+        str(box),
+        sel={"time": "2021-08-26T04:00:00"},
+    ).collect()[0]
+    assert (got["time"], got[VAR]) == (plain["time"], plain[VAR])
+    near = _sample_at(spark_delta, box, [(0, _wkt(22, 41), _h(3, 50))]).collect()[0]
+    assert (near["time"], near[VAR]) == (plain["time"], plain[VAR])
+
+
+def test_an_at_column_that_is_not_a_time_is_refused(spark_delta, box):
+    df = spark_delta.createDataFrame(
+        [(0, _wkt(1, 1), 7)], "id INT, geom STRING, obs_time INT"
+    )
+    with pytest.raises(ValueError, match=r"to_timestamp.*Fix:|Fix:.*to_timestamp"):
+        gbx_zarr_sample(spark_delta, df, str(box), at_cols={"time": "obs_time"})
+
+
+def test_the_refusals_end_with_a_fix(spark_delta, box):
+    rows = [(0, _wkt(1, 1), _h(1))]
+    with pytest.raises(ValueError, match=r"at_cols and sel both.*Fix:"):
+        _sample_at(spark_delta, box, rows, sel={"time": "2021-08-26T01:00:00"})
+    with pytest.raises(ValueError, match=r"'nope'.*Fix:"):
+        _sample_at(spark_delta, box, rows, at_cols={"nope": "obs_time"})
+    with pytest.raises(ValueError, match=r"'spline'.*Fix:"):
+        _sample_at(spark_delta, box, rows, at_method="spline")
+    with pytest.raises(ValueError, match=r"ISO 8601.*Fix:"):
+        _sample_at(spark_delta, box, rows, at_tolerance={"time": "1 hour"})
+    with pytest.raises(ValueError, match=r"at_cols.*Fix:"):
+        gbx_zarr_sample(
+            spark_delta,
+            spark_delta.createDataFrame([(0, _wkt(1, 1))], "id INT, geom STRING"),
+            str(box),
+            at_method="linear",
+        )
+    with pytest.raises(ValueError, match=r"key_col.*Fix:"):
+        _sample_at(
+            spark_delta, box, rows, key_col="id"
+        )  # nearest and not linear: nothing is keyed
+
+
+def _scenarios(spark, tmp_path, rows):
+    src = H.labelled_store(tmp_path / "l.zarr")
+    df = spark.createDataFrame(rows, "id INT, geom STRING, scn STRING")
+    return src, df
+
+
+def test_linear_on_text_labels_is_refused_and_exact_reads_a_label(
+    spark_delta, tmp_path
+):
+    src, df = _scenarios(
+        spark_delta,
+        tmp_path,
+        [(0, "POINT (0.0 1.0)", "ssp245"), (1, "POINT (0.0 1.0)", "nope")],
+    )
+    with pytest.raises(ValueError, match=r"linear.*text labels"):
+        gbx_zarr_sample(
+            spark_delta, df, str(src), at_cols={"scenario": "scn"}, at_method="linear"
+        )
+    out = _by_id(
+        gbx_zarr_sample(
+            spark_delta, df, str(src), at_cols={"scenario": "scn"}, at_method="exact"
+        )
+    )
+    assert out[0]["scenario"] == "ssp245"
+    assert out[1]["scenario"] is None and out[1]["v"] is None  # no such label
+
+
+@pytest.fixture
+def drop(spark_delta):
+    made = []
+    yield made.append
+    for t in made:
+        spark_delta.sql(f"DROP TABLE IF EXISTS {t}")
+
+
+def test_version_col_names_the_version_the_sample_read(spark_delta, drop, tmp_path):
+    table, _, v1 = H.managed_cube(spark_delta, drop, tmp_path, hours=2)
+    v2 = H.update_hour(spark_delta, table, 1)
+    assert v2 != v1
+    rows = [(0, _wkt(20, 39), _h(1))]
+
+    def read(**kw):
+        return _sample_at(spark_delta, table, rows, version_col="zv", **kw).collect()[0]
+
+    first, second = read(version_as_of=v1), read(version_as_of=v2)
+    assert (first["zv"], second["zv"]) == (v1, v2)
+    assert second[VAR] == pytest.approx(
+        first[VAR] + 1.0
+    )  # the update added 1 to the hour
+    assert "zv" not in _sample_at(spark_delta, table, rows).columns  # only when asked
+    plain = H.era5_box_store(tmp_path / "p.zarr", hours=2, nan_box=False)
+    assert (
+        _sample_at(spark_delta, plain, rows, version_col="zv").collect()[0]["zv"]
+        is None
+    )
+    with pytest.raises(ValueError, match=r"zv.*Fix:"):
+        gbx_zarr_sample(
+            spark_delta,
+            spark_delta.createDataFrame(
+                [(0, _wkt(1, 1), 1)], "id INT, geom STRING, zv INT"
+            ),
+            str(plain),
+            version_col="zv",
+        )
+
+
+# --- routes, chunk seams, and a second at dimension -----------------------------------------------------------------
+
+ROUTES = {
+    "driver": {},
+    "tasks": {"_DRIVER_BYTES": -1},
+    "large": {"_DRIVER_BYTES": -1, "_POINT_LIMIT": 10},
+}
+
+
+@pytest.fixture(params=list(ROUTES), ids=list(ROUTES))
+def route(request, monkeypatch):
+    for name, value in ROUTES[request.param].items():
+        monkeypatch.setattr(_sample, name, value)
+    return request.param
+
+
+def _reference(box, hours, cells):
+    """The numpy value of linear in time over nearest cells: ``cells`` is ``[(i, j)]``, ``hours`` the fractional hours."""
+    import zarr
+
+    a = zarr.open_array(f"{box}/{VAR}", mode="r")[:].astype("f8")
+    out = []
+    for (i, j), h in zip(cells, hours):
+        lo = min(int(np.floor(h)), a.shape[0] - 1)
+        hi = min(lo + 1, a.shape[0] - 1)
+        w = h - lo
+        out.append((1 - w) * a[lo, i, j] + w * a[hi, i, j])
+    return np.array(out)
+
+
+def test_every_route_agrees_for_nearest_and_linear_over_chunk_seams(
+    spark_delta, box, route
+):
+    # cells either side of the column chunk seam (49|50), the row seam (39|40) and every hour (one chunk each)
+    cells = [(i, j) for i in (38, 39, 40, 41) for j in (48, 49, 50, 51)] * 2
+    hours = [(0.37 * k) % 5.0 for k in range(len(cells))]
+    rows = [(k, _wkt(i, j), _h(int(h), int(round((h % 1) * 60)))) for k, ((i, j), h) in enumerate(zip(cells, hours))]  # fmt: skip
+    # whole minutes, so the reference uses the label the row carries
+    hours = [int(h) + int(round((h % 1) * 60)) / 60 for h in hours]
+    linear = _by_id(_sample_at(spark_delta, box, rows, at_method="linear"))
+    got = np.array([linear[k][VAR] for k in range(len(rows))])
+    np.testing.assert_allclose(got, _reference(box, hours, cells), rtol=1e-10)
+    near = _by_id(_sample_at(spark_delta, box, rows))
+    for k, ((i, j), h) in enumerate(zip(cells, hours)):
+        step = (
+            min(5, int(np.floor(h + 0.5 - 1e-12))) if h % 1 != 0.5 else int(np.floor(h))
+        )
+        assert near[k][VAR] == _cell(box, step, i, j), (route, k)
+        assert near[k]["time"] == _h(step)
+
+
+def test_every_route_agrees_for_bilinear_with_linear_over_the_seams(
+    spark_delta, box, route
+):
+    import scipy.interpolate as si
+    import zarr
+
+    lat = zarr.open_array(f"{box}/latitude", mode="r")[:]
+    lon = zarr.open_array(f"{box}/longitude", mode="r")[:]
+    data = zarr.open_array(f"{box}/{VAR}", mode="r")[:].astype("f8")
+    fields = [
+        si.RegularGridInterpolator((lat[::-1], lon), data[h][::-1], method="linear")
+        for h in range(6)
+    ]
+    pts = [
+        (-87.5 + 0.11 * (k % 5) - 0.2, 24.9 + 0.13 * (k % 7)) for k in range(30)
+    ]  # x, y: near the column seam
+    mins = [(11 * k) % 300 for k in range(30)]
+    rows = [
+        (k, f"POINT ({x} {y})", _h(m // 60, m % 60))
+        for k, ((x, y), m) in enumerate(zip(pts, mins))
+    ]
+    out = _by_id(
+        _sample_at(spark_delta, box, rows, method="bilinear", at_method="linear")
+    )
+    for k, ((x, y), m) in enumerate(zip(pts, mins)):
+        lo, w = m // 60, (m % 60) / 60
+        hi = min(lo + 1, 5)
+        want = (1 - w) * float(fields[lo]([y, x])[0]) + w * float(fields[hi]([y, x])[0])
+        assert out[k][VAR] == pytest.approx(want, rel=1e-10), (route, k)
+        assert out[k]["time"] == _h(m // 60, m % 60)
+
+
+def _levels_store(path):
+    """``v = 1000 t + level + 0.1 y + 0.01 x`` over (time 3, level [1000, 850, 500, 200] descending, y 2, x 2),
+    chunked one hour and two levels a chunk: a linear blend along time and level is exact.
+    """
+    import zarr
+
+    g = zarr.open_group(str(path), mode="w", zarr_format=3)
+    t = g.create_array("time", shape=(3,), chunks=(3,), dtype="i8", dimension_names=("time",),
+                       attributes={"units": "hours since 2021-08-26T00:00:00", "calendar": "standard"})  # fmt: skip
+    t[:] = [0, 1, 2]
+    levels = np.array([1000.0, 850.0, 500.0, 200.0])
+    lv = g.create_array("level", shape=(4,), chunks=(4,), dtype="f8", dimension_names=("level",),
+                        attributes={"units": "hPa"})  # fmt: skip
+    lv[:] = levels
+    for name, vals, units in (
+        ("latitude", [1.0, 0.0], "degrees_north"),
+        ("longitude", [0.0, 1.0], "degrees_east"),
+    ):
+        a = g.create_array(name, shape=(2,), chunks=(2,), dtype="f8", dimension_names=(name,), attributes={"units": units})  # fmt: skip
+        a[:] = vals
+    y, x = np.meshgrid([0.1, 0.0], [0.0, 0.01], indexing="ij")
+    data = (
+        1000.0 * np.arange(3)[:, None, None, None]
+        + levels[None, :, None, None]
+        + (y + x)[None, None]
+    )
+    v = g.create_array("v", shape=data.shape, chunks=(1, 2, 2, 2), dtype="f8", fill_value=float("nan"),
+                       dimension_names=("time", "level", "latitude", "longitude"))  # fmt: skip
+    v[:] = data
+    return path
+
+
+def test_linear_on_pressure_levels_and_time_together_is_exact(
+    spark_delta, tmp_path, route
+):
+    src = _levels_store(tmp_path / "lv.zarr")
+    spec = [(0, _h(0, 30), 925.0), (1, _h(1, 45), 850.0), (2, _h(0), 1000.0), (3, _h(1), 300.0), (4, _h(2), 500.0), (5, _h(0), 1100.0)]  # fmt: skip
+    df = spark_delta.createDataFrame([(i, "POINT (1.0 1.0)", t, float(p)) for i, t, p in spec],
+                                     "id INT, geom STRING, t TIMESTAMP_NTZ, p DOUBLE")  # fmt: skip
+    out = _by_id(gbx_zarr_sample(spark_delta, df, str(src), at_cols={"time": "t", "level": "p"}, at_method="linear",
+                                 at_tolerance={"level": 100.0}))  # fmt: skip
+    assert df.columns + ["time", "level", "v"] == list(gbx_zarr_sample(spark_delta, df, str(src), at_cols={"time": "t", "level": "p"}).columns)  # fmt: skip
+    for i, t, p in spec[:5]:
+        hours = (t - T0).total_seconds() / 3600
+        assert out[i]["time"] == t and out[i]["level"] == pytest.approx(
+            p
+        )  # the row's own labels
+        assert out[i]["v"] == pytest.approx(1000.0 * hours + p + 0.11, rel=1e-12), (
+            route,
+            i,
+        )
+    # 1100 is 100 hPa beyond the 1000 end; linear needs the label inside the store's range
+    assert out[5]["v"] is None and out[5]["level"] is None
+
+
+@pytest.mark.parametrize("method", ["nearest", "linear"])
+def test_time_slabs_with_a_level_read_at_the_rows_own_labels_agree_with_the_driver(spark_delta, tmp_path, monkeypatch, method):  # fmt: skip
+    src = _levels_store(tmp_path / "lv.zarr")
+    ps = [1000.0, 925.0, 850.0, 700.0, 500.0, 320.0, 200.0, 180.0]
+    df = spark_delta.createDataFrame([(i, "POINT (1.0 1.0)", p) for i, p in enumerate(ps)], "id INT, geom STRING, p DOUBLE")  # fmt: skip
+
+    def run():
+        out = gbx_zarr_sample(
+            spark_delta, df, str(src), at_cols={"level": "p"}, at_method=method
+        )
+        assert out.columns == [
+            "id",
+            "geom",
+            "p",
+            "time",
+            "level",
+            "v",
+        ]  # time is still a step dimension
+        return sorted((r["id"], r["time"], r["level"], r["v"]) for r in out.collect())
+
+    want = run()
+    assert len(want) == 3 * len(ps)  # the rows repeat along time, not along level
+    monkeypatch.setattr(_sample, "_DRIVER_BYTES", -1)
+    real = _sample._split_steps
+    monkeypatch.setattr(
+        _sample, "_split_steps", lambda *a: (real(*a)[0], ((0, 1), (1, 3)))
+    )
+    seen = []
+    for name in ("_through_spark", "_bilinear_through_spark"):
+        inner = getattr(_sample, name)
+        monkeypatch.setattr(_sample, name, lambda df, cfg, units, schema, inner=inner: seen.append(cfg.n_slabs) or inner(df, cfg, units, schema))  # fmt: skip
+    assert run() == want
+    assert seen == [2]  # two slabs of the three hours
+    by = {(i, t): v for i, t, _, v in want}
+    levels = np.array(
+        [200.0, 500.0, 850.0, 1000.0]
+    )  # a tie goes to the lower label: argmin takes the first
+    for i, p in enumerate(ps):
+        use = float(np.clip(p, 200.0, 1000.0))
+        if method == "linear":
+            expect = use if p == use else None  # outside the labels linear has no value
+            if expect is not None:
+                assert by[i, T0 + dt.timedelta(hours=1)] == pytest.approx(
+                    1000.0 + use + 0.11
+                )
+            else:
+                assert by[i, T0 + dt.timedelta(hours=1)] is None
+        else:
+            near = levels[np.argmin(np.abs(levels - p))]
+            assert by[i, T0 + dt.timedelta(hours=1)] == pytest.approx(
+                1000.0 + near + 0.11
+            )
+
+
+def test_a_timestamp_is_an_instant_in_any_session_zone_and_an_ntz_is_utc(
+    spark_delta, tmp_path
+):
+    """No session zone is read: a TIMESTAMP is the instant it names, a TIMESTAMP_NTZ its wall clock as UTC (as ``sel``)."""
+    src = H.era5_box_store(tmp_path / "s.zarr", hours=8, nan_box=False)
+    zone = spark_delta.conf.get("spark.sql.session.timeZone")
+    try:
+        spark_delta.conf.set("spark.sql.session.timeZone", "America/New_York")
+        # 02:40 in New York (UTC-4 in August) is 06:40 UTC, so its nearest hour is 07 UTC
+        ts = spark_delta.sql(
+            f"SELECT 0 AS id, '{_wkt(20, 39)}' AS geom, TIMESTAMP'2021-08-26 02:40:00' AS obs_time"
+        )
+        got = gbx_zarr_sample(
+            spark_delta, ts, str(src), at_cols={"time": "obs_time"}
+        ).collect()[0]
+        assert got[VAR] == _cell(src, 7, 20, 39)
+        ntz = _track(spark_delta, [(0, _wkt(20, 39), _h(6, 40))])
+        again = gbx_zarr_sample(
+            spark_delta, ntz, str(src), at_cols={"time": "obs_time"}
+        ).collect()[0]
+        assert (
+            again[VAR] == got[VAR]
+        )  # the wall clock 06:40, read as UTC, is the same instant
+    finally:
+        spark_delta.conf.set("spark.sql.session.timeZone", zone)

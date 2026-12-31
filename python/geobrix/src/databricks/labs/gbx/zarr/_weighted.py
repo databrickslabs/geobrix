@@ -53,7 +53,8 @@ _SUMS = ("sum_wv", "sum_w", "sum_w_all", "count")
 class Weighted:
     """Weighted cells: row ``i`` says that the input row ``key[i]`` reads grid cell ``(row[i], col[i])`` with
     ``weight[i]``. ``uid`` is the unit key ``_sample._sample_points`` groups by: the chunk number of the cell (with
-    time slabs, ``chunk * n_slabs + slab``); negative for a row with no cell, which reads nothing.
+    time slabs, ``chunk * n_slabs + slab``; along ``at_cols`` dimensions ``chunk * cfg.n_at + the at chunk``); negative
+    for a row with no cell, which reads nothing. ``at`` is the position the row reads along each ``at_cols`` dimension.
     """
 
     key: np.ndarray  # int64: the input row each weighted cell belongs to
@@ -61,6 +62,8 @@ class Weighted:
     col: np.ndarray  # int32 grid column
     weight: np.ndarray  # float64
     uid: np.ndarray  # int64 chunk number; negative = no cell
+    # (n, k) int64: the stored position along each ``at_cols`` dimension this row reads (``cfg.at``), else None
+    at: np.ndarray | None = None
 
 
 def _bincount2(key: np.ndarray, m: np.ndarray, n: int) -> np.ndarray:
@@ -84,8 +87,8 @@ def _reduce_at(
     return out
 
 
-# RUST-REVISIT: TRACK (low). The numpy fold (one flat bincount per field, reduceat for min/max) is about a third of
-# a local sample (MEASURED against a no-op read floor; the register row "Bilinear weights, the weighted-cell fold and
+# RUST-REVISIT: TRACK (low). The numpy fold (one flat bincount per field, reduceat for min/max) is about a fifth of
+# a local sample, 15-26% (MEASURED against a no-op read floor; the register row "Bilinear weights, the weighted-cell fold and
 # gather" records the numbers and the script that re-runs them). Rust can win only on that share.
 def partials(
     values: np.ndarray, w: Weighted, n_keys: int, fields: tuple[str, ...] = STATE
@@ -290,8 +293,13 @@ def sample_weighted(
             f"a key lies outside 0..{n_keys - 1}. Fix: number the keys from 0 and pass n_keys as their count."
         )
     uid = np.asarray(w.uid, dtype=np.int64)
-    skip = len(cfg.dim_columns)  # the variable columns follow the dimension columns
-    for idx, extra in _sample_points(cfg, units, uid, w.row, w.col, engine, keys=key):
+    skip = len(cfg.dim_columns) + len(
+        cfg.at_columns
+    )  # the variable columns follow the dimension columns
+    at = None if w.at is None else np.asarray(w.at, dtype=np.int64)
+    for idx, extra in _sample_points(
+        cfg, units, uid, w.row, w.col, engine, keys=key, at=at
+    ):
         first = int(uid[idx[0]])
         here, start = (cfg, 0) if first < 0 else (cfg.slab(first), 0)
         if first >= 0 and cfg.slabs:

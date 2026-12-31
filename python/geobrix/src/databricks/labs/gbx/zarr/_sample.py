@@ -122,8 +122,18 @@ _KEY, _KEY2, _WGT, _STEP, _SOLO = (
     "__gbx_s",
     "__gbx_solo",
 )  # bilinear: the point's two key halves, a cell's weight, a step, whether all a point's cells share a chunk
-_INTERNAL = (_UID, _ROW, _COL, _KEY, _KEY2, _WGT, _STEP, _SOLO)
+_N = "__gbx_n"  # bilinear, many points: how many identical rows a folded row stands for
+_INTERNAL = (_UID, _ROW, _COL, _KEY, _KEY2, _WGT, _STEP, _SOLO, _N)
 _RESERVED = "__gbx_"  # the prefix of every column the sample adds to its own stages
+
+
+def _carried(name: str) -> bool:
+    """Whether a column of a stage is one of the points' own (it is carried to the output), or ``_N``, the count of
+    identical rows a folded row stands for (carried to the end, where it is expanded).
+    """
+    return name == _N or not name.startswith(_RESERVED)
+
+
 _METHODS = ("nearest", "bilinear")
 _NUMERIC = (
     "byte",
@@ -949,7 +959,7 @@ def _sample_task(cfg: _SampleConfig, units: dict[int, str]):
 
     def run(batches):
         for batch in batches:
-            carry = batch.select([n for n in batch.schema.names if n not in _INTERNAL])
+            carry = batch.select([n for n in batch.schema.names if _carried(n)])
             for point, extra in _sample_points(
                 cfg,
                 units,
@@ -1133,7 +1143,7 @@ def _cells_of(batch, ids):
 
 
 def _carry_of(batch):
-    return batch.select([n for n in batch.schema.names if n not in _INTERNAL])
+    return batch.select([n for n in batch.schema.names if _carried(n)])
 
 
 def _stitched(batches):
@@ -1271,20 +1281,31 @@ def _merge_seam(states, cfg: _SampleConfig, carry, schema):
 
 def _bilinear_through_spark(df, cfg: _SampleConfig, units: dict[int, str], schema):
     """``df`` (the weighted cells of the points: their columns, ``_KEY``, ``_KEY2``, ``_WGT``, ``_UID``, ``_ROW``,
-    ``_COL``, ``_SOLO``) read in tasks, a unit's cells together (the partitioning of ``_through_spark``, sorted by
-    unit then point). A point whose cells lie in one chunk (nearly all of them) is finished in its task. A point
-    across chunks sends its partial states to one ``groupBy`` (spec 3.5.2), and the two results are one frame.
+    ``_COL``, ``_SOLO``, and ``_N`` when identical rows were folded) read in tasks, a unit's cells together (the
+    partitioning of ``_through_spark``, sorted by unit then point). A point whose cells lie in one chunk (nearly all
+    of them) is finished in its task. A point across chunks sends its partial states to one ``groupBy`` (spec 3.5.2),
+    and the two results are one frame.
+
+    The cells are shuffled once, to both branches: the parse, the projection and the weights run once, not once a
+    branch. Each branch then reads only the cells of its own kind, so a chunk that holds cells of both kinds is read by
+    both (a read stage that served both would send every finished row through a second shuffle: the solo rows are
+    most of the output). A folded row (``_N`` identical rows) is read once and its finished rows are repeated ``_N``
+    times at the end.
     """
     from pyspark.sql import functions as F
     from pyspark.sql import types as T
 
-    carry = [f for f in df.schema.fields if f.name not in _INTERNAL]
+    carry = [f for f in df.schema.fields if _carried(f.name)]
     parts = max(1, min(len(units), _MAX_PARTITIONS))
-    df = _fan_out(df, cfg.n_slabs)
+    shuffled = _fan_out(df, cfg.n_slabs).repartition(parts, _UID)
 
-    def read(cells, task, out_schema):
+    def read(kind, task, out_schema):
+        # The optimizer moves a filter on a plain column below the exchange, which would give each branch its own
+        # exchange (and its own run of the parse and weights). A condition that is not deterministic as a whole stays
+        # above it, so the one exchange is reused by both. It is always true (a partition id is never negative).
+        kept = F.when(F.spark_partition_id() >= 0, kind)
         closure, _ = bounded_closure(
-            cells.sparkSession,
+            df.sparkSession,
             cfg.read.access,
             lambda a: task(
                 dataclasses.replace(cfg, read=dataclasses.replace(cfg.read, access=a)),
@@ -1292,12 +1313,18 @@ def _bilinear_through_spark(df, cfg: _SampleConfig, units: dict[int, str], schem
             ),
         )
         return (
-            cells.repartition(parts, _UID)
+            shuffled.where(kept)
             .sortWithinPartitions(_UID, _KEY, _KEY2)
             .mapInArrow(closure, out_schema)
         )
 
-    solo = read(df.where(F.col(_SOLO)), _solo_task, schema)
+    solo_schema = T.StructType(
+        [
+            *carry,
+            *(f for f in schema.fields if f.name not in {c.name for c in carry}),
+        ]
+    )
+    solo = read(F.col(_SOLO), _solo_task, solo_schema)
     names = _state_names(cfg)
     state_schema = T.StructType(
         [
@@ -1310,9 +1337,16 @@ def _bilinear_through_spark(df, cfg: _SampleConfig, units: dict[int, str], schem
         ]
     )
     seam = _merge_seam(
-        read(df.where(~F.col(_SOLO)), _seam_task, state_schema), cfg, carry, schema
+        read(~F.col(_SOLO), _seam_task, state_schema), cfg, carry, solo_schema
     )
-    return solo.unionByName(seam)
+    out = solo.unionByName(seam)
+    if _N not in df.columns:
+        return out
+    # a folded row stands for _N identical rows: each has the finished rows of the one that was read
+    copy = "__gbx_copy"
+    return out.withColumn(
+        copy, F.explode(F.sequence(F.lit(1), F.col(_N).cast("int")))
+    ).select(*[_q(f.name) for f in schema.fields])
 
 
 def _bilinear_on_driver(spark, rows, cfg, units, w, schema):
@@ -1374,34 +1408,100 @@ def _check_key_col(points_df, rows, key_col) -> None:
         )
 
 
-def _keyed(points_df, key_col):
-    """``points_df`` with the point's key in ``_KEY`` and ``_KEY2``: two xxhash64 of the row's content (128 bits, so
-    a collision among 1e9 points is not a concern), the second also over the row's rank among identical rows, so
-    copies of one row are different points and each gets its own output rows. Identical rows are interchangeable,
-    so which copy has which rank cannot change a result. A ``key_col`` replaces the content (its values are
-    unique: ``_check_key_col``). Nothing depends on the order or partitioning of ``points_df``: a recomputed
-    task, a re-read or a shuffle of the same rows gives the same keys."""
-    from pyspark.sql import Window
+def _has_map(dtype) -> bool:
+    from pyspark.sql import types as T
+
+    if isinstance(dtype, T.MapType):
+        return True
+    if isinstance(dtype, T.ArrayType):
+        return _has_map(dtype.elementType)
+    if isinstance(dtype, T.StructType):
+        return any(_has_map(f.dataType) for f in dtype.fields)
+    return False
+
+
+def _unhashable(dtype) -> bool:
+    """Whether Spark cannot hash a value of ``dtype`` even in canonical form (a VARIANT, at any depth)."""
+    from pyspark.sql import types as T
+
+    if type(dtype).__name__ == "VariantType":
+        return True
+    if isinstance(dtype, T.MapType):
+        return _unhashable(dtype.keyType) or _unhashable(dtype.valueType)
+    if isinstance(dtype, T.ArrayType):
+        return _unhashable(dtype.elementType)
+    if isinstance(dtype, T.StructType):
+        return any(_unhashable(f.dataType) for f in dtype.fields)
+    return False
+
+
+def _canonical(col, dtype):
+    """``col`` in a form Spark can hash and that depends on the value alone: a MAP (which ``xxhash64`` refuses, at any
+    depth in a STRUCT, an ARRAY or another MAP) becomes its entries as an ARRAY of ``(key, value)`` STRUCTs sorted by
+    key, so two maps that differ only in the order they were built hash alike. A column with no map is as it is.
+    """
     from pyspark.sql import functions as F
     from pyspark.sql import types as T
+
+    if not _has_map(dtype):
+        return col
+    if isinstance(dtype, T.MapType):
+        entries = F.transform(
+            F.map_entries(col),
+            lambda e: F.struct(
+                _canonical(e["key"], dtype.keyType).alias("key"),
+                _canonical(e["value"], dtype.valueType).alias("value"),
+            ),
+        )
+        return F.array_sort(entries)
+    if isinstance(dtype, T.ArrayType):
+        return F.transform(col, lambda x: _canonical(x, dtype.elementType))
+    # a STRUCT: rebuilt from its canonical fields, with its own nullness kept (a NULL struct is not a struct of NULLs)
+    return F.struct(
+        col.isNull().alias("__null"),
+        *[_canonical(col[f.name], f.dataType).alias(f.name) for f in dtype.fields],
+    )
+
+
+def _keyed(points_df, key_col):
+    """``points_df`` with the point's key in ``_KEY`` and ``_KEY2``: two xxhash64 of the row's content (128 bits, so
+    a collision among 1e9 points is not a concern).
+
+    Identical rows are folded into one with a count in ``_N``: the copies of a row are different points, each gets its
+    own output rows, but they are read once and the rows repeated at the end, so a row that is repeated millions of
+    times costs one row, not a partition. (A rank among the copies would make one task sort them all.) The fold is
+    by the hash, so values that hash alike (``0.0`` and ``-0.0``) fold together. A ``key_col`` replaces the content
+    (its values are unique: ``_check_key_col``), and nothing is folded. A MAP, at any depth, is hashed as its sorted
+    entries (``_canonical``). Nothing depends on the order or partitioning of ``points_df``: a recomputed task, a
+    re-read or a shuffle of the same rows gives the same keys and counts.
+    """
+    from pyspark.sql import functions as F
 
     if key_col is not None:
         content = [_q(key_col)]
     else:
-        content = [
-            (
-                F.to_json(_q(f.name))
-                if isinstance(f.dataType, (T.MapType,))
-                else _q(f.name)
-            )
-            for f in points_df.schema.fields
-        ]
-    out = points_df.withColumn(_KEY, F.xxhash64(F.lit(1), *content))
-    out = out.withColumn(_KEY2, F.xxhash64(F.lit(2), *content))
-    if key_col is None:
-        rank = F.row_number().over(Window.partitionBy(_KEY, _KEY2).orderBy(F.lit(0)))
-        out = out.withColumn(_KEY2, F.xxhash64(F.col(_KEY2), rank))
-    return out
+        for f in points_df.schema.fields:
+            if _unhashable(f.dataType):
+                raise ValueError(
+                    f"column {f.name!r} is {f.dataType.simpleString()}, which Spark cannot hash, so a point cannot "
+                    "be keyed by its row. Fix: pass key_col=<a column with a different value in every row>, or "
+                    "drop the column."
+                )
+        content = [_canonical(_q(f.name), f.dataType) for f in points_df.schema.fields]
+    out = points_df.withColumn(_KEY, F.xxhash64(F.lit(1), *content)).withColumn(
+        _KEY2, F.xxhash64(F.lit(2), *content)
+    )
+    if key_col is not None:
+        return out
+    fields = points_df.schema.fields
+    return (
+        out.groupBy(_KEY, _KEY2)
+        .agg(
+            *[F.first(_q(f.name)).alias(f.name) for f in fields],
+            F.count(F.lit(1)).alias(_N),
+        )
+        .select(*[_q(f.name) for f in fields], _KEY, _KEY2, _N)
+    )
 
 
 def _sample_bilinear(spark, points_df, geom_col, src, cfg, schema, key_col=None):
@@ -1445,11 +1545,14 @@ def _sample_bilinear(spark, points_df, geom_col, src, cfg, schema, key_col=None)
         _, slabs = _split_steps(cfg, len(chunks), _task_slots(spark), _budget_bytes())
         cfg = dataclasses.replace(cfg, slabs=slabs)
         units = _units(src, cfg, chunks)
+        keyed_df = _keyed(
+            points_df, key_col
+        )  # raises for a column it cannot hash, before any task runs
+        large_cells = T.StructType(
+            [*keyed_df.schema.fields, *(T.StructField(n, t) for n, t in _cell_fields())]
+        )
         return _bilinear_through_spark(
-            _keyed(points_df, key_col).mapInArrow(add_cells, cells),
-            cfg,
-            units,
-            schema,
+            keyed_df.mapInArrow(add_cells, large_cells), cfg, units, schema
         )
     w = cfg.grid.bilinear([r[geom_col] for r in rows], cfg.crs)
     chunks = np.unique(w.uid[w.uid >= 0])

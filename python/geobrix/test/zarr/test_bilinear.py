@@ -1101,3 +1101,134 @@ def test_a_regional_descending_longitude_is_not_wrapped_by_sel():
     labels = np.arange(100.0, 120.0)[::-1]
     with pytest.raises(ValueError, match="not found"):
         _sel_axis("longitude", labels.size, labels, 460.0, {"units": "degrees_east"})
+
+
+# --- the large route keys a row by what it holds ----------------------------------------------------------------
+
+
+def _maps_frame(spark, xy):
+    """Points with a MAP nested in a STRUCT, in an ARRAY, as a MAP value, and at the top level."""
+    rows = [
+        (
+            i,
+            f"POINT ({x} {y})",
+            ({"a": i, "b": 2},),
+            [{"k": "v"}, {"j": str(i)}],
+            {"x": {"y": i}},
+            {"p": 1, "q": 2},
+        )
+        for i, (x, y) in enumerate(xy)
+    ]
+    schema = (
+        "id INT, geom STRING, s STRUCT<tags: MAP<STRING, INT>>, a ARRAY<MAP<STRING, STRING>>, "
+        "m MAP<STRING, MAP<STRING, INT>>, top MAP<STRING, INT>"
+    )
+    return spark.createDataFrame(rows, schema)
+
+
+@pytest.mark.parametrize("limit", [10, None], ids=["large", "tasks"])
+def test_a_map_nested_in_a_struct_or_array_does_not_stop_the_large_route(
+    spark_delta, tmp_path, monkeypatch, limit
+):
+    src = str(H.era5_box_store(tmp_path / "s.zarr", hours=2, nan_box=False))
+    a, lat, lon = _field(src)
+    seams, inner = _seam_and_inner_points(lat, lon, n_inner=14)
+    xy = seams + inner
+    df = _maps_frame(spark_delta, xy)
+    want = _tally(
+        gbx_zarr_sample(spark_delta, df, src, method="bilinear")
+    )  # the driver route
+    monkeypatch.setattr(_sample, "_DRIVER_BYTES", -1)
+    if limit:
+        monkeypatch.setattr(_sample, "_POINT_LIMIT", limit)
+    out = gbx_zarr_sample(spark_delta, df, src, method="bilinear")
+    assert _tally(out) == want and sum(want.values()) == len(xy) * 2
+    one = out.where("id = 3").collect()[0]
+    assert one["s"]["tags"] == {"a": 3, "b": 2} and one["m"] == {"x": {"y": 3}} and one["top"] == {"p": 1, "q": 2}  # fmt: skip
+
+
+def test_maps_that_differ_only_in_their_order_are_the_same_row_and_other_maps_are_not(
+    spark_delta,
+):
+    rows = [
+        (0, "POINT (-90.0 30.0)", {"a": 1, "b": 2}),
+        (
+            0,
+            "POINT (-90.0 30.0)",
+            {"b": 2, "a": 1},
+        ),  # the same map, built the other way round
+        (0, "POINT (-90.0 30.0)", {"a": 1, "b": 3}),  # another map
+    ]
+    df = spark_delta.createDataFrame(rows, "id INT, geom STRING, m MAP<STRING, INT>")
+    keyed = _sample._keyed(df, None)
+    folded = {tuple(sorted(r["m"].items())): r[_sample._N] for r in keyed.collect()}
+    assert folded == {(("a", 1), ("b", 2)): 2, (("a", 1), ("b", 3)): 1}
+
+
+def test_a_column_that_cannot_be_hashed_is_refused_with_a_fix(
+    spark_delta, tmp_path, monkeypatch
+):
+    src = str(H.era5_box_store(tmp_path / "s.zarr", hours=1))
+    monkeypatch.setattr(
+        _sample, "_POINT_LIMIT", 0
+    )  # the large route keys a point by its row
+    df = spark_delta.createDataFrame(
+        [(0, "POINT (-90.0 30.0)")], "id INT, geom STRING"
+    ).selectExpr("id", "geom", "parse_json('{\"a\": 1}') AS v")
+    with pytest.raises(ValueError, match=r"column 'v'.*Fix: pass key_col"):
+        gbx_zarr_sample(spark_delta, df, src, method="bilinear")
+    # an explicit key_col needs no hash of the row
+    gbx_zarr_sample(spark_delta, df, src, method="bilinear", key_col="id").collect()
+
+
+def test_identical_rows_are_folded_with_a_count_and_no_window(spark_delta):
+    rows = (
+        [(0, "POINT (-90.0 30.0)")] * 1000
+        + [(1, "POINT (-91.0 30.0)")] * 5
+        + [(2, "POINT (-92.0 30.0)")]
+    )
+    df = spark_delta.createDataFrame(rows, "id INT, geom STRING")
+    keyed = _sample._keyed(df, None)
+    assert (
+        "Window" not in keyed._jdf.queryExecution().executedPlan().toString()
+    )  # a rank over identical rows skews
+    got = {r["id"]: r[_sample._N] for r in keyed.collect()}
+    assert got == {0: 1000, 1: 5, 2: 1}
+    assert keyed.columns == [*df.columns, _sample._KEY, _sample._KEY2, _sample._N]
+    assert keyed.select(_sample._KEY, _sample._KEY2).distinct().count() == 3
+
+
+def test_a_row_repeated_many_times_gets_every_copys_rows_on_the_large_route(
+    spark_delta, tmp_path, monkeypatch
+):
+    src = str(H.era5_box_store(tmp_path / "s.zarr", hours=2, nan_box=False))
+    many = spark_delta.range(3000).selectExpr("0 AS id", "'POINT (-90.0 30.0)' AS geom")
+    others = _big(spark_delta, [(-95.5, 22.25), (-91.9, 28.1)], [])
+    df = many.unionByName(others.where("id > 0"))
+    monkeypatch.setattr(_sample, "_DRIVER_BYTES", -1)
+    monkeypatch.setattr(_sample, "_POINT_LIMIT", 10)
+    got = _tally(gbx_zarr_sample(spark_delta, df, src, method="bilinear"))
+    assert sum(n for (i, _, _), n in got.items() if i == 0) == 3000 * 2
+    assert sum(got.values()) == (3000 + 1) * 2
+    one = {(i, t): v for (i, t, v) in got}
+    assert (
+        len({v for (i, _), v in one.items() if i == 0}) == 2
+    )  # the same two values (one a step) in every copy
+
+
+# --- one evaluation of the parse and the weights ----------------------------------------------------------------
+
+
+def test_the_parse_and_weights_run_once_for_the_solo_and_seam_branches(
+    spark_delta, tmp_path, monkeypatch
+):
+    src = str(H.era5_box_store(tmp_path / "s.zarr", hours=3, nan_box=False))
+    a, lat, lon = _field(src)
+    seams, inner = _seam_and_inner_points(lat, lon)
+    xy = seams + inner
+    monkeypatch.setattr(_sample, "_DRIVER_BYTES", -1)
+    out = gbx_zarr_sample(spark_delta, _pts(spark_delta, xy), src, method="bilinear")
+    plan = out._jdf.queryExecution().executedPlan().toString()
+    # the weights stage, then one read stage a branch (solo and seam): 3, where the weights ran again in the second branch (4)
+    assert plan.count("MapInArrow") == 3 and "ReusedExchange" in plan
+    assert len(out.collect()) == 3 * len(xy)

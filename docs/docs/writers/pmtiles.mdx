@@ -150,7 +150,7 @@ OUT_DIR/tileset/catalog.json          # STAC/GeoJSON manifest
 
 _Since:_ `timeCol` **v0.6.2**
 
-Add the option `timeCol` and the writer makes a [tile series](./tile-series): one `{token}.pmtiles` archive for each time step, and a `series.json` root with a `time` block. The input has five columns: `z`, `x`, `y`, `bytes` and the time column, a DATE, TIMESTAMP or TIMESTAMP_NTZ.
+Add the option `timeCol` to make a [tile series](./tile-series): one `{token}.pmtiles` archive for each time step, and a `series.json` root with a `time` block. The input has five columns: `z`, `x`, `y`, `bytes` and the time column, a DATE, TIMESTAMP or TIMESTAMP_NTZ.
 
 <CodeFromTest code={seriesEx} language="python" functionName="writer_series_direct"
   source="docs/tests/python/formats/tile_series_examples.py"

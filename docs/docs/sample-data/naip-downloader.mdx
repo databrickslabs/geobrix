@@ -114,7 +114,7 @@ Files land in `out_dir/<year>/<file name>`. `discover` and `items_for_aoi(aoi, y
 - A re-run fetches only the files that are missing or fail the check. The manifest folder lists path, size, sha256 and status for each file.
 - A write that does not land whole, or a file that could not be fetched, does not stop the other files. Every batch runs, then one error names them all: `VolumeWriteError` when a write failed, else `FetchFailed`.
 - San Francisco County is 12 quads of about 400 MB each (4.8 GB). On Serverless, `partitions=12` copied all 12 in 16 seconds, after a 54-second catalogue search.
-- To split one AOI across tasks by hand, list once and pass the result to every part: `items = downloader.items_for_aoi(aoi, year)` on the driver, then `download(None, out_dir, whole=True, items=items, part=(k, n))` in task `k`. If each part searched on its own, a catalog change between task starts could give two parts different lists. Then a file would land in two parts or in none.
+- To split one AOI across tasks by hand, list once on the driver with `items = downloader.items_for_aoi(aoi, year)`. Then pass the result to every part: `download(None, out_dir, whole=True, items=items, part=(k, n))` in task `k`. If each part searched on its own, a catalog change between task starts could give two parts different lists. Then a file would land in two parts or in none.
 - A full local disk stops the run with a `Fix:` line. Lower `workers`, or free disk. Each worker holds one whole file on local disk.
 - Only `naipeuwest.blob.core.windows.net`, the storage account of the collection, may serve a file.
 

@@ -158,8 +158,8 @@ pins any remaining leading dims. A dim in both options raises a `ValueError`.
 
 The `source` column for a specific slice includes a bracketed suffix,
 `NETCDF:"path":var[level=1,time=2]`, so each row is uniquely identifiable. The
-tile `metadata` map carries a `sliceDims` key (e.g. `"level=1,time=2"`) and, for
-dims that have coordinate values, a `sliceCoord_<dim>` key with the coordinate
+tile `metadata` map carries a `sliceDims` key (e.g. `"level=1,time=2"`). A dim that has
+coordinate values also gets a `sliceCoord_<dim>` key with the coordinate
 value as a string. A date coordinate is ISO 8601 UTC text, such as
 `2026-06-01T12:00:00Z`, with `.ffffff` before the `Z` when there is a fraction of a second.
 

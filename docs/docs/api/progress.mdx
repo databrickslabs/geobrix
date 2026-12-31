@@ -27,12 +27,14 @@ step(name, expected=None, of=None, beat=60, status=None, expected_s=None, status
 | `expected` | Free text shown as given, for example `"about 5 min"`. |
 | `of` | A pair such as `(3, 9)`. The lines then start with `[3/9]`. |
 | `beat` | Seconds between `still running` lines. `None` turns them off. |
-| `status` | A function that returns text. Each `still running` line appends it. It must not call Spark. |
-| `expected_s` | The upper bound of `expected` in seconds. Leave it unset and `step` reads it from `expected`. |
-| `status_timeout` | Seconds a `status` call may take before that beat leaves it out. |
-| `spark` | The session to report on. Leave it unset to use the active session. |
+| `status` | Since 0.6.2. A function that returns text. Each `still running` line appends it. It must not call Spark. |
+| `expected_s` | Since 0.6.2. The upper bound of `expected` in seconds. Leave it unset and `step` reads it from `expected`. |
+| `status_timeout` | Since 0.6.2. Seconds a `status` call may take before that beat leaves it out. |
+| `spark` | Since 0.6.2. The session to report on. Leave it unset to use the active session. |
 
 `step` is a context manager. It prints a start line, then a `still running` line every `beat` seconds, then an end line.
+
+Since 0.6.2, `step` takes `status=`, `expected_s=`, `status_timeout=` and `spark=`, and the block's object has `.status(text)`. The `series_status` function is also new in 0.6.2.
 
 Call `.rows(n)` on the yielded object to show a row count on the end line. Pass a number you already have, because `step` never counts rows. Call `.note(text)` to add a short note.
 

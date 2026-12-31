@@ -406,6 +406,25 @@ def test_sample_checks_its_arguments(spark_delta, era5_v3_sharded):
     assert sample(sel={"time": slice("2030-01-01", "2030-01-02")}).count() == 0
 
 
+@pytest.mark.parametrize("method", ["nearest", "bilinear"])
+def test_a_refusal_raised_in_the_planning_tasks_comes_back_as_a_value_error(
+    spark_delta, era5_v3_sharded, monkeypatch, method
+):
+    """Above the point limit executors map the points; a polygon among them reaches the caller as the
+    ``ValueError`` it was, with its message and its Fix line."""
+    monkeypatch.setattr(_sample, "_POINT_LIMIT", 0)
+    poly = spark_delta.createDataFrame(
+        [("POLYGON ((0 0, 1 0, 1 1, 0 0))",)], "geom STRING"
+    )
+    with pytest.raises(
+        ValueError,
+        match=r"^gbx_zarr_sample takes POINT geometries; got .* Fix: pass points",
+    ):
+        gbx_zarr_sample(
+            spark_delta, poly, str(era5_v3_sharded), method=method
+        ).collect()
+
+
 def _points_df(spark, xs, ys):
     rows = [
         (i, f"p{i}", datetime(2024, 1, 1, i % 24, tzinfo=timezone.utc), _wkb(x, y))

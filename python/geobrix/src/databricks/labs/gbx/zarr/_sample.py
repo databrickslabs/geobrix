@@ -35,9 +35,11 @@ The work runs where it is cheapest:
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import logging
 import math
+import re
 from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -298,6 +300,27 @@ def _parse(values) -> np.ndarray:
     for i, v in enumerate(values):
         out[i] = parse_geom(v)
     return out
+
+
+_REFUSAL = re.compile(r"ValueError: ([^\n]*\bFix:[^\n]*)")
+
+
+@contextlib.contextmanager
+def _refusals_as_value_errors():
+    """Run a Spark action whose tasks check the caller's arguments (a point or zone of the wrong type): a refusal a
+    task raises reaches the driver wrapped in a Spark error, and is raised again as the ``ValueError`` it was, with its
+    message and its ``Fix:`` line. Any other error passes unchanged. since: 0.6.2."""
+    try:
+        yield
+    except ValueError:
+        raise
+    except (
+        Exception
+    ) as e:  # noqa: BLE001 - the Spark wrapper types differ by session (classic, Connect)
+        found = _REFUSAL.findall(str(e))
+        if not found:
+            raise
+        raise ValueError(found[-1].strip()) from None
 
 
 def _resolve(srid, crs):
@@ -2053,13 +2076,14 @@ def _sample_bilinear(spark, points_df, geom_col, src, cfg, schema, key_col=None)
                 *(T.StructField(n, t) for n, t in _cell_fields(cfg)),
             ]
         )
-        found = (
-            geoms.mapInArrow(add_cells, geom_cells)
-            .where(F.col(_UID) >= 0)
-            .groupBy(_UID)
-            .count()
-            .collect()
-        )
+        with _refusals_as_value_errors():
+            found = (
+                geoms.mapInArrow(add_cells, geom_cells)
+                .where(F.col(_UID) >= 0)
+                .groupBy(_UID)
+                .count()
+                .collect()
+            )
         chunks = sorted(r[_UID] for r in found)
         slots = _task_slots(spark)
         total, slabs = _split_steps(cfg, len(chunks), slots, _budget_bytes())
@@ -2431,13 +2455,14 @@ def _sample_large(spark, points_df, geom_col, src, cfg, schema):
 
     wanted = [_at_t(j) for j in range(len(cfg.at.dims) if cfg.at else 0)]
     geoms = points_df.select(geom_col, *wanted)
-    found = (
-        geoms.mapInArrow(add_cells, mapped_schema(geoms))
-        .where(F.col(_UID) >= 0)
-        .groupBy(_UID)
-        .count()
-        .collect()
-    )
+    with _refusals_as_value_errors():
+        found = (
+            geoms.mapInArrow(add_cells, mapped_schema(geoms))
+            .where(F.col(_UID) >= 0)
+            .groupBy(_UID)
+            .count()
+            .collect()
+        )
     chunks = sorted(r[_UID] for r in found)
     slots = _task_slots(points_df.sparkSession)
     total, slabs = _split_steps(cfg, len(chunks), slots, _budget_bytes())

@@ -82,11 +82,11 @@ def _outside_mercator(tms: str) -> ZarrUnsupported:
 
 _M_PER_DEG = 111_319.49  # metres per degree of latitude (sphere), to size a source cell in a target's units
 _DEGENERATE = 4.0  # GDAL's suggestion this many times coarser than the source's own cell is a pole artefact
-_POLE_LAT = 89.0  # the override applies only to a source reaching this latitude; short of it GDAL's suggestion holds
+_POLE_LAT = 89.0  # GDAL's suggestion holds short of this latitude; from it to the pole the own cell takes over
 
 
 def _own_cell(tms: str, src, transform, lat: float) -> float:
-    """The source cell in the tile matrix set's units, from its ground size at latitude ``lat``."""
+    """The source cell in the tile matrix set's units, from its ground size at latitude ``lat`` (either hemisphere)."""
     cell = math.sqrt(abs(transform[0] * transform[4]))
     metres = (
         cell * _M_PER_DEG if src.is_geographic else cell * src.linear_units_factor[1]
@@ -101,9 +101,14 @@ def source_zoom(tms: str, src_crs: str, transform, shape) -> int:
 
     A geographic source is clipped to the latitudes WebMercatorQuad covers and to +-180 longitude first, so a global
     grid's poles and half-cell overhang do not skew the resolution; more than half a cell past +-180 is refused.
-    A geographic source into WorldCRS84Quad is an identity warp, so its degree cell sizes the zoom directly. For a
-    source reaching 89 N or more, where GDAL's suggestion degenerates, a suggestion more than four times coarser than
-    the source's own cell is replaced by that cell.
+    A geographic source into WorldCRS84Quad is an identity warp, so its degree cell sizes the zoom directly.
+
+    GDAL's suggestion degenerates for a box around a pole (the warp spans every longitude, so a 1 km box at the pole
+    gets cells of 2.5 degrees). When the box's polar-most latitude (either pole) is past 89 degrees and the suggestion
+    is more than four times coarser than the source's own cell, the resolution moves from GDAL's towards the own cell,
+    geometrically, by the fraction of the last degree the box reaches: none at 89, all at the pole. Short of 89 GDAL's
+    suggestion stands, and the zoom climbs smoothly to the own cell with no step (EPSG:3413, 1 km cells, 200 km box:
+    edge at 88.9 z2, 89.1 z3, 89.5 z4, 89.9 z6, around the pole z7).
     """
     from rasterio.warp import calculate_default_transform
 
@@ -134,20 +139,23 @@ def source_zoom(tms: str, src_crs: str, transform, shape) -> int:
                 raise _outside_mercator(tms)
             height = max(1, round(height * (hi - lo) / (top - bottom)))
             bottom, top = lo, hi
-        lat, lat_max = (bottom + top) / 2, top
+        lat, polar = (bottom + top) / 2, max(abs(bottom), abs(top))
         if tms == "WorldCRS84Quad":
             return _first_zoom(t, math.sqrt(abs(transform[0] * transform[4])))
     else:
         _, lat_s, _, lat_n = _lonlat_bounds(tms, src_crs, transform, shape)
-        lat, lat_max = (lat_s + lat_n) / 2, lat_n
+        lat, polar = (lat_s + lat_n) / 2, max(abs(lat_s), abs(lat_n))
     dst, _, _ = calculate_default_transform(
         src, t.rasterio_crs, width, height, left, bottom, right, top
     )
     res = abs(dst.a)
-    if lat_max >= _POLE_LAT:
+    toward_pole = min(max(polar - _POLE_LAT, 0.0) / (90.0 - _POLE_LAT), 1.0)
+    if toward_pole > 0.0:
         own = _own_cell(tms, src, transform, lat)
         if res > _DEGENERATE * own:
-            res = own
+            res = math.exp(
+                (1.0 - toward_pole) * math.log(res) + toward_pole * math.log(own)
+            )
     return _first_zoom(t, res)
 
 

@@ -350,3 +350,71 @@ def test_high_latitude_projected_boxes_keep_gdals_zoom_in_crs84(lat, cell, half,
     # GDAL's suggestion is sound short of the pole; the own-cell fallback must not re-zoom these
     t, shape = _polar_box(lat, cell, half)
     assert _tms.source_zoom("WorldCRS84Quad", "EPSG:3413", t, shape) == z
+
+
+@pytest.mark.parametrize("crs", ["EPSG:3413", "EPSG:3031"])
+@pytest.mark.parametrize(
+    "cell, half, z",
+    [
+        (1000, 50_000, 7),  # 1 km is 0.0090 deg: z7 cell 0.0055, z6 0.0110
+        (100, 50_000, 10),  # 100 m is 0.00090 deg: z10 cell 0.00069, z9 0.00137
+        (100, 5000, 10),
+        (1000, 500_000, 7),
+        (10_000, 500_000, 3),  # 10 km is 0.0898 deg: z3 cell 0.0879, z2 0.1758
+        (5000, 2_000_000, 4),  # 5 km is 0.0449 deg: z4 cell 0.0439, z3 0.0879
+    ],
+)
+def test_pole_boxes_in_crs84_are_sized_by_their_own_cell_at_either_pole(
+    crs, cell, half, z
+):
+    # GDAL's suggestion for a box around either pole is z0-z2; the south mirrors the north
+    t = (float(cell), 0.0, -float(half), 0.0, -float(cell), float(half))
+    assert _tms.source_zoom("WorldCRS84Quad", crs, t, (2 * half // cell,) * 2) == z
+
+
+def _edge_box(crs, edge_lat, cell=1000.0, km=200):
+    """A km x km box whose polar-most edge lies at |edge_lat| on the meridian that runs straight from the pole."""
+    from databricks.labs.gbx.core.crs import get_transformer
+
+    north = crs == "EPSG:3413"
+    lon = (
+        -45.0 if north else 0.0
+    )  # the projections' straight-down / straight-up meridians
+    _, y = get_transformer("EPSG:4326", crs).transform(
+        lon, edge_lat if north else -edge_lat
+    )
+    n = int(km * 1000 // cell)
+    top = (
+        y if y < 0 else y + n * cell
+    )  # the pole lies above the box (3413) or below it (3031)
+    return (cell, 0.0, -n * cell / 2, 0.0, -cell, top), (n, n)
+
+
+@pytest.mark.parametrize("crs", ["EPSG:3413", "EPSG:3031"])
+@pytest.mark.parametrize(
+    "edge_lat, z",
+    [
+        (88.9, 2),  # GDAL's own zoom (0.203 deg)
+        (
+            89.1,
+            3,
+        ),  # one tenth of the way from GDAL's 0.227 deg to the own cell's 0.0090 deg
+        (89.5, 4),
+        (89.9, 6),
+    ],
+)
+def test_zoom_near_the_pole_moves_smoothly_to_the_own_cell(crs, edge_lat, z):
+    # no step at 89 degrees: the zoom climbs a level or two per few tenths of a degree up to the pole box's z7
+    t, shape = _edge_box(crs, edge_lat)
+    assert _tms.source_zoom("WorldCRS84Quad", crs, t, shape) == z
+
+
+def test_own_cell_is_the_same_north_and_south():
+    from databricks.labs.gbx.core.crs import resolve_crs
+
+    src = resolve_crs("EPSG:3031")
+    t = (1000.0, 0.0, 0.0, 0.0, -1000.0, 0.0)
+    for tms in ("WebMercatorQuad", "WorldCRS84Quad"):
+        assert _tms._own_cell(tms, src, t, -60.0) == pytest.approx(
+            _tms._own_cell(tms, src, t, 60.0)
+        )

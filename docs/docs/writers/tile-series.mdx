@@ -55,7 +55,16 @@ The root document is a TileJSON 3.0 document with one extra block, `time`. A cli
 
 Each step also carries its own time. The PMTiles metadata and the step's `tilejson.json` hold `"gbx:time": {"value", "token", "period"}`, so a step that you copy out still says what it is.
 
-The writer finishes a step before it lists it, so a step that is still being written is not in the root. A write that fails, or that Spark aborts, removes the steps it made. A later write publishes its own steps and the steps the root already names. It does not publish a complete step that a killed write left, because nothing cleaned up after the kill. A write that reruns the same input rewrites those steps, and a folder series takes them over. The leftovers of a killed write go once nothing that write left has changed for a day. A file a killed task cut short goes once it is an hour old and no write still open began before it. An unfinished step folder goes with the other leftovers of its write, and an empty one by the same hour rule. Two writes that publish at the same time, on one cluster or on two, cannot lose a step from the root's record. Each publish adds its record as a new file and never writes over another's. It then reads the record again and merges what another write added. On a Volume, a file another cluster wrote can show late. The root can then miss that write's steps until the next publish, while the record keeps them. The steps of a write that is still running join the root when that write publishes.
+The writer finishes a step before it lists it, so a step that is still being written is not in the root. A write that fails, or that Spark aborts, removes the steps it made. A later write publishes its own steps and the steps the root already names. It does not publish a complete step that a killed write left, because nothing cleaned up after the kill. A write that reruns the same input rewrites those steps, and a folder series takes them over. The leftovers of a killed write go once nothing that write left has changed for a day. A file a killed task cut short goes once it is an hour old and no write still open began before it. An unfinished step folder goes with the other leftovers of its write, and an empty one by the same hour rule. The steps of a write that is still running join the root when that write publishes.
+
+Two writes can publish to one series at the same time, on one cluster or on two. Neither loses a step of the other from the root's record:
+
+- Each publish adds its record as a new file and never writes over another's. It then reads the record again and merges what another write added.
+- On a Volume, a file another cluster wrote can show late in a listing. A publish then looks up each recorded step by its path. When that misses too, the record keeps the step for 20 minutes.
+- A write returns only when the root and the record both name every step it wrote that its window keeps. Until then it publishes again. After 10 minutes it fails with an error that names the root.
+- A publish on another cluster that cannot see that record yet can still write a root without those steps. The record keeps them, and the next publish puts them back in the root.
+- When two writes set different windows, the window set last wins. A step that one write's window deletes leaves the root.
+- When two clusters write the same new step at once, the file that lands last stays. The root describes that file, and a failed write never removes it.
 
 ## Tokens {#tokens}
 

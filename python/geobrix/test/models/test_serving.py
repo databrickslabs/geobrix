@@ -421,3 +421,17 @@ def test_the_served_environment_names_only_extras_its_env_wheel_defines():
             extras = re.search(r"\[([^\]]*)\]", req)
             asked = set(extras.group(1).split(",")) if extras else set()
             assert asked <= shipped, (req, sorted(asked - shipped))
+
+
+def test_the_runtime_probe_is_the_shared_helper_plus_the_driver_flag(monkeypatch):
+    """One "is this Databricks" answer (``_env_guard.on_databricks``); ``DB_IS_DRIVER`` stays a second signal."""
+    from databricks.labs.gbx import _env_guard
+
+    for k in ("DATABRICKS_RUNTIME_VERSION", "DATABRICKS_ENV_VERSION", "DB_IS_DRIVER"):
+        monkeypatch.delenv(k, raising=False)
+    assert serving._in_databricks_runtime() is False
+    monkeypatch.setattr(_env_guard, "on_databricks", lambda environ=None: True)
+    assert serving._in_databricks_runtime() is True
+    monkeypatch.setattr(_env_guard, "on_databricks", lambda environ=None: False)
+    monkeypatch.setenv("DB_IS_DRIVER", "TRUE")
+    assert serving._in_databricks_runtime() is True

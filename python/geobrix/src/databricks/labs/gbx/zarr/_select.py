@@ -864,7 +864,8 @@ def _slice_ranges(ax: _Axis, a, b) -> tuple[tuple[int, int], ...]:
         )  # the bounds were not rounded to the axis dtype, so seams carry that much noise
 
         def back(r):
-            return tuple((n - e, n - s) for s, e in r) if rev else r
+            # reversing the axis reverses the walk too: the seam range (higher indices) comes first, as when ascending
+            return tuple((n - e, n - s) for s, e in reversed(r)) if rev else r
 
         if not origin - snap <= plo <= phi <= top + snap:
             if plo <= phi and phi - plo >= 360.0 - snap:

@@ -801,6 +801,15 @@ def test_a_slice_across_the_seam_of_a_descending_global_longitude_wraps_as_the_a
     got = lon_ranges(down, slice(10, -10))
     assert _labels_of(down, got) == around and sum(b - a for a, b in got) == 20
     assert len(got) == 2  # two ranges, as across the ascending seam
+    # in the slice's own walk: 9.5 down to 0.5, then across the seam 359.5 down to 350.5 (the first range holds the
+    # higher indices, as it does on the ascending axis), so the longitudes of a read are continuous
+    walk = [float(v) for a, b in got for v in down[a:b]]
+    assert walk == list(np.arange(9.5, 0, -1)) + list(np.arange(359.5, 350, -1))
+    assert got == ((350, 360), (0, 10))
+    ahead = [float(v) for a, b in lon_ranges(up, slice(-10, 10)) for v in up[a:b]]
+    assert ahead == list(np.arange(350.5, 360)) + list(
+        np.arange(0.5, 10)
+    )  # the ascending mirror
     # the same for a -180..180 frame stored east to west, and for a float32 axis
     west = (-179.5 + np.arange(360.0))[::-1]
     assert sum(b - a for a, b in lon_ranges(west, slice(-175, 175))) == 10

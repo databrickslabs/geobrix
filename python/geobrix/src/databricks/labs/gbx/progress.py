@@ -14,17 +14,17 @@ A daemon thread prints a ``still running`` line every ``beat`` seconds. The thre
 calls and only prints, so it works on Serverless and on Spark Connect. The helper never counts rows
 itself: pass in a number you already have.
 
-A heartbeat says more than the time. On a Spark Connect session (Serverless, and notebooks on
-DBR 17.3 and later) it also shows the live stage, tasks and bytes read, which the session reports to
+A heartbeat says more than the time. On a Spark Connect session (Serverless, or a cluster in
+standard access mode) it also shows the live stage, tasks and bytes read, which the session reports to
 a callback the helper registers for the block. Pass ``status=`` a function that returns text and each
 beat appends it too; the function must not call Spark (listing a folder is fine). A beat also says
 when the step has run past the upper bound of ``expected``:
 
->>> with step("Exporting the series", expected="1 to 15 min", status=series_status(root)):
+>>> with step("Exporting the series", expected="1 to 5 min", status=series_status(root)):
 ...     gbx_tiles_to_pmtiles(spark, table, root, time="all")
-... Exporting the series (expect 1 to 15 min)
-...     still running (Exporting the series): 6 min 0 s - Spark: stage 41, 212 of 864 tasks, 8 running, 3.2 GB read; 1,204 of 8,760 steps written, 3.1 GB, ~14 min left
-...     still running (Exporting the series): 16 min 0 s (past the expected 1 to 15 min) - 8,100 of 8,760 steps written, 9.6 GB, ~1 min left
+... Exporting the series (expect 1 to 5 min)
+...     still running (Exporting the series): 3 min 9 s - Spark: stage 156, 8 of 32 tasks, 8 running, 66.3 MB read; 2,919 of 8,760 steps written, 140.0 MB, ~6 min left
+...     still running (Exporting the series): 6 min 25 s (past the expected 1 to 5 min) - Spark: stage 155, 0 of 2 tasks, 66.3 MB read; 8,760 of 8,760 steps written, 417.2 MB, writing the root
 """
 
 from __future__ import annotations

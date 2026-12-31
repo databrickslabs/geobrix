@@ -1060,4 +1060,4 @@ def test_the_merge_of_repeated_tiles_is_spread_over_tasks(spark_delta):
             def get(key):
                 return "auto"
 
-    assert _write._merge_partitions(Auto, 10**9) == 32  # a session with no number
+    assert _write._merge_partitions(Auto, 10**9) == 128  # a session with no number

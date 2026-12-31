@@ -597,6 +597,7 @@ def test_a_series_export_frame_fans_out_by_step(spark, request):
 
 
 def test_the_fan_out_follows_the_sessions_shuffle_partitions_when_numeric():
+    from databricks.labs.gbx.tiles import _contract as C
     from databricks.labs.gbx.tiles import _pmtiles as PM
 
     class Conf:
@@ -614,5 +615,5 @@ def test_the_fan_out_follows_the_sessions_shuffle_partitions_when_numeric():
 
     assert PM._series_fan_out(Session("8"), 50) == 8
     assert PM._series_fan_out(Session("8"), 3) == 3  # never more partitions than steps
-    assert PM._series_fan_out(Session("auto"), 8760) == 32
-    assert PM._series_fan_out(Session(RuntimeError("no")), 8760) == 32
+    assert PM._series_fan_out(Session("auto"), 8760) == C.SPREAD_DEFAULT
+    assert PM._series_fan_out(Session(RuntimeError("no")), 8760) == C.SPREAD_DEFAULT

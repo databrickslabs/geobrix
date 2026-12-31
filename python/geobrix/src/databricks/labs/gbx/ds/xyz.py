@@ -568,12 +568,12 @@ class XyzSeriesWriter(DataSourceWriter):
                 time_format=time_format,
                 scheme=self.scheme,
             )
-        self.write_id = S.write_id_for(
-            opts
+        self.write_id = (
+            S.new_write_id()
         )  # in the marker of every step this write completes
-        self.noted = S.safe_write(
-            opts.get("writeid")
-        )  # an export call reads this write's notes
+        self.note_id = S.note_id_for(
+            opts
+        )  # the export call that reads this write's notes names them
         S.mark_write(self.root, self.write_id)
         try:
             # internal: how many steps a tile-table export writes, for the status line of a long export
@@ -879,7 +879,8 @@ class XyzSeriesWriter(DataSourceWriter):
                 retain=self.retain,
                 catalog=self.catalog,
                 write_id=self.write_id,
-                note=self.noted,
+                note=self.note_id is not None,
+                note_id=self.note_id,
             )
         except BaseException:
             self._remove_own_steps(list(merged))

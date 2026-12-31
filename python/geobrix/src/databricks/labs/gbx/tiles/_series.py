@@ -20,6 +20,7 @@ machine shows late is not dropped. A write returns only once the root and the re
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import logging
 import os
@@ -51,6 +52,9 @@ _EMPTY = "\0empty"  # ``ignored`` value of an empty step folder (a task made it 
 _OWN_FILES = set(ROOT.values()) | {MARKER, "collection.json", "items.json"}
 _TMP = ".tmp-"  # in the name of a file ``write_json`` is writing
 _LOG = ".gbx-series.d"  # the record: one version per publish round, see ``_Record``
+_TOKEN = re.compile(
+    r"\d{4}(\d{2}(\d{2}(T\d{2}(\d{2}(\d{2}(\.\d{3}(\d{3})?)?)?)?Z?)?)?)?"
+)  # the token the writer makes (``_time.token`` without a timeFormat)
 _REV = re.compile(r"[0-9a-f]{32}")  # a version id: ``uuid4().hex``
 _WRITE = re.compile(r"[0-9a-f]{8,32}")  # a write id: hex, as the writers make it
 _log = logging.getLogger(__name__)
@@ -70,11 +74,18 @@ def safe_token(tok: Any) -> bool:
     )
 
 
-def write_id_for(opts: Dict[str, Any]) -> str:
-    """The id of a write: the one its caller gave in the internal option ``writeId`` (an export call that reads the notes
-    of its own write), else a new one."""
-    given = opts.get("writeid")
-    return given if safe_write(given) else uuid.uuid4().hex[:12]
+def new_write_id() -> str:
+    """The id of a write, always made here: it names the write's temporary files, guards, marks and the stamp on its
+    steps, so it must be unique to the write and is never taken from a caller's options.
+    """
+    return uuid.uuid4().hex[:12]
+
+
+def note_id_for(opts: Dict[str, Any]) -> Optional[str]:
+    """The id a caller gave in the internal option ``noteId``, or None: it names the note file of the write and nothing
+    else, so the call that wrote the series reads only its own write's notes."""
+    given = opts.get("noteid")
+    return given if safe_write(given) else None
 
 
 def safe_write(write: Any) -> bool:
@@ -1062,6 +1073,7 @@ def publish(
     attempts: int = 8,
     write_id: Optional[str] = None,
     note: bool = True,
+    note_id: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], List[str]]:
     """Rebuild the root from the complete steps; apply the rolling window (this write's, else the recorded one); add a
     version to the record, write the marker and the root (and the STAC files), then delete the expired steps. Returns
@@ -1094,7 +1106,7 @@ def publish(
     if catalog == "stac" and s.kind == "local":
         _stac_datetime("", s)  # refused before anything is written
     os.makedirs(root, exist_ok=True)
-    p = _Publish(root, s, base, touched, retain, attempts, write_id, note)
+    p = _Publish(root, s, base, touched, retain, attempts, write_id, note, note_id)
     try:
         while True:
             p.rounds()
@@ -1133,7 +1145,16 @@ class _Publish:
     """The state of one ``publish`` across its rounds."""
 
     def __init__(
-        self, root, s, base, touched, retain, attempts, write_id, note=True
+        self,
+        root,
+        s,
+        base,
+        touched,
+        retain,
+        attempts,
+        write_id,
+        note=True,
+        note_id=None,
     ) -> None:
         self.root, self.s, self.base, self.attempts, self.write_id = (
             root,
@@ -1143,6 +1164,9 @@ class _Publish:
             write_id,
         )
         self.note = note  # a lost window is also left as a file for the export call that wrote the series to print
+        self.note_id = (
+            note_id or write_id
+        )  # the name of that file: the caller's id, never the write's own stamp
         self.explicit = retain is not None
         self.asked = (
             None if retain == "all" else retain
@@ -1389,7 +1413,7 @@ class _Publish:
         try:
             from databricks.labs.gbx import progress
 
-            progress.export_note(self.root, text, self.write_id)
+            progress.export_note(self.root, text, self.note_id)
         except Exception:  # noqa: BLE001 - a note is a courtesy
             pass
 
@@ -1726,22 +1750,14 @@ def begin(
         )  # fmt: skip
 
 
-def _own_only(root: str) -> bool:
-    """Whether ``root`` holds nothing but GeoBrix's own entries (the record folder and the marker): what a clear leaves
-    when it is killed, which is still a series root, not someone else's folder."""
-    try:
-        return all(e.name in (_LOG, MARKER) for e in os.scandir(root))
-    except FileNotFoundError:
-        return True
-
-
 def _is_foreign(root: str) -> bool:
-    """A non-empty folder that is no GeoBrix series: it has no marker and holds more than GeoBrix's own entries."""
-    return (
-        os.path.isdir(root)
-        and not os.path.isfile(os.path.join(root, MARKER))
-        and not _own_only(root)
-    )
+    """A non-empty folder that is no GeoBrix series: the marker is what makes a folder one."""
+    try:
+        return not os.path.isfile(os.path.join(root, MARKER)) and any(
+            True for _ in os.scandir(root)
+        )
+    except (FileNotFoundError, NotADirectoryError):
+        return False
 
 
 def prepare_root(
@@ -1761,12 +1777,16 @@ def prepare_root(
             if isinstance(cleared, str) and _REV.fullmatch(cleared)
             else None
         )
-        if done is not None and os.path.isfile(done):
+        if (
+            done is not None
+            and os.path.isfile(done)
+            and os.path.isfile(os.path.join(root, MARKER))
+        ):  # the client's clear keeps the marker: a folder without one is no series, whatever files it holds
             os.remove(done)  # this id is spent: it never skips a clear again
             _remove_root_docs(root)
         else:
             clear_root(root)
-    elif _is_foreign(root) and os.listdir(root):
+    elif _is_foreign(root):
         raise _refuse(
             f"{root} is not empty and not a GeoBrix tile series",
             "write to an empty or new folder",
@@ -1853,17 +1873,30 @@ def end_unfinished(root: str) -> None:
         os.remove(os.path.join(root, MARKER))
 
 
+def _is_token(name: str, time_format: Optional[str]) -> bool:
+    """Whether ``name`` is a step token as the writer makes it: the ISO basic form, or what the series' ``timeFormat``
+    writes (it parses with it and writes back the same name)."""
+    if time_format is None:
+        return _TOKEN.fullmatch(name) is not None
+    try:
+        return dt.datetime.strptime(name, time_format).strftime(time_format) == name
+    except ValueError:
+        return False
+
+
 def clear_plan(root: str) -> Tuple[List[str], "_Record"]:
     """What an overwrite clears at ``root``, from one listing and one read of the record: ``(entry names, the record)``.
 
-    Only step entries go: those the record names, and unrecorded ones older than ``ORPHAN_AGE`` (a younger one may be a
-    step another machine is writing, or has just published). A name that is no step (a file of someone else's, a dot file,
+    Only step entries go: those the record names, and unrecorded ones older than ``ORPHAN_AGE`` whose name is a step
+    token as the writer makes it (a younger one may be a step another machine is writing, or has just published; a
+    name such as a user's ``latest`` link is never ours). A name that is no step (a file of someone else's, a dot file,
     a folder named like an archive) stays. A link named like a step is a step entry, removed as a link. A step another
     write publishes after this read is not in the plan, so the clear never touches it.
     """
     entries = list(os.scandir(root))
     rec = _record(root)
-    layout = (read_marker(root) or {}).get("layout")
+    marker = read_marker(root) or {}
+    layout, time_format = marker.get("layout"), marker.get("time_format")
     now = time.time()
     names: List[str] = []
     odd = 0
@@ -1888,6 +1921,8 @@ def clear_plan(root: str) -> Tuple[List[str], "_Record"]:
         if tok in rec.steps:
             names.append(n)
             continue
+        if not _is_token(tok, time_format):
+            continue  # an unrecorded name the writer could not have made (a user's ``latest``, a backup): never ours
         try:
             young = now - e.stat(follow_symlinks=False).st_mtime < ORPHAN_AGE
         except OSError:
@@ -1953,12 +1988,10 @@ def clear_root(
     if plan is None and next(os.scandir(root), None) is None:
         return 0, None
     if not os.path.isfile(os.path.join(root, MARKER)):
-        if _is_foreign(root):
-            raise _refuse(
-                f"{root} is not empty and not a GeoBrix tile series",
-                "write to an empty or new folder",
-            )
-        return 0, None  # only GeoBrix's own entries: nothing to clear
+        raise _refuse(
+            f"{root} is not empty and not a GeoBrix tile series",
+            "write to an empty or new folder",
+        )
     names, rec = plan if plan is not None else clear_plan(root)
     if remove is not None:
         removed = remove(root, names)

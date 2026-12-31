@@ -374,23 +374,23 @@ def _write_series(
     from databricks.labs.gbx import progress
     from databricks.labs.gbx.ds._listing import to_local_path
 
-    write_id = uuid.uuid4().hex[
+    note_id = uuid.uuid4().hex[
         :12
-    ]  # the writer's id: this call reads only the notes of its own write
-    opts = {**opts, "writeId": write_id}
+    ]  # names the notes of this write: this call reads only its own (the writer's own id is its own)
+    opts = {**opts, "noteId": note_id}
     if mode == "overwrite" and kind is not None:
         cleared = _clear_old_steps(spark, path, layout, opts, kind)
         if cleared is not None:
             opts = {
                 **opts,
                 "clearedWith": cleared,
-            }  # the marker holds this id: any other is ignored
+            }  # the root holds a file named by this id; any other id is ignored
     writer = frame.write.format(writer_format).mode(mode)
     for key, value in opts.items():
         writer = writer.option(key, str(value))
     writer.save(path)
     progress.say_notes(
-        to_local_path(path).rstrip("/"), write_id
+        to_local_path(path).rstrip("/"), note_id
     )  # what the publish left for the user (a window that lost)
     return path
 

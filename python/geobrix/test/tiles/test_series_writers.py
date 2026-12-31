@@ -2775,25 +2775,17 @@ def test_a_rerun_after_the_client_cleared_and_was_killed_works(tmp_path):
         assert _on_disk(root) == _published(root) == ["20260601T05Z"]
 
 
-def test_a_root_holding_only_geobrix_dot_entries_is_a_series_root(tmp_path):
-    """An in-process clear killed after it removed the marker leaves the record folder only: not a foreign folder."""
+def test_a_folder_holding_only_the_record_folder_is_not_a_series_root(tmp_path):
+    """The marker is what makes a folder a GeoBrix series: a folder with only a ``.gbx-series.d`` in it is refused like any
+    other foreign folder, and nothing in it is touched."""
     root = tmp_path / "s"
-    first = _whole(root)
-    first.commit([first.write(iter(steps([0, 1])))])
-    S.clear_root(str(root))
-    (
-        os.remove(root / ".gbx-series.json")
-        if (root / ".gbx-series.json").exists()
-        else None
-    )
-    assert sorted(os.listdir(root)) == [".gbx-series.d"]
+    (root / ".gbx-series.d").mkdir(parents=True)
+    (root / ".gbx-series.d" / "keep.txt").write_text("mine")
     for overwrite in (True, False):
-        w = _pm_over(root) if overwrite else _whole(root)
-        w.commit([w.write(iter(steps([5])))])
-        assert _on_disk(root) == ["20260601T05Z"]
-        S.clear_root(str(root))
-        if (root / ".gbx-series.json").exists():
-            os.remove(root / ".gbx-series.json")
+        with pytest.raises(Exception, match="Fix"):
+            _pm_over(root) if overwrite else _whole(root)
+        assert (root / ".gbx-series.d" / "keep.txt").read_text() == "mine"
+        assert os.listdir(root) == [".gbx-series.d"]
 
 
 def test_an_overwrite_starts_a_new_window(tmp_path):
@@ -2874,3 +2866,59 @@ def test_a_directory_named_like_an_archive_does_not_fail_the_clear(tmp_path):
     _pm_over(root)
     assert (odd / "x").read_text() == "keep"  # left as it is, not a step
     assert not (root / "20260601T00Z.pmtiles").exists()
+
+
+def test_a_planted_hand_off_file_does_not_skip_the_foreign_folder_refusal(tmp_path):
+    root = _foreign(tmp_path)
+    (root / "series.json").write_text("{}")
+    (root / "collection.json").write_text("{}")
+    planted = "a" * 32
+    (root / f".gbx-cleared.{planted}").write_text("")
+    before = sorted(os.listdir(root))
+    with pytest.raises(Exception, match="Fix"):
+        _pm_over(root, clearedwith=planted)
+    assert sorted(os.listdir(root)) == before
+    assert (root / "series.json").exists() and (root / "collection.json").exists()
+
+
+def test_the_orphan_sweep_removes_only_names_of_the_step_token_format(tmp_path):
+    """A name that is not what the writer makes (a user's ``latest`` link, an old file) is never removed, however old; a
+    folder step of the token format is."""
+    root = tmp_path / "f"
+    first = _xyz_writer(root)
+    first.commit([first.write(iter(steps([0, 1])))])
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    then = time.time() - S.ORPHAN_AGE - 60
+    latest = root / "latest"
+    os.symlink(outside, latest)
+    os.utime(latest, (then, then), follow_symlinks=False)
+    plain = root / "backup"
+    plain.mkdir()
+    os.utime(plain, (then, then))
+    stray = root / "20260601T09Z"
+    stray.mkdir()
+    os.utime(stray, (then, then))
+    _xyz_over(root)
+    assert os.path.islink(latest) and plain.is_dir() and outside.is_dir()
+    assert not stray.exists()
+    assert not (root / "20260601T00Z").exists()
+
+
+def test_a_write_id_a_caller_gives_is_never_the_writers_own(tmp_path):
+    """Two writers on one root, the second told the first's id by an option: each keeps its own mark, partials and
+    steps, and the second failing removes nothing of the first's."""
+    root = tmp_path / "s"
+    a = _whole(root)
+    msg = a.write(iter(steps([0, 1])))  # unpublished steps, stamped with a's id
+    b = _pm_writer(
+        root, timeUnit="hour", stepsWhole="true", writeId=a.write_id, noteId=a.write_id
+    )
+    assert b.write_id != a.write_id
+    assert os.path.exists(root / f".{a.write_id}.writing")
+    assert os.path.exists(root / f".{b.write_id}.writing")
+    b.abort([])  # b fails
+    assert os.path.exists(root / f".{a.write_id}.writing")
+    assert _on_disk(root) == ["20260601T00Z", "20260601T01Z"]
+    a.commit([msg])
+    assert _published(root) == ["20260601T00Z", "20260601T01Z"]

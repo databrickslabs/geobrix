@@ -590,10 +590,10 @@ class PMTilesSeriesWriter(DataSourceWriter):
         self.period = opts.get("period")  # declared by the user; never an inferred one
         # internal: the token unit of a tile-table export (its regular period when none was declared), see settings_for
         self.unit = opts.get("timeunit")
-        self.write_id = S.write_id_for(opts)  # in this write's temporary names
-        self.noted = S.safe_write(
-            opts.get("writeid")
-        )  # an export call reads this write's notes
+        self.write_id = S.new_write_id()  # in this write's temporary names
+        self.note_id = S.note_id_for(
+            opts
+        )  # the export call that reads this write's notes names them
         self.time_format = opts.get("timeformat")
         self.retain = opts.get("retain")
         self.catalog = S.check_writer_options("pmtiles", opts, self.kind)
@@ -784,7 +784,8 @@ class PMTilesSeriesWriter(DataSourceWriter):
                 retain=self.retain,
                 catalog=self.catalog,
                 write_id=self.write_id,
-                note=self.noted,
+                note=self.note_id is not None,
+                note_id=self.note_id,
             )
             published = True
         except BaseException:

@@ -335,18 +335,39 @@ def test_on_databricks_a_plain_driver_path_is_refused(monkeypatch, runtime):
         )  # refused before any session is used
 
 
-@pytest.mark.parametrize("path", ["/Volumes/main/geo/v/pyr", "/mnt/geo/pyr", "/mnt"])
-def test_on_databricks_a_volume_or_a_mount_may_hold_the_claim(monkeypatch, path):
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/Volumes/main/geo/v/pyr",
+        "/mnt/geo/pyr",
+        "/mnt",
+        "dbfs:/Volumes/main/geo/v/pyr",
+        "dbfs:///Volumes/main/geo/v/pyr",
+        "/dbfs/Volumes/main/geo/v/pyr",
+    ],
+)
+def test_on_databricks_a_volume_or_mnt_may_hold_the_claim(monkeypatch, path):
     monkeypatch.setenv("DATABRICKS_RUNTIME_VERSION", "17.3")
     G._check_claimable(path)
 
 
-def test_on_databricks_any_mount_point_may_hold_the_claim(monkeypatch):
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/local_disk0/pyr",
+        "/Workspace/Users/x/pyr",
+        "/data/lake/pyr",
+        "/dbfs/tmp/pyr",
+        "/Volumesx/pyr",
+    ],
+)
+def test_on_databricks_a_driver_mount_is_not_a_place_for_the_claim(monkeypatch, path):
+    """Whatever the driver mounts there (``/local_disk0``, ``/Workspace``, any mount point), a path-based Delta table
+    resolves through DBFS: only /Volumes and /mnt are the path itself."""
     monkeypatch.setenv("DATABRICKS_RUNTIME_VERSION", "17.3")
-    monkeypatch.setattr(os.path, "ismount", lambda p: p == "/data/lake")
-    G._check_claimable("/data/lake/geo/pyr")
-    with pytest.raises(ZarrError, match="DBFS"):
-        G._check_claimable("/data/other/pyr")
+    monkeypatch.setattr(os.path, "ismount", lambda p: True)
+    with pytest.raises(ZarrError, match=r"DBFS.*Fix: .*/Volumes/.*/mnt"):
+        G._check_claimable(path)
 
 
 # --- an interrupt between the claim and the lease -------------------------------------
@@ -522,3 +543,99 @@ def test_a_journal_that_cannot_be_removed_keeps_its_mark(tmp_path, monkeypatch):
         assert G.clear(root) is False
     assert os.path.join(root, G.JOURNAL) in str(w[0].message)
     assert os.path.exists(f"{root}/{G.COMMITTED}")
+
+
+# --- the rollback of a committed append, a restore that is killed, an unreadable mark ----------------
+
+
+def test_a_rollback_never_undoes_a_committed_append(tmp_path):
+    root = _pyramid(tmp_path)
+    write_id = _finished_append(root)
+    assert G.rollback(root, write_id) is False
+    assert open(f"{root}/0/time/zarr.json", "rb").read() == b'{"shape": [5]}'
+    assert os.path.exists(f"{root}/{G.JOURNAL}") and os.path.exists(
+        f"{root}/{G.COMMITTED}"
+    )
+
+
+def test_a_restore_that_is_killed_leaves_no_mark_for_recover_to_trust(
+    tmp_path, monkeypatch
+):
+    from databricks.labs.gbx.zarr import _sync
+
+    root = _pyramid(tmp_path)
+    before = _tree(tmp_path)
+    _finished_append(root)  # a journal and its mark
+    real, writes = _sync._atomic_write, []
+
+    def killed_after_one_write(path, parts, write_id, **k):
+        writes.append(path)
+        if len(writes) == 2:
+            raise KeyboardInterrupt
+        return real(path, parts, write_id, **k)
+
+    with monkeypatch.context() as m:
+        m.setattr(_sync, "_atomic_write", killed_after_one_write)
+        with pytest.raises(KeyboardInterrupt):
+            G.restore(root)
+    assert not os.path.exists(
+        f"{root}/{G.COMMITTED}"
+    )  # half restored, and no longer "committed"
+    assert os.path.exists(f"{root}/{G.JOURNAL}")
+    assert G.recover(root) is True  # so the next append finishes the restore
+    assert {k: v for k, v in _tree(tmp_path).items()} == before
+
+
+def test_a_read_error_on_the_mark_is_retried_and_then_raised(
+    tmp_path, monkeypatch, no_pause
+):
+    import errno
+
+    root = _pyramid(tmp_path)
+    write_id = _finished_append(root)
+    real_open, calls = open, []
+
+    def flaky(path, *a, **k):
+        if str(path).endswith(G.COMMITTED):
+            calls.append(1)
+            if len(calls) < 3:
+                raise OSError(errno.EIO, "input/output error")
+        return real_open(path, *a, **k)
+
+    monkeypatch.setattr("builtins.open", flaky)
+    with pytest.warns(RuntimeWarning, match="committed"):
+        assert (
+            G.recover(root) is False
+        )  # the third read answers: committed, so nothing restored
+    assert len(calls) == 3
+    assert open(f"{root}/0/time/zarr.json", "rb").read() == b'{"shape": [5]}'
+
+    _finished_append(root)
+    monkeypatch.setattr("builtins.open", lambda path, *a, **k: (_ for _ in ()).throw(OSError(errno.EIO, "io")) if str(path).endswith(G.COMMITTED) else real_open(path, *a, **k))  # fmt: skip
+    with pytest.raises(ZarrError, match=r"could not be read.*Fix: "):
+        G.recover(
+            root
+        )  # never read as "not committed", which would restore a finished append
+    assert open(f"{root}/0/time/zarr.json", "rb").read() == b'{"shape": [5]}'
+    del write_id
+
+
+def test_a_restore_removes_only_the_journal_it_applied(tmp_path, monkeypatch):
+    root = _pyramid(tmp_path)
+    mine = uuid.uuid4().hex
+    G.save(root, ["zarr.json", "0/zarr.json", "0/v/zarr.json", "0/time/zarr.json"], ["0/time"], mine)  # fmt: skip
+    _damage(root)
+    doc = G._load(root)
+    other = uuid.uuid4().hex
+    real_checked = G._checked
+
+    def and_another_append_saves_its_own(root_, doc_):
+        out = real_checked(root_, doc_)
+        G.save(root_, ["zarr.json"], [], other)  # saved between the load and the clear
+        return out
+
+    monkeypatch.setattr(G, "_checked", and_another_append_saves_its_own)
+    assert G._apply(root, doc) is True
+    assert G._load(root)["write_id"] == other  # not removed
+    assert G.clear(root, mine) is True and os.path.exists(f"{root}/{G.JOURNAL}")
+    assert G.clear(root, other) is True and not os.path.exists(f"{root}/{G.JOURNAL}")

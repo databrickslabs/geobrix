@@ -397,3 +397,66 @@ def test_bbox_crs_is_still_used_with_a_bbox(spark_delta, pyramid):
 
     o = parse_options(_opts(bbox="1,2,3,4", bboxCrs="EPSG:3857"))
     assert o.bbox == (1.0, 2.0, 3.0, 4.0) and o.bbox_crs == "EPSG:3857"
+
+
+def test_a_task_that_reads_resolved_crs_options_loads_no_pyproj():
+    """The reader resolves ``bboxCrs`` and ``gridCrs`` once, on the driver, and hands its tasks the canonical form:
+    parsing it there (``resolved=True``) loads no CRS library."""
+    import subprocess
+    import sys
+    import textwrap
+
+    code = textwrap.dedent("""
+        import sys
+        from databricks.labs.gbx.zarr.datasource import parse_options
+        o = parse_options({"path": "/x", "bbox": "1,2,3,4", "bboxCrs": "EPSG:3857", "gridCrs": "EPSG:5070"}, resolved=True)
+        assert (o.bbox_crs, o.grid_crs) == ("EPSG:3857", "EPSG:5070")
+        loaded = sorted(m for m in ("pyproj", "rasterio", "osgeo") if m in sys.modules)
+        assert not loaded, loaded
+        """)
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+
+
+def test_the_reader_carries_the_canonical_crs_to_its_tasks():
+    from databricks.labs.gbx.zarr.datasource import ZarrGbxReader
+
+    r = ZarrGbxReader(
+        {
+            "path": "/x/p.zarr",
+            "bbox": "1,2,3,4",
+            "bboxCrs": "epsg:3857",
+            "gridCrs": "EPSG:4326",
+        }
+    )
+    key = dict(r._key)
+    assert key["bboxcrs"] == "EPSG:3857" and key["gridcrs"] == "EPSG:4326"
+    assert r._opts.bbox_crs == "EPSG:3857"
+    with pytest.raises(ValueError, match=r"zarr_gbx: bboxCrs.*Fix: "):
+        ZarrGbxReader({"path": "/x/p.zarr", "bbox": "1,2,3,4", "bboxCrs": "garbage"})
+
+
+def test_validtime_on_another_output_is_refused_with_the_option_name():
+    from databricks.labs.gbx.zarr.datasource import parse_options
+
+    with pytest.raises(
+        ValueError, match=r"zarr_gbx: validTime.*output='tiles'.*Fix: drop validTime"
+    ) as e:
+        parse_options(_opts(output="tiles", validTime="true"))
+    assert "valid_time" not in str(e.value)
+
+
+def test_the_translation_leaves_the_store_s_own_names_alone():
+    from databricks.labs.gbx.zarr.datasource import _in_options
+
+    text = str(
+        _in_options(
+            ValueError(
+                "variable 'tile_size' and tile_size_x lie; Fix: drop tile_size, band_dim and bbox_crs."
+            )
+        )
+    )
+    assert "'tile_size'" in text and "tile_size_x" in text
+    assert "drop tileSize, bandDim and bboxCrs" in text and text.startswith(
+        "zarr_gbx: "
+    )

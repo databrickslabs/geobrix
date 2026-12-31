@@ -77,6 +77,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import hashlib
+import re
 import uuid
 from dataclasses import dataclass
 from typing import Iterator, Mapping, Sequence
@@ -189,25 +190,32 @@ def _choice(value: str, name: str, allowed: Sequence[str]) -> str:
     return text
 
 
-# The function parameters a refusal of ``_read`` or ``_tiles`` may name, in the option spelling of this reader.
+# The function parameters a refusal of ``_read`` or ``_tiles`` may still name, in this reader's option spelling. The
+# refusals a user can reach have option-named messages made here (``tileSize``, ``validTime``, ``bboxCrs``); this
+# is the net for the rest, and it replaces a whole token only: a variable called ``tile_size_x`` or quoted as
+# ``'tile_size'`` is a name of the store's, and stays.
 _OPTION_NAMES = (
-    ("bbox=(w, s, e, n)", "bbox=w,s,e,n"),
     ("bbox_crs", "bboxCrs"),
     ("grid_crs", "gridCrs"),
     ("tile_size", "tileSize"),
     ("band_dim", "bandDim"),
     ("virtual_tiles", "virtualTiles"),
-    ("valid_time=True", "validTime=true"),
-    ("drop valid_time", "drop validTime"),
 )
+_TOKENS = {
+    name: re.compile(rf"(?<![\w'\"`]){re.escape(name)}(?![\w'\"`])")
+    for name, _ in _OPTION_NAMES
+}
 
 
 def _in_options(e: ValueError) -> ValueError:
     """A ``ValueError`` of the shared planning code, worded for this reader's options (``tileSize``, not ``tile_size``)
     and prefixed ``zarr_gbx: `` like the reader's own refusals."""
-    text = str(e)
+    text = str(e).replace("bbox=(w, s, e, n)", "bbox=w,s,e,n")
     for name, option in _OPTION_NAMES:
-        text = text.replace(name, option)
+        text = _TOKENS[name].sub(option, text)
+    text = text.replace("drop valid_time=True", "drop validTime").replace(
+        "valid_time=True", "validTime=true"
+    )
     return ValueError(text if text.startswith("zarr_gbx: ") else f"zarr_gbx: {text}")
 
 
@@ -247,6 +255,14 @@ def _bbox(raw: str | None):
         raise _in_options(e) from None
 
 
+def _canonical_crs(text: str) -> str:
+    """``text`` as GeoBrix names the CRS it resolves to (an authority code, else WKT): the form the reader carries to
+    its tasks, which then resolve nothing (``parse_options(resolved=True)``)."""
+    from databricks.labs.gbx.core.crs import crs_to_exact_canonical, resolve_crs
+
+    return crs_to_exact_canonical(resolve_crs(text)) or text
+
+
 def _crs_option(text: str, name: str, example: str) -> None:
     """Refuse a CRS option GeoBrix cannot resolve, as the option is parsed (the CRS library is loaded only when a CRS
     option is given)."""
@@ -272,8 +288,52 @@ def _direct_error():
     )
 
 
-def parse_options(options: Mapping[str, str]) -> ZarrGbxOptions:
+def _cube_options(get, output: str, resolved: bool):
+    """``(level, resolution, bbox, bbox_crs, grid_crs, valid_time)`` of the options ``level``, ``resolution``,
+    ``bbox``, ``bboxCrs``, ``gridCrs`` and ``validTime`` (since 0.6.2), each checked. ``resolved``: the CRS options are
+    the driver's canonical ones, so they are not resolved again."""
+    level = (get("level") or "").strip() or None
+    resolution = None
+    if (raw := get("resolution")) is not None:
+        try:
+            resolution = float(raw)
+        except ValueError:
+            resolution = None
+        if resolution is None or not resolution > 0 or resolution == float("inf"):
+            raise _bad(
+                f"resolution must be a positive cell size, got {raw!r}.",
+                "write resolution=0.25, in the CRS units of the pyramid",
+            )
+    if level is not None and resolution is not None:
+        raise _bad("pass level or resolution, not both.", "drop one of them")
+    bbox = _bbox(get("bbox"))
+    bbox_crs = (get("bboxCrs") or "").strip() or None
+    if bbox_crs is not None and bbox is None:
+        raise _bad(
+            "bboxCrs applies with bbox, and no bbox is given.",
+            "add bbox=w,s,e,n, or drop bboxCrs",
+        )
+    if bbox_crs is not None and not resolved:
+        _crs_option(bbox_crs, "bboxCrs", "bboxCrs=EPSG:3857")
+    grid_crs = (get("gridCrs") or "").strip() or None
+    if grid_crs is not None and not resolved:
+        _crs_option(grid_crs, "gridCrs", "gridCrs=EPSG:5070")
+    valid_time = _flag(get("validTime", "false"), "validTime")
+    if valid_time and output != "table":
+        raise _bad(
+            f"validTime adds a column to output='table', and this read is output={output!r}.",
+            "drop validTime, or use output=table",
+        )
+    return level, resolution, bbox, bbox_crs or "EPSG:4326", grid_crs, valid_time
+
+
+def parse_options(
+    options: Mapping[str, str], *, resolved: bool = False
+) -> ZarrGbxOptions:
     """The parsed, checked options of a ``zarr_gbx`` read (names are case-insensitive).
+
+    ``resolved`` is for options the driver has parsed and made canonical (``ZarrGbxReader``): the CRS options are not
+    resolved again, so a task that reads them loads no CRS library to check them.
 
     Raises ``ValueError`` (its message ends with ``Fix:``) for an option that is not valid
     or that does not go with another, and ``ZarrAccessUnavailable`` for ``access="direct"``.
@@ -321,34 +381,9 @@ def parse_options(options: Mapping[str, str]) -> ZarrGbxOptions:
         else None
     )
     virtual_tiles = _flag(get("virtualTiles", "true"), "virtualTiles")
-    level = (get("level") or "").strip() or None
-    resolution = None
-    if (raw := get("resolution")) is not None:
-        try:
-            resolution = float(raw)
-        except ValueError:
-            resolution = None
-        if resolution is None or not resolution > 0 or resolution == float("inf"):
-            raise _bad(
-                f"resolution must be a positive cell size, got {raw!r}.",
-                "write resolution=0.25, in the CRS units of the pyramid",
-            )
-    if level is not None and resolution is not None:
-        raise _bad("pass level or resolution, not both.", "drop one of them")
-    bbox = _bbox(get("bbox"))
-    bbox_crs = (get("bboxCrs") or "").strip() or None
-    if bbox_crs is not None and bbox is None:
-        raise _bad(
-            "bboxCrs applies with bbox, and no bbox is given.",
-            "add bbox=w,s,e,n, or drop bboxCrs",
-        )
-    if bbox_crs is not None:
-        _crs_option(bbox_crs, "bboxCrs", "bboxCrs=EPSG:3857")
-    bbox_crs = bbox_crs or "EPSG:4326"
-    grid_crs = (get("gridCrs") or "").strip() or None
-    if grid_crs is not None:
-        _crs_option(grid_crs, "gridCrs", "gridCrs=EPSG:5070")
-    valid_time = _flag(get("validTime", "false"), "validTime")
+    level, resolution, bbox, bbox_crs, grid_crs, valid_time = _cube_options(
+        get, output, resolved
+    )
 
     for dim in dim_index:
         if dim in (sel or {}) or dim in (isel or {}):
@@ -534,6 +569,11 @@ def _tile_plans(opts: ZarrGbxOptions, cap: int, record=None):
     from databricks.labs.gbx.zarr import _read
 
     src, names, sel, isel, _, _, grid_crs = _open(opts, record)
+    if opts.tile_size not in (None, (256, 256)) and _read.tile_origins(src, names):
+        raise _bad(
+            "a tile-matrix level reads one tile per 256 x 256 chunk, which z, x and y name.",
+            "drop tileSize",
+        )
     return tuple(
         _read._plan_tile_set(
             None,
@@ -611,7 +651,7 @@ def _derive_state(key: tuple, cap: int | None) -> _State:
     """
     from databricks.labs.gbx.zarr._register import ReadRecord, task_walk
 
-    opts = parse_options(dict(key))
+    opts = parse_options(dict(key), resolved=True)
     record = ReadRecord()
     with task_walk():  # several tasks of a node may derive at once: walk narrower than the planner
         shared = (
@@ -813,10 +853,23 @@ class ZarrGbxReader(DataSourceReader):
     _units_per_task = _UNITS_PER_TASK  # see ``_pack_units``
 
     def __init__(self, options: Mapping[str, str]):
+        key = tuple(sorted((str(k).lower(), str(v)) for k, v in dict(options).items()))
+        parse_options(
+            dict(key)
+        )  # the checks, on the driver: the CRS options are resolved here, once
+        # what a task is handed is canonical, so no task resolves a CRS only to check an option
         self._key = tuple(
-            sorted((str(k).lower(), str(v)) for k, v in dict(options).items())
+            (
+                k,
+                (
+                    _canonical_crs(v.strip())
+                    if k in ("bboxcrs", "gridcrs") and v.strip()
+                    else v
+                ),
+            )
+            for k, v in key
         )
-        self._opts = parse_options(dict(self._key))
+        self._opts = parse_options(dict(self._key), resolved=True)
         self._nonce = uuid.uuid4().hex  # one per read: Spark makes a reader for each
         self._carried = None  # the planner's state, in a task's copy of the reader (``__getstate__``)
         self._planned = None  # the planner's (partitions, state), on the planner only

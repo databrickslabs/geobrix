@@ -13,9 +13,9 @@ go wrong with that, and this module answers both for ``gbx_zarr_pyramid(mode="ap
   running removes the directory, as the refusal says. The lease is released on success and on failure. It is a
   claim in a table, so it needs a Spark session with Delta (every GeoBrix pyramid build has one) and a pyramid path
   Spark can write as a path-based Delta table. On Databricks that is a Unity Catalog Volume (``/Volumes/...``): a
-  path-based table at a plain driver path (``/tmp``, ``/local_disk0``) resolves through DBFS, not the pyramid's own
-  storage, so ``acquire`` refuses it there; a mount (``/mnt``, or any mount point) is the path itself and serves
-  (``_check_claimable``). Off Databricks (a local session, the tests) any local path serves. The claim is taken
+  path-based table resolves its path through DBFS, so on Databricks ``acquire`` takes only ``/Volumes/...`` and
+  ``/mnt/...`` (``_check_claimable``); a driver path such as ``/tmp``, ``/local_disk0`` or ``/Workspace`` is refused,
+  whatever the driver mounts there. Off Databricks (a local session, the tests) any local path serves. The claim is taken
   out again if the append is interrupted (``KeyboardInterrupt`` included) between the commit and the return of
   ``acquire``, and on release.
 - **An append that stops part way** (an error, or the driver killed) would leave documents and coordinates that
@@ -97,32 +97,33 @@ def _on_databricks() -> bool:
     return bool(os.environ.get("DATABRICKS_RUNTIME_VERSION", "").strip())
 
 
-def _on_a_mount(norm: str) -> bool:
-    """``norm`` lies under a Unity Catalog Volume, ``/mnt``, or a mount point of the driver's file system: places a
-    path-based Delta table reaches as the path itself (``_register._local_root`` supports "any mounted file
-    system")."""
-    if norm == "/Volumes" or norm.startswith(("/Volumes/", "/mnt/")) or norm == "/mnt":
-        return True
-    parts = norm.split(os.sep)
-    return any(
-        os.path.ismount(os.sep.join(parts[:i]) or os.sep) for i in range(2, len(parts))
-    )
+def _volume_path(root: str) -> str:
+    """``root`` with the spellings of a Volume path Spark and the DBFS FUSE mount use (``dbfs:/Volumes/...``,
+    ``dbfs:///Volumes/...``, ``/dbfs/Volumes/...``) as ``/Volumes/...``; any other path is only normalized.
+    """
+    text = root.strip()
+    if text.startswith("dbfs:"):
+        text = "/" + text[len("dbfs:") :].lstrip("/")
+    if text == "/dbfs/Volumes" or text.startswith("/dbfs/Volumes/"):
+        text = text[len("/dbfs") :]
+    return os.path.normpath(text)
 
 
 def _check_claimable(root: str) -> None:
-    """Refuse a pyramid path that would put the claim somewhere other than the pyramid's own storage: on
-    Databricks a path-based Delta table at a plain driver path (``/tmp``, ``/local_disk0``) resolves through DBFS,
-    not to the file the pyramid lives in. A Volume, ``/mnt`` and a mounted path are the path itself (since 0.6.2).
-    """
+    """Refuse a pyramid path that would put the claim somewhere other than the pyramid's own storage. A path-based
+    Delta table on Databricks resolves its path through DBFS, so the claim is the pyramid's own only on a Unity
+    Catalog Volume (``/Volumes/...``) or a DBFS mount (``/mnt/...``); a driver path (``/tmp``, ``/local_disk0``,
+    ``/Workspace``, whatever the driver's own file system mounts there) is refused (since 0.6.2). Off Databricks (a
+    local session, the tests) any local path serves."""
     if not _on_databricks():
         return
-    norm = os.path.normpath(root)
-    if _on_a_mount(norm):
+    norm = _volume_path(root)
+    if norm in ("/Volumes", "/mnt") or norm.startswith(("/Volumes/", "/mnt/")):
         return
     raise ZarrError(
         f"the append lease of {root} is a Delta table at that path, and on Databricks a path that is not on a "
-        "Volume or a mount resolves through DBFS, not the pyramid's own storage, so the claim would not guard it",
-        fix="keep the pyramid on a Volume, /Volumes/<catalog>/<schema>/<volume>/..., or on a mount, to append to it",
+        "Volume or under /mnt resolves through DBFS, not the pyramid's own storage, so the claim would not guard it",
+        fix="keep the pyramid on a Volume, /Volumes/<catalog>/<schema>/<volume>/..., or under /mnt, to append to it",
     )
 
 
@@ -303,6 +304,17 @@ def _load(root: str):
         raise _refuse(root, f"it cannot be read: {e}") from e
 
 
+def _journal_id(root: str) -> str | None:
+    """The write id of the journal on disk now (not the one a caller loaded earlier), or ``None`` when it is not
+    there or not readable."""
+    try:
+        with open(os.path.join(root, JOURNAL)) as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return doc.get("write_id") if isinstance(doc, dict) else None
+
+
 def _layout(root: str):
     """``(documents, coordinate dirs)`` the pyramid at ``root`` has by its own root document: the paths (relative, with
     ``/``) a journal may name. The root's ``multiscales`` layout gives the levels, ``gbx:cube`` the variables and the
@@ -392,10 +404,15 @@ def restore(root: str) -> bool:
 
 
 def _apply(root: str, doc) -> bool:
-    """Restore from the journal ``doc``, loaded once by the caller: what was checked is what is restored."""
+    """Restore from the journal ``doc``, loaded once by the caller: what was checked is what is restored. The commit
+    mark goes first: a restore that is killed half way leaves a pyramid that is neither the old one nor the new one,
+    and a mark left standing would have the next ``recover`` trust it and restore nothing.
+    """
     from databricks.labs.gbx.zarr._sync import _atomic_write
 
     write_id, files, documents, dirs = _checked(root, doc)
+    with contextlib.suppress(OSError):
+        os.unlink(os.path.join(root, COMMITTED))
     docs = set(documents)
     # documents first, the root's last; then the coordinate chunks, and the ones the append added go
     ordered = sorted(docs, key=lambda k: (k == "zarr.json", k))
@@ -412,7 +429,7 @@ def _apply(root: str, doc) -> bool:
                 if rel not in files and not n.startswith("."):
                     with contextlib.suppress(OSError):
                         os.unlink(p)
-    clear(root)
+    clear(root, write_id)  # the journal it applied, not one another append saved since
     return True
 
 
@@ -420,7 +437,8 @@ def rollback(root: str, write_id: str | None = None) -> bool:
     """The restore of an append that failed: ``restore``, and only of the journal this append saved. With
     ``write_id`` (the append's), a journal with another one is left alone and ``False`` is returned: another append
     started since (its ``recover`` restored this journal and it saved its own), and restoring its journal now would
-    undo its work. The journal is loaded once, so the id checked is the journal restored.
+    undo its work. A committed journal is never rolled back: the append finished (its root is written), and a restore
+    would undo it. The journal is loaded once, so the id checked is the journal restored.
     """
     doc = _load(root)
     if doc is None:
@@ -428,6 +446,8 @@ def rollback(root: str, write_id: str | None = None) -> bool:
     if write_id is not None and (
         not isinstance(doc, dict) or doc.get("write_id") != write_id
     ):
+        return False
+    if _committed(root, doc):
         return False
     return _apply(root, doc)
 
@@ -442,18 +462,41 @@ def commit(root: str, write_id: str) -> None:
     _atomic_write(os.path.join(root, COMMITTED), [write_id.encode("ascii")], write_id)
 
 
+def _mark(root: str) -> str | None:
+    """The write id the commit mark holds, or ``None`` when there is no mark. A read that fails for another reason
+    (a Volume that hiccups) is tried again, ``_READ_ATTEMPTS`` times, and then raises: an unreadable mark is not an
+    absent one, and reading it as absent would restore from a journal of an append that finished.
+    """
+    path = os.path.join(root, COMMITTED)
+    for attempt in range(_READ_ATTEMPTS):
+        try:
+            with open(path, "rb") as f:
+                return f.read().decode("ascii", "replace").strip()
+        except FileNotFoundError:
+            return None
+        except OSError as e:
+            if attempt + 1 < _READ_ATTEMPTS:
+                _pause(attempt)
+                continue
+            raise ZarrError(
+                f"the commit mark {path} of the append journal could not be read {_READ_ATTEMPTS} times ({e}), so it "
+                "is not known whether the append that left the journal finished",
+                fix=f"check that the pyramid's Volume is reachable and run the append again; if it stays unreadable, "
+                f"and the pyramid's root document holds the steps of that append, delete {path} and "
+                f"{os.path.join(root, JOURNAL)}",
+            ) from e
+    return None  # unreachable
+
+
 def _committed(root: str, doc) -> bool:
     """The journal ``doc`` is the one the commit mark names."""
-    try:
-        with open(os.path.join(root, COMMITTED), "rb") as f:
-            mark = f.read().decode("ascii", "replace").strip()
-    except OSError:
-        return False
-    return isinstance(doc, dict) and doc.get("write_id") == mark
+    mark = _mark(root)
+    return mark is not None and isinstance(doc, dict) and doc.get("write_id") == mark
 
 
-def clear(root: str) -> bool:
+def clear(root: str, write_id: str | None = None) -> bool:
     """Remove the journal, its commit mark and any temp file of one that was being written when a driver was killed.
+    With ``write_id``, only the journal of that write id: one another append saved since is left, with its mark.
     ``False`` and a ``RuntimeWarning`` naming the journal when it cannot be removed: it stays, with its mark (the mark
     goes last), and the next append deals with it (``recover``)."""
     left = None
@@ -465,6 +508,9 @@ def clear(root: str) -> bool:
         ):
             with contextlib.suppress(OSError):
                 os.unlink(os.path.join(root, name))
+    if write_id is not None and JOURNAL in names:
+        if _journal_id(root) != write_id:
+            return True  # not the journal this call is about: it is not ours to remove
     if JOURNAL in names:
         try:
             os.unlink(os.path.join(root, JOURNAL))

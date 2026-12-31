@@ -696,8 +696,17 @@ def _hold_back(monkeypatch):
     """The moves of a driver that is killed: it restores nothing and releases nothing."""
     from databricks.labs.gbx.zarr import _append_guard as G
 
-    monkeypatch.setattr(G, "rollback", lambda root: False)
+    calls = []
+
+    def no_rollback(root, write_id=None):
+        calls.append(
+            (root, write_id)
+        )  # the append asked for its restore, as it does when it fails: the kill denies it
+        return False
+
+    monkeypatch.setattr(G, "rollback", no_rollback)
     monkeypatch.setattr(G.Lease, "release", lambda self: None)
+    return calls
 
 
 def test_an_append_that_fails_inside_write_documents_is_taken_back(
@@ -781,10 +790,12 @@ def test_a_killed_append_is_restored_by_the_next_one_from_its_journal(
         raise RuntimeError("the driver is gone")
 
     with monkeypatch.context() as m:
-        _hold_back(m)
+        asked = _hold_back(m)
         m.setattr(P, "_run_levels", dies)
         with pytest.raises(RuntimeError, match="the driver is gone"):
             gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
+    # the append did ask for its rollback, with its write id, and the simulated kill refused it
+    assert len(asked) == 1 and len(asked[0][1]) == 32
     assert os.path.exists(f"{out}/{G.JOURNAL}") and len(_claims(spark_delta, out)) == 1
     assert not os.path.exists(
         f"{out}/{G.COMMITTED}"
@@ -1320,7 +1331,7 @@ def test_a_kill_after_the_root_rewrite_loses_and_redoes_no_steps(
     src, out, kw = _grow(spark_delta, tmp_path)
     H.extend_plain_hours(src, 2, clouds=True)
 
-    def killed(root):
+    def killed(root, write_id=None):
         if os.path.exists(
             f"{root}/{G.COMMITTED}"
         ):  # the append's own clear, after the root and the mark
@@ -1413,3 +1424,33 @@ def test_an_append_under_another_budget_or_slots_equals_one_create(
     assert got["steps_written"] == 3
     _assert_same_pyramid(want, out, names)
     _assert_same_objects(want, out)
+
+
+def test_an_append_that_fails_after_its_mark_is_not_rolled_back(
+    spark_delta, tmp_path, monkeypatch
+):
+    """The commit mark is down and the error comes after it (the mark's own write failing late, an interrupt): the
+    append is finished, so the pyramid is not restored to three steps. The error still reaches the caller; the next
+    append removes the journal and has nothing to add."""
+    import os
+
+    from databricks.labs.gbx.zarr import _append_guard as G
+
+    src, out, kw = _grow(spark_delta, tmp_path)
+    H.extend_plain_hours(src, 2, clouds=True)
+    real = G.commit
+
+    def commits_then_fails(root, write_id):
+        real(root, write_id)
+        raise RuntimeError("the volume hiccuped after the mark")
+
+    with monkeypatch.context() as m:
+        m.setattr(G, "commit", commits_then_fails)
+        with pytest.raises(RuntimeError, match="after the mark"):
+            gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
+    assert zarr.open_array(f"{out}/0/time", mode="r")[:].tolist() == [0, 1, 2, 3, 4]
+    assert os.path.exists(f"{out}/{G.COMMITTED}")
+    with pytest.warns(RuntimeWarning, match="committed"):
+        got = gbx_zarr_pyramid(spark_delta, str(src), out, mode="append", time="latest")
+    assert got["steps_written"] == 0
+    _equals_a_create(spark_delta, src, out, kw, tmp_path)

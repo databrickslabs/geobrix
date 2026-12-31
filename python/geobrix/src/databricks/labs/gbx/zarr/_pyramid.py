@@ -2733,7 +2733,7 @@ def _append_held(
             # the error being raised is the one to read; the journal stays, and the next append restores from it
             _LOG.warning("could not restore %s from its append journal", root)
         raise
-    guard.clear(root)
+    guard.clear(root, write_id)
     return {
         "path": root,
         "mode": "append",

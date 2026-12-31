@@ -2245,6 +2245,12 @@ def gbx_zarr_read(
     a variable with no such grid is left out, with a warning; one named in ``variables``
     raises.
 
+    A level of a tile-matrix pyramid (``gbx:tms``, ``WebMercatorQuad`` or ``WorldCRS84Quad``) read as
+    tiles is one web tile per 256 x 256 chunk, and adds the columns ``z``, ``x`` and ``y`` (``INT``, since
+    0.6.2) after ``source`` and ``tile``: ``gbx_tile_id(z, x, y)`` keys them, and a tile series or a table
+    written from them is readable from a warehouse. A ``bbox`` keeps the tile each window lies in. Another
+    ``tile_size`` raises ``ValueError``. Other stores and other outputs have no such columns.
+
     ``access`` is how the tasks reach the store's files: ``"fuse"`` reads them through the
     Volume mount; ``"direct"`` reads byte ranges straight from the Volume's cloud storage with
     temporary credentials Unity Catalog vends to the driver for this call (many small ranges
@@ -2384,17 +2390,55 @@ _TILE_BATCH = 512  # virtual tiles per Arrow batch
 _MATERIALIZED_BATCH = 8  # materialized tiles per Arrow batch (each holds its bytes)
 
 
-@functools.lru_cache(maxsize=1)
-def _tiles_arrow() -> pa.Schema:
-    """The Arrow schema of a tiles batch: the declared ``(source, tile)`` schema itself
-    (``reader_schema_v2``), nullability included. A tile row is never NULL here (an
-    unreadable tile raises), so its fields are the declared NOT NULL ones, as every raster
-    reader declares them; Spark 4.1+ fails a ``zarr_gbx`` read whose batches differ from the
-    declared schema in nullability (``DATA_SOURCE_RETURN_SCHEMA_MISMATCH``)."""
-    from databricks.labs.gbx.ds._arrow_utc import arrow_schema_utc
+def tiles_struct(xyz: bool = False):
+    """The Spark schema of a tiles read: ``(source, tile)``, and with ``xyz`` (a tile-matrix level, since
+    0.6.2) ``z``, ``x`` and ``y`` INT after them, NOT NULL like the other two."""
+    from pyspark.sql.types import IntegerType, StructField, StructType
+
     from databricks.labs.gbx.ds.raster import reader_schema_v2
 
-    return arrow_schema_utc(reader_schema_v2())
+    base = reader_schema_v2()
+    if not xyz:
+        return base
+    return StructType(
+        [
+            *base.fields,
+            *(StructField(n, IntegerType(), nullable=False) for n in ("z", "x", "y")),
+        ]
+    )
+
+
+@functools.lru_cache(maxsize=2)
+def _tiles_arrow(xyz: bool = False) -> pa.Schema:
+    """The Arrow schema of a tiles batch: the declared ``(source, tile)`` schema itself
+    (``reader_schema_v2``), nullability included, and ``z``, ``x``, ``y`` after them when ``xyz``. A tile
+    row is never NULL here (an unreadable tile raises), so its fields are the declared NOT NULL ones, as
+    every raster reader declares them; Spark 4.1+ fails a ``zarr_gbx`` read whose batches differ from the
+    declared schema in nullability (``DATA_SOURCE_RETURN_SCHEMA_MISMATCH``)."""
+    from databricks.labs.gbx.ds._arrow_utc import arrow_schema_utc
+
+    return arrow_schema_utc(tiles_struct(xyz))
+
+
+def tms_origin(src: _Source, name: str) -> tuple[int, int, int] | None:
+    """``(z, x0, y0)`` when array ``name`` lies in a level of the store's ``gbx:tms`` (a tile-matrix pyramid
+    GeoBrix built), else ``None``. A native pyramid's ``gbx:tms`` has no levels (since 0.6.2).
+    """
+    tms = _root_attrs(src).get("gbx:tms")
+    levels = tms.get("levels") if isinstance(tms, dict) else None
+    level = name.rpartition("/")[0]
+    entry = levels.get(level) if isinstance(levels, dict) and level else None
+    if not isinstance(entry, dict) or not level.isdigit():
+        return None
+    return int(level), int(entry["x0"]), int(entry["y0"])
+
+
+def tile_origins(src: _Source, names) -> dict[str, tuple[int, int, int]] | None:
+    """``tms_origin`` of each of ``names``, or ``None`` unless every one has it: ``z``, ``x`` and ``y`` are
+    columns of the whole read, so a read that mixes arrays of a level with others has none.
+    """
+    found = {n: tms_origin(src, n) for n in names}
+    return found if found and all(found.values()) else None
 
 
 def _raw_attrs(metas: dict[str, bytes], path: str) -> dict | None:
@@ -2445,7 +2489,8 @@ def _plan_tile_set(
     by default is left out with a warning, as a variable GeoBrix cannot decode is.
     ``cap_bytes`` is the largest tile a task may hold, for a caller that has no session to
     measure it with; by default it is measured from ``spark``. ``grid_crs`` is the CRS of a
-    grid whose store names none (see ``gbx_zarr_read``).
+    grid whose store names none (see ``gbx_zarr_read``). Arrays of a tile-matrix pyramid's levels
+    (``gbx:tms``) plan one tile per 256 x 256 chunk, each with its web tile (``TilePlan.xyz``, since 0.6.2).
     """
     from databricks.labs.gbx.ds.file_gbx import _connect_aware_lru_sizing
     from databricks.labs.gbx.zarr._tiles import plan_tiles
@@ -2460,6 +2505,7 @@ def _plan_tile_set(
     # the largest tile a task may hold (64 MiB on Spark Connect, 256 MiB on classic): a task
     # cannot measure it, so the driver does, and it travels with the tiles
     cap = _connect_aware_lru_sizing(spark)[0] if cap_bytes is None else cap_bytes
+    origins = tile_origins(src, names) or {}
     plans, left_out = [], {}
     for v in names:
         meta = arrays[v]
@@ -2480,6 +2526,7 @@ def _plan_tile_set(
             flag=flag,
             cap_bytes=cap,
             grid_crs=grid_crs,
+            xyz=origins.get(v),
         )
         by_dim = {d: coords[c] for d, c in zip(meta.dims, dim_coords[v]) if c in coords}
         try:  # decide before fetching any manifest rows
@@ -2515,7 +2562,12 @@ def _plan_tile_set(
 def _tile_batches(
     plan, ids: list[int], virtual: bool, access=None
 ) -> Iterator[pa.RecordBatch]:
-    from databricks.labs.gbx.zarr._tiles import source_of, tile_access, tile_rows
+    from databricks.labs.gbx.zarr._tiles import (
+        source_of,
+        tile_access,
+        tile_rows,
+        tile_xyz,
+    )
 
     if not virtual:
         from databricks.labs.gbx.pyrx.core.open_tile import materialize_to_bytes
@@ -2528,9 +2580,18 @@ def _tile_batches(
                 rows = [
                     materialize_to_bytes(VirtualTile.from_row(r)).to_row() for r in rows
                 ]
-        yield pa.RecordBatch.from_pylist(
-            [{"source": source_of(r), "tile": r} for r in rows], schema=_tiles_arrow()
-        )
+        if plan.xyz is None:
+            out = [{"source": source_of(r), "tile": r} for r in rows]
+        else:
+            out = [
+                {
+                    "source": source_of(r),
+                    "tile": r,
+                    **dict(zip("zxy", tile_xyz(plan, r))),
+                }
+                for r in rows
+            ]
+        yield pa.RecordBatch.from_pylist(out, schema=_tiles_arrow(plan.xyz is not None))
 
 
 def _tile_task(plans, virtual: bool, access=None):
@@ -2554,9 +2615,7 @@ def _tile_task(plans, virtual: bool, access=None):
 
 def _tiles_frame(spark, plans, virtual: bool, access=None):
     """The ``(source, tile)`` DataFrame of the plans' tiles, made in tasks."""
-    from databricks.labs.gbx.ds.raster import reader_schema_v2
-
-    schema = reader_schema_v2()
+    schema = tiles_struct(all(p.xyz is not None for p in plans))
     total = sum(p.n_tiles for p in plans)
     if not total:
         return spark.createDataFrame([], schema)

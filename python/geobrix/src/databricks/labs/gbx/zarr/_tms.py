@@ -443,4 +443,11 @@ def chunk_tile(level: Level, r: int, c: int) -> tuple[int, int, int]:
             f"level {level.name!r} is a native level and has no web-map tile. "
             "Fix: use chunk_tile only on a WebMercatorQuad or WorldCRS84Quad level."
         )
-    return (level.z, level.x0 + c, level.y0 + r)
+    return tile_at(level.z, level.x0, level.y0, r, c)
+
+
+def tile_at(z: int, x0: int, y0: int, r: int, c: int) -> tuple[int, int, int]:
+    """The web-map tile ``(z, x, y)`` of chunk row ``r`` and column ``c`` of a level whose first tile is
+    ``(x0, y0)`` (the ``gbx:tms`` offsets): tile ranges are inclusive, so chunk ``(r, c)`` is tile
+    ``(x0 + c, y0 + r)``. ``chunk_tile`` is this for a ``Level``."""
+    return (z, x0 + c, y0 + r)

@@ -47,6 +47,16 @@ Options (camelCase, like the other ``*_gbx`` readers); every value is a string:
                and every other non-spatial dimension that is not pinned, selected or stacked
                is read at index 0. Give none and every selected position of every such
                dimension is expanded, which is what ``gbx_zarr_read`` does.
+``level``      a level of a store with GeoZarr multiscales (a tile-matrix pyramid: the zoom), since 0.6.2. Without
+               ``level`` or ``resolution`` such a store reads its finest level. ``variables`` then names
+               arrays of that level, as in ``gbx_zarr_read``.
+``resolution`` a cell size in the pyramid's CRS units: the coarsest level whose cell is no larger, since 0.6.2.
+               With ``level`` it is refused.
+``bbox``       ``w,s,e,n``: the area to read, in ``bboxCrs``, since 0.6.2.
+``bboxCrs``    the CRS of ``bbox`` (default ``EPSG:4326``), since 0.6.2.
+``gridCrs``    the CRS of a grid whose store names none, since 0.6.2.
+``validTime``  ``true`` or ``false`` (default): add the ``valid_time`` column to ``output=table`` of a cube with an
+               init and a lead dimension, since 0.6.2.
 ``tileSize``   ``w,h`` (or one ``n``) in cells; ``output=tiles`` only. Default: one inner chunk.
                The largest tile a task may hold is 64 MiB decoded on Serverless and 256 MiB on
                classic, from the runtime (``GBX_STREAM_MAX_BYTES`` overrides it).
@@ -99,6 +109,12 @@ class ZarrGbxOptions:
     band_dim: str | None
     tile_size: tuple[int, int] | None
     engine: str
+    level: str | None = None
+    resolution: float | None = None
+    bbox: tuple[float, float, float, float] | None = None
+    bbox_crs: str = "EPSG:4326"
+    grid_crs: str | None = None
+    valid_time: bool = False
 
 
 def _bad(message: str, fix: str) -> ValueError:
@@ -173,6 +189,27 @@ def _choice(value: str, name: str, allowed: Sequence[str]) -> str:
     return text
 
 
+def _bbox(raw: str | None):
+    """``bbox`` ``w,s,e,n`` as four floats, checked as ``gbx_zarr_read`` checks it."""
+    if raw is None:
+        return None
+    from databricks.labs.gbx.zarr._read import _check_bbox
+
+    try:
+        values = [float(v) for v in raw.split(",")]
+    except ValueError:
+        values = []
+    if len(values) != 4:
+        raise _bad(
+            f"bbox is four numbers (west, south, east, north), comma-separated, got {raw!r}.",
+            "write bbox=-91,28,-89,31",
+        )
+    try:
+        return _check_bbox(values)
+    except ValueError as e:
+        raise ValueError(f"zarr_gbx: {e}") from None
+
+
 def _direct_error():
     """What ``access="direct"`` raises here: the error and ``Fix:`` of ``resolve_access``."""
     from databricks.labs.gbx.zarr._access import _unavailable
@@ -233,6 +270,24 @@ def parse_options(options: Mapping[str, str]) -> ZarrGbxOptions:
         else None
     )
     virtual_tiles = _flag(get("virtualTiles", "true"), "virtualTiles")
+    level = (get("level") or "").strip() or None
+    resolution = None
+    if (raw := get("resolution")) is not None:
+        try:
+            resolution = float(raw)
+        except ValueError:
+            resolution = None
+        if resolution is None or not resolution > 0 or resolution == float("inf"):
+            raise _bad(
+                f"resolution must be a positive cell size, got {raw!r}.",
+                "write resolution=0.25, in the CRS units of the pyramid",
+            )
+    if level is not None and resolution is not None:
+        raise _bad("pass level or resolution, not both.", "drop one of them")
+    bbox = _bbox(get("bbox"))
+    bbox_crs = (get("bboxCrs") or "EPSG:4326").strip()
+    grid_crs = (get("gridCrs") or "").strip() or None
+    valid_time = _flag(get("validTime", "false"), "validTime")
 
     for dim in dim_index:
         if dim in (sel or {}) or dim in (isel or {}):
@@ -277,6 +332,12 @@ def parse_options(options: Mapping[str, str]) -> ZarrGbxOptions:
         band_dim=band_dim,
         tile_size=tile_size,
         engine=engine,
+        level=level,
+        resolution=resolution,
+        bbox=bbox,
+        bbox_crs=bbox_crs,
+        grid_crs=grid_crs,
+        valid_time=valid_time,
     )
 
 
@@ -331,15 +392,47 @@ def _cut(
 
 
 def _open(opts: ZarrGbxOptions, record=None):
+    """``(src, names, sel, isel, level, valid, grid_crs)`` of a read, as ``gbx_zarr_read`` resolves them: the level
+    (``level``, ``resolution``, else the finest of a store with GeoZarr multiscales), the variables of that level,
+    the selection with ``bbox`` cut into it, and the ``ValidTime`` of ``validTime`` or a ``sel`` on it.
+    """
     from databricks.labs.gbx.zarr import _read
 
+    grid_crs = None
+    if opts.grid_crs is not None:
+        from databricks.labs.gbx.zarr._tiles import check_grid_crs
+
+        grid_crs = check_grid_crs(opts.grid_crs)
     src = _read._open_source(None, opts.path, "path", None, None, record)
     # a store with GeoZarr multiscales reads its finest level (since 0.6.2); a path in ``variables`` names another
-    level = _read.resolve_level(src, None, None)
+    level = _read.resolve_level(src, opts.level, opts.resolution)
     names = _read._choose_variables(
         list(opts.variables) if opts.variables else None, src, level=level
     )
-    return src, names, *_cut(opts, src, names), level
+    sel, isel = _cut(opts, src, names)
+    valid = None
+    # the cube options are all absent from a plain read, whose tasks load no CRS library (``_cube_selection``
+    # imports ``_tiles``, and with it pyproj): leave them out unless a read asks
+    if (
+        opts.bbox is not None
+        or grid_crs is not None
+        or opts.valid_time
+        or "valid_time" in (sel or {})
+    ):
+        sel, isel, valid = _read._cube_selection(
+            src,
+            names,
+            sel,
+            isel,
+            opts.output,
+            True,
+            None,
+            bbox=opts.bbox,
+            bbox_crs=opts.bbox_crs,
+            grid_crs=grid_crs,
+            valid_time=opts.valid_time,
+        )
+    return src, names, sel or None, isel or None, level, valid, grid_crs
 
 
 def _unit_plan(opts: ZarrGbxOptions, *, units: bool, record=None):
@@ -350,9 +443,19 @@ def _unit_plan(opts: ZarrGbxOptions, *, units: bool, record=None):
     from databricks.labs.gbx.zarr import _read
     from databricks.labs.gbx.zarr._access import FUSE
 
-    src, names, sel, isel, level = _open(opts, record)
+    src, names, sel, isel, level, valid, _ = _open(opts, record)
     planned, cfg = _read._plan(
-        None, src, names, sel, isel, opts.output, True, None, units=units, level=level
+        None,
+        src,
+        names,
+        sel,
+        isel,
+        opts.output,
+        True,
+        None,
+        units=units,
+        level=level,
+        valid=valid,
     )
     return planned, dataclasses.replace(cfg, access=FUSE)
 
@@ -366,7 +469,7 @@ def _tile_plans(opts: ZarrGbxOptions, cap: int, record=None):
     """
     from databricks.labs.gbx.zarr import _read
 
-    src, names, sel, isel, _ = _open(opts, record)
+    src, names, sel, isel, _, _, grid_crs = _open(opts, record)
     return tuple(
         _read._plan_tile_set(
             None,
@@ -380,8 +483,19 @@ def _tile_plans(opts: ZarrGbxOptions, cap: int, record=None):
             opts.band_dim,
             opts.tile_size,
             cap_bytes=cap,
+            grid_crs=grid_crs,
         )
     )
+
+
+def _tiles_have_xyz(opts: ZarrGbxOptions) -> bool:
+    """Whether a tiles read of ``opts`` has the ``z``, ``x`` and ``y`` columns: its arrays are levels of a
+    tile-matrix pyramid (``_read.tile_origins``). It opens the store's metadata and plans nothing else.
+    """
+    from databricks.labs.gbx.zarr import _read
+
+    src, names, *_ = _open(opts)
+    return _read.tile_origins(src, names) is not None
 
 
 def _fingerprint(state) -> str:
@@ -397,7 +511,7 @@ def _fingerprint(state) -> str:
     if isinstance(state, tuple):  # the TilePlans of a tiles read
         for p in state:
             put(p.array, p.spec, p.crs, p.gt, p.width, p.height, p.row_pieces)
-            put(p.col_pieces, p.fan, p.band)
+            put(p.col_pieces, p.fan, p.band, p.xyz)
     else:  # the _TaskConfig of a blocks or table read
         put(state.output, state.variables, state.columns, state.dim_coords)
         put(sorted(state.docs.items()), state.axes)
@@ -761,11 +875,10 @@ class ZarrGbxDataSource(DataSource):
 
     def schema(self) -> StructType | str:
         opts = parse_options(self.options)
-        if opts.output == "tiles":
-            from databricks.labs.gbx.ds.raster import reader_schema_v2
-
-            return reader_schema_v2()
         from databricks.labs.gbx.zarr import _read
+
+        if opts.output == "tiles":
+            return _read.tiles_struct(_tiles_have_xyz(opts))
 
         if opts.output == "blocks":
             return _read.BLOCKS_SCHEMA

@@ -712,6 +712,10 @@
         {
           "in": "0.6.2",
           "note": "Small arrays share a read task: a partition reads up to 16 units, eight at a time, within one unit's bytes, so a store of many small arrays reads in fewer tasks (a store of large arrays keeps one task per unit). Planning reads the metadata of up to 64 arrays at once. Read tasks use the driver's plan, and a blocks task checks for store changes only in its own arrays, their coordinates and the group."
+        },
+        {
+          "in": "0.6.2",
+          "note": "New options level, resolution, bbox, bboxCrs, gridCrs and validTime; a tile-matrix pyramid level read as tiles adds z, x and y columns."
         }
       ]
     }

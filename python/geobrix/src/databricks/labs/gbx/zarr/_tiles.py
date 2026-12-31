@@ -506,6 +506,8 @@ class TilePlan:
     band: _Dim | None  # the dimension stacked as bands
     chunk_rows: dict  # chunk key -> manifest row (unsharded chunks, and overrides)
     shard_rows: dict  # shard key -> manifest row
+    # (z, x0, y0): the level is a tile-matrix level (``gbx:tms``) and each tile is one web tile (since 0.6.2)
+    xyz: tuple[int, int, int] | None = None
 
     @property
     def n_windows(self) -> int:
@@ -635,6 +637,7 @@ def plan_tiles(
     flag=None,
     cap_bytes=None,
     grid_crs=None,
+    xyz=None,
 ) -> TilePlan:
     """The plan of the tiles of one variable.
 
@@ -649,6 +652,8 @@ def plan_tiles(
     latitude/longitude grid without one is EPSG:4326). ``coord_attrs`` are the attributes
     of each dimension's coordinate array. ``decode`` and ``flag`` are the CF decoding.
     ``cap_bytes`` is the largest tile a task may hold, decoded, as the driver measured it.
+    ``xyz`` (since 0.6.2) is ``(z, x0, y0)`` of a tile-matrix level: each tile is then one 256 x 256 chunk, and
+    ``tile_xyz`` gives its web tile. ``tile_size`` other than the chunk is refused.
 
     Raises ``ZarrUnsupported`` for a grid that is not regular, an array with no clear
     latitude and longitude, or a CRS it cannot determine.
@@ -721,6 +726,18 @@ def plan_tiles(
         if p not in (y, x) and not (band and p == band.pos)
     )
 
+    if xyz is not None:
+        from databricks.labs.gbx.zarr._tms import TILE
+
+        if tile_wh not in (None, (TILE, TILE)):
+            raise ValueError(
+                f"a tile-matrix level reads one tile per {TILE} x {TILE} chunk. Fix: drop tile_size."
+            )
+        if flip_y or flip_x or (meta.chunks[y], meta.chunks[x]) != (TILE, TILE):
+            raise ZarrUnsupported(
+                f"array {meta.name!r} is not a north-up {TILE} x {TILE}-chunk tile-matrix level",
+                fix="read it by its path with a store that GeoBrix built, or without z, x and y",
+            )
     tw, th = tile_wh if tile_wh else (None, None)
     row_pieces = tuple(
         itertools.chain.from_iterable(
@@ -760,6 +777,7 @@ def plan_tiles(
         band=band,
         chunk_rows=chunk_rows,
         shard_rows=shard_rows,
+        xyz=xyz,
     )
 
 
@@ -914,6 +932,17 @@ def tile_rows(plan: TilePlan, ids: Iterable[int]) -> list[dict]:
         w, s = divmod(i, n_slices)
         out.append(_tile_row(plan, spec, plan.window(w), s))
     return out
+
+
+def tile_xyz(plan: TilePlan, row: dict) -> tuple[int, int, int]:
+    """The web tile ``(z, x, y)`` of a tile row of a tile-matrix level (``plan.xyz``): the chunk its window
+    lies in, counted from the level's first tile (``_tms.tile_at``). Windows never cross a chunk.
+    """
+    from databricks.labs.gbx.zarr._tms import TILE, tile_at
+
+    z, x0, y0 = plan.xyz
+    w = row["window"]
+    return tile_at(z, x0, y0, w["row_off"] // TILE, w["col_off"] // TILE)
 
 
 def source_of(row: dict) -> str:

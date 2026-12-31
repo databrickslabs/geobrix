@@ -143,9 +143,29 @@ Each notebook says what it needs from the one before. `config_nb` holds the shar
 
 ## Labelling
 
-You label the resolution audit yourself, and a customer labels their own with the same tool. `chicago.labeller` writes a self-contained labeller page to your Volume (set `LABEL_UI = True` to show it in the notebook). It shows one pair at a time (match, not a match or unsure), and **Download CSV** saves your labels in your browser. Upload the CSV to the `labels` folder of the Volume with the Catalog Explorer upload, and run notebook 02 again. It ingests every file of the folder into `audit_labels`.
+You label the resolution audit yourself, and a customer labels their own with the same tool. The audit is 200 pairs: 140 calibrate the thresholds and 60 are held out. Twenty pairs are shown again in a second round, without their first label, to measure how often you agree with yourself. Labels are not part of this repository.
 
-The audit is 200 pairs: 140 calibrate the thresholds and 60 are held out. Twenty pairs are shown again in a second round, without their first label, to measure how often you agree with yourself. Labels are not part of this repository.
+### The local app (one command)
+
+Run notebook 02 once, so the audit queue exists. Then, on your own computer, with the [Databricks CLI](https://docs.databricks.com/aws/en/dev-tools/cli/) signed in to your profile:
+
+```bash
+python3 examples/notebooks/chicago-transport/tools/label_app.py --profile <your profile>
+```
+
+The app needs only Python 3.10 or later and the CLI. It does the following.
+
+- **Pulls** the pairs of the current round. It reads `labeller/pair_queue.json` from the Volume, which notebook 02 writes beside the page. When the file is missing it reads the tables through a serverless SQL warehouse. With none, it creates a small one that stops after 10 idle minutes.
+- **Serves** a page on `127.0.0.1` only and opens your browser. You see both records side by side with the differing words marked, the distance, and a map with the two points. Press `s` to switch to aerial imagery.
+- **Saves** every label to `~/.chicago-labels/` the moment you press the key. Quit and run the command again to carry on where you stopped. Keys: `1` match, `2` not a match, `3` unsure, arrows move, `z` undoes. The page moves on by itself after each label.
+- **Shows** progress, the pairs left and a time estimate from your own pace. Round 2 opens when round 1 is complete, and never shows your first label.
+- **Syncs** when you press **Sync** or **Finish and quit** (or press Ctrl-C in the terminal). It uploads `labels_pair_<round>.csv` to the `labels` folder of the Volume, replacing the file from an earlier sync. Then it loads every label file of that folder into `audit_labels`. As in notebook 02, the latest time wins for each pair and round. After round 2 it prints your self-agreement.
+
+The app never shows a matcher's label or score, because your labels are the truth those matchers are judged against. Options: `--catalog` and `--schema` (default `geospatial_catalog` and `chicago_transport`), `--volume-dir`, `--warehouse`, `--state-dir`, `--refresh` to pull the pairs again, `--no-browser`. The map tiles load in your browser from OpenStreetMap contributors and the USGS National Map. A points mode, for the image chips of the spot bake-off, is not built yet.
+
+### The page in the notebook
+
+Without the app, `chicago.labeller` writes a self-contained labeller page to your Volume (set `LABEL_UI = True` to show it in the notebook). **Download CSV** saves your labels in your browser. Upload the CSV to the `labels` folder with the Catalog Explorer upload, and run notebook 02 again. It ingests every file of the folder into `audit_labels`.
 
 ## A longer TPIMS poll
 
@@ -170,6 +190,7 @@ The audit is 200 pairs: 140 calibrate the thresholds and 60 are held out. Twenty
 | `07_grounding.ipynb` | Truck parking occupancy, charger queues, demand and weather. |
 | `08_road_network.ipynb` | The two-tier road graph, its turns, the travel times from cells to sites and pgRouting in Lakebase. |
 | `chicago/` | The example package the notebooks import: fetchers, the crosswalk, the resolution rule, the engines, the labeller and the models. Import it with the notebooks. |
+| `tools/label_app.py` | The local labelling app: pull the pairs, label in your browser, sync to the Volume and `audit_labels`. |
 | `jobs/tpims_poll.py` | The TPIMS poll job. |
 | `tests/` | Offline tests of `chicago/`; they need no network. |
 

@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="origin">
+<title>Pair labeller</title>
+<style>
+:root{--ink:#1b3139;--muted:#5a6f77;--line:#cbd5d9;--red:#ff3621;--a:#d6336c;--b:#1c7ed6;--ok:#e6f4ea;--diff:#fff3bf}
+*{box-sizing:border-box}
+body{font:14px/1.4 -apple-system,Segoe UI,Helvetica,Arial,sans-serif;margin:0;color:var(--ink);background:#fff}
+header{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:8px 12px;border-bottom:1px solid var(--line)}
+header b{font-size:15px}
+.pill{background:var(--ink);color:#fff;border-radius:10px;padding:1px 9px;font-size:12px}
+.progress{flex:1;min-width:220px}
+.bar{height:8px;background:#e3e9eb;border-radius:4px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--red);width:0}
+.ptext{font-size:12px;color:var(--muted);margin-top:2px}
+button{font:inherit;padding:6px 12px;border:1px solid #8aa;background:#fff;border-radius:4px;cursor:pointer}
+button:hover{background:#f1f5f6}
+button.go{background:var(--red);color:#fff;border-color:var(--red)}
+button.on{background:var(--ink);color:#fff}
+button:disabled{opacity:.5;cursor:default}
+main{display:grid;grid-template-columns:minmax(380px,1fr) minmax(380px,1fr);gap:14px;padding:12px;max-width:1280px;margin:0 auto}
+@media(max-width:900px){main{grid-template-columns:1fr}}
+.card{border:1px solid var(--line);border-radius:6px;padding:10px}
+.card.done{background:var(--ok)}
+table{border-collapse:collapse;width:100%}
+th{font-weight:600;color:var(--muted);text-align:left;width:74px;vertical-align:top;font-size:12px;padding:5px 6px}
+td{padding:5px 8px;vertical-align:top;width:50%;word-break:break-word}
+tr{border-top:1px solid #eef2f3}
+thead th,thead td{border:0;font-weight:700}
+.ha{color:var(--a)}.hb{color:var(--b)}
+tr.diff td{background:var(--diff)}
+tr.same td{color:#2b6a3f}
+mark{background:#ffd43b;padding:0 1px;border-radius:2px}
+.empty{color:#9aa9ae}
+.meta{margin:8px 0;color:var(--muted)}
+.meta b{color:var(--ink)}
+.choices{display:flex;gap:8px;margin-top:10px}
+.choices button{flex:1;padding:12px 6px;font-size:15px}
+.choices button small{display:block;color:inherit;opacity:.65;font-size:11px}
+.choices button.m{border-color:#2f9e44}.choices button.n{border-color:#c92a2a}.choices button.u{border-color:#e67700}
+.choices button.on.m{background:#2f9e44}.choices button.on.n{background:#c92a2a}.choices button.on.u{background:#e67700}
+.hint{color:var(--muted);font-size:12px;margin-top:8px}
+#mapbox{position:relative;height:420px;overflow:hidden;border:1px solid var(--line);border-radius:6px;background:#e9edee;user-select:none}
+#tiles img{position:absolute;width:256px;height:256px}
+#svg{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
+.mapctl{position:absolute;left:8px;top:8px;display:flex;flex-direction:column;gap:4px}
+.mapctl button{padding:2px 9px;background:#fffd}
+#attrib{position:absolute;right:0;bottom:0;background:#fffc;font-size:10px;padding:1px 5px}
+.maptext{font-size:12px;color:var(--muted);margin-top:4px}
+#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:16px;background:var(--ink);color:#fff;padding:9px 16px;border-radius:6px;max-width:80vw;display:none;white-space:pre-line}
+#toast.err{background:#a61e1e}
+#finish{max-width:560px;margin:60px auto;text-align:center}
+.legend{font-size:12px;color:var(--muted);margin-top:6px}
+</style>
+</head>
+<body>
+<header>
+  <b>Pairs</b> <span class="pill" id="round"></span>
+  <div class="progress"><div class="bar"><i id="fill"></i></div><div class="ptext" id="ptext"></div></div>
+  <button id="undo" title="Undo the last label (z or Backspace)">Undo</button>
+  <button id="sync" class="go" title="Upload the labels to the Volume and load them into audit_labels">Sync</button>
+  <button id="quit" title="Sync, then stop the app">Finish and quit</button>
+</header>
+<main id="main"></main>
+<div id="finish" style="display:none"></div>
+<div id="toast"></div>
+<script>
+var TOKEN="__TOKEN__";
+var S=null, at=0, layer=localStorage.getItem('layer')||'osm', zoomAdj=0, busy=false;
+var LABEL_NAMES={match:'Match',non_match:'Not a match',unsure:'Unsure'};
+var TILES={
+  osm:{url:function(z,x,y){return 'https://tile.openstreetmap.org/'+z+'/'+x+'/'+y+'.png';},max:19,
+       credit:'&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors'},
+  sat:{url:function(z,x,y){return 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/'+z+'/'+y+'/'+x;},max:16,
+       credit:'Imagery: <a href="https://www.usgs.gov/products/data/all-data" target="_blank">USGS National Map</a>'}
+};
+
+function esc(s){return String(s===null||s===undefined?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function api(method,path,body){
+  return fetch(path,{method:method,headers:{'X-Token':TOKEN,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined})
+    .then(function(r){return r.json().then(function(j){if(!r.ok) throw new Error(j.error||r.statusText); return j;});});
+}
+function toast(msg,err,ms){var t=document.getElementById('toast');t.textContent=msg;t.className=err?'err':'';t.style.display='block';clearTimeout(toast.h);toast.h=setTimeout(function(){t.style.display='none';},ms||(err?9000:4500));}
+
+/* ---- the comparison table: tokens that only one side has are marked ---- */
+function toks(s){return (String(s||'').toLowerCase().match(/[a-z0-9]+/g))||[];}
+function marked(s,other){
+  var have={}; toks(other).forEach(function(t){have[t]=1;});
+  return esc(s).replace(/[A-Za-z0-9]+/g,function(w){return have[w.toLowerCase()]?w:'<mark>'+w+'</mark>';});
+}
+function cell(s,other,diff){
+  if(!s) return "<span class='empty'>none</span>";
+  return diff&&other?marked(s,other):esc(s);
+}
+function place(r,p){var c=r[p+'_city'],s=r[p+'_state']; return [c,s].filter(Boolean).join(', ');}
+function rowsHtml(r){
+  var f=[['Name','name'],['Brand','brand'],['Address','address']];
+  var h='';
+  f.forEach(function(x){
+    var a=r['a_'+x[1]],b=r['b_'+x[1]], differ=!!(a&&b)&&toks(a).join(' ')!==toks(b).join(' ');
+    var cls=differ?'diff':((a&&b)?'same':'');
+    h+="<tr class='"+cls+"'><th>"+x[0]+"</th><td>"+cell(a,b,differ)+"</td><td>"+cell(b,a,differ)+"</td></tr>";
+  });
+  var ca=place(r,'a'),cb=place(r,'b'),dc=!!(ca&&cb)&&toks(ca).join(' ')!==toks(cb).join(' ');
+  h+="<tr class='"+(dc?'diff':(ca&&cb?'same':''))+"'><th>City</th><td>"+cell(ca,cb,dc)+"</td><td>"+cell(cb,ca,dc)+"</td></tr>";
+  h+="<tr><th>Provider</th><td>"+esc(r.a_provider||'')+"</td><td>"+esc(r.b_provider||'')+"</td></tr>";
+  return h;
+}
+
+/* ---- a small slippy map: web mercator tiles, two markers and the line between them ---- */
+function world(lon,lat,z){var s=256*Math.pow(2,z),sn=Math.sin(lat*Math.PI/180);return [(lon+180)/360*s,(0.5-Math.log((1+sn)/(1-sn))/(4*Math.PI))*s];}
+function pts(r){
+  var a=[r.a_lon,r.a_lat],b=[r.b_lon,r.b_lat];
+  return (a[0]==null||a[1]==null||b[0]==null||b[1]==null)?null:[a,b];
+}
+function view(r,W,H){
+  var p=pts(r); if(!p) return null;
+  var maxZ=TILES[layer].max, z=3;
+  for(var k=maxZ;k>=3;k--){
+    var A=world(p[0][0],p[0][1],k),B=world(p[1][0],p[1][1],k);
+    if(Math.abs(A[0]-B[0])<=W*0.55&&Math.abs(A[1]-B[1])<=H*0.55){z=k;break;}
+  }
+  z=Math.max(3,Math.min(maxZ,z-(layer=='osm'?1:0)+zoomAdj));   /* street map: one level out of the tightest fit, for context */
+  var A2=world(p[0][0],p[0][1],z),B2=world(p[1][0],p[1][1],z);
+  return {z:z,cx:(A2[0]+B2[0])/2,cy:(A2[1]+B2[1])/2,A:A2,B:B2};
+}
+function drawMap(r){
+  var box=document.getElementById('mapbox'); if(!box) return;
+  var W=box.clientWidth,H=box.clientHeight,v=view(r,W,H),tl=document.getElementById('tiles'),svg=document.getElementById('svg');
+  tl.innerHTML=''; svg.innerHTML='';
+  if(!v){tl.innerHTML="<div style='padding:20px' class='empty'>No coordinates for this pair.</div>";return;}
+  var n=Math.pow(2,v.z), x0=Math.floor((v.cx-W/2)/256), x1=Math.floor((v.cx+W/2)/256), y0=Math.floor((v.cy-H/2)/256), y1=Math.floor((v.cy+H/2)/256);
+  for(var x=x0;x<=x1;x++)for(var y=y0;y<=y1;y++){
+    if(y<0||y>=n) continue;
+    var img=new Image(); img.alt=''; img.draggable=false;
+    img.style.left=Math.round(x*256-v.cx+W/2)+'px'; img.style.top=Math.round(y*256-v.cy+H/2)+'px';
+    img.src=TILES[layer].url(v.z,((x%n)+n)%n,y); tl.appendChild(img);
+  }
+  var ax=v.A[0]-v.cx+W/2, ay=v.A[1]-v.cy+H/2, bx=v.B[0]-v.cx+W/2, by=v.B[1]-v.cy+H/2;
+  if(Math.hypot(ax-bx,ay-by)<14){ax-=9;bx+=9;}   /* two points on one spot: nudge so both show */
+  var s="<line x1='"+ax+"' y1='"+ay+"' x2='"+bx+"' y2='"+by+"' stroke='#1b3139' stroke-width='2' stroke-dasharray='5 4'/>";
+  [[ax,ay,'#d6336c','A'],[bx,by,'#1c7ed6','B']].forEach(function(m){
+    s+="<circle cx='"+m[0]+"' cy='"+m[1]+"' r='11' fill='"+m[2]+"' stroke='#fff' stroke-width='2'/><text x='"+m[0]+"' y='"+(m[1]+4)+"' text-anchor='middle' font-size='12' font-weight='700' fill='#fff'>"+m[3]+"</text>";
+  });
+  svg.innerHTML=s;
+  document.getElementById('attrib').innerHTML=TILES[layer].credit;
+  document.getElementById('lyr').textContent=layer=='osm'?'Satellite (s)':'Street map (s)';
+}
+function preload(r){
+  /* fetch the next pair's tiles now, so it opens at once */
+  var box=document.getElementById('mapbox'); if(!box||!r) return;
+  var W=box.clientWidth,H=box.clientHeight,v=view(r,W,H); if(!v) return; var n=Math.pow(2,v.z);
+  for(var x=Math.floor((v.cx-W/2)/256);x<=Math.floor((v.cx+W/2)/256);x++)for(var y=Math.floor((v.cy-H/2)/256);y<=Math.floor((v.cy+H/2)/256);y++){
+    if(y<0||y>=n) continue; new Image().src=TILES[layer].url(v.z,((x%n)+n)%n,y);
+  }
+}
+
+/* ---- the page ---- */
+function firstOpen(from){
+  var n=S.items.length;
+  for(var k=0;k<n;k++){var i=(from+k)%n; if(!S.items[i].label) return i;}
+  return -1;
+}
+function fmtEta(s){if(s<90) return 'under 2 min'; var m=Math.round(s/60); return m<90?m+' min':(Math.round(m/6)/10)+' h';}
+function renderTop(){
+  var r=S.rounds[S.round], pct=r.total?100*r.done/r.total:0;
+  document.getElementById('round').textContent=S.round=='r1'?'Round 1':'Round 2: second look';
+  document.getElementById('fill').style.width=pct+'%';
+  var t=r.done+' of '+r.total+' labelled; '+S.remaining+' left';
+  if(S.later) t+=' (then '+S.later+' to look at again)';
+  if(S.remaining||S.later) t+='; about '+fmtEta(S.eta_s)+' at '+S.pace_s+' s a pair';
+  if(S.unsynced) t+='; not synced yet'; else if(S.last_sync) t+='; synced';
+  document.getElementById('ptext').textContent=t;
+  document.getElementById('undo').disabled=busy;
+  document.getElementById('sync').textContent=S.unsynced?'Sync *':'Sync';
+}
+function render(){
+  renderTop();
+  var main=document.getElementById('main'), fin=document.getElementById('finish');
+  if(S.complete){
+    main.style.display='none'; fin.style.display='block';
+    var sa=S.last_sync&&S.last_sync.self_agreement;
+    fin.innerHTML="<h2>All pairs are labelled</h2><p>"+(S.unsynced?'Press Sync to upload the labels and load <code>audit_labels</code>.':'The labels are synced.')+"</p>"
+      +(sa&&sa.n?"<p><b>Self-agreement: "+sa.same+" of "+sa.n+" pairs ("+Math.round(100*sa.same/sa.n)+"%)</b></p>":"")
+      +"<p><button class='go' onclick='doSync()'>Sync</button> <button onclick='doQuit()'>Finish and quit</button> <button onclick='goBack()'>Review the pairs</button></p>";
+    return;
+  }
+  fin.style.display='none'; main.style.display='grid';
+  if(at<0||at>=S.items.length) at=Math.max(0,firstOpen(0));
+  var r=S.items[at], d=r.d_m;
+  var meta="<b>Family</b> "+esc((r.family||'').replace(/_/g,' '))+" &nbsp; <b>Distance</b> "+(d===null||d===undefined?'unknown':Math.round(d)+' m');
+  var h="<section><div class='card"+(r.label?' done':'')+"'><div class='meta'>Pair "+(at+1)+" of "+S.items.length+(r.label?' &middot; labelled: '+LABEL_NAMES[r.label]:'')+"<br>"+meta+"</div>"
+    +"<table><thead><tr><th></th><td class='ha'>A</td><td class='hb'>B</td></tr></thead><tbody>"+rowsHtml(r)+"</tbody></table>"
+    +"<div class='legend'><mark>Highlighted</mark> words and yellow rows differ between the two records.</div>"
+    +"<div class='choices'>"
+    +"<button class='m "+(r.label=='match'?'on':'')+"' data-l='match'>Match<small>key 1 or m</small></button>"
+    +"<button class='n "+(r.label=='non_match'?'on':'')+"' data-l='non_match'>Not a match<small>key 2 or n</small></button>"
+    +"<button class='u "+(r.label=='unsure'?'on':'')+"' data-l='unsure'>Unsure<small>key 3 or u</small></button></div>"
+    +"<div class='hint'>Are these two records the same place? Arrows move, z undoes, s switches the map, + and - zoom. Each label is saved as you press it.</div></div></section>"
+    +"<section><div id='mapbox'><div id='tiles'></div><svg id='svg'></svg>"
+    +"<div class='mapctl'><button id='zin'>+</button><button id='zout'>&minus;</button><button id='lyr'></button></div><div id='attrib'></div></div>"
+    +"<div class='maptext'><span class='ha'>A</span> "+esc(r.a_provider||'')+" &nbsp; <span class='hb'>B</span> "+esc(r.b_provider||'')+"</div></section>";
+  main.innerHTML=h;
+  Array.prototype.forEach.call(main.querySelectorAll('.choices button'),function(b){b.onclick=function(){choose(b.getAttribute('data-l'));};});
+  document.getElementById('zin').onclick=function(){zoomAdj++;drawMap(r);};
+  document.getElementById('zout').onclick=function(){zoomAdj--;drawMap(r);};
+  document.getElementById('lyr').onclick=toggleLayer;
+  drawMap(r);
+  var nxt=S.items[at+1]; if(nxt) preload(nxt);
+}
+function toggleLayer(){layer=layer=='osm'?'sat':'osm';localStorage.setItem('layer',layer);zoomAdj=0;if(S&&!S.complete) drawMap(S.items[at]);}
+function setState(ns,keepAt){
+  var changed=!S||S.round!==ns.round;
+  S=ns;
+  if(changed||!keepAt){at=Math.max(0,firstOpen(0));}
+  render();
+}
+function choose(l){
+  if(busy||!S||S.complete) return;
+  var r=S.items[at], round=S.round; busy=true;
+  api('POST','/api/label',{round:round,pair_key:r.pair_key,label:l}).then(function(ns){
+    busy=false;
+    var oldAt=at, changed=ns.round!==round;
+    S=ns; zoomAdj=0;
+    if(changed){ at=Math.max(0,firstOpen(0)); toast('Round 1 is done. Round 2 shows '+ns.items.length+' pairs again, without your first label.'); }
+    else { var nx=firstOpen(oldAt+1); at=nx<0?oldAt:nx; }
+    render();
+  }).catch(function(e){busy=false;toast('Not saved: '+e.message,true);});
+}
+function move(d){if(!S||S.complete) return; at=Math.max(0,Math.min(S.items.length-1,at+d)); zoomAdj=0; render();}
+function goBack(){S.complete=false;at=0;render();}
+function undo(){
+  if(busy||!S) return;
+  var before={}; S.items.forEach(function(i){before[i.pair_key]=i.label;}); var rd=S.round;
+  api('POST','/api/undo').then(function(ns){
+    S=ns; zoomAdj=0;
+    var idx=-1; if(ns.round===rd){ns.items.forEach(function(i,k){if(before[i.pair_key]!==i.label) idx=k;});}
+    at=idx>=0?idx:Math.max(0,firstOpen(0)); render(); toast('Undone.');
+  }).catch(function(e){toast(e.message,true);});
+}
+function doSync(){
+  var b=document.getElementById('sync'); b.disabled=true; b.textContent='Syncing...';
+  toast('Uploading and loading audit_labels; this takes a few seconds.',false,60000);
+  api('POST','/api/sync').then(function(res){
+    b.disabled=false; S=res.state; render();
+    var s=res.sync, sa=s.self_agreement;
+    toast('Synced '+s.rows+' labels to '+s.table+' ('+s.uploaded.join(', ')+')'+(sa&&sa.n?'\nSelf-agreement: '+sa.same+' of '+sa.n+' ('+Math.round(100*sa.same/sa.n)+'%)':''),false,12000);
+  }).catch(function(e){b.disabled=false;renderTop();toast('Sync failed: '+e.message+'\nYour labels are safe on this computer.',true);});
+}
+function doQuit(){
+  toast('Syncing, then quitting...',false,60000);
+  api('POST','/api/quit',{sync:true}).then(function(res){
+    var s=res.synced, sa=s&&s.self_agreement;
+    document.body.innerHTML="<div id='finish' style='display:block'><h2>Done</h2><p>"+(s?'Synced '+s.rows+' labels to '+esc(s.table)+'.':'Nothing new to sync.')+"</p>"
+      +(sa&&sa.n?"<p><b>Self-agreement: "+sa.same+" of "+sa.n+" ("+Math.round(100*sa.same/sa.n)+"%)</b></p>":"")+"<p>You can close this tab. Run the app again to carry on.</p></div>";
+  }).catch(function(e){toast('Not quit: '+e.message,true);});
+}
+document.getElementById('undo').onclick=undo;
+document.getElementById('sync').onclick=doSync;
+document.getElementById('quit').onclick=doQuit;
+document.addEventListener('keydown',function(e){
+  if(e.ctrlKey||e.metaKey||e.altKey) return;
+  var k=e.key.toLowerCase();
+  if(k=='1'||k=='m') choose('match'); else if(k=='2'||k=='n') choose('non_match'); else if(k=='3'||k=='u') choose('unsure');
+  else if(k=='arrowleft') move(-1); else if(k=='arrowright') move(1);
+  else if(k=='z'||k=='backspace'){e.preventDefault();undo();}
+  else if(k=='s') toggleLayer();
+  else if(k=='+'||k=='='){zoomAdj++;if(S&&!S.complete) drawMap(S.items[at]);}
+  else if(k=='-'){zoomAdj--;if(S&&!S.complete) drawMap(S.items[at]);}
+});
+window.addEventListener('resize',function(){if(S&&!S.complete) drawMap(S.items[at]);});
+api('GET','/api/state').then(function(ns){setState(ns,false);}).catch(function(e){toast('Cannot reach the app: '+e.message,true);});
+</script>
+</body>
+</html>

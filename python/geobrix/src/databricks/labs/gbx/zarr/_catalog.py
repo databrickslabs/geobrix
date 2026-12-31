@@ -393,6 +393,24 @@ def _bounds(plan) -> list[float] | None:
     return [float(w), float(max(s, -cap)), float(e_), float(min(n, cap))]
 
 
+def _union_bounds(bounds: list[float] | None, recorded) -> list[float] | None:
+    """``bounds`` ([w, s, e, n], EPSG:4326) widened to the box of ``recorded``, the extent a pyramid held before an
+    append (``{"crs", "bbox"}``, in any CRS; ``_geozarr.extent_box_in`` moves it). An extent that cannot be read is
+    left out, as the descriptor's union leaves it out, so the row and the descriptor agree.
+    """
+    from databricks.labs.gbx.zarr._geozarr import extent_box_in
+
+    held = None if recorded is None else extent_box_in(recorded, "EPSG:4326")
+    if held is None or bounds is None:
+        return bounds
+    return [
+        float(min(bounds[0], held[0])),
+        float(min(bounds[1], held[1])),
+        float(max(bounds[2], held[2])),
+        float(max(bounds[3], held[3])),
+    ]
+
+
 def _instant(text: str | None) -> dt.datetime | None:
     """A descriptor time (ISO 8601; a date, or a date-time read as UTC when it has no zone) as an aware UTC datetime."""
     if text is None:
@@ -457,13 +475,16 @@ def catalog_row(
     source_kind: str = "plain",
     built_by: str | None = None,
     built_at: dt.datetime | None = None,
+    recorded_extent: dict | None = None,
 ) -> dict:
     """The catalog row of one build or append, as a dict of the ``CATALOG_SCHEMA`` columns in order.
 
     ``plan`` is the build's ``PyramidPlan``; ``result`` what the call returns (``path``, ``objects``, ``bytes``: of
     this call; ``None`` for a row made from a pyramid's descriptor after the fact); ``descriptor`` the pyramid's
     root ``gbx:cube`` as written, which gives the source, variables,
-    dimensions and time steps. ``source_kind`` and ``built_by`` are asked of the session by the caller
+    dimensions and time steps. ``recorded_extent`` (since 0.6.2) is the extent the pyramid held before an append
+    (its root ``gbx:cube`` ``extent``): ``bounds`` is the union of it and the plan's box, as the descriptor's
+    extent is, so a row never says less than the pyramid holds. ``source_kind`` and ``built_by`` are asked of the session by the caller
     (:func:`source_kind`, :func:`current_user`); the row itself needs no Spark."""
     from databricks.labs.gbx.core.crs import crs_to_canonical, resolve_crs
 
@@ -489,7 +510,7 @@ def catalog_row(
         "min_zoom": min(zooms) if zooms else None,
         "max_zoom": max(zooms) if zooms else None,
         "levels": len(plan.levels),
-        "bounds": _bounds(plan),
+        "bounds": _union_bounds(_bounds(plan), recorded_extent),
         "variables": [
             {
                 "name": v,

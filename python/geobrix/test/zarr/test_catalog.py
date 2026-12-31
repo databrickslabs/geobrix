@@ -1058,3 +1058,27 @@ def test_an_append_row_and_root_record_the_union_of_the_extents(spark_delta, cat
     for ext in (_cube_of(out)["extent"], json.loads(_rows(spark_delta, cat)[1]["descriptor"])["extent"]):  # fmt: skip
         assert "4326" in ext["crs"]
         assert ext["bbox"] == pytest.approx([-110.0, 10.0, -75.0, 35.0], abs=1e-6)
+
+
+def test_an_append_row_bounds_are_the_union_like_the_extent(spark_delta, cat, tmp_path):  # fmt: skip
+    from databricks.labs.gbx.core.crs import get_transformer
+
+    src = H.era5_box_store(tmp_path / "s.zarr", hours=2)
+    out = str(tmp_path / "p.zarr")
+    gbx_zarr_pyramid(spark_delta, str(src), out, catalog_table=cat, tms="native")
+    first = _rows(spark_delta, cat)[0]["bounds"]
+    # a wider box recorded in metres: the append's own box is inside it, so the union is the recorded box
+    xs, ys = get_transformer("EPSG:4326", "EPSG:3857").transform([-110.0, -95.0], [10.0, 30.0])  # fmt: skip
+    _edit_cube(out, extent={"crs": "EPSG:3857", "bbox": [xs[0], ys[0], xs[1], ys[1]]})
+    H.extend_plain_hours(src, hours=1)
+    gbx_zarr_pyramid(spark_delta, str(src), out, mode="append", catalog_table=cat)
+    second = _rows(spark_delta, cat)[1]["bounds"]
+    assert second == pytest.approx([-110.0, 10.0, -75.0, 35.0], abs=1e-6)
+    assert (
+        second[0] < first[0] and second[1] < first[1]
+    )  # it grew; the first row is untouched
+    # the append that records new labels only (no new step) takes the root's box, the union, too
+    gbx_zarr_pyramid(
+        spark_delta, str(src), out, mode="append", catalog_table=cat, labels={"k": "v"}
+    )
+    assert _rows(spark_delta, cat)[2]["bounds"] == pytest.approx(second, abs=1e-6)

@@ -2646,7 +2646,7 @@ def _stamp_root(root: str, cube: dict, identity, *, id_only: bool = False) -> No
     cube.update(held)
 
 
-def _early_row(spark, plan, *, root, source, identity, mode, descriptor) -> dict:
+def _early_row(spark, plan, *, root, source, identity, mode, descriptor, recorded_extent=None) -> dict:  # fmt: skip
     """The catalog row of a build, made before the build writes anything: everything that can fail (the source kind,
     the user, the bounds) fails here. The clock, the counts and the descriptor as written are put in after the root
     document (``_catalog.finish_row``)."""
@@ -2660,6 +2660,7 @@ def _early_row(spark, plan, *, root, source, identity, mode, descriptor) -> dict
         descriptor=descriptor,
         source_kind=_catalog.source_kind(spark, plan),
         built_by=_catalog.current_user(spark),
+        recorded_extent=recorded_extent,
     )
 
 
@@ -2735,6 +2736,7 @@ def _root_row(spark, plan, cube, root, identity, *, mode, built_at, counts=None,
         source_kind=_catalog.source_kind(spark, plan),
         built_by=built_by,
         built_at=built_at,
+        recorded_extent=cube.get("extent"),
     )
 
 
@@ -3045,6 +3047,7 @@ def _append_held(
                 labels=identity[2],
                 recorded_extent=cube.get("extent"),
             ),
+            recorded_extent=cube.get("extent"),
         )
     budget = _read._budget_bytes()
     arrays = _append_arrays(full, root, total, tpos, budget, _read._task_slots(spark))

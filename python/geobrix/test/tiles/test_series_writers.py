@@ -2561,3 +2561,23 @@ def test_a_publish_that_keeps_waiting_keeps_its_mark_fresh(tmp_path, monkeypatch
     assert progress._live_wait(path)
     p.done_waiting()
     assert not os.path.exists(path)
+
+
+def test_an_overwrite_clears_the_old_series_before_it_writes_the_new_one(tmp_path):
+    """Overwrite is clear first: measured, no form that replaces the files in place got within reach of it on a Volume. The
+    old steps are gone when the writer is made, and the series holds only what the overwrite wrote.
+    """
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0, 1, 2, 3])))])
+    from databricks.labs.gbx.ds.pmtiles import PMTilesSeriesWriter
+
+    w = PMTilesSeriesWriter(
+        str(root),
+        {"timeCol": "t", "timeUnit": "hour", "stepsWhole": "true"},
+        True,
+        SCHEMA,
+    )
+    assert _on_disk(root) == []  # cleared before any new step is written
+    w.commit([w.write(iter(steps([5, 6])))])
+    assert _on_disk(root) == _published(root) == ["20260601T05Z", "20260601T06Z"]

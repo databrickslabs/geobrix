@@ -164,7 +164,7 @@ Add the option `timeCol` and the writer makes a [tile series](./tile-series): on
 | `retain` | _unset_ | A duration such as `P3D`, or a count such as `72`. The write rewrites the root, then deletes the older archives. |
 | `catalog` | `none` | `stac` also writes `collection.json` and `items.json`. A series takes `none` or `stac` only. |
 
-`shardZoom` must be 0 in a series, because each step is one archive. A series takes `mode("overwrite")` and `mode("append")`: an append adds steps and rebuilds the root from the complete archives. Each step is written under a temporary name and renamed, so a killed write never shows in the root. A repeated `(time, z, x, y)` of a raster tile is refused. A repeated MVT tile merges its layers.
+`shardZoom` must be 0 in a series, because each step is one archive. A series takes `mode("overwrite")` and `mode("append")`: an append adds steps and rebuilds the root from the complete archives. An overwrite clears the old series first (readers see an empty root until the new steps are published; see [tile series](./tile-series)). Each step is written under a temporary name and renamed, so a killed write never shows in the root. A repeated `(time, z, x, y)` of a raster tile is refused. A repeated MVT tile merges its layers.
 
 ## Spatial sharding
 

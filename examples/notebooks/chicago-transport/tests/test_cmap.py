@@ -129,3 +129,19 @@ def test_poe_locations_take_the_connector_end_at_the_external_zone():
     out = cmap.poe_locations(links)
     assert out["zone"].tolist() == [3634, 3640] and list(out.columns) == ["zone", "lon", "lat"]
     assert out["lon"].between(-90, -86).all() and out["lat"].between(40, 44).all()
+
+
+def test_poe_locations_can_take_the_road_end_of_the_connector_instead():
+    import geopandas as gpd
+    from shapely.geometry import LineString
+
+    def one(inode, jnode, coords):
+        return gpd.GeoDataFrame({"INODE": [inode], "JNODE": [jnode], "geometry": [LineString(coords)]}, crs="EPSG:26771")
+
+    out_link = one(3634, 15000, [(700000, 1900000), (700100, 1900000)])  # starts at the zone, ends at the road node
+    in_link = one(15000, 3634, [(700100, 1900000), (700000, 1900000)])  # the same connector the other way round
+    zone_end = cmap.poe_locations(out_link)["lon"].iloc[0]
+    road_end = cmap.poe_locations(out_link, end="road")["lon"].iloc[0]
+    assert zone_end != road_end, "the two ends of the connector are different places"
+    assert cmap.poe_locations(in_link)["lon"].iloc[0] == zone_end
+    assert cmap.poe_locations(in_link, end="road")["lon"].iloc[0] == road_end, "the road end does not depend on the direction"

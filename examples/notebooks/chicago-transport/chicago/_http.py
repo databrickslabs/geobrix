@@ -80,3 +80,19 @@ def content_length(url, _head=None):
         if k.lower() == "content-length":
             return int(v)
     raise ValueError(f"{redact(url)} did not report a Content-Length")
+
+
+def retrying(what, call, tries=4, wait_s=15, _sleep=time.sleep, log=print):
+    """`call()`, tried up to `tries` times with a longer wait after each failure (`wait_s`, twice, three times, ...).
+
+    For a step that goes to a catalog or a service that sometimes refuses a read. Each failure is said once, with `what`
+    and the first line of the error (which names the address and the status); the last failure is raised as it is.
+    """
+    for k in range(1, tries + 1):
+        try:
+            return call()
+        except Exception as exc:  # noqa: BLE001 - any error of the call is tried again, the last one is raised
+            if k == tries:
+                raise
+            log(f"... {what} failed ({str(exc).splitlines()[0][:200]}); trying again in {wait_s * k} s ({k} of {tries - 1})")
+            _sleep(wait_s * k)

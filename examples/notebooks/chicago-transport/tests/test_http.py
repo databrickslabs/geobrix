@@ -77,3 +77,29 @@ def test_a_404_is_final(monkeypatch):
     with pytest.raises(_http.HttpError):
         _http.get("https://x/")
     assert len(calls) == 1
+
+
+def test_retrying_tries_again_with_a_longer_wait_and_names_the_error():
+    waits, said, calls = [], [], []
+
+    def call():
+        calls.append(1)
+        if len(calls) < 3:
+            raise OSError(f"Could not read uri https://stac.example/catalog.json (attempt {len(calls)})")
+        return "ok"
+
+    assert _http.retrying("reading the catalog", call, tries=4, wait_s=15, _sleep=waits.append, log=said.append) == "ok"
+    assert waits == [15, 30], "the wait grows with the attempt"
+    assert len(said) == 2 and "reading the catalog" in said[0] and "https://stac.example/catalog.json" in said[0]
+
+
+def test_retrying_raises_the_last_error_after_the_tries():
+    calls = []
+
+    def call():
+        calls.append(1)
+        raise OSError("refused")
+
+    with pytest.raises(OSError, match="refused"):
+        _http.retrying("reading", call, tries=3, wait_s=1, _sleep=lambda s: None, log=lambda m: None)
+    assert len(calls) == 3

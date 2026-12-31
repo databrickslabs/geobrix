@@ -591,3 +591,134 @@ def test_travel_times_with_groups_keep_the_k_fastest_per_group_and_name_the_grou
     tt = network.travel_times(g, origins=[10], sites=[20, 30, 40, 40], site_groups=["a", "a", "a", "b"], k=1)
     got = {(r.site, r.group): r.tt_s for r in tt.itertuples()}
     assert got == {(20, "a"): pytest.approx(60.0), (40, "b"): pytest.approx(105.0)}
+
+
+# ---- a graph built once for several weights, cell and site times, component shares ---------------------------------
+
+
+def two_weight_graph():
+    # two parallel edges 10 -> 20: the first is faster in free flow, the second in the busy period
+    return pd.DataFrame(
+        {
+            "id": [1, 2, 3],
+            "source": [10, 10, 20],
+            "target": [20, 20, 30],
+            "tt_ff_s": [40.0, 50.0, 10.0],
+            "tt_busy_s": [90.0, 60.0, 10.0],
+            "length": [400.0, 500.0, 100.0],
+            "oneway": [True, True, True],
+        }
+    )
+
+
+def test_a_graph_built_once_gives_the_times_of_each_weight_it_was_built_for():
+    e = two_weight_graph()
+    g = network.Graph(e, ["tt_ff_s", "tt_busy_s"])
+    for weight in ("tt_ff_s", "tt_busy_s"):
+        want = network.travel_times(e, origins=[10], sites=[30], weight=weight)
+        got = network.travel_times(g, origins=[10], sites=[30], weight=weight)
+        pd.testing.assert_frame_equal(want, got)
+    assert network.travel_times(g, origins=[10], sites=[30], weight="tt_busy_s")["dist_m"].iloc[0] == pytest.approx(600.0)
+    assert network.travel_times(g, origins=[10], sites=[30], weight="tt_ff_s")["dist_m"].iloc[0] == pytest.approx(500.0)
+
+
+def test_a_graph_refuses_a_weight_it_was_not_built_for():
+    g = network.Graph(two_weight_graph(), ["tt_ff_s"])
+    with pytest.raises(KeyError):
+        network.travel_times(g, origins=[10], sites=[30], weight="tt_busy_s")
+
+
+def test_cell_site_times_keep_k_sites_per_cell_and_class_even_when_sites_share_a_node():
+    g = network.Graph(two_weight_graph(), ["tt_ff_s", "tt_busy_s"])
+    cells = pd.DataFrame({"h3_r9": [111, 222], "node": [10, 20]})
+    sites = pd.DataFrame(
+        {
+            "site_id": [1, 2, 3, 4, 5],
+            "site_class": ["a", "a", "a", "a", "b"],
+            "node": [30, 30, 30, 20, 30],  # three class-a sites share node 30
+        }
+    )
+    out = network.cell_site_times(g, cells, sites, {0: "tt_ff_s", 3: "tt_busy_s"}, k=2)
+    assert list(out.columns) == ["h3_r9", "site_id", "site_class", "period", "tt_s", "dist_m"]
+    a = out[(out["site_class"] == "a") & (out["period"] == 0)]
+    assert a.groupby("h3_r9").size().to_dict() == {111: 2, 222: 2}, "k sites of the class for each cell, not k nodes"
+    assert set(a[a["h3_r9"] == 111]["site_id"]) <= {1, 2, 3, 4}
+    b = out[(out["site_class"] == "b") & (out["h3_r9"] == 111)].set_index("period")["tt_s"]
+    assert b[0] == pytest.approx(50.0) and b[3] == pytest.approx(70.0)
+    # the nearest site of class a for cell 111 is the one at node 20 in free flow (40 s): the site that shares no node
+    near = a[a["h3_r9"] == 111].sort_values("tt_s").iloc[0]
+    assert near["site_id"] == 4 and near["tt_s"] == pytest.approx(40.0)
+
+
+def test_component_shares_tell_weak_from_strong_parts():
+    e = pd.DataFrame(
+        {
+            "source": [1, 2, 3, 10, 20],
+            "target": [2, 3, 1, 20, 30],
+            "oneway": [True, True, True, True, True],  # a loop of three, and a one-way chain 10 to 20 to 30
+        }
+    )
+    s = network.component_shares(e)
+    assert s["nodes"] == 6
+    assert s["weak"] == pytest.approx(0.5)  # the loop and the chain are two weak parts of three nodes each
+    assert s["strong"] == pytest.approx(0.5) and s["strong_parts"] == 4  # the loop, and three single nodes of the chain
+
+
+def test_stitch_joins_dangling_ends_and_entries_to_freeway_nodes_when_tier_one_marks_them():
+    tier1 = pd.DataFrame(
+        {
+            "id": [1, 2],
+            "lon": [LON0 + 0.19, LON0 + 0.17],  # node 1 is nearer the freeway end, but node 2 is the freeway node
+            "lat": [LAT0, LAT0],
+            "major": [True, True],
+            "freeway": [False, True],
+        }
+    )
+    entry = pd.DataFrame({"name": ["east"], "lon": [LON0 + 0.4], "lat": [LAT0]})
+    _, edges = network.stitch(tier1, _toy_tier_two(), entry, boundary_km=10.0)
+    join = edges[edges["segment_id"].str.startswith("join:")].iloc[0]
+    assert 2 in (join["source"], join["target"]) and 1 not in (join["source"], join["target"])
+
+
+def test_landing_record_sits_beside_the_folder_and_a_folder_read_ignores_it(tmp_path):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    folder = tmp_path / "overture_transport"
+    (folder / "transportation" / "segment").mkdir(parents=True)
+    pq.write_table(pa.table({"id": [1, 2]}), str(folder / "transportation" / "segment" / "segment.parquet"))
+    network.record_landing(str(folder), (-88.0, 41.0, -87.0, 42.0), "2026-12-17.0")
+    assert not str(network.landing_record(str(folder))).startswith(str(folder) + "/")
+    assert pq.read_table(str(folder)).num_rows == 2  # a parquet read of the folder does not see the record
+
+
+def test_landed_release_needs_a_record_that_covers_the_box(tmp_path):
+    folder = str(tmp_path / "ov")
+    assert network.landed_release(folder, (-88.0, 41.0, -87.0, 42.0)) is None  # no record
+    network.record_landing(folder, (-88.5, 40.5, -86.5, 42.5), "2026-12-17.0")
+    assert network.landed_release(folder, (-88.0, 41.0, -87.0, 42.0)) == "2026-12-17.0"  # covers
+    assert network.landed_release(folder, (-89.0, 41.0, -87.0, 42.0)) is None  # a box wider than the file
+
+
+def test_tiles_under_cuts_a_box_the_server_cannot_count():
+    """A count that fails (the layer times out on a huge box and answers 400) means the box is too big: cut it, do not stop."""
+    big = (0.0, 0.0, 8.0, 8.0)
+    asked = []
+
+    def count(box):
+        asked.append(box)
+        if (box[2] - box[0]) > 4.0:
+            raise RuntimeError("answered an error: Unable to perform query")
+        return 10
+
+    tiles = network.tiles_under(big, count, limit=1500)
+    assert len(tiles) == 4 and all(t[2] - t[0] == 4.0 for t in tiles)
+    assert asked[0] == big
+
+
+def test_tiles_under_raises_when_the_smallest_box_cannot_be_counted():
+    def count(box):
+        raise RuntimeError("answered an error: Unable to perform query")
+
+    with pytest.raises(RuntimeError, match="Unable to perform query"):
+        network.tiles_under((0.0, 0.0, 0.08, 0.08), count, limit=1500, min_deg=0.05)

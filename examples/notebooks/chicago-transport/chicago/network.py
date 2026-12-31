@@ -466,11 +466,19 @@ def tiles_under(bbox, count, limit=1500, min_deg=0.05):
     """Boxes that cover `bbox`, each holding at most `limit` features (`count(box)` says how many a box holds).
 
     A box over the limit is cut into four until each part is small enough or is `min_deg` wide (a box that dense is
-    returned as it is). The FAF5 layer answers a single page of up to its 2,000-feature limit reliably but sometimes
+    returned as it is). A box whose count fails is cut the same way (the layer times out counting a very large box and answers
+    400; a box that is already `min_deg` wide raises the error). The FAF5 layer answers a single page of up to its 2,000-feature limit reliably but sometimes
     refuses a later page of a long paged query, so the notebook asks tile by tile, one page each.
     """
     w, s, e, n = bbox
-    if count(bbox) <= limit or (e - w) / 2 < min_deg or (n - s) / 2 < min_deg:
+    small = (e - w) / 2 < min_deg or (n - s) / 2 < min_deg
+    try:
+        n_in = count(bbox)
+    except Exception:  # noqa: BLE001 - the layer times out on a count over a huge box and answers 400: that box is too big, cut it
+        if small:
+            raise
+        n_in = limit + 1
+    if n_in <= limit or small:
         return [tuple(bbox)]
     xm, ym = (w + e) / 2, (s + n) / 2
     out = []
@@ -502,7 +510,8 @@ def stitch(
     tier-one node (a node with `major` True when `tier1_nodes` has that column) and by another to the nearest tier-two node;
     a join longer than `max_join_km` is left out unless it is the nearer of the two.
     Tier two is cut where tier one begins, so a tier-two end that no other link shares (a dangling end) within `boundary_km`
-    of a tier-one node is joined to that node: the freeways of the ring run into the roads of the core.
+    of a tier-one node is joined to that node: the freeways of the ring run into the roads of the core. Tier-one nodes
+    with `freeway` True (when `tier1_nodes` has that column) are the targets, else the `major` ones.
     With `tier1_edges` (`source`, `target`, `oneway`), an entry point joins only the nodes of the largest part of the graph
     that is connected both ways (tier one, tier two and the boundary joins together), so a vehicle that enters can also leave.
     Edges of tier two have `tier` 2; the edges that join to tier one have `tier` 1.
@@ -552,6 +561,8 @@ def stitch(
     nodes2["entry_name"] = None
 
     t1 = tier1_nodes[tier1_nodes["major"]] if "major" in tier1_nodes and tier1_nodes["major"].any() else tier1_nodes
+    if "freeway" in t1 and t1["freeway"].any():  # a freeway of tier two runs into a freeway of tier one
+        t1 = t1[t1["freeway"]]
     lat0 = float(entry_points["lat"].mean()) if len(entry_points) else ring.LOOP[1]
 
     def _join(seg_id, source, target, a_lon, a_lat, b_lon, b_lat, dist_km, tier):
@@ -642,29 +653,66 @@ def stitch(
 # ---- travel times --------------------------------------------------------------------------------------------------
 
 
-def _graph(edges_pdf, weight):
-    """The directed graph of the edges: node ids, the csr matrix of the cheapest arc per pair, and a length lookup."""
-    from scipy.sparse import csr_matrix
+class Graph:
+    """The directed graph of a frame of edges, built once for one or more weight columns.
 
-    src, tgt = edges_pdf["source"].to_numpy(), edges_pdf["target"].to_numpy()
-    two = ~edges_pdf["oneway"].to_numpy(dtype=bool)
-    u = np.concatenate([src, tgt[two]])
-    v = np.concatenate([tgt, src[two]])
-    w = edges_pdf[weight].to_numpy(dtype=float)
-    w = np.concatenate([w, w[two]])
-    ln = edges_pdf["length"].to_numpy(dtype=float)
-    ln = np.concatenate([ln, ln[two]])
-    nodes, inv = np.unique(np.concatenate([u, v]), return_inverse=True)
-    ui, vi = inv[: len(u)], inv[len(u) :]
-    order = np.lexsort((w, vi, ui))  # cheapest first for each (u, v)
-    ui, vi, w, ln = ui[order], vi[order], w[order], ln[order]
-    first = np.ones(len(ui), dtype=bool)
-    first[1:] = (ui[1:] != ui[:-1]) | (vi[1:] != vi[:-1])
-    ui, vi, w, ln = ui[first], vi[first], np.maximum(w[first], 1e-6), ln[first]
-    n = len(nodes)
-    mat = csr_matrix((w, (ui, vi)), shape=(n, n))
-    keys = ui.astype(np.int64) * n + vi  # sorted: ui is the primary key of the order
-    return nodes, mat, keys, ln
+    The structure (which node pairs have an arc, as a csr matrix layout) is made once; `matrix(weight)` gives the csr
+    matrix of the cheapest arc per pair for a weight and the length of that arc, and is kept for the next call. A frame
+    of `weights` is named at the start so that a weight that was not built for is an error (a `KeyError`), not a silent
+    rebuild. A two-way edge makes two arcs, a one-way edge one (source to target).
+    """
+
+    def __init__(self, edges_pdf, weights=("tt_ff_s",)):
+        src, tgt = edges_pdf["source"].to_numpy(), edges_pdf["target"].to_numpy()
+        two = ~edges_pdf["oneway"].to_numpy(dtype=bool)
+        u = np.concatenate([src, tgt[two]])
+        v = np.concatenate([tgt, src[two]])
+        self.nodes, inv = np.unique(np.concatenate([u, v]), return_inverse=True)
+        n = self.n = len(self.nodes)
+        ui, vi = inv[: len(u)], inv[len(u) :]
+        order = np.lexsort((vi, ui))
+        ui, vi = ui[order], vi[order]
+        new = np.ones(len(ui), dtype=bool)
+        new[1:] = (ui[1:] != ui[:-1]) | (vi[1:] != vi[:-1])
+        self._starts = np.flatnonzero(new)
+        self._sizes = np.diff(np.append(self._starts, len(ui)))
+        self._parallel = bool((self._sizes > 1).any())
+        gu, gv = ui[self._starts], vi[self._starts]
+        self.indices = gv.astype(np.int32)
+        self.indptr = np.concatenate([[0], np.cumsum(np.bincount(gu, minlength=n))]).astype(np.int32)
+        self.keys = gu.astype(np.int64) * n + gv  # sorted: gu is the primary key of the order
+        ln = edges_pdf["length"].to_numpy(dtype=float)
+        self._length = np.concatenate([ln, ln[two]])[order]
+        self._arc_w = {}
+        for w in weights:
+            x = edges_pdf[w].to_numpy(dtype=float)
+            self._arc_w[w] = np.concatenate([x, x[two]])[order]
+        self._cache = {}
+
+    def matrix(self, weight):
+        """`(csr matrix, length of the arc behind each entry)` for `weight`, the cheapest arc of each node pair."""
+        from scipy.sparse import csr_matrix
+
+        if weight not in self._arc_w:
+            raise KeyError(f"the graph was built for the weights {sorted(self._arc_w)}, not {weight!r}")
+        if weight not in self._cache:
+            w = self._arc_w[weight]
+            if self._parallel:
+                group = np.repeat(np.arange(len(self._starts)), self._sizes)
+                pick = np.lexsort((w, group))[self._starts]  # the cheapest arc of each group
+                data, ln = w[pick], self._length[pick]
+            else:
+                data, ln = w, self._length
+            mat = csr_matrix((np.maximum(data, 1e-6), self.indices, self.indptr), shape=(self.n, self.n))
+            self._cache[weight] = (mat, ln)
+        return self._cache[weight]
+
+
+def _graph(edges_pdf, weight):
+    """The directed graph of the edges: node ids, the csr matrix of the cheapest arc per pair, keys, and a length lookup."""
+    g = Graph(edges_pdf, [weight])
+    mat, ln = g.matrix(weight)
+    return g.nodes, mat, g.keys, ln
 
 
 def travel_times(edges_pdf, origins, sites, weight="tt_ff_s", cap_s=CAP_S, batch=64, site_groups=None, k=None):
@@ -675,11 +723,15 @@ def travel_times(edges_pdf, origins, sites, weight="tt_ff_s", cap_s=CAP_S, batch
     leaves out pairs that are slower or unreachable. `dist_m` is the length of that fastest route. Parallel edges count as
     the cheapest one; a two-way edge is driven both ways, a one-way edge from source to target only.
     With `site_groups` (one label per site) and `k`, each origin keeps only its `k` fastest sites in each group.
-    An origin or site that is not a node of the graph is skipped.
+    An origin or site that is not a node of the graph is skipped. `edges_pdf` can be a `Graph` made once for several weights.
     """
     from scipy.sparse.csgraph import dijkstra
 
-    nodes, mat, keys, arc_len = _graph(edges_pdf, weight)
+    if isinstance(edges_pdf, Graph):  # a graph built once for several weights
+        nodes, keys = edges_pdf.nodes, edges_pdf.keys
+        mat, arc_len = edges_pdf.matrix(weight)
+    else:
+        nodes, mat, keys, arc_len = _graph(edges_pdf, weight)
     n = len(nodes)
     pos = {int(x): i for i, x in enumerate(nodes)}
     o_ids = np.array([int(o) for o in origins if int(o) in pos], dtype=np.int64)
@@ -735,6 +787,87 @@ def _route_lengths(pred, targets, root, keys, arc_len, n):
         cur[active] = p
         active = cur != root
     return total
+
+
+def cell_site_times(graph, cells_pdf, sites_pdf, periods, k, cap_s=CAP_S, batch=32):
+    """The fastest `k` sites of each class for each cell, in each period: `h3_r9`, `site_id`, `site_class`, `period`, `tt_s`, `dist_m`.
+
+    `cells_pdf` has `h3_r9` and `node` (the graph node the cell sits on), `sites_pdf` has `site_id`, `site_class` and `node`;
+    `periods` maps a period number to the weight column of `graph`. Times come from Dijkstra from each distinct origin node
+    (`travel_times`, capped at `cap_s`). Sites that share a node all count: of a class, a cell keeps its `k` fastest sites,
+    not the sites of its `k` nearest nodes.
+    """
+    cols = ["h3_r9", "site_id", "site_class", "period", "tt_s", "dist_m"]
+    pairs = sites_pdf[["node", "site_class"]].drop_duplicates()
+    origins = cells_pdf["node"].drop_duplicates()
+    out = []
+    for period, weight in periods.items():
+        # `k` nodes per class is enough to hold `k` sites per class; the cut to `k` sites follows the join below
+        tt = travel_times(graph, origins, pairs["node"], weight=weight, cap_s=cap_s, batch=batch, site_groups=pairs["site_class"], k=k)
+        if tt.empty:
+            continue
+        tt = tt.merge(cells_pdf[["node", "h3_r9"]].rename(columns={"node": "origin"}), on="origin")
+        tt = tt.merge(
+            sites_pdf[["node", "site_class", "site_id"]].rename(columns={"node": "site", "site_class": "group"}), on=["site", "group"]
+        )
+        tt = tt.rename(columns={"group": "site_class"}).assign(period=period)
+        tt = tt.sort_values(["h3_r9", "site_class", "tt_s", "site_id"]).groupby(["h3_r9", "site_class"], sort=False).head(k)
+        out.append(tt[cols])
+    if not out:
+        return pd.DataFrame({c: [] for c in cols})
+    return pd.concat(out, ignore_index=True)
+
+
+def landing_record(folder):
+    """The path of the record of a landed download: beside the folder (`<folder>.json`), never in it, so a read of the folder does not see it."""
+    return str(folder).rstrip("/") + ".json"
+
+
+def record_landing(folder, bbox, release):
+    """Write what a download of `folder` holds: the box it was fetched for and the release."""
+    import json
+
+    with open(landing_record(folder), "w") as f:
+        json.dump({"bbox": [float(x) for x in bbox], "release": release}, f)
+
+
+def landed_release(folder, bbox):
+    """The release of the files in `folder` when its record says they were fetched for a box that holds `bbox`, else None."""
+    import json
+    import os
+
+    path = landing_record(folder)
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        rec = json.load(f)
+    w, s, e, n = rec["bbox"]
+    covers = w <= bbox[0] and s <= bbox[1] and e >= bbox[2] and n >= bbox[3]
+    return rec["release"] if covers else None
+
+
+def component_shares(edges_pdf):
+    """How connected a graph is: `nodes`, `weak` (the share of nodes in the largest part when one-way edges are read as
+    two-way), `strong` (the share in the largest part a vehicle can drive both into and out of) and `strong_parts` (how many
+    such parts there are, a single node counts as one)."""
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    one = edges_pdf["oneway"].to_numpy(dtype=bool)
+    src, tgt = edges_pdf["source"].to_numpy(), edges_pdf["target"].to_numpy()
+    nodes, inv = np.unique(np.concatenate([src, tgt]), return_inverse=True)
+    n, m = len(nodes), len(src)
+    a, b = inv[:m], inv[m:]
+    u, v = np.concatenate([a, b[~one]]), np.concatenate([b, a[~one]])
+    mat = csr_matrix((np.ones(len(u)), (u, v)), shape=(n, n))
+    _, weak = connected_components(mat, directed=True, connection="weak")
+    parts, strong = connected_components(mat, directed=True, connection="strong")
+    return {
+        "nodes": n,
+        "weak": float(np.bincount(weak).max() / n),
+        "strong": float(np.bincount(strong).max() / n),
+        "strong_parts": int(parts),
+    }
 
 
 def route(edges_pdf, origin, site, weight="tt_ff_s"):

@@ -166,11 +166,13 @@ def truck_classes(modes):
     return frozenset(c for c in "blmh" if c in (modes or ""))
 
 
-def poe_locations(links, first=3633, last=3649):
+def poe_locations(links, first=3633, last=3649, end="zone"):
     """The points of entry (the external zones `first` to `last`) as `(zone, lon, lat)` rows from the daily links (a GeoDataFrame).
 
     An external zone has no polygon; it exists as the end of a centroid connector. The connector's `INODE` (or `JNODE`) is
     the zone id and the line's end at that node is the zone's position. The links are in NAD27 / Illinois East; the result is lon/lat.
+    With `end="road"` the position is the other end of the connector, the road node where the external station meets the
+    network (a connector can be several kilometres long, so the two ends differ).
     """
     import geopandas as gpd
     import pandas as pd
@@ -178,7 +180,9 @@ def poe_locations(links, first=3633, last=3649):
     rows = []
     for r in links[links["INODE"].between(first, last) | links["JNODE"].between(first, last)].itertuples():
         start = first <= r.INODE <= last
-        x, y = list(r.geometry.coords)[0 if start else -1][:2]
+        coords = list(r.geometry.coords)
+        at_start = start if end == "zone" else not start
+        x, y = coords[0 if at_start else -1][:2]
         rows.append((int(r.INODE if start else r.JNODE), x, y))
     pts = pd.DataFrame(rows, columns=["zone", "x", "y"]).drop_duplicates("zone")
     g = gpd.GeoDataFrame(pts, geometry=gpd.points_from_xy(pts.x, pts.y), crs=links.crs).to_crs(4326)

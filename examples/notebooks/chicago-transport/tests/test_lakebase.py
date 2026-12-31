@@ -116,16 +116,19 @@ class FakePostgres:
 class FakePipelines:
     def __init__(self, pg, end_state="ONLINE"):
         self.pg, self.updates, self.end_state = pg, [], end_state
+        self.update_state = "COMPLETED"  # what the pipeline reports for its latest update
 
     def get(self, pipeline_id):
-        return NS(latest_updates=[NS(state=NS(value="COMPLETED"))] if self.updates else [])
+        state = "FAILED" if self.update_state == "FAILED" else "COMPLETED"
+        return NS(latest_updates=[NS(update_id=f"u{len(self.updates)}", state=NS(value=state))] if self.updates else [])
 
-    def start_update(self, pipeline_id):
+    def start_update(self, pipeline_id, full_refresh=False):
         self.updates.append(pipeline_id)
+        self.full_refresh = getattr(self, "full_refresh", []) + [full_refresh]
         for n, s in list(self.pg.synced.items()):
             if "OFFLINE" in s:
                 self.pg.synced[n] = f"SYNCED_TABLE_STATE_{self.end_state}"
-        return NS(update_id="u1")
+        return NS(update_id=f"u{len(self.updates)}")
 
 
 def workspace(end_state="ONLINE", **kw):
@@ -312,3 +315,64 @@ def test_a_reused_branch_is_said_once_however_often_it_is_asked_for():
     for _ in range(5):
         lb.branch("b1")
     assert said == ["Lakebase branch projects/proj/branches/b1: reused"]
+
+
+def test_a_reused_table_gets_one_update_when_refresh_is_asked_for():
+    w = workspace(
+        projects=["projects/chicago-transport"],
+        branches=["projects/chicago-transport/branches/production"],
+        synced=list(SOURCES),
+    )
+    lbk = lb(w)
+    lbk.ensure_project()
+    states = lbk.ensure_synced(SOURCES, timeout_s=5, refresh=True)
+    assert w.pipelines.updates == ["pipe-1"], "the two tables share a pipeline, so one update refreshes both"
+    assert not [x for x in w.postgres.log if x.startswith("create_synced")]
+    assert all("ONLINE" in s for s in states.values())
+
+
+def test_a_reused_table_gets_no_update_without_refresh():
+    w = workspace(
+        projects=["projects/chicago-transport"],
+        branches=["projects/chicago-transport/branches/production"],
+        synced=list(SOURCES),
+    )
+    lbk = lb(w)
+    lbk.ensure_project()
+    lbk.ensure_synced(SOURCES, timeout_s=5, refresh=False)
+    assert w.pipelines.updates == []
+
+
+def test_a_table_made_in_the_same_call_is_not_updated_twice_when_refresh_is_asked_for():
+    w = workspace(
+        projects=["projects/chicago-transport"],
+        branches=["projects/chicago-transport/branches/production"],
+        synced=["site_x"],
+    )
+    lbk = lb(w)
+    lbk.ensure_project()
+    lbk.ensure_synced(SOURCES, timeout_s=5, refresh=True)
+    assert w.pipelines.updates == ["pipe-1"], "the update that loads the new table also refreshes the reused one"
+
+
+def test_a_refresh_that_ends_failed_is_an_error_with_a_fix():
+    w = workspace(
+        projects=["projects/chicago-transport"],
+        branches=["projects/chicago-transport/branches/production"],
+        synced=["site_x"],
+    )
+    w.pipelines.update_state = "FAILED"
+    lbk = lb(w)
+    lbk.ensure_project()
+    with pytest.raises(RuntimeError, match="update.*failed.*Fix"):
+        lbk.ensure_synced({"site_x": SOURCES["site_x"]}, timeout_s=5, refresh=True)
+
+
+def test_a_refresh_is_a_full_refresh_so_a_rewritten_source_reaches_postgres():
+    """A plain update of a snapshot pipeline can find nothing to do for a source that was written again (it answered COMPLETED with
+    the old rows); a full refresh copies the source as it is now."""
+    w = workspace(synced={"site_x": "SYNCED_TABLE_STATE_ONLINE"})
+    lbk = lakebase.Lakebase(w, "proj", "cat", pg_schema="serve", log=lambda *a: None)
+    lbk.poll_s = 0
+    lbk.ensure_synced({"site_x": SOURCES["site_x"]}, timeout_s=5, refresh=True)
+    assert w.pipelines.full_refresh == [True]

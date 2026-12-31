@@ -178,6 +178,8 @@ class _StatusCall:
 
 STALL_AFTER = 300.0  # seconds with no finished task before a beat says so
 STAT_PER_CALL = 128  # steps one ``series_status`` call measures (see there)
+ETA_MIN_STEPS = 5  # steps, and
+ETA_MIN_SECONDS = 20.0  # seconds since the first, before a status shows the time left
 SETTLE_AFTER = (
     3.0  # seconds a step file must be unchanged before a status counts it as written
 )
@@ -456,14 +458,25 @@ EXPORT_FILE = ".gbx-export-progress.json"  # a dot name: a series listing skips 
 
 
 def export_started(
-    root: str, total: int, layout: str, phase: Optional[str] = None
+    root: str,
+    total: int,
+    layout: str,
+    phase: Optional[str] = None,
+    write: Optional[str] = None,
 ) -> None:
     """Record, under the series ``root``, that an export of ``total`` steps (``layout`` ``"pmtiles"`` or ``"folder"``)
     began now, and which steps the root held already. The series exporters call this before the write and
     :func:`export_finished` after it; :func:`export_phase` marks the stages in between. ``phase`` names the stage the
-    export begins in (gathering tiles when not given).
+    export begins in (gathering tiles when not given). ``write`` is the id of the write whose tasks count their steps
+    (:class:`TaskProgress`); a status reads only the counts that carry it.
     """
     os.makedirs(root, exist_ok=True)
+    for n in os.listdir(root):
+        if n.startswith(TASK_PROGRESS):  # the counts of an export that was killed
+            try:
+                os.remove(os.path.join(root, n))
+            except OSError:
+                pass
     held = sorted(n for n in os.listdir(root) if not n.startswith("."))
     now = time.time()
     doc = {
@@ -472,6 +485,7 @@ def export_started(
         "started": now,
         "held": held,
         "phases": [[phase or PHASE_GATHERING, now]],
+        "write": write,
     }
     _write_export(root, doc)
 
@@ -499,11 +513,65 @@ def export_phase(root: str, name: str) -> None:
 
 
 def export_finished(root: str) -> None:
-    """Remove the record :func:`export_started` wrote (no error when it is not there)."""
+    """Remove the record :func:`export_started` wrote, and the counts of its tasks (no error when they are not there)."""
     try:
         os.remove(os.path.join(root, EXPORT_FILE))
     except FileNotFoundError:
         pass
+    try:
+        for n in os.listdir(root):
+            if n.startswith(TASK_PROGRESS):
+                try:
+                    os.remove(os.path.join(root, n))
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
+TASK_PROGRESS = ".gbx-progress."  # ``.gbx-progress.{write id}.{task tag}.json``: one task's count of its finished steps
+
+
+class TaskProgress:
+    """The count of the steps one task has finished, kept in a small file of its own under the series root: a status adds
+    the files up, so the line shows the steps whose archives are whole (a name in the listing may be a file still being
+    written) and costs no ``stat`` of the archives. The file is rewritten at most every ``every`` seconds and at the end.
+    """
+
+    def __init__(self, root: str, write: str, tag: str, every: float = 2.0) -> None:
+        self._path = os.path.join(root, f"{TASK_PROGRESS}{write}.{tag}.json")
+        self._every = every
+        self._lock = threading.Lock()
+        self.done = 0
+        self.size = 0
+        self.first: Optional[float] = None
+        self._at = 0.0
+
+    def step_done(self, nbytes: int) -> None:
+        """One more step is whole on the Volume, ``nbytes`` long."""
+        with self._lock:
+            now = time.time()
+            self.done += 1
+            self.size += int(nbytes)
+            if self.first is None:
+                self.first = now
+            if now - self._at >= self._every:
+                self._write(now)
+
+    def close(self) -> None:
+        with self._lock:
+            if self.done:
+                self._write(time.time())
+
+    def _write(self, now: float) -> None:
+        self._at = now
+        try:
+            with open(self._path, "w") as fh:
+                json.dump(
+                    {"done": self.done, "bytes": self.size, "first": self.first}, fh
+                )
+        except OSError:  # a count is a courtesy: never stop the write
+            pass
 
 
 def read_export(root: str) -> Optional[dict]:
@@ -558,6 +626,7 @@ class _StepCount:
         )  # name -> when it was first listed, of a step not yet counted
         self.unmeasured: set = set()  # names counted by the time they were listed
         self.held: Optional[set] = None
+        self.counts: dict = {}  # task count file -> its last count that read
 
     def _new_names(self, rec: dict, pm: bool, clock: float) -> list:
         try:
@@ -597,32 +666,88 @@ class _StepCount:
                 self.seen[name] = (size, mtime)
                 del self.listed[name]
 
+    def _tasks(
+        self, write: Optional[str]
+    ) -> Optional[Tuple[int, int, Optional[float]]]:
+        """``(steps, bytes, first)`` summed over the task counts of ``write``, or None when no task has written one."""
+        if not write:
+            return None
+        prefix = f"{TASK_PROGRESS}{write}."
+        try:
+            files = [n for n in os.listdir(self.root) if n.startswith(prefix)]
+        except OSError:
+            return None
+        if not files:
+            return None
+
+        def read(name):
+            try:
+                with open(os.path.join(self.root, name)) as fh:
+                    return name, json.load(fh)
+            except (
+                OSError,
+                ValueError,
+            ):  # being rewritten: the last count that read stays
+                return name, None
+
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(8) as pool:
+            for name, doc in pool.map(read, files):
+                if isinstance(doc, dict):
+                    self.counts[name] = doc
+        docs = [self.counts[n] for n in files if n in self.counts]
+        firsts = [d["first"] for d in docs if d.get("first")]
+        return (
+            sum(int(d.get("done", 0)) for d in docs),
+            sum(int(d.get("bytes", 0)) for d in docs),
+            min(firsts) if firsts else None,
+        )
+
     def text(self, rec: dict) -> str:
         total = int(rec["total"])
-        if self.held is None:
-            self.held = set(rec.get("held", ()))
-        pm = rec.get("layout") == "pmtiles"
         phase = (rec.get("phases") or [[PHASE_GATHERING, 0]])[-1][0]
         clock = self.now()
-        look = self._new_names(rec, pm, clock)
-        # a call stats a few at a time and keeps the beat short; the rest count by how long their name has been listed
-        self._measure(look[:STAT_PER_CALL], phase, clock)
-        for name in look[STAT_PER_CALL:]:
-            if phase == PHASE_ROOT or clock - self.listed[name] >= SETTLE_AFTER:
-                self.unmeasured.add(name)
-                del self.listed[name]
-        done = len(self.seen) + len(self.unmeasured)
+        tasks = self._tasks(rec.get("write"))
+        if (
+            tasks is not None
+        ):  # the tasks count their finished steps: exact, and no stat
+            done, nbytes, first = tasks
+            size = _size(nbytes)
+            window = clock - first if first else 0.0
+        else:
+            done, size, window = self._from_listing(rec, phase, clock)
         if done == 0:
             return f"0 of {total:,} steps written yet ({phase})"
         text = f"{done:,} of {total:,} steps written"
-        if pm and self.seen:
-            mean = sum(v[0] for v in self.seen.values()) / len(self.seen)
-            about = "about " if self.unmeasured else ""
-            text += f", {about}{_size(int(mean * done))}"
-        if self.seen:
-            window = clock - min(v[1] for v in self.seen.values())
-            if done >= 5 and window > 0 and done < total:
-                text += f", ~{_approx((total - done) * window / done)} left"
+        if size:
+            text += f", {size}"
+        # a rate from a few steps in a few seconds is a guess: no time left until there are enough of both
+        if done >= ETA_MIN_STEPS and window >= ETA_MIN_SECONDS and done < total:
+            text += f", ~{_approx((total - done) * window / done)} left"
         if phase == PHASE_ROOT:
             text += f", {phase}"
         return text
+
+    def _from_listing(self, rec: dict, phase: str, clock: float):
+        """``(steps, bytes text, seconds since the first)`` from the listing of the root, for a write whose tasks keep no
+        count. A name is a step when its file has not changed for a few seconds, which needs a ``stat``; a call
+        measures ``STAT_PER_CALL`` of them, and the other new names count by name (a driver writes a few at a time, so
+        few of them are still being written). The bytes are then an estimate and read ``about``.
+        """
+        if self.held is None:
+            self.held = set(rec.get("held", ()))
+        pm = rec.get("layout") == "pmtiles"
+        look = self._new_names(rec, pm, clock)
+        self._measure(look[:STAT_PER_CALL], phase, clock)
+        for name in look[STAT_PER_CALL:]:
+            if name in self.listed:
+                self.unmeasured.add(name)
+                del self.listed[name]
+        done = len(self.seen) + len(self.unmeasured)
+        size = ""
+        if pm and self.seen:
+            mean = sum(v[0] for v in self.seen.values()) / len(self.seen)
+            size = f"{'about ' if self.unmeasured else ''}{_size(int(mean * done))}"
+        window = clock - min(v[1] for v in self.seen.values()) if self.seen else 0.0
+        return done, size, window

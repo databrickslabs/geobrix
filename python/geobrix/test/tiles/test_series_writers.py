@@ -160,6 +160,10 @@ def test_pmtiles_series_writes_steps_and_root(spark, tmp_path):
         and (doc["minzoom"], doc["maxzoom"]) == (0, 1)
     )
     m = meta(tmp_path / "s" / "20260601T01Z.pmtiles")
+    stamp = m["gbx:time"].pop(
+        "write"
+    )  # which write made the step: only it may publish it
+    assert len(stamp) == 12
     assert m[
         "gbx:time"
     ] == {  # no period declared: a step's own period is null (the root infers)
@@ -1209,9 +1213,9 @@ def test_publish_trusts_the_steps_a_writer_stat_ed_when_it_made_them(
     seen = []
     real = S.list_steps
 
-    def spy(root, s, cache, check=None, guards=None):
+    def spy(root, s, cache, check=None, guards=None, *rest):
         seen.append(None if check is None else set(check))
-        return real(root, s, cache, check, guards)
+        return real(root, s, cache, check, guards, *rest)
 
     monkeypatch.setattr(S, "list_steps", spy)
     root = tmp_path / "s"
@@ -1233,9 +1237,9 @@ def test_publish_stats_a_step_that_came_without_a_signature(tmp_path, monkeypatc
     seen = []
     real = S.list_steps
 
-    def spy(root, s, cache, check=None, guards=None):
+    def spy(root, s, cache, check=None, guards=None, *rest):
         seen.append(None if check is None else set(check))
-        return real(root, s, cache, check, guards)
+        return real(root, s, cache, check, guards, *rest)
 
     root = tmp_path / "s"
     w = _pm_writer(root, period="PT1H")
@@ -1270,6 +1274,7 @@ def _whole_archives(tmp_path, name, monkeypatch, cap):
     monkeypatch.setattr(pm_mod._shard.ScratchWriter, "__init__", spy)
     root = tmp_path / name
     w = _pm_writer(root, timeUnit="hour", stepsWhole="true")
+    w.write_id = "fixedwriteid"  # the stamp is part of the archive: equal writes make equal bytes
     rows = [r for h in range(4) for r in _dups(h)]
     w.commit([w.write(iter(rows))])
     got = {
@@ -1288,3 +1293,144 @@ def test_a_task_holds_its_tiles_in_memory_and_makes_the_same_archives(
     assert spilled_a == []  # nothing went to a scratch bin
     assert len(spilled_b) == 1  # over the budget: the tiles went to the Volume
     assert len(held) == 4 and held == spilled  # byte for byte, repeats merged alike
+
+
+# ---- the archives a write that failed left are never published by a later write ----
+
+
+def _whole(root):
+    return _pm_writer(root, timeUnit="hour", stepsWhole="true")
+
+
+def _on_disk(root):
+    return sorted(n[:-8] for n in os.listdir(root) if n.endswith(".pmtiles"))
+
+
+def _published(root):
+    return json.load(open(os.path.join(root, "series.json")))["time"]["tokens"]
+
+
+def _kill(root, w):
+    """A driver that was killed: its mark stops being touched (and no abort runs)."""
+    stop = S._BEATS.pop((str(root), w.write_id), None)
+    if stop is not None:
+        stop.set()
+    mark = os.path.join(root, f".{w.write_id}{S._WRITING}")
+    os.utime(mark, (1000, 1000))
+
+
+def test_a_failed_append_leaves_no_step_a_later_append_could_publish(tmp_path):
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0, 1])))])
+    failed = _whole(root)
+    msg = failed.write(iter(steps([2, 3, 4])))  # the tasks put their steps in place
+    assert _on_disk(root) == _on_disk(root) and len(_on_disk(root)) == 5
+    failed.abort([msg])
+    assert _on_disk(root) == _published(
+        root
+    )  # none of the failed write's steps is left
+    later = _whole(root)  # the input changed: another step
+    later.commit([later.write(iter(steps([7], payload=lambda v: png(v + 9))))])
+    assert _published(root) == sorted(_published(root)) and len(_published(root)) == 3
+    assert [t for t in _published(root) if t[-3:-1] in ("02", "03", "04")] == []
+
+
+def test_a_failed_commit_removes_the_steps_its_tasks_made(tmp_path, monkeypatch):
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0, 1])))])
+    w = _whole(root)
+    msg = w.write(iter(steps([2, 3])))
+
+    def refuse(*a, **k):
+        raise OSError("root cannot be written")
+
+    monkeypatch.setattr(S, "publish", refuse)
+    with pytest.raises(OSError):
+        w.commit([msg])
+    assert _on_disk(root) == _published(root)  # the two steps of 'w' are gone
+
+
+def test_a_step_a_failed_write_replaced_stays_and_is_checked(tmp_path):
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0, 1])))])
+    w = _whole(root)
+    msg = w.write(iter(steps([1, 2], payload=lambda v: png(v + 40))))  # step 1 replaced
+    w.abort([msg])
+    assert _on_disk(root) == _published(
+        root
+    )  # step 2 (new) is gone, step 1 (vouched) stays
+
+
+def test_the_steps_of_a_killed_write_are_not_published_by_a_later_one(tmp_path):
+    """No abort ran (a kill): the orphans are complete steps of a write whose mark went stale."""
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0, 1])))])
+    dead = _whole(root)
+    dead.write(iter(steps([2, 3])))
+    _kill(root, dead)
+    later = _whole(root)
+    later.commit([later.write(iter(steps([7])))])
+    doc = _published(root)
+    assert len(doc) == 3 and not any(t.endswith(("02Z", "03Z")) for t in doc)
+    assert (
+        len(_on_disk(root)) == 5
+    )  # young orphans stay on disk until they are a day old
+
+
+def test_a_stray_archive_in_the_root_is_not_published(tmp_path):
+    """A complete archive with the right token and no stamp (hand-placed, or from a writer that stamps nothing)."""
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0, 1])))])
+    plain = _whole(tmp_path / "other")
+    plain.write_id = None  # no stamp
+    plain.write(iter(steps([9])))
+    stray = root / "20260601T09Z.pmtiles"
+    os.replace(tmp_path / "other" / "20260601T09Z.pmtiles", stray)
+    later = _whole(root)
+    later.commit([later.write(iter(steps([7])))])
+    assert "20260601T09Z" not in _published(root)
+    assert stray.exists()  # not ours: left alone
+
+
+def test_the_steps_of_a_live_write_are_published_by_the_other_writer_that_ends_first(
+    tmp_path,
+):
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0, 1])))])
+    slow = _whole(root)
+    msg = slow.write(iter(steps([2, 3])))  # still writing its root
+    fast = _whole(root)
+    fast.commit([fast.write(iter(steps([7])))])
+    assert len(_published(root)) == 5  # the live write's steps are kept
+    slow.commit([msg])
+    assert len(_published(root)) == 5
+
+
+def test_orphans_a_day_old_are_removed_by_a_publish(tmp_path):
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0, 1])))])
+    dead = _whole(root)
+    dead.write(iter(steps([2])))
+    _kill(root, dead)
+    old = root / "20260601T02Z.pmtiles"
+    os.utime(old, (1000, 1000))
+    later = _whole(root)
+    later.commit([later.write(iter(steps([7])))])
+    assert not old.exists()
+
+
+def test_no_mark_of_a_write_stays_after_it_ends(tmp_path):
+    root = tmp_path / "s"
+    w = _whole(root)
+    w.commit([w.write(iter(steps([0])))])
+    assert not [n for n in os.listdir(root) if n.endswith(S._WRITING)]
+    bad = _whole(tmp_path / "t")
+    bad.abort([bad.write(iter(steps([0])))])
+    assert not [n for n in os.listdir(tmp_path / "t") if n.endswith(S._WRITING)]

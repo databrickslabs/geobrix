@@ -300,7 +300,8 @@ def _clear_old_steps(
 ) -> int:
     """Remove the steps of the series an overwrite replaces, on the cluster, when there are many (see
     ``_PARALLEL_CLEAR_MIN``); returns how many it removed. The writer clears what is left. The options the writer checks
-    first are checked here first, so a write it would refuse leaves the old series whole. Best effort: a failure here
+    first are checked here first (``S.check_writer_options``, the function the writers call), so a write it would refuse
+    leaves the old series whole. Best effort: a failure here
     leaves the writer to clear it all, one file at a time.
     """
     from databricks.labs.gbx.ds._listing import to_local_path
@@ -310,14 +311,13 @@ def _clear_old_steps(
     names = _old_steps(root, layout)
     if len(names) < _PARALLEL_CLEAR_MIN:
         return 0
+    # the writer's own refusals, before a step is removed: a write it would refuse raises here and leaves the series whole
+    S.check_writer_options(
+        "pmtiles" if layout == "pmtiles" else "folder",
+        {k.lower(): v for k, v in opts.items()},
+        kind,
+    )
     try:
-        S.check_options(
-            kind,
-            period=opts.get("period"),
-            retain=opts.get("retain"),
-            catalog=str(opts.get("catalog", "none")).lower(),
-            unit=opts.get("timeUnit"),
-        )
         folder = layout != "pmtiles"
         parts = max(1, min(C.spread_cap(spark), len(names) // 50))
 

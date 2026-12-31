@@ -452,6 +452,13 @@ class _TaskTiles:
         self._held = []
 
 
+def _counted(counter, got: dict) -> dict:
+    """Count a finished step for the status of the export (``counter`` is None when the tasks keep no count)."""
+    if counter is not None:
+        counter.step_done((got.get("sig") or [0])[0])
+    return got
+
+
 def _signed(got: dict, path: str) -> dict:
     """The archive info ``got`` with the size and modification time of the file just put at ``path``, as ``S.list_steps``
     keeps them: publish then trusts the step by name, and needs no stat for it on the driver.
@@ -537,19 +544,7 @@ class PMTilesSeriesWriter(DataSourceWriter):
         self.write_id = uuid.uuid4().hex[:12]  # in this write's temporary names
         self.time_format = opts.get("timeformat")
         self.retain = opts.get("retain")
-        self.catalog = opts.get("catalog", "none").lower()
-        if self.catalog not in ("none", "stac"):
-            raise ValueError(
-                f"pmtiles_gbx: a series catalog is none or stac, not {self.catalog!r}. "
-                "Fix: pass catalog='stac' or leave it unset"
-            )
-        S.check_options(
-            self.kind,
-            period=self.period,
-            retain=self.retain,
-            catalog=self.catalog,
-            unit=self.unit,
-        )
+        self.catalog = S.check_writer_options("pmtiles", opts, self.kind)
         self.metadata = metadata_option("pmtiles_gbx", opts)
         self.bounds = (
             tuple(float(v) for v in json.loads(opts["bounds"]))
@@ -577,6 +572,7 @@ class PMTilesSeriesWriter(DataSourceWriter):
                 period=self.period,
                 time_format=self.time_format,
             )
+        S.register_writer(self.root, self.write_id)
         self.scratch_dir = _scratch.new_scratch_dir(self.root)
         _scratch.gc_stale_scratch(self.root)
         # internal: the export cut its frame by step, so each task holds all the tiles of the steps it holds and writes
@@ -596,6 +592,7 @@ class PMTilesSeriesWriter(DataSourceWriter):
                 int(total),
                 "pmtiles",
                 progress.PHASE_ARCHIVES if self.whole else progress.PHASE_GATHERING,
+                write=self.write_id if self.whole else None,
             )
 
     def write(self, iterator: Iterator) -> WriterCommitMessage:
@@ -659,11 +656,16 @@ class PMTilesSeriesWriter(DataSourceWriter):
         )  # two steps, one token: refused
         toks = {k: S.step_token(v, s) for k, v in values.items()}
         stage = _LocalStage(local_stage_budget(tasks=os.cpu_count() or 1))
+        tag = uuid.uuid4().hex[:8]
+        from databricks.labs.gbx import progress
+
+        counter = progress.TaskProgress(self.root, self.write_id, tag)
         try:
             got = self._build_steps(
-                by_step, values, toks, kinds, s, stage, tag=uuid.uuid4().hex[:8]
+                by_step, values, toks, kinds, s, stage, tag=tag, counter=counter
             )
         finally:
+            counter.close()
             stage.close()
             held.release()  # the tiles are in their archives now
         return PMTilesSeriesCommit(
@@ -726,10 +728,12 @@ class PMTilesSeriesWriter(DataSourceWriter):
             published = True
         except BaseException:
             self._clean_partials(messages)
+            self._remove_own_steps()
             raise
         finally:
             _scratch.remove_scratch_dir(self.scratch_dir)
             self._end_progress()
+            S.unregister_writer(self.root, self.write_id)
             if not published:
                 S.end_unfinished(self.root)
 
@@ -794,7 +798,15 @@ class PMTilesSeriesWriter(DataSourceWriter):
         return dict(S.pmap(check, sorted(by_step.items())))
 
     def _build_steps(
-        self, by_step, values, toks, kinds, s, stage: _LocalStage, tag: str = ""
+        self,
+        by_step,
+        values,
+        toks,
+        kinds,
+        s,
+        stage: _LocalStage,
+        tag: str = "",
+        counter=None,
     ):
         """Assemble and put the archive of each step of ``by_step`` (``{micros: entries}``) on a pool; returns
         ``{token: archive info}``. A step another write made with another value is refused, before it is replaced.
@@ -827,6 +839,7 @@ class PMTilesSeriesWriter(DataSourceWriter):
                     "value": T.iso(values[k]),
                     "token": tok,
                     "period": period,
+                    "write": self.write_id,  # which write made it: only that write (or a live one) may publish it
                 },
             }
             info = build_header_info(
@@ -853,7 +866,7 @@ class PMTilesSeriesWriter(DataSourceWriter):
                     finally:
                         if os.path.exists(local):
                             os.remove(local)
-                return tok, _signed(got, final)
+                return tok, _counted(counter, _signed(got, final))
             # a step too big for the local disk is assembled on the Volume, under a temporary name, then moved
             partial = self._partial(tok, tag)
             try:
@@ -863,7 +876,7 @@ class PMTilesSeriesWriter(DataSourceWriter):
             finally:
                 if os.path.exists(partial):
                     os.remove(partial)
-            return tok, _signed(got, final)
+            return tok, _counted(counter, _signed(got, final))
 
         return dict(S.pmap(build, sorted(by_step.items())))
 
@@ -943,6 +956,7 @@ class PMTilesSeriesWriter(DataSourceWriter):
         from databricks.labs.gbx.tiles import _series as S
         from databricks.labs.gbx.tiles import _time as T
 
+        self._clean_task_partials()
         found = sorted(
             {k for m in messages if isinstance(m, PMTilesSeriesCommit) for k in m.steps}
         )
@@ -965,10 +979,60 @@ class PMTilesSeriesWriter(DataSourceWriter):
             if os.path.exists(p):
                 os.remove(p)
 
+    def _clean_task_partials(self) -> None:
+        """Remove the temporary archives of this write's tasks (``.{token}.{write id}{task tag}.pmtiles.partial``): the
+        tag is each task's own, so the names come from the listing, and only a name with this write's id goes.
+        """
+        from databricks.labs.gbx.tiles import _series as S
+
+        try:
+            names = os.listdir(self.root)
+        except OSError:
+            return
+        mark = f".{self.write_id}"
+        for n in names:
+            if n.startswith(".") and n.endswith(f".pmtiles{S.PARTIAL}") and mark in n:
+                try:
+                    os.remove(os.path.join(self.root, n))
+                except OSError:
+                    pass
+
+    def _remove_own_steps(self) -> None:
+        """Remove the complete archives this write made that no record vouches for, after a failure: the tasks of a write
+        that failed have put steps in place, and a later write must not publish them. A step the record names (an
+        existing step this write replaced) stays: its guard makes the next publish check it.
+        """
+        from databricks.labs.gbx.tiles import _series as S
+
+        try:
+            vouched = (S.read_marker(self.root) or {}).get("steps", {})
+            names = [
+                n
+                for n in os.listdir(self.root)
+                if n.endswith(".pmtiles")
+                and not n.startswith(".")
+                and n[: -len(".pmtiles")] not in vouched
+            ]
+        except (OSError, ValueError):
+            return
+
+        def own(name):
+            info = S.pmtiles_step(os.path.join(self.root, name))
+            return name if info and info.get("write") == self.write_id else None
+
+        for name in S.pmap(own, names):
+            if name:
+                try:
+                    os.remove(os.path.join(self.root, name))
+                except OSError:
+                    pass
+
     def abort(self, messages: List[Optional[WriterCommitMessage]]) -> None:
         from databricks.labs.gbx.tiles import _series as S
 
         _scratch.remove_scratch_dir(self.scratch_dir)
         self._end_progress()
         self._clean_partials(messages)
+        self._remove_own_steps()
+        S.unregister_writer(self.root, self.write_id)
         S.end_unfinished(self.root)

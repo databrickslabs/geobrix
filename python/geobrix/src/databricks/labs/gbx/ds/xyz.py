@@ -68,13 +68,9 @@ def _metadata_option(opts: Dict[str, str]) -> Dict:
 
 def _scheme_and_compression(opts: Dict[str, str]):
     """``(scheme, gzip)`` of the lower-cased options of either writer."""
-    scheme = opts.get("scheme", "xyz").lower()
-    if scheme not in ("xyz", "tms"):
-        raise _refuse(f"scheme {scheme!r}", "use xyz or tms")
-    compression = opts.get("tilecompression", "none").lower()
-    if compression not in ("none", "gzip"):
-        raise _refuse(f"tileCompression {compression!r}", "use none or gzip")
-    return scheme, compression == "gzip"
+    from databricks.labs.gbx.tiles import _series as S
+
+    return S.scheme_and_compression(opts)
 
 
 def _grow(rect: List[int], x0: int, x1: int, y0: int, y1: int) -> None:
@@ -535,21 +531,9 @@ class XyzSeriesWriter(DataSourceWriter):
             )
         self.root = root.rstrip("/") or "/"
         self.scheme, self.gzip = _scheme_and_compression(opts)
-        self.catalog = opts.get("catalog", "none").lower()
-        if self.catalog not in ("none", "stac"):
-            raise _refuse(
-                f"a series catalog is none or stac, not {self.catalog!r}",
-                "pass catalog='stac' or leave it unset",
-            )
+        self.catalog = S.check_writer_options("folder", opts, self.kind)
         self.retain = opts.get("retain")
         period = opts.get("period")
-        S.check_options(
-            self.kind,
-            period=period,
-            retain=self.retain,
-            catalog=self.catalog,
-            unit=unit,
-        )
         self.metadata = _metadata_option(opts)
         time_format = opts.get("timeformat")
         if (

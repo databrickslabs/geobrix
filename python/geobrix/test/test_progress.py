@@ -562,9 +562,9 @@ def test_series_status_counts_a_step_once_its_file_has_settled(tmp_path):
     assert status() == "2 of 10 steps written, 600 B"
 
 
-def test_series_status_keeps_up_with_a_flood_of_new_steps(tmp_path, monkeypatch):
-    """A beat may find thousands of new archives. A call measures a few, and counts the rest by how long their name has
-    been listed, so the count moves at every beat and does not wait for a stat of each file.
+def test_series_status_counts_a_flood_of_new_steps_at_once(tmp_path, monkeypatch):
+    """A beat may find thousands of new archives. A call measures a few and counts the others by name in the same call,
+    so the count is the listing's and does not lag a beat; the bytes are then an estimate.
     """
     import os
 
@@ -576,17 +576,101 @@ def test_series_status_keeps_up_with_a_flood_of_new_steps(tmp_path, monkeypatch)
         p = tmp_path / f"2015{i:05d}.pmtiles"
         p.write_bytes(b"x" * 1000)
         os.utime(p, (started + 1, started + 1))
-    clock = [started + 10]
+    clock = [started + 30]
     status = P.series_status(root, now=lambda: clock[0])
-    first = status()
-    assert first.startswith("10 of 1,000 steps written, 10.0 KB")  # only the measured
-    clock[0] += 5  # a beat later the others have been listed long enough
-    second = status()
-    assert second.startswith("300 of 1,000 steps written, about 300.0 KB")
-    clock[0] += 5
-    for i in range(300, 330):  # a step in flight is not counted before it settles
-        q = tmp_path / f"2015{i:05d}.pmtiles"
-        q.write_bytes(b"x" * 1000)
-        os.utime(q, (clock[0], clock[0]))
-    third = status()
-    assert third.startswith("300 of 1,000 steps written")
+    assert status().startswith("300 of 1,000 steps written, about 300.0 KB")
+
+
+def test_series_status_shows_no_time_left_before_enough_steps_and_seconds(tmp_path):
+    import os
+
+    root = str(tmp_path)
+    P.export_started(root, 100, "pmtiles")
+    started = P.read_export(root)["started"]
+    for i in range(10):
+        p = tmp_path / f"2015{i:04d}.pmtiles"
+        p.write_bytes(b"x" * 1000)
+        os.utime(p, (started + 1, started + 1))
+    early = P.series_status(root, now=lambda: started + 8)  # 7 s since the first
+    assert early() == "10 of 100 steps written, 10.0 KB"
+    later = P.series_status(root, now=lambda: started + 40)
+    assert later().startswith("10 of 100 steps written, 10.0 KB, ~")
+
+
+def _task_count(root, write, tag, done, size, first):
+    import json
+    import os
+
+    with open(os.path.join(root, f".gbx-progress.{write}.{tag}.json"), "w") as fh:
+        json.dump({"done": done, "bytes": size, "first": first}, fh)
+
+
+def test_series_status_adds_up_the_counts_of_the_tasks(tmp_path):
+    """Whole-step tasks count their finished steps: exact steps and bytes, no stat, files in flight not counted."""
+    root = str(tmp_path)
+    P.export_started(root, 8760, "pmtiles", P.PHASE_ARCHIVES, write="w1")
+    started = P.read_export(root)["started"]
+    for i in range(
+        3
+    ):  # three archives still being written: their names are in the listing, they are not counted
+        (tmp_path / f"2015{i:04d}.pmtiles").write_bytes(b"x")
+    _task_count(root, "w1", "a", 100, 4_000_000, started + 5)
+    _task_count(root, "w1", "b", 50, 2_000_000, started + 8)
+    _task_count(
+        root, "other", "a", 999, 9, started
+    )  # another write's count: not this export's
+    status = P.series_status(root, now=lambda: started + 45)
+    got = status()
+    assert got.startswith(
+        "150 of 8,760 steps written, 6.0 MB, ~"
+    )  # 40 s since the first task's first step
+    assert "about" not in got
+    _task_count(root, "w1", "a", 400, 16_000_000, started + 5)
+    assert status().startswith("450 of 8,760 steps written, 18.0 MB")
+
+
+def test_series_status_keeps_the_last_count_of_a_file_being_rewritten(tmp_path):
+    root = str(tmp_path)
+    P.export_started(root, 100, "pmtiles", P.PHASE_ARCHIVES, write="w1")
+    started = P.read_export(root)["started"]
+    _task_count(root, "w1", "a", 30, 3000, started)
+    status = P.series_status(root, now=lambda: started + 50)
+    assert status().startswith("30 of 100 steps written")
+    (tmp_path / ".gbx-progress.w1.a.json").write_text(
+        ""
+    )  # caught between truncate and write
+    assert status().startswith("30 of 100 steps written")
+
+
+def test_task_progress_writes_a_count_every_few_seconds_and_at_the_end(tmp_path):
+    import json
+
+    root = str(tmp_path)
+    tp = P.TaskProgress(root, "w1", "a", every=3600)
+    tp.step_done(10)  # the first write is at once
+    tp.step_done(20)  # the next waits for the interval
+    path = tmp_path / ".gbx-progress.w1.a.json"
+    assert json.loads(path.read_text())["done"] == 1
+    tp.close()
+    doc = json.loads(path.read_text())
+    assert (doc["done"], doc["bytes"]) == (2, 30)
+    P.export_finished(root)
+    assert not path.exists()
+
+
+def test_a_report_that_fails_in_the_stage_text_does_not_stop_the_beat(capsys):
+    """A stored report whose fields cannot be read fails in ``text()``, past the handler: the beat goes on."""
+
+    class Odd:
+        done = False
+        stage_id = 3
+        num_tasks = None  # reads fine, breaks the arithmetic of the line
+        num_completed_tasks = 1
+        num_bytes_read = 0
+
+    fake = FakeConnect()
+    with P.step("Export", beat=0.02, spark=fake):
+        fake.handlers[0]([Odd()], 1, "op", False)  # the handler stores it
+        time.sleep(0.2)
+    beats = [x for x in lines(capsys) if "still running" in x]
+    assert len(beats) >= 3

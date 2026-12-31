@@ -306,9 +306,9 @@ def test_settle_loop_exhaustion_raises_and_keeps_every_step(tmp_path, monkeypatc
     )
 
     def busy(
-        root, st, cache, check=None, guards=None
+        root, st, cache, check=None, guards=None, *rest
     ):  # another writer completes a step between every two listings
-        out = real(root, st, cache, check, guards)
+        out = real(root, st, cache, check, guards, *rest)
         archive(tmp_path, next(later), s)
         return out
 

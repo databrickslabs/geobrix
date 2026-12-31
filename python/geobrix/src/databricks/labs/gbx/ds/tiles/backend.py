@@ -84,8 +84,7 @@ def _space_error(out_path: str, need: int, free: Optional[int]) -> ArchiveSpaceE
     return ArchiveSpaceError(
         errno.ENOSPC,
         f"the PMTiles archive needs {_human(need)} at {out_path}{have}. "
-        "Fix: write it to a Volume or folder with that much room (the archive is streamed "
-        "there, never staged on the driver's local disk), or export fewer tiles "
+        "Fix: write it to a Volume or folder with that much room, or export fewer tiles "
         "(a tileset, a time slice or a zoom range) into smaller archives",
     )
 

@@ -369,7 +369,7 @@ def test_user_metadata_is_merged_and_each_step_keeps_gbx_time(
     assert doc["name"] == "wind" and doc["attribution"] == "me"
     meta = step_meta(os.path.join(root, "20260601T02Z.pmtiles"))
     assert meta["name"] == "wind"
-    assert meta["gbx:time"] == {
+    assert {k: v for k, v in meta["gbx:time"].items() if k != "write"} == {
         "value": "2026-06-01T02:00:00Z",
         "token": "20260601T02Z",
         "period": "PT1H",
@@ -439,7 +439,8 @@ def test_a_steps_own_period_is_the_declared_one_in_both_layouts(
         root = tf.gbx_tiles_to_pmtiles(
             spark, table, str(tmp_path / f"p-{name}"), time="all"
         )
-        assert step_meta(os.path.join(root, "20260601T02Z.pmtiles"))["gbx:time"] == {
+        stamped = step_meta(os.path.join(root, "20260601T02Z.pmtiles"))["gbx:time"]
+        assert {k: v for k, v in stamped.items() if k != "write"} == {
             "value": "2026-06-01T02:00:00Z",
             "token": "20260601T02Z",
             "period": want,
@@ -690,3 +691,34 @@ def test_a_folder_that_is_no_series_is_never_cleared_by_the_job(
     with pytest.raises(Exception):
         tf.gbx_tiles_to_pmtiles(spark, hourly, str(stray), time="all")
     assert len(list(stray.glob("keep*.pmtiles"))) == 4
+
+
+@pytest.mark.parametrize(
+    "layout,bad",
+    [
+        ("pmtiles", {"catalog": "bogus"}),
+        ("folder", {"catalog": "bogus"}),
+        ("folder", {"scheme": "bogus"}),
+        ("folder", {"tileCompression": "bogus"}),
+        ("pmtiles", {"retain": "nonsense"}),
+    ],
+)
+def test_a_refusal_the_writer_makes_leaves_the_old_series_whole(
+    spark, hourly_declared, tmp_path, monkeypatch, layout, bad
+):
+    """The cluster clear of a big overwritten series runs after every refusal the writer makes without data."""
+    from databricks.labs.gbx.tiles import _pmtiles as PM
+
+    export = tf.gbx_tiles_to_pmtiles if layout == "pmtiles" else tf.gbx_tiles_to_folder
+    root = str(tmp_path / "s")
+    export(spark, hourly_declared, root, time="all", mode="overwrite")
+
+    def tree():
+        return sorted(os.path.join(d, f) for d, _, fs in os.walk(root) for f in fs)
+
+    before = tree()
+    assert before
+    monkeypatch.setattr(PM, "_PARALLEL_CLEAR_MIN", 3)
+    with pytest.raises(Exception, match="Fix"):
+        export(spark, hourly_declared, root, time="all", mode="overwrite", **bad)
+    assert tree() == before

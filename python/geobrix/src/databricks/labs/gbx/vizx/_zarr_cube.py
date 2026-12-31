@@ -20,6 +20,7 @@ from __future__ import annotations
 import base64
 import html as _html
 import math
+import re
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -29,6 +30,7 @@ _PAGE_RESERVE = 64 * 1024
 _MERCATOR_LAT = 85.0511
 _LUT_SIZE = 256
 _FRAME_ROW_PX = 30  # the height one slider row takes in the panel
+_PEAK_FACTOR = 4  # driver peak, in times the float32 cells of a selection: measured 3.3-3.6x (see the register row)
 
 
 @dataclass
@@ -66,12 +68,13 @@ def pick_level(
     return by_size[-1][0]
 
 
-def _embed_budget_mb() -> float:
-    """The embed budget a default ``plot_interactive`` holds the page to: the cap-raised one, since its
-    ``set_cell_max_output="auto"`` raises the cell cap for a page over the default."""
+def _embed_budget_mb(max_embed_mb=None) -> float:
+    """The embed budget of the page in MB: ``max_embed_mb`` if given, else the one a default ``plot_interactive``
+    holds the page to, the cap-raised one (its ``set_cell_max_output="auto"`` raises the cell cap for a page
+    over the default)."""
     from databricks.labs.gbx.vizx._maplibre import _resolve_embed_budget
 
-    return _resolve_embed_budget(None, True)
+    return _resolve_embed_budget(max_embed_mb, True)
 
 
 def _frame_budget_bytes(budget_mb: float) -> int:
@@ -88,7 +91,16 @@ def _fix(message: str, fix: str) -> ValueError:
     return ValueError(f"zarr_cube_layer: {message} Fix: {fix}")
 
 
-def _check_args(max_frames, vmin, vmax, dims) -> None:
+def _check_args(max_frames, vmin, vmax, dims, max_embed_mb=None) -> None:
+    if max_embed_mb is not None and not (
+        isinstance(max_embed_mb, (int, float))
+        and not isinstance(max_embed_mb, bool)
+        and max_embed_mb > 0
+    ):
+        raise _fix(
+            f"max_embed_mb must be a number above 0; got {max_embed_mb!r}.",
+            "pass max_embed_mb=6, or leave it unset for the budget plot_interactive uses.",
+        )
     if (
         not isinstance(max_frames, int)
         or isinstance(max_frames, bool)
@@ -131,6 +143,7 @@ def zarr_cube_layer(
     vmax=None,
     opacity=None,
     label=None,
+    max_embed_mb=None,
     spark=None,
 ):
     """A Zarr cube as a map layer with a slider per dimension, for ``plot_interactive`` (since 0.6.2).
@@ -146,7 +159,21 @@ def zarr_cube_layer(
     is; a geographic or native level is warped to Web Mercator (nearest neighbour, so the values stay
     the store's). ``sel`` pins dimensions by label, as in ``gbx_zarr_read``. ``dims`` defaults to every
     dimension left with more than one label; a dimension with several labels and no slider is refused.
-    The frame count is the product of the slider lengths and must be at most ``max_frames``.
+    The frame count is the product of the slider lengths and must be at most ``max_frames`` (default 48).
+
+    ``max_embed_mb`` (since 0.6.2) is the size the page may have, as in ``pmtiles_series_layer``; unset, it is
+    the budget a default ``plot_interactive`` uses (6 MB with the raised cell-output cap). The check is made
+    before any cell is read: when the frames cannot fit even at the coarsest level, the call raises
+    ``ValueError`` with a Fix, so ``max_frames`` is in effect also capped by the budget (the error names how
+    many frames fit). Pass the same ``max_embed_mb`` to ``plot_interactive``; a smaller one there draws the last
+    frame as a static map instead. Above about 6 MB a page may exceed the cell-output cap of a Serverless notebook.
+
+    The play button is on the cube's time axis: the ``init`` dimension of a forecast cube (the run), else the
+    ``time`` one. A forecast cube's time axis is its run, as in the cube descriptor, so the lead has a slider only.
+    Each change of frame repaints the map's image (one PNG encode, coalesced to one per animation frame), which
+    is quick at the embed size and may feel slower when a slider is dragged over a level of about a million cells.
+
+    ``plot_static`` draws a cube that is a single frame, and refuses a longer one with a Fix.
 
     Notebook only: the page embeds the data, draws in a notebook cell, and fetches nothing. Nothing of it
     runs in a SQL warehouse. Needs the ``[zarr]`` and ``[vizx]`` extras. Raises ``ValueError`` for an
@@ -155,13 +182,13 @@ def zarr_cube_layer(
     Returns a ``Layer`` of kind ``"zarr_cube"`` whose ``data`` is a ``CubeFrames``.
     """
     from databricks.labs.gbx.vizx._layers import Layer
-    from databricks.labs.gbx.vizx._maplibre import _emit
     from databricks.labs.gbx.zarr import _read as R
 
-    _check_args(max_frames, vmin, vmax, dims)
+    _check_args(max_frames, vmin, vmax, dims, max_embed_mb)
+    budget_mb = _embed_budget_mb(max_embed_mb)
     spark = spark if spark is not None else _session()
     src = R._open_source(spark, path, R.classify_source(str(path)), None, None)
-    plan = _plan_read(src, variable, level, sel, dims, max_frames)
+    plan = _plan_read(src, variable, level, sel, dims, max_frames, budget_mb)
     frames = _read_frames(spark, str(path), variable, plan, sel)
     frames, bounds = _on_web_mercator(frames, plan)
     corners = _corners_of(bounds)
@@ -199,24 +226,6 @@ def zarr_cube_layer(
         vmax=vmax,
         label=label or variable,
     )
-    budget_mb = _embed_budget_mb()
-    fits = embed + _PAGE_RESERVE <= budget_mb * 1_048_576
-    from databricks.labs.gbx.vizx._interactive import _format_audit_line
-
-    audit = {
-        "layers": [{"label": audit_label(out), "embed_bytes": embed}],
-        "total_embed_bytes": embed + _PAGE_RESERVE,
-        "fits": fits,
-        "verdict": "embed" if fits else "static",
-    }
-    _emit(_format_audit_line(audit, budget_mb), level=1)
-    if not fits:
-        _emit(
-            f"[vizx] the {cube.frames.shape[0]} frames of level {cube.level} do not fit the embed "
-            "budget, so plot_interactive draws the last frame as a static map. Fix: pin a dimension "
-            "or cut a region with sel=, or draw fewer frames.",
-            level=1,
-        )
     return out
 
 
@@ -262,10 +271,38 @@ def _array_of(src, variable: str, level) -> str:
     return R._choose_variables([variable], src, level=level)[0]
 
 
-def _plan_read(src, variable, level, sel, dims, max_frames) -> dict:
+def _level_shape(src, variable, lv, sel, cut) -> tuple[int, int]:
+    """``(ny, nx)`` of level ``lv`` under ``sel``: the level's own shape, or, when ``sel`` cuts the spatial
+    axes, the cells the cut selects (a cut region is smaller than its level)."""
+    from databricks.labs.gbx.zarr import _read as R
+
+    path = _array_of(src, variable, lv)
+    g = _array_geometry(src, path)
+    if cut:
+        sizes = [
+            a.size for a in R._resolve_axes(src, [path], sel, None, True, None)[3][path]
+        ]
+        return sizes[g["yi"]], sizes[g["xi"]]
+    return g["meta"].shape[g["yi"]], g["meta"].shape[g["xi"]]
+
+
+def _refuse_unfit(variable, n_frames, shape, budget_mb, where) -> ValueError:
+    """The refusal of frames that cannot fit the embed budget, raised before any cell is read."""
+    ny, nx = shape
+    fit = _frame_budget_bytes(budget_mb) // max(ny * nx * 4, 1)
+    return _fix(
+        f"{n_frames} frames of {variable!r} at {ny} x {nx} cells ({where}) are "
+        f"{n_frames * ny * nx * 4 / 1_048_576:,.1f} MiB as float32, more than fits the {budget_mb:g} MB embed "
+        f"budget (at most {fit} frame{'s' if fit != 1 else ''} fit).",
+        "pin a dimension or cut a region with sel= (so that at most "
+        f"{fit} frame{'s' if fit != 1 else ''} are left), or pass a higher max_embed_mb.",
+    )
+
+
+def _plan_read(src, variable, level, sel, dims, max_frames, budget_mb) -> dict:
     """Everything the read needs, decided on the driver from documents and coordinates alone: the level, the
-    selection per dimension, the sliders and the frame count (the refusals are raised here, before any cell
-    is read)."""
+    selection per dimension, the sliders and the frame count. Every refusal, the frame cap and the embed
+    budget among them, is raised here, before any cell is read."""
     from databricks.labs.gbx.zarr import _read as R
 
     ms = R.multiscales_of(src)
@@ -287,45 +324,56 @@ def _plan_read(src, variable, level, sel, dims, max_frames) -> dict:
             f"zarr_cube_layer: the selection gives {n_frames} frames, more than max_frames={max_frames}. "
             "Fix: pin a dimension with sel=, or raise max_frames within the embed budget."
         )
-    if level is None and ms is not None:
-        spatial_sel = any(
+    frame_budget = _frame_budget_bytes(budget_mb)
+    if ms is not None:
+        cut = any(
             d in (sel or {})
             for d in (geo["meta"].dims[geo["yi"]], geo["meta"].dims[geo["xi"]])
         )
-        shapes = []
-        for lv in ms.levels:
-            path = _array_of(src, variable, lv)
-            g = _array_geometry(src, path)
-            if (
-                spatial_sel
-            ):  # a cut region is smaller than the level: count what is selected
-                lv_sizes = [
-                    a.size
-                    for a in R._resolve_axes(src, [path], sel, None, True, None)[3][
-                        path
-                    ]
-                ]
-                shapes.append((lv, (lv_sizes[g["yi"]], lv_sizes[g["xi"]])))
-            else:
-                shape = g["meta"].shape
-                shapes.append((lv, (shape[g["yi"]], shape[g["xi"]])))
-        chosen = pick_level(shapes, n_frames, _frame_budget_bytes(_embed_budget_mb()))
-        if chosen != probe_level:
-            probe = _array_of(src, variable, chosen)
-            geo = _array_geometry(src, probe)
-            dim_coords, _, coords, axes = R._resolve_axes(
-                src, [probe], sel, None, True, None
+        if level is None:
+            shapes = [
+                (lv, _level_shape(src, variable, lv, sel, cut)) for lv in ms.levels
+            ]
+            coarsest = min(shapes, key=lambda x: x[1][0] * x[1][1])
+            if n_frames * coarsest[1][0] * coarsest[1][1] * 4 > frame_budget:
+                # nothing fits: refuse now, before one frame is read or warped
+                raise _refuse_unfit(
+                    variable,
+                    n_frames,
+                    coarsest[1],
+                    budget_mb,
+                    f"the coarsest level, {coarsest[0]}",
+                )
+            chosen = pick_level(shapes, n_frames, frame_budget)
+            if chosen != probe_level:
+                probe = _array_of(src, variable, chosen)
+                geo = _array_geometry(src, probe)
+                dim_coords, _, coords, axes = R._resolve_axes(
+                    src, [probe], sel, None, True, None
+                )
+                sizes = [a.size for a in axes[probe]]
+        else:
+            shape = _level_shape(src, variable, chosen, sel, cut)
+            if n_frames * shape[0] * shape[1] * 4 > frame_budget:
+                raise _refuse_unfit(
+                    variable, n_frames, shape, budget_mb, f"level {chosen}"
+                )
+    else:
+        shape = (sizes[geo["yi"]], sizes[geo["xi"]])
+        if n_frames * shape[0] * shape[1] * 4 > frame_budget:
+            raise _refuse_unfit(
+                variable, n_frames, shape, budget_mb, "the store's one level"
             )
-            sizes = [a.size for a in axes[probe]]
     meta = geo["meta"]
     cells = int(np.prod(sizes, dtype=np.int64))
-    held = cells * max(np.dtype(meta.dtype).itemsize, 4)
+    # the read holds the blocks, the assembled array, the north-up copy and the warp's output at once
+    held = cells * max(np.dtype(meta.dtype).itemsize, 4) * _PEAK_FACTOR
     if held > R._budget_bytes():
         from databricks.labs.gbx.zarr.errors import ZarrError
 
         raise ZarrError(
-            f"the selection holds {held / 1_048_576:,.0f} MiB of {variable!r}, more than the "
-            f"{R._budget_bytes() / 1_048_576:,.0f} MiB the driver may hold",
+            f"the selection needs about {held / 1_048_576:,.0f} MiB of {variable!r} on the driver at its peak, "
+            f"more than the {R._budget_bytes() / 1_048_576:,.0f} MiB it may hold",
             fix="pass a coarser level=, or cut the selection with sel=; build a pyramid with "
             "gbx_zarr_pyramid to draw a large cube",
         )
@@ -464,7 +512,8 @@ def _read_frames(spark, path: str, variable: str, plan: dict, sel) -> np.ndarray
             at += e - s
         place.append(p)
     full = np.full(plan["sizes"], np.nan, dtype=np.float32)
-    for row in rows:
+    while rows:
+        row = rows.pop()  # each block is let go once it is in place
         box = []
         for d, (a, b) in enumerate(zip(row["start"], row["stop"])):
             o = int(place[d][a])
@@ -475,6 +524,7 @@ def _read_frames(spark, path: str, variable: str, plan: dict, sel) -> np.ndarray
                 )
             box.append(slice(o, o + (b - a)))
         full[tuple(box)] = R.block_to_numpy(row)  # one numpy copy a block
+        del row
     yi, xi = geo["yi"], geo["xi"]
     order = plan["slider_ix"] + plan["other_ix"] + [yi, xi]
     ny, nx = plan["sizes"][yi], plan["sizes"][xi]
@@ -780,10 +830,13 @@ def cube_blocks(cubes: list, uid: str, first_top: int) -> tuple[str, str]:
         blocks.append(f"{panel}\n{readout}")
         top += _FRAME_ROW_PX * max(len(c["dims"]), 1) + 14
         spec = {k: v for k, v in c.items() if k != "frames"}
+        # one pass: the text put in is never scanned for the other marker
+        fill = {
+            "__SPEC__": _json_for_script({**spec, "key": key}),
+            "__FRAMES__": _json_for_script(c["frames"]),
+        }
         scripts.append(
-            _CUBE_JS.replace(
-                "__SPEC__", _json_for_script({**spec, "key": key})
-            ).replace("__FRAMES__", _json_for_script(c["frames"]))
+            re.sub("__SPEC__|__FRAMES__", lambda m: fill[m.group(0)], _CUBE_JS)
         )
     return "\n".join(blocks), "\n  ".join(scripts)
 
@@ -824,13 +877,21 @@ _CUBE_JS = """(function () {
       });
       push();
     }
-    function push() {
+    let queued = false;
+    function send() {
+      queued = false;
       try {
         const s = map.getSource(C.source);
         if (s && typeof s.updateImage === "function") {
           s.updateImage({url: cv.toDataURL(), coordinates: C.corners});
         }
-      } catch (err) { /* the style is not loaded yet: the load handler pushes the frame */ }
+      } catch (err) { /* the style is not loaded yet: the load handler sends the frame */ }
+    }
+    // a drag fires many input events: paint each, but encode and send the picture once per animation frame
+    function push() {
+      if (queued) return;
+      queued = true;
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(send); else send();
     }
     map.on("load", push);
     sliders.forEach((s) => s.addEventListener("input", draw));
@@ -861,27 +922,52 @@ _CUBE_JS = """(function () {
 # --- the static fallback -------------------------------------------------------------------------------
 
 
-def decode_cube_for_static(layer, warn_msgs: list, max_embed_mb):
-    """The static fallback of a cube: its last frame, coloured, as a raster layer placed in Web Mercator metres."""
+def _frame_layer(layer, k: int):
+    """Frame ``k`` of a cube, coloured, as a raster layer placed in Web Mercator metres."""
     import matplotlib
 
     from databricks.labs.gbx.vizx._layers import raster_layer
-    from databricks.labs.gbx.vizx._maplibre import _warn_static_fallback
 
     cube = layer.data
-    _warn_static_fallback(
-        max_embed_mb,
-        f"prepare_layers: the cube does not fit the embed budget; the static fallback shows its last "
-        f"frame ({cube.dims[0]['values'][-1] if cube.dims else 'the only one'}) only.",
-        warn_msgs,
-    )
-    last = cube.frames[-1]
+    frame = cube.frames[k]
     span = layer.vmax - layer.vmin if layer.vmax > layer.vmin else 1.0
-    unit = np.clip((last - layer.vmin) / span, 0.0, 1.0)
+    unit = np.clip((frame - layer.vmin) / span, 0.0, 1.0)
     rgba = (matplotlib.colormaps[layer.cmap](np.nan_to_num(unit)) * 255).astype(
         np.uint8
     )
-    rgba[~np.isfinite(last), 3] = 0
+    rgba[~np.isfinite(frame), 3] = 0
     out = raster_layer(rgba, opacity=layer.opacity)
     out.extent = _extent_3857(cube.corners)
     return out
+
+
+def decode_cube_for_static(layer, warn_msgs: list, max_embed_mb):
+    """The static fallback of a cube: its last frame, coloured, as a raster layer placed in Web Mercator metres."""
+    from databricks.labs.gbx.vizx._maplibre import _warn_static_fallback
+
+    cube = layer.data
+    n = cube.frames.shape[0]
+    shown = (
+        ", ".join(f"{d['name']}={d['values'][-1]}" for d in cube.dims)
+        or "the only frame"
+    )
+    _warn_static_fallback(
+        max_embed_mb,
+        f"prepare_layers: the {n} frames of the cube (level {cube.level}) do not fit the embed budget "
+        f"({max_embed_mb:g} MB); the static fallback shows the last one ({shown}) only. Fix: pin a "
+        "dimension or cut a region with sel= so fewer frames are left, or pass a higher max_embed_mb to "
+        "zarr_cube_layer and to plot_interactive.",
+        warn_msgs,
+    )
+    return _frame_layer(layer, n - 1)
+
+
+def cube_for_plot_static(layer):
+    """What ``plot_static`` draws for a cube: its one frame. A longer cube is refused with a Fix."""
+    n = layer.data.frames.shape[0]
+    if n != 1:
+        raise ValueError(
+            f"plot_static: a zarr_cube layer of {n} frames has sliders, which a static map cannot show. "
+            "Fix: use plot_interactive, or pin one frame with sel= in zarr_cube_layer."
+        )
+    return _frame_layer(layer, 0)

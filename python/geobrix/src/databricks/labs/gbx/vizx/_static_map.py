@@ -1390,6 +1390,13 @@ def _plot_layers(
     from databricks.labs.gbx.vizx._style import apply_style
 
     lyrs = as_layers(data)
+    if any(getattr(lyr, "kind", None) == "zarr_cube" for lyr in lyrs):
+        from databricks.labs.gbx.vizx._zarr_cube import cube_for_plot_static
+
+        lyrs = [
+            cube_for_plot_static(lyr) if lyr.kind == "zarr_cube" else lyr
+            for lyr in lyrs
+        ]
     if st is not None:
         lyrs = apply_style(lyrs, st)
     created = ax is None

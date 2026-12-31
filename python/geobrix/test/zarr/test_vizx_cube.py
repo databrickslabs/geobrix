@@ -41,7 +41,7 @@ def test_pick_level_does_not_depend_on_the_order_given():
     assert _zarr_cube.pick_level(levels, 6, 6 * 512 * 512 * 4) == "2"
 
 
-def test_layer_frames_and_a_time_slider(spark_delta, pyramid, capsys):
+def test_layer_frames_and_a_time_slider(spark_delta, pyramid):
     layer = vizx.zarr_cube_layer(pyramid, "mean_sea_level_pressure", spark=spark_delta)
     assert layer.kind == "zarr_cube" and layer.data.frames.shape[0] == 6
     assert layer.data.frames.dtype == np.float32
@@ -50,10 +50,6 @@ def test_layer_frames_and_a_time_slider(spark_delta, pyramid, capsys):
     assert len(layer.data.dims[0]["values"]) == 6
     lo, hi = np.nanpercentile(layer.data.frames, [2, 98])
     assert (layer.vmin, layer.vmax) == pytest.approx((lo, hi))
-    out = capsys.readouterr().out
-    assert (
-        "level" in out and "6 frames" in out
-    )  # the audit line names the level and frames
 
 
 def test_too_many_frames_is_refused(spark_delta, pyramid):
@@ -276,3 +272,171 @@ def test_a_cut_region_keeps_a_finer_level(spark_delta, tmp_path):
     # 12 frames of the whole level do not fit but 12 of the cut do: the cut is drawn finer
     assert int(cut.data.level) > int(whole.data.level)
     assert cut.data.frames.shape[0] == 12
+
+
+def test_the_audit_line_is_printed_once_and_by_plot_interactive(
+    spark_delta, pyramid, capsys
+):
+    layer = vizx.zarr_cube_layer(pyramid, "mean_sea_level_pressure", spark=spark_delta)
+    assert capsys.readouterr().out == ""  # building the layer says nothing
+    vizx.plot_interactive(layer, dry_run=True)
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if "[vizx]" in ln]
+    assert len(lines) == 1 and "level" in lines[0] and "6 frames" in lines[0]
+
+
+def _no_read(monkeypatch):
+    """Make any read of the store fail, to show a refusal comes before one."""
+    from databricks.labs.gbx.zarr import _read as R
+
+    def boom(*a, **k):
+        raise AssertionError("a cell was read before the budget refused the frames")
+
+    monkeypatch.setattr(R, "gbx_zarr_read", boom)
+
+
+@pytest.fixture
+def pyramid24(spark_delta, tmp_path):
+    out = str(tmp_path / "p24.zarr")
+    gbx_zarr_pyramid(
+        spark_delta, str(H.era5_box_store(tmp_path / "s24.zarr", hours=24)), out
+    )
+    return out
+
+
+def test_frames_that_cannot_fit_the_budget_are_refused_before_any_read(
+    spark_delta, pyramid24, monkeypatch
+):
+    # 24 frames of the coarsest level (256 x 256) are 6.3 MiB as float32: over a 6 MB page
+    _no_read(monkeypatch)
+    with pytest.raises(
+        ValueError,
+        match=r"24 frames.*at most \d+ frames? fit.*Fix:.*sel=.*max_embed_mb",
+    ):
+        vizx.zarr_cube_layer(pyramid24, "mean_sea_level_pressure", spark=spark_delta)
+
+
+def test_an_explicit_level_that_cannot_fit_is_refused_too(
+    spark_delta, pyramid, monkeypatch
+):
+    _no_read(monkeypatch)
+    with pytest.raises(ValueError, match="level 3.*Fix:.*sel=.*max_embed_mb"):
+        vizx.zarr_cube_layer(
+            pyramid,
+            "mean_sea_level_pressure",
+            level=3,
+            max_embed_mb=1,
+            spark=spark_delta,
+        )
+
+
+def test_a_higher_max_embed_mb_lets_the_frames_in(spark_delta, pyramid24):
+    layer = vizx.zarr_cube_layer(
+        pyramid24, "mean_sea_level_pressure", max_embed_mb=20, spark=spark_delta
+    )
+    assert layer.data.frames.shape[0] == 24
+    page = _maplibre.prepare_layers([layer], max_embed_mb=20)
+    assert page["mode"] == "interactive"
+    # the default plot_interactive budget is lower: the same layer then draws one frame
+    assert _maplibre.prepare_layers([layer], max_embed_mb=1)["mode"] == "static"
+
+
+def test_max_embed_mb_is_checked(spark_delta, pyramid):
+    with pytest.raises(ValueError, match="max_embed_mb.*Fix:"):
+        vizx.zarr_cube_layer(
+            pyramid, "mean_sea_level_pressure", max_embed_mb=0, spark=spark_delta
+        )
+
+
+def test_the_driver_memory_guard_refuses_before_reading(
+    spark_delta, pyramid, monkeypatch
+):
+    from databricks.labs.gbx.zarr import _read as R
+    from databricks.labs.gbx.zarr.errors import ZarrError
+
+    _no_read(monkeypatch)
+    monkeypatch.setattr(R, "_budget_bytes", lambda: 1000)
+    with pytest.raises(ZarrError, match="peak.*Fix:"):
+        vizx.zarr_cube_layer(pyramid, "mean_sea_level_pressure", spark=spark_delta)
+
+
+def test_the_static_fallback_warns_with_a_fix_and_names_every_slider(
+    spark_delta, tmp_path
+):
+    layer = vizx.zarr_cube_layer(
+        str(H.forecast_store(tmp_path / "f.zarr")), "t2m", spark=spark_delta
+    )
+    with pytest.warns(UserWarning) as seen:
+        out = _maplibre.prepare_layers([layer], max_embed_mb=0.001)
+    assert out["mode"] == "static"
+    text = " ".join(str(w.message) for w in seen)
+    assert "init_time=" in text and "lead_time=P1D" in text and "Fix:" in text
+
+
+def test_plot_static_draws_one_frame_and_refuses_a_cube_with_a_fix(
+    spark_delta, pyramid
+):
+    from databricks.labs.gbx.vizx import plot_static
+
+    many = vizx.zarr_cube_layer(pyramid, "mean_sea_level_pressure", spark=spark_delta)
+    with pytest.raises(ValueError, match="6 frames.*Fix:.*plot_interactive"):
+        plot_static(many, basemap=False)
+    one = vizx.zarr_cube_layer(
+        pyramid,
+        "mean_sea_level_pressure",
+        sel={"time": "2021-08-26T02"},
+        spark=spark_delta,
+    )
+    import matplotlib.pyplot as plt
+
+    try:
+        plot_static(one, basemap=False)
+    finally:
+        plt.close("all")  # no figure is left for the tests that count them
+
+
+def _hostile_layer(text):
+    """A cube layer whose label, dimension name and value are all ``text``."""
+    from databricks.labs.gbx.vizx._layers import Layer
+
+    frames = np.arange(2 * 4 * 4, dtype="f4").reshape(2, 4, 4)
+    cube = _zarr_cube.CubeFrames(
+        frames=frames,
+        corners=[[-1.0, 1.0], [1.0, 1.0], [1.0, -1.0], [-1.0, -1.0]],
+        dims=[{"name": text, "role": "time", "values": [text, text + "2"]}],
+        level="0",
+        embed_bytes=1,
+    )
+    return Layer("zarr_cube", cube, label=text, vmin=0.0, vmax=31.0)
+
+
+def test_hostile_text_cannot_break_out_of_the_page():
+    hostile = '</script><img src=x onerror=alert(1)>"'
+    plain = _maplibre.build_html(
+        _maplibre.prepare_layers([_hostile_layer("a")], max_embed_mb=6)["prepared"]
+    )
+    html = _maplibre.build_html(
+        _maplibre.prepare_layers([_hostile_layer(hostile)], max_embed_mb=6)["prepared"]
+    )
+    assert "<img src=x" not in html
+    assert html.count("</script>") == plain.count(
+        "</script>"
+    )  # the page's own tags only
+
+
+def test_a_template_marker_in_a_label_does_not_corrupt_the_script():
+    from databricks.labs.gbx.vizx import _maplibre as M
+
+    for text in ("__FRAMES__", "x__SPEC__y", 'a\\"__FRAMES__'):
+        html = M.build_html(
+            M.prepare_layers([_hostile_layer(text)], max_embed_mb=6)["prepared"]
+        )
+        # the frames come once, in the one place the script reads them
+        assert html.count("atob(") == 2  # the frames and the colour table
+        assert "const C = {" in html
+        start = html.index("const C = ")
+        # the spec is valid JSON up to its closing brace
+        import json
+
+        spec_text = html[start + len("const C = ") : html.index(";\n", start)]
+        spec = json.loads(spec_text)
+        assert spec["label"] == text
